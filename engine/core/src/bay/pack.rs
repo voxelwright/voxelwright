@@ -25,6 +25,7 @@ pub(super) const KERB_MAX_VERTS_PER_POLY: usize = (1 << 15) - 1;
 pub(super) struct Kerbs {
     /// Optional DataSF sidewalk width in 10 cm cells for each outgoing edge.
     pub(super) widths: Vec<u8>,
+    pub(super) openings: landings::Openings,
     /// Quarter-cell coordinates (`x * 4, z * 4`, 2.5 cm precision).
     pub(super) verts: Vec<[i32; 2]>,
     /// Per polyline: `(first_vert, len | (closed << 31))`.
@@ -433,13 +434,14 @@ pub fn kerbs() -> i32 {
         polys.push((first, header));
     }
     if verts.len() != n_verts { return -1; }
+    let Some(openings) = landings::Openings::read(&bytes, &mut off) else { return -1 };
     let widths = match &bytes[off..] {
         [] => Vec::new(),
         [b'S', b'W', b'0', b'1', w @ ..] if w.len() == n_verts && w.iter().all(|&n| n <= 122) => w.to_vec(),
         _ => return -1,
     };
     if n_polys == 0 {
-        install_kerbs(Kerbs::default());
+        install_kerbs(Kerbs { openings, ..Kerbs::default() });
         bump_gen();
         return 0;
     }
@@ -505,7 +507,7 @@ pub fn kerbs() -> i32 {
             }
         }
     }
-    install_kerbs(Kerbs { widths, verts, polys, bx0: min_bx, bz0: min_bz, bw, bh, bucket_offsets, bucket_segs });
+    install_kerbs(Kerbs { widths, openings, verts, polys, bx0: min_bx, bz0: min_bz, bw, bh, bucket_offsets, bucket_segs });
     bump_gen();
     n_polys as i32
 }
@@ -1000,6 +1002,12 @@ pub(super) struct Pack {
     pub(super) restored_sidewalk: Vec<u64>,
     /// Reversible land cover changes from the live width survey.
     pub(super) walk_edits: Vec<(u32, u8)>,
+    /// Reversible offsets at the original 1 m survey knots, in 1/32 cells.
+    pub(super) walk_grade: Vec<i16>,
+    /// Verified hillside strips in 50 cm land-cover order.
+    pub(super) walk_back: Vec<walk_widths::Bench>,
+    pub(super) landings: landings::Landings,
+    pub(super) returns: walk_returns::Returns,
     pub(super) lot_edits: lot_lines::LotEdits,
     pub(super) pw: i32,
     /// The lowest ground and the highest thing in each patch of 6.4 m.
@@ -1713,6 +1721,10 @@ impl Pack {
             + self.skybridges.capacity() * std::mem::size_of::<Skybridge>()
             + self.restored_sidewalk.capacity() * 8
             + self.walk_edits.capacity() * 8
+            + self.walk_grade.capacity() * 2
+            + self.walk_back.capacity() * std::mem::size_of::<walk_widths::Bench>()
+            + self.landings.bytes()
+            + self.returns.bytes()
             + self.lot_edits.heap_bytes()
             + self.lows.capacity() * 2
             + self.highs.capacity() * 2
@@ -2183,6 +2195,10 @@ pub(super) fn read_bayc(b: &[u8]) -> Option<Pack> {
         read_i16s(&mut pack.highs, take(n_lows.checked_mul(2)?)?);
     }
     pack.walk_edits.clear();
+    pack.walk_grade.clear();
+    pack.walk_back.clear();
+    pack.landings = Default::default();
+    pack.returns = Default::default();
     pack.lot_edits = Default::default();
     refill(&mut pack.class, take(n_samples)?.iter().copied());
     refill(&mut pack.tint, take(n_samples)?.iter().copied());
@@ -2517,7 +2533,7 @@ pub(super) fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
             *slot = len;
         }
     }
-    let mut p = Pack { cooked: false, gstep: head[4], gw: head[5], gx0: head[6], gz0: head[7], ground, tstep: head[8], tw: tw as i32, tx0: head[10], tz0: head[11], top, class, tint, under_leaf_road, walls, buildings, verts, edge_len, segments: Vec::new(), trunks, near: PatchIndex::default(), stems: PatchIndex::default(), fixtures, fixtures_near: PatchIndex::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), lot_edits: Default::default(), pw: 0, lows: Vec::new(), highs: Vec::new(), bw: 0, roofs: Vec::new(), roof_boxes: Vec::new() };
+    let mut p = Pack { cooked: false, gstep: head[4], gw: head[5], gx0: head[6], gz0: head[7], ground, tstep: head[8], tw: tw as i32, tx0: head[10], tz0: head[11], top, class, tint, under_leaf_road, walls, buildings, verts, edge_len, segments: Vec::new(), trunks, near: PatchIndex::default(), stems: PatchIndex::default(), fixtures, fixtures_near: PatchIndex::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), walk_grade: Vec::new(), walk_back: Vec::new(), landings: Default::default(), returns: Default::default(), lot_edits: Default::default(), pw: 0, lows: Vec::new(), highs: Vec::new(), bw: 0, roofs: Vec::new(), roof_boxes: Vec::new() };
     p.read_segments(tail)?;
     clean_ground(&mut p);
     // Only run load-time street mound repair when a valid `bridges.bin` survey is installed in this core (#1115).

@@ -16,6 +16,9 @@
 //     int32   x0, z0: first vertex in quarter-cells (2.5 cm, x east, z south of frame origin)
 //     (m - 1) × (int16 dx, int16 dz): delta from previous vertex in quarter-cells
 //
+// Optional 'CW01', counts of painted crossings and driveway mouths (uint32),
+// then each crossing as four int32 cell coordinates, each mouth as four
+// int32 quarter-cell coordinates. Rust settles both against the survey.
 // Optional 'SW01' followed by nVerts bytes. Each is the width in 10 cm
 // cells of the outgoing edge's sidewalk, zero when the match is unknown.
 //
@@ -24,6 +27,7 @@
 import { existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { paintedCrossings } from './road-surface.mjs'
 import { blockWidth, widthAt } from './sidewalk-widths.mjs'
 
 export const MAGIC = 0x4252454b // 'KERB'
@@ -139,6 +143,37 @@ function surveyedRuns(points, parts) {
     }
   }
   return runs
+}
+
+// A short blind U between two long collinear faces is a driveway
+// threshold or a utility recess. Keep the pavement continuous across
+// its mouth and record vehicle-width openings for the lowered apron.
+// Never bridge a street centreline, a through alley, or an island end.
+function thresholds(pts, crossesRoad) {
+  const mouths = []
+  const distance = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1])
+  for (let i = 1; i + 3 < pts.length; i++) {
+    const last = pts[i - 1], a = pts[i], len = distance(last, a)
+    if (len < 100) continue
+    const u = (a[0] - last[0]) / len, v = (a[1] - last[1]) / len
+    let depth = 0, furthest = 0
+    for (let j = i + 1; j < Math.min(i + 22, pts.length - 1); j++) {
+      const b = pts[j], next = pts[j + 1], dx = b[0] - a[0], dz = b[1] - a[1]
+      const w = dx * u + dz * v, d = dz * u - dx * v
+      if (w < -16 || w > 220 || d < -8 || d > 168) break
+      if (Math.abs(d) <= 5 && depth >= 32 && w >= 24 && w + 16 >= furthest && distance(b, next) >= 100) {
+        const dot = ((next[0] - b[0]) * u + (next[1] - b[1]) * v) / distance(b, next)
+        if (dot > 0.997 && !crossesRoad(a.map(x => x / 4), b.map(x => x / 4))) {
+          if (w >= 88) mouths.push([...a, ...b])
+          pts.splice(i + 1, j - i - 1)
+        }
+        break
+      }
+      depth = Math.max(depth, d)
+      furthest = Math.max(furthest, w)
+    }
+  }
+  return mouths
 }
 
 /** Extract, smooth, simplify and consistently orient surveyed kerbs from street graph objects. */
@@ -272,6 +307,7 @@ export function kerbsOf(graphs, { eps = 0.28 } = {}) {
       pts.pop()
     }
     if (pts.length < (runClosed ? 3 : 2)) return
+    const mouths = thresholds(pts, crossesRoad)
     const widths = new Uint8Array(pts.length)
     for (let i = 0; i < pts.length - (runClosed ? 0 : 1); i++) {
       const a = pts[i], b = pts[(i + 1) % pts.length]
@@ -283,7 +319,7 @@ export function kerbsOf(graphs, { eps = 0.28 } = {}) {
       }
       widths[i] = widthAt(a, b, nearby)
     }
-    polys.push({ closed: runClosed, pts, widths })
+    polys.push({ closed: runClosed, pts, widths, mouths })
   }
 
   for (const g of graphs) {
@@ -416,15 +452,27 @@ export function cityGraphs(releaseDir, fallback) {
 }
 
 /** Read every street graph in a folder and extract its surveyed kerbs. */
-export function kerbsIn(dir, opts) {
+function readGraphs(dir) {
   const graphs = readdirSync(dir).filter((f) => f.endsWith('.json')).sort().map((f) => JSON.parse(readFileSync(join(dir, f), 'utf8')))
   if (graphs.some(g => g.transportVersion === 1) && graphs.some(g => g.transportVersion !== 1))
     throw Error('mixed street graph versions, rebuild the complete transport survey')
-  return kerbsOf(graphs, opts)
+  return graphs
+}
+
+export function kerbsIn(dir, opts) {
+  return kerbsOf(readGraphs(dir), opts)
+}
+
+// Use the painter's merged, fitted mouths. Sector workers receive only
+// MARK coverage, so the geometry cannot depend on the page's paint window.
+export function kerbsBytesIn(dir) {
+  const graphs = readGraphs(dir)
+  const colours = JSON.parse(readFileSync(new URL('./crossing-colours.json', import.meta.url)))
+  return kerbsBytes(kerbsOf(graphs), paintedCrossings(graphs, colours))
 }
 
 /** Pack oriented kerb polylines into compact binary bytes for bay.rs `kerbs`. */
-export function kerbsBytes(polys) {
+export function kerbsBytes(polys, crossings = []) {
   let nVerts = 0
   let totalBytes = 16
   for (const p of polys) {
@@ -432,7 +480,9 @@ export function kerbsBytes(polys) {
     totalBytes += 4 + 8 + (p.pts.length - 1) * 4
   }
   const widths = polys.some(p => p.widths?.some(Boolean))
-  const buf = Buffer.allocUnsafe(totalBytes + (widths ? 4 + nVerts : 0))
+  const mouths = polys.flatMap(p => p.mouths ?? [])
+  const n = crossings.length + mouths.length
+  const buf = Buffer.allocUnsafe(totalBytes + (n ? 12 + 16 * n : 0) + (widths ? 4 + nVerts : 0))
   buf.writeInt32LE(MAGIC, 0)
   buf.writeInt32LE(VERSION, 4)
   buf.writeInt32LE(polys.length, 8)
@@ -450,6 +500,13 @@ export function kerbsBytes(polys) {
       buf.writeInt16LE(p.pts[i][1] - p.pts[i - 1][1], off + 2)
       off += 4
     }
+  }
+  if (n) {
+    off += buf.write('CW01', off)
+    off = buf.writeUInt32LE(crossings.length, off)
+    off = buf.writeUInt32LE(mouths.length, off)
+    for (const { a, b } of crossings) for (const x of [...a, ...b]) off = buf.writeInt32LE(Math.round(x), off)
+    for (const mouth of mouths) for (const x of mouth) off = buf.writeInt32LE(x, off)
   }
   if (widths) {
     off += buf.write('SW01', off)
@@ -471,7 +528,7 @@ export function said(bytes) {
 
 if (process.argv[1] && (() => { try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)) } catch { return false } })()) {
   const [dir, out] = process.argv.slice(2)
-  const bytes = kerbsBytes(kerbsIn(dir))
+  const bytes = kerbsBytesIn(dir)
   writeFileSync(out, bytes)
   console.log(`  kerbs: ${said(bytes)}`)
 }

@@ -104,7 +104,7 @@ pub struct Foot {
     pub surf: f32,
     pub(super) surf_cell: [i32; 3],
     /// What the surface under it is laid with, where that may be smoother than its cells (`bay::road::profile_on`).
-    pub(super) laid: Option<u8>,
+    pub(super) laid: Option<Kind>,
     pub(super) rubble: bool,
     pub(super) sheltered: Option<bool>,
     pub(super) relief: f32,

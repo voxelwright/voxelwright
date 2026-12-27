@@ -464,6 +464,7 @@ pub fn extra_mem_bytes() -> usize {
             let k = s.kerbs.borrow();
             k.verts.capacity() * 8
                 + k.widths.capacity()
+                + k.openings.bytes()
                 + k.polys.capacity() * 8
                 + k.bucket_offsets.capacity() * 4
                 + k.bucket_segs.capacity() * 4

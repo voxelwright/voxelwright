@@ -53,7 +53,7 @@ fn cast_wheel(
             foot.surf_class = surface_class(mat);
             foot.surf_base = material_base_grip(mat);
             foot.rubble = rubble(kind);
-            foot.laid = (!foot.rubble).then_some(mat);
+            foot.laid = (!foot.rubble).then_some(kind);
             foot.sheltered = None;
         }
         if refine && let Some(laid) = foot.laid && far > 0.0 && !ground.solid_no_alloc(cell[0], cell[1] + 1, cell[2]) {
@@ -222,7 +222,7 @@ pub(super) fn gather<'a>(
         };
         live.on += 1;
         let Hit { far, hit_cell, fx, fz, surface } = hit;
-        let contact = if surface.is_some() {
+        let contact = if surface.is_some() && foot.laid != Some(crate::bay::road::PAVING) {
             let v = b.speed_at(r);
             road_contact(ground, hit_cell, fx, fz, [v[0] * h, v[2] * h])
         } else {

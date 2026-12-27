@@ -1,10 +1,10 @@
-//! SF's wearing surface. Voxel rays decide *whether* a road is present and which
-//! deck it belongs to. Only refine a hit on the original asphalt top. Coordinates
+//! SF's wearing surface. Voxel rays decide *whether* a street is present and which
+//! deck it belongs to. Refine only the intact asphalt or pavement course. Coordinates
 //! stay split into integer cells and small offsets all the way to a tyre patch.
 #[cfg(test)]
 use super::state_with_mut;
 use super::{MarkError, Pack, STATE, landmarks, pick, state_with_ref};
-use crate::kinds;
+use crate::{kinds, tree::Kind, world_source};
 use std::collections::HashMap;
 
 const SIDE: usize = 128;
@@ -26,7 +26,13 @@ const SLACK: f32 = 0.002;
 fn knot(packs: &[Pack], x: i32, z: i32) -> f32 {
     pick(packs, x, z, 1)
         .filter(|p| p.gstep == STEP)
-        .map_or(MISSING, |p| p.ground_height(x, z) + 1.0)
+        .map_or(MISSING, |p| {
+            if (x - p.gx0) % STEP != 0 || (z - p.gz0) % STEP != 0 {
+                return p.ground_height(x, z) + 1.0;
+            }
+            let index = (z - p.gz0) / STEP * p.gw + (x - p.gx0) / STEP;
+            p.grade_sample(index as usize) + 1.
+        })
 }
 
 // The survey rounds elevations to 10 cm. A constant 5% hill therefore
@@ -92,17 +98,29 @@ fn weights(t: f32) -> [f32; 3] {
 /// `cell` is the actual live hit cell. A cut exposing even the next layer of blacktop, a different deck or an unloaded
 /// tile gets no correction.
 pub fn profile(cell: [i32; 3], fx: f32, fz: f32) -> Option<(f32, f32)> {
-    surveyed(cell, fx, fz).or_else(|| on_deck(cell, fx, fz))
+    profile_on(kinds::kind(kinds::ASPHALT, kinds::OWN), cell, fx, fz)
 }
 
-/// `profile` where the live cell is of `laid` (a `kinds` material). Asphalt is a road's top wherever it lies; a landmark's
-/// roadway is as smooth across the lines painted on it and its joints, which are cells of their own there. Nothing else is.
-pub fn profile_on(laid: u8, cell: [i32; 3], fx: f32, fz: f32) -> Option<(f32, f32)> {
-    match laid {
-        kinds::ASPHALT => profile(cell, fx, fz),
+pub const PAVING: Kind = kinds::kind(kinds::CONCRETE, kinds::grey(5));
+
+/// Keep the full kind. A sidewalk, a yard, a wall and loose concrete share
+/// a material. The live ray has to meet the original course at the right
+/// height. Feet and tyres use Place coordinates, the survey uses pack cells.
+pub fn profile_on(laid: Kind, [x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<(f32, f32)> {
+    if kinds::rubble(laid) {
+        return None;
+    }
+    let origin = world_source::origin();
+    let cell = origin.local_to_pack(x, y, z);
+    let (h, runoff) = match kinds::material(laid) {
+        kinds::ASPHALT => surveyed(cell, fx, fz, false).or_else(|| on_deck(cell, fx, fz)),
+        kinds::CONCRETE if laid == PAVING => {
+            on_deck(cell, fx, fz).or_else(|| surveyed(cell, fx, fz, true))
+        }
         kinds::PLASTER | kinds::CONCRETE => on_deck(cell, fx, fz),
         _ => None,
-    }
+    }?;
+    Some((h - origin.origin_cells[1] as f32, runoff))
 }
 
 /// How fast water runs off a grade, by its square (a cell a metre is 1).
@@ -128,10 +146,17 @@ fn on_deck([x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<(f32, f32)> {
 }
 
 /// Differentiate the same continuous spline used for contact, including between metre knots.
-fn surveyed([x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<(f32, f32)> {
+fn surveyed([x, y, z]: [i32; 3], fx: f32, fz: f32, walk: bool) -> Option<(f32, f32)> {
     STATE.with(|s| state_with_ref(&s.packs, |packs| {
         let p = pick(packs, x, z, 1)?;
-        if p.gstep != STEP || p.ground(x, z) != y {
+        if p.gstep != STEP { return None; }
+        let gh = p.ground_height(x, z);
+        let g = (gh + 0.5).floor() as i32;
+        let kerb = if walk { p.curb(x, z, gh, g).0 } else { 0 };
+        if g + kerb != y {
+            return None;
+        }
+        if walk && (p.cell(x, z).is_some_and(|i| p.tread(i)) || super::query::top(x, z) != PAVING) {
             return None;
         }
         // A column represents its centre, not the north-west corner.
@@ -155,8 +180,8 @@ fn surveyed([x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<(f32, f32)> {
             let base = ((z0 - p.gz0) / STEP * p.gw + (x0 - p.gx0) / STEP) as usize;
             for (j, row) in raw.as_chunks_mut::<5>().0.iter_mut().enumerate() {
                 let start = base + j * p.gw as usize;
-                for (v, &y) in row.iter_mut().zip(&p.ground[start..start + 5]) {
-                    *v = y as f32 + 1.0;
+                for (i, v) in row.iter_mut().enumerate() {
+                    *v = p.grade_sample(start + i) + 1.0;
                 }
             }
         } else {
@@ -184,6 +209,9 @@ fn surveyed([x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<(f32, f32)> {
                 slope[0] += dx[i] * b * dy;
                 slope[1] += a * dz[j] * dy;
             }
+        }
+        if walk {
+            h += p.curb_rise(x, z, fx, fz);
         }
         let grade2 = slope[0] * slope[0] + slope[1] * slope[1];
         ((h - (y + 1) as f32).abs() <= 1.0).then_some((h, runoff(grade2)))
@@ -515,7 +543,8 @@ impl Contact {
     }
 
     pub fn pooling(self, cell: [i32; 3], fx: f32, fz: f32, wet: f32, runoff: f32) -> f32 {
-        puddle(cell, fx, fz, wet, self.finish.retention() + runoff)
+        let [x, y, z] = cell;
+        puddle(world_source::origin().local_to_pack(x, y, z), fx, fz, wet, self.finish.retention() + runoff)
     }
 }
 
@@ -526,10 +555,12 @@ fn band(d: f32, radius: f32) -> f32 {
 
 /// Surveyed top cell before edits, for the support check between wheel hits.
 pub fn original(x: i32, z: i32) -> Option<i32> {
+    let origin = world_source::origin();
+    let [x, _, z] = origin.local_to_pack(x, 0, z);
     STATE.with(|s| state_with_ref(&s.packs, |packs| {
         pick(packs, x, z, 1)
             .filter(|p| p.gstep == STEP)
-            .map(|p| p.ground(x, z))
+            .map(|p| p.ground(x, z) - origin.origin_cells[1])
     }))
 }
 
@@ -639,6 +670,8 @@ pub fn contact(
     if original(x, z).is_some_and(|street| y > street + 1) {
         return c;
     }
+    let origin = world_source::origin();
+    let [x, y, z] = origin.local_to_pack(x, y, z);
     STATE.with(|s| state_with_ref(&s.marks, |m| {
         let count = (travel[0].abs().max(travel[1].abs()) * 1.5)
             .ceil()
@@ -661,7 +694,8 @@ pub fn contact(
                 continue;
             }
             if (checked.0, checked.1) != (cx, cz) {
-                checked = (cx, cz, supported(cx, cz));
+                let [lx, _, lz] = origin.pack_to_local(cx, y, cz);
+                checked = (cx, cz, supported(lx, lz));
             }
             if checked.2 {
                 c.paint += sample.paint * scale;

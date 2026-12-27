@@ -110,7 +110,7 @@ if (ground && !ground.squares && !ground.remote) {
     ground.marks = m.marksBytes(made); ground.squares = m.squaresBytes(made)
   } catch (e) { console.error(`no road marks from ${graphs}: ${e.message}: the world and its pages keep the bake's paint`) }
   if (!ground.kerbs) {
-    try { ground.kerbs = k.kerbsBytes(k.kerbsIn(graphs)) } catch (e) { console.error(`no surveyed kerbs from ${graphs}: ${e.message}: sidewalks keep the bake's raster`) }
+    try { ground.kerbs = k.kerbsBytesIn(graphs) } catch (e) { console.error(`no surveyed kerbs from ${graphs}: ${e.message}: sidewalks keep the bake's raster`) }
   }
 }
 if (ground?.marks && ground.marks.byteLength > MAX_MARK_BYTES) {

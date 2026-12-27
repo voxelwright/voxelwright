@@ -1,11 +1,40 @@
 //! DataSF 4g86-grxu gives total sidewalk width, including the planting
 //! strip. Use it as a boundary for repairing gaps in existing pavement.
 //! The safe passage can be narrower. Never move the road or a frontage.
-use super::{BUILT, CANOPY, GRASS_HERE, Kerbs, PAVEMENT, Pack, ROAD, STEPS};
+use super::{BUILT, CANOPY, GRASS_HERE, Kerbs, PAVEMENT, Pack, ROAD, STEPS, YARD};
+
+// An open bank has no parcel wall at which to terminate the back slab.
+// Save the local tangent plane for each 50 cm sample the bench crosses.
+// Its signed distance is shared by land cover and the soil tie-in.
+pub(super) struct Bench {
+    cell: u32,
+    distance: i16,
+    nx: i8,
+    nz: i8,
+}
+
+impl Pack {
+    #[inline]
+    pub(super) fn bench(&self, x: i32, z: i32) -> Option<f32> {
+        if self.walk_back.is_empty() {
+            return None;
+        }
+        let i = self.cell(x, z)? as u32;
+        let j = self.walk_back.binary_search_by_key(&i, |a| a.cell).ok()?;
+        let b = &self.walk_back[j];
+        let dx = (x - self.tx0) % 5 - 2;
+        let dz = (z - self.tz0) % 5 - 2;
+        Some((i32::from(b.distance) + dx * i32::from(b.nx) + dz * i32::from(b.nz)) as f32 / 127.)
+    }
+}
 
 // The survey can arrive after a raw or cooked tile, or be replaced. Undo
 // only our own changes and always measure the original, unextended walk.
 pub(super) fn undo(p: &mut Pack) {
+    p.walk_grade.clear();
+    p.walk_back.clear();
+    p.landings = Default::default();
+    p.returns = Default::default();
     for (i, original) in p.walk_edits.drain(..) {
         p.class[i as usize] = original;
     }
@@ -13,13 +42,25 @@ pub(super) fn undo(p: &mut Pack) {
 
 pub(super) fn apply(p: &mut Pack, k: &Kerbs) {
     undo(p);
-    if k.widths.is_empty()
+    if (k.verts.is_empty() && k.openings.is_empty())
         || p.tstep != 5
         || p.gstep != 10
         || p.gx0.unsigned_abs().max(p.gz0.unsigned_abs()) > 10_000_000
     {
         return;
     }
+    repair(p, k);
+    p.landings = super::landings::Landings::new(p, k);
+    p.returns = super::walk_returns::Returns::new(p, k);
+    if !p.returns.runs.is_empty() {
+        // Retrace against the finished carriageway where a wall or
+        // pole has changed the approach.
+        p.landings = super::landings::Landings::new(p, k);
+    }
+    super::walk_grade::fit(p, k);
+}
+
+fn repair(p: &mut Pack, k: &Kerbs) {
     // Fine land cover is always a 50 cm raster. Bounds before the
     // constant divisors also handle the collar of an adjacent tile.
     let cell = |x: i32, z: i32| {
@@ -28,11 +69,17 @@ pub(super) fn apply(p: &mut Pack, k: &Kerbs) {
         let width = p.tw as u32;
         (i < width && j < width).then(|| (j * width + i) as usize)
     };
+    let mut bank = Vec::new();
     let wide = (p.gw - 1) * p.gstep;
     for id in k.nearby_ids(p.gx0, p.gz0, p.gx0 + wide, p.gz0 + wide) {
         let (poly, seg) = ((id >> 15) as usize, (id & 0x7fff) as usize);
-        let width = k.widths[k.polys[poly].0 as usize + seg] as i32;
-        if width < 10 {
+        let width = i32::from(
+            k.widths
+                .get(k.polys[poly].0 as usize + seg)
+                .copied()
+                .unwrap_or(0),
+        );
+        if width != 0 && width < 10 {
             continue;
         }
         let Some(e) = k.eval_of(poly, seg) else {
@@ -57,6 +104,140 @@ pub(super) fn apply(p: &mut Pack, k: &Kerbs) {
             };
             let (rx, rz) = at(-8);
             if !cell(rx, rz).is_some_and(|i| p.class[i] & 7 == ROAD) {
+                continue;
+            }
+            // Infer a minimum passage only where paving already starts
+            // at this bank. Stop at another lane, a tree, wall or flight.
+            // This also covers unmeasured narrow hillside frontages.
+            let along = |d| {
+                let (px, pz) = at(d);
+                cell(px, pz).map_or(255, |k| p.class[k])
+            };
+            let first = along(4);
+            if first & (7 | STEPS) == PAVEMENT
+                && along(14) & 7 != PAVEMENT
+                && (16..=25).step_by(4).all(|d| along(d) & 7 != ROAD)
+            {
+                let h = p.ground(rx, rz);
+                for d in [8, 11, 14, 16] {
+                    let (px, pz) = at(d);
+                    let Some(i) = cell(px, pz) else { break };
+                    let c = p.class[i];
+                    if c & (BUILT | STEPS) != 0 {
+                        break;
+                    }
+                    if c & 7 == PAVEMENT {
+                        continue;
+                    }
+                    // A high crown may span the footway. Keep its stem
+                    // and the low planting around it. A canopy bit with
+                    // no elevation above ground is not a hedge.
+                    if !matches!(c & 7, YARD | GRASS_HERE)
+                        || c & CANOPY != 0
+                            && ((4..28).contains(&(i32::from(p.top[i]) - p.ground(px, pz)))
+                                || p.pw > 0 && p.trunk(px, pz).is_some_and(|(r, _)| r < 7.))
+                        || p.in_building(px, pz, 1.)
+                        || (p.ground(px, pz) - h).abs() > 3
+                    {
+                        break;
+                    }
+                    p.walk_edits.push((i as u32, c));
+                }
+            }
+            // On an unmeasured bank a few 50 cm cells below a high
+            // crown can separate two parts of the same pavement. Join
+            // them only where concrete resumes before a change in grade,
+            // use or planting. Also close the last yard cell by a wall.
+            if width == 0 && first & (7 | STEPS) == PAVEMENT {
+                // An unmeasured bench cut into turf often alternates
+                // pavement and default yard on the half-metre grid.
+                // Only straighten a narrow walk against an actual bank,
+                // never a flight, a tree pit, a median or a built lot.
+                if along(8) == PAVEMENT
+                    && matches!(along(24), GRASS_HERE | YARD)
+                    && matches!(along(31), GRASS_HERE | YARD)
+                {
+                    let (bx, bz) = at(31);
+                    let (cx, cz) = at(21);
+                    let (dx, dz) = at(42);
+                    let (fx, fz) = at(12);
+                    if matches!(along(42), GRASS_HERE | YARD)
+                        && (p.ground(dx, dz) - p.ground(fx, fz)).abs() >= 4
+                        && !p.in_building(dx, dz, 14.)
+                        && (p.ground(cx, cz) - p.ground(rx, rz)).abs() <= 4
+                        && !p.in_building(bx, bz, 14.)
+                        && !p.in_building(cx, cz, 14.)
+                    {
+                        for d in (12..=31).step_by(3) {
+                            let (x, z) = at(d);
+                            if let Some(i) = cell(x, z) {
+                                bank.push(i as u32);
+                            }
+                        }
+                    }
+                }
+                let mut pending = [(0, 0); 4];
+                let mut back = 4;
+                let mut n = 0;
+                for d in (8..=54).step_by(3) {
+                    let (px, pz) = at(d);
+                    let Some(i) = cell(px, pz) else { break };
+                    let c = p.class[i];
+                    if c & (7 | STEPS) == PAVEMENT {
+                        if n > 0 && d - back <= 23 {
+                            p.walk_edits.extend_from_slice(&pending[..n]);
+                        }
+                        n = 0;
+                        back = d;
+                        continue;
+                    }
+                    if n > 0 && pending[n - 1].0 == i as u32 {
+                        continue;
+                    }
+                    // A single open cell enclosed on three sides is a
+                    // hole. A continuous planted verge is not a hole.
+                    if c == GRASS_HERE && n == 0 && along(d + 5) & (7 | STEPS) == PAVEMENT {
+                        let near = [(5, 0), (-5, 0), (0, 5), (0, -5)]
+                            .into_iter()
+                            .filter(|&(dx, dz)| {
+                                cell(px + dx, pz + dz)
+                                    .is_some_and(|j| p.class[j] & (7 | STEPS) == PAVEMENT)
+                            })
+                            .count();
+                        if near >= 3
+                            && (p.ground(px, pz) - p.ground(rx, rz)).abs() <= 3
+                            && (p.pw == 0 || !p.trunk(px, pz).is_some_and(|(r, _)| r < 7.))
+                        {
+                            p.walk_edits.push((i as u32, c));
+                        }
+                    }
+                    if n == pending.len()
+                        || c & (BUILT | STEPS) != 0
+                        || !matches!(c & 7, YARD | GRASS_HERE)
+                        || c & 7 == GRASS_HERE && c & CANOPY == 0
+                        || c & CANOPY != 0
+                            && (4..28).contains(&(i32::from(p.top[i]) - p.ground(px, pz)))
+                        || p.pw > 0 && p.trunk(px, pz).is_some_and(|(r, _)| r < 7.)
+                        || (p.ground(px, pz) - p.ground(rx, rz)).abs() > 4
+                    {
+                        break;
+                    }
+                    pending[n] = (i as u32, c);
+                    n += 1;
+                    // A cell crossed by the foundation can be visible
+                    // on both sides of a diagonal lot edge. Do not
+                    // extrapolate that fill through the rest of the lot.
+                    if n == 1
+                        && c & 7 == YARD
+                        && p.outline_idx(px, pz, false)
+                            .is_some_and(|(_, q)| q.inside || q.far <= 6.)
+                    {
+                        p.walk_edits.push((i as u32, c));
+                        break;
+                    }
+                }
+            }
+            if width == 0 {
                 continue;
             }
             let mut street = None;
@@ -134,7 +315,68 @@ pub(super) fn apply(p: &mut Pack, k: &Kerbs) {
     }
     p.walk_edits.sort_unstable();
     p.walk_edits.dedup();
-    for &(i, _) in &p.walk_edits {
-        p.class[i as usize] = PAVEMENT;
+    for &(i, old) in &p.walk_edits {
+        // The footprint can change without removing the crown over it.
+        let j = i as usize;
+        let keep = old & CANOPY != 0 && {
+            let x = p.tx0 + (i as i32 % p.tw) * 5 + 2;
+            let z = p.tz0 + (i as i32 / p.tw) * 5 + 2;
+            i32::from(p.top[j]) - p.ground(x, z) >= 28
+        };
+        p.class[j] = if keep { PAVEMENT | CANOPY } else { PAVEMENT };
+    }
+
+    // Oblique profiles can leave a single sample between two additions.
+    // Close only those gaps adjacent to a repaired cell at the same level.
+    // Collect before writing so this cannot grow across a courtyard.
+    let mut close = Vec::new();
+    for &(j, _) in &p.walk_edits {
+        let x = p.tx0 + (j as i32 % p.tw) * 5 + 2;
+        let z = p.tz0 + (j as i32 / p.tw) * 5 + 2;
+        for (dx, dz) in [(5, 0), (-5, 0), (0, 5), (0, -5)] {
+            let Some(i) = cell(x + dx, z + dz) else {
+                continue;
+            };
+            if p.class[i] != YARD {
+                continue;
+            }
+            let paved = |x, z| cell(x, z).is_some_and(|k| p.class[k] & (7 | STEPS) == PAVEMENT);
+            let sill = p.building_inside(x + dx, z + dz).is_some()
+                && (paved(x + dx - dz, z + dz + dx) || paved(x + dx + dz, z + dz - dx));
+            if sill && (p.ground(x, z) - p.ground(x + dx, z + dz)).abs() <= 2 {
+                close.push(i as u32);
+            }
+        }
+    }
+    for i in close {
+        if p.class[i as usize] == YARD {
+            p.walk_edits.push((i, YARD));
+            p.class[i as usize] = PAVEMENT;
+        }
+    }
+
+    bank.sort_unstable();
+    bank.dedup();
+    for i in bank {
+        let c = p.class[i as usize];
+        if !matches!(c, GRASS_HERE | YARD | PAVEMENT) {
+            continue;
+        }
+        let x = p.tx0 + i as i32 % p.tw * 5;
+        let z = p.tz0 + i as i32 / p.tw * 5;
+        let (a, b) = (x as f32 + 2.5, z as f32 + 2.5);
+        let Some(hit) = k.signed_distance_within(a, b, 32.) else {
+            continue;
+        };
+        if hit.signed < 10. || hit.signed > 23. && c != YARD {
+            continue;
+        }
+        let (nx, nz) = ((a - hit.cx) / hit.signed, (b - hit.cz) / hit.signed);
+        p.walk_back.push(Bench {
+            cell: i,
+            distance: ((hit.signed - 18.) * 127.).round() as i16,
+            nx: (nx * 127.).round() as i8,
+            nz: (nz * 127.).round() as i8,
+        });
     }
 }

@@ -27,8 +27,15 @@ pub extern "C" fn bay_sidewalk_words() -> usize {
 pub extern "C" fn bay_sidewalks(x: i32, z: i32) -> *const f32 {
     WALK.with_borrow_mut(|out| {
         out.clear();
-        let ok =
-            STATE.with(|s| write(out, &s.kerbs.borrow(), &s.marks.borrow().lines.crossings, x, z));
+        let ok = STATE.with(|s| {
+            write(
+                out,
+                &s.kerbs.borrow(),
+                &s.marks.borrow().lines.crossings,
+                x,
+                z,
+            )
+        });
         if !ok {
             out.clear();
         }
@@ -42,7 +49,8 @@ const WORDS: usize = 7;
 type Edge = [f32; WORDS];
 
 fn bins([x, z, u, v, len, _, _]: Edge, mut visit: impl FnMut(usize)) {
-    let reach = if len == 0.0 { 62.0 } else { 52.0 };
+    let reach = if len <= 0.0 { 62.0 } else { 52.0 };
+    let len = len.abs();
     let bin = |a: f32| (a / BIN as f32).floor() as i32;
     let end_x = x + u * len;
     let end_z = z + v * len;
@@ -63,7 +71,13 @@ fn bins([x, z, u, v, len, _, _]: Edge, mut visit: impl FnMut(usize)) {
 // Follow the crossing's outward ray to the surveyed edge. The graph often
 // stops a metre early or runs a little onto the sidewalk. Do not tag a
 // parallel curb, the opposite bank, or a split in the middle of the road.
-fn landing(edges: &[f32], x: f32, z: f32, dx: f32, dz: f32) -> Option<Edge> {
+pub(super) fn landing(
+    edges: impl Iterator<Item = Edge>,
+    x: f32,
+    z: f32,
+    dx: f32,
+    dz: f32,
+) -> Option<Edge> {
     let length = (dx * dx + dz * dz).sqrt();
     if length < 10.0 {
         return None;
@@ -71,7 +85,7 @@ fn landing(edges: &[f32], x: f32, z: f32, dx: f32, dz: f32) -> Option<Edge> {
     let (dx, dz) = (dx / length, dz / length);
     let mut best = 36.0;
     let mut hit = None;
-    for &edge in edges.as_chunks::<WORDS>().0 {
+    for edge in edges {
         let [ax, az, u, v, len, _, _] = edge;
         let across = u * dz - v * dx;
         if across < 0.50 {
@@ -132,7 +146,7 @@ fn paving_width(k: &Kerbs, pi: usize, si: usize) -> f32 {
 }
 
 fn write(out: &mut Vec<f32>, k: &Kerbs, crossings: &[[i32; 4]], x: i32, z: i32) -> bool {
-    if k.verts.is_empty()
+    if (k.verts.is_empty() && k.openings.is_empty())
         || x.unsigned_abs().max(z.unsigned_abs()) > 1 << 24
         || out.try_reserve_exact(LIMIT).is_err()
     {
@@ -141,7 +155,7 @@ fn write(out: &mut Vec<f32>, k: &Kerbs, crossings: &[[i32; 4]], x: i32, z: i32) 
     let x0 = x - RADIUS;
     let z0 = z - RADIUS;
     let ids = k.nearby_ids(x0, z0, x + RADIUS, z + RADIUS);
-    if ids.is_empty() {
+    if ids.is_empty() && k.openings.is_empty() {
         return false;
     }
     out.resize(HEADER, 0.0);
@@ -186,7 +200,21 @@ fn write(out: &mut Vec<f32>, k: &Kerbs, crossings: &[[i32; 4]], x: i32, z: i32) 
         let mz = e.az + e.dz * 0.5;
         let borders_road = STATE.with(|s| {
             let packs = s.packs.borrow();
-            for (d, expected) in [(-3.0, super::ROAD), (3.0, super::PAVEMENT)] {
+            let mut by = 0.;
+            if let Some(p) = super::pick(&packs, mx.floor() as i32, mz.floor() as i32, 1) {
+                by = p.return_offset(mx, mz, 0.);
+                // A fillet owns its own position and azimuth. Do not
+                // also send the displaced arc through the middle of it.
+                if by > 0.
+                    && p.returns
+                        .runs
+                        .iter()
+                        .any(|r| r.blend == 0. && r.offset(mx, mz, 0.) > 0.)
+                {
+                    return false;
+                }
+            }
+            for (d, expected) in [(-3.0 - by, super::ROAD), (3.0 - by, super::PAVEMENT)] {
                 let px = (mx + d * e.nx).floor() as i32;
                 let pz = (mz + d * e.nz).floor() as i32;
                 if let Some(p) = super::pick(&packs, px, pz, 1) {
@@ -207,10 +235,82 @@ fn write(out: &mut Vec<f32>, k: &Kerbs, crossings: &[[i32; 4]], x: i32, z: i32) 
         out.extend(edge);
     }
     let end = out.len();
-    if end == HEADER {
+    // Negative lengths describe the flared returns. Keep their original
+    // longitudinal station and displace the transverse coordinate only.
+    let full = STATE.with(|s| {
+        let packs = s.packs.borrow();
+        for p in packs.iter().filter(|p| p.gstep == 10) {
+            for r in &p.returns.runs {
+                let edge = [
+                    r.x - x0 as f32,
+                    r.z - z0 as f32,
+                    r.u,
+                    r.v,
+                    -r.len,
+                    r.blend,
+                    r.shift,
+                ];
+                let mut inside = false;
+                bins(edge, |_| inside = true);
+                if !inside || out[end..].as_chunks::<WORDS>().0.contains(&edge) {
+                    continue;
+                }
+                if out.len() + WORDS > LIMIT {
+                    return true;
+                }
+                out.extend(edge);
+            }
+        }
+        false
+    });
+    if full {
         return false;
     }
-    for &[ax, az, bx, bz] in crossings {
+
+    // Current releases settle these in every core during tile load.
+    // With the older KERB payload only the painter knows the crossings.
+    if !k.openings.is_empty() {
+        let ok = STATE.with(|s| {
+            let packs = s.packs.borrow();
+            for p in packs.iter().filter(|p| p.gstep == 10) {
+                for cut in &p.landings.cuts {
+                    if !p.holds(cut.x.floor() as i32, cut.z.floor() as i32) {
+                        continue;
+                    }
+                    let edge = [
+                        cut.x - x0 as f32,
+                        cut.z - z0 as f32,
+                        cut.u,
+                        cut.v,
+                        0.,
+                        0.,
+                        cut.drive,
+                    ];
+                    if (edge[0] - RADIUS as f32)
+                        .abs()
+                        .max((edge[1] - RADIUS as f32).abs())
+                        > RADIUS as f32 + 62.
+                    {
+                        continue;
+                    }
+                    if out.len() + WORDS > LIMIT {
+                        return false;
+                    }
+                    out.extend(edge);
+                }
+            }
+            true
+        });
+        if !ok {
+            return false;
+        }
+    }
+    let legacy = if k.openings.is_empty() {
+        crossings
+    } else {
+        &[]
+    };
+    for &[ax, az, bx, bz] in legacy {
         for (a, b, c, d) in [(ax, az, bx, bz), (bx, bz, ax, az)] {
             let px = a as f32 - x0 as f32;
             let pz = b as f32 - z0 as f32;
@@ -218,7 +318,7 @@ fn write(out: &mut Vec<f32>, k: &Kerbs, crossings: &[[i32; 4]], x: i32, z: i32) 
                 continue;
             }
             let Some(pad) = landing(
-                &out[HEADER..end],
+                out[HEADER..end].as_chunks::<WORDS>().0.iter().copied(),
                 px,
                 pz,
                 a as f32 - c as f32,
@@ -227,7 +327,9 @@ fn write(out: &mut Vec<f32>, k: &Kerbs, crossings: &[[i32; 4]], x: i32, z: i32) 
                 continue;
             };
             if out[end..]
-                .as_chunks::<WORDS>().0.iter()
+                .as_chunks::<WORDS>()
+                .0
+                .iter()
                 .any(|p| (p[0] - pad[0]).powi(2) + (p[1] - pad[1]).powi(2) < 16.0 * 16.0)
             {
                 continue;
@@ -237,6 +339,9 @@ fn write(out: &mut Vec<f32>, k: &Kerbs, crossings: &[[i32; 4]], x: i32, z: i32) 
             }
             out.extend(pad);
         }
+    }
+    if out.len() == HEADER {
+        return false;
     }
     // CSR offsets are absolute within this packet. A bin stores one index
     // for each record reaching it, even for a diagonal spanning the city.
@@ -273,10 +378,10 @@ mod tests {
     #[test]
     fn crossing_snaps_only_to_the_bank_it_approaches() {
         let edge = [0.0, 10.0, 0.8, 0.6, 100.0, 0.0, 46.0];
-        let pad = landing(&edge, 46.0, 32.0, -60.0, 80.0).unwrap();
+        let pad = landing(std::iter::once(edge), 46.0, 32.0, -60.0, 80.0).unwrap();
         assert_eq!(pad, [40.0, 40.0, 0.8, 0.6, 0.0, 0.0, 0.0]);
-        assert!(landing(&edge, 46.0, 32.0, 60.0, -80.0).is_none());
-        assert!(landing(&edge, 46.0, 32.0, 80.0, 60.0).is_none());
-        assert!(landing(&edge, 70.0, 0.0, -60.0, 80.0).is_none());
+        assert!(landing(std::iter::once(edge), 46.0, 32.0, 60.0, -80.0).is_none());
+        assert!(landing(std::iter::once(edge), 46.0, 32.0, 80.0, 60.0).is_none());
+        assert!(landing(std::iter::once(edge), 70.0, 0.0, -60.0, 80.0).is_none());
     }
 }

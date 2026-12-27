@@ -467,11 +467,10 @@ fn step_walker_inner(
         let hit = cast.and_then(|(mut far, cell)| {
             if refine && (cell != foot.surf_cell || surf_gen != foot.surf_gen) {
                 let kind = surface_kind_at(ground, cell);
-                let mat = material(kind);
                 foot.surf_cell = cell;
                 foot.surf_gen = surf_gen;
                 foot.rubble = rubble(kind);
-                foot.laid = (!foot.rubble).then_some(mat);
+                foot.laid = (!foot.rubble).then_some(kind);
                 foot.sheltered = None;
             }
             if refine
@@ -508,7 +507,7 @@ fn step_walker_inner(
             continue;
         }
         live.on += 1;
-        let contact = if surface.is_some() {
+        let contact = if surface.is_some() && foot.laid != Some(crate::bay::road::PAVING) {
             let v = b.speed_at(r);
             road_contact(ground, hit_cell, fx, fz, [v[0] * h, v[2] * h])
         } else {

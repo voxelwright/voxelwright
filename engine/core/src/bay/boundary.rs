@@ -349,7 +349,7 @@ pub(super) fn curb_rows(
     rows: &mut Vec<Run>,
 ) -> CurbOutcome {
     let road_top8 = curb.base_top4 * 2;
-    let pave_top8 = road_top8 + 8;
+    let pave_top8 = curb.pave_top4 * 2;
     let y_lo = road_top8.div_euclid(8).min(c.g).max(low_y);
     let y_hi = (pave_top8 - 1).div_euclid(8).max(c.g + c.kerb).min(low_y + SIDE as i32 - 1);
     if y_lo > y_hi {
@@ -398,9 +398,11 @@ pub(super) fn curb_rows(
         let mut bits = 0u8;
         for sx in 0..8 {
             let px = x as f32 + (sx as f32 + 0.5) * 0.125;
-            let is_pave = match curb.pack_idx {
-                None => signed_distance_in_slice(kerbs, px, pz).map_or(c.kerb > 0, |d| d >= 0.0),
-                Some(pi) => packs[pi as usize].unkerbed_road_at(px, pz).map_or(c.kerb > 0, |r| r <= 0.5),
+            let p = &packs[curb.pack_idx as usize];
+            let is_pave = if curb.surveyed {
+                signed_distance_in_slice(kerbs, px, pz).map_or(c.ground == curb.pave_kind, |d| d + p.return_offset(px, pz, d) >= 0.)
+            } else {
+                p.unkerbed_road_at(px, pz).map_or(c.ground == curb.pave_kind, |r| r <= 0.5)
             };
             if is_pave {
                 bits |= 1 << sx;

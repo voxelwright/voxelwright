@@ -2280,6 +2280,10 @@ fn a_hedge_bed_is_rounded_plants_and_not_a_flat_topped_box() {
 }
 
 fn take_kerbs(polys: &[(bool, Vec<[i32; 2]>)]) -> i32 {
+    kerb_payload(polys, &[])
+}
+
+fn kerb_payload(polys: &[(bool, Vec<[i32; 2]>)], extra: &[u8]) -> i32 {
     let total_verts: i32 = polys.iter().map(|(_, pts)| pts.len() as i32).sum();
     let mut bytes = Vec::new();
     for w in [0x4252_454bi32, 1, polys.len() as i32, total_verts] {
@@ -2295,8 +2299,162 @@ fn take_kerbs(polys: &[(bool, Vec<[i32; 2]>)]) -> i32 {
             bytes.extend((((w[1][1] - w[0][1]) * 4) as i16).to_le_bytes());
         }
     }
+    bytes.extend_from_slice(extra);
     unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), room(bytes.len()), bytes.len()); }
     kerbs()
+}
+
+#[test]
+fn pavement_contact_reproduces_a_grade_and_respects_live_cells_and_origins() {
+    reset();
+    STATE.with(|s| *s.room.borrow_mut() = pack());
+    assert_eq!(load(), 1);
+    for x in 50..160 {
+        let z = 118;
+        let y = ground(x, z) + 1;
+        assert_eq!(kind_single(x, y, z), road::PAVING);
+        let (h, _) = road::profile_on(road::PAVING, [x, y, z], 0.8, 0.3).unwrap();
+        assert!((h - (102.0 + (x as f32 + 0.3) * 0.2)).abs() < 0.001, "{x}: {h}");
+        for wrong in [road::PAVING | RUBBLE, kind(CONCRETE, grey(6)), kind(WOOD, OWN)] {
+            assert!(road::profile_on(wrong, [x, y, z], 0.8, 0.3).is_none());
+        }
+        for off in [-1, 1] {
+            assert!(road::profile_on(road::PAVING, [x, y + off, z], 0.8, 0.3).is_none());
+        }
+        crate::world_source::set_origin(64, 32, 128);
+        let moved = road::profile_on(road::PAVING, [x - 64, y - 32, z - 128], 0.8, 0.3);
+        crate::world_source::set_origin(0, 0, 0);
+        assert_eq!(moved.unwrap().0 + 32., h);
+    }
+    reset();
+}
+
+#[test]
+fn the_painted_crossing_drops_the_voxel_cap_and_shoe_together_even_after_a_late_load() {
+    let edges = [(false, vec![[0, 100], [600, 100]])];
+    let mut ends = b"CW01".to_vec();
+    for n in [1_i32, 0, 110, 96, 110, 20] { ends.extend(n.to_le_bytes()); }
+    let mut before = None;
+    for cooked in [false, true] {
+        for late in [false, true] {
+            reset();
+            if !late { assert_eq!(kerb_payload(&edges, &ends), 1); }
+            STATE.with(|s| *s.room.borrow_mut() = pack());
+            if cooked {
+                assert!(cook(false) > 0);
+                STATE.with(|s| *s.room.borrow_mut() = s.cooked.borrow().clone());
+            }
+            assert_eq!(load(), 1);
+            if late { assert_eq!(kerb_payload(&edges, &ends), 1); }
+            let mut profile = Vec::new();
+            for z in 97..=129 {
+                let x = 110;
+                let top = footing(x, z).0;
+                let laid = kind_single(x, top - 1, z);
+                if z >= 100 { assert_eq!(laid, road::PAVING); }
+                let (h, _) = road::profile_on(laid, [x, top - 1, z], 0.5, 0.5).unwrap();
+                assert!((h - surface4(x, z) as f32 * 0.25).abs() < 0.23);
+                assert!((h - top as f32).abs() <= 0.59);
+                profile.push(h);
+            }
+            assert!((profile[4] - profile[1]).abs() < 0.08);
+            assert!((profile[30] - profile[4]) > 1.);
+            assert!(profile.windows(2).all(|p| (p[1] - p[0]).abs() < 0.09));
+            if let Some(v) = &before { assert_eq!(&profile, v); }
+            before = Some(profile);
+            assert_eq!(kerb_payload(&edges, &ends[..ends.len()-1]), -1);
+            assert_eq!(footing(110, 101).0, ground(110, 101) + 1);
+            assert_eq!(take_kerbs(&edges), 1);
+            assert_eq!(footing(110, 101).0, ground(110, 101) + 2);
+            assert_eq!(take_kerbs(&[]), 0);
+            assert_eq!(surface4(110, 101), 124 * 4);
+        }
+    }
+    reset();
+}
+
+#[test]
+fn a_raster_only_crossing_has_a_flush_mouth_but_a_drive_has_no_warning_pad() {
+    let mut ends = b"CW01".to_vec();
+    for n in [1_i32, 1, 110, 92, 110, 20, 920, 400, 1040, 400] {
+        ends.extend(n.to_le_bytes());
+    }
+    reset();
+    STATE.with(|s| *s.room.borrow_mut() = pack());
+    assert_eq!(load(), 1);
+    assert_eq!(footing(110, 101).0, ground(110, 101) + 2);
+    assert_eq!(kerb_payload(&[], &ends), 0);
+    let packet = sidewalks::bay_sidewalks(180, 100);
+    let words = sidewalks::bay_sidewalk_words();
+    assert!(words > 261);
+    let records = unsafe { std::slice::from_raw_parts(packet, words) };
+    let edges = records[261..records[4] as usize].chunks_exact(7).collect::<Vec<_>>();
+    for x in [110, 245] {
+        assert_eq!(footing(x, 101).0, ground(x, 101) + 1);
+        assert_eq!(footing(x + 34, 101).0, ground(x + 34, 101) + 2);
+        let cut = edges.iter().find(|e| (e[0] + records[0] - x as f32).abs() < 1. && e[4] == 0.).unwrap();
+        assert!((cut[1] + records[1] - 100.).abs() < 1.);
+        assert_eq!(cut[6] == 0., x == 110);
+    }
+    assert_eq!(take_kerbs(&[]), 0);
+    assert_eq!(footing(110, 101).0, ground(110, 101) + 2);
+    reset();
+}
+
+#[test]
+fn a_walk_cut_into_a_bank_stays_on_grade_to_its_last_cell() {
+    let mut bytes = pack();
+    let classes = 64 + 65 * 65 * 2 + 128 * 128 * 2;
+    for j in 23..30 {
+        for i in 12..38 {
+            bytes[classes + j * 128 + i] = if j < 26 { YARD } else { GRASS_HERE };
+        }
+    }
+    // A 20% street. Starting two metres back, a steep bank rises
+    // through the support of the street spline. Only the soft ground
+    // should climb the bank.
+    for j in 12..=18 {
+        for i in 6..=18 {
+            let at = 64 + (j * 65 + i) * 2;
+            let h = 100 + i * 2 + (j - 12) * 6;
+            bytes[at..at + 2].copy_from_slice(&(h as i16).to_le_bytes());
+        }
+    }
+    reset();
+    STATE.with(|s| *s.room.borrow_mut() = bytes);
+    assert_eq!(load(), 1);
+    let edges = [(false, vec![[0, 100], [600, 100]])];
+    assert_eq!(take_kerbs(&edges), 1);
+    for x in 95..130 {
+        assert_eq!(top(x, 117), road::PAVING);
+        assert_eq!(material(top(x, 118)), GRASS);
+        let sample = |z| road::profile_on(road::PAVING, [x, footing(x,z).0 - 1, z], 0.5, 0.5).unwrap().0;
+        assert!((sample(117) - sample(107) - 0.14).abs() < 0.07);
+        assert!(ground(x, 149) > ground(x, 117) + 10);
+    }
+    assert_eq!(take_kerbs(&[]), 0);
+    assert_ne!(top(110, 117), road::PAVING);
+    reset();
+}
+
+#[test]
+fn an_isolated_hole_in_the_unmeasured_paving_closes_without_erasing_a_verge() {
+    let mut bytes = pack();
+    let classes = 64 + 65 * 65 * 2 + 128 * 128 * 2;
+    for (x, z, len, cover) in [(22, 25, 1, GRASS_HERE), (22, 29, 1, YARD), (44, 25, 5, GRASS_HERE)] {
+        bytes[classes + z * 128 + x..][..len].fill(cover);
+    }
+    reset();
+    STATE.with(|s| *s.room.borrow_mut() = bytes);
+    assert_eq!(load(), 1);
+    let edges = [(false, vec![[0, 100], [600, 100]])];
+    assert_eq!(take_kerbs(&edges), 1);
+    assert_eq!(top(112, 127), road::PAVING);
+    assert_ne!(top(112, 147), road::PAVING, "yard continues at the back");
+    assert_ne!(top(232, 127), road::PAVING, "a planted strip is wider than one raster cell");
+    assert_eq!(take_kerbs(&[]), 0);
+    assert_ne!(top(112, 127), road::PAVING);
+    reset();
 }
 
 #[test]
@@ -2892,7 +3050,10 @@ fn broad_road_cuts_skip_fine_caps_and_preserve_intact_grading() {
     assert!(intact_pave_fine > 20, "non-asphalt pavement columns must keep smooth fine grading ({intact_pave_fine})");
 
     // 2. L0 `Edit::Boxes` cut through the diagonal kerb (x in 80..92, z in 94..106) leaves zero floating kerb slivers.
-    let kerb_box = BoxRun { x0: 80, x1: 92, y0: 110, y1: 120, z0: 94, z1: 106, kind: 0 };
+    // Clear through the highest *actual* course. The fitted crossfall
+    // can put a whole unedited concrete cell at the old exclusive y=120.
+    let over = (94..106).flat_map(|z| (80..92).map(move |x| ground(x, z) + 2)).max().unwrap();
+    let kerb_box = BoxRun { x0: 80, x1: 92, y0: 110, y1: over, z0: 94, z1: 106, kind: 0 };
     let mut kerb_cut = Scratch::new();
     kerb_cut.finer = true;
     fill(&mut kerb_cut, 1, 1, 1, 0, &[Edit::Boxes(vec![kerb_box])]);
@@ -3695,11 +3856,11 @@ fn a_wheel_rolls_on_the_smooth_deck_of_a_bridge_told_by_its_shapes() {
         let (x, z) = (5000.0 - 180.0 + i as f32 * 0.093, 5000.0 - 90.0 + i as f32 * 0.041);
         let (cx, cz) = (x.floor() as i32, z.floor() as i32);
         let Some(y) = (60..120).rev().find(|&y| kind_single(cx, y, cz) != 0) else { panic!("no deck at {x}, {z}") };
-        let laid = material(kind_single(cx, y, cz));
+        let laid = kind_single(cx, y, cz);
         let (h, runoff) = road::profile_on(laid, [cx, y, cz], x - x.floor(), z - z.floor()).expect("the deck");
         assert!((h - truth(x, z)).abs() < 0.02, "at {x}, {z}: {h} is no {}", truth(x, z));
         assert!((-0.06..-0.03).contains(&runoff), "a grade of 3 in 100 sheds some water: {runoff}");
-        met[match laid { ASPHALT => 0, PLASTER => 1, CONCRETE => 2, other => panic!("a roadway of {other}") }] += 1;
+        met[match material(laid) { ASPHALT => 0, PLASTER => 1, CONCRETE => 2, other => panic!("a roadway of {other}") }] += 1;
         // (Within a millimetre of a tie the next one is as near.)
         if (truth(cx as f32 + 0.5, cz as f32 + 0.5) - (y + 1) as f32).abs() > 0.49 {
             continue;
@@ -3707,10 +3868,10 @@ fn a_wheel_rolls_on_the_smooth_deck_of_a_bridge_told_by_its_shapes() {
         for off in [-4, -3, -2, -1, 1, 2] {
             assert!(road::profile_on(laid, [cx, y + off, cz], x - x.floor(), z - z.floor()).is_none(), "the cell {off} from its top at {x}, {z}");
         }
-        assert!(road::profile_on(STEEL, [cx, y, cz], 0.5, 0.5).is_none(), "a rail is no roadway");
+        assert!(road::profile_on(kind(STEEL, OWN), [cx, y, cz], 0.5, 0.5).is_none(), "a rail is no roadway");
     }
     assert!(met[0] > 3000 && met[1] > 50 && met[2] > 50, "{met:?} places on the blacktop, on paint and on joints");
-    assert!(road::profile_on(ASPHALT, [5000, 89, 5120], 0.5, 0.5).is_none(), "beside the deck");
+    assert!(road::profile_on(kind(ASPHALT, OWN), [5000, 89, 5120], 0.5, 0.5).is_none(), "beside the deck");
     STATE.with(|st| state_with_mut(&st.heroes, |h| h.clear()));
     landmarks::drop_pack(9004);
     clear();
@@ -6574,6 +6735,7 @@ fn broadleaf_trees_stay_grounded_at_l0_and_l1_and_never_float_at_landmark_edges(
         fixtures: Vec::new(),
         fixtures_near: PatchIndex::default(),
         skybridges: Vec::new(),
+        walk_grade: Vec::new(), walk_back: Vec::new(), landings: Default::default(), returns: Default::default(),
         restored_sidewalk: Vec::new(), walk_edits: Vec::new(), lot_edits: Default::default(),
         pw: 1, lows: vec![100], highs: vec![200], bw: 1,
         roofs: Vec::new(), roof_boxes: Vec::new(),
@@ -6654,6 +6816,7 @@ fn clean_ground_heals_road_and_plaza_sinkholes_but_keeps_hills_and_tunnels() {
         verts: Vec::new(), edge_len: Vec::new(), segments: Vec::new(), trunks: Vec::new(),
         near: PatchIndex::default(), stems: PatchIndex::default(),
         fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
+        walk_grade: Vec::new(), walk_back: Vec::new(), landings: Default::default(), returns: Default::default(),
         skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), lot_edits: Default::default(), pw: 1, lows: vec![10], highs: vec![200], bw: 1,
         roofs: Vec::new(), roof_boxes: Vec::new(),
     };
@@ -6703,6 +6866,7 @@ fn level_street_mounds_flattens_compact_lumps_without_potholes_and_preserves_sf_
             verts: Vec::new(), edge_len: Vec::new(), segments: Vec::new(), trunks: Vec::new(),
             near: PatchIndex::default(), stems: PatchIndex::default(),
             fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
+        walk_grade: Vec::new(), walk_back: Vec::new(), landings: Default::default(), returns: Default::default(),
             skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), lot_edits: Default::default(), pw: 1, lows: vec![10], highs: vec![200], bw: 1,
             roofs: Vec::new(), roof_boxes: Vec::new(),
         }
@@ -7111,6 +7275,7 @@ fn clean_sidewalks_restores_unkerbed_wide_street_sidewalks_and_keeps_kerbs_and_a
         under_leaf_road: Vec::new(), walls: Vec::new(), buildings, verts, edge_len, segments: Vec::new(), trunks: Vec::new(),
         near: PatchIndex::default(), stems: PatchIndex::default(),
         fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
+        walk_grade: Vec::new(), walk_back: Vec::new(), landings: Default::default(), returns: Default::default(),
         skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), lot_edits: Default::default(), pw: 1, lows: vec![100], highs: vec![200], bw: 1,
         roofs: Vec::new(), roof_boxes: Vec::new(),
     };

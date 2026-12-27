@@ -187,3 +187,24 @@ test('cutting a surveyed island keeps its original winding and only the retained
   assert.deepEqual(runs.map(r => r.pts), [[[3200, 800], [2000, 800]], [[1200, 800], [0, 800]]])
   assert.throws(() => kerbsOf([{ kerbs: [kerbs[0]] }]), /invalid surveyed kerb part count/)
 })
+
+test('a blind recess keeps a continuous footway and a vehicle mouth, a through street stays open', () => {
+  const kerb = { id: 1, line: [[0, 0], [120, 0], [120, 18], [154, 18], [154, 0], [320, 0]], road: 'right' }
+  const [drive] = kerbsOf([{ roads: [], kerbs: [kerb] }])
+  assert.deepEqual(drive.pts, [[0, 0], [480, 0], [616, 0], [1280, 0]])
+  assert.deepEqual(drive.mouths, [[480, 0, 616, 0]])
+  const [street] = kerbsOf([{ roads: [{ id: 'a/1/2', line: [[137, -40], [137, 90]] }], kerbs: [kerb] }])
+  assert.equal(street.pts.length, kerb.line.length)
+  assert.deepEqual(street.mouths, [])
+})
+
+test('crossings in cells and driveways in quarter cells precede optional sidewalk widths', () => {
+  const edge = { pts: [[0, 0], [240, 0]], widths: [24, 0], mouths: [[40, 0, 156, 0]] }
+  const bytes = kerbsBytes([edge], [{ a: [10, -80], b: [10, 2] }])
+  const section = bytes.indexOf('CW01')
+  assert.equal(section, 32)
+  assert.deepEqual(Array.from({ length: 10 }, (_, i) => bytes.readInt32LE(section + 4 + 4 * i)),
+    [1, 1, 10, -80, 10, 2, 40, 0, 156, 0])
+  assert.equal(bytes.toString('ascii', section + 44, section + 48), 'SW01')
+  assert.deepEqual([...bytes.subarray(section + 48)], [24, 0])
+})
