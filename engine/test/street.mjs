@@ -410,7 +410,7 @@ if (parts.includes('marks')) {
 }
 
 if (parts.includes('walks')) {
-  const { audit } = await import('../sf/sidewalk-audit.mjs')
+  const { audit, read: contact } = await import('../sf/sidewalk-audit.mjs')
   const { stats: m, count } = audit(dist)
   const mm = x => x.toFixed(2) + ' mm'
   console.log('walks: original, unedited fine tiles in the deployed city')
@@ -464,6 +464,34 @@ if (parts.includes('walks')) {
   const stair = api.world_road_top(x, z, foot)
   check(foot > 1 && Math.abs(foot - stair) < 0.01 && (api.top_at(Math.floor(x), Math.floor(z)) & 15) === 7,
     `street reconstruction leaves a raised tread at its voxel height (${mm(100 * Math.abs(foot - stair))} error)`)
+
+  // Opposing roads climb either side of a 3.34 m divider. The first
+  // stretch has planting pockets, the last 3 m has two clear walks.
+  // Check each against its *own* road, never across the retaining wall.
+  area(501910, 709452, 600)
+  const length = Math.hypot(55, 678), u = 55 / length, v = 678 / length
+  let lanes = 0, open = 0, pairs = 0, step = 0, offset = 0
+  for (let s = 380; s <= 465; s++) {
+    const at = d => contact(api, 501883 + s * u - d * v, 708999 + s * v + d * u)
+    const low = at(-2), high = at(36)
+    if (low.road && high.road && high.h - low.h > 18) lanes++
+    for (const [road, from] of [[low, 2], [high, 20]]) {
+      let last
+      for (let d = from; d <= from + 12; d++) {
+        const p = at(d)
+        if (!p.walk || p.h === undefined || road.h === undefined) { last = undefined; continue }
+        if (s >= 435) open++
+        if (last !== undefined) {
+          pairs++
+          step = Math.max(step, Math.abs(p.h - last) * 100)
+        }
+        offset = Math.max(offset, Math.abs(p.h - road.h - 1) * 100)
+        last = p.h
+      }
+    }
+  }
+  check(lanes === 86 && pairs >= 1600 && open === 31 * 26 && step <= 25 && offset <= 50,
+    `two walks on a split-level street (${lanes}/86 sections, ${pairs} steps, ${open}/806 clear, worst step ${mm(step)}, level error ${mm(offset)})`)
 }
 
 if (parts.includes('shots')) {

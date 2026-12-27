@@ -2700,17 +2700,24 @@ fn two_full_width_walks_on_a_concrete_median_do_not_ramp_between_lanes() {
     }
     raw[cover + 128 * 20..cover + 128 * 27].fill(PAVEMENT);
     raw[cover + 128 * 27..cover + 128 * 39].fill(ROAD);
+    // A half-metre bed in the upper walk must not pull the lower
+    // walk uphill, even on the approach just before the bed.
+    raw[cover + 128 * 24 + 60..cover + 128 * 24 + 64].fill(GRASS_HERE);
     let edges = [(false, vec![[10, 100], [630, 100]]), (false, vec![[630, 134], [10, 134]])];
     assert_eq!(take_kerbs(&edges), 2);
     STATE.with(|s| *s.room.borrow_mut() = raw);
     assert!(cook(false) > 0);
     STATE.with(|s| *s.room.borrow_mut() = s.cooked.borrow().clone());
     assert_eq!(load(), 1);
-    for x in 300..340 {
+    for x in 280..340 {
         for (road, edge, side) in [(98, 100, 1), (136, 133, -1)] {
             let lane = surface4(x, road);
             for d in 1..=14 {
                 let z = edge + d * side;
+                if (300..320).contains(&x) && (120..125).contains(&z) {
+                    assert_eq!(street_probe(x, z)[1] as u8 & 7, GRASS_HERE);
+                    continue;
+                }
                 let walk = surface4(x, z);
                 assert_eq!(street_probe(x, z)[1] as u8 & 7, PAVEMENT);
                 assert!((walk - lane - 4).abs() <= 2, "({x}, {z}) lane {lane}, walk {walk}");

@@ -96,7 +96,10 @@ impl Pack {
                 .map_or(0, |q| i32::from(q.upper) - i32::from(self.walk_grade[i]))
         };
         let row = |i| (10 - u) * split(i) + u * split(i + 1);
-        (10 - v) * row(k) + v * row(k + w) > 4800
+        // A taper still needs a finished edge while its two planes
+        // differ by over one 25 mm contour. Otherwise the last metre
+        // presents two adjacent paving slabs at different heights.
+        (10 - v) * row(k) + v * row(k + w) > 100 * (32 / 4)
     }
 
     // Reuse the editable eight-by-eight cut that trims an ordinary
@@ -150,7 +153,7 @@ impl Pack {
 #[derive(Clone, Copy)]
 pub(super) struct Face {
     pub(super) knot: u16,
-    pub(super) paved: bool,
+    pub(super) paving: Option<u8>,
     pub(super) nx: f32,
     pub(super) nz: f32,
     pub(super) d: f32,
@@ -187,12 +190,12 @@ fn section(faces: &[Face]) -> Option<(Face, Face)> {
     let width = a.d + b.d;
     // Opposite *sides of one street* have a negative sum. Also leave
     // islands at a single level and open land between blocks alone.
-    // Two facing walks can each be up to 2 m wide before the
-    // opposing asphalt probe runs out. Across a wider strip require
-    // positive evidence of concrete from both approaches. A planted
-    // bank or a flight of steps can have the same relief.
+    // The opposing asphalt probe can see two walks up to 2 m each.
+    // On wider islands require at least three half-metre concrete
+    // samples. A planting hole can interrupt the strip without ending
+    // the wall. Neither stairs nor a narrow lip on a bank qualify.
     if !(3.5..=40.).contains(&width)
-        || (width > 32. && !(a.paved && b.paved))
+        || (width > 32. && a.paving? + b.paving? < 3)
         || a.weight.min(b.weight) < 0.005
         || (a.grade - b.grade).abs() < 1.75
     {
