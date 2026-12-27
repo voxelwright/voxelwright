@@ -5,6 +5,7 @@ import { cpSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, read
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
+import { BUILDING_INPUTS } from '../page/building-inputs.ts'
 import { bindBuildings } from '../sf/building-release.mjs'
 import { packFaces, readFaces } from '../sf/far/codec.mjs'
 import { boxOf, changedTowers, notSurvey, numberAt, readFarDelta, roofsOf, splice, tilesOf } from '../sf/far/delta.mjs'
@@ -205,7 +206,7 @@ for (const [name, place] of Object.entries(WAYS)) test(`merge into a release of 
     place(s.staged, from)
     const pointer = { release: s.source, manifest: `releases/${s.source}/manifest.json` }, manifest = structuredClone(s.manifest)
     const far = bands && readFarDelta(s.choose(`${out}-choice`, bands), from, manifest)
-    bindBuildings(join(s.dir, out), pointer, manifest, sha('rules'), far)
+    bindBuildings(join(s.dir, out), pointer, manifest, { rulesSha256: sha('rules'), coreSha256: sha('core'), serverCoreSha256: sha('full core'), placesSha256: sha('places.json'), inputs: Object.fromEntries(BUILDING_INPUTS.map((name) => [name, sha(name)])) }, far)
     return { pointer, manifest, dir: join(s.dir, out, dirname(pointer.manifest)) }
   }
   const { pointer, manifest, dir } = bind('a', raised), written = readFileSync(join(dir, 'manifest.json'))

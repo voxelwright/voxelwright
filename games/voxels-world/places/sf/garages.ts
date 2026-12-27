@@ -169,8 +169,8 @@ export interface Bay {
 
 /** Smallest room a car is worked on in (metres): a K3 is 4.7 m by 1.9 m, with room round it to walk and to turn. */
 export const BAY_LEAST = { width: 4.6, depth: 7, height: 3 } as const
-/** The widest and tallest a door is (cells). */
-const DOOR_WIDE = 42, DOOR_HIGH = 32
+/** Door width range and maximum height, in cells. */
+const DOOR_WIDE = 42, DOOR_MIN = 36, DOOR_HIGH = 32
 /** How far in front of the door its trim is cleared (cells): a car's mirrors, and the awning over a shop. */
 const ENTRY_CLEAR = 14
 
@@ -204,7 +204,7 @@ function measureBay(site: GarageSite, land: InteriorLand & GuardedLand & { feet_
   const why = bayRefusal({ fit }, land)
   if (why) { refused(why); return null }
   const W = Math.round(fit.widthM * M), H = Math.round(fit.heightM * M), D = Math.round(fit.depthM * M), mid = Math.round(W / 2)
-  const half = Math.min(DOOR_WIDE / 2, mid - 3), high = Math.min(H - 5, DOOR_HIGH)
+  const high = Math.min(H - 5, DOOR_HIGH)
   // (All four corners: a room at an angle to the grid reaches past the two it is measured by.)
   const corners = [toWorld(fit, -2, -ENTRY_CLEAR - 2), toWorld(fit, W + 2, -ENTRY_CLEAR - 2), toWorld(fit, -2, D + 2), toWorld(fit, W + 2, D + 2)]
   const xs = corners.map((c) => c[0]), zs = corners.map((c) => c[1])
@@ -252,11 +252,17 @@ function measureBay(site: GarageSite, land: InteriorLand & GuardedLand & { feet_
     }
     return false
   }
-  for (const shift of [0, 5, -5, 10, -10, 15, -15, 20, -20, 25, -25, 30, -30]) {
-    const lane = mid + shift
-    if (lane - half < 3 || lane + half > W - 3) continue
-    const bay: Bay = { site, fit, door: { left: lane - half, right: lane + half, high }, lane, box }
-    if (!wayInCached(bay)) return bay
+  // Keep each door that already fits. Where a post rules out all those
+  // lanes, a narrower opening can fit beside it with both jambs intact.
+  const full = Math.min(DOOR_WIDE / 2, mid - 3)
+  for (const narrow of [false, true]) {
+    for (const shift of [0, 5, -5, 10, -10, 15, -15, 20, -20, 25, -25, 30, -30]) {
+      const lane = mid + shift
+      const half = Math.min(full, lane - 3, W - lane - 3)
+      if ((half < full) !== narrow || half * 2 < DOOR_MIN) continue
+      const bay: Bay = { site, fit, door: { left: lane - half, right: lane + half, high }, lane, box }
+      if (!wayInCached(bay)) return bay
+    }
   }
   return null
 }

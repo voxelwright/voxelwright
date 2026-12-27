@@ -32,7 +32,7 @@ export function createResidency(
   env: StreamContext, { where }: ManifestSource, worker: WorkerPort, { tileBuild }: CoreCache,
   { acquireTile, tileCache: { isBreadcrumbTile } }: Tiles, tally: Tally, opened: Core[],
   bridgesReady: (core: object) => Promise<void>,
-  packs: Pick<StaticPacks, 'landmarkDemandBoxes' | 'getLandmarkPack'>,
+  packs: Pick<StaticPacks, 'landmarkDemandBoxes' | 'getLandmarkPack' | 'buildingInputs'>,
 ) {
   const { HOLD } = env
   const { fromPage } = worker
@@ -113,13 +113,15 @@ export function createResidency(
         const again = loaded!.get(id)
         if (again && again.step <= wantStep) { again.used = stamp; return }
         const bytes = await packs.getLandmarkPack(id, wantStep)
+        // (A stand-in for it is no landmark: a rebuilt city is not made without the one it is bound to.)
+        if (!bytes && packs.buildingInputs) throw new Error(`landmark ${id} did not load, and this city is bound to it`)
         if (!bytes) return
         try {
           if (retired.has(core)) return
           const latest = loaded!.get(id)
           if (latest && latest.step <= wantStep) { latest.used = stamp; return }
           const c = core as Core
-          streamLandmarksInto(c, bytes, wantStep)
+          streamLandmarksInto(c, bytes, wantStep, !!packs.buildingInputs)
           try { c.bay_room(0); c.bay_trim_lean?.() } catch { /* ignore */ }
           loaded!.set(id, { step: wantStep, used: stamp })
         } finally {
@@ -206,8 +208,11 @@ export function createResidency(
       if (a1 > lmx1) lmx1 = a1
       if (b1 > lmz1) lmz1 = b1
     }
+    let landmarks: 'coming' | 'had' | Error = 'coming'
     const landmarksReady = ensureLandmarksForRegion(core, lmx0, lmz0, lmx1, lmz1, cell, stamp, mine, levels)
-      .catch(() => false)
+      .then((had) => { landmarks = 'had'; return had }, (e: Error) => { landmarks = e; return false })
+    /** What keeps a rebuilt city's ground from being had, though its tiles are: an ordinary one goes on without. */
+    const lacks = () => (packs.buildingInputs && landmarks !== 'had' ? landmarks : null)
     coming.push(landmarksReady)
     // Pre-evict oldest unwanted tiles of this level BEFORE loading incoming packs so Wasm linear memory
     // reuses freed Pack memory instead of growing to hold old + new packs simultaneously (#255).
@@ -269,6 +274,8 @@ export function createResidency(
                 }
               }
               await landmarksReady
+              const lacking = lacks()
+              if (lacking instanceof Error) throw lacking
               if (mine!.get(key) !== entry) {
                 if (!mine!.has(key) && resting.get(key) === Infinity) resting.delete(key)
                 return false
@@ -315,7 +322,7 @@ export function createResidency(
     }
     if (retired.has(core)) return 'failed'
     if (late) for (const { key } of keysOf(x0, z0, x1, z1, level, size)) { const t = mine.get(key); if (t && !t.ready && rest) resting.set(key, Infinity) }
-    why ??= wanted.some((t) => t.failed) ? 'failed' : late && wanted.some((t) => !t.ready) ? 'slow' : null
+    why ??= wanted.some((t) => t.failed) || lacks() instanceof Error ? 'failed' : late && (lacks() || wanted.some((t) => !t.ready)) ? 'slow' : null
     trimCoreTiles(core, mine, level, keep[level], stamp)
     return why
   }

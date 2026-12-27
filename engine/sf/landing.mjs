@@ -23,6 +23,7 @@ import { createHash } from 'node:crypto'
 import { brotliCompressSync, constants } from 'node:zlib'
 import { kerbsBytesIn } from './kerbs.mjs'
 import { rulesFile } from './place-rules.mjs'
+import { BUILDING_INPUTS } from '../page/building-inputs.ts'
 import { marksBytes, marksIn, squaresBytes } from './marks.mjs'
 import { unseen } from '../page/landing-view.ts'
 import { place } from '../runtime/utm.ts'
@@ -127,7 +128,12 @@ function brotliCopy(body, brCache, quality) {
 export function writeLanding({ out, realm, scripts, pointer, manifest, graphs, brCache = null, quality = 11 }) {
   const dest = join(out, 'landing')
   rmSync(dest, { recursive: true, force: true })
-  const put = (path, body) => putLandingFile(dest, path, body, { brCache, quality })
+  // (What it keeps of the files rebuilt buildings are bound to, by digest: its page takes these and no others, page/bay/packs.ts.)
+  const cut = {}
+  const put = (path, body) => {
+    if (path.startsWith('bay/') && BUILDING_INPUTS.includes(path.slice(4))) cut[path.slice(4)] = createHash('sha256').update(body).digest('hex')
+    putLandingFile(dest, path, body, { brCache, quality })
+  }
   const copy = (from, path) => put(path, readFileSync(from))
   const [ax, , az] = realm.arrive.at
   // What the view sees (page/landing-view.ts), from the far model's wedge; without one, all round.
@@ -163,6 +169,8 @@ export function writeLanding({ out, realm, scripts, pointer, manifest, graphs, b
   const heroes = JSON.parse(readFileSync(join(out, 'bay/heroes.json'), 'utf8'))
   const shown = heroes.filter((h) => { const p = place(...h.at); return landmarkShown(h, Math.hypot(p.x - ax, p.z - az)) })
   put('bay/landmarks.bin', landmarksOf(readFileSync(join(out, 'bay/landmarks.bin')), new Set(shown.map((h) => h.sort))))
+
+  if (manifest.buildings) realm = { ...realm, bay: { ...realm.bay, cut } }
 
   // ── The city: the pointer, the manifest, the tiles and names round the arrival, the far model's landing cut ──
   const rel = dirname(pointer.manifest), from = join(out, 'sf', rel)

@@ -12,6 +12,7 @@
 // release's orphans. An interrupted update leaves the old release whole.
 //
 // Yield to near terrain before each foreground object or the handoff to the browser’s transfer scheduler.
+import { BUILDING_INPUTS, boundFiles, inputsWhole, type Buildings } from './building-inputs.ts'
 import { FINEST_BAND, FINEST_BAND_MAX, PHONE_DETAIL_MAX } from './far-stream.ts'
 import { backgroundPlace, discardTransfer } from './background-place.ts'
 import { fetchWireCopy, readStored } from './stored.ts'
@@ -28,7 +29,7 @@ interface Library { index: Rec; objects: Record<string, Rec> }
 interface Inventory { objects: Rec[]; manifestBytes: number; wire: number }
 /** The parts of a release manifest (sf/release.md) a plan reads. */
 export interface Manifest {
-  buildings?: { version: number; rulesSha256: string }
+  buildings?: Partial<Buildings>
   names?: Record<string, Rec>
   life?: Library
   cars?: Library
@@ -83,10 +84,16 @@ function* cityFiles(manifest: Manifest, release: string, base: URL): Generator<R
 function installedRules(manifest: Manifest, base: URL, files: Record<string, string>) {
   if (manifest.buildings === undefined) return null
   const hash = manifest.buildings?.rulesSha256
-  if (manifest.buildings?.version !== 1 || !/^[a-f0-9]{64}$/.test(hash) ||
+  if (manifest.buildings?.version !== 1 || !hash || !/^[a-f0-9]{64}$/.test(hash) ||
       files[new URL(`../../../bay/rules-${hash}.bin`, base).pathname] !== hash) {
     throw new Error('City inventory is missing the required building rules')
   }
+  const { inputs } = manifest.buildings
+  if (!inputsWhole(inputs)) throw new Error('City release does not name the files its buildings are bound to')
+  const named: Record<string, string | undefined> = { ...inputs, 'places.json': manifest.buildings.placesSha256 }
+  for (const name of [...BUILDING_INPUTS, 'places.json']) if (!named[name] || files[new URL(`../../../bay/${name}`, base).pathname] !== named[name]) throw new Error(`City inventory is missing the bound ${name}`)
+  // The same files, not kept twice, where the page asks first (page/bay/packs.ts `at`).
+  for (const [name, sha256] of Object.entries(boundFiles(manifest.buildings as Buildings))) files[new URL(`bay/${name}`, base).pathname] = sha256
   return hash
 }
 
@@ -438,7 +445,7 @@ export async function openInstalledCity() {
   ;(globalThis as InstalledCityScope).__vwInstalledCityFiles = null
   const tag = document.getElementById('realm')
   if (!tag?.textContent || !tileStore.enabled) return
-  let realm: { id?: string; release?: string; pinned?: unknown; street?: { life?: string; cars?: string }; bay?: { far?: { file?: string }[] }; packs?: unknown }
+  let realm: { id?: string; core?: string; release?: string; pinned?: unknown; street?: { life?: string; cars?: string }; bay?: { far?: { file?: string }[] }; packs?: unknown }
   try { realm = JSON.parse(tag.textContent) } catch { return }
   if (!realm?.id || !realm.release || !realm.pinned) return
   const record = await tileStore.place(realm.id)
@@ -447,12 +454,21 @@ export async function openInstalledCity() {
   const base = new URL(city.manifest, location.href)
   if (base.origin !== location.origin || !record.release || city.files[base.pathname] !== record.release) return
   // The current page may carry a different release. Upgrade old install
-  // records only from their own digest-checked copy of the manifest.
+  // records only from their own digest-checked copy of the manifest. Rebuilt
+  // buildings are always read there: this page may have come with another core
+  // than theirs, and then it opens its own city, since it could not play that one.
   let hash = city.buildingRules
-  if (hash === undefined) {
+  if (hash !== null) {
     const bytes = await readStored(record.release)
     if (!bytes) return
-    try { hash = installedRules(JSON.parse(new TextDecoder().decode(bytes)), base, city.files) } catch { return }
+    try {
+      const manifest = JSON.parse(new TextDecoder().decode(bytes)) as Manifest
+      hash = installedRules(manifest, base, city.files)
+      if (hash && manifest.buildings?.coreSha256 !== realm.core) {
+        console.warn('The downloaded city was built with another engine core than this page has, so the page opens its own. Update the download to play offline.')
+        return
+      }
+    } catch { return }
   }
   realm.pinned = { version: 1, release: record.release, manifest: base.pathname,
     rulesSha256: hash ?? installedPalette(base, city.files), ...(hash ? { buildings: 1 } : {}) }

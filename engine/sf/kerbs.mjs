@@ -514,7 +514,7 @@ export function kerbsBytes(polys, crossings = [], terrain) {
     for (const { a, b } of crossings) for (const x of [...a, ...b]) off = buf.writeInt32LE(Math.round(x), off)
     for (const mouth of mouths) for (const x of mouth) off = buf.writeInt32LE(x, off)
   }
-  const levels = terrain && kerbLevels(buf.subarray(0, off), terrain)
+  const levels = terrain && polys.length > 0 && kerbLevels(buf.subarray(0, off), terrain)
   const prefix = off
   if (widths) {
     off += buf.write('SW01', off)

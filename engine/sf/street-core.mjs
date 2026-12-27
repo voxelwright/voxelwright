@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { streamLandmarksInto } from '../page/bay/prepare.ts'
+import { boundFiles, checkBuildings } from '../page/building-inputs.ts'
 import { grid } from '../page/marks.ts'
 import { installMarks } from '../page/wasm.ts'
 import { place } from '../runtime/utm.ts'
@@ -24,16 +25,21 @@ export function streetCore(dist, { worker = false } = {}) {
   const manifest = join(sf, pointer.manifest), bytes = readFileSync(manifest)
   if (digest(bytes) !== pointer.release) throw Error('Stale city manifest')
   const { levels, buildings } = JSON.parse(bytes)
-  if ((pointer.buildings || buildings) && (pointer.buildings !== 1 || buildings?.version !== 1 ||
-    buildings.rulesSha256 !== pointer.rulesSha256)) throw Error('Building rules differ from the city release')
+  const bound = buildings === undefined && pointer.buildings === undefined ? null : checkBuildings(buildings, pointer)
   const level = levels.find(l => l.level === 0)
   const files = readdirSync(join(dist, 'assets')).filter(name => /^core-[a-f0-9]{8}\.wasm$/.test(name))
   if (files.length !== 1) throw Error('Expected one built SF core')
   const wasm = readFileSync(join(dist, 'assets', files[0])), hash = digest(wasm)
   if (files[0] !== 'core-' + hash.slice(0, 8) + '.wasm') throw Error('Stale SF core')
+  if (bound && hash !== bound.coreSha256) throw Error('Core differs from the building release')
   const api = new WebAssembly.Instance(new WebAssembly.Module(wasm), {}).exports
   api.bay_begin()
-  const load = file => readFileSync(join(dist, 'bay', file))
+  const expected = bound && boundFiles(bound)
+  const load = file => {
+    const b = readFileSync(join(dist, 'bay', file))
+    if (expected && digest(b) !== expected[file]) throw Error('Street input differs from the building release: ' + file)
+    return b
+  }
   const give = (call, buffer) => {
     const start = api.bay_room(buffer.length)
     new Uint8Array(api.memory.buffer, start, buffer.length).set(buffer)
