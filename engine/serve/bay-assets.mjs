@@ -114,6 +114,11 @@ export function createBayAssetsHandler({ root, ground, earth, send, streamFile }
       if (!['/bay/map.bin', '/bay/kerbs.bin', '/bay/bridges.bin', '/bay/landmarks.bin', '/bay/tunnels.bin', '/bay/rules.bin'].includes(url.pathname)) { send(res, 404, 'no road marks'); return true }
     }
     // Neighborhood storefronts & plazas (/bay/places.json), lazily compiled from sf/places-raw.json.br + brands.json + plazas.json.
+    // A city with rebuilt buildings is bound to its own.
+    if (url.pathname === '/bay/places.json' && ground?.places) {
+      done(ground.places().then((bytes) => send(res, 200, bytes, MIME_TYPES['.json']), (e) => { console.error(`no neighborhood places: ${e.message}`); send(res, 404, 'no neighborhood places') }))
+      return true
+    }
     if (url.pathname === '/bay/places.json') {
       bayPlaces ??= import('../sf/places.mjs').then((m) => m.buildPlaces())
       bayPlaces.then((made) => send(res, 200, made.bytes, MIME_TYPES['.json']), (e) => { bayPlaces = null; console.error(`no neighborhood places: ${e.message}`); send(res, 404, 'no neighborhood places') })
