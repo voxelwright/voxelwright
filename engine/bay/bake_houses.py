@@ -42,6 +42,7 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
+from shapely.geometry import LineString
 
 import bake_traits as bt
 import house_census as hc
@@ -280,12 +281,18 @@ def _sample_roof_stats(vs_list, base, top_grid, tstep, tw, tx0, tz0):
 
 
 # ── Tile reading with raw wall palette & roof pitch preservation ──
-def read_tile_outlines(release_root, pin, *, target_bounds=None):
+def read_tile_outlines(release_root, pin, *, target_bounds=None, expected_release=None):
     """Read raw `BAY1` L0 tiles covering `target_bounds` (or all tiles), preserving raw `wall`/`trim`, lidar roof stats, and ground grids."""
     root = Path(release_root).expanduser()
     pin_path = Path(pin).expanduser()
-    manifest_path = root / json.loads(pin_path.read_text())["manifest"]
-    level0 = next(v for v in json.loads(manifest_path.read_text())["levels"] if v["level"] == 0)
+    pointer = json.loads(pin_path.read_text())
+    if expected_release is not None and pointer.get("release") != expected_release:
+        raise ValueError("tile release differs from the building census")
+    manifest_path = root / pointer["manifest"]
+    manifest = manifest_path.read_bytes()
+    if expected_release is not None and hashlib.sha256(manifest).hexdigest() != expected_release:
+        raise ValueError("manifest digest differs from the pinned release")
+    level0 = next(v for v in json.loads(manifest)["levels"] if v["level"] == 0)
     tiles_map = level0["tiles"]
 
     if target_bounds is not None:
@@ -309,6 +316,8 @@ def read_tile_outlines(release_root, pin, *, target_bounds=None):
     for name in tile_names:
         tile = tiles_map[name]
         data = (manifest_path.parent / tile["path"]).read_bytes()
+        if expected_release is not None and hashlib.sha256(data).hexdigest() != tile.get("sha256"):
+            raise ValueError(f"tile {name} differs from the pinned manifest")
         h = struct.unpack_from("<16i", data)
         if h[0] != 0x31594142:
             raise ValueError("expected a raw BAY1 tile: " + tile["path"])
@@ -997,6 +1006,73 @@ def _decompose_rectilinear_wings(poly, rings, walls, bounds, nx, nz):
         w["wing_index"] = idx
         w["wing_count"] = len(wings)
     return wings
+
+
+def _fit_residential_stair(lot, verts, ground):
+    """Turn a sparse flank only when the other street supports the narrow plan's stair."""
+    width, depth = lot["width_cells"], lot["depth_cells"]
+    if (lot.get("wing_count") or lot["streets"] not in (["front", "left"], ["front", "right"])
+            or lot["side_coverage"]["front"] >= STREET_SIDE_MIN_SHARE
+            or width < 160 or js_round(depth * 4) >= 310):
+        return lot, ground
+
+    side = lot["streets"][1]
+    right = side == "right"
+    if lot["side_coverage"]["left" if right else "right"] or lot["side_coverage"]["back"]:
+        return lot, ground
+
+    # layout_stair_for: on a >=16 m corner the stair sits 5/8 across from the
+    # shared corner. Below 310 quarter cells it sits 1.3 m from that corner.
+    # Both short ends are sampled from the old front, including mirrored lots.
+    knots = ground[side]
+    # Reject abrupt grade changes across the first ~2.5 m of sidewalk.
+    max_rise_cm = 0.20 * depth * 10 / (KNOTS - 1)
+    if any(abs(b - a) > max_rise_cm for a, b in zip(knots[:3], knots[1:4])):
+        return lot, ground
+
+    cx, cz = lot["corner"]
+    c, s = lot["along"]
+    door = width * (3 if right else 5) / 8
+    # A straight 2 m wall must span the new stair centre within the same
+    # 1.2 m projection allowance used to fit a facade behind a bay. A cheek
+    # can meet the centre. Check clearance separately with the player motor.
+    supported = False
+    for x0, z0, x1, z1, nx, nz, _ in hc.street_walls(verts):
+        a0, a1 = sorted((x - cx) * c + (z - cz) * s for x, z in ((x0, z0), (x1, z1)))
+        if nx * s - nz * c >= STREET_SIDE_COS and a0 - 5 <= door <= a1 + 5:
+            return lot, ground  # A street wall already meets the existing portal.
+        if (nx * c + nz * s) * (1 if right else -1) < ALIGN_COS_10DEG:
+            continue
+        o0, o1 = sorted((z - cz) * c - (x - cx) * s for x, z in ((x0, z0), (x1, z1)))
+        if abs((a0 + a1) / 2 - (width if right else 0)) <= 12 and o0 <= 13 <= o1 and o1 - o0 >= 20:
+            supported = True
+    if not supported:
+        return lot, ground
+
+    # A deep lightwell can split a narrow plan even below the wing fitter's
+    # minimum grid size. Use the same 4.5 m margins as the lightwell test.
+    middle = LineString([(cx + a * c - depth * s / 2, cz + a * s + depth * c / 2)
+                         for a in (45, width - 45)])
+    if len(hc.rings_of(verts)) != 1 or not hc.polygon(verts).contains(middle):
+        return lot, ground
+
+    # Rotate the fitted rectangle about the endpoint loaded by Site::lot_lines.
+    # Keep all four measured profiles on their physical edges, including setbacks.
+    if right:
+        axis, length, along = lot["along"], width, lot["back"]
+        order, reverse = ("right", "front", "back", "left"), ("front", "back")
+    else:
+        axis, length, along = lot["back"], depth, (s, -c)
+        order, reverse = ("left", "back", "front", "right"), ("left", "right")
+    end = js_round(length * 4) / 4
+    corner = [js_round((x + end * u) * 10) / 10 for x, u in zip(lot["corner"], axis)]
+    streets = ["front", "left" if right else "right"]
+    turned = dict(lot, corner=corner, toward=[round(x + depth * u, 4) for x, u in zip(corner, along)],
+                  along=along, back=(-along[1], along[0]), turn=js_round(math.atan2(along[1], along[0]) * 1e6),
+                  width_cells=depth, depth_cells=width, depth=width, width_m=lot["depth_m"], depth_m=lot["width_m"],
+                  streets=streets, streets_mask=sum(SIDE_BITS[k] for k in streets),
+                  side_coverage={k: lot["side_coverage"][src] for k, src in zip(SIDES, order)})
+    return turned, {k: ground[src][::-1] if src in reverse else ground[src] for k, src in zip(SIDES, order)}
 
 
 def fit_lot_wings(building, outline_row, *, min_rectangularity=DEFAULT_MIN_RECTANGULARITY, allow_multi_wing=True):
@@ -2031,6 +2107,17 @@ def map_house_record(
             undrawn_grammar.append("win_full_height")
         undrawn_grammar = sorted(set(undrawn_grammar))
 
+        # Choose the stair face after resolving use and storeys from the original evidence.
+        if (feat["corner"] and use in ("house", "flats") and feat["shopfront"] == "none"
+                and not tile_shop and hse_floors > 0 and trade_name in ("garages", "lobby", "stoop")
+                and bay_extra != "turret" and outline_row and outline_row.get("verts")):
+            fitted, ground = _fit_residential_stair(lot, outline_row["verts"], ground)
+            if fitted is not lot:
+                # Counts observed on the flank cannot set spacing on a different street.
+                lot = fitted
+                bay_cols = 0
+                ornament &= ~ORN_TWIN_BAYS
+
     wing_seams = int(lot.get("wing_seams") or 0)
     if lot.get("is_secondary"):
         ornament |= ORN_SECONDARY_WING
@@ -2785,7 +2872,10 @@ def main(argv=None):
     if args.mode == "priors-only" and (args.observations or args.views_dir or args.grammar_v2):
         raise SystemExit("priors-only mode refuses --observations, --views-dir, and --grammar-v2")
 
-    census = json.loads(args.manifest.expanduser().read_text())
+    census_bytes = args.manifest.expanduser().read_bytes()
+    census = json.loads(census_bytes)
+    if not census.get("release"):
+        raise ValueError("a building census needs a release")
     all_splits = bt.manifest_splits(census)
     target_splits = args.split or list(all_splits)
     for name in target_splits:
@@ -2803,6 +2893,7 @@ def main(argv=None):
         args.release,
         args.pin,
         target_bounds=target_bounds,
+        expected_release=census["release"],
     )
 
     model = bt.load_priors_model(args.priors_model) if args.priors_model else None
@@ -2835,6 +2926,8 @@ def main(argv=None):
     if summary_out is not None:
         clean_summary = {
             **{k: v for k, v in summary.items() if k != "skipped_by_id"},
+            "census_sha256": hashlib.sha256(census_bytes).hexdigest(),
+            "shopfront_trades": list(hp.SHOPFRONT_TRADES),
             "out_format": "hse1" if out.suffix.lower() in (".hse1", ".bin") else "json",
             "out_bytes": len(out_bytes),
             "out_sha256": out_sha,

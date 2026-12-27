@@ -4,6 +4,7 @@ CPU-only: reads nothing outside the repository and launches no browser or vision
 """
 
 import contextlib
+import hashlib
 import io
 import json
 import math
@@ -418,6 +419,92 @@ class ArchitecturalMappingTests(unittest.TestCase):
             self.assertTrue(bool(flags & bh.DETAIL_DARK_BASE))
 
 
+class ResidentialCornerTests(unittest.TestCase):
+    def bake(self, *, left=False, width=240, depth=70, flank=40, end_start=0, opposite=0, notch=False, calibrated=False,
+             use="flats", single=True, corner=True, slope=0, center=False, shop=False, rotated=False):
+        # Two short pieces outvote a continuous street end in the census wall ranking.
+        start = width // 3 if center else 0
+        vertices = [(start, 0, 3), (start + flank, 0, 0), (width - flank, 0, 3)]
+        if start:
+            vertices.insert(0, (0, 0, 0))
+        if end_start:
+            vertices.append((width, 0, 0))
+        vertices.extend([(width, end_start, 0 if left else 3), (width, depth, 0)])
+        if notch:
+            vertices.extend([(140, depth, 0), (140, 20, 0), (110, 20, 0), (110, depth, 0)])
+        vertices.append((0, depth, 3 if left or opposite else 0))
+        if 0 < opposite < depth:
+            vertices.append((0, depth - opposite, 0))
+        if rotated:
+            vertices = [(3 * a - o, a + 3 * o, f) for a, o, f in vertices]
+        outline = make_outline_row([[200000 + x, 300000 + z, f] for x, z, f in vertices])
+        scale = math.sqrt(10) if rotated else 1
+        house = make_building_from_outline(1, outline, width_m=width * scale / 10, depth_m=depth * scale / 10,
+                                           use=use, eave_m=12)
+        house.update(corner=corner, tile_shop=shop)
+        if not single:
+            house["parcel"]["status"] = "multiple"
+        ground = lambda x, z: 500 + (z - 300000) * slope
+        if calibrated:
+            lot, reason = bh.fit_lot_rect(house, outline)
+            self.assertIsNone(reason)
+            foot, knots = bh.sample_lot_ground(lot["corner"], lot["along"], lot["back"], lot["width_cells"],
+                                              lot["depth_cells"], ground, streets=lot["streets"])
+            grammar = {"consensus": {"upper_cols": 8, "twin_bays": True}}
+            return bh.map_house_record(house, outline, lot, foot, knots, mode="calibrated", grammar_v2_row=grammar)[0]
+        records, _, _ = bh.bake_houses({"buildings": [house]}, {house["id"]: outline}, ground)
+        self.assertEqual(len(records), 1)
+        return records[0]
+
+    def test_turn_either_way_and_keep_survey_and_grade(self):
+        for left in (False, True):
+            with self.subTest(left=left):
+                before = self.bake(left=left, slope=0.1, corner=False)
+                after = self.bake(left=left, slope=0.1)
+                self.assertEqual(after["depth"], 240)
+                self.assertEqual(after["corner"], [200000, 300070] if left else [200240, 300000])
+                self.assertEqual(after["toward"], [200000, 300000] if left else [200240, 300070])
+                self.assertEqual(after["streets"], ["front", "right" if left else "left"])
+                for field in ("replaces", "seed", "foot", "floors", "trade", "eave2dm"):
+                    self.assertEqual(before[field], after[field])
+                g = before["ground"]
+                expected = (dict(front=g["left"][::-1], back=g["right"][::-1], left=g["back"], right=g["front"])
+                            if left else dict(front=g["right"], back=g["left"], left=g["front"][::-1], right=g["back"][::-1]))
+                self.assertEqual(after["ground"], expected)
+
+    def test_house_with_partial_street_end_on_a_downhill(self):
+        r = self.bake(use="house", end_start=10, slope=-0.12)
+        self.assertEqual(r["streets"], ["front", "left"])
+        self.assertLess(r["ground"]["front"][-1], r["ground"]["front"][0])
+
+    def test_turn_about_loaded_endpoint(self):
+        # 76 * sqrt(10) cells rounds to 240.3 on wire and 240.25 in the loaded plan.
+        r = self.bake(width=76, depth=22, flank=13, rotated=True)
+        self.assertEqual(r["corner"], [200227.9, 300076])
+        self.assertEqual(r["depth"], 240.3)
+
+    def test_flank_window_counts_stay_with_the_observed_front(self):
+        old = self.bake(calibrated=True, center=True)
+        self.assertEqual(old["bayCols"], 8)
+        self.assertTrue(old["ornament"] & bh.ORN_TWIN_BAYS)
+        turned = self.bake(calibrated=True)
+        self.assertEqual(turned["depth"], 240)
+        self.assertNotIn("bayCols", turned)
+        self.assertFalse(turned.get("ornament", 0) & bh.ORN_TWIN_BAYS)
+
+    def test_street_wall_must_reach_the_stair_center(self):
+        self.assertEqual(self.bake(end_start=13)["depth"], 240)
+        self.assertEqual(self.bake(end_start=14)["depth"], 70)
+
+    def test_preserve_other_fronts(self):
+        for case in (dict(corner=False), dict(single=False), dict(use="mixed"), dict(shop=True),
+                     dict(notch=True), dict(opposite=70), dict(opposite=28), dict(center=True), dict(end_start=30), dict(flank=54),
+                     dict(slope=0.3), dict(slope=-0.3), dict(width=150), dict(depth=78),
+                     dict(end_start=55), dict(use="apartments"), dict(use="shops")):
+            with self.subTest(case=case):
+                self.assertEqual(self.bake(**case)["corner"], [200000, 300000])
+
+
 class HoldoutAndSafetyTests(unittest.TestCase):
     def _fixture(self, root):
         v_cp = make_rect_verts(518400, 668800, 120, 180, street_sides=("front", "left"), eave_abs=640)
@@ -505,9 +592,11 @@ class HoldoutAndSafetyTests(unittest.TestCase):
                 ground_fn=lambda x, z: 500 + 0.05 * x,
             )
             manifest = root / "manifest.json"
-            manifest.write_text(json.dumps({"levels": [{"level": 0, "tiles": {"0_0": {"path": "0_0.bay"}}}]}))
+            tile = {"path": "0_0.bay", "sha256": hashlib.sha256(tile_path.read_bytes()).hexdigest()}
+            manifest.write_text(json.dumps({"levels": [{"level": 0, "tiles": {"0_0": tile}}]}))
+            release = hashlib.sha256(manifest.read_bytes()).hexdigest()
             pin = root / "current.json"
-            pin.write_text(json.dumps({"release": "rel-syn", "manifest": "manifest.json"}))
+            pin.write_text(json.dumps({"release": release, "manifest": "manifest.json"}))
 
             by_id, ground, _ = bh.read_tile_outlines(root, pin, target_bounds=[hc.bounds_of(verts)])
             self.assertEqual(len(by_id), 1)
@@ -528,7 +617,7 @@ class HoldoutAndSafetyTests(unittest.TestCase):
             outline = only
             bld = make_building_from_outline(1, outline, hood="Chinatown", year_built=1920, era="1907-1929", use="mixed", units=6, storeys_assessor=3, storeys_measured=None, eave_m=None, width_m=10.0)
             census_path = root / "census.json"
-            census_path.write_text(json.dumps({"version": 1, "release": "rel-syn", "splits": {"clay_powell": {"buildings": [bld]}}}))
+            census_path.write_text(json.dumps({"version": 1, "release": release, "splits": {"clay_powell": {"buildings": [bld]}}}))
             out_json = root / "out.json"
             out_bin = root / "out.hse1"
             out_sum = root / "summary.json"
@@ -543,6 +632,22 @@ class HoldoutAndSafetyTests(unittest.TestCase):
             summary_doc = json.loads(out_sum.read_text())
             self.assertEqual(summary_doc["counts"]["fitted"], 1)
             self.assertNotIn("skipped_by_id", summary_doc)
+            self.assertEqual(summary_doc["census_sha256"], hashlib.sha256(census_path.read_bytes()).hexdigest())
+
+            args = ["--manifest", str(census_path), "--release", str(root), "--pin", str(pin), "--out", str(root / "wrong.json")]
+            pin.write_text(json.dumps({"release": "other", "manifest": "manifest.json"}))
+            with self.assertRaisesRegex(ValueError, "release"):
+                bh.main(args)
+            pin.write_text(json.dumps({"release": release, "manifest": "manifest.json"}))
+            original = manifest.read_bytes()
+            manifest.write_bytes(original + b" ")
+            with self.assertRaisesRegex(ValueError, "manifest"):
+                bh.main(args)
+            manifest.write_bytes(original)
+            tile_path.write_bytes(tile_path.read_bytes() + b"x")
+            with self.assertRaisesRegex(ValueError, "tile"):
+                bh.main(args)
+            self.assertFalse((root / "wrong.json").exists())
 
     def test_exclude_split_and_views_dir_holdout_leak_rejected(self):
         with tempfile.TemporaryDirectory() as folder:
