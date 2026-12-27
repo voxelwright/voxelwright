@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { bundleHorizon, makePack, streamPacks } from '../sf/stream-packs.mjs'
+import { boundTo, placesFile, sideFiles } from './lib/bound-city.mjs'
 import { DRIVE_REVERSE_GAP, DRIVE_STEADY_MS, DriveDetail, wantsFarDetail } from '../page/far-stream.ts'
 import { streamGroups } from '../page/stream-packs.ts'
 
@@ -109,6 +110,7 @@ const loaded = []
 const core = () => {
   const memory = new WebAssembly.Memory({ initial: 1 })
   return { memory, bay_begin() {}, bay_room: () => 0,
+    world_tunnel_load: () => 0, world_landmark_load: () => 0,
     world_rules_load() { loaded.push(new Uint8Array(memory.buffer)[0]); return 0 } }
 }
 if (loose) {
@@ -118,8 +120,15 @@ if (loose) {
   assert.deepEqual(loaded, [7])
   // A measured release uses the rules for collision. It may never fall
   // back to the old geometry, even if the legacy file is still present.
-  const bound = JSON.stringify({ ...manifest, buildings: { version: 1, source: sha(json), rulesSha256: sha(rules) } })
+  const bound = JSON.stringify({ ...manifest, buildings: { version: 1, source: sha(json), rulesSha256: sha(rules), coreSha256: sha('core'), ...boundTo() } })
   LOCAL.pinned = { ...LOCAL.pinned, buildings: 1, release: sha(bound) }
+  // One staged before the core was pinned does not load: it is built again.
+  const before = JSON.stringify({ ...manifest, buildings: { version: 1, source: sha(json), rulesSha256: sha(rules) } })
+  const answer = globalThis.fetch, pin = LOCAL.pinned
+  globalThis.fetch = async url => new URL(url).pathname.endsWith('manifest.json') ? new Response(before) : new Response(null, { status: 404 })
+  LOCAL.pinned = { ...pin, release: sha(before) }
+  await assert.rejects((await import('../page/bay.ts?unpinned-core')).where(), /before its core was pinned/)
+  globalThis.fetch = answer; LOCAL.pinned = pin
   let blob = null
   requests.length = 0
   globalThis.fetch = async url => {
@@ -128,21 +137,24 @@ if (loose) {
     if (file === 'manifest.json') return new Response(bound)
     if (file.startsWith('rules')) requests.push(file)
     if (file === 'rules.bin') return new Response(Uint8Array.of(7))
+    if (file in sideFiles) return new Response(sideFiles[file])
     return file.startsWith('rules-') && blob ? new Response(blob) : new Response(null, { status: 404 })
   }
   const missing = await import('../page/bay.ts?bound-missing')
   await assert.rejects(missing.applyPlacePacks(core()), /required building rules/)
-  assert.deepEqual(requests, [`rules-${sha(rules)}.bin`])
+  assert.deepEqual([...new Set(requests)], [`rules-${sha(rules)}.bin`])
   blob = Uint8Array.of(41)
   await assert.rejects(missing.applyPlacePacks(core()), /do not match/)
   blob = rules
   const live = missing
-  await assert.rejects(live.applyPlacePacks({ ...core(), world_rules_load: () => -1 }), /rejected required/)
+  await assert.rejects(live.applyPlacePacks({ ...core(), world_rules_load: () => -1 }), /rejected the place rules/)
   await live.applyPlacePacks(core())
   assert.deepEqual(loaded, [7, 42])
   LOCAL.pinned = { ...LOCAL.pinned, rulesSha256: sha('wrong') }
   const wrong = await import('../page/bay.ts?bound-wrong')
   await assert.rejects(wrong.applyPlacePacks(core()), /do not match/)
+  // (What else that call asked for goes by the same pin, and fails a moment later.)
+  await new Promise(done => setTimeout(done, 100))
   LOCAL.pinned = { ...LOCAL.pinned, rulesSha256: sha(rules) }
   await wrong.applyPlacePacks(core())
   assert.deepEqual(loaded, [7, 42, 42])
@@ -156,15 +168,16 @@ if (loose) {
   const versioned = `rules-${sha(rules)}.bin`
   const offline = { manifestBytes: bound.length, wire: bound.length, objects: [
     { path: 'bay/' + versioned, sha256: sha(rules), bytes: rules.length, wire: rules.length },
+    ...Object.entries({ ...sideFiles, 'places.json': placesFile }).map(([name, bytes]) => ({ path: `bay/${name}`, sha256: sha(bytes), bytes: bytes.length, wire: bytes.length })),
   ] }
   const download = () => planPlace({ ...JSON.parse(bound), offline }, sha(bound), base, 'desktop')
   const installed = download().city
-  const wire = new Map([[sha(bound), Buffer.from(bound)], [sha(rules), rules]])
+  const wire = new Map([[sha(bound), Buffer.from(bound)], [sha(rules), rules], ...Object.values(sideFiles).map(bytes => [sha(bytes), bytes])])
   Object.defineProperty(tileStore, 'enabled', { value: true })
   tileStore.read = async hash => wire.has(hash) ? Uint8Array.of(0, ...wire.get(hash)).buffer : null
   tileStore.remember = async () => {}
   for (const [label, city] of [['old', { manifest: installed.manifest, files: installed.files }], ['new', installed]]) {
-    const tag = { textContent: JSON.stringify({ ...realm, id: 'sf', pinned: JSON.parse(files.get('current.json')) }) }
+    const tag = { textContent: JSON.stringify({ ...realm, id: 'sf', core: sha('core'), pinned: JSON.parse(files.get('current.json')) }) }
     globalThis.document = { getElementById: id => id === 'realm' ? tag : null }
     tileStore.place = async () => ({ complete: true, pointer: '/current.json', release: sha(bound), city })
     const reads = []
@@ -175,6 +188,7 @@ if (loose) {
         reads.push(path.split('/').at(-1))
         return new Response(path.endsWith(versioned) ? rules : Uint8Array.of(7))
       }
+      if (sideFiles[path.split('/').at(-1)]) return new Response(sideFiles[path.split('/').at(-1)])
       if (path.endsWith('/tiles/0/-2_1.bay')) return new Response(files.get('tiles/0/-2_1.bay'))
       return new Response(null, { status: 404 })
     }
@@ -186,9 +200,24 @@ if (loose) {
     assert.deepEqual(LOCAL.pinned, { version: 1, release: sha(bound), manifest: base.pathname, buildings: 1, rulesSha256: sha(rules) })
     const reopened = await import(`../page/bay.ts?installed-${label}`)
     await reopened.applyPlacePacks(core())
-    assert.deepEqual(reads, [versioned])
+    assert.deepEqual(reads, [], 'the page asks where the installed copy answers')
     assert.equal(loaded.at(-1), 42)
+    reopened.runsOn(`/page/core.wasm?v=${sha('core')}`)
+    assert.equal(await reopened.buildingRelease(), sha(bound), 'its saved edits belong to the installed city')
+    // A core that took the place of the first: its edits have no release.
+    reopened.runsOn(`/page/core.wasm?v=${sha('newer core')}`)
+    await assert.rejects(reopened.buildingRelease(), /engine core this city was built with/)
     assert.equal(Buffer.from(await reopened.tile(0, '-2_1')).toString(), '-2_1')
+    // Today's page can come with a newer core than an older install was built with. It cannot play that city, so it keeps its own.
+    const { warn } = console, today = { ...realm, id: 'sf', core: sha('newer core'), pinned: JSON.parse(files.get('current.json')) }
+    let said = ''
+    console.warn = what => { said = what }
+    for (const is of [today, { ...today, core: undefined }]) {
+      tag.textContent = JSON.stringify(is)
+      await openInstalledCity()
+      assert.deepEqual(JSON.parse(tag.textContent), JSON.parse(JSON.stringify(is))); assert.match(said, /another engine core/); said = ''
+    }
+    console.warn = warn
   }
   // An ordinary installed survey also carries a versioned rules file.
   // Its legacy alias is intentionally smaller and lacks shop exclusions.
@@ -206,6 +235,7 @@ if (loose) {
     const reopened = await import(`../page/bay.ts?ordinary-${label}`)
     await reopened.applyPlacePacks(core())
     assert.equal(loaded.at(-1), 42)
+    assert.equal(await reopened.buildingRelease(), null)
   }
   offline.objects[0].sha256 = sha('stale')
   assert.throws(download, /building rules/)

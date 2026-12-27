@@ -4,10 +4,14 @@ import type { Requests } from './requests.ts'
 
 export const buildOf = (url: string) => /^\/page\/core\.wasm\?v=([a-f0-9]{64})$/.exec(url)?.[1] ?? 'other'
 
-export function createCoreCache(env: StreamContext, requests: Requests) {
+/** `hashes` says whether the city may be bound to its core, so that each module's bytes are hashed as they come (`compiledFrom`). */
+export function createCoreCache(env: StreamContext, requests: Requests, hashes: () => boolean = () => false) {
   const { readTimed } = requests
   // ── Compiled WebAssembly.Module cache on the page (compile once, instantiate in every worker) ──
   const compiledModules = new Map<string, Promise<WebAssembly.Module>>()
+  /** The digest of the very bytes each module was compiled from, by address, where `hashes` said so. */
+  const sources = new Map<string, Promise<string | null>>()
+  const hashed = (url: string, bytes: Promise<ArrayBuffer>) => { const is = bytes.then(digest).catch(() => null); sources.set(url, is); return is }
   let defaultCoreModule: Promise<WebAssembly.Module> | null = null
   let cookDigest: Promise<string | null> | undefined
   let cookModule: WebAssembly.Module | undefined, cookBuild: string | undefined
@@ -18,6 +22,7 @@ export function createCoreCache(env: StreamContext, requests: Requests) {
     // compileCore evicts the rejected promise so the same digest can retry.
     if (buildOf(url) !== 'other') return readTimed(url, async response => {
       if (!response.ok) throw new Error(`${url}: ${response.status}`)
+      if (hashes()) void hashed(url, response.clone().arrayBuffer())
       if (typeof WebAssembly.compileStreaming === 'function' && response.headers.get('content-type') === 'application/wasm') {
         return WebAssembly.compileStreaming(response)
       }
@@ -26,7 +31,10 @@ export function createCoreCache(env: StreamContext, requests: Requests) {
     // Static builds also serve the stock module at an unversioned URL. Hash the
     // same response that gets compiled. Never reuse a cook under the name "stock".
     const req = fetch(url)
-    if (!defaultCoreModule && tileStore.enabled) {
+    if (hashes()) {
+      const is = hashed(url, req.then(r => r.clone().arrayBuffer()))
+      if (!defaultCoreModule && tileStore.enabled) cookDigest = is
+    } else if (!defaultCoreModule && tileStore.enabled) {
       cookDigest = req.then(r => r.clone().arrayBuffer()).then(sha256).catch(() => null)
     }
     if (typeof WebAssembly.compileStreaming === 'function') {
@@ -38,7 +46,9 @@ export function createCoreCache(env: StreamContext, requests: Requests) {
         if (res.bodyUsed) {
           const retry = await fetch(url)
           if (!retry.ok) throw new Error(`${url}: ${retry.status}`)
-          return WebAssembly.compile(await retry.arrayBuffer())
+          const bytes = await retry.arrayBuffer()
+          if (hashes()) void hashed(url, Promise.resolve(bytes))
+          return WebAssembly.compile(bytes)
         }
         return WebAssembly.compile(await res.arrayBuffer())
       }
@@ -137,7 +147,11 @@ export function createCoreCache(env: StreamContext, requests: Requests) {
     return module ? module === cookModule : compiledModules.get(url) === defaultCoreModule
   }
 
+  /** What the module at `url` was compiled from; null where it cannot be told. */
+  const compiledFrom = (url: string): Promise<string | null> => sources.get(url) ?? Promise.resolve(null)
+
   return {
+    compiledFrom,
     compileCore, compiledCore, shareCore, recoveryModule, instantiateFromUrl, usesCookModule, tileBuild,
     get cookDigest() { return cookDigest },
     get cookBuild() { return cookBuild },

@@ -728,6 +728,9 @@ let checks = [
   ['house-lamps', 'node', ['test/house-lamps.mjs'], false],
   ['hall-lamps', 'node', ['--test', 'test/hall-lamps.mjs'], false, here, { noCore: true }],
   ['building-release', 'node', ['--test', 'test/building-release.mjs'], false],
+  ['building-inputs', 'node', ['--test', 'test/building-inputs.mjs'], false, here, { noCore: true }],
+  ['snapshot-buildings', 'node', ['--test', 'test/snapshot-buildings.mjs'], false, here, { noCore: true }],
+  ['bound-live-edits', 'node', ['--test', '../games/voxels-world/test/bound-live-edits.mjs'], false, here, { noCore: true }],
   ['building-skyline', 'node', ['--test', 'test/building-skyline.mjs'], false],
   // The bake's side of it: which columns and which towers may change (sf/far/test_*.py).
   ['far-towers', 'uv', ['run', '--quiet', '--no-project', '--python', '3.13', '--with', 'numpy', '--with', 'scipy', '--with', 'pyproj', '--with', 'shapely', '--with', 'pillow', '--with', 'opencv-python-headless', 'python', '-m', 'unittest', 'discover', '-s', 'sf/far'], false, here, { ciSkip: 'needs uv and a Python environment for the bake' }],

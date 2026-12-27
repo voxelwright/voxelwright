@@ -15,6 +15,7 @@ import { landmarksBin } from './sf/landmarks.mjs'
 import { tunnelsBin } from './sf/tunnels.mjs'
 import { createHash } from 'node:crypto'
 import { placeRulesBin, rulesFile } from './sf/place-rules.mjs'
+import { BUILDING_INPUTS, boundFiles, checkBuildings } from './page/building-inputs.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 /** Where an address's objects are kept once checked: one folder a host. */
@@ -28,8 +29,10 @@ const keep = (path, bytes) => { mkdirSync(dirname(path), { recursive: true }); c
 /**
  * What `--release` names, read once: the pointer's bytes and address, the release's digest, the landmarks and the road's
  * marks the server's pages and worlds are given, and where one arrives. Throws, in plain words, where it is not a release.
+ * On rebuilt buildings (page/building-inputs.ts) it throws as well where `core`, asked then for the digest of the core
+ * this server runs, says another than the release names, and where a file its cells are made of is missing or another one.
  */
-export async function ground(where, { cache = CACHE, arrive = null } = {}) {
+export async function ground(where, { cache = CACHE, arrive = null, core = null } = {}) {
   cache = resolve(cache)
   const remote = /^https?:\/\//.test(where)
   let pointer, bytes, bay
@@ -58,11 +61,18 @@ export async function ground(where, { cache = CACHE, arrive = null } = {}) {
   /**
    * What lies beside the release for every core (landmarks, the road's marks): a kept copy where the pointer says it is
    * still that one. Null where it is not there, which only one the pointer does not list may be: a world without
-   * something its pages have would be another world, so the start fails and the next one asks again.
+   * something its pages have would be another world, so the start fails and the next one asks again. One that rebuilt
+   * buildings are `bound` to is there and is the one their release names, on this disk as well.
    */
-  const beside = async (name, sha256 = listed.get(`bay/${name}`)) => {
-    const url = new URL(name, bay).href
-    if (!remote) { try { return readFileSync(fileURLToPath(url)) } catch { return null } }
+  const beside = async (name, sha256 = listed.get(`bay/${name}`), bound = false, dir = bay) => {
+    const url = new URL(name, dir).href
+    if (!remote) {
+      let body = null
+      try { body = readFileSync(fileURLToPath(url)) } catch { /* not there */ }
+      if (bound && !body) throw new Error(`${name} is missing beside release ${release}, whose buildings are bound to it`)
+      if (bound && createHash('sha256').update(body).digest('hex') !== sha256) throw new Error(`${name} is not the one release ${release} names`)
+      return body
+    }
     const path = keptAt(cache, url)
     const matches = body => !sha256 || createHash('sha256').update(body).digest('hex') === sha256
     if (path && existsSync(path)) {
@@ -75,23 +85,34 @@ export async function ground(where, { cache = CACHE, arrive = null } = {}) {
       .then(async (r) => { if (r.ok) return Buffer.from(await r.arrayBuffer()); why = String(r.status); return null })
       .catch((e) => { why = e.name === 'TimeoutError' ? `nothing came in ${FETCH_MOST / 1000} s` : e.message; return null })
     if (!body) {
+      if (bound) throw new Error(`${url} did not come (${why}), and the buildings of release ${release} are bound to it`)
       if (listed.has(`bay/${name}`)) throw new Error(`${url} did not come (${why}), and ${pointer} lists it`)
       if (why !== '404') console.error(`${url}: ${why}`)
       return null
     }
     // Not the one the pointer lists: the site is changing under us. Started again in a moment, both are of one build.
+    if (bound && !matches(body)) throw new Error(`${url} is not the one release ${release} names`)
     if (!matches(body)) throw new Error(`${url} is not the one ${pointer} lists: the release there is being replaced`)
     if (path) keep(path, body)
     return body
   }
+  // Rebuilt buildings: everything of theirs is refused here, before a file of theirs is kept or a world is opened.
+  const bound = said.buildings === undefined ? null : await rebuilt({ said, release, pointer, read })
+  if (bound && core) {
+    const runs = await core()
+    if (runs !== bound.serverCoreSha256) throw new Error(`this server runs core ${String(runs).slice(0, 12)}, and the buildings of release ${release} were built with core ${bound.serverCoreSha256.slice(0, 12)}. Run the server the city was built with, or build the city again. See "Rebuilt buildings" in guide/hosting.md`)
+  }
+  // Theirs are kept under the release itself too: `/bay/` may be the next city's by now, and a page may ask for one late.
+  const shelf = `releases/${release}/bay/`, named = bound ? boundFiles(bound) : {}
+  const own = (name) => beside(name, named[name], true, new URL(shelf, pointer).href).catch(() => beside(name, named[name], true))
+  const input = (name) => (bound ? own(name) : beside(name))
   // The landmarks and the squares the marks cover are what every core holds before it makes anything (bay.ts `prepare`).
   // A staged release has none beside it: the engine's own landmarks then, and marks the server makes from the city's graphs.
   // The manifest too, from an address: a host that does not give it fails the start here, plainly and in bounded time,
   // not a world's process later. It is then on its way to that process already (`once` holds it a minute).
   const manifest = remote ? new URL(said.manifest ?? '', pointer).href : null
   const [heroesKept, squares, marks, kerbs, bridges, landmarksKept, tunnelsKept, rulesKept, mapBin, manifested] = await Promise.all([
-    beside('heroes.json'), beside('marks-squares.bin'), beside('marks.bin'), beside('kerbs.bin'), beside('bridges.bin'),
-    beside('landmarks.bin'), beside('tunnels.bin'), beside(rulesFile(said), said.rulesSha256), beside('map.bin'),
+    ...BUILDING_INPUTS.map(input), bound ? own(rulesFile(said)) : beside(rulesFile(said), said.rulesSha256), beside('map.bin'),
     manifest && (existsSync(keptAt(cache, manifest) ?? '') ? { status: 200 } : fetchOnce(manifest)),
   ])
   if (manifested && manifested.status !== 200) throw new Error(`no release at ${pointer}: its manifest did not come (${manifested.status === 503 ? `nothing came in ${FETCH_MOST / 1000} s, or the host could not be reached` : manifested.status})`)
@@ -109,11 +130,18 @@ export async function ground(where, { cache = CACHE, arrive = null } = {}) {
   if (said.rulesSha256 && createHash('sha256').update(rules).digest('hex') !== said.rulesSha256) {
     throw Error(`place rules do not match release ${release}`)
   }
+  // A pointer that says nothing of buildings is of an ordinary release, or does not agree with its manifest.
+  if (!bound) await rebuilt({ said, release, pointer, read })
   const realm = JSON.parse(readFileSync(join(here, 'sf', 'realm.json'), 'utf8'))
+  const held = { 'heroes.json': heroes, 'marks-squares.bin': squares, 'marks.bin': marks, 'kerbs.bin': kerbs, 'bridges.bin': bridges, 'landmarks.bin': landmarks, 'tunnels.bin': tunnels, [rulesFile(said)]: rules }
   return {
+    /** The release again if its buildings were rebuilt, checked, else null: a world made on it is replayed on no other (serve/world-file.mjs `bindRelease`). */
+    buildings: bound && release,
     release, pointer, bytes, read, passed, heroes, squares, marks, kerbs, bridges, landmarks, tunnels, rules, map: mapBin, remote, cache, fetchOnce,
     /** An object the release lists, by its path in the manifest, checked (page/bay.ts `listed`), where this process reads an address's release itself: null till then. */
     listed: null,
+    /** The shops and plazas (`bay/places.json`) of rebuilt buildings, read and checked as a page asks for them, since no world does. Null on any other release: the page server makes its own. */
+    places: bound && (() => own('places.json')),
     /** Where one arrives: `--arrive x,y,z,yaw`, else the SF realm's own record (sf/realm.json). */
     arrive: arrive ?? realm.arrive,
     /** An object a page asks for under `/release/`: the pointer, or one of the pinned release's own. Null for anything else. */
@@ -121,6 +149,12 @@ export async function ground(where, { cache = CACHE, arrive = null } = {}) {
       if (rest === 'current.json') return bytes
       // Plain names under the pinned release only: no step up, no escapes, no backslash (`read` is bounded as well).
       if (!rest.startsWith(`releases/${release}/`) || !/^[A-Za-z0-9._/-]+$/.test(rest) || rest.split('/').some((part) => part === '..' || part === '.' || part === '')) return null
+      // What rebuilt buildings are bound to, by its name alone: the bytes this server checked and holds, or reads now.
+      if (bound && rest.startsWith(shelf)) {
+        const name = rest.slice(shelf.length)
+        if (name === 'places.json') return this.places().catch((e) => { console.error(e.message); return null })
+        return Object.hasOwn(named, name) ? held[name] : null
+      }
       // From an address: the manifest (kept on disk once checked), or only what it lists, through bay.ts (`listed`, set by
       // serve.mjs), checked as tiles are and so kept on disk once. Nothing else is asked of the host.
       if (remote) {
@@ -134,6 +168,21 @@ export async function ground(where, { cache = CACHE, arrive = null } = {}) {
       return answer?.ok ? Buffer.from(await answer.arrayBuffer()) : null
     },
   }
+}
+
+/**
+ * What a release with rebuilt buildings is bound to (page/building-inputs.ts), from its manifest, whose digest is the
+ * release: the survey, the rules, the skyline, both cores and every file beside it. Null for a release that says nothing
+ * of them, whose manifest is read by whoever needs it, as before. Throws where one says it and the rest does not agree.
+ */
+async function rebuilt({ said, release, pointer, read }) {
+  const answer = await read(new URL(said.manifest ?? '', pointer)), body = answer.ok ? Buffer.from(await answer.arrayBuffer()) : Buffer.alloc(0)
+  if (said.buildings !== undefined && !answer.ok) throw new Error(`no release at ${pointer}: its manifest did not come (${answer.status})`)
+  if (said.buildings === undefined && !body.includes('"buildings"')) return null
+  if (createHash('sha256').update(body).digest('hex') !== release) throw new Error(`the manifest is not release ${release}`)
+  const { buildings } = JSON.parse(body.toString('utf8'))
+  if (said.buildings === undefined && buildings === undefined) return null
+  try { return checkBuildings(buildings, said) } catch (e) { throw new Error(`release ${release}: ${e.message}`) }
 }
 
 /** Lets go of an address's other releases kept in `cache`: for a server that has the folder to itself (server.mjs) and follows a site from one to the next. */

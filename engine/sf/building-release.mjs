@@ -1,9 +1,10 @@
 // Optional survey-bound geometry. Rules alter collision, saved edits and the
 // skyline, so players with the old release must get a different world key.
 import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { mergedFar, placeFarDelta } from './far/delta.mjs'
+import { BUILDING_INPUTS, boundFiles, checkBuildings } from '../page/building-inputs.ts'
 import { placeLandmarks } from './landmarks.mjs'
 import { give, openCore } from './houses.mjs'
 
@@ -14,10 +15,12 @@ const sha = bytes => createHash('sha256').update(bytes).digest('hex')
 export function checkBuildingIdentity(pointer, manifestBytes, rules, pin) {
   const { buildings } = JSON.parse(manifestBytes)
   if (buildings === undefined && pointer.buildings === undefined) return false
-  if (buildings?.version !== 1 || pointer.buildings !== 1 || buildings.source !== pin ||
+  let whole = true
+  try { checkBuildings(buildings, pointer) } catch { whole = false }
+  if (!whole || buildings.source !== pin ||
       pointer.release !== sha(manifestBytes) || pointer.manifest !== `releases/${pointer.release}/manifest.json` ||
-      !rules || buildings.rulesSha256 !== pointer.rulesSha256 || sha(rules) !== pointer.rulesSha256) {
-    throw Error('building release does not match the pinned survey, manifest and rules')
+      !rules || sha(rules) !== pointer.rulesSha256) {
+    throw Error('building release does not match the pinned survey, manifest, cores, files and rules')
   }
   return true
 }
@@ -27,7 +30,7 @@ export function checkBuildingIdentity(pointer, manifestBytes, rules, pin) {
  * and floor sections. The shipping core checks geometry and lot ownership across
  * sections. There is only one reader for the binary formats.
  */
-export function buildingRules(selection, source, rules, corePath) {
+export function buildingRules(selection, source, rules, shipping) {
   const plan = JSON.parse(readFileSync(selection, 'utf8'))
   if (plan.version !== 1 || plan.source !== source || !/^[a-f0-9]{64}$/.test(source)) throw Error('building selection belongs to another survey')
   const sections = [rules]
@@ -42,24 +45,52 @@ export function buildingRules(selection, source, rules, corePath) {
   }
   if (sections.length === 1) throw Error('empty building selection')
   const result = Buffer.concat(sections)
-  const core = openCore(corePath)
+  const core = openCore(shipping)
   give(core, result, core.world_rules_load, 'combined building rules')
   return result
+}
+
+/** The offline core's bytes, for `checkBuildingTiles`. A browser build moves that core aside and back while it runs, so
+ * it is read once, before that, and never by its name again. */
+export function fullCore(file) {
+  const bytes = existsSync(file) ? readFileSync(file) : null
+  if (!bytes || !WebAssembly.Module.exports(new WebAssembly.Module(bytes)).some(({ name }) => name === 'bay_check_buildings')) {
+    throw Error(`--buildings needs the full core to check every tile, and ${file} is ${bytes ? 'one without that check' : 'missing'}: npm run core`)
+  }
+  return bytes
+}
+
+/** The digest of the core a build ships, from the file its pages will load. It must still be the bytes the
+ * build chose, which with the browser core are not those of the checkout's own `page/core.wasm`. */
+export function shippedCore(file, chosen) {
+  const shipped = sha(readFileSync(file))
+  if (shipped !== sha(chosen)) throw Error(`${file} is not the core this build chose`)
+  return shipped
+}
+
+/** What this build wrote in `bay/` that a release is bound to, by the digest of each written file: what every core takes, and the shops and plazas. */
+export function writtenInputs(bay) {
+  const of = (name) => sha(readFileSync(join(bay, name)))
+  return { inputs: Object.fromEntries(BUILDING_INPUTS.map((name) => [name, of(name)])), placesSha256: of('places.json') }
 }
 
 /** Called only on build's private copy, before any release URLs are made.
  * With --fast its files may be symbolic links. With --place link they may
  * be hard links. Replace directory entries without writing through either.
+ * `pins` is what else the city is made of (page/building-inputs.ts): `rulesSha256`; `coreSha256`, the core the pages
+ * of this build load (`shippedCore`); `serverCoreSha256`, the full core its tiles were checked with, which a server of
+ * it runs; and `inputs` and `placesSha256`, the files beside the release (`writtenInputs`). Another core may stand the same rules
+ * differently, so a new core is a new release here, whether or not it does.
  * `far` is the selection's skyline as `readFarDelta` proved it against this
  * release, or null to keep the old one.
  */
-export function bindBuildings(sf, pointer, manifest, rulesSha256, far = null) {
+export function bindBuildings(sf, pointer, manifest, { rulesSha256, coreSha256, serverCoreSha256, inputs, placesSha256 }, far = null) {
   const source = pointer.release
   const from = join(sf, 'releases', source)
-  if (!/^[0-9a-f]{64}$/.test(source) || !/^[0-9a-f]{64}$/.test(rulesSha256) ||
-      pointer.manifest !== `releases/${source}/manifest.json` || !lstatSync(from).isDirectory() ||
+  const buildings = { version: 1, source, rulesSha256, coreSha256, serverCoreSha256, inputs, placesSha256, ...(far && { farSha256: far.sha256 }) }
+  checkBuildings(buildings, { rulesSha256, buildings: 1 })
+  if (!/^[0-9a-f]{64}$/.test(source) || pointer.manifest !== `releases/${source}/manifest.json` || !lstatSync(from).isDirectory() ||
       sha(readFileSync(join(from, 'manifest.json'))) !== source || manifest.buildings) throw Error('invalid building source manifest')
-  const buildings = { version: 1, source, rulesSha256, ...(far && { farSha256: far.sha256 }) }
   const listing = far ? { far: mergedFar(manifest.far, far) } : {}
   const bytes = JSON.stringify({ ...manifest, ...listing, buildings }) + '\n'
   const release = sha(bytes)
@@ -74,12 +105,26 @@ export function bindBuildings(sf, pointer, manifest, rulesSha256, far = null) {
   Object.assign(pointer, { release, manifest: `releases/${release}/manifest.json`, rulesSha256, buildings: 1 })
 }
 
+/**
+ * Keeps every file the release names under the release itself (`releases/<release>/bay/`), where no later build writes
+ * and a deploy carries it on with the tiles. `bay` still has them for whoever asks as before. Called once all are written.
+ */
+export function shelveInputs(sf, pointer, manifest, bay) {
+  const to = join(sf, 'releases', pointer.release, 'bay')
+  mkdirSync(to)
+  for (const [name, digest] of Object.entries(boundFiles(manifest.buildings))) {
+    const bytes = readFileSync(join(bay, name))
+    if (sha(bytes) !== digest) throw Error(`${name} changed after the building release was bound to it`)
+    writeFileSync(join(to, name), bytes, { flag: 'wx' })
+  }
+}
+
 /** Prove that the selected geometry attaches to every real copy, including
  * neighbouring tiles and lots moved by another placement. The offline
- * core discards each tile immediately. The play core has no audit state.
+ * core (`fullCore`) discards each tile immediately. The play core has no audit state.
  */
-export async function checkBuildingTiles(directory, tiles, rules, fullCorePath, heroes, landmarks, tunnels) {
-  const core = openCore(fullCorePath)
+export async function checkBuildingTiles(directory, tiles, rules, offline, heroes, landmarks, tunnels) {
+  const core = openCore(offline)
   if (!core.bay_check_buildings) throw Error('building preflight needs the full offline core')
   await placeLandmarks(core, heroes, landmarks)
   give(core, tunnels, core.world_tunnel_load, 'tunnel reservation')

@@ -1,4 +1,5 @@
 import { LEVELS, type Core, type Level, type Landmark, type TileBuffer, type StreamContext } from './context.ts'
+import type { BuildingInputs } from '../building-inputs.ts'
 import type { LandmarkBox } from './landmark-demand.ts'
 
 // ── A worker's side: it asks the page for tiles over a port the page gives it (`share`) ──
@@ -14,6 +15,10 @@ export interface WorkerPacks {
   tunnels?: TileBuffer | null
   rules?: TileBuffer | null
   buildingRules?: string
+  /** The files the page checked against a rebuilt city's release (building-inputs.ts), by digest; absent in an ordinary city. */
+  buildingInputs?: BuildingInputs
+  /** Where those stay when `/bay/` is another city's (packs.ts `shelf`), for a worker that has to ask for one again. */
+  buildingShelf?: string
   ackPacks?: boolean
 }
 
@@ -52,7 +57,7 @@ export function createWorkerPort({ HOLD }: StreamContext, opened: Core[], clampW
       packs.ackPacks = Boolean(told.ackPacks)
       packs.heroes = told.heroes; packs.squares = told.squares; packs.kerbs = told.kerbs; packs.bridges = told.bridges
       packs.landmarks = told.landmarks; packs.landmarkBoxes = told.landmarkBoxes; packs.tunnels = told.tunnels; packs.rules = told.rules
-      packs.buildingRules = told.buildingRules
+      packs.buildingRules = told.buildingRules; packs.buildingInputs = told.buildingInputs; packs.buildingShelf = told.buildingShelf
       port.onmessage = (m: MessageEvent<Said | { memory: true } | { ping: number }>) => {
         // Answered at once, whatever this worker is waiting on: the page knows it is there (`silent`).
         if ('ping' in m.data) return port!.postMessage({ pong: m.data.ping })
