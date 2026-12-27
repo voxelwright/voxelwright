@@ -39,6 +39,14 @@ pub use tuning::HouseTuning;
 use crate::fittings::{self as registry, Fitting, PlacedFitting};
 use crate::tree::Kind;
 
+/// Explicit fit-outs for the three shops of a divided brick corner, in site order.
+/// Supplied directly or by a separate HSU1 rules section.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShopUse {
+    Salon,
+    Boutique,
+}
+
 /// Quarter cells in a metre.
 pub const Q: f32 = 40.0;
 
