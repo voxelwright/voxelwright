@@ -1030,7 +1030,10 @@ pub(super) fn projected_module(b: &Building, p: &Probe, up: i32, top: i32, stree
         BayForm::Inherit | BayForm::Canted | BayForm::Round | BayForm::Square => {}
     }
     let detail = p.looks >> 24;
-    let base = frontage::bay_foot(b, p);
+    let [base, end] = frontage::bay_ends(b, p, top)?;
+    // Under a wall that goes on, a bay needs a lid of its own.
+    let lid = if end < top { 1 } else { 3 };
+    let top = end;
     let authored = b.traits.bay_form != BayForm::Inherit;
     if !authored
         && (!matches!(p.house.family, Family::Legacy | Family::Victorian)
@@ -1041,17 +1044,14 @@ pub(super) fn projected_module(b: &Building, p: &Probe, up: i32, top: i32, stree
     let canted = canted_bays(b);
     let long_wall = canted && p.long >= (if b.ground_floor == 0 { 2.0 } else { 3.0 }) * b.module as f32;
     let min_street_y = bay_headroom(b);
-    let fits_upper_bay = if b.traits.floors > 0 && b.special == 0 && b.storey <= 60 {
+    let fits_upper_bay = if b.has_rooms() {
+        true // the rows it was given hold a whole sash
+    } else if b.traits.floors > 0 && b.special == 0 && b.storey <= 60 {
         upper_storey_band(b, p, top).is_some_and(|band| {
             let min_height = if canted { 10 } else { 8 };
-            // Above a road the foot of an occupied bay can be a floor or
-            // more up. The storeys over it still take their sashes.
-            (0..if b.has_rooms() { band.count } else { 1 }).any(|k| {
-                let bottom = band.y0 + k * band.storey;
-                let head = (bottom + band.storey).min(top) - 5;
-                let sill = (bottom + 8).max(base + 3);
-                head - sill >= min_height
-            })
+            let head = (band.y0 + band.storey).min(top) - 5;
+            let sill = (band.y0 + 8).max(base + 3);
+            head - sill >= min_height
         })
     } else {
         frontage::fits_sash(b.storey, base, top, canted)
@@ -1062,7 +1062,7 @@ pub(super) fn projected_module(b: &Building, p: &Probe, up: i32, top: i32, stree
         || p.looks & 2 == 0
         || up < base
         || ((canted || p.shop.is_some()) && !fits_upper_bay)
-        || up > top - 3
+        || up > top - lid
         || street_y < min_street_y
     {
         return None;
@@ -1105,11 +1105,10 @@ pub(super) fn projected_module(b: &Building, p: &Probe, up: i32, top: i32, stree
 }
 
 /// Corner turret projection (`BayForm::Turret`, #2580) where a street edge meets another street corner.
-fn corner_turret_at(b: &Building, p: &Probe, up: i32, top: i32, street_y: i32, size: i32) -> Option<Kind> {
+fn corner_turret_at(b: &Building, p: &Probe, up: i32, [base, top]: [i32; 2], street_y: i32, size: i32) -> Option<Kind> {
     if b.traits.bay_form != BayForm::Turret || b.special != 0 || p.looks & 2 == 0 || p.long < 24.0 || b.storey > 60 {
         return None;
     }
-    let base = frontage::bay_foot(b, p);
     if up < base || up > top + 4 || street_y < b.storey {
         return None;
     }
@@ -1165,36 +1164,25 @@ fn corner_turret_at(b: &Building, p: &Probe, up: i32, top: i32, street_y: i32, s
 /// Synthetic 3D bay-window projection in `What::By` for flat-fronted street walls (#834, #1407, #2580).
 /// Dispatches cleanly across `Canted`, `Square`, `Round`, and `Turret` bay forms.
 pub(super) fn synthetic_bay_at(b: &Building, p: &Probe, up: i32, top: i32, street_y: i32, size: i32) -> Option<Kind> {
-    if b.rooms().is_some_and(|r| !r.plan.occupied_at(b.base + up)) {
-        return None;
-    }
+    let ends = frontage::bay_ends(b, p, top)?;
     if b.traits.bay_form == BayForm::Turret {
-        return corner_turret_at(b, p, up, top, street_y, size);
+        return corner_turret_at(b, p, up, ends, street_y, size);
     }
     let (bay, centre, half, canted, wide_front) = projected_module(b, p, up, top, street_y)?;
-    let base = frontage::bay_foot(b, p);
+    let [base, top] = ends;
     let mu = p.along - centre;
     if canted {
-        return frontage::bay(b, p, up, top, size, bay, mu, half);
+        return frontage::bay(b, p, up, ends, size, bay, mu, half);
     }
     let (base_out, front_half, is_round) = bay_outline(b, mu, half, wide_front);
     if base_out <= 0.1 {
         return None;
     }
     let pal = arch::VictorianPalette::from_building(b.wall, b.trim, b.seed);
-    let (floor, fy, band_storey, band_y0) = if let Some(band) = upper_storey_band(b, p, top)
-        && let Some((lf, bfy, by0)) = band.resolve(up)
-    {
-        (lf, bfy, band.storey, by0)
-    } else {
-        let f = up.div_euclid(b.storey);
-        (f, up.rem_euclid(b.storey), b.storey, f * b.storey)
-    };
+    let frontage::BayStorey { floor, bottom, sill: eff_foot, head: eff_head, .. } = frontage::bay_storey(b, p, up, ends);
+    let fy = up - bottom;
     // Stepped corbel support at the foot of the lowest bay storey so the bay never floats flat off the wall.
     let corbel_sub = if up == base { 2.0 } else if up == base + 1 { 1.0 } else { 0.0 };
-    let eff_foot = 8.max(base + 3 - band_y0);
-    let max_fy = top - 5 - band_y0;
-    let eff_head = (band_storey - 5).min(max_fy);
     let has_win = eff_head - eff_foot >= 8;
     // Stepped bay crown cap with dentils/frieze at top of bay and projecting window sill/header mouldings.
     let (out, trim_band) = if up >= top - 4 {
@@ -1414,11 +1402,14 @@ pub(super) fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32
     }
     // A projecting sash replaces the flat one. Ask the very same bay
     // at its back edge, where only the open space behind a pane is air.
-    // Keep its posts, apron and corner walls closed.
-    if size == 1 && let Some([clear, eave]) = p.house.projection
-        && up >= clear
-        && synthetic_bay_at(b, &Probe { far: 0.0, ..*p }, up, eave, storey.max(26), 1) == Some(0)
-    {
+    // Its posts, apron and corner walls keep the wall closed. Where there
+    // is no bay the flat window stays.
+    let bay = if size == 1 && p.house.projection.is_some() {
+        synthetic_bay_at(b, &Probe { far: 0.0, ..*p }, up, top, storey.max(26), 1)
+    } else {
+        None
+    };
+    if bay == Some(0) {
         return 0;
     }
     let over_ground = p.house.threshold.map_or(over_ground, |g| up - g);
@@ -1501,6 +1492,9 @@ pub(super) fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32
     };
     if size <= 2 && cap_h > 0 && up >= top - cap_h {
         return b.trim;
+    }
+    if bay.is_some() {
+        return wall;
     }
     let Some(wb) = bay_window_layout(b, p, up, top, over_ground) else {
         return wall;

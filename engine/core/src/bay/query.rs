@@ -921,41 +921,14 @@ impl Pack {
     }
 
     /// The facade of a column whose real rooms can look out through a bay.
-    /// Both sides of its wall take the foot of the bay from the same place.
+    /// Both sides of its wall take the rows of the bay from the same place.
     fn open_facade(&self, packs: &[Pack], x: i32, z: i32, size: i32) -> Option<(usize, Probe)> {
         let (i, mut p) = self.facade_idx(x, z, size)?;
         let b = &self.buildings[i];
         if size <= 2 && p.looks & 2 != 0 && b.has_rooms() && if p.inside { size == 1 && p.far < 3.0 } else { p.far < 12.0 } {
             frontage::clear_street(packs, self, b, &mut p);
-            if p.inside {
-                p.house.projection = self.bay_clearance(i, &p, x, z);
-            }
         }
         Some((i, p))
-    }
-
-    /// Only move the pane out from the wall where the projection can
-    /// occupy the street, above the foot `clear_street` gave all of it.
-    /// Use the outside's eave.
-    fn bay_clearance(&self, bi: usize, p: &Probe, x: i32, z: i32) -> Option<[i32; 2]> {
-        let b = &self.buildings[bi];
-        if p.far < 0.01 || (!b.home && !b.traits.bay_form.is_projecting()) || p.long < 24.0 {
-            return None;
-        }
-        let dx = (p.on[0] - (x as f32 + 0.5)) / p.far;
-        let dz = (p.on[1] - (z as f32 + 0.5)) / p.far;
-        let mut high = i32::MAX;
-        // A projecting window reaches up to ten cells from its wall.
-        for d in [1.0, 5.0, 9.0] {
-            let x = (p.on[0] + d * dx).floor() as i32;
-            let z = (p.on[1] + d * dz).floor() as i32;
-            let (other, outside) = self.building_idx(x, z)?;
-            if other != bi || outside.inside || outside.side != p.side {
-                return None;
-            }
-            high = high.min(self.projection_roof(bi, &outside, x, z)?.0);
-        }
-        Some([frontage::bay_foot(b, p), high - b.base])
     }
 
     pub(super) fn building_idx(&self, x: i32, z: i32) -> Option<(usize, Probe)> {

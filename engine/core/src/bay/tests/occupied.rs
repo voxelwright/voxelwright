@@ -468,6 +468,7 @@ fn projected_windows_are_the_only_pane_between_the_street_and_the_room() {
                 on: [along, 0.0],
                 ..Default::default()
             };
+            p.house.projection = Some([32, 96]);
             let mut pane = false;
             for depth in (0..12).rev() {
                 p.far = depth as f32 + 0.5;
@@ -480,7 +481,6 @@ fn projected_windows_are_the_only_pane_between_the_street_and_the_room() {
             }
             assert!(pane, "missing {form:?} pane");
             p.inside = true;
-            p.house.projection = Some([32, 96]);
             for depth in 0..3 {
                 p.far = depth as f32 + 0.5;
                 assert_eq!(front(b, &p, 47, 96, 47, p.far, 1, false), 0, "{form:?} wall at {}", p.far);

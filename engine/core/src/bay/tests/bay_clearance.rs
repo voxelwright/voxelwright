@@ -17,9 +17,13 @@ struct Street {
     /// Whether loading may first pave the road it finds close to a wall.
     repaired: bool,
     ground: fn(i32, i32) -> i32,
+    /// The last row of the floor plan's ground slab and the first of its roof.
+    plan: [i32; 2],
+    /// The eave at a column, which no survey has levelled.
+    top: fn(i32) -> i32,
 }
 
-const LEVEL: Street = Street { raster: |_| 100, road: ROAD, kerb: None, repaired: false, ground: |_, _| 140 };
+const LEVEL: Street = Street { raster: |_| 100, road: ROAD, kerb: None, repaired: false, ground: |_, _| 140, plan: [140, EAVE], top: |_| EAVE };
 
 impl Street {
     fn samples(x0: i32) -> impl Iterator<Item = [i32; 2]> {
@@ -42,7 +46,7 @@ impl Street {
         let cells = || Self::samples(x0);
         let inside = |[x, z]: [i32; 2]| (LEFT..LEFT + 200).contains(&x) && (FRONT..400).contains(&z);
         for at in cells() {
-            raw.extend((if inside(at) { EAVE as i16 } else { NONE }).to_le_bytes());
+            raw.extend((if inside(at) { (self.top)(at[0]) as i16 } else { NONE }).to_le_bytes());
         }
         raw.extend(cells().map(|at| self.class(at)));
         raw.extend(cells().map(|_| 3u8));
@@ -70,7 +74,7 @@ impl Street {
             row.get_or_insert_with(|| STATE.with(|st| {
                 let p = &st.packs.borrow()[0];
                 let b = &p.buildings[0];
-                PlanRecord { key: crate::houses::record::key(b.low, b.high), outline: outline(&p.verts[..4]), floor: 140, roof: EAVE, core: None }
+                PlanRecord { key: crate::houses::record::key(b.low, b.high), outline: outline(&p.verts[..4]), floor: self.plan[0], roof: self.plan[1], core: None }
             }));
         }
         let rules = [PlaceRules::default().encode_wrl1(), encode_plans(&[row.unwrap()]).unwrap()].concat();
@@ -97,6 +101,8 @@ impl Street {
 struct Seen {
     /// Lowest and highest row of glass in front of the wall.
     out: Option<[i32; 2]>,
+    /// How many lines of sight meet their pane in the wall itself.
+    flat: usize,
 }
 
 /// Every cell round the upper front, from single reads, the worker's reads and whole sectors alike.
@@ -135,7 +141,7 @@ fn look(form: BayForm, x: std::ops::Range<i32>, road: Option<i32>) -> Seen {
             }
         }
     }
-    let mut seen = Seen { out: None };
+    let mut seen = Seen { out: None, flat: 0 };
     for x in low[0]..high[0] {
         for y in low[1]..high[1] {
             let glass = |z| material(cells[index([x, y, z])]) == GLASS;
@@ -144,6 +150,7 @@ fn look(form: BayForm, x: std::ops::Range<i32>, road: Option<i32>) -> Seen {
                 let [a, b] = seen.out.unwrap_or([y; 2]);
                 seen.out = Some([a.min(y), b.max(y)]);
             }
+            seen.flat += usize::from(x >= LEFT + 3 && (FRONT..FRONT + 3).any(glass));
             assert!(x < LEFT + 3 || !front || !(FRONT..FRONT + 3).any(glass), "{form:?}: two panes at {x} {y}");
         }
         for z in low[2]..FRONT {
@@ -170,6 +177,10 @@ fn look(form: BayForm, x: std::ops::Range<i32>, road: Option<i32>) -> Seen {
     for x in low[0].max(LEFT + 3)..high[0] {
         for y in low[1]..high[1] {
             for z in FRONT + 3..high[2] {
+                // The sky over a lower wing is no room.
+                if STATE.with(|st| st.packs.borrow().iter().find_map(|p| p.top(x, z))).is_some_and(|top| y >= top) {
+                    continue;
+                }
                 next.push(([x, y, z], [x, y, z]));
             }
         }
@@ -368,5 +379,149 @@ fn warmed_bay_height_follows_the_arrival_and_departure_of_its_neighbour() {
     assert!(left() == whole);
     assert_eq!(pack::drop(640, 0, 10), 1);
     assert!(left() == alone);
+    reset();
+}
+
+#[test]
+fn a_plan_that_ends_inside_a_sash_cannot_open_the_bay_to_the_sky_or_the_street() {
+    // Sashes stand 8 to 27 rows over 172, 204 and 236. The rows are the lowest and highest glass the plan leaves.
+    let cuts = [
+        ([140, 232], [180, 230]),
+        ([140, 226], [180, 225]),
+        // Too little is left of the last sash, so the bay stops under it.
+        ([140, 215], [180, 198]),
+        ([140, 199], [180, 198]),
+        ([140, 193], [180, 192]),
+        ([178, 232], [180, 230]),
+        // The floor behind takes part of the first sash, so the bay starts above it.
+        ([181, 232], [212, 230]),
+        ([185, 232], [212, 230]),
+        ([190, 226], [212, 225]),
+    ];
+    for form in FORMS {
+        for (plan, want) in cuts {
+            Street { plan, ..LEVEL }.load(&[0, 640], form);
+            // A raised floor has a raised door in the middle of the front, an open way out of its own.
+            let x = if plan[0] > 140 && form != BayForm::Turret { LEFT + 8..LEFT + 70 } else { span(form) };
+            let seen = look(form, x, None);
+            assert_eq!(seen.out, Some(want), "{form:?} {plan:?}");
+        }
+    }
+    reset();
+}
+
+#[test]
+fn the_painted_faces_end_with_the_bay_and_frame_every_pane() {
+    for (plan, ends, sashes) in [([140, 226], [172, 231], [[180, 199], [212, 226]]), ([185, 260], [204, 260], [[212, 231], [244, 255]]), ([140, 199], [172, 204], [[180, 199]; 2])] {
+        Street { plan, ..LEVEL }.load(&[0, 640], BayForm::Canted);
+        let first = street_faces::bay_street_faces_local(LEFT + 60, FRONT - 60);
+        // SAFETY: the pointer and the count come from the same thread's last query, and nothing asks again before the copy.
+        let faces = unsafe { std::slice::from_raw_parts(first, street_faces::bay_street_face_count()) }.to_vec();
+        let of = |form: f32| faces.iter().filter(move |f| f.form == form).map(|f| [f.ground as i32, (f.ground + f.height) as i32]).collect::<Vec<_>>();
+        let (paint, frames) = (of(26.0), of(11.0));
+        // The bays beside a raised door start over its lintel.
+        assert!(paint.contains(&ends) && paint.iter().all(|v| v[0] >= ends[0] && v[1] == ends[1]), "{paint:?} for {plan:?}");
+        for [sill, head] in sashes {
+            // Under the crown a frame stops two rows early for its soffit.
+            assert!(frames.iter().any(|&[a, b]| a == sill && (head - 2..=head).contains(&b)), "{frames:?} for {plan:?}");
+        }
+        assert!(frames.iter().all(|f| sashes.iter().any(|s| s[0] == f[0])), "{frames:?} for {plan:?}");
+        assert!(of(10.0).iter().all(|&[a, b]| plan[0] < a && b <= plan[1]), "a frame without a pane");
+    }
+    reset();
+}
+
+/// Stands a blank house on `low..high` in every loaded tile.
+fn beside(low: [i32; 2], high: [i32; 2]) {
+    use crate::roofs::{FittedRoof, RoofKind};
+    let raw = LEVEL.tile(0);
+    STATE.with(|st| {
+        for p in st.packs.borrow_mut().iter_mut() {
+            let mut other = pack::read(&raw).unwrap().buildings.remove(0);
+            (other.first, other.low, other.high) = (p.verts.len(), low, high);
+            p.verts.extend([[low[0], low[1], 0], [high[0], low[1], 0], [high[0], high[1], 0], [low[0], high[1], 4]]);
+            let [w, d] = [0, 1].map(|i| (high[i] - low[i]) as f32);
+            p.edge_len.extend([w, d, w, d]);
+            p.buildings.push(other);
+            p.roofs = (0..2).map(|_| FittedRoof { kind: RoofKind::Flat { height: EAVE as i16, parapet_h: 0 }, max_h: EAVE as i16, ..FittedRoof::SCAN }).collect();
+            let n = (p.pw * p.pw) as usize;
+            p.near = pack::PatchIndex::build(n, |put| (0..n).for_each(|i| [0, 1].into_iter().for_each(|b| put(i, b))));
+        }
+    });
+    bump_gen();
+}
+
+#[test]
+fn a_house_in_the_way_of_a_bay_leaves_one_pane() {
+    for form in &FORMS[..4] {
+        LEVEL.load(&[0, 640], *form);
+        let bay = LEFT + 8..LEFT + 41;
+        let plain = look(*form, bay.clone(), None);
+        // One stands against the end of the bay and takes some of its columns.
+        beside([577, 150], [600, FRONT]);
+        let seen = look(*form, LEFT + 8..LEFT + 36, None);
+        assert!(seen.out.is_none_or(|v| Some(v) == plain.out), "{form:?} {:?}", seen.out);
+        assert!(seen.out.is_some() || seen.flat > 100, "{form:?} has no window");
+        if *form == BayForm::Canted {
+            assert_eq!(seen.out, None, "half a bay");
+        }
+        // One stands opposite, past the front of the shallow bays.
+        LEVEL.load(&[0, 640], *form);
+        beside([555, 150], [620, 190]);
+        let seen = look(*form, LEFT + 1..LEFT + 41, None);
+        assert!(seen.out.is_some() || seen.flat > 100, "{form:?} has no window");
+        if matches!(form, BayForm::Square | BayForm::Round) {
+            assert_eq!(seen.out, plain.out, "{form:?} fits before the house opposite");
+        }
+    }
+    reset();
+}
+
+#[test]
+fn a_step_in_the_roof_over_a_bay_gives_it_one_top() {
+    // Past the flat window, which has no say in this, but behind a cheek of the bay.
+    let street = Street { top: |x| if x < 573 { EAVE } else { 232 }, ..LEVEL };
+    for form in &FORMS[..4] {
+        street.load(&[0, 640], *form);
+        look(*form, LEFT + 8..LEFT + 41, None);
+    }
+    reset();
+}
+
+#[test]
+fn a_bay_on_a_skew_street_still_stands_out() {
+    for form in &FORMS[1..4] {
+        for turn in [0, 17, 60, 100, 160] {
+            LEVEL.load(&[0, 640], *form);
+            STATE.with(|st| for p in st.packs.borrow_mut().iter_mut() {
+                p.verts[1][1] += turn;
+                p.edge_len[0] = 200f32.hypot(turn as f32);
+                p.edge_len[1] = (200 - turn) as f32;
+            });
+            bump_gen();
+            let out = |x: i32| {
+                let z = FRONT + (x - LEFT) * turn / 200;
+                (z - 14..z).any(|z| material(kind_single(x, 185, z)) == GLASS)
+            };
+            let n = (LEFT + 8..LEFT + 100).filter(|&x| out(x)).count();
+            assert!(n > 20, "{form:?} turned {turn}: {n}");
+        }
+    }
+    reset();
+}
+
+#[test]
+fn a_bay_beside_a_raised_door_clears_it_on_both_sides_of_the_wall() {
+    for form in &FORMS[1..4] {
+        // The door takes rows 178 to 199 in the middle of the front, past the end of the bay round x 625.
+        Street { plan: [178, 232], ..LEVEL }.load(&[0, 640], *form);
+        let glass = |z: std::ops::Range<i32>, y: i32| (612..633).any(|x| z.clone().any(|z| material(kind_single(x, y, z)) == GLASS));
+        for y in 172..232 {
+            let (out, flat) = (glass(FRONT - 14..FRONT, y), glass(FRONT..FRONT + 3, y));
+            assert!(!out || (212..231).contains(&y), "{form:?}: a sash over the door at {y}");
+            assert!(!(out && flat), "{form:?}: two panes at {y}");
+        }
+        assert!(glass(FRONT - 14..FRONT, 215), "{form:?} is gone");
+    }
     reset();
 }
