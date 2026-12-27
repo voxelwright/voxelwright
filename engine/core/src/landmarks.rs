@@ -2033,12 +2033,12 @@ pub(crate) fn survey_lot(id: u32) -> Option<(u64, [crate::houses::record::LotLin
     })
 }
 
-/// Apply lines in placement order. Overlapping corrections must not depend on registry hash order.
+/// Match hero placement on both tile load and refresh. IDs preserve file order among sibling wings.
 pub(crate) fn lot_lines() -> Vec<[crate::houses::record::LotLine; 4]> {
     REGISTRY.with_borrow(|reg| {
-        let mut houses: Vec<_> = reg.packs.values().filter(|p| p.house.is_some()).collect();
-        houses.sort_unstable_by_key(|p| p.id);
-        houses.into_iter().filter_map(|p| p.house.as_ref()?.lot_lines).collect()
+        let mut houses: Vec<_> = reg.packs.values().filter_map(|p| Some((p.house.as_ref()?, p.id))).collect();
+        houses.sort_unstable_by_key(|(h, id)| (h.key, *id));
+        houses.into_iter().filter_map(|(h, _)| h.lot_lines).collect()
     })
 }
 
