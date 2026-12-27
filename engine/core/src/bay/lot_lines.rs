@@ -1,8 +1,8 @@
 //! What stands beside a whole building's lot (#2580).
 //!
 //! The survey traced buildings from above, with their cornices and bays, so an outline goes over its lot. A building made from
-//! rules stands on its true lot (`houses`): its neighbours are drawn back to the same lines when a tile loads, and what the
-//! survey had of the building it replaces is cleared from the ground beside it.
+//! rules stands on its true lot (`houses`). On tile load and live placement changes, its neighbours are drawn back to
+//! the same lines and what the survey had of the building it replaces is cleared from the ground beside it.
 //!
 //! No corner is added or removed, because an edge's number is its name elsewhere.
 
@@ -72,7 +72,54 @@ fn draw_back(verts: &mut [[i32; 3]], line: &LotLine) -> bool {
     moved
 }
 
+/// Only the survey values overwritten after permanent place rules have been applied.
+/// A sample may be written by several outlines, so restore writes in reverse order.
+#[derive(Default)]
+pub(super) struct LotEdits {
+    eaves: Vec<(usize, i32)>,
+    edges: Vec<(usize, [i32; 3], f32)>,
+    cells: Vec<(u32, i16, u8, u8)>,
+    pub(super) bridge_walks: Vec<(u32, u8)>,
+    pub(super) survey_bridges: Option<Vec<Skybridge>>,
+}
+
+impl LotEdits {
+    pub(super) fn hide(&mut self, i: usize, b: &mut Building) {
+        if b.stands() {
+            self.eaves.push((i, b.eave_med));
+            b.eave_med = i32::from(NONE);
+        }
+    }
+
+    pub(super) fn heap_bytes(&self) -> usize {
+        self.eaves.capacity() * size_of::<(usize, i32)>()
+            + self.edges.capacity() * size_of::<(usize, [i32; 3], f32)>()
+            + self.cells.capacity() * size_of::<(u32, i16, u8, u8)>()
+            + self.bridge_walks.capacity() * size_of::<(u32, u8)>()
+            + self.survey_bridges.as_ref().map_or(0, |v| v.capacity() * size_of::<Skybridge>())
+    }
+}
+
 impl Pack {
+    fn save_cell(&mut self, i: usize) {
+        self.lot_edits.cells.push((i as u32, self.top[i], self.class[i], self.tint[i]));
+    }
+
+    fn undo_lots(&mut self) {
+        walk_widths::undo(self);
+        let edits = std::mem::take(&mut self.lot_edits);
+        for (i, top, class, tint) in edits.cells.into_iter().rev() {
+            let i = i as usize;
+            (self.top[i], self.class[i], self.tint[i]) = (top, class, tint);
+        }
+        for (i, corner, length) in edits.edges.into_iter().rev() {
+            (self.verts[i], self.edge_len[i]) = (corner, length);
+        }
+        for (i, eave) in edits.eaves {
+            self.buildings[i].eave_med = eave;
+        }
+    }
+
     /// The survey traced buildings with their cornices and bays, a metre and more over their lots, and the wall between two
     /// of them to a metre. Beside a building that stands on its true lot that shows as a blank wall over the pavement and as
     /// a slot between the two: its neighbours go back to the same line and up to the same side.
@@ -123,7 +170,12 @@ impl Pack {
     fn reshape(&mut self, i: usize, was: &[[i32; 3]]) {
         let own = self.buildings[i].first..self.buildings[i].first + self.buildings[i].count;
         let lengths: Vec<f32> = wall_lengths(&self.verts[own.clone()]).collect();
-        self.edge_len[own].copy_from_slice(&lengths);
+        for ((k, &corner), length) in own.zip(was).zip(lengths) {
+            if self.verts[k] != corner || self.edge_len[k] != length {
+                self.lot_edits.edges.push((k, corner, self.edge_len[k]));
+                self.edge_len[k] = length;
+            }
+        }
         self.settle(i, was);
     }
 
@@ -165,6 +217,7 @@ impl Pack {
         }
         self.uncover(left, was);
         for (to, roof) in grown {
+            self.save_cell(to);
             self.class[to] |= BUILT;
             self.top[to] = roof;
         }
@@ -183,12 +236,118 @@ impl Pack {
             (at([k, j]), from.map(|(_, c)| at(c)))
         }).collect();
         for (to, from) in ground {
+            self.save_cell(to);
             if let Some(from) = from {
                 (self.class[to], self.tint[to], self.top[to]) = (self.class[from], self.tint[from], self.top[from]);
             } else {
                 (self.class[to], self.top[to]) = (YARD, NONE);
             }
         }
+    }
+}
+
+/// A change can touch a survey row by key even on a tile far from the new lot.
+pub(super) struct ChangedLot {
+    key: u64,
+    low: Point,
+    high: Point,
+}
+
+impl ChangedLot {
+    fn new(key: u64, lines: [LotLine; 4]) -> Self {
+        // A street needs a corner beside an endpoint before it can draw back
+        // a longer wall. Other sides affect only the strip along the line.
+        let pad = BESIDE + LAP;
+        let mut low = lines[0].from;
+        let mut high = low;
+        for l in lines {
+            for a in 0..2 {
+                let end = l.from[a] + l.way[a] * l.long;
+                low[a] = low[a].min(end);
+                high[a] = high[a].max(end);
+            }
+        }
+        Self { key, low: low.map(|x| x - pad), high: high.map(|x| x + pad) }
+    }
+
+    fn touches(&self, b: &Building) -> bool {
+        self.key == crate::houses::record::key(b.low, b.high)
+            || (0..2).all(|a| b.low[a] as f32 <= self.high[a] && b.high[a] as f32 >= self.low[a])
+    }
+}
+
+/// Compare in placement order since each line acts on the result of earlier lines.
+/// No tile scan or undo for a change of shop use on the same lots.
+pub(super) fn changes(sites: &[crate::houses::Site]) -> Vec<ChangedLot> {
+    STATE.with(|st| {
+        let mut changed = Vec::new();
+        if st.packs.borrow().is_empty() {
+            return changed;
+        }
+        let heroes = st.heroes.borrow();
+        let mut old = heroes.iter().filter(|h| h.sort >= landmarks::HOUSES);
+        let mut new = sites.iter();
+        loop {
+            let (before, after) = (old.next(), new.next());
+            if before.is_none() && after.is_none() {
+                break;
+            }
+            let from = before.and_then(|h| Some((landmarks::survey_lot(h.sort)?, h.at[1])));
+            let to = after.map(|s| ((s.key, s.lot_lines()), s.foot));
+            if from != to {
+                for ((key, lines), _) in [from, to].into_iter().flatten() {
+                    changed.push(ChangedLot::new(key, lines));
+                }
+            }
+        }
+        changed
+    })
+}
+
+pub(super) fn refresh(changed: &[ChangedLot]) {
+    if changed.is_empty() {
+        return;
+    }
+    let sync = STATE.with(|st| {
+        let mut packs = st.packs.borrow_mut();
+        let affected: Vec<_> = packs.iter().enumerate().filter_map(|(i, p)| {
+            p.buildings.iter().any(|b| changed.iter().any(|lot| lot.touches(b))).then_some(i)
+        }).collect();
+        if affected.is_empty() {
+            return false;
+        }
+        let mut bridges = Vec::new();
+        for &i in &affected {
+            let p = &packs[i];
+            if p.tstep > 0 && p.tstep <= 10 && !p.class.is_empty() {
+                bridges.extend(adjacent_skybridge_tiles(&packs, i));
+            }
+        }
+        bridges.sort_unstable();
+        bridges.dedup();
+        // Seam repairs are the last writes on ingest, after the width survey.
+        // An affected pack may have lost the neighbour that supplied those repairs.
+        for &i in bridges.iter().chain(&affected) {
+            let p = &mut packs[i];
+            if let Some(survey) = p.lot_edits.survey_bridges.take() {
+                p.skybridges = survey;
+            }
+            for (k, class) in p.lot_edits.bridge_walks.drain(..) {
+                let k = k as usize;
+                p.class[k] = class;
+                p.restored_sidewalk[k >> 6] |= 1 << (k & 63);
+            }
+        }
+        let lines = landmarks::lot_lines();
+        for &i in &affected {
+            packs[i].undo_lots();
+            packs[i].apply_lots(&lines);
+        }
+        refresh_skybridges(&mut packs, bridges);
+        affected.iter().any(|&i| packs[i].gstep <= 10)
+    });
+    if sync {
+        frontage::sync_fittings();
     }
 }
 
