@@ -3,6 +3,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import { mergedFar, placeFarDelta } from './far/delta.mjs'
 import { placeLandmarks } from './landmarks.mjs'
 import { give, openCore } from './houses.mjs'
 
@@ -50,23 +51,27 @@ export function buildingRules(selection, source, rules, corePath) {
 /** Called only on build's private copy, before any release URLs are made.
  * With --fast its files may be symbolic links. With --place link they may
  * be hard links. Replace directory entries without writing through either.
+ * `far` is the selection's skyline as `readFarDelta` proved it against this
+ * release, or null to keep the old one.
  */
-export function bindBuildings(sf, pointer, manifest, rulesSha256) {
+export function bindBuildings(sf, pointer, manifest, rulesSha256, far = null) {
   const source = pointer.release
   const from = join(sf, 'releases', source)
   if (!/^[0-9a-f]{64}$/.test(source) || !/^[0-9a-f]{64}$/.test(rulesSha256) ||
       pointer.manifest !== `releases/${source}/manifest.json` || !lstatSync(from).isDirectory() ||
       sha(readFileSync(join(from, 'manifest.json'))) !== source || manifest.buildings) throw Error('invalid building source manifest')
-  const buildings = { version: 1, source, rulesSha256 }
-  const bytes = JSON.stringify({ ...manifest, buildings }) + '\n'
+  const buildings = { version: 1, source, rulesSha256, ...(far && { farSha256: far.sha256 }) }
+  const listing = far ? { far: mergedFar(manifest.far, far) } : {}
+  const bytes = JSON.stringify({ ...manifest, ...listing, buildings }) + '\n'
   const release = sha(bytes)
   const to = join(sf, 'releases', release)
   if (existsSync(to)) throw Error('derived building release already exists')
   renameSync(from, to)
   rmSync(join(to, 'manifest.json.br'), { force: true })
   rmSync(join(to, 'manifest.json'))
+  if (far) placeFarDelta(to, far)
   writeFileSync(join(to, 'manifest.json'), bytes, { flag: 'wx' })
-  manifest.buildings = buildings
+  Object.assign(manifest, listing, { buildings })
   Object.assign(pointer, { release, manifest: `releases/${release}/manifest.json`, rulesSha256, buildings: 1 })
 }
 

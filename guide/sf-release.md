@@ -203,6 +203,12 @@ matches. The production core carries no verification history. Coarser tiles reta
 survey except for occupied cells inside a tower, outside authored landmarks and bridges.
 Private source records and imagery stay out of the build.
 
+The selection may also carry a `far` object with the `file` and `sha256` of a far model delta, made by
+`engine/sf/far/towers.py` from the same `TWR1` bytes ([far README](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/far/README.md#the-skyline-of-measured-towers)).
+The build then replaces those far bands in its own copy and records the delta's digest as `buildings.farSha256`.
+It refuses a delta made for another release or other towers. Photographed tiles, the first view and landmarks
+keep their faces. Without the object the far model is the survey's.
+
 The new manifest binds that pack's digest and source release. A change of geometry gives the world
 a new release digest, even when every survey tile stays the same. A required rules file that goes
 missing, changes bytes or fails core validation blocks loading. The old palette fallback is only for
@@ -210,7 +216,7 @@ releases without that requirement. An offline install checks that the inventory 
 file. When the player reopens an older install, the page reads the rule requirement from the saved
 manifest after checking its digest. The storefront and garage checks verify the survey pin, manifest
 and rules together for a measured trial. To roll back, select the earlier complete world and its save.
-Verify with `npm --prefix engine run check -- --only building-release,stream-packs` and
+Verify with `npm --prefix engine run check -- --only building-release,building-skyline,stream-packs` and
 `cargo test --manifest-path engine/core/Cargo.toml --lib -- bay::tests::towers` before a city trial.
 
 ### Whole buildings
