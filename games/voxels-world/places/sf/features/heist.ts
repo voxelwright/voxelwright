@@ -7,13 +7,14 @@
 import { BOSS, DROP, GOLD, heist, type Ended, type Goal, type Heist, type Seen } from '../heist.ts'
 import { bossMessages, type BossMessages } from '../heist-ui.ts'
 import { SHOWROOM, alarmAt, fitShowroom, mendEdit, panesMet, shardsOf, shatterEdit, showroomEdit, showroomLights, standingAt, type Showroom, type Spot } from '../showroom.ts'
-import { inBay, onFloor, type Bay } from '../garages.ts'
+import { bayAllowed, inBay, onFloor, type Bay } from '../garages.ts'
 import { hasStoreInterior, rawShopToMeta } from '../../../../../engine/page/storefront-layout.ts'
 import type { PlacesPayload } from '../../../src/neighborhood.ts'
 import { ALARM_ROUND_S } from '../../../../../engine/page/sound/environment.ts'
 import type { Edit } from '../../../../../engine/page/edits.ts'
 import type { Feature } from '../../../../../engine/page/feature-registry.ts'
 import type { InteriorLand } from '../../../../../engine/page/interior-blueprint.ts'
+import type { GuardedLand } from '../../../../../engine/page/room-guard.ts'
 import type { LocalLightSink } from '../../../../../engine/page/lights.ts'
 import type { Living, Thing } from '../../../../../engine/page/living.ts'
 import { coatOf, type Respray } from '../../../../../engine/page/paint.ts'
@@ -52,7 +53,7 @@ const CARS: Readonly<Record<Spot, { ask: Remade; kind: CarKind }>> = {
 const SPOTS = ['gold', 'left', 'right'] as const
 
 export interface HeistInit {
-  land: InteriorLand & { feet_at?(x: number, z: number): number }
+  land: InteriorLand & GuardedLand & { feet_at?(x: number, z: number): number }
   /** The places data, null while it cannot be had: the room keeps out of the walk-in shops' rooms beside it. */
   places(): Promise<PlacesPayload | null>
   /** Whether the tiles round a place (metres) are in; and the physics' ground round one (cells). */
@@ -165,6 +166,7 @@ function cutRoom(o: HeistInit, away: number, seconds: number) {
   }
   // (Again once the page has let its cells go. New glass is put in once no one is near to see it.)
   if (cut === null || !o.retained(cut)) {
+    if (!bayAllowed(room, o.land)) { room = null; return }
     cut = o.lay(showroomEdit(room))
     broken = new Set()
   } else if (broken.size && away > UNDRESS_FAR) {

@@ -85,7 +85,7 @@ pub fn outline(verts: &[[i32; 3]]) -> u64 {
 }
 
 /// The west and north corner and the size in a key, or None where a field is empty or at its clamp.
-fn bounds(key: u64) -> Option<(Point, Point)> {
+pub(super) fn bounds(key: u64) -> Option<(Point, Point)> {
     let field = |shift: u32, bits: u32| (key >> shift & ((1 << bits) - 1)) as i32;
     let low = [field(43, 21) - (1 << 20), field(22, 21) - (1 << 20)];
     let size = [field(11, 11), field(0, 11)];

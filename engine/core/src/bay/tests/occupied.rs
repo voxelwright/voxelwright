@@ -3,7 +3,7 @@
 use super::*;
 use building_rules::{PlanRecord, encode_plans, outline};
 
-fn survey() -> (Vec<u8>, PlanRecord) {
+pub(super) fn survey() -> (Vec<u8>, PlanRecord) {
     let mut raw = pack();
     for height in raw[64..64 + 65 * 65 * 2].chunks_exact_mut(2) {
         height.copy_from_slice(&140i16.to_le_bytes());
@@ -21,11 +21,11 @@ fn survey() -> (Vec<u8>, PlanRecord) {
     (raw, row)
 }
 
-fn stage(bytes: &[u8]) {
+pub(super) fn stage(bytes: &[u8]) {
     STATE.with(|st| *st.room.borrow_mut() = bytes.to_vec());
 }
 
-fn rules(bytes: &[u8]) -> i32 {
+pub(super) fn rules(bytes: &[u8]) -> i32 {
     stage(bytes);
     load_rules()
 }

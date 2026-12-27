@@ -8,6 +8,7 @@
 // Units: metres where a site is named (as the places data has it), cells (10 cm) for the bay and every car.
 // Strictly erasable TypeScript.
 import { boxes, type Edit } from '../../../../engine/page/edits.ts'
+import { GROUND_FREE, groundState, shellGround, type GuardedLand } from '../../../../engine/page/room-guard.ts'
 import { fitWalkInFootprint, type WalkInPlacement } from '../../../../engine/page/walkin-interiors.ts'
 import type { InteriorLand, StorePlaceMeta } from '../../../../engine/page/interior-blueprint.ts'
 import { FACTORY_BASE_PAINT, carPaintOverrideFor } from '../../../../engine/page/car-paint.ts'
@@ -173,14 +174,18 @@ const DOOR_WIDE = 42, DOOR_HIGH = 32
 /** How far in front of the door its trim is cleared (cells): a car's mirrors, and the awning over a shop. */
 const ENTRY_CLEAR = 14
 
+/** Whether a bay keeps out of every building with rooms of its own (#2580). Asked again before its cells are put back. */
+export const bayAllowed = (bay: Pick<Bay, 'fit'>, land: GuardedLand) => groundState(land, shellGround(bay.fit, ENTRY_CLEAR, 1)) === GROUND_FREE
+
 /**
  * The bay in a garage's building, or null when its tiles are not in yet or the building cannot hold one: a room the
  * walk-in measure finds behind its front (inside the building, out of its neighbours'), at least `BAY_LEAST`, square
  * to the grid, with a door as wide as a car needs.
  */
-export function fitBay(site: GarageSite, land: InteriorLand & { feet_at?(x: number, z: number): number }, neighbors: readonly StorePlaceMeta[] = []): Bay | null {
+export function fitBay(site: GarageSite, land: InteriorLand & GuardedLand & { feet_at?(x: number, z: number): number }, neighbors: readonly StorePlaceMeta[] = []): Bay | null {
   const fit = fitWalkInFootprint({ id: `garage:${site.id}`, name: site.name, category: 'garage', x: site.x, z: site.z, nx: site.nx, nz: site.nz, widthM: site.widthM }, land, neighbors)
   if (!fit || fit.compact || fit.widthM < BAY_LEAST.width || fit.depthM < BAY_LEAST.depth || fit.heightM < BAY_LEAST.height) return null
+  if (!bayAllowed({ fit }, land)) return null
   const W = Math.round(fit.widthM * M), H = Math.round(fit.heightM * M), D = Math.round(fit.depthM * M), mid = Math.round(W / 2)
   const half = Math.min(DOOR_WIDE / 2, mid - 3), high = Math.min(H - 5, DOOR_HIGH)
   // (All four corners: a room at an angle to the grid reaches past the two it is measured by.)

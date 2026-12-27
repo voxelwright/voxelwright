@@ -254,6 +254,12 @@ impl Entrance {
             || self.window.is_some_and(|([a, c], top)| hits(a - 1.5, c + 1.5, top))
     }
 
+    /// Whether a column outside the wall is this door's landing, its steps or the clear way over them.
+    pub(super) fn porch(&self, x: i32, z: i32) -> bool {
+        let [u, d] = self.local(x, z);
+        u.abs() < CASING && (0.0..self.reach).contains(&d)
+    }
+
     /// `y` is the cell's middle and `ground` the last solid cell of the terrain or,
     /// outside, of the pavement with its kerb. Some(0) is air and None the ordinary
     /// building. Only at 10 cm: a coarser cell keeps the whole front.

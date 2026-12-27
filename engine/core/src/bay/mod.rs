@@ -23,6 +23,7 @@ mod vegetation;
 mod walk_widths;
 pub(crate) mod street_faces;
 pub(crate) mod upper_rooms;
+pub(crate) mod room_guard;
 pub(crate) mod wall_planes;
 #[path = "../road.rs"]
 pub mod road;

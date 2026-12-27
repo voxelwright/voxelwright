@@ -2,9 +2,10 @@
 // are in, the work runs while the player's car is in one (repair, then respray), the eye watches it from inside the
 // bay, and the map pins every garage. The K3's delivery (`deliver`) is a goal to one of them: the intro (#712) calls
 // it on escaping, and `?delivery=1` calls it at once from just down the street.
-import { BAY_ANGLES, DELIVERY_GARAGE, GARAGES, ORBIT_MOST, bayEdit, bayEye, fitBay, inBay, mechanicAt, onFloor, orbitEye, phoneBayView, service, standing, CLANK_SOUND, DOOR_SOUND, SPRAY_SOUND, WRENCH_SOUND, type Bay, type GarageSite, type Phase, type Service } from '../garages.ts'
+import { BAY_ANGLES, DELIVERY_GARAGE, GARAGES, ORBIT_MOST, bayAllowed, bayEdit, bayEye, fitBay, inBay, mechanicAt, onFloor, orbitEye, phoneBayView, service, standing, CLANK_SOUND, DOOR_SOUND, SPRAY_SOUND, WRENCH_SOUND, type Bay, type GarageSite, type Phase, type Service } from '../garages.ts'
 import { garageUi, type GarageUi } from '../garage-ui.ts'
 import type { Edit } from '../../../../../engine/page/edits.ts'
+import type { GuardedLand } from '../../../../../engine/page/room-guard.ts'
 import type { Feature } from '../../../../../engine/page/feature-registry.ts'
 import type { InteriorLand, StorePlaceMeta } from '../../../../../engine/page/interior-blueprint.ts'
 import { hasStoreInterior, rawShopToMeta } from '../delivery.ts'
@@ -26,7 +27,7 @@ export interface GaragesInit {
   /** Input stack to lock game controls and release pointer lock while the bay card is open (#930). */
   input?: Pick<Input, 'push'>
   /** The world's cells, for measuring a building (walkin-interiors.ts). */
-  land: InteriorLand & { feet_at?(x: number, z: number): number }
+  land: InteriorLand & GuardedLand & { feet_at?(x: number, z: number): number }
   /** Which garages are open: their ids (garages.ts `openGarages`). */
   open: readonly string[]
   /** The places data (bay/places.json), null while it cannot be had: a bay keeps out of the walk-in shops' rooms beside it, as test/sf-garage-doors.mjs fits it. */
@@ -301,7 +302,11 @@ function cutBays(o: GaragesInit, at: readonly number[] | null, seconds: number) 
     }
   } else if (bestSite && bestKind === 'lay') {
     const bay = fitted.get(bestSite.id)
-    if (bay) {
+    if (bay && !bayAllowed(bay, o.land)) {
+      fitted.set(bestSite.id, null)
+      cut.delete(bestSite.id)
+      baysDirty = true
+    } else if (bay) {
       const mack = (!!toro || reserved) && bestSite.id === DELIVERY_GARAGE
       let cached = cachedBayEdits.get(bestSite.id)
       if (!cached || cached.mack !== mack) {

@@ -1,5 +1,6 @@
 mod door_trim;
 mod occupied;
+mod shop_ground;
 mod towers;
 mod shop_rules;
 mod period;

@@ -9,6 +9,8 @@
  */
 export interface CoreBrowserExports {
   readonly memory: WebAssembly.Memory
+  // bay/room_guard.rs
+  bay_rooms_at(x: number, z: number, nx: number, nz: number, left: number, right: number, front: number, back: number): number
   // bay/sidewalks.rs
   bay_sidewalk_words(): number
   bay_sidewalks(x: number, z: number): number
