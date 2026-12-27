@@ -5,7 +5,7 @@
 use super::segments::{self, Family, Use};
 use super::{BayForm, Building, Pack, Probe, RoofEdge, STATE, window_glass};
 use crate::arch::{self, VictorianPalette};
-use crate::fittings::{self, PlacedFitting, Proxy, Sort};
+use crate::fittings::{self, CityPart, PlacedFitting, Proxy, Sort};
 use crate::kinds::*;
 use crate::tree::Kind;
 
@@ -991,14 +991,29 @@ const fn city_ordinal(category: u32, edge_rel: u32, sub: u32) -> u32 {
 pub(crate) fn sync_fittings() {
     let emitted = STATE.with(|st| {
         let packs = st.packs.borrow();
-        if packs.is_empty() {
-            return Vec::new();
+        // Match the loader's unique pack key, finest first. Never reorder
+        // the packs used by ground queries or use their residency as identity.
+        let mut fine: Vec<_> = packs.iter().filter(|p| p.gstep <= 10 && !p.buildings.is_empty()).collect();
+        fine.sort_unstable_by_key(|p| (p.gstep, p.gx0, p.gz0));
+        // A neighbour can report a different eave. Prefer the survey that
+        // supplies the wall half a cell behind the fixing line. Keep copies
+        // from outside their tile as fallbacks when that survey is absent.
+        let mut local = Vec::new();
+        let mut fallback = Vec::new();
+        let mut records = Vec::new();
+        for pack in fine {
+            emit_pack_fittings(pack, &mut records);
+            for record in records.drain(..) {
+                let [x, _, z] = record.1.wall().cell(0, 0, -1);
+                if pack.holds(x, z) {
+                    local.push(record);
+                } else {
+                    fallback.push(record);
+                }
+            }
         }
-        let mut out = Vec::new();
-        for pack in packs.iter().filter(|p| p.gstep <= 10 && !p.buildings.is_empty()) {
-            emit_pack_fittings(pack, &mut out);
-        }
-        out
+        local.extend(fallback);
+        local
     });
     fittings::sync_city(emitted);
 }
@@ -1006,7 +1021,7 @@ pub(crate) fn sync_fittings() {
 /// Emits deterministic city-wide SF ironwork and bracket `PlacedFitting` records for one fine Bay pack.
 /// Every record uses exact `1/32`-cell world coordinates, `Proxy::SolverOnly`, stable
 /// `fitting_id(building_key, ordinal)`, and a wall-backed `anchor` rectangle on solid masonry (#2647, Slice B6).
-pub(super) fn emit_pack_fittings(pack: &Pack, out: &mut Vec<PlacedFitting>) {
+pub(super) fn emit_pack_fittings(pack: &Pack, out: &mut Vec<(CityPart, PlacedFitting)>) {
     for (bi, b) in pack.buildings.iter().enumerate() {
         if !b.stands()
             || b.special != 0
@@ -1090,6 +1105,10 @@ pub(super) fn emit_pack_fittings(pack: &Pack, out: &mut Vec<PlacedFitting>) {
                     p
                 };
                 let edge_rel = (edge - b.first) as u32;
+                let part = |category, slot| CityPart {
+                    low: b.low, high: b.high, base: b.base, seed: b.seed, count: b.count,
+                    edge: edge_rel, category, slot,
+                };
                 let mid_p = probe_at(long * 0.5);
 
                 // 1. Fire escapes (one independent fitting per storey so losing one storey leaves others standing).
@@ -1132,7 +1151,7 @@ pub(super) fn emit_pack_fittings(pack: &Pack, out: &mut Vec<PlacedFitting>) {
                                     let has_lower = landing - b.storey >= esc_min
                                         && b.base + landing - b.storey - street_g >= 23;
                                     let sub = ((stack_idx as u32) << 8) | (k as u32 & 0xFF);
-                                    out.push(PlacedFitting {
+                                    out.push((part(0, [stack_idx as u32, k as u32]), PlacedFitting {
                                         id: fittings::fitting_id(bkey, city_ordinal(0, edge_rel, sub)),
                                         sort: Sort::FireEscape,
                                         form: u8::from(!has_lower),
@@ -1149,7 +1168,7 @@ pub(super) fn emit_pack_fittings(pack: &Pack, out: &mut Vec<PlacedFitting>) {
                                         lit: false,
                                         fallen: false,
                                         seed: crate::hash::hash3(b.low[0], b.low[1], k ^ ((stack_idx as i32) << 16), b.seed ^ 0x4645_5343),
-                                    });
+                                    }));
                                 }
                             }
                             k += 1;
@@ -1180,7 +1199,7 @@ pub(super) fn emit_pack_fittings(pack: &Pack, out: &mut Vec<PlacedFitting>) {
                                             continue;
                                         }
                                         if let Some(pos32) = pos_on_wall(u, f64::from(b.base + grade + 17)) {
-                                            out.push(PlacedFitting {
+                                            out.push((part(1, [dir, 0]), PlacedFitting {
                                                 id: fittings::fitting_id(bkey, city_ordinal(1, edge_rel, dir)),
                                                 sort: Sort::Railing,
                                                 form: 0,
@@ -1196,7 +1215,7 @@ pub(super) fn emit_pack_fittings(pack: &Pack, out: &mut Vec<PlacedFitting>) {
                                                 lit: false,
                                                 fallen: false,
                                                 seed: crate::hash::hash3(b.low[0], b.low[1], dir as i32, b.seed ^ 0x5354_5052),
-                                            });
+                                            }));
                                         }
                                     }
                                 }
@@ -1208,7 +1227,7 @@ pub(super) fn emit_pack_fittings(pack: &Pack, out: &mut Vec<PlacedFitting>) {
                                             continue;
                                         }
                                         if let Some(pos32) = pos_on_wall(u, f64::from(entry_y + spec.portal_h)) {
-                                            out.push(PlacedFitting {
+                                            out.push((part(4, [dir, 0]), PlacedFitting {
                                                 id: fittings::fitting_id(bkey, city_ordinal(4, edge_rel, dir)),
                                                 sort: Sort::Bracket,
                                                 form: 1,
@@ -1224,7 +1243,7 @@ pub(super) fn emit_pack_fittings(pack: &Pack, out: &mut Vec<PlacedFitting>) {
                                                 lit: false,
                                                 fallen: false,
                                                 seed: crate::hash::hash3(b.low[0], b.low[1], dir as i32, b.seed ^ 0x5354_5042),
-                                            });
+                                            }));
                                         }
                                     }
                                 }
@@ -1293,7 +1312,7 @@ pub(super) fn emit_pack_fittings(pack: &Pack, out: &mut Vec<PlacedFitting>) {
                             let ah = (wb.half.floor() as i16).min(margin - 1).clamp(2, 12);
                             if let Some(pos32) = pos_on_wall(f64::from(u), f64::from(y_sill + 8)) {
                                 let sub = (((floor as u32) & 0xFF) << 8) | ((bi as u32) & 0xFF);
-                                out.push(PlacedFitting {
+                                out.push((part(2, [floor as u32, bi as u32]), PlacedFitting {
                                     id: fittings::fitting_id(bkey, city_ordinal(2, edge_rel, sub)),
                                     sort: Sort::Railing,
                                     form: (b.seed % 3) as u8,
@@ -1310,7 +1329,7 @@ pub(super) fn emit_pack_fittings(pack: &Pack, out: &mut Vec<PlacedFitting>) {
                                     lit: false,
                                     fallen: false,
                                     seed: crate::hash::hash3(b.low[0], floor, bi, b.seed ^ 0x4241_4C43),
-                                });
+                                }));
                             }
                         }
                     }
@@ -1346,7 +1365,7 @@ pub(super) fn emit_pack_fittings(pack: &Pack, out: &mut Vec<PlacedFitting>) {
                             .map_or(eave, |ev| ev.roof);
                         let parapet_up = (wall_roof - eave).clamp(0, 8) as i16;
                         if let Some(pos32) = pos_on_wall(u, f64::from(eave - 1)) {
-                            out.push(PlacedFitting {
+                            out.push((part(3, [k as u32, 0]), PlacedFitting {
                                 id: fittings::fitting_id(bkey, city_ordinal(3, edge_rel, k as u32)),
                                 sort: Sort::Bracket,
                                 form: 0,
@@ -1363,7 +1382,7 @@ pub(super) fn emit_pack_fittings(pack: &Pack, out: &mut Vec<PlacedFitting>) {
                                 lit: false,
                                 fallen: false,
                                 seed: crate::hash::hash3(b.low[0], b.low[1], k, b.seed ^ 0x4342_524B),
-                            });
+                            }));
                         }
                     }
                 }
@@ -1394,6 +1413,18 @@ mod tests {
         seed: u32,
         year_land: Option<(i32, i32)>,
     ) -> Vec<u8> {
+        pack_with_front([ox, oz], ox + 200, bw, eave, detail, seed, year_land)
+    }
+
+    fn pack_with_front(
+        [ox, oz]: [i32; 2],
+        x0: i32,
+        bw: i32,
+        eave: i32,
+        detail: u8,
+        seed: u32,
+        year_land: Option<(i32, i32)>,
+    ) -> Vec<u8> {
         let (gw, tw) = (65i32, 128i32);
         let mut b: Vec<u8> = Vec::new();
         for v in [0x3159_4142i32, 0, 0, 640, 10, gw, ox, oz, 5, tw, ox, oz, 1, 4, 0, 0] {
@@ -1403,7 +1434,7 @@ mod tests {
         for _ in 0..(gw * gw) {
             b.extend(140i16.to_le_bytes());
         }
-        let (x0, z0) = (ox + 200, oz + 200);
+        let z0 = oz + 200;
         let (x1, z1) = (x0 + bw, z0 + 160);
         let (tx_lo, tx_hi) = ((x0 - ox) / 5, (x1 - ox) / 5);
         let (tz_lo, tz_hi) = ((z0 - oz) / 5, (z1 - oz) / 5);
@@ -1471,6 +1502,170 @@ mod tests {
                 PlacedFitting::unpack_wire(&wire, text).expect("valid wire record")
             })
             .collect()
+    }
+
+    fn stream(raw: Vec<u8>, count: i32) {
+        STATE.with(|st| *st.room.borrow_mut() = raw);
+        assert_eq!(crate::bay::load(), count);
+    }
+
+    fn install(site: Option<crate::houses::Site>) {
+        let mut rules = crate::place_rules::PlaceRules::default().encode_wrl1();
+        if let Some(s) = site {
+            rules.extend(crate::houses::record::encode_extras(&[s.extras]));
+            rules.extend(crate::houses::record::encode(&[s]));
+        }
+        STATE.with(|st| *st.room.borrow_mut() = rules);
+        assert_eq!(crate::bay::load_rules(), 0);
+    }
+
+    #[test]
+    fn seam_brackets_keep_the_support_of_the_tile_behind_them() {
+        // A single north wall crosses x = 640. Each tile surveyed a different eave.
+        let tiles = [0, 640].map(|x| {
+            let eave = if x == 0 { 290 } else { 280 };
+            pack_with_front([x, 0], 545, 180, eave, 8, 3, Some((1890, 1)))
+        });
+        let brackets = || query_all(0, 0, 1280).into_iter()
+            .filter(|f| f.sort == Sort::Bracket && f.form == 0)
+            .collect::<Vec<_>>();
+        let mut expected = None;
+        for order in [[0, 1], [1, 0]] {
+            crate::bay::reset();
+            fittings::clear();
+            stream(tiles[order[0]].clone(), 1);
+            stream(tiles[order[1]].clone(), 2);
+            let both = brackets();
+            assert_eq!(expected.get_or_insert_with(|| both.clone()), &both);
+            let mut bodies = Bodies::new();
+            for side in [0, 1] {
+                let local: Vec<_> = both.iter().filter(|f| f.pos32[0] / POS_SCALE / 640 == side).collect();
+                assert!(!local.is_empty());
+                for f in &local {
+                    assert!(!f.unsupported(&mut bodies.ground), "unsupported seam bracket {f:?}");
+                    assert_eq!(f.pos32[1] / POS_SCALE, if side == 0 { 289 } else { 279 });
+                }
+                assert_eq!(crate::bay::drop((1 - side) * 640, 0, 10), 1);
+                let retained = brackets();
+                assert!(local.iter().all(|f| retained.contains(f)));
+                stream(tiles[1 - side as usize].clone(), 2);
+            }
+        }
+    }
+
+    #[test]
+    fn overlapping_copies_choose_one_record_and_follow_the_slot() {
+        // Same survey row in overlapping packs. Only the roof height varies.
+        let tile = |x: i32, eave| {
+            let mut raw = sf_test_pack(0, 0, 180, eave, 8, 3, Some((1890, 1)));
+            raw[24..28].copy_from_slice(&x.to_le_bytes());
+            raw
+        };
+        let mut expected = None;
+        for order in [[0, 1, 2], [2, 1, 0]] {
+            crate::bay::reset();
+            fittings::clear();
+            let tiles = [tile(0, 280), tile(10, 282), tile(20, 282)];
+            for (i, n) in order.into_iter().enumerate() {
+                stream(tiles[n].clone(), i as i32 + 1);
+            }
+            let all = query_all(0, 0, 640);
+            let bracket = all.iter().find(|f| f.sort == Sort::Bracket && f.form == 0).unwrap();
+            assert_eq!(expected.get_or_insert_with(|| all.clone()), &all);
+            let rev = fittings::revision();
+            sync_fittings();
+            assert_eq!(fittings::revision(), rev);
+            assert!(fittings::mark_fallen(bracket.id));
+            let current = || query_all(0, 0, 640).into_iter().find(|f| f.id == bracket.id).unwrap();
+            assert_eq!(crate::bay::drop(0, 0, 10), 2);
+            assert_ne!(current().pos32, bracket.pos32);
+            assert!(current().fallen);
+            assert_eq!(crate::bay::drop(10, 0, 10), 1);
+            assert!(current().fallen);
+            assert_eq!(crate::bay::drop(20, 0, 10), 0);
+            assert!(query_all(0, 0, 640).is_empty());
+            stream(tiles[0].clone(), 1);
+            assert!(current().fallen);
+            crate::bay::clear();
+            stream(tiles[0].clone(), 1);
+            assert_eq!(current(), *bracket);
+        }
+    }
+
+    #[test]
+    fn unrelated_survey_slots_do_not_inherit_each_others_falls() {
+        // Invented adjacent rectangles whose fire escapes share narrow handles.
+        let tiles = [sf_test_pack(0, 0, 261, 290, 32, 90, None), sf_test_pack(640, 0, 226, 290, 32, 119, None)];
+        let [left, right] = tiles.each_ref().map(|tile| {
+            crate::bay::reset();
+            load_pack(tile.clone());
+            query_all(0, 0, 1600)
+        });
+        let a = left.iter().find(|f| f.sort == Sort::FireEscape && right.iter().any(|g| f.id == g.id)).unwrap();
+        let b = right.iter().find(|f| f.id == a.id).unwrap();
+        assert_ne!(a.pos32, b.pos32);
+        let current = || query_all(0, 0, 1600).into_iter().find(|f| f.id == a.id).unwrap();
+        for order in [[1, 0], [0, 1]] {
+            crate::bay::reset();
+            fittings::clear();
+            stream(tiles[order[0]].clone(), 1);
+            stream(tiles[order[1]].clone(), 2);
+            assert_eq!(current(), *a);
+            assert!(fittings::mark_fallen(a.id));
+            let mut site = crate::houses::Site::level([2000, 2000], 0, 140);
+            site.key = crate::houses::record::key([200, 200], [461, 360]);
+            install(Some(site));
+            assert_eq!(current(), *b);
+            install(None);
+            assert_eq!(current().pos32, a.pos32);
+            assert!(current().fallen);
+            assert_eq!(crate::bay::drop(0, 0, 10), 1);
+            assert_eq!(current(), *b);
+            assert!(fittings::mark_fallen(b.id));
+            stream(tiles[0].clone(), 2);
+            assert!(current().fallen);
+            assert_eq!(crate::bay::drop(0, 0, 10), 1);
+            assert!(current().fallen);
+        }
+    }
+
+    #[test]
+    fn shop_keeps_its_handle_and_reveals_the_resident_city_on_removal() {
+        use crate::houses::{GroundPattern, HouseStyle, Site, record};
+        let mut shop = Site::level([10770, 2770], 0, 140);
+        shop.key = record::key([1077, 277], [1277, 487]);
+        shop.style = HouseStyle::BrickCommercial as u8;
+        shop.width = 800;
+        shop.depth = 840;
+        shop.extras.ground_pattern = GroundPattern::ShopStair as u8;
+        let sign = crate::houses::make(&shop).hung(&shop).next().unwrap();
+        let tile = sf_test_pack(0, 0, 149, 290, 32, 167, None);
+        let current = || query_all(0, 0, 1600).into_iter().find(|f| f.id == sign.id).unwrap();
+        for shop_first in [false, true] {
+            crate::bay::reset();
+            fittings::clear();
+            if shop_first {
+                install(Some(shop.clone()));
+                assert!(fittings::mark_fallen(sign.id));
+            }
+            load_pack(tile.clone());
+            if !shop_first {
+                assert_eq!(current().sort, Sort::FireEscape);
+                assert!(fittings::mark_fallen(sign.id));
+                install(Some(shop.clone()));
+            }
+            sync_fittings();
+            assert_eq!(current().pos32, sign.pos32);
+            assert_eq!(current().fallen, shop_first);
+            assert_eq!(crate::bay::drop(0, 0, 10), 0);
+            assert_eq!(current().fallen, shop_first);
+            load_pack(tile.clone());
+            let rev = fittings::revision();
+            install(None);
+            assert_ne!(fittings::revision(), rev);
+            assert_eq!(current().sort, Sort::FireEscape);
+            assert_eq!(current().fallen, !shop_first);
+        }
     }
 
     #[test]
