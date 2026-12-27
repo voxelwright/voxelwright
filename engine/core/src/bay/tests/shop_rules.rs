@@ -30,6 +30,118 @@ fn load_sections(sections: &[&[u8]]) -> i32 {
     load_rules()
 }
 
+#[test]
+fn a_setback_can_lower_former_building_ground_that_copied_the_street() {
+    let mut site = Site::level([2300, 2150], 0, 143);
+    site.key = record::key([200, 200], [400, 400]);
+    site.streets = 1;
+    let replacement = houses(&[site]);
+    for surface in [PAVEMENT, ROAD] {
+        let mut raw = pack();
+        let start = 64 + 65 * 65 * 2 + 128 * 128 * 2;
+        raw[start + 36 * 128..start + 40 * 128].fill(surface);
+        // A section of the public street already passes beneath the surveyed overhang.
+        raw[start + 40 * 128 + 52..start + 40 * 128 + 56].fill(surface);
+        let mut cooked = Vec::new();
+        write_bayc(&read(&raw).unwrap(), &mut cooked);
+        for tile in [&raw, &cooked] {
+            for cold in [false, true] {
+                reset();
+                if cold { assert_eq!(load_sections(&[&replacement]), 0); }
+                STATE.with(|s| s.room.borrow_mut().clone_from(tile));
+                assert_eq!(load(), 1);
+                if !cold { assert_eq!(load_sections(&[&replacement]), 0); }
+                STATE.with(|s| state_with_ref(&s.packs, |packs| {
+                    let p = &packs[0];
+                    assert!(!p.buildings[0].stands());
+                    for x in (238..295).step_by(4) {
+                        let street = column(packs, x, 198, 1);
+                        assert!(street.g > 145);
+                        assert_eq!(material(street.ground), if surface == ROAD { ASPHALT } else { CONCRETE });
+                        for z in [202, 207, 212] {
+                            assert_eq!(p.class[p.cell(x, z).unwrap()] & 7, surface, "copied the neighbouring material");
+                            let apron = column(packs, x, z, 1);
+                            if z == 202 && (260..280).contains(&x) {
+                                assert_eq!((apron.g, apron.kerb, material(apron.ground)), (street.g, street.kerb, material(street.ground)),
+                                    "a street under an overhang was already paved");
+                                continue;
+                            }
+                            assert_eq!(apron.g, 143, "old mound left in the setback at {x},{z}");
+                            assert_eq!((material(apron.ground), apron.kerb), (CONCRETE, 1));
+                        }
+                    }
+                }));
+                assert_eq!(load_sections(&[]), 0);
+                assert!(ground(260, 207) > 145);
+                assert_eq!(load_sections(&[&replacement]), 0);
+                assert_eq!(ground(260, 207), 143);
+            }
+        }
+    }
+    reset();
+}
+
+#[test]
+fn a_surveyed_kerb_outside_the_setback_still_decides_footing_on_copied_road() {
+    reset();
+    let mut site = Site::level([2300, 2600], 0, 143);
+    site.key = record::key([200, 200], [400, 400]);
+    site.streets = 1;
+    assert_eq!(load_sections(&[&houses(&[site])]), 0);
+    let mut raw = pack();
+    let start = 64 + 65 * 65 * 2 + 128 * 128 * 2;
+    raw[start + 36 * 128..start + 40 * 128].fill(ROAD);
+    STATE.with(|s| *s.room.borrow_mut() = raw);
+    assert_eq!(load(), 1);
+    assert_eq!(take_kerbs(&[(false, vec![[0, 202], [600, 202]])]), 1);
+    STATE.with(|s| state_with_ref(&s.packs, |packs| {
+        let (x, z) = (260, 202);
+        let p = &packs[0];
+        assert_eq!(p.class[p.cell(x, z).unwrap()] & 7, ROAD);
+        let c = column(packs, x, z, 1);
+        assert_eq!((material(c.ground), c.kerb), (CONCRETE, 1));
+        assert_eq!(footing(x, z), (c.g + 2, true, 0));
+    }));
+    reset();
+}
+
+#[test]
+fn a_setback_clears_the_coarse_roof_above_a_paved_sample() {
+    let mut raw = Vec::new();
+    for word in [0x3159_4142i32, 0, 0, 640, 40, 17, 0, 0, 20, 32, 0, 0, 0, 0, 0, 0] {
+        raw.extend(word.to_le_bytes());
+    }
+    raw.extend(std::iter::repeat_n(150i16.to_le_bytes(), 17 * 17).flatten());
+    raw.extend(std::iter::repeat_n(260i16.to_le_bytes(), 32 * 32).flatten());
+    raw.extend(std::iter::repeat_n(PAVEMENT | BUILT, 32 * 32));
+    raw.extend(std::iter::repeat_n(3, 32 * 32));
+    let mut cooked = Vec::new();
+    write_bayc(&read(&raw).unwrap(), &mut cooked);
+    let mut site = Site::level([800, 1140], 0, 150);
+    site.streets = 1;
+    let replacement = houses(&[site]);
+    for tile in [&raw, &cooked] {
+        reset();
+        STATE.with(|s| s.room.borrow_mut().clone_from(tile));
+        assert_eq!(load(), 1);
+        for placed in [false, true, false] {
+            let section = if placed { replacement.as_slice() } else { &[] };
+            assert_eq!(load_sections(&[section]), 0);
+            STATE.with(|s| state_with_ref(&s.packs, |packs| {
+                let c = column(packs, 128, 96, 16);
+                let own = state_with_ref(&s.heroes, |h| owned_column(packs, &[0], h, &[], &[], &[], &[], false, 128, 96, 16, 0));
+                assert_eq!(matches!(c.what, What::Mass(..)), !placed, "coarse pavement in the setback");
+                assert_eq!(matches!(own.what, OwnedWhat::Mass(..)), !placed, "owned coarse pavement in the setback");
+                if placed {
+                    assert!(matches!(c.what, What::Open) && matches!(own.what, OwnedWhat::Open));
+                    assert_eq!((c.g, c.kerb, c.ground), (own.g, own.kerb, own.ground));
+                }
+            }));
+        }
+    }
+    reset();
+}
+
 fn boards(site: &Site) -> Vec<String> {
     let x = site.corner[0] / 10;
     let mut boards = fittings::standing(None, |f| {
