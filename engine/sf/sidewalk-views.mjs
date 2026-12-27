@@ -12,7 +12,7 @@ import { settleStreet, streetFrame, watchStreetFrame } from './street-frame.mjs'
 
 const { values } = parseArgs({ options: {
   dist: { type: 'string' }, out: { type: 'string' }, only: { type: 'string', default: '.' },
-  resume: { type: 'boolean' }, measure: { type: 'boolean' }, quality: { type: 'string', default: 'high' },
+  additional: { type: 'boolean' }, resume: { type: 'boolean' }, measure: { type: 'boolean' }, quality: { type: 'string', default: 'high' },
 } })
 if (!values.dist || !values.out) throw Error('Supply --dist and --out')
 const dist = resolve(values.dist), out = resolve(values.out)
@@ -24,7 +24,8 @@ identity.bundle = digest(JSON.stringify(sources.map(f => [f, digest(readFileSync
 mkdirSync(out, { recursive: true })
 const selected = new RegExp(values.only)
 const files = name => [join(out, name + '.json'), join(out, name + '.png')]
-const list = cameras.filter(shot => {
+const shots = values.additional ? JSON.parse(readFileSync(new URL('./sidewalk-extra.json', import.meta.url))) : cameras
+const list = shots.filter(shot => {
   const { name } = shot
   if (!selected.test(name)) return false
   const [json, png] = files(name)
@@ -35,7 +36,7 @@ const list = cameras.filter(shot => {
     Boolean(old.performance) !== Boolean(values.measure) || (!values.measure && (!existsSync(png) || digest(readFileSync(png)) !== old.png))
 })
 if (!list.length) {
-  if (!cameras.some(c => selected.test(c.name))) throw Error('No matching street cameras')
+  if (!shots.some(c => selected.test(c.name))) throw Error('No matching street cameras')
   console.log('All selected views already captured')
   process.exit(0)
 }
