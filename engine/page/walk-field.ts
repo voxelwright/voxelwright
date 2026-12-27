@@ -10,12 +10,15 @@ fn acrossWalk(u: vec2f) -> vec2f { return vec2f(-u.y, u.x); }
 struct WalkFrame {
   axis: vec2f, station: f32, width: f32, d: f32, joint: f32,
   panel: vec2f, tangent: vec2f, drive: f32, pad: f32,
+  ${roadAt === undefined ? 'warning: vec2f,' : ''}
 }
 fn walkAt(anchor: vec2i, p: vec2f) -> WalkFrame {
   var w: WalkFrame;
   w.axis = vec2f(1.0, 0.0);
   w.d = 100.0;
   w.pad = 4096.0;
+  ${roadAt === undefined ? `w.warning = vec2f(100.0);
+  var nearestWarning = 100.0;` : ''}
   w.joint = 100.0;
   ${roadAt === undefined ? `let base = marks[6] + 5u * marks[7];
   if (marks[2] == 0u || base + 4u > arrayLength(&marks)) { return w; }` : `let base = ${roadAt}u;
@@ -41,6 +44,13 @@ fn walkAt(anchor: vec2i, p: vec2f) -> WalkFrame {
     let b = dot(r, acrossWalk(u));
     if (size == 0.0) {
       let halfSpan = walkWord(j + 6u);
+      ${roadAt === undefined ? `// A shared wing can be closer to a pixel than the centre of the
+      // supporting ramp. Never use that wing to clip an intact warning tile.
+      let edge = max(abs(a) - 7.35, abs(b - 6.7) - 3.25);
+      if (halfSpan == 0.0 && edge < nearestWarning) {
+        w.warning = vec2f(a, b);
+        nearestWarning = edge;
+      }` : ''}
       let delta = max(abs(vec2f(a, b)) - vec2f(max(8.0, halfSpan), 3.0), vec2f(0.0));
       let pad = dot(delta, delta);
       if (pad < w.pad) {

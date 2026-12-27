@@ -17,12 +17,13 @@ fn walkBevel(x: f32, w: f32) -> f32 {
 
 // The pan drains along the curb. Its outer tar seam is a few millimetres
 // wide. Markings, cast iron and reflectors can all occupy the channel.
-fn walkGutter(p: vec3f, rd: vec3f, dist: f32, n: vec3f) -> vec4f {
+struct Gutter { material: vec4f, shadow: vec2f }
+fn walkGutter(p: vec3f, rd: vec3f, dist: f32, n: vec3f) -> Gutter {
   let anchor = vec2i(i32(g.fog.w), i32(g.fogTint.a)) / i32(ROAD_UNIT);
   let local = p.xz / ROAD_UNIT;
   let w = walkAt(anchor, local);
   let d = -w.d;
-  if (d < -0.68 || d > 4.0) { return vec4f(0.0); }
+  if (d < -0.68 || d > 7.0) { return Gutter(); }
   let t = dist / ROAD_UNIT;
   let across = walkPixel(acrossWalk(w.axis), n, rd, g.pixel * t);
   let along = walkPixel(w.axis, n, rd, g.pixel * t);
@@ -30,14 +31,25 @@ fn walkGutter(p: vec3f, rd: vec3f, dist: f32, n: vec3f) -> vec4f {
   let fr = fract(local);
   let grit = markField(at, fr, 0u) - 0.5;
   let grain = markField(at, fr, 2u) - 0.5;
-  let grime = 1.0 - smoothstep(0.0, 1.1, d);
+  let rise = min(1.0, sqrt(w.pad) / 16.0);
+  let grime = rise * (1.0 - smoothstep(0.0, 1.1, d));
   let tar = walkBand(d - 2.72, 0.10, across);
   let joint = walkBand((fract(w.station / 30.0 + 0.5) - 0.5) * 30.0, 0.08, along);
   let blend = 1.0 - smoothstep(235.0, 365.0, t);
   let edge = clamp(0.5 + (2.74 - d) / (2.0 * across), 0.0, 1.0);
   let tone = (1.0 + 0.23 * grit + 0.19 * grain) * (1.0 - 0.73 * grime) * (1.0 - 0.47 * joint);
   let channel = mix(vec3f(0.151, 0.145, 0.132) * tone, vec3f(0.041, 0.039, 0.036), tar);
-  return vec4f(channel, max(edge, tar) * blend * (1.0 - smoothstep(0.5, 1.4, across)));
+  // Project the actual lip onto the sloping pan. A voxel shadow map
+  // otherwise alternates between no curb and two courses of concrete.
+  // Use that map above the lip for all other blockers, including poles.
+  let sunward = max(0.0, dot(g.sun.xz, acrossWalk(w.axis)));
+  let height = max(0.05, dot(n, g.sun)) / max(n.y, 0.5);
+  let reach = rise * sunward / height;
+  let softness = max(across, 0.035 + reach * 0.012);
+  let occluded = clamp(0.5 + (reach - d) / (2.0 * softness), 0.0, 1.0) * smoothstep(0.0, 0.1, reach);
+  let mask = (1.0 - smoothstep(3.0, 7.0, d)) * blend;
+  return Gutter(vec4f(channel, max(edge, tar) * blend * (1.0 - smoothstep(0.5, 1.4, across))),
+                vec2f(rise, occluded) * mask);
 }
 
 fn sidewalkLook(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, normal: vec3f, grade: f32, fast: bool) -> WalkSurface {
@@ -60,10 +72,9 @@ fn sidewalkLook(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, normal: v
   let weight = (1.0 - smoothstep(340.0, 476.0, t)) * (1.0 - smoothstep(41.0, 51.0, d));
   let across = max(0.01, projected.y);
   let cap = select(clamp(0.5 + (1.85 - d) / (2.0 * across), 0.0, 1.0), 1.0, vertical);
-  let panel = w.panel;
+  let panel = w.warning;
   let pad = length(panel);
-  let drive = w.drive > 0.0;
-  let painted = w.pad < 2601.0 && !drive;
+  let painted = pad < 51.0 && !(w.drive > 0.0 && w.pad < 4.0);
   let apron = (1.0 - smoothstep(13.0, 19.5, sqrt(w.pad))) * (1.0 - cap);
   let paint = select(0.0, markBand(pad, 18.0, 46.0, max(0.15, foot)), painted);
   var face = normal;
@@ -80,7 +91,7 @@ fn sidewalkLook(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, normal: v
   let at = select(anchor, vec2i(0), vertical) + vec2i(floor(plane));
   let fr = fract(plane);
   let grime = smoothstep(0.35, 1.05, depth);
-  let landing = !vertical && !drive && pad < 17.0;
+  let landing = !vertical && pad < 17.0;
   let rim = min(7.35 - abs(panel.x), 3.25 - abs(panel.y - 6.7));
   let amber = vec3f(0.755, 0.343, 0.018);
   let lip = vec3f(0.291, 0.288, 0.276);

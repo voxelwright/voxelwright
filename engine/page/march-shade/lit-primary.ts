@@ -199,6 +199,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
     var sunReceiver = at;
     if (g.sunMaps != 0u) {
       sunReceiver = roadSunPoint(at, v0Center.w, roadMeta, geomN, ROAD_UNIT);
+      sunReceiver.y += surface.curbShadow.x * ROAD_UNIT;
       // All points down a 10 cm reveal see the blockers at the lip.
       // A vertical receiver extrapolates a wall under the gutter.
       let receiverN = select(geomN, vec3f(0.0, 1.0, 0.0), fittedCurb);
@@ -224,7 +225,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
     // A ground tread whose shade rises no more than two cells and a half over it, from what the sun map says, and whose
     // next terrace towards the sun is all that is there (terraceUpSun), is lit. No second query: nothing to unroll.
     if (TERRACE_SUN && tread && sunny >= 0.0 && sunny < 0.999 && sunBlock * g.sun.y <= 2.5 * lvInvScale && terraceUpSun(hit.cell - lvCells, hit.level, rawStuff)) { sunny = 1.0; }
-    var sunVis = max(sunny, 0.0);
+    var sunVis = min(max(sunny, 0.0), 1.0 - surface.curbShadow.y);
     if (HAS_TREADS && !FAST_SHADE && (SHADE_CUT & 256u) == 0u && !onWall && g.day > 0.05 && g.sun.y > 0.08 && abs(geomN.y) > 0.5 && geomN.y > 0.0 && sunVis < 0.85 && hit.t < 800.0 && (stuff == 1u || stuff == 3u || stuff == 4u || stuff == 6u || stuff == 7u)) {
       sunVis = canopyLeafDapple(sunReceiver, geomN, hit.level, lvCells, sunVis, hit.t, stuff);
     }

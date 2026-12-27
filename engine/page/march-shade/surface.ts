@@ -29,7 +29,7 @@ struct Surface {
   brickSurfOn: bool, brickPacked: vec2u, archRoughDelta: f32, leafDapple: f32,
   // Rain on an upright face, 0..1. The ground's is wet.
   wallWet: f32,
-  asphRough: f32, trailAo: f32, trailRough: f32,
+  curbShadow: vec2f, asphRough: f32, trailAo: f32, trailRough: f32,
   trailMirror: f32, trailSparkle: f32, trailWet: f32,
   // What the wall's own joints leave of the ambient light. 1 off the surveyed walls.
   cavity: f32,
@@ -409,7 +409,9 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
       }
     }
     if ((v0Center.w & 0x10000000u) != 0u && hit.t < 365.0 * ROAD_UNIT && !FAST_SHADE) {
-      let channel = walkGutter(p, rd, hit.t, geomN);
+      let pan = walkGutter(p, rd, hit.t, geomN);
+      result.curbShadow = pan.shadow;
+      let channel = pan.material;
       let coverage = channel.a * (1.0 - max(markProtected, markFinish.beads));
       let wet = fn_wet_film(result.wet);
       let gutter = fn_wet_albedo(channel.rgb, 0.76, fn_wet_damp(result.wet), 0.0, wet);

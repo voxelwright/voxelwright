@@ -145,6 +145,28 @@ fn on_deck([x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<(f32, f32)> {
     })
 }
 
+// Bound spline overshoot relative to the *continuous* bilinear survey.
+// A cutoff against a rounded voxel height changes by a whole cell when
+// one column rounds differently. The live course has already been checked.
+// Leave ordinary grades untouched and ease from 65 mm to a 95 mm limit.
+// Keep the derivative for runoff in the same units as the metre knots.
+fn limit_walk(raw: &[f32; 25], x: f32, z: f32, h: &mut f32, slope: &mut [f32; 2]) {
+    let i = usize::from(x < 0.);
+    let j = usize::from(z < 0.);
+    let k = 12 - i - 5 * j;
+    let (a, b, c, d) = (raw[k], raw[k + 1], raw[k + 5], raw[k + 6]);
+    let (u, v) = (x + i as f32, z + j as f32);
+    let mix = |a: f32, b: f32, t| a + (b - a) * t;
+    let base = mix(mix(a, b, u), mix(c, d, u), v);
+    let error = *h - base;
+    if error.abs() > 0.65 {
+        let t = ((error.abs() - 0.65) / 0.6).min(1.);
+        *h = base + error.signum() * (0.65 + t * (0.6 - 0.3 * t));
+        slope[0] = mix(slope[0], mix(b - a, d - c, v), t);
+        slope[1] = mix(slope[1], mix(c - a, d - b, u), t);
+    }
+}
+
 /// Differentiate the same continuous spline used for contact, including between metre knots.
 fn surveyed([x, y, z]: [i32; 3], fx: f32, fz: f32, walk: bool) -> Option<(f32, f32)> {
     STATE.with(|s| state_with_ref(&s.packs, |packs| {
@@ -211,10 +233,11 @@ fn surveyed([x, y, z]: [i32; 3], fx: f32, fz: f32, walk: bool) -> Option<(f32, f
             }
         }
         if walk {
+            limit_walk(&raw, wx[2] - wx[0], wz[2] - wz[0], &mut h, &mut slope);
             h += p.curb_rise(x, z, fx, fz);
         }
         let grade2 = slope[0] * slope[0] + slope[1] * slope[1];
-        ((h - (y + 1) as f32).abs() <= 1.0).then_some((h, runoff(grade2)))
+        (walk || (h - (y + 1) as f32).abs() <= 1.0).then_some((h, runoff(grade2)))
     }))
 }
 

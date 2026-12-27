@@ -145,6 +145,24 @@ fn roadCut(column: vec2i, f: vec2f, y: f32) -> u32 {
 `
 
 export const ROAD_SURFACE = ROAD_BASIS + walkField(ROAD_BUFFER_WORDS) + WALK_GRADE + /* wgsl */ `
+// Same continuous overshoot bound and derivative as road::limit_walk.
+// The rounded live column validates the material. Its height never
+// decides where the spline must snap back to the survey.
+fn walkGrade(s: vec3f, f: vec2f, a: vec3f, b: vec3f, c: vec3f) -> vec3f {
+  let low = select(b, a, f.y < 0.0);
+  let high = select(c, b, f.y < 0.0);
+  let l = select(low.yz, low.xy, f.x < 0.0);
+  let r = select(high.yz, high.xy, f.x < 0.0);
+  let uv = fract(f);
+  let row = mix(l, r, uv.y);
+  let base = mix(row.x, row.y, uv.x);
+  let error = s.x - base;
+  if (abs(error) <= 0.65) { return s; }
+  let t = min(1.0, (abs(error) - 0.65) / 0.6);
+  let grad = vec2f(row.y - row.x, mix(r.x - l.x, r.y - l.y, uv.x));
+  return vec3f(base + sign(error) * (0.65 + t * (0.6 - 0.3 * t)), mix(s.yz, 0.1 * grad, t));
+}
+
 // Retag a mixed cell only when both live neighbours confirm the edge.
 // Keep the original carrying cell for edits, lighting and secondary rays.
 var<private> edgeKind: u32;
@@ -219,7 +237,9 @@ fn roadHit(rd: vec3f, t: f32, fineCell: vec3i, face: u32, kind: u32) -> vec3f {
       }
       // Only after checking the live column, use the filtered metre
       // survey for both derivatives and the surface intersection.
-      let surface = roadGrade(i, uv - vec2f(ij));
+      let f = uv - vec2f(ij);
+      var surface = roadGrade(i, f);
+      if (walk) { surface = walkGrade(surface, f, a, b, c); }
       let h = surface.x + select(0.0, ramp.x, walk);
       let grade = surface.yz + select(vec2f(0.0), ramp.yz, walk);
       var detail = vec4f(0.0);
@@ -228,7 +248,7 @@ fn roadHit(rd: vec3f, t: f32, fineCell: vec3i, face: u32, kind: u32) -> vec3f {
       let error = h + detail.x - (p.y - g.sea / ROAD_UNIT);
       // Only the narrow height interval occupied by the original wearing
       // course. No fill across empty space, retaining walls or other decks.
-      // Match the solver's one-cell tolerance against the original top.
+      // Walks already limit the fit against the continuous survey.
       // An extra partial cell can be the fine cap of that same column.
       let course = cell.y == original || (cell.y == original + 1 && (kind & 64u) != 0u);
       let toward = dot(slope, rd.xz) - rd.y;
@@ -278,7 +298,9 @@ fn roadHit(rd: vec3f, t: f32, fineCell: vec3i, face: u32, kind: u32) -> vec3f {
       if (toward > 0.035 && (foot || (walk && error > 1.0 && error < 1.5 && (cut || roadBeside(cell, before, grid, a, b, c))))) {
         return vec3f(t, roadLip(error, -clamp(distance, -3.0, 3.0)), 0.0);
       }
-      if (course && abs(h - f32(original + 1)) <= 1.0 && abs(error - detail.x) <= 1.0 && toward > 0.035 && dot(slope,slope) < 0.26) {
+      let fits = select(abs(h - f32(original + 1)) <= 1.0 && abs(error - detail.x) <= 1.0,
+                        abs(error) <= 2.0, walk);
+      if (course && fits && toward > 0.035 && dot(slope,slope) < 0.26) {
         let fade = (1.0 - smoothstep(360.0, 480.0, t / ROAD_UNIT)) * smoothstep(0.035, 0.09, toward);
         var corrected = max(0.0, t - ROAD_UNIT * fade * clamp(distance, -3.0, 3.0));
         // A grazing ray can hit an intact lip then shift into a hole. Check

@@ -50,7 +50,7 @@ export function streetFrame(page, width, height, { first = 8, dx = 16, dy = 16 }
       const grid = []
       for (let row = 0; row < rows; row++) {
         const py = first + row * dy
-        for (let px = dx / 2; px < width; px += dx) {
+        for (let px = Math.floor(dx / 2); px < width; px += dx) {
           const k = row * 2 * stride / 4 + px * 4
           const tag = cells[k + 3], t = hits[k + stride / 4]
           if (!(tag & 0x800000) || t <= 0) continue
