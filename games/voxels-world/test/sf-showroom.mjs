@@ -61,8 +61,9 @@ const inTheWay = (room, cells, lx, half) => cells.filter(([x, y, z]) => Math.abs
  * the cells of it in the car's way, how many of those the core had told the page it emptied by the time the nose was past
  * the sheet, how many stand at the end (`standing`, and of the whole sheet `whole`), and what the car was told to strike.
  *
- * `glass`: who breaks it. 'page', the page as it is met; 'core', nobody but the physics; 'stands', not even that
- * (the car's own switch, `living_breaks`); 'slips', a planted fault: out of the car's way, and back unbroken behind it.
+ * `glass`: who breaks it. 'page', the page as it is met; 'core', nobody but the physics; 'crash', the car
+ * cannot breach the pane (`living_breaks` off), though the crash itself can still damage it after the car stops.
+ * 'slips' plants a fault by removing the pane and putting it back unbroken behind the car.
  */
 function driveOut({ core, room }, glass = 'page') {
   const at = standingAt(room, 'gold'), car = makeCar([0, 0, 0])
@@ -74,7 +75,7 @@ function driveOut({ core, room }, glass = 'page') {
   // (The bare car's front is along +x: turned to face the street.)
   const yaw = Math.atan2(-room.fit.nz, room.fit.nx)
   if (!id || !core.living_motor(id, motor.length) || !core.living_place(id, at.x, at.y + 8, at.z, 0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2))) throw new Error('could not put the car in the showroom')
-  if (glass === 'stands' && !core.living_breaks(id, 0)) throw new Error('could not switch off breaking through')
+  if (glass === 'crash' && !core.living_breaks(id, 0)) throw new Error('could not switch off breaking through')
   const sheet = sheetCells(room), told = new Set(), stand = (cells) => cells.filter((c) => core.world_solid(...c) !== 0).length
   let out = -Infinity, seconds = null, met = null, before = 0, after = null, was = null, slowest = Infinity
   let way = [], broke = null, struck = null, back = false
@@ -103,7 +104,7 @@ function driveOut({ core, room }, glass = 'page') {
   return { out, seconds, before, after, slowest, panes: met?.panes, struck: struck === null ? null : struck & 15, way: way.length, broke, standing: stand(way), whole: stand(sheet), sheet: sheet.length }
 }
 /** It is out in time and never lost its speed. */
-const passes = (r) => r.seconds !== null && r.seconds < 2.5 && r.slowest > r.before * 0.8
+const passes = (r) => r.seconds !== null && r.seconds < 2.5 && r.before > 0 && Number.isFinite(r.slowest) && r.slowest > r.before * 0.8
 /** It struck glass, and every cell of it in its way was broken by the core before the car was past it, and stays gone. */
 const breaksGlass = (r) => r.struck === GLASS && r.way >= 60 && r.broke === r.way && r.standing === 0
 /** It lost its speed at the sheet, and never got out. */
@@ -156,8 +157,8 @@ if (room) {
   check(left.panes?.join() === '1' && passes(left), `with the glass left to the core the same car goes through as well (${told(left)})`)
   check(breaksGlass(left), `because the core breaks the glass in its way as it is met (${lost(left)})`)
   // What the two checks before this one would say of a car that is stopped, or of one that goes through without breaking anything.
-  const held = driveOut(built(), 'stands')
-  check(stopped(held) && !passes(held) && held.struck === GLASS, `the same glass stops the same car when it may not break through (${told(held)})`)
+  const held = driveOut(built(), 'crash')
+  check(stopped(held) && !passes(held) && held.struck === GLASS, `the same glass stops the same car when it may not break through (${told(held)}, ${held.whole} of ${held.sheet} cells still stand after the crash)`)
   const [a, b] = panes(room)[1], steel = built((r) => [a, b, 1, shopFront(r).high + 1, -1, 0, STEEL])
   const filled = sheetCells(steel.room).filter(([x, yy, z]) => (steel.core.world_kind(x, yy, z) & 15) === STEEL).length
   const wall = driveOut(steel, 'core')
