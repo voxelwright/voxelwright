@@ -173,22 +173,50 @@ export function headroom(kind, [x, z], y, most = 40) {
   return n
 }
 
-/**
- * The buildings `core/examples/fit_rooms.rs` found a way through, from its output: one a line, `KEY open BANKS`, then x z pairs
- * (the approach, the middle of the stair, seven of the route) and how high each floor is. A line that is not `open` is left out.
- */
-export function openPlans(text) {
-  return text.split('\n').filter((line) => line.split(' ')[1] === 'open').map((line) => {
-    const [id, , ...rest] = line.trim().split(/\s+/), n = rest.map(Number)
-    if (!/^[0-9a-f]+$/.test(id) || n.length < 20 || !n.every(Number.isInteger)) throw new Error(`not a building's route: ${line.slice(0, 60)}`)
-    const pairs = Array.from({ length: 9 }, (_, i) => [n[1 + i * 2], n[2 + i * 2]])
-    return { id, approach: pairs[0], stair: pairs[1], route: pairs.slice(2), floors: n.slice(19) }
-  })
+/** The walks between a door on open ground and the kerb, by key: `KEY x z x z ...` a line, from the approach to the kerb. */
+export function yardWays(text) {
+  const ways = new Map()
+  if (text && !text.endsWith('\n')) throw new Error('the ways are cut short')
+  for (const line of text.split('\n').slice(0, -1)) {
+    const [id, ...rest] = line.split(' ')
+    if (!/^[0-9a-f]+( -?\d+ -?\d+)+$/.test(line) || !rest.map(Number).every(Number.isSafeInteger)) throw new Error(`not a way to the kerb: ${line.slice(0, 60)}`)
+    if (ways.has(id)) throw new Error(`${id} has two ways to the kerb`)
+    ways.set(id, { line, way: Array.from({ length: rest.length / 2 }, (_, i) => [Number(rest[i * 2]), Number(rest[i * 2 + 1])]) })
+  }
+  return ways
 }
 
-/** Every place on the way from the approach to the top landing, in order. `y`: the cell feet are in there, where the plan says. */
-export function wayUp({ approach, route, floors }) {
-  const way = [{ at: approach, y: null, stage: 'approach' }, { at: route[0], y: floors[0] + 1, stage: 'door' }, { at: route[1], y: floors[0] + 1, stage: 'lobby' }, { at: route[2], y: floors[0] + 1, stage: 'landing 0' }]
+/**
+ * The buildings `core/examples/fit_rooms.rs` found a way through, from its output: one a line, `KEY open BANKS`, then x z pairs
+ * (the approach, the middle of the stair, seven of the route) and how high each floor is. `open-yard` in place of `open` is a
+ * door on open ground. Its `way` to the kerb is in `ways`, the text of the ways file: exactly one for each of these and for no
+ * other building, from its own approach. Any other line is left out.
+ */
+export function openPlans(text, ways = null) {
+  const kerbs = yardWays(ways ?? '')
+  const plans = text.split('\n').filter((line) => ['open', 'open-yard'].includes(line.split(' ')[1])).map((line) => {
+    const [id, word, ...rest] = line.trim().split(/\s+/), n = rest.map(Number)
+    if (!/^[0-9a-f]+$/.test(id) || n.length < 20 || !n.every(Number.isInteger)) throw new Error(`not a building's route: ${line.slice(0, 60)}`)
+    const pairs = Array.from({ length: 9 }, (_, i) => [n[1 + i * 2], n[2 + i * 2]])
+    const plan = { id, approach: pairs[0], stair: pairs[1], route: pairs.slice(2), floors: n.slice(19) }
+    if (word === 'open') return plan
+    const found = kerbs.get(id)
+    if (!found) throw new Error(`${id} has a door on open ground and no way to the kerb${ways === null ? ': give --ways' : ''}`)
+    kerbs.delete(id)
+    if (found.way[0].join() !== plan.approach.join()) throw new Error(`the way of ${id} does not start at its approach`)
+    return { ...plan, way: found.way }
+  })
+  for (const id of kerbs.keys()) throw new Error(`${id} has a way to the kerb and no open-yard route`)
+  return plans
+}
+
+/**
+ * Every place on the way from the street to the top landing, in order: from the approach, or from the kerb where a `way` leads
+ * there. `y`: the cell feet are in there, where the plan says. `pair`: which one of its `way` a place is.
+ */
+export function wayUp({ approach, route, floors, way: yard = null }) {
+  const street = yard?.map((at, pair) => ({ at, y: null, stage: !pair ? 'approach' : pair === yard.length - 1 ? 'kerb' : `way ${pair}`, pair })).reverse()
+  const way = [...(street ?? [{ at: approach, y: null, stage: 'approach' }]), { at: route[0], y: floors[0] + 1, stage: 'door' }, { at: route[1], y: floors[0] + 1, stage: 'lobby' }, { at: route[2], y: floors[0] + 1, stage: 'landing 0' }]
   for (let n = 1; n < floors.length; n++) {
     // (The platform between two flights is half way up, `Plan::tread`: known, so that the one a storey below is not taken for it.)
     const stage = `flight ${n}`, half = floors[n - 1] + Math.trunc((floors[n] - floors[n - 1]) / 2) + 1
@@ -198,34 +226,62 @@ export function wayUp({ approach, route, floors }) {
 }
 
 /** How far feet may be from a floor's own height and still stand on it (cells): the leg is a spring. */
-const LEVEL = 1.5
+export const LEVEL = 1.5
+/** How far from the column they were put down over somebody may settle, and how near it they end (cells). */
+export const PATCH = 3
+
+/**
+ * The cell feet are in at the kerb end of a `way`, from the one at its start, along the ground between. Something in the way is
+ * passed over: it is for the walk to run into. Null where nobody can stand at the kerb.
+ */
+async function kerbHeight(kind, way, y, near) {
+  let missed = 0
+  for (const [n, [x, z]] of way.entries()) {
+    const [u, v] = way[Math.max(0, n - 1)], long = Math.max(Math.abs(x - u), Math.abs(z - v), 1)
+    for (let i = 1; i <= long; i++) {
+      const a = Math.round(u + (x - u) * i / long), c = Math.round(v + (z - v) * i / long)
+      await near([a, c])
+      const up = standing(kind, a, c, y, Math.min(12, STEP + missed))
+      if (up === null) missed++; else { y = up; missed = 0 }
+    }
+  }
+  return missed ? null : y
+}
 
 /**
  * One person, once: from the street in at the door, up through every floor to the top landing, and back out to where they began.
+ * With a `way` they begin at its kerb end, walk it to the approach first, and end at that kerb. `trod` then has each place of
+ * the way they came to: `in` or `out`, which pair of it, their feet and the tick.
  * `outcome`: `passed`, or what stopped them: `blocked`, `tight` or `steering` (see `explain`), `height` (they came to the right
  * column on another level; `blocked` where the ceiling is too low to stand up on it), `start` (nowhere to stand outside), `cheat`.
  * `lowest` is the least headroom of any floor they stood on.
  */
 export async function visit(core, plan, { pace = 'walk', stream = null } = {}) {
-  const kind = (x, y, z) => core.world_kind(x, y, z), way = wayUp(plan), [x, z] = plan.approach
+  const kind = (x, y, z) => core.world_kind(x, y, z), way = wayUp(plan), [x, z] = way[0].at, yard = !!plan.way
   const from = { id: plan.id, floors: plan.floors.length, climb: plan.floors.at(-1) - plan.floors[0], pace }
-  await stream?.(x, z)
-  const y = standing(kind, x, z, plan.floors[0] + 1)
-  if (y === null) return { ...from, outcome: 'start', top: -1, returned: false, ticks: 0, stopped: { stage: 'approach', at: [x, null, z] } }
-  const who = await walker(core, [x, y, z], { pace }), began = who.feet, reached = []
+  let streamed = plan.approach
+  const near = async (here) => { if (stream && Math.hypot(here[0] - streamed[0], here[1] - streamed[1]) > 60) { streamed = here; await stream(...here) } }
+  await stream?.(...streamed)
+  const nowhere = ({ stage, at }) => ({ ...from, outcome: 'start', top: -1, returned: false, ticks: 0, stopped: { stage, at: [at[0], null, at[1]] } })
+  let y = standing(kind, ...plan.approach, plan.floors[0] + 1)
+  if (y === null) return nowhere({ stage: 'approach', at: plan.approach })
+  if (yard) y = await kerbHeight(kind, plan.way, y, near)
+  if (y === null) return nowhere(way[0])
+  const who = await walker(core, [x, y, z], { pace }), began = who.feet, reached = [], trod = []
   // Settling can put the feet a column across a kerb from the requested
   // spawn. On the way back, finish the last step onto that same patch.
   way[0].at = [Math.floor(began[0]), Math.floor(began[2])]
-  let top = -1, stopped = null, streamed = [x, z], lowest = Infinity
+  let top = -1, stopped = null, lowest = Infinity
   const follow = async (places, back) => {
-    for (const { at, y: level, stage } of places) {
-      const here = who.feet
-      if (stream && Math.hypot(here[0] - streamed[0], here[2] - streamed[1]) > 60) { streamed = [here[0], here[2]]; await stream(...streamed) }
-      const there = who.to(at, stage === 'approach' ? 0.5 : undefined), feet = who.feet
+    for (const place of places) {
+      const { at, y: level, stage, pair } = place, here = who.feet
+      await near([here[0], here[2]])
+      const there = who.to(at, place === way[0] ? 0.5 : undefined), feet = who.feet
       const room = level === null ? null : headroom(kind, at, level)
       if (there && (level === null || Math.abs(feet[1] - level) <= LEVEL)) {
         if (room !== null) lowest = Math.min(lowest, room)
         if (stage.startsWith('landing')) { const n = Number(stage.slice(8)); if (!back) top = n; reached.push([back ? 'down' : 'up', n, +feet[1].toFixed(2), who.ticks]) }
+        if (pair !== undefined) trod.push([back ? 'out' : 'in', pair, +feet[0].toFixed(2), +feet[2].toFixed(2), who.ticks])
         continue
       }
       const said = explain(kind, feet, at, level)
@@ -235,18 +291,20 @@ export async function visit(core, plan, { pace = 'walk', stream = null } = {}) {
     return true
   }
   let settled = null, returned = false
-  if (await follow(way.slice(1), false)) {
+  // At a kerb the start is the proof of the street, so it has to be there and not somewhere below it.
+  if (yard && Math.hypot(began[0] - x - 0.5, began[2] - z - 0.5) > PATCH) stopped = { stage: way[0].stage, feet: began.map((v) => +v.toFixed(2)), toward: [x, z], outcome: 'start' }
+  else if (await follow(way.slice(1), false)) {
     who.rest(60)
     settled = { feet: who.feet.map((v) => +v.toFixed(2)), grounded: who.grounded }
     if (await follow(way.slice(0, -1).reverse(), true)) {
       who.rest(60)
       const end = who.feet
-      returned = who.grounded && Math.abs(end[1] - began[1]) <= LEVEL && Math.hypot(end[0] - began[0], end[2] - began[2]) <= 3
+      returned = who.grounded && Math.abs(end[1] - began[1]) <= LEVEL && Math.hypot(end[0] - began[0], end[2] - began[2]) <= PATCH
       if (!returned) stopped = { stage: 'street, on the way back', feet: end.map((v) => +v.toFixed(2)), toward: way[0].at, level: +began[1].toFixed(2), outcome: 'height' }
     }
   }
   const cheats = who.cheats, { ticks, longestOff } = who
   who.leave()
   const outcome = stopped ? stopped.outcome : cheats.length ? 'cheat' : settled.grounded && Math.abs(settled.feet[1] - way.at(-1).y) <= LEVEL ? 'passed' : 'height'
-  return { ...from, outcome, top, returned, ticks, longestOff, lowest, start: began.map((v) => +v.toFixed(2)), settled, reached, ...(stopped ? { stopped } : {}), ...(cheats.length ? { cheats } : {}) }
+  return { ...from, outcome, top, returned, ticks, longestOff, lowest, start: began.map((v) => +v.toFixed(2)), settled, reached, ...(yard ? { trod } : {}), ...(stopped ? { stopped } : {}), ...(cheats.length ? { cheats } : {}) }
 }

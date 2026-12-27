@@ -380,11 +380,13 @@ Each input line gives the outline key in hex, its zero-based row in that tile, t
 
 `engine/test/walk-buildings.mjs` (#2580) walks the page's own player through every building that `engine/core/examples/fit_rooms.rs` found a way into. It opens a finished build with the core that made it and streams tiles as a shared world does, checking each against the manifest. The player starts on the approach outside, goes in at the door, climbs every flight to the top landing and walks back to the spot where their feet settled. A single step at a kerb can separate that spot from the requested starting column. They are put down once. A jump, a push or a move by anything but their feet voids the walk.
 
+A route marked `open-yard` in place of `open` has its door on open ground, such as behind a front garden. Its walk begins at the public kerb, goes through the garden to the approach, up to the top landing and all the way back to that kerb. `--ways WAYS` gives those paths, one line per `open-yard` building and none for any other: `KEY x0 z0 x1 z1 ... xN zN` in whole cells, from the approach to the kerb. A missing, extra, repeated or malformed line stops the run, and so does one that starts anywhere but at the approach. The walk tests the ground along the path. It takes the word of `WAYS` that the last point is a public kerb.
+
 ```bash
 node engine/test/walk-buildings.mjs --dist DIST --core CORE --routes ROUTES --out OUT
 ```
 
-`ROUTES` is what `fit_rooms` printed for the floor plans in that build. On a shared machine, queue the command through `engine/heavy.mjs` as one CPU job. Each building takes about a second and adds a line to a log in `OUT`. After `--seconds` (240) it starts no more and ends with code 3. Run the same command again to go on. Code 0 means every building passed, and 1 means one or more failed. `--only KEY,KEY` picks buildings, or `--only @FILE` with one key a line, and `--pace jog` goes at the speed of the W key. At the end, `--again N` (default 1) repeats the first N walks, including ones saved in earlier batches. Each landing must be present, disappear on eviction and return at the same height. Reaching the same rooms must take the same number of ticks.
+`ROUTES` is what `fit_rooms` printed for the floor plans in that build. Add `--ways WAYS` when it has `open-yard` routes. On a shared machine, queue the command through `engine/heavy.mjs` as one CPU job. Each building takes about a second and adds a line to a log in `OUT`. After `--seconds` (240) it starts no more and ends with code 3. Run the same command again to go on. Code 0 means every building passed, and 1 means one or more failed. `--only KEY,KEY` picks buildings, or `--only @FILE` with one key a line, and `--pace jog` goes at the speed of the W key. At the end, `--again N` (default 1) repeats the first N walks, including ones saved in earlier batches. Each landing must be present, disappear on eviction and return at the same height. Reaching the same rooms must take the same number of ticks.
 
 A walk that stops records the stage, the feet, the target, the headroom there and the first cell in the way. A search of the cells nearby then sorts it. `blocked` means there is no way through even 30 cm wide, or a ceiling too low to stand under. `tight` means the way is under 50 cm wide. `steering` means the building has a way through that the player did not take, so look at the route first. The walk leaves out what only the page adds, such as furniture, swinging doors, cars and people. `engine/test/walk-stairs.mjs` checks these verdicts on a small made-up building.
 
@@ -428,7 +430,7 @@ node engine/test/keep-buildings.mjs walks $CITY --core CORE
 node engine/test/keep-buildings.mjs decide $CITY --core CORE
 ```
 
-On a shared machine, queue the first three through `engine/heavy.mjs` as one CPU job each. `PLANS` is the `BPL1` section in that build. `ROUTES` is what `fit_rooms` printed for it, and `COPIES` is the input it took. Repeat `--copies` for more than one list. The tiles always come from `DIST`, whatever folder the list names, and the landmark placements come from its `heroes.json`. `SURVEY_WALLS` is the example built from the same checkout. `--part 2/4` records one part of a long survey. The walks skip every building that the surveys already hold and must cover all the others. They stop after `--seconds` with code 3, and the same command goes on. Code 1 there means that a walk failed. `decide` then holds that building.
+On a shared machine, queue the first three through `engine/heavy.mjs` as one CPU job each. `PLANS` is the `BPL1` section in that build. `ROUTES` is what `fit_rooms` printed for it, and `COPIES` is the input it took. Repeat `--copies` for more than one list. Add `--ways WAYS` to all four commands when `ROUTES` has `open-yard` lines. Every survey, walk and decision is bound to the exact bytes of that file. The tiles always come from `DIST`, whatever folder the list names, and the landmark placements come from its `heroes.json`. `SURVEY_WALLS` is the example built from the same checkout. `--part 2/4` records one part of a long survey. The walks skip every building that the surveys already hold and must cover all the others. They stop after `--seconds` with code 3, and the same command goes on. Code 1 there means that a walk failed. `decide` then holds that building.
 
 | Held for | Reason in **decision.json** |
 | --- | --- |
@@ -437,16 +439,16 @@ On a shared machine, queue the first three through `engine/heavy.mjs` as one CPU
 | A walk that stopped anywhere on the way up or back, or a landing without headroom | `walk: ...` |
 | A tile that holds the outline and is not in `COPIES` | `copies: ...` |
 
-`decide` writes three files to `OUT`. **choices.txt** is the input of `building_rules select-plans`, one line per plan. **routes.txt** has the routes of the buildings that stay. **decision.json** has the outcome, every reason and the digests.
+`decide` writes its files to `OUT`. **choices.txt** is the input of `building_rules select-plans`, one line per plan. **routes.txt** has the routes of the buildings that stay. With `--ways`, **ways.txt** has the unchanged paths of the `open-yard` buildings among them. **decision.json** has the outcome, every reason and the digests, including those of the other files it wrote.
 
 | Code | Outcome | What to do |
 | --- | --- | --- |
 | 0 | `proven` | Every plan in this build passed on this build. |
-| 3 | `rebuild` | Some are held. Select the plans, build a new release, then record and decide again in a new folder with the new plans and **routes.txt**. The neighbours of a removed building have other walls now, so none of the old evidence counts. |
+| 3 | `rebuild` | Some are held. Select the plans, build a new release, then record and decide again in a new folder with the new plans, **routes.txt** and **ways.txt** if there is one. The neighbours of a removed building have other walls now, so none of the old evidence counts. |
 | 3 | `nothing` | No plan passed. |
 | 1 | none | The evidence cannot be used. The message says why, and no decision is left in the folder. |
 
-Code 1 covers a changed release, rules file, plan, route, copy, tile, landmark, kerb, core or survey limit, a change to the code that walks, output that is cut short, a building that is missing, repeated or unknown, and output that disagrees with its own exit code or closing count. The surveys must come from one build of `survey_walls` that prints `reviews`. The tool cannot tell which source that binary was built from. `engine/test/building-evidence.mjs` checks all of this on a made-up release.
+Code 1 covers a changed release, rules file, plan, route, path to the kerb, copy, tile, landmark, kerb, core or survey limit, a change to the code that walks, output that is cut short, a building that is missing, repeated or unknown, and output that disagrees with its own exit code or closing count. The surveys must come from one build of `survey_walls` that prints `reviews`. The tool cannot tell which source that binary was built from. `engine/test/building-evidence.mjs` checks all of this on a made-up release.
 
 ## Promotion
 
