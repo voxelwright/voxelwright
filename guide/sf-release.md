@@ -195,8 +195,7 @@ queries use the same vertical bands. A taller shaft extends the sector bounds. D
 restores the original survey. A building cannot also be replaced by an `HSE1` lot.
 
 Use the native writer in `engine/core/examples/building_rules.rs` for private input. To stage a separate
-world, pass `--buildings path/to/selection.json` to `node engine/sf/build.mjs` with its own `--out`. The
-selection has `version` 1, `source` equal to the original survey release digest, and a `towers` object
+world, pass `--buildings "$SELECTION"` to `node engine/sf/build.mjs` with its own `--out`. Set `SELECTION` to the private selection file. It has `version` 1, `source` equal to the original survey release digest, and a `towers` object
 with `file` relative to the selection and `sha256` of those bytes. The ship core must accept the entire
 rules pack. The build uses the full offline core to verify every fine tile against its digest.
 It refuses missing keys and any copy whose final boundary, after neighbour placement, no longer
