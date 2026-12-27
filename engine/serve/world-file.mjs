@@ -3,7 +3,7 @@
 // seen onto the disk, and only then takes its name. A server killed at any moment, or out of room, has the old or the new.
 
 import { closeSync, existsSync, fchmodSync, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { ECHO, LOG, kept } from './protocol.mjs'
 
 /** What the file is written to while it is written anew. */
@@ -51,6 +51,20 @@ function boundTo(file) {
   const digest = (v) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v)
   if (!digest(is?.release) || !(is.version === 1 || (is.version === 2 && digest(is.core)))) throw new NotOfRelease(file, 'its .release.json cannot be read')
   return { release: is.release, core: is.version === 2 ? is.core : null }
+}
+
+/**
+ * Where a server that keeps rebuilt cities apart (server.mjs --separate-building-worlds) has its world: the file it was
+ * given where `stands` is null (an ordinary city or the town), else one for that release and core alone, always the same
+ * and beside the given one, which is not opened. All that is named after a world's file, its realms among them, goes
+ * with it. The digests are whole, so no two cities share a folder, and `bindRelease` still looks at what is in it.
+ * Throws where the given file is itself bound to rebuilt buildings: the flag would hide that world behind a new one.
+ */
+export function apartFrom(file, stands) {
+  if (!stands) return file
+  const bound = boundTo(file)
+  if (bound) throw new NotOfRelease(file, `it was made on the rebuilt buildings of release ${bound.release.slice(0, 12)}, and --separate-building-worlds takes the file of an ordinary world. Start it without that flag, or name another file`)
+  return join(`${file.replace(/\.log$/, '')}.rebuilt`, stands.release, stands.core, basename(file))
 }
 
 /**

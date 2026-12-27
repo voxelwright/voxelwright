@@ -55,6 +55,41 @@ The site knows the master by `WORLD_MASTER` in [`public-routes.mjs`](../public-r
 
 `smoke.mjs` has two browsers join, from the link to seeing each other: on this machine before anything ships, or against the live one. With `--ride` they also have a car brought, drive a street in it together and hand over the wheel. Its first lines say how to run it.
 
+## Before the site moves to rebuilt buildings
+
+A city release with [rebuilt buildings](../../../guide/hosting.md#rebuilt-buildings) does not open a world made in another city. The unit names one world file, so without a change the server would stop at its next start there. The server's `--separate-building-worlds` flag gives it [a world for each such city](../../../guide/hosting.md#a-world-for-each-rebuilt-city) and leaves the ordinary one closed. The unit does not have the flag, and no deploy or install adds it. Do all of this **before** `https://voxels.world/current.json` names a rebuilt release:
+
+1. **Get every version that can start past the flag.** Look at `inPlace` and `lastGood` in `--status` (below). Both must be set, and this must not print 0 for either:
+
+   ```sh
+   grep -c separate-building-worlds /opt/voxelwright-play/servers/<commit>/engine/server.mjs
+   ```
+
+   If one does, wait for a newer deploy to become the last good version.
+2. **Hold the version and copy the world:**
+
+   ```sh
+   sudo systemctl stop voxelwright-update.timer voxelwright-play
+   sudo cp -a /var/lib/voxelwright-play /var/lib/voxelwright-play-before
+   ```
+
+3. **Add the flag in a drop-in.** Run `sudo systemctl edit voxelwright-play` and write `[Service]`, an empty `ExecStart=`, then the unit's whole `ExecStart=` command with `--separate-building-worlds` at the end. `install.sh` leaves a drop-in alone, but the drop-in also hides any later change to that command, so compare the two after each install.
+4. **Start it on the ordinary city.** Run `sudo systemctl start voxelwright-play voxelwright-update.timer`. The journal must name `/var/lib/voxelwright-play/world.log` as the shared world, and what people built must be there.
+
+Only then may the site change its release. The journal then says `rebuilt buildings: their world is kept apart`, and names the file under `world.rebuilt/`.
+
+**What is kept.** The ordinary world, its realms and everything named after them are not opened or written while the site is on a rebuilt city. The phrase, password, bans and admin settings hold in every city, so friends' links keep working.
+
+**What friends will notice.** A rebuilt city starts with nothing built. So does each deploy that changes the server's core while the site is on one, even if the city is the same. The earlier worlds stay on the disk, but nobody can enter one until its release and core are both live again. Nothing removes them: check `sudo du -sh /var/lib/voxelwright-play/world.rebuilt` now and then.
+
+**To get back:**
+
+- **To the ordinary city:** put the site back on a build with an ordinary release. The updater follows, and the ordinary world opens as it was. Leave the flag on.
+- **To an earlier rebuilt city:** put the site back on that build. Its world opens again if the build's server has the same core.
+- **To a build from before the flag:** its server stops with `Unknown option '--separate-building-worlds'` and opens nothing. After about six looks the updater puts the last good version back, and it tries the older one again an hour later, then two, then four. Once the good one is back, hold the timer to avoid those gaps.
+- **To run without the flag:** only once the site is on an ordinary release. Stop the timer and the server, take the flag out with `sudo systemctl edit voxelwright-play`, and start both. Never remove the flag to get an older server up on a rebuilt release: one from before the records existed opens the ordinary world there and puts its holes and walls in the wrong places.
+- **If the ordinary world is ever in doubt:** stop both, move `/var/lib/voxelwright-play` aside, and copy `/var/lib/voxelwright-play-before` back with `cp -a`.
+
 ## Look after it
 
 ```sh
