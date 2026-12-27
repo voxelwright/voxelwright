@@ -385,6 +385,30 @@ node engine/test/walk-buildings.mjs --dist DIST --core CORE --routes ROUTES --ou
 
 A walk that stops records the stage, the feet, the target, the headroom there and the first cell in the way. A search of the cells nearby then sorts it. `blocked` means there is no way through even 30 cm wide, or a ceiling too low to stand under. `tight` means the way is under 50 cm wide. `steering` means the building has a way through that the player did not take, so look at the route first. The walk leaves out what only the page adds, such as furniture, swinging doors, cars and people. `engine/test/walk-stairs.mjs` checks these verdicts on a small made-up building.
 
+### Checking the walls of fitted buildings
+
+`engine/core/examples/survey_walls.rs` (#2580) reads the outer walls of every building with a floor plan in a finished build and compares them with the plan. The cells come from the same native column query that the game draws and collides with, after the build's own rules, setbacks and lot placement. The check has no wall rules of its own.
+
+```sh
+cargo run --release --manifest-path engine/core/Cargo.toml --example survey_walls -- \
+  "$BAY" "$BAY/$RULES" "$PLACEMENTS" --cuts < "$COPIES" > "$WALLS"
+```
+
+`RULES` is the rules file of the build, with the floor plans in it. `COPIES` and `PLACEMENTS` are the ones `fit_rooms --copies` takes. The header of the example lists the output. The same input gives the same bytes. Code 0 means nothing was found. Code 2 means a fault, a building whose rooms do not open on one of its tiles, or a wall column that no tile holds. `--only KEY,KEY` picks buildings and `--part 2/4` splits a long list. `--cuts` prints two pictures of the raw cells at each fault, from above and from the side, so a person can judge it without the game.
+
+| Fault | What it means |
+| --- | --- |
+| `hole street`, `hole roof`, `hole neighbour` | Air runs from a room to the street, to the air over a lower roof of the same building, or into the next building or the air over it, and not by the plan's door. One cell is enough. The place given is the tightest one on the shortest way out. |
+| `blind wall` | No line from the pane, square to its own wall, reaches a room. The usual case is the angled side of a bay, with the wall or a solid cheek behind it. |
+| `blind unplanned` | The same, but the cell in the way stands where the plan has a room. A strip of glass one cell wide beside a drop in the roof is often such a case, with the riser right behind it. |
+| `blind porch` | The glass over an old entry that the new door did not replace, with the back of the porch behind it. |
+| `blind outside` | The building ends less than 80 cm into the room, so the window has no real room. Slivers of an outline and thin strips of high roof do this. |
+| `shut` | The plan's street door is solid. |
+
+The survey reads every occupied row of the wall, of anything that projects from it, of each setback and of the riser above each drop in the roof. It never writes out the rooms. A pane counts as clear if part of it has 80 cm of the room behind it. Frames, sills and posts cannot hide a whole pane. A real partition, slab or stair counts as planned and is no fault. The summary line of each building also gives the panes with less than half of their glass clear, for a person to look at.
+
+It does not judge a pane under 6 cells or one that nobody can see from outside. On a building with walls of glass it finds holes, but not blind panes. It reads 10 cm cells only, so it says nothing about distant levels, the page's window frames, damage or whether a window looks right. A leak inside a clump of leaves counts as open air. Floors, ceilings and partitions deep in a building belong to the fitter and the [walk](#walking-the-fitted-buildings).
+
 ## Promotion
 
 A release with new tiles must pass a visual panel before its pointer moves. `release.py` stages a candidate and prints its digest. A person or agent scores the 16 fixed cameras in `engine/bay/neighbourhoods.json` against reference photographs, at street level and at 100 m. `--panel RECEIPT` moves the pointer only when no score falls below the previous pin or the floors in `engine/bay/panel-floors.json` (`check` in `engine/bay/panel_gate.py`). A restock that changes only street life, vehicles or the far model keeps the tiles, so it needs no panel. [Cut a new release](/sf-release#cut-a-new-release) lists the steps.
