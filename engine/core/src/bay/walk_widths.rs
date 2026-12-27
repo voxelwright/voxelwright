@@ -257,6 +257,9 @@ fn repair(p: &mut Pack, k: &Kerbs) {
             };
             if hill {
                 banks.hillside(p, &e, width, (4 * s + 2) as f32);
+                if width == 0 {
+                    banks.divider(p, k, &e, at);
+                }
             }
             let (rx, rz) = at(-8);
             if !cell(rx, rz).is_some_and(|i| p.class[i] & 7 == ROAD) {

@@ -38,15 +38,17 @@ pub(super) fn raw(p: &Pack, x: f32, z: f32) -> f32 {
 
 // A symmetric filter reproduces a plane even on steep streets. Shorten
 // the baseline near a tile boundary, never repeat an endpoint on a hill.
+fn tangent(p: &Pack, x: f32, z: f32, u: f32, v: f32, side: f32) -> f32 {
+    let room = |a: f32, t: f32| a.min(side - a).max(0.) / t.abs().max(0.001);
+    let step = (room(x, u).min(room(z, v)) * 0.5).min(10.);
+    let at = |s: f32| raw(p, x + s * step * u, z + s * step * v);
+    let h = at(0.);
+    let smooth = (at(-2.) + 2. * at(-1.) + 3. * h + 2. * at(1.) + at(2.)) / 9.;
+    h + (smooth - h).clamp(-0.55, 0.55)
+}
+
 pub(super) fn gutter(p: &Pack, x: f32, z: f32, u: f32, v: f32, side: f32) -> f32 {
-    let profile = |x: f32, z: f32| {
-        let room = |a: f32, t: f32| a.min(side - a).max(0.) / t.abs().max(0.001);
-        let step = (room(x, u).min(room(z, v)) * 0.5).min(10.);
-        let at = |s: f32| raw(p, x + s * step * u, z + s * step * v);
-        let h = at(0.);
-        let smooth = (at(-2.) + 2. * at(-1.) + 3. * h + 2. * at(1.) + at(2.)) / 9.;
-        h + (smooth - h).clamp(-0.55, 0.55)
-    };
+    let profile = |x, z| tangent(p, x, z, u, v, side);
     let h = profile(x, z);
     // A metre grid can include a hillside or the root ball of a tree
     // even in the gutter. Check the carriageway along the *normal* to
@@ -59,7 +61,8 @@ pub(super) fn gutter(p: &Pack, x: f32, z: f32, u: f32, v: f32, side: f32) -> f32
     if delta <= 1.25 {
         return h;
     }
-    let mut inner = profile(ax, az) - 0.12;
+    let first = profile(ax, az) - 0.12;
+    let mut inner = first;
     let (bx, bz) = (ax + 10. * v, az - 10. * u);
     if (0.0..=side).contains(&bx) && (0.0..=side).contains(&bz) {
         let other = profile(bx, bz) - 0.24;
@@ -80,7 +83,12 @@ pub(super) fn gutter(p: &Pack, x: f32, z: f32, u: f32, v: f32, side: f32) -> f32
             inner += (other - inner) * (((other - inner).abs() - 0.55) / 0.8).clamp(0., 1.);
         }
     }
-    h + (inner - h) * ((delta - 1.25) / 0.9).min(1.)
+    // Only drive the estimate deeper into the carriageway on
+    // evidence that the near sample is on the bank. A nearly
+    // level gutter followed by a drop is the far side of a lane.
+    let t = ((delta - 2.0) / 2.5).clamp(0., 1.);
+    let fitted = first + t * t * (3. - 2. * t) * (inner - first);
+    h + (fitted - h) * ((delta - 1.25) / 0.9).min(1.)
 }
 
 // Both tiles have the same metre samples along their shared edge and a
@@ -188,6 +196,12 @@ pub(super) fn fit(p: &mut Pack, k: &Kerbs) {
                     })
                 };
                 let here = class(d);
+                let verge = || {
+                    let a = (x + 0.5 - v * (6. - d)).floor() as i32 + p.gx0;
+                    let b = (z + 0.5 + u * (6. - d)).floor() as i32 + p.gz0;
+                    p.bench(a, b)
+                        .is_some_and(|(_, back)| back == super::walk_banks::Back::Verge)
+                };
                 // A planting cut-out in the course still needs a supporting
                 // plane behind its rim. Never count a crown without a
                 // continuous approach from the verified street edge.
@@ -202,7 +216,7 @@ pub(super) fn fit(p: &mut Pack, k: &Kerbs) {
                         && (d <= 22. || !support(class(d - 20.))))
                     || d > 9. && here & 7 == ROAD
                     || class(-7.) & 7 != ROAD
-                    || (![6., 12., 4., 15.].into_iter().any(|a| class(a) & (7 | STEPS) == PAVEMENT))
+                    || (![6., 12., 4., 15.].into_iter().any(|a| class(a) & (7 | STEPS) == PAVEMENT) && !verge())
                 {
                     continue;
                 }
@@ -214,10 +228,26 @@ pub(super) fn fit(p: &mut Pack, k: &Kerbs) {
                 } else {
                     None
                 };
-                let Some(base) = shared.or_else(|| boundary_gutter(p, x, z, u, v, d, side as f32))
+                let Some(mut base) =
+                    shared.or_else(|| boundary_gutter(p, x, z, u, v, d, side as f32))
                 else {
                     continue;
                 };
+                // A narrow lane on a slope can have the opposite bank
+                // less than a metre behind the gutter. Extrapolating
+                // beyond the asphalt follows a different elevation.
+                let broad =
+                    || class(-15.) & (7 | STEPS) == ROAD && class(-24.) & (7 | STEPS) == ROAD;
+                let (gx, gz) = (x + (d + 4.) * v, z - (d + 4.) * u);
+                if shared.is_none()
+                    && (gx.min(gz) >= 0.)
+                    && gx.max(gz) <= side as f32
+                    && (raw(p, gx, gz) - base).abs() > 1.25
+                    && !broad()
+                {
+                    let h = tangent(p, gx, gz, u, v, side as f32);
+                    base = h + (base - h).clamp(-2., 2.);
+                }
                 let fall = if d >= 0. { FALL * d } else { -0.012 * d };
                 // A bank or foundation beyond the pavement must not
                 // pull the street spline up. Continue the plane across
@@ -232,10 +262,21 @@ pub(super) fn fit(p: &mut Pack, k: &Kerbs) {
                 }
                 if delta.abs() > 3. {
                     let inward = (d - 6.).min(28.);
+                    // Don't give one bank the elevation of a different
+                    // street across a planted strip or retaining wall.
+                    if d > 12. {
+                        let px = p.gx0 as f32 + x + 0.5;
+                        let pz = p.gz0 as f32 + z + 0.5;
+                        if let Some(h) = k.signed_distance_within(px, pz, d - 0.5)
+                            && (h.signed <= 0.
+                                || (px - h.cx) * e.nx + (pz - h.cz) * e.nz < -0.4 * h.signed)
+                        {
+                            continue;
+                        }
+                    }
                     let anchored = (d <= 40. || support(class(d - 15.)) && support(class(d - 30.)))
                         && (len > 60. && over < 6. || measured && len > 20.)
-                        && class(-15.) & (7 | STEPS) == ROAD
-                        && class(-24.) & (7 | STEPS) == ROAD;
+                        && (broad() || d <= 18. && d > -10. && delta.abs() < 12.);
                     if delta.abs() > 64.
                         || !anchored
                             && (d < 10.

@@ -12,6 +12,7 @@ pub(super) enum Back {
     Soil,
     Cut,
     Planting,
+    Verge,
 }
 
 pub(super) struct Bench {
@@ -194,6 +195,63 @@ impl Banks {
         }
     }
 
+    // A steep grassy median has a curb at each road, but the two
+    // gutters can be several metres apart in height. Don't excavate
+    // half the bank for every isolated wedge of concrete in the raster.
+    // Require a real lane on each side, an opposed surveyed lip and
+    // unbuilt soil. A measured walk or continuous slab takes precedence.
+    pub(super) fn divider(
+        &mut self,
+        p: &Pack,
+        k: &Kerbs,
+        e: &super::KerbEval,
+        at: impl Fn(i32) -> (i32, i32),
+    ) {
+        let c = |d| {
+            let (x, z) = at(d);
+            p.cell(x, z)
+                .map_or(255, |i| p.class[i] & (7 | BUILT | STEPS))
+        };
+        let soil = |q| matches!(q, GRASS_HERE | YARD);
+        if !soil(c(14)) || !soil(c(19)) || c(9) == PAVEMENT || c(-8) != ROAD || c(-20) != ROAD {
+            return;
+        }
+        let height = |d| {
+            let (x, z) = at(d);
+            p.ground(x, z)
+        };
+        if (height(18) - height(-18)).abs() < 4 {
+            return;
+        }
+        let Some(far) = (26..=71).step_by(3).find(|&d| c(d) == ROAD) else {
+            return;
+        };
+        if c(far + 12) != ROAD
+            || c(far + 5) != ROAD
+            || (height(far + 15) - height(-18)).abs() < 7
+            || !(4..far - 4)
+                .step_by(3)
+                .all(|d| soil(c(d)) || c(d) == PAVEMENT)
+        {
+            return;
+        }
+        let (u, v) = at(far + 8);
+        let Some(h) = k.signed_distance_within(u as f32 + 0.5, v as f32 + 0.5, 16.) else {
+            return;
+        };
+        if h.signed >= -1.
+            || (u as f32 + 0.5 - h.cx) * e.nx + (v as f32 + 0.5 - h.cz) * e.nz < -0.85 * h.signed
+        {
+            return;
+        }
+        for d in (0..=far / 2 + 6).step_by(2) {
+            let (x, z) = at(d);
+            if let Some(i) = p.cell(x, z) {
+                self.marks.push((i as u32, Back::Verge));
+            }
+        }
+    }
+
     pub(super) fn unmeasured(
         &mut self,
         p: &Pack,
@@ -302,7 +360,9 @@ impl Banks {
         bank.dedup_by_key(|v| v.0);
         for (i, back) in bank.into_iter().rev() {
             let c = p.class[i as usize];
-            if !matches!(c & (7 | BUILT | STEPS), GRASS_HERE | YARD | PAVEMENT) {
+            if !matches!(c & (7 | BUILT | STEPS), GRASS_HERE | YARD | PAVEMENT)
+                && !(back == Back::Verge && c & (7 | STEPS | BUILT) == ROAD)
+            {
                 continue;
             }
             let x = p.tx0 + i as i32 % p.tw * 5;
@@ -313,8 +373,15 @@ impl Banks {
             else {
                 continue;
             };
-            let width = if back == Back::Planting { 14. } else { 18. };
-            if hit.signed < width - 8. || back != Back::Planting && hit.signed > 31. {
+            let width = match back {
+                Back::Planting => 14.,
+                Back::Verge => 4.,
+                _ => 18.,
+            };
+            if hit.signed <= 0.
+                || hit.signed < width - 8.
+                || back != Back::Planting && hit.signed > 31.
+            {
                 continue;
             }
             let (nx, nz) = ((a - hit.cx) / hit.signed, (b - hit.cz) / hit.signed);

@@ -2473,6 +2473,44 @@ fn a_cut_bank_retains_its_slope_behind_a_level_footway() {
 }
 
 #[test]
+fn opposite_roads_on_a_steep_planted_median_keep_their_own_kerbs() {
+    reset();
+    let mut raw = pack();
+    let cover = 64 + 65 * 65 * 2 + 128 * 128 * 2;
+    for (i, row) in raw[64..64 + 65 * 65 * 2].chunks_exact_mut(2).enumerate() {
+        let y = 100 + i % 65 + match i / 65 { 0..=9 => 0, 10 => 5, 11 => 13, 12 => 25, _ => 39 };
+        row.copy_from_slice(&(y as i16).to_le_bytes());
+    }
+    // Only the lower curb is present in the 50 cm raster. The two
+    // outline surveys are 3.5 m apart, with 3.9 m of relief between.
+    raw[cover + 128 * 20..cover + 128 * 21].fill(PAVEMENT);
+    raw[cover + 128 * 21..cover + 128 * 27].fill(GRASS_HERE);
+    raw[cover + 128 * 27..cover + 128 * 37].fill(ROAD);
+    let edges = [(false, vec![[10, 100], [630, 100]]), (false, vec![[630, 135], [10, 135]])];
+    assert_eq!(take_kerbs(&edges), 2);
+    STATE.with(|s| *s.room.borrow_mut() = raw);
+    assert!(cook(false) > 0);
+    STATE.with(|s| *s.room.borrow_mut() = s.cooked.borrow().clone());
+    assert_eq!(load(), 1);
+    let class = |z| street_probe(320, z)[1] as u8 & 7;
+    for z in 99..=135 {
+        let c = match z {
+            99 | 135 => ROAD,
+            100..=102 | 132..=134 => PAVEMENT,
+            109..=125 => GRASS_HERE,
+            _ => continue,
+        };
+        assert_eq!(class(z), c, "median at {z}");
+    }
+    for (a, b) in [(98, 101), (136, 133)] {
+        let reveal = surface4(320, b) - surface4(320, a);
+        assert!((reveal - 4).abs() <= 1, "curb at {b}, {reveal} quarter cells");
+    }
+    assert!((ground(320, 140) - ground(320, 90) - 39).abs() <= 1);
+    reset();
+}
+
+#[test]
 fn a_pavement_spanning_a_bank_reads_the_same_gutter_on_both_tiles() {
     reset();
     let edges = [(false, vec![[10, 620], [630, 620]])];
