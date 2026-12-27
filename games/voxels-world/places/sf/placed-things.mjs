@@ -1,6 +1,6 @@
 // What stands in San Francisco at a height of its own, for the check a building selection has to pass
-// (engine/sf/placed-things.mjs, #2580). `engine/sf/build.mjs --buildings` takes the list from here. Whatever is put in
-// the city at a fixed height belongs in it.
+// (engine/sf/placed-things.mjs, #2580). Name this file to the build: `--placed-things`. Whatever is put in the city at a
+// fixed height belongs in the list.
 import { readFileSync } from 'node:fs'
 import { seated } from '../../../../engine/sf/boards.mjs'
 import { ofCells, settling } from '../../../../engine/sf/placed-things.mjs'
@@ -51,13 +51,13 @@ export async function placedThings() {
   for (const t of list(null, null)) {
     const a = (t.facing * Math.PI) / 180, across = Math.abs(Math.cos(a)), along = Math.abs(Math.sin(a))
     // Its foot, not the box it turns in: a thing's corner may hang over a step where its middle does not.
-    const half = [(t.size[0] * across + t.size[2] * along) / 2, (t.size[0] * along + t.size[2] * across) / 2]
-    out.push(settling(`thing ${t.id}`, t.at, half, core => list(core, t.at).find(({ id }) => id === t.id).at[1]))
+    const size = [t.size[0] * across + t.size[2] * along, t.size[1], t.size[0] * along + t.size[2] * across]
+    out.push(settling(`thing ${t.id}`, t.at, size, core => list(core, t.at).find(({ id }) => id === t.id).at[1]))
   }
 
   for (const [site, { x, z }] of Object.entries(HELIPADS)) {
     out.push({
-      id: `pad ${site}`, box: [x - 60, z - 60, x + 60, z + 60],
+      id: `pad ${site}`, box: [x - 60, z - 60, x + 61, z + 61],
       look: core => ({ held: [checkPad({ loaded: () => true, world_under: core.world_under, world_kind: core.world_kind }, site) !== null], clear: [] }),
     })
   }

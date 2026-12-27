@@ -101,7 +101,8 @@ Run it from the repository root with the far bake's Python environment, Shapely 
 cargo build --manifest-path engine/core/Cargo.toml --example building_rules --example crown_rules
 python engine/sf/far/towers.py --sf "$DIST/sf" --buildings "$SELECTION" \
   --reader "$EXAMPLES/building_rules" --crowns-reader "$EXAMPLES/crown_rules" --out "$OUT"
-node engine/sf/build.mjs --buildings "$OUT/buildings.json" --out "$PRIVATE_DIST"
+node engine/sf/build.mjs --buildings "$OUT/buildings.json" \
+  --placed-things games/voxels-world/places/sf/placed-things.mjs --out "$PRIVATE_DIST"
 ```
 
 `$OUT/buildings.json` is the selection with a `far` record. `$OUT/far.json` names the release and the exact `TWR1` and `CRN1` sections it was baked from, each replaced band with the digest of the one it replaces, the building number each tower's faces carry, and what became of every tower of both. Keep both folders private.

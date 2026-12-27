@@ -220,7 +220,7 @@ function slimmed(full) {
   return slim
 }
 /** A build with these cores in the page's folder (null: none there), and what it leaves. */
-function build(t, { full, slim, built = true, flags = ['--browser-core'], roofs = 'towers' }) {
+function build(t, { full, slim, built = true, flags = ['--browser-core'], roofs = 'towers', placed = 'true' }) {
   const dir = scratch(t), here = join(import.meta.dirname, '..'), repo = join(dir, 'repo'), engine = join(repo, 'engine'), page = join(engine, 'page')
   mkdirSync(page, { recursive: true })
   for (const [from, to] of [[join(here, '..'), repo], [here, engine], [join(here, 'page'), page]]) for (const name of readdirSync(from)) {
@@ -244,9 +244,11 @@ function build(t, { full, slim, built = true, flags = ['--browser-core'], roofs 
   const section = { towers: TOWERS, crowns: native.crowns }[roofs]
   writeFileSync(join(dir, 'roofs.bin'), section)
   writeFileSync(join(dir, 'selection.json'), JSON.stringify({ version: 1, source: id, [roofs]: { file: 'roofs.bin', sha256: sha(section) } }))
+  // One thing on the building's roof, which stands where `placed` holds for the core it is asked in.
+  writeFileSync(join(dir, 'placed.mjs'), `export const placedThings = () => [{ id: 'probe', box: [220, 278, 224, 282], look: core => ({ held: [${placed}], clear: [] }) }]`)
   const out = join(dir, 'out'), graphs = join(dir, 'graphs')
   mkdirSync(graphs)
-  const ran = spawnSync(process.execPath, ['--preserve-symlinks', '--preserve-symlinks-main', join(engine, 'sf/build.mjs'), '--fast', ...flags, '--staged', staged, '--buildings', join(dir, 'selection.json'), '--graphs', graphs, '--out', out],
+  const ran = spawnSync(process.execPath, ['--preserve-symlinks', '--preserve-symlinks-main', join(engine, 'sf/build.mjs'), '--fast', ...flags, '--staged', staged, '--buildings', join(dir, 'selection.json'), '--placed-things', join(dir, 'placed.mjs'), '--graphs', graphs, '--out', out],
     { cwd: engine, encoding: 'utf8', env: { ...process.env, HOME: dir, CI: '1' }, timeout: 100_000 })
   const bay = join(out, 'bay'), core = join(page, 'core.wasm'), releases = join(out, 'sf', 'releases'), assets = join(out, 'assets')
   assert.deepEqual(readdirSync(page).sort(), before, 'the build left something in page/')
@@ -264,7 +266,7 @@ test('a build with the browser core checks its tiles with the full one and pins 
   const b = build(t, { full, slim })
 assert.match(b.said, /no junction graph/, b.said)
   assert.equal(b.bound.length, 1)
-  assert.match(b.said, /placed things: 0 asked/, 'none of the city\'s own stands in this survey')
+  assert.match(b.said, /placed things: 1 of 1 asked, 1 keep/)
   assert.equal(b.bound[0].coreSha256, sha(slim)); assert.notEqual(sha(slim), sha(full))
   assert.equal(b.bound[0].serverCoreSha256, sha(full), 'a server runs the core that checked every tile')
   assert.ok(b.written); assert.deepEqual({ inputs: b.bound[0].inputs, placesSha256: b.bound[0].placesSha256 }, b.written, 'the files as they lie beside the release')
@@ -272,6 +274,13 @@ assert.match(b.said, /no junction graph/, b.said)
   // The full core did look: a survey without the building is refused.
   const none = build(t, { full, slim, built: false })
   assert.equal(none.status, 1); assert.match(none.said, /selected buildings missing from survey: 1/); assert.deepEqual(none.bound, [])
+})
+
+test('a build asks the placed things in the survey first and then in the city it makes', t => {
+  // The selection's podium puts feet at 229 there. The same city twice would pass, and the two the wrong way round would
+  // say that the thing stood on nothing.
+  const b = build(t, { full: readFileSync(wasm), flags: ['--full-core'], placed: 'core.feet_at(222, 280) !== 229' })
+  assert.equal(b.status, 1); assert.match(b.said, /probe loses what it stands on \(1 of 1 places\)/); assert.deepEqual(b.bound, [])
 })
 
 test('a browser build holds a sloped crown to the same check and the same pin', t => {

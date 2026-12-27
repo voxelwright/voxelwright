@@ -21,6 +21,9 @@ test('the city\'s own records are all asked, each by the page\'s own rule', asyn
     const y = found[i].at[1], stands = by => t.look(flat(y + by)).held.every(Boolean)
     // It settles on ground up to 3 m off what was recorded, and stays where it was past that.
     assert.deepEqual([0, 29, -29, 31, -31].map(stands), [true, true, true, false, false], t.id)
+    // The whole of its height is its room.
+    const { clear, held } = t.look(flat(y))
+    assert.ok(clear.every(Boolean) && clear.length === held.length * Math.ceil(found[i].size[1]), t.id)
   }
   for (const t of kinds.get('pad')) {
     const { y } = HELIPADS[t.id.split(' ')[1]]

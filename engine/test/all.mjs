@@ -729,7 +729,7 @@ let checks = [
   ['hall-lamps', 'node', ['--test', 'test/hall-lamps.mjs'], false, here, { noCore: true }],
   ['building-release', 'node', ['--test', 'test/building-release.mjs'], false],
   ['placed-things', 'node', ['--test', 'test/placed-things.mjs'], false],
-  ['sf-placed-things', 'node', ['--test', '../games/voxels-world/test/placed-things.mjs'], false, here, { noCore: true }],
+  ['sf-placed-things', 'node', ['--test', '../games/voxels-world/test/sf-placed-things.mjs'], false, here, { noCore: true }],
   ['building-inputs', 'node', ['--test', 'test/building-inputs.mjs'], false, here, { noCore: true }],
   ['snapshot-buildings', 'node', ['--test', 'test/snapshot-buildings.mjs'], false, here, { noCore: true }],
   ['bound-live-edits', 'node', ['--test', '../games/voxels-world/test/bound-live-edits.mjs'], false, here, { noCore: true }],

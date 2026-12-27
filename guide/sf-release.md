@@ -213,7 +213,7 @@ world or one sent by a client that lacks it. Verify with `npm --prefix engine ru
 Both the showroom and garage driving checks load the installed selection before fitting a bay. Run `node games/voxels-world/test/sf-garage-doors.mjs --dist "$OUT"` and `node games/voxels-world/test/sf-showroom.mjs --dist "$OUT"` against the candidate. A missing rules file on a selected release stops both checks.
 
 Use the native writers in `engine/core/examples/building_rules.rs` and `crown_rules.rs` for private input. To stage a separate
-world, pass `--buildings "$SELECTION"` to `node engine/sf/build.mjs` with its own `--out`. Set `SELECTION` to the private selection file. Set `version` to 1 and `source` to the original survey release digest. Supply any of `towers`, `crowns` and `plans`, which join the rules in that order. The build refuses a name it does not know.
+world, pass `--buildings "$SELECTION"` and `--placed-things games/voxels-world/places/sf/placed-things.mjs` to `node engine/sf/build.mjs` with its own `--out`. Set `SELECTION` to the private selection file. Set `version` to 1 and `source` to the original survey release digest. Supply any of `towers`, `crowns` and `plans`, which join the rules in that order. The build refuses a name it does not know.
 Each object has a `file` relative to the selection and the `sha256` of those bytes. The ship core must accept the entire
 rules pack. The build loads tunnel reservations and authored landmarks into the full offline core before checking each fine tile against its digest.
 That is the checkout's own full core, even when the build ships the browser one. Run `npm --prefix engine run core` first: a `--buildings` build stops when that core is missing or is itself a browser one.
@@ -223,9 +223,10 @@ survey except for occupied cells inside a tower, outside authored landmarks and 
 Private source records and imagery stay out of the build.
 
 The build also asks whether everything placed by hand at a height of its own still stands (`engine/sf/placed-things.mjs`): the billboards made of cells, the things a player can use and the helicopter pads.
-The place lists them in `games/voxels-world/places/sf/placed-things.mjs`; add to it whatever else is put in the city at a fixed height. Without that list no selection is built.
-It loads the tiles round each into the full core twice, with the survey's buildings and with the selected ones, and applies the rule the game applies to that record.
-It refuses a selection that takes away what one stands on or builds into a board, and names each. Being near a changed building is no reason. A thing that stood on nothing in the survey is refused only if the city changes under it.
+The place lists them in `games/voxels-world/places/sf/placed-things.mjs`. Add to it whatever else is put in the city at a fixed height. Whoever starts the build names that file with `--placed-things`: it is code that runs, so a selection or a release cannot name one. A build with new buildings stops before it clears its output if the file is missing, broken or lists nothing. An ordinary build does not read it.
+It loads the tiles round each into the full core twice, without the selection and with it, and applies the rule the game applies to that record.
+It refuses a selection that takes away what one stands on or builds into the room of a board or a thing, and names each. Being near a changed building is no reason. What a private trial's own `--houses` or `--traits` change is in both cities, so it is not judged, and the build says so.
+It says how many it asked, and names those it could not judge: the ones with no survey tile, and the ones that stood on nothing in the survey. The latter are refused if the selection puts something under them.
 Leave that building out, or place the thing again first. The far model's signs and lit windows are measured in the first view, whose far tiles no selection may change.
 The check does not say whether a taller neighbour now hides a board from the street. Test the check itself with `npm --prefix engine run check -- --only placed-things,sf-placed-things`.
 

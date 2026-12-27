@@ -3,17 +3,20 @@
 // tower, and nothing on the page would say so. `sf/build.mjs --buildings` asks here, with the city as surveyed beside
 // the city with its new buildings, in the full core.
 //
-// The place says what it holds (`placedThings` in its own placed-things.mjs), each thing by what the game itself makes
-// of its record: the cells of a board, where a thing settles, whether a pad is taken.
-// Only what a selection takes away is refused. A building beside a thing may change, and so may one under it as long as
-// the thing still stands. What was already wrong in the survey is for the thing's own tools, unless the selection
-// changes the city there too: that cannot be judged.
+// The place says what it holds: whoever starts the build names its module (`--placed-things`), whose `placedThings()`
+// gives the list. A selection never names one. Each thing is asked by what the game itself makes of its record: the
+// cells of a board, where a thing settles, whether a pad is taken.
+// Only what the new buildings take away is refused. A building beside a thing may change, and so may one under it as
+// long as the thing still stands. What was already wrong in the survey is for the thing's own tools, unless the city
+// changes there too: that cannot be judged. What stands on nothing before and after is not judged either, and is named,
+// as is a thing with no tile under it.
 //
 // Not asked here: what the far model alone holds (the lit windows of the first view, the logos' and the neon's seats).
 // They are measured in the first view, whose far tiles no selection may change (far/delta.mjs `readFarDelta`).
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { readFileSync, statSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { give, openCore } from './houses.mjs'
 import { placeLandmarks } from './landmarks.mjs'
 
@@ -54,20 +57,38 @@ export function ofCells(id, runs, panel, step = 6) {
   }
 }
 
-/** A thing the page settles on the ground it finds (`settle`: its foot's height once it has), `half` its size across. */
-export function settling(id, [x, , z], half, settle) {
-  const spots = []
-  for (let i = -Math.floor(half[0]); i <= half[0]; i++) for (let j = -Math.floor(half[1]); j <= half[1]; j++) spots.push([Math.round(x) + i, Math.round(z) + j])
+/**
+ * A thing the page settles on the ground it finds (`settle`: its foot's height once it has), `size` its size. The room
+ * it takes is counted from its foot, so it is the same room wherever it settles.
+ */
+export function settling(id, [x, , z], [across, tall, along], settle) {
+  const spots = [], i0 = Math.round(x), j0 = Math.round(z), i1 = Math.floor(across / 2), j1 = Math.floor(along / 2)
+  for (let i = i0 - i1; i <= i0 + i1; i++) for (let j = j0 - j1; j <= j0 + j1; j++) spots.push([i, j])
   return {
-    id, box: [x - half[0], z - half[1], x + half[0], z + half[1]],
+    id, box: [i0 - i1, j0 - j1, i0 + i1 + 1, j0 + j1 + 1],
     look(core) {
-      const foot = settle(core)
-      return { held: spots.map(([i, j]) => core.feet_at(i, j) === foot), clear: [] }
+      const foot = settle(core), clear = []
+      for (const [i, j] of spots) for (let y = 0; y < tall; y++) clear.push(!core.world_solid(i, Math.round(foot) + y, j))
+      return { held: spots.map(([i, j]) => core.feet_at(i, j) === foot), clear }
     },
   }
 }
 
-/** What a selection does to a thing, in words, or null where it still stands as it did. */
+/** The whole list of the module at `file`, or an error: a list that did not arrive is no place with nothing in it. */
+export async function loadPlacedThings(file) {
+  const bad = why => Error(`--placed-things ${file} ${why}`)
+  if (!statSync(resolve(file), { throwIfNoEntry: false })?.isFile()) throw bad('is not a file')
+  let module, list
+  try { module = await import(pathToFileURL(resolve(file)).href) } catch (e) { throw bad(`cannot be loaded: ${e?.message ?? e}`) }
+  if (typeof module.placedThings !== 'function') throw bad('exports no placedThings()')
+  try { list = await module.placedThings() } catch (e) { throw bad(`gives no list: ${e?.message ?? e}`) }
+  if (!Array.isArray(list) || !list.length) throw bad('lists nothing')
+  const odd = list.findIndex(t => typeof t?.id !== 'string' || typeof t.look !== 'function' || !Array.isArray(t.box) || t.box.length !== 4 || !t.box.every(Number.isFinite))
+  if (odd >= 0) throw bad(`has no { id, box, look } at ${odd} of its list`)
+  return list
+}
+
+/** What the new buildings do to a thing, in words, or null where it still stands as it did. */
 export function harmed(before, after) {
   const lost = before.held.filter((was, i) => was && !after.held[i]).length, stood = before.held.filter(Boolean).length
   const buried = before.clear.filter((was, i) => was && !after.clear[i]).length
@@ -77,23 +98,30 @@ export function harmed(before, after) {
   return null
 }
 
+/** What a build says of `checkPlacedThings`: nothing it could not judge is called sound. */
+export function saidOfPlaced({ asked, skipped, unsupported }) {
+  const named = (why, ids) => ids.length ? `; ${ids.length} ${why}: ${ids.join(', ')}` : ''
+  return `placed things: ${asked} of ${asked + skipped.length} asked, ${asked - unsupported.length} keep what they stood on${named('have no tile', skipped)}${named('stood on nothing in the survey, not judged', unsupported)}`
+}
+
 /**
  * Refuses a selection that takes the roof from under a placed thing or fills one. `before` and `after` are the place
- * rules without and with it, `level` the manifest's finest level, `things` all the place holds. A thing where the survey has no tile has no
- * building to lose. Returns how many were asked.
+ * rules without and with it, `level` the manifest's finest level, `things` all the place holds. A thing with no tile
+ * under it has no building to lose. Returns how many were asked, and the ids of those nothing can be said of: with no
+ * tile (`skipped`), and on nothing without the selection (`unsupported`).
  */
 export async function checkPlacedThings(directory, level, before, after, offline, heroes, landmarks, tunnels, things) {
   if (!things?.length) throw Error('the place does not say what is placed in it')
-  const wanted = new Set(), tile = v => Math.floor(v / level.size)
-  things = things.filter(({ box: [x0, z0, x1, z1] }) => {
-    let any = false
-    for (let i = tile(x0 - ROUND); i <= tile(x1 + ROUND); i++) for (let j = tile(z0 - ROUND); j <= tile(z1 + ROUND); j++) {
-      if (level.tiles[`${i}_${j}`]) { wanted.add(`${i}_${j}`); any = true }
-    }
-    return any
-  })
-  if (!things.length) return 0
-  const seen = []
+  const tile = v => Math.floor(v / level.size)
+  const tiles = ([x0, z0, x1, z1], round) => {
+    const names = []
+    for (let i = tile(x0 - round); i <= tile(Math.ceil(x1) - 1 + round); i++) for (let j = tile(z0 - round); j <= tile(Math.ceil(z1) - 1 + round); j++) if (level.tiles[`${i}_${j}`]) names.push(`${i}_${j}`)
+    return names
+  }
+  const stands = ({ box }) => tiles(box, 0).length > 0, skipped = things.filter(t => !stands(t)).map(({ id }) => id)
+  things = things.filter(stands)
+  if (!things.length) return { asked: 0, skipped, unsupported: [] }
+  const wanted = new Set(things.flatMap(({ box }) => tiles(box, ROUND))), seen = []
   for (const rules of [before, after]) {
     const core = openCore(offline)
     await placeLandmarks(core, heroes, landmarks)
@@ -108,5 +136,5 @@ export async function checkPlacedThings(directory, level, before, after, offline
   }
   const wrong = things.flatMap(({ id }, i) => { const why = harmed(seen[0][i], seen[1][i]); return why ? [`${id} ${why}`] : [] })
   if (wrong.length) throw Error(`the selected buildings cannot stand with what is placed in the city:\n  ${wrong.join('\n  ')}\nLeave those buildings out, or place these again first`)
-  return things.length
+  return { asked: things.length, skipped, unsupported: things.filter((_, i) => !seen[0][i].held.some(Boolean)).map(({ id }) => id) }
 }
