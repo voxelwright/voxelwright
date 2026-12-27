@@ -1,7 +1,7 @@
 // Walks somebody through the buildings of a built San Francisco (#2580): in from the street at the door, up every flight to the
-// top landing, and back out to where they began. The built core and the release's own rules, landmarks, kerbs and marks, held as
-// a shared world holds them (test/lib/city-core.mjs): every tile is checked against the manifest, comes round the player
-// as they go, and is let go behind them. The page's own person walks (test/lib/walker.mjs). No GPU, no browser.
+// top landing, and back out to where they began. The built core loads the release's rules, landmarks, kerbs, marks and tiles
+// as a shared world does (test/lib/city-core.mjs). The walker checks each tile against the manifest and drops it as soon as
+// it leaves the area around the player. The page's own person walks (test/lib/walker.mjs). No GPU, no browser.
 //
 //   node heavy.mjs cpu --ram 1700 -- node test/walk-buildings.mjs --dist DIST --core CORE.wasm --routes ROUTES --out DIR
 //     [--ways WAYS] [--core-sha256 HEX] [--only KEY,KEY|@FILE] [--skip-done] [--pace walk|jog] [--seconds 240] [--again 1]
