@@ -839,22 +839,35 @@ mod checks {
         reset();
     }
 
-    /// A tall part cut off by one diagonal wall, which the survey gives in jogs of a metre.
+    /// A diagonal wall across the block's north-west corner, from `cut` along one side to `cut` along the other, in jogs
+    /// of `by`. All in half metres.
+    fn jogs(cut: i32, by: i32) -> Vec<[i32; 2]> {
+        let mut points = vec![[0, cut]];
+        points.extend((1..=cut / by).flat_map(|i| [[by * i, cut - by * (i - 1)], [by * i, cut - by * i]]));
+        points
+    }
+
+    /// Whether a column is on the far side of that wall from the corner.
+    fn past([cut, by]: [i32; 2], x: i32, z: i32) -> bool {
+        let [u, v] = [x, z].map(|v| (v - 195) / 5);
+        v >= cut - u / by * by
+    }
+
+    /// A tall part cut off by one diagonal wall.
+    fn diagonal(top: i32) -> Crown {
+        Crown {
+            planes: [PODIUM, top].map(|top| Plane { top, slope: [0, 0] }).to_vec(),
+            side: vec![(0, 0), (30, 1)],
+            chains: vec![Chain { sides: [0, 1], points: jogs(30, 2) }],
+            ..crown(PITCH)
+        }
+    }
+
     #[test]
     fn a_diagonal_front_in_jogs_is_read_whole_and_from_its_own_side() {
         const TALL: i32 = 480;
-        let mut points = vec![[0, 30]];
-        points.extend((0..15).flat_map(|i| [[2 * i + 2, 30 - 2 * i], [2 * i + 2, 28 - 2 * i]]));
-        let crown = Crown {
-            planes: [PODIUM, TALL].map(|top| Plane { top, slope: [0, 0] }).to_vec(),
-            side: vec![(0, 0), (30, 1)],
-            chains: vec![Chain { sides: [0, 1], points }],
-            ..crown(PITCH)
-        };
-        let tall = |x: i32, z: i32| {
-            let [u, v] = [x, z].map(|v| (v - 195) / 5);
-            v >= 30 - u / 2 * 2
-        };
+        let crown = diagonal(TALL);
+        let tall = |x: i32, z: i32| past([30, 2], x, z);
         let section = encode_crowns([&crown]).unwrap();
         reset();
         assert_eq!(rules(&with(&[&section])), 0);
@@ -929,8 +942,8 @@ mod checks {
         let row = plan(LOW);
         let site = site(&[&section(PITCH), &encode_plans(&[row]).unwrap()], &[moved(survey())]);
         let got = site.access(plan(LOW).key).unwrap();
-        // The shaft inside its three cells of wall, less half a body on each side. Nothing else rises this high.
-        let [x, z, u, v] = [SHAFT[0] + 6, SHAFT[1] + 6, SHAFT[2] - 7, SHAFT[3] - 7];
+        // All the floor of the shaft inside its three cells of wall. Nothing else rises this high.
+        let [x, z, u, v] = [SHAFT[0] + 3, SHAFT[1] + 3, SHAFT[2] - 4, SHAFT[3] - 4];
         assert_eq!((got.roof, got.obscured), (LOW, 0));
         assert_eq!(got.above, Area { cells: ((u - x + 1) * (v - z + 1)) as usize, low: [x, z], high: [u, v] });
 
@@ -963,6 +976,275 @@ mod checks {
             }
         }
         assert!(counted.iter().all(|&n| n > 0), "{counted:?}");
+        reset();
+    }
+
+    /// The plan ends at the podium's roof and leaves out the shaft over it. That is a missing storey if there are 20 m² of
+    /// floor inside the shaft's walls, whatever the walls are made of.
+    #[test]
+    fn a_small_shaft_over_the_plan_is_held_by_the_floor_inside_its_walls() {
+        for (side, glass, held) in [(55, false, true), (55, true, true), (50, false, false)] {
+            let [x, z] = [SHAFT[0], SHAFT[1]];
+            let [a, c, b, d] = [x, z, x + side, z + side].map(|v| (v - 195) / 5);
+            let shaft = Crown {
+                planes: [PODIUM, 480].map(|top| Plane { top, slope: [0, 0] }).to_vec(),
+                chains: vec![Chain { sides: [0, 1], points: vec![[a, c], [b, c], [b, d], [a, d], [a, c]] }],
+                ..crown(PITCH)
+            };
+            let sections = [&encode_crowns([&shaft]).unwrap()[..], &encode_plans(&[plan(PODIUM)]).unwrap()];
+            let mut site = site(&sections, &[survey()]);
+            if glass {
+                site.0[0].buildings[0].wall = pane();
+            }
+            let got = site.access(shaft.key).unwrap();
+            let inside = side - 6;
+            let area = Area { cells: (inside * inside) as usize, low: [x + 3, z + 3], high: [x + side - 4, z + side - 4] };
+            assert_eq!((got.roof, got.above), (PODIUM, area), "{side}");
+            assert_eq!(got.above.cells >= floor_access::STOREY, held, "{side}");
+            // The middles of the bodies alone would let both go.
+            assert!(((inside - 6) * (inside - 6)) < floor_access::STOREY as i32);
+        }
+        reset();
+    }
+
+    #[test]
+    fn floor_counts_once_and_only_where_somebody_fits() {
+        let width = 300;
+        let floor = |rooms: &[[i32; 4]]| {
+            let mut open = vec![false; width * 100];
+            for &[x, z, u, v] in rooms {
+                for z in z..v {
+                    open[z as usize * width + x as usize..z as usize * width + u as usize].fill(true);
+                }
+            }
+            floor_access::largest_floor([-20, 40], width, &open)
+        };
+        let area = |cells, [x, z, u, v]: [i32; 4]| Area { cells, low: [x - 20, z + 40], high: [u - 21, v + 39] };
+        // 18 m² and still nothing, because it is 60 cm wide.
+        assert_eq!(floor(&[[0, 0, 300, 6]]), Area::default());
+        let [one, two] = [[10, 20, 50, 60], [100, 20, 130, 60]];
+        assert_eq!(floor(&[one, two]), area(1600, one));
+        assert_eq!(floor(&[one, [50, 30, 100, 36], two]), area(1600, one), "nobody gets through 60 cm");
+        assert_eq!(floor(&[one, [50, 30, 100, 37], two]), area(1600 + 350 + 1200, [10, 20, 130, 60]));
+        // More floor, though fewer places for the middle of a body.
+        let long = [10, 70, 220, 80];
+        assert_eq!(floor(&[one, long]), area(2100, long));
+    }
+
+    fn pane() -> Kind {
+        kind(GLASS, colour(14, 7))
+    }
+
+    /// The first floor well over the podium's deck, and the rows that it and the next two start on.
+    fn over_the_deck(site: &Site) -> (i32, [i32; 3]) {
+        let plan = &site.0[0].buildings[0].rooms().unwrap().plan;
+        let row = |n| plan.floor_y(n).unwrap();
+        let n = (1..plan.top_floor() - 1).find(|&n| row(n) > PODIUM + 10).unwrap();
+        (n, [row(n), row(n + 1), row(n + 2)])
+    }
+
+    /// One framed sheet of glass, one cell thick, past two whole floors.
+    fn sheet(rows: [i32; 3], y: i32, outermost: bool) -> Option<Kind> {
+        let [low, high] = [rows[0] - 3, rows[2] + 4];
+        (low..=high).contains(&y).then(|| if y == low || y == high { solid() } else if outermost { pane() } else { 0 })
+    }
+
+    /// The rows of one floor with a room behind them.
+    fn storey(rows: [i32; 3], y: i32) -> bool {
+        (rows[0] + 1..=rows[1] - 2).contains(&y)
+    }
+
+    /// One pane goes round the whole shaft. The other floors and the other three walls all have a clear view, and none of
+    /// that may count for a closed stretch.
+    #[test]
+    fn a_closed_stretch_of_a_sheet_round_a_shaft_borrows_from_no_other_floor_or_wall() {
+        let site = site(&[&section(PITCH), &encode_plans(&[plan(TOP)]).unwrap()], &[survey()]);
+        let (floor, rows) = over_the_deck(&site);
+        let round = |closed: &dyn Fn([i32; 3]) -> bool| {
+            planted(&site, |[x, y, z], k| {
+                if !within(SHAFT, x, z) {
+                    return k;
+                }
+                let deep = (0..4).map(|n| place(n, x, z)[1]).min().unwrap();
+                match sheet(rows, y, deep == 0) {
+                    Some(_) if deep > 0 && closed([x, y, z]) => solid(),
+                    Some(cell) if deep < 3 => cell,
+                    _ => k,
+                }
+            })
+        };
+        // Four real corners, where the last 30 cm of each wall look along the next.
+        assert_eq!(round(&|_| false).findings, []);
+        for (n, &(_, _, inward, long)) in WALLS[..4].iter().enumerate() {
+            let inward = inward.map(f64::from);
+            // 1.6 m of one storey.
+            let s = round(&|[x, y, z]| {
+                let [along, deep] = place(n, x, z);
+                deep == 1 && (40..56).contains(&along) && storey(rows, y)
+            });
+            let [f] = &s.findings[..] else { panic!("wall {n}: {:?}", s.findings) };
+            assert_eq!((f.fault, f.what, f.floor, f.inward), (Fault::Blind, "wall", floor, inward), "{f:?}");
+            assert!(rows[0] <= f.low[1] && f.high[1] < rows[1], "{f:?}");
+            let [a, b] = [f.low, f.high].map(|p| place(n, p[0], p[2])[0]);
+            assert!((33..=41).contains(&a.min(b)) && (54..=62).contains(&a.max(b)), "wall {n}: {f:?}");
+            // The whole storey of that wall, but for one cell.
+            let s = round(&|[x, y, z]| {
+                let [along, deep] = place(n, x, z);
+                deep == 1 && (3..long - 3).contains(&along) && storey(rows, y) && [along, y] != [40, rows[0] + 9]
+            });
+            assert!(!s.findings.is_empty(), "wall {n}");
+            for f in &s.findings {
+                assert_eq!((f.fault, f.what, f.floor, f.inward), (Fault::Blind, "wall", floor, inward), "{f:?}");
+            }
+            let ends = s.findings.iter().flat_map(|f| [f.low, f.high]).map(|p| place(n, p[0], p[2])[0]);
+            assert!(ends.clone().min().unwrap() < 10 && ends.max().unwrap() >= long - 10, "wall {n}: {:?}", s.findings);
+        }
+        reset();
+    }
+
+    #[test]
+    fn a_closed_stretch_of_a_sheet_on_a_diagonal_front_borrows_from_no_other_floor() {
+        const TALL: i32 = 480;
+        let crown = diagonal(TALL);
+        let section = encode_crowns([&crown]).unwrap();
+        reset();
+        assert_eq!(rules(&with(&[&section])), 0);
+        let fit = admission::SurveyTile::read(&survey()).unwrap().fit(crown.key, 0, TALL).unwrap();
+        let site = site(&[&section, &encode_plans(&[fit.row]).unwrap()], &[survey()]);
+        let (floor, rows) = over_the_deck(&site);
+        let low = |x: i32, z: i32| !past([30, 2], x, z);
+        // How far along the front a column is, in steps of 7 cm, with 0 in the middle.
+        let front = |closed: &dyn Fn(i32, i32) -> bool| {
+            planted(&site, |[x, y, z], k| {
+                let along = x - z;
+                let outermost = (-1..=1).any(|j| (-1..=1).any(|i| low(x + i, z + j)));
+                let wall = [[3, 0], [0, 3], [2, 2]].iter().any(|[i, j]| low(x - i, z - j));
+                if low(x, z) || !wall || along.abs() > 91 {
+                    return k;
+                }
+                match sheet(rows, y, outermost) {
+                    Some(_) if along.abs() > 89 => solid(),
+                    Some(_) if !outermost && closed(along, y) => solid(),
+                    Some(cell) => cell,
+                    None => k,
+                }
+            })
+        };
+        // Only the narrow windows of the street wall that `a_diagonal_front_in_jogs_is_read_whole_and_from_its_own_side`
+        // explains.
+        let clear = front(&|_, _| false);
+        assert!(clear.findings.iter().all(|f| f.inward == [1.0, 0.0] && f.high[0] < 210), "{:?}", clear.findings);
+        let found = |closed: &dyn Fn(i32, i32) -> bool| {
+            let mut all = front(closed).findings;
+            all.retain(|f| !clear.findings.contains(f));
+            for f in &all {
+                assert_eq!((f.fault, f.what, f.floor), (Fault::Blind, "wall", floor), "{f:?}");
+                assert!(f.inward.iter().all(|v| (v - 0.5f64.sqrt()).abs() < 1e-6), "{f:?}");
+                assert!(rows[0] <= f.low[1] && f.high[1] < rows[1], "{f:?}");
+            }
+            all
+        };
+        // 1.6 m of one storey.
+        let strip = found(&|along, y| (-12..12).contains(&along) && storey(rows, y));
+        let [f] = &strip[..] else { panic!("{strip:?}") };
+        assert!((8..=34).contains(&(f.high[0] - f.low[0])) && (8..=34).contains(&(f.high[2] - f.low[2])), "{f:?}");
+        assert!((f.at[0] - f.at[2]).abs() <= 20, "{f:?}");
+        // The whole storey, but for one row of one place.
+        let whole = found(&|along, y| storey(rows, y) && (along, y) != (0, rows[0] + 9));
+        let far = |end: fn(&Finding) -> i32| whole.iter().map(end).max().unwrap_or(0);
+        assert!(far(|f| f.high[0] - f.low[2]) > 70 && far(|f| f.high[2] - f.low[0]) > 70, "{whole:?}");
+        reset();
+    }
+
+    /// Two steps of 2 m on one floor, one behind the other, and a tower behind both. The walls are glass and so are the
+    /// decks, so it is all one pane. `low` gives the ground in front of both steps, `mid` the top of either.
+    fn two_steps(chains: impl Fn([u8; 3]) -> Vec<Chain>, side: Vec<(i32, u8)>) -> (Site, i32, [i32; 2]) {
+        const TALL: i32 = 480;
+        let build = |low: i32| {
+            let crown = Crown {
+                planes: [low, low + 20, TALL].map(|top| Plane { top, slope: [0, 0] }).to_vec(),
+                side: side.clone(),
+                chains: chains([0, 1, 2]),
+                ..crown(PITCH)
+            };
+            let section = encode_crowns([&crown]).unwrap();
+            reset();
+            assert_eq!(rules(&with(&[&section])), 0);
+            let fit = admission::SurveyTile::read(&survey()).unwrap().fit(crown.key, 0, TALL).unwrap();
+            (section, fit)
+        };
+        // The steps have to stand within one storey, so ask for the floors first.
+        let floors = build(300).1.floors;
+        let floor = floors.iter().position(|&y| y > 260).unwrap();
+        let low = floors[floor] + 5;
+        assert!(low + 20 < floors[floor + 1] - 2, "{floors:?}");
+        let (section, fit) = build(low);
+        assert_eq!(fit.floors[floor], low - 5);
+        let mut site = site(&[&section, &encode_plans(&[fit.row]).unwrap()], &[survey()]);
+        site.0[0].buildings[0].wall = pane();
+        (site, floor as i32, [low + 1, low + 20])
+    }
+
+    /// Everything within five cells behind the glass of a step, filled in.
+    fn filled(site: &Site, rows: [i32; 2], behind: impl Fn(i32, i32) -> bool) -> Survey {
+        planted(site, |[x, y, z], k| {
+            if (rows[0]..rows[1]).contains(&y) && material(k) != GLASS && behind(x, z) { solid() } else { k }
+        })
+    }
+
+    #[test]
+    fn a_step_does_not_vouch_for_the_one_behind_it() {
+        const FIRST: i32 = 215;
+        const SECOND: i32 = 265;
+        let at = |x: i32| (x - 195) / 5;
+        let wall = |sides, x| Chain { sides, points: vec![[at(x), 0], [at(x), 42]] };
+        let chains = |[low, mid, tall]: [u8; 3]| {
+            vec![wall([mid, low], FIRST), wall([low, mid], FIRST + 20), wall([mid, low], SECOND), wall([low, mid], SECOND + 20), wall([tall, low], 300)]
+        };
+        let (site, floor, rows) = two_steps(chains, vec![(0, 0)]);
+        let clear = site.survey(plan(TOP).key).unwrap();
+        assert!(clear.glass_walls);
+        // One pane has the glass of both, and with nothing in the way each is a good window.
+        let on_a_step = |f: &&Finding| f.inward == [1.0, 0.0] && [FIRST, SECOND].contains(&f.at[0]);
+        assert_eq!(clear.findings.iter().filter(on_a_step).count(), 0, "{:?}", clear.findings);
+        for step in [FIRST, SECOND] {
+            let s = filled(&site, rows, |x, z| (step..step + 6).contains(&x) && (206..394).contains(&z));
+            let fresh: Vec<_> = s.findings.iter().filter(|f| !clear.findings.contains(f)).collect();
+            let [f] = fresh[..] else { panic!("{step}: {fresh:?}") };
+            assert_eq!((f.fault, f.floor, f.inward), (Fault::Blind, floor, [1.0, 0.0]), "{f:?}");
+            assert_eq!((f.low[0], f.high[0]), (step, step), "{f:?}");
+            assert!(f.low[2] <= 210 && f.high[2] >= 389, "{f:?}");
+        }
+        reset();
+    }
+
+    /// The same on the diagonal, where each step runs in jogs of half a metre and faces two ways in turn. No jog is wide
+    /// enough to judge by itself.
+    #[test]
+    fn a_diagonal_step_does_not_vouch_for_the_one_behind_it() {
+        const CUTS: [i32; 4] = [12, 20, 28, 34];
+        let chains = |[low, mid, tall]: [u8; 3]| {
+            let sides = [[low, mid], [mid, low], [low, mid], [mid, tall]];
+            CUTS.iter().zip(sides).map(|(&cut, sides)| Chain { sides, points: jogs(cut, 1) }).collect()
+        };
+        let (site, floor, rows) = two_steps(chains, vec![(0, 0), (CUTS[0], 1), (CUTS[1], 0), (CUTS[2], 1), (CUTS[3], 2)]);
+        let clear = site.survey(plan(TOP).key).unwrap();
+        for cut in [CUTS[0], CUTS[2]] {
+            let past = |x: i32, z: i32| past([cut, 1], x, z);
+            let front = |x: i32, z: i32, deep: i32| past(x, z) && !(past(x - deep, z) && past(x, z - deep) && past(x - deep, z - deep));
+            let on_it = |f: &&Finding| f.fault == Fault::Blind && f.floor == floor && front(f.at[0], f.at[2], 1);
+            assert_eq!(clear.findings.iter().filter(on_it).count(), 0, "{:?}", clear.findings);
+            let s = filled(&site, rows, |x, z| front(x, z, 5));
+            let fresh: Vec<_> = s.findings.iter().filter(|f| !clear.findings.contains(f)).collect();
+            assert!(fresh.iter().all(on_it), "{cut}: {fresh:?}");
+            // Both ways it faces, from one side of the block to the other.
+            for (inward, k) in [([1.0, 0.0], 2), ([0.0, 1.0], 0)] {
+                let own = || fresh.iter().filter(move |f| f.inward == inward);
+                let ends = [own().map(|f| f.low[k]).min(), own().map(|f| f.high[k]).max()];
+                let [Some(from), Some(to)] = ends else { panic!("{cut} {inward:?}: {fresh:?}") };
+                assert!(from <= 215 && to >= 180 + 5 * cut, "{cut} {inward:?}: {fresh:?}");
+            }
+        }
         reset();
     }
 }

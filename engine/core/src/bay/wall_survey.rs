@@ -9,7 +9,7 @@ use super::admission::{self, SurveyTile};
 use super::envelope::Rooms;
 use super::*;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 /// The wall. Rooms start behind it.
 const WALL: f32 = 3.0;
@@ -28,6 +28,8 @@ const WIDE: i32 = 12;
 /// A stretch narrower than this, or with less glass, is only judged as part of its pane.
 const NARROW: i32 = 5;
 const ENOUGH: usize = 60;
+/// Glass this close belongs to one pane, and drops in the roof this close to one riser.
+const JOIN: i32 = 2;
 /// Somebody in a doorway: what `walk-buildings.mjs` calls a way that is not tight. 50 cm wide, 1.8 m tall, and able to
 /// step up 30 cm.
 const PERSON: i32 = 2;
@@ -232,11 +234,86 @@ struct Look {
     corner: bool,
 }
 
+/// Which riser each of these looks is on. They are all on drops in the roof, on one storey of one pane. Two risers can face
+/// the same way side by side, one behind the other, and a deck of glass makes them one pane. A riser that runs on in jogs
+/// is still one. Those too small to judge get number 0 and are judged together.
+fn risers(looks: &[Look], of: &[usize]) -> Vec<usize> {
+    const NONE: usize = usize::MAX;
+    let column = |n: usize| (looks[n].ring, looks[n].at[0], looks[n].at[2]);
+    let around = |x: i32, z: i32| (z - JOIN..=z + JOIN).flat_map(move |z| (x - JOIN..=x + JOIN).map(move |x| (x, z)));
+    // Straight pieces, each with its places along the wall.
+    let mut piece: BTreeMap<_, _> = of.iter().map(|&n| (column(n), NONE)).collect();
+    let mut pieces: Vec<(usize, BTreeSet<i32>)> = Vec::new();
+    for &n in of {
+        if piece[&column(n)] != NONE {
+            continue;
+        }
+        let ring = looks[n].ring;
+        let mut places = BTreeSet::new();
+        let mut next = vec![column(n)];
+        while let Some((_, x, z)) = next.pop() {
+            for (x, z) in around(x, z) {
+                if let Some(to) = piece.get_mut(&(ring, x, z))
+                    && *to == NONE
+                {
+                    *to = pieces.len();
+                    places.insert(if ring - DROPS < 2 { z } else { x });
+                    next.push((ring, x, z));
+                }
+            }
+        }
+        pieces.push((ring, places));
+    }
+    // At a jog two pieces end at the same short wall between them. The next riser over the same stretch is not a jog.
+    let mut meet = BTreeSet::new();
+    for (&(ring, x, z), &p) in &piece {
+        for (x, z) in around(x, z) {
+            meet.extend((DROPS..CROWNS).filter(|&r| r != ring).filter_map(|r| piece.get(&(r, x, z))).map(|&between| (between, p)));
+        }
+    }
+    let mut part_of: Vec<usize> = (0..pieces.len()).collect();
+    let whole = |part_of: &[usize], mut p: usize| {
+        while part_of[p] != p {
+            p = part_of[p];
+        }
+        p
+    };
+    let meet: Vec<_> = meet.into_iter().collect();
+    for ends in meet.chunk_by(|a, b| a.0 == b.0) {
+        for (i, &(_, a)) in ends.iter().enumerate() {
+            for &(_, b) in &ends[i + 1..] {
+                let [a, b] = [a, b].map(|p| whole(&part_of, p));
+                if a != b && pieces[a].0 == pieces[b].0 && pieces[a].1.intersection(&pieces[b].1).count() <= JOIN as usize {
+                    let more = std::mem::take(&mut pieces[b].1);
+                    pieces[a].1.extend(more);
+                    part_of[b] = a;
+                }
+            }
+        }
+    }
+    let riser: Vec<usize> = of.iter().map(|&n| whole(&part_of, piece[&column(n)])).collect();
+    let mut cells = vec![0; pieces.len()];
+    riser.iter().for_each(|&p| cells[p] += 1);
+    let judged = |p: usize| {
+        let places = &pieces[p].1;
+        cells[p] >= ENOUGH && places.last().zip(places.first()).is_some_and(|(last, first)| last - first + 1 >= NARROW)
+    };
+    riser.into_iter().map(|p| if judged(p) { p + 1 } else { 0 }).collect()
+}
+
 /// The parts of one pane that fail by themselves, storey by storey and `WIDE` cells at a time along each wall.
 fn stretches(looks: &[Look], floor_at: impl Fn(i32) -> i32) -> Vec<(View, Vec<usize>)> {
-    let mut walls = BTreeMap::<(usize, i32), BTreeMap<i32, Vec<usize>>>::new();
+    let mut drops = BTreeMap::<i32, Vec<usize>>::new();
+    for (n, l) in looks.iter().enumerate().filter(|(_, l)| (DROPS..CROWNS).contains(&l.ring)) {
+        drops.entry(floor_at(l.at[1])).or_default().push(n);
+    }
+    let mut riser = vec![0; looks.len()];
+    for of in drops.values() {
+        of.iter().zip(risers(looks, of)).for_each(|(&n, r)| riser[n] = r);
+    }
+    let mut walls = BTreeMap::<(usize, usize, i32), BTreeMap<i32, Vec<usize>>>::new();
     for (n, l) in looks.iter().enumerate().filter(|(_, l)| !l.corner) {
-        walls.entry((l.ring, floor_at(l.at[1]))).or_default().entry(l.round).or_default().push(n);
+        walls.entry((l.ring, riser[n], floor_at(l.at[1]))).or_default().entry(l.round).or_default().push(n);
     }
     let mut found = Vec::new();
     for columns in walls.values() {
@@ -992,7 +1069,7 @@ pub(super) fn survey_with(packs: &[Pack], key: u64, read: impl Fn(&Column, i32, 
         Some(face.inside && face.far >= WALL && face.looks >> 24 & 8 != 0 && !upper)
     };
     let mut storeys = vec![Tally::default(); out.floors as usize];
-    for group in shell.groups(&glass, 2) {
+    for group in shell.groups(&glass, JOIN) {
         let (mut seen, mut unknown) = (false, false);
         let mut looks = Vec::new();
         for &at in &group {
