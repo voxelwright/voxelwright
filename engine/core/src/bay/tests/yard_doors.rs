@@ -283,6 +283,49 @@ fn a_neighbours_garden_is_no_way_out() {
 }
 
 #[test]
+fn a_garden_beside_a_missing_tile_could_be_anybodys() {
+    // The tiles meet at x 435, and next door begins 50 cm past that. The one gate in the strip is on our side of the seam
+    // but nearer next door. The ditch before the seam keeps every walk off the other tile.
+    let class = |x: i32, z: i32| {
+        if (431..435).contains(&x) || (210..225).contains(&z) && !(412..430).contains(&x) { WATER_HERE } else { street(x, z) }
+    };
+    let next = [440, 250, 600, 400];
+    let lot = |beside, missing| Lot { beside, class, corner: [435 - SIDE, 0], missing, ..Lot::plain() }.fit().map(|c| c.way);
+    assert!(lot(vec![], vec![]).is_ok(), "with nobody next door this is one garden");
+    assert_eq!(lot(vec![next], vec![]).err(), Some("no-way-to-street"));
+    assert_eq!(lot(vec![next], vec![[1, 0]]).err(), Some("survey-edge"));
+    reset();
+}
+
+/// A house 28 m behind the pavement of a lane, with open ground all the way.
+fn far_back(_: i32, z: i32) -> u8 {
+    if z < -30 { ROAD } else if z < 10 { PAVEMENT } else { YARD }
+}
+
+#[test]
+fn a_building_past_the_end_of_the_walk_can_own_its_ground() {
+    // It stands 36.6 m from the house, but 13 m from the ground at the far end of the walk.
+    let across = [220, -300, 380, -116];
+    let corner = [0, -115];
+    let lot = |beside, missing| Lot { beside, corner, missing, class: far_back, streets: vec!["public -5000 -80 5000 -80 48 115"], ..Lot::plain() };
+    assert!(lot(vec![], vec![]).fit().is_ok(), "open ground with nobody else");
+    assert_eq!(lot(vec![across], vec![]).fit().err(), Some("no-way-to-street"));
+    // It lies wholly in a tile that no walk enters. Without the tile nobody can say whose the ground is.
+    assert_eq!(lot(vec![across], vec![[0, -1]]).fit().err(), Some("survey-edge"));
+    reset();
+}
+
+#[test]
+fn a_missing_tile_too_far_to_matter_changes_nothing() {
+    // The corner of it is 30 m from the house. All ground on the walk is nearer the house than that.
+    let corner = [0, 700 - SIDE];
+    let whole = Lot { corner, ..Lot::plain() }.fit().unwrap();
+    let c = Lot { corner, missing: vec![[-1, 1], [0, 1], [1, 1]], ..Lot::plain() }.fit().expect("the walk is on the other side");
+    assert_eq!((c.row, c.way), (whole.row, whole.way));
+    reset();
+}
+
+#[test]
 fn a_door_takes_the_side_that_is_nearest_a_street() {
     // The longest wall looks on a yard with a much longer way round.
     let lot = Lot {
@@ -457,7 +500,20 @@ fn an_aisle_behind_the_house_is_no_street() {
     // With the aisle alone there is no way out, and a road that the graph does not know is not public either.
     let only: fn(i32, i32) -> u8 = |_, z| if z >= 470 { ROAD } else if z >= 440 { PAVEMENT } else { YARD };
     assert_eq!(lot("private -5000 490 5000 490 20 115", only).fit().err(), Some("no-way-to-street"));
-    assert_eq!(lot("public -5000 900 5000 900 20 115", only).fit().err(), Some("no-way-to-street"));
+    // The graph leaves out most private roads. Their asphalt is taken for a public road only within its `far`.
+    for (z, open) in [(585, true), (587, false), (900, false)] {
+        let road: &'static str = format!("public -5000 {z} 5000 {z} 48 115").leak();
+        assert_eq!(lot(road, only).fit().is_ok(), open, "a street at {z}");
+    }
+    reset();
+}
+
+#[test]
+fn ground_as_near_an_aisle_as_a_street_is_not_public() {
+    let [street, aisle] = ["public -5000 75 5000 75 75 100", "private -5000 75 5000 75 75 100"];
+    for streets in [vec![street, aisle], vec![aisle, street]] {
+        assert_eq!(Lot { streets, ..Lot::plain() }.fit().err(), Some("no-way-to-street"));
+    }
     reset();
 }
 

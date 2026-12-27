@@ -8,8 +8,9 @@ aisle behind the house. This takes each road's kind from the street graph of the
 One line a road, `public|private x z x z half far` in cells, under a line with their number. `half` and `far` are the widths
 that the ground bake gave the road (`ground_stage.survey`). Roads on bridges and in tunnels meet no pavement and are left out. One
 of unknown level is private.
-The graph has no access tags, so a private road counts as public unless it is mapped as a service road. A public alley mapped
-as one counts as private.
+The graph has no access tags. `street_graph.py` leaves private roads out of `roads`, so nothing is known of their asphalt: the
+fitter takes it for a public road's only within `far` of that road's line, 11.5 m for one lane. One that is closed to motor
+vehicles as well is in `closed` and counts as public. A public alley mapped as a service road counts as private.
 """
 
 import argparse

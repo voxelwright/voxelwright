@@ -27,6 +27,9 @@ const NO_WAY: u16 = u16::MAX;
 /// How far from the building the search reads: the walk from a door's own
 /// column, then the body and the road past the kerb.
 const MARGIN: i32 = FAR as i32 + SIDEWALK + BODY + 16;
+/// How far from the building another one can own ground on that walk. The end
+/// of the walk is at most `MARGIN` from here, and the other must be nearer.
+const NEIGHBOUR: i32 = 2 * MARGIN;
 
 /// The centrelines of the street graph near the ground, with what each is.
 /// `engine/bay/public_streets.py` writes them from the graph of a release.
@@ -86,8 +89,8 @@ impl Streets {
             let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
             let t = (((at[0] - a[0]) * dx + (at[1] - a[1]) * dz) / (dx * dx + dz * dz).max(1.0)).clamp(0.0, 1.0);
             let d = (at[0] - a[0] - dx * t).hypot(at[1] - a[1] - dz * t);
-            // At the same distance nobody can say whose it is.
-            if d <= r.far && best.is_none_or(|(old, public)| d - r.half < old || d - r.half == old && public) {
+            // At the same distance nobody can say whose it is, so it is private.
+            if d <= r.far && best.is_none_or(|(old, _)| d - r.half < old || d - r.half == old && !r.public) {
                 best = Some((d - r.half, r.public));
             }
         }
@@ -118,11 +121,14 @@ pub(super) struct Approach<'a> {
     home: (&'a SurveyTile, usize),
     /// The other buildings whose yards may lie in reach.
     others: Vec<(&'a SurveyTile, &'a Building)>,
+    /// The low and high corners of the tiles in reach that nobody read. Any
+    /// building can stand there.
+    unread: Vec<[[i32; 2]; 2]>,
     low: [i32; 2],
     size: [i32; 2],
     looks: RefCell<Vec<Option<Option<Look>>>>,
     free: RefCell<Vec<Option<bool>>>,
-    /// Whether a column was asked for that no tile holds.
+    /// Whether an answer needed ground that no tile holds.
     lost: Cell<bool>,
     /// Steps from a column to the nearest kerb.
     steps: Vec<u16>,
@@ -141,7 +147,7 @@ impl<'a> Approach<'a> {
         let low = b.low.map(|v| v - MARGIN);
         let size = [0, 1].map(|i| b.high[i] - b.low[i] + 1 + 2 * MARGIN);
         let all = (size[0] * size[1]) as usize;
-        let near = |o: &Building| (0..2).all(|i| o.high[i] >= low[i] && o.low[i] <= low[i] + size[i]);
+        let near = |o: &Building| (0..2).all(|i| o.high[i] >= b.low[i] - NEIGHBOUR && o.low[i] <= b.high[i] + NEIGHBOUR);
         let mut others: Vec<(&SurveyTile, &Building)> = Vec::new();
         for &tile in &around.tiles {
             for o in tile.0.buildings.iter().filter(|o| o.stands() && !same(o) && near(o)) {
@@ -151,10 +157,18 @@ impl<'a> Approach<'a> {
                 }
             }
         }
+        let wide = home.0.wide();
+        let unread = home.0.reach(home.1).unwrap_or_default().into_iter()
+            .filter(|&step| !around.tiles.iter().any(|t| home.0.lies_at(step, t)))
+            .map(|[x, z]| {
+                let from = [home.0.0.gx0 + x * wide, home.0.0.gz0 + z * wide];
+                [from, from.map(|v| v + wide)]
+            })
+            .collect();
         let mut it = Self {
             around,
             own: around.tiles.iter().map(|t| t.0.buildings.iter().position(same)).collect(),
-            home, others, low, size,
+            home, others, unread, low, size,
             looks: RefCell::new(vec![None; all]),
             free: RefCell::new(vec![None; all]),
             lost: Cell::new(false),
@@ -262,24 +276,34 @@ impl<'a> Approach<'a> {
                     })
                 })
             })
-            && (self.ours(x, z) || self.sidewalk(x, z, SIDEWALK));
+            && match self.ours(x, z) {
+                Some(true) => true,
+                Some(false) => self.sidewalk(x, z, SIDEWALK),
+                None => self.sidewalk(x, z, SIDEWALK) || {
+                    self.lost.set(true);
+                    false
+                },
+            };
         self.free.borrow_mut()[i] = Some(open);
         open
     }
 
     /// The survey has no lot lines. Ground counts as this building's where no
     /// other building is nearer, even straight out from its own wall: that
-    /// wall can look between two houses of the next street.
-    fn ours(&self, x: i32, z: i32) -> bool {
+    /// wall can look between two houses of the next street. `None` where a
+    /// nearer one could stand in a tile that was not read. A tile has every
+    /// building with a part in it, so such a one lies wholly outside the rest.
+    fn ours(&self, x: i32, z: i32) -> Option<bool> {
         let (tile, bi) = self.home;
         let here = tile.0.probe(&tile.0.buildings[bi], x, z).far;
-        self.others.iter().all(|(t, o)| {
-            let gap = [0, 1].map(|i| {
-                let v = [x, z][i];
-                (o.low[i] - v).max(v - o.high[i]).max(0) as f32
-            });
-            gap[0].hypot(gap[1]) >= here || t.0.probe(o, x, z).far >= here
-        })
+        let gap = |low: [i32; 2], high: [i32; 2]| {
+            let [i, k] = [(0, x), (1, z)].map(|(i, v)| (low[i] as f32 - (v as f32 + 0.5)).max(v as f32 + 0.5 - high[i] as f32).max(0.0));
+            i.hypot(k)
+        };
+        if self.others.iter().any(|(t, o)| gap(o.low, o.high) < here && t.0.probe(o, x, z).far < here) {
+            return Some(false);
+        }
+        self.unread.iter().all(|&[low, high]| gap(low, high) >= here).then_some(true)
     }
 
     /// Whether pavement runs on from here, for at most `far` cells and without
@@ -348,13 +372,14 @@ impl<'a> Approach<'a> {
 }
 
 impl SurveyTile {
-    /// The tiles, counted from this one, that `Approach` can read for a row.
+    /// The tiles, counted from this one, that `Approach` needs for a row: the
+    /// ground of its walks, and whoever else can own that ground.
     pub fn reach(&self, row: usize) -> Option<Vec<[i32; 2]>> {
         let (p, wide) = (&self.0, self.wide());
         let b = p.buildings.get(row)?;
         let [xs, zs] = [0, 1].map(|i| {
             let from = [p.gx0, p.gz0][i];
-            (b.low[i] - MARGIN - from).div_euclid(wide)..=(b.high[i] + MARGIN - from).div_euclid(wide)
+            (b.low[i] - NEIGHBOUR - from).div_euclid(wide)..=(b.high[i] + NEIGHBOUR - from).div_euclid(wide)
         });
         Some(zs.flat_map(|z| xs.clone().map(move |x| [x, z])).collect())
     }

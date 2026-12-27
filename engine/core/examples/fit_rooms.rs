@@ -14,19 +14,21 @@
 //! public kerb. Its lines say "open-yard" where the others say "open". WAYS
 //! gets one line for each of them: KEY_HEX, then the corners x z of the walk,
 //! from the approach to the kerb. STREETS comes from bay/public_streets.py. The
-//! tiles next to each copy are read from its folder by name, X_Z.bay. Without
-//! the option every such building is refused, so keep the two kinds in
-//! separate lists.
+//! tiles around each copy are read from its folder by name, X_Z.bay. It must be
+//! tiles/0 of a release, and each tile the one in that release's manifest.
+//! Without the option every such building is refused, so keep the two kinds
+//! in separate lists.
 //! PLACEMENTS is one "sort x z foot turn" per authored daytime landmark,
 //! expressed in pack cells and microradians as for bay_hero.
 use std::{
     collections::{BTreeMap, btree_map::Entry},
     env,
     ffi::OsString,
-    fmt::Write,
+    fmt::Write as _,
     fs,
-    io,
+    io::{self, Write as _},
     path::{Path, PathBuf},
+    process::{Command, Stdio},
 };
 use village_core::bay::{
     admission::{self, Around, Streets, SurveyTile},
@@ -111,28 +113,80 @@ fn beside(path: &Path, [x, z]: [i32; 2]) -> Option<PathBuf> {
     Some(path.with_file_name(format!("{}_{}.bay", at(i, x)?, at(k, z)?)))
 }
 
-type Loaded = BTreeMap<PathBuf, SurveyTile>;
-
-fn load(loaded: &mut Loaded, path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
-    if let Entry::Vacant(slot) = loaded.entry(path) {
-        let tile = SurveyTile::read(&fs::read(slot.key())?).ok_or("invalid survey tile")?;
-        slot.insert(tile);
+fn sha256(bytes: &[u8]) -> io::Result<String> {
+    let mut tool = Command::new("sha256sum").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+    // Taken, so that the pipe closes before the wait.
+    tool.stdin.take().expect("a pipe").write_all(bytes)?;
+    let out = tool.wait_with_output()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    match text.split(' ').next() {
+        Some(sum) if out.status.success() && sum.len() == 64 => Ok(sum.into()),
+        _ => Err(io::Error::other("sha256sum gave no digest")),
     }
-    Ok(())
 }
 
-/// Read every tile that a walk from this building can reach, and say which. A
-/// tile that is not in the folder stays unknown, and no walk may come near it.
-fn surroundings(loaded: &mut Loaded, rows: &[(&str, usize)]) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
+/// The manifests of the releases that the tiles come from.
+type Releases = BTreeMap<PathBuf, String>;
+
+/// A tile of a release as its manifest promises it, or `None` for one that the
+/// release does not have. A tile that is only missing here is an error: the
+/// search would take its buildings for open ground.
+fn pinned(releases: &mut Releases, path: &Path) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>> {
+    let shown = path.display();
+    let root = path.ancestors().nth(3).filter(|root| path.strip_prefix(root).is_ok_and(|p| p.starts_with("tiles/0")));
+    let root = root.ok_or_else(|| format!("{shown} is not in tiles/0 of a release"))?;
+    let manifest = match releases.entry(root.into()) {
+        Entry::Occupied(known) => known.into_mut(),
+        Entry::Vacant(slot) => {
+            let file = root.join("manifest.json");
+            slot.insert(fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?)
+        }
+    };
+    let name = path.file_name().and_then(|name| name.to_str()).ok_or("tile name")?;
+    // The writer sorts the fields and adds no spaces. Any other form finds
+    // nothing, and then the tile that is here has no digest.
+    let field = format!("\"path\":\"tiles/0/{name}\",\"sha256\":\"");
+    let mut found = manifest.match_indices(&field).map(|(at, _)| manifest.get(at + field.len()..at + field.len() + 64));
+    let want = match (found.next(), found.next()) {
+        (None, _) if path.try_exists()? => return Err(format!("{shown} is not in the manifest").into()),
+        (None, _) => return Ok(None),
+        (Some(Some(want)), None) => want,
+        _ => return Err(format!("the manifest is not clear about {shown}").into()),
+    };
+    let bytes = fs::read(path).map_err(|e| format!("{shown}: {e}"))?;
+    if sha256(&bytes)? != want {
+        return Err(format!("{shown} is not the tile in the manifest").into());
+    }
+    Ok(Some(bytes))
+}
+
+type Loaded = BTreeMap<PathBuf, SurveyTile>;
+
+/// Whether there is such a tile. Without `releases` it is read as it is.
+fn load(loaded: &mut Loaded, path: PathBuf, releases: Option<&mut Releases>) -> Result<bool, Box<dyn std::error::Error>> {
+    if let Entry::Vacant(slot) = loaded.entry(path) {
+        let bytes = match releases {
+            Some(releases) => pinned(releases, slot.key())?,
+            None => Some(fs::read(slot.key())?),
+        };
+        let Some(bytes) = bytes else { return Ok(false) };
+        slot.insert(SurveyTile::read(&bytes).ok_or("invalid survey tile")?);
+    }
+    Ok(true)
+}
+
+/// Read every tile that a walk from this building can reach or whose buildings
+/// can own its ground, and say which. One that the release does not have
+/// stays unknown, and the search says where that matters.
+fn surroundings(loaded: &mut Loaded, rows: &[(&str, usize)], releases: &mut Releases) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
     let mut all = Vec::new();
     for &(path, row) in rows {
         let path = PathBuf::from(path);
         for step in loaded[&path].reach(row).ok_or("a row outside its tile")? {
             let next = beside(&path, step).ok_or_else(|| format!("{} is not named X_Z.bay", path.display()))?;
-            if all.contains(&next) || step != [0, 0] && !next.try_exists()? {
+            if all.contains(&next) || !load(loaded, next.clone(), Some(&mut *releases))? {
                 continue;
             }
-            load(loaded, next.clone())?;
             if !loaded[&path].lies_at(step, &loaded[&next]) {
                 return Err(format!("{} does not lie where its name says", next.display()).into());
             }
@@ -184,6 +238,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // its copies until its door and every replay have been checked.
     let input = io::read_to_string(io::stdin().lock())?;
     let mut loaded = Loaded::new();
+    let mut releases = Releases::new();
     let mut plans = Vec::new();
     let mut walks = String::new();
     for site in sites(&input, copies)? {
@@ -192,9 +247,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             loaded.clear();
         }
         for &(path, _) in &rows {
-            load(&mut loaded, path.into())?;
+            if !load(&mut loaded, path.into(), doorless.is_some().then_some(&mut releases))? {
+                return Err(format!("no tile {path}").into());
+            }
         }
-        let near = doorless.is_some().then(|| surroundings(&mut loaded, &rows)).transpose()?;
+        let near = doorless.is_some().then(|| surroundings(&mut loaded, &rows, &mut releases)).transpose()?;
         let fit = if copies {
             let tiles: Vec<_> = rows.iter().map(|&(path, row)| (&loaded[Path::new(path)], row)).collect();
             let around = doorless.as_ref().zip(near).map(|((_, streets), near)| Around {
@@ -306,5 +363,32 @@ mod tests {
         assert_eq!(at("t/0/175_277.bay", [-1, 1]), Some("t/0/174_278.bay".into()));
         assert_eq!(at("t/0/0_-3.bay", [-1, 0]), Some("t/0/-1_-3.bay".into()));
         assert_eq!(at("t/0/first.bay", [1, 0]), None);
+    }
+
+    #[test]
+    fn a_tile_has_to_be_the_one_in_the_manifest() {
+        let root = env::temp_dir().join(format!("fit-rooms-{}", std::process::id()));
+        let folder = root.join("tiles/0");
+        fs::create_dir_all(&folder).unwrap();
+        let tile = |name: &str, sha: &str| format!(r#""{name}":{{"bytes":3,"path":"tiles/0/{name}.bay","sha256":"{sha}"}}"#);
+        let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let tiles = [tile("1_2", abc), tile("1_3", abc), tile("1_4", abc)].join(",");
+        fs::write(root.join("manifest.json"), format!(r#"{{"levels":[{{"tiles":{{{tiles}}}}}]}}"#)).unwrap();
+        for (name, bytes) in [("1_2", "abc"), ("1_3", "abd"), ("1_5", "abc")] {
+            fs::write(folder.join(name).with_extension("bay"), bytes).unwrap();
+        }
+        let read = |path: PathBuf| pinned(&mut Releases::new(), &path).map_err(|e| e.to_string());
+        let got = ["1_2", "1_3", "1_4", "1_5", "1_6"].map(|name| read(folder.join(name).with_extension("bay")));
+        let elsewhere = read(root.join("1_2.bay"));
+        fs::remove_file(root.join("manifest.json")).unwrap();
+        let unpinned = read(folder.join("1_2.bay"));
+        fs::remove_dir_all(&root).unwrap();
+        let [same, changed, missing, stray, none] = got;
+        assert_eq!(same, Ok(Some(b"abc".to_vec())));
+        assert!(changed.unwrap_err().contains("not the tile in the manifest"));
+        assert!(missing.unwrap_err().contains("1_4.bay"), "a partial folder is no open ground");
+        assert!(stray.unwrap_err().contains("not in the manifest"));
+        assert_eq!(none, Ok(None), "the release ends there");
+        assert!(elsewhere.is_err() && unpinned.is_err());
     }
 }
