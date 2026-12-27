@@ -242,6 +242,30 @@ enum Access {
     ShopStair,
 }
 
+/// Fold an overlong street stair twice in the existing hall. The first two
+/// flights have equal runs so the third starts directly above the first.
+/// Keep at least a metre at each turn and 13 or 14 treads on the last flight.
+fn folded_stair(b: &mut Builder, p: &Paint, plan: &Plan, steps: i16) -> (i16, i16, i16) {
+    let [s0, s1] = plan.stair;
+    let half = (s1 - s0) / 2;
+    let rear_y = plan.lobby + steps * RISE;
+    let front_y = rear_y + steps * RISE;
+    let rear = flight(b, p, s0, half, FOOT, [plan.lobby, rear_y]);
+    b.at(f32::from(s1), 0.0, f32::from(rear), 4, |b| {
+        flight(b, p, 0, half, 0, [rear_y, front_y]);
+    });
+    // Keep the rear turn clear of the wall trim without leaving a fall
+    // into an inaccessible pocket behind the balustrade.
+    let back = plan.d - WALL - 8;
+    for (y, span, edge) in [(rear_y, [rear, back], back), (front_y, [FOOT - half, FOOT], FOOT - half)] {
+        b.put(Solid::new(p.floor, [s0, s1], [y - 6, y], span).fine().seen(NEAR));
+        rail(b, p, Way::A, edge, [s0, s1], y);
+    }
+    let top = flight(b, p, s0, half, FOOT, [front_y, plan.first()]);
+    let from = opening_with_run(b, plan, top, plan.first() - front_y, plan.first(), RUN);
+    (rear, top, from)
+}
+
 /// The stair hall, from the street to the roof.
 fn stairs(b: &mut Builder, p: &Paint, plan: &Plan) -> i16 {
     let mezzanine = plan.low.map(|l| (FOOT + 130, l[1]));
@@ -275,7 +299,21 @@ fn stairs_with_doors(b: &mut Builder, p: &Paint, plan: &Plan, left_doors: &[(i16
     if s1 < plan.w - WALL {
         partition(b, p, 0, Way::Back, s1, [WALL, d - WALL], [foot, first - SLAB], right_doors, None);
     }
-    // The street flight, with a landing half way over its whole width.
+    // The shortest straight street stair still needs a 60 q approach, 32 q
+    // landing and 8 q per tread. Only fold residential stairs that overrun.
+    // Seven steps each way leave 112 q between overlapping flights, including
+    // the 18 q stringer. Reserve the usual landing at the first floor.
+    let up = first - plan.lobby;
+    let count = (up + RISE - 1) / RISE;
+    let steps = (count - 13) / 2;
+    let avail_top = (d - WALL - 56).max(180);
+    let (min_foot, min_landing, min_run) = (60, 32, 8);
+    let folded = access == Access::Standard
+        && (!left_doors.is_empty() || !right_doors.is_empty())
+        && min_foot + min_landing + count * min_run > avail_top
+        && steps >= 7
+        && FOOT + steps * RUN + half <= d - WALL - 8
+        && FOOT + (count - 2 * steps) * RUN <= avail_top;
     let (mid, top, from) = if edwardian_lobby {
         let mid = flight(b, p, s0, half, FOOT, [plan.lobby, landing]);
         b.put(Solid::new(p.floor, [s0, s1], [landing - 6, landing], [mid, mid + half]).fine().seen(NEAR));
@@ -284,10 +322,11 @@ fn stairs_with_doors(b: &mut Builder, p: &Paint, plan: &Plan, left_doors: &[(i16
         let top = flight(b, p, s0, half, mid + half, [landing, first]);
         let from = opening(b, plan, top, first - landing, first);
         (mid, top, from)
+    } else if folded {
+        folded_stair(b, p, plan, steps)
     } else {
         let n1 = ((landing - plan.lobby + RISE - 1) / RISE).max(1);
         let n2 = ((first - landing + RISE - 1) / RISE).max(1);
-        let avail_top = (d - WALL - 56).max(180);
         let (s_foot, s_run, land_d) = if access == Access::ShopStair {
             // The corner flat has a fixed vestibule at ENTRY. A door pushed
             // behind the opening lands in kitchen units or the rear bedroom.
@@ -301,10 +340,8 @@ fn stairs_with_doors(b: &mut Builder, p: &Paint, plan: &Plan, left_doors: &[(i16
         } else if FOOT + (n1 + n2) * RUN + half <= avail_top {
             (FOOT, RUN, half)
         } else {
-            let f = 60i16;
-            let ld = 32i16;
-            let r = ((avail_top - f - ld) / (n1 + n2)).clamp(8, RUN);
-            (f, r, ld)
+            let r = ((avail_top - min_foot - min_landing) / (n1 + n2)).clamp(min_run, RUN);
+            (min_foot, r, min_landing)
         };
         let mid = flight_with_run(b, p, s0, half, s_foot, [plan.lobby, landing], s_run);
         b.put(Solid::new(p.floor, [s0, s1], [landing - 6, landing], [mid, mid + land_d]).fine().seen(NEAR));
@@ -316,7 +353,11 @@ fn stairs_with_doors(b: &mut Builder, p: &Paint, plan: &Plan, left_doors: &[(i16
     };
     let end = (top + 44).max(HALL_END).min(d - WALL - 12);
     rail(b, p, Way::O, s0 + half, [from, top - 2], first);
-    rail(b, p, Way::A, from, [s0, s0 + half], first);
+    // On the folded stair this edge lies under the next ascending flight.
+    // Its transverse rail guards the open end of the front turn instead.
+    if !folded {
+        rail(b, p, Way::A, from, [s0, s0 + half], first);
+    }
     let use_corner_flat = plan.corner && plan.d >= 640;
     let shallow_left_l = 220.min(Depths::of(plan).bath - 30).max(WALL + 40);
     let mut prev_open_from = from;
