@@ -838,7 +838,7 @@ pub extern "C" fn world_landmark_load_min_step(min_step_dm: u32) -> i32 {
     let step = min_step_dm.clamp(1, u32::from(u16::MAX)) as u16;
     let n = landmarks::load_min_step(&bytes, step);
     if n >= 0 {
-        bay::bump_public_gen();
+        bay::landmark_changed();
         invalidate_world_caches();
     }
     n
@@ -855,7 +855,7 @@ pub extern "C" fn world_landmark_min_step(id: u32) -> i32 {
 pub extern "C" fn world_landmark_evict(id: u32) -> i32 {
     let n = landmarks::evict_volumes(id);
     if n > 0 {
-        bay::bump_public_gen();
+        bay::landmark_changed();
         invalidate_world_caches();
     }
     n
@@ -866,7 +866,7 @@ pub extern "C" fn world_landmark_evict(id: u32) -> i32 {
 pub extern "C" fn world_landmark_drop(id: u32) -> i32 {
     let n = landmarks::drop_pack(id);
     if n > 0 {
-        bay::bump_public_gen();
+        bay::landmark_changed();
         invalidate_world_caches();
     }
     n

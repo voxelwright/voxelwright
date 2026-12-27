@@ -46,6 +46,17 @@ export function loadLandmarksInto(core, bytes) {
   return n
 }
 
+/** Place the same authored volumes for survey clearance and bridge decks. */
+export async function placeLandmarks(api, heroes, bytes) {
+  const { place } = await import('../page/bay.ts')
+  loadLandmarksInto(api, bytes)
+  for (const h of heroes) {
+    if (h.only === 'night') continue
+    const p = place(h.at[0], h.at[1]), toward = place(h.toward[0], h.toward[1])
+    api.bay_hero(h.sort, Math.round(p.x), Math.round(p.z), Math.round(h.foot * 10), Math.round(Math.atan2(toward.z - p.z, toward.x - p.x) * 1e6))
+  }
+}
+
 /** FAR1 has no near-pane shader. Indices 242–255 on glass store room
  * lighting. Zero selects the glass material and avoids pink panes at 242. */
 export function landmarkPaint(kind) {

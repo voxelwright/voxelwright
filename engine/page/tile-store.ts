@@ -15,7 +15,12 @@ const directory = 'vw-tiles-v1'
 /** Each payload's bytes and last use; a third element 1 marks a reservation whose payload is not written yet. */
 type Index = { files: Record<string, [number, number] | [number, number, 1]> }
 /** One kept set of hashes: a release seen recently (keyed by its manifest sha256), or a Place kept for offline play (`place:<id>`). */
-export interface InstalledCity { manifest: string; files: Record<string, string> }
+export interface InstalledCity {
+  manifest: string
+  files: Record<string, string>
+  /** Null for a survey without mandatory rules. Older records omit this field. */
+  buildingRules?: string | null
+}
 export interface PlaceRecord { city?: InstalledCity; pinned: boolean; used: number; hashes: string[]; offline?: boolean; release?: string; tier?: string; complete?: boolean; pointer?: string }
 type Places = Record<string, PlaceRecord>
 /** What the store holds, in bytes: kept Places' wire copies, the wire cache and cooked tiles. */

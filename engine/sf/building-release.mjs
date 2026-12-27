@@ -3,9 +3,23 @@
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import { placeLandmarks } from './landmarks.mjs'
 import { give, openCore } from './houses.mjs'
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex')
+
+/** SF gameplay checks must run with the actual buildings in the candidate.
+ * Preserve the old warning for ordinary builds from a different survey. */
+export function checkBuildingIdentity(pointer, manifestBytes, rules, pin) {
+  const { buildings } = JSON.parse(manifestBytes)
+  if (buildings === undefined && pointer.buildings === undefined) return false
+  if (buildings?.version !== 1 || pointer.buildings !== 1 || buildings.source !== pin ||
+      pointer.release !== sha(manifestBytes) || pointer.manifest !== `releases/${pointer.release}/manifest.json` ||
+      !rules || buildings.rulesSha256 !== pointer.rulesSha256 || sha(rules) !== pointer.rulesSha256) {
+    throw Error('building release does not match the pinned survey, manifest and rules')
+  }
+  return true
+}
 
 /**
  * A private selection names its input survey plus the immutable tower
@@ -60,9 +74,10 @@ export function bindBuildings(sf, pointer, manifest, rulesSha256) {
  * neighbouring tiles and lots moved by another placement. The offline
  * core discards each tile immediately. The play core has no audit state.
  */
-export function checkBuildingTiles(directory, tiles, rules, fullCorePath) {
+export async function checkBuildingTiles(directory, tiles, rules, fullCorePath, heroes, landmarks) {
   const core = openCore(fullCorePath)
   if (!core.bay_check_buildings) throw Error('building preflight needs the full offline core')
+  await placeLandmarks(core, heroes, landmarks)
   give(core, rules, core.world_rules_load, 'building preflight rules')
   let remaining
   for (const { path, bytes, sha256 } of Object.values(tiles)) {

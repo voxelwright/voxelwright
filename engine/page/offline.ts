@@ -28,6 +28,7 @@ interface Library { index: Rec; objects: Record<string, Rec> }
 interface Inventory { objects: Rec[]; manifestBytes: number; wire: number }
 /** The parts of a release manifest (sf/release.md) a plan reads. */
 export interface Manifest {
+  buildings?: { version: number; rulesSha256: string }
   names?: Record<string, Rec>
   life?: Library
   cars?: Library
@@ -79,6 +80,16 @@ function* cityFiles(manifest: Manifest, release: string, base: URL): Generator<R
   }
 }
 
+function installedRules(manifest: Manifest, base: URL, files: Record<string, string>) {
+  if (manifest.buildings === undefined) return null
+  const hash = manifest.buildings?.rulesSha256
+  if (manifest.buildings?.version !== 1 || !/^[a-f0-9]{64}$/.test(hash) ||
+      files[new URL(`../../../bay/rules-${hash}.bin`, base).pathname] !== hash) {
+    throw new Error('City inventory is missing the required building rules')
+  }
+  return hash
+}
+
 export function planPlace(manifest: Manifest, release: string, base: URL, tier: OfflineTier, wire?: WireSizes | null): Plan {
   const files: Record<string, string> = {}
   const result = plan(release, tier, base, (function* () {
@@ -94,7 +105,7 @@ export function planPlace(manifest: Manifest, release: string, base: URL, tier: 
     }
     yield* Object.values(manifest.far?.landing?.tiles ?? {})
   })(), wire)
-  if (manifest.offline) result.city = { manifest: base.pathname, files }
+  if (manifest.offline) result.city = { manifest: base.pathname, files, buildingRules: installedRules(manifest, base, files) }
   return result
 }
 
@@ -425,7 +436,16 @@ export async function openInstalledCity() {
   if (!record?.complete || !city || record.pointer !== new URL(realm.release, location.href).pathname) return
   const base = new URL(city.manifest, location.href)
   if (base.origin !== location.origin || !record.release || city.files[base.pathname] !== record.release) return
-  realm.pinned = { version: 1, release: record.release, manifest: base.pathname }
+  // The current page may carry a different release. Upgrade old install
+  // records only from their own digest-checked copy of the manifest.
+  let hash = city.buildingRules
+  if (hash === undefined) {
+    const bytes = await readStored(record.release)
+    if (!bytes) return
+    try { hash = installedRules(JSON.parse(new TextDecoder().decode(bytes)), base, city.files) } catch { return }
+  }
+  realm.pinned = { version: 1, release: record.release, manifest: base.pathname,
+    ...(hash ? { buildings: 1, rulesSha256: hash } : {}) }
   if (realm.street) {
     realm.street.life = new URL('life/', base).pathname
     realm.street.cars = new URL('cars/', base).pathname
