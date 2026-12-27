@@ -827,6 +827,42 @@ class HoldoutAndSafetyTests(unittest.TestCase):
 
 
 class WireParityTests(unittest.TestCase):
+    def test_measured_gable_rise_round_trips_and_requires_a_gable(self):
+        house = {
+            "id": "low_gable", "replaces": [0, 0, 85, 174],
+            "corner": [0, 0], "toward": [85, 0], "depth": 174,
+            "style": "ModernFlat", "trade": "garages", "floors": 1, "streets": ["front"],
+            "foot": 230, "seed": 48, "eave2dm": 29, "roofExtra": bh.ROOF_EXTRA_GABLE_PEAK,
+            "ground": {s: [0] * 9 for s in bh.SIDES},
+        }
+        legacy = bh.encode_hse1_bytes([house])
+        self.assertEqual(legacy[-2:], b"\0\0")
+        script = """
+          import { encodeHouses } from './engine/sf/houses.mjs'
+          const rows = JSON.parse(process.argv[1])
+          process.stdout.write(JSON.stringify(rows.map(r => {
+            try { return encodeHouses([r]).toString('hex') }
+            catch { return null }
+          })))
+        """
+        rows = [dict(house, gableRiseDm=n) for n in (0, 10, 19, 30, 9, 31, -1, 18.5, True)]
+        rows.append(dict(house, roofExtra=0, gableRiseDm=18))
+        raw = subprocess.check_output(["node", "--input-type=module", "-e", script, json.dumps(rows)], cwd=REPO)
+        encoded = json.loads(raw)
+        for row, out in zip(rows[:4], encoded[:4], strict=True):
+            rise = row["gableRiseDm"]
+            data = bh.encode_hse1_bytes([row])
+            self.assertEqual(data, legacy[:-2] + bytes([rise, 0]))
+            self.assertEqual(bh.decode_hse1_bytes(data)[0].get("gableRiseDm", 0), rise)
+            self.assertEqual(out, data.hex())
+        for row, out in zip(rows[4:], encoded[4:], strict=True):
+            with self.assertRaises(ValueError):
+                bh.encode_hse1_bytes([row])
+            self.assertIsNone(out)
+        for suffix in (b"\x1f\0", b"\x12\1"):
+            with self.assertRaises(ValueError):
+                bh.decode_hse1_bytes(legacy[:-2] + suffix)
+
     def test_python_and_node_encode_houses_match_byte_for_byte_across_all_styles_trades_and_legacy(self):
         # Includes a legacy Edwardian record (no wallCi/eave2dm/detailFlags => bytes 33..35 must be [0, 0, 0])
         # plus data-driven records spanning all 5 styles, all 5 trades, floors 0..10, and rotated lots.

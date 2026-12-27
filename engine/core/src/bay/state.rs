@@ -296,16 +296,18 @@ pub fn load_rules() -> i32 {
             _ => return -1,
         }
     }
+    let mut has_gables = false;
     if let Some(ex_list) = extras {
         if ex_list.len() != sites.len() {
             return -1;
         }
         for (site, ex) in sites.iter_mut().zip(ex_list) {
             site.extras = ex;
+            has_gables |= ex.gable_rise_dm != 0;
         }
     }
-    // Only the explicit constructor can reject a plan. Finish it before replacing
-    // any active rules, placements, outline suppression or registered fittings.
+    // Validate explicit plans before replacing active rules, placements,
+    // outline suppression or registered fittings.
     let fitted = if let Some(request) = shops {
         let Some(i) = request.resolve(records.unwrap_or_default(), &sites) else { return -1 };
         let site = &sites[i];
@@ -324,6 +326,14 @@ pub fn load_rules() -> i32 {
     // The stable sort keeps each source's wings in their original sequence.
     let mut order: Vec<_> = (0..sites.len()).collect();
     order.sort_by_key(|&i| sites[i].key);
+    if has_gables && !crate::houses::tuning::preview(tuning, || {
+        order.chunk_by(|&a, &b| sites[a].key == sites[b].key).all(|group| {
+            group.iter().all(|&i| sites[i].extras.gable_rise_dm == 0
+                || (group.len() == 1 && crate::houses::fits_measured_gable(&sites[i])))
+        })
+    }) {
+        return -1;
+    }
     let changed = lot_lines::changes(order.iter().map(|&i| &sites[i]));
     crate::houses::tuning::set(tuning);
     STATE.with(|st| state_with_mut(&st.heroes, |h| h.retain(|h| h.sort < crate::landmarks::HOUSES)));

@@ -364,7 +364,7 @@ fn stairs_with_doors(b: &mut Builder, p: &Paint, plan: &Plan, left_doors: &[(i16
     for (n, pair) in floors.windows(2).enumerate() {
         let [y, over] = [pair[0], pair[1]];
         let ceiling = over - SLAB;
-        let (f_foot, f_run, up_end, up_from) = if edwardian_lobby {
+        let (f_foot, f_run, up_end, _) = if edwardian_lobby {
             (FOOT, RUN, FOOT + ((over - y + RISE - 1) / RISE) * RUN, 0)
         } else {
             let max_end = (HALL_END - 42).min(d - WALL - 52).max(160);
@@ -396,19 +396,21 @@ fn stairs_with_doors(b: &mut Builder, p: &Paint, plan: &Plan, left_doors: &[(i16
             entry(b, p, Way::Back, s1, (door, y));
         }
         partition(b, p, 0, Way::A, close, [s0, s1], [y, ceiling], &[], None);
-        let (up, open_from) = if edwardian_lobby {
-            let up = flight(b, p, s0, half, FOOT, [y, over]);
-            let open_from = opening(b, plan, up, over - y, over);
-            (up, open_from)
-        } else {
-            let up = flight_with_run(b, p, s0, half, f_foot, [y, over], f_run);
-            let open_from = opening_with_run(b, plan, up, over - y, over, f_run);
-            let _ = (up_end, up_from);
-            (up, open_from)
-        };
-        prev_open_from = open_from;
-        if n + 2 < floors.len() {
-            rail(b, p, Way::O, s0 + half, [open_from, up - 2], over);
+        // A measured gable has an unoccupied roof void. Keep the landing,
+        // flat doors and lamps, and stop before cutting the ceiling slab.
+        let another_flat = n + 2 < floors.len();
+        if another_flat || plan.gable.is_none() {
+            let (up, open_from) = if edwardian_lobby {
+                let up = flight(b, p, s0, half, FOOT, [y, over]);
+                (up, opening(b, plan, up, over - y, over))
+            } else {
+                let up = flight_with_run(b, p, s0, half, f_foot, [y, over], f_run);
+                (up, opening_with_run(b, plan, up, over - y, over, f_run))
+            };
+            prev_open_from = open_from;
+            if another_flat {
+                rail(b, p, Way::O, s0 + half, [open_from, up - 2], over);
+            }
         }
         let hall = Room { a: [s0, s1], o: [WALL, close], y, high: ceiling - y };
         hall.light(b, (s1 - 20, 56), kind(PLASTER, WHITE));
@@ -1590,10 +1592,17 @@ fn light_court(b: &mut Builder, p: &Paint, plan: &Plan) {
     let (first, roof) = (plan.first(), plan.roof());
     let lap = kind(WOOD, WHITE + 1);
     let (a, o) = ([c.a[0] - WALL, c.a[1]], [c.o[0] - WALL, c.o[1] + WALL]);
-    b.put(Solid::new(lap, a, [first, roof + 8], o));
-    b.cut(c.a, [first, roof + 90], c.o);
+    let curb = if plan.gable.is_some() { roof } else { roof + 8 };
+    b.put(Solid::new(lap, a, [first, curb], o));
+    let open_top = if let Some(gable) = plan.gable {
+        gable.line_court(b, lap, a, o);
+        gable.ridge + 1
+    } else {
+        roof + 90
+    };
+    b.cut(c.a, [first, open_top], c.o);
     b.put(Solid::new(p.roof, c.a, [first, first + 2], c.o).seen(NEAR));
-    let y = [first, roof + 8];
+    let y = [first, curb];
     let mid = [(c.a[0] + c.a[1]) / 2, (c.o[0] + c.o[1]) / 2];
     b.at(0.0, 0.0, f32::from(c.o[1]), 0, |b| b.wall(lap, a, y, [0, WALL], NEAR, 3));
     b.at(0.0, 0.0, f32::from(c.o[0]), 4, |b| b.wall(lap, [-a[1], -a[0]], y, [0, WALL], NEAR, 3));

@@ -131,6 +131,10 @@ export function hasShopOrder(bytes) {
   return bytes.length === at + 8 + HOUSE_BYTES + HOUSE_EXTRAS_BYTES && bytes.toString('latin1', at, at + 4) === 'HSU1'
 }
 
+// HSX2 byte 14 gives the measured rise above the eave. Older gables leave it zero.
+const GABLE_PEAK = 1
+const validRise = (roof, dm) => dm === 0 || (roof === GABLE_PEAK && Number.isInteger(dm) && dm >= 10 && dm <= 30)
+
 function validateHse1Buffer(buf, label = 'HSE1', wasmPath = new URL('../page/core.wasm', import.meta.url)) {
   const bytes = Buffer.isBuffer(buf) ? buf : Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength)
   if (bytes.length < 8 || bytes.subarray(0, 4).toString('latin1') !== 'HSE1') {
@@ -143,6 +147,9 @@ function validateHse1Buffer(buf, label = 'HSE1', wasmPath = new URL('../page/cor
     const xMagic = bytes.subarray(hseEnd, hseEnd + 4).toString('latin1')
     const xCount = bytes.readUInt32LE(hseEnd + 4)
     if (xMagic === 'HSX2' && xCount === count) {
+      for (let i = 0, at = hseEnd + 8; i < count; i++, at += HOUSE_EXTRAS_BYTES) {
+        if (bytes[at + 15] !== 0 || !validRise(bytes[at], bytes[at + 14])) throw new Error(`${label}: invalid HSX2 tail at house ${i}`)
+      }
       if (bytes.length === hseEnd + 8 + count * HOUSE_EXTRAS_BYTES) return bytes
       if (hasShopOrder(bytes)) {
         // Only Rust can resolve the exact wing and tell whether the requested rooms fit.
@@ -187,6 +194,8 @@ export function encodeHouses(records) {
       throw new Error(`${r.id}: floors must be an integer in 0..=${MAX_FLOORS}, got ${floors}`)
     }
     const roofExtra = r.roofExtra ?? r.roof_extra ?? 0
+    const gableRiseDm = r.gableRiseDm ?? r.gable_rise_dm ?? 0
+    if (!validRise(roofExtra, gableRiseDm)) throw new Error(`${r.id}: invalid gableRiseDm ${gableRiseDm}`)
     const ornament = r.ornament ?? 0
     const bayCols = r.bayCols ?? r.bay_cols ?? 0
     const trimCi = r.trimCi ?? r.trim_ci ?? 0
@@ -214,7 +223,7 @@ export function encodeHouses(records) {
     extrasRows[i] = [
       roofExtra, ornament, bayCols, trimCi, wingSeams, shopBays,
       groundPattern, sideGround, cladding, bayExtra, ornament2, entryStyle, baseCi, winExtra,
-      0, 0,
+      gableRiseDm, 0,
     ]
 
     const streets = resolveStreets(r.streets, r.id, (ornament & ORN_SECONDARY_WING) !== 0)

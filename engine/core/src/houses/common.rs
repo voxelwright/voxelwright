@@ -381,6 +381,8 @@ pub struct Plan {
     pub garages: Vec<Garage>,
     /// Parapet height above `roof()`.
     pub parapet: i16,
+    /// A measured roof over the ceiling of the top dwelling, with no roof stair.
+    pub gable: Option<super::gable::Gable>,
     /// Bitmask of sides (`FRONT=1, LEFT=2, RIGHT=4, BACK=8`) abutting a sibling wing of the same composite building.
     pub wing_seams: u8,
 }
@@ -1896,6 +1898,10 @@ pub fn build_roofline(
         PartyCoping::ConcreteGrey(g) => kind(CONCRETE, grey(g)),
     };
 
+    if let Some(gable) = plan.gable {
+        gable.build(b, p, plan.d);
+        return;
+    }
     if rl.crown == RoofCrown::GablePeak {
         let peak = (plan.w * 2 / 5).clamp(72, 120);
         peaked_gable_roof(b, p, plan.w, plan.d, roof, peak);
