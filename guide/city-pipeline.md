@@ -384,7 +384,7 @@ Each input line gives the outline key in hex, its zero-based row in that tile, t
 node engine/test/walk-buildings.mjs --dist DIST --core CORE --routes ROUTES --out OUT
 ```
 
-`ROUTES` is what `fit_rooms` printed for the floor plans in that build. On a shared machine, queue the command through `engine/heavy.mjs` as one CPU job. Each building takes about a second and adds a line to a log in `OUT`. After `--seconds` (240) it starts no more and ends with code 3. Run the same command again to go on. Code 0 means every building passed, and 1 means one or more failed. `--only KEY,KEY` picks buildings, and `--pace jog` goes at the speed of the W key. At the end, `--again N` (default 1) repeats the first N walks, including ones saved in earlier batches. Each landing must be present, disappear on eviction and return at the same height. Reaching the same rooms must take the same number of ticks.
+`ROUTES` is what `fit_rooms` printed for the floor plans in that build. On a shared machine, queue the command through `engine/heavy.mjs` as one CPU job. Each building takes about a second and adds a line to a log in `OUT`. After `--seconds` (240) it starts no more and ends with code 3. Run the same command again to go on. Code 0 means every building passed, and 1 means one or more failed. `--only KEY,KEY` picks buildings, or `--only @FILE` with one key a line, and `--pace jog` goes at the speed of the W key. At the end, `--again N` (default 1) repeats the first N walks, including ones saved in earlier batches. Each landing must be present, disappear on eviction and return at the same height. Reaching the same rooms must take the same number of ticks.
 
 A walk that stops records the stage, the feet, the target, the headroom there and the first cell in the way. A search of the cells nearby then sorts it. `blocked` means there is no way through even 30 cm wide, or a ceiling too low to stand under. `tight` means the way is under 50 cm wide. `steering` means the building has a way through that the player did not take, so look at the route first. The walk leaves out what only the page adds, such as furniture, swinging doors, cars and people. `engine/test/walk-stairs.mjs` checks these verdicts on a small made-up building.
 
@@ -415,6 +415,38 @@ The `shell` line gives the surveyed roof, plan ceiling and number of footprint c
 The survey reads every occupied row of the wall, of anything that projects from it, of each setback and of the riser above each drop in the roof. It never writes out the rooms. A pane counts as clear if part of it has 80 cm of the room behind it. Frames, sills and posts cannot hide a whole pane. A real partition, slab or stair counts as planned and is no fault. The summary line of each building also gives the panes with less than half of their glass clear, for a person to look at.
 
 It does not judge a pane under 6 cells or one that nobody can see from outside. On a building with walls of glass it finds holes, but not blind panes. It reads 10 cm cells only, so it says nothing about distant levels, the page's window frames, damage or whether a window looks right. A leak inside a clump of leaves counts as open air. Floors, ceilings and partitions deep in a building belong to the fitter and the [walk](#walking-the-fitted-buildings).
+
+### Choosing which fitted buildings stay
+
+`engine/test/keep-buildings.mjs` (#2580) turns the two surveys and the walks into one `keep` or `hold` for every floor plan in a finished build. It runs `survey_walls` and `walk-buildings.mjs` itself, keeps their raw output in one private folder with the digest of everything they read, and reads that output again before it decides.
+
+```bash
+CITY="--dist DIST --plans PLANS.bpl1 --routes ROUTES --copies COPIES --out OUT"
+node engine/test/keep-buildings.mjs walls $CITY --survey SURVEY_WALLS
+node engine/test/keep-buildings.mjs access $CITY --survey SURVEY_WALLS
+node engine/test/keep-buildings.mjs walks $CITY --core CORE
+node engine/test/keep-buildings.mjs decide $CITY --core CORE
+```
+
+On a shared machine, queue the first three through `engine/heavy.mjs` as one CPU job each. `PLANS` is the `BPL1` section in that build. `ROUTES` is what `fit_rooms` printed for it, and `COPIES` is the input it took. Repeat `--copies` for more than one list. The tiles always come from `DIST`, whatever folder the list names, and the landmark placements come from its `heroes.json`. `SURVEY_WALLS` is the example built from the same checkout. `--part 2/4` records one part of a long survey. The walks skip every building that the surveys already hold and must cover all the others. They stop after `--seconds` with code 3, and the same command goes on. Code 1 there means that a walk failed. `decide` then holds that building.
+
+| Held for | Reason in **decision.json** |
+| --- | --- |
+| Any hole, blind pane, closed door, place to review, missing column or refusal | `walls: ...` |
+| A floor with less than 95% connected to the stair, a disconnected room, space for another storey, or a refusal | `access: ...` |
+| A walk that stopped anywhere on the way up or back, or a landing without headroom | `walk: ...` |
+| A tile that holds the outline and is not in `COPIES` | `copies: ...` |
+
+`decide` writes three files to `OUT`. **choices.txt** is the input of `building_rules select-plans`, one line per plan. **routes.txt** has the routes of the buildings that stay. **decision.json** has the outcome, every reason and the digests.
+
+| Code | Outcome | What to do |
+| --- | --- | --- |
+| 0 | `proven` | Every plan in this build passed on this build. |
+| 3 | `rebuild` | Some are held. Select the plans, build a new release, then record and decide again in a new folder with the new plans and **routes.txt**. The neighbours of a removed building have other walls now, so none of the old evidence counts. |
+| 3 | `nothing` | No plan passed. |
+| 1 | none | The evidence cannot be used. The message says why, and no decision is left in the folder. |
+
+Code 1 covers a changed release, rules file, plan, route, copy, tile, landmark, kerb, core or survey limit, a change to the code that walks, output that is cut short, a building that is missing, repeated or unknown, and output that disagrees with its own exit code or closing count. The surveys must come from one build of `survey_walls` that prints `reviews`. The tool cannot tell which source that binary was built from. `engine/test/building-evidence.mjs` checks all of this on a made-up release.
 
 ## Promotion
 

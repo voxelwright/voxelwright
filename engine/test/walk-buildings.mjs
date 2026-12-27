@@ -4,19 +4,19 @@
 // as they go, and is let go behind them. The page's own person walks (test/lib/walker.mjs). No GPU, no browser.
 //
 //   node heavy.mjs cpu --ram 1700 -- node test/walk-buildings.mjs --dist DIST --core CORE.wasm --routes ROUTES --out DIR
-//     [--core-sha256 HEX] [--only KEY,KEY] [--skip-done] [--pace walk|jog] [--seconds 240] [--again 1]
+//     [--core-sha256 HEX] [--only KEY,KEY|@FILE] [--skip-done] [--pace walk|jog] [--seconds 240] [--again 1]
 //
 // ROUTES is what `core/examples/fit_rooms.rs` printed for the plans in that build. DIR gets `walks.jsonl`, a line a building as
 // it is done, and `summary.json`: run again with the same inputs, it goes on with those not done yet. After --seconds it starts no
-// other building and says how many are left. --again walks the first few once more at the end, their tiles gone and come again.
+// other building and says how many are left. test/keep-buildings.mjs decides from both files. --again walks the first few once more at the end, their tiles gone and come again.
 // Ends 0 where every building is walked and passed, 1 where one is not, 3 where some are left.
 //
 // Not here: what only the page adds (furniture, doors that swing, cars and people), and how any of it looks.
-import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { openCity } from './lib/city-core.mjs'
+import { sha, walkInputs } from './lib/walk-evidence.mjs'
 import { openPlans, visit } from './lib/walker.mjs'
 
 const { values: o } = parseArgs({ options: {
@@ -25,24 +25,26 @@ const { values: o } = parseArgs({ options: {
 } })
 for (const name of ['dist', 'core', 'routes', 'out']) if (!o[name]) { console.error(`--${name} is needed: see the top of this file`); process.exit(2) }
 if (!Number.isSafeInteger(Number(o.again)) || Number(o.again) < 0) { console.error('--again needs a count'); process.exit(2) }
-const sha = (bytes) => createHash('sha256').update(bytes).digest('hex'), began = performance.now()
+const began = performance.now()
 const missing = [o.dist, o.core, o.routes].filter((path) => !existsSync(path))
 if (missing.length) { console.error(`not there: ${missing.join(', ')}`); process.exit(2) }
-const coreBytes = readFileSync(o.core), routes = readFileSync(o.routes, 'utf8'), out = resolve(o.out)
+const coreBytes = readFileSync(o.core), routes = readFileSync(o.routes), out = resolve(o.out)
 if (o['core-sha256'] && sha(coreBytes) !== o['core-sha256']) { console.error(`the core is ${sha(coreBytes)}, not ${o['core-sha256']}`); process.exit(2) }
 
-const { core, stream, releaseLanding, tally, source, rules } = await openCity(o.dist, coreBytes)
+const { core, stream, releaseLanding, tally, source, held } = await openCity(o.dist, coreBytes)
 
-const plans = openPlans(routes), wanted = o.only?.split(',')
+// (A whole city's keys do not fit on a command line: `@FILE` has one a line.)
+const only = o.only?.startsWith('@') ? readFileSync(o.only.slice(1), 'utf8').trim().split('\n') : o.only?.split(',')
+const plans = openPlans(routes.toString('utf8')), byId = new Map(plans.map((p) => [p.id, p])), wanted = only && new Set(only)
 if (!plans.length) { console.error('no open building routes to check'); process.exit(2) }
-for (const id of wanted ?? []) if (!plans.some((p) => p.id === id)) { console.error(`no route for ${id}`); process.exit(2) }
-const inputs = { core: sha(coreBytes), release: source.release, rules: sha(rules), routes: sha(routes), pace: o.pace, walker: sha(readFileSync(new URL('./lib/walker.mjs', import.meta.url))) }
+for (const id of wanted ?? []) if (!byId.has(id)) { console.error(`no route for ${id}`); process.exit(2) }
+const inputs = await walkInputs({ held, core: coreBytes, routes, pace: o.pace })
 mkdirSync(out, { recursive: true, mode: 0o700 })
 const inputsAt = join(out, 'inputs.json'), walksAt = join(out, 'walks.jsonl')
 if (existsSync(inputsAt) && readFileSync(inputsAt, 'utf8') !== JSON.stringify(inputs)) { console.error(`${out} holds walks of other inputs: name another folder`); process.exit(2) }
 writeFileSync(inputsAt, JSON.stringify(inputs), { mode: 0o600 })
 const done = new Map((existsSync(walksAt) ? readFileSync(walksAt, 'utf8').trim().split('\n').filter(Boolean) : []).map((line) => JSON.parse(line)).map((w) => [w.id, w]))
-const asked = plans.filter((p) => !wanted || wanted.includes(p.id)), todo = asked.filter((p) => wanted && !o['skip-done'] ? true : !done.has(p.id))
+const asked = plans.filter((p) => !wanted || wanted.has(p.id)), todo = asked.filter((p) => wanted && !o['skip-done'] ? true : !done.has(p.id))
 console.log(`${plans.length} buildings, ${todo.length} to walk at a ${o.pace}; release ${source.release.slice(0, 12)}, core ${inputs.core.slice(0, 12)}; ready in ${((performance.now() - began) / 1000).toFixed(1)} s`)
 
 const say = (w) => {
@@ -65,7 +67,7 @@ for (const plan of todo) {
 // pass without ever reloading the requested number of buildings.
 const all = asked.map((p) => done.get(p.id)).filter(Boolean), again = []
 for (const was of all.slice(0, left ? 0 : Number(o.again))) {
-  const plan = plans.find((p) => p.id === was.id), landing = plan.route[2]
+  const plan = byId.get(was.id), landing = plan.route[2]
   await stream(...landing)
   const here = core.bay_room_floor(...landing) === plan.floors[0]
   const wentAway = here && releaseLanding(landing)
@@ -78,7 +80,7 @@ for (const was of all.slice(0, left ? 0 : Number(o.again))) {
 const outcomes = {}
 for (const w of all) outcomes[w.outcome] = (outcomes[w.outcome] ?? 0) + 1
 const passed = all.filter((w) => w.outcome === 'passed')
-const summary = { inputs, buildings: asked.length, walked: all.length, left: asked.length - all.length, outcomes, upstairs: passed.filter((w) => w.floors > 1).length, tallest: Math.max(0, ...passed.map((w) => w.floors)), ticks: all.reduce((n, w) => n + w.ticks, 0), tiles: tally, wasmMB: Math.round(core.memory.buffer.byteLength / 1048576), again, stopped: all.filter((w) => w.outcome !== 'passed').map(({ id, outcome, floors, top, stopped, cheats }) => ({ id, outcome, floors, top, ...(stopped ? { stage: stopped.stage, feet: stopped.feet, toward: stopped.toward, met: stopped.met, at: stopped.at, kind: stopped.kind, headroom: stopped.headroom } : {}), ...(cheats ? { cheats } : {}) })) }
+const summary = { inputs, log: sha(existsSync(walksAt) ? readFileSync(walksAt) : ''), buildings: asked.length, walked: all.length, left: asked.length - all.length, outcomes, upstairs: passed.filter((w) => w.floors > 1).length, tallest: Math.max(0, ...passed.map((w) => w.floors)), ticks: all.reduce((n, w) => n + w.ticks, 0), tiles: tally, wasmMB: Math.round(core.memory.buffer.byteLength / 1048576), again, stopped: all.filter((w) => w.outcome !== 'passed').map(({ id, outcome, floors, top, stopped, cheats }) => ({ id, outcome, floors, top, ...(stopped ? { stage: stopped.stage, feet: stopped.feet, toward: stopped.toward, met: stopped.met, at: stopped.at, kind: stopped.kind, headroom: stopped.headroom } : {}), ...(cheats ? { cheats } : {}) })) }
 writeFileSync(join(out, 'summary.json'), JSON.stringify(summary, null, 2) + '\n', { mode: 0o600 })
 console.log(`${passed.length} of ${all.length} walked passed (${JSON.stringify(outcomes)}), ${summary.upstairs} of them with stairs, tallest ${summary.tallest} floors; ${tally.came} tiles came, ${tally.went} went, ${tally.most} at most; ${summary.wasmMB} MB; ${((performance.now() - began) / 1000).toFixed(0)} s${summary.left ? `; ${summary.left} left, run it again` : ''}`)
 process.exit(summary.left ? 3 : passed.length === all.length && again.every((a) => a.same) ? 0 : 1)
