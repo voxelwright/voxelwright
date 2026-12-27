@@ -144,6 +144,8 @@ Start with `missing` and `failures` in the generated **checks.json** file. For a
 
 `structure` measures the largest opening-free rectangle at least 4 m wide and 3 m tall on each large surveyed front. It compares fitted sills, cornices, bases and entrances against local grade. The survey includes walls outside the picture. Check the visibility and bounds in `rows.views` before attributing a finding to a particular view. `distance` compares signed changes in brightness at the same points on each wall after filtering both images to a common 20 cm grid. The near depth locates projecting bays in the distant picture. Each face gets one residual shift of up to one sample per axis, with the same reference sites throughout. A raw increase in distant edges can come from aliasing. The older counts and edge ratios under `checks` are diagnostics only.
 
+On a stepped roof, compare the street view with the cells the player can reach. On unfitted scans a setback can take windows only if it rises more than 2.4 m and a sample 1.5 m behind the wall stays within 1 m of the upper deck. Sector generation and individual cell queries use the same test. This keeps windows off shallow ledges and isolated scan spikes.
+
 ## Which buildings the photo lane may use
 
 `engine/bay/house_census.py` (#2580) lists the buildings that street photographs can teach building rules from, before any model looks at a photograph. It joins the pinned release's near tiles, the solved panoramas, the parcel and assessor records and the storefront categories, all already on this disk, and fetches nothing.
