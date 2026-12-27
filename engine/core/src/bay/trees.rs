@@ -983,7 +983,7 @@ mod tests {
             fixtures_near: PatchIndex::default(),
             skybridges: Vec::new(),
             restored_sidewalk: Vec::new(),
-            walk_edits: Vec::new(),
+            walk_edits: Vec::new(), lot_edits: Default::default(),
             pw: 3,
             lows: vec![100; 25],
             highs: vec![300; 25],

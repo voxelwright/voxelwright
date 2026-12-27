@@ -150,3 +150,144 @@ fn load_rules_rejects_bad_shop_sections_without_touching_the_installed_world() {
     assert_eq!(load_sections(&[]), 0);
     reset();
 }
+
+#[test]
+fn resident_lots_match_cold_tiles_after_add_move_reject_and_remove() {
+    let mut replaced = corner();
+    replaced.key = record::key([200, 200], [400, 400]);
+    replaced.corner = [2300, 2000];
+    let mut beside = corner();
+    beside.corner = [3900, 2000];
+    beside.streets = 1;
+    let mut moved = beside.clone();
+    moved.corner[0] -= 80;
+    // Both wings can move the same wall. Each order needs its own cold control.
+    let sections = [
+        Vec::new(), houses(&[replaced]), houses(std::slice::from_ref(&beside)), houses(std::slice::from_ref(&moved)),
+        houses(&[beside.clone(), moved.clone()]), houses(&[moved, beside]),
+    ];
+    let raw = pack();
+    let mut cooked = Vec::new();
+    write_bayc(&read(&raw).unwrap(), &mut cooked);
+
+    let snapshot = || {
+        let mut tile = Vec::new();
+        STATE.with(|s| write_bayc(&s.packs.borrow()[0], &mut tile));
+        let cells: Vec<_> = (190..420).step_by(3).flat_map(|x| {
+            (140..280).step_by(7).map(move |y| kind_single(x, y, 300))
+        }).collect();
+        (tile, cells)
+    };
+    for bytes in [&raw, &cooked] {
+        let boot = |index: usize| {
+            reset();
+            assert_eq!(load_sections(&[&sections[index]]), 0);
+            STATE.with(|s| s.room.borrow_mut().clone_from(bytes));
+            assert_eq!(load(), 1);
+            snapshot()
+        };
+        let fresh = [0, 1, 2, 3, 4, 5].map(boot);
+        assert!(fresh[0].0 != fresh[1].0 && fresh[0].0 != fresh[2].0 && fresh[2].0 != fresh[3].0);
+        assert!(fresh[0].1 != fresh[1].1 && fresh[2].1 != fresh[3].1);
+        assert!(fresh[4].0 != fresh[5].0, "the second line must change the shared wall");
+        for start in [0, 1] {
+            boot(start);
+            for index in [1, 0, 2, 3, 4, 5, 1, 2, 0] {
+                assert_eq!(load_sections(&[&sections[index]]), 0);
+                let (tile, cells) = snapshot();
+                assert!(tile == fresh[index].0, "resident tile differs from cold load at {index} from {start}");
+                assert!(cells == fresh[index].1, "stale cells at {index} from {start}");
+                let generation = pack_gen();
+                assert_eq!(load_sections(&[&sections[1], b"HSU1"]), -1);
+                assert_eq!(pack_gen(), generation);
+                assert!(snapshot() == fresh[index]);
+            }
+        }
+    }
+    reset();
+}
+
+#[test]
+fn resident_lots_restore_sidewalks_overridden_by_a_cross_tile_bridge() {
+    reset();
+    let mut bridge = read(&wide_skybridge_tile(0, 41)).unwrap();
+    // A pavement repair on the approach gets reversed when the adjacent tile arrives.
+    let k = 27 * 80 + 40;
+    bridge.class[k] = PAVEMENT;
+    bridge.restored_sidewalk.resize(80 * 80 / 64 + 1, 0);
+    bridge.restored_sidewalk[k >> 6] |= 1 << (k & 63);
+    let mut cooked = Vec::new();
+    write_bayc(&bridge, &mut cooked);
+    let mut adjacent = wide_skybridge_tile(0, 41);
+    adjacent[24..28].copy_from_slice(&400i32.to_le_bytes());
+    adjacent[40..44].copy_from_slice(&400i32.to_le_bytes());
+    adjacent[48..56].fill(0);
+    adjacent.truncate(64 + 41 * 41 * 2 + 80 * 80 * 4);
+    let mut site = corner();
+    site.key = record::key(bridge.buildings[0].low, bridge.buildings[0].high);
+    let placed = houses(&[site]);
+    let pavement = || STATE.with(|s| {
+        let p = &s.packs.borrow()[0];
+        (p.class[k], p.is_restored_sidewalk(k))
+    });
+    let boot = |rules: &[u8]| {
+        reset();
+        assert_eq!(load_sections(&[rules]), 0);
+        for (i, bytes) in [&cooked, &adjacent].into_iter().enumerate() {
+            STATE.with(|s| s.room.borrow_mut().clone_from(bytes));
+            assert_eq!(load(), i as i32 + 1);
+        }
+        pavement()
+    };
+    let replaced = boot(&placed);
+    let original = boot(&[]);
+    assert_ne!(replaced, original);
+    assert_eq!(load_sections(&[&placed]), 0);
+    assert_eq!(pavement(), replaced);
+    assert_eq!(load_sections(&[]), 0);
+    assert_eq!(pavement(), original);
+
+    // The neighbouring tile can leave between switches. The surviving tile
+    // then has only the bridge survey it arrived with.
+    assert_eq!(drop(400, 0, 10), 1);
+    assert_eq!(load_sections(&[&placed]), 0);
+    assert_eq!(pavement(), replaced);
+    reset();
+}
+
+#[test]
+fn resident_lots_skip_new_shop_uses_and_forget_recycled_tiles() {
+    reset();
+    reuse_packs(true);
+    let mut site = corner();
+    site.key = record::key([200, 200], [400, 400]);
+    site.corner = [2300, 2000];
+    let sites = [site];
+    let section = houses(&sites);
+    assert_eq!(load_sections(&[&section]), 0);
+    let mut survey = read(&pack()).unwrap();
+    let ingest = |p: &Pack| {
+        STATE.with(|s| write_bayc(p, &mut s.room.borrow_mut()));
+        assert_eq!(load(), 1);
+    };
+    ingest(&survey);
+    assert!(lot_lines::changes(&sites).is_empty());
+    assert_eq!(load_sections(&[&section, &request(&sites[0])]), 0);
+    assert_eq!(boards(&sites[0]), ["BOUTIQUE", "SALON", "SALON"]);
+    assert_eq!(drop(0, 0, 10), 0);
+    assert_eq!(STATE.with(|s| s.spare_packs.borrow().len()), 1);
+    assert_eq!(load_sections(&[]), 0);
+
+    // A different survey reuses the allocation, including the same row indices.
+    survey.buildings[0].eave_med += 31;
+    survey.tint.fill(7);
+    ingest(&survey);
+    assert_eq!(load_sections(&[&section]), 0);
+    assert_eq!(load_sections(&[]), 0);
+    STATE.with(|s| {
+        let held = &s.packs.borrow()[0];
+        assert_eq!(held.buildings[0].eave_med, survey.buildings[0].eave_med);
+        assert!(held.tint == survey.tint);
+    });
+    reset();
+}

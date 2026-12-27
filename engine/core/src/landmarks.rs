@@ -2025,9 +2025,21 @@ pub(crate) fn built_over(key: u64) -> bool {
     REGISTRY.with(|r| r.borrow().packs.values().any(|p| p.house.as_ref().is_some_and(|h| h.key == key)))
 }
 
-/// The four sides of every whole building's lot (`houses::Site::lot_lines`).
+/// Survey identity and the four sides, independent of furniture and shop use.
+pub(crate) fn survey_lot(id: u32) -> Option<(u64, [crate::houses::record::LotLine; 4])> {
+    REGISTRY.with_borrow(|reg| {
+        let h = reg.packs.get(&id)?.house.as_ref()?;
+        Some((h.key, h.lot_lines?))
+    })
+}
+
+/// Apply lines in placement order. Overlapping corrections must not depend on registry hash order.
 pub(crate) fn lot_lines() -> Vec<[crate::houses::record::LotLine; 4]> {
-    REGISTRY.with(|r| r.borrow().packs.values().filter_map(|p| p.house.as_ref()?.lot_lines).collect())
+    REGISTRY.with_borrow(|reg| {
+        let mut houses: Vec<_> = reg.packs.values().filter(|p| p.house.is_some()).collect();
+        houses.sort_unstable_by_key(|p| p.id);
+        houses.into_iter().filter_map(|p| p.house.as_ref()?.lot_lines).collect()
+    })
 }
 
 /// How wide and deep a whole building's lot is, cells.

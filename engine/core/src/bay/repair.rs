@@ -5,13 +5,10 @@
 use super::*;
 use std::cell::RefCell;
 
-/// Re-run `detect_skybridges` on the newly added fine pack and any neighbouring fine pack whose top-grid
+/// Select the changed fine pack and any neighbouring fine pack whose top-grid
 /// bounds sit within 20 m of it, so skybridges straddling a tile seam (e.g. Embarcadero Center over Drumm St
 /// or Davis St, Moscone over Howard St) see road classes from both tiles regardless of load order.
-pub(super) fn refresh_adjacent_skybridges(packs: &mut [Pack], added_key: (i32, i32, i32)) {
-    let Some(added_idx) = packs.iter().position(|q| (q.gx0, q.gz0, q.gstep) == added_key) else {
-        return;
-    };
+pub(super) fn adjacent_skybridge_tiles(packs: &[Pack], added_idx: usize) -> Vec<usize> {
     let bounds = |q: &Pack| -> (i32, i32, i32, i32) {
         let span = q.tw.saturating_mul(q.tstep);
         (q.tx0, q.tz0, q.tx0 + span, q.tz0 + span)
@@ -27,10 +24,13 @@ pub(super) fn refresh_adjacent_skybridges(packs: &mut [Pack], added_key: (i32, i
             touch.push(i);
         }
     }
-    if touch.is_empty() {
-        return;
+    if !touch.is_empty() {
+        touch.push(added_idx);
     }
-    touch.push(added_idx);
+    touch
+}
+
+pub(super) fn refresh_skybridges(packs: &mut [Pack], touch: Vec<usize>) {
     let updated: Vec<(usize, Vec<Skybridge>)> = touch
         .into_iter()
         .map(|i| (i, detect_skybridges(&packs[i], packs)))
@@ -53,6 +53,7 @@ pub(super) fn refresh_adjacent_skybridges(packs: &mut [Pack], added_key: (i32, i
                         if p.is_restored_sidewalk(k) {
                             let sx = (p.tx0 + ci * tstep + half) as f32;
                             if s.contains(s.bldg, sx, sz, 28.0) {
+                                p.lot_edits.bridge_walks.push((k as u32, p.class[k]));
                                 p.class[k] = (p.class[k] & CANOPY) | ROAD;
                                 p.restored_sidewalk[k >> 6] &= !(1u64 << (k & 63));
                             }
@@ -61,7 +62,11 @@ pub(super) fn refresh_adjacent_skybridges(packs: &mut [Pack], added_key: (i32, i
                 }
             }
         }
-        packs[i].skybridges = sbs;
+        let p = &mut packs[i];
+        if p.skybridges != sbs {
+            let previous = std::mem::replace(&mut p.skybridges, sbs);
+            p.lot_edits.survey_bridges.get_or_insert(previous);
+        }
     }
 }
 

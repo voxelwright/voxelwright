@@ -193,6 +193,8 @@ Whole buildings are generated inside and out from a single rule plan (rooms, sta
 - Blasts, bullets, and vehicles carve cells like the rest of the city; orphaned thin trim (`> 2` cells from solid support) drops automatically on sector edit (`Scratch::drop_thin`).
 - Awnings and shop signs emit `Fitting` records rendered as meshes by default (`?fittings=0` disables for A/B), collapsing when half their backing rail breaks. Evening room lights match city window warmth (`engine/page/landmark-lamps.ts`).
 
+A live `HSE1` addition, move or removal updates resident raw and cooked tiles when the core accepts the rules. The core restores the affected survey rows, wall edges and terrain samples before applying the new lots in record order. It refreshes sidewalk and bridge repairs and city fittings without reloading tiles or discarding player edits. Changing only the shop order skips that work. Reviewed vacancies, shop exclusions and `ARC1` building traits still take effect at tile ingest.
+
 #### Explicit corner fit-out
 
 A caller can supply one anonymous three-shop order in a complete `WRL1` blob to `world_rules_load` or live `engine.reloadRules(bytes)`. Use Rust `houses::record::encode_shop_uses` with the original 112-byte house record, its extras and three uses in increasing order along the original front. The optional 136-byte `HSU1` section contains the magic, one count byte (`3`), three category bytes (`1` salon, `2` boutique), then the exact `HSE1` and `HSX2` record bodies without their headers. Keep this section separate from the house file. The ordinary baker and live `--houses` input do not add it.
