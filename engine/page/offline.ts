@@ -90,6 +90,16 @@ function installedRules(manifest: Manifest, base: URL, files: Record<string, str
   return hash
 }
 
+// Older, unbound cities can have both a compatibility palette and the
+// release's full rules (including shop exclusions). Only use a versioned
+// file if the installed inventory agrees with its name unambiguously.
+function installedPalette(base: URL, files: Record<string, string>) {
+  const dir = new URL('../../../bay/', base).pathname
+  const hashes = Object.entries(files).filter(([path, hash]) =>
+    /^[a-f0-9]{64}$/.test(hash) && path === `${dir}rules-${hash}.bin`)
+  return hashes.length === 1 ? hashes[0][1] : undefined
+}
+
 export function planPlace(manifest: Manifest, release: string, base: URL, tier: OfflineTier, wire?: WireSizes | null): Plan {
   const files: Record<string, string> = {}
   const result = plan(release, tier, base, (function* () {
@@ -445,7 +455,7 @@ export async function openInstalledCity() {
     try { hash = installedRules(JSON.parse(new TextDecoder().decode(bytes)), base, city.files) } catch { return }
   }
   realm.pinned = { version: 1, release: record.release, manifest: base.pathname,
-    ...(hash ? { buildings: 1, rulesSha256: hash } : {}) }
+    rulesSha256: hash ?? installedPalette(base, city.files), ...(hash ? { buildings: 1 } : {}) }
   if (realm.street) {
     realm.street.life = new URL('life/', base).pathname
     realm.street.cars = new URL('cars/', base).pathname
@@ -543,7 +553,10 @@ export class OfflinePlace {
       if (state === 'kept') {
         const claimed = new Set(record.hashes)
         if (checked.missing.length || p.objects.some(o => !claimed.has(o.hash))) state = 'paused'
-        if (p.city && JSON.stringify(p.city) !== JSON.stringify(record.city)) state = record.city ? 'update' : 'paused'
+        // The rule requirement is derived from the manifest. Adding its
+        // cached value to the record does not change the installed files.
+        if (p.city && (!record.city || p.city.manifest !== record.city.manifest ||
+          JSON.stringify(p.city.files) !== JSON.stringify(record.city.files))) state = record.city ? 'update' : 'paused'
       }
       if (state === 'update' && plan) plan.wireBytes = checked.missing.reduce((n, o) => n + (o.wire ?? Math.round(o.bytes * WIRE_RATIO)), 0)
     }

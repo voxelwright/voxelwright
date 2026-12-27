@@ -190,6 +190,23 @@ if (loose) {
     assert.equal(loaded.at(-1), 42)
     assert.equal(Buffer.from(await reopened.tile(0, '-2_1')).toString(), '-2_1')
   }
+  // An ordinary installed survey also carries a versioned rules file.
+  // Its legacy alias is intentionally smaller and lacks shop exclusions.
+  const ordinary = new URL(`releases/${sha(json)}/manifest.json`, origin)
+  const plain = planPlace({ ...manifest, offline: { ...offline, manifestBytes: json.length } },
+    sha(json), ordinary, 'desktop').city
+  wire.set(sha(json), Buffer.from(json))
+  for (const [label, city] of [['old', { manifest: plain.manifest, files: plain.files }], ['new', plain]]) {
+    const tag = { textContent: JSON.stringify({ ...realm, id: 'sf', pinned: { ...LOCAL.pinned, rulesSha256: sha('other') } }) }
+    globalThis.document = { getElementById: id => id === 'realm' ? tag : null }
+    tileStore.place = async () => ({ complete: true, pointer: '/current.json', release: sha(json), city })
+    await openInstalledCity()
+    LOCAL.pinned = JSON.parse(tag.textContent).pinned
+    assert.deepEqual(LOCAL.pinned, { version: 1, release: sha(json), manifest: ordinary.pathname, rulesSha256: sha(rules) })
+    const reopened = await import(`../page/bay.ts?ordinary-${label}`)
+    await reopened.applyPlacePacks(core())
+    assert.equal(loaded.at(-1), 42)
+  }
   offline.objects[0].sha256 = sha('stale')
   assert.throws(download, /building rules/)
 } else {

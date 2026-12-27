@@ -1202,6 +1202,10 @@ test('a changed survey with the same terrain pin updates only that file and keep
   } })
   await p.download()
   assert.equal(p.snapshot.state, 'kept')
+  const legacy = await store.place('sf')
+  delete legacy.city.buildingRules
+  await store.keepPlace('sf', legacy)
+  assert.equal((await p.refresh()).state, 'kept', 'an older city record alone is no reason to download an update')
   const files = (await store.place('sf')).city.files
   assert.equal(files['/assets/wheels/rim.bin'], wheel.sha256)
   assert.equal(files['/sf/wheels/rim.bin'], wheel.sha256)
