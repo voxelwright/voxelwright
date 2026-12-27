@@ -19,7 +19,7 @@
 // from the start, since a building next to one that went has other walls. Ends 1 where nothing could be decided.
 import { spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { closeSync, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -497,7 +497,9 @@ function walkEntries(out, { allowPlanTemp = false } = {}) {
       continue
     }
     if (allowPlanTemp && PLAN_TEMP.test(name)) {
-      try { if (statSync(join(out, name)).isFile()) continue } catch { continue }
+      let st
+      try { st = lstatSync(join(out, name)) } catch (error) { if (error?.code === 'ENOENT') continue; throw error }
+      if (st.isFile()) continue
     }
     if (!name.startsWith('walks-')) continue
     const match = name.match(WALK_PART)
@@ -530,16 +532,20 @@ function isDeadPid(pid) {
 function cleanPlanTemps(out) {
   const planAt = join(out, PLAN_FILE)
   let planIno = null
-  try { if (existsSync(planAt)) planIno = statSync(planAt).ino } catch { /* gone */ }
+  try {
+    const st = lstatSync(planAt)
+    if (st.isFile()) planIno = st.ino
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error
+  }
   for (const name of readdirSync(out)) {
     const match = name.match(PLAN_TEMP)
     if (!match) continue
     const file = join(out, name)
-    try {
-      const st = statSync(file)
-      if (!st.isFile()) continue
-      if ((planIno !== null && st.ino === planIno) || isDeadPid(Number(match[1]))) rmSync(file, { force: true })
-    } catch { /* cleaned concurrently */ }
+    let st
+    try { st = lstatSync(file) } catch (error) { if (error?.code === 'ENOENT') continue; throw error }
+    if (!st.isFile()) continue
+    if ((planIno !== null && st.ino === planIno) || isDeadPid(Number(match[1]))) rmSync(file, { force: true })
   }
 }
 

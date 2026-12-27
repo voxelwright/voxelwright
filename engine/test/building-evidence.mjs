@@ -5,7 +5,7 @@
 //   node --test test/building-evidence.mjs [CORE_WASM=another/core.wasm]
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
@@ -822,6 +822,18 @@ test('reload prefix, recorded reload count, pre-resume summary verification, and
   assert.equal(opts.run('decide', '--again', '2').code, 3)
   assert.ok(!existsSync(postLinkTmp))
   rmSync(preLinkReused, { force: true })
+  // Symlinks matching PLAN_TEMP (dangling or pointing to a regular file) are refused by decide.
+  for (const [label, target] of [['dangling', opts.at('nonexistent')], ['file', opts.at('out/walks-parts.json')]]) {
+    const sym = opts.at(`out/walks-parts.json.${process.pid}.aaaa5555bbbb6666.tmp`)
+    symlinkSync(target, sym)
+    try {
+      const r = opts.run('decide', '--again', '2')
+      assert.equal(r.code, 1, `${label}: ${r.said}`)
+      assert.match(r.said, /unexpected walk entry/)
+    } finally {
+      rmSync(sym, { force: true })
+    }
+  }
 
   // Unsharded walks preserves --again 0 followed by decide refusal and --again 1 completion without repeating completed visits.
   const unshardedZero = city(t, [A], { walls: survey(read(A)), floors: survey(access(A)) })
