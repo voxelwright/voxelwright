@@ -190,8 +190,17 @@ The building `style` word packs cells per storey (bits 0–7), cells per bay (8�
 Whole buildings are generated inside and out from a single rule plan (rooms, stairs, shopfront, sides, roof) so what the street shows is what a player walks or crashes into. A `HSE1` section appended to `bay/rules-<sha256>.bin` lists whole-building records (112 bytes each; layout in `engine/core/src/houses/record.rs`, written by `engine/sf/houses.mjs`, tested with `node engine/sf/build.mjs --houses <records>` or `cargo run --release --example house` in `engine/core/`).
 
 - The core builds each house on rules load (~1 ms, 100–260 KB), keeping rooms open in the two finest cell levels and solid at coarser levels.
+- An `HSX2` side-garage request reserves the front third of the wing (at least 2.8 m) and 0.7 m at the rear. A wing less than 6.5 m deep has no room for the first 3 m bay. The core keeps the wing and its siblings and omits the side garage door.
 - Blasts, bullets, and vehicles carve cells like the rest of the city; orphaned thin trim (`> 2` cells from solid support) drops automatically on sector edit (`Scratch::drop_thin`).
 - Awnings and shop signs emit `Fitting` records rendered as meshes by default (`?fittings=0` disables for A/B), collapsing when half their backing rail breaks. Evening room lights match city window warmth (`engine/page/landmark-lamps.ts`).
+
+#### Explicit corner fit-out
+
+A caller can supply one anonymous three-shop order in a complete `WRL1` blob to `world_rules_load` or live `engine.reloadRules(bytes)`. Use Rust `houses::record::encode_shop_uses` with the original 112-byte house record, its extras and three uses in increasing order along the original front. The optional 136-byte `HSU1` section contains the magic, one count byte (`3`), three category bytes (`1` salon, `2` boutique), then the exact `HSE1` and `HSX2` record bodies without their headers. Keep this section separate from the house file. The ordinary baker and live `--houses` input do not add it.
+
+The survey key and front corner must identify one wing. Two keys cannot claim the same front corner and orientation. The complete record pair must still match and the brick ShopStair plan must fit under the incoming tuning. A failed request rejects the entire load before replacing any houses. Older cores reject the section as unknown. Supply the same rules bytes to each core before loading tiles. For live tuning, put `HSU1` before the final `HTUN`. To change or remove an order, start with the original pack. A subsequent valid pack without the section restores ordinary construction, including a live-dev houses or traits reload. No category is inferred and the section carries no tenant identity.
+
+Live reload reads a saved pack's trailing `HTUN` before applying later edits. A rejected load leaves the previous settings and rules in place. To clear earlier tuning when restoring an ordinary pack, omit `HTUN` and pass `{ preserveTuning: false }` to `engine.reloadRules`.
 
 ### Local frontage trial
 

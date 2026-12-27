@@ -240,8 +240,7 @@ fn data_driven_house(site: &Site) -> House {
         common::build_roofline(b, &p, &plan, &upper, &choices, bay_wall);
         rooms::light_courts(b, &p, &plan);
         common::roof(b, &p, &plan, site, &choices, RoofOpts::EDWARDIAN);
-        let (left_doors, right_doors) = common::ground_lobby_doors(&plan, &gp);
-        rooms::stairs_and_flats(b, &p, &plan, site, &left_doors, &right_doors);
+        rooms::stairs_and_flats(b, &p, &plan, site, &gp);
         rooms::ground_for_trade(b, &p, &plan, &gp, site);
         common::clip_party_overhangs(b, &plan, 24);
     };

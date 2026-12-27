@@ -4,6 +4,7 @@
 export const HTUN_MAGIC = 'HTUN'
 export const HTUN_VERSION = 1
 export const HTUN_BYTES = 64
+const VALUES_OFFSET = 12
 
 export interface HouseTuning {
   storeyScale: number
@@ -103,7 +104,7 @@ export function encodeHtunSection(t: Readonly<HouseTuning>): Uint8Array<ArrayBuf
   view.setUint32(4, HTUN_VERSION, true)
   view.setUint32(8, 0, true)
   for (let i = 0; i < KEYS.length; i++) {
-    view.setFloat32(12 + i * 4, clamped[KEYS[i]], true)
+    view.setFloat32(VALUES_OFFSET + i * 4, clamped[KEYS[i]], true)
   }
   view.setUint32(60, 0, true)
   return bytes
@@ -113,6 +114,17 @@ export function hasTrailingHtun(bytes: Uint8Array): boolean {
   if (bytes.byteLength < HTUN_BYTES) return false
   const at = bytes.byteLength - HTUN_BYTES
   return bytes[at] === 0x48 && bytes[at + 1] === 0x54 && bytes[at + 2] === 0x55 && bytes[at + 3] === 0x4e
+}
+
+/** Read the editor values from a rules pack accepted by the core. */
+export function readHouseTuning(bytes: Uint8Array): HouseTuning {
+  const tuning = { ...HOUSE_TUNING_DEFAULTS }
+  if (!hasTrailingHtun(bytes)) return tuning
+  const view = new DataView(bytes.buffer, bytes.byteOffset + bytes.byteLength - HTUN_BYTES, HTUN_BYTES)
+  for (let i = 0; i < KEYS.length; i++) {
+    tuning[KEYS[i]] = view.getFloat32(VALUES_OFFSET + i * 4, true)
+  }
+  return clampHouseTuning(tuning)
 }
 
 export function stripTrailingHtun(bytes: Uint8Array): Uint8Array<ArrayBuffer> {

@@ -57,11 +57,14 @@ fn world(h: &House, x: i32, z: i32) -> (f32, f32) {
 impl Cells {
     /// The house, and the pavement round it.
     fn of(h: &House, site: &Site) -> Self {
-        let (from, n) = ([-30, -70], [260, 340]);
+        Self::on_grid(h, site, [-30, -70], [260, 340], |x, z| world(h, x, z))
+    }
+
+    fn on_grid(h: &House, site: &Site, from: [i32; 2], n: [i32; 2], sample: impl Fn(i32, i32) -> (f32, f32)) -> Self {
         let mut solid = vec![[0u64; 5]; (n[0] * n[1]) as usize];
         for z in 0..n[1] {
             for x in 0..n[0] {
-                let at = world(h, x + from[0], z + from[1]);
+                let at = sample(x + from[0], z + from[1]);
                 let (a, o) = h.at(at.0, at.1);
                 let pavement = match (a < 0.0, o < 0.0) {
                     (true, true) => site.ground(0, 0.0).max(site.ground(1, 0.0)),
@@ -95,13 +98,17 @@ impl Cells {
 
     /// Everywhere they come to from a place, up and down 40 cm at a step.
     fn walked(&self, from: [i32; 3]) -> std::collections::HashSet<[i32; 3]> {
+        self.walked_within(from, |_, _, _| true)
+    }
+
+    fn walked_within(&self, from: [i32; 3], within: impl Fn(i32, i32, i32) -> bool) -> std::collections::HashSet<[i32; 3]> {
         let mut seen = std::collections::HashSet::from([from]);
         let mut next = VecDeque::from([from]);
         while let Some([x, y, z]) = next.pop_front() {
             for (i, j) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
                 let (x, z) = (x + i, z + j);
                 let Some(to) = (y - 4..=y + 4).rev().find(|&t| self.held(x, t - 1, z) && !self.held(x, t, z)) else { continue };
-                if self.stands(x, to, z) && seen.insert([x, to, z]) {
+                if within(x, to, z) && self.stands(x, to, z) && seen.insert([x, to, z]) {
                     next.push_back([x, to, z]);
                 }
             }
@@ -1879,6 +1886,30 @@ fn step2_garage_stoop_cladding_round_turret_and_sockets() {
 }
 
 #[test]
+fn shallow_side_garage_keeps_the_corner_clear_until_a_door_fits() {
+    let mut site = Site::level([0, 0], 0, 0);
+    site.style = HouseStyle::StuccoApartment.as_u8();
+    site.extras.side_ground = SideGround::Garages as u8;
+    // Reserve 112 at the corner and 28 at the back. The first door needs another 120.
+    for (depth, expected) in [(160, 0), (231, 0), (232, 0), (259, 0), (260, 1), (520, 1), (521, 2)] {
+        site.depth = depth;
+        let h = make(&site);
+        assert_eq!(h.lot, [site.width, depth]);
+        let doors = h.places.iter().filter(|p| {
+            // A vehicle opening cuts at least 2.2 m wide and 1.8 m high into the left wall.
+            if p.turn != 6 || p.at[0] != 0 {
+                return false;
+            }
+            let part = h.parts[usize::from(p.part)];
+            h.solids[part.first as usize..(part.first + part.count) as usize].iter().any(|s| {
+                s.kind == 0 && s.hi[0] - s.lo[0] >= 88 && s.hi[1] - s.lo[1] >= 72
+            })
+        }).count();
+        assert_eq!(doors, expected, "depth {depth}");
+    }
+}
+
+#[test]
 fn step3_side_ground_balconies_richer_roofs_entries_and_tripartite() {
     use crate::kinds::{BRICK, ROOFING, STEEL, material};
     use record::*;
@@ -2027,3 +2058,6 @@ fn shallow_corner_rooms_buff_brick_skin_and_hillside_apron_cap() {
     assert!(h_apron.apron_cap(h_apron.origin[0] - 0.5, h_apron.origin[1] + 4.0).is_none(), "must not cap across wing seam");
     assert!(h_apron.apron_cap(h_apron.origin[0] + 12.5, h_apron.origin[1] + 4.0).is_none(), "must not cap non-street wall");
 }
+
+#[path = "shop_tests.rs"]
+mod shops;

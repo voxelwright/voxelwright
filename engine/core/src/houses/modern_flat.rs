@@ -109,8 +109,7 @@ pub fn house(site: &Site) -> House {
         common::build_roofline(b, &p, plan, &mp.upper, choices, p.body);
         rooms::light_courts(b, &p, plan);
         common::roof(b, &p, plan, site, choices, RoofOpts::MODERN);
-        let (left_doors, right_doors) = common::ground_lobby_doors(plan, &mp.ground);
-        rooms::stairs_and_flats(b, &p, plan, site, &left_doors, &right_doors);
+        rooms::stairs_and_flats(b, &p, plan, site, &mp.ground);
         rooms::ground_for_trade(b, &p, plan, &mp.ground, site);
         common::clip_party_overhangs(b, plan, 24);
     };

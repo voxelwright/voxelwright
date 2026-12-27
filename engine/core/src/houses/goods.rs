@@ -407,3 +407,139 @@ pub fn elevator_doors(b: &mut Builder, trim: Kind, brass: Kind) -> u16 {
         detail(b, kind(LAMP, colour(3, 1)), [25, 26], [42, 44], [5, 6]);
     })
 }
+
+/// A freestanding salon cabinet. The mirror has its own solid back even
+/// when the station stands inboard of a street window.
+pub fn styling_counter(b: &mut Builder) -> u16 {
+    b.thing("styling counter".into(), |b| {
+        let timber = kind(WOOD, colour(2, 8));
+        let brass = kind(STEEL, colour(3, 4));
+        put(b, timber, [-24, 24], [0, 36], [0, 16]);
+        put(b, kind(STEEL, grey(1)), [-25, 25], [36, 39], [0, 19]);
+        for y in [8, 19, 30] {
+            detail(b, brass, [-5, 5], [y, y + 2], [16, 17]);
+        }
+        put(b, timber, [-19, 19], [39, 87], [0, 4]);
+        put(b, brass, [-18, 18], [40, 86], [4, 6]);
+        put(b, kind(GLASS, grey(1)), [-16, 16], [42, 84], [6, 9]);
+        // Hair products with pump tops either side of the mirror.
+        for (x, h, hue) in [(-20, 11, 8), (-14, 8, 3), (16, 10, 14)] {
+            put(b, kind(PLASTER, colour(hue, 4)), [x, x + 4], [39, 39 + h], [10, 15]);
+            detail(b, brass, [x + 1, x + 3], [39 + h, 42 + h], [11, 13]);
+            detail(b, brass, [x, x + 3], [42 + h, 43 + h], [11, 13]);
+        }
+    })
+}
+
+/// A hydraulic chair looking back toward the counter at low o. The
+/// footrest projects from the seat toward the mirror, the back faces the aisle.
+pub fn styling_chair(b: &mut Builder, leather: Kind) -> u16 {
+    b.thing(format!("styling chair {leather}"), |b| {
+        let chrome = kind(STEEL, grey(4));
+        b.put(Solid::new(chrome, [-13, 13], [0, 3], [-13, 13]).form(ROUND, 0, 0).fine().seen(IN));
+        put(b, chrome, [-4, 4], [3, 18], [-4, 4]);
+        put(b, leather, [-12, 12], [18, 23], [-12, 12]);
+        put(b, leather, [-12, 12], [23, 43], [7, 13]);
+        for x in [-14, 8] {
+            put(b, chrome, [x, x + 6], [22, 28], [-8, 8]);
+            put(b, leather, [x, x + 6], [28, 32], [-10, 9]);
+        }
+        put(b, chrome, [-3, 3], [8, 18], [-12, -6]);
+        put(b, chrome, [-3, 3], [6, 10], [-22, -6]);
+        put(b, chrome, [-10, 10], [6, 10], [-25, -19]);
+    })
+}
+
+/// Two waiting seats and a check-in screen on the end cabinet, facing the room.
+pub fn salon_waiting(b: &mut Builder, leather: Kind) -> u16 {
+    b.thing(format!("salon waiting {leather}"), |b| {
+        let wood = kind(WOOD, colour(2, 8));
+        let steel = kind(STEEL, grey(12));
+        put(b, wood, [-42, 14], [0, 14], [0, 23]);
+        for a in [-42, -14] {
+            put(b, leather, [a, a + 27], [14, 19], [0, 24]);
+            put(b, leather, [a, a + 27], [19, 36], [0, 6]);
+        }
+        put(b, wood, [14, 42], [0, 37], [0, 23]);
+        put(b, kind(STEEL, grey(1)), [13, 43], [37, 40], [0, 25]);
+        put(b, steel, [25, 31], [40, 47], [10, 16]);
+        put(b, steel, [19, 37], [47, 60], [8, 14]);
+        detail(b, kind(LAMP, colour(13, 2)), [21, 35], [49, 58], [14, 15]);
+    })
+}
+
+/// A face-out rail with one hanger every 27 q. Each neck joins a hanger
+/// on the crossbar. The sleeves, hems and air below remain distinct.
+pub fn clothes_rail(b: &mut Builder, outfits: i16) -> u16 {
+    b.thing(format!("clothes rail {outfits}"), |b| {
+        let half = ((outfits - 1) * 27 + 1) / 2 + 18;
+        let iron = kind(STEEL, grey(11));
+        // A 4 q bar can become diagonally disconnected on the rotated 10 cm
+        // collision grid. Keep the section wider than one cell diagonal.
+        for x in [-half, half - 6] {
+            put(b, iron, [x, x + 6], [0, 4], [0, 22]);
+            put(b, iron, [x, x + 6], [4, 74], [8, 14]);
+        }
+        put(b, iron, [-half, half], [68, 74], [8, 14]);
+        // A lower rail behind the clothes ties the uprights together and
+        // supports the longer hems within the cloth's hanging span.
+        put(b, iron, [-half, half], [24, 32], [3, 10]);
+        // Support the longer span under the brace, behind the hems.
+        if outfits > 3 {
+            put(b, iron, [-4, 4], [0, 4], [0, 22]);
+            put(b, iron, [-4, 4], [4, 24], [2, 8]);
+        }
+        for i in 0..outfits {
+            let x = i * 27 - half + 18;
+            let (hue, hem) = [(14, 29), (0, 12), (3, 24)][i as usize % 3];
+            let cloth = kind(PLASTER, colour(hue, 5));
+            put(b, iron, [x - 3, x + 3], [63, 68], [8, 14]);
+            put(b, kind(WOOD, colour(2, 6)), [x - 7, x + 7], [60, 63], [8, 14]);
+            put(b, cloth, [x - 12, x + 12], [49, 60], [8, 14]);
+            put(b, cloth, [x - 8, x + 8], [hem, 49], [8, 14]);
+            detail(b, kind(PLASTER, WHITE), [x - 4, x + 4], [57, 60], [7, 15]);
+            if hem < 20 {
+                put(b, cloth, [x - 11, x + 11], [hem, hem + 15], [8, 14]);
+            }
+        }
+    })
+}
+
+/// A wrap desk with a register, folded fabric and a clear staff side.
+pub fn wrap_desk(b: &mut Builder) -> u16 {
+    b.thing("wrap desk".into(), |b| {
+        let oak = kind(WOOD, colour(2, 5));
+        let black = kind(STEEL, grey(13));
+        put(b, oak, [-34, 34], [0, 37], [2, 24]);
+        put(b, kind(STEEL, grey(2)), [-36, 36], [37, 40], [0, 26]);
+        put(b, black, [-25, -9], [40, 45], [4, 19]);
+        put(b, black, [-24, -10], [45, 55], [11, 17]);
+        detail(b, kind(LAMP, colour(13, 2)), [-23, -11], [46, 54], [10, 11]);
+        for (y, hue) in [(40, 14), (44, 3), (48, 0)] {
+            put(b, kind(PLASTER, colour(hue, 5)), [9, 26], [y, y + 4], [5, 20]);
+        }
+    })
+}
+
+/// Folded towels or clothes in open cubbies in the staff room.
+pub fn linen_rack(b: &mut Builder, towels: bool) -> u16 {
+    b.thing(format!("linen {towels}"), |b| {
+        let timber = kind(WOOD, colour(2, 7));
+        put(b, timber, [-36, 36], [0, 75], [0, 4]);
+        for x in [-36, -2, 32] {
+            put(b, timber, [x, x + 4], [0, 75], [4, 20]);
+        }
+        for y in [0, 18, 36, 54, 72] {
+            put(b, timber, [-36, 36], [y, y + 3], [4, 20]);
+            if y < 72 {
+                for (x, hue) in [(-28, 14), (7, 0)] {
+                    for i in 0..3 {
+                        let tint = if towels { grey(i) } else { colour(hue, 3 + i) };
+                        let base = y + 3 + i16::from(i) * 4;
+                        put(b, kind(PLASTER, tint), [x, x + 21], [base, base + 4], [5, 19]);
+                    }
+                }
+            }
+        }
+    })
+}
