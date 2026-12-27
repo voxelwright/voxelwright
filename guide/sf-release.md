@@ -222,11 +222,12 @@ matches. For plans, the fitted stair, floor heights and entrance have to agree o
 survey except for occupied cells inside a tower, outside authored landmarks and bridges.
 Private source records and imagery stay out of the build.
 
-The selection may also carry a `far` object with the `file` and `sha256` of a far model delta, made by
+A release with measured towers or crowns needs a `far` object with the `file` and `sha256` of a far model delta, made by
 `engine/sf/far/towers.py` from the same `TWR1` and `CRN1` bytes ([far README](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/far/README.md#the-skyline-of-measured-towers)).
 The build then replaces those far bands in its own copy and records the delta's digest as `buildings.farSha256`.
 It refuses a delta made for another release, other towers or other crowns, so a selection that gains crowns needs its delta baked again. `plans` can change without that. Photographed tiles, the first view and landmarks
-keep their faces. Without the object the far model is the survey's.
+keep their faces. Only a `--fast` trial can select a measured roof without the matching skyline, or one listed in the delta’s `kept` keys.
+For a release, omit those keys and bake again. A selection of floor plans alone keeps the survey skyline.
 
 The new manifest binds everything the city's cells are made of, each by SHA-256:
 

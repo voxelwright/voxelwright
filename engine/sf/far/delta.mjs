@@ -233,11 +233,14 @@ const inside = (file) => typeof file === 'string' && /^[\w-]+(\.[\w-]+)*(\/[\w-]
 
 /**
  * The selection's skyline, proven against the release folder it will replace bands of, or null where it names none.
- * `manifest` is that release's own, parsed.
+ * `manifest` is that release's own, parsed. Only the baker and fast trials can leave a handover to review.
  */
-export function readFarDelta(selection, folder, manifest) {
+export function readFarDelta(selection, folder, manifest, { requireMatch = false } = {}) {
   const plan = json(selection)
-  if (plan.far === undefined) return null
+  if (plan.far === undefined) {
+    if (requireMatch && ROOFS.some(([name]) => plan[name])) throw new Error('a release with measured roofs requires a matching skyline')
+    return null
+  }
   if (!plan.far?.file || typeof plan.far.file !== 'string') throw new Error('missing far file')
   const roofs = ROOFS.filter(([name]) => plan[name])
   if (!roofs.length) throw new Error('a far delta needs the towers it was baked from')
@@ -256,6 +259,8 @@ export function readFarDelta(selection, folder, manifest) {
   // Every tower of the sections is accounted for once.
   const changed = new Set(Object.values(delta.tiles).flatMap((t) => t.towers))
   if (!isDeepStrictEqual(sorted([...changed, ...delta.same, ...Object.keys(delta.kept)]), sorted(held))) throw new Error('far delta does not account for every selected tower')
+  const kept = Object.keys(delta.kept).length
+  if (requireMatch && kept) throw new Error(`${kept} selected ${kept === 1 ? 'roof still uses' : 'roofs still use'} the survey skyline. Leave those buildings out and bake again.`)
   if (!changed.size) throw new Error('far delta changes nothing')
   const { far } = manifest, tiles = {}, files = [], fresh = new Map()
   const { numbers } = delta, source = released(folder, far)
@@ -285,7 +290,7 @@ export function readFarDelta(selection, folder, manifest) {
     if (!isDeepStrictEqual(changedTowers(was, now, only(numbers, towers)), sorted(towers))) throw new Error(`far tile ${key} names a tower it does not change`)
     fresh.set(key, roofsOf(listed.map((rec, band) => now[band] ?? (rec && source.band(rec)))))
   }
-  // Every column a tower had still stands.
+  // The tower's numbered faces still span its surveyed bounds. The bake checks the individual columns.
   for (const id of changed) if (numberAt(id, tilesOf(id).map((key) => fresh.get(key) ?? source.roofs(key))) !== numbers[id]) throw new Error(`tower ${id} no longer fills its outline`)
   return { sha256: plan.far.sha256, tiles, files, towers: changed.size, same: delta.same.length, kept: delta.kept }
 }

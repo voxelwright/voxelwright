@@ -475,7 +475,7 @@ pointer.rulesSha256 = createHash('sha256').update(rulesPack).digest('hex')
 let skyline = null
 if (selected !== null) {
   await checkBuildingTiles(join(out, 'sf', dirname(surveyManifest)), manifest.levels[0].tiles, rulesPack, offlineCore, JSON.parse(heroesRaw), landmarksPack, tunnelsPack)
-  skyline = readFarDelta(resolve(selected), join(out, 'sf', dirname(surveyManifest)), manifest)
+  skyline = readFarDelta(resolve(selected), join(out, 'sf', dirname(surveyManifest)), manifest, { requireMatch: !fast })
 }
 const tiles = manifest.levels.reduce((n, l) => n + Object.keys(l.tiles).length, 0), sea = manifest.levels.reduce((n, l) => n + l.sea.length, 0)
 // The far model: in the release where it has one (main.ts gives far.ts the pinned manifest), else beside the page as

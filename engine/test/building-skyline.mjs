@@ -222,6 +222,25 @@ test('a section\'s keys are read row by row to its end', () => {
   assert.throws(() => keysOf(tower, 'CRN1'), /expected a CRN1/)
 })
 
+test('a release requires the skyline for every selected roof, including a crown on its own', (t) => {
+  const s = scratch(t)
+  const release = (path) => readFarDelta(path, s.staged, s.manifest, { requireMatch: true })
+  const plain = join(s.dir, 'choice.json')
+  for (const name of ['towers', 'crowns']) {
+    s.put('choice.json', JSON.stringify({ version: 1, source: s.source, [name]: { file: name } }))
+    assert.equal(s.read(plain), null, 'a fast comparison may keep the old skyline')
+    assert.throws(() => release(plain), /requires a matching skyline/)
+  }
+  s.put('choice.json', JSON.stringify({ version: 1, source: s.source, plans: { file: 'plans' } }))
+  assert.equal(release(plain), null, 'rooms on their own leave the skyline alone')
+  const partial = s.choose('partial', raised, undefined, { towers: twr(A, C), crowns: crn(B) })
+  assert.deepEqual(s.read(partial).kept, { [B]: 'first view' })
+  assert.throws(() => release(partial), /1 selected roof still uses the survey skyline/)
+  const complete = s.choose('complete', raised, (d) => { d.kept = {} }, { crowns: crn(A), towers: twr(C) })
+  const got = release(complete)
+  assert.deepEqual([got.towers, got.same], [1, 1])
+})
+
 test('towers and crowns share one skyline, and each is accounted for in it by its own key', (t) => {
   const s = scratch(t), both = { towers: twr(B, C), crowns: crn(A) }
   let n = 0

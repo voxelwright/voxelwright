@@ -117,7 +117,7 @@ A tower keeps its old skyline, with the reason in `kept`, when:
 - the release's own faces do not single out one building that fills the outline's box, or the bake gives the tower more than one building number
 - two survey squares disagree about it at their seam
 
-Up close such a tower still shows its measured roof, so look at the handover before showing one.
+A fast trial can show these roofs up close while the skyline stays as surveyed. A release build refuses a selection with any such keys in `kept`, or measured roofs without a skyline. Leave the held keys out of the measured sections and bake the skyline again. Review the handover even for a complete bake.
 
 The build proves the delta again before it merges anything. It refuses another release, other towers or other crowns, a band whose old or new bytes are not the ones named, a tower left out of the account or selected twice, and any changed face that does not carry the number of a tower named for its tile or does not stand at it. So a neighbour inside a turned tower's box cannot change with it. The delta's word on the numbers is not enough: each must be the one building that fills the box of the tower's survey key in the release's own faces, and still fill it in the new ones. A band's header is worked out again from its faces, so no neighbour can be hidden by a wrong bound, a wrong LOD count or a move to a finer band. All other sections must keep every word. The heights themselves are not read again: they rest on the bake. The new bands are part of the manifest, so the release gets a new digest. A build of linked folders first makes its own folder of links, and the staged release is never written.
 
