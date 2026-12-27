@@ -483,10 +483,10 @@ test('sharded walks match unsharded decisions across failing visits, yards, relo
   assert.deepEqual(JSON.parse(mSplit.text('decision.json')), JSON.parse(mUnsplit.text('decision.json')))
   // Dropping one building from the 2-building shard (and recomputing its summary to look complete) is refused as skipped.
   const fullLog = readFileSync(mSplit.at('walks-1-of-2/walks.jsonl'), 'utf8')
-  const firstOnly = `${fullLog.split('\n')[0]}\n`
+  const firstOnly = `${fullLog.split('\n')[0]}\n`, firstWalk = JSON.parse(firstOnly)
   const fullSum = JSON.parse(readFileSync(mSplit.at('walks-1-of-2/summary.json'), 'utf8'))
   writeFileSync(mSplit.at('walks-1-of-2/walks.jsonl'), firstOnly)
-  writeFileSync(mSplit.at('walks-1-of-2/summary.json'), JSON.stringify({ ...fullSum, log: sha(firstOnly), buildings: 1, walked: 1, left: 0 }))
+  writeFileSync(mSplit.at('walks-1-of-2/summary.json'), JSON.stringify({ ...fullSum, log: sha(firstOnly), buildings: 1, walked: 1, left: 0, outcomes: { passed: 1 }, ticks: firstWalk.ticks, stopped: [] }))
   const skipped = mSplit.run('decide')
   assert.equal(skipped.code, 1)
   assert.match(skipped.said, /is not walked in walks-1-of-2/)
@@ -619,6 +619,16 @@ test('decide refuses missing, mixed, incomplete, tampered, overlapping, duplicat
     const s = JSON.parse(b)
     return JSON.stringify({ ...s, again: [{ ...s.again[0], same: 'false' }] })
   }, /no walk came out the same/)
+
+  // Contradictory summary outcomes (e.g. changing {"passed":1} to {"blocked":1} while keeping log hash) are refused.
+  mutateFile('walks-1-of-2/summary.json', (b) => JSON.stringify({ ...JSON.parse(b), outcomes: { blocked: 1 } }), /disagrees with the log/)
+
+  // Extra whitespace in a route line (which openPlans accepts) still passes both unsharded and sharded decide.
+  const spaced = city(t, [A], { walls: survey(read(A)), floors: survey(access(A)) })
+  writeFileSync(spaced.at('routes'), readFileSync(spaced.at('routes'), 'utf8').replace(' open 0 ', ' open 0  '))
+  spaced.ok('walls'); spaced.ok('access')
+  spaced.ok('walks', '--part', '1/1')
+  spaced.ok('decide')
 })
 
 test('reload prefix, recorded reload count, pre-resume summary verification, and crash recovery', (t) => {

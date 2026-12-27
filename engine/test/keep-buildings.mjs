@@ -69,9 +69,11 @@ export function routeRows(text, rows, ways = null) {
     if (word !== 'open' && word !== 'open-yard') continue
     const yard = word === 'open-yard', wayLine = yard ? kerbs.get(key)?.line ?? fail(`${key} has a door on open ground and no way to the kerb: give --ways`) : null
     if (yard) kerbs.delete(key)
-    const [{ floors, way }] = openPlans(line, yard ? `${wayLine}\n` : null), row = rows.get(key) ?? fail(`${key} has a route and no plan`)
+    const [{ approach, route: pts, floors, way }] = openPlans(line, yard ? `${wayLine}\n` : null), row = rows.get(key) ?? fail(`${key} has a route and no plan`)
     if (floors[0] !== row.floor || floors.at(-1) >= row.roof || floors.some((y, n) => n && y <= floors[n - 1])) fail(`the route of ${key} is not for its plan`)
-    routes.set(key, { floors, line, ...(yard ? { way, wayLine } : {}) })
+    const entry = { floors, line, ...(yard ? { way, wayLine } : {}) }
+    Object.defineProperties(entry, { approach: { value: approach }, landing: { value: pts[2] } })
+    routes.set(key, entry)
   }
   for (const key of kerbs.keys()) fail(`${key} has a way to the kerb and no open-yard route`)
   for (const key of rows.keys()) if (!routes.has(key)) fail(`${key} has a plan and no route`)
@@ -294,7 +296,7 @@ function validateWalkRecord(w, inputs, routes, seen, { expectedSet = null, diges
     const [a, b, feet, tick] = step
     return a === to && b === n && typeof feet === 'number' && Number.isFinite(feet) && Math.abs(feet - y - 1) <= LEVEL && Number.isSafeInteger(tick) && tick > (i ? w.reached[i - 1][3] : 0) && tick <= w.ticks
   })
-  const parts = route.line.split(' '), approach = [Number(parts[3]), Number(parts[4])], landing = [Number(parts[11]), Number(parts[12])]
+  const { approach, landing } = route.approach && route.landing ? route : (() => { const [p] = openPlans(route.line, yard ? `${route.wayLine}\n` : null); return { approach: p.approach, landing: p.route[2] } })()
   const settledOk = w.settled && typeof w.settled === 'object' && w.settled.grounded === true && ((!requireInputs && w.settled.feet === undefined) || (finitePoint(w.settled.feet, 3) && Math.abs(w.settled.feet[1] - (floors.at(-1) + 1)) <= LEVEL && Math.hypot(w.settled.feet[0] - (landing[0] + 0.5), w.settled.feet[2] - (landing[1] + 0.5)) <= PATCH))
   const startOk = yard || !requireInputs || (finitePoint(w.start, 3) && Math.hypot(w.start[0] - (approach[0] + 0.5), w.start[2] - (approach[1] + 0.5)) <= PATCH)
   if (w.stopped !== undefined || w.cheats !== undefined || w.returned !== true || !settledOk || !startOk || w.top !== floors.length - 1 || !went || typeof w.lowest !== 'number' || !Number.isFinite(w.lowest)) fail(`the walk of ${w.id} says it passed and did not go all the way`)
@@ -312,12 +314,21 @@ export function readWalks({ inputs: stood, log, summary }, inputs, routes, { exp
   if (!Number.isSafeInteger(summary.walked) || summary.walked < 1) fail(`${label} walked no buildings`)
   if (!Array.isArray(summary.again) || !summary.again.length || !summary.again.every((a) => a && a.here === true && a.wentAway === true && a.returned === true && a.same === true)) fail(`no walk came out the same once its tiles had gone and come again in ${label}`)
   const expectedList = expected ? [...expected] : null, expectedSet = expectedList ? new Set(expectedList) : null, digest = inputsDigest(inputs)
-  const out = new Map()
+  const out = new Map(), outcomes = {}, stoppedById = new Map()
+  let upstairs = 0, tallest = 0, ticks = 0
   for (const line of lines(log, `the log of ${label}`)) {
     const w = JSON.parse(line)
     out.set(w.id, validateWalkRecord(w, inputs, routes, out, { expectedSet, digest, requireInputs: Boolean(expectedList), label }))
+    outcomes[w.outcome] = (outcomes[w.outcome] ?? 0) + 1
+    if (w.outcome === 'passed') { if (w.floors > 1) upstairs++; if (w.floors > tallest) tallest = w.floors }
+    else stoppedById.set(w.id, { id: w.id, outcome: w.outcome })
+    if (typeof w.ticks === 'number') ticks += w.ticks
   }
+  const stopped = expectedList ? expectedList.filter((id) => stoppedById.has(id)).map((id) => stoppedById.get(id)) : [...stoppedById.values()]
   if (out.size !== summary.walked) fail(`the summary of ${label} counts ${summary.walked} walks, and the log has ${out.size}`)
+  if ((expectedList || summary.outcomes !== undefined) && !isDeepStrictEqual(summary.outcomes, outcomes)) fail(`the summary of ${label} disagrees with the log outcomes`)
+  if ((expectedList || summary.upstairs !== undefined) && (summary.upstairs !== upstairs || summary.tallest !== tallest || summary.ticks !== ticks)) fail(`the summary of ${label} disagrees with the log totals`)
+  if ((expectedList || summary.stopped !== undefined) && (!Array.isArray(summary.stopped) || summary.stopped.length !== stopped.length || !summary.stopped.every((s, i) => s && s.id === stopped[i].id && s.outcome === stopped[i].outcome))) fail(`the summary of ${label} disagrees with the log failures`)
   if (expectedList) {
     for (const key of expectedList) if (!out.has(key)) fail(`${key} is not walked in ${label}: run walks first`)
     if (again !== null) {
