@@ -24,7 +24,7 @@ try {
     const { openGpu } = await import('/probe/gpu.ts')
     const { GLOBALS, GLOBALS_BYTES, GLOBALS_LIGHT_SUN_F32: light, MAX_LEVELS, NOISE, SUNLIT } = await import('/page/march.ts')
     const { ROAD_BASIS, ROAD_SIDE, ROAD_WORDS } = await import('/page/road-surface.ts')
-    const { SKY_COLUMN, RAIN_PUDDLE_WGSL, treeCommonWgsl } = await import('/page/march-trace.ts')
+    const { SKY_COLUMN, RAIN_PUDDLE_WGSL, VIS_PACK_WGSL, treeCommonWgsl } = await import('/page/march-trace.ts')
     const { createRoadRunoff, FLOW_STEP } = await import('/page/road-runoff.ts')
     const { asphaltLookWgsl, ASPHALT_WET_WGSL, ASPHALT_FINISH } = await import('/page/asphalt-look.ts')
     const { MARKS } = await import('/page/marks.ts')
@@ -63,6 +63,7 @@ try {
     const world = { options: { grid: [8,4,8] }, stride: top.length, topBuffer: upload(top), poolBuffer: buffer(16, STORAGE) }
     const survey = new Float32Array(ROAD_WORDS).fill(64)
     survey.set([X - 380, Z - 380])
+    survey[ROAD_WORDS - 1] = 0 // a single road grade
     // A crown two metres wide. Runoff should leave it for the flat beside it.
     for (let j = 0; j < ROAD_SIDE; j++) survey[2 + ROAD_SIDE ** 2 + j * ROAD_SIDE + 60] = 65
     const sun = device.createTexture({ size: [512,512,1], format: 'r32float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
@@ -71,7 +72,7 @@ try {
     const flow = await createRoadRunoff(device, world, globals, upload(survey), sun.createView({ dimension: '2d-array' }),
       GLOBALS + treeCommonWgsl(world) + SKY_COLUMN + SUNLIT + ROAD_BASIS)
     flow.parked = new Map([[1, { lifecycle: { kind: 'parked' }, x: X + 300, z: Z + 250, y: 64, heading: 0.5, model: { long: 44, wide: 18 } }]])
-    const code = GLOBALS + treeCommonWgsl(world) + NOISE + ASPHALT_WET_WGSL + RAIN_PUDDLE_WGSL +
+    const code = GLOBALS + treeCommonWgsl(world) + VIS_PACK_WGSL + NOISE + ASPHALT_WET_WGSL + RAIN_PUDDLE_WGSL +
       FLOW_STEP + asphaltLookWgsl(true) + MARKS + ASPHALT_FINISH + `
       @group(0) @binding(2) var<storage,read> top: array<u32>;
       @group(0) @binding(3) var<storage,read> pool: array<u32>;

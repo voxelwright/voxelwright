@@ -544,7 +544,12 @@ try {
           result[328u + lane] = vec4f(minWalk.colour, minWalk.face.y);
           result[296u + lane] = vec4f(finishWalk.colour, finishWalk.face.y);
           let wing = sidewalkLook(vec3f(0.18), vec3f(45.0 + 0.4 * f32(lane), 6.0, 14.0), -normal, 4.0, normal, 1.0, false);
-          result[344u + lane] = vec4f(wing.colour, wing.face.y);
+          // A 10 cm lip casts 10 cm of shadow on a flat gutter at 45°.
+          // Also check the flush toe and the side facing away from the sun.
+          g.sun = normalize(vec3f(0.0, 1.0, select(1.0, -1.0, lane == 3u)));
+          let gutter = vec3f(select(62.0, 32.0, lane == 2u), 6.0, select(4.5, 3.5, lane == 1u));
+          let pan = walkGutter(gutter, -normal, 4.0, normal);
+          result[344u + lane] = vec4f(wing.colour, pan.shadow.y);
           let depth = select(12.0, 62.0, lane >= 4u);
           let curb = sidewalkLook(vec3f(0.18), vec3f(55.0, 4.0, 1.8), vec3f(0.0, -0.6, 0.8),
             4.0, vec3f(0.0, 0.0, -1.0), -8.0 * (1.0 + depth) - depth / (64.0 * 0.6), false);
@@ -561,7 +566,7 @@ try {
           let n = surfaceNormal(flags, h.y);
           let p = g.eye - vec3f(0.0, h.x, 0.0);
           let ray = roadRayPoint(p, flags, h.y, ROAD_UNIT);
-          let sun = roadSunPoint(p, flags, h.y, n, f32(cell.y + 1) + g.sea, ROAD_UNIT) + n * 0.6;
+          let sun = roadSunPoint(p, flags, h.y, n, ROAD_UNIT) + n * 0.6;
           let finish = roadFinish(vec2f(640.0), 20.0);
           result[272u + lane] = vec4f(sun.y - p.y, h.z, finish.xy);
           result[lane] = vec4f(h.xy, n.x / n.y, ray.y - g.sea - f32(cell.y + 1));
@@ -662,6 +667,8 @@ try {
       if (!(w[4] > w[5] * 4 && w[8] < w[9] * 1.4)) errors.push('curb paint absent or spread onto the walking lane')
       if (!(w[16] < w[20] * 0.75)) errors.push('slab joint vanished')
       if (!(hits[344 * 4] > hits[345 * 4] * 0.8)) errors.push('slab grid crosses the landing wing')
+      if (![1, 0, 0, 0].every((v, i) => Math.abs(hits[4 * (344 + i) + 3] - v) < 0.001))
+        errors.push('curb shadow lost its reach, crossed a landing or faced away from the sun')
       if (![12, 24].every(i => Math.abs(w[i] - 0.18) < 0.001)) errors.push('paving on the road or beyond the curb strip')
       if (!(w[4 * 15 + 1] < 0)) errors.push('sidewalk applied a new top over a cut')
       for (let i = 0; i < 7; i++) {
@@ -677,7 +684,9 @@ try {
         if (Math.abs(hits[k + 1] + 0.24 / 1.36) > 0.001) errors.push('wrong runoff on a 10% slope')
         if (Math.abs(hits[k + 2] + 0.11) > 0.001 || Math.abs(hits[k + 3] + 0.4) > 0.001)
           errors.push('grate depth or drainage changed crossing the GPU boundary')
-        if (!(bias > t - 4 && bias < 1)) errors.push('sun receiver must clear the surface and stay below a one-cell curb')
+        // The lip now casts its own shadow above. The map tests other
+        // blockers from the same clearance on both sides of a voxel edge.
+        if (!(bias > t - 4 && Math.abs(bias - 1.025) < 0.001)) errors.push('sun receiver lost continuous clearance over the voxel top')
         if (!(hits[4 * i + 3] > 0)) errors.push(`rain or reflection starts inside the original road at sample ${i}`)
       }
       if (hits[28] !== 5 || hits[29] !== -1 || hits[31] !== 0) errors.push('a cut was resurfaced or painted')
