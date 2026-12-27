@@ -1053,12 +1053,42 @@ pub(super) fn residential_partition(depth: i16) -> Option<i16> {
     (depth - WALL - (back + PARTITION) >= 140).then_some(back)
 }
 
+/// The first lobby wing can carry an elevator against its outside wall.
+/// The side windows must also clear the portal projecting 6 q ahead of it.
+fn lobby_shaft(gp: &GroundPlan, z: &GroundZone, front_end: i16) -> Option<[i16; 2]> {
+    (!gp.single_storey && gp.zones[0].a == z.a && z.a[1] - z.a[0] >= 140 && front_end - WALL >= 200)
+        .then_some([front_end - 64, front_end - 4])
+}
+
+const OFFICE_BOOKCASE: i16 = 44;
+
+/// Clear lengths of the outside wall in the reception or waiting room
+/// and the office behind it. A single-storey lobby has no elevator.
+pub(super) fn lobby_window_spans(gp: &GroundPlan, z: &GroundZone, depth: i16) -> Vec<[i16; 2]> {
+    let end = depth - WALL;
+    let back = residential_partition(depth);
+    let front = back.unwrap_or(end);
+    let mut spans = if gp.zones[0].a == z.a {
+        vec![[40, lobby_shaft(gp, z, front).map_or(front, |shaft| shaft[0] - 6)]]
+    } else {
+        // Keep clear of the bookcase by the front corner and the print over the sofa.
+        let picture = (WALL + front) / 2 + 6;
+        vec![[WALL + 50, picture - 20], [picture + 20, front]]
+    };
+    if let Some(o) = back {
+        let start = o + PARTITION;
+        let mid = (start + end) / 2;
+        let half = OFFICE_BOOKCASE / 2 + 1;
+        spans.extend([[start, mid - half], [mid + half, end]]);
+    }
+    spans
+}
+
 /// Formal walkable apartment/office ground lobby (`HouseTrade::Lobby`): reception desk, brass mailboxes,
 /// enclosed elevator shaft core with brushed-bronze doors, and furnished waiting lounge / management rooms.
 fn lobby_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site: &Site) {
     let ceiling = plan.first() - SLAB;
     let taste = |k: u32| (site.choice(800 + k) * 256.0) as u8;
-    let mut placed_elevator = false;
 
     for (idx, z) in gp.zones.iter().enumerate() {
         let a = z.a;
@@ -1089,16 +1119,11 @@ fn lobby_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site: 
             if front.deep() >= 160 {
                 front.set(b, rec_side, front.mid().1 + 16, 4, rec);
             }
-            // Enclosed elevator shaft core + brushed-bronze `elevator_doors` on multi-storey lobbies when space permits.
-            if !gp.single_storey && !placed_elevator && wide >= 140 && front.deep() >= 200 {
+            if let Some(shaft_o) = lobby_shaft(gp, z, front_end) {
                 let shaft_a = if is_left { [a[0] + 4, a[0] + 68] } else { [a[1] - 68, a[1] - 4] };
-                let shaft_o = [front_end - 64, front_end - 4];
-                if shaft_o[0] >= 120 {
-                    b.put(Solid::new(kind(CONCRETE, grey(7)), shaft_a, [y, ceiling], shaft_o).seen(NEAR));
-                    let elev = elevator_doors(b, p.trim, p.gold);
-                    b.stand(elev, f32::from((shaft_a[0] + shaft_a[1]) / 2), f32::from(y), f32::from(shaft_o[0]), 4, false);
-                    placed_elevator = true;
-                }
+                b.put(Solid::new(kind(CONCRETE, grey(7)), shaft_a, [y, ceiling], shaft_o).seen(NEAR));
+                let elev = elevator_doors(b, p.trim, p.gold);
+                b.stand(elev, f32::from((shaft_a[0] + shaft_a[1]) / 2), f32::from(y), f32::from(shaft_o[0]), 4, false);
             }
             let of = cloths(taste(seed_off));
             if wide >= 150 && front.deep() >= 210 {
@@ -1134,7 +1159,7 @@ fn lobby_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site: 
         if let Some(mid_o) = back {
             let rear = Room { a, o: [mid_o + PARTITION, plan.d - WALL], y, high };
             let desk_part = desk(b);
-            let books = bookcase(b, 44, 74, i16::from(taste(seed_off + 11) % 5));
+            let books = bookcase(b, OFFICE_BOOKCASE, 74, i16::from(taste(seed_off + 11) % 5));
             rear.set(b, Side::Back, rear.mid().0, 0, desk_part);
             if rear.deep() >= 120 {
                 rear.set(b, outer_side, rear.mid().1, 0, books);

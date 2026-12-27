@@ -2046,7 +2046,7 @@ impl GroundPlan {
 
     fn with_side_openings(mut self, site: &Site, choices: &HouseChoices) -> Self {
         if choices.ground.side_ground == SideGround::Garages
-            || (choices.ground.side_ground == SideGround::Windows && self.trade == HouseTrade::Stoop)
+            || (choices.ground.side_ground == SideGround::Windows && matches!(self.trade, HouseTrade::Stoop | HouseTrade::Lobby))
         {
             self.side_openings = [LEFT, RIGHT].into_iter()
                 .filter_map(|side| GroundSide::plan(site, choices, &self, side)).collect();
@@ -2128,6 +2128,9 @@ impl GroundSide {
                     }
                     spans
                 }
+                ZoneUse::Trade(HouseTrade::Lobby) if choices.ground.side_ground == SideGround::Windows => {
+                    rooms::lobby_window_spans(gp, &zone, site.depth)
+                }
                 // Ahead of the elevator, or between the shop corner shelves
                 // and the earliest possible stock or prep partition.
                 ZoneUse::Trade(HouseTrade::Lobby) => vec![[44, 120]],
@@ -2172,6 +2175,42 @@ impl GroundSide {
             (low >= y - 8.0 && high <= y + 4.0).then_some((((low + high) * 0.5 + 4.0 - y).abs(), o))
         }).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, o)| o);
         Some(Self { side, zone, vehicle, door, spans })
+    }
+
+    fn lobby_windows(&self, b: &mut Builder, p: &Paint, site: &Site, belt_top: i16, (x, turn): (f32, u8), mode: EffectiveWin) {
+        let back = rooms::residential_partition(site.depth);
+        for &[lo, hi] in &self.spans {
+            // Keep the original spacing on long walls. Even the shortest
+            // office can fit a small sash and its casing beside the shelves.
+            let span = hi - lo;
+            if span < 46 {
+                continue;
+            }
+            let count = ((span + 70) / 140).max(1);
+            let width = (span / count - 18) & !1;
+            // Clear the desk lamp and the waiting room floor lamp. In the
+            // office the bookcase has its own pier, so allow a lower sill.
+            let rise = if back.is_some_and(|o| lo > o) { 36 } else { 64 };
+            for i in 0..count {
+                let o = lo + (i32::from(span) * i32::from(2 * i + 1) / i32::from(2 * count)) as i16;
+                let w = width.min(match mode {
+                    EffectiveWin::VictorianSash => 34,
+                    EffectiveWin::EdwardianSash | EffectiveWin::RecessedSash => 42,
+                    EffectiveWin::Grouped | EffectiveWin::Ribbon => 64,
+                });
+                let grade = site.opening_grade(self.side, o, w / 2 + 9)[1];
+                let sill = (self.zone.floor + rise).max(round4(grade) + 24);
+                let height = (belt_top - 16 - sill).min(56);
+                if height >= 28 {
+                    let win = match mode {
+                        EffectiveWin::VictorianSash => victorian_sash_window(b, p, w, height, 4),
+                        EffectiveWin::EdwardianSash | EffectiveWin::RecessedSash => window(b, p, w, height, 4),
+                        EffectiveWin::Grouped | EffectiveWin::Ribbon => grouped_window(b, p, w, height, 2, 4),
+                    };
+                    b.at(x, f32::from(sill), f32::from(o), turn, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
+                }
+            }
+        }
     }
 
     fn build(&self, b: &mut Builder, p: &Paint, site: &Site, belt_top: i16, (x, turn): (f32, u8), mode: EffectiveWin) {
@@ -3023,7 +3062,7 @@ fn build_explicit_side_ground(
                     }
                 }
             }
-            SideGround::Windows if gp.trade != HouseTrade::Stoop => {
+            SideGround::Windows if !matches!(gp.trade, HouseTrade::Stoop | HouseTrade::Lobby) => {
                 // Clean evenly spaced framed ground-floor residential/office windows honoring slope clearance.
                 for (k, o) in window_centers_in(44, plan.d - 44, 140).into_iter().enumerate() {
                     let g_hi = round4(site.ground_between(side_idx, f32::from(o - 28), f32::from(o + 28))[1]);
@@ -3055,6 +3094,10 @@ fn build_explicit_side_ground(
                     }
                     continue;
                 };
+                if gp.trade == HouseTrade::Lobby && choices.ground.side_ground == SideGround::Windows {
+                    g.lobby_windows(b, p, site, belt_top, (wall_x, turn), choices.window.mode);
+                    continue;
+                }
                 let gh = (belt_top - 14 - g.zone.floor).min(choices.ground.garage_h);
                 if let Some((mid, gw)) = g.vehicle && gh >= 72 {
                     let door = if choices.ground.modern_garage_door {
