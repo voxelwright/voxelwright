@@ -939,3 +939,42 @@ fn a_low_plan_under_a_high_roof_reports_the_usable_storey_and_ignores_a_vent() {
     assert!(cap.above.cells < floor_access::STOREY, "{cap:?}");
     reset();
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_tile_with_the_street_can_supply_one_plan_to_both_sides_of_a_seam() {
+    use admission::SurveyTile;
+    reset();
+    let (raw, row) = survey();
+    let tile = |z| {
+        let mut t = SurveyTile::read(&raw).unwrap();
+        t.0.gz0 = z;
+        let n = (t.0.pw * t.0.pw) as usize;
+        t.0.near = pack::PatchIndex::build(n, |put| {
+            for i in 0..n {
+                put(i, 0);
+            }
+        });
+        t
+    };
+    // The building spans z=200..400. Only the front tile has the
+    // pavement and all the landings, but both have the same outline.
+    let mut rear = tile(390);
+    let front = tile(390 - 640);
+    assert!(rear.fit(row.key, 0, row.roof).is_err());
+    let normal = front.fit(row.key, 0, row.roof).expect("a complete walk from the street");
+    for pair in [[(&rear, 0), (&front, 0)], [(&front, 0), (&rear, 0)]] {
+        let c = SurveyTile::fit_copies(row.key, row.roof, &pair).unwrap();
+        assert_eq!(c.floors, normal.floors);
+        assert_eq!(c.approach, normal.approach);
+        assert_eq!(c.route, normal.route);
+        assert_eq!(c.stair, normal.stair);
+        assert_eq!(c.row, normal.row);
+    }
+    let fit = |tile, index| SurveyTile::fit_copies(row.key, row.roof, &[(&front, 0), (tile, index)]).err();
+    assert_eq!(fit(&rear, 1), Some("missing-row"));
+    rear.0.buildings[0].storey += 4;
+    assert_eq!(fit(&rear, 0), Some("copy-changed"));
+    assert!(SurveyTile::fit_copies(row.key, row.roof, &[(&rear, 0), (&front, 0)]).is_err());
+    reset();
+}

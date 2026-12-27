@@ -127,6 +127,36 @@ impl SurveyTile {
         Ok(Placement(rooms))
     }
 
+    /// A street can be in another tile of this building. Let that tile
+    /// propose the entrance when the primary tile has no usable approach.
+    /// Whichever tile proposes it, replay the record on *every* copy.
+    pub fn fit_copies(key: u64, roof: i32, copies: &[(&Self, usize)]) -> Result<Candidate, &'static str> {
+        let (&(first, row), rest) = copies.split_first().ok_or("missing-row")?;
+        let agree = |c: Candidate| {
+            let layout = first.placement(row, &c.row)?;
+            for &(tile, other) in rest {
+                if tile.placement(other, &c.row)? != layout {
+                    return Err("copy-changed");
+                }
+            }
+            Ok(c)
+        };
+        let reason = match first.fit(key, row, roof) {
+            Ok(c) => return agree(c),
+            Err(e @ ("door" | "footprint" | "blocked-approach" | "no-approach" | "outside-core")) => e,
+            Err(e) => return Err(e),
+        };
+        for &(tile, other) in rest {
+            match tile.fit(key, other, roof).and_then(agree) {
+                Ok(c) if tile.0.holds(c.approach[0], c.approach[1]) => return Ok(c),
+                Ok(_) => (),
+                Err(e @ ("wrong-key" | "missing-row")) => return Err(e),
+                Err(_) => (),
+            }
+        }
+        Err(reason)
+    }
+
     /// A candidate has to fit the real entrance, clear the terrain and
     /// retain headroom throughout the stair, including both landings.
     pub fn fit(&self, key: u64, bi: usize, survey_roof: i32) -> Result<Candidate, &'static str> {
