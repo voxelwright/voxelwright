@@ -130,7 +130,11 @@
     "world.log.people.json": "A file the server writes beside the host's world file.",
     "world.realms/": "A file the server writes beside the host's world file.",
     "world.fine/": "A file the server writes beside the host's world file.",
-    "world.releases/": "A file the server writes beside the host's world file."
+    "world.releases/": "A file the server writes beside the host's world file.",
+    "world.rebuilt/": "A folder the server makes beside the host's world file, with --separate-building-worlds."
+  },
+  "services/deploy/play-server/README.md": {
+    "world.rebuilt/": "A folder the server makes beside its world file, with --separate-building-worlds."
   },
   "AGENTS.md": {
     "feature/": "Branch-name prefix, not a path.",

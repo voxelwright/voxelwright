@@ -51,6 +51,7 @@ The controls and every address option are on [gameplay](../guide/gameplay.md).
 | `--inbox` | `~/.village/engine/inbox` | Where in-game feedback (`/api/feedback`), play-session traces (`/api/session`) and inbox summaries (`/api/inbox`) are kept |
 | `--world` | none | A file that keeps one shared world across restarts |
 | `--realms` | beside the world file | A folder of realms, each a world with its own process |
+| `--separate-building-worlds` | off | With `--world`: a [world of its own](../guide/hosting.md#a-world-for-each-rebuilt-city) for each release with rebuilt buildings and each core. Not with `--realms`. |
 | `--idle` | 300 | Seconds before a realm nobody uses is stopped |
 | `--release` | none | Stand every world on a pinned San Francisco release (a folder, or the address of a `current.json`) |
 | `--release-cache` | `~/.village/engine/world/releases` | Where a fetched release is kept |

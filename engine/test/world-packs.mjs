@@ -6,6 +6,7 @@
 // And a world on a release with rebuilt buildings is replayed on that release only: its file, and each realm's, is bound
 // to it before anything reads or writes them (serve/world-file.mjs `bindRelease`). Such a release is served only by the
 // core and with the files it names (page/building-inputs.ts), from a folder or an address, new world or old or none.
+// A dedicated server with --separate-building-worlds keeps each rebuilt city in its own folder.
 //
 //   node test/world-packs.mjs
 import assert from 'node:assert/strict'
@@ -95,16 +96,27 @@ const ruled = { [`rules-${sha(RULES)}.bin`]: RULES }, rebuilt = { buildings: 1, 
 /** A server's flags: a release (or none: the town), and what it keeps. */
 const flags = (dir, keeps) => [...keeps, ...(dir ? ['--release', dir, '--release-cache', join(scratch, 'kept'), '--arrive', `${X + 1250},${GROUND + 1},${Z + 1250},0`, '--ground-wait', '30000'] : [])]
 /** The server's file: this engine's, or one in a folder of links to it, where Node must go by the links' own places since the core beside them is another. */
-const served = (engine) => engine ? ['--preserve-symlinks', '--preserve-symlinks-main', join(engine, 'serve.mjs')] : ['serve.mjs']
+const served = (engine, main = 'serve.mjs') => engine ? ['--preserve-symlinks', '--preserve-symlinks-main', join(engine, main)] : [main]
+/** Such a folder of links, with no core in it yet. */
+function linked(name) {
+  const repo = join(scratch, name), engine = join(repo, 'engine'), page = join(engine, 'page'), source = join(here, '..')
+  mkdirSync(page, { recursive: true })
+  for (const [from, to] of [[source, repo], [here, engine], [join(here, 'page'), page]]) for (const name of readdirSync(from)) if (!existsSync(join(to, name)) && name !== 'core.wasm') symlinkSync(join(from, name), join(to, name))
+  return { repo, engine, page }
+}
+/** The engine's core, and one that does the same and is another. */
+const cores = () => { const core = readFileSync(join(here, 'page', 'core.wasm')); return [core, Buffer.concat([core, Buffer.from([0, 5, 4]), Buffer.from('next')])] }
+/** A dedicated server asks its own world by its port, so it is given one that is free. */
+const portFor = async (main) => main === 'serve.mjs' ? '0' : new Promise((resolve) => { const s = createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(String(port))) }) })
 /** What a server that must not start says. */
-const refusal = (dir, keeps, engine = null) => new Promise((resolve, reject) => {
-  const server = spawn('node', [...served(engine), '--port', '0', '--reports', '/dev/null', ...flags(dir, keeps)], { cwd: here, stdio: ['ignore', 'pipe', 'pipe'] })
+const refusal = (dir, keeps, engine = null, main = 'serve.mjs') => portFor(main).then((port) => new Promise((resolve, reject) => {
+  const server = spawn('node', [...served(engine, main), '--port', port, '--reports', '/dev/null', ...flags(dir, keeps)], { cwd: here, stdio: ['ignore', 'pipe', 'pipe'] })
   let said = '', started = false
   const late = setTimeout(() => server.kill(), 30_000)
   server.stderr.on('data', (chunk) => { said += chunk })
   server.stdout.on('data', (chunk) => { if (String(chunk).includes('engine page on')) { started = true; server.kill() } })
   server.on('close', (code) => { clearTimeout(late); if (started || code !== 1) reject(new Error(started ? 'the server started' : `the server ended (${code}): ${said}`)); else resolve(said) })
-})
+}))
 /** Every file under a folder: its bytes, and when and as which file they were written. */
 const files = (dir) => Object.fromEntries(readdirSync(dir, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => { const at = join(f.parentPath, f.name), is = statSync(at); return [at.slice(dir.length + 1), `${sha(readFileSync(at))} ${is.mtimeMs} ${is.ino}`] }).sort())
 const markOf = (file) => JSON.parse(readFileSync(`${file}.release.json`, 'utf8'))
@@ -112,16 +124,16 @@ const until = async (ready, what) => { for (const end = Date.now() + 20_000; !(a
 const HOLE = [Math.round(X + 1250), GROUND - 4, Math.round(Z + 1250)]
 /** A server to be asked things; `stop` waits for its files. One still up when a check fails is ended with the test. */
 const up = new Set()
-async function running(dir, keeps, engine = null, cwd = here) {
-  const server = spawn('node', [...served(engine), '--port', '0', '--reports', '/dev/null', ...flags(dir, keeps)], { cwd, stdio: ['ignore', 'pipe', 'inherit'] })
+async function running(dir, keeps, engine = null, main = 'serve.mjs', cwd = here) {
+  const server = spawn('node', [...served(engine, main), '--port', await portFor(main), '--reports', '/dev/null', ...flags(dir, keeps)], { cwd, stdio: ['ignore', 'pipe', 'inherit'] })
   up.add(server)
   const ended = new Promise((resolve) => server.on('exit', (code) => { up.delete(server); resolve(code) }))
   const port = await new Promise((resolve, reject) => { ended.then((code) => reject(new Error(`the server ended (${code})`))); server.stdout.on('data', (chunk) => { const m = /engine page on http:\/\/127\.0\.0\.1:(\d+)/.exec(String(chunk)); if (m) resolve(Number(m[1])) }) })
   const ask = async (path, method = 'GET', body = undefined) => { const r = await fetch(`http://127.0.0.1:${port}${path}`, { method, body: body && JSON.stringify(body) }), t = await r.text(); let is; try { is = JSON.parse(t) } catch { is = t } return { status: r.status, body: is } }
-  const [x, y, z] = HOLE, open = async (at = '') => { const r = await ask(`${at}/world/at?x=${x}&y=${y}&z=${z}`); assert.equal(r.status, 200, JSON.stringify(r.body)); return r.body.material === 0 }
+  const [x0, y, z] = HOLE, open = async (at = '', x = x0) => { const r = await ask(`${at}/world/at?x=${x}&y=${y}&z=${z}`); assert.equal(r.status, 200, JSON.stringify(r.body)); return r.body.material === 0 }
   return {
-    ask, open, fetch: (path) => fetch(`http://127.0.0.1:${port}${path}`),
-    async dig(at = '') { assert.equal(await open(at), false); await ask(`${at}/world/ask`, 'POST', { by: 'check', edit: [0, x, y, z, 3, 0], release: HOLE }); await until(() => open(at), 'the hole was not dug') },
+    url: `http://127.0.0.1:${port}`, ask, open, fetch: (path) => fetch(`http://127.0.0.1:${port}${path}`),
+    async dig(at = '', x = x0) { assert.equal(await open(at, x), false); await ask(`${at}/world/ask`, 'POST', { by: 'check', edit: [0, x, y, z, 3, 0], release: [x, y, z] }); await until(() => open(at, x), 'the hole was not dug') },
     stop: () => { server.kill(); return ended },
   }
 }
@@ -238,10 +250,7 @@ async function boundWorlds() {
   check(true, 'a folder of realms alone is bound the same way, and a realm is looked at again as it is made or woken')
 
   // A core put in place of the server's own while it runs: the worlds of a bound release stay on theirs, an ordinary city's swap as before.
-  const repo = join(scratch, 'repo'), engine = join(repo, 'engine'), page = join(engine, 'page'), source = join(here, '..')
-  mkdirSync(page, { recursive: true })
-  for (const [from, to] of [[source, repo], [here, engine], [join(here, 'page'), page]]) for (const name of readdirSync(from)) if (!existsSync(join(to, name)) && name !== 'core.wasm') symlinkSync(join(from, name), join(to, name))
-  const core = readFileSync(join(here, 'page', 'core.wasm')), next = Buffer.concat([core, Buffer.from([0, 5, 4]), Buffer.from('next')])
+  const { repo, engine, page } = linked('repo'), [core, next] = cores()
   const swapping = join(scratch, 'swapping'); mkdirSync(swapping)
   for (const [on, name] of [[A, 'bound'], [PLAIN, 'plain']]) {
     writeFileSync(join(page, 'core.wasm'), core)
@@ -264,7 +273,7 @@ async function boundWorlds() {
     const work = join(scratch, `${name}-unkept`); mkdirSync(work)
     // (Each folder's own names: the engine's are links, and a walk of them would be the whole checkout.)
     const names = () => [work, scratch, repo, engine, page].map((at) => readdirSync(at).sort()), before = names()
-    s = await running(on, [], engine, work)
+    s = await running(on, [], engine, 'serve.mjs', work)
     const handed = async () => { const got = []; for (const at of ['/page/core.wasm', '/engine/page/core.wasm', `/page/core.wasm?v=${own}`]) { const r = await s.fetch(at); got.push(r.ok ? sha(Buffer.from(await r.arrayBuffer())) : r.status) } return got }
     assert.equal((await s.ask('/realms')).status, 404, 'no realms are kept here')
     assert.deepEqual(await handed(), on === A ? [own, own, own] : [own, own, 410], name)
@@ -405,9 +414,112 @@ async function boundFiles() {
     s = await running(url, ['--world', log]); assert.ok(await s.open()); await s.stop()
     put(moved); assert.match(await refusal(url, ['--world', log]), /was made on release/)
     check(true, 'a world served from an address opens again on the same files, and not on a release with another kerb')
+
+    // Change the file between checking the manifest and opening the world. The fresh kerb forces an uncached request
+    // after the core was checked. Neither the archive key nor the running world may use the new file.
+    const { engine, page } = linked('replaced'), [core, next] = cores(), disk = join(page, 'core.wasm')
+    writeFileSync(disk, core)
+    const freshKerb = releaseWith('fresh-kerb', { 'kerbs.bin': kerbsBytes([{ closed: false, pts: [[X, Z], [X + 80, Z]] }]) })
+    put(freshKerb)
+    const id = JSON.parse(readFileSync(join(freshKerb, 'sf', 'current.json'), 'utf8')).release
+    const swap = (req) => { if (req.url.split('?')[0].endsWith('/kerbs.bin')) writeFileSync(disk, next) }
+    site.on('request', swap)
+    const home = join(work, 'other.log')
+    s = await running(url, ['--world', home, '--separate-building-worlds'], engine)
+    site.off('request', swap)
+    assert.equal(sha(readFileSync(disk)), sha(next))
+    assert.equal((await s.ask('/world/ground')).body.core, OWN)
+    await s.dig(); await s.stop()
+    assert.deepEqual(markOf(join(work, 'other.rebuilt', id, OWN, 'other.log')), { version: 2, release: id, core: OWN })
+    assert.ok(!existsSync(join(work, 'other.rebuilt', id, sha(next))))
+    check(true, 'a changed core on disk cannot replace the one checked at startup or name the archive')
   } finally { site.closeAllConnections(); site.close() }
 }
 const releaseWith = (name, beside) => release(name, { ...ruled, ...beside }, rebuilt)
+
+/** A dedicated server that follows a site from an ordinary city to rebuilt ones and back, told to keep each apart. */
+async function apartWorlds() {
+  const A = release('apart-a', ruled, rebuilt), B = release('apart-b', ruled, rebuilt, 'another survey'), PLAIN = release('apart-plain', {})
+  const idOf = (dir) => JSON.parse(readFileSync(join(dir, 'sf', 'current.json'), 'utf8')).release
+  const { engine, page } = linked('apart-repo'), [core, next] = cores(), put = (bytes) => writeFileSync(join(page, 'core.wasm'), bytes)
+  const C = release('apart-c', ruled, rebuilt, 'survey', 'core', sha(next))
+  const dir = join(scratch, 'apart'), world = join(dir, 'world.log'), password = join(scratch, 'apart-password'), attic = '/realm/attic', FLAG = '--separate-building-worlds'
+  mkdirSync(dir); writeFileSync(password, 'a password\n')
+  const keeps = ['--world', world, '--password-file', password], apart = [...keeps, FLAG], start = (on, how = apart) => running(on, how, engine, 'server.mjs')
+  const door = () => { const { secret, password } = JSON.parse(readFileSync(`${world}.door.json`, 'utf8')); return { secret, password } }
+  const folder = (on, bytes) => join('world.rebuilt', idOf(on), sha(bytes))
+  /** What is kept of one of the worlds, by its folder; the ordinary one's is all but the others and what is the server's own. */
+  const keptOf = (at) => Object.fromEntries(Object.entries(files(dir)).filter(([f]) => at ? f.startsWith(`${at}/`) : !f.startsWith('world.rebuilt/') && !f.startsWith('world.log.door.json')))
+  /** Each world has a hole of its own, in its home and in a realm of the same name. */
+  const homes = [{ on: PLAIN, bytes: core, at: '' }, { on: A, bytes: core, at: folder(A, core) }, { on: B, bytes: core, at: folder(B, core) }, { on: C, bytes: next, at: folder(C, next) }].map((h, i) => ({ ...h, hole: HOLE[0] + i * 20 }))
+  const keepLook = async (s, h) => { const r = await fetch(`${s.url}/world/fine`, { method: 'POST', body: Buffer.from([h.hole & 255, h.hole >> 8 & 255]) }); assert.equal(r.status, 200); h.look = (await r.json()).kept }
+  const holes = async (s, realm) => { const is = []; for (const h of homes) is.push(await s.open(realm, h.hole)); return is }
+  const visit = async (n, first) => {
+    const h = homes[n], others = homes.filter((o) => o !== h).map((o) => [o.at, keptOf(o.at)])
+    put(h.bytes)
+    const s = await start(h.on), only = homes.map((o) => !first && o === h)
+    assert.equal((await s.ask('/world/ground')).body.core, sha(h.bytes))
+    if (first) {
+      assert.deepEqual((await s.ask('/realms')).body.realms.map((r) => r.id), ['home'], 'a new world has no realm of another')
+      assert.deepEqual((await s.ask('/gaps')).body.gaps, [])
+      assert.equal((await s.ask('/realms', 'POST', { by: 'check', name: 'Attic' })).status, 201)
+    }
+    for (const realm of ['', attic]) assert.deepEqual(await holes(s, realm), only, `world ${n}${realm}: what was done in it, and nothing of another's`)
+    if (first) {
+      for (const realm of ['', attic]) await s.dig(realm, h.hole)
+      assert.equal((await s.ask('/world/gap', 'POST', { by: 'check', cannot: [`gap ${n}`] })).status, 201)
+      await keepLook(s, h)
+    }
+    for (const o of homes) if (o.look) assert.equal((await s.ask(`/world/fine/${o.look}`, 'HEAD')).status, o === h ? 200 : 404, 'the finer looks of things are each world\'s own')
+    assert.deepEqual((await s.ask('/gaps')).body.gaps.map((g) => g.cannot[0]), [`gap ${n}`])
+    await s.stop()
+    for (const [at, was] of others) assert.deepEqual(keptOf(at), was, `world ${n}: a file of ${at || 'the ordinary world'} was touched`)
+    if (h.at) for (const f of ['world.log', 'world.realms/attic.log']) assert.deepEqual(markOf(join(dir, h.at, f)), { version: 2, release: idOf(h.on), core: sha(h.bytes) })
+    for (const f of ['world.log', 'world.log.sky.json', 'world.log.gaps.jsonl', 'world.realms/attic.log']) assert.ok(existsSync(join(dir, h.at, f)), `${f} of world ${n}`)
+  }
+
+  // Made as a server without the flag makes it, and with it the very same one.
+  put(core)
+  let s = await start(PLAIN, keeps)
+  assert.equal((await s.ask('/realms', 'POST', { by: 'check', name: 'Attic' })).status, 201)
+  for (const realm of ['', attic]) await s.dig(realm, homes[0].hole)
+  await s.ask('/world/gap', 'POST', { by: 'check', cannot: ['gap 0'] }); await keepLook(s, homes[0]); await s.stop()
+  const words = door()
+  assert.ok(/^[0-9a-f]{64}$/.test(words.secret) && words.password)
+  await visit(0, false)
+  assert.ok(!existsSync(join(dir, 'world.rebuilt')), 'an ordinary city has no folder apart')
+  // What heals in the ordinary world would be put into whichever city opened it.
+  writeFileSync(`${world}.anchors.json`, '{"kept":"ordinary"}')
+  await visit(1, true); await visit(2, true); await visit(3, true)
+  await visit(1, false); await visit(2, false)
+  rmSync(`${world}.anchors.json`)
+  await visit(0, false); await visit(3, false); await visit(0, false)
+  assert.deepEqual(door(), words, 'the key the master knows it by, and its password, are the same throughout')
+  assert.deepEqual(Object.keys(files(dir)).filter((f) => f.includes('.door.json')), ['world.log.door.json'])
+  assert.deepEqual(Object.keys(keptOf('')).filter((f) => f.endsWith('.release.json')), [])
+  check(true, 'a server told to keep them apart has a world for each rebuilt release and core, finds each again, and leaves the ordinary one as it was')
+
+  // Refused, with nothing touched, wherever the ordinary world would be opened on rebuilt buildings or be hidden by the flag.
+  const refused = async (on, how, why, what, main = 'server.mjs', under = dir) => { const before = files(under), said = await refusal(on, how, engine, main); assert.match(said, why, what); assert.deepEqual(files(under), before, `${what}: a file was touched`) }
+  put(next)
+  await refused(A, apart, /this server runs core/, 'a different core cannot make another archive of the same release')
+  put(core)
+  await refused(A, keeps, /holds changes and names no release/, 'without the flag')
+  await refused(A, [...apart, '--realms', join(dir, 'world.realms')], /--separate-building-worlds/, 'one folder of realms for every city', 'serve.mjs')
+  await refused(A, ['--realms', join(dir, 'world.realms'), FLAG], /--separate-building-worlds/, 'realms alone', 'serve.mjs')
+  const own = join(scratch, 'apart-own'), taken = ['--world', join(own, 'world.log')]; mkdirSync(own)
+  s = await start(A, taken); await s.dig(); await s.stop()
+  await refused(A, [...taken, FLAG], /was made on the rebuilt buildings of release/, 'a world on rebuilt buildings where the ordinary one is to be', 'server.mjs', own)
+  // One that is there and says nothing of what it was made on is not taken for a new one.
+  const mark = join(dir, homes[1].at, 'world.log.release.json'), marked = readFileSync(mark)
+  rmSync(mark); await refused(A, apart, /holds changes and names no release/, 'a kept world with no mark'); writeFileSync(mark, marked)
+  // A server from before the flag, which the updater may put back.
+  const code = readFileSync(join(here, 'server.mjs'), 'utf8'), older = code.replace(/'separate-building-worlds': \{ type: 'boolean' \},?/, '')
+  assert.notEqual(older, code); rmSync(join(engine, 'server.mjs')); writeFileSync(join(engine, 'server.mjs'), older)
+  await refused(A, apart, /Unknown option '--separate-building-worlds'/, 'an older server')
+  await refused(PLAIN, apart, /Unknown option '--separate-building-worlds'/, 'an older server on the ordinary city')
+  check(true, 'without the flag, with a server that does not know it, or where it would hide a world, nothing starts and no file is touched')
+}
 
 try {
   // A pack the worker reads and the host does not name is lost without a word: every one of them is named.
@@ -432,5 +544,6 @@ try {
   check(true, 'a rules pack the pointer names that is missing or cut short stops the start')
   await boundWorlds()
   await boundFiles()
+  await apartWorlds()
   console.log(`world-packs: ok (${passed} checks)`)
 } finally { for (const server of up) server.kill('SIGKILL'); rmSync(scratch, { recursive: true, force: true }) }
