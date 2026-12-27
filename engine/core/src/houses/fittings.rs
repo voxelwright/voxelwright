@@ -1799,9 +1799,11 @@ pub fn apartment_alcove(b: &mut Builder, p: &Paint, at: f32, y: f32) {
         b.put(Solid::new(0, [-38, 38], [0, head], [-4, WALL + 1]).fine());
         // Keep the existing tiled threshold and sidewalk lip.
         b.put(Solid::new(kind(CONCRETE, colour(3, 1)), [-28, 28], [-16, 0], [-6, 34]).fine());
+        // Outside the threshold keep the jambs and their plinths within the
+        // lot. On a slope the uphill end can meet the walk above the plinth.
         for x in [-48, 38] {
-            b.put(Solid::new(p.trim, [x, x + 10], [0, head], [-6, WALL]).fine());
-            b.put(Solid::new(p.trim, [x - 2, x + 12], [-24, 18], [-8, INTO]).fine());
+            b.put(Solid::new(p.trim, [x, x + 10], [0, head], [0, WALL]).fine());
+            b.put(Solid::new(p.trim, [x - 2, x + 12], [-24, 18], [0, INTO]).fine());
         }
         // A light reveal returns to the recessed frame. The lintel carries a projecting hood.
         for x in [-40, 38] {
@@ -1810,7 +1812,7 @@ pub fn apartment_alcove(b: &mut Builder, p: &Paint, at: f32, y: f32) {
         // Return the masonry to the door jambs below the glass, framing the walk at street level.
         for x in [-38, 24] {
             b.put(Solid::new(p.shade, [x, x + 14], [0, 25], [0, recess + WALL]).fine());
-            b.put(Solid::new(p.trim, [x, x + 14], [25, 28], [-3, recess + WALL]).fine());
+            b.put(Solid::new(p.trim, [x, x + 14], [25, 28], [0, recess + WALL]).fine());
         }
         b.put(Solid::new(p.trim, [-48, 48], [head, head + 10], [-10, recess + WALL]).fine());
         b.put(Solid::new(p.shade, [-48, 48], [head + 10, head + 13], [-8, INTO]).fine());

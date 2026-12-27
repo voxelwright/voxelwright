@@ -2073,6 +2073,14 @@ fn recessed_apartment_entry_lights_the_stair_between_garages() {
     for (lot, door, sign) in [(site.clone(), 13.75, 1.0), (site.mirrored(), 8.25, -1.0)] {
         let h = make(&lot);
         let at = |x: f32, y: f32, z: i32| material(h.kind_at((door + sign * x, (z as f32 + 0.5) / Q), 2.0 + y, 0.025));
+        // The wide jambs stand outside the original threshold. Their bases
+        // must not put a new obstruction on the sloping public sidewalk.
+        for x in [-1.075, 1.075] {
+            for y in [0.1, 0.6, 1.8] {
+                assert!((-8..0).all(|z| at(x, y, z) == 0), "jamb over the walk at {x}, {y}");
+                assert_ne!(at(x, y, 1), 0, "missing jamb at {x}, {y}");
+            }
+        }
         // Sight lines from the street through both sidelights into the same open hall.
         for x in [-0.75, 0.75] {
             assert!((0..16).all(|z| at(x, 0.5, z) != 0), "open gap below recessed glazing");
