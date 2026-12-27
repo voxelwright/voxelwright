@@ -153,7 +153,7 @@ function audit(b, band, tiles, dir, wasm, binary) {
   })
   const cells = Array.from({ length: w * h }, (_, i) => classes[i] & 8 ? -32768 : data.readInt16LE(i * 2))
   const input = [base, x, z, w, h, verts.length, ...verts.flat(), ...cells, ...neighbours(owners, b)].join(' ')
-  const plans = JSON.parse(execFileSync(binary, [], { input, maxBuffer: 8 << 20 }))
+  const plans = JSON.parse(execFileSync(binary, [], { input, maxBuffer: 10 << 20 }))
   if (!plans.survey) return { ...row, reason: plans.reason }
   const grid = values => ({ w, h, g: Int32Array.from(values, y => y === -32768 ? OFF : y) })
   const source = grid(plans.survey)
@@ -171,17 +171,18 @@ function audit(b, band, tiles, dir, wasm, binary) {
       core.feet_at((x + i % w) * 5 + 2, (z + Math.floor(i / w)) * 5 + 2) - 1)
     row[mode] = measure(source, { w, h, g }, base)
   }
-  for (const family of ['podium', 'crown']) {
-    const { reason, tiers, drawn, check, stable, overlap } = plans[family]
+  for (const method of ['podium', 'crown', 'band']) {
+    const family = method === 'band' ? 'crown' : method
+    const { reason, tiers, drawn, check, stable, overlap } = plans[method]
     if (reason) {
-      row[family] = { reason }
+      row[method === 'band' ? 'alternate' : method] = { reason }
       continue
     }
     const fit = measure(source, grid(drawn), base)
     const report = { fit, check, stable, overlap }
     const reject = family === 'podium' ? refusal({ ...row, ...report }) : crownRefusal({ ...row, ...report })
-    if (!reject) return { ...row, ...report, family, tiers }
-    row[family] = { ...report, reason: reject }
+    if (!reject) return { ...row, ...report, family, method, tiers }
+    row[method === 'band' ? 'alternate' : method] = { ...report, reason: reject }
   }
   return { ...row, reason: row.crown.reason }
 }

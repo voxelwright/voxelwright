@@ -2,7 +2,7 @@
 #[path = "../src/roofs/tiers.rs"]
 mod tiers;
 use std::io::{self, Read};
-use tiers::{Survey, Tier, predict};
+use tiers::{Method, Survey, Tier, predict};
 
 fn parse(line: &str) -> Result<Survey, &'static str> {
     let mut words = line.split_ascii_whitespace();
@@ -109,7 +109,7 @@ fn overlap(model: &[Tier], s: &Survey, other: Option<&[Tier]>) -> f64 {
 
 // Withhold 1 m² patches on three offsets. Count failed refits too. Compare
 // major levels and the plan at the same cuts before and after withholding.
-fn check(s: &mut Survey, model: &[Tier], crown: bool) -> String {
+fn check(s: &mut Survey, model: &[Tier], method: Method) -> String {
     let (mut count, mut raw, mut fitted, mut raw_close, mut fit_close, mut stable) = (0, 0, 0, 0, 0, 0);
     for phase in [0, 20, 40] {
         let mut withheld = Vec::new();
@@ -119,7 +119,7 @@ fn check(s: &mut Survey, model: &[Tier], crown: bool) -> String {
                 s.heights[i] = i16::MIN;
             }
         }
-        if let Ok(other) = s.fit(crown) {
+        if let Ok(other) = s.fit(method) {
             let matched = model.iter().all(|t| {
                 other
                     .iter()
@@ -152,8 +152,8 @@ fn check(s: &mut Survey, model: &[Tier], crown: bool) -> String {
     format!(r#""check":[{count},{raw},{fitted},{raw_close},{fit_close}],"stable":{stable}"#)
 }
 
-fn candidate(s: &mut Survey, crown: bool) -> String {
-    let model = match s.fit(crown) {
+fn candidate(s: &mut Survey, method: Method) -> String {
+    let model = match s.fit(method) {
         Err(e) => return format!(r#"{{"reason":"{e}"}}"#),
         Ok(m) => m,
     };
@@ -165,16 +165,17 @@ fn candidate(s: &mut Survey, crown: bool) -> String {
         r#"{{"tiers":[{}],"drawn":{drawn:?},"overlap":{},{} }}"#,
         plan(&model),
         overlap(&model, s, None),
-        check(s, &model, crown)
+        check(s, &model, method)
     )
 }
 
 fn run(line: &str) -> Result<String, &'static str> {
     let mut s = parse(line)?;
-    let podium = candidate(&mut s, false);
-    let crown = candidate(&mut s, true);
+    let podium = candidate(&mut s, Method::Podium);
+    let crown = candidate(&mut s, Method::Crown);
+    let band = candidate(&mut s, Method::CrownBand);
     Ok(format!(
-        r#"{{"survey":{:?},"podium":{podium},"crown":{crown}}}"#,
+        r#"{{"survey":{:?},"podium":{podium},"crown":{crown},"band":{band}}}"#,
         s.heights
     ))
 }

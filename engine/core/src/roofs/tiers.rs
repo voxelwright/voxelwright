@@ -3,6 +3,13 @@
 type Point = [i32; 2];
 type Ring = Vec<Point>;
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Method {
+    Podium,
+    Crown,
+    CrownBand,
+}
+
 pub struct Survey {
     pub base: i32,
     pub rings: Vec<Ring>,
@@ -303,7 +310,7 @@ impl Survey {
 
     // A crown has one broad deck. Find the most populated two-metre
     // interval and anchor its height to the densest measured deck within it.
-    fn crown_level(&self, indices: &[usize]) -> Result<(i32, i32)> {
+    fn crown_level(&self, method: Method, indices: &[usize]) -> Result<(i32, i32)> {
         let mut y: Vec<_> = indices.iter().map(|&i| i32::from(self.heights[i])).collect();
         y.sort_unstable();
         let (mut first, mut best) = (0, 0..0);
@@ -333,7 +340,12 @@ impl Survey {
             }
         }
         let mid = band[band.len() / 2];
-        let top = if deck.len() * 2 >= band.len() {
+        let top = if method == Method::CrownBand {
+            // For a split band, centre the tolerance interval only as
+            // far as a small adjustment to the observed median allows.
+            mid.clamp(band[band.len() - 1] - 10, band[0] + 10)
+                .clamp(mid - 3, mid + 3)
+        } else if deck.len() * 2 >= band.len() {
             let measured = band[deck.start + deck.len() / 2];
             mid.clamp(measured - 2, measured + 2)
         } else {
@@ -347,7 +359,7 @@ impl Survey {
 
     fn build(
         &self,
-        crown: bool,
+        method: Method,
         indices: &[usize],
         parent: Option<usize>,
         ring: Ring,
@@ -356,8 +368,9 @@ impl Survey {
         if tiers.len() >= MAX_TIERS {
             return Err("too many tiers");
         }
+        let crown = method != Method::Podium;
         let (top, threshold) = if crown {
-            self.crown_level(indices)?
+            self.crown_level(method, indices)?
         } else {
             self.plateau(indices)?
         };
@@ -426,7 +439,7 @@ impl Survey {
                 return Err("weak setback support");
             }
             covered.retain(|&j| high[j]);
-            self.build(crown, &covered, Some(index), child, tiers)?;
+            self.build(method, &covered, Some(index), child, tiers)?;
         }
         Ok(())
     }
@@ -502,13 +515,13 @@ impl Survey {
         Ok(ring)
     }
 
-    pub fn fit(&self, crown: bool) -> Result<Vec<Tier>> {
+    pub fn fit(&self, method: Method) -> Result<Vec<Tier>> {
         let indices: Vec<_> = self.samples().collect();
         let mut tiers = Vec::new();
-        self.build(crown, &indices, None, vec![], &mut tiers)?;
+        self.build(method, &indices, None, vec![], &mut tiers)?;
         // Do not lose a real shaft by averaging it into a wide deck.
         // An entire 2 x 2 m patch wrong by five metres is a different mass.
-        if crown {
+        if method != Method::Podium {
             let mut missed = vec![0; self.heights.len()];
             for &i in &indices {
                 missed[i] = (predict(&tiers, self.centre(i)) - i32::from(self.heights[i])).abs();
@@ -606,7 +619,7 @@ mod tests {
         s.validate(&[]).unwrap();
         assert_eq!(s.samples().count(), 72 * 72 - 16 * 16);
         assert_eq!(
-            s.fit(false),
+            s.fit(Method::Podium),
             Ok(vec![Tier {
                 parent: None,
                 top: 567,
@@ -625,7 +638,7 @@ mod tests {
             }
         });
         s.validate(&[]).unwrap();
-        let t = s.fit(false).unwrap();
+        let t = s.fit(Method::Podium).unwrap();
         assert_eq!(t.len(), 2);
         assert_eq!((t[0].top, t[1].top, t[1].parent), (192, 610, Some(0)));
         assert_eq!(t[1].ring.len(), 4);
@@ -646,7 +659,7 @@ mod tests {
             _ => 218,
         });
         s.validate(&[]).unwrap();
-        let t = s.fit(false).unwrap();
+        let t = s.fit(Method::Podium).unwrap();
         assert_eq!(t.len(), 4);
         let cap = t.iter().find(|t| t.top == 691).unwrap();
         assert_eq!(t[cap.parent.unwrap()].top, 600);
@@ -700,7 +713,7 @@ mod tests {
             }
         });
         s.validate(&[]).unwrap();
-        assert!(s.fit(false).is_err());
+        assert!(s.fit(Method::Podium).is_err());
     }
 
     #[test]
@@ -713,10 +726,10 @@ mod tests {
             }
         });
         s.validate(&[]).unwrap();
-        let model = s.fit(false).unwrap();
+        let model = s.fit(Method::Podium).unwrap();
         assert_eq!(model.len(), 1);
         assert_eq!(model[0].top, 463);
-        assert_eq!(model, s.fit(false).unwrap());
+        assert_eq!(model, s.fit(Method::Podium).unwrap());
     }
 
     #[test]
@@ -738,7 +751,7 @@ mod tests {
             }
         });
         s.validate(&[]).unwrap();
-        let t = s.fit(true).unwrap();
+        let t = s.fit(Method::Crown).unwrap();
         assert!(t[0].ring.is_empty());
         assert_eq!(t.len(), 2);
         assert_eq!(t[0].top, 570);
@@ -749,7 +762,8 @@ mod tests {
     fn crown_cannot_erase_a_lower_wing() {
         let mut s = grid(square(160), |x, _| if x < -200 { 190 } else { 708 });
         s.validate(&[]).unwrap();
-        assert!(s.fit(true).is_err());
+        assert!(s.fit(Method::Crown).is_err());
+        assert!(s.fit(Method::CrownBand).is_err());
     }
 
     #[test]
@@ -757,15 +771,16 @@ mod tests {
         let mut s = grid(square(160), |x, _| if x > 0 { 600 } else { 300 });
         let other = vec![vec![[160, -160], [200, -160], [200, 160], [160, 160]]];
         s.validate(&[other]).unwrap();
-        assert_eq!(s.fit(false).unwrap().len(), 2);
+        assert_eq!(s.fit(Method::Podium).unwrap().len(), 2);
     }
 
     #[test]
     fn parapet_does_not_raise_a_measured_level() {
         let mut s = grid(square(160), |x, z| if x.abs().max(z.abs()) >= 270 { 515 } else { 500 });
         s.validate(&[]).unwrap();
-        let t = s.fit(true).unwrap();
+        let t = s.fit(Method::Crown).unwrap();
         assert_eq!(t.len(), 1);
         assert_eq!(t[0].top, 500);
+        assert_eq!(s.fit(Method::CrownBand).unwrap()[0].top, 503);
     }
 }
