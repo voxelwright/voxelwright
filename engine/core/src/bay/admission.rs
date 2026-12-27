@@ -123,6 +123,9 @@ impl SurveyTile {
             return Err("copy-reserved");
         }
         let mut rooms = Rooms::fit(&self.0, b, row).ok_or("copy-layout")?;
+        if b.crown().is_some_and(|crown| !rooms.clears(crown)) {
+            return Err("copy-roof");
+        }
         rooms.door.for_comparison(b.first);
         Ok(Placement(rooms))
     }
@@ -151,17 +154,15 @@ impl SurveyTile {
         // A distinct shaft can stand far to one side of a podium. Test
         // its centre as well as the default plan's own candidates.
         let mut best = fit(None, survey_roof);
-        if let Some(shape) = b.tower() {
-            for tier in shape.source.tiers.iter().skip(1) {
-                let mid = [0, 1].map(|axis| {
-                    let range = tier.ring.iter().map(|v| v[axis]);
-                    let low = range.clone().min().unwrap();
-                    low + (range.max().unwrap() - low) / 2
-                });
-                let Ok(candidate) = fit(Some(mid), tier.top.min(survey_roof)) else { continue };
-                if best.as_ref().ok().is_none_or(|old| old.floors.len() < candidate.floors.len()) {
-                    best = Ok(candidate);
-                }
+        let shafts = match (b.tower(), b.crown()) {
+            (Some(shape), _) => shape.shafts(),
+            (_, Some(crown)) => crown.cores(),
+            _ => vec![],
+        };
+        for (mid, top) in shafts {
+            let Ok(candidate) = fit(Some(mid), top.min(survey_roof)) else { continue };
+            if best.as_ref().ok().is_none_or(|old| old.floors.len() < candidate.floors.len()) {
+                best = Ok(candidate);
             }
         }
         // Only the native baker searches. Replay the winning integer
@@ -197,6 +198,8 @@ impl SurveyTile {
                     }
                     let cap = if let Some(shape) = b.tower() {
                         shape.stack(x, z, 1).0
+                    } else if let Some(crown) = b.crown() {
+                        crown.lid(x, z, 0.0)
                     } else if let Some(roof) = pack.eval_fitted_roof(bi, x, z, q.far, 1) {
                         roof.roof
                     } else {
@@ -406,51 +409,33 @@ impl SurveyTile {
             if !std::ptr::eq(b, owner) || face.far < 3. || c.hero_n > 0 || !c.bridges.is_empty() || !c.fixtures.is_empty() {
                 return None;
             }
-            let step = pack.adjoining_roof(bi, &face, x, z, roof.roof);
-            let ceiling = roof.ceiling(b, &face).min(step.saturating_add(1));
+            let ceiling = pack.room_ceiling(bi, &face, x, z, &roof);
             Some(RoomColumn { far: face.far, ceiling, roof: roof.roof, stack: roof.stack })
         };
         let columns = (b.low[1]..=b.high[1]).flat_map(|z| (b.low[0]..=b.high[0]).map(move |x| room(x, z))).collect();
         FloorSpace { building: b, columns }
     }
 
-    /// Check every 10 cm column in a hall, flight or landing rectangle.
-    /// A courtyard or a low roof entirely inside it can miss corner tests.
+    /// The lowest ceiling over a hall, flight or landing rectangle.
     fn clearance(&self, bi: usize, p: &plan::Plan, quad: [[f64; 2]; 4]) -> Result<i32, &'static str> {
         let pack = &self.0;
         let b = &pack.buildings[bi];
-        let bounds = [0, 1].map(|axis| {
-            let xs = quad.iter().map(|v| v[axis]);
-            xs.clone().fold(f64::INFINITY, f64::min).floor() as i32..xs.fold(f64::NEG_INFINITY, f64::max).ceil() as i32
-        });
         let mut low = i32::MAX;
-        for z in bounds[1].clone() {
-            for x in bounds[0].clone() {
-                let inside = |i: usize, j: usize| {
-                    let [a, c] = quad[i];
-                    let [dx, dz] = [quad[j][0] - a, quad[j][1] - c];
-                    let u = (f64::from(x) + 0.5 - a) * dx + (f64::from(z) + 0.5 - c) * dz;
-                    0. <= u && u <= dx * dx + dz * dz
-                };
-                if !inside(0, 1) || !inside(0, 3) {
-                    continue;
-                }
-                let c = column(std::slice::from_ref(pack), x, z, 1);
-                let What::In(inside, face, roof, false) = c.what else {
-                    return Err("outside-core");
-                };
-                if !std::ptr::eq(b, inside) {
-                    return Err("neighbour-core");
-                }
-                if c.hero_n > 0 || !c.bridges.is_empty() || !c.fixtures.is_empty() {
-                    return Err("occupied-core");
-                }
-                if c.g > p.floor_y(0).unwrap() + 1 && face.far < 3. {
-                    return Err("high-ground");
-                }
-                let step = pack.adjoining_roof(bi, &face, x, z, roof.roof);
-                low = low.min(roof.ceiling(b, &face)).min(step.saturating_add(1));
+        for [x, z] in plan::columns(quad) {
+            let c = column(std::slice::from_ref(pack), x, z, 1);
+            let What::In(inside, face, roof, false) = c.what else {
+                return Err("outside-core");
+            };
+            if !std::ptr::eq(b, inside) {
+                return Err("neighbour-core");
             }
+            if c.hero_n > 0 || !c.bridges.is_empty() || !c.fixtures.is_empty() {
+                return Err("occupied-core");
+            }
+            if c.g > p.floor_y(0).unwrap() + 1 && face.far < 3. {
+                return Err("high-ground");
+            }
+            low = low.min(pack.room_ceiling(bi, &face, x, z, &roof));
         }
         if low == i32::MAX {
             return Err("empty-core");

@@ -105,6 +105,12 @@ fn sealed_window_at(wx: i32, wy: i32, wz: i32, has_rooms: impl Fn(&Building) -> 
             let g = p.ground(px, pz);
             let roof = if let Some(tower) = b.tower() {
                 tower.stack(px, pz, 1).0.max(g)
+            } else if let Some(crown) = b.crown() {
+                // A setback's own windows are not in the outline's wall.
+                if crown.face(px, pz, 1, b.storey).is_some_and(|f| py > f.foot && f.far < probe.far) {
+                    return None;
+                }
+                crown.elevation_at(px, pz, 1).max(g)
             } else if let Some(ev) = p.eval_fitted_roof(bi, px, pz, probe.far, 1) {
                 ev.roof
             } else {

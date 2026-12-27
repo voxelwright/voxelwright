@@ -1583,7 +1583,7 @@ pub(super) fn emit_pack_fittings(pack: &Pack, out: &mut Vec<(CityPart, PlacedFit
                     let iz = (mz - nz * 4.0).floor() as i32;
                     pack.top(ix, iz).unwrap_or(b.eave_med)
                 };
-                let eave = b.facade_top(eave);
+                let eave = b.facade_top(edge, eave);
                 let top = eave - b.base;
                 if top < 34 && detail & 8 == 0 {
                     continue;

@@ -30,7 +30,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { packFaces } from './codec.mjs'
+import { BANDS, LODS, SIZE, extent, measure, packFaces, sizeOf, wayOf } from './codec.mjs'
 
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
 const FAR = join(homedir(), '.village', 'engine', 'sf', 'far')
@@ -43,13 +43,6 @@ const heroesDir = arg('heroes', join(FAR, 'heroes'))
 // photograph's geotag, and between the two a sliver along the edge had neither the place's faces nor the squares'.
 let [we, wn, wfrom, wto, wfar] = arg('wedge', '551634.8,4183590.6,87,152,3300').split(',').map(Number)
 const E0 = 500_000, N0 = 4_250_000
-
-/** A tile's side, in 10 cm cells: 500 m. */
-export const SIZE = 5000
-/** The least size of a face in each band, metres. */
-export const BANDS = [4, 1, 0]
-/** The sizes a section counts its faces down to, metres: the page draws only those a pixel or so across. */
-export const LODS = [16, 8, 4, 2, 1, 0.5, 0.25]
 
 // ── Sources: every block, its frame, and the tiles it may hold faces of (from its bounds, without reading it) ──
 const blocks = []
@@ -149,17 +142,11 @@ for (const key of [...by.keys()].sort()) {
 }
 for (const key of Object.keys(before?.tiles ?? {})) if (!by.has(key)) for (const r of before.tiles[key]) if (r) rmSync(join(out, r.path), { force: true })
 
-/** A face's corners in its block's cells, its low and high y (10 cm), which way it lies, its two sides. */
-const extent = (w0, w1, w2) => {
-  const x = w0 & 0x7ff, z = (w0 >>> 11) & 0x7ff, lu = w0 >>> 22, lw = w2 & 0x3ff, axis = (w2 >>> 10) & 3
-  const [x0, x1, z0, z1] = axis === 0 ? [x, x + lu, z, z + lw] : axis === 1 ? [x, x + 1, z, z + lw] : [x, x + lu, z, z + 1]
-  return { x0, x1, z0, z1, y0: axis === 0 ? w1 >>> 16 : w1 & 0xffff, y1: w1 >>> 16, axis, lu, lw }
-}
-/** Its size in metres: a top's sides, a wall's length and height. */
-const sizeOf = (e, cell) => e.axis === 0 ? Math.sqrt(e.lu * e.lw) * cell / 10 : Math.sqrt((e.axis === 1 ? e.lw : e.lu) * cell / 10 * Math.max(0.1, (e.y1 - e.y0) / 10))
-
 // ── Packing the changed tiles, a batch at a time (a batch reads each block it needs once) ──
 const BATCH = 48
+/** A landmark's faces are drawn as far as its tile is: a lattice tower 300 m tall is made of thin bars, each one under a
+ * pixel from across the city, that together are what one sees of it. */
+const heroSize = () => LODS[0]
 let faces = 0, bytes = 0
 const words = new Map()
 const wordsOf = (i) => {
@@ -198,9 +185,7 @@ for (let at = 0; at < todo.length; at += BATCH) {
       // The sea is the march's to draw: bare ground no higher than a metre over it is where the lidar had a return off
       // the water (matte.py and bake.py take that for land), and it drew grey bands across the Bay.
       if (b.layer.startsWith('ground') && b.layer !== 'ground-inland' && pos[1] + e.y1 <= 10) continue
-      // A landmark's faces are drawn as far as its tile is: a lattice tower 300 m tall is made of thin bars, each one
-      // under a pixel from across the city, that together are what one sees of it.
-      const size = b.owner === 'hero' ? LODS[0] : sizeOf(e, cell), band = BANDS.findIndex((least) => size >= least)
+      const size = b.owner === 'hero' ? heroSize() : sizeOf(e, cell), band = BANDS.findIndex((least) => size >= least)
       const t = sorted.get(key)[band]
       let l = t.get(i)
       if (!l) t.set(i, (l = []))
@@ -216,28 +201,12 @@ for (let at = 0; at < todo.length; at += BATCH) {
         const b = blocks[i], w = wordsOf(i), { pos, cell, c0, c2 } = b.frame
         // By which way a face looks (1 up, 2 to 5 the walls: a run the eye is behind is not drawn at all), then biggest
         // first, so that a far tile draws a prefix of each run (the site's prepare-city.mjs); the bake's order among equals.
-        const way = (f) => { const w2 = w[f * 5 + 2], axis = (w2 >>> 10) & 3; return axis === 0 ? 1 : 2 + (axis - 1) * 2 + ((w2 >>> 12) & 1) }
-        for (const e of list) e.push(way(e[0]))
+        for (const e of list) e.push(wayOf(w[e[0] * 5 + 2]))
         list.sort((p, q) => p[2] - q[2] || q[1] - p[1] || p[0] - q[0])
-        const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity], run = new Uint32Array(list.length * 5)
-        for (const [k, [f]] of list.entries()) {
-          run.set(w.subarray(f * 5, f * 5 + 5), k * 5)
-          const e = extent(w[f * 5], w[f * 5 + 1], w[f * 5 + 2])
-          lo[1] = Math.min(lo[1], pos[1] + e.y0); hi[1] = Math.max(hi[1], pos[1] + e.y1)
-          for (const px of [e.x0, e.x1]) for (const pz of [e.z0, e.z1]) for (const a of [0, 2]) {
-            const v = pos[a] + (c0[a] * px + c2[a] * pz) * cell
-            lo[a] = Math.min(lo[a], v); hi[a] = Math.max(hi[a], v)
-          }
-        }
-        const runs = []
-        for (let k = 0; k < list.length;) {
-          let end = k
-          while (end < list.length && list[end][2] === list[k][2]) end++
-          const lods = LODS.map((least) => { let n = k; while (n < end && list[n][1] >= least) n++; return n - k })
-          runs.push({ way: list[k][2], start: start + k, count: end - k, lods })
-          k = end
-        }
-        sections.push({ layer: b.layer, pos, cell, c0, c2, uw: b.frame.uw, start, count: list.length, runs, lo: lo.map(Math.floor), hi: hi.map(Math.ceil) })
+        const run = new Uint32Array(list.length * 5)
+        for (const [k, [f]] of list.entries()) run.set(w.subarray(f * 5, f * 5 + 5), k * 5)
+        const { runs, lo, hi } = measure(run, b.frame, start, b.owner === 'hero' ? heroSize : sizeOf)
+        sections.push({ layer: b.layer, pos, cell, c0, c2, uw: b.frame.uw, start, count: list.length, runs, lo, hi })
         chunks.push(run)
         start += list.length
       }
