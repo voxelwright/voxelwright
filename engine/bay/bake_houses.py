@@ -42,7 +42,8 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
-from shapely.geometry import LineString
+from shapely.geometry import LineString, Polygon
+from shapely.strtree import STRtree
 
 import bake_traits as bt
 import house_census as hc
@@ -1110,6 +1111,111 @@ def fit_lot_wings(building, outline_row, *, min_rectangularity=DEFAULT_MIN_RECTA
     if lot is not None:
         return [lot], None
     return None, reason
+
+
+# House::in_lot and fittings::WALL. A shared skin may overlap, but neither
+# neighbour's wall may stand inside the other's rooms. Distances here are dm.
+_PARTY_WALL = 2.0
+
+
+def _lot_polygon(lot):
+    """Footprint after HSE1 turn and quarter-cell rounding, including the subcell origin."""
+    turn = lot["turn"] * 1e-6
+    c, s = math.cos(turn), math.sin(turn)
+    x, z = lot["corner"]
+    w, d = (js_round(lot[k] * 4) / 4 for k in ("width_cells", "depth_cells"))
+    return Polygon([(x + a * c - o * s, z + a * s + o * c) for a, o in ((0, 0), (w, 0), (w, d), (0, d))])
+
+
+def _contact_edge(shape, overlap):
+    """Shallowest enclosing side strip, its outward normal and length of actual contact."""
+    edges = []
+    points = list(shape.exterior.coords)
+    for side, (x, z), (u, v) in zip(("front", "right", "back", "left"), points, points[1:]):
+        length = math.hypot(u - x, v - z)
+        c, s = (u - x) / length, (v - z) / length
+        along = [(px - x) * c + (pz - z) * s for px, pz in overlap.exterior.coords]
+        depth = max((pz - z) * c - (px - x) * s for px, pz in overlap.exterior.coords)
+        edges.append((depth, side, (s, -c), max(along) - min(along)))
+    return min(edges)
+
+
+def _cut_budget(lot, side):
+    """Quarter cells available without changing a street, corner, wing join or stair layout."""
+    if (side not in ("left", "right") or lot.get("wing_count")
+            or "left" in lot["streets"] or "right" in lot["streets"]):
+        return 0
+    width = js_round(lot["width_cells"] * 4)
+    # layout_stair_for switches at 310 and 520. Below 310, preserve room for
+    # the side stair, partition, 2.5 m flat and outer wall (52 + 40 + 5 + 100 + 8).
+    return max(0, width - (520 if width >= 520 else 310 if width >= 310 else 205))
+
+
+def _cut_side(lot, side, quarters):
+    if not quarters:
+        return lot
+    width = js_round((js_round(lot["width_cells"] * 4) - quarters) * 2.5) / 10
+    corner = lot["corner"]
+    if side == "left":
+        corner = [js_round((x + u * quarters / 4) * 10) / 10 for x, u in zip(corner, lot["along"])]
+    toward = [round(x + u * width, 4) for x, u in zip(corner, lot["along"])]
+    dx, dz = (t - x for x, t in zip(corner, toward))
+    length = math.hypot(dx, dz)
+    return dict(lot, corner=corner, toward=toward, width_cells=width, width_m=round(width / 10, 2),
+                along=(dx / length, dz / length), back=(-dz / length, dx / length),
+                turn=js_round(math.atan2(dz, dx) * 1e6))
+
+
+def _fit_shared_boundaries(lots):
+    """Fit opposing residential walls in stable survey order before sampling any ground."""
+    counts = Counter()
+    if not lots:
+        return counts
+    lots.sort(key=lambda lot: (tuple(lot["replaces"]), lot.get("wing_index", 0)))
+    shapes = [_lot_polygon(lot) for lot in lots]
+    pairs = STRtree(shapes).query(shapes, predicate="intersects").T
+    for i, j in sorted((i, j) for i, j in pairs if i < j):
+        a, b = lots[i], lots[j]
+        if a["replaces"] == b["replaces"]:
+            continue
+        overlap = shapes[i].intersection(shapes[j])
+        if overlap.area == 0:
+            continue
+        da, sa, na, la = _contact_edge(shapes[i], overlap)
+        db, sb, nb, lb = _contact_edge(shapes[j], overlap)
+        depth = max(da, db)
+        # Require a wall run and opposed faces within the facade fitter's
+        # 1.2 m projection band. A crossing or a clipped tip is not a party wall.
+        if depth <= _PARTY_WALL:
+            continue
+        if (depth > 12 or min(la, lb) < STREET_SIDE_MIN_CELLS
+                or na[0] * nb[0] + na[1] * nb[1] > -ALIGN_COS_10DEG
+                or sa in a["streets"] or sb in b["streets"]):
+            counts["unmatched"] += 1
+            continue
+
+        # Split the required clearance equally unless one plan runs out of
+        # room. Recheck both ends after cm serialization and quarter-cell load.
+        cap_a, cap_b = _cut_budget(a, sa), _cut_budget(b, sb)
+        # Reserve 2 cm for rounding two subcell origins (including a later
+        # opposite-side cut or a corner turned onto its other street).
+        target = _PARTY_WALL - 0.2
+        need = math.ceil((depth - target) * 4)
+        for total in range(need, min(need + 4, cap_a + cap_b) + 1):
+            qa = min(cap_a, max(total // 2, total - cap_b))
+            aa, bb = _cut_side(a, sa, qa), _cut_side(b, sb, total - qa)
+            pa, pb = _lot_polygon(aa), _lot_polygon(bb)
+            shared = pa.intersection(pb)
+            if shared.area and max(_contact_edge(p, shared)[0] for p in (pa, pb)) > target:
+                continue
+            a.update(aa)
+            b.update(bb)
+            shapes[i], shapes[j] = pa, pb
+            counts["fitted"] += 1
+            break
+        else:
+            counts["constrained"] += 1
+    return counts
 
 
 # ── Step B: Real 9-Knot Ground Profile Sampling ──
@@ -2672,6 +2778,8 @@ def bake_houses(
     eave_vals = []
     rect_vals = []
 
+    plans = []
+    homes = []
     for sname, b in selected:
         bk = hp.key_of(b["id"])
         outline_row = outlines_by_id.get(bk) or outlines_by_id.get(b["id"])
@@ -2684,6 +2792,17 @@ def bake_houses(
             continue
 
         is_protected = sname in prot_splits or bk in prot_id_set or b.get("neighbourhood") in prot_hood_set
+        plans.append((b, bk, outline_row, lots, is_protected))
+        if not is_protected:
+            features = hp.features(b)
+            grammar = grammar_v2_by_key.get(bk) or {}
+            evidence = grammar.get("consensus") or {}
+            if (features["use"] in hp.HOMES and features["shopfront"] == "none"
+                    and not evidence.get("shop_bays") and not evidence.get("awning")):
+                homes.extend(lots)
+
+    boundaries = _fit_shared_boundaries(homes)
+    for b, bk, outline_row, lots, is_protected in plans:
         b_mode = "priors-only" if (mode == "priors-only" or is_protected) else "calibrated"
 
         shared_state = None
@@ -2788,6 +2907,7 @@ def bake_houses(
         "holdout_neighbourhoods": prot_hoods,
         "counts": {
             "candidates": len(selected),
+            "residential_boundaries": sorted_dist(boundaries),
             "fitted": fitted_buildings,
             "wing_records": len(records),
             "multi_wing_buildings": multi_wing_buildings,
