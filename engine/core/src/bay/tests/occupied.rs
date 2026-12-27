@@ -200,6 +200,47 @@ fn a_drive_at_the_middle_moves_the_door_and_core_together_without_cutting_the_ro
     reset();
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_narrow_home_keeps_its_garage_and_gets_a_door_beside_it() {
+    reset();
+    let (mut raw, _) = survey();
+    // 6.4 m of street, with a garage from 2.7 m to 5.7 m. The stair is
+    // too wide to stand straight behind any door that clears it.
+    let at = 64 + 65 * 65 * 2 + 128 * 128 * 4 + 24;
+    for (i, x) in [264i32, 328, 328, 264].into_iter().enumerate() {
+        raw[at + i * 12..at + i * 12 + 4].copy_from_slice(&x.to_le_bytes());
+    }
+    raw[at + 11] |= 4 | 8;
+    let tile = admission::SurveyTile::read(&raw).unwrap();
+    let b = &tile.0.buildings[0];
+    let key = crate::houses::record::key(b.low, b.high);
+    let plan = tile.fit(key, 0, 260).unwrap_or_else(|why| panic!("no way in: {why}"));
+    assert!(plan.floors.len() >= 3);
+    let [x, z] = plan.route[0];
+    assert!((x - 264) < 19, "the door is in the pier beside the garage, not at {x}");
+    assert_ne!(plan.route[2][0], plan.route[1][0], "a hall leads across to the stair");
+    let garage = || (147..165).map(|y| read(264 + 42, y, 202)).collect::<Vec<_>>();
+    let plain = PlaceRules::default().encode_wrl1();
+    stage(&raw);
+    assert_eq!(load(), 1);
+    assert_eq!(rules(&plain), 0);
+    let before = garage();
+    assert!(before.iter().all(|&k| k != 0));
+    let on = [plain.as_slice(), &encode_plans(&[plan.row]).unwrap()].concat();
+    assert_eq!(rules(&on), 0);
+    assert_eq!(garage(), before, "the garage door changed");
+    assert!((1..=20).all(|h| read(x, plan.floors[0] + h, z) == 0));
+    let [u, v] = plan.route[2];
+    for y in plan.floors {
+        assert_ne!(read(u, y, v), 0);
+        assert!((1..=20).all(|h| read(u, y + h, v) == 0));
+    }
+    stage(&raw);
+    assert_eq!(check_building_tile(), 0, "a tile must rebuild the same rooms");
+    reset();
+}
+
 #[test]
 fn deep_uphill_rooms_survive_the_uniform_earth_shortcut_in_both_sector_writers() {
     reset();

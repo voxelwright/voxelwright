@@ -6,6 +6,9 @@ use super::building_rules::{PlanRecord, outline};
 use super::envelope::Rooms;
 use super::*;
 
+/// The least share of a floor that must be open to someone at the stair.
+const REACH: f64 = 0.95;
+
 pub struct SurveyTile(pub(super) Pack);
 
 /// The actual geometry recovered from one tile, with the tile's vertex
@@ -107,7 +110,8 @@ impl SurveyTile {
         }
         let own = &pack.verts[b.first..b.first + b.count];
         let hash = outline(own);
-        let fit = |core, roof| self.try_core(bi, PlanRecord { key, outline: hash, floor: b.base, roof, core });
+        let row = |core, roof| PlanRecord { key, outline: hash, floor: b.base, roof, core };
+        let fit = |core, roof| self.try_core(bi, row(core, roof), None).map(|(c, _)| c);
         // A distinct shaft can stand far to one side of a podium. Test
         // its centre as well as the default plan's own candidates.
         let mut best = fit(None, survey_roof);
@@ -123,6 +127,16 @@ impl SurveyTile {
                     best = Ok(candidate);
                 }
             }
+        }
+        // Only the native baker searches. Replay the winning integer
+        // stair centre or door mark on every copy of this footprint.
+        if best.is_err() && !matches!(best, Err("height"))
+            && let Some(candidate) = plan::alternative_cores(b, own, survey_roof)
+                .into_iter()
+                .find_map(|core| fit(Some(core), survey_roof).ok())
+                .or_else(|| self.search_doors(bi, row(None, survey_roof)))
+        {
+            best = Ok(candidate);
         }
         // The first working door can lead to a staircase under a low
         // courtyard. Prefer another stair if it reaches an extra storey
@@ -164,38 +178,103 @@ impl SurveyTile {
                 }
             }
         }
-        // Only the native baker searches. If a different entrance fits, replay
-        // the winning integer stair centre on every copy of this footprint.
-        if best.is_err() && !matches!(best, Err("height")) {
-            for core in plan::alternative_cores(b, own, survey_roof) {
-                if let Ok(candidate) = fit(Some(core), survey_roof) {
-                    return Ok(candidate);
+        best
+    }
+
+    /// Try doors along the street walls with the stair wherever it fits behind
+    /// them. The tallest climb wins, then the first door of `door_marks`.
+    fn search_doors(&self, bi: usize, row: PlanRecord) -> Option<Candidate> {
+        let b = &self.0.buildings[bi];
+        let own = &self.0.verts[b.first..b.first + b.count];
+        let mut best: Option<Candidate> = None;
+        let mut since = 0;
+        for marks in plan::door_marks(b, own, row.roof) {
+            // A door uphill can cost a storey, and so can a low roof over the
+            // stair. Look a dozen doors further for one that has them all.
+            since += usize::from(best.is_some());
+            if since > 12 {
+                break;
+            }
+            let mut tried = Vec::new();
+            // The first nine leave an aisle round the stair. If one finds no
+            // room for that, none does. The rest are for tighter lots.
+            'door: for half in marks.chunks(9) {
+                let mut found = Vec::new();
+                for &mark in half {
+                    match self.try_core(bi, PlanRecord { core: Some(mark), ..row }, Some(&mut tried)) {
+                        Ok(fit) => found.push(fit),
+                        Err("footprint") => break,
+                        Err("no-approach" | "door" | "blocked-approach") => break 'door,
+                        _ => (),
+                    }
                 }
+                found.sort_by_key(|(c, _)| std::cmp::Reverse((c.floors.len(), c.banks)));
+                found.retain(|(c, _)| best.as_ref().is_none_or(|old| old.floors.len() < c.floors.len()));
+                // The stair can stand across a narrow lot. Walk each kind of
+                // floor before trusting it.
+                let open = |(c, p): &(Candidate, plan::Plan)| (0..c.floors.len().min(2)).all(|n| self.reach(b, p, n as i32) >= REACH);
+                let Some((c, _)) = found.into_iter().find(open) else { continue };
+                if c.floors.len() > plan::storeys(b, own, b.base, row.roof) {
+                    return Some(c);
+                }
+                (best, since) = (Some(c), 0);
+                break;
             }
         }
         best
     }
 
-    fn walk(&self, bi: usize, x: i32, z: i32) -> Option<i32> {
+    /// Whether a player 1.9 m tall passes under everything that grows over a
+    /// column. Leaves over a pavement are no wall.
+    fn under_trees(&self, c: &Column<'_>, x: i32, z: i32) -> bool {
+        let crown = |foot: i32, lower: Option<[i32; 2]>, trunk: Option<[i32; 2]>| {
+            [lower, trunk].into_iter().flatten().fold(foot, |low, span| low.min(span[0]))
+        };
+        let palm = |p: &PalmColumn| {
+            let trunk = (p.trunk_lo <= p.trunk_hi).then_some(p.trunk_lo);
+            let fronds = p.fronds[..usize::from(p.frond_n)].iter().map(|f| f.lo);
+            fronds.chain(trunk).min().map_or(i32::MAX, i32::from)
+        };
+        let low = match &c.what {
+            What::Crown { foot, lower, trunk, .. } | What::By(.., Some(TreeWhat::Crown { foot, lower, trunk, .. })) => crown(*foot, *lower, *trunk),
+            What::Palm(p) | What::By(.., Some(TreeWhat::Palm(p))) => palm(p),
+            _ => i32::MAX,
+        };
+        low > c.g + c.kerb + 21
+            && (!self.0.has_stem_near(x, z, c.g + 5)
+                || self.0.trunks.iter().all(|t| {
+                    let ([dx, dz], reach) = ([x - t[0], z - t[1]], (t[3] & 255) + 1);
+                    c.g + 5 > t[2] + 8 || dx * dx + dz * dz > reach * reach
+                }))
+    }
+
+    /// The last solid cell of the way at a column, or None if nobody walks
+    /// there. `shade` allows a clear path below branches and fronds. The plain
+    /// search keeps clear of every tree, and so keeps the doors it has chosen.
+    fn walk(&self, bi: usize, x: i32, z: i32, shade: bool) -> Option<i32> {
         let p = &self.0;
         p.cell(x, z)?;
         let c = column(std::slice::from_ref(p), x, z, 1);
-        if !c.fixtures.is_empty() || p.has_stem_near(x, z, c.g + 5) {
+        if !c.fixtures.is_empty() || if shade { !self.under_trees(&c, x, z) } else { p.has_stem_near(x, z, c.g + 5) } {
             return None;
         }
         match c.what {
             What::In(b, _, _, false) if std::ptr::eq(b, &p.buildings[bi]) => return Some(c.g),
             What::By(b, ..) if std::ptr::eq(b, &p.buildings[bi]) => (),
-            What::Open if p.building_idx(x, z).is_none_or(|(other, q)| other == bi && !q.inside) => (),
+            What::Crown { .. } | What::Palm(_) if !shade => return None,
+            What::Open | What::Crown { .. } | What::Palm(_) if p.building_idx(x, z).is_none_or(|(other, q)| other == bi && !q.inside) => (),
             _ => return None,
         }
         matches!(p.surface(x, z).0 & 7, PAVEMENT | YARD).then_some(c.g + c.kerb)
     }
 
-    fn try_core(&self, bi: usize, mut row: PlanRecord) -> Result<Candidate, &'static str> {
+    /// `tried` holds the stairs already refused or taken behind one marked
+    /// door. Without it the row must name a stair, not a door.
+    fn try_core(&self, bi: usize, mut row: PlanRecord, mut tried: Option<&mut Vec<[i32; 5]>>) -> Result<(Candidate, plan::Plan), &'static str> {
         let pack = &self.0;
         let b = &pack.buildings[bi];
         let verts = &pack.verts[b.first..b.first + b.count];
+        let shade = tried.is_some();
         // Changing the floor can move the entrance. Re-evaluate both
         // together and refuse an oscillating choice.
         for _ in 0..6 {
@@ -203,6 +282,9 @@ impl SurveyTile {
                 return Err("height");
             }
             let plan = plan::fit(b, verts, row.floor, row.roof, row.core).ok_or("footprint")?;
+            if !shade && row.core.is_some_and(|core| core != plan.stair_centre()) {
+                return Err("footprint");
+            }
             let (side, at) = plan.entrance();
             let end = if verts[side][2] & 4 != 0 || side + 1 == verts.len() { 0 } else { side + 1 };
             let [dx, dz] = [0, 1].map(|i| f64::from(verts[end][i] - verts[side][i]));
@@ -217,7 +299,7 @@ impl SurveyTile {
                 out = out.map(|v| -v);
             }
             let [x, z] = point(out, 3.);
-            let street = self.walk(bi, x, z).ok_or("no-approach")?;
+            let street = self.walk(bi, x, z, shade).ok_or("no-approach")?;
             // Only the retaining wall and sill meet the exterior terrain.
             // The lobby continues at this elevation into the uphill bank.
             let floor = (0..5)
@@ -230,8 +312,16 @@ impl SurveyTile {
                 row.floor = floor;
                 continue;
             }
+            if let Some(tried) = &mut tried {
+                let [x, z] = plan.stair_centre();
+                let same = [x, z, at[0], at[1], row.roof];
+                if tried.contains(&same) {
+                    return Err("tried");
+                }
+                tried.push(same);
+            }
             let rooms = Rooms::fit(pack, b, &row).ok_or("door")?;
-            if !rooms.door.connects(|x, z| self.walk(bi, x, z)) {
+            if !rooms.door.connects(|x, z| self.walk(bi, x, z, shade)) {
                 return Err("blocked-approach");
             }
             let p = &rooms.plan;
@@ -255,9 +345,17 @@ impl SurveyTile {
             }
             let route = p.route();
             let approach = point(out, 12. + 2. * f64::from((floor - street).max(0)));
-            return Ok(Candidate { row, floors, approach, route, stair: p.stair_centre(), banks: p.room_count() });
+            let found = Candidate { row, floors, approach, route, stair: p.stair_centre(), banks: p.room_count() };
+            return Ok((found, rooms.plan));
         }
         Err("grade-cycle")
+    }
+
+    fn reach(&self, b: &Building, p: &plan::Plan, floor: i32) -> f64 {
+        p.reach(floor, b.low, b.high, |x, z| {
+            let q = self.0.probe(b, x, z);
+            q.inside.then_some(q.far)
+        })
     }
 
     /// Check every 10 cm column in a hall, flight or landing rectangle.

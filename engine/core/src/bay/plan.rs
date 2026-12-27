@@ -8,6 +8,11 @@ const WALL: Kind = kind(PLASTER, grey(2));
 pub(super) const CLEAR: i32 = 24;
 const LANDING: f64 = 14.0;
 const ROOM: f64 = 32.0;
+/// A stored centre nearer than this to a street wall marks a door in it. No
+/// stair can stand there, so the two readings never meet.
+const MARK: f64 = 18.0;
+/// The nearest a door's middle comes to either end of its wall.
+const JAMB: f64 = 11.0;
 
 type Point = [f64; 2];
 
@@ -157,14 +162,125 @@ pub(super) fn alternative_cores(b: &Building, verts: &[[i32; 3]], roof: i32) -> 
     cores
 }
 
+/// Doors for the offline search to try where the stair cannot stand behind a
+/// clear stretch of wall. Walls with a recorded entry come first, then the
+/// longest, and on each the places nearest its painted door. A row holds the
+/// marks for one door: each decimetre of depth is another way to place the
+/// stair (`shaft`), so the rules still carry one point.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn door_marks(b: &Building, verts: &[[i32; 3]], roof: i32) -> Vec<[[i32; 2]; MARK as usize]> {
+    let Some(outer) = verts.split_inclusive(|v| v[2] & 4 != 0).next() else { return Vec::new() };
+    let mut walls = fronts(outer);
+    walls.sort_by_key(|f| outer[f.side][2] >> 24 & 8 == 0);
+    let mut doors = Vec::new();
+    for Front { side, edge, len } in walls {
+        let p = Probe { looks: outer[side][2], side: (b.first + side) as u32, long: len as f32, ..Default::default() };
+        let portal = super::stoop_spec(b, &p, roof - b.base)
+            .map_or_else(|| super::frontage::paired_entry(len as f32), |v| v.center);
+        let n = ((len - 2. * JAMB) / 3.).ceil().clamp(1., 48.);
+        let mut along: Vec<f64> = (0..=n as i32).map(|i| JAMB + (len - 2. * JAMB) * f64::from(i) / n).collect();
+        along.sort_by(|a, c| (a - f64::from(portal)).abs().total_cmp(&(c - f64::from(portal)).abs()));
+        // On a skew wall the column under a point can lie in the next row.
+        let mark = |u: f64, way: usize| {
+            let [x, z] = edge.column(u, way as f64 + 0.5);
+            let off = |at: &[i32; 2]| {
+                let [v, d] = edge.local(at.map(|i| f64::from(i) + 0.5));
+                (d.floor() != way as f64, (v - u).abs())
+            };
+            (0..9)
+                .map(|i| [x + i % 3 - 1, z + i / 3 - 1])
+                .min_by(|a, c| off(a).partial_cmp(&off(c)).unwrap())
+                .unwrap()
+        };
+        doors.extend(along.into_iter().map(|u| std::array::from_fn(|way| mark(u, way))));
+    }
+    doors
+}
+
+/// The floors over the entrance if the roof held its height everywhere.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn storeys(b: &Building, verts: &[[i32; 3]], floor: i32, roof: i32) -> usize {
+    let Some(outer) = verts.split_inclusive(|v| v[2] & 4 != 0).next() else { return 0 };
+    let over = |f: Front| levels(b, &Probe { looks: outer[f.side][2], ..Default::default() }, floor, roof);
+    fronts(outer).into_iter().filter_map(over).map(|(_, _, top)| top as usize).max().unwrap_or(0)
+}
+
 fn flight_run(floor_y: i32, first: i32, pitch: i32, top: i32) -> i32 {
     // Equal tread boundaries on every tier keep the vertical gap at least
     // the smaller floor pitch even when the entrance storey is taller.
     if top > 0 { 4 * (((first - floor_y).max(pitch) + 3) / 4) } else { 0 }
 }
 
+/// One street wall of the outer ring, measured from its first corner.
+struct Front {
+    side: usize,
+    edge: Frame,
+    len: f64,
+}
+
+/// Every street wall a door fits in, the longest first.
+fn fronts(outer: &[[i32; 3]]) -> Vec<Front> {
+    let area: f64 = edges(outer).map(|(_, [x, z], [a, b])| x * b - z * a).sum();
+    let mut fronts: Vec<_> = edges(outer)
+        .filter(|(i, _, _)| area != 0. && outer[*i][2] & 2 != 0)
+        .map(|(side, a, c)| {
+            let (dx, dz) = (c[0] - a[0], c[1] - a[1]);
+            let len = (dx * dx + dz * dz).sqrt();
+            let along = [dx / len, dz / len];
+            let inward = [-along[1] * area.signum(), along[0] * area.signum()];
+            Front { side, edge: Frame { origin: a, along, inward }, len }
+        })
+        .filter(|f| f.len >= 22.)
+        .collect();
+    fronts.sort_by(|a, b| b.len.total_cmp(&a.len));
+    fronts
+}
+
+/// Where the flights start for a door at `door` along its wall. `way` orders
+/// the search: from the street, the rear or the middle, and in each row from
+/// the door or from either end. From 9 up it may take a place that leaves no
+/// aisle round the stair. Then the caller has to prove that the rooms
+/// connect (`Plan::reach`). All lengths are in the wall's own frame.
+fn shaft(lot: &[(Point, Point)], side: usize, door: f64, run: i32, way: usize) -> Option<Point> {
+    let reach = |axis: usize| {
+        lot.iter().fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], (p, _)| [lo.min(p[axis]), hi.max(p[axis])])
+    };
+    let ([low, high], [_, back]) = (reach(0), reach(1));
+    let steps = |from: f64, to: f64| (0..).map(move |i| from + 4. * f64::from(i)).take_while(move |&v| v <= to);
+    let mut deep: Vec<f64> = steps(19., back - 19. - f64::from(run)).collect();
+    match way / 3 % 3 {
+        0 => (),
+        1 => deep.reverse(),
+        _ => {
+            let mid = (back - f64::from(run)) * 0.5;
+            deep.sort_by(|a, b| (a - mid).abs().total_cmp(&(b - mid).abs()));
+        }
+    }
+    // Rows start from the door so that its own hall is always one of them.
+    let first = door - 4. * ((door - low - 19.) / 4.).floor();
+    let mut across: Vec<f64> = steps(first, high - 19.).collect();
+    match way % 3 {
+        0 => across.sort_by(|a, b| (a - door).abs().total_cmp(&(b - door).abs())),
+        1 => (),
+        _ => across.reverse(),
+    }
+    let mut local = Vec::with_capacity(lot.len());
+    for &z in &deep {
+        for &x in &across {
+            local.clear();
+            local.extend(lot.iter().map(|(a, b)| ([a[0] - x, a[1] - z], [b[0] - x, b[1] - z])));
+            let at = [door - x, -z];
+            if stands(&local, side, at, run) && (way >= 9 || passes(&local, run)) {
+                return Some([x, z]);
+            }
+        }
+    }
+    None
+}
+
 /// Use only this building's vertex slice, starting at local side zero.
-/// A supplied stair centre is binding. The caller checks local roof heights.
+/// A supplied stair centre is binding, and so is a door marked in a wall.
+/// The caller checks local roof heights.
 pub(super) fn fit(
     b: &Building,
     verts: &[[i32; 3]],
@@ -176,20 +292,24 @@ pub(super) fn fit(
         return None;
     }
     let outer = verts.split_inclusive(|v| v[2] & 4 != 0).next()?;
-    let area: f64 = edges(outer).map(|(_, [x, z], [a, b])| x * b - z * a).sum();
-    if area == 0. {
-        return None;
+    let mut fronts = fronts(outer);
+    let centre = core.map_or_else(
+        || std::array::from_fn(|i| (b.low[i] as f64 + b.high[i] as f64) * 0.5),
+        |v| v.map(|x| x as f64 + 0.5),
+    );
+    let mut mark = None;
+    if core.is_some() {
+        for (i, f) in fronts.iter().enumerate() {
+            let [u, d] = f.edge.local(centre);
+            if (0.0..=f.len).contains(&u) && (0.0..mark.map_or(MARK, |(_, _, old)| old)).contains(&d) {
+                mark = Some((i, u, d));
+            }
+        }
     }
-    let mut fronts: Vec<_> = edges(outer)
-        .filter(|(i, _, _)| outer[*i][2] & 2 != 0)
-        .map(|(i, a, c)| {
-            let (dx, dz) = (c[0] - a[0], c[1] - a[1]);
-            (i, a, c, (dx * dx + dz * dz).sqrt())
-        })
-        .filter(|e| e.3 >= 22.)
-        .collect();
-    fronts.sort_by(|a, b| b.3.total_cmp(&a.3));
-    for (side, a, c, len) in fronts {
+    if let Some((i, _, _)) = mark {
+        fronts = vec![fronts.swap_remove(i)];
+    }
+    for Front { side, edge, len } in fronts {
         let front = Probe {
             looks: outer[side][2],
             ..Default::default()
@@ -198,17 +318,28 @@ pub(super) fn fit(
             continue;
         };
         let run = flight_run(floor_y, first, pitch, top);
-        let along = [(c[0] - a[0]) / len, (c[1] - a[1]) / len];
-        let inward = [-along[1] * area.signum(), along[0] * area.signum()];
-        let edge = Frame {
-            origin: a,
-            along,
-            inward,
+        let done = |frame, door, (front, rear)| Plan {
+            frame,
+            side,
+            door,
+            ground: floor_y,
+            first,
+            pitch,
+            top,
+            roof: roof_y,
+            run,
+            front,
+            rear,
         };
-        let centre = core.map_or_else(
-            || std::array::from_fn(|i| (b.low[i] as f64 + b.high[i] as f64) * 0.5),
-            |v| v.map(|x| x as f64 + 0.5),
-        );
+        if let Some((_, u, d)) = mark {
+            let lot: Vec<_> = edges(verts).map(|(_, a, b)| (edge.local(a), edge.local(b))).collect();
+            let u = u.clamp(JAMB, len - JAMB);
+            let [x, z] = shaft(&lot, side, u, run, d as usize)?;
+            let frame = Frame { origin: edge.world(x, z), ..edge };
+            let door = [u - x, -z];
+            let local: Vec<_> = edges(verts).map(|(_, a, b)| (frame.local(a), frame.local(b))).collect();
+            return Some(done(frame, door, banks(&local, door[0])));
+        }
         let [u, d] = edge.local(centre);
         let half = run as f64 * 0.5;
         let near = half + 19.;
@@ -227,67 +358,55 @@ pub(super) fn fit(
                 origin: edge.world(x, z - half),
                 ..edge
             };
-            let door = [x.clamp(11., len - 11.) - x, half - z];
+            let door = [x.clamp(JAMB, len - JAMB) - x, half - z];
             let local: Vec<_> = edges(verts)
                 .map(|(_, a, b)| (frame.local(a), frame.local(b)))
                 .collect();
             let Some((front, rear)) = layout(&local, side, door, run) else {
                 continue;
             };
-            return Some(Plan {
-                frame,
-                side,
-                door,
-                ground: floor_y,
-                first,
-                pitch,
-                top,
-                roof: roof_y,
-                run,
-                front,
-                rear,
-            });
+            return Some(done(frame, door, (front, rear)));
         }
     }
     None
 }
 
-fn layout(
-    edges: &[(Point, Point)],
-    side: usize,
-    [u, d]: Point,
-    run: i32,
-) -> Option<([i32; 2], [i32; 2])> {
-    // Prove inside by even-odd crossing at (0,0), then check the entire
-    // stair, the lateral landing and the straight approach to one edge.
+fn layout(edges: &[(Point, Point)], side: usize, door: Point, run: i32) -> Option<([i32; 2], [i32; 2])> {
+    (stands(edges, side, door, run) && passes(edges, run)).then(|| banks(edges, door[0]))
+}
+
+/// Prove inside by even-odd crossing at (0,0), then check the entire stair,
+/// the lateral landing and the straight approach to one edge.
+fn stands(edges: &[(Point, Point)], side: usize, [u, d]: Point, run: i32) -> bool {
     let inside = edges
         .iter()
         .filter(|&&([x, z], [a, b])| (z > 0.) != (b > 0.) && x - z * (a - x) / (b - z) > 0.)
         .count()
         % 2
         == 1;
-    if !inside
-        || !clear(edges, [-19., 19.], [-18., run as f64 + 19.], None)
-        || !clear(
+    inside
+        && clear(edges, [-19., 19.], [-18., run as f64 + 19.], None)
+        && clear(
             edges,
             [(u - 10.).min(-19.), (u + 10.).max(19.)],
             [-18., 4.],
             None,
         )
-        || !clear(edges, [u - 10., u + 10.], [d - 0.1, -4.], Some(side))
-    {
-        return None;
-    }
-    // A well can fit while sealing off the back of a narrow lot. Require
-    // a 12 dm aisle outside one shaft wall and around the rear, with shell
-    // clearance. The room banks start outside this aisle at |u| = 27.
-    if run > 0
-        && ![[-31., 19.], [-19., 31.]]
+        && clear(edges, [u - 10., u + 10.], [d - 0.1, -4.], Some(side))
+}
+
+/// A well can fit while sealing off the back of a narrow lot. Require
+/// a 12 dm aisle outside one shaft wall and around the rear, with shell
+/// clearance. The room banks start outside this aisle at |u| = 27.
+fn passes(edges: &[(Point, Point)], run: i32) -> bool {
+    run == 0
+        || [[-31., 19.], [-19., 31.]]
             .into_iter()
             .any(|span| clear(edges, span, [-18., run as f64 + 32.], None))
-    {
-        return None;
-    }
+}
+
+/// Rooms beside the approach at `u` and beside the stair.
+fn banks(edges: &[(Point, Point)], u: f64) -> ([i32; 2], [i32; 2]) {
     // Grow whole rooms only. Each opens onto the approach or onto a side
     // aisle that meets the landing. Leave irregular remnants open.
     let bank = |origin: f64, sign: f64, start: f64, dir: f64, width: f64| {
@@ -304,10 +423,10 @@ fn layout(
         n
     };
     let sides = [-1., 1.];
-    Some((
+    (
         sides.map(|sign| bank(u, sign, -LANDING, -1., 38.)),
         sides.map(|sign| bank(0., sign, 0., 1., 57.)),
-    ))
+    )
 }
 
 impl Plan {
@@ -353,6 +472,41 @@ impl Plan {
     #[cfg(any(test, not(target_arch = "wasm32")))]
     pub(super) fn stair_centre(&self) -> [i32; 2] {
         self.frame.column(0., self.run as f64 * 0.5)
+    }
+
+    /// Of the places on a floor with 70 cm of clear width, the share a player
+    /// can walk to from the stair without squeezing through less. `far` is a
+    /// column's distance from the walls, or None outside this building.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn reach(&self, floor: i32, low: [i32; 2], high: [i32; 2], far: impl Fn(i32, i32) -> Option<f32>) -> f64 {
+        let Some(y) = self.floor_y(floor) else { return 0. };
+        let [w, h] = [0, 1].map(|i| (high[i] - low[i] + 1).max(1) as usize);
+        let at = |x: i32, z: i32| {
+            let [i, j] = [x - low[0], z - low[1]];
+            ((0..w as i32).contains(&i) && (0..h as i32).contains(&j)).then(|| j as usize * w + i as usize)
+        };
+        let columns = || (low[1]..=high[1]).flat_map(|z| (low[0]..=high[0]).map(move |x| (x, z)));
+        let open: Vec<bool> = columns()
+            .map(|(x, z)| {
+                far(x, z).is_some_and(|far| {
+                    far >= 3. && self.cell(x, y, z, 1, far) == Some(DECK) && self.cell(x, y + 9, z, 1, far) == Some(0)
+                })
+            })
+            .collect();
+        let mut free: Vec<bool> = columns()
+            .map(|(x, z)| (z - 3..=z + 3).all(|k| (x - 3..=x + 3).all(|i| at(i, k).is_some_and(|n| open[n]))))
+            .collect();
+        let all = free.iter().filter(|&&v| v).count();
+        let [x, z] = self.route()[2];
+        let mut next = vec![(x, z)];
+        let mut found = 0;
+        while let Some((x, z)) = next.pop() {
+            if at(x, z).is_some_and(|n| std::mem::take(&mut free[n])) {
+                found += 1;
+                next.extend([(x - 1, z), (x + 1, z), (x, z - 1), (x, z + 1)]);
+            }
+        }
+        found as f64 / all.max(1) as f64
     }
 
     /// The two legs from the inside edge of the sill to the landing.
@@ -816,6 +970,63 @@ mod tests {
             ] {
                 assert!(seen.contains(&p.frame.column(u, d)));
             }
+        }
+    }
+    /// Columns are 10 cm from the wall outwards for a rectangle on the origin.
+    fn within(half: [i32; 2], x: i32, z: i32) -> Option<f32> {
+        let edge = (x + half[0]).min(half[0] - 1 - x).min(z + half[1]).min(half[1] - 1 - z);
+        (edge >= 0).then_some(edge as f32 + 0.5)
+    }
+
+    #[test]
+    fn a_door_marked_in_the_wall_stays_there_and_the_stair_moves() {
+        let b = building();
+        let mut stairs = std::collections::HashSet::new();
+        for way in 0..MARK as i32 {
+            // The wall runs along z = -96. The garage would take its middle.
+            let p = fit(&b, &BLOCK, -10, 86, Some([-66, -96 + way])).expect("a deep block has room behind any door");
+            assert_eq!(p.entrance(), (0, [-66, -96]), "way {way}");
+            assert_eq!(p.top_floor(), 2);
+            stairs.insert(p.stair_centre());
+            walk(&p, rectangular);
+            if way < 9 {
+                for floor in 0..=p.top_floor() {
+                    assert!(p.reach(floor, b.low, b.high, rectangular) > 0.95, "way {way} floor {floor}");
+                }
+            }
+        }
+        assert!(stairs.len() >= 8, "the depth of a mark chooses among real alternatives");
+    }
+
+    #[test]
+    fn a_stair_across_a_narrow_lot_must_stand_at_the_back() {
+        let mut b = building();
+        let half = [22, 96];
+        (b.low, b.high) = ([-22, -96], half);
+        let lot = [[-22, -96, 3], [22, -96, 0], [22, 96, 0], [-22, 96, 4]];
+        let open = |p: &Plan| {
+            (0..=p.top_floor()).map(|n| p.reach(n, b.low, b.high, |x, z| within(half, x, z))).fold(1., f64::min)
+        };
+        // No aisle fits, so none of the first nine offers one.
+        assert!((0..9).all(|way| fit(&b, &lot, -10, 86, Some([0, -96 + way])).is_none()));
+        let front = fit(&b, &lot, -10, 86, Some([0, -96 + 9])).unwrap();
+        assert!(open(&front) < 0.6, "it walls off the rooms behind it");
+        let back = fit(&b, &lot, -10, 86, Some([0, -96 + 12])).unwrap();
+        assert!(open(&back) > 0.95);
+        assert_eq!(back.top_floor(), 2);
+        walk(&back, |x, z| within(half, x, z));
+    }
+
+    #[test]
+    fn a_mark_is_never_taken_for_a_stair_nor_a_stair_for_a_mark() {
+        let b = building();
+        for z in -96..96 {
+            let Some(p) = fit(&b, &BLOCK, -10, 86, Some([10, z])) else { continue };
+            assert_eq!(p.stair_centre() == [10, z], z >= -96 + MARK as i32, "at {z}");
+        }
+        for mark in door_marks(&b, &BLOCK, 86).into_iter().flatten().collect::<Vec<_>>() {
+            let p = fit(&b, &BLOCK, -10, 86, Some(mark)).unwrap();
+            assert!((p.entrance().1[0] - mark[0]).abs() <= 1);
         }
     }
 }

@@ -65,7 +65,8 @@ pub struct PlanRecord {
     pub outline: u64,
     pub floor: i32,
     pub roof: i32,
-    /// The stair's centre column, or None for the plan's own choice.
+    /// The stair's centre column, or None for the plan's own choice. Under
+    /// 1.8 m from a street wall it marks a door there instead (`plan::fit`).
     pub core: Option<[i32; 2]>,
 }
 
