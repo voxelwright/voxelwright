@@ -203,6 +203,10 @@ A live `HSE1` addition, move or removal updates resident raw and cooked tiles wh
 
 #### Explicit corner fit-out
 
+Each fitted salon or boutique owns its entrance, displays, sign and staff room. Where there is space below the first storey, the plan hangs one striped awning across that shop’s openings with at least 2.2 m of clearance over the recorded grade. This replaces the optional per-window awnings for fitted rooms only. Tall downhill bays can admit light above the awning.
+
+On an exposed side street, the corner room and the staff room get separate windows where the grade allows. The partition and the corner pier stay intact. A high sill guards a drop, and the worktop goes under a low staff window when one fits. These windows do not create a second shop entrance.
+
 A caller can supply one anonymous three-shop order in a complete `WRL1` blob to `world_rules_load` or live `engine.reloadRules(bytes)`. Use Rust `houses::record::encode_shop_uses` with the original 112-byte house record, its extras and three uses in increasing order along the original front. The optional 136-byte `HSU1` section contains the magic, one count byte (`3`), three category bytes (`1` salon, `2` boutique), then the exact `HSE1` and `HSX2` record bodies without their headers. The ordinary baker does not infer or add an order.
 
 For both `engine/sf/build.mjs` and `engine/sf/live-dev.mjs`, pass one binary `--houses shops.hse1` containing `HSE1`, its matching `HSX2` and exactly one final `HSU1`. Build the core with `npm --prefix engine run core`. Assemble and check the file offline before replacing the watched copy atomically.

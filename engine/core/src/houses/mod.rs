@@ -47,6 +47,16 @@ pub enum ShopUse {
     Boutique,
 }
 
+impl ShopUse {
+    /// A room keeps its colour when the corner is mirrored.
+    fn hue(self, index: usize) -> u8 {
+        match self {
+            Self::Salon => [0, 10, 15][index],
+            Self::Boutique => 14,
+        }
+    }
+}
+
 /// Quarter cells in a metre.
 pub const Q: f32 = 40.0;
 

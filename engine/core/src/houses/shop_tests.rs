@@ -260,7 +260,7 @@ fn check_wide(site: &Site) {
 fn check_output(site: &Site, h: &House, uses: Option<[ShopUse; 3]>) {
     let (w, d) = (i32::from(site.width), i32::from(site.depth));
     let mirror = site.on_street(record::RIGHT) && !site.on_street(record::LEFT);
-    if uses.is_some() { check_side_anchors(h, site); }
+    if uses.is_some() { check_shop_anchors(h, site); }
     let x = |a| if mirror { w - a } else { a };
     let stair = w * 5 / 8;
     let wall = 8 + (stair - 45 - 8 - 5) / 2;
@@ -868,16 +868,23 @@ fn sloping_return(side: [i16; KNOTS]) -> Site {
 }
 
 // Use the same quantised wall samples as a live fitting, including on a diagonal.
-fn check_side_anchors(h: &House, site: &Site) {
+fn check_shop_anchors(h: &House, site: &Site) {
     let (s, c) = (f64::from(site.turn) * 1e-6).sin_cos();
     assert_eq!(h.fittings.len(), h.hung(site).count());
     for (f, mesh) in h.fittings.iter().zip(h.hung(site)) {
-        if f.sort != Sort::Awning || f.at[2] <= 0.0 { continue; }
-        assert_eq!(mesh.proxy, Proxy::Enclosed);
-        let side = if f.at[0] == 0.0 { record::LEFT } else { record::RIGHT };
-        let half = f32::from(f.size[0]) / 2.0;
-        for o in (f.at[2] - half) as i16..=(f.at[2] + half) as i16 {
-            assert!(f.at[1] - f32::from(f.size[1]) >= site.ground(side, f32::from(o)) + 88.0);
+        if f.sort == Sort::Awning {
+            assert_eq!(mesh.proxy, Proxy::Enclosed);
+            let (side, mid) = if f.at[2] == 0.0 {
+                (record::FRONT, f.at[0])
+            } else {
+                (if f.at[0] == 0.0 { record::LEFT } else { record::RIGHT }, f.at[2])
+            };
+            let half = f32::from(f.size[0]) / 2.0;
+            for o in (mid - half) as i16..=(mid + half) as i16 {
+                assert!(f.at[1] - f32::from(f.size[1]) >= site.ground(side, f32::from(o)) + 88.0);
+            }
+        } else if f.sort != Sort::Fascia {
+            continue;
         }
         let wall = mesh.wall();
         let [a0, y0, a1, y1] = mesh.anchor.map(i32::from);
@@ -892,7 +899,8 @@ fn check_side_anchors(h: &House, site: &Site) {
                 held += i32::from(k != 0 && material(k) != GLASS);
             }
         }
-        assert!(held > 0 && held * 10 >= 9 * (a1 - a0) * (y1 - y0), "only {held} fixings supported");
+        let total = (a1 - a0) * (y1 - y0);
+        assert!(held > 0 && held * 10 >= 9 * total, "{:?} at {:?} has {held} of {total} fixings supported", f.sort, f.at);
     }
 }
 
@@ -923,7 +931,7 @@ fn fitted_return_follows_the_room_and_falling_grade() {
                 assert_eq!(sample(5, o, 32), fittings::PANE);
                 assert_ne!(sample(-12, o, f.at[1] as i32 - 140 - i32::from(f.size[1]) + 6), 0);
             }
-            check_side_anchors(&h, &site);
+            check_shop_anchors(&h, &site);
             for o in [120, 240, 380, 520, 620, 720] {
                 for y in [60, 152] {
                     assert_eq!(sample(5, o, y), fittings::PANE, "{o} +{y}");
@@ -1015,5 +1023,51 @@ fn fitted_return_preserves_the_belt_and_front_cloth() {
     let shades = h.fittings.iter().filter(|f| f.sort == Sort::Awning).collect::<Vec<_>>();
     let front = shades.iter().find(|f| f.at[2] == 0.0).unwrap();
     assert!(shades.iter().any(|f| f.at[2] > 0.0));
-    assert!(shades.iter().all(|f| f.kinds == front.kinds));
+    assert_eq!(shades.iter().filter(|f| f.at[2] == 0.0).count(), 3);
+    assert!(shades.iter().filter(|f| f.at[2] > 0.0).all(|f| f.kinds == front.kinds));
+}
+
+#[test]
+fn fitted_shops_carry_their_own_shades_and_daylight() {
+    use ShopUse::{Boutique, Salon};
+    let mut lot = sloping_return([300, 280, 250, 225, 180, 140, 100, 60, 20]);
+    let order = [Salon, Salon, Boutique];
+    assert!(!make(&lot).fittings.iter().any(|f| f.sort == Sort::Awning));
+    for turn in [0, 267120, 785398, 2398961] {
+        lot.turn = turn;
+        for (site, uses, flip) in [(lot.clone(), order, false), (lot.mirrored(), [Boutique, Salon, Salon], true)] {
+            let h = House::brick_with_corner_shops(&site, uses).unwrap();
+            check_shop_anchors(&h, &site);
+            let x = |a| if flip { 800 - a } else { a };
+            let shades: Vec<_> = h.fittings.iter().filter(|f| f.sort == Sort::Awning && f.at[2] == 0.0).collect();
+            assert_eq!(shades.len(), 3, "one front rail per furnished room");
+            // The stair hall occupies 455..545 q. The shop on its left has a partition at 229..234 q.
+            for (i, (lo, hi, door)) in [(8, 229, 191), (234, 455, 417), (545, 792, 583)].into_iter().enumerate() {
+                let mid = x((lo + hi) / 2);
+                let shade = shades.iter().find(|f| (f.at[0] - mid as f32).abs() <= 1.0).unwrap();
+                let along = x(shade.at[0] as i32);
+                let half = i32::from(shade.size[0]) / 2;
+                assert!(along - half > lo && along + half < hi);
+                assert!(along - half <= door - 22 && along + half >= door + 22);
+                assert!(2 * half >= hi - lo - 28);
+                let board = h.fittings.iter().find(|f| f.sort == Sort::Fascia && (f.at[0] - mid as f32).abs() <= 1.0).unwrap();
+                assert!(board.at[1] - f32::from(board.size[1]) > shade.at[1]);
+                let at_hem = shade.at[1] - f32::from(shade.size[1]);
+                assert!((along - half..=along + half).all(|a| at_hem >= site.ground(0, x(a) as f32) + 88.0));
+                let solid = |a, o, y| h.kind_at(at(x(a), o), y as f32 / Q, 0.1);
+                assert_eq!(solid(door, -18, at_hem as i32 + 6), shade.kinds[0]);
+                if i == 0 {
+                    // The downhill shop is tall enough for a second band of daylight into the sales floor.
+                    let upper = (board.at[1] as i32 + 16)..332;
+                    assert!(upper.into_iter().any(|y| (lo + 12..door - 36).filter(|&a| {
+                        solid(a, 5, y) == fittings::PANE && solid(a, 12, y) == 0
+                    }).count() >= 48));
+                    assert!(h.fittings.iter().filter(|f| f.sort == Sort::Awning && f.at[2] > 0.0)
+                        .all(|f| f.kinds == shade.kinds));
+                }
+            }
+            assert_ne!(shades[0].kinds, shades[1].kinds);
+            assert_ne!(shades[1].kinds, shades[2].kinds);
+        }
+    }
 }

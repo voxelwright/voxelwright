@@ -580,7 +580,7 @@ fn fitted_shop(b: &mut Builder, p: &Paint, plan: &Plan, idx: usize, z: &GroundZo
     match usage {
         ShopUse::Salon => {
             let counter = styling_counter(b);
-            let leather = kind(PLASTER, colour([0, 10, 15][idx], 8));
+            let leather = kind(PLASTER, colour(usage.hue(idx), 8));
             let chair = styling_chair(b, leather);
             let waiting = salon_waiting(b, leather);
             shop.set(b, entry, 130, 0, waiting);
