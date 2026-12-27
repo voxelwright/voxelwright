@@ -278,7 +278,11 @@ $PY engine/bay/city_traits.py --mode calibrated \
 
 The optional Rust kernel in `bay/plan.rs` fits an entrance and stairwell inside one decoded `BAY1` or `BAYC` outline. It checks the complete approach and stairwell against every ring, including courtyards. Slabs follow the selected front's `ARC1` upper bands or the building's legacy storey spacing. A raised entrance can consume a low band. The same plan yields 10 cm cells for the portal, landings, stairs and rooms on demand.
 
-The kernel has no effect until a caller selects a building and applies its cells. The caller owns local roof and setback clearance, grade, exterior connections and edits. A failed fit or an unanswered sample keeps the existing shell.
+Run `engine/core/examples/fit_rooms.rs` on an isolated copy of the survey with its existing rules, kerbs, bridges, marks and placed landmarks. Supply one source key, tile row, occupied roof height and tile path per candidate. The native reader checks that the row belongs to that key. The input is grouped by tile so the fitter can release each tile as it goes. Keep the refusal table and successful walk routes with the private build. The public section holds the measurements needed to repeat each fit.
+
+The survey peak can belong to a rooftop box. The fitter checks the columns under the stair and both landings and can lower its top floor to the deck that spans them. At the other end, `bay/entrance.rs` cuts the chosen street door and fits its steps to the pavement. The floor continues into an uphill bank behind the retaining wall. Terrain under the street stays put. Shop sites remain out of this selection until the doors and shop partitions can be verified together.
+
+A building with an active plan uses clear glass. The page cannot add a sealed room behind a broken pane or stamp one over an adjoining occupied building. Load the matching release before replaying edits. Switching rules in an existing save cannot remove a previously stamped room.
 
 ### Baking HSE1 whole buildings
 
@@ -328,7 +332,7 @@ Check the actual glass, fittings and walking routes together. The Rust shop test
 
 ### Writing tower and floor plan rules
 
-`engine/core/src/bay/building_rules.rs` (#2580) defines two optional rules sections for ordinary survey buildings. `TWR1` holds measured setbacks for selected towers. `BPL1` holds a floor, a roof and an optional stair position for each building with a chosen floor plan. The core checks each measured outline against the ordered footprint after the tile has placed its neighbours. Every tile carrying that building must agree. The release builder currently accepts `TWR1` alone. The floor plan writer is for offline trials until the reader can place a matching entrance and rooms. See the [SF release checks](/sf-release) for world identity and rollback.
+`engine/core/src/bay/building_rules.rs` (#2580) defines two optional rules sections for ordinary survey buildings. `TWR1` holds measured setbacks for selected towers. `BPL1` holds a floor, a roof and an optional stair position for each building with a chosen floor plan. The core checks each measured outline against the ordered footprint after the tile has placed its neighbours. Every tile carrying that building must agree. The two sections can name the same building. Loading one without the other also works. The builder refuses the release if any selected entry has no matching building or a tile cannot reproduce the selection. See the [SF release checks](/sf-release) for world identity and rollback.
 
 ```bash
 cd engine/core

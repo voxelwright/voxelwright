@@ -114,3 +114,57 @@ fn a_copy_with_a_different_entrance_edge_fails_before_release() {
     assert_eq!(check_building_tile(), -1);
     reset();
 }
+
+fn bank() -> (Vec<u8>, PlanRecord) {
+    let (mut raw, row) = survey();
+    for (k, height) in raw[64..64 + 65 * 65 * 2].chunks_exact_mut(2).enumerate() {
+        // Level street, then a bank rising 2 m through the stair.
+        let z = k as i16 / 65;
+        let y = 140 + ((z - 23) * 3).clamp(0, 20);
+        height.copy_from_slice(&y.to_le_bytes());
+    }
+    (raw, row)
+}
+
+#[test]
+fn the_basement_on_the_uphill_side_has_a_level_floor_and_keeps_its_retaining_wall() {
+    reset();
+    let (raw, row) = bank();
+    let plain = PlaceRules::default().encode_wrl1();
+    let on = [plain.as_slice(), &encode_plans(&[row]).unwrap()].concat();
+    stage(&raw);
+    assert_eq!(load(), 1);
+    let before = read(310, 148, 260);
+    assert_ne!(before, 0);
+    let boundary = [(401, 150, 310), (399, 150, 310), (199, 150, 310), (201, 150, 310), (295, 140, 161)];
+    let original = boundary.map(|(x, y, z)| read(x, y, z));
+    assert_eq!(rules(&on), 0);
+    let [x, z] = STATE.with(|st| st.packs.borrow()[0].buildings[0].rooms().unwrap().plan.route()[2]);
+    assert!(!solid_single(x, 147, z), "buried landing in cold collision cache");
+    assert_eq!(read(x, 147, z), 0);
+    assert_eq!(material(read(x, row.floor, z)), CONCRETE);
+    assert!(!solid_column_range(x, z, 141, 160));
+    assert_eq!(boundary.map(|(x, y, z)| read(x, y, z)), original);
+    check_streamed_sector(&mut Scratch::new(), x >> 6, 2, z >> 6, 0);
+    assert_eq!(rules(&plain), 0);
+    assert_eq!(read(310, 148, 260), before);
+    assert!(solid_single(x, 147, z));
+    reset();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_stair_stops_at_the_actual_deck_instead_of_the_peak_or_a_rooftop_box() {
+    reset();
+    let (raw, row) = survey();
+    let tile = admission::SurveyTile::read(&raw).unwrap();
+    let fit = tile.fit(row.key, 0, 315).expect("the top survey return is above the main roof");
+    assert_eq!(fit.row.roof, 260);
+    assert!(fit.floors.len() >= 3);
+    assert!(fit.floors.last().unwrap() + 24 <= 260);
+    assert!(tile.fit(row.key, 0, i32::MAX).is_err());
+    let (raw, row) = bank();
+    let site = admission::SurveyTile::read(&raw).unwrap();
+    assert!(site.fit(row.key, 0, 260).is_ok());
+    reset();
+}

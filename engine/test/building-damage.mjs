@@ -1,14 +1,16 @@
 // A window broken in a building of the city, saved and joined again (#2580). A building without rooms keeps its one
 // stamped room behind a broken upper window. A building whose rooms stand in the world is only ever cut: no path of the
 // page may put a sealed room over them, whatever colour the pane still has.
-// Real Wasm core, real page modules, a small made-up block. The refusal itself is the core's (bay/upper_rooms.rs, tested
-// there); here a refusing query stands in for it, so this is the page's half and no proof about a real building.
+// The shipping page, streaming worker and fresh join each load the same rules into a real Wasm instance.
+// The last test alone simulates an absent or refusing core for pages that cannot query a window.
 //
 //   node --test test/building-damage.mjs
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { placeRulesBin } from '../sf/place-rules.mjs'
+import { give as loadSection } from '../sf/houses.mjs'
 import { ball, boxes, rows, stream } from '../page/edits.ts'
 import { PagedRuntime } from '../page/paged-runtime.ts'
 import { decodeWorldSnapshot, encodeWorldSnapshot } from '../page/realms.ts'
@@ -43,10 +45,13 @@ function give(c) {
   new Uint8Array(c.memory.buffer, at, TILE.length).set(TILE)
   assert.equal(c.bay_load(), 1)
 }
-function city() {
+// Native building_rules example, the four corners of TILE, no prescribed shaft.
+const occupied = Buffer.concat([placeRulesBin(), Buffer.from('QlBMMQEAAADIAAUyACQDgKvKvAUSWsvFZADIAA==', 'base64')])
+function city(own = false) {
   const c = new WebAssembly.Instance(module).exports
   c.bay_begin()
   c.fine_cells(1)
+  if (own) loadSection(c, occupied, c.world_rules_load, 'occupied block')
   give(c)
   return c
 }
@@ -80,11 +85,11 @@ function play(c, seen = c) {
   const rooms = createUpperWindowMaterializer({ getCore: () => seen, commitRoom: room => put(room.edit) })
   return { log, rooms, blast(at, radius) { const made = rooms.onBeforeBlast(at, radius); put(ball(...at, radius, 0)); return made } }
 }
-async function rejoin(edits) {
+async function rejoin(edits, own = false) {
   const text = await encodeWorldSnapshot({ edits, look: 'day', physics: { gravityScale: 1, restitution: 0, timeScale: 1 }, rules: [] })
   const kept = await decodeWorldSnapshot(text)
   assert.deepEqual(stream(kept.edits), stream(edits))
-  const c = city()
+  const c = city(own)
   for (const e of kept.edits) writeWorldEdit(c, e)
   return c
 }
@@ -117,7 +122,12 @@ test('a building without rooms: the broken window opens on its one room, and it 
 })
 
 test('a building with its own rooms: every way to break a window only cuts, and it replays as the cut alone', async () => {
-  const c = city(), before = field(c.world_kind), at = pane(c), game = play(c, roomed(c))
+  const c = city(true), before = field(c.world_kind), at = pane(city()), game = play(c)
+  const glass = c.world_kind(...at)
+  assert.equal(glass & 15, 11)
+  assert.ok(glass >>> 8 >= 248 && glass >>> 8 <= 253, 'room has a printed scene')
+  assert.equal(c.bay_upper_window_at(...at), 0)
+  assert.equal(c.world_kind(at[0], at[1], 206), AIR, 'room missing before the window broke')
   assert.deepEqual(game.blast(at, 3), [])
   assert.equal(game.rooms.onBreachAt(...at, 2), null)
   const [x, y, z] = at
@@ -129,20 +139,25 @@ test('a building with its own rooms: every way to break a window only cuts, and 
   assert.equal(game.rooms.materializedCount, 0)
   assert.deepEqual(game.log.map(e => [...e.words]), [[0, ...at, 3, 0]], 'something besides the crater went into the world')
   // The crater alone, made in a world where nobody asked about windows.
-  const plain = city()
+  const plain = city(true)
   writeWorldEdit(plain, ball(...at, 3, 0))
   const after = field(c.world_kind)
   assert.equal(changed(after, field(plain.world_kind)), 0)
   assert.equal(c.world_kind(...at), AIR)
   assert.ok(changed(before, after) > 0)
-  assert.equal(changed(after, field((await rejoin(game.log)).world_kind)), 0, 'the rejoined world differs')
+  const back = await rejoin(game.log, true)
+  assert.equal(changed(after, field(back.world_kind)), 0, 'the rejoined world differs')
+  assert.equal(back.bay_drop(0, 0, 10), 0)
+  assert.ok(changed(after, field(back.world_kind)) > 0)
+  give(back)
+  assert.equal(changed(after, field(back.world_kind)), 0, 'the reloaded tile differs')
 })
 
 test('the paged worker prepares the same room or none, and holds the same cells', async () => {
   const at = [...pane(city())]
   for (const own of [false, true]) {
-    const c = city(), maker = city(), core = own ? roomed(c) : c
-    const r = new PagedRuntime(core, { levels: 1, words: 1 << 22, furniture: false, podium: false, fine: true }, async () => true)
+    const c = city(own), maker = city(own)
+    const r = new PagedRuntime(c, { levels: 1, words: 1 << 22, furniture: false, podium: false, fine: true }, async () => true)
     const seeds = []
     for (let sx = 1; sx < 5; sx++) for (let sy = 1; sy < 5; sy++) for (let sz = 2; sz < 5; sz++) {
       const n = maker.make_sector(sx, sy, sz, 0)
@@ -161,7 +176,7 @@ test('the paged worker prepares the same room or none, and holds the same cells'
     }
     const hit = await send({ type: 'edit', intent: 1, group: 0, edit: ball(...at, 3, 0), request: { upper: true, impact: { at, radius: 3, rubble: false } } })
     assert.equal(hit.refused, undefined)
-    const legacy = city(), game = play(legacy, own ? roomed(legacy) : legacy)
+    const legacy = city(own), game = play(legacy)
     const made = game.blast(at, 3)
     assert.deepEqual(hit.rooms.map(m => m.key), made.map(m => m.key))
     assert.equal(hit.rooms.length, own ? 0 : 1)

@@ -15,6 +15,24 @@ pub(super) struct RoofColumn {
     pub(super) stack: envelope::Stack,
 }
 
+fn slope_reaches_wall(b: &Building, p: &Probe, size: i32, pitched: bool, rise: i32) -> bool {
+    let house = b.home && (b.high[0] - b.low[0]).max(b.high[1] - b.low[1]) <= 400;
+    let limit = if pitched { 48 } else if house { 20 } else { 4 };
+    (p.far >= 3.0 * size as f32 || (house && p.looks & 2 == 0)) && rise <= limit
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl RoofColumn {
+    /// First solid row beneath the roof at full detail, including pitched infill.
+    pub(super) fn ceiling(&self, b: &Building, p: &Probe) -> i32 {
+        if self.wall_top < self.step_below && slope_reaches_wall(b, p, 1, self.pitched, self.roof - self.wall_top) {
+            self.roof.min(self.wall_top + 1)
+        } else {
+            self.roof
+        }
+    }
+}
+
 impl Pack {
     #[inline]
     fn roof_column(&self, bi: usize, probe: &Probe, x: i32, z: i32, size: i32, g: i32, tint: u8) -> RoofColumn {
@@ -2038,11 +2056,29 @@ pub(super) fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice:
     if let Some(soffit) = bridges.lowest_soffit_above(g) {
         fixtures.retain(|f| f.high < soffit - 2);
     }
+    let g = match &what {
+        OwnedWhat::In(pi, bi, face, _, false) if size == 1 && hero_n == 0 && bridges.is_empty() =>
+            foundation_ground(&packs[*pi].buildings[*bi], face, x, z, g),
+        _ => g,
+    };
     OwnedColumn { g, road_top4, ground, kerb, curb, graded, fixtures, what, heroes, hero_n, bridges }
 }
 
+/// A hillside can run through the lobby and the first flight. Both column
+/// readers excavate only inside the retaining wall after using the original
+/// terrain for the roof, fixtures and street. The floor supplies its material.
+fn foundation_ground(b: &Building, face: &Probe, x: i32, z: i32, g: i32) -> i32 {
+    if face.far >= 3. && let Some(floor) = b.rooms().and_then(|r| r.plan.floor_y(0))
+        && g >= floor && !STATE.with(|st| st.tunnels.borrow().near(x, z))
+    {
+        floor - 1
+    } else {
+        g
+    }
+}
+
 /// Zero-allocation fast solidity/air check for `(x, y, z)` in unedited Bay packs:
-/// - Returns `Some(true)` immediately when `y <= p.ground(x, z)` (ground/earth is always solid).
+/// - Ground is solid unless the room above an excavated foundation can reach it.
 /// - Returns `Some(false)` immediately when `y` is strictly above ground, lidar DSM/roofs, buildings, and fixtures.
 /// - Returns `None` on hero/bridge columns or in the thin surface/wall band where full `column()` detail is required.
 #[inline]
@@ -2065,6 +2101,11 @@ pub(super) fn fast_solid_check(packs: &[Pack], x: i32, y: i32, z: i32) -> Option
     }
     let g = p.ground(x, z);
     if y <= g {
+        if p.lowest_floor.is_some_and(|low| y > low)
+            && p.building_inside(x, z).is_some_and(|(i, _)| p.buildings[i].has_rooms())
+        {
+            return None;
+        }
         return Some(true);
     }
     if y <= g + 4 {
@@ -3140,6 +3181,11 @@ pub(super) fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32,
     if let Some(soffit) = bridges.lowest_soffit_above(g) {
         fixtures.retain(|f| f.high < soffit - 2);
     }
+    let g = match &what {
+        What::In(b, face, _, false) if size == 1 && hero_n == 0 && bridges.is_empty() =>
+            foundation_ground(b, face, x, z, g),
+        _ => g,
+    };
     (Column { g, road_top4, ground, kerb, fixtures, what, heroes, hero_n, bridges }, skipped_kerbs)
 }
 
@@ -3266,10 +3312,8 @@ pub(super) fn kind_past_heroes(c: &Column, x: i32, y: i32, z: i32, size: i32) ->
             }
         }
         What::In(b, p, RoofColumn { roof, tint, pitched, wall_top, step_below, step_far, stack }, false) => {
-            let is_house = b.home && (b.high[0] - b.low[0]).max(b.high[1] - b.low[1]) <= 400;
-            let max_slope_h = if *pitched { 48 } else if is_house { 20 } else { 4 };
-            let on_roof_slope = (p.far >= 3.0 * size as f32 || (is_house && p.looks & 2 == 0))
-                && *roof - *wall_top <= max_slope_h && mid > *wall_top && mid <= *step_below;
+            let on_roof_slope = mid > *wall_top && mid <= *step_below
+                && slope_reaches_wall(b, p, size, *pitched, *roof - *wall_top);
             let cell = if mid > *roof {
                 0
             } else if let Some(tower) = b.tower().filter(|tower| mid > tower.source.tiers[0].top) {

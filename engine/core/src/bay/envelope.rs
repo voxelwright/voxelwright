@@ -352,6 +352,7 @@ impl Pack {
 
     pub(super) fn apply_forms(&mut self, forms: &Forms) {
         self.form_caps.clear();
+        self.lowest_floor = None;
         self.apply_coarse(forms);
         for bi in 0..self.buildings.len() {
             self.buildings[bi].form = None;
@@ -366,6 +367,9 @@ impl Pack {
                 continue;
             }
             let rooms = forms.plan(key).and_then(|row| Rooms::fit(self, b, row)).map(Box::new);
+            if let Some(floor) = rooms.as_ref().and_then(|r| r.plan.floor_y(0)) {
+                self.lowest_floor = Some(self.lowest_floor.map_or(floor, |low| low.min(floor)));
+            }
             if tower.is_none() && rooms.is_none() {
                 continue;
             }

@@ -121,6 +121,9 @@ impl SurveyTile {
         // Changing the floor can move the entrance. Re-evaluate both
         // together and refuse an oscillating choice.
         for _ in 0..6 {
+            if !building_rules::sound_plan(&row) {
+                return Err("height");
+            }
             let plan = plan::fit(b, verts, row.floor, row.roof, row.core).ok_or("footprint")?;
             let (side, at) = plan.entrance();
             let end = if verts[side][2] & 4 != 0 || side + 1 == verts.len() { 0 } else { side + 1 };
@@ -137,7 +140,9 @@ impl SurveyTile {
             }
             let [x, z] = point(out, 3.);
             let street = self.walk(bi, x, z).ok_or("no-approach")?;
-            let floor = (0..24)
+            // Only the retaining wall and sill meet the exterior terrain.
+            // The lobby continues at this elevation into the uphill bank.
+            let floor = (0..5)
                 .map(|d| {
                     let [x, z] = point(out, -f64::from(d));
                     pack.ground(x, z)
@@ -155,8 +160,14 @@ impl SurveyTile {
             let floors: Vec<i32> = (0..=p.top_floor()).map(|n| p.floor_y(n).unwrap()).collect();
             if p.top_floor() > 0 {
                 let low = self.well(bi, p)?;
-                if low < floors.last().unwrap() + 24 {
-                    return Err("low-roof");
+                if low < floors.last().unwrap() + plan::CLEAR {
+                    if low >= row.roof || low < row.floor + plan::CLEAR {
+                        return Err("low-roof");
+                    }
+                    // The survey peak can be a parapet or a small plant room.
+                    // Refit with the deck over the stair. Its length can change.
+                    row.roof = low;
+                    continue;
                 }
             }
             let route = p.route();
@@ -189,16 +200,23 @@ impl SurveyTile {
                     continue;
                 }
                 let c = column(std::slice::from_ref(pack), x, z, 1);
-                let What::In(inside, _, roof, false) = c.what else {
+                let What::In(inside, face, roof, false) = c.what else {
                     return Err("outside-core");
                 };
                 if !std::ptr::eq(b, inside) {
                     return Err("neighbour-core");
                 }
-                if c.g > p.floor_y(0).unwrap() + 1 {
+                if c.hero_n > 0
+                    || !c.bridges.is_empty()
+                    || !c.fixtures.is_empty()
+                    || STATE.with(|st| st.tunnels.borrow().near(x, z))
+                {
+                    return Err("occupied-core");
+                }
+                if c.g > p.floor_y(0).unwrap() + 1 && face.far < 3. {
                     return Err("high-ground");
                 }
-                low = low.min(roof.roof);
+                low = low.min(roof.ceiling(b, &face));
             }
         }
         if low == i32::MAX {

@@ -5,7 +5,7 @@ use super::{Building, CONCRETE, Kind, PLASTER, Probe, grey, kind, upper_storey_b
 
 const DECK: Kind = kind(CONCRETE, grey(5));
 const WALL: Kind = kind(PLASTER, grey(2));
-const CLEAR: i32 = 24;
+pub(super) const CLEAR: i32 = 24;
 const LANDING: f64 = 14.0;
 const ROOM: f64 = 32.0;
 
