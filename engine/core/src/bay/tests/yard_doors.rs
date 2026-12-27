@@ -351,7 +351,11 @@ fn a_building_past_the_end_of_the_walk_can_own_its_ground() {
     // It stands 36.6 m from the house, but 13 m from the ground at the far end of the walk.
     let across = [220, -300, 380, -116];
     let corner = [0, -115];
-    let lot = |beside, missing| Lot { beside, corner, missing, class: far_back, streets: vec!["public -5000 -80 5000 -80 48 115"], ..Lot::plain() };
+    // The asphalt ends at -30. With the road centre at -80 the last cell
+    // (-30.5) lies outside the street. At -78 it belongs to this road.
+    let outside = Lot { corner, class: far_back, streets: vec!["public -5000 -80 5000 -80 48 115"], ..Lot::plain() };
+    assert_eq!(outside.fit().err(), Some("no-way-to-street"));
+    let lot = |beside, missing| Lot { beside, corner, missing, class: far_back, streets: vec!["public -5000 -78 5000 -78 48 115"], ..Lot::plain() };
     assert!(lot(vec![], vec![]).fit().is_ok(), "open ground with nobody else");
     assert_eq!(lot(vec![across], vec![]).fit().err(), Some("no-way-to-street"));
     // It lies wholly in a tile that no walk enters. Without the tile nobody can say whose the ground is.
@@ -572,8 +576,12 @@ fn a_walk_above_the_road_is_no_kerb() {
 #[test]
 fn the_walk_ends_at_the_surveyed_kerb() {
     // The bake has the road up to z 150. The survey puts the kerb a metre nearer, and the game draws that.
-    let raw = Lot::plain().fit().unwrap();
-    let c = Lot { kerb: Some(160), ..Lot::plain() }.fit().unwrap();
+    // A public road with room for that correction follows it. The painted
+    // pavement of the narrower street cannot vouch for the extra metre.
+    let street = |kerb| Lot { kerb, streets: vec!["public -5000 75 5000 75 85 100"], ..Lot::plain() };
+    let raw = street(None).fit().unwrap();
+    let c = street(Some(160)).fit().unwrap();
+    assert_eq!(Lot { kerb: Some(160), ..Lot::plain() }.fit().err(), Some("no-way-to-street"));
     let [was, now] = [&raw, &c].map(|c| c.way.last().unwrap()[1]);
     assert!((153..=157).contains(&was) && (163..=167).contains(&now), "{was} {now}");
     reset();
