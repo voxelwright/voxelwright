@@ -118,7 +118,25 @@ try {
       writeFileSync(join(out, name + (size === 2 ? '@2x' : '') + '.png'), png)
       if (size === 1) {
         const { grid, ...view } = await streetFrame(page, W, H, { first: Math.round(H * 0.45), dx: 12, dy: 9 })
-        const shot = { camera: { ...camera, grade, hour: 12.5, view }, grid, identity }
+        // An entire sidewalk can be in a building's shadow opposite a sunlit
+        // carriageway. Give the contrast check an equally lit pair at these
+        // same pixels. Keep both normal frames for every other measurement.
+        const flags = await page.evaluate(() => globalThis.engine.flags)
+        let control = png
+        if (flags & 1) {
+          try {
+            await page.evaluate(() => { globalThis.engine.flags &= ~1 })
+            const sun = await settleStreet(page)
+            if (sun.width !== W || sun.height !== H || sun.hour !== info.hour ||
+                JSON.stringify([sun.eye, sun.forward, sun.tanHalf]) !== JSON.stringify([info.eye, info.forward, info.tanHalf]) ||
+                await page.evaluate(() => globalThis.engine.flags & 1)) throw Error('Moved street lighting control at ' + name)
+            control = await shotBuffer(page, { requireCanvas: true })
+          } finally {
+            await page.evaluate(f => { globalThis.engine.flags = f }, flags)
+          }
+        }
+        writeFileSync(join(out, name + '@sun.png'), control)
+        const shot = { camera: { ...camera, grade, hour: 12.5, view }, grid, identity, sunControl: true }
         writeFileSync(join(out, name + '.json'), JSON.stringify(shot))
         console.log('  ' + name + ' ' + grid.length + ' labelled pixels')
       }
