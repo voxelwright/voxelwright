@@ -2,12 +2,14 @@
 //! cells and compares them with the plan. There is no second model of a wall here, so what it reports is in the world.
 //!
 //! Two faults matter. A room must not be open to the street, to a lower roof or to the building next door except at its
-//! door. And a pane has to have the room behind it, not a wall. Only the shell is read: the wall, what projects from it
+//! door, and a person has to fit through that. And a pane has to have the room behind it, not a wall. Only the shell is read: the wall, what projects from it
 //! and the upper part of each drop in the roof, on every row the plan occupies. Rooms deeper in are never written out.
 
 use super::admission::{self, SurveyTile};
 use super::envelope::Rooms;
 use super::*;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 /// The wall. Rooms start behind it.
 const WALL: f32 = 3.0;
@@ -21,6 +23,21 @@ const DEPTH: i32 = 8;
 const LINE: f64 = 30.0;
 /// Smaller scraps of glass beside a post are too small to judge.
 const LEAST_PANE: usize = 6;
+/// A wide pane is judged by every stretch of this width on every storey, so a good room cannot vouch for a closed one.
+const WIDE: i32 = 12;
+/// A stretch narrower than this, or with less glass, is only judged as part of its pane.
+const NARROW: i32 = 5;
+const ENOUGH: usize = 60;
+/// Somebody in a doorway: what `walk-buildings.mjs` calls a way that is not tight. 50 cm wide, 1.8 m tall, and able to
+/// step up 30 cm.
+const PERSON: i32 = 2;
+const TALL: i32 = 18;
+const STEP: i32 = 3;
+/// A solid projection at least this tall is a bay. Sills, hoods, awnings and cornices are lower.
+const BAY: usize = 10;
+/// Numbers of the rings of the setbacks and of the drops in the roof. The outline's own rings start at 0.
+const TIERS: usize = 1 << 16;
+const DROPS: usize = 1 << 17;
 
 /// What a cell is to somebody in the room behind the wall.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -47,6 +64,8 @@ enum Is {
     Unplanned,
     /// Solid in the wall itself, in a bay or in a neighbour.
     Shell,
+    /// No tile holds it. Only a line from a pane says so. Elsewhere it counts as solid.
+    Unresolved,
 }
 
 const IN: u8 = 1;
@@ -56,10 +75,12 @@ const OUTSIDE: u8 = 2;
 pub enum Fault {
     /// Air runs from a room to the outside, and not by the door.
     Hole,
-    /// No part of a pane has a room behind it.
+    /// A pane, or a storey-high stretch of a wide one, has no room behind it.
     Blind,
-    /// The plan's door is solid.
+    /// Nobody fits through the plan's door.
     Shut,
+    /// Not proved to be a fault. A person has to look, or a tile is missing.
+    Review,
 }
 
 /// One connected fault. Boxes are in absolute decimetres, both ends included.
@@ -68,7 +89,10 @@ pub struct Finding {
     pub fault: Fault,
     /// Past a hole: `street`, `roof`, or `neighbour` for the next building and the air over it. Behind a pane: `wall`,
     /// `unplanned` for one where the plan has a room, `porch` for the back of an old entry, or `outside` where the
-    /// building ends before there is depth for a room.
+    /// building ends before there is depth for a room. At a door: `wall`, or `narrow` if some of it is open.
+    /// To review: `partly` for glass that is mostly blocked, `planned` for a stretch with a planned wall right behind
+    /// it, `unresolved` where no tile holds what decides it, `storey` for an upper floor of a glass building with no
+    /// view, `landmark` where a landmark stands in the walls, and `windowless` where no pane was judged at all.
     pub what: &'static str,
     pub floor: i32,
     /// The glass, or the section of a leak halfway from the room to the outside, and the box round them.
@@ -87,20 +111,183 @@ pub struct Survey {
     /// Columns and cells of the shell.
     pub columns: usize,
     pub cells: usize,
-    /// Columns no tile holds, and columns with a landmark in them.
+    /// Columns beside the wall or a bay that no tile holds, and columns with a landmark in them.
     pub missing: usize,
     pub landmarks: usize,
-    /// Panes that face the outside, those with some room behind them, and those that face only planned walls or slabs.
+    /// Panes that face the outside, those with a room behind them, and those that face planned walls or slabs.
     pub panes: usize,
     pub clear: usize,
     pub planned: usize,
-    /// Panes with room behind less than half of the glass. A post or a corner does that too, so they are only counted.
+    /// Panes with a room behind some of the glass, but not behind enough of it or not along the whole pane.
     pub partly: usize,
     /// Panes too small to judge, or hidden behind something from outside.
     pub skipped: usize,
     /// The walls themselves are glass, so a pane cannot be told from the wall around it.
     pub glass_walls: bool,
     pub findings: Vec<Finding>,
+    /// What the cells alone cannot settle.
+    pub reviews: Vec<Finding>,
+}
+
+/// How a piece of glass fails, the worst last.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(super) enum View {
+    /// Some of the room shows, but more than half of the glass is blocked.
+    Partly,
+    /// The plan itself has a wall, a slab or a stair there.
+    Planned,
+    Unresolved,
+    Blind,
+}
+
+/// What lies behind a piece of glass, cells.
+#[derive(Clone, Copy, Default, Debug)]
+pub(super) struct Tally {
+    pub(super) all: usize,
+    pub(super) clear: usize,
+    pub(super) planned: usize,
+    pub(super) unplanned: usize,
+    pub(super) outside: usize,
+    pub(super) unresolved: usize,
+}
+
+impl Tally {
+    fn of(behind: impl Iterator<Item = Is>) -> Self {
+        let mut t = Self::default();
+        for is in behind {
+            t.all += 1;
+            match is {
+                Is::Room => t.clear += 1,
+                Is::Planned => t.planned += 1,
+                Is::Unplanned => t.unplanned += 1,
+                Is::Open => t.outside += 1,
+                Is::Unresolved => t.unresolved += 1,
+                _ => (),
+            }
+        }
+        t
+    }
+
+    fn join(&mut self, o: &Self) {
+        self.all += o.all;
+        self.clear += o.clear;
+        self.planned += o.planned;
+        self.unplanned += o.unplanned;
+        self.outside += o.outside;
+        self.unresolved += o.unresolved;
+    }
+
+    /// Less than an eighth of the glass is a slit, not a view.
+    fn shows(&self, clear: usize) -> bool {
+        8 * clear >= self.all
+    }
+
+    /// None is a good window. A post or the end of a partition leaves most of one clear.
+    pub(super) fn judge(&self) -> Option<View> {
+        let blocked = |clear: usize| 2 * (clear + self.planned) < self.all;
+        let most = self.clear + self.unresolved;
+        if self.shows(self.clear) {
+            return blocked(self.clear).then_some(if blocked(most) { View::Partly } else { View::Unresolved });
+        }
+        Some(if self.unresolved > 0 && self.shows(most) {
+            View::Unresolved
+        } else if 2 * self.planned >= self.all {
+            View::Planned
+        } else {
+            View::Blind
+        })
+    }
+
+    fn what(&self, view: View, porch: bool) -> &'static str {
+        match view {
+            View::Partly => "partly",
+            View::Planned => "planned",
+            View::Unresolved => "unresolved",
+            View::Blind if porch => "porch",
+            View::Blind if 2 * self.outside >= self.all => "outside",
+            View::Blind if 2 * self.unplanned >= self.all - self.planned => "unplanned",
+            View::Blind => "wall",
+        }
+    }
+}
+
+/// The way into the building at a cell, and where that is on the walls: which ring, and how far round it.
+struct Way {
+    inward: [f64; 2],
+    ring: usize,
+    round: i32,
+}
+
+/// One cell of the outer face of a pane.
+struct Look {
+    at: [i32; 3],
+    behind: Is,
+    ring: usize,
+    round: i32,
+    /// It looks along the inside of the next wall, as the last 30 cm of any wall do.
+    corner: bool,
+}
+
+/// The parts of one pane that fail by themselves, storey by storey and `WIDE` cells at a time along each wall.
+fn stretches(looks: &[Look], floor_at: impl Fn(i32) -> i32) -> Vec<(View, Vec<usize>)> {
+    let mut walls = BTreeMap::<(usize, i32), BTreeMap<i32, Vec<usize>>>::new();
+    for (n, l) in looks.iter().enumerate().filter(|(_, l)| !l.corner) {
+        walls.entry((l.ring, floor_at(l.at[1]))).or_default().entry(l.round).or_default().push(n);
+    }
+    let mut found = Vec::new();
+    for columns in walls.values() {
+        let (first, last) = (*columns.keys().next().unwrap(), *columns.keys().next_back().unwrap());
+        let wide = (last - first + 1).min(WIDE);
+        if wide < NARROW {
+            continue;
+        }
+        let tallies: BTreeMap<i32, Tally> =
+            columns.iter().map(|(&u, of)| (u, Tally::of(of.iter().map(|&n| looks[n].behind)))).collect();
+        let mut marks = BTreeMap::<i32, View>::new();
+        for start in first..=last - wide + 1 {
+            let (mut sum, mut filled) = (Tally::default(), 0);
+            for (_, t) in tallies.range(start..start + wide) {
+                sum.join(t);
+                filled += 1;
+            }
+            // Mullions leave gaps in the glass.
+            if 4 * filled < 3 * wide || sum.all < ENOUGH {
+                continue;
+            }
+            if let Some(view) = sum.judge() {
+                for u in start..start + wide {
+                    let mark = marks.entry(u).or_insert(view);
+                    *mark = view.max(*mark);
+                }
+            }
+        }
+        let mut runs: Vec<(View, i32, i32)> = Vec::new();
+        for (&u, &view) in &marks {
+            match runs.last_mut() {
+                Some((v, _, end)) if *v == view && *end + 1 == u => *end = u,
+                _ => runs.push((view, u, u)),
+            }
+        }
+        for (i, &(view, from, to)) in runs.iter().enumerate() {
+            // Next to a closed stretch, some windows are half on it. That is the same fault.
+            let worse = |n: Option<usize>| {
+                n.and_then(|n| runs.get(n)).is_some_and(|&(v, a, c)| v > view && (c + 1 == from || to + 1 == a))
+            };
+            if view == View::Partly && to - from + 1 < WIDE && (worse(i.checked_sub(1)) || worse(Some(i + 1))) {
+                continue;
+            }
+            found.push((view, columns.range(from..=to).flat_map(|(_, of)| of.iter().copied()).collect()));
+        }
+    }
+    found
+}
+
+/// What two copies of a building must agree on.
+fn layout(b: &Building) -> Option<(&plan::Plan, entrance::Entrance)> {
+    let rooms = b.rooms()?;
+    let mut door = rooms.door;
+    door.for_comparison(b.first);
+    Some((&rooms.plan, door))
 }
 
 /// Load the rules of a finished build, floor plans included, and the other files that `admission::prepare` takes.
@@ -142,8 +329,9 @@ impl Site {
         floor_access::inspect(&self.0, key)
     }
 
-    /// Err when there is no building with rooms to look at: `missing`, `tunnel`, or `unfitted` where a copy of the
-    /// outline would stay closed in play.
+    /// Err when there is no one building with rooms to look at: `missing`, `tunnel`, `unfitted` where a copy of the
+    /// outline would stay closed in play, `duplicate-key` where one tile has two outlines in the same box, or
+    /// `copy-layout` where two tiles have different rooms or doors.
     pub fn survey(&self, key: u64) -> Result<Survey, &'static str> {
         survey_with(&self.0, key, |c, x, y, z| kind_outside_tunnels(c, x, y, z, 1))
     }
@@ -309,8 +497,8 @@ impl Shell {
     fn way_out(&self, leak: &[[i32; 3]]) -> ([i32; 3], [i32; 3]) {
         let step = |at: [i32; 3], d: [i32; 3]| [0, 1, 2].map(|i| at[i] + d[i]);
         let walk = |ends: &dyn Fn([i32; 3]) -> Option<[i32; 3]>| {
-            let mut from = std::collections::HashMap::new();
-            let mut next: std::collections::VecDeque<_> = leak.iter().copied().collect();
+            let mut from = HashMap::new();
+            let mut next: VecDeque<_> = leak.iter().copied().collect();
             from.extend(leak.iter().map(|&at| (at, at)));
             while let Some(at) = next.pop_front() {
                 if let Some(end) = ends(at) {
@@ -376,14 +564,25 @@ impl Shell {
 
 pub(super) fn survey_with(packs: &[Pack], key: u64, read: impl Fn(&Column, i32, i32, i32) -> Kind) -> Result<Survey, &'static str> {
     let same = |b: &Building| crate::houses::record::key(b.low, b.high) == key;
-    let copies: Vec<(&Pack, &Building)> =
-        packs.iter().filter_map(|p| Some((p, p.buildings.iter().find(|b| same(b))?))).collect();
+    let mut copies: Vec<(&Pack, &Building)> = Vec::new();
+    for p in packs {
+        let mut rows = p.buildings.iter().filter(|b| same(b));
+        if let Some(b) = rows.next() {
+            if rows.next().is_some() {
+                return Err("duplicate-key");
+            }
+            copies.push((p, b));
+        }
+    }
     let &(home, b) = copies.first().ok_or("missing")?;
     if copies.iter().any(|(_, b)| !b.stands() || !b.has_rooms()) {
         return Err("unfitted");
     }
-    if b.over_tunnel() {
+    if copies.iter().any(|(_, b)| b.over_tunnel()) {
         return Err("tunnel");
+    }
+    if copies.iter().any(|(_, o)| layout(o) != layout(b)) {
+        return Err("copy-layout");
     }
     let plan = &b.rooms().unwrap().plan;
     let (floor, top) = (plan.floor_y(0).unwrap(), plan.top_floor());
@@ -483,23 +682,28 @@ pub(super) fn survey_with(packs: &[Pack], key: u64, read: impl Fn(&Column, i32, 
         }
     };
     let mut first = 0;
+    let mut landmarks = Vec::new();
     for n in 0..shell.strips.len() {
         shell.strips[n].first = first;
         let s = shell.strips[n];
         first += (s.hi - s.lo + 1) as usize;
         let c = column(packs, s.x, s.z, 1);
-        out.landmarks += usize::from(c.hero_n > 0);
+        if c.hero_n > 0 {
+            landmarks.push([s.x, s.lo, s.z]);
+        }
         for y in s.lo..=s.hi {
             shell.is.push(classify(&c, [s.x, y, s.z]));
         }
     }
     shell.marks = vec![0; shell.is.len()];
-    (out.columns, out.cells) = (shell.strips.len(), shell.is.len());
+    (out.columns, out.cells, out.landmarks) = (shell.strips.len(), shell.is.len(), landmarks.len());
 
     let floor_at = |y: i32| (0..=top).rev().find(|&n| plan.floor_y(n).unwrap() <= y).unwrap_or(0);
     let survey_side = |x: i32, z: i32| {
         let (p, b) = pick(packs, x, z, 1).and_then(|p| Some((p, p.buildings.iter().find(|b| same(b))?))).unwrap_or((home, b));
-        inward(&p.verts[b.first..b.first + b.count], p.probe(b, x, z).side as usize - b.first)
+        let (own, face) = (&p.verts[b.first..b.first + b.count], p.probe(b, x, z));
+        let side = face.side as usize - b.first;
+        Way { inward: inward(own, side), ring: own[..side].iter().filter(|v| v[2] & 4 != 0).count(), round: face.round as i32 }
     };
     // The way in through the exact wall a cell belongs to: the survey's side, a setback's side, or the drop beside it.
     let way_in = |shell: &Shell, [x, y, z]: [i32; 3]| {
@@ -507,12 +711,13 @@ pub(super) fn survey_with(packs: &[Pack], key: u64, read: impl Fn(&Column, i32, 
         if lot.is_some_and(|l| l.owner == Owner::Mine) {
             let near = rings
                 .iter()
-                .filter(|r| r.foot < y && y <= r.top)
-                .map(|r| (Pack::ring_probe(&r.verts, &r.lengths, 0, x, z), r))
+                .enumerate()
+                .filter(|(_, r)| r.foot < y && y <= r.top)
+                .map(|(n, r)| (Pack::ring_probe(&r.verts, &r.lengths, 0, x, z), n))
                 .filter(|(p, _)| p.inside)
                 .min_by(|(a, _), (c, _)| a.far.total_cmp(&c.far));
-            if let Some((p, r)) = near {
-                return inward(&r.verts, p.side as usize);
+            if let Some((p, n)) = near {
+                return Way { inward: inward(&rings[n].verts, p.side as usize), ring: TIERS + n, round: p.round as i32 };
             }
             if home.probe(b, x, z).far >= WALL {
                 let mut sum = [0.0; 2];
@@ -523,11 +728,28 @@ pub(super) fn survey_with(packs: &[Pack], key: u64, read: impl Fn(&Column, i32, 
                 }
                 let long = sum[0].hypot(sum[1]);
                 if long > 0.0 {
-                    return sum.map(|v| v / long);
+                    let (facing, round) = if sum[0].abs() > sum[1].abs() { (usize::from(sum[0] > 0.0), z) } else { (2 + usize::from(sum[1] > 0.0), x) };
+                    return Way { inward: sum.map(|v| v / long), ring: DROPS + facing, round };
                 }
             }
         }
         survey_side(x, z)
+    };
+    // Whether a cell looks along the inside of another wall instead of into the building.
+    let corner = |[x, _, z]: [i32; 3], way: &Way| {
+        let n = way.inward;
+        let [x, z] = [(x, n[0]), (z, n[1])].map(|(v, n)| (f64::from(v) + 0.5 + n * f64::from(DEPTH)).floor() as i32);
+        let (p, next) = if way.ring >= DROPS {
+            return false;
+        } else if way.ring >= TIERS {
+            let r = &rings[way.ring - TIERS];
+            let p = Pack::ring_probe(&r.verts, &r.lengths, 0, x, z);
+            (p, inward(&r.verts, p.side as usize))
+        } else {
+            let p = home.probe(b, x, z);
+            (p, inward(&home.verts[b.first..b.first + b.count], p.side as usize - b.first))
+        };
+        p.inside && p.far < WALL && (n[0] * next[0] + n[1] * next[1]).abs() < 0.5
     };
     let finding = |shell: &Shell, fault, what, cells: &[[i32; 3]]| {
         let at = cells[cells.len() / 2];
@@ -539,7 +761,7 @@ pub(super) fn survey_with(packs: &[Pack], key: u64, read: impl Fn(&Column, i32, 
             low: [0, 1, 2].map(|i| cells.iter().map(|c| c[i]).min().unwrap()),
             high: [0, 1, 2].map(|i| cells.iter().map(|c| c[i]).max().unwrap()),
             at,
-            inward: way_in(shell, at),
+            inward: way_in(shell, at).inward,
         }
     };
 
@@ -555,10 +777,37 @@ pub(super) fn survey_with(packs: &[Pack], key: u64, read: impl Fn(&Column, i32, 
     shell.spread(from, OUTSIDE, |is, _| matches!(is, Is::Beside | Is::Recess));
     let rooms: Vec<_> = shell.cells().filter(|&(_, i)| shell.is[i] == Is::Room).map(|(at, _)| at).collect();
     shell.spread(rooms, IN, |is, marks| is == Is::Recess || is == Is::Beside && marks & OUTSIDE == 0);
+    // A bay can stand over the edge of the last tile. The tile past it is only missed where the bay reaches it: other
+    // ground near the wall can end there.
+    let bay = |x: i32, z: i32| {
+        let Some(s) = shell.index(x, z).and_then(|i| (shell.strip[i] as usize).checked_sub(1)).map(|n| shell.strips[n]) else { return false };
+        let of = s.first..s.first + (s.hi - s.lo + 1) as usize;
+        if of.clone().any(|i| shell.is[i] == Is::Glass || shell.is[i] == Is::Beside && shell.marks[i] & IN != 0) {
+            return true;
+        }
+        let c = column(packs, x, z, 1);
+        if !matches!(c.what, What::By(.., None)) || c.hero_n > 0 || !c.fixtures.is_empty() || !c.bridges.is_empty() {
+            return false;
+        }
+        let bare = (c.g + c.kerb + 1 - s.lo).clamp(0, s.hi - s.lo + 1) as usize;
+        shell.is[of][bare..].split(|&is| is != Is::Shell).any(|run| run.len() >= BAY)
+    };
+    for z in low[1] + 1..low[1] + wide[1] - 1 {
+        for x in low[0] + 1..low[0] + wide[0] - 1 {
+            if shell.lots[shell.index(x, z).unwrap()].owner != Owner::Missing {
+                continue;
+            }
+            let beside = [[x - 1, z], [x + 1, z], [x, z - 1], [x, z + 1]].map(|[a, c]| (a, c, shell.lots[shell.index(a, c).unwrap()].owner));
+            // Those beside the wall itself are counted already.
+            out.missing += usize::from(
+                beside.iter().all(|l| l.2 != Owner::Mine) && beside.iter().any(|&(a, c, owner)| owner == Owner::Beside && bay(a, c)),
+            );
+        }
+    }
     // A leak can fill a whole porch. Let both sides walk into it at one pace and report where they meet.
     let outer = |is: Is, marks: u8| is == Is::Open || is == Is::Beside && marks & OUTSIDE != 0;
     let mut met = vec![0u8; shell.is.len()];
-    let mut next = std::collections::VecDeque::new();
+    let mut next = VecDeque::new();
     let mut holes = Vec::new();
     for (at, i) in shell.cells() {
         let next_door = || shell.meets(at, |is, _| is == Is::Next).is_some();
@@ -600,16 +849,69 @@ pub(super) fn survey_with(packs: &[Pack], key: u64, read: impl Fn(&Column, i32, 
             Some(Owner::Next) => "neighbour",
             _ => "street",
         };
-        out.findings.push(Finding { at, inward: way_in(&shell, at), ..finding(&shell, Fault::Hole, what, &group) });
+        out.findings.push(Finding { at, inward: way_in(&shell, at).inward, ..finding(&shell, Fault::Hole, what, &group) });
     }
-    if !shell.is.contains(&Is::Door) {
-        let [x, z] = plan.entrance().1;
-        out.findings.push(finding(&shell, Fault::Shut, "wall", &[[x, floor + 1, z]]));
+
+    // Cells deeper in the building than the shell, read where a line or a person goes.
+    let deep = RefCell::new(HashMap::new());
+    let resolve = |to: [i32; 3]| match shell.what(to) {
+        Is::Unread => classify(deep.borrow_mut().entry([to[0], to[2]]).or_insert_with(|| column(packs, to[0], to[2], 1)), to),
+        is => is,
+    };
+    let owner = |x: i32, z: i32| shell.index(x, z).map_or(Owner::Open, |i| shell.lots[i].owner);
+
+    // Take somebody through the door, from the street side of the wall to the room behind all of it.
+    let (side, [door_x, door_z]) = plan.entrance();
+    let n = inward(&home.verts[b.first..b.first + b.count], side);
+    let near = |x: i32, z: i32| {
+        let [i, k] = [f64::from(x - door_x), f64::from(z - door_z)];
+        (i * n[1] - k * n[0]).abs() <= 9.0 && (-9.0..=22.0).contains(&(i * n[0] + k * n[1]))
+    };
+    let around: Vec<[i32; 2]> = (door_z - 24..=door_z + 24)
+        .flat_map(|z| (door_x - 24..=door_x + 24).map(move |x| [x, z]))
+        .filter(|&[x, z]| near(x, z))
+        .collect();
+    let stands = |[x, y, z]: [i32; 3], on: &dyn Fn([i32; 3], Is) -> bool| {
+        (-PERSON..=PERSON)
+            .flat_map(|k| (-PERSON..=PERSON).map(move |i| [i, k]))
+            .filter(|[i, k]| i * i + k * k <= PERSON * PERSON)
+            .all(|[i, k]| (y..y + TALL).map(|y| [x + i, y, z + k]).all(|to| on(to, resolve(to))))
+    };
+    let street = |to: [i32; 3], is: Is| {
+        owner(to[0], to[2]) != Owner::Mine && (is == Is::Open || shell.cell(to).is_some_and(|i| shell.marks[i] & OUTSIDE != 0))
+    };
+    let air = |_: [i32; 3], is: Is| matches!(is, Is::Open | Is::Beside | Is::Recess | Is::Door | Is::Room);
+    let feet = floor + 1..=floor + 1 + STEP;
+    let mut next: Vec<[i32; 3]> =
+        around.iter().flat_map(|&[x, z]| feet.clone().map(move |y| [x, y, z])).filter(|&at| stands(at, &street)).collect();
+    let mut tried: HashSet<[i32; 3]> = next.iter().copied().collect();
+    let mut enters = false;
+    while let Some(at) = next.pop() {
+        if stands(at, &|_, is| is == Is::Room) {
+            enters = true;
+            break;
+        }
+        for d in AROUND {
+            let to = [0, 1, 2].map(|i| at[i] + d[i]);
+            if near(to[0], to[2]) && feet.contains(&to[1]) && !tried.contains(&to) && stands(to, &air) {
+                tried.insert(to);
+                next.push(to);
+            }
+        }
+    }
+    let sill = [[door_x, floor + 1, door_z]];
+    if !enters {
+        let open: Vec<_> = shell.cells().filter(|&(_, i)| shell.is[i] == Is::Door).map(|(at, _)| at).collect();
+        let (cells, what) = if open.is_empty() { (&sill[..], "wall") } else { (&open[..], "narrow") };
+        if around.iter().any(|&[x, z]| owner(x, z) == Owner::Missing) {
+            out.reviews.push(finding(&shell, Fault::Review, "unresolved", cells));
+        } else {
+            out.findings.push(finding(&shell, Fault::Shut, what, cells));
+        }
     }
 
     // Follow each piece of glass straight in from its outer face.
-    let mut deep = std::collections::HashMap::new();
-    let mut line = |at: [i32; 3], n: [f64; 2]| {
+    let line = |at: [i32; 3], n: [f64; 2]| {
         let mut room = 0;
         // How deep the building itself is on the line, at this row. A wall that ends it is its far side, not a wall in
         // a room.
@@ -624,6 +926,10 @@ pub(super) fn survey_with(packs: &[Pack], key: u64, read: impl Fn(&Column, i32, 
                 continue;
             }
             last = to;
+            // Past the last tile, only the outline says whether the building goes on.
+            if owner(to[0], to[2]) == Owner::Missing && (built == 0 || home.probe(b, to[0], to[2]).inside) {
+                return hit.map_or(Is::Unresolved, |(behind, _)| behind);
+            }
             match shell.index(to[0], to[2]).map(|i| shell.lots[i]) {
                 Some(l) if l.owner == Owner::Mine && at[1] <= l.roof => built += 1,
                 _ if built > 0 => return Is::Open,
@@ -635,11 +941,7 @@ pub(super) fn survey_with(packs: &[Pack], key: u64, read: impl Fn(&Column, i32, 
                 }
                 continue;
             }
-            let is = match shell.what(to) {
-                Is::Unread => classify(deep.entry([to[0], to[2]]).or_insert_with(|| column(packs, to[0], to[2], 1)), to),
-                is => is,
-            };
-            match is {
+            match resolve(to) {
                 Is::Room | Is::Door => room += 1,
                 Is::Glass | Is::Recess | Is::Beside => (),
                 behind => hit = Some((behind, built)),
@@ -651,48 +953,98 @@ pub(super) fn survey_with(packs: &[Pack], key: u64, read: impl Fn(&Column, i32, 
         hit.map_or(if room > 0 { Is::Room } else { Is::Open }, |(behind, _)| behind)
     };
     let glass: Vec<_> = shell.cells().filter(|&(_, i)| shell.is[i] == Is::Glass).map(|(at, _)| at).collect();
+    let porch = |&[x, _, z]: &[i32; 3]| {
+        let (_, face) = pick(packs, x, z, 1).and_then(|p| p.building_idx(x, z))?;
+        Some(face.inside && face.far >= WALL && face.looks >> 24 & 8 != 0)
+    };
+    let mut storeys = vec![Tally::default(); out.floors as usize];
     for group in shell.groups(&glass, 2) {
-        let mut seen = false;
-        let mut behind = Vec::new();
+        let (mut seen, mut unknown) = (false, false);
+        let mut looks = Vec::new();
         for &at in &group {
-            let n = way_in(&shell, at);
+            let way = way_in(&shell, at);
+            let n = way.inward;
             let out = [(f64::from(at[0]) + 0.5 - n[0]).floor() as i32, at[1], (f64::from(at[2]) + 0.5 - n[1]).floor() as i32];
             let before = shell.what(out);
             if before == Is::Glass {
                 continue;
             }
             seen |= before == Is::Open || shell.cell(out).is_some_and(|i| shell.marks[i] & OUTSIDE != 0);
-            behind.push(line(at, n));
+            unknown |= owner(out[0], out[2]) == Owner::Missing;
+            let behind = line(at, n);
+            looks.push(Look { at, behind, ring: way.ring, round: way.round, corner: behind != Is::Room && corner(at, &way) });
         }
-        if !seen || behind.len() < LEAST_PANE {
+        if !seen || looks.len() < LEAST_PANE {
             out.skipped += 1;
+            if unknown && looks.len() >= LEAST_PANE {
+                out.reviews.push(finding(&shell, Fault::Review, "unresolved", &group));
+            }
             continue;
         }
         out.panes += 1;
-        let count = |is: Is| behind.iter().filter(|&&b| b == is).count();
-        let (clear, planned, unplanned) = (count(Is::Room), count(Is::Planned), count(Is::Unplanned));
-        if clear > 0 {
-            out.clear += 1;
-            out.partly += usize::from(2 * (clear + planned) < behind.len());
-        } else if 2 * planned >= behind.len() {
-            out.planned += 1;
-        } else {
-            let porch = |&[x, _, z]: &[i32; 3]| {
-                let (_, face) = pick(packs, x, z, 1).and_then(|p| p.building_idx(x, z))?;
-                Some(face.inside && face.far >= WALL && face.looks >> 24 & 8 != 0)
-            };
-            let what = if group.iter().all(|at| porch(at) == Some(true)) {
-                "porch"
-            } else if 2 * count(Is::Open) >= behind.len() {
-                "outside"
-            } else if 2 * unplanned >= behind.len() - planned {
-                "unplanned"
+        for l in looks.iter().filter(|l| !l.corner) {
+            storeys[floor_at(l.at[1]) as usize].join(&Tally::of([l.behind].into_iter()));
+        }
+        let all = Tally::of(looks.iter().map(|l| l.behind));
+        let whole = all.judge();
+        let parts = stretches(&looks, floor_at);
+        let blind = whole == Some(View::Blind) || parts.iter().any(|p| p.0 == View::Blind);
+        match whole {
+            Some(View::Planned) => out.planned += usize::from(!blind),
+            Some(View::Blind | View::Unresolved) => (),
+            _ => out.clear += usize::from(!blind),
+        }
+        out.partly += usize::from(all.clear > 0 && (whole == Some(View::Partly) || !parts.is_empty()));
+        let mut report = |view: View, tally: Tally, cells: &[[i32; 3]]| {
+            let what = tally.what(view, cells.iter().all(|at| porch(at) == Some(true)));
+            if view == View::Blind {
+                out.findings.push(finding(&shell, Fault::Blind, what, cells));
             } else {
-                "wall"
-            };
-            out.findings.push(finding(&shell, Fault::Blind, what, &group));
+                out.reviews.push(finding(&shell, Fault::Review, what, cells));
+            }
+        };
+        let floors = group.iter().map(|at| floor_at(at[1]));
+        let level = floors.clone().min() == floors.max();
+        match whole {
+            Some(View::Blind) if level || parts.is_empty() => report(View::Blind, all, &group),
+            // Too narrow or too small for a stretch, so a post or the end of a partition can do this.
+            Some(View::Planned) if parts.is_empty() => (),
+            Some(View::Partly) if parts.is_empty() && all.all < ENOUGH => (),
+            Some(view) if parts.is_empty() => report(view, all, &group),
+            _ => {
+                for (view, of) in parts {
+                    let mut cells: Vec<_> = of.iter().map(|&n| looks[n].at).collect();
+                    cells.sort_unstable();
+                    report(view, Tally::of(of.iter().map(|&n| looks[n].behind)), &cells);
+                }
+            }
         }
     }
+
+    // Every upper floor behind walls of glass has to have a view. One without any glass has no pane to be blind.
+    if out.glass_walls {
+        for n in 1..=top {
+            let t = storeys[n as usize];
+            let told = |f: &Finding| f.floor == n && matches!(f.fault, Fault::Blind | Fault::Review);
+            if t.clear > 0 && t.shows(t.clear) || out.findings.iter().chain(&out.reviews).any(told) {
+                continue;
+            }
+            let solid = |at: [i32; 3], i: usize| {
+                floor_at(at[1]) == n && matches!(shell.is[i], Is::Glass | Is::Shell) && owner(at[0], at[2]) == Owner::Mine
+            };
+            let mut cells: Vec<_> = shell.cells().filter(|&(at, i)| solid(at, i)).map(|(at, _)| at).collect();
+            cells.sort_unstable();
+            let cells = if cells.is_empty() { vec![[door_x, plan.floor_y(n).unwrap() + 1, door_z]] } else { cells };
+            out.reviews.push(finding(&shell, Fault::Review, "storey", &cells));
+        }
+    }
+    if out.panes == 0 {
+        out.reviews.push(finding(&shell, Fault::Review, "windowless", &sill));
+    }
+    if !landmarks.is_empty() {
+        out.reviews.push(finding(&shell, Fault::Review, "landmark", &landmarks));
+    }
     out.findings.sort_by_key(|f| (f.fault, f.low, f.high));
+    out.reviews.sort_by_key(|f| (f.what, f.low, f.high));
     Ok(out)
 }

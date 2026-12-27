@@ -5,14 +5,15 @@
 //! --copies: one "KEY_HEX ROW OCCUPIED_ROOF TILE_PATH" per copy of an outline. Rows of buildings without a plan are
 //! skipped. The same input gives the same bytes.
 //! Output: one line per building, then one per fault:
-//!   KEY read FLOORS COLUMNS CELLS panes PANES CLEAR PLANNED PARTLY SKIPPED missing N landmarks N [glass-walls]
-//!   KEY hole|blind|shut WHAT floor N cells N low X Y Z high X Y Z at X Y Z inward NX NZ
+//!   KEY read FLOORS COLUMNS CELLS panes PANES CLEAR PLANNED PARTLY SKIPPED missing N landmarks N [glass-walls] reviews N
+//!   KEY hole|blind|shut|review WHAT floor N cells N low X Y Z high X Y Z at X Y Z inward NX NZ
 //!   KEY refused REASON
-//! --cuts adds two pictures of the cells at each fault (`Site::cuts`).
+//! --cuts adds two pictures of the cells at each fault and each place to review (`Site::cuts`).
 //! --access instead prints KEY access followed by one fraction for each floor, starting at ground.
 //! Then KEY shell SURVEY_ROOF PLAN_ROOF OBSCURED followed by any KEY detached|above FLOOR CELLS X0 Z0 X1 Z1.
 //! A floor below the reach threshold, a disconnected room or room for another storey sets exit code 2.
-//! Exit code 0: nothing found. 2: a fault, a refusal, or columns that no tile holds. 1: the check itself failed.
+//! Exit code 0: nothing found. 2: a fault, a refusal, or columns that no tile holds. 3: no fault, but something that a
+//! person has to look at. 1: the check itself failed.
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
@@ -30,7 +31,8 @@ enum Reading {
     Access(Inspection),
 }
 
-fn run() -> Result<bool, Box<dyn std::error::Error>> {
+/// The exit code, unless the check itself fails.
+fn run() -> Result<i32, Box<dyn std::error::Error>> {
     let mut args: Vec<String> = env::args().skip(1).collect();
     let cuts = args.iter().position(|a| a == "--cuts").map(|at| args.remove(at)).is_some();
     let access = args.iter().position(|a| a == "--access").map(|at| args.remove(at)).is_some();
@@ -114,7 +116,7 @@ fn run() -> Result<bool, Box<dyn std::error::Error>> {
 
     let mut tiles = BTreeMap::<String, SurveyTile>::new();
     let mut out = io::BufWriter::new(io::stdout().lock());
-    let (mut clean, mut faults) = (true, BTreeMap::<String, usize>::new());
+    let (mut clean, mut settled, mut faults) = (true, true, BTreeMap::<String, usize>::new());
     for (n, key) in order.iter().enumerate() {
         let mut taken = Vec::new();
         for path in &copies[key] {
@@ -155,13 +157,16 @@ fn run() -> Result<bool, Box<dyn std::error::Error>> {
             }
             Ok(Reading::Walls(s)) => {
                 clean &= s.findings.is_empty() && s.missing == 0;
+                settled &= s.reviews.is_empty();
                 write!(out, "{key:016x} read {} {} {} panes {} {} {} {} {}", s.floors, s.columns, s.cells, s.panes, s.clear, s.planned, s.partly, s.skipped)?;
-                writeln!(out, " missing {} landmarks {}{}", s.missing, s.landmarks, if s.glass_walls { " glass-walls" } else { "" })?;
-                for f in &s.findings {
+                write!(out, " missing {} landmarks {}{}", s.missing, s.landmarks, if s.glass_walls { " glass-walls" } else { "" })?;
+                writeln!(out, " reviews {}", s.reviews.len())?;
+                for f in s.findings.iter().chain(&s.reviews) {
                     let name = match f.fault {
                         Fault::Hole => "hole",
                         Fault::Blind => "blind",
                         Fault::Shut => "shut",
+                        Fault::Review => "review",
                     };
                     *faults.entry(format!("{name} {}", f.what)).or_default() += 1;
                     write!(out, "{key:016x} {name} {} floor {} cells {}", f.what, f.floor, f.cells)?;
@@ -190,13 +195,12 @@ fn run() -> Result<bool, Box<dyn std::error::Error>> {
     }
     out.flush()?;
     eprintln!("{} buildings, {faults:?}", order.len());
-    Ok(clean)
+    Ok(if !clean { 2 } else if !settled { 3 } else { 0 })
 }
 
 fn main() {
     match run() {
-        Ok(true) => (),
-        Ok(false) => std::process::exit(2),
+        Ok(code) => std::process::exit(code),
         Err(err) => {
             eprintln!("survey_walls: {err}");
             std::process::exit(1);
