@@ -252,6 +252,7 @@ fn resident_lots_restore_sidewalks_overridden_by_a_cross_tile_bridge() {
     assert_eq!(drop(400, 0, 10), 1);
     assert_eq!(load_sections(&[&placed]), 0);
     assert_eq!(pavement(), replaced);
+    STATE.with(|s| assert!(s.packs.borrow()[0].skybridges.is_empty(), "hidden bridge survived eviction"));
     reset();
 }
 
@@ -272,6 +273,9 @@ fn resident_lots_skip_new_shop_uses_and_forget_recycled_tiles() {
     };
     ingest(&survey);
     assert!(lot_lines::changes(&sites).is_empty());
+    let mut distant = corner();
+    distant.corner[0] += 50000;
+    assert_eq!(lot_lines::changes(&[distant, sites[0].clone()]).len(), 1, "unchanged suffix was replayed");
     assert_eq!(load_sections(&[&section, &request(&sites[0])]), 0);
     assert_eq!(boards(&sites[0]), ["BOUTIQUE", "SALON", "SALON"]);
     assert_eq!(drop(0, 0, 10), 0);
@@ -289,5 +293,40 @@ fn resident_lots_skip_new_shop_uses_and_forget_recycled_tiles() {
         assert_eq!(held.buildings[0].eave_med, survey.buildings[0].eave_med);
         assert!(held.tint == survey.tint);
     });
+    reset();
+}
+
+#[test]
+fn resident_lots_preserve_canopy_when_kerbs_change_after_bridge_repairs() {
+    reset();
+    let k = 27 * 80 + 40;
+    let mut bridge = read(&wide_skybridge_tile(0, 41)).unwrap();
+    bridge.class[k] = PAVEMENT | CANOPY;
+    bridge.class[k - 80] = PAVEMENT;
+    bridge.class[k + 80] = PAVEMENT;
+    bridge.top[k] = 38;
+    bridge.restored_sidewalk.resize(80 * 80 / 64 + 1, 0);
+    bridge.restored_sidewalk[k >> 6] |= 1 << (k & 63);
+    let mut site = corner();
+    site.key = record::key(bridge.buildings[0].low, bridge.buildings[0].high);
+    let widths = Kerbs {
+        widths: vec![14, 0], verts: vec![[800, 520], [840, 520]], polys: vec![(0, 2)],
+        bw: 1, bh: 1, bucket_offsets: vec![0, 1], bucket_segs: vec![0], ..Kerbs::default()
+    };
+    walk_widths::apply(&mut bridge, &widths);
+    assert_eq!(bridge.class[k], PAVEMENT);
+    STATE.with(|s| {
+        let mut packs = s.packs.borrow_mut();
+        packs.push(bridge);
+        refresh_skybridges(&mut packs, vec![0]);
+        assert_eq!(packs[0].class[k], ROAD);
+    });
+    install_kerbs(Kerbs::default());
+    STATE.with(|s| assert_eq!(s.packs.borrow()[0].class[k], ROAD | CANOPY));
+    install_kerbs(widths);
+    STATE.with(|s| assert_eq!(s.packs.borrow()[0].class[k], ROAD));
+    install_kerbs(Kerbs::default());
+    assert_eq!(load_sections(&[&houses(&[site])]), 0);
+    STATE.with(|s| assert_eq!(s.packs.borrow()[0].class[k], PAVEMENT | CANOPY));
     reset();
 }

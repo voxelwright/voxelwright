@@ -513,7 +513,15 @@ pub fn kerbs() -> i32 {
 // The deferred page survey can settle after the first terrain tiles.
 pub(super) fn install_kerbs(k: Kerbs) {
     STATE.with(|st| state_with_mut(&st.packs, |packs| {
-        for p in packs { walk_widths::apply(p, &k); }
+        let mut bridges = Vec::new();
+        for (i, p) in packs.iter_mut().enumerate() {
+            if !p.lot_edits.bridge_walks.is_empty() {
+                undo_bridge_repairs(p);
+                bridges.push(i);
+            }
+            walk_widths::apply(p, &k);
+        }
+        refresh_skybridges(packs, bridges);
     }));
     STATE.with(|st| state_with_mut(&st.kerbs, |held| *held = k));
 }
@@ -1071,7 +1079,8 @@ pub fn load() -> i32 {
         pack.apply_no_shops(&rules);
         pack.apply_building_traits(&rules.building_traits);
     });
-    pack.apply_lots(&landmarks::lot_lines());
+    let lots = landmarks::lot_lines();
+    pack.apply_lots(&lots);
     let (held, is_fine) = STATE.with(|st| state_with_mut(&st.packs, |p| {
         // Replace any existing pack covering the exact same `(gx0, gz0, gstep)` so overlapping fetches can never duplicate it (#255).
         if let Some(at) = p.iter().position(|q| (q.gx0, q.gz0, q.gstep) == (pack.gx0, pack.gz0, pack.gstep)) {
@@ -1088,7 +1097,7 @@ pub fn load() -> i32 {
         if is_fine {
             // Stable sort leaves this tile last among those of its step.
             let at = p.partition_point(|q| q.gstep <= added_step) - 1;
-            let touch = adjacent_skybridge_tiles(p, at);
+            let touch = adjacent_skybridge_tiles(p, at, !lots.is_empty());
             refresh_skybridges(p, touch);
         }
         (p.len() as i32, has_fine_buildings)
