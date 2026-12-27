@@ -5,7 +5,7 @@ import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symli
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { bindBuildings, buildingRules, checkBuildingIdentity } from '../sf/building-release.mjs'
+import { bindBuildings, buildingRules, checkBuildingIdentity, checkBuildingTiles } from '../sf/building-release.mjs'
 import { placeRulesBin } from '../sf/place-rules.mjs'
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex')
@@ -17,6 +17,11 @@ function scratch(t) {
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   return dir
 }
+
+test('an unreadable sidewalk survey cannot certify building entrances', async t => {
+  const invalid = { kerbs: Buffer.from('KERB') }
+  await assert.rejects(checkBuildingTiles(scratch(t), {}, placeRulesBin(), wasm, invalid), /refused sidewalk survey/)
+})
 
 test('accept the native writer output only for its own source, digest and core', t => {
   const dir = scratch(t)

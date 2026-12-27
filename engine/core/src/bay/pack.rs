@@ -1119,19 +1119,8 @@ pub fn cooked_ptr() -> *const u8 {
 /// Takes the pack in the room. Returns how many packs are held, or -1 where the bytes are not a pack (nothing changes).
 pub fn load() -> i32 {
     let mut bytes = STATE.with(|st| std::mem::take(&mut *st.room.borrow_mut()));
-    let pack = read_with_walk(&bytes).and_then(|(mut pack, cache)| {
-        let lots = landmarks::lot_lines();
-        let cleared = pack.apply_placement(&lots);
-        STATE.with(|st| state_with_ref(&st.kerbs, |k| {
-            if !cleared && !pack.lot_edits.changed_outline() && walk_cache::matches(k, cache) {
-                walk_cache::restore(&mut pack, cache)?;
-                driveways::place(&mut pack, k);
-            } else {
-                walk_widths::apply(&mut pack, k);
-            }
-            Some((pack, !lots.is_empty()))
-        }))
-    });
+    let lots = landmarks::lot_lines();
+    let pack = read_placed(&bytes, &lots);
     // Keep up to 4 MiB of reusable staging capacity in ROOM so every 1.7-2.2 MiB L0 Bay tile reuses one contiguous
     // slot instead of handing a 2 MiB block to dlmalloc to fragment with NavTile/Ground allocations (#541, #544).
     if bytes.capacity() <= 4 << 20 {
@@ -1142,7 +1131,7 @@ pub fn load() -> i32 {
             }
         }));
     }
-    let Some((pack, has_lots)) = pack else { return -1 };
+    let Some(pack) = pack else { return -1 };
     let (held, is_fine) = STATE.with(|st| state_with_mut(&st.packs, |p| {
         // Replace any existing pack covering the exact same `(gx0, gz0, gstep)` so overlapping fetches can never duplicate it (#255).
         if let Some(at) = p.iter().position(|q| (q.gx0, q.gz0, q.gstep) == (pack.gx0, pack.gz0, pack.gstep)) {
@@ -1159,7 +1148,7 @@ pub fn load() -> i32 {
         if is_fine {
             // Stable sort leaves this tile last among those of its step.
             let at = p.partition_point(|q| q.gstep <= added_step) - 1;
-            let touch = adjacent_skybridge_tiles(p, at, has_lots);
+            let touch = adjacent_skybridge_tiles(p, at, !lots.is_empty());
             refresh_skybridges(p, touch);
         }
         (p.len() as i32, has_fine_buildings)
@@ -1172,27 +1161,38 @@ pub fn load() -> i32 {
     held
 }
 
-impl Pack {
-    /// Keep native preflight, fresh packs and repeated survey copies in agreement.
-    /// A cleared lot can change the back of the walk, even without a replacement.
-    pub(super) fn apply_placement(&mut self, lots: &[[crate::houses::record::LotLine; 4]]) -> bool {
-        let cleared = STATE.with(|st| {
+/// Door selection, the release checker and live tile loads must agree
+/// on the approach. Fit the frontage before grading, then place the room
+/// against the final pavement. Never reuse a fit across a changed outline.
+pub(super) fn read_placed(bytes: &[u8], lots: &[[crate::houses::record::LotLine; 4]]) -> Option<Pack> {
+    let (mut pack, cache) = read_with_walk(bytes)?;
+    STATE.with(|st| {
+        let cleared = {
             let rules = st.rules.borrow();
-            let cleared = self.apply_cleared_lots(&rules.cleared_lots);
-            self.apply_no_shops(&rules);
-            self.apply_building_traits(&rules.building_traits);
+            let cleared = pack.apply_cleared_lots(&rules.cleared_lots);
+            pack.apply_no_shops(&rules);
+            pack.apply_building_traits(&rules.building_traits);
             cleared
-        });
-        self.fit_lots(lots);
-        STATE.with(|st| {
-            let forms = st.forms.borrow();
-            if !forms.is_empty() {
-                self.apply_forms(&forms);
+        };
+        pack.fit_lots(lots);
+        {
+            let k = st.kerbs.borrow();
+            if !cleared && !pack.lot_edits.changed_outline() && walk_cache::matches(&k, cache) {
+                walk_cache::restore(&mut pack, cache)?;
+                driveways::place(&mut pack, &k);
+            } else {
+                walk_widths::apply(&mut pack, &k);
             }
-        });
-        cleared
-    }
+        }
+        let forms = st.forms.borrow();
+        if !forms.is_empty() {
+            pack.apply_forms(&forms);
+        }
+        Some(pack)
+    })
+}
 
+impl Pack {
     /// Shared by initial ingest and accepted changes of whole-building placement.
     pub(super) fn apply_lots(&mut self, lots: &[[crate::houses::record::LotLine; 4]]) {
         self.fit_lots(lots);
@@ -1855,7 +1855,7 @@ pub(super) const BAYC_VERSION: u32 = 3;
 pub(super) const WIRE_DARK_KIND: i32 = 12 | (14 << 8);
 pub(super) const WIRE_MAX_RADIUS: i32 = 3;
 
-#[cfg(any(test, feature = "offline-tools"))]
+#[cfg(test)]
 pub(super) fn read(b: &[u8]) -> Option<Pack> {
     read_with_walk(b).map(|(pack, _)| pack)
 }

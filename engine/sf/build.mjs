@@ -469,7 +469,6 @@ if (selected === undefined) fail('--buildings takes a selection file')
 const rulesPack = selected === null ? placeRules : buildingRules(resolve(selected), pointer.release, placeRules, pageCorePath)
 pointer.rulesSha256 = createHash('sha256').update(rulesPack).digest('hex')
 if (selected !== null) {
-  await checkBuildingTiles(join(out, 'sf', dirname(surveyManifest)), manifest.levels[0].tiles, rulesPack, savedCoreBackup ?? pageCorePath, JSON.parse(heroesRaw), landmarksPack, tunnelsPack)
   const skyline = readFarDelta(resolve(selected), join(out, 'sf', dirname(surveyManifest)), manifest)
   bindBuildings(join(out, 'sf'), pointer, manifest, pointer.rulesSha256, skyline)
   if (skyline) console.log(`  far model: ${skyline.towers} measured towers in ${Object.keys(skyline.tiles).length} tiles, ${skyline.same} as surveyed, ${Object.keys(skyline.kept).length} keep the old skyline`)
@@ -511,6 +510,13 @@ writeFileSync(join(out, 'bay/marks-squares.bin'), squaresBin)
 realm.bay = { heroes: JSON.parse(heroesRaw), marksSquares: Buffer.from(squaresBin).toString('base64') }
 console.log(`  road marks: ${said(marks)}`)
 const { bytes: kerbs } = await kerbsAside
+// Bundling has already put the full core back at pageCorePath. Check
+// approaches with the same street packs that will go into this build.
+if (selected !== null) {
+  await checkBuildingTiles(RELEASE, manifest.levels[0].tiles, rulesPack, pageCorePath, {
+    heroes: realm.bay.heroes, landmarks: landmarksPack, tunnels: tunnelsPack, kerbs, bridges, marks,
+  })
+}
 writeFileSync(join(out, 'bay/kerbs.bin'), kerbs)
 console.log(`  surveyed kerbs: ${kerbsSaid(kerbs)}`)
 writeFileSync(join(out, 'bay/bridges.bin'), bridges)

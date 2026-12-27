@@ -78,11 +78,16 @@ export function bindBuildings(sf, pointer, manifest, rulesSha256, far = null) {
  * neighbouring tiles and lots moved by another placement. The offline
  * core discards each tile immediately. The play core has no audit state.
  */
-export async function checkBuildingTiles(directory, tiles, rules, fullCorePath, heroes, landmarks, tunnels) {
+export async function checkBuildingTiles(directory, tiles, rules, fullCorePath, { heroes, landmarks, tunnels, kerbs, bridges, marks }) {
   const core = openCore(fullCorePath)
   if (!core.bay_check_buildings) throw Error('building preflight needs the full offline core')
-  await placeLandmarks(core, heroes, landmarks)
+  // Keep the native door selector, release check and resident tiles in
+  // agreement on the pavement leading right up to the threshold.
+  give(core, kerbs, core.bay_kerbs, 'sidewalk survey')
+  give(core, bridges, core.bay_bridges, 'bridge survey')
   give(core, tunnels, core.world_tunnel_load, 'tunnel reservation')
+  give(core, marks, core.bay_marks, 'street marks')
+  await placeLandmarks(core, heroes, landmarks)
   give(core, rules, core.world_rules_load, 'building preflight rules')
   let remaining
   for (const { path, bytes, sha256 } of Object.values(tiles)) {
