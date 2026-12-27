@@ -27,11 +27,12 @@ export async function placedThings() {
     const { lettering } = await import('../../../../engine/page/typeface.ts')
     for (const b of seated(JSON.parse(readFileSync(new URL('../../../../engine/sf/boards.json', import.meta.url), 'utf8'))).boards) {
       if (b.type !== 'lettering' && b.type !== 'digital') continue
-      // Its letters are of one set or the other by the screen it is seen on.
-      for (const size of b.type === 'lettering' ? ['display', 'compact'] : [null]) {
-        const s = shape(b, b.content.text ?? '', size && await lettering(size)), runs = []
+      // Its letters are of one set or the other by the screen it is seen on and by the page's address. A phone lays the
+      // compact set in cells of its own size, so that is another sign, on other posts.
+      for (const [size, device] of b.type === 'lettering' ? [['display', 'desktop'], ['compact', 'desktop'], ['compact', 'phone']] : [[null, 'desktop']]) {
+        const s = shape(b, b.content.text ?? '', size && await lettering(size), device), runs = []
         for (let i = 0; i < s.runs.length; i += 5) { const [x0, x1, y, z] = s.runs.slice(i, i + 4); runs.push(x0, x1, y, y + 1, z, z + 1) }
-        out.push(ofCells(`board ${b.id}`, runs, s.middle[1] - s.high / 2 - 2))
+        out.push(ofCells(`board ${b.id}${size ? ` (${size}, ${device})` : ''}`, runs, s.middle[1] - s.high / 2 - 2))
       }
     }
   } finally {

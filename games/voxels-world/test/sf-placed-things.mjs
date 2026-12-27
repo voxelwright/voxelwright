@@ -36,6 +36,27 @@ test('the city\'s own records are all asked, each by the page\'s own rule', asyn
   }
 })
 
+test('a lettering board is asked as each screen lays it, a phone\'s own sign too', async () => {
+  const signs = (await placedThings()).filter(({ id }) => id.startsWith('board blog ')), roof = 529
+  // The roof, less the columns `gone`, and whatever else is built.
+  const core = (gone = () => false, built = () => false) => ({ world_solid: (x, y, z) => Number(y < roof ? !gone(z) : built(y, z)) })
+  const stood = signs.map(t => t.look(core())), says = c => signs.map((t, i) => harmed(stood[i], t.look(c)))
+  assert.ok(stood.every(({ held, clear }) => held.every(Boolean) && clear.every(Boolean)))
+  // How far along the roof each reaches, and its top: the lowest height from which all may be filled.
+  const top = i => { let y = roof + 200; while (!says(core(undefined, at => at >= y - 1))[i]) y--; return y }
+  assert.deepEqual(signs.map(({ id, box }, i) => [id, box[1], box[3], top(i)]), [
+    ['board blog (display, desktop)', 664836, 665019, 610],
+    ['board blog (compact, desktop)', 664850, 665005, 612],
+    ['board blog (compact, phone)', 664824, 665031, 630], // 208 wide with the gap after its last panel, 72 high from 558
+  ])
+  // A building into the end of the phone's sign alone.
+  const [display, compact, phone] = says(core(undefined, (y, z) => y < 700 && z < 664836))
+  assert.deepEqual([display, compact], [null, null]); assert.match(phone, /is inside the new building/)
+  // The roof gone from under a post that only the phone's sign has.
+  const lost = Array.from({ length: 207 }, (_, i) => 664824 + i).map(z => says(core(at => at === z))).filter(([a, b, c]) => !a && !b && c)
+  assert.ok(lost.length > 0); for (const [, , why] of lost) assert.match(why, /loses what it stands on/)
+})
+
 test('a billboard is asked by its own legs', () => {
   for (const [kind, base, wide] of [['roof', 330, 100], ['pole', 360, 100]]) {
     const b = billboard({ id: 'made-up', kind, ads: ['a', null], at: [300, 300], foot: 300, base, bearing: 0, wide, where: 'here' })
