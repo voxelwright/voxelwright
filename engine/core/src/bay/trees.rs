@@ -324,6 +324,25 @@ fn trunk_erased_by_landmark(tr: [i32; 4], base_g: i32, is_palm: bool) -> bool {
     })
 }
 
+impl Pack {
+    // The survey's 2.8 m minimum separates young trees from shrubs.
+    // A new paving course can cross that threshold. Keep the measured
+    // tree and its canopy above the new support, retaining the original
+    // survey height for identity, erasure and save-game lookups.
+    pub(super) fn crown_above_walk(&self, x: i32, z: i32, g: i32, top: i32) -> i32 {
+        if top >= g + 28 || self.walk_grade.is_empty() {
+            return top;
+        }
+        let old = super::walk_grade::raw(self, (x - self.gx0) as f32, (z - self.gz0) as f32);
+        if top >= (old + 0.5).floor() as i32 + 28 { g + 28 } else { top }
+    }
+
+    pub(super) fn seated_stem(&self, mut tr: [i32; 4], base: i32) -> [i32; 4] {
+        tr[2] = self.crown_above_walk(tr[0], tr[1], base, tr[2]);
+        tr
+    }
+}
+
 /// Samples the pack's canopy survey over one broadleaf pad footprint to determine whether the
 /// lidar survey supports leaves under that pad, its maximum survey height cap, and its minimum
 /// vertical clearance above ground/road.
@@ -378,7 +397,7 @@ fn sample_pad_survey(
                 continue;
             }
             let g = p.ground(sx, sz);
-            let top_y = i32::from(top_raw);
+            let top_y = p.crown_above_walk(sx, sz, g, i32::from(top_raw));
             if top_y < g + 28 {
                 continue;
             }
@@ -405,10 +424,11 @@ pub(super) fn emit_trunk(p: &Pack, tr: [i32; 4], out: &mut Vec<TreeWire>) {
         return;
     }
     let is_palm = tr[3] & TRUNK_PALM != 0;
+    let id = tree_id(tr);
+    let tr = p.seated_stem(tr, base_g);
     if tr[2] - base_g < 28 {
         return;
     }
-    let id = tree_id(tr);
     if ERASED.with_borrow(|set| set.contains(&id)) {
         return;
     }
@@ -1211,6 +1231,25 @@ mod tests {
         clear_erased();
         STATE.with(|st| st.heroes.borrow_mut().clear());
         landmarks::drop_pack(9047);
+    }
+
+    #[test]
+    fn a_raised_walk_keeps_the_surveyed_tree_and_its_solid_stem() {
+        let tr = [150, 150, 128, 1 | 15 << 8];
+        let mut p = make_pack([0, 0], vec![tr], Some(128));
+        let mut out = vec![];
+        for lift in [0, 1, 2] {
+            p.walk_grade = vec![lift * 32; p.ground.len()];
+            out.clear();
+            emit_trunk(&p, tr, &mut out);
+            let stem = out.iter().find(|r| r.part() == Some(TreePartKind::Stem)).unwrap();
+            assert_eq!(stem.tree_id as u32, tree_id(tr));
+            let g = 100 + i32::from(lift);
+            assert_eq!(stem.y32, g * 32);
+            assert!(out.iter().any(|r| r.part() == Some(TreePartKind::Lobe)));
+            let tree = p.tree_what(&[None; 2], 150, 150, g, 1, PAVEMENT | CANOPY, 0);
+            assert!(matches!(tree, Some(TreeWhat::Crown { trunk: Some(_), .. })));
+        }
     }
 
     /// 32 m on flat ground: a road with a planted pavement against it, a hedge row, an uneven bed, lone shrubs,

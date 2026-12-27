@@ -1173,6 +1173,7 @@ impl Pack {
         }
         if let Some((pd2, palm_tr)) = best_palm {
             let p_base_g = self.ground(palm_tr[0], palm_tr[1]);
+            let palm_tr = self.seated_stem(palm_tr, p_base_g);
             let p_tall = palm_tr[2] - p_base_g;
             if p_tall >= 28 {
                 let p_reach = palm_reach(palm_tr, p_base_g);
@@ -1212,12 +1213,13 @@ impl Pack {
         // A low or missing return limits foliage, but does not interrupt
         // the stem. Use the same wood profile as a complete survey.
         let survey = (class & CANOPY != 0).then(|| self.top(x, z)).flatten();
-        let t = survey.unwrap_or(g);
+        let t = survey.map_or(g, |h| self.crown_above_walk(x, z, g, h));
         if t < g + 28 && !on_road {
             if let Some((d2, tr)) = best_broad {
                 let stem_r = ((tr[3] & 255) as f32 + 0.5).max(size as f32 * 0.72);
                 if d2 as f32 <= stem_r * stem_r {
                     let base = self.ground(tr[0], tr[1]);
+                    let tr = self.seated_stem(tr, base);
                     if tr[2] >= base + 28 {
                         return vegetation::crown(tr, base, x, z, g, g, false, size, tint);
                     }
@@ -1227,7 +1229,10 @@ impl Pack {
         if t <= g + 4 { return None; }
         if t >= g + 28 {
             let (_, trunk) = best_broad?;
-            let sample = |tr: [i32; 4]| vegetation::crown(tr, self.ground(tr[0], tr[1]), x, z, g, t, on_road, size, tint);
+            let sample = |tr: [i32; 4]| {
+                let base = self.ground(tr[0], tr[1]);
+                vegetation::crown(self.seated_stem(tr, base), base, x, z, g, t, on_road, size, tint)
+            };
             let near = sample(trunk);
             // The raster records the highest return. When it exceeds the nearest
             // tree, keep its grounded wood and look for an overhanging crown.
