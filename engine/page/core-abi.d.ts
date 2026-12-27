@@ -471,6 +471,7 @@ export interface CoreOfflineExports {
   material_weighs(material: number, value: number): number
   sector_top8(cx: number, cz: number, sub: number, below: number): number
   bay_roofs(on: number): void
+  bay_check_buildings(): number
   bay_roof_kind(pack_idx: number, bldg_idx: number): number
   bay_roof_section(pack_idx: number, bldg_idx: number, field: number): number
   bay_roof_parapet(pack_idx: number, bldg_idx: number): number

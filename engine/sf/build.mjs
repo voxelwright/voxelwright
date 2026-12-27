@@ -2,7 +2,7 @@
 // the realm's record (sf/realm.json) in the page, a pinned release of the city's tiles beside it (sf/release.md), and
 // its kept living things. Any host of plain files serves it: no page server, no world's process, no helper.
 //
-//   node sf/build.mjs [--out dist-sf] [--from <full_run.py output>] [--far <far.json>] [--staged <a staged sf folder>] [--street-manifest <a release manifest>] [--car <shelf record>] [--quality 11] [--br-only releases/,bay/] [--place reflink,link,copy] [--fast [--reuse <an earlier build>]] [--names]
+//   node sf/build.mjs [--out dist-sf] [--from <full_run.py output>] [--far <far.json>] [--staged <a staged sf folder>] [--buildings <selection.json>] [--street-manifest <a release manifest>] [--car <shelf record>] [--quality 11] [--br-only releases/,bay/] [--place reflink,link,copy] [--fast [--reuse <an earlier build>]] [--names]
 //
 // `--place` says how the release's files and their Brotli copies may reach the output, first choice first
 // (sf/release-files.mjs, #2423): sharing blocks with ~/.village where the disk can, else hard-linked, else copied. Write
@@ -45,6 +45,7 @@ import { landmarksBin } from './landmarks.mjs'
 import { ownFar } from './far/own.mjs'
 import { tunnelsBin } from './tunnels.mjs'
 import { placeRulesBin, readBuildingTraits, reviewedLots, rulesFile } from './place-rules.mjs'
+import { bindBuildings, buildingRules, checkBuildingTiles } from './building-release.mjs'
 import { readHouseSection } from './houses.mjs'
 import { said as wiresSaid } from './wires.mjs'
 import { buildPlaces } from './places.mjs'
@@ -446,6 +447,29 @@ const pointer = JSON.parse(readFileSync(join(out, 'sf', 'current.json'), 'utf8')
 const pinned = JSON.parse(readFileSync(join(root, 'sf', 'pilot', 'current.json'), 'utf8'))
 if (staged === STAGED && pointer.release !== pinned.release) fail(`${STAGED} names release ${pointer.release}, not the pinned ${pinned.release} (sf/pilot/current.json)`)
 const manifest = JSON.parse(readFileSync(join(out, 'sf', pointer.manifest), 'utf8'))
+if (manifest.buildings || pointer.buildings) fail('build a building release from the original survey and its selection')
+const surveyManifest = pointer.manifest
+// `--houses <records>` stands buildings made whole from rules (#2580) in the places of outlines, for a trial: they ride behind
+// the rules, so every core of a page and its server has the same.
+// `--traits <json-or-bin>` appends optional `ARC1` per-building compositional facade overrides (#2580); omitted emits zero bytes.
+const housesAt = process.argv.indexOf('--houses')
+const traitsFile = arg('traits', null)
+const baseRules = placeRulesBin(manifest.levels[0].tiles)
+const placeRules = Buffer.concat([
+  baseRules,
+  housesAt < 0 ? Buffer.alloc(0) : readHouseSection(process.argv[housesAt + 1], pageCorePath, baseRules),
+  traitsFile ? readBuildingTraits(resolve(traitsFile)) : Buffer.alloc(0),
+])
+const heroesRaw = readFileSync(join(root, 'sf/heroes.json'), 'utf8')
+const landmarksPack = landmarksBin()
+const selected = arg('buildings', null)
+if (selected === undefined) fail('--buildings takes a selection file')
+const rulesPack = selected === null ? placeRules : buildingRules(resolve(selected), pointer.release, placeRules, pageCorePath)
+pointer.rulesSha256 = createHash('sha256').update(rulesPack).digest('hex')
+if (selected !== null) {
+  await checkBuildingTiles(join(out, 'sf', dirname(surveyManifest)), manifest.levels[0].tiles, rulesPack, savedCoreBackup ?? pageCorePath, JSON.parse(heroesRaw), landmarksPack)
+  bindBuildings(join(out, 'sf'), pointer, manifest, pointer.rulesSha256)
+}
 const tiles = manifest.levels.reduce((n, l) => n + Object.keys(l.tiles).length, 0), sea = manifest.levels.reduce((n, l) => n + l.sea.length, 0)
 // Street life and its vehicles from the release where it has them (page/street.ts reads their indexes).
 if (realm.street && manifest.life && manifest.cars && !streetManifest) for (const kind of ['life', 'cars']) realm.street[kind] = `${dirname(pointer.manifest)}/${kind}/`
@@ -457,7 +481,6 @@ if (farApart) { cpSync(join(farFrom, 'far.json'), join(out, 'sf', 'far.json')); 
 else if (realm.far && !manifest.far) console.log(`  no far model in the release or at ${farFrom}: the realm draws cells all the way`)
 // Landmarks by rule (#450, core/src/heroes.rs): where each stands, embedded in the page record and copied beside tiles.
 mkdirSync(join(out, 'bay'), { recursive: true })
-const heroesRaw = readFileSync(join(root, 'sf/heroes.json'), 'utf8')
 writeFileSync(join(out, 'bay/heroes.json'), heroesRaw)
 // Use the graph that clipped these tiles' kerbs. Older pins kept only six squares.
 const cachedGraphs = join(VILLAGE, 'bay', 'sf-450-city', 'packs', 'graph')
@@ -466,8 +489,8 @@ if (!existsSync(GRAPHS)) fail(`no street graphs for the road's marks at ${GRAPHS
 const RELEASE = join(out, 'sf', dirname(pointer.manifest))
 // Compact pole-to-pole catenary wire metadata (#836, sf/wires.mjs): exported beside tiles so future wire-free packs
 // and tools share one SFWR binary format; in `--fast --reuse` mode reuse the cached file when the release matches.
-const reusedWires = reuse && existsSync(join(reuse, 'bay/wires.bin')) && existsSync(join(reuse, 'sf', pointer.manifest))
-  && readFileSync(join(reuse, 'sf', pointer.manifest)).equals(readFileSync(join(out, 'sf', pointer.manifest)))
+const reusedWires = reuse && existsSync(join(reuse, 'bay/wires.bin')) && existsSync(join(reuse, 'sf', surveyManifest))
+  && createHash('sha256').update(readFileSync(join(reuse, 'sf', surveyManifest))).digest('hex') === (manifest.buildings?.source ?? pointer.release)
   ? join(reuse, 'bay/wires.bin') : null
 // In threads of their own while this one does the rest (sf/build-aside.mjs); each is awaited where it is written.
 const placesMade = buildPlaces()
@@ -488,7 +511,6 @@ writeFileSync(join(out, 'bay/kerbs.bin'), kerbs)
 console.log(`  surveyed kerbs: ${kerbsSaid(kerbs)}`)
 writeFileSync(join(out, 'bay/bridges.bin'), bridges)
 console.log(`  elevated bridges: ${bridgesSaid(bridges)}`)
-const landmarksPack = landmarksBin()
 writeFileSync(join(out, 'bay/landmarks.bin'), landmarksPack)
 // The landmarks whose far model ships with the page and not in the release (#2325, page/far-own.ts).
 const own = ownFar(landmarksPack)
@@ -496,20 +518,8 @@ for (const { entry, bytes } of own) writeFileSync(join(out, 'bay', entry.file), 
 realm.bay.far = own.map((o) => o.entry)
 const tunnelsPack = tunnelsBin()
 writeFileSync(join(out, 'bay/tunnels.bin'), tunnelsPack)
-// `--houses <records>` stands buildings made whole from rules (#2580) in the places of outlines, for a trial: they ride behind
-// the rules, so every core of a page and its server has the same. No release has any yet.
-// `--traits <json-or-bin>` appends optional `ARC1` per-building compositional facade overrides (#2580); omitted emits zero bytes.
-const housesAt = process.argv.indexOf('--houses')
-const traitsFile = arg('traits', null)
-const baseRules = placeRulesBin(manifest.levels[0].tiles)
-const rulesPack = Buffer.concat([
-  baseRules,
-  housesAt < 0 ? Buffer.alloc(0) : readHouseSection(process.argv[housesAt + 1], pageCorePath, baseRules),
-  traitsFile ? readBuildingTraits(resolve(traitsFile)) : Buffer.alloc(0),
-])
 // Keep the original length for older cores. The new shell and server
 // request an immutable pack, even on a previously visited deployment.
-pointer.rulesSha256 = createHash('sha256').update(rulesPack).digest('hex')
 writeFileSync(join(out, 'bay', rulesFile(pointer)), rulesPack)
 writeFileSync(join(out, 'bay/rules.bin'), placeRulesBin())
 const cleared = reviewedLots(manifest.levels[0].tiles)
@@ -648,7 +658,7 @@ const loader = loaderPage({ root, name: realm.name, release: pointer.release, pu
 // Inline the pinned release pointer so bay.ts fetches manifest.json immediately (0-RTT instead of waiting on current.json).
 // Keep <head> fetch preloads minimal and low-priority so the loader's first picture (fetchPriority="high" in <body>)
 // always arrives within 1 s of first paint without being queued behind 25+ chunk/binary preloads.
-realm.pinned = { version: pointer.version, release: pointer.release, manifest: pointer.manifest, rulesSha256: pointer.rulesSha256 }
+realm.pinned = { version: pointer.version, release: pointer.release, manifest: pointer.manifest, rulesSha256: pointer.rulesSha256, buildings: pointer.buildings }
 const preloads = [
   `<link rel="preload" href="${coreAssetHref}" as="fetch" crossorigin fetchpriority="low">`,
   `<link rel="preload" href="${pointer.manifest}.br" as="fetch" crossorigin fetchpriority="low">`,

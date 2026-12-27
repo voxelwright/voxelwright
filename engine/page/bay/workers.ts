@@ -82,7 +82,7 @@ export function createWorkers(
       } catch (e) { port1.postMessage({ id, error: String((e as Error).message ?? e) } satisfies Said) }
     }
     const give = (levels: Level[], h: Landmark[], sq: TileBuffer | null, kb: TileBuffer | null, br: TileBuffer | null, lm: TileBuffer | null, lmBoxes: LandmarkBox[] | null, tn: TileBuffer | null, rl: TileBuffer | null, ackPacks: boolean) =>
-      worker.postMessage({ tiles: port2, ...(ackPacks ? { ackPacks: true } : {}), ...(sentWasm ? {} : { wasm: null }), levels, keep: HOLD.keep, heroes: h, squares: sq, kerbs: kb, bridges: br, landmarks: lm, landmarkBoxes: lmBoxes, tunnels: tn, rules: rl }, [port2])
+      worker.postMessage({ tiles: port2, ...(ackPacks ? { ackPacks: true } : {}), ...(sentWasm ? {} : { wasm: null }), levels, keep: HOLD.keep, heroes: h, squares: sq, kerbs: kb, bridges: br, landmarks: lm, landmarkBoxes: lmBoxes, tunnels: tn, rules: rl, buildingRules: packs.buildingRules }, [port2])
     // Hand levels, landmarks, marked squares, surveyed kerbs, bridges, streamed landmark/tunnel/rule packs once from the page so workers never duplicate /bay/ fetches (#82, #228, #1505).
     // Start the 1 Hz ping watchdog only after `port2` is transferred so slow bootstrap or metadata fetches never kill healthy workers (#330).
     // On non-isolated phones (`!canShareBuffer()`), serialize the static-pack structured-clone handoff one worker
@@ -112,6 +112,13 @@ export function createWorkers(
             const timer = setTimeout(() => { ackPacks = null; resolve() }, 1500)
             ackPacks = () => { clearTimeout(timer); resolve() }
           })
+        }
+      } catch (err) {
+        // Failed release or rules fetch. Never leave a worker waiting
+        // indefinitely for a port that it cannot receive.
+        if (!terminated) {
+          worker.terminate()
+          worker.dispatchEvent(new ErrorEvent('error', { message: String(err) }))
         }
       } finally {
         mainPackReleaseGuard.endHandoff()

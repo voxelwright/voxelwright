@@ -597,6 +597,7 @@ let checks = [
   ['together-doors', 'node', ['test/together-doors.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with two players' }],
   // The whole way in, on a real master and server, is lobby-suite.mjs's (it builds the master).
   ['server-screens', 'node', ['test/server-screens.mjs', '--only', 'states'], false],
+  ['world-packs', 'node', ['test/world-packs.mjs'], false],
   ['follow-release', 'node', ['test/follow-release.mjs'], false],
   ['plugged', 'node', ['test/plugged.mjs'], true],
   ['plugins', 'node', ['test/plugins.mjs'], true],
@@ -721,6 +722,7 @@ let checks = [
   // On Chrome's software adapter: it takes no GPU turn.
   ['house-surface', 'node', ['test/house-surface.mjs'], false, here, { noCore: true }],
   ['house-lamps', 'node', ['test/house-lamps.mjs'], false],
+  ['building-release', 'node', ['--test', 'test/building-release.mjs'], false],
   ['select-homes', 'node', ['--test', 'test/select-homes.mjs'], false],
   ['shop-front', 'node', ['test/shop-front.mjs'], false],
   ['shop-front-blast', 'node', ['test/shop-front-blast.mjs'], false],

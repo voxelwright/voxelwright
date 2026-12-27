@@ -15,6 +15,7 @@ import { writeCoreEdits, writeWorldEdit } from '../../../engine/page/wasm.ts'
 import { decodeWorldSnapshot, encodeWorldSnapshot } from '../../../engine/page/realms.ts'
 import { boxes, moverEdit } from '../../../engine/page/edits.ts'
 import { isBurst, isPiece, pieceEdges } from '../../../engine/page/joinery-damage.ts'
+import { checkBuildingIdentity } from '../../../engine/sf/building-release.mjs'
 import { arg, here } from '../../../engine/test/kit.mjs'
 import { loadLandmarksInto } from '../../../engine/sf/landmarks.mjs'
 import { insideHero, loadHeroExclusions } from '../../../engine/sf/places.mjs'
@@ -35,14 +36,17 @@ const manifestPath = join(dist, 'sf', release.manifest)
 // The pinned release, so a failure against an old linked build says so (#1671).
 const pin = json(resolve(here, 'sf/pilot/current.json')).release
 const isPin = release.release === pin
-const releaseNote = isPin ? `release ${pin.slice(0, 12)} (the pin)` : `release ${release.release.slice(0, 12)}, but the pin is ${pin.slice(0, 12)}: rebuild ${dist} (node sf/build.mjs --fast --out <dir>) before trusting a failure`
+const rulesPath = join(dist, 'bay', rulesFile(release))
+const hasRules = existsSync(rulesPath)
+const releaseRules = hasRules ? readFileSync(rulesPath) : null
+const measured = checkBuildingIdentity(release, readFileSync(manifestPath), releaseRules, pin)
+const releaseNote = measured ? `buildings ${release.release.slice(0, 12)} on pinned survey ${pin.slice(0, 12)}`
+  : isPin ? `release ${pin.slice(0, 12)} (the pin)` : `release ${release.release.slice(0, 12)}, but the pin is ${pin.slice(0, 12)}: rebuild ${dist} (node sf/build.mjs --fast --out <dir>) before trusting a failure`
 console.log(releaseNote)
 // Coordinate wall overrides (Vallejo's upper setback) moved from the core into the streamed WRL1 rules pack (#1524).
 // The pinned release must ship the listed rules pack; older builds before that pack fall back to the repository's rules.
-const rulesPath = join(dist, 'bay', rulesFile(release))
-const hasRules = existsSync(rulesPath)
 if (isPin) assert.ok(hasRules, `pinned release ${pin.slice(0, 12)} is missing ${rulesPath}`)
-const rules = hasRules ? readFileSync(rulesPath) : placeRulesBin()
+const rules = releaseRules ?? placeRulesBin()
 if (!hasRules) console.log(`no bay/rules.bin in ${dist}: loading the repository's WRL1 rules`)
 const level = json(manifestPath).levels.find(level => level.level === 0)
 const module = new WebAssembly.Module(readFileSync(resolve(here, arg('wasm', 'page/core.wasm'))))

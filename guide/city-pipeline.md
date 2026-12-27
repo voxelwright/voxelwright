@@ -320,6 +320,20 @@ The entrance side stays clear for the trip to the central stockroom door. In a s
 
 Check the actual glass, fittings and walking routes together. The Rust shop tests sample the first solid behind the panes and approach the fixtures from the street on the collision grid. High sills on steep streets can still hide seats. Judge visibility separately in fixed pavement views with the words hidden.
 
+### Writing tower and floor plan rules
+
+`engine/core/src/bay/building_rules.rs` (#2580) defines two optional rules sections for ordinary survey buildings. `TWR1` holds measured setbacks for selected towers. `BPL1` holds a floor, a roof and an optional stair position for each building with a chosen floor plan. The core checks each measured outline against the ordered footprint after the tile has placed its neighbours. Every tile carrying that building must agree. The release builder currently accepts `TWR1` alone. The floor plan writer is for offline trials until the reader can place a matching entrance and rooms. See the [SF release checks](/sf-release) for world identity and rollback.
+
+```bash
+cd engine/core
+cargo run --release --example building_rules -- towers out.twr1 < towers.txt
+cargo run --release --example building_rules -- plans out.bpl1 < plans.txt
+```
+
+The [example's header](https://github.com/voxelwright/voxelwright/blob/main/engine/core/examples/building_rules.rs) gives the text format. Coordinates are world decimetres. Give each building's survey corners in their original order with holes and repeated corners. A tower keeps them exactly, while a plan keeps a 64-bit fingerprint of the corners, ring ends and street flags. Loading a tile can add street flags and move corners, so take the corners from the stage the reader will compare.
+
+One bad row refuses the whole section. Every tier must be a simple ring inside its parent, clear of courtyards and of its siblings, with a higher roof. Buildings with a side of 204.7 m or more are refused because their survey key can stand for several outlines.
+
 ## Promotion
 
 A release with new tiles must pass a visual panel before its pointer moves. `release.py` stages a candidate and prints its digest. A person or agent scores the 16 fixed cameras in `engine/bay/neighbourhoods.json` against reference photographs, at street level and at 100 m. `--panel RECEIPT` moves the pointer only when no score falls below the previous pin or the floors in `engine/bay/panel-floors.json` (`check` in `engine/bay/panel_gate.py`). A restock that changes only street life, vehicles or the far model keeps the tiles, so it needs no panel. [Cut a new release](/sf-release#cut-a-new-release) lists the steps.
@@ -357,6 +371,26 @@ Test a general house rule on streets outside the block used to develop it. Inclu
 On a mixed-use wall, test the same building with and without the new tenants. A shop needs to appear in its assigned section while each old entrance keeps its stairs, doorway and clear approach. [Check the fitted faces and wall cells](https://github.com/voxelwright/voxelwright/blob/main/engine/bay/README.md#check-neighbouring-entrances-1436) before comparing the street views. A count alone can miss a lost door when another appears elsewhere. Keep the independent street comparisons free of hand-entered photo notes.
 
 The near-tile cutter uses measured cross sections for two pitched fronts on 36th Avenue. It matches a directed edge in each DataSF footprint and writes the contour into the half-metre height grid. The source records in `engine/bay/sf-roof-fronts.json` identify the corresponding OSM buildings and lidar square. [Northern footprint](https://www.openstreetmap.org/way/285266662) · [Southern footprint](https://www.openstreetmap.org/way/285266687)
+
+### Offline tower setbacks
+
+For the private development split, compare measured tower levels with the original core before considering a replacement. Run from the repository root with an existing private output directory. Supply the native executable path, offline core, pinned survey directory containing the current release pointer, development census, matching height facts and output directory in that order.
+
+```sh
+rustc --edition=2024 -O engine/core/examples/tower_tiers.rs -o "$OUT/tower_tiers"
+node engine/core/examples/tower_tiers.mjs "$OUT/tower_tiers" "$WASM" "$SF" "$CENSUS" "$FACTS" "$OUT"
+node engine/core/examples/tower_tiers.test.mjs
+```
+
+The tool checks the 78 development outlines at least 40 metres tall and the 374 in the 24 to 40 metre band. It verifies the release and near-tile digests, joins half-metre returns from the owning tiles, and excludes canopy, courtyards and samples claimed by a neighbour. Connected high patches vote for cuts parallel and perpendicular to the longest supporting wall. Every resulting polygon must lie entirely within its parent. The fitter allows up to eight tiers and a 512 by 512 sample crop.
+
+The private **tiers.json** lists absolute decimetre heights and horizontal coordinates. An empty root ring keeps the full surveyed footprint including holes. Each child names the index of an earlier support. **refusals.json** records where to keep the original. **provenance.json** identifies the inputs and executables by digest.
+
+The podium fit must reduce mean absolute error against both core settings, with roof fitting enabled and disabled. It must keep the major decks and cannot increase the largest connected area displaced by a metre or more. Even an improvement can still miss ledges. The screen limits that loss to 3% of the observed area.
+
+The second fit keeps the original outline under a dominant level and can raise smaller measured crowns. It tries the densest deck first. A second estimate can shift at most 30 cm from the median of the main two-metre band, subject to the same checks. It refuses a missing five-metre step over a two-metre square or a two-metre step over a four-metre square. On adjacent returns within 30 cm of one another, it counts pairs drawn at exactly the same height with both ends within one metre of the survey. A crown must gain at least five percentage points of these pairs over raw and two over the default core. It can increase mean height error by up to 70 cm, with a 1.2 metre absolute limit. Its largest connected loss may cover up to 8% of the observed area. Review these massing proposals before use. A flatter roof does not establish the shape of the plant on it.
+
+Evidence includes summed absolute error in decimetres, counts within one metre and beyond five metres, and overlap at the measured steps. Three refits withhold one square metre in nine on different offsets. The interpolation check reports sample count, nearest-return and fitted absolute error sums, then both within-metre counts. These samples share a scan. They measure sensitivity to missing data. No photographs, runtime settings or city assets change.
 
 ## Place and check a landmark
 

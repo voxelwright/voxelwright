@@ -258,7 +258,7 @@ const { readTimed } = requests
 const manifest = createManifestSource(env, requests, pinned, BAKED)
 const worker = createWorkerPort(env, opened, clampWorkerKeep)
 const cache = createCoreCache(env, requests)
-const packs = createStaticPacks(env, requests, worker)
+const packs = createStaticPacks(env, requests, worker, manifest.where)
 export const tally = createTally()
 const tiles = createTiles(env, requests, manifest, worker, cache, packs, tally, streamCentre)
 const { tileCache, fixtures } = tiles
@@ -396,8 +396,8 @@ export async function hold(o: {
   tiles.clearVerified()
   asked = '1'; STREAM = true; ON = true
   Object.assign(HOLD, { keep: [Infinity, Infinity, Infinity], pageKeep: [Infinity, Infinity, Infinity], bytes: 0 })
-  packs.useServerPacks(o)
   const s = await manifest.useRelease(o.pointer)
+  await packs.useServerPacks(o, s.buildingRules)
   worker.setLevels(s.levels)
   return s
 }
