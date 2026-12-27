@@ -223,11 +223,11 @@ export function pruneBrotliCache({ cacheDir, releaseBrNames, pin: pinValue, pack
 
 // macOS's default pax archive adds AppleDouble files and extended attributes for each member.
 // ustar needs only file bodies and portable headers. Give them a neutral owner on BSD and GNU tar.
-function archiveBundle(work, archive) {
+export function archiveBundle(work, archive, members = ['index.json', 'files']) {
   const owner = process.platform === 'darwin'
     ? ['--no-mac-metadata', '--uid', '0', '--gid', '0', '--uname', 'root', '--gname', 'root']
     : ['--owner=0', '--group=0', '--numeric-owner']
-  execFileSync('tar', [...owner, '--format', 'ustar', '-cf', archive, '-C', work, 'index.json', 'files'])
+  execFileSync('tar', [...owner, '--format', 'ustar', '-cf', archive, '-C', work, ...members])
 }
 
 // Private Actions jobs already supply GH_TOKEN. Send it only to GitHub's API.
@@ -268,7 +268,7 @@ function progress(total) {
 }
 
 /** A member path from the index, as a safe relative path: no absolute path, backslash, or empty, `.` or `..` part. */
-const safePath = (path) => typeof path === 'string' && !path.startsWith('/') && !path.includes('\\') && path.split('/').every((part) => part !== '' && part !== '.' && part !== '..')
+export const safePath = (path) => typeof path === 'string' && !path.startsWith('/') && !path.includes('\\') && path.split('/').every((part) => part !== '' && part !== '.' && part !== '..')
 
 // What the build reads, under ~/.village/engine (sf/build.mjs: STAGED, GRAPHS and SHELF).
 const releasePath = (pinValue) => `bay/450-city-paint/sf/releases/${pinValue}`

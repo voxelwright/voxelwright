@@ -192,7 +192,9 @@ An ordinary survey building can have a measured podium, shafts and roof decks. T
 section holds one set of outlines in world cells per building. The core matches the original foundation,
 ordered outline and courtyard cuts on each tile. Both the cells a player sees up close and single cell
 queries use the same vertical bands. A taller shaft extends the sector bounds. Dropping the section
-restores the original survey. A building cannot also be replaced by an `HSE1` lot.
+restores the original survey. A building cannot also be replaced by an `HSE1` lot. A tall building with
+sloped roofs can have a `CRN1` crown instead of tiers ([city pipeline](/city-pipeline#writing-sloped-tower-roofs)).
+A building in both sections is refused.
 
 A `BPL1` section can open the building and fit a stair through the podium into a taller shaft. At street level the door, landing, floors and walls are part of the 10 cm city. A broken window opens into the existing room. Clearing a voxel records the cut alone. A plan does not allocate a grid for each floor. Distant views keep the shell.
 
@@ -210,21 +212,23 @@ world or one sent by a client that lacks it. Verify with `npm --prefix engine ru
 
 Both the showroom and garage driving checks load the installed selection before fitting a bay. Run `node games/voxels-world/test/sf-garage-doors.mjs --dist "$OUT"` and `node games/voxels-world/test/sf-showroom.mjs --dist "$OUT"` against the candidate. A missing rules file on a selected release stops both checks.
 
-Use the native writer in `engine/core/examples/building_rules.rs` for private input. To stage a separate
-world, pass `--buildings "$SELECTION"` to `node engine/sf/build.mjs` with its own `--out`. Set `SELECTION` to the private selection file. Set `version` to 1 and `source` to the original survey release digest. Supply `towers`, `plans` or both.
+Use the native writers in `engine/core/examples/building_rules.rs` and `crown_rules.rs` for private input. To stage a separate
+world, pass `--buildings "$SELECTION"` to `node engine/sf/build.mjs` with its own `--out`. Set `SELECTION` to the private selection file. Set `version` to 1 and `source` to the original survey release digest. Supply any of `towers`, `crowns` and `plans`, which join the rules in that order. The build refuses a name it does not know.
 Each object has a `file` relative to the selection and the `sha256` of those bytes. The ship core must accept the entire
 rules pack. The build loads tunnel reservations and authored landmarks into the full offline core before checking each fine tile against its digest.
 That is the checkout's own full core, even when the build ships the browser one. Run `npm --prefix engine run core` first: a `--buildings` build stops when that core is missing or is itself a browser one.
 It refuses missing keys and any copy whose final boundary, after neighbour placement, no longer
-matches. For plans, the fitted stair, floor heights and entrance have to agree on every copy, even where the building occupies a different row in its tile. The comparison uses local wall numbers and checks the entrance materials. It allows a change in the tint picked from neighbouring buildings. The production core carries no verification history. Coarser tiles retain the original
+matches. For plans, the fitted stair, floor heights and entrance have to agree on every copy, even where the building occupies a different row in its tile. The comparison uses local wall numbers and checks the entrance materials. It allows a change in the tint picked from neighbouring buildings. A floor plan is fitted under one roof, so fit `plans` after `crowns` is chosen: a plan made under the survey's roof can lose its headroom under a crown, and that stops the build. The production core carries no verification history. Coarser tiles retain the original
 survey except for occupied cells inside a tower, outside authored landmarks and bridges.
 Private source records and imagery stay out of the build.
+To rehearse a release build from a packed copy of the selection, use `services/deploy/buildings.mjs` and `SF_BUILDINGS` ([Deploy](/deploy#rebuilt-buildings)). No deploy takes a rebuilt city yet.
 
-The selection may also carry a `far` object with the `file` and `sha256` of a far model delta, made by
-`engine/sf/far/towers.py` from the same `TWR1` bytes ([far README](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/far/README.md#the-skyline-of-measured-towers)).
+A release with measured towers or crowns needs a `far` object with the `file` and `sha256` of a far model delta, made by
+`engine/sf/far/towers.py` from the same `TWR1` and `CRN1` bytes ([far README](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/far/README.md#the-skyline-of-measured-towers)).
 The build then replaces those far bands in its own copy and records the delta's digest as `buildings.farSha256`.
-It refuses a delta made for another release or other towers. Photographed tiles, the first view and landmarks
-keep their faces. Without the object the far model is the survey's.
+It refuses a delta made for another release, other towers or other crowns, so a selection that gains crowns needs its delta baked again. `plans` can change without that. Photographed tiles, the first view and landmarks
+keep their faces. Only a `--fast` trial can select a measured roof without the matching skyline, or one listed in the delta’s `kept` keys.
+For a release, omit those keys and bake again. A selection of floor plans alone keeps the survey skyline.
 
 The new manifest binds everything the city's cells are made of, each by SHA-256:
 
@@ -263,7 +267,7 @@ manifest after checking its digest. If that install was built with another core 
 own city instead, which needs the network until the download is updated. The storefront and garage checks verify the survey pin, manifest
 and rules together for a measured trial. To roll back, select the earlier complete world and its save.
 Verify with `npm --prefix engine run check -- --only building-release,building-damage,building-skyline,walk-stairs,stream-packs` and
-`cargo test --manifest-path engine/core/Cargo.toml --lib -- bay::tests::towers bay::tests::occupied` before a city trial.
+`cargo test --manifest-path engine/core/Cargo.toml --lib -- bay::tests::towers bay::tests::crowns bay::tests::occupied` before a city trial.
 Check real routes in the built world before promoting a selection. A successful build proves that each
 tile accepts its plans. It cannot prove the player can climb the stair or reach the front from across the street.
 

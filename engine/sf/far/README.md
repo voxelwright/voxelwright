@@ -93,19 +93,20 @@ The two-metre ground cells use the same inland shorelines as the near bake. A ma
 
 ## The skyline of measured towers
 
-A building selection ([the San Francisco release](../../../guide/sf-release.md#measured-towers-and-world-identity)) gives some towers measured tiers. Without the steps here their cells change up close and the far model keeps the lidar's old shape past 500 m. `towers.py` bakes the far tiles that go with a selection. `sf/build.mjs --buildings` merges them into the private release it makes.
+A building selection ([the San Francisco release](../../../guide/sf-release.md#measured-towers-and-world-identity)) gives some towers measured tiers (`TWR1`) and others a crown of level and sloped planes (`CRN1`). Without the steps here their cells change up close and the far model keeps the lidar's old shape past 500 m. `towers.py` bakes the far tiles that go with a selection. `sf/build.mjs --buildings` merges them into the private release it makes.
 
-Run it from the repository root with the far bake's Python environment, Shapely 2, and the built core and Brotli Wasm modules. `$DIST` is a build of the survey release the selection names, which is only read. `$READER` is the example the first line builds, `building_rules` in the debug examples of the Cargo target folder. `$OUT` must not exist yet. On a shared machine queue the bake with `node engine/heavy.mjs cpu`. The 54-tower pilot took about 1.2 GB.
+Run it from the repository root with the far bake's Python environment, Shapely 2, and the built core and Brotli Wasm modules. `$DIST` is a build of the survey release the selection names, which is only read. `$EXAMPLES` is the folder of debug examples in the Cargo target folder, where the first line builds the two readers. Give `--reader` only for a selection with `towers` and `--crowns-reader` only for one with `crowns`. `$OUT` must not exist yet. On a shared machine queue the bake with `node engine/heavy.mjs cpu`. Baking 68 towers and 14 crowns took two minutes and 1.3 GB.
 
 ```sh
-cargo build --manifest-path engine/core/Cargo.toml --example building_rules
-python engine/sf/far/towers.py --sf "$DIST/sf" --buildings "$SELECTION" --reader "$READER" --out "$OUT"
+cargo build --manifest-path engine/core/Cargo.toml --example building_rules --example crown_rules
+python engine/sf/far/towers.py --sf "$DIST/sf" --buildings "$SELECTION" \
+  --reader "$EXAMPLES/building_rules" --crowns-reader "$EXAMPLES/crown_rules" --out "$OUT"
 node engine/sf/build.mjs --buildings "$OUT/buildings.json" --out "$PRIVATE_DIST"
 ```
 
-`$OUT/buildings.json` is the selection with a `far` record. `$OUT/far.json` names the release and the exact `TWR1` section it was baked from, each replaced band with the digest of the one it replaces, the building number each tower's faces carry, and what became of every tower of the section. Keep both folders private.
+`$OUT/buildings.json` is the selection with a `far` record. `$OUT/far.json` names the release and the exact `TWR1` and `CRN1` sections it was baked from, each replaced band with the digest of the one it replaces, the building number each tower's faces carry, and what became of every tower of both. Keep both folders private.
 
-There is one encoding of a tower. The heights come from the selection's own `TWR1` section through the core's reader, rounded to the far model's whole metres. A column changes only where it is the building's own in the survey, inside the tier and its parents, and where no neighbour's wall is bared or buried. Ground, crowns, colours and window styles stay the original bake's.
+There is one encoding of a tower, under one survey key. The heights come from the selection's own sections through the core's readers, rounded to the far model's whole metres. For a crown, `crown_rules roofs` answers the roof at the middle of each metre column, so no plane is read here, and a slope becomes terraces of one metre. A column changes only where it is the building's own in the survey, inside the tier and its parents or the crown's outline, and where no neighbour's wall is bared or buried. Ground, crowns, colours and window styles stay the original bake's.
 
 A tower keeps its old skyline, with the reason in `kept`, when:
 
@@ -116,15 +117,15 @@ A tower keeps its old skyline, with the reason in `kept`, when:
 - the release's own faces do not single out one building that fills the outline's box, or the bake gives the tower more than one building number
 - two survey squares disagree about it at their seam
 
-Up close such a tower still shows its measured tiers, so look at the handover before showing one.
+A fast trial can show these roofs up close while the skyline stays as surveyed. A release build refuses a selection with any such keys in `kept`, or measured roofs without a skyline. Leave the held keys out of the measured sections and bake the skyline again. Review the handover even for a complete bake.
 
-The build proves the delta again before it merges anything. It refuses another release or other towers, a band whose old or new bytes are not the ones named, a tower left out of the account, and any changed face that does not carry the number of a tower named for its tile or does not stand at it. So a neighbour inside a turned tower's box cannot change with it. The delta's word on the numbers is not enough: each must be the one building that fills the box of the tower's survey key in the release's own faces. All other sections must keep every word. The new bands are part of the manifest, so the release gets a new digest. A build of linked folders first makes its own folder of links, and the staged release is never written.
+The build proves the delta again before it merges anything. It refuses another release, other towers or other crowns, a band whose old or new bytes are not the ones named, a tower left out of the account or selected twice, and any changed face that does not carry the number of a tower named for its tile or does not stand at it. So a neighbour inside a turned tower's box cannot change with it. The delta's word on the numbers is not enough: each must be the one building that fills the box of the tower's survey key in the release's own faces, and still fill it in the new ones. A band's header is worked out again from its faces, so no neighbour can be hidden by a wrong bound, a wrong LOD count or a move to a finer band. All other sections must keep every word. The heights themselves are not read again: they rest on the bake. The new bands are part of the manifest, so the release gets a new digest. A build of linked folders first makes its own folder of links, and the staged release is never written.
 
 To go back, build with the selection that has no `far` record, or select the earlier release.
 
 ```sh
 npm --prefix engine run check -- --only building-skyline,far-towers,building-release
-cargo test --manifest-path engine/core/Cargo.toml --example building_rules
+cargo test --manifest-path engine/core/Cargo.toml --example building_rules --example crown_rules
 ```
 
 `far-towers` runs the Python tests of this folder in an environment `uv` makes. CI skips it, so run it after a change to the bake.

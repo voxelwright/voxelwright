@@ -60,6 +60,23 @@ impl Frame {
     }
 }
 
+/// Every 10 cm column with its middle in a rectangle. A courtyard or a low
+/// roof entirely inside it can miss corner tests.
+pub(super) fn columns(quad: [Point; 4]) -> impl Iterator<Item = [i32; 2]> {
+    let [xs, zs] = [0, 1].map(|axis| {
+        let ends = quad.iter().map(|v| v[axis]);
+        ends.clone().fold(f64::INFINITY, f64::min).floor() as i32..ends.fold(f64::NEG_INFINITY, f64::max).ceil() as i32
+    });
+    zs.flat_map(move |z| xs.clone().map(move |x| [x, z])).filter(move |&[x, z]| {
+        [1, 3].into_iter().all(|j| {
+            let [a, c] = quad[0];
+            let [dx, dz] = [quad[j][0] - a, quad[j][1] - c];
+            let u = (f64::from(x) + 0.5 - a) * dx + (f64::from(z) + 0.5 - c) * dz;
+            (0. ..=dx * dx + dz * dz).contains(&u)
+        })
+    })
+}
+
 fn edges(verts: &[[i32; 3]]) -> impl Iterator<Item = (usize, Point, Point)> {
     let mut start = 0;
     verts.iter().enumerate().map(move |(i, a)| {
@@ -492,7 +509,6 @@ impl Plan {
         levels(b, front, self.ground, self.roof) == Some((self.first, self.pitch, self.top))
     }
 
-    #[cfg(any(test, not(target_arch = "wasm32")))]
     pub(super) fn top_floor(&self) -> i32 {
         self.top
     }
@@ -583,7 +599,6 @@ impl Plan {
 
     /// The two legs from the inside edge of the sill to the landing.
     /// Keep a metre of clear width, including the turn in a skew lot.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn hall_bounds(&self) -> [[Point; 4]; 2] {
         let [u, d] = self.door;
         let rect = |left, right, front, back| [
@@ -600,7 +615,6 @@ impl Plan {
 
     /// Padded rectangle around both landings and the flights in world dm.
     /// The caller checks the entire enclosed area against local setbacks.
-    #[cfg(any(test, not(target_arch = "wasm32")))]
     pub(super) fn stair_bounds(&self) -> [[f64; 2]; 4] {
         let back = self.run as f64 + 19.;
         [
