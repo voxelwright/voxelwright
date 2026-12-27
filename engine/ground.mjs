@@ -141,7 +141,7 @@ export async function ground(where, { cache = CACHE, arrive = null } = {}) {
 
 /**
  * The identity of a release with rebuilt buildings (sf/building-release.mjs): its digest, which its manifest has and
- * which covers the survey, the rules and the skyline. Null for a release that says nothing of them, whose manifest is
+ * which covers the survey, the rules, the skyline and the core its pages load. Null for a release that says nothing of them, whose manifest is
  * read by whoever needs it, as before. Throws where one says it and the rest does not agree (page/bay/manifest.ts too).
  */
 async function rebuilt({ said, release, pointer, read }) {
@@ -151,6 +151,7 @@ async function rebuilt({ said, release, pointer, read }) {
   const { buildings } = JSON.parse(body.toString('utf8'))
   if (said.buildings === undefined && buildings === undefined) return null
   if (said.buildings !== 1 || buildings?.version !== 1 || !/^[0-9a-f]{64}$/.test(said.rulesSha256 ?? '') || buildings.rulesSha256 !== said.rulesSha256) throw new Error(`the buildings do not match release ${release}`)
+  if (!/^[0-9a-f]{64}$/.test(buildings.coreSha256 ?? '')) throw new Error(`release ${release} was built before its core was pinned: build it again from its selection`)
   return release
 }
 

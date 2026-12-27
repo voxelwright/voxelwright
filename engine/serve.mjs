@@ -198,6 +198,12 @@ async function coreLookNow() {
     const pages = pageUpdates()
     if (pages.every(p => p.core === now)) return { core: now, changed: false, worlds: [], pages }
   }
+  // What was done in a world bound to a release stays on the core it was done on: its kept edits are not replayed on another.
+  if (ground?.buildings && now !== activeBuild?.core) {
+    const error = `not swapped: this world stays on the rebuilt buildings of release ${ground.buildings.slice(0, 12)} and the core it runs. See "Rebuilt buildings" in guide/hosting.md`
+    console.error(`the core was ${error}`)
+    return { core: activeBuild?.core ?? '', changed: false, worlds: [...realms.values()].filter((r) => r.world || r.id === HOME).map((r) => ({ realm: r.id, edits: 0, error })), pages: pageUpdates() }
+  }
   const worlds = await swapChangedRealms(realms, build)
   if (worlds.some((w) => w.error)) return { core: activeBuild?.core ?? '', changed: false, worlds, pages: pageUpdates() }
   activeBuild = build

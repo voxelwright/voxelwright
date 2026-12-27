@@ -107,11 +107,14 @@ When someone joins it prints `Ada (v4034f0e55) joined`, and `left` when they go.
 
 A release whose buildings were rebuilt ([how it is staged](/sf-release)) moves walls and floors. Changes made in one such city do not fit another, so a world on one stays on it. This holds for `server.mjs` and `serve.mjs`, and for each realm as well as the world. Ordinary releases and the generated town write no such record and open their files as before.
 
-- **A new or empty world** gets `world.log.release.json` before any change is kept. It holds the release's SHA-256 digest, which covers the survey, the building rules and the skyline.
+- **A new or empty world** gets `world.log.release.json` before any change is kept. It holds the release's SHA-256 digest, which covers the survey, the building rules, the skyline and the core its pages load.
+    - It does not cover the core the server itself runs, which is the server's own build. Update the server and the release together, and give a server with a changed core a new `--world` file: a restart does not notice that change.
+    - While it runs, the server refuses to swap that core. `POST /core/look` answers `changed: false` with the reason under `worlds[].error`.
 - **The server stops at start**, names the file and changes nothing if any file it would open:
     - was made on another release, including when you go back to an ordinary one;
     - holds changes and names no release, while this release has rebuilt buildings;
     - has a record that cannot be read.
+- **A release staged before its core was pinned** stops the server too. Build it again, then use a new file: the new build has a new digest, and the old file is left as it is.
 - **One realm's file stops the whole server.** Take that file out of `world.realms/`, with its record, to start without it. A realm changed on disk while the server runs is refused when someone next wakes it (`409`), and the others go on.
 
 **To move to a rebuilt release,** stop the server, copy everything named after the world, then start with a new file:

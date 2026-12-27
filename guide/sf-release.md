@@ -209,8 +209,10 @@ The build then replaces those far bands in its own copy and records the delta's 
 It refuses a delta made for another release or other towers. Photographed tiles, the first view and landmarks
 keep their faces. Without the object the far model is the survey's.
 
-The new manifest binds that pack's digest and source release. A change of geometry gives the world
-a new release digest, even when every survey tile stays the same. A required rules file that goes
+The new manifest binds the source release, that pack's digest (`buildings.rulesSha256`) and the digest of the core file
+the built pages load (`buildings.coreSha256`: the browser core in a full build, not the checkout's own full core).
+A change of geometry gives the world a new release digest, even when every survey tile stays the same. So does any
+change to the core, whether or not it moves a wall: edits saved before it stay with the build they were made in. A required rules file that goes
 missing, changes bytes or fails core validation blocks loading. The old palette fallback is only for
 releases without that requirement. An offline install checks that the inventory includes the exact rules
 file. When the player reopens an older install, the page reads the rule requirement from the saved
@@ -386,7 +388,7 @@ Commit the pin, its manifest copy, and `services/deploy/data.json` together.
 
 ### Saved edits and rebuilt buildings
 
-An edit is saved as plain cells. Replayed in a city with other buildings, a sealed room can cover a real one and a hole can cut a solid wall. A world snapshot (link or portal, `engine/page/realms.ts`) therefore names the release when its manifest has `buildings`. That digest already covers the survey, the rules and the skyline.
+An edit is saved as plain cells. Replayed in a city with other buildings, a sealed room can cover a real one and a hole can cut a solid wall. A world snapshot (link or portal, `engine/page/realms.ts`) therefore names the release when its manifest has `buildings`. That digest covers the survey, the rules, the skyline and the core the pages load.
 
 | Snapshot | Original city | Same rebuilt release | Another rebuilt release |
 | --- | --- | --- | --- |
@@ -395,11 +397,13 @@ An edit is saved as plain cells. Replayed in a city with other buildings, a seal
 
 - `buildingRelease()` in `bay.ts` answers for the page, or for the shared world it joined. `requireSameBuildings` compares before the first edit, look, clock or game rule changes. A refusal says which city the link came from and leaves the link in the address bar.
 - Worlds without `buildings` still write and read `v1`, byte for byte. Older pages refuse `v2`.
-- Capture also stops if the release cannot be read, or if `reloadRules` replaced the rules on the open page of a rebuilt release. Load the page again.
+- Capture and restore also stop if the release cannot be read, or if the page has run a core other than the pinned one. That happens in a world `serve.mjs` hosts with its own core, and when today's page opens an older installed city. The city still plays.
+- **Live changes.** On a rebuilt release, `engine.reloadRules` and the house tuning sliders refuse any rules but the release's own, before the main core, the cache or a worker has them. Reloading the same bytes works. `engine.recore` and Studio's core swap refuse every core. Try other rules or cores on the original city, where both work as before.
+- **Older trials.** A rebuilt release staged before the core was pinned has no `coreSha256`. Pages, servers and the gameplay checks refuse it, and nothing converts it. Build it again from the same selection. That gives it a new digest, so its old snapshots and world files are refused and left as they are. They still open with the older checkout and the older build together.
 - A server binds each world's file to a rebuilt release and refuses it on any other. [Hosting](/hosting#rebuilt-buildings) has the new file, the backup and the way back.
-- **Not covered:** a trial staged with `--houses` alone, or rules reloaded onto the original city, changes buildings without changing the release. A core that places the same rules differently also keeps the digest.
+- **Not covered:** a trial staged with `--houses` alone, or rules reloaded onto the original city, changes buildings without changing the release. The digest does not cover the files beside the release (landmarks, bridges, tunnels, kerbs and road marks), or [the core a server runs](/hosting#rebuilt-buildings).
 
-Check with `npm --prefix engine run check -- --only snapshot-buildings,stream-packs,client-security`.
+Check with `npm --prefix engine run check -- --only building-release,snapshot-buildings,stream-packs,world-packs`.
 
 ## What breaks if a format changes
 

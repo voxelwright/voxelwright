@@ -7,10 +7,10 @@ import { gunzipSync, gzipSync } from 'node:zlib'
 
 const sha = data => createHash('sha256').update(data).digest('hex')
 const origin = 'https://example.test/'
-const rules = Uint8Array.of(42)
+const rules = Uint8Array.of(42), CORE = 'the core it was built with', BUILT = '/assets/core-1.wasm'
 const survey = sha('survey'), other = sha('another selection')
 const manifest = JSON.stringify({ version: 1, frame: '10n4250', credits: [], names: {}, levels: [],
-  buildings: { version: 1, source: survey, rulesSha256: sha(rules) } })
+  buildings: { version: 1, source: survey, rulesSha256: sha(rules), coreSha256: sha(CORE) } })
 const release = sha(manifest)
 const plainPin = { version: 1, release: survey, manifest: 'survey.json', rulesSha256: sha('palette') }
 const builtPin = { version: 1, release, manifest: 'manifest.json', rulesSha256: sha(rules), buildings: 1 }
@@ -45,8 +45,10 @@ Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { wri
 let served = null
 const reads = []
 globalThis.fetch = async url => {
-  const file = new URL(url).pathname.slice(1)
+  const file = new URL(url, origin).pathname.slice(1)
   reads.push(file)
+  if (`/${file}` === BUILT) return new Response(CORE)
+  if (file === 'assets/core-2.wasm') return new Response('a newer core')
   if (file === 'world.json') return new Response(JSON.stringify(builtPin))
   return file === 'manifest.json' && served ? new Response(served) : new Response(null, { status: 404 })
 }
@@ -54,7 +56,8 @@ globalThis.fetch = async url => {
 const { decodeWorldSnapshot, encodeWorldSnapshot, readSnapshotPortal, requireSameBuildings, snapshotPortal } = await import('../page/realms.ts')
 const { parseSnapshotUrl, snapshotUrl } = await import('../page/pillars-ui.ts')
 const { LOCAL } = await import('../page/local.ts')
-const { buildingRelease, setRulesPack } = await import('../page/bay.ts')
+const { buildingRelease, runsOn, setRulesPack, streamedRules } = await import('../page/bay.ts')
+const { createLiveRules, createRecore } = await import('../../games/voxels-world/places/sf/main/tools-api.ts')
 const { createPillarsLoop } = await import('../page/pillars-loop.ts')
 
 /** The game's own loop over a world that writes down whatever is done to it. */
@@ -180,6 +183,8 @@ test('with the release unreadable nothing is taken or restored', async () => {
 test('rebuilt buildings take only their own snapshots', async () => {
   LOCAL.pinned = builtPin
   served = manifest
+  await assert.rejects(buildingRelease(), /engine core this city was built with/, 'a page that cannot say its core names no release')
+  runsOn(BUILT)
   assert.equal(await buildingRelease(), release)
   const here = page()
   const copied = await here.copy()
@@ -197,9 +202,13 @@ test('a page in a shared world takes the release the world stands on, not its ow
   LOCAL.pinned = plainPin
   const alone = globalThis.location, { getElementById } = document
   globalThis.location = new URL(`${origin}?shared=1`)
-  document.getElementById = id => id === 'ground' ? { textContent: JSON.stringify({ release, pointer: '/world.json', arrive: null }) } : getElementById(id)
+  document.getElementById = id => id === 'ground' ? { textContent: JSON.stringify({ release, pointer: '/world.json', arrive: null, core: sha(CORE) }) } : getElementById(id)
   const shared = await import('../page/bay.ts?shared')
+  shared.runsOn(`/page/core.wasm?v=${sha(CORE)}`)
   assert.equal(await shared.buildingRelease(), release)
+  // A server mostly runs its own build of the core: what is done there is not named as this release's.
+  shared.runsOn(`/page/core.wasm?v=${sha('the server core')}`)
+  await assert.rejects(shared.buildingRelease(), /engine core this city was built with/)
   globalThis.location = alone
   document.getElementById = getElementById
 })
@@ -213,6 +222,46 @@ test('rolling back opens the old save again, and returning opens the new one', a
   await refuses(plain, MISMATCH)
 })
 
+/** The live rules controller over a core, workers and a world that write down what reaches them. */
+function trial() {
+  const got = [], memory = new WebAssembly.Memory({ initial: 1 }), worker = name => () => ({ postMessage: ({ rules }) => got.push([name, ...new Uint8Array(rules)]) })
+  const inner = { memory, bay_room: () => 8, world_rules_load() { got.push(['core', new Uint8Array(memory.buffer)[8]]); return 0 }, whole_house: () => NaN }
+  const live = createLiveRules({ getInner: () => inner, getMoverWorker: worker('mover'), getTileWorker: worker('tile'), resetTaa: () => got.push(['picture']) },
+    () => ({ reloadRules: b => got.push(['world', ...b]) }), () => got.push(['sun']))
+  return { live, got }
+}
+const everywhere = n => [['core', n], ['world', n], ['tile', n], ['mover', n], ['sun'], ['picture']]
+
+test('live rules on rebuilt buildings: only the release\'s own, and nothing hears of others', async () => {
+  LOCAL.pinned = builtPin
+  const { live, got } = trial(), fetched = globalThis.fetch
+  globalThis.fetch = async url => /rules-/.test(url) ? new Response(rules) : fetched(url)
+  try {
+    const cached = () => streamedRules().then(b => [...new Uint8Array(b)])
+    assert.deepEqual(await cached(), [42])
+    for (const bad of [Uint8Array.of(41), Uint8Array.of(42, 0), Uint8Array.of(41).buffer]) await assert.rejects(live.reloadRules(bad), /rules cannot be replaced/)
+    const before = live.getHouseTuning()
+    await assert.rejects(live.setHouseTuning({ groundScale: 1.125 }), /rules cannot be replaced/)
+    assert.deepEqual([got, await cached(), live.getHouseTuning()], [[], [42], before])
+    // The same bytes again rebuild the same city, and its edits still belong to it.
+    assert.equal((await live.reloadRules(rules)).ok, true)
+    assert.deepEqual([got, await cached(), await buildingRelease()], [everywhere(42), [42], release])
+  } finally { globalThis.fetch = fetched }
+})
+
+test('a live core is refused on rebuilt buildings before it is fetched', async () => {
+  LOCAL.pinned = builtPin
+  const swaps = [], world = { options: {}, coreReverted: false, recore: () => swaps.push('world') }
+  const recore = createRecore({ world, getInner: () => ({}), swapInner: () => swaps.push('core'), getShadowCoreReverted: () => false }, false)
+  reads.length = 0
+  await assert.rejects(recore('/assets/core-2.wasm'), /engine core cannot be replaced/)
+  assert.deepEqual([swaps, reads.filter(r => /core/.test(r)), await buildingRelease()], [[], [], release])
+  // On the original city it goes on to the download, as before.
+  LOCAL.pinned = plainPin
+  await assert.rejects(recore('/assets/core-2.wasm'), e => !/cannot be replaced/.test(e.message))
+  assert.ok(reads.includes('assets/core-2.wasm'))
+})
+
 test('rules replaced on a live page leave the release, for good', async () => {
   LOCAL.pinned = builtPin
   setRulesPack(Uint8Array.of(41).buffer)
@@ -221,7 +270,22 @@ test('rules replaced on a live page leave the release, for good', async () => {
   assert.equal(await here.copy(), '')
   assert.match(here.said.textContent, /rules were replaced/)
   await refuses(built, /rules were replaced/)
-  // The original city never bound them, and its trials go on as they did.
+  // The original city never bound them, and its trials go on as they did, in the same turn.
   LOCAL.pinned = plainPin
+  const { live, got } = trial(), reloaded = live.reloadRules(Uint8Array.of(41))
+  assert.deepEqual(got, everywhere(41))
+  await reloaded
   await opens(plain)
+})
+
+test('a page that has run another core names no release, for good', async () => {
+  LOCAL.pinned = builtPin
+  const page = await import('../page/bay.ts?newer')
+  page.runsOn(BUILT)
+  assert.equal(await page.buildingRelease(), release)
+  page.runsOn('/assets/core-2.wasm'); page.runsOn(BUILT)
+  await assert.rejects(page.buildingRelease(), /engine core this city was built with/)
+  // The original city asks nothing of its cores.
+  LOCAL.pinned = plainPin
+  assert.equal(await page.buildingRelease(), null)
 })

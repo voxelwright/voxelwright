@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ground } from '../ground.mjs'
@@ -45,10 +45,10 @@ function tile() {
 const TUNNEL = { ...SF_TUNNELS[0], px_i: X + 200, pz_i: Z + 2100, px_f: 0, pz_f: 0, ux: 1, uz: 0, vx: 0, vz: 1, len: 1600, knots: [{ d: 0, y: 400, slope: 0 }, { d: 1600, y: 400, slope: 0 }] }
 const RULES = Buffer.from(encodePlaceRules({ ...SF_PLACE_RULES, wallOverrides: [{ minX: low[0], maxX: high[0], minZ: low[1], maxZ: high[1], minY: GROUND, minRoof: GROUND + 50, bldgLow: low, bldgHigh: high, colour: PAINT }] }))
 
-/** Writes a release as a folder has one; `beside` is what lies in its bay/, `survey` what its buildings were made from. */
-function release(name, beside, said = {}, survey = 'survey') {
+/** Writes a release as a folder has one; `beside` is what lies in its bay/, `survey` what its buildings were made from, `pages` the core its pages load (null: built before that was pinned). */
+function release(name, beside, said = {}, survey = 'survey', pages = 'core') {
   const dir = join(scratch, name), body = tile(), path = `tiles/0/${tx}_${tz}.bay`
-  const buildings = said.buildings ? { version: 1, source: sha(survey), rulesSha256: said.rulesSha256 } : undefined
+  const buildings = said.buildings ? { version: 1, source: sha(survey), rulesSha256: said.rulesSha256, ...(pages && { coreSha256: sha(pages) }) } : undefined
   const manifest = JSON.stringify({ version: 1, buildings, frame: '10n4250', names: {}, credits: [], levels: [{ level: 0, size: SIZE, gstep: 10, sea: [], tiles: { [`${tx}_${tz}`]: { path, bytes: body.length, sha256: sha(body) } } }] })
   const id = sha(manifest), root = join(dir, 'sf', 'releases', id)
   mkdirSync(join(root, 'tiles', '0'), { recursive: true }); mkdirSync(join(dir, 'bay'))
@@ -88,8 +88,9 @@ const until = async (ready, what) => { for (const end = Date.now() + 20_000; !(a
 const HOLE = [Math.round(X + 1250), GROUND - 4, Math.round(Z + 1250)]
 /** A server to be asked things; `stop` waits for its files. One still up when a check fails is ended with the test. */
 const up = new Set()
-async function running(dir, keeps) {
-  const server = spawn('node', ['serve.mjs', '--port', '0', '--reports', '/dev/null', ...flags(dir, keeps)], { cwd: here, stdio: ['ignore', 'pipe', 'inherit'] })
+async function running(dir, keeps, engine = null) {
+  // (From a folder of links, Node must go by the links' own places: the core beside them is another.)
+  const server = spawn('node', [...(engine ? ['--preserve-symlinks', '--preserve-symlinks-main'] : []), engine ? join(engine, 'serve.mjs') : 'serve.mjs', '--port', '0', '--reports', '/dev/null', ...flags(dir, keeps)], { cwd: here, stdio: ['ignore', 'pipe', 'inherit'] })
   up.add(server)
   const ended = new Promise((resolve) => server.on('exit', (code) => { up.delete(server); resolve(code) }))
   const port = await new Promise((resolve, reject) => { ended.then((code) => reject(new Error(`the server ended (${code})`))); server.stdout.on('data', (chunk) => { const m = /engine page on http:\/\/127\.0\.0\.1:(\d+)/.exec(String(chunk)); if (m) resolve(Number(m[1])) }) })
@@ -117,6 +118,7 @@ async function boundWorlds() {
   await assert.rejects(ground(broken('ruleless', (d) => pointer(d, (s) => { delete s.rulesSha256 }))), /buildings do not match release/)
   await assert.rejects(ground(broken('edited', (d) => writeFileSync(manifestOf(d), readFileSync(manifestOf(d), 'utf8').replace('"credits":[]', '"credits":[1]')))), /manifest is not release/)
   await assert.rejects(ground(broken('gone', (d) => rmSync(manifestOf(d)))), /manifest is not release/)
+  await assert.rejects(ground(release('unpinned', ruled, rebuilt, 'survey', null)), /before its core was pinned: build it again/)
   check(true, 'rebuilt buildings are known by a release whose manifest, pointer and rules agree, and by no other')
 
   // A new world and its realm are bound, and open again on their release with what was done in them.
@@ -151,7 +153,11 @@ async function boundWorlds() {
   const refused = async (on, kept, why, what, under = dir) => { const before = files(under), said = await refusal(on, kept); assert.match(said, why, what); assert.deepEqual(files(under), before, `${what}: a file was touched`) }
   const other = /was made on release [0-9a-f]{12}/
   await refused(B, keeps, other, 'another rebuilt release'); await refused(PLAIN, keeps, other, 'back on the ordinary city'); await refused(null, keeps, other, 'no release at all')
-  check(true, 'another release, the ordinary city and the town are refused, and no file is touched')
+  // The same survey, rules and tiles behind pages with another core: another release, by the core alone.
+  const newer = release('newer-core', ruled, rebuilt, 'survey', 'another core'), of = (d) => JSON.parse(readFileSync(join(d, 'sf', 'releases', idOf(d), 'manifest.json'), 'utf8'))
+  assert.notEqual(idOf(newer), a); assert.deepEqual({ ...of(newer), buildings: { ...of(newer).buildings, coreSha256: sha('core') } }, of(A))
+  await refused(newer, keeps, other, 'the same city built with another core'); await refused(join(scratch, 'unpinned'), keeps, /built before its core was pinned/, 'a release with no core pinned')
+  check(true, 'another release, one that differs only in its core, the ordinary city and the town are refused, and no file is touched')
   /** One change to a copy of it all, and the start that must be refused. */
   const copied = async (name, change, on, why) => { const at = join(scratch, name); cpSync(dir, at, { recursive: true }); change(join(at, 'world.log'), join(at, 'world.realms', 'attic.log')); await refused(on, ['--world', join(at, 'world.log')], why, name, at) }
   const none = /holds changes and names no release/, unread = /release\.json cannot be read/
@@ -182,6 +188,30 @@ async function boundWorlds() {
   await s.stop()
   await refused(B, alone, other, 'a folder of realms on another release', loft)
   check(true, 'a folder of realms alone is bound the same way, and a realm is looked at again as it is made or woken')
+
+  // A core put in place of the server's own while it runs: the worlds of a bound release stay on theirs, an ordinary city's swap as before.
+  const repo = join(scratch, 'repo'), engine = join(repo, 'engine'), page = join(engine, 'page'), source = join(here, '..')
+  mkdirSync(page, { recursive: true })
+  for (const [from, to] of [[source, repo], [here, engine], [join(here, 'page'), page]]) for (const name of readdirSync(from)) if (!existsSync(join(to, name)) && name !== 'core.wasm') symlinkSync(join(from, name), join(to, name))
+  const core = readFileSync(join(here, 'page', 'core.wasm')), next = Buffer.concat([core, Buffer.from([0, 5, 4]), Buffer.from('next')])
+  const swapping = join(scratch, 'swapping'); mkdirSync(swapping)
+  for (const [on, name] of [[A, 'bound'], [PLAIN, 'plain']]) {
+    writeFileSync(join(page, 'core.wasm'), core)
+    const log = join(swapping, `${name}.log`)
+    s = await running(on, ['--world', log], engine); await s.dig()
+    const kept = files(swapping)[`${name}.log`]
+    writeFileSync(join(page, 'core.wasm'), next)
+    const said = (await s.ask('/core/look', 'POST')).body, runs = (await s.ask('/world/ground')).body.core
+    if (on === A) {
+      assert.equal(said.changed, false); assert.match(said.worlds[0].error, /not swapped/); assert.deepEqual([said.core, runs], [sha(core), sha(core)])
+      assert.equal(files(swapping)[`${name}.log`], kept)
+    } else assert.deepEqual([said.changed, said.core, runs], [true, sha(next), sha(next)], JSON.stringify(said))
+    assert.ok(await s.open()); await s.stop()
+  }
+  // What the record does not know (guide/hosting.md): a server's own core is not in the release, so a restart takes the new one.
+  s = await running(A, ['--world', join(swapping, 'bound.log')], engine)
+  assert.equal((await s.ask('/world/ground')).body.core, sha(next)); assert.ok(await s.open()); await s.stop()
+  check(true, 'a running world on rebuilt buildings takes no other core, and an ordinary city does')
 
   // The ordinary city and the town are as they were: any file of theirs opens, and none gets a mark.
   const plain = join(scratch, 'ordinary'), log = join(plain, 'world.log'), nested = join(plain, 'world.realms', 'shed.log')

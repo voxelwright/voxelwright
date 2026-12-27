@@ -178,7 +178,7 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
     return bytes
   }
   /** Whether this context's release can require rules. A pin that names no buildings answers without reading the manifest. */
-  const mayRequire = () => env.owns && !!(WORLD?.pointer || LOCAL?.pinned?.buildings || (LOCAL?.release && !LOCAL.pinned))
+  const mayRequire = () => env.ON && FRAME === '10n4250' && env.owns && !!(WORLD?.pointer || LOCAL?.pinned?.buildings || (LOCAL?.release && !LOCAL.pinned))
   const fetchRules = async () => {
     if (mayRequire()) required = (await where()).buildingRules
     const hash = required ?? LOCAL?.pinned?.rulesSha256
@@ -204,20 +204,31 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
     pending.catch(() => { if (rulesPack === pending) rulesPack = null })
     return pending
   }
-  /** Set by the first live reload and never cleared: what was built since may stand on other rules than the last ones. */
+  /** Set by the first live reload and never cleared: what was built since may stand on other rules than the last ones. A rebuilt release takes none (`ownRules`). */
   let replaced = false
   /**
    * The release whose measured buildings and rooms this page's cells come from, or null where it has none (#2580). Its
-   * digest covers the survey, the rules and the skyline, so saved edits need no other identity (realms.ts
+   * digest covers the survey, the rules, the skyline and the core, so saved edits need no other identity (realms.ts
    * `requireSameBuildings`). Rejects where the release cannot be read, or its rules were replaced on the live page.
+   * bay.ts asks this of the cores too.
    */
   async function buildingRelease(): Promise<string | null> {
-    if (!(env.ON && FRAME === '10n4250' && mayRequire())) return null
+    if (!mayRequire()) return null
     const { buildingRules, release } = await where()
     if (!buildingRules) return null
     if (replaced) throw new Error("This city's rules were replaced while the page was open, so its edits belong to no release. Load the page again to use snapshots.")
     return release
   }
+  /**
+   * Whether live rules are the release's own, asked before anything takes them: false at once where nothing is bound, so
+   * an ordinary city's trials go on in the same turn as ever. On rebuilt buildings any other rules are refused.
+   */
+  const ownRules = (bytes: Uint8Array<ArrayBuffer>): false | Promise<boolean> => !mayRequire() ? false : (async () => {
+    const { buildingRules } = await where()
+    if (!buildingRules) return false
+    if (await digest(bytes.slice().buffer) !== buildingRules) throw new Error("This city's buildings are bound to its release, so its rules cannot be replaced. Nothing was changed. Try other rules on the original city.")
+    return true
+  })()
   /** Replaces the cached rules pack so newly spawned or rehired workers receive live reloaded rules without refetching. */
   const setRulesPack = (bytes: ArrayBuffer) => {
     replaced = true
@@ -309,7 +320,7 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
   return {
     prefetch, heroes, markedSquares, surveyedKerbs, surveyedBridges, surveyedBridgesOrWarn,
     streamedLandmarks, landmarkDemandBoxes, getLandmarkPack,
-    streamedTunnels, streamedRules, setRulesPack, buildingRelease, marks, mapData, placesData, releasePlacesData,
+    streamedTunnels, streamedRules, setRulesPack, ownRules, mayRequire, buildingRelease, marks, mapData, placesData, releasePlacesData,
     mainPackReleaseGuard, useServerPacks, releaseWorkerPacks, movers,
     get buildingRules() { return required },
     get contactMarks() { return contactMarks },
