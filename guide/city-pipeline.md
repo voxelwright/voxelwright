@@ -286,7 +286,11 @@ Each room needs at least 5 m and less than 7 m of clear frontage. The building n
 
 For local Rust builds, `House::brick_with_corner_shops(&site, [ShopUse; 3])` takes a complete list of `Salon` or `Boutique` uses on an eligible `shop_stair` shell. Supply them in increasing distance along the original front, skipping the lobby. The builder handles reflection, assigns each room before emitting its fascia and furniture, and shares the shell, slab heights, stock partitions and upstairs plan. An incompatible request returns `None` before construction. Keep such a site on hold. Calling the ordinary packed builder as a substitute could install unrelated signs and contents.
 
-This input is local to one call. No packed field selects a salon or boutique. Integrating it into the rules loader still requires verified room and door assignments and a separate explicit input that can be validated before registering the building. Category boards convey no business identity.
+The [explicit corner order](/sf-release#explicit-corner-fit-out) supplies the same uses through `HSU1`. The packed house alone still gives three groceries. The category boards identify uses only. Assigning a business to a door requires separate evidence.
+
+The entrance side stays clear for the trip to the central stockroom door. In a salon, check-in sits along the entrance wall and the first chair and mirror line up with a front pane. Where a side street wraps around the room, the remaining mirrors face the side glass across the chairs. Elsewhere they sit against the solid wall. The shop keeps three stations, or four when the stock partition is at least 9.5 m from the front. A boutique sizes its first working rail to the display span between the end pier and the door surround. At a corner the second rail turns to face the side street. The front pendant follows the chair or rail.
+
+Check the actual glass, fittings and walking routes together. The Rust shop tests sample the first solid behind the panes and approach the fixtures from the street on the collision grid. High sills on steep streets can still hide seats. Judge visibility separately in fixed pavement views with the words hidden.
 
 ## Promotion
 
