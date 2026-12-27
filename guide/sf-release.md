@@ -208,6 +208,8 @@ opens again if the building goes.
 The guard covers new cuts. It cannot remove a shell already recorded in a saved
 world or one sent by a client that lacks it. Verify with `npm --prefix engine run check -- --only room-guard,garages,heist,intro-chase`.
 
+Both the showroom and garage driving checks load the installed selection before fitting a bay. Run `node games/voxels-world/test/sf-garage-doors.mjs --dist "$OUT"` and `node games/voxels-world/test/sf-showroom.mjs --dist "$OUT"` against the candidate. A missing rules file on a selected release stops both checks.
+
 Use the native writer in `engine/core/examples/building_rules.rs` for private input. To stage a separate
 world, pass `--buildings "$SELECTION"` to `node engine/sf/build.mjs` with its own `--out`. Set `SELECTION` to the private selection file. Set `version` to 1 and `source` to the original survey release digest. Supply `towers`, `plans` or both.
 Each object has a `file` relative to the selection and the `sha256` of those bytes. The ship core must accept the entire
