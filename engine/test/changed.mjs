@@ -231,7 +231,8 @@ export const RULES = [
   [/^engine\/(page\/told\.ts|core\/src\/bodies\/(breakup|mod)\.rs|test\/even-car\.mjs)$/, 'the records the core tells the page of, and how evenly a car is drawn from them (#2590)', ['types', 'even-car', 'ffi-abi', 'wire-compat', 'foot-late', 'person-camera', 'shoves', 'timed-cars', 'frame-worker-fixes']],
   [/^(engine\/page\/ragdoll-(pedestrian|live)\.ts|games\/voxels-world\/(places\/sf\/main\/combat-knockback\.ts|test\/roll-people\.mjs)|kits\/test\/ragdoll-pedestrian\.mjs)$/, 'a thrown body among the people of a street (#2590)', ['types', 'ragdoll-pedestrian', 'roll-people', 'ragdoll-live', 'car-bailout', 'folk-rise', 'folk-off-car']],
   [/^engine\/(page\/step-round\.ts|test\/run-round\.mjs)$/, 'round something small in the way at a run (#2590)', ['types', 'run-round', 'person-pace', 'foot-late', 'traverse', 'cpu-steer-budget']],
-  [/^engine\/page\/(person|eye)\.ts$/, 'a person on foot, the eye behind them and what keeps every eye out of walls (#1924)', ['types', 'swim', 'emotes', 'shoves', 'person-pace', 'run-round', 'traverse', 'jetpack', 'foot-late', 'person-camera', 'person', 'drive-cam', 'getting-out', 'car-entry', 'car-entry-pace', 'car-ways-in', 'cpu-steer-budget', 'riding', ...REALM]],
+  [/^engine\/test\/(lib\/(walker|city-core)|walk-(stairs|buildings))\.mjs$/, 'somebody walked through a building, floor by floor (#2580)', ['walk-stairs']],
+  [/^engine\/page\/(person|eye)\.ts$/, 'a person on foot, the eye behind them and what keeps every eye out of walls (#1924)', ['types', 'swim', 'emotes', 'shoves', 'person-pace', 'run-round', 'walk-stairs', 'traverse', 'jetpack', 'foot-late', 'person-camera', 'person', 'drive-cam', 'getting-out', 'car-entry', 'car-entry-pace', 'car-ways-in', 'cpu-steer-budget', 'riding', ...REALM]],
   [/^engine\/page\//, 'the page, which every check that opens it runs', EVERY],
   [/^engine\/(package(-lock)?|tsconfig)\.json$/, "the engine's packages and settings", EVERY],
   [/^engine\/core\//, 'the core, under everything', EVERY],
@@ -381,6 +382,7 @@ export const OUTSIDE_RUNNERS = {
   'style-c-surface.mjs': { kind: 'tool', reason: 'Style C pier roof, Bay water and foliage plate-bounded checks on captured frames (#1159)' },
   'versus.mjs': { kind: 'tool', reason: 'manual visual reference comparison tool' },
   'wait.mjs': { kind: 'tool', reason: 'film recorder for making-wait UX' },
+  'walk-buildings.mjs': { kind: 'tool', reason: 'walks the player through the fitted buildings of a built SF release (#2580); walk-stairs checks its verdicts' },
   'wish.mjs': { kind: 'tool', reason: 'live model-backed ask-bar capture tool (calls external LLM)' },
   'words-base.mjs': { kind: 'tool', reason: 'baseline phrasing snapshot generator' },
 }

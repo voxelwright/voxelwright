@@ -346,6 +346,7 @@ let checks = [
   ['getting-out', 'node', ['../kits/test/getting-out.mjs'], false],
   ['person-pace', 'node', ['test/person-pace.mjs'], false],
   ['run-round', 'node', ['test/run-round.mjs'], false],
+  ['walk-stairs', 'node', ['--test', 'test/walk-stairs.mjs'], false],
   ['even-car', 'node', ['test/even-car.mjs'], false],
   // Over, up and across what stands in a body's way, on the built core (#2498).
   ['traverse', 'node', ['../kits/test/traverse.mjs'], false],

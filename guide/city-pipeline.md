@@ -349,6 +349,18 @@ The [example's header](https://github.com/voxelwright/voxelwright/blob/main/engi
 
 One bad row refuses the whole section. Every tier must be a simple ring inside its parent, clear of courtyards and of its siblings, with a higher roof. Buildings with a side of 204.7 m or more are refused because their survey key can stand for several outlines.
 
+### Walking the fitted buildings
+
+`engine/test/walk-buildings.mjs` (#2580) walks the page's own player through every building that `engine/core/examples/fit_rooms.rs` found a way into. It opens a finished build with the core that made it and streams tiles as a shared world does, checking each against the manifest. The player starts on the approach outside, goes in at the door, climbs every flight to the top landing and walks back out. They are put down once. A jump, a push or a move by anything but their feet voids the walk.
+
+```bash
+node engine/test/walk-buildings.mjs --dist DIST --core CORE --routes ROUTES --out OUT
+```
+
+`ROUTES` is what `fit_rooms` printed for the floor plans in that build. On a shared machine, queue the command through `engine/heavy.mjs` as one CPU job. Each building takes about a second and adds a line to a log in `OUT`. After `--seconds` (240) it starts no more and ends with code 3. Run the same command again to go on. Code 0 means every building passed, and 1 means one or more failed. `--only KEY,KEY` picks buildings, and `--pace jog` goes at the speed of the W key.
+
+A walk that stops records the stage, the feet, the target, the headroom there and the first cell in the way. A search of the cells nearby then sorts it. `blocked` means there is no way through even 30 cm wide, or a ceiling too low to stand under. `tight` means the way is under 50 cm wide. `steering` means the building has a way through that the player did not take, so look at the route first. The walk leaves out what only the page adds, such as furniture, swinging doors, cars and people. `engine/test/walk-stairs.mjs` checks these verdicts on a small made-up building.
+
 ## Promotion
 
 A release with new tiles must pass a visual panel before its pointer moves. `release.py` stages a candidate and prints its digest. A person or agent scores the 16 fixed cameras in `engine/bay/neighbourhoods.json` against reference photographs, at street level and at 100 m. `--panel RECEIPT` moves the pointer only when no score falls below the previous pin or the floors in `engine/bay/panel-floors.json` (`check` in `engine/bay/panel_gate.py`). A restock that changes only street life, vehicles or the far model keeps the tiles, so it needs no panel. [Cut a new release](/sf-release#cut-a-new-release) lists the steps.
