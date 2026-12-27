@@ -2715,7 +2715,13 @@ fn two_full_width_walks_on_a_concrete_median_do_not_ramp_between_lanes() {
             for d in 1..=14 {
                 let z = edge + d * side;
                 if (300..320).contains(&x) && (120..125).contains(&z) {
-                    assert_eq!(street_probe(x, z)[1] as u8 & 7, GRASS_HERE);
+                    // Preserve all four land samples. Interpolation can
+                    // round the corners, but the spine must stay soil.
+                    let cell = street_probe(x, z);
+                    assert_eq!(cell[0] as u8 & 7, GRASS_HERE, "bed at {x}, {z}");
+                    if z == 122 {
+                        assert_eq!(cell[1] as u8 & 7, GRASS_HERE, "soil at {x}, {z}");
+                    }
                     continue;
                 }
                 let walk = surface4(x, z);

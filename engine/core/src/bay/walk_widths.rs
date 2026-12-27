@@ -330,6 +330,21 @@ fn repair(p: &mut Pack, k: &Kerbs) {
                 let (px, pz) = at(d);
                 cell(px, pz).map_or(255, |k| p.class[k])
             };
+            // The ends of a long, one-sample-wide bed on an island
+            // each touch paving on three sides. Test the original row
+            // before either curb gets to close what looks like a hole.
+            let planting = |d| {
+                if width != 0 || along(d + 5) & (7 | STEPS) != PAVEMENT
+                    || ![34, 42].into_iter().any(|a| along(a) & (7 | STEPS) == ROAD)
+                {
+                    return false;
+                }
+                let (px, pz) = at(d);
+                [-10., -5., 5., 10.].into_iter().filter(|&t| {
+                    cell(px + (t * e.nz).round() as i32, pz - (t * e.nx).round() as i32)
+                        .is_some_and(|i| p.class[i] & 7 == GRASS_HERE)
+                }).count() >= 2
+            };
             let first = along(4);
             if first & (7 | STEPS) == PAVEMENT {
                 join_front(p, &mut fronts, at);
@@ -356,6 +371,7 @@ fn repair(p: &mut Pack, k: &Kerbs) {
                     // and the low planting around it. A canopy bit with
                     // no elevation above ground is not a hedge.
                     if !matches!(c & 7, YARD | GRASS_HERE)
+                        || c == GRASS_HERE && planting(d)
                         || c & CANOPY != 0
                             && ((4..28).contains(&(i32::from(p.top[i]) - p.ground(px, pz)))
                                 || p.pw > 0 && p.trunk(px, pz).is_some_and(|(r, _)| r < 7.))
@@ -400,7 +416,7 @@ fn repair(p: &mut Pack, k: &Kerbs) {
                                     .is_some_and(|j| p.class[j] & (7 | STEPS) == PAVEMENT)
                             })
                             .count();
-                        if near >= 3
+                        if near >= 3 && !planting(d)
                             && (p.ground(px, pz) - p.ground(rx, rz)).abs() <= 3
                             && (p.pw == 0 || !p.trunk(px, pz).is_some_and(|(r, _)| r < 7.))
                         {

@@ -492,6 +492,28 @@ if (parts.includes('walks')) {
   }
   check(lanes === 86 && pairs >= 1600 && open === 31 * 26 && step <= 25 && offset <= 50,
     `two walks on a split-level street (${lanes}/86 sections, ${pairs} steps, ${open}/806 clear, worst step ${mm(step)}, level error ${mm(offset)})`)
+
+  // The retaining course must reach the low end of a diagonal taper.
+  // A profile switch without it looked like a step within one slab.
+  area(522327, 720330, 540)
+  const taperLength = Math.hypot(71, 32)
+  let caps = 0, samples = 0, change = 0
+  for (let s = 28; s <= 76; s++) {
+    let cap = false, last
+    for (let d = 0; d <= 24; d++) {
+      const x = 522391 - (71 * s + 32 * d) / taperLength, z = 720313 + (32 * s - 71 * d) / taperLength
+      if ((api.top_at(Math.floor(x), Math.floor(z)) & 0xff1f) === 0x807) cap = true
+      const p = contact(api, x, z)
+      if (p.walk && p.h !== undefined && last !== undefined) {
+        samples++
+        change = Math.max(change, Math.abs(p.h - last) * 100)
+      }
+      last = p.walk ? p.h : undefined
+    }
+    if (cap) caps++
+  }
+  check(caps === 49 && samples >= 600 && change <= 25,
+    `retaining edge through the taper (${caps}/49 sections, ${samples} paving steps, worst ${mm(change)})`)
 }
 
 if (parts.includes('shots')) {
