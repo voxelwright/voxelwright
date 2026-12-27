@@ -8,15 +8,15 @@ aisle behind the house. This takes each road's kind from the street graph of the
 One line a road, `public|private x z x z half far` in cells, under a line with their number. `half` and `far` are the widths
 that the ground bake gave the road (`ground_stage.survey`). Roads on bridges and in tunnels meet no pavement and are left out. One
 of unknown level is private.
-The graph has no access tags. `street_graph.py` leaves private roads out of `roads`, so nothing is known of their asphalt: the
-fitter takes it for a public road's only within `far` of that road's line, 11.5 m for one lane. One that is closed to motor
-vehicles as well is in `closed` and counts as public. A public alley mapped as a service road counts as private.
+Closed roads have lost their access tags, so even a residential one could be private. The graph also omits private roads.
+Only asphalt within the public road's half-width can prove a kerb. A public alley mapped as a service road stays private.
 """
 
 import argparse
 import hashlib
 import json
 import math
+from itertools import chain
 from pathlib import Path
 
 # `street_detail.half_width` and `furthest`, `ground_stage.SERVICE`. test_public_streets.py compares them.
@@ -44,11 +44,11 @@ def streets(graphs):
     """The text for any number of square graphs. Squares overlap, and a two-way road is there once a direction."""
     roads = {}
     for graph in graphs:
-        for r in graph["roads"] + graph["closed"]:
+        for r, closed in chain(((r, False) for r in graph["roads"]), ((r, True) for r in graph["closed"])):
             level = on_the_ground(r)
             if level is False:
                 continue
-            public = bool(level) and r["highway"] not in PRIVATE
+            public = not closed and bool(level) and r["highway"] not in PRIVATE
             half = SERVICE if r["highway"] == "service" else half_width(r["lanes"])
             for a, b in zip(r["line"], r["line"][1:]):
                 key = (*sorted((tuple(a), tuple(b))), public)

@@ -94,7 +94,9 @@ impl Streets {
                 best = Some((d - r.half, r.public));
             }
         }
-        best.is_some_and(|(_, public)| public)
+        // The bake also looks beyond the road for paving. Asphalt there can
+        // be an unmapped private aisle. Only the road itself proves access.
+        best.is_some_and(|(gap, public)| public && gap <= 0.0)
     }
 }
 
@@ -136,6 +138,12 @@ pub(super) struct Approach<'a> {
 
 const NEXT: [[i32; 2]; 4] = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 
+// Copies include the entire ring. Equal bounds alone do not make two yards one.
+fn same_outline(left: &SurveyTile, a: &Building, right: &SurveyTile, b: &Building) -> bool {
+    (a.low, a.high, a.count) == (b.low, b.high, b.count)
+        && left.0.verts[a.first..a.first + a.count] == right.0.verts[b.first..b.first + b.count]
+}
+
 impl<'a> Approach<'a> {
     /// Search outwards from the columns before a building's doors together, so
     /// the yards behind it are left as soon as a kerb is found before it. The
@@ -143,16 +151,19 @@ impl<'a> Approach<'a> {
     /// its end, and there is no answer.
     pub(super) fn survey(around: &'a Around<'a>, home: (&'a SurveyTile, usize), doors: &[[i32; 2]]) -> Result<Self, &'static str> {
         let b = &home.0.0.buildings[home.1];
-        let same = |o: &Building| o.low == b.low && o.high == b.high;
+        let same = |tile: &SurveyTile, o: &Building| same_outline(home.0, b, tile, o);
         let low = b.low.map(|v| v - MARGIN);
         let size = [0, 1].map(|i| b.high[i] - b.low[i] + 1 + 2 * MARGIN);
         let all = (size[0] * size[1]) as usize;
         let near = |o: &Building| (0..2).all(|i| o.high[i] >= b.low[i] - NEIGHBOUR && o.low[i] <= b.high[i] + NEIGHBOUR);
         let mut others: Vec<(&SurveyTile, &Building)> = Vec::new();
         for &tile in &around.tiles {
-            for o in tile.0.buildings.iter().filter(|o| o.stands() && !same(o) && near(o)) {
-                // Its outline is whole in each tile that has a part of it.
-                if !others.iter().any(|(_, p)| (p.low, p.high, p.count) == (o.low, o.high, o.count)) {
+            for (i, o) in tile.0.buildings.iter().enumerate() {
+                // Landmarks hide survey walls but keep their yards.
+                if !near(o) || same(tile, o) || (!o.stands() && !tile.0.lot_edits.replaced(i)) {
+                    continue;
+                }
+                if !others.iter().any(|(other, p)| same_outline(other, p, tile, o)) {
                     others.push((tile, o));
                 }
             }
@@ -167,7 +178,7 @@ impl<'a> Approach<'a> {
             .collect();
         let mut it = Self {
             around,
-            own: around.tiles.iter().map(|t| t.0.buildings.iter().position(same)).collect(),
+            own: around.tiles.iter().map(|t| t.0.buildings.iter().position(|o| same(t, o))).collect(),
             home, others, unread, low, size,
             looks: RefCell::new(vec![None; all]),
             free: RefCell::new(vec![None; all]),

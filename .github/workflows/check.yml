@@ -145,7 +145,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .engine-core-passed
-          key: &core-key engine-core-passed-${{ env.RUST }}-${{ hashFiles('engine/core/Cargo.toml', 'engine/core/Cargo.lock', 'engine/core/.cargo/**', 'engine/core/src/**', 'engine/core/tests/**', 'engine/core/brotli/**', 'engine/core/engine-sound/**', 'engine/core/car-fair/**', 'engine/test/kit.mjs', '.github/workflows/check.yml', 'scripts/core-tests.mjs') }}
+          key: &core-key engine-core-passed-${{ env.RUST }}-${{ hashFiles('engine/core/Cargo.toml', 'engine/core/Cargo.lock', 'engine/core/.cargo/**', 'engine/core/src/**', 'engine/core/tests/**', 'engine/core/examples/**', 'engine/core/brotli/**', 'engine/core/engine-sound/**', 'engine/core/car-fair/**', 'engine/test/kit.mjs', '.github/workflows/check.yml', 'scripts/core-tests.mjs') }}
           lookup-only: true
       - id: key
         shell: bash
@@ -175,6 +175,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          cargo test --locked --example fit_rooms
           BIN=$(cargo test --locked --lib --no-run --message-format=json | node -e '
             const fs = require("fs");
             const exes = fs.readFileSync(0, "utf8").split("\n").filter(Boolean)

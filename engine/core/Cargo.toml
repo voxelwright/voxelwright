@@ -9,6 +9,11 @@ publish = false
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+# Include the native release reader in the ordinary local core tests.
+[[example]]
+name = "fit_rooms"
+test = true
+
 [features]
 default = ["offline-tools", "test-ffi"]
 # Offline Node-only mesh baking, hero mesh topology/QEM/packing, source gates, and far-bake helpers.

@@ -270,6 +270,13 @@ impl LotEdits {
         }
     }
 
+    /// A whole house or landmark stands in for this outline. Cleared lots
+    /// have no replacement and never appear among the saved eaves.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn replaced(&self, index: usize) -> bool {
+        self.eaves.iter().any(|&(i, _)| i == index)
+    }
+
     pub(super) fn changed_outline(&self) -> bool {
         !self.edges.is_empty() || !self.eaves.is_empty() || !self.cells.is_empty()
     }
