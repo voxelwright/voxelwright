@@ -4,11 +4,12 @@
 
 use super::entrance::Entrance;
 use super::segments::{self, Family, Use};
-use super::{BayForm, Building, Pack, Probe, RoofEdge, STATE, window_glass};
+use super::{BayForm, Building, Pack, Probe, ROAD, RoofEdge, STATE, window_glass};
 use crate::arch::{self, VictorianPalette};
 use crate::fittings::{self, CityPart, PlacedFitting, Proxy, Sort};
 use crate::kinds::*;
 use crate::tree::Kind;
+use std::cell::Cell;
 
 /// Maximum voxel cell size (40 cm = LOD 2, ~200 m desktop mesh reach) within which drawn cores
 /// omit `Proxy::SolverOnly` city-wide ironwork voxels when `fittings_drawn(true)` is enabled (#2647).
@@ -659,6 +660,174 @@ pub(super) fn profile(half: f32) -> (f32, f32, f32) {
     (span, face, projection)
 }
 
+/// Where the bays of a wall start, over the base of the building.
+pub(super) fn bay_foot(b: &Building, p: &Probe) -> i32 {
+    p.shop.map_or(b.storey.max(p.house.bay_base), |shop| shop.bay_base)
+}
+
+/// The foot worked out for one bay in one generation of the packs. Its key
+/// is the same in every pack that holds a copy of the building.
+#[derive(Clone, Copy)]
+struct Foot {
+    epoch: u32,
+    low: [i32; 2],
+    high: [i32; 2],
+    edge: u32,
+    bay: i32,
+    /// Lowest rows allowed by the ground at the wall, and by all the
+    /// ground and road under the bay.
+    rows: [i32; 2],
+}
+
+const FEET: usize = 64;
+
+thread_local! {
+    static FOOT: [Cell<Foot>; FEET] = const {
+        [const { Cell::new(Foot { epoch: 0, low: [0; 2], high: [0; 2], edge: 0, bay: 0, rows: [0; 2] }) }; FEET]
+    };
+}
+
+/// Starts the bay at `p` of an occupied building above the street it hangs
+/// over. The pane in the wall and the pane in front of it ask here, so they
+/// change places on the same row. A whole bay has one foot, whatever crosses
+/// under it: a kerb, a slope or the edge of a tile. Each column under it is
+/// read from the pack that draws it, with the surveyed kerbs.
+pub(super) fn clear_street(packs: &[Pack], pack: &Pack, b: &Building, p: &mut Probe) {
+    let form = b.traits.bay_form;
+    let side = p.side as usize;
+    if !b.has_rooms() || b.special != 0 || p.looks & 2 == 0 || p.long < 24.0 || pack.ground.is_empty()
+        || matches!(form, BayForm::None | BayForm::Recessed) || (form == BayForm::Inherit && !b.home)
+        || side < b.first || side >= b.first + b.count
+    {
+        return;
+    }
+    let turret = form == BayForm::Turret;
+    let (edge, bay, centre, half) = if turret {
+        // Two walls share the corner. Name it by the edge that starts there.
+        let (a, c) = wall_edge(pack, b, p);
+        let corners = p.house.turret_corners;
+        let at = if (corners & 1 != 0 || corners == 0) && p.along <= super::TURRET_HALF {
+            a
+        } else if corners & 2 != 0 && p.long - p.along <= super::TURRET_HALF {
+            c
+        } else {
+            return;
+        };
+        let own = &pack.verts[b.first..b.first + b.count];
+        let Some(edge) = own.iter().position(|v| v[..2] == at[..2]) else { return };
+        (edge as u32, -1, 0.0, 0.0)
+    } else {
+        let Some((bay, centre, half)) = bay_module(b, p) else { return };
+        ((side - b.first) as u32, bay, centre, half)
+    };
+    let epoch = super::pack_gen();
+    let slot = (b.low[0] ^ b.low[1].wrapping_mul(31) ^ (edge as i32).wrapping_mul(7) ^ bay.wrapping_mul(3)) as usize % FEET;
+    let kept = FOOT.with(|f| f[slot].get());
+    let rows = if (kept.epoch, kept.low, kept.high, kept.edge, kept.bay) == (epoch, b.low, b.high, edge, bay) {
+        kept.rows
+    } else {
+        let rows = if turret { turret_rows(packs, pack, b, edge as usize) } else { bay_rows(packs, pack, b, p, centre, half) };
+        FOOT.with(|f| f[slot].set(Foot { epoch, low: b.low, high: b.high, edge, bay, rows }));
+        rows
+    };
+    // The grade at the wall alone starts a bay on a whole floor, as `house`
+    // does. A road or a slope may also shorten the apron under the first
+    // sash. More would cut into the sash, so take the next floor.
+    let floors = super::upper_storey_band(b, p, b.eave_med - b.base).map_or([0, b.storey], |band| [band.y0, band.storey]);
+    let need = rows[1];
+    let over = if need < floors[0] { 0 } else { (need - floors[0]).rem_euclid(floors[1].max(1)) };
+    let clear = if over <= 5 { need } else { need - over + floors[1] };
+    if let Some(shop) = &mut p.shop {
+        shop.bay_base = shop.bay_base.max(clear);
+    } else {
+        // The two walls of a turret can have different grades. Only what
+        // is under the corner counts for either.
+        let level = if p.house.bay_base > 0 && !turret {
+            (rows[0] + b.storey - 1).div_euclid(b.storey) * b.storey
+        } else {
+            0
+        };
+        p.house.bay_base = b.storey.max(level).max(clear);
+    }
+}
+
+fn bay_rows(packs: &[Pack], pack: &Pack, b: &Building, p: &Probe, centre: f32, half: f32) -> [i32; 2] {
+    let (a, c) = wall_edge(pack, b, p);
+    let a = [a[0] as f32, a[1] as f32];
+    let (dx, dz) = ((c[0] as f32 - a[0]) / p.long, (c[1] as f32 - a[1]) / p.long);
+    let at = |u: f32, out: f32| [a[0] + dx * u + dz * out, a[1] + dz * u - dx * out];
+    let probe = at(centre, 2.0);
+    let sign = if pack.point_inside(b, probe[0].floor() as i32, probe[1].floor() as i32) { -1.0 } else { 1.0 };
+    let canted = super::canted_bays(b);
+    let wide = super::wide_front(b, p.long);
+    let (span, face, projection) = profile(half);
+    // Mouldings reach a little past the glazed faces.
+    let reach = |mu: f32| {
+        if canted {
+            if mu.abs() > span { 0.0 } else { projection - (mu.abs() - face).max(0.0) + 1.5 }
+        } else {
+            let out = super::bay_outline(b, mu, half, wide).0;
+            if out > 0.1 { out + 0.8 } else { 0.0 }
+        }
+    };
+    let wing = half.min(16.5);
+    let depth = reach(0.0);
+    let corners = [at(centre - wing, 0.0), at(centre + wing, 0.0), at(centre - wing, depth * sign), at(centre + wing, depth * sign)];
+    let low = [0, 1].map(|i| corners.iter().fold(f32::MAX, |v, q| v.min(q[i])).floor() as i32);
+    let high = [0, 1].map(|i| corners.iter().fold(f32::MIN, |v, q| v.max(q[i])).ceil() as i32);
+    let need = rows_over(packs, b, super::bay_headroom(b), low, high, |x, z| {
+        let (u, v) = (x as f32 + 0.5 - a[0], z as f32 + 0.5 - a[1]);
+        let far = (u * dz - v * dx) * sign;
+        far > 0.0 && far <= reach(u * dx + v * dz - centre)
+    });
+    // Both ends of the module at the wall, as `house` reads them.
+    let ends = (half - 1.0).min(16.5);
+    let wall = [centre - ends, centre + ends].into_iter().filter_map(|u| {
+        let [x, z] = [a[0] + (dx * u).round(), a[1] + (dz * u).round()].map(|v| v as i32);
+        Some(super::pick(packs, x, z, 1)?.ground(x, z) - b.base + 26)
+    }).max().unwrap_or(b.storey);
+    [wall, need]
+}
+
+fn turret_rows(packs: &[Pack], pack: &Pack, b: &Building, edge: usize) -> [i32; 2] {
+    let at = pack.verts[b.first + edge];
+    let need = rows_over(packs, b, b.storey, [at[0] - 13, at[1] - 13], [at[0] + 13, at[1] + 13], |x, z| {
+        let q = pack.probe(b, x, z);
+        if q.inside || q.far >= 7.5 { return false; }
+        let (a, c) = wall_edge(pack, b, &q);
+        let u = if a[..2] == at[..2] { q.along } else if c[..2] == at[..2] { q.long - q.along } else { return false };
+        q.far < super::turret_reach(u)
+    });
+    [need, need]
+}
+
+/// The lowest row, over the base, with `headroom` over the ground and 4.8 m
+/// over the road in every column of a box that is under the bay.
+fn rows_over(packs: &[Pack], b: &Building, headroom: i32, low: [i32; 2], high: [i32; 2], under: impl Fn(i32, i32) -> bool) -> i32 {
+    // Only the bake's own road within two samples lets a kerb lay road, so
+    // most bays, over a wide pavement, need no kerbs at all.
+    let road = (low[1] - 12..=high[1] + 14).step_by(5).any(|z| (low[0] - 12..=high[0] + 14).step_by(5).any(|x| {
+        super::pick(packs, x, z, 1).is_some_and(|p| p.cell(x, z).is_some_and(|k| p.class[k] & 7 == ROAD || p.is_restored_sidewalk(k)))
+    }));
+    let mut need = i32::MIN;
+    STATE.with(|st| {
+        let kerbs = st.kerbs.borrow();
+        for z in low[1]..=high[1] {
+            for x in low[0]..=high[0] {
+                if !under(x, z) { continue; }
+                let Some(p) = super::pick(packs, x, z, 1) else { continue };
+                let over = if road && p.surface_with_kerbs(x, z, p.resolve_kerb_global(&kerbs, x, z)).0 & 7 == ROAD {
+                    headroom.max(super::SKYBRIDGE_CLEAR)
+                } else {
+                    headroom
+                };
+                need = need.max(p.ground(x, z) - b.base + over);
+            }
+        }
+    });
+    if need == i32::MIN { headroom } else { need }
+}
+
 /// A canted bay with one sash per face. Distance from the wall is the smaller of
 /// the front and the two 45-degree cheeks. Sills and belts wrap all three planes.
 pub(super) fn bay(b: &Building, p: &Probe, up: i32, top: i32, size: i32, bay: i32, mu: f32, half: f32) -> Option<Kind> {
@@ -680,7 +849,7 @@ pub(super) fn bay(b: &Building, p: &Probe, up: i32, top: i32, size: i32, bay: i3
     let head = (band_storey - 5).min(top - 5 - band_y0);
     let pal = VictorianPalette::from_building(b.wall, b.trim, b.seed);
     let depth = reach - p.far;
-    let base = p.shop.map_or(b.storey.max(p.house.bay_base), |shop| shop.bay_base);
+    let base = bay_foot(b, p);
     let first = up - base;
     let crown = top - up;
     let sill = 8.max(base + 3 - band_y0);

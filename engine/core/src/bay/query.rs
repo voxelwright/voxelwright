@@ -913,9 +913,6 @@ impl Pack {
         if size <= 2 && (!p.inside || p.far < frontage::Shop::depth(size)) {
             frontage::fit(self, &self.buildings[i], &mut p);
             p.escape_min = frontage::escape_min(self, &self.buildings[i], &p);
-            if size == 1 && p.inside && p.far < 3.0 && p.looks & 2 != 0 && self.buildings[i].has_rooms() {
-                p.house.projection = self.bay_clearance(i, &p, x, z);
-            }
         } else if size <= 2 && p.looks >> 24 & 8 != 0 && p.far < 6.5 {
             // The back of a recessed stoop can be deeper than the shop cut.
             frontage::fit(self, &self.buildings[i], &mut p);
@@ -923,9 +920,23 @@ impl Pack {
         Some((i, p))
     }
 
+    /// The facade of a column whose real rooms can look out through a bay.
+    /// Both sides of its wall take the foot of the bay from the same place.
+    fn open_facade(&self, packs: &[Pack], x: i32, z: i32, size: i32) -> Option<(usize, Probe)> {
+        let (i, mut p) = self.facade_idx(x, z, size)?;
+        let b = &self.buildings[i];
+        if size <= 2 && p.looks & 2 != 0 && b.has_rooms() && if p.inside { size == 1 && p.far < 3.0 } else { p.far < 12.0 } {
+            frontage::clear_street(packs, self, b, &mut p);
+            if p.inside {
+                p.house.projection = self.bay_clearance(i, &p, x, z);
+            }
+        }
+        Some((i, p))
+    }
+
     /// Only move the pane out from the wall where the projection can
-    /// occupy the street. A road beneath a bay keeps a 4.8 m clearance.
-    /// Use the outside's eave and its ground, not the excavated room.
+    /// occupy the street, above the foot `clear_street` gave all of it.
+    /// Use the outside's eave.
     fn bay_clearance(&self, bi: usize, p: &Probe, x: i32, z: i32) -> Option<[i32; 2]> {
         let b = &self.buildings[bi];
         if p.far < 0.01 || (!b.home && !b.traits.bay_form.is_projecting()) || p.long < 24.0 {
@@ -933,7 +944,6 @@ impl Pack {
         }
         let dx = (p.on[0] - (x as f32 + 0.5)) / p.far;
         let dz = (p.on[1] - (z as f32 + 0.5)) / p.far;
-        let mut low = i32::MIN;
         let mut high = i32::MAX;
         // A projecting window reaches up to ten cells from its wall.
         for d in [1.0, 5.0, 9.0] {
@@ -943,11 +953,9 @@ impl Pack {
             if other != bi || outside.inside || outside.side != p.side {
                 return None;
             }
-            let clear = if self.surface(x, z).0 & 7 == ROAD { SKYBRIDGE_CLEAR } else { b.storey.max(26) };
-            low = low.max(self.ground(x, z) + clear);
             high = high.min(self.projection_roof(bi, &outside, x, z)?.0);
         }
-        Some([low - b.base, high - b.base])
+        Some([frontage::bay_foot(b, p), high - b.base])
     }
 
     pub(super) fn building_idx(&self, x: i32, z: i32) -> Option<(usize, Probe)> {
@@ -2088,7 +2096,7 @@ pub(super) fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice:
         Some(TreeWhat::Palm(palm)) => OwnedWhat::Palm(palm),
         None => OwnedWhat::Open,
     };
-    let what = match p.facade_idx(x, z, size) {
+    let what = match p.open_facade(packs, x, z, size) {
         Some((bi, probe)) if probe.inside => {
             let roof = p.roof_column(bi, &probe, x, z, size, g, tint);
             let skybridge = p.in_skybridge(bi, x as f32 + 0.5, z as f32 + 0.5, 0.0);
@@ -3188,7 +3196,7 @@ pub(super) fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32,
     bridges.yield_to_ground(x, z, |qx, qz| if (qx, qz) == (x, z) { here4 } else { ((p.ground_height(qx, qz) + 1.0) * 4.0).round() as i32 });
     let raw_class = p.cell(x, z).map_or(GRASS_HERE, |here| p.class[here]);
     let kerb_eligible = size <= 4 && matches!(raw_class & 7, ROAD | PAVEMENT);
-    let facade = p.facade_idx(x, z, size);
+    let facade = p.open_facade(packs, x, z, size);
     // Projecting walls also depend on the surveyed roadway above kerb height.
     let by_wall = size <= 2 && facade.is_some_and(|(_, q)| !q.inside && q.looks & 2 != 0);
     let need_kerbs = kerb_eligible && (raw_class & CANOPY != 0 || by_wall
@@ -3561,12 +3569,19 @@ pub(super) fn kind_past_heroes(c: &Column, x: i32, y: i32, z: i32, size: i32) ->
                 return style_c_cap(k, b, up - top, size);
             }
             // Keep the road clear of low projecting bays, even on a steep cross slope.
-            if on_road && street_y < SKYBRIDGE_CLEAR {
+            // A bay with a room behind it already starts above the road
+            // as a whole. Cutting single columns would open that room.
+            let under = on_road && street_y < SKYBRIDGE_CLEAR;
+            let occupied = b.has_rooms();
+            if under && !occupied {
                 return foliage();
             }
             // Rich 3D bay-window projections on flat-fronted residential street fronts.
-            if let Some(k) = synthetic_bay_at(b, p, up, top, street_y, size) {
+            if let Some(k) = synthetic_bay_at(b, p, up, top, if occupied { b.storey.max(26) } else { street_y }, size) {
                 return if k == b.wall && p.long >= 235.0 { frontage::paint(b, p) } else { k };
+            }
+            if under {
+                return foliage();
             }
             // 3D projecting window hoods, sills, pilasters, and belt courses on surveyed-bay & flat residential windows.
             if let Some(k) = window_surround_at(b, p, up, top, street_y, size) {

@@ -665,6 +665,10 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
                 escape_min: 0,
             };
             frontage::fit(pack, b, &mut p);
+            if b.has_rooms() {
+                // The painted faces stand on the foot the cells have.
+                STATE.with(|st| frontage::clear_street(&st.packs.borrow(), pack, b, &mut p));
+            }
             p
         };
         let mid = sample(long * 0.5);
@@ -900,9 +904,7 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
             let entry = stoop_spec(b, &p, top - grade)
                 .map(|s| (s.center, s.half_w + 3.5))
                 .or_else(|| (a[2] >> 24 & 8 != 0).then(|| (frontage::paired_entry(p.long), frontage::ENTRY_HALF)));
-            let base = p
-                .shop
-                .map_or(b.storey.max(p.house.bay_base), |s| s.bay_base);
+            let base = frontage::bay_foot(b, &p);
             let mut clad = false;
             // Anchor upper-storey StreetFace frames (`form 10.0 / 11.0 / 26.0`) to the exact same
             // `upper_storey_band` used by `detail.rs` and `frontage.rs` when `ARC1` `floors` is set (#2580).

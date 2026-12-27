@@ -970,6 +970,58 @@ pub(super) fn cornice_at(b: &Building, p: &Probe, up: i32, top: i32, stepped: bo
     None
 }
 
+pub(super) fn canted_bays(b: &Building) -> bool {
+    match b.traits.bay_form {
+        BayForm::Canted => b.module >= 18 && b.storey <= 60,
+        BayForm::Inherit => b.glass.is_none() && b.module >= 25 && b.storey <= 60,
+        _ => false,
+    }
+}
+
+/// The air a standard bay keeps between its foot and the ground.
+pub(super) fn bay_headroom(b: &Building) -> i32 {
+    if b.traits.bay_form != BayForm::Inherit || b.traits.effective_base_kind().is_some() || b.traits.suppresses_ground_sashes() {
+        b.storey
+    } else {
+        26
+    }
+}
+
+pub(super) fn wide_front(b: &Building, long: f32) -> bool {
+    long >= (b.module as f32 * 1.4).max(40.0)
+}
+
+/// How far a bay without 45-degree cheeks stands out `mu` from its centre,
+/// the half width of its front, and whether it is round.
+pub(super) fn bay_outline(b: &Building, mu: f32, half: f32, wide_front: bool) -> (f32, f32, bool) {
+    match b.traits.bay_form {
+        BayForm::Square => {
+            let bw = (half - 2.5).clamp(7.0, 12.0);
+            let out = if mu.abs() <= bw { 5.0 } else { 0.0 };
+            (out, (bw - 1.5).max(4.5), false)
+        }
+        BayForm::Round => {
+            let bw = (half - 2.0).clamp(7.5, 13.0);
+            let u = (mu.abs() / bw).min(1.0);
+            let out = 5.5 * (1.0 - u * u).max(0.0).sqrt();
+            (out, (bw * 0.78).max(4.5), true)
+        }
+        _ => {
+            let bay_half_w = if wide_front { (half - 2.5).clamp(7.5, 11.5) } else { (half - 3.5).clamp(7.0, 11.0) };
+            let (proj, fh) = (4.0f32, (bay_half_w - 3.8).clamp(4.5, 6.5));
+            ((proj - (mu.abs() - fh).max(0.0)).max(0.0), fh, false)
+        }
+    }
+}
+
+pub(super) const TURRET_HALF: f32 = 12.0;
+
+/// How far a corner turret stands out `u` from its corner.
+pub(super) fn turret_reach(u: f32) -> f32 {
+    let frac = (u / TURRET_HALF).clamp(0.0, 1.0);
+    7.5 * (1.0 - frac * frac).max(0.0).sqrt()
+}
+
 pub(super) fn projected_module(b: &Building, p: &Probe, up: i32, top: i32, street_y: i32) -> Option<(i32, f32, f32, bool, bool)> {
     // Decoupled bay-form control (`ARC1`, #2580): `None`, `Recessed`, and `Turret` (handled separately at corners)
     // never emit standard bay extrusions.
@@ -978,7 +1030,7 @@ pub(super) fn projected_module(b: &Building, p: &Probe, up: i32, top: i32, stree
         BayForm::Inherit | BayForm::Canted | BayForm::Round | BayForm::Square => {}
     }
     let detail = p.looks >> 24;
-    let base = p.shop.map_or(b.storey.max(p.house.bay_base), |shop| shop.bay_base);
+    let base = frontage::bay_foot(b, p);
     let authored = b.traits.bay_form != BayForm::Inherit;
     if !authored
         && (!matches!(p.house.family, Family::Legacy | Family::Victorian)
@@ -986,24 +1038,20 @@ pub(super) fn projected_module(b: &Building, p: &Probe, up: i32, top: i32, stree
     {
         return None;
     }
-    let canted = match b.traits.bay_form {
-        BayForm::Canted => b.module >= 18 && b.storey <= 60,
-        BayForm::Round | BayForm::Square => false,
-        BayForm::Inherit => b.glass.is_none() && b.module >= 25 && b.storey <= 60,
-        BayForm::None | BayForm::Recessed | BayForm::Turret => unreachable!(),
-    };
+    let canted = canted_bays(b);
     let long_wall = canted && p.long >= (if b.ground_floor == 0 { 2.0 } else { 3.0 }) * b.module as f32;
-    let min_street_y = if authored || b.traits.effective_base_kind().is_some() || b.traits.suppresses_ground_sashes() {
-        b.storey
-    } else {
-        26
-    };
+    let min_street_y = bay_headroom(b);
     let fits_upper_bay = if b.traits.floors > 0 && b.special == 0 && b.storey <= 60 {
         upper_storey_band(b, p, top).is_some_and(|band| {
             let min_height = if canted { 10 } else { 8 };
-            let head = (band.y0 + band.storey).min(top) - 5;
-            let sill = (band.y0 + 8).max(base + 3);
-            head - sill >= min_height
+            // Above a road the foot of an occupied bay can be a floor or
+            // more up. The storeys over it still take their sashes.
+            (0..if b.has_rooms() { band.count } else { 1 }).any(|k| {
+                let bottom = band.y0 + k * band.storey;
+                let head = (bottom + band.storey).min(top) - 5;
+                let sill = (bottom + 8).max(base + 3);
+                head - sill >= min_height
+            })
         })
     } else {
         frontage::fits_sash(b.storey, base, top, canted)
@@ -1030,7 +1078,7 @@ pub(super) fn projected_module(b: &Building, p: &Probe, up: i32, top: i32, stree
         }
     }
     let module = b.module as f32;
-    let wide_front = p.long >= (module * 1.4).max(40.0);
+    let wide_front = wide_front(b, p.long);
     let eligible = if authored {
         p.long >= module.min(26.0)
     } else if p.house.family == Family::Victorian {
@@ -1061,11 +1109,11 @@ fn corner_turret_at(b: &Building, p: &Probe, up: i32, top: i32, street_y: i32, s
     if b.traits.bay_form != BayForm::Turret || b.special != 0 || p.looks & 2 == 0 || p.long < 24.0 || b.storey > 60 {
         return None;
     }
-    let base = p.shop.map_or(b.storey.max(p.house.bay_base), |shop| shop.bay_base);
+    let base = frontage::bay_foot(b, p);
     if up < base || up > top + 4 || street_y < b.storey {
         return None;
     }
-    let r = 12.0f32;
+    let r = TURRET_HALF;
     let corners = p.house.turret_corners;
     let u = if (corners & 1 != 0 || corners == 0) && p.along <= r {
         p.along
@@ -1074,8 +1122,7 @@ fn corner_turret_at(b: &Building, p: &Probe, up: i32, top: i32, street_y: i32, s
     } else {
         return None;
     };
-    let frac = (u / r).clamp(0.0, 1.0);
-    let base_out = 7.5 * (1.0 - frac * frac).max(0.0).sqrt();
+    let base_out = turret_reach(u);
     if base_out <= 0.1 {
         return None;
     }
@@ -1125,29 +1172,12 @@ pub(super) fn synthetic_bay_at(b: &Building, p: &Probe, up: i32, top: i32, stree
         return corner_turret_at(b, p, up, top, street_y, size);
     }
     let (bay, centre, half, canted, wide_front) = projected_module(b, p, up, top, street_y)?;
-    let base = p.shop.map_or(b.storey.max(p.house.bay_base), |shop| shop.bay_base);
+    let base = frontage::bay_foot(b, p);
     let mu = p.along - centre;
     if canted {
         return frontage::bay(b, p, up, top, size, bay, mu, half);
     }
-    let (base_out, front_half, is_round) = match b.traits.bay_form {
-        BayForm::Square => {
-            let bw = (half - 2.5).clamp(7.0, 12.0);
-            let out = if mu.abs() <= bw { 5.0 } else { 0.0 };
-            (out, (bw - 1.5).max(4.5), false)
-        }
-        BayForm::Round => {
-            let bw = (half - 2.0).clamp(7.5, 13.0);
-            let u = (mu.abs() / bw).min(1.0);
-            let out = 5.5 * (1.0 - u * u).max(0.0).sqrt();
-            (out, (bw * 0.78).max(4.5), true)
-        }
-        _ => {
-            let bay_half_w = if wide_front { (half - 2.5).clamp(7.5, 11.5) } else { (half - 3.5).clamp(7.0, 11.0) };
-            let (proj, fh) = (4.0f32, (bay_half_w - 3.8).clamp(4.5, 6.5));
-            ((proj - (mu.abs() - fh).max(0.0)).max(0.0), fh, false)
-        }
-    };
+    let (base_out, front_half, is_round) = bay_outline(b, mu, half, wide_front);
     if base_out <= 0.1 {
         return None;
     }
