@@ -407,7 +407,7 @@ An edit is saved as plain cells. Replayed in a city with other buildings, a seal
 - A server binds each world's file to a rebuilt release and to the core the server itself runs, and refuses it on any other of either. [Hosting](/hosting#rebuilt-buildings) has the new file, the backup and the way back.
 - **Not covered:** a trial staged with `--houses` alone, or rules reloaded onto the original city, changes buildings without changing the release. The digest does not cover the files beside the release (landmarks, bridges, tunnels, kerbs and road marks). A server records its own core beside each world instead.
 
-Check with `npm --prefix engine run check -- --only building-release,snapshot-buildings,stream-packs,world-packs`.
+Check with `npm --prefix engine run check -- --only building-release,snapshot-buildings,bound-live-edits,stream-packs,world-packs`.
 
 ## What breaks if a format changes
 

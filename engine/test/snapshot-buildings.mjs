@@ -56,8 +56,7 @@ globalThis.fetch = async url => {
 const { decodeWorldSnapshot, encodeWorldSnapshot, readSnapshotPortal, requireSameBuildings, snapshotPortal } = await import('../page/realms.ts')
 const { parseSnapshotUrl, snapshotUrl } = await import('../page/pillars-ui.ts')
 const { LOCAL } = await import('../page/local.ts')
-const { buildingRelease, runsOn, setRulesPack, streamedRules } = await import('../page/bay.ts')
-const { createLiveRules, createRecore } = await import('../../games/voxels-world/places/sf/main/tools-api.ts')
+const { buildingRelease, runsOn, setRulesPack } = await import('../page/bay.ts')
 const { createPillarsLoop } = await import('../page/pillars-loop.ts')
 
 /** The game's own loop over a world that writes down whatever is done to it. */
@@ -222,46 +221,6 @@ test('rolling back opens the old save again, and returning opens the new one', a
   await refuses(plain, MISMATCH)
 })
 
-/** The live rules controller over a core, workers and a world that write down what reaches them. */
-function trial() {
-  const got = [], memory = new WebAssembly.Memory({ initial: 1 }), worker = name => () => ({ postMessage: ({ rules }) => got.push([name, ...new Uint8Array(rules)]) })
-  const inner = { memory, bay_room: () => 8, world_rules_load() { got.push(['core', new Uint8Array(memory.buffer)[8]]); return 0 }, whole_house: () => NaN }
-  const live = createLiveRules({ getInner: () => inner, getMoverWorker: worker('mover'), getTileWorker: worker('tile'), resetTaa: () => got.push(['picture']) },
-    () => ({ reloadRules: b => got.push(['world', ...b]) }), () => got.push(['sun']))
-  return { live, got }
-}
-const everywhere = n => [['core', n], ['world', n], ['tile', n], ['mover', n], ['sun'], ['picture']]
-
-test('live rules on rebuilt buildings: only the release\'s own, and nothing hears of others', async () => {
-  LOCAL.pinned = builtPin
-  const { live, got } = trial(), fetched = globalThis.fetch
-  globalThis.fetch = async url => /rules-/.test(url) ? new Response(rules) : fetched(url)
-  try {
-    const cached = () => streamedRules().then(b => [...new Uint8Array(b)])
-    assert.deepEqual(await cached(), [42])
-    for (const bad of [Uint8Array.of(41), Uint8Array.of(42, 0), Uint8Array.of(41).buffer]) await assert.rejects(live.reloadRules(bad), /rules cannot be replaced/)
-    const before = live.getHouseTuning()
-    await assert.rejects(live.setHouseTuning({ groundScale: 1.125 }), /rules cannot be replaced/)
-    assert.deepEqual([got, await cached(), live.getHouseTuning()], [[], [42], before])
-    // The same bytes again rebuild the same city, and its edits still belong to it.
-    assert.equal((await live.reloadRules(rules)).ok, true)
-    assert.deepEqual([got, await cached(), await buildingRelease()], [everywhere(42), [42], release])
-  } finally { globalThis.fetch = fetched }
-})
-
-test('a live core is refused on rebuilt buildings before it is fetched', async () => {
-  LOCAL.pinned = builtPin
-  const swaps = [], world = { options: {}, coreReverted: false, recore: () => swaps.push('world') }
-  const recore = createRecore({ world, getInner: () => ({}), swapInner: () => swaps.push('core'), getShadowCoreReverted: () => false }, false)
-  reads.length = 0
-  await assert.rejects(recore('/assets/core-2.wasm'), /engine core cannot be replaced/)
-  assert.deepEqual([swaps, reads.filter(r => /core/.test(r)), await buildingRelease()], [[], [], release])
-  // On the original city it goes on to the download, as before.
-  LOCAL.pinned = plainPin
-  await assert.rejects(recore('/assets/core-2.wasm'), e => !/cannot be replaced/.test(e.message))
-  assert.ok(reads.includes('assets/core-2.wasm'))
-})
-
 test('rules replaced on a live page leave the release, for good', async () => {
   LOCAL.pinned = builtPin
   setRulesPack(Uint8Array.of(41).buffer)
@@ -270,11 +229,8 @@ test('rules replaced on a live page leave the release, for good', async () => {
   assert.equal(await here.copy(), '')
   assert.match(here.said.textContent, /rules were replaced/)
   await refuses(built, /rules were replaced/)
-  // The original city never bound them, and its trials go on as they did, in the same turn.
+  // The original city never bound them, and its trials go on as they did.
   LOCAL.pinned = plainPin
-  const { live, got } = trial(), reloaded = live.reloadRules(Uint8Array.of(41))
-  assert.deepEqual(got, everywhere(41))
-  await reloaded
   await opens(plain)
 })
 
