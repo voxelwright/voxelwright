@@ -21,6 +21,15 @@ export async function walkerCode() {
   return sha(outputFiles[0].contents)
 }
 
+const canonical = (v) => (Array.isArray(v) ? v.map(canonical) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canonical(v[k])])) : v)
+/** Canonical digest of a `walkInputs` record, stamped on each walk line so unsummarized records stay bound to their inputs. */
+export const inputsDigest = (inputs) => sha(JSON.stringify(canonical(inputs)))
+/** Canonical digest binding one walk record's full content and id to its `walkInputs`. */
+export const recordDigest = (inputs, record) => {
+  const { inputs: _, proof: __, ...body } = record
+  return sha(JSON.stringify(canonical({ inputs, record: body })))
+}
+
 /** `core`, `routes` and `ways` are bytes, `ways` null where none were given, and `held` is what `ground` read. */
 export const walkInputs = async ({ held, core, routes, ways = null, pace }) => ({
   core: sha(core), release: held.release, rules: sha(held.rules), files: cityFiles(held), routes: sha(routes), ways: ways && sha(ways), pace, walker: await walkerCode(),
