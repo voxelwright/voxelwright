@@ -30,6 +30,8 @@ const plansOf = (rows) => {
 }
 const routeOf = (key, x, floors = [Y - 1]) => `${key} open 0 ${[[x, 3940], [x, 4016], [x, 3960], [x, 3993], ...Array(5).fill([x, 4010])].flat().join(' ')} ${floors.join(' ')}\n`
 const ROUTES = { [A]: routeOf(A, 1000), [B]: routeOf(B, 1600), [C]: routeOf(C, 2380) }
+// A and B with a door on open ground instead: the kerb is 6 m on from the approach, round a bend.
+const YARDS = Object.fromEntries([[A, 1000], [B, 1600]].map(([key, x]) => [key, { route: ROUTES[key].replace(' open ', ' open-yard '), way: `${key} ${x} 3940 ${x} 3910 ${x + 20} 3880\n` }]))
 const COPIES = { [A]: `${A} 0 2470 /elsewhere/tiles/0/0_1.bay\n`, [B]: `${B} 1 2470 /elsewhere/tiles/0/0_1.bay\n`, [C]: `${C} 2 2470 /elsewhere/tiles/0/0_1.bay\n${C} 0 2470 /elsewhere/tiles/0/1_1.bay\n` }
 
 const read = (key, { floors = 1, missing = 0, reviews = 0 } = {}) => `${key} read ${floors} 40 900 panes 4 4 0 0 1 missing ${missing} landmarks 0 reviews ${reviews}\n`
@@ -38,7 +40,7 @@ const access = (key, shares = '1') => `${key} access ${shares}\n${key} shell 247
 const survey = (text, exit = 0, counts = {}) => ({ text, exit, said: `${new Set(text.trim().split('\n').map((l) => l.split(' ')[0])).size} buildings, ${JSON.stringify(counts)}` })
 
 /** A built city of these buildings, and everything the tool is given about it. */
-function city(t, keys, { walls, floors }) {
+function city(t, keys, { walls, floors, yards = [], boxes = [] }) {
   const dir = mkdtempSync(join(tmpdir(), 'sf-evidence-')), at = (...names) => join(dir, ...names)
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   mkdirSync(at('dist/bay'), { recursive: true })
@@ -56,7 +58,8 @@ function city(t, keys, { walls, floors }) {
   writeFileSync(join(root, 'manifest.json'), manifest)
   writeFileSync(at('dist/sf/current.json'), JSON.stringify({ version: 1, release, rulesSha256: sha(rules), buildings: 1, manifest: `releases/${release}/manifest.json` }))
   writeFileSync(at('plans.bpl1'), plans)
-  writeFileSync(at('routes'), keys.map((key) => ROUTES[key]).join('') + `${NOBODY} low-roof\n`)
+  writeFileSync(at('routes'), keys.map((key) => (yards.includes(key) ? YARDS[key].route : ROUTES[key])).join('') + `${NOBODY} low-roof\n`)
+  writeFileSync(at('ways'), yards.map((key) => YARDS[key].way).join(''))
   writeFileSync(at('copies'), keys.map((key) => COPIES[key]).join('') + `${NOBODY} 7 99 /elsewhere/0_0.bay\n`)
   // The survey: what it prints is in survey.json, by kind and part.
   const said = (runs) => writeFileSync(at('survey.json'), JSON.stringify(runs))
@@ -75,14 +78,14 @@ import { ground } from ${JSON.stringify(pathToFileURL(join(here, '../ground.mjs'
 import { createLab, openCore } from ${JSON.stringify(pathToFileURL(join(here, 'lib/drive-lab.mjs')).href)}
 export async function openCity(dist) {
   const held = await ground(dist)
-  const { core } = createLab(openCore(${JSON.stringify(WASM)}), [[900, 1700, ${Y - 3}, ${Y}, 3800, 4200, 6], [1500, 1700, ${Y}, ${Y + 40}, 3970, 3973, 7]])
+  const { core } = createLab(openCore(${JSON.stringify(WASM)}), [[900, 1700, ${Y - 3}, ${Y}, 3800, 4200, 6], [1500, 1700, ${Y}, ${Y + 40}, 3970, 3973, 7], ...${JSON.stringify(boxes)}])
   return { core: { ...core, bay_room_floor: () => ${Y - 1} }, stream: async () => {}, releaseLanding: () => true, tally: { came: 0, went: 0, most: 0 }, source: { release: held.release }, held }
 }`)
   writeFileSync(at('hook.mjs'), `
 import { registerHooks } from 'node:module'
 registerHooks({ resolve: (name, from, next) => (name === './lib/city-core.mjs' ? { url: ${JSON.stringify(pathToFileURL(at('street.mjs')).href)}, shortCircuit: true } : next(name, from)) })`)
   const run = (step, ...more) => {
-    const args = ['--dist', at('dist'), '--plans', at('plans.bpl1'), '--routes', at('routes'), '--copies', at('copies'), '--out', at('out')]
+    const args = ['--dist', at('dist'), '--plans', at('plans.bpl1'), '--routes', at('routes'), '--copies', at('copies'), '--out', at('out'), ...(yards.length ? ['--ways', at('ways')] : [])]
     const needs = step === 'walls' || step === 'access' ? ['--survey', at('survey')] : ['--core', WASM]
     const ran = spawnSync(process.execPath, ['--import', pathToFileURL(at('hook.mjs')).href, join(here, 'keep-buildings.mjs'), step, ...args, ...needs, ...more], { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: `--import ${pathToFileURL(at('hook.mjs')).href}` } })
     return { code: ran.status, said: ran.stdout + ran.stderr }
@@ -152,7 +155,7 @@ test('a build in which everything passes is proven as it is, from two parts of a
   refused(one.at('routes'), (b) => b, /not one this release was built with/, '--core', one.at('survey'))
   const { release } = JSON.parse(readFileSync(one.at('dist/sf/current.json')))
   refused(one.at('dist/sf/releases', release, 'tiles/0/0_1.bay'), other, /tile 0_1 is not the one/)
-  refused(one.at('dist/sf/releases', release, 'manifest.json'), other, /does not match/)
+  refused(one.at('dist/sf/releases', release, 'manifest.json'), other, /the manifest is not release/)
   one.ok('decide')
   // Another build of the survey.
   writeFileSync(one.at('survey'), other(readFileSync(one.at('survey'))))
@@ -164,6 +167,43 @@ const tiles = { '0_1': {}, '1_1': {} }
 const routes = routeRows(ROUTES[A] + ROUTES[B] + ROUTES[C], rows)
 const { sites } = copyRows([COPIES[A], COPIES[B] + COPIES[C]], rows, tiles, 2500)
 const about = { rows, routes, sites, limits }
+
+test('a door on open ground stays only where the player came from the kerb and went back to it', (t) => {
+  const clean = { walls: survey(read(A) + read(B)), floors: survey(access(A) + access(B)) }
+  // The usual wall stands between B's approach and its door. This one is across B's garden, between the approach and the kerb.
+  const c = city(t, [A, B], { ...clean, yards: [A, B], boxes: [[1500, 1700, Y, Y + 40, 3895, 3898, 7]] })
+  c.ok('walls'); c.ok('access')
+  assert.equal(c.run('walks').code, 1)
+  assert.equal(c.run('decide').code, 3)
+  const said = JSON.parse(c.text('decision.json')), kept = { 'choices.txt': `keep ${A}\nhold ${B}\n`, 'routes.txt': YARDS[A].route, 'ways.txt': YARDS[A].way }
+  assert.deepEqual(said.held, { [B]: ['walk: blocked at way 1'] })
+  for (const [name, text] of Object.entries(kept)) assert.equal(c.text(name), text, name)
+  assert.deepEqual(said.wrote, Object.fromEntries(Object.entries(kept).map(([name, text]) => [name, sha(text)])))
+  const digest = sha(YARDS[A].way + YARDS[B].way)
+  for (const inputs of [said.inputs, said.walks, JSON.parse(c.text('walls-1-of-1.json')).inputs, JSON.parse(c.text('access-1-of-1.json')).inputs, JSON.parse(c.text('walks/inputs.json'))]) assert.equal(inputs.ways, digest)
+  const walk = JSON.parse(c.text('walks/walks.jsonl').split('\n')[0])
+  assert.ok(Math.hypot(walk.start[0] - 1020, walk.start[2] - 3880) < 2, `began at ${walk.start}`)
+  // Another way, as good as the first: nothing made on the first one counts, in any step, and no output is left.
+  const was = readFileSync(c.at('ways'), 'utf8')
+  writeFileSync(c.at('ways'), was.replace(' 1020 3880', ' 1021 3880'))
+  for (const step of ['walls', 'access', 'walks', 'decide']) { const r = c.run(step); assert.equal(r.code, 1, r.said); assert.match(r.said, /stale.*another ways/) }
+  for (const name of [...Object.keys(kept), 'decision.json']) assert.ok(!existsSync(c.at('out', name)), name)
+  // Nor does the walker go on with them by itself.
+  const alone = spawnSync(process.execPath, ['--import', pathToFileURL(c.at('hook.mjs')).href, join(here, 'walk-buildings.mjs'), '--dist', c.at('dist'), '--core', WASM, '--routes', c.at('routes'), '--ways', c.at('ways'), '--out', c.at('out/walks')], { encoding: 'utf8' })
+  assert.equal(alone.status, 2, alone.stdout + alone.stderr)
+  assert.match(alone.stderr, /walks of other inputs/)
+  for (const [text, why] of [[YARDS[A].way, /no way to the kerb/], ['', /no way to the kerb/], [was + YARDS[A].way, /two ways/], [was.slice(0, -1), /cut short/], [`${was}${C} 1 2 3 4\n`, /no open-yard route/], [was.replace(' 1000 3940', ' 1001 3940'), /does not start at its approach/]]) {
+    writeFileSync(c.at('ways'), text)
+    const r = c.run('decide')
+    assert.equal(r.code, 1, r.said)
+    assert.match(r.said, why)
+  }
+  // What stayed is the next build's input as it is.
+  const next = city(t, [A], { walls: survey(read(A)), floors: survey(access(A)), yards: [A] })
+  writeFileSync(next.at('routes'), kept['routes.txt']); writeFileSync(next.at('ways'), kept['ways.txt'])
+  next.ok('walls'); next.ok('access'); next.ok('walks'); next.ok('decide')
+  assert.equal(next.text('ways.txt'), kept['ways.txt'])
+})
 
 test('the limits are the native survey\'s own', () => {
   assert.deepEqual(limits, { reach: 0.95, room: 200, storey: 2000 })
@@ -218,6 +258,15 @@ test('plans, routes and copies are one list of the same buildings', () => {
   for (const [text, why] of [[given + COPIES[A], /repeats/], [given.replace(`${B} 1`, `${B} 0`), /repeats/], [COPIES[A], /a plan and no copy/], [given.replace(`${C} 0 2470`, `${C} 0 2471`), /two different roofs/], [given + `${A} 5 2470 x/1_1.bay\n`, /does not reach/], [given + `${A} 5 2470 x/9_9.bay\n`, /does not have/]]) assert.throws(() => copies(text), why)
 })
 
+test('a route is a street door or a yard door, and only the second has a way', () => {
+  const one = new Map([[A, rows.get(A)]]), { route, way } = YARDS[A]
+  assert.deepEqual(routeRows(ROUTES[A], one), routeRows(ROUTES[A], one, ''))
+  assert.deepEqual(Object.keys(routeRows(ROUTES[A], one).get(A)), ['floors', 'line'])
+  const yard = routeRows(route, one, way).get(A)
+  assert.deepEqual([`${yard.line}\n`, `${yard.wayLine}\n`, yard.way], [route, way, [[1000, 3940], [1000, 3910], [1020, 3880]]])
+  for (const [text, ways, why] of [[route, null, /give --ways/], [ROUTES[A], way, /no open-yard route/], [route + route, way, /twice/], [ROUTES[A] + route, way, /twice/], [route.replace('open-yard', 'open-court'), way, /not a route/]]) assert.throws(() => routeRows(text, one, ways), why)
+})
+
 test('an outline is in every tile it comes within eight metres of', () => {
   assert.deepEqual(tilesOf(keyOf(2580, 4000, 50, 50), 2500), ['1_1'])
   assert.deepEqual(tilesOf(keyOf(2579, 4000, 50, 50), 2500), ['0_1', '1_1'])
@@ -244,4 +293,18 @@ test('a walk counts only where it went to every floor and back, on these inputs,
   no(given(logOf(good), { again: [] }), /no walk came out the same/)
   no(given(logOf(good), { log: sha('') }), /not of these walks/)
   for (const name of Object.keys(inputs)) assert.throws(() => readWalks(given(logOf(good)), { ...inputs, [name]: 'other' }, two), new RegExp(`stale.*${name}`))
+})
+
+test('a yard walk counts only from the kerb, along the whole way, and back to where it began', () => {
+  const inputs = { ways: 'w', pace: 'walk' }, { route, way } = YARDS[A], one = routeRows(route, new Map([[A, rows.get(A)]]), way), street = routeRows(ROUTES[A], new Map([[A, rows.get(A)]]))
+  const trod = [['in', 1, 1000.5, 3910.5, 100], ['in', 0, 1000.5, 3940.5, 200], ['out', 0, 1000.5, 3940.5, 500], ['out', 1, 1000.5, 3910.5, 600], ['out', 2, 1020.5, 3880.5, 700]]
+  const good = { id: A, floors: 1, climb: 0, pace: 'walk', outcome: 'passed', top: 0, returned: true, ticks: 760, lowest: 21, start: [1020.5, Y, 3880.5], settled: { grounded: true }, reached: [['up', 0, Y, 300]], trod }
+  const verdict = (w, by = one) => { const log = `${JSON.stringify(w)}\n`; return readWalks({ inputs, log, summary: { inputs, log: sha(log), left: 0, buildings: 1, walked: 1, again: [{ here: true, wentAway: true, returned: true, same: true }] } }, inputs, by).get(A) }
+  const change = (n, i, v) => trod.map((step, at) => (at === n ? step.with(i, v) : step))
+  assert.equal(verdict(good), null)
+  // The walk that was there before: put down on the approach, and back to it.
+  const { trod: _, ...garden } = good
+  for (const w of [garden, { ...good, start: [1000.5, Y, 3940.5] }, { ...good, trod: [] }, { ...good, trod: trod.slice(0, -1) }, { ...good, trod: trod.slice(1) }, { ...good, trod: trod.toReversed() }, { ...good, trod: change(0, 2, 1010) }, { ...good, trod: change(4, 3, 3890) }, { ...good, trod: change(1, 4, 301) }, { ...good, trod: change(2, 4, 299) }, { ...good, trod: change(4, 4, 761) }]) assert.throws(() => verdict(w), /did not go from the kerb and back to it/, JSON.stringify(w))
+  assert.equal(verdict(garden, street), null)
+  assert.throws(() => verdict(good, street), /which its route does not/)
 })

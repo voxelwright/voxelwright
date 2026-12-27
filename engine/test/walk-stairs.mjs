@@ -54,6 +54,66 @@ for (const pace of ['walk', 'jog']) test(`in at the door, up every flight, and b
   for (const [, n, feet] of r.reached) assert.ok(Math.abs(feet - Y - n * PITCH) < 1, `floor ${n} at ${feet - Y}`)
 })
 
+// The same building behind a front garden that falls to the street: seven steps of 20 cm, and the kerb 14 m from the door. The way
+// has a bend in it, round a hedge.
+const KERB = [40, -180], WAY = [[0, -60], [0, -100], [40, -120], KERB]
+const garden = () => [
+  ...building().slice(1), box(-300, 300, -20, 0, -70, 300, 6), ...Array.from({ length: 7 }, (_, n) => box(-300, 300, -20, -2 * (n + 1), -70 - 10 * (n + 1), -70 - 10 * n, 6)),
+  box(-300, 300, -20, -14, -300, -140, 6), box(-20, 20, -14, 2, -150, -125),
+]
+const yardOf = (way = WAY) => `00ff ${way.map(([u, d]) => at(u, d).join(' ')).join(' ')}\n`
+const YARD = `00ff open-yard ${numbers.join(' ')}\n`, [HOUSE] = openPlans(YARD, yardOf())
+
+test('a door on open ground has its own way to the kerb, or is refused', () => {
+  assert.deepEqual(HOUSE, { ...PLAN, way: WAY.map(([u, d]) => at(u, d)) })
+  assert.deepEqual(openPlans(`00ff open ${numbers.join(' ')}\n`, ''), [PLAN])
+  assert.deepEqual(wayUp(HOUSE).slice(0, 5).map(({ stage, pair }) => `${stage} ${pair}`), ['kerb 3', 'way 2 2', 'way 1 1', 'approach 0', 'door undefined'])
+  assert.deepEqual(wayUp(HOUSE).slice(4), wayUp(PLAN).slice(1))
+  // (An approach can be at the kerb already.)
+  assert.equal(openPlans(YARD, yardOf(WAY.slice(0, 1)))[0].way.length, 1)
+  const good = yardOf()
+  for (const [ways, why] of [
+    [null, /no way to the kerb: give --ways/], ['', /no way to the kerb/], [good.replace('00ff', '00fe'), /no way to the kerb/], [good.slice(0, -1), /cut short/],
+    [good + good, /two ways/], [good + good.replace('00ff', '00fe'), /no open-yard route/], [yardOf(WAY.toReversed()), /does not start at its approach/],
+    [good.replace(/ \S+\n/, '\n'), /not a way/], ['00ff\n', /not a way/], [good.replace(' ', '  '), /not a way/], [good.replace(/\n/, '.5\n'), /not a way/], [`${good}\n`, /not a way/],
+  ]) assert.throws(() => openPlans(YARD, ways), why)
+  assert.throws(() => openPlans(YARD + YARD, good), /no way to the kerb/)
+  assert.throws(() => openPlans(`00ff open ${numbers.join(' ')}\n`, good), /no open-yard route/)
+})
+
+for (const pace of ['walk', 'jog']) test(`from the kerb through the garden to the top, and all the way back to the kerb, at a ${pace}`, async () => {
+  const came = [], r = await visit(createLab(module, garden()).core, HOUSE, { pace, stream: async (...to) => { came.push(to) } })
+  assert.equal(r.outcome, 'passed', JSON.stringify(r.stopped))
+  assert.ok(r.returned)
+  assert.ok(Math.abs(r.start[1] - (Y - 14)) < 1 && Math.hypot(r.start[0] - X - KERB[0], r.start[2] - Z - KERB[1]) < 2, `began at ${r.start}`)
+  assert.deepEqual(r.trod.map(([to, n]) => `${to} ${n}`), ['in 2', 'in 1', 'in 0', 'out 0', 'out 1', 'out 2', 'out 3'])
+  assert.ok(r.trod[2][4] < r.reached[0][3] && r.trod[3][4] > r.reached.at(-1)[3])
+  assert.deepEqual(r.reached.map(([way, n]) => `${way} ${n}`), ['up 0', 'up 1', 'up 2', 'down 1', 'down 0'])
+  assert.deepEqual(came[0], HOUSE.approach)
+  assert.ok(came.some(([, z]) => z < Z - 150), 'the ground at the kerb was asked for')
+})
+
+// The walk from the approach alone cannot tell: it passes in each of these.
+for (const [name, more, stage, outcome] of [
+  ['a wall across the garden', [box(-300, 300, -20, 40, -112, -108)], 'way 1', 'blocked'],
+  ['a gate as wide as one shoulder', [box(-300, 18, -20, 40, -112, -108), box(21, 300, -20, 40, -112, -108)], 'way 1', 'tight'],
+  ['a fence at the kerb itself', [box(-300, 300, -20, 0, -172, -168)], 'way 2', 'blocked'],
+  ['a kerb with no room on it', [box(-300, 300, -20, 30, -300, -168)], 'kerb', 'start'],
+]) test(`${name} is found by the walk from the kerb alone`, async () => {
+  const { core } = createLab(module, [...garden(), ...more])
+  assert.equal((await visit(core, PLAN)).outcome, 'passed')
+  const r = await visit(createLab(module, [...garden(), ...more]).core, HOUSE)
+  assert.deepEqual([r.outcome, r.stopped.stage, r.top, r.returned], [outcome, stage, -1, false], JSON.stringify(r.stopped))
+})
+
+test('a way in that is no way back out is a blocked building', async () => {
+  // The street a metre over the garden, with a bare wall between them: down it is a jump, and up it is nothing.
+  const r = await visit(createLab(module, [...garden(), box(-300, 300, -20, -4, -300, -150)]).core, HOUSE)
+  assert.ok(Math.abs(r.start[1] - (Y - 4)) < 1, `began at ${r.start}`)
+  assert.deepEqual([r.outcome, r.stopped.stage, r.top, r.returned], ['blocked', 'kerb, on the way back', STOREYS - 1, false], JSON.stringify(r.stopped))
+  assert.deepEqual(r.trod.map(([to, n]) => `${to} ${n}`), ['in 2', 'in 1', 'in 0', 'out 0', 'out 1', 'out 2'])
+})
+
 test('the last step down reaches the column where the player actually started', async () => {
   const boxes = [...building(), box(-25, 16, 0, 2, -72, -50)]
   const r = await visit(createLab(module, boxes).core, { ...PLAN, approach: at(16, -60) })

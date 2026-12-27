@@ -6,16 +6,17 @@
 //   node test/keep-buildings.mjs walks  CITY --core CORE.wasm [--pace walk] [--seconds 240] [--again 1]
 //                                                                          test/walk-buildings.mjs, for all the first two did not hold
 //   node test/keep-buildings.mjs decide CITY --core CORE.wasm [--pace walk]
-//   CITY: --dist DIST --plans PLANS.bpl1 --routes ROUTES --copies COPIES [--copies MORE] --out DIR
+//   CITY: --dist DIST --plans PLANS.bpl1 --routes ROUTES --copies COPIES [--copies MORE] [--ways WAYS] --out DIR
 //
 // Queue the first three through heavy.mjs. PLANS is the BPL1 section in that build, ROUTES what `fit_rooms` printed for it, and
 // COPIES its input: a line for every tile copy of every building. The tiles are always read from DIST, whatever folder COPIES names.
+// WAYS has the walk between approach and kerb for each `open-yard` route in ROUTES, and for nothing else.
 //
 // `decide` reads the raw output again. It writes DIR/choices.txt for `building_rules select-plans`, DIR/routes.txt with the routes
-// of what stays, and DIR/decision.json with the reasons. Evidence that is stale, cut short, about another build or at odds with
-// itself is no evidence: it says what is wrong and writes none of them. Ends 0 where every plan stays, so this build is proven as
-// it is. Ends 3 where some are held: build the smaller selection and check it from the start, since a building next to one that
-// went has other walls. Ends 1 where nothing could be decided.
+// of what stays, DIR/ways.txt with their lines of WAYS where it was given, and DIR/decision.json with the reasons. Evidence that is
+// stale, cut short, about another build or at odds with itself is no evidence: it says what is wrong and writes none of them. Ends
+// 0 where every plan stays, so this build is proven as it is. Ends 3 where some are held: build the smaller selection and check it
+// from the start, since a building next to one that went has other walls. Ends 1 where nothing could be decided.
 import { spawnSync } from 'node:child_process'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -26,7 +27,7 @@ import { checkBuildingIdentity } from '../sf/building-release.mjs'
 import { placeLandmarks } from '../sf/landmarks.mjs'
 import { rulesFile } from '../sf/place-rules.mjs'
 import { cityFiles, sha, walkInputs } from './lib/walk-evidence.mjs'
-import { openPlans } from './lib/walker.mjs'
+import { LEVEL, PATCH, openPlans, yardWays } from './lib/walker.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const fail = (why) => { throw new Error(why) }
@@ -52,19 +53,23 @@ export function planRows(bytes) {
   return rows
 }
 
-/** The open routes by key: one for every plan and no other, starting on that plan's own floor. */
-export function routeRows(text, rows) {
-  const seen = new Set(), routes = new Map()
+/** The open routes by key: one for every plan and no other, starting on that plan's own floor. An `open-yard` one has its `way`
+ * to the kerb and that `wayLine` out of `ways`, the text of WAYS or null. */
+export function routeRows(text, rows, ways = null) {
+  const seen = new Set(), routes = new Map(), kerbs = yardWays(ways ?? '')
   for (const line of lines(text, 'the route list')) {
     const [key, word, ...rest] = line.split(' ')
-    if (!KEY.test(key) || !word || (word !== 'open' && rest.length)) fail(`not a route: ${line.slice(0, 60)}`)
+    if (!KEY.test(key) || !word || (word !== 'open' && word !== 'open-yard' && rest.length)) fail(`not a route: ${line.slice(0, 60)}`)
     if (seen.has(key)) fail(`${key} is in the route list twice`)
     seen.add(key)
-    if (word !== 'open') continue
-    const [{ floors }] = openPlans(line), row = rows.get(key) ?? fail(`${key} has a route and no plan`)
+    if (word !== 'open' && word !== 'open-yard') continue
+    const yard = word === 'open-yard', wayLine = yard ? kerbs.get(key)?.line ?? fail(`${key} has a door on open ground and no way to the kerb: give --ways`) : null
+    if (yard) kerbs.delete(key)
+    const [{ floors, way }] = openPlans(line, yard ? `${wayLine}\n` : null), row = rows.get(key) ?? fail(`${key} has a route and no plan`)
     if (floors[0] !== row.floor || floors.at(-1) >= row.roof || floors.some((y, n) => n && y <= floors[n - 1])) fail(`the route of ${key} is not for its plan`)
-    routes.set(key, { floors, line })
+    routes.set(key, { floors, line, ...(yard ? { way, wayLine } : {}) })
   }
+  for (const key of kerbs.keys()) fail(`${key} has a way to the kerb and no open-yard route`)
   for (const key of rows.keys()) if (!routes.has(key)) fail(`${key} has a plan and no route`)
   return routes
 }
@@ -178,9 +183,23 @@ export function readSurvey(kind, { text, exit, said }, { rows, routes, sites, li
   return out
 }
 
-/** How far feet may be from a floor and stand on it, and the room a body needs over it (cells): test/lib/walker.mjs. */
-const LEVEL = 1.5, BODY = 18
+/** The room a body needs over a floor (cells): test/lib/walker.mjs. */
+const BODY = 18
 const STOPS = ['blocked', 'tight', 'steering', 'height', 'start', 'cheat']
+
+/**
+ * Whether a walk from a door on open ground began at the kerb, came along every place of the way before it went in, and after it
+ * was out again along all of them back to where it began. `trod` is what the walker says of it.
+ */
+function fromKerb({ start, trod, reached, ticks }, way) {
+  if (!Array.isArray(trod) || !Array.isArray(start)) return false
+  const off = ([x, z], [u, v]) => Math.hypot(x - u, z - v), middle = ([x, z]) => [x + 0.5, z + 0.5], began = [start[0], start[2]], last = way.length - 1
+  const due = [...way.keys()].slice(0, -1).reverse().map((n) => ['in', n]).concat([...way.keys()].map((n) => ['out', n]))
+  return off(began, middle(way[last])) <= PATCH && trod.length === due.length && due.every(([to, n], i) => {
+    const [a, b, x, z, tick] = trod[i], after = to === 'in' ? 0 : reached.at(-1)[3], until = to === 'in' ? reached[0][3] : ticks
+    return a === to && b === n && off([x, z], to === 'out' && n === last ? began : middle(way[n])) <= PATCH && tick >= Math.max(after, trod[i - 1]?.[4] ?? 0) && tick <= until
+  })
+}
 
 /** What the walks hold against each building walked, by key, null where it passed. `inputs` is what they must have stood on. */
 export function readWalks({ inputs: stood, log, summary }, inputs, routes) {
@@ -190,9 +209,10 @@ export function readWalks({ inputs: stood, log, summary }, inputs, routes) {
   if (!summary.again?.length || !summary.again.every((a) => a.here && a.wentAway && a.returned && a.same)) fail('no walk came out the same once its tiles had gone and come again')
   const out = new Map()
   for (const line of lines(log, 'the log of the walks')) {
-    const w = JSON.parse(line), floors = routes.get(w.id)?.floors ?? fail(`a walk of ${w.id}, which has no plan`)
+    const w = JSON.parse(line), { floors, way: yard } = routes.get(w.id) ?? fail(`a walk of ${w.id}, which has no plan`)
     if (out.has(w.id)) fail(`${w.id} was walked twice: name another folder and walk it once`)
     if (w.pace !== inputs.pace || w.floors !== floors.length || w.climb !== floors.at(-1) - floors[0]) fail(`the walk of ${w.id} is not of its route`)
+    if (!yard && w.trod) fail(`the walk of ${w.id} has a way to the kerb, which its route does not`)
     if (w.outcome !== 'passed') {
       if (!STOPS.includes(w.outcome) || !(w.stopped || w.cheats?.length)) fail(`the walk of ${w.id} did not say how it ended`)
       out.set(w.id, `walk: ${w.outcome}${w.stopped?.stage ? ` at ${w.stopped.stage}` : ''}`)
@@ -202,13 +222,14 @@ export function readWalks({ inputs: stood, log, summary }, inputs, routes) {
     const way = [...floors.map((y, n) => ['up', n, y]), ...floors.map((y, n) => ['down', n, y]).slice(0, -1).reverse()]
     const went = w.reached?.length === way.length && way.every(([to, n, y], i) => { const [a, b, feet, tick] = w.reached[i]; return a === to && b === n && Math.abs(feet - y - 1) <= LEVEL && tick > (w.reached[i - 1]?.[3] ?? 0) && tick <= w.ticks })
     if (w.stopped || w.cheats || !w.returned || !w.settled?.grounded || w.top !== floors.length - 1 || !went) fail(`the walk of ${w.id} says it passed and did not go all the way`)
+    if (yard && !fromKerb(w, yard)) fail(`the walk of ${w.id} says it passed and did not go from the kerb and back to it`)
     out.set(w.id, w.lowest >= BODY ? null : 'walk: no headroom')
   }
   return out
 }
 
 /** The build, its plans, and all that evidence about them must have stood on. */
-export async function openEvidence({ dist, plans, routes: routesAt, copies }) {
+export async function openEvidence({ dist, plans, routes: routesAt, ways, copies }) {
   const held = await ground(dist)
   if (held.remote) fail('--dist has to be a folder')
   const pointer = JSON.parse(held.bytes), manifestBytes = Buffer.from(await (await held.read(new URL(pointer.manifest, held.pointer))).arrayBuffer())
@@ -218,7 +239,7 @@ export async function openEvidence({ dist, plans, routes: routesAt, copies }) {
   for (const [name, digest] of [...listed, ...Object.entries(buildings.inputs ?? {})]) if (name in files && files[name] !== digest) fail(`${name} is not the one this release was built with`)
   const planBytes = readFileSync(plans), rows = planRows(planBytes)
   if (!held.rules.subarray(-planBytes.length).equals(planBytes)) fail('these plans are not the ones in this release')
-  const routeBytes = readFileSync(routesAt), routes = routeRows(routeBytes.toString('utf8'), rows)
+  const routeBytes = readFileSync(routesAt), wayBytes = ways === undefined ? null : readFileSync(ways), routes = routeRows(routeBytes.toString('utf8'), rows, wayBytes && wayBytes.toString('utf8'))
   const level = manifest.levels.find((l) => l.level === 0), sf = dirname(fileURLToPath(held.pointer)), root = join(sf, dirname(pointer.manifest))
   const { sites, order } = copyRows(copies.map((file) => readFileSync(file, 'utf8')), rows, level.tiles, level.size)
   const used = [...new Set(order.map(([, , , tile]) => tile))].sort()
@@ -233,11 +254,11 @@ export async function openEvidence({ dist, plans, routes: routesAt, copies }) {
   await placeLandmarks({ bay_hero: (...at) => placed.push(at.join(' ')) }, JSON.parse(held.heroes), held.landmarks)
   const placements = placed.map((line) => `${line}\n`).join(''), limits = surveyLimits()
   const inputs = {
-    release: held.release, source: buildings.source, rules: sha(held.rules), plans: sha(planBytes), routes: sha(routeBytes), files, limits,
+    release: held.release, source: buildings.source, rules: sha(held.rules), plans: sha(planBytes), routes: sha(routeBytes), ways: wayBytes && sha(wayBytes), files, limits,
     copies: sha(order.map((row) => row.join(' ')).join('\n')), tiles: sha(used.map((tile) => `${tile} ${level.tiles[tile].sha256}`).join('\n')), placements: sha(placements),
   }
   return {
-    held, buildings, rows, routes, sites, limits, inputs, placements, routeBytes, bay: join(sf, '../bay'), rulesPath: join(sf, '../bay', rulesFile(pointer)),
+    held, buildings, rows, routes, sites, limits, inputs, placements, routeBytes, wayBytes, bay: join(sf, '../bay'), rulesPath: join(sf, '../bay', rulesFile(pointer)),
     copies: order.map(([key, row, roof, tile]) => `${key} ${row} ${roof} ${join(root, level.tiles[tile].path)}\n`).join(''),
   }
 }
@@ -298,7 +319,7 @@ export async function decide(city, { out, core, pace = 'walk' }) {
   let walks = null
   if (due.length) {
     if (!existsSync(at('summary.json'))) fail(`${due.length} buildings are not walked: run walks first`)
-    walks = await walkInputs({ held: city.held, core, routes: city.routeBytes, pace })
+    walks = await walkInputs({ held: city.held, core, routes: city.routeBytes, ways: city.wayBytes, pace })
     const cores = [city.buildings.coreSha256, city.buildings.serverCoreSha256].filter(Boolean)
     if (cores.length && !cores.includes(walks.core)) fail('that core is not one this release was built with')
     const read = (name) => (existsSync(at(name)) ? readFileSync(at(name), 'utf8') : '')
@@ -316,13 +337,13 @@ export async function decide(city, { out, core, pace = 'walk' }) {
 
 const NEXT = {
   proven: 'every plan in this build passed on this build: nothing to change',
-  rebuild: 'run building_rules select-plans with choices.txt, build a release from the plans it writes, then record and decide again in a new folder with those plans and routes.txt. This build still has the held ones, and nothing here speaks for the next',
+  rebuild: 'run building_rules select-plans with choices.txt, build a release from the plans it writes, then record and decide again in a new folder with those plans, routes.txt and, where there is one, ways.txt. This build still has the held ones, and nothing here speaks for the next',
   nothing: 'no plan passed: there is nothing to build',
 }
 
 async function main() {
   const { values: o, positionals: [step, ...rest] } = parseArgs({ allowPositionals: true, options: {
-    dist: { type: 'string' }, plans: { type: 'string' }, routes: { type: 'string' }, copies: { type: 'string', multiple: true }, out: { type: 'string' },
+    dist: { type: 'string' }, plans: { type: 'string' }, routes: { type: 'string' }, ways: { type: 'string' }, copies: { type: 'string', multiple: true }, out: { type: 'string' },
     survey: { type: 'string' }, part: { type: 'string' }, core: { type: 'string' }, pace: { type: 'string', default: 'walk' }, seconds: { type: 'string' }, again: { type: 'string' },
   } })
   const needs = { walls: ['survey'], access: ['survey'], walks: ['core'], decide: ['core'] }[step]
@@ -331,7 +352,7 @@ async function main() {
   const out = resolve(o.out), at = (name) => join(out, name)
   mkdirSync(out, { recursive: true, mode: 0o700 })
   // Whatever stops this run, an earlier decision does not outlive it.
-  for (const name of ['choices.txt', 'routes.txt', 'decision.json']) rmSync(at(name), { force: true })
+  for (const name of ['choices.txt', 'routes.txt', 'ways.txt', 'decision.json']) rmSync(at(name), { force: true })
   const city = await openEvidence(o)
   if (step === 'walls' || step === 'access') { console.log(record(step, city, { ...o, out })); return 0 }
   if (step === 'walks') {
@@ -339,13 +360,18 @@ async function main() {
     if (!due.length) { console.log('every building is held already: nothing to walk'); return 0 }
     writeFileSync(at('to-walk.txt'), due.join('\n') + '\n', { mode: 0o600 })
     const more = ['pace', 'seconds', 'again'].flatMap((name) => (o[name] ? [`--${name}`, o[name]] : []))
-    const ran = spawnSync(process.execPath, [join(here, 'walk-buildings.mjs'), '--dist', o.dist, '--core', o.core, '--routes', o.routes, '--out', at('walks'), '--only', `@${at('to-walk.txt')}`, '--skip-done', ...more], { stdio: 'inherit' })
+    const ran = spawnSync(process.execPath, [join(here, 'walk-buildings.mjs'), '--dist', o.dist, '--core', o.core, '--routes', o.routes, ...(o.ways === undefined ? [] : ['--ways', o.ways]), '--out', at('walks'), '--only', `@${at('to-walk.txt')}`, '--skip-done', ...more], { stdio: 'inherit' })
     return ran.status ?? 1
   }
   const said = await decide(city, { out, core: readFileSync(o.core), pace: o.pace }), stays = (key) => !(key in said.held)
-  writeFileSync(at('choices.txt'), [...city.rows.keys()].map((key) => `${stays(key) ? 'keep' : 'hold'} ${key}\n`).join(''), { mode: 0o600 })
-  writeFileSync(at('routes.txt'), [...city.routes].filter(([key]) => stays(key)).map(([, { line }]) => `${line}\n`).join(''), { mode: 0o600 })
-  writeFileSync(at('decision.json'), JSON.stringify({ ...said, next: NEXT[said.outcome] }, null, 2) + '\n', { mode: 0o600 })
+  const stay = [...city.routes].filter(([key]) => stays(key)).map(([, route]) => route), files = {
+    'choices.txt': [...city.rows.keys()].map((key) => `${stays(key) ? 'keep' : 'hold'} ${key}\n`).join(''),
+    'routes.txt': stay.map(({ line }) => `${line}\n`).join(''),
+    ...(city.wayBytes ? { 'ways.txt': stay.filter(({ way }) => way).map(({ wayLine }) => `${wayLine}\n`).join('') } : {}),
+  }
+  for (const [name, text] of Object.entries(files)) writeFileSync(at(name), text, { mode: 0o600 })
+  const wrote = Object.fromEntries(Object.entries(files).map(([name, text]) => [name, sha(text)]))
+  writeFileSync(at('decision.json'), JSON.stringify({ ...said, wrote, next: NEXT[said.outcome] }, null, 2) + '\n', { mode: 0o600 })
   console.log(`${said.outcome}: ${said.kept} of ${said.buildings} stay. ${NEXT[said.outcome]}\n${JSON.stringify(said.why)}`)
   return said.outcome === 'proven' ? 0 : 3
 }

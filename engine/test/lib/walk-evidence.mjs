@@ -21,7 +21,7 @@ export async function walkerCode() {
   return sha(outputFiles[0].contents)
 }
 
-/** `core` and `routes` are bytes, `held` is what `ground` read. */
-export const walkInputs = async ({ held, core, routes, pace }) => ({
-  core: sha(core), release: held.release, rules: sha(held.rules), files: cityFiles(held), routes: sha(routes), pace, walker: await walkerCode(),
+/** `core`, `routes` and `ways` are bytes, `ways` null where none were given, and `held` is what `ground` read. */
+export const walkInputs = async ({ held, core, routes, ways = null, pace }) => ({
+  core: sha(core), release: held.release, rules: sha(held.rules), files: cityFiles(held), routes: sha(routes), ways: ways && sha(ways), pace, walker: await walkerCode(),
 })
