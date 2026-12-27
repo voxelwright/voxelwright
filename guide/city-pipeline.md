@@ -357,6 +357,29 @@ cargo run --release --example building_rules -- read out.twr1 > towers.txt
 
 The [example's header](https://github.com/voxelwright/voxelwright/blob/main/engine/core/examples/building_rules.rs) gives the text format. Coordinates are world decimetres. `read` prints a tower section back as its rows, which is how the far model takes the same tiers. Give each building's survey corners in their original order with holes and repeated corners. A tower keeps them exactly, while a plan keeps a 64-bit fingerprint of the corners, ring ends and street flags. Loading a tile can add street flags and move corners, so take the corners from the stage the reader will compare.
 
+### Writing sloped tower roofs
+
+`engine/core/src/bay/crowns.rs` (#2580) defines a third optional section, `CRN1`, for tall buildings whose roofs slope or step in ways that level setbacks cannot follow. A crown is a map of up to 64 level or sloped planes with shared walls. Each row carries the building's key, base and ordered corners by the same rules as `TWR1`. A building may have tiers or a crown, not both, and either one can stand beside a `BPL1` floor plan. The core reads the section with the other rules and refuses the whole file when a key is also in `TWR1` or `HSE1`. A building selection names the section as `crowns`, and the far model takes the same roofs ([SF release](/sf-release#measured-towers-and-world-identity)).
+
+```bash
+cd engine/core
+cargo run --release --example crown_rules -- write out.crn1 < crowns.txt
+cargo run --release --example crown_rules -- check out.crn1 < samples.txt
+cargo run --release --example crown_rules -- read out.crn1 > crowns.txt
+cargo run --release --example crown_rules -- roofs out.crn1 < columns.txt
+```
+
+The [example's header](https://github.com/voxelwright/voxelwright/blob/main/engine/core/examples/crown_rules.rs) gives the text formats. The writer refuses a map with a missing, open or crossing wall, and any roof at or below the base. `check` compares every sample with the height the core reads and fails if any differ. `read` prints a section back as its rows. `roofs` gives the height over each column asked for, so an offline tool never has to work out a plane itself.
+
+`engine/core/examples/tower_crowns.rs` fits the crowns offline from the half-metre survey, and `tower_crowns.mjs` scores each fit against the roof the game draws today. The fitter weighs height misses against the length of the walls. A miss beyond the survey's 3 dm of noise weighs triple for the next 8 dm, so a deck, kerb or parapet a metre up keeps its own surface, while a stray return or a small scar does not get one. Among scattered returns beside a tall wall, the wall lands between the high and the low ones. Where the survey falls gradually down a whole façade there is no roof surface to find. Such a tower fails the hidden-patch check and keeps its survey roof.
+
+Near cells, collision, walking spans and distant blocks all take the crown's height. A selected crown attaches only to the building with its exact base and corners. Any other copy keeps its survey roof in play and fails the offline release check. The core follows four rules, and any other reader has to as well:
+
+- Ask for a height only where the building's own outline has claimed the column. Planes run on past the outline, over ground that can belong to a neighbour.
+- Every cell size reads the centre of the column it names, so near and far cells agree wherever they sample the same column.
+- Upper walls hold windows only where the roof rises by at least one of the building's storeys, with 1.5 m of building behind and 1.5 m of open air in front. Windows are spaced along a straight front, even where the survey left that wall in jogs.
+- A room needs its headroom under the lowest roof over its whole floor. Under a slope that is less than the height at the middle or at the stair. In a stepped shaft the same rule keeps rooms off the lower deck. The core refuses a floor plan when a plane comes within 2.4 m of the hall or the top landing. The building then stays closed, and the release check fails.
+
 One bad row refuses the whole section. Every tier must be a simple ring inside its parent, clear of courtyards and of its siblings, with a higher roof. Buildings with a side of 204.7 m or more are refused because their survey key can stand for several outlines.
 
 For a large survey, batch the fit by building key. Put every copy of that building in the same batch and use the same source, rules and placements in every run. Check that the route logs account for every input key, then use `join-plans` to assemble the batches into a single sorted section. A missing file, a partial section or a repeated key stops the join before it writes anything. Recheck the combined section when staging the release.
@@ -367,14 +390,14 @@ For a fitted interior, number the window sides from the start of the building's 
 
 ### Checking a plan on neighbouring tiles
 
-Run the native fitter on the unmodified survey release, with tower rules installed if those towers will be present in play. Start without any floor plans. Supply the landmark placements in world cells, one `sort x z foot turn` per line, with the angle in microradians.
+Run the native fitter on the unmodified survey release, with the tower and crown rules installed if those roofs will be present in play. After choosing another crown, fit only its buildings again: take their rows out of the plans, run the fitter on every copy of them and join the two sections. Start without any floor plans. Supply the landmark placements in world cells, one `sort x z foot turn` per line, with the angle in microradians.
 
 ```sh
 cargo run --release --manifest-path engine/core/Cargo.toml --example fit_rooms -- \
   "$BAY" "$RULES" "$PLACEMENTS" "$PLANS" --copies < "$CANDIDATES" > "$ROUTES"
 ```
 
-Each input line gives the outline key in hex, its zero-based row in that tile, the occupied roof elevation in cells and the path to the tile. Put the primary row of each building first, then its other copies. Group the primary rows by tile so nearby buildings can reuse a small set of tiles. A building must have one occupied roof elevation and at most one row per tile. The fitter tries the entrance and stair on the primary row. If the stair stops under a lower wing, it looks for a position with room for another storey. When the first tile cannot fit an entrance, its approach or the stair, another copy can propose a plan. That tile may hold the pavement outside the door. The fitter replays the exact record on every copy including the primary one. A different door or floor plan excludes the entire building. The routes file has one result per key, including a reason for each refusal. The release build still checks the selected keys against the full survey.
+Each input line gives the outline key in hex, its zero-based row in that tile, the occupied roof elevation in cells and the path to the tile. Put the primary row of each building first, then its other copies. Group the primary rows by tile so nearby buildings can reuse a small set of tiles. A building must have one occupied roof elevation and at most one row per tile. The fitter tries the entrance and stair on the primary row. If the stair stops under a lower wing, it looks for a position with room for another storey. When the first tile cannot fit an entrance, its approach or the stair, another copy can propose a plan. That tile may hold the pavement outside the door. The fitter replays the exact record on every copy including the primary one. A different door or floor plan excludes the entire building. A crown too low for the plan also rules it out (`copy-roof`). The routes file has one result per key, including a reason for each refusal. The release build still checks the selected keys against the full survey.
 
 ### Walking the fitted buildings
 

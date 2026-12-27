@@ -1,5 +1,6 @@
 mod door_trim;
 mod occupied;
+mod crowns;
 mod shop_ground;
 mod bay_clearance;
 mod towers;
@@ -1403,7 +1404,7 @@ fn faceted_bays_get_windows_without_double_bays_or_floating_cornices() {
     // Living green roofs and glass roofs render as GRASS / GLASS rather than grey ROOFING shingles.
     let c_green = Column {
         g: 100, road_top4: None, ground: kind(GRASS, OWN), kerb: 0,
-        what: What::In(&b, p, RoofColumn { lower_roof: i32::MAX, street: 100, roof: 180, tint: colour(8, 5), pitched: false, wall_top: 180, step_below: i32::MAX, step_far: 1e9, stack: Default::default() }, false), fixtures: Vec::new(), heroes: [None, None], hero_n: 0, bridges: ColumnBridges::EMPTY,
+        what: What::In(&b, p, RoofColumn { lower_roof: i32::MAX, street: 100, roof: 180, tint: colour(8, 5), pitched: false, wall_top: 180, step_below: i32::MAX, step_far: 1e9, stack: Default::default(), lid: i32::MAX }, false), fixtures: Vec::new(), heroes: [None, None], hero_n: 0, bridges: ColumnBridges::EMPTY,
     };
     assert_eq!(material(kind_at(&c_green, 10, 180, 10, 1)), GRASS);
     // 2-story Outer Sunset house (5.9 m tall, storey 34): floor 1 must get real GLASS windows below its cornice,
@@ -1420,7 +1421,7 @@ fn faceted_bays_get_windows_without_double_bays_or_floating_cornices() {
     let p_setback = Probe { shop: None, escape_min: 0, house: Default::default(), inside: true, far: 18.0, along: 22.0, round: 22.0, long: 48.0, looks: 3, side: 1, on: [22.0, 0.0] };
     let c_setback = Column {
         g: 585, road_top4: None, ground: kind(CONCRETE, grey(5)), kerb: 0,
-        what: What::In(&sunset, p_setback, RoofColumn { lower_roof: i32::MAX, street: 585, roof: 643, tint: 0, pitched: false, wall_top: 643, step_below: 611, step_far: 1.6, stack: Default::default() }, false), fixtures: Vec::new(), heroes: [None, None], hero_n: 0, bridges: ColumnBridges::EMPTY,
+        what: What::In(&sunset, p_setback, RoofColumn { lower_roof: i32::MAX, street: 585, roof: 643, tint: 0, pitched: false, wall_top: 643, step_below: 611, step_far: 1.6, stack: Default::default(), lid: i32::MAX }, false), fixtures: Vec::new(), heroes: [None, None], hero_n: 0, bridges: ColumnBridges::EMPTY,
     };
     let setback_glass = (619..643).filter(|&y| material(kind_at(&c_setback, 22, y, 18, 1)) == GLASS).count();
     assert!(setback_glass >= 8, "stepped-back 2nd floor behind wing should have windows, got {setback_glass}");

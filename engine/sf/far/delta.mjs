@@ -1,19 +1,21 @@
 // The far tiles that go with a building selection (#2580): the skyline of the same measured towers the cells are built
 // from. `towers.py` bakes them, and `sf/build.mjs --buildings` merges them into its private release through here.
 //
-// A delta says nothing about shapes. It names the release and the exact `TWR1` section it was baked from, every band it
-// replaces with the digest of what stood there, and what became of each tower of that section:
+// A delta says nothing about shapes. It names the release and the exact `TWR1` and `CRN1` sections it was baked from,
+// every band it replaces with the digest of what stood there, and what became of each tower of those sections. A tower
+// is its survey key in all of them, whichever section gives its roofs:
 //
-//   { version: 1, source: <release sha256>, towers: <TWR1 sha256>,
+//   { version: 1, source: <release sha256>, towers: <TWR1 sha256>, crowns: <CRN1 sha256>,   each only where selected
 //     numbers: { <key>: <the building number its faces carry> },
 //     tiles: { <x_z>: { towers: [<key>], bands: [null | { was, path, bytes, sha256 }, ...] } },   null: the band stays
 //     same: [<key>],             the lidar already has these heights
 //     kept: { <key>: <why> } }   its old skyline stays
 //
-// Reading one proves all of that against the release and the section, then decodes both sides of every band. Only faces
+// Reading one proves all of that against the release and the sections, then decodes both sides of every band. Only faces
 // of the lidar's buildings (layer `far`) that carry a named tower's number and stand at it may differ. The number is
-// not taken on trust: in the release's own faces it must be the one building that fills the box of the tower's survey
-// key. Any other section keeps every word.
+// not taken on trust: in the release's own faces, and again in the new ones, it must be the one building that fills the
+// box of the tower's survey key. Nor is a header: its bounds and LOD counts are worked out again from the faces, since a
+// wrong one would hide a neighbour whose faces are all there. Any other section keeps every word.
 //
 //   node sf/far/delta.mjs survey <release folder> <packed folder> <numbers>   why each tower's faces cannot be changed
 //   node sf/far/delta.mjs make <release folder> <selection> <before> <after> <draft> <out>   (both called by towers.py)
@@ -22,7 +24,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSy
 import { basename, dirname, join, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { writeApart } from '../release-files.mjs'
-import { packFaces, readFaces } from './codec.mjs'
+import { BANDS, LODS, SIZE, measure, packFaces, readFaces } from './codec.mjs'
 
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex')
 const json = (file) => JSON.parse(readFileSync(file, 'utf8'))
@@ -36,7 +38,29 @@ const BESIDE = 40
 const SHORT = 20
 /** What every face keeps of its building's number: a roof has no room for more (matte.py `faces`). */
 export const NUMBER = 0x7ffff
-const SIZE = 5000
+/** The parts of a selection that give a tower its roofs, and the sections they are. A building is in one of them. */
+export const ROOFS = [['towers', 'TWR1'], ['crowns', 'CRN1']]
+
+/**
+ * The survey keys of a section's rows. Only the core judges a row (`decode_towers`, `decode_crowns`). Its counts are read
+ * here to get from one key to the next, and they have to end where the section does.
+ */
+export function keysOf(section, magic) {
+  if (section.toString('latin1', 0, 4) !== magic) throw new Error(`expected a ${magic} section`)
+  const keys = [], u8 = (o) => section.readUInt8(at + o), u16 = (o) => section.readUInt16LE(at + o)
+  let at = 8
+  try {
+    for (let left = section.readUInt32LE(4); left; left--) {
+      keys.push(section.readBigUInt64LE(at).toString(16).padStart(16, '0'))
+      let more = magic === 'TWR1' ? u8(12) : u16(23)
+      at += magic === 'TWR1' ? 13 + 4 * u16(10) : 25 + 4 * u16(10) + 6 * u8(20) + 3 * u16(21)
+      // Each tier's corners, or each chain's points.
+      for (; more; more--) at += 4 + 4 * (magic === 'TWR1' ? u8(1) : u16(2))
+    }
+  } catch { at = NaN }
+  if (at !== section.length) throw new Error(`unsound ${magic} section`)
+  return keys
+}
 
 /** Where a survey key says its building stands (core/src/houses/record.rs `key`), in cells. */
 export function boxOf(id) {
@@ -133,6 +157,14 @@ export function numberAt(id, tiles) {
   return fits.length === 1 ? fits[0][0] : null
 }
 
+/** Whether a section's header is what its faces make it, and each face is of its band's size. */
+function honest(tile, s, band) {
+  const made = measure(wordsOf(tile, s), s, s.start)
+  if (!made || !isDeepStrictEqual(made, { runs: s.runs, lo: s.lo, hi: s.hi })) return false
+  const down = (least) => made.runs.reduce((n, r) => n + (least ? r.lods[LODS.indexOf(least)] : r.count), 0)
+  return down(BANDS[band]) === s.count && !(band && down(BANDS[band - 1]))
+}
+
 /**
  * The named towers whose faces differ between a tile's old and new bands. Throws where anything else does: another
  * section, the header, or a building face that is not one of theirs. `numbers` is each tower's own, by key.
@@ -157,6 +189,7 @@ export function changedTowers(was, now, numbers) {
       const { count: _, runs: _r, lo: _l, hi: _h, start: _s, ...frame } = s
       const { count: __, runs: __r, lo: __l, hi: __h, start: __s, ...framed } = t
       if (!isDeepStrictEqual(frame, framed) || !isDeepStrictEqual([s.c0, s.c2], [[1, 0, 0], [0, 0, 1]])) throw new Error('far section moved')
+      if (!honest(b, t, band)) throw new Error('far section header does not fit its faces')
       for (const [tile, part, sign] of [[a, s, -1], [b, t, 1]]) {
         const w = wordsOf(tile, part)
         for (let f = 0; f < w.length; f += 5) {
@@ -200,29 +233,36 @@ const inside = (file) => typeof file === 'string' && /^[\w-]+(\.[\w-]+)*(\/[\w-]
 
 /**
  * The selection's skyline, proven against the release folder it will replace bands of, or null where it names none.
- * `manifest` is that release's own, parsed.
+ * `manifest` is that release's own, parsed. Only the baker and fast trials can leave a handover to review.
  */
-export function readFarDelta(selection, folder, manifest) {
+export function readFarDelta(selection, folder, manifest, { requireMatch = false } = {}) {
   const plan = json(selection)
-  if (plan.far === undefined) return null
+  if (plan.far === undefined) {
+    if (requireMatch && ROOFS.some(([name]) => plan[name])) throw new Error('a release with measured roofs requires a matching skyline')
+    return null
+  }
   if (!plan.far?.file || typeof plan.far.file !== 'string') throw new Error('missing far file')
-  if (!plan.towers) throw new Error('a far delta needs the towers it was baked from')
+  const roofs = ROOFS.filter(([name]) => plan[name])
+  if (!roofs.length) throw new Error('a far delta needs the towers it was baked from')
   const file = resolve(dirname(selection), plan.far.file), bytes = readFileSync(file)
   if (sha(bytes) !== plan.far.sha256) throw new Error('far delta changed since selection')
   const delta = JSON.parse(bytes)
   if (delta.version !== 1 || delta.source !== plan.source) throw new Error('far delta belongs to another survey')
-  if (delta.towers !== plan.towers.sha256) throw new Error('far delta was baked from other towers')
-  // Every tower of the section is accounted for once. The core alone reads its rows: here a key is only looked for.
-  const section = readFileSync(resolve(dirname(selection), plan.towers.file))
-  if (sha(section) !== plan.towers.sha256) throw new Error('towers changed since selection')
+  // One with crowns the selection lacks, or without those it has, would draw another city past the handover.
+  for (const [name] of ROOFS) if (delta[name] !== plan[name]?.sha256) throw new Error(`far delta was baked from other ${name}`)
+  const held = roofs.flatMap(([name, magic]) => {
+    const section = readFileSync(resolve(dirname(selection), plan[name].file))
+    if (sha(section) !== plan[name].sha256) throw new Error(`${name} changed since selection`)
+    return keysOf(section, magic)
+  })
+  if (new Set(held).size !== held.length) throw new Error('a building is selected twice')
+  // Every tower of the sections is accounted for once.
   const changed = new Set(Object.values(delta.tiles).flatMap((t) => t.towers))
-  const ids = [...changed, ...delta.same, ...Object.keys(delta.kept)]
-  const held = (id) => { const key = Buffer.alloc(8); key.writeBigUInt64LE(BigInt(`0x${id}`)); return section.includes(key) }
-  if (new Set(ids).size !== ids.length || ids.length !== section.readUInt32LE(4) || !ids.every((id) => /^[0-9a-f]{16}$/.test(id) && held(id))) {
-    throw new Error('far delta does not account for every selected tower')
-  }
+  if (!isDeepStrictEqual(sorted([...changed, ...delta.same, ...Object.keys(delta.kept)]), sorted(held))) throw new Error('far delta does not account for every selected tower')
+  const kept = Object.keys(delta.kept).length
+  if (requireMatch && kept) throw new Error(`${kept} selected ${kept === 1 ? 'roof still uses' : 'roofs still use'} the survey skyline. Leave those buildings out and bake again.`)
   if (!changed.size) throw new Error('far delta changes nothing')
-  const { far } = manifest, tiles = {}, files = []
+  const { far } = manifest, tiles = {}, files = [], fresh = new Map()
   const { numbers } = delta, source = released(folder, far)
   if (!isDeepStrictEqual(sorted(Object.keys(numbers ?? {})), sorted(changed))) throw new Error('far delta does not number its towers')
   for (const id of changed) {
@@ -248,7 +288,10 @@ export function readFarDelta(selection, folder, manifest) {
       return record
     })
     if (!isDeepStrictEqual(changedTowers(was, now, only(numbers, towers)), sorted(towers))) throw new Error(`far tile ${key} names a tower it does not change`)
+    fresh.set(key, roofsOf(listed.map((rec, band) => now[band] ?? (rec && source.band(rec)))))
   }
+  // The tower's numbered faces still span its surveyed bounds. The bake checks the individual columns.
+  for (const id of changed) if (numberAt(id, tilesOf(id).map((key) => fresh.get(key) ?? source.roofs(key))) !== numbers[id]) throw new Error(`tower ${id} no longer fills its outline`)
   return { sha256: plan.far.sha256, tiles, files, towers: changed.size, same: delta.same.length, kept: delta.kept }
 }
 
@@ -303,12 +346,13 @@ function make(folder, selection, before, after, draft, out) {
   }
   const lost = Object.values(wanted).flat().filter((id) => !done.has(id))
   if (lost.length) throw new Error(`no far face changed for ${lost.join(', ')}`)
-  const delta = JSON.stringify({ version: 1, source: plan.source, towers: plan.towers.sha256, numbers, tiles, same: unchanged, kept }) + '\n'
+  const from = Object.fromEntries(ROOFS.filter(([name]) => plan[name]).map(([name]) => [name, plan[name].sha256]))
+  const delta = JSON.stringify({ version: 1, source: plan.source, ...from, numbers, tiles, same: unchanged, kept }) + '\n'
   mkdirSync(out, { mode: 0o700 })
   for (const [path, bytes] of files) { mkdirSync(dirname(join(out, path)), { recursive: true }); writeFileSync(join(out, path), bytes) }
   writeFileSync(join(out, 'far.json'), delta)
   const placed = { ...plan }
-  for (const name of ['towers', 'plans']) {
+  for (const name of [...ROOFS.map(([name]) => name), 'plans']) {
     if (!plan[name]) continue
     const file = basename(plan[name].file)
     if (existsSync(join(out, file))) throw new Error(`two files named ${file}`)

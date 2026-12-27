@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { mergedFar, placeFarDelta } from './far/delta.mjs'
+import { ROOFS, mergedFar, placeFarDelta } from './far/delta.mjs'
 import { BUILDING_INPUTS, boundFiles, checkBuildings } from '../page/building-inputs.ts'
 import { placeLandmarks } from './landmarks.mjs'
 import { give, openCore } from './houses.mjs'
@@ -25,16 +25,23 @@ export function checkBuildingIdentity(pointer, manifestBytes, rules, pin) {
   return true
 }
 
+/** Every section a selection can carry, in the order they join the rules, and every name it may use. */
+const SECTIONS = [...ROOFS, ['plans', 'BPL1']]
+const SELECTION = new Set(['version', 'source', 'far', ...SECTIONS.map(([name]) => name)])
+
 /**
- * A private selection names its input survey plus the immutable tower
+ * A private selection names its input survey plus the immutable tower, crown
  * and floor sections. The shipping core checks geometry and lot ownership across
- * sections. There is only one reader for the binary formats.
+ * sections, a building in both towers and crowns included. There is only one
+ * reader for the binary formats.
  */
 export function buildingRules(selection, source, rules, shipping) {
   const plan = JSON.parse(readFileSync(selection, 'utf8'))
   if (plan.version !== 1 || plan.source !== source || !/^[a-f0-9]{64}$/.test(source)) throw Error('building selection belongs to another survey')
+  // A part this builder does not know would be left out of the world in silence.
+  for (const name of Object.keys(plan)) if (!SELECTION.has(name)) throw Error(`unknown part of a building selection: ${name}`)
   const sections = [rules]
-  for (const [name, magic] of [['towers', 'TWR1'], ['plans', 'BPL1']]) {
+  for (const [name, magic] of SECTIONS) {
     if (!(name in plan)) continue
     const record = plan[name]
     if (!record || !record.file || typeof record.file !== 'string') throw Error(`missing ${name} file`)
