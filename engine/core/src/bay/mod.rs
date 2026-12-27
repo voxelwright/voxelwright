@@ -22,6 +22,8 @@ pub mod trees;
 mod vegetation;
 mod walk_widths;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod floor_access;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod wall_survey;
 pub(crate) mod street_faces;
 pub(crate) mod upper_rooms;

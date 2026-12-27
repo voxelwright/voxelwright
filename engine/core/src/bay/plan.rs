@@ -546,39 +546,27 @@ impl Plan {
         self.frame.column(0., self.run as f64 * 0.5)
     }
 
-    /// Of the places on a floor with 70 cm of clear width, the share a player
-    /// can walk to from the stair without squeezing through less. `far` is a
-    /// column's distance from the walls, or None outside this building.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn ceiling(&self) -> i32 {
+        self.roof
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn deck(&self, x: i32, y: i32, z: i32, far: f32) -> bool {
+        far >= 3. && matches!(self.cell(x, y, z, 1, far), Some(FLOOR | NOSING))
+    }
+
+    /// Quick check while looking for a stair. The installed check uses the
+    /// same path width but reads the entire player height in the built world.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn reach(&self, floor: i32, low: [i32; 2], high: [i32; 2], far: impl Fn(i32, i32) -> Option<f32>) -> f64 {
         let Some(y) = self.floor_y(floor) else { return 0. };
-        let [w, h] = [0, 1].map(|i| (high[i] - low[i] + 1).max(1) as usize);
-        let at = |x: i32, z: i32| {
-            let [i, j] = [x - low[0], z - low[1]];
-            ((0..w as i32).contains(&i) && (0..h as i32).contains(&j)).then(|| j as usize * w + i as usize)
-        };
-        let columns = || (low[1]..=high[1]).flat_map(|z| (low[0]..=high[0]).map(move |x| (x, z)));
-        let open: Vec<bool> = columns()
-            .map(|(x, z)| {
-                far(x, z).is_some_and(|far| {
-                    far >= 3. && matches!(self.cell(x, y, z, 1, far), Some(FLOOR | NOSING)) && self.cell(x, y + 9, z, 1, far) == Some(0)
-                })
-            })
+        let width = (high[0] - low[0] + 1).max(1) as usize;
+        let open: Vec<_> = (low[1]..=high[1])
+            .flat_map(|z| (low[0]..=high[0]).map(move |x| (x, z)))
+            .map(|(x, z)| far(x, z).is_some_and(|d| self.deck(x, y, z, d) && self.cell(x, y + 9, z, 1, d) == Some(0)))
             .collect();
-        let mut free: Vec<bool> = columns()
-            .map(|(x, z)| (z - 3..=z + 3).all(|k| (x - 3..=x + 3).all(|i| at(i, k).is_some_and(|n| open[n]))))
-            .collect();
-        let all = free.iter().filter(|&&v| v).count();
-        let [x, z] = self.route()[2];
-        let mut next = vec![(x, z)];
-        let mut found = 0;
-        while let Some((x, z)) = next.pop() {
-            if at(x, z).is_some_and(|n| std::mem::take(&mut free[n])) {
-                found += 1;
-                next.extend([(x - 1, z), (x + 1, z), (x, z - 1), (x, z + 1)]);
-            }
-        }
-        found as f64 / all.max(1) as f64
+        super::floor_access::connected(low, width, &open, Some(self.route()[2]), false).share()
     }
 
     /// The two legs from the inside edge of the sill to the landing.

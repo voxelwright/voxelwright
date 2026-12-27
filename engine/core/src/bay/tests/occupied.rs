@@ -789,19 +789,19 @@ fn the_finished_floor_includes_the_wing_across_the_tile_edge() {
         p
     };
     let mut tiles = [split(340 - 640), split(340)];
-    assert_eq!(admission::floor_access(&tiles[..1], key), Err("missing-coverage"));
-    let whole = admission::floor_access(&tiles, key).unwrap();
-    assert!(whole[2] >= 0.95, "{whole:?}");
+    assert_eq!(floor_access::inspect(&tiles[..1], key), Err("missing-coverage"));
+    let whole = floor_access::inspect(&tiles, key).unwrap();
+    assert!(whole.floors[2].share() >= 0.95, "{whole:?}");
     // Only the second tile has the low roof that cuts the top floor.
     tiles[1].roofs.clear();
     for j in 69..71 {
         tiles[1].top[j * 128 + 40..j * 128 + 80].fill(202);
     }
-    let cut = admission::floor_access(&tiles, key).unwrap();
-    assert_eq!(cut[1], whole[1]);
-    assert!(cut[2] < 0.90, "{cut:?}");
+    let cut = floor_access::inspect(&tiles, key).unwrap();
+    assert_eq!(cut.floors[1], whole.floors[1]);
+    assert!(cut.floors[2].share() < 0.90, "{cut:?}");
     tiles.reverse();
-    assert_eq!(admission::floor_access(&tiles, key).unwrap(), cut);
+    assert_eq!(floor_access::inspect(&tiles, key).unwrap(), cut);
     reset();
 }
 
@@ -858,5 +858,84 @@ fn upper_floor_reach_can_be_restored_by_shifting_the_stair_within_the_same_wing(
     assert_eq!(c.floors.len(), 4, "stair at {:?}", c.stair);
     assert!((280..=295).contains(&c.stair[0]));
     assert!(tile.placement(0, &c.row).is_ok());
+    reset();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_detached_room_in_a_large_floor_is_not_rounded_away() {
+    let width = 400;
+    let mut open = vec![false; width * 300];
+    for z in 0..300 {
+        open[z * width..z * width + 350].fill(true);
+    }
+    for z in 120..141 {
+        open[z * width + 370..z * width + 394].fill(true);
+    }
+    // Six cells are not wide enough, but the seventh joins the room.
+    let low = [-40, 30];
+    let mut gap = None;
+    for z in 127..=133 {
+        open[z * width + 350..z * width + 370].fill(true);
+        let f = floor_access::connected(low, width, &open, Some([0, 100]), true);
+        assert!(f.share() > admission::REACH);
+        if z == 132 {
+            assert!(f.detached.cells >= floor_access::ROOM);
+            assert_eq!(f.detached.low, [333, 153]);
+            assert_eq!(f.detached.high, [350, 167]);
+            gap = Some(f.share());
+        } else if z == 133 {
+            assert!(f.share() > gap.unwrap());
+            assert_eq!(f.detached.cells, 0);
+            assert_eq!(f.clear, f.reached);
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_installed_landing_needs_nineteen_clear_cells_above_it() {
+    reset();
+    let (raw, row) = survey();
+    let key = row.key;
+    assert_eq!(rules(&[PlaceRules::default().encode_wrl1(), encode_plans(&[row]).unwrap()].concat()), 0);
+    let packs = [admission::SurveyTile::read(&raw).unwrap().0];
+    let plan = &packs[0].buildings[0].rooms().unwrap().plan;
+    let [x, z] = plan.route()[2];
+    let y = plan.floor_y(0).unwrap();
+    let good = floor_access::inspect(&packs, key).unwrap();
+    assert!(good.floors[0].share() > 0.);
+    let blocked = |dy| floor_access::inspect_with(&packs, key, |c, i, j, k| {
+        if (i, j, k) == (x, y + dy, z) { kind(CONCRETE, grey(1)) } else { kind_outside_tunnels(c, i, j, k, 1) }
+    }).unwrap();
+    assert_eq!(blocked(20), good);
+    let bad = blocked(19);
+    assert_eq!(bad.floors[0].share(), 0.);
+    assert!(bad.floors[0].detached.cells > floor_access::ROOM);
+    assert_eq!(bad.floors[1..], good.floors[1..]);
+    reset();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_low_plan_under_a_high_roof_reports_the_usable_storey_and_ignores_a_vent() {
+    reset();
+    let (raw, mut row) = survey();
+    row.roof = 202;
+    let key = row.key;
+    assert_eq!(rules(&[PlaceRules::default().encode_wrl1(), encode_plans(&[row]).unwrap()].concat()), 0);
+    let mut tile = admission::SurveyTile::read(&raw).unwrap().0;
+    tile.roofs.clear();
+    let dropped = floor_access::inspect(std::slice::from_ref(&tile), key).unwrap();
+    assert_eq!(dropped.roof, 202);
+    assert!(dropped.above.cells >= floor_access::STOREY, "{dropped:?}");
+    for j in 40..80 {
+        tile.top[j * 128 + 40..j * 128 + 80].fill(202);
+    }
+    for j in 57..62 {
+        tile.top[j * 128 + 57..j * 128 + 62].fill(260);
+    }
+    let cap = floor_access::inspect(&[tile], key).unwrap();
+    assert!(cap.above.cells < floor_access::STOREY, "{cap:?}");
     reset();
 }

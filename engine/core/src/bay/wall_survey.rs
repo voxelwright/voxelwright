@@ -136,10 +136,10 @@ impl Site {
         self.0.into_iter().map(SurveyTile)
     }
 
-    /// The fraction of walkable floor connected to the stair on each
-    /// storey, from street level up. Use the fitter's own clearance test.
-    pub fn access(&self, key: u64) -> Result<Vec<f64>, &'static str> {
-        admission::floor_access(&self.0, key)
+    /// Where a player can stand on each floor of the installed building,
+    /// starting from the landing. Includes the shell above the last room.
+    pub fn access(&self, key: u64) -> Result<floor_access::Inspection, &'static str> {
+        floor_access::inspect(&self.0, key)
     }
 
     /// Err when there is no building with rooms to look at: `missing`, `tunnel`, or `unfitted` where a copy of the
@@ -168,7 +168,7 @@ impl Site {
             let at = |v: i32, n: f64| (f64::from(v) + 0.5 + n * f64::from(d)).floor() as i32;
             [at(x, inward[0]), at(z, inward[1])]
         };
-        let side = (y - 16..=y + 16).rev().map(|h| (-20..=30).map(|d| along(d)).map(|[a, c]| show(a, h, c)).collect()).collect();
+        let side = (y - 16..=y + 16).rev().map(|h| (-20..=30).map(&along).map(|[a, c]| show(a, h, c)).collect()).collect();
         [row, side]
     }
 }

@@ -10,7 +10,8 @@
 //!   KEY refused REASON
 //! --cuts adds two pictures of the cells at each fault (`Site::cuts`).
 //! --access instead prints KEY access followed by one fraction for each floor, starting at ground.
-//! A floor below the fitter's usual threshold also sets the exit code to 2.
+//! Then KEY shell SURVEY_ROOF PLAN_ROOF OBSCURED followed by any KEY detached|above FLOOR CELLS X0 Z0 X1 Z1.
+//! A floor below the reach threshold, a disconnected room or room for another storey sets exit code 2.
 //! Exit code 0: nothing found. 2: a fault, a refusal, or columns that no tile holds. 1: the check itself failed.
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -20,12 +21,13 @@ use std::{
 };
 use village_core::bay::{
     admission::{REACH, SurveyTile},
+    floor_access::{Area, Inspection, ROOM, STOREY},
     wall_survey::{self, Fault, Site, Survey},
 };
 
 enum Reading {
     Walls(Survey),
-    Access(Vec<f64>),
+    Access(Inspection),
 }
 
 fn run() -> Result<bool, Box<dyn std::error::Error>> {
@@ -78,14 +80,19 @@ fn run() -> Result<bool, Box<dyn std::error::Error>> {
     }
 
     let mut order = Vec::new();
+    let mut roofs = BTreeMap::new();
     let mut copies = BTreeMap::<u64, BTreeSet<String>>::new();
     for line in io::stdin().lock().lines() {
         let line = line?;
         let mut words = line.splitn(4, ' ');
         let key = hex(words.next().ok_or("key")?)?;
-        let path = words.nth(2).ok_or("path")?;
+        let roof: i32 = words.nth(1).ok_or("roof")?.parse()?;
+        let path = words.next().ok_or("path")?;
         if !left.contains(&key) {
             continue;
+        }
+        if roofs.insert(key, roof).is_some_and(|old| old != roof) {
+            return Err(format!("different roof for {key:016x}").into());
         }
         if !copies.contains_key(&key) {
             order.push(key);
@@ -121,16 +128,30 @@ fn run() -> Result<bool, Box<dyn std::error::Error>> {
         let site = Site::new(own);
         let reading = if access { site.access(*key).map(Reading::Access) } else { site.survey(*key).map(Reading::Walls) };
         match reading {
-            Ok(Reading::Access(shares)) => {
+            Ok(Reading::Access(s)) => {
                 write!(out, "{key:016x} access")?;
-                for share in shares {
+                for floor in &s.floors {
+                    let share = floor.share();
                     if share < REACH {
                         clean = false;
                         *faults.entry("low access".to_owned()).or_default() += 1;
                     }
                     write!(out, " {share}")?;
                 }
-                writeln!(out)?;
+                writeln!(out, "\n{key:016x} shell {} {} {}", roofs[key], s.roof, s.obscured)?;
+                let mut report = |what: &str, level: usize, area: Area, limit: usize| -> io::Result<()> {
+                    if area.cells >= limit {
+                        clean = false;
+                        *faults.entry(what.to_owned()).or_default() += 1;
+                        let Area { cells, low: [x, z], high: [u, v] } = area;
+                        writeln!(out, "{key:016x} {what} {level} {cells} {x} {z} {u} {v}")?;
+                    }
+                    Ok(())
+                };
+                for (n, floor) in s.floors.iter().enumerate() {
+                    report("detached", n, floor.detached, ROOM)?;
+                }
+                report("above", s.floors.len(), s.above, STOREY)?;
             }
             Ok(Reading::Walls(s)) => {
                 clean &= s.findings.is_empty() && s.missing == 0;
