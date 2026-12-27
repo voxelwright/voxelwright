@@ -198,13 +198,26 @@ A building in both sections is refused.
 
 A `BPL1` section can open the building and fit a stair through the podium into a taller shaft. At street level the door, landing, floors and walls are part of the 10 cm city. A broken window opens into the existing room. Clearing a voxel records the cut alone. A plan does not allocate a grid for each floor. Distant views keep the shell.
 
+The page's older walk-in shops, real shopfronts, garages and showroom keep out of these buildings
+(`engine/core/src/bay/room_guard.rs`). A business pinned to the front of a selected building therefore
+opens no separate room, so its plan has to supply the shop. Choosing a building that holds one of the
+page's garages closes that garage and removes its map pin. If it is the garage of a delivery under way, the
+delivery ends, and the opening lets the player out into the city. A closed showroom takes its cars with it. The
+heist is not offered while the showroom or its delivery garage is known to be closed. Leave both buildings out of
+a selection to keep those stories. A missing tile closes nothing. The room is laid once the tile is in. A closed one
+opens again if the building goes.
+
+The guard covers new cuts. It cannot remove a shell already recorded in a saved
+world or one sent by a client that lacks it. Verify with `npm --prefix engine run check -- --only room-guard,garages,heist,intro-chase`.
+
+Both the showroom and garage driving checks load the installed selection before fitting a bay. Run `node games/voxels-world/test/sf-garage-doors.mjs --dist "$OUT"` and `node games/voxels-world/test/sf-showroom.mjs --dist "$OUT"` against the candidate. A missing rules file on a selected release stops both checks.
+
 Use the native writers in `engine/core/examples/building_rules.rs` and `crown_rules.rs` for private input. To stage a separate
 world, pass `--buildings "$SELECTION"` to `node engine/sf/build.mjs` with its own `--out`. Set `SELECTION` to the private selection file. Set `version` to 1 and `source` to the original survey release digest. Supply any of `towers`, `crowns` and `plans`, which join the rules in that order. The build refuses a name it does not know.
 Each object has a `file` relative to the selection and the `sha256` of those bytes. The ship core must accept the entire
 rules pack. The build loads tunnel reservations and authored landmarks into the full offline core before checking each fine tile against its digest.
 It refuses missing keys and any copy whose final boundary, after neighbour placement, no longer
-matches. A floor plan is fitted under one roof, so fit `plans` after `crowns` is chosen: a plan made under the survey's roof can lose
-its headroom under a crown, and that stops the build. The production core carries no verification history. Coarser tiles retain the original
+matches. For plans, the fitted stair, floor heights and entrance have to agree on every copy, even where the building occupies a different row in its tile. The comparison uses local wall numbers and checks the entrance materials. It allows a change in the tint picked from neighbouring buildings. A floor plan is fitted under one roof, so fit `plans` after `crowns` is chosen: a plan made under the survey's roof can lose its headroom under a crown, and that stops the build. The production core carries no verification history. Coarser tiles retain the original
 survey except for occupied cells inside a tower, outside authored landmarks and bridges.
 Private source records and imagery stay out of the build.
 

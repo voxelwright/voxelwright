@@ -377,16 +377,26 @@ pub fn load_rules() -> i32 {
     let n = parsed.wall_overrides.len() as i32;
     STATE.with(|st| state_with_mut(&st.rules, |held| *held = parsed));
     lot_lines::refresh(&changed);
-    STATE.with(|st| {
+    // Ironwork is laid out against the doors and terraces of a resident tile, so a building that
+    // gains or loses its form has to have it laid again (#2580).
+    let sync = STATE.with(|st| {
         let mut current = st.forms.borrow_mut();
+        let mut sync = false;
         if !forms.is_empty() || !current.is_empty() {
+            let formed = |p: &Pack| p.gstep <= 10 && p.buildings.iter().any(|b| b.form.is_some());
             for pack in st.packs.borrow_mut().iter_mut() {
+                let before = formed(pack);
                 pack.apply_forms(&forms);
+                sync |= before || formed(pack);
             }
             *current = forms;
         }
+        sync
     });
     bump_gen();
+    if sync {
+        super::frontage::sync_fittings();
+    }
     n
 }
 

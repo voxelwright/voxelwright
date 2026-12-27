@@ -54,6 +54,14 @@ for (const pace of ['walk', 'jog']) test(`in at the door, up every flight, and b
   for (const [, n, feet] of r.reached) assert.ok(Math.abs(feet - Y - n * PITCH) < 1, `floor ${n} at ${feet - Y}`)
 })
 
+test('the last step down reaches the column where the player actually started', async () => {
+  const boxes = [...building(), box(-25, 16, 0, 2, -72, -50)]
+  const r = await visit(createLab(module, boxes).core, { ...PLAN, approach: at(16, -60) })
+  assert.ok(Math.abs(r.start[1] - Y) < 0.5)
+  assert.equal(r.outcome, 'passed', JSON.stringify(r.stopped))
+  assert.ok(r.returned)
+})
+
 test('a slab across the second flight is a blocked building, and says where', async () => {
   const r = await walk([...building(), box(-13, -1, PITCH, 2 * PITCH, 12, 14)])
   assert.equal(r.outcome, 'blocked', JSON.stringify(r.stopped))
@@ -99,4 +107,18 @@ test('a way on is told from none by the cells alone', () => {
   assert.equal(said((x) => x === 10), 'blocked')
   assert.equal(said((x, _y, z) => x === 10 && Math.abs(z) < 20), 'steering')
   assert.equal(said((x, _y, z) => x === 10 && Math.abs(z) > 1), 'tight')
+})
+
+test('an edit to the real city walker runs this check and a missing release fails before walking', async t => {
+  const { covering } = await import('./changed.mjs')
+  const { openCity } = await import('./lib/city-core.mjs')
+  const { mkdtempSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  for (const file of ['walk-buildings', 'lib/city-core', 'lib/walker', 'walk-stairs']) {
+    assert.ok(covering([`engine/test/${file}.mjs`]).names.has('walk-stairs'), file)
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'missing-city-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  await assert.rejects(openCity(dir, new Uint8Array()), /no release in/)
 })

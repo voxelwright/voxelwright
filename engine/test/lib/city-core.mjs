@@ -29,5 +29,11 @@ export async function openCity(dist, bytes) {
     core.world_set_focus?.(Math.round(x), Math.round(z))
     tally.most = Math.max(tally.most, holding(core)[0])
   }
-  return { core, stream, tally, source, rules: held.rules }
+  // A walk ending a few blocks away may still share a survey tile. Check
+  // actual ownership and the landing in the core before claiming a reload.
+  const releaseLanding = ([x, z]) => {
+    tally.went += forget(core, -1)
+    return !holds(core, x, z, x + 1, z + 1, 1) && core.bay_room_floor(x, z) === -2147483648
+  }
+  return { core, stream, releaseLanding, tally, source, rules: held.rules }
 }

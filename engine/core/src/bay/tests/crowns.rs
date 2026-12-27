@@ -462,3 +462,129 @@ fn the_baker_finds_the_tall_plane_beside_the_middle() {
     assert!(STATE.with(|st| st.packs.borrow()[0].buildings[0].has_rooms()));
     reset();
 }
+
+/// A second building whose row comes first in the tile, over the podium's west side.
+#[cfg(not(target_arch = "wasm32"))]
+fn put_neighbour(pack: &mut Pack) {
+    let mut other = pack::read(&survey()).unwrap().buildings.remove(0);
+    other.first = pack.verts.len();
+    other.low = [140, 250];
+    other.high = [220, 350];
+    pack.verts.extend([[140, 250, 3], [220, 250, 1], [220, 350, 1], [140, 350, 5]]);
+    pack.edge_len.extend([80., 100., 80., 100.]);
+    pack.buildings.insert(0, other);
+    if !pack.roofs.is_empty() {
+        pack.roofs.insert(0, crate::roofs::FittedRoof::SCAN);
+    }
+    let n = (pack.pw * pack.pw) as usize;
+    pack.near = pack::PatchIndex::build(n, |put| {
+        for i in 0..n {
+            put(i, 0);
+            put(i, 1);
+        }
+    });
+}
+
+/// The baker measures rooms from the shell, before any plan is there. Every row it calls closed has to be solid in
+/// play and every row it calls open has to be the plan's own, or a floor it counts is not one.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_baker_and_play_close_the_same_rows_under_a_crown_and_beside_a_neighbour() {
+    for neighbour in [false, true] {
+        reset();
+        let bi = usize::from(neighbour);
+        assert_eq!(rules(&with(&[&section(PITCH)])), 0);
+        let mut tile = admission::SurveyTile::read(&survey()).unwrap();
+        if neighbour {
+            put_neighbour(&mut tile.0);
+        }
+        let mut open = vec![];
+        for z in (201..400).step_by(3) {
+            for x in (202..400).step_by(2) {
+                let c = column(std::slice::from_ref(&tile.0), x, z, 1);
+                let What::In(b, p, roof, false) = c.what else { panic!("no building at {x} {z}") };
+                if std::ptr::eq(b, &tile.0.buildings[bi]) && p.far >= 12.0 {
+                    open.push((x, z, tile.0.room_ceiling(bi, &p, x, z, &roof), roof.roof));
+                }
+            }
+        }
+        assert_eq!(rules(&with(&[&section(PITCH), &encode_plans(&[plan(620)]).unwrap()])), 0);
+        load_tile(false);
+        if neighbour {
+            STATE.with(|st| put_neighbour(&mut st.packs.borrow_mut()[0]));
+            bump_gen();
+        }
+        let mut shut = 0;
+        let mut air = 0;
+        for (x, z, ceiling, roof) in open {
+            shut += usize::from(ceiling < 140);
+            let cell = |y| STATE.with(|st| st.packs.borrow()[0].buildings[bi].rooms().unwrap().plan.cell(x, y, z, 1, 12.0));
+            for y in ceiling.max(141)..=roof {
+                assert_ne!(read(x, y, z), 0, "the baker closed {x} {y} {z} and play left it open");
+            }
+            for y in (141..ceiling).step_by(9) {
+                if cell(y) == Some(0) {
+                    assert_eq!(read(x, y, z), 0, "the baker counts {x} {y} {z} as a room and play closed it");
+                    air += 1;
+                }
+            }
+        }
+        assert!(air > 5_000, "{air}");
+        assert_eq!(shut > 20, neighbour, "party wall columns: {shut}");
+        reset();
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn every_copy_of_a_crowned_building_is_held_to_the_crown_and_to_the_first_copy() {
+    reset();
+    let tile = |south| {
+        assert_eq!(rules(&with(&[&section(south)])), 0);
+        admission::SurveyTile::read(&survey()).unwrap()
+    };
+    let row = plan(620);
+    let first = tile(PITCH).placement(0, &row).ok().expect("play opens this plan under this crown");
+    assert!(tile(PITCH).placement(0, &row).unwrap() == first);
+    // `a_stair_under_a_low_plane_stays_shut_and_a_new_choice_stops_below_it` shows play refusing the same row.
+    assert_eq!(tile(4 * PITCH).placement(0, &row).err(), Some("copy-roof"));
+    let mut taller = survey();
+    let style = 64 + 65 * 65 * 2 + 128 * 128 * 4 + 16;
+    taller[style] += 4;
+    assert_eq!(rules(&with(&[&section(PITCH)])), 0);
+    assert!(admission::SurveyTile::read(&taller).unwrap().placement(0, &row).unwrap() != first);
+    #[cfg(feature = "offline-tools")]
+    {
+        assert_eq!(rules(&with(&[&section(PITCH), &encode_plans(&[row]).unwrap()])), 0);
+        assert_eq!([check(&survey()), check(&survey())], [0, 0]);
+        assert_eq!(check(&taller), -1, "the crown matches, the stair is on other floors");
+    }
+    reset();
+}
+
+/// A light well stands at the middle of the tall wing, just where its own candidate puts the stair.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_baker_looks_past_a_well_in_the_middle_of_the_tall_wing() {
+    reset();
+    let well = [[30, 18], [34, 18], [34, 24], [30, 24]];
+    let ring = |r: [[i32; 2]; 4]| vec![r[0], r[1], r[2], r[3], r[0]];
+    let wing = Crown {
+        planes: [PODIUM, WING, PLANT].map(|top| Plane { top, slope: [0, 0] }).to_vec(),
+        chains: vec![
+            Chain { sides: [1, 0], points: vec![[23, 0], [23, 42]] },
+            Chain { sides: [1, 2], points: ring(well) },
+        ],
+        ..crown(PITCH)
+    };
+    let section = encode_crowns([&wing]).unwrap();
+    assert_eq!(rules(&with(&[&section])), 0);
+    let tile = admission::SurveyTile::read(&survey()).unwrap();
+    let fit = tile.fit(wing.key, 0, WING).unwrap();
+    assert!(*fit.floors.last().unwrap() > PLANT + 60, "{:?} {:?}", fit.stair, fit.floors);
+    assert!(tile.placement(0, &fit.row).is_ok());
+    load_tile(false);
+    assert_eq!(rules(&with(&[&section, &encode_plans(&[fit.row]).unwrap()])), 0);
+    assert!(STATE.with(|st| st.packs.borrow()[0].buildings[0].has_rooms()));
+    reset();
+}

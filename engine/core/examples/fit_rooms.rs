@@ -1,13 +1,16 @@
 //! Fit surveyed buildings with the production floor and entrance kernels (#2580).
 //!
-//! fit_rooms BAY RULES PLACEMENTS OUT.bpl1 < candidates.txt
+//! fit_rooms BAY RULES PLACEMENTS OUT.bpl1 [--copies] < candidates.txt
 //! One input row per pinned outline, grouped by tile, in absolute decimetres.
 //! KEY_HEX ROW OCCUPIED_ROOF TILE_PATH
+//! With --copies, put the primary rows first, then all further copies
+//! grouped by tile. A mismatch excludes that entire building.
 //! Output: KEY_HEX then either a refusal code, or "open", partition count,
 //! approach x/z, stair x/z, seven route x/z pairs and floor elevations.
 //! PLACEMENTS is one "sort x z foot turn" per authored daytime landmark,
 //! expressed in pack cells and microradians as for bay_hero.
 use std::{
+    collections::BTreeMap,
     env, fs,
     io::{self, BufRead},
     path::Path,
@@ -18,7 +21,9 @@ use village_core::bay::{
 };
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<_> = env::args_os().skip(1).collect();
+    let mut args: Vec<_> = env::args_os().skip(1).collect();
+    let copies = args.last().is_some_and(|arg| arg == "--copies");
+    if copies { args.pop(); }
     let [bay, rules, placements, output] = args.as_slice() else {
         return Err("expected BAY RULES PLACEMENTS OUTPUT".into());
     };
@@ -37,7 +42,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         &fs::read(bay.join("landmarks.bin"))?,
         &heroes,
     )?;
-    let mut plans = Vec::new();
+    let mut order = Vec::new();
+    type Selection = Result<(admission::Candidate, Option<admission::Placement>), &'static str>;
+    let mut selected = BTreeMap::<u64, Selection>::new();
     let mut cache: Option<(String, SurveyTile)> = None;
     for line in io::stdin().lock().lines() {
         let line = line?;
@@ -49,8 +56,31 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if cache.as_ref().is_none_or(|(name, _)| name != path) {
             cache = Some((path.to_string(), SurveyTile::read(&fs::read(path)?).ok_or("invalid survey tile")?));
         }
-        match cache.as_ref().unwrap().1.fit(key, row, roof) {
-            Ok(c) => {
+        let tile = &cache.as_ref().unwrap().1;
+        if let Some(saved) = selected.get_mut(&key) {
+            if !copies {
+                return Err("repeated key without --copies".into());
+            }
+            if let Ok((c, original)) = saved {
+                match tile.placement(row, &c.row) {
+                    Ok(copy) if original.as_ref() == Some(&copy) => (),
+                    Ok(_) => *saved = Err("copy-changed"),
+                    Err(reason) => *saved = Err(reason),
+                }
+            }
+        } else {
+            order.push(key);
+            let fitted = tile.fit(key, row, roof).and_then(|c| {
+                let placement = copies.then(|| tile.placement(row, &c.row)).transpose()?;
+                Ok((c, placement))
+            });
+            selected.insert(key, fitted);
+        }
+    }
+    let mut plans = Vec::new();
+    for key in order {
+        match selected.remove(&key).unwrap() {
+            Ok((c, _)) => {
                 print!("{key:016x} open {}", c.banks);
                 for [x, z] in [c.approach, c.stair].into_iter().chain(c.route) {
                     print!(" {x} {z}");

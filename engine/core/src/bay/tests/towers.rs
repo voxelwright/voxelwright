@@ -276,8 +276,10 @@ fn one_floor_plan_crosses_the_podium_into_the_shaft_below_the_crown() {
     }
     // The outermost cell can be a window recess. Require a real backing
     // or pane within the thickness of the wall at every storey.
-    for y in 229..657 {
-        assert!((245..248).any(|u| kind_single(u, y, z) != 0), "lost the shaft wall at {y}");
+    for z in 248..352 {
+        for y in 229..657 {
+            assert!((245..248).any(|u| kind_single(u, y, z) != 0), "lost the shaft wall at {y}, {z}");
+        }
     }
     assert_eq!(material(kind_single(260, 657, z)), ROOFING);
     assert_eq!(material(kind_single(300, 687, 300)), ROOFING);

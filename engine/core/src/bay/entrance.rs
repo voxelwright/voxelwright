@@ -3,7 +3,7 @@
 //! before the painted front. It takes nothing past the building's own projections.
 
 use super::street_faces::edge_eave;
-use super::{Building, CONCRETE, Kind, OUT, Probe, bay_window_layout, frontage, grey, kind, stoop_spec, window_glass};
+use super::{Building, CONCRETE, Kind, OUT, Probe, frontage, grey, kind, opening_layout, stoop_spec, window_glass};
 
 const DECK: Kind = kind(CONCRETE, grey(5));
 /// Half the clear way. The plan cuts six cells either side of a point that it
@@ -21,7 +21,7 @@ const GOING: f32 = 4.0;
 const RISE: i32 = 2;
 
 /// The painted entry that the real door takes the place of, from its middle.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Stoop {
     at: f32,
     half: f32,
@@ -29,7 +29,7 @@ struct Stoop {
 }
 
 /// `u` runs along the street edge and `d` out from it, both from the door.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Entrance {
     side: u32,
     column: [i32; 2],
@@ -53,6 +53,16 @@ pub(super) struct Entrance {
 }
 
 impl Entrance {
+    /// Compare geometry and materials. A tile-local vertex offset and
+    /// the palette chosen from neighbouring houses are not dimensions.
+    #[cfg(any(feature = "offline-tools", not(target_arch = "wasm32")))]
+    pub(super) fn for_comparison(&mut self, first: usize) {
+        self.side -= first as u32;
+        for k in [&mut self.wall, &mut self.trim, &mut self.glass] {
+            *k = Kind::from(crate::kinds::material(*k));
+        }
+    }
+
     /// `verts` are the building's own, from local side zero. `floor` is the last
     /// solid cell of the ground floor, `door` a local side and the first column
     /// inside it. None is no safe way in: leave the whole building closed.
@@ -143,7 +153,7 @@ impl Entrance {
             p.along = start + u;
             for h in 1..=crown + 1 {
                 let up = floor + h - b.base;
-                let Some(w) = bay_window_layout(b, &p, up, eave - b.base, h) else { continue };
+                let Some(w) = opening_layout(b, &p, up, eave - b.base, h, true) else { continue };
                 if !w.has_opening || w.mu.abs() >= w.half || !(w.eff_foot..w.eff_head).contains(&w.fy) {
                     continue;
                 }
@@ -242,6 +252,12 @@ impl Entrance {
                 hits(s.at - half, s.at + half, self.floor + s.head + 6)
             })
             || self.window.is_some_and(|([a, c], top)| hits(a - 1.5, c + 1.5, top))
+    }
+
+    /// Whether a column outside the wall is this door's landing, its steps or the clear way over them.
+    pub(super) fn porch(&self, x: i32, z: i32) -> bool {
+        let [u, d] = self.local(x, z);
+        u.abs() < CASING && (0.0..self.reach).contains(&d)
     }
 
     /// `y` is the cell's middle and `ground` the last solid cell of the terrain or,

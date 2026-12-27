@@ -508,7 +508,7 @@ pub extern "C" fn bay_street_face_count() -> usize {
 // The same bays and window openings as the voxels, in the wall's own plane.
 // The page adds the small mouldings without inventing another window grid.
 pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) {
-    use super::{Probe, bay_window_layout, frontage, projected_module, stoop_spec, window_glass};
+    use super::{Probe, bay_window_layout, frontage, opening_layout, projected_module, stoop_spec, window_glass};
     const RANGE: f32 = 720.0;
     let doorway = Doorway::of(pack, b);
     let first_face = out.len();
@@ -665,6 +665,10 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
                 escape_min: 0,
             };
             frontage::fit(pack, b, &mut p);
+            if b.has_rooms() {
+                // The painted faces have the rows the cells have.
+                STATE.with(|st| frontage::clear_street(&st.packs.borrow(), pack, b, &mut p));
+            }
             p
         };
         let mid = sample(long * 0.5);
@@ -900,9 +904,7 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
             let entry = stoop_spec(b, &p, top - grade)
                 .map(|s| (s.center, s.half_w + 3.5))
                 .or_else(|| (a[2] >> 24 & 8 != 0).then(|| (frontage::paired_entry(p.long), frontage::ENTRY_HALF)));
-            let base = p
-                .shop
-                .map_or(b.storey.max(p.house.bay_base), |s| s.bay_base);
+            let ends = frontage::bay_ends(b, &p, top);
             let mut clad = false;
             // Anchor upper-storey StreetFace frames (`form 10.0 / 11.0 / 26.0`) to the exact same
             // `upper_storey_band` used by `detail.rs` and `frontage.rs` when `ARC1` `floors` is set (#2580).
@@ -928,7 +930,16 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
                 if bottom + band_storey <= grade || bottom >= top - 9 {
                     continue;
                 }
-                let Some(wb) = bay_window_layout(b, &p, up, top, up - grade) else {
+                let bay = ends
+                    .filter(|&[_, end]| bottom < end)
+                    .and_then(|ends| Some((ends, projected_module(b, &p, up.min(ends[1] - 4), top, up - grade)?)));
+                // A sash in a bay can fit where the flat one behind it does not.
+                let wb = if bay.is_some() {
+                    opening_layout(b, &p, up, top, up - grade, b.has_rooms())
+                } else {
+                    bay_window_layout(b, &p, up, top, up - grade)
+                };
+                let Some(wb) = wb else {
                     continue;
                 };
                 let glass =
@@ -938,12 +949,13 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
                     z,
                     glass,
                     form: 10.0,
+                    // The sash and the canted bay carry the same flag.
+                    // Keep their mouldings, leave the glass to the building.
+                    edited: if b.has_rooms() { 4.0 } else { 0.0 },
                     seed: (b.seed + idx as u32 * 3 + floor as u32 * 7) as f32,
                     ..face
                 };
-                if let Some((_, centre, half, canted, _)) =
-                    projected_module(b, &p, up.min(top - 4), top, up - grade)
-                {
+                if let Some(([base, top], (_, centre, half, canted, _))) = bay {
                     if !canted || (centre - along).abs() > 0.15 {
                         continue;
                     }

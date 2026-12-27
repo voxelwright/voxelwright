@@ -16,7 +16,7 @@ pub(super) struct Forms {
     crowns: Vec<Rc<crowns::Shape>>,
     pub(super) plans: Vec<PlanRecord>,
     #[cfg(feature = "offline-tools")]
-    checked: std::collections::BTreeSet<(u64, bool)>,
+    checked: std::collections::BTreeMap<(u64, bool), Option<Box<Rooms>>>,
 }
 
 /// A building has one or the other. Tiles, distant blocks and the release
@@ -57,6 +57,7 @@ pub(super) struct Form {
 
 /// One entrance and a repeating floor plan per resident footprint.
 /// No voxel arrays, room list or per-storey memory.
+#[derive(PartialEq)]
 pub(super) struct Rooms {
     pub(super) plan: plan::Plan,
     pub(super) door: entrance::Entrance,
@@ -81,6 +82,16 @@ impl Rooms {
         }
         let door = entrance::Entrance::fit(b, own, row.floor, plan.entrance())?;
         Some(Self { plan, door })
+    }
+
+    /// A plan is fitted against one roof. Under another a low plane could
+    /// cut the hall or the stair, and then the building stays closed. Play,
+    /// the release check and the native copies all ask this.
+    pub(super) fn clears(&self, crown: &crowns::Shape) -> bool {
+        let plan = &self.plan;
+        let over = |floor| plan.floor_y(floor).map(|y| y + plan::CLEAR);
+        let (Some(hall), Some(stair)) = (over(0), over(plan.top_floor())) else { return false };
+        plan.hall_bounds().into_iter().all(|quad| crown.clears(quad, hall)) && crown.clears(plan.stair_bounds(), stair)
     }
 
     pub(super) fn inside(
@@ -228,7 +239,12 @@ impl Shape {
                 if !wall || size > 8 {
                     return None;
                 }
-                let p = probe();
+                let mut p = probe();
+                // Tier sides already have a building-local index. Give
+                // front() the same coordinate system as the podium.
+                if b.has_rooms() {
+                    p.side += b.first as u32;
+                }
                 if p.far >= 3. * size as f32 {
                     return None;
                 }
@@ -287,15 +303,6 @@ impl Measured {
             Self::Crown(c) => c.elevation_at(x, z, size),
         }
     }
-
-    /// A plan is fitted against one roof. Under another a low plane could
-    /// cut the hall or the stair, and then the building stays closed.
-    fn clears(&self, plan: &plan::Plan) -> bool {
-        let Self::Crown(c) = self else { return true };
-        let over = |floor| plan.floor_y(floor).map(|y| y + plan::CLEAR);
-        let (Some(hall), Some(stair)) = (over(0), over(plan.top_floor())) else { return false };
-        plan.hall_bounds().into_iter().all(|quad| c.clears(quad, hall)) && c.clears(plan.stair_bounds(), stair)
-    }
 }
 
 impl Forms {
@@ -338,6 +345,20 @@ impl Forms {
         }
         let i = self.crowns.binary_search_by_key(&key, |s| s.source.key).ok()?;
         Some(Measured::Crown(self.crowns[i].clone()))
+    }
+
+    /// The survey boxes of planned buildings that come near a box, with room for the steps before a street door.
+    /// Keys ascend by their west side first, so only a strip of the city is read.
+    pub(super) fn planned(&self, low: [i32; 2], high: [i32; 2]) -> impl Iterator<Item = [[i32; 2]; 2]> + '_ {
+        let west = |p: &PlanRecord| building_rules::bounds(p.key).map_or(i32::MIN, |(at, _)| at[0]);
+        // No outline is wider than a key can say.
+        let from = self.plans.partition_point(|p| west(p) < low[0] - OUT - 2047);
+        let to = self.plans.partition_point(|p| west(p) <= high[0] + OUT);
+        self.plans[from..to].iter().filter_map(move |p| {
+            let (at, size) = building_rules::bounds(p.key)?;
+            let box_ = [at.map(|v| v - OUT), [0, 1].map(|i| at[i] + size[i] + OUT)];
+            (0..2).all(|i| box_[0][i] <= high[i] && box_[1][i] >= low[i]).then_some(box_)
+        })
     }
 
     pub(super) fn heap_bytes(&self) -> usize {
@@ -486,7 +507,7 @@ impl Pack {
             let rooms = forms
                 .plan(key)
                 .and_then(|row| Rooms::fit(self, b, row))
-                .filter(|rooms| roof.as_ref().is_none_or(|r| r.clears(&rooms.plan)))
+                .filter(|rooms| !matches!(&roof, Some(Measured::Crown(c)) if !rooms.clears(c)))
                 .map(Box::new);
             if let Some(floor) = rooms.as_ref().and_then(|r| r.plan.floor_y(0)) {
                 self.lowest_floor = Some(self.lowest_floor.map_or(floor, |low| low.min(floor)));
@@ -524,18 +545,27 @@ pub fn check_building_tile() -> i32 {
         let Some(mut pack) = pack::read(&st.room.borrow()) else { return -1 };
         pack.apply_placement(&landmarks::lot_lines());
         let mut forms = st.forms.borrow_mut();
-        let mut tile = std::collections::BTreeSet::new();
-        for b in &pack.buildings {
+        let mut tile = std::collections::BTreeMap::new();
+        for b in pack.buildings {
             if b.has_rooms() && b.over_tunnel() {
                 return -1;
             }
             let key = crate::houses::record::key(b.low, b.high);
-            // The same key may carry both a measured roof and a plan.
-            for (room, selected, applied) in [
-                (false, forms.roof(key).is_some(), b.tower().is_some() || b.crown().is_some()),
-                (true, forms.plan(key).is_some(), b.has_rooms()),
-            ] {
-                if selected && (!applied || !tile.insert((key, room))) {
+            // A measured roof and a plan can share a key. All copies of the
+            // roof use one shape. The stair and door are fitted per copy,
+            // so the builder must compare the actual results too.
+            if forms.roof(key).is_some()
+                && ((b.tower().is_none() && b.crown().is_none()) || tile.insert((key, false), None).is_some())
+            {
+                return -1;
+            }
+            if forms.plan(key).is_some() {
+                let Some(mut rooms) = b.form.and_then(|form| form.rooms) else { return -1 };
+                rooms.door.for_comparison(b.first);
+                let id = (key, true);
+                if forms.checked.get(&id).is_some_and(|old| old.as_deref() != Some(&rooms))
+                    || tile.insert(id, Some(rooms)).is_some()
+                {
                     return -1;
                 }
             }
