@@ -4132,14 +4132,17 @@ pub fn top(x: i32, z: i32) -> Kind {
     if STATE.with(|st| st.tunnels.borrow().on_surface(x, z)) {
         return kind(ASPHALT, OWN);
     }
+    // Feet and wheels ask again each substep. Reuse the ray's column
+    // for this pack generation, with its kerb even if the ray skipped it.
     STATE.with(|st| state_with_ref(&st.packs, |packs| {
-        let c = column(packs, x, z, 1);
-        // The grass patch samples the original hillside even after a room
-        // replaces the earth. Keep the yard outside the footprint intact.
-        if material(c.ground) == GRASS && matches!(c.what, What::In(b, _, _, false) if b.has_rooms()) {
-            return kind(CONCRETE, grey(5));
-        }
-        c.ground
+        with_kept_column(packs, x, z, None, st.pack_gen.get(), |c, _| {
+            // The grass patch samples the original hillside even after a room
+            // replaces the earth. Keep the yard outside the footprint intact.
+            if material(c.ground) == GRASS && matches!(c.what, What::In(b, _, _, false) if b.has_rooms()) {
+                return kind(CONCRETE, grey(5));
+            }
+            c.ground
+        })
     }))
 }
 

@@ -2398,6 +2398,25 @@ fn pavement_contact_does_not_snap_down_at_a_rounding_boundary() {
 }
 
 #[test]
+fn pavement_contact_keeps_the_column_but_resamples_the_grade() {
+    use crate::bodies::stats::column_builds;
+    reset();
+    STATE.with(|s| *s.room.borrow_mut() = pack());
+    assert_eq!(load(), 1);
+    let cell = [100, ground(100, 118) + 1, 118];
+    let height = |f| road::profile_on(road::PAVING, cell, f, 0.5).unwrap().0;
+    let start = height(0.1);
+    let built = column_builds();
+    assert!((height(0.9) - start - 0.16).abs() < 0.001);
+    assert_eq!(height(0.1), start);
+    assert_eq!(column_builds(), built, "a wheel on the same slab rebuilt the column");
+    bump_public_gen();
+    assert_eq!(height(0.1), start);
+    assert_eq!(column_builds(), built.wrapping_add(1), "a new pack must renew the column");
+    reset();
+}
+
+#[test]
 fn pavement_contact_reproduces_a_grade_and_respects_live_cells_and_origins() {
     reset();
     STATE.with(|s| *s.room.borrow_mut() = pack());
