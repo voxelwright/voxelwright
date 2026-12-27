@@ -302,8 +302,7 @@ impl Survey {
     }
 
     // A crown has one broad deck. Find the most populated two-metre
-    // interval and keep its median near the centre of that interval. This
-    // keeps the survey line when the parapet and the field differ slightly.
+    // interval and anchor its height to the densest measured deck within it.
     fn crown_level(&self, indices: &[usize]) -> Result<(i32, i32)> {
         let mut y: Vec<_> = indices.iter().map(|&i| i32::from(self.heights[i])).collect();
         y.sort_unstable();
@@ -320,12 +319,26 @@ impl Survey {
             return Err("no dominant crown level");
         }
         let band = &y[best];
-        // Do not shift an otherwise flat deck more than 30 cm to
-        // accommodate plant or coping on the edge of the interval.
-        let median = band[band.len() / 2];
-        let top = median
-            .clamp(band[band.len() - 1] - 10, band[0] + 10)
-            .clamp(median - 3, median + 3);
+        // A parapet or sparse plant near the edge of the interval must
+        // not pull a broad level roof up. Prefer the median of a tight
+        // (±30 cm) cluster when it covers at least half of this band.
+        let mut deck = 0..0;
+        let mut start = 0;
+        for end in 0..band.len() {
+            while band[end] - band[start] > 6 {
+                start += 1;
+            }
+            if end + 1 - start > deck.len() {
+                deck = start..end + 1
+            }
+        }
+        let mid = band[band.len() / 2];
+        let top = if deck.len() * 2 >= band.len() {
+            let measured = band[deck.start + deck.len() / 2];
+            mid.clamp(measured - 2, measured + 2)
+        } else {
+            mid
+        };
         if y[y.len() / 10] < top - 35 {
             return Err("lower roof beneath crown");
         }
@@ -496,17 +509,23 @@ impl Survey {
         // Do not lose a real shaft by averaging it into a wide deck.
         // An entire 2 x 2 m patch wrong by five metres is a different mass.
         if crown {
-            let mut missed = vec![false; self.heights.len()];
+            let mut missed = vec![0; self.heights.len()];
             for &i in &indices {
-                missed[i] = (predict(&tiers, self.centre(i)) - i32::from(self.heights[i])).abs() >= 50;
+                missed[i] = (predict(&tiers, self.centre(i)) - i32::from(self.heights[i])).abs();
             }
             for &i in &indices {
-                if missed[i]
-                    && i % self.width + 4 <= self.width
-                    && i + 3 * self.width + 4 <= missed.len()
-                    && (0..4).all(|j| missed[i + j * self.width..i + j * self.width + 4].iter().all(|v| *v))
-                {
-                    return Err("missing structural step");
+                for (side, error) in [(4, 50), (8, 20)] {
+                    if missed[i] >= error
+                        && i % self.width + side <= self.width
+                        && i + (side - 1) * self.width + side <= missed.len()
+                        && (0..side).all(|j| {
+                            missed[i + j * self.width..i + j * self.width + side]
+                                .iter()
+                                .all(|&v| v >= error)
+                        })
+                    {
+                        return Err("missing structural step");
+                    }
                 }
             }
         }
@@ -722,7 +741,7 @@ mod tests {
         let t = s.fit(true).unwrap();
         assert!(t[0].ring.is_empty());
         assert_eq!(t.len(), 2);
-        assert!((570..=573).contains(&t[0].top));
+        assert_eq!(t[0].top, 570);
         assert_eq!(t[1].top, 602);
     }
 
@@ -739,5 +758,14 @@ mod tests {
         let other = vec![vec![[160, -160], [200, -160], [200, 160], [160, 160]]];
         s.validate(&[other]).unwrap();
         assert_eq!(s.fit(false).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn parapet_does_not_raise_a_measured_level() {
+        let mut s = grid(square(160), |x, z| if x.abs().max(z.abs()) >= 270 { 515 } else { 500 });
+        s.validate(&[]).unwrap();
+        let t = s.fit(true).unwrap();
+        assert_eq!(t.len(), 1);
+        assert_eq!(t[0].top, 500);
     }
 }
