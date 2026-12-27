@@ -651,6 +651,14 @@ pub extern "C" fn bay_roof_kind(pack_idx: i32, bldg_idx: i32) -> i32 {
     bay::roof_kind(pack_idx, bldg_idx)
 }
 
+/// Bounds x0,z0,x1,z1 then gable eave,ridge,cx,cz,nx,nz,slope,offset,depth.
+/// Heights and positions are absolute cells. NaN for absent or unsupported fields.
+#[cfg(feature = "offline-tools")]
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_roof_section(pack_idx: usize, bldg_idx: usize, field: u32) -> f64 {
+    bay::roof_section(pack_idx, bldg_idx, field)
+}
+
 /// Diagnostic: cells the parapet of a fitted flat roof rises (`0` = no ring, #1108), or `-1` for any other building.
 #[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]

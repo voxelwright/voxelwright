@@ -472,6 +472,7 @@ export interface CoreOfflineExports {
   sector_top8(cx: number, cz: number, sub: number, below: number): number
   bay_roofs(on: number): void
   bay_roof_kind(pack_idx: number, bldg_idx: number): number
+  bay_roof_section(pack_idx: number, bldg_idx: number, field: number): number
   bay_roof_parapet(pack_idx: number, bldg_idx: number): number
   bay_roof_boxes(pack_idx: number): number
   hero_faces(sort: number, step: number, u: number, y: number, w: number, nu: number, ny: number, nw: number): number
