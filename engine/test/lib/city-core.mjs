@@ -35,5 +35,5 @@ export async function openCity(dist, bytes) {
     tally.went += forget(core, -1)
     return !holds(core, x, z, x + 1, z + 1, 1) && core.bay_room_floor(x, z) === -2147483648
   }
-  return { core, stream, releaseLanding, tally, source, rules: held.rules }
+  return { core, stream, releaseLanding, tally, source, held }
 }
