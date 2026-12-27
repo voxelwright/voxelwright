@@ -1,5 +1,5 @@
 // What every trace shares: the deps it is built from, visibility packing, trace params, trees and fine cells (#1603: split from march-trace.ts).
-import { pagedLeafWgsl } from '../paged-bricks-wgsl.ts'
+import { pagedKindBody, pagedLeafWgsl } from '../paged-bricks-wgsl.ts'
 import { WALL_PACK_WGSL } from '../wall-surface.ts'
 import type { World } from '../world.ts'
 
@@ -374,31 +374,39 @@ fn pagedSurfaceHitAt(c: vec3i, L: u32) -> vec2u {
 fn pagedSurfaceAt(c: vec3i, L: u32) -> u32 {
   return pagedSurfaceHitAt(c, L).x;
 }
-fn kindExactAt(c: vec3i, L: u32) -> u32 {
+${exactKindWgsl(false)}
+`
+
+// Quarter probes need both the exact whole kind and the fine word at the same address.
+// Every early return, including a uniform mid or leaf, has no fine word.
+function exactKindWgsl(paired: boolean) {
+  const plain = (kind: string) => paired ? `vec2u(${kind}, 0u)` : kind
+  return /* wgsl */ `fn ${paired ? 'quarterLookup' : 'kindExactAt'}(c: vec3i, L: u32) -> ${paired ? 'vec2u' : 'u32'} {
   let entry = sectorOf(c, L);
-  if (entry == 0u) { return 0u; }
-  if ((entry & UNIFORM) != 0u) { return entry & 0xffffu; }
+  if (entry == 0u) { return ${plain('0u')}; }
+  if ((entry & UNIFORM) != 0u) { return ${plain('entry & 0xffffu')}; }
   let rootLo = pool[entry]; let rootHi = pool[entry + 1u];
   let cm = vec3u(c >> vec3u(4u)) & vec3u(3u);
   let rbit = cm.x + 4u * cm.z + 16u * cm.y;
-  if (!has(rootLo, rootHi, rbit)) { return 0u; }
+  if (!has(rootLo, rootHi, rbit)) { return ${plain('0u')}; }
   let mid = entry + (pool[entry + 2u] & 0xfffffu) + 4u * before(rootLo, rootHi, rbit);
   let mInfo = pool[mid + 3u];
-  if ((mInfo & UNIFORM) != 0u) { return mInfo & 0xffffu; }
+  if ((mInfo & UNIFORM) != 0u) { return ${plain('mInfo & 0xffffu')}; }
   let cl = vec3u(c >> vec3u(2u)) & vec3u(3u);
   let midLo = pool[mid]; let midHi = pool[mid + 1u];
   let mbit = cl.x + 4u * cl.z + 16u * cl.y;
-  if (!has(midLo, midHi, mbit)) { return 0u; }
+  if (!has(midLo, midHi, mbit)) { return ${plain('0u')}; }
   let leaf = leafNode(entry + (pool[mid + 2u] & 0xfffffu), before(midLo, midHi, mbit));
   let lInfo = pool[leaf + 3u];
-  if ((lInfo & UNIFORM) != 0u) { return lInfo & 0xffffu; }
+  if ((lInfo & UNIFORM) != 0u) { return ${plain('lInfo & 0xffffu')}; }
   let leafLo = pool[leaf]; let leafHi = pool[leaf + 1u];
   let cc = vec3u(c) & vec3u(3u);
   let cell = cc.x + 4u * cc.z + 16u * cc.y;
-  if (!has(leafLo, leafHi, cell)) { return 0u; }
-  return pagedKind(leaf, cell);
+  if (!has(leafLo, leafHi, cell)) { return ${plain('0u')}; }
+${paired ? pagedKindBody('pool', true) : '  return pagedKind(leaf, cell);'}
+}`
 }
-`
+export const QUARTER_LOOKUP = exactKindWgsl(true)
 
 /** What a ray that met a cell of finer cells finds inside it: one of them, or where it leaves. */
 const FINE_CELL_WGSL = /* wgsl */ `

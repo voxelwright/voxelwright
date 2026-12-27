@@ -1,3 +1,4 @@
+import { QUARTER_LOOKUP } from './march-trace/common.ts'
 import { WALL_AT, WALL_SIDE, WALL_WORDS } from './wall-surface.ts'
 
 // The quarter cells of a whole building (#2580) drawn on the grid they were told in. The world holds them on its own grid,
@@ -15,12 +16,14 @@ export const HOUSE_GRID = 12
 
 export const HOUSE_SURFACE = /* wgsl */ `
 // Whether a quarter of a cell of level \`L\` holds anything. \`q\` counts quarters from the corner of the level's box.
+${QUARTER_LOOKUP}
 fn quarterIn(q: vec3i, L: u32) -> bool {
   let c = q >> vec3u(2u);
-  let whole = kindExactAt(c, L);
+  let data = quarterLookup(c, L);
+  let whole = data.x;
   if (whole == 0u) { return false; }
   if ((whole & 64u) == 0u) { return true; }
-  let word = fineWord(sectorOf(c, L), c);
+  let word = data.y;
   if (word == 0u) { return true; }
   let side = select(4, 8, (word >> 31u) != 0u);
   let sub = (q & vec3i(3)) * (side / 4);
@@ -29,11 +32,10 @@ fn quarterIn(q: vec3i, L: u32) -> bool {
 }
 fn quarterHeld(q: vec3i) -> bool { return quarterIn(q - g.level[0].cells * 4, 0u); }
 // What it holds, 0 for air.
-fn quarterKind(q: vec3i, L: u32) -> u32 {
-  let c = q >> vec3u(2u);
-  let whole = kindExactAt(c, L);
+fn quarterKind(q: vec3i, data: vec2u) -> u32 {
+  let whole = data.x;
   if ((whole & 64u) == 0u) { return whole; }
-  let word = fineWord(sectorOf(c, L), c);
+  let word = data.y;
   if (word == 0u) { return whole; }
   let block = leafFineBlock(word);
   let side = select(4, 8, (word >> 31u) != 0u);
@@ -59,9 +61,16 @@ fn paneOut(rd: vec3f, leave: f32, L: u32) -> f32 {
   var at = leave;
   var out = leave;
   var air = 0;
+  var lastCell: vec3i;
+  var data: vec2u;
   for (var i = 0; i < 20; i++) {
     let q = floor(q0 + rd * (at * by));
-    let kind = quarterKind(vec3i(q), L);
+    let cell = vec3i(q) >> vec3u(2u);
+    if (i == 0 || any(cell != lastCell)) {
+      data = quarterLookup(cell, L);
+      lastCell = cell;
+    }
+    let kind = quarterKind(vec3i(q), data);
     let side = (q + ahead - q0) * k;
     at = max(min(side.x, min(side.y, side.z)), at) + 0.002 / by;
     if (windowGlass(kind)) { out = at; air = 0; continue; }

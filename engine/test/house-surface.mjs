@@ -9,6 +9,7 @@
 // what the picture must show: the face of the solid, where the solid is. Without `houseHit` (the picture before) it must fail.
 import { createServer } from 'node:http'
 import { CHROME, launchChrome } from './kit.mjs'
+import { QUARTER_LOOKUP, fineCellWgsl, treeCommonWgsl } from '../page/march-trace/common.ts'
 import { HOUSE_GRID, HOUSE_SURFACE } from '../page/house-surface.ts'
 import { WALL_AT, WALL_SIDE, WALL_WORDS } from '../page/wall-surface.ts'
 
@@ -85,20 +86,26 @@ struct G { eye: vec3f, sea: f32, fog: vec4f, fogTint: vec4f, to: vec3f, pixel: f
 const UNIFORM = 0x80000000u;
 fn windowGlass(kind: u32) -> bool { return (kind & 15u) == ${GLASS}u; }
 fn cellAt(c: vec3i) -> u32 { return u32(c.x + ${N} * (c.z + ${N} * c.y)); }
-fn sectorOf(c: vec3i, L: u32) -> u32 { return 0u; }
-fn fineWord(s: u32, c: vec3i) -> u32 { return cellAt(c) + 1u; }
 fn leafFineBlock(w: u32) -> u32 { return (w - 1u) * 3u; }
-fn kindExactAt(c: vec3i, L: u32) -> u32 {
-  if (any(c < vec3i(0)) || any(c >= vec3i(${N}))) { return 0u; }
+var<private> lastCellRead: vec3i;
+var<private> reads: u32;
+var<private> repeated: bool;
+fn quarterLookup(c: vec3i, L: u32) -> vec2u {
+  repeated = repeated || (reads != 0u && all(lastCellRead == c));
+  lastCellRead = c;
+  reads++;
+  if (any(c < vec3i(0)) || any(c >= vec3i(${N}))) { return vec2u(0u); }
   let k = cellAt(c) * 3u;
-  return select(0u, 64u | (pool[k + 2u] & 0xffffu), (pool[k] | pool[k + 1u]) != 0u);
+  let kind = select(0u, 64u | (pool[k + 2u] & 0xffffu), (pool[k] | pool[k + 1u]) != 0u);
+  return vec2u(kind, cellAt(c) + 1u);
 }
+fn kindExactAt(c: vec3i, L: u32) -> u32 { return quarterLookup(c, L).x; }
 fn unpackFace(i: u32) -> vec3f {
   if (i == 1u) { return vec3f(1, 0, 0); } if (i == 2u) { return vec3f(-1, 0, 0); }
   if (i == 3u) { return vec3f(0, 1, 0); } if (i == 4u) { return vec3f(0, -1, 0); }
   if (i == 5u) { return vec3f(0, 0, 1); } return vec3f(0, 0, -1);
 }
-${HOUSE_SURFACE}
+${HOUSE_SURFACE.replace(QUARTER_LOOKUP, '')}
 @compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) id: vec3u) {
   let at = (vec2f(id.xy) + 0.5) / ${RAYS}.0 * 2.0 - 1.0;
   let rd = normalize(g.to + g.right.xyz * at.x * 5.5 + vec3f(0.0, at.y * 5.5, 0.0) - g.eye);
@@ -121,7 +128,10 @@ ${HOUSE_SURFACE}
   outs[k + 1u] = vec4f(houseHit(rd, t, face), f32(face), abs(looks.x) + 2.0 * abs(looks.z));
   // Through the pane: how many cells of glass a ray has before it on the way, and how many are left past \`paneOut\`.
   let first = min(next.x, min(next.y, next.z)) + 0.0003;
+  reads = 0u;
+  repeated = false;
   let past = paneOut(rd, first, 0u);
+  let redundant = repeated || reads == 0u;
   var cells = 0.0;
   var left = 0.0;
   var gap = 0.0;
@@ -139,8 +149,52 @@ ${HOUSE_SURFACE}
     else if (next.y < next.z) { next.y += per.y; c.y += way.y; }
     else { next.z += per.z; c.z += way.z; }
   }
-  outs[k + 2u] = vec4f(cells, left, gap, 0.0);
+  outs[k + 2u] = vec4f(cells, left, gap, f32(redundant));
 }`
+
+// Compare the paired lookup to the two existing readers, including exact uniform kinds and
+// low and high leaf mask words. One wrapped sector at x=-1 has fine data at bits 3 and 63.
+function lookupCases() {
+  const top = new Uint32Array(66), pool = new Uint32Array(300)
+  top[64] = 0b1111
+  top[0] = 32
+  top[1] = 0x8000004b
+  top[2] = 0x80000000
+  // A mixed mid and a uniform mid. The mixed one points to three different leaf records.
+  pool.set([0b11, 0, 4, 0], 32)
+  pool.set([0b111, 0, 0x80010, 0], 36)
+  pool.set([0, 0, 0, 0x80001248], 40)
+  pool[48] = 52
+  pool.set([60, 66, 72], 52)
+  pool.set([0b1011, 0x80000000, 0, 0, 11 << 16, 20], 60)
+  pool.set([0, 0, 0, 0x8000a04b, 0, 0], 66)
+  pool.set([1, 0, 0, 0x314b, 0, 0], 72)
+  // Side records for a color override and fine blocks with four and eight subcells per axis.
+  pool.set([0b1001, 0x80000000, 0x20000083, 0x80000070, 0xc0000080], 80)
+  const cells = [
+    [-65, 0, 0], [-64, 0, 0], [0, 0, 0], [64, 0, 0], [192, 0, 0],
+    [-48, 0, 0], [-32, 0, 0], [-60, 0, 0], [-56, 0, 0], [-52, 0, 0],
+    [-62, 0, 0], [-63, 0, 0], [-61, 0, 0], [-61, 3, 3],
+  ]
+  const code = /* wgsl */ `
+struct Level { boxMin: vec3f, boxSize: vec3f, cells: vec3i, wrap: vec3u, reach: u32, scale: f32 }
+struct G { level: array<Level,1> }
+var<private> g: G;
+@group(0) @binding(0) var<storage,read> top: array<u32>;
+@group(0) @binding(1) var<storage,read> pool: array<u32>;
+@group(0) @binding(2) var<storage,read_write> result: array<vec4u>;
+${treeCommonWgsl({ options: { grid: [4, 4, 4] }, stride: 83 })}
+${fineCellWgsl(16).FINER}
+${QUARTER_LOOKUP}
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+  g.level[0].reach = 0x80000001u;
+  g.level[0].wrap = vec3u(1,0,0);
+  let c = array(${cells.map(c => 'vec3i(' + c.join(',') + ')').join(',')})[id.x];
+  result[id.x] = vec4u(quarterLookup(c, 0u), kindExactAt(c, 0u), fineWord(sectorOf(c, 0u), c));
+}`
+  return { shader: code, top: [...top], pool: [...pool], count: cells.length }
+}
 
 const scenes = [-9.45, 9.45, 31, 3].flatMap((d) => [scene(d, 0), scene(d, -1), scene(d, 1), scene(d, 0.3, true), ...[1, 2].flatMap((thick) => [scene(d, 0.5, true, thick), scene(d, 1.4, false, thick)])])
 const server = createServer((_, res) => { res.setHeader('content-type', 'text/html'); res.end('<!doctype html><title>house</title>') })
@@ -149,30 +203,48 @@ const browser = await launchChrome({ ...CHROME, args: [...(CHROME.args ?? []), '
 try {
   const page = await browser.newPage()
   await page.goto(`http://127.0.0.1:${server.address().port}/`)
-  for (const s of scenes) {
-    const outs = await page.evaluate(async ({ shader, pool, words, first, head, eye, aim, along, rays }) => {
-      const device = globalThis.device ??= await (await navigator.gpu.requestAdapter()).requestDevice()
-      const module = device.createShaderModule({ code: shader })
-      const errors = (await module.getCompilationInfo()).messages.filter((m) => m.type === 'error')
-      if (errors.length) throw new Error(errors.map((m) => `${m.lineNum}: ${m.message}`).join('\n'))
-      const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'main' } })
-      const make = (data, usage) => { const b = device.createBuffer({ size: data.byteLength, usage: usage | GPUBufferUsage.COPY_DST }); device.queue.writeBuffer(b, 0, data); return b }
+  const dispatch = (args) => page.evaluate(async ({ shader, pool, words, first, head, eye, aim, along, rays, top, count }) => {
+    const device = globalThis.device ??= await (await navigator.gpu.requestAdapter()).requestDevice()
+    const module = device.createShaderModule({ code: shader })
+    const errors = (await module.getCompilationInfo()).messages.filter((m) => m.type === 'error')
+    if (errors.length) throw new Error(errors.map((m) => `${m.lineNum}: ${m.message}`).join('\n'))
+    const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'main' } })
+    const make = (data, usage) => { const b = device.createBuffer({ size: data.byteLength, usage: usage | GPUBufferUsage.COPY_DST }); device.queue.writeBuffer(b, 0, data); return b }
+    const size = top ? count * 16 : rays * rays * 48
+    const out = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
+    const read = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+    const buffers = []
+    if (top) {
+      buffers.push(make(new Uint32Array(top), GPUBufferUsage.STORAGE))
+    } else {
       const g = new Float32Array(28); g[23] = 1; g.set(eye); g.set([...aim, 1e-4], 12); g.set(along, 16)
       const field = new Float32Array(head[4]); field.set(head.slice(0, 4), head[5]); field.set(words, first)
-      const size = rays * rays * 48
-      const out = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
-      const read = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
-      const buffers = [make(g, GPUBufferUsage.UNIFORM), make(field, GPUBufferUsage.STORAGE), make(new Uint32Array(pool), GPUBufferUsage.STORAGE), out]
-      const enc = device.createCommandEncoder(), pass = enc.beginComputePass()
-      pass.setPipeline(pipeline)
-      pass.setBindGroup(0, device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: buffers.map((buffer, binding) => ({ binding, resource: { buffer } })) }))
-      pass.dispatchWorkgroups(rays / 8, rays / 8); pass.end()
-      enc.copyBufferToBuffer(out, 0, read, 0, size); device.queue.submit([enc.finish()])
-      await read.mapAsync(GPUMapMode.READ)
-      const got = Array.from(new Float32Array(read.getMappedRange()))
-      for (const b of [...buffers, read]) b.destroy()
-      return got
-    }, {
+      buffers.push(make(g, GPUBufferUsage.UNIFORM), make(field, GPUBufferUsage.STORAGE))
+    }
+    buffers.push(make(new Uint32Array(pool), GPUBufferUsage.STORAGE), out)
+    const enc = device.createCommandEncoder(), pass = enc.beginComputePass()
+    pass.setPipeline(pipeline)
+    pass.setBindGroup(0, device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: buffers.map((buffer, binding) => ({ binding, resource: { buffer } })) }))
+    if (top) pass.dispatchWorkgroups(count)
+    else pass.dispatchWorkgroups(rays / 8, rays / 8)
+    pass.end()
+    enc.copyBufferToBuffer(out, 0, read, 0, size); device.queue.submit([enc.finish()])
+    await read.mapAsync(GPUMapMode.READ)
+    const got = Array.from(top ? new Uint32Array(read.getMappedRange()) : new Float32Array(read.getMappedRange()))
+    for (const b of [...buffers, read]) b.destroy()
+    return got
+  }, args)
+  const pairs = await dispatch(lookupCases())
+  const expected = [
+    [0, 0], [0x832b, 0], [0x4b, 0], [0, 0], [0, 0],
+    [0x1248, 0], [0, 0], [0xa04b, 0], [0x314b, 0], [0, 0],
+    [0, 0], [11, 0], [0x4b, 0x40000070], [0x4b, 0xc0000080],
+  ]
+  check(expected.every(([kind, word], i) => pairs[i * 4] === kind && pairs[i * 4 + 1] === word &&
+    pairs[i * 4 + 2] === kind && pairs[i * 4 + 3] === word), 'paired kind and fine word match separate readers in all 14 cells')
+  let badWalks = 0
+  for (const s of scenes) {
+    const outs = await dispatch({
       shader, pool: Array.from(s.pool), words: s.words, eye: s.eye, aim: s.aim, along: s.along, rays: RAYS,
       // The planes start 5,000 words in; the grids and their count lie just before them.
       first: WALL_AT + 5000 - s.words.length, head: [0, 0, WALL_SIDE, 5000, WALL_AT + WALL_WORDS, WALL_AT],
@@ -183,6 +255,7 @@ try {
       for (let i = 0; i < outs.length; i += 12) {
         const face = outs[i + 6]
         if (!outs[i + 3] || face === 3 || face === 4) continue
+        badWalks += outs[i + 11]
         met.all++; met.sheet += outs[i + 7] === 2; met.raw += face >= 5; met.more += outs[i + 8] > 4 || outs[i + 10] > 0.5; met.stuck += outs[i + 9] > 0
       }
       const pct = (v) => `${(100 * v / met.all).toFixed(1)}%`
@@ -219,6 +292,7 @@ try {
     check(count.all > 3000 && share(count.facing) >= BOUNDS.facing && share(count.place) >= BOUNDS.place && share(count.raw) < BOUNDS.facing,
       `${s.name}: ${pct(count.facing)} of ${count.all} rays face as told (min ${BOUNDS.facing * 100}%), ${pct(count.place)} within 1 cm (min ${BOUNDS.place * 100}%); as cells ${pct(count.raw)}`)
   }
+  check(badWalks === 0, 'every pane walk reads its first cell and reuses consecutive probes of the same cell')
 } finally {
   await browser.close()
   server.close()
