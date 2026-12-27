@@ -450,6 +450,14 @@ class ArchitecturalMappingTests(unittest.TestCase):
         foot, ground = bh.sample_lot_ground(lot["corner"], lot["along"], lot["back"], lot["width_cells"], lot["depth_cells"], lambda x, z: float(base), streets=lot["streets"])
         return bh.map_house_record(bld, outline, lot, foot, ground, obs_row=obs_row, view_files=view_files, mode=mode, min_views=1)
 
+    def test_corner_stoop_requests_windows_without_changing_the_ground_use(self):
+        verts = make_rect_verts(518000, 668000, 120, 180, street_sides=("front", "left"), eave_abs=576)
+        rec, _ = self._fit_and_map(
+            3, verts=verts, year_built=1898, era="to-1906", use="house", units=1, storeys_assessor=2,
+            storeys_measured=2, eave_m=7.6, width_m=7.6, place_categories=[], registered_naics=[],
+        )
+        self.assertEqual((rec["trade"], rec["floors"], rec.get("sideGround")), ("stoop", 1, "windows"))
+
     def test_all_five_styles_and_all_five_trades_from_general_rules(self):
         # 1. BrickCommercial + cafe (via place_categories)
         rec_brick, _ = self._fit_and_map(

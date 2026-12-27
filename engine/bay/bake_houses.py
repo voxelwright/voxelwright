@@ -2170,7 +2170,7 @@ def map_house_record(
             elif trade_name == "lobby" and total_floors <= 3:
                 side_ground = "windows"
             elif trade_name in ("garages", "stoop") and total_floors >= 2:
-                side_ground = "garages"
+                side_ground = "windows" if trade_name == "stoop" else "garages"
             elif trade_name in ("grocery", "cafe") and (tile_shop or bool(facts.get("place_categories"))):
                 side_ground = "shop"
 

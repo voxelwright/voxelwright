@@ -20,6 +20,7 @@ mod common;
 mod edwardian;
 mod fittings;
 mod furniture;
+mod garage_front;
 mod goods;
 mod lettering;
 mod modern_flat;

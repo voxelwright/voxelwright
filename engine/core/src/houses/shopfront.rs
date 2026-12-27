@@ -1,21 +1,6 @@
 //! The front and side of an explicitly furnished shop share the room and the grade under its openings.
 use super::*;
 
-/// Include the ends and every grade break. A narrow crest between the ends
-/// can be the closest point to the hem of the shade.
-fn grade(site: &Site, side: usize, mid: f32, half: f32) -> [f32; 2] {
-    let len = if side == FRONT { site.width } else { site.depth };
-    let mut low = f32::INFINITY;
-    let mut high = f32::NEG_INFINITY;
-    for k in 0..KNOTS {
-        let t = f32::from(len) * k as f32 / (KNOTS - 1) as f32;
-        let y = site.ground(side, t.clamp(mid - half, mid + half));
-        low = low.min(y);
-        high = high.max(y);
-    }
-    [low, high]
-}
-
 fn paint(p: &Paint, usage: ShopUse, idx: usize) -> Paint {
     // Carry the leather or the folded cloth in the room out to the street.
     let hue = usage.hue(idx);
@@ -72,7 +57,7 @@ impl Front {
         // Whole-cell ends keep the anchors behind the entire shade. Leave
         // at least 20 cm of each return pier bare.
         let half = ((z - a) / 8 + 1) * 4;
-        let [_, high] = grade(site, FRONT, f32::from(mid), f32::from(half));
+        let [_, high] = site.opening_grade(FRONT, mid, half);
         // The live fixings sample the cell immediately below the rail.
         // Round up so that row stays in the backing on a sloping front.
         let minimum = (self.head + 6).max(high.ceil() as i16 + 88 + DROP);
@@ -140,9 +125,8 @@ pub(super) fn side(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, sit
         for i in 0..bays {
             let o = start + pitch * i + width / 2;
             // Include every grade break under the projecting sill and canopy.
-            let half = f32::from(width / 2 + 4);
             let mid = f32::from(o);
-            let [low, high] = grade(site, side, mid, half);
+            let [low, high] = site.opening_grade(side, o, width / 2 + 4);
             let grade = high.ceil() as i16;
             let sill = (floor + 22).max(grade + 16);
             let head = cap.min(floor + 112);
