@@ -111,9 +111,14 @@ fn fit_line(verts: &mut [[i32; 3]], line: &LotLine, shop_lengths: Option<&[f32]>
                     t.min(u) < line.long - margin && t.max(u) > margin && d < -1.0
                 }))
             } else {
+                // Past the end of this side, a corner between two street faces
+                // belongs to the projecting bay. Do not widen it over the walk.
+                let beyond = t < -1.0 || t > line.long + 1.0;
+                let exposed = ring[i][2] & 3 == 3 && ring[(i + n - 1) % n][2] & 3 == 3;
                 // A return can run a little past the end of the shared wall. A lone
                 // corner in that extension does not establish a shared wall.
-                off.abs() > 1.0 && (-SLOT..LAP).contains(&off) && (-BESIDE..line.long + BESIDE).contains(&t)
+                !(beyond && exposed && off < 0.0)
+                    && off.abs() > 1.0 && (-SLOT..LAP).contains(&off) && (-BESIDE..line.long + BESIDE).contains(&t)
                     && (spans(t, t) || neighbours(i).iter().any(|&j| {
                         let (u, d) = at(&ring[j]);
                         (-SLOT..LAP).contains(&d) && spans(t, u)

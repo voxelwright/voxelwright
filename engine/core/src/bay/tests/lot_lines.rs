@@ -248,6 +248,36 @@ fn splayed_bays_survive_a_lap_and_a_shift_across_the_pull_limit() {
     }
 }
 
+/// An angled bay cheek can start on the party wall and end beyond its tip.
+/// Extending that outside corner to the party line widens the bay over the walk.
+#[test]
+fn an_exposed_bay_corner_does_not_expand_onto_the_sidewalk() {
+    let mut site = crate::houses::Site::level([0, 0], 0, 0);
+    site.streets = 1;
+    let [_, side, ..] = site.lot_lines();
+    for back in [false, true] {
+        let z = |d| if back { side.long as i32 - d } else { d };
+        for reverse in [false, true] {
+            let mut ring = [
+                [3, z(3), STREET], [-3, z(-6), STREET], [-24, z(-6), STREET],
+                [-30, z(4), STREET], [-66, z(4), 0], [-66, z(58), 0], [4, z(58), 0],
+            ];
+            if reverse {
+                ring.reverse();
+                let flags = ring.map(|p| p[2]);
+                for i in 0..ring.len() {
+                    ring[i][2] = flags[(i + 1) % ring.len()];
+                }
+            }
+            let mut want = ring;
+            want[0][0] = 0;
+            want[6][0] = 0;
+            assert!(draw_back(&mut ring, &side, None));
+            assert_eq!(ring, want);
+        }
+    }
+}
+
 /// A blank edge of zero length separates the windows from the party wall. It
 /// can close the slot without changing the window run, in either winding.
 #[test]
