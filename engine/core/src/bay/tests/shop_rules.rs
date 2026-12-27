@@ -273,10 +273,13 @@ fn resident_lots_match_cold_tiles_after_add_move_reject_and_remove() {
     beside.streets = 1;
     let mut moved = beside.clone();
     moved.corner[0] -= 80;
-    // Both wings can move the same wall. Each order needs its own cold control.
+    // Two wings of one source can move the same wall. Only siblings follow file order.
+    let mut independent = moved.clone();
+    independent.key = 2;
     let sections = [
         Vec::new(), houses(&[replaced]), houses(std::slice::from_ref(&beside)), houses(std::slice::from_ref(&moved)),
-        houses(&[beside.clone(), moved.clone()]), houses(&[moved, beside]),
+        houses(&[beside.clone(), moved.clone()]), houses(&[moved, beside.clone()]),
+        houses(&[beside.clone(), independent.clone()]), houses(&[independent, beside]),
     ];
     let raw = pack();
     let mut cooked = Vec::new();
@@ -298,13 +301,14 @@ fn resident_lots_match_cold_tiles_after_add_move_reject_and_remove() {
             assert_eq!(load(), 1);
             snapshot()
         };
-        let fresh = [0, 1, 2, 3, 4, 5].map(boot);
+        let fresh = [0, 1, 2, 3, 4, 5, 6, 7].map(boot);
         assert!(fresh[0].0 != fresh[1].0 && fresh[0].0 != fresh[2].0 && fresh[2].0 != fresh[3].0);
         assert!(fresh[0].1 != fresh[1].1 && fresh[2].1 != fresh[3].1);
         assert!(fresh[4].0 != fresh[5].0, "the second line must change the shared wall");
+        assert!(fresh[6].0 == fresh[4].0 && fresh[7] == fresh[6], "independent lots must fit the wall in key order");
         for start in [0, 1] {
             boot(start);
-            for index in [1, 0, 2, 3, 4, 5, 1, 2, 0] {
+            for index in [1, 0, 2, 3, 4, 5, 7, 6, 2, 7, 1, 2, 0] {
                 assert_eq!(load_sections(&[&sections[index]]), 0);
                 let (tile, cells) = snapshot();
                 assert!(tile == fresh[index].0, "resident tile differs from cold load at {index} from {start}");
@@ -384,10 +388,10 @@ fn resident_lots_skip_new_shop_uses_and_forget_recycled_tiles() {
         assert_eq!(load(), 1);
     };
     ingest(&survey);
-    assert!(lot_lines::changes(&sites).is_empty());
+    assert!(lot_lines::changes(sites.iter()).is_empty());
     let mut distant = corner();
     distant.corner[0] += 50000;
-    assert_eq!(lot_lines::changes(&[distant, sites[0].clone()]).len(), 1, "unchanged suffix was replayed");
+    assert_eq!(lot_lines::changes([&distant, &sites[0]].into_iter()).len(), 1, "unchanged suffix was replayed");
     assert_eq!(load_sections(&[&section, &request(&sites[0])]), 0);
     assert_eq!(boards(&sites[0]), ["BOUTIQUE", "SALON", "SALON"]);
     assert_eq!(drop(0, 0, 10), 0);
@@ -441,4 +445,106 @@ fn resident_lots_preserve_canopy_when_kerbs_change_after_bridge_repairs() {
     assert_eq!(load_sections(&[&houses(&[site])]), 0);
     STATE.with(|s| assert_eq!(s.packs.borrow()[0].class[k], PAVEMENT | CANOPY));
     reset();
+}
+
+#[test]
+fn adjoining_houses_share_a_column_in_source_order() {
+    // Two lots overlap by two cells. The west exterior meets the east interior finish.
+    let mut west = Site::level([1000, 4200], 0, 160);
+    west.streets = 1;
+    west.key = 1 << 63;
+    let mut east = west.clone();
+    east.corner[0] = 2780;
+    east.foot = 164;
+    east.key = 7;
+    let first = houses(std::slice::from_ref(&east));
+    let second = houses(std::slice::from_ref(&west));
+    let ordered = houses(&[east.clone(), west.clone()]);
+    let reversed = houses(&[west, east]);
+    let (x, z) = (279, 480);
+    let sample = || (ground(x, z), footing(x, z), kind_single(x, 178, z));
+    let raw = pack();
+    let mut cooked = Vec::new();
+    write_bayc(&read(&raw).unwrap(), &mut cooked);
+    let mut geometry = None;
+    for tile in [&raw, &cooked] {
+        let boot = |rules: &[u8]| {
+            reset();
+            fittings::clear();
+            assert_eq!(load_sections(&[rules]), 0);
+            STATE.with(|s| s.room.borrow_mut().clone_from(tile));
+            assert_eq!(load(), 1);
+            sample()
+        };
+        let a = boot(&first);
+        let b = boot(&second);
+        assert_ne!(a.0, b.0);
+        assert_ne!(a.1, b.1);
+        assert!(a.2 != 0 && b.2 != 0 && a.2 != b.2, "{a:?} {b:?}");
+        for both in [&ordered, &reversed] {
+            assert_eq!(boot(both), a);
+            for (rules, expected) in [(&second, b), (&reversed, a), (&ordered, a), (&first, a), (both, a)] {
+                assert_eq!(load_sections(&[rules]), 0);
+                assert_eq!(sample(), expected);
+            }
+            let mut sector = Scratch::new();
+            sector.start(x / 64, 2, z / 64, 0);
+            make_base(&mut sector);
+            for y in 128..192 {
+                assert_eq!(sector.cells[at(x as usize % 64, y as usize % 64, z as usize % 64)], kind_single(x, y, z));
+            }
+            // Compare the entire wall sector and the fine trim at the front of the same join.
+            let mut front = Scratch::new();
+            front.finer = true;
+            front.start(x / 64, 2, 420 / 64, 0);
+            make_base(&mut front);
+            assert!(!front.fine.is_empty());
+            let built = (sector.cells, front.cells, front.fine_of, front.fine);
+            if let Some(expected) = &geometry {
+                assert!(&built == expected, "changing the file order or tile encoding changed the geometry");
+            } else {
+                geometry = Some(built);
+            }
+        }
+
+        // An authored deck cuts through that same wall cell.
+        boot(&[]);
+        assert_eq!(landmarks::load(&landmarks::a_bridge(37).encode_lnd1()), 1);
+        assert_eq!(hero(37, x, z, 129, 0), 1);
+        let deck = kind_single(x, 178, z);
+        assert!(deck != 0 && deck != a.2 && deck != b.2);
+        assert_eq!(load_sections(&[&reversed]), 0);
+        assert_eq!(kind_single(x, 178, z), deck);
+    }
+    reset();
+    fittings::clear();
+}
+
+#[test]
+fn adjoining_houses_keep_shop_and_wing_indices_in_file_order() {
+    reset();
+    fittings::clear();
+    let mut shop = corner();
+    shop.key = 9;
+    let mut wing = shop.clone();
+    wing.corner[0] += 4000;
+    let mut other = corner();
+    other.corner[0] += 8000;
+    let sites = [wing, other, shop];
+    assert_eq!(load_sections(&[&houses(&sites), &request(&sites[2])]), 0);
+    assert_eq!(boards(&sites[2]), ["BOUTIQUE", "SALON", "SALON"]);
+    assert_eq!(boards(&sites[0]).len(), 3);
+    assert_eq!(boards(&sites[0]), boards(&sites[1]));
+    assert_ne!(boards(&sites[0]), boards(&sites[2]));
+    for (i, site) in sites.iter().enumerate() {
+        assert_eq!(crate::whole_house(i, 0), f64::from(landmarks::HOUSES) + i as f64);
+        assert_eq!(crate::whole_house(i, 1), f64::from(site.corner[0] / 10));
+    }
+    assert!(crate::whole_house(3, 0).is_nan());
+    STATE.with(|s| {
+        let indices: Vec<_> = s.heroes.borrow().iter().map(|h| h.sort - landmarks::HOUSES).collect();
+        assert_eq!(indices, [1, 0, 2]);
+    });
+    reset();
+    fittings::clear();
 }

@@ -319,10 +319,17 @@ pub fn load_rules() -> i32 {
     } else {
         None
     };
-    let changed = lot_lines::changes(&sites);
+    // Register in file order for whole_house, fitted shops and sibling identities.
+    // Place after authored landmarks, lowest survey key first at a shared edge.
+    // The stable sort keeps each source's wings in their original sequence.
+    let mut order: Vec<_> = (0..sites.len()).collect();
+    order.sort_by_key(|&i| sites[i].key);
+    let changed = lot_lines::changes(order.iter().map(|&i| &sites[i]));
     crate::houses::tuning::set(tuning);
     STATE.with(|st| state_with_mut(&st.heroes, |h| h.retain(|h| h.sort < crate::landmarks::HOUSES)));
-    for (id, [x, z], foot, turn) in crate::landmarks::raise_with_fitted(&sites, fitted) {
+    let registered = crate::landmarks::raise_with_fitted(&sites, fitted);
+    for i in order {
+        let (id, [x, z], foot, turn) = registered[i];
         super::hero(id, x, z, foot, turn);
     }
     let n = parsed.wall_overrides.len() as i32;

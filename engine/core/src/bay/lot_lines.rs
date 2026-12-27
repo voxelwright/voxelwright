@@ -488,9 +488,9 @@ impl ChangedLot {
     }
 }
 
-/// Compare in placement order since each line acts on the result of earlier lines.
-/// No tile scan or undo for a change of shop use on the same lots.
-pub(super) fn changes(sites: &[crate::houses::Site]) -> Vec<ChangedLot> {
+/// Both sequences follow hero placement order since each line acts on the result of earlier lines.
+/// A change of shop use or a file reorder between independent sources leaves the tile alone.
+pub(super) fn changes<'a>(sites: impl DoubleEndedIterator<Item = &'a crate::houses::Site>) -> Vec<ChangedLot> {
     STATE.with(|st| {
         let mut changed = Vec::new();
         if st.packs.borrow().is_empty() {
@@ -499,7 +499,7 @@ pub(super) fn changes(sites: &[crate::houses::Site]) -> Vec<ChangedLot> {
         let heroes = st.heroes.borrow();
         let mut old = heroes.iter().filter(|h| h.sort >= landmarks::HOUSES)
             .filter_map(|h| Some((landmarks::survey_lot(h.sort)?, h.at[1])));
-        let mut new = sites.iter().map(|s| ((s.key, s.lot_lines()), s.foot));
+        let mut new = sites.map(|s| ((s.key, s.lot_lines()), s.foot));
         // Skip a common suffix first so inserting or removing a wing does
         // not make every subsequent placement appear to have moved.
         let (old_tail, new_tail) = loop {
