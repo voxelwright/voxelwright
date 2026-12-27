@@ -1,30 +1,31 @@
-// The city's rebuilt buildings (#2580), carried to CI beside the data bundle (data.mjs) and in its layout: `data.tar` of
-// one release named by the digest of its index. deploy/buildings.json pins one, {pin, digest, tag} as data.json does.
-// It is optional. Without it nothing here is fetched or built, and the city is the original one. To go back, delete it.
+// A rehearsal of the city with rebuilt buildings (#2580), on one machine: a private selection packed once, restored
+// from those bytes, built, and checked with its server. It reaches no host. Only the variable SF_BUILDINGS turns it on,
+// for the commands it is set for: the absolute path of the buildings.json that `pack` wrote, outside the repository.
+// Without it every build is the ordinary city, whatever files are there. CI and every deploy refuse it.
 //
-//   node deploy/buildings.mjs pack SELECTION DIRECTORY   writes DIRECTORY/TAG/data.tar and DIRECTORY/buildings.json from a private
-//                                selection (sf/build.mjs --buildings) made for the pinned release. It never uploads.
-//   node deploy/buildings.mjs restore ARCHIVE   checks a local archive against deploy/buildings.json and restores it, as
-//                                `data.mjs fetch` does with the one it downloads
-//   node deploy/buildings.mjs check FOLDER [CORE]   what a built or assembled city is: "<release> <manifest> [<server core>]".
-//                                Fails unless that is exactly the pinned one, and CORE the server core it names
-//   node deploy/buildings.mjs server-core DIGEST FILE...   fails unless each core, or a packed server's .json, is the one
-//                                `check` named. An empty DIGEST is the ordinary city, which any server fits
+//   node deploy/buildings.mjs pack SELECTION DIRECTORY   writes DIRECTORY/TAG/data.tar and DIRECTORY/buildings.json, {pin, digest,
+//                                tag} as data.json has them, from a selection (sf/build.mjs --buildings) made for the pinned release
+//   node deploy/buildings.mjs restore   checks the archive beside $SF_BUILDINGS and restores it for sf/build.mjs
+//   node deploy/buildings.mjs check FOLDER [CORE...]   what a built city is: "<release> <manifest> [<server core>]". Without
+//                                SF_BUILDINGS it must be the pinned release, as publish.sh and ship.mjs ask before they
+//                                upload. With it, exactly that release with those buildings, and each CORE (a core.wasm,
+//                                or the .json beside a packed server) the server core the city names
 //
-// An archive holds a selection and only the files it names, each under its one fixed name. Anything else in it, in the
-// selection or in the skyline's record is refused: a new kind of file is a row in SECTIONS, once the build reads it.
+// Nothing here uses the network. An archive holds a selection and only the files it names, each under its one fixed
+// name. Anything else in it, in the selection or in the skyline's record is refused: a new kind of file is a row in
+// SECTIONS, once the build reads it.
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { brotliCompressSync, brotliDecompressSync, constants } from 'node:zlib'
+import { archiveBundle, safePath } from './data.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url)), repo = dirname(dirname(here))
-/** Where things are, for a caller that has them elsewhere (the tests). */
-const PLACES = { descriptor: join(here, 'buildings.json'), village: join(homedir(), '.village', 'engine'), pilot: join(repo, 'engine', 'sf', 'pilot') }
+const VILLAGE = join(homedir(), '.village', 'engine'), PILOT = join(repo, 'engine', 'sf', 'pilot')
 /** The sections a selection may name, in the order sf/building-release.mjs `buildingRules` joins them behind the place rules. */
 const SECTIONS = { towers: { file: 'towers.twr1', magic: 'TWR1' }, plans: { file: 'plans.bpl1', magic: 'BPL1' } }
 const SELECTION = 'buildings.json', SKYLINE = 'far.json', INDEX = 'index.json'
@@ -41,46 +42,33 @@ const only = (value, keys, more = []) => isObject(value) && keys.every((k) => Ob
 const parsed = (bytes, what) => { try { return JSON.parse(bytes.toString('utf8')) } catch { throw new Error(`${what} is not JSON`) } }
 const tagOf = (digest) => `sf-buildings-${digest.slice(0, 16)}`
 
-/** A member path from an index, as a safe relative path: no absolute path, backslash, or empty, `.` or `..` part. */
-export const safePath = (path) => typeof path === 'string' && !path.startsWith('/') && !path.includes('\\') && path.split('/').every((part) => part !== '' && part !== '.' && part !== '..')
+const inRepo = (path) => { const way = relative(repo, path); return way !== '..' && !way.startsWith('../') && !isAbsolute(way) }
 
-// macOS's default pax archive adds AppleDouble files and extended attributes for each member.
-// ustar needs only file bodies and portable headers. Give them a neutral owner on BSD and GNU tar.
-export function archiveBundle(work, archive, members = [INDEX, 'files']) {
-  const owner = process.platform === 'darwin'
-    ? ['--no-mac-metadata', '--uid', '0', '--gid', '0', '--uname', 'root', '--gname', 'root']
-    : ['--owner=0', '--group=0', '--numeric-owner']
-  execFileSync('tar', [...owner, '--format', 'ustar', '-cf', archive, '-C', work, ...members])
+/** What SF_BUILDINGS opts in to, {pin, digest, tag, archive}, for this release of the city. Null when it is not set: the ordinary city. */
+function optedIn(pin) {
+  const file = process.env.SF_BUILDINGS
+  if (!file) return null
+  must(!process.env.CI && !process.env.GITHUB_ACTIONS, 'SF_BUILDINGS is for a rehearsal on your own machine: CI builds only the ordinary city')
+  must(isAbsolute(file) && !inRepo(resolve(file)), 'SF_BUILDINGS takes the absolute path of the buildings.json that pack wrote outside the repository')
+  must(lstatSync(file, { throwIfNoEntry: false })?.isFile(), `SF_BUILDINGS names no file: ${file}`)
+  const record = parsed(readFileSync(file), file)
+  must(only(record, ['pin', 'digest', 'tag']) && DIGEST.test(record.pin) && DIGEST.test(record.digest) && record.tag === tagOf(record.digest), `${file} is not what pack writes`)
+  must(record.pin === pin, `${file} is for pin ${record.pin.slice(0, 12)} but the city's is ${pin.slice(0, 12)}: pack a selection made for it`)
+  return { ...record, archive: join(dirname(file), record.tag, 'data.tar') }
 }
 
-/** What deploy/buildings.json pins, or null where there is none. One that cannot be read whole is an error, never the ordinary city. */
-export function readDescriptor(file = PLACES.descriptor) {
-  const there = lstatSync(file, { throwIfNoEntry: false })
-  if (!there) return null
-  const record = there.isFile() ? parsed(readFileSync(file), basename(file)) : null
-  must(only(record, ['pin', 'digest', 'tag']) && DIGEST.test(record.pin) && DIGEST.test(record.digest) && record.tag === tagOf(record.digest), `${file} does not pin rebuilt buildings: take the one 'buildings.mjs pack' wrote, or delete it for the original city`)
-  return record
-}
-
-/** That, for this release of the city and no other. */
-function pinnedFor(pin, descriptor) {
-  const record = readDescriptor(descriptor)
-  if (record) must(record.pin === pin, `deploy/buildings.json is for pin ${record.pin.slice(0, 12)} but the city's is ${String(pin).slice(0, 12)}: pack a selection made for it, or delete deploy/buildings.json for the original city`)
-  return record
-}
-
-/** The release sf/pilot/current.json pins, and its manifest beside it. */
-function pilotOf(pilot) {
-  const pointer = parsed(readFileSync(join(pilot, 'current.json')), 'sf/pilot/current.json')
+/** The release sf/pilot/current.json pins. */
+function pinOf() {
+  const pointer = parsed(readFileSync(join(PILOT, 'current.json')), 'sf/pilot/current.json')
   must(DIGEST.test(pointer.release) && pointer.manifest === `releases/${pointer.release}/manifest.json`, 'sf/pilot/current.json pins no release')
-  return pointer
+  return pointer.release
 }
 
 /**
  * A selection and everything it names, each file read by its fixed name through `read` and held to the digest over it.
  * Returns {files: path to bytes, sections: in the rules' order, far: the skyline's record or null, farSha256}.
  */
-export function readSelection(read, pin) {
+function readSelection(read, pin) {
   const files = new Map(), take = (path) => { const bytes = read(path); files.set(path, bytes); return bytes }
   const plan = parsed(take(SELECTION), 'the selection'), names = Object.keys(SECTIONS)
   must(only(plan, ['version', 'source'], [...names, 'far']), `the selection holds something other than version, source, ${names.join(', ')} and far`)
@@ -129,7 +117,7 @@ const filesIn = (dir, at = '') => readdirSync(join(dir, at), { withFileTypes: tr
 
 /** An index's files, once its bytes are the ones pinned. */
 function indexOf(listing, record) {
-  must(sha(listing) === record.digest, `${record.tag} is not the bundle deploy/buildings.json names`)
+  must(sha(listing) === record.digest, `${record.tag} is not the archive packed with this buildings.json`)
   const index = parsed(listing, INDEX)
   must(only(index, ['pin', 'files']) && index.pin === record.pin && Array.isArray(index.files), `${INDEX} is for another pin`)
   for (const f of index.files) must(only(f, ['path', 'bytes', 'sha256']) && safePath(f.path) && f.path !== INDEX && Number.isSafeInteger(f.bytes) && f.bytes > 0 && DIGEST.test(f.sha256), `${INDEX} names an unusable file: ${JSON.stringify(f?.path)}`)
@@ -138,7 +126,7 @@ function indexOf(listing, record) {
 }
 
 /** A restored folder read again, byte by byte: the pinned index, every file in it, no other file, and a selection of just those. */
-export function readRestored(folder, record) {
+function readRestored(folder, record) {
   must(lstatSync(folder, { throwIfNoEntry: false })?.isDirectory(), `the rebuilt buildings ${record.tag} are not restored at ${folder}`)
   const there = sorted(filesIn(folder))
   must(there.includes(INDEX), `${folder} has no ${INDEX}`)
@@ -156,12 +144,12 @@ export function readRestored(folder, record) {
   return selection
 }
 
-const folderOf = (village, record) => join(village, 'sf', 'buildings', record.digest)
+const folderOf = (record) => join(VILLAGE, 'sf', 'buildings', record.digest)
 
 /** Packs a private selection for the pinned release. Its skyline is proven against the staged release first. */
-export async function packSelection(selection, directory, { village = PLACES.village, pilot = PLACES.pilot } = {}) {
-  const pin = pilotOf(pilot).release, out = resolve(directory), inside = relative(repo, out)
-  must(inside.startsWith('..'), `${out} is inside the repository: pack private buildings somewhere else`)
+async function packSelection(selection, directory) {
+  const pin = pinOf(), out = resolve(directory)
+  must(!inRepo(out), `${out} is inside the repository: pack private buildings somewhere else`)
   must(lstatSync(selection, { throwIfNoEntry: false })?.isFile(), `${selection} is not a selection file`)
   const root = realpathSync(dirname(resolve(selection)))
   const { files, far } = readSelection((path) => {
@@ -170,7 +158,7 @@ export async function packSelection(selection, directory, { village = PLACES.vil
     return readFileSync(file)
   }, pin)
   if (far) {
-    const release = join(village, 'bay', '450-city-paint', 'sf', 'releases', pin), manifest = readFileSync(join(release, 'manifest.json'))
+    const release = join(VILLAGE, 'bay', '450-city-paint', 'sf', 'releases', pin), manifest = readFileSync(join(release, 'manifest.json'))
     must(sha(manifest) === pin, 'staged manifest differs from pin')
     const { readFarDelta } = await import('../../engine/sf/far/delta.mjs')
     readFarDelta(resolve(selection), release, JSON.parse(manifest))
@@ -190,8 +178,8 @@ export async function packSelection(selection, directory, { village = PLACES.vil
     }
     const archive = join(work, 'data.tar')
     archiveBundle(work, archive, members)
-    // Read back as CI will, before anything is handed over.
-    restoreBuildings(archive, record, { village: join(work, 'again') })
+    // Read back before anything is handed over.
+    restoreArchive(archive, record, join(work, 'again', digest))
     mkdirSync(join(out, record.tag), { recursive: true })
     copyFileSync(archive, join(out, record.tag, 'data.tar'))
     writeFileSync(join(out, 'buildings.json'), JSON.stringify(record, null, 2) + '\n')
@@ -199,9 +187,8 @@ export async function packSelection(selection, directory, { village = PLACES.vil
   } finally { rmSync(work, { recursive: true, force: true }) }
 }
 
-/** Restores an archive that is wholly the pinned one, under its digest. Another bundle's folder is never touched. */
-export function restoreBuildings(archive, record, { village = PLACES.village } = {}) {
-  const folder = folderOf(village, record)
+/** Restores an archive that is wholly the packed one to `folder`, which is replaced only then. */
+function restoreArchive(archive, record, folder) {
   const tar = (...args) => execFileSync('tar', args, { maxBuffer: 8 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] })
   const listing = tar('-xOf', archive, INDEX), index = indexOf(listing, record), members = index.map((f) => `files/${f.path}.br`)
   must(isDeepStrictEqual(sorted(tar('-tf', archive).toString('utf8').trimEnd().split('\n')), sorted([INDEX, ...members])), `${record.tag} does not hold exactly the files its index names`)
@@ -225,84 +212,63 @@ export function restoreBuildings(archive, record, { village = PLACES.village } =
     rmSync(folder, { recursive: true, force: true })
     renameSync(made, folder)
   } finally { rmSync(work, { recursive: true, force: true }) }
-  return { folder, count: index.length }
+  return index.length
 }
 
-/** For `data.mjs fetch`: the pinned buildings restored through its `download(tag, file)`. Null where none are pinned. */
-export async function fetchBuildings(pin, download, { descriptor = PLACES.descriptor, village = PLACES.village } = {}) {
-  const record = pinnedFor(pin, descriptor)
-  if (!record) return null
-  const folder = folderOf(village, record)
-  try { readRestored(folder, record); return { record, folder, fetched: false } } catch { /* restored below, or it says why not */ }
-  const work = mkdtempSync(join(tmpdir(), 'sf-buildings-'))
-  try {
-    const archive = join(work, 'data.tar')
-    await download(record.tag, archive)
-    return { record, ...restoreBuildings(archive, record, { village }), fetched: true }
-  } finally { rmSync(work, { recursive: true, force: true }) }
-}
-
-/** For sf/build.mjs: the selection the city of this pin is built with, checked whole just now, or null for the original city. */
-export function pinnedSelection(pin, { descriptor = PLACES.descriptor, village = PLACES.village } = {}) {
-  const record = pinnedFor(pin, descriptor)
-  if (!record) return null
-  const folder = folderOf(village, record)
-  try { readRestored(folder, record) } catch (e) { throw new Error(`${e.message}. Run 'node services/deploy/data.mjs fetch', or 'node services/deploy/buildings.mjs restore ARCHIVE' for a local one`) }
+/** For sf/build.mjs with SF_BUILDINGS set: the restored selection, checked whole just now. */
+export function optedSelection() {
+  const record = optedIn(pinOf()), folder = folderOf(record)
+  try { readRestored(folder, record) } catch (e) { throw new Error(`${e.message}. Run 'node services/deploy/buildings.mjs restore'`) }
   return join(folder, SELECTION)
 }
 
 /**
- * What city a folder holds: a build's (`dist-sf`) or an assembled one (`dist-world`). It must be the pinned release as
- * it is, or that release with exactly the pinned buildings: the survey's manifest with the skyline's bands and nothing
- * else changed, the place rules of this checkout with those sections behind them, and every file that is bound to it.
+ * What city a folder holds: a build's (`dist-sf`), an assembled one (`dist-world`) or the landing's (`dist`). Without
+ * SF_BUILDINGS it must be the pinned release with the ordinary place rules. With it, that release with exactly those
+ * buildings: the survey's manifest with the skyline's bands and nothing else changed, the place rules of this checkout
+ * with those sections behind them, every file that is bound to it, and `cores` the ones its servers must run.
  */
-export async function cityIn(folder, { core = null, descriptor = PLACES.descriptor, village = PLACES.village, pilot = PLACES.pilot } = {}) {
-  const at = existsSync(join(folder, 'sf', 'current.json')) ? join(folder, 'sf') : folder, pin = pilotOf(pilot).release
-  const pointer = parsed(readFileSync(join(at, 'current.json')), 'current.json'), record = pinnedFor(pin, descriptor)
+async function cityIn(folder, cores = []) {
+  const at = existsSync(join(folder, 'sf', 'current.json')) ? join(folder, 'sf') : folder, pin = pinOf(), record = optedIn(pin)
+  const pointer = parsed(readFileSync(join(at, 'current.json')), 'current.json')
   must(DIGEST.test(pointer.release) && pointer.manifest === `releases/${pointer.release}/manifest.json`, `${folder} names no release`)
+  must(existsSync(join(at, pointer.manifest)), `${folder} lacks the manifest of the release it names: build the city again`)
   const bytes = readFileSync(join(at, pointer.manifest)), manifest = parsed(bytes, 'its manifest')
   must(sha(bytes) === pointer.release, `${folder}'s manifest is not the release it names`)
+  const { placeRulesBin } = await import('../../engine/sf/place-rules.mjs'), placeRules = placeRulesBin(manifest.levels[0].tiles)
   if (!record) {
-    must(pointer.buildings === undefined && manifest.buildings === undefined, `${folder} has rebuilt buildings, and no deploy/buildings.json pins them`)
+    must(pointer.buildings === undefined && manifest.buildings === undefined, `${folder} has rebuilt buildings, which nothing may ship yet: build the ordinary city`)
     must(pointer.release === pin, `${folder} holds release ${pointer.release.slice(0, 12)}, not the pinned ${pin.slice(0, 12)}`)
-    return { release: pointer.release, manifest: pointer.manifest, serverCoreSha256: null }
+    // (The landing's pointer names no rules; its bay/ has them all the same.)
+    const wanted = sha(placeRules), rules = join(folder, 'bay', `rules-${wanted}.bin`)
+    must((pointer.rulesSha256 ?? wanted) === wanted && (existsSync(rules) || existsSync(`${rules}.br`)), `${folder} was built with other building rules than this checkout's (--houses or --traits, or an older build): build it again`)
+    must(!cores.length, 'the ordinary city names no server core to compare with')
+    return { release: pin, manifest: pointer.manifest, serverCoreSha256: null }
   }
-  must(pointer.buildings === 1 && manifest.buildings, `${folder} has the original buildings, and deploy/buildings.json pins rebuilt ones: build it again`)
-  const [{ checkBuildingIdentity }, { boundFiles }, { mergedFar }, { placeRulesBin }] = await Promise.all([
-    import('../../engine/sf/building-release.mjs'), import('../../engine/page/building-inputs.ts'), import('../../engine/sf/far/delta.mjs'), import('../../engine/sf/place-rules.mjs'),
+  must(pointer.buildings === 1 && manifest.buildings, `${folder} has the original buildings, not those SF_BUILDINGS names: build it again`)
+  const [{ checkBuildingIdentity }, { boundFiles }, { mergedFar }] = await Promise.all([
+    import('../../engine/sf/building-release.mjs'), import('../../engine/page/building-inputs.ts'), import('../../engine/sf/far/delta.mjs'),
   ])
-  const selection = readRestored(folderOf(village, record), record), release = join(at, dirname(pointer.manifest))
-  // An assembled city keeps only the Brotli copy of a binary file.
-  const served = (path) => { const file = join(release, path); return existsSync(file) ? readFileSync(file) : brotliDecompressSync(readFileSync(`${file}.br`)) }
-  const rules = Buffer.concat([placeRulesBin(manifest.levels[0].tiles), ...selection.sections]), { buildings } = manifest
-  must(sha(rules) === pointer.rulesSha256, `${folder} was built with other building rules than the pinned selection's`)
+  const selection = readRestored(folderOf(record), record), served = (path) => readFileSync(join(at, dirname(pointer.manifest), path))
+  const rules = Buffer.concat([placeRules, ...selection.sections]), { buildings } = manifest
+  must(sha(rules) === pointer.rulesSha256, `${folder} was built with other building rules than the packed selection's`)
   checkBuildingIdentity(pointer, bytes, rules, pin)
-  must(buildings.farSha256 === selection.farSha256, `${folder} was built with another skyline than the pinned selection's`)
-  const survey = readFileSync(join(pilot, 'releases', pin, 'manifest.json')), source = parsed(survey, "the survey's manifest")
+  must(buildings.farSha256 === selection.farSha256, `${folder} was built with another skyline than the packed selection's`)
+  const survey = readFileSync(join(PILOT, 'releases', pin, 'manifest.json')), source = parsed(survey, "the survey's manifest")
   must(sha(survey) === pin, `sf/pilot/releases/${pin.slice(0, 12)}… is not the pinned manifest`)
   const tiles = Object.fromEntries(Object.entries(selection.far?.tiles ?? {}).map(([tile, { bands }]) => [tile, bands.map((rec, band) => {
     if (!rec) return source.far.tiles[tile][band]
     const { was: _, ...now } = rec
     return now
   })]))
-  must(sha(JSON.stringify({ ...source, ...(selection.far && { far: mergedFar(source.far, { tiles }) }), buildings }) + '\n') === pointer.release, `${folder} differs from the pinned survey in more than the pinned buildings`)
-  for (const [path, body] of selection.files) if (path.startsWith('far/')) must(served(path).equals(body), `${folder} holds another ${path} than the pinned selection`)
+  must(sha(JSON.stringify({ ...source, ...(selection.far && { far: mergedFar(source.far, { tiles }) }), buildings }) + '\n') === pointer.release, `${folder} differs from the pinned survey in more than the packed buildings`)
+  for (const [path, body] of selection.files) if (path.startsWith('far/')) must(served(path).equals(body), `${folder} holds another ${path} than the packed selection`)
   for (const [name, digest] of Object.entries(boundFiles(buildings))) must(sha(served(`bay/${name}`)) === digest, `${folder} holds another bay/${name} than its release names`)
-  if (core) checkServerCore(buildings.serverCoreSha256, [core], { descriptor })
-  return { release: pointer.release, manifest: pointer.manifest, serverCoreSha256: buildings.serverCoreSha256 }
-}
-
-/** Whether every core here (a .wasm, or the .json scripts/packages.mjs writes beside a server) is the one the city's servers must run. */
-export function checkServerCore(wanted, files, { descriptor = PLACES.descriptor } = {}) {
-  const pinned = readDescriptor(descriptor) !== null
-  must(pinned === !!wanted, pinned ? 'deploy/buildings.json pins rebuilt buildings, and the city named no server core' : 'the city names a server core, and no deploy/buildings.json pins rebuilt buildings')
-  if (!wanted) return false
-  must(DIGEST.test(wanted) && files.length, 'name the digest of a server core and what to compare with it')
-  for (const file of files) {
-    const bytes = readFileSync(file), has = file.endsWith('.json') ? parsed(bytes, file).serverCoreSha256 : sha(bytes)
+  for (const file of cores) {
+    const core = readFileSync(file), has = file.endsWith('.json') ? parsed(core, file).serverCoreSha256 : sha(core), wanted = buildings.serverCoreSha256
     must(has === wanted, `${file} has server core ${String(has).slice(0, 12)}, and the city was checked with ${wanted.slice(0, 12)}: servers with it refuse this city. Build both from one core`)
   }
-  return true
+  return { release: pointer.release, manifest: pointer.manifest, serverCoreSha256: buildings.serverCoreSha256 }
 }
 
 const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)
@@ -312,18 +278,15 @@ if (isMain) {
     if (command === 'pack' && args.length === 2) {
       const { record, count, bytes, archive } = await packSelection(...args)
       console.log(`${record.tag}: ${count} files, ${bytes} bytes, index SHA-256 ${record.digest}\n${archive}`)
-    } else if (command === 'restore' && args.length === 1) {
-      const record = pinnedFor(pilotOf(PLACES.pilot).release, PLACES.descriptor)
-      must(record, 'no deploy/buildings.json pins rebuilt buildings: nothing to restore')
-      const { count, folder } = restoreBuildings(resolve(args[0]), record)
+    } else if (command === 'restore' && !args.length) {
+      const record = optedIn(pinOf())
+      must(record, 'SF_BUILDINGS is not set: there is nothing to restore for the ordinary city')
+      const folder = folderOf(record), count = restoreArchive(record.archive, record, folder)
       console.log(`${record.tag}: ${count} files restored at ${folder}`)
-    } else if (command === 'check' && (args.length === 1 || args.length === 2)) {
-      const { release, manifest, serverCoreSha256 } = await cityIn(args[0], { core: args[1] ?? null })
+    } else if (command === 'check' && args.length) {
+      const { release, manifest, serverCoreSha256 } = await cityIn(args[0], args.slice(1))
       console.log([release, manifest, ...(serverCoreSha256 ? [serverCoreSha256] : [])].join(' '))
-    } else if (command === 'server-core' && args.length >= 2) {
-      const [wanted, ...files] = args
-      console.log(checkServerCore(wanted, files) ? `the server has the city's core ${wanted.slice(0, 12)}` : 'the ordinary city: any server core fits')
-    } else throw new Error('usage: node deploy/buildings.mjs pack SELECTION DIRECTORY | restore ARCHIVE | check FOLDER [CORE] | server-core DIGEST FILE...')
+    } else throw new Error('usage: node deploy/buildings.mjs pack SELECTION DIRECTORY | restore | check FOLDER [CORE...]')
   } catch (error) {
     console.error(`buildings: ${error.message}`)
     process.exitCode = 1

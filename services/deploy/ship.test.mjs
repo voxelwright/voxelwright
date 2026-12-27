@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { buildPlan, parseShipArgs, resolveEggMedia } from './ship.mjs'
 
 test('parseShipArgs handles defaults, targets and rejects conflicting or unknown flags', () => {
@@ -35,18 +37,19 @@ test('buildPlan builds once and deploys chosen targets with commit SHA message',
   assert.deepEqual(full.map((s) => s.label), [
     'check that the post store is there',
     'build core wasm', 'build SF realm', 'build personal site & blog', 'assemble deploy folders',
-    'check that the city is the pinned one', 'verify shipped world recordings', 'deploy voxels.world', 'deploy zahynailo.dev',
+    'check the city in dist-world', 'check the city in dist', 'verify shipped world recordings', 'deploy voxels.world', 'deploy zahynailo.dev',
   ])
   assert.deepEqual(full[4].args, ['services/deploy/assemble.mjs', '--carry-from', 'https://voxels.world'])
-  assert.deepEqual(full[7].args, ['cf', 'deploy', '--mode', 'world', '--message', 'abcdef1234'])
-  assert.deepEqual(full[8].args, ['cf', 'deploy', '--message', 'abcdef1234'])
+  assert.deepEqual(full[8].args, ['cf', 'deploy', '--mode', 'world', '--message', 'abcdef1234'])
+  assert.deepEqual(full[9].args, ['cf', 'deploy', '--message', 'abcdef1234'])
 
   assert.deepEqual(full[5].args, ['services/deploy/buildings.mjs', 'check', 'services/deploy/dist-world'])
+  assert.deepEqual(full[6].args, ['services/deploy/buildings.mjs', 'check', 'services/deploy/dist'])
 
   const devPlan = buildPlan(parseShipArgs(['--dev']), 'feedface')
   assert.deepEqual(devPlan.map((s) => s.label), [
     'build core wasm', 'build SF realm', 'build personal site & blog', 'assemble deploy folders',
-    'check that the city is the pinned one', 'deploy dev.voxels.world',
+    'check the city in dist-world-dev', 'deploy dev.voxels.world',
   ])
   assert.deepEqual(devPlan[3].args, ['services/deploy/assemble.mjs', '--dev', '--carry-from', 'https://dev.voxels.world'])
   assert.deepEqual(devPlan[5].args, ['cf', 'deploy', '--mode', 'world-dev', '--message', 'feedface'])
@@ -54,5 +57,12 @@ test('buildPlan builds once and deploys chosen targets with commit SHA message',
   assert.deepEqual(devPlan[4].args, ['services/deploy/buildings.mjs', 'check', 'services/deploy/dist-world-dev'])
 
   const fast = buildPlan(parseShipArgs(['--world-only', '--skip-build']), 'deadbeef')
-  assert.deepEqual(fast.map((s) => s.label), ['check that the city is the pinned one', 'verify shipped world recordings', 'deploy voxels.world'])
+  assert.deepEqual(fast.map((s) => s.label), ['check the city in dist-world', 'verify shipped world recordings', 'deploy voxels.world'])
+  const site = buildPlan(parseShipArgs(['--site-only', '--skip-build']), 'deadbeef')
+  assert.deepEqual(site.map((s) => s.label), ['check that the post store is there', 'check the city in dist', 'deploy zahynailo.dev'])
+})
+
+test('ship refuses a shell that is opted in to rebuilt buildings, before anything else', () => {
+  const r = spawnSync(process.execPath, [fileURLToPath(new URL('ship.mjs', import.meta.url)), '--dry-run'], { encoding: 'utf8', env: { ...process.env, SF_BUILDINGS: '/packed/buildings.json' } })
+  assert.notEqual(r.status, 0); assert.match(r.stderr, /SF_BUILDINGS is set/); assert.equal(r.stdout, '')
 })

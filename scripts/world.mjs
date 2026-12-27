@@ -8,6 +8,7 @@ const home = resolve('.voxelwright')
 const inputs = { ...process.env, HOME: home, VOXELWRIGHT_EGG_MEDIA: '' }
 delete inputs.GITHUB_REPOSITORY
 delete inputs.GH_TOKEN
+delete inputs.SF_BUILDINGS
 const port = Number(process.env.PORT ?? 5760)
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
   console.error(`PORT must be a port number from 1 to 65535, not ${process.env.PORT}.`)

@@ -1,14 +1,12 @@
-// Rebuilt buildings on their way to a deploy (#2580): packed, pinned, restored, built and checked, in a checkout and a
-// home made here. The commands are the ones CI runs. Nothing here has a real building in it.
+// A rehearsal with rebuilt buildings (#2580): packed, restored, built and checked, in a checkout and a home made here,
+// and refused wherever something ships. Nothing here has a real building in it.
 import assert from 'node:assert/strict'
-import { execFile, execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
-import { promisify } from 'node:util'
 import { brotliCompressSync } from 'node:zlib'
 import { BUILDING_INPUTS } from '../../engine/page/building-inputs.ts'
 import { bindBuildings, shelveInputs, writtenInputs } from '../../engine/sf/building-release.mjs'
@@ -33,9 +31,9 @@ function checkout(t) {
   const dir = mkdtempSync(join(tmpdir(), 'sf-buildings-test-')), root = join(dir, 'checkout'), home = join(dir, 'home'), deploy = join(root, 'services', 'deploy'), sf = join(root, 'engine', 'sf')
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const put = (path, bytes) => { const file = join(dir, path); mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, bytes); return file }
-  // This checkout's own files, with a pin and a descriptor of its own.
+  // This checkout's own files, with a pin of its own.
   mkdirSync(deploy, { recursive: true }); mkdirSync(sf, { recursive: true })
-  for (const name of ['buildings.mjs', 'data.mjs', 'publish.sh']) copyFileSync(join(here, name), join(deploy, name))
+  for (const name of ['assemble.mjs', 'buildings.mjs', 'data.mjs', 'publish.sh', 'carry.mjs', 'landing.mjs', 'public-routes.mjs', 'world-launch.mjs', 'worker.mjs', 'access.mjs', 'feedback-store.mjs', 'jev-classifier.mjs', 'encoding.mjs', 'not-found.mjs']) copyFileSync(join(here, name), join(deploy, name))
   symlinkSync(join(repo, 'services', 'site'), join(root, 'services', 'site'))
   for (const name of readdirSync(join(repo, 'engine'))) if (name !== 'sf') symlinkSync(join(repo, 'engine', name), join(root, 'engine', name))
   for (const name of readdirSync(join(repo, 'engine', 'sf'))) if (name !== 'pilot' && name !== 'build.mjs') symlinkSync(join(repo, 'engine', 'sf', name), join(sf, name))
@@ -69,6 +67,11 @@ function checkout(t) {
       shelveInputs(join(out, 'sf'), pointer, city, bay)
     }
     put(`${name}/sf/current.json`, JSON.stringify(pointer))
+    put(`${name}/sf/index.html`, '<html></html>')
+    // The landing as sf/landing.mjs leaves it: its pointer is the survey's in either city.
+    put(`${name}/landing/view-0a.json`, '{}'); put(`${name}/landing/bay/rules-${sha(pack)}.bin.br`, 'x')
+    put(`${name}/landing/current.json`, JSON.stringify({ version: 1, release: pin, manifest: `releases/${pin}/manifest.json` }))
+    put(`${name}/landing/${pointer.manifest}`, readFileSync(join(out, 'sf', pointer.manifest)))
     return { out, pointer }
   }
   /** That build as deploy/assemble.mjs lays it out: sf/ at the root, and binary files as their Brotli copies alone. */
@@ -83,32 +86,32 @@ function checkout(t) {
     return world
   }
   const env = { PATH: process.env.PATH, HOME: home }
-  const run = (script, ...args) => { const r = spawnSync(process.execPath, [join(root, script), ...args], { encoding: 'utf8', env, cwd: root }); return { ok: r.status === 0, said: r.stdout.trim(), why: r.stderr } }
-  const tool = (...args) => run('services/deploy/buildings.mjs', ...args)
+  const run = (more, script, ...args) => { const r = spawnSync(process.execPath, [join(root, script), ...args], { encoding: 'utf8', env: { ...env, ...more }, cwd: root }); return { ok: r.status === 0, said: r.stdout.trim(), why: r.stderr } }
+  const TOOL = 'services/deploy/buildings.mjs', tool = (...args) => run({}, TOOL, ...args)
   const refused = (r, why) => { assert.equal(r.ok, false, r.said); assert.match(r.why, why) }
-  const descriptor = join(deploy, 'buildings.json')
-  /** Packs a selection and pins it here. Restores it too, unless told not to. */
-  const pinIt = (selection, { restore = true } = {}) => {
-    const r = tool('pack', selection, join(dir, 'packed'))
-    assert.equal(r.why, '')
-    copyFileSync(join(dir, 'packed', 'buildings.json'), descriptor)
+  const descriptor = join(dir, 'packed', 'buildings.json'), SF_BUILDINGS = { SF_BUILDINGS: descriptor }
+  /** The same command, opted in. */
+  const opted = (...args) => run(SF_BUILDINGS, TOOL, ...args)
+  /** Packs a selection. Restores it too, unless told not to. */
+  const pack = (selection, { restore = true } = {}) => {
+    assert.equal(tool('pack', selection, join(dir, 'packed')).why, '')
     const { tag, digest } = json(descriptor), archive = join(dir, 'packed', tag, 'data.tar')
-    if (restore) assert.equal(tool('restore', archive).why, '')
+    if (restore) assert.equal(opted('restore').why, '')
     return { tag, archive, folder: join(home, '.village', 'engine', 'sf', 'buildings', digest) }
   }
-  return { dir, root, home, env, deploy, pin, put, choose, build, assembled, run, tool, refused, descriptor, pinIt }
+  return { dir, root, home, env, deploy, pin, put, choose, build, assembled, run, tool, opted, refused, descriptor, SF_BUILDINGS, pack }
 }
 
 test('a selection packs to one archive, and only its named files are in it', (t) => {
   const c = checkout(t), selection = c.choose()
   // What else lies beside a private selection stays there.
   c.put('private/notes.txt', 'private'); c.put('private/far/0/1_0.far', 'another tile')
-  const { archive, tag, folder } = c.pinIt(selection), bytes = readFileSync(archive), files = ['buildings.json', 'far.json', 'far/0/0_0.far', 'plans.bpl1', 'towers.twr1']
+  const { archive, tag, folder } = c.pack(selection), bytes = readFileSync(archive), files = ['buildings.json', 'far.json', 'far/0/0_0.far', 'plans.bpl1', 'towers.twr1']
   assert.deepEqual(execFileSync('tar', ['-tf', archive], { encoding: 'utf8' }).trim().split('\n'), ['index.json', ...files.map((f) => `files/${f}.br`)])
   assert.equal(bytes.includes(c.dir), false, 'no path of this machine')
   for (const file of files) assert.deepEqual(readFileSync(join(folder, file)), readFileSync(join(c.dir, 'private', file)))
   assert.deepEqual(json(c.descriptor), { pin: c.pin, digest: sha(readFileSync(join(folder, 'index.json'))), tag })
-  assert.equal(c.pinIt(selection).tag, tag)
+  assert.equal(c.pack(selection).tag, tag)
   assert.deepEqual(readFileSync(archive), bytes, 'the same selection gives the same archive')
   c.refused(c.tool('pack', selection, join(c.root, 'packed')), /inside the repository/)
 })
@@ -138,91 +141,104 @@ test('nothing but a selection for the pinned survey is packed', (t) => {
   assert.equal(existsSync(join(c.dir, 'out')), false)
 })
 
-test('an archive that is not wholly the pinned one restores nothing', (t) => {
-  const c = checkout(t), { archive, folder } = c.pinIt(c.choose(), { restore: false }), record = readFileSync(c.descriptor)
-  const remade = (name, change, { pin = false } = {}) => {
-    const work = join(c.dir, name), out = join(c.dir, `${name}.tar`)
-    mkdirSync(work); execFileSync('tar', ['-xf', archive, '-C', work]); change(work)
-    execFileSync('tar', ['--format', 'ustar', '-cf', out, '-C', work, 'index.json', ...readdirSync(join(work, 'files'), { recursive: true, withFileTypes: true }).filter((e) => !e.isDirectory()).map((e) => join(e.parentPath, e.name).slice(work.length + 1))])
-    const digest = sha(readFileSync(join(work, 'index.json')))
-    writeFileSync(c.descriptor, pin ? JSON.stringify({ pin: c.pin, digest, tag: `sf-buildings-${digest.slice(0, 16)}` }) : record)
-    return out
+test('an archive that is not wholly the packed one restores nothing', (t) => {
+  const c = checkout(t), { archive, folder } = c.pack(c.choose(), { restore: false }), record = readFileSync(c.descriptor), packed = readFileSync(archive)
+  /** The archive changed, in the place of the packed one. With `own`, under a descriptor of its own too. */
+  const none = (name, change, why, { own = false } = {}) => {
+    const work = join(c.dir, name)
+    mkdirSync(work); writeFileSync(archive, packed); execFileSync('tar', ['-xf', archive, '-C', work]); change(work)
+    const digest = sha(readFileSync(join(work, 'index.json'))), tag = `sf-buildings-${digest.slice(0, 16)}`, at = own ? join(c.dir, 'packed', tag, 'data.tar') : archive
+    mkdirSync(dirname(at), { recursive: true })
+    execFileSync('tar', ['--format', 'ustar', '-cf', at, '-C', work, 'index.json', ...readdirSync(join(work, 'files'), { recursive: true, withFileTypes: true }).filter((e) => !e.isDirectory()).map((e) => join(e.parentPath, e.name).slice(work.length + 1))])
+    writeFileSync(c.descriptor, own ? JSON.stringify({ pin: c.pin, digest, tag }) : record)
+    c.refused(c.opted('restore'), why); assert.equal(existsSync(folder), false); assert.deepEqual(readdirSync(dirname(folder)), [])
   }
   const reindex = (work, edit) => { const index = json(join(work, 'index.json')); edit(index); writeFileSync(join(work, 'index.json'), JSON.stringify(index)) }
   const add = (work, path, body) => { mkdirSync(dirname(join(work, 'files', path)), { recursive: true }); writeFileSync(join(work, 'files', `${path}.br`), brotliCompressSync(Buffer.from(body))) }
-  const none = (out, why) => { c.refused(c.tool('restore', out), why); assert.equal(existsSync(folder), false); assert.deepEqual(readdirSync(dirname(folder)), []) }
   mkdirSync(dirname(folder), { recursive: true })
-  none(remade('changed', (w) => add(w, 'plans.bpl1', 'another plan')), /plans\.bpl1 is not the file that was packed/)
-  none(remade('longer', (w) => add(w, 'plans.bpl1', 'x'.repeat(1e6))), /plans\.bpl1 is not the file that was packed/)
-  none(remade('unlisted', (w) => add(w, 'notes.txt', 'private')), /exactly the files its index names/)
-  none(remade('missing', (w) => rmSync(join(w, 'files', 'plans.bpl1.br'))), /exactly the files its index names/)
-  none(remade('linked', (w) => { rmSync(join(w, 'files', 'plans.bpl1.br')); symlinkSync('/etc/passwd', join(w, 'files', 'plans.bpl1.br')) }), /not a regular file/)
-  none(remade('unpinned', (w) => reindex(w, (i) => i.files.pop())), /not the bundle deploy\/buildings\.json names/)
-  // Even one somebody pinned: the whitelist holds on this side too.
-  none(remade('listed', (w) => { add(w, 'notes.txt', 'private'); reindex(w, (i) => i.files.push({ path: 'notes.txt', bytes: 7, sha256: sha('private') })) }, { pin: true }), /notes\.txt, which its selection does not name/)
-  none(remade('outside', (w) => reindex(w, (i) => { i.files[0].path = '../../outside' }), { pin: true }), /unusable file/)
-  none(remade('older', (w) => reindex(w, (i) => { i.pin = sha('older') }), { pin: true }), /another pin/)
-  writeFileSync(c.descriptor, record)
-  assert.equal(c.tool('restore', archive).why, '')
+  none('changed', (w) => add(w, 'plans.bpl1', 'another plan'), /plans\.bpl1 is not the file that was packed/)
+  none('longer', (w) => add(w, 'plans.bpl1', 'x'.repeat(1e6)), /plans\.bpl1 is not the file that was packed/)
+  none('unlisted', (w) => add(w, 'notes.txt', 'private'), /exactly the files its index names/)
+  none('missing', (w) => rmSync(join(w, 'files', 'plans.bpl1.br')), /exactly the files its index names/)
+  none('linked', (w) => { rmSync(join(w, 'files', 'plans.bpl1.br')); symlinkSync('/etc/passwd', join(w, 'files', 'plans.bpl1.br')) }, /not a regular file/)
+  none('unpinned', (w) => reindex(w, (i) => i.files.pop()), /not the archive packed with this buildings\.json/)
+  // Even one with a descriptor of its own: the whitelist holds on this side too.
+  none('listed', (w) => { add(w, 'notes.txt', 'private'); reindex(w, (i) => i.files.push({ path: 'notes.txt', bytes: 7, sha256: sha('private') })) }, /notes\.txt, which its selection does not name/, { own: true })
+  none('outside', (w) => reindex(w, (i) => { i.files[0].path = '../../outside' }), /unusable file/, { own: true })
+  none('older', (w) => reindex(w, (i) => { i.pin = sha('older') }), /another pin/, { own: true })
+  writeFileSync(c.descriptor, record); writeFileSync(archive, packed)
+  assert.equal(c.opted('restore').why, '')
 })
 
-test('a build of the pinned release takes the pinned buildings, and without the descriptor the original ones', (t) => {
-  const c = checkout(t), out = c.put('out/kept', 'the build before'), { archive, folder } = c.pinIt(c.choose())
+/** Every place a descriptor and its archive could lie in a checkout. None of them may turn anything on. */
+const leaveInRepo = (c, { tag, archive }) => {
+  for (const at of ['services/deploy', 'engine/sf', 'engine/sf/pilot', '.']) {
+    copyFileSync(c.descriptor, join(c.root, at, 'buildings.json'))
+    c.put(`checkout/${at}/${tag}/data.tar`, readFileSync(archive))
+  }
+}
+
+test('only SF_BUILDINGS turns a build on, never a file in the repository', (t) => {
+  const c = checkout(t), kept = c.put('out/kept', 'the build before'), out = dirname(kept), packed = c.pack(c.choose()), { folder } = packed
+  leaveInRepo(c, packed)
   // With --fresh-out an output that is there ends the build, right after it has decided on its buildings.
-  const args = ['--br-only', 'releases/,bay/', '--out', dirname(out)], build = (...more) => c.run('engine/sf/build.mjs', ...args, ...more), said = /services\/deploy\/buildings\.json pins .*buildings\.json/
-  const decided = (...more) => { const r = build('--fresh-out', ...more); c.refused(r, /Output already exists/); return r.said }
-  assert.match(decided(), said)
-  assert.equal(decided().includes(join(folder, 'buildings.json')), true)
-  for (const trial of [['--staged', c.dir], ['--from', c.dir], ['--fast'], ['--buildings', 'mine.json']]) assert.doesNotMatch(decided(...trial), said)
+  const BUILD = 'engine/sf/build.mjs', args = ['--br-only', 'releases/,bay/', '--out', out], said = /rebuilt buildings/
+  const decided = (env, ...more) => { const r = c.run(env, BUILD, ...args, '--fresh-out', ...more); c.refused(r, /Output already exists/); return r.said }
+  for (const env of [{}, { SF_BUILDINGS: '' }, { CI: 'true', GITHUB_ACTIONS: 'true' }]) assert.equal(decided(env), '')
+  assert.equal(decided({}, '--fast'), '')
+  assert.ok(decided(c.SF_BUILDINGS).includes(`SF_BUILDINGS gives ${join(folder, 'buildings.json')}`))
   // Anything wrong stops the build before it clears its output. It never falls back to the original city.
-  const stops = (why, ...more) => { c.refused(build(...more), why); assert.equal(readFileSync(out, 'utf8'), 'the build before') }
-  stops(/--houses and --traits are for trials/, '--houses', 'x')
+  const stops = (why, env = c.SF_BUILDINGS, ...more) => { const r = c.run(env, BUILD, ...args, ...more); c.refused(r, why); assert.doesNotMatch(r.said, said); assert.equal(readFileSync(kept, 'utf8'), 'the build before') }
+  for (const key of ['CI', 'GITHUB_ACTIONS']) stops(/CI builds only the ordinary city/, { ...c.SF_BUILDINGS, [key]: 'true' })
+  stops(/absolute path/, { SF_BUILDINGS: 'packed/buildings.json' }); stops(/absolute path/, { SF_BUILDINGS: '1' })
+  stops(/outside the repository/, { SF_BUILDINGS: join(c.deploy, 'buildings.json') })
+  stops(/names no file/, { SF_BUILDINGS: join(c.dir, 'gone.json') })
+  for (const flag of ['--buildings', '--fast', '--staged', '--from', '--far', '--houses', '--traits']) stops(/leave out --/, c.SF_BUILDINGS, flag, c.dir)
+  for (const more of [[], ['--out', join(c.root, 'engine', 'dist-sf')]]) c.refused(c.run(c.SF_BUILDINGS, BUILD, ...more), /an --out of its own/)
   writeFileSync(join(folder, 'plans.bpl1'), 'BPL1\x01\0\0\0b plan'); stops(/not the file that was packed/)
-  assert.equal(c.tool('restore', archive).why, ''); assert.match(decided(), said, 'a spoilt restore is replaced')
+  assert.equal(c.opted('restore').why, ''); assert.match(decided(c.SF_BUILDINGS), said, 'a spoilt restore is replaced')
   writeFileSync(join(folder, 'notes.txt'), 'x'); stops(/exactly the files its index names/)
-  rmSync(folder, { recursive: true }); stops(/not restored at .*data\.mjs fetch/)
-  const pinned = json(c.descriptor)
-  for (const bad of ['', '{}', JSON.stringify({ ...pinned, tag: 'latest' }), JSON.stringify({ ...pinned, note: 'x' })]) { writeFileSync(c.descriptor, bad); stops(/buildings\.json/) }
-  writeFileSync(c.descriptor, JSON.stringify({ ...pinned, pin: sha('older') })); stops(/is for pin/)
-  rmSync(c.descriptor)
-  assert.equal(decided(), '')
+  rmSync(folder, { recursive: true }); stops(/not restored at .*buildings\.mjs restore/)
+  const record = json(c.descriptor)
+  for (const bad of ['', '{}', JSON.stringify({ ...record, tag: 'latest' }), JSON.stringify({ ...record, note: 'x' })]) { writeFileSync(c.descriptor, bad); stops(/buildings\.json is not/) }
+  writeFileSync(c.descriptor, JSON.stringify({ ...record, pin: sha('older') })); stops(/is for pin/)
 })
 
-test('data.mjs fetch restores the pinned buildings from the same mirror, once, and asks for none without them', async (t) => {
-  const c = checkout(t), asked = [], digest = sha('the city')
+test('data.mjs fetch asks for nothing of the rebuilt buildings, and restore reads only the archive beside the descriptor', (t) => {
+  const c = checkout(t), digest = sha('the city'), packed = c.pack(c.choose(), { restore: false })
+  leaveInRepo(c, packed)
   writeFileSync(join(c.deploy, 'data.json'), JSON.stringify({ pin: c.pin, digest, tag: 'sf-data-x' }))
   c.put('home/.village/engine/sf-data.stamp.json', JSON.stringify({ pin: c.pin, digest, files: [] }))
-  const mirror = createServer((req, res) => { asked.push(req.url); const file = join(c.dir, 'packed', req.url); if (existsSync(file)) res.end(readFileSync(file)); else { res.statusCode = 404; res.end() } })
-  await new Promise((done) => mirror.listen(0, '127.0.0.1', done))
-  t.after(() => mirror.close())
-  const fetchData = async () => { try { return { ok: true, ...await promisify(execFile)(process.execPath, [join(c.deploy, 'data.mjs'), 'fetch'], { env: { ...c.env, VOXELWRIGHT_DATA_URL: `http://127.0.0.1:${mirror.address().port}` } }) } } catch (e) { return { ok: false, stderr: e.stderr } } }
-  assert.match((await fetchData()).stdout, /^sf-data-x: already restored[^\n]*\n$/)
-  assert.deepEqual(asked, [])
-  const { tag, folder } = c.pinIt(c.choose(), { restore: false })
-  assert.match((await fetchData()).stdout, /sf-buildings-\w+: restored at .*\n.*sf-data-x: already restored/s)
-  assert.equal(existsSync(join(folder, 'buildings.json')), true)
-  assert.match((await fetchData()).stdout, /sf-buildings-\w+: already restored/)
-  assert.deepEqual(asked, [`/${tag}/data.tar`])
-  rmSync(folder, { recursive: true }); rmSync(join(c.dir, 'packed'), { recursive: true })
-  const gone = await fetchData()
-  assert.equal(gone.ok, false); assert.match(gone.stderr, /HTTP 404/)
+  // A mirror nobody listens on: any request fails.
+  for (const env of [{}, c.SF_BUILDINGS]) assert.match(c.run({ ...env, VOXELWRIGHT_DATA_URL: 'http://127.0.0.1:9' }, 'services/deploy/data.mjs', 'fetch').said, /^sf-data-x: already restored[^\n]*$/)
+  c.refused(c.tool('restore'), /SF_BUILDINGS is not set/)
+  assert.equal(existsSync(packed.folder), false)
+  assert.match(c.opted('restore').said, /5 files restored/)
+  assert.equal(existsSync(join(packed.folder, 'buildings.json')), true)
+  assert.doesNotMatch(readFileSync(join(here, 'buildings.mjs'), 'utf8'), /\bfetch\(|https?:|'gh'|node:http/)
 })
 
-test('only the pinned city passes: built or assembled, with its own server core', (t) => {
+test('without SF_BUILDINGS only the ordinary city passes, with it only the packed one and its own server core', (t) => {
   const c = checkout(t), selection = c.choose(), plain = c.build('plain'), full = c.put('core.wasm', 'full core'), other = c.put('other.wasm', 'another core')
-  const check = (folder, ...core) => c.tool('check', folder, ...core)
-  // The ordinary city, with any core. A trial's buildings are no release.
-  assert.equal(check(plain.out, other).said, `${c.pin} releases/${c.pin}/manifest.json`)
-  const rebuilt = c.build('rebuilt', selection), { release } = rebuilt.pointer
-  c.refused(check(rebuilt.out), /no deploy\/buildings\.json pins them/)
-  c.pinIt(selection)
+  const ordinary = `${c.pin} releases/${c.pin}/manifest.json`, rebuilt = c.build('rebuilt', selection), { release } = rebuilt.pointer
+  leaveInRepo(c, c.pack(selection))
+  for (const folder of [plain.out, c.assembled('dist-world', plain.out), join(plain.out, 'landing')]) assert.equal(c.tool('check', folder).said, ordinary)
+  c.refused(c.tool('check', plain.out, full), /names no server core/)
+  c.refused(c.tool('check', rebuilt.out), /nothing may ship yet/)
+  c.refused(c.tool('check', join(rebuilt.out, 'landing')), /lacks the manifest/)
+  // A trial that marks nothing: other rules behind the same survey, in the build and in its landing.
+  const houses = c.build('houses', null, { rules: Buffer.concat([placeRulesBin({}), Buffer.from('HSE1')]) })
+  for (const folder of [houses.out, join(houses.out, 'landing')]) c.refused(c.tool('check', folder), /other building rules/)
+
+  const check = (folder, ...cores) => c.opted('check', folder, ...cores), offer = (name, core) => c.put(name, JSON.stringify({ version: 1, serverCoreSha256: core }))
   const answer = `${release} releases/${release}/manifest.json ${sha('full core')}`
-  assert.equal(check(rebuilt.out, full).said, answer)
-  assert.equal(check(c.assembled('dist-world', rebuilt.out), full).said, answer)
+  assert.equal(check(rebuilt.out).said, answer)
+  assert.equal(check(rebuilt.out, full, offer('a.json', sha('full core'))).said, answer)
+  for (const wrong of [other, offer('b.json', sha('another core')), offer('c.json')]) c.refused(check(rebuilt.out, full, wrong), /servers with it refuse this city/)
   c.refused(check(plain.out), /original buildings/)
-  c.refused(check(rebuilt.out, other), /servers with it refuse this city/)
+  c.refused(c.run({ ...c.SF_BUILDINGS, CI: 'true' }, 'services/deploy/buildings.mjs', 'check', rebuilt.out), /CI builds only the ordinary city/)
   // A mixed build: other rules in front of the same sections, or without one of them.
-  c.refused(check(c.build('houses', selection, { rules: Buffer.concat([placeRulesBin({}), Buffer.from('HSE1'), towers, plans]) }).out), /other building rules/)
+  c.refused(check(c.build('mixed', selection, { rules: Buffer.concat([placeRulesBin({}), Buffer.from('HSE1'), towers, plans]) }).out), /other building rules/)
   c.refused(check(c.build('half', selection, { rules: Buffer.concat([placeRulesBin({}), towers]) }).out), /other building rules/)
   // Files changed after the build, and a manifest that lists another survey's.
   const far = join(rebuilt.out, 'sf/releases', release, 'far/0/0_0.far'), kerbs = join(rebuilt.out, 'sf/releases', release, 'bay/kerbs.bin')
@@ -231,50 +247,54 @@ test('only the pinned city passes: built or assembled, with its own server core'
   const manifest = json(join(rebuilt.out, 'sf', rebuilt.pointer.manifest)), changed = JSON.stringify({ ...manifest, names: { '1_1': {} } }) + '\n'
   c.put(`rebuilt/sf/releases/${sha(changed)}/manifest.json`, changed)
   c.put('rebuilt/sf/current.json', JSON.stringify({ ...rebuilt.pointer, release: sha(changed), manifest: `releases/${sha(changed)}/manifest.json` }))
-  c.refused(check(rebuilt.out), /in more than the pinned buildings/)
+  c.refused(check(rebuilt.out), /in more than the packed buildings/)
 })
 
-test('a server is packed only with the core the rebuilt city names', (t) => {
-  const c = checkout(t), wanted = sha('full core'), full = c.put('core.wasm', 'full core'), other = c.put('other.wasm', 'another core')
-  const offer = (name, core) => c.put(name, JSON.stringify({ version: 1, serverCoreSha256: core })), server = (...args) => c.tool('server-core', ...args)
-  assert.match(server('', other, 'no such file').said, /ordinary city/)
-  c.refused(server(wanted, full), /no deploy\/buildings\.json/)
-  c.pinIt(c.choose())
-  assert.equal(server(wanted, full, offer('a.json', wanted)).why, '')
-  c.refused(server(wanted, other), /servers with it refuse this city/)
-  c.refused(server(wanted, full, offer('b.json', sha('another core'))), /servers with it refuse this city/)
-  c.refused(server(wanted, offer('c.json', undefined)), /servers with it refuse this city/)
-  c.refused(server('', full), /named no server core/)
+test('nothing rebuilt is assembled for a host: not the world, nor the landing of a site alone', (t) => {
+  const c = checkout(t), selection = c.choose(), plain = c.build('plain'), rebuilt = c.build('rebuilt', selection)
+  for (const path of ['index.html', 'blog/vendor/shell.json']) c.put(`site/${path}`, '{}')
+  c.pack(selection)
+  const assemble = (env, { out }, ...more) => c.run(env, 'services/deploy/assemble.mjs', '--realm', out, '--site', join(c.dir, 'site'), ...more), stopped = /has rebuilt buildings, which nothing may ship yet/
+  for (const env of [{}, c.SF_BUILDINGS]) for (const more of [[], ['--world-only'], ['--site-only'], ['--dev']]) c.refused(assemble(env, rebuilt, ...more), stopped)
+  assert.doesNotMatch(assemble({}, plain, '--site-only').why, stopped)
+  // A cached landing alone is what a site deploy has.
+  rmSync(join(rebuilt.out, 'sf'), { recursive: true })
+  c.refused(assemble({}, rebuilt, '--site-only'), stopped)
+  assert.deepEqual(readdirSync(c.deploy).filter((name) => name.startsWith('dist')), [])
 })
 
-test('publish.sh asks the live site for the city it deploys, and uploads no other', (t) => {
+test('publish.sh uploads the ordinary city and no other, in the world or behind the site', (t) => {
   const c = checkout(t), log = join(c.dir, 'log'), bin = join(c.dir, 'bin'), selection = c.choose()
-  writeFileSync(join(c.deploy, 'migrate.mjs'), '')
+  for (const name of ['migrate.mjs', 'blog-db.mjs', 'landing-check.mjs']) writeFileSync(join(c.deploy, name), '')
   // No network and no Cloudflare: each command only says what it was asked, and every address answers 200.
   const stub = (name, body) => { c.put(`bin/${name}`, `#!/bin/bash\necho "${name} $*" >> "${log}"\n${body}\n`); chmodSync(join(bin, name), 0o755) }
   stub('npx', 'echo "(100%) commit"'); stub('flock', 'shift; "$@"'); stub('sleep', '')
   stub('curl', 'while (( $# )); do case $1 in -o) o=$2 ;; -D) : > "$2" ;; esac; shift; done; [[ $o == /dev/null ]] || cp dist-world-dev/current.json "$o"; echo 200')
-  const publish = () => {
+  const publish = (target, env = {}) => {
     rmSync(log, { force: true })
-    const r = spawnSync('bash', ['publish.sh', 'dev'], { cwd: c.deploy, encoding: 'utf8', env: { ...c.env, PATH: `${bin}:${process.env.PATH}`, CLOUDFLARE_API_TOKEN: 'x', CLOUDFLARE_ACCOUNT_ID: 'x', GITHUB_SHA: 'commit', GITHUB_STEP_SUMMARY: join(c.dir, 'summary') } })
-    return { said: r.stdout + r.stderr, log: existsSync(log) ? readFileSync(log, 'utf8') : '' }
+    const r = spawnSync('bash', ['publish.sh', target], { cwd: c.deploy, encoding: 'utf8', env: { ...c.env, CI: 'true', GITHUB_ACTIONS: 'true', ...env, PATH: `${bin}:${process.env.PATH}`, CLOUDFLARE_API_TOKEN: 'x', CLOUDFLARE_ACCOUNT_ID: 'x', GITHUB_SHA: 'commit', GITHUB_STEP_SUMMARY: join(c.dir, 'summary') } })
+    return { ok: r.status === 0, said: r.stdout + r.stderr, log: existsSync(log) ? readFileSync(log, 'utf8') : '' }
   }
-  const asks = ({ release }) => `https://dev.voxels.world/releases/${release}/manifest.json`
-  const plain = c.build('plain'), rebuilt = c.build('rebuilt', selection), place = ({ out }) => { rmSync(join(c.deploy, 'dist-world-dev'), { recursive: true, force: true }); c.assembled('dist-world-dev', out) }
+  const plain = c.build('plain'), rebuilt = c.build('rebuilt', selection)
+  const place = ({ out }) => {
+    for (const name of ['dist', 'dist-world-dev']) rmSync(join(c.deploy, name), { recursive: true, force: true })
+    c.assembled('dist-world-dev', out); cpSync(join(out, 'landing'), join(c.deploy, 'dist'), { recursive: true })
+    c.put('checkout/services/deploy/dist/index.html', '<html data-view="/view-0a.json"></html>')
+  }
+  leaveInRepo(c, c.pack(selection))
   place(plain)
-  assert.ok(publish().log.includes(asks(plain.pointer)))
+  const world = publish('dev').log
+  assert.ok(world.includes('npx cf deploy') && world.includes(`https://dev.voxels.world/releases/${c.pin}/manifest.json`))
+  assert.ok(publish('site').log.includes('npx cf deploy'))
+  const never = (target, why, env) => { const r = publish(target, env); assert.equal(r.ok, false); assert.match(r.said, why); assert.doesNotMatch(r.log, /cf deploy/, 'stopped before the upload') }
+  for (const target of ['dev', 'site', 'production']) never(target, /SF_BUILDINGS is set/, c.SF_BUILDINGS)
   place(rebuilt)
-  const trial = publish()
-  assert.match(trial.said, /no deploy\/buildings\.json pins them/); assert.equal(trial.log, '', 'stopped before the upload')
-  c.pinIt(selection)
-  const asked = publish().log
-  assert.ok(asked.includes('npx cf deploy') && asked.includes(asks(rebuilt.pointer)))
-  assert.equal(asked.includes(asks(plain.pointer)), false)
+  never('dev', /nothing may ship yet/); never('site', /lacks the manifest/)
 })
 
-test('deploy.yml checks the city and its server core, with no more rights than before', () => {
-  const flow = readFileSync(join(repo, '.github/workflows/deploy.yml'), 'utf8'), at = (text) => { const i = flow.indexOf(text); assert.ok(i > 0 && flow.indexOf(text, i + 1) < 0, `once: ${text}`); return i }
-  const order = ['run: node sf/build.mjs --br-only releases/,bay/', 'buildings.mjs check engine/dist-sf engine/page/core.wasm', '- name: assemble deploy folders', 'server-core "$SERVER_CORE" engine/page/core.wasm', 'packages.mjs --only server', 'server-core "$SERVER_CORE" dist-packages/voxelwright-server-*.json', 'uses: actions/upload-artifact@'].map(at)
-  assert.deepEqual(order, [...order].sort((a, b) => a - b))
-  assert.deepEqual([...flow.matchAll(/^ +(?:contents|pull-requests|id-token|packages|actions): \w+$/gm)].map((m) => m[0].trim()), ['contents: read', 'contents: write', 'pull-requests: read', 'contents: write'])
+test('no workflow and no ./world can opt in', () => {
+  for (const name of readdirSync(join(repo, '.github/workflows'))) assert.doesNotMatch(readFileSync(join(repo, '.github/workflows', name), 'utf8'), /SF_BUILDINGS|sf-buildings|--buildings/, name)
+  assert.match(readFileSync(join(repo, 'scripts/world.mjs'), 'utf8'), /^delete inputs\.SF_BUILDINGS$/m)
+  // A build without it never even loads the rehearsal, so its caches need no key for it.
+  assert.doesNotMatch(readFileSync(join(repo, 'engine/sf/build.mjs'), 'utf8'), /^import .*deploy\/buildings/m)
 })

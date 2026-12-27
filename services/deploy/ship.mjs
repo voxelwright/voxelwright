@@ -5,11 +5,10 @@
 // verifies local `cf` auth up front, builds engine/site/assemble, deploys with the HEAD commit SHA message, and
 // checks live endpoints plus engine/test/sf-live.mjs.
 import { execFileSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { cityIn } from './buildings.mjs'
 import { DEV_WORLD_ORIGIN, WORLD_ORIGIN } from './public-routes.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url)), repo = dirname(dirname(here))
@@ -42,8 +41,6 @@ export function resolveEggMedia({ publicOnly, env = process.env, defaultDir = DE
   return exists(defaultDir) ? defaultDir : null
 }
 
-const worldFolder = (opts) => (opts.dev ? 'dist-world-dev' : 'dist-world')
-
 export function buildPlan(opts, sha) {
   const steps = []
   // before anything is built: zahynailo.dev has no posts without it
@@ -59,9 +56,11 @@ export function buildPlan(opts, sha) {
       cwd: repo,
     })
   }
+  // Before any upload: the pinned release as it is in every folder that goes, never one with rebuilt buildings (#2580).
+  for (const folder of [opts.world && (opts.dev ? 'dist-world-dev' : 'dist-world'), opts.site && 'dist'].filter(Boolean)) {
+    steps.push({ label: `check the city in ${folder}`, cmd: process.execPath, args: ['services/deploy/buildings.mjs', 'check', `services/deploy/${folder}`], cwd: repo })
+  }
   if (opts.world) {
-    // The pinned release, with the buildings buildings.json pins or with none: never a trial left in the folder.
-    steps.push({ label: 'check that the city is the pinned one', cmd: process.execPath, args: ['services/deploy/buildings.mjs', 'check', `services/deploy/${worldFolder(opts)}`], cwd: repo })
     if (!opts.dev) steps.push({
       label: 'verify shipped world recordings',
       cmd: process.execPath,
@@ -84,12 +83,12 @@ export function buildPlan(opts, sha) {
 async function verifyLive(opts) {
   if (opts.world) {
     const worldOrigin = opts.dev ? 'https://dev.voxels.world' : 'https://voxels.world'
-    const pinned = await cityIn(join(here, worldFolder(opts)))
+    const pinned = JSON.parse(readFileSync(join(repo, 'engine/sf/pilot/current.json'), 'utf8'))
     const ptrRes = await fetch(`${worldOrigin}/current.json`, { cache: 'no-store' })
     if (!ptrRes.ok) throw new Error(`${worldOrigin}/current.json returned HTTP ${ptrRes.status}`)
     const livePtr = await ptrRes.json()
     if (livePtr.release !== pinned.release) {
-      throw new Error(`live release ${livePtr.release} differs from the one deployed, ${pinned.release}`)
+      throw new Error(`live release ${livePtr.release} differs from pinned ${pinned.release}`)
     }
     const mapRes = await fetch(`${worldOrigin}/bay/map.bin`, { method: 'HEAD', headers: { 'Accept-Encoding': 'br' } })
     if (!mapRes.ok) throw new Error(`${worldOrigin}/bay/map.bin returned HTTP ${mapRes.status}`)
@@ -113,6 +112,7 @@ async function main() {
     console.log('usage: npm --prefix deploy run ship [-- --dev | --world-only | --site-only] [--public] [--skip-build] [--skip-live] [--allow-dirty] [--dry-run]')
     return
   }
+  if (process.env.SF_BUILDINGS) throw new Error('SF_BUILDINGS is set: a rehearsal with rebuilt buildings is never deployed. Unset it')
   const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim()
   const dirty = execFileSync('git', ['status', '--porcelain'], { cwd: repo, encoding: 'utf8' }).trim()
   if (dirty && !opts.allowDirty && !opts.dryRun) {
