@@ -895,10 +895,11 @@ fn garage_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site:
         if !gp.single_storey {
             connect_zone_step(b, plan, z, gp.lobby);
         }
-        let back = 330.min(plan.d - 160);
         let on_right = z.a[0] >= plan.stair[1];
         let outer_side = if on_right { Side::Right } else { Side::Left };
-        if plan.d - WALL - (back + PARTITION) >= 100 && back >= 180 {
+        let street_side = gp.has_garage_side(if on_right { RIGHT } else { LEFT });
+        let from_outer = |offset| if on_right { z.a[1] - offset } else { z.a[0] + offset };
+        if let Some(back) = garage_partition(plan.d) {
             // Offset rear storage doorway to the inner/stair side (clear of outer wall & main vehicle bay wheel curb).
             let rear_door_a = if on_right { (z.a[0] + 54).min(z.a[1] - 54) } else { (z.a[1] - 54).max(z.a[0] + 54) };
             partition(b, p, 0, Way::A, back, z.a, [z.floor - 32, ceiling], &[(rear_door_a, z.floor)], None);
@@ -917,7 +918,12 @@ fn garage_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site:
             if r.wide() >= 110 && r.deep() >= 160 {
                 let rack_h = (r.high - 28).clamp(48, 76);
                 let rack = shelves(b, (r.deep() - 100).clamp(52, 96), rack_h, rack_frame, 61 + own as i32);
-                r.set(b, outer_side, r.mid().1 + 12, 0, rack);
+                if street_side {
+                    // Against the partition beyond the tyres and cartons, behind the wheel stop.
+                    r.set(b, Side::Back, from_outer(148), 0, rack);
+                } else {
+                    r.set(b, outer_side, r.mid().1 + 12, 0, rack);
+                }
                 let inner_side = if on_right { Side::Left } else { Side::Right };
                 r.set(b, inner_side, r.mid().1 - 20, 0, breaker);
                 if r.wide() >= 160 {
@@ -931,7 +937,11 @@ fn garage_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site:
                     b.put(Solid::new(kind(CONCRETE, grey(5)), [curb_a0, curb_a1], [z.floor, z.floor + 5], [back - 36, back - 28]).fine().seen(NEAR));
                 }
             }
-            store.set(b, Side::Left, store.o[0] + (store.deep() / 2), 0, bench);
+            if street_side {
+                store.set(b, Side::Front, from_outer(100), 0, bench);
+            } else {
+                store.set(b, Side::Left, store.o[0] + (store.deep() / 2), 0, bench);
+            }
             store.set(b, Side::Back, store.mid().0, 2, boxes);
             for room in [r, store] {
                 room.ground_light(b, room.mid(), kind(PLASTER, WHITE), 0.7);
@@ -944,10 +954,18 @@ fn garage_ground(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundPlan, site:
             if r.wide() >= 110 && r.deep() >= 140 {
                 let rack_h = (r.high - 28).clamp(48, 76);
                 let rack = shelves(b, (r.deep() - 72).clamp(48, 84), rack_h, rack_frame, 67 + own as i32);
-                r.set(b, outer_side, r.mid().1, 0, rack);
+                if street_side {
+                    r.set(b, Side::Back, from_outer(100), 0, rack);
+                } else {
+                    r.set(b, outer_side, r.mid().1, 0, rack);
+                }
             }
             if r.wide() >= 130 {
-                r.set(b, Side::Right, r.mid().1 - 24, 2, tyres_p);
+                if street_side {
+                    r.set(b, Side::Back, from_outer(32), 2, tyres_p);
+                } else {
+                    r.set(b, Side::Right, r.mid().1 - 24, 2, tyres_p);
+                }
             }
             r.ground_light(b, r.mid(), kind(PLASTER, WHITE), 0.7);
         }

@@ -2019,15 +2019,118 @@ pub struct GroundPlan {
     /// Left edge of the full-depth dividing wall between two shops on one flank.
     pub shop_wall: Option<i16>,
     pub garages: Vec<Garage>,
+    garage_sides: Vec<GarageSide>,
     pub single_storey: bool,
     /// Composite San Francisco garage-plus-raised-stoop front (`GroundPattern::GarageStoop` on multi-storey `Garages`).
     pub garage_stoop: bool,
 }
 
 impl GroundPlan {
+    pub fn has_garage_side(&self, side: usize) -> bool {
+        self.garage_sides.iter().any(|g| g.side == side)
+    }
+
     fn side_shop(&self, side: usize) -> (i16, bool) {
         let zone = if side == LEFT { self.zones.first() } else { self.zones.last() };
         (zone.map_or(self.lobby, |z| z.floor), zone.map_or(ZoneUse::Trade(self.trade), |z| z.usage) == ZoneUse::Trade(HouseTrade::Cafe))
+    }
+}
+
+/// End of the parking room when there is space for a separate rear store.
+pub fn garage_partition(depth: i16) -> Option<i16> {
+    let back = 330.min(depth - 160);
+    (depth - WALL - (back + PARTITION) >= 100 && back >= 180).then_some(back)
+}
+
+/// Requested vehicle bays along the side street, in depth order.
+pub(super) fn side_bays(depth: i16, max_w: i16) -> (i16, impl Iterator<Item = (i16, i16)>) {
+    // Keep the corner clear even when the rear setback leaves no room for a bay.
+    let start = (depth / 3).max(112);
+    let span = depth - 28 - start;
+    let count = if span >= 320 { 2 } else if span >= 120 { 1 } else { 0 };
+    (start, (0..count).map(move |i| {
+        let mid = start + (i32::from(span) * i32::from(2 * i + 1) / i32::from(2 * count)) as i16;
+        (mid, ((span / count) - 36).clamp(88, max_w) & !1)
+    }))
+}
+
+const DOUBLE_GARAGE: i16 = 340;
+
+/// Side access to a double garage under flats. The front keeps its two vehicle
+/// bays. When no requested side bay fits ahead of the storage wall, use the
+/// room at sidewalk level for a walk-in door. Both rooms can have windows.
+#[derive(Clone)]
+struct GarageSide {
+    side: usize,
+    floor: i16,
+    vehicle: Option<(i16, i16)>,
+    door: Option<i16>,
+    spans: Vec<[i16; 2]>,
+}
+
+impl GarageSide {
+    fn plan(site: &Site, choices: &HouseChoices, zone: &GroundZone) -> Option<Self> {
+        let side = if zone.a[0] == WALL { LEFT } else { RIGHT };
+        if choices.ground.side_ground != SideGround::Garages || choices.ground.trade != HouseTrade::Garages
+            || !site.on_street(side) || site.extras.wing_seams & (1 << side) != 0
+            || !site.on_street(FRONT) || site.extras.wing_seams & 1 != 0 {
+            return None;
+        }
+        let wide = zone.a[1] - zone.a[0];
+        if wide < DOUBLE_GARAGE {
+            return None;
+        }
+        let end = site.depth - WALL;
+        let back = garage_partition(site.depth);
+        let parking = back.unwrap_or(end);
+        let floor = zone.floor;
+        let y = f32::from(floor);
+        // Only the first side bay can fit in the parking room. Check each
+        // request against the partition before allowing for the wheel stop
+        // and tyres, then match the slab across the full width of the door.
+        let (_, bays) = side_bays(site.depth, choices.ground.garage_max_w);
+        let vehicle = bays.filter(|(o, w)| o + w / 2 <= parking).find_map(|(o, w)| {
+            let mid = o.min(parking - 36 - w / 2);
+            let [low, high] = site.ground_between(side, f32::from(mid - w / 2), f32::from(mid + w / 2));
+            (mid - w / 2 >= WALL + 12 && low >= y - 4.0 && high <= y + 4.0).then_some((mid, w))
+        });
+        let mut spans = vec![[WALL, vehicle.map_or(parking - 36, |(o, w)| o - w / 2)]];
+        if let Some(o) = back {
+            spans.push([o + PARTITION, end]);
+        }
+        // Keep folded leaves out of both vehicle paths. On a tight double
+        // garage only the separate store can take a pedestrian entrance.
+        let entries = spans.iter().filter(|span| span[0] != WALL || (vehicle.is_none() && wide / 4 >= 90 + 24));
+        let door = entries.flat_map(|&[lo, hi]| (lo + 44..=hi - 44).step_by(4)).filter_map(|o| {
+            let [low, high] = site.ground_between(side, f32::from(o - 24), f32::from(o + 24));
+            // One step at most across the full opening. Allow for the raised pavement.
+            (low >= y - 8.0 && high <= y + 4.0).then_some((((low + high) * 0.5 + 4.0 - y).abs(), o))
+        }).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, o)| o);
+        Some(Self { side, floor, vehicle, door, spans })
+    }
+
+    fn build(&self, b: &mut Builder, p: &Paint, site: &Site, belt_top: i16, x: f32, turn: u8) {
+        let door = self.door.filter(|_| belt_top - self.floor >= 100);
+        if let Some(o) = door {
+            let entry = street_door(b, p, 48, 80, 2);
+            b.at(x, f32::from(self.floor), f32::from(o), turn, |b| b.stand(entry, 0.0, 0.0, 0.0, 0, false));
+        }
+        for &[lo, hi] in &self.spans {
+            let split = door.filter(|&o| o > lo && o < hi).unwrap_or(hi + 24);
+            for [start, end] in [[lo, split - 24], [split + 24, hi]] {
+                let count = (end - start) / 76;
+                for i in 0..count {
+                    let o = start + (i32::from(end - start) * i32::from(2 * i + 1) / i32::from(2 * count)) as i16;
+                    let grade = site.ground_between(self.side, f32::from(o - 28), f32::from(o + 28))[1];
+                    let sill = (self.floor + 30).max(round4(grade) + 24);
+                    let height = (belt_top - 16 - sill).min(56);
+                    if height >= 28 {
+                        let win = grouped_window(b, p, 48, height, 2, 2);
+                        b.at(x, f32::from(sill), f32::from(o), turn, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -2120,7 +2223,7 @@ pub fn plan_ground_with_shops(
         }
         let lobby_eff = zones.first().map_or(lobby, |z| z.floor);
         let street_eff = if trade == HouseTrade::Stoop { lobby_eff - STOOP_RISE } else { lobby_eff };
-        return GroundPlan { trade, street_y: street_eff, lobby: lobby_eff, zones, shop_wall: None, garages, single_storey, garage_stoop: false };
+        return GroundPlan { trade, street_y: street_eff, lobby: lobby_eff, zones, shop_wall: None, garages, garage_sides: Vec::new(), single_storey, garage_stoop: false };
     }
 
     // Multi-storey building (`floors >= 1`): flanking zones beside the central/side stair hall `[stair[0], stair[1]]`.
@@ -2153,7 +2256,8 @@ pub fn plan_ground_with_shops(
             garages.push(Garage { a: span, floor, door: [door_w, door_h] });
         }
     }
-    GroundPlan { trade, street_y, lobby, zones, shop_wall: None, garages, single_storey, garage_stoop }
+    let garage_sides = zones.iter().filter_map(|z| GarageSide::plan(site, choices, z)).collect();
+    GroundPlan { trade, street_y, lobby, zones, shop_wall: None, garages, garage_sides, single_storey, garage_stoop }
 }
 
 /// Ground-floor slabs for `common::shell` across all 5 trades and `floors == 0..=10`.
@@ -2541,7 +2645,7 @@ pub fn build_ground_facade(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundP
             let dark_plinth = site.dark_base();
             for g in &gp.garages {
                 let span = g.a[1] - g.a[0];
-                if span >= 340 {
+                if span >= DOUBLE_GARAGE {
                     let each_w = ((span - 44) / 2).clamp(112, 180) & !1;
                     for mid in [g.a[0] + span / 4, g.a[1] - span / 4] {
                         let g_y = round4(site.ground(FRONT, f32::from(mid)) + 1.0).clamp(g.floor - 8, g.floor + 8);
@@ -2828,16 +2932,7 @@ fn build_explicit_side_ground(
                 }
             }
             SideGround::Garages => {
-                // Keep the corner clear even on shallow wings. Only the remaining span after
-                // the rear setback determines whether zero, one or two garage doors fit.
-                let rear_lo = (plan.d / 3).max(112);
-                let rear_hi = (plan.d - 28).max(rear_lo);
-                let rear_span = rear_hi - rear_lo;
-                let n_gar = if rear_span >= 320 { 2 } else if rear_span >= 120 { 1 } else { 0 };
-                for i in 0..n_gar {
-                    let mid = rear_lo + (i32::from(rear_span) * i32::from(2 * i + 1) / i32::from(2 * n_gar)) as i16;
-                    let gw = ((rear_span / n_gar) - 36).clamp(88, choices.ground.garage_max_w) & !1;
-                    let gy = round4(site.ground(side_idx, f32::from(mid)) + 1.0);
+                let mut put_bay = |mid: i16, gw: i16, gy: i16| {
                     let gh = (belt_top - 14 - gy).min(choices.ground.garage_h);
                     if gh >= 72 {
                         let door = if choices.ground.modern_garage_door {
@@ -2847,6 +2942,17 @@ fn build_explicit_side_ground(
                         };
                         b.at(wall_x, f32::from(gy), f32::from(mid), turn, |b| b.stand(door, 0.0, 0.0, 0.0, 0, false));
                     }
+                };
+                if let Some(g) = gp.garage_sides.iter().find(|g| g.side == side_idx) {
+                    if let Some((mid, gw)) = g.vehicle {
+                        put_bay(mid, gw, g.floor);
+                    }
+                    g.build(b, p, site, belt_top, wall_x, turn);
+                    continue;
+                }
+                let (rear_lo, bays) = side_bays(plan.d, choices.ground.garage_max_w);
+                for (mid, gw) in bays {
+                    put_bay(mid, gw, round4(site.ground(side_idx, f32::from(mid)) + 1.0));
                 }
                 // Framed side windows on the front corner span ahead of the garage doors.
                 for (k, o) in window_centers_in(44, (rear_lo - 24).max(44), 120).into_iter().enumerate() {

@@ -2063,6 +2063,104 @@ fn shallow_corner_rooms_buff_brick_skin_and_hillside_apron_cap() {
 mod shops;
 
 #[test]
+fn garage_side_access_follows_rooms_and_grade() {
+    use crate::kinds::{GLASS, WOOD, material};
+    use record::SideGround;
+
+    // A double garage, then a partition at 8.25 m and a store. Reverse the
+    // slope to put the level approach beside the store instead of the car.
+    for (grade, range) in [
+        ([250, 220, 190, 160, 130, 100, 70, 40, 10], 20..70),
+        ([20, 50, 80, 110, 140, 170, 200, 230, 260], 95..145),
+        ([0; KNOTS], 0..0),
+    ] {
+        let mut ground = level_ground(200);
+        ground[record::LEFT] = grade;
+        let mut s = data_site(HouseStyle::StuccoApartment, [2200, 1600], 3, 3, HouseTrade::Garages, 0, 36, 0, 0, 81, ground);
+        s.extras.side_ground = SideGround::Garages as u8;
+        for (lot, x, sign) in [(s.clone(), 0.0, 1.0), (s.mirrored(), 22.0, -1.0)] {
+            let h = make(&lot);
+            let at = |a: f32, o: i32, y: f32| h.kind_at((x + sign * a, o as f32 * 0.1), y, 0.025);
+            let clear = |o| (0..14).all(|i| (1..18).all(|j| at(0.05 + i as f32 * 0.1, o, 2.05 + j as f32 * 0.1) == 0));
+            let entry: Vec<_> = (5..155).filter(|&o| clear(o)).collect();
+            if range.is_empty() {
+                assert!(entry.is_empty(), "no door above a two-metre drop");
+            } else {
+                assert!((8..=12).contains(&entry.len()) && entry.iter().all(|o| range.contains(o)), "door at {entry:?}, expected {range:?}");
+                let o = entry[entry.len() / 2];
+                assert!((s.ground(record::LEFT, o as f32 * 4.0) - 80.0).abs() <= 8.0);
+                assert!((0..14).all(|i| at(0.05 + i as f32 * 0.1, o, 1.95) != 0));
+            }
+            for room in [5..78, 88..155] {
+                let panes = room.filter(|&o| material(at(0.125, o, 3.45)) == GLASS && at(0.3, o, 3.45) == 0).count();
+                assert!(panes >= 6, "missing clear side glazing, got {panes} samples");
+            }
+            assert_ne!(at(0.3, 83, 3.0), 0, "storage partition");
+            assert!((5..155).all(|o| material(at(0.09, o, 1.4)) != WOOD), "vehicle door below slab");
+            for a in [3.3, 9.6] {
+                assert_eq!(material(h.kind_at((x + sign * a, 0.125), 2.6, 0.025)), WOOD, "front parking bay");
+            }
+        }
+    }
+}
+
+#[test]
+fn garage_side_access_preserves_vehicle_bays_and_seams() {
+    use crate::kinds::{WOOD, material};
+    use record::SideGround;
+
+    // Room for a rear side bay, no storage partition. Keep its sectional door.
+    let mut lot = data_site(HouseStyle::StuccoApartment, [2200, 800], 2, 3, HouseTrade::Garages, 0, 36, 0, 0, 91, level_ground(0));
+    lot.extras.side_ground = SideGround::Garages as u8;
+    assert_eq!(material(make(&lot).kind_at((0.125, 5.05), 0.6, 0.025)), WOOD);
+
+    // A short return with no room for a vehicle still has a pedestrian approach.
+    lot.depth = 248;
+    let open = |h: &House| (5..57).any(|o| (0..12).all(|a| h.kind_at((a as f32 * 0.1 + 0.05, o as f32 * 0.1), 1.0, 0.025) == 0));
+    assert!(open(&make(&lot)));
+    lot.extras.wing_seams = 1 << record::LEFT;
+    assert!(!open(&make(&lot)));
+}
+
+#[test]
+fn garage_side_bays_require_parking_space_at_street_height() {
+    use crate::kinds::{GLASS, WOOD, material};
+    use record::SideGround;
+
+    // The first requested vehicle door faces parking, the second faces storage.
+    // Test both a close pair of front bays and a pair with wide side clearance.
+    for width in [1700, 2200] {
+        let mut lot = data_site(HouseStyle::StuccoApartment, [width, 1350], 2, 3, HouseTrade::Garages, 0, 36, 0, 0, 91, level_ground(0));
+        lot.extras.side_ground = SideGround::Garages as u8;
+        let h = make(&lot);
+        let at = |o, y| material(h.kind_at((0.125, o), y, 0.025));
+        assert_eq!(at(6.0, 0.6), WOOD, "keep the side parking bay");
+        assert!((85..130).all(|o| at(o as f32 * 0.1, 0.6) != WOOD), "no vehicle door into storage");
+        assert!((85..130).any(|o| at(o as f32 * 0.1, 1.3) == GLASS));
+        assert!((0..40).all(|i| h.kind_at((0.25 + i as f32 * 0.1, 5.3), 1.0, 0.025) == 0), "no rack in the bay");
+
+        let mut ground = level_ground(200);
+        ground[record::LEFT] = [200, 160, 120, 80, 40, 0, 0, 0, 0];
+        let mut steep = data_site(HouseStyle::StuccoApartment, [width, 800], 2, 3, HouseTrade::Garages, 0, 36, 0, 0, 91, ground);
+        steep.extras.side_ground = SideGround::Garages as u8;
+        let h = make(&steep);
+        assert_ne!(material(h.kind_at((0.125, 5.05), 0.6, 0.025)), WOOD, "no vehicle door two metres below parking");
+    }
+}
+
+#[test]
+fn shallow_side_garage_reserves_the_corner_even_without_a_bay() {
+    for depth in 160..=259 {
+        let (start, mut bays) = common::side_bays(depth, 116);
+        assert_eq!(start, 112, "depth {depth}");
+        assert_eq!(bays.next(), None, "depth {depth}");
+    }
+    let (start, bays) = common::side_bays(260, 116);
+    assert_eq!(start, 112);
+    assert_eq!(bays.collect::<Vec<_>>(), [(172, 88)]);
+}
+
+#[test]
 fn compact_stair_reaches_the_foyer_flats_and_roof() {
     use record::HouseTrade;
     // Independent heights in decimetres, including two partial first risers on a grade.
