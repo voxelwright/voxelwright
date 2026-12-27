@@ -2030,6 +2030,17 @@ impl GroundPlan {
         self.garage_sides.iter().any(|g| g.side == side)
     }
 
+    fn fits_apartment_alcove(&self, plan: &Plan, site: &Site, choices: &HouseChoices, belt_top: i16) -> bool {
+        // Two flanking parking rooms guarantee a full stair hall with a pier on each side.
+        // Leave 14 q for the belt above the hood and 4 q of sill above the pavement.
+        let at = f32::from(plan.door());
+        !self.single_storey && self.garages.len() == 2
+            && site.on_street(FRONT) && !plan.seam_on(FRONT)
+            && !choices.trim.fascia_sign && !choices.trim.plants
+            && belt_top - self.lobby >= ALCOVE_HEIGHT + 14
+            && site.ground_between(FRONT, at - 38.0, at + 38.0)[1] <= f32::from(self.lobby + 24)
+    }
+
     fn side_shop(&self, side: usize) -> (i16, bool) {
         let zone = if side == LEFT { self.zones.first() } else { self.zones.last() };
         (zone.map_or(self.lobby, |z| z.floor), zone.map_or(ZoneUse::Trade(self.trade), |z| z.usage) == ZoneUse::Trade(HouseTrade::Cafe))
@@ -2419,10 +2430,10 @@ pub fn build_ground_facade(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundP
                 let ly = gp.lobby;
                 let max_h = (head_cap - ly - 18).clamp(74, 86);
                 match choices.entry.portal {
-                    EntryStyle::ModernSide => modern_side_entry(b, p, door_at, f32::from(ly), 46, max_h),
+                    EntryStyle::ModernSide => modern_side_entry(b, p, door_at, f32::from(ly), 46, max_h, !gp.single_storey),
                     EntryStyle::DecoPortal => deco_lobby_portal(b, p, door_at, f32::from(ly), 50, max_h),
                     EntryStyle::ArchedPortal => arched_portal(b, p, door_at, f32::from(ly), 50, max_h),
-                    EntryStyle::RecessedAlcove => recessed_alcove_entry(b, p, door_at, f32::from(ly), 48, max_h),
+                    EntryStyle::RecessedAlcove => recessed_alcove_entry(b, p, door_at, f32::from(ly), 48, max_h, !gp.single_storey),
                     _ => {
                         let lobby_door = street_door(b, p, 46, max_h, 1);
                         b.put(Solid::new(p.base, [plan.door() - 30, plan.door() + 30], [ly - 20, ly], [-8, 4]).fine());
@@ -2678,10 +2689,13 @@ pub fn build_ground_facade(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundP
             } else {
                 let max_h = (belt_top - gp.lobby - 18).clamp(74, 88);
                 match choices.entry.portal {
-                    EntryStyle::ModernSide => modern_side_entry(b, p, entry_a, f32::from(gp.lobby), 48, max_h),
+                    EntryStyle::ModernSide => modern_side_entry(b, p, entry_a, f32::from(gp.lobby), 48, max_h, !gp.single_storey),
                     EntryStyle::DecoPortal => deco_lobby_portal(b, p, entry_a, f32::from(gp.lobby), 48, max_h),
                     EntryStyle::ArchedPortal => arched_portal(b, p, entry_a, f32::from(gp.lobby), 48, max_h),
-                    EntryStyle::RecessedAlcove => recessed_alcove_entry(b, p, entry_a, f32::from(gp.lobby), 48, max_h),
+                    EntryStyle::RecessedAlcove if gp.fits_apartment_alcove(plan, site, choices, belt_top) => {
+                        apartment_alcove(b, p, entry_a, f32::from(gp.lobby));
+                    }
+                    EntryStyle::RecessedAlcove => recessed_alcove_entry(b, p, entry_a, f32::from(gp.lobby), 48, max_h, !gp.single_storey),
                     _ => {
                         let door = street_door(b, p, 46, max_h, 1);
                         let da = entry_a as i16;
@@ -2729,8 +2743,8 @@ pub fn build_ground_facade(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundP
             if choices.entry.explicit_portal {
                 match choices.entry.portal {
                     EntryStyle::ArchedPortal => arched_portal(b, p, portal_a, f32::from(gp.lobby), 54, max_h),
-                    EntryStyle::RecessedAlcove => recessed_alcove_entry(b, p, portal_a, f32::from(gp.lobby), 52, max_h),
-                    EntryStyle::ModernSide => modern_side_entry(b, p, portal_a, f32::from(gp.lobby), 50, max_h),
+                    EntryStyle::RecessedAlcove => recessed_alcove_entry(b, p, portal_a, f32::from(gp.lobby), 52, max_h, !gp.single_storey),
+                    EntryStyle::ModernSide => modern_side_entry(b, p, portal_a, f32::from(gp.lobby), 50, max_h, !gp.single_storey),
                     _ => deco_lobby_portal(b, p, portal_a, f32::from(gp.lobby), 54, max_h),
                 }
             } else {
