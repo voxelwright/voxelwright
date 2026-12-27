@@ -5,7 +5,7 @@
 //   node --test test/building-evidence.mjs [CORE_WASM=another/core.wasm]
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
@@ -808,4 +808,24 @@ test('reload prefix, recorded reload count, pre-resume summary verification, and
   } finally {
     renameSync(opts.at('plan.bak'), opts.at('out/walks-parts.json'))
   }
+
+  // Crash before linkSync (orphan dead-PID plan temp) and crash after linkSync (hard link surviving into PID reuse) recover without corrupting walks-parts.json.
+  writeFileSync(opts.at('out/walks-parts.json.999999.0123456789abcdef.tmp'), '{"partial":')
+  const postLinkTmp = opts.at(`out/walks-parts.json.${process.pid}.fedcba9876543210.tmp`)
+  linkSync(opts.at('out/walks-parts.json'), postLinkTmp)
+  const planBefore = readFileSync(opts.at('out/walks-parts.json'), 'utf8')
+  // Incompatible retry must be rejected without modifying the published walks-parts.json through any hard link.
+  assert.match(opts.run('walks', '--part', '2/2', '--again', '3').said, /already used --again 2/)
+  assert.equal(readFileSync(opts.at('out/walks-parts.json'), 'utf8'), planBefore)
+  assert.equal(opts.run('decide', '--again', '2').code, 3)
+  assert.ok(!existsSync(postLinkTmp))
+
+  // Unsharded walks preserves --again 0 followed by decide refusal and --again 1 completion without repeating completed visits.
+  const unshardedZero = city(t, [A], { walls: survey(read(A)), floors: survey(access(A)) })
+  unshardedZero.ok('walls'); unshardedZero.ok('access')
+  unshardedZero.ok('walks', '--again', '0')
+  assert.match(unshardedZero.run('decide').said, /no walk came out the same/)
+  const resumed = unshardedZero.ok('walks', '--again', '1')
+  assert.match(resumed.said, /0 to walk/)
+  unshardedZero.ok('decide')
 })

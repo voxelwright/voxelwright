@@ -18,6 +18,7 @@
 // 0 where every plan stays, so this build is proven as it is. Ends 3 where some are held: build the smaller selection and check it
 // from the start, since a building next to one that went has other walls. Ends 1 where nothing could be decided.
 import { spawnSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { closeSync, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -263,11 +264,11 @@ function parsePace(pace) {
   return pace
 }
 
-function parseAgain(raw, fallback = 1) {
+function parseAgain(raw, { fallback = 1, min = 1 } = {}) {
   if (raw === undefined) return fallback
   if (!/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw))) fail('--again needs a count')
   const count = Number(raw)
-  if (count < 1) fail('--again must be at least 1')
+  if (count < min) fail(`--again must be at least ${min}`)
   return count
 }
 
@@ -475,8 +476,8 @@ export function readRecords(city, out) {
 const toWalk = (reasons) => [...reasons].filter(([, held]) => !held.length).map(([key]) => key)
 const WALK_PART = /^walks-([1-9]\d*)-of-([1-9]\d*)$/
 const PLAN_FILE = 'walks-parts.json'
-const PLAN_TEMP = /^walks-parts\.json\.\d+\.tmp$/
-const TEMP_FILE = /^(part\.json|to-walk\.txt|inputs\.json|summary\.json|walks\.jsonl)\.\d+\.tmp$/
+const PLAN_TEMP = /^walks-parts\.json\.(\d+)\.[0-9a-f]{16}\.tmp$/
+const TEMP_FILE = /^(part\.json|to-walk\.txt|inputs\.json|summary\.json|walks\.jsonl)\.\d+(?:\.[0-9a-f]{16})?\.tmp$/
 const UNSHARDED_FILES = new Set(['inputs.json', 'walks.jsonl', 'summary.json'])
 const SHARDED_FILES = new Set(['part.json', 'to-walk.txt', 'inputs.json', 'walks.jsonl', 'summary.json'])
 
@@ -518,11 +519,38 @@ function checkWalkPlan(file, was, want, { checkAgain = true } = {}) {
   if (checkAgain && was.again !== want.again) fail(`${file} already used --again ${was.again}, not ${want.again}`)
 }
 
-/** Atomically establishes the shared sharded-walk plan once via hard link (`EEXIST` loses and verifies against the winner). */
+function isDeadPid(pid) {
+  if (!Number.isSafeInteger(pid) || pid < 1) return false
+  try { process.kill(pid, 0); return false } catch (error) { return error?.code === 'ESRCH' }
+}
+
+/** Removes abandoned plan temps (either hard-linked to the published plan or owned by a dead PID) without touching live publishers. */
+function cleanPlanTemps(out) {
+  const planAt = join(out, PLAN_FILE)
+  let planIno = null
+  try { if (existsSync(planAt)) planIno = statSync(planAt).ino } catch { /* gone */ }
+  for (const name of readdirSync(out)) {
+    const match = name.match(PLAN_TEMP)
+    if (!match) continue
+    const file = join(out, name)
+    try {
+      const st = statSync(file)
+      if (!st.isFile()) continue
+      if ((planIno !== null && st.ino === planIno) || isDeadPid(Number(match[1]))) rmSync(file, { force: true })
+    } catch { /* cleaned concurrently */ }
+  }
+}
+
+/** Atomically establishes the shared sharded-walk plan once via exclusive temp + hard link (`EEXIST` loses and verifies against the winner). */
 function establishWalkPlan(out, want) {
-  const planAt = join(out, PLAN_FILE), tmp = `${planAt}.${process.pid}.tmp`
+  const planAt = join(out, PLAN_FILE)
+  if (existsSync(planAt)) {
+    checkWalkPlan(planAt, JSON.parse(readFileSync(planAt, 'utf8')), want)
+    return
+  }
+  const tmp = `${planAt}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`
   try {
-    writeFileSync(tmp, JSON.stringify(want, null, 2) + '\n', { mode: 0o600 })
+    writeFileSync(tmp, JSON.stringify(want, null, 2) + '\n', { flag: 'wx', mode: 0o600 })
     try {
       linkSync(tmp, planAt)
       return
@@ -570,9 +598,9 @@ function checkPartMeta(file, was, want, { checkAgain = true } = {}) {
 }
 
 function writeAtomic(file, text) {
-  const tmp = `${file}.${process.pid}.tmp`
+  const tmp = `${file}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`
   try {
-    writeFileSync(tmp, text, { mode: 0o600 })
+    writeFileSync(tmp, text, { flag: 'wx', mode: 0o600 })
     renameSync(tmp, file)
   } finally {
     rmSync(tmp, { force: true })
@@ -636,6 +664,7 @@ function verifyBeforeResume(dir, expectedInputs, expectedKeys, routes, { label, 
 export async function decide(city, { out, core, fitter, pace = 'walk', again = null }) {
   parsePace(pace)
   if (again !== null && (!Number.isSafeInteger(again) || again < 1)) fail('--again must be at least 1')
+  cleanPlanTemps(out)
   const { reasons, survey } = readRecords(city, out), due = toWalk(reasons), entries = walkEntries(out)
   let walks = null
   if (!due.length) {
@@ -735,8 +764,10 @@ async function main() {
     parsePace(o.pace)
     const due = toWalk(readRecords(city, out).reasons)
     if (!due.length) { console.log('every building is held already: nothing to walk'); return 0 }
-    const entries = walkEntries(out, { allowPlanTemp: o.part !== undefined }), again = parseAgain(o.again, 1), more = ['pace', 'seconds', 'again'].flatMap((name) => (o[name] ? [`--${name}`, o[name]] : []))
+    cleanPlanTemps(out)
+    const entries = walkEntries(out, { allowPlanTemp: o.part !== undefined }), more = ['pace', 'seconds', 'again'].flatMap((name) => (o[name] ? [`--${name}`, o[name]] : []))
     if (o.part === undefined) {
+      parseAgain(o.again, { fallback: 1, min: 0 })
       if (entries.parts.length || entries.hasPlan) fail(`sharded walks already exist in ${out}: pass --part or use another folder`)
       const walks = await walkInputs({ held: city.held, core: readFileSync(o.core), routes: city.routeBytes, ways: city.wayBytes, pace: o.pace })
       checkCoreForRelease(city, walks.core)
@@ -746,7 +777,7 @@ async function main() {
       const ran = spawnSync(process.execPath, [join(here, 'walk-buildings.mjs'), '--dist', o.dist, '--core', o.core, '--routes', o.routes, ...(o.ways === undefined ? [] : ['--ways', o.ways]), '--out', at('walks'), '--only', `@${at('to-walk.txt')}`, '--skip-done', ...more], { stdio: 'inherit' })
       return ran.status ?? 1
     }
-    const [n, of] = parsePart(o.part)
+    const [n, of] = parsePart(o.part), again = parseAgain(o.again, { fallback: 1, min: 1 })
     if (entries.unsharded) fail(`unsharded walks already exist in ${out}: omit --part or use another folder`)
     if (entries.parts.some((p) => p.of !== of)) fail(`walks in ${out} are already split into ${entries.parts[0].of} parts, not ${of}`)
     const walks = await walkInputs({ held: city.held, core: readFileSync(o.core), routes: city.routeBytes, ways: city.wayBytes, pace: o.pace })
@@ -790,7 +821,7 @@ async function main() {
     const ran = spawnSync(process.execPath, [join(here, 'walk-buildings.mjs'), '--dist', o.dist, '--core', o.core, '--routes', o.routes, ...(o.ways === undefined ? [] : ['--ways', o.ways]), '--out', dir, '--only', `@${keysAt}`, '--skip-done', ...more], { stdio: 'inherit' })
     return ran.status ?? 1
   }
-  const decideAgain = o.again === undefined ? null : parseAgain(o.again)
+  const decideAgain = o.again === undefined ? null : parseAgain(o.again, { min: 1 })
   const said = await decide(city, { out, fitter: o.fitter, core: readFileSync(o.core), pace: o.pace, again: decideAgain }), stays = (key) => !(key in said.held)
   const stay = [...city.routes].filter(([key]) => stays(key)).map(([, route]) => route), files = {
     'choices.txt': [...city.rows.keys()].map((key) => `${stays(key) ? 'keep' : 'hold'} ${key}\n`).join(''),

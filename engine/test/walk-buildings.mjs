@@ -13,6 +13,7 @@
 // Ends 0 where every building is walked and passed, 1 where one is not, 3 where some are left.
 //
 // Not here: what only the page adds (furniture, doors that swing, cars and people), and how any of it looks.
+import { randomBytes } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
@@ -41,8 +42,8 @@ if (!plans.length) { console.error('no open building routes to check'); process.
 for (const id of wanted ?? []) if (!byId.has(id)) { console.error(`no route for ${id}`); process.exit(2) }
 const inputs = await walkInputs({ held, core: coreBytes, routes, ways, pace: o.pace }), digest = inputsDigest(inputs)
 const writeAtomic = (file, text) => {
-  const tmp = `${file}.${process.pid}.tmp`
-  try { writeFileSync(tmp, text, { mode: 0o600 }); renameSync(tmp, file) } finally { rmSync(tmp, { force: true }) }
+  const tmp = `${file}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`
+  try { writeFileSync(tmp, text, { flag: 'wx', mode: 0o600 }); renameSync(tmp, file) } finally { rmSync(tmp, { force: true }) }
 }
 mkdirSync(out, { recursive: true, mode: 0o700 })
 const inputsAt = join(out, 'inputs.json'), walksAt = join(out, 'walks.jsonl')
