@@ -60,6 +60,14 @@ if (!worldOnly && !existsSync(join(site, 'blog', 'vendor', 'shell.json'))) fail(
 if (!worldOnly && existsSync(join(site, 'blog', 'index.html'))) fail(`${relative(repo, site)} was built with posts in it, which belong to the store: cd services/site && npm run build, without --posts`)
 if (!worldOnly && !(existsSync(join(realm, 'landing')) && viewOf(readdirSync(join(realm, 'landing'))))) fail(`${relative(repo, realm)} holds no landing at landing/: node engine/sf/build.mjs`)
 
+// A city with rebuilt buildings (#2580) has a world of its own, and no host may have it yet (guide/deploy.md). The landing
+// holds its rules too, so a site alone is asked as well.
+for (const part of ['sf', 'landing']) {
+  // By the manifests there, not current.json: the landing's is written before the city's release has its own name.
+  const releases = join(realm, part, 'releases'), manifests = existsSync(releases) ? readdirSync(releases).map((name) => join(releases, name, 'manifest.json')).filter((file) => existsSync(file)) : []
+  if (manifests.some((file) => JSON.parse(readFileSync(file, 'utf8')).buildings !== undefined)) fail(`${relative(repo, realm)}/${part} has rebuilt buildings, which nothing may ship yet: node engine/sf/build.mjs, without --buildings or SF_BUILDINGS`)
+}
+
 const SENT_BY_WORKER = (path) => path.startsWith('releases/') || path.startsWith('bay/')
 // Binary city tiles, far faces and road/map tables are only read by WebGPU browsers (all of which send
 // Accept-Encoding: br): drop their uncompressed copies when a quality-11 .br sibling exists so dist-world stays

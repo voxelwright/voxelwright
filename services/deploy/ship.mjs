@@ -56,6 +56,10 @@ export function buildPlan(opts, sha) {
       cwd: repo,
     })
   }
+  // Before any upload: the pinned release as it is in every folder that goes, never one with rebuilt buildings (#2580).
+  for (const folder of [opts.world && (opts.dev ? 'dist-world-dev' : 'dist-world'), opts.site && 'dist'].filter(Boolean)) {
+    steps.push({ label: `check the city in ${folder}`, cmd: process.execPath, args: ['services/deploy/buildings.mjs', 'check', `services/deploy/${folder}`], cwd: repo })
+  }
   if (opts.world) {
     if (!opts.dev) steps.push({
       label: 'verify shipped world recordings',
@@ -108,6 +112,7 @@ async function main() {
     console.log('usage: npm --prefix deploy run ship [-- --dev | --world-only | --site-only] [--public] [--skip-build] [--skip-live] [--allow-dirty] [--dry-run]')
     return
   }
+  if (process.env.SF_BUILDINGS) throw new Error('SF_BUILDINGS is set: a rehearsal with rebuilt buildings is never deployed. Unset it')
   const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim()
   const dirty = execFileSync('git', ['status', '--porcelain'], { cwd: repo, encoding: 'utf8' }).trim()
   if (dirty && !opts.allowDirty && !opts.dryRun) {
