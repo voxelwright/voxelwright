@@ -248,6 +248,20 @@ impl Forms {
         self.plans.binary_search_by_key(&key, |p| p.key).ok().map(|i| &self.plans[i])
     }
 
+    /// The survey boxes of planned buildings that come near a box, with room for the steps before a street door.
+    /// Keys ascend by their west side first, so only a strip of the city is read.
+    pub(super) fn planned(&self, low: [i32; 2], high: [i32; 2]) -> impl Iterator<Item = [[i32; 2]; 2]> + '_ {
+        let west = |p: &PlanRecord| building_rules::bounds(p.key).map_or(i32::MIN, |(at, _)| at[0]);
+        // No outline is wider than a key can say.
+        let from = self.plans.partition_point(|p| west(p) < low[0] - OUT - 2047);
+        let to = self.plans.partition_point(|p| west(p) <= high[0] + OUT);
+        self.plans[from..to].iter().filter_map(move |p| {
+            let (at, size) = building_rules::bounds(p.key)?;
+            let box_ = [at.map(|v| v - OUT), [0, 1].map(|i| at[i] + size[i] + OUT)];
+            (0..2).all(|i| box_[0][i] <= high[i] && box_[1][i] >= low[i]).then_some(box_)
+        })
+    }
+
     fn tower(&self, key: u64) -> Option<&Rc<Shape>> {
         self.towers.binary_search_by_key(&key, |s| s.source.key).ok().map(|i| &self.towers[i])
     }

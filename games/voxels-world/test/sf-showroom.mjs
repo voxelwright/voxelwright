@@ -10,8 +10,8 @@
 //
 //   node test/sf-showroom.mjs [--dist dist-sf]
 import { MATERIALS } from '../../../engine/page/sound/kinds.ts'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { garageCity } from './lib/garage-city.mjs'
+import { resolve } from 'node:path'
 import { hasStoreInterior, rawShopToMeta } from '../places/sf/delivery.ts'
 import { car as makeCar, numbers } from '../../../engine/page/living.ts'
 import { read } from '../../../engine/page/told.ts'
@@ -21,28 +21,11 @@ import { writeCoreEdits } from '../../../engine/page/wasm.ts'
 import { arg, here } from '../../../engine/test/kit.mjs'
 
 const dist = resolve(here, arg('dist', 'dist-sf'))
-const json = (path) => JSON.parse(readFileSync(path, 'utf8'))
-const payload = json(join(dist, 'bay/places.json'))
-const release = json(join(dist, 'sf/current.json'))
-const manifestPath = join(dist, 'sf', release.manifest)
-const level = json(manifestPath).levels.find((l) => l.level === 0)
-let wasm = join(dist, 'page/core.wasm')
-if (!existsSync(wasm)) wasm = join(dist, 'assets', readdirSync(join(dist, 'assets')).find((f) => /^core-[0-9a-f]{8}\.wasm$/.test(f)))
-const module = new WebAssembly.Module(readFileSync(wasm))
+const { payload, cityAt } = garageCity(dist)
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 
-const tileOf = (v) => Math.floor((v * 10) / level.size)
-/** A core holding the tiles round the showroom, as the page holds them near it. */
-function city() {
-  const core = new WebAssembly.Instance(module, {}).exports
-  core.bay_begin()
-  const load = (method, bytes) => { const p = core.bay_room(bytes.length); new Uint8Array(core.memory.buffer, p, bytes.length).set(bytes); if (core[method]() < 0) throw new Error(method) }
-  for (const [l, f] of [['bay_marks', 'marks-squares.bin'], ['bay_kerbs', 'kerbs.bin'], ['bay_bridges', 'bridges.bin']]) load(l, readFileSync(join(dist, 'bay', f)))
-  const cx = tileOf(SHOWROOM.x), cz = tileOf(SHOWROOM.z)
-  for (let i = cx - 1; i <= cx + 1; i++) for (let j = cz - 1; j <= cz + 1; j++) { const t = level.tiles[i + '_' + j]; if (t) load('bay_load', readFileSync(join(dirname(manifestPath), t.path))) }
-  return core
-}
+const city = () => cityAt(SHOWROOM.x, SHOWROOM.z)
 const walkIns = payload.shops.filter((s) => hasStoreInterior(s.c)).map((s) => rawShopToMeta(s, payload)).filter((w) => Math.hypot(w.x - SHOWROOM.x, w.z - SHOWROOM.z) < 52)
 
 /** The showroom cut into a fresh city, with more cells over it (a planted fault). */

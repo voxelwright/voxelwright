@@ -2,6 +2,7 @@
 //!
 //!   cargo run --release --example building_rules -- towers out.twr1 < towers.txt
 //!   cargo run --release --example building_rules -- plans out.bpl1 < plans.txt
+//!   cargo run --release --example building_rules -- join-plans out.bpl1 west.bpl1 east.bpl1
 //!   cargo run --release --example building_rules -- read out.twr1 > towers.txt
 //!
 //! `read` prints a tower section back as the rows that make it, for offline tools that are not Rust (sf/far/towers.py).
@@ -21,7 +22,7 @@
 //! its line and nothing is written.
 use std::io::Read;
 use village_core::bay::building_rules::{
-    PlanRecord, Tier, Tower, decode_plans, decode_towers, encode_plans, encode_towers, outline,
+    MAX_PLANS, PlanRecord, Tier, Tower, decode_plans, decode_towers, encode_plans, encode_towers, outline,
 };
 use village_core::houses::record;
 
@@ -137,7 +138,33 @@ fn plans(text: &str) -> Result<(Vec<u8>, usize)> {
     }
     all.sort_by_key(|(_, (p, _))| p.key);
     unique(all.iter().map(|(line, (p, _))| (*line, p.key)))?;
-    let all: Vec<_> = all.into_iter().map(|(_, (p, _))| p).collect();
+    pack_plans(all.into_iter().map(|(_, (p, _))| p).collect())
+}
+
+/// Keep every tile copy of a building together in the fitter. A repeated key here
+/// means two batches made an independent decision, even when the rows agree.
+fn join_plans(parts: impl IntoIterator<Item = Result<Vec<u8>>>) -> Result<(Vec<u8>, usize)> {
+    let mut all = Vec::new();
+    for (i, part) in parts.into_iter().enumerate() {
+        let Some((mut rows, [])) = decode_plans(&part?) else {
+            return Err(format!("batch {} is not one whole plan section", i + 1));
+        };
+        if all.len() + rows.len() > MAX_PLANS {
+            return Err("too many plans for one section".into());
+        }
+        all.append(&mut rows);
+    }
+    if all.is_empty() {
+        return Err("no plans to join".into());
+    }
+    all.sort_unstable_by_key(|p| p.key);
+    if let Some(row) = all.windows(2).find(|pair| pair[0].key == pair[1].key) {
+        return Err(format!("key {:016x} occurs in more than one batch", row[0].key));
+    }
+    pack_plans(all)
+}
+
+fn pack_plans(all: Vec<PlanRecord>) -> Result<(Vec<u8>, usize)> {
     let wire = encode_plans(&all).ok_or("too many plans for one section")?;
     match decode_plans(&wire) {
         Some((got, [])) if got == all => Ok((wire, all.len())),
@@ -158,7 +185,18 @@ fn unique(keys: impl Iterator<Item = (usize, u64)>) -> Result<()> {
 
 fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [mode, path] = &args[..] else { return Err("usage: building_rules towers|plans <out> < rows.txt, or read <towers>".into()) };
+    let usage = "usage: building_rules towers|plans <out> < rows.txt, read <towers>, or join-plans <out> <batch> ...";
+    let [mode, path, inputs @ ..] = &args[..] else { return Err(usage.into()) };
+    if mode == "join-plans" {
+        let parts = inputs.iter().map(|file| std::fs::read(file).map_err(|e| format!("{file}: {e}")));
+        let (wire, n) = join_plans(parts)?;
+        std::fs::write(path, &wire).map_err(|e| format!("{path}: {e}"))?;
+        println!("{n} plans, {} bytes", wire.len());
+        return Ok(());
+    }
+    if !inputs.is_empty() {
+        return Err(usage.into());
+    }
     if mode == "read" {
         let wire = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
         print!("{}", read(&wire)?);
@@ -169,7 +207,7 @@ fn run() -> Result<()> {
     let (wire, n) = match mode.as_str() {
         "towers" => towers(&text)?,
         "plans" => plans(&text)?,
-        _ => return Err(format!("no mode `{mode}`: towers, plans or read")),
+        _ => return Err(usage.into()),
     };
     std::fs::write(path, &wire).map_err(|e| format!("{path}: {e}"))?;
     println!("{n} {mode}, {} bytes", wire.len());
@@ -186,6 +224,27 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batches_reproduce_one_fit_and_never_decide_the_same_building_twice() {
+        let mut rows = [0, 100, 300].map(|x| PlanRecord {
+            key: record::key([x, 5], [x + 60, 45]),
+            outline: 7,
+            floor: -4,
+            roof: 130,
+            core: (x != 0).then_some([x + 20, 15]),
+        });
+        rows.sort_by_key(|p| p.key);
+        let a = encode_plans(&[rows[0], rows[2]]).unwrap();
+        let b = encode_plans(&rows[1..2]).unwrap();
+        let got = join_plans([Ok(b.clone()), Ok(encode_plans(&[]).unwrap()), Ok(a.clone())]).unwrap();
+        assert_eq!(got, (encode_plans(&rows).unwrap(), 3));
+        assert!(join_plans([Ok(a.clone()), Ok(a.clone())]).unwrap_err().contains("more than one batch"));
+        assert!(join_plans([Ok(a.clone()), Ok(b[1..].to_vec())]).is_err());
+        assert!(join_plans([Ok([a, b].concat())]).is_err());
+        assert!(join_plans([Err("missing file".into())]).is_err());
+        assert!(join_plans([]).is_err());
+    }
 
     #[test]
     fn a_section_reads_back_as_the_rows_that_make_it() {

@@ -189,6 +189,7 @@ let checks = [
   ['stream-at-speed', 'node', ['test/stream-at-speed.mjs'], false, here, { noCore: true }],
   ['stream-late-phone', 'node', ['test/stream-late-phone.mjs'], false, here, { noCore: true }],
   ['stream-reach', 'node', ['test/stream-reach.mjs'], false, here, { noCore: true }],
+  ['stream-walk-hysteresis', 'node', ['--test', 'test/stream-walk-hysteresis.mjs'], false, here, { noCore: true }],
   ['traversal-stutter', 'node', ['--test', '../kits/test/traversal-stutter.mjs'], false, here, { noCore: true }],
   ['piece-refit-upload', 'node', ['../games/voxels-world/test/piece-refit-upload.mjs'], false, here, { noCore: true }],
   ['smoother-watchdog', 'node', ['../games/voxels-world/test/smoother-watchdog.mjs'], false, here, { noCore: true }],
@@ -214,6 +215,7 @@ let checks = [
   ['paged-turns', 'node', ['--test', 'test/paged-turns.mjs'], false],
   ['paged-watchdog', 'node', ['--test', 'test/paged-watchdog.mjs'], false],
   ['building-damage', 'node', ['--test', 'test/building-damage.mjs'], false],
+  ['room-guard', 'node', ['--test', '../games/voxels-world/test/room-guard.mjs'], false],
   ['brickmap-phase4b', 'node', ['--test', 'test/brickmap-phase4b.mjs'], false],
   ['brickmap-paged', 'node', ['test/brickmap-paged.mjs'], true, here, { ciSkip: 'requires staged SF tiles and WebGPU' }],
   ['brickmap-predict', 'node', ['test/brickmap-predict.mjs'], true, here, { ciSkip: 'requires staged SF tiles and WebGPU' }],
@@ -724,6 +726,7 @@ let checks = [
   // On Chrome's software adapter: it takes no GPU turn.
   ['house-surface', 'node', ['test/house-surface.mjs'], false, here, { noCore: true }],
   ['house-lamps', 'node', ['test/house-lamps.mjs'], false],
+  ['hall-lamps', 'node', ['--test', 'test/hall-lamps.mjs'], false, here, { noCore: true }],
   ['building-release', 'node', ['--test', 'test/building-release.mjs'], false],
   ['building-inputs', 'node', ['--test', 'test/building-inputs.mjs'], false, here, { noCore: true }],
   ['snapshot-buildings', 'node', ['--test', 'test/snapshot-buildings.mjs'], false, here, { noCore: true }],

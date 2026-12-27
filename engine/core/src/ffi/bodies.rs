@@ -503,6 +503,62 @@ pub extern "C" fn world_los(ax: f32, ay: f32, az: f32, bx: f32, by: f32, bz: f32
     })
 }
 
+/// Most built-in lights told at once, and the words of each.
+const HALL_LAMPS: usize = 8;
+const HALL_LAMP_WORDS: usize = 7;
+
+thread_local! {
+    static HALL_LAMP_OUT: std::cell::RefCell<[f32; HALL_LAMPS * HALL_LAMP_WORDS]> =
+        const { std::cell::RefCell::new([0.0; HALL_LAMPS * HALL_LAMP_WORDS]) };
+}
+
+/// The lights built into the halls and the stair of the building somebody's eye is in or at the door of (#2580,
+/// bay/hall_lamps.rs): how many, nearest first, and in `bay_hall_lamps_ptr()` for each its place in local cells, the way it
+/// faces (`x`, `z`), how far it reaches, and how much of it still stands (`0.0..=1.0`). One that is broken off, cut away
+/// by a low roof, or out of sight of somebody in a room or in the street is not among them.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_hall_lamps(x: f64, y: f64, z: f64) -> u32 {
+    if !crate::bay::on() || crate::podium::on() || [x, y, z].iter().any(|v| !v.is_finite() || v.abs() > 1e7) {
+        return 0;
+    }
+    let origin = crate::world_source::origin().origin_cells;
+    let [ox, oy, oz] = origin.map(f64::from);
+    let lights = crate::bay::hall_lights([x + ox, y + oy, z + oz]);
+    if lights.is_empty() {
+        return 0;
+    }
+    INSTANCE.with_borrow_mut(|i| {
+        if i.last_focus_xz.is_none() {
+            i.last_focus_xz = Some([x.floor() as i32, z.floor() as i32]);
+        }
+        let ground = &mut moving(i).ground;
+        let mut told = 0;
+        HALL_LAMP_OUT.with_borrow_mut(|out| {
+            for light in &lights {
+                let Some(row) = out.chunks_exact_mut(HALL_LAMP_WORDS).nth(told) else { break };
+                let left = light.cells.iter().filter(|c| {
+                    let [cx, cy, cz] = std::array::from_fn(|k| c[k] - origin[k]);
+                    crate::kinds::material(ground.kind_no_alloc(cx, cy, cz)) == crate::kinds::LAMP
+                });
+                let left = left.count() as f32 / light.cells.len().max(1) as f32;
+                let at = [light.at[0] - ox, light.at[1] - oy, light.at[2] - oz].map(|v| v as f32);
+                if left == 0. || light.seen && !ground.world_los([x as f32, y as f32, z as f32], at) {
+                    continue;
+                }
+                row.copy_from_slice(&[at[0], at[1], at[2], light.out[0] as f32, light.out[1] as f32, light.reach as f32, left]);
+                told += 1;
+            }
+        });
+        told as u32
+    })
+}
+
+/// The lights the last `bay_hall_lamps` found.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_hall_lamps_ptr() -> *const f32 {
+    HALL_LAMP_OUT.with_borrow(|out| out.as_ptr())
+}
+
 /// Fast single-call camera clearance ray matching `engine/page/eye.ts` `clearWay`.
 /// Returns how much of `off` from `head` is clear (`0.0..=1.0`).
 #[unsafe(no_mangle)]
