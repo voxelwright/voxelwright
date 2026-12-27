@@ -3454,7 +3454,13 @@ pub(super) fn kind_past_heroes(c: &Column, x: i32, y: i32, z: i32, size: i32) ->
                 if mid < b.base + b.storey || mid <= face.foot + 3 || mid > face.top {
                     b.wall
                 } else {
-                    front(b, &face.probe(), mid - b.base, face.top - b.base, mid - b.base, face.far, size, false)
+                    // Like a tier, a crown numbers its walls within the building.
+                    // For rooms, front() expects a side in this tile's vertex table.
+                    let mut inner = face.probe();
+                    if b.has_rooms() {
+                        inner.side += b.first as u32;
+                    }
+                    front(b, &inner, mid - b.base, face.top - b.base, mid - b.base, face.far, size, false)
                 }
             } else if mid > *lower_roof {
                 // The riser is only one cell thick. Use the pane itself

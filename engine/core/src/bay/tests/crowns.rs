@@ -363,6 +363,51 @@ fn plan(roof: i32) -> PlanRecord {
     PlanRecord { key: c.key, outline: outline(&c.root), floor: 140, roof, core: Some([290, 300]) }
 }
 
+/// The same occupied shaft on two tiles. Four vertices precede its outline in just one tile.
+#[test]
+fn a_crowned_shaft_keeps_the_same_lit_windows_on_every_tile() {
+    let on = with(&[&section(PITCH), &encode_plans(&[plan(620)]).unwrap()]);
+    let panes = |offset: bool| {
+        reset();
+        assert_eq!(rules(&on), 0);
+        let mut raw = survey();
+        if offset {
+            let row = 64 + 65 * 65 * 2 + 128 * 128 * 4;
+            raw[52..56].copy_from_slice(&8i32.to_le_bytes());
+            raw[row..row + 4].copy_from_slice(&4i32.to_le_bytes());
+            raw.splice(row + 24..row + 24, [0; 4 * 12]);
+        }
+        stage(&raw);
+        assert_eq!(load(), 1);
+        STATE.with(|st| {
+            let b = &st.packs.borrow()[0].buildings[0];
+            assert!(b.has_rooms() && b.crown().is_some());
+            assert_eq!(b.first, if offset { 4 } else { 0 });
+        });
+        let [x, z, u, _] = SHAFT;
+        let mut glass = Vec::new();
+        for y in (300..600).step_by(7) {
+            for px in (x + 5..u - 5).step_by(3) {
+                for pz in z..z + 3 {
+                    let k = kind_single(px, y, pz);
+                    if material(k) == GLASS {
+                        glass.push((px, y, pz, k));
+                    }
+                }
+            }
+        }
+        assert!(!glass.is_empty());
+        reset();
+        glass
+    };
+    let same = panes(false);
+    let other = panes(true);
+    assert_eq!(same.len(), other.len());
+    for (a, b) in same.iter().zip(other.iter()) {
+        assert_eq!(a, b);
+    }
+}
+
 #[test]
 fn rooms_and_a_stair_fill_the_shaft_and_every_wall_stays_shut() {
     reset();
@@ -551,7 +596,7 @@ fn every_copy_of_a_crowned_building_is_held_to_the_crown_and_to_the_first_copy()
         admission::SurveyTile::read(&survey()).unwrap()
     };
     let row = plan(620);
-    let first = tile(PITCH).placement(0, &row).ok().expect("play opens this plan under this crown");
+    let first = tile(PITCH).placement(0, &row).expect("play opens this plan under this crown");
     assert!(tile(PITCH).placement(0, &row).unwrap() == first);
     // `a_stair_under_a_low_plane_stays_shut_and_a_new_choice_stops_below_it` shows play refusing the same row.
     assert_eq!(tile(4 * PITCH).placement(0, &row).err(), Some("copy-roof"));
