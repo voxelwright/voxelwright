@@ -26,6 +26,17 @@ import { framesIn, rewrite, setAside } from "./world-file.mjs"
 import { grow, none, shapeOf } from "../cell-boxes.mjs"
 import { mendable, mended, nearTo, theirs } from "./mended.mjs"
 
+/**
+ * What a world's process is handed of the server's ground (ground.mjs), or null for the generated town: the pinned
+ * release, and everything that lies beside it for a core (world.mjs gives it to bay.ts `hold`). What is not named here
+ * never reaches the world, which then stands on another city than its pages: test/world-packs.mjs.
+ */
+export const groundHanded = (ground, { wait, most, players }) => ground && {
+  release: ground.release, pointer: ground.pointer, bytes: ground.bytes, cache: ground.cache, remote: ground.remote,
+  heroes: ground.heroes, squares: ground.squares, marks: ground.marks, kerbs: ground.kerbs, bridges: ground.bridges,
+  landmarks: ground.landmarks, tunnels: ground.tunnels, rules: ground.rules, arrive: ground.arrive, wait, most, players,
+}
+
 export function createWorldHost(ctx) {
   const {
     HOME = 'home',
@@ -48,7 +59,7 @@ function open(of) {
   let announcedBuild = getActiveBuild()
   // Mending (#2447, ../mends.mjs): how long after, and when what the file holds was done at the latest.
   const mends = mendsAfter && !anchorZones ? { minutes: mendsAfter, since: existsSync(worldFile) ? statSync(worldFile).mtimeMs : Date.now() } : null
-  const thread = new Worker(new URL('../world.mjs', import.meta.url), { workerData: { valet, core: announcedBuild.bytes, plugins: pluginsDir, fineDir, anchorZones, mends, ground: ground && { release: ground.release, pointer: ground.pointer, bytes: ground.bytes, cache: ground.cache, remote: ground.remote, heroes: ground.heroes, squares: ground.squares, marks: ground.marks, kerbs: ground.kerbs, bridges: ground.bridges, arrive: ground.arrive, wait: GROUND_WAIT, most: TILES_MOST, players: MOST } } })
+  const thread = new Worker(new URL('../world.mjs', import.meta.url), { workerData: { valet, core: announcedBuild.bytes, plugins: pluginsDir, fineDir, anchorZones, mends, ground: groundHanded(ground, { wait: GROUND_WAIT, most: TILES_MOST, players: MOST }) } })
   // What was kept: the edits go back into the core in order, and the file is written again as those alone (bodies
   // that were in the air when the world last stopped are lost; where they came from is as they left it).
   const log = []
