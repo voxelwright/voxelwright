@@ -597,6 +597,7 @@ let checks = [
   ['together-doors', 'node', ['test/together-doors.mjs'], true, here, { ciSkip: 'draws San Francisco on a GPU and needs the pinned release built', byName: 'it builds the SF game and the master, and runs a server with two players' }],
   // The whole way in, on a real master and server, is lobby-suite.mjs's (it builds the master).
   ['server-screens', 'node', ['test/server-screens.mjs', '--only', 'states'], false],
+  ['world-packs', 'node', ['test/world-packs.mjs'], false],
   ['follow-release', 'node', ['test/follow-release.mjs'], false],
   ['plugged', 'node', ['test/plugged.mjs'], true],
   ['plugins', 'node', ['test/plugins.mjs'], true],

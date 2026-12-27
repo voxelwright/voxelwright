@@ -44,7 +44,8 @@ const RULES = Buffer.from(encodePlaceRules({ ...SF_PLACE_RULES, wallOverrides: [
 /** Writes a release as a folder has one; `beside` is what lies in its bay/. */
 function release(name, beside, said = {}) {
   const dir = join(scratch, name), body = tile(), path = `tiles/0/${tx}_${tz}.bay`
-  const manifest = JSON.stringify({ version: 1, frame: '10n4250', names: {}, credits: [], levels: [{ level: 0, size: SIZE, gstep: 10, sea: [], tiles: { [`${tx}_${tz}`]: { path, bytes: body.length, sha256: sha(body) } } }] })
+  const buildings = said.buildings ? { version: 1, source: sha('survey'), rulesSha256: said.rulesSha256 } : undefined
+  const manifest = JSON.stringify({ version: 1, buildings, frame: '10n4250', names: {}, credits: [], levels: [{ level: 0, size: SIZE, gstep: 10, sea: [], tiles: { [`${tx}_${tz}`]: { path, bytes: body.length, sha256: sha(body) } } }] })
   const id = sha(manifest), root = join(dir, 'sf', 'releases', id)
   mkdirSync(join(root, 'tiles', '0'), { recursive: true }); mkdirSync(join(dir, 'bay'))
   writeFileSync(join(root, path), body); writeFileSync(join(root, 'manifest.json'), manifest)
@@ -71,7 +72,7 @@ try {
   check(reads.size > 10, `the host names all ${reads.size} things world.mjs reads of its ground`)
   assert.equal(groundHanded(null, {}), null, 'a generated town is handed no ground')
 
-  const has = await cells('has', release('has', { [`rules-${sha(RULES)}.bin`]: RULES, 'tunnels.bin': encodeTunnels([TUNNEL]), 'heroes.json': JSON.stringify([HERO]) }, { rulesSha256: sha(RULES) }))
+  const has = await cells('has', release('has', { [`rules-${sha(RULES)}.bin`]: RULES, 'tunnels.bin': encodeTunnels([TUNNEL]), 'heroes.json': JSON.stringify([HERO]) }, { buildings: 1, rulesSha256: sha(RULES) }))
   const not = await cells('not', release('not', { 'heroes.json': '[]' }))
   console.log(`       with: ${JSON.stringify(has)}\n       without: ${JSON.stringify(not)}`)
   check(has.wall.ground === GROUND && not.wall.ground === GROUND && not.rock.material !== 0 && has.rock.kind === not.rock.kind, 'both worlds hold the same tile')
