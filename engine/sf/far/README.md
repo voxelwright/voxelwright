@@ -63,6 +63,8 @@ To put new far tiles or a new first-view cut into a release, restock it ([releas
 | `bake.py` | One square's faces, a block per 500 m tile it touches. Skips a square whose archive is unchanged. |
 | `pack.mjs` | Packs the blocks into far tiles and their listing (`far.json`, `far/<band>/<x>_<z>.far`). Repacks only tiles whose sources changed. Raise `PACKED` when the object layout changes. |
 | `codec.mjs` | Groups the 20 byte planes. For band 1 the Rust codec sorts within each LOD slice and stores deltas. Offline readers use the same decoder as the worker. |
+| `towers.py`, `tower-guard.mjs` | The far tiles that go with a building selection's measured towers |
+| `delta.mjs` | Checks those tiles against the release and the selection, and merges them into a private build |
 | `heroes.mjs` | Landmarks' faces from their rules, as a source for `pack.mjs` |
 | `landing.mjs` | The first-view cut: of every band, only the faces seen from the realm's arrival camera (`sf/realm.json`), one object a tile, fetched before the first picture |
 | `grow.sh` | Runs `bake.py`, `pack.mjs` and `coverage.mjs` |
@@ -89,18 +91,39 @@ To put new far tiles or a new first-view cut into a release, restock it ([releas
 
 The two-metre ground cells use the same inland shorelines as the near bake. A mapped island keeps its own ground colour. The source signature includes the water geometry and any measured pond levels. The packaged water check reads the elevation of actual FAR1 faces and all four near-ground samples at two points in each levelled pond.
 
-## Private tower comparison
+## The skyline of measured towers
 
-For one 500 m tile in one archived square, run the following from the repository root with the FAR bake environment, Shapely 2, and the built core and Brotli Wasm modules.
+A building selection ([the San Francisco release](../../../guide/sf-release.md#measured-towers-and-world-identity)) gives some towers measured tiers. Without the steps here their cells change up close and the far model keeps the lidar's old shape past 500 m. `towers.py` bakes the far tiles that go with a selection. `sf/build.mjs --buildings` merges them into the private release it makes.
+
+Run it from the repository root with the far bake's Python environment, Shapely 2, and the built core and Brotli Wasm modules. `$DIST` is a build of the survey release the selection names, which is only read. `$OUT` must not exist yet.
 
 ```sh
-python engine/sf/far/test_towers.py
-node engine/heavy.mjs cpu --ram 2250 -- python engine/sf/far/towers.py \
-  --sf "$DIST/sf" --square "$SQUARE" --tile "$TILE" --tiers "$TIERS" --out "$NEW_DIRECTORY"
+cargo build --manifest-path engine/core/Cargo.toml --example building_rules
+node engine/heavy.mjs cpu --ram 1800 -- python engine/sf/far/towers.py --sf "$DIST/sf" \
+  --buildings "$SELECTION" --reader engine/core/target/debug/examples/building_rules --out "$OUT"
+node engine/sf/build.mjs --buildings "$OUT/buildings.json" --out "$PRIVATE_DIST"
 ```
 
-The input is an array of plans. Each has a 16-digit hexadecimal survey bounds key `id`, an absolute `base` in decimetres and parent-first `tiers`. A tier has an absolute `top` in decimetres, a zero-based `parent` index and a `ring` of world `[x,z]` pairs in decimetres. The first tier uses `parent: null` and `ring: []` for the archived footprint including its holes. Keep the input and output private.
+`$OUT/buildings.json` is the selection with a `far` record. `$OUT/far.json` names the release and the exact `TWR1` section it was baked from, each replaced band with the digest of the one it replaces, and what became of every tower of the section. Keep both folders private.
 
-Only matching survey rows in the selected tile are considered. Ambiguous or multipart outlines, seams, the photo sector, the arrival cut and landmarks are excluded conservatively. Each level uses the existing metre grid and height precision. A sample must lie inside the tier and its ancestors, belong to the building and leave neighbouring walls intact. Edge returns outside the outline can remain. Ground, crowns, façade colours and window styles come from the original bake. FAR1 represents windows with styles and has no individual rooms or openings.
+There is one encoding of a tower. The heights come from the selection's own `TWR1` section through the core's reader, rounded to the far model's whole metres. A column changes only where it is the building's own in the survey, inside the tier and its parents, and where no neighbour's wall is bared or buried. Ground, crowns, colours and window styles stay the original bake's.
 
-The tool checks the original tile against a clean bake before publishing any output. It matches the release’s band 1 layout, including older grouped tiles without deltas. Only changed bands accompany the new `far.json`. Serve this directory under a separate path in a private local test copy and use `?far=/comparison/far.json` if mounted at `/comparison/`. Unchanged objects resolve under the original `/sf/` release. Remove the query parameter to return to the release. The normal bake and pack commands read no tier file.
+A tower keeps its old skyline, with the reason in `kept`, when:
+
+- the tile holds the photograph's faces, or the tower stands in the photographed wedge or the first view
+- it stands beside a landmark
+- the archives do not repack to the release's own faces for its tiles, for example where a landmark's rule took lidar faces out
+- the archive has no outline of its key, or an ambiguous one, or another base or shape
+- two survey squares disagree about it at their seam
+
+Up close such a tower still shows its measured tiers, so look at the handover before showing one.
+
+The build proves the delta again before it merges anything. It refuses another release or other towers, a band whose old or new bytes are not the ones named, a tower left out of the account, and any changed face away from the towers named for its tile. All other sections must keep every word. The new bands are part of the manifest, so the release gets a new digest. A build of linked folders first makes its own folder of links, and the staged release is never written.
+
+To go back, build with the selection that has no `far` record, or select the earlier release.
+
+```sh
+npm --prefix engine run check -- --only far-delta,building-release
+python engine/sf/far/test_towers.py
+cargo test --manifest-path engine/core/Cargo.toml --example building_rules
+```

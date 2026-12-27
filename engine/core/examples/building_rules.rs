@@ -2,6 +2,9 @@
 //!
 //!   cargo run --release --example building_rules -- towers out.twr1 < towers.txt
 //!   cargo run --release --example building_rules -- plans out.bpl1 < plans.txt
+//!   cargo run --release --example building_rules -- read out.twr1 > towers.txt
+//!
+//! `read` prints a tower section back as the rows that make it, for offline tools that are not Rust (sf/far/towers.py).
 //!
 //! Decimal world decimetres, words split on spaces, `#` to the end of a line is a comment. A key is 16 hex digits.
 //! `v` lines are the survey's own corners in their order, holes and repeats included, one a line.
@@ -91,6 +94,25 @@ fn towers(text: &str) -> Result<(Vec<u8>, usize)> {
     }
 }
 
+/// The rows of a whole tower section: `towers` makes the same bytes of them again.
+fn read(wire: &[u8]) -> Result<String> {
+    let Some((all, [])) = decode_towers(wire) else { return Err("not one sound tower section".into()) };
+    let mut out = String::new();
+    for Tower { key, base, root, tiers } in &all {
+        let [root_tier, rest @ ..] = &tiers[..] else { return Err("a tower without its root tier".into()) };
+        out += &format!("tower {key:016x} {base} {}\n", root_tier.top);
+        for [x, z, flags] in root {
+            out += &format!("v {x} {z} {flags}\n");
+        }
+        for Tier { parent, top, ring } in rest {
+            let parent = parent.ok_or("a setback without a parent")?;
+            let ring: String = ring.iter().map(|[x, z]| format!(" {x} {z}")).collect();
+            out += &format!("tier {parent} {top}{ring}\n");
+        }
+    }
+    Ok(out)
+}
+
 fn plans(text: &str) -> Result<(Vec<u8>, usize)> {
     let start = |words: &[&str]| {
         let (k, floor, roof, core) = match words {
@@ -136,13 +158,18 @@ fn unique(keys: impl Iterator<Item = (usize, u64)>) -> Result<()> {
 
 fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [mode, path] = &args[..] else { return Err("usage: building_rules towers|plans <out> < rows.txt".into()) };
+    let [mode, path] = &args[..] else { return Err("usage: building_rules towers|plans <out> < rows.txt, or read <towers>".into()) };
+    if mode == "read" {
+        let wire = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+        print!("{}", read(&wire)?);
+        return Ok(());
+    }
     let mut text = String::new();
     std::io::stdin().read_to_string(&mut text).map_err(|e| e.to_string())?;
     let (wire, n) = match mode.as_str() {
         "towers" => towers(&text)?,
         "plans" => plans(&text)?,
-        _ => return Err(format!("no mode `{mode}`: towers or plans")),
+        _ => return Err(format!("no mode `{mode}`: towers, plans or read")),
     };
     std::fs::write(path, &wire).map_err(|e| format!("{path}: {e}"))?;
     println!("{n} {mode}, {} bytes", wire.len());
@@ -153,5 +180,24 @@ fn main() {
     if let Err(e) = run() {
         eprintln!("building_rules: {e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_section_reads_back_as_the_rows_that_make_it() {
+        // A courtyard, a setback and a deck on that setback.
+        let key = record::key([100, 200], [300, 400]);
+        let rows = format!(
+            "tower {key:016x} 30 204\nv 100 200 1\nv 300 200 0\nv 300 400 0\nv 100 400 4\nv 120 220 0\nv 140 220 0\n\
+             v 140 240 0\nv 120 240 4\ntier 0 335 160 260 160 380 280 380 280 260\ntier 1 381 180 280 180 300 200 300 200 280\n"
+        );
+        let (wire, n) = towers(&rows).unwrap();
+        assert_eq!((n, read(&wire).unwrap()), (1, rows));
+        assert!(read(&wire[..wire.len() - 1]).is_err());
+        assert!(read(&[&wire[..], b"BPL1"].concat()).is_err());
     }
 }

@@ -74,15 +74,15 @@ def named(frame, ids, cell):
     return out
 
 
-def bake(square, force=False, cell=0.5, out=OUT, *, tile=None, adjust=None):
+def bake(square, force=False, cell=0.5, out=OUT, *, tiles=None, adjust=None):
     # Partial bakes are for the offline comparison only. Never cache one as a whole square.
-    if tile is not None or adjust is not None:
-        if not tile or cell != 1 or out == OUT or os.path.exists(f'{out}/{square}'):
-            raise ValueError('a partial bake needs a tile and a fresh metre-grid destination')
+    if tiles is not None or adjust is not None:
+        if not tiles or cell != 1 or out == OUT or os.path.exists(f'{out}/{square}'):
+            raise ValueError('a partial bake needs its tiles and a fresh metre-grid destination')
     src = archive(square)
     st = os.stat(src)
     sig = f'{VERSION}:{cell}:{st.st_size}:{int(st.st_mtime)}'
-    if tile:
+    if tiles:
         sig += ':partial'
     sidecar = os.path.splitext(src)[0] + '.detail.json.gz'
     observed = {}
@@ -202,7 +202,7 @@ def bake(square, force=False, cell=0.5, out=OUT, *, tile=None, adjust=None):
         held = inside & ours
         for x in np.unique(tx[held.any(0)]):
             for z in np.unique(tz[held.any(1)]):
-                if tile and tile != f'{x}_{z}':
+                if tiles and f'{x}_{z}' not in tiles:
                     continue
                 cs, rs = np.flatnonzero(tx == x), np.flatnonzero(tz == z)
                 c0, c1, r0, r1 = cs[0], cs[-1] + 1, rs[0], rs[-1] + 1

@@ -46,6 +46,7 @@ import { ownFar } from './far/own.mjs'
 import { tunnelsBin } from './tunnels.mjs'
 import { placeRulesBin, readBuildingTraits, reviewedLots, rulesFile } from './place-rules.mjs'
 import { bindBuildings, buildingRules, checkBuildingTiles } from './building-release.mjs'
+import { readFarDelta } from './far/delta.mjs'
 import { readHouseSection } from './houses.mjs'
 import { said as wiresSaid } from './wires.mjs'
 import { buildPlaces } from './places.mjs'
@@ -466,7 +467,9 @@ const rulesPack = selected === null ? placeRules : buildingRules(resolve(selecte
 pointer.rulesSha256 = createHash('sha256').update(rulesPack).digest('hex')
 if (selected !== null) {
   checkBuildingTiles(join(out, 'sf', dirname(surveyManifest)), manifest.levels[0].tiles, rulesPack, savedCoreBackup ?? pageCorePath)
-  bindBuildings(join(out, 'sf'), pointer, manifest, pointer.rulesSha256)
+  const skyline = readFarDelta(resolve(selected), join(out, 'sf', dirname(surveyManifest)), manifest)
+  bindBuildings(join(out, 'sf'), pointer, manifest, pointer.rulesSha256, skyline)
+  if (skyline) console.log(`  far model: ${skyline.towers} measured towers in ${Object.keys(skyline.tiles).length} tiles, ${skyline.same} as surveyed, ${Object.keys(skyline.kept).length} keep the old skyline`)
 }
 const tiles = manifest.levels.reduce((n, l) => n + Object.keys(l.tiles).length, 0), sea = manifest.levels.reduce((n, l) => n + l.sea.length, 0)
 // Street life and its vehicles from the release where it has them (page/street.ts reads their indexes).

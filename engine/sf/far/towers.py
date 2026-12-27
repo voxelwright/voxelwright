@@ -1,11 +1,22 @@
-"""Bake a private, single-tile FAR comparison against a pinned release (#2580)."""
+"""Bakes the skyline of a building selection's measured towers (#2580): far tiles for `delta.mjs` to merge.
+
+The heights are the selection's own `TWR1` section, read back by the core's reader (`building_rules read`), so the
+distance shows the tiers the cells are built from. Each survey square that holds a chosen tile is baked twice from its
+archive: as it was, which must repack to the release's own faces, and with the towers' heights in it. A tower whose
+tiles cannot be proven that way, or that stands where the photograph, the first view or a landmark does, keeps its old
+skyline and is listed with the reason.
+
+    python engine/sf/far/towers.py --sf <dist>/sf --buildings <selection.json> --reader <building_rules> --out <new folder>
+
+Writes <out>/buildings.json, the selection with its `far` record, and beside it the files it names. Nothing else.
+"""
 import argparse
-from copy import deepcopy
+from collections import defaultdict
 from hashlib import sha256
 import json
 import math
+import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
@@ -18,195 +29,287 @@ import shapely
 import bake
 import house_census as census  # bake adds engine/bay to the path
 
+HERE = Path(__file__).parent
+SIZE = 5000  # a tile's side, cells (pack.mjs)
+RING_END = 4
 
-def levels(root, base, tiers):
-    """Resolve a parent-first plan. Rasterisation clips sub-decimetre vertex rounding at each parent."""
-    if not tiers or not root.is_valid or root.is_empty or type(base) is not int or not -(2**31) <= base < 2**31:
-        raise ValueError('invalid tower root')
-    layers = []
-    for i, tier in enumerate(tiers):
-        parent, top, ring = tier['parent'], tier['top'], tier['ring']
-        if type(top) is not int or not 5 <= top < 65535:
-            raise ValueError('unsupported FAR height')
-        if i == 0:
-            if parent is not None or ring != [] or top <= base:
-                raise ValueError('root must use the survey')
-            shape = root
+
+def read_towers(text):
+    """The rows `building_rules read` prints. The core has already refused any unsound one."""
+    towers = {}
+    for line in text.splitlines():
+        head, *words = line.split()
+        if head == 'tower':
+            tower = towers[words[0]] = dict(base=int(words[1]), root=[], tiers=[(None, int(words[2]), None)])
+            continue
+        values = [int(w) for w in words]
+        if head == 'v':
+            tower['root'].append(values)
+        elif head == 'tier':
+            tower['tiers'].append((values[0], values[1], list(zip(values[2::2], values[3::2]))))
         else:
-            if (type(parent) is not int or not 0 <= parent < i or top <= tiers[parent]['top']
-                    or len(ring) < 3 or any(len(p) != 2 or any(type(v) is not int for v in p) for p in ring)):
-                raise ValueError('invalid tower child')
-            shape = shapely.Polygon(ring)
-            if not shape.is_valid or not layers[parent][0].buffer(1).covers(shape):
-                raise ValueError('child outside parent')
-            if any(p == parent and shape.intersection(s).area > 0 for s, p, _ in layers):
-                raise ValueError('overlapping tower children')
-        layers.append((shape, parent, (top + 5) // 10))
-    return layers
+            raise ValueError(f'unknown row {head}')
+    return towers
 
 
-def plans_for(features, rows, tile):
-    """Join by the complete projected survey bounds, never by a truncated FAR face ID."""
-    wanted = {}
-    for row in rows:
-        key = row['id'].lower()
-        if not re.fullmatch('[0-9a-f]{16}', key) or key in wanted:
-            raise ValueError('invalid or repeated tower key')
-        wanted[key] = row
+def outline(verts):
+    """The survey's corners as a shape, courtyards out. A courtyard closed down to nothing is none."""
+    rings = [shapely.Polygon(r) for r in census.rings_of(verts)]
+    shape = shapely.make_valid(rings[0])
+    for hole in rings[1:]:
+        shape = shape.difference(shapely.make_valid(hole))
+    return shape
+
+
+def layers_of(tower):
+    """Each tier's shape, its parent and its top in the far model's whole metres."""
+    return [(outline(tower['root']) if ring is None else shapely.Polygon(ring), parent, (top + 5) // 10)
+            for parent, top, ring in tower['tiers']]
+
+
+def join(features, towers):
+    """The square's footprint number of each tower: by the whole projected outline, never by a face's short number.
+    Returns {key: number} and {key: why not}."""
     utm = pyproj.Transformer.from_crs(4326, 26910, always_xy=True)
-    x0, z0 = (int(v) * 5000 for v in tile.split('_'))
-    plans, seen = {}, set()
+    found, refused = {}, {}
     for fid, feature in enumerate(features, 1):
         g = feature['geometry']
         polygons = g['coordinates'] if g['type'] == 'MultiPolygon' else [g['coordinates']]
         for poly in polygons:
-            rings = []
-            for ring in poly:
-                points = (utm.transform(*p[:2]) for p in ring)
-                rings.append([(round((e - bake.E0) * 10), round((bake.N0 - n) * 10)) for e, n in points])
+            rings = [[(round((e - bake.E0) * 10), round((bake.N0 - n) * 10)) for e, n in
+                      (utm.transform(*p[:2]) for p in ring)] for ring in poly]
             bounds = census.bounds_of(rings[0])
             key = f'{census.pack_key(bounds):016x}'
-            if key not in wanted:
+            if key not in towers:
                 continue
-            x, z, right, bottom = bounds
-            if not (x0 <= x < x0 + 5000 and z0 <= z < z0 + 5000):
-                continue
-            if (key in seen or len(polygons) != 1 or census.saturated(bounds)
-                    or min(x - x0, z - z0, x0 + 5000 - right, z0 + 5000 - bottom) < 10):
-                raise ValueError('ambiguous outline or tile seam')
-            seen.add(key)
-            row = wanted[key]
+            tower = towers[key]
+            shape = shapely.make_valid(shapely.Polygon(rings[0], [r for r in rings[1:] if len(r) > 2]))
             ground = feature['properties'].get('gnd_min_m')
-            if ground in (None, '') or round((float(ground) - bake.SEA) * 10) != row['base']:
-                raise ValueError('tower base differs from survey')
-            plans[fid] = levels(shapely.Polygon(rings[0], rings[1:]), row['base'], row['tiers'])
-    if not plans:
-        raise ValueError('no requested towers in tile')
-    return plans
+            if key in found or key in refused or len(polygons) != 1 or census.saturated(bounds):
+                refused[key] = 'ambiguous survey outline'
+            elif ground in (None, '') or round((float(ground) - bake.SEA) * 10) != tower['base']:
+                refused[key] = 'base differs from the survey'
+            elif shape.symmetric_difference(outline(tower['root'])).area > shape.length:
+                # A cell's rounding along every wall is the most the same outline can differ by.
+                refused[key] = 'outline differs from the survey'
+            else:
+                found[key] = fid
+    return {k: v for k, v in found.items() if k not in refused}, refused
 
 
-def apply(plans, xs, zs, h, floor, ids, excluded, own):
-    """Change only the metre-grid heights. Leave a neighbour's exposed wall exactly as baked."""
-    edits = []
-    for fid, layers in plans.items():
-        x, z, right, bottom = layers[0][0].bounds
-        cols = np.flatnonzero((xs >= x) & (xs <= right))
-        rows = np.flatnonzero((zs >= z) & (zs <= bottom))
-        if not len(cols) or not len(rows) or min(cols[0], rows[0], len(xs) - 1 - cols[-1], len(zs) - 1 - rows[-1]) < 1:
-            raise ValueError('tower outside survey grid')
-        # Unsaturated outlines span at most 205 x 205 metre samples.
-        r, c = np.nonzero(ids[np.ix_(rows, cols)] == fid)
-        r, c = rows[r], cols[c]
-        old = h[r, c]
-        target = old.copy()
-        masks = []
-        for shape, parent, top in layers:
-            mask = shapely.contains_xy(shape, xs[c], zs[r])
-            if parent is not None:
-                mask &= masks[parent]
-            masks.append(mask)
-            target[mask] = top
-        keep = (target != old) & (target > floor[r, c]) & own[r, c]
-        for mask in excluded:
-            keep &= ~mask[r, c]
-        for dr, dc in ((0, 1), (0, -1), (1, 0), (-1, 0)):
-            other = (r + dr, c + dc)
-            keep &= (ids[other] == fid) | (h[other] <= np.minimum(old, target))
-        edits.append((r[keep], c[keep], target[keep]))
-    for r, c, top in edits:
-        h[r, c] = top
+def edits_of(layers, fid, xs, zs, h, floor, ids, excluded):
+    """The columns whose heights the tiers change: {(x, z): (row, column, top)}. A cell that is not the building's own, a
+    tree, water, or one that would bare or bury a neighbour's wall stays as the lidar has it."""
+    x, z, right, bottom = layers[0][0].bounds
+    cols, rows = (np.flatnonzero((a[1:-1] >= lo) & (a[1:-1] <= hi)) + 1 for a, lo, hi in ((xs, x, right), (zs, z, bottom)))
+    r, c = np.nonzero(ids[np.ix_(rows, cols)] == fid)
+    r, c = rows[r], cols[c]
+    old = h[r, c]
+    target = old.copy()
+    masks = []
+    for shape, parent, top in layers:
+        mask = shapely.contains_xy(shape, xs[c], zs[r])
+        if parent is not None:
+            mask &= masks[parent]
+        masks.append(mask)
+        target[mask] = top
+    keep = (target != old) & (target > floor[r, c])
+    for mask in excluded:
+        keep &= ~mask[r, c]
+    for dr, dc in ((0, 1), (0, -1), (1, 0), (-1, 0)):
+        other = (r + dr, c + dc)
+        keep &= (ids[other] == fid) | (h[other] <= np.minimum(old, target))
+    return {(int(xs[j]), int(zs[i])): (int(i), int(j), int(t)) for i, j, t in zip(r[keep], c[keep], target[keep])}
 
 
-def protected(far, tile):
-    """Reject even partial overlap with the photo sector, conservatively using a tile's bounding circle."""
-    if tile in far.get('landmarks', []) or tile in far.get('landing', {}).get('tiles', {}):
-        return True
-    wedge = far.get('wedge')
-    if not wedge:
-        return False
-    dx, dz = [(int(v) + 0.5) * 5000 - a for v, a in zip(tile.split('_'), wedge['at'])]
-    d, radius = math.hypot(dx, dz), math.hypot(2500, 2500)
-    if d <= radius:
-        return True
-    half = math.degrees(math.asin(radius / d))
-    bearing = math.degrees(math.atan2(dx, -dz)) % 360
-    return d - radius <= wedge['far'] * 10 and any(
-        wedge['from'] - half <= bearing + turn <= wedge['to'] + half for turn in (-360, 0, 360))
+def tiles_of(key):
+    """The tiles a tower's faces can lie in: its bounds and a cell round them."""
+    k = int(key, 16)
+    x, z = (k >> 43) - (1 << 20), (k >> 22 & (1 << 21) - 1) - (1 << 20)
+    x1, z1 = x + (k >> 11 & 2047), z + (k & 2047)
+    return {f'{a}_{b}' for a in range((x - 10) // SIZE, (x1 + 10) // SIZE + 1) for b in range((z - 10) // SIZE, (z1 + 10) // SIZE + 1)}
 
 
-def overlay(far, prefix, tile, before, after, packed, out):
-    # Byte identity with an unmasked square-only bake also excludes mixed sources and landmark cuts.
-    if before != far['tiles'][tile] or before == after:
-        raise ValueError('base tile differs from survey bake or no change')
-    listing = deepcopy(far)
-    for bands in listing['tiles'].values():
-        for rec in bands:
-            if rec:
-                rec['path'] = prefix + rec['path']
-    for rec in listing.get('landing', {}).get('tiles', {}).values():
-        rec['path'] = prefix + rec['path']
-    out.mkdir(mode=0o700)
-    for band, rec in enumerate(after):
-        if rec != before[band]:
-            listing['tiles'][tile][band] = rec
-            if rec:
-                path = rec['path']
-                (out / path).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(packed / path, out / path)
-    (out / 'far.json').write_text(json.dumps(listing, separators=(',', ':')))
+def squares_of(tile):
+    """The survey squares (a kilometre, named by their south-west corner) that hold a part of a tile."""
+    x, z = (int(v) * SIZE for v in tile.split('_'))
+    e, n = [bake.E0 + v / 10 for v in (x, x + SIZE - 10)], [bake.N0 - v / 10 for v in (z + 10, z + SIZE)]
+    return {f'{math.floor((a - 700) / 1000) + 0.7:.1f}_{math.floor((b - 500) / 1000) + 0.5:.1f}' for a in e for b in n}
+
+
+def owned(square, x, z):
+    """Whether a column's middle is in the square's own kilometre (bake.py `own`)."""
+    e0, n0 = (float(v) * 1000 for v in square.split('_'))
+    e, n = bake.E0 + x / 10, bake.N0 - z / 10
+    return e0 <= e < e0 + 1000 and n0 < n <= n0 + 1000
+
+
+def sectors(far):
+    """What an eye looks at that must stay as it was baked: the photograph's wedge and the first view's cut, which is
+    a little wider than its own picture (landing.mjs `inView`)."""
+    out = []
+    if wedge := far.get('wedge'):
+        out.append(('photographed view', wedge['at'], wedge['from'], wedge['to'], wedge['far'] * 10))
+    if cut := far.get('landing'):
+        half = math.degrees(math.atan(math.tan(math.radians(cut['fov'] / 2)) * cut['size'][0] / cut['size'][1] * 1.05))
+        half += abs(cut.get('roll', 0))
+        yaw = math.degrees(cut['yaw'])
+        out.append(('first view', [cut['eye'][0], cut['eye'][2]], yaw - half, yaw + half, 10**7))
+    return out
+
+
+def seen_from(shape, sector):
+    """Whether any of a shape lies in a sector: an eye, two bearings (clockwise from north) and a reach in cells."""
+    _, (x, z), lo, hi, reach = sector
+    turns = np.radians(np.linspace(lo, hi, 65))
+    # Chords fall short of the arc: a little farther covers it.
+    fan = shapely.Polygon([(x, z), *zip(x + np.sin(turns) * reach * 1.001, z - np.cos(turns) * reach * 1.001)])
+    return fan.intersects(shape)
+
+
+def place_reason(far, key, tower):
+    """Why the listing alone says a tower's skyline is not the survey's to change, or None."""
+    tiles = tiles_of(key)
+    if any(t not in far['tiles'] or t not in far['ground'] or t in far.get('landmarks', []) for t in tiles):
+        return 'outside the surveyed tiles'
+    shape = outline(tower['root'])
+    for sector in sectors(far):
+        if seen_from(shape, sector):
+            return sector[0]
+    if tiles & far.get('landing', {}).get('tiles', {}).keys():
+        return 'first view'
+    return None
+
+
+def node(script, *args):
+    return subprocess.run(['node', HERE / script, *map(str, args)], check=True, stdout=subprocess.PIPE, text=True).stdout
+
+
+def pack(squares, home, plain):
+    node('pack.mjs', '--out', home, '--squares', squares, '--heroes', home / 'none', '--place', home / 'none',
+         *(['--plain-band1'] if plain else []))
+
+
+def skyline(far, folder, bay, towers, work, plain):
+    """Bakes both sides under `work` and returns the draft `delta.mjs make` takes."""
+    kept = {k: why for k, t in towers.items() if (why := place_reason(far, k, t))}
+    if near := json.loads(node('tower-guard.mjs', bay, *towers)):
+        kept = dict.fromkeys(near, 'beside a landmark') | kept
+    left = {k: t for k, t in towers.items() if k not in kept}
+    if not left:
+        raise ValueError(f'no tower stands where the skyline may change: {kept}')
+    tiles = {t for k in left for t in tiles_of(k)}
+    squares = sorted({s for t in tiles for s in squares_of(t)})
+    layers = {k: layers_of(t) for k, t in left.items()}
+    found, edits = defaultdict(set), defaultdict(dict)
+
+    def survey(square):
+        with zipfile.ZipFile(bake.archive(square)) as archive:
+            features = json.loads(archive.read('footprints.geojson'))['features']
+        numbers, refused = join(features, left)
+        for k, why in refused.items():
+            kept.setdefault(k, why)
+
+        def look(xs, zs, h, floor, ids, excluded, own, names):
+            for k, fid in numbers.items():
+                found[k].add(square)
+                if fid in names:
+                    kept.setdefault(k, 'named landmark')
+                edits[k][square] = edits_of(layers[k], fid, xs, zs, h, floor, ids, excluded)
+        return look
+
+    for square in squares:
+        bake.bake(square, cell=1.0, out=work / 'before', tiles=tiles, adjust=survey(square))
+    pack(work / 'before', work, plain)
+    proof = json.loads(node('delta.mjs', 'survey', folder, work, *sorted(tiles)))
+    for k in left:
+        why = next((proof[t] for t in sorted(tiles_of(k)) if proof[t]), None)
+        if why:
+            kept.setdefault(k, why)
+        elif {s for t in tiles_of(k) for s in squares_of(t) if any(owned(s, *p) for p in left[k]['root_cells'])} - found[k]:
+            kept.setdefault(k, 'no survey outline')
+        elif not meets(edits[k]):
+            kept.setdefault(k, 'squares disagree at their seam')
+    chosen = sorted(k for k in left if k not in kept)
+    same = [k for k in chosen if not any(owned(s, *p) for s, e in edits[k].items() for p in e)]
+    chosen = [k for k in chosen if k not in same]
+    if not chosen:
+        raise ValueError(f'no tower changes the skyline: {len(same)} as surveyed, kept {kept}')
+
+    after = work / 'after'
+    for square in squares:
+        mine = [edits[k][square] for k in chosen if edits[k].get(square)]
+        if not mine:
+            after.mkdir(exist_ok=True)
+            shutil.copytree(work / 'before' / square, after / square, copy_function=os.link)
+            continue
+
+        def raise_to(xs, zs, h, *_):
+            for part in mine:
+                for r, c, top in part.values():
+                    h[r, c] = top
+        bake.bake(square, cell=1.0, out=after, tiles=tiles, adjust=raise_to)
+    (work / 'packed').mkdir()
+    pack(after, work / 'packed', plain)
+    wanted = defaultdict(list)
+    for k in chosen:
+        for t in tiles_of(k):
+            wanted[t].append(k)
+    return dict(tiles=wanted, same=same, kept=kept)
+
+
+def meets(parts):
+    """Whether two squares give a tower that crosses their seam the same columns wherever either draws or looks."""
+    for a in parts:
+        for b in parts:
+            if a >= b:
+                continue
+            for x, z in parts[a].keys() | parts[b].keys():
+                near = [(x + dx, z + dz) for dx, dz in ((0, 0), (10, 0), (-10, 0), (0, 10), (0, -10))]
+                if all(any(owned(s, *p) for p in near) for s in (a, b)):
+                    one, other = parts[a].get((x, z)), parts[b].get((x, z))
+                    if not one or not other or one[2] != other[2]:
+                        return False
+    return True
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    for flag in ('sf', 'tiers', 'out'):
-        parser.add_argument('--' + flag, type=Path, required=True)
-    parser.add_argument('--square', required=True)
-    parser.add_argument('--tile', required=True)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--sf', type=Path, required=True, help='the sf folder of a build of the survey release')
+    parser.add_argument('--buildings', type=Path, required=True, help='the selection the cells are built from')
+    parser.add_argument('--reader', type=Path, required=True, help='the built building_rules example')
+    parser.add_argument('--out', type=Path, required=True, help='a folder that does not exist yet')
     args = parser.parse_args()
-    tile, square = args.tile, args.square
-    if not re.fullmatch(r'\d+_\d+', tile) or not re.fullmatch(r'\d+\.\d+_\d+\.\d+', square):
-        raise ValueError('invalid tile or square')
     if args.out.exists() or args.out.resolve().is_relative_to(args.sf.resolve().parent):
-        raise ValueError('use a fresh output directory outside the release tree')
+        raise ValueError('use a fresh output folder outside the build')
     pointer = json.loads((args.sf / 'current.json').read_bytes())
     manifest = (args.sf / pointer['manifest']).read_bytes()
-    if sha256(manifest).hexdigest() != pointer['release']:
-        raise ValueError('wrong release')
+    plan = json.loads(args.buildings.read_bytes())
+    if sha256(manifest).hexdigest() != pointer['release'] or plan.get('source') != pointer['release']:
+        raise ValueError('the selection belongs to another release')
+    if 'towers' not in plan or 'far' in plan:
+        raise ValueError('want a selection of towers without a skyline')
+    section = args.buildings.parent / plan['towers']['file']
+    if sha256(section.read_bytes()).hexdigest() != plan['towers']['sha256']:
+        raise ValueError('towers changed since selection')
+    towers = read_towers(subprocess.run([args.reader.resolve(), 'read', section], check=True, stdout=subprocess.PIPE, text=True).stdout)
+    for tower in towers.values():
+        tower['root_cells'] = [tuple(v[:2]) for v in tower['root']]
     far = json.loads(manifest)['far']
-    if (far['size'] != 5000 or far['bands'] != [4, 1, 0] or tile not in far['ground']
-            or not far['tiles'][tile][1] or protected(far, tile)):
-        raise ValueError('not an independent surveyed tile')
-    directory = (args.sf / pointer['manifest']).parent
-    for rec in filter(None, far['tiles'][tile]):
-        if sha256((directory / rec['path']).read_bytes()).hexdigest() != rec['sha256']:
-            raise ValueError('release tile digest mismatch')
-    band = directory / far['tiles'][tile][1]['path']
-    layout = subprocess.check_output(['node', Path(__file__).with_name('tower-guard.mjs'), args.sf, tile, band],
-                                     text=True).strip()
-    with zipfile.ZipFile(bake.archive(square)) as archive:
-        features = json.loads(archive.read('footprints.geojson'))['features']
-    plans = plans_for(features, json.loads(args.tiers.read_bytes()), tile)
-
-    def adjust(xs, zs, h, floor, ids, excluded, own, names):
-        if plans.keys() & names.keys():
-            raise ValueError('named landmark')
-        apply(plans, xs, zs, h, floor, ids, excluded, own)
-
-    def build(work, change):
-        squares = work / 'squares'
-        bake.bake(square, cell=1.0, out=squares, tile=tile, adjust=change)
-        subprocess.run(['node', Path(__file__).with_name('pack.mjs'), '--out', work, '--squares', squares,
-                        '--heroes', work / 'none', '--place', work / 'none',
-                        *(['--plain-band1'] if layout == 'plain' else [])], check=True)
-        return json.loads((work / 'far.json').read_bytes())['tiles'][tile]
-
+    if far['size'] != SIZE or far['bands'] != [4, 1, 0]:
+        raise ValueError('another far tile layout')
+    folder = (args.sf / pointer['manifest']).parent
+    # Releases before the delta layout group band 1 without it (pack.mjs `--plain-band1`). One release packs one way.
+    bands = [folder / r[1]['path'] for k in towers for t in tiles_of(k) if (r := far['tiles'].get(t)) and r[1]]
+    first = bands[0].read_bytes()
+    plain = 'delta' not in json.loads(first[8:8 + int.from_bytes(first[4:8], 'little')])
     with TemporaryDirectory() as tmp:
-        before = build(Path(tmp) / 'before', None)
-        packed = Path(tmp) / 'after'
-        after = build(packed, adjust)
-        prefix = '/sf/' + str(Path(pointer['manifest']).parent) + '/'
-        overlay(far, prefix, tile, before, after, packed, args.out)
-    print(f'{len(plans)} tower(s), {sum(a != b for a, b in zip(before, after))} changed bands')
+        work = Path(tmp)
+        draft = skyline(far, folder, args.sf.parent / 'bay', towers, work, plain)
+        (work / 'draft.json').write_text(json.dumps(draft))
+        print(node('delta.mjs', 'make', folder, args.buildings, work, work / 'packed', work / 'draft.json', args.out), end='')
+    for why in sorted(set(draft['kept'].values())):
+        print(f'  kept, {why}: {sum(v == why for v in draft["kept"].values())}')
 
 
 if __name__ == '__main__':
