@@ -2135,15 +2135,24 @@ fn recessed_apartment_entry_lights_the_stair_between_garages() {
 fn recessed_apartment_entry_keeps_the_narrow_portal_when_space_is_reserved() {
     use crate::kinds::{GLASS, material};
 
-    let mut site = data_site(HouseStyle::StuccoApartment, [1600, 1600], 3, 1, HouseTrade::Garages, 0, 36, 0, 0, 81, level_ground(0));
-    site.extras.entry_style = EntryStyle::RecessedAlcove as u8;
+    let apartment = |ground| {
+        let mut site = data_site(HouseStyle::StuccoApartment, [1600, 1600], 3, 1, HouseTrade::Garages, 0, 36, 0, 0, 81, ground);
+        site.extras.entry_style = EntryStyle::RecessedAlcove as u8;
+        site
+    };
+    let site = apartment(level_ground(0));
     let mut low = site.clone();
     low.eave_2dm = 57; // 3.3 m ground storey, including the slab and belt
     let mut planter = site.clone();
     planter.extras.ornament2 = record::ORN2_PLANT;
+    let mut ground = level_ground(0);
+    ground[record::FRONT] = [0, 0, 0, 0, 0, 160, 160, 160, 160];
+    let steep = apartment(ground);
+    let mut seam = site.clone();
+    seam.extras.wing_seams = 1 << record::FRONT;
     let mut fascia = site;
     fascia.extras.ornament2 = record::ORN2_FASCIA;
-    for lot in [low, planter, fascia] {
+    for lot in [low, planter, steep, seam, fascia] {
         let h = make(&lot);
         assert_ne!(h.kind_at((8.75, 0.1), 1.5, 0.025), 0, "wall beside the old opening");
         assert_eq!(material(h.kind_at((8.0, 0.7), 2.4, 0.025)), GLASS, "original recessed transom");
