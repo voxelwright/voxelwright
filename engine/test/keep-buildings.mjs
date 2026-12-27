@@ -5,7 +5,7 @@
 //   node test/keep-buildings.mjs access CITY --survey BIN [--part 2/4]     the same with --access
 //   node test/keep-buildings.mjs walks  CITY --core CORE.wasm [--pace walk] [--seconds 240] [--again 1]
 //                                                                          test/walk-buildings.mjs, for all the first two did not hold
-//   node test/keep-buildings.mjs decide CITY --core CORE.wasm [--pace walk]
+//   node test/keep-buildings.mjs decide CITY --core CORE.wasm [--pace walk] [--fitter FIT_ROOMS]
 //   CITY: --dist DIST --plans PLANS.bpl1 --routes ROUTES --copies COPIES [--copies MORE] [--ways WAYS] --out DIR
 //
 // Queue the first three through heavy.mjs. PLANS is the BPL1 section in that build, ROUTES what `fit_rooms` printed for it, and
@@ -18,7 +18,8 @@
 // 0 where every plan stays, so this build is proven as it is. Ends 3 where some are held: build the smaller selection and check it
 // from the start, since a building next to one that went has other walls. Ends 1 where nothing could be decided.
 import { spawnSync } from 'node:child_process'
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isDeepStrictEqual, parseArgs } from 'node:util'
@@ -38,7 +39,7 @@ const lines = (text, what) => (text.endsWith('\n') ? text.slice(0, -1).split('\n
 
 /** The floor and roof of every plan in a whole `BPL1` section, by key. `select-plans` reads the same file with the core's own
  * reader and wants exactly these keys, so a change of the format cannot pass here unseen. */
-export function planRows(bytes) {
+export function planRows(bytes, encoded) {
   if (bytes.length < 8 || bytes.toString('latin1', 0, 4) !== 'BPL1') fail('the plans are not a BPL1 section')
   const rows = new Map()
   let at = 8, last = ''
@@ -47,7 +48,9 @@ export function planRows(bytes) {
     const key = bytes.readBigUInt64LE(at).toString(16).padStart(16, '0'), floor = bytes.readInt16LE(at + 16), rise = bytes.readUInt16LE(at + 18)
     if (key <= last) fail(`plan ${key} is there twice or out of order`)
     rows.set(last = key, { floor, roof: floor + (rise & 0x7fff) })
+    const start = at
     at += rise & 0x8000 ? 24 : 20
+    encoded?.set(key, bytes.subarray(start, at))
   }
   if (at !== bytes.length || !rows.size) fail('the plans are not one whole section')
   return rows
@@ -116,7 +119,7 @@ export function surveyLimits(read = (name) => readFileSync(join(here, '../core/s
 }
 
 const N = '-?\\d+', XYZ = `${N} ${N} ${N}`
-const READ = /^(\d+) \d+ \d+ panes \d+ \d+ \d+ \d+ \d+ missing (\d+) landmarks \d+(?: glass-walls)? reviews (\d+)$/
+const READ = /^(\d+) \d+ \d+ panes \d+ \d+ \d+ \d+ \d+ missing (\d+) landmarks \d+(?: glass-walls)? reviews (\d+) door (street|yard)$/
 const PLACE = new RegExp(`^(\\S+) floor ${N} cells \\d+ low ${XYZ} high ${XYZ} at ${XYZ} inward -?[\\d.]+ -?[\\d.]+$`)
 const FAULTS = ['hole', 'blind', 'shut', 'review']
 
@@ -142,8 +145,9 @@ export function readSurvey(kind, { text, exit, said }, { rows, routes, sites, li
     if (!KEY.test(key)) bad()
     if (word === 'refused' && tail) { open(key, { refused: true }); hold(`refused ${tail}`); note(`refused ${tail}`); continue }
     if (kind === 'walls' && word === 'read') {
-      const [, n, gone, reviews] = tail.match(READ) ?? bad()
+      const [, n, gone, reviews, door] = tail.match(READ) ?? bad()
       open(key, { reviews: Number(reviews) })
+      if ((door === 'yard') !== Boolean(routes.get(key).way)) fail(`the walls survey found a ${door} door on ${key}, at odds with its route`)
       if (Number(n) !== floors) fail(`the walls survey read ${n} floors of ${key}, which has ${floors}`)
       if (Number(gone)) { missing = true; hold('columns missing') }
       continue
@@ -243,12 +247,7 @@ export async function openEvidence({ dist, plans, routes: routesAt, ways, copies
   const level = manifest.levels.find((l) => l.level === 0), sf = dirname(fileURLToPath(held.pointer)), root = join(sf, dirname(pointer.manifest))
   const { sites, order } = copyRows(copies.map((file) => readFileSync(file, 'utf8')), rows, level.tiles, level.size)
   const used = [...new Set(order.map(([, , , tile]) => tile))].sort()
-  for (const tile of used) {
-    const { path, bytes, sha256 } = level.tiles[tile]
-    if (path !== `tiles/0/${tile}.bay`) fail(`tile ${tile} is at ${path}`)
-    const data = readFileSync(join(root, path))
-    if (data.length !== bytes || sha(data) !== sha256) fail(`tile ${tile} is not the one this release lists`)
-  }
+  for (const tile of used) readTile(level.tiles, root, tile)
   // The landmarks where every core puts them, a line each, as `survey_walls` takes them.
   const placed = []
   await placeLandmarks({ bay_hero: (...at) => placed.push(at.join(' ')) }, JSON.parse(held.heroes), held.landmarks)
@@ -258,8 +257,65 @@ export async function openEvidence({ dist, plans, routes: routesAt, ways, copies
     copies: sha(order.map((row) => row.join(' ')).join('\n')), tiles: sha(used.map((tile) => `${tile} ${level.tiles[tile].sha256}`).join('\n')), placements: sha(placements),
   }
   return {
-    held, buildings, rows, routes, sites, limits, inputs, placements, routeBytes, wayBytes, bay: join(sf, '../bay'), rulesPath: join(sf, '../bay', rulesFile(pointer)),
+    held, buildings, rows, routes, sites, limits, inputs, placements, routeBytes, wayBytes,
+    order, level, root, manifest: join(sf, pointer.manifest), planBytes, bay: join(sf, '../bay'), rulesPath: join(sf, '../bay', rulesFile(pointer)),
     copies: order.map(([key, row, roof, tile]) => `${key} ${row} ${roof} ${join(root, level.tiles[tile].path)}\n`).join(''),
+  }
+}
+
+function readTile(tiles, root, tile) {
+  const { path, bytes, sha256 } = tiles[tile]
+  if (path !== `tiles/0/${tile}.bay`) fail(`tile ${tile} is at ${path}`)
+  const data = readFileSync(join(root, path))
+  if (data.length !== bytes || sha(data) !== sha256) fail(`tile ${tile} is not the one this release lists`)
+  return data
+}
+
+/** A walk can go all the way to the last point in WAYS without leaving the garden. Fit these entrances again with
+ * the built city's own roads and neighbours. The original fitter chose the door, floor plan and path together. */
+function checkKerbs(city, fitter) {
+  const yards = new Set([...city.routes].filter(([, r]) => r.way).map(([key]) => key))
+  if (!yards.size) return null
+  if (!fitter) fail('open-yard routes need --fitter FIT_ROOMS to check the way to the kerb')
+  const binary = sha(readFileSync(fitter)), dir = mkdtempSync(join(tmpdir(), 'sf-kerbs-')), at = (name) => join(dir, name)
+  const run = (name, exe, args, input = '') => {
+    const r = spawnSync(exe, args, { input, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+    if (r.status !== 0) fail(`${name} failed: ${r.error?.message ?? (r.stderr || r.signal || r.status)}`)
+    return r.stdout
+  }
+  try {
+    const { level, root, planBytes, held } = city
+    // Give the fitter a closed folder. It sees only verified tiles, including the adjoining ones on either side of
+    // a seam. A search from a building's bounds reaches less than one 250 m tile beyond them (bay/approach.rs).
+    if (level.size !== 2500) fail('unexpected tile size for the walk to the kerb')
+    const near = new Set()
+    for (const key of yards) for (const tile of tilesOf(key, level.size)) {
+      const [x, z] = tile.split('_').map(Number)
+      for (let i = x - 1; i <= x + 1; i++) for (let k = z - 1; k <= z + 1; k++) {
+        const name = `${i}_${k}`
+        if (level.tiles[name]) near.add(name)
+      }
+    }
+    for (const tile of near) writeFileSync(at(`${tile}.bay`), readTile(level.tiles, root, tile))
+    const copies = city.order.filter(([key]) => yards.has(key)).map(([key, row, roof, tile]) => `${key} ${row} ${roof} ${at(tile + '.bay')}\n`).join('')
+    if (sha(readFileSync(city.manifest)) !== held.release) fail('the manifest changed while checking the kerbs')
+    run('public_streets', 'python3', ['-B', join(here, '../bay/public_streets.py'), city.manifest, at('streets')])
+    writeFileSync(at('rules'), held.rules.subarray(0, -planBytes.length))
+    writeFileSync(at('placements'), city.placements)
+    const routes = run('fit_rooms', resolve(fitter), [city.bay, at('rules'), at('placements'), at('plans'), '--copies', '--doorless', at('ways'), at('streets')], copies)
+    const original = new Map(), fitted = new Map()
+    planRows(planBytes, original)
+    const rows = planRows(readFileSync(at('plans')), fitted)
+    if (rows.size !== yards.size) fail('fit_rooms did not reproduce every yard entrance')
+    const checked = routeRows(routes, rows, readFileSync(at('ways'), 'utf8'))
+    for (const key of yards) {
+      if (!fitted.get(key)?.equals(original.get(key))) fail(`${key} plan differs on the built city`)
+      if (checked.get(key).line !== city.routes.get(key).line) fail(`${key} route differs on the built city`)
+      if (checked.get(key).wayLine !== city.routes.get(key).wayLine) fail(`${key} way to the kerb differs on the built city`)
+    }
+    return { yards: yards.size, fitter: binary, streets: sha(readFileSync(at('streets'))), tiles: near.size }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
   }
 }
 
@@ -314,7 +370,7 @@ export function readRecords(city, out) {
 const toWalk = (reasons) => [...reasons].filter(([, held]) => !held.length).map(([key]) => key)
 
 /** One decision for every plan. Throws where the evidence cannot carry one. */
-export async function decide(city, { out, core, pace = 'walk' }) {
+export async function decide(city, { out, core, fitter, pace = 'walk' }) {
   const { reasons, survey } = readRecords(city, out), due = toWalk(reasons), at = (name) => join(out, 'walks', name)
   let walks = null
   if (due.length) {
@@ -329,10 +385,11 @@ export async function decide(city, { out, core, pace = 'walk' }) {
       if (done.get(key)) reasons.get(key).push(done.get(key))
     }
   }
+  const kerbs = checkKerbs(city, fitter)
   const kept = toWalk(reasons), held = Object.fromEntries([...reasons].filter(([, why]) => why.length)), why = {}
   for (const list of Object.values(held)) for (const name of new Set(list.map((r) => r.replace(/ (floor \d+|at .*|tile .*)$/, '')))) why[name] = (why[name] ?? 0) + 1
   const outcome = !kept.length ? 'nothing' : kept.length === reasons.size ? 'proven' : 'rebuild'
-  return { version: 1, outcome, buildings: reasons.size, kept: kept.length, walked: due.length, why, inputs: city.inputs, survey, walks, held }
+  return { version: 1, outcome, buildings: reasons.size, kept: kept.length, walked: due.length, why, inputs: city.inputs, survey, walks, kerbs, held }
 }
 
 const NEXT = {
@@ -344,7 +401,7 @@ const NEXT = {
 async function main() {
   const { values: o, positionals: [step, ...rest] } = parseArgs({ allowPositionals: true, options: {
     dist: { type: 'string' }, plans: { type: 'string' }, routes: { type: 'string' }, ways: { type: 'string' }, copies: { type: 'string', multiple: true }, out: { type: 'string' },
-    survey: { type: 'string' }, part: { type: 'string' }, core: { type: 'string' }, pace: { type: 'string', default: 'walk' }, seconds: { type: 'string' }, again: { type: 'string' },
+    survey: { type: 'string' }, fitter: { type: 'string' }, part: { type: 'string' }, core: { type: 'string' }, pace: { type: 'string', default: 'walk' }, seconds: { type: 'string' }, again: { type: 'string' },
   } })
   const needs = { walls: ['survey'], access: ['survey'], walks: ['core'], decide: ['core'] }[step]
   if (!needs || rest.length) fail('say walls, access, walks or decide: see the top of this file')
@@ -363,7 +420,7 @@ async function main() {
     const ran = spawnSync(process.execPath, [join(here, 'walk-buildings.mjs'), '--dist', o.dist, '--core', o.core, '--routes', o.routes, ...(o.ways === undefined ? [] : ['--ways', o.ways]), '--out', at('walks'), '--only', `@${at('to-walk.txt')}`, '--skip-done', ...more], { stdio: 'inherit' })
     return ran.status ?? 1
   }
-  const said = await decide(city, { out, core: readFileSync(o.core), pace: o.pace }), stays = (key) => !(key in said.held)
+  const said = await decide(city, { out, fitter: o.fitter, core: readFileSync(o.core), pace: o.pace }), stays = (key) => !(key in said.held)
   const stay = [...city.routes].filter(([key]) => stays(key)).map(([, route]) => route), files = {
     'choices.txt': [...city.rows.keys()].map((key) => `${stays(key) ? 'keep' : 'hold'} ${key}\n`).join(''),
     'routes.txt': stay.map(({ line }) => `${line}\n`).join(''),

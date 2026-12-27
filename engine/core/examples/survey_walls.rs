@@ -5,7 +5,7 @@
 //! --copies: one "KEY_HEX ROW OCCUPIED_ROOF TILE_PATH" per copy of an outline. Rows of buildings without a plan are
 //! skipped. The same input gives the same bytes.
 //! Output: one line per building, then one per fault:
-//!   KEY read FLOORS COLUMNS CELLS panes PANES CLEAR PLANNED PARTLY SKIPPED missing N landmarks N [glass-walls] reviews N
+//!   KEY read FLOORS COLUMNS CELLS panes PANES CLEAR PLANNED PARTLY SKIPPED missing N landmarks N [glass-walls] reviews N door street|yard
 //!   KEY hole|blind|shut|review WHAT floor N cells N low X Y Z high X Y Z at X Y Z inward NX NZ
 //!   KEY refused REASON
 //! --cuts adds two pictures of the cells at each fault and each place to review (`Site::cuts`).
@@ -160,7 +160,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
                 settled &= s.reviews.is_empty();
                 write!(out, "{key:016x} read {} {} {} panes {} {} {} {} {}", s.floors, s.columns, s.cells, s.panes, s.clear, s.planned, s.partly, s.skipped)?;
                 write!(out, " missing {} landmarks {}{}", s.missing, s.landmarks, if s.glass_walls { " glass-walls" } else { "" })?;
-                writeln!(out, " reviews {}", s.reviews.len())?;
+                writeln!(out, " reviews {} door {}", s.reviews.len(), if s.yard { "yard" } else { "street" })?;
                 for f in s.findings.iter().chain(&s.reviews) {
                     let name = match f.fault {
                         Fault::Hole => "hole",

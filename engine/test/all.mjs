@@ -731,6 +731,7 @@ let checks = [
   ['building-inputs', 'node', ['--test', 'test/building-inputs.mjs'], false, here, { noCore: true }],
   ['snapshot-buildings', 'node', ['--test', 'test/snapshot-buildings.mjs'], false, here, { noCore: true }],
   ['bound-live-edits', 'node', ['--test', '../games/voxels-world/test/bound-live-edits.mjs'], false, here, { noCore: true }],
+  ['public-streets', 'python3', ['-B', '-m', 'unittest', 'discover', '-s', 'bay', '-p', 'test_public_streets.py'], false, here, { noCore: true }],
   ['building-evidence', 'node', ['--test', 'test/building-evidence.mjs'], false],
   ['building-skyline', 'node', ['--test', 'test/building-skyline.mjs', 'core/examples/tower_tiers.test.mjs', 'core/examples/tower_crowns.test.mjs'], false],
   // The bake's side of it: which columns and which towers may change (sf/far/test_*.py).

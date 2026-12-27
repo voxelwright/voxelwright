@@ -178,6 +178,9 @@ fn a_house_behind_a_garden_opens_to_the_street_and_to_every_floor() {
     let c = lot.fit().expect("a level garden leads to the pavement");
     assert!(c.floors.len() >= 3);
     assert!((250..253).contains(&c.route[0][1]), "the door is in the front, not at {:?}", c.route[0]);
+    install(&lot.tile(), c.row, true);
+    let site = crate::bay::wall_survey::Site::new([SurveyTile::read(&lot.tile()).unwrap()]);
+    assert!(site.survey(c.row.key).unwrap().yard);
     let mut to_top = c.way.iter().rev().copied().chain(c.route[..3].iter().copied()).collect::<Vec<_>>();
     for _ in 1..c.floors.len() {
         to_top.extend_from_slice(&c.route[3..]);

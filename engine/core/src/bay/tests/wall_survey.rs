@@ -45,6 +45,7 @@ fn an_ordinary_building_has_windows_on_rooms_and_no_other_way_in() {
     let (raw, row) = block();
     let (site, key) = site(&raw, row, &[]);
     let s = site.survey(key).unwrap();
+    assert!(!s.yard);
     assert_eq!(s.findings, []);
     assert!(s.panes > 20 && s.clear > s.panes * 9 / 10, "{s:?}");
     assert_eq!((s.missing, s.landmarks, s.glass_walls), (0, 0, false));

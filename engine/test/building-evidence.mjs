@@ -34,13 +34,14 @@ const ROUTES = { [A]: routeOf(A, 1000), [B]: routeOf(B, 1600), [C]: routeOf(C, 2
 const YARDS = Object.fromEntries([[A, 1000], [B, 1600]].map(([key, x]) => [key, { route: ROUTES[key].replace(' open ', ' open-yard '), way: `${key} ${x} 3940 ${x} 3910 ${x + 20} 3880\n` }]))
 const COPIES = { [A]: `${A} 0 2470 /elsewhere/tiles/0/0_1.bay\n`, [B]: `${B} 1 2470 /elsewhere/tiles/0/0_1.bay\n`, [C]: `${C} 2 2470 /elsewhere/tiles/0/0_1.bay\n${C} 0 2470 /elsewhere/tiles/0/1_1.bay\n` }
 
-const read = (key, { floors = 1, missing = 0, reviews = 0 } = {}) => `${key} read ${floors} 40 900 panes 4 4 0 0 1 missing ${missing} landmarks 0 reviews ${reviews}\n`
+const read = (key, { floors = 1, missing = 0, reviews = 0, door = 'street' } = {}) => `${key} read ${floors} 40 900 panes 4 4 0 0 1 missing ${missing} landmarks 0 reviews ${reviews} door ${door}\n`
+const yardRead = (key) => read(key, { door: 'yard' })
 const place = (key, what) => `${key} ${what} floor 0 cells 3 low 1 2 3 high 1 2 4 at 1 2 3 inward -0.0476 -0.9989\n`
 const access = (key, shares = '1') => `${key} access ${shares}\n${key} shell 2470 ${Y + 59} 0\n`
 const survey = (text, exit = 0, counts = {}) => ({ text, exit, said: `${new Set(text.trim().split('\n').map((l) => l.split(' ')[0])).size} buildings, ${JSON.stringify(counts)}` })
 
 /** A built city of these buildings, and everything the tool is given about it. */
-function city(t, keys, { walls, floors, yards = [], boxes = [] }) {
+function city(t, keys, { walls, floors, yards = [], boxes = [], road = 'residential', single = false }) {
   const dir = mkdtempSync(join(tmpdir(), 'sf-evidence-')), at = (...names) => join(dir, ...names)
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   mkdirSync(at('dist/bay'), { recursive: true })
@@ -52,14 +53,39 @@ function city(t, keys, { walls, floors, yards = [], boxes = [] }) {
   writeFileSync(at('dist/bay', `rules-${sha(rules)}.bin`), rules)
   const tiles = Object.fromEntries(['0_1', '1_1'].map((name) => [name, { path: `tiles/0/${name}.bay`, bytes: name.length, sha256: sha(name) }]))
   const buildings = { version: 1, source: sha('survey'), rulesSha256: sha(rules), coreSha256: core, serverCoreSha256: core, inputs: digests, placesSha256: sha('places') }
-  const manifest = JSON.stringify({ version: 1, levels: [{ level: 0, size: 2500, tiles }], buildings }), release = sha(manifest), root = at('dist/sf/releases', release)
+  const roads = JSON.stringify({ roads: [{ highway: road, line: [[0, 3820], [2000, 3820]], lanes: 1, bridge: 'no', tunnel: 'no' }], closed: [] })
+  const graph = { west: { path: 'roads.json', sha256: sha(roads) } }
+  const manifest = JSON.stringify({ version: 1, graph, levels: [{ level: 0, size: 2500, tiles }], buildings }), release = sha(manifest), root = at('dist/sf/releases', release)
   mkdirSync(join(root, 'tiles/0'), { recursive: true })
   for (const name of Object.keys(tiles)) writeFileSync(join(root, `tiles/0/${name}.bay`), name)
+  writeFileSync(join(root, 'roads.json'), roads)
   writeFileSync(join(root, 'manifest.json'), manifest)
   writeFileSync(at('dist/sf/current.json'), JSON.stringify({ version: 1, release, rulesSha256: sha(rules), buildings: 1, manifest: `releases/${release}/manifest.json` }))
   writeFileSync(at('plans.bpl1'), plans)
   writeFileSync(at('routes'), keys.map((key) => (yards.includes(key) ? YARDS[key].route : ROUTES[key])).join('') + `${NOBODY} low-roof\n`)
-  writeFileSync(at('ways'), yards.map((key) => YARDS[key].way).join(''))
+  const ways = yards.map((key) => single ? `${key} 1000 3940\n` : YARDS[key].way).join('')
+  writeFileSync(at('ways'), ways)
+  // The fitter gets the graph of this release, its original rules and the yard copies alone.
+  const yardPlans = plansOf(keys.map((key, n) => ({ key, core: n === 1 })).filter(({ key }) => yards.includes(key)))
+  writeFileSync(at('fit'), `#!${process.execPath}
+const fs = require('node:fs'), assert = require('node:assert/strict'), path = require('node:path')
+const [bay, rules, marks, plans, copies, mode, paths, streets] = process.argv.slice(2)
+assert.equal(copies, '--copies'); assert.equal(mode, '--doorless')
+assert.equal(fs.readFileSync(rules, 'utf8'), 'WRL1 and towers')
+assert.equal(fs.readFileSync(path.join(bay, 'kerbs.bin'), 'utf8'), 'kerbs.bin')
+assert.ok(fs.readFileSync(marks, 'utf8').startsWith('1 '))
+const input = fs.readFileSync(0, 'utf8').trim().split('\\n').map(line => line.split(' '))
+assert.deepEqual(input.map(row => row[0]), ${JSON.stringify(keys.filter((k) => yards.includes(k)))})
+for (const row of input) {
+  assert.equal(fs.readFileSync(row.slice(3).join(' '), 'utf8'), '0_1')
+  assert.equal(fs.readFileSync(path.join(path.dirname(row.slice(3).join(' ')), '1_1.bay'), 'utf8'), '1_1')
+}
+if (!fs.readFileSync(streets, 'utf8').includes('\\npublic 0 3820 2000 3820 ')) process.exit(2)
+fs.writeFileSync(plans, Buffer.from('${yardPlans.toString('hex')}', 'hex'))
+fs.writeFileSync(paths, ${JSON.stringify(ways)})
+process.stdout.write(${JSON.stringify(keys.filter((k) => yards.includes(k)).map((k) => YARDS[k].route).join(''))})
+`)
+  chmodSync(at('fit'), 0o755)
   writeFileSync(at('copies'), keys.map((key) => COPIES[key]).join('') + `${NOBODY} 7 99 /elsewhere/0_0.bay\n`)
   // The survey: what it prints is in survey.json, by kind and part.
   const said = (runs) => writeFileSync(at('survey.json'), JSON.stringify(runs))
@@ -87,12 +113,12 @@ registerHooks({ resolve: (name, from, next) => (name === './lib/city-core.mjs' ?
   const run = (step, ...more) => {
     const args = ['--dist', at('dist'), '--plans', at('plans.bpl1'), '--routes', at('routes'), '--copies', at('copies'), '--out', at('out'), ...(yards.length ? ['--ways', at('ways')] : [])]
     const needs = step === 'walls' || step === 'access' ? ['--survey', at('survey')] : ['--core', WASM]
-    const ran = spawnSync(process.execPath, ['--import', pathToFileURL(at('hook.mjs')).href, join(here, 'keep-buildings.mjs'), step, ...args, ...needs, ...more], { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: `--import ${pathToFileURL(at('hook.mjs')).href}` } })
+    const ran = spawnSync(process.execPath, ['--import', pathToFileURL(at('hook.mjs')).href, join(here, 'keep-buildings.mjs'), step, ...args, ...needs, ...(step === 'decide' && yards.length ? ['--fitter', at('fit')] : []), ...more], { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: `--import ${pathToFileURL(at('hook.mjs')).href}` } })
     return { code: ran.status, said: ran.stdout + ran.stderr }
   }
   const ok = (step, ...more) => { const r = run(step, ...more); assert.equal(r.code, 0, r.said); return r }
   const text = (name) => readFileSync(at('out', name), 'utf8')
-  return { at, run, ok, said, text }
+  return { at, run, ok, said, text, root }
 }
 
 test('one held by its walls, one the player cannot enter, and one that stays', (t) => {
@@ -168,8 +194,37 @@ const routes = routeRows(ROUTES[A] + ROUTES[B] + ROUTES[C], rows)
 const { sites } = copyRows([COPIES[A], COPIES[B] + COPIES[C]], rows, tiles, 2500)
 const about = { rows, routes, sites, limits }
 
+test('even a successful round trip in the garden is not proof that it reaches the street', (t) => {
+  const c = city(t, [A], { walls: survey(yardRead(A)), floors: survey(access(A)), yards: [A] })
+  writeFileSync(c.at('ways'), `${A} 1000 3940\n`)
+  c.ok('walls'); c.ok('access'); c.ok('walks')
+  const r = c.run('decide')
+  assert.equal(r.code, 1, r.said)
+  assert.match(r.said, /way to the kerb differs/)
+  assert.ok(!existsSync(c.at('out/decision.json')))
+})
+
+test('a single point can be the kerb, but only on the same public street and among the same neighbours', (t) => {
+  const one = { walls: survey(yardRead(A)), floors: survey(access(A)), yards: [A], single: true }
+  const c = city(t, [A], one)
+  c.ok('walls'); c.ok('access'); c.ok('walks'); c.ok('decide')
+  const proof = JSON.parse(c.text('decision.json')).kerbs
+  assert.equal(proof.fitter, sha(readFileSync(c.at('fit'))))
+  assert.equal(proof.streets, sha('STREETS 1 1\npublic 0 3820 2000 3820 48 115\n'))
+  writeFileSync(join(c.root, 'tiles/0/1_1.bay'), 'bad')
+  assert.match(c.run('decide').said, /tile 1_1 is not the one/)
+  assert.ok(!existsSync(c.at('out/decision.json')))
+  writeFileSync(join(c.root, 'tiles/0/1_1.bay'), '1_1')
+  writeFileSync(join(c.root, 'roads.json'), '{}')
+  assert.match(c.run('decide').said, /graph of west/)
+  const d = city(t, [A], { ...one, road: 'service' })
+  d.ok('walls'); d.ok('access'); d.ok('walks')
+  assert.match(d.run('decide').said, /fit_rooms/)
+  assert.ok(!existsSync(d.at('out/decision.json')))
+})
+
 test('a door on open ground stays only where the player came from the kerb and went back to it', (t) => {
-  const clean = { walls: survey(read(A) + read(B)), floors: survey(access(A) + access(B)) }
+  const clean = { walls: survey(yardRead(A) + yardRead(B)), floors: survey(access(A) + access(B)) }
   // The usual wall stands between B's approach and its door. This one is across B's garden, between the approach and the kerb.
   const c = city(t, [A, B], { ...clean, yards: [A, B], boxes: [[1500, 1700, Y, Y + 40, 3895, 3898, 7]] })
   c.ok('walls'); c.ok('access')
@@ -199,7 +254,7 @@ test('a door on open ground stays only where the player came from the kerb and w
     assert.match(r.said, why)
   }
   // What stayed is the next build's input as it is.
-  const next = city(t, [A], { walls: survey(read(A)), floors: survey(access(A)), yards: [A] })
+  const next = city(t, [A], { walls: survey(yardRead(A)), floors: survey(access(A)), yards: [A] })
   writeFileSync(next.at('routes'), kept['routes.txt']); writeFileSync(next.at('ways'), kept['ways.txt'])
   next.ok('walls'); next.ok('access'); next.ok('walks'); next.ok('decide')
   assert.equal(next.text('ways.txt'), kept['ways.txt'])
@@ -225,6 +280,7 @@ test('every fault, refusal and doubt holds its building', () => {
 test('a survey that is cut, repeated, of another form or at odds with itself is refused', () => {
   const no = (kind, run, why) => assert.throws(() => readSurvey(kind, run, about), why)
   no('walls', survey(''), /cut short/)
+  no('walls', survey(yardRead(A)), /yard door.*at odds/)
   no('walls', survey(read(A).slice(0, -1)), /cut short/)
   no('walls', survey(read(A) + read(A)), /twice/)
   no('walls', survey(read(NOBODY)), /no plan/)

@@ -183,6 +183,7 @@ export const RULES = [
   [/^engine\/(mind\/|alive\.mjs$)/, 'resident minds and living-city bridge', ['mind', 'said', 'able', 'ai-statetree', 'living-city-hybrid', 'witness-dispatch', 'world-living-city']],
   [/^engine\/bay\/entrance_check\.mjs$/, 'entrance preservation across two near-tile bakes', ['entrance-check']],
   [/^engine\/bay\/junction_graph\.py$/, 'the junction graph races route on, folded by the SF build', ['junction-graph', 'street-macro', 'sf-junctions']],
+  [/^engine\/bay\/((test_)?public_streets|street_detail|ground_stage)\.py$/, 'public kerbs for doors that open onto a garden (#2580)', ['public-streets', 'building-evidence']],
   [/^engine\/bay\/[^/]+\.py$/, "the Bay's bake, run outside the checks", []],
   [/^engine\/shader\/(effect\.ts|examples\/blur\.(vxshader|json))$/, 'two-pass image preview', ['types', 'render-graph', 'shader-effect']],
   [/^engine\/shader\/preview\.ts$/, 'shared preview cache', ['types', 'shader-effect']],
