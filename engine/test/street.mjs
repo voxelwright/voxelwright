@@ -421,8 +421,15 @@ if (parts.includes('walks')) {
   check(m.lateralStepMm.n >= 300000 && m.lateralStepMm.p99 <= 8 && m.lateralStepMm.max <= 25 &&
     m.fullCrossPct.n >= 210000 && m.fullCrossPct.p95 <= 2.5,
     `through the rear course (n=${m.lateralStepMm.n}, worst 10 cm step ${mm(m.lateralStepMm.max)}, p95 crossfall ${m.fullCrossPct.p95.toFixed(2)}%)`)
+  // The 100 mm rise over a 1.6 m apron adds 6.25% to the 1.4% fall.
+  // Test those rows separately so an apron cannot hide a tilted flag.
+  check(m.walkCrossPct?.n >= 200000 && m.walkCrossPct.p99 <= 4 &&
+    m.driveCrossPct?.n >= 4000 && m.driveCrossPct.max <= 8,
+    `crossfall across ordinary rows (p99 ${m.walkCrossPct?.p99.toFixed(2)}%) and aprons (worst ${m.driveCrossPct?.max.toFixed(2)}%)`)
   check(m.blocked90Cm.n >= 18 && !count.blocked90Cm,
     `a 90 cm footprint can follow every section past trees and posts (${count.blocked90Cm} blocked)`)
+  check(m.blocked110Cm.n >= 18 && !count.blocked110Cm,
+    `the 1.2 m clear rows connect around walls and poles for a 1.1 m footprint (${count.blocked110Cm} blocked)`)
   check(m.revealErrorMm.n >= 9500 && m.revealErrorMm.p95 <= 15 && m.revealErrorMm.max <= 50,
     `consistent 100 mm curb measured across 40 cm (p95 error ${mm(m.revealErrorMm.p95)}, worst ${mm(m.revealErrorMm.max)})`)
   check(!count.missingLanding && m.rampLipMm.n >= 79 && m.rampLipMm.p95 <= 15 && m.rampLipMm.max <= 30,

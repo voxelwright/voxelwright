@@ -97,6 +97,8 @@ The fixed sections in [sidewalk-sites.json](sidewalk-sites.json) exercise ordina
 
 The longitudinal residual subtracts the local two-metre slope from a single step. This preserves the hill. The fixed route checks allow 5 mm of residual at the 95th percentile and 25 mm at a transition, one quarter of a voxel. Crossfall uses pairs a metre apart. A 2.5% target at the 95th percentile allows for bends and survey variation around the 1.4% design fall. The reveal test spans 40 cm so it includes short stretches of road and sidewalk slope. A 15 mm allowance at the 95th percentile covers the designed crossfall plus one fine cell of uncertainty.
 
+The ordinary rows also have a 4% limit at the 99th percentile. Driveways are checked separately up to 8%, allowing 6.25% for the 100 mm rise over 1.6 m, 1.4% for the paving and a small sampling margin. A 1.2 m clear interval at each station can still leave a pole blocking the next one. Follow both 90 cm and 1.1 m circular footprints through every fixed section, allowing at most 10 cm sideways for each 10 cm forward.
+
 The contact check reads the actual visibility buffers and ray jitter. It reports all eligible pavement tops, clear tops and the largest mismatch with its image pixel. The guard requires clear contact within one 12.5 mm subcell at the 95th percentile and two at the 99th, including on the six holdouts as a group. It also counts every difference larger than a full voxel. The material probe replays identical hits through the production shader during survey and origin changes. It tests both sides of inside bends 0.4 mm apart and follows a fixed joint past the distance fade. For frame pacing run `node test/play-gate.mjs` separately from readback and capture.
 
 ## Check the streets
