@@ -663,7 +663,7 @@ pub fn key(low: [i32; 2], high: [i32; 2]) -> u64 {
 }
 
 /// One side of a lot: `long` from `from` along `way`, the lot on its `inward` side.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LotLine {
     pub from: [f32; 2],
     pub way: [f32; 2],

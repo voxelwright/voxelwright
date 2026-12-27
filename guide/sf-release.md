@@ -191,8 +191,11 @@ Whole buildings are generated inside and out from a single rule plan (rooms, sta
 
 - The core builds each house on rules load (~1 ms, 100–260 KB), keeping rooms open in the two finest cell levels and solid at coarser levels.
 - An `HSX2` side-garage request reserves the front third of the wing (at least 2.8 m) and 0.7 m at the rear. A wing less than 6.5 m deep has no room for the first 3 m bay. The core keeps the wing and its siblings and omits the side garage door.
+- In a shallow residential hall, a tall street storey can need more steps than fit in a straight run. Where there is room for two turns and headroom between flights, the stair climbs away from the street, returns on the other side of the hall, then climbs to the usual first-floor landing. The first step stays beyond the foyer doors. Plans with fewer than 27 street steps or insufficient landing space keep the straight layout, which can still fall short of a walkable landing.
 - Blasts, bullets, and vehicles carve cells like the rest of the city; orphaned thin trim (`> 2` cells from solid support) drops automatically on sector edit (`Scratch::drop_thin`).
 - Awnings and shop signs emit `Fitting` records rendered as meshes by default (`?fittings=0` disables for A/B), collapsing when half their backing rail breaks. Evening room lights match city window warmth (`engine/page/landmark-lamps.ts`).
+
+A live `HSE1` addition, move or removal updates resident raw and cooked tiles when the core accepts the rules. The core restores the affected survey rows, wall edges and terrain samples before applying the new lots in record order. It refreshes sidewalk and bridge repairs and city fittings without reloading tiles or discarding player edits. A late curb survey can update the sidewalk beneath a bridge, and an isolated tile recomputes bridge spans when a replacement changes its walls. Changing only the shop order skips that work. Reviewed vacancies, shop exclusions and `ARC1` building traits still take effect at tile ingest.
 
 #### Explicit corner fit-out
 

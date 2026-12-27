@@ -2061,3 +2061,47 @@ fn shallow_corner_rooms_buff_brick_skin_and_hillside_apron_cap() {
 
 #[path = "shop_tests.rs"]
 mod shops;
+
+#[test]
+fn compact_stair_reaches_the_foyer_flats_and_roof() {
+    use record::HouseTrade;
+    // Independent heights in decimetres, including two partial first risers on a grade.
+    // The deeper control keeps the ordinary straight stair.
+    let mut grade = level_ground(50);
+    grade[0][..3].fill(60);
+    for (depth, eave, ground, heights, turn) in [
+        (780, 72, level_ground(40), [4, 60, 102, 144], 14),
+        (775, 71, level_ground(40), [4, 58, 100, 142], 14),
+        (825, 71, grade, [5, 58, 100, 142], 14),
+        (775, 73, grade, [5, 62, 104, 146], 16),
+        (1800, 0, level_ground(40), [4, 42, 72, 102], 0),
+    ] {
+        let site = data_site(HouseStyle::StuccoApartment, [1600, depth], 2, 1, HouseTrade::Lobby, 0, 0, eave, 0, 6002, ground);
+        let h = make(&site);
+        let cells = Cells::of(&h, &site);
+        let walked = cells.walked_within(cell([8.0, heights[0] as f32 * 0.1, -1.2]), |x, _, z| {
+            let (u, v) = world(&h, x, z);
+            let (a, o) = h.at(u, v);
+            o >= -60.0 && o < f32::from(site.depth) && (o > 8.0 || (a - 320.0).abs() < 20.0)
+        });
+        // Cross both turns and stand near the rear guard, clear of the void under the stair.
+        let step_up = turn.max(14);
+        for (y, depth_dm) in [(step_up, 55), (2 * step_up, 20), (step_up, 70)] {
+            let reached = walked.iter().any(|&[x, height, z]| {
+                let (u, v) = world(&h, x, z);
+                let (a, o) = h.at(u, v);
+                height == heights[0] + y && (a - 320.0).abs() < 6.0 && (o - (4 * depth_dm) as f32).abs() < 6.0
+            });
+            assert_eq!(reached, turn != 0, "depth {depth}, turn at {depth_dm} dm");
+        }
+        for y in heights {
+            for sign in [-1.0, 1.0] {
+                assert!(walked.iter().any(|&[x, height, z]| {
+                    let (u, v) = world(&h, x, z);
+                    let (a, o) = h.at(u, v);
+                    height == y && (a - 320.0) * sign > 60.0 && o > 12.0
+                }), "depth {depth}, no access to side {sign} at height {y}");
+            }
+        }
+    }
+}

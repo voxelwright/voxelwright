@@ -319,6 +319,7 @@ pub fn load_rules() -> i32 {
     } else {
         None
     };
+    let changed = lot_lines::changes(&sites);
     crate::houses::tuning::set(tuning);
     STATE.with(|st| state_with_mut(&st.heroes, |h| h.retain(|h| h.sort < crate::landmarks::HOUSES)));
     for (id, [x, z], foot, turn) in crate::landmarks::raise_with_fitted(&sites, fitted) {
@@ -326,6 +327,7 @@ pub fn load_rules() -> i32 {
     }
     let n = parsed.wall_overrides.len() as i32;
     STATE.with(|st| state_with_mut(&st.rules, |held| *held = parsed));
+    lot_lines::refresh(&changed);
     bump_gen();
     n
 }

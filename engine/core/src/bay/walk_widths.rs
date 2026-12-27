@@ -5,10 +5,14 @@ use super::{BUILT, CANOPY, GRASS_HERE, Kerbs, PAVEMENT, Pack, ROAD, STEPS};
 
 // The survey can arrive after a raw or cooked tile, or be replaced. Undo
 // only our own changes and always measure the original, unextended walk.
-pub(super) fn apply(p: &mut Pack, k: &Kerbs) {
+pub(super) fn undo(p: &mut Pack) {
     for (i, original) in p.walk_edits.drain(..) {
         p.class[i as usize] = original;
     }
+}
+
+pub(super) fn apply(p: &mut Pack, k: &Kerbs) {
+    undo(p);
     if k.widths.is_empty()
         || p.tstep != 5
         || p.gstep != 10

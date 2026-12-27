@@ -26,7 +26,9 @@ const KNOTS = 9
 export const HOUSE_BYTES = 40 + 2 * 4 * KNOTS
 export const HSX1_BYTES = 8
 export const HOUSE_EXTRAS_BYTES = 16
-const ORN_SECONDARY_WING = 1 << 6
+export const ORN_SECONDARY_WING = 1 << 6
+const ORN_AWNING = 1 << 3
+const ORN2_FASCIA = 1 << 1, ORN2_BLADE = 1 << 2
 
 export const GROUND_PATTERNS = ['auto', 'garage_stoop', 'court', 'shop_stair']
 export const SIDE_GROUNDS = ['auto', 'plain', 'windows', 'garages', 'shop']
@@ -76,6 +78,15 @@ function resolveTrade(value) {
   const exact = TRADES.indexOf(value)
   if (exact >= 0) return exact
   return TRADE_ALIASES.get(value.trim().toLowerCase()) ?? -1
+}
+
+/** Even an unconfirmed shop bay needs review before a residential trial (#2580). */
+export function proposesRetail(r) {
+  const side = SIDE_GROUNDS[resolveEnumByte(r.sideGround ?? r.side_ground, SIDE_GROUNDS, 'sideGround', r.id)]
+  const pattern = GROUND_PATTERNS[resolveEnumByte(r.groundPattern ?? r.ground_pattern, GROUND_PATTERNS, 'groundPattern', r.id)]
+  if (!side || !pattern) throw new Error('unknown ground-floor treatment')
+  return ['grocery', 'cafe'].includes(TRADES[resolveTrade(r.trade)]) || side === 'shop' || pattern === 'shop_stair' ||
+    (r.shopBays ?? r.shop_bays ?? 0) > 0 || (r.ornament & ORN_AWNING) !== 0 || (r.ornament2 & (ORN2_FASCIA | ORN2_BLADE)) !== 0
 }
 
 function resolveStreets(streets, id, allowNoFront = false) {

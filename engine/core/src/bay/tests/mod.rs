@@ -6492,7 +6492,7 @@ fn broadleaf_trees_stay_grounded_at_l0_and_l1_and_never_float_at_landmark_edges(
         fixtures: Vec::new(),
         fixtures_near: PatchIndex::default(),
         skybridges: Vec::new(),
-        restored_sidewalk: Vec::new(), walk_edits: Vec::new(),
+        restored_sidewalk: Vec::new(), walk_edits: Vec::new(), lot_edits: Default::default(),
         pw: 1, lows: vec![100], highs: vec![200], bw: 1,
         roofs: Vec::new(), roof_boxes: Vec::new(),
     };
@@ -6572,7 +6572,7 @@ fn clean_ground_heals_road_and_plaza_sinkholes_but_keeps_hills_and_tunnels() {
         verts: Vec::new(), edge_len: Vec::new(), segments: Vec::new(), trunks: Vec::new(),
         near: PatchIndex::default(), stems: PatchIndex::default(),
         fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
-        skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), pw: 1, lows: vec![10], highs: vec![200], bw: 1,
+        skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), lot_edits: Default::default(), pw: 1, lows: vec![10], highs: vec![200], bw: 1,
         roofs: Vec::new(), roof_boxes: Vec::new(),
     };
     // 1. Enclosed 8x8 m road crater (like 5th St Powell BART sinkhole: 100 -> 14 -> 100) + narrow sidewalk trench.
@@ -6621,7 +6621,7 @@ fn level_street_mounds_flattens_compact_lumps_without_potholes_and_preserves_sf_
             verts: Vec::new(), edge_len: Vec::new(), segments: Vec::new(), trunks: Vec::new(),
             near: PatchIndex::default(), stems: PatchIndex::default(),
             fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
-            skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), pw: 1, lows: vec![10], highs: vec![200], bw: 1,
+            skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), lot_edits: Default::default(), pw: 1, lows: vec![10], highs: vec![200], bw: 1,
             roofs: Vec::new(), roof_boxes: Vec::new(),
         }
     };
@@ -7029,7 +7029,7 @@ fn clean_sidewalks_restores_unkerbed_wide_street_sidewalks_and_keeps_kerbs_and_a
         under_leaf_road: Vec::new(), walls: Vec::new(), buildings, verts, edge_len, segments: Vec::new(), trunks: Vec::new(),
         near: PatchIndex::default(), stems: PatchIndex::default(),
         fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
-        skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), pw: 1, lows: vec![100], highs: vec![200], bw: 1,
+        skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), lot_edits: Default::default(), pw: 1, lows: vec![100], highs: vec![200], bw: 1,
         roofs: Vec::new(), roof_boxes: Vec::new(),
     };
     clean_sidewalks(&mut p);
