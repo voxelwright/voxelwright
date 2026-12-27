@@ -8,5 +8,7 @@
   {"name":"spurtop-street","at":[52197.3535,15.1,72978.4955],"lookDeg":[-56.6518,-52.8087],"fov":59,"hour":11,"rain":0},
   {"name":"lowbar-street","at":[48204.6894,74.8,68043.456],"lookDeg":[102.6376,-22.984],"fov":59,"hour":11,"rain":0},
   {"name":"tip-street","at":[47175.0485,197.5,72067.5838],"lookDeg":[133.5264,-25.3189],"fov":59,"hour":13,"rain":0},
-  {"name":"split-street","at":[52185.7958,15.2,72961.4787],"lookDeg":[-151.553,-39.3237],"fov":59,"hour":15,"rain":0}
+  {"name":"split-street","at":[52185.7958,15.2,72961.4787],"lookDeg":[-151.553,-39.3237],"fov":59,"hour":15,"rain":0},
+  {"name":"terrace-street","at":[50191.4806,85.65,70945.2915],"lookDeg":[-10.7102,-21],"fov":61,"hour":10,"rain":0},
+  {"name":"terracetop-street","at":[50195.6424,91.9,70940.9407],"lookDeg":[-138.0896,-46],"fov":61,"hour":14,"rain":0}
 ]

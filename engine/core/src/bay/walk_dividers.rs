@@ -150,6 +150,7 @@ impl Pack {
 #[derive(Clone, Copy)]
 pub(super) struct Face {
     pub(super) knot: u16,
+    pub(super) paved: bool,
     pub(super) nx: f32,
     pub(super) nz: f32,
     pub(super) d: f32,
@@ -186,7 +187,12 @@ fn section(faces: &[Face]) -> Option<(Face, Face)> {
     let width = a.d + b.d;
     // Opposite *sides of one street* have a negative sum. Also leave
     // islands at a single level and open land between blocks alone.
-    if !(3.5..=32.).contains(&width)
+    // Two facing walks can each be up to 2 m wide before the
+    // opposing asphalt probe runs out. Across a wider strip require
+    // positive evidence of concrete from both approaches. A planted
+    // bank or a flight of steps can have the same relief.
+    if !(3.5..=40.).contains(&width)
+        || (width > 32. && !(a.paved && b.paved))
         || a.weight.min(b.weight) < 0.005
         || (a.grade - b.grade).abs() < 1.75
     {

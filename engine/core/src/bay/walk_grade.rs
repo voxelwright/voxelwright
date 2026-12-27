@@ -300,6 +300,9 @@ pub(super) fn fit(p: &mut Pack, k: &Kerbs) {
                 if divider && by == 0. {
                     faces.push(super::walk_dividers::Face {
                         knot: at as u16,
+                        paved: [7., 12., 17., 20.]
+                            .into_iter()
+                            .all(|a| class(a) & (7 | STEPS) == PAVEMENT),
                         nx: e.nx,
                         nz: e.nz,
                         d,
