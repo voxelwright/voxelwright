@@ -1,6 +1,7 @@
 import { LOCAL } from '../local.ts'
 import { MAX_MARK_BYTES, releaseBuffer } from '../wasm.ts'
-import { canShareBuffer, toShared, type Landmark, type StreamContext, type TileBuffer } from './context.ts'
+import type { Source } from './manifest.ts'
+import { canShareBuffer, digest, toShared, type Landmark, type StreamContext, type TileBuffer } from './context.ts'
 import { computeLandmarkBoxes, createLandmarkDemandStore, type LandmarkBox, type LandmarkDemandStore } from './landmark-demand.ts'
 import { createPackReleaseGuard } from './pack-release.ts'
 import type { Requests } from './requests.ts'
@@ -12,7 +13,7 @@ const fromBase64 = (b64: string): ArrayBuffer => {
   return out.buffer
 }
 
-export function createStaticPacks(env: StreamContext, requests: Requests, worker: WorkerPort) {
+export function createStaticPacks(env: StreamContext, requests: Requests, worker: WorkerPort, where: () => Promise<Source>) {
   const { BASE, FRAME, WORLD } = env
   const { portReady, packs } = worker
   const { readTimed } = requests
@@ -165,18 +166,44 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
   ))
   // Shared worlds serve the pack held by their process. A static shell
   // names the exact bytes it was built with, even across cached upgrades.
-  const fetchRules = () => {
-    const hash = LOCAL?.pinned?.rulesSha256
+  let required: string | undefined
+  // A missing optional palette can use the old one. A missing floor plan
+  // changes collision. Refuse the load before any sector uses the wrong city.
+  async function checkedRules(bytes: TileBuffer | null, expected?: string) {
+    if (expected) {
+      if (!bytes) throw new Error('required building rules are unavailable')
+      const body = bytes instanceof ArrayBuffer ? bytes : new Uint8Array(bytes).slice().buffer
+      if (await digest(body) !== expected) throw new Error('building rules do not match the release')
+    }
+    return bytes
+  }
+  const fetchRules = async () => {
+    if (env.owns && (WORLD?.pointer || LOCAL?.pinned?.buildings || (LOCAL?.release && !LOCAL.pinned))) {
+      required = (await where()).buildingRules
+    }
+    const hash = required ?? LOCAL?.pinned?.rulesSha256
     const name = WORLD?.release ? `rules.bin?lots=1&release=${WORLD.release}`
       : hash && /^[a-f0-9]{64}$/.test(hash) ? `rules-${hash}.bin` : 'rules.bin'
-    return placePackFile(name, 'streamed place rules are unavailable', () => { rulesPack = null }, name.startsWith('rules-') ? 'rules.bin' : undefined)
+    const fallback = !required && name.startsWith('rules-') ? 'rules.bin' : undefined
+    const bytes = await placePackFile(name, 'streamed place rules are unavailable', () => { rulesPack = null }, fallback)
+    return checkedRules(bytes, required)
   }
   let rulesPack: Promise<TileBuffer | null> | null = null
-  const streamedRules = () => (rulesPack ??= (
-    !(env.ON && FRAME === '10n4250') ? Promise.resolve(null)
-      : !env.owns ? portReady.then(() => (packs.rules !== undefined ? packs.rules : fetchRules()))
+  const streamedRules = () => {
+    if (rulesPack) return rulesPack
+    const pending = !(env.ON && FRAME === '10n4250') ? Promise.resolve(null)
+      : !env.owns ? portReady.then(() => {
+          required = packs.buildingRules
+          if (required && !packs.rules) throw new Error('worker missing required building rules')
+          return packs.rules !== undefined ? packs.rules : fetchRules()
+        })
         : fetchRules()
-  ))
+    rulesPack = pending
+    // Like the manifest, a failed read may be retried. Do not discard a
+    // newer promise installed by a live edit while the first read was out.
+    pending.catch(() => { if (rulesPack === pending) rulesPack = null })
+    return pending
+  }
   /** Replaces the cached rules pack so newly spawned or rehired workers receive live reloaded rules without refetching. */
   const setRulesPack = (bytes: ArrayBuffer) => {
     const copy = bytes.slice(0)
@@ -227,7 +254,9 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
   /** Releases the cached raw `places.json` ArrayBuffer once parsed into JS objects so phones do not pin 2.8 MB forever (#544). */
   const releasePlacesData = () => { placesCache = null }
 
-  function useServerPacks(o: WorkerPacks & { heroes: Landmark[]; squares: ArrayBuffer | null }) {
+  async function useServerPacks(o: WorkerPacks & { heroes: Landmark[]; squares: ArrayBuffer | null }, expected?: string) {
+    const rules = await checkedRules(o.rules ?? null, expected)
+    required = expected
     landmarks = Promise.resolve(o.heroes)
     squaring = Promise.resolve(o.squares)
     kerbing = Promise.resolve(o.kerbs ?? null)
@@ -236,7 +265,7 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
     landmarkStore = null
     landmarkBoxesCache = Promise.resolve(null)
     tunnelsPack = Promise.resolve(o.tunnels ?? null)
-    rulesPack = Promise.resolve(o.rules ?? null)
+    rulesPack = Promise.resolve(rules)
   }
 
   function releaseWorkerPacks(lndBytes: TileBuffer | null, workerKerbs: TileBuffer | null, workerBridges: TileBuffer | null,
@@ -267,6 +296,7 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
     streamedLandmarks, landmarkDemandBoxes, getLandmarkPack,
     streamedTunnels, streamedRules, setRulesPack, marks, mapData, placesData, releasePlacesData,
     mainPackReleaseGuard, useServerPacks, releaseWorkerPacks, movers,
+    get buildingRules() { return required },
     get contactMarks() { return contactMarks },
   }
 }

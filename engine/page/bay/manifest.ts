@@ -21,7 +21,8 @@ import type { Requests } from './requests.ts'
 //     asking (bay/earth.py). A 404 there is a place nobody made, and sea.
 /** A tile's record in a release manifest. */
 interface Record { path: string; bytes: number; sha256: string }
-interface Manifest { version: number; frame: string; far?: object; levels: (Level & { level: number; tiles: { [key: string]: Record }; sea: string[] })[]; names: { [square: string]: Record }; credits: string[] }
+interface Pointer { version: number; release: string; manifest: string; rulesSha256?: string; buildings?: number }
+interface Manifest { buildings?: { version: number; source: string; rulesSha256: string }; version: number; frame: string; far?: object; levels: (Level & { level: number; tiles: { [key: string]: Record }; sea: string[] })[]; names: { [square: string]: Record }; credits: string[] }
 /** What the page knows of where tiles are: their levels, how to find one, the squares' names and whose data it is. */
 export interface Source {
   levels: Level[]
@@ -32,6 +33,8 @@ export interface Source {
   /** The release this page is pinned to, and its manifest's address (far.ts reads its `far` from it), or null under the page server. */
   release: string | null
   manifest: string | null
+  /** Present when the release's geometry requires these exact rules. */
+  buildingRules?: string
   /** Whether the release holds a far model (its manifest's `far`). */
   far: boolean
   /** Parsed `manifest.far` listing from the release manifest so `far.ts` skips a duplicate 800 KB fetch/parse. */
@@ -105,10 +108,10 @@ export function createManifestSource(env: StreamContext, requests: Requests, pin
     done.background.catch(() => {})
     return { fetched: done.fetched, objects: done.plan.objects.length, wireBytes: done.plan.wireBytes }
   }
-  async function released(pointer: URL, inlined?: { version: number; release: string; manifest: string } | null): Promise<Source> {
+  async function released(pointer: URL, inlined?: Pointer | null): Promise<Source> {
     // Use build-inlined release pointer when present to save a full RTT before fetching manifest.json;
     // still revalidate current.json lazily in the background so the service worker prunes old releases.
-    let at: { version: number; release: string; manifest: string }
+    let at: Pointer
     if (inlined && inlined.version === 1 && /^[0-9a-f]{64}$/.test(inlined.release) && typeof inlined.manifest === 'string') {
       at = inlined
       if (typeof document !== 'undefined') {
@@ -117,7 +120,7 @@ export function createManifestSource(env: StreamContext, requests: Requests, pin
     } else {
       // Asked once a page load, past any cache: the pointer is the one file that changes between releases.
       const pBytes = await readReleasedBytes(pointer, { cache: 'no-cache' })
-      at = JSON.parse(new TextDecoder().decode(pBytes)) as { version: number; release: string; manifest: string }
+      at = JSON.parse(new TextDecoder().decode(pBytes)) as Pointer
     }
     if (at.version !== 1 || !/^[0-9a-f]{64}$/.test(at.release)) throw new Error(`${pointer.pathname} is not a release pointer this page reads`)
     const where = new URL(at.manifest, pointer), bytes = await readReleasedBytes(where), sum = await digest(bytes)
@@ -126,6 +129,10 @@ export function createManifestSource(env: StreamContext, requests: Requests, pin
     const manifest = JSON.parse(new TextDecoder().decode(bytes)) as Manifest
     if (manifest.version !== 1) throw new Error(`manifest version ${manifest.version}: this page reads 1`)
     if (manifest.frame !== FRAME) throw new Error(`the release is in frame ${manifest.frame}, the page in ${FRAME}`)
+    if (manifest.buildings !== undefined || at.buildings !== undefined) {
+      if (at.buildings !== 1 || manifest.buildings?.version !== 1 || !/^[0-9a-f]{64}$/.test(at.rulesSha256 ?? '') ||
+          at.rulesSha256 !== manifest.buildings.rulesSha256) throw new Error('building rules do not match the release')
+    }
     const levels = [...manifest.levels].sort((a, b) => a.level - b.level), sea = levels.map((l) => new Set(l.sea)), listed = records(manifest)
     if (sum) kept = { manifest: manifest as unknown as KeptManifest, release: sum, base: where }
     if (sum && tileStore.enabled && requests.usesStore) {
@@ -156,6 +163,7 @@ export function createManifestSource(env: StreamContext, requests: Requests, pin
       credits: releaseCredits(at.release, manifest.credits),
       release: at.release,
       manifest: where.href,
+      buildingRules: manifest.buildings?.rulesSha256,
       far: !!manifest.far,
       farListing: manifest.far ?? null,
       checked: sum !== null,

@@ -70,7 +70,7 @@ fn gather(x: i32, z: i32) -> Vec<Plane> {
                     let mid = [(a[0] + c[0]) as f32 * 0.5, (a[1] + c[1]) as f32 * 0.5];
                     let inside = p.point_inside(b, (mid[0] + dz * 3.0).floor() as i32, (mid[1] - dx * 3.0).floor() as i32);
                     let n = if inside { [-dz, dx] } else { [dz, -dx] };
-                    let eave = street_faces::edge_eave(a[2], b.eave_med);
+                    let eave = b.facade_top(street_faces::edge_eave(a[2], b.eave_med));
                     if landmark && landmark_on_wall(p, mid, n, long, (b.base + eave) / 2) { continue; }
                     let storey = b.storey.clamp(1, 255);
                     let street = a[2] & 2 != 0 && long <= 480.0 && (39..=260).contains(&(eave - b.base))

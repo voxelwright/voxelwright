@@ -3,7 +3,76 @@
 use super::*;
 use crate::subsurface::strata_kind;
 
+/// The roof and any exposed wall rising from a terrace, shared by point queries and sector generation.
+#[derive(Clone, Copy)]
+pub(super) struct RoofColumn {
+    pub(super) roof: i32,
+    pub(super) wall_top: i32,
+    pub(super) pitched: bool,
+    pub(super) tint: u8,
+    pub(super) step_below: i32,
+    pub(super) step_far: f32,
+    pub(super) stack: envelope::Stack,
+}
+
 impl Pack {
+    #[inline]
+    fn roof_column(&self, bi: usize, probe: &Probe, x: i32, z: i32, size: i32, g: i32, tint: u8) -> RoofColumn {
+        if let Some(tower) = self.buildings[bi].tower() {
+            let (roof, stack) = tower.stack(x, z, size);
+            return RoofColumn {
+                roof: roof.max(g), wall_top: roof.max(g), pitched: false, tint: grey(5),
+                step_below: i32::MAX, step_far: 1e9, stack,
+            };
+        }
+        if let Some(ev) = self.eval_fitted_roof(bi, x, z, probe.far, size) {
+            return RoofColumn {
+                roof: ev.roof.max(g + 22), wall_top: ev.wall_top, pitched: ev.pitched,
+                tint: ev.tint, step_below: i32::MAX, step_far: 1e9, stack: Default::default(),
+            };
+        }
+        let b = &self.buildings[bi];
+        let (roof, wall_top, pitched) = self.edge_roof(b, probe, x, z, self.roof_raster(b, x, z));
+        let roof = roof.max(g + 22);
+        let mut result = RoofColumn { roof, wall_top, pitched, tint, step_below: i32::MAX, step_far: 1e9, stack: Default::default() };
+        // Only expose windows on a rise over 2.4 m with the same plateau 1.5 m behind it.
+        // A single high lidar return or a shallow roof lip cannot hold an upper storey.
+        if probe.far >= 3.0 * size as f32 && size <= 4 && probe.looks & 2 != 0 && !(probe.far < 15.0 && wall_top >= roof - 14) {
+            let (cx, cz) = (x as f32 + 0.5, z as f32 + 0.5);
+            let (ox, oz) = ((probe.on[0] - cx) / probe.far, (probe.on[1] - cz) / probe.far);
+            let sample = |d: f32| self.top((cx + ox * d).floor() as i32, (cz + oz * d).floor() as i32);
+            for (offset, far) in [(1.4, if size == 1 { 0.5 } else { 1.5 }), (2.6, 1.6), (3.8, 2.5)] {
+                if let Some(low) = sample(offset * size as f32).filter(|&h| roof > h + 24) {
+                    if sample(-15.0).is_some_and(|back| (back - roof).abs() <= 10) {
+                        result.step_below = low;
+                        result.step_far = far;
+                    }
+                    break;
+                }
+            }
+        }
+        result
+    }
+
+    /// The analytical wall top used by the two rubble samplers.
+    fn wall_height(&self, bi: usize, probe: &Probe, x: i32, z: i32, g: i32) -> i32 {
+        let b = &self.buildings[bi];
+        if let Some(tower) = b.tower() {
+            return tower.stack(x, z, 1).0.max(g);
+        }
+        let roof = if let Some(ev) = self.eval_fitted_roof(bi, x, z, probe.far, 1) {
+            ev.roof
+        } else {
+            let mut r = self.roof_raster(b, x, z);
+            if probe.looks & 128 != 0 && probe.far < 15.0 {
+                let eave = (probe.looks >> 8) as i16 as i32;
+                r = r.max(eave + 3);
+            }
+            r
+        };
+        roof.max(g + 22)
+    }
+
     /// Evaluates a building's fitted parametric roof at 10 cm cell `(x, z)` when fitted (#1108).
     #[inline]
     pub(super) fn eval_fitted_roof(&self, bi: usize, x: i32, z: i32, probe_far: f32, size: i32) -> Option<RoofEval> {
@@ -946,9 +1015,12 @@ impl Pack {
     /// Where a column is against a building's outline: in it or not (a ring inside a ring is a yard), how far from
     /// its nearest side, how far along that side, how long the side is, what it looks at, and the nearest point of it.
     pub(super) fn probe(&self, b: &Building, x: i32, z: i32) -> Probe {
+        let range = b.first..b.first + b.count;
+        Self::ring_probe(&self.verts[range.clone()], &self.edge_len[range], b.first, x, z)
+    }
+
+    pub(super) fn ring_probe(own: &[[i32; 3]], lens: &[f32], first: usize, x: i32, z: i32) -> Probe {
         let (px, pz) = (x as f32 + 0.5, z as f32 + 0.5);
-        let own = &self.verts[b.first..b.first + b.count];
-        let lens = &self.edge_len[b.first..b.first + b.count];
         let mut p = Probe { shop: None, escape_min: 0, house: Default::default(), inside: false, far: f32::MAX, along: 0.0, round: 0.0, long: 0.0, looks: 0, side: 0, on: [0.0; 2] };
         let mut best_far2 = f32::MAX;
         let (mut start, mut run) = (0, 0.0f32);
@@ -975,7 +1047,7 @@ impl Pack {
             let far2 = (px - qx) * (px - qx) + (pz - qz) * (pz - qz);
             if far2 < best_far2 {
                 best_far2 = far2;
-                p = Probe { shop: None, escape_min: 0, house: Default::default(), inside: p.inside, far: far2, along: t * long, round: before + t * long, long, looks: a[2], side: (b.first + i) as u32, on: [qx, qz] };
+                p = Probe { shop: None, escape_min: 0, house: Default::default(), inside: p.inside, far: far2, along: t * long, round: before + t * long, long, looks: a[2], side: (first + i) as u32, on: [qx, qz] };
             }
         }
         if best_far2 < f32::MAX {
@@ -1003,6 +1075,9 @@ impl Pack {
     /// individual queries use the same wall and stepped-roof decision.
     pub(super) fn projection_roof(&self, bi: usize, probe: &Probe, x: i32, z: i32) -> Option<(i32, bool)> {
         if self.in_skybridge(bi, probe.on[0], probe.on[1], 4.0) { return None; }
+        if let Some(tower) = self.buildings[bi].tower() {
+            return Some((tower.source.tiers[0].top, tower.source.tiers.len() > 1));
+        }
         let far = probe.far.max(0.01);
         let ux = (probe.on[0] - (x as f32 + 0.5)) / far;
         let uz = (probe.on[1] - (z as f32 + 0.5)) / far;
@@ -1767,7 +1842,7 @@ impl TreeWhat {
 
 pub(super) enum OwnedWhat {
     Open,
-    In(usize, usize, Probe, i32, u8, bool, i32, i32, f32, bool),
+    In(usize, usize, Probe, RoofColumn, bool),
     By(usize, usize, Probe, i32, bool, Option<TreeWhat>),
     Crown { foot: i32, top: i32, lower: Option<[i32; 2]>, trunk: Option<[i32; 2]>, tint: u8, edge: f32 },
     Palm(PalmColumn),
@@ -1779,8 +1854,8 @@ impl OwnedColumn {
     pub(super) fn as_column<'a>(&self, packs: &'a [Pack]) -> Column<'a> {
         let what = match self.what {
             OwnedWhat::Open => What::Open,
-            OwnedWhat::In(pi, bi, probe, roof, tint, pitched, wall_top, step_below, step_far, skybridge) =>
-                What::In(&packs[pi].buildings[bi], probe, roof, tint, pitched, wall_top, step_below, step_far, skybridge),
+            OwnedWhat::In(pi, bi, probe, roof, skybridge) =>
+                What::In(&packs[pi].buildings[bi], probe, roof, skybridge),
             OwnedWhat::By(pi, bi, probe, roof, stepped, tree) => What::By(&packs[pi].buildings[bi], probe, roof, stepped, tree),
             OwnedWhat::Crown { foot, top, lower, trunk, tint, edge } => What::Crown { foot, top, lower, trunk, tint, edge },
             OwnedWhat::Palm(palm) => What::Palm(palm),
@@ -1808,9 +1883,9 @@ impl OwnedColumn {
         });
         let what = match c.what {
             What::Open => OwnedWhat::Open,
-            What::In(b, probe, roof, tint, pitched, wall_top, step_below, step_far, skybridge) => {
+            What::In(b, probe, roof, skybridge) => {
                 let (pi, bi) = number(b)?;
-                OwnedWhat::In(pi, bi, probe, roof, tint, pitched, wall_top, step_below, step_far, skybridge)
+                OwnedWhat::In(pi, bi, probe, roof, skybridge)
             }
             What::By(b, probe, roof, stepped, tree) => {
                 let (pi, bi) = number(b)?;
@@ -2027,43 +2102,13 @@ pub(super) fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice:
     };
     let what = match p.facade_idx(x, z, size) {
         Some((bi, probe)) if probe.inside => {
-            let b = &p.buildings[bi];
-            let (roof, wall_top, pitched, roof_tint_byte, is_fitted) =
-                if let Some(ev) = p.eval_fitted_roof(bi, x, z, probe.far, size) {
-                    (ev.roof.max(g + 22), ev.wall_top, ev.pitched, ev.tint, true)
-                } else {
-                    let raster = p.roof_raster(b, x, z);
-                    let (roof, wall_top, pitched) = p.edge_roof(b, &probe, x, z, raster);
-                    (roof.max(g + 22), wall_top, pitched, tint, false)
-                };
-            let (mut step_below, mut step_far) = (i32::MAX, 1e9f32);
-            if !is_fitted && probe.far >= 3.0 * size as f32 && size <= 4 && probe.looks & 2 != 0 && !(probe.far < 15.0 && wall_top >= roof - 14) {
-                let (cx, cz) = (x as f32 + 0.5, z as f32 + 0.5);
-                let far = probe.far.max(0.01);
-                let (ox, oz) = ((probe.on[0] - cx) / far, (probe.on[1] - cz) / far);
-                let d1 = 1.4 * size as f32;
-                let d2 = 2.6 * size as f32;
-                let d3 = 3.8 * size as f32;
-                let f1 = p.top((cx + ox * d1).floor() as i32, (cz + oz * d1).floor() as i32);
-                let f2 = p.top((cx + ox * d2).floor() as i32, (cz + oz * d2).floor() as i32);
-                let f3 = p.top((cx + ox * d3).floor() as i32, (cz + oz * d3).floor() as i32);
-                if let Some(low) = f1.filter(|&fr| roof > fr + 14) {
-                    step_below = low;
-                    step_far = if size == 1 { 0.5 } else { 1.5 };
-                } else if let Some(low) = f2.filter(|&fr| roof > fr + 14) {
-                    step_below = low;
-                    step_far = 1.6;
-                } else if let Some(low) = f3.filter(|&fr| roof > fr + 14) {
-                    step_below = low;
-                    step_far = 2.5;
-                }
-            }
+            let roof = p.roof_column(bi, &probe, x, z, size, g, tint);
             let skybridge = p.in_skybridge(bi, x as f32 + 0.5, z as f32 + 0.5, 0.0);
             if skybridge && class & 7 != ROAD && kerb_sdf.is_none() && p.skybridge_over_road(packs, bi, x, z) {
                 ground = kind(ASPHALT, MEASURED_ASPHALT);
                 kerb = 0;
             }
-            OwnedWhat::In(pi, bi, probe, roof, roof_tint_byte, pitched, wall_top, step_below, step_far, skybridge)
+            OwnedWhat::In(pi, bi, probe, roof, skybridge)
         }
         Some((bi, probe)) if size <= 2 && probe.looks & 2 != 0 => {
             // Only Style C extends plain street edges past the old 8-cell
@@ -2074,9 +2119,9 @@ pub(super) fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice:
                 None => vegetation(foliage),
             }
         }
-        _ if class & BUILT != 0 => match (p.top(x, z), p.cell(x, z)) {
-            (Some(roof), Some(here)) if roof > g => OwnedWhat::Mass(roof, tint, match p.walls.get(here) { Some(&w) if w != 0 => w as Kind, _ => kind(PLASTER, OWN) }),
-            _ => OwnedWhat::Open,
+        _ if class & BUILT != 0 => match p.mass(x, z, g, tint) {
+            Some((roof, tint, wall)) => OwnedWhat::Mass(roof, tint, wall),
+            None => OwnedWhat::Open,
         },
         _ => vegetation(tree()),
     };
@@ -2158,7 +2203,8 @@ pub(super) fn fast_solid_check(packs: &[Pack], x: i32, y: i32, z: i32) -> Option
     };
     let bx = ((x - p.gx0) >> BLOCK).clamp(0, p.bw - 1);
     let bz = ((z - p.gz0) >> BLOCK).clamp(0, p.bw - 1);
-    if y > p.highs[(bz * p.bw + bx) as usize] as i32 + 4 {
+    if p.coarse_roofs.height_at(p, x, z).is_some() { return None; }
+    if y > p.high((bz * p.bw + bx) as usize) + 4 {
         return Some(false);
     }
     let g = p.ground(x, z);
@@ -2198,6 +2244,7 @@ pub(super) fn fast_solid_check(packs: &[Pack], x: i32, y: i32, z: i32) -> Option
         None => Some(false),
         Some((bi, probe)) => {
             let b = &p.buildings[bi];
+            if b.form.is_some() { return None; }
             let edge_eave = if probe.looks & 128 != 0 { (probe.looks >> 8) as i16 as i32 } else { b.eave_med };
             let roof_h = p.eval_fitted_roof(bi, x, z, probe.far, 1)
                 .map_or_else(|| p.roof_raster(b, x, z), |ev| ev.roof);
@@ -2227,7 +2274,7 @@ fn kind_single_miss(x: i32, y: i32, z: i32, in_tunnel: bool, epoch: u32, idx: us
                 let (base_ceil, col_top) = match c.what {
                     What::Open => (c.fixtures.iter().map(|f| f.low).min().unwrap_or(i32::MAX), c.g + c.kerb),
                     What::By(_, _, roof, _, Some(t)) => (i32::MIN, t.top().max(roof + 4).max(c.g + c.kerb)),
-                    What::In(_, _, roof, ..) | What::By(_, _, roof, ..) | What::Mass(roof, ..) => (i32::MIN, (roof + 4).max(c.g + c.kerb)),
+                    What::In(_, _, RoofColumn { roof, .. }, _) | What::By(_, _, roof, ..) | What::Mass(roof, ..) => (i32::MIN, (roof + 4).max(c.g + c.kerb)),
                     What::Crown { top, trunk, .. } => (i32::MIN, crown_top(top, trunk).max(c.g + c.kerb)),
                     What::Palm(PalmColumn { top, .. }) => (i32::MIN, top.max(c.g + c.kerb)),
                 };
@@ -2553,7 +2600,7 @@ impl BayRegion<'_> {
                 let (base_ceil, col_top) = match c.what {
                     What::Open => (c.fixtures.iter().map(|fx| fx.low).min().unwrap_or(i32::MAX), c.g + c.kerb),
                     What::By(_, _, roof, _, Some(t)) => (i32::MIN, t.top().max(roof + 4).max(c.g + c.kerb)),
-                    What::In(_, _, roof, ..) | What::By(_, _, roof, ..) | What::Mass(roof, ..) => (i32::MIN, (roof + 4).max(c.g + c.kerb)),
+                    What::In(_, _, RoofColumn { roof, .. }, _) | What::By(_, _, roof, ..) | What::Mass(roof, ..) => (i32::MIN, (roof + 4).max(c.g + c.kerb)),
                     What::Crown { top, trunk, .. } => (i32::MIN, crown_top(top, trunk).max(c.g + c.kerb)),
                     What::Palm(PalmColumn { top, .. }) => (i32::MIN, top.max(c.g + c.kerb)),
                 };
@@ -2759,7 +2806,7 @@ fn solid_column_check(x: i32, z: i32, y_min: i32, y_max: i32, trio: Option<[i32;
                 let (base_ceil, col_top) = match c.what {
                     What::Open => (c.fixtures.iter().map(|f| f.low).min().unwrap_or(i32::MAX), c.g + c.kerb),
                     What::By(_, _, roof, _, Some(t)) => (i32::MIN, t.top().max(roof + 4).max(c.g + c.kerb)),
-                    What::In(_, _, roof, ..) | What::By(_, _, roof, ..) | What::Mass(roof, ..) => (i32::MIN, (roof + 4).max(c.g + c.kerb)),
+                    What::In(_, _, RoofColumn { roof, .. }, _) | What::By(_, _, roof, ..) | What::Mass(roof, ..) => (i32::MIN, (roof + 4).max(c.g + c.kerb)),
                     What::Crown { top, trunk, .. } => (i32::MIN, crown_top(top, trunk).max(c.g + c.kerb)),
                     What::Palm(PalmColumn { top, .. }) => (i32::MIN, top.max(c.g + c.kerb)),
                 };
@@ -2899,7 +2946,7 @@ pub fn under(x: i32, y: i32, z: i32, depth: i32) -> i32 {
                 } else {
                     let col_top = match c.what {
                         What::By(_, _, roof, _, Some(t)) => t.top().max(roof + 4).max(c.g + c.kerb),
-                        What::In(_, _, roof, ..) | What::By(_, _, roof, ..) | What::Mass(roof, ..) => (roof + 4).max(c.g + c.kerb),
+                        What::In(_, _, RoofColumn { roof, .. }, _) | What::By(_, _, roof, ..) | What::Mass(roof, ..) => (roof + 4).max(c.g + c.kerb),
                         What::Crown { top, trunk, .. } => crown_top(top, trunk).max(c.g + c.kerb),
                         What::Palm(PalmColumn { top, .. }) => top.max(c.g + c.kerb),
                         What::Open => unreachable!(),
@@ -2946,7 +2993,7 @@ pub(super) enum What<'a> {
     /// its clean wall-top eave height (above which interior roof slopes are painted `ROOFING` rather than stucco),
     /// (for stepped-back upper walls behind a lower wing) the lower roof height and depth into the step,
     /// and whether this column sits inside an elevated skybridge span.
-    In(&'a Building, Probe, i32, u8, bool, i32, i32, f32, bool),
+    In(&'a Building, Probe, RoofColumn, bool),
     /// Just outside one, where its bays and cornice stand: how high its wall is there, and whether a pitched gable
     /// or taller upper wall rises directly behind it.
     By(&'a Building, Probe, i32, bool, Option<TreeWhat>),
@@ -3206,50 +3253,13 @@ pub(super) fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32,
     let what = match facade {
         Some((bi, probe)) if probe.inside => {
             let b = &p.buildings[bi];
-            let (roof, wall_top, pitched, roof_tint_byte, is_fitted) =
-                if let Some(ev) = p.eval_fitted_roof(bi, x, z, probe.far, size) {
-                    (ev.roof.max(g + 22), ev.wall_top, ev.pitched, ev.tint, true)
-                } else {
-                    let raster = p.roof_raster(b, x, z);
-                    // Glass and the vertical wall can be the highest lidar return at its edge.
-                    // Give a surveyed plane one eave; blend into the roof over the next metre.
-                    // On pitched gables where lidar rises > 0.6 m above the eave, keep the gable slope intact instead of
-                    // decapitating it flat at `eave + 3` (#60), while never smearing > 2.0 m vertical setbacks into ramps.
-                    let (roof, wall_top, pitched) = p.edge_roof(b, &probe, x, z, raster);
-                    (roof.max(g + 22), wall_top, pitched, tint, false)
-                };
-            // Exposed stepped-back upper walls (e.g. a genuine upper storey >= 2.4 m tall rising behind a lower wing,
-            // backed by a plateau >= 1.5 m deep so 1 m lidar spikes never sprout sliced half-windows) sit past `probe.far >= 3*size`.
-            let (mut step_below, mut step_far) = (i32::MAX, 1e9f32);
-            if !is_fitted && probe.far >= 3.0 * size as f32 && size <= 4 && probe.looks & 2 != 0 && !(probe.far < 15.0 && wall_top >= roof - 14) {
-                let (cx, cz) = (x as f32 + 0.5, z as f32 + 0.5);
-                let far = probe.far.max(0.01);
-                let (ox, oz) = ((probe.on[0] - cx) / far, (probe.on[1] - cz) / far);
-                let d1 = 1.4 * size as f32;
-                let d2 = 2.6 * size as f32;
-                let d3 = 3.8 * size as f32;
-                let f1 = p.top((cx + ox * d1).floor() as i32, (cz + oz * d1).floor() as i32);
-                let f2 = p.top((cx + ox * d2).floor() as i32, (cz + oz * d2).floor() as i32);
-                let f3 = p.top((cx + ox * d3).floor() as i32, (cz + oz * d3).floor() as i32);
-                let back = p.top((cx - ox * 15.0).floor() as i32, (cz - oz * 15.0).floor() as i32);
-                let accept = |fr: i32| roof > fr + 24 && back.is_some_and(|bh| (bh - roof).abs() <= 10);
-                if let Some(low) = f1.filter(|&fr| accept(fr)) {
-                    step_below = low;
-                    step_far = if size == 1 { 0.5 } else { 1.5 };
-                } else if let Some(low) = f2.filter(|&fr| accept(fr)) {
-                    step_below = low;
-                    step_far = 1.6;
-                } else if let Some(low) = f3.filter(|&fr| accept(fr)) {
-                    step_below = low;
-                    step_far = 2.5;
-                }
-            }
+            let roof = p.roof_column(bi, &probe, x, z, size, g, tint);
             let skybridge = p.in_skybridge(bi, x as f32 + 0.5, z as f32 + 0.5, 0.0);
             if skybridge && class & 7 != ROAD && kerb_sdf.is_none() && p.skybridge_over_road(packs, bi, x, z) {
                 ground = kind(ASPHALT, MEASURED_ASPHALT);
                 kerb = 0;
             }
-            What::In(b, probe, roof, roof_tint_byte, pitched, wall_top, step_below, step_far, skybridge)
+            What::In(b, probe, roof, skybridge)
         }
         Some((bi, probe)) if size <= 2 && probe.looks & 2 != 0 => {
             // Only Style C extends plain street edges past the old 8-cell
@@ -3260,9 +3270,9 @@ pub(super) fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32,
                 None => vegetation(foliage),
             }
         }
-        _ if class & BUILT != 0 => match (p.top(x, z), p.cell(x, z)) {
-            (Some(roof), Some(here)) if roof > g => What::Mass(roof, tint, match p.walls.get(here) { Some(&w) if w != 0 => w as Kind, _ => kind(PLASTER, OWN) }),
-            _ => What::Open,
+        _ if class & BUILT != 0 => match p.mass(x, z, g, tint) {
+            Some((roof, tint, wall)) => What::Mass(roof, tint, wall),
+            None => What::Open,
         },
         _ => vegetation(tree()),
     };
@@ -3383,7 +3393,7 @@ pub(super) fn kind_past_heroes(c: &Column, x: i32, y: i32, z: i32, size: i32) ->
     }
     match &c.what {
         What::Open => if size == 1 && mid <= c.g + c.kerb { c.ground } else { 0 },
-        What::In(b, p, roof, tint, _, _, _, _, true) => {
+        What::In(b, p, RoofColumn { roof, tint, .. }, true) => {
             if size == 1 && mid <= c.g + c.kerb {
                 return c.ground;
             }
@@ -3413,13 +3423,15 @@ pub(super) fn kind_past_heroes(c: &Column, x: i32, y: i32, z: i32, size: i32) ->
                 kind(CONCRETE, grey(5))
             }
         }
-        What::In(b, p, roof, tint, pitched, wall_top, step_below, step_far, false) => {
+        What::In(b, p, RoofColumn { roof, tint, pitched, wall_top, step_below, step_far, stack }, false) => {
             let is_house = b.home && (b.high[0] - b.low[0]).max(b.high[1] - b.low[1]) <= 400;
             let max_slope_h = if *pitched { 48 } else if is_house { 20 } else { 4 };
             let on_roof_slope = (p.far >= 3.0 * size as f32 || (is_house && p.looks & 2 == 0))
                 && *roof - *wall_top <= max_slope_h && mid > *wall_top && mid <= *step_below;
             let cell = if mid > *roof {
                 0
+            } else if let Some(tower) = b.tower().filter(|tower| mid > tower.source.tiers[0].top) {
+                tower.surface(b, *stack, x, mid, z, size, *roof).unwrap_or_else(|| wall_at(b, mid - c.g))
             } else if mid > *roof - size || on_roof_slope {
                 if material(b.wall) == GLASS {
                     kind(GLASS, colour(14, 7))
@@ -3688,13 +3700,8 @@ pub(super) fn footing_uncached(packs: &[Pack], x: i32, z: i32) -> (i32, bool) {
         if skybridge {
             skybridge_bi = Some(bi);
         } else if tower_base(b, &probe, 16, 1) != Some(0) {
-            let roof = if let Some(ev) = p.eval_fitted_roof(bi, x, z, probe.far, 1) {
-                ev.roof
-            } else {
-                let raster = p.roof_raster(b, x, z);
-                p.edge_roof(b, &probe, x, z, raster).0
-            };
-            return (roof.max(g + 22) + 1, false);
+            let roof = p.roof_column(bi, &probe, x, z, 1, g, 0);
+            return (roof.roof + 1, false);
         }
     }
     if tread.is_some() {
@@ -3767,8 +3774,8 @@ pub(crate) fn extract_nav_spans(
                 if c.hero_n == 0 && c.fixtures.is_empty() && c.bridges.is_empty() && !STATE.with(|st| st.tunnels.borrow().near(wx, wz)) {
                     let solid_top: Option<(i32, Kind)> = match &c.what {
                         What::Open => Some((c.g + c.kerb, c.ground)),
-                        What::In(b, p, roof, _, _, _, step_below, _, false)
-                            if !(2..=3).contains(&b.special)
+                        What::In(b, p, RoofColumn { roof, step_below, .. }, false)
+                            if b.form.is_none() && !(2..=3).contains(&b.special)
                                 && p.far >= if (p.looks >> 24) & 8 != 0 { 12.0 } else { 3.0 }
                                 && *step_below == i32::MAX =>
                         {
@@ -3937,7 +3944,7 @@ pub fn street_probe(x: i32, z: i32) -> [i32; 8] {
         let drawn = p.surface_with_kerbs(x, z, sdf).0 as i32;
         let (tag, high, trunk) = match &c.what {
             What::Open => (0, c.g, 0),
-            What::In(_, _, roof, ..) => (1, *roof, 0),
+            What::In(_, _, RoofColumn { roof, .. }, _) => (1, *roof, 0),
             What::By(_, _, roof, ..) => (2, *roof, 0),
             What::Crown { top, trunk, .. } => (3, crown_top(*top, *trunk), trunk.is_some_and(|[a, _]| a <= c.g) as i32),
             What::Palm(palm) => (4, palm.top, (palm.trunk_hi >= palm.trunk_lo) as i32),
@@ -3999,23 +4006,14 @@ pub fn column_built(x: i32, z: i32) -> (i32, i32, Kind) {
                     (g, 0 as Kind)
                 } else {
                     let b = &p.buildings[bi];
-                    let roof = if let Some(ev) = p.eval_fitted_roof(bi, x, z, probe.far, 1) {
-                        ev.roof
-                    } else {
-                        let mut r = p.roof_raster(b, x, z);
-                        if probe.looks & 128 != 0 && probe.far < 15.0 {
-                            let eave = (probe.looks >> 8) as i16 as i32;
-                            r = r.max(eave + 3);
-                        }
-                        r
-                    };
-                    (roof.max(g + 22), b.wall)
+                    let roof = p.wall_height(bi, &probe, x, z, g);
+                    (roof, b.wall)
                 }
             }
             _ => {
                 if let Some(here) = p.cell(x, z) {
                     if p.class[here] & BUILT != 0 {
-                        if let Some(roof) = p.top(x, z) {
+                        if let Some(roof) = p.coarse_roofs.height_at(p, x, z).or_else(|| p.top(x, z)) {
                             if roof > g {
                                 let w = match p.walls.get(here) {
                                     Some(&w) if w != 0 => w as Kind,
@@ -4113,17 +4111,8 @@ pub(crate) fn rubble_tile_cols(x0: i32, z0: i32, step: i32, n: usize, out: &mut 
                     match p.building_idx(x, z) {
                         Some((bi, probe)) if probe.inside && !p.in_skybridge(bi, x as f32 + 0.5, z as f32 + 0.5, 0.0) => {
                             let b = &p.buildings[bi];
-                            let roof = if let Some(ev) = p.eval_fitted_roof(bi, x, z, probe.far, 1) {
-                                ev.roof
-                            } else {
-                                let mut r = p.roof_raster(b, x, z);
-                                if probe.looks & 128 != 0 && probe.far < 15.0 {
-                                    let eave = (probe.looks >> 8) as i16 as i32;
-                                    r = r.max(eave + 3);
-                                }
-                                r
-                            };
-                            let top = roof.max(g + 22);
+                            let roof = p.wall_height(bi, &probe, x, z, g);
+                            let top = roof;
                             col.build_lo = g;
                             col.build_hi = top + 1;
                             col.build_kind = b.wall;
@@ -4131,7 +4120,7 @@ pub(crate) fn rubble_tile_cols(x0: i32, z0: i32, step: i32, n: usize, out: &mut 
                         _ => {
                             if let Some(here) = p.cell(x, z) {
                                 if p.class[here] & BUILT != 0 {
-                                    if let Some(roof) = p.top(x, z) {
+                                    if let Some(roof) = p.coarse_roofs.height_at(p, x, z).or_else(|| p.top(x, z)) {
                                         if roof > g {
                                             let w = match p.walls.get(here) {
                                                 Some(&w) if w != 0 => w as Kind,
@@ -4286,11 +4275,14 @@ pub fn span(sx: i32, sz: i32, lod: u32) -> (i32, i32) {
             if x1 <= p.gx0 || z1 <= p.gz0 || x0 >= p.gx0 + wide || z0 >= p.gz0 + wide {
                 continue;
             }
+            if let Some(roof) = p.coarse_roofs.max_height_in(p, x0, z0, x1, z1) {
+                hi = hi.max(roof);
+            }
             for bz in ((z0 - p.gz0) >> BLOCK).max(0)..=((z1 - 1 - p.gz0) >> BLOCK).min(p.bw - 1) {
                 for bx in ((x0 - p.gx0) >> BLOCK).max(0)..=((x1 - 1 - p.gx0) >> BLOCK).min(p.bw - 1) {
                     let k = (bz * p.bw + bx) as usize;
                     lo = lo.min(p.lows[k] as i32 - if p.walk_grade.is_empty() { 0 } else { 3 });
-                    hi = hi.max(p.highs[k] as i32);
+                    hi = hi.max(p.high(k));
                 }
             }
         }

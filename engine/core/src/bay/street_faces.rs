@@ -519,7 +519,7 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
         if facing < -35.0 || facing > RANGE || mx.abs().max(mz.abs()) > RANGE + long * 0.5 {
             continue;
         }
-        let eave = edge_eave(a[2], b.eave_med);
+        let eave = b.facade_top(edge_eave(a[2], b.eave_med));
         let top = eave - b.base;
         if top < 39 || top > (if party { 450 } else { 260 }) || b.storey < 20 || b.module < 10 {
             continue;

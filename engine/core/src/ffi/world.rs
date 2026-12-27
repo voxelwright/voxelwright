@@ -646,6 +646,14 @@ pub extern "C" fn bay_roofs(on: i32) {
     INSTANCE.with_borrow_mut(|i| i.finer_of = None);
 }
 
+/// For a build on the full core. Verify every selected building on a
+/// staged fine tile. Returns rows still unseen, or -1 for a mismatch.
+#[cfg(feature = "offline-tools")]
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_check_buildings() -> i32 {
+    bay::check_building_tile()
+}
+
 /// Diagnostic: fitted roof kind for building `bldg_idx` in loaded pack `pack_idx` (#1108).
 /// Returns `0=Scan`, `1=Flat`, `2=Shed`, `3=Gable`, `4=Hip`, or `-1` if out of bounds.
 #[cfg(feature = "offline-tools")]
@@ -833,7 +841,7 @@ pub extern "C" fn world_landmark_load_min_step(min_step_dm: u32) -> i32 {
     let step = min_step_dm.clamp(1, u32::from(u16::MAX)) as u16;
     let n = landmarks::load_min_step(&bytes, step);
     if n >= 0 {
-        bay::bump_public_gen();
+        bay::landmark_changed();
         invalidate_world_caches();
     }
     n
@@ -850,7 +858,7 @@ pub extern "C" fn world_landmark_min_step(id: u32) -> i32 {
 pub extern "C" fn world_landmark_evict(id: u32) -> i32 {
     let n = landmarks::evict_volumes(id);
     if n > 0 {
-        bay::bump_public_gen();
+        bay::landmark_changed();
         invalidate_world_caches();
     }
     n
@@ -861,7 +869,7 @@ pub extern "C" fn world_landmark_evict(id: u32) -> i32 {
 pub extern "C" fn world_landmark_drop(id: u32) -> i32 {
     let n = landmarks::drop_pack(id);
     if n > 0 {
-        bay::bump_public_gen();
+        bay::landmark_changed();
         invalidate_world_caches();
     }
     n

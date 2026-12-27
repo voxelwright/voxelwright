@@ -178,12 +178,40 @@ The building `style` word packs cells per storey (bits 0–7), cells per bay (8�
 - Under the **Plaster & Chrome** contract, ordinary walls use quiet, truthful SF tones without artificial chroma boosting. Shop displays and canopies step along sloped streets in level sections keyed to each section's ground height and surveyed eaves; fitted walk-in entrances always take precedence over decorative displays, reserving door approaches and glazing widths.
 - On fine-tile load, the core repairs edge lidar dropouts, smooths isolated roof spikes, reconstructs missing street eaves inward (0.6 m / 1.2 m) without smearing `> 2.0 m` vertical setbacks, and leaves cleared lots open (`>= 80%` of `>= 16` interior 0.5 m samples within 50 cm of ground with no roof `>= 2.2 m`, keeping row indices intact with eave `-32768`).
 - The streamed `WRL1` place rules pack (`engine/sf/place-rules.mjs`, content-hashed at `bay/rules-<sha256>.bin`) loads before any tile and applies reviewed facade colour/material overrides, cross-seam Mission Bay cleared-lot decisions (bound to covering tile SHA-256 digests), buildings stripped of unevidenced shop fronts (`engine/bay/shop_evidence.py` → `engine/sf/no-shops.bin`), and optional trailing `HSE1` / `ARC1` sections parsed in an order-independent trailer loop. When `engine/sf/build.mjs` receives `--traits <json-or-bin>` (baked offline by `engine/bay/bake_traits.py` in `priors-only` or `calibrated` mode), it appends sorted 20-byte `ARC1` compositional building-trait records (emitting zero bytes when omitted so default builds stay unchanged), applied on both raw `BAY1` and cooked `BAYC` v3 tile ingest.
+- Compare the generated sectors with individual cell queries on stepped roofs and ground-floor plinths. Run `cargo test --locked --manifest-path engine/core/Cargo.toml --lib -- a_setback_has_the_same_windows deep_wall_columns_keep`. This covers three levels of detail and a partial column rebuild after an edit.
 - Verify walk-in entrances, storefront trims, and landmark exclusion with `npm --prefix engine run sf -- --only sf-storefronts --dist dist-sf`, and Mission Bay seam lots with `npm run check -- --only sf-mission-bay` (or `node engine/sf/check-mission-bay.mjs --dist DIR`).
 
 **Optional trailers (after `trunks`, strictly ordered; unknown trailing bytes are rejected):**
 
 - **`SFST` (street fixtures):** `4B` magic `SFST`, `u32` count, then `count × 8 i32` (`x0, y0, z0, x1, y1, z1` in cells, radius `1..100` cm, material kind `1..65535`). Standing lamps/poles landing on asphalt relocate onto the nearest street-grade pavement/verge (re-aiming lamp arms over the carriageway) and stay visible through `L3`; overhead cables (`radius <= 3 cm`) rasterize one subcell thick across `L0–L2` with `>= 4.5 m` ground clearance (`CABLE_CLEAR`).
 - **`SFPT` (wall paint, level 0 only):** `4B` magic `SFPT`, `u32` count (`<= vertex count`), then per record: `u32` directed edge vertex index, `i32` base height in cells, `u16` width, `u16` height, and `width × height` row-major palette bytes (`0` keeps procedural wall).
+
+### Measured towers and world identity
+
+An ordinary survey building can have a measured podium, shafts and roof decks. The optional `TWR1`
+section holds one set of outlines in world cells per building. The core matches the original foundation,
+ordered outline and courtyard cuts on each tile. Both the cells a player sees up close and single cell
+queries use the same vertical bands. A taller shaft extends the sector bounds. Dropping the section
+restores the original survey. A building cannot also be replaced by an `HSE1` lot.
+
+Use the native writer in `engine/core/examples/building_rules.rs` for private input. To stage a separate
+world, pass `--buildings "$SELECTION"` to `node engine/sf/build.mjs` with its own `--out`. Set `SELECTION` to the private selection file. It has `version` 1, `source` equal to the original survey release digest, and a `towers` object
+with `file` relative to the selection and `sha256` of those bytes. The ship core must accept the entire
+rules pack. The build loads the authored landmarks into the full offline core before checking each fine tile against its digest.
+It refuses missing keys and any copy whose final boundary, after neighbour placement, no longer
+matches. The production core carries no verification history. Coarser tiles retain the original
+survey except for occupied cells inside a tower, outside authored landmarks and bridges.
+Private source records and imagery stay out of the build.
+
+The new manifest binds that pack's digest and source release. A change of geometry gives the world
+a new release digest, even when every survey tile stays the same. A required rules file that goes
+missing, changes bytes or fails core validation blocks loading. The old palette fallback is only for
+releases without that requirement. An offline install checks that the inventory includes the exact rules
+file. When the player reopens an older install, the page reads the rule requirement from the saved
+manifest after checking its digest. The storefront and garage checks verify the survey pin, manifest
+and rules together for a measured trial. To roll back, select the earlier complete world and its save.
+Verify with `npm --prefix engine run check -- --only building-release,stream-packs` and
+`cargo test --manifest-path engine/core/Cargo.toml --lib -- bay::tests::towers` before a city trial.
 
 ### Whole buildings
 

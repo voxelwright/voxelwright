@@ -92,6 +92,7 @@ pub(super) struct BayState {
     pub(super) bridges_loaded: Cell<bool>,
     pub(super) tunnels: RefCell<Tunnels>,
     pub(super) rules: RefCell<PlaceRules>,
+    pub(super) forms: RefCell<envelope::Forms>,
     pub(super) sector_cols: RefCell<SectorColCache>,
     pub(super) solid_cache: RefCell<Box<[SolidEntry; 2048]>>,
     pub(super) footing_cache: RefCell<Box<[FootingEntry; 1024]>>,
@@ -121,6 +122,7 @@ impl BayState {
             bridges_loaded: Cell::new(false),
             tunnels: RefCell::new(Tunnels::default()),
             rules: RefCell::new(PlaceRules::default()),
+            forms: RefCell::default(),
             sector_cols: RefCell::new(SectorColCache::default()),
             solid_cache: RefCell::new(Box::new([SolidEntry::EMPTY; 2048])),
             footing_cache: RefCell::new(Box::new([FootingEntry::EMPTY; 1024])),
@@ -165,6 +167,7 @@ impl BayState {
         self.clear();
         self.heroes.borrow_mut().clear();
         *self.rules.borrow_mut() = PlaceRules::default();
+        *self.forms.borrow_mut() = envelope::Forms::default();
         crate::landmarks::clear();
         self.room.borrow_mut().clear();
         self.cooked.borrow_mut().clear();
@@ -234,7 +237,7 @@ pub fn tunnels_count() -> usize {
 }
 
 /// Takes streamed place palette & facade override rules (`WRL1`) plus optional trailing sections
-/// (`HSE1`, `HSX1/2`, `HSU1`, `ARC1`, `HTUN`) in the staging room (`room`). Returns total wall overrides loaded, or `-1` on invalid bytes.
+/// (`HSE1`, `HSX1/2`, `HSU1`, `ARC1`, `TWR1`, `HTUN`) in the staging room (`room`). Returns total wall overrides loaded, or `-1` on invalid bytes.
 pub fn load_rules() -> i32 {
     let bytes = STATE.with(|st| std::mem::take(&mut *st.room.borrow_mut()));
     // Sections can follow WRL1 in any order. Resolve requests only after attaching all extras.
@@ -248,6 +251,7 @@ pub fn load_rules() -> i32 {
     let mut shops = None;
     let mut seen_hsx = false;
     let mut seen_arc1 = false;
+    let mut towers = None;
     let mut seen_htun = false;
     while !rest.is_empty() {
         let Some(magic) = rest.get(..4) else {
@@ -283,6 +287,11 @@ pub fn load_rules() -> i32 {
                 };
                 parsed.building_traits = decoded;
                 seen_arc1 = true;
+                rest = next;
+            }
+            b"TWR1" if towers.is_none() => {
+                let Some((rows, next)) = building_rules::decode_towers(rest) else { return -1 };
+                towers = Some(rows);
                 rest = next;
             }
             b"HTUN" if !seen_htun => {
@@ -340,6 +349,11 @@ pub fn load_rules() -> i32 {
     }) {
         return -1;
     }
+    let mut forms = envelope::Forms::default();
+    if let Some(rows) = towers {
+        forms.set_towers(rows);
+    }
+    if sites.iter().any(|site| forms.owns(site.key)) { return -1; }
     let old_drives = driveways::openings();
     let changed = lot_lines::changes(order.iter().map(|&i| &sites[i]));
     crate::houses::tuning::set(tuning);
@@ -353,6 +367,15 @@ pub fn load_rules() -> i32 {
     STATE.with(|st| state_with_mut(&st.rules, |held| *held = parsed));
     lot_lines::refresh(&changed);
     driveways::refresh(old_drives);
+    STATE.with(|st| {
+        let mut current = st.forms.borrow_mut();
+        if !forms.is_empty() || !current.is_empty() {
+            for pack in st.packs.borrow_mut().iter_mut() {
+                pack.apply_forms(&forms);
+            }
+            *current = forms;
+        }
+    });
     bump_gen();
     n
 }
@@ -362,6 +385,7 @@ pub fn landmarks(on: bool) {
     let old_drives = driveways::openings();
     STATE.with(|s| s.landmarks.set(on));
     driveways::refresh(old_drives);
+    envelope::refresh_coarse();
     bump_gen();
 }
 
@@ -392,7 +416,7 @@ pub fn came() -> Option<([i32; 2], [i32; 2], i32)> {
 pub fn packs_mem() -> (usize, usize) {
     STATE.with(|s| {
         let packs = s.packs.borrow();
-        (packs.len(), packs.iter().map(Pack::heap_bytes).sum())
+        (packs.len(), packs.iter().map(Pack::heap_bytes).sum::<usize>() + s.forms.borrow().heap_bytes())
     })
 }
 

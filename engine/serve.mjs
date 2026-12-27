@@ -119,7 +119,8 @@ if (ground?.marks && ground.marks.byteLength > MAX_MARK_BYTES) {
 }
 if (ground?.remote) {
   const bay = await import('./page/bay.ts')
-  await bay.hold({ pointer: ground.pointer, read: ground.read, passed: ground.passed, heroes: [], squares: null })
+  await bay.hold({ pointer: ground.pointer, read: ground.read, passed: ground.passed, heroes: [], squares: null,
+    rules: ground.rules.buffer.slice(ground.rules.byteOffset, ground.rules.byteOffset + ground.rules.byteLength) })
   ground.listed = bay.listed
 }
 if (ground) console.log(`the ground is San Francisco, release ${ground.release.slice(0, 12)} (${ground.pointer}${ground.remote ? `, objects kept in ${ground.cache} once checked` : ''})`)

@@ -6,6 +6,8 @@
 //! (with optional geo-projection baseline translation via `world_source::PlaceOriginFrame`).
 
 mod booms;
+pub mod building_rules;
+mod coarse_roofs;
 mod decks;
 mod driveways;
 mod frontage;
@@ -46,6 +48,7 @@ use crate::tunnels::Tunnels;
 // ── Place-agnostic terrain, building, repair, overlay & voxel-pack modules ──
 mod boundary;
 mod detail;
+mod envelope;
 mod marks;
 mod pack;
 mod paint;
@@ -59,6 +62,8 @@ pub use boundary::{EditBoundary, apply_fine, make, make_base};
 pub use marks::{load_marks, marks, marks_room};
 #[cfg(feature = "offline-tools")]
 pub use pack::roof_section;
+#[cfg(feature = "offline-tools")]
+pub use envelope::check_building_tile;
 pub use pack::{
     bridge_y, bridges, cook, cooked_ptr, drop, has_fine_pack, hero, kerbs, least_step, load,
     roof_boxes_count, roof_kind, roof_parapet, room, stand, tunnel_y,
@@ -70,6 +75,14 @@ pub use query::{
     surface4, top, under, yields_single, light_built,
 };
 pub(crate) use state::{bump_public_gen, pack_gen, take_staged_room};
+
+/// A streamed landmark's reach or occupied cells can change even when
+/// the placement and survey tiles are already resident.
+pub(crate) fn landmark_changed() {
+    envelope::refresh_coarse();
+    bump_public_gen();
+}
+
 pub use state::{
     begin, came, clear, extra_mem_bytes, is_fit_roofs, landmarks, load_rules,
     load_tunnels, on, packs_mem, reset, reuse_packs, roofs, set_lean_recycle, trim_lean,

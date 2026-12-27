@@ -315,6 +315,7 @@ npm --prefix services/deploy run ship
     `npm --prefix engine run core` with `--release` (the full-LTO build, not the fast local one), `node engine/sf/build.mjs`, `npm --prefix services/site run build` and `node services/deploy/assemble.mjs`. It uses `VOXELWRIGHT_EGG_MEDIA`, or `~/.village/engine/sf/eggs/media` when that folder exists, unless `--public` is passed.
   </Step>
   <Step title="Deploy">
+    A [measured building trial](/sf-release) has its own world identity. Keep its manifest, rules and survey tiles together. Rolling back restores the earlier release and its save.
     The public world deploy checks that the assembled game has every required Sonniss recording. Local builds read the private output of the [recording pack builder](https://github.com/voxelwright/voxelwright/blob/main/engine/sound/packs/README.md) or the directory set in `VOXELWRIGHT_RECORDED_SOUND`.
 
     For a manual world deploy, run `node engine/sound/packs/game-bank.mjs services/deploy/dist-world/page/sound/ai` before uploading. After it passes, use `npx cf deploy --mode world --message <HEAD sha>` for voxels.world, then `npx cf deploy --message <HEAD sha>` for zahynailo.dev.
