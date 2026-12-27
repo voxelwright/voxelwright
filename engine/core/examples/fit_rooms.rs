@@ -1,17 +1,23 @@
 //! Fit surveyed buildings with the production floor and entrance kernels (#2580).
 //!
-//! fit_rooms BAY RULES PLACEMENTS OUT.bpl1 [--copies] < candidates.txt
+//! fit_rooms BAY RULES PLACEMENTS OUT.bpl1 [--copies] [--doorless WAYS] < candidates.txt
 //! One input row per pinned outline, grouped by tile, in absolute decimetres.
 //! KEY_HEX ROW OCCUPIED_ROOF TILE_PATH
 //! With --copies, put the primary rows first, then all further copies
 //! grouped by tile. A mismatch excludes that entire building.
 //! Output: KEY_HEX then either a refusal code, or "open", partition count,
 //! approach x/z, stair x/z, seven route x/z pairs and floor elevations.
+//! --doorless takes only buildings with no street wall of 2.2 m, and puts the door in
+//! a narrow street face or a wall on open ground with a walk to a kerb. WAYS gets it
+//! from the approach, one "KEY_HEX x z x z ..." a building. Without the flag
+//! every such building is refused. Fit the two kinds from separate lists.
 //! PLACEMENTS is one "sort x z foot turn" per authored daytime landmark,
 //! expressed in pack cells and microradians as for bay_hero.
 use std::{
     collections::BTreeMap,
-    env, fs,
+    env,
+    fmt::Write,
+    fs,
     io::{self, BufRead},
     path::Path,
 };
@@ -22,8 +28,12 @@ use village_core::bay::{
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args: Vec<_> = env::args_os().skip(1).collect();
-    let copies = args.last().is_some_and(|arg| arg == "--copies");
-    if copies { args.pop(); }
+    let mut take = |flag: &str, values: usize| {
+        let at = args.iter().position(|arg| arg == flag)?;
+        (at + values < args.len()).then(|| args.drain(at..=at + values).next_back().unwrap())
+    };
+    let ways = take("--doorless", 1);
+    let copies = take("--copies", 0).is_some();
     let [bay, rules, placements, output] = args.as_slice() else {
         return Err("expected BAY RULES PLACEMENTS OUTPUT".into());
     };
@@ -70,7 +80,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         } else {
             order.push(key);
-            let fitted = tile.fit(key, row, roof).and_then(|c| {
+            let found = if ways.is_some() { tile.fit_doorless(key, row, roof) } else { tile.fit(key, row, roof) };
+            let fitted = found.and_then(|c| {
                 let placement = copies.then(|| tile.placement(row, &c.row)).transpose()?;
                 Ok((c, placement))
             });
@@ -78,6 +89,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let mut plans = Vec::new();
+    let mut walks = String::new();
     for key in order {
         match selected.remove(&key).unwrap() {
             Ok((c, _)) => {
@@ -89,6 +101,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     print!(" {y}");
                 }
                 println!();
+                if ways.is_some() {
+                    write!(walks, "{key:016x}")?;
+                    for [x, z] in c.way {
+                        write!(walks, " {x} {z}")?;
+                    }
+                    walks.push('\n');
+                }
                 plans.push(c.row);
             }
             Err("wrong-key" | "missing-row") => return Err(format!("source mismatch at {key:016x}").into()),
@@ -99,6 +118,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let bytes = encode_plans(&plans).ok_or("invalid or empty plan set")?;
     eprintln!("{} buildings, {} bytes", plans.len(), bytes.len());
     fs::write(output, bytes)?;
+    if let Some(path) = ways {
+        fs::write(path, walks)?;
+    }
     Ok(())
 }
 

@@ -73,7 +73,7 @@ impl Entrance {
             return None;
         }
         let looks = verts[side][2];
-        if looks & 2 == 0 {
+        if looks & 2 == 0 && !super::plan::other_side(&verts[..ring], side) {
             return None;
         }
         let point = |i: usize| [verts[i][0] as f64, verts[i][1] as f64];
@@ -97,7 +97,7 @@ impl Entrance {
             return None;
         }
         let detail = looks >> 24;
-        let reach = if detail != 0 || b.home || b.traits.has_any() { OUT } else { 8 } as f32;
+        let reach = if detail != 0 || looks & 2 != 0 && (b.home || b.traits.has_any()) { OUT } else { 8 } as f32;
 
         // No return, wing or yard of this building may stand in the passage or its reveal.
         let local = |i: usize| {
@@ -254,10 +254,23 @@ impl Entrance {
             || self.window.is_some_and(|([a, c], top)| hits(a - 1.5, c + 1.5, top))
     }
 
+    /// The edge of the pack that this door is cut in.
+    pub(super) fn side(&self) -> usize {
+        self.side as usize
+    }
+
     /// Whether a column outside the wall is this door's landing, its steps or the clear way over them.
     pub(super) fn porch(&self, x: i32, z: i32) -> bool {
         let [u, d] = self.local(x, z);
         u.abs() < CASING && (0.0..self.reach).contains(&d)
+    }
+
+    /// Whether the door puts its frame or a step over the ground here. A porch
+    /// level with the pavement leaves it bare.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn stands_on(&self, x: i32, z: i32, ground: i32) -> bool {
+        let d = self.local(x, z)[1];
+        self.porch(x, z) && (d < LANDING || self.tread(d).is_some_and(|y| y > ground))
     }
 
     /// `y` is the cell's middle and `ground` the last solid cell of the terrain or,

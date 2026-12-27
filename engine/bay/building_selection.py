@@ -549,18 +549,31 @@ def coverage(records, tally):
 
 
 # ── Using a selection ──
-def load(folder, kind, pools=("development",), sets=None, release=None):
-    """Eligible records, after checking the file. Development only unless the caller names another pool."""
+def read(folder, release=None):
+    """Every record, after checking the file."""
     folder = Path(folder).expanduser()
     manifest = json.loads((folder / "manifest.json").read_bytes())
-    need(kind in KINDS, "name envelope or interior")
-    pools = (pools,) if isinstance(pools, str) else tuple(pools)
-    need(pools and set(pools) <= {"development", "buffer", "untouched"}, "that pool cannot be selected from")
     need(manifest["format"] == FORMAT and release in (None, manifest["release"]), "a selection of another format or release")
     records = [json.loads(v) for v in gzip.decompress(read_pinned(folder / "buildings.jsonl.gz", manifest["sha256"])).splitlines()]
     need(len(records) == manifest["outlines"], "short selection")
     audit(records)
-    return [r for r in records if r[kind] and r["pool"] in pools and (sets is None or r.get("set") in sets)]
+    return records
+
+
+def load(folder, kind, pools=("development",), sets=None, release=None):
+    """Eligible records. Development only unless the caller names another pool."""
+    need(kind in KINDS, "name envelope or interior")
+    pools = (pools,) if isinstance(pools, str) else tuple(pools)
+    need(pools and set(pools) <= {"development", "buffer", "untouched"}, "that pool cannot be selected from")
+    return [r for r in read(folder, release) if r[kind] and r["pool"] in pools and (sets is None or r.get("set") in sets)]
+
+
+def doorless(folder, release=None):
+    """Buildings that only the missing street wall keeps from rooms, for `fit_rooms --doorless`. In no pool that is unseen.
+
+    This is a list of its own. Its records stay ineligible, so `load` never returns one, and a door still has to be found.
+    """
+    return [r for r in read(folder, release) if r["reasons"] == ["no_street_door"] and r["pool"] in ("development", "buffer")]
 
 
 def sample(records, count, seed="1", by=("size", "use")):

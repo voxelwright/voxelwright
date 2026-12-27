@@ -7,6 +7,8 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod admission;
+#[cfg(not(target_arch = "wasm32"))]
+mod approach;
 mod booms;
 pub mod building_rules;
 mod coarse_roofs;

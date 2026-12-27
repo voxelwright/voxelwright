@@ -410,6 +410,28 @@ class Selection(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "changed input"):
                 bs.load(folder, "interior")
 
+    def test_buildings_without_a_street_wall_are_a_list_of_their_own(self):
+        def behind_a_garden(*at, **size):
+            return [[x, z, 1 | looks & ~2] for x, z, looks in box(*at, **size)]
+
+        city, small, big = City(), [behind_a_garden(100 + 160 * i, 400) for i in range(4)], box(100, 700)
+        for v in (*small, big):
+            city.add("0_0", v)
+        city.add("0_0", behind_a_garden(900, 700, w=30, d=30))  # too small as well
+        records = city.survey(listings=[(110, 410)], used={"district": [key(v) for v in (*small[:3], big)]})
+        want = {key(v) for v in small[1:]}
+        with tempfile.TemporaryDirectory() as folder:
+            self.save(folder, records)
+            got = bs.doorless(folder, release="r")
+            self.assertEqual({r["id"] for r in got}, want)
+            self.assertFalse(any(r["interior"] for r in got))
+            self.assertEqual({r["id"] for r in bs.load(folder, "interior", ("development", "buffer", "untouched"))}, {key(big)})
+            unseen = next(r for r in records if r["id"] == key(small[1]))
+            unseen["pool"] = "untouched"
+            del unseen["set"]
+            self.save(folder, records)
+            self.assertEqual({r["id"] for r in bs.doorless(folder)}, want - {key(small[1])})
+
     def test_an_edited_record_does_not_pass(self):
         def leak(r):
             r.update(pool="sealed", reasons=["sealed"], envelope=False, interior=False)

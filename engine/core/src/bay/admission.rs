@@ -2,6 +2,7 @@
 //! clipped survey that the game uses. Coordinates are absolute decimetres.
 //! There is no search for a different door when a player streams a tile.
 
+use super::approach::Approach;
 use super::building_rules::{PlanRecord, outline};
 use super::envelope::Rooms;
 use super::*;
@@ -60,6 +61,8 @@ pub struct Candidate {
     pub route: [[i32; 2]; 7],
     pub stair: [i32; 2],
     pub banks: usize,
+    /// For a door on open ground, the corners of the walk on to the kerb.
+    pub way: Vec<[i32; 2]>,
 }
 
 /// Start a disposable native world. Inputs are the same immutable files
@@ -127,9 +130,8 @@ impl SurveyTile {
         Ok(Placement(rooms))
     }
 
-    /// A candidate has to fit the real entrance, clear the terrain and
-    /// retain headroom throughout the stair, including both landings.
-    pub fn fit(&self, key: u64, bi: usize, survey_roof: i32) -> Result<Candidate, &'static str> {
+    /// The checks of a row that come before any search.
+    fn candidate(&self, key: u64, bi: usize) -> Result<&Building, &'static str> {
         let pack = &self.0;
         let b = pack.buildings.get(bi).ok_or("missing-row")?;
         if crate::houses::record::key(b.low, b.high) != key {
@@ -144,10 +146,43 @@ impl SurveyTile {
         if b.ground_floor == 1 || !pack.segments_for(b.first, b.count).is_empty() {
             return Err("shop");
         }
+        Ok(b)
+    }
+
+    /// Only for a building with no street wall of the usual length, and only
+    /// where the caller asks for it: `fit` still refuses each of these. The
+    /// door goes in a narrow face of the front or in a wall on open ground
+    /// (`plan::other_walls`), by the shortest walk to a kerb. The
+    /// record has the usual form, and `placement` finds the same door again.
+    pub fn fit_doorless(&self, key: u64, bi: usize, survey_roof: i32) -> Result<Candidate, &'static str> {
+        let b = self.candidate(key, bi)?;
+        let own = &self.0.verts[b.first..b.first + b.count];
+        let doors = plan::other_marks(b, own, survey_roof);
+        if doors.is_empty() {
+            return Err("no-wall");
+        }
+        let fronts: Vec<_> = doors.iter().map(|&(_, at)| at).collect();
+        let approach = Approach::survey(self, bi, &fronts);
+        let mut near: Vec<_> = doors.into_iter().filter_map(|(marks, at)| Some((approach.steps(at)?, marks))).collect();
+        if near.is_empty() {
+            return Err("no-way-to-street");
+        }
+        // Whole metres, so that the wall's own order decides between places
+        // that are as good as each other.
+        near.sort_by_key(|(steps, _)| steps / 10);
+        let row = PlanRecord { key, outline: outline(own), floor: b.base, roof: survey_roof, core: None };
+        self.search_doors(bi, row, near.into_iter().map(|(_, marks)| marks), Some(&approach))
+    }
+
+    /// A candidate has to fit the real entrance, clear the terrain and
+    /// retain headroom throughout the stair, including both landings.
+    pub fn fit(&self, key: u64, bi: usize, survey_roof: i32) -> Result<Candidate, &'static str> {
+        let pack = &self.0;
+        let b = self.candidate(key, bi)?;
         let own = &pack.verts[b.first..b.first + b.count];
         let hash = outline(own);
         let row = |core, roof| PlanRecord { key, outline: hash, floor: b.base, roof, core };
-        let fit = |core, roof| self.try_core(bi, row(core, roof), None).map(|(c, _)| c);
+        let fit = |core, roof| self.try_core(bi, row(core, roof), None, None).map(|(c, _)| c);
         // A distinct shaft can stand far to one side of a podium. Test
         // its centre as well as the default plan's own candidates.
         let mut best = fit(None, survey_roof);
@@ -170,7 +205,7 @@ impl SurveyTile {
             && let Some(candidate) = plan::alternative_cores(b, own, survey_roof)
                 .into_iter()
                 .find_map(|core| fit(Some(core), survey_roof).ok())
-                .or_else(|| self.search_doors(bi, row(None, survey_roof)))
+                .or_else(|| self.search_doors(bi, row(None, survey_roof), plan::door_marks(b, own, survey_roof), None).ok())
         {
             best = Ok(candidate);
         }
@@ -226,13 +261,14 @@ impl SurveyTile {
 
     /// Try doors along the street walls with the stair wherever it fits behind
     /// them. The tallest climb wins, then the first door of `door_marks`.
-    fn search_doors(&self, bi: usize, row: PlanRecord) -> Option<Candidate> {
+    fn search_doors(&self, bi: usize, row: PlanRecord, doors: impl IntoIterator<Item = plan::Marks>, yard: Option<&Approach>) -> Result<Candidate, &'static str> {
         let b = &self.0.buildings[bi];
         let space = std::cell::OnceCell::new();
         let own = &self.0.verts[b.first..b.first + b.count];
         let mut best: Option<Candidate> = None;
         let mut since = 0;
-        for marks in plan::door_marks(b, own, row.roof) {
+        let mut why = "footprint";
+        for marks in doors {
             // A door uphill can cost a storey, and so can a low roof over the
             // stair. Look a dozen doors further for one that has them all.
             since += usize::from(best.is_some());
@@ -245,11 +281,19 @@ impl SurveyTile {
             'door: for half in marks.chunks(9) {
                 let mut found = Vec::new();
                 for &mark in half {
-                    match self.try_core(bi, PlanRecord { core: Some(mark), ..row }, Some(&mut tried)) {
+                    match self.try_core(bi, PlanRecord { core: Some(mark), ..row }, Some(&mut tried), yard) {
                         Ok(fit) => found.push(fit),
                         Err("footprint") => break,
-                        Err("no-approach" | "door" | "blocked-approach") => break 'door,
-                        _ => (),
+                        Err(new) => {
+                            // Tell of the door that came closest.
+                            let stage = |v| ["footprint", "no-approach", "door", "blocked-approach", "blocked-way"].iter().position(|&s| s == v);
+                            if new != "tried" && stage(new).unwrap_or(9) > stage(why).unwrap_or(9) {
+                                why = new;
+                            }
+                            if stage(new).is_some() {
+                                break 'door;
+                            }
+                        }
                     }
                 }
                 found.sort_by_key(|(c, _)| std::cmp::Reverse((c.floors.len(), c.banks)));
@@ -259,15 +303,21 @@ impl SurveyTile {
                     let map = space.get_or_init(|| self.floor_space(bi));
                     (0..c.floors.len()).all(|n| map.reach(p, n as i32) >= REACH)
                 };
-                let Some((c, _)) = found.into_iter().find(open) else { continue };
+                let tight = !found.is_empty();
+                let Some((c, _)) = found.into_iter().find(open) else {
+                    if tight {
+                        why = "cut-off-rooms";
+                    }
+                    continue;
+                };
                 if c.floors.len() > plan::storeys(b, own, b.base, row.roof) {
-                    return Some(c);
+                    return Ok(c);
                 }
                 (best, since) = (Some(c), 0);
                 break;
             }
         }
-        best
+        best.ok_or(why)
     }
 
     /// Whether a player 1.9 m tall passes under everything that grows over a
@@ -298,10 +348,13 @@ impl SurveyTile {
     /// there. `shade` allows a clear path below branches and fronds. The plain
     /// search keeps clear of every tree, and so keeps the doors it has chosen.
     fn walk(&self, bi: usize, x: i32, z: i32, shade: bool) -> Option<i32> {
+        self.0.cell(x, z)?;
+        self.walk_on(&column(std::slice::from_ref(&self.0), x, z, 1), bi, x, z, shade, false)
+    }
+
+    fn walk_on(&self, c: &Column<'_>, bi: usize, x: i32, z: i32, shade: bool, lawn: bool) -> Option<i32> {
         let p = &self.0;
-        p.cell(x, z)?;
-        let c = column(std::slice::from_ref(p), x, z, 1);
-        if !c.fixtures.is_empty() || if shade { !self.under_trees(&c, x, z) } else { p.has_stem_near(x, z, c.g + 5) } {
+        if !c.fixtures.is_empty() || if shade { !self.under_trees(c, x, z) } else { p.has_stem_near(x, z, c.g + 5) } {
             return None;
         }
         match c.what {
@@ -311,12 +364,34 @@ impl SurveyTile {
             What::Open | What::Crown { .. } | What::Palm(_) if p.building_idx(x, z).is_none_or(|(other, q)| other == bi && !q.inside) => (),
             _ => return None,
         }
-        matches!(p.surface(x, z).0 & 7, PAVEMENT | YARD).then_some(c.g + c.kerb)
+        let class = p.surface(x, z).0 & 7;
+        (matches!(class, PAVEMENT | YARD) || lawn && class == GRASS_HERE).then_some(c.g + c.kerb)
+    }
+
+    /// The same for somebody on the way from a door on open ground to the kerb.
+    /// The building's own projections, bridges and landmarks stand in the way. A
+    /// lawn is ground to walk on, wherever nothing grows up from it.
+    pub(super) fn open_way(&self, bi: usize, x: i32, z: i32) -> Option<i32> {
+        self.0.cell(x, z)?;
+        let c = column(std::slice::from_ref(&self.0), x, z, 1);
+        if matches!(c.what, What::In(..)) || c.hero_n > 0 || !c.bridges.is_empty() {
+            return None;
+        }
+        let g = self.walk_on(&c, bi, x, z, true, true)?;
+        let clear = |y| kind_past_heroes(&c, x, y, z, 1) == 0;
+        let bare = matches!(c.what, What::Open) && self.0.surface(x, z).0 & 7 != GRASS_HERE;
+        (bare || (g + 1..=g + 20).all(clear)).then_some(g)
     }
 
     /// `tried` holds the stairs already refused or taken behind one marked
     /// door. Without it the row must name a stair, not a door.
-    fn try_core(&self, bi: usize, mut row: PlanRecord, mut tried: Option<&mut Vec<[i32; 5]>>) -> Result<(Candidate, plan::Plan), &'static str> {
+    fn try_core(
+        &self,
+        bi: usize,
+        mut row: PlanRecord,
+        mut tried: Option<&mut Vec<[i32; 5]>>,
+        yard: Option<&Approach>,
+    ) -> Result<(Candidate, plan::Plan), &'static str> {
         let pack = &self.0;
         let b = &pack.buildings[bi];
         let verts = &pack.verts[b.first..b.first + b.count];
@@ -345,7 +420,9 @@ impl SurveyTile {
                 out = out.map(|v| -v);
             }
             let [x, z] = point(out, 3.);
-            let street = self.walk(bi, x, z, shade).ok_or("no-approach")?;
+            // Before a wall on open ground the doorstep may be a lawn as well.
+            let walk = |x, z| self.walk(bi, x, z, shade).or_else(|| yard.and_then(|_| self.open_way(bi, x, z)));
+            let street = walk(x, z).ok_or("no-approach")?;
             // Only the retaining wall and sill meet the exterior terrain.
             // The lobby continues at this elevation into the uphill bank.
             let floor = (0..5)
@@ -367,9 +444,20 @@ impl SurveyTile {
                 tried.push(same);
             }
             let rooms = Rooms::fit(pack, b, &row).ok_or("door")?;
-            if !rooms.door.connects(|x, z| self.walk(bi, x, z, shade)) {
+            if !rooms.door.connects(walk) {
                 return Err("blocked-approach");
             }
+            let approach = point(out, 12. + 2. * f64::from((floor - street).max(0)));
+            let way = match yard {
+                Some(yard) => yard
+                    .way(approach, |x, z| {
+                        (-3..=3).all(|k| (-3..=3).all(|i| {
+                            self.open_way(bi, x + i, z + k).is_some_and(|g| !rooms.door.stands_on(x + i, z + k, g))
+                        }))
+                    })
+                    .ok_or("blocked-way")?,
+                None => Vec::new(),
+            };
             let p = &rooms.plan;
             let floors: Vec<i32> = (0..=p.top_floor()).map(|n| p.floor_y(n).unwrap()).collect();
             // A clear sill and a clear landing can still have a low or
@@ -390,8 +478,7 @@ impl SurveyTile {
                 continue;
             }
             let route = p.route();
-            let approach = point(out, 12. + 2. * f64::from((floor - street).max(0)));
-            let found = Candidate { row, floors, approach, route, stair: p.stair_centre(), banks: p.room_count() };
+            let found = Candidate { row, floors, approach, route, stair: p.stair_centre(), banks: p.room_count(), way };
             return Ok((found, rooms.plan));
         }
         Err("grade-cycle")
