@@ -1132,9 +1132,15 @@ fn measured_gable_keeps_the_flat_accessible_and_the_court_open() {
     assert!(street.iter().any(|p| p[1] >= 30 && p[2] >= 110), "did not reach the rear of the flat");
     assert!(street.iter().all(|p| p[1] < 60), "flight into an uninhabitable attic");
     assert!(dark_rooms(&h, &street).is_empty(), "room unreachable through stair hall");
-    let column = |x: f32, y| h.kind_at((h.origin[0] + x, h.origin[1] + 9.8), y, 0.025);
-    let court = (5..81).filter(|&i| (49..=81).all(|y| column(i as f32 * 0.1, y as f32 * 0.1) == 0)).count();
-    assert!(court >= 12, "no open light court");
+    // Probe the same rays through the far roof fill and the near attic.
+    // The court cut must leave the shaft open at every drawing level.
+    for size in [0.025, 0.1, 0.2, 0.4, 0.8, 1.6] {
+        let court = (5..81).filter(|&i| {
+            let at = (h.origin[0] + i as f32 * 0.1, h.origin[1] + 9.8);
+            (49..=81).all(|y| h.kind_at(at, y as f32 * 0.1, size) == 0)
+        }).count();
+        assert!(court >= 12, "no open light court at {size} m");
+    }
 }
 
 #[test]
