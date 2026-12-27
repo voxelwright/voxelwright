@@ -1987,6 +1987,8 @@ pub fn build_roofline(
 /// One walkable ground-floor zone along the street front.
 #[derive(Clone, Copy)]
 pub struct GroundZone {
+    /// The use of this room. Commercial rooms can differ on either side of the stair.
+    pub trade: HouseTrade,
     pub a: [i16; 2],
     pub floor: i16,
     pub door_mid: i16,
@@ -1995,6 +1997,7 @@ pub struct GroundZone {
 /// Ground-floor trade layout shared across all five architectural styles and `floors == 0..=10`.
 #[derive(Clone)]
 pub struct GroundPlan {
+    /// Site default and shared entry layout. Individual shops use GroundZone::trade.
     pub trade: HouseTrade,
     pub street_y: i16,
     pub lobby: i16,
@@ -2005,8 +2008,30 @@ pub struct GroundPlan {
     pub garage_stoop: bool,
 }
 
+impl GroundPlan {
+    fn side_shop(&self, side: usize) -> (i16, bool) {
+        let zone = if side == LEFT { self.zones.first() } else { self.zones.last() };
+        (zone.map_or(self.lobby, |z| z.floor), zone.map_or(self.trade, |z| z.trade) == HouseTrade::Cafe)
+    }
+}
+
+const SHOP_INSET: i16 = 12;
+pub const SPLIT_SHOP_WIDTH: i16 = 280;
+
+/// Leave the facade pier and the door surround intact.
+fn shop_door(span: [i16; 2], desired: i16) -> i16 {
+    desired.clamp(span[0] + SHOP_INSET + 26, span[1] - SHOP_INSET - 26)
+}
+
 /// Plans the ground-floor zones, elevations, and garage bays from resolved [`HouseChoices`].
 pub fn plan_ground(site: &Site, choices: &HouseChoices, w: i16, stair: [i16; 2], door: i16) -> GroundPlan {
+    plan_ground_with_shops(site, choices, w, stair, door, None)
+}
+
+/// Assign the two commercial flanks as they are laid out, in the builder's local frame.
+pub fn plan_ground_with_shops(
+    site: &Site, choices: &HouseChoices, w: i16, stair: [i16; 2], door: i16, shops: Option<[HouseTrade; 2]>,
+) -> GroundPlan {
     let trade = choices.ground.trade;
     let single_storey = site.floors == 0;
     let garage_stoop = trade == HouseTrade::Garages && choices.ground.pattern == GroundPattern::GarageStoop && !single_storey;
@@ -2040,7 +2065,7 @@ pub fn plan_ground(site: &Site, choices: &HouseChoices, w: i16, stair: [i16; 2],
                 HouseTrade::Lobby => ground(door_mid),
                 HouseTrade::Grocery | HouseTrade::Cafe | HouseTrade::Garages => ground(door_mid),
             };
-            zones.push(GroundZone { a: span, floor, door_mid });
+            zones.push(GroundZone { trade, a: span, floor, door_mid });
             if trade == HouseTrade::Garages {
                 // Leave a clean side pedestrian door strip on the left so 1-storey garages are 100% walkable!
                 let gar_span = [(span[0] + 72).min(span[1] - 90), span[1]];
@@ -2056,7 +2081,8 @@ pub fn plan_ground(site: &Site, choices: &HouseChoices, w: i16, stair: [i16; 2],
     }
 
     // Multi-storey building (`floors >= 1`): flanking zones beside the central/side stair hall `[stair[0], stair[1]]`.
-    for span in [[WALL, stair[0] - PARTITION], [stair[1] + PARTITION, w - WALL]] {
+    let flanks = [[WALL, stair[0] - PARTITION], [stair[1] + PARTITION, w - WALL]];
+    for (span, trade) in flanks.into_iter().zip(shops.unwrap_or([trade; 2])) {
         let wide = span[1] - span[0];
         if wide < 100 {
             continue;
@@ -2065,12 +2091,15 @@ pub fn plan_ground(site: &Site, choices: &HouseChoices, w: i16, stair: [i16; 2],
         let avail = inner[1] - inner[0];
         let door_w = 46.min((avail - 16).max(32));
         let door_mid = if span[0] < stair[0] { inner[1] - door_w / 2 - 4 } else { inner[0] + door_w / 2 + 4 };
+        // Explicit premises use the actual opening for both grade and fit-out. Legacy sites
+        // retain their original datum, which can be one quarter cell closer to the stair.
+        let door_mid = if shops.is_some() { shop_door(span, door_mid) } else { door_mid };
         let floor = match trade {
             HouseTrade::Grocery | HouseTrade::Cafe => ground(door_mid),
             HouseTrade::Garages => ground((span[0] + span[1]) / 2),
             HouseTrade::Lobby | HouseTrade::Stoop => lobby,
         };
-        zones.push(GroundZone { a: span, floor, door_mid });
+        zones.push(GroundZone { trade, a: span, floor, door_mid });
         if trade == HouseTrade::Garages {
             let max_dw = choices.ground.garage_max_w;
             let door_w = (wide - 24).clamp(76, max_dw) & !1;
@@ -2085,16 +2114,16 @@ pub fn plan_ground(site: &Site, choices: &HouseChoices, w: i16, stair: [i16; 2],
 pub fn ground_halls(plan: &Plan, gp: &GroundPlan, choices: &HouseChoices) -> Vec<Hall> {
     let back = plan.d - WALL;
     let [s0, s1] = plan.stair;
-    let zone_floor = match gp.trade {
-        HouseTrade::Grocery => kind(CONCRETE, colour(3, 7)),
-        HouseTrade::Cafe => kind(WOOD, colour(2, 8)),
-        HouseTrade::Garages => kind(CONCRETE, grey(8)),
-        HouseTrade::Lobby => kind(CONCRETE, colour(3, 1)),
-        HouseTrade::Stoop => kind(WOOD, colour(2, 8)),
-    };
     let lobby_floor = choices.ground.lobby_floor;
     let mut out = Vec::new();
     for z in &gp.zones {
+        let zone_floor = match z.trade {
+            HouseTrade::Grocery => kind(CONCRETE, colour(3, 7)),
+            HouseTrade::Cafe => kind(WOOD, colour(2, 8)),
+            HouseTrade::Garages => kind(CONCRETE, grey(8)),
+            HouseTrade::Lobby => kind(CONCRETE, colour(3, 1)),
+            HouseTrade::Stoop => kind(WOOD, colour(2, 8)),
+        };
         // Inset interior floor slabs past outer cladding `[0, 4]` so rotated street walls never bleed floor concrete.
         out.push(Hall { a: z.a, o: [4, back], y: z.floor, floor: zone_floor });
     }
@@ -2230,7 +2259,6 @@ pub fn build_ground_facade(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundP
 
     match gp.trade {
         HouseTrade::Grocery | HouseTrade::Cafe => {
-            let is_cafe = gp.trade == HouseTrade::Cafe;
             let head_cap = belt_top - 20;
             let want_recessed = choices.entry.recessed_shop_entry;
             let want_awning = choices.trim.awning;
@@ -2263,22 +2291,23 @@ pub fn build_ground_facade(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundP
             // Every bay's head is anchored strictly to human street scale (`~2.85..3.1 m` above local sidewalk/floor,
             // NEVER ballooning to 4.5..5.5 m downhill!), separated by solid 40..50 cm masonry piers so wide commercial
             // fronts read as authentic stepped SF storefronts with solid spandrel masonry above downhill bays.
-            let signs: &[&str] = if is_cafe {
-                &["CAFE", "COFFEE", "BAKERY", "BISTRO"]
-            } else {
-                &["DRY GOODS", "MERCHANT", "GROCERY", "MARKET"]
-            };
             if !plan.seam_on(FRONT) {
                 for (idx, z) in gp.zones.iter().enumerate() {
+                    let is_cafe = z.trade == HouseTrade::Cafe;
+                    let signs: &[&str] = if is_cafe {
+                        &["CAFE", "COFFEE", "BAKERY", "BISTRO"]
+                    } else {
+                        &["DRY GOODS", "MERCHANT", "GROCERY", "MARKET"]
+                    };
                     let wide = z.a[1] - z.a[0];
-                    let inner = [z.a[0] + 12, z.a[1] - 12];
+                    let inner = [z.a[0] + SHOP_INSET, z.a[1] - SHOP_INSET];
                     let avail = inner[1] - inner[0];
                     if avail < 60 {
                         continue;
                     }
                     // On wide commercial zones (`>= 280 q` = `7.0 m`), subdivide into 2 human-scale storefronts
                     // (each with its own recessed entrance + 1..2 framed display bays) instead of one giant glass wall.
-                    let sub_zones: Vec<([i16; 2], i16)> = if wide >= 280 {
+                    let sub_zones: Vec<([i16; 2], i16)> = if wide >= SPLIT_SHOP_WIDTH {
                         let mid = (inner[0] + inner[1]) / 2;
                         let s0 = [inner[0], mid - 10];
                         let s1 = [mid + 10, inner[1]];
@@ -2286,7 +2315,7 @@ pub fn build_ground_facade(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundP
                         let d1 = if z.door_mid >= mid { z.door_mid.clamp(s1[0] + 28, s1[1] - 28) } else { (s1[0] + s1[1]) / 2 };
                         vec![(s0, d0), (s1, d1)]
                     } else {
-                        vec![(inner, z.door_mid.clamp(inner[0] + 26, inner[1] - 26))]
+                        vec![(inner, shop_door(z.a, z.door_mid))]
                     };
 
                     for (sub_i, (span, door_mid)) in sub_zones.into_iter().enumerate() {
@@ -2399,11 +2428,7 @@ pub fn build_ground_facade(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundP
                     if !active || plan.seam_on(side_idx) {
                         continue;
                     }
-                    let ref_floor = if side_idx == LEFT {
-                        gp.zones.first().map_or(gp.lobby, |z| z.floor)
-                    } else {
-                        gp.zones.last().map_or(gp.lobby, |z| z.floor)
-                    };
+                    let (ref_floor, is_cafe) = gp.side_shop(side_idx);
                     let front_span = (shop_back - corner_pier - 20).max(0);
                     let n_front = ((front_span + 18) / 94).clamp(1, 3);
                     let pier = if n_front >= 2 { 18 } else { 12 };
@@ -2715,17 +2740,12 @@ fn build_explicit_side_ground(
     belt_top: i16,
 ) {
     let head_cap = belt_top - 20;
-    let is_cafe = gp.trade == HouseTrade::Cafe;
     let dark_plinth = site.dark_base();
     for (side_idx, active, wall_x, turn) in [(LEFT, plan.corner, 0.0f32, 6u8), (RIGHT, plan.right_street, f32::from(plan.w), 2u8)] {
         if !active || plan.seam_on(side_idx) {
             continue;
         }
-        let ref_floor = if side_idx == LEFT {
-            gp.zones.first().map_or(gp.lobby, |z| z.floor)
-        } else {
-            gp.zones.last().map_or(gp.lobby, |z| z.floor)
-        };
+        let (ref_floor, is_cafe) = gp.side_shop(side_idx);
         match choices.ground.side_ground {
             SideGround::Auto => {}
             SideGround::Plain => {

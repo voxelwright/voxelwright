@@ -52,12 +52,12 @@ struct CommPlan {
     choices: HouseChoices,
 }
 
-fn plan_of(site: &Site) -> CommPlan {
+fn plan_of(site: &Site, shops: Option<[HouseTrade; 2]>) -> Option<CommPlan> {
     let choices = HouseChoices::resolve(site);
     let (w, d) = (site.width, site.depth);
     let corner = site.on_street(LEFT);
     let (door, stair) = common::layout_stair_for(site, &choices, w, d, corner);
-    let ground = common::plan_ground(site, &choices, w, stair, door);
+    let ground = common::plan_ground_with_shops(site, &choices, w, stair, door, shops);
     let upper = common::plan_upper_layout(site, &choices, w, d, corner, stair, door);
 
     let max_front = round4(site.ground_between(FRONT, 0.0, f32::from(w))[1]);
@@ -88,14 +88,55 @@ fn plan_of(site: &Site) -> CommPlan {
         parapet: common::effective_parapet(&choices, site),
         wing_seams: site.extras.wing_seams,
     };
-    CommPlan { plan, ground, upper, choices }
+    if let Some(shops) = shops {
+        // A garage opening would lead into shop fittings. Beyond 16 m the last side
+        // display can cut across the café prep partition (420 q from the front).
+        for (side, trade) in [LEFT, RIGHT].into_iter().zip(shops) {
+            if site.on_street(side) && !plan.seam_on(side) {
+                match choices.ground.side_ground {
+                    SideGround::Garages => return None,
+                    SideGround::Auto | SideGround::Shop if trade == HouseTrade::Cafe && d > 640 => return None,
+                    _ => {}
+                }
+            }
+        }
+        // Reserve depth for the stair flights and headroom for the display, sign and belt.
+        // A narrow flank loses fittings. A wide one gets two doors into a single room.
+        if plan.seam_on(FRONT) || d < 400 || plan.first() - max_front.max(max_zone) < 148
+            || ground.zones.len() != 2
+            || ground.zones.iter().any(|z| !(170..common::SPLIT_SHOP_WIDTH).contains(&(z.a[1] - z.a[0])))
+        {
+            return None;
+        }
+    }
+    Some(CommPlan { plan, ground, upper, choices })
+}
+
+impl House {
+    /// Build two shops in increasing order along the site's front, one each side of the residential stair.
+    /// Accepts grocery and café uses on a commercial brick site. Returns None unless both
+    /// stair flanks fit single-door shops. This input is local to this build, outside the site record.
+    pub fn brick_with_shops(site: &Site, shops: [HouseTrade; 2]) -> Option<Self> {
+        let retail = |t| matches!(t, HouseTrade::Cafe | HouseTrade::Grocery);
+        if site.house_style() != HouseStyle::BrickCommercial || !site.on_street(FRONT) || site.floors == 0
+            || !HouseTrade::from_u8(site.trade).is_some_and(retail) || !shops.into_iter().all(retail)
+        {
+            return None;
+        }
+        build(site, Some(shops))
+    }
 }
 
 pub fn house(site: &Site) -> House {
+    build(site, None).expect("default commercial plan accepts every site")
+}
+
+fn build(site: &Site, shops: Option<[HouseTrade; 2]>) -> Option<House> {
     let p = paint(site);
     let right = site.on_street(RIGHT) && !site.on_street(LEFT);
     let site = &if right { site.mirrored() } else { site.clone() };
-    let cp = plan_of(site);
+    let shops = shops.map(|[a, b]| if right { [b, a] } else { [a, b] });
+    let cp = plan_of(site, shops)?;
     let plan = &cp.plan;
     let choices = &cp.choices;
     let mut b = Builder::default();
@@ -128,5 +169,5 @@ pub fn house(site: &Site) -> House {
     let dig_y = common::dig_level(site, lowest);
     let front_clear = if cp.upper.bay_mode != EffectiveBay::None || cp.upper.has_turret || cp.ground.trade == HouseTrade::Stoop || cp.ground.garage_stoop { 100 } else { 80 };
     let side_clear = if cp.upper.bay_mode != EffectiveBay::None || cp.upper.has_turret { 72 } else { 48 };
-    common::finish_house(b, site, plan, right, dig_y, front_clear, side_clear)
+    Some(common::finish_house(b, site, plan, right, dig_y, front_clear, side_clear))
 }
