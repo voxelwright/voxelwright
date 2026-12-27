@@ -3,19 +3,29 @@
 //! where somebody can walk from there to a kerb (#2580). Everything else about it stays closed.
 use super::occupied::{rules, stage};
 use super::*;
-use admission::{Candidate, SurveyTile};
+use admission::{Around, Candidate, Streets, SurveyTile};
 use building_rules::{PlanRecord, encode_plans, outline};
 
 const EAVE: i32 = 260;
 /// The house of every lot here: its front is at z 250, behind five metres of garden and a pavement from 150 to 200.
 const HOUSE: [i32; 4] = [220, 250, 380, 400];
 
+const SIDE: i32 = 640;
+/// The road of `street`, before every house here.
+const FRONT: &str = "public -5000 75 5000 75 75 100";
+
 struct Lot {
-    /// Corners and flags of the first building, then of a neighbour.
+    /// Corners and flags of the first building, then the neighbours.
     house: Vec<[i32; 3]>,
-    beside: Option<[i32; 4]>,
+    beside: Vec<[i32; 4]>,
     class: fn(i32, i32) -> u8,
     ground: fn(i32, i32) -> i32,
+    streets: Vec<&'static str>,
+    /// Where one corner of the nine tiles lies, and those that the release does not have.
+    corner: [i32; 2],
+    missing: Vec<[i32; 2]>,
+    /// A surveyed kerb along x at this z, with the pavement on the far side.
+    kerb: Option<i32>,
 }
 
 fn street(_: i32, z: i32) -> u8 {
@@ -28,21 +38,37 @@ fn ring([x0, z0, x1, z1]: [i32; 4], front: i32) -> Vec<[i32; 3]> {
 
 impl Lot {
     fn plain() -> Self {
-        Self { house: ring(HOUSE, 1), beside: None, class: street, ground: |_, _| 140 }
+        Self { house: ring(HOUSE, 1), beside: vec![], class: street, ground: |_, _| 140, streets: vec![FRONT], corner: [0, 0], missing: vec![], kerb: None }
     }
 
+    /// The tile with the front of the house.
     fn tile(&self) -> Vec<u8> {
+        self.tile_at([0, 0])
+    }
+
+    /// Whether a tile has a part of an outline.
+    fn held(&self, at: [i32; 2], outline: &[[i32; 3]]) -> bool {
+        (0..2).all(|i| {
+            let from = self.corner[i] + at[i] * SIDE;
+            outline.iter().any(|v| v[i] < from + SIDE) && outline.iter().any(|v| v[i] > from)
+        })
+    }
+
+    /// Everything is written in world cells. A tile has the outlines that it holds a part of, the house first.
+    fn tile_at(&self, at: [i32; 2]) -> Vec<u8> {
         let (gw, tw) = (65, 128);
+        let [ox, oz] = [0, 1].map(|i| self.corner[i] + at[i] * SIDE);
         let mut rings = vec![self.house.clone()];
-        rings.extend(self.beside.map(|b| ring(b, 3)));
+        rings.extend(self.beside.iter().map(|&b| ring(b, 3)));
+        rings.retain(|r| self.held(at, r));
         let verts: usize = rings.iter().map(Vec::len).sum();
         let mut raw = Vec::new();
         let mut put = |v: &[i32]| v.iter().for_each(|n| raw.extend(n.to_le_bytes()));
-        put(&[0x3159_4142, 0, 0, 640, 10, gw, 0, 0, 5, tw, 0, 0, rings.len() as i32, verts as i32, 0, 0]);
+        put(&[0x3159_4142, 0, 0, 640, 10, gw, ox, oz, 5, tw, ox, oz, rings.len() as i32, verts as i32, 0, 0]);
         for (z, x) in (0..gw).flat_map(|z| (0..gw).map(move |x| (z * 10, x * 10))) {
-            raw.extend(((self.ground)(x, z) as i16).to_le_bytes());
+            raw.extend(((self.ground)(ox + x, oz + z) as i16).to_le_bytes());
         }
-        let cells = || (0..tw * tw).map(|k| (k % tw * 5 + 2, k / tw * 5 + 2));
+        let cells = || (0..tw * tw).map(|k| (ox + k % tw * 5 + 2, oz + k / tw * 5 + 2));
         let within = |x: i32, z: i32, r: &[[i32; 3]]| {
             let [xs, zs] = [0, 1].map(|i| r.iter().map(move |v| v[i]));
             (xs.clone().min() <= Some(x) && Some(x) < xs.max()) && (zs.clone().min() <= Some(z) && Some(z) < zs.max())
@@ -67,17 +93,42 @@ impl Lot {
     }
 
     fn fit(&self) -> Result<Candidate, &'static str> {
+        self.search(true)
+    }
+
+    fn search(&self, only_here: bool) -> Result<Candidate, &'static str> {
         reset();
-        let tile = SurveyTile::read(&self.tile()).unwrap();
-        let b = &tile.0.buildings[0];
+        if let Some(z) = self.kerb {
+            assert_eq!(take_kerbs(&[(false, vec![[-600, z], [1200, z]])]), 1);
+        }
+        let steps = (-1..=1).flat_map(|k| (-1..=1).map(move |i| [i, k]));
+        let tiles: Vec<_> = steps
+            .filter(|at| !self.missing.contains(at))
+            .map(|at| (at, SurveyTile::read(&self.tile_at(at)).unwrap()))
+            .collect();
+        let copies: Vec<_> = tiles.iter().filter(|(at, _)| self.held(*at, &self.house)).map(|(_, t)| (t, 0)).collect();
+        let b = &copies[0].0.0.buildings[0];
         let key = crate::houses::record::key(b.low, b.high);
-        assert_eq!(tile.fit(key, 0, EAVE).err(), Some("footprint"), "the street search opened a wall on open ground");
-        let found = tile.fit_doorless(key, 0, EAVE);
+        if only_here {
+            for (tile, row) in &copies {
+                assert!(tile.fit(key, *row, EAVE).is_err(), "the street search opened a wall on open ground");
+            }
+        }
+        let streets = Streets::read(&format!("STREETS 1 {}\n{}", self.streets.len(), self.streets.join("\n"))).unwrap();
+        let around = Around { tiles: tiles.iter().map(|(_, t)| t).collect(), streets: &streets };
+        let found = SurveyTile::fit_copies(key, EAVE, &copies, Some(&around));
         if let Ok(c) = &found {
-            tile.placement(0, &c.row).unwrap_or_else(|why| panic!("a tile loses the door: {why}"));
-            let last = *c.way.last().unwrap();
+            for (tile, row) in &copies {
+                tile.placement(*row, &c.row).unwrap_or_else(|why| panic!("a tile loses the door: {why}"));
+            }
             assert_eq!(c.way[0], c.approach);
-            assert_eq!(tile.0.surface(last[0], last[1]).0 & 7, PAVEMENT, "the walk stops at {last:?}, short of the street");
+            let class = |[x, z]: [i32; 2]| tiles.iter().find(|(_, t)| t.0.holds(x, z)).map(|(_, t)| t.drawn(None, x, z).0);
+            for p in &c.way {
+                assert!((-3..=3).all(|k| (-3..=3).all(|i| class([p[0] + i, p[1] + k]).is_some())), "{p:?} is off the survey");
+            }
+            let last = *c.way.last().unwrap();
+            assert_eq!(class(last), Some(PAVEMENT), "the walk stops at {last:?}, short of the street");
+            assert!((1..=7).any(|n| [[n, 0], [-n, 0], [0, n], [0, -n]].iter().any(|d| class([last[0] + d[0], last[1] + d[1]]) == Some(ROAD))));
         }
         found
     }
@@ -201,7 +252,7 @@ fn a_yard_with_no_way_to_a_street_gets_no_door() {
         }),
         ("a paved court without a road", Lot { class: |_, z| if (150..200).contains(&z) { PAVEMENT } else { YARD }, ..Lot::plain() }),
         ("a bank", Lot { ground: |_, z| if z < 220 { 110 } else { 140 }, ..Lot::plain() }),
-        ("a wall right in front", Lot { beside: Some([100, 205, 500, 235]), ..Lot::plain() }),
+        ("a wall right in front", Lot { beside: vec![[100, 205, 500, 235]], ..Lot::plain() }),
     ];
     for (what, lot) in closed {
         let got = lot.fit();
@@ -223,7 +274,7 @@ fn a_neighbours_garden_is_no_way_out() {
     let class = |x: i32, z: i32| if (210..225).contains(&z) && !(480..540).contains(&x) { WATER_HERE } else { street(x, z) };
     let alone = Lot { class, ..Lot::plain() };
     assert!(alone.fit().is_ok(), "with nobody next door this is one garden");
-    let lot = Lot { beside: Some([400, 250, 600, 400]), class, ..Lot::plain() };
+    let lot = Lot { beside: vec![[400, 250, 600, 400]], class, ..Lot::plain() };
     assert_eq!(lot.fit().err(), Some("no-way-to-street"));
     reset();
 }
@@ -234,6 +285,7 @@ fn a_door_takes_the_side_that_is_nearest_a_street() {
     let lot = Lot {
         house: vec![[220, 250, 1], [320, 250, 1], [320, 420, 1], [220, 420, 1 | 4]],
         class: |x, z| if x > 560 { ROAD } else if x > 520 { PAVEMENT } else { street(x, z) },
+        streets: vec![FRONT, "public 640 160 640 5000 80 100"],
         ..Lot::plain()
     };
     let c = lot.fit().expect("the front takes a door");
@@ -246,11 +298,11 @@ fn a_street_wall_keeps_every_other_wall_shut() {
     let lot = Lot::plain();
     let yard = lot.fit().unwrap();
     // The same house with its front on the street. A door marked in the side would be a yard door.
-    let raw = Lot { house: ring(HOUSE, 3), ..Lot::plain() }.tile();
-    let tile = SurveyTile::read(&raw).unwrap();
+    let front = Lot { house: ring(HOUSE, 3), ..Lot::plain() };
+    assert_eq!(front.search(false).err(), Some("no-wall"));
+    let tile = SurveyTile::read(&front.tile()).unwrap();
     let b = &tile.0.buildings[0];
     let own = &tile.0.verts[b.first..b.first + b.count];
-    assert_eq!(tile.fit_doorless(yard.row.key, 0, EAVE).err(), Some("no-wall"));
     let row = PlanRecord { outline: outline(own), core: Some([222, 320]), ..yard.row };
     assert_ne!(plan::fit(b, own, 140, EAVE, row.core).map(|p| p.entrance().0), Some(3));
     // And an old kind of record cannot open a yard: a stair centre, or none at all.
@@ -343,4 +395,96 @@ fn a_lawn_is_a_way_to_the_street() {
         walk(&c.way.iter().rev().copied().chain(c.route[..3].iter().copied()).collect::<Vec<_>>(), 141);
     }
     reset();
+}
+
+#[test]
+fn a_seam_between_the_house_and_the_street_changes_nothing() {
+    let whole = Lot::plain().fit().unwrap();
+    // The tiles meet at z 220, in the garden. One has the house and the other the street.
+    let corner = [0, 220 - SIDE];
+    let split = Lot { corner, ..Lot::plain() };
+    let c = split.fit().expect("the same garden in two tiles");
+    assert_eq!((c.row, &c.floors, c.approach, c.route), (whole.row, &whole.floors, whole.approach, whole.route));
+    assert_eq!(c.way, whole.way);
+    // Without the tile of the street nobody knows what lies past the seam.
+    let cut = Lot { corner, missing: vec![[0, 0]], ..Lot::plain() };
+    assert_eq!(cut.fit().err(), Some("survey-edge"));
+    reset();
+}
+
+/// A second public street behind the house, 1 m further from it than the one in front.
+fn both_sides(x: i32, z: i32) -> u8 {
+    if z >= 530 { ROAD } else if z >= 480 { PAVEMENT } else { street(x, z) }
+}
+
+#[test]
+fn a_street_behind_does_not_hide_a_nearer_one_past_the_seam() {
+    let streets = vec![FRONT, "public -5000 600 5000 600 70 100"];
+    let corner = [0, 220 - SIDE];
+    let lot = |missing| Lot { class: both_sides, streets: streets.clone(), corner, missing, ..Lot::plain() };
+    let c = lot(vec![]).fit().unwrap();
+    assert!((250..253).contains(&c.route[0][1]), "the door is at {:?}", c.route[0]);
+    assert_eq!(lot(vec![[0, 0]]).fit().err(), Some("survey-edge"), "the way round the back was taken for the shortest");
+    reset();
+}
+
+#[test]
+fn the_gap_between_two_houses_of_the_next_street_is_theirs() {
+    // Only the back wall looks on open ground, straight at a gap of six metres that leads to the next street.
+    let mut house = ring(HOUSE, 0);
+    house[1][2] = 0;
+    house[3][2] = 4;
+    let class: fn(i32, i32) -> u8 = |_, z| if z >= 650 { ROAD } else if z >= 600 { PAVEMENT } else { YARD };
+    let lot = |beside| Lot { house: house.clone(), beside, class, streets: vec!["public -5000 725 5000 725 75 100"], ..Lot::plain() };
+    let c = lot(vec![]).fit().expect("one open yard down to the street");
+    assert!((397..401).contains(&c.route[0][1]), "the door is at {:?}", c.route[0]);
+    assert_eq!(lot(vec![[100, 450, 270, 600], [330, 450, 500, 600]]).fit().err(), Some("no-way-to-street"));
+    reset();
+}
+
+#[test]
+fn an_aisle_behind_the_house_is_no_street() {
+    // It is nearer than the street, and the bake gives it a paved rim as well.
+    let class: fn(i32, i32) -> u8 = |x, z| if z >= 470 { ROAD } else if z >= 440 { PAVEMENT } else { street(x, z) };
+    let lot = |aisle, class: fn(i32, i32) -> u8| Lot { class, streets: vec![FRONT, aisle], ..Lot::plain() };
+    let c = lot("private -5000 490 5000 490 20 115", class).fit().unwrap();
+    assert!((250..253).contains(&c.route[0][1]), "the door is at {:?}", c.route[0]);
+    let c = lot("public -5000 490 5000 490 20 115", class).fit().unwrap();
+    assert!((397..401).contains(&c.route[0][1]), "a public street there is nearer, not {:?}", c.route[0]);
+    // With the aisle alone there is no way out, and a road that the graph does not know is not public either.
+    let only: fn(i32, i32) -> u8 = |_, z| if z >= 470 { ROAD } else if z >= 440 { PAVEMENT } else { YARD };
+    assert_eq!(lot("private -5000 490 5000 490 20 115", only).fit().err(), Some("no-way-to-street"));
+    assert_eq!(lot("public -5000 900 5000 900 20 115", only).fit().err(), Some("no-way-to-street"));
+    reset();
+}
+
+#[test]
+fn a_walk_above_the_road_is_no_kerb() {
+    // The pavement ends at a retaining wall, three metres over the road.
+    let lot = Lot { ground: |_, z| if z < 150 { 110 } else { 140 }, ..Lot::plain() };
+    assert_eq!(lot.fit().err(), Some("no-way-to-street"));
+    reset();
+}
+
+#[test]
+fn the_walk_ends_at_the_surveyed_kerb() {
+    // The bake has the road up to z 150. The survey puts the kerb a metre nearer, and the game draws that.
+    let raw = Lot::plain().fit().unwrap();
+    let c = Lot { kerb: Some(160), ..Lot::plain() }.fit().unwrap();
+    let [was, now] = [&raw, &c].map(|c| c.way.last().unwrap()[1]);
+    assert!((153..=157).contains(&was) && (163..=167).contains(&now), "{was} {now}");
+    reset();
+}
+
+#[test]
+fn a_street_list_is_whole_or_nothing() {
+    let read = |text: &str| Streets::read(text).is_some();
+    assert!(read("STREETS 1 1\npublic 0 0 9 0 48 115\n") && read("STREETS 1 0\n"));
+    for bad in [
+        "", "STREETS 2 0\n", "STREETS 1 2\npublic 0 0 9 0 48 115\n", "STREETS 1 1\nservice 0 0 9 0 48 115\n",
+        "STREETS 1 1\npublic 0 0 9 0 48\n", "STREETS 1 1\npublic 0 0 9 0 48 115 7\n", "STREETS 1 1\npublic 0 0 9 0 48 20\n",
+        "STREETS 1 1\npublic 0 0 9 x 48 115\n",
+    ] {
+        assert!(!read(bad), "{bad:?}");
+    }
 }
