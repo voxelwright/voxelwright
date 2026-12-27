@@ -90,6 +90,7 @@ When someone joins it prints `Ada (v4034f0e55) joined`, and `left` when they go.
 - the hour and the weather (in a `.sky.json` file named after it), so the day goes on where it was;
 - any realms (`world.realms/`) and the finer looks of living things (`world.fine/`);
 - reports from pages (`world.log.reports.jsonl`);
+- which release it was made on, if that release has rebuilt buildings (`world.log.release.json`, and one beside each realm's file);
 - the city's pieces (`world.releases/`), about 18 MB at first and more as people walk further.
 
 `--release-cache` and `--reports` put the last two elsewhere. A flag given at start wins over a setting an admin changed. If `world.log.door.json` is there but can't be read, the server stops rather than write over its bans.
@@ -101,6 +102,32 @@ When someone joins it prints `Ada (v4034f0e55) joined`, and `left` when they go.
 **Its phrase.** The master gives the server three words that find it. They stay the same while the server keeps its `world.log.door.json` and the master keeps its `--phrase-key-file`.
 
 **Changing its version.** Put the new version in place, then send the running server a signal, and whatever starts it again (systemd's `Restart=always`) starts the new one. `SIGHUP` ends it once nobody is playing. `SIGUSR2` tells the players and ends it after `--leave-wait` seconds, or as soon as they have left. However it is told to stop, it puts what the world holds into its files first.
+
+### Rebuilt buildings
+
+A release whose buildings were rebuilt ([how it is staged](/sf-release)) moves walls and floors. Changes made in one such city do not fit another, so a world on one stays on it. This holds for `server.mjs` and `serve.mjs`, and for each realm as well as the world. Ordinary releases and the generated town write no such record and open their files as before.
+
+- **A new or empty world** gets `world.log.release.json` before any change is kept. It holds the release's SHA-256 digest, which covers the survey, the building rules and the skyline.
+- **The server stops at start**, names the file and changes nothing if any file it would open:
+    - was made on another release, including when you go back to an ordinary one;
+    - holds changes and names no release, while this release has rebuilt buildings;
+    - has a record that cannot be read.
+- **One realm's file stops the whole server.** Take that file out of `world.realms/`, with its record, to start without it. A realm changed on disk while the server runs is refused when someone next wakes it (`409`), and the others go on.
+
+**To move to a rebuilt release,** stop the server, copy everything named after the world, then start with a new file:
+
+```sh
+cp -a /srv/voxelwright /srv/voxelwright-before
+node engine/server.mjs --world /srv/voxelwright-rebuilt/world.log --release /srv/rebuilt-city
+```
+
+Give `--realms` a new folder too if you set it. The new world starts with nothing done to it. It also has its own door file, so it gets a new phrase, and you set its password, bans and admin settings again. There is no way to carry changes from one city to the other.
+
+**To go back,** stop the server and start it with the old `--world` file and the old release. Keep a folder with each release you may go back to: the address of the game's `current.json` names only the newest, and `world.releases/` is not a release folder.
+
+**To restore a copy,** put each `.log` back together with its `.release.json`, and its `.anchors.json` if it has one. A realm taken out keeps them in `world.realms/gone/`, so rename them all alike. Do not write a record by hand to get past a refusal: the changes would land in the wrong places.
+
+**If the server follows an address,** a new rebuilt release there stops it at its next restart, and `Restart=always` tries again until you give it a new file or the old release.
 
 ### Every flag
 

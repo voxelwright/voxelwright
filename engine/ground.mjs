@@ -109,8 +109,11 @@ export async function ground(where, { cache = CACHE, arrive = null } = {}) {
   if (said.rulesSha256 && createHash('sha256').update(rules).digest('hex') !== said.rulesSha256) {
     throw Error(`place rules do not match release ${release}`)
   }
+  const buildings = await rebuilt({ said, release, pointer, read })
   const realm = JSON.parse(readFileSync(join(here, 'sf', 'realm.json'), 'utf8'))
   return {
+    /** The release again if its buildings were rebuilt, checked, else null: a world made on it is replayed on no other (serve/world-file.mjs `bindRelease`). */
+    buildings,
     release, pointer, bytes, read, passed, heroes, squares, marks, kerbs, bridges, landmarks, tunnels, rules, map: mapBin, remote, cache, fetchOnce,
     /** An object the release lists, by its path in the manifest, checked (page/bay.ts `listed`), where this process reads an address's release itself: null till then. */
     listed: null,
@@ -134,6 +137,21 @@ export async function ground(where, { cache = CACHE, arrive = null } = {}) {
       return answer?.ok ? Buffer.from(await answer.arrayBuffer()) : null
     },
   }
+}
+
+/**
+ * The identity of a release with rebuilt buildings (sf/building-release.mjs): its digest, which its manifest has and
+ * which covers the survey, the rules and the skyline. Null for a release that says nothing of them, whose manifest is
+ * read by whoever needs it, as before. Throws where one says it and the rest does not agree (page/bay/manifest.ts too).
+ */
+async function rebuilt({ said, release, pointer, read }) {
+  const answer = await read(new URL(said.manifest ?? '', pointer)), body = answer.ok ? Buffer.from(await answer.arrayBuffer()) : Buffer.alloc(0)
+  if (said.buildings === undefined && !body.includes('"buildings"')) return null
+  if (createHash('sha256').update(body).digest('hex') !== release) throw new Error(`the manifest is not release ${release}`)
+  const { buildings } = JSON.parse(body.toString('utf8'))
+  if (said.buildings === undefined && buildings === undefined) return null
+  if (said.buildings !== 1 || buildings?.version !== 1 || !/^[0-9a-f]{64}$/.test(said.rulesSha256 ?? '') || buildings.rulesSha256 !== said.rulesSha256) throw new Error(`the buildings do not match release ${release}`)
+  return release
 }
 
 /** Lets go of an address's other releases kept in `cache`: for a server that has the folder to itself (server.mjs) and follows a site from one to the next. */

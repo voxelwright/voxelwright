@@ -2,7 +2,8 @@
 // there is of what people did to a world, so it is never written over: what is to be the file is written beside it,
 // seen onto the disk, and only then takes its name. A server killed at any moment, or out of room, has the old or the new.
 
-import { closeSync, existsSync, fchmodSync, fstatSync, fsyncSync, openSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs'
+import { closeSync, existsSync, fchmodSync, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs'
+import { dirname } from 'node:path'
 import { ECHO, LOG, kept } from './protocol.mjs'
 
 /** What the file is written to while it is written anew. */
@@ -32,6 +33,46 @@ export function takePlace(made, file, tail = Buffer.alloc(0), size = undefined) 
 export function rewrite(file, bytes) {
   const part = partOf(file)
   try { writeFileSync(part, bytes); takePlace(part, file, undefined, bytes.length) } catch (e) { rmSync(part, { force: true }); throw e }
+}
+
+/** Where it is written which release's rebuilt buildings a world's file was made on. An ordinary world has none. */
+export const releaseOf = (file) => `${file}.release.json`
+
+/** A world's file that may not be opened on this release: `why` says it without the file's place, for whoever asked from a page. */
+class NotOfRelease extends Error {
+  constructor(file, why) { super(`${file}: ${why}. Nothing of it was changed. See "Rebuilt buildings" in guide/hosting.md`); this.why = `this world is not opened: ${why}` }
+}
+
+/** The release a world's file is bound to, or null. */
+function boundTo(file) {
+  let is
+  try { is = readFileSync(releaseOf(file), 'utf8') } catch (e) { if (e.code === 'ENOENT') return null; throw new NotOfRelease(file, `its .release.json cannot be read (${e.code})`) }
+  try { is = JSON.parse(is) } catch { is = null }
+  if (is?.version !== 1 || !/^[0-9a-f]{64}$/.test(is.release)) throw new NotOfRelease(file, 'its .release.json cannot be read')
+  return is.release
+}
+
+/**
+ * Binds worlds' files to the release this server stands on (#2580), before anything reads, tidies or writes them. What is
+ * in a file was done to one city: replayed on other buildings, its holes and walls are in the wrong places. `release` is
+ * the one whose buildings were rebuilt (ground.mjs `buildings`), or null for an ordinary city or the town. A new or empty
+ * world is bound to it; one bound to another, or one with something in it that names none, throws. All are looked at
+ * before any is bound, so a refusal writes nothing. With no release and no mark, nothing is done.
+ */
+export function bindRelease(files, release) {
+  const fresh = []
+  for (const file of files) {
+    const bound = boundTo(file)
+    if (bound === release) continue
+    if (bound) throw new NotOfRelease(file, `it was made on release ${bound.slice(0, 12)}, and this server stands on ${release ? `release ${release.slice(0, 12)}` : 'a city without its buildings'}`)
+    // (What heals in a world is kept beside it, and is put back into the city as the file is.)
+    if ([file, `${file}.anchors.json`].some((f) => existsSync(f) && statSync(f).size)) throw new NotOfRelease(file, `it holds changes and names no release, and this server stands on the rebuilt buildings of release ${release.slice(0, 12)}`)
+    fresh.push(file)
+  }
+  for (const file of fresh) {
+    mkdirSync(dirname(file), { recursive: true })
+    rewrite(releaseOf(file), Buffer.from(`${JSON.stringify({ version: 1, release })}\n`))
+  }
 }
 
 /** The frame at a place in a file: {end, kind, is: what `kept` has of it}, or null if there is none that can be read. */

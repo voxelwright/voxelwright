@@ -396,7 +396,8 @@ An edit is saved as plain cells. Replayed in a city with other buildings, a seal
 - `buildingRelease()` in `bay.ts` answers for the page, or for the shared world it joined. `requireSameBuildings` compares before the first edit, look, clock or game rule changes. A refusal says which city the link came from and leaves the link in the address bar.
 - Worlds without `buildings` still write and read `v1`, byte for byte. Older pages refuse `v2`.
 - Capture also stops if the release cannot be read, or if `reloadRules` replaced the rules on the open page of a rebuilt release. Load the page again.
-- **Not covered:** a server's world file holds no release, so give a changed city a new file. A trial staged with `--houses` alone, or rules reloaded onto the original city, changes buildings without changing the release. A core that places the same rules differently also keeps the digest.
+- A server binds each world's file to a rebuilt release and refuses it on any other. [Hosting](/hosting#rebuilt-buildings) has the new file, the backup and the way back.
+- **Not covered:** a trial staged with `--houses` alone, or rules reloaded onto the original city, changes buildings without changing the release. A core that places the same rules differently also keeps the digest.
 
 Check with `npm --prefix engine run check -- --only snapshot-buildings,stream-packs,client-security`.
 

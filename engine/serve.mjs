@@ -36,6 +36,7 @@ import {
   frame, recorded, changed,
 } from './serve/protocol.mjs'
 import { createWorldHost } from './serve/world-host.mjs'
+import { bindRelease, releaseOf } from './serve/world-file.mjs'
 import { loaderMarkup } from './sf/loading-page.mjs'
 
 const root = dirname(fileURLToPath(import.meta.url))
@@ -292,6 +293,18 @@ const IDLE = Number(arg('idle', '300'))
 const SKY = arg('sky', '') ? JSON.parse(arg('sky', '')) : null
 const REALMS_MOST = 64, AWAKE_MOST = 16
 const realms = new Map()
+/** The files this server opens, by realm: home's, then what its folder has. */
+const kept = new Map()
+if (worldFile || realmsDir) {
+  kept.set(HOME, worldFile || join(realmsDir, `${HOME}.log`))
+  if (existsSync(realmsDir)) for (const name of readdirSync(realmsDir).sort()) {
+    const id = name.replace(/\.log$/, '')
+    if (name.endsWith('.log') && ID.test(id) && !kept.has(id) && kept.size < REALMS_MOST) kept.set(id, join(realmsDir, name))
+  }
+}
+/** Throws where a world's file was made on other buildings than these (serve/world-file.mjs): asked of all of them before any is read, and of each as it is made or woken. */
+const bind = (...files) => bindRelease(files, ground?.buildings ?? null)
+try { bind(...kept.values()) } catch (e) { console.error(e.message); process.exit(1) }
 function recordOf(f) {
   let rec = { name: '', about: '' }
   if (!existsSync(f)) return rec
@@ -383,12 +396,7 @@ const { open } = createWorldHost({
 
 if (worldFile || realmsDir) {
   activeBuild = coreOnDisk()
-  const home = worldFile || join(realmsDir, `${HOME}.log`)
-  realms.set(HOME, { id: HOME, file: home, record: recordOf(home), world: null, used: Date.now() })
-  if (existsSync(realmsDir)) for (const name of readdirSync(realmsDir).sort()) {
-    const id = name.replace(/\.log$/, '')
-    if (name.endsWith('.log') && ID.test(id) && !realms.has(id) && realms.size < REALMS_MOST) realms.set(id, { id, file: join(realmsDir, name), record: recordOf(join(realmsDir, name)), world: null, used: 0 })
-  }
+  for (const [id, file] of kept) realms.set(id, { id, file, record: recordOf(file), world: null, used: id === HOME ? Date.now() : 0 })
   realms.get(HOME).world = open(realms.get(HOME))
   setInterval(() => { for (const r of realms.values()) if (r.world?.idle && Date.now() - r.used > IDLE * 1000) rest(r) }, Math.min(10_000, IDLE * 250)).unref()
 }
@@ -417,6 +425,7 @@ async function awake(r) {
     if (realms.get(r.id) !== r) return null
     if (r.world && !r.world.dead) return r.world
     if ([...realms.values()].filter(o => o.world).length >= AWAKE_MOST) return null
+    bind(r.file)
     return (r.world = open(r))
   }
   const waking = coreLooking.then(start, start)
@@ -441,6 +450,7 @@ async function found(req, res) {
   const f = join(realmsDir, `${id}.log`)
   if (existsSync(f)) return send(res, 409, 'a file of that name is already there')
   mkdirSync(realmsDir, { recursive: true })
+  try { bind(f) } catch (e) { if (!e.why) throw e; console.error(e.message); return send(res, 409, e.why) }
   writeFileSync(f, frame(ECHO, 0, Buffer.from(JSON.stringify({ by: text(b.by, 24), realm: { about: '', ...rec } }))))
   realms.set(id, { id, file: f, record: recordOf(f), world: null, used: 0 })
   console.log(`the realm ${id} was made`)
@@ -454,6 +464,7 @@ async function remove(r, res) {
     const gone = join(dirname(r.file), 'gone', `${basename(r.file, '.log')}-${Date.now()}.log`)
     mkdirSync(dirname(gone), { recursive: true }); renameSync(r.file, gone)
     if (existsSync(anchorsFile(r.file))) renameSync(anchorsFile(r.file), anchorsFile(gone))
+    if (existsSync(releaseOf(r.file))) renameSync(releaseOf(r.file), releaseOf(gone))
   }
   console.log(`the realm ${r.id} was taken out`)
   send(res, 200, '{"gone":true}', TYPES['.json'])
@@ -552,7 +563,8 @@ const server = createServer((req, res) => {
     const fineAsked = /^\/world\/fine\/([0-9a-f]{64})$/.exec(route)
     if ((req.method === 'GET' || req.method === 'HEAD') && fineAsked) return fineSend(fineAsked[1], res, req.method === 'HEAD')
     return void done((async () => {
-      const world = await awake(realm)
+      let world
+      try { world = await awake(realm) } catch (e) { if (!e.why) throw e; console.error(e.message); return send(res, 409, e.why) }
       if (!world) return send(res, 503, 'too many realms are awake: try again in a while')
       if (req.method === 'GET' && route === '/world/ground') return await world.ground(res)
       if (req.method === 'GET' && route === '/world/stream') return world.stream(res, Number(url.searchParams.get('from') ?? 0) | 0, url.searchParams.get('packed') === '1')

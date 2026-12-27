@@ -124,6 +124,8 @@
     "node/": "A path inside an unpacked archive from scripts/packages.mjs, not in the checkout.",
     "page/core.wasm": "Build output in engine/ (npm run core), shipped in the server archive.",
     "world.log.door.json": "A file the server writes beside the host's world file.",
+    "world.log.release.json": "A file the server writes beside the world file on a release with rebuilt buildings.",
+    "world.realms/gone/": "A folder the server makes when a realm is taken out.",
     "world.log.people.json": "A file the server writes beside the host's world file.",
     "world.realms/": "A file the server writes beside the host's world file.",
     "world.fine/": "A file the server writes beside the host's world file.",
