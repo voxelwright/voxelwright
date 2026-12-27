@@ -68,6 +68,13 @@ if (!existsSync(wasmPath)) {
   process.exit(1)
 }
 
+for (const [flag, file] of [['--houses', housesPath], ['--traits', traitsPath]]) {
+  if (file && !existsSync(file)) {
+    console.error(`live-dev: ${flag} file missing: ${file}. Bake it once before starting the watcher.`)
+    process.exit(1)
+  }
+}
+
 const site = await overlay(distDir, ENGINE_DIR, {
   port,
   houses: housesPath,

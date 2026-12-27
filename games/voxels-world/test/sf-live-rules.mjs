@@ -1,8 +1,12 @@
 // Live SF rules need the game controller and a built core. Run with node games/voxels-world/test/sf-live-rules.mjs.
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createInterface } from 'node:readline'
+import { Readable } from 'node:stream'
 import { overlay } from '../../../engine/test/sf-overlay.mjs'
 import { placeRulesBin } from '../../../engine/sf/place-rules.mjs'
 
@@ -138,4 +142,40 @@ try {
     assert.deepEqual(await get('/__vw-live/rules.bin'), ordinary)
     console.log('  ok  cold and live rules preserve orders, reject failed replacements and allow explicit removal')
   } finally { await site.stop() }
+
+  // Exercise live-dev's directory watcher. An atomic replacement can preserve size and mtime.
+  const swap = bytes => {
+    writeFileSync(houses + '.tmp', bytes)
+    utimesSync(houses + '.tmp', 100, 100)
+    renameSync(houses + '.tmp', houses)
+  }
+  swap(ordered)
+  const dev = spawn(process.execPath, [
+    new URL('../../../engine/sf/live-dev.mjs', import.meta.url).pathname,
+    '--no-watch-ts', '--port', '0', '--dist', dist, '--houses', houses,
+  ], { timeout: 15000 })
+  const exit = once(dev, 'exit')
+  const line = async (input, pattern) => {
+    for await (const text of createInterface({ input })) if (pattern.test(text)) return text.match(pattern)[0]
+    assert.fail(`live-dev exited before ${pattern}`)
+  }
+  try {
+    const url = await line(dev.stdout, /http:\/\/127\.0\.0\.1:\d+/)
+    const events = await fetch(url + '/__vw-live/events', { signal: AbortSignal.timeout(10000) })
+    const failed = line(dev.stderr, /rules reload failed/)
+    swap(stale)
+    await failed
+    const revised = Buffer.from(ordered)
+    revised.set([1, 2, 1], lot.length + 5)
+    swap(revised)
+    const message = JSON.parse((await line(Readable.fromWeb(events.body), /^data: .*"kind":"rules".*/)).slice(6))
+    assert.equal(message.version, 1)
+    assert.equal(message.note, 'shops.hse1')
+    const response = await fetch(url + '/__vw-live/rules.bin?v=1')
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), Buffer.concat([placeRulesBin(), revised]))
+    console.log('  ok  watched replacements announce only the corrected order')
+  } finally {
+    dev.kill()
+    await exit
+  }
 } finally { rmSync(dist, { recursive: true, force: true }) }
