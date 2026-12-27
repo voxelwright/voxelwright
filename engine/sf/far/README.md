@@ -95,7 +95,7 @@ The two-metre ground cells use the same inland shorelines as the near bake. A ma
 
 A building selection ([the San Francisco release](../../../guide/sf-release.md#measured-towers-and-world-identity)) gives some towers measured tiers (`TWR1`) and others a crown of level and sloped planes (`CRN1`). Without the steps here their cells change up close and the far model keeps the lidar's old shape past 500 m. `towers.py` bakes the far tiles that go with a selection. `sf/build.mjs --buildings` merges them into the private release it makes.
 
-Run it from the repository root with the far bake's Python environment, Shapely 2, and the built core and Brotli Wasm modules. `$DIST` is a build of the survey release the selection names, which is only read. `$EXAMPLES` is the folder of debug examples in the Cargo target folder, where the first line builds the two readers. Give `--reader` only for a selection with `towers` and `--crowns-reader` only for one with `crowns`. `$OUT` must not exist yet. On a shared machine queue the bake with `node engine/heavy.mjs cpu`. PEAK
+Run it from the repository root with the far bake's Python environment, Shapely 2, and the built core and Brotli Wasm modules. `$DIST` is a build of the survey release the selection names, which is only read. `$EXAMPLES` is the folder of debug examples in the Cargo target folder, where the first line builds the two readers. Give `--reader` only for a selection with `towers` and `--crowns-reader` only for one with `crowns`. `$OUT` must not exist yet. On a shared machine queue the bake with `node engine/heavy.mjs cpu`. Baking 68 towers and 14 crowns took two minutes and 1.3 GB.
 
 ```sh
 cargo build --manifest-path engine/core/Cargo.toml --example building_rules --example crown_rules
