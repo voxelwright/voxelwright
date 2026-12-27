@@ -43,5 +43,5 @@ export function garageCity(dist) {
     for (let i = cx - 1; i <= cx + 1; i++) for (let j = cz - 1; j <= cz + 1; j++) { const t = level.tiles[i + '_' + j]; if (t) load('bay_load', readFileSync(join(dirname(manifestPath), t.path))) }
     return core
   }
-  return { payload, tileOf, cityAt }
+  return { payload, tileOf, cityAt, releaseNote }
 }
