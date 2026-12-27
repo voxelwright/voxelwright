@@ -73,32 +73,6 @@ const land = {
 }
 const SITE = { id: 'test', name: 'Test Body Shop', street: 'Test St', x: 100, z: 200, nx: -1, nz: 0, widthM: 9 }
 
-console.log('a narrow front beside a pavement post')
-{
-  const site = { ...SITE, widthM: 5.6 }
-  const beside = (offset) => ({
-    ...land,
-    world_kind(x, y, z) {
-      return x === 967 && z === 2000 - offset && y <= 430 ? 9 : land.world_kind(x, y, z)
-    },
-  })
-  for (const side of [-1, 1]) {
-    const street = beside(side * 3)
-    const bay = fitBay(site, street)
-    check(bay?.lane === 32 - side * 10 && bay.door.right - bay.door.left === 38,
-      'a 3.8 m door leaves the post beside the driveway')
-    if (bay) {
-      const solid = (...at) => !!street.world_kind(...at)
-      check(!wayIn(bay, solid, -14) && wayIn({ ...bay, lane: 32 }, solid, -14)?.why === 'blocked',
-        'the whole car can approach the shifted door where a centred approach hits the post')
-      check(bay.door.left >= 3 && bay.door.right <= 61, 'at least 30 cm of wall stands beyond both jambs')
-    }
-  }
-  check(!fitBay(site, beside(0)), 'no door when both approaches are blocked')
-  const wider = fitBay(site, beside(8))
-  check(wider?.lane === 27 && wider.door.right - wider.door.left === 42, 'a full-width door still takes priority')
-}
-
 console.log('the bay')
 let bay = null
 {
@@ -224,6 +198,32 @@ console.log('the garages of the city')
     for (let i = 0; i < w[1]; i++) { const [x0, x1, y0, y1, z0, z1, kind] = w.slice(2 + i * 7, 9 + i * 7); for (let y = y0; y < y1; y++) for (let z = z0; z < z1; z++) put(x0, x1, y, z, kind) }
     return (x, y, z) => { let k = null; for (const [x0, x1, kind] of at.get(y * 1e6 + z) ?? []) if (x >= x0 && x < x1) k = kind; return (k ?? world(x, y, z)) !== 0 }
   }
+
+  // A narrow front beside a pavement post.
+  const site = { ...SITE, widthM: 5.6 }
+  const beside = (offset) => ({
+    ...land,
+    world_kind(x, y, z) {
+      return x === 967 && z === 2000 - offset && y <= 430 ? 9 : land.world_kind(x, y, z)
+    },
+  })
+  for (const side of [-1, 1]) {
+    const street = beside(side * 3)
+    const bay = fitBay(site, street)
+    check(bay?.lane === 32 - side * 10 && bay.door.right - bay.door.left === 38,
+      'a 3.8 m door leaves the post beside the driveway')
+    if (bay) {
+      const solid = cut(street.world_kind, bayEdit(bay))
+      check(wayIn(bay, solid) === null && wayIn({ ...bay, lane: 32 }, solid, -14)?.why === 'blocked',
+        'the whole car can drive through the shifted door where a centred approach hits the post')
+      check(solid(967, 415, 2000 - side * 3), 'cutting the door leaves the post in place')
+      check(bay.door.left >= 3 && bay.door.right <= 61, 'each side keeps 30 cm for its jamb and wall')
+    }
+  }
+  check(!fitBay(site, beside(0)), 'no door when both approaches are blocked')
+  const wider = fitBay(site, beside(8))
+  check(wider?.lane === 27 && wider.door.right - wider.door.left === 42, 'a full-width door still takes priority')
+
   // Ground (concrete to 40 m) and a building 20 m deep and 20 wide behind a front at (px, pz) metres facing (nx, nz).
   const city = (px, pz, nx, nz, extra = () => 0) => (x, y, z) => {
     const e = extra(x, y, z)
