@@ -2,6 +2,7 @@
 // live WASM core hot-swap (`recore`), `globalThis.engine` public console/test API, `ownHold`,
 // `fine`/`beside` cell handover, and `playHooks` assembly extracted from `engine/page/main.ts`.
 import { behind } from './behind-loader.ts'
+import type { Neighborhood } from '../../../src/neighborhood.ts'
 import type { CompatHarness } from './compat-global.ts'
 import { actions } from '../../../../../engine/page/actions.ts'
 import { offscreen, pace, type Gpu } from '../../../../../engine/probe/gpu.ts'
@@ -263,6 +264,7 @@ export interface ToolsApiDeps {
   readonly mover: { postMessage(ask: Ask): void }
   readonly getMoverWorker?: () => Worker | null
   readonly getTileWorker?: () => Worker | null
+  readonly getNeighborhood?: () => Neighborhood | null
   readonly getFittings?: () => Fittings | null
   readonly refreshLandmarkLamps?: () => void
   readonly afterDissolve: Promise<void>
@@ -345,7 +347,7 @@ export interface ToolsApiController {
 
 /** Reload the page, sector workers and foot shadow together. Loose bodies stay in the mover. */
 export function createRecore(deps: Pick<ToolsApiDeps,
-  'getInner' | 'swapInner' | 'getShadowCoreReverted' | 'applyMainBudget' | 'nearMain' | 'world' | 'getPodiumActive' | 'getAhead' |
+  'getInner' | 'getNeighborhood' | 'swapInner' | 'getShadowCoreReverted' | 'applyMainBudget' | 'nearMain' | 'world' | 'getPodiumActive' | 'getAhead' |
   'setRecoreState' | 'getShadow' | 'getShadowAge' | 'pose' | 'me' | 'controls' | 'march'
 > & { readonly getWorld?: () => World; readonly getMarch?: () => Marcher }, stream = STREAM, manualTimeoutMs = 12_000) {
   const { getInner, swapInner, applyMainBudget, nearMain, getPodiumActive, getAhead,
@@ -476,6 +478,7 @@ export function createRecore(deps: Pick<ToolsApiDeps,
       for (const batch of replayEdits(startWorld.done())) shadow.postMessage({ ...batch, age: getShadowAge() } satisfies Ask)
       if (on) { me.walk(true); for (const code of held) dispatchEvent(new KeyboardEvent('keydown', { code })) }
     }
+    deps.getNeighborhood?.()?.refreshHouseLots(next)
     installed = url
     return performance.now() - began
   }
@@ -1385,7 +1388,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
 }
 
 export function createLiveRules(
-  deps: Pick<ToolsApiDeps, 'getInner' | 'getMoverWorker' | 'getTileWorker' | 'getFittings' | 'refreshLandmarkLamps' | 'resetTaa'>,
+  deps: Pick<ToolsApiDeps, 'getInner' | 'getMoverWorker' | 'getTileWorker' | 'getFittings' | 'getNeighborhood' | 'refreshLandmarkLamps' | 'resetTaa'>,
   getWorld: () => World, spoilSun: () => void,
 ) {
   const { getMoverWorker, getTileWorker, getFittings, refreshLandmarkLamps, resetTaa } = deps
@@ -1448,6 +1451,7 @@ export function createLiveRules(
       const copy = bytes.slice()
       moverW.postMessage({ rules: copy.buffer }, [copy.buffer])
     }
+    deps.getNeighborhood?.()?.refreshHouseLots(inner)
     refreshLandmarkLamps?.()
     spoilSun()
     resetTaa()
