@@ -45,7 +45,6 @@ impl Pack {
         result
     }
 
-
     /// Evaluates a building's fitted parametric roof at 10 cm cell `(x, z)` when fitted (#1108).
     #[inline]
     pub(super) fn eval_fitted_roof(&self, bi: usize, x: i32, z: i32, probe_far: f32, size: i32) -> Option<RoofEval> {

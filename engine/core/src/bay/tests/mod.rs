@@ -82,11 +82,13 @@ fn a_setback_has_the_same_windows_in_the_streamed_sector_and_the_world() {
     reset();
     STATE.with(|st| state_with_mut(&st.room, |b| *b = pack()));
     assert_eq!(load(), 1);
-    STATE.with(|st| state_with_mut(&st.packs, |packs| {
-        packs[0].roofs.clear(); // A stepped scan beyond the fitted-roof grammar.
-        for (rise, depth, windows) in [(20, 10, false), (24, 10, false), (35, 1, false), (35, 10, true)] {
+    let mut scratch = Scratch::new();
+    for (rise, back, windows) in [(20, 0, false), (24, 0, false), (25, 0, true), (35, 35, false), (35, 11, false), (35, 10, true)] {
+        STATE.with(|st| state_with_mut(&st.packs, |packs| {
+            packs[0].roofs.clear(); // A stepped scan beyond the fitted-roof grammar.
             for j in 40..80 {
-                packs[0].top[j * 128 + 40..j * 128 + 80].fill(if (46..46 + depth).contains(&j) { 260 } else { 260 - rise });
+                let top = match j { ..46 => 260 - rise, 46..49 => 260, _ => 260 - back };
+                packs[0].top[j * 128 + 40..j * 128 + 80].fill(top);
             }
             let z = 231; // Second cell behind the reveal, at the pane.
             let mut panes = 0;
@@ -97,7 +99,7 @@ fn a_setback_has_the_same_windows_in_the_streamed_sector_and_the_world() {
                     What::In(_, _, roof, _, _, _, below, far, _) => (roof, below, far),
                     _ => panic!("missing stepped roof"),
                 };
-                assert_eq!(step(&drawn), step(&world), "rise={rise}, depth={depth}");
+                assert_eq!(step(&drawn), step(&world), "rise={rise}, back={back}");
                 assert_eq!(step(&world).1 < 260, windows);
                 for y in 261 - i32::from(rise)..260 {
                     let cell = kind_at(&world, x, y, z, 1);
@@ -105,10 +107,33 @@ fn a_setback_has_the_same_windows_in_the_streamed_sector_and_the_world() {
                     panes += usize::from(material(cell) == GLASS);
                 }
             }
-            assert_eq!(panes > 0, windows, "rise={rise}, depth={depth}");
+            assert_eq!(panes > 0, windows, "rise={rise}, back={back}");
+        }));
+        bump_gen();
+        for lod in 0..=2 {
+            for sy in (3 >> lod)..=(4 >> lod) {
+                check_streamed_sector(&mut scratch, 4 >> lod, sy, 3 >> lod, lod);
+            }
         }
-    }));
+    }
     reset();
+}
+
+#[test]
+fn deep_wall_columns_keep_the_ground_storey_material() {
+    with_pack(|| {
+        let mut s = Scratch::new();
+        let plinth = kind(CONCRETE, grey(8));
+        STATE.with(|st| state_with_mut(&st.packs, |p| p[0].buildings[0].traits.base_kind = plinth));
+        bump_gen();
+        check_streamed_sector(&mut s, 4, 2, 4, 0);
+        assert_eq!(s.cells[at(0, 32, 0)], plinth);
+        s.cells[at(0, 32, 0)] = 0;
+        let mut mask = [0; SIDE];
+        mask[0] = 1;
+        make_columns(&mut s, &mask).expect("rebuild the same column");
+        assert_eq!(s.cells[at(0, 32, 0)], plinth);
+    });
 }
 
 /// A whole building stands on its true lot, which is less than the survey had (#2580): what is left over is open ground again,

@@ -680,8 +680,7 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
                 } else {
                     to
                 };
-                // A deep wall column has one material between ground and roof. Avoid
-                // evaluating the facade, tower and roof rules again for each of its 64 cells.
+                // A deep wall needs only its ground-storey and upper wall materials.
                 if plain_walls && oc.hero_n == 0 && !has_solid_fixture && oc.bridges.is_empty() && !sector_tunnel
                     && let OwnedWhat::In(pi, bi, p, roof, _, _, wall_top, _, step_far, false) = oc.what
                     && p.far >= 12.0 && p.shop.is_none() && step_far >= 3.0
@@ -690,7 +689,7 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
                     if !(2..=3).contains(&b.special) {
                         let end = cy_end.min(roof - low_y).min(wall_top - low_y + 1);
                         for cy in cy_start..end {
-                            s.cells[at(cx as usize, cy as usize, cz as usize)] = b.wall;
+                            s.cells[at(cx as usize, cy as usize, cz as usize)] = wall_at(b, low_y + cy - oc.g);
                         }
                         cy_start = cy_start.max(end);
                         if cy_start >= cy_end { continue; }
@@ -1423,7 +1422,7 @@ pub(crate) fn make_columns(s: &mut Scratch, cols_mask: &[u64; SIDE]) -> Option<[
                                 if !(2..=3).contains(&b.special) {
                                     let end = cy_end.min(roof - low_y).min(wall_top - low_y + 1);
                                     for cy in cy_start..end {
-                                        s.cells[at(cx, cy as usize, cz)] = b.wall;
+                                        s.cells[at(cx, cy as usize, cz)] = wall_at(b, low_y + cy - oc.g);
                                     }
                                     cy_start = cy_start.max(end);
                                 }
