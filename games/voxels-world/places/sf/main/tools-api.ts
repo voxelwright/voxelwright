@@ -23,7 +23,7 @@ import type { FrameCost, GpuPassBreakdown } from '../../../../../engine/page/gpu
 import type { restedRows as restedRowsFn, rowsOf as rowsOfFn, thing as thingFn } from '../../../../../engine/page/fine.ts'
 import { useFineCore } from '../../../../../engine/page/fine-core.ts'
 import type { Fittings } from '../../../../../engine/page/fittings.ts'
-import { attachHouseTuning, clampHouseTuning, HOUSE_TUNING_DEFAULTS, hasTrailingHtun, isDefaultHouseTuning, stripTrailingHtun, type HouseTuning } from '../../../../../engine/page/house-tuning.ts'
+import { attachHouseTuning, clampHouseTuning, HOUSE_TUNING_DEFAULTS, hasTrailingHtun, isDefaultHouseTuning, readHouseTuning, stripTrailingHtun, type HouseTuning } from '../../../../../engine/page/house-tuning.ts'
 import type { Fog } from '../../../../../engine/page/fog.ts'
 import type { FroxelFogPass } from '../../../../../engine/page/froxel-fog.ts'
 import type { Gather } from '../../../../../engine/page/gather.ts'
@@ -502,7 +502,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     pose, view, baseAimForward, controls, own, over, alive, me, stuntHud, gathering, made,
     wishes, wish, ghost, makesHere, makingSeam, far, joined, arrival, others, takenOff,
     tempo, moving, fell, leaning, loose, getLyingCount, getLying, getPuttingCount, getBodies, getBurning, getRunning, getWaiting,
-    getResetInProgress, blockIfShielded, mover, getMoverWorker, getTileWorker, getFittings, refreshLandmarkLamps, afterDissolve,
+    getResetInProgress, blockIfShielded, mover, afterDissolve,
     getCombat, getCleave, getEars, getTelemetry,
     setWeaponEquipTool, setWeaponHeldFor, setTimeKey,
     blast, ignite, strike, make, put, change, burst, shoot, cut, place,
@@ -1330,102 +1330,9 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     const middle = (xs: number[]) => [...xs].sort((x, y) => x - y)[xs.length >> 1]
     return { march: middle(alone), withFar: middle(both), withFog: fogged.length ? middle(fogged) : null, size: [canvas.width, canvas.height], ...farModel.stats }
   }
-  let baseRulesBytes: Uint8Array<ArrayBuffer> | null = null
-  let lastRulesBytes: Uint8Array<ArrayBuffer> | null = null
-  let activeHouseTuning: HouseTuning = { ...HOUSE_TUNING_DEFAULTS }
-  const getRulesBytes = async (): Promise<Uint8Array<ArrayBuffer> | null> => {
-    if (baseRulesBytes) return baseRulesBytes.slice()
-    const loaded = await streamedRules()
-    if (!loaded) return null
-    const raw = new Uint8Array(loaded)
-    baseRulesBytes = stripTrailingHtun(raw)
-    return baseRulesBytes.slice()
-  }
-  /** Live in-place rules pack reload (WRL1 + optional HSE1/ARC1/HTUN) across main core, makers, paged writer, tile worker, mover, fittings, lamps, and sun maps without reloading the page. */
-  const reloadRules = async (
-    source: string | ArrayBuffer | Uint8Array,
-    opts?: { wait?: boolean; timeoutMs?: number; preserveTuning?: boolean },
-  ): Promise<{ ok: boolean; houses: number; bytes: number; ms: number; settled: boolean }> => {
-    const t0 = performance.now()
-    let incoming: Uint8Array<ArrayBuffer>
-    if (typeof source === 'string') {
-      const res = await fetch(source, { cache: 'no-store' })
-      if (!res.ok) throw new Error(`reloadRules: fetch ${source} returned HTTP ${res.status}`)
-      incoming = new Uint8Array(await res.arrayBuffer())
-    } else if (source instanceof Uint8Array) {
-      const copy = new Uint8Array(new ArrayBuffer(source.byteLength))
-      copy.set(source)
-      incoming = copy
-    } else {
-      incoming = new Uint8Array(source.slice(0))
-    }
-    const bare = stripTrailingHtun(incoming)
-    baseRulesBytes = bare.slice()
-    const bytes = (opts?.preserveTuning !== false && !hasTrailingHtun(incoming) && !isDefaultHouseTuning(activeHouseTuning))
-      ? attachHouseTuning(bare, activeHouseTuning)
-      : incoming
-    const inner = deps.getInner()
-    if (!inner.bay_room || !inner.world_rules_load) throw new Error('reloadRules: core does not export bay_room/world_rules_load')
-    const at = inner.bay_room(bytes.byteLength)
-    if (!at) throw new Error('reloadRules: bay_room allocation failed')
-    wasmView(Uint8Array, inner.memory, at, bytes.byteLength).set(bytes)
-    const rc = inner.world_rules_load()
-    if (rc < 0) throw new Error(`reloadRules: core rejected rules pack (code ${rc})`)
-    lastRulesBytes = bytes.slice()
-    setRulesPack(bytes.buffer.slice(0))
-    world.reloadRules(bytes)
-    const tileWorker = getTileWorker?.() ?? null
-    if (tileWorker) {
-      const copy = bytes.slice()
-      tileWorker.postMessage({ rules: copy.buffer }, [copy.buffer])
-    }
-    getFittings?.()?.reset()
-    const moverW = getMoverWorker?.() ?? null
-    if (moverW) {
-      const copy = bytes.slice()
-      moverW.postMessage({ rules: copy.buffer }, [copy.buffer])
-    }
-    refreshLandmarkLamps?.()
-    march.sun.spoilAll()
-    resetTaa()
-    let houses = 0
-    while (!Number.isNaN(inner.whole_house(houses, 0))) houses++
-    let settled = false
-    if (opts?.wait) {
-      const deadline = performance.now() + Math.max(500, opts.timeoutMs ?? 10_000)
-      let frames = 0
-      while (performance.now() < deadline) {
-        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
-        frames++
-        if (frames >= 2 && world.rulesSettled()) { settled = true; break }
-      }
-      if (settled) {
-        march.sun.spoilAll()
-        resetTaa()
-        await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
-      }
-    }
-    return { ok: true, houses, bytes: bytes.byteLength, ms: Math.round(performance.now() - t0), settled }
-  }
-  const getHouseTuning = (): HouseTuning => ({ ...activeHouseTuning })
-  const setHouseTuning = async (
-    patch: Partial<HouseTuning>,
-    opts?: { wait?: boolean; timeoutMs?: number },
-  ): Promise<{ ok: boolean; tuning: HouseTuning; houses: number; bytes: number; ms: number; settled: boolean }> => {
-    const base = await getRulesBytes()
-    if (!base) throw new Error('setHouseTuning: no streamed place rules pack is loaded')
-    activeHouseTuning = clampHouseTuning(patch, activeHouseTuning)
-    const packed = attachHouseTuning(base, activeHouseTuning)
-    const res = await reloadRules(packed, { ...opts, preserveTuning: false })
-    return { ...res, tuning: { ...activeHouseTuning } }
-  }
-  const resetHouseTuning = async (opts?: { wait?: boolean; timeoutMs?: number }) => {
-    activeHouseTuning = { ...HOUSE_TUNING_DEFAULTS }
-    return setHouseTuning(HOUSE_TUNING_DEFAULTS, opts)
-  }
   Object.assign(engineObj, {
     fine, fineEdit, fineRest, falling, passes, far: farModel, farIds, lockerWindows, farPasses,
-    reloadRules, getRulesBytes, setHouseTuning, getHouseTuning, resetHouseTuning,
+    ...createLiveRules(deps, () => world, () => march.sun.spoilAll()),
     pause: (on: boolean) => { setPaused(on) },
   })
   // (Defined, not assigned: `Object.assign` copies what a getter says once, and this read false for good.)
@@ -1475,4 +1382,108 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
       deps.compat.attach({ wand: staff, falling, far: farModel, wheels: carWheels })
     },
   }
+}
+
+export function createLiveRules(
+  deps: Pick<ToolsApiDeps, 'getInner' | 'getMoverWorker' | 'getTileWorker' | 'getFittings' | 'refreshLandmarkLamps' | 'resetTaa'>,
+  getWorld: () => World, spoilSun: () => void,
+) {
+  const { getMoverWorker, getTileWorker, getFittings, refreshLandmarkLamps, resetTaa } = deps
+  let baseRulesBytes: Uint8Array<ArrayBuffer> | null = null
+  let activeHouseTuning: HouseTuning = { ...HOUSE_TUNING_DEFAULTS }
+  const getRulesBytes = async (): Promise<Uint8Array<ArrayBuffer> | null> => {
+    if (!baseRulesBytes) {
+      const loaded = await streamedRules()
+      // A live reload may already have installed newer bytes while we waited.
+      if (loaded && !baseRulesBytes) {
+        const raw = new Uint8Array(loaded)
+        baseRulesBytes = stripTrailingHtun(raw)
+        activeHouseTuning = readHouseTuning(raw)
+      }
+    }
+    return baseRulesBytes?.slice() ?? null
+  }
+  /** Reload a complete place rules pack across the main core, workers, fittings, lamps and sun maps. */
+  const reloadRules = async (
+    source: string | ArrayBuffer | Uint8Array,
+    opts?: { wait?: boolean; timeoutMs?: number; preserveTuning?: boolean },
+  ): Promise<{ ok: boolean; houses: number; bytes: number; ms: number; settled: boolean }> => {
+    const t0 = performance.now()
+    let incoming: Uint8Array<ArrayBuffer>
+    if (typeof source === 'string') {
+      const res = await fetch(source, { cache: 'no-store' })
+      if (!res.ok) throw new Error(`reloadRules: fetch ${source} returned HTTP ${res.status}`)
+      incoming = new Uint8Array(await res.arrayBuffer())
+    } else if (source instanceof Uint8Array) {
+      const copy = new Uint8Array(new ArrayBuffer(source.byteLength))
+      copy.set(source)
+      incoming = copy
+    } else {
+      incoming = new Uint8Array(source.slice(0))
+    }
+    const bare = stripTrailingHtun(incoming)
+    const bytes = (opts?.preserveTuning !== false && !hasTrailingHtun(incoming) && !isDefaultHouseTuning(activeHouseTuning))
+      ? attachHouseTuning(bare, activeHouseTuning)
+      : incoming
+    const inner = deps.getInner()
+    if (!inner.bay_room || !inner.world_rules_load) throw new Error('reloadRules: core does not export bay_room/world_rules_load')
+    const at = inner.bay_room(bytes.byteLength)
+    if (!at) throw new Error('reloadRules: bay_room allocation failed')
+    wasmView(Uint8Array, inner.memory, at, bytes.byteLength).set(bytes)
+    const rc = inner.world_rules_load()
+    if (rc < 0) throw new Error(`reloadRules: core rejected rules pack (code ${rc})`)
+    // A rejected pack must never become the base of a later tuning change.
+    baseRulesBytes = bare
+    activeHouseTuning = readHouseTuning(bytes)
+    setRulesPack(bytes.buffer.slice(0))
+    getWorld().reloadRules(bytes)
+    const tileWorker = getTileWorker?.() ?? null
+    if (tileWorker) {
+      const copy = bytes.slice()
+      tileWorker.postMessage({ rules: copy.buffer }, [copy.buffer])
+    }
+    getFittings?.()?.reset()
+    const moverW = getMoverWorker?.() ?? null
+    if (moverW) {
+      const copy = bytes.slice()
+      moverW.postMessage({ rules: copy.buffer }, [copy.buffer])
+    }
+    refreshLandmarkLamps?.()
+    spoilSun()
+    resetTaa()
+    let houses = 0
+    while (!Number.isNaN(inner.whole_house(houses, 0))) houses++
+    let settled = false
+    if (opts?.wait) {
+      const deadline = performance.now() + Math.max(500, opts.timeoutMs ?? 10_000)
+      let frames = 0
+      while (performance.now() < deadline) {
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+        frames++
+        if (frames >= 2 && getWorld().rulesSettled()) { settled = true; break }
+      }
+      if (settled) {
+        spoilSun()
+        resetTaa()
+        await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+      }
+    }
+    return { ok: true, houses, bytes: bytes.byteLength, ms: Math.round(performance.now() - t0), settled }
+  }
+  const getHouseTuning = (): HouseTuning => ({ ...activeHouseTuning })
+  const setHouseTuning = async (
+    patch: Partial<HouseTuning>,
+    opts?: { wait?: boolean; timeoutMs?: number },
+  ): Promise<{ ok: boolean; tuning: HouseTuning; houses: number; bytes: number; ms: number; settled: boolean }> => {
+    const base = await getRulesBytes()
+    if (!base) throw new Error('setHouseTuning: no streamed place rules pack is loaded')
+    const tuning = clampHouseTuning(patch, activeHouseTuning)
+    const packed = attachHouseTuning(base, tuning)
+    const res = await reloadRules(packed, { ...opts, preserveTuning: false })
+    return { ...res, tuning: { ...activeHouseTuning } }
+  }
+  const resetHouseTuning = async (opts?: { wait?: boolean; timeoutMs?: number }) => {
+    return setHouseTuning(HOUSE_TUNING_DEFAULTS, opts)
+  }
+  return { reloadRules, getRulesBytes, setHouseTuning, getHouseTuning, resetHouseTuning }
 }

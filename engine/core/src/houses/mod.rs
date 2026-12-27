@@ -40,7 +40,7 @@ use crate::fittings::{self as registry, Fitting, PlacedFitting};
 use crate::tree::Kind;
 
 /// Explicit fit-outs for the three shops of a divided brick corner, in site order.
-/// These are local build inputs with no HSE1 or HSX2 representation.
+/// Supplied directly or by a separate HSU1 rules section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShopUse {
     Salon,

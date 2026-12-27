@@ -1966,6 +1966,13 @@ pub fn quarters(id: u32, some: &[u16], (u, w): (f32, f32), axis: [f32; 2], s_m: 
 /// Stands whole buildings in the world in the place of those it had: each a pack of its own. Answers where each one's
 /// frame is: its id, the cell its corner is in, its foot, and how its front is turned, millionths of a radian.
 pub fn raise(sites: &[crate::houses::Site]) -> Vec<(u32, [i32; 2], i32, i32)> {
+    raise_with_fitted(sites, None)
+}
+
+/// The optional house is already built for the unique matching site in this slice.
+pub(crate) fn raise_with_fitted(
+    sites: &[crate::houses::Site], mut fitted: Option<(usize, crate::houses::House)>,
+) -> Vec<(u32, [i32; 2], i32, i32)> {
     let mut stood = Vec::with_capacity(sites.len());
     REGISTRY.with(|r| {
         let mut reg = r.borrow_mut();
@@ -1977,8 +1984,11 @@ pub fn raise(sites: &[crate::houses::Site]) -> Vec<(u32, [i32; 2], i32, i32)> {
         }
         reg.packs.retain(|id, _| *id < HOUSES);
         let mut key_counts: HashMap<u64, u32> = HashMap::new();
-        for (id, site) in (HOUSES..).zip(sites) {
-            let mut house = crate::houses::make(site);
+        for (id, (i, site)) in (HOUSES..).zip(sites.iter().enumerate()) {
+            let mut house = match fitted.take_if(|(index, _)| *index == i) {
+                Some((_, house)) => house,
+                None => crate::houses::make(site),
+            };
             let cell = site.corner.map(|v| v.div_euclid(10));
             let [dx, dz] = [0, 1].map(|i| site.corner[i].rem_euclid(10) as f32 * 0.01);
             let turn = site.turn as f32 * 1e-6;
