@@ -666,3 +666,70 @@ fn a_discarded_low_sample_does_not_make_an_interior_wall() {
     assert_eq!(read(239, 218, 277), before, "the riser must use the repaired roof too");
     reset();
 }
+
+/// The lights somebody is told of, as `[x, y, z, nx, nz, reach, share]`.
+fn lamps([x, y, z]: [f64; 3]) -> Vec<[f32; 7]> {
+    let n = crate::bay_hall_lamps(x, y, z) as usize;
+    let words = unsafe { std::slice::from_raw_parts(crate::bay_hall_lamps_ptr(), 8 * 7) };
+    words.chunks_exact(7).take(n).map(|row| row.try_into().unwrap()).collect()
+}
+
+#[test]
+fn hall_lights_are_cells_that_can_be_broken_and_stay_out_of_other_places() {
+    reset();
+    crate::world_forget();
+    let (raw, row) = survey();
+    let plain = PlaceRules::default().encode_wrl1();
+    let on = [plain.as_slice(), &encode_plans(&[row]).unwrap()].concat();
+    stage(&raw);
+    assert_eq!(load(), 1);
+    let street = [300.5, 157., 180.5];
+    assert!(lamps(street).is_empty(), "a building with no plan has none");
+    assert_eq!(rules(&on), 0);
+    let ([door, landing], floors) = STATE.with(|st| {
+        let packs = st.packs.borrow();
+        let p = &packs[0].buildings[0].rooms().unwrap().plan;
+        ([p.route()[0], p.route()[2]], (0..=p.top_floor()).map(|i| p.floor_y(i).unwrap()).collect::<Vec<_>>())
+    });
+    let eye = |[x, z]: [i32; 2], floor: i32| [x as f64 + 0.5, floor as f64 + 17., z as f64 + 0.5];
+    // Within the wall behind the point the light comes from.
+    let lens = |l: &[f32; 7]| [l[0] - 2. * l[3], l[1], l[2] - 2. * l[4]].map(|v| v.floor() as i32);
+    for &floor in &floors {
+        let told = lamps(eye(landing, floor));
+        assert!((1..=8).contains(&told.len()));
+        for l in &told {
+            let [x, y, z] = lens(l);
+            assert_eq!(material(read(x, y, z)), LAMP);
+            assert_eq!(l[6], 1.);
+            assert!((l[1] - floor as f32 - 15.5).abs() <= 24., "a light of another floor");
+        }
+    }
+    // In at the open door, but not through the front from further along it.
+    assert!(!lamps(eye([door[0], door[1] - 12], floors[0])).is_empty());
+    assert!(lamps(eye([door[0] + 45, door[1] - 12], floors[0])).is_empty());
+    assert!(lamps(eye([door[0], door[1] - 90], floors[0])).is_empty());
+
+    let before = lamps(eye(landing, floors[0]));
+    let [x, y, z] = lens(&before[0]);
+    let cut = |x0: i32, x1: i32| {
+        let mut words = vec![1, 9 * 5];
+        for (y, z) in (y - 4..=y + 4).flat_map(|y| (z - 2..=z + 2).map(move |z| (y, z))) {
+            words.extend([x0, x1, y, z, 0]);
+        }
+        let room = crate::edits_room(words.len());
+        unsafe { std::ptr::copy_nonoverlapping(words.as_ptr(), room, words.len()) };
+        crate::world_edit(-1);
+    };
+    cut(x - 6, x);
+    let half = lamps(eye(landing, floors[0]));
+    assert_eq!(half.len(), before.len());
+    assert!((0.01..0.99).contains(&half[0][6]), "half a fitting gives {}", half[0][6]);
+    cut(x - 6, x + 7);
+    assert_eq!(lamps(eye(landing, floors[0])), before[1..]);
+    assert!(lamps(eye(landing, floors[1])).iter().all(|l| l[6] == 1.), "the floor above went out as well");
+    crate::world_forget();
+    assert_eq!(lamps(eye(landing, floors[0])), before);
+    assert_eq!(rules(&plain), 0);
+    assert!(lamps(eye(landing, floors[0])).is_empty());
+    reset();
+}

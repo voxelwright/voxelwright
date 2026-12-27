@@ -724,6 +724,7 @@ let checks = [
   // On Chrome's software adapter: it takes no GPU turn.
   ['house-surface', 'node', ['test/house-surface.mjs'], false, here, { noCore: true }],
   ['house-lamps', 'node', ['test/house-lamps.mjs'], false],
+  ['hall-lamps', 'node', ['--test', 'test/hall-lamps.mjs'], false, here, { noCore: true }],
   ['building-release', 'node', ['--test', 'test/building-release.mjs'], false],
   ['building-skyline', 'node', ['--test', 'test/building-skyline.mjs'], false],
   // The bake's side of it: which columns and which towers may change (sf/far/test_*.py).

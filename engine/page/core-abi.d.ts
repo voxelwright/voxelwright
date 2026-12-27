@@ -87,6 +87,8 @@ export interface CoreBrowserExports {
   world_ped_blocked(px: number, fy: number, pz: number, pad: number): number
   world_stops(x: number, y: number, z: number): number
   world_los(ax: number, ay: number, az: number, bx: number, by: number, bz: number): number
+  bay_hall_lamps(x: number, y: number, z: number): number
+  bay_hall_lamps_ptr(): number
   world_clear_way(hx: number, hy: number, hz: number, ox: number, oy: number, oz: number): number
   world_columns(x: number, y0: number, z: number, dx: number, dz: number, steps: number, lanes: number, gap: number): number
   world_axis_hit(sx: number, sy: number, sz: number, axis: number, step: number, max_cells: number): number

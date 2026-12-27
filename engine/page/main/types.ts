@@ -50,6 +50,7 @@ export type Core = DisplayCore & CoreSubset<
   | 'bay_upper_window_at' | 'bay_upper_window_ptr'
   | 'bay_sidewalks' | 'bay_sidewalk_words' | 'bay_road_finish' | 'bay_marks_room'
   | 'world_road_step' | 'world_road_top' | 'surface4_at' | 'bay_bridge_y' | 'bay_tunnel_y' | 'bay_room_floor'
+  | 'bay_hall_lamps' | 'bay_hall_lamps_ptr'
   | 'world_edit_transient' | 'world_retire_edits' | 'world_set_focus' | 'world_podium'
   | 'world_memory_budget' | 'world_budget' | 'world_regrow' | 'core_mem_stat'
   | 'bay_room' | 'world_rules_load'

@@ -1,10 +1,27 @@
 //! On-demand interiors of ordinary survey buildings. Fit once to one complete
 //! footprint. The query still owns column membership, local roofs and facades.
 
-use super::{Building, CONCRETE, Kind, PLASTER, Probe, grey, kind, upper_storey_band};
+use super::{Building, CONCRETE, Kind, LAMP, PLASTER, Probe, grey, kind, upper_storey_band};
 
-const DECK: Kind = kind(CONCRETE, grey(5));
+/// The door sill continues the pavement. No other cell may be of this kind:
+/// the page draws it as a sidewalk, and each cell of an upright face as a kerb.
+const SILL: Kind = kind(CONCRETE, grey(5));
+const FLOOR: Kind = kind(CONCRETE, grey(4));
+/// The shaft, and the underside of a slab. Pale, but as strong as the floors
+/// it carries.
+const SHAFT: Kind = kind(CONCRETE, grey(2));
+/// The dark strip along the edge of a step.
+const NOSING: Kind = kind(CONCRETE, grey(10));
 const WALL: Kind = kind(PLASTER, grey(2));
+/// The one lamp the page draws alight by day too (surface.rs `finish_emissive`).
+const LENS: Kind = kind(LAMP, 46);
+/// Rows of a light over its floor or half-landing, at eye height.
+const LIT: std::ops::Range<i32> = 14..17;
+/// How far a light goes along the hall or a flight, how far one goes that
+/// faces the wall across a hall, and how near somebody has to be, cells.
+const REACH: f64 = 62.;
+const ACROSS: f64 = 40.;
+const NEAR: f64 = 130.;
 pub(super) const CLEAR: i32 = 24;
 const LANDING: f64 = 14.0;
 const ROOM: f64 = 32.0;
@@ -93,6 +110,39 @@ pub(super) struct Plan {
     // Room counts to the left and right of the approach and the stair.
     front: [i32; 2],
     rear: [i32; 2],
+}
+
+/// A service light let into the face of a wall that stands there anyway, so it
+/// takes no headroom and hangs from nothing. The same few repeat on each floor.
+#[derive(Clone, Copy)]
+struct Fixture {
+    /// Middle of its face, and the way that looks.
+    at: Point,
+    out: Point,
+    half: f64,
+    deep: f64,
+    /// Over the half-landing instead of the floor.
+    flight: bool,
+}
+
+impl Fixture {
+    fn covers(&self, u: f64, d: f64) -> bool {
+        let [du, dd] = [u - self.at[0], d - self.at[1]];
+        let deep = -(du * self.out[0] + dd * self.out[1]);
+        let across = du * self.out[1] - dd * self.out[0];
+        (0.0..self.deep).contains(&deep) && across.abs() < self.half
+    }
+}
+
+/// What the page needs to light one fixture. World cells.
+pub(crate) struct Light {
+    /// Just in front of the lens.
+    pub(crate) at: [f64; 3],
+    pub(crate) out: Point,
+    pub(crate) reach: f64,
+    /// Whether it is lit only to somebody who can see it.
+    pub(crate) seen: bool,
+    pub(crate) cells: Vec<[i32; 3]>,
 }
 
 /// Ground is the last solid landing cell. Count only complete, occupiable
@@ -556,19 +606,142 @@ impl Plan {
         ]
     }
 
-    /// Top of a tread in the open shaft. Two 1.2 m lanes, each with a
-    /// 40 cm going and at most 20 cm rise. The rear platform spans both.
-    fn tread(&self, floor: i32, u: f64, d: f64) -> i32 {
-        let low = self.floor_y(floor).unwrap();
-        let high = self.floor_y(floor + 1).unwrap();
+    /// Steps up from the floor in the open shaft. Two 1.2 m lanes, each with
+    /// a 40 cm going. The rear platform spans both.
+    fn step(&self, u: f64, d: f64) -> i32 {
         let n = self.run / 4;
-        let i = if d >= self.run as f64 {
+        if d >= self.run as f64 {
             n
         } else {
             let t = (d as i32) / 4 + 1;
             if u < 0. { t } else { 2 * n - t }
+        }
+    }
+
+    /// Top of a step. Each rises 20 cm at most.
+    fn tread(&self, floor: i32, step: i32) -> i32 {
+        let low = self.floor_y(floor).unwrap();
+        let high = self.floor_y(floor + 1).unwrap();
+        low + (high - low) * step / (self.run / 2)
+    }
+
+    /// Whether this column is the front edge of a step that is higher than
+    /// the one before it. The second lane climbs back towards the street.
+    fn nosing(&self, floor: i32, u: f64, d: f64) -> bool {
+        let (i, going) = (self.step(u, d), d.rem_euclid(4.));
+        let edge = if u < 0. { going < 1. } else { going >= 3. && i > self.run / 4 };
+        edge && d < self.run as f64 && self.tread(floor, i) > self.tread(floor, i - 1)
+    }
+
+    fn half_landing(&self, floor: i32) -> i32 {
+        self.tread(floor, self.run / 4)
+    }
+
+    fn level(&self, y: i32) -> i32 {
+        if y < self.first { 0 } else { ((y - self.first) / self.pitch + 1).min(self.top) }
+    }
+
+    /// The bank of rooms over this column. How far past the hall face of its
+    /// inner wall, how far along the bank, and the length of the bank.
+    fn bank(&self, u: f64, d: f64) -> Option<[f64; 3]> {
+        let within = |across: f64, depth: f64, inner: f64, counts: [i32; 2]| {
+            let width = across.abs() - inner;
+            let length = ROOM * counts[usize::from(across >= 0.)] as f64;
+            ((0.0..30.).contains(&width) && (0.0..length).contains(&depth)).then_some([width, depth, length])
         };
-        low + (high - low) * i / (2 * n)
+        within(u - self.door[0], -d - LANDING, 8., self.front).or_else(|| within(u, d, 27., self.rear))
+    }
+
+    /// One light on the end of the wall between the flights, for the landing,
+    /// one over the half-landing and one along each side of the shaft. The
+    /// hall to the door has one before the door of each room, down one side. So
+    /// has the middle of a building with no stair.
+    fn fixtures(&self) -> impl Iterator<Item = Fixture> + '_ {
+        let run = self.run as f64;
+        let side = |u: f64, d: f64, way: f64| Fixture { at: [u, d], out: [way, 0.], half: 2., deep: 1., flight: false };
+        let stair = [
+            // Two by one and a half always holds a whole column, however the lot is turned.
+            Fixture { at: [0., 0.], out: [0., -1.], half: 1., deep: 1.5, flight: false },
+            Fixture { at: [0., run + 14.], out: [0., -1.], half: 3., deep: 1., flight: true },
+            // (A column whose middle is 15 off is out in the passage.)
+            side(-15. + 1e-6, run * 0.5, -1.),
+            side(15. - 1e-6, run * 0.5, 1.),
+        ];
+        let hall = move |middle: f64, inner: f64, start: f64, dir: f64, counts: [i32; 2]| {
+            let right = counts[1] > counts[0];
+            let way = if right { 1. } else { -1. };
+            (0..counts[usize::from(right)])
+                .map(move |i| side(middle + way * inner, start + dir * (ROOM * f64::from(i) + 6.), -way))
+        };
+        stair
+            .into_iter()
+            .filter(|_| self.top > 0)
+            .chain(hall(self.door[0], 8., -LANDING, -1., self.front))
+            .chain(hall(0., 27., 0., 1., if self.top > 0 { [0; 2] } else { self.rear }))
+    }
+
+    /// Whether a solid cell of the shaft or of a room's wall is in a light.
+    fn lens(&self, u: f64, d: f64, y: i32) -> bool {
+        let level = self.level(y);
+        let over = |base: Option<i32>| base.is_some_and(|base| LIT.contains(&(y - base)));
+        let floor = over(self.floor_y(level));
+        // A low storey's half-landing light comes above the next floor.
+        let flight = (level - 1..=level).any(|f| (0..self.top).contains(&f) && over(Some(self.half_landing(f))));
+        (floor || flight) && self.fixtures().any(|f| (if f.flight { flight } else { floor }) && f.covers(u, d))
+    }
+
+    /// How far from the street door a place is, across the ground.
+    pub(super) fn from_door(&self, x: f64, z: f64) -> f64 {
+        let [u, d] = self.frame.local([x, z]);
+        (u - self.door[0]).hypot(d - self.door[1])
+    }
+
+    /// The lights somebody there would see by, nearest first. On their floor,
+    /// and on the flights to the next. The page tests few of the walls between
+    /// a light and what it lights. So none is told that lies behind the shaft,
+    /// those on the way to the door stop at the street wall, and somebody in a
+    /// room or out in the street has to see a light for it to be lit.
+    pub(super) fn lights_near(&self, [x, y, z]: [f64; 3], inside: bool) -> Vec<Light> {
+        let [u, d] = self.frame.local([x, z]);
+        if y < self.ground as f64 || y >= self.roof as f64 {
+            return Vec::new();
+        }
+        let shaft = self.top > 0 && u.abs() < 15. && (0.0..self.run as f64 + 16.).contains(&d);
+        let seen = !inside || self.bank(u, d).is_some_and(|[width, ..]| width >= 2.);
+        let eye = y.floor() as i32;
+        let (low, high) = (self.level(eye - 12), self.level(eye + 4));
+        let mut lights = Vec::new();
+        for f in self.fixtures() {
+            let aisle = !f.flight && f.at[1] > 0.;
+            if f.flight && !shaft && d >= 0. || aisle && shaft {
+                continue;
+            }
+            let floors = if f.flight { (low - 1).max(0)..=high.min(self.top - 1) } else { low..=high };
+            for floor in floors {
+                let base = if f.flight { self.half_landing(floor) } else { self.floor_y(floor).unwrap() };
+                let [pu, pd] = [f.at[0] + 1.5 * f.out[0], f.at[1] + 1.5 * f.out[1]];
+                let [px, pz] = self.frame.world(pu, pd);
+                let at = [px, base as f64 + 0.5 * f64::from(LIT.start + LIT.end), pz];
+                let away = (at[0] - x).hypot(at[2] - z).hypot(at[1] - y);
+                if away > NEAR {
+                    continue;
+                }
+                let [mx, mz] = self.frame.column(f.at[0], f.at[1]);
+                let mut cells = Vec::new();
+                for (i, k) in (mx - 4..=mx + 4).flat_map(|i| (mz - 4..=mz + 4).map(move |k| (i, k))) {
+                    let [u, d] = self.frame.local([i as f64 + 0.5, k as f64 + 0.5]);
+                    if f.covers(u, d) {
+                        cells.extend(LIT.map(|h| [i, base + h, k]));
+                    }
+                }
+                let reach = if f.out[0] == 0. { REACH } else { ACROSS };
+                let reach = if f.at[1] <= 0. { reach.min(pd - self.door[1]) } else { reach };
+                let out = std::array::from_fn(|i| f.out[0] * self.frame.along[i] + f.out[1] * self.frame.inward[i]);
+                lights.push((away, Light { at, out, reach, seen, cells }));
+            }
+        }
+        lights.sort_by(|a, b| a.0.total_cmp(&b.0));
+        lights.into_iter().map(|(_, light)| light).collect()
     }
 
     /// Caller samples only owned columns below the local roof. None keeps
@@ -583,56 +756,49 @@ impl Plan {
             if (u - self.door[0]).abs() >= 6. || (d - self.door[1]).abs() > 3.5 || h > 21 {
                 return None;
             }
-            return Some(if h == 0 { DECK } else { 0 });
+            return Some(if h == 0 { SILL } else { 0 });
         }
         if h == 0 {
-            return Some(DECK);
+            return Some(FLOOR);
         }
-        let level = if y < self.first {
-            0
-        } else {
-            ((y - self.first) / self.pitch + 1).min(self.top)
-        };
+        let level = self.level(y);
         let run = self.run as f64;
+        let wall = |k: Kind| Some(if self.lens(u, d, y) { LENS } else { k });
         if self.top > 0 && u.abs() < 15. && d >= 0. && d < run + 16. {
             if u.abs() >= 13. || d >= run + 14. || (d < run && u.abs() < 1.) {
-                return Some(DECK);
+                return wall(SHAFT);
             }
             // Close the unused up lane at the highest landing. Below the
             // first flight the foundation carries all treads to ground.
             if level == self.top && u < 0. && d < 2. {
-                return Some(DECK);
+                return Some(SHAFT);
             }
             let floor = level.min(self.top - 1);
-            let tread = self.tread(floor, u, d);
+            let tread = self.tread(floor, self.step(u, d));
             let solid = y <= tread && (floor == 0 || tread - y <= 2);
-            return Some(if solid { DECK } else { 0 });
+            return Some(match (solid, y == tread && self.nosing(floor, u, d)) {
+                (false, _) => 0,
+                (true, true) => NOSING,
+                (true, false) => FLOOR,
+            });
         }
-        if level < self.top && self.floor_y(level + 1)? - y <= 1 || self.floor_y(level)? == y {
-            return Some(DECK);
+        if self.floor_y(level)? == y {
+            // The top step down from an upper landing.
+            let edge = level > 0 && (-1.0..0.).contains(&d) && (1.0..13.).contains(&u);
+            return Some(if edge { NOSING } else { FLOOR });
+        }
+        if level < self.top && self.floor_y(level + 1)? - y <= 1 {
+            return Some(SHAFT);
         }
         let height = y - self.floor_y(level)?;
-        let partition = |across: f64, depth: f64, inner: f64, counts: [i32; 2]| {
-            let width = across.abs() - inner;
-            let length = ROOM * counts[usize::from(across >= 0.)] as f64;
-            if !(0.0..30.).contains(&width) || !(0.0..length).contains(&depth) {
-                return false;
-            }
+        let partition = self.bank(u, d).is_some_and(|[width, depth, length]| {
             let pos = depth % ROOM;
             width >= 28.
                 || pos < 2.
                 || depth >= length - 2.
                 || (width < 2. && (height > 21 || !(10.0..22.).contains(&pos)))
-        };
-        Some(
-            if partition(u - self.door[0], -d - LANDING, 8., self.front)
-                || partition(u, d, 27., self.rear)
-            {
-                WALL
-            } else {
-                0
-            },
-        )
+        });
+        if partition { wall(WALL) } else { Some(0) }
     }
 }
 
@@ -689,7 +855,7 @@ mod tests {
                     let far = probe(x, z).expect("centre must stay on this lot");
                     foot = (foot - 2..=foot + 2)
                         .rev()
-                        .find(|&y| plan.cell(x, y, z, 1, far) == Some(DECK))
+                        .find(|&y| plan.cell(x, y, z, 1, far).is_some_and(|k| k != 0))
                         .unwrap_or_else(|| panic!("lost footing at {x} {foot} {z}"));
                     for i in x - 2..=x + 2 {
                         for k in z - 2..=z + 2 {
@@ -739,7 +905,7 @@ mod tests {
         for x in -80..80 {
             for y in -10..86 {
                 let expected = match (x, y) {
-                    (-6..=5, -10) => Some(DECK),
+                    (-6..=5, -10) => Some(SILL),
                     (-6..=5, -9..=11) => Some(0),
                     _ => None,
                 };
@@ -749,8 +915,8 @@ mod tests {
         for (y, want) in [
             (-11, None),
             (20, Some(0)),
-            (21, Some(DECK)),
-            (22, Some(DECK)),
+            (21, Some(SHAFT)),
+            (22, Some(FLOOR)),
             (23, Some(0)),
             (86, None),
         ] {
@@ -863,6 +1029,11 @@ mod tests {
             }
         }
         assert!(!loose(&region).into_iter().any(|v| v));
+        // Nothing rests on a light alone. Break them all and the rest stands.
+        let mut dark = Region::new([-20, -10, -35], [40, 70, 70]);
+        dark.cells = region.cells.iter().map(|&k| if k == LENS { 0 } else { k }).collect();
+        assert!(dark.cells != region.cells);
+        assert!(!loose(&dark).into_iter().any(|v| v));
         // Cut through the two-cell slab around a 3 x 3 patch in front
         // of the stair. The adjacent landing and the stair still stand.
         for y in 31..=32 {
@@ -870,7 +1041,7 @@ mod tests {
                 for x in 18..23 {
                     if x == 18 || x == 22 || z == 8 || z == 12 {
                         let i = region.at(x, y, z);
-                        assert_eq!(region.cells[i], DECK);
+                        assert_ne!(region.cells[i], 0);
                         region.cells[i] = 0;
                     }
                 }
@@ -893,10 +1064,10 @@ mod tests {
             assert_eq!(y, b.base + n * b.storey);
             // A full landing at the front, open well behind it. Only
             // the last storey closes off the absent upward flight.
-            assert_eq!(p.cell(-7, y, -24, 1, 60.), Some(DECK));
+            assert_eq!(p.cell(-7, y, -24, 1, 60.), Some(FLOOR));
             assert_eq!(
                 p.cell(-7, y + 8, -18, 1, 60.),
-                Some(if n == 54 { DECK } else { 0 })
+                Some(if n == 54 { SHAFT } else { 0 })
             );
             assert_eq!(p.cell(7, y + 8, -18, 1, 60.), Some(0));
         }
@@ -953,7 +1124,7 @@ mod tests {
                         let Some(far) = rectangular(i, k) else {
                             return false;
                         };
-                        p.cell(i, y, k, 1, far) == Some(DECK)
+                        p.cell(i, y, k, 1, far).is_some_and(|k| k != 0)
                             && p.cell(i, y + 9, k, 1, far) == Some(0)
                     })
                 });
@@ -1027,6 +1198,206 @@ mod tests {
         for mark in door_marks(&b, &BLOCK, 86).into_iter().flatten().collect::<Vec<_>>() {
             let p = fit(&b, &BLOCK, -10, 86, Some(mark)).unwrap();
             assert!((p.entrance().1[0] - mark[0]).abs() <= 1);
+        }
+    }
+
+    fn turned() -> (Building, Vec<[i32; 3]>, Plan) {
+        let mut b = building();
+        let verts = vec![[-126, 18, 0], [18, 126, 0], [126, -18, 0], [-18, -126, 0], [-54, -78, 7]];
+        b.count = verts.len();
+        let p = fit(&b, &verts, -10, 86, Some([20, -20])).unwrap();
+        b.first = 0;
+        (b, verts, p)
+    }
+
+    /// What was solid before the plan had colours or lights.
+    fn solid_before(p: &Plan, x: i32, y: i32, z: i32, far: f32) -> Option<bool> {
+        if y < p.ground || y >= p.roof {
+            return None;
+        }
+        let [u, d] = p.frame.local([x as f64 + 0.5, z as f64 + 0.5]);
+        let h = y - p.ground;
+        if far < 3. {
+            let gap = (u - p.door[0]).abs() < 6. && (d - p.door[1]).abs() <= 3.5 && h <= 21;
+            return gap.then_some(h == 0);
+        }
+        let level = if y < p.first { 0 } else { ((y - p.first) / p.pitch + 1).min(p.top) };
+        let run = p.run as f64;
+        if h == 0 {
+            return Some(true);
+        }
+        if p.top > 0 && u.abs() < 15. && d >= 0. && d < run + 16. {
+            if u.abs() >= 13. || d >= run + 14. || (d < run && u.abs() < 1.) || (level == p.top && u < 0. && d < 2.) {
+                return Some(true);
+            }
+            let floor = level.min(p.top - 1);
+            let (low, high, n) = (p.floor_y(floor)?, p.floor_y(floor + 1)?, p.run / 4);
+            let t = (d as i32) / 4 + 1;
+            let i = if d >= run { n } else if u < 0. { t } else { 2 * n - t };
+            let tread = low + (high - low) * i / (2 * n);
+            return Some(y <= tread && (floor == 0 || tread - y <= 2));
+        }
+        if level < p.top && p.floor_y(level + 1)? - y <= 1 || p.floor_y(level)? == y {
+            return Some(true);
+        }
+        let height = y - p.floor_y(level)?;
+        let partition = |across: f64, depth: f64, inner: f64, counts: [i32; 2]| {
+            let width = across.abs() - inner;
+            let length = ROOM * counts[usize::from(across >= 0.)] as f64;
+            let pos = depth % ROOM;
+            (0.0..30.).contains(&width)
+                && (0.0..length).contains(&depth)
+                && (width >= 28. || pos < 2. || depth >= length - 2. || (width < 2. && (height > 21 || !(10.0..22.).contains(&pos))))
+        };
+        Some(partition(u - p.door[0], -d - LANDING, 8., p.front) || partition(u, d, 27., p.rear))
+    }
+
+    // Recolouring and lighting must neither add nor remove a single cell. A
+    // light has to lie in a wall, look the way it says and not come through.
+    #[test]
+    fn finishes_and_lights_keep_every_cell_where_it_was() {
+        let mut close = building();
+        close.traits.floors = 5;
+        close.traits.upper_base = 45;
+        close.storey = 24;
+        close.eave_med = close.base + 45 + 4 * 24;
+        let mut single = building();
+        single.traits.floors = 1;
+        let (b, verts, askew) = turned();
+        let pack = crate::bay::Pack { edge_len: crate::bay::wall_lengths(&verts).collect(), verts, ..Default::default() };
+        let ring = |x: i32, z: i32| {
+            let q = pack.probe(&b, x, z);
+            q.inside.then_some(q.far)
+        };
+        let plans: [(Plan, &dyn Fn(i32, i32) -> Option<f32>); 4] = [
+            (fit(&building(), &BLOCK, -10, 86, None).unwrap(), &rectangular),
+            (fit(&close, &BLOCK, -7, close.eave_med, None).unwrap(), &rectangular),
+            (fit(&single, &BLOCK, -10, 22, None).unwrap(), &rectangular),
+            (askew, &ring),
+        ];
+        for (n, (p, probe)) in plans.iter().enumerate() {
+            let mut lit = std::collections::BTreeSet::new();
+            for (x, z) in (-126..126).flat_map(|x| (-126..126).map(move |z| (x, z))) {
+                let Some(far) = probe(x, z) else { continue };
+                for y in p.ground - 1..=p.roof {
+                    let k = p.cell(x, y, z, 1, far);
+                    assert_eq!(k.map(|k| k != 0), solid_before(p, x, y, z, far), "plan {n} at {x} {y} {z}");
+                    assert!(k != Some(SILL) || far < 3., "pavement indoors in plan {n} at {x} {y} {z}");
+                    if k == Some(LENS) {
+                        lit.insert([x, y, z]);
+                    }
+                }
+            }
+            let fixtures: Vec<_> = p.fixtures().collect();
+            assert!(!fixtures.is_empty());
+            for &[x, y, z] in &lit {
+                let [u, d] = p.frame.local([x as f64 + 0.5, z as f64 + 0.5]);
+                let f = fixtures.iter().find(|f| f.covers(u, d)).unwrap();
+                for [i, k] in [[x - 1, z], [x + 1, z], [x, z - 1], [x, z + 1]] {
+                    let [u, d] = p.frame.local([i as f64 + 0.5, k as f64 + 0.5]);
+                    let ahead = (u - f.at[0]) * f.out[0] + (d - f.at[1]) * f.out[1];
+                    let open = p.cell(i, y, k, 1, probe(i, k).unwrap()) == Some(0);
+                    assert!(!open || ahead > 0. || f.at == [0., 0.], "plan {n} lit from behind at {i} {y} {k}");
+                }
+            }
+            // Every light of every floor can be found by those below it, is whole and shows.
+            let mut told = std::collections::BTreeSet::new();
+            for floor in 0..=p.top {
+                let y = p.floor_y(floor).unwrap() as f64 + 17.;
+                let eyes = [[0., -7.], [p.door[0], p.door[1] + 20.], [-7., p.run as f64 + 7.], [20., 20.]];
+                for [u, d] in eyes {
+                    let [x, z] = p.frame.world(u, d);
+                    let lights = p.lights_near([x, y, z], true);
+                    for light in &lights {
+                        assert!(light.cells.iter().all(|c| lit.contains(c)));
+                        assert!(light.cells.iter().any(|&[x, y, z]| {
+                            [[x - 1, z], [x + 1, z], [x, z - 1], [x, z + 1]].iter().any(|&[i, k]| p.cell(i, y, k, 1, 50.) == Some(0))
+                        }));
+                        let [_, d] = p.frame.local([light.at[0], light.at[2]]);
+                        assert!(d > 0. || light.reach <= d - p.door[1] + 1e-6, "plan {n} lights the street");
+                        told.extend(light.cells.iter().copied());
+                    }
+                }
+            }
+            assert_eq!(told, lit, "plan {n}");
+            // The same few on each floor.
+            let on = |floor: i32| {
+                let base = p.floor_y(floor).unwrap();
+                let cells = lit.iter().filter(|c| (base..base + p.pitch).contains(&c[1]));
+                cells.map(|&[x, y, z]| [x, y - base, z]).collect::<Vec<_>>()
+            };
+            assert!(on(0).len() <= 24 * fixtures.len(), "plan {n}");
+            for floor in 3..p.top {
+                assert_eq!(on(floor), on(2), "plan {n} floor {floor}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_front_edge_of_each_step_is_dark() {
+        for raised in [-10, 20] {
+            let mut b = building();
+            if raised == 20 {
+                (b.traits.floors, b.traits.upper_base, b.storey, b.eave_med) = (5, 45, 24, b.base + 45 + 4 * 24);
+            }
+            let p = fit(&b, &BLOCK, raised, b.eave_med, None).unwrap();
+            let run = p.run;
+            // Up the first lane, over the half-landing, back down the shaft to the next floor.
+            for u in 1..13 {
+                let lane: Vec<_> = (-2..run + 14).map(|d| (-u - 1, d)).chain((-2..run + 14).rev().map(|d| (u, d))).collect();
+                for floor in 0..p.top {
+                    let mut foot = p.floor_y(floor).unwrap();
+                    let mut rises = 0;
+                    for &(u, d) in &lane {
+                        let [x, z] = p.frame.column(u as f64 + 0.5, d as f64 + 0.5);
+                        let at = |y| p.cell(x, y, z, 1, 60.).unwrap();
+                        let was = foot;
+                        foot = (foot..=foot + 2).rev().find(|&y| at(y) != 0).unwrap();
+                        assert_eq!(at(foot), if foot > was { NOSING } else { FLOOR }, "at {u} {foot} {d}");
+                        rises += i32::from(foot > was);
+                    }
+                    assert_eq!(Some(foot), p.floor_y(floor + 1));
+                    assert!(rises >= run / 4);
+                }
+            }
+        }
+    }
+
+    // Somebody on the way from the door to the top must have a lit fitting in
+    // front of them or behind them, with no wall or slab in the way.
+    #[test]
+    fn no_step_of_the_way_up_is_out_of_sight_of_a_light() {
+        for p in [fit(&building(), &BLOCK, -10, 86, None).unwrap(), turned().2] {
+            let route = p.route();
+            let mut points = route[..3].to_vec();
+            for _ in 0..p.top {
+                points.extend_from_slice(&route[3..]);
+                points.push(route[2]);
+            }
+            let mut foot = p.floor_y(0).unwrap();
+            for pair in points.windows(2) {
+                let [dx, dz] = [pair[1][0] - pair[0][0], pair[1][1] - pair[0][1]];
+                let n = dx.abs().max(dz.abs()).max(1);
+                for j in 0..=n {
+                    let [x, z] = [pair[0][0] + dx * j / n, pair[0][1] + dz * j / n];
+                    foot = (foot - 2..=foot + 2).rev().find(|&y| p.cell(x, y, z, 1, 50.) != Some(0)).unwrap();
+                    let eye = [x as f64 + 0.5, foot as f64 + 17., z as f64 + 0.5];
+                    if (x - route[0][0]).abs().max((z - route[0][1]).abs()) < 20 {
+                        continue; // Still in the daylight of the open door.
+                    }
+                    let clear = p.lights_near(eye, true).iter().take(8).any(|light| {
+                        let way: [f64; 3] = std::array::from_fn(|i| eye[i] - light.at[i]);
+                        let far = way[0].hypot(way[1]).hypot(way[2]);
+                        far < light.reach
+                            && way[0] * light.out[0] + way[2] * light.out[1] > 0.
+                            && (0..=200).all(|t| {
+                                let [x, y, z] = std::array::from_fn(|i| (light.at[i] + way[i] * f64::from(t) / 200.).floor() as i32);
+                                p.cell(x, y, z, 1, 50.) == Some(0)
+                            })
+                    });
+                    assert!(clear, "dark at {eye:?}");
+                }
+            }
         }
     }
 }
