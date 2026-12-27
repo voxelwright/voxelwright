@@ -250,6 +250,24 @@ impl Pack {
     }
 }
 
+/// Whether the middle of a cell is inside an outline. A ring inside a ring is a yard.
+fn within(verts: &[[i32; 3]], x: i32, z: i32) -> bool {
+    let (px, pz) = (x as f32 + 0.5, z as f32 + 0.5);
+    let (mut start, mut inside) = (0, false);
+    for (i, a) in verts.iter().enumerate() {
+        let last = a[2] & 4 != 0 || i + 1 == verts.len();
+        let c = if last { verts[start] } else { verts[i + 1] };
+        if last {
+            start = i + 1;
+        }
+        let (ax, az, cx, cz) = (a[0] as f32, a[1] as f32, c[0] as f32, c[1] as f32);
+        if (az > pz) != (cz > pz) && px < ax + (pz - az) / (cz - az) * (cx - ax) {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
 /// A change can touch a survey row by key even on a tile far from the new lot.
 pub(super) struct ChangedLot {
     key: u64,
@@ -352,24 +370,6 @@ pub(super) fn refresh(changed: &[ChangedLot]) {
     if sync {
         frontage::sync_fittings();
     }
-}
-
-/// Whether the middle of a cell is inside an outline. A ring inside a ring is a yard.
-fn within(verts: &[[i32; 3]], x: i32, z: i32) -> bool {
-    let (px, pz) = (x as f32 + 0.5, z as f32 + 0.5);
-    let (mut start, mut inside) = (0, false);
-    for (i, a) in verts.iter().enumerate() {
-        let last = a[2] & 4 != 0 || i + 1 == verts.len();
-        let c = if last { verts[start] } else { verts[i + 1] };
-        if last {
-            start = i + 1;
-        }
-        let (ax, az, cx, cz) = (a[0] as f32, a[1] as f32, c[0] as f32, c[1] as f32);
-        if (az > pz) != (cz > pz) && px < ax + (pz - az) / (cz - az) * (cx - ax) {
-            inside = !inside;
-        }
-    }
-    inside
 }
 
 #[cfg(test)]
