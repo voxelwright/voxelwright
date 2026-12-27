@@ -234,7 +234,13 @@ function checkLanding(folder, pointer, inputs) {
   const root = join(folder, 'landing'), { offline: _, ...pinned } = pointer
   const here = (file) => readFileSync(join(root, file))
   must(isDeepStrictEqual(parsed(here('current.json'), 'landing pointer'), pinned), 'the landing pointer names another city')
-  must(sha(here(pinned.manifest)) === pinned.release, 'the landing manifest is not the one the city names')
+  const check = (file, digest, label) => {
+    const path = join(root, file), raw = existsSync(path), br = existsSync(`${path}.br`)
+    must(raw || br, `missing ${label}`)
+    if (raw) must(sha(readFileSync(path)) === digest, `${label} has changed`)
+    if (br) must(sha(brotliDecompressSync(readFileSync(`${path}.br`))) === digest, `${label}.br has changed`)
+  }
+  check(pinned.manifest, pinned.release, 'landing manifest')
   const views = readdirSync(root).filter((name) => /^view-[0-9a-f]+\.json$/.test(name))
   must(views.length === 1, 'expected one landing view')
   const { realm } = parsed(here(views[0]), 'landing view')
@@ -242,10 +248,7 @@ function checkLanding(folder, pointer, inputs) {
   const cut = realm?.bay?.cut
   must(only(cut, inputs), 'the landing view lacks its street and landmark files')
   for (const [name, digest] of Object.entries({ ...cut, [`rules-${pinned.rulesSha256}.bin`]: pinned.rulesSha256 })) {
-    const path = join(root, 'bay', name), raw = existsSync(path), br = existsSync(`${path}.br`)
-    must(raw || br, `the landing is missing ${name}`)
-    if (raw) must(sha(readFileSync(path)) === digest, `the landing has another ${name}`)
-    if (br) must(sha(brotliDecompressSync(readFileSync(`${path}.br`))) === digest, `the landing has another ${name}.br`)
+    check(`bay/${name}`, digest, `landing bay/${name}`)
   }
 }
 
@@ -291,6 +294,9 @@ async function cityIn(folder, cores = []) {
   must(sha(JSON.stringify({ ...source, ...(selection.far && { far: mergedFar(source.far, { tiles }) }), buildings }) + '\n') === pointer.release, `${folder} differs from the pinned survey in more than the packed buildings`)
   for (const [path, body] of selection.files) if (path.startsWith('far/')) must(served(path).equals(body), `${folder} holds another ${path} than the packed selection`)
   for (const [name, digest] of Object.entries(boundFiles(buildings))) must(sha(served(`bay/${name}`)) === digest, `${folder} holds another bay/${name} than its release names`)
+  const [{ landmarksBin }, { tunnelsBin }] = await Promise.all([import('../../engine/sf/landmarks.mjs'), import('../../engine/sf/tunnels.mjs')])
+  const local = { 'heroes.json': readFileSync(join(repo, 'engine/sf/heroes.json')), 'landmarks.bin': landmarksBin(), 'tunnels.bin': tunnelsBin() }
+  for (const [name, body] of Object.entries(local)) must(sha(body) === buildings.inputs[name], `the built ${name} differs from this checkout`)
   checkLanding(folder, pointer, BUILDING_INPUTS)
   for (const file of cores) {
     const core = readFileSync(file), has = file.endsWith('.json') ? parsed(core, file).serverCoreSha256 : sha(core), wanted = buildings.serverCoreSha256

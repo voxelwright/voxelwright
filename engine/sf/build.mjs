@@ -161,7 +161,7 @@ const saidStages = () => `  seconds: ${stages.join(', ')}; ${(performance.now() 
 let selected = arg('buildings', null)
 if (selected === undefined) fail('--buildings takes a selection file')
 if (process.env.SF_BUILDINGS) {
-  const other = ['--buildings', '--fast', '--staged', '--from', '--far', '--houses', '--traits'].find((flag) => process.argv.includes(flag))
+  const other = ['--buildings', '--fast', '--staged', '--from', '--far', '--houses', '--traits', '--graphs'].find((flag) => process.argv.includes(flag))
   if (other) fail(`SF_BUILDINGS builds the pinned release with its own buildings: leave out ${other}, or unset it`)
   if (!arg('out', null) || out === resolve(root, 'dist-sf')) fail('SF_BUILDINGS needs an --out of its own (not dist-sf, which deploy/assemble.mjs ships)')
   try { selected = (await import('../../services/deploy/buildings.mjs')).optedSelection() } catch (e) { fail(e.message) }

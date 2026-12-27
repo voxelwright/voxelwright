@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { brotliCompressSync } from 'node:zlib'
+import { tunnelsBin } from '../../engine/sf/tunnels.mjs'
 import { BUILDING_INPUTS } from '../../engine/page/building-inputs.ts'
 import { bindBuildings, shelveInputs, writtenInputs } from '../../engine/sf/building-release.mjs'
 import { measure, packFaces } from '../../engine/sf/far/codec.mjs'
@@ -48,8 +49,11 @@ function checkout(t) {
   for (const name of ['assemble.mjs', 'buildings.mjs', 'data.mjs', 'publish.sh', 'carry.mjs', 'landing.mjs', 'public-routes.mjs', 'world-launch.mjs', 'worker.mjs', 'access.mjs', 'feedback-store.mjs', 'jev-classifier.mjs', 'encoding.mjs', 'not-found.mjs']) copyFileSync(join(here, name), join(deploy, name))
   symlinkSync(join(repo, 'services', 'site'), join(root, 'services', 'site'))
   for (const name of readdirSync(join(repo, 'engine'))) if (name !== 'sf') symlinkSync(join(repo, 'engine', name), join(root, 'engine', name))
-  for (const name of readdirSync(join(repo, 'engine', 'sf'))) if (name !== 'pilot' && name !== 'build.mjs') symlinkSync(join(repo, 'engine', 'sf', name), join(sf, name))
+  for (const name of readdirSync(join(repo, 'engine', 'sf'))) if (!['pilot', 'build.mjs', 'landmarks', 'landmarks.mjs', 'heroes.json'].includes(name)) symlinkSync(join(repo, 'engine', 'sf', name), join(sf, name))
   copyFileSync(join(repo, 'engine', 'sf', 'build.mjs'), join(sf, 'build.mjs'))
+  copyFileSync(join(repo, 'engine/sf/landmarks.mjs'), join(sf, 'landmarks.mjs'))
+  put('checkout/engine/sf/heroes.json', '[]')
+  put('checkout/engine/sf/landmarks/landmarks.bin', 'its landmarks.bin')
   const record = { path: 'far/0/0_0.far', bytes: old.length, sha256: sha(old) }
   const manifest = { version: 1, frame: '10n4250', levels: [{ tiles: {} }], far: { version: 1, size: 5000, bands: [4], ground: ['0_0'], landmarks: [], tiles: { '0_0': [record, null] } }, names: {} }
   const survey = JSON.stringify(manifest), pin = sha(survey), staged = `home/.village/engine/bay/450-city-paint/sf/releases/${pin}`
@@ -72,6 +76,8 @@ function checkout(t) {
     const pack = rules ?? Buffer.concat([placeRulesBin({}), ...(from ? [towers, plans] : [])])
     pointer.rulesSha256 = sha(pack)
     for (const file of [...BUILDING_INPUTS, 'places.json']) put(`${name}/bay/${file}`, `its ${file}`)
+    put(`${name}/bay/heroes.json`, '[]')
+    put(`${name}/bay/tunnels.bin`, tunnelsBin())
     put(`${name}/bay/rules-${sha(pack)}.bin`, pack)
     if (from) {
       const bay = join(out, 'bay'), pins = { rulesSha256: sha(pack), coreSha256: sha('browser core'), serverCoreSha256: sha('full core'), ...writtenInputs(bay) }
@@ -91,6 +97,7 @@ function checkout(t) {
     put(`${name}/landing/bay/rules-${sha(pack)}.bin.br`, brotliCompressSync(pack))
     put(`${name}/landing/current.json`, JSON.stringify(from ? pointer : { version: 1, release: pin, manifest: `releases/${pin}/manifest.json` }))
     put(`${name}/landing/${pointer.manifest}`, readFileSync(join(out, 'sf', pointer.manifest)))
+    put(`${name}/landing/${pointer.manifest}.br`, brotliCompressSync(readFileSync(join(out, 'sf', pointer.manifest))))
     return { out, pointer }
   }
   /** That build as deploy/assemble.mjs lays it out: sf/ at the root, and binary files as their Brotli copies alone. */
@@ -260,7 +267,7 @@ test('only SF_BUILDINGS turns a build on, never a file in the repository', (t) =
   stops(/absolute path/, { SF_BUILDINGS: 'packed/buildings.json' }); stops(/absolute path/, { SF_BUILDINGS: '1' })
   stops(/outside the repository/, { SF_BUILDINGS: join(c.deploy, 'buildings.json') })
   stops(/names no file/, { SF_BUILDINGS: join(c.dir, 'gone.json') })
-  for (const flag of ['--buildings', '--fast', '--staged', '--from', '--far', '--houses', '--traits']) stops(/leave out --/, c.SF_BUILDINGS, flag, c.dir)
+  for (const flag of ['--buildings', '--fast', '--staged', '--from', '--far', '--houses', '--traits', '--graphs']) stops(/leave out --/, c.SF_BUILDINGS, flag, c.dir)
   for (const more of [[], ['--out', join(c.root, 'engine', 'dist-sf')]]) c.refused(c.run(c.SF_BUILDINGS, BUILD, ...more), /an --out of its own/)
   writeFileSync(join(folder, 'plans.bpl1'), 'BPL1\x01\0\0\0b plan'); stops(/not the file that was packed/)
   assert.equal(c.opted('restore').why, ''); assert.match(decided(c.SF_BUILDINGS), said, 'a spoilt restore is replaced')
@@ -333,11 +340,31 @@ test('a rehearsal rejects a stale first view and changed files in its landing', 
   }
   change('current.json', JSON.stringify({ ...pointer, release: c.pin }), /landing pointer/)
   change(pointer.manifest, '{}', /landing manifest/)
+  change(pointer.manifest + '.br', brotliCompressSync('{}'), /landing manifest/)
   change('view-0a.json', JSON.stringify({ realm: { pinned: { ...pointer, release: c.pin } } }), /landing view/)
   change(`bay/rules-${pointer.rulesSha256}.bin.br`, brotliCompressSync('old rules'), /landing.*rules-/)
   change('bay/marks.bin.br', brotliCompressSync('old marks'), /landing.*marks/)
   c.put('city/landing/bay/marks.bin', 'stale plain file')
   c.refused(check(), /landing.*marks/)
+})
+
+test('the installed landmarks must still match the rehearsal checkout', (t) => {
+  const c = checkout(t), selection = c.choose(), { out } = c.build('city', selection)
+  c.pack(selection)
+  c.put('checkout/engine/sf/landmarks/landmarks.bin', 'new landmarks')
+  c.refused(c.opted('check', out), /landmarks.bin.*checkout/)
+})
+
+test('the deploy job covers the engine files used to check cities', () => {
+  const workflow = readFileSync(join(repo, '.github/workflows/check.yml'), 'utf8')
+  const filter = workflow.match(/emit deploy "\$\(match '([^']+)'/)
+  assert.ok(filter, 'missing deploy job path filter')
+  const paths = new Set(['engine/sf/build.mjs', 'engine/sf/landing.mjs', 'engine/sf/heroes.json', 'engine/sf/landmarks/landmarks.bin.br'])
+  for (const name of ['buildings.mjs', 'buildings.test.mjs']) {
+    const text = readFileSync(join(here, name), 'utf8')
+    for (const [, file] of text.matchAll(/(?:from |import\()'\.\.\/\.\.\/(engine\/[^']+)'/g)) paths.add(file)
+  }
+  for (const file of paths) assert.match(file, new RegExp(filter[1]))
 })
 
 test('nothing rebuilt is assembled for a host: not the world, nor the landing of a site alone', (t) => {
