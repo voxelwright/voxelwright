@@ -350,12 +350,15 @@ Check the actual glass, fittings and walking routes together. The Rust shop test
 cd engine/core
 cargo run --release --example building_rules -- towers out.twr1 < towers.txt
 cargo run --release --example building_rules -- plans out.bpl1 < plans.txt
+cargo run --release --example building_rules -- join-plans out.bpl1 west.bpl1 east.bpl1
 cargo run --release --example building_rules -- read out.twr1 > towers.txt
 ```
 
 The [example's header](https://github.com/voxelwright/voxelwright/blob/main/engine/core/examples/building_rules.rs) gives the text format. Coordinates are world decimetres. `read` prints a tower section back as its rows, which is how the far model takes the same tiers. Give each building's survey corners in their original order with holes and repeated corners. A tower keeps them exactly, while a plan keeps a 64-bit fingerprint of the corners, ring ends and street flags. Loading a tile can add street flags and move corners, so take the corners from the stage the reader will compare.
 
 One bad row refuses the whole section. Every tier must be a simple ring inside its parent, clear of courtyards and of its siblings, with a higher roof. Buildings with a side of 204.7 m or more are refused because their survey key can stand for several outlines.
+
+For a large survey, batch the fit by building key. Put every copy of that building in the same batch and use the same source, rules and placements in every run. Check that the route logs account for every input key, then use `join-plans` to assemble the batches into a single sorted section. A missing file, a partial section or a repeated key stops the join before it writes anything. Recheck the combined section when staging the release.
 
 For a fitted interior, number the window sides from the start of the building's outline. The position of that outline in the tile's vertex table can change across a seam. The entrance fitter checks the same window spacing that the wall uses at play time.
 

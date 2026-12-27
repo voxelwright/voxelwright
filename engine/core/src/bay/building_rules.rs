@@ -19,7 +19,8 @@ use crate::houses::record;
 const TOWERS: &[u8; 4] = b"TWR1";
 const PLANS: &[u8; 4] = b"BPL1";
 const MAX_TOWERS: usize = 4096;
-const MAX_PLANS: usize = 1 << 18;
+/// The offline fitter can produce several batches, but the installed city gets one plan section.
+pub const MAX_PLANS: usize = 1 << 18;
 const MAX_TIERS: usize = 8;
 const MAX_ROOT: usize = 512;
 const MAX_RING: usize = 64;
