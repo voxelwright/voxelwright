@@ -134,16 +134,18 @@ if (loose) {
   await assert.rejects(missing.applyPlacePacks(core()), /required building rules/)
   assert.deepEqual(requests, [`rules-${sha(rules)}.bin`])
   blob = Uint8Array.of(41)
-  const stale = await import('../page/bay.ts?bound-stale')
-  await assert.rejects(stale.applyPlacePacks(core()), /do not match/)
+  await assert.rejects(missing.applyPlacePacks(core()), /do not match/)
   blob = rules
-  const live = await import('../page/bay.ts?bound-valid')
+  const live = missing
   await assert.rejects(live.applyPlacePacks({ ...core(), world_rules_load: () => -1 }), /rejected required/)
   await live.applyPlacePacks(core())
   assert.deepEqual(loaded, [7, 42])
   LOCAL.pinned = { ...LOCAL.pinned, rulesSha256: sha('wrong') }
   const wrong = await import('../page/bay.ts?bound-wrong')
   await assert.rejects(wrong.applyPlacePacks(core()), /do not match/)
+  LOCAL.pinned = { ...LOCAL.pinned, rulesSha256: sha(rules) }
+  await wrong.applyPlacePacks(core())
+  assert.deepEqual(loaded, [7, 42, 42])
 } else {
   delete globalThis.document
   globalThis.self = new EventTarget()

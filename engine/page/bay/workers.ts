@@ -113,6 +113,13 @@ export function createWorkers(
             ackPacks = () => { clearTimeout(timer); resolve() }
           })
         }
+      } catch (err) {
+        // Failed release or rules fetch. Never leave a worker waiting
+        // indefinitely for a port that it cannot receive.
+        if (!terminated) {
+          worker.terminate()
+          worker.dispatchEvent(new ErrorEvent('error', { message: String(err) }))
+        }
       } finally {
         mainPackReleaseGuard.endHandoff()
       }

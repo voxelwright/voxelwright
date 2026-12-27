@@ -643,6 +643,14 @@ pub extern "C" fn bay_roofs(on: i32) {
     INSTANCE.with_borrow_mut(|i| i.finer_of = None);
 }
 
+/// For a build on the full core. Verify every selected building on a
+/// staged fine tile. Returns rows still unseen, or -1 for a mismatch.
+#[cfg(feature = "offline-tools")]
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_check_buildings() -> i32 {
+    bay::check_building_tile()
+}
+
 /// Diagnostic: fitted roof kind for building `bldg_idx` in loaded pack `pack_idx` (#1108).
 /// Returns `0=Scan`, `1=Flat`, `2=Shed`, `3=Gable`, `4=Hip`, or `-1` if out of bounds.
 #[cfg(feature = "offline-tools")]

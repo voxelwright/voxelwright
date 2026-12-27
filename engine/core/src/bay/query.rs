@@ -21,7 +21,7 @@ impl Pack {
         if let Some(tower) = self.buildings[bi].tower() {
             let (roof, stack) = tower.stack(x, z, size);
             return RoofColumn {
-                roof, wall_top: roof, pitched: false, tint: grey(5),
+                roof: roof.max(g), wall_top: roof.max(g), pitched: false, tint: grey(5),
                 step_below: i32::MAX, step_far: 1e9, stack,
             };
         }
@@ -58,7 +58,7 @@ impl Pack {
     fn wall_height(&self, bi: usize, probe: &Probe, x: i32, z: i32, g: i32) -> i32 {
         let b = &self.buildings[bi];
         if let Some(tower) = b.tower() {
-            return tower.stack(x, z, 1).0;
+            return tower.stack(x, z, 1).0.max(g);
         }
         let roof = if let Some(ev) = self.eval_fitted_roof(bi, x, z, probe.far, 1) {
             ev.roof
@@ -1991,9 +1991,9 @@ pub(super) fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice:
                 None => vegetation(foliage),
             }
         }
-        _ if class & BUILT != 0 => match (p.top(x, z), p.cell(x, z)) {
-            (Some(roof), Some(here)) if roof > g => OwnedWhat::Mass(roof, tint, match p.walls.get(here) { Some(&w) if w != 0 => w as Kind, _ => kind(PLASTER, OWN) }),
-            _ => OwnedWhat::Open,
+        _ if class & BUILT != 0 => match p.mass(x, z, g, tint) {
+            Some((roof, tint, wall)) => OwnedWhat::Mass(roof, tint, wall),
+            None => OwnedWhat::Open,
         },
         _ => vegetation(tree()),
     };
@@ -2059,6 +2059,7 @@ pub(super) fn fast_solid_check(packs: &[Pack], x: i32, y: i32, z: i32) -> Option
     };
     let bx = ((x - p.gx0) >> BLOCK).clamp(0, p.bw - 1);
     let bz = ((z - p.gz0) >> BLOCK).clamp(0, p.bw - 1);
+    if p.coarse_roofs.height_at(p, x, z).is_some() { return None; }
     if y > p.high((bz * p.bw + bx) as usize) + 4 {
         return Some(false);
     }
@@ -2087,7 +2088,6 @@ pub(super) fn fast_solid_check(packs: &[Pack], x: i32, y: i32, z: i32) -> Option
             }
         }
     }
-    if !p.form_caps.is_empty() { return None; }
     if let Some(t) = p.top(x, z) {
         if y <= t + 8 {
             return None;
@@ -2100,6 +2100,7 @@ pub(super) fn fast_solid_check(packs: &[Pack], x: i32, y: i32, z: i32) -> Option
         None => Some(false),
         Some((bi, probe)) => {
             let b = &p.buildings[bi];
+            if b.form.is_some() { return None; }
             let edge_eave = if probe.looks & 128 != 0 { (probe.looks >> 8) as i16 as i32 } else { b.eave_med };
             let roof_h = p.eval_fitted_roof(bi, x, z, probe.far, 1)
                 .map_or_else(|| p.roof_raster(b, x, z), |ev| ev.roof);
@@ -3115,9 +3116,9 @@ pub(super) fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32,
                 None => vegetation(foliage),
             }
         }
-        _ if class & BUILT != 0 => match (p.top(x, z), p.cell(x, z)) {
-            (Some(roof), Some(here)) if roof > g => What::Mass(roof, tint, match p.walls.get(here) { Some(&w) if w != 0 => w as Kind, _ => kind(PLASTER, OWN) }),
-            _ => What::Open,
+        _ if class & BUILT != 0 => match p.mass(x, z, g, tint) {
+            Some((roof, tint, wall)) => What::Mass(roof, tint, wall),
+            None => What::Open,
         },
         _ => vegetation(tree()),
     };
@@ -3848,7 +3849,7 @@ pub fn column_built(x: i32, z: i32) -> (i32, i32, Kind) {
             _ => {
                 if let Some(here) = p.cell(x, z) {
                     if p.class[here] & BUILT != 0 {
-                        if let Some(roof) = p.top(x, z) {
+                        if let Some(roof) = p.coarse_roofs.height_at(p, x, z).or_else(|| p.top(x, z)) {
                             if roof > g {
                                 let w = match p.walls.get(here) {
                                     Some(&w) if w != 0 => w as Kind,
@@ -3955,7 +3956,7 @@ pub(crate) fn rubble_tile_cols(x0: i32, z0: i32, step: i32, n: usize, out: &mut 
                         _ => {
                             if let Some(here) = p.cell(x, z) {
                                 if p.class[here] & BUILT != 0 {
-                                    if let Some(roof) = p.top(x, z) {
+                                    if let Some(roof) = p.coarse_roofs.height_at(p, x, z).or_else(|| p.top(x, z)) {
                                         if roof > g {
                                             let w = match p.walls.get(here) {
                                                 Some(&w) if w != 0 => w as Kind,
@@ -4109,6 +4110,9 @@ pub fn span(sx: i32, sz: i32, lod: u32) -> (i32, i32) {
             let wide = (p.gw - 1) * p.gstep;
             if x1 <= p.gx0 || z1 <= p.gz0 || x0 >= p.gx0 + wide || z0 >= p.gz0 + wide {
                 continue;
+            }
+            if let Some(roof) = p.coarse_roofs.max_height_in(p, x0, z0, x1, z1) {
+                hi = hi.max(roof);
             }
             for bz in ((z0 - p.gz0) >> BLOCK).max(0)..=((z1 - 1 - p.gz0) >> BLOCK).min(p.bw - 1) {
                 for bx in ((x0 - p.gx0) >> BLOCK).max(0)..=((x1 - 1 - p.gx0) >> BLOCK).min(p.bw - 1) {

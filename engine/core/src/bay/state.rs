@@ -381,6 +381,7 @@ pub fn load_rules() -> i32 {
 /// Turns the Bay's named landmarks (heroes.rs) on or off. On by default.
 pub fn landmarks(on: bool) {
     STATE.with(|s| s.landmarks.set(on));
+    envelope::refresh_coarse();
     bump_gen();
 }
 

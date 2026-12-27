@@ -27,7 +27,6 @@ const MAX_COARSE_TW: i32 = 8192;
 /// Borrowed descriptor of one tower building supplied to [`CoarseRoofs::new`] at pack load.
 ///
 /// All coordinates are in absolute pack decimetres (`x` east, `z` south, `y` up from sea level).
-#[allow(dead_code)] // Staged for binary/loader/query integration (#2580).
 #[derive(Clone, Copy, Debug)]
 pub(super) struct CoarseTower<'a> {
     /// Stable building identity key (e.g. `houses::record::key(low, high)`), used for
@@ -46,8 +45,8 @@ pub(super) struct CoarseTower<'a> {
     pub(super) tint: Option<u8>,
 }
 
+#[cfg(test)]
 /// Optional borrowed tier node for [`eval_tier_tree`].
-#[allow(dead_code)] // Staged for binary/loader/query integration (#2580).
 #[derive(Clone, Copy, Debug)]
 pub(super) struct CoarseTier<'a> {
     /// Parent tier index (`None` for the root tier, which covers `CoarseTower::root`).
@@ -59,7 +58,6 @@ pub(super) struct CoarseTier<'a> {
 }
 
 /// Borrowed overlay context for landmark and bridge exclusion without re-borrowing `STATE`.
-#[allow(dead_code)] // Staged for binary/loader/query integration (#2580).
 #[derive(Clone, Copy)]
 pub(super) struct CoarseContext<'a> {
     /// Whether hand-authored landmarks (`LND1`) are active (`st.landmarks.get()`).
@@ -70,7 +68,7 @@ pub(super) struct CoarseContext<'a> {
     pub(super) bridges: Option<&'a Bridges>,
 }
 
-#[allow(dead_code)] // Staged for binary/loader/query integration (#2580).
+#[cfg(test)]
 impl CoarseContext<'static> {
     pub(super) const EMPTY: Self = Self {
         landmarks_on: false,
@@ -80,7 +78,6 @@ impl CoarseContext<'static> {
 }
 
 /// Resolved coarse-cell override returned by [`CoarseRoofs::sample_at`].
-#[allow(dead_code)] // Staged for binary/loader/query integration (#2580).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct CoarseSample {
     /// Overridden roof elevation in absolute pack dm.
@@ -132,7 +129,6 @@ const _: () = assert!(std::mem::size_of::<Entry>() == 8);
 ///
 /// Stores overridden cells in a row-offset CSR over `[min_row..=max_row]` (0 heap bytes for
 /// unaffected packs). Never mutates `Pack`.
-#[allow(dead_code)] // Staged for binary/loader/query integration (#2580).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct CoarseRoofs {
     stamp: PackGridStamp,
@@ -218,6 +214,7 @@ fn point_in_root(verts: &[[i32; 3]], x: i32, z: i32) -> bool {
     inside
 }
 
+#[cfg(test)]
 /// Exact integer odd-even ray-casting at `(x + 0.5, z + 0.5)` against a single closed 2D ring.
 fn point_in_ring_2d(ring: &[[i32; 2]], x: i32, z: i32) -> bool {
     let n = ring.len();
@@ -242,11 +239,11 @@ fn point_in_ring_2d(ring: &[[i32; 2]], x: i32, z: i32) -> bool {
     inside
 }
 
+#[cfg(test)]
 /// Pure, cycle-safe evaluator for a borrowed tower tier tree at `(x, z)` (assumed inside `root`).
 ///
 /// Picks the deepest tier whose ring and entire non-root ancestor chain contain `(x, z)`.
 /// Overlapping siblings at the same depth break ties deterministically by higher `top`.
-#[allow(dead_code)] // Staged for binary/loader/query integration (#2580).
 pub(super) fn eval_tier_tree(tiers: &[CoarseTier<'_>], x: i32, z: i32) -> Option<i32> {
     if tiers.is_empty() {
         return None;
@@ -442,7 +439,6 @@ fn cell_is_landmark_or_bridge(
     false
 }
 
-#[allow(dead_code)] // Staged for binary/loader/query integration (#2580).
 impl CoarseRoofs {
     /// Builds a compact auxiliary roof override lookup for coarse-only pack `p`.
     ///
@@ -643,6 +639,7 @@ impl CoarseRoofs {
         })
     }
 
+    #[cfg(test)]
     /// True if this lookup belongs to `p`'s exact grid stamp.
     #[inline]
     pub(super) fn matches_pack(&self, p: &Pack) -> bool {
@@ -738,10 +735,12 @@ impl CoarseRoofs {
     }
 
     #[inline]
+    #[cfg(test)]
     pub(super) fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
+    #[cfg(test)]
     #[inline]
     pub(super) fn len(&self) -> usize {
         self.entries.len()
@@ -1048,6 +1047,7 @@ mod tests {
         let mut with_rows = synthetic_coarse_pack(500_000, 660_000, 20, 32, 100);
         set_built_rect(&mut with_rows, 0, 0, 10, 10, 400, kind(PLASTER, WHITE));
         with_rows.buildings.push(Building {
+            form: None,
             first: 0,
             count: 0,
             wall: kind(PLASTER, WHITE),

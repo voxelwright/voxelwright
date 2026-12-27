@@ -126,3 +126,90 @@ fn a_different_outline_with_the_same_bounds_does_not_take_the_tower() {
     assert_eq!(samples(), old);
     reset();
 }
+
+#[test]
+fn a_low_terrace_meets_uphill_ground_without_lifting_its_downhill_end() {
+    reset();
+    let mut row = tower();
+    row.tiers.truncate(1);
+    row.tiers[0].top = 164;
+    let mut bytes = PlaceRules::default().encode_wrl1();
+    bytes.extend(encode_towers(&[row]).unwrap());
+    assert_eq!(rules(&bytes), 0);
+    load_survey(false);
+    assert!(ground(380, 300) > 164 && ground(225, 300) < 164);
+    for x in [225, 380] {
+        let g = ground(x, 300);
+        assert_eq!(footing(x, 300).0, g.max(164) + 1);
+        assert_eq!(column_built(x, 300).1, g.max(164));
+        assert_eq!(kind_single(x, g.max(164) + 1, 300), 0);
+    }
+    reset();
+}
+
+fn blocks() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for v in [0x3159_4142i32, 0, 0, 640, 20, 33, 0, 0, 20, 32, 0, 0, 0, 0, 0, 0] {
+        bytes.extend(v.to_le_bytes());
+    }
+    bytes.extend(std::iter::repeat_n(110i16.to_le_bytes(), 33 * 33).flatten());
+    bytes.extend(std::iter::repeat_n(260i16.to_le_bytes(), 32 * 32).flatten());
+    let mut class = vec![BUILT | YARD; 32 * 32];
+    class[13 * 32 + 15] = YARD;
+    bytes.extend(class);
+    bytes.extend(std::iter::repeat_n(3u8, 32 * 32));
+    bytes
+}
+
+#[test]
+fn a_tile_without_outlines_shares_the_shaft_but_keeps_its_gaps_and_neighbours() {
+    let off = PlaceRules::default().encode_wrl1();
+    let mut on = off.clone();
+    on.extend(encode_towers(&[tower()]).unwrap());
+    for cold in [false, true] {
+        reset();
+        if cold {
+            assert_eq!(rules(&on), 0);
+        }
+        STATE.with(|st| *st.room.borrow_mut() = blocks());
+        assert_eq!(load(), 1);
+        if !cold {
+            assert_eq!(rules(&on), 0);
+        }
+        assert_eq!(column_built(300, 300).1, 687);
+        assert_ne!(kind_single(300, 600, 300), 0);
+        assert_eq!(kind_single(300, 600, 300), kind_single_paged(300, 600, 300));
+        assert!(solid_single(300, 600, 300));
+        assert!(span(4, 4, 0).1 >= 10);
+        assert_eq!(column_built(205, 300).1, 228);
+        assert_eq!(column_built(425, 300).1, 260);
+        assert_eq!(kind_single(300, 210, 270), 0);
+        assert_eq!(rules(&off), 0);
+        assert_eq!(column_built(300, 300).1, 260);
+        assert_eq!(kind_single(300, 600, 300), 0);
+    }
+    reset();
+}
+
+#[test]
+#[cfg(feature = "offline-tools")]
+fn release_checks_each_copy_even_after_a_successful_match() {
+    reset();
+    let mut on = PlaceRules::default().encode_wrl1();
+    on.extend(encode_towers(&[tower()]).unwrap());
+    assert_eq!(rules(&on), 0);
+    let check = |bytes| {
+        STATE.with(|st| *st.room.borrow_mut() = bytes);
+        check_building_tile()
+    };
+    assert_eq!(check(blocks()), 1);
+    assert_eq!(check(pack()), 0);
+    assert_eq!(check(pack()), 0);
+    let mut conflict = pack();
+    // Identical footprint, but a different foundation on the next tile.
+    let base = 64 + 65 * 65 * 2 + 128 * 128 * 4 + 20;
+    conflict[base..base + 4].copy_from_slice(&143i32.to_le_bytes());
+    assert_eq!(check(conflict), -1);
+    assert!(STATE.with(|st| st.packs.borrow().is_empty()));
+    reset();
+}

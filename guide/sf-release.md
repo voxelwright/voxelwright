@@ -198,7 +198,11 @@ Use the native writer in `engine/core/examples/building_rules.rs` for private in
 world, pass `--buildings path/to/selection.json` to `node engine/sf/build.mjs` with its own `--out`. The
 selection has `version` 1, `source` equal to the original survey release digest, and a `towers` object
 with `file` relative to the selection and `sha256` of those bytes. The ship core must accept the entire
-rules pack. Private source records and imagery stay out of the build.
+rules pack. The build uses the full offline core to verify every fine tile against its digest.
+It refuses missing keys and any copy whose final boundary, after neighbour placement, no longer
+matches. The production core carries no verification history. Coarser tiles retain the original
+survey except for occupied cells inside a tower, outside authored landmarks and bridges.
+Private source records and imagery stay out of the build.
 
 The new manifest binds that pack's digest and source release. A change of geometry gives the world
 a new release digest, even when every survey tile stays the same. A required rules file that goes

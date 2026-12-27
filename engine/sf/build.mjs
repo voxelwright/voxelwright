@@ -45,7 +45,7 @@ import { landmarksBin } from './landmarks.mjs'
 import { ownFar } from './far/own.mjs'
 import { tunnelsBin } from './tunnels.mjs'
 import { placeRulesBin, readBuildingTraits, reviewedLots, rulesFile } from './place-rules.mjs'
-import { bindBuildings, buildingRules } from './building-release.mjs'
+import { bindBuildings, buildingRules, checkBuildingTiles } from './building-release.mjs'
 import { readHouseSection } from './houses.mjs'
 import { said as wiresSaid } from './wires.mjs'
 import { buildPlaces } from './places.mjs'
@@ -464,7 +464,10 @@ const selected = arg('buildings', null)
 if (selected === undefined) fail('--buildings takes a selection file')
 const rulesPack = selected === null ? placeRules : buildingRules(resolve(selected), pointer.release, placeRules, pageCorePath)
 pointer.rulesSha256 = createHash('sha256').update(rulesPack).digest('hex')
-if (selected !== null) bindBuildings(join(out, 'sf'), pointer, manifest, pointer.rulesSha256)
+if (selected !== null) {
+  checkBuildingTiles(join(out, 'sf', dirname(surveyManifest)), manifest.levels[0].tiles, rulesPack, savedCoreBackup ?? pageCorePath)
+  bindBuildings(join(out, 'sf'), pointer, manifest, pointer.rulesSha256)
+}
 const tiles = manifest.levels.reduce((n, l) => n + Object.keys(l.tiles).length, 0), sea = manifest.levels.reduce((n, l) => n + l.sea.length, 0)
 // Street life and its vehicles from the release where it has them (page/street.ts reads their indexes).
 if (realm.street && manifest.life && manifest.cars && !streetManifest) for (const kind of ['life', 'cars']) realm.street[kind] = `${dirname(pointer.manifest)}/${kind}/`

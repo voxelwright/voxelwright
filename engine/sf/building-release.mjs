@@ -8,13 +8,14 @@ import { give, openCore } from './houses.mjs'
 const sha = bytes => createHash('sha256').update(bytes).digest('hex')
 
 /**
- * A private selection names its input survey plus one or both immutable
- * sections. The shipping core checks geometry and lot ownership across
+ * A private selection names its input survey plus the immutable tower
+ * section. The shipping core checks geometry and lot ownership across
  * sections. There is only one reader for the binary formats.
  */
 export function buildingRules(selection, source, rules, corePath) {
   const plan = JSON.parse(readFileSync(selection, 'utf8'))
   if (plan.version !== 1 || plan.source !== source || !/^[a-f0-9]{64}$/.test(source)) throw Error('building selection belongs to another survey')
+  if (plan.plans) throw Error('this core does not yet place BPL1 rooms')
   const sections = [rules]
   for (const [name, magic] of [['towers', 'TWR1'], ['plans', 'BPL1']]) {
     if (!(name in plan)) continue
@@ -53,4 +54,25 @@ export function bindBuildings(sf, pointer, manifest, rulesSha256) {
   writeFileSync(join(to, 'manifest.json'), bytes, { flag: 'wx' })
   manifest.buildings = buildings
   Object.assign(pointer, { release, manifest: `releases/${release}/manifest.json`, rulesSha256, buildings: 1 })
+}
+
+/** Prove that the selected geometry attaches to every real copy, including
+ * neighbouring tiles and lots moved by another placement. The offline
+ * core discards each tile immediately. The play core has no audit state.
+ */
+export function checkBuildingTiles(directory, tiles, rules, fullCorePath) {
+  const core = openCore(fullCorePath)
+  if (!core.bay_check_buildings) throw Error('building preflight needs the full offline core')
+  give(core, rules, core.world_rules_load, 'building preflight rules')
+  let remaining
+  for (const { path, bytes, sha256 } of Object.values(tiles)) {
+    if (!/^tiles\/0\/-?\d+_-?\d+\.bay$/.test(path)) throw Error('unexpected fine tile path')
+    const data = readFileSync(join(directory, path))
+    if (data.length !== bytes || sha(data) !== sha256) throw Error(`changed building source tile ${path}`)
+    const at = core.bay_room(data.length)
+    new Uint8Array(core.memory.buffer, at, data.length).set(data)
+    remaining = core.bay_check_buildings()
+    if (remaining < 0) throw Error(`building placement disagrees with survey in ${path}`)
+  }
+  if (remaining !== 0) throw Error(`selected buildings missing from survey: ${remaining ?? 'no tiles'}`)
 }

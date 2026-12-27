@@ -322,7 +322,7 @@ Check the actual glass, fittings and walking routes together. The Rust shop test
 
 ### Writing tower and floor plan rules
 
-`engine/core/src/bay/building_rules.rs` (#2580) defines two optional rules sections for ordinary survey buildings. `TWR1` holds measured setbacks for selected towers. `BPL1` holds a floor, a roof and an optional stair position for each building with a chosen floor plan. Nothing reads either section yet, so a rules pack that carries one is still refused at load.
+`engine/core/src/bay/building_rules.rs` (#2580) defines two optional rules sections for ordinary survey buildings. `TWR1` holds measured setbacks for selected towers. `BPL1` holds a floor, a roof and an optional stair position for each building with a chosen floor plan. The core resolves `TWR1` against the original ordered footprint at pack load, with one plan per measured building across tiles. The rules digest is part of the world identity. See the measured tower checks in [SF release](sf-release.md).
 
 ```bash
 cd engine/core

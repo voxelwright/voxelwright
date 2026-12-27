@@ -53,6 +53,8 @@ pub use boundary::{EditBoundary, apply_fine, make, make_base};
 pub use marks::{load_marks, marks, marks_room};
 #[cfg(feature = "offline-tools")]
 pub use pack::roof_section;
+#[cfg(feature = "offline-tools")]
+pub use envelope::check_building_tile;
 pub use pack::{
     bridge_y, bridges, cook, cooked_ptr, drop, has_fine_pack, hero, kerbs, least_step, load,
     roof_boxes_count, roof_kind, roof_parapet, room, stand, tunnel_y,

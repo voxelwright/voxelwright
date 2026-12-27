@@ -189,15 +189,21 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
     return checkedRules(bytes, required)
   }
   let rulesPack: Promise<TileBuffer | null> | null = null
-  const streamedRules = () => (rulesPack ??= (
-    !(env.ON && FRAME === '10n4250') ? Promise.resolve(null)
+  const streamedRules = () => {
+    if (rulesPack) return rulesPack
+    const pending = !(env.ON && FRAME === '10n4250') ? Promise.resolve(null)
       : !env.owns ? portReady.then(() => {
           required = packs.buildingRules
           if (required && !packs.rules) throw new Error('worker missing required building rules')
           return packs.rules !== undefined ? packs.rules : fetchRules()
         })
         : fetchRules()
-  ))
+    rulesPack = pending
+    // Like the manifest, a failed read may be retried. Do not discard a
+    // newer promise installed by a live edit while the first read was out.
+    pending.catch(() => { if (rulesPack === pending) rulesPack = null })
+    return pending
+  }
   /** Replaces the cached rules pack so newly spawned or rehired workers receive live reloaded rules without refetching. */
   const setRulesPack = (bytes: ArrayBuffer) => {
     const copy = bytes.slice(0)
