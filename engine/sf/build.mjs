@@ -25,6 +25,10 @@
 // (`<file>.br`), for a host to send with `Content-Encoding: br` (player/serve.mjs does, as R2 objects stored with that
 // encoding would). A host that does not send the plain file, which is the same release: nothing is lost but bytes.
 //
+// `--buildings` stands a private selection of rebuilt buildings in the city (sf/building-release.mjs). SF_BUILDINGS does it
+// for a rehearsal of the pinned release, with the selection services/deploy/buildings.mjs packed and restored. Without
+// either, a build is the original city, whatever files are there. deploy/assemble.mjs ships neither.
+//
 // Modules are written as player/build.mjs writes them: Node's own stripper over each module the page reaches, with
 // `.ts` addresses written `.js`, nothing bundled. The tiles, the car and this folder never go in git.
 import { stripTypeScriptTypes } from 'node:module'
@@ -153,6 +157,16 @@ const stages = []
 let stageFrom = performance.now()
 const stage = (name) => { const now = performance.now(); stages.push(`${name} ${((now - stageFrom) / 1000).toFixed(1)}`); stageFrom = now }
 const saidStages = () => `  seconds: ${stages.join(', ')}; ${(performance.now() / 1000).toFixed(1)} in all`
+// The buildings to stand in the survey's places (#2580), decided before anything is cleared.
+let selected = arg('buildings', null)
+if (selected === undefined) fail('--buildings takes a selection file')
+if (process.env.SF_BUILDINGS) {
+  const other = ['--buildings', '--fast', '--staged', '--from', '--far', '--houses', '--traits', '--graphs'].find((flag) => process.argv.includes(flag))
+  if (other) fail(`SF_BUILDINGS builds the pinned release with its own buildings: leave out ${other}, or unset it`)
+  if (!arg('out', null) || out === resolve(root, 'dist-sf')) fail('SF_BUILDINGS needs an --out of its own (not dist-sf, which deploy/assemble.mjs ships)')
+  try { selected = (await import('../../services/deploy/buildings.mjs')).optedSelection() } catch (e) { fail(e.message) }
+  console.log(`  rebuilt buildings: SF_BUILDINGS gives ${selected}`)
+}
 if (process.argv.includes('--fresh-out')) {
   if (!createFreshSfOutput(out)) {
     fail(`Output already exists at ${out}. Use --no-build to check an existing build or select a new directory.`)
@@ -255,8 +269,6 @@ const restoreCore = () => {
 }
 const onSigInt = () => { restoreCore(); process.exit(130) }
 const onSigTerm = () => { restoreCore(); process.exit(143) }
-const selected = arg('buildings', null)
-if (selected === undefined) fail('--buildings takes a selection file')
 /** The full core every tile is checked with (`--buildings`), whichever core the build ships: read while it is surely in its place. */
 let offlineCore = null
 const readOfflineCore = () => { if (selected !== null) try { offlineCore = fullCore(pageCorePath) } catch (e) { fail(e.message) } }

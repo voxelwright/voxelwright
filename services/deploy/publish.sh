@@ -3,6 +3,10 @@
 # Usage: bash publish.sh [dev | site | production]
 set -euo pipefail
 target=${1:-production}
+if [[ -n "${SF_BUILDINGS:-}" ]]; then
+  echo "SF_BUILDINGS is set: a rehearsal with rebuilt buildings is never deployed. Unset it." >&2
+  exit 1
+fi
 if [[ -z "${CLOUDFLARE_API_TOKEN:-}" || -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]]; then
   echo "Missing CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID for target '$target'. Configure them in the GitHub environment secrets." >&2
   exit 1
@@ -15,6 +19,8 @@ publish() (
     args+=(--mode "$mode")
   fi
   if [[ "$mode" == world || "$mode" == world-dev ]]; then
+    # The pinned release as it is: a city with rebuilt buildings (#2580) stops here, before the upload.
+    node buildings.mjs check "$folder"
     pin="$(node -p "require('../../engine/sf/pilot/current.json').release")"
     manifest="/$(node -p "require('../../engine/sf/pilot/current.json').manifest")"
     # (The three words are any friend's link: the game answers at each, public-routes.mjs `phraseRedirects`.)
@@ -51,6 +57,7 @@ publish() (
   fi
   # zahynailo.dev's "/" brings in the live city: everything it asks for must be in the folder before it goes (#2288).
   if [[ -z "$mode" && -f "$folder/index.html" ]] && grep -q 'data-view=' "$folder/index.html"; then
+    node buildings.mjs check "$folder"
     node landing-check.mjs "$folder"
   fi
   # Workers build into the same .cloudflare/output next to cloudflare.config.ts, so two builds at once wipe each
