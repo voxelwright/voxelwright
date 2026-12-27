@@ -308,9 +308,16 @@ if (worldFile || realmsDir) {
     if (name.endsWith('.log') && ID.test(id) && !kept.has(id) && kept.size < REALMS_MOST) kept.set(id, join(realmsDir, name))
   }
 }
-/** Throws where a world's file was made on other buildings than these (serve/world-file.mjs): asked of all of them before any is read, and of each as it is made or woken. */
-const bind = (...files) => bindRelease(files, ground?.buildings ?? null)
-try { bind(...kept.values()) } catch (e) { console.error(e.message); process.exit(1) }
+/**
+ * Throws where a world's file was made on other buildings than these, or with another core of this server's
+ * (serve/world-file.mjs): asked of all of them before any is read, and of each as it is made or woken.
+ */
+const bind = (...files) => bindRelease(files, ground?.buildings ? { release: ground.buildings, core: activeBuild.core } : null)
+try {
+  // The very bytes the worlds are run on below, not what is on the disk by then.
+  if (kept.size && ground?.buildings) activeBuild = coreOnDisk()
+  bind(...kept.values())
+} catch (e) { console.error(e.message); process.exit(1) }
 function recordOf(f) {
   let rec = { name: '', about: '' }
   if (!existsSync(f)) return rec
@@ -401,7 +408,7 @@ const { open } = createWorldHost({
 })
 
 if (worldFile || realmsDir) {
-  activeBuild = coreOnDisk()
+  activeBuild ??= coreOnDisk()
   for (const [id, file] of kept) realms.set(id, { id, file, record: recordOf(file), world: null, used: id === HOME ? Date.now() : 0 })
   realms.get(HOME).world = open(realms.get(HOME))
   setInterval(() => { for (const r of realms.values()) if (r.world?.idle && Date.now() - r.used > IDLE * 1000) rest(r) }, Math.min(10_000, IDLE * 250)).unref()

@@ -13,6 +13,7 @@ import { spawn } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { AnchorZoneManager } from '../anchor-zones.mjs'
 import { ground } from '../ground.mjs'
 import { place } from '../runtime/utm.ts'
 import { ECHO, frame } from '../serve/protocol.mjs'
@@ -72,9 +73,11 @@ async function cells(name, dir) {
 const ruled = { [`rules-${sha(RULES)}.bin`]: RULES }, rebuilt = { buildings: 1, rulesSha256: sha(RULES) }
 /** A server's flags: a release (or none: the town), and what it keeps. */
 const flags = (dir, keeps) => [...keeps, ...(dir ? ['--release', dir, '--release-cache', join(scratch, 'kept'), '--arrive', `${X + 1250},${GROUND + 1},${Z + 1250},0`, '--ground-wait', '30000'] : [])]
+/** The server's file: this engine's, or one in a folder of links to it, where Node must go by the links' own places since the core beside them is another. */
+const served = (engine) => engine ? ['--preserve-symlinks', '--preserve-symlinks-main', join(engine, 'serve.mjs')] : ['serve.mjs']
 /** What a server that must not start says. */
-const refusal = (dir, keeps) => new Promise((resolve, reject) => {
-  const server = spawn('node', ['serve.mjs', '--port', '0', '--reports', '/dev/null', ...flags(dir, keeps)], { cwd: here, stdio: ['ignore', 'pipe', 'pipe'] })
+const refusal = (dir, keeps, engine = null) => new Promise((resolve, reject) => {
+  const server = spawn('node', [...served(engine), '--port', '0', '--reports', '/dev/null', ...flags(dir, keeps)], { cwd: here, stdio: ['ignore', 'pipe', 'pipe'] })
   let said = '', started = false
   const late = setTimeout(() => server.kill(), 30_000)
   server.stderr.on('data', (chunk) => { said += chunk })
@@ -89,8 +92,7 @@ const HOLE = [Math.round(X + 1250), GROUND - 4, Math.round(Z + 1250)]
 /** A server to be asked things; `stop` waits for its files. One still up when a check fails is ended with the test. */
 const up = new Set()
 async function running(dir, keeps, engine = null) {
-  // (From a folder of links, Node must go by the links' own places: the core beside them is another.)
-  const server = spawn('node', [...(engine ? ['--preserve-symlinks', '--preserve-symlinks-main'] : []), engine ? join(engine, 'serve.mjs') : 'serve.mjs', '--port', '0', '--reports', '/dev/null', ...flags(dir, keeps)], { cwd: here, stdio: ['ignore', 'pipe', 'inherit'] })
+  const server = spawn('node', [...served(engine), '--port', '0', '--reports', '/dev/null', ...flags(dir, keeps)], { cwd: here, stdio: ['ignore', 'pipe', 'inherit'] })
   up.add(server)
   const ended = new Promise((resolve) => server.on('exit', (code) => { up.delete(server); resolve(code) }))
   const port = await new Promise((resolve, reject) => { ended.then((code) => reject(new Error(`the server ended (${code})`))); server.stdout.on('data', (chunk) => { const m = /engine page on http:\/\/127\.0\.0\.1:(\d+)/.exec(String(chunk)); if (m) resolve(Number(m[1])) }) })
@@ -107,6 +109,9 @@ async function boundWorlds() {
   const A = release('a', ruled, rebuilt), B = release('b', ruled, rebuilt, 'another survey'), PLAIN = release('plain', {})
   const idOf = (dir) => JSON.parse(readFileSync(join(dir, 'sf', 'current.json'), 'utf8')).release, a = idOf(A), b = idOf(B)
   assert.notEqual(a, b)
+  // The core this server runs, which is not the one the release pins for its pages.
+  const own = sha(readFileSync(join(here, 'page', 'core.wasm'))), mark = (release, core = own) => ({ version: 2, release, core })
+  assert.notEqual(own, sha('core'))
 
   // Which releases have an identity, and that it is a checked one.
   assert.equal((await ground(A)).buildings, a); assert.equal((await ground(PLAIN)).buildings, null)
@@ -125,9 +130,9 @@ async function boundWorlds() {
   const dir = join(scratch, 'bound'), world = join(dir, 'world.log'), realms = join(dir, 'world.realms'), realm = join(realms, 'attic.log'), keeps = ['--world', world]
   mkdirSync(dir)
   let s = await running(A, keeps)
-  assert.deepEqual(markOf(world), { version: 1, release: a })
+  assert.deepEqual(markOf(world), mark(a))
   assert.equal((await s.ask('/realms', 'POST', { by: 'check', name: 'Attic' })).status, 201)
-  assert.deepEqual(markOf(realm), { version: 1, release: a })
+  assert.deepEqual(markOf(realm), mark(a))
   await s.dig(); await s.dig('/realm/attic'); await s.stop()
   const marks = [world, realm].map((f) => files(dir)[`${f.slice(dir.length + 1)}.release.json`])
   s = await running(A, keeps)
@@ -135,7 +140,7 @@ async function boundWorlds() {
   // Taken out, a realm's file keeps its release; its name is then free for a new one.
   assert.equal((await s.ask('/realm/attic', 'DELETE')).status, 200)
   const gone = join(realms, 'gone'), old = readdirSync(gone).find((n) => n.endsWith('.log'))
-  assert.deepEqual(markOf(join(gone, old)), { version: 1, release: a }); assert.ok(!existsSync(`${realm}.release.json`))
+  assert.deepEqual(markOf(join(gone, old)), mark(a)); assert.ok(!existsSync(`${realm}.release.json`))
   assert.equal((await s.ask('/realms', 'POST', { by: 'check', name: 'Attic' })).status, 201)
   assert.equal(await s.open('/realm/attic'), false, 'the new realm of that name is a new one')
   await s.stop()
@@ -150,7 +155,7 @@ async function boundWorlds() {
   // Refused, and nothing touched: not the world, not a realm, not the half-written files a start tidies away.
   const fine = join(dir, 'world.fine'); mkdirSync(fine, { recursive: true })
   writeFileSync(join(fine, 'upload-00000000-0000-0000-0000-000000000000.tmp'), 'half'); writeFileSync(`${world}.part`, 'half'); writeFileSync(`${world}.shorter`, 'half')
-  const refused = async (on, kept, why, what, under = dir) => { const before = files(under), said = await refusal(on, kept); assert.match(said, why, what); assert.deepEqual(files(under), before, `${what}: a file was touched`) }
+  const refused = async (on, kept, why, what, under = dir, engine = null) => { const before = files(under), said = await refusal(on, kept, engine); assert.match(said, why, what); assert.deepEqual(files(under), before, `${what}: a file was touched`) }
   const other = /was made on release [0-9a-f]{12}/
   await refused(B, keeps, other, 'another rebuilt release'); await refused(PLAIN, keeps, other, 'back on the ordinary city'); await refused(null, keeps, other, 'no release at all')
   // The same survey, rules and tiles behind pages with another core: another release, by the core alone.
@@ -163,12 +168,19 @@ async function boundWorlds() {
   const none = /holds changes and names no release/, unread = /release\.json cannot be read/
   await copied('home-unbound', (w) => rmSync(`${w}.release.json`), A, none)
   await copied('realm-unbound', (_, r) => rmSync(`${r}.release.json`), A, none)
-  await copied('realm-other', (_, r) => writeFileSync(`${r}.release.json`, JSON.stringify({ version: 1, release: b })), A, other)
-  await copied('realm-only', (w, r) => { rmSync(`${w}.release.json`); rmSync(w); writeFileSync(`${r}.release.json`, JSON.stringify({ version: 1, release: b })) }, A, other)
+  await copied('realm-other', (_, r) => writeFileSync(`${r}.release.json`, JSON.stringify(mark(b))), A, other)
+  await copied('realm-only', (w, r) => { rmSync(`${w}.release.json`); rmSync(w); writeFileSync(`${r}.release.json`, JSON.stringify(mark(b))) }, A, other)
   await copied('realm-rollback', (w) => rmSync(`${w}.release.json`), PLAIN, other)
   await copied('mark-cut', (w) => writeFileSync(`${w}.release.json`, '{"version":1,'), A, unread)
   await copied('mark-empty', (w) => writeFileSync(`${w}.release.json`, ''), PLAIN, unread)
-  await copied('mark-newer', (w) => writeFileSync(`${w}.release.json`, JSON.stringify({ version: 2, release: a })), A, unread)
+  await copied('mark-newer', (w) => writeFileSync(`${w}.release.json`, JSON.stringify({ ...mark(a), version: 3 })), A, unread)
+  await copied('mark-coreless', (w) => writeFileSync(`${w}.release.json`, JSON.stringify({ version: 2, release: a })), A, unread)
+  await copied('mark-core-cut', (_, r) => writeFileSync(`${r}.release.json`, JSON.stringify(mark(a, own.slice(1)))), A, unread)
+  // Bound before the core was recorded: which it was, nothing says.
+  await copied('mark-older', (w) => writeFileSync(`${w}.release.json`, JSON.stringify({ version: 1, release: a })), A, /before the server's core was recorded/)
+  await copied('mark-older-rollback', (w) => writeFileSync(`${w}.release.json`, JSON.stringify({ version: 1, release: a })), PLAIN, other)
+  // The release's own pinned core is no pass either: it is not what this server ran.
+  await copied('mark-of-the-pages', (w) => writeFileSync(`${w}.release.json`, JSON.stringify(mark(a, sha('core')))), A, /with the server core/)
   await copied('log-lost', (w) => rmSync(w), PLAIN, other)
   await copied('healing-only', (w) => { rmSync(`${w}.release.json`); rmSync(w); writeFileSync(`${w}.anchors.json`, '{}') }, A, none)
   check(true, 'an unbound, foreign or unreadable mark, on the world or on one realm, stops the whole server with nothing written')
@@ -179,12 +191,15 @@ async function boundWorlds() {
   assert.equal(markOf(join(loft, 'home.log')).release, a); assert.equal(markOf(join(loft, 'cellar.log')).release, a)
   s = await running(A, alone); assert.ok(await s.open())
   // While it runs: a mark left by a lost realm is not written over, and a sleeping realm is looked at again.
-  writeFileSync(join(loft, 'lost.log.release.json'), JSON.stringify({ version: 1, release: b }))
+  writeFileSync(join(loft, 'lost.log.release.json'), JSON.stringify(mark(b)))
   const lost = await s.ask('/realms', 'POST', { by: 'check', name: 'Lost' })
   assert.equal(lost.status, 409); assert.match(lost.body, other); assert.ok(!existsSync(join(loft, 'lost.log'))); assert.equal(markOf(join(loft, 'lost.log')).release, b)
-  writeFileSync(join(loft, 'cellar.log.release.json'), JSON.stringify({ version: 1, release: b }))
+  writeFileSync(join(loft, 'cellar.log.release.json'), JSON.stringify(mark(b)))
   const cellar = readFileSync(join(loft, 'cellar.log')), asleep = await s.ask('/realm/cellar/world/ground')
   assert.equal(asleep.status, 409); assert.match(asleep.body, other); assert.deepEqual(readFileSync(join(loft, 'cellar.log')), cellar); assert.ok(await s.open(), 'home goes on')
+  writeFileSync(join(loft, 'cellar.log.release.json'), JSON.stringify(mark(a, sha('another server core'))))
+  const recored = await s.ask('/realm/cellar/world/ground')
+  assert.equal(recored.status, 409); assert.match(recored.body, /with the server core/); assert.deepEqual(readFileSync(join(loft, 'cellar.log')), cellar)
   await s.stop()
   await refused(B, alone, other, 'a folder of realms on another release', loft)
   check(true, 'a folder of realms alone is bound the same way, and a realm is looked at again as it is made or woken')
@@ -208,10 +223,46 @@ async function boundWorlds() {
     } else assert.deepEqual([said.changed, said.core, runs], [true, sha(next), sha(next)], JSON.stringify(said))
     assert.ok(await s.open()); await s.stop()
   }
-  // What the record does not know (guide/hosting.md): a server's own core is not in the release, so a restart takes the new one.
-  s = await running(A, ['--world', join(swapping, 'bound.log')], engine)
-  assert.equal((await s.ask('/world/ground')).body.core, sha(next)); assert.ok(await s.open()); await s.stop()
   check(true, 'a running world on rebuilt buildings takes no other core, and an ordinary city does')
+
+  // Nor does a restart. What is in the world, its realm and what heals beside it are left as they were, though a start
+  // on the core they were made with tidies and opens them all.
+  const both = join(scratch, 'both'), log2 = join(both, 'world.log'), shed = join(both, 'world.realms', 'shed.log'), two = ['--world', log2]
+  mkdirSync(both); writeFileSync(join(page, 'core.wasm'), core)
+  s = await running(A, two, engine)
+  assert.equal((await s.ask('/realms', 'POST', { by: 'check', name: 'Shed' })).status, 201)
+  await s.dig(); await s.dig('/realm/shed'); await s.stop()
+  assert.deepEqual([markOf(log2), markOf(shed)], [mark(a), mark(a)])
+  const heals = new AnchorZoneManager({ enabled: true, regenTtlMs: 1000 })
+  heals.recordEdit([[HOLE[0], HOLE[0] + 1, HOLE[1], HOLE[2], 0]], () => 2, 1)
+  writeFileSync(`${log2}.anchors.json`, heals.serialize()); writeFileSync(`${log2}.part`, 'half')
+  const recoredHere = new RegExp(`with the server core ${own.slice(0, 12)}, and this server runs core ${sha(next).slice(0, 12)}`)
+  writeFileSync(join(page, 'core.wasm'), next)
+  await refused(A, two, recoredHere, 'the same release on another server core', both, engine)
+  // One realm alone, and what heals alone, are enough.
+  const homeMark = readFileSync(`${log2}.release.json`)
+  writeFileSync(`${log2}.release.json`, JSON.stringify(mark(a, sha(next))))
+  await refused(A, two, recoredHere, 'one realm made on another server core', both, engine)
+  writeFileSync(`${log2}.release.json`, homeMark)
+  const healing = join(scratch, 'healing'); mkdirSync(healing)
+  for (const end of ['.anchors.json', '.release.json']) cpSync(`${log2}${end}`, join(healing, `world.log${end}`))
+  await refused(A, ['--world', join(healing, 'world.log')], recoredHere, 'what heals, made on another server core', healing, engine)
+  // A new world on the new core is that core's, and the old server is refused it.
+  const later = join(scratch, 'later'), onLater = ['--world', join(later, 'world.log')]; mkdirSync(later)
+  s = await running(A, onLater, engine); await s.dig(); await s.stop()
+  s = await running(A, onLater, engine); assert.ok(await s.open()); await s.stop()
+  assert.deepEqual(markOf(join(later, 'world.log')), mark(a, sha(next)))
+  await refused(A, onLater, new RegExp(`with the server core ${sha(next).slice(0, 12)}, and this server runs core ${own.slice(0, 12)}`), 'back on the older server core', later)
+  check(true, 'a restart on another server core is refused on the same release, for a world, a realm or what heals, and nothing is touched')
+  // The pair it was made with opens all of it again.
+  writeFileSync(join(page, 'core.wasm'), core)
+  s = await running(A, two, engine)
+  assert.equal((await s.ask('/world/ground')).body.core, own); assert.ok(await s.open()); assert.ok(await s.open('/realm/shed')); await s.stop()
+  assert.deepEqual([JSON.parse(readFileSync(`${log2}.anchors.json`, 'utf8')).cells, existsSync(`${log2}.part`)], [[], false], 'and a start does tidy them')
+  // An ordinary city's world opens on whichever core, as before.
+  s = await running(PLAIN, ['--world', join(swapping, 'plain.log')], engine)
+  assert.equal((await s.ask('/world/ground')).body.core, own); assert.ok(await s.open()); await s.stop()
+  check(true, 'the release and server core it was made with open it again, and an ordinary world opens on any core')
 
   // The ordinary city and the town are as they were: any file of theirs opens, and none gets a mark.
   const plain = join(scratch, 'ordinary'), log = join(plain, 'world.log'), nested = join(plain, 'world.realms', 'shed.log')
