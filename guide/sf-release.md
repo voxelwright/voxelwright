@@ -185,6 +185,27 @@ The building `style` word packs cells per storey (bits 0–7), cells per bay (8�
 - **`SFST` (street fixtures):** `4B` magic `SFST`, `u32` count, then `count × 8 i32` (`x0, y0, z0, x1, y1, z1` in cells, radius `1..100` cm, material kind `1..65535`). Standing lamps/poles landing on asphalt relocate onto the nearest street-grade pavement/verge (re-aiming lamp arms over the carriageway) and stay visible through `L3`; overhead cables (`radius <= 3 cm`) rasterize one subcell thick across `L0–L2` with `>= 4.5 m` ground clearance (`CABLE_CLEAR`).
 - **`SFPT` (wall paint, level 0 only):** `4B` magic `SFPT`, `u32` count (`<= vertex count`), then per record: `u32` directed edge vertex index, `i32` base height in cells, `u16` width, `u16` height, and `width × height` row-major palette bytes (`0` keeps procedural wall).
 
+### Measured towers and world identity
+
+An ordinary survey building can have a measured podium, shafts and roof decks. The optional `TWR1`
+section holds one set of outlines in world cells per building. The core matches the original foundation,
+ordered outline and courtyard cuts on each tile. Both the cells a player sees up close and single cell
+queries use the same vertical bands. A taller shaft extends the sector bounds. Dropping the section
+restores the original survey. A building cannot also be replaced by an `HSE1` lot.
+
+Use the native writer in `engine/core/examples/building_rules.rs` for private input. To stage a separate
+world, pass `--buildings path/to/selection.json` to `node engine/sf/build.mjs` with its own `--out`. The
+selection has `version` 1, `source` equal to the original survey release digest, and a `towers` object
+with `file` relative to the selection and `sha256` of those bytes. The ship core must accept the entire
+rules pack. Private source records and imagery stay out of the build.
+
+The new manifest binds that pack's digest and source release. A change of geometry gives the world
+a new release digest, even when every survey tile stays the same. A required rules file that goes
+missing, changes bytes or fails core validation blocks loading. The old palette fallback is only for
+releases without that requirement. To roll back, select the earlier complete world and its save.
+Verify with `npm --prefix engine run check -- --only building-release,stream-packs` and
+`cargo test --manifest-path engine/core/Cargo.toml --lib -- bay::tests::towers` before a city trial.
+
 ### Whole buildings
 
 Whole buildings are generated inside and out from a single rule plan (rooms, stairs, shopfront, sides, roof) so what the street shows is what a player walks or crashes into. A `HSE1` section appended to `bay/rules-<sha256>.bin` lists whole-building records (112 bytes each; layout in `engine/core/src/houses/record.rs`, written by `engine/sf/houses.mjs`, tested with `node engine/sf/build.mjs --houses <records>` or `cargo run --release --example house` in `engine/core/`).

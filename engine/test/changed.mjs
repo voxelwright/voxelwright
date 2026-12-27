@@ -128,6 +128,7 @@ export const RULES = [
   [/^engine\/sf\/wheel-rim\.mjs$/, 'shared alloy rim centre baker and triangle-soup reduction (wheel-pack)', ['wheel-pack']],
   [/^engine\/sf\/(road-surface(-fetch)?\.mjs|road-surface-data\.json|road-marks-test\.mjs)$/, 'SF street markings, lane geometry and source data', ['road-marks', 'street', ...REALM]],
   [/^engine\/sf\/place-rules\.mjs$/, 'streamed WRL1/ARC1 place rules and compositional building traits (#1505, #2580)', ['core', 'place-rules-arc1', 'core-decoupling', 'ffi-abi']],
+  [/^engine\/(sf\/(building-release|build)|test\/building-release)\.mjs$/, 'building geometry and city release identity', ['building-release', 'stream-packs']],
   [/^engine\/sf\/select-homes\.mjs$/, 'the offline residential trial and its source and listing checks', ['select-homes']],
   [/^engine\/sf\/houses\.mjs$/, 'whole-building records, selection and the SF build', ['select-homes', 'street', ...REALM]],
   [/^engine\/sf\//, "the SF realm's build and data", ['street', ...REALM]],

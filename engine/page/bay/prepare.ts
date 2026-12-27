@@ -97,10 +97,15 @@ export function createPreparation(
   }
 
   function applyRulesPack(core: Core, bytes: TileBuffer | null): void {
-    if (!opened.includes(core) || !bytes || !core.world_rules_load) return
+    if (!opened.includes(core)) return
+    if (packs.buildingRules && (!bytes || !core.world_rules_load)) throw new Error('core cannot load required building rules')
+    if (!bytes || !core.world_rules_load) return
     const at = core.bay_room(bytes.byteLength)
     wasmView(Uint8Array, core.memory, at, bytes.byteLength).set(new Uint8Array(bytes))
-    if (core.world_rules_load() < 0) console.warn('streamed place rules pack rejected by core')
+    if (core.world_rules_load() < 0) {
+      if (packs.buildingRules) throw new Error('core rejected required building rules')
+      console.warn('streamed place rules pack rejected by core')
+    }
   }
 
   function applySurvey(core: Core, kerbs: TileBuffer | null, bridges: TileBuffer | null): void {
@@ -233,13 +238,17 @@ export function createPreparation(
     const [rulBytes, tunBytes, lndBytes, lmBoxes] = await Promise.all([
       streamedRules(), streamedTunnels(), streamedLandmarks(), landmarkDemandBoxes(),
     ])
-    const stage = (bytes: TileBuffer | null, fn: (() => number) | undefined, label: string) => {
+    const stage = (bytes: TileBuffer | null, fn: (() => number) | undefined, label: string, required = false) => {
+      if (required && (!bytes || !fn)) throw new Error('core cannot load required building rules')
       if (!bytes || !fn) return
       const at = c.bay_room!(bytes.byteLength)
       wasmView(Uint8Array, c.memory!, at, bytes.byteLength).set(new Uint8Array(bytes))
-      if (fn() < 0) console.warn(`streamed ${label} pack rejected by core`)
+      if (fn() < 0) {
+        if (required) throw new Error('core rejected required building rules')
+        console.warn(`streamed ${label} pack rejected by core`)
+      }
     }
-    stage(rulBytes, c.world_rules_load, 'place rules')
+    stage(rulBytes, c.world_rules_load, 'place rules', !!packs.buildingRules)
     stage(tunBytes, c.world_tunnel_load, 'tunnels')
     streamLandmarksInto(
       { memory: c.memory, bay_room: c.bay_room, world_landmark_load: c.world_landmark_load, world_landmark_load_min_step: c.world_landmark_load_min_step },

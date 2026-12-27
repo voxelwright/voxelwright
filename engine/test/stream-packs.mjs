@@ -116,6 +116,34 @@ if (loose) {
   await page.applyPlacePacks(core())
   assert.deepEqual(requests, [`rules-${sha(rules)}.bin`, 'rules.bin'])
   assert.deepEqual(loaded, [7])
+  // A measured release uses the rules for collision. It may never fall
+  // back to the old geometry, even if the legacy file is still present.
+  const bound = JSON.stringify({ ...manifest, buildings: { version: 1, source: sha(json), rulesSha256: sha(rules) } })
+  LOCAL.pinned = { ...LOCAL.pinned, buildings: 1, release: sha(bound) }
+  let blob = null
+  requests.length = 0
+  globalThis.fetch = async url => {
+    const file = new URL(url).pathname.split('/').pop()
+    if (file.endsWith('.br')) return new Response(null, { status: 404 })
+    if (file === 'manifest.json') return new Response(bound)
+    if (file.startsWith('rules')) requests.push(file)
+    if (file === 'rules.bin') return new Response(Uint8Array.of(7))
+    return file.startsWith('rules-') && blob ? new Response(blob) : new Response(null, { status: 404 })
+  }
+  const missing = await import('../page/bay.ts?bound-missing')
+  await assert.rejects(missing.applyPlacePacks(core()), /required building rules/)
+  assert.deepEqual(requests, [`rules-${sha(rules)}.bin`])
+  blob = Uint8Array.of(41)
+  const stale = await import('../page/bay.ts?bound-stale')
+  await assert.rejects(stale.applyPlacePacks(core()), /do not match/)
+  blob = rules
+  const live = await import('../page/bay.ts?bound-valid')
+  await assert.rejects(live.applyPlacePacks({ ...core(), world_rules_load: () => -1 }), /rejected required/)
+  await live.applyPlacePacks(core())
+  assert.deepEqual(loaded, [7, 42])
+  LOCAL.pinned = { ...LOCAL.pinned, rulesSha256: sha('wrong') }
+  const wrong = await import('../page/bay.ts?bound-wrong')
+  await assert.rejects(wrong.applyPlacePacks(core()), /do not match/)
 } else {
   delete globalThis.document
   globalThis.self = new EventTarget()
@@ -126,5 +154,10 @@ if (loose) {
   await worker.prepare(core())
   assert.deepEqual(loaded, [42, 42])
   assert.deepEqual(requests, [])
+  globalThis.self = new EventTarget()
+  const bad = await import('../page/bay.ts?bad-swap')
+  self.dispatchEvent(new MessageEvent('message', { data: { tiles: {}, heroes: [], squares: null,
+    landmarks: null, tunnels: null, bridges: null, kerbs: null, buildingRules: sha(rules), rules: null } }))
+  await assert.rejects(bad.prepare(core()), /worker missing required/)
 }
 console.log('ok stream packs, priorities, fallback, detail policy', loose ? 'packs off' : 'packs on')

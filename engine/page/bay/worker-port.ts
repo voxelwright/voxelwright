@@ -13,6 +13,7 @@ export interface WorkerPacks {
   landmarkBoxes?: LandmarkBox[] | null
   tunnels?: TileBuffer | null
   rules?: TileBuffer | null
+  buildingRules?: string
   ackPacks?: boolean
 }
 
@@ -51,6 +52,7 @@ export function createWorkerPort({ HOLD }: StreamContext, opened: Core[], clampW
       packs.ackPacks = Boolean(told.ackPacks)
       packs.heroes = told.heroes; packs.squares = told.squares; packs.kerbs = told.kerbs; packs.bridges = told.bridges
       packs.landmarks = told.landmarks; packs.landmarkBoxes = told.landmarkBoxes; packs.tunnels = told.tunnels; packs.rules = told.rules
+      packs.buildingRules = told.buildingRules
       port.onmessage = (m: MessageEvent<Said | { memory: true } | { ping: number }>) => {
         // Answered at once, whatever this worker is waiting on: the page knows it is there (`silent`).
         if ('ping' in m.data) return port!.postMessage({ pong: m.data.ping })
