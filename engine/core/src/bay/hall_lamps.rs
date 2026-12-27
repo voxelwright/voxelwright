@@ -25,7 +25,7 @@ pub(crate) fn hall_lights(eye: [f64; 3]) -> Vec<Light> {
                 .filter_map(|(p, b)| {
                     let plan = &b.rooms()?.plan;
                     let inside = p.point_inside(b, column[0], column[1]);
-                    let off = if inside { -1. } else { plan.from_door(x, z) };
+                    let off = if inside { -1. } else { plan.distance_to_door(x, z) };
                     (off <= DOOR).then_some((off, inside, plan))
                 })
                 .min_by(|a, b| a.0.total_cmp(&b.0))

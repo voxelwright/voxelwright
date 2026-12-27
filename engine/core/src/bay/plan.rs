@@ -691,7 +691,7 @@ impl Plan {
     }
 
     /// How far from the street door a place is, across the ground.
-    pub(super) fn from_door(&self, x: f64, z: f64) -> f64 {
+    pub(super) fn distance_to_door(&self, x: f64, z: f64) -> f64 {
         let [u, d] = self.frame.local([x, z]);
         (u - self.door[0]).hypot(d - self.door[1])
     }
