@@ -569,15 +569,17 @@ fn every_copy_of_a_crowned_building_is_held_to_the_crown_and_to_the_first_copy()
     reset();
 }
 
-/// A light well stands at the middle of the tall wing, just where its own candidate puts the stair.
+/// A light well stands at the middle of the tall wing, just where its own candidate puts the stair. The survey's roof
+/// is lower than the podium's next storey, so only the crown says that there is a wing to look in.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn the_baker_looks_past_a_well_in_the_middle_of_the_tall_wing() {
+    const LOW: i32 = 290;
     reset();
     let well = [[30, 18], [34, 18], [34, 24], [30, 24]];
     let ring = |r: [[i32; 2]; 4]| vec![r[0], r[1], r[2], r[3], r[0]];
     let wing = Crown {
-        planes: [PODIUM, WING, PLANT].map(|top| Plane { top, slope: [0, 0] }).to_vec(),
+        planes: [LOW, WING, PLANT].map(|top| Plane { top, slope: [0, 0] }).to_vec(),
         chains: vec![
             Chain { sides: [1, 0], points: vec![[23, 0], [23, 42]] },
             Chain { sides: [1, 2], points: ring(well) },
@@ -588,7 +590,7 @@ fn the_baker_looks_past_a_well_in_the_middle_of_the_tall_wing() {
     assert_eq!(rules(&with(&[&section])), 0);
     let tile = admission::SurveyTile::read(&survey()).unwrap();
     let fit = tile.fit(wing.key, 0, WING).unwrap();
-    assert!(*fit.floors.last().unwrap() > PLANT + 60, "{:?} {:?}", fit.stair, fit.floors);
+    assert!(*fit.floors.last().unwrap() > LOW, "{:?} {:?}", fit.stair, fit.floors);
     assert!(tile.placement(0, &fit.row).is_ok());
     load_tile(false);
     assert_eq!(rules(&with(&[&section, &encode_plans(&[fit.row]).unwrap()])), 0);

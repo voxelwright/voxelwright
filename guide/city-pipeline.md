@@ -387,14 +387,14 @@ For a fitted interior, number the window sides from the start of the building's 
 
 ### Checking a plan on neighbouring tiles
 
-Run the native fitter on the unmodified survey release, with tower rules installed if those towers will be present in play. Start without any floor plans. Supply the landmark placements in world cells, one `sort x z foot turn` per line, with the angle in microradians.
+Run the native fitter on the unmodified survey release, with the tower and crown rules installed if those roofs will be present in play. After choosing another crown, fit only its buildings again: take their rows out of the plans, run the fitter on every copy of them and join the two sections. Start without any floor plans. Supply the landmark placements in world cells, one `sort x z foot turn` per line, with the angle in microradians.
 
 ```sh
 cargo run --release --manifest-path engine/core/Cargo.toml --example fit_rooms -- \
   "$BAY" "$RULES" "$PLACEMENTS" "$PLANS" --copies < "$CANDIDATES" > "$ROUTES"
 ```
 
-Each input line gives the outline key in hex, its zero-based row in that tile, the occupied roof elevation in cells and the path to the tile. Put the primary row of each building first, then its other copies. Group each part by tile to read each tile once per part. The fitter tries the entrance and stair on the primary row. If the stair stops under a lower wing, it looks for a position with room for another storey. On the remaining copies it places the exact same record. A different door or floor plan excludes the entire building. The routes file has one result per key, including a reason for each refusal. The release build still checks the selected keys against the full survey.
+Each input line gives the outline key in hex, its zero-based row in that tile, the occupied roof elevation in cells and the path to the tile. Put the primary row of each building first, then its other copies. Group each part by tile to read each tile once per part. The fitter tries the entrance and stair on the primary row. If the stair stops under a lower wing, it looks for a position with room for another storey. A room ends at the lowest of its own roof, the wall beside a lower roof, a party wall and the lowest crown plane within 30 cm. On the remaining copies it places the exact same record. A different door or floor plan excludes the entire building, and so does a crown too low for the plan (`copy-roof`). The routes file has one result per key, including a reason for each refusal. The release build still checks the selected keys against the full survey.
 
 ### Walking the fitted buildings
 
