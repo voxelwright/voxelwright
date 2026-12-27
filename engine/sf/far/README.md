@@ -88,3 +88,19 @@ To put new far tiles or a new first-view cut into a release, restock it ([releas
 | `?packs=0` | enabled | Disables reading `VXPK` release packs (landing cut pack and 2 km band-0 packs under the built release) and falls back to individual `.far` objects |
 
 The two-metre ground cells use the same inland shorelines as the near bake. A mapped island keeps its own ground colour. The source signature includes the water geometry and any measured pond levels. The packaged water check reads the elevation of actual FAR1 faces and all four near-ground samples at two points in each levelled pond.
+
+## Private tower comparison
+
+For one 500 m tile in one archived square, run the following from the repository root with the FAR bake environment, Shapely 2, and the built core and Brotli Wasm modules.
+
+```sh
+python engine/sf/far/test_towers.py
+node engine/heavy.mjs cpu --ram 2250 -- python engine/sf/far/towers.py \
+  --sf "$DIST/sf" --square "$SQUARE" --tile "$TILE" --tiers "$TIERS" --out "$NEW_DIRECTORY"
+```
+
+The input is an array of plans. Each has a 16-digit hexadecimal survey bounds key `id`, an absolute `base` in decimetres and parent-first `tiers`. A tier has an absolute `top` in decimetres, a zero-based `parent` index and a `ring` of world `[x,z]` pairs in decimetres. The first tier uses `parent: null` and `ring: []` for the archived footprint including its holes. Keep the input and output private.
+
+Only matching survey rows in the selected tile are considered. Ambiguous or multipart outlines, seams, the photo sector, the arrival cut and landmarks are excluded conservatively. Each level uses the existing metre grid and height precision. A sample must lie inside the tier and its ancestors, belong to the building and leave neighbouring walls intact. Edge returns outside the outline can remain. Ground, crowns, façade colours and window styles come from the original bake. FAR1 represents windows with styles and has no individual rooms or openings.
+
+The tool checks the original tile against a clean bake before publishing any output. It matches the release’s band 1 layout, including older grouped tiles without deltas. Only changed bands accompany the new `far.json`. Serve this directory under a separate path in a private local test copy and use `?far=/comparison/far.json` if mounted at `/comparison/`. Unchanged objects resolve under the original `/sf/` release. Remove the query parameter to return to the release. The normal bake and pack commands read no tier file.
