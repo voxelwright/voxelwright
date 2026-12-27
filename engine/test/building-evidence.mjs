@@ -809,8 +809,10 @@ test('reload prefix, recorded reload count, pre-resume summary verification, and
     renameSync(opts.at('plan.bak'), opts.at('out/walks-parts.json'))
   }
 
-  // Crash before linkSync (orphan dead-PID plan temp) and crash after linkSync (hard link surviving into PID reuse) recover without corrupting walks-parts.json.
+  // Crash before linkSync (dead PID AND reused live PID) and crash after linkSync (hard link surviving into PID reuse) recover without corrupting walks-parts.json.
   writeFileSync(opts.at('out/walks-parts.json.999999.0123456789abcdef.tmp'), '{"partial":')
+  const preLinkReused = opts.at(`out/walks-parts.json.${process.pid}.1111222233334444.tmp`)
+  writeFileSync(preLinkReused, '{"partial":')
   const postLinkTmp = opts.at(`out/walks-parts.json.${process.pid}.fedcba9876543210.tmp`)
   linkSync(opts.at('out/walks-parts.json'), postLinkTmp)
   const planBefore = readFileSync(opts.at('out/walks-parts.json'), 'utf8')
@@ -819,6 +821,7 @@ test('reload prefix, recorded reload count, pre-resume summary verification, and
   assert.equal(readFileSync(opts.at('out/walks-parts.json'), 'utf8'), planBefore)
   assert.equal(opts.run('decide', '--again', '2').code, 3)
   assert.ok(!existsSync(postLinkTmp))
+  rmSync(preLinkReused, { force: true })
 
   // Unsharded walks preserves --again 0 followed by decide refusal and --again 1 completion without repeating completed visits.
   const unshardedZero = city(t, [A], { walls: survey(read(A)), floors: survey(access(A)) })

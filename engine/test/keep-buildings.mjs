@@ -496,7 +496,9 @@ function walkEntries(out, { allowPlanTemp = false } = {}) {
       hasPlan = true
       continue
     }
-    if (allowPlanTemp && PLAN_TEMP.test(name)) continue
+    if (allowPlanTemp && PLAN_TEMP.test(name)) {
+      try { if (statSync(join(out, name)).isFile()) continue } catch { continue }
+    }
     if (!name.startsWith('walks-')) continue
     const match = name.match(WALK_PART)
     if (!match || !statSync(join(out, name)).isDirectory()) fail(`unexpected walk entry ${name} in ${out}`)
@@ -665,7 +667,7 @@ export async function decide(city, { out, core, fitter, pace = 'walk', again = n
   parsePace(pace)
   if (again !== null && (!Number.isSafeInteger(again) || again < 1)) fail('--again must be at least 1')
   cleanPlanTemps(out)
-  const { reasons, survey } = readRecords(city, out), due = toWalk(reasons), entries = walkEntries(out)
+  const { reasons, survey } = readRecords(city, out), due = toWalk(reasons), entries = walkEntries(out, { allowPlanTemp: existsSync(join(out, PLAN_FILE)) })
   let walks = null
   if (!due.length) {
     if (entries.unsharded || entries.parts.length || entries.hasPlan) fail(`walk evidence exists in ${out}, and every building is held already`)
