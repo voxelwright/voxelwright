@@ -1986,6 +1986,38 @@ fn lobby_side_windows_leave_the_waiting_room_and_office_fittings_on_solid_wall()
     }
 }
 
+#[test]
+fn lobby_side_windows_use_the_clear_end_of_a_room_on_a_slope() {
+    for (right, depth, grade) in [
+        (false, 800, [0, 0, 20, 60, 140, 180, 200, 240, 280]),
+        (true, 1100, [0, 0, 70, 160, 200, 240, 280, 320, 360]),
+    ] {
+        let mut ground = level_ground(0);
+        ground[if right { record::RIGHT } else { record::LEFT }] = grade;
+        let mut lot = data_site(HouseStyle::StuccoApartment, [1400, depth], 2, 7, HouseTrade::Lobby, 0, 36, 43, 0, 81, ground);
+        lot.extras.side_ground = SideGround::Windows as u8;
+        let h = make(&lot);
+        // The middle of reception is too high outside. Across the hall
+        // only the short run between the bookcase and the print fits.
+        assert!((40..110).any(|o| lobby_side_glass(&h, right, o) == Some(0)), "right={right}");
+        assert!((160..lot.depth).all(|o| lobby_side_glass(&h, right, o).is_none()));
+    }
+}
+
+#[test]
+fn lobby_side_windows_keep_a_view_over_reception_at_minimum_height() {
+    let mut lot = data_site(HouseStyle::BrickCommercial, [1400, 1600], 2, 7, HouseTrade::Lobby, 0, 36, 43, 0, 81, level_ground(0));
+    lot.extras.side_ground = SideGround::Windows as u8;
+    lot.extras.wing_seams = 1 << record::RIGHT;
+    let h = make(&lot);
+    // The 128 q storey still fits a lower sash above the 53 q desk lamp.
+    assert!((40..250).any(|o| {
+        let at = |x| h.kind_at((x, o as f32 / Q), 1.55, 0.025);
+        crate::kinds::material(at(0.1375)) == crate::kinds::GLASS && at(0.4125) == 0
+    }));
+    assert!((20..lot.depth).all(|o| lobby_side_glass(&h, true, o).is_none()));
+}
+
 fn side_panels(h: &House) -> Vec<(i16, i16, i16)> {
     h.places.iter().filter_map(|p| {
         if !matches!(p.turn & 7, 2 | 6) {

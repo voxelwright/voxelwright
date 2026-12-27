@@ -2177,37 +2177,46 @@ impl GroundSide {
         Some(Self { side, zone, vehicle, door, spans })
     }
 
-    fn lobby_windows(&self, b: &mut Builder, p: &Paint, site: &Site, belt_top: i16, (x, turn): (f32, u8), mode: EffectiveWin) {
+    #[allow(clippy::too_many_arguments)]
+    fn lobby_windows(&self, b: &mut Builder, p: &Paint, site: &Site, gp: &GroundPlan, belt_top: i16, (x, turn): (f32, u8), mode: EffectiveWin) {
         let back = rooms::residential_partition(site.depth);
+        let max_width = match mode {
+            EffectiveWin::VictorianSash => 34,
+            EffectiveWin::EdwardianSash | EffectiveWin::RecessedSash => 42,
+            EffectiveWin::Grouped | EffectiveWin::Ribbon => 64,
+        };
+        // The desk lamp reaches 53 q, the waiting room floor lamp 62 q.
+        let front_sill = if gp.zones[0].a == self.zone.a { 56 } else { 64 };
         for &[lo, hi] in &self.spans {
-            // Keep the original spacing on long walls. Even the shortest
-            // office can fit a small sash and its casing beside the shelves.
+            // Keep the original spacing on long walls. A short pier can
+            // still take a 60 cm light with 9 q of casing on each side.
             let span = hi - lo;
-            if span < 46 {
+            if span < 42 {
                 continue;
             }
             let count = ((span + 70) / 140).max(1);
-            let width = (span / count - 18) & !1;
-            // Clear the desk lamp and the waiting room floor lamp. In the
-            // office the bookcase has its own pier, so allow a lower sill.
-            let rise = if back.is_some_and(|o| lo > o) { 36 } else { 64 };
-            for i in 0..count {
-                let o = lo + (i32::from(span) * i32::from(2 * i + 1) / i32::from(2 * count)) as i16;
-                let w = width.min(match mode {
-                    EffectiveWin::VictorianSash => 34,
-                    EffectiveWin::EdwardianSash | EffectiveWin::RecessedSash => 42,
-                    EffectiveWin::Grouped | EffectiveWin::Ribbon => 64,
-                });
-                let grade = site.opening_grade(self.side, o, w / 2 + 9)[1];
-                let sill = (self.zone.floor + rise).max(round4(grade) + 24);
-                let height = (belt_top - 16 - sill).min(56);
-                if height >= 28 {
+            let w = max_width.min(span / count - 18) & !1;
+            let half = w / 2 + 9;
+            let rise = if back.is_some_and(|o| lo > o) { 36 } else { front_sill };
+            let at = |k| lo + (i32::from(span) * k / i32::from(2 * count)) as i16;
+            for i in 0..i32::from(count) {
+                // If the middle is buried, try both ends of this window's
+                // share of wall without crossing a fitting or another light.
+                let centers = [at(2 * i + 1), at(2 * i) + half, at(2 * i + 2) - half];
+                for o in centers {
+                    let grade = site.opening_grade(self.side, o, half)[1];
+                    let sill = (self.zone.floor + rise).max(round4(grade) + 24);
+                    let height = (belt_top - 16 - sill).min(56);
+                    if height < 28 {
+                        continue;
+                    }
                     let win = match mode {
                         EffectiveWin::VictorianSash => victorian_sash_window(b, p, w, height, 4),
                         EffectiveWin::EdwardianSash | EffectiveWin::RecessedSash => window(b, p, w, height, 4),
                         EffectiveWin::Grouped | EffectiveWin::Ribbon => grouped_window(b, p, w, height, 2, 4),
                     };
                     b.at(x, f32::from(sill), f32::from(o), turn, |b| b.stand(win, 0.0, 0.0, 0.0, 0, false));
+                    break;
                 }
             }
         }
@@ -3095,7 +3104,7 @@ fn build_explicit_side_ground(
                     continue;
                 };
                 if gp.trade == HouseTrade::Lobby && choices.ground.side_ground == SideGround::Windows {
-                    g.lobby_windows(b, p, site, belt_top, (wall_x, turn), choices.window.mode);
+                    g.lobby_windows(b, p, site, gp, belt_top, (wall_x, turn), choices.window.mode);
                     continue;
                 }
                 let gh = (belt_top - 14 - g.zone.floor).min(choices.ground.garage_h);
