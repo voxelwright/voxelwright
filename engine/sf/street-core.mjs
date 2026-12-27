@@ -14,6 +14,11 @@ export const cameras = sites.flatMap(site => Object.entries(site.views).map(([su
   name: site.name + '-' + suffix, at: v.slice(0, 3), lookDeg: v.slice(3, 5), fov: v[5], hour: v[6], rain: v[7],
 })))
 
+export function bundleDigest(dist) {
+  const scripts = readdirSync(join(dist, 'assets')).filter(f => f.endsWith('.js')).sort().map(f => 'assets/' + f)
+  return digest(JSON.stringify(['sf/index.html', ...scripts].map(f => [f, digest(readFileSync(join(dist, f)))])))
+}
+
 export function streetCore(dist, { worker = false } = {}) {
   const sf = join(dist, 'sf'), pointer = JSON.parse(readFileSync(join(sf, 'current.json')))
   const manifest = join(sf, pointer.manifest), bytes = readFileSync(manifest)

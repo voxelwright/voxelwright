@@ -1,13 +1,13 @@
 // node engine/sf/sidewalk-views.mjs --dist engine/dist-sf --out /tmp/walk [--only REGEXP] [--measure] [--resume]
 // Capture and timing are separate runs. A mirror introduces a readback on
 // every frame and sharing the GPU hides the cost of a more expensive shade.
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { plain } from '../player/serve.mjs'
 import { launchChrome, quiet, shotBuffer, turn } from '../test/kit.mjs'
 import { mirrorPage } from '../test/lib/mirror.mjs'
-import { cameras, digest, streetCore } from './street-core.mjs'
+import { bundleDigest, cameras, digest, streetCore } from './street-core.mjs'
 import { settleStreet, streetFrame, watchStreetFrame } from './street-frame.mjs'
 
 const { values } = parseArgs({ options: {
@@ -19,8 +19,7 @@ const dist = resolve(values.dist), out = resolve(values.out)
 const width = 1920, height = 1080
 const core = streetCore(dist)
 const { identity } = core
-const sources = ['sf/index.html', ...readdirSync(join(dist, 'assets')).filter(f => f.endsWith('.js')).sort().map(f => 'assets/' + f)]
-identity.bundle = digest(JSON.stringify(sources.map(f => [f, digest(readFileSync(join(dist, f)))])))
+identity.bundle = bundleDigest(dist)
 mkdirSync(out, { recursive: true })
 const selected = new RegExp(values.only)
 const files = name => [join(out, name + '.json'), join(out, name + '.png')]

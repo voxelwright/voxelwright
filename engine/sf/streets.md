@@ -62,6 +62,12 @@ The fine tile owns the ground. A sidewalk is a destructible concrete course on t
 - [walk_dividers.rs](../core/src/bay/walk_dividers.rs) keeps the two grades of a narrow split-level median separate. A signed distance selects the carriageway. Only windows containing such a cut upload a second pair of height fields and a distance grid. A retained footway on a steep bank needs a paved approach and usable asphalt below it. Its upper edge follows the local curb normal through short survey spans only while the bank continues. The editable 1.25 cm masks also cut these vertical faces. Treads keep their own level tops.
 - [road.rs](../core/src/road.rs) interpolates intact courses for feet and tyres. [road-surface.ts](../page/road-surface.ts) uses those same metre knots to refine depth and slope before shading. Both reject an exposed lower layer. The [moving sidewalk index](../core/src/bay/sidewalks.rs) carries arc distance from the original polyline, including the part outside the window. [walk-field.ts](../page/walk-field.ts) reads it in both passes. The [finish](../page/sidewalks.ts) uses distances in cells, projects each pixel onto the actual sloping plane and changes colour, normal and roughness without moving the walking plane.
 
+The native entrance selector, the optional building release check and the live loader all place the lot and grade its approach before fitting the room. A new building outline invalidates a cached fit. A late survey also regrades already resident pavement. The selected floor and the treads of its stair remain solid at their original heights.
+
+Each moving record uses seven floats. Positive lengths describe the original edges. Negative lengths describe flares and rounded returns. A zero length places a fitting along the curb tangent. Its last word distinguishes warning tiles (0), shared wings (−1), driveways (positive half width), inspection covers (−2) and grates (−3). The core tests a whole service position for pavement, clearance from the ends of a flag, landing wings, walls, stems and uprights. These flush fittings never change the grade. Records and bin indices share a 16,384 word limit. The core budgets curbs and ramps first.
+
+Inside bends meet on the angle bisector. The shader corrects the longitudinal coordinate by the offset of the inset course at that point, easing the correction over the adjacent slab. Its derivative also scales the filtered joint and bevel. A width change terminates both grids with one joint. The transverse fade starts beyond the measured course, with a five metre minimum search on a continuous concrete surface. The survey alone can never change a park path into a slab.
+
 ### Repeat the sidewalk comparison
 
 Use two complete builds of the same city. Set `BEFORE` and `AFTER` to their respective deployment directories and `OUT` to an empty evidence directory. Run in `engine/`. Keep the baseline read-only. The scripts check the release, rules, Wasm and sampled tile hashes and record the street pack hashes. The camera also checks the assets it actually fetched, resolution, pose and pixel hash.
@@ -72,20 +78,26 @@ for stage in before after
 do
   dist="$BEFORE"
   if [ "$stage" = after ]; then dist="$AFTER"; fi
-  node sf/sidewalk-audit.mjs --dist "$dist" --out "$OUT/audit-$stage.json"
+  node sf/sidewalk-audit.mjs --dist "$dist" --layout "$AFTER" --out "$OUT/audit-$stage.json"
   node sf/sidewalk-sweep.mjs --set "$OUT/set.json" --dist "$dist" --layout "$AFTER" --out "$OUT/sweep-$stage.json"
   node sf/sidewalk-crossings.mjs --reference "$BEFORE" --dist "$dist" --out "$OUT/ends-$stage.json"
   node sf/sidewalk-cost.mjs --reference "$BEFORE" --dist "$dist" --out "$OUT/cost-$stage.json"
   node sf/sidewalk-views.mjs --dist "$dist" --out "$OUT/$stage"
   node sf/sidewalk-views.mjs --dist "$dist" --additional --out "$OUT/$stage-extra"
   node sf/sidewalk-views.mjs --dist "$dist" --dividers --out "$OUT/$stage-dividers"
+  node sf/sidewalk-contact.mjs --dist "$dist" --frames "$OUT/$stage" --out "$OUT/contact-$stage.json"
   node sf/sidewalk-views.mjs --dist "$dist" --measure --only '^(clay|columbus|filbert|grant|peaks|glen|potrero|dogpatch)-(eye|corner)$' --out "$OUT/time-$stage"
 done
 node sf/sidewalk-network.mjs --reference "$BEFORE" --dist "$AFTER" --set "$OUT/set.json" --out "$OUT/network.json"
 node sf/sidewalk-motion.mjs --dist "$AFTER" --out "$OUT/motion.json"
+node sf/sidewalk-contact.mjs --guard --dist "$AFTER" --frames "$OUT/after" --out "$OUT/contact-after.json"
 ```
 
-The fixed sections in [sidewalk-sites.json](sidewalk-sites.json) exercise ordinary streets, crossings and difficult frontages at 10 cm intervals. The sweep selects additional blocks at survey square centres before looking at the grades. Keep the same selection, including failures. The neighbourhood scan visits short arcs and both edges of islands too. It counts raw breaks even where two real walks face one another across planting or a lane. Use the footprint and gap tests on a traced walk to distinguish a through route from that broader diagnostic. The material probe replays identical hits through the production shader during survey and origin changes. For frame pacing run `node test/play-gate.mjs` separately from readback and capture.
+The fixed sections in [sidewalk-sites.json](sidewalk-sites.json) exercise ordinary streets, crossings and difficult frontages at 10 cm intervals. The sweep selects additional blocks at survey square centres before looking at the grades. Keep the same selection, including failures. The neighbourhood scan visits short arcs and both edges of islands too. It counts raw breaks even where two real walks face one another across planting or a lane. Use the footprint and gap tests on a traced walk to distinguish a through route from that broader diagnostic.
+
+The longitudinal residual subtracts the local two-metre slope from a single step. This preserves the hill. The fixed route checks allow 5 mm of residual at the 95th percentile and 25 mm at a transition, one quarter of a voxel. Crossfall uses pairs a metre apart. A 2.5% target at the 95th percentile allows for bends and survey variation around the 1.4% design fall. The reveal test spans 40 cm so it includes short stretches of road and sidewalk slope. A 15 mm allowance at the 95th percentile covers the designed crossfall plus one fine cell of uncertainty.
+
+The contact check reads the actual visibility buffers and ray jitter. It reports all eligible pavement tops, clear tops and the largest mismatch with its image pixel. The guard requires clear contact within one 12.5 mm subcell at the 95th percentile and two at the 99th, including on the six holdouts as a group. It also counts every difference larger than a full voxel. The material probe replays identical hits through the production shader during survey and origin changes. It tests both sides of inside bends 0.4 mm apart and follows a fixed joint past the distance fade. For frame pacing run `node test/play-gate.mjs` separately from readback and capture.
 
 ## Check the streets
 
@@ -93,7 +105,7 @@ The fixed sections in [sidewalk-sites.json](sidewalk-sites.json) exercise ordina
 
 ```sh
 cd engine
-node test/street.mjs [--parts cars,marks,shots] [--no-build] [--places "Powell,Castro"]
+node test/street.mjs [--parts cars,marks,walks,shots] [--no-build] [--places "Powell,Castro"]
 node test/sf-life.mjs [--no-build]
 node sf/check-highway-grades.mjs [--dist dist-sf] [--require-footbridge] [--tiles DIR --graphs DIR --kerbs FILE --bridges FILE] [--box x0,z0,x1,z1]
 node sf/street-shots.mjs --out ~/.village/engine/sf/street-2/new [--only city|realm]
