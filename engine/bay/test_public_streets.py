@@ -32,7 +32,11 @@ class PublicStreets(unittest.TestCase):
     def test_a_road_off_the_ground_is_left_out(self):
         text = ps.streets([graph(road("primary", [[0, 0], [9, 0]], bridge="yes"), road("primary", [[0, 0], [9, 0]], tunnel="yes"),
                                  road("motorway", [[0, 0], [9, 0]], layer="1"), closed=[road("tertiary", [[0, 5], [9, 5]])])])
-        self.assertEqual(text, "STREETS 1 1\npublic 0 5 9 5 48 115\n")
+        self.assertEqual(text, "STREETS 1 1\nprivate 0 5 9 5 48 115\n")
+
+    def test_a_closed_road_may_be_private_even_when_its_level_is_known(self):
+        street = road("residential", [[0, 0], [10, 0]])
+        self.assertEqual(ps.streets([graph(closed=[street])]), "STREETS 1 1\nprivate 0 0 10 0 48 115\n")
 
     def test_a_road_of_unknown_level_is_not_public(self):
         unknown = {"highway": "tertiary", "line": [[0, 0], [9, 0]], "lanes": 1}

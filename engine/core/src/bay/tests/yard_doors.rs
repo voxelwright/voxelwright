@@ -97,6 +97,10 @@ impl Lot {
     }
 
     fn search(&self, only_here: bool) -> Result<Candidate, &'static str> {
+        self.with_neighbours(only_here, |_| {})
+    }
+
+    fn with_neighbours(&self, only_here: bool, apply: fn(&mut SurveyTile)) -> Result<Candidate, &'static str> {
         reset();
         if let Some(z) = self.kerb {
             assert_eq!(take_kerbs(&[(false, vec![[-600, z], [1200, z]])]), 1);
@@ -104,7 +108,11 @@ impl Lot {
         let steps = (-1..=1).flat_map(|k| (-1..=1).map(move |i| [i, k]));
         let tiles: Vec<_> = steps
             .filter(|at| !self.missing.contains(at))
-            .map(|at| (at, SurveyTile::read(&self.tile_at(at)).unwrap()))
+            .map(|at| {
+                let mut tile = SurveyTile::read(&self.tile_at(at)).unwrap();
+                apply(&mut tile);
+                (at, tile)
+            })
             .collect();
         let copies: Vec<_> = tiles.iter().filter(|(at, _)| self.held(*at, &self.house)).map(|(_, t)| (t, 0)).collect();
         let b = &copies[0].0.0.buildings[0];
@@ -279,6 +287,42 @@ fn a_neighbours_garden_is_no_way_out() {
     assert!(alone.fit().is_ok(), "with nobody next door this is one garden");
     let lot = Lot { beside: vec![[400, 250, 600, 400]], class, ..Lot::plain() };
     assert_eq!(lot.fit().err(), Some("no-way-to-street"));
+    reset();
+}
+
+#[test]
+fn a_landmark_keeps_its_garden_when_it_replaces_the_survey() {
+    let lot = Lot {
+        beside: vec![[400, 250, 600, 400]],
+        class: |x, z| if (210..225).contains(&z) && !(480..540).contains(&x) { WATER_HERE } else { street(x, z) },
+        ..Lot::plain()
+    };
+    let cleared = lot.with_neighbours(true, |tile| {
+        if let Some(other) = tile.0.buildings.get_mut(1) {
+            other.eave_med = i32::from(NONE);
+        }
+    });
+    assert!(cleared.is_ok(), "a cleared lot has no neighbour");
+    let replaced = lot.with_neighbours(true, |tile| {
+        if let Some(other) = tile.0.buildings.get_mut(1) {
+            tile.0.lot_edits.hide(1, other);
+        }
+    });
+    assert_eq!(replaced.err(), Some("no-way-to-street"), "the only gate belongs to the landmark");
+    reset();
+}
+
+#[test]
+fn a_door_already_at_the_kerb_still_needs_room() {
+    reset();
+    let lot = Lot::plain();
+    let tile = SurveyTile::read(&lot.tile()).unwrap();
+    let streets = Streets::read(&format!("STREETS 1 1\n{FRONT}")).unwrap();
+    let around = Around { tiles: vec![&tile], streets: &streets };
+    let start = [300, 154];
+    let search = approach::Approach::survey(&around, (&tile, 0), &[start]).unwrap();
+    assert_eq!(search.way(start, |_, _| true), Some(vec![start]));
+    assert_eq!(search.way(start, |_, _| false), None);
     reset();
 }
 
@@ -500,8 +544,8 @@ fn an_aisle_behind_the_house_is_no_street() {
     // With the aisle alone there is no way out, and a road that the graph does not know is not public either.
     let only: fn(i32, i32) -> u8 = |_, z| if z >= 470 { ROAD } else if z >= 440 { PAVEMENT } else { YARD };
     assert_eq!(lot("private -5000 490 5000 490 20 115", only).fit().err(), Some("no-way-to-street"));
-    // The graph leaves out most private roads. Their asphalt is taken for a public road only within its `far`.
-    for (z, open) in [(585, true), (587, false), (900, false)] {
+    // The road begins at z = 470.5. Its asphalt must be inside the street's actual half-width.
+    for (z, open) in [(518, true), (519, false), (585, false), (587, false), (900, false)] {
         let road: &'static str = format!("public -5000 {z} 5000 {z} 48 115").leak();
         assert_eq!(lot(road, only).fit().is_ok(), open, "a street at {z}");
     }
