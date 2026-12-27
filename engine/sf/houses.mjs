@@ -132,7 +132,7 @@ export function hasShopOrder(bytes) {
 }
 
 // HSX2 byte 14 gives the measured rise above the eave. Older gables leave it zero.
-const GABLE_PEAK = 1
+export const GABLE_PEAK = 1
 const validRise = (roof, dm) => dm === 0 || (roof === GABLE_PEAK && Number.isInteger(dm) && dm >= 10 && dm <= 30)
 
 function validateHse1Buffer(buf, label = 'HSE1', wasmPath = new URL('../page/core.wasm', import.meta.url)) {
@@ -295,10 +295,15 @@ export function openCore(path) {
   return core
 }
 
-export function give(core, bytes, take, name) {
+/** Some offline callers need a refusal to distinguish a candidate that does not fit. */
+export function tryGive(core, bytes, take) {
   const at = core.bay_room(bytes.length)
   new Uint8Array(core.memory.buffer, at, bytes.length).set(bytes)
-  if (take() < 0) throw new Error(`the core refused ${name}`)
+  return take()
+}
+
+export function give(core, bytes, take, name) {
+  if (tryGive(core, bytes, take) < 0) throw new Error(`the core refused ${name}`)
 }
 
 /** Loads the tiles of a built city round a place, in cells, with the rules it ships. */

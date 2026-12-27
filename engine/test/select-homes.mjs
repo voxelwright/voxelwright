@@ -25,7 +25,7 @@ function wing(x, dx = 0) {
   const id = encodeHouses([r]).readBigUInt64LE(8).toString(16).padStart(16, '0')
   return { ...r, id: dx ? id + '_w1' : id }
 }
-function trial(records, shops = [], change = () => {}) {
+function trial(records, shops = [], change = () => {}, measuredGables = false) {
   const sources = records.filter(r => !r.id.includes('_w')).map(r => ({
     id: r.id, bounds: r.replaces, special: false, saturated: false, parcel: { status: 'single' },
     facts: { use: 'flats', place_categories: [], registered_naics: [] },
@@ -42,7 +42,7 @@ function trial(records, shops = [], change = () => {}) {
   save('sf/current.json', JSON.stringify(pointer))
   save('census.json', JSON.stringify(census))
   summary.census_sha256 ??= sha(JSON.stringify(census))
-  return selectHomes({ dist, manifest: join(dist, 'census.json'), summary, file: join(dist, 'records.json'), wasm })
+  return selectHomes({ dist, manifest: join(dist, 'census.json'), summary, file: join(dist, 'records.json'), wasm, measuredGables })
 }
 
 test('one point on a secondary wing holds the entire source and every other site claiming it', () => {
@@ -205,6 +205,35 @@ function surveyInput(...blocks) {
   save('sf/current.json', JSON.stringify({ release, manifest: 'manifest.json' }))
   return { dist, release, homes: blocks.map(b => b.home), wasm }
 }
+
+test('only an opted-in home with one flat, matching roof and sufficient clearance changes', () => {
+  const blocks = Array.from({ length: 6 }, (_, i) => roofBlock({ x: 400 * i, shape: i === 1 ? 'flat' : 'gable' }))
+  const survey = surveyInput(...blocks)
+  const homes = survey.homes.map(r => ({ ...r, foot: 420, eave2dm: 35, style: 'ModernFlat', trade: 'garages',
+    floors: 1, detailFlags: 37, entryStyle: 'recessed_alcove' }))
+  homes[2].foot = 449 // the usable rooms would force the eave too high
+  homes[4].roofExtra = 2 // preserve an authored edge
+  const configure = ({ pointer, sources, census, summary }) => {
+    pointer.manifest = 'manifest.json'
+    pointer.release = census.release = summary.release = survey.release
+    for (const s of sources) Object.assign(s.facts, { use: 'house', units: 1 })
+    sources[3].facts.units = 2
+    sources[5].special = true
+  }
+  const plain = trial(homes, [], configure)
+  assert.deepEqual(plain.homes, homes.slice(0, 5))
+  const seen = trial(homes, [], configure, true)
+  assert.deepEqual(seen.held, plain.held)
+  assert.deepEqual(seen.homes.slice(1), homes.slice(1, 5))
+  const fit = surveyGables(survey)[0]
+  const eave2dm = Math.round((fit.eave - 420) / 2)
+  const gableRiseDm = Math.round(fit.ridge - 420) - 2 * eave2dm
+  assert.deepEqual(seen.homes[0], { ...homes[0], roofExtra: 1, eave2dm, gableRiseDm })
+  assert.deepEqual(seen.section, encodeHouses(seen.homes))
+  const reversed = trial([...homes].reverse(), [], ({ pointer, sources, census, summary }) =>
+    configure({ pointer, sources: [...sources].reverse(), census, summary }), true)
+  assert.deepEqual(reversed.homes.reverse(), seen.homes)
+})
 
 test('survey returns absolute Y in input order across owner tiles and both principal axes', () => {
   const opts = surveyInput(roofBlock({ x: -400 }), roofBlock({ shape: 'flat' }),

@@ -4,8 +4,9 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from
 import { basename, dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { HOUSE_LOT_MARGIN, houseStands, onHouseLot } from '../page/whole-houses.ts'
-import { encodeHouses, give, MAX_FLOORS, openCore, ORN_SECONDARY_WING, proposesRetail } from './houses.mjs'
+import { encodeHouses, GABLE_PEAK, give, MAX_FLOORS, openCore, ORN_SECONDARY_WING, proposesRetail, tryGive } from './houses.mjs'
 import { buildingKey, rulesFile, SF_PLACE_RULES } from './place-rules.mjs'
+import { surveyGables } from './survey-gables.mjs'
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex')
 const json = file => JSON.parse(readFileSync(file, 'utf8'))
@@ -25,8 +26,33 @@ function load(wasm, rules, section, count) {
   return core
 }
 
+// Change the section only after every wing and directory claim has been checked.
+// Keep the old profile where a survey is ambiguous or the floor stack cannot fit.
+function fitGables(homes, sources, rules, dist, release, wasm) {
+  const profiles = surveyGables({ dist, release, homes, wasm })
+  let probe
+  return homes.map((home, i) => {
+    const roof = profiles[i]
+    if (!roof || home.style !== 'ModernFlat' || home.trade !== 'garages' || home.floors !== 1 ||
+      home.roofExtra || home.roof_extra || home.gableRiseDm || home.gable_rise_dm) return home
+    const facts = sources.get(home.id)?.facts
+    if (facts?.use !== 'house' || facts.units !== 1) return home
+    // Round the two absolute heights independently so the ridge does not
+    // inherit the coarser eave rounding. The foot is packed in 10 cm cells.
+    const foot = Math.round(home.foot)
+    const eave2dm = Math.round((roof.eave - foot) / 2)
+    const gableRiseDm = Math.round(roof.ridge - foot) - 2 * eave2dm
+    if (eave2dm <= 0 || eave2dm >= 255 || gableRiseDm < 10 || gableRiseDm > 30) return home
+    const proposed = { ...home, eave2dm, roofExtra: GABLE_PEAK, gableRiseDm }
+    // Use the actual stair, rooms and clearance calculation under this release's tuning.
+    probe ??= openCore(wasm)
+    const bytes = Buffer.concat([rules, encodeHouses([proposed])])
+    return tryGive(probe, bytes, probe.world_rules_load) >= 0 ? proposed : home
+  })
+}
+
 /** Start with a complete fresh JSON bake. A listing can have several claimants, including secondary wings. */
-export function selectHomes({ dist, manifest, summary, file, wasm = new URL('../page/core.wasm', import.meta.url) }) {
+export function selectHomes({ dist, manifest, summary, file, wasm = new URL('../page/core.wasm', import.meta.url), measuredGables = false }) {
   const census = JSON.parse(checked(manifest, summary.census_sha256))
   const pin = json(join(dist, 'sf/current.json'))
   if (!pin.release || pin.release !== census.release || pin.release !== summary.release) throw new Error('release mismatch')
@@ -88,12 +114,14 @@ export function selectHomes({ dist, manifest, summary, file, wasm = new URL('../
   })
   if (sites.size !== counts.fitted) throw new Error('incomplete set of source sites')
   const held = [...sites.values()].filter(s => s.reasons.size).map(s => ({ ...s, reasons: [...s.reasons] }))
-  const homes = records.filter((_, i) => owners[i].reasons.size === 0)
+  const selected = records.filter((_, i) => owners[i].reasons.size === 0)
+  const homes = measuredGables ? fitGables(selected, sources, rules, dist, pin.release, wasm) : selected
   const section = encodeHouses(homes)
   const owns = onHouseLot(load(wasm, rules, section, homes.length))
   if (points.some(([x, z]) => owns(x, z))) throw new Error('selected homes still suppress a directory listing')
   if (sha(readFileSync(wasm)) !== coreHash) throw new Error('core changed during selection')
   const inputs = { core: coreHash, census: summary.census_sha256, records: summary.out_sha256, rules: pin.rulesSha256, directory: places.sha256 }
+  if (measuredGables) inputs.measuredGables = { release: pin.release, fitted: homes.filter((h, i) => h !== selected[i]).length }
   return { homes, held, section, listings: points.length, inputs }
 }
 
@@ -107,11 +135,14 @@ export function privateOutput(path) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  const [dist, manifest, file, report, folder, wasm] = process.argv.slice(2)
-  if (!folder) throw new Error('select-homes.mjs <built city> <census.json> <records.json> <summary.json> <new folder> [core.wasm]')
+  const args = process.argv.slice(2)
+  const measuredGables = args.at(-1) === '--measured-gables'
+  if (measuredGables) args.pop()
+  const [dist, manifest, file, report, folder, wasm] = args
+  if (!folder || args.length > 6) throw new Error('select-homes.mjs <built city> <census.json> <records.json> <summary.json> <new folder> [core.wasm] [--measured-gables]')
   const out = privateOutput(folder)
   const summary = json(report)
-  const { homes, held, section, listings, inputs } = selectHomes({ dist, manifest, summary, file, wasm })
+  const { homes, held, section, listings, inputs } = selectHomes({ dist, manifest, summary, file, wasm, measuredGables })
   const totals = { release: summary.release, inputs, section: sha(section),
     sites: summary.counts.fitted - held.length, wings: homes.length, withheld: held.length, listings }
   mkdirSync(out, { mode: 0o700 })
