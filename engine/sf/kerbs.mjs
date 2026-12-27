@@ -29,6 +29,7 @@ import { existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } fr
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { kerbLevels } from './kerb-levels.mjs'
+import { groundJoins } from './kerb-joins.mjs'
 import { paintedCrossings } from './road-surface.mjs'
 import { blockWidth, widthAt } from './sidewalk-widths.mjs'
 
@@ -324,6 +325,7 @@ export function kerbsOf(graphs, { eps = 0.28 } = {}) {
     polys.push({ closed: runClosed, pts, widths, mouths })
   }
 
+  const joins = groundJoins(graphs, pack)
   for (const g of graphs) {
     const kerbs = g.kerbs ?? []
     for (let i = 0; i < kerbs.length; i++) {
@@ -339,8 +341,9 @@ export function kerbsOf(graphs, { eps = 0.28 } = {}) {
         i += parts.length - 1
       }
       const emitRun = (points, closed) => {
-        if (!parts) return pack(points, closed)
-        for (const run of surveyedRuns(points, parts)) pack(run, false)
+        const emit = k.road === 'right' ? (p, loop) => joins.add(g, p, loop) : pack
+        if (!parts) return emit(points, closed)
+        for (const run of surveyedRuns(points, parts)) emit(run, false)
       }
       if (!raw || raw.length < 2) continue
       const first = raw[0], last = raw[raw.length - 1]
@@ -434,6 +437,7 @@ export function kerbsOf(graphs, { eps = 0.28 } = {}) {
       }
     }
   }
+  joins.finish()
   return polys
 }
 
