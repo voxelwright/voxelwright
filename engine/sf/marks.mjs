@@ -272,16 +272,10 @@ export function underDecks({ covers, segs }, deckTop) {
  * each layer a road can have.
  */
 export async function coreDecks({ wasm, bridges, heroes }) {
-  const { place } = await import('../page/bay.ts')
-  const { loadLandmarksInto } = await import('./landmarks.mjs')
+  const { placeLandmarks } = await import('./landmarks.mjs')
   const api = (await WebAssembly.instantiate(await WebAssembly.compile(wasm))).exports
   api.bay_begin()
-  loadLandmarksInto(api)
-  for (const h of heroes) {
-    if (h.only === 'night') continue
-    const p = place(h.at[0], h.at[1]), toward = place(h.toward[0], h.toward[1])
-    api.bay_hero(h.sort, Math.round(p.x), Math.round(p.z), Math.round(h.foot * 10), Math.round(Math.atan2(toward.z - p.z, toward.x - p.x) * 1e6))
-  }
+  await placeLandmarks(api, heroes)
   const room = api.bay_room(bridges.length)
   new Uint8Array(api.memory.buffer, room, bridges.length).set(bridges)
   if (api.bay_bridges() < 0) throw new Error('the core did not take the bridges\' bytes')

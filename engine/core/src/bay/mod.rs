@@ -66,6 +66,14 @@ pub use query::{
     surface4, top, under, yields_single, light_built,
 };
 pub(crate) use state::{bump_public_gen, pack_gen, take_staged_room};
+
+/// A streamed landmark's reach or occupied cells can change even when
+/// the placement and survey tiles are already resident.
+pub(crate) fn landmark_changed() {
+    envelope::refresh_coarse();
+    bump_public_gen();
+}
+
 pub use state::{
     begin, came, clear, extra_mem_bytes, is_fit_roofs, landmarks, load_rules,
     load_tunnels, on, packs_mem, reset, reuse_packs, roofs, set_lean_recycle, trim_lean,

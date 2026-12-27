@@ -20,6 +20,8 @@ import { read } from '../../../engine/page/told.ts'
 import { GARAGES, DELIVERY_GARAGE, bayEdit, fitBay, garageSites, toRoom, toWorld, wayIn } from '../places/sf/garages.ts'
 import { boxes, rows } from '../../../engine/page/edits.ts'
 import { writeCoreEdits } from '../../../engine/page/wasm.ts'
+import { checkBuildingIdentity } from '../../../engine/sf/building-release.mjs'
+import { rulesFile } from '../../../engine/sf/place-rules.mjs'
 import { arg, has, here } from '../../../engine/test/kit.mjs'
 
 const dist = resolve(here, arg('dist', 'dist-sf'))
@@ -29,7 +31,12 @@ const release = json(join(dist, 'sf/current.json'))
 const manifestPath = join(dist, 'sf', release.manifest)
 // The pinned release (#1671): the garage list is written against it, so a build of another one says so before any check.
 const pin = json(resolve(here, 'sf/pilot/current.json')).release
-const releaseNote = release.release === pin ? `release ${pin.slice(0, 12)} (the pin)` : `release ${release.release.slice(0, 12)}, but the pin is ${pin.slice(0, 12)}: rebuild ${dist} (node sf/build.mjs --fast --out <dir>) before trusting a failure`
+const rulesPath = join(dist, 'bay', rulesFile(release))
+const hasRules = existsSync(rulesPath)
+const releaseRules = hasRules ? readFileSync(rulesPath) : null
+const measured = checkBuildingIdentity(release, readFileSync(manifestPath), releaseRules, pin)
+const releaseNote = measured ? `buildings ${release.release.slice(0, 12)} on pinned survey ${pin.slice(0, 12)}`
+  : release.release === pin ? `release ${pin.slice(0, 12)} (the pin)` : `release ${release.release.slice(0, 12)}, but the pin is ${pin.slice(0, 12)}: rebuild ${dist} (node sf/build.mjs --fast --out <dir>) before trusting a failure`
 console.log(releaseNote)
 const level = json(manifestPath).levels.find((l) => l.level === 0)
 let wasm = join(dist, 'page/core.wasm')
@@ -53,6 +60,7 @@ function cityAt(x, z) {
   core.bay_begin()
   const load = (method, bytes) => { const p = core.bay_room(bytes.length); new Uint8Array(core.memory.buffer, p, bytes.length).set(bytes); if (core[method]() < 0) throw new Error(method) }
   for (const [l, b] of overlays) load(l, b)
+  if (measured) load('world_rules_load', releaseRules)
   const cx = tileOf(x), cz = tileOf(z)
   for (let i = cx - 1; i <= cx + 1; i++) for (let j = cz - 1; j <= cz + 1; j++) { const t = level.tiles[i + '_' + j]; if (t) load('bay_load', readFileSync(join(dirname(manifestPath), t.path))) }
   return core

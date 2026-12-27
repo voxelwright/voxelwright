@@ -5,7 +5,7 @@ import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symli
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { bindBuildings, buildingRules } from '../sf/building-release.mjs'
+import { bindBuildings, buildingRules, checkBuildingIdentity } from '../sf/building-release.mjs'
 import { placeRulesBin } from '../sf/place-rules.mjs'
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex')
@@ -59,6 +59,14 @@ for (const link of [linkSync, symlinkSync]) test(`derive a distinct, reproducibl
     bindBuildings(sf, pointer, manifest, sha(rules))
     assert.notEqual(pointer.release, source)
     const file = join(sf, pointer.manifest)
+    const bytes = readFileSync(file)
+    assert.ok(checkBuildingIdentity(pointer, bytes, rules, source))
+    assert.equal(checkBuildingIdentity({}, original, null, source), false)
+    assert.throws(() => checkBuildingIdentity(pointer, bytes, rules, sha('other survey')), /pinned survey/)
+    assert.throws(() => checkBuildingIdentity(pointer, bytes, Buffer.from('stale'), source), /pinned survey/)
+    assert.throws(() => checkBuildingIdentity(pointer, bytes, null, source), /pinned survey/)
+    assert.throws(() => checkBuildingIdentity(pointer, bytes + ' ', rules, source), /pinned survey/)
+    assert.throws(() => checkBuildingIdentity({ ...pointer, buildings: undefined }, bytes, rules, source), /pinned survey/)
     assert.equal(sha(readFileSync(file)), pointer.release)
     assert.deepEqual(JSON.parse(readFileSync(file)), manifest)
     assert.deepEqual(manifest.buildings, { version: 1, source, rulesSha256: sha(rules) })

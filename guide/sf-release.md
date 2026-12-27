@@ -197,7 +197,7 @@ restores the original survey. A building cannot also be replaced by an `HSE1` lo
 Use the native writer in `engine/core/examples/building_rules.rs` for private input. To stage a separate
 world, pass `--buildings "$SELECTION"` to `node engine/sf/build.mjs` with its own `--out`. Set `SELECTION` to the private selection file. It has `version` 1, `source` equal to the original survey release digest, and a `towers` object
 with `file` relative to the selection and `sha256` of those bytes. The ship core must accept the entire
-rules pack. The build uses the full offline core to verify every fine tile against its digest.
+rules pack. The build loads the authored landmarks into the full offline core before checking each fine tile against its digest.
 It refuses missing keys and any copy whose final boundary, after neighbour placement, no longer
 matches. The production core carries no verification history. Coarser tiles retain the original
 survey except for occupied cells inside a tower, outside authored landmarks and bridges.
@@ -212,7 +212,10 @@ keep their faces. Without the object the far model is the survey's.
 The new manifest binds that pack's digest and source release. A change of geometry gives the world
 a new release digest, even when every survey tile stays the same. A required rules file that goes
 missing, changes bytes or fails core validation blocks loading. The old palette fallback is only for
-releases without that requirement. To roll back, select the earlier complete world and its save.
+releases without that requirement. An offline install checks that the inventory includes the exact rules
+file. When the player reopens an older install, the page reads the rule requirement from the saved
+manifest after checking its digest. The storefront and garage checks verify the survey pin, manifest
+and rules together for a measured trial. To roll back, select the earlier complete world and its save.
 Verify with `npm --prefix engine run check -- --only building-release,building-skyline,stream-packs` and
 `cargo test --manifest-path engine/core/Cargo.toml --lib -- bay::tests::towers` before a city trial.
 

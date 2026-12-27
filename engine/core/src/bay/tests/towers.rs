@@ -213,3 +213,35 @@ fn release_checks_each_copy_even_after_a_successful_match() {
     assert!(STATE.with(|st| st.packs.borrow().is_empty()));
     reset();
 }
+
+#[test]
+fn a_resident_coarse_tile_follows_streamed_landmark_ownership() {
+    reset();
+    landmarks(true);
+    let mut on = PlaceRules::default().encode_wrl1();
+    on.extend(encode_towers(&[tower()]).unwrap());
+    assert_eq!(rules(&on), 0);
+    STATE.with(|st| *st.room.borrow_mut() = blocks());
+    assert_eq!(load(), 1);
+    let mut landmark = landmarks::a_bridge(37);
+    landmark.flags |= landmarks::FLAG_OWNS_ALL;
+    let install = || {
+        STATE.with(|st| *st.room.borrow_mut() = landmark.encode_lnd1());
+        assert_eq!(crate::world_landmark_load(), 1);
+    };
+    let top = || STATE.with(|st| st.packs.borrow()[0].mass(300, 300, 110, 3).unwrap().0);
+    assert_eq!(top(), 687);
+    install();
+    assert_eq!(hero(37, 300, 300, 110, 0), 1);
+    assert_eq!(top(), 260);
+    #[cfg(feature = "offline-tools")]
+    {
+        STATE.with(|st| *st.room.borrow_mut() = pack());
+        assert_eq!(check_building_tile(), -1, "covered tower passed release preflight");
+    }
+    assert_eq!(crate::world_landmark_drop(37), 1);
+    assert_eq!(top(), 687);
+    install();
+    assert_eq!(top(), 260);
+    reset();
+}
