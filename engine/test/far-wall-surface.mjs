@@ -40,7 +40,7 @@ for (const [name, ours] of [
 }
 
 // 2. Rotated facade with windows, floor bands, and a projecting balcony at L2 (40 cm) and L1 (20 cm), viewed from 150 m.
-const PLASTER = 9, CONCRETE = 7, GLASS = 11
+const PLASTER = 9, CONCRETE = 7, GLASS = 11, ROOM = PLASTER | (99 << 8)
 const NX = 96, NY = 80, NZ = 96
 const RAYS = 160
 
@@ -81,10 +81,11 @@ function makeFacadeScene(degrees, level) {
           cells[ix + NX * (iz + NZ * iy)] = CONCRETE
           continue
         }
-        // Solid tower volume from out = 0 inward to -10 * s, cut flush at out = 0 and along +-halfLen.
+        // Solid building volume from out = 0 inward to -10 * s, with a 1-cell-thick outer wall
+        // (`out >= -1.0 * s`, matching houses/common.rs) and a distinct coloured room (`ROOM`) behind it.
         if (out > 0 || out < -10 * s || Math.abs(u) > halfLen) continue
-        let kind = PLASTER
-        if (inFloorBandY(y)) {
+        let kind = out >= -1.0 * s ? PLASTER : ROOM
+        if (inFloorBandY(y) && out >= -1.0 * s) {
           kind = CONCRETE
         } else if (out >= -1.5 * s && y >= 12 * s && y <= 58 * s && inWindowU(u)) {
           kind = GLASS
@@ -282,6 +283,7 @@ for (const [sc, out] of results) {
   const facings = new Set()
   let rawFacings = new Set()
   let balconyRays = 0, balconySwallowed = 0
+  let roomLeaked = 0
 
   for (let x = 0; x < RAYS; x++) {
     let rawFlips = 0, afterFlips = 0
@@ -310,6 +312,7 @@ for (const [sc, out] of results) {
       if (onFacade) {
         wallRays++
         rawFacings.add(face)
+        if (afterKind === ROOM) roomLeaked++
         if (meta > 0) {
           wallSmooth++
           facings.add((meta - 1) & 4095)
@@ -366,6 +369,7 @@ for (const [sc, out] of results) {
   check(wallRays > 1500 && wallSmooth / wallRays >= 0.98 && maxOffPlane < 0.05 && facings.size === 1,
     `${tag}: ${(100 * wallSmooth / Math.max(wallRays, 1)).toFixed(1)}% smooth, max ${maxOffPlane.toFixed(3)} dm off plane, ${facings.size} facing`)
   check(balconyRays > 10 && balconySwallowed === 0, `${tag}: projecting balcony kept its own cells (${balconySwallowed}/${balconyRays} swallowed)`)
+  check(roomLeaked === 0, `${tag}: no wall pixel shows the coloured room behind it (${roomLeaked}/${wallRays} leaked)`)
 }
 
 // 3. Refresh cadence (40 m stride) and never in same frame as near wall field.

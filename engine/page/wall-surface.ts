@@ -284,7 +284,7 @@ fn farWallHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) 
           let n = vec2f(roadField[k + 3u], roadField[k + 4u]);
           let lean = dot(faceN, n);
           let toward = -dot(rd.xz, n);
-          if (toward < 0.015 || lean < 0.01) { continue; }
+          if (toward < 0.015 || lean < 0.01 || lean > 0.9995) { continue; }
           if (cellY < roadField[k + 5u] - cellDm || cellY > roadField[k + 6u] + cellDm) { continue; }
           let pMid = vec2f(roadField[k], roadField[k + 1u]);
           let away = middle - pMid;
@@ -305,21 +305,35 @@ fn farWallHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) 
           let tang = vec2f(n.y, -n.x);
           let pMid = vec2f(roadField[won], roadField[won + 1u]);
           let halfLen = roadField[won + 2u];
-          let probeIn = 0.5 * (abs(n.x) + abs(n.y)) + 0.05;
           let qXZ = p.xz + rd.xz * shift;
           let uQ = dot(qXZ - pMid, tang);
           let inset = min(0.5 * (abs(n.x) + abs(n.y)) * cellDm, halfLen * 0.5);
           let uClamp = clamp(uQ, -(halfLen - inset), halfLen - inset);
           let pullXZ = tang * (uClamp - uQ);
-          let qFinest = g.eye + rd * (t + shift * ROAD_UNIT)
-            + vec3f(pullXZ.x * ROAD_UNIT - n.x * (probeIn / lv.scale), 0.0, pullXZ.y * ROAD_UNIT - n.y * (probeIn / lv.scale));
-          let behindLocal = vec3i(floor((qFinest - lv.boxMin) * lv.scale));
-          if (all(behindLocal >= vec3i(0)) && all(behindLocal < vec3i(lv.boxSize))) {
-            let live = kindExactAt(behindLocal, level);
+          let qPlane = g.eye + rd * (t + shift * ROAD_UNIT) + vec3f(pullXZ.x * ROAD_UNIT, 0.0, pullXZ.y * ROAD_UNIT);
+          var cLocal = vec3i(floor((qPlane - lv.boxMin) * lv.scale));
+          let boxI = vec3i(lv.boxSize);
+          if (all(cLocal >= vec3i(0)) && all(cLocal < boxI)) {
+            // cLocal contains qPlane (d in [-h, +h], h <= 0.707 < 1.0, so never an interior room behind a 1-cell wall).
+            // If cLocal is exterior air (d in (0, h]), one step along the dominant axis of -n moves by M = max(|nx|,|nz|) >= h,
+            // guaranteeing d in (-1.0, 0.0] (strictly the outermost wall cell, never interior room).
+            var live = kindExactAt(cLocal, level);
+            if (live == 0u) {
+              let domStep = select(vec3i(0, 0, select(-1, 1, n.y < 0.0)), vec3i(select(-1, 1, n.x < 0.0), 0, 0), abs(n.x) >= abs(n.y));
+              cLocal += domStep;
+              if (all(cLocal >= vec3i(0)) && all(cLocal < boxI)) {
+                live = kindExactAt(cLocal, level);
+                if (live == 0u) {
+                  // Recessed window opening: allow one more inward step.
+                  cLocal += domStep;
+                  if (all(cLocal >= vec3i(0)) && all(cLocal < boxI)) { live = kindExactAt(cLocal, level); }
+                }
+              }
+            }
             let liveStuff = live & 15u;
             if (live != 0u && (live & 80u) == 0u && ((liveStuff >= 7u && liveStuff <= 12u) || liveStuff == 14u || liveStuff == 15u)) {
               let turn = u32(round(atan2(n.x, n.y) * ${(4096 / (2 * Math.PI)).toFixed(6)} + 4096.0)) & 4095u;
-              res = FarWallRes(t + shift * ROAD_UNIT, f32(1u + turn + (31u << 12u) + (63u << 17u)), behindLocal + lv.cells, live);
+              res = FarWallRes(t + shift * ROAD_UNIT, f32(1u + turn + (31u << 12u) + (63u << 17u)), cLocal + lv.cells, live);
             }
           }
         }

@@ -1011,10 +1011,11 @@ fn cs_vis_flat(
                   let localPlane = p00 - cCellAx;
                   let planeW = bMinAx + (f32(localPlane) + select(0.0, 1.0, (f00 & 1u) != 0u)) / lv.scale;
                   let tPlane = (planeW - eyeAx) / rdAx;
-                  // Coarse corners of L0 surveyed roads/walls store post-projected t shifted up to ~3 cells from the raw voxel face.
+                  // Coarse corners of L0 surveyed roads/walls and L1..L3 far walls store post-projected t shifted from the raw voxel face.
                   let anyRefined = l00 == 0u && (s00.z > 0.0 || s10.z > 0.0 || s01.z > 0.0 || s11.z > 0.0)
                     && ((maskAny & 0x20000000u) != 0u || refinedRoad(v00.w, s00.z) || refinedRoad(v10.w, s10.z) || refinedRoad(v01.w, s01.z) || refinedRoad(v11.w, s11.z));
-                  let refinePad = select(0.05, 4.0 * ROAD_UNIT, anyRefined);
+                  let anyFarRefined = ${world.options.surveyedWalls ? 'FAR_WALLS && l00 >= 1u && l00 <= 3u && (maskAny & 0x20000000u) != 0u' : 'false'};
+                  let refinePad = select(select(0.05, 4.0 * ROAD_UNIT, anyRefined), 4.0 / lv.scale, anyFarRefined);
                   if (tPlane > begins && tPlane >= minT4 * 0.99 - refinePad && tPlane <= maxT4 * 1.01 + refinePad) {
                     let slopeSlack = 4.5 * max(maxT4 - minT4, 0.0);
                     let coneSlack = max(4.0 / lv.scale, 8.0 * g.pixel * max(g.detail, 1.0) * tPlane);

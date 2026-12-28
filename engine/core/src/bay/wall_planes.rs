@@ -525,7 +525,7 @@ mod tests {
 
     #[test]
     fn far_planes_from_raw_records_match_lot_lines_and_setback_without_building() {
-        use crate::houses::form::{Corner, Form, Look, Ring, Use, Volume};
+        use crate::houses::{Corner, Form, Look, Ring, Use, Volume};
         use crate::houses::record::{HouseStyle, Site};
         use std::sync::Arc;
 
