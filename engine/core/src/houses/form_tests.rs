@@ -421,3 +421,19 @@ fn a_strip_of_wall_stands_as_high_as_it_is_told() {
         }
     }
 }
+
+/// The digesters of Bayview were sheds with sash windows all round, and from afar rings of teeth.
+#[test]
+fn a_round_works_is_a_tank() {
+    for (sides, round) in [(24usize, true), (4, false)] {
+        let mut site = tower(HouseStyle::Works, 1);
+        let ring: Vec<Corner> = (0..sides).map(|i| {
+            let (s, c) = (std::f32::consts::TAU * (i as f32 + 0.5) / sides as f32).sin_cos();
+            Corner { at: [(640.0 + 620.0 * c) as i16, (640.0 + 620.0 * s) as i16], ground: 0, blind: 0, street: false }
+        }).collect();
+        site.form = Form::new(Look::default(), vec![Ring::new(vec![ring]).unwrap()], vec![Volume { ring: 0, usage: Use::Rooms, top: 65 }]).map(Into::into);
+        let h = make(&site);
+        let glass = h.solids.iter().filter(|s| is_window(s.kind)).count();
+        assert_eq!(glass == 0, round, "{sides} sides: {glass} panes");
+    }
+}

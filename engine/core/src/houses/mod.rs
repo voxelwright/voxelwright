@@ -719,7 +719,7 @@ impl House {
                         any_written = true;
                     }
                 });
-                if any_written && !self.skins.is_empty() {
+                if any_written && bit & NEAR != 0 && !self.skins.is_empty() {
                     for i in rows {
                         if let Some(k) = out.get_mut(i).filter(|k| **k != 0) {
                             *k = self.worn(*k, a, mid + i as f32 * s, o);
@@ -792,7 +792,7 @@ impl House {
                 made = kind;
             }
         });
-        if made == 0 { 0 } else { self.worn(made, a, mid, o) }
+        if made == 0 || level(s) & NEAR == 0 { made } else { self.worn(made, a, mid, o) }
     }
 
     /// Whether any of it that is told in quarter cells comes within `reach` metres of a column, between two heights.
@@ -1331,7 +1331,8 @@ impl House {
         }
     }
 
-    /// The kind a cell has worn to: bricks and boards of a wall are not all alike.
+    /// The kind a cell has worn to: bricks and boards of a wall are not all alike. (In cells of 40 cm and up they are: one
+    /// brick in ten of another colour came out as blots a yard long all over a tower.)
     #[inline]
     fn worn(&self, kind: Kind, a: f32, y: f32, o: f32) -> Kind {
         let Some(skin) = self.skins.iter().find(|s| s.of == kind) else { return kind };

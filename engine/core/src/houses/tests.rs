@@ -3749,3 +3749,18 @@ fn a_houses_windows_are_all_there_from_afar() {
         assert!(bare * 100 > walls * 85, "{style:?}: {bare} of {walls} looks at a wall meet one");
     }
 }
+
+/// Seen from a hill, every roof of the city was hemmed in white teeth: the walls between houses are of pale plaster, and
+/// so were their heads and the caps on them. The roof is turned up over them.
+#[test]
+fn a_roof_is_turned_up_over_the_walls_that_look_on_no_street() {
+    for style in [HouseStyle::Edwardian, HouseStyle::VictorianFlat, HouseStyle::BrickCommercial, HouseStyle::StuccoApartment, HouseStyle::ModernFlat] {
+        let mut site = medium_lot(style);
+        site.wall_ci = 3;
+        let h = make(&site);
+        for s in [0.1f32, 0.2, 0.4] {
+            let head = (0..300).rev().map(|i| h.kind_at((0.1, 9.05), i as f32 * 0.1 + 0.05, s)).find(|&k| k != 0).unwrap();
+            assert_eq!(crate::kinds::material(head), crate::kinds::ROOFING, "{style:?} in cells of {s} m");
+        }
+    }
+}

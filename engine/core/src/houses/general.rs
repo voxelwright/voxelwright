@@ -386,7 +386,7 @@ impl Plan<'_> {
         if self.masses[wall.mass].usage == Use::Mast || long < 2.0 {
             return;
         }
-        let bays = if rooms { self.rhythm(wall) } else { None };
+        let bays = if rooms && !self.d.tank { self.rhythm(wall) } else { None };
         let (d, f, m) = (self.d, &self.floors, &self.masses[wall.mass]);
         let foot = wall.from.unwrap_or(self.foot());
         let at = e.at(0.0);
@@ -399,7 +399,7 @@ impl Plan<'_> {
             }
             if !rooms {
                 // Flush with the front it is that front's own high wall, not a room for machines.
-                if !wall.sheer {
+                if !wall.sheer && !d.tank {
                     self.louvres(b, [from, to], [foot + 12, m.top - 14]);
                 }
                 return;
@@ -543,9 +543,12 @@ impl Plan<'_> {
         b.within(if m.usage == Use::Rooms { d.body } else { d.plant }, m.ring, [y, y + edge], if screen { 6 } else { 10 }, NEAR);
         b.within(d.body, m.ring, [y, y + edge], 40, 1 << 2);
         if !screen {
-            b.within(d.trim, m.ring, [y + edge - 3, y + edge], 12, NEAR);
+            // (A cap of metal; and from 30 m on the roof turned up over the wall's head, or a pale wall is hemmed in teeth.)
+            b.within(d.trim, m.ring, [y + edge - 3, y + edge], 12, NEAREST);
+            b.within(d.roof, m.ring, [y + edge - 8, y + edge], 10, 1 << 1);
+            b.within(d.roof, m.ring, [y + edge - 16, y + edge], 40, 1 << 2);
         }
-        if m.usage == Use::Rooms {
+        if m.usage == Use::Rooms && !d.tank {
             self.machines(b, form, i);
         }
     }

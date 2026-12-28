@@ -6,7 +6,7 @@
 
 use super::build::Builder;
 use super::dress::{self, Dress};
-use super::choices::{BayCapStyle, HouseChoices, PartyCoping, PodiumBelt, RoofCrown, Stringcourse};
+use super::choices::{BayCapStyle, HouseChoices, PodiumBelt, RoofCrown, Stringcourse};
 use super::fittings::*;
 use super::garage_front::{self, DOUBLE_GARAGE, GarageFront};
 use super::record::*;
@@ -609,8 +609,9 @@ pub fn legacy_party_coping(b: &mut Builder, plan: &Plan, stone: Kind) {
     }
 }
 
-/// Slim coping along the non-street party walls (skipping street rooflines and internal wing seams).
-pub fn party_coping(b: &mut Builder, plan: &Plan, stone: Kind) {
+/// The heads of the walls that look on no street: the roof is turned up over them and down, as felt is. (They had caps of
+/// pale stone, on walls of pale plaster, and seen from a hill every roof of the city was hemmed in white teeth.)
+pub fn party_coping(b: &mut Builder, plan: &Plan, felt: Kind) {
     let top = plan.top();
     for (side_idx, at, turn, long, is_street) in [
         (LEFT, (0, plan.d), 6, plan.d, plan.corner),
@@ -621,8 +622,9 @@ pub fn party_coping(b: &mut Builder, plan: &Plan, stone: Kind) {
             continue;
         }
         b.at(f32::from(at.0), 0.0, f32::from(at.1), turn, |b| {
-            // (In cells of 20 cm a cap of 5 cm comes and goes along the edge, and every roof was hemmed in white teeth.)
-            b.put(Solid::new(stone, [0, long], [top - 2, top], [-1, WALL + 1]).fine().seen(NEAREST));
+            b.put(Solid::new(felt, [0, long], [top - 5, top], [-1, WALL + 1]).fine().seen(NEAREST));
+            b.put(Solid::new(felt, [0, long], [top - 8, top], [0, WALL]).seen(0b10));
+            b.put(Solid::new(felt, [0, long], [top - 16, top], [0, 16]).seen(0b100));
         });
     }
 }
@@ -1963,11 +1965,6 @@ pub fn build_roofline(
         }
     };
 
-    let party_kind = match rl.party_coping {
-        PartyCoping::Trim => p.trim,
-        PartyCoping::ConcreteGrey(g) => kind(CONCRETE, grey(g)),
-    };
-
     if let Some(gable) = plan.gable {
         gable.build(b, p, plan.d);
         return;
@@ -1991,7 +1988,7 @@ pub fn build_roofline(
     if rl.crown == RoofCrown::Mansard {
         mansard_roof(b, p, plan.w, plan.d, roof, plan.corner, plan.right_street, plan.back_street, plan.wing_seams);
         emit_all_bays(b, BayCapStyle::FlatCoping);
-        party_coping(b, plan, party_kind);
+        party_coping(b, plan, p.roof);
         return;
     }
 
@@ -2024,7 +2021,7 @@ pub fn build_roofline(
         if plan.back_street {
             b.at(f32::from(plan.w), 0.0, f32::from(plan.d), 4, |b| cornice(b, p, [0, plan.w], top));
         }
-        party_coping(b, plan, party_kind);
+        party_coping(b, plan, p.roof);
         return;
     }
 
@@ -2061,9 +2058,9 @@ pub fn build_roofline(
     }
     if rl.explicit_override {
         emit_all_bays(b, choices.bay.cap);
-        party_coping(b, plan, party_kind);
+        party_coping(b, plan, p.roof);
     } else {
-        party_coping(b, plan, party_kind);
+        party_coping(b, plan, p.roof);
         emit_all_bays(b, choices.bay.cap);
     }
 }
