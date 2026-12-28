@@ -383,15 +383,47 @@ pub fn encode_fine<S: std::hash::BuildHasher>(
     fine: &[[Kind; 512]],
     out: &mut Vec<u32>,
 ) -> Whole {
-    encode_fine_with_words(cells, fine_of, fine, &[], out)
+    encode_fine_with_words(cells, fine_of, fine, &[], &[], out)
 }
 
-/// Same as `encode_fine`, additionally reading `COARSE_BLOCK_BIT` from `fine_words[slot]` when provided so
-/// known 2×2×2 quarter blocks skip `alike_in_twos` during packing.
+/// Same as `encode_fine`, additionally reading `COARSE_BLOCK_BIT` from `fine_words[slot]` and compact
+/// 4×4×4 quarter blocks from `fine_q[slot & !QUARTER_SLOT_BIT]` when provided.
 pub(crate) fn encode_fine_with_words<S: std::hash::BuildHasher>(
     cells: &[Kind],
     fine_of: &std::collections::HashMap<u32, u32, S>,
     fine: &[[Kind; 512]],
+    fine_q: &[[Kind; 64]],
+    fine_words: &[u32],
+    out: &mut Vec<u32>,
+) -> Whole {
+    let fine_mark = crate::kinds::FINE;
+    let qbit = crate::scratch::QUARTER_SLOT_BIT;
+    let slot_of = |i: usize| -> Option<u32> {
+        if cells[i] & fine_mark == 0 {
+            return None;
+        }
+        let &b = fine_of.get(&(i as u32))?;
+        if b & qbit != 0 {
+            let qi = (b & !qbit) as usize;
+            return fine_q.get(qi).map(|_| b);
+        }
+        let bi = b as usize;
+        let block = fine.get(bi)?;
+        if fine_words.get(bi).is_some_and(|&w| w != 0) || block.iter().any(|&k| k != 0) {
+            Some(b)
+        } else {
+            None
+        }
+    };
+    encode_fine_inner(cells, fine_of.is_empty(), &slot_of, fine, fine_q, fine_words, out)
+}
+
+fn encode_fine_inner(
+    cells: &[Kind],
+    plain_fast: bool,
+    slot_of: &dyn Fn(usize) -> Option<u32>,
+    fine: &[[Kind; 512]],
+    fine_q: &[[Kind; 64]],
     fine_words: &[u32],
     out: &mut Vec<u32>,
 ) -> Whole {
@@ -425,23 +457,8 @@ pub(crate) fn encode_fine_with_words<S: std::hash::BuildHasher>(
         let mut fine_leaf_used = 0usize;
         let mut block_used = 0usize;
         let cur_mono_stamp = next_stamp_mono(mono_stamp, mono_table);
-        // A cell's block slot, where it has the mark and a non-empty block.
-        let slot_of = |i: usize| -> Option<usize> {
-            if cells[i] & fine_mark == 0 {
-                return None;
-            }
-            let &b = fine_of.get(&(i as u32))?;
-            let bi = b as usize;
-            let block = fine.get(bi)?;
-            if fine_words.get(bi).is_some_and(|&w| w != 0) || block.iter().any(|&k| k != 0) {
-                Some(bi)
-            } else {
-                None
-            }
-        };
         // Leaves: 16 a side, each 4 cells a side.
         let mut any = false;
-        let plain_fast = fine_of.is_empty();
         let clear_fine4 = !((fine_mark as u64) * 0x0001_0001_0001_0001u64);
         let fine_mask4 = (fine_mark as u64) * 0x0001_0001_0001_0001u64;
         for ly in 0..16usize {
@@ -753,12 +770,16 @@ pub(crate) fn encode_fine_with_words<S: std::hash::BuildHasher>(
                                     flbuf[kw + j] = 0;
                                     continue;
                                 }
-                                let bi = bi as usize;
-                                let known_coarse = fine_words.get(bi).is_some_and(|&w| w & crate::scratch::COARSE_BLOCK_BIT != 0);
-                                let (coarse, blen) = if known_coarse {
-                                    (true, pack_block_coarse(&fine[bi], &mut bbuf, &mut present))
+                                let (coarse, blen) = if bi & crate::scratch::QUARTER_SLOT_BIT != 0 {
+                                    (true, pack_quarter_block(&fine_q[(bi & !crate::scratch::QUARTER_SLOT_BIT) as usize], &mut bbuf))
                                 } else {
-                                    pack_block(&fine[bi], &mut bbuf, &mut present)
+                                    let bi = bi as usize;
+                                    let known_coarse = fine_words.get(bi).is_some_and(|&w| w & crate::scratch::COARSE_BLOCK_BIT != 0);
+                                    if known_coarse {
+                                        (true, pack_block_coarse(&fine[bi], &mut bbuf, &mut present))
+                                    } else {
+                                        pack_block(&fine[bi], &mut bbuf, &mut present)
+                                    }
                                 };
                                 let (boff, _) = dedup_slice_capped(block_table, cur_block_stamp, &mut block_used, blocks_out, &bbuf[..blen]);
                                 flbuf[kw + j] = boff | if coarse { 0 } else { 1 << 31 };
@@ -807,6 +828,57 @@ pub(crate) fn encode_fine_with_words<S: std::hash::BuildHasher>(
         out.extend_from_slice(blocks_out);
         Whole::Tree(out.len())
     })
+}
+
+#[inline]
+fn pack_quarter_block(q: &[Kind; 64], bbuf: &mut [u32; 273]) -> usize {
+    let (mut m0, mut m1) = (0u32, 0u32);
+    let mut pn = 0usize;
+    let mut first = 0 as Kind;
+    let mut one = true;
+    for (c, &k) in q[..32].iter().enumerate() {
+        if k != 0 {
+            m0 |= 1u32 << c;
+            if pn == 0 {
+                first = k;
+            } else if k != first {
+                one = false;
+            }
+            let dst = 3 + (pn >> 1);
+            if pn & 1 == 0 {
+                bbuf[dst] = k as u32;
+            } else {
+                bbuf[dst] |= (k as u32) << 16;
+            }
+            pn += 1;
+        }
+    }
+    for (c, &k) in q[32..64].iter().enumerate() {
+        if k != 0 {
+            m1 |= 1u32 << c;
+            if pn == 0 {
+                first = k;
+            } else if k != first {
+                one = false;
+            }
+            let dst = 3 + (pn >> 1);
+            if pn & 1 == 0 {
+                bbuf[dst] = k as u32;
+            } else {
+                bbuf[dst] |= (k as u32) << 16;
+            }
+            pn += 1;
+        }
+    }
+    bbuf[0] = m0;
+    bbuf[1] = m1;
+    if one {
+        bbuf[2] = first as u32 | UNIFORM;
+        3
+    } else {
+        bbuf[2] = 0;
+        3 + pn.div_ceil(2)
+    }
 }
 
 #[inline]

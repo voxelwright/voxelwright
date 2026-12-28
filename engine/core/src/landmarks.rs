@@ -1919,16 +1919,19 @@ pub(crate) fn reaches_into(ids: impl Iterator<Item = u32>, out: &mut Vec<Option<
 }
 
 /// Runs `f(&house, uses_general_plan)` once for a whole building under a single `REGISTRY` borrow and SLRU touch.
-pub(crate) fn with_house_sector<R>(id: u32, f: impl FnOnce(&House, bool) -> R) -> Option<R> {
-    let (res, unloaded, new_fittings) = REGISTRY.with(|r| {
+/// Non-generic (`dyn FnMut`) so all sector phases share one `HouseStore::with_house` monomorphization.
+pub(crate) fn with_house_sector(id: u32, f: &mut dyn FnMut(&House, bool)) -> bool {
+    let Some((unloaded, new_fittings)) = REGISTRY.with(|r| {
         let mut reg = r.borrow_mut();
         let general = reg.houses.uses_general_plan(id);
-        let (res, added) = reg.houses.with_house(id, |h| f(h, general))?;
+        let ((), added) = reg.houses.with_house(id, |h| f(h, general))?;
         let unloaded = reg.houses.take_unloaded_fittings();
-        Some((res, unloaded, added))
-    })?;
+        Some((unloaded, added))
+    }) else {
+        return false;
+    };
     sync_house_fittings(unloaded, new_fittings);
-    Some(res)
+    true
 }
 
 /// Computes pane coats for one column of an already-borrowed `House` (matching `landmarks::coats`).

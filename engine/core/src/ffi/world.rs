@@ -154,6 +154,7 @@ pub(crate) fn fill_sector(i: &mut super::Instance, sx: i32, sy: i32, sz: i32, lo
         }
         return Some(earth);
     }
+    i.scratch.quarter_compact = true;
     fill_encoded(&mut i.scratch, sx, sy, sz, lod, &i.edits, &mut i.run_buf, &mut i.box_buf);
     if i.run_buf.capacity() > 4096 {
         i.run_buf.shrink_to(4096);
@@ -177,7 +178,7 @@ pub extern "C" fn make_sector(sx: i32, sy: i32, sz: i32, lod: u32) -> usize {
             i.tree.push(u32::from(k));
             return 1;
         }
-        match tree::encode_fine_with_words(&i.scratch.cells, &i.scratch.fine_of, &i.scratch.fine, i.scratch.fine_words(), &mut i.tree) {
+        match tree::encode_fine_with_words(&i.scratch.cells, &i.scratch.fine_of, &i.scratch.fine, i.scratch.fine_q(), i.scratch.fine_words(), &mut i.tree) {
             Whole::Empty => 0,
             Whole::Uniform(kind) => {
                 i.tree.clear();
@@ -213,13 +214,30 @@ pub extern "C" fn sector_top8(cx: u32, cz: u32, sub: u32, below: u32) -> u32 {
             if cell & kinds::FINE == 0 {
                 return ((y * 8 + 8 + 1) << 16 | cell as usize) as u32;
             }
-            let Some(block) = s.fine_of.get(&(n as u32)).and_then(|&b| s.fine.get(b as usize)) else {
+            let Some(&slot) = s.fine_of.get(&(n as u32)) else {
                 return ((y * 8 + 8 + 1) << 16 | (cell & !kinds::FINE) as usize) as u32;
             };
-            for sy in (0..8).rev() {
-                let k = block[sub % 8 + 8 * (sub / 8) + 64 * sy];
-                if k != 0 {
-                    return ((y * 8 + sy + 1 + 1) << 16 | k as usize) as u32;
+            if slot & crate::scratch::QUARTER_SLOT_BIT != 0 {
+                let Some(q) = s.fine_q().get((slot & !crate::scratch::QUARTER_SLOT_BIT) as usize) else {
+                    return ((y * 8 + 8 + 1) << 16 | (cell & !kinds::FINE) as usize) as u32;
+                };
+                let qx = (sub % 8) / 2;
+                let qz = (sub / 8) / 2;
+                for sy in (0..8).rev() {
+                    let k = q[qx + 4 * qz + 16 * (sy / 2)];
+                    if k != 0 {
+                        return ((y * 8 + sy + 1 + 1) << 16 | k as usize) as u32;
+                    }
+                }
+            } else {
+                let Some(block) = s.fine.get(slot as usize) else {
+                    return ((y * 8 + 8 + 1) << 16 | (cell & !kinds::FINE) as usize) as u32;
+                };
+                for sy in (0..8).rev() {
+                    let k = block[sub % 8 + 8 * (sub / 8) + 64 * sy];
+                    if k != 0 {
+                        return ((y * 8 + sy + 1 + 1) << 16 | k as usize) as u32;
+                    }
                 }
             }
         }
