@@ -64,7 +64,7 @@ fn fast_sin_cos(x: f32) -> (f32, f32) {
 use crate::fittings::{Fitting, FittingKey, PlacedFitting};
 use crate::houses::form;
 use crate::houses::record::{self, HOUSE_BYTES, LotLine};
-use crate::houses::{House, Ring, ShopUse, Site, make, tuning};
+use crate::houses::{GarageSill, House, Ring, ShopUse, Site, make, tuning};
 use crate::landmarks::HOUSES;
 
 /// Default LRU byte budget for built houses per Wasm instance (24 MiB; adjusted per tier by `world_budget`).
@@ -488,6 +488,7 @@ struct HouseMeta {
     lamps: Box<[[f32; 4]]>,
     fronts: Box<[[f32; 9]]>,
     actual_reach: [f32; 6],
+    garages: Box<[GarageSill]>,
     glass: u8,
 }
 
@@ -530,6 +531,7 @@ impl HouseMeta {
             lamps,
             fronts,
             actual_reach: house.reach(),
+            garages: house.garage_sills.as_slice().into(),
             glass: house.glass,
         }
     }
@@ -539,6 +541,7 @@ impl HouseMeta {
         size_of::<Self>()
             + self.lamps.len() * size_of::<[f32; 4]>()
             + self.fronts.len() * size_of::<[f32; 9]>()
+            + self.garages.len() * size_of::<GarageSill>()
     }
 }
 
@@ -1344,6 +1347,17 @@ impl HouseStore {
     pub(crate) fn house_front(&mut self, id: u32, k: usize) -> (Option<[f32; 9]>, Vec<(FittingKey, PlacedFitting)>) {
         self.with_meta(id, |m| m.fronts.get(k).copied())
             .unwrap_or((None, Vec::new()))
+    }
+
+    /// Where its garage doors are, and its origin. A house whose record leaves no place for one is not built to be asked.
+    #[expect(clippy::type_complexity)]
+    pub(crate) fn garage_sills(&mut self, id: u32) -> (Option<([f32; 2], Box<[GarageSill]>)>, Vec<(FittingKey, PlacedFitting)>) {
+        let Some(idx) = self.idx_of(id) else { return (None, Vec::new()) };
+        if !self.raw.record(idx).is_some_and(|rec| record::raw_may_have_garage(rec, self.raw.form_offset(idx).is_some())) {
+            return (None, Vec::new());
+        }
+        let origin = self.raw.origin(idx);
+        self.with_meta(id, |m| (!m.garages.is_empty()).then(|| (origin, m.garages.clone()))).unwrap_or((None, Vec::new()))
     }
 
     pub(crate) fn is_coated(&mut self, id: u32) -> (bool, Vec<(FittingKey, PlacedFitting)>) {

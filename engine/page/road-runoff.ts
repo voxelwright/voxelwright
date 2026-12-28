@@ -151,7 +151,7 @@ fn roadGround(cell: vec2i) -> vec4f {
   let delta = cell - vec2i(i32(roadField[0]), i32(roadField[1]));
   let ij = (delta + vec2i(5)) / 10;
   if (any(ij < vec2i(1)) || any(ij >= vec2i(${ROAD_SIDE - 1}))) { return vec4f(-0.5); }
-  let i = 2 + ij.y * ${ROAD_SIDE} + ij.x;
+  let i = roadKnotLayer(2 + ij.y * ${ROAD_SIDE} + ij.x, delta - 10 * ij);
   let a = roadRow(i - ${ROAD_SIDE});
   let b = roadRow(i);
   let c = roadRow(i + ${ROAD_SIDE});

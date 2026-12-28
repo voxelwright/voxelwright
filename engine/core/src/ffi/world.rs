@@ -466,9 +466,12 @@ pub extern "C" fn bay_road_epoch() -> u32 { bay::pack_gen() }
 pub extern "C" fn world_road_top(x: f64, z: f64, top: i32) -> f32 {
     if !bay::on() || top == i32::MIN { return top as f32; }
     let (ix, iz) = (x.floor() as i32, z.floor() as i32);
-    let laid = INSTANCE.with_borrow_mut(|i| kinds::material(moving(i).ground.kind_no_alloc(ix, top - 1, iz)));
-    let Some((h, _)) = bay::road::profile_on(laid, [ix, top - 1, iz], (x - x.floor()) as f32, (z - z.floor()) as f32) else { return top as f32 };
-    h + bay::road::contact([ix, top - 1, iz], (x - x.floor()) as f32, (z - z.floor()) as f32, [0.0; 2], |_, _| true).lift()
+    let laid = INSTANCE.with_borrow_mut(|i| moving(i).ground.kind_no_alloc(ix, top - 1, iz));
+    let (fx, fz) = ((x - x.floor()) as f32, (z - z.floor()) as f32);
+    let cell = [ix, top - 1, iz];
+    let Some((h, _)) = bay::road::profile_on(laid, cell, fx, fz) else { return top as f32 };
+    if matches!(laid, bay::road::PAVING | bay::road::COPING) { return h; }
+    h + bay::road::contact(cell, fx, fz, [0.0; 2], |_, _| true).lift()
 }
 
 /// Takes surveyed kerb polylines from the street graph in the room (`bay_room`; bay.rs `kerbs`): every core of a world

@@ -366,7 +366,7 @@ fn garage_storey(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
     for g in &plan.garages {
         let mid = f32::from(g.a[0] + g.a[1]) * 0.5;
         let door = garage_door(b, p, g.door[0], g.door[1]);
-        b.stand(door, mid, f32::from(g.floor), 0.0, 0, false);
+        b.stand_garage(door, mid, f32::from(g.floor), g.door[0]);
         // Where the street has fallen away there is room for lights over the door.
         let over = line - g.floor - g.door[1] - 6;
         if over >= 54 {
@@ -470,7 +470,7 @@ fn side_street(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, from: i16) 
     let garage = plan.d - 90;
     if let Some([floor, h]) = garage_at(plan, site) {
         let door = garage_door(b, p, 104, h);
-        b.at(0.0, f32::from(floor), f32::from(garage), 6, |b| b.stand(door, 0.0, 0.0, 0.0, 0, false));
+        b.at(0.0, f32::from(floor), f32::from(garage), 6, |b| b.stand_garage(door, 0., 0., 104));
     }
     let n = ((garage - 60 - from) / 80).clamp(0, 3);
     for i in 0..n {

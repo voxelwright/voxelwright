@@ -3046,7 +3046,11 @@ pub fn build_ground_facade(b: &mut Builder, p: &Paint, plan: &Plan, gp: &GroundP
                     } else {
                         sectional_garage_door(b, p, width, g.door[1], dark_plinth)
                     };
-                    b.stand(door, mid, f32::from(y), 0.0, 0, false);
+                    if gp.garage_front(g.a).is_some() {
+                        b.stand_garage(door, mid, f32::from(y), width);
+                    } else {
+                        b.stand(door, mid, f32::from(y), 0.0, 0, false);
+                    }
                 };
                 if let Some(front) = gp.garage_front(g.a) {
                     if front.bays.is_empty() {
@@ -3367,7 +3371,7 @@ fn build_explicit_side_ground(
                     } else {
                         sectional_garage_door(b, p, gw, gh, dark_plinth)
                     };
-                    b.at(wall_x, f32::from(g.zone.floor), f32::from(mid), turn, |b| b.stand(door, 0.0, 0.0, 0.0, 0, false));
+                    b.at(wall_x, f32::from(g.zone.floor), f32::from(mid), turn, |b| b.stand_garage(door, 0., 0., gw));
                 }
                 g.build(b, p, site, belt_top, (wall_x, turn), choices.window.mode);
             }

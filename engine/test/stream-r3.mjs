@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import { readFileSync, existsSync } from 'node:fs'
 import { RoadGraphStreamPredictor, corridorWeight } from '../page/road-stream.ts'
 import { parseMap } from '../page/nav-data.ts'
+import { boundTo, sideFiles } from './lib/bound-city.mjs'
 import { opfsFixture } from './lib/opfs.mjs'
 import { sha256, TileStore, tileStore } from '../page/tile-store.ts'
 import { BAYC_HEADER_BYTES, BAYC_VERSION, MAGIC_BAYC, createTileStorage, isCookedBay } from '../page/bay/storage.ts'
@@ -292,6 +293,7 @@ test('ordinary, rebuilt-rules, and local unhashed cities restore BAYC v3 caches 
   const wasmA = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0)
   const wasmB = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0, 0, 3, 2, 82, 51)
   const emptyBridges = new Uint8Array(Int32Array.of(0x47445242, 1, 0, 0, 0, 0).buffer)
+  const survey = { ...sideFiles, 'bridges.bin': emptyBridges }
   const tileA = makeStreetBay1(1), tileB = makeStreetBay1(2), tileC = makeStreetBay1(3)
   const rulesBytes = Uint8Array.of(87, 82, 76, 49, 1, 0, 0, 0)
   const rulesHash = shaHex(rulesBytes)
@@ -353,7 +355,8 @@ test('ordinary, rebuilt-rules, and local unhashed cities restore BAYC v3 caches 
         const u = new URL(String(url), 'http://localhost/')
         const p = u.pathname
         if (p.endsWith('/page/core.wasm')) return new Response(wasmBytes, { headers: { 'Content-Type': 'application/wasm' } })
-        if (p.endsWith('/bay/bridges.bin')) return new Response(emptyBridges)
+        const input = survey[p.split('/').at(-1)]
+        if (input) return new Response(input)
         if (p === '/current.json') return Response.json(rel.pointer)
         if (p === `/releases/${rel.release}/manifest.json`) return new Response(rel.json)
         if (p === `/releases/${rel.release}/tiles/0/1_0.bay`) { tileFetches++; return new Response(tileBytes) }
@@ -385,25 +388,32 @@ test('ordinary, rebuilt-rules, and local unhashed cities restore BAYC v3 caches 
 
     // 2. Rebuilt city with required buildingRules: rules digest guard stays enforced while BAYC v3 restores cleanly,
     // and changing core.wasm or tile bytes invalidates the cooked cache.
-    const rebuiltSameTile = manifestOf(tileA, { version: 1, source: ordinary.release, rulesSha256: rulesHash })
+    const rebuilt = (tile, core) => manifestOf(tile, {
+      version: 1, source: ordinary.release, rulesSha256: rulesHash, coreSha256: shaHex(core), ...boundTo(survey, core),
+    })
+    const rebuiltSameTile = rebuilt(tileA, wasmA)
     const rebuiltHit = await runReleasedVisit('rebuilt-hit', rebuiltSameTile, tileA, wasmA)
     assert.equal(rebuiltHit.tileFetches, 0)
     assert.equal(rebuiltHit.cookSpawns, 0)
     assert.equal(rebuiltHit.bay.tally.cookedHits, 1)
     let rulesLoaded = 0
-    const mockCore = () => ({ memory: new WebAssembly.Memory({ initial: 1 }), bay_begin() {}, bay_room: () => 0, world_rules_load() { rulesLoaded++; return 0 } })
+    const mockCore = () => ({
+      memory: new WebAssembly.Memory({ initial: 1 }), bay_begin() {}, bay_room: () => 0,
+      world_tunnel_load: () => 0, world_landmark_load: () => 0,
+      world_rules_load() { rulesLoaded++; return 0 },
+    })
     await rebuiltHit.bay.applyPlacePacks(mockCore())
     assert.equal(rulesLoaded, 1, 'rebuilt city still loads and verifies required building rules')
 
     const badRules = await runReleasedVisit('rebuilt-bad-rules', rebuiltSameTile, tileA, wasmA, Uint8Array.of(1, 2, 3))
     await assert.rejects(badRules.bay.applyPlacePacks(mockCore()), /do not match/, 'rebuilt city still rejects tampered rules')
 
-    const rebuiltNewCore = await runReleasedVisit('rebuilt-new-core', rebuiltSameTile, tileA, wasmB)
+    const rebuiltNewCore = await runReleasedVisit('rebuilt-new-core', rebuilt(tileA, wasmB), tileA, wasmB)
     assert.equal(rebuiltNewCore.bay.tally.cookedHits, 0, 'changed core.wasm invalidates cooked cache')
     assert.equal(rebuiltNewCore.cookJobs, 1, 'changed core.wasm recooks from cached wire bytes')
     assert.equal(rebuiltNewCore.tileFetches, 0, 'recook reuses OPFS wire bytes')
 
-    const rebuiltNewTile = manifestOf(tileB, { version: 1, source: ordinary.release, rulesSha256: rulesHash })
+    const rebuiltNewTile = rebuilt(tileB, wasmB)
     const newTileRes = await runReleasedVisit('rebuilt-new-tile', rebuiltNewTile, tileB, wasmB)
     assert.equal(newTileRes.bay.tally.cookedHits, 0, 'changed tile hash never reuses another release tile cache')
     assert.equal(newTileRes.tileFetches, 1)

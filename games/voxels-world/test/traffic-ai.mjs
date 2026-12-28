@@ -26,6 +26,7 @@ import {
 } from '../../../engine/page/traffic-ai.ts'
 import { boxGap, pickCivilianPaint, street, trafficObstacleGap } from '../../../kits/open-world/street/index.ts'
 import { setHuskStreet } from '../../../engine/page/husk-car.ts'
+import { makeBayPack } from '../../../engine/test/bay-pack.mjs'
 import { countReads, mapIn } from '../../../engine/test/lib/reads.mjs'
 import { PAVEMENT_TOP } from '../../../kits/open-world/street/types.ts'
 
@@ -723,9 +724,15 @@ console.log('7. Multi-level viaduct vertical separation, parked-car isolation & 
   })
   // Road concrete is concrete too, of another grey (519): the kerb's cars stay. And 1543 is what the core's rule lays a pavement in.
   {
-    const rule = readFileSync(new URL('../../../engine/core/src/bay/query.rs', import.meta.url), 'utf8'), kinds = readFileSync(new URL('../../../engine/core/src/kinds.rs', import.meta.url), 'utf8')
-    const grey = +rule.match(/\n\s+PAVEMENT => \(kind\(CONCRETE, grey\((\d+)\)\), 1\)/)?.[1], concrete = +kinds.match(/pub const CONCRETE: u8 = (\d+);/)?.[1]
-    check((concrete | (1 + grey) << 8) === PAVEMENT_TOP, `the core lays a pavement in ${concrete | (1 + grey) << 8}, as the street takes it to (${PAVEMENT_TOP})`)
+    // Ask the running core. The class-one strip spans the first twelve samples.
+    const { instance: { exports: core } } = await WebAssembly.instantiate(readFileSync(new URL('../../../engine/page/core.wasm', import.meta.url)), {})
+    const bytes = makeBayPack({ gx0: 0, gz0: 0, gstep: 10, gw: 65, tstep: 5, tw: 129, buildingsCount: 0 })
+    core.bay_begin()
+    const ptr = core.bay_room(bytes.length)
+    new Uint8Array(core.memory.buffer, ptr, bytes.length).set(bytes)
+    check(core.bay_load() === 1, 'the core loaded the test pavement')
+    const laid = core.top_at(30, 130)
+    check(laid === PAVEMENT_TOP, `the core lays a pavement in ${laid}, as the street takes it to (${PAVEMENT_TOP})`)
   }
   // From afar a pavement is not told from a road, and a car set down there went in sight, or stayed across the door of who came straight up
   // to it: a kerb's car waits for its ground to be known, and none is ever taken away. A mapped lot's does not wait.

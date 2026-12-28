@@ -176,6 +176,17 @@ impl Builder {
         self.frame.way.is_some() || self.frame.turn & 1 != 0
     }
 
+    /// Only an opening that was actually built can ask for a dropped curb.
+    pub(super) fn stand_garage(&mut self, part: u16, mid: f32, sill: f32, width: i16) {
+        self.stand(part, mid, sill, 0., 0, false);
+        let [a, o] = self.frame.world(mid, 0.);
+        self.house.garage_sills.push(GarageSill {
+            at: [a, self.frame.at[1] + sill, o],
+            along: self.frame.axes(),
+            width,
+        });
+    }
+
     pub fn is_mirrored(&self) -> bool {
         self.frame.mirrored
     }

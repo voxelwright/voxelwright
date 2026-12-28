@@ -333,7 +333,7 @@ await checkAsync('3. march-trace & march-shade gate Track C shaders behind WGSL 
   assert.match(shadeWgsl, /override USE_LAYERED_ASPHALT:\s*bool\s*=\s*true;/, 'march-shade declares override USE_LAYERED_ASPHALT')
   assert.match(shadeWgsl, /if \(USE_LAYERED_ASPHALT && !FAST_SHADE\)[\s\S]{0,1000}exposedCourse\(/,
     'lean road else-branch preserves exposedCourse for dug/cratered roads on phone and min')
-  assert.match(shadeWgsl, /var leanRough = mix\(m\.rough, markFinish\.rough, markFinish\.gloss\)/,
+  assert.match(shadeWgsl, /var leanRough = mix\(result\.rough, markFinish\.rough, markFinish\.gloss\)/,
     'lean road else-branch preserves road marking roughness')
   assert.ok(!phoneRun.createdMods.includes('road-runoff'), 'phone/deferred boot never creates road-runoff at boot')
   assert.ok(phoneRun.visConstants.length > 0 && phoneRun.visConstants.every((c) => c.USE_FOLIAGE_WARP === 0),

@@ -68,8 +68,7 @@ impl Lot {
     }
 
     fn rules(&self, open: bool) -> Vec<u8> {
-        let mut p = pack::read(&self.raw()).unwrap();
-        p.apply_placement(&[]);
+        let p = pack::read_placed(&self.raw()).unwrap().0;
         let b = &p.buildings[0];
         let row = PlanRecord {
             key: crate::houses::record::key(b.low, b.high),

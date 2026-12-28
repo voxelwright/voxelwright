@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { BUILDING_INPUTS } from '../page/building-inputs.ts'
-import { bindBuildings, buildingRules, checkBuildingIdentity, shelveInputs, shippedCore, writtenInputs } from '../sf/building-release.mjs'
+import { bindBuildings, buildingRules, checkBuildingIdentity, checkBuildingTiles, shelveInputs, shippedCore, writtenInputs } from '../sf/building-release.mjs'
 import { BUILD_SCHEMA, readCarry, releaseCarryIndex, releaseCarryIndexPath } from '../../services/deploy/carry.mjs'
 import { placeRulesBin } from '../sf/place-rules.mjs'
 
@@ -23,6 +23,11 @@ function scratch(t) {
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   return dir
 }
+
+test('an unreadable sidewalk survey cannot certify building entrances', async t => {
+  const invalid = { kerbs: Buffer.from('KERB') }
+  await assert.rejects(checkBuildingTiles(scratch(t), {}, placeRulesBin(), readFileSync(wasm), invalid), /refused sidewalk survey/)
+})
 
 // Native writers' output for one 20 m synthetic outline (bay/tests/towers.rs): a podium and shaft, a crown of one sloped
 // and one level plane, and a floor plan.

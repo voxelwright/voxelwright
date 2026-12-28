@@ -83,7 +83,7 @@ test('canopyLeafDapple enforces leaves-only guard, sunBlock/distance gates, and 
 
 test('litPrimary calls canopyLeafDapple before dynamic trunk shadows and under HAS_TREADS', () => {
   const lit = plain(fnBody(raw, 'litPrimary'))
-  const iSunVis = lit.indexOf('var sunVis = max(sunny, 0.0);')
+  const iSunVis = lit.indexOf('var sunVis = min(max(sunny, 0.0), 1.0 - surface.curbShadow.y);')
   const iDapple = lit.indexOf('canopyLeafDapple(')
   const iDyn = lit.indexOf('sampleDynamicSunShadow(')
   const iWire = lit.indexOf('sampleCatenaryWireShadow(')

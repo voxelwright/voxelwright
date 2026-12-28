@@ -542,9 +542,7 @@ impl Pack {
 #[cfg(feature = "offline-tools")]
 pub fn check_building_tile() -> i32 {
     STATE.with(|st| {
-        let Some(mut pack) = pack::read(&st.room.borrow()) else { return -1 };
-        let lots = house_lot_lines_for_pack(&pack);
-        pack.apply_placement(&lots);
+        let Some((pack, _)) = pack::read_placed(&st.room.borrow()) else { return -1 };
         let mut forms = st.forms.borrow_mut();
         let mut tile = std::collections::BTreeMap::new();
         for b in pack.buildings {

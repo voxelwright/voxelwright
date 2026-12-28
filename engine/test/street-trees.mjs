@@ -929,6 +929,38 @@ test('groundProbe encodes sloped sidewalk grade, surface lift, concrete vs park 
   assert.ok(steppedLift >= 0.35, `stepped/kerb-edge Clay St well must lift above perimeter pavement steps (got ${steppedLift.toFixed(3)})`)
 })
 
+test('a planted stem keeps its lean when its well is turned to the curb or has no clear pavement', () => {
+  // A planted flag used to force the full planter into the traffic lane,
+  // even when the probe could see that none of it was on a sidewalk.
+  const slope = packStemWellData(-0.10, 0.01, -0.24, true, true)
+  const bare = packStemWellData(0, 0, 0, false, true)
+  const layout = (2 << 6) | 14
+  const tree = (id, x) => {
+    const rec = stem(id, x, 250.5, { yaw: 0.375, lean: 1.25 })
+    rec[1] |= 1 << 26
+    return rec
+  }
+  const store = new StreetTrees('desktop', new FallenTrees(), {
+    groundAt: () => 100, surfaceAt: () => 102, worldKind: () => 6,
+    wellAt: (x, z, base) => {
+      assert.deepEqual([z, base], [250, 100])
+      return x === 260 ? (BigInt(layout) << 32n) | BigInt(slope) : BigInt(bare)
+    },
+  })
+  store.update(250, 250)
+  accept(store, store.nextRequest(), words(tree(1, 260.5), tree(2, 280.5)))
+  store.pack()
+  assert.equal(store.count, 2)
+  for (let i = 0; i < 2; i++) {
+    const j = i * INSTANCE_WORDS
+    assert.equal(store.floats[j + 3], 0.375)
+    assert.equal(store.floats[j + 6], 1.25)
+    assert.equal(store.uints[j + 7], i ? bare : slope)
+    assert.equal((store.uints[j + 9] >>> 16) & 255, i ? 0 : layout)
+    assert.ok(store.uints[j + 9] & (1 << 26))
+  }
+})
+
 test('sloped stepped Clay St 18-22% sidewalk wells clear every discrete voxel step beneath rim and soil pan while skirt anchors below lowest step', () => {
   // Read actual soil pan, concrete rim, and retaining skirt local Y bounds directly from the L0 stem mesh.
   const mesh = stemMesh('plane', 0)

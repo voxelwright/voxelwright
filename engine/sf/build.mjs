@@ -494,10 +494,6 @@ const rulesPack = selected === null ? placeRules : buildingRules(resolve(selecte
 pointer.rulesSha256 = createHash('sha256').update(rulesPack).digest('hex')
 let skyline = null
 if (selected !== null) {
-  await checkBuildingTiles(join(out, 'sf', dirname(surveyManifest)), manifest.levels[0].tiles, rulesPack, offlineCore, JSON.parse(heroesRaw), landmarksPack, tunnelsPack)
-  // Beside the same build without the selection: what a trial's own --houses or --traits do is not the selection's fault.
-  const stood = await checkPlacedThings(join(out, 'sf', dirname(surveyManifest)), manifest.levels[0], placeRules, rulesPack, offlineCore, JSON.parse(heroesRaw), landmarksPack, tunnelsPack, placedThings)
-  console.log(`  ${saidOfPlaced(stood)}${placeRules.length > baseRules.length ? '; what --houses and --traits change is not judged' : ''}`)
   skyline = readFarDelta(resolve(selected), join(out, 'sf', dirname(surveyManifest)), manifest, { requireMatch: !fast })
 }
 const tiles = manifest.levels.reduce((n, l) => n + Object.keys(l.tiles).length, 0), sea = manifest.levels.reduce((n, l) => n + l.sea.length, 0)
@@ -521,7 +517,8 @@ const reusedWires = reuse && existsSync(join(reuse, 'bay/wires.bin')) && existsS
   ? join(reuse, 'bay/wires.bin') : null
 // In threads of their own while this one does the rest (sf/build-aside.mjs); each is awaited where it is written.
 const placesMade = buildPlaces()
-const kerbsAside = aside('kerbs', { graphs: GRAPHS })
+const surveyDir = join(out, 'sf', dirname(surveyManifest))
+const kerbsAside = aside('kerbs', { graphs: GRAPHS, terrain: { release: surveyDir, wasm: coreWasmBytes } })
 // (These read the release's folder, which a build with rebuilt buildings names anew below: there they start after that.)
 const releaseAsides = () => {
   const release = join(out, 'sf', dirname(pointer.manifest))
@@ -538,6 +535,15 @@ writeFileSync(join(out, 'bay/marks-squares.bin'), squaresBin)
 realm.bay = { heroes: JSON.parse(heroesRaw), marksSquares: Buffer.from(squaresBin).toString('base64') }
 console.log(`  road marks: ${said(marks)}`)
 const { bytes: kerbs } = await kerbsAside
+// The approach at a shop or a garage depends on the fitted sidewalk.
+// Validate against the exact geometry the build is about to bind.
+if (selected !== null) {
+  const site = { heroes: realm.bay.heroes, landmarks: landmarksPack, tunnels: tunnelsPack, kerbs, bridges, marks }
+  await checkBuildingTiles(surveyDir, manifest.levels[0].tiles, rulesPack, offlineCore, site)
+  // Compare the two selections on the same street with the same houses and traits.
+  const stood = await checkPlacedThings(surveyDir, manifest.levels[0], placeRules, rulesPack, offlineCore, site, placedThings)
+  console.log(`  ${saidOfPlaced(stood)}${placeRules.length > baseRules.length ? '; what --houses and --traits change is not judged' : ''}`)
+}
 writeFileSync(join(out, 'bay/kerbs.bin'), kerbs)
 console.log(`  surveyed kerbs: ${kerbsSaid(kerbs)}`)
 writeFileSync(join(out, 'bay/bridges.bin'), bridges)

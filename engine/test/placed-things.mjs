@@ -36,7 +36,7 @@ function survey(t) {
   const level = { size: 2500, tiles: { '0_0': { path, bytes: tile.length, sha256: sha(tile) } } }
   const core = openCore(offline)
   give(core, rules, core.world_rules_load, 'rules'); give(core, tile, core.bay_load, 'tile')
-  return { dir, path, level, roof: core.feet_at(222, 280), ask: (things, section = TOWERS) => checkPlacedThings(dir, level, rules, Buffer.concat([rules, section]), offline, [], landmarks, tunnels, things) }
+  return { dir, path, level, roof: core.feet_at(222, 280), ask: (things, section = TOWERS) => checkPlacedThings(dir, level, rules, Buffer.concat([rules, section]), offline, { heroes: [], landmarks, tunnels }, things) }
 }
 const ONE = { asked: 1, skipped: [], unsupported: [] }
 /** A sign of cells: a post at (x, z) from 2 under `foot`, and a panel `reach` cells along x over it. */

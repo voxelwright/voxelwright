@@ -86,7 +86,7 @@ export function evalCanopyDapplePattern(
 
 /** Sunlight and sky: shadow-map taps, soft sun, micro-bevel normals, clouds, the physical sky and the wall steps the sky looks past. */
 export function shadeSunSkyWgsl(world: World, deps: ShadeCodeDeps, useF16: boolean): string {
-  return /* wgsl */ `fn sunMapTap(L: u32, uvCenter: vec2f, atCenter: vec2i, centerTile: u32, dBase: f32, slopeTexel: vec2f, maxDd: f32, off: vec2f) -> vec2f {
+  return /* wgsl */ `fn sunMapTap(L: u32, uvCenter: vec2f, atCenter: vec2i, centerTile: u32, dBase: f32, slopeTexel: vec2f, maxDd: f32, graded: bool, off: vec2f) -> vec2f {
   let wrap = vec2i(${deps.SUN_SIDE - 1});
   let at = (vec2i(floor(uvCenter + off)) + ${deps.SUN_SIDE}) & wrap;
   let tile = u32(at.x >> ${Math.log2(deps.SUN_TILE)}u) + ${deps.SUN_SIDE / deps.SUN_TILE}u * u32(at.y >> ${Math.log2(deps.SUN_TILE)}u);
@@ -96,7 +96,10 @@ export function shadeSunSkyWgsl(world: World, deps: ShadeCodeDeps, useF16: boole
     if (((word >> (tile & 31u)) & 1u) == 0u) { useAt = atCenter; }
   }
   let r = textureLoad(sunMap, useAt, L, 0).r;
-  let dd = clamp(dot(off, slopeTexel), -maxDd, maxDd);
+  // A texel tests its centre. On a reconstructed grade, using the
+  // requested disk offset instead gives a different plane for each tap.
+  let delta = select(off, off + 0.5 - fract(uvCenter + off), graded);
+  let dd = clamp(dot(delta, slopeTexel), -maxDd, maxDd);
   let dTap = dBase + dd;
   let lit = step(r, dTap);
   let bDist = select(0.0, max(r - dTap, 0.0), r > dTap);
@@ -133,7 +136,7 @@ fn terraceUpSun(c: vec3i, level: u32, stuff: u32) -> bool {
 var<private> sunBlock: f32 = 1e9;
 var<private> sunBlockLevel: u32 = 0u;
 
-fn sunlitSoft(p: vec3f, nFace: vec3f, level: u32, px: vec2i, v0Center: vec4u) -> f32 {
+fn sunlitSoft(p: vec3f, nFace: vec3f, level: u32, px: vec2i, v0Center: vec4u, graded: bool) -> f32 {
   let wrap = vec2i(${deps.SUN_SIDE - 1});
   let pU = dot(p, g.sunU);
   let pV = dot(p, g.sunV);
@@ -157,7 +160,7 @@ fn sunlitSoft(p: vec3f, nFace: vec3f, level: u32, px: vec2i, v0Center: vec4u) ->
     if (((word >> (tile & 31u)) & 1u) == 0u) { continue; }
     let texel = 1.0 / scale;
     let d = pS + select(0.6 * nS + 0.35, proud / max(nS, 0.05), proud > 0.0) * texel;
-    let slope = select(vec2f(0.0), vec2f(nU, nV) * (-texel / max(nS, 0.05)), proud > 0.0);
+    let slope = select(vec2f(0.0), vec2f(nU, nV) * (-texel / max(nS, 0.05)), proud > 0.0 || graded);
     let between = uvBase - 0.5;
     let low = vec2i(floor(between)) + ${deps.SUN_SIDE};
     let f = fract(between);
@@ -182,14 +185,14 @@ ${world.options.fineSun ? `    if (((((bitcast<u32>(r00) & u32(d00 < r00)) | (bi
 
     if ((SHADE_CUT & 8192u) != 0u) { tally += 4u; }
     let invNds = -texel / max(nS, 0.18);
-    let slopeTexel = select(vec2f(nU * invNds, nV * invNds), slope, proud > 0.0);
+    let slopeTexel = select(vec2f(nU * invNds, nV * invNds), slope, proud > 0.0 || graded);
     let maxDd = 6.0 * texel;
 
     // Coarse diamond probe at +-3.0 texels detects penumbra zones while fast-exiting deep lit/umbra regions.
-    let c0 = sunMapTap(L, uvBase, at, tile, d, slopeTexel, maxDd, vec2f(3.0, 0.0));
-    let c1 = sunMapTap(L, uvBase, at, tile, d, slopeTexel, maxDd, vec2f(-3.0, 0.0));
-    let c2 = sunMapTap(L, uvBase, at, tile, d, slopeTexel, maxDd, vec2f(0.0, 3.0));
-    let c3 = sunMapTap(L, uvBase, at, tile, d, slopeTexel, maxDd, vec2f(0.0, -3.0));
+    let c0 = sunMapTap(L, uvBase, at, tile, d, slopeTexel, maxDd, graded, vec2f(3.0, 0.0));
+    let c1 = sunMapTap(L, uvBase, at, tile, d, slopeTexel, maxDd, graded, vec2f(-3.0, 0.0));
+    let c2 = sunMapTap(L, uvBase, at, tile, d, slopeTexel, maxDd, graded, vec2f(0.0, 3.0));
+    let c3 = sunMapTap(L, uvBase, at, tile, d, slopeTexel, maxDd, graded, vec2f(0.0, -3.0));
     let coarseLit = c0.x + c1.x + c2.x + c3.x;
     if (baseVis >= 0.999 && coarseLit >= 3.99) { return 1.0; }
     if (baseVis <= 0.001 && coarseLit <= 0.01) { return 0.0; }
@@ -220,7 +223,7 @@ ${world.options.fineSun ? `    if (((((bitcast<u32>(r00) & u32(d00 < r00)) | (bi
     var sumW = wBase;
     for (var k = 0; k < 8; k++) {
       let off = SUN_VOGEL_8[k] * penR;
-      let tap = sunMapTap(L, uvBase, at, tile, d, slopeTexel, maxDd, off);
+      let tap = sunMapTap(L, uvBase, at, tile, d, slopeTexel, maxDd, graded, off);
       // Downweight shallow self-shadow taps on offset probes when center is lit to prevent thin-wall leak.
       let thinGuard = select(1.0, 0.25, tap.x < 0.5 && baseVis > 0.75 && tap.y < 1.2 * texel);
       sumLit += tap.x * thinGuard;

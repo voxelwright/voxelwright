@@ -1,0 +1,263 @@
+//! Optional WLK2 tail of a cooked fine tile. The base BAYC remains the
+//! pre-survey tile, including its original classes and block bounds. This
+//! lets every consumer discard the fit when its survey or lots differ.
+//! One worker does the geometric queries. Consumers only expand nonzero
+//! runs of grade samples, replay sparse cell changes and index short lists.
+use super::{
+    CANOPY, Kerbs, PAVEMENT, Pack,
+    landings::Landing,
+    walk_banks::{self, Bench},
+    walk_returns::Return,
+    walk_widths,
+};
+use std::hash::{DefaultHasher, Hasher};
+
+// The tile cache is already keyed by the exact Wasm build and source tile.
+// Within a build, match the complete KERB payload including optional tables.
+pub(super) fn survey(bytes: &[u8]) -> u64 {
+    let mut hash = DefaultHasher::new();
+    hash.write(bytes);
+    hash.finish()
+}
+
+const EXTENT: std::ops::Range<usize> = 124..128; // last reserved word of BAYC v3
+const MAX_RECORDS: usize = 1024;
+
+pub(super) fn append(p: &mut Pack, k: &Kerbs, out: &mut Vec<u8>) {
+    if k.survey == 0
+        || p.gstep != 10
+        || p.tstep != 5
+        || p.ground.len() > u16::MAX as usize
+        || p.class.len() > 1 << 24
+        || (k.verts.is_empty() && k.openings.is_empty())
+    {
+        return;
+    }
+    walk_widths::fit(p, k);
+    if p.landings.cuts.len() > MAX_RECORDS
+        || p.returns.runs.len() > MAX_RECORDS
+        || p.returns.runs.iter().any(|r| r.len > 4000.)
+    {
+        return;
+    }
+    let from = out.len();
+    out.extend(b"WLK2");
+    out.extend(k.survey.to_le_bytes());
+    for n in [
+        p.walk_edits.len(),
+        p.walk_back.cells.len(),
+        p.landings.cuts.len(),
+        p.returns.runs.len(),
+        p.walk_grade.len(),
+        p.walk_back.dividers.samples.len(),
+    ] {
+        out.extend((n as u32).to_le_bytes());
+    }
+    p.walk_edits.sort_unstable();
+    for &(i, _) in &p.walk_edits {
+        let word = i | (u32::from(p.class[i as usize]) << 24);
+        out.extend(word.to_le_bytes());
+    }
+    for q in &p.walk_back.dividers.samples {
+        out.extend(q.knot.to_le_bytes());
+        out.extend(q.side.to_le_bytes());
+        out.extend(q.upper.to_le_bytes());
+    }
+    for b in &p.walk_back.cells {
+        out.extend((b.cell | ((b.back as u32) << 24)).to_le_bytes());
+        out.extend(b.distance.to_le_bytes());
+        out.extend([b.nx as u8, b.nz as u8]);
+    }
+    for c in &p.landings.cuts {
+        for f in [c.x, c.z, c.u, c.v, c.drive] {
+            out.extend(f.to_le_bytes());
+        }
+    }
+    for r in &p.returns.runs {
+        for f in [r.x, r.z, r.u, r.v, r.len, r.blend, r.shift] {
+            out.extend(f.to_le_bytes());
+        }
+    }
+    for (&low, &high) in p.lows.iter().zip(&p.highs) {
+        out.extend(low.to_le_bytes());
+        out.extend(high.to_le_bytes());
+    }
+    let mut i = 0;
+    while i < p.walk_grade.len() {
+        if p.walk_grade[i] == 0 {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < p.walk_grade.len() && p.walk_grade[i] != 0 {
+            i += 1;
+        }
+        out.extend((start as u16).to_le_bytes());
+        out.extend((i as u16).to_le_bytes());
+        for &d in &p.walk_grade[start..i] {
+            out.extend(d.to_le_bytes());
+        }
+    }
+    let size = (out.len() - from) as u32;
+    out[EXTENT].copy_from_slice(&size.to_le_bytes());
+}
+
+pub(super) fn split(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+    let size = u32::from_le_bytes(bytes.get(EXTENT)?.try_into().ok()?) as usize;
+    let (tile, cache) = bytes.split_at_checked(bytes.len().checked_sub(size)?)?;
+    if size != 0 && (size < 36 || !cache.starts_with(b"WLK2")) {
+        return None;
+    }
+    Some((tile, cache))
+}
+
+pub(super) fn matches(k: &Kerbs, cache: &[u8]) -> bool {
+    k.survey != 0 && cache.get(4..12) == Some(k.survey.to_le_bytes().as_slice())
+}
+
+fn take<const N: usize>(bytes: &mut &[u8]) -> Option<[u8; N]> {
+    let (chunk, tail) = bytes.split_first_chunk()?;
+    *bytes = tail;
+    Some(*chunk)
+}
+
+fn frame(bytes: &mut &[u8]) -> Option<[f32; 4]> {
+    let mut f = [0.; 4];
+    for v in &mut f {
+        *v = f32::from_le_bytes(take(bytes)?);
+    }
+    let [x, z, u, v] = f;
+    (x.abs() < 11e6 && z.abs() < 11e6 && (u * u + v * v - 1.).abs() < 0.01).then_some(f)
+}
+
+// Never install a partial fit. A malformed record rejects the incoming
+// tile and the previous live tile stays in place.
+pub(super) fn restore(p: &mut Pack, cache: &[u8]) -> Option<()> {
+    let mut bytes = cache.get(12..)?;
+    let mut counts = [0; 6];
+    for n in &mut counts {
+        *n = u32::from_le_bytes(take(&mut bytes)?) as usize;
+    }
+    let [edits, banks, cuts, runs, grade, dividers] = counts;
+    if p.gstep != 10
+        || p.tstep != 5
+        || p.ground.len() > u16::MAX as usize
+        || edits > p.class.len()
+        || banks > p.class.len()
+        || dividers > grade
+        || cuts > MAX_RECORDS
+        || runs > MAX_RECORDS
+        || (grade != 0 && grade != p.ground.len())
+    {
+        return None;
+    }
+    for _ in 0..edits {
+        let word = u32::from_le_bytes(take(&mut bytes)?);
+        let cell = word & 0xffffff;
+        let new = (word >> 24) as u8;
+        if !matches!(new & !CANOPY, super::ROAD | PAVEMENT)
+            || p.walk_edits.last().is_some_and(|e| e.0 >= cell)
+        {
+            return None;
+        }
+        let c = p.class.get_mut(cell as usize)?;
+        p.walk_edits.push((cell, *c));
+        *c = new;
+    }
+    for _ in 0..dividers {
+        let knot = u16::from_le_bytes(take(&mut bytes)?);
+        let side = i16::from_le_bytes(take(&mut bytes)?);
+        let upper = i16::from_le_bytes(take(&mut bytes)?);
+        let table = &mut p.walk_back.dividers;
+        if usize::from(knot) >= grade
+            || table.samples.last().is_some_and(|q| q.knot >= knot)
+            || upper.unsigned_abs() > 2048
+            || side.unsigned_abs() > 3000
+        {
+            return None;
+        }
+        table.push(super::walk_dividers::Pair { knot, side, upper });
+    }
+    for _ in 0..banks {
+        let w = u32::from_le_bytes(take(&mut bytes)?);
+        let cell = w & 0xffffff;
+        let back = match w >> 24 {
+            0 => walk_banks::Back::Soil,
+            1 => walk_banks::Back::Cut,
+            2 => walk_banks::Back::Planting,
+            3 => walk_banks::Back::Verge,
+            4 => walk_banks::Back::Retained,
+            _ => return None,
+        };
+        if cell as usize >= p.class.len()
+            || p.walk_back.cells.last().is_some_and(|e| e.cell >= cell)
+        {
+            return None;
+        }
+        let distance = i16::from_le_bytes(take(&mut bytes)?);
+        let [nx, nz] = take(&mut bytes)?;
+        p.walk_back.push(Bench {
+            cell,
+            back,
+            distance,
+            nx: nx as i8,
+            nz: nz as i8,
+        });
+    }
+    for _ in 0..cuts {
+        let [x, z, u, v] = frame(&mut bytes)?;
+        let drive = f32::from_le_bytes(take(&mut bytes)?);
+        if drive != -1. && !(0.0..=32.).contains(&drive) {
+            return None;
+        }
+        p.landings.cuts.push(Landing { x, z, u, v, drive });
+    }
+    for _ in 0..runs {
+        let [x, z, u, v] = frame(&mut bytes)?;
+        let len = f32::from_le_bytes(take(&mut bytes)?);
+        let blend = f32::from_le_bytes(take(&mut bytes)?);
+        let shift = f32::from_le_bytes(take(&mut bytes)?);
+        if !(0.0..=4000.).contains(&len)
+            || !(0.0..=len).contains(&blend)
+            || !(0.0..=16.).contains(&shift)
+        {
+            return None;
+        }
+        p.returns.runs.push(Return {
+            x,
+            z,
+            u,
+            v,
+            len,
+            blend,
+            shift,
+        });
+    }
+    for (lo, hi) in p.lows.iter_mut().zip(&mut p.highs) {
+        *lo = (*lo).min(i16::from_le_bytes(take(&mut bytes)?));
+        *hi = (*hi).max(i16::from_le_bytes(take(&mut bytes)?));
+    }
+    p.walk_grade.resize(grade, 0);
+    let mut last = 0;
+    while !bytes.is_empty() {
+        let a = u16::from_le_bytes(take(&mut bytes)?) as usize;
+        let b = u16::from_le_bytes(take(&mut bytes)?) as usize;
+        if a < last || b <= a {
+            return None;
+        }
+        for d in p.walk_grade.get_mut(a..b)? {
+            *d = i16::from_le_bytes(take(&mut bytes)?);
+            if d.unsigned_abs() > 64 * 32 {
+                return None;
+            }
+        }
+        last = b;
+    }
+    let mut landings = std::mem::take(&mut p.landings);
+    let mut returns = std::mem::take(&mut p.returns);
+    landings.index(p);
+    returns.index(p);
+    p.landings = landings;
+    p.returns = returns;
+    Some(())
+}

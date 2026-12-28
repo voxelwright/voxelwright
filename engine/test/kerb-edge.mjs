@@ -18,7 +18,7 @@ const NX = 260, NY = 48, NZ = 260, X0 = -130, Z0 = -130
 const fl = Math.floor
 
 /** A straight kerb at `angle`, on a street of `grade`: its height, its cells as the core cuts them, and the hits of rays near it. */
-function scene(angle, grade) {
+function scene(angle, grade, split) {
   const d = [Math.cos(angle), Math.sin(angle)], from = [0.37 - 30 * d[1], 0.21 + 30 * d[0]]
   const side = (x, z) => -(x - from[0]) * d[1] + (z - from[1]) * d[0] // the sidewalk's is positive
   const height = (x, z) => grade * (x * d[0] + z * d[1]) + 0.02 * z + 24.37
@@ -85,10 +85,21 @@ function scene(angle, grade) {
     const rd = to.map((v) => (Math.abs(v / long) < 1e-5 ? 1e-5 : v / long)), hit = meet(rd)
     if (hit) { rays.push(rd); hits.push(hit) }
   }
-  const field = new Float32Array(ROAD_WORDS), origin = -600, count = ROAD_SIDE * ROAD_SIDE
+  const origin = -600, count = ROAD_SIDE * ROAD_SIDE
+  const start = ROAD_WORDS + 1
+  const field = new Float32Array(split ? start + 3 * count : ROAD_WORDS)
+  if (split) field[ROAD_WORDS - 1] = start - 2
   field[0] = field[1] = origin
   for (let j = 0; j < ROAD_SIDE; j++) for (let i = 0; i < ROAD_SIDE; i++) {
-    field[2 + j * ROAD_SIDE + i] = field[2 + count + j * ROAD_SIDE + i] = height(origin + 10 * i + 0.5, origin + 10 * j + 0.5)
+    const k = j * ROAD_SIDE + i, x = origin + 10 * i + 0.5, z = origin + 10 * j + 0.5
+    const h = height(x, z)
+    // An upper approach 1.4 m above its neighbour. One plane is
+    // below every live hit, selecting it makes the whole test fail.
+    field[2 + k] = field[2 + count + k] = split ? h - 14 : h
+    if (split) {
+      field[start + k] = field[start + count + k] = h
+      field[start + 2 * count + k] = Math.round((7 - side(x, z)) * 64)
+    }
   }
   return { small, eye, side, field, kinds, words, pool: Uint32Array.from(pool), rays, hits }
 }
@@ -126,9 +137,9 @@ try {
   const blank = `${url}/kerb-edge-harness.html`
   await page.route(blank, (route) => route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<!doctype html><title>kerb edge</title>' }))
   await page.goto(blank)
-  for (const [name, angle] of [['along the grid', 0], ['half a degree off', 0.5], ['9.5 degrees off', -9.5], ['20 degrees off', 20], ['45 degrees off', 45], ['80 degrees off', -80]]) {
+  for (const [name, angle, split] of [['along the grid', 0], ['half a degree off', 0.5], ['9.5 degrees off', -9.5], ['20 degrees off', 20], ['45 degrees off', 45], ['80 degrees off', -80], ['above a divider', 20, true]]) {
     for (const grade of [-0.09, 0, 0.06]) {
-      const s = scene(angle * Math.PI / 180, grade)
+      const s = scene(angle * Math.PI / 180, grade, split)
       const rays = new ArrayBuffer(s.rays.length * 48), f = new Float32Array(rays), u = new Int32Array(rays)
       s.rays.forEach((rd, i) => {
         const h = s.hits[i]

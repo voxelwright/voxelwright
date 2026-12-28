@@ -1852,6 +1852,18 @@ pub(crate) fn raw_let_out(b: &[u8; HOUSE_BYTES], has_form: bool) -> Option<bool>
     (style != HouseStyle::Edwardian).then_some(true)
 }
 
+/// Whether a row leaves a place for a garage door at all: its trade or its style has them, or it has a side street.
+#[inline]
+pub(crate) fn raw_may_have_garage(b: &[u8; HOUSE_BYTES], has_form: bool) -> bool {
+    use super::towers::Ground;
+    let style = HouseStyle::from_u8(b[28]).unwrap_or(HouseStyle::Edwardian);
+    let trade = HouseTrade::from_u8(b[31]).unwrap_or(HouseTrade::Grocery);
+    if raw_uses_general_plan(b, has_form) {
+        return matches!(super::towers::ground_for(style, trade), Ground::Works | Ground::Home { garage: true });
+    }
+    trade == HouseTrade::Garages || raw_streets(b) & 0b110 != 0
+}
+
 #[inline]
 pub(crate) fn raw_planned(b: &[u8; HOUSE_BYTES], has_form: bool) -> bool {
     if has_form {

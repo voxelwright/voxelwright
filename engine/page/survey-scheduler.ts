@@ -6,7 +6,7 @@
 import type { RoadProfiles } from './marks.ts'
 import type { Core } from './main/types.ts'
 import type { Marcher } from './march.ts'
-import { ROAD_BUFFER_WORDS, ROAD_STRIDE, ROAD_WORDS, roadFieldUpdater } from './road-surface.ts'
+import { ROAD_BASE_WORDS, ROAD_STRIDE, ROAD_WORDS, roadFieldUpdater } from './road-surface.ts'
 import { WALL_WORDS, wallFieldUpdater } from './wall-surface.ts'
 import { roadFinishInstaller } from './wasm.ts'
 
@@ -73,8 +73,8 @@ export function createSurveyScheduler(
 
   // Pre-allocated double-buffered CPU staging arrays (zero per-update heap allocations).
   let roadBufs: [Float32Array<ArrayBuffer>, Float32Array<ArrayBuffer>] = [
-    new Float32Array(ROAD_BUFFER_WORDS),
-    new Float32Array(ROAD_BUFFER_WORDS),
+    new Float32Array(ROAD_BASE_WORDS),
+    new Float32Array(ROAD_BASE_WORDS),
   ]
   let walkBufs: [Float32Array<ArrayBuffer>, Float32Array<ArrayBuffer>] = [
     new Float32Array(SIDEWALK_INITIAL_WORDS),

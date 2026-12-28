@@ -195,8 +195,8 @@ test('a joint keeps its whole cavity from the sky and part of it from every lamp
   for (const lamps of ['evalClusteredLocalLights', 'evalLocalLights']) assert.match(lit, new RegExp(`= ${lamps}\\([^;]*\\) \\* ptGain;`))
 })
 
-test('flat walls and quarter cells take no crevice or bent normal from the brickmap', () => {
-  assert.match(lit, /let flatWall = onWall \|\| \(hit\.kind & 64u\) != 0u;/)
+test('fitted curbs, flat walls and quarter cells take no crevice or bent normal from the brickmap', () => {
+  assert.match(lit, /let flatWall = fittedCurb \|\| onWall \|\| \(hit\.kind & 64u\) != 0u;/)
   // The gather's and the lean path's crevice, then the ambient's bent normal.
   let at = -1
   for (let i = 0; i < 2; i++) {

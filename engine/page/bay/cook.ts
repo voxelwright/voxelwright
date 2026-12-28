@@ -12,10 +12,10 @@ export function isFineBay1(b: TileBuffer | null): boolean {
 }
 
 // ── Off-thread once-per-tile Bay pre-cooking (`BAY1` -> `BAYC`) ──
-export function createCookWorker(env: StreamContext, { shareCore }: CoreCache, { surveyedBridgesOrWarn }: StaticPacks, tally: Tally) {
+export function createCookWorker(env: StreamContext, { shareCore }: CoreCache, { surveyedBridgesOrWarn, surveyedKerbs, mainPackReleaseGuard }: StaticPacks, tally: Tally) {
   const { WASM_SHARED_QUERY } = env
   let cookWorker: Worker | null = null
-  let cookBridgesSent = false
+  let sentSurveys = false
   let cookSeq = 0
   let cookFailures = 0
   let cookIdleTimer: ReturnType<typeof setTimeout> | null = null
@@ -32,7 +32,7 @@ export function createCookWorker(env: StreamContext, { shareCore }: CoreCache, {
       if (cooking.size === 0 && cookWorker) {
         cookWorker.terminate()
         cookWorker = null
-        cookBridgesSent = false
+        sentSurveys = false
       }
     }, 1200)
   }
@@ -40,7 +40,7 @@ export function createCookWorker(env: StreamContext, { shareCore }: CoreCache, {
     clearCookIdle()
     const w = cookWorker
     cookWorker = null
-    cookBridgesSent = false
+    sentSurveys = false
     if (w) { try { w.terminate() } catch {} }
     const err = new Error(reason)
     for (const job of cooking.values()) job.reject(err)
@@ -73,13 +73,20 @@ export function createCookWorker(env: StreamContext, { shareCore }: CoreCache, {
         stopCookWorker('bay cook worker failed')
       }
       cookWorker = w
-      cookBridgesSent = false
+      sentSurveys = false
       return w
     } catch {
       cookFailures = 3
       return null
     }
   }
+  function send(w: Worker, survey: 'bay_bridges' | 'bay_kerbs', buf: TileBuffer | null) {
+    if (w !== cookWorker || !buf?.byteLength) return
+    // The original may be shared by the page, mover and sector workers.
+    const bytes = new Uint8Array(buf).slice().buffer
+    w.postMessage({ survey, bytes }, [bytes])
+  }
+
   /**
    * Pre-cooks a raw `BAY1` tile into a flat `BAYC` pack once on the cook worker so main, mover, and sector cores
    * ingest it in < 0.5 ms. Falls back cleanly to raw `BAY1` (with `stripWireFixtures` on L0) when workers are absent
@@ -87,25 +94,33 @@ export function createCookWorker(env: StreamContext, { shareCore }: CoreCache, {
    */
   async function cookTile(raw: ArrayBuffer, stripWires: boolean): Promise<ArrayBuffer> {
     if (raw.byteLength < 64 || new DataView(raw, 0, 4).getUint32(0, true) !== 0x31594142) return raw
-    const needsBridges = isFineBay1(raw)
+    const fine = isFineBay1(raw)
     // Only fine L0 tiles run `level_street_mounds` and need `bridges.bin` installed before cooking; coarse L1/L2
     // tiles must never wait on the bridge download (#1115).
-    const bridges = needsBridges ? await surveyedBridgesOrWarn() : null
+    const bridges = fine ? await surveyedBridgesOrWarn() : null
     const w = ensureCookWorker()
     if (!w) return stripWires ? stripWireFixtures(raw) : raw
+    if (fine && !sentSurveys) {
+      try {
+        send(w, 'bay_bridges', bridges)
+      } catch (err) {
+        cookFailures++
+        stopCookWorker(String(err))
+        return stripWires ? stripWireFixtures(raw) : raw
+      }
+      sentSurveys = true
+      // A delayed survey must never hold up the first tile. If already
+      // resident, enqueue it ahead of the first cook in this same turn.
+      mainPackReleaseGuard.beginHandoff()
+      void surveyedKerbs().then(buf => send(w, 'bay_kerbs', buf))
+        .catch(err => console.warn('Fitting sidewalks on tile load', err))
+        .finally(() => mainPackReleaseGuard.endHandoff())
+    }
+    if (fine) await Promise.resolve()
     const id = ++cookSeq
     return new Promise<ArrayBuffer>((resolve, reject) => {
       cooking.set(id, { resolve, reject })
       try {
-        if (needsBridges && !cookBridgesSent) {
-          if (bridges && bridges.byteLength > 0) {
-            // Copy into a fresh transferable ArrayBuffer (surveyedBridges may return SharedArrayBuffer on isolated pages).
-            const copy = new Uint8Array(bridges.byteLength)
-            copy.set(new Uint8Array(bridges))
-            w.postMessage({ bridges: copy.buffer }, [copy.buffer])
-          }
-          cookBridgesSent = true
-        }
         tally.cooks++
         w.postMessage({ id, buf: raw, stripWires }, [raw])
       } catch (err) {

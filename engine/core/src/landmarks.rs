@@ -2362,6 +2362,25 @@ pub fn coats(id: u32, (u, w): (f32, f32), axis: [f32; 2], s_m: f32, up: f32) -> 
     out
 }
 
+/// Its garage doors, by their sills, in the house's final frame, wing flips and all. May build the house on demand.
+pub(crate) fn garage_sills(id: u32, mut tell: impl FnMut([f32; 2], crate::houses::GarageSill)) {
+    if id < HOUSES {
+        return;
+    }
+    let (told, unloaded, new_fittings) = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let (told, added) = reg.houses.garage_sills(id);
+        let unloaded = reg.houses.take_unloaded_fittings();
+        (told, unloaded, added)
+    });
+    sync_house_fittings(unloaded, new_fittings);
+    if let Some((origin, sills)) = told {
+        for sill in sills {
+            tell(origin, sill);
+        }
+    }
+}
+
 /// How wide and deep a whole building's lot is, cells (answered from the record without building).
 pub fn house_lot(id: u32) -> Option<[f64; 2]> {
     REGISTRY.with(|r| r.borrow().houses.lot(id))

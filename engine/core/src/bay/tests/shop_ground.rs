@@ -9,8 +9,7 @@ fn leaning() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let (mut raw, mut row) = survey();
     let last = 64 + 65 * 65 * 2 + 128 * 128 * 4 + 24 + 3 * 12;
     raw[last..last + 4].copy_from_slice(&250i32.to_le_bytes());
-    let mut p = pack::read(&raw).unwrap();
-    p.apply_placement(&[]);
+    let p = pack::read_placed(&raw).unwrap().0;
     let b = &p.buildings[0];
     assert_eq!((b.low, b.high), ([200, 200], [400, 400]));
     row.outline = outline(&p.verts[b.first..b.first + b.count]);

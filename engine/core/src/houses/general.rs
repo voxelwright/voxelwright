@@ -743,7 +743,11 @@ impl Plan<'_> {
                 let part = if k == lowest && i == door {
                     house_door(b, d, bay, h)
                 } else if k == lowest && level && car(i) {
-                    car_door(b, d, bay, h, d.ground == Ground::Works)
+                    let rolls = d.ground == Ground::Works;
+                    let part = car_door(b, d, bay, h, rolls);
+                    // (Its kerb is lowered: `bay::driveways`.)
+                    b.stand_garage(part, mid, f32::from(floor), car_wide(bay, rolls));
+                    continue;
                 } else {
                     let sill = if d.ground == Ground::Works { (h / 2 - 10).max(40) } else { 36 };
                     let grid = Grid { sill, head: if h > 130 { h / 6 } else { 20 }, oriel: None, balcony: None, fin: None, ..d.shaft }.within(bay);
@@ -1215,11 +1219,16 @@ fn shop_front(b: &mut Builder, d: &Design, w: i16, h: i16, door: Option<i16>) ->
     })
 }
 
+/// How wide a car's door is in a bay `w` wide.
+fn car_wide(w: i16, rolls: bool) -> i16 {
+    (if rolls { (w - 44).min(156) } else { (w - 18).min(104) }) / 2 * 2
+}
+
 /// A garage door in sections, or a shop's that rolls up, its middle at 0.
 fn car_door(b: &mut Builder, d: &Design, w: i16, h: i16, rolls: bool) -> u16 {
     let d = *d;
     b.part(format!("car door {w} {h} {rolls} {} {} {}", d.trim, d.metal, d.body), |b| {
-        let (s, top) = if rolls { ((w - 44).min(156) / 2, (h - 24).min(156)) } else { ((w - 18).min(104) / 2, (h - 14).min(88)) };
+        let (s, top) = (car_wide(w, rolls) / 2, if rolls { (h - 24).min(156) } else { (h - 14).min(88) });
         let leaf = if rolls { d.metal } else { towers::toned(d.trim, 1) };
         let dark = towers::toned(leaf, 1);
         b.put(Solid::new(d.trim, [-s - 5, s + 5], [0, top + 6], [-2, THICK]).fine().seen(NEAR));

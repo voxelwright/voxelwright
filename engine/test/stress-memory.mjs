@@ -29,8 +29,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { chromium } from 'playwright'
-import { arg, CHROME, has, here, realmShot, turn } from './kit.mjs'
+import { arg, CHROME, has, here, launchChrome, realmShot, turn } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
 
 const MB = 1 << 20
@@ -183,7 +182,7 @@ const site = await plain(dist, '127.0.0.1', 0)
 // own bytes, which another lane's drawing does not change (the frame times it would, and none is measured here).
 const back = await turn()
 const port = await freePort()
-const browser = await chromium.launch({ ...CHROME, args: [...CHROME.args, `--remote-debugging-port=${port}`] })
+const browser = await launchChrome({ ...CHROME, args: [...CHROME.args, `--remote-debugging-port=${port}`] })
 const end = async (code) => { await browser.close().catch(() => {}); site.stop(); back(); process.exit(code) }
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => void end(1))
 

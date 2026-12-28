@@ -1233,9 +1233,12 @@ pub(super) fn level_street_mounds(p: &mut Pack) {
 
                 // San Francisco's steepest paved street is 31.5%: if the surrounding FLAG_STREET boundary spans
                 // > 35%/m + 60 cm, this component bridges a split-level retaining wall or cliff (e.g. 202_253, 213_293).
-                let b_span = (b_max_x - b_min_x).max(b_max_z - b_min_z).max(1);
-                let boundary_is_street_grade = b_min_street < i32::MAX
-                    && (b_max_street - b_min_street) * 2 <= b_span * 7 + 12;
+                // A diagonal scan can find a peak with no street on its four-connected
+                // boundary. Require the street samples before subtracting their extrema.
+                let boundary_is_street_grade = b_street >= 3 && {
+                    let b_span = (b_max_x - b_min_x).max(b_max_z - b_min_z).max(1);
+                    (b_max_street - b_min_street) * 2 <= b_span * 7 + 12
+                };
                 let b_non_bldg = b_total.saturating_sub(b_bldg);
                 let enclosed_opposite = (low_min_x < peak_i && low_max_x > peak_i)
                     || (low_min_z < peak_j && low_max_z > peak_j);
@@ -1243,7 +1246,6 @@ pub(super) fn level_street_mounds(p: &mut Pack) {
                     && !touches_guard
                     && has_two_sided_steep
                     && b_total >= 4
-                    && b_street >= 3
                     && boundary_is_street_grade
                     && b_non_bldg > 0
                     && b_street * 100 >= b_non_bldg * 80

@@ -3677,3 +3677,34 @@ fn batched_column_and_quarters_equal_kind_at_all_styles_forms_levels_and_ten_tur
     assert_eq!(t_runs, t_exp, "expanded quarter blocks tree words must be bit-identical to fine_runs");
     assert_eq!(t_runs, t_cmp, "compact quarter blocks tree words must be bit-identical to fine_runs");
 }
+
+/// A tile asks every house near it where its garages are, to lower the kerb before them. One whose record leaves no place
+/// for a garage is not built to be asked, so the record may never say no of a house that has one.
+#[test]
+fn a_record_says_which_houses_can_have_a_garage() {
+    let (mut with, mut spared, mut outlined) = (0, 0, 0);
+    for style in HouseStyle::ALL {
+        for trade in 0..5u8 {
+            for streets in [0b1, 0b11, 0b101, 0b1111] {
+                for ringed in [false, true] {
+                    let mut site = styled_site(style, [1000, 1800], 3, streets, trade, 0, 2580, level_ground(40));
+                    if ringed {
+                        let at = [[0i16, 0], [400, 0], [400, 720], [0, 720]];
+                        let on = [streets & 1 != 0, streets & 4 != 0, streets & 8 != 0, streets & 2 != 0];
+                        let ring = at.iter().zip(on).map(|(&at, street)| form::Corner { at, ground: 40, blind: 0, street }).collect();
+                        let volumes = vec![form::Volume { ring: 0, usage: form::Use::Rooms, top: 110 }];
+                        site.form = form::Form::new(form::Look::default(), vec![form::Ring::new(vec![ring]).unwrap()], volumes).map(Into::into);
+                        assert!(site.form.is_some());
+                    }
+                    let has = !make(&site).garage_sills.is_empty();
+                    let may = record::raw_may_have_garage(&site.encode_record(), ringed);
+                    assert!(may || !has, "{style:?} {trade} {streets:b} {ringed}: its garage is not told of");
+                    with += usize::from(has);
+                    outlined += usize::from(has && ringed);
+                    spared += usize::from(!may);
+                }
+            }
+        }
+    }
+    assert!(with > 30 && outlined > 15 && spared > 80, "{with} with a garage, {outlined} of them outlined, {spared} spared");
+}
