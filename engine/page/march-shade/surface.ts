@@ -99,10 +99,11 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   ${world.options.surveyedWalls ? `if (onWall && roadMeta > 0.0 && !FAST_SHADE) {
     let tint = (paintKind >> 8u) & 255u;
     let plain = select(select(m.colour, looks.palette[tint].rgb, tint != 0u), pagedSurf.albedo, pagedSurf.valid);
-    if (!HAS_OPAQUE || quarterCell || wallIndoor(roadMeta)) {
-      // Trim cut in quarter cells, and a wall that looks into a room: plain paint, with no cladding or weather.
+    let trim = quarterCell || wallPlain(roadMeta);
+    if (!HAS_OPAQUE || trim || wallIndoor(roadMeta)) {
+      // Trim, and a wall that looks into a room: plain paint, with no cladding or weather.
       albedo = plain;
-      if (!quarterCell) { classRough = SURFACE_STUCCO.baseRough; }
+      if (!trim) { classRough = SURFACE_STUCCO.baseRough; }
     } else {
       let pixel = hit.t * g.pixel / ROAD_UNIT;
       let lean = vec2f(abs(dot(rd, n)), sqrt(max(1.0 - rd.y * rd.y, 0.0)));

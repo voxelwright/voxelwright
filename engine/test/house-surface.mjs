@@ -10,7 +10,7 @@
 import { createServer } from 'node:http'
 import { CHROME, launchChrome } from './kit.mjs'
 import { HOUSE_GRID, HOUSE_SURFACE } from '../page/house-surface.ts'
-import { WALL_AT, WALL_SIDE, WALL_WORDS } from '../page/wall-surface.ts'
+import { WALL_PACK_WGSL, WALL_AT, WALL_SIDE, WALL_WORDS } from '../page/wall-surface.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -98,7 +98,7 @@ fn unpackFace(i: u32) -> vec3f {
   if (i == 3u) { return vec3f(0, 1, 0); } if (i == 4u) { return vec3f(0, -1, 0); }
   if (i == 5u) { return vec3f(0, 0, 1); } return vec3f(0, 0, -1);
 }
-${HOUSE_SURFACE}
+${WALL_PACK_WGSL}${HOUSE_SURFACE}
 @compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) id: vec3u) {
   let at = (vec2f(id.xy) + 0.5) / ${RAYS}.0 * 2.0 - 1.0;
   let rd = normalize(g.to + g.right.xyz * at.x * 5.5 + vec3f(0.0, at.y * 5.5, 0.0) - g.eye);
@@ -118,7 +118,7 @@ ${HOUSE_SURFACE}
   let k = (id.x + id.y * ${RAYS}u) * 3u;
   outs[k] = vec4f(rd, select(0.0, t, met));
   let looks = paneFace(rd, t, unpackFace(face), 0u);
-  outs[k + 1u] = vec4f(houseHit(rd, t, face), f32(face), abs(looks.x) + 2.0 * abs(looks.z));
+  outs[k + 1u] = vec4f(houseHit(rd, t, 0u, face), f32(face), abs(looks.x) + 2.0 * abs(looks.z));
   // Through the pane: how many cells of glass a ray has before it on the way, and how many are left past \`paneOut\`.
   let first = min(next.x, min(next.y, next.z)) + 0.0003;
   let past = paneOut(rd, first, 0u);

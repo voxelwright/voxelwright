@@ -25,6 +25,8 @@ pub const PANE: Kind = kind(GLASS, 248);
 pub const SHOP_PANE: Kind = PANE | 128;
 /// What a window is from afar, where the room behind it is not drawn.
 pub const DARK: Kind = kind(PLASTER, grey(13));
+/// `House::boards` of a house that has none: no paint of a wall has this number (`MAX_WALL_CI`).
+pub const NO_BOARDS: u8 = 255;
 
 /// The colours a house is painted in.
 #[derive(Clone, Copy, Debug)]

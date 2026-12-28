@@ -296,6 +296,40 @@ fn it_stands_on_its_lot() {
 }
 
 /// Boards, glass and stone from the pavement to the belt under the flats: brick there is a hole in the shop's front.
+/// The page lays clapboards on the paint a house names and on no other (`House::boards`). It laid them on all painted wood,
+/// so that sills, casings, cornices and the posts of shops were as striped as the wall round them.
+#[test]
+fn a_house_tells_its_boards_from_its_trim() {
+    use crate::kinds::{BRICK, WOOD};
+    let mut clad = 0;
+    for style in [HouseStyle::VictorianFlat, HouseStyle::Edwardian, HouseStyle::BrickCommercial, HouseStyle::StuccoApartment, HouseStyle::ModernFlat] {
+        for seed in 1..9 {
+            let mut site = between();
+            (site.style, site.seed) = (style as u8, seed);
+            let h = make(&site);
+            // The paint of the wood a street sees: how much of it there is in each.
+            let mut paint = [0u32; 256];
+            let mut brick = 0;
+            for a in 0..160 {
+                for y in 0..260 {
+                    let seen = (-60..12).map(|o| h.kind_at((a as f32 * 0.05 + 0.27 + h.origin[0], o as f32 * 0.025 + h.origin[1]), y as f32 * 0.05 + 0.02, 0.025)).find(|k| *k != 0);
+                    match seen.map(|k| ((k & 15) as u8, common::material_colour(k))) {
+                        Some((WOOD, c)) if c != 0 => paint[usize::from(c)] += 1,
+                        Some((BRICK, _)) => brick += 1,
+                        _ => {}
+                    }
+                }
+            }
+            if h.boards == fittings::NO_BOARDS { continue; }
+            let own = paint[usize::from(h.boards)];
+            assert!(own > 1000 && own > brick, "{style:?} {seed}: {own} of its boards' paint seen, {brick} of brick");
+            assert!(paint.iter().sum::<u32>() > own, "{style:?} {seed}: no trim in another paint");
+            clad += 1;
+        }
+    }
+    assert!(clad >= 6, "{clad} houses in boards");
+}
+
 #[test]
 fn a_shop_front_shows_no_brick() {
     let (site, h) = (corner(), make(&corner()));

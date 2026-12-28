@@ -2635,22 +2635,22 @@ pub fn paves(id: u32, u: f32, w: f32) -> bool {
 }
 
 /// Tells each face of a whole building's walls: from and to in plan, which way it faces and its heights, all metres in the
-/// landmark's own frame, and whether it looks into a room.
+/// landmark's own frame, whether it looks into a room, and the paint of the house's boards (`House::boards`).
 /// Releases the `REGISTRY` borrow before invoking `tell` so callbacks may call `landmarks::reach` etc.
-pub fn house_faces(id: u32, mut tell: impl FnMut([f32; 2], [f32; 2], [f32; 2], [f32; 2], bool)) {
+pub fn house_faces(id: u32, mut tell: impl FnMut([f32; 2], [f32; 2], [f32; 2], [f32; 2], bool, u8)) {
     const M: f32 = 1.0 / crate::houses::Q;
     let Some(faces) = with_house(id, |house| {
         let [u, w] = house.origin;
         house
             .faces
             .iter()
-            .map(|f| ([f.from[0] * M + u, f.from[1] * M + w], [f.to[0] * M + u, f.to[1] * M + w], f.n, f.y.map(|y| y * M), f.indoors))
+            .map(|f| ([f.from[0] * M + u, f.from[1] * M + w], [f.to[0] * M + u, f.to[1] * M + w], f.n, f.y.map(|y| y * M), f.indoors, house.boards))
             .collect::<Vec<_>>()
     }) else {
         return;
     };
-    for (from, to, n, y, indoors) in faces {
-        tell(from, to, n, y, indoors);
+    for (from, to, n, y, indoors, boards) in faces {
+        tell(from, to, n, y, indoors, boards);
     }
 }
 
@@ -2662,14 +2662,14 @@ pub fn light_built(id: u32, at: (f32, f32), up: f32) -> Kind {
     with_house(id, |h| h.light_built(at, up)).unwrap_or(0)
 }
 
-/// `House::grids` of a whole building.
+/// `House::grids` of a whole building, each with the paint of the house's boards (`House::boards`).
 /// Releases the `REGISTRY` borrow before invoking `tell` so callbacks may call `landmarks::*`.
-pub fn house_grids(id: u32, mut tell: impl FnMut(crate::houses::Lattice)) {
-    let Some(grids) = with_house(id, |house| house.grids().collect::<Vec<_>>()) else {
+pub fn house_grids(id: u32, mut tell: impl FnMut(crate::houses::Lattice, u8)) {
+    let Some((grids, boards)) = with_house(id, |house| (house.grids().collect::<Vec<_>>(), house.boards)) else {
         return;
     };
     for grid in grids {
-        tell(grid);
+        tell(grid, boards);
     }
 }
 

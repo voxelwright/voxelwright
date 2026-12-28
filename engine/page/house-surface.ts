@@ -85,7 +85,7 @@ fn paneFace(rd: vec3f, t: f32, n: vec3f, L: u32) -> vec3f {
   return select(vec3f(-sign(rd.x), 0.0, 0.0), vec3f(0.0, 0.0, -sign(rd.z)), run.x > run.y);
 }
 // As wallHit: the corrected distance, and the packed surface or 0 where the cell keeps its own face.
-fn houseHit(rd: vec3f, t: f32, face: u32) -> vec2f {
+fn houseHit(rd: vec3f, t: f32, kind: u32, face: u32) -> vec2f {
   let none = vec2f(t, 0.0);
   if (face == 0u || face == 3u || face == 4u) { return none; }
   if (arrayLength(&roadField) < ${WALL_AT + WALL_WORDS}u || roadField[${WALL_AT + 2}] != ${WALL_SIDE}.0) { return none; }
@@ -146,7 +146,7 @@ fn houseHit(rd: vec3f, t: f32, face: u32) -> vec2f {
   let toward = -dot(rd.xz, n);
   if (toward < 0.004) { return none; }
   let turn = u32(round(atan2(n.x, n.y) * ${(4096 / (2 * Math.PI)).toFixed(6)} + 4096.0)) & 4095u;
-  let packed = f32(1u + turn + (31u << 12u) + (63u << 17u));
+  let packed = f32(1u + turn + (select(31u, 0u, isTrim(kind, u32(roadField[k + 11u]))) << 12u) + (63u << 17u));
   if (!seen) { return vec2f(t, packed); }
   let shift = (dot((p.xz - origin) * 4.0, n) - ceil(dot(d, n) - 0.002)) * 0.25 / toward;
   // At a glance along a face the true one may lie far ahead: the light is right there, the place is the cell's.

@@ -168,7 +168,7 @@ fn legacy_house(site: &Site) -> House {
         common::clip_party_overhangs(b, &plan, 8);
     };
     if right { b.flip(f32::from(plan.w), all) } else { all(&mut b) }
-    common::push_brick_skin(&mut b.house, p.body, false);
+    common::clad_body(&mut b.house, p.body, false, true);
     let lowest = plan.low.map_or(plan.lobby.min(plan.hall), |l| l[0]);
     common::finish_house(b, site, &plan, right, lowest, 100, 72)
 }
@@ -256,9 +256,7 @@ fn data_driven_house(site: &Site) -> House {
         common::clip_party_overhangs(b, &plan, 24);
     };
     if right { b.flip(f32::from(plan.w), all) } else { all(&mut b) }
-    if choices.cladding.brick_wear {
-        common::push_brick_skin(&mut b.house, p.body, site.wall_ci > 0);
-    }
+    common::clad_body(&mut b.house, p.body, site.wall_ci > 0, choices.cladding.brick_wear);
     let lowest = gp.zones.iter().map(|z| z.floor).min().unwrap_or(gp.lobby).min(gp.lobby).min(gp.street_y);
     let dig_y = common::dig_level(site, lowest);
     let front_clear = if upper.bay_mode != EffectiveBay::None || upper.has_turret || gp.trade == HouseTrade::Stoop || gp.garage_stoop { 100 } else { 80 };

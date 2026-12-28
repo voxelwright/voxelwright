@@ -286,7 +286,7 @@ fn eviction_and_rebuild_produce_identical_houses() {
             fronts.push(f.map(f32::to_bits));
         }
         let mut faces = Vec::new();
-        landmarks::house_faces(id, |a, b, n, y, ind| faces.push((a, b, n, y, ind)));
+        landmarks::house_faces(id, |a, b, n, y, ind, _| faces.push((a, b, n, y, ind)));
         (cells, lamps, fronts, faces)
     };
 
@@ -1257,7 +1257,8 @@ fn house_faces_and_grids_callbacks_allow_reentrant_landmark_calls() {
     let id = placed[0].0;
 
     let mut face_count = 0usize;
-    landmarks::house_faces(id, |_from, _to, _n, _y, _indoors| {
+    landmarks::house_faces(id, |_from, _to, _n, _y, _indoors, boards| {
+        assert_ne!(boards, 0, "a house says what its boards are painted, or that it has none");
         assert!(landmarks::reach(id).is_some(), "reach inside house_faces must succeed");
         let _ = landmarks::house_let_out(id);
         let _ = landmarks::house_lot(id);
@@ -1266,7 +1267,8 @@ fn house_faces_and_grids_callbacks_allow_reentrant_landmark_calls() {
     assert!(face_count > 0, "expected faces from raised house");
 
     let mut grid_count = 0usize;
-    landmarks::house_grids(id, |_lattice| {
+    landmarks::house_grids(id, |_lattice, boards| {
+        assert_ne!(boards, 0, "as its faces do");
         assert!(landmarks::reach(id).is_some(), "reach inside house_grids must succeed");
         let _ = landmarks::house_let_out(id);
         grid_count += 1;

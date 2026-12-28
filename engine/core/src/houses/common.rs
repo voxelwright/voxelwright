@@ -1000,10 +1000,15 @@ fn legacy_roof(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, opts: RoofO
     }
 }
 
-/// Pushes brick tonal variation skin when `body` is a `BRICK` kind.
+/// Says what a house is clad in: the paint its boards are laid under (`House::boards`), and for a `BRICK` body the skin
+/// of its tonal variation.
 /// Handles greyscale brick (`own < 16`) without underflow and keeps surveyed `wall_ci` dominant (`<= 247`).
-pub fn push_brick_skin(house: &mut House, body: Kind, custom_wall_ci: bool) {
-    if body & 15 == Kind::from(BRICK) {
+pub fn clad_body(house: &mut House, body: Kind, custom_wall_ci: bool, brick_wear: bool) {
+    house.boards = match material_colour(body) {
+        painted @ 1.. if body & 15 == Kind::from(WOOD) => painted,
+        _ => NO_BOARDS,
+    };
+    if brick_wear && body & 15 == Kind::from(BRICK) {
         let t = super::tuning::active();
         let wear_override = if t.brick_wear_pct >= 0.0 {
             Some(t.brick_wear_pct.round().clamp(0.0, 80.0) as u8)

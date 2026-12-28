@@ -120,9 +120,7 @@ pub(super) fn house_with_rooms(site: &Site, inside: impl Fn(&mut Builder, &Paint
         common::clip_party_overhangs(b, plan, STUCCO_STEP + 14);
     };
     if right { b.flip(f32::from(plan.w), all) } else { all(&mut b) }
-    if choices.cladding.brick_wear {
-        common::push_brick_skin(&mut b.house, p.body, site.wall_ci > 0);
-    }
+    common::clad_body(&mut b.house, p.body, site.wall_ci > 0, choices.cladding.brick_wear);
     let lowest = sp.ground.zones.iter().map(|z| z.floor).min().unwrap_or(plan.lobby).min(plan.lobby).min(sp.ground.street_y);
     let dig_y = common::dig_level(site, lowest);
     let front_clear = if sp.upper.bay_mode != EffectiveBay::None || sp.upper.has_turret || sp.ground.trade == HouseTrade::Stoop || sp.ground.garage_stoop { 100 } else { 80 };

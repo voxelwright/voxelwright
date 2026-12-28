@@ -168,14 +168,14 @@ fn gather(x: i32, z: i32) -> Vec<Plane> {
                 let h = &all[hi as usize];
                 if h.sort < crate::landmarks::HOUSES { continue; }
                 let turned = |[u, w]: [f32; 2]| [u * h.along[0] - w * h.along[1], u * h.along[1] + w * h.along[0]];
-                crate::landmarks::house_faces(h.sort, |from, to, n, y, indoors| {
+                crate::landmarks::house_faces(h.sort, |from, to, n, y, indoors, boards| {
                     let [a, c] = [from, to].map(turned);
                     planes.push(Plane {
                         x: (h.at[0] - corner[0]) as f32 + (a[0] + c[0]) * 5.0, z: (h.at[2] - corner[1]) as f32 + (a[1] + c[1]) * 5.0,
                         half: (c[0] - a[0]).hypot(c[1] - a[1]) * 5.0, n: turned(n),
                         base: h.at[1] + (y[0] * 10.0) as i32, eave: h.at[1] + (y[1] * 10.0) as i32,
                         // (No belt and no cornice of the page's own: they are the house's.)
-                        trim: 255 | 255 << 8, seed: 0, mod_flip: 30 | 1 << 9 | i32::from(indoors) << 10,
+                        trim: 255 | 255 << 8, seed: 0, mod_flip: 30 | 1 << 9 | i32::from(indoors) << 10 | i32::from(boards) << 11,
                     });
                 });
             }
@@ -205,7 +205,7 @@ fn bins(p: &Plane, mut visit: impl FnMut(usize)) {
 
 /// The grids of the whole buildings in reach, the nearest house first and each house's own grid before its slanted ones:
 /// origin from the field's corner (cells), its way along (x, z), its box along and across (quarter cells) and in height
-/// (cells of the world), and for a house's own how many slanted ones come after it.
+/// (cells of the world), for a house's own how many slanted ones come after it, and the paint of the house's boards.
 fn grids(x: i32, z: i32) -> Vec<[f32; GRID]> {
     let mut houses: Vec<(i64, Vec<[f32; GRID]>)> = Vec::new();
     with_hero_index(|all, idx| {
@@ -215,14 +215,14 @@ fn grids(x: i32, z: i32) -> Vec<[f32; GRID]> {
             let h = &all[hi as usize];
             if h.sort < crate::landmarks::HOUSES { continue; }
             let mut of = Vec::new();
-            crate::landmarks::house_grids(h.sort, |g| {
+            crate::landmarks::house_grids(h.sort, |g, boards| {
                 let (c, s) = (h.along[0], h.along[1]);
                 let [cos, sin] = g.way;
                 of.push([
                     (h.at[0] - x + REACH) as f32 + (g.at[0] * c - g.at[1] * s) * 10.0, (h.at[2] - z + REACH) as f32 + (g.at[0] * s + g.at[1] * c) * 10.0,
                     c * cos - s * sin, s * cos + c * sin,
                     f32::from(g.a[0]), f32::from(g.a[1]), f32::from(g.o[0]), f32::from(g.o[1]),
-                    h.at[1] as f32 + f32::from(g.y[0]) * 0.25, h.at[1] as f32 + f32::from(g.y[1]) * 0.25, 0.0, 0.0,
+                    h.at[1] as f32 + f32::from(g.y[0]) * 0.25, h.at[1] as f32 + f32::from(g.y[1]) * 0.25, 0.0, f32::from(boards),
                 ]);
             });
             let n = of.len();

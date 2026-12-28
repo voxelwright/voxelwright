@@ -94,12 +94,21 @@ fn wallNormal(metaValue: f32) -> vec3f {
 fn wallShade(metaValue: f32) -> vec2f {
   if (metaValue < 0.0) { return vec2f(1.0); }
   let code = u32(metaValue) - 1u;
-  return vec2f(f32((code >> 12u) & 31u) / 31.0, f32((code >> 17u) & 63u) / 63.0);
+  return vec2f(select(f32((code >> 12u) & 31u) / 31.0, 1.0, wallPlain(metaValue)), f32((code >> 17u) & 63u) / 63.0);
 }
 // The wall looks into a room (bit 10 of the plane's last word, #2580). Ask only where refinedWall holds.
 fn wallIndoor(metaValue: f32) -> bool {
   if (metaValue < 0.0) { return false; }
   return ((u32(metaValue) - 1u) & 0x800000u) != 0u;
+}
+// Painted wood that is not of the paint its house's boards are laid under: trim, planed smooth. No belt or cornice leaves
+// less than 0.38 of the ambient, so none left at all says it.
+fn wallPlain(metaValue: f32) -> bool {
+  return metaValue > 0.0 && (((u32(metaValue) - 1u) >> 12u) & 31u) == 0u;
+}
+fn isTrim(kind: u32, boards: u32) -> bool {
+  let paint = (kind >> 8u) & 255u;
+  return (kind & 15u) == 10u && paint != 0u && boards != 0u && paint != boards;
 }
 `
 
@@ -185,8 +194,9 @@ fn wallHit(rd: vec3f, t: f32, fineCell: vec3i, kind: u32, face: u32) -> vec2f {
   if (belt < eave - 6.0) { shade = wallUnder(belt - q.y, 3.1, n); }
   if ((trim & 65536u) != 0u) { shade = min(shade, wallUnder(eave - 5.7 - q.y, 6.6, n)); }
   let turn = u32(round(atan2(n.x, n.z) * ${(4096 / (2 * Math.PI)).toFixed(6)} + 4096.0)) & 4095u;
+  let planed = isTrim(kind, (u32(roadField[won + 9u]) >> 11u) & 255u);
   // The 24th and last bit an f32 holds whole tells a wall that looks into a room.
-  return vec2f(t + shift * ROAD_UNIT, f32(1u + turn + (u32(round(shade.x * 31.0)) << 12u) + (u32(round(shade.y * 63.0)) << 17u) + (indoor << 23u)));
+  return vec2f(t + shift * ROAD_UNIT, f32(1u + turn + (select(u32(round(shade.x * 31.0)), 0u, planed) << 12u) + (u32(round(shade.y * 63.0)) << 17u) + (indoor << 23u)));
 }
 // Which way the wall looks that a pane is set in, from the side it is seen from: a pane is glazed into a wall at any bearing
 // (#2580), and the steps it is cut in are no mirrors of their own. \`n\`, the face that was met, where no wall is known.
@@ -656,15 +666,13 @@ fn wallDetail(kind: u32, base: vec3f, p: vec3f, n: vec3f, px: vec2f) -> WallDeta
     let seam = wallJoint(across, 0.016, px.x / 12.0);
     ${finish('base * max(v - max(bed.x, seam.x) * 0.12 * seen, 0.2)', 'CONCRETE')}
   } else if (HAS_MASONRY) {
-    // Plain and painted plaster walls are hand-troweled stucco regardless of paint hue.
-    let row = y / 4.0;
-    let across = u / 9.0 + 0.5 * (floor(row) - 2.0 * floor(floor(row) * 0.5));
+    // Plain and painted plaster walls are hand-troweled stucco regardless of paint hue: one skin, with no joints in it. Drawn
+    // with a course every 40 cm (as it was till #2580) a house of plaster stood there as a wall of concrete blocks.
     let seen = (1.0 - smoothstep(0.35, 1.0, px.y / 4.0)) * distFade;
-    let tone = wallGrain(floor(across), floor(row), 9u);
+    let tone = soft(vec2f(u / 7.0, y / 3.0), 9u) - 0.5;
     v += tone * 0.06 * seen;
-    let bed = wallJoint(row, 0.035, px.y / 4.0);
-    let seam = wallJoint(across, 0.016, px.x / 9.0);
-    v -= max(bed.x, seam.x) * 0.10 * seen;
+    let bed = vec3f(0.0);
+    let seam = vec3f(0.0);
     let grain = (soft(vec2f(u, y) * 1.9, 13u) - 0.5) * 0.06 * (1.0 - smoothstep(0.2, 0.7, max(px.x, px.y))) * distFade;
     ${finish('base * max(v + grain, 0.2)', 'STUCCO')}
   }

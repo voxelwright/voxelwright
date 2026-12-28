@@ -424,6 +424,9 @@ pub struct House {
     pub glass: u8,
     /// The same of panes that no room is lit behind: there is board at their backs.
     pub board: u8,
+    /// The paint of its clapboards, a colour of the walls; `NO_BOARDS` where it is clad in something else, 0 untold. Any
+    /// other painted wood is trim, which is planed smooth: no boards are drawn on a sill, a cornice or a shop's post.
+    pub boards: u8,
     /// From this height over its foot up, quarter cells. The panes of a shop and a lobby are clear.
     pub glass_from: i16,
     /// Whether its shops are let to whoever the city's directory has there (`Site::let_out`).

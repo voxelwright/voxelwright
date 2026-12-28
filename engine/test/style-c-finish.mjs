@@ -13,7 +13,7 @@ import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { CHROME, launchChrome } from './kit.mjs'
 import { decodePng } from './sf-towers.mjs'
-import { WALL_AT, WALL_BIN, WALL_PLANE, WALL_SIDE, WALL_SLOTS, WALL_SURFACE, WALL_WORDS, FAR_WALL_BIN, FAR_WALL_PLANE, FAR_WALL_SIDE, FAR_WALL_SLOTS, FAR_WALL_WORDS, wallFieldUpdater } from '../page/wall-surface.ts'
+import { WALL_AT, WALL_BIN, WALL_PACK_WGSL, WALL_PLANE, WALL_SIDE, WALL_SLOTS, WALL_SURFACE, WALL_WORDS, FAR_WALL_BIN, FAR_WALL_PLANE, FAR_WALL_SIDE, FAR_WALL_SLOTS, FAR_WALL_WORDS, wallFieldUpdater } from '../page/wall-surface.ts'
 import { readSource } from './lib/page-source.mjs'
 
 const args = process.argv.slice(2)
@@ -166,7 +166,7 @@ fn unpackFace(i: u32) -> vec3f {
   if (i == 3u) { return vec3f(0, 1, 0); } if (i == 4u) { return vec3f(0, -1, 0); }
   if (i == 5u) { return vec3f(0, 0, 1); } return vec3f(0, 0, -1);
 }
-${WALL_SURFACE}
+${WALL_PACK_WGSL}${WALL_SURFACE}
 @compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) id: vec3u) {
   if (any(id.xy >= vec2u(${RAYS}))) { return; }
   let at = (vec2f(id.xy) + 0.5) / ${RAYS}.0 * 2.0 - 1.0;
