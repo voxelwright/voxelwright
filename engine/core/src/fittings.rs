@@ -904,6 +904,10 @@ pub fn clear() {
 /// Queries the thread-local registry over `[x, x + size) × [z, z + size)` cells and packs
 /// results for `fittings_told()` / `fittings_text()`. Returns the fitting count.
 pub fn tell(x: i32, z: i32, size: i32) -> usize {
+    if size > 0 {
+        let clamped = size.min(MAX_QUERY_SIZE);
+        crate::bay::ensure_house_fittings_in(x, z, x.saturating_add(clamped), z.saturating_add(clamped));
+    }
     let n = STORE.with_borrow_mut(|s| s.tell(x, z, size));
     if n == 0 { return 0; }
     // Drawing cores replay confirmed edits without advancing bodies. Reflect

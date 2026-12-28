@@ -46,6 +46,7 @@ mod detail;
 mod envelope;
 mod entrance;
 mod hall_lamps;
+mod hero_index;
 mod marks;
 mod pack;
 mod paint;
@@ -67,6 +68,8 @@ pub use pack::{
     roof_boxes_count, roof_kind, roof_parapet, room, stand, tunnel_y,
 };
 pub(crate) use hall_lamps::hall_lights;
+pub(crate) use hero_index::ensure_house_fittings_in;
+pub use hero_index::{houses_near, houses_near_ptr};
 pub(crate) use query::{in_house, BayRegion, ColumnQuery, extract_nav_spans, is_uniform_earth_sector, kind_single_paged, nav_barrier_column, room_floor, rubble_tile_cols, with_region};
 pub use query::{
     building_at, building_bounds, column_built, footing, ground, kind_single, solid_column_3, solid_column_range,
@@ -91,6 +94,7 @@ pub use state::{
 // Internal re-exports so sibling submodules resolve shared types cleanly.
 use boundary::*;
 use detail::*;
+use hero_index::*;
 use marks::*;
 use pack::*;
 use paint::*;
@@ -115,3 +119,6 @@ mod city_census;
 #[cfg(test)]
 #[path = "tests/arc1_traits.rs"]
 mod arc1_traits;
+#[cfg(test)]
+#[path = "tests/houses_on_demand.rs"]
+mod houses_on_demand;

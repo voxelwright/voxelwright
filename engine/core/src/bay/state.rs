@@ -84,6 +84,8 @@ pub(super) struct BayState {
     /// The pack `load` last took, until it is asked after (`came`): where its columns start and end, and its `gstep`.
     pub(super) came: Cell<Option<([i32; 2], [i32; 2], i32)>>,
     pub(super) heroes: RefCell<Vec<Hero>>,
+    pub(super) hero_index: RefCell<HeroIndex>,
+    pub(super) hero_epoch: Cell<u32>,
     pub(super) landmarks: Cell<bool>,
     pub(super) fit_roofs: Cell<bool>,
     pub(super) marks: RefCell<Marks>,
@@ -114,6 +116,8 @@ impl BayState {
             cooked: RefCell::new(Vec::new()),
             came: Cell::new(None),
             heroes: RefCell::new(Vec::new()),
+            hero_index: RefCell::new(HeroIndex::default()),
+            hero_epoch: Cell::new(1),
             landmarks: Cell::new(true),
             fit_roofs: Cell::new(true),
             marks: RefCell::new(Marks::default()),
@@ -135,6 +139,12 @@ impl BayState {
     pub(super) fn bump_gen(&self) {
         let next = self.pack_gen.get().wrapping_add(1);
         self.pack_gen.set(if next == 0 { 1 } else { next });
+    }
+
+    #[inline]
+    pub(super) fn bump_hero_epoch(&self) {
+        let next = self.hero_epoch.get().wrapping_add(1);
+        self.hero_epoch.set(if next == 0 { 1 } else { next });
     }
 
     /// Lets every loaded pack and overlay go, returning the world to the procedural town.
@@ -166,6 +176,8 @@ impl BayState {
     pub(super) fn reset(&self) {
         self.clear();
         self.heroes.borrow_mut().clear();
+        self.hero_index.borrow_mut().clear();
+        self.bump_hero_epoch();
         *self.rules.borrow_mut() = PlaceRules::default();
         *self.forms.borrow_mut() = envelope::Forms::default();
         crate::landmarks::clear();
@@ -338,7 +350,7 @@ pub fn load_rules() -> i32 {
         if house.hung(site).count() != house.fittings.len() {
             return -1;
         }
-        Some((i, house))
+        Some((i, request.uses, house))
     } else {
         None
     };
@@ -368,12 +380,12 @@ pub fn load_rules() -> i32 {
     if sites.iter().any(|site| forms.owns(site.key)) { return -1; }
     let changed = lot_lines::changes(order.iter().map(|&i| &sites[i]));
     crate::houses::tuning::set(tuning);
-    STATE.with(|st| state_with_mut(&st.heroes, |h| h.retain(|h| h.sort < crate::landmarks::HOUSES)));
+    STATE.with(|st| {
+        st.heroes.borrow_mut().retain(|h| h.sort < crate::landmarks::HOUSES);
+        st.bump_hero_epoch();
+    });
     let registered = crate::landmarks::raise_with_fitted(&sites, fitted);
-    for i in order {
-        let (id, [x, z], foot, turn) = registered[i];
-        super::hero(id, x, z, foot, turn);
-    }
+    super::push_heroes_batch(order.into_iter().map(|i| registered[i]));
     let n = parsed.wall_overrides.len() as i32;
     STATE.with(|st| state_with_mut(&st.rules, |held| *held = parsed));
     lot_lines::refresh(&changed);
@@ -501,7 +513,8 @@ pub fn extra_mem_bytes() -> usize {
     STATE.with(|s| {
         let room = s.room.borrow().capacity();
         let cooked = s.cooked.borrow().capacity();
-        let heroes = s.heroes.borrow().capacity() * std::mem::size_of::<Hero>();
+        let heroes = s.heroes.borrow().capacity() * std::mem::size_of::<Hero>()
+            + s.hero_index.borrow().heap_bytes();
         let marks = {
             let m = s.marks.borrow();
             m.covers.capacity() * 16 + m.lines.bytes()

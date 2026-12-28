@@ -1,0 +1,547 @@
+//! On-demand whole-building store with compact resident records and an LRU byte-budgeted cache (#2580).
+//!
+//! Keeps city-scale building records (`Site` + conservative reach) resident without constructing any
+//! [`House`] geometry until a query actually enters its reach. Built houses are held in an intrusive
+//! doubly-linked LRU store capped to a strict heap byte budget, and eviction + rebuild produces a
+//! byte-identical house.
+
+use std::collections::HashMap;
+use std::mem::size_of;
+
+use crate::fittings::{Fitting, PlacedFitting};
+use crate::houses::{House, Ring, ShopUse, Site, make, record::LotLine, tuning};
+use crate::landmarks::HOUSES;
+
+/// Default LRU byte budget for built houses per Wasm instance (24 MiB; adjusted per tier by `world_budget`).
+pub const DEFAULT_BUDGET_BYTES: usize = 24 << 20;
+
+const FLAG_LET_OUT: u8 = 1 << 0;
+const FLAG_FITTINGS_REGISTERED: u8 = 1 << 1;
+const FLAG_FAILED: u8 = 1 << 2;
+const NONE_SLOT: u32 = u32::MAX;
+
+struct HouseRecord {
+    site: Site,
+    wing_idx: u16,
+    flags: u8,
+    slot: u32,
+}
+
+impl HouseRecord {
+    #[inline]
+    fn let_out(&self) -> bool {
+        self.flags & FLAG_LET_OUT != 0
+    }
+
+    #[inline]
+    fn fittings_registered(&self) -> bool {
+        self.flags & FLAG_FITTINGS_REGISTERED != 0
+    }
+
+    #[inline]
+    fn failed(&self) -> bool {
+        self.flags & FLAG_FAILED != 0
+    }
+
+    #[inline]
+    fn fitting_key(&self) -> u64 {
+        if self.wing_idx == 0 {
+            self.site.key
+        } else {
+            self.site.key ^ u64::from(self.wing_idx).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        }
+    }
+}
+
+struct CacheSlot {
+    house_idx: u32,
+    bytes: usize,
+    prev: u32,
+    next: u32,
+    house: Option<House>,
+}
+
+#[inline]
+fn house_cache_cost(h: &House) -> usize {
+    size_of::<House>()
+        + h.heap_bytes()
+        + h.fittings.capacity() * size_of::<Fitting>()
+        + h.rings.capacity() * size_of::<Ring>()
+}
+
+#[inline]
+fn mix64(mut h: u64, v: u64) -> u64 {
+    h ^= v;
+    h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    h ^ (h >> 31)
+}
+
+pub(crate) struct HouseStore {
+    entries: Vec<HouseRecord>,
+    /// Parallel hot reach array `[u0, y0, w0, u1, y1, w1]` (landmark-local metres).
+    reaches: Vec<[f32; 6]>,
+    /// Parallel landmark-local `(u, w)` origins (metres).
+    origins: Vec<[f32; 2]>,
+    /// Sorted deduplicated `Site::key` list for O(log N) `built_over`.
+    sorted_keys: Vec<u64>,
+    /// Deterministic 64-bit signature of every house's `(cell_x, cell_z, turn, width, depth, let_out)`.
+    lot_sig: u64,
+    /// Optional `HSU1` corner-shop override so eviction + rebuild reproduces the exact corner shops.
+    fitted_shop: Option<(usize, [ShopUse; 3])>,
+    /// `(fitting_key, count)` for houses whose fittings have been registered in `crate::fittings`.
+    registered_fittings: Vec<(u64, u32)>,
+    // Intrusive doubly-linked LRU cache
+    slots: Vec<CacheSlot>,
+    free_slots: Vec<u32>,
+    head: u32,
+    tail: u32,
+    used_bytes: usize,
+    budget_bytes: usize,
+    built_count: usize,
+    total_builds: usize,
+    failed_builds: usize,
+}
+
+impl Default for HouseStore {
+    fn default() -> Self {
+        Self::new(DEFAULT_BUDGET_BYTES)
+    }
+}
+
+impl HouseStore {
+    pub(crate) fn new(budget_bytes: usize) -> Self {
+        Self {
+            entries: Vec::new(),
+            reaches: Vec::new(),
+            origins: Vec::new(),
+            sorted_keys: Vec::new(),
+            lot_sig: 0,
+            fitted_shop: None,
+            registered_fittings: Vec::new(),
+            slots: Vec::new(),
+            free_slots: Vec::new(),
+            head: NONE_SLOT,
+            tail: NONE_SLOT,
+            used_bytes: 0,
+            budget_bytes,
+            built_count: 0,
+            total_builds: 0,
+            failed_builds: 0,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[inline]
+    fn idx_of(&self, id: u32) -> Option<usize> {
+        let idx = id.checked_sub(HOUSES)? as usize;
+        (idx < self.entries.len()).then_some(idx)
+    }
+
+    /// Clears all records and cached houses, returning the `(fitting_key, count)` spans to remove from `crate::fittings`.
+    pub(crate) fn clear(&mut self) -> Vec<(u64, u32)> {
+        self.entries.clear();
+        self.reaches.clear();
+        self.origins.clear();
+        self.sorted_keys.clear();
+        self.lot_sig = 0;
+        self.fitted_shop = None;
+        self.slots.clear();
+        self.free_slots.clear();
+        self.head = NONE_SLOT;
+        self.tail = NONE_SLOT;
+        self.used_bytes = 0;
+        self.built_count = 0;
+        self.total_builds = 0;
+        self.failed_builds = 0;
+        std::mem::take(&mut self.registered_fittings)
+    }
+
+    /// Replaces all resident house records without building any `House` (except caching/registering an
+    /// already-validated `HSU1` fitted corner house if supplied). Returns:
+    /// - placements `(id, cell_xz, foot, turn)` in input order
+    /// - old `(fitting_key, count)` spans to remove from `crate::fittings`
+    /// - any newly registered `PlacedFitting`s (only from `fitted`, empty otherwise).
+    pub(crate) fn raise(
+        &mut self,
+        sites: &[Site],
+        mut fitted: Option<(usize, [ShopUse; 3], House)>,
+    ) -> (Vec<(u32, [i32; 2], i32, i32)>, Vec<(u64, u32)>, Vec<PlacedFitting>) {
+        let old_fittings = self.clear();
+        let n = sites.len();
+        let mut stood = Vec::with_capacity(n);
+        let mut new_fittings = Vec::new();
+        if n == 0 {
+            return (stood, old_fittings, new_fittings);
+        }
+
+        self.entries.reserve_exact(n);
+        self.reaches.reserve_exact(n);
+        self.origins.reserve_exact(n);
+        let mut keys = Vec::with_capacity(n);
+        let mut key_counts: HashMap<u64, u16> = HashMap::new();
+        let active_tuning = tuning::active();
+        let mut sig = 0x517C_C1B7_2722_0A95u64;
+
+        for (i, site) in sites.iter().enumerate() {
+            let id = HOUSES.wrapping_add(i as u32);
+            let cell = site.corner.map(|v| v.div_euclid(10));
+            let origin = site.origin();
+            let reach = site.conservative_reach(origin, active_tuning);
+            let let_out = site.let_out();
+            let wing_idx = {
+                let entry = key_counts.entry(site.key).or_insert(0);
+                let cur = *entry;
+                *entry = entry.saturating_add(1);
+                cur
+            };
+            let flags = if let_out { FLAG_LET_OUT } else { 0 };
+            self.entries.push(HouseRecord {
+                site: site.clone(),
+                wing_idx,
+                flags,
+                slot: NONE_SLOT,
+            });
+            self.reaches.push(reach);
+            self.origins.push(origin);
+            keys.push(site.key);
+
+            sig = mix64(sig, (cell[0] as u32 as u64) | ((cell[1] as u32 as u64) << 32));
+            sig = mix64(sig, (site.turn as u32 as u64) | ((site.width as u16 as u64) << 32) | ((site.depth as u16 as u64) << 48));
+            sig = mix64(sig, u64::from(let_out));
+
+            stood.push((id, cell, site.foot, site.turn));
+        }
+
+        keys.sort_unstable();
+        keys.dedup();
+        keys.shrink_to_fit();
+        self.sorted_keys = keys;
+        self.lot_sig = sig;
+
+        if let Some((idx, uses, mut house)) = fitted.take() {
+            if let Some(entry) = self.entries.get_mut(idx) {
+                self.fitted_shop = Some((idx, uses));
+                let origin = self.origins[idx];
+                let fkey = entry.fitting_key();
+                house.origin = origin;
+                house.key = entry.site.key;
+                house.fitting_key = fkey;
+                new_fittings.extend(house.hung(&entry.site));
+                entry.flags |= FLAG_FITTINGS_REGISTERED;
+                self.registered_fittings.push((fkey, house.fittings.len() as u32));
+                self.insert_cached(idx, house);
+            }
+        }
+
+        (stood, old_fittings, new_fittings)
+    }
+
+    #[inline]
+    pub(crate) fn reach(&self, id: u32) -> Option<[f32; 6]> {
+        let idx = self.idx_of(id)?;
+        self.reaches.get(idx).copied()
+    }
+
+    #[inline]
+    pub(crate) fn built_over(&self, key: u64) -> bool {
+        self.sorted_keys.binary_search(&key).is_ok()
+    }
+
+    #[inline]
+    pub(crate) fn lot(&self, id: u32) -> Option<[f64; 2]> {
+        let idx = self.idx_of(id)?;
+        let s = &self.entries[idx].site;
+        Some([f64::from(s.width) / 4.0, f64::from(s.depth) / 4.0])
+    }
+
+    #[inline]
+    pub(crate) fn let_out(&self, id: u32) -> bool {
+        self.idx_of(id).is_some_and(|idx| self.entries[idx].let_out())
+    }
+
+    #[inline]
+    pub(crate) fn lot_sig(&self) -> u64 {
+        self.lot_sig
+    }
+
+    #[inline]
+    pub(crate) fn in_lot(&self, id: u32, u: f32, w: f32) -> bool {
+        let Some(idx) = self.idx_of(id) else { return false };
+        self.entries[idx].site.in_lot(self.origins[idx], u, w)
+    }
+
+    /// Fast pre-check before building for `apron_cap_at`: general/formed buildings and interior columns never have an apron cap.
+    #[inline]
+    pub(crate) fn may_have_apron(&self, id: u32, u: f32, w: f32) -> bool {
+        let Some(idx) = self.idx_of(id) else { return false };
+        let rec = &self.entries[idx];
+        if rec.let_out() || rec.site.form.is_some() {
+            return false;
+        }
+        if (rec.site.streets & !rec.site.extras.wing_seams) == 0 {
+            return false;
+        }
+        !rec.site.in_lot(self.origins[idx], u, w)
+    }
+
+    pub(crate) fn survey_lot(&self, id: u32) -> Option<(u64, Vec<LotLine>)> {
+        let idx = self.idx_of(id)?;
+        let s = &self.entries[idx].site;
+        Some((s.key, s.lot_lines()))
+    }
+
+    /// All house lot lines in `(key, id)` placement order, without building any house.
+    pub(crate) fn lot_lines(&self) -> Vec<Vec<LotLine>> {
+        let mut order: Vec<(u64, usize)> = self
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.site.key, i))
+            .collect();
+        order.sort_unstable();
+        order.into_iter().map(|(_, i)| self.entries[i].site.lot_lines()).collect()
+    }
+
+    /// Lot lines for a specific list of house IDs (caller supplies them in hero placement order).
+    pub(crate) fn lot_lines_for_ids(&self, ids: &[u32]) -> Vec<Vec<LotLine>> {
+        ids.iter()
+            .filter_map(|&id| self.idx_of(id).map(|i| self.entries[i].site.lot_lines()))
+            .collect()
+    }
+
+    /// Runs `f` on the built `House` for `id`, building it on demand if not cached and updating LRU order.
+    /// Strictly respects `budget_bytes` even if a single house exceeds `budget_bytes`.
+    /// Returns `(result, new_fittings_to_register)` — caller registers any returned fittings outside `REGISTRY`.
+    pub(crate) fn with_house<R>(&mut self, id: u32, f: impl FnOnce(&House) -> R) -> Option<(R, Vec<PlacedFitting>)> {
+        let idx = self.idx_of(id)?;
+        let slot = self.entries[idx].slot;
+        if slot != NONE_SLOT {
+            self.touch(slot);
+            let house = self.slots[slot as usize].house.as_ref()?;
+            return Some((f(house), Vec::new()));
+        }
+        if self.entries[idx].failed() {
+            return None;
+        }
+
+        let Some(mut house) = self.build_entry(idx) else {
+            self.entries[idx].flags |= FLAG_FAILED;
+            self.failed_builds += 1;
+            return None;
+        };
+
+        let origin = self.origins[idx];
+        let fkey = self.entries[idx].fitting_key();
+        house.origin = origin;
+        house.key = self.entries[idx].site.key;
+        house.fitting_key = fkey;
+
+        #[cfg(debug_assertions)]
+        {
+            debug_assert_eq!(house.let_out, self.entries[idx].let_out(), "let_out mismatch for house {idx}");
+            let actual = house.reach();
+            let bound = self.reaches[idx];
+            debug_assert!(
+                bound[0] <= actual[0] + 1e-3
+                    && bound[1] <= actual[1] + 1e-3
+                    && bound[2] <= actual[2] + 1e-3
+                    && bound[3] >= actual[3] - 1e-3
+                    && bound[4] >= actual[4] - 1e-3
+                    && bound[5] >= actual[5] - 1e-3,
+                "conservative reach {bound:?} does not enclose actual {actual:?} for house {idx} (style={}, form={})",
+                self.entries[idx].site.style,
+                self.entries[idx].site.form.is_some(),
+            );
+        }
+
+        let mut new_fittings = Vec::new();
+        if !self.entries[idx].fittings_registered() {
+            new_fittings.extend(house.hung(&self.entries[idx].site));
+            self.entries[idx].flags |= FLAG_FITTINGS_REGISTERED;
+            if !house.fittings.is_empty() {
+                self.registered_fittings.push((fkey, house.fittings.len() as u32));
+            }
+        }
+        self.total_builds += 1;
+
+        let cost = house_cache_cost(&house);
+        if cost <= self.budget_bytes {
+            let slot = self.insert_cached(idx, house).expect("cost <= budget_bytes fits after eviction");
+            let h = self.slots[slot as usize].house.as_ref()?;
+            Some((f(h), new_fittings))
+        } else {
+            // Respect strict byte budget: answer this query transiently and drop without storing.
+            let res = f(&house);
+            Some((res, new_fittings))
+        }
+    }
+
+    /// Ensures house `id`'s fittings have been collected if not already registered.
+    pub(crate) fn ensure_fittings(&mut self, id: u32) -> Vec<PlacedFitting> {
+        let Some(idx) = self.idx_of(id) else { return Vec::new() };
+        if self.entries[idx].fittings_registered() || self.entries[idx].failed() {
+            return Vec::new();
+        }
+        self.with_house(id, |_| ()).map_or_else(Vec::new, |(_, f)| f)
+    }
+
+    fn build_entry(&self, idx: usize) -> Option<House> {
+        let site = &self.entries[idx].site;
+        if !site.can_build() {
+            return None;
+        }
+        if let Some((fitted_idx, uses)) = self.fitted_shop {
+            if fitted_idx == idx {
+                return House::brick_with_corner_shops(site, uses);
+            }
+        }
+        Some(make(site))
+    }
+
+    fn insert_cached(&mut self, house_idx: usize, house: House) -> Option<u32> {
+        let cost = house_cache_cost(&house);
+        if cost > self.budget_bytes {
+            return None;
+        }
+        while self.used_bytes + cost > self.budget_bytes && self.tail != NONE_SLOT {
+            self.evict_tail();
+        }
+        let slot = if let Some(s) = self.free_slots.pop() {
+            self.slots[s as usize] = CacheSlot {
+                house_idx: house_idx as u32,
+                bytes: cost,
+                prev: NONE_SLOT,
+                next: self.head,
+                house: Some(house),
+            };
+            s
+        } else {
+            let s = self.slots.len() as u32;
+            self.slots.push(CacheSlot {
+                house_idx: house_idx as u32,
+                bytes: cost,
+                prev: NONE_SLOT,
+                next: self.head,
+                house: Some(house),
+            });
+            s
+        };
+        if self.head != NONE_SLOT {
+            self.slots[self.head as usize].prev = slot;
+        } else {
+            self.tail = slot;
+        }
+        self.head = slot;
+        self.entries[house_idx].slot = slot;
+        self.used_bytes += cost;
+        self.built_count += 1;
+        Some(slot)
+    }
+
+    #[inline]
+    fn touch(&mut self, slot: u32) {
+        if slot == self.head {
+            return;
+        }
+        let prev = self.slots[slot as usize].prev;
+        let next = self.slots[slot as usize].next;
+        if prev != NONE_SLOT {
+            self.slots[prev as usize].next = next;
+        }
+        if next != NONE_SLOT {
+            self.slots[next as usize].prev = prev;
+        } else {
+            self.tail = prev;
+        }
+        self.slots[slot as usize].prev = NONE_SLOT;
+        self.slots[slot as usize].next = self.head;
+        if self.head != NONE_SLOT {
+            self.slots[self.head as usize].prev = slot;
+        }
+        self.head = slot;
+    }
+
+    fn evict_tail(&mut self) {
+        let slot = self.tail;
+        if slot == NONE_SLOT {
+            return;
+        }
+        let prev = self.slots[slot as usize].prev;
+        if prev != NONE_SLOT {
+            self.slots[prev as usize].next = NONE_SLOT;
+        } else {
+            self.head = NONE_SLOT;
+        }
+        self.tail = prev;
+        let rec = &mut self.slots[slot as usize];
+        let house_idx = rec.house_idx as usize;
+        let bytes = rec.bytes;
+        rec.house = None;
+        rec.bytes = 0;
+        rec.prev = NONE_SLOT;
+        rec.next = NONE_SLOT;
+        if let Some(entry) = self.entries.get_mut(house_idx) {
+            entry.slot = NONE_SLOT;
+        }
+        self.used_bytes = self.used_bytes.saturating_sub(bytes);
+        self.built_count = self.built_count.saturating_sub(1);
+        self.free_slots.push(slot);
+    }
+
+    pub(crate) fn set_budget(&mut self, bytes: usize) {
+        self.budget_bytes = bytes;
+        while self.used_bytes > self.budget_bytes && self.tail != NONE_SLOT {
+            self.evict_tail();
+        }
+    }
+
+    #[inline]
+    pub(crate) fn budget_bytes(&self) -> usize {
+        self.budget_bytes
+    }
+
+    #[inline]
+    pub(crate) fn cache_heap_bytes(&self) -> usize {
+        self.used_bytes
+    }
+
+    #[inline]
+    pub(crate) fn built_count(&self) -> usize {
+        self.built_count
+    }
+
+    #[inline]
+    pub(crate) fn total_builds(&self) -> usize {
+        self.total_builds
+    }
+
+    #[inline]
+    pub(crate) fn failed_builds(&self) -> usize {
+        self.failed_builds
+    }
+
+    pub(crate) fn records_heap_bytes(&self) -> usize {
+        let forms: usize = self
+            .entries
+            .iter()
+            .filter_map(|e| e.site.form.as_deref())
+            .map(|f| size_of::<super::Form>() + f.heap_bytes())
+            .sum();
+        self.entries.capacity() * size_of::<HouseRecord>()
+            + self.reaches.capacity() * size_of::<[f32; 6]>()
+            + self.origins.capacity() * size_of::<[f32; 2]>()
+            + self.sorted_keys.capacity() * size_of::<u64>()
+            + self.slots.capacity() * size_of::<CacheSlot>()
+            + self.free_slots.capacity() * size_of::<u32>()
+            + self.registered_fittings.capacity() * size_of::<(u64, u32)>()
+            + forms
+    }
+
+    pub(crate) fn total_heap_bytes(&self) -> usize {
+        self.records_heap_bytes() + self.used_bytes
+    }
+}

@@ -594,10 +594,8 @@ impl Hero {
     }
 }
 
-/// A landmark stands at (x, z) in cells, its foot at height `foot`, its `u` turned `turn` millionths of a radian from
-/// the world's x towards z. 0 where no rule has that sort.
-pub fn hero(sort: u32, x: i32, z: i32, foot: i32, turn: i32) -> i32 {
-    let Some(r) = landmarks::reach(sort) else { return 0 };
+fn make_hero(sort: u32, x: i32, z: i32, foot: i32, turn: i32) -> Option<Hero> {
+    let r = landmarks::reach(sort)?;
     let t = turn as f32 * 1e-6;
     let along = [t.cos(), t.sin()];
     let (mut low, mut high) = ([i32::MAX; 2], [i32::MIN; 2]);
@@ -608,18 +606,57 @@ pub fn hero(sort: u32, x: i32, z: i32, foot: i32, turn: i32) -> i32 {
             high[a] = high[a].max(corner[a] + 1);
         }
     }
-    STATE.with(|st| state_with_mut(&st.heroes, |h| h.push(Hero { sort, at: [x, foot, z], along, low, high })));
+    Some(Hero { sort, at: [x, foot, z], along, low, high })
+}
+
+/// A landmark stands at (x, z) in cells, its foot at height `foot`, its `u` turned `turn` millionths of a radian from
+/// the world's x towards z. 0 where no rule has that sort.
+pub fn hero(sort: u32, x: i32, z: i32, foot: i32, turn: i32) -> i32 {
+    let Some(h) = make_hero(sort, x, z, foot, turn) else { return 0 };
+    STATE.with(|st| {
+        st.heroes.borrow_mut().push(h);
+        st.bump_hero_epoch();
+    });
     envelope::refresh_coarse();
     bump_gen();
     1
 }
 
+/// Batch-registers hero placements (e.g. from `load_rules`) with a single coarse-roof refresh and epoch bump.
+pub(super) fn push_heroes_batch(items: impl IntoIterator<Item = (u32, [i32; 2], i32, i32)>) {
+    let iter = items.into_iter();
+    let (lower, _) = iter.size_hint();
+    let mut added = false;
+    STATE.with(|st| {
+        let mut heroes = st.heroes.borrow_mut();
+        heroes.reserve(lower);
+        for (sort, [x, z], foot, turn) in iter {
+            if let Some(h) = make_hero(sort, x, z, foot, turn) {
+                heroes.push(h);
+                added = true;
+            }
+        }
+        if added {
+            st.bump_hero_epoch();
+        }
+    });
+    if added {
+        envelope::refresh_coarse();
+        bump_gen();
+    }
+}
+
 /// Where a landmark stands: its foot in the world (x, y, z: cells) and how its `u` is turned from east to south, radians.
 pub fn stand(sort: u32) -> Option<[f64; 4]> {
-    STATE.with(|st| state_with_ref(&st.heroes, |all| {
-        let h = all.iter().find(|h| h.sort == sort)?;
+    with_hero_index(|all, idx| {
+        let h = if sort >= landmarks::HOUSES {
+            all.get(idx.house_hero_index(sort)?)?
+        } else {
+            let i = idx.authored().iter().copied().find(|&i| all[i as usize].sort == sort)?;
+            &all[i as usize]
+        };
         Some([f64::from(h.at[0]), f64::from(h.at[1]), f64::from(h.at[2]), f64::from(h.along[1].atan2(h.along[0]))])
-    }))
+    })
 }
 
 pub fn roof_kind(pack_idx: i32, bldg_idx: i32) -> i32 {
@@ -1116,7 +1153,7 @@ pub fn load() -> i32 {
         }));
     }
     let Some(mut pack) = pack else { return -1 };
-    let lots = landmarks::lot_lines();
+    let lots = house_lot_lines_for_pack(&pack);
     pack.apply_placement(&lots);
     let (held, is_fine) = STATE.with(|st| state_with_mut(&st.packs, |p| {
         // Replace any existing pack covering the exact same `(gx0, gz0, gstep)` so overlapping fetches can never duplicate it (#255).
@@ -1183,21 +1220,23 @@ impl Pack {
         // Unlike a vacant lot, a reconstructed building still bounds the sidewalk.
         // Keep its row in the spatial index for kerb projections, but suppress its
         // generated facade, props and rooms on every tile that carries the row.
-        STATE.with(|st| {
-            if st.landmarks.get() && !self.buildings.is_empty() {
-                state_with_ref(&st.heroes, |heroes| {
-                    for h in heroes.iter().filter(|h| h.along == [1., 0.]) {
-                        if let Some(lot) = landmarks::replacement(h.sort, h.at[0], h.at[2]) {
-                            for (i, b) in self.buildings.iter_mut().enumerate() {
-                                if lot == [b.low[0], b.low[1], b.high[0], b.high[1]] {
-                                    self.lot_edits.hide(i, b);
-                                }
+        if STATE.with(|st| st.landmarks.get()) && !self.buildings.is_empty() {
+            with_hero_index(|heroes, idx| {
+                for &hi in idx.authored() {
+                    let h = &heroes[hi as usize];
+                    if h.along != [1., 0.] {
+                        continue;
+                    }
+                    if let Some(lot) = landmarks::replacement(h.sort, h.at[0], h.at[2]) {
+                        for (i, b) in self.buildings.iter_mut().enumerate() {
+                            if lot == [b.low[0], b.low[1], b.high[0], b.high[1]] {
+                                self.lot_edits.hide(i, b);
                             }
                         }
                     }
-                });
-            }
-        });
+                }
+            });
+        }
         // A landmark drawn by hand rarely fills the surveyed outline to the cell. City Hall left a skin of generated shops
         // and windows standing in front of its own stone (#2318). In San Francisco a landmark covers 95% or more of what it
         // replaces and 72% or less of anything else.

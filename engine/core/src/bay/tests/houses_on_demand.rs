@@ -1,0 +1,574 @@
+//! Synthetic city benchmarks and contract tests for on-demand house building and hero indexing (#2580).
+
+use super::*;
+use crate::houses::{self, Corner, Form, HouseStyle, Look, Ring, Site, Use, Volume, record};
+use std::hint::black_box;
+use std::time::Instant;
+
+const TOWER_STYLES: [HouseStyle; 6] = [
+    HouseStyle::SteppedMasonry,
+    HouseStyle::PostwarGrid,
+    HouseStyle::DarkOffice,
+    HouseStyle::PostmodernStone,
+    HouseStyle::GlassCurtain,
+    HouseStyle::ResidentialSlab,
+];
+
+fn outline(at: &[[i16; 2]], blind: &[u16]) -> Vec<Corner> {
+    at.iter()
+        .enumerate()
+        .map(|(i, &at)| {
+            let blind = blind.get(i).copied().unwrap_or(0);
+            Corner { at, ground: (i as i16 % 3) * 20, blind, street: blind == 0 }
+        })
+        .collect()
+}
+
+fn crooked() -> Vec<Corner> {
+    outline(
+        &[[0, 0], [1200, 0], [1500, 300], [1500, 900], [700, 1300], [0, 900]],
+        &[0, 0, 0, 0, 0, 300],
+    )
+}
+
+fn synthetic_tower(index: usize) -> Site {
+    let style = TOWER_STYLES[index % TOWER_STYLES.len()];
+    let variant = ((index / TOWER_STYLES.len()) % 3 + 1) as u8;
+    let cols = 200usize;
+    let gx = (index % cols) as i32;
+    let gz = (index / cols) as i32;
+    // 60 m (600 cells = 6,000 cm) block spacing: lots ~37.5 m x 32.5 m with 22.5 m empty streets between.
+    let cx_cells = 10_000 + gx * 600;
+    let cz_cells = 10_000 + gz * 600;
+    let rings = vec![
+        Ring::new(vec![crooked()]).unwrap(),
+        Ring::new(vec![outline(
+            &[[200, 200], [1100, 200], [1300, 400], [1300, 800], [700, 1100], [200, 800]],
+            &[],
+        )])
+        .unwrap(),
+        Ring::new(vec![outline(
+            &[[500, 400], [900, 400], [900, 700], [500, 700]],
+            &[],
+        )])
+        .unwrap(),
+    ];
+    let volumes = vec![
+        Volume { ring: 0, usage: Use::Rooms, top: 420 },
+        Volume { ring: 1, usage: Use::Rooms, top: 1310 },
+        Volume { ring: 2, usage: Use::Plant, top: 1360 },
+    ];
+    let mut site = Site::level([cx_cells * 10, cz_cells * 10], 0, 200);
+    site.key = record::key([cx_cells, cz_cells], [cx_cells + 375, cz_cells + 325]);
+    site.width = 1500;
+    site.depth = 1300;
+    site.style = style as u8;
+    site.seed = 1909u32.wrapping_add((index as u32).wrapping_mul(2654435761));
+    site.form = Form::new(Look { variant, ..Look::default() }, rings, volumes).map(Into::into);
+    site
+}
+
+fn encode_city_rules(sites: &[Site]) -> Vec<u8> {
+    let mut bytes = PlaceRules::default().encode_wrl1();
+    bytes.extend_from_slice(&record::encode(sites));
+    let forms: Vec<(u32, &Form)> = sites
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| s.form.as_deref().map(|f| (i as u32, f)))
+        .collect();
+    if !forms.is_empty() {
+        bytes.extend_from_slice(&houses::encode_forms(forms.into_iter()));
+    }
+    bytes
+}
+
+#[test]
+#[ignore]
+fn bench_synthetic_city() {
+    let counts: Vec<usize> = std::env::var("BENCH_COUNTS")
+        .ok()
+        .map(|s| s.split(',').filter_map(|v| v.trim().parse().ok()).collect())
+        .filter(|v: &Vec<usize>| !v.is_empty())
+        .unwrap_or_else(|| vec![12, 2_000, 30_000]);
+
+    for &n in &counts {
+        reset();
+        crate::fittings::clear();
+        let sites: Vec<Site> = (0..n).map(synthetic_tower).collect();
+        let rules = encode_city_rules(&sites);
+        let wire_bytes = rules.len();
+
+        STATE.with(|s| s.room.borrow_mut().clone_from(&rules));
+        let t0 = Instant::now();
+        let rc = load_rules();
+        let load_ms = t0.elapsed().as_secs_f64() * 1e3;
+        assert_eq!(rc, 0, "load_rules failed for n={n}");
+
+        let resident_bytes = extra_mem_bytes();
+        let landmarks_bytes = landmarks::heap_bytes();
+
+        // Warm up once
+        let _ = black_box(heroes_at(10_150, 10_150, 1));
+        let _ = black_box(heroes_at(10_500, 10_500, 1));
+
+        let iters = 50_000usize;
+        // Empty street: between blocks (cx + 500, cz + 500 is in the 22.5 m gap)
+        let t_empty = Instant::now();
+        let mut empty_hits = 0usize;
+        for k in 0..iters {
+            let idx = k % n;
+            let gx = (idx % 200) as i32;
+            let gz = (idx / 200) as i32;
+            let x = 10_000 + gx * 600 + 500;
+            let z = 10_000 + gz * 600 + 500;
+            let (_, hn) = heroes_at(black_box(x), black_box(z), 1);
+            empty_hits += hn as usize;
+        }
+        let empty_ns = t_empty.elapsed().as_nanos() as f64 / iters as f64;
+        assert_eq!(empty_hits, 0, "empty street probe hit a hero");
+
+        // On a lot: inside the building footprint (cx + 150, cz + 150)
+        let t_lot = Instant::now();
+        let mut lot_hits = 0usize;
+        for k in 0..iters {
+            let idx = k % n;
+            let gx = (idx % 200) as i32;
+            let gz = (idx / 200) as i32;
+            let x = 10_000 + gx * 600 + 150;
+            let z = 10_000 + gz * 600 + 150;
+            let (_, hn) = heroes_at(black_box(x), black_box(z), 1);
+            lot_hits += hn as usize;
+        }
+        let lot_ns = t_lot.elapsed().as_nanos() as f64 / iters as f64;
+        assert_eq!(lot_hits, iters, "on-lot probe missed a hero");
+
+        // First-build latency for a tower (sample up to 36 distinct towers across all 6 styles x 3 variants)
+        let sample_n = n.min(36);
+        let mut build_ms = Vec::with_capacity(sample_n);
+        for i in 0..sample_n {
+            let t_b = Instant::now();
+            let h = black_box(houses::make(&sites[i]));
+            build_ms.push(t_b.elapsed().as_secs_f64() * 1e3);
+            std::mem::drop(h);
+        }
+        build_ms.sort_by(f64::total_cmp);
+        let med_build = build_ms[build_ms.len() / 2];
+        let worst_build = *build_ms.last().unwrap();
+
+        // Also time first query via landmarks::kind_at_world on fresh towers
+        let mut query_first_ms = Vec::with_capacity(sample_n);
+        for i in 0..sample_n {
+            let id = landmarks::HOUSES + i as u32;
+            let t_q = Instant::now();
+            let k = black_box(landmarks::kind_at_world(id, 15.0, 10.0, 10.0, 15.0, 0.1, [1.0, 0.0]));
+            query_first_ms.push(t_q.elapsed().as_secs_f64() * 1e3);
+            let _ = k;
+        }
+        query_first_ms.sort_by(f64::total_cmp);
+        let med_q = query_first_ms[query_first_ms.len() / 2];
+        let worst_q = *query_first_ms.last().unwrap();
+
+        println!(
+            "BENCH n={n:6} | wire={:7.2} MiB | load={:8.2} ms | resident={:8.2} MiB (landmarks={:8.2} MiB) | empty={:7.1} ns | lot={:7.1} ns | make_med={:.3} ms make_max={:.3} ms | first_q_med={:.3} ms first_q_max={:.3} ms",
+            wire_bytes as f64 / (1024.0 * 1024.0),
+            load_ms,
+            resident_bytes as f64 / (1024.0 * 1024.0),
+            landmarks_bytes as f64 / (1024.0 * 1024.0),
+            empty_ns,
+            lot_ns,
+            med_build,
+            worst_build,
+            med_q,
+            worst_q,
+        );
+        reset();
+        crate::fittings::clear();
+    }
+}
+
+/// Promise 1: Loading 30,000 records keeps them resident without building a single House,
+/// and lot/let-out/reach/houses_near queries also build zero houses.
+#[test]
+fn thirty_thousand_records_load_without_building_any() {
+    reset();
+    crate::fittings::clear();
+    let n = 30_000usize;
+    let sites: Vec<Site> = (0..n)
+        .map(|i| {
+            let mut s = Site::level([(10_000 + (i as i32 % 200) * 400) * 10, (10_000 + (i as i32 / 200) * 400) * 10], 0, 200);
+            s.key = record::key(
+                [10_000 + (i as i32 % 200) * 400, 10_000 + (i as i32 / 200) * 400],
+                [10_000 + (i as i32 % 200) * 400 + 180, 10_000 + (i as i32 / 200) * 400 + 210],
+            );
+            s.style = (i % 11) as u8;
+            s.seed = 1909u32.wrapping_add(i as u32);
+            s
+        })
+        .collect();
+    let rules = encode_city_rules(&sites);
+    STATE.with(|s| s.room.borrow_mut().clone_from(&rules));
+    assert_eq!(load_rules(), 0);
+    assert_eq!(landmarks::house_count(), n);
+    assert_eq!(landmarks::house_built_count(), 0, "no house may be built on load");
+    assert_eq!(landmarks::house_total_builds(), 0, "total builds must be 0 on load");
+    assert_eq!(landmarks::house_cache_bytes(), 0);
+
+    // Metadata queries must not trigger builds.
+    for i in [0usize, 123, 15_000, n - 1] {
+        let sort = crate::whole_house(i, 0);
+        assert_eq!(sort, f64::from(landmarks::HOUSES + i as u32));
+        let wide = crate::whole_house(i, 5);
+        let deep = crate::whole_house(i, 6);
+        let let_out = crate::whole_house(i, 7);
+        assert!(wide > 0.0 && deep > 0.0);
+        assert_eq!(let_out == 1.0, sites[i].let_out());
+        assert!(landmarks::built_over(sites[i].key));
+    }
+    let near_n = houses_near(10_000, 10_000, 500);
+    assert!(near_n >= 1 && near_n < 20);
+    assert_eq!(landmarks::house_built_count(), 0, "metadata and houses_near must not build");
+    assert_eq!(landmarks::house_total_builds(), 0);
+
+    // Asking inside one house's reach builds only that one house.
+    let id = landmarks::HOUSES + 42;
+    let _ = landmarks::kind_at_world(id, 5.0, 5.0, 5.0, 5.0, 0.1, [1.0, 0.0]);
+    assert_eq!(landmarks::house_built_count(), 1);
+    assert_eq!(landmarks::house_total_builds(), 1);
+    reset();
+    crate::fittings::clear();
+}
+
+/// Promise 2: Determinism across eviction — an evicted and rebuilt house is byte-identical
+/// in every sampled cell, quarter-cell, face, lamp, and shop front regardless of ask order.
+#[test]
+fn eviction_and_rebuild_produce_identical_houses() {
+    reset();
+    crate::fittings::clear();
+    let sites: Vec<Site> = (0..6).map(synthetic_tower).collect();
+    let rules = encode_city_rules(&sites);
+    STATE.with(|s| s.room.borrow_mut().clone_from(&rules));
+    assert_eq!(load_rules(), 0);
+
+    let sample_house = |id: u32| -> (Vec<Kind>, Vec<[f32; 4]>, Vec<[f32; 6]>, Vec<([f32; 2], [f32; 2], [f32; 2], [f32; 2], bool)>) {
+        let mut cells = Vec::new();
+        for s in [0.1f32, 0.4, 1.6] {
+            for u in (1..36).step_by(5) {
+                for w in (1..32).step_by(5) {
+                    for y in (1..35).step_by(6) {
+                        cells.push(landmarks::kind_at_world(
+                            id,
+                            u as f32 + 0.25,
+                            y as f32 + 0.25,
+                            y as f32 + 0.25,
+                            w as f32 + 0.25,
+                            s,
+                            [1.0, 0.0],
+                        ));
+                    }
+                }
+            }
+        }
+        let mut lamps = Vec::new();
+        for k in 0..256 {
+            let Some(l) = landmarks::lamp(id, k) else { break };
+            lamps.push(l);
+        }
+        let mut fronts = Vec::new();
+        for k in 0..64 {
+            let Some(f) = landmarks::house_front(id, k) else { break };
+            fronts.push(f);
+        }
+        let mut faces = Vec::new();
+        landmarks::house_faces(id, |a, b, n, y, ind| faces.push((a, b, n, y, ind)));
+        (cells, lamps, fronts, faces)
+    };
+
+    let target = landmarks::HOUSES;
+    let before = sample_house(target);
+    assert!(before.0.iter().any(|&k| k != 0), "tower must have solid cells");
+    assert!(!before.2.is_empty(), "tower must have shop fronts");
+    assert!(!before.3.is_empty(), "tower must have wall faces");
+
+    // Force eviction by tightening the byte budget to 1 byte (every build evicts immediately),
+    // then access other houses in reverse order, then restore a normal budget and re-sample.
+    let saved_budget = landmarks::house_budget_bytes();
+    landmarks::set_house_budget(1);
+    assert_eq!(landmarks::house_built_count(), 0);
+    assert_eq!(landmarks::house_cache_bytes(), 0);
+
+    for i in (1..sites.len()).rev() {
+        let id = landmarks::HOUSES + i as u32;
+        let _ = landmarks::kind_at_world(id, 10.0, 10.0, 10.0, 10.0, 0.4, [1.0, 0.0]);
+    }
+    let builds_before = landmarks::house_total_builds();
+    landmarks::set_house_budget(saved_budget);
+    let after = sample_house(target);
+    assert!(landmarks::house_total_builds() > builds_before, "target must have been rebuilt after eviction");
+    assert_eq!(before, after, "evicted and rebuilt house must be identical");
+    reset();
+    crate::fittings::clear();
+}
+
+/// Promise 3: Strict byte budget is respected across LRU evictions, and LRU evicts the oldest untouched house.
+#[test]
+fn lru_byte_budget_is_strictly_respected() {
+    reset();
+    crate::fittings::clear();
+    let sites: Vec<Site> = (0..12).map(synthetic_tower).collect();
+    let rules = encode_city_rules(&sites);
+    STATE.with(|s| s.room.borrow_mut().clone_from(&rules));
+    assert_eq!(load_rules(), 0);
+
+    // Measure one tower's cached cost, then set a budget that fits ~2–3 towers.
+    let _ = landmarks::kind_at_world(landmarks::HOUSES, 10.0, 10.0, 10.0, 10.0, 0.4, [1.0, 0.0]);
+    let one_cost = landmarks::house_cache_bytes();
+    assert!(one_cost > 0);
+    let budget = one_cost * 2 + one_cost / 2;
+    landmarks::set_house_budget(budget);
+
+    for i in 0..sites.len() {
+        let id = landmarks::HOUSES + i as u32;
+        let _ = landmarks::kind_at_world(id, 10.0, 10.0, 10.0, 10.0, 0.4, [1.0, 0.0]);
+        assert!(
+            landmarks::house_cache_bytes() <= budget,
+            "cache {} exceeded budget {} after house {i}",
+            landmarks::house_cache_bytes(),
+            budget,
+        );
+    }
+    assert!(landmarks::house_built_count() >= 1 && landmarks::house_built_count() < sites.len());
+
+    // Verify LRU eviction order using identical-style towers (indices 0, 6, 12 would match; use 3 identical towers).
+    let same_sites: Vec<Site> = (0..3)
+        .map(|i| {
+            let mut s = synthetic_tower(0);
+            s.corner[0] += i * 6000;
+            s.key += i as u64 + 1;
+            s
+        })
+        .collect();
+    let same_rules = encode_city_rules(&same_sites);
+    STATE.with(|s| s.room.borrow_mut().clone_from(&same_rules));
+    assert_eq!(load_rules(), 0);
+    landmarks::set_house_budget(one_cost * 2 + one_cost / 2);
+    // Build 0, then 1, then re-touch 0 (making 1 the LRU), then build 2 -> 1 must be evicted while 0 stays cached.
+    let _ = landmarks::kind_at_world(landmarks::HOUSES, 10.0, 10.0, 10.0, 10.0, 0.4, [1.0, 0.0]);
+    let _ = landmarks::kind_at_world(landmarks::HOUSES + 1, 10.0, 10.0, 10.0, 10.0, 0.4, [1.0, 0.0]);
+    let _ = landmarks::kind_at_world(landmarks::HOUSES, 10.0, 10.0, 10.0, 10.0, 0.4, [1.0, 0.0]);
+    let _ = landmarks::kind_at_world(landmarks::HOUSES + 2, 10.0, 10.0, 10.0, 10.0, 0.4, [1.0, 0.0]);
+    assert_eq!(landmarks::house_built_count(), 2);
+    let builds_now = landmarks::house_total_builds();
+    // 0 must still be a cache hit (no new build).
+    let _ = landmarks::kind_at_world(landmarks::HOUSES, 10.0, 10.0, 10.0, 10.0, 0.4, [1.0, 0.0]);
+    assert_eq!(landmarks::house_total_builds(), builds_now, "MRU house 0 must remain cached");
+    // 1 was evicted and must trigger a rebuild.
+    let _ = landmarks::kind_at_world(landmarks::HOUSES + 1, 10.0, 10.0, 10.0, 10.0, 0.4, [1.0, 0.0]);
+    assert_eq!(landmarks::house_total_builds(), builds_now + 1, "LRU house 1 must have been evicted");
+
+    // Shrinking the budget immediately evicts down to the new cap.
+    landmarks::set_house_budget(one_cost);
+    assert!(landmarks::house_cache_bytes() <= one_cost);
+    assert!(landmarks::house_built_count() <= 1);
+
+    // Zero budget keeps cache empty while still answering queries without panicking.
+    landmarks::set_house_budget(0);
+    assert_eq!(landmarks::house_cache_bytes(), 0);
+    assert_eq!(landmarks::house_built_count(), 0);
+    let k = landmarks::kind_at_world(landmarks::HOUSES, 10.0, 10.0, 10.0, 10.0, 0.4, [1.0, 0.0]);
+    assert_eq!(landmarks::house_cache_bytes(), 0);
+    let _ = k;
+
+    landmarks::set_house_budget(houses::store::DEFAULT_BUDGET_BYTES);
+    reset();
+    crate::fittings::clear();
+}
+
+/// Promise 4: Spatial hero index preserves exact list order for overlapping heroes (including large landmarks).
+#[test]
+fn spatial_hero_index_preserves_exact_overlap_order() {
+    reset();
+    crate::fittings::clear();
+    // Place an authored large landmark (bridge) first, then overlapping houses with distinct keys so
+    // the hero list contains [bridge, house_a, house_b, house_c] at overlapping coordinates.
+    assert_eq!(landmarks::load(&landmarks::a_bridge(37).encode_lnd1()), 1);
+    assert_eq!(hero(37, 1000, 1000, 120, 0), 1);
+
+    let mut sites = Vec::new();
+    for i in 0..4usize {
+        let mut s = Site::level([(960 + i as i32 * 20) * 10, (960 + i as i32 * 20) * 10], 0, 120);
+        // Deliberately invert key order vs file order to exercise non-monotonic IDs in hero list.
+        s.key = 100 - i as u64;
+        sites.push(s);
+    }
+    let rules = encode_city_rules(&sites);
+    STATE.with(|s| s.room.borrow_mut().clone_from(&rules));
+    assert_eq!(load_rules(), 0);
+
+    // Exhaustively compare `heroes_at` (spatial index) against a naive linear scan over `st.heroes`.
+    let linear_heroes_at = |x: i32, z: i32, size: i32| -> ([Option<u32>; 2], u8) {
+        STATE.with(|st| {
+            let all = st.heroes.borrow();
+            let half = to_middle(size);
+            let mut out = [None, None];
+            let mut n = 0u8;
+            for h in all.iter().filter(|h| x >= h.low[0] && z >= h.low[1] && x <= h.high[0] && z <= h.high[1]) {
+                let (u, w) = h.local(x, z, half);
+                if let Some(r) = landmarks::reach(h.sort) {
+                    if u >= r[0] && u < r[3] && w >= r[2] && w < r[5] {
+                        out[n as usize] = Some(h.sort);
+                        n += 1;
+                        if n == 2 {
+                            break;
+                        }
+                    }
+                }
+            }
+            (out, n)
+        })
+    };
+
+    let mut overlap_points = 0usize;
+    for z in (880..1260).step_by(17) {
+        for x in (880..1260).step_by(17) {
+            let (got, gn) = heroes_at(x, z, 1);
+            let (want, wn) = linear_heroes_at(x, z, 1);
+            assert_eq!(gn, wn, "count mismatch at ({x}, {z})");
+            let got_sorts = got.map(|o| o.map(|(h, ..)| h.sort));
+            assert_eq!(got_sorts, want, "order mismatch at ({x}, {z}): got {got_sorts:?} vs want {want:?}");
+            if gn == 2 {
+                overlap_points += 1;
+            }
+        }
+    }
+    assert!(overlap_points > 20, "test must exercise overlapping hero columns (got {overlap_points})");
+    reset();
+    crate::fittings::clear();
+}
+
+/// Promise 5: Records past 65,536 decode, register, query, and build cleanly (including `HSV1` form at index > 65,536).
+#[test]
+fn record_past_65536_decodes_registers_and_builds() {
+    reset();
+    crate::fittings::clear();
+    let count = 65_600usize;
+    let last = count - 1;
+    let mut sites: Vec<Site> = (0..count)
+        .map(|i| {
+            let gx = (i % 300) as i32;
+            let gz = (i / 300) as i32;
+            let cx = 20_000 + gx * 400;
+            let cz = 20_000 + gz * 400;
+            let mut s = Site::level([cx * 10, cz * 10], 0, 150);
+            s.key = record::key([cx, cz], [cx + 180, cz + 210]);
+            s.seed = 100 + i as u32;
+            s
+        })
+        .collect();
+
+    // Put a general tower form on the record past 65,536 to prove HSV1 u32 indexing works past 65,536 too.
+    let mut tower_last = synthetic_tower(last);
+    tower_last.corner = sites[last].corner;
+    tower_last.key = sites[last].key;
+    sites[last] = tower_last;
+
+    let rules = encode_city_rules(&sites);
+    STATE.with(|s| s.room.borrow_mut().clone_from(&rules));
+    assert_eq!(load_rules(), 0);
+    assert_eq!(landmarks::house_count(), count);
+    assert_eq!(landmarks::house_built_count(), 0);
+
+    let last_id = landmarks::HOUSES + last as u32;
+    assert_eq!(crate::whole_house(last, 0), f64::from(last_id));
+    assert_eq!(crate::whole_house(last, 7), 1.0);
+    assert!(landmarks::built_over(sites[last].key));
+
+    let cx = sites[last].corner[0] / 10 + 100;
+    let cz = sites[last].corner[1] / 10 + 100;
+    let (hits, n) = heroes_at(cx, cz, 1);
+    assert_eq!(n, 1);
+    assert_eq!(hits[0].unwrap().0.sort, last_id);
+
+    // Building the record past 65,536 produces solid voxels and shop fronts.
+    let front_w = crate::whole_house_front(last, 0, 4);
+    assert!(front_w.is_finite() && front_w > 0.0, "expected shop front on house {last}");
+    assert_eq!(landmarks::house_built_count(), 1);
+    assert!(landmarks::kind_at_world(last_id, 10.0, 10.0, 10.0, 10.0, 0.4, [1.0, 0.0]) != 0);
+    reset();
+    crate::fittings::clear();
+}
+
+/// Promise 6: An unbuildable record never panics and is counted once in `house_build_failures`.
+#[test]
+fn unbuildable_record_never_panics_and_is_reported_once_by_count() {
+    reset();
+    crate::fittings::clear();
+    let mut bad = Site::level([1000, 1000], 0, 100);
+    bad.width = 40; // smaller than planned() minimum (112)
+    let placed = landmarks::raise(&[bad]);
+    assert_eq!(placed.len(), 1);
+    let id = placed[0].0;
+    assert_eq!(landmarks::house_build_failures(), 0);
+
+    // Querying it multiple times never panics and counts the failure exactly once.
+    for _ in 0..5 {
+        assert_eq!(landmarks::kind_at_world(id, 1.0, 1.0, 1.0, 1.0, 0.1, [1.0, 0.0]), 0);
+        assert!(landmarks::house_front(id, 0).is_none());
+    }
+    assert_eq!(landmarks::house_build_failures(), 1);
+    assert_eq!(landmarks::house_built_count(), 0);
+    reset();
+    crate::fittings::clear();
+}
+
+/// Verify conservative reach encloses exact `House::reach()` across all styles, variants, and extreme tuning.
+#[test]
+fn conservative_reach_encloses_actual_reach_across_all_styles_and_tuning() {
+    let mut sites: Vec<Site> = Vec::new();
+    for &style in &HouseStyle::ALL {
+        for streets in [0b0001u8, 0b0011, 0b0101, 0b1111] {
+            let mut s = Site::level([1234, 5678], 250_000, 200);
+            s.style = style as u8;
+            s.streets = streets;
+            s.floors = 4;
+            sites.push(s);
+        }
+    }
+    for i in 0..18 {
+        sites.push(synthetic_tower(i));
+    }
+    let tunings = [
+        houses::HouseTuning::DEFAULT,
+        houses::HouseTuning {
+            storey_scale: 1.35,
+            ground_scale: 1.40,
+            bay_out_scale: 1.60,
+            cornice_out_scale: 2.00,
+            parapet_offset_q: 40.0,
+            ..houses::HouseTuning::DEFAULT
+        },
+    ];
+    for tuning in tunings {
+        houses::tuning::preview(tuning, || {
+            for (idx, site) in sites.iter().enumerate() {
+                let origin = site.origin();
+                let bound = site.conservative_reach(origin, tuning);
+                let mut h = houses::make(site);
+                h.origin = origin;
+                let actual = h.reach();
+                assert!(
+                    bound[0] <= actual[0] + 1e-3
+                        && bound[1] <= actual[1] + 1e-3
+                        && bound[2] <= actual[2] + 1e-3
+                        && bound[3] >= actual[3] - 1e-3
+                        && bound[4] >= actual[4] - 1e-3
+                        && bound[5] >= actual[5] - 1e-3,
+                    "site {idx} (style={}, streets={:#b}, form={}): conservative {bound:?} failed to enclose actual {actual:?}",
+                    site.style,
+                    site.streets,
+                    site.form.is_some(),
+                );
+            }
+        });
+    }
+}
+

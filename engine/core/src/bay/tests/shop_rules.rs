@@ -144,6 +144,8 @@ fn a_setback_clears_the_coarse_roof_above_a_paved_sample() {
 
 fn boards(site: &Site) -> Vec<String> {
     let x = site.corner[0] / 10;
+    let z = site.corner[1] / 10;
+    let _ = fittings::tell(x - 64, z - 64, 320);
     let mut boards = fittings::standing(None, |f| {
         f.sort == Sort::Fascia && (x..x + 200).contains(&(f.pos32[0] / 32))
     });

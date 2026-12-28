@@ -540,9 +540,9 @@ pub(super) fn refresh(changed: &[ChangedLot]) {
         if affected.is_empty() {
             return false;
         }
-        let lines = landmarks::lot_lines();
         let mut bridges = Vec::new();
         for &i in &affected {
+            let lines = house_lot_lines_for_pack(&packs[i]);
             let p = &mut packs[i];
             // A seam repair can outlive the neighbour that supplied it.
             undo_bridge_repairs(p);

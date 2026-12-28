@@ -582,9 +582,11 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
                     (x_max >= p.gx0 && z_max >= p.gz0 && x_min < p.gx0 + wide && z_min < p.gz0 + wide).then_some(i)
                 }).collect();
                 let sector_heroes: Vec<Hero> = if size <= landmarks::REALM_MOST && STATE.with(|st| st.landmarks.get()) {
-                    STATE.with(|st| state_with_ref(&st.heroes, |all| {
-                        all.iter().copied().filter(|h| x_max >= h.low[0] && z_max >= h.low[1] && x_min <= h.high[0] && z_min <= h.high[1]).collect()
-                    }))
+                    with_hero_index(|all, idx| {
+                        let mut matched = Vec::new();
+                        idx.collect_in_box(all, x_min, z_min, x_max, z_max, &mut matched);
+                        matched.into_iter().map(|i| all[i as usize]).collect()
+                    })
                 } else {
                     Vec::new()
                 };
@@ -1108,9 +1110,11 @@ impl PartialColsSlot {
             }).collect()
         }));
         self.sector_heroes = if size <= landmarks::REALM_MOST && STATE.with(|st| st.landmarks.get()) {
-            STATE.with(|st| state_with_ref(&st.heroes, |all| {
-                all.iter().copied().filter(|h| x_max >= h.low[0] && z_max >= h.low[1] && x_min <= h.high[0] && z_min <= h.high[1]).collect()
-            }))
+            with_hero_index(|all, idx| {
+                let mut matched = Vec::new();
+                idx.collect_in_box(all, x_min, z_min, x_max, z_max, &mut matched);
+                matched.into_iter().map(|i| all[i as usize]).collect()
+            })
         } else {
             Vec::new()
         };

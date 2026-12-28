@@ -2,7 +2,7 @@
 //! bearing but the grid's is a flight of 10 cm steps. The primary pass still
 //! finds the cell, so holes, openings and collision stay the tree's own, and
 //! then draws an intact outermost cell on the plane it was cut from.
-use super::{RoofEdge, STATE, landmark_near, landmark_on_wall, street_faces};
+use super::{RoofEdge, STATE, landmark_near, landmark_on_wall, street_faces, with_hero_index};
 use std::cell::RefCell;
 
 /// Cells a bin, bins a side, and words a plane. The page's shader shares them
@@ -121,20 +121,25 @@ fn gather(x: i32, z: i32) -> Vec<Plane> {
         }
         });
         // The walls of the buildings made whole from rules, inside and out.
-        for h in s.heroes.borrow().iter().filter(|h| h.sort >= crate::landmarks::HOUSES) {
-            if x + REACH < h.low[0] || z + REACH < h.low[1] || x - REACH > h.high[0] || z - REACH > h.high[1] { continue; }
-            let turned = |[u, w]: [f32; 2]| [u * h.along[0] - w * h.along[1], u * h.along[1] + w * h.along[0]];
-            crate::landmarks::house_faces(h.sort, |from, to, n, y, indoors| {
-                let [a, c] = [from, to].map(turned);
-                planes.push(Plane {
-                    x: (h.at[0] - corner[0]) as f32 + (a[0] + c[0]) * 5.0, z: (h.at[2] - corner[1]) as f32 + (a[1] + c[1]) * 5.0,
-                    half: (c[0] - a[0]).hypot(c[1] - a[1]) * 5.0, n: turned(n),
-                    base: h.at[1] + (y[0] * 10.0) as i32, eave: h.at[1] + (y[1] * 10.0) as i32,
-                    // (No belt and no cornice of the page's own: they are the house's.)
-                    trim: 255 | 255 << 8, seed: 0, mod_flip: 30 | 1 << 9 | i32::from(indoors) << 10,
+        with_hero_index(|all, idx| {
+            let mut matched = Vec::new();
+            idx.collect_in_box(all, x - REACH, z - REACH, x + REACH, z + REACH, &mut matched);
+            for hi in matched {
+                let h = &all[hi as usize];
+                if h.sort < crate::landmarks::HOUSES { continue; }
+                let turned = |[u, w]: [f32; 2]| [u * h.along[0] - w * h.along[1], u * h.along[1] + w * h.along[0]];
+                crate::landmarks::house_faces(h.sort, |from, to, n, y, indoors| {
+                    let [a, c] = [from, to].map(turned);
+                    planes.push(Plane {
+                        x: (h.at[0] - corner[0]) as f32 + (a[0] + c[0]) * 5.0, z: (h.at[2] - corner[1]) as f32 + (a[1] + c[1]) * 5.0,
+                        half: (c[0] - a[0]).hypot(c[1] - a[1]) * 5.0, n: turned(n),
+                        base: h.at[1] + (y[0] * 10.0) as i32, eave: h.at[1] + (y[1] * 10.0) as i32,
+                        // (No belt and no cornice of the page's own: they are the house's.)
+                        trim: 255 | 255 << 8, seed: 0, mod_flip: 30 | 1 << 9 | i32::from(indoors) << 10,
+                    });
                 });
-            });
-        }
+            }
+        });
     });
     planes
 }
@@ -163,9 +168,12 @@ fn bins(p: &Plane, mut visit: impl FnMut(usize)) {
 /// (cells of the world), and for a house's own how many slanted ones come after it.
 fn grids(x: i32, z: i32) -> Vec<[f32; GRID]> {
     let mut houses: Vec<(i64, Vec<[f32; GRID]>)> = Vec::new();
-    STATE.with(|s| {
-        for h in s.heroes.borrow().iter().filter(|h| h.sort >= crate::landmarks::HOUSES) {
-            if x + REACH < h.low[0] || z + REACH < h.low[1] || x - REACH > h.high[0] || z - REACH > h.high[1] { continue; }
+    with_hero_index(|all, idx| {
+        let mut matched = Vec::new();
+        idx.collect_in_box(all, x - REACH, z - REACH, x + REACH, z + REACH, &mut matched);
+        for hi in matched {
+            let h = &all[hi as usize];
+            if h.sort < crate::landmarks::HOUSES { continue; }
             let mut of = Vec::new();
             crate::landmarks::house_grids(h.sort, |g| {
                 let (c, s) = (h.along[0], h.along[1]);

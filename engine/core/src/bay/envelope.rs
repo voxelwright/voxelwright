@@ -543,7 +543,8 @@ impl Pack {
 pub fn check_building_tile() -> i32 {
     STATE.with(|st| {
         let Some(mut pack) = pack::read(&st.room.borrow()) else { return -1 };
-        pack.apply_placement(&landmarks::lot_lines());
+        let lots = house_lot_lines_for_pack(&pack);
+        pack.apply_placement(&lots);
         let mut forms = st.forms.borrow_mut();
         let mut tile = std::collections::BTreeMap::new();
         for b in pack.buildings {
