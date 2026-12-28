@@ -261,10 +261,21 @@ fn roadHit(rd: vec3f, t: f32, fineCell: vec3i, face: u32, kind: u32) -> vec3f {
   let uv = (vec2f(delta) + p.xz - 0.5) * 0.1;
   let ij = vec2i(floor(uv + 0.5));
   if (all(ij >= vec2i(1)) && all(ij < vec2i(${ROAD_SIDE - 1})) && face != 4u) {
-    let grid = vec2i(i32(roadField[0]), i32(roadField[1])) + 10 * ij;
-    let k = 2 + ij.y * ${ROAD_SIDE} + ij.x;
-    let split = roadSplit(k, cell.xz - grid);
+    let stuff = kind & 15u;
+    let asphalt = stuff == 6u;
     var coping = retainingCourse(kind);
+    let plainWalk = (kind & 0xff1fu) == 0x0607u;
+    let k = 2 + ij.y * ${ROAD_SIDE} + ij.x;
+    // Fast 1-float vertical reject for concrete building walls above ground when no split-level median is present.
+    if (!asphalt && !plainWalk && !coping) {
+      if (!hardGroundKind(kind)) { return out; }
+      if (roadField[${ROAD_WORDS - 1}] <= 0.0) {
+        let nearH = roadField[k];
+        if (nearH < -32000.0 || abs(f32(cell.y) - nearH) > 4.0) { return out; }
+      }
+    }
+    let grid = vec2i(i32(roadField[0]), i32(roadField[1])) + 10 * ij;
+    let split = roadSplit(k, cell.xz - grid);
     // A cut crossed by the face can have its centre on the lower
     // street. The coping itself always belongs to the upper plane.
     if (coping && (split.y < -5000 || split.y > 9280)) {
@@ -286,9 +297,7 @@ fn roadHit(rd: vec3f, t: f32, fineCell: vec3i, face: u32, kind: u32) -> vec3f {
         coping = false;
       }
     }
-    let stuff = kind & 15u;
-    let asphalt = stuff == 6u;
-    let walk = (kind & 0xff1fu) == 0x0607u || coping;
+    let walk = plainWalk || coping;
     let ground = !asphalt && !walk;
     if (ground && !hardGroundKind(kind)) { return out; }
     if (all(min(a, min(b, c)) > vec3f(-32000.0))) {
@@ -477,8 +486,8 @@ fn roadHit(rd: vec3f, t: f32, fineCell: vec3i, face: u32, kind: u32) -> vec3f {
             return vec3f(t, select(-1.0, roadLip(error, (corrected - t) / ROAD_UNIT), (below & 15u) == 6u), 0.0);
           }
           if (!walk && (live & 15u) != 6u) {
-            // Asphalt that would slide under the pavement stays where it is.
-            if ((live & 0xff1fu) != 0x0607u) { return vec3f(t, -1.0, 0.0); }
+            // Asphalt that would slide under the pavement or adjacent hard ground stays where it is.
+            if ((live & 0xff1fu) != 0x0607u && !hardGroundKind(live)) { return vec3f(t, -1.0, 0.0); }
             corrected = t;
           }
         }
