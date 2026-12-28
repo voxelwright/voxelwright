@@ -658,8 +658,8 @@ pub(crate) struct HouseStore {
     failed: FastSet<u32>,
     /// Lazy 4-way 4096-entry cache for `conservative_reach` + exact `Hero` geometry (allocated on first query).
     reach_cache: RefCell<Vec<ReachCacheEntry>>,
-    /// Where the uprights of the buildings whose walls the page asked for stand (`for_each_far_walls`).
-    bars: RefCell<FastMap<u32, Option<super::general::Bars>>>,
+    /// Of the buildings whose walls the page asked for, where their uprights stand and what is on their roofs (`for_each_far_walls`).
+    bars: RefCell<FastMap<u32, (Option<super::general::Bars>, Option<super::heads::Roofs>)>>,
     /// `(fitting_key, count)` for houses whose fittings were registered without a `MetaSlot`.
     unslotted_fittings: Vec<(u64, u32)>,
     /// `(fitting_key, count)` for houses whose `MetaSlot` was LRU-evicted and whose fittings
@@ -1207,10 +1207,11 @@ impl HouseStore {
             let form = self.raw.form_offset(idx);
             // Where a building's uprights stand is worked out once: the plan of a tower takes a hundred times as long as its walls.
             let mut known = self.bars.borrow_mut();
-            let bars = form.and_then(|_| {
-                known.entry(idx as u32).or_insert_with(|| self.raw.decode_site(idx).and_then(|site| super::general::Bars::of(&site))).as_ref()
+            let (bars, roofs) = known.entry(idx as u32).or_insert_with(|| {
+                let site = self.raw.decode_site(idx);
+                (site.as_ref().and_then(super::general::Bars::of), site.as_ref().and_then(super::heads::Roofs::of))
             });
-            record::raw_far_walls(rec, hsx, stride, idx, hsv, form, field_corner, min_len, bars, &mut emit);
+            record::raw_far_walls(rec, hsx, stride, idx, hsv, form, field_corner, min_len, bars.as_ref(), roofs.as_ref(), &mut emit);
         }
     }
 

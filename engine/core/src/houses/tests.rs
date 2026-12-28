@@ -3800,3 +3800,73 @@ fn a_roof_is_turned_up_over_the_walls_that_look_on_no_street() {
         }
     }
 }
+
+/// A house of every style, turned 30 degrees, and a tower on a podium.
+fn turned_sites() -> Vec<Site> {
+    use super::form::{Corner, Form, Look, Ring, Use, Volume};
+    let mut sites: Vec<Site> = HouseStyle::ALL.into_iter().map(|style| {
+        let mut site = medium_lot(style);
+        (site.turn, site.corner, site.eave_2dm) = (523_599, [100_000, 100_000], 73);
+        site
+    }).collect();
+    let corner = |a: i16, o: i16| Corner { at: [a, o], ground: 0, blind: 0, street: true };
+    let ring = |[a0, a1]: [i16; 2], [o0, o1]: [i16; 2]| Ring::new(vec![vec![corner(a0, o0), corner(a1, o0), corner(a1, o1), corner(a0, o1)]]).unwrap();
+    let rooms = |ring, top| Volume { ring, usage: Use::Rooms, top };
+    let form = Form::new(Look::default(), vec![ring([0, 1200], [0, 1000]), ring([200, 1000], [200, 800])], vec![rooms(0, 180), rooms(1, 720)]).unwrap();
+    for style in [HouseStyle::PostwarGrid, HouseStyle::GlassCurtain] {
+        let mut tower = Site::level([100_000, 100_000], 523_599, 100);
+        (tower.key, tower.style, tower.width, tower.depth) = (999, style.as_u8(), 1200, 1000);
+        tower.form = Some(std::sync::Arc::new(form.clone()));
+        sites.push(tower);
+    }
+    sites
+}
+
+/// The page draws the head of a wall, and a machine, where a look meets a cell of one (#2840): in cells of 20 to 80 cm there must be
+/// one everywhere along it, up to its top, and none that stands further out of it than the page looks.
+#[test]
+fn what_the_page_is_told_of_a_roof_has_cells_in_every_size() {
+    let sites = turned_sites();
+    let mut store = store::HouseStore::default();
+    store.raise(&sites, None);
+    let (mut parapets, mut machines, mut asked, mut own, mut missed) = (0, 0, 0, 0, Vec::new());
+    let (sin, cos) = 0.523_599f32.sin_cos();
+    for (i, site) in sites.iter().enumerate() {
+        let h = make(site);
+        let mut walls = Vec::new();
+        store.for_each_far_walls(&[crate::landmarks::HOUSES + i as u32], [10_000, 10_000], 15.0, |w| walls.push(w));
+        for w in &walls {
+            let Some(head) = w.head else { continue };
+            let machine = head.sort == heads::HeadSort::Machine;
+            if head.sort == heads::HeadSort::Screen { continue; }
+            if machine { machines += 1 } else { parapets += 1 }
+            let kinds = [head.cap, head.body];
+            for c in if machine { 1..3 } else { 1..4 }.map(|level| (1 << level) as f32) {
+                let deep = if machine { f32::from(head.thick) * 0.25 } else { (f32::from(head.thick) * 0.25).max(c) };
+                let axis = if w.n[0].abs() > w.n[1].abs() { (c, 0.0) } else { (0.0, c) };
+                // (The last ten centimetres of 80 may have none, and a machine is as high as its cells' middles.)
+                let mid = (((w.top - if machine { 0.52 } else { 0.13 } * c) / c).floor() + 0.5) * c;
+                let mut u = -w.half + c;
+                while u < w.half - c {
+                    let (x, z) = (w.x + w.n[1] * u - w.n[0] * deep * 0.5, w.z - w.n[0] * u - w.n[1] * deep * 0.5);
+                    let across = |mid: f32| [0.0, 1.0, -1.0].map(|k| {
+                        let cell = |v: f32| ((v / c).floor() + 0.5) * c;
+                        // (The field's corner is the lot's own here.)
+                        let (x, z) = (cell(x + axis.0 * k), cell(z + axis.1 * k));
+                        h.kind_at(((x * cos + z * sin) * 0.1 + h.origin[0], (z * cos - x * sin) * 0.1 + h.origin[1]), (mid - site.foot as f32) * 0.1, c * 0.1) & 0xff0f
+                    });
+                    // (At a corner they are of the other wall's head, and chimneys stand in some. At the back of some lots a yard is cut
+                    // out of the wall.)
+                    let there = across(mid) != [0; 3];
+                    own += u32::from(across(mid).into_iter().any(|kind| kinds.contains(&kind)));
+                    let cut = !machine && across(w.top - f32::from(head.high) * 0.25 - 1.5 * c) == [0; 3];
+                    if !there && !cut { missed.push(format!("style {} {:?} {:?} cell {c} at {u} of {}", site.style, head.sort, w.n, w.half)); }
+                    asked += u32::from(!cut);
+                    u += 0.37 * c;
+                }
+            }
+        }
+    }
+    assert!(missed.len() * 200 < asked as usize, "{} of {asked} places have no cell: {missed:#?}", missed.len());
+    assert!(parapets > 20 && machines > 3 && asked > 5000 && own * 10 > asked * 9, "{parapets} heads, {machines} machines, {asked} places, {own} of the kinds told");
+}

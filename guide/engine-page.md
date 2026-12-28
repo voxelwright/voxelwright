@@ -306,7 +306,11 @@ What is thinner than a cell on a tower's front is no cell at all past the finest
 
 A cell of a turned wall also stands out past the wall's end and over its top, and a tower's outline was a saw against the sky. A look that meets such a cell where the wall is no more goes on (`FarWallRes.over`, and the loop round `tracePixel`'s legs in `vis.ts`), and the top as seen from below ends where no look slips over it (`wallHead`).
 
-`?farwalls=0` turns all of it off, and phones do without: there a lined front has only its bays and floors past the finest cells. `node engine/test/far-wall-surface.mjs` draws walls, fronts and outlines at several bearings and levels and counts the looks that see a step.
+The head of a flat roof's wall is a thin box: 25 cm from the outer plane in, from the deck to the top, with a cap 7 cm high of its own colour. In cells of 20 cm and up a turned one is a row of teeth, so there its cells only say that it is there (`far_head` in `core/src/houses/heads.rs`: a cell deep at least, and up to half a cell over the top; the 10 cm cells, which are what is walked on and broken, are as they were), and `headHit` in `wall-surface.ts` works out where the look meets the box: its top, its outer side or its inner side. A look that misses the box goes on past its cells, or down onto the deck beside it. The machines on a roof that are longer than 2 m are told the same way, each as one box, within 260 m of the eye. Two more numbers a plane tell all this (`Head::told`). Glass screens keep the front their cells have. Cornices, stepped fronts, gables and the frozen Edwardian plan are not told, and stay cells; so do the stair heads on the roofs of the five plain styles. `what_the_page_is_told_of_a_roof_has_cells_in_every_size` holds the cells to what is told.
+
+The planes take 208,000 of the field's 294,912 words at (52600, 68600), 236,000 in the financial district and 269,000 at the fullest place looked at, (52775, 67182). Where it does run full the walls furthest from the eye are left out.
+
+`?farwalls=0` turns all of it off, and phones do without: there a lined front has only its bays and floors past the finest cells. `node engine/test/far-wall-surface.mjs` draws walls, fronts, roof edges and outlines at several bearings and levels and counts the looks that see a step.
 
 ## The sun's share of a frame
 

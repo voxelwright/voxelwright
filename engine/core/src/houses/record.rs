@@ -12,6 +12,7 @@
 //! Sides are front, left, right, back; their heights run with `a` (front and back) or `o` (left and right).
 
 use super::form::{self, FarWall, Form};
+use super::heads::Roofs;
 use std::sync::Arc;
 
 /// Heights told along each side.
@@ -1397,11 +1398,12 @@ impl Site {
             Crown::Cornice(_) => 26i32.max(machines_h),
             Crown::Hip(_, h) => i32::from(h),
         };
-        let mut hi_y = rooms_top_q + crown_add + 8;
+        // The coarse levels raise the head of a wall by half a cell of theirs (`heads::far_head`).
+        let mut hi_y = rooms_top_q + crown_add + 8 + 32;
         if has_non_rooms {
             // `Plan::masses` raises plant/mast masses over a lower rooms roof to at least `m.foot + 60`,
             // plus plant parapet `+8` (+4 padding).
-            let non_rooms_top = max_non_rooms_vol_q.max(rooms_top_q + 60) + 12;
+            let non_rooms_top = max_non_rooms_vol_q.max(rooms_top_q + 60) + 12 + 32;
             hi_y = hi_y.max(non_rooms_top);
         }
         let lo_y = foot_q.min(low_q - 84);
@@ -1622,7 +1624,7 @@ impl Site {
             roof_add = roof_add.max(120); // GablePeak crown + gable chimney
         }
 
-        let hi_y = roof_q + roof_add + 8;
+        let hi_y = roof_q + roof_add + 8 + 32;
         ([lo_a, lo_y, lo_o], [hi_a, hi_y, hi_o])
     }
 }
@@ -2107,6 +2109,7 @@ pub(crate) fn raw_far_walls(
     field_corner: [i32; 2],
     min_len: f32,
     bars: Option<&super::general::Bars>,
+    roofs: Option<&Roofs>,
     mut emit: impl FnMut(FarWall),
 ) {
     let corner = raw_corner(rec);
@@ -2115,7 +2118,7 @@ pub(crate) fn raw_far_walls(
     let seed = i32::from_le_bytes([rec[36], rec[37], rec[38], rec[39]]) as u32;
     if let Some(off) = form_off {
         if form::raw_volume_walls(
-            hsv_section, off, corner, turn, foot, rec[28], rec[31], seed, field_corner, min_len, bars, &mut emit,
+            hsv_section, off, corner, turn, foot, rec[28], rec[31], seed, field_corner, min_len, bars, roofs, &mut emit,
         ) {
             return;
         }
@@ -2180,13 +2183,17 @@ pub(crate) fn raw_far_walls(
             (deep, 0.0, deep * 0.5, [-along[0], -along[1]]),
             (deep, wide, deep * 0.5, along),
         ];
+        let head = roofs.and_then(|r| r.head(Some(crown), true));
         for (len, ma, mo, n) in sides {
             if len < min_len { continue; }
             let (mx, mz) = at(ma, mo);
-            emit(FarWall::new(mx, mz, len * 0.5, n, base, top_dm, flag));
+            emit(FarWall { head, ..FarWall::new(mx, mz, len * 0.5, n, base, top_dm, flag) });
             if let Some((slope, hip_h)) = hip {
                 emit(FarWall::new(mx, mz, len * 0.5, n, top_dm, top_dm + hip_h, slope));
             }
+        }
+        if let Some(roofs) = roofs {
+            roofs.stood(foot as f32, at, [along, back], emit);
         }
         return;
     }
@@ -2325,6 +2332,7 @@ pub(crate) fn raw_far_walls(
         }
     };
 
+    let head = |side: usize| roofs.filter(|_| gable_ridge_dm.is_none()).and_then(|r| r.sides[side]);
     let emit_street_skirt = |emit: &mut dyn FnMut(FarWall), mx: f32, mz: f32, half: f32, n: [f32; 2]| {
         if crown == RoofCrown::Mansard {
             // `fittings::mansard_roof`: `o = -6..22 q`, `y = roof + 6 .. roof + 66 q`.
@@ -2345,13 +2353,13 @@ pub(crate) fn raw_far_walls(
             let (fx, fz) = at(hw, 0.0);
             let n_f = [-back[0], -back[1]];
             let ty = gable_ridge_dm.unwrap_or(top_dm);
-            emit(FarWall::new(fx, fz, hw, n_f, base, ty, side_wall_flag(FRONT)));
+            emit(FarWall { head: head(FRONT), ..FarWall::new(fx, fz, hw, n_f, base, ty, side_wall_flag(FRONT)) });
             emit_street_skirt(&mut emit, fx, fz, hw, n_f);
         }
         if !site.extras.seam_on(BACK) {
             let (bx, bz) = at(hw, deep);
             let ty = gable_ridge_dm.unwrap_or(top_dm);
-            emit(FarWall::new(bx, bz, hw, back, base, ty, side_wall_flag(BACK)));
+            emit(FarWall { head: head(BACK), ..FarWall::new(bx, bz, hw, back, base, ty, side_wall_flag(BACK)) });
             if site.on_street(BACK) {
                 emit_street_skirt(&mut emit, bx, bz, hw, back);
             }
@@ -2363,7 +2371,7 @@ pub(crate) fn raw_far_walls(
             let (lx, lz) = at(0.0, hd);
             let n_l = [-along[0], -along[1]];
             let ty = if gable_ridge_dm.is_some() { roof_dm + 1.0 } else { top_dm };
-            emit(FarWall::new(lx, lz, hd, n_l, base, ty, side_wall_flag(LEFT)));
+            emit(FarWall { head: head(LEFT), ..FarWall::new(lx, lz, hd, n_l, base, ty, side_wall_flag(LEFT)) });
             if site.on_street(LEFT) {
                 emit_street_skirt(&mut emit, lx, lz, hd, n_l);
             }
@@ -2371,7 +2379,7 @@ pub(crate) fn raw_far_walls(
         if !site.extras.seam_on(RIGHT) {
             let (rx, rz) = at(wide, hd);
             let ty = if gable_ridge_dm.is_some() { roof_dm + 1.0 } else { top_dm };
-            emit(FarWall::new(rx, rz, hd, along, base, ty, side_wall_flag(RIGHT)));
+            emit(FarWall { head: head(RIGHT), ..FarWall::new(rx, rz, hd, along, base, ty, side_wall_flag(RIGHT)) });
             if site.on_street(RIGHT) {
                 emit_street_skirt(&mut emit, rx, rz, hd, along);
             }

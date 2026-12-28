@@ -14,7 +14,7 @@ use crate::kinds::*;
 
 const MODERN_GROUND: i16 = 136;
 
-fn paint(site: &Site) -> Paint {
+pub(super) fn paint(site: &Site) -> Paint {
     let conc = |c| kind(CONCRETE, c);
     // [concrete wall, anodized steel trim/coping, concrete shadow, dark concrete garage/plinth, warm wood entry]
     let [body, trim, shade, accent, door] = pick_scheme(site, 41, &[

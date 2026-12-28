@@ -12,7 +12,7 @@ use super::rooms;
 use super::*;
 use crate::kinds::*;
 
-fn paint(site: &Site) -> Paint {
+pub(super) fn paint(site: &Site) -> Paint {
     let brick = |h, t| kind(BRICK, colour(h, t));
     let stone = |h, t| kind(CONCRETE, colour(h, t));
     let wood = |h, t| kind(WOOD, colour(h, t));

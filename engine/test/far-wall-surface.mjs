@@ -12,6 +12,8 @@
 //   - After (`farWallHit`): window vertical edges are straight upright lines, floor bands are straight
 //     level lines, wall hits lie on the exact plane with one normal, projecting balconies keep their
 //     own cells, and corners stay clean.
+//   - The heads of flat roofs' walls and a machine on one (#2840): from above and from the street every look meets what the
+//     thin boxes they were meant as have there, to a pixel.
 //   - Rust/TS constant parity and 40 m refresh cadence / separate-frame scheduling.
 import { createServer } from 'node:http'
 import { readFileSync } from 'node:fs'
@@ -166,7 +168,7 @@ ${FAR_WALL_SURFACE}
   let out = ((vec3f(met.cell) + max(sign(rd), vec3f(0.0))) / lv.scale + lv.boxMin - g.eye) / rd;
   let left = min(out.x, min(out.y, out.z));
   let side = select(select(select(5u, 6u, rd.z > 0.0), select(3u, 4u, rd.y > 0.0), out.y == left), select(1u, 2u, rd.x > 0.0), out.x == left);
-  legs[outIdx / 3u] = vec2f(select(0.0, max(left, fw.over) + 0.002, fw.over > 0.0), f32(select(side, met.face, fw.over > left)));
+  legs[outIdx / 3u] = vec2f(select(0.0, max(left, fw.over) + 0.002, fw.over > 0.0), f32(select(side, fw.by, fw.over > left)));
   let raw = select(vec3f(outs[outIdx].w, outs[outIdx + 1u].z, outs[outIdx + 2u].w % 16.0), vec3f(met.t, f32(met.kind), f32(met.face)), first);
   let nOut = select(unpackFace(fw.face), wallNormal(fw.packed), fw.packed != 0.0);
   outs[outIdx] = vec4f(rd, raw.x);
@@ -464,6 +466,48 @@ function makeEdgeScene(degrees, level) {
   }
 }
 
+// What a roof's edge is of in `makeCapScene`, and a machine that stands on it.
+const CAP = CONCRETE | (3 << 8), FELT = ROOFING | (5 << 8), MACHINE = 12 | (4 << 8)
+
+/**
+ * A flat-roofed building at any bearing, with a parapet 25 cm thick and a machine 2.7 m long on its roof, in the cells
+ * `houses/heads.rs` has of them: a cell thick at least, and half a cell over the top. Seen from `away` (dm), `down` degrees under it.
+ * `solids` are its boxes as they were meant: from the middle along `tang`, up, and along `n`.
+ */
+function makeCapScene(degrees, level, away, down) {
+  const s = 1 << level, a = (degrees * Math.PI) / 180, b = (down * Math.PI) / 180
+  const n = [Math.sin(a), Math.cos(a)], tang = [n[1], -n[0]]
+  const middle = [NX * 0.5 * s + 0.3, NZ * 0.5 * s + 0.7], half = 30 * s, thick = 2.5, high = 10, deck = 40 * s + 0.4 * s, topY = deck + high
+  const low = Math.ceil(deck / s - 0.5) * s, deep = Math.max(thick, s), over = s * 13 / 32
+  const cells = new Uint32Array(NX * NY * NZ)
+  for (let iy = 0; iy < NY; iy++) for (let iz = 0; iz < NZ; iz++) for (let ix = 0; ix < NX; ix++) {
+    const dx = (ix + 0.5) * s - middle[0], dz = (iz + 0.5) * s - middle[1], y = (iy + 0.5) * s
+    const u = dx * tang[0] + dz * tang[1], v = dx * n[0] + dz * n[1], into = half - Math.max(Math.abs(u), Math.abs(v))
+    let kind = 0
+    if (into >= 0 && y <= deck) kind = into < 10 ? PLASTER : FELT
+    if (into >= 0 && y <= deck && y > deck - 2 * s && into >= deep) kind = FELT
+    if (into >= 0 && into < deep && y > deck && y <= topY + over) kind = y > topY + over - s ? CAP : PLASTER
+    if (Math.abs(u) <= 13.5 && Math.abs(v) <= 8 && y > deck && y <= deck + 16) kind = MACHINE
+    cells[ix + NX * (iz + NZ * iy)] = kind
+  }
+  const told = (cap, body, thick, high, sort) => [cap & 15 | cap >> 8 << 4 | (body & 15 | body >> 8 << 4) << 12, thick * 4 | high * 4 << 7 | sort << 17]
+  const planes = [n, tang, n.map((v) => -v), tang.map((v) => -v)]
+    .map((m) => [middle[0] + m[0] * half, middle[1] + m[1] * half, half, m[0], m[1], 0, topY, 0, 0, ...told(CAP, PLASTER, thick, high, 0)])
+  planes.push([middle[0] + n[0] * 8, middle[1] + n[1] * 8, 13.5, n[0], n[1], deck, deck + 16, 0, 0, ...told(MACHINE, MACHINE, 16, 16, 2)])
+  const box = (u0, u1, y0, y1, v0, v1, kind) => ({ lo: [u0, y0, v0], hi: [u1, y1, v1], kind })
+  const solids = [
+    box(-half, half, 0, low, -half, half, PLASTER), box(-13.5, 13.5, low, deck + 16, -8, 8, MACHINE),
+    box(-half, half, low, topY, half - thick, half, CAP), box(-half, half, low, topY, -half, -half + thick, CAP),
+    box(-half, -half + thick, low, topY, -half, half, CAP), box(half - thick, half, low, topY, -half, half, CAP),
+  ]
+  const bins = FAR_WALL_SIDE * FAR_WALL_SIDE, way = [n[0] * 0.8 + tang[0] * 0.6, n[1] * 0.8 + tang[1] * 0.6]
+  const cam = aimed([middle[0] + way[0] * away * Math.cos(b), topY + away * Math.sin(b), middle[1] + way[1] * away * Math.cos(b)], [middle[0], topY, middle[1]])
+  return {
+    kind: 'cap', degrees, level, s, n, tang, mid: middle, away, down, thick, deck, topY, solids, cells, bins, planes, firstPlane: 4 + bins + planes.length,
+    binCode: (4 + bins) * FAR_WALL_SLOTS + planes.length, ...cam, spanU: half * 1.35, spanY: half * 1.35,
+  }
+}
+
 /** A camera at `eye` that looks at `aim`, upright. */
 function aimed(eye, aim) {
   const unit = (v) => v.map((x) => x / Math.hypot(...v))
@@ -472,6 +516,13 @@ function aimed(eye, aim) {
 }
 
 const scenes = [
+  makeCapScene(30, 1, 800, 40),
+  makeCapScene(30, 2, 1600, 40),
+  makeCapScene(30, 3, 2600, 40),
+  makeCapScene(12, 1, 800, 18),
+  makeCapScene(45, 2, 1600, 25),
+  makeCapScene(0, 2, 1600, 40),
+  makeCapScene(30, 1, 800, -20),
   makeLinedScene(30, 1, 4),
   makeLinedScene(30, 2, 4),
   makeLinedScene(20, 3, 4),
@@ -692,6 +743,56 @@ for (const [sc, out] of results) {
     check(rays > 5000 && fins > 150 && fins + frames > 400 && rawLines === 0, `${tag}: its cells have none of its lines (${rawLines}), and ${(100 * (fins + frames) / rays).toFixed(1)}% of what is seen of it is fins and frames`)
     check(wrong <= 0.004 * rays, `${tag}: each is drawn where it stands and as wide as it is (${wrong}/${rays} looks see something else)`)
     check(far === 0, `${tag}: and as far off as it is (${far}/${rays} are not)`)
+    continue
+  }
+  if (sc.kind === 'cap') {
+    // Every look beside the same one into the boxes as they were meant: of what stuff, which way it looks, how far off. A look within
+    // a pixel of an edge there may be of either side of it.
+    const tag = `${sc.degrees} deg flat roof at L${sc.level}, ${sc.away / 10} m off and ${sc.down} deg down`
+    const want = []
+    for (let i = 0; i < RAYS * RAYS; i++) {
+      const rd = out.slice(i * 12, i * 12 + 3), e = [sc.eye[0] - sc.mid[0], 0, sc.eye[2] - sc.mid[1]]
+      const turned = (v) => [v[0] * sc.tang[0] + v[2] * sc.tang[1], v[1], v[0] * sc.n[0] + v[2] * sc.n[1]]
+      const o = turned([e[0], sc.eye[1], e[2]]), d = turned(rd)
+      let best = { t: Infinity, face: '', kind: 0 }
+      for (const { lo, hi, kind } of sc.solids) {
+        const near = lo.map((_, k) => Math.min((lo[k] - o[k]) / d[k], (hi[k] - o[k]) / d[k])), t = Math.max(...near), k = near.indexOf(t)
+        if (t < best.t && t < Math.min(...lo.map((_, k) => Math.max((lo[k] - o[k]) / d[k], (hi[k] - o[k]) / d[k])))) {
+          const y = o[1] + d[1] * t
+          best = { t, face: `${k}${Math.sign(-d[k])}`, kind: kind === CAP && k !== 1 && y < sc.topY - 0.75 ? PLASTER : kind === PLASTER && k === 1 ? FELT : kind, y }
+        }
+      }
+      want.push(best)
+    }
+    const heads = (w) => w.kind === CAP || w.kind === MACHINE || w.y > sc.deck
+    const judged = (word, tWord, faceOf) => {
+      let asked = 0, wrong = 0, far = 0, holes = 0
+      for (let y = 1; y < RAYS - 1; y++) for (let x = 1; x < RAYS - 1; x++) {
+        const i = x + y * RAYS, w = want[i]
+        let even = true, near = heads(w), inside = w.kind !== 0
+        for (const j of [-RAYS - 1, -RAYS, 1 - RAYS, -1, 1, RAYS - 1, RAYS, RAYS + 1]) {
+          even &&= want[i + j].face === w.face && want[i + j].kind === w.kind
+          near ||= heads(want[i + j])
+          inside &&= want[i + j].kind !== 0
+        }
+        if (inside && !out[i * 12 + word]) holes++
+        if (!even || w.y < 4 * sc.s) continue
+        asked++
+        const kind = out[i * 12 + word]
+        if (kind !== w.kind || (kind && faceOf(i) !== w.face)) wrong++
+        else if (near && kind && Math.abs(out[i * 12 + tWord] - w.t) > 0.1) far++
+      }
+      return { asked, wrong, far, holes }
+    }
+    const side = (x, y, z) => {
+      const v = [x * sc.tang[0] + z * sc.tang[1], y, x * sc.n[0] + z * sc.n[1]], k = v.map(Math.abs).indexOf(Math.max(...v.map(Math.abs)))
+      return `${k}${Math.sign(v[k])}`
+    }
+    const raw = judged(6, 3, (i) => { const f = out[i * 12 + 11] % 16; return side(f === 1 ? 1 : f === 2 ? -1 : 0, f === 3 ? 1 : f === 4 ? -1 : 0, f === 5 ? 1 : f === 6 ? -1 : 0) })
+    const after = judged(7, 4, (i) => side(...out.slice(i * 12 + 8, i * 12 + 11)))
+    if (sc.degrees) check(raw.wrong > 0.005 * raw.asked, `${tag}: as cells ${raw.wrong} of ${raw.asked} looks are of something else`)
+    check(after.wrong <= 0.001 * after.asked, `${tag}: its cap, its walls and its machine have the edges they were meant to, to a pixel (${after.wrong} of ${after.asked} looks wrong)`)
+    check(after.far === 0 && after.holes === 0, `${tag}: and stand where they were meant to (${after.far} looks off, ${after.holes} through a hole)`)
     continue
   }
   if (sc.kind === 'edge') {

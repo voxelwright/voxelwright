@@ -15,7 +15,7 @@ use crate::kinds::*;
 const LOBBY_STOREY: i16 = 152;
 const STUCCO_STEP: i16 = 20;
 
-fn paint(site: &Site) -> Paint {
+pub(super) fn paint(site: &Site) -> Paint {
     let stucco = |h, t| kind(PLASTER, colour(h, t));
     // [stucco wall, trim, shade, dark stone base band, steel casement sash]
     let [body, trim, shade, base, sash] = pick_scheme(site, 21, &[

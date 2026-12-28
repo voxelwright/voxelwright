@@ -2,7 +2,7 @@
 //! bearing but the grid's is a flight of 10 cm steps. The primary pass still
 //! finds the cell, so holes, openings and collision stay the tree's own, and
 //! then draws an intact outermost cell on the plane it was cut from.
-use crate::houses::{FarWall, LINES};
+use crate::houses::{FarWall, HEAD_WORDS, HeadSort, LINES};
 use super::{RoofEdge, STATE, landmark_near, landmark_on_wall, street_faces, with_hero_index};
 use std::cell::RefCell;
 
@@ -23,17 +23,20 @@ pub const GRID: usize = 12;
 const GRIDS: usize = 1024;
 
 /// Far-wall + roof field for levels 1..5 (#2580): 64 cells (6.4 m) a bin, 160 bins a side, as far as the city is cells at
-/// all (512 m each way), 9 words a plane, and before the planes the lines of the fronts that have some (`houses::general::Lines`).
+/// all (512 m each way), 11 words a plane, and before the planes the lines of the fronts that have some (`houses::general::Lines`).
+/// The last two of a plane are the box at its top, or the machine it is (`houses::heads::Head`), 0 where there is none.
 /// The page's shader shares these constants (`wall-surface.ts`); `engine/test/style-c-finish.mjs` holds them together.
 pub const FAR_BIN: i32 = 64;
 pub const FAR_SIDE: i32 = 160;
-pub const FAR_PLANE: usize = 9;
+pub const FAR_PLANE: usize = 11;
 const FAR_SLOTS: usize = 32;
 /// (A bin's list is packed as an f32, exact to 524,288 words.)
 pub const FAR_CAPACITY: usize = 294912;
 const FAR_REACH: i32 = FAR_BIN * FAR_SIDE / 2;
 /// Skip short trim facets under 1.5 m (15 cells).
 const FAR_MIN_LEN: f32 = 15.0;
+/// How far off a machine on a roof is still told (10 cm): there its cells are 80 cm wide, and it is two or three pixels high.
+const MACHINE_REACH: f32 = 2600.0;
 
 /// One far outer wall or pitched roof slope: `x` and `z` from the field's corner.
 type FarPlane = FarWall;
@@ -347,6 +350,10 @@ fn gather_far(x: i32, z: i32, ids: &mut Vec<u32>, planes: &mut Vec<FarPlane>) {
         if p.x + pad < 0.0 || p.z + pad < 0.0 || p.x - pad > span || p.z - pad > span {
             return;
         }
+        let reach = FAR_REACH as f32;
+        if p.head.is_some_and(|h| h.sort == HeadSort::Machine) && (p.x - reach).hypot(p.z - reach) > MACHINE_REACH {
+            return;
+        }
         planes.push(p);
     });
 }
@@ -447,6 +454,9 @@ fn pack_far(x: i32, z: i32, scratch: &mut FarScratch, out: &mut Vec<f32>) {
         out[pw + 6] = p.top;
         out[pw + 7] = p.slope;
         out[pw + 8] = if *lines > 0 { (first_lines + (*lines as usize - 1) * LINES) as f32 } else { 0.0 };
+        if let Some(head) = p.head {
+            out[pw + 9..pw + 9 + HEAD_WORDS].copy_from_slice(&head.told());
+        }
         pw += FAR_PLANE;
     }
 }
@@ -644,6 +654,7 @@ mod tests {
                 field_corner,
                 FAR_MIN_LEN,
                 None,
+                None,
                 |p| raw_planes.push(p),
             );
         }
@@ -705,7 +716,8 @@ mod tests {
         assert_eq!(store.total_builds(), 0);
         let ids: Vec<u32> = (0..sites.len() as u32).map(|i| crate::landmarks::HOUSES + i).collect();
         let mut count = 0usize;
-        store.for_each_far_walls(&ids, field_corner, FAR_MIN_LEN, |_| count += 1);
+        // (Machines are told from the plan of the whole building, which the raw record alone has not.)
+        store.for_each_far_walls(&ids, field_corner, FAR_MIN_LEN, |p| count += usize::from(!p.head.is_some_and(|h| h.sort == HeadSort::Machine)));
         assert_eq!(count, raw_planes.len());
         assert_eq!(store.total_builds(), 0, "far wall extraction must never build any house");
     }
@@ -749,7 +761,7 @@ mod tests {
             let mut out = Vec::new();
             crate::houses::record::raw_far_walls(
                 raw.record(i).unwrap(), raw.hsx_body(), raw.hsx_stride, i, raw.hsv_section(), raw.form_offset(i),
-                fc, FAR_MIN_LEN, None, |p| out.push(p),
+                fc, FAR_MIN_LEN, None, None, |p| out.push(p),
             );
             out
         };
