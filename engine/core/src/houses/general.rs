@@ -11,6 +11,7 @@ use super::dress::{self, Dress};
 use super::fittings::{DARK, PANE, SHOP_PANE, SLAB};
 use super::form::Edge;
 use super::furniture::pendant;
+use super::heads::{Head, HeadSort, Roofs, far_head};
 use super::premises::{self, Fit};
 use super::record::*;
 use super::towers::{self, Crown, Design, Grid, Ground};
@@ -32,6 +33,8 @@ const PAVED: Kind = kind(CONCRETE, colour(2, 8));
 const HALL_PANE: Kind = PANE + (3 << 8);
 /// A mass within this of another's side stands on the same line.
 const FLUSH: f32 = 10.0;
+/// How thick the wall round a roof is.
+pub(super) const EDGE: i16 = 10;
 
 /// The heights of its floors. The street's is 0, and what the slope opens below it is under 0.
 struct Floors {
@@ -99,8 +102,7 @@ pub fn house(site: &Site) -> House {
     let form = match &site.form {
         Some(form) => form.as_ref(),
         None => {
-            let high = site.eave_q().unwrap_or(150 + i16::from(site.floors) * 130);
-            plain = Form::plain(site, high);
+            plain = Form::plain(site, high_of(site));
             &plain
         }
     };
@@ -223,7 +225,12 @@ impl Bars {
 
     /// The deck a roof the survey has `top` over the building's foot is built at (10 cm).
     pub fn deck(&self, top: i32) -> i32 {
-        i32::from(self.floors.at(self.floors.near((top * 4).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16)) + 2) >> 2
+        (self.deck_q(top) + 2) >> 2
+    }
+
+    /// The same in quarter cells, as it is built.
+    pub fn deck_q(&self, top: i32) -> i32 {
+        i32::from(self.floors.at(self.floors.near((top * 4).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16)))
     }
 
     /// [`Lines`] as the page is told them, of a building whose foot is `foot` over the sea.
@@ -255,6 +262,62 @@ impl Bars {
     }
 }
 
+/// How high the wall round a roof goes on over it, and how thick: of a mass of rooms with this crown, or of a plant room (None).
+/// (A screen of glass is thinner than a wall.)
+pub(super) fn edge_of(crown: Option<Crown>, highest: bool) -> (i16, i16) {
+    let high = match crown {
+        None => 8,
+        Some(Crown::Parapet(h) | Crown::Screen(h)) => h,
+        Some(Crown::Cornice(_)) => 26,
+        Some(Crown::Hip(..)) => 0,
+    };
+    (high, if highest && matches!(crown, Some(Crown::Screen(_))) { 6 } else { EDGE })
+}
+
+/// What a machine on a roof is as a box, by its sort: half its length and half its width, and from where to where over the roof.
+/// Only of those longer than 2 m: the rest are pipes.
+const fn boxed(sort: u8) -> Option<([i16; 2], [i16; 2])> {
+    match sort {
+        0 => Some(([40, 26], [0, 52])),
+        1 => Some(([54, 32], [0, 64])),
+        4 => Some(([64, 9], [12, 30])),
+        _ => None,
+    }
+}
+
+const MACHINE: Kind = kind(STEEL, grey(4));
+
+/// What stands over the roofs of a building of this plan, for the page (`heads`). None of a yard's wall.
+pub(super) fn roofs(site: &Site) -> Option<Roofs> {
+    let plain;
+    let form = match &site.form {
+        Some(form) => form.as_ref(),
+        None => {
+            plain = Form::plain(site, high_of(site));
+            &plain
+        }
+    };
+    if is_wall(form.rings.first()?) {
+        return None;
+    }
+    let mut plan = Plan::new(site, form, towers::design(site, &form.look));
+    plan.masses(form);
+    let mut machines = Vec::new();
+    for (i, m) in plan.masses.iter().enumerate().filter(|(i, _)| plan.has_machines(*i)) {
+        for s in plan.stood(form, i) {
+            let Some(([long, wide], [low, high])) = boxed(s.sort) else { continue };
+            let head = Head { thick: wide * 2, high: high - low, cap: MACHINE, body: if low == 0 { DARK_STEEL } else { MACHINE }, sort: HeadSort::Machine };
+            machines.push(([s.a, s.o], if s.turned { [0.0, 1.0] } else { [1.0, 0.0] }, long, m.top + low, head));
+        }
+    }
+    let d = &plan.d;
+    Some(Roofs { cap: d.trim, body: d.body, plant: d.plant, sides: [None; 4], machines })
+}
+
+fn high_of(site: &Site) -> i16 {
+    site.eave_q().unwrap_or(150 + i16::from(site.floors) * 130)
+}
+
 /// Whether an outline is nowhere wide enough to stand in, between walls: then it is a wall itself. A yard's, a shelter's, or
 /// that of a basin: Bayview's clarifiers are rings 39 m across and half a metre thick.
 pub(super) fn is_wall(ring: &Ring) -> bool {
@@ -276,6 +339,17 @@ struct Plan<'a> {
     lines: Vec<([f32; 2], f32, f32, i16)>,
     /// The fronts that meet another at a corner of the building, until both are known (`corner_shops`).
     corners: RefCell<Vec<Let>>,
+}
+
+/// A machine on a roof: where it was thrown, where it stands, and the room it takes.
+struct Stood {
+    at: [f32; 2],
+    a: f32,
+    o: f32,
+    r: f32,
+    sort: u8,
+    /// Whether it is long the way `o` grows.
+    turned: bool,
 }
 
 /// A front at the street that is let to a shop: between `x` along its side, its glass `wide` and `o` in from the wall.
@@ -587,10 +661,10 @@ impl<'a> Plan<'a> {
         b.along(at[0], 0.0, at[1], e.way, |b| {
             let (from, to) = (t0.round() as i16, t1.round() as i16);
             // (With its parapet, or that is a flight of steps along the head of a flat wall: from the street, and from the roof.)
-            let face = b.face([from, to], [foot, m.top + self.edge(m)], 0, -1.0);
+            let face = b.face([from, to], [foot, m.top + self.edge(m).0], 0, -1.0);
             b.house.faces.push(face);
-            if rooms && self.edge(m) > 12 {
-                let back = b.face([from, to], [m.top, m.top + self.edge(m)], self.edge_thick(m), 1.0);
+            if let (true, (edge, thick)) = (rooms, self.edge(m)) && edge > 12 {
+                let back = b.face([from, to], [m.top, m.top + edge], thick, 1.0);
                 b.house.faces.push(Face { indoors: false, ..back });
             }
             if b.slanted() {
@@ -720,19 +794,15 @@ impl<'a> Plan<'a> {
         if m.usage == Use::Rooms && m.deck == self.floors.top { self.d.crown } else { self.d.step }
     }
 
-    /// How far the wall of a mass goes on over its deck.
-    fn edge(&self, m: &Mass) -> i16 {
-        match self.crown_of(m) {
-            _ if m.usage != Use::Rooms => 8,
-            Crown::Parapet(h) | Crown::Screen(h) => h,
-            Crown::Cornice(_) => 26,
-            Crown::Hip(..) => 0,
-        }
+    /// How far the wall of a mass goes on over its deck, and how thick.
+    fn edge(&self, m: &Mass) -> (i16, i16) {
+        edge_of((m.usage == Use::Rooms).then(|| self.crown_of(m)), m.deck == self.floors.top)
     }
 
-    /// (A screen of glass is thinner than a wall.)
-    fn edge_thick(&self, m: &Mass) -> i16 {
-        if m.usage == Use::Rooms && m.deck == self.floors.top && matches!(self.d.crown, Crown::Screen(_)) { 6 } else { 10 }
+    /// Whether anything is put on a mass's roof.
+    fn has_machines(&self, i: usize) -> bool {
+        let m = &self.masses[i];
+        m.usage == Use::Rooms && !self.d.tank && !matches!(self.crown_of(m), Crown::Hip(..))
     }
 
     /// Deck, parapet and what stands on it.
@@ -753,34 +823,39 @@ impl<'a> Plan<'a> {
             b.hip(kind(ROOFING, colour(10, 8)), m.ring, [y, y + high], pitch, ALL);
             return;
         }
-        let edge = self.edge(m);
-        let screen = self.edge_thick(m) < 10;
-        b.within(if m.usage == Use::Rooms { d.body } else { d.plant }, m.ring, [y, y + edge], self.edge_thick(m), NEAR);
-        // (No wider than cells of 40 cm need to close it at any bearing: its inner side is a flight of steps.)
-        b.within(d.body, m.ring, [y, y + edge], 24, 1 << 2);
+        let rooms = m.usage == Use::Rooms;
+        let (edge, thick) = self.edge(m);
+        let body = if rooms { d.body } else { d.plant };
+        let screen = thick < EDGE;
+        b.within(body, m.ring, [y, y + edge], thick, NEAREST);
         if !screen {
-            // (A cap of metal; and from 30 m on the roof turned up over the wall's head, or a pale wall is hemmed in teeth.)
+            // (A cap of metal.)
             b.within(d.trim, m.ring, [y + edge - 3, y + edge], 12, NEAREST);
-            b.within(d.roof, m.ring, [y + edge - 8, y + edge], 10, 1 << 1);
-            b.within(d.roof, m.ring, [y + edge - 16, y + edge], 24, 1 << 2);
         }
-        if m.usage == Use::Rooms && !d.tank {
+        // From 50 m on the page draws it as thin and as high as it is (`heads`), wherever a look meets one of these.
+        // (A screen's front is its glass, as far as its cells tell of it.)
+        for level in 1..if screen { 3 } else { 5u8 } {
+            let [deep, over] = far_head(level, thick);
+            b.within(body, m.ring, [y, y + edge + over], deep, 1 << level);
+            if !screen {
+                b.within(d.trim, m.ring, [(y + edge + over - (4 << level)).max(y), y + edge + over], deep, 1 << level);
+            }
+        }
+        if self.has_machines(i) {
             self.machines(b, form, i);
         }
     }
 
-    /// Fans, ducts, a tank, a stair's head: on the open part of a roof.
-    fn machines(&self, b: &mut Builder, form: &Form, i: usize) {
+    /// Where the machines of a roof are, on the open part of it.
+    fn stood(&self, form: &Form, i: usize) -> Vec<Stood> {
         let m = &self.masses[i];
         let ring = &form.rings[m.ring as usize];
         let ([a0, o0], [a1, o1]) = ring.bounds();
-        let y = m.top;
         let free = |a: f32, o: f32, r: f32| ring.deep(a, o) > r + 24.0
             && self.masses[i + 1..].iter().all(|h| form.rings[h.ring as usize].deep(a, o) < -(r + 16.0));
         let roll = |n: i32, what: i32| (crate::hash::hash3(n, what, i as i32, self.site.seed) >> 8) as f32 / (1u32 << 24) as f32;
-        let (grey_, dark) = (kind(STEEL, grey(4)), kind(STEEL, grey(11)));
         let most = ((ring.area() / 90_000.0) as usize).clamp(1, 14);
-        let mut stood: Vec<[f32; 3]> = Vec::new();
+        let mut stood: Vec<Stood> = Vec::new();
         for n in 0..most as i32 * 5 {
             if stood.len() == most {
                 break;
@@ -788,17 +863,26 @@ impl<'a> Plan<'a> {
             let (a, o) = (f32::from(a0) + f32::from(a1 - a0) * roll(n, 1), f32::from(o0) + f32::from(o1 - o0) * roll(n, 2));
             let sort = (roll(n, 3) * 5.0) as u8;
             let r = [46.0, 60.0, 34.0, 26.0, 70.0][usize::from(sort)];
-            if !free(a, o, r) || stood.iter().any(|s| (s[0] - a).hypot(s[1] - o) < s[2] + r) {
+            if !free(a, o, r) || stood.iter().any(|s| (s.at[0] - a).hypot(s.at[1] - o) < s.r + r) {
                 continue;
             }
-            stood.push([a, o, r]);
+            stood.push(Stood { at: [a, o], a: a.round(), o: o.round(), r, sort, turned: roll(n, 4) >= 0.5 });
+        }
+        stood
+    }
+
+    /// Fans, ducts, a tank, a stair's head.
+    fn machines(&self, b: &mut Builder, form: &Form, i: usize) {
+        let (y, grey_, dark) = (self.masses[i].top, MACHINE, DARK_STEEL);
+        for Stood { a, o, sort, turned, .. } in self.stood(form, i) {
             let part = b.part(format!("machine {sort}"), |b| match sort {
                 // A packaged air handler on its curb, and its fan.
                 0 | 1 => {
-                    let (l, w, h) = if sort == 0 { (40, 26, 52) } else { (54, 32, 64) };
+                    let ([l, w], [_, h]) = boxed(sort).unwrap_or_default();
                     b.put(Solid::new(dark, [-l, l], [0, 8], [-w, w]).seen(NEAR | 1 << 2));
                     b.put(Solid::new(grey_, [-l, l], [8, h], [-w, w]).seen(ALL));
-                    b.put(Solid::new(dark, [-l + 6, -l + 10], [16, h - 8], [-w - 1, w + 1]).fine().seen(NEAR).row(l / 5, 8, 0));
+                    // (Near by only: a cell of 20 cm that is told in quarters is not one the page draws the box in.)
+                    b.put(Solid::new(dark, [-l + 6, -l + 10], [16, h - 8], [-w - 1, w + 1]).fine().seen(NEAREST).row(l / 5, 8, 0));
                     b.put(Solid::new(dark, [-16, 16], [h, h + 6], [-16, 16]).form(ROUND, 3, 0).fine().seen(NEAR));
                 }
                 2 => {
@@ -811,11 +895,12 @@ impl<'a> Plan<'a> {
                     }
                 }
                 _ => {
-                    b.put(Solid::new(grey_, [-64, 64], [12, 30], [-9, 9]).seen(NEAR | 1 << 2));
+                    let ([l, w], y) = boxed(4).unwrap_or_default();
+                    b.put(Solid::new(grey_, [-l, l], y, [-w, w]).seen(NEAR | 1 << 2));
                     b.put(Solid::new(dark, [-60, -56], [0, 12], [-7, 7]).fine().seen(NEAR).row(4, 38, 0));
                 }
             });
-            b.stand(part, a.round(), f32::from(y), o.round(), if roll(n, 4) < 0.5 { 0 } else { 2 }, false);
+            b.stand(part, a, f32::from(y), o, if turned { 2 } else { 0 }, false);
         }
     }
 
@@ -1000,7 +1085,7 @@ impl<'a> Plan<'a> {
     /// there a raised middle. Without them a street of sheds was a row of blank walls with a door each.
     fn shed_front(&self, b: &mut Builder, e: &Edge, m: &Mass, [t0, t1]: [f32; 2], bays: Option<(f32, i16, i16)>) {
         let (d, site) = (&self.d, self.site);
-        let (from, to, top) = (t0.round() as i16, t1.round() as i16, m.top + self.edge(m));
+        let (from, to, top) = (t0.round() as i16, t1.round() as i16, m.top + self.edge(m).0);
         let brick = material(d.body) == BRICK;
         if let Some((start, n, bay)) = bays && site.choice(82) < 0.5 {
             let k = if brick { d.body } else { towers::toned(d.body, -1) };

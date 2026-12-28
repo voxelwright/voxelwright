@@ -13,6 +13,7 @@
 //! The first ring is the outline. A loop runs with the building on the side `o` grows to where `a` does, its courts the other
 //! way about. What a corner says of the ground, the neighbour and the street holds for the wall from it to the next.
 
+use super::heads::{Head, Roofs};
 use super::record::{BACK, FRONT, LEFT, RIGHT, Site};
 
 pub const MOST_CORNERS: usize = 160;
@@ -635,12 +636,14 @@ pub(crate) struct FarWall {
     pub slope: f32,
     /// What the page draws on it for itself (`general::Lines`).
     pub lines: Option<[f32; super::general::LINES]>,
+    /// The box the page draws at its top, or the machine that this is and no wall.
+    pub head: Option<Head>,
 }
 
 impl FarWall {
     #[allow(clippy::too_many_arguments)]
     pub fn new(x: f32, z: f32, half: f32, n: [f32; 2], base: f32, top: f32, slope: f32) -> Self {
-        Self { x, z, half, n, base, top, slope, lines: None }
+        Self { x, z, half, n, base, top, slope, lines: None, head: None }
     }
 }
 
@@ -659,6 +662,7 @@ pub(crate) fn raw_volume_walls(
     field_corner: [i32; 2],
     min_len: f32,
     bars: Option<&super::general::Bars>,
+    roofs: Option<&Roofs>,
     mut emit: impl FnMut(FarWall),
 ) -> bool {
     let Some(mut rest) = hsv_section.get(offset as usize..) else { return false };
@@ -724,22 +728,27 @@ pub(crate) fn raw_volume_walls(
     let ground_foot = i32::from(min_ground_cm.min(0)) / 10 - 12;
     let mut vols_foot = [0i32; MOST_VOLUMES];
     let mut vols_top = [0i32; MOST_VOLUMES];
+    // (The same to a quarter cell, which is what is drawn.)
+    let mut vols_top_q = [0i32; MOST_VOLUMES];
     let mut max_rooms_top = i32::MIN;
     for i in 0..vols_n {
         let (ring_i, usage_i, top_i) = vols[i];
         let mut top_dm = i32::from(top_i);
-        if usage_i == 0 {
+        let mut top_q = top_dm * 4;
+        if usage_i == 0 && let Some(b) = bars {
             // (Its deck is at a floor, whatever the survey has.)
-            top_dm = bars.map_or(top_dm, |b| b.deck(top_dm));
+            (top_dm, top_q) = (b.deck(top_dm), b.deck_q(top_dm));
         }
         if usage_i == 2 {
             vols_foot[i] = ground_foot;
             vols_top[i] = top_dm;
+            vols_top_q[i] = top_q;
             continue;
         }
         let (rs, re) = ring_spans[usize::from(ring_i)];
         let ring_slice = &hsv_section[rs..re];
         let mut best_foot: Option<i32> = None;
+        let mut best_foot_q = 0;
         for j in 0..i {
             let (ring_j, usage_j, _) = vols[j];
             if usage_j == 2 || vols_top[j] >= top_dm {
@@ -753,17 +762,20 @@ pub(crate) fn raw_volume_walls(
             };
             if supported {
                 best_foot = Some(best_foot.map_or(vols_top[j], |p| p.max(vols_top[j])));
+                best_foot_q = best_foot_q.max(vols_top_q[j]);
             }
         }
         let f_dm = best_foot.unwrap_or(ground_foot);
         if usage_i == 1 && f_dm > 0 {
             top_dm = top_dm.max(f_dm + 15);
+            top_q = top_q.max(best_foot_q + 60);
         }
         if usage_i == 0 {
             max_rooms_top = max_rooms_top.max(top_dm);
         }
         vols_foot[i] = f_dm;
         vols_top[i] = top_dm;
+        vols_top_q[i] = top_q;
     }
 
     // Exact crown & wall/tank classification matching `towers::design` and `general::is_wall` without allocating.
@@ -834,6 +846,7 @@ pub(crate) fn raw_volume_walls(
     for (ri, &(rs, re)) in ring_spans[..rings_n].iter().enumerate() {
         let mut spans = [(0.0f32, 0.0f32, 0u8, 0.0f32, 0.0f32); MOST_VOLUMES];
         let mut rooms = [false; MOST_VOLUMES];
+        let mut heads = [None; MOST_VOLUMES];
         let mut span_n = 0usize;
         for i in 0..vols_n {
             let (ring_i, usage_i, _) = vols[i];
@@ -841,14 +854,15 @@ pub(crate) fn raw_volume_walls(
                 continue;
             }
             let b_y = (foot + vols_foot[i]) as f32;
-            let base_top = (foot + vols_top[i]) as f32;
+            let base_top = foot as f32 + vols_top_q[i] as f32 * 0.25;
+            let crown = if vols_top[i] >= max_rooms_top { top_crown } else { step_crown };
+            let head = roofs.filter(|_| !is_wall).and_then(|r| r.head((usage_i == 0).then_some(crown), vols_top[i] >= max_rooms_top));
             let (t_y, c_kind, hip_slope, hip_high) = if is_wall {
                 (base_top, 0u8, 0.0, 0.0)
             } else if usage_i == 1 {
                 (base_top + 2.0, 0u8, 0.0, 0.0) // plant parapet = 8 q = 2.0 dm
             } else {
-                let cr = if vols_top[i] >= max_rooms_top { top_crown } else { step_crown };
-                match cr {
+                match crown {
                     Crown::Parapet(h) | Crown::Screen(h) => (base_top + f32::from(h) * 0.25, 0u8, 0.0, 0.0),
                     Crown::Cornice(_) => (base_top + 6.5, 1u8, 0.0, 0.0),
                     Crown::Hip(pitch, high) => (base_top, 2u8, f32::from(pitch) * 0.01, f32::from(high) * 0.25),
@@ -863,10 +877,12 @@ pub(crate) fn raw_volume_walls(
                     last.2 = c_kind;
                     last.3 = hip_slope;
                     last.4 = hip_high;
+                    heads[span_n - 1] = head;
                 }
             } else {
                 spans[span_n] = (b_y, t_y, c_kind, hip_slope, hip_high);
                 rooms[span_n] = usage_i == 0;
+                heads[span_n] = head;
                 span_n += 1;
             }
         }
@@ -908,20 +924,23 @@ pub(crate) fn raw_volume_walls(
                 let mz = oz + along[1] * ma + back[1] * mo;
                 let half = long_dm * 0.5;
                 let party = !street && !sides_open && blind > 0;
-                for (&(b_y, t_y, c_kind, hip_slope, hip_high), &rooms) in spans[..span_n].iter().zip(&rooms) {
+                for ((&(b_y, t_y, c_kind, hip_slope, hip_high), &rooms), head) in spans[..span_n].iter().zip(&rooms).zip(&heads).map(|((s, r), h)| ((s, r), *h)) {
                     let wall_flag = match c_kind {
                         0 => 0.0,
                         1 if party => 0.0,
                         _ => -1.0,
                     };
                     let code = bars.filter(|_| rooms && !party).and_then(|b| b.code([a0, o0], [a1, o1], wall_flag < 0.0));
-                    emit(FarWall { lines: code.and(lines), ..FarWall::new(mx, mz, half, n, b_y, t_y, code.unwrap_or(wall_flag)) });
+                    emit(FarWall { lines: code.and(lines), head, ..FarWall::new(mx, mz, half, n, b_y, t_y, code.unwrap_or(wall_flag)) });
                     if c_kind == 2 && li == 0 && hip_slope > 0.0 && hip_high > 0.0 {
                         emit(FarWall::new(mx, mz, half, n, t_y, t_y + hip_high, hip_slope));
                     }
                 }
             }
         }
+    }
+    if let Some(roofs) = roofs {
+        roofs.stood(foot as f32, |a, o| (ox + along[0] * a + back[0] * o, oz + along[1] * a + back[1] * o), [along, back], emit);
     }
     true
 }

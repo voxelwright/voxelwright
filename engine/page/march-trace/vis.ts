@@ -464,6 +464,8 @@ var<private> flatWallT: f32 = 0.0;
 var<private> flatStored: bool = true;
 // Where the ray goes on that met no wall but a cell standing out of one, past its end (farWallHit), and how often it still may.
 var<private> farOver: f32 = 0.0;
+// The side it goes on by.
+var<private> farBy: vec3f = vec3f(0.0);
 var<private> farGoes: u32 = 1u;
 // What a pass that leaves far walls to cs_vis_walls says of this pixel's (0: nothing).
 var<private> farAsk: vec2u = vec2u(0u);
@@ -596,6 +598,7 @@ fn ringTurn(c: vec3i, L: u32, faceN: vec3f) -> f32 {
         let fw = farWallHit(rd, t, cell, level, kind, face);
         if (fw.over > 0.0 && farGoes > 0u) {
           farOver = fw.over;
+          farBy = unpackFace(fw.by);
           doStore = false;
           flatStored = false;
         } else if (fw.packed != 0.0) {
@@ -864,7 +867,7 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
       let out = ((vec3f(hit1.cell - lv.cells) + max(sign(rd), vec3f(0.0))) - q0) / (rd * lv.scale);
       let left = min(out.x, min(out.y, out.z));
       tCur = max(left, farOver) + 0.002 / lv.scale;
-      cameBy = select(faceBits(out == vec3f(left)), faceBits(hit1.n != vec3f(0.0)), farOver > left);
+      cameBy = select(faceBits(out == vec3f(left)), faceBits(farBy != vec3f(0.0)), farOver > left);
       lvlCur = hit1.level;
       segLvl = hit1.level;
       tries = 0u;
@@ -966,7 +969,7 @@ fn cs_vis_walls(@builtin(global_invocation_id) gid: vec3u) {
     let q0 = (g.eye - lv.boxMin) * lv.scale;
     let out = ((vec3f(local) + max(sign(rd), vec3f(0.0))) - q0) / (rd * lv.scale);
     let left = min(out.x, min(out.y, out.z));
-    let came = select(faceBits(out == vec3f(left)), faceBits(n != vec3f(0.0)), farOver > left);
+    let came = select(faceBits(out == vec3f(left)), faceBits(farBy != vec3f(0.0)), farOver > left);
     // The list is as long as an eighth of the picture: they are the edges of towers against the sky.
     ${goPutWgsl('againRW', 'px', '1u + level * 8u + came', 'bitcast<u32>(max(left, farOver) + 0.002 / lv.scale)', 'break;')}
     farGoes = 0u;

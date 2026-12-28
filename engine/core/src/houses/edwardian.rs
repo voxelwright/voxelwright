@@ -80,7 +80,7 @@ fn over_garages(site: &Site) -> Plan {
     }
 }
 
-fn paint(site: &Site) -> Paint {
+pub(super) fn paint(site: &Site) -> Paint {
     // Wall, its trim, the trim's shade, the bays' panels, the shop front.
     let brick = |h, t| kind(BRICK, colour(h, t));
     let wood = |h, t| kind(WOOD, colour(h, t));

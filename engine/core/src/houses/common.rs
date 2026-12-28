@@ -475,6 +475,9 @@ pub struct ShellOpts {
     pub legacy_shell: bool,
 }
 
+/// What a wall on a lot's line is of where no yard is behind it.
+pub const PARTY: Kind = kind(PLASTER, grey(3));
+
 /// Builds the structural shell: outer walls, ground fill/floors, interior plaster, floor slabs, and roof deck.
 pub fn shell(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, steps: &[Hall], opts: ShellOpts) {
     let (w, d) = (plan.w, plan.d);
@@ -503,7 +506,7 @@ pub fn shell(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, steps: &[Hall
     } else {
         // Warm neutral architectural party-wall stucco (never dark prison grey) for non-street lot lines.
         // Shared internal wing-to-wing seams keep `p.body` cladding so multi-wing L/U buildings read seamlessly.
-        let party = kind(PLASTER, grey(3));
+        let party = PARTY;
         let yard = yards::skin(p, site);
         let sides = [
             (FRONT, (0, 0), 0, w, true),
@@ -591,6 +594,14 @@ pub fn legacy_party_coping(b: &mut Builder, plan: &Plan, stone: Kind) {
     }
 }
 
+/// The cap of a flat head in the cells of 20 cm and up, in which the page draws it as thin as it is (`heads`).
+pub fn far_cap(b: &mut Builder, cap: Kind, a: [i16; 2], top: i16, across: i16) {
+    for level in 1..5u8 {
+        let [deep, over] = heads::far_head(level, WALL);
+        b.put(Solid::new(cap, a, [top + over - (4 << level), top + over], [0, deep.min((across / 3).max(WALL))]).seen(1 << level));
+    }
+}
+
 /// The heads of the walls that look on no street: the roof is turned up over them and down, as felt is. (They had caps of
 /// pale stone, on walls of pale plaster, and seen from a hill every roof of the city was hemmed in white teeth.)
 pub fn party_coping(b: &mut Builder, plan: &Plan, felt: Kind) {
@@ -605,8 +616,7 @@ pub fn party_coping(b: &mut Builder, plan: &Plan, felt: Kind) {
         }
         b.at(f32::from(at.0), 0.0, f32::from(at.1), turn, |b| {
             b.put(Solid::new(felt, [0, long], [top - 5, top], [-1, WALL + 1]).fine().seen(NEAREST));
-            b.put(Solid::new(felt, [0, long], [top - 8, top], [0, WALL]).seen(0b10));
-            b.put(Solid::new(felt, [0, long], [top - 16, top], [0, 16]).seen(0b100));
+            far_cap(b, felt, [0, long], top, plan.w.min(plan.d));
         });
     }
 }
@@ -1983,8 +1993,16 @@ pub fn build_roofline(
     let is_cornice_crown = matches!(rl.crown, RoofCrown::HeavyCornice | RoofCrown::Cornice { .. } | RoofCrown::Pediment);
     let emit_wall_crown = |b: &mut Builder, span: [i16; 2], front: bool| {
         match rl.crown {
-            RoofCrown::FlatCoping => flat_coping(b, p, span, top),
-            RoofCrown::SteppedParapet { step } => stepped_parapet(b, p, span, roof, plan.parapet, if front { step } else { 0 }),
+            RoofCrown::FlatCoping => {
+                flat_coping(b, p, span, top);
+                far_cap(b, p.trim, span, top, plan.w.min(plan.d));
+            }
+            RoofCrown::SteppedParapet { step } => {
+                stepped_parapet(b, p, span, roof, plan.parapet, if front { step } else { 0 });
+                if !front || step < 12 || plan.w < 240 {
+                    far_cap(b, DECO_COPING, span, top, plan.w.min(plan.d));
+                }
+            }
             RoofCrown::HeavyCornice => heavy_cornice(b, p, span, top),
             RoofCrown::Pediment => {
                 cornice(b, p, span, top);

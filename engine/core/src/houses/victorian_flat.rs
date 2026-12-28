@@ -16,7 +16,7 @@ use crate::kinds::*;
 const PARLOR_STOREY: i16 = 136;
 const GABLE_PEAK: i16 = 36;
 
-fn paint(site: &Site) -> Paint {
+pub(super) fn paint(site: &Site) -> Paint {
     let wood = |h, t| kind(WOOD, colour(h, t));
     // [clapboard body, bright trim, clapboard groove shade, bay/hood accent, front door]
     let [body, trim, shade, accent, door] = pick_scheme(site, 31, &[

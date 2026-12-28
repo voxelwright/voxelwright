@@ -9,6 +9,8 @@ use crate::kinds::*;
 
 /// A wall that carries: 20 cm. One between rooms: 12.5 cm, the least that holds water at any turn (see `Builder::wall`).
 pub const WALL: i16 = 8;
+/// The coping of a stepped parapet.
+pub const DECO_COPING: Kind = kind(CONCRETE, grey(3));
 pub const PARTITION: i16 = 5;
 /// How far a moulding on a wall's outside is let into it. A cell that holds any of it is told in quarters, and one that
 /// reaches through to the room beside whole ones drew dark slits on the paper there: from here to a wall's other face is more
@@ -1026,7 +1028,7 @@ pub fn grouped_window(b: &mut Builder, p: &Paint, w: i16, h: i16, panes: i16, dr
 pub fn stepped_parapet(b: &mut Builder, p: &Paint, a: [i16; 2], roof: i16, base_h: i16, step_h: i16) {
     let long = a[1] - a[0];
     let top = roof + base_h;
-    let coping = kind(CONCRETE, grey(3));
+    let coping = DECO_COPING;
     // Flush speed-line groove band near parapet top (projecting at most 2 q).
     b.put(Solid::new(p.trim, a, [top - 10, top - 7], [-2, INTO]).fine().seen(0b111));
     b.put(Solid::new(p.shade, a, [top - 7, top - 5], [-1, INTO]).fine().seen(0b11));

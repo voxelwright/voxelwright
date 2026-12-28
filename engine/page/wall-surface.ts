@@ -23,8 +23,10 @@ export const WALLS_ON = new URLSearchParams(globalThis.location?.search ?? '').g
 export const FAR_WALL_WORDS = 294912
 export const FAR_WALL_BIN = 64
 export const FAR_WALL_SIDE = 160
-export const FAR_WALL_PLANE = 9
+export const FAR_WALL_PLANE = 11
 export const FAR_WALL_SLOTS = 32
+/** From this on the last word of a plane tells a machine on a roof, and no wall (core/src/houses/heads.rs `HeadSort`). */
+const HEAD_MACHINE = 2 << 17
 export const FAR_WALL_AT = WALL_AT + WALL_WORDS
 /** `?farwalls=0` draws the coarser levels' voxel steps, for A/B at one camera. */
 export const FAR_WALLS_ON = new URLSearchParams(globalThis.location?.search ?? '').get('farwalls') !== '0'
@@ -250,7 +252,8 @@ fn panePlane(rd: vec3f, t: f32, n: vec3f) -> vec3f {
       var fBest = 6.0;
       for (var i = 0u; i < count; i++) {
         let k = planes + u32(roadField[first + i]) * ${FAR_WALL_PLANE}u;
-        if (roadField[k + 7u] > 0.0) { continue; }
+        // (A slope, or a machine on a roof.)
+        if (roadField[k + 7u] > 0.0 || roadField[k + 10u] >= ${HEAD_MACHINE}.0) { continue; }
         let own = vec2f(roadField[k + 3u], roadField[k + 4u]);
         let away = p.xz - vec2f(roadField[k], roadField[k + 1u]);
         let past = abs(dot(away, vec2f(own.y, -own.x))) - roadField[k + 2u];
@@ -275,15 +278,16 @@ fn wallBits(metaValue: f32) -> u32 {
  * Far outer wall and roof plane projection for levels 1..5 (#2580). Included alongside `WALL_SURFACE` in `march-trace/vis.ts`.
  * - Vertical walls (`slope <= 0`): slides the primary hit to the building's exact plane, adopts its normal (full shade bits ->
  *   no level-0 belt/cornice contact shade), and re-samples the outermost wall cell so window edges and floor bands stay straight.
- * - Clean flat parapets (`slope == 0`): projects protruding `+Y` roof teeth onto the wall plane and clamps recessed vertical hits
- *   at the parapet cap (`face = 3u`), ending turned flat roofs on one straight parapet line.
+ * - The heads of flat roofs' walls and the larger machines (#2840): thin boxes, met exactly whatever cells they are made of
+ *   (`headHit`). A look that misses the box goes on past its cells.
  * - Pitched roof slopes (`slope > 0`): projects roof covering hits onto the exact 3D slope plane with packed 3D normal (`packed < 0`),
  *   falling back to the plane's normal at silhouettes while leaving dormers, chimneys and hatches as cells.
  * Single-exit for Metal AGX compile hygiene.
  */
 export const FAR_WALL_SURFACE = /* wgsl */ `
 // \`over\`: 0, or how far along the ray it goes on, having met a cell that stands out of its wall where the wall itself is no more.
-struct FarWallRes { t: f32, packed: f32, cell: vec3i, kind: u32, face: u32, over: f32 }
+// \`by\` is then the side it goes on by.
+struct FarWallRes { t: f32, packed: f32, cell: vec3i, kind: u32, face: u32, over: f32, by: u32 }
 // Whether a wall ends in a cornice or an eave, and no flat edge: -1, or the lowest bit of the number that also says where its
 // uprights stand (core/src/houses/general.rs \`Bars::code\`: under -3).
 fn wallCrowned(slope: f32) -> bool { return slope == -1.0 || (slope < -3.5 && (u32(-slope) & 1u) != 0u); }
@@ -374,7 +378,9 @@ fn frontLine(at: u32, slope: f32, base: f32, top: f32, u: f32, y: f32, way: f32,
 // further in, and higher: just under the top some of them are met and some are passed over, and the edge was a saw. All of it
 // ends where none is passed over.
 fn wallHead(k: u32, rd: vec3f, toward: f32, cellDm: f32) -> f32 {
-  // (In cells of 80 cm a roof has no parapet: 1 m of most.)
+  // (The page knows the head of this one: no cell of it ends the wall lower than it is.)
+  if (roadField[k + 10u] != 0.0) { return roadField[k + 6u]; }
+  // (Of the others none in cells of 80 cm has a parapet: 1 m of most.)
   let top = roadField[k + 6u] - select(0.0, 10.0, cellDm > 7.0);
   let inner = 0.5 * (abs(roadField[k + 3u]) + abs(roadField[k + 4u])) * cellDm;
   return min(top, round(top / cellDm) * cellDm - inner * min(rd.y / toward, 16.0));
@@ -386,8 +392,10 @@ fn wallEnds(q: vec3f, k: u32, past: bool, above: bool, cellDm: f32, level: u32) 
   let tang = vec2f(n.y, -n.x);
   let mid = vec2f(roadField[k], roadField[k + 1u]);
   let u = dot(q.xz - mid, tang);
+  // (The cells of a head stand up to a cell over it.)
+  let clear = select(1.0, 1.6, roadField[k + 10u] != 0.0) * cellDm;
   let far = select(u, sign(u) * max(abs(u), roadField[k + 2u] + cellDm), past);
-  let y = select(q.y, max(q.y, roadField[k + 6u] + cellDm), above);
+  let y = select(q.y, max(q.y, roadField[k + 6u] + clear), above);
   let at = mid + tang * far - n * 0.5 * cellDm;
   let corner = vec2f(roadField[${FAR_WALL_AT}], roadField[${FAR_WALL_AT + 1}]);
   let anchor = vec2f(g.fog.w, g.fogTint.a) / ROAD_UNIT;
@@ -395,8 +403,119 @@ fn wallEnds(q: vec3f, k: u32, past: bool, above: bool, cellDm: f32, level: u32) 
   let c = vec3i(floor((here - lv.boxMin) * lv.scale));
   return any(c < vec3i(0)) || any(c >= vec3i(lv.boxSize)) || kindExactAt(c, level) == 0u;
 }
+// The head of a wall is a thin box: from its outer plane \`thick\` in, from the deck to the top. So is a machine on a roof. In cells
+// of 20 cm and up a turned one is a row of teeth, so its cells only say that it is there: \`at\` is how far on from the hit the look
+// meets the nearest such box (1e9: none), \`on\` how far on it is past the cells of the one that the hit is of, or 0 where it is of none.
+// Where it comes down beside the head's inner side, on cells of the wall or on none, \`floor\` is what the deck is of, \`cell\` one of its
+// cells and \`down\` how far on it is.
+struct HeadRes { at: f32, n: vec3f, kind: u32, cell: vec3i, on: f32, by: u32, floor: u32, down: f32 }
+fn headKind(code: u32) -> u32 { return (code & 15u) | ((code >> 4u) << 8u); }
+fn headHit(rd: vec3f, p: vec3f, cell: vec3i, level: u32, kind: u32, face: u32, first: u32, count: u32, planes: u32, corner: vec2i) -> HeadRes {
+  var res = HeadRes(1e9, vec3f(0.0), 0u, cell, 0.0, 0u, 0u, 1e9);
+  let lv = g.level[level];
+  let c = 1.0 / (lv.scale * ROAD_UNIT);
+  let mid = vec3f((vec2f(cell.xz) + 0.5) * c - vec2f(corner), (f32(cell.y) + 0.5) * c);
+  var won = 0u;
+  var own = 0u;
+  var aside = vec2f(0.0);
+  var under = false;
+  for (var i = 0u; i < count; i++) {
+    let k = planes + u32(roadField[first + i]) * ${FAR_WALL_PLANE}u;
+    let told = u32(roadField[k + 10u]);
+    if (told == 0u) { continue; }
+    let top = roadField[k + 6u];
+    let deck = top - f32((told >> 7u) & 1023u) * 0.25;
+    // A deck is as high as its cells are: from there on up is the head.
+    let low = (floor(deck / c - 0.499) + 1.0) * c;
+    if (mid.z < low - 1.5 * c || mid.z > top + 1.5 * c) { continue; }
+    let thick = f32(told & 127u) * 0.25;
+    let sort = told >> 17u;
+    let n = vec2f(roadField[k + 3u], roadField[k + 4u]);
+    let tang = vec2f(n.y, -n.x);
+    let half = roadField[k + 2u];
+    let base = vec2f(roadField[k], roadField[k + 1u]);
+    // Out of the plane, up, and along it.
+    let a = vec3f(dot(p.xz - base, n), p.y, dot(p.xz - base, tang));
+    let m = vec3f(dot(mid.xy - base, n), mid.z, dot(mid.xy - base, tang));
+    var d = vec3f(dot(rd.xz, n), rd.y, dot(rd.xz, tang));
+    d = select(d, vec3f(1e-5), abs(d) < vec3f(1e-5));
+    let deep = select(max(thick, c), thick, sort == 2u);
+    let kinds = u32(roadField[k + 9u]);
+    let isKind = (kind & 0xff0fu) == headKind(kinds & 4095u) || (kind & 0xff0fu) == headKind(kinds >> 12u);
+    // Whether the cell met is one the head is made of.
+    let isOf = isKind && m.x > -deep - 0.1 && m.x < 0.1 && m.y > low && m.y < top + 0.55 * c
+      && abs(m.z) < half + select(1.5 * c, 0.1, sort == 2u);
+    if (isOf) {
+      // On past all of them, or down to the deck.
+      let far = max(half, abs(m.z)) + 0.72 * c;
+      let e = (select(vec3f(-deep - 0.72 * c, low, -far), vec3f(0.72 * c, top + 1.05 * c, far), d > vec3f(0.0)) - a) / d;
+      let on = min(e.x, min(e.y, e.z));
+      if (on > res.on) {
+        res.on = on;
+        res.by = select(select(select(5u, 6u, rd.z > 0.0), select(1u, 2u, rd.x > 0.0), abs(rd.x) > abs(rd.z)), select(3u, 4u, d.y > 0.0), on == e.y);
+      }
+    }
+    let down = (low - a.y) / d.y;
+    let foot = a + d * down;
+    if (sort != 2u && d.y < 0.0 && foot.x > -deep - 0.72 * c && foot.x < -thick && abs(foot.z) < half) {
+      aside -= n * (1.25 * c + deep + foot.x);
+      res.down = down;
+      under = under || (face == 3u && isKind && abs(down * d.y) < 0.1 * c);
+    }
+    let lo = (vec3f(-thick, low, -half - 0.02) - a) / d;
+    let hi = (vec3f(0.0, top, half + 0.02) - a) / d;
+    let near = min(lo, hi);
+    let s = max(near.x, max(near.y, near.z));
+    let end = max(lo, hi);
+    // (Not one the look came through long ago, and never from under it.)
+    if (s >= min(end.x, min(end.y, end.z)) || s >= res.at || s < -8.0 * c || (s == near.y && d.y > 0.0)) { continue; }
+    let q = a + d * s;
+    // (What the front of a screen is of the cells say, and so they do of the wall under the head.)
+    if (s == near.x && d.x < 0.0 && (sort == 1u || q.y < deck)) { continue; }
+    res.at = s;
+    res.n = select(select(vec3f(tang.x, 0.0, tang.y) * -sign(d.z), vec3f(n.x, 0.0, n.y) * -sign(d.x), s == near.x), vec3f(0.0, 1.0, 0.0), s == near.y);
+    // A cap of 7 cm is as much of its sides, and a machine stands on a curb of 20.
+    let isCap = select(q.y > top - 0.75, q.y > deck + 2.0, sort == 2u) || s == near.y;
+    res.kind = headKind(select(kinds >> 12u, kinds & 4095u, isCap));
+    won = k;
+    own = select(0u, k, isOf);
+  }
+  if (won == 0u || res.at > max(res.on, 0.02)) {
+    res.at = 1e9;
+  } else if (own != won) {
+    // It met another's cell, or came through between two of these: it is there if one of its own is, across it here.
+    let n = vec2f(roadField[won + 3u], roadField[won + 4u]);
+    let told = u32(roadField[won + 10u]);
+    let thick = f32(told & 127u) * 0.25;
+    var q = p + rd * res.at;
+    // (A machine is as high as the middles of its cells: its top row may have none.)
+    if ((told >> 17u) == 2u) { q.y = min(q.y, roadField[won + 6u] - 0.52 * c); }
+    let o = dot(q.xz - vec2f(roadField[won], roadField[won + 1u]), n);
+    let into = n * (-0.5 * select(max(thick, c), thick, (told >> 17u) == 2u) - o);
+    let axis = select(vec2f(0.0, c), vec2f(c, 0.0), abs(n.x) >= abs(n.y));
+    var live = false;
+    for (var i = 0; i < 3 && !live; i++) {
+      let at = vec3f(q.x + into.x, q.y, q.z + into.y) + vec3f(axis.x, 0.0, axis.y) * f32(select(1 - 2 * (i & 1), 0, i == 0));
+      let there = vec3i(floor(vec3f(at.x + f32(corner.x), at.y, at.z + f32(corner.y)) / c)) - lv.cells;
+      if (all(there >= vec3i(0)) && all(there < vec3i(lv.boxSize)) && kindExactAt(there, level) != 0u) {
+        live = true;
+        res.cell = there + lv.cells;
+      }
+    }
+    if (!live) { res.at = 1e9; }
+  }
+  if (res.at > 1e8 && res.down < 1e8 && (under || (res.on > 0.0 && res.by == 3u && abs(res.on - res.down) < 0.1 * c))) {
+    let q = p + rd * res.down;
+    let there = vec3i(floor(vec3f(q.x + aside.x + f32(corner.x), q.y - 0.5 * c, q.z + aside.y + f32(corner.y)) / c)) - lv.cells;
+    if (all(there >= vec3i(0)) && all(there < vec3i(lv.boxSize))) {
+      let live = kindExactAt(there, level);
+      if ((live & 80u) == 0u && (live & 15u) >= 7u) { res.floor = live; res.cell = there + lv.cells; }
+    }
+  }
+  return res;
+}
 fn farWallHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) -> FarWallRes {
-  var res = FarWallRes(t, 0.0, cell, kind, face, 0.0);
+  var res = FarWallRes(t, 0.0, cell, kind, face, 0.0, face);
   let stuff = kind & 15u;
   let wallKind = (stuff >= 7u && stuff <= 12u) || stuff == 14u;
   let onSide = face != 0u && face != 3u && face != 4u;
@@ -425,6 +544,7 @@ fn farWallHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) 
         let faceN3 = unpackFace(face);
         let faceN = faceN3.xz;
         let isRoofMat = stuff == 14u || stuff == 8u;
+        let head = headHit(rd, p, cell, level, kind, face, first, count, planes, corner);
         var bestWall = 1e9;
         var shiftWall = 0.0;
         var bestWallPast = 0.0;
@@ -437,6 +557,8 @@ fn farWallHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) 
         for (var i = 0u; i < count; i++) {
           let k = planes + u32(roadField[first + i]) * ${FAR_WALL_PLANE}u;
           let pSlope = roadField[k + 7u];
+          let pHead = roadField[k + 10u];
+          if (pHead >= ${HEAD_MACHINE}.0) { continue; }
           if (pSlope > 0.0) {
             if (!isRoofMat) { continue; }
             let wantStuff = select(14u, 8u, pSlope >= 50.0);
@@ -480,7 +602,7 @@ fn farWallHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) 
             if (wallCrowned(pSlope) && !ledge) { continue; }
             if (p.y > pTop + 1.55 * cellDm || p.y < roadField[k + 5u] + cellDm) { continue; }
             let n = vec2f(roadField[k + 3u], roadField[k + 4u]);
-            if (abs(n.x) < 0.001 || abs(n.y) < 0.001) { continue; }
+            if (pHead == 0.0 && (abs(n.x) < 0.001 || abs(n.y) < 0.001)) { continue; }
             let toward = -dot(rd.xz, n);
             if (toward < 0.015) { continue; }
             let pMid = vec2f(roadField[k], roadField[k + 1u]);
@@ -491,6 +613,8 @@ fn farWallHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) 
             let tang = vec2f(n.y, -n.x);
             if (abs(dot(awayHit, tang)) > halfLen + 0.75 * cellDm) { continue; }
             let slide = outHit / toward;
+            // (Over its head there is nothing of it.)
+            if (pHead != 0.0 && (rd.y <= 0.0 || wallCrowned(pSlope)) && p.y + rd.y * slide > roadField[k + 6u]) { continue; }
             let ahead = p.xz + rd.xz * slide - pMid;
             let past = max(abs(dot(ahead, tang)) - halfLen - 0.05 * cellDm, 0.0);
             let above = select(max(p.y + rd.y * slide - wallHead(k, rd, toward, cellDm), 0.0), 0.0, rd.y <= 0.0 || wallCrowned(pSlope));
@@ -501,7 +625,7 @@ fn farWallHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) 
             let lean = dot(faceN, n);
             let toward = -dot(rd.xz, n);
             // (A wall that runs with the cells is as flat as they are, but for lines the page has to draw.)
-            if (toward < 0.015 || lean < 0.01 || (lean > 0.9995 && roadField[k + 8u] == 0.0)) { continue; }
+            if (toward < 0.015 || lean < 0.01 || (lean > 0.9995 && roadField[k + 8u] == 0.0 && pHead == 0.0)) { continue; }
             if (cellY < roadField[k + 5u] - cellDm || cellY > roadField[k + 6u] + cellDm) { continue; }
             let pMid = vec2f(roadField[k], roadField[k + 1u]);
             let away = middle - pMid;
@@ -513,6 +637,8 @@ fn farWallHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) 
             let tang = vec2f(n.y, -n.x);
             if (abs(dot(away, tang)) > halfLen + 0.75 * cellDm) { continue; }
             let slide = dot(p.xz - pMid, n) / toward;
+            // (Over its head there is nothing of it.)
+            if (pHead != 0.0 && (rd.y <= 0.0 || wallCrowned(pSlope)) && p.y + rd.y * slide > roadField[k + 6u]) { continue; }
             let ahead = p.xz + rd.xz * slide - pMid;
             let past = max(abs(dot(ahead, tang)) - halfLen - 0.05 * cellDm, 0.0);
             let above = select(max(p.y + rd.y * slide - wallHead(k, rd, toward, cellDm), 0.0), 0.0, rd.y <= 0.0 || wallCrowned(pSlope));
@@ -523,7 +649,20 @@ fn farWallHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) 
             if (cost < bestWall) { bestWall = cost; shiftWall = slide; bestWallPast = past; bestWallOver = above; wonWall = k; }
           }
         }
-        if (wonRoof != 0u && (wonWall == 0u || bestRoof <= bestWall)) {
+        let wallAhead = wonWall != 0u && bestWallPast <= 0.35 * cellDm && bestWallOver == 0.0;
+        if (head.on > 0.0) {
+          // (Unless one of these is met first.)
+          res.over = t + head.on * ROAD_UNIT;
+          res.by = head.by;
+        }
+        if (head.at < 1e8 && t + head.at * ROAD_UNIT >= 0.05 && (!wallAhead || head.at <= shiftWall + 0.05)) {
+          let turn = u32(round(atan2(head.n.x, head.n.z) * ${(4096 / (2 * Math.PI)).toFixed(6)} + 4096.0)) & 4095u;
+          let up = head.n.y > 0.5;
+          let side = select(select(6u, 5u, head.n.z > 0.0), select(2u, 1u, head.n.x > 0.0), abs(head.n.x) >= abs(head.n.z));
+          res = FarWallRes(t + head.at * ROAD_UNIT, select(f32(1u + turn + (31u << 12u) + (63u << 17u)), -f32(1u + (1023u << 12u)), up), head.cell, head.kind, select(side, 3u, up), 0.0, face);
+        } else if (head.floor != 0u && t + head.down * ROAD_UNIT >= 0.05 && (!wallAhead || head.down <= shiftWall)) {
+          res = FarWallRes(t + head.down * ROAD_UNIT, -f32(1u + (1023u << 12u)), head.cell, head.floor, 3u, 0.0, 3u);
+        } else if (wonRoof != 0u && (wonWall == 0u || bestRoof <= bestWall)) {
           let pSlope = roadField[wonRoof + 7u];
           let m = select(pSlope, pSlope - 100.0, pSlope >= 50.0);
           let n = vec2f(roadField[wonRoof + 3u], roadField[wonRoof + 4u]);
@@ -533,13 +672,13 @@ fn farWallHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) 
           let packedRoof = -f32(1u + turn + (ny10 << 12u));
           let canSlide = bestRoofPast <= 0.45 * cellDm && abs(shiftRoof) <= 6.0 * cellDm && t + shiftRoof * ROAD_UNIT >= 0.05;
           let newT = select(t, t + shiftRoof * ROAD_UNIT, canSlide);
-          res = FarWallRes(newT, packedRoof, cell, kind, face, 0.0);
+          res = FarWallRes(newT, packedRoof, cell, kind, face, 0.0, face);
         } else if (wonWall != 0u && !(face == 3u) && (bestWallPast > 0.0 || bestWallOver > 0.0) && abs(shiftWall) <= 64.0 * cellDm
             && wallEnds(p + rd * shiftWall, wonWall, bestWallPast > 0.0, bestWallOver > 0.0, cellDm, level)) {
           // It goes past the end of the wall, or over its top: what it met is a corner of a cell that stands out of the wall there,
           // and a tower's edges were saws against the sky.
           let rise = select(0.0, (roadField[wonWall + 6u] - p.y) / max(rd.y, 1e-3), bestWallOver > 0.0);
-          res.over = t + max(max(shiftWall, rise), 0.0) * ROAD_UNIT;
+          res.over = max(res.over, t + max(max(shiftWall, rise), 0.0) * ROAD_UNIT);
         } else if (wonWall != 0u && bestWallPast <= 0.35 * cellDm && abs(shiftWall) <= select(16.0, 64.0, roadField[wonWall + 8u] > 0.0) * cellDm && t + shiftWall * ROAD_UNIT >= 0.05) {
           let n = vec2f(roadField[wonWall + 3u], roadField[wonWall + 4u]);
           let tang = vec2f(n.y, -n.x);
@@ -571,7 +710,7 @@ fn farWallHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) 
                 }
                 let liveStuff = live & 15u;
                 if (live != 0u && (live & 80u) == 0u && ((liveStuff >= 7u && liveStuff <= 12u) || liveStuff == 14u || liveStuff == 15u)) {
-                  res = FarWallRes(t + shiftTop * ROAD_UNIT, 0.0, cTop + lv.cells, live, 3u, 0.0);
+                  res = FarWallRes(t + shiftTop * ROAD_UNIT, 0.0, cTop + lv.cells, live, 3u, 0.0, face);
                 }
               }
             }
@@ -634,7 +773,7 @@ fn farWallHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) 
                 let turn = u32(round(atan2(own.x, own.y) * ${(4096 / (2 * Math.PI)).toFixed(6)} + 4096.0)) & 4095u;
                 let ownFace = select(select(6u, 5u, own.y > 0.0), select(2u, 1u, own.x > 0.0), abs(own.x) >= abs(own.y));
                 res = FarWallRes(t + (shiftWall - line.out / toward) * ROAD_UNIT, f32(1u + turn + (31u << 12u) + (63u << 17u)), cLocal + lv.cells,
-                  select(live, line.kind, line.kind != 0u), select(face, ownFace, onTop || line.side != 0.0), 0.0);
+                  select(live, line.kind, line.kind != 0u), select(face, ownFace, onTop || line.side != 0.0), 0.0, face);
               }
             }
           }
