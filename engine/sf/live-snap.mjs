@@ -151,6 +151,9 @@ async function captureShots(page, shots, { outDir, defaultHour = 11, defaultRain
     await page.evaluate(({ x, y, z, yaw, pitch, fov, hour, rain, fog, groundEye }) => {
       const e = globalThis.engine
       e.scale = 0.25
+      globalThis.__vwSnapJumped = performance.now()
+      globalThis.__vwSnapAsked = false
+      globalThis.__vwSnapReadySince = 0
       if (e.me?.on) e.me.walk(false)
       if (e.street) e.street.enabled = false
       e.off?.add?.('people')
@@ -170,6 +173,11 @@ async function captureShots(page, shots, { outDir, defaultHour = 11, defaultRain
     const settled = await page.waitForFunction(() => {
       const e = globalThis.engine, s = e?.world?.stats
       if (!s) return false
+      // The world hears of a jump a few frames late: until it has asked for something, or has had time to, it is still
+      // content with the last place and draws this one from its coarse cells.
+      const quiet = s.wanted === 0 && s.stale === 0
+      if (!quiet) globalThis.__vwSnapAsked = true
+      if (!globalThis.__vwSnapAsked && performance.now() - globalThis.__vwSnapJumped < 3000) return false
       const ok = s.wanted === 0 && s.stale === 0 && s.ready > 0 && !e.settling && e.march.sun.undrawn === 0 && e.march.sun.spoiled === 0
       const now = performance.now()
       if (!ok) { globalThis.__vwSnapReadySince = 0; return false }
@@ -178,16 +186,18 @@ async function captureShots(page, shots, { outDir, defaultHour = 11, defaultRain
     }, null, { timeout: target.timeoutMs }).then(() => true).catch(() => false)
 
     // Switch back to native scale=1 and let TAA + GI + ReSTIR + sun settle cleanly for `settleFrames` frames.
-    await page.evaluate(async (frames) => {
+    await page.evaluate(async ({ frames, fov }) => {
       const e = globalThis.engine
       e.scale = 1
+      // (The page sets its own once it has started, over that of the first shot.)
+      if (fov !== null && Number.isFinite(fov)) e.fov = fov
       e.taa?.reset?.()
       e.gi?.reset?.()
       e.restir?.reset?.()
       for (let k = 0; k < frames; k++) {
         await new Promise((r) => requestAnimationFrame(() => r()))
       }
-    }, target.settleFrames)
+    }, { frames: target.settleFrames, fov: target.fov })
 
     const buf = await shotBuffer(page, { requireCanvas: true })
     writeFileSync(outFile, buf)
@@ -474,6 +484,8 @@ async function runClientOrStandalone() {
     await mirrorPage(context)
     const page = await context.newPage()
     page.on('pageerror', (e) => console.error('live-snap pageerror:', e.message.slice(0, 300)))
+    // Without this a shader that does not compile said only that the page failed.
+    page.on('console', (m) => { if (m.type() === 'error') console.error('live-snap console:', m.text().slice(0, 1200)) })
     const t0 = Date.now()
     await page.goto(bootUrl)
     await waitPageBoot(page)
