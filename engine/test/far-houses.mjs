@@ -19,6 +19,7 @@ import { BANDS, SIZE, extent, measure, packFaces, readFaces, sizeOf, wayOf } fro
 import { NUMBER } from '../sf/far/delta.mjs'
 import { HOUSE_FACE_ID, HOUSES_SORT, bakeHouseFar, resolveRelease } from '../sf/far/houses.mjs'
 import { LOW_CELL } from '../sf/far/houses-tile.mjs'
+import { farWhole } from '../page/far.ts'
 import { HOUSE_BYTES, encodeHouses, give, openCore, readHouseSection } from '../sf/houses.mjs'
 import { placeRulesBin } from '../sf/place-rules.mjs'
 
@@ -29,6 +30,17 @@ const arg = (name, fallback = null) => {
   const i = process.argv.indexOf(`--${name}`)
   return i >= 0 && process.argv[i + 1] && !process.argv[i + 1].startsWith('--') ? process.argv[i + 1] : fallback
 }
+// The far painted a generated roof of light gravel a third as light as the same roof's cells, and its panes a mid blue-grey:
+// the corrections the photographed city's faces take. A city's roofs all went dark along one line, 500 m out.
+{
+  const page = readFileSync(new URL('../page/far.ts', import.meta.url), 'utf8')
+  const layers = [...new Set([...readFileSync(new URL('../sf/far/houses-tile.mjs', import.meta.url), 'utf8').matchAll(/'(house[a-z-]*)'/g)].map((m) => m[1]))]
+  const paints = [...page.matchAll(/select\(farPaint\([^;]*;/g)].map((m) => m[0])
+  check(layers.includes('house') && layers.includes('house-far') && layers.every((l) => farWhole(l) >= 3) && ['far', 'near', 'solid'].every((l) => farWhole(l) === 0)
+    && paints.length === 2 && /generated\);/.test(paints[0]) && /b\.whole >= 3u\);/.test(paints[1]) && page.includes('let generated = b.whole >= 3u;'),
+    `every layer of generated buildings (${layers.join(', ')}) is painted from afar as its cells are`)
+}
+
 const wasmPath = new URL('../page/core.wasm', import.meta.url).pathname
 
 const STYLES = [

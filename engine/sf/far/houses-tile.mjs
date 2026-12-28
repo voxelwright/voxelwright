@@ -1000,8 +1000,8 @@ function bakeLowBucketsForTile(tk, lowHouses) {
       const band = BANDS.findIndex((least) => sz >= least)
       perBand[band].push([f, sz, wayOf(rawFaces[o + 2])])
     }
-    // Use `layer: 'house-far'` so `far.ts` assigns `b.whole = 0` (release procedural-window night gain 2.4 -> 1.5 and
-    // daytime `farPane`/`farSliver`) while keeping generated low-house sections distinct from surveyed `layer: 'far'`.
+    // Use `layer: 'house-far'` so `far.ts` assigns `b.whole = 4` (its cells' own paint by day, `farPane`/`farSliver`, and the
+    // release's procedural-window night gain 2.4 -> 1.5) while keeping generated low-house sections distinct from surveyed `layer: 'far'`.
     const frame = {
       layer: 'house-far',
       pos: [round2(posX), 0, round2(posZ)],
