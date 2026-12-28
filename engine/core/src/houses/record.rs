@@ -1034,10 +1034,9 @@ impl Site {
         [dx * c + dz * s, dz * c - dx * s]
     }
 
-    /// Whether this building brings no shop of its own and lets its street floor to directory shops.
-    /// Matches [`super::House::let_out`] without building the house.
+    /// Whether `houses::make` dispatches this record to the general plan (`general::house`).
     #[inline]
-    pub const fn let_out(&self) -> bool {
+    pub const fn uses_general_plan(&self) -> bool {
         self.form.is_some()
             || !matches!(
                 self.house_style(),
@@ -1046,6 +1045,17 @@ impl Site {
                     | HouseStyle::StuccoApartment
                     | HouseStyle::VictorianFlat
                     | HouseStyle::ModernFlat
+            )
+    }
+
+    /// Whether this building brings no shop of its own and lets its street floor to directory shops.
+    /// Matches [`super::House::let_out`] without building the house.
+    #[inline]
+    pub const fn let_out(&self) -> bool {
+        self.uses_general_plan()
+            && matches!(
+                super::towers::ground_for(self.house_style(), self.house_trade()),
+                super::towers::Ground::Shops
             )
     }
 
@@ -1067,7 +1077,7 @@ impl Site {
         let (mut lo_o, mut hi_o) = (0i32, i32::from(self.depth));
         let (lo_y, hi_y);
 
-        if self.let_out() {
+        if self.uses_general_plan() {
             let mut min_g_cm = i32::MAX;
             let mut max_top_q = 0i32;
             if let Some(form) = &self.form {

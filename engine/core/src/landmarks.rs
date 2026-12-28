@@ -2184,7 +2184,7 @@ pub fn is_coated(id: u32) -> bool {
     if id < HOUSES {
         return false;
     }
-    if !REGISTRY.with(|r| r.borrow().houses.let_out(id)) {
+    if !REGISTRY.with(|r| r.borrow().houses.uses_general_plan(id)) {
         return false;
     }
     with_house(id, |h| h.glass != 0).unwrap_or(false)
@@ -2194,7 +2194,7 @@ pub fn is_coated(id: u32) -> bool {
 /// lowest side. The clear glass of a shop or a lobby has no tint, and is told its wall alone. `axis` is which way `u` runs in the world.
 pub fn coats(id: u32, (u, w): (f32, f32), axis: [f32; 2], s_m: f32, up: f32) -> [u16; 64] {
     let mut out = [0; 64];
-    if id < HOUSES || !REGISTRY.with(|r| r.borrow().houses.let_out(id)) {
+    if id < HOUSES || !REGISTRY.with(|r| r.borrow().houses.uses_general_plan(id)) {
         return out;
     }
     with_house(id, |house| {

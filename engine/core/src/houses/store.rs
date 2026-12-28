@@ -18,6 +18,7 @@ pub const DEFAULT_BUDGET_BYTES: usize = 24 << 20;
 const FLAG_LET_OUT: u8 = 1 << 0;
 const FLAG_FITTINGS_REGISTERED: u8 = 1 << 1;
 const FLAG_FAILED: u8 = 1 << 2;
+const FLAG_GENERAL_PLAN: u8 = 1 << 3;
 const NONE_SLOT: u32 = u32::MAX;
 
 struct HouseRecord {
@@ -31,6 +32,11 @@ impl HouseRecord {
     #[inline]
     fn let_out(&self) -> bool {
         self.flags & FLAG_LET_OUT != 0
+    }
+
+    #[inline]
+    fn uses_general_plan(&self) -> bool {
+        self.flags & FLAG_GENERAL_PLAN != 0
     }
 
     #[inline]
@@ -231,13 +237,15 @@ impl HouseStore {
             let origin = site.origin();
             let reach = site.conservative_reach(origin, active_tuning);
             let let_out = site.let_out();
+            let general_plan = site.uses_general_plan();
             let wing_idx = {
                 let entry = key_counts.entry(site.key).or_insert(0);
                 let cur = *entry;
                 *entry = entry.saturating_add(1);
                 cur
             };
-            let flags = if let_out { FLAG_LET_OUT } else { 0 };
+            let flags = (if let_out { FLAG_LET_OUT } else { 0 })
+                | (if general_plan { FLAG_GENERAL_PLAN } else { 0 });
             self.entries.push(HouseRecord {
                 site: site.clone(),
                 wing_idx,
@@ -303,6 +311,11 @@ impl HouseStore {
     }
 
     #[inline]
+    pub(crate) fn uses_general_plan(&self, id: u32) -> bool {
+        self.idx_of(id).is_some_and(|idx| self.entries[idx].uses_general_plan())
+    }
+
+    #[inline]
     pub(crate) fn lot_sig(&self) -> u64 {
         self.lot_sig
     }
@@ -313,12 +326,12 @@ impl HouseStore {
         self.entries[idx].site.in_lot(self.origins[idx], u, w)
     }
 
-    /// Fast pre-check before building for `apron_cap_at`: general/formed buildings and interior columns never have an apron cap.
+    /// Fast pre-check before building for `apron_cap_at`: general-plan buildings (`outline.is_some()`) and interior columns never have an apron cap.
     #[inline]
     pub(crate) fn may_have_apron(&self, id: u32, u: f32, w: f32) -> bool {
         let Some(idx) = self.idx_of(id) else { return false };
         let rec = &self.entries[idx];
-        if rec.let_out() || rec.site.form.is_some() {
+        if rec.uses_general_plan() {
             return false;
         }
         if (rec.site.streets & !rec.site.extras.wing_seams) == 0 {

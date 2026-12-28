@@ -656,3 +656,81 @@ fn three_adjacent_lots_do_not_crowd_out_solid_third_house() {
     crate::fittings::clear();
 }
 
+/// Item 2 regression: `Site::let_out` must match `House::let_out` across all styles, trades,
+/// and form presence — including formed homes `(0, 1)`, `(0, 4)` and workshops `(11, 0)` —
+/// without panicking in `HouseStore`, while general-plan homes/workshops keep `is_coated`/`coats`.
+#[test]
+fn let_out_matches_built_house_and_general_plan_keeps_glazing() {
+    reset();
+    crate::fittings::clear();
+    let sample_form = synthetic_tower(0).form.clone().unwrap();
+
+    // Reviewer's exact failing cases: formed (style, trade) = (0, 1), (0, 4), (11, 0).
+    let mut formed_sites = Vec::new();
+    for (idx, &(style, trade)) in [(0u8, 1u8), (0, 4), (11, 0), (5, 1), (5, 4), (11, 2)].iter().enumerate() {
+        let mut s = Site::level([(10_000 + idx as i32 * 500) * 10, 10_000 * 10], 0, 200);
+        s.key = 9000 + idx as u64;
+        s.width = 1500;
+        s.depth = 1300;
+        s.style = style;
+        s.trade = trade;
+        s.form = Some(sample_form.clone());
+        let built = houses::make(&s);
+        assert_eq!(
+            s.let_out(),
+            built.let_out,
+            "Site::let_out mismatch for formed (style={style}, trade={trade})"
+        );
+        formed_sites.push(s);
+    }
+
+    // All 12 styles x 5 trades, plain and formed.
+    for &style in &HouseStyle::ALL {
+        for &trade in &houses::HouseTrade::ALL {
+            for with_form in [false, true] {
+                let mut s = Site::level([1000, 1000], 0, 200);
+                s.style = style as u8;
+                s.trade = trade as u8;
+                if with_form {
+                    s.width = 1500;
+                    s.depth = 1300;
+                    s.form = Some(sample_form.clone());
+                }
+                let built = houses::make(&s);
+                assert_eq!(
+                    s.let_out(),
+                    built.let_out,
+                    "Site::let_out mismatch for style={style:?} trade={trade:?} form={with_form}"
+                );
+            }
+        }
+    }
+
+    // Load the formed homes/workshops through HouseStore: must not panic on build and must keep glazing.
+    let placed = landmarks::raise(&formed_sites);
+    for (i, &(id, ..)) in placed.iter().enumerate() {
+        let built = houses::make(&formed_sites[i]);
+        assert_eq!(landmarks::house_let_out(id), built.let_out);
+        let _ = landmarks::kind_at_world(id, 15.0, 10.0, 10.0, 15.0, 0.1, [1.0, 0.0]);
+        assert_eq!(
+            landmarks::is_coated(id),
+            built.glass != 0,
+            "general-plan building {i} (style={}, trade={}) lost mirrored glass coating",
+            formed_sites[i].style,
+            formed_sites[i].trade,
+        );
+        if built.glass != 0 {
+            let coated = landmarks::coats(id, (15.0, 0.2), [1.0, 0.0], 0.4, 8.0);
+            assert!(
+                coated.iter().any(|&c| c != 0),
+                "general-plan building {i} (style={}, trade={}) returned zero coats",
+                formed_sites[i].style,
+                formed_sites[i].trade,
+            );
+        }
+    }
+
+    reset();
+    crate::fittings::clear();
+}
+

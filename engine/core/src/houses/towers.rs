@@ -163,14 +163,19 @@ pub fn darker(glass: u8) -> u8 {
     }
 }
 
-pub fn design(site: &Site, look: &Look) -> Design {
-    let style = site.house_style();
-    let ground = match site.house_trade() {
-        _ if style == HouseStyle::Works => Ground::Works,
+/// Street-storey ground usage shared by [`design`] and [`Site::let_out`].
+pub(super) const fn ground_for(style: HouseStyle, trade: HouseTrade) -> Ground {
+    match trade {
+        _ if matches!(style, HouseStyle::Works) => Ground::Works,
         HouseTrade::Garages => Ground::Home { garage: true },
         HouseTrade::Stoop => Ground::Home { garage: false },
         HouseTrade::Grocery | HouseTrade::Lobby | HouseTrade::Cafe => Ground::Shops,
-    };
+    }
+}
+
+pub fn design(site: &Site, look: &Look) -> Design {
+    let style = site.house_style();
+    let ground = ground_for(style, site.house_trade());
     let home = matches!(ground, Ground::Home { .. });
     let mut d = match style {
         HouseStyle::Edwardian | HouseStyle::VictorianFlat | HouseStyle::StuccoApartment | HouseStyle::ModernFlat if home => dwelling(site, look, style),
