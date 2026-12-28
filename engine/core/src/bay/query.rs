@@ -3968,8 +3968,19 @@ pub(super) fn kind_past_heroes(c: &Column, x: i32, y: i32, z: i32, size: i32) ->
             }
         }
         What::Mass(roof, tint, wall) => if mid > *roof { 0 } else if mid > *roof - size {
-            if material(*wall) == GLASS { kind(GLASS, colour(14, 7)) } else if living_roof_foliage(*tint) { kind(GRASS, grass_tint(*tint)) } else { kind(ROOFING, roof_tint(*tint, || u32::from(*wall))) }
-        } else { *wall },
+            if material(*wall) == GLASS && *tint == OWN {
+                kind(CONCRETE, colour(14, 7))
+            } else if living_roof_foliage(*tint) {
+                kind(GRASS, grass_tint(*tint))
+            } else {
+                kind(ROOFING, *tint)
+            }
+        } else if material(*wall) == GLASS {
+            let ci = (*wall >> 8) as u8;
+            kind(CONCRETE, if ci != 0 { ci } else { colour(14, 7) })
+        } else {
+            *wall
+        },
         What::By(b, p, roof, stepped, tree) => {
             let foliage = || tree.as_ref().map_or(0, |t| tree_cell(t, c, x, z, mid, size));
             if size == 1 && mid <= c.g + c.kerb {
