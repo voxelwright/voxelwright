@@ -65,7 +65,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   // sqrt(r) roughness, metallic, HDR emissive, materialClass, flags) without collapsing to 8-bit palette.
   // Analytic bridge deck paint/barriers (#2839) override kind in Pass 1: use paintKind's exact palette
   // colour instead of the underlying voxel cell's AttrPool albedo or directional brick mip.
-  let bridgeDeck = ${world.options.surveyedWalls ? 'refinedRoad(v0Center.w, roadMeta) && stuff == 7u && (paintKind & 0xff1fu) != 0x0607u' : 'false'};
+  let bridgeDeck = ${world.options.surveyedWalls ? 'refinedRoad(v0Center.w, roadMeta) && stuff == 7u && (paintKind & 0xff1fu) != 0x0607u && (v0Center.w & GROUND_BIT) == 0u' : 'false'};
   let bridgeWall = ${world.options.surveyedWalls ? 'onWall && wallPlain(roadMeta) && stuff == 7u' : 'false'};
   var pagedSurf = PagedSurface(vec3f(0.0), m.rough, m.metallic, m.glow, stuff, false, false, false);
   var panePaint = 0u;

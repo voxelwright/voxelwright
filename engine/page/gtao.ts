@@ -458,7 +458,7 @@ ${visInput ? /* wgsl */ `
   let onWall = (v0.w & 0x20000000u) != 0u;
   let face = (v0.w >> 20u) & 7u;
   var roadMeta = 0.0;
-  if (stuff == 6u || stuff == 7u || stuff == 9u) {
+  if (stuff == 1u || stuff == 2u || stuff == 4u || stuff == 6u || stuff == 7u || stuff == 9u) {
     roadMeta = textureLoad(vis1Tex, cPx, 0).z;
   }
   let cell = f32(1u << ((v0.w >> 16u) & 15u));
