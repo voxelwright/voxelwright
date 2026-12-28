@@ -621,9 +621,8 @@ pub fn party_coping(b: &mut Builder, plan: &Plan, stone: Kind) {
             continue;
         }
         b.at(f32::from(at.0), 0.0, f32::from(at.1), turn, |b| {
-            b.put(Solid::new(stone, [0, long], [top - 2, top], [-1, WALL + 1]).fine().seen(NEAR));
-            // In cells of 40 cm a cap of 5 cm comes and goes along the edge.
-            b.put(Solid::new(stone, [0, long], [top - 16, top], [0, 16]).seen(0b100));
+            // (In cells of 20 cm a cap of 5 cm comes and goes along the edge, and every roof was hemmed in white teeth.)
+            b.put(Solid::new(stone, [0, long], [top - 2, top], [-1, WALL + 1]).fine().seen(NEAREST));
         });
     }
 }

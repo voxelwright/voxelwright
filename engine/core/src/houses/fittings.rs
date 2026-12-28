@@ -237,7 +237,7 @@ impl Bay {
         if top > roof + 3 {
             b.put(self.band(wall_kind, [roof, top - 3], 0).seen(ALL));
         }
-        b.put(self.band(p.trim, [top - 3, top], 2).fine().seen(ALL));
+        b.put(self.band(p.trim, [top - 3, top], 2).fine().seen(NEAREST));
         b.put(self.band(p.shade, [top - 5, top - 3], 1).fine().seen(0b11));
     }
 
@@ -248,7 +248,7 @@ impl Bay {
             b.put(self.band(wall_kind, [roof, top - 3], 0).seen(ALL));
         }
         b.put(self.band(p.trim, [top - 10, top - 7], 2).fine().seen(0b111));
-        b.put(self.band(coping, [top - 3, top], 3).fine().seen(ALL));
+        b.put(self.band(coping, [top - 3, top], 3).fine().seen(NEAREST));
     }
 
     /// Data-driven canted bay builder honoring per-style wall material and [`WindowOverride`].
@@ -428,14 +428,14 @@ impl SquareBay {
             b.put(self.band(wall_kind, [roof, top - 3], 0).seen(ALL));
         }
         b.put(self.band(p.trim, [top - 10, top - 7], 2).fine().seen(0b111));
-        b.put(self.band(coping, [top - 3, top], 3).fine().seen(ALL));
+        b.put(self.band(coping, [top - 3, top], 3).fine().seen(NEAREST));
     }
 
     pub fn flat_coping(&self, b: &mut Builder, p: &Paint, wall_kind: Kind, roof: i16, top: i16) {
         if top > roof + 3 {
             b.put(self.band(wall_kind, [roof, top - 3], 0).seen(ALL));
         }
-        b.put(self.band(p.trim, [top - 3, top], 2).fine().seen(ALL));
+        b.put(self.band(p.trim, [top - 3, top], 2).fine().seen(NEAREST));
         b.put(self.band(p.shade, [top - 5, top - 3], 1).fine().seen(0b11));
     }
 }
@@ -544,14 +544,14 @@ impl RoundBay {
             b.put(self.band(wall_kind, [roof, top - 3], 0).seen(ALL));
         }
         b.put(self.band(p.trim, [top - 10, top - 7], 2).fine().seen(0b111));
-        b.put(self.band(coping, [top - 3, top], 3).fine().seen(ALL));
+        b.put(self.band(coping, [top - 3, top], 3).fine().seen(NEAREST));
     }
 
     pub fn flat_coping(&self, b: &mut Builder, p: &Paint, wall_kind: Kind, roof: i16, top: i16) {
         if top > roof + 3 {
             b.put(self.band(wall_kind, [roof, top - 3], 0).seen(ALL));
         }
-        b.put(self.band(p.trim, [top - 3, top], 2).fine().seen(ALL));
+        b.put(self.band(p.trim, [top - 3, top], 2).fine().seen(NEAREST));
         b.put(self.band(p.shade, [top - 5, top - 3], 1).fine().seen(0b11));
     }
 }
@@ -1032,20 +1032,20 @@ pub fn stepped_parapet(b: &mut Builder, p: &Paint, a: [i16; 2], roof: i16, base_
         let h1 = top + step_h / 2;
         let h2 = top + step_h;
         // Side coping runs.
-        b.put(Solid::new(coping, [a[0], mid_lo], [top - 3, top], [-3, WALL + 1]).fine().seen(ALL));
-        b.put(Solid::new(coping, [mid_hi, a[1]], [top - 3, top], [-3, WALL + 1]).fine().seen(ALL));
+        b.put(Solid::new(coping, [a[0], mid_lo], [top - 3, top], [-3, WALL + 1]).fine().seen(NEAREST));
+        b.put(Solid::new(coping, [mid_hi, a[1]], [top - 3, top], [-3, WALL + 1]).fine().seen(NEAREST));
         // Intermediate Deco step.
         b.put(Solid::new(p.body, [mid_lo, mid_hi], [top - 2, h1 - 3], [0, WALL]));
-        b.put(Solid::new(coping, [mid_lo, ctr_lo], [h1 - 3, h1], [-3, WALL + 1]).fine().seen(ALL));
-        b.put(Solid::new(coping, [ctr_hi, mid_hi], [h1 - 3, h1], [-3, WALL + 1]).fine().seen(ALL));
+        b.put(Solid::new(coping, [mid_lo, ctr_lo], [h1 - 3, h1], [-3, WALL + 1]).fine().seen(NEAREST));
+        b.put(Solid::new(coping, [ctr_hi, mid_hi], [h1 - 3, h1], [-3, WALL + 1]).fine().seen(NEAREST));
         // Central Deco crest step.
         b.put(Solid::new(p.body, [ctr_lo, ctr_hi], [h1 - 2, h2 - 3], [0, WALL]));
-        b.put(Solid::new(coping, [ctr_lo, ctr_hi], [h2 - 3, h2], [-3, WALL + 1]).fine().seen(ALL));
+        b.put(Solid::new(coping, [ctr_lo, ctr_hi], [h2 - 3, h2], [-3, WALL + 1]).fine().seen(NEAREST));
         // Subtle vertical Deco ribs on the central crest.
         let ribs = ((ctr_hi - ctr_lo - 16) / 14).clamp(1, 9);
         b.put(Solid::new(p.trim, [ctr_lo + 8, ctr_lo + 11], [top - 4, h2 - 5], [-2, 0]).fine().seen(0b11).row(ribs, 14, 0));
     } else {
-        b.put(Solid::new(coping, a, [top - 3, top], [-3, WALL + 1]).fine().seen(ALL));
+        b.put(Solid::new(coping, a, [top - 3, top], [-3, WALL + 1]).fine().seen(NEAREST));
     }
 }
 
@@ -1294,7 +1294,7 @@ pub fn ribbon_window(b: &mut Builder, p: &Paint, w: i16, h: i16, panes: i16, dre
 
 /// Minimal flat-roof metal gravel-stop coping with zero overhang (`ModernFlat`).
 pub fn flat_coping(b: &mut Builder, p: &Paint, a: [i16; 2], top: i16) {
-    b.put(Solid::new(p.trim, a, [top - 3, top], [-2, WALL + 1]).fine().seen(ALL));
+    b.put(Solid::new(p.trim, a, [top - 3, top], [-2, WALL + 1]).fine().seen(NEAREST));
     b.put(Solid::new(p.shade, a, [top - 5, top - 3], [-1, 1]).fine().seen(0b11));
 }
 
