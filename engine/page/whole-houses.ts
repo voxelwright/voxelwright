@@ -142,11 +142,15 @@ function near<T>(size: number) {
 }
 
 /** A shop front of a building that is let out: its middle in the line of the glass, which way it looks, and its width, metres. */
-export interface LetFront { x: number; z: number; nx: number; nz: number; w: number }
+export interface LetFront {
+  x: number; z: number; nx: number; nz: number; w: number
+  /** Where its building hangs the board for a name, in cells, if it does. */
+  board?: readonly [number, number, number]
+}
 
 function readFrontsOf(core: HouseCore, i: number, fronts: LetFront[]): void {
   if (!core.whole_house_front || core.whole_house(i, 7) !== 1) return
-  const fx = core.whole_house(i, 1), fz = core.whole_house(i, 3), turn = core.whole_house(i, 4)
+  const fx = core.whole_house(i, 1), fy = core.whole_house(i, 2), fz = core.whole_house(i, 3), turn = core.whole_house(i, 4)
   if (Number.isNaN(fx)) return
   const cos = Math.cos(turn), sin = Math.sin(turn)
   for (let k = 0; ; k++) {
@@ -154,7 +158,9 @@ function readFrontsOf(core: HouseCore, i: number, fronts: LetFront[]): void {
     if (Number.isNaN(u)) break
     const w = core.whole_house_front(i, k, 1), nu = core.whole_house_front(i, k, 2)
     const nw = core.whole_house_front(i, k, 3), wide = core.whole_house_front(i, k, 4)
+    const [bu, by, bw] = [6, 7, 8].map((which) => core.whole_house_front!(i, k, which))
     fronts.push({
+      ...(Number.isFinite(bu) ? { board: [fx + (bu * cos - bw * sin) * 10, fy + by * 10, fz + (bu * sin + bw * cos) * 10] as const } : {}),
       x: fx / 10 + u * cos - w * sin,
       z: fz / 10 + u * sin + w * cos,
       nx: nu * cos - nw * sin,
@@ -194,10 +200,14 @@ export const TENANT_REACH = 30
 
 /** Of a front's width, what its shop's name board takes: the rest is its posts'. */
 const BOARD = 0.88
+/** How far out from a front its board hangs when there is a walk between them, metres. */
+const WALKED = 1
 
 /**
  * Each shop behind a front of its building: the nearest that looks its way and has no other shop, or where there are more
  * shops than fronts, side by side in the nearest with the fewest. One with no such front keeps the place the directory gives.
+ * The nearest to a front that has a board for a name gets it on that, and no shop there hangs a fascia over the building's own:
+ * a blade hangs at the post beside it, or not at all where the board is out over a walk and the front behind its posts.
  */
 export function tenancies(shops: readonly RawShop[], fronts: readonly LetFront[]): Map<RawShop, RawShop> {
   const by = near<LetFront>(TENANT_REACH), held = new Map<LetFront, RawShop[]>(), seated = new Set<RawShop>()
@@ -217,7 +227,12 @@ export function tenancies(shops: readonly RawShop[], fronts: readonly LetFront[]
   const out = new Map<RawShop, RawShop>()
   for (const [f, those] of held) those.forEach((s, i) => {
     const w = f.w / those.length, along = (i + 0.5) * w - f.w / 2
-    out.set(s, { ...s, x: f.x - f.nz * along, z: f.z + f.nx * along, nx: f.nx, nz: f.nz, w: Math.min(s.w, w), fw: Math.min(4.4, w * BOARD) })
+    const proud = f.board ? (f.board[0] / 10 - f.x) * f.nx + (f.board[2] / 10 - f.z) * f.nz : 0
+    out.set(s, {
+      ...s, x: f.x - f.nz * along, z: f.z + f.nx * along, nx: f.nx, nz: f.nz, w: Math.min(s.w, w),
+      fw: f.board ? 0 : Math.min(4.4, w * BOARD), ...(f.board && i === 0 ? { board: f.board } : {}),
+      ...(f.board ? { ba: (i % 2 ? -w : w) / 2 } : {}), ...(proud > WALKED ? { bl: 0 } : {}),
+    })
   })
   return out
 }

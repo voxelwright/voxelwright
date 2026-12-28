@@ -2165,7 +2165,7 @@ def map_house_record(
         #    so corner flanks stop blindly mirroring front retail or sitting blank.
         side_ground = "auto"
         if has_corner:
-            if use == "industry" or (total_floors == 1 and use == "shops" and not tile_shop):
+            if use == "industry":
                 side_ground = "plain"
             elif trade_name == "lobby" and total_floors <= 3:
                 side_ground = "windows"

@@ -23,6 +23,10 @@ export interface RawShop {
   fn?: string
   /** The fascia's width its neighbours on the wall leave it, metres; 0: it has none (sign-slots.ts `settleSlots`). */
   fw?: number
+  /** Its name goes on the board its building hangs there (`tenancies`), at this place in cells, and it hangs none itself. */
+  board?: readonly [number, number, number]
+  /** How far along its wall its blade hangs then, metres: at a post of its front, clear of the board. */
+  ba?: number
 }
 
 export interface PlazaConfig {

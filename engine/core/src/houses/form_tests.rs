@@ -44,6 +44,20 @@ fn all() -> impl Iterator<Item = (HouseStyle, u8, Site)> {
     STYLES.into_iter().flat_map(|style| (1..=3).map(move |v| (style, v, tower(style, v))))
 }
 
+/// The same with a whole block to itself on a hill: streets on all four sides, and square corners.
+fn blocks() -> impl Iterator<Item = (HouseStyle, u8, Site)> {
+    STYLES.into_iter().flat_map(|style| (1..=3).map(move |variant| {
+        let mut site = super::tests::corner();
+        site.style = style as u8;
+        let at = [[0, 0], [1400, 0], [1400, 1100], [0, 1100]];
+        let lot = at.iter().zip([40, 130, 200, 110]).map(|(&at, ground)| Corner { at, ground, blind: 0, street: true }).collect();
+        let volumes = vec![Volume { ring: 0, usage: Use::Rooms, top: 1310 }];
+        site.form = Form::new(Look { variant, ..Look::default() }, vec![Ring::new(vec![lot]).unwrap()], volumes).map(Into::into);
+        assert!(site.form.is_some());
+        (style, variant, site)
+    }))
+}
+
 #[test]
 fn a_form_comes_back_as_it_was_told_and_a_broken_one_not_at_all() {
     let site = tower(HouseStyle::PostwarGrid, 2);
@@ -188,16 +202,17 @@ fn every_pane_looks_the_way_its_wall_does() {
 
 /// A shop's sign hung in the open where the walk goes on round a corner, and between a row's posts its glass was in every
 /// other cell of 10 cm: a body went through it, and the page took the front for a hole. Each front to let has glass all
-/// the way across.
+/// the way across but for its door, which stands open.
 #[test]
 fn a_front_to_let_has_glass_behind_every_part_of_it() {
     let mut met = 0;
     for (style, variant, site) in all() {
         let h = make(&site);
         assert!(h.fronts.len() > 2, "{style:?} {variant}: {} fronts to let", h.fronts.len());
-        for f in &h.fronts {
+        for f in h.fronts.iter().map(|f| f.glass) {
             let long = (f.to[0] - f.from[0]).hypot(f.to[1] - f.from[1]);
             let y = f.y[0] / Q + 1.55;
+            let mut open = Vec::new();
             for t in (8..long as i32 - 8).step_by(3).map(|t| t as f32 / long) {
                 // Along the line a sign is fixed on, through every cell of 10 cm it crosses.
                 let mut cells: Vec<[i32; 2]> = (-400..750).map(|d| {
@@ -207,12 +222,113 @@ fn a_front_to_let_has_glass_behind_every_part_of_it() {
                 // (Past a corner by less than the step: through the cell beside it.)
                 let beside: Vec<[i32; 2]> = cells.windows(2).filter(|w| w[0][0] != w[1][0] && w[0][1] != w[1][1]).map(|w| [w[0][0], w[1][1]]).collect();
                 let glazed = cells.iter().chain(&beside).any(|c| h.kind_at((c[0] as f32 * 0.1 + 0.05 + h.origin[0], c[1] as f32 * 0.1 + 0.05 + h.origin[1]), y, 0.1) != 0);
-                assert!(glazed, "{style:?} {variant}: nothing {t} along a front of {} m that looks {:?}", long / Q, f.n);
+                if !glazed {
+                    open.push(t * long / Q);
+                }
                 met += 1;
             }
+            let wide = open.last().unwrap_or(&0.0) - open.first().unwrap_or(&0.0);
+            assert!(wide < 1.3, "{style:?} {variant}: nothing at {open:?} along a front of {} m that looks {:?}", long / Q, f.n);
         }
     }
     assert!(met > 1000, "only {met} places were tried");
+}
+
+/// The sides of a tower's lot, and each of its fronts with the one it is on, its middle along that, and how far in.
+fn fronts_on(site: &Site, h: &House) -> Vec<(super::form::Edge, f32, f32, Front)> {
+    let edges = site.form.as_ref().unwrap().rings[0].edges();
+    h.fronts.iter().map(|f| {
+        let at = [0, 1].map(|k| (f.glass.from[k] + f.glass.to[k]) * 0.5);
+        let (e, t, o) = edges.iter().filter(|e| e.inward[0] * f.glass.n[0] + e.inward[1] * f.glass.n[1] < -0.99).map(|e| {
+            let d = [0, 1].map(|k| at[k] - e.from[k]);
+            (*e, d[0] * e.way[0] + d[1] * e.way[1], d[0] * e.inward[0] + d[1] * e.inward[1])
+        }).filter(|(e, t, _)| (0.0..e.long).contains(t)).min_by(|a, b| a.2.abs().total_cmp(&b.2.abs())).unwrap();
+        (e, t, o, *f)
+    }).collect()
+}
+
+/// The shops at the foot of a tower were glass from post to post: nobody could go in, and on a hill their floors were up to
+/// two metres over the pavement or under it. Each has a door, open, with a floor behind it no more than a step from the
+/// street, and something in the shop for whoever looks in.
+#[test]
+fn a_shop_at_the_foot_of_a_tower_is_walked_into_and_is_not_empty() {
+    let (mut met, mut shut) = (0, 0);
+    for (style, variant, site) in all().chain(blocks()) {
+        let h = make(&site);
+        for (e, mid, o, f) in fronts_on(&site, &h) {
+            let half = (f.glass.to[0] - f.glass.from[0]).hypot(f.glass.to[1] - f.glass.from[1]) * 0.5;
+            let floor = f.glass.y[0];
+            let at = |t: f32, d: f32| { let p = e.at(t); [0, 1].map(|k| (p[k] + e.inward[k] * (o + d)) / Q + h.origin[k]) };
+            let kind = |t: f32, d: f32, y: f32| { let p = at(t, d); h.kind_at((p[0], p[1]), (floor + y) / Q, 0.1) };
+            // From the pavement to an arm's length inside, with head room, on a floor.
+            let through = |t: f32| (-2..12).all(|d| (2..18).all(|y| kind(t, d as f32 * 4.0, y as f32 * 4.0 + 2.0) == 0));
+            let held = |t: f32| (5..12).all(|d| kind(t, d as f32 * 4.0, -2.0) != 0);
+            let ways: Vec<f32> = (-(half as i32)..half as i32).step_by(4).map(|t| mid + t as f32).filter(|&t| through(t) && held(t)).collect();
+            let name = format!("{style:?} {variant}: a front of {:.1} m that looks {:?}", half * 2.0 / Q, f.glass.n);
+            met += 1;
+            let goods = (-(half as i32) - 12..half as i32 + 12).step_by(4).flat_map(|t| (4..60).map(move |d| (t, d)))
+                .filter(|&(t, d)| (2..18).any(|y| h.light_built({ let p = at(mid + t as f32, d as f32 * 4.0); (p[0], p[1]) }, (floor + y as f32 * 4.0) / Q) != 0)).count();
+            assert!(goods > 25, "{name} is empty: {goods}");
+            // (Where the building's corner is too sharp for a room there is a window, and so there is on a corner shop's other street.)
+            if ways.len() < 6 {
+                shut += 1;
+                continue;
+            }
+            let door = ways[ways.len() / 2];
+            // (In a walk under the building the floor is one from post to post.)
+            let step = floor - e.ground_at(door);
+            assert!(step.abs() <= if o < 20.0 { 8.0 } else { 20.0 }, "{name}: {step} from the pavement");
+        }
+    }
+    assert!(met > 200 && shut * 5 < met, "{shut} of {met} fronts have no door");
+}
+
+/// Two shops wanted the corner of a building, each as deep as the other was wide, so neither had it and both were dark. One
+/// room looks out on both streets: from the pavement of each, what is in it is seen, and there is no wall in between.
+#[test]
+fn a_shop_at_a_corner_looks_out_on_both_streets() {
+    let mut met = 0;
+    for (_, _, site) in blocks() {
+        let h = make(&site);
+        let edges = site.form.as_ref().unwrap().rings[0].edges();
+        for (i, e) in edges.iter().enumerate() {
+            // Down the diagonal from the corner: floor and air, past where a wall of either shop would be.
+            let last = edges[(i + 3) % 4];
+            let y = (e.ground[0].max(0.0) + 60.0) / Q;
+            let clear = (4..9).all(|k| {
+                let d = 112.0 + k as f32 * 6.0;
+                let at = [0, 1].map(|n| (e.from[n] + (e.inward[n] + last.inward[n]) * d) / Q + h.origin[n]);
+                h.kind_at((at[0], at[1]), y + 0.9, 0.1) == 0
+            });
+            met += usize::from(clear);
+        }
+    }
+    assert!(met * 10 > blocks().count() * 4 * 8, "{met} corners are open to both streets");
+}
+
+/// Where a tower stands on posts, the shops' names were on their glass a walk's width behind these, and most of each was
+/// hidden from the street. A name hangs out in front of whatever holds the building up, over the heads of who walks under.
+#[test]
+fn a_shops_name_is_not_behind_the_posts() {
+    let (mut walks, mut met) = (0, 0);
+    for (style, variant, site) in all().chain(blocks()) {
+        let h = make(&site);
+        for (e, _, o, f) in fronts_on(&site, &h) {
+            let Some([a, y, w]) = f.board else { continue };
+            met += 1;
+            walks += usize::from(o > 20.0);
+            let t = (a - e.from[0]) * e.way[0] + (w - e.from[1]) * e.way[1];
+            assert!(y - 16.0 - f.glass.y[0] >= 88.0, "{style:?} {variant}: a name {} over the floor", y - f.glass.y[0]);
+            for d in 1..16 {
+                for off in [-30.0, 0.0, 30.0] {
+                    let (p, out) = (e.at(t + off), (a - e.from[0]) * e.inward[0] + (w - e.from[1]) * e.inward[1] - 4.0 * d as f32);
+                    let at = [0, 1].map(|k| (p[k] + e.inward[k] * out) / Q + h.origin[k]);
+                    assert_eq!(h.kind_at((at[0], at[1]), (y - 6.0) / Q, 0.1), 0, "{style:?} {variant}: {d} before a name on a front {o} in");
+                }
+            }
+        }
+    }
+    assert!(met > 60 && walks > 5, "{met} names, {walks} of them over a walk");
 }
 
 /// The scan had a tower's upper floors 15 cm inside its lowest three, and the bay at each corner was given up for a post of

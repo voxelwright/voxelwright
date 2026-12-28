@@ -64,7 +64,7 @@ export interface StorefrontSigns {
   sync(specs: readonly SignSpec[], panels?: StreetPanels): void
   /**
    * Letters somebody else's boards as well, in the same atlas and draw, until lent another list. They come first, take at
-   * most a quarter of the slots, and stand in for one of the street's own signs where both would hang in one place.
+   * most half of the slots, and stand in for one of the street's own signs where both would hang in one place.
    */
   lend(specs: readonly SignSpec[]): void
   /** Uploads sign uniforms before a render pass begins; returns true when at least one sign will draw. */
@@ -1122,7 +1122,7 @@ export async function createStorefrontSigns(
     },
     lend(specs) {
       if (!specs.length && !lent.length) return
-      lent = specs.slice(0, Math.floor(maxSigns / 4))
+      lent = specs.slice(0, Math.floor(maxSigns / 2))
       self.sync(streetSpecs, panels)
     },
     prepare(to, view, sun, day, dull, faced = null, temporal) {

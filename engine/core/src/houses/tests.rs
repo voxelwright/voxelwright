@@ -212,10 +212,13 @@ fn what_hangs_on_a_wall_has_the_wall_behind_it() {
             let (mut held, mut all) = (0, 0);
             for a in a0..a1 {
                 for y in y0..y1 {
-                    let [x, _, z] = cell(place.of([-(a as f32 + 0.5) * 4.0, 0.0, 2.0]).map(|v| v / Q));
                     let y = (f.at[1] * 0.25).floor() as i32 + y;
                     all += 1;
-                    held += i32::from(h.kind_at(world(&h, x, z), y as f32 * 0.1 + 0.05, 0.1) != 0);
+                    // (In the first cell behind it, or on a turned lot the next.)
+                    held += i32::from([2.0, 5.0].iter().any(|&back| {
+                        let [x, _, z] = cell(place.of([-(a as f32 + 0.5) * 4.0, 0.0, back]).map(|v| v / Q));
+                        h.kind_at(world(&h, x, z), y as f32 * 0.1 + 0.05, 0.1) != 0
+                    }));
                 }
             }
             println!("{:?} {:?} at {:?}: {held} of {all}", f.sort, f.text, f.at);
@@ -525,9 +528,9 @@ fn house_fingerprint(h: &House) -> u64 {
 fn edwardian_style_zero_is_bit_for_bit_unchanged() {
     assert_eq!(HouseStyle::Edwardian.as_u8(), 0);
     assert_eq!(corner().house_style(), HouseStyle::Edwardian);
-    assert_eq!(house_fingerprint(&make(&corner())), 0xb4e0_e8b2_9326_6c92, "Edwardian corner() output drifted");
-    assert_eq!(house_fingerprint(&make(&corner().mirrored())), 0x2a07_97b7_3a5c_bd6b, "Edwardian mirrored corner() output drifted");
-    assert_eq!(house_fingerprint(&make(&between())), 0xd8b8_4053_adc3_c00d, "Edwardian between() output drifted");
+    assert_eq!(house_fingerprint(&make(&corner())), 0x4e30_6c92_06db_f2bd, "Edwardian corner() output drifted");
+    assert_eq!(house_fingerprint(&make(&corner().mirrored())), 0xf3c4_e896_86a3_dbc0, "Edwardian mirrored corner() output drifted");
+    assert_eq!(house_fingerprint(&make(&between())), 0xd3ee_4300_0a29_5c12, "Edwardian between() output drifted");
 }
 
 /// Builds a valid test [`Site`] with explicit style, lot cm dimensions, storeys over street, streets mask, trade, scheme, seed, and ground knots.
@@ -605,7 +608,7 @@ fn hse1_roundtrip_all_styles_and_rejects_unknown_style_codes() {
 }
 
 #[test]
-fn all_four_new_styles_have_distinct_truthful_wall_materials_and_no_fake_awnings() {
+fn all_four_new_styles_have_distinct_truthful_wall_materials_and_awnings_over_their_shops_only() {
     use crate::kinds::{BRICK, CONCRETE, GLASS, PLASTER, ROCK, WOOD, material};
     let expected = [
         (HouseStyle::BrickCommercial, BRICK, "BrickCommercial"),
@@ -617,12 +620,13 @@ fn all_four_new_styles_have_distinct_truthful_wall_materials_and_no_fake_awnings
         for scheme in 0..4u8 {
             let site = styled_site(style, [1000, 1800], 3, 0b1, record::GROCERY, scheme, 2580 + u32::from(scheme), level_ground(40));
             let h = make(&site);
-            // Zero synthetic striped awnings on any of the four non-Edwardian styles.
-            assert_eq!(
-                h.fittings.iter().filter(|f| f.sort == Sort::Awning).count(),
-                0,
-                "{name} scheme={scheme} must not invent synthetic striped awnings"
-            );
+            // A cloth belongs to a shop's window: it hangs over the pavement and clear of the heads there, and no lobby has one.
+            let cloths = |h: &House| h.fittings.iter().filter(|f| f.sort == Sort::Awning).map(|f| f.at).collect::<Vec<_>>();
+            for at in cloths(&h) {
+                assert!(at[1] - 24.0 - 16.0 >= 88.0 && at[1] < 200.0, "{name} scheme={scheme}: a cloth {} over the pavement", at[1] - 16.0);
+            }
+            let lobby = make(&styled_site(style, [1000, 1800], 3, 0b1, HouseTrade::Lobby as u8, scheme, 2580 + u32::from(scheme), level_ground(40)));
+            assert!(cloths(&lobby).is_empty(), "{name} scheme={scheme} has a cloth over its lobby");
             // Sample upper-storey front exterior wall plane (`o = 0.05 m`, `y = 6.0..12.5 m`) excluding glass/air.
             let mut counts = [0usize; 16];
             let mut total = 0usize;
@@ -906,10 +910,13 @@ fn all_four_new_styles_are_walkable_from_sidewalk_into_every_room_floor_and_roof
             let (mut held, mut all) = (0, 0);
             for a in a0..a1 {
                 for y in y0..y1 {
-                    let [x, _, z] = cell(place.of([-(a as f32 + 0.5) * 4.0, 0.0, 2.0]).map(|v| v / Q));
                     let y = (f.at[1] * 0.25).floor() as i32 + y;
                     all += 1;
-                    held += i32::from(h.kind_at(world(&h, x, z), y as f32 * 0.1 + 0.05, 0.1) != 0);
+                    // (In the first cell behind it, or on a turned lot the next.)
+                    held += i32::from([2.0, 5.0].iter().any(|&back| {
+                        let [x, _, z] = cell(place.of([-(a as f32 + 0.5) * 4.0, 0.0, back]).map(|v| v / Q));
+                        h.kind_at(world(&h, x, z), y as f32 * 0.1 + 0.05, 0.1) != 0
+                    }));
                 }
             }
             assert!(all > 0 && held * 10 >= all * 9, "{label} fitting {:?} {:?}: {held} of {all} backed", f.sort, f.text);
@@ -1660,10 +1667,13 @@ fn all_five_trades_across_styles_and_sloped_corners_are_walkable_and_light_built
             let (mut held, mut all) = (0, 0);
             for a in a0..a1 {
                 for y in y0..y1 {
-                    let [x, _, z] = cell(place.of([-(a as f32 + 0.5) * 4.0, 0.0, 2.0]).map(|v| v / Q));
                     let y = (f.at[1] * 0.25).floor() as i32 + y;
                     all += 1;
-                    held += i32::from(h.kind_at(world(&h, x, z), y as f32 * 0.1 + 0.05, 0.1) != 0);
+                    // (In the first cell behind it, or on a turned lot the next.)
+                    held += i32::from([2.0, 5.0].iter().any(|&back| {
+                        let [x, _, z] = cell(place.of([-(a as f32 + 0.5) * 4.0, 0.0, back]).map(|v| v / Q));
+                        h.kind_at(world(&h, x, z), y as f32 * 0.1 + 0.05, 0.1) != 0
+                    }));
                 }
             }
             assert!(all > 0 && held * 10 >= all * 9, "{label} fitting {:?} {:?}: {held} of {all} backed", f.sort, f.text);
@@ -2053,7 +2063,8 @@ fn step2_garage_stoop_cladding_round_turret_and_sockets() {
     assert!(h_tur.solids.iter().any(|s| s.form == OCT), "BayExtra::Turret on corner must emit OCT turret geometry");
 
     // 5. Verified sockets: ORN2_FASCIA, ORN2_BRACKET, ORN2_PLANT each produce distinct, clean facade geometry.
-    let mut s_sock = data_site(HouseStyle::StuccoApartment, [1000, 1050], 2, 0b0001, HouseTrade::Grocery, 0, 36, 54, 0, 41, level_ground(0));
+    // (A shop has a band of its own whether it is asked for or not: `dress.rs`.)
+    let mut s_sock = data_site(HouseStyle::StuccoApartment, [1000, 1050], 2, 0b0001, HouseTrade::Garages, 0, 36, 54, 0, 41, level_ground(0));
     let h_plain = make(&s_sock);
     s_sock.extras.ornament2 = ORN2_FASCIA;
     let h_fascia = make(&s_sock);
@@ -3400,5 +3411,29 @@ fn a_roof_is_as_light_as_it_was_measured() {
             warm += i32::from(material_colour(usual) >= 16);
         }
         assert!((4..24).contains(&warm), "{style:?}: {warm} of 40 warm");
+    }
+}
+
+/// Curtains and blinds were told to the nearest level only, and from across the street every window of an old street was a
+/// dark hole. What hangs behind a pane is there as far as the pane is seen through.
+#[test]
+fn a_window_has_its_curtains_as_far_as_it_is_seen_into() {
+    use crate::kinds::{GLASS, PLASTER, material};
+    for site in [corner(), between(), medium_lot(HouseStyle::VictorianFlat), medium_lot(HouseStyle::BrickCommercial)] {
+        let h = make(&site);
+        let style = site.house_style();
+        let [near, mid, far] = [0.1f32, 0.2, 0.4].map(|size| {
+            let mut hung = 0;
+            for t in (6..site.width as i32 - 6).step_by(4) {
+                for y in (200..420).step_by(6) {
+                    // What is met first, through any glass: a cloth, where walls and frames are of wood or brick.
+                    let met = (-40..14).map(|d| h.kind_at((t as f32 / Q, d as f32 * 0.05 + 0.025), y as f32 / Q, size)).find(|&k| k != 0 && material(k) != GLASS);
+                    hung += i32::from(met.is_some_and(|k| k != fittings::DARK && material(k) == PLASTER));
+                }
+            }
+            hung
+        });
+        assert!(near > 40, "{style:?}: {near} of curtain");
+        assert!(mid * 10 > near * 6 && far * 10 > near * 5, "{style:?}: {near} of curtain near by, {mid} from 6 m and {far} from 13");
     }
 }

@@ -311,6 +311,16 @@ impl Builder {
         Face { from, to, n: [-s * out, c * out], y: [f32::from(y[0]) + self.frame.at[1], f32::from(y[1]) + self.frame.at[1]], indoors: out > 0.0 }
     }
 
+    /// A shop front to let, its glass at `o` of the present frame and its name's board hung at `board`.
+    pub fn front(&mut self, a: [i16; 2], y: [i16; 2], o: i16, board: Option<[i16; 3]>) {
+        let glass = self.face(a, y, o, -1.0);
+        let board = board.map(|[a, y, o]| {
+            let [x, z] = self.frame.world(f32::from(a), f32::from(o));
+            [x, self.frame.at[1] + f32::from(y), z]
+        });
+        self.house.fronts.push(Front { glass, board });
+    }
+
     /// The present frame has a grid of its own: over `a`, `o` and the heights `y`, all of which are its own.
     pub fn lattice(&mut self, a: [i16; 2], o: [i16; 2], y: [i16; 2]) {
         let foot = self.frame.at[1] as i16;
@@ -336,7 +346,14 @@ impl Builder {
     pub fn fitting(&mut self, a: f32, y: f32, o: f32, fitting: Fitting) {
         let [x, z] = self.frame.world(a, o);
         // Its own `along` is to the right of who looks at it and its `out` is to them: the frame's `a` and `o` turned about.
-        self.house.fittings.push(Fitting { at: [x, self.frame.at[1] + y, z], turn: (12 - self.frame.turn) & 7, ..fitting });
+        let (turn, yaw) = match self.frame.way {
+            Some(_) => {
+                let [c, s] = self.frame.axes();
+                (4, -s.atan2(c))
+            }
+            None => ((12 - self.frame.turn) & 7, 0.0),
+        };
+        self.house.fittings.push(Fitting { at: [x, self.frame.at[1] + y, z], turn, yaw, ..fitting });
     }
 
     pub fn done(mut self, site: &Site, clears: [i16; 4]) -> House {

@@ -1067,15 +1067,14 @@ impl Site {
             )
     }
 
-    /// Whether this building brings no shop of its own and lets its street floor to directory shops.
-    /// Matches [`super::House::let_out`] without building the house.
+    /// Whether the shops at its street are for whoever the city's directory has there: all but the corner shop of the one
+    /// plan that is frozen. Matches [`super::House::let_out`] without building the house.
     #[inline]
     pub const fn let_out(&self) -> bool {
-        self.uses_general_plan()
-            && matches!(
-                super::towers::ground_for(self.house_style(), self.house_trade()),
-                super::towers::Ground::Shops
-            )
+        if self.uses_general_plan() {
+            return matches!(super::towers::ground_for(self.house_style(), self.house_trade()), super::towers::Ground::Shops);
+        }
+        matches!(self.house_trade(), HouseTrade::Grocery | HouseTrade::Cafe) && !self.is_legacy_edwardian()
     }
 
     /// Whether landmark-local `(u, w)` (metres) lies inside this building's lot without building the house.

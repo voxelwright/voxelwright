@@ -148,6 +148,19 @@ impl Ring {
         out
     }
 
+    /// How far along a side, for each step in from it, it meets the next one at its two ends when both are moved in.
+    pub fn meets(&self, e: &Edge) -> [f32; 2] {
+        let near = |p: [f32; 2], q: [f32; 2]| (p[0] - q[0]).abs() + (p[1] - q[1]).abs() < 1.0;
+        let slip = |p: [f32; 2], q: [f32; 2]| {
+            let cross = p[0] * q[1] - p[1] * q[0];
+            if cross.abs() < 0.05 { 0.0 } else { ((1.0 - (p[0] * q[0] + p[1] * q[1])) / cross).clamp(-3.0, 3.0) }
+        };
+        let edges = self.edges();
+        let last = edges.iter().find(|l| near(l.at(l.long), e.from)).map_or(0.0, |l| slip(l.way, e.way));
+        let next = edges.iter().find(|n| near(n.from, e.at(e.long))).map_or(0.0, |n| slip(e.way, n.way));
+        [last, next]
+    }
+
     /// The same ring drawn in by `by` on every side, or let out where that is less than 0. None where nothing is left of it.
     pub fn inset(&self, by: f32) -> Option<Self> {
         let edges = self.edges();

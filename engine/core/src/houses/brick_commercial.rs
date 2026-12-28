@@ -163,7 +163,10 @@ impl House {
         {
             return None;
         }
-        build(site, Request::Corner(uses))
+        build(site, Request::Corner(uses)).map(|mut house| {
+            house.let_out = false;
+            house
+        })
     }
 }
 

@@ -126,6 +126,24 @@ test('every tenant gets a front of its own, the nearest that looks its way', () 
   assert.equal(seats.has(shops[5]), false, 'no front looks its way')
 })
 
+test('a building\'s own board has the name of the shop nearest to it, and blades keep clear of it', () => {
+  const shop = (n, x, z) => ({ n, x, z, nx: 1, nz: 0, w: 14, bl: 1 })
+  const front = (z, w, board) => ({ x: 30, z, nx: 1, nz: 0, w, board })
+  // One front with a board on its own wall and two shops, one whose board is out over a walk, and one with none.
+  const own = [300.8, 32, 40], out = [326, 40, 140], shops = [shop('near', 31, 4), shop('far', 31, 6.5), shop('walk', 31, 14), shop('plain', 31, 24)]
+  const [near, , walk, plain] = shops.map(s => tenancies(shops, [front(4, 6, own), front(14, 6, out), front(24, 5)]).get(s))
+  assert.deepEqual([near.board, walk.board, plain.board], [own, out, undefined])
+  assert.deepEqual([near.fw, walk.fw], [0, 0], 'no second fascia over the building\'s')
+  assert.ok(plain.fw > 4)
+  assert.equal(walk.bl, 0, 'a blade under a walk is hidden by its posts')
+  assert.equal(near.bl, 1)
+  // Two behind one front: one board, and a blade at each end of it, not before the name.
+  const [a, b] = shops.slice(0, 2).map(s => tenancies(shops.slice(0, 2), [front(4, 6, own)]).get(s))
+  assert.deepEqual([a.board, b.board].filter(Boolean), [own])
+  const ends = [a, b].map(s => s.z - s.nx * s.ba).toSorted((p, q) => p - q)
+  assert.deepEqual(ends, [1, 7])
+})
+
 test('keep an original listing even when the proposed rectangle ends before it', () => {
   const result = trial([wing(0), wing(600)], [{ x: 20.1, z: 10 }])
   assert.deepEqual(result.homes, [wing(600)])

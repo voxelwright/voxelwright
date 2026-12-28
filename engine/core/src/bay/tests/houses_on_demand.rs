@@ -255,7 +255,7 @@ fn eviction_and_rebuild_produce_identical_houses() {
     STATE.with(|s| s.room.borrow_mut().clone_from(&rules));
     assert_eq!(load_rules(), 0);
 
-    let sample_house = |id: u32| -> (Vec<Kind>, Vec<[f32; 4]>, Vec<[f32; 6]>, Vec<([f32; 2], [f32; 2], [f32; 2], [f32; 2], bool)>) {
+    let sample_house = |id: u32| -> (Vec<Kind>, Vec<[f32; 4]>, Vec<[u32; 9]>, Vec<([f32; 2], [f32; 2], [f32; 2], [f32; 2], bool)>) {
         let mut cells = Vec::new();
         for s in [0.1f32, 0.4, 1.6] {
             for u in (1..36).step_by(5) {
@@ -282,7 +282,8 @@ fn eviction_and_rebuild_produce_identical_houses() {
         let mut fronts = Vec::new();
         for k in 0..64 {
             let Some(f) = landmarks::house_front(id, k) else { break };
-            fronts.push(f);
+            // (As bits: a front with no board says so with NaN.)
+            fronts.push(f.map(f32::to_bits));
         }
         let mut faces = Vec::new();
         landmarks::house_faces(id, |a, b, n, y, ind| faces.push((a, b, n, y, ind)));
@@ -1014,6 +1015,7 @@ fn colliding_fitting_ids_resolve_identically_in_any_build_order() {
         proxy: crate::fittings::Proxy::None,
         at: [0.0; 3],
         turn: 0,
+        yaw: 0.0,
         size: [80, 12, 8],
         kinds: [1, 2, 3],
         text: Some("SHOP A".into()),

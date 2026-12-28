@@ -47,6 +47,39 @@ export function fittingWire(words: Int32Array, text: Uint8Array, index = 0) {
   }
 }
 
+/** Who has a shop, as its board says it. `bg` and `ink` are a chain's own colours, where it is one. */
+export interface Tenant { readonly name: string; readonly bg?: string; readonly ink?: string }
+
+/**
+ * Names for the boards of shops that a building made from rules has to let (#2580). The building hangs a board over each
+ * with a trade on it. The page knows who the city's directory has there, and writes that name on the same board.
+ */
+export const tenantBoards = {
+  boards: new Map<string, { x: number; y: number; z: number; tenant: Tenant }>(),
+  revision: 0,
+  /** A board's place in cells, to 40 cm: no two boards are that near, and the page's sum is not the core's to the last bit. */
+  near(x: number, y: number, z: number) {
+    const [i, k] = [Math.round(x / 4), Math.round(z / 4)]
+    for (let di = -1; di <= 1; di++) for (let dk = -1; dk <= 1; dk++) {
+      const board = this.boards.get(`${i + di},${k + dk}`)
+      if (board && Math.hypot(board.x - x, board.y - y, board.z - z) < 1.5) return board
+    }
+  },
+  of(x: number, y: number, z: number): Tenant | undefined { return this.near(x, y, z)?.tenant },
+  let(x: number, y: number, z: number, tenant: Tenant): void {
+    const old = this.near(x, y, z)
+    if (old && old.tenant.name === tenant.name && old.tenant.bg === tenant.bg && old.tenant.ink === tenant.ink) return
+    if (old) old.tenant = tenant
+    else this.boards.set(`${Math.round(x / 4)},${Math.round(z / 4)}`, { x, y, z, tenant })
+    this.revision++
+  },
+  clear(): void {
+    if (!this.boards.size) return
+    this.boards.clear()
+    this.revision++
+  },
+}
+
 /** Set in `how` where what fell is a fitting (bodies/fittings.rs), and `what` is then its id, not a kind of furniture. */
 const FELL_FITTING = 1 << 8
 /** The most falls remembered. The oldest are forgotten first. */

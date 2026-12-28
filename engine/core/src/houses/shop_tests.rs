@@ -38,11 +38,20 @@ fn walk(h: &House, cells: &Cells, door: i32, floor: i32, bounds: [i32; 2], stair
     }).collect()
 }
 
+/// The names over the doors on the front, in order from the left. (A corner shop has its name on the side street too.)
+fn on_front(h: &House) -> Vec<&crate::fittings::Fitting> {
+    h.fittings.iter().filter(|f| f.sort == Sort::Fascia && f.turn == 4).collect()
+}
+
+fn sells(name: Option<&str>, trade: HouseTrade) -> bool {
+    name.is_some_and(|name| (0..16).any(|i| dress::name_for(trade, i) == name))
+}
+
 #[test]
 fn shops_follow_their_own_doors() {
     let site = lot(Grocery);
-    // Pinned on the unmodified builder. Explicit shops use the actual jamb centre for grade and furniture.
-    assert_eq!(deep_house_fingerprint(&make(&site)), 0xf271_8a80_8056_67ef);
+    // (Told again for the joinery, cloths and side shops of #2580.) Explicit shops use the actual jamb centre for grade and furniture.
+    assert_eq!(deep_house_fingerprint(&make(&site)), 0x52e8_4cb6_41e8_3f74);
     for streets in [1, 0b011, 0b101] {
         let mut site = site.clone();
         site.streets = streets;
@@ -57,7 +66,7 @@ fn check_shops(site: &Site) {
     for uses in [[Cafe, Grocery], [Grocery, Cafe]] {
         let h = House::brick_with_shops(site, uses).unwrap();
         let cells = Cells::of(&h, site);
-        let boards: Vec<_> = h.fittings.iter().filter(|f| f.sort == Sort::Fascia).collect();
+        let boards = on_front(&h);
         assert_eq!(boards.len(), 2);
         for (i, trade) in uses.into_iter().enumerate() {
             // Independent of the planner. The 80-wide stair and its two 5-wide walls occupy [211,301).
@@ -76,8 +85,8 @@ fn check_shops(site: &Site) {
             assert_eq!(material(h.kind_at(at(door, 18), y(-2), 0.1)), CONCRETE);
             let idx = if mirrored { 1 - i } else { i };
             let board = boards[idx];
-            let expected = if is_cafe { ["CAFE", "COFFEE"] } else { ["DRY GOODS", "MERCHANT"] };
-            assert_eq!(board.text.as_deref(), Some(expected[idx]));
+            assert!(sells(board.text.as_deref(), trade), "{trade:?} is called {:?}", board.text);
+            assert_ne!(boards[0].text, boards[1].text);
             let [a, top, o] = board.at;
             assert_eq!(a, [109.0, 402.0][i] + f32::from(mirrored));
             assert!(top > (floor + 110) as f32 && o < 0.0);
@@ -174,11 +183,15 @@ fn mirrored_corner_keeps_site_order_and_side_glass() {
         for right in [Cafe, Grocery] {
             let left = if right == Cafe { Grocery } else { Cafe };
             let h = House::brick_with_shops(&site, [left, right]).unwrap();
-            let board = h.fittings.iter().find(|f| f.sort == Sort::Fascia && f.at[0] > 301.0).unwrap();
-            assert_eq!(board.text.as_deref(), Some(if right == Cafe { "CAFE" } else { "DRY GOODS" }));
+            // On the front and on the side street, by one name.
+            let boards: Vec<_> = h.fittings.iter().filter(|f| f.sort == Sort::Fascia && f.at[0] > 301.0).collect();
+            assert_eq!(boards.len(), 2);
+            assert!(boards.iter().all(|f| sells(f.text.as_deref(), right)) && boards[0].text == boards[1].text, "{right:?}: {:?}", boards[0].text);
             assert_eq!(material(h.kind_at(at(339, 80), 46.0 / Q, 0.1)), if right == Cafe { WOOD } else { CONCRETE });
-            assert_eq!(material(h.kind_at(at(507, 120), 96.0 / Q, 0.1)), GLASS);
-            assert_eq!(material(h.kind_at(at(507, 120), 79.0 / Q, 0.1)) == GLASS, right == Cafe);
+            // Its windows go on round the corner, those of a cafe nearer to the ground.
+            let glass = |y: f32| (40..240).step_by(4).filter(|&o| material(h.kind_at(at(507, o), y / Q, 0.1)) == GLASS).count();
+            assert!(glass(96.0) > 25, "{right:?} {side:?}: {} of 50", glass(96.0));
+            assert_eq!(glass(79.0) > 10, right == Cafe, "{right:?} {side:?}: {} of 50 low down", glass(79.0));
         }
     }
 }
@@ -246,7 +259,7 @@ fn wide_lot() -> Site {
 #[test]
 fn wide_shops_are_separate() {
     let h = make(&wide_lot());
-    assert_eq!(h.fittings.iter().filter(|f| f.sort == Sort::Fascia).count(), 3);
+    assert_eq!(on_front(&h).len(), 3);
     // Left flank [8,455) has two rooms with a 5 q party wall between them.
     assert_eq!(material(h.kind_at(at(231, 90), 2.0, 0.1)), PLASTER, "two doors share one room");
 }
@@ -345,7 +358,7 @@ fn check_output(site: &Site, h: &House, uses: Option<[ShopUse; 3]>) {
     let cuts: Vec<_> = (1..w).filter(|&a| open(a) && !open(a - 1)).collect();
     eprintln!("width={w} depth={d} turn={} cuts={cuts:?} stair={} lobby={lobby} levels={levels:?}", site.turn, x(stair));
     assert_eq!(cuts.len(), 4);
-    let boards: Vec<_> = h.fittings.iter().filter(|f| f.sort == Sort::Fascia).collect();
+    let boards = on_front(h);
     assert_eq!(boards.len(), 3);
     let back = (d - 200).min(460);
     for (idx, (lo, hi, door)) in rooms.into_iter().enumerate() {
@@ -978,7 +991,7 @@ fn fitted_return_leaves_unfurnished_corners_alone() {
     let mut lot = wide_lot();
     for side in [SideGround::Auto, SideGround::Shop] {
         lot.extras.side_ground = side as u8;
-        assert_eq!(deep_house_fingerprint(&make(&lot)), 0xe969_4604_6f62_fc97);
+        assert_eq!(deep_house_fingerprint(&make(&lot)), 0xed17_cefc_c455_3d61);
     }
 }
 

@@ -90,25 +90,44 @@ pub fn window(b: &mut Builder, p: &Paint, w: i16, h: i16, dress: u8) -> u16 {
             b.put(Solid::new(DARK, [-s + 4, s - 4], [from, to], [2, 6]).fine().seen(0b100));
         }
         b.put(Solid::new(kind(GLASS, 242 + (dress * 5 + 3) % 6), [-s, s], [0, h], [2, WALL + 24]).fine().seen(0b11000));
-        dressing(b, &p, s, h, dress);
+        dressing(b, &p, s, h, dress, [2, 6]);
     })
 }
 
-/// What hangs and stands in a window.
-fn dressing(b: &mut Builder, p: &Paint, s: i16, h: i16, dress: u8) {
+/// What hangs and stands in a window, its panes `dark` deep in the wall where a room is not drawn behind them.
+///
+/// It is told for every distance at which the window is drawn as one: a street whose windows are empty two houses away
+/// looks as if nobody lived there.
+fn dressing(b: &mut Builder, p: &Paint, s: i16, h: i16, dress: u8, dark: [i16; 2]) {
     let cloth = p.cloth[usize::from(dress & 1)];
+    let half = h / 2;
+    // The two sashes, as the coarser windows have them.
+    let sashes = [[5, half - 2], [half + 2, h - 5]];
     match dress >> 1 & 3 {
         // A blind, drawn part of the way, with its cord.
         0 => {
             let low = h - 12 - i16::from(dress >> 3 & 3) * 9;
             b.put(Solid::new(p.cloth[0], [-s + 2, s - 2], [low, h - 2], [WALL, WALL + 1]).fine().seen(NEAREST));
             b.put(Solid::new(p.shade, [-s + 2, s - 2], [low - 1, low], [WALL - 1, WALL + 1]).fine().seen(NEAREST));
+            b.put(Solid::new(p.cloth[0], [-s + 2, s - 2], [low, h - 2], [WALL, WALL + 2]).fine().seen(0b10));
+            for [from, to] in sashes {
+                if to - low.max(from) >= 4 {
+                    b.put(Solid::new(p.cloth[0], [-s + 4, s - 4], [low.max(from), to], dark).fine().seen(0b100));
+                }
+            }
         }
         // Curtains to each side, in folds.
         1 | 2 => {
-            for (x, step) in [(-s - 2, 3), (s - 10, 3)] {
-                b.put(Solid::new(cloth, [x, x + 12], [2, h + 4], [WALL + 2, WALL + 3]).fine().seen(NEAREST));
-                b.put(Solid::new(cloth, [x, x + 1], [2, h + 4], [WALL + 1, WALL + 4]).fine().seen(NEAREST).row(4, step, 0));
+            let wide = (s / 2 + 2).clamp(12, 22);
+            for (x, step) in [(-s - 2, 3), (s + 2 - wide, 3)] {
+                b.put(Solid::new(cloth, [x, x + wide], [2, h + 4], [WALL + 2, WALL + 3]).fine().seen(NEAREST));
+                b.put(Solid::new(cloth, [x, x + 1], [2, h + 4], [WALL + 1, WALL + 4]).fine().seen(NEAREST).row(wide / 3, step, 0));
+                b.put(Solid::new(cloth, [x, x + wide], [2, h + 4], [WALL + 2, WALL + 4]).fine().seen(0b10));
+            }
+            for [from, to] in sashes {
+                for x in [[-s + 4, -s - 2 + wide], [s + 2 - wide, s - 4]] {
+                    b.put(Solid::new(cloth, x, [from, to], dark).fine().seen(0b100));
+                }
             }
             b.put(Solid::new(p.sash, [-s - 4, s + 4], [h + 4, h + 6], [WALL + 2, WALL + 4]).fine().seen(NEAREST));
         }
@@ -717,8 +736,12 @@ const AWNING_KG: u16 = 12;
 /// (`crate::fittings`); all it has of cells is a level soffit a cell thick, just over the hem and a cell in from its sides
 /// and its front, where the cloth hides it. That keeps the sun and the rain off who stands under it.
 pub fn awning(b: &mut Builder, p: &Paint, w: i16, seed: u32) {
+    awning_of(b, p.cloth, p.iron, w, seed);
+}
+
+pub fn awning_of(b: &mut Builder, cloth: [Kind; 2], iron: Kind, w: i16, seed: u32) {
     let w = (w + 2) / 4 * 4;
-    let (s, cloth, iron) = (w / 2, p.cloth, p.iron);
+    let s = w / 2;
     b.fitting(0.0, 0.0, 0.0, Fitting {
         form: 1, proxy: Proxy::Enclosed, size: [w, DROP, OUT], kinds: [cloth[0], cloth[1], iron], anchor: [-w / 8, -1, w / 8, 0],
         mass: AWNING_KG, ..hung(Sort::Awning, seed)
@@ -748,7 +771,7 @@ pub fn board_width(name: &str, h: i16) -> i16 {
 }
 
 fn hung(sort: Sort, seed: u32) -> Fitting {
-    Fitting { sort, form: 0, proxy: Proxy::None, at: [0.0; 3], turn: 0, size: [0; 3], kinds: [0; 3], text: None, anchor: [0; 4], mass: 1, lit: false, seed }
+    Fitting { sort, form: 0, proxy: Proxy::None, at: [0.0; 3], turn: 0, yaw: 0.0, size: [0; 3], kinds: [0; 3], text: None, anchor: [0; 4], mass: 1, lit: false, seed }
 }
 
 /// A panelled street door `w` wide and `h` high in the wall at o = 0, with glass in its upper half and a light over it. Its
@@ -845,7 +868,7 @@ pub fn recessed_sash_window(b: &mut Builder, p: &Paint, w: i16, h: i16, paired: 
             }
         }
         b.put(Solid::new(kind(GLASS, 242 + (dress * 5 + 3) % 6), [-s, s], [0, h], [4, WALL + 24]).fine().seen(0b11000));
-        dressing(b, &p, s, h, dress);
+        dressing(b, &p, s, h, dress, [4, 7]);
     })
 }
 
@@ -996,7 +1019,7 @@ pub fn grouped_window(b: &mut Builder, p: &Paint, w: i16, h: i16, panes: i16, dr
         b.put(Solid::new(PANE, [-s + 3, s - 3], [3, h - 3], [3, 6]).fine().seen(0b10));
         b.put(Solid::new(DARK, [-s + 3, s - 3], [3, h - 3], [2, 6]).fine().seen(0b100));
         b.put(Solid::new(kind(GLASS, 242 + (dress * 5 + 3) % 6), [-s, s], [0, h], [2, WALL + 24]).fine().seen(0b11000));
-        dressing(b, &p, s, h, dress);
+        dressing(b, &p, s, h, dress, [2, 6]);
     })
 }
 
@@ -1117,7 +1140,7 @@ pub fn victorian_sash_window(b: &mut Builder, p: &Paint, w: i16, h: i16, dress: 
             b.put(Solid::new(DARK, [-s + 3, s - 3], [from, to], [2, 6]).fine().seen(0b100));
         }
         b.put(Solid::new(kind(GLASS, 242 + (dress * 5 + 3) % 6), [-s, s], [0, h], [2, WALL + 24]).fine().seen(0b11000));
-        dressing(b, &p, s, h, dress);
+        dressing(b, &p, s, h, dress, [2, 6]);
     })
 }
 
@@ -1272,7 +1295,7 @@ pub fn ribbon_window(b: &mut Builder, p: &Paint, w: i16, h: i16, panes: i16, dre
         b.put(Solid::new(PANE, [-s + 2, s - 2], [2, h - 2], [2, 5]).fine().seen(0b10));
         b.put(Solid::new(DARK, [-s + 2, s - 2], [2, h - 2], [1, 5]).fine().seen(0b100));
         b.put(Solid::new(kind(GLASS, 242 + (dress * 5 + 3) % 6), [-s, s], [0, h], [1, WALL + 24]).fine().seen(0b11000));
-        dressing(b, &p, s, h, dress);
+        dressing(b, &p, s, h, dress, [1, 5]);
     })
 }
 
@@ -1426,7 +1449,7 @@ pub fn arched_sash_window(b: &mut Builder, p: &Paint, w: i16, h: i16, paired: bo
         b.put(Solid::new(PANE, [-s + 4, s - 4], [4, h - 4], [5, 7]).fine().seen(0b10));
         b.put(Solid::new(DARK, [-s + 4, s - 4], [4, h - 4], [4, 7]).fine().seen(0b100));
         b.put(Solid::new(kind(GLASS, 242 + (dress * 5 + 3) % 6), [-s, s], [0, h], [4, WALL + 24]).fine().seen(0b11000));
-        dressing(b, &p, s, h, dress);
+        dressing(b, &p, s, h, dress, [4, 7]);
     })
 }
 
@@ -1592,7 +1615,7 @@ pub fn tripartite_window(b: &mut Builder, p: &Paint, w: i16, h: i16, arched: boo
             }
         }
         b.put(Solid::new(kind(GLASS, 242 + (dress * 5 + 3) % 6), [-s, s], [0, h], [3, WALL + 24]).fine().seen(0b11000));
-        dressing(b, &p, s, h, dress);
+        dressing(b, &p, s, h, dress, [3, 6]);
     })
 }
 

@@ -797,8 +797,9 @@ pub extern "C" fn houses_near_ptr() -> *const u32 {
 }
 
 /// One number of the `k`th shop front of the `i`th building made from rules (`landmarks::house_front`): 0 and 1 its middle in
-/// the building's own plan, 2 and 3 which way it looks there, 4 how wide it is and 5 its floor over the foot, metres. NaN
-/// past the last. May build the house on demand.
+/// the building's own plan, 2 and 3 which way it looks there, 4 how wide it is, 5 its floor over the foot, and
+/// 6 to 8 the middle of the top line of its name's board (a fascia of its fittings; NaN: none), metres. NaN past the last.
+/// May build the house on demand.
 #[unsafe(no_mangle)]
 pub extern "C" fn whole_house_front(i: usize, k: usize, which: usize) -> f64 {
     let Some(sort) = u32::try_from(i).ok().and_then(|n| landmarks::HOUSES.checked_add(n)) else {

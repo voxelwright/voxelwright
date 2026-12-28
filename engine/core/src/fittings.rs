@@ -100,6 +100,8 @@ pub struct Fitting {
     pub at: [f32; 3],
     /// Eighths of a turn in low 3 bits; bit 3 mirrored (as `Place::turn`).
     pub turn: u8,
+    /// How much further its wall is turned, radians, where that is no eighth of a turn from the building's own way.
+    pub yaw: f32,
     /// `[width, height (awning: drop), out]` in quarter cells.
     pub size: [i16; 3],
     /// `[cloth or board, second stripe or lettering, iron]`.
@@ -252,7 +254,7 @@ impl PlacedFitting {
             form: fitting.form,
             proxy: fitting.proxy,
             pos32,
-            yaw16: wall_yaw16.wrapping_add(local_yaw16),
+            yaw16: wall_yaw16.wrapping_add(local_yaw16).wrapping_add(radians_to_yaw16(fitting.yaw)),
             mirrored,
             size: fitting.size,
             kinds: fitting.kinds,
@@ -1102,6 +1104,7 @@ mod tests {
             proxy: Proxy::Enclosed,
             at: [12.5, 34.0, 0.0],
             turn: 2 | 8, // 2/8 turn (90 deg), mirrored
+            yaw: 0.0,
             size: [48, 12, 16],
             kinds: [0x0102, 0x0304, 0x0506],
             text: text.map(str::to_owned),

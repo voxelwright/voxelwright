@@ -69,7 +69,7 @@ impl HouseRecord {
 /// reads, glazing checks, and column reach rejections never force a house rebuild (#2580).
 struct HouseMeta {
     lamps: Box<[[f32; 4]]>,
-    fronts: Box<[[f32; 6]]>,
+    fronts: Box<[[f32; 9]]>,
     actual_reach: [f32; 6],
     glass: u8,
 }
@@ -90,10 +90,11 @@ impl HouseMeta {
                 ]
             })
             .collect();
-        let fronts: Box<[[f32; 6]]> = house
+        let fronts: Box<[[f32; 9]]> = house
             .fronts
             .iter()
             .map(|f| {
+                let (f, board) = (&f.glass, f.board.map_or([f32::NAN; 3], |[a, y, o]| [a * M + house.origin[0], y * M, o * M + house.origin[1]]));
                 let mid = [0, 1].map(|i| (f.from[i] + f.to[i]) * 0.5 * M + house.origin[i]);
                 [
                     mid[0],
@@ -102,6 +103,9 @@ impl HouseMeta {
                     f.n[1],
                     (f.to[0] - f.from[0]).hypot(f.to[1] - f.from[1]) * M,
                     f.y[0] * M,
+                    board[0],
+                    board[1],
+                    board[2],
                 ]
             })
             .collect();
@@ -117,7 +121,7 @@ impl HouseMeta {
     fn heap_bytes(&self) -> usize {
         size_of::<Self>()
             + self.lamps.len() * size_of::<[f32; 4]>()
-            + self.fronts.len() * size_of::<[f32; 6]>()
+            + self.fronts.len() * size_of::<[f32; 9]>()
     }
 }
 
@@ -384,7 +388,8 @@ impl HouseStore {
             let cell = site.corner.map(|v| v.div_euclid(10));
             let origin = site.origin();
             let reach = site.conservative_reach(origin, active_tuning);
-            let let_out = site.let_out();
+            // (One with shops of its own fitted out lets none.)
+            let let_out = site.let_out() && fitted.as_ref().is_none_or(|(at, ..)| *at != i);
             let general_plan = site.uses_general_plan();
             let wing_idx = {
                 let entry = key_counts.entry(site.key).or_insert(0);
@@ -661,7 +666,7 @@ impl HouseStore {
             .unwrap_or((None, Vec::new()))
     }
 
-    pub(crate) fn house_front(&mut self, id: u32, k: usize) -> (Option<[f32; 6]>, Vec<(FittingKey, PlacedFitting)>) {
+    pub(crate) fn house_front(&mut self, id: u32, k: usize) -> (Option<[f32; 9]>, Vec<(FittingKey, PlacedFitting)>) {
         self.with_meta(id, |m| m.fronts.get(k).copied())
             .unwrap_or((None, Vec::new()))
     }

@@ -1351,8 +1351,13 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
             o_gar = make_outline_row(v_gar, base=500, wall=bt.PLASTER | (47 << 8))
             b_gar = make_building_from_outline(34, o_gar, hood="Pacific Heights", year_built=1962, era="1946-1979", use="flats", units=3, storeys_assessor=3, storeys_measured=3, eave_m=10.5, width_m=12.0)
 
-            census = {"version": 1, "release": "rel-s3", "splits": {"multi_neighbourhood_sample": {"buildings": [b_med, b_mod, b_civ, b_ind, b_gar]}}}
-            outlines = {o["id"]: o for o in (o_med, o_mod, o_civ, o_ind, o_gar)}
+            # 6. Corner 1-storey shops -> the shop goes round the corner: its side street was a blank wall.
+            v_sho = make_rect_verts(519400, 668800, 120, 160, street_sides=("front", "left"), eave_abs=550)
+            o_sho = make_outline_row(v_sho, base=500, wall=bt.PLASTER | (47 << 8))
+            b_sho = make_building_from_outline(35, o_sho, hood="Pacific Heights", year_built=1924, era="1907-1929", use="shops", units=1, storeys_assessor=1, storeys_measured=1, eave_m=5.0, width_m=12.0)
+
+            census = {"version": 1, "release": "rel-s3", "splits": {"multi_neighbourhood_sample": {"buildings": [b_med, b_mod, b_civ, b_ind, b_gar, b_sho]}}}
+            outlines = {o["id"]: o for o in (o_med, o_mod, o_civ, o_ind, o_gar, o_sho)}
 
             recs, raw, summary = bh.bake_houses(
                 census,
@@ -1363,16 +1368,17 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
                 neighbourhoods=["Pacific Heights"],
                 holdout_neighbourhoods=("Noe Valley", "Pacific Heights"),
             )
-            self.assertEqual(len(recs), 5)
+            self.assertEqual(len(recs), 6)
             by_id = {r["id"]: r for r in recs}
 
             self.assertEqual(by_id[b_med["id"]].get("sideGround"), "windows")
+            self.assertNotEqual(by_id[b_sho["id"]].get("sideGround", "auto"), "plain")
             self.assertTrue(by_id[b_mod["id"]].get("ornament2", 0) & bh.ORN2_BALCONY)
             self.assertEqual(by_id[b_civ["id"]].get("roofExtra"), bh.ROOF_EXTRA_PEDIMENT)
             self.assertEqual(by_id[b_ind["id"]].get("sideGround"), "plain")
             self.assertEqual(by_id[b_gar["id"]].get("entryStyle"), "recessed_alcove")
 
-            # Verify exact Python <-> Node houses.mjs byte-for-byte HSX2 parity across all 5 Step 3 records.
+            # Verify exact Python <-> Node houses.mjs byte-for-byte HSX2 parity across all 6 Step 3 records.
             js_path = Path(folder) / "s3.json"
             js_path.write_text(json.dumps(recs))
             node_out = subprocess.check_output(

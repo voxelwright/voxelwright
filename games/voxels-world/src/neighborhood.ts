@@ -36,6 +36,7 @@ const SHOP_KEEP_RADIUS = 133 // m: hysteresis exit radius so signs/props don't f
 const PLAZA_RADIUS = 195 // m: town squares, pavilions, benches, market stalls & gathering crowds
 const PLAZA_KEEP_RADIUS = 215 // m: hysteresis exit radius for active plazas
 
+import { tenantBoards } from '../../../engine/page/fitting-wire.ts'
 import { type HouseCore, houseIdsNear, houseLotKey, type LetFront, letFrontsOf, onHouseLot, TENANT_REACH, tenancies } from '../../../engine/page/whole-houses.ts'
 import { type NeighborhoodLand, pavementAt, type PlacesPayload, type RawPlaza, type RawShop } from '../../../engine/page/places-data.ts'
 export type { RawShop, RawPlaza, PlazaConfig, PlacesPayload, NeighborhoodLand } from '../../../engine/page/places-data.ts'
@@ -412,6 +413,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     lettingShops = letting
     houseCore = letting.size ? hc : undefined
     lodgers = new Map()
+    tenantBoards.clear()
     solvedLetting.clear()
     houseFrontsCache.clear()
     lastLodgerX = -1e9
@@ -427,6 +429,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   const refreshLodgersAround = (eyeXM: number, eyeZM: number) => {
     if (!houseCore || !lettingShops.size) {
       if (lodgers.size) lodgers.clear()
+      tenantBoards.clear()
       if (solvedLetting.size) solvedLetting.clear()
       if (houseFrontsCache.size) houseFrontsCache.clear()
       return
@@ -492,6 +495,10 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       const placed = solved.get(s)
       if (placed) lodgers.set(s, placed)
       else lodgers.delete(s)
+      if (placed?.board) {
+        const chain = s.br ? styles[s.s] : undefined
+        tenantBoards.let(...placed.board, { name: s.n, ...(chain ? { bg: chain.bg, ink: chain.ink } : {}) })
+      }
     }
   }
 
@@ -2166,6 +2173,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       houseCore = undefined
       lettingShops.clear()
       lodgers.clear()
+      tenantBoards.clear()
       solvedLetting.clear()
       houseFrontsCache.clear()
       claimed = null

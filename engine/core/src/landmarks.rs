@@ -2255,8 +2255,9 @@ pub fn house_let_out(id: u32) -> bool {
 }
 
 /// The `k`th shop front of a whole building, all metres in the landmark's own frame: the middle of it in plan, which way it
-/// looks, how wide it is and its floor over the foot. May build the house on demand.
-pub fn house_front(id: u32, k: usize) -> Option<[f32; 6]> {
+/// looks, how wide it is, its floor over the foot, and where the board with its name hangs (NaN: it has none). May build the
+/// house on demand.
+pub fn house_front(id: u32, k: usize) -> Option<[f32; 9]> {
     if id < HOUSES {
         return None;
     }

@@ -17,6 +17,7 @@ pub mod build;
 mod brick_commercial;
 pub mod choices;
 mod common;
+mod dress;
 mod edwardian;
 mod fittings;
 mod form;
@@ -27,6 +28,7 @@ mod garage_front;
 mod goods;
 mod lettering;
 mod modern_flat;
+mod premises;
 pub mod record;
 mod rooms;
 pub(crate) mod store;
@@ -313,6 +315,15 @@ pub struct Face {
     pub indoors: bool,
 }
 
+/// A shop front at the pavement, that whoever the city's directory has there can take.
+#[derive(Clone, Copy, Debug)]
+pub struct Front {
+    /// From post to post in the line of its glass.
+    pub glass: Face,
+    /// Where the board with its name hangs, the middle of its top line (a `Sort::Fascia` of `fittings`).
+    pub board: Option<[f32; 3]>,
+}
+
 /// Where a house's quarter cells lie in rows of their own: the grid they were told in, and the box it holds for. The page
 /// draws their upright faces on it (`page/house-surface.ts`), for in the world's grid each is a flight of 2.5 cm steps.
 #[derive(Clone, Copy, Debug)]
@@ -376,10 +387,10 @@ pub struct House {
     pub board: u8,
     /// From this height over its foot up, quarter cells. The panes of a shop and a lobby are clear.
     pub glass_from: i16,
-    /// Whether it brings no shop of its own: its street floor is let to whoever the city's directory has there.
+    /// Whether its shops are let to whoever the city's directory has there (`Site::let_out`).
     pub let_out: bool,
     /// Its shop fronts at the pavement, each from post to post in the line of its glass, for the names over them.
-    pub fronts: Vec<Face>,
+    pub fronts: Vec<Front>,
     /// Which places stand over each tile, in painting order: `held[starts[i]..starts[i + 1]]`.
     from: [i32; 2],
     wide: i32,
@@ -844,7 +855,7 @@ impl House {
             + self.starts.capacity() * 4
             + self.held.capacity() * 2
             + self.digs.capacity() * size_of::<Dig>()
-            + (self.faces.capacity() + self.fronts.capacity()) * size_of::<Face>()
+            + self.faces.capacity() * size_of::<Face>() + self.fronts.capacity() * size_of::<Front>()
             + self.lamps.capacity() * size_of::<Lamp>()
             + self.lattices.capacity() * size_of::<Lattice>()
             + self.skins.capacity() * size_of::<Skin>()
