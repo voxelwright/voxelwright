@@ -76,6 +76,12 @@ for (const { entry, bytes } of made) {
   const finishSrc = readFileSync(join(here, 'page', 'march-shade', 'finish.ts'), 'utf8')
   assert.ok(farSrc.includes('let isHeroCoated = b.whole == 5u;') && farSrc.includes('isHeroCoated && style == 15u'),
     'page/far.ts routes coated landmark glass through the shared generated-tower glass reflection path')
+  // One sky for every generated wall of glass, the landmark's and the towers' round it, and it is the near mirrors'
+  // (march-trace/refl.ts reflSkyBasePhys). The towers had the plain sky by themselves: their glass was deep blue from
+  // 500 m on and a third brighter as cells, so a street of towers changed colour as you walked up to it.
+  const mirror = farSrc.slice(farSrc.indexOf('if (isCoatedGlass) {'), farSrc.indexOf('} else if (style == 15u) {'))
+  assert.match(mirror, /var reflSky = skyBaseRaw\(hDir\) \* g\.skyGain\.y/, 'far glass mirrors the sky the near glass does')
+  assert.doesNotMatch(mirror, /skyBase\(reflDir\)|if \(isHeroCoated\)/, 'and no kind of generated tower has a sky of its own')
   assert.ok(farSrc.includes('b.whole == 1u || b.whole == 5u') && farSrc.includes("s.layer === 'hero' || s.layer === 'hero-coated'"),
     'page/far.ts keeps 1-px growth and hero draw flag for coated landmarks')
   assert.ok(cullSrc.includes('whole == 1u || whole == 5u'), 'page/far-cull.ts keeps coated landmarks exempt from Hi-Z self-culling')

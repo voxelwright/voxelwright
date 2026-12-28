@@ -677,17 +677,16 @@ fn shadeFar(in: Out) -> vec4f {
     let refl = select(clearMirror, farCoatMirror(rd, in.n, rgb), hasCoat);
     let reflDir = reflect(rd, in.n);
     let canyon = mix(0.28, 0.90, smoothstep(-0.18, 0.22, reflDir.y)) * select(1.0, 0.72, style == ${FAR_SPANDREL}u);
-    var reflSky = skyBase(reflDir);
-    if (isHeroCoated) {
-      // Match near Style C glass reflections (march-trace/refl.ts reflSkyBasePhys: reflectedSkyGain, whitening, and
-      // the physical horizon sky LUT's brighter day band) and lift urban-canyon dimming above surrounding rooftops.
-      let hDir = normalize(vec3f(reflDir.x, max(reflDir.y, 0.02), reflDir.z));
-      reflSky = skyBaseRaw(hDir) * g.skyGain.y * mix(1.0, 2.5, farDay());
-      let whiten = shadeExtra.skyReflect.x;
-      if (whiten > 0.0) { reflSky = mix(reflSky, vec3f(max(reflSky.r, max(reflSky.g, reflSky.b))), whiten); }
-    }
-    let openSky = select(0.0, smoothstep(80.0, 200.0, (in.seen.y + g.eye.y) * 0.1), isHeroCoated);
-    col = ownGlass + reflSky * mix(0.8 * canyon, 0.90, openSky) * refl;
+    // The sky as the near panes' own mirrors have it (march-trace/refl.ts reflSkyBasePhys: its gain, its whitening, and the
+    // brighter band of the horizon). High over the roofs round it a pane shows nothing but that.
+    let hDir = normalize(vec3f(reflDir.x, max(reflDir.y, 0.02), reflDir.z));
+    var reflSky = skyBaseRaw(hDir) * g.skyGain.y * mix(1.0, 2.5, farDay());
+    // (The near mirrors' sky is the physical one, a quarter paler still at the horizon than this one.)
+    let whiten = 1.0 - 0.73 * (1.0 - clamp(shadeExtra.skyReflect.x, 0.0, 1.0));
+    reflSky = mix(reflSky, vec3f(max(reflSky.r, max(reflSky.g, reflSky.b))), whiten);
+    let above = (in.seen.y + g.eye.y) * 0.1;
+    let openSky = select(smoothstep(60.0, 220.0, above), smoothstep(80.0, 200.0, above), isHeroCoated);
+    col = ownGlass + reflSky * mix(select(0.7, 0.8, isHeroCoated) * canyon, 0.90, openSky) * refl;
   } else if (style == 15u) {
     // A landmark's glass shows what is across from it, which from far is the sky a little darker.
     let facing = 1.0 - max(dot(-rd, in.n), 0.0);
