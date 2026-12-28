@@ -308,6 +308,10 @@ A cell of a turned wall also stands out past the wall's end and over its top, an
 
 `?farwalls=0` turns all of it off, and phones do without: there a lined front has only its bays and floors past the finest cells. `node engine/test/far-wall-surface.mjs` draws walls, fronts and outlines at several bearings and levels and counts the looks that see a step.
 
+### Elevated freeway decks and barriers
+
+Elevated decks and ramps from `bridges.bin` (`core/src/bridges.rs`) follow the same rule from L0 out to 500 m (`bridge-surface.ts`), without changing collision or cell contents. Every 40 m of travel `survey-scheduler.ts` packs nearby bridge segments (`bay_bridge_field`) into a 64×64 grid of 16 m bins (128 KiB appended to `roadField`, zero extra bindings). In `cs_vis_coarse` and `cs_vis_edges`, `bridgeMayBe` rejects non-deck cells in one bin and packed Y-range check so views without a deck pay nothing; candidate L0–L4 deck and barrier cells are queued via `FAR_LATER` to `cs_vis_walls`, where `bridgeHit` intersects the deck plane (`bridgePaint`, screen-space-widened lane dashes and edge lines), 3D Jersey barrier prism with rising-ray top-edge trim (`hTop`), and outer girder fascia, suppressing internal walls at merges/forks (`bridgeBarSuppressed`) and stepping past protruding coarse edge teeth via `farOver`. In `march-shade/surface.ts`, refined bridge concrete skips `pagedSurfaceHitAt` so analytic paint and barrier caps keep their palette albedo. `?bridgedeck=0` disables the pass for A/B comparison, and `node engine/test/bridge-deck-surface.mjs` verifies sub-pixel edge/lane/barrier straightness at 60, 120, and 250 m plus stacked/merged decks and multi-pass parity.
+
 ## The sun's share of a frame
 
 A sun-map tile traces 4,096 rays up-sun. While the eye moves faster than 1 m/s, `sunMost` (`main.ts`) caps tile updates to 1/12th of frame GPU time; standing still allows up to 8 tiles/frame. `march.tend` dispatches all scheduled tiles in one compute pass (`sun-compute.ts`, `?sun_compute=0` falls back to `fs_sun` render passes), measuring per-tile ms into `engine.sunRoom` (`?suntiles=N` pins a fixed count).

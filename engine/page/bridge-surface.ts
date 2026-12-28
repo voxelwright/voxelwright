@@ -304,29 +304,17 @@ fn bridgeHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) -
           let vfB = (fl >> 15u) & 7u;
           let fasciaDepth = max(thick - 6.0, 4.0);
 
-          // Check whether the hit voxel cell itself belongs to an outer edge / barrier of this segment.
+          // Check whether the hit voxel cell lies longitudinally within this segment.
           let cAp = cellMidXZ - a;
           let cDa = dot(cAp, ta);
           let cDb = dot(b - cellMidXZ, tb);
-          if (cDa >= -extA - 1.5 * cellDm && cDb >= -extB - 1.5 * cellDm) {
-            let cDaP = max(cDa, 0.0);
-            let cDbP = max(cDb, 0.0);
-            let cDen = cDaP + cDbP;
-            let cU = select(0.0, clamp(cDaP / cDen, 0.0, 1.0), cDen > 1e-4);
-            let cY = mix(ya, yb, cU);
-            let cSigned = dot(cAp, n);
-            let cEffH = select(mix(hrA, hrB, cU), mix(hlA, hlB, cU), cSigned >= 0.0);
-            let cAbsS = abs(cSigned);
-            let cVf = select(vfB, vfA, cU < 0.5);
-            let cOpen = select(((cVf & 2u) != 0u) || ((fl & 4u) == 0u), ((cVf & 1u) != 0u) || ((fl & 2u) == 0u), cSigned >= 0.0);
-            let cRamp = (cVf & 4u) != 0u;
-            if (cDa >= -extA && cDb >= -extB && cAbsS <= cEffH + 2.0 * cellDm + 2.0
-                && cAbsS >= cEffH - max(4.2, cellDm) - 1.5 * cellDm
-                && cellY >= cY - fasciaDepth - 0.5 * cellDm && cellY <= cY + 10.5 + 1.5 * cellDm
-                && !cOpen && !cRamp) {
-              nearBridgeEdge = true;
-            }
-          }
+          let cInSpan = cDa >= -extA && cDb >= -extB;
+          let cDaP = max(cDa, 0.0);
+          let cDbP = max(cDb, 0.0);
+          let cDen = cDaP + cDbP;
+          let cU = select(0.0, clamp(cDaP / cDen, 0.0, 1.0), cDen > 1e-4);
+          let cVf = select(vfB, vfA, cU < 0.5);
+          let cRamp = (cVf & 4u) != 0u;
 
           let h0 = p.y - (ya + gradeS * dot(p.xz - a, dir));
           let dh = rd.y - gradeS * dot(rd.xz, dir);
@@ -370,26 +358,30 @@ fn bridgeHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) -
               let towardBar = max(abs(rdOut), 0.015);
               let hTop = select(9.0, min(9.0, (yVoxTop - yMid) - innerR * min(rd.y / towardBar, 16.0)), rd.y > 0.0);
 
-              // Track exact clearance distance past a protruding barrier/edge voxel so farOver clears it in one hop
-              // without overshooting any surface behind the bridge.
-              var clearS = 1e9;
-              if (rd.y > 1e-3 && p.y < yVoxTop + cellDm) {
-                let sUp = (yVoxTop + 0.25 * cellDm - p.y) / rd.y;
-                if (sUp > 0.0) { clearS = min(clearS, sUp); }
-              }
-              if (rdOut > 1e-3 && dOut > -0.5 * cellDm) {
-                let sOut = (innerR + 0.75 * cellDm - dOut) / rdOut;
-                if (sOut > 0.0) { clearS = min(clearS, sOut); }
-              } else if (rdOut < -1e-3 && dOut > 0.0) {
-                let sPl = -dOut / rdOut;
-                if (sPl > 0.0) { clearS = min(clearS, sPl); }
-              }
-              if (rd.y < -1e-3 && p.y > yMid - thick - cellDm && clearS > 16.0 * cellDm) {
-                let sDn = (p.y - (yMid - thick - 0.5 * cellDm)) / (-rd.y);
-                if (sDn > 0.0) { clearS = min(clearS, sDn); }
-              }
-              if (clearS < 1e8) {
-                bestOverSlide = max(bestOverSlide, min(clearS, 16.0 * cellDm));
+              // Only a protruding outer fascia/soffit tooth (dOut > -0.05) or barrier-height tooth (p.y >= yMid - 0.25*cellDm)
+              // may step past via farOver; never punch through the solid cantilevered wing soffit inside dOut < 0.
+              if (cInSpan && !cRamp && (cVf & openBit) == 0u
+                  && dOut >= -max(4.2, cellDm) - 1.5 * cellDm && dOut <= 2.0 * cellDm + 2.0
+                  && ((p.y >= yMid - 0.25 * cellDm && cellY <= yMid + 10.5 + 1.5 * cellDm)
+                      || (dOut > -0.05 && cellY >= yMid - thick - 0.5 * cellDm && p.y < yMid - 0.25 * cellDm))) {
+                nearBridgeEdge = true;
+                var clearS = 1e9;
+                if (rd.y > 1e-3 && p.y < yVoxTop + cellDm) {
+                  let sUp = (yVoxTop + 0.25 * cellDm - p.y) / rd.y;
+                  if (sUp > 0.0) { clearS = min(clearS, sUp); }
+                }
+                if (rdOut > 1e-3) {
+                  let sOut = (2.0 * innerR + 0.25 * cellDm - dOut) / rdOut;
+                  if (sOut > 0.0) { clearS = min(clearS, sOut); }
+                } else if (rdOut < -1e-3 && dOut > 0.0) {
+                  let tOutPl = -dOut / rdOut;
+                  if (h0 + dh * tOutPl < -fasciaDepth - 0.25 * cellDm) {
+                    clearS = min(clearS, tOutPl);
+                  }
+                }
+                if (clearS < 1e8) {
+                  bestOverSlide = max(bestOverSlide, min(clearS, 16.0 * cellDm));
+                }
               }
 
               var vertOk = hTop > 0.5;

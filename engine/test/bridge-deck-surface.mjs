@@ -207,8 +207,8 @@ try {
     //   L2 (s=4, [0..2048]):  spanL2 at (1320, 160, 1360), eyes inside L0/L1 (outside L1? eyes in L0 [0..512]!)
     //   L3 (s=8, [0..4096]):  spanL3 at (2600, 180, 2900), eyes inside L0/L1/L2!
     const spanL1 = makeSpan(740, 740, 240, 140, 62, 62)
-    const spanL2 = makeSpan(1480, 1280, 460, 160, 62, 62)
-    const spanL3 = makeSpan(2400, 3000, 820, 180, 62, 62)
+    const spanL2 = makeSpan(1480, 1280, 460, 260, 62, 62)
+    const spanL3 = makeSpan(2400, 3000, 820, 520, 62, 62)
     const spanMergeA = makeSpan(740, 740, 180, 140, 52, 52)
     const spanMergeB = makeSpan(740 + nx * 48, 740 + nz * 48, 180, 140, 42, 42)
     const spanUpper = makeSpan(740, 740, 180, 230, 52, 52, MOTORWAY_3L_HI, 14)
@@ -401,22 +401,22 @@ try {
         label: '60m (L1)', L: 1, scene: sceneL1, spans: [spanL1], cx: 740, cz: 740,
         aerialEye: [740 - ux * 390 + nx * 240, 140 + 360, 740 - uz * 390 + nz * 240],
         target: [740, 140, 740],
-        sideEye: [740 - ux * 260 - nx * 520, 140 - 45, 740 - uz * 260 - nz * 520],
+        sideEye: [740 - ux * 220 - nx * 420, 10, 740 - uz * 220 - nz * 420],
         barrierTarget: [740 - nx * 62, 146, 740 - nz * 62],
       },
       {
         label: '120m (L2)', L: 2, scene: sceneL2, spans: [spanL2], cx: 1480, cz: 1280,
-        aerialEye: [1480 - ux * 780 + nx * 480, 160 + 720, 1280 - uz * 780 + nz * 480],
-        target: [1480, 160, 1280],
-        sideEye: [1480 - ux * 520 - nx * 1040, 160 - 75, 1280 - uz * 520 - nz * 1040],
-        barrierTarget: [1480 - nx * 62, 166, 1280 - nz * 62],
+        aerialEye: [1480 - ux * 780 + nx * 480, 260 + 720, 1280 - uz * 780 + nz * 480],
+        target: [1480, 260, 1280],
+        sideEye: [1480 - ux * 440 - nx * 840, 10, 1280 - uz * 440 - nz * 840],
+        barrierTarget: [1480 - nx * 62, 266, 1280 - nz * 62],
       },
       {
         label: '250m (L3)', L: 3, scene: sceneL3, spans: [spanL3], cx: 2400, cz: 3000,
-        aerialEye: [2400 - ux * 1620 + nx * 1000, 180 + 1500, 3000 - uz * 1620 + nz * 1000],
-        target: [2400, 180, 3000],
-        sideEye: [2400 - ux * 1080 - nx * 2160, 180 - 110, 3000 - uz * 1080 - nz * 2160],
-        barrierTarget: [2400 - nx * 62, 186, 3000 - nz * 62],
+        aerialEye: [2400 - ux * 1620 + nx * 1000, 520 + 1500, 3000 - uz * 1620 + nz * 1000],
+        target: [2400, 520, 3000],
+        sideEye: [2400 - ux * 900 - nx * 1700, 10, 3000 - uz * 900 - nz * 1700],
+        barrierTarget: [2400 - nx * 62, 526, 3000 - nz * 62],
       },
     ]
 
@@ -482,7 +482,12 @@ try {
           const a = kindAtPx(aerial.vis0, x, y), b = kindAtPx(single.vis0, x, y)
           if (a !== b) {
             parityDiff++
-            if (paritySamples.length < 6) paritySamples.push([x, y, a.toString(16), b.toString(16)])
+            if (paritySamples.length < 6) {
+              const idx = y * rowStrideU32 + x * 4
+              const s0 = [aerial.vis0[idx] | 0, aerial.vis0[idx + 1] | 0, aerial.vis0[idx + 2] | 0, aerial.vis0[idx + 3].toString(16), Number(aerial.vis1[idx].toFixed(3)), Number(aerial.vis1[idx + 2].toFixed(1))]
+              const s1 = [single.vis0[idx] | 0, single.vis0[idx + 1] | 0, single.vis0[idx + 2] | 0, single.vis0[idx + 3].toString(16), Number(single.vis1[idx].toFixed(3)), Number(single.vis1[idx + 2].toFixed(1))]
+              paritySamples.push([x, y, s0, s1])
+            }
           }
         }
       }
