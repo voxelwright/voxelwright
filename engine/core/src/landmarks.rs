@@ -2280,14 +2280,22 @@ pub fn paves(id: u32, u: f32, w: f32) -> bool {
 
 /// Tells each face of a whole building's walls: from and to in plan, which way it faces and its heights, all metres in the
 /// landmark's own frame, and whether it looks into a room.
+/// Releases the `REGISTRY` borrow before invoking `tell` so callbacks may call `landmarks::reach` etc.
 pub fn house_faces(id: u32, mut tell: impl FnMut([f32; 2], [f32; 2], [f32; 2], [f32; 2], bool)) {
     const M: f32 = 1.0 / crate::houses::Q;
-    with_house(id, |house| {
+    let Some(faces) = with_house(id, |house| {
         let [u, w] = house.origin;
-        for f in &house.faces {
-            tell([f.from[0] * M + u, f.from[1] * M + w], [f.to[0] * M + u, f.to[1] * M + w], f.n, f.y.map(|y| y * M), f.indoors);
-        }
-    });
+        house
+            .faces
+            .iter()
+            .map(|f| ([f.from[0] * M + u, f.from[1] * M + w], [f.to[0] * M + u, f.to[1] * M + w], f.n, f.y.map(|y| y * M), f.indoors))
+            .collect::<Vec<_>>()
+    }) else {
+        return;
+    };
+    for (from, to, n, y, indoors) in faces {
+        tell(from, to, n, y, indoors);
+    }
 }
 
 /// `House::light_built` of a whole building: 0 for every other landmark.
@@ -2299,10 +2307,14 @@ pub fn light_built(id: u32, at: (f32, f32), up: f32) -> Kind {
 }
 
 /// `House::grids` of a whole building.
+/// Releases the `REGISTRY` borrow before invoking `tell` so callbacks may call `landmarks::*`.
 pub fn house_grids(id: u32, mut tell: impl FnMut(crate::houses::Lattice)) {
-    with_house(id, |house| {
-        house.grids().for_each(&mut tell);
-    });
+    let Some(grids) = with_house(id, |house| house.grids().collect::<Vec<_>>()) else {
+        return;
+    };
+    for grid in grids {
+        tell(grid);
+    }
 }
 
 pub fn kind_at_world(id: u32, u: f32, up: f32, over_g: f32, w: f32, s_m: f32, axis: [f32; 2]) -> Kind {
@@ -2321,17 +2333,25 @@ pub fn kind_at_world(id: u32, u: f32, up: f32, over_g: f32, w: f32, s_m: f32, ax
 /// looking up the pack and searching its bricks, where one beside the bridge took 2: at 90 mph the road ahead never came,
 /// and every coarser box waited behind it (#1972).
 pub fn column_at_world(id: u32, layers: &mut [Layers; 2], place: (f32, f32), axis: [f32; 2], s_m: f32, at: impl Fn(usize) -> (f32, f32), cells: std::ops::Range<usize>, made: &mut [Kind; 64]) -> u64 {
+    // Evaluate `at` outside the `REGISTRY` borrow so callbacks can never panic on re-entrant reads.
+    let mut ats = [(0.0f32, 0.0f32); 64];
+    ats[0] = at(0);
+    for i in cells.clone() {
+        if i < ats.len() {
+            ats[i] = at(i);
+        }
+    }
     if id >= HOUSES {
         return with_house(id, |house| {
             let (u, w) = place;
             let mut own = [0; 64];
-            house.column((u, w), at(0).0, s_m, cells.clone(), &mut own);
+            house.column((u, w), ats[0].0, s_m, cells.clone(), &mut own);
             let in_lot = house.in_lot(u, w);
             let mut owned = 0u64;
             for i in cells {
                 if made[i] == 0 {
                     made[i] = own[i];
-                    let (_, over_g) = at(i);
+                    let (_, over_g) = ats[i];
                     owned |= u64::from(own[i] == 0 && over_g >= 0.0 && in_lot) << i;
                 }
             }
@@ -2339,7 +2359,7 @@ pub fn column_at_world(id: u32, layers: &mut [Layers; 2], place: (f32, f32), axi
         })
         .unwrap_or(0);
     }
-    REGISTRY.with(|r| r.borrow().packs.get(&id).map_or(0, |p| p.column_at_world(layers, place, axis, s_m, at, cells, made)))
+    REGISTRY.with(|r| r.borrow().packs.get(&id).map_or(0, |p| p.column_at_world(layers, place, axis, s_m, |i| ats[i], cells, made)))
 }
 
 /// What ground a landmark lays is made of where it does not say, as the world has it (`bay::query`).

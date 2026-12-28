@@ -1236,3 +1236,58 @@ fn fallen_fascia_survives_reload_and_fittings_are_bounded_and_indexed() {
     crate::fittings::clear();
 }
 
+/// Item 9 regression: calling `landmarks::reach` (or other REGISTRY readers) inside
+/// `landmarks::house_faces`, `landmarks::house_grids`, and `landmarks::column_at_world`
+/// callbacks must not panic on a live borrow.
+#[test]
+fn house_faces_and_grids_callbacks_allow_reentrant_landmark_calls() {
+    reset();
+    crate::fittings::clear();
+
+    let mut site = Site::level([0, 0], 0, 100);
+    site.key = 0x9900_0000_0000_0001u64;
+    site.width = 720;
+    site.depth = 840;
+    site.floors = 4;
+    site.style = HouseStyle::SteppedMasonry as u8;
+    site.streets = 0b11;
+    let placed = landmarks::raise(&[site]);
+    let id = placed[0].0;
+
+    let mut face_count = 0usize;
+    landmarks::house_faces(id, |_from, _to, _n, _y, _indoors| {
+        assert!(landmarks::reach(id).is_some(), "reach inside house_faces must succeed");
+        let _ = landmarks::house_let_out(id);
+        let _ = landmarks::house_lot(id);
+        face_count += 1;
+    });
+    assert!(face_count > 0, "expected faces from raised house");
+
+    let mut grid_count = 0usize;
+    landmarks::house_grids(id, |_lattice| {
+        assert!(landmarks::reach(id).is_some(), "reach inside house_grids must succeed");
+        let _ = landmarks::house_let_out(id);
+        grid_count += 1;
+    });
+    assert!(grid_count > 0, "expected lattice grids from raised house");
+
+    let mut layers = [landmarks::Layers::default(), landmarks::Layers::default()];
+    let mut made = [0u16; 64];
+    let _ = landmarks::column_at_world(
+        id,
+        &mut layers,
+        (9.0, 10.0),
+        [1.0, 0.0],
+        0.1,
+        |i| {
+            assert!(landmarks::reach(id).is_some(), "reach inside column_at_world must succeed");
+            (i as f32 * 0.1, i as f32 * 0.1)
+        },
+        0..16,
+        &mut made,
+    );
+
+    reset();
+    crate::fittings::clear();
+}
+
