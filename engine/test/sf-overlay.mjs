@@ -463,7 +463,7 @@ export async function overlay(dist, code, opts = {}) {
   if (assembly && existsSync(join(codeDir, 'sf', 'landmarks', 'far.json'))) {
     try { far = (await import('../sf/far/own.mjs')).ownFar() } catch (error) { console.warn(`sf-overlay: landmarks from afar are the build's own (${error.message})`) }
   }
-  const farFiles = new Map(far.map((f) => [`bay/${f.entry.file}`, f.bytes]))
+  const ownFiles = new Map(far.map((f) => [`bay/${f.entry.file}`, f.bytes]))
   /** Where the last page served got each of its parts. */
   let index = null
   const sfIndex = () => {
@@ -645,8 +645,8 @@ export async function overlay(dist, code, opts = {}) {
       res.end(packed.bytes)
       return true
     }
-    if (farFiles.has(rel)) {
-      const bytes = farFiles.get(rel)
+    if (ownFiles.has(rel)) {
+      const bytes = ownFiles.get(rel)
       res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'Content-Length': bytes.length })
       res.end(bytes)
       return true
