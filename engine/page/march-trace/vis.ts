@@ -515,14 +515,15 @@ fn ringTurn(c: vec3i, L: u32, faceN: vec3f) -> f32 {
     if (!FAR_PASS) { deck = deckHit(rd, t, cell, level, kind, face); }
     if (deck.y > 0.0 && !deckAsMet) { hit = vec3f(deck, 0.0); side = 3u; ofCell = deckCell; ofKind = deckKind; }
     if (!FAR_PASS && level == 0u && deck.y == 0.0) {
-      if ((stuff == 6u || (kind & 0xff1fu) == 0x0607u || retainingCourse(kind)) && t < 480.0 * ROAD_UNIT) {
+      if ((stuff == 6u || (kind & 0xff1fu) == 0x0607u || retainingCourse(kind) || hardGroundKind(kind)) && t < 480.0 * ROAD_UNIT) {
         hit = roadHit(rd, t, cell, face, kind);
         side = select(face, 3u, hit.y > 0.0);
         if (edgeKind != 0u) { ofKind = edgeKind; ofCell = edgeCell; }
         // Only the refined top receives the cast finish. Preserve the
         // actual kind and ordinary lighting on the tall vertical wall.
-        if (hit.y > 0.0 && retainingCourse(ofKind)) { ofKind = (ofKind & ~0xff00u) | 0x0600u; }
+        if (hit.y > 0.0 && hitCoping) { ofKind = (ofKind & ~0xff00u) | 0x0600u; }
         if (nearGutter && (ofKind & 31u) == 6u && hit.y > 0.0) { bits = 0x10000000u; }
+        if (hit.y > 0.0 && hitGround) { bits = GROUND_BIT; }
         if (hit.y <= -1024.0) { side = packFace(surfaceNormal(ofKind, hit.y)); }
       }
       var fromWall = false;
@@ -552,7 +553,7 @@ fn ringTurn(c: vec3i, L: u32, faceN: vec3f) -> f32 {
       }
       if (flatRefinedReq != 0u) {
         if (flatRefinedReq == 1u) {
-          doStore = hit.y > 0.0 && bits == 0u && abs(hit.x - t) < 0.75 * ROAD_UNIT;
+          doStore = hit.y > 0.0 && (bits & ~GROUND_BIT) == 0u && abs(hit.x - t) < 0.75 * ROAD_UNIT;
         } else {
           doStore = fromWall && (((u32(hit.y) - 1u) & 4095u) == flatWallTurn) && abs(hit.x - flatWallT) < 0.15 * ROAD_UNIT;
         }
@@ -1302,8 +1303,9 @@ fn cs_vis_flat(
               let wDiag = abs((w00 + w11) - (w10 + w01));
               let allRoad = maxT4 < 355.0 * ROAD_UNIT && refinedRoad(v00.w, s00.z) && refinedRoad(v10.w, s10.z) && refinedRoad(v01.w, s01.z) && refinedRoad(v11.w, s11.z);
               let rMat0 = v00.w & 15u;
+              let allGround = (maskAll & GROUND_BIT) != 0u;
               let sameRoadMat = allRoad && (v10.w & 15u) == rMat0 && (v01.w & 15u) == rMat0 && (v11.w & 15u) == rMat0
-                && (rMat0 == 6u || (((v00.w & 0xff1fu) == 0x0607u) && ((v10.w & 0xff1fu) == 0x0607u) && ((v01.w & 0xff1fu) == 0x0607u) && ((v11.w & 0xff1fu) == 0x0607u)));
+                && (rMat0 == 6u || allGround || (((v00.w & 0xff1fu) == 0x0607u) && ((v10.w & 0xff1fu) == 0x0607u) && ((v01.w & 0xff1fu) == 0x0607u) && ((v11.w & 0xff1fu) == 0x0607u)));
               let minY = min(min(g00.y, g10.y), min(g01.y, g11.y));
               let maxY = max(max(g00.y, g10.y), max(g01.y, g11.y));
               let ySpan = maxY - minY;
@@ -1354,7 +1356,9 @@ fn cs_vis_flat(
                       }
                       let hitKind = probe.x;
                       let roadCell = vec3i(colXZ.x, hitY, colXZ.y) + lv.cells;
-                      if (hitKind != 0u && probe.y == 0u && (hitKind & 64u) == 0u && (hitKind & 15u) == rMat0 && (rMat0 == 6u || (hitKind & 0xff1fu) == 0x0607u) && !deckMayBe(roadCell, 0u, hitKind)) {
+                      if (hitKind != 0u && probe.y == 0u && (hitKind & 64u) == 0u && (hitKind & 15u) == rMat0
+                          && (rMat0 == 6u || (allGround && hardGroundKind(hitKind)) || (!allGround && (hitKind & 0xff1fu) == 0x0607u))
+                          && !deckMayBe(roadCell, 0u, hitKind)) {
                         flatRefinedReq = 1u;
                         flatStored = false;
                         doFlatStore = true;

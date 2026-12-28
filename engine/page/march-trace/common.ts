@@ -37,10 +37,13 @@ fn unpackFace(idx: u32) -> vec3f {
 // Shared by shading, the normal prepass and wet reflections. Panes retain
 // exclusive use of the third floating-point channel when present. A smooth
 // wall (bit 29, wall-surface.ts) uses it too and is never a road.
+// Bit 26 tags L0 hard ground laid smooth by roadHit (distinct from bridge decks in surface.ts).
 // A bridge's deck (march/span.ts) is laid smooth in far cells too: its blacktop, sidewalks and paint, looked down on.
+const GROUND_BIT = 0x04000000u;
 fn refinedRoad(packed: u32, metaValue: f32) -> bool {
   let stuff = packed & 15u;
   return metaValue > 0.0 && ((packed & 0x210f000fu) == 6u || (packed & 0x210fff1fu) == 0x0607u
+    || (packed & (0x21000000u | GROUND_BIT)) == GROUND_BIT
     || ((packed & 0x21700000u) == 0x00300000u && (stuff == 6u || stuff == 7u || stuff == 9u)));
 }
 // The primary surface is continuous but secondary rays traverse full cells.
