@@ -15,6 +15,8 @@ import numpy as np
 import shapely
 from shapely import affinity
 
+from tower_sites import areas
+
 STEP = 5  # the survey's grid
 MAX_TIERS = 8
 MAX_RING = 120
@@ -73,8 +75,7 @@ def split(h, most=6):
 
 # ── Areas ──
 def biggest(shape):
-    parts = [p for p in shapely.get_parts(shape) if p.geom_type == "Polygon"]
-    return max(parts, key=lambda p: p.area) if parts else shapely.Polygon()
+    return max(areas(shape), key=lambda p: p.area, default=shapely.Polygon())
 
 
 def area_of(mask, x0, z0, cell=STEP):

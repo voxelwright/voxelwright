@@ -32,6 +32,7 @@ SHOPS, GARAGES, LOBBY, STOOP = 0, 1, 2, 4
 TALL = 240  # dm: from here on it is told by its height and its year, under it by its use first
 USES = dict(rooms=0, plant=1, mast=2)
 MOST_CORNERS, MOST_VOLUMES = 160, 24
+LEAST = 100  # square cells: less is a line on the survey's map, with nothing standing on it
 # dm: a step less than this is the scan's, not the building's.
 PLUMB = 5
 CITY = "sf"
@@ -280,11 +281,14 @@ def record(site, tiers, root, city, look, host=None):
 
 
 def pack(rows, forms):
-    out = bytearray(b"HSE1" + struct.pack("<I", len(rows)))
-    for row in rows:
-        out += row
-    out += b"HSV1" + struct.pack("<I", len(forms))
-    for i, f in enumerate(forms):
+    return b"HSE1" + struct.pack("<I", len(rows)) + b"".join(rows) + pack_forms(enumerate(forms))
+
+
+def pack_forms(forms):
+    """`forms` is [(which row of the houses, form)], in order."""
+    forms = list(forms)
+    out = bytearray(b"HSV1" + struct.pack("<I", len(forms)))
+    for i, f in forms:
         k = f["look"]
         out += struct.pack("<I4H6B", i, k["storeys"], k.get("storey", 0), k.get("street", 0), k.get("bay", 0), k.get("glass", 0), k.get("frame", 0),
                            k.get("accent", 0), k.get("variant", 0), len(f["rings"]), len(f["volumes"]))
@@ -334,16 +338,24 @@ def host_of(site, by_id):
 
 def build(dist, sites, roofs, facts, study, reads, wanted):
     pin = json.loads(hc.PIN.read_bytes())
-    chosen = [s for s in sites["rows"] if wanted(s)]
-    by_id = {s["id"]: s for s in sites["rows"]}
-    rows, ground, _ = bh.read_tile_outlines(dist / "sf", hc.PIN, target_bounds=[s["bounds"] for s in chosen], expected_release=pin["release"])
-    city = City(rows, ground)
-    made, forms, told = [], [], []
+    near = [s["bounds"] for s in sites["rows"] if wanted(s)]
+    rows, ground, _ = bh.read_tile_outlines(dist / "sf", hc.PIN, target_bounds=near, expected_release=pin["release"])
+    return maker(dist, sites, roofs, rows, ground, facts, study, reads)(wanted)
+
+
+def maker(dist, sites, roofs, rows, ground, facts, study, reads):
+    """What gives the rows, forms and notes of the sites that are `wanted`, with the survey round them read once."""
+    by_id, city = {s["id"]: s for s in sites["rows"]}, City(rows, ground)
     listed = STRtree([shapely.Point(s["x"] * 10, s["z"] * 10) for s in json.loads((dist / "bay/places.json").read_bytes())["shops"]])
+    return lambda wanted: make(filter(wanted, sites["rows"]), by_id, city, listed, roofs, facts, study, reads)
+
+
+def make(chosen, by_id, city, listed, roofs, facts, study, reads):
+    made, forms, told = [], [], []
     for site in chosen:
         host, whole = host_of(site, by_id), bm.biggest(polygon(site["verts"]))
-        if whole.area < 100:
-            continue  # a line on the survey's map, with nothing standing on it
+        if whole.area < LEAST:
+            continue
         root = clean(whole) if not site["sliver"] else whole.simplify(3)
         heights = roofs[site["id"] + site["shape"]].astype(int)
         x0, z0 = (v // bm.STEP * bm.STEP for v in site["bounds"][:2])

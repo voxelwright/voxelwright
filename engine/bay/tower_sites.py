@@ -33,8 +33,15 @@ def polygon(verts):
     shape = shapely.make_valid(shapely.Polygon(rings[0]))
     for hole in rings[1:]:
         shape = shape.difference(shapely.make_valid(shapely.Polygon(hole)))
-    parts = [p for p in shapely.get_parts(shape) if p.geom_type == "Polygon" and p.area > 0]
-    return shapely.union_all(parts) if parts else shapely.Polygon()
+    return shapely.union_all(areas(shape))
+
+
+def areas(shape):
+    """Its plain areas. A ring that runs back over itself is a collection with the areas a level further in."""
+    parts = shapely.get_parts(shape)
+    if any(p.geom_type == "MultiPolygon" for p in parts):
+        parts = shapely.get_parts(parts)
+    return [p for p in parts if p.geom_type == "Polygon" and p.area > 0]
 
 
 def rise_of(heights, seen, inside, base):
@@ -52,8 +59,6 @@ def tall(copies, tops, least=TALL):
     best = copies[0]
     verts = [list(v) for v in bs.corners(best)]
     bounds = hc.bounds_of(verts)
-    if max(bounds[2] - bounds[0], bounds[3] - bounds[1]) > hc.SIZE_TOP - 1:
-        return None
     shape = polygon(verts)
     eave = hc.measured_with_source({"verts": verts, "style": best.style, "base": best.base})[0]
     eave = 0 if eave is None else round(eave * 10)

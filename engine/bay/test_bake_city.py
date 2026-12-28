@@ -1,0 +1,53 @@
+"""Focused tests for the whole city's file (bake_city.py, #2580): nothing old is left in it, and the game can look a
+building up. Nothing outside the repository is read."""
+
+import struct
+import unittest
+
+import bake_city as bc
+import building_forms as bf
+import tower_sites
+
+SQUARE = [[0, 0, 0], [100, 0, 0], [100, 80, 0], [0, 80, 4]]
+
+
+def site(key, verts=SQUARE, **told):
+    return dict(id=key, shape="s", verts=verts, sliver=False, special=0, high=90, eave=80, **told)
+
+
+class WholeCity(unittest.TestCase):
+    def test_an_outline_that_runs_back_over_itself_keeps_its_ground(self):
+        # The last corner comes twice and the ring ends in a spur. The repaired shape is a collection of a line and areas.
+        ring = [[108, 76, 0], [8, 82, 0], [7, 82, 0], [9, 82, 0], [7, 48, 0], [2, 48, 0], [0, 6, 0], [3, 6, 0], [103, 0, 0], [102, 0, 0], [103, 0, 0], [108, 76, 0], [108, 76, 4]]
+        self.assertGreater(tower_sites.polygon(ring).area, 7000)
+
+    def test_a_building_without_a_house_is_told(self):
+        line = [[0, 0, 0], [7, 0, 0], [7, 2, 4]]
+        sites = [site("0a"), site("0b"), site("0c"), site("0d", line)]
+        self.assertEqual([s["id"] for s in bc.left_over(sites, {"0b": "a landmark"}, ["0a"])], ["0c"])
+
+    def test_only_a_plain_low_lot_is_told_as_one(self):
+        record = dict(saturated=False, facts=dict(use="house"))
+        self.assertTrue(bc.is_plain(site("0a"), record, set(), set()))
+        for other in (dict(high=300), dict(eave=260), dict(sliver=True), dict(special=3)):
+            self.assertFalse(bc.is_plain({**site("0a"), **other}, record, set(), set()))
+        self.assertFalse(bc.is_plain(site("0a"), None, set(), set()))
+        self.assertFalse(bc.is_plain(site("0a"), record, {"0a"}, set()))
+        self.assertFalse(bc.is_plain(site("0a"), record, set(), {"0a"}))
+        self.assertFalse(bc.is_plain(site("0a"), dict(record, facts=dict(use="industry")), set(), set()))
+
+    def test_houses_come_by_key_and_a_form_finds_its_own(self):
+        row = lambda key: struct.pack("<Q", int(key, 16)) + bytes(bc.ROW - 8)
+        form = dict(look=dict(storeys=3), rings=[[[(0, 0, 0, 0, True), (400, 0, 0, 0, False), (0, 400, 0, 0, False)]]], volumes=[(0, 0, 90)])
+        data, keys = bc.pack([("0c", row("0c"), b"c" * bc.EXTRA, None), ("0b", row("0b"), bytes(bc.EXTRA), form), ("0a", row("0a"), b"a" * bc.EXTRA, None)])
+        self.assertEqual(keys, ["0a", "0b", "0c"])
+        self.assertEqual(data[:8], b"HSE1" + struct.pack("<I", 3))
+        self.assertEqual([struct.unpack_from("<Q", data, 8 + i * bc.ROW)[0] for i in range(3)], [10, 11, 12])
+        extras = data[8 + 3 * bc.ROW:]
+        self.assertEqual(extras[:8], b"HSX2" + struct.pack("<I", 3))
+        self.assertEqual(extras[8:8 + bc.EXTRA], b"a" * bc.EXTRA)
+        self.assertEqual(extras[8 + 3 * bc.EXTRA:], bf.pack_forms([(1, form)]))
+
+
+if __name__ == "__main__":
+    unittest.main()
