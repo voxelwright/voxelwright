@@ -245,6 +245,11 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
     sunVisOut = sunVis;
     direct *= sunVis;
   }
+  // (The map of the sun holds the pane as it holds a wall, so by the map a curtain is always in its shade.)
+  if (hungAtGlass > 0.0) {
+    direct = mix(direct, max(dot(n, g.sun), 0.0) * paneSun, hungAtGlass);
+    sunVisOut = mix(sunVisOut, paneSun, hungAtGlass);
+  }
   var trimAo = 1.0;
   if (onWall) {
     let shade = wallShade(roadMeta);

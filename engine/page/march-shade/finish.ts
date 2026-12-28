@@ -30,7 +30,7 @@ export function shadeFinishWgsl(world: World, probe: boolean): string {
   var direct = max(dot(n, g.sun), 0.0);
   if (shadows > 0u && direct > 0.0 && g.sunMaps != 0u) {
     let sunny = sunlit(p, n, level);
-    if (sunny >= 0.0) { direct *= sunny; }
+    if (sunny >= 0.0) { direct *= sunny; paneSun = sunny; }
   }
   var col = shadePbr(albedo, n, rd, g.sun, direct, 1.0, paneRough, paneGlow, paneMet);
   var paneSurface = 1.0;
@@ -393,6 +393,8 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
   var lights = shadows;
   roomLit = 1.0;
   skyLit = 1.0;
+  hungAtGlass = 0.0;
+  paneSun = 1.0;
   rainReach = 1.0 - g.weather.w;
 
   var probeAlbedoOut = vec3f(0.0);
@@ -495,11 +497,15 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       seenThrough = vec4f(keep, pane1T);
       lights = shadows * 2u;
       roomLit = 0.0;
-      skyLit = mix(INDOORS, 1.0, g.weather.w);
+      // What hangs in the window itself, a blind or a curtain, has the sky in front of it and the sun that falls on the
+      // pane, and not a room's light.
+      hungAtGlass = 1.0 - smoothstep(AT_GLASS.x, AT_GLASS.y, hit.t - pane1T);
+      skyLit = mix(mix(INDOORS, AT_GLASS.z, hungAtGlass), 1.0, g.weather.w);
       rainReach = g.weather.w;
       ${SHOP_WINDOWS ? 'if (displayPane(pane1Kind)) { skyLit = 1.0; roomLit = 1.0; }' : ''}
       if (paneOutAgain(pMeta)) {
         // Through the far side of the room, and its pane, into the street behind.
+        hungAtGlass = 0.0;
         keep *= 0.8;
         lights = shadows;
         skyLit = 1.0;

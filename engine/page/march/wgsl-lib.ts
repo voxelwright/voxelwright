@@ -382,6 +382,9 @@ const ROOM_LIGHT = 1.6;
 fn nightFill(ndv: f32) -> vec3f { return vec3f(0.062, 0.074, 0.100) * g.weather.z * (0.55 + 0.45 * ndv); }
 var<private> roomLit: f32 = 1.0;
 var<private> skyLit: f32 = 1.0;
+// How near a thing hangs behind the pane it is seen through (1 at the glass), and how much of the sun falls on that pane.
+var<private> hungAtGlass: f32 = 0.0;
+var<private> paneSun: f32 = 1.0;
 var<private> giOverride: vec4f = vec4f(0.0);
 // Directional L2 sky SH irradiance (linear, scaled to skylight luminance) set by march-shade when skyLut is active (#810).
 var<private> skyShIrr: vec4f = vec4f(0.0);

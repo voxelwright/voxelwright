@@ -186,6 +186,8 @@ override CLASS_CHECK_DISCARD: bool = true;
 override FAST_SHADE: bool = false;
 
 const INDOORS = 0.45;
+// How far behind a pane the sky still lights a thing (from, to, in cells), and how much of it.
+const AT_GLASS = vec3f(4.0, 12.0, 0.9);
 // Retroreflective sheeting's return over a white diffuse surface under the same light, inside its cone (gameplay value:
 // real sheeting is ~100x at 0.2 degrees; a chase camera sits further off the headlights' line than a driver).
 const RETRO_GAIN = 24.0;
