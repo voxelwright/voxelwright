@@ -1,11 +1,11 @@
-"""Every tall building of the city, from the pinned near tiles (#2580).
+"""Every building of the city that is so tall, from the pinned near tiles (#2580).
 
 There is no list of buildings to skip here. A tenant, a reviewed front, a landmark's bounding box, a broken outline or
 a poor roof scan never takes a tower out. What an authored landmark replaces is decided by the landmark's own model
 (`landmark_lots.mjs`), when the buildings are made.
 
     PY=~/.village/engine/bay/venv/bin/python
-    $PY engine/bay/tower_sites.py --dist <built sf> --out <private folder>
+    $PY engine/bay/tower_sites.py --dist <built sf> --out <private folder> [--least 240] [--near x,z,cells]
 
 Writes sites.json (one record a building, by key) and roofs.npz (the half metre roof survey over each).
 """
@@ -48,7 +48,7 @@ def rise_of(heights, seen, inside, base):
     return int(np.percentile(y, 50)), int(np.percentile(y, 92))
 
 
-def tall(copies, tops):
+def tall(copies, tops, least=TALL):
     best = copies[0]
     verts = [list(v) for v in bs.corners(best)]
     bounds = hc.bounds_of(verts)
@@ -59,7 +59,7 @@ def tall(copies, tops):
     eave = 0 if eave is None else round(eave * 10)
     heights, seen, inside, _ = bs.survey_roof(shape, bounds, tops)
     middle, high = rise_of(heights, seen, inside, best.base)
-    if max(middle, high) < TALL and eave < TALL:
+    if max(middle, high) < least and eave < least:
         return None
     ground = best.style >> 20 & 7
     record = dict(
@@ -85,7 +85,12 @@ def beside(rows):
         row["beside"] = sorted(out[i], key=lambda v: -v[1])
 
 
-def build(dist):
+def beside_tile(name, near):
+    x, z = (int(v) * hc.TILE + hc.TILE / 2 for v in name.split("_"))
+    return max(abs(x - near[0]), abs(z - near[1])) < near[2] + hc.TILE
+
+
+def build(dist, least=TALL, near=None):
     pin, live = json.loads(hc.PIN.read_bytes()), json.loads((dist / "sf/current.json").read_bytes())
     bs.need(pin["release"] == live.get("release"), "not the pinned release")
     manifest = dist / "sf" / pin["manifest"]
@@ -94,12 +99,12 @@ def build(dist):
     def tile(name):
         return bs.read_pinned(manifest.parent / tiles[name]["path"], tiles[name]["sha256"]) if name in tiles else None
 
-    copies = [row for name in sorted(tiles) for row in bs.read_rows(name, tile(name))]
+    copies = [row for name in sorted(tiles) if near is None or beside_tile(name, near) for row in bs.read_rows(name, tile(name))]
     groups = bs.partition(copies)
     rows, roofs, tops = [], {}, bs.Tops(tile)
     # Neighbours in the city read the same tiles, so go tile by tile.
     for (key, shape), own in sorted(groups.items(), key=lambda g: (g[1][0].tile, g[0])):
-        found = tall(own, tops)
+        found = tall(own, tops, least)
         if found:
             record, heights, seen, inside = found
             rows.append({"id": key, "shape": shape[:16], "copies": len(own), **record})
@@ -114,13 +119,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--dist", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--least", type=int, default=TALL, help="dm to its roof (0: every building)")
+    parser.add_argument("--near", help="x,z,cells: only the tiles that near a place")
     args = parser.parse_args()
     out = hc.outside_git(args.out / "sites.json").parent
-    release, rows, roofs = build(args.dist.expanduser())
+    release, rows, roofs = build(args.dist.expanduser(), args.least, [float(v) for v in args.near.split(",")] if args.near else None)
     out.mkdir(parents=True, exist_ok=True)
     (out / "sites.json").write_text(json.dumps({"release": release, "rows": rows}, separators=(",", ":")) + "\n")
     np.savez_compressed(out / "roofs.npz", **roofs)
-    print(len(rows), "tall buildings,", sum(r["sliver"] for r in rows), "slivers,", sum(r["high"] >= 600 for r in rows), "over 60 m")
+    print(len(rows), "buildings,", sum(r["sliver"] for r in rows), "slivers,", sum(r["high"] >= 600 for r in rows), "over 60 m")
 
 
 if __name__ == "__main__":

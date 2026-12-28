@@ -7,7 +7,7 @@ use super::build::Builder;
 use super::fittings::{DARK, PANE, SLAB};
 use super::form::Edge;
 use super::record::*;
-use super::towers::{self, Crown, Design, Grid};
+use super::towers::{self, Crown, Design, Grid, Ground};
 use super::*;
 use crate::kinds::*;
 
@@ -76,6 +76,8 @@ struct Wall {
     span: [f32; 2],
     from: Option<i16>,
     mass: usize,
+    /// It goes on up in the line of the wall under it.
+    sheer: bool,
     /// Where along it nothing stands on the roof's edge.
     crowned: Vec<[f32; 2]>,
 }
@@ -105,7 +107,7 @@ pub fn house(site: &Site) -> House {
     let (front, door) = front.map_or((0, 0.0), |(i, e)| (i, e.long * 0.5));
     let floors = Floors::lay(form, &d, (edges[front].ground_at(door) / 4.0).round() as i16 * 4);
     b.house.glass_from = floors.ground + floors.street;
-    b.house.let_out = true;
+    b.house.let_out = d.ground == Ground::Shops;
     let mut plan = Plan { site, d, floors, front, low, masses: Vec::new(), lines: Vec::new() };
     plan.masses(form);
     let walls = plan.walls(form);
@@ -212,7 +214,8 @@ impl Plan<'_> {
                         wall.span[1] = pair[1];
                         wall
                     } else {
-                        out.push(Wall { edge, span, from, mass: i, crowned: Vec::new() });
+                        let sheer = !lower.iter().any(|o| holds(o, outside));
+                        out.push(Wall { edge, span, from, mass: i, sheer, crowned: Vec::new() });
                         out.last_mut().unwrap()
                     };
                     if !rises {
@@ -350,7 +353,11 @@ impl Plan<'_> {
                 b.lattice([from, to], [-40, THICK + 2], [foot, m.top + 60]);
             }
             if !rooms {
-                return self.louvres(b, [from, to], [foot + 12, m.top - 14]);
+                // Flush with the front it is that front's own high wall, not a room for machines.
+                if !wall.sheer {
+                    self.louvres(b, [from, to], [foot + 12, m.top - 14]);
+                }
+                return;
             }
             let ground = [e.ground_at(t0), e.ground_at(t1)];
             let highest = ground[0].max(ground[1]) as i16;
@@ -374,14 +381,17 @@ impl Plan<'_> {
                 let last = if d.top_grid.arch { (m.deck - 1).max(top_from) } else { top_from };
                 let zones = [(d.base_grid, 1, base_to), (d.shaft, base_to, top_from), (Grid { arch: false, ..d.top_grid }, top_from, last), (d.top_grid, last, m.deck)];
                 for (grid, from, to) in zones {
-                    let grid = grid.within(bay);
+                    let mut grid = grid.within(bay);
+                    if !e.street || n < 2 || bay < 80 {
+                        grid.oriel = None;
+                    }
                     let (from, to) = (from.max(open), to);
                     if from >= to {
                         continue;
                     }
                     if party {
                         // Over a neighbour's roof an old building has a plain wall and a few windows for light.
-                        let plain = Grid { lights: 1, pier: bay * 2 - 44, sill: 34, head: 30, panel: None, fin: None, band: None, arch: false, ledge: None, rail: 50, ..d.shaft };
+                        let plain = Grid { lights: 1, pier: bay * 2 - 44, sill: 34, head: 30, panel: None, fin: None, band: None, arch: false, ledge: None, oriel: None, rail: 50, ..d.shaft };
                         if n >= 4 {
                             let part = bays_of(b, &d, &plain, bay * 2, n / 2 - 1, f.storey, true);
                             b.stack(part, [start + f32::from(bay), f32::from(f.at(from)), 0.0], 0, false, (to - from) as u16, f.storey);
@@ -553,11 +563,13 @@ impl Plan<'_> {
         if e.street && d.base != d.body {
             let top = f.at(first) - if d.belt.is_some() { 16 } else { 0 };
             let up = if d.base_storeys > 0 { f.at((1 + d.base_storeys).min(f.top)) } else { top };
-            b.put(Solid::new(d.base, [t0.round() as i16, t1.round() as i16], [self.foot(), up], [0, 4]).seen(NEAREST));
-            b.put(Solid::new(d.base, [t0.round() as i16, t1.round() as i16], [self.foot(), up], [0, THICK]).seen(0b11110));
+            b.put(Solid::new(d.base, [t0.round() as i16, t1.round() as i16], [self.foot(), up], [0, THICK]).seen(0b11111));
         }
         if !e.street && (e.blind > 0.0 || party) {
             return;
+        }
+        if d.ground != Ground::Shops {
+            return self.closed_ground(b, e, (start, n, bay), first);
         }
         // Several bays to a shop front: four to six metres, as posts stand.
         let whole = if d.to_ground { 1 } else { (190.0 / f32::from(bay)).round().max(1.0) as i16 };
@@ -633,12 +645,58 @@ impl Plan<'_> {
         }
     }
 
+    /// The storeys at the ground of a home or a workshop: doors where they are wanted and windows between them.
+    fn closed_ground(&self, b: &mut Builder, e: &Edge, (start, n, bay): (f32, i16, i16), first: i16) {
+        let (d, f, site) = (&self.d, &self.floors, self.site);
+        let is_front = (e.long - self.front_long()).abs() < 0.5 && e.street;
+        // The door of a house is beside its garage, that of a big block in the middle.
+        let door = if !is_front { -1 } else if n > 4 { n / 2 } else if site.choice(71) < 0.5 { 0 } else { n - 1 };
+        let car = |i: i16| match d.ground {
+            Ground::Home { garage } => garage && e.street && i != door && if n > 4 { i % 3 == 1 } else if door == 0 { i == n - 1 } else { i == 0 },
+            _ => e.street && i != door && (i + n / 2) % 3 == 0,
+        };
+        for i in 0..n {
+            let x = start + f32::from(i * bay);
+            let mid = (x + f32::from(bay) * 0.5).round();
+            let (g0, g1) = (e.ground_at(x), e.ground_at(x + f32::from(bay)));
+            let mut k = 0;
+            while f.at(k) > g0.min(g1) as i16 + 60 {
+                k -= 1;
+            }
+            let lowest = k;
+            for k in k..first {
+                let grade = g0.max(g1).ceil() as i16;
+                let (floor, over) = (f.at(k).max(grade), f.at(k + 1));
+                let h = over - floor;
+                if h < 76 {
+                    continue;
+                }
+                let level = (g1 - g0).abs() < 18.0;
+                let part = if k == lowest && i == door {
+                    house_door(b, d, bay, h)
+                } else if k == lowest && level && car(i) {
+                    car_door(b, d, bay, h, d.ground == Ground::Works)
+                } else {
+                    let sill = if d.ground == Ground::Works { (h / 2 - 10).max(40) } else { 36 };
+                    let grid = Grid { sill, head: if h > 130 { h / 6 } else { 20 }, oriel: None, balcony: None, fin: None, ..d.shaft }.within(bay);
+                    let part = bays_of(b, d, &grid, bay, 1, h, true);
+                    b.stand(part, x.round(), f32::from(floor), 0.0, 0, false);
+                    continue;
+                };
+                b.stand(part, mid, f32::from(floor), 0.0, 0, false);
+            }
+        }
+    }
+
     fn front_long(&self) -> f32 {
         self.site.form.as_ref().and_then(|f| f.rings[0].edges().get(self.front).map(|e| e.long)).unwrap_or(f32::from(self.site.width))
     }
 
     /// The hall behind the door: a desk, and lamps in the ceiling along every street.
     fn street(&self, b: &mut Builder, edges: &[Edge]) {
+        if self.d.ground != Ground::Shops {
+            return;
+        }
         let f = &self.floors;
         let ceiling = f.at(1) - SLAB;
         let lamp = kind(LAMP, colour(2, 0));
@@ -745,6 +803,9 @@ fn bays_of(b: &mut Builder, d: &Design, g: &Grid, m: i16, n: i16, h: i16, rooms:
             let fin = Solid::new(k, [-w / 2, w - w / 2], [0, h], [-out, 2]).fine();
             b.put(fin.seen(NEAR).row(n + 1, m, 0));
         }
+        if let Some((every, out)) = g.oriel {
+            oriel(b, &d, &g, [m, n, h], every, out, lit);
+        }
         if let Some((every, out)) = g.balcony {
             let count = (n + every - 1) / every;
             let row = |s: Solid| s.row(count, m * every, 0);
@@ -761,6 +822,46 @@ fn bays_of(b: &mut Builder, d: &Design, g: &Grid, m: i16, n: i16, h: i16, rooms:
             b.put(row(Solid::new(d.trim, [l, r], [0, 40], [-out, -out + 16]).seen(1 << 2)));
         }
     })
+}
+
+/// One storey of the windows that stand out over the street, in every so many bays: a box of the wall's own boards with a
+/// sash in its front and a narrow one in each cheek.
+fn oriel(b: &mut Builder, d: &Design, g: &Grid, [m, n, h]: [i16; 3], every: i16, out: i16, lit: u8) {
+    let count = (n + every - 1) / every;
+    let row = |s: Solid| s.row(count, m * every, 0);
+    let (l, r) = (10, m - 10);
+    let (y0, y1) = (g.sill - 4, h - g.head);
+    let glass = |b: &mut Builder, a: [i16; 2], o: [i16; 2]| {
+        let mut pane = row(Solid::new(PANE, a, [y0 + 2, y1 - 2], o).fine().seen(NEAR));
+        pane.flags |= lit;
+        b.put(pane);
+    };
+    // Its box, hollow, and open to the room.
+    b.put(row(Solid::new(d.body, [l, r], [0, h], [-out, 0]).fine().seen(NEAR)));
+    b.put(row(Solid::new(0, [l + 5, r - 5], [6, h - 6], [5 - out, THICK + 1]).fine().seen(NEAR)));
+    // The front sash.
+    let (a0, a1) = (l + 10, r - 10);
+    b.put(row(Solid::new(d.trim, [a0 - 4, a1 + 4], [y0 - 4, y1 + 5], [-out - 1, 2 - out]).fine().seen(NEAR)));
+    b.put(row(Solid::new(0, [a0, a1], [y0, y1], [-out - 1, 5 - out]).fine().seen(NEAR)));
+    b.put(row(Solid::new(d.frame, [a0, a1], [y0, y1], [2 - out, 5 - out]).fine().seen(NEAR)));
+    b.put(row(Solid::new(0, [a0 + 2, a1 - 2], [y0 + 2, y1 - 2], [2 - out, 5 - out]).fine().seen(NEAR)));
+    glass(b, [a0 + 2, a1 - 2], [3 - out, 4 - out]);
+    let mid = (y0 + y1) / 2;
+    b.put(row(Solid::new(d.frame, [a0, a1], [mid - 1, mid + 1], [2 - out, 5 - out]).fine().seen(NEAR)));
+    // The cheeks.
+    for x in [[l - 1, l + 5], [r - 5, r + 1]] {
+        b.put(row(Solid::new(0, x, [y0, y1], [9 - out, -7]).fine().seen(NEAR)));
+        glass(b, [x[0] + 2, x[0] + 4], [9 - out, -7]);
+    }
+    // A moulding at each floor, which closes it above and below.
+    b.put(row(Solid::new(d.trim, [l - 2, r + 2], [-3, 3], [-out - 2, 0]).fine().seen(NEAR)));
+    b.put(row(Solid::new(d.trim, [l - 2, r + 2], [h - 3, h + 3], [-out - 2, 0]).fine().seen(NEAR)));
+    b.put(row(Solid::new(d.body, [l, r], [0, h], [-out, 0]).seen(0b11100)));
+    for level in 2..4u8 {
+        let mut pane = row(Solid::new(PANE, [a0, a1], [y0, y1], [-out - 2, (6 << level) - out]).seen(1 << level));
+        pane.flags |= lit;
+        b.put(pane);
+    }
 }
 
 /// How wide something `w` wide is drawn in cells `c` wide: at least one of them, so that no place misses it, or not at all.
@@ -844,6 +945,66 @@ fn shop_front(b: &mut Builder, d: &Design, w: i16, h: i16) -> u16 {
             b.put(Solid::new(PANE, [x + 2, x + m - 1], y, [6, 8]).fine().seen(NEAR).row(n, m, 0));
         }
         far_pane(b, [-s, s], [kick, h], Solid::new(HALL_PANE, [-s, s], [kick, h], [0, 0]));
+    })
+}
+
+/// A garage door in sections, or a shop's that rolls up, its middle at 0.
+fn car_door(b: &mut Builder, d: &Design, w: i16, h: i16, rolls: bool) -> u16 {
+    let d = *d;
+    b.part(format!("car door {w} {h} {rolls} {} {} {}", d.trim, d.metal, d.body), |b| {
+        let (s, top) = if rolls { ((w - 44).min(156) / 2, (h - 24).min(156)) } else { ((w - 18).min(104) / 2, (h - 14).min(88)) };
+        let leaf = if rolls { d.metal } else { towers::toned(d.trim, 1) };
+        let dark = towers::toned(leaf, 1);
+        b.put(Solid::new(d.trim, [-s - 5, s + 5], [0, top + 6], [-2, THICK]).fine().seen(NEAR));
+        b.cut([-s, s], [0, top], [-3, THICK + 1]);
+        b.put(Solid::new(leaf, [-s, s], [0, top], [6, 10]).fine().seen(NEAR));
+        let step = if rolls { 6 } else { 22 };
+        for y in (1..top / step).map(|i| i * step) {
+            b.put(Solid::new(dark, [-s, s], [y, y + 1], [5, 7]).fine().seen(NEAR));
+        }
+        if !rolls {
+            // Its panels, four across.
+            let m = s / 2;
+            for y in (0..top / step).map(|i| i * step) {
+                b.put(Solid::new(dark, [-s + 5, -s + m - 4], [y + 6, y + 7], [5, 7]).fine().seen(NEAR).row(4, m, 0));
+                b.put(Solid::new(dark, [-s + 5, -s + m - 4], [y + 17, y + 18], [5, 7]).fine().seen(NEAR).row(4, m, 0));
+            }
+        } else {
+            b.put(Solid::new(d.metal, [-s - 3, s + 3], [top, top + 14], [-6, 4]).fine().seen(NEAR));
+        }
+        b.put(Solid::new(leaf, [-s, s], [0, top], [-1, THICK]).seen(0b11100));
+    })
+}
+
+/// A front door in its own small porch: a step, a leaf with a light over it, a casing and a hood.
+fn house_door(b: &mut Builder, d: &Design, w: i16, h: i16) -> u16 {
+    let d = *d;
+    b.part(format!("house door {w} {h} {} {} {} {}", d.door, d.trim, d.body, d.frame), |b| {
+        let s = (w - 30).min(56) / 2;
+        let head = (h - 14).min(104);
+        let back = 34;
+        b.put(Solid::new(d.trim, [-s - 7, s + 7], [0, head + 7], [-3, THICK]).fine().seen(NEAR));
+        b.cut([-s, s], [0, head], [-4, back]);
+        b.put(Solid::new(d.body, [-s - 4, s + 4], [0, head + 4], [back, back + 4]).fine().seen(NEAR));
+        for x in [-s - 4, s] {
+            b.put(Solid::new(d.body, [x, x + 4], [0, head + 4], [THICK, back + 1]).fine().seen(NEAR));
+        }
+        b.put(Solid::new(d.body, [-s - 4, s + 4], [head, head + 4], [THICK, back + 1]).fine().seen(NEAR));
+        b.put(Solid::new(kind(CONCRETE, grey(5)), [-s, s], [0, 7], [2, back]).fine().seen(NEAR));
+        let leaf = head.min(92) - 4;
+        b.put(Solid::new(d.trim, [-21, 21], [7, leaf + 3], [back - 1, back + 2]).fine().seen(NEAR));
+        b.put(Solid::new(d.door, [-18, 18], [7, leaf], [back - 3, back + 2]).fine().seen(NEAR));
+        let dark = towers::toned(d.door, 1);
+        for [y0, y1] in [[14, 38], [46, leaf - 6]] {
+            b.put(Solid::new(dark, [-13, -2], [y0, y1], [back - 4, back - 2]).fine().seen(NEAR).row(2, 15, 0));
+        }
+        b.put(Solid::new(kind(STEEL, colour(3, 4)), [13, 15], [42, 45], [back - 6, back - 3]).fine().seen(NEAR));
+        if head > 102 {
+            b.put(Solid::new(PANE, [-18, 18], [leaf + 4, head - 2], [back - 2, back]).fine().seen(NEAR));
+        }
+        b.put(Solid::new(d.trim, [-s - 12, s + 12], [head + 7, head + 12], [-14, 2]).fine().seen(NEAR));
+        b.put(Solid::new(kind(LAMP, colour(2, 0)), [s + 1, s + 5], [72, 82], [-7, -3]).fine().seen(NEAR));
+        b.put(Solid::new(d.door, [-s, s], [0, head], [-1, THICK]).seen(0b11100));
     })
 }
 

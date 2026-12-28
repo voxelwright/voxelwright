@@ -2,9 +2,9 @@
 
 use super::form::{self, Corner, Form, Look, Ring, Use, Volume};
 use super::fittings::DARK;
-use super::record::{HouseStyle, Site};
+use super::record::{HouseStyle, HouseTrade, Site};
 use super::*;
-use crate::kinds::{GLASS, material};
+use crate::kinds::{GLASS, STEEL, grey, kind, material};
 
 fn outline(at: &[[i16; 2]], blind: &[u16]) -> Vec<Corner> {
     at.iter().enumerate().map(|(i, &at)| {
@@ -238,5 +238,70 @@ fn the_pane_over_a_floor_is_never_the_colour_of_a_window() {
     for c in 1..=241u8 {
         let d = super::towers::darker(c);
         assert!((1..=241).contains(&d) && (d != c || c == 15), "{c} has board of {d}");
+    }
+}
+
+/// A home or a workshop of three storeys on a plain lot, between two lower neighbours. `flush` has a high wall over a
+/// part of its front, as a false front is.
+fn low(style: HouseStyle, trade: HouseTrade, flush: bool) -> Site {
+    let mut site = super::tests::corner();
+    (site.style, site.trade) = (style as u8, trade as u8);
+    let lot = outline(&[[0, 0], [600, 0], [600, 1000], [0, 1000]], &[0, 60, 0, 60]);
+    let mut rings = vec![Ring::new(vec![lot]).unwrap()];
+    let mut volumes = vec![Volume { ring: 0, usage: Use::Rooms, top: 95 }];
+    if flush {
+        rings.push(Ring::new(vec![outline(&[[0, 0], [600, 0], [600, 300], [0, 300]], &[])]).unwrap());
+        volumes.push(Volume { ring: 1, usage: Use::Plant, top: 125 });
+    }
+    site.form = Form::new(Look::default(), rings, volumes).map(Into::into);
+    site
+}
+
+const HOMES: [HouseStyle; 5] = [HouseStyle::VictorianFlat, HouseStyle::Edwardian, HouseStyle::StuccoApartment, HouseStyle::ModernFlat, HouseStyle::Works];
+
+/// A home had the glass front of a shop, and the city hung a shop's sign on it.
+#[test]
+fn a_home_has_a_door_and_windows_at_the_street_and_nothing_to_let() {
+    for style in HOMES {
+        for trade in [HouseTrade::Garages, HouseTrade::Stoop] {
+            let h = make(&low(style, trade, false));
+            assert!(!h.let_out && h.fronts.is_empty(), "{style:?} {trade:?} is let to a shop");
+            // Its street storey is more wall than glass, and somewhere in it a door stands back in its porch.
+            let (mut glass, mut wall, mut deepest) = (0, 0, 0);
+            for t in (4..600).step_by(4) {
+                let met = (0..12).map(|n| (n, h.kind_at((t as f32 / Q + h.origin[0], n as f32 * 0.1 + 0.05 + h.origin[1]), 2.1, 0.1))).find(|&(_, k)| k != 0);
+                *(if met.is_some_and(|(_, k)| is_window(k)) { &mut glass } else { &mut wall }) += 1;
+                deepest = deepest.max(met.map_or(12, |(n, _)| n));
+            }
+            assert!((6..12).contains(&deepest), "{style:?} {trade:?} has no door: {deepest}");
+            // (A ribbon window is as long as the wall beside it.)
+            assert!(wall * 4 > glass * 3, "{style:?} {trade:?}: {glass} of glass, {wall} of wall");
+        }
+    }
+}
+
+/// A high wall over a shop's front was told as a room for machines, and had slats over the street.
+#[test]
+fn only_what_stands_back_on_a_roof_has_slats() {
+    let slats = |h: &House| (100..124).flat_map(|y| (20..580).step_by(6).map(move |t| (t as f32, y as f32 * 0.1 + 0.05)))
+        .any(|(t, y)| h.kind_at((t / Q + h.origin[0], 0.05 + h.origin[1]), y, 0.025) == kind(STEEL, grey(11)));
+    for style in HOMES {
+        assert!(!slats(&make(&low(style, HouseTrade::Lobby, true))), "{style:?}");
+    }
+}
+
+/// What the survey has as a strip of its own, a metre or two wide, is a building like the rest: solid, and as high as told.
+#[test]
+fn a_strip_of_wall_stands_as_high_as_it_is_told() {
+    for wide in [32, 60, 120, 176] {
+        for style in STYLES.into_iter().chain(HOMES) {
+            let mut site = low(style, HouseTrade::Stoop, false);
+            let ring = Ring::new(vec![outline(&[[0, 0], [1200, 0], [1200, wide], [0, wide]], &[0, 0, 400, 0])]).unwrap();
+            site.form = Form::new(Look::default(), vec![ring], vec![Volume { ring: 0, usage: Use::Rooms, top: 300 }]).map(Into::into);
+            let h = make(&site);
+            let at = |y: f32, s: f32| (0..wide / 4).any(|o| h.kind_at((9.0 + h.origin[0], f32::from(o) * 0.1 + 0.05 + h.origin[1]), y, s) != 0);
+            assert!((4..28).all(|y| at(y as f32 + 0.5, 0.1)), "{style:?} {wide} wide is open to the wall behind it");
+            assert!(!at(38.0, 0.1), "{style:?} {wide} wide is far too high");
+        }
     }
 }

@@ -36,6 +36,8 @@ pub struct Grid {
     pub ledge: Option<Kind>,
     /// Every how many bays one has a balcony, and how far out it is.
     pub balcony: Option<(i16, i16)>,
+    /// Every how many bays one is a window that stands out over the street, how far, and its sash.
+    pub oriel: Option<(i16, i16)>,
     /// Its head is round.
     pub arch: bool,
 }
@@ -56,7 +58,7 @@ impl Grid {
 impl Grid {
     const PLAIN: Self = Self {
         lights: 1, pier: 24, gap: 12, sill: 32, head: 24, set: 6, bars: 0, sash: 2, rail: 0, panel: None, fin: None, rib: None,
-        band: None, ledge: None, balcony: None, arch: false,
+        band: None, ledge: None, balcony: None, oriel: None, arch: false,
     };
 }
 
@@ -71,6 +73,17 @@ pub enum Crown {
     Screen(i16),
     /// A roof that climbs from the edge: hundredths, and how high at most.
     Hip(i16, i16),
+}
+
+/// What the street storey is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ground {
+    /// Glass, and room for a tenant behind it.
+    Shops,
+    /// Somebody's front door, windows, and garage doors if it has them.
+    Home { garage: bool },
+    /// Doors that roll up, and light from high windows.
+    Works,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -108,6 +121,9 @@ pub struct Design {
     pub open_street: bool,
     /// Whether every upright of the front comes down to the pavement.
     pub to_ground: bool,
+    pub ground: Ground,
+    /// The leaf of a front door.
+    pub door: Kind,
 }
 
 /// The same paint in another material's hand.
@@ -149,14 +165,36 @@ pub fn darker(glass: u8) -> u8 {
 
 pub fn design(site: &Site, look: &Look) -> Design {
     let style = site.house_style();
+    let ground = match site.house_trade() {
+        _ if style == HouseStyle::Works => Ground::Works,
+        HouseTrade::Garages => Ground::Home { garage: true },
+        HouseTrade::Stoop => Ground::Home { garage: false },
+        HouseTrade::Grocery | HouseTrade::Lobby | HouseTrade::Cafe => Ground::Shops,
+    };
+    let home = matches!(ground, Ground::Home { .. });
     let mut d = match style {
+        HouseStyle::Edwardian | HouseStyle::VictorianFlat | HouseStyle::StuccoApartment | HouseStyle::ModernFlat if home => dwelling(site, look, style),
         HouseStyle::SteppedMasonry | HouseStyle::Edwardian | HouseStyle::VictorianFlat | HouseStyle::BrickCommercial | HouseStyle::StuccoApartment => masonry(site, look, style),
         HouseStyle::PostwarGrid | HouseStyle::ModernFlat => postwar(site, look),
         HouseStyle::DarkOffice => dark(site, look),
         HouseStyle::PostmodernStone => postmodern(site, look),
         HouseStyle::GlassCurtain => curtain(site, look),
         HouseStyle::ResidentialSlab => residential(site, look),
+        HouseStyle::Works => works(site, look),
     };
+    d.ground = ground;
+    // A building of two or three floors has a street storey not much higher than the rest, and no base or top to speak of.
+    let high = site.form.as_ref().and_then(|f| f.volumes.iter().map(|v| v.top).max()).unwrap_or(0) * 4;
+    if home {
+        (d.street, d.open_street) = (d.street.min(d.storey), false);
+    }
+    if high < 640 && ground != Ground::Works {
+        (d.street, d.storey) = (d.street.min(d.storey + 20), d.storey.min(140));
+        (d.base_storeys, d.top_storeys, d.open_street) = (0, 0, false);
+        if let Crown::Cornice(out) = d.crown {
+            d.crown = Crown::Cornice(out.min(18));
+        }
+    }
     let given = |cm: u16, own: i16, low: i16, high: i16| if cm == 0 { own } else { ((i32::from(cm) * 2 / 5) as i16).clamp(low, high) };
     d.storey = given(look.storey, d.storey, 100, 220);
     d.street = given(look.street, d.street, 110, 520);
@@ -204,7 +242,7 @@ fn masonry(site: &Site, look: &Look, style: HouseStyle) -> Design {
     Design {
         body, base: trim, trim, frame: sash, roof: kind(ROOFING, grey(9)), plant: of(material(body), toned(body, 1)), metal: kind(STEEL, colour(2, 9)),
         glass: colour(13, 9), storey: 144, street: 210, bay, corner: 28, shaft, base_storeys: 2, base_grid, top_storeys: 2, top_grid,
-        belt: Some((14, 8)), crown: Crown::Cornice(30), step: Crown::Cornice(12), sides_open: false, open_street: false, to_ground: false,
+        belt: Some((14, 8)), crown: Crown::Cornice(30), step: Crown::Cornice(12), sides_open: false, open_street: false, to_ground: false, ground: Ground::Shops, door: METAL,
     }
 }
 
@@ -231,7 +269,7 @@ fn postwar(site: &Site, look: &Look) -> Design {
     Design {
         body, base: trim, trim, frame, roof: kind(ROOFING, grey(6)), plant: of(STEEL, toned(body, 1)), metal: kind(STEEL, grey(5)),
         glass, storey: 146, street: 200, bay, corner: 12, shaft, base_storeys: 0, base_grid: shaft, top_storeys: if tall { 1 + i16::from(site.choice(67) < 0.5) } else { 0 }, top_grid: slats,
-        belt: None, crown: Crown::Parapet(28), step: Crown::Parapet(28), sides_open: true, open_street: site.choice(65) < 0.6, to_ground: shaft.fin.is_some(),
+        belt: None, crown: Crown::Parapet(28), step: Crown::Parapet(28), sides_open: true, open_street: site.choice(65) < 0.6, to_ground: shaft.fin.is_some(), ground: Ground::Shops, door: METAL,
     }
 }
 
@@ -255,7 +293,7 @@ fn dark(site: &Site, look: &Look) -> Design {
         body, base: body, trim: toned(body, -1), frame, roof: kind(ROOFING, grey(9)), plant: toned(body, 1), metal: steel(grey(11)),
         glass, storey: 156, street: 300, bay: [60, 124, 200][usize::from(variant - 1).min(2)], corner: 8, shaft, base_storeys: 0, base_grid: shaft,
         top_storeys: 1, top_grid: Grid { sill: 120, head: 16, ..shaft }, belt: None, crown: Crown::Parapet(40), step: Crown::Parapet(30), sides_open: true,
-        open_street: true, to_ground: false,
+        open_street: true, to_ground: false, ground: Ground::Shops, door: METAL,
     }
 }
 
@@ -286,7 +324,7 @@ fn postmodern(site: &Site, look: &Look) -> Design {
         glass: pick_scheme(site, 53, &[colour(12, 9), colour(13, 9), colour(14, 6)]), storey: 152, street: 280, bay: 176, corner: 20, shaft,
         base_storeys: 2, base_grid: Grid { sill: 20, fin: Some((24, 5, dark)), band: None, ..shaft }, top_storeys: 3, top_grid,
         belt: Some((12, 6)), crown, step: Crown::Parapet(34), sides_open: true,
-        open_street: false, to_ground: false,
+        open_street: false, to_ground: false, ground: Ground::Shops, door: METAL,
     }
 }
 
@@ -306,7 +344,7 @@ fn curtain(site: &Site, look: &Look) -> Design {
     Design {
         body, base: toned(body, 1), trim: frame, frame, roof: kind(ROOFING, grey(4)), plant: steel(grey(5)), metal: steel(grey(4)),
         glass, storey: 160, street: 320, bay: 124, corner: 4, shaft, base_storeys: 0, base_grid: shaft, top_storeys: 0, top_grid: shaft,
-        belt: None, crown: Crown::Screen(110), step: Crown::Parapet(40), sides_open: true, open_street: site.choice(65) < 0.5, to_ground: false,
+        belt: None, crown: Crown::Screen(110), step: Crown::Parapet(40), sides_open: true, open_street: site.choice(65) < 0.5, to_ground: false, ground: Ground::Shops, door: METAL,
     }
 }
 
@@ -319,9 +357,64 @@ fn residential(site: &Site, look: &Look) -> Design {
     Design {
         body, base: toned(body, 1), trim, frame, roof: kind(ROOFING, grey(5)), plant: toned(body, 1), metal: kind(STEEL, grey(10)),
         glass: colour(13, 9), storey: 114, street: 170, bay: 176, corner: 26, shaft, base_storeys: 0, base_grid: Grid { balcony: None, ..shaft }, top_storeys: 0,
-        top_grid: shaft, belt: None, crown: Crown::Parapet(40), step: Crown::Parapet(40), sides_open: true, open_street: false, to_ground: false,
+        top_grid: shaft, belt: None, crown: Crown::Parapet(40), step: Crown::Parapet(40), sides_open: true, open_street: false, to_ground: false, ground: Ground::Shops, door: METAL,
     }
 }
 
+/// A house or a few flats of boards or stucco, painted.
+fn dwelling(site: &Site, look: &Look, style: HouseStyle) -> Design {
+    let (wood, stucco) = (|h, t| kind(WOOD, colour(h, t)), |h, t| kind(PLASTER, colour(h, t)));
+    let white = kind(WOOD, grey(0));
+    // Body, trim and door go together.
+    let [own, trim, door] = match style {
+        HouseStyle::VictorianFlat | HouseStyle::Edwardian => pick_scheme(site, 51, &[
+            [wood(3, 0), white, wood(1, 6)], [wood(14, 7), white, wood(0, 6)], [wood(3, 7), wood(3, 0), wood(10, 6)], [wood(8, 7), white, wood(1, 6)],
+            [wood(14, 1), white, wood(3, 5)], [wood(2, 7), white, wood(14, 6)], [wood(4, 7), wood(3, 0), wood(1, 6)], [kind(WOOD, grey(3)), white, wood(0, 6)],
+            [wood(14, 8), white, wood(3, 5)], [wood(0, 7), wood(3, 0), wood(1, 6)], [kind(WOOD, grey(1)), wood(14, 8), wood(1, 6)], [wood(3, 1), white, wood(10, 6)],
+        ]),
+        HouseStyle::ModernFlat => pick_scheme(site, 51, &[
+            [kind(PLASTER, grey(2)), kind(STEEL, grey(11)), wood(2, 5)], [stucco(3, 0), kind(STEEL, grey(10)), wood(1, 5)],
+            [kind(PLASTER, grey(6)), kind(STEEL, grey(12)), wood(2, 5)], [stucco(2, 7), kind(STEEL, grey(11)), wood(1, 6)],
+        ]),
+        _ => pick_scheme(site, 51, &[
+            [stucco(3, 0), white, wood(1, 6)], [stucco(2, 0), white, wood(10, 6)], [stucco(3, 7), stucco(3, 0), wood(1, 6)], [stucco(1, 0), white, wood(1, 5)],
+            [stucco(14, 0), white, wood(14, 6)], [stucco(9, 0), white, wood(1, 6)], [kind(PLASTER, grey(1)), stucco(3, 7), wood(0, 6)], [stucco(3, 1), stucco(3, 0), wood(2, 6)],
+        ]),
+    };
+    let body = site.wall_colour().map_or(own, |c| kind(material(own), c));
+    let sash = if look.frame != 0 { kind(WOOD, look.frame) } else if style == HouseStyle::ModernFlat { trim } else { pick_scheme(site, 52, &[white, white, kind(WOOD, grey(12))]) };
+    let shaft = match style {
+        HouseStyle::VictorianFlat => Grid { lights: 1, pier: 58, sill: 26, head: 18, set: 5, rail: 50, ledge: Some(trim), oriel: Some((2, 30)), ..Grid::PLAIN },
+        HouseStyle::Edwardian => Grid { lights: 1, pier: 54, sill: 28, head: 20, set: 5, rail: 50, ledge: Some(trim), oriel: (site.choice(63) < 0.7).then_some((2, 28)), ..Grid::PLAIN },
+        HouseStyle::ModernFlat => Grid { lights: 1, pier: 36, sill: 24, head: 16, set: 6, bars: 1, ..Grid::PLAIN },
+        _ => Grid { lights: 1, pier: 56, sill: 30, head: 22, set: 6, bars: 1, rail: 70, ledge: Some(trim), oriel: (site.choice(63) < 0.4).then_some((2, 24)), ..Grid::PLAIN },
+    };
+    let bay = match style { HouseStyle::VictorianFlat => 104, HouseStyle::Edwardian => 112, HouseStyle::ModernFlat => 132, _ => 122 };
+    let old = matches!(style, HouseStyle::VictorianFlat | HouseStyle::Edwardian);
+    Design {
+        body, base: if old { body } else { toned(body, 1) }, trim, frame: sash, roof: kind(ROOFING, pick_scheme(site, 55, &[grey(6), grey(8), grey(10), colour(2, 9)])), plant: toned(body, 1),
+        metal: kind(STEEL, grey(11)), glass: colour(13, 9), storey: if old { 126 } else { 114 }, street: 112, bay, corner: 20, shaft, base_storeys: 0,
+        base_grid: shaft, top_storeys: 0, top_grid: shaft, belt: old.then_some((8, 5)), crown: if old { Crown::Cornice(18) } else { Crown::Parapet(18) },
+        step: Crown::Parapet(16), sides_open: false, open_street: false, to_ground: false, ground: Ground::Home { garage: true }, door,
+    }
+}
+
+fn works(site: &Site, look: &Look) -> Design {
+    let brick = |h, t| kind(BRICK, colour(h, t));
+    let plain = |c| kind(CONCRETE, c);
+    let body = walls(site, &[brick(1, 8), brick(2, 8), plain(grey(2)), plain(grey(4)), plain(colour(3, 0)), plain(colour(3, 7)), plain(colour(2, 7)), brick(1, 9)]);
+    let trim = trims(site, body, look);
+    let frame = kind(STEEL, if look.frame != 0 { look.frame } else { pick_scheme(site, 52, &[grey(11), colour(10, 9), grey(4)]) });
+    // Factory sash: many small panes from post to post.
+    let shaft = Grid { lights: 1, pier: 44, sill: 44, head: 30, set: 7, bars: 4, rail: 50, sash: 2, ledge: Some(trim), ..Grid::PLAIN };
+    Design {
+        body, base: body, trim, frame, roof: kind(ROOFING, pick_scheme(site, 55, &[grey(3), grey(5), grey(8)])), plant: kind(STEEL, grey(5)), metal: kind(STEEL, pick_scheme(site, 56, &[grey(4), grey(7), colour(10, 9), colour(14, 9)])),
+        glass: colour(12, 9), storey: 168, street: 200, bay: 200, corner: 24, shaft, base_storeys: 0, base_grid: shaft, top_storeys: 0, top_grid: shaft,
+        belt: None, crown: Crown::Parapet(26), step: Crown::Parapet(20), sides_open: false, open_street: false, to_ground: false, ground: Ground::Works, door: kind(STEEL, grey(8)),
+    }
+}
+
+/// A front door where nothing else is said of it.
+pub const METAL: Kind = kind(STEEL, grey(11));
 /// How much of a floor shows on a front.
 const SLAB_SHOWN: i16 = 10;

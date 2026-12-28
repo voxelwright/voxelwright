@@ -987,8 +987,8 @@ pub fn push_brick_skin(house: &mut House, body: Kind, custom_wall_ci: bool) {
             // adjacent desaturated tones so buff masonry never speckles with saturated yellow/gold (`tone(4)`).
             let alt1 = kind(BRICK, subtle_brick_alt(own));
             let alt2_step = match step {
-                7 => 9,
-                8 | 9 => 7,
+                7 | 9 => 8,
+                8 => 9,
                 _ => (step + 1).min(9),
             };
             let alt2 = kind(BRICK, (u16::from(hue_base) + u16::from(alt2_step)).min(u16::from(MAX_WALL_CI)) as u8);

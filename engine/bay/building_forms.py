@@ -26,7 +26,10 @@ import house_census as hc
 from tower_sites import polygon
 
 QUARTER = 4  # quarter cells in a cell
-STYLES = dict(edwardian=0, brick=1, stucco=2, victorian=3, modern=4, stepped=5, postwar=6, dark=7, postmodern=8, curtain=9, residential=10)
+STYLES = dict(edwardian=0, brick=1, stucco=2, victorian=3, modern=4, stepped=5, postwar=6, dark=7, postmodern=8, curtain=9, residential=10, works=11)
+# What its street storey is for (`HouseTrade`).
+SHOPS, GARAGES, LOBBY, STOOP = 0, 1, 2, 4
+TALL = 240  # dm: from here on it is told by its height and its year, under it by its use first
 USES = dict(rooms=0, plant=1, mast=2)
 MOST_CORNERS, MOST_VOLUMES = 160, 24
 # dm: a step less than this is the scan's, not the building's.
@@ -91,6 +94,27 @@ def style_of(site, year, use, seen, roll):
     if year < 1979:
         return ("dark", 0) if tall > 450 and roll < 0.55 else ("postwar", 0)
     return ("postmodern", 0) if year < 1997 else ("curtain", 0)
+
+
+def low_style(site, year, use, shop, roll):
+    """(style, variant, street storey) of a building of a few floors, by its use, its year and its size."""
+    high, broad = max(site["high"], site["eave"]), site["area"] > 700
+    if use == "unknown":
+        use = "shops" if shop else "house" if site["home"] and site["area"] < 260 else "flats" if site["home"] and not broad else "industry" if broad and high < 130 else "mixed"
+    if year is None:
+        # Most of the city's small lots were built up between the fire and the war.
+        year = 1895 + int(roll * 55) if not broad else 1920 + int(roll * 60)
+    if use == "industry":
+        return "works", 0, LOBBY
+    if use in ("house", "flats") or use == "apartments" and high < 130 and not broad:
+        style = "victorian" if year < 1906 else "edwardian" if year < 1924 else "stucco" if year < 1952 else "modern"
+        return style, 0, SHOPS if shop else GARAGES if year > 1922 or roll < 0.55 else STOOP
+    street = SHOPS if shop or use in ("shops", "mixed", "hotel") else STOOP
+    if use == "apartments":
+        return ("residential", 0, street) if year >= 1955 else ("brick" if roll < 0.45 else "stepped", 0, street)
+    if year < 1946:
+        return ("brick" if roll < 0.55 else "stepped"), 0, street
+    return ("postwar", 0, street) if year < 1996 else ("curtain" if roll < 0.5 else "postwar", 0, street)
 
 
 # ── Where it stands ──
@@ -202,7 +226,7 @@ def corners_of(ring, city, own, base):
 
 
 # ── The record ──
-def record(site, tiers, root, city, look):
+def record(site, tiers, root, city, look, host=None):
     """(HSE1 row, HSV1 form) of one building."""
     outline = shapely.orient_polygons(root, exterior_cw=False)
     own = {site["id"]}
@@ -247,9 +271,9 @@ def record(site, tiers, root, city, look):
     turn = round(math.atan2(along[1], along[0]) * 1e6)
     width, depth = (round(float(v) * 10) for v in high - low)
     knots = [round(sum(c[2] for c in outer) / len(outer) - foot) * 10] * 36
-    seed = bh.deterministic_seed(int(site["id"], 16)) & 0xFFFFFFFF
+    seed = bh.deterministic_seed(int((host or site)["id"], 16)) & 0xFFFFFFFF
     row = struct.pack("<QiiiiHHBBBBBBBBI36h", int(site["id"], 16), round(corner[0] * 10), round(corner[1] * 10), turn, foot, width, depth,
-                      STYLES[look["style"]], min(10, max(0, look["storeys"] - 1)), 1, 2, 255, look.get("wall", 0), 0, 0, seed, *knots)
+                      STYLES[look["style"]], min(10, max(0, look["storeys"] - 1)), 1, look.get("trade", LOBBY), 255, look.get("wall", 0), 0, 0, seed, *knots)
     rise = site["base"] - foot
     form = dict(look=look, rings=told, volumes=[(r, USES[u], max(10, top + rise)) for r, u, top in volumes])
     return row, form
@@ -275,7 +299,7 @@ def pack(rows, forms):
     return bytes(out)
 
 
-def look_of(site, facts, study, reads):
+def look_of(site, facts, study, reads, shop=False):
     """What is known of a building's look. 0 leaves a thing to its style. `reads` is what somebody saw in its photographs."""
     key, tall = site["id"], site["high"] / 10
     listed = study.get("inventory", {}).get(key) or {}
@@ -289,7 +313,10 @@ def look_of(site, facts, study, reads):
     storeys = listed.get("levels") or known.get("storeys") or 0
     if not storeys or not 2.7 <= tall / storeys <= 5.6:
         storeys = 0
-    look = dict(style=style, variant=variant, storeys=storeys, storey=(listed.get("step") or 0) * 10, street=(listed.get("lobby") or 0) * 10, year=year, seen=seen)
+    trade = LOBBY
+    if tall * 10 < TALL and not photos:
+        style, variant, trade = low_style(site, year, use or "unknown", shop, roll)
+    look = dict(style=style, variant=variant, trade=trade, storeys=storeys, storey=(listed.get("step") or 0) * 10, street=(listed.get("lobby") or 0) * 10, year=year, seen=seen)
     if seen.get("solid"):
         look["wall"] = SOLID[seen["solid"]]
     if seen.get("glass"):
@@ -298,21 +325,38 @@ def look_of(site, facts, study, reads):
     return look
 
 
+def host_of(site, by_id):
+    """The building a strip of wall belongs to: the one it leans on longest that is no strip itself."""
+    if not site["sliver"]:
+        return None
+    return next((by_id[i] for i, _ in site["beside"] if i in by_id and not by_id[i]["sliver"] and by_id[i]["high"] >= 0.6 * site["high"]), None)
+
+
 def build(dist, sites, roofs, facts, study, reads, wanted):
     pin = json.loads(hc.PIN.read_bytes())
-    chosen = [s for s in sites["rows"] if wanted(s) and not s["sliver"]]
+    chosen = [s for s in sites["rows"] if wanted(s)]
+    by_id = {s["id"]: s for s in sites["rows"]}
     rows, ground, _ = bh.read_tile_outlines(dist / "sf", hc.PIN, target_bounds=[s["bounds"] for s in chosen], expected_release=pin["release"])
     city = City(rows, ground)
     made, forms, told = [], [], []
+    listed = STRtree([shapely.Point(s["x"] * 10, s["z"] * 10) for s in json.loads((dist / "bay/places.json").read_bytes())["shops"]])
     for site in chosen:
-        root = clean(polygon(site["verts"]))
+        host, whole = host_of(site, by_id), bm.biggest(polygon(site["verts"]))
+        if whole.area < 100:
+            continue  # a line on the survey's map, with nothing standing on it
+        root = clean(whole) if not site["sliver"] else whole.simplify(3)
         heights = roofs[site["id"] + site["shape"]].astype(int)
         x0, z0 = (v // bm.STEP * bm.STEP for v in site["bounds"][:2])
         h, w = heights.shape
         xs, zs = np.meshgrid((np.arange(w) + 0.5) * bm.STEP + x0, (np.arange(h) + 0.5) * bm.STEP + z0)
-        tiers, notes = bm.compose(site, root, heights, heights != -32768, shapely.contains_xy(root, xs, zs))
-        look = look_of(site, facts, study, reads)
-        row, form = record(site, tiers, root, city, look)
+        if site["sliver"]:
+            tiers, notes = [dict(top=max(site["middle"], site["eave"]) or 28, use="rooms")], [f"a strip of {host['id']}" if host else "a shed"]
+        else:
+            tiers, notes = bm.compose(site, root, heights, heights != -32768, shapely.contains_xy(root, xs, zs))
+        look = look_of(host or site, facts, study, reads, len(listed.query(root.buffer(12), predicate="intersects")) > 0 or site["ground"] == "shop")
+        if site["sliver"]:
+            look = dict(look, storeys=0, trade=STOOP) if host else dict(look, style="works", variant=0, storeys=1, trade=LOBBY)
+        row, form = record(site, tiers, root, city, look, host)
         made.append(row)
         forms.append(form)
         told.append(dict(id=site["id"], look=look, tops=[t["top"] for t in tiers], uses=[t["use"] for t in tiers], notes=notes, corners=[len(r[0]) for r in form["rings"]]))
@@ -344,7 +388,7 @@ def main():
     out.write_bytes(pack(made, forms))
     out.with_suffix(".json").write_text(json.dumps([t["id"] for t in told]))
     for i, t in enumerate(told):
-        print(i, t["id"], t["look"]["style"], t["look"]["variant"], "year", t["look"]["year"], "storeys", t["look"]["storeys"], "tops", t["tops"], t["uses"], "corners", t["corners"], *t["notes"])
+        print(i, t["id"], t["look"]["style"], t["look"]["variant"], "street", t["look"]["trade"], "year", t["look"]["year"], "storeys", t["look"]["storeys"], "tops", t["tops"], t["uses"], "corners", t["corners"], *t["notes"])
 
 
 if __name__ == "__main__":

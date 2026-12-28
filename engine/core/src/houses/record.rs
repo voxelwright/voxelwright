@@ -514,6 +514,8 @@ pub enum HouseStyle {
     GlassCurtain = 9,
     /// A block of many flats: balconies in stacks, plain walls between them.
     ResidentialSlab = 10,
+    /// A workshop or a shed: brick, stucco or block between posts, factory sash high up, doors that roll.
+    Works = 11,
 }
 
 impl HouseStyle {
@@ -541,6 +543,7 @@ impl HouseStyle {
             8 => Some(Self::PostmodernStone),
             9 => Some(Self::GlassCurtain),
             10 => Some(Self::ResidentialSlab),
+            11 => Some(Self::Works),
             _ => None,
         }
     }

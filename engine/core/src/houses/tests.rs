@@ -589,7 +589,7 @@ fn hse1_roundtrip_all_styles_and_rejects_unknown_style_codes() {
     assert_eq!(rest, b"ARC1\x00\x00\x00\x00");
 
     // Unknown reserved style codes are cleanly rejected by `decode_prefix` / `decode`.
-    let first = HouseStyle::ResidentialSlab as u8 + 1;
+    let first = HouseStyle::Works as u8 + 1;
     for bad in [first, first + 1, 42, 255] {
         let mut corrupt = record::encode(&sites[..1]);
         corrupt[8 + 28] = bad;
