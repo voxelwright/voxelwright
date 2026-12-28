@@ -53,7 +53,7 @@ export type Core = DisplayCore & CoreSubset<
   | 'bay_hall_lamps' | 'bay_hall_lamps_ptr'
   | 'world_edit_transient' | 'world_retire_edits' | 'world_set_focus' | 'world_podium'
   | 'world_memory_budget' | 'world_budget' | 'world_regrow' | 'core_mem_stat'
-  | 'bay_room' | 'world_rules_load'
+  | 'bay_room' | 'world_rules_load' | 'whole_house_count' | 'whole_house_lot_sig' | 'houses_near' | 'houses_near_ptr'
   | 'world_solid' | 'world_stops' | 'world_solid_box' | 'world_under' | 'world_los' | 'world_clear_way' | 'world_columns' | 'world_axis_hit' | 'rubble_tile'
 >
 

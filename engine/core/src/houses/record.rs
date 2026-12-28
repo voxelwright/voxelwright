@@ -32,6 +32,9 @@ pub const DETAIL_ROOF_SHIFT: u8 = 2;
 pub const DETAIL_WINDOW_SHIFT: u8 = 4;
 pub const DETAIL_FIRE_ESCAPE: u8 = 1 << 6;
 pub const DETAIL_DARK_BASE: u8 = 1 << 7;
+/// Maximum whole-building records accepted in a single `HSE1`/`HSX1`/`HSX2` section (#2580).
+/// San Francisco has ~184,000 building outlines; 524,288 gives ample headroom while bounding wire allocations.
+pub const MAX_HOUSES: usize = 524_288;
 pub const HOUSE_BYTES: usize = 40 + 2 * 4 * KNOTS;
 /// Byte width of one legacy `HSX1` extension record (8 bytes/house, decoded cleanly for backward compatibility).
 pub const HSX1_BYTES: usize = 8;
@@ -997,6 +1000,171 @@ impl Site {
     pub fn planned(&self) -> bool {
         self.form.is_some() || (112..=2400).contains(&self.width) && (160..=3200).contains(&self.depth)
     }
+
+    /// Whether `houses::make` can safely build this record without panicking.
+    pub fn can_build(&self) -> bool {
+        if !self.planned()
+            || self.width < 20
+            || self.depth < 20
+            || HouseStyle::from_u8(self.style).is_none()
+            || self.floors > MAX_FLOORS
+            || self.streets > 15
+            || HouseTrade::from_u8(self.trade).is_none()
+            || self.wall_ci > MAX_WALL_CI
+        {
+            return false;
+        }
+        if let Some(form) = &self.form {
+            if form.rings.is_empty()
+                || form.volumes.is_empty()
+                || form.rings.iter().any(|r| r.loops.is_empty())
+                || form.volumes.iter().any(|v| usize::from(v.ring) >= form.rings.len())
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Landmark-local `(u, w)` origin of `(a, o) = (0, 0)` in metres.
+    #[inline]
+    pub fn origin(&self) -> [f32; 2] {
+        let [dx, dz] = [0, 1].map(|i| self.corner[i].rem_euclid(10) as f32 * 0.01);
+        let (s, c) = (self.turn as f32 * 1e-6).sin_cos();
+        [dx * c + dz * s, dz * c - dx * s]
+    }
+
+    /// Whether this building brings no shop of its own and lets its street floor to directory shops.
+    /// Matches [`super::House::let_out`] without building the house.
+    #[inline]
+    pub const fn let_out(&self) -> bool {
+        self.form.is_some()
+            || !matches!(
+                self.house_style(),
+                HouseStyle::Edwardian
+                    | HouseStyle::BrickCommercial
+                    | HouseStyle::StuccoApartment
+                    | HouseStyle::VictorianFlat
+                    | HouseStyle::ModernFlat
+            )
+    }
+
+    /// Whether landmark-local `(u, w)` (metres) lies inside this building's lot without building the house.
+    #[inline]
+    pub fn in_lot(&self, origin: [f32; 2], u: f32, w: f32) -> bool {
+        let (a, o) = ((u - origin[0]) * super::Q, (w - origin[1]) * super::Q);
+        if let Some(ring) = self.form.as_ref().and_then(|f| f.rings.first()) {
+            return ring.deep(a, o) >= 0.0;
+        }
+        a >= 0.0 && o >= 0.0 && a < f32::from(self.width) && o < f32::from(self.depth)
+    }
+
+    /// Conservative bounding box `[u0, y0, w0, u1, y1, w1]` in landmark-local metres guaranteed to
+    /// enclose [`super::House::reach`] without building the house.
+    pub fn conservative_reach(&self, origin: [f32; 2], tuning: super::tuning::HouseTuning) -> [f32; 6] {
+        let tuning = tuning.clamped();
+        let (mut lo_a, mut hi_a) = (0i32, i32::from(self.width));
+        let (mut lo_o, mut hi_o) = (0i32, i32::from(self.depth));
+        let (lo_y, hi_y);
+
+        if self.let_out() {
+            let mut min_g_cm = i32::MAX;
+            let mut max_top_q = 0i32;
+            if let Some(form) = &self.form {
+                for ring in &form.rings {
+                    let ([a0, o0], [a1, o1]) = ring.bounds();
+                    lo_a = lo_a.min(i32::from(a0));
+                    lo_o = lo_o.min(i32::from(o0));
+                    hi_a = hi_a.max(i32::from(a1));
+                    hi_o = hi_o.max(i32::from(o1));
+                    for c in ring.loops.iter().flatten() {
+                        min_g_cm = min_g_cm.min(i32::from(c.ground));
+                    }
+                }
+                for v in &form.volumes {
+                    max_top_q = max_top_q.max(i32::from(v.top) * 4);
+                }
+            } else {
+                for &c in self.ground.iter().flatten() {
+                    min_g_cm = min_g_cm.min(i32::from(c));
+                }
+                max_top_q = self.eave_q().map_or(150 + i32::from(self.floors) * 130, i32::from);
+            }
+            if min_g_cm == i32::MAX {
+                min_g_cm = 0;
+            }
+            let min_g_q = (min_g_cm * 2) / 5;
+            // Balconies, cornices, entrance hoods, mitred corners, and street clears stay well within 2.4 m.
+            const MARGIN_XZ: i32 = 96;
+            lo_a -= MARGIN_XZ;
+            hi_a += MARGIN_XZ;
+            lo_o -= MARGIN_XZ;
+            hi_o += MARGIN_XZ;
+            lo_y = min_g_q.min(0) - 128;
+            let crown_margin = match self.house_style() {
+                HouseStyle::PostmodernStone => 420,
+                HouseStyle::GlassCurtain => 280,
+                _ => 240,
+            };
+            hi_y = (max_top_q + crown_margin).max(lo_y + 240);
+        } else {
+            let out_scale = tuning.cornice_out_scale.max(tuning.bay_out_scale).max(1.0);
+            let front_m = if self.on_street(FRONT) && !self.extras.seam_on(FRONT) {
+                (112.0 * out_scale).ceil() as i32
+            } else {
+                96
+            };
+            let side_m = |side: usize| -> i32 {
+                if self.extras.seam_on(side) {
+                    16
+                } else if self.on_street(side) {
+                    (88.0 * out_scale).ceil() as i32
+                } else {
+                    68
+                }
+            };
+            let back_m = if self.extras.seam_on(BACK) {
+                16
+            } else if self.on_street(BACK) {
+                72
+            } else {
+                40
+            };
+            lo_a -= side_m(LEFT);
+            hi_a += side_m(RIGHT);
+            lo_o -= front_m;
+            hi_o += back_m;
+
+            let mut min_g_cm = 0i32;
+            let mut max_g_cm = 0i32;
+            for &c in self.ground.iter().flatten() {
+                min_g_cm = min_g_cm.min(i32::from(c));
+                max_g_cm = max_g_cm.max(i32::from(c));
+            }
+            let min_g_q = (min_g_cm * 2) / 5;
+            let max_g_q = (max_g_cm * 2 + 4) / 5;
+            lo_y = min_g_q.min(0) - 128;
+            let base_roof = match self.eave_q() {
+                Some(eq) => i32::from(eq) + i32::from(self.extras.gable_rise_dm) * 4,
+                None => {
+                    let g_h = (196.0 * tuning.ground_scale).ceil() as i32;
+                    let u_h = (f32::from(self.floors) * 152.0 * tuning.storey_scale).ceil() as i32;
+                    max_g_q.max(0) + g_h + u_h
+                }
+            };
+            hi_y = base_roof + 320 + tuning.parapet_offset_q.max(0.0).ceil() as i32;
+        }
+
+        let [u, w] = origin;
+        [
+            lo_a as f32 / super::Q + u,
+            lo_y as f32 / super::Q,
+            lo_o as f32 / super::Q + w,
+            hi_a as f32 / super::Q + u,
+            hi_y as f32 / super::Q,
+            hi_o as f32 / super::Q + w,
+        ]
+    }
 }
 
 /// Gives the houses of a section their extras and forms, both of which may stand behind it. None where any of it is unsound.
@@ -1045,7 +1213,7 @@ pub fn encode_extras(extras: &[HouseExtras]) -> Vec<u8> {
 pub fn decode_extras_prefix(bytes: &[u8]) -> Option<(Vec<HouseExtras>, &[u8])> {
     let magic = bytes.get(..4)?;
     let n = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?) as usize;
-    if n > 65_536 {
+    if n > MAX_HOUSES {
         return None;
     }
     match magic {
@@ -1076,7 +1244,7 @@ pub fn decode_prefix(bytes: &[u8]) -> Option<(Vec<Site>, &[u8])> {
 /// Keep the original records available for exact comparisons during rules load.
 pub(crate) fn decode_with_records(bytes: &[u8]) -> Option<(Vec<Site>, &[[u8; HOUSE_BYTES]], &[u8])> {
     let n = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?) as usize;
-    if !starts(bytes) || n > 65_536 {
+    if !starts(bytes) || n > MAX_HOUSES {
         return None;
     }
     let end = 8usize.checked_add(n.checked_mul(HOUSE_BYTES)?)?;

@@ -23,6 +23,11 @@ pub extern "C" fn world_budget(tier: u32, keeps: usize, max_bodies: usize, max_f
     INSTANCE.with_borrow_mut(|i| {
         let tier = bodies::Tier::from_u32(tier);
         bay::reuse_packs(tier == bodies::Tier::Phone);
+        landmarks::set_house_budget(match tier {
+            bodies::Tier::Phone => 8 << 20,
+            bodies::Tier::Tablet => 16 << 20,
+            bodies::Tier::Desktop => 32 << 20,
+        });
         i.fine_buf.phone = tier == bodies::Tier::Phone;
         let clamped = keeps.clamp(4, 256);
         i.keep_limit = Some(clamped);

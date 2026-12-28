@@ -3026,28 +3026,30 @@ pub(super) fn to_middle(size: i32) -> f32 {
 }
 
 /// The landmarks a column is in (up to two overlapping), where the world's cells are fine enough to show them.
+/// Preserves the exact ascending order of `BayState::heroes` for overlap resolution.
 pub(super) fn heroes_at(x: i32, z: i32, size: i32) -> ([Option<(Hero, f32, f32)>; 2], u8) {
     if size > landmarks::REALM_MOST || !STATE.with(|st| st.landmarks.get()) {
         return ([None, None], 0);
     }
-    STATE.with(|st| state_with_ref(&st.heroes, |all| {
+    with_hero_index(|all, idx| {
         let mut out = [None, None];
         let mut n = 0u8;
         let half = to_middle(size);
-        for h in all.iter().filter(|h| x >= h.low[0] && z >= h.low[1] && x <= h.high[0] && z <= h.high[1]) {
+        idx.at_point(all, x, z, |h| {
             let (u, w) = h.local(x, z, half);
             if let Some(r) = landmarks::reach(h.sort) {
                 if u >= r[0] && u < r[3] && w >= r[2] && w < r[5] {
                     out[n as usize] = Some((*h, u, w));
                     n += 1;
                     if n == 2 {
-                        break;
+                        return false;
                     }
                 }
             }
-        }
+            true
+        });
         (out, n)
-    }))
+    })
 }
 
 /// What a whole building (`houses`) has in this cell that is light built: goods, furniture, joinery. 0 for a wall, a floor
@@ -3068,26 +3070,34 @@ pub(crate) fn in_house(x: i32, z: i32) -> bool {
 /// there, or what stands on it. A pack with no outlines has it as a solid block from the ground up, and cells too coarse for
 /// landmarks showed that: a tan wall across the Golden Gate's arch, and its north tower as a slab (#2325).
 fn surveyed_deck(x: i32, z: i32, size: i32, g: i32, roof: i32) -> bool {
+    if !STATE.with(|st| st.landmarks.get()) {
+        return false;
+    }
     // As far past the deck's edges as a sample of the survey and a cell reach. Something else far higher may stand there, but
-    // not where the deck's own towers do.
+    // not where the deck's own towers do. Only authored landmarks carry bridge decks.
     let (beside, tower) = (4.0 + size as f32 * 0.25, 3.0 + size as f32 * 0.05);
     let (reach, half) = ((beside * 10.0) as i32, to_middle(size));
-    STATE.with(|st| st.landmarks.get() && state_with_ref(&st.heroes, |all| all.iter()
-        .filter(|h| x >= h.low[0] - reach && z >= h.low[1] - reach && x <= h.high[0] + reach && z <= h.high[1] + reach)
-        .any(|h| {
+    with_hero_index(|all, idx| {
+        idx.authored().iter().any(|&hi| {
+            let h = &all[hi as usize];
+            if x < h.low[0] - reach || z < h.low[1] - reach || x > h.high[0] + reach || z > h.high[1] + reach {
+                return false;
+            }
             let (u, w) = h.local(x, z, half);
             landmarks::deck_beside(h.sort, u, w, beside).is_some_and(|(deck, past)| {
                 let deck = h.at[1] + (deck * 10.0) as i32;
                 deck - g > 120 && roof >= deck - 150 && (past <= tower || roof <= deck + 100)
             })
-        })))
+        })
+    })
 }
 
 /// Whether a landmark comes anywhere near a building, before asking wall by wall.
 pub(super) fn landmark_near(b: &Building) -> bool {
-    STATE.with(|st| st.landmarks.get() && state_with_ref(&st.heroes, |all| all.iter().any(|h| {
-        b.low[0] <= h.high[0] && b.low[1] <= h.high[1] && b.high[0] >= h.low[0] && b.high[1] >= h.low[1]
-    })))
+    if !STATE.with(|st| st.landmarks.get()) {
+        return false;
+    }
+    with_hero_index(|all, idx| idx.any_in_box(all, b.low[0], b.low[1], b.high[0], b.high[1], |_| true))
 }
 
 /// Whether a landmark decides the cell at (x, y, z), solid or air, as `kind_outside_tunnels` has it. What is drawn
@@ -4118,9 +4128,11 @@ pub(crate) fn rubble_tile_cols(x0: i32, z0: i32, step: i32, n: usize, out: &mut 
     let (bridge_segs, bridge_piers) = STATE.with(|st| state_with_ref(&st.bridges, |br| br.for_box(x0, z0, x1 + 1, z1 + 1)));
     let has_bridges = !bridge_segs.is_empty() || !bridge_piers.is_empty();
     let tile_heroes: Vec<Hero> = if STATE.with(|st| st.landmarks.get()) {
-        STATE.with(|st| state_with_ref(&st.heroes, |all| {
-            all.iter().copied().filter(|h| h.high[0] >= x0 && h.low[0] <= x1 && h.high[1] >= z0 && h.low[1] <= z1).collect()
-        }))
+        with_hero_index(|all, idx| {
+            let mut matched = Vec::new();
+            idx.collect_in_box(all, x0, z0, x1, z1, &mut matched);
+            matched.into_iter().map(|i| all[i as usize]).collect()
+        })
     } else {
         Vec::new()
     };
@@ -4323,9 +4335,7 @@ pub(crate) fn is_uniform_earth_sector(sx: i32, sy: i32, sz: i32, lod: u32) -> bo
         if STATE.with(|st| st.tunnels.borrow().sector_near(x0, z0, x1 - 1, z1 - 1)) {
             return false;
         }
-        if STATE.with(|st| state_with_ref(&st.heroes, |all| {
-            all.iter().any(|h| x1 > h.low[0] && z1 > h.low[1] && x0 <= h.high[0] && z0 <= h.high[1])
-        })) {
+        if with_hero_index(|all, idx| idx.any_in_box(all, x0, z0, x1 - 1, z1 - 1, |_| true)) {
             return false;
         }
         true
@@ -4358,14 +4368,14 @@ pub fn span(sx: i32, sz: i32, lod: u32) -> (i32, i32) {
             }
         }
         // A landmark stands higher than what the map has under it: its sectors are worth making too.
-        STATE.with(|st| state_with_ref(&st.heroes, |all| {
-            for h in all.iter().filter(|h| x1 > h.low[0] && z1 > h.low[1] && x0 <= h.high[0] && z0 <= h.high[1]) {
+        with_hero_index(|all, idx| {
+            idx.for_each_in_box_unordered(all, x0, z0, x1 - 1, z1 - 1, |h| {
                 if let Some(r) = landmarks::reach(h.sort) {
                     lo = lo.min(h.at[1] + (r[1] * 10.0) as i32);
                     hi = hi.max(h.at[1] + (r[4] * 10.0) as i32);
                 }
-            }
-        }));
+            });
+        });
         // Elevated highway viaducts & flyover ramps rise well above the bare-earth DEM (#228).
         STATE.with(|st| state_with_ref(&st.bridges, |br| {
             let b_hi = br.max_y_in(x0, z0, x1, z1);

@@ -314,10 +314,10 @@ fn take<const N: usize>(from: &mut &[u8]) -> Option<[u8; N]> {
 pub fn decode_prefix(bytes: &[u8]) -> Option<(Vec<(usize, Form)>, &[u8])> {
     let mut rest = bytes.strip_prefix(b"HSV1")?;
     let n = u32::from_le_bytes(take(&mut rest)?) as usize;
-    if n > 65_536 {
+    if n > super::record::MAX_HOUSES {
         return None;
     }
-    let mut forms = Vec::with_capacity(n);
+    let mut forms = Vec::with_capacity(n.min(rest.len() / 16));
     for _ in 0..n {
         let form = Form::read(&mut rest)?;
         if forms.last().is_some_and(|(last, _)| *last >= form.0) {

@@ -2166,6 +2166,7 @@ mod tests {
             fittings::clear();
             if shop_first {
                 install(Some(shop.clone()));
+                assert_eq!(current().pos32, sign.pos32);
                 assert!(fittings::mark_fallen(sign.id));
             }
             load_pack(tile.clone());

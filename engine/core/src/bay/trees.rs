@@ -302,14 +302,17 @@ fn trunk_erased_by_landmark(tr: [i32; 4], base_g: i32, is_palm: bool) -> bool {
     if !STATE.with(|st| st.landmarks.get()) {
         return false;
     }
-    let erased_by_mask = STATE.with(|st| {
-        st.heroes.borrow().iter().any(|h| {
-            if tr[0] < h.low[0] || tr[0] > h.high[0] || tr[1] < h.low[1] || tr[1] > h.high[1] {
+    let erased_by_mask = super::with_hero_index(|all, idx| {
+        let mut erased = false;
+        idx.at_point(all, tr[0], tr[1], |h| {
+            let (u, w) = h.local(tr[0], tr[1], 0.0);
+            if landmarks::erases_tree(h.sort, u, w) {
+                erased = true;
                 return false;
             }
-            let (u, w) = h.local(tr[0], tr[1], 0.0);
-            landmarks::erases_tree(h.sort, u, w)
-        })
+            true
+        });
+        erased
     });
     if erased_by_mask {
         return true;

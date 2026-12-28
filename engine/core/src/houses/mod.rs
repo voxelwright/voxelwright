@@ -29,6 +29,7 @@ mod lettering;
 mod modern_flat;
 pub mod record;
 mod rooms;
+pub(crate) mod store;
 mod stucco_apartment;
 mod towers;
 pub mod tuning;

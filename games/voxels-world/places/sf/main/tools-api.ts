@@ -1463,7 +1463,8 @@ export function createLiveRules(
     spoilSun()
     resetTaa()
     let houses = 0
-    while (!Number.isNaN(inner.whole_house(houses, 0))) houses++
+    if (inner.whole_house_count) houses = inner.whole_house_count()
+    else while (!Number.isNaN(inner.whole_house(houses, 0))) houses++
     let settled = false
     if (opts?.wait) {
       const deadline = performance.now() + Math.max(500, opts.timeoutMs ?? 10_000)

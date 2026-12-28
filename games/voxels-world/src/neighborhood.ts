@@ -36,7 +36,7 @@ const SHOP_KEEP_RADIUS = 133 // m: hysteresis exit radius so signs/props don't f
 const PLAZA_RADIUS = 195 // m: town squares, pavilions, benches, market stalls & gathering crowds
 const PLAZA_KEEP_RADIUS = 215 // m: hysteresis exit radius for active plazas
 
-import { type HouseCore, houseStands, letFronts, onHouseLot, tenancies } from '../../../engine/page/whole-houses.ts'
+import { type HouseCore, houseLotKey, letFrontsNear, onHouseLot, tenancies } from '../../../engine/page/whole-houses.ts'
 import { type NeighborhoodLand, pavementAt, type PlacesPayload, type RawPlaza, type RawShop } from '../../../engine/page/places-data.ts'
 export type { RawShop, RawPlaza, PlazaConfig, PlacesPayload, NeighborhoodLand } from '../../../engine/page/places-data.ts'
 
@@ -361,24 +361,28 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   let lotKey: string | undefined
   /** Those in a building made from rules that brings no shop of its own, each behind a front of it. */
   let lodgers = new Map<RawShop, RawShop>()
+  let lettingShops = new Set<RawShop>()
+  let houseCore: HouseCore | undefined
+  let lastLodgerX = -1e9, lastLodgerZ = -1e9
   let pendingCore: HouseCore | undefined
-  const indexShops = (shops: readonly RawShop[], { whole_house, whole_house_front }: Partial<HouseCore>) => {
-    const key = whole_house ? JSON.stringify(houseStands({ whole_house }).map(({ foot, turn }, i) =>
-      [foot[0], foot[2], turn, whole_house(i, 5), whole_house(i, 6), whole_house(i, 7)])) : '[]'
+  const indexShops = (shops: readonly RawShop[], core: Partial<HouseCore>) => {
+    const preferLegacy = lotKey !== undefined && lotKey.startsWith('[')
+    const key = houseLotKey(core, preferLegacy)
     if (key === lotKey) return null
+    const hc = core.whole_house ? (core as HouseCore) : undefined
     // The predicate closes over the core. Keep it local so a swap can release the old Wasm instance.
-    const owns = whole_house ? onHouseLot({ whole_house }) : () => false
-    const lets = whole_house ? onHouseLot({ whole_house }, true) : () => false
+    const owns = hc ? onHouseLot(hc) : () => false
+    const lets = hc ? onHouseLot(hc, true) : () => false
     const next = new Set<RawShop>(), changed: RawShop[] = []
     parodyTotal = 0
     shopGrid.clear()
-    const letting: RawShop[] = []
+    const letting = new Set<RawShop>()
     for (const s of shops) {
       const eligible = !owns(s.x * M, s.z * M)
       if (ready && eligible !== directory.has(s)) changed.push(s)
       if (!eligible) continue
       next.add(s)
-      if (lets(s.x * M, s.z * M)) letting.push(s)
+      if (lets(s.x * M, s.z * M)) letting.add(s)
       if (s.po) parodyTotal++
       const k = bucketKey(Math.floor(s.x / GRID_CELL), Math.floor(s.z / GRID_CELL))
       let arr = shopGrid.get(k)
@@ -386,9 +390,38 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       arr.push(s)
     }
     directory = next
-    lodgers = whole_house && letting.length ? tenancies(letting, letFronts({ whole_house, whole_house_front })) : new Map()
+    lettingShops = letting
+    houseCore = letting.size ? hc : undefined
+    lodgers = new Map()
+    lastLodgerX = -1e9
+    lastLodgerZ = -1e9
     lotKey = key
     return changed
+  }
+
+  /** Streams shop-front tenancies only for let-out buildings near `(eyeXM, eyeZM)` so boot builds zero houses. */
+  const refreshLodgersAround = (eyeXM: number, eyeZM: number) => {
+    if (!houseCore || !lettingShops.size) {
+      if (lodgers.size) lodgers.clear()
+      return
+    }
+    if (Math.hypot(eyeXM - lastLodgerX, eyeZM - lastLodgerZ) < 35) return
+    lastLodgerX = eyeXM
+    lastLodgerZ = eyeZM
+    const shopSpan = SHOP_KEEP_RADIUS + 35
+    const nearLetting: RawShop[] = []
+    const gx0 = Math.floor((eyeXM - shopSpan) / GRID_CELL), gx1 = Math.floor((eyeXM + shopSpan) / GRID_CELL)
+    const gz0 = Math.floor((eyeZM - shopSpan) / GRID_CELL), gz1 = Math.floor((eyeZM + shopSpan) / GRID_CELL)
+    for (let gz = gz0; gz <= gz1; gz++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        for (const s of shopGrid.get(bucketKey(gx, gz)) ?? []) {
+          if (lettingShops.has(s) && Math.hypot(s.x - eyeXM, s.z - eyeZM) <= shopSpan) nearLetting.push(s)
+        }
+      }
+    }
+    lodgers = nearLetting.length
+      ? tenancies(nearLetting, letFrontsNear(houseCore, eyeXM * M, eyeZM * M, (shopSpan + 35) * M))
+      : new Map()
   }
 
   const loadOnce = () => {
@@ -1489,6 +1522,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     return refresh(eyeXM, eyeZM, marketOpen, shocked, streetMemory, replaced || moved >= 8.0)
   }
   function* refresh(eyeXM: number, eyeZM: number, marketOpen: boolean, shocked: boolean, streetMemory: WebAssembly.Memory | undefined, dirty: boolean): Generator<void, void, void> {
+    refreshLodgersAround(eyeXM, eyeZM)
 
     // If market stalls toggled open/closed, rebuild active plazas once.
     if (marketOpen !== lastMarketOn) {
@@ -2050,6 +2084,9 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     },
     destroy() {
       pendingCore = undefined
+      houseCore = undefined
+      lettingShops.clear()
+      lodgers.clear()
       claimed = null
       clearAll()
       signsPass.destroy()

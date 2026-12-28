@@ -235,6 +235,10 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
     hero_mark: 3,
     hero_light: 2,
     hero_lamp: 3,
+    whole_house_count: 0,
+    whole_house_lot_sig: 0,
+    houses_near: 3,
+    houses_near_ptr: 0,
     world_kind: 3,
     world_solid: 3,
     world_stops: 3,
@@ -264,6 +268,7 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
     'bay_street_revision', 'bay_street_faces_local', 'bay_street_face_count', 'bay_street_blade_edited', 'world_edit_walk_in',
     'world_stops', 'world_trim_edited', 'world_display_cut_tag', 'surface4_at', 'world_clear_way', 'world_columns', 'world_axis_hit', 'world_ped_blocked',
     'acoustics_room_begin', 'acoustics_room_step', 'acoustics_path_begin', 'acoustics_path_step',
+    'whole_house_count', 'whole_house_lot_sig', 'houses_near', 'houses_near_ptr',
   ])
   const core = Object.defineProperties(
     {},

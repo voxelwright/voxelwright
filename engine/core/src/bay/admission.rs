@@ -108,7 +108,8 @@ pub fn prepare(
 impl SurveyTile {
     pub fn read(bytes: &[u8]) -> Option<Self> {
         let mut pack = pack::read(bytes)?;
-        pack.apply_placement(&landmarks::lot_lines());
+        let lots = house_lot_lines_for_pack(&pack);
+        pack.apply_placement(&lots);
         Some(Self(pack))
     }
 

@@ -75,5 +75,23 @@ for (const y of [1.7, 2.7, 3.9, 5, 7.3, 8.6, 10, 11.7, 13.3, 15]) for (let a = -
 check(house.at.length / 4 > 50 && stands.length === 1, `it hangs ${house.at.length / 4} lamps`)
 check(Math.max(...walk) > 5 && Math.max(...walk) <= 24, `and by day ${Math.max(...walk)} of them are lit at most, wherever one stands`)
 
+// Streaming two distant houses builds zero at load and only the one near the eye (#2580).
+const FAR_HOUSE = {
+  ...HOUSE,
+  id: 'far_corner',
+  replaces: [40000, 0, 40225, 240],
+  corner: [40012, 55],
+  toward: [40189, 25],
+}
+const streamCore = openCore(new URL('../page/core.wasm', import.meta.url).pathname)
+give(streamCore, Buffer.concat([placeRulesBin(), encodeHouses([HOUSE, FAR_HOUSE])]), streamCore.world_rules_load, 'two houses')
+check(streamCore.core_mem_stat(22) === 0, 'loading two houses builds zero houses up front')
+const streamed = createLandmarkLamps()
+streamed.trackHouses(streamCore)
+check(streamCore.core_mem_stat(22) === 0, 'trackHouses builds zero houses until the eye is near one')
+let nearCount = 0
+streamed.lights({ dark: 1, eyeX: 120, eyeY: 570, eyeZ: 550, addPoint: () => nearCount++, addSpot: () => nearCount++ })
+check(nearCount > 0 && streamCore.core_mem_stat(22) === 1, `eye near first house lights ${nearCount} lamps and builds only 1 of 2 houses (built=${streamCore.core_mem_stat(22)})`)
+
 console.log(failures.length ? `house-lamps: ${failures.length} FAILED` : 'house-lamps: ok')
 process.exit(failures.length ? 1 : 0)

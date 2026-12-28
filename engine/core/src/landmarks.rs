@@ -1688,6 +1688,32 @@ struct Registry {
     packs: HashMap<u32, LandmarkPack>,
     loaded_min_step: HashMap<u32, u16>,
     faces: Vec<u32>,
+    houses: crate::houses::store::HouseStore,
+}
+
+#[inline]
+fn register_fittings(fittings: Vec<crate::fittings::PlacedFitting>) {
+    for fitting in fittings {
+        crate::fittings::register(fitting);
+    }
+}
+
+#[inline]
+fn remove_fittings(spans: Vec<(u64, u32)>) {
+    for (fkey, count) in spans {
+        for n in 0..count {
+            crate::fittings::remove(crate::fittings::fitting_id(fkey, n));
+        }
+    }
+}
+
+#[inline]
+fn with_house<R>(id: u32, f: impl FnOnce(&House) -> R) -> Option<R> {
+    let (res, new_fittings) = REGISTRY.with(|r| r.borrow_mut().houses.with_house(id, f))?;
+    if !new_fittings.is_empty() {
+        register_fittings(new_fittings);
+    }
+    Some(res)
 }
 
 thread_local! {
@@ -1767,32 +1793,93 @@ pub fn drop_pack(id: u32) -> i32 {
     i32::from(dropped)
 }
 
-/// Clears all loaded landmark packs and face output scratch.
+/// Clears all loaded landmark packs, on-demand house records/cache, and face output scratch.
 pub fn clear() {
-    REGISTRY.with(|r| {
+    let old_fittings = REGISTRY.with(|r| {
         let mut reg = r.borrow_mut();
         reg.packs.clear();
         reg.loaded_min_step.clear();
         reg.faces.clear();
+        reg.houses.clear()
     });
+    if !old_fittings.is_empty() {
+        remove_fittings(old_fittings);
+    }
 }
 
 pub fn count() -> usize {
-    REGISTRY.with(|r| r.borrow().packs.len())
+    REGISTRY.with(|r| {
+        let reg = r.borrow();
+        reg.packs.len() + reg.houses.len()
+    })
+}
+
+pub fn house_count() -> usize {
+    REGISTRY.with(|r| r.borrow().houses.len())
+}
+
+pub fn house_lot_sig() -> u64 {
+    REGISTRY.with(|r| r.borrow().houses.lot_sig())
+}
+
+pub fn set_house_budget(bytes: usize) {
+    REGISTRY.with(|r| r.borrow_mut().houses.set_budget(bytes));
+}
+
+pub fn house_budget_bytes() -> usize {
+    REGISTRY.with(|r| r.borrow().houses.budget_bytes())
+}
+
+pub fn house_cache_bytes() -> usize {
+    REGISTRY.with(|r| r.borrow().houses.cache_heap_bytes())
+}
+
+pub fn house_records_bytes() -> usize {
+    REGISTRY.with(|r| r.borrow().houses.records_heap_bytes())
+}
+
+pub fn house_built_count() -> usize {
+    REGISTRY.with(|r| r.borrow().houses.built_count())
+}
+
+pub fn house_total_builds() -> usize {
+    REGISTRY.with(|r| r.borrow().houses.total_builds())
+}
+
+pub fn house_build_failures() -> usize {
+    REGISTRY.with(|r| r.borrow().houses.failed_builds())
+}
+
+pub fn ensure_house_fittings(id: u32) {
+    if id < HOUSES {
+        return;
+    }
+    let new_fittings = REGISTRY.with(|r| r.borrow_mut().houses.ensure_fittings(id));
+    if !new_fittings.is_empty() {
+        register_fittings(new_fittings);
+    }
 }
 
 pub fn heap_bytes() -> usize {
     REGISTRY.with(|r| {
         let reg = r.borrow();
-        reg.packs.values().map(LandmarkPack::heap_bytes).sum::<usize>() + reg.faces.capacity() * 4
+        reg.packs.values().map(LandmarkPack::heap_bytes).sum::<usize>()
+            + reg.faces.capacity() * 4
+            + reg.houses.total_heap_bytes()
     })
 }
 
 pub fn reach(id: u32) -> Option<[f32; 6]> {
+    if id >= HOUSES {
+        return REGISTRY.with(|r| r.borrow().houses.reach(id));
+    }
     REGISTRY.with(|r| r.borrow().packs.get(&id).map(|p| p.reach))
 }
 
 pub(crate) fn replacement(id: u32, x: i32, z: i32) -> Option<[i32; 4]> {
+    if id >= HOUSES {
+        return None;
+    }
     REGISTRY.with(|r| {
         let reg = r.borrow();
         let p = reg.packs.get(&id)?;
@@ -1807,6 +1894,9 @@ pub(crate) fn replacement(id: u32, x: i32, z: i32) -> Option<[i32; 4]> {
 }
 
 pub fn night(id: u32) -> Option<[f32; 12]> {
+    if id >= HOUSES {
+        return None;
+    }
     REGISTRY.with(|r| {
         r.borrow()
             .packs
@@ -1817,26 +1907,47 @@ pub fn night(id: u32) -> Option<[f32; 12]> {
 
 /// `LandmarkShapes::lights` of a loaded pack, one at a time. None past the last, and where a landmark has none.
 pub fn light(id: u32, which: usize) -> Option<f32> {
+    if id >= HOUSES {
+        return None;
+    }
     REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.shapes.as_ref()).and_then(|s| s.lights().get(which).copied()))
 }
 
 pub fn owns(id: u32, u: f32, y: f32, w: f32) -> bool {
+    if id >= HOUSES {
+        return false;
+    }
     REGISTRY.with(|r| r.borrow().packs.get(&id).is_some_and(|p| p.owns(u, y, w)))
 }
 
 pub fn owns_world(id: u32, u: f32, up: f32, over_g: f32, w: f32) -> bool {
+    if id >= HOUSES {
+        return over_g >= 0.0 && REGISTRY.with(|r| r.borrow().houses.in_lot(id, u, w));
+    }
     REGISTRY.with(|r| r.borrow().packs.get(&id).is_some_and(|p| p.owns_world(u, up, over_g, w)))
 }
 
 pub fn surface_at(id: u32, u: f32, w: f32) -> Option<Kind> {
+    if id >= HOUSES {
+        return None;
+    }
     REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.surface_at(u, w)))
 }
 
 pub fn surface_at_world(id: u32, u: f32, w: f32, ground_m: f32) -> Option<Kind> {
+    if id >= HOUSES {
+        return None;
+    }
     REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.surface_at_world(u, w, ground_m)))
 }
 
 pub fn tread_at(id: u32, u: f32, w: f32) -> Option<f32> {
+    if id >= HOUSES {
+        if !REGISTRY.with(|r| r.borrow().houses.in_lot(id, u, w)) {
+            return None;
+        }
+        return with_house(id, |h| h.dug(u, w)).flatten();
+    }
     REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.tread_at(u, w)))
 }
 
@@ -1844,10 +1955,16 @@ pub fn apron_cap_at(id: u32, u: f32, w: f32) -> Option<f32> {
     if id < HOUSES {
         return None;
     }
-    REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.apron_cap_at(u, w)))
+    if !REGISTRY.with(|r| r.borrow().houses.may_have_apron(id, u, w)) {
+        return None;
+    }
+    with_house(id, |h| h.apron_cap(u, w)).flatten()
 }
 
 pub fn erases_tree(id: u32, u: f32, w: f32) -> bool {
+    if id >= HOUSES {
+        return REGISTRY.with(|r| r.borrow().houses.in_lot(id, u, w));
+    }
     REGISTRY.with(|r| {
         r.borrow()
             .packs
@@ -1857,6 +1974,9 @@ pub fn erases_tree(id: u32, u: f32, w: f32) -> bool {
 }
 
 pub fn erases_tree_return(id: u32, u: f32, w: f32) -> bool {
+    if id >= HOUSES {
+        return REGISTRY.with(|r| r.borrow().houses.in_lot(id, u, w));
+    }
     REGISTRY.with(|r| {
         r.borrow()
             .packs
@@ -1866,6 +1986,9 @@ pub fn erases_tree_return(id: u32, u: f32, w: f32) -> bool {
 }
 
 pub fn draped_road(id: u32, u: f32, w: f32, ground_m: f32) -> bool {
+    if id >= HOUSES {
+        return false;
+    }
     REGISTRY.with(|r| {
         r.borrow().packs.get(&id).is_some_and(|p| {
             if p.mask_at(u, w) & MASK_DRAPED_ROAD == 0 {
@@ -1877,6 +2000,9 @@ pub fn draped_road(id: u32, u: f32, w: f32, ground_m: f32) -> bool {
 }
 
 pub fn bridge_deck_m(id: u32, u: f32, w: f32, layer: i32) -> Option<f32> {
+    if id >= HOUSES {
+        return None;
+    }
     REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.bridge_deck_m(u, w, layer)))
 }
 
@@ -1885,6 +2011,9 @@ pub fn bridge_deck_m(id: u32, u: f32, w: f32, layer: i32) -> Option<f32> {
 /// (`page/march/span.ts`): off the very line those cells were made by, as wide as its strip starts out. None where it has
 /// none, or was baked in cells of its own.
 pub fn deck_top_m(id: u32, u: f32, w: f32) -> Option<f32> {
+    if id >= HOUSES {
+        return None;
+    }
     REGISTRY.with(|r| {
         let registry = r.borrow();
         let pack = registry.packs.get(&id)?;
@@ -1896,35 +2025,55 @@ pub fn deck_top_m(id: u32, u: f32, w: f32) -> Option<f32> {
 /// How high a landmark's upper deck is over its foot at a place, or up to `beside` metres past its edges, and how far
 /// past one that is.
 pub fn deck_beside(id: u32, u: f32, w: f32, beside: f32) -> Option<(f32, f32)> {
+    if id >= HOUSES {
+        return None;
+    }
     REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.decks.iter().find_map(|d| d.height_beside(u, w, beside))))
 }
 
 /// `LandmarkShapes::line` of a loaded pack: where the middle of its roadway is across it at `u`, and how high.
 pub fn line(id: u32, u: f32) -> Option<[f32; 2]> {
+    if id >= HOUSES {
+        return None;
+    }
     REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.shapes.as_ref()).and_then(|s| s.line(u)))
 }
 
 /// `LandmarkShapes::line_ends` of a loaded pack.
 pub fn line_ends(id: u32) -> Option<[f32; 2]> {
+    if id >= HOUSES {
+        return None;
+    }
     REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.shapes.as_ref()).and_then(LandmarkShapes::line_ends))
 }
 
 /// `LandmarkShapes::mark` of a loaded pack: the `i`th line painted on its roadway.
 pub fn mark(id: u32, i: usize) -> Option<[f32; 7]> {
+    if id >= HOUSES {
+        return None;
+    }
     REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.shapes.as_ref()).and_then(|s| s.mark(i)))
 }
 
 /// `LandmarkShapes::lamp` of a loaded pack; of a whole building, the lamps of its rooms, the last number 2 and up to 1 more
 /// for how warm, and 2 more than that for one that is out of an evening.
 pub fn lamp(id: u32, i: usize) -> Option<[f32; 4]> {
+    if id >= HOUSES {
+        return with_house(id, |house| {
+            let lamp = house.lamps.get(i)?;
+            let [a, y, o] = lamp.at.map(|v| v / crate::houses::Q);
+            Some([
+                a + house.origin[0],
+                y,
+                o + house.origin[1],
+                if lamp.hall { 6.0 } else if lamp.out { 4.0 } else { 2.0 } + lamp.warm,
+            ])
+        })
+        .flatten();
+    }
     REGISTRY.with(|r| {
         let registry = r.borrow();
         let pack = registry.packs.get(&id)?;
-        if let Some(house) = &pack.house {
-            let lamp = house.lamps.get(i)?;
-            let [a, y, o] = lamp.at.map(|v| v / crate::houses::Q);
-            return Some([a + house.origin[0], y, o + house.origin[1], if lamp.hall { 6.0 } else if lamp.out { 4.0 } else { 2.0 } + lamp.warm]);
-        }
         pack.shapes.as_ref().and_then(|s| s.lamp(i))
     })
 }
@@ -1933,15 +2082,16 @@ pub fn lamp(id: u32, i: usize) -> Option<[f32; 4]> {
 /// metres of (u, w), between the heights `rows` over its foot.
 pub fn quartered_within(id: u32, (u, w): (f32, f32), axis: [f32; 2], reach: f32, rows: [f32; 2], s_m: f32, out: &mut Vec<u16>) {
     out.clear();
+    if id >= HOUSES {
+        if with_house(id, |house| house.fine_within((u, w), reach, rows, s_m)).unwrap_or(false) {
+            out.push(0);
+        }
+        return;
+    }
     REGISTRY.with(|r| {
         let registry = r.borrow();
         let Some(pack) = registry.packs.get(&id) else { return };
-        if let Some(house) = &pack.house {
-            // (It looks its own parts up by where they stand: all it is asked is whether there are any.)
-            if house.fine_within((u, w), reach, rows, s_m) {
-                out.push(0);
-            }
-        } else if let Some(shapes) = &pack.shapes {
+        if let Some(shapes) = &pack.shapes {
             shapes.quartered_within(&Plan { u, w, axis, ground: None }, reach, rows, s_m, out);
         }
     });
@@ -1951,109 +2101,87 @@ pub fn quartered_within(id: u32, (u, w): (f32, f32), axis: [f32; 2], reach: f32,
 /// `over_g` its lowest cell's lower side over the foot and over the ground, and a bit for each whole cell to take from it.
 /// None where the pack has no shapes there.
 pub fn quarters(id: u32, some: &[u16], (u, w): (f32, f32), axis: [f32; 2], s_m: f32, (up, over_g): (f32, f32), near: &mut Vec<u16>, out: &mut [[Kind; 256]; 16]) -> u64 {
+    if id >= HOUSES {
+        return with_house(id, |house| house.quarters((u, w), axis, up, s_m, near, out)).unwrap_or(0);
+    }
     REGISTRY.with(|r| {
         let registry = r.borrow();
         let Some(pack) = registry.packs.get(&id) else { return 0 };
-        if let Some(house) = &pack.house {
-            return house.quarters((u, w), axis, up, s_m, near, out);
-        }
         let held = pack.shapes.as_ref().map_or(0..0, |s| s.quarters(some, &Plan { u, w, axis, ground: Some(ground_under(up, over_g)) }, up, s_m, near, out));
         let (from, to) = (held.start / 4, held.end.div_ceil(4).min(64));
         if from < to { (u64::MAX >> (64 - (to - from))) << from } else { 0 }
     })
 }
 
-/// Stands whole buildings in the world in the place of those it had: each a pack of its own. Answers where each one's
-/// frame is: its id, the cell its corner is in, its foot, and how its front is turned, millionths of a radian.
+/// Stands whole buildings in the world in the place of those it had, keeping records resident without building them
+/// until queried. Answers where each one's frame is: its id, the cell its corner is in, its foot, and how its front
+/// is turned, millionths of a radian.
 pub fn raise(sites: &[crate::houses::Site]) -> Vec<(u32, [i32; 2], i32, i32)> {
     raise_with_fitted(sites, None)
 }
 
-/// The optional house is already built for the unique matching site in this slice.
+/// The optional house is already built for the unique matching site in this slice (`HSU1`), along with its shop uses
+/// so eviction and rebuild remain identical.
 pub(crate) fn raise_with_fitted(
-    sites: &[crate::houses::Site], mut fitted: Option<(usize, crate::houses::House)>,
+    sites: &[crate::houses::Site],
+    fitted: Option<(usize, [crate::houses::ShopUse; 3], crate::houses::House)>,
 ) -> Vec<(u32, [i32; 2], i32, i32)> {
-    let mut stood = Vec::with_capacity(sites.len());
-    REGISTRY.with(|r| {
+    let (stood, old_fittings, new_fittings) = REGISTRY.with(|r| {
         let mut reg = r.borrow_mut();
-        for old in reg.packs.iter().filter(|(id, _)| **id >= HOUSES).filter_map(|(_, p)| p.house.as_ref()) {
-            let fkey = if old.fitting_key != 0 { old.fitting_key } else { old.key };
-            for n in 0..old.fittings.len() as u32 {
-                crate::fittings::remove(crate::fittings::fitting_id(fkey, n));
-            }
-        }
         reg.packs.retain(|id, _| *id < HOUSES);
-        let mut key_counts: HashMap<u64, u32> = HashMap::new();
-        for (id, (i, site)) in (HOUSES..).zip(sites.iter().enumerate()) {
-            let mut house = match fitted.take_if(|(index, _)| *index == i) {
-                Some((_, house)) => house,
-                None => crate::houses::make(site),
-            };
-            let cell = site.corner.map(|v| v.div_euclid(10));
-            let [dx, dz] = [0, 1].map(|i| site.corner[i].rem_euclid(10) as f32 * 0.01);
-            let turn = site.turn as f32 * 1e-6;
-            let (c, s) = (turn.cos(), turn.sin());
-            house.origin = [dx * c + dz * s, dz * c - dx * s];
-            house.key = site.key;
-            let wing_idx = {
-                let entry = key_counts.entry(site.key).or_insert(0);
-                let cur = *entry;
-                *entry += 1;
-                cur
-            };
-            house.fitting_key = if wing_idx == 0 {
-                site.key
-            } else {
-                site.key ^ u64::from(wing_idx).wrapping_mul(0x9E37_79B9_7F4A_7C15)
-            };
-            house.lot_lines = Some(site.lot_lines());
-            for fitting in house.hung(site) {
-                crate::fittings::register(fitting);
-            }
-            reg.packs.insert(id, LandmarkPack {
-                id, flags: 0, reach: house.reach(), night: [0.0; 12], volumes: Vec::new(), owns_grid: None, surface_grid: None,
-                tread_grid: None, mask_grid: None, decks: Vec::new(), shapes: None, house: Some(house),
-            });
-            stood.push((id, cell, site.foot, site.turn));
-        }
+        reg.houses.raise(sites, fitted)
     });
+    if !old_fittings.is_empty() {
+        remove_fittings(old_fittings);
+    }
+    if !new_fittings.is_empty() {
+        register_fittings(new_fittings);
+    }
     stood
 }
 
 /// Whether a whole building stands in the world instead of the surveyed outline of these bounds (`houses::record::key`).
 pub(crate) fn built_over(key: u64) -> bool {
-    REGISTRY.with(|r| r.borrow().packs.values().any(|p| p.house.as_ref().is_some_and(|h| h.key == key)))
+    REGISTRY.with(|r| r.borrow().houses.built_over(key))
 }
 
 /// Survey identity and the sides, independent of furniture and shop use.
 pub(crate) fn survey_lot(id: u32) -> Option<(u64, Vec<crate::houses::record::LotLine>)> {
-    REGISTRY.with_borrow(|reg| {
-        let h = reg.packs.get(&id)?.house.as_ref()?;
-        Some((h.key, h.lot_lines.clone()?))
-    })
+    REGISTRY.with_borrow(|reg| reg.houses.survey_lot(id))
 }
 
 /// Match hero placement on both tile load and refresh. IDs preserve file order among sibling wings.
 pub(crate) fn lot_lines() -> Vec<Vec<crate::houses::record::LotLine>> {
-    REGISTRY.with_borrow(|reg| {
-        let mut houses: Vec<_> = reg.packs.values().filter_map(|p| Some((p.house.as_ref()?, p.id))).collect();
-        houses.sort_unstable_by_key(|(h, id)| (h.key, *id));
-        houses.into_iter().filter_map(|(h, _)| h.lot_lines.clone()).collect()
-    })
+    REGISTRY.with_borrow(|reg| reg.houses.lot_lines())
+}
+
+/// Lot lines for specific house IDs (already in hero placement order), without building any house.
+pub(crate) fn lot_lines_for_ids(ids: &[u32]) -> Vec<Vec<crate::houses::record::LotLine>> {
+    REGISTRY.with_borrow(|reg| reg.houses.lot_lines_for_ids(ids))
 }
 
 /// Whether a whole building's panes are coated at all.
 pub fn is_coated(id: u32) -> bool {
-    id >= HOUSES && REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.house.as_ref()).is_some_and(|h| h.glass != 0))
+    if id < HOUSES {
+        return false;
+    }
+    if !REGISTRY.with(|r| r.borrow().houses.let_out(id)) {
+        return false;
+    }
+    with_house(id, |h| h.glass != 0).unwrap_or(false)
 }
 
 /// The coat (`scratch::coat`) of the panes in each row of a column of cells, `s_m` wide and `up` metres over the foot at its
 /// lowest side. The clear glass of a shop or a lobby has no tint, and is told its wall alone. `axis` is which way `u` runs in the world.
 pub fn coats(id: u32, (u, w): (f32, f32), axis: [f32; 2], s_m: f32, up: f32) -> [u16; 64] {
     let mut out = [0; 64];
-    REGISTRY.with(|r| {
-        let registry = r.borrow();
-        let Some(house) = registry.packs.get(&id).and_then(|p| p.house.as_ref()).filter(|h| h.glass != 0) else { return };
+    if id < HOUSES || !REGISTRY.with(|r| r.borrow().houses.let_out(id)) {
+        return out;
+    }
+    with_house(id, |house| {
+        if house.glass == 0 {
+            return;
+        }
         let mut told = [None; 64];
         house.coats((u, w), up, s_m, &mut told);
         for (row, (coat, told)) in out.iter_mut().zip(told).enumerate() {
@@ -2066,44 +2194,45 @@ pub fn coats(id: u32, (u, w): (f32, f32), axis: [f32; 2], s_m: f32, up: f32) -> 
     out
 }
 
-/// How wide and deep a whole building's lot is, cells.
+/// How wide and deep a whole building's lot is, cells (answered from the record without building).
 pub fn house_lot(id: u32) -> Option<[f64; 2]> {
-    REGISTRY.with(|r| Some(r.borrow().packs.get(&id)?.house.as_ref()?.lot.map(|v| f64::from(v) / 4.0)))
+    REGISTRY.with(|r| r.borrow().houses.lot(id))
 }
 
-/// Whether a whole building's street floor is let to the shops the city's directory has there (`House::let_out`).
+/// Whether a whole building's street floor is let to the shops the city's directory has there (`House::let_out`),
+/// answered from the record without building.
 pub fn house_let_out(id: u32) -> bool {
-    REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.house.as_ref()).is_some_and(|h| h.let_out))
+    REGISTRY.with(|r| r.borrow().houses.let_out(id))
 }
 
 /// The `k`th shop front of a whole building, all metres in the landmark's own frame: the middle of it in plan, which way it
-/// looks, how wide it is and its floor over the foot.
+/// looks, how wide it is and its floor over the foot. May build the house on demand.
 pub fn house_front(id: u32, k: usize) -> Option<[f32; 6]> {
     const M: f32 = 1.0 / crate::houses::Q;
-    REGISTRY.with(|r| {
-        let r = r.borrow();
-        let house = r.packs.get(&id)?.house.as_ref()?;
+    with_house(id, |house| {
         let f = house.fronts.get(k)?;
         let mid = [0, 1].map(|i| (f.from[i] + f.to[i]) * 0.5 * M + house.origin[i]);
         Some([mid[0], mid[1], f.n[0], f.n[1], (f.to[0] - f.from[0]).hypot(f.to[1] - f.from[1]) * M, f.y[0] * M])
     })
+    .flatten()
 }
 
 /// Whether the place is pavement now that a whole building stands on its own lot, and not where the survey had it.
 pub fn paves(id: u32, u: f32, w: f32) -> bool {
-    id >= HOUSES && REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.house.as_ref()).is_some_and(|h| h.clears(u, w) && !h.in_lot(u, w)))
+    if id < HOUSES || REGISTRY.with(|r| r.borrow().houses.in_lot(id, u, w)) {
+        return false;
+    }
+    with_house(id, |h| h.clears(u, w) && !h.in_lot(u, w)).unwrap_or(false)
 }
 
 /// Tells each face of a whole building's walls: from and to in plan, which way it faces and its heights, all metres in the
 /// landmark's own frame, and whether it looks into a room.
 pub fn house_faces(id: u32, mut tell: impl FnMut([f32; 2], [f32; 2], [f32; 2], [f32; 2], bool)) {
     const M: f32 = 1.0 / crate::houses::Q;
-    REGISTRY.with(|r| {
-        if let Some(house) = r.borrow().packs.get(&id).and_then(|p| p.house.as_ref()) {
-            let [u, w] = house.origin;
-            for f in &house.faces {
-                tell([f.from[0] * M + u, f.from[1] * M + w], [f.to[0] * M + u, f.to[1] * M + w], f.n, f.y.map(|y| y * M), f.indoors);
-            }
+    with_house(id, |house| {
+        let [u, w] = house.origin;
+        for f in &house.faces {
+            tell([f.from[0] * M + u, f.from[1] * M + w], [f.to[0] * M + u, f.to[1] * M + w], f.n, f.y.map(|y| y * M), f.indoors);
         }
     });
 }
@@ -2113,19 +2242,20 @@ pub fn light_built(id: u32, at: (f32, f32), up: f32) -> Kind {
     if id < HOUSES {
         return 0;
     }
-    REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.house.as_ref()).map_or(0, |h| h.light_built(at, up)))
+    with_house(id, |h| h.light_built(at, up)).unwrap_or(0)
 }
 
 /// `House::grids` of a whole building.
 pub fn house_grids(id: u32, mut tell: impl FnMut(crate::houses::Lattice)) {
-    REGISTRY.with(|r| {
-        if let Some(house) = r.borrow().packs.get(&id).and_then(|p| p.house.as_ref()) {
-            house.grids().for_each(&mut tell);
-        }
+    with_house(id, |house| {
+        house.grids().for_each(&mut tell);
     });
 }
 
 pub fn kind_at_world(id: u32, u: f32, up: f32, over_g: f32, w: f32, s_m: f32, axis: [f32; 2]) -> Kind {
+    if id >= HOUSES {
+        return with_house(id, |h| h.kind_at((u, w), up, s_m)).unwrap_or(0);
+    }
     REGISTRY.with(|r| {
         r.borrow()
             .packs
@@ -2138,6 +2268,24 @@ pub fn kind_at_world(id: u32, u: f32, up: f32, over_g: f32, w: f32, s_m: f32, ax
 /// looking up the pack and searching its bricks, where one beside the bridge took 2: at 90 mph the road ahead never came,
 /// and every coarser box waited behind it (#1972).
 pub fn column_at_world(id: u32, layers: &mut [Layers; 2], place: (f32, f32), axis: [f32; 2], s_m: f32, at: impl Fn(usize) -> (f32, f32), cells: std::ops::Range<usize>, made: &mut [Kind; 64]) -> u64 {
+    if id >= HOUSES {
+        return with_house(id, |house| {
+            let (u, w) = place;
+            let mut own = [0; 64];
+            house.column((u, w), at(0).0, s_m, cells.clone(), &mut own);
+            let in_lot = house.in_lot(u, w);
+            let mut owned = 0u64;
+            for i in cells {
+                if made[i] == 0 {
+                    made[i] = own[i];
+                    let (_, over_g) = at(i);
+                    owned |= u64::from(own[i] == 0 && over_g >= 0.0 && in_lot) << i;
+                }
+            }
+            owned
+        })
+        .unwrap_or(0);
+    }
     REGISTRY.with(|r| r.borrow().packs.get(&id).map_or(0, |p| p.column_at_world(layers, place, axis, s_m, at, cells, made)))
 }
 
