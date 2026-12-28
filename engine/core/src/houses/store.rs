@@ -18,6 +18,7 @@ pub const DEFAULT_BUDGET_BYTES: usize = 24 << 20;
 const FLAG_LET_OUT: u8 = 1 << 0;
 const FLAG_FITTINGS_REGISTERED: u8 = 1 << 1;
 const FLAG_FAILED: u8 = 1 << 2;
+const FLAG_GENERAL_PLAN: u8 = 1 << 3;
 const NONE_SLOT: u32 = u32::MAX;
 
 struct HouseRecord {
@@ -31,6 +32,11 @@ impl HouseRecord {
     #[inline]
     fn let_out(&self) -> bool {
         self.flags & FLAG_LET_OUT != 0
+    }
+
+    #[inline]
+    fn uses_general_plan(&self) -> bool {
+        self.flags & FLAG_GENERAL_PLAN != 0
     }
 
     #[inline]
@@ -59,6 +65,45 @@ struct CacheSlot {
     prev: u32,
     next: u32,
     house: Option<House>,
+}
+
+#[inline]
+fn house_column_presence(h: &House, u: f32, w: f32, s_m: f32) -> u8 {
+    let r = h.reach();
+    if u < r[0] || u >= r[3] || w < r[2] || w >= r[5] {
+        return 0;
+    }
+    let (a, o) = h.at(u, w);
+    let some = h.over(a, o);
+    if !some.is_empty() {
+        let bit = super::level(s_m * super::Q);
+        let mut has_solid = false;
+        h.each(
+            some,
+            (a, o),
+            [f32::NEG_INFINITY, f32::INFINITY],
+            bit,
+            bit == super::NEAREST,
+            |kind, _, _, _| {
+                if kind != 0 {
+                    has_solid = true;
+                }
+            },
+        );
+        if has_solid {
+            return 3;
+        }
+    }
+    if h.in_lot(u, w) {
+        return 2;
+    }
+    if s_m <= 0.21 && h.fine_within((u, w), s_m * 0.75, [r[1], r[4]], s_m) {
+        return 2;
+    }
+    if h.clears(u, w) {
+        return 1;
+    }
+    0
 }
 
 #[inline]
@@ -192,13 +237,15 @@ impl HouseStore {
             let origin = site.origin();
             let reach = site.conservative_reach(origin, active_tuning);
             let let_out = site.let_out();
+            let general_plan = site.uses_general_plan();
             let wing_idx = {
                 let entry = key_counts.entry(site.key).or_insert(0);
                 let cur = *entry;
                 *entry = entry.saturating_add(1);
                 cur
             };
-            let flags = if let_out { FLAG_LET_OUT } else { 0 };
+            let flags = (if let_out { FLAG_LET_OUT } else { 0 })
+                | (if general_plan { FLAG_GENERAL_PLAN } else { 0 });
             self.entries.push(HouseRecord {
                 site: site.clone(),
                 wing_idx,
@@ -264,6 +311,11 @@ impl HouseStore {
     }
 
     #[inline]
+    pub(crate) fn uses_general_plan(&self, id: u32) -> bool {
+        self.idx_of(id).is_some_and(|idx| self.entries[idx].uses_general_plan())
+    }
+
+    #[inline]
     pub(crate) fn lot_sig(&self) -> u64 {
         self.lot_sig
     }
@@ -274,12 +326,12 @@ impl HouseStore {
         self.entries[idx].site.in_lot(self.origins[idx], u, w)
     }
 
-    /// Fast pre-check before building for `apron_cap_at`: general/formed buildings and interior columns never have an apron cap.
+    /// Fast pre-check before building for `apron_cap_at`: general-plan buildings (`outline.is_some()`) and interior columns never have an apron cap.
     #[inline]
     pub(crate) fn may_have_apron(&self, id: u32, u: f32, w: f32) -> bool {
         let Some(idx) = self.idx_of(id) else { return false };
         let rec = &self.entries[idx];
-        if rec.let_out() || rec.site.form.is_some() {
+        if rec.uses_general_plan() {
             return false;
         }
         if (rec.site.streets & !rec.site.extras.wing_seams) == 0 {
@@ -387,6 +439,21 @@ impl HouseStore {
             return Vec::new();
         }
         self.with_house(id, |_| ()).map_or_else(Vec::new, |(_, f)| f)
+    }
+
+    /// Evaluates what actually stands over column `(u, w)` (metres, cell size `s_m`) for house `id`:
+    /// - `3`: actual solid geometry stands over `(u, w)` at `s_m`
+    /// - `2`: inside the lot (`in_lot`, owns air / digs) or fine trim within `quarters` reach
+    /// - `1`: outside the lot, only clears/aprons pavement (`clears`)
+    /// - `0`: outside actual `House::reach()` or nothing stands/clears at `(u, w)`
+    pub(crate) fn column_presence(&mut self, id: u32, u: f32, w: f32, s_m: f32) -> (u8, Vec<PlacedFitting>) {
+        let Some(idx) = self.idx_of(id) else { return (0, Vec::new()) };
+        let r = self.reaches[idx];
+        if u < r[0] || u >= r[3] || w < r[2] || w >= r[5] {
+            return (0, Vec::new());
+        }
+        self.with_house(id, |h| house_column_presence(h, u, w, s_m))
+            .unwrap_or((0, Vec::new()))
     }
 
     fn build_entry(&self, idx: usize) -> Option<House> {
