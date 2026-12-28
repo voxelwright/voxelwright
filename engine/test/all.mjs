@@ -388,6 +388,7 @@ let checks = [
   ['far-ground', 'node', ['test/far-ground.mjs'], false],
   ['far-houses', 'node', ['test/far-houses.mjs'], false],
   ['far-coarse', 'node', ['test/far-coarse.mjs'], false],
+  ['shop-glass', 'node', ['test/shop-glass.mjs'], false, here, { noCore: true }],
   ['far-own', 'node', ['test/far-own.mjs'], false, here, { noCore: true }],
   ['landmark-pack', 'node', ['test/landmark-pack.mjs'], false, here, { noCore: true }],
   ['span-deck', 'node', ['test/span-deck.mjs'], false],

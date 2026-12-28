@@ -449,10 +449,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     if (mir1 > 0.0) {
       let back1 = reflect(rd, n1);
       let safe1 = select(back1, vec3f(0.00001), abs(back1) < vec3f(0.00001));
-      // What a pane mirrors under the horizon is the street, and not the haze at the sky's foot: that lay over every shop
-      // like milk (#2580).
-      let street1 = (g.lightFill.rgb * 0.55 + vec3f(0.14, 0.145, 0.155) * (g.lightFill.a * 0.35 + g.lightSun.a * 0.95)) * STREET_IN_GLASS;
-      add1 += mix(sky(safe1, select(1.0, 0.38, shadeExtra.atmoInfo.y > 0.5)), street1, smoothstep(0.0, 0.08, -safe1.y)) * 0.8 * mir1;
+      add1 += overStreet(safe1, sky(safe1, select(1.0, 0.38, shadeExtra.atmoInfo.y > 0.5))) * 0.8 * mir1;
     }
     var paneThroughCol = glassTint(pane1Kind, pThick + 0.5);
     if (coloured) {
@@ -546,7 +543,8 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       var ask = false;
       var lamp = 0.0;
       // (Polished leaves are cloth, and cloth is matte: no mirror, #2648.)
-      let polished = (hit.kind & 128u) != 0u && !glassStock(hit.kind) && stuff != 13u;
+      // (Nor is a shop's pane polished: the bit tells it from other glass. It was a mirror wherever the ray stopped at it, #2580.)
+      let polished = (hit.kind & 128u) != 0u && !glassStock(hit.kind) && stuff != 13u && !displayPane(hit.kind);
       if (glassStock(hit.kind)) { mirror = 0.0; }
       // What of the light a mirror throws back, by colour: all alike but on coated glass.
       var throws = vec3f(1.0);
@@ -712,6 +710,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
             seen = max(skyWaterBasePhys(safe), vec3f(0.0));
           } else {
             seen = sky(safe, reflectCloud) * 0.8;
+            if (glass) { seen = overStreet(safe, seen); }
             if (waterDay > 0.001) { seen = mix(seen, max(skyWaterBasePhys(safe), vec3f(0.0)), waterDay); }
           }
         }
@@ -852,7 +851,10 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           if (!(NIGHT && g.weather.z > 0.0)) { wgU = windowGlow(ciU, fineU); }
           room2 = upperRoomParallax(rd, n, fineU, qcU, ciU, v1.y, v1.z, wgU.power, wgU.tint, darkU);
         }
-        add += through2 * select(room2, skyBasePhys(vec3f(rd.x, max(rd.y, 0.02) * 0.3, rd.z)) * 0.7, hasPane);
+        // Glass a long way behind a pane is the window across the room, with the day in it. Glass close behind it is the same
+        // window over again, cut coarser, and what is in there is the room: a shop past 30 m was a slab of sky (#2580).
+        let dayBehind = hasPane && hit.t - v1.y > WINDOW_ACROSS;
+        add += through2 * select(room2, overStreet(rd, skyBasePhys(vec3f(rd.x, max(rd.y, 0.02) * 0.3, rd.z))) * 0.7, dayBehind);
         probeTransOut = vec4f(through2, clamp(1.0 - max(through2.r, max(through2.g, through2.b)), 0.0, 1.0));
       }
       if (hasPane) {

@@ -190,6 +190,14 @@ const INDOORS = 0.45;
 const AT_GLASS = vec3f(4.0, 12.0, 0.9);
 // How bright a street is in a pane, of the light that lies on open ground.
 const STREET_IN_GLASS = 0.45;
+// How far behind a pane (cells) other glass is a window across the room and no longer the same window cut coarser.
+const WINDOW_ACROSS = 20.0;
+// What a pane mirrors along \`dir\` where nothing was traced: the sky, and under the horizon the street. The haze at the
+// sky's foot lay over every shop like milk (#2580).
+fn overStreet(dir: vec3f, above: vec3f) -> vec3f {
+  let street = (g.lightFill.rgb * 0.55 + vec3f(0.14, 0.145, 0.155) * (g.lightFill.a * 0.35 + g.lightSun.a * 0.95)) * STREET_IN_GLASS;
+  return mix(above, street, smoothstep(0.0, 0.08, -dir.y));
+}
 // Retroreflective sheeting's return over a white diffuse surface under the same light, inside its cone (gameplay value:
 // real sheeting is ~100x at 0.2 degrees; a chase camera sits further off the headlights' line than a driver).
 const RETRO_GAIN = 24.0;
