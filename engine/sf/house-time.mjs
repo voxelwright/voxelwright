@@ -26,4 +26,12 @@ for (const lod of [0, 1, 2, 3, 4]) for (const pass of [1, 2]) {
   worst.sort((a, b) => b - a)
   console.log(`level ${lod} pass ${pass}: ${n} sectors, ${((performance.now() - t) / n).toFixed(2)} ms each, worst ${worst[0].toFixed(1)}`)
 }
+{
+  // The flat walls the page draws beyond the finest cells (`bay_far_wall_field`), made again every 40 m.
+  const at = [Math.round(x), Math.round(z)], ms = []
+  for (let i = 0; i < 5; i++) { const t = performance.now(); core.bay_far_wall_field(at[0] + i * 400, at[1]); ms.push(performance.now() - t) }
+  const words = core.bay_far_wall_field_words(), field = new Float32Array(core.memory.buffer, core.bay_far_wall_field(...at), words)
+  const bins = field[2] ** 2, fill = [...field.subarray(4, 4 + bins)].map((v) => v % 32)
+  console.log(`flat walls: ${ms.map((v) => v.toFixed(1)).join(' ')} ms, ${words} words, ${(words - field[3]) / 8} planes, a bin has ${(fill.reduce((a, b) => a + b, 0) / bins).toFixed(1)}, at most ${Math.max(...fill)}, ${fill.filter((n) => n === 31).length} full`)
+}
 console.log('sectors', hash.digest('hex').slice(0, 16), ' memory', (core.memory.buffer.byteLength / 1048576).toFixed(0), 'MB')

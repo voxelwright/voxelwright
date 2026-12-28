@@ -156,11 +156,14 @@ fn a_front_is_as_regular_from_afar_as_near() {
                 let panes = cells.iter().filter(|&&w| w).count();
                 (panes, cells)
             }).max_by_key(|(n, _)| *n).unwrap().1;
-            let starts: Vec<usize> = (1..best.len()).filter(|&i| !best[i] && best[i - 1]).collect();
-            let gaps: Vec<usize> = starts.windows(2).map(|w| w[1] - w[0]).collect();
-            let (Some(&least), Some(&most)) = (gaps.iter().min(), gaps.iter().max()) else { continue };
+            // Where each run begins, or has its middle, in half cells: one a hair over a cell wide takes two where it lies across a join.
+            let runs: Vec<[usize; 2]> = (1..best.len()).filter(|&i| !best[i] && best[i - 1])
+                .filter_map(|i| (i..best.len()).find(|&k| best[k]).map(|end| [2 * i, i + end])).collect();
             // A bay is no whole number of cells, so one more or less; where windows go in pairs, two sorts of gap by turns.
-            let even = most - least <= 1 || gaps.windows(3).all(|w| w[0].abs_diff(w[2]) <= 1);
+            let gaps = [0, 1].map(|by| runs.windows(2).map(|w| w[1][by] - w[0][by]).collect::<Vec<_>>());
+            let even = gaps.iter().any(|g| {
+                g.iter().max().zip(g.iter().min()).is_none_or(|(most, least)| most - least <= 2) || g.windows(3).all(|w| w[0].abs_diff(w[2]) <= 2)
+            });
             assert!(even, "{style:?} {variant} in cells of {s}: {gaps:?}");
         }
     }

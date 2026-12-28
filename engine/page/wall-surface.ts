@@ -19,14 +19,14 @@ export const WALL_AT = ROAD_BUFFER_WORDS + SIDEWALK_WORDS
 /** `?walls=0` draws the voxel steps, for A/B at one camera. */
 export const WALLS_ON = new URLSearchParams(globalThis.location?.search ?? '').get('walls') !== '0'
 
-// Far outer wall planes for levels 1..3 (#2580), appended to the same storage buffer right after the near field.
-export const FAR_WALL_WORDS = 131072
+// Far outer wall planes for every level past the finest (#2580), appended to the same storage buffer right after the near field.
+export const FAR_WALL_WORDS = 262144
 export const FAR_WALL_BIN = 64
-export const FAR_WALL_SIDE = 80
+export const FAR_WALL_SIDE = 160
 export const FAR_WALL_PLANE = 8
 export const FAR_WALL_SLOTS = 32
 export const FAR_WALL_AT = WALL_AT + WALL_WORDS
-/** `?farwalls=0` draws level 1..3 voxel steps, for A/B at one camera. */
+/** `?farwalls=0` draws the coarser levels' voxel steps, for A/B at one camera. */
 export const FAR_WALLS_ON = new URLSearchParams(globalThis.location?.search ?? '').get('farwalls') !== '0'
 
 type WallCore = Pick<Core, 'memory' | 'bay_road_epoch' | 'bay_wall_field' | 'bay_wall_field_words'>
@@ -55,7 +55,7 @@ export function wallFieldUpdater() {
   }
 }
 
-/** Sends the far level 1..3 outer wall planes round the eye again after 40 m, or when a pack lands (#2580). */
+/** Sends the far outer wall planes round the eye again after 40 m, or when a pack lands (#2580). */
 export function farWallFieldUpdater(enabled = FAR_WALLS_ON) {
   let epoch = -1, x = 0, z = 0, memory: WebAssembly.Memory | undefined
   return (core: FarWallCore, march: Partial<Pick<Marcher, 'farWallField'>>, eyeX: number, eyeZ: number, active: boolean) => {
@@ -266,7 +266,7 @@ fn wallBits(metaValue: f32) -> u32 {
 `
 
 /**
- * Far outer wall and roof plane projection for levels 1..3 (#2580). Included alongside `WALL_SURFACE` in `march-trace/vis.ts`.
+ * Far outer wall and roof plane projection for levels 1..5 (#2580). Included alongside `WALL_SURFACE` in `march-trace/vis.ts`.
  * - Vertical walls (`slope <= 0`): slides the primary hit to the building's exact plane, adopts its normal (full shade bits ->
  *   no level-0 belt/cornice contact shade), and re-samples the outermost wall cell so window edges and floor bands stay straight.
  * - Clean flat parapets (`slope == 0`): projects protruding `+Y` roof teeth onto the wall plane and clamps recessed vertical hits
@@ -283,7 +283,7 @@ fn farWallHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) 
   let wallKind = (stuff >= 7u && stuff <= 12u) || stuff == 14u;
   let onSide = face != 0u && face != 3u && face != 4u;
   let onTop = face == 3u;
-  if (level >= 1u && level <= 3u && (kind & 80u) == 0u && wallKind && (onSide || onTop)
+  if (level >= 1u && level <= 5u && (kind & 80u) == 0u && wallKind && (onSide || onTop)
       && arrayLength(&roadField) >= ${FAR_WALL_AT + FAR_WALL_WORDS}u && roadField[${FAR_WALL_AT + 2}] == ${FAR_WALL_SIDE}.0) {
     let lv = g.level[level];
     let cellDm = 1.0 / (lv.scale * ROAD_UNIT);
@@ -352,9 +352,12 @@ fn farWallHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) 
             continue;
           }
           if (onTop) {
-            if (pSlope < -0.5) { continue; }
             let pTop = roadField[k + 6u];
-            if (p.y < pTop - 0.55 * cellDm || p.y > pTop + 1.55 * cellDm) { continue; }
+            // The top of a cell of the wall itself, below its edge: a floor band's, a sill's. Seen from above, a slanting wall's
+            // were a row of steps over every storey. The look goes through the wall's plane, as one that met a cell's side does.
+            let ledge = p.y < pTop - 0.55 * cellDm;
+            if (pSlope < -0.5 && !ledge) { continue; }
+            if (p.y > pTop + 1.55 * cellDm || p.y < roadField[k + 5u] + cellDm) { continue; }
             let n = vec2f(roadField[k + 3u], roadField[k + 4u]);
             if (abs(n.x) < 0.001 || abs(n.y) < 0.001) { continue; }
             let toward = -dot(rd.xz, n);
@@ -362,7 +365,7 @@ fn farWallHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) 
             let pMid = vec2f(roadField[k], roadField[k + 1u]);
             let awayHit = p.xz - pMid;
             let outHit = dot(awayHit, n);
-            if (outHit <= 0.0 || outHit > 1.15 * cellDm) { continue; }
+            if (outHit <= select(0.0, -1.75 * cellDm, ledge) || outHit > 1.15 * cellDm) { continue; }
             let halfLen = roadField[k + 2u];
             let tang = vec2f(n.y, -n.x);
             if (abs(dot(awayHit, tang)) > halfLen + 0.75 * cellDm) { continue; }
@@ -415,6 +418,10 @@ fn farWallHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) 
           let yCap = select(yCapBase, yCapBase + cellDm, p.y >= yCapBase);
           let domStep = select(vec3i(0, 0, select(-1, 1, n.y < 0.0)), vec3i(select(-1, 1, n.x < 0.0), 0, 0), abs(n.x) >= abs(n.y));
           let boxI = vec3i(lv.boxSize);
+          let onLedge = onTop && p.y < pTop - 0.55 * cellDm;
+          // (Not the roof of a lower wing against the wall, nor a balcony's floor: those go on outward.)
+          let beyond = cell - lv.cells - 2 * domStep;
+          if (onLedge && (any(beyond < vec3i(0)) || any(beyond >= boxI) || kindExactAt(beyond, level) != 0u)) { return res; }
           if (!onTop && pSlope == 0.0 && rd.y < -0.01 && qY > yCap && p.y < yCap) {
             // Recessed vertical notch whose ray crossed above the flat parapet line: clamp to the horizontal roof cap.
             let shiftTop = (yCap - p.y) / rd.y;
@@ -440,24 +447,18 @@ fn farWallHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) 
             let inset = min(0.5 * (abs(n.x) + abs(n.y)) * cellDm, halfLen * 0.5);
             let uClamp = clamp(uQ, -(halfLen - inset), halfLen - inset);
             let pullXZ = tang * (uClamp - uQ);
-            let yNudge = select(0.0, -0.25 * cellDm * ROAD_UNIT, onTop);
+            let yNudge = select(0.0, -0.25 * cellDm * ROAD_UNIT, onTop && !onLedge);
             let qPlane = g.eye + rd * (t + shiftWall * ROAD_UNIT) + vec3f(pullXZ.x * ROAD_UNIT, yNudge, pullXZ.y * ROAD_UNIT);
             var cLocal = vec3i(floor((qPlane - lv.boxMin) * lv.scale));
             if (all(cLocal >= vec3i(0)) && all(cLocal < boxI)) {
-              // cLocal contains qPlane (d in [-h, +h], h <= 0.707 < 1.0, so never an interior room behind a 1-cell wall).
-              // If cLocal is exterior air (d in (0, h]), one step along the dominant axis of -n moves by M = max(|nx|,|nz|) >= h,
-              // guaranteeing d in (-1.0, 0.0] (strictly the outermost wall cell, never interior room).
+              // cLocal holds qPlane: its middle is within 0.707 of a cell of the wall's plane. Where it is air, each step along
+              // the dominant axis goes at least as far in, and the first cell met is the wall's own or a window's behind it
+              // (three steps reach glass a cell deep at any bearing). A flat roof's edge is one step from its plane.
               var live = kindExactAt(cLocal, level);
-              if (live == 0u) {
+              for (var step = select(3, 1, onTop && !onLedge); step > 0 && live == 0u; step--) {
                 cLocal += domStep;
-                if (all(cLocal >= vec3i(0)) && all(cLocal < boxI)) {
-                  live = kindExactAt(cLocal, level);
-                  if (live == 0u && !onTop) {
-                    // Recessed window opening: allow one more inward step.
-                    cLocal += domStep;
-                    if (all(cLocal >= vec3i(0)) && all(cLocal < boxI)) { live = kindExactAt(cLocal, level); }
-                  }
-                }
+                if (any(cLocal < vec3i(0)) || any(cLocal >= boxI)) { break; }
+                live = kindExactAt(cLocal, level);
               }
               let liveStuff = live & 15u;
               if (live != 0u && (live & 80u) == 0u && ((liveStuff >= 7u && liveStuff <= 12u) || liveStuff == 14u || liveStuff == 15u)) {

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Far outer wall planes for levels 1..3 (#2580, page/wall-surface.ts + core/src/bay/wall_planes.rs).
+// Far outer wall planes for levels 1..5 (#2580, page/wall-surface.ts + core/src/bay/wall_planes.rs).
 //
 //   node engine/test/far-wall-surface.mjs
 //
@@ -127,7 +127,7 @@ function makeFacadeScene(degrees, level) {
 const shader = /* wgsl */ `
 const ROAD_UNIT = 1.0;
 struct Level { boxMin: vec3f, scale: f32, boxSize: vec3f, pad0: f32, cells: vec3i, pad1: i32 }
-struct G { eye: vec3f, sea: f32, fog: vec4f, fogTint: vec4f, level: array<Level, 4> }
+struct G { eye: vec3f, sea: f32, fog: vec4f, fogTint: vec4f, level: array<Level, 6> }
 @group(0) @binding(0) var<uniform> g: G;
 @group(0) @binding(1) var<storage, read> roadField: array<f32>;
 @group(0) @binding(2) var<storage, read> cells: array<u32>;
@@ -331,7 +331,50 @@ function makeGableScene(degrees, level) {
   }
 }
 
+/**
+ * A tower of ribbon windows seen from well above: concrete bands flush with the wall, glass a cell behind them, and at
+ * the foot of the wall a lower wing's roof that runs out from it. Each band has a top of its own, a row of steps.
+ */
+function makeRibbonScene(degrees, level) {
+  const s = 1 << level, a = (degrees * Math.PI) / 180
+  const n = [Math.sin(a), Math.cos(a)], tang = [n[1], -n[0]]
+  const mid = [NX * 0.5 * s + 0.3, NZ * 0.5 * s + 0.7], halfLen = 28 * s, topY = 74 * s, wingY = 20 * s
+  const cells = new Uint32Array(NX * NY * NZ)
+  for (let iy = 0; iy < NY; iy++) for (let iz = 0; iz < NZ; iz++) for (let ix = 0; ix < NX; ix++) {
+    const y = (iy + 0.5) * s, dx = (ix + 0.5) * s - mid[0], dz = (iz + 0.5) * s - mid[1]
+    const out = dx * n[0] + dz * n[1], u = dx * tang[0] + dz * tang[1]
+    if (Math.abs(u) > halfLen || y > topY || out < -10 * s) continue
+    const band = y % (9 * s) < 3 * s
+    let kind = 0
+    if (out > 0) kind = y < wingY && out < 12 * s ? BRICK : 0
+    else if (out >= -1.0 * s) kind = band ? CONCRETE : 0
+    else if (out >= -2.5 * s) kind = band ? CONCRETE : GLASS
+    else kind = ROOM
+    if (kind) cells[ix + NX * (iz + NZ * iy)] = kind
+  }
+  const bins = FAR_WALL_SIDE * FAR_WALL_SIDE
+  const away = 900 * Math.max(1, s / 4)
+  const cam = aimed([mid[0] + n[0] * away + tang[0] * 0.29 * away, topY + away, mid[1] + n[1] * away + tang[1] * 0.29 * away], [mid[0], 46 * s, mid[1]])
+  return {
+    kind: 'ribbon', degrees, level, s, scale: 1 / s, n, tang, mid, halfLen, topY, wingY, cells, bins,
+    firstPlane: 4 + bins + 1, binCode: (4 + bins) * FAR_WALL_SLOTS + 1,
+    planes: [[mid[0], mid[1], halfLen, n[0], n[1], 0, topY, -1.0]], ...cam, spanU: halfLen * 0.9, spanY: 26 * s,
+  }
+}
+
+/** A camera at `eye` that looks at `aim`, upright. */
+function aimed(eye, aim) {
+  const unit = (v) => v.map((x) => x / Math.hypot(...v))
+  const f = unit([aim[0] - eye[0], aim[1] - eye[1], aim[2] - eye[2]]), r = unit([-f[2], 0, f[0]])
+  return { eye, aim, camRight: r, camUp: [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]] }
+}
+
 const scenes = [
+  makeRibbonScene(45, 2),
+  makeRibbonScene(30, 2),
+  makeRibbonScene(45, 1),
+  makeRibbonScene(45, 4),
+  makeRibbonScene(20, 5),
   makeFacadeScene(30, 2),
   makeFacadeScene(15, 2),
   makeFacadeScene(45, 2),
@@ -366,10 +409,10 @@ try {
         device.queue.writeBuffer(b, 0, data)
         return b
       }
-      // Uniform G: eye(4) + fog(4) + fogTint(4) + 4 * Level(12 floats each) = 60 floats
-      const g = new Float32Array(60)
+      // Uniform G: eye(4) + fog(4) + fogTint(4) + 6 * Level(12 floats each) = 84 floats
+      const g = new Float32Array(84)
       g.set(sc.eye, 0)
-      for (let L = 0; L < 4; L++) {
+      for (let L = 0; L < 6; L++) {
         const off = 12 + L * 12
         g[off + 3] = 1 / (1 << L) // scale
         g[off + 4] = sc.nx; g[off + 5] = sc.ny; g[off + 6] = sc.nz
@@ -466,6 +509,36 @@ for (const [sc, out] of results) {
     } else {
       check(topClipped === 0, `${tag}: cornice/gable wall keeps its roof edge untouched (${topClipped} top hits clipped)`)
     }
+    continue
+  }
+  if (sc.kind === 'ribbon') {
+    // What a look sees of such a wall is told by where it goes through the wall's plane, by its height alone: a band, or
+    // the glass between two. (Half a cell each side of a band's edge is not asked: the cells there are cut either way.)
+    const tag = `${sc.degrees} deg ribbon windows from above at L${sc.level}`
+    let rays = 0, rawWrong = 0, wrong = 0, wing = 0, wingLost = 0
+    for (let i = 0; i < RAYS * RAYS; i++) {
+      const [rx, ry, rz, t, t2, , rawKind, afterKind, , , , facePack] = out.slice(i * 12, i * 12 + 12)
+      if (!rawKind) continue
+      const off = (sc.eye[0] - sc.mid[0]) * sc.n[0] + (sc.eye[2] - sc.mid[1]) * sc.n[1], q = -off / (rx * sc.n[0] + rz * sc.n[1])
+      const y = sc.eye[1] + ry * q, u = (sc.eye[0] + rx * q - sc.mid[0]) * sc.tang[0] + (sc.eye[2] + rz * q - sc.mid[1]) * sc.tang[1]
+      const rawY = sc.eye[1] + ry * t
+      if (rawKind === BRICK) {
+        if (facePack % 16 !== 3 || rawY < sc.wingY - 0.1 * sc.s || y > sc.wingY - 1.5 * sc.s) continue
+        wing++
+        if (Math.floor(facePack / 16) !== 3 || Math.abs(t2 - t) > 1e-3) wingLost++
+        continue
+      }
+      if (Math.abs(u) > sc.halfLen - 4 * sc.s || y < sc.wingY + 3 * sc.s || y > sc.topY - 5 * sc.s) continue
+      const at = y / sc.s % 9
+      if (at < 0.5 || at > 8.5 || Math.abs(at - 3) < 0.5) continue
+      rays++
+      const want = at < 3 ? CONCRETE : GLASS
+      if (rawKind !== want) rawWrong++
+      if (afterKind !== want || Math.floor(facePack / 16) === 3) wrong++
+    }
+    check(rays > 5000 && rawWrong > 0.03 * rays, `${tag}: as cells ${(100 * rawWrong / rays).toFixed(1)}% of the wall is the wrong side of a band's edge`)
+    check(wrong <= 0.002 * rays, `${tag}: every band is straight (${wrong}/${rays} looks see a step's top or the wrong side of an edge)`)
+    check(wing > 200 && wingLost === 0, `${tag}: a lower wing's roof keeps its cells up to the wall (${wingLost}/${wing} lost)`)
     continue
   }
   if (sc.kind === 'gable') {

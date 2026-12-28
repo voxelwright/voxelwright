@@ -21,13 +21,15 @@ pub const GRID: usize = 12;
 /// A field holds no more grids than this: the nearest houses'. (A tower of an uneven outline has a hundred.)
 const GRIDS: usize = 1024;
 
-/// Far-wall + roof field for levels 1..3 (#2580): 64 cells (6.4 m) a bin, 80 bins a side (256 m radius), 8 words a plane.
+/// Far-wall + roof field for levels 1..5 (#2580): 64 cells (6.4 m) a bin, 160 bins a side, as far as the city is cells at
+/// all (512 m each way), 8 words a plane.
 /// The page's shader shares these constants (`wall-surface.ts`); `engine/test/style-c-finish.mjs` holds them together.
 pub const FAR_BIN: i32 = 64;
-pub const FAR_SIDE: i32 = 80;
+pub const FAR_SIDE: i32 = 160;
 pub const FAR_PLANE: usize = 8;
 const FAR_SLOTS: usize = 32;
-pub const FAR_CAPACITY: usize = 131072;
+/// (A bin's list is packed as an f32, exact to 524,288 words.)
+pub const FAR_CAPACITY: usize = 262144;
 const FAR_REACH: i32 = FAR_BIN * FAR_SIDE / 2;
 /// Skip short trim facets under 1.5 m (15 cells).
 const FAR_MIN_LEN: f32 = 15.0;
@@ -301,7 +303,8 @@ fn slope_run(p: &FarPlane) -> f32 {
 }
 
 fn bins_far(p: &FarPlane, mut visit: impl FnMut(usize)) {
-    const ROOM: f32 = 12.0;
+    // (A look asks the bin where it met a cell, up to 1.15 cells from the wall: 3.2 m cells.)
+    const ROOM: f32 = 38.0;
     const DIAG_ROOM: f32 = ROOM * 1.42;
     let half_bin = FAR_BIN as f32 * 0.5;
     let range = |lo: f32, hi: f32| {
@@ -441,7 +444,7 @@ fn pack_far(x: i32, z: i32, scratch: &mut FarScratch, out: &mut Vec<f32>) {
     }
 }
 
-/// The outer walls of generated houses within ~256 m of a column, binned for level 1..3 walls (#2580).
+/// The outer walls of generated houses within ~512 m of a column, binned for the walls of levels 1..5 (#2580).
 /// Reads raw records directly without building any house. Borrowed through the next call.
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_far_wall_field(x: i32, z: i32) -> *const f32 {
@@ -523,7 +526,7 @@ mod tests {
     }
 
     #[test]
-    fn every_far_cell_beside_a_wall_finds_it_at_levels_1_to_3() {
+    fn every_far_cell_beside_a_wall_finds_it_at_levels_1_to_5() {
         for degrees in [0.0, 12.0, 30.0, 45.0, 81.0, 170.0, 260.0] {
             let p = far_wall(2560.3, 2511.7, 180.0, degrees);
             let mut scratch = FarScratch::default();
@@ -531,7 +534,7 @@ mod tests {
             let mut field = Vec::new();
             pack_far(50000, 60000, &mut scratch, &mut field);
             assert_eq!(field[..3], [(50000 - FAR_REACH) as f32, (60000 - FAR_REACH) as f32, FAR_SIDE as f32]);
-            for level in [1u32, 2, 3] {
+            for level in [1u32, 2, 3, 4, 5] {
                 let s = (1u32 << level) as f32;
                 let mut u = -178.0f32;
                 while u <= 178.0 {
@@ -552,7 +555,7 @@ mod tests {
     fn a_crowded_far_field_keeps_the_near_walls_and_its_size() {
         let mut scratch = FarScratch::default();
         scratch.planes = (0..30_000)
-            .map(|i| far_wall(40.0 + (i % 250) as f32 * 20.0, 40.0 + (i / 250) as f32 * 40.0, 40.0, i as f32))
+            .map(|i| far_wall((i % 250) as f32 * (FAR_REACH as f32 / 125.0), (i / 250) as f32 * (FAR_REACH as f32 / 60.0), 40.0, i as f32))
             .collect();
         let mut field = Vec::new();
         pack_far(0, 0, &mut scratch, &mut field);

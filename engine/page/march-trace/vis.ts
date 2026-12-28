@@ -492,7 +492,7 @@ fn ringTurn(c: vec3i, L: u32, faceN: vec3f) -> f32 {
       doStore = false;
       flatStored = false;
     }
-    if (FAR_WALLS && level >= 1u && level <= 3u && deck.y == 0.0 && hit.y == 0.0 && (g.flags & 16u) == 0u
+    if (FAR_WALLS && level >= 1u && level <= 5u && deck.y == 0.0 && hit.y == 0.0 && (g.flags & 16u) == 0u
         && (kind & 80u) == 0u && face != 0u && face != 4u && !(face == 3u && rd.y >= -0.01) && ((stuff >= 7u && stuff <= 12u) || stuff == 14u)) {
       let fw = farWallHit(rd, t, cell, level, kind, face);
       if (fw.packed != 0.0) {
