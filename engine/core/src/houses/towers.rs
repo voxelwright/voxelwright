@@ -266,18 +266,26 @@ fn postmodern(site: &Site, look: &Look) -> Design {
     let dark = toned(body, 2);
     let frame = kind(STEEL, if look.frame != 0 { look.frame } else { pick_scheme(site, 52, &[grey(11), colour(10, 9), colour(1, 9)]) });
     let panel = kind(STEEL, pick_scheme(site, 54, &[grey(11), grey(12), colour(1, 9), colour(12, 9)]));
-    let shaft = match if look.variant != 0 { look.variant } else { 1 + (site.choice(62) * 2.0) as u8 } {
+    let variant = if look.variant != 0 { look.variant } else { 1 + (site.choice(62) * 2.0) as u8 };
+    let shaft = match variant {
         // Square windows in a plain wall, in pairs.
         1 => Grid { lights: 2, pier: 32, gap: 12, sill: 32, head: 24, set: 5, bars: 1, rail: 70, band: Some((5, 1, dark)), ..Grid::PLAIN },
         // Stone piers with glass between them.
         _ => Grid { pier: 36, sill: 24, head: 14, set: 8, bars: 2, panel: Some((panel, 5)), fin: Some((20, 5, body)), ..Grid::PLAIN },
     };
-    let top_grid = Grid { sill: 20, head: 12, panel: Some((panel, 4)), fin: Some((14, 6, trim)), band: None, ..shaft };
+    let (top_grid, crown) = match variant {
+        // The same wall closed over the last floors, with deep square openings in it, and carried up past the roof.
+        1 => (Grid { sill: 44, head: 40, pier: 48, gap: 30, set: 16, bars: 0, rail: 0, band: None, ..shaft }, Crown::Parapet(90)),
+        _ => (
+            Grid { sill: 20, head: 12, panel: Some((panel, 4)), fin: Some((14, 6, trim)), band: None, ..shaft },
+            if site.choice(66) < 0.4 { Crown::Hip(90, 260) } else { Crown::Cornice(14) },
+        ),
+    };
     Design {
         body, base: dark, trim, frame, roof: kind(ROOFING, grey(7)), plant: toned(body, 1), metal: kind(STEEL, colour(2, 8)),
         glass: pick_scheme(site, 53, &[colour(12, 9), colour(13, 9), colour(14, 6)]), storey: 152, street: 280, bay: 176, corner: 20, shaft,
         base_storeys: 2, base_grid: Grid { sill: 20, fin: Some((24, 5, dark)), band: None, ..shaft }, top_storeys: 3, top_grid,
-        belt: Some((12, 6)), crown: if site.choice(66) < 0.4 { Crown::Hip(90, 260) } else { Crown::Cornice(14) }, step: Crown::Parapet(34), sides_open: true,
+        belt: Some((12, 6)), crown, step: Crown::Parapet(34), sides_open: true,
         open_street: false, to_ground: false,
     }
 }
@@ -287,7 +295,7 @@ fn curtain(site: &Site, look: &Look) -> Design {
     let glass = if look.glass != 0 { look.glass } else { pick_scheme(site, 53, &[colour(14, 5), colour(13, 8), colour(14, 8), colour(12, 8)]) };
     // What is solid of it is a thin line at the corners and the roof.
     let body = pick_scheme(site, 51, &[steel(grey(6)), steel(grey(8)), steel(grey(10))]);
-    let frame = steel(if look.frame != 0 { look.frame } else { pick_scheme(site, 52, &[grey(4), grey(7), grey(10)]) });
+    let frame = steel(if look.frame != 0 { look.frame } else { pick_scheme(site, 52, &[grey(7), grey(9), grey(11)]) });
     // The panes over the floors have board behind them: a darker field of the same glass (`House::board`).
     let board = super::fittings::PANE;
     let shaft = match if look.variant != 0 { look.variant } else { 1 + (site.choice(62) * 3.0) as u8 } {

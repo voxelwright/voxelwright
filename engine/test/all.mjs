@@ -736,6 +736,7 @@ let checks = [
   ['building-skyline', 'node', ['--test', 'test/building-skyline.mjs', 'core/examples/tower_tiers.test.mjs', 'core/examples/tower_crowns.test.mjs'], false],
   // The bake's side of it: which columns and which towers may change (sf/far/test_*.py).
   ['far-towers', 'uv', ['run', '--quiet', '--no-project', '--python', '3.13', '--with', 'numpy', '--with', 'scipy', '--with', 'pyproj', '--with', 'shapely', '--with', 'pillow', '--with', 'opencv-python-headless', 'python', '-m', 'unittest', 'discover', '-s', 'sf/far'], false, here, { ciSkip: 'needs uv and a Python environment for the bake' }],
+  ['landmark-lots', 'node', ['test/landmark-lots.mjs'], false],
   ['select-homes', 'node', ['--test', 'test/select-homes.mjs'], false],
   ['shop-front', 'node', ['test/shop-front.mjs'], false],
   ['shop-front-blast', 'node', ['test/shop-front-blast.mjs'], false],

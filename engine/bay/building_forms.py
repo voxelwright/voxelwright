@@ -5,7 +5,7 @@ Nothing is refused. A broken outline, a poor scan or an unknown year only leaves
 
     PY=~/.village/engine/bay/recon-1867/venv/bin/python
     $PY engine/bay/building_forms.py --dist <built sf> --sites <folder of tower_sites.py> --facts facts.json \\
-        --study photo-study.json --out city.hse [--near x,z,cells] [--ids id,id]
+        --study photo-study.json --out city.hse [--reads reads.json] [--near x,z,cells] [--ids id,id]
 """
 import argparse
 import collections
@@ -13,6 +13,7 @@ import json
 import math
 import os
 import struct
+import subprocess
 from pathlib import Path
 
 import numpy as np
@@ -42,8 +43,8 @@ def colour(hue, tone):
 
 
 # What a reader of photographs calls a wall or a pane, in the world's palette (kinds.rs).
-SOLID = dict(sand=colour(2, 7), grey=grey(5), ivory=colour(3, 0), white=grey(1), charcoal=grey(12), silver=grey(3), brown=colour(1, 9), rust=colour(1, 8))
-GLASS = dict(clear=colour(13, 9), blue=colour(14, 5), smoke=grey(12), bronze=colour(2, 6), green=colour(10, 9))
+SOLID = dict(sand=colour(2, 7), grey=grey(3), ivory=colour(3, 0), white=grey(1), charcoal=grey(12), silver=grey(2), brown=colour(1, 9), rust=colour(1, 8))
+GLASS = dict(clear=colour(13, 9), blue=colour(14, 8), smoke=grey(12), bronze=colour(2, 6), green=colour(10, 9))
 
 
 # ── What it is ──
@@ -274,8 +275,8 @@ def pack(rows, forms):
     return bytes(out)
 
 
-def look_of(site, facts, study):
-    """What is known of a building's look. 0 leaves a thing to its style."""
+def look_of(site, facts, study, reads):
+    """What is known of a building's look. 0 leaves a thing to its style. `reads` is what somebody saw in its photographs."""
     key, tall = site["id"], site["high"] / 10
     listed = study.get("inventory", {}).get(key) or {}
     known = facts.get(key) or {}
@@ -293,10 +294,11 @@ def look_of(site, facts, study):
         look["wall"] = SOLID[seen["solid"]]
     if seen.get("glass"):
         look["glass"] = GLASS[seen["glass"]]
+    look.update(reads.get(key) or {})
     return look
 
 
-def build(dist, sites, roofs, facts, study, wanted):
+def build(dist, sites, roofs, facts, study, reads, wanted):
     pin = json.loads(hc.PIN.read_bytes())
     chosen = [s for s in sites["rows"] if wanted(s) and not s["sliver"]]
     rows, ground, _ = bh.read_tile_outlines(dist / "sf", hc.PIN, target_bounds=[s["bounds"] for s in chosen], expected_release=pin["release"])
@@ -309,7 +311,7 @@ def build(dist, sites, roofs, facts, study, wanted):
         h, w = heights.shape
         xs, zs = np.meshgrid((np.arange(w) + 0.5) * bm.STEP + x0, (np.arange(h) + 0.5) * bm.STEP + z0)
         tiers, notes = bm.compose(site, root, heights, heights != -32768, shapely.contains_xy(root, xs, zs))
-        look = look_of(site, facts, study)
+        look = look_of(site, facts, study, reads)
         row, form = record(site, tiers, root, city, look)
         made.append(row)
         forms.append(form)
@@ -322,19 +324,23 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     for name in ("dist", "sites", "facts", "study", "out"):
         p.add_argument("--" + name, type=Path, required=True)
+    p.add_argument("--reads", type=Path, help="style, variant and palette colours by building, as read off photographs")
     p.add_argument("--near", help="x,z,cells: only what stands that near a place")
     p.add_argument("--ids")
     args = p.parse_args()
     out = hc.outside_git(args.out)
     sites = json.loads((args.sites / "sites.json").read_text())
+    # An authored landmark keeps its ground. Its own model says which that is.
+    asked = subprocess.run(["node", Path(__file__).with_name("landmark_lots.mjs"), args.sites / "sites.json"], check=True, capture_output=True, text=True)
+    authored = json.loads(asked.stdout)
     ids = set(args.ids.split(",")) if args.ids else None
     near = [float(v) for v in args.near.split(",")] if args.near else None
 
     def wanted(s):
         x, z = ((s["bounds"][i] + s["bounds"][i + 2]) / 2 for i in (0, 1))
-        return (ids is None or s["id"] in ids) and (near is None or max(abs(x - near[0]), abs(z - near[1])) < near[2])
+        return s["id"] not in authored and (ids is None or s["id"] in ids) and (near is None or max(abs(x - near[0]), abs(z - near[1])) < near[2])
 
-    made, forms, told = build(args.dist.expanduser(), sites, np.load(args.sites / "roofs.npz"), json.loads(args.facts.read_text()), json.loads(args.study.read_text()), wanted)
+    made, forms, told = build(args.dist.expanduser(), sites, np.load(args.sites / "roofs.npz"), json.loads(args.facts.read_text()), json.loads(args.study.read_text()), json.loads(args.reads.read_text()) if args.reads else {}, wanted)
     out.write_bytes(pack(made, forms))
     out.with_suffix(".json").write_text(json.dumps([t["id"] for t in told]))
     for i, t in enumerate(told):

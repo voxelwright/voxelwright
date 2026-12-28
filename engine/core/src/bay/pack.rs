@@ -1180,6 +1180,7 @@ impl Pack {
         for i in gone {
             self.clear_outline(i, lots);
         }
+        self.clear_coarse(lots);
         // Unlike a vacant lot, a reconstructed building still bounds the sidewalk.
         // Keep its row in the spatial index for kerb projections, but suppress its
         // generated facade, props and rooms on every tile that carries the row.

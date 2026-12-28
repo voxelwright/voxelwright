@@ -1,8 +1,8 @@
 """Every tall building of the city, from the pinned near tiles (#2580).
 
 There is no list of buildings to skip here. A tenant, a reviewed front, a landmark's bounding box, a broken outline or
-a poor roof scan never takes a tower out. What an authored landmark replaces is decided by the core, which drops those
-rows itself (`tower_forms.mjs`).
+a poor roof scan never takes a tower out. What an authored landmark replaces is decided by the landmark's own model
+(`landmark_lots.mjs`), when the buildings are made.
 
     PY=~/.village/engine/bay/venv/bin/python
     $PY engine/bay/tower_sites.py --dist <built sf> --out <private folder>

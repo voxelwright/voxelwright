@@ -533,3 +533,43 @@ fn a_sloping_street_return_keeps_its_length_and_bounds_through_undo() {
         assert_eq!(pack.edge_len, lengths);
     }
 }
+
+/// From afar the city is heights a cell wide and no outlines. The cells a whole building's walls ran through kept the height
+/// and the paint of the one before it: red posts at the corners of a new tower (#2580).
+#[test]
+fn no_post_of_the_old_building_is_left_from_afar() {
+    let (step, tw) = (20, 40);
+    let n = (tw * tw) as usize;
+    let mut p = Pack {
+        gstep: step, gw: tw + 1, ground: vec![100; ((tw + 1) * (tw + 1)) as usize], tstep: step, tw,
+        top: vec![NONE; n], class: vec![PAVEMENT; n], tint: vec![3; n], walls: vec![0; n], ..Pack::default()
+    };
+    // The old one, over the lot by part of a cell all round, and a lower neighbour against its right side.
+    let (old, beside) = (kind(BRICK, 61) as u16, kind(PLASTER, 40) as u16);
+    for j in 9..26 {
+        for (across, top, wall) in [(9..26, 900, old), (26..32, 300, beside)] {
+            for k in across {
+                let i = (j * tw + k) as usize;
+                (p.top[i], p.class[i], p.walls[i]) = (top, YARD | BUILT, wall);
+            }
+        }
+    }
+    let before = (p.top.clone(), p.class.clone(), p.tint.clone(), p.walls.clone());
+    // Its lot: 195 to 505 cells each way, so the middles of the cells at its edges are outside.
+    let mut site = crate::houses::Site::level([1950, 1950], 0, 100);
+    (site.width, site.depth) = (1240, 1240);
+    let lots = [site.lot_lines()];
+    p.apply_lots(&lots);
+    for j in 0..tw {
+        for k in 0..tw {
+            let i = (j * tw + k) as usize;
+            let depth = crate::houses::record::lot_depth(&lots[0], [(k * step + step / 2) as f32, (j * step + step / 2) as f32]);
+            if depth < 0.0 {
+                assert!(p.top[i] < 900 && (p.class[i] & BUILT == 0 || p.walls[i] == beside), "a post of the old one at {k}, {j}");
+            }
+        }
+    }
+    assert_eq!((p.top[(15 * tw + 27) as usize], p.walls[(15 * tw + 27) as usize]), (300, beside), "the neighbour stays");
+    p.undo_lots();
+    assert_eq!((p.top, p.class, p.tint, p.walls), before);
+}

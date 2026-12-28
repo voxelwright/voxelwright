@@ -250,7 +250,7 @@ fn keep_return(ring: &mut [[i32; 3]], original: &[[i32; 3]], i: usize, line: &Lo
 pub(super) struct LotEdits {
     eaves: Vec<(usize, i32)>,
     edges: Vec<(usize, [i32; 3], f32)>,
-    cells: Vec<(u32, i16, u8, u8)>,
+    cells: Vec<(u32, i16, u8, u8, u16)>,
     // A copied sidewalk over formerly unpaved ground may need lowering to
     // the door. An actual street under a projecting bay keeps its grade.
     uncovered: Vec<u64>,
@@ -277,7 +277,7 @@ impl LotEdits {
     pub(super) fn heap_bytes(&self) -> usize {
         self.eaves.capacity() * size_of::<(usize, i32)>()
             + self.edges.capacity() * size_of::<(usize, [i32; 3], f32)>()
-            + self.cells.capacity() * size_of::<(u32, i16, u8, u8)>()
+            + self.cells.capacity() * size_of::<(u32, i16, u8, u8, u16)>()
             + self.uncovered.capacity() * size_of::<u64>()
             + self.bridge_walks.capacity() * size_of::<(u32, u8)>()
             + self.survey_bridges.as_ref().map_or(0, |v| v.capacity() * size_of::<Skybridge>())
@@ -286,15 +286,18 @@ impl LotEdits {
 
 impl Pack {
     fn save_cell(&mut self, i: usize) {
-        self.lot_edits.cells.push((i as u32, self.top[i], self.class[i], self.tint[i]));
+        self.lot_edits.cells.push((i as u32, self.top[i], self.class[i], self.tint[i], self.walls.get(i).copied().unwrap_or(0)));
     }
 
     fn undo_lots(&mut self) {
         walk_widths::undo(self);
         let edits = std::mem::take(&mut self.lot_edits);
-        for (i, top, class, tint) in edits.cells.into_iter().rev() {
+        for (i, top, class, tint, wall) in edits.cells.into_iter().rev() {
             let i = i as usize;
             (self.top[i], self.class[i], self.tint[i]) = (top, class, tint);
+            if let Some(w) = self.walls.get_mut(i) {
+                *w = wall;
+            }
         }
         for (i, corner, length) in edits.edges.into_iter().rev() {
             (self.verts[i], self.edge_len[i]) = (corner, length);
@@ -352,6 +355,64 @@ impl Pack {
             .filter(|&(_, [x, z])| within(&was, x, z) && !on_lot(x, z) && !near.iter().any(|b| self.point_inside(b, x, z)))
             .map(|(cell, _)| cell).collect();
         self.uncover(left, &was);
+    }
+
+    /// A coarse pack has the city as heights and no outlines. A cell of it that a whole building's wall runs through was as
+    /// high as the building that stood there, and what of it is outside the wall was left as a post of the old one's paint.
+    /// It takes after the nearest cell clear of every whole building: a neighbour's roof and wall, or the ground.
+    pub(super) fn clear_coarse(&mut self, lots: &[Vec<LotLine>]) {
+        if !self.is_coarse() {
+            return;
+        }
+        let (step, tw) = (self.tstep, self.tw);
+        // From a cell's middle to its corner.
+        let half = step as f32 * std::f32::consts::FRAC_1_SQRT_2;
+        let middle = |k: i32, j: i32| [(self.tx0 + k * step + step / 2) as f32 + 0.5, (self.tz0 + j * step + step / 2) as f32 + 0.5];
+        let (mut touched, mut mixed) = (std::collections::HashSet::new(), Vec::new());
+        for lot in lots {
+            let Some([low, high]) = self.lot_cells(lot) else { continue };
+            for (j, k) in (low[1]..=high[1]).flat_map(|j| (low[0]..=high[0]).map(move |k| (j, k))) {
+                let depth = crate::houses::record::lot_depth(lot, middle(k, j));
+                if depth > -half && touched.insert((k, j)) && depth < half {
+                    mixed.push((k, j));
+                }
+            }
+        }
+        let at = |(k, j): (i32, i32)| (j * tw + k) as usize;
+        let near: Vec<_> = mixed.into_iter().filter(|&c| self.class[at(c)] & (BUILT | CANOPY) == BUILT).map(|(k, j)| {
+            let from = (-3..=3i32).flat_map(|dj| (-3..=3i32).map(move |dk| (dk * dk + dj * dj, (k + dk, j + dj))))
+                .filter(|(_, c)| (0..tw).contains(&c.0) && (0..tw).contains(&c.1) && !touched.contains(c) && self.class[at(*c)] & CANOPY == 0)
+                .min();
+            (at((k, j)), from.map(|(_, c)| at(c)))
+        }).collect();
+        for (to, from) in near {
+            self.save_cell(to);
+            let Some(from) = from else {
+                (self.class[to], self.top[to]) = (YARD, NONE);
+                continue;
+            };
+            (self.class[to], self.tint[to], self.top[to], self.walls[to]) = (self.class[from], self.tint[from], self.top[from], self.walls[from]);
+        }
+    }
+
+    fn is_coarse(&self) -> bool {
+        self.buildings.is_empty() && self.tstep > 0 && !self.class.is_empty() && self.walls.len() == self.class.len()
+    }
+
+    /// The cells about a lot, the first and the last each way, if this pack has any of them.
+    fn lot_cells(&self, lot: &[LotLine]) -> Option<[[i32; 2]; 2]> {
+        let mut span = [[i32::MAX; 2], [i32::MIN; 2]];
+        for l in lot {
+            for a in 0..2 {
+                for v in [l.from[a], l.from[a] + l.way[a] * l.long] {
+                    (span[0][a], span[1][a]) = (span[0][a].min(v as i32), span[1][a].max(v as i32));
+                }
+            }
+        }
+        let cell = |v: i32, a: usize| (v - [self.tx0, self.tz0][a]).div_euclid(self.tstep);
+        let low = [0, 1].map(|a| (cell(span[0][a], a) - 1).max(0));
+        let high = [0, 1].map(|a| (cell(span[1][a], a) + 1).min(self.tw - 1));
+        (!lot.is_empty() && low[0] <= high[0] && low[1] <= high[1]).then_some([low, high])
     }
 
     /// The lengths of a building's walls and the ground beside them, after its corners moved from `was`.
@@ -482,6 +543,12 @@ impl ChangedLot {
         Self { key, low: low.map(|x| x - pad), high: high.map(|x| x + pad) }
     }
 
+    /// Whether a coarse pack, which has no buildings to ask, has ground beside it.
+    fn over(&self, p: &Pack) -> bool {
+        let end = [p.tx0, p.tz0].map(|o| (o + p.tw * p.tstep + p.tstep) as f32);
+        p.is_coarse() && (0..2).all(|a| end[a] >= self.low[a] && (([p.tx0, p.tz0][a] - p.tstep) as f32) <= self.high[a])
+    }
+
     fn touches(&self, b: &Building) -> bool {
         self.key == crate::houses::record::key(b.low, b.high)
             || (0..2).all(|a| b.low[a] as f32 <= self.high[a] && b.high[a] as f32 >= self.low[a])
@@ -535,7 +602,7 @@ pub(super) fn refresh(changed: &[ChangedLot]) {
     let sync = STATE.with(|st| {
         let mut packs = st.packs.borrow_mut();
         let affected: Vec<_> = packs.iter().enumerate().filter_map(|(i, p)| {
-            p.buildings.iter().any(|b| changed.iter().any(|lot| lot.touches(b))).then_some(i)
+            (changed.iter().any(|lot| lot.over(p)) || p.buildings.iter().any(|b| changed.iter().any(|lot| lot.touches(b)))).then_some(i)
         }).collect();
         if affected.is_empty() {
             return false;
