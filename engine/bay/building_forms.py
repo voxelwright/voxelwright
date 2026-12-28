@@ -35,6 +35,8 @@ MOST_CORNERS, MOST_VOLUMES = 160, 24
 LEAST = 100  # square cells: less is a line on the survey's map, with nothing standing on it
 # dm: a step less than this is the scan's, not the building's.
 PLUMB = 5
+# The cosine of the sharpest corner a building has: 20 degrees. The thinnest wedges on Market Street are of 35.
+SHARPEST = math.cos(math.radians(20))
 CITY = "sf"
 
 
@@ -119,6 +121,28 @@ def low_style(site, year, use, shop, roll):
 
 
 # ── Where it stands ──
+def blunt(shape):
+    """An outline without needles: a wall that runs out, or in, and doubles back on itself is the scan's scribble. Its windows
+    and the dark behind them stood out of its other side."""
+    def loop(ring):
+        pts = [np.array(p) for p in shapely.get_coordinates(ring)[:-1]]
+        i, calm = 0, 0
+        while calm < len(pts) > 3:
+            i %= len(pts)
+            u, v = pts[i - 1] - pts[i], pts[(i + 1) % len(pts)] - pts[i]
+            if np.dot(u, v) >= SHARPEST * np.hypot(*u) * np.hypot(*v):
+                pts.pop(i)
+                i, calm = i - 1, 0
+            else:
+                i, calm = i + 1, calm + 1
+        return pts
+    outer = loop(shape.exterior)
+    if len(outer) < 3:
+        return shape
+    out = bm.biggest(shapely.make_valid(shapely.Polygon(outer, [h for h in map(loop, shape.interiors) if len(h) > 2])))
+    return out if out.area > 0.9 * shape.area else shape
+
+
 def clean(shape):
     """The outline without the survey's scribble: bays, piers and copies of a corner."""
     shape = bm.biggest(shape)
@@ -133,8 +157,8 @@ def clean(shape):
         flat = bm.biggest(shapely.make_valid(plain.buffer(by, join_style="mitre", mitre_limit=3).buffer(-by, join_style="mitre", mitre_limit=3)))
         if not flat.is_empty and abs(flat.area - plain.area) < 0.06 * plain.area and shapely.get_num_coordinates(flat) <= shapely.get_num_coordinates(plain):
             plain = flat
-    plain = bm.biggest(shapely.make_valid(plain.simplify(4)))
-    return plain if plain.area > 0.8 * shape.area else shape
+    plain = blunt(bm.biggest(shapely.make_valid(plain.simplify(4))))
+    return plain if plain.area > 0.8 * shape.area else blunt(shape)
 
 
 def plumb(ring, root):
@@ -151,7 +175,7 @@ def plumb(ring, root):
         out.append(tuple(at))
     moved = bm.biggest(shapely.make_valid(shapely.Polygon(out)))
     own = shapely.Polygon(ring)
-    return moved if moved.area > 0.9 * own.area else own
+    return blunt(moved if moved.area > 0.9 * own.area else own)
 
 
 class City:

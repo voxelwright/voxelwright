@@ -1,5 +1,6 @@
 """Focused tests for the record of a building of any outline (#2580). Nothing outside the repository is read."""
 
+import math
 import struct
 import unittest
 
@@ -26,6 +27,26 @@ class Plumb(unittest.TestCase):
         base = shapely.Polygon([(20, 0), (420, 0), (420, 420), (0, 420), (0, 20)])
         upper = shapely.Polygon([(21, 1), (419, 1), (419, 419), (1, 419), (1, 21)])
         self.assertTrue(bf.plumb(upper.exterior.coords, base).equals(base))
+
+
+class Blunt(unittest.TestCase):
+    def test_a_wall_that_doubles_back_on_itself_is_no_wall(self):
+        # The upper floors of a tower on Nob Hill, their outline running 3 m out along a wall and back 30 cm beside it.
+        out = shapely.Polygon([(0, 0), (300, 0), (300, 200), (170, 200), (199, 203), (0, 203)])
+        inward = shapely.Polygon([(0, 0), (300, 0), (300, 200), (150, 200), (151, 120), (152, 200), (0, 200)])
+        for shape in (out, inward, shapely.Polygon(inward.exterior, [[(20, 20), (60, 20), (60, 60), (20, 60), (58, 21)]])):
+            got = bf.blunt(shape)
+            self.assertTrue(got.is_valid)
+            self.assertAlmostEqual(got.area, shape.area, delta=0.03 * shape.area)
+            for ring in (got.exterior, *got.interiors):
+                pts = list(ring.coords)[:-1]
+                for p, q, r in zip(pts[-1:] + pts, pts, pts[1:] + pts[:1]):
+                    u, v = (p[0] - q[0], p[1] - q[1]), (r[0] - q[0], r[1] - q[1])
+                    self.assertLess((u[0] * v[0] + u[1] * v[1]) / (math.hypot(*u) * math.hypot(*v)), 0.94)
+
+    def test_the_wedge_of_a_flatiron_stays(self):
+        wedge = shapely.Polygon([(0, 0), (300, 0), (0, 200)])
+        self.assertTrue(bf.blunt(wedge).equals(wedge))
 
 
 class Record(unittest.TestCase):
