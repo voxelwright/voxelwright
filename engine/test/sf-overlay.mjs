@@ -7,7 +7,6 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import { dirname, extname, join, resolve } from 'node:path'
 import { pageImports } from '../build/page-paths.mjs'
-import { ownFar } from '../sf/far/own.mjs'
 import { plain } from '../player/serve.mjs'
 
 const NAMED = /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s*|new URL\(\s*)(['"`])(\.{1,2}\/[^'"`?$]+?)\.(ts|mjs)\b/g
@@ -432,7 +431,7 @@ export async function overlay(dist, code, opts = {}) {
   // The far tiles landmarks ship with the page are the checkout's too, or one rebuilt here is still the build's from afar.
   let far = []
   if (assembly && existsSync(join(codeDir, 'sf', 'landmarks', 'far.json'))) {
-    try { far = ownFar() } catch (error) { console.warn(`sf-overlay: landmarks from afar are the build's own (${error.message})`) }
+    try { far = (await import('../sf/far/own.mjs')).ownFar() } catch (error) { console.warn(`sf-overlay: landmarks from afar are the build's own (${error.message})`) }
   }
   const farFiles = new Map(far.map((f) => [`bay/${f.entry.file}`, f.bytes]))
   /** Where the last page served got each of its parts. */
