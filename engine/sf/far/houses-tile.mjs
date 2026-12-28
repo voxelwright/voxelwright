@@ -628,10 +628,10 @@ function makeHouseSpatialGrid(list) {
   const map = new Map()
   for (let i = 0; i < list.length; i++) {
     const h = list[i]
-    const bx0 = Math.floor((Math.min(h.box[0], h.wx0) - 60) / BUCKET)
-    const bx1 = Math.floor((Math.max(h.box[2], h.wx1) + 60) / BUCKET)
-    const bz0 = Math.floor((Math.min(h.box[1], h.wz0) - 60) / BUCKET)
-    const bz1 = Math.floor((Math.max(h.box[3], h.wz1) + 60) / BUCKET)
+    const bx0 = Math.floor((Math.min(h.box[0], h.wx0) - 100) / BUCKET)
+    const bx1 = Math.floor((Math.max(h.box[2], h.wx1) + 100) / BUCKET)
+    const bz0 = Math.floor((Math.min(h.box[1], h.wz0) - 100) / BUCKET)
+    const bz1 = Math.floor((Math.max(h.box[3], h.wz1) + 100) / BUCKET)
     for (let bx = bx0; bx <= bx1; bx++) {
       for (let bz = bz0; bz <= bz1; bz++) {
         const k = `${bx}_${bz}`
@@ -1334,14 +1334,17 @@ export function processWholeCityTile({
       // Inside house lot polygon or within 2.0 m of replaced building box
       if (mx >= h.box[0] - 20 && mx <= h.box[2] + 20 && mz >= h.box[1] - 20 && mz <= h.box[3] + 20) return true
       if (inHouseLot(core, h, mx, mz)) return true
-      // Tall skyscraper overhang columns within 5.5 m of rotated reach
-      if (layer === 'far') {
+      // Overhang columns and perimeter strips of replaced masses in both `far` and `near` layers
+      if (layer === 'far' || layer === 'near') {
         const dy = (topY - h.y) * 0.1
-        if (dy > 6 && dy <= h.reach[4] + 45) {
+        const isTall = h.reach[4] >= TALL_DETAIL_M
+        const maxDy = isTall ? Math.max(h.reach[4] + 45, h.reach[4] * 2.5) : h.reach[4] + 45
+        if (dy > 3 && dy <= maxDy) {
           const dx = mx - h.x, dz = mz - h.z
           const u = (dx * h.cos + dz * h.sin) * 0.1
           const v = (dz * h.cos - dx * h.sin) * 0.1
-          if (u >= h.reach[0] - 5.5 && u <= h.reach[3] + 5.5 && v >= h.reach[2] - 5.5 && v <= h.reach[5] + 5.5) return true
+          const pad = dy > 6 ? (isTall ? 8.5 : 5.5) : 3.0
+          if (u >= h.reach[0] - pad && u <= h.reach[3] + pad && v >= h.reach[2] - pad && v <= h.reach[5] + pad) return true
         }
       }
     }
@@ -1581,4 +1584,209 @@ export function processWholeCityTile({
     keptReasons,
     ambiguousExample,
   }
+}
+
+/** Parses `bay/bridges.bin` (`BRDG`) into a 50 m spatial grid of buffered span segments and piers for fast point queries. */
+function loadBridgeIndex(bridgesPath, margin = 100) {
+  if (!bridgesPath || !existsSync(bridgesPath)) return null
+  const buf = readFileSync(bridgesPath)
+  if (buf.length < 20 || buf.subarray(0, 4).toString('latin1') !== 'BRDG') return null
+  const nSpans = buf.readInt32LE(8)
+  const nPiers = buf.readInt32LE(16)
+  let off = 20
+  const BUCKET = 500
+  const grid = new Map()
+  const addItem = (x0, z0, x1, z1, item) => {
+    const bx0 = Math.floor(x0 / BUCKET), bx1 = Math.floor(x1 / BUCKET)
+    const bz0 = Math.floor(z0 / BUCKET), bz1 = Math.floor(z1 / BUCKET)
+    for (let bx = bx0; bx <= bx1; bx++) {
+      for (let bz = bz0; bz <= bz1; bz++) {
+        const k = `${bx}_${bz}`
+        let arr = grid.get(k)
+        if (!arr) grid.set(k, (arr = []))
+        arr.push(item)
+      }
+    }
+  }
+  for (let s = 0; s < nSpans; s++) {
+    const m = buf.readUInt16LE(off + 4)
+    off += 8
+    let cx = buf.readInt32LE(off), cz = buf.readInt32LE(off + 4)
+    let prevR = Math.max(buf[off + 12], buf[off + 13]) + margin
+    off += 16
+    for (let v = 1; v < m; v++) {
+      const nx = cx + buf.readInt16LE(off), nz = cz + buf.readInt16LE(off + 2)
+      const r = Math.max(prevR, Math.max(buf[off + 6], buf[off + 7]) + margin)
+      off += 10
+      const seg = { ax: cx, az: cz, bx: nx, bz: nz, r2: r * r }
+      addItem(Math.min(cx, nx) - r, Math.min(cz, nz) - r, Math.max(cx, nx) + r, Math.max(cz, nz) + r, seg)
+      cx = nx; cz = nz; prevR = Math.max(buf[off - 4], buf[off - 3]) + margin
+    }
+  }
+  for (let p = 0; p < nPiers; p++) {
+    const px = buf.readInt32LE(off), pz = buf.readInt32LE(off + 4), r = buf[off + 12] + margin
+    off += 20
+    addItem(px - r, pz - r, px + r, pz + r, { ax: px, az: pz, bx: px, bz: pz, r2: r * r })
+  }
+  return (x, z) => {
+    const arr = grid.get(`${Math.floor(x / BUCKET)}_${Math.floor(z / BUCKET)}`)
+    if (!arr) return false
+    for (let i = 0; i < arr.length; i++) {
+      const s = arr[i]
+      const dx = s.bx - s.ax, dz = s.bz - s.az
+      const len2 = dx * dx + dz * dz
+      const t = len2 > 0 ? Math.max(0, Math.min(1, ((x - s.ax) * dx + (z - s.az) * dz) / len2)) : 0
+      const ex = x - (s.ax + dx * t), ez = z - (s.az + dz * t)
+      if (ex * ex + ez * ez <= s.r2) return true
+    }
+    return false
+  }
+}
+
+/** Lazily samples bare ground (`g`) and surface class (`cl`) from L0 `BAY1` tiles. */
+function makeBaySurfaceSampler(releaseDir, tiles0) {
+  if (!tiles0) return null
+  const cache = new Map()
+  const load = (tx, tz) => {
+    const k = `${tx}_${tz}`
+    if (cache.has(k)) return cache.get(k)
+    const rec = tiles0[k]
+    if (!rec) { cache.set(k, null); return null }
+    const p = join(releaseDir, rec.path)
+    if (!existsSync(p)) { cache.set(k, null); return null }
+    let raw = readFileSync(p)
+    if (raw.byteLength >= 4 && raw.subarray(0, 4).toString('latin1') !== 'BAY1') {
+      try { raw = brotliDecompressSync(raw) } catch { cache.set(k, null); return null }
+    }
+    const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength)
+    if (raw.byteLength < 64 || dv.getInt32(0, true) !== 0x31594142) { cache.set(k, null); return null }
+    const gstep = dv.getInt32(16, true), gw = dv.getInt32(20, true), gx0 = dv.getInt32(24, true), gz0 = dv.getInt32(28, true)
+    const tstep = dv.getInt32(32, true), tw = dv.getInt32(36, true), tx0 = dv.getInt32(40, true), tz0 = dv.getInt32(44, true)
+    const g = new Int16Array(raw.buffer, raw.byteOffset + 64, gw * gw)
+    const cl = new Uint8Array(raw.buffer, raw.byteOffset + 64 + gw * gw * 2 + tw * tw * 2, tw * tw)
+    const entry = { gstep, gw, gx0, gz0, tstep, tw, tx0, tz0, g, cl }
+    cache.set(k, entry)
+    return entry
+  }
+  return (x, z) => {
+    const t = load(Math.floor(x / 2500), Math.floor(z / 2500))
+    if (!t) return null
+    const gi = Math.max(0, Math.min(t.gw - 1, Math.floor((x - t.gx0) / t.gstep)))
+    const gj = Math.max(0, Math.min(t.gw - 1, Math.floor((z - t.gz0) / t.gstep)))
+    const ti = Math.max(0, Math.min(t.tw - 1, Math.floor((x - t.tx0) / t.tstep)))
+    const tj = Math.max(0, Math.min(t.tw - 1, Math.floor((z - t.tz0) / t.tstep)))
+    const c = t.cl[tj * t.tw + ti]
+    return { groundY: t.g[gj * t.gw + gi], water: (c & 7) === 5, canopy: (c & 8) !== 0 }
+  }
+}
+
+/**
+ * Whole-city leftover guard (#2580): scans baked tiles for any `bid === 0` non-tree face in `far` or `near`
+ * standing > `minHeightDm` (12 m) over bare ground, off water, canopy, bridges, and authored/protected landmarks.
+ */
+export function auditWholeCityBid0({
+  releaseDir,
+  listing,
+  outDir = null,
+  files = null,
+  tiles0 = null,
+  bridgesPath = null,
+  authoredLandmarks = [],
+  protectedSpecials = [],
+  surfaceAt = null,
+  minHeightDm = 120,
+}) {
+  const sampleSurface = surfaceAt ?? makeBaySurfaceSampler(releaseDir, tiles0)
+  const resolvedBridges = bridgesPath
+    ?? [
+      join(releaseDir, '../../../bay/bridges.bin'),
+      join(releaseDir, '../../bay/bridges.bin'),
+      join(releaseDir, '../bay/bridges.bin'),
+      join(releaseDir, 'bay/bridges.bin'),
+    ].find((p) => existsSync(p))
+  const onBridge = loadBridgeIndex(resolvedBridges)
+
+  const nearLandmark = (mx, mz) => {
+    for (let i = 0; i < authoredLandmarks.length; i++) {
+      const b = authoredLandmarks[i].box
+      if (mx >= b[0] - 150 && mx <= b[2] + 150 && mz >= b[1] - 150 && mz <= b[3] + 150) return true
+    }
+    for (let i = 0; i < protectedSpecials.length; i++) {
+      const b = protectedSpecials[i].box
+      if (mx >= b[0] - 60 && mx <= b[2] + 60 && mz >= b[1] - 60 && mz <= b[3] + 60) return true
+    }
+    return false
+  }
+
+  let count = 0
+  const spots = new Map() // 50 m cell key -> aggregate
+  for (const tk of Object.keys(listing.tiles).sort()) {
+    const recs = listing.tiles[tk]
+    if (!recs) continue
+    for (let band = 0; band < recs.length; band++) {
+      const rec = recs[band]
+      if (!rec) continue
+      let bytes = files?.get(rec.path) ?? null
+      if (!bytes) {
+        const pOut = outDir ? join(outDir, rec.path) : null
+        const p = pOut && existsSync(pOut) ? pOut : join(releaseDir, rec.path)
+        if (!existsSync(p)) continue
+        bytes = readFileSync(p)
+      }
+      const dec = readFaces(bytes)
+      let tileGroundY = 0
+      if (!sampleSurface) {
+        for (const s of dec.head.sections) {
+          if (s.layer === 'ground' && s.count > 0) {
+            const w = dec.words.subarray(s.start * 5, (s.start + 1) * 5)
+            tileGroundY = s.pos[1] + (w[1] >>> 16)
+            break
+          }
+        }
+      }
+      for (const s of dec.head.sections) {
+        if (s.layer !== 'far' && s.layer !== 'near') continue
+        const w = dec.words.subarray(s.start * 5, (s.start + s.count) * 5)
+        for (let f = 0; f < s.count; f++) {
+          const o = f * 5
+          if ((w[o + 4] & NUMBER) !== 0) continue
+          const rgb = w[o + 3] & 0xffffff
+          const style = w[o + 3] >>> 24
+          if (rgb === 0x544230 || isSurveyedTreeFace(rgb, style)) continue
+          const e = extent(w[o], w[o + 1], w[o + 2])
+          const mx = s.pos[0] + (s.c0[0] * (e.x0 + e.x1) + s.c2[0] * (e.z0 + e.z1)) * s.cell * 0.5
+          const mz = s.pos[2] + (s.c0[2] * (e.x0 + e.x1) + s.c2[2] * (e.z0 + e.z1)) * s.cell * 0.5
+          const topY = s.pos[1] + e.y1
+          let groundY = tileGroundY
+          if (sampleSurface) {
+            const surf = sampleSurface(mx, mz)
+            if (!surf || surf.water || surf.canopy) continue
+            groundY = surf.groundY
+          }
+          const overDm = topY - groundY
+          if (overDm < minHeightDm) continue
+          if (onBridge?.(mx, mz) || nearLandmark(mx, mz)) continue
+          count++
+          const sk = `${Math.floor(mx / 500)}_${Math.floor(mz / 500)}`
+          let st = spots.get(sk)
+          if (!st) spots.set(sk, (st = { count: 0, sumX: 0, sumZ: 0, maxOverDm: 0, tile: tk }))
+          st.count++
+          st.sumX += mx
+          st.sumZ += mz
+          if (overDm > st.maxOverDm) st.maxOverDm = overDm
+        }
+      }
+    }
+  }
+  const clusters = [...spots.values()]
+    .sort((a, b) => b.count - a.count || a.sumX - b.sumX)
+    .slice(0, 25)
+    .map((st) => ({
+      xM: Math.round((st.sumX / st.count) * 0.1),
+      zM: Math.round((st.sumZ / st.count) * 0.1),
+      count: st.count,
+      maxOverM: Number((st.maxOverDm * 0.1).toFixed(1)),
+      tile: st.tile,
+    }))
+  return { count, spotCount: spots.size, clusters }
 }

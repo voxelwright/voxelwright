@@ -18,7 +18,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { BANDS, SIZE, extent, measure, packFaces, readFaces, sizeOf, wayOf } from '../sf/far/codec.mjs'
 import { NUMBER } from '../sf/far/delta.mjs'
 import { HOUSE_FACE_ID, HOUSES_SORT, bakeHouseFar, resolveRelease } from '../sf/far/houses.mjs'
-import { LOW_CELL } from '../sf/far/houses-tile.mjs'
+import { LOW_CELL, auditWholeCityBid0 } from '../sf/far/houses-tile.mjs'
 import { farWhole } from '../page/far.ts'
 import { HOUSE_BYTES, encodeHouses, give, openCore, readHouseSection } from '../sf/houses.mjs'
 import { placeRulesBin } from '../sf/place-rules.mjs'
@@ -606,6 +606,135 @@ if (cliHouses && cliRelease) {
     check(
       run1.report.mode === 'whole-city' && run1.report.workers === 1 && run2.report.workers === 2 && byteDiffs === 0,
       `whole-city 3-tile: 1-worker and 2-worker runs produce byte-identical far.json and .far files (mode=${run1.report.mode}, w=${run1.report.workers}/${run2.report.workers}, diffs=${byteDiffs})`,
+    )
+
+    // Check C: Whole-city bid=0 guard catches tall unreplaced non-tree masses off water/bridges/landmarks,
+    // and passes (0 left) once replaced (including strips outside the lot in both `far` and `near` layers).
+    const guardRelDir = join(root, 'guard-release')
+    const guardOutBefore = join(root, 'guard-out-before')
+    const guardOutAfter = join(root, 'guard-out-after')
+    mkdirSync(guardRelDir, { recursive: true })
+    const gTile = writeSyntheticTile(guardRelDir, '0_0', [
+      {
+        layer: 'ground', pos: [0, 0, 0], cell: 20,
+        words: new Uint32Array([0 | (0 << 11) | (200 << 22), 10 | (10 << 16), 200 | (0 << 10) | (1 << 12), 0x808080, 0]),
+      },
+      {
+        layer: 'far', pos: [0, 0, 0], cell: 10,
+        words: new Uint32Array([
+          ...boxFaces(100, 100, 20, 20, 10, 320, 0, 0, 0xc8c0b4), // tall bid=0 mass at [1000..1200, 1000..1200]
+          ...boxFaces(123, 105, 4, 10, 10, 310, 0, 0, 0xc8c0b4),  // outer strip 3..7 m past the new lot (far)
+          ...boxFaces(300, 300, 15, 15, 10, 250, 0, 0, 0xc8c0b4), // over water -> ignored by guard
+          ...boxFaces(360, 100, 15, 15, 10, 250, 0, 0, 0xc8c0b4), // on bridge -> ignored by guard
+          ...boxFaces(420, 420, 20, 12, 10, 50, 0, 0, 0xbebab2),  // low (<12 m) pier -> ignored by guard
+          ...boxFaces(380, 50, 6, 6, 10, 200, 0, 0, 0x3e622e),    // tree -> ignored by guard
+        ]),
+      },
+      {
+        layer: 'near', pos: [0, 0, 0], cell: 10,
+        words: new Uint32Array([
+          ...boxFaces(95, 105, 4, 10, 10, 300, 0, 0, 0xc8c0b4),   // outer strip in `near` layer!
+        ]),
+      },
+    ], { deltaBand1: false })
+    writeFileSync(join(guardRelDir, 'far.json'), JSON.stringify({
+      version: 1, size: SIZE, bands: BANDS, lods: [16, 8, 4, 2, 1, 0.5, 0.25],
+      ground: ['0_0'], tiles: { '0_0': gTile },
+    }))
+    // Minimal BRDG file with one horizontal span covering [3550..3800, 950..1200]
+    const brdg = Buffer.alloc(20 + 8 + 16 + 10)
+    brdg.write('BRDG', 0); brdg.writeInt32LE(1, 4); brdg.writeInt32LE(1, 8); brdg.writeInt32LE(2, 12); brdg.writeInt32LE(0, 16)
+    brdg.writeUInt16LE(2, 24) // m=2 verts
+    brdg.writeInt32LE(3550, 28); brdg.writeInt32LE(1075, 32); brdg.writeInt32LE(800, 36); brdg[40] = 90; brdg[41] = 90
+    brdg.writeInt16LE(250, 44); brdg.writeInt16LE(0, 46); brdg.writeInt16LE(0, 48); brdg[50] = 90; brdg[51] = 90
+    const brdgPath = join(root, 'bridges.bin')
+    writeFileSync(brdgPath, brdg)
+    const guardSurf = (mx, mz) => ({ groundY: 10, water: mx >= 2950 && mx <= 3200 && mz >= 2950 && mz <= 3200, canopy: false })
+
+    // Before: house stands far away at [400..580, 400..580], so the tall bid=0 mass at [1000..1200] is LEFT OVER!
+    const farHouseBefore = join(root, 'guard-before.hse')
+    writeFileSync(farHouseBefore, encodeHouses([{
+      id: 'elsewhere', replaces: [400, 400, 580, 580], corner: [400, 400], toward: [580, 400], depth: 180,
+      style: 'ModernFlat', floors: 2, streets: ['front'], trade: 'stoop', seed: 1, scheme: 0, foot: 10, ground,
+    }], wasmPath))
+    const gBefore = await bakeHouseFar({ houses: farHouseBefore, release: guardRelDir, out: guardOutBefore, step: 8, wasmPath, quiet: true, wholeCity: true, workers: 1 })
+    const auditBefore = auditWholeCityBid0({
+      releaseDir: guardRelDir, listing: gBefore.listing, outDir: guardOutBefore, bridgesPath: brdgPath, surfaceAt: guardSurf,
+    })
+    check(
+      auditBefore.count === 21 && auditBefore.clusters.length > 0 && auditBefore.clusters.every((c) => Math.abs(c.xM - 110) <= 30 && Math.abs(c.zM - 110) <= 30),
+      `bid0 guard catches unreplaced tall mass (${auditBefore.count} faces at ${JSON.stringify(auditBefore.clusters)}) while ignoring water, bridge, pier, and trees`,
+    )
+
+    // After: tall house stands at [1000..1200, 1000..1200], purging the mass + outer strips in both `far` and `near`!
+    const farHouseAfter = join(root, 'guard-after.hse')
+    writeFileSync(farHouseAfter, encodeHouses([{
+      id: 'replaced-mass', replaces: [1000, 1000, 1200, 1200], corner: [1000, 1000], toward: [1200, 1000], depth: 200,
+      style: 'ModernFlat', floors: 9, streets: ['front'], trade: 'lobby', seed: 2, scheme: 0, foot: 10, ground,
+    }], wasmPath))
+    const gAfter = await bakeHouseFar({ houses: farHouseAfter, release: guardRelDir, out: guardOutAfter, step: 8, wasmPath, quiet: true, wholeCity: true, workers: 1 })
+    const auditAfter = auditWholeCityBid0({
+      releaseDir: guardRelDir, listing: gAfter.listing, outDir: guardOutAfter, bridgesPath: brdgPath, surfaceAt: guardSurf,
+    })
+    check(auditAfter.count === 0, `bid0 guard passes after replacing tall mass and its far/near outer strips (leftover=${auditAfter.count})`)
+
+    // Check D: Core draws a generated house on a lot with NO surveyed building, paves its lot, suppresses surveyed trees, and opens a walkable door.
+    const emptyCore = openCore(wasmPath)
+    const gw = 26, tw = 52
+    const bHdr = new Int32Array([0x31594142, 0, 0, 2500, 100, gw, -50, -50, 50, tw, -50, -50, 0, 0, 2, 0])
+    const bG = new Int16Array(gw * gw).fill(100)
+    const bTop = new Int16Array(tw * tw).fill(-32768)
+    const bCl = new Uint8Array(tw * tw).fill(2) // GRASS_HERE
+    const bTint = new Uint8Array(tw * tw).fill(0)
+    for (let j = 0; j < tw; j++) for (let i = 0; i < tw; i++) {
+      const wx = -50 + i * 50, wz = -50 + j * 50
+      if (wx >= 850 && wx <= 1350 && wz >= 850 && wz <= 1350) { bCl[j * tw + i] = 2 | 8; bTop[j * tw + i] = 220 }
+    }
+    const bTrunks = new Int32Array([1000, 1000, 220, (40 << 8) | 4, 1100, 1100, 240, (1 << 18) | (35 << 8) | 3])
+    const emptyTile = Buffer.concat([
+      Buffer.from(bHdr.buffer), Buffer.from(bG.buffer), Buffer.from(bTop.buffer),
+      Buffer.from(bCl), Buffer.from(bTint), Buffer.from(bTrunks.buffer),
+    ])
+    const zeroG = { front: Array(9).fill(0), left: Array(9).fill(0), right: Array(9).fill(0), back: Array(9).fill(0) }
+    const towerHse = encodeHouses([{
+      id: 'empty-lot-tower', replaces: [900, 900, 1300, 1300], corner: [900, 900], toward: [1300, 900], depth: 400,
+      style: 'ModernFlat', floors: 10, streets: ['front'], trade: 'lobby', seed: 42, scheme: 0, foot: 100, ground: zeroG,
+    }], wasmPath)
+    towerHse[8 + 28] = 9 // Curtain
+    const fPts = [[0, 0, 0, 0x8000], [1600, 0, 0, 0], [1600, 1600, 0, 0], [0, 1600, 0, 0]]
+    const fBuf = Buffer.alloc(8 + 18 + 2 + fPts.length * 8 + 4)
+    let fo = 0
+    fBuf.write('HSV1', fo); fo += 4; fBuf.writeUInt32LE(1, fo); fo += 4; fBuf.writeUInt32LE(0, fo); fo += 4
+    fBuf.writeUInt16LE(10, fo); fo += 2; fo += 6; fo += 4; fBuf[fo++] = 1; fBuf[fo++] = 1; fBuf[fo++] = 1; fBuf[fo++] = 4
+    for (const [a, b, gr, fl] of fPts) {
+      fBuf.writeInt16LE(a, fo); fo += 2; fBuf.writeInt16LE(b, fo); fo += 2
+      fBuf.writeInt16LE(gr, fo); fo += 2; fBuf.writeUInt16LE(fl, fo); fo += 2
+    }
+    fBuf[fo++] = 0; fBuf[fo++] = 0; fBuf.writeInt16LE(400, fo)
+    give(emptyCore, Buffer.concat([placeRulesBin(), towerHse, fBuf]), emptyCore.world_rules_load, 'empty-lot-rules')
+    emptyCore.bay_begin(1, 0, 0)
+    give(emptyCore, emptyTile, emptyCore.bay_load, 'empty-lot-tile')
+    const apronMat = emptyCore.world_kind(1100, 100, 895) & 15
+    const lobbyFloorMat = emptyCore.world_kind(1100, 99, 920) & 15
+    const treesLeft = emptyCore.bay_trees(0, 0, 2500, 2500)
+    let treeVoxels = 0
+    for (let y = 102; y <= 240; y += 2) {
+      for (const [tx, tz] of [[1000, 1000], [1100, 1100]]) {
+        const m = emptyCore.world_kind(tx, y, tz) & 15
+        if (m === 10 || m === 12 || m === 13) treeVoxels++
+      }
+    }
+    let walkCols = 0
+    for (let x = 900; x <= 1300; x += 4) {
+      let open = true
+      for (let z = 895; z <= 930 && open; z += 2) {
+        for (let y = 103; y <= 118; y += 5) if (emptyCore.world_kind(x, y, z) !== 0) { open = false; break }
+      }
+      if (open) walkCols++
+    }
+    check(
+      apronMat === 7 && lobbyFloorMat === 7 && treesLeft === 0 && treeVoxels === 0 && walkCols > 0,
+      `empty-lot house in core: paved apron (${apronMat}) & lobby (${lobbyFloorMat}), zero trees (${treesLeft} instanced, ${treeVoxels} voxels), walkable door (${walkCols} open cols)`,
     )
   } finally {
     rmSync(root, { recursive: true, force: true })

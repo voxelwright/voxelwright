@@ -58,9 +58,32 @@ def facts_of(building):
     return dict(year=f["year_built"], storeys=f["storeys_assessor"], use=f["use"])
 
 
+POST_SURVEY_YEAR = 2020  # buildings known only to the far scan were built after the 2015 footprint survey
+
+
+def far_facts_and_rows(sites, facts, rows):
+    """Add post-2015 era facts for far-scan sites and update `rows` so `City` sees their walls instead of replaced outlines."""
+    facts = dict(facts)
+    rows = dict(rows)
+    replaced = {rid for s in sites for rid in s.get("replaces", ())}
+    for rid in replaced:
+        rows.pop(rid, None)
+    for s in sites:
+        if s.get("source") != "far":
+            continue
+        key = s["id"]
+        known = facts.get(key) or {}
+        if not known.get("year"):
+            use = known.get("use") if known.get("use") not in (None, "unknown") else ("apartments" if s.get("home") else "office")
+            facts[key] = dict(year=POST_SURVEY_YEAR, storeys=known.get("storeys"), use=use)
+        if key not in rows:
+            rows[key] = dict(verts=s["verts"], style=s["style"], base=s["base"])
+    return facts, rows
+
+
 def is_plain(site, record, looked_at, twice):
     """Whether a building is told as a lot. What is tall, broken, broad or was studied in photographs is told by its form."""
-    if record is None or site["sliver"] or site["special"] or site["id"] in twice or site["id"] in looked_at:
+    if record is None or site.get("source") == "far" or site["sliver"] or site["special"] or site["id"] in twice or site["id"] in looked_at:
         return False
     if record["saturated"] or max(site["high"], site["eave"]) >= bf.TALL:
         return False
@@ -219,7 +242,7 @@ def main():
     say(len(whole), "of them were cut into wings and are told as one building")
 
     rest = [s for s in chosen if s["id"] not in told]
-    facts = {k: facts_of(b) for k, b in records.items()}
+    facts, rows = far_facts_and_rows(every, {k: facts_of(b) for k, b in records.items()}, rows)
     with np.load(args.sites / "roofs.npz") as packed:  # taken out of the file here: the processes would share its place in it
         roofs = {s["id"] + s["shape"]: packed[s["id"] + s["shape"]] for s in rest}
     maker = bf.maker(dist, sites, roofs, rows, ground, facts, study, reads)
