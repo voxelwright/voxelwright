@@ -475,7 +475,7 @@ fn wallDetail(kind: u32, base: vec3f, p: vec3f, n: vec3f, px: vec2f) -> WallDeta
   // Weather on a scale of metres, the same on every step of the wall: broad fading (±0.07), and subtle rain runs.
   let broad = soft(vec2f(u, y) / 31.0, 3u) - 0.5;
   let runs = soft(vec2f(u / 5.0, y / 47.0), 5u);
-  let worn = broad * 0.14 - smoothstep(0.52, 0.86, runs) * 0.12;
+  let worn = broad * 0.14 - smoothstep(0.52, 0.86, runs) * 0.05;
   // Attenuate masonry/board/stucco joints smoothly over 12..25 m so mid/far buildings stay clean beside vehicles (#2648).
   let dist = length(p - vec3f(g.eye.x, g.eye.y - g.sea, g.eye.z) / ROAD_UNIT);
   let distFade = 1.0 - smoothstep(120.0, 250.0, dist);

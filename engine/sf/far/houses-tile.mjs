@@ -85,6 +85,69 @@ export function isSurveyedTreeFace(rgb, style) {
   return g > r + 8 && g > b + 8
 }
 
+/** No tree outside a wood stands higher than this, in decimetres (`LONE_MOST` in core/src/bay/trees.rs: keep them alike). */
+export const LONE_TREE_MOST = 320
+/** Squares of the wood survey in cells, and the share of tall crowns within two of them that makes a wood. */
+const WOOD_SQUARE = 160, WOOD_SHARE = 0.15, GROUND_SQUARE = 20
+
+/**
+ * What of a tile's trees is none. The survey's leaves are also a crane's returns and a tower's wall beside a street tree,
+ * and they stood as dark spikes of 100 m and more among the towers (#2580). The near city measures such a tree again;
+ * from afar the part no tree reaches is left out. Returns (x, z, top) => whether a leaf there is too high to be one.
+ * `bands` are the tile's decoded far files, coarsest first.
+ */
+export function treesTooHigh(bands, tileX0, tileZ0) {
+  const wide = SIZE / GROUND_SQUARE, woods = Math.ceil(SIZE / WOOD_SQUARE)
+  const ground = new Int16Array(wide * wide).fill(-32768), tall = new Float64Array(woods * woods)
+  const eachTop = (layer, see) => {
+    for (const d of bands) {
+      let any = false
+      for (const s of d?.head.sections ?? []) {
+        if (!layer(s.layer)) continue
+        for (let f = s.start; f < s.start + s.count; f++) {
+          const w = d.words.subarray(f * 5, f * 5 + 5), e = extent(w[0], w[1], w[2])
+          if (e.axis !== 0 || !see(s, w, e)) continue
+          any = true
+        }
+      }
+      if (any) return
+    }
+  }
+  const box = (s, e) => {
+    const at = (x, z) => [s.pos[0] + (s.c0[0] * x + s.c2[0] * z) * s.cell - tileX0, s.pos[2] + (s.c0[2] * x + s.c2[2] * z) * s.cell - tileZ0]
+    const a = at(e.x0, e.z0), b = at(e.x1, e.z1)
+    return [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])]
+  }
+  const over = (v, size, n) => Math.max(0, Math.min(n - 1, Math.floor(v / size)))
+  eachTop((l) => l.startsWith('ground') || l === 'land', (s, w, e) => {
+    const [x0, z0, x1, z1] = box(s, e), y = s.pos[1] + e.y1
+    for (let j = over(z0, GROUND_SQUARE, wide); j <= over(z1 - 1, GROUND_SQUARE, wide); j++) {
+      for (let i = over(x0, GROUND_SQUARE, wide); i <= over(x1 - 1, GROUND_SQUARE, wide); i++) ground[j * wide + i] = Math.max(ground[j * wide + i], y)
+    }
+    return true
+  })
+  const under = (x, z) => ground[over(z, GROUND_SQUARE, wide) * wide + over(x, GROUND_SQUARE, wide)]
+  // (Finest first here: only the finer files have every crown.)
+  bands = [...bands].reverse()
+  eachTop((l) => l === 'far' || l === 'near' || l.includes('crown'), (s, w, e) => {
+    if (w[4] & NUMBER || !s.layer.includes('crown') && !isSurveyedTreeFace(w[3] & 0xffffff, w[3] >>> 24)) return false
+    const [x0, z0, x1, z1] = box(s, e), x = (x0 + x1) / 2, z = (z0 + z1) / 2, g = under(x, z)
+    if (g > -32768 && s.pos[1] + e.y1 - g > 200) tall[over(z, WOOD_SQUARE, woods) * woods + over(x, WOOD_SQUARE, woods)] += (x1 - x0) * (z1 - z0)
+    return true
+  })
+  const wood = tall.map((_, b) => {
+    let held = 0, all = 0
+    for (let j = Math.max(0, Math.floor(b / woods) - 2); j <= Math.min(woods - 1, Math.floor(b / woods) + 2); j++) {
+      for (let i = Math.max(0, b % woods - 2); i <= Math.min(woods - 1, b % woods + 2); i++) { held += tall[j * woods + i]; all += WOOD_SQUARE * WOOD_SQUARE }
+    }
+    return held > all * WOOD_SHARE ? 1 : 0
+  })
+  return (x, z, top) => {
+    const g = under(x - tileX0, z - tileZ0)
+    return g > -32768 && top - g > LONE_TREE_MOST && !wood[over(z - tileZ0, WOOD_SQUARE, woods) * woods + over(x - tileX0, WOOD_SQUARE, woods)]
+  }
+}
+
 /**
  * 2D maximal-rectangle greedy merge over `hero_faces` 1D run-length output (omitting downward `axis === 1 && side === 0`
  * faces, since the far model draws level faces from above). When `uniform` is true, all occupied faces on each slice
@@ -1205,6 +1268,8 @@ export function processWholeCityTile({
     else if (st.inBox / st.total < 0.05 && st.hero) keepBidReason.set(bid, `hero:${st.hero}`)
   }
 
+  const tooHigh = treesTooHigh(decodedBands.map((e) => e?.decoded), tileX0, tileZ0)
+
   // Pass B: filter old faces, splice in new `layer: 'house'` sections, repack, write to disk
   const nextRecs = [...oldRecs]
   const outFiles = outDir ? null : new Map()
@@ -1235,7 +1300,7 @@ export function processWholeCityTile({
 
     for (const s of oldHead?.sections ?? []) {
       const w = oldWords.subarray(s.start * 5, (s.start + s.count) * 5)
-      if (s.layer.startsWith('ground') || s.layer === 'hero' || s.layer.includes('crown') || s.layer === 'land') {
+      if (s.layer.startsWith('ground') || s.layer === 'hero' || s.layer === 'land') {
         const kept = w.slice()
         const at = start
         sections.push({ ...s, start: at, runs: s.runs.map((r) => ({ ...r, start: r.start - s.start + at })) })
@@ -1251,10 +1316,11 @@ export function processWholeCityTile({
         continue
       }
       const keepIndices = []
+      const crowns = s.layer.includes('crown')
       for (let f = 0; f < s.count; f++) {
         const o = f * 5
         const bid = w[o + 4] & NUMBER
-        if (bid > 0) {
+        if (bid > 0 && !crowns) {
           const reason = keepBidReason.get(bid)
           if (reason) {
             keepIndices.push(f)
@@ -1268,20 +1334,20 @@ export function processWholeCityTile({
         // bid === 0 in `far` or `near`
         const rgb = w[o + 3] & 0xffffff
         const style = w[o + 3] >>> 24
-        if (rgb === 0x544230) {
-          keepIndices.push(f)
-          addKept('tree:bark', 1)
-          continue
-        }
-        if (isSurveyedTreeFace(rgb, style)) {
-          keepIndices.push(f)
-          addKept('tree:leafy', 1)
-          continue
-        }
         const e = extent(w[o], w[o + 1], w[o + 2])
         const mx = s.pos[0] + (s.c0[0] * (e.x0 + e.x1) + s.c2[0] * (e.z0 + e.z1)) * s.cell * 0.5
         const mz = s.pos[2] + (s.c0[2] * (e.x0 + e.x1) + s.c2[2] * (e.z0 + e.z1)) * s.cell * 0.5
         const topY = s.pos[1] + e.y1
+        if (crowns || isSurveyedTreeFace(rgb, style)) {
+          if (tooHigh(mx, mz, topY)) {
+            removedHere++
+            removedOldFaces[band]++
+            continue
+          }
+          keepIndices.push(f)
+          addKept(crowns ? `layer:${s.layer}` : rgb === 0x544230 ? 'tree:bark' : 'tree:leafy', 1)
+          continue
+        }
         if (inAnyLotOrOverhang(mx, mz, topY, s.layer)) {
           removedHere++
           removedOldFaces[band]++

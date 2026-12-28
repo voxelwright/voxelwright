@@ -354,6 +354,8 @@ if (cliHouses && cliRelease) {
     // Non-building bid=0 faces in tile 0_0: tree bark, leafy tree, and distant pier/freeway (>2m from houses)
     const barkFaces = boxFaces(380, 50, 4, 4, 10, 80, 0, 0, 0x544230)
     const leafyFaces = boxFaces(400, 50, 6, 6, 10, 90, 0, 0, 0x3e622e)
+    // A crane's return in the leaves' colour, 169 m over the ground of tile 0_0 -> MUST GO.
+    const craneFaces = boxFaces(300, 60, 6, 6, 10, 1700, 0, 0, 0x2e4a24)
     const pierFaces = boxFaces(420, 420, 20, 12, 10, 50, 0, 0, 0xbebab2)
 
     const cityRecords = [
@@ -405,6 +407,7 @@ if (cliHouses && cliRelease) {
           ...boxFaces(50, 350, 16, 16, 10, 160, 200, 2),  // unreplaced ordinary surveyed building -> MUST GO in whole-city!
           ...pyramidFaces,                                 // surveySkin=1 -> MUST STAY!
           ...barkFaces, ...leafyFaces, ...pierFaces,       // non-buildings -> MUST STAY!
+          ...craneFaces,
         ]),
       },
     ], { deltaBand1: false })
@@ -454,7 +457,7 @@ if (cliHouses && cliRelease) {
 
     // Check A: Zero ordinary surveyed building faces left across all 3 tiles; landmarks & non-buildings preserved!
     // Also count baseline tree faces per tile/band before baking, and tall-building near glass share for night checks.
-    const isTreeFace = (layer, rgb, style) => layer.includes('crown') || rgb === 0x544230 || (style === 0 && (rgb === 0x2e4a24 || rgb === 0x3e622e))
+    const isTreeFace = (layer, rgb, style) => layer.includes('crown') || rgb === 0x544230 || (style === 0 && rgb === 0x3e622e)
     const oldTreesByTileBand = new Map()
     for (const tk of ['0_0', '1_0', '2_0']) {
       for (let band = 0; band < 3; band++) {
@@ -493,7 +496,7 @@ if (cliHouses && cliRelease) {
     let straySurveyedFaces = 0, keptSolid = 0, keptGround = 0, keptHero = 0, keptCrown = 0
     let keptBark = 0, keptLeafy = 0, keptPier = 0, badCityHeaders = 0
     let lowHouseWallWindows = 0, lowHouseRoofs = 0, lowHouseBand2 = 0, lowHouseFullNightLayer = 0
-    let forcedDeltaCount = 0, lostTreeBands = 0
+    let forcedDeltaCount = 0, lostTreeBands = 0, craneLeft = 0
     let tallB0WallArea = 0, tallB0LitArea = 0, tallB0OccludingDark = 0, tallB0FullNight = 0
     let tallB1WallArea = 0, tallB1LitArea = 0
     const tallFaceId = HOUSE_FACE_ID + 1
@@ -564,6 +567,7 @@ if (cliHouses && cliRelease) {
               if (bid !== 4243 && bid !== 374756) straySurveyedFaces++
             } else if (rgb === 0x544230) keptBark++
             else if (rgb === 0x3e622e) keptLeafy++
+            else if (rgb === 0x2e4a24) craneLeft++
             else if (rgb === 0xbebab2) keptPier++
           }
         }
@@ -576,6 +580,7 @@ if (cliHouses && cliRelease) {
     check(straySurveyedFaces === 0 && keptSolid === 0, `whole-city 3-tile: zero ordinary surveyed building or solid faces remain (stray=${straySurveyedFaces}, solid=${keptSolid})`)
     check(keptBids.has(4243) && keptBids.has(374756) && keptBids.size === 2, `whole-city 3-tile: only surveySkin (4243) and special (374756) landmarks kept (keptBids=${JSON.stringify([...keptBids])})`)
     check(keptGround > 0 && keptHero > 0 && keptCrown > 0 && keptBark > 0 && keptLeafy > 0 && keptPier > 0, 'whole-city 3-tile: ground, hero, crown, bark, leafy, and pier faces preserved')
+    check(craneLeft === 0, `whole-city 3-tile: leaves 169 m over the ground are no tree (left=${craneLeft})`)
     check(lostTreeBands === 0 && forcedDeltaCount === 0, `whole-city 3-tile: tree face counts preserved per tile band (lost=${lostTreeBands}) and non-delta release layout preserved (forcedDelta=${forcedDeltaCount})`)
     check(lowHouseRoofs > 0 && lowHouseWallWindows > 0 && lowHouseFullNightLayer === lowHouseWallWindows && lowHouseBand2 === 0, `whole-city 3-tile: low houses have coloured roofs (${lowHouseRoofs}), full-night procedural windows (${lowHouseFullNightLayer}/${lowHouseWallWindows}), and zero band-2 flicker faces (${lowHouseBand2})`)
     check(
