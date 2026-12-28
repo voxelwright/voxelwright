@@ -18,6 +18,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { BANDS, SIZE, extent, measure, packFaces, readFaces, sizeOf, wayOf } from '../sf/far/codec.mjs'
 import { NUMBER } from '../sf/far/delta.mjs'
 import { HOUSE_FACE_ID, HOUSES_SORT, bakeHouseFar, resolveRelease } from '../sf/far/houses.mjs'
+import { LOW_CELL } from '../sf/far/houses-tile.mjs'
 import { HOUSE_BYTES, encodeHouses, give, openCore, readHouseSection } from '../sf/houses.mjs'
 import { placeRulesBin } from '../sf/place-rules.mjs'
 
@@ -64,7 +65,7 @@ function boxFaces(x, z, w, d, y0, y1, bid, style = 2, rgb = 0xc8c0b4) {
 }
 
 /** Packs synthetic sections into a 3-band release tile. */
-function writeSyntheticTile(dir, key, sectionSpecs) {
+function writeSyntheticTile(dir, key, sectionSpecs, { deltaBand1 = true } = {}) {
   const recs = []
   for (let band = 0; band < 3; band++) {
     const sections = [], chunks = []
@@ -93,7 +94,7 @@ function writeSyntheticTile(dir, key, sectionSpecs) {
     const flat = new Uint32Array(start * 5)
     let at = 0
     for (const c of chunks) { flat.set(c, at); at += c.length }
-    const body = packFaces({ version: 1, sections, styles: STYLES, sun: null, grouped: true }, new Uint8Array(flat.buffer), band === 1)
+    const body = packFaces({ version: 1, sections, styles: STYLES, sun: null, grouped: true }, new Uint8Array(flat.buffer), deltaBand1 && band === 1)
     const rel = `far/${band}/${key}.far`
     mkdirSync(dirname(join(dir, rel)), { recursive: true })
     writeFileSync(join(dir, rel), body)
@@ -156,7 +157,7 @@ async function verifyBake(label, housesInput, releaseDir, outDir, step = 8) {
           const expected = measure(w, s, s.start)
           if (!expected || !isDeepStrictEqual(expected, { runs: s.runs, lo: s.lo, hi: s.hi })) badHeaders++
         }
-        if (s.layer === 'house') {
+        if (s.layer === 'house' || s.layer === 'house-far') {
           for (let f = 0; f < s.count; f++) {
             const o = f * 5
             const hi = w[o + 4] - HOUSE_FACE_ID
@@ -394,7 +395,7 @@ if (cliHouses && cliRelease) {
           ...barkFaces, ...leafyFaces, ...pierFaces,       // non-buildings -> MUST STAY!
         ]),
       },
-    ])
+    ], { deltaBand1: false })
     const cTile1 = writeSyntheticTile(cityRelDir, '1_0', [
       {
         layer: 'ground', pos: [5000, 0, 0], cell: 20,
@@ -408,7 +409,7 @@ if (cliHouses && cliRelease) {
           ...coitFaces,                                    // special=1 Coit landmark -> MUST STAY!
         ]),
       },
-    ])
+    ], { deltaBand1: false })
     const cTile2 = writeSyntheticTile(cityRelDir, '2_0', [
       {
         layer: 'ground', pos: [10000, 0, 0], cell: 20,
@@ -421,7 +422,7 @@ if (cliHouses && cliRelease) {
           ...boxFaces(300, 300, 20, 20, 10, 180, 777, 2), // unreplaced ordinary surveyed building -> MUST GO!
         ]),
       },
-    ])
+    ], { deltaBand1: false })
     const cityFarListing = {
       version: 1, size: SIZE, bands: BANDS, lods: [16, 8, 4, 2, 1, 0.5, 0.25],
       ground: ['0_0', '1_0', '2_0'],
@@ -440,10 +441,50 @@ if (cliHouses && cliRelease) {
     })
 
     // Check A: Zero ordinary surveyed building faces left across all 3 tiles; landmarks & non-buildings preserved!
+    // Also count baseline tree faces per tile/band before baking, and tall-building near glass share for night checks.
+    const isTreeFace = (layer, rgb, style) => layer.includes('crown') || rgb === 0x544230 || (style === 0 && (rgb === 0x2e4a24 || rgb === 0x3e622e))
+    const oldTreesByTileBand = new Map()
+    for (const tk of ['0_0', '1_0', '2_0']) {
+      for (let band = 0; band < 3; band++) {
+        const rec = cityFarListing.tiles[tk]?.[band]
+        if (!rec) continue
+        const dec = readFaces(readFileSync(join(cityRelDir, rec.path)))
+        let tc = 0
+        for (const s of dec.head.sections) {
+          const w = dec.words.subarray(s.start * 5, (s.start + s.count) * 5)
+          for (let f = 0; f < s.count; f++) {
+            const w3 = w[f * 5 + 3]
+            if (isTreeFace(s.layer, w3 & 0xffffff, w3 >>> 24)) tc++
+          }
+        }
+        oldTreesByTileBand.set(`${tk}/${band}`, tc)
+      }
+    }
+    const cityCore = openCore(wasmPath)
+    give(cityCore, Buffer.concat([placeRulesBin(undefined), readFileSync(cityHsePath)]), cityCore.world_rules_load, 'city-near')
+    const tallSort = cityCore.whole_house(1, 0)
+    const tallReach = [0, 1, 2, 3, 4, 5].map((w) => cityCore.hero_reach(tallSort, w))
+    const tallLow = [0, 1, 2].map((a) => Math.floor(tallReach[a] / 0.2))
+    const tallN = [0, 1, 2].map((a) => Math.min(1023, Math.ceil(tallReach[a + 3] / 0.2) - tallLow[a]))
+    const tallWords = cityCore.hero_faces(tallSort, 2, ...tallLow, ...tallN)
+    const tallTwo = new Uint32Array(cityCore.memory.buffer, cityCore.hero_faces_at(), tallWords)
+    let nearTallWall = 0, nearTallLitGlass = 0
+    for (let i = 0; i < tallWords; i += 2) {
+      const b = tallTwo[i + 1], len = b & 255, axis = (b >>> 8) & 3, kind = b >>> 16
+      if (axis === 1) continue
+      nearTallWall += len
+      if ((kind & 15) === 11 && (kind & 128) === 0) nearTallLitGlass += len
+    }
+    const nearTallGlassShare = nearTallWall > 0 ? nearTallLitGlass / nearTallWall : 0
+
     const keptBids = new Set()
     let straySurveyedFaces = 0, keptSolid = 0, keptGround = 0, keptHero = 0, keptCrown = 0
     let keptBark = 0, keptLeafy = 0, keptPier = 0, badCityHeaders = 0
-    let lowHouseWallWindows = 0, lowHouseRoofs = 0, lowHouseBand2 = 0
+    let lowHouseWallWindows = 0, lowHouseRoofs = 0, lowHouseBand2 = 0, lowHouseFullNightLayer = 0
+    let forcedDeltaCount = 0, lostTreeBands = 0
+    let tallB0WallArea = 0, tallB0LitArea = 0, tallB0OccludingDark = 0, tallB0FullNight = 0
+    let tallB1WallArea = 0, tallB1LitArea = 0
+    const tallFaceId = HOUSE_FACE_ID + 1
     for (const tk of ['0_0', '1_0', '2_0']) {
       for (let band = 0; band < 3; band++) {
         const rec = run1.listing.tiles[tk]?.[band]
@@ -452,6 +493,8 @@ if (cliHouses && cliRelease) {
         const bytes = readFileSync(existsSync(p1) ? p1 : join(cityRelDir, rec.path))
         if (sha(bytes) !== rec.sha256 || bytes.length !== rec.bytes) badCityHeaders++
         const dec = readFaces(bytes)
+        if (dec.head.delta) forcedDeltaCount++
+        let bandTrees = 0
         for (const s of dec.head.sections) {
           const w = dec.words.subarray(s.start * 5, (s.start + s.count) * 5)
           if (s.layer !== 'hero' && !s.layer.startsWith('ground') && !s.layer.includes('crown')) {
@@ -460,16 +503,40 @@ if (cliHouses && cliRelease) {
           }
           if (s.layer === 'ground') { keptGround += s.count; continue }
           if (s.layer === 'hero') { keptHero += s.count; continue }
-          if (s.layer === 'far-crown0') { keptCrown += s.count; continue }
+          if (s.layer === 'far-crown0') { keptCrown += s.count; bandTrees += s.count; continue }
           if (s.layer === 'solid') { keptSolid += s.count; continue }
-          if (s.layer === 'house') {
-            if (s.cell === 10) {
+          if (s.layer === 'house' || s.layer === 'house-far') {
+            if (s.cell === LOW_CELL) {
               if (band === 2) lowHouseBand2 += s.count
               for (let f = 0; f < s.count; f++) {
                 const axis = (w[f * 5 + 2] >>> 10) & 3
                 const style = w[f * 5 + 3] >>> 24
                 if (axis === 0 && style === 0) lowHouseRoofs++
-                if (axis !== 0 && style >= 1 && style <= 3) lowHouseWallWindows++
+                if (axis !== 0 && style >= 1 && style <= 3) {
+                  lowHouseWallWindows++
+                  if (s.layer === 'house-far') lowHouseFullNightLayer++
+                }
+              }
+            } else {
+              for (let f = 0; f < s.count; f++) {
+                const o = f * 5
+                if (w[o + 4] !== tallFaceId) continue
+                const w0 = w[o], w1 = w[o + 1], w2 = w[o + 2], w3 = w[o + 3]
+                const axis = (w2 >>> 10) & 3
+                if (axis === 0) continue
+                const lu = w0 >>> 22, lw = w2 & 0x3ff, y0 = w1 & 0xffff, y1 = w1 >>> 16
+                const area = (axis === 1 ? lw : lu) * s.cell * 0.1 * (y1 - y0) * 0.1
+                const st = w3 >>> 24
+                const isLit = (st > 0 && st < 12) || st === 15 || (s.layer === 'house' && st === 12)
+                if (band === 0) {
+                  tallB0WallArea += area
+                  if (isLit) tallB0LitArea += area
+                  if (s.cell === 8 && st === 0) tallB0OccludingDark += area
+                  if (isLit && s.layer === 'house-far') tallB0FullNight += area
+                } else if (band === 1) {
+                  tallB1WallArea += area
+                  if (isLit) tallB1LitArea += area
+                }
               }
             }
             continue
@@ -478,6 +545,8 @@ if (cliHouses && cliRelease) {
             const o = f * 5
             const bid = w[o + 4] & NUMBER
             const rgb = w[o + 3] & 0xffffff
+            const style = w[o + 3] >>> 24
+            if (isTreeFace(s.layer, rgb, style)) bandTrees++
             if (bid > 0) {
               keptBids.add(bid)
               if (bid !== 4243 && bid !== 374756) straySurveyedFaces++
@@ -486,13 +555,21 @@ if (cliHouses && cliRelease) {
             else if (rgb === 0xbebab2) keptPier++
           }
         }
+        if (bandTrees < (oldTreesByTileBand.get(`${tk}/${band}`) ?? 0)) lostTreeBands++
       }
     }
+    const tallB0LitShare = tallB0WallArea > 0 ? tallB0LitArea / tallB0WallArea : 0
+    const tallB1LitShare = tallB1WallArea > 0 ? tallB1LitArea / tallB1WallArea : 0
     check(badCityHeaders === 0, 'whole-city 3-tile: every modified band has valid digest and honest measure() headers')
     check(straySurveyedFaces === 0 && keptSolid === 0, `whole-city 3-tile: zero ordinary surveyed building or solid faces remain (stray=${straySurveyedFaces}, solid=${keptSolid})`)
     check(keptBids.has(4243) && keptBids.has(374756) && keptBids.size === 2, `whole-city 3-tile: only surveySkin (4243) and special (374756) landmarks kept (keptBids=${JSON.stringify([...keptBids])})`)
     check(keptGround > 0 && keptHero > 0 && keptCrown > 0 && keptBark > 0 && keptLeafy > 0 && keptPier > 0, 'whole-city 3-tile: ground, hero, crown, bark, leafy, and pier faces preserved')
-    check(lowHouseRoofs > 0 && lowHouseWallWindows > 0 && lowHouseBand2 === 0, `whole-city 3-tile: low houses have coloured roofs (${lowHouseRoofs}), procedural window walls (${lowHouseWallWindows}), and zero band-2 flicker faces (${lowHouseBand2})`)
+    check(lostTreeBands === 0 && forcedDeltaCount === 0, `whole-city 3-tile: tree face counts preserved per tile band (lost=${lostTreeBands}) and non-delta release layout preserved (forcedDelta=${forcedDeltaCount})`)
+    check(lowHouseRoofs > 0 && lowHouseWallWindows > 0 && lowHouseFullNightLayer === lowHouseWallWindows && lowHouseBand2 === 0, `whole-city 3-tile: low houses have coloured roofs (${lowHouseRoofs}), full-night procedural windows (${lowHouseFullNightLayer}/${lowHouseWallWindows}), and zero band-2 flicker faces (${lowHouseBand2})`)
+    check(
+      nearTallGlassShare > 0.02 && tallB0WallArea > 0 && tallB0OccludingDark === 0 && tallB0LitShare >= 0.9 && tallB0FullNight >= tallB0LitArea * 0.9 && tallB1WallArea > 0 && tallB1LitShare >= nearTallGlassShare * 0.75,
+      `whole-city 3-tile: tall building night windows lit in band 0 (${(tallB0LitShare * 100).toFixed(1)}%, occludingDark=${tallB0OccludingDark.toFixed(0)} m2) and band 1 (${(tallB1LitShare * 100).toFixed(1)}% vs near ${(nearTallGlassShare * 100).toFixed(1)}%)`,
+    )
 
     // Check B: 1-worker vs 2-worker byte-for-byte determinism across far.json and all .far files!
     const far1 = readFileSync(join(cityOut1, 'far.json'))

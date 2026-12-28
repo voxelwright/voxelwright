@@ -144,7 +144,7 @@ function bakePartial({ hseBytes, releaseDir, far, tiles0, out, step, wasmPath, q
         if (far.tiles[tk]) touched.add(tk)
       }
     }
-    list.push({ index: i, origIndex: i, key, sort, x, y, z, turn, cos, sin, wide, deep, reach, box, wx0, wz0, wx1, wz1, tiles: [...touched].sort() })
+    list.push({ index: i, origIndex: i, key, sort, x, y, z, turn, cos, sin, wide, deep, reach, box, wx0, wz0, wx1, wz1, tiles: [...touched].sort(), styleByte: hseBytes[8 + i * HOUSE_BYTES + 28] })
     for (let bx = Math.floor((Math.min(wx0, box[0]) - 60) / BUCKET); bx <= Math.floor((Math.max(wx1, box[2]) + 60) / BUCKET); bx++) {
       for (let bz = Math.floor((Math.min(wz0, box[1]) - 60) / BUCKET); bz <= Math.floor((Math.max(wz1, box[3]) + 60) / BUCKET); bz++) {
         const bk = `${bx}_${bz}`

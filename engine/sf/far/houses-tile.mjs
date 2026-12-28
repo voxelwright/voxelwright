@@ -23,14 +23,14 @@ export const TALL_DETAIL_M = 24
 export const BESIDE = 40
 /** Seam margin (10 cm cells) around a tile so neighbouring houses cancel party walls and overhangs seamlessly. */
 export const TILE_MARGIN = 250
-/** Low-house 2.5D heightfield cell size (10 cm cells = 1.0 m) and vertical quantization (1.0 m). */
-const LOW_CELL = 10
-const LOW_YQ = 10
-/** Low-house sampling step passed to `core.hero_faces` (1.2 m). */
-const LOW_SAMPLE_STEP = 12
-/** Global angle bucket size (degrees) dividing 90 degrees into 20 exact bins (0 deg and 45 deg exact; 85.5 deg centers SF grid). */
-const ANGLE_STEP = 4.5
-const ANGLE_BINS = 20
+/** Low-house 2.5D heightfield cell size (10 cm cells = 2.0 m) and vertical quantization (2.0 m). */
+export const LOW_CELL = 20
+const LOW_YQ = 20
+/** Low-house sampling step passed to `core.hero_faces` (1.6 m). */
+const LOW_SAMPLE_STEP = 16
+/** Global angle bucket size (degrees) dividing 90 degrees into 16 exact bins (0, 45, and 84.375 deg match SF street grids). */
+const ANGLE_STEP = 5.625
+const ANGLE_BINS = 16
 
 const GLASS = 11
 const LAMP = 15
@@ -158,14 +158,18 @@ function packMergedFace(out, offset, f, step, id, rgbStyle) {
 }
 
 /**
- * Packs a Band 0 solid backing shell inset inward by 20 cm (`backCell = 2`) so it sits strictly behind detailed `step`
- * faces (zero z-fighting, Early-Z skips shading it) while keeping punched-window towers 100% solid past 1.5 km.
+ * Packs a Band 0 solid backing shell inset inward by 20 cm (`backCell = 2`, falling back to 4/step on >200 m blocks)
+ * so it sits strictly behind detailed `step` faces (zero z-fighting, Early-Z skips shading it) while keeping tall
+ * towers 100% watertight, stepped, and night-lit with procedural windows (`layer: 'house-far'`) past 1.5 km.
  */
 function buildBackingFaces(two, nu, ny, nw, step, id, wallRgb, roofRgb, wallStyle) {
-  const backCell = 2
-  if (step % backCell !== 0) return null
+  let backCell = 2
+  if (step % backCell !== 0 || nu * (step / backCell) > 1020 || nw * (step / backCell) > 1020) {
+    backCell = 4
+    if (step % backCell !== 0 || nu * (step / backCell) > 1020 || nw * (step / backCell) > 1020) backCell = step
+  }
   const mul = step / backCell
-  if (nu * mul > 1020 || nw * mul > 1020) return null
+  const inset = mul >= 2 ? 1 : 0
   const shell = mergeHouseFaces2D(two, nu, ny, nw, { uniform: true })
   const wallWord = ((wallRgb[0] << 16) | (wallRgb[1] << 8) | wallRgb[2] | (wallStyle << 24)) >>> 0
   const roofWord = ((roofRgb[0] << 16) | (roofRgb[1] << 8) | roofRgb[2]) >>> 0
@@ -174,27 +178,27 @@ function buildBackingFaces(two, nu, ny, nw, step, id, wallRgb, roofRgb, wallStyl
     const { axis, side, slice, c, r, w, h } = f
     let x, z, lu, lw, y0, y1, farAxis, rgbStyle
     if (axis === 1) {
-      lu = w * mul - 2; lw = h * mul - 2
+      lu = w * mul - inset * 2; lw = h * mul - inset * 2
       if (lu <= 0 || lw <= 0) continue
-      x = c * mul + 1; z = r * mul + 1
-      y0 = y1 = Math.max(0, (slice + 1) * step - backCell)
+      x = c * mul + inset; z = r * mul + inset
+      y0 = y1 = Math.max(0, (slice + 1) * step - backCell * inset)
       farAxis = 0; rgbStyle = roofWord
     } else if (axis === 2) {
-      lu = w * mul - 2
+      lu = w * mul - inset * 2
       if (lu <= 0) continue
-      x = c * mul + 1
-      z = side ? slice * mul + (mul - 2) : slice * mul + 1
+      x = c * mul + inset
+      z = side ? slice * mul + (mul - 1 - inset) : slice * mul + inset
       if (z < 0 || z > 2047) continue
       lw = 1; y0 = r * step; y1 = (r + h) * step
-      if (y1 - y0 > backCell * 2) { y0 += backCell; y1 -= backCell }
+      if (inset && y1 - y0 > backCell * 2) { y0 += backCell; y1 -= backCell }
       farAxis = 2; rgbStyle = wallWord
     } else {
-      lw = w * mul - 2
+      lw = w * mul - inset * 2
       if (lw <= 0) continue
-      x = side ? slice * mul + (mul - 2) : slice * mul + 1
+      x = side ? slice * mul + (mul - 1 - inset) : slice * mul + inset
       if (x < 0 || x > 2047) continue
-      z = c * mul + 1; lu = 1; y0 = r * step; y1 = (r + h) * step
-      if (y1 - y0 > backCell * 2) { y0 += backCell; y1 -= backCell }
+      z = c * mul + inset; lu = 1; y0 = r * step; y1 = (r + h) * step
+      if (inset && y1 - y0 > backCell * 2) { y0 += backCell; y1 -= backCell }
       farAxis = 1; rgbStyle = wallWord
     }
     const w0 = (x | (z << 11) | (lu << 22)) >>> 0
@@ -208,7 +212,7 @@ function buildBackingFaces(two, nu, ny, nw, step, id, wallRgb, roofRgb, wallStyl
 }
 
 /** Picks dominant non-glass wall colour, roof colour, and procedural Band-0 window style from merged faces. */
-function dominantFinish(merged, step, heightM) {
+function dominantFinish(merged, step, heightM, styleByte = 0) {
   const s = step / 10
   const wallArea = new Map(), roofArea = new Map()
   let glassArea = 0, totalWallArea = 0
@@ -234,8 +238,12 @@ function dominantFinish(merged, step, heightM) {
   const roofRgb = bestOf(roofArea, 14)
   const glassShare = totalWallArea > 0 ? glassArea / totalWallArea : 0
   let wallStyle = 0
-  if (glassShare > 0.05) {
-    wallStyle = glassShare > 0.65 ? 5 : heightM >= 35 ? 4 : heightM >= 18 ? 3 : heightM >= 10 ? 2 : 1
+  if (styleByte !== STYLE_WORKS || glassShare >= 0.02) {
+    if (glassShare > 0.55) wallStyle = 5
+    else if (heightM >= 35) wallStyle = 4
+    else if (heightM >= 18) wallStyle = 3
+    else if (heightM >= 10) wallStyle = 2
+    else if (glassShare > 0.02) wallStyle = 1
   }
   return { wallRgb, roofRgb, wallStyle }
 }
@@ -551,18 +559,52 @@ export function bakeTallHouse(core, house, step, onlyTileKey = null, precomputed
   const c0 = [round6(house.cos), 0, round6(house.sin)]
   const c2 = [round6(-house.sin), 0, round6(house.cos)]
   const faceId = HOUSE_FACE_ID + house.origIndex
-  const raw = new Uint32Array(merged.length * 5)
+  const rawList = []
+  const maxBand1Area = (BANDS[0] - 0.05) * (BANDS[0] - 0.05) // keep detailed faces strictly < 4.0 m (Band 1/2)
+  const emitDetailedFace = (f, rgbStyle) => {
+    const areaM2 = f.w * f.h * s * s
+    const style = rgbStyle >>> 24
+    if (style === FAR_LAMP || areaM2 < maxBand1Area || (f.w <= 1 && f.h <= 1)) {
+      const idx = rawList.length
+      rawList.length += 5
+      packMergedFace(rawList, idx, f, step, faceId, rgbStyle)
+      return
+    }
+    // Split large detailed faces along their longer dimension so Band 1 carries full `step` detail without
+    // polluting Band 0 (where the watertight `house-far` backing shell draws unoccluded procedural windows).
+    let nx = 1, ny = 1
+    while (Math.ceil(f.w / nx) * Math.ceil(f.h / ny) * s * s >= maxBand1Area) {
+      if (Math.ceil(f.w / nx) >= Math.ceil(f.h / ny) && nx < f.w) nx++
+      else if (ny < f.h) ny++
+      else if (nx < f.w) nx++
+      else break
+    }
+    for (let iy = 0; iy < ny; iy++) {
+      const r0 = f.r + Math.floor((iy * f.h) / ny)
+      const r1 = f.r + Math.floor(((iy + 1) * f.h) / ny)
+      if (r1 <= r0) continue
+      for (let ix = 0; ix < nx; ix++) {
+        const c0i = f.c + Math.floor((ix * f.w) / nx)
+        const c1i = f.c + Math.floor(((ix + 1) * f.w) / nx)
+        if (c1i <= c0i) continue
+        const idx = rawList.length
+        rawList.length += 5
+        packMergedFace(rawList, idx, { ...f, c: c0i, r: r0, w: c1i - c0i, h: r1 - r0 }, step, faceId, rgbStyle)
+      }
+    }
+  }
   for (let i = 0; i < merged.length; i++) {
     const f = merged[i]
     const [r, g, b] = kindRgb(f.kind)
     const style = kindStyle(f.kind)
     const rgbStyle = ((r << 16) | (g << 8) | b | (style << 24)) >>> 0
-    packMergedFace(raw, i * 5, f, step, faceId, rgbStyle)
+    emitDetailedFace(f, rgbStyle)
   }
+  const raw = new Uint32Array(rawList)
 
   const outSections = []
   const facesByBand = [0, 0, 0]
-  const addSectionWords = (words, count, cell) => {
+  const addSectionWords = (words, count, cell, layer) => {
     const byTileBand = new Map()
     for (let f = 0; f < count; f++) {
       const o = f * 5
@@ -592,14 +634,12 @@ export function bakeTallHouse(core, house, step, onlyTileKey = null, precomputed
         tileKey,
         band,
         houseIndex: house.origIndex,
-        frame: { layer: 'house', pos, cell, c0, c2, uw: [0, 0] },
+        frame: { layer, pos, cell, c0, c2, uw: [0, 0] },
         words: sorted,
         count: list.length,
       })
     }
   }
-
-  addSectionWords(raw, merged.length, step)
 
   let minIy = 1024, maxIy = -1
   for (let i = 0; i < two.length; i += 2) {
@@ -608,9 +648,10 @@ export function bakeTallHouse(core, house, step, onlyTileKey = null, precomputed
     if (iy > maxIy) maxIy = iy
   }
   const heightM = maxIy >= minIy ? (maxIy - minIy + 1) * s : Math.max(0, box[4] - Math.max(0, box[1]))
-  const { wallRgb, roofRgb, wallStyle } = dominantFinish(merged, step, heightM)
+  const { wallRgb, roofRgb, wallStyle } = dominantFinish(merged, step, heightM, house.styleByte ?? 0)
   const backing = buildBackingFaces(two, ...cells, step, faceId, wallRgb, roofRgb, wallStyle)
-  if (backing) addSectionWords(backing.words, backing.count, backing.cell)
+  if (backing) addSectionWords(backing.words, backing.count, backing.cell, 'house-far')
+  addSectionWords(raw, raw.length / 5, step, 'house')
 
   return { sections: outSections, facesByBand, heightM }
 }
@@ -705,10 +746,10 @@ function extractLowHouseColumnMap(house, two, low, s, nu, nw, actualH) {
   const wallStyle = (house.styleByte === STYLE_WORKS && glassA / Math.max(1, wallA) < 0.04)
     ? 0
     : actualH >= 18 ? 3 : actualH >= 11 ? 2 : 1
-  if (minBot === 32767) minBot = Math.max(0, Math.floor(house.y / LOW_YQ) * LOW_YQ)
-  else minBot = Math.max(0, minBot)
-  // Snap minor <= 1.0 m parapet/stair-bulkhead/bay roof variations to the house's dominant roof height while keeping
-  // multi-storey setbacks (>= 2 m) and tall gable peaks intact. Cuts low-house Band-0 fragmentation nearly in half.
+  if (minBot === 32767) minBot = Math.max(0, Math.floor(house.y / 40) * 40)
+  else minBot = Math.max(0, Math.floor(minBot / 40) * 40)
+  // Snap minor <= 2.0 m parapet/stair-bulkhead/dormer roof variations to the house's dominant roof height while keeping
+  // multi-storey setbacks (>= 3 m) intact. Cuts low-house Band-0 fragmentation sharply.
   const hist = new Map()
   let modeTop = -32768, modeCnt = 0
   for (let p = 0; p < topArr.length; p++) {
@@ -721,7 +762,7 @@ function extractLowHouseColumnMap(house, two, low, s, nu, nw, actualH) {
   if (modeTop !== -32768) {
     for (let p = 0; p < topArr.length; p++) {
       const t = topArr[p]
-      if (t !== -32768 && Math.abs(t - modeTop) <= LOW_YQ) topArr[p] = modeTop
+      if (t !== -32768 && Math.abs(t - modeTop) <= 20) topArr[p] = modeTop
     }
   }
   return {
@@ -801,8 +842,8 @@ function bakeLowBucketsForTile(tk, lowHouses) {
       const iw0 = Math.max(0, Math.floor(hw0)), iw1 = Math.min(W - 1, Math.ceil(hw1))
       const wallWord = (h.wallRgb | (h.wallStyle << 24)) >>> 0
       const roofWord = h.roofRgb >>> 0
-      // Compact 10-bit per-house night-window seed (1,024 distinct patterns per tile) compresses far better than 20-bit global IDs.
-      const fid = (HOUSE_FACE_ID + (h.origIndex & 0x3ff)) >>> 0
+      // Compact 4-bit per-house night-window seed (16 patterns x 4 orientations = 64 facade seeds); compresses cleanly in Brotli.
+      const fid = (HOUSE_FACE_ID + (h.origIndex & 15)) >>> 0
       for (let gw = iw0; gw <= iw1; gw++) {
         for (let gu = iu0; gu <= iu1; gu++) {
           const wx = posX + (c0x * (gu + 0.5) + c2x * (gw + 0.5)) * LOW_CELL
@@ -897,7 +938,7 @@ function bakeLowBucketsForTile(tk, lowHouses) {
               if (yTop2 !== yTop || yBot2 !== yBot) break
               const isSlope2 = nTop2 !== -32768 && idG[nr * U + c + len] === idG[p2] && (yTop2 - yBot2) <= LOW_YQ
               const col2 = isSlope2 ? roofG[p2] : wallG[p2]
-              if (col2 !== col || idG[p2] !== fid) break
+              if (col2 !== col) break
               len++
             }
             rawFaces.push(
@@ -934,7 +975,7 @@ function bakeLowBucketsForTile(tk, lowHouses) {
               if (yTop2 !== yTop || yBot2 !== yBot) break
               const isSlope2 = nTop2 !== -32768 && idG[(r + len) * U + nc] === idG[p2] && (yTop2 - yBot2) <= LOW_YQ
               const col2 = isSlope2 ? roofG[p2] : wallG[p2]
-              if (col2 !== col || idG[p2] !== fid) break
+              if (col2 !== col) break
               len++
             }
             rawFaces.push(
@@ -959,8 +1000,10 @@ function bakeLowBucketsForTile(tk, lowHouses) {
       const band = BANDS.findIndex((least) => sz >= least)
       perBand[band].push([f, sz, wayOf(rawFaces[o + 2])])
     }
+    // Use `layer: 'house-far'` so `far.ts` assigns `b.whole = 0` (release procedural-window night gain 2.4 -> 1.5 and
+    // daytime `farPane`/`farSliver`) while keeping generated low-house sections distinct from surveyed `layer: 'far'`.
     const frame = {
-      layer: 'house',
+      layer: 'house-far',
       pos: [round2(posX), 0, round2(posZ)],
       cell: LOW_CELL,
       c0: [round6(c0x), 0, round6(c0z)],
@@ -1309,8 +1352,9 @@ export function processWholeCityTile({
     const baseHead = oldHead
       ? { version: oldHead.version ?? 1, sections, styles, sun: oldHead.sun, grouped: true }
       : { version: 1, sections, styles, sun: null, grouped: true }
-    // Enable FAR1 delta encoding on Band 0 & Band 1 (`far-faces.ts` / `far-fetch.ts` decode `head.delta` on any band).
-    const delta = band <= 1
+    // Preserve the input release's delta layout (`false` on today's SF release) so tiles decode cleanly without
+    // requiring `page/brotli.wasm` (which `sf-overlay.mjs` does not serve).
+    const delta = Boolean(oldHead?.delta)
     const body = packFaces(baseHead, new Uint8Array(flat.buffer), delta)
     newBandFaces[band] += start
     newBandRawBytes[band] += body.length
