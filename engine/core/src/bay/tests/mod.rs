@@ -151,7 +151,7 @@ fn nothing_is_left_of_an_outline_beside_the_lot_of_the_whole_building_in_its_pla
     reset();
     STATE.with(|st| state_with_mut(&st.room, |b| *b = pack()));
     assert_eq!(load(), 1);
-    let clear = |lots: &[[crate::houses::record::LotLine; 4]]| STATE.with(|st| state_with_mut(&st.packs, |packs| {
+    let clear = |lots: &[Vec<crate::houses::record::LotLine>]| STATE.with(|st| state_with_mut(&st.packs, |packs| {
         let pack = &mut packs[0];
         pack.buildings[0].eave_med = i32::from(NONE);
         for (i, class) in pack.class.iter_mut().enumerate() {

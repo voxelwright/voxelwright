@@ -19,8 +19,10 @@ pub mod choices;
 mod common;
 mod edwardian;
 mod fittings;
+mod form;
 mod furniture;
 mod gable;
+mod general;
 mod garage_front;
 mod goods;
 mod lettering;
@@ -28,11 +30,13 @@ mod modern_flat;
 pub mod record;
 mod rooms;
 mod stucco_apartment;
+mod towers;
 pub mod tuning;
 mod victorian_flat;
 
 pub use choices::HouseChoices;
 pub(crate) use modern_flat::fits_measured_gable;
+pub use form::{Corner, Form, Look, Ring, Use, Volume, decode_prefix as decode_forms, encode as encode_forms};
 pub use record::{
     BayExtra, BayOverride, Cladding, EntryStyle, GroundPattern, HouseExtras, HouseStyle, HouseTrade, RoofExtra, RoofOverride, SideGround, Site,
     WindowExtra, WindowOverride,
@@ -81,6 +85,11 @@ pub const OCT: u8 = 7;
 pub const ARCH: u8 = 8;
 /// A half-ellipse projecting toward low `o` from `hi.o`, `p[0]` thick (0: solid). Used for curved bow bay windows.
 pub const BOW: u8 = 9;
+/// What lies inside ring `p[0]` of the house (`Ring`): all of it where `p[1]` is 0, a band that wide along its edge, or what
+/// is left inside such a band where it is less than 0. A wall, a floor or a deck of any outline, in one solid.
+pub const WITHIN: u8 = 10;
+/// The same ring under a roof that climbs from its edge by `p[1]` hundredths, no higher than its box.
+pub const HIP: u8 = 11;
 
 /// Which cell sizes a solid is drawn in: bit k is cells of `1 << k`.
 pub const NEAREST: u8 = 1;
@@ -92,6 +101,8 @@ pub const FINE: u8 = 1 << 7;
 /// Goods, furniture, joinery: boards, tins and air, whose cells are nowhere near as full as a wall's. A car breaks it by what
 /// it takes and weighs, however much of it there is (`bodies/breach.rs`).
 pub const LIGHT_BUILT: u8 = 1 << 6;
+/// A pane of a room that is lit of an evening or is not: each of a row, on each floor, by its own number.
+pub const ROOMLIT: u8 = 1 << 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Solid {
@@ -110,16 +121,24 @@ pub struct Solid {
 impl Solid {
     /// The heights it holds over a place in its part's frame.
     #[inline]
-    fn rows(&self, mut a: f32, o: f32) -> Option<(f32, f32)> {
+    fn rows(&self, a: f32, o: f32) -> Option<(f32, f32)> {
+        self.nth(a, o).map(|(lo, hi, _)| (lo, hi))
+    }
+
+    /// The same, and which of its row that is.
+    #[inline]
+    fn nth(&self, mut a: f32, o: f32) -> Option<(f32, f32, i32)> {
         let [a0, y0, o0] = self.lo.map(f32::from);
         let [a1, y1, o1] = self.hi.map(f32::from);
         if o < o0 || o >= o1 || a < a0 {
             return None;
         }
         let mut up = 0.0;
+        let mut n = 0;
         if self.count > 1 {
             let step = f32::from(self.step[0]);
             let i = ((a - a0) / step).floor().min(f32::from(self.count - 1));
+            n = i as i32;
             a -= i * step;
             up = i * f32::from(self.step[1]);
         }
@@ -175,7 +194,20 @@ impl Solid {
             }
             _ => (y0, y1),
         };
-        (lo < hi).then_some((lo + up, hi + up))
+        (lo < hi).then_some((lo + up, hi + up, n))
+    }
+
+    /// `rows` of a solid that takes its plan from a ring, `deep` inside its edge.
+    #[inline]
+    fn ringed(&self, deep: f32) -> Option<(f32, f32)> {
+        let [y0, y1, p] = [self.lo[1], self.hi[1], self.p[1]].map(f32::from);
+        if deep <= 0.0 {
+            return None;
+        }
+        if self.form == HIP {
+            return Some((y0, (y0 + deep * p * 0.01).min(y1)));
+        }
+        (p == 0.0 || if p > 0.0 { deep < p } else { deep >= -p }).then_some((y0, y1))
     }
 
     /// What it is in whole cells of 10 cm, which is what bodies meet: a pane thinner than that is as thick as one, or it
@@ -219,6 +251,9 @@ pub struct Part {
     count: u32,
     /// The cell sizes any of it is drawn in, and whether any is `FINE`.
     flags: u8,
+    /// The box round all of it but what is ringed, in its own frame: most columns a slanted wall's box holds are not at it.
+    lo: [i16; 3],
+    hi: [i16; 3],
 }
 
 /// Parts of a quarter cell that a place is kept to: turned by 45 degrees, few things stand on whole ones.
@@ -229,7 +264,12 @@ pub struct Place {
     part: u16,
     /// Eighths of a turn, and bit 3 where it is mirrored along `a`.
     turn: u8,
-    at: [i16; 3],
+    /// Which of the house's own ways its `a` runs, counted from 1, or 0 for an eighth of a turn.
+    way: u16,
+    /// How many of it stand one over the other, each `rise` quarter cells higher: a floor of a building of many.
+    up: u16,
+    rise: i16,
+    at: [i32; 3],
     /// What it reaches in the house's frame, quarter cells.
     lo: [i16; 3],
     hi: [i16; 3],
@@ -242,9 +282,12 @@ const EIGHTHS: [[f32; 2]; 8] = {
 
 impl Place {
     #[inline]
-    fn local(&self, a: f32, o: f32) -> (f32, f32) {
-        let [c, s] = EIGHTHS[usize::from(self.turn & 7)];
-        let (da, d_o) = (a - f32::from(self.at[0]) / PLACED, o - f32::from(self.at[2]) / PLACED);
+    fn local(&self, ways: &[[f32; 2]], a: f32, o: f32) -> (f32, f32) {
+        let [c, s] = match self.way {
+            0 => EIGHTHS[usize::from(self.turn & 7)],
+            n => ways.get(usize::from(n) - 1).copied().unwrap_or(EIGHTHS[0]),
+        };
+        let (da, d_o) = (a - self.at[0] as f32 / PLACED, o - self.at[2] as f32 / PLACED);
         let la = da * c + d_o * s;
         (if self.turn & 8 != 0 { -la } else { la }, d_o * c - da * s)
     }
@@ -269,6 +312,8 @@ pub struct Lattice {
     pub at: [f32; 2],
     /// Eighths of a turn from the house's own frame.
     pub turn: u8,
+    /// And that way itself.
+    pub way: [f32; 2],
     /// How far along its two ways it holds, and between which heights.
     pub a: [i16; 2],
     pub o: [i16; 2],
@@ -308,6 +353,15 @@ pub struct House {
     solids: Vec<Solid>,
     parts: Vec<Part>,
     places: Vec<Place>,
+    /// Outlines its solids are cut from, and the ways its walls run that are no eighth of a turn.
+    rings: Vec<Ring>,
+    ways: Vec<[f32; 2]>,
+    /// The ring it stands on, where its lot is no rectangle.
+    outline: Option<u16>,
+    /// By whom a room is lit of an evening.
+    seed: u32,
+    /// What its panes are coated with by day: a swatch of the palette, or 0 for clear glass.
+    pub glass: u8,
     /// Which places stand over each tile, in painting order: `held[starts[i]..starts[i + 1]]`.
     from: [i32; 2],
     wide: i32,
@@ -319,8 +373,8 @@ pub struct House {
     pub key: u64,
     /// Collision-free fitting registry key (`key` for single-wing buildings, salted per wing for multi-wing lots).
     pub fitting_key: u64,
-    /// Its lot's four sides, which its neighbours keep to as well.
-    pub lot_lines: Option<[record::LotLine; 4]>,
+    /// Its lot's sides, which its neighbours keep to as well.
+    pub lot_lines: Option<Vec<record::LotLine>>,
     /// Where `(a, o) = (0, 0)` is in its landmark's metres.
     pub origin: [f32; 2],
     /// The lot, and how far out over the street the house has cleared what was surveyed there.
@@ -379,6 +433,14 @@ impl House {
         self.parts.shrink_to_fit();
         self.places.shrink_to_fit();
         self.faces.shrink_to_fit();
+        self.rings.shrink_to_fit();
+        self.ways.shrink_to_fit();
+    }
+
+    /// How far inside its own outline a place is, quarter cells: less than 0 outside. None where its lot is a rectangle.
+    #[inline]
+    fn deep(&self, a: f32, o: f32) -> Option<f32> {
+        self.outline.and_then(|i| self.rings.get(usize::from(i))).map(|r| r.deep(a, o))
     }
 
     #[inline]
@@ -394,9 +456,11 @@ impl House {
         }
     }
 
-    /// Every solid that holds something over (a, o) between the heights `y`, in painting order.
+    /// Every solid that holds something over (a, o) between the heights `y`, in painting order: its kind, its flags and its
+    /// lower and upper side.
     #[inline]
-    fn each(&self, some: &[u16], (a, o): (f32, f32), y: [f32; 2], bit: u8, whole: bool, mut take: impl FnMut(&Solid, f32, f32)) {
+    fn each(&self, some: &[u16], (a, o): (f32, f32), y: [f32; 2], bit: u8, whole: bool, mut take: impl FnMut(Kind, u8, f32, f32)) {
+        let mut ring = (u16::MAX, 0.0f32);
         for &i in some {
             let Some(place) = self.places.get(usize::from(i)) else { continue };
             if a < f32::from(place.lo[0]) || a >= f32::from(place.hi[0]) || o < f32::from(place.lo[2]) || o >= f32::from(place.hi[2])
@@ -405,17 +469,57 @@ impl House {
                 continue;
             }
             let Some(part) = self.parts.get(usize::from(place.part)).filter(|p| p.flags & bit != 0) else { continue };
-            let (la, lo) = place.local(a, o);
-            let foot = f32::from(place.at[1]) / PLACED;
-            for solid in self.solids.get(part.first as usize..(part.first + part.count) as usize).unwrap_or(&[]) {
-                if solid.flags & bit == 0 {
-                    continue;
-                }
-                if let Some((from, to)) = if whole { solid.whole().rows(la, lo) } else { solid.rows(la, lo) } {
-                    take(solid, from + foot, to + foot);
+            let (la, lo) = place.local(&self.ways, a, o);
+            if la < f32::from(part.lo[0]) || la >= f32::from(part.hi[0]) || lo < f32::from(part.lo[2]) || lo >= f32::from(part.hi[2]) {
+                continue;
+            }
+            let foot = place.at[1] as f32 / PLACED;
+            // Which of those that stand one over the other come between the heights.
+            let rise = f32::from(place.rise);
+            let floors = if place.up > 1 {
+                let from = ((y[0] - foot - f32::from(part.hi[1])) / rise).floor().max(0.0) as i32;
+                let to = ((y[1] - foot - f32::from(part.lo[1])) / rise).ceil().min(f32::from(place.up) - 1.0) as i32;
+                from..to + 1
+            } else {
+                0..1
+            };
+            let solids = self.solids.get(part.first as usize..(part.first + part.count) as usize).unwrap_or(&[]);
+            for floor in floors {
+                let foot = foot + floor as f32 * rise;
+                for solid in solids {
+                    if solid.flags & bit == 0 {
+                        continue;
+                    }
+                    if solid.form >= WITHIN {
+                        let id = solid.p[0] as u16;
+                        if ring.0 != id {
+                            ring = (id, self.rings.get(usize::from(id)).map_or(-1.0, |r| r.deep(a, o)));
+                        }
+                        if let Some((from, to)) = solid.ringed(ring.1) {
+                            take(solid.kind, solid.flags, from + foot, to + foot);
+                        }
+                    } else if solid.flags & ROOMLIT != 0 {
+                        if let Some((from, to, n)) = if whole { solid.whole().nth(la, lo) } else { solid.nth(la, lo) } {
+                            take(self.lit(solid.kind, i, n, floor), solid.flags, from + foot, to + foot);
+                        }
+                    } else if let Some((from, to)) = if whole { solid.whole().rows(la, lo) } else { solid.rows(la, lo) } {
+                        take(solid.kind, solid.flags, from + foot, to + foot);
+                    }
                 }
             }
         }
+    }
+
+    /// A pane's own light: the codes past `kind` say how warm its room is of an evening (`bay::detail::window_glass`).
+    #[inline]
+    fn lit(&self, kind: Kind, place: u16, n: i32, floor: i32) -> Kind {
+        let roll = crate::hash::hash3(n, floor, i32::from(place), self.seed ^ 0x517C_C1B7);
+        // A tenant has a floor or a run of it: whole stretches are at work or have gone home.
+        let run = crate::hash::hash3(n / 6, floor, 77, self.seed) % 100;
+        if roll % 100 >= if run < 22 { 74 } else { 13 } {
+            return kind;
+        }
+        kind + (match (roll >> 8) % 100 { 0..28 => 1, 28..62 => 2, 62..82 => 3, 82..94 => 4, _ => 5 } << 8)
     }
 
     /// Its fittings as they hang in the world, with the house stood as `site` says.
@@ -445,10 +549,10 @@ impl House {
         let (mid, s) = (mid * Q, s * Q);
         let bit = level(s);
         let span = [mid + (rows.start as f32 - 1.0) * s, mid + (rows.end as f32 + 1.0) * s];
-        self.each(self.over(a, o), (a, o), span, bit, bit == NEAREST, |solid, lo, hi| {
+        self.each(self.over(a, o), (a, o), span, bit, bit == NEAREST, |kind, _, lo, hi| {
             let (from, to) = (row(lo, mid, s).max(rows.start as i32), row(hi, mid, s).min(rows.end.min(64) as i32));
             if from < to && let Some(cells) = out.get_mut(from as usize..to as usize) {
-                cells.fill(solid.kind);
+                cells.fill(kind);
             }
         });
         if !self.skins.is_empty() {
@@ -465,9 +569,9 @@ impl House {
         let (a, o) = self.at(u, w);
         let (mid, s) = (mid * Q, 0.1 * Q);
         let mut made = (0, 0);
-        self.each(self.over(a, o), (a, o), [mid - s, mid + s], NEAREST, true, |solid, lo, hi| {
+        self.each(self.over(a, o), (a, o), [mid - s, mid + s], NEAREST, true, |kind, flags, lo, hi| {
             if row(lo, mid, s) <= 0 && row(hi, mid, s) > 0 {
-                made = (solid.kind, solid.flags);
+                made = (kind, flags);
             }
         });
         if made.1 & LIGHT_BUILT != 0 { made.0 } else { 0 }
@@ -477,9 +581,9 @@ impl House {
         let (a, o) = self.at(u, w);
         let (mid, s) = (mid * Q, s * Q);
         let mut made = 0;
-        self.each(self.over(a, o), (a, o), [mid - s, mid + s], level(s), level(s) == NEAREST, |solid, lo, hi| {
+        self.each(self.over(a, o), (a, o), [mid - s, mid + s], level(s), level(s) == NEAREST, |kind, _, lo, hi| {
             if row(lo, mid, s) <= 0 && row(hi, mid, s) > 0 {
-                made = solid.kind;
+                made = kind;
             }
         });
         if made == 0 { 0 } else { self.worn(made, a, mid, o) }
@@ -520,6 +624,12 @@ impl House {
                     continue;
                 }
                 let Some(part) = self.parts.get(usize::from(p.part)).filter(|p| p.flags & bit != 0) else { continue };
+                if p.way != 0 {
+                    let ((la, lo), past) = (p.local(&self.ways, a, o), half * std::f32::consts::SQRT_2);
+                    if la + past < f32::from(part.lo[0]) || la - past > f32::from(part.hi[0]) || lo + past < f32::from(part.lo[2]) || lo - past > f32::from(part.hi[2]) {
+                        continue;
+                    }
+                }
                 any |= part.flags & FINE != 0;
                 near.push(i);
             }
@@ -536,11 +646,11 @@ impl House {
             let (x, z) = (((i % 4) as f32 - 1.5) * fine, ((i / 4) as f32 - 1.5) * fine);
             let (a, o) = (a + x * c + z * n, o + z * c - x * n);
             let mid = foot + fine * 0.5;
-            self.each(near, (a, o), [foot, foot + 64.0 * whole], bit, false, |solid, lo, hi| {
+            self.each(near, (a, o), [foot, foot + 64.0 * whole], bit, false, |kind, flags, lo, hi| {
                 let (from, to) = (row(lo, mid, fine).max(0), row(hi, mid, fine).min(256));
                 if from < to {
-                    column[from as usize..to as usize].fill(solid.kind);
-                    if solid.flags & FINE != 0 {
+                    column[from as usize..to as usize].fill(kind);
+                    if flags & FINE != 0 {
                         let (first, last) = (from as u32 / 4, (to as u32 - 1) / 4);
                         told |= (u64::MAX >> (63 - (last - first))) << first;
                     }
@@ -585,6 +695,9 @@ impl House {
     /// The top of the ground the house lays at a place of its lot, metres over its foot.
     pub fn dug(&self, u: f32, w: f32) -> Option<f32> {
         let (a, o) = self.at(u, w);
+        if self.deep(a, o).is_some_and(|d| d < 0.0) {
+            return None;
+        }
         self.digs.iter().find(|d| a >= f32::from(d.lo[0]) && a < f32::from(d.hi[0]) && o >= f32::from(d.lo[1]) && o < f32::from(d.hi[1])).map(|d| f32::from(d.y) / Q)
     }
 
@@ -592,7 +705,7 @@ impl House {
     /// Shaves raw hillside embankment mounds on recessed setbacks cleanly down to the building's street grade
     /// without ever raising lower sidewalks or cutting across party walls / sibling wing seams.
     pub fn apron_cap(&self, u: f32, w: f32) -> Option<f32> {
-        if self.apron_streets == 0 {
+        if self.apron_streets == 0 || self.outline.is_some() {
             return None;
         }
         let (a, o) = self.at(u, w);
@@ -641,6 +754,9 @@ impl House {
 
     pub fn in_lot(&self, u: f32, w: f32) -> bool {
         let (a, o) = self.at(u, w);
+        if let Some(deep) = self.deep(a, o) {
+            return deep >= 0.0;
+        }
         a >= 0.0 && o >= 0.0 && a < f32::from(self.lot[0]) && o < f32::from(self.lot[1])
     }
 
@@ -648,6 +764,9 @@ impl House {
     pub fn clears(&self, u: f32, w: f32) -> bool {
         let (a, o) = self.at(u, w);
         let [left, front, right, back] = self.clears.map(f32::from);
+        if let Some(deep) = self.deep(a, o) {
+            return deep >= -front;
+        }
         a >= -left && o >= -front && a < f32::from(self.lot[0]) + right && o < f32::from(self.lot[1]) + back
     }
 
@@ -665,7 +784,7 @@ impl House {
     pub fn grids(&self) -> impl Iterator<Item = Lattice> + '_ {
         let [u, w] = self.origin;
         let all = [0, 1, 2].map(|i| [self.lo[i] as i16, self.hi[i] as i16]);
-        let own = Lattice { at: [0.0; 2], turn: 0, a: all[0], o: all[2], y: all[1] };
+        let own = Lattice { at: [0.0; 2], turn: 0, way: [1.0, 0.0], a: all[0], o: all[2], y: all[1] };
         std::iter::once(own).chain(self.lattices.iter().copied()).map(move |l| Lattice { at: [l.at[0] / Q + u, l.at[1] / Q + w], ..l })
     }
 
@@ -680,6 +799,8 @@ impl House {
             + self.lamps.capacity() * size_of::<Lamp>()
             + self.lattices.capacity() * size_of::<Lattice>()
             + self.skins.capacity() * size_of::<Skin>()
+            + self.ways.capacity() * size_of::<[f32; 2]>()
+            + self.rings.iter().map(Ring::heap_bytes).sum::<usize>()
     }
 
     /// How many solids, parts and places it is told by.
@@ -718,12 +839,17 @@ pub(crate) fn fits_single_home(site: &Site) -> bool {
 
 /// The house a record tells, dispatched by its [`HouseStyle`].
 pub fn make(site: &Site) -> House {
+    if site.form.is_some() {
+        return general::house(site);
+    }
     match site.house_style() {
         HouseStyle::Edwardian => edwardian::house(site),
         HouseStyle::BrickCommercial => brick_commercial::house(site),
         HouseStyle::StuccoApartment => stucco_apartment::house(site),
         HouseStyle::VictorianFlat => victorian_flat::house(site),
         HouseStyle::ModernFlat => modern_flat::house(site),
+        // These have no plan of their own for a plain lot: it is an outline like any other.
+        _ => general::house(site),
     }
 }
 
@@ -733,5 +859,7 @@ pub(crate) fn shop_windows(site: &Site) -> Vec<[f32; 3]> {
     common::displays(&edwardian::plan_of(site), site, record::FRONT).iter().map(|d| [d.mid, d.w, d.sill - d.floor].map(f32::from)).collect()
 }
 
+#[cfg(test)]
+mod form_tests;
 #[cfg(test)]
 pub(crate) mod tests;

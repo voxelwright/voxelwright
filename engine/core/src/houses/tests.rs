@@ -170,8 +170,8 @@ fn what_hangs_over_the_pavement_is_no_cell() {
     let cloth: Vec<Kind> = h.fittings.iter().filter(|f| f.sort == Sort::Awning).flat_map(|f| [f.kinds[0], f.kinds[1]]).collect();
     // How far along an awning, over its top line and out from the wall a place is.
     let within = |f: &Fitting, [a, y, o]: [f32; 3]| {
-        let place = Place { part: 0, turn: (12 - f.turn) & 7, at: [f.at[0], 0.0, f.at[2]].map(|v| (v * PLACED) as i16), lo: [0; 3], hi: [0; 3] };
-        let (la, lo) = place.local(a, o);
+        let place = Place { part: 0, turn: (12 - f.turn) & 7, at: [f.at[0], 0.0, f.at[2]].map(|v| (v * PLACED) as i32), way: 0, up: 1, rise: 1, lo: [0; 3], hi: [0; 3] };
+        let (la, lo) = place.local(&[], a, o);
         [la.abs() - f32::from(f.size[0]) * 0.5, y - f.at[1], -lo - f32::from(f.size[2])]
     };
     let (mut soffit, mut out) = (0, [0; 64]);
@@ -454,7 +454,7 @@ fn house_fingerprint(h: &House) -> u64 {
     for p in &h.places {
         mix(&p.part.to_le_bytes());
         mix(&[p.turn]);
-        for v in p.at { mix(&v.to_le_bytes()); }
+        for v in p.at { mix(&(v as i16).to_le_bytes()); }
         for v in p.lo { mix(&v.to_le_bytes()); }
         for v in p.hi { mix(&v.to_le_bytes()); }
     }
@@ -588,8 +588,9 @@ fn hse1_roundtrip_all_styles_and_rejects_unknown_style_codes() {
     assert_eq!(prefix_sites, sites);
     assert_eq!(rest, b"ARC1\x00\x00\x00\x00");
 
-    // Unknown reserved style codes (`>= 5`) are cleanly rejected by `decode_prefix` / `decode`.
-    for bad in [5u8, 6, 42, 255] {
+    // Unknown reserved style codes are cleanly rejected by `decode_prefix` / `decode`.
+    let first = HouseStyle::ResidentialSlab as u8 + 1;
+    for bad in [first, first + 1, 42, 255] {
         let mut corrupt = record::encode(&sites[..1]);
         corrupt[8 + 28] = bad;
         assert!(record::decode_prefix(&corrupt).is_none(), "style={bad} must be rejected");
@@ -2007,7 +2008,7 @@ fn step2_garage_stoop_cladding_round_turret_and_sockets() {
     let has_stoop_proj = h_gs.places.iter().any(|pl| {
         let pt = &h_gs.parts[usize::from(pl.part)];
         let slice = &h_gs.solids[pt.first as usize..(pt.first + pt.count) as usize];
-        slice.iter().any(|s| pl.at[2] + s.lo[2] <= -30 && pl.at[1] <= 4)
+        slice.iter().any(|s| pl.at[2] + i32::from(s.lo[2]) <= -30 && pl.at[1] <= 4)
     });
     assert!(has_stoop_proj, "GarageStoop must project exterior stoop steps onto front apron");
     // Verify open walkable doorway air at stoop threshold (`y = 1.0..2.0 m` above street grade at door mid `w/2 = 4.5 m`, `o = 0.15 m`).
@@ -2180,7 +2181,7 @@ fn side_panels(h: &House) -> Vec<(i16, i16, i16)> {
         let part = h.parts[usize::from(p.part)];
         let cut = h.solids[part.first as usize..(part.first + part.count) as usize].get(1)?;
         (cut.kind == 0 && cut.lo[1] == 0 && matches!(cut.lo[2], -3 | -2) && cut.hi[2] == fittings::WALL + 1
-            && cut.hi[0] >= 44 && cut.hi[1] >= 72).then_some((p.at[2] / 8, p.at[1] / 8, cut.hi[0]))
+            && cut.hi[0] >= 44 && cut.hi[1] >= 72).then_some(((p.at[2] / 8) as i16, (p.at[1] / 8) as i16, cut.hi[0]))
     }).collect()
 }
 
@@ -2777,7 +2778,7 @@ fn sectional_fronts(h: &House) -> Vec<(i16, i16, i16)> {
         let solids = &h.solids[part.first as usize..(part.first + part.count) as usize];
         let cut = solids.get(1)?;
         (cut.kind == 0 && cut.lo[1..] == [0, -3] && cut.hi[1..] == [86, fittings::WALL + 1] && cut.hi[0] >= 38)
-            .then_some((p.at[0] / 8, p.at[1] / 8, cut.hi[0] * 2))
+            .then_some(((p.at[0] / 8) as i16, (p.at[1] / 8) as i16, cut.hi[0] * 2))
     }).collect()
 }
 
@@ -2959,7 +2960,7 @@ fn parking_room_keeps_a_supported_lane_past_the_open_hall_door() {
             let Some(c) = solids.get(1) else { continue };
             if p.at[2] == 0 && c.kind == 0 && c.lo[1] == 0 && matches!(c.lo[2], -3 | -2)
                 && c.hi[0] >= 38 && matches!(c.hi[1], 86 | 88) && c.hi[2] == fittings::WALL + 1 {
-                cuts.push((p.at[0] / 8, p.at[1] / 8, c.hi[0]));
+                cuts.push(((p.at[0] / 8) as i16, (p.at[1] / 8) as i16, c.hi[0]));
                 part.count = 2; // raise only the shutter, leaving surround and cut
             }
         }

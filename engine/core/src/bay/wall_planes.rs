@@ -169,7 +169,7 @@ fn grids(x: i32, z: i32) -> Vec<[f32; GRID]> {
             let mut of = Vec::new();
             crate::landmarks::house_grids(h.sort, |g| {
                 let (c, s) = (h.along[0], h.along[1]);
-                let (sin, cos) = (f32::from(g.turn) * std::f32::consts::FRAC_PI_4).sin_cos();
+                let [cos, sin] = g.way;
                 of.push([
                     (h.at[0] - x + REACH) as f32 + (g.at[0] * c - g.at[1] * s) * 10.0, (h.at[2] - z + REACH) as f32 + (g.at[0] * s + g.at[1] * c) * 10.0,
                     c * cos - s * sin, s * cos + c * sin,

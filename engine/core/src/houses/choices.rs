@@ -174,6 +174,7 @@ pub struct HouseChoices {
 impl HouseChoices {
     /// Resolves `site.house_style()` defaults together with all `HSE1` and `HSX2` overrides in one place.
     pub fn resolve(site: &Site) -> Self {
+        // (A style with no plan for a plain lot is planned by general.rs and asks none of this.)
         let style = site.house_style();
         let trade = site.house_trade();
         let ex = &site.extras;
@@ -183,7 +184,7 @@ impl HouseChoices {
             HouseStyle::Edwardian | HouseStyle::BrickCommercial => Cladding::Brick,
             HouseStyle::StuccoApartment => Cladding::Stucco,
             HouseStyle::VictorianFlat => Cladding::Clapboard,
-            HouseStyle::ModernFlat => Cladding::Concrete,
+            _ => Cladding::Concrete,
         };
         let cladding_kind = match ex.cladding_kind() {
             Cladding::Auto => default_cladding,
@@ -208,7 +209,7 @@ impl HouseChoices {
             match site.bay_override() {
                 BayOverride::StyleDefault => match style {
                     HouseStyle::Edwardian | HouseStyle::VictorianFlat => EffectiveBay::Canted,
-                    HouseStyle::BrickCommercial | HouseStyle::StuccoApartment | HouseStyle::ModernFlat => EffectiveBay::None,
+                    _ => EffectiveBay::None,
                 },
                 BayOverride::None => EffectiveBay::None,
                 BayOverride::Canted => EffectiveBay::Canted,
@@ -218,7 +219,7 @@ impl HouseChoices {
         let default_bay_cap = match style {
             HouseStyle::Edwardian | HouseStyle::BrickCommercial | HouseStyle::VictorianFlat => BayCapStyle::Cornice,
             HouseStyle::StuccoApartment => BayCapStyle::Parapet,
-            HouseStyle::ModernFlat => BayCapStyle::FlatCoping,
+            _ => BayCapStyle::FlatCoping,
         };
         let requested_extra = ex.roof_kind();
         let bay_cap = match requested_extra {
@@ -248,7 +249,7 @@ impl HouseChoices {
                 HouseStyle::BrickCommercial => EffectiveWin::RecessedSash,
                 HouseStyle::StuccoApartment => EffectiveWin::Grouped,
                 HouseStyle::VictorianFlat => EffectiveWin::VictorianSash,
-                HouseStyle::ModernFlat => EffectiveWin::Ribbon,
+                _ => EffectiveWin::Ribbon,
             },
             WindowOverride::Sash => match style {
                 HouseStyle::VictorianFlat => EffectiveWin::VictorianSash,
@@ -272,7 +273,7 @@ impl HouseChoices {
             HouseStyle::BrickCommercial => (32, RoofCrown::HeavyCornice, PartyCoping::ConcreteGrey(5), false),
             HouseStyle::StuccoApartment => (36, RoofCrown::SteppedParapet { step: 20 }, PartyCoping::ConcreteGrey(3), false),
             HouseStyle::VictorianFlat => (28, RoofCrown::Cornice { gabled_crest: true }, PartyCoping::ConcreteGrey(5), true),
-            HouseStyle::ModernFlat => (14, RoofCrown::FlatCoping, PartyCoping::Trim, false),
+            _ => (14, RoofCrown::FlatCoping, PartyCoping::Trim, false),
         };
         let (crown, party_coping, explicit_override) = match requested_extra {
             RoofExtra::GablePeak => (RoofCrown::GablePeak, default_party, true),
@@ -321,9 +322,9 @@ impl HouseChoices {
 
         // 6. Entry slot.
         let default_portal = match style {
-            HouseStyle::ModernFlat => EntryStyle::ModernSide,
             HouseStyle::StuccoApartment => EntryStyle::DecoPortal,
             HouseStyle::Edwardian | HouseStyle::BrickCommercial | HouseStyle::VictorianFlat => EntryStyle::Standard,
+            _ => EntryStyle::ModernSide,
         };
         let raw_portal = ex.entry_style_kind();
         let portal = match raw_portal {
@@ -339,16 +340,16 @@ impl HouseChoices {
         // 7. Trim & ornament slot.
         let podium_belt = match style {
             HouseStyle::BrickCommercial => PodiumBelt::HeavyMoulded,
-            HouseStyle::ModernFlat => PodiumBelt::Slim,
             HouseStyle::Edwardian => PodiumBelt::EdwardianBelt,
             HouseStyle::StuccoApartment => PodiumBelt::WaterTable { stoop_at_lobby: false },
             HouseStyle::VictorianFlat => PodiumBelt::WaterTable { stoop_at_lobby: true },
+            _ => PodiumBelt::Slim,
         };
         let stringcourse = match style {
             HouseStyle::Edwardian => Stringcourse::EveryUpperFloor { h: 6, out: 2 },
             HouseStyle::VictorianFlat => Stringcourse::EveryUpperFloor { h: 5, out: 3 },
             HouseStyle::BrickCommercial => Stringcourse::TopFloorOnly,
-            HouseStyle::StuccoApartment | HouseStyle::ModernFlat => Stringcourse::None,
+            _ => Stringcourse::None,
         };
         let trim = TrimSlot {
             podium_belt,

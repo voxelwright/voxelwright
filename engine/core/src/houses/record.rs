@@ -4,12 +4,15 @@
 //! 'HSE1'  u32 houses
 //! house   u64 the survey's outline it stands in for (`key`)
 //!         i32 corner x, corner z (cm)   i32 turn (millionths of a radian)   i32 foot (cells)
-//!         u16 width, depth (cm)   u8 style (0..=4)   u8 floors over the street storey (0..=10)
+//!         u16 width, depth (cm)   u8 style (0..=10)   u8 floors over the street storey (0..=10)
 //!         u8 sides on a street   u8 trade (0..=4)   u8 colours (255: by the seed)
 //!         u8 wall_ci (0: scheme, 1..=247: palette)   u8 eave_2dm (0: default, 20 cm steps)   u8 detail_flags
 //!         u32 seed   i16 × 4 × 9 the ground along each side, cm over the foot
 //! ```
 //! Sides are front, left, right, back; their heights run with `a` (front and back) or `o` (left and right).
+
+use super::form::{self, Form};
+use std::sync::Arc;
 
 /// Heights told along each side.
 pub const KNOTS: usize = 9;
@@ -499,10 +502,22 @@ pub enum HouseStyle {
     VictorianFlat = 3,
     /// Post-1945 midcentury/modern flat with flat concrete facade, low coping, wide ribbon windows, and ground garage + side entry.
     ModernFlat = 4,
+    /// 1905–1941 masonry block of offices or flats: a stone base, plain shaft of single windows, a rich crown, steps in it.
+    SteppedMasonry = 5,
+    /// 1946–1972 block or slab with its frame on show: a grid of concrete or stone, or bands of it between long windows.
+    PostwarGrid = 6,
+    /// 1963–1985 office tower of dark metal, stone or bronze glass: upright fins or flush dark skin over an open ground floor.
+    DarkOffice = 7,
+    /// 1978–1999 tower in light stone panels: cut corners and steps, square windows, a crown that is a shape.
+    PostmodernStone = 8,
+    /// 1996 to now: a skin of glass from the ground to the top.
+    GlassCurtain = 9,
+    /// A block of many flats: balconies in stacks, plain walls between them.
+    ResidentialSlab = 10,
 }
 
 impl HouseStyle {
-    /// All supported architectural styles in wire-code order (`0..=4`).
+    /// The styles that have a plan for a plain lot, in wire-code order (`0..=4`).
     pub const ALL: [Self; 5] = [
         Self::Edwardian,
         Self::BrickCommercial,
@@ -511,7 +526,7 @@ impl HouseStyle {
         Self::ModernFlat,
     ];
 
-    /// Converts a raw `HSE1` style byte into a typed [`HouseStyle`], rejecting unknown reserved codes (`> 4`).
+    /// Converts a raw `HSE1` style byte into a typed [`HouseStyle`], rejecting unknown reserved codes.
     #[inline]
     pub const fn from_u8(v: u8) -> Option<Self> {
         match v {
@@ -520,6 +535,12 @@ impl HouseStyle {
             2 => Some(Self::StuccoApartment),
             3 => Some(Self::VictorianFlat),
             4 => Some(Self::ModernFlat),
+            5 => Some(Self::SteppedMasonry),
+            6 => Some(Self::PostwarGrid),
+            7 => Some(Self::DarkOffice),
+            8 => Some(Self::PostmodernStone),
+            9 => Some(Self::GlassCurtain),
+            10 => Some(Self::ResidentialSlab),
             _ => None,
         }
     }
@@ -683,6 +704,22 @@ pub struct LotLine {
     pub street: bool,
 }
 
+/// How far inside a lot a place is, in cells; less than 0 outside.
+pub fn lot_depth(lines: &[LotLine], [x, z]: [f32; 2]) -> f32 {
+    let (mut near, mut within) = (f32::INFINITY, false);
+    for l in lines {
+        let ([dx, dz], [wx, wz]) = ([x - l.from[0], z - l.from[1]], l.way);
+        let t = (dx * wx + dz * wz).clamp(0.0, l.long);
+        near = near.min((dx - wx * t).hypot(dz - wz * t));
+        // Whether the line east of the place crosses this side.
+        let end = dz - wz * l.long;
+        if (dz >= 0.0) != (end >= 0.0) && dx < wx * dz / wz {
+            within = !within;
+        }
+    }
+    if within { near } else { -near }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Site {
     /// The survey's outline that this house stands in for.
@@ -712,6 +749,8 @@ pub struct Site {
     ground: [[i16; KNOTS]; 4],
     /// Optional extended architectural grammar from trailing `HSX1` section (all zeros when absent).
     pub extras: HouseExtras,
+    /// The outline and the masses of a building that is no plain lot (`HSV1`, form.rs).
+    pub form: Option<Arc<Form>>,
 }
 
 impl Site {
@@ -722,6 +761,7 @@ impl Site {
             key: 1, corner, turn, foot, width: 720, depth: 840, style: 0, floors: 3, streets: 0b11, trade: 0,
             scheme: 255, wall_ci: 0, eave_2dm: 0, detail_flags: 0, seed: 1909, ground: [[0; KNOTS]; 4],
             extras: HouseExtras::DEFAULT,
+            form: None,
         }
     }
 
@@ -814,19 +854,31 @@ impl Site {
         Self { streets, ground, extras: self.extras.mirrored(), ..self.clone() }
     }
 
-    /// The four sides of its lot in cells of the world, numbered as `FRONT` and the others are.
-    pub fn lot_lines(&self) -> [LotLine; 4] {
+    /// The sides of its lot in cells of the world: of a plain one four, numbered as `FRONT` and the others are.
+    pub fn lot_lines(&self) -> Vec<LotLine> {
         let (s, c) = (self.turn as f32 * 1e-6).sin_cos();
         let (along, back) = ([c, s], [-s, c]);
         let [wide, deep] = [self.width, self.depth].map(|v| f32::from(v) * 0.25);
         let at = |a: f32, o: f32| [0, 1].map(|i| self.corner[i] as f32 * 0.1 + along[i] * a + back[i] * o);
+        if let Some(outline) = self.form.as_ref().and_then(|f| f.rings.first()) {
+            let turned = |v: [f32; 2]| [0, 1].map(|i| along[i] * v[0] + back[i] * v[1]);
+            return outline.edges().iter().map(|e| LotLine {
+                from: at(e.from[0] * 0.25, e.from[1] * 0.25), way: turned(e.way), inward: turned(e.inward), long: e.long * 0.25, street: e.street,
+            }).collect();
+        }
         let line = |side: usize, from: [f32; 2], way: [f32; 2], inward: [f32; 2], long: f32| LotLine { from, way, inward, long, street: self.on_street(side) };
-        [
+        vec![
             line(FRONT, at(0.0, 0.0), along, back, wide),
             line(LEFT, at(0.0, 0.0), back, along, deep),
             line(RIGHT, at(wide, 0.0), back, along.map(|v| -v), deep),
             line(BACK, at(0.0, deep), along, back.map(|v| -v), wide),
         ]
+    }
+
+    /// The sides of a plain lot.
+    #[cfg(test)]
+    pub(crate) fn four_lines(&self) -> [LotLine; 4] {
+        self.lot_lines().try_into().expect("four sides")
     }
 
     pub fn on_street(&self, side: usize) -> bool {
@@ -926,9 +978,9 @@ impl Site {
             seed: i32_at(36)? as u32,
             ground,
             extras: HouseExtras::DEFAULT,
+            form: None,
         };
-        let sound = (112..=2400).contains(&site.width)
-            && (160..=3200).contains(&site.depth)
+        let sound = site.width >= 20 && site.depth >= 20
             && HouseStyle::from_u8(site.style).is_some()
             && site.floors <= MAX_FLOORS
             && site.streets <= 15
@@ -937,6 +989,27 @@ impl Site {
             && site.ground.iter().flatten().all(|v| (-1000..=3000).contains(v));
         sound.then_some(site)
     }
+
+    /// Whether its style can plan it: a plain lot has its sizes, and a form its own.
+    pub fn planned(&self) -> bool {
+        self.form.is_some() || (112..=2400).contains(&self.width) && (160..=3200).contains(&self.depth)
+    }
+}
+
+/// Gives the houses of a section their extras and forms, both of which may stand behind it. None where any of it is unsound.
+pub fn attach(sites: &mut [Site], extras: Option<Vec<HouseExtras>>, forms: Option<Vec<(usize, Form)>>) -> Option<()> {
+    if let Some(extras) = extras {
+        if extras.len() != sites.len() {
+            return None;
+        }
+        for (site, ex) in sites.iter_mut().zip(extras) {
+            site.extras = ex;
+        }
+    }
+    for (i, form) in forms.into_iter().flatten() {
+        sites.get_mut(i)?.form = Some(Arc::new(form));
+    }
+    sites.iter().all(Site::planned).then_some(())
 }
 
 pub fn starts(bytes: &[u8]) -> bool {
@@ -1011,9 +1084,20 @@ pub(crate) fn decode_with_records(bytes: &[u8]) -> Option<(Vec<Site>, &[[u8; HOU
     Some((sites, records, rest))
 }
 
-/// Every house of a section, or None where any of it is unsound.
+/// Every house of a section and what stands behind it, or None where any of it is unsound.
 pub fn decode(bytes: &[u8]) -> Option<Vec<Site>> {
-    decode_prefix(bytes).and_then(|(sites, rest)| rest.is_empty().then_some(sites))
+    let (mut sites, mut rest) = decode_prefix(bytes)?;
+    let (mut extras, mut forms) = (None, None);
+    if rest.starts_with(b"HSX") {
+        let (told, next) = decode_extras_prefix(rest)?;
+        (extras, rest) = (Some(told), next);
+    }
+    if rest.starts_with(b"HSV1") {
+        let (told, next) = form::decode_prefix(rest)?;
+        (forms, rest) = (Some(told), next);
+    }
+    attach(&mut sites, extras, forms)?;
+    rest.is_empty().then_some(sites)
 }
 
 /// One explicit corner per rules pack. Keep the source record verbatim since decoding

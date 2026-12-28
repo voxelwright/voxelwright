@@ -1,0 +1,161 @@
+//! The plan for any outline and any number of storeys (`general`), and the section its measures come in (`form`).
+
+use super::form::{self, Corner, Form, Look, Ring, Use, Volume};
+use super::fittings::DARK;
+use super::record::{HouseStyle, Site};
+use super::*;
+use crate::kinds::{GLASS, material};
+
+fn outline(at: &[[i16; 2]], blind: &[u16]) -> Vec<Corner> {
+    at.iter().enumerate().map(|(i, &at)| {
+        let blind = blind.get(i).copied().unwrap_or(0);
+        Corner { at, ground: (i as i16 % 3) * 20, blind, street: blind == 0 }
+    }).collect()
+}
+
+/// A lot no plan of the plain ones takes: its walls at five bearings, one of them a neighbour's.
+fn crooked() -> Vec<Corner> {
+    outline(&[[0, 0], [1200, 0], [1500, 300], [1500, 900], [700, 1300], [0, 900]], &[0, 0, 0, 0, 0, 300])
+}
+
+fn tower(style: HouseStyle, variant: u8) -> Site {
+    let mut site = super::tests::corner();
+    let rings = vec![
+        Ring::new(vec![crooked()]).unwrap(),
+        Ring::new(vec![outline(&[[200, 200], [1100, 200], [1300, 400], [1300, 800], [700, 1100], [200, 800]], &[])]).unwrap(),
+        Ring::new(vec![outline(&[[500, 400], [900, 400], [900, 700], [500, 700]], &[])]).unwrap(),
+    ];
+    let volumes = vec![
+        Volume { ring: 0, usage: Use::Rooms, top: 420 },
+        Volume { ring: 1, usage: Use::Rooms, top: 1310 },
+        Volume { ring: 2, usage: Use::Plant, top: 1360 },
+    ];
+    site.style = style as u8;
+    site.form = Form::new(Look { variant, ..Look::default() }, rings, volumes).map(Into::into);
+    assert!(site.form.is_some());
+    site
+}
+
+const STYLES: [HouseStyle; 6] = [
+    HouseStyle::SteppedMasonry, HouseStyle::PostwarGrid, HouseStyle::DarkOffice, HouseStyle::PostmodernStone, HouseStyle::GlassCurtain, HouseStyle::ResidentialSlab,
+];
+
+fn all() -> impl Iterator<Item = (HouseStyle, u8, Site)> {
+    STYLES.into_iter().flat_map(|style| (1..=3).map(move |v| (style, v, tower(style, v))))
+}
+
+#[test]
+fn a_form_comes_back_as_it_was_told_and_a_broken_one_not_at_all() {
+    let site = tower(HouseStyle::PostwarGrid, 2);
+    let one = site.form.as_ref().unwrap();
+    let mut yard = one.as_ref().clone();
+    let hole = outline(&[[600, 500], [600, 700], [800, 700], [800, 500]], &[]);
+    yard.rings[0] = Ring::new(vec![crooked(), hole]).unwrap();
+    yard.look = Look { storeys: 12, storey: 390, street: 610, bay: 250, glass: 141, frame: 9, accent: 30, variant: 2 };
+    let bytes = form::encode([(3u32, one.as_ref()), (9, &yard)].into_iter());
+    let mut long = bytes.clone();
+    long.extend_from_slice(b"ARC1");
+    let (back, rest) = form::decode_prefix(&long).unwrap();
+    assert_eq!(rest, b"ARC1");
+    assert_eq!(back, vec![(3, one.as_ref().clone()), (9, yard.clone())]);
+    for cut in 0..bytes.len() {
+        assert!(form::decode_prefix(&bytes[..cut]).is_none(), "cut at {cut}");
+    }
+    // Out of order: a house has one form.
+    assert!(form::decode_prefix(&form::encode([(9u32, one.as_ref()), (3, &yard)].into_iter())).is_none());
+    // A volume of a ring there is none of, and a use there is none of.
+    let n = bytes.len();
+    for (at, v) in [(n - 4, 7), (n - 3, 9)] {
+        let mut bad = bytes.clone();
+        bad[at] = v;
+        assert!(form::decode_prefix(&bad).is_none());
+    }
+}
+
+#[test]
+fn every_style_builds_on_a_crooked_lot_within_its_limits() {
+    for (style, variant, site) in all() {
+        let h = make(&site);
+        let [solids, parts, places] = h.counts();
+        assert!(places < 4096 && solids < 12_288 && h.heap_bytes() < 512 * 1024, "{style:?} {variant}: {solids} solids, {parts} parts, {places} places, {} bytes", h.heap_bytes());
+        assert!(h.glass != 0, "{style:?} {variant} has no glass of its own");
+        // Built up to its roof, and nowhere much past its walls.
+        let ring = Ring::new(vec![crooked()]).unwrap();
+        for (a, o) in (-200..1700).step_by(50).flat_map(|a| (-200..1500).step_by(50).map(move |o| (a as f32 + 3.0, o as f32 + 3.0))) {
+            let place = (a / Q + h.origin[0], o / Q + h.origin[1]);
+            let made = |y: f32, s: f32| h.kind_at(place, y, s) != 0;
+            let deep = ring.deep(a, o);
+            if deep < -90.0 {
+                assert!(!(0..60).any(|k| made(k as f32 * 2.0 + 0.9, 0.4)), "{style:?} {variant} hangs {deep} over at {a}, {o}");
+            }
+            if deep > 60.0 {
+                for s in [0.4, 0.8, 1.6] {
+                    assert!(made(20.0, s), "{style:?} {variant} is hollow in cells of {s} at {a}, {o}");
+                }
+            }
+        }
+    }
+}
+
+/// The rows of a wall as great cells have it, read a hair behind its face: `t` along the front side at height `y`.
+fn face(h: &House, t: f32, y: f32, s: f32) -> Kind {
+    h.kind_at((t / Q + h.origin[0], s * 0.5 + h.origin[1]), y, s)
+}
+
+fn is_window(k: Kind) -> bool {
+    material(k) == GLASS || k == DARK
+}
+
+/// A roof 80 cm thick had the dark behind the highest windows for a hem of boxes all round it.
+#[test]
+fn no_window_shows_through_a_roof() {
+    for (style, variant, site) in all() {
+        let h = make(&site);
+        let rings = &site.form.as_ref().unwrap().rings;
+        for s in [0.4f32, 0.8, 1.6] {
+            for (a, o) in (60..1500).step_by(23).flat_map(|a| (60..1300).step_by(29).map(move |o| (a as f32, o as f32))) {
+                // (A cell at a wall may be that wall's own window.)
+                if rings[0].deep(a, o) < s * Q * 1.5 || rings.iter().any(|r| r.deep(a, o).abs() < s * Q * 1.5) {
+                    continue;
+                }
+                let place = (a / Q + h.origin[0], o / Q + h.origin[1]);
+                // The first thing met from the sky.
+                let top = (0..(150.0 / s) as i32).rev().map(|k| h.kind_at(place, (k as f32 + 0.5) * s, s)).find(|&k| k != 0);
+                assert!(top.is_some_and(|k| !is_window(k)), "{style:?} {variant}: {top:?} on the roof in cells of {s} at {a}, {o}");
+            }
+        }
+    }
+}
+
+/// Thin uprights came out of great cells as a comb with teeth gone: every bay has its own, or none has.
+#[test]
+fn a_front_is_as_regular_from_afar_as_near() {
+    for (style, variant, site) in all() {
+        let h = make(&site);
+        for s in [0.4f32, 0.8] {
+            // Runs of what is no window along the front, at mid height of each cell row of two storeys.
+            let rows = (30.0 / s) as i32..(38.0 / s) as i32;
+            let best = rows.map(|k| {
+                let y = (k as f32 + 0.5) * s;
+                let cells: Vec<bool> = (0..(1200.0 / (s * Q)) as i32).map(|i| is_window(face(&h, (i as f32 + 0.5) * s * Q, y, s))).collect();
+                let panes = cells.iter().filter(|&&w| w).count();
+                (panes, cells)
+            }).max_by_key(|(n, _)| *n).unwrap().1;
+            let starts: Vec<usize> = (1..best.len()).filter(|&i| !best[i] && best[i - 1]).collect();
+            let gaps: Vec<usize> = starts.windows(2).map(|w| w[1] - w[0]).collect();
+            let (Some(&least), Some(&most)) = (gaps.iter().min(), gaps.iter().max()) else { continue };
+            // A bay is no whole number of cells, so one more or less; where windows go in pairs, two sorts of gap by turns.
+            let even = most - least <= 1 || gaps.windows(3).all(|w| w[0].abs_diff(w[2]) <= 1);
+            assert!(even, "{style:?} {variant} in cells of {s}: {gaps:?}");
+        }
+    }
+}
+
+#[test]
+fn a_ground_floor_behind_posts_tells_the_page_of_its_glass() {
+    let site = tower(HouseStyle::DarkOffice, 1);
+    let h = make(&site);
+    // (The front runs along `a` from 0: the glass is a walk's width in, and as true as the wall over it.)
+    let back = h.faces.iter().filter(|f| f.n[1] < -0.99 && f.from[1] > 80.0 && f.from[1] < 140.0 && f.y[0] < 40.0).count();
+    assert!(back > 2, "{back} of its fronts are known");
+}

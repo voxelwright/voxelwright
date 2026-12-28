@@ -610,7 +610,7 @@ fn front_station(b: &Builder, plan: &Plan, shop: Room, centre: i16) -> i16 {
         if place.at[2] != 0 || place.lo[1] > shop.y + 60 || place.hi[1] < shop.y + 60 {
             return None;
         }
-        let a = place.at[0] / PLACED as i16;
+        let a = (place.at[0] / PLACED as i32) as i16;
         let a = if b.is_mirrored() { plan.w - a } else { a };
         // Keep both sides of the chair accessible, including at a split pane.
         if a < shop.a[0] + 48 || a > shop.a[1] - 48 {

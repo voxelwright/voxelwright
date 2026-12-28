@@ -1149,7 +1149,7 @@ pub fn load() -> i32 {
 
 impl Pack {
     /// Keep native preflight, fresh packs and repeated survey copies in agreement.
-    pub(super) fn apply_placement(&mut self, lots: &[[crate::houses::record::LotLine; 4]]) {
+    pub(super) fn apply_placement(&mut self, lots: &[Vec<crate::houses::record::LotLine>]) {
         STATE.with(|st| {
             let rules = st.rules.borrow();
             self.apply_cleared_lots(&rules.cleared_lots);
@@ -1166,7 +1166,7 @@ impl Pack {
     }
 
     /// Shared by initial ingest and accepted changes of whole-building placement.
-    pub(super) fn apply_lots(&mut self, lots: &[[crate::houses::record::LotLine; 4]]) {
+    pub(super) fn apply_lots(&mut self, lots: &[Vec<crate::houses::record::LotLine>]) {
         // A building made whole from rules stands on its true lot, in the place of the outline the survey has of it (#2580),
         // and those beside it on the same line.
         let mut gone = Vec::new();

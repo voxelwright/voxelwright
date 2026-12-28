@@ -237,7 +237,7 @@ pub fn tunnels_count() -> usize {
 }
 
 /// Takes streamed place palette & facade override rules (`WRL1`) plus optional trailing sections
-/// (`HSE1`, `HSX1/2`, `HSU1`, `ARC1`, `TWR1`, `CRN1`, `BPL1`, `HTUN`) in the staging room (`room`). Returns total wall overrides loaded, or `-1` on invalid bytes.
+/// (`HSE1`, `HSX1/2`, `HSV1`, `HSU1`, `ARC1`, `TWR1`, `CRN1`, `BPL1`, `HTUN`) in the staging room (`room`). Returns total wall overrides loaded, or `-1` on invalid bytes.
 pub fn load_rules() -> i32 {
     let bytes = STATE.with(|st| std::mem::take(&mut *st.room.borrow_mut()));
     // Sections can follow WRL1 in any order. Resolve requests only after attaching all extras.
@@ -255,6 +255,7 @@ pub fn load_rules() -> i32 {
     let mut crowns = None;
     let mut plans = None;
     let mut seen_htun = false;
+    let mut forms_told = None;
     while !rest.is_empty() {
         let Some(magic) = rest.get(..4) else {
             return -1;
@@ -274,6 +275,11 @@ pub fn load_rules() -> i32 {
                 };
                 extras = Some(decoded);
                 seen_hsx = true;
+                rest = next;
+            }
+            b"HSV1" if forms_told.is_none() => {
+                let Some((decoded, next)) = crate::houses::decode_forms(rest) else { return -1 };
+                forms_told = Some(decoded);
                 rest = next;
             }
             b"HSU1" if shops.is_none() => {
@@ -317,16 +323,10 @@ pub fn load_rules() -> i32 {
             _ => return -1,
         }
     }
-    let mut has_explicit_plan = false;
-    if let Some(ex_list) = extras {
-        if ex_list.len() != sites.len() {
-            return -1;
-        }
-        for (site, ex) in sites.iter_mut().zip(ex_list) {
-            site.extras = ex;
-            has_explicit_plan |= ex.gable_rise_dm != 0 || ex.single_home;
-        }
+    if crate::houses::record::attach(&mut sites, extras, forms_told).is_none() {
+        return -1;
     }
+    let has_explicit_plan = sites.iter().any(|site| site.extras.gable_rise_dm != 0 || site.extras.single_home);
     // Validate explicit plans before replacing active rules, placements,
     // outline suppression or registered fittings.
     let fitted = if let Some(request) = shops {

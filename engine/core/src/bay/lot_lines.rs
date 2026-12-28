@@ -36,7 +36,7 @@ fn along_and_inward(line: &LotLine, v: &[i32; 3]) -> (f32, f32) {
 
 /// A street line can extend far down the block. An edge already flush with
 /// another lot along that extension must stay there, even if it needed no fit.
-fn opens_joint(a: &[i32; 3], ends: [&[i32; 3]; 2], pull: Point, lots: &[[LotLine; 4]]) -> bool {
+fn opens_joint(a: &[i32; 3], ends: [&[i32; 3]; 2], pull: Point, lots: &[Vec<LotLine>]) -> bool {
     lots.iter().flatten().filter(|side| !side.street).any(|side| {
         let (t, d) = along_and_inward(side, a);
         d.abs() <= 1.0 && (d - dot(pull, side.inward)).abs() > 1.0
@@ -49,7 +49,7 @@ fn opens_joint(a: &[i32; 3], ends: [&[i32; 3]; 2], pull: Point, lots: &[[LotLine
 
 /// Moves a neighbour's walls to one line of a lot beside it: back to a street's, or up to the side they share. Returns
 /// whether any moved.
-fn fit_line(verts: &mut [[i32; 3]], line: &LotLine, shop_lengths: Option<&[f32]>, lots: &[[LotLine; 4]]) -> bool {
+fn fit_line(verts: &mut [[i32; 3]], line: &LotLine, shop_lengths: Option<&[f32]>, lots: &[Vec<LotLine>]) -> bool {
     let at = |v: &[i32; 3]| along_and_inward(line, v);
     let beside = |v: &[i32; 3]| {
         let (t, off) = at(v);
@@ -307,7 +307,7 @@ impl Pack {
     /// The survey traced buildings with their cornices and bays, a metre and more over their lots, and the wall between two
     /// of them to a metre. Beside a building that stands on its true lot that shows as a blank wall over the pavement and as
     /// a slot between the two: its neighbours go back to the same line and up to the same side.
-    pub(super) fn line_up(&mut self, lots: &[[LotLine; 4]]) {
+    pub(super) fn line_up(&mut self, lots: &[Vec<LotLine>]) {
         if lots.is_empty() {
             return;
         }
@@ -340,9 +340,9 @@ impl Pack {
 
     /// Takes away what the survey has of building `i`, that a whole one stands in for: the half-metre cells of it that are
     /// neither on a whole building's lot nor another's. One of them left behind is a post as high as its roof.
-    pub(super) fn clear_outline(&mut self, i: usize, lots: &[[LotLine; 4]]) {
+    pub(super) fn clear_outline(&mut self, i: usize, lots: &[Vec<LotLine>]) {
         // (A cell on the lot's edge has a part outside it.)
-        let on_lot = |x: i32, z: i32| lots.iter().any(|lot| lot.iter().all(|l| dot(sub([x as f32 + 0.5, z as f32 + 0.5], l.from), l.inward) > 4.0));
+        let on_lot = |x: i32, z: i32| lots.iter().any(|lot| crate::houses::record::lot_depth(lot, [x as f32 + 0.5, z as f32 + 0.5]) > 4.0);
         let gone = &self.buildings[i];
         let was = self.verts[gone.first..gone.first + gone.count].to_vec();
         let near: Vec<&Building> = self.buildings.iter()
@@ -466,17 +466,17 @@ pub(super) struct ChangedLot {
 }
 
 impl ChangedLot {
-    fn new(key: u64, lines: [LotLine; 4]) -> Self {
+    fn new(key: u64, lines: Vec<LotLine>) -> Self {
         // A street needs a corner beside an endpoint before it can draw back
         // a longer wall. Other sides affect only the strip along the line.
         let pad = BESIDE + LAP;
-        let mut low = lines[0].from;
-        let mut high = low;
+        let mut low = [f32::INFINITY; 2];
+        let mut high = [f32::NEG_INFINITY; 2];
         for l in lines {
             for a in 0..2 {
                 let end = l.from[a] + l.way[a] * l.long;
-                low[a] = low[a].min(end);
-                high[a] = high[a].max(end);
+                low[a] = low[a].min(end).min(l.from[a]);
+                high[a] = high[a].max(end).max(l.from[a]);
             }
         }
         Self { key, low: low.map(|x| x - pad), high: high.map(|x| x + pad) }

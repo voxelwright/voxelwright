@@ -2025,21 +2025,27 @@ pub(crate) fn built_over(key: u64) -> bool {
     REGISTRY.with(|r| r.borrow().packs.values().any(|p| p.house.as_ref().is_some_and(|h| h.key == key)))
 }
 
-/// Survey identity and the four sides, independent of furniture and shop use.
-pub(crate) fn survey_lot(id: u32) -> Option<(u64, [crate::houses::record::LotLine; 4])> {
+/// Survey identity and the sides, independent of furniture and shop use.
+pub(crate) fn survey_lot(id: u32) -> Option<(u64, Vec<crate::houses::record::LotLine>)> {
     REGISTRY.with_borrow(|reg| {
         let h = reg.packs.get(&id)?.house.as_ref()?;
-        Some((h.key, h.lot_lines?))
+        Some((h.key, h.lot_lines.clone()?))
     })
 }
 
 /// Match hero placement on both tile load and refresh. IDs preserve file order among sibling wings.
-pub(crate) fn lot_lines() -> Vec<[crate::houses::record::LotLine; 4]> {
+pub(crate) fn lot_lines() -> Vec<Vec<crate::houses::record::LotLine>> {
     REGISTRY.with_borrow(|reg| {
         let mut houses: Vec<_> = reg.packs.values().filter_map(|p| Some((p.house.as_ref()?, p.id))).collect();
         houses.sort_unstable_by_key(|(h, id)| (h.key, *id));
-        houses.into_iter().filter_map(|(h, _)| h.lot_lines).collect()
+        houses.into_iter().filter_map(|(h, _)| h.lot_lines.clone()).collect()
     })
+}
+
+/// What a whole building's panes are coated with, a colour of the palette, or 0.
+pub fn glass_tint(id: u32) -> u8 {
+    if id < HOUSES { return 0; }
+    REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.house.as_ref()).map_or(0, |h| h.glass))
 }
 
 /// How wide and deep a whole building's lot is, cells.
