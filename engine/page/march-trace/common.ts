@@ -501,6 +501,98 @@ fn finer(ro: vec3f, rd: vec3f, hit: Hit) -> Fine {
   return r;
 }
 `
+/**
+ * `finer` for a look from the eye, which knows the brick it met the cell in (`leaf`): on through that brick, cell by cell,
+ * until it meets something or leaves it. A moulding is a row of cells that hold finer ones, mostly air: walked one by one,
+ * each with the whole tree read twice again (once to find its finer cells, once for the walk to go on), they were the
+ * dearest part of a street of houses.
+ */
+export const FINER_ON_WGSL = /* wgsl */ `
+// The cell it met something in, from the level's own corner.
+var<private> finerCell: vec3i;
+fn finerOn(ro: vec3f, rd: vec3f, hit: Hit, leaf: u32, leaves: vec2u) -> Fine {
+  let lv = g.level[hit.level];
+  var c = hit.cell - lv.cells;
+  let home = c >> vec3u(2u);
+  let q0 = (ro - lv.boxMin) * lv.scale;
+  let k = (1.0 / rd) / lv.scale;
+  let ahead = max(sign(rd), vec3f(0.0));
+  let toward = vec3i(sign(rd));
+  var out = ((vec3f(c) + ahead) - q0) * k;
+  let leafLo = pool[leaf];
+  let leafHi = pool[leaf + 1u];
+  var r: Fine;
+  r.kind = 0u;
+  r.t = hit.t;
+  r.n = hit.n;
+  for (var cells = 0u; cells < 10u; cells++) {
+    let cc = vec3u(c) & vec3u(3u);
+    let at = cc.x + 4u * cc.z + 16u * cc.y;
+    if (has(leafLo, leafHi, at)) {
+      let word = leafFineWord(leaf, at);
+      if (word == 0u) {
+        // A whole cell: what it met, but for leaves a mesh may stand for, which the walk asks about.
+        let whole = pagedKind(leaf, at);
+        if ((whole & 64u) == 0u) {
+          if ((whole & leaves.x) == leaves.y) { r.leave = r.t; r.side = r.n; return r; }
+          r.kind = whole;
+          break;
+        }
+      } else {
+        let block = leafFineBlock(word);
+        let side = select(4, 8, (word >> 31u) != 0u);
+        let fs = f32(side);
+        let words = u32(side * side * side) >> 5u;
+        var sub = clamp(vec3i(floor((q0 + rd * (r.t * lv.scale) - vec3f(c)) * fs)), vec3i(0), vec3i(side - 1));
+        if (abs(r.n.x) > 0.5) { sub.x = select(0, side - 1, r.n.x > 0.0); }
+        else if (abs(r.n.y) > 0.5) { sub.y = select(0, side - 1, r.n.y > 0.0); }
+        else if (abs(r.n.z) > 0.5) { sub.z = select(0, side - 1, r.n.z > 0.0); }
+        var next = ((vec3f(c) + (vec3f(sub) + ahead) / fs) - q0) * k;
+        let each = abs(k) / fs;
+        for (var j = 0; j < 24; j++) {
+          let bit = u32(sub.x + side * (sub.z + side * sub.y));
+          let row = pool[block + (bit >> 5u)];
+          if (((row >> (bit & 31u)) & 1u) != 0u) {
+            r.out = min(next.x, min(next.y, next.z));
+            let one = pool[block + words];
+            if ((one & UNIFORM) != 0u) {
+              r.kind = (one & 0xffffu) | 64u;
+            } else {
+              var i = countOneBits(row & ((1u << (bit & 31u)) - 1u));
+              for (var w = 0u; w < (bit >> 5u); w++) { i += countOneBits(pool[block + w]); }
+              r.kind = ((pool[block + words + 1u + (i >> 1u)] >> (16u * (i & 1u))) & 0xffffu) | 64u;
+            }
+            break;
+          }
+          if (next.x <= next.y && next.x <= next.z) {
+            r.t = next.x; next.x += each.x; sub.x += toward.x; r.n = vec3f(-f32(toward.x), 0.0, 0.0);
+          } else if (next.y <= next.z) {
+            r.t = next.y; next.y += each.y; sub.y += toward.y; r.n = vec3f(0.0, -f32(toward.y), 0.0);
+          } else {
+            r.t = next.z; next.z += each.z; sub.z += toward.z; r.n = vec3f(0.0, 0.0, -f32(toward.z));
+          }
+          if (any(sub < vec3i(0)) || any(sub >= vec3i(side))) { break; }
+          work++;
+        }
+        if (r.kind != 0u) { break; }
+      }
+    }
+    if (out.x <= out.y && out.x <= out.z) {
+      r.t = out.x; out.x += abs(k.x); c.x += toward.x; r.n = vec3f(-f32(toward.x), 0.0, 0.0);
+    } else if (out.y <= out.z) {
+      r.t = out.y; out.y += abs(k.y); c.y += toward.y; r.n = vec3f(0.0, -f32(toward.y), 0.0);
+    } else {
+      r.t = out.z; out.z += abs(k.z); c.z += toward.z; r.n = vec3f(0.0, 0.0, -f32(toward.z));
+    }
+    if (any((c >> vec3u(2u)) != home)) { break; }
+    work++;
+  }
+  finerCell = c;
+  r.leave = min(r.t + 0.002 / lv.scale, 0.5 * (r.t + max(min(out.x, min(out.y, out.z)), r.t)));
+  r.side = r.n;
+  return r;
+}
+`
 /** The fine-cell `refine` walk; `marchCall` is the march it steps on with past an empty fine cell. */
 const refineWgsl = (marchCall: string) => /* wgsl */ `${FINE_CELL_WGSL}fn refine(ro: vec3f, rd: vec3f, met: Hit, most: u32, wide: f32, spread: f32, rough: bool, eyed: bool) -> Hit {
   var hit = met;

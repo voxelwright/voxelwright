@@ -164,8 +164,8 @@ test('visCode and core WGSL obey single-exit Metal discipline, reserved-name hyg
   assert.match(beamCode(worldOf(), traceDeps, false), /fn\s+cs_beam\s*\(/, 'expected entry point cs_beam')
 })
 
-test('stub-device vis layouts stay within WebGPU core limits (<= 8 storage buffers, <= 4 storage textures)', async () => {
-  const layouts = []
+test('stub-device vis layouts stay within WebGPU core limits (<= 8 storage buffers, <= 4 storage textures), and what is slow beside the walk is not in its program', async () => {
+  const layouts = [], pipelines = []
   const device = {
     features: new Set(['shader-f16', 'rg11b10ufloat-renderable']),
     limits: {
@@ -201,7 +201,7 @@ test('stub-device vis layouts stay within WebGPU core limits (<= 8 storage buffe
     createBindGroup(desc) { return { label: desc?.label ?? '', entries: desc?.entries ?? [] } },
     async createRenderPipelineAsync(desc) { return { label: desc?.label ?? '', desc, getBindGroupLayout: () => ({}) } },
     createRenderPipeline(desc) { return { label: desc?.label ?? '', desc, getBindGroupLayout: () => ({}) } },
-    async createComputePipelineAsync(desc) { return { label: desc?.label ?? '', desc, getBindGroupLayout: () => ({}) } },
+    async createComputePipelineAsync(desc) { pipelines.push(desc); return { label: desc?.label ?? '', desc, getBindGroupLayout: () => ({}) } },
     createComputePipeline(desc) { return { label: desc?.label ?? '', desc, getBindGroupLayout: () => ({}) } },
     createCommandEncoder() {
       return {
@@ -222,21 +222,37 @@ test('stub-device vis layouts stay within WebGPU core limits (<= 8 storage buffe
     topBuffer: device.createBuffer({ label: 'world-top', size: 1024 }),
   }
   const m = await marcher(device, 'rgba16float', world, false, false, [640, 360], {
-    qualityTier: 'high', phone: false, gtao: false, gi: false, sparseVis: true, splitRefl: false, fastShade: false, deferNonCritical: false,
+    qualityTier: 'high', phone: false, gtao: false, gi: false, sparseVis: true, splitRefl: false, fastShade: false, deferNonCritical: false, farWalls: true,
   })
+  await m.whenWarm()
   const visLayout0 = layouts.find((l) => l.entries.length === 8 && l.entries.some((e) => e.binding === 7 && e.sampler))
   const visFlatLayout1 = layouts.find((l) => l.label === 'march-vis-flat-bgl1')
   const visEdgeLayout1 = layouts.find((l) => l.label === 'march-vis-edge-bgl1')
-  assert.ok(visLayout0 && visFlatLayout1 && visEdgeLayout1, 'expected visLayout0, visFlatLayout1, visEdgeLayout1')
+  const visCoarseLayout1 = layouts.find((l) => l.label === 'march-vis-coarse-bgl1')
+  const visWallsLayout1 = layouts.find((l) => l.label === 'march-vis-walls-bgl1')
+  assert.ok(visLayout0 && visFlatLayout1 && visEdgeLayout1 && visCoarseLayout1 && visWallsLayout1, 'expected visLayout0 and the coarse, flat, edge and walls layouts')
   const countKind = (bgl, pred) => bgl.entries.filter(pred).length
   const isStorageBuf = (e) => e.buffer && (e.buffer.type === 'storage' || e.buffer.type === 'read-only-storage')
   const isStorageTex = (e) => Boolean(e.storageTexture)
-  for (const [label, bgl1] of [['vis-flat', visFlatLayout1], ['vis-edge', visEdgeLayout1]]) {
+  for (const [label, bgl1] of [['vis-flat', visFlatLayout1], ['vis-edge', visEdgeLayout1], ['vis-coarse', visCoarseLayout1], ['vis-walls', visWallsLayout1]]) {
     const sBufs = countKind(visLayout0, isStorageBuf) + countKind(bgl1, isStorageBuf)
     const sTex = countKind(visLayout0, isStorageTex) + countKind(bgl1, isStorageTex)
     assert.ok(sBufs <= 8, `${label} storage buffers ${sBufs} > 8`)
     assert.ok(sTex <= 4, `${label} storage textures ${sTex} > 4`)
   }
+  // Far walls laid smooth and the walk behind a pane, in one program with the walk every ray takes, cost a tower street
+  // 20 ms a frame that they do not take by themselves (#2580): the stages that walk only say where they are wanted.
+  const told = (label) => {
+    const of = pipelines.filter((d) => d.label?.startsWith(label))
+    assert.ok(of.length > 0, `expected a ${label} pipeline, of ${pipelines.map((d) => d.label).join(', ')}`)
+    return of
+  }
+  for (const label of ['march-vis-coarse', 'march-vis-edges']) for (const d of told(label)) {
+    assert.equal(d.compute.constants.FAR_LATER, 1, `${d.label} leaves far walls to cs_vis_walls`)
+    if (d.compute.constants.MIRRORS === 1) assert.equal(d.compute.constants.PANES_LATER, 1, `${d.label} leaves panes that are looked through to a later pass`)
+  }
+  for (const d of told('march-vis-panes')) assert.ok(d.compute.entryPoint === 'cs_vis_edges' && !d.compute.constants.PANES_LATER, `${d.label} walks on behind the pane`)
+  assert.deepEqual(told('march-vis-walls').map((d) => [d.compute.entryPoint, d.compute.constants.FAR_PASS]), [['cs_vis_walls', 1]], 'one pass lays far walls smooth')
   m.destroy()
 })
 

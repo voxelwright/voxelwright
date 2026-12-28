@@ -1,6 +1,6 @@
 // The beam pre-pass and the visibility compute passes (full, coarse, flat, edge and the studio podium) (#1603: split from march-trace.ts).
 import type { World } from '../world.ts'
-import { type TraceCodeDeps, TRACE_PARAMS_WGSL, treeCommonWgsl, VIS_PACK_WGSL } from './common.ts'
+import { type TraceCodeDeps, FINER_ON_WGSL, TRACE_PARAMS_WGSL, treeCommonWgsl, VIS_PACK_WGSL } from './common.ts'
 import { windFieldBindings, WIND_SAMPLE_WGSL, FOLIAGE_META_PACK_WGSL } from '../wind-field-wgsl.ts'
 import { marchTraceCoreWgsl, SASH_GAP_WGSL, VEIL_KIND, VEIL_KIND_MASK } from './core.ts'
 import { ROAD_SURFACE, roadCutWgsl } from '../road-surface.ts'
@@ -310,6 +310,26 @@ fn cs_beam(@builtin(global_invocation_id) gid: vec3u) {
 }
 `
 }
+/** Words before the second indirect call of a list of what is left for a later pass, and before its entries: both begin where a binding may. */
+export const LATER_GO = 64
+export const LATER_HEAD = 128
+
+/** Puts a ray on such a list to be taken up again, two words from its back: the pixel with the level and the sides it is come to by, and where. `done` runs where there was room. */
+const goPutWgsl = (list: string, px: string, how: string, at: string, done: string) => /* wgsl */ `{
+      let most = arrayLength(&${list}.list);
+      let i = atomicAdd(&${list}.goCount, 1u) & ~TAKEN_UP;
+      if (i * 2u + 1u < most) {
+        ${list}.list[most - 1u - i * 2u] = ${px}.x | (${px}.y << 13u) | ((${how}) << 26u);
+        ${list}.list[most - 2u - i * 2u] = ${at};
+        if ((i & 63u) == 0u) {
+          let groups = (i >> 6u) + 1u;
+          atomicMax(&${list}.goX, min(groups, EDGE_WG_X));
+          atomicMax(&${list}.goY, (groups + EDGE_WG_X - 1u) >> 15u);
+        }
+        ${done}
+      }
+    }`
+
 /**
  * Generates Pass 1 — Pure Primary Geometry & Glass Visibility Compute Shader WGSL.
  * Reads min of 2x2 beamDepth neighborhood as t0, runs ONLY trace() + optional glass pane discovery,
@@ -336,6 +356,10 @@ ${windFieldBindings(0, 5)}
 struct EdgeArgsRW { wgX: atomic<u32>, wgY: atomic<u32>, wgZ: u32, count: atomic<u32> }
 struct EdgeArgsRO { wgX: u32, wgY: u32, wgZ: u32, count: u32 }
 const EDGE_WG_X: u32 = 32768u;
+// What the coarse stage's texture says where a ray is to be taken up again: no hit, and no sky either.
+const VIS_UNKNOWN: u32 = 1u;
+// Set in the count of a list of rays that are taken up again.
+const TAKEN_UP: u32 = 0x80000000u;
 
 @group(1) @binding(4) var vis0CoarseIn: texture_2d<u32>;
 @group(1) @binding(5) var vis1CoarseIn: texture_2d<f32>;
@@ -344,6 +368,24 @@ const EDGE_WG_X: u32 = 32768u;
 @group(1) @binding(8) var<storage, read> edgeArgsRO: EdgeArgsRO;
 @group(1) @binding(9) var<storage, read> edgeListRO: array<u32>;
 @group(1) @binding(10) var treeVeilTex: texture_2d<u32>;
+// What one pass leaves for another, two words a pixel (visLater, march/draw.ts). From the front the far walls still to be
+// laid smooth (farPut), which cs_vis_walls does; from the back the rays that are taken up again (goPut) by a pass that has
+// the whole walk in it, as they look through a pane or go on past the end of a far wall. Before them how many groups are to
+// be run and the count of each, and how often a ray may still go on.
+struct LaterRW {
+  wgX: atomic<u32>, wgY: atomic<u32>, wgZ: u32, count: atomic<u32>, goes: u32, pad: array<u32, ${LATER_GO - 5}>,
+  goX: atomic<u32>, goY: atomic<u32>, goZ: u32, goCount: atomic<u32>, goPad: array<u32, ${LATER_HEAD - LATER_GO - 4}>, list: array<u32>,
+}
+struct LaterRO { wgX: u32, wgY: u32, wgZ: u32, count: u32, goes: u32, pad: array<u32, ${LATER_HEAD - 5}>, list: array<u32> }
+@group(1) @binding(11) var<storage, read_write> laterRW: LaterRW;
+${world.options.surveyedWalls ? `@group(1) @binding(12) var<storage, read> laterRO: LaterRO;
+@group(1) @binding(13) var<storage, read_write> againRW: LaterRW;` : ''}
+// The pane a pass that leaves panes to another met: its level and the sides it was come to by, and where (0: none).
+var<private> paneAsk: vec2u = vec2u(0u);
+// Where a ray is taken up again (0: it is a new one), the level it is in, and by which sides it came.
+var<private> goFrom: f32 = 0.0;
+var<private> goLevel: u32 = 0u;
+var<private> goCame: u32 = 0u;
 
 var<workgroup> shVis0: array<vec4u, 25>;
 var<workgroup> shVis1: array<vec4f, 25>;
@@ -354,14 +396,25 @@ override MIRRORS: bool = true;
 override FAR_MODEL: bool = false;
 override UNDERWATER: bool = false;
 override USE_FOLIAGE_WARP: bool = false;
-${world.options.surveyedWalls ? 'override FAR_WALLS: bool = true;' : ''}
+// A pane that is looked through is another pass's (\`paneAsk\`): this one is for the first thing a ray meets. The walk on
+// behind glass is as much program again as the walk to it, and with it here every ray of a tower street, few of which
+// meet such a pane, took half as long again.
+override PANES_LATER: bool = false;
+${world.options.surveyedWalls ? `override FAR_WALLS: bool = true;
+// Far walls are laid smooth in a pass of their own (cs_vis_walls), and this one only says which: beside the walk in one
+// program they cost a tower street 14 ms a frame that they do not take by themselves.
+override FAR_LATER: bool = false;
+// This program is that pass: it is given cells of levels 1 to 5 and nothing else.
+override FAR_PASS: bool = false;` : ''}
 
 ${treeCommonWgsl(world)}
 ${VIS_PACK_WGSL}
 ${WIND_SAMPLE_WGSL}
 ${FOLIAGE_META_PACK_WGSL}
 ${deps.GLASS}
+${world.options.bricks ? '// The brick the last walk met its cell in (0: a whole node of one kind).\nvar<private> hitLeaf: u32 = 0u;' : ''}
 ${marchTraceCoreWgsl(world, deps, true, false, true, true)}
+${world.options.bricks ? FINER_ON_WGSL : ''}
 
 ${SASH_GAP_WGSL}fn leaving(ro: vec3f, rd: vec3f, hit: Hit, whole: bool) -> f32 {
   let lv = g.level[hit.level];
@@ -411,6 +464,8 @@ var<private> flatStored: bool = true;
 // Where the ray goes on that met no wall but a cell standing out of one, past its end (farWallHit), and how often it still may.
 var<private> farOver: f32 = 0.0;
 var<private> farGoes: u32 = 1u;
+// What a pass that leaves far walls to cs_vis_walls says of this pixel's (0: nothing).
+var<private> farAsk: vec2u = vec2u(0u);
 fn roadKind(cell: vec3i) -> u32 {
   return kindExactAt(cell - g.level[0].cells, 0u);
 }
@@ -455,9 +510,10 @@ fn ringTurn(c: vec3i, L: u32, faceN: vec3f) -> f32 {
   if (stuff == 13u) {
     visZ = select(0.0, foliageMeta, foliageMeta > 0.0);
   } else {
-    ${world.options.surveyedWalls ? `let deck = deckHit(rd, t, cell, level, kind, face);
+    ${world.options.surveyedWalls ? `var deck = vec2f(0.0);
+    if (!FAR_PASS) { deck = deckHit(rd, t, cell, level, kind, face); }
     if (deck.y > 0.0 && !deckAsMet) { hit = vec3f(deck, 0.0); side = 3u; ofCell = deckCell; ofKind = deckKind; }
-    if (level == 0u && deck.y == 0.0) {
+    if (!FAR_PASS && level == 0u && deck.y == 0.0) {
       if ((stuff == 6u || (kind & 0xff1fu) == 0x0607u || retainingCourse(kind)) && t < 480.0 * ROAD_UNIT) {
         hit = roadHit(rd, t, cell, face, kind);
         side = select(face, 3u, hit.y > 0.0);
@@ -507,25 +563,34 @@ fn ringTurn(c: vec3i, L: u32, faceN: vec3f) -> f32 {
     }
     if (FAR_WALLS && level >= 1u && level <= 5u && deck.y == 0.0 && hit.y == 0.0 && (g.flags & 16u) == 0u
         && (kind & 80u) == 0u && face != 0u && !(face == 3u && rd.y >= -0.01) && ((stuff >= 7u && stuff <= 12u) || stuff == 14u)) {
-      let fw = farWallHit(rd, t, cell, level, kind, face);
-      if (fw.over > 0.0 && farGoes > 0u) {
-        farOver = fw.over;
+      if (FAR_LATER) {
+        let c = vec3u(cell - g.level[level].cells);
+        let size = vec3u(g.level[level].boxSize);
+        farAsk = vec2u(c.x + size.x * (c.y + size.y * c.z), 1u + (level - 1u) * 6u + (face - 1u));
         doStore = false;
-        flatStored = false;
-      } else if (fw.packed != 0.0) {
-        hit = vec3f(fw.t, fw.packed, 0.0);
-        bits = wallBits(fw.packed);
-        ofCell = fw.cell;
-        ofKind = fw.kind;
-        side = fw.face;
-      } else if (fw.face != face) {
-        hit = vec3f(fw.t, 0.0, 0.0);
-        ofCell = fw.cell;
-        ofKind = fw.kind;
-        side = fw.face;
+      } else {
+        let fw = farWallHit(rd, t, cell, level, kind, face);
+        if (fw.over > 0.0 && farGoes > 0u) {
+          farOver = fw.over;
+          doStore = false;
+          flatStored = false;
+        } else if (fw.packed != 0.0) {
+          hit = vec3f(fw.t, fw.packed, 0.0);
+          bits = wallBits(fw.packed);
+          ofCell = fw.cell;
+          ofKind = fw.kind;
+          side = fw.face;
+        } else if (fw.face != face) {
+          hit = vec3f(fw.t, 0.0, 0.0);
+          ofCell = fw.cell;
+          ofKind = fw.kind;
+          side = fw.face;
+        }
       }
     }
-    if (windowGlass(ofKind) && side != 0u && side != 3u && side != 4u) {
+    if (!doStore) {
+      // (Another pass's, or another's look again: nothing of it is told here.)
+    } else if (windowGlass(ofKind) && side != 0u && side != 3u && side != 4u) {
       let attr = paneTold(ofCell, level, ofKind);
       if (level == 0u || hit.y == 0.0) {
         let told = paneBearing(attr, rd);
@@ -592,7 +657,7 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
   ${behind ? `let toward = dot(rd, g.starts.xyz);
   let begins = select(0.0, max(0.0, (g.starts.w - dot(g.eye, g.starts.xyz)) / toward), toward != 0.0);` : 'let begins = 0.0;'}
   var tCur = begins;
-  if (tp.beamFull.z != 0u) {
+  if (goFrom == 0.0 && tp.beamFull.z != 0u) {
     let bMin = beamMinAt(px);
     if (bMin >= 1e29) {
       textureStore(vis0Out, storeCoord, vec4u(0u, 0u, 0u, 0u));
@@ -622,6 +687,7 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
   var hit2: Hit;
   hit2.t = -1.0;
 
+  if (goFrom > 0.0) { tCur = goFrom; lvlCur = goLevel; segLvl = goLevel; cameBy = goCame; }
   ${world.options.surveyedWalls ? `farGoes = select(0u, 8u, FAR_WALLS);
   loop {
   farOver = 0.0;` : ''}
@@ -637,8 +703,11 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
       }
       if (past < 0.0) { hit.t = -1.0; hit.left = true; }
     }
-    ${world.options.bricks ? `if ((hit.kind & 64u) != 0u && hit.t >= 0.0 && tries < FINE_TRIES && (wideCur + spreadCur * hit.t) * g.level[hit.level].scale < 1.0) {
-      let f = finer(g.eye, rd, hit);
+    // (Where another pass is to take the ray up again.)
+    let metT = hit.t;
+    let metBy = faceBits(hit.n != vec3f(0.0));
+    ${world.options.bricks ? `if ((hit.kind & 64u) != 0u && hit.t >= 0.0 && hitLeaf != 0u && tries < FINE_TRIES && (wideCur + spreadCur * hit.t) * g.level[hit.level].scale < 1.0) {
+      let f = finerOn(g.eye, rd, hit, hitLeaf, vec2u(${VEIL_KIND_MASK}u, ${VEIL_KIND}u));
       if (f.kind == 0u) {
         tCur = f.leave;
         lvlCur = hit.level;
@@ -650,6 +719,7 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
       hit.kind = f.kind;
       hit.n = f.n;
       hit.out = f.out;
+      hit.cell = finerCell + g.level[hit.level].cells;
     }` : ''}
     hit = orSea(g.eye, rd, hit, segLvl);
     if (!inPane) {
@@ -663,17 +733,26 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
       if (MIRRORS && (!UNDERWATER || (g.flags & 128u) == 0u) && (g.flags & 16u) == 0u && windowGlass(hit.kind) && !isSealedUpperWindow(hit.kind) && hit.level <= 1u) {
         let scale = g.level[hit.level].scale;
         let across = 1.0 / (scale * max(hit.t, 1.0) * g.pixel);
-        ${world.options.surveyedWalls && world.options.bricks ? 'if ((hit.kind & 64u) != 0u) { hit.n = paneFace(rd, hit.t, hit.n, hit.level); }\n        hit.n = panePlane(rd, hit.t, hit.n);\n        ' : ''}let attr1 = paneTold(hit.cell, hit.level, hit.kind);
-        let told1 = paneBearing(attr1, rd);
-        if (any(told1 != vec3f(0.0)) && abs(hit.n.y) < 0.5) { hit.n = told1; }
-        var n1 = hit.n;
-        if (dot(n1, n1) < 0.5) { n1 = -rd; }
-        let polished = (hit.kind & 128u) != 0u && !displayPane(hit.kind);
-        var mir1 = sashMirror(hit.kind, rd, n1);
-        if (polished) { mir1 = max(mir1, 0.62); }
-        // (A coated pane, #2580, shows the street and the sky by day and its own light by night, and never the room.)
-        let goes = across >= GLASS_THROUGH * glassFar(hit.kind) && GLASS_PANES > 1u && mir1 < 0.33 && !paneHasCoat(hit.kind, attr1);
+        // (A coated pane, #2580, shows the street and the sky by day and its own light by night, and never the room: it is asked
+        // first, as which way a pane looks takes a dozen looks at the cells round it, and a tower is all coated panes.)
+        let attr1 = paneTold(hit.cell, hit.level, hit.kind);
+        var goes = across >= GLASS_THROUGH * glassFar(hit.kind) && GLASS_PANES > 1u && !paneHasCoat(hit.kind, attr1);
         if (goes) {
+          let told1 = paneBearing(attr1, rd);
+          let told = any(told1 != vec3f(0.0));
+          ${world.options.surveyedWalls && world.options.bricks ? `if ((hit.kind & 64u) != 0u && !(told && abs(hit.n.y) < 0.5)) { hit.n = paneFace(rd, hit.t, hit.n, hit.level); }
+          if (!told) { hit.n = panePlane(rd, hit.t, hit.n); }` : ''}
+          if (told && abs(hit.n.y) < 0.5) { hit.n = told1; }
+          var n1 = hit.n;
+          if (dot(n1, n1) < 0.5) { n1 = -rd; }
+          let polished = (hit.kind & 128u) != 0u && !displayPane(hit.kind);
+          goes = !polished && sashMirror(hit.kind, rd, n1) < 0.33;
+        }
+        if (goes && PANES_LATER) {
+          paneAsk = vec2u(1u + hit.level * 8u + metBy, bitcast<u32>(metT));
+          break;
+        }
+        if (goes && !PANES_LATER) {
           let whole = (hit.kind & 64u) != 0u && hit.t * g.pixel * max(g.detail, 2.0) * 2.0 * scale >= 1.0;
           var leave = leaving(g.eye, rd, hit, whole);
           if ((hit.kind & 64u) == 0u || whole) { leave = paneEnd(rd, hit, leave); }${world.options.surveyedWalls && world.options.bricks ? ' else { leave = paneOut(rd, leave, hit.level); }' : ''}
@@ -750,6 +829,7 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
       break;
     }
   }
+  if (PANES_LATER && paneAsk.x != 0u) { return; }
   // The store and the surface it works out wait for the loop's end, where every ray of a thread does them together.
   if (!inPane && hit1.t >= 0.0) {
     storeOpaque(storeCoord, rd, hit1.cell, hit1.level, hit1.kind, packFace(hit1.n), hit1.t, hitFoliageMeta);
@@ -800,7 +880,72 @@ fn cs_vis_coarse(@builtin(global_invocation_id) gid: vec3u) {
   if (px.x >= tp.onlyRect.x + tp.onlyRect.z || px.y >= tp.onlyRect.y + tp.onlyRect.w) { return; }
   ${world.options.surveyedWalls ? 'deckAsMet = true;' : ''}
   tracePixel(px, vec2i(gid.xy));
+  if (PANES_LATER && paneAsk.x != 0u) {
+    // (The flat stage leaves it and what is round it to the edge stage.)
+    textureStore(vis0Out, vec2i(gid.xy), vec4u(0u, 0u, 0u, VIS_UNKNOWN));
+    textureStore(vis1Out, vec2i(gid.xy), vec4f(-1.0, -1.0, 0.0, 0.0));
+  }
+  ${world.options.surveyedWalls ? 'if (FAR_LATER && farAsk.y != 0u) { farPut(px, true); }' : ''}
 }
+${world.options.surveyedWalls ? `
+// Puts this pixel's far wall on the list: its cell, and the pixel, the level and the side (farAsk), with the coarse stage's told apart.
+fn farPut(px: vec2u, coarse: bool) {
+  let at = atomicAdd(&laterRW.count, 1u);
+  if (at * 2u + 1u >= arrayLength(&laterRW.list)) { return; }
+  laterRW.list[at * 2u] = farAsk.x;
+  laterRW.list[at * 2u + 1u] = px.x | (px.y << 13u) | (farAsk.y << 26u) | select(0u, 0x80000000u, coarse);
+  if ((at & 63u) == 0u) {
+    let groups = (at >> 6u) + 1u;
+    atomicMax(&laterRW.wgX, min(groups, EDGE_WG_X));
+    atomicMax(&laterRW.wgY, (groups + EDGE_WG_X - 1u) >> 15u);
+  }
+}
+// Far walls laid smooth, of the pixels the coarse stage or the edge stage left to it (FAR_LATER).
+@compute @workgroup_size(64, 1, 1)
+fn cs_vis_walls(@builtin(global_invocation_id) gid: vec3u) {
+  let idx = gid.y * (EDGE_WG_X * 64u) + gid.x;
+  if (idx >= laterRO.count || idx * 2u + 1u >= arrayLength(&laterRO.list)) { return; }
+  let at = laterRO.list[idx * 2u];
+  let told = laterRO.list[idx * 2u + 1u];
+  let px = vec2u(told & 8191u, (told >> 13u) & 8191u);
+  let coarse = (told >> 31u) != 0u;
+  let code = ((told >> 26u) & 31u) - 1u;
+  let level = 1u + code / 6u;
+  let face = 1u + code % 6u;
+  let lv = g.level[level];
+  let size = vec3u(lv.boxSize);
+  let local = vec3i(vec3u(at % size.x, (at / size.x) % size.y, at / (size.x * size.y)));
+  let kind = kindExactAt(local, level);
+  let rd = visRay(px);
+  // (Where the ray meets the plane of the side it came in by.)
+  let n = unpackFace(face);
+  let plane = lv.boxMin + (vec3f(local) + max(n, vec3f(0.0))) / lv.scale;
+  let t = dot((plane - g.eye) / rd, abs(n));
+  let dest = vec2i(select(px, (px - tp.onlyRect.xy) >> vec2u(1u), coarse));
+  work = 1u;
+  deckAsMet = coarse;
+  farGoes = select(min(laterRO.goes, 1u), 1u, coarse);
+  // (Twice where it was to go on and the list of those that do is full.)
+  for (var turn = 0u; turn < 2u; turn++) {
+    farOver = 0.0;
+    storeOpaque(dest, rd, local + lv.cells, level, kind, face, t, 0.0);
+    if (farOver == 0.0) { break; }
+    if (coarse) {
+      // (Nothing of it is known yet: the flat stage leaves it and what is round it to the edge stage.)
+      textureStore(vis0Out, dest, vec4u(0u, 0u, 0u, VIS_UNKNOWN));
+      textureStore(vis1Out, dest, vec4f(-1.0, -1.0, 0.0, 0.0));
+      break;
+    }
+    // (On from the far side of the cell at least, and into the next by the side it is left by.)
+    let q0 = (g.eye - lv.boxMin) * lv.scale;
+    let out = ((vec3f(local) + max(sign(rd), vec3f(0.0))) - q0) / (rd * lv.scale);
+    let left = min(out.x, min(out.y, out.z));
+    let came = select(faceBits(out == vec3f(left)), faceBits(n != vec3f(0.0)), farOver > left);
+    // The list is as long as an eighth of the picture: they are the edges of towers against the sky.
+    ${goPutWgsl('againRW', 'px', '1u + level * 8u + came', 'bitcast<u32>(max(left, farOver) + 0.002 / lv.scale)', 'break;')}
+    farGoes = 0u;
+  }
+}` : ''}
 
 // Sealed upper-story windows and glassStock are single-hit opaque in tracePixel and never enter multi-pane traversal (#2646).
 fn flatNeedsGlassTrace(kind: u32, level: u32) -> bool {
@@ -944,6 +1089,7 @@ fn cs_vis_flat(
           v1 = vec4f(deck.x, -1.0, deck.y, select(visWVal(deck.x, rd), v1.w, (g.flags & 12u) != 0u));
         }
       }` : ''}
+      if (v0.w == VIS_UNKNOWN) { needEdge = true; }
       textureStore(vis0Out, vec2i(px), v0);
       textureStore(vis1Out, vec2i(px), v1);
     } else {
@@ -1318,7 +1464,7 @@ fn cs_vis_flat(
     let px = tp.onlyRect.xy + lpx;
     let outIdx = wgBase + localSlot;
     if (outIdx < arrayLength(&edgeListRW)) {
-      edgeListRW[outIdx] = (px.x & 0xffffu) | ((px.y & 0xffffu) << 16u);
+      edgeListRW[outIdx] = px.x | (px.y << 13u);
     }
   }
 }
@@ -1327,10 +1473,26 @@ fn cs_vis_flat(
 @compute @workgroup_size(64, 1, 1)
 fn cs_vis_edges(@builtin(global_invocation_id) gid: vec3u) {
   let idx = gid.y * (EDGE_WG_X * 64u) + gid.x;
-  if (idx >= edgeArgsRO.count) { return; }
-  let packed = edgeListRO[idx];
-  let px = vec2u(packed & 0xffffu, packed >> 16u);
+  if (idx >= (edgeArgsRO.count & ~TAKEN_UP)) { return; }
+  var at = idx;
+  if ((edgeArgsRO.count & TAKEN_UP) != 0u) {
+    let most = arrayLength(&edgeListRO);
+    if (idx * 2u + 1u >= most) { return; }
+    at = most - 1u - idx * 2u;
+    goFrom = bitcast<f32>(edgeListRO[at - 1u]);
+  }
+  let packed = edgeListRO[at];
+  let px = vec2u(packed & 8191u, (packed >> 13u) & 8191u);
+  if (goFrom > 0.0) {
+    let on = (packed >> 26u) - 1u;
+    goLevel = on / 8u;
+    goCame = on & 7u;
+  }
   tracePixel(px, vec2i(px));
+  if (PANES_LATER && paneAsk.x != 0u) {
+    ${goPutWgsl('laterRW', 'px', 'paneAsk.x', 'paneAsk.y', '')}
+  }
+  ${world.options.surveyedWalls ? 'if (FAR_LATER && farAsk.y != 0u) { farPut(px, false); }' : ''}
 }
 `
 }

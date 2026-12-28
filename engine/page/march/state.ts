@@ -111,6 +111,10 @@ export class MarchState {
   visFlatLayout1!: GPUBindGroupLayout
   visFlatLayout!: GPUPipelineLayout
   visEdgeLayout1!: GPUBindGroupLayout
+  visCoarseLayout1!: GPUBindGroupLayout
+  visCoarseLayout!: GPUPipelineLayout
+  visWallsLayout1!: GPUBindGroupLayout
+  visWallsLayout!: GPUPipelineLayout
   visEdgeLayout!: GPUPipelineLayout
   halfGbufLayout0!: GPUBindGroupLayout
   halfGbufLayout1!: GPUBindGroupLayout
@@ -209,7 +213,8 @@ export class MarchState {
   restirPackedH!: number
   sparseVisOn!: boolean
   readonly visPipelines = new PipelineVariants<GPUComputePipeline>()
-  readonly sparsePipelines = new PipelineVariants<readonly [GPUComputePipeline, GPUComputePipeline, GPUComputePipeline]>()
+  /** Coarse, flat and edge stage, and the edge stage with the whole walk in it, for the rays the others leave (the edge stage itself where they leave none). */
+  readonly sparsePipelines = new PipelineVariants<readonly [GPUComputePipeline, GPUComputePipeline, GPUComputePipeline, GPUComputePipeline]>()
   readonly shadePipelines = new PipelineVariants<CompiledShade>()
   readonly shadeClassPipelines = new PipelineVariants<CompiledTiledShade>()
   shadeClassCompileByVariant!: Map<string, ShadeClassCompileRecord>
@@ -275,6 +280,23 @@ export class MarchState {
   visCoarseBind1!: GPUBindGroup | null
   visFlatBind1!: GPUBindGroup | null
   visEdgeBind1!: GPUBindGroup | null
+  /** The whole walk's, for rays the edge stage left (they look through a pane, or go on past the end of a far wall). */
+  visPanesBind1!: GPUBindGroup | null
+  visAgainBind1!: GPUBindGroup | null
+  /** The far walls' own pass, onto the coarse stage's textures and the full ones. */
+  visWallsBind1!: readonly [GPUBindGroup, GPUBindGroup] | null
+  /** What the walking stages leave for later passes (`march-trace/vis.ts` LaterRW), and the rays that go on past a far wall. */
+  laterBuf!: GPUBuffer | null
+  againBuf!: GPUBuffer | null
+  laterCapPixels!: number
+  /** What such a list begins a pass as, by how often its rays may still go on, and one for a pass that leaves nothing. */
+  laterResetBuf!: GPUBuffer | null
+  laterNoneBuf!: GPUBuffer | null
+  /** The coarse and edge stages leave a pane that is looked through to a pass that has the whole walk in it. */
+  panesLaterEnabled!: boolean
+  visWallsPipeline: GPUComputePipeline | null = null
+  visWallsOf: GPUShaderModule | null = null
+  visWallsMade: Promise<GPUComputePipeline | null> = Promise.resolve(null)
   edgeArgsResetBuf!: GPUBuffer | null
   edgeArgsBuf!: GPUBuffer | null
   edgeArgsReadBuf!: GPUBuffer | null

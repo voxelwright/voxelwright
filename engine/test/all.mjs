@@ -393,6 +393,7 @@ let checks = [
   ['shop-glass', 'node', ['test/shop-glass.mjs'], false, here, { noCore: true }],
   ['wall-trim', 'node', ['test/wall-trim.mjs'], false, here, { noCore: true }],
   ['far-wall-surface', 'node', ['test/far-wall-surface.mjs'], true, here, { noCore: true }],
+  ['vis-later', 'node', ['test/vis-later.mjs'], true],
   ['far-own', 'node', ['test/far-own.mjs'], false, here, { noCore: true }],
   ['landmark-pack', 'node', ['test/landmark-pack.mjs'], false, here, { noCore: true }],
   ['span-deck', 'node', ['test/span-deck.mjs'], false],

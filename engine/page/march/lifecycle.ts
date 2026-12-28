@@ -212,7 +212,7 @@ export function destroyMarcher(st: MarchState) {
     st.globals, st.looks, st.traceParams, st.shadeExtra, st.roadBuffer, st.marksBuffer,
     st.clusterFallbackParams, st.clusterFallbackLights, st.clusterFallbackGrid, st.clusterFallbackIndices, st.clusterFallbackGobos,
     st.dynShadowFallbackUniform, st.waterCausticsFallbackBuf, st.wireShadowFallbackUniform, st.brickSurfaceFallbackBuf, st.windFallbackUniform,
-    st.skyShFallbackBuf, st.edgeArgsResetBuf, st.edgeArgsBuf, st.edgeListBuf, st.edgeArgsReadBuf,
+    st.skyShFallbackBuf, st.edgeArgsResetBuf, st.edgeArgsBuf, st.edgeListBuf, st.laterBuf, st.againBuf, st.laterResetBuf, st.laterNoneBuf, st.edgeArgsReadBuf,
     st.reflParamsBuf, st.reflArgsResetBuf, st.reflArgsBuf, st.reflListBuf, st.reflNoListBuf, st.reflArgsReadBuf,
     st.tileArgsResetBuf, st.tileArgsBuf, st.tileArgsReadBuf, st.tileListsBuf, st.tileGridBuf, st.tileGridReadBuf, st.tileNoListBuf, st.tileListsDummyBuf, st.pointRead,
   ]) {

@@ -87,6 +87,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   st.foliageWarpEnabled = (options?.foliageWarp ?? !isPhone) && st.hasCompute
   st.upperWindowEnabled = options?.upperWindow ?? true
   st.layeredAsphaltEnabled = options?.layeredAsphalt ?? !isPhone
+  st.panesLaterEnabled = !isPhone
   st.farWallsEnabled = (options?.farWalls ?? (!isPhone && FAR_WALLS_ON)) && Boolean(st.world.options.surveyedWalls)
 
   st.traceDeps = { GLOBALS, HANDOVER, EDITED, GLASS, LIT_LETTERS, EDITS, TRIES, THROUGH, PANES }
