@@ -12,6 +12,7 @@ import { HOUSE_BYTES, HOUSE_EXTRAS_BYTES, HSX1_BYTES, give, openCore } from '../
 import { landmarkPaint, loadLandmarksInto } from '../landmarks.mjs'
 import { BANDS, SIZE, extent, measure, packFaces, readFaces, sizeOf, wayOf } from './codec.mjs'
 import { NUMBER, boxOf, tilesOf } from './delta.mjs'
+import { bakeGroundForTile, dropTileL0Ring, loadTileL0Ring } from './ground-tile.mjs'
 import { bakeTreesForTile } from './trees-tile.mjs'
 
 /** Base landmark sort id for generated houses (`core/src/landmarks.rs` `HOUSES`). */
@@ -1222,7 +1223,7 @@ function bakeLowBucketsForTile(tk, lowHouses) {
  */
 export function processWholeCityTile({
   core, wrl, pack, tk, houseIndices, releaseDir, oldRecs, outDir,
-  step = 8, protectedSpecials = [], authoredLandmarks = [], brotliQuality = null, tiles0 = null,
+  step = 8, protectedSpecials = [], authoredLandmarks = [], brotliQuality = null, tiles0 = null, surveys = null,
 }) {
   const t0 = performance.now()
   const [tx, tz] = tk.split('_').map(Number)
@@ -1257,17 +1258,35 @@ export function processWholeCityTile({
   }
   const spatial = makeHouseSpatialGrid(list)
 
-  // 2. Bake tall (>= 24 m actual height) and low (< 24 m) houses, plus core surveyed trees for this tile
+  // 2. Bake tall (>= 24 m actual height) and low (< 24 m) houses, plus core surveyed trees & ground for this tile
   const addedByBand = [[], [], []]
   const lowMaps = []
   let tallCount = 0, lowCount = 0
   const tallFaces = [0, 0, 0], lowFaces = [0, 0, 0]
 
-  const treeBake = bakeTreesForTile({ core, releaseDir, tiles0, tk, tileX0, tileZ0 })
+  const ring = loadTileL0Ring(core, releaseDir, tiles0, tx, tz)
+  let treeBake, groundBake
+  try {
+    treeBake = bakeTreesForTile({ core, releaseDir, tiles0, tk, tileX0, tileZ0, ring })
+    groundBake = bakeGroundForTile({
+      core,
+      surveys,
+      ring,
+      tk,
+      tileX0,
+      tileZ0,
+      houseBoxes: list.map((h) => h.box),
+    })
+  } finally {
+    dropTileL0Ring(core, ring)
+  }
   const treeCount = treeBake.treeCount
   const treeFaces = treeBake.facesByBand
+  const groundFaces = groundBake.groundFaces
+  const bridgeFaces = groundBake.bridgeFaces
   for (let b = 0; b < 3; b++) {
     for (const sec of treeBake.sectionsByBand[b]) addedByBand[b].push(sec)
+    for (const sec of groundBake.sectionsByBand[b]) addedByBand[b].push(sec)
   }
 
   for (const h of list) {
@@ -1414,6 +1433,7 @@ export function processWholeCityTile({
   const oldBandBrBytes = [0, 0, 0], newBandBrBytes = [0, 0, 0]
   const removedOldFaces = [0, 0, 0]
   const replacedOldTreeFaces = [0, 0, 0]
+  const replacedOldGroundFaces = [0, 0, 0]
   const keptReasons = {} // reason -> count
   let ambiguousExample = null
   const addKept = (reason, n = 1) => { keptReasons[reason] = (keptReasons[reason] ?? 0) + n }
@@ -1436,13 +1456,68 @@ export function processWholeCityTile({
 
     for (const s of oldHead?.sections ?? []) {
       const w = oldWords.subarray(s.start * 5, (s.start + s.count) * 5)
-      if (s.layer.startsWith('ground') || s.layer === 'hero' || s.layer === 'land') {
+      if (s.layer === 'hero' || s.layer === 'hero-coated') {
         const kept = w.slice()
         const at = start
         sections.push({ ...s, start: at, runs: s.runs.map((r) => ({ ...r, start: r.start - s.start + at })) })
         chunks.push(kept)
         start += s.count
         addKept(`layer:${s.layer}`, s.count)
+        continue
+      }
+      if (s.layer.startsWith('ground') || s.layer === 'land') {
+        if (groundBake.allQuadsCovered) {
+          removedHere += s.count
+          removedOldFaces[band] += s.count
+          replacedOldGroundFaces[band] += s.count
+          continue
+        }
+        if (!groundBake.coveredQuads) {
+          const kept = w.slice()
+          const at = start
+          sections.push({ ...s, start: at, runs: s.runs.map((r) => ({ ...r, start: r.start - s.start + at })) })
+          chunks.push(kept)
+          start += s.count
+          addKept(`layer:${s.layer}`, s.count)
+          continue
+        }
+        // Partial L0 coverage tile: drop old lidar ground only in covered quadrants, preserve uncovered quadrants.
+        const keepIndices = []
+        for (let f = 0; f < s.count; f++) {
+          const o = f * 5
+          const e = extent(w[o], w[o + 1], w[o + 2])
+          const mx = s.pos[0] + (s.c0[0] * (e.x0 + e.x1) + s.c2[0] * (e.z0 + e.z1)) * s.cell * 0.5
+          const mz = s.pos[2] + (s.c0[2] * (e.x0 + e.x1) + s.c2[2] * (e.z0 + e.z1)) * s.cell * 0.5
+          if (groundBake.inCoveredQuad(mx, mz)) {
+            removedHere++
+            removedOldFaces[band]++
+            replacedOldGroundFaces[band]++
+          } else {
+            keepIndices.push(f)
+            addKept(`layer:${s.layer}`, 1)
+          }
+        }
+        if (keepIndices.length === s.count) {
+          const kept = w.slice()
+          const at = start
+          sections.push({ ...s, start: at, runs: s.runs.map((r) => ({ ...r, start: r.start - s.start + at })) })
+          chunks.push(kept)
+          start += s.count
+        } else if (keepIndices.length > 0) {
+          const kept = new Uint32Array(keepIndices.length * 5)
+          for (let k = 0; k < keepIndices.length; k++) {
+            const f = keepIndices[k]
+            kept.set(w.subarray(f * 5, f * 5 + 5), k * 5)
+          }
+          const measured = measure(kept, s, start)
+          if (!measured) throw new Error(`re-measuring filtered section ${s.layer} in ${tk}/${band} failed`)
+          sections.push({
+            layer: s.layer, pos: s.pos, cell: s.cell, c0: s.c0, c2: s.c2, uw: s.uw ?? [0, 0],
+            start, count: keepIndices.length, runs: measured.runs, lo: measured.lo, hi: measured.hi,
+          })
+          chunks.push(kept)
+          start += keepIndices.length
+        }
         continue
       }
       if (s.layer === 'solid') {
@@ -1467,28 +1542,31 @@ export function processWholeCityTile({
           }
           continue
         }
-        // bid === 0 in `far` or `near`
+        // bid === 0 in `far`, `near`, or `far-crown*`
         const rgb = w[o + 3] & 0xffffff
         const style = w[o + 3] >>> 24
         const e = extent(w[o], w[o + 1], w[o + 2])
         const mx = s.pos[0] + (s.c0[0] * (e.x0 + e.x1) + s.c2[0] * (e.z0 + e.z1)) * s.cell * 0.5
         const mz = s.pos[2] + (s.c0[2] * (e.x0 + e.x1) + s.c2[2] * (e.z0 + e.z1)) * s.cell * 0.5
         const topY = s.pos[1] + e.y1
+        const coveredHere = groundBake.inCoveredQuad(mx, mz)
         if (crowns || isSurveyedTreeFace(rgb, style)) {
           const replacedByTree = treeBake.replaceMask.replaces(mx, mz)
-          if (tooHigh(mx, mz, topY) || replacedByTree) {
+          const ghostCanopy = coveredHere && (!groundBake.hasL0Canopy(mx, mz) || groundBake.onBridge(mx, mz))
+          if (tooHigh(mx, mz, topY) || replacedByTree || ghostCanopy) {
             removedHere++
             removedOldFaces[band]++
-            if (replacedByTree) replacedOldTreeFaces[band]++
+            if (replacedByTree || ghostCanopy) replacedOldTreeFaces[band]++
             continue
           }
           keepIndices.push(f)
           addKept(crowns ? `layer:${s.layer}` : rgb === 0x544230 ? 'tree:bark' : 'tree:leafy', 1)
           continue
         }
-        if (inAnyLotOrOverhang(mx, mz, topY, s.layer)) {
+        if (coveredHere || inAnyLotOrOverhang(mx, mz, topY, s.layer)) {
           removedHere++
           removedOldFaces[band]++
+          if (coveredHere) replacedOldGroundFaces[band]++
         } else {
           keepIndices.push(f)
           addKept('bid0:non_tree_unclassified', 1)
@@ -1591,6 +1669,9 @@ export function processWholeCityTile({
     treeCount,
     treeFaces,
     replacedOldTreeFaces,
+    groundFaces,
+    bridgeFaces,
+    replacedOldGroundFaces,
     oldBandFaces,
     newBandFaces,
     oldBandRawBytes,

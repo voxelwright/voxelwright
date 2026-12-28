@@ -389,6 +389,7 @@ let checks = [
   ['far-houses', 'node', ['test/far-houses.mjs'], false],
   ['far-coarse', 'node', ['test/far-coarse.mjs'], false],
   ['far-trees', 'node', ['test/far-trees.mjs'], false],
+  ['far-ground-own', 'node', ['test/far-ground-own.mjs'], false],
   ['shop-glass', 'node', ['test/shop-glass.mjs'], false, here, { noCore: true }],
   ['wall-trim', 'node', ['test/wall-trim.mjs'], false, here, { noCore: true }],
   ['far-wall-surface', 'node', ['test/far-wall-surface.mjs'], true, here, { noCore: true }],

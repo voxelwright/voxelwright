@@ -3,6 +3,7 @@
 // writes changed `.far` files directly to `outDir`, and returns only lightweight JSON tile metadata.
 import { readFileSync } from 'node:fs'
 import { openCore } from '../houses.mjs'
+import { loadGroundSurveys } from './ground-tile.mjs'
 import { parseHousePack, processWholeCityTile } from './houses-tile.mjs'
 
 let state = null
@@ -13,10 +14,12 @@ process.on('message', (msg) => {
       const core = openCore(msg.wasmPath)
       const wrl = Buffer.from(msg.wrlBase64, 'base64')
       const pack = parseHousePack(readFileSync(msg.housesPath))
+      const surveys = loadGroundSurveys(core, msg.releaseDir, msg.heroesJsonPath ?? null)
       state = {
         core,
         wrl,
         pack,
+        surveys,
         releaseDir: msg.releaseDir,
         outDir: msg.outDir,
         step: msg.step,
