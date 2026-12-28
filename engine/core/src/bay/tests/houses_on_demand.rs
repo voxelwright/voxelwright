@@ -951,3 +951,92 @@ fn conservative_reach_encloses_and_bounds_2500_randomised_sites() {
     );
 }
 
+/// Item 4 regression: two BrickCommercial houses with keys `10312684612891328722` and
+/// `10473125591208313042` previously collided on 32-bit fascia id `4166272956` and depended on build order.
+/// Verifies both houses get deterministic, order-independent fitting identity and that any forced 32-bit
+/// wire-id collision resolves identically in any registration order.
+#[test]
+fn colliding_fitting_ids_resolve_identically_in_any_build_order() {
+    let key_a: u64 = 10_312_684_612_891_328_722;
+    let key_b: u64 = 10_473_125_591_208_313_042;
+    // Strengthened 64-bit SplitMix64 fitting_id separates these keys across ordinals.
+    for ord in 0..8u32 {
+        assert_ne!(
+            crate::fittings::fitting_id(key_a, ord),
+            crate::fittings::fitting_id(key_b, ord),
+            "keys should not systematically collide on ordinal {ord}"
+        );
+    }
+
+    let make_brick = |key: u64, x_cells: i32| {
+        let mut s = Site::level([x_cells * 10, 1000 * 10], 0, 100);
+        s.key = key;
+        s.style = HouseStyle::BrickCommercial as u8;
+        s.streets = 0b11;
+        s.floors = 2;
+        s.trade = 0; // Grocery -> Brick ShopStair with fascia fittings
+        s
+    };
+
+    let run_order = |build_first: usize| -> (usize, Vec<i32>, Vec<u8>) {
+        reset();
+        crate::fittings::clear();
+        let sites = vec![make_brick(key_a, 1000), make_brick(key_b, 1400)];
+        let placed = landmarks::raise(&sites);
+        let order = if build_first == 0 { [0usize, 1] } else { [1, 0] };
+        for idx in order {
+            landmarks::ensure_house_fittings(placed[idx].0);
+        }
+        let n = crate::fittings::tell(800, 800, 1200);
+        assert!(n >= 6, "expected both BrickCommercial houses' fittings, got {n}");
+        let words = unsafe {
+            std::slice::from_raw_parts(crate::fittings::told(), n * crate::fittings::FITTING_STRIDE).to_vec()
+        };
+        let text = unsafe {
+            std::slice::from_raw_parts(crate::fittings::text_ptr(), crate::fittings::text_len()).to_vec()
+        };
+        (n, words, text)
+    };
+
+    let ab = run_order(0);
+    let ba = run_order(1);
+    assert_eq!(ab, ba, "colliding fitting survivor depended on build order");
+
+    // Also verify forced 32-bit wire-id collision resolves identically in any order.
+    let mut store_ab = crate::fittings::FittingsStore::new();
+    let mut store_ba = crate::fittings::FittingsStore::new();
+    let base = crate::fittings::Fitting {
+        sort: crate::fittings::Sort::Fascia,
+        form: 0,
+        proxy: crate::fittings::Proxy::None,
+        at: [0.0; 3],
+        turn: 0,
+        size: [80, 12, 8],
+        kinds: [1, 2, 3],
+        text: Some("SHOP A".into()),
+        anchor: [0, 0, 10, 10],
+        mass: 40,
+        lit: true,
+        seed: 1,
+    };
+    let mut fa = crate::fittings::PlacedFitting::from_fitting(key_a, 2, &base, [1000, 200, 1000], 0);
+    let mut fb = crate::fittings::PlacedFitting::from_fitting(
+        key_b,
+        2,
+        &crate::fittings::Fitting { text: Some("SHOP B".into()), seed: 2, ..base },
+        [2000, 200, 1000],
+        0,
+    );
+    fa.id = 4_166_272_956;
+    fb.id = 4_166_272_956;
+    store_ab.register_keyed((key_a, 2), fa.clone());
+    store_ab.register_keyed((key_b, 2), fb.clone());
+    store_ba.register_keyed((key_b, 2), fb.clone());
+    store_ba.register_keyed((key_a, 2), fa.clone());
+    assert_eq!(store_ab.get(4_166_272_956), store_ba.get(4_166_272_956));
+    assert_eq!(store_ab.get(4_166_272_956).unwrap().text.as_deref(), Some("SHOP A"));
+
+    reset();
+    crate::fittings::clear();
+}
+

@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::mem::size_of;
 
-use crate::fittings::{Fitting, PlacedFitting};
+use crate::fittings::{Fitting, FittingKey, PlacedFitting};
 use crate::houses::{House, Ring, ShopUse, Site, make, record::LotLine, tuning};
 use crate::landmarks::HOUSES;
 
@@ -65,6 +65,24 @@ struct CacheSlot {
     prev: u32,
     next: u32,
     house: Option<House>,
+}
+
+fn hung_keyed(house: &House, site: &Site) -> Vec<(FittingKey, PlacedFitting)> {
+    let turn = f64::from(site.turn) * 1e-6;
+    let (s, c) = turn.sin_cos();
+    let yaw = crate::fittings::radians_to_yaw16(-turn as f32);
+    let fkey = if house.fitting_key != 0 { house.fitting_key } else { site.key };
+    let mut out = Vec::with_capacity(house.fittings.len());
+    for (n, f) in house.fittings.iter().enumerate() {
+        let [a, y, o] = f.at.map(|v| f64::from(v) * 0.25);
+        let [x, z] = site.corner.map(|v| f64::from(v) * 0.1);
+        let Some(at) = crate::fittings::cells_to_pos32([x + a * c - o * s, f64::from(site.foot) + y, z + a * s + o * c]) else {
+            continue;
+        };
+        let ord = n as u32;
+        out.push(((fkey, ord), PlacedFitting::from_fitting(fkey, ord, f, at, yaw)));
+    }
+    out
 }
 
 #[inline]
@@ -214,7 +232,7 @@ impl HouseStore {
         &mut self,
         sites: &[Site],
         mut fitted: Option<(usize, [ShopUse; 3], House)>,
-    ) -> (Vec<(u32, [i32; 2], i32, i32)>, Vec<(u64, u32)>, Vec<PlacedFitting>) {
+    ) -> (Vec<(u32, [i32; 2], i32, i32)>, Vec<(u64, u32)>, Vec<(FittingKey, PlacedFitting)>) {
         let old_fittings = self.clear();
         let n = sites.len();
         let mut stood = Vec::with_capacity(n);
@@ -277,7 +295,7 @@ impl HouseStore {
                 house.origin = origin;
                 house.key = entry.site.key;
                 house.fitting_key = fkey;
-                new_fittings.extend(house.hung(&entry.site));
+                new_fittings.extend(hung_keyed(&house, &entry.site));
                 entry.flags |= FLAG_FITTINGS_REGISTERED;
                 self.registered_fittings.push((fkey, house.fittings.len() as u32));
                 self.insert_cached(idx, house);
@@ -368,7 +386,7 @@ impl HouseStore {
     /// Runs `f` on the built `House` for `id`, building it on demand if not cached and updating LRU order.
     /// Strictly respects `budget_bytes` even if a single house exceeds `budget_bytes`.
     /// Returns `(result, new_fittings_to_register)` — caller registers any returned fittings outside `REGISTRY`.
-    pub(crate) fn with_house<R>(&mut self, id: u32, f: impl FnOnce(&House) -> R) -> Option<(R, Vec<PlacedFitting>)> {
+    pub(crate) fn with_house<R>(&mut self, id: u32, f: impl FnOnce(&House) -> R) -> Option<(R, Vec<(FittingKey, PlacedFitting)>)> {
         let idx = self.idx_of(id)?;
         let slot = self.entries[idx].slot;
         if slot != NONE_SLOT {
@@ -412,7 +430,7 @@ impl HouseStore {
 
         let mut new_fittings = Vec::new();
         if !self.entries[idx].fittings_registered() {
-            new_fittings.extend(house.hung(&self.entries[idx].site));
+            new_fittings.extend(hung_keyed(&house, &self.entries[idx].site));
             self.entries[idx].flags |= FLAG_FITTINGS_REGISTERED;
             if !house.fittings.is_empty() {
                 self.registered_fittings.push((fkey, house.fittings.len() as u32));
@@ -433,7 +451,7 @@ impl HouseStore {
     }
 
     /// Ensures house `id`'s fittings have been collected if not already registered.
-    pub(crate) fn ensure_fittings(&mut self, id: u32) -> Vec<PlacedFitting> {
+    pub(crate) fn ensure_fittings(&mut self, id: u32) -> Vec<(FittingKey, PlacedFitting)> {
         let Some(idx) = self.idx_of(id) else { return Vec::new() };
         if self.entries[idx].fittings_registered() || self.entries[idx].failed() {
             return Vec::new();
@@ -446,7 +464,7 @@ impl HouseStore {
     /// - `2`: inside the lot (`in_lot`, owns air / digs) or fine trim within `quarters` reach
     /// - `1`: outside the lot, only clears/aprons pavement (`clears`)
     /// - `0`: outside actual `House::reach()` or nothing stands/clears at `(u, w)`
-    pub(crate) fn column_presence(&mut self, id: u32, u: f32, w: f32, s_m: f32) -> (u8, Vec<PlacedFitting>) {
+    pub(crate) fn column_presence(&mut self, id: u32, u: f32, w: f32, s_m: f32) -> (u8, Vec<(FittingKey, PlacedFitting)>) {
         let Some(idx) = self.idx_of(id) else { return (0, Vec::new()) };
         let r = self.reaches[idx];
         if u < r[0] || u >= r[3] || w < r[2] || w >= r[5] {

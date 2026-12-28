@@ -6,7 +6,7 @@
 //! precision loss at city scale), and crosses the Wasm FFI as a fixed 16-word (`64`-byte)
 //! [`FittingWire`] record plus a pooled UTF-8 byte buffer for sign lettering.
 
-use crate::hash::{self, FastMap, FastSet};
+use crate::hash::{FastMap, FastSet};
 use crate::tree::Kind;
 use std::cell::{Cell, OnceCell, RefCell};
 
@@ -466,12 +466,19 @@ impl PlacedFitting {
 /// Deterministic, non-zero fitting identifier from a building key and per-building ordinal.
 /// Stable across reloads and identical across native and Wasm builds.
 #[inline]
-pub fn fitting_id(building_key: u64, ordinal: u32) -> u32 {
-    let lo = building_key as u32 as i32;
-    let hi = (building_key >> 32) as u32 as i32;
-    let mixed = hash::hash3(lo, hi, ordinal as i32, 0x4649_5454);
+pub const fn fitting_id(building_key: u64, ordinal: u32) -> u32 {
+    let mut z = building_key
+        .wrapping_add((ordinal as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+        .wrapping_add(0x4649_5454_9E37_79B9);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    let mixed = (z as u32) ^ ((z >> 32) as u32);
     if mixed == 0 { 1 } else { mixed }
 }
+
+/// Full collision-free authored fitting identity: `(building_key, ordinal)`.
+pub(crate) type FittingKey = (u64, u32);
 
 /// Converts a `Fitting::turn` byte (low 3 bits = eighths of a turn, bit 3 = mirrored)
 /// into `(yaw16, mirrored)`.
@@ -598,6 +605,14 @@ pub struct FittingsStore {
     by_x: OnceCell<(Vec<usize>, i32)>,
     entries: Vec<PlacedFitting>,
     by_id: FastMap<u32, usize>,
+    /// Full `(building_key, ordinal)` identity of the currently visible authored entry at `id`.
+    authored_key: FastMap<u32, FittingKey>,
+    /// Deterministic backup list of losing authored fittings colliding on the same 32-bit wire `id`,
+    /// kept sorted by ascending `FittingKey` so collision outcomes never depend on build order.
+    authored_collided: FastMap<u32, Vec<(FittingKey, PlacedFitting)>>,
+    /// Authored fitting damage keyed by full `(building_key, ordinal)`, kept apart from geometry
+    /// so identical rules reloads or cache eviction never restore a fallen fitting (#2580).
+    fallen_authored: FastSet<FittingKey>,
     /// Only visible survey records. An authored fitting takes precedence on a shared handle.
     city: FastMap<u32, CityPart>,
     covered: FastMap<u32, (CityPart, PlacedFitting)>,
@@ -612,6 +627,101 @@ impl FittingsStore {
         Self::default()
     }
 
+    /// Registers or replaces an authored fitting by its full `(building_key, ordinal)` identity.
+    /// If two distinct keys collide on the same 32-bit wire `id`, the smaller `FittingKey` always
+    /// wins regardless of registration order, and the loser is retained in `authored_collided`.
+    pub(crate) fn register_keyed(&mut self, key: FittingKey, mut fitting: PlacedFitting) -> u32 {
+        let id = fitting.id;
+        if self.fallen_authored.contains(&key) {
+            fitting.fallen = true;
+            fitting.lit = false;
+        }
+        if let Some(part) = self.city.remove(&id) {
+            self.covered.insert(id, (part, self.entries[self.by_id[&id]].clone()));
+        }
+        if let Some(&existing_key) = self.authored_key.get(&id) {
+            if existing_key == key {
+                if self.get(id).is_some_and(|f| f.fallen) {
+                    fitting.fallen = true;
+                    fitting.lit = false;
+                    self.fallen_authored.insert(key);
+                }
+                self.put(fitting);
+                return id;
+            }
+            if key < existing_key {
+                // New key wins canonically; demote existing winner to backup list.
+                if let Some(&idx) = self.by_id.get(&id) {
+                    let old = self.entries[idx].clone();
+                    let list = self.authored_collided.entry(id).or_default();
+                    if let Some(slot) = list.iter_mut().find(|(k, _)| *k == existing_key) {
+                        slot.1 = old;
+                    } else {
+                        list.push((existing_key, old));
+                    }
+                    list.retain(|(k, _)| *k != key);
+                    list.sort_unstable_by_key(|(k, _)| *k);
+                }
+                self.authored_key.insert(id, key);
+                self.put(fitting);
+            } else {
+                // Existing key wins canonically; store/update incoming loser without mutating visible entry.
+                let list = self.authored_collided.entry(id).or_default();
+                if let Some(slot) = list.iter_mut().find(|(k, _)| *k == key) {
+                    slot.1 = fitting;
+                } else {
+                    list.push((key, fitting));
+                    list.sort_unstable_by_key(|(k, _)| *k);
+                }
+            }
+            return id;
+        }
+        self.authored_key.insert(id, key);
+        self.put(fitting);
+        id
+    }
+
+    /// Removes the authored fitting with exact full identity `key`, promoting the next colliding
+    /// authored fitting (if any) or restoring a covered city fitting. Preserves `fallen_authored`.
+    pub(crate) fn remove_keyed(&mut self, key: FittingKey) -> bool {
+        let id = fitting_id(key.0, key.1);
+        if self.authored_key.get(&id) == Some(&key) {
+            self.authored_key.remove(&id);
+            if let Some(list) = self.authored_collided.get_mut(&id) {
+                if !list.is_empty() {
+                    let (next_key, mut next_fitting) = list.remove(0);
+                    if list.is_empty() {
+                        self.authored_collided.remove(&id);
+                    }
+                    if self.fallen_authored.contains(&next_key) {
+                        next_fitting.fallen = true;
+                        next_fitting.lit = false;
+                    }
+                    self.authored_key.insert(id, next_key);
+                    self.put(next_fitting);
+                    return true;
+                }
+                self.authored_collided.remove(&id);
+            }
+            if let Some((part, fitting)) = self.covered.remove(&id) {
+                self.city.insert(id, part);
+                self.put(fitting);
+                return true;
+            }
+            return self.erase(id);
+        }
+        if let Some(list) = self.authored_collided.get_mut(&id) {
+            let before = list.len();
+            list.retain(|(k, _)| *k != key);
+            let removed = list.len() != before;
+            if list.is_empty() {
+                self.authored_collided.remove(&id);
+            }
+            return removed;
+        }
+        false
+    }
+
     /// Registers or replaces a fitting by its deterministic `id`. Returns `id`.
     pub fn register(&mut self, mut fitting: PlacedFitting) -> u32 {
         let id = fitting.id;
@@ -621,6 +731,8 @@ impl FittingsStore {
             fitting.fallen = true;
             fitting.lit = false;
         }
+        self.authored_key.remove(&id);
+        self.authored_collided.remove(&id);
         self.put(fitting);
         id
     }
@@ -645,6 +757,8 @@ impl FittingsStore {
         if self.city.contains_key(&id) {
             return false;
         }
+        self.authored_key.remove(&id);
+        self.authored_collided.remove(&id);
         if let Some((part, fitting)) = self.covered.remove(&id) {
             self.city.insert(id, part);
             self.put(fitting);
@@ -688,6 +802,9 @@ impl FittingsStore {
         self.by_x.take();
         self.entries.clear();
         self.by_id.clear();
+        self.authored_key.clear();
+        self.authored_collided.clear();
+        self.fallen_authored.clear();
         self.city.clear();
         self.covered.clear();
         self.fallen_city.clear();
@@ -881,9 +998,22 @@ pub(crate) fn mark_fallen(id: u32) -> bool {
         if let Some(&part) = s.city.get(&id) {
             s.fallen_city.insert(part);
         }
+        if let Some(&key) = s.authored_key.get(&id) {
+            s.fallen_authored.insert(key);
+        }
         s.entries[idx].lit = false;
         !std::mem::replace(&mut s.entries[idx].fallen, true)
     })
+}
+
+/// Registers an authored fitting with full `(building_key, ordinal)` identity and deterministic collision handling.
+pub(crate) fn register_keyed(key: FittingKey, fitting: PlacedFitting) -> u32 {
+    STORE.with_borrow_mut(|s| s.register_keyed(key, fitting))
+}
+
+/// Removes an authored fitting by exact full `(building_key, ordinal)` identity, preserving damage history.
+pub(crate) fn remove_keyed(key: FittingKey) -> bool {
+    STORE.with_borrow_mut(|s| s.remove_keyed(key))
 }
 
 /// Registers (or replaces by ID) a placed fitting in the thread-local registry.

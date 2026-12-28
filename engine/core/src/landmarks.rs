@@ -1692,9 +1692,9 @@ struct Registry {
 }
 
 #[inline]
-fn register_fittings(fittings: Vec<crate::fittings::PlacedFitting>) {
-    for fitting in fittings {
-        crate::fittings::register(fitting);
+fn register_fittings(fittings: Vec<(crate::fittings::FittingKey, crate::fittings::PlacedFitting)>) {
+    for (key, fitting) in fittings {
+        crate::fittings::register_keyed(key, fitting);
     }
 }
 
@@ -1702,7 +1702,7 @@ fn register_fittings(fittings: Vec<crate::fittings::PlacedFitting>) {
 fn remove_fittings(spans: Vec<(u64, u32)>) {
     for (fkey, count) in spans {
         for n in 0..count {
-            crate::fittings::remove(crate::fittings::fitting_id(fkey, n));
+            crate::fittings::remove_keyed((fkey, n));
         }
     }
 }
