@@ -54,13 +54,20 @@ fn roadRayPoint(p: vec3f, packed: u32, metaValue: f32, unit: f32) -> vec3f {
 // the normal. Budget that into the clearance over a refined road so a
 // low curb still casts a shadow. Only L0 road hits carry a slope, but for
 // a bridge's deck: over far cells, whose top is not told here, a whole one.
-fn roadSunPoint(p: vec3f, packed: u32, metaValue: f32, n: vec3f, top: f32, unit: f32) -> vec3f {
+fn roadSunPoint(p: vec3f, packed: u32, metaValue: f32, n: vec3f, unit: f32) -> vec3f {
   let level = (packed >> 16u) & 15u;
-  let lift = select(1.025 * unit * f32(1u << level), clamp(top - p.y + 0.025 * unit, 0.8 * unit, 1.025 * unit), level == 0u);
+  let lift = 1.025 * unit * f32(1u << level);
   return p + vec3f(0.0, select(0.0, lift - 0.6 * n.y, refinedRoad(packed, metaValue)), 0.0);
 }
 ${WALL_PACK_WGSL}fn surfaceNormal(packed: u32, metaValue: f32) -> vec3f {
   if (refinedWall(packed, metaValue)) { return wallNormal(metaValue); }
+  // A continuous curb face has its own azimuth. The top twelve bits
+  // remain available for the depth of the contact band.
+  if (metaValue <= -1024.0 && (packed & 0xff1fu) == 0x0607u) {
+    let bits = u32(-metaValue - 1024.0);
+    let x = f32(bits & 2047u) * (2.0 / 2047.0) - 1.0;
+    return normalize(vec3f(x, 0.0, select(1.0, -1.0, (bits & 2048u) != 0u) * (1.0 - abs(x))));
+  }
   if (refinedRoad(packed, metaValue)) {
     let code = u32(metaValue) - 1u;
     let grade = (vec2f(f32(code & 2047u), f32(code >> 11u)) - 1024.0) / 1800.0;

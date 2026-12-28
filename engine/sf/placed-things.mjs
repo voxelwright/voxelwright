@@ -18,7 +18,7 @@ import { readFileSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { give, openCore } from './houses.mjs'
-import { placeLandmarks } from './landmarks.mjs'
+import { prepareSite } from './building-release.mjs'
 
 /** Cells round a thing whose tiles are loaded with it. */
 const ROUND = 200
@@ -110,7 +110,7 @@ export function saidOfPlaced({ asked, skipped, unsupported }) {
  * under it has no building to lose. Returns how many were asked, and the ids of those nothing can be said of: with no
  * tile (`skipped`), and on nothing without the selection (`unsupported`).
  */
-export async function checkPlacedThings(directory, level, before, after, offline, heroes, landmarks, tunnels, things) {
+export async function checkPlacedThings(directory, level, before, after, offline, site, things) {
   if (!things?.length) throw Error('the place does not say what is placed in it')
   const tile = v => Math.floor(v / level.size)
   const tiles = ([x0, z0, x1, z1], round) => {
@@ -124,8 +124,7 @@ export async function checkPlacedThings(directory, level, before, after, offline
   const wanted = new Set(things.flatMap(({ box }) => tiles(box, ROUND))), seen = []
   for (const rules of [before, after]) {
     const core = openCore(offline)
-    await placeLandmarks(core, heroes, landmarks)
-    give(core, tunnels, core.world_tunnel_load, 'tunnel reservation')
+    await prepareSite(core, site)
     give(core, rules, core.world_rules_load, 'place rules')
     for (const name of [...wanted].sort()) {
       const { path, sha256 } = level.tiles[name], data = readFileSync(join(directory, path))

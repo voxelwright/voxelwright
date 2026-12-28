@@ -12,7 +12,7 @@ import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { aside } from '../sf/build-aside.mjs'
-import { kerbsBytes, kerbsIn } from '../sf/kerbs.mjs'
+import { kerbsBytesIn } from '../sf/kerbs.mjs'
 import { releaseFiles, sumFiles, writeApart } from '../sf/release-files.mjs'
 
 const failures = []
@@ -94,7 +94,7 @@ try {
     const graphs = join(root, 'graphs')
     mkdirSync(graphs)
     const { bytes } = await aside('kerbs', { graphs })
-    check(Buffer.isBuffer(bytes) && bytes.equals(kerbsBytes(kerbsIn(graphs))), 'a job aside makes what it makes in line')
+    check(Buffer.isBuffer(bytes) && bytes.equals(kerbsBytesIn(graphs)), 'a job aside makes what it makes in line')
     threw = null
     try { await aside('kerbs', { graphs: join(root, 'no-graphs') }) } catch (error) { threw = error.code }
     check(threw === 'ENOENT', 'and its error comes back')

@@ -1203,10 +1203,10 @@ fn treeWindSway(seed: u32, clumpId: u32, part: u32, subKind: u32, localPos: vec3
   let wellLift = select(0.0, f32(rawLy) * (1.0 / 32.0), wellPacked);
   let probedValid = wellPacked && ((inst.clumpMask & (1u << 30u)) != 0u);
   let probedConcrete = wellPacked && ((inst.clumpMask & (1u << 29u)) != 0u);
-  // Every FLAG_PLANTED tree and every sidewalk/plaza-concrete street tree gets a slope-aligned recessed concrete
-  // tree well (never disabled by height/radius caps), while unplanted grass/earth park & hillside trees keep natural roots.
+  // A resident ground probe owns clearance even for a planted tree.
+  // Wait for its answer before showing masonry or the leaf scatter.
   let urbanSpecies = form == 1u || form == 2u || form == 5u || form == 6u;
-  let onSidewalk = select(planted || urbanSpecies, planted || probedConcrete, probedValid);
+  let onSidewalk = select(planted || urbanSpecies, probedValid && probedConcrete, wellPacked);
   let hasWell = !posed && onSidewalk;
   let isBranch = isStem && !isWell && aux > 0.5;
   let clumpId = u32(in.normClump.w + 0.5) & 31u;
@@ -1215,7 +1215,9 @@ fn treeWindSway(seed: u32, clumpId: u32, part: u32, subKind: u32, localPos: vec3
   if (alive) {
     var localPos = in.posAo.xyz;
     let localN = in.normClump.xyz;
-    let angle = inst.posYaw.w * TREE_TWO_PI;
+    let bed = (inst.info.y >> 16u) & 255u;
+    let fittedWell = isWell && wellPacked && bed >= 64u;
+    let angle = select(inst.posYaw.w, f32(bed & 63u) / 256.0, fittedWell) * TREE_TWO_PI;
     let cosA = cos(angle);
     let sinA = sin(angle);
     let treeRand = treeHash(inst.info.z);
@@ -1226,7 +1228,8 @@ fn treeWindSway(seed: u32, clumpId: u32, part: u32, subKind: u32, localPos: vec3
     if (isWell) {
       // Slope-aligned urban tree well: shear Y along the local sidewalk grade so all 4 curb edges sit 100% flush.
       let effWellR = max(rBase, select(clamp(height * 0.020, 1.35, 2.55), clamp(height * 0.021, 1.40, 2.75), form < 5u));
-      let wellHalf = clamp(max(effWellR * 2.5, effWellR + 3.0), 6.2, 8.2);
+      let radius = clamp(max(effWellR * 2.5, effWellR + 3.0), 6.2, 8.2);
+      let wellHalf = select(radius, select(select(4.4, 6.2, bed >= 128u), 7.8, bed >= 192u), fittedWell);
       let sx = localPos.x * wellHalf;
       let sz = localPos.z * wellHalf;
       let wx = sx * cosA - sz * sinA;

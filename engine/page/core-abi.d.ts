@@ -22,6 +22,11 @@ export interface CoreBrowserExports {
   // bay/upper_rooms.rs
   bay_upper_window_at(wx: number, wy: number, wz: number): number
   bay_upper_window_ptr(): number
+  // bay/walk_seams.rs
+  bay_gutter_samples(): number
+  bay_pack_gutters(): number
+  // bay/walk_wells.rs
+  bay_tree_well(x: number, z: number, base: number, radius32: number): bigint
   // bay/wall_planes.rs
   bay_wall_field(x: number, z: number): number
   bay_wall_field_words(): number

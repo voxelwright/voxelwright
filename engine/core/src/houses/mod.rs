@@ -303,6 +303,15 @@ pub struct Dig {
 /// Plan tiles the places are looked up by, in quarter cells: 80 cm.
 const TILE: i32 = 32;
 
+/// An emitted vehicle threshold, in house quarter cells. Its inward side
+/// is to the left of the tangent, including for a mirrored house.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct GarageSill {
+    pub at: [f32; 3],
+    pub along: [f32; 2],
+    pub width: i16,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct House {
     solids: Vec<Solid>,
@@ -330,6 +339,7 @@ pub struct House {
     /// raw DEM embankment mounds inside recessed street aprons without ever raising lower sidewalks.
     pub apron_ground: [[i16; record::KNOTS]; 4],
     pub apron_streets: u8,
+    pub(crate) garage_sills: Vec<GarageSill>,
     pub digs: Vec<Dig>,
     pub faces: Vec<Face>,
     pub lamps: Vec<Lamp>,
@@ -675,6 +685,7 @@ impl House {
             + self.places.capacity() * size_of::<Place>()
             + self.starts.capacity() * 4
             + self.held.capacity() * 2
+            + self.garage_sills.capacity() * size_of::<GarageSill>()
             + self.digs.capacity() * size_of::<Dig>()
             + self.faces.capacity() * size_of::<Face>()
             + self.lamps.capacity() * size_of::<Lamp>()

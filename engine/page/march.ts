@@ -28,8 +28,8 @@ import { createPickTarget, once, pickedHit, probeShade, capturePhoto, saveMainSt
 import { restirOcclusionWgsl } from './march-trace.ts'
 import { warmSdfClay, createMarchDecalSystem } from './march/overlays.ts'
 import { updateFroxelFog, setExternalPasses, reshade, destroyMarcher, setTreeVeil, setEnvProbeSize, warmSecondarySteps, warmSecondary, updateEnvProbe } from './march/lifecycle.ts'
-import { SIDEWALK_WORDS } from './sidewalks.ts'
-import { ROAD_WORDS } from './road-surface.ts'
+import { SIDEWALK_WORDS } from './walk-field.ts'
+import { ROAD_BUFFER_WORDS, ROAD_WORDS } from './road-surface.ts'
 import { grid as marksGrid } from './marks.ts'
 import { releaseBuffer } from './wasm.ts'
 import { drawMarch } from './march/draw.ts'
@@ -1152,8 +1152,12 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     roadField(knots, walk) {
       if (st.world.options.surveyedWalls) {
         st.device.queue.writeBuffer(st.roadBuffer, 0, knots)
+        const packet = walk && walk.length <= SIDEWALK_WORDS ? walk : noWalk
+        // Publish the same generation on both passes, including an empty
+        // index when leaving the survey. Wall records start after this slot.
+        st.device.queue.writeBuffer(st.roadBuffer, ROAD_BUFFER_WORDS * 4, packet)
         const tail = st.marksBuffer.size - SIDEWALK_WORDS * 4
-        if (tail >= 32) st.device.queue.writeBuffer(st.marksBuffer, tail, walk && walk.length <= SIDEWALK_WORDS ? walk : noWalk)
+        if (tail >= 32) st.device.queue.writeBuffer(st.marksBuffer, tail, packet)
         // A rolled-back core with only the two survey planes has no detail flag.
         if (knots.length === ROAD_WORDS) st.device.queue.writeBuffer(st.roadBuffer, ROAD_WORDS * 4, new Uint32Array(1))
       }

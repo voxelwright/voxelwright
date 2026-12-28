@@ -210,7 +210,7 @@ try {
       CHAR_GI_PROBE: CHAR_GI_PROBE_WGSL,
       // The road's marks with stand-ins for the march's uniforms they read (g: the frame, looks: the palette).
       MARKS: ASPHALT_WET_WGSL + ASPHALT_LOOK_WGSL + 'const FAST_SHADE = false;\nconst SHADE_CUT: u32 = 0u;\nconst ROAD_UNIT = 1.0;\nvar<private> tally: u32 = 0u;\n'
-        + 'struct MarkG { fog: vec4f, fogTint: vec4f, sea: f32, pixel: f32 }\n@group(0) @binding(0) var<uniform> g: MarkG;\n'
+        + 'struct MarkG { fog: vec4f, fogTint: vec4f, sea: f32, pixel: f32, sun: vec3f }\n@group(0) @binding(0) var<uniform> g: MarkG;\n'
         + 'struct MarkLooks { palette: array<vec4f, 64> }\n@group(0) @binding(1) var<uniform> looks: MarkLooks;\n' + MARKS,
     }
 
@@ -331,7 +331,7 @@ try {
         const SHADE_CUT: u32 = 0u;
         const ROAD_UNIT = 1.0;
         var<private> tally: u32;
-        struct Frame { fog: vec4f, fogTint: vec4f, sea: f32, pixel: f32 }
+        struct Frame { fog: vec4f, fogTint: vec4f, sea: f32, pixel: f32, sun: vec3f }
         struct MarkLooks { palette: array<vec4f, 64> }
         var<private> looks: MarkLooks;
         var<private> g: Frame;
@@ -499,11 +499,14 @@ try {
       // Real ray/depth path over a 10% grade. Use a remote and shifted
       // camera, then take away one cell at a rounding boundary where a
       // simple "near grade" test would incorrectly pave the cut.
+      // In play these live in separate shader modules. Keep both real
+      // bindings here, including the visibility pass's independent index.
+      const visibility = ROAD_SURFACE.replace(/\b(WalkFrame|acrossWalk|walkWord|walkPair|walkAt)\b/g, 'vis$1')
       const roadModule = device.createShaderModule({ code: VIS_PACK_WGSL + GTAO_WGSL + ASPHALT_LOOK_WGSL + ASPHALT_WET_WGSL + `
         const FAST_SHADE = false;
         const SHADE_CUT = 0u;
         var<private> tally: u32;
-        struct Frame { eye: vec3f, sea: f32, fog: vec4f, fogTint: vec4f, pixel: f32 }
+        struct Frame { eye: vec3f, sea: f32, fog: vec4f, fogTint: vec4f, pixel: f32, sun: vec3f }
         struct MarkLooks { palette: array<vec4f, 64> }
         var<private> looks: MarkLooks;
         var<private> g: Frame;
@@ -515,7 +518,7 @@ try {
           return select(0u, 6u, c.y == 21 && c.z == -199990);
         }
         @group(0) @binding(0) var<storage, read_write> result: array<vec4f>;
-      ` + roadCutWgsl(false) + ROAD_SURFACE + MARKS + `
+      ` + roadCutWgsl(false) + visibility + MARKS + `
         @compute @workgroup_size(8)
         fn main(@builtin(local_invocation_index) lane: u32) {
           let x = select(9.25 + f32(lane) * 0.25, 5.5, lane == 7u);
@@ -531,13 +534,22 @@ try {
           let walk = roadHit(vec3f(0.0, -1.0, 0.0), select(3.0, 4.0, cut), cell + vec3i(0, 1, 0), 3u, 0x0607u);
           let flags = packVis0W(6u, 0u, 3u, true, false, 0u);
           let normal = vec3f(0.0, 1.0, 0.0);
+          // The joint at 45 falls on an apron wing. Check the next
+          // full slab at 60 and the unscored concrete on the wing.
           let sampleXZ = array<vec2f, 8>(vec2f(32.3, 6.3), vec2f(55.0, 1.0), vec2f(55.0, 7.0), vec2f(71.0, 60.0),
-            vec2f(45.0, 9.0), vec2f(45.4, 9.0), vec2f(55.0, -3.0), vec2f(55.0, 0.0))[lane];
+            vec2f(60.0, 9.0), vec2f(60.4, 9.0), vec2f(55.0, -3.0), vec2f(55.0, 0.0))[lane];
           let walkEye = vec3f(sampleXZ.x, 6.0, sampleXZ.y + 5.0);
           let finishWalk = sidewalkLook(vec3f(0.18), walkEye, -normal, 4.0, normal, 1.0, false);
           let minWalk = sidewalkLook(vec3f(0.18), walkEye, -normal, 4.0, normal, 1.0, true);
           result[328u + lane] = vec4f(minWalk.colour, minWalk.face.y);
           result[296u + lane] = vec4f(finishWalk.colour, finishWalk.face.y);
+          let wing = sidewalkLook(vec3f(0.18), vec3f(45.0 + 0.4 * f32(lane), 6.0, 14.0), -normal, 4.0, normal, 1.0, false);
+          // A 10 cm lip casts 10 cm of shadow on a flat gutter at 45°.
+          // Also check the flush toe and the side facing away from the sun.
+          g.sun = normalize(vec3f(0.0, 1.0, select(1.0, -1.0, lane == 3u)));
+          let gutter = vec3f(select(62.0, 32.0, lane == 2u), 6.0, select(4.5, 3.5, lane == 1u));
+          let pan = walkGutter(gutter, -normal, 4.0, normal);
+          result[344u + lane] = vec4f(wing.colour, pan.shadow.y);
           let depth = select(12.0, 62.0, lane >= 4u);
           let curb = sidewalkLook(vec3f(0.18), vec3f(55.0, 4.0, 1.8), vec3f(0.0, -0.6, 0.8),
             4.0, vec3f(0.0, 0.0, -1.0), -8.0 * (1.0 + depth) - depth / (64.0 * 0.6), false);
@@ -554,7 +566,7 @@ try {
           let n = surfaceNormal(flags, h.y);
           let p = g.eye - vec3f(0.0, h.x, 0.0);
           let ray = roadRayPoint(p, flags, h.y, ROAD_UNIT);
-          let sun = roadSunPoint(p, flags, h.y, n, f32(cell.y + 1) + g.sea, ROAD_UNIT) + n * 0.6;
+          let sun = roadSunPoint(p, flags, h.y, n, ROAD_UNIT) + n * 0.6;
           let finish = roadFinish(vec2f(640.0), 20.0);
           result[272u + lane] = vec4f(sun.y - p.y, h.z, finish.xy);
           result[lane] = vec4f(h.xy, n.x / n.y, ray.y - g.sea - f32(cell.y + 1));
@@ -622,7 +634,7 @@ try {
       const lines = device.createBuffer({ size: marks.byteLength + walk.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
       device.queue.writeBuffer(lines, 0, marks)
       device.queue.writeBuffer(lines, marks.byteLength, walk)
-      const size = 344 * 16
+      const size = 352 * 16
       const output = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
       const copy = device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
       const command = device.createCommandEncoder()
@@ -654,6 +666,9 @@ try {
       if (!(w[0] > 0.55 && w[1] > 0.22 && w[2] < 0.06)) errors.push('missing amber landing')
       if (!(w[4] > w[5] * 4 && w[8] < w[9] * 1.4)) errors.push('curb paint absent or spread onto the walking lane')
       if (!(w[16] < w[20] * 0.75)) errors.push('slab joint vanished')
+      if (!(hits[344 * 4] > hits[345 * 4] * 0.8)) errors.push('slab grid crosses the landing wing')
+      if (![1, 0, 0, 0].every((v, i) => Math.abs(hits[4 * (344 + i) + 3] - v) < 0.001))
+        errors.push('curb shadow lost its reach, crossed a landing or faced away from the sun')
       if (![12, 24].every(i => Math.abs(w[i] - 0.18) < 0.001)) errors.push('paving on the road or beyond the curb strip')
       if (!(w[4 * 15 + 1] < 0)) errors.push('sidewalk applied a new top over a cut')
       for (let i = 0; i < 7; i++) {
@@ -661,13 +676,17 @@ try {
         if (!(Math.abs(hits[4 * i] - t) < 0.001 && Math.abs(hits[4 * i + 2] + 0.1) < 0.001))
           errors.push(`wrong depth or slope at sample ${i}`)
         const pavement = 4 * (304 + i)
-        if (!(Math.abs(hits[pavement] - (t - 1)) < 0.001 && hits[pavement + 1] > 0 && hits[pavement + 2] < -0.09))
+        // The filtered ramp is 75 mm below the unrounded ground.
+        // The walking overshoot limiter recovers 5/6 mm of that drop.
+        if (!(Math.abs(hits[pavement] - (t - 1 - 1 / 120)) < 0.001 && hits[pavement + 1] > 0 && hits[pavement + 2] < -0.09))
           errors.push('walk did not keep its rise and normal above the graded road')
         const k = 4 * (272 + i), bias = hits[k]
         if (Math.abs(hits[k + 1] + 0.24 / 1.36) > 0.001) errors.push('wrong runoff on a 10% slope')
         if (Math.abs(hits[k + 2] + 0.11) > 0.001 || Math.abs(hits[k + 3] + 0.4) > 0.001)
           errors.push('grate depth or drainage changed crossing the GPU boundary')
-        if (!(bias > t - 4 && bias < 1)) errors.push('sun receiver must clear the surface and stay below a one-cell curb')
+        // The lip now casts its own shadow above. The map tests other
+        // blockers from the same clearance on both sides of a voxel edge.
+        if (!(bias > t - 4 && Math.abs(bias - 1.025) < 0.001)) errors.push('sun receiver lost continuous clearance over the voxel top')
         if (!(hits[4 * i + 3] > 0)) errors.push(`rain or reflection starts inside the original road at sample ${i}`)
       }
       if (hits[28] !== 5 || hits[29] !== -1 || hits[31] !== 0) errors.push('a cut was resurfaced or painted')

@@ -22,7 +22,7 @@ import {
   TurnBurstController,
 } from '../page/stream-traversal.ts'
 import { clearBreadcrumbs, isBreadcrumbTile, recordBreadcrumb } from '../page/bay.ts'
-import { ROAD_WORDS } from '../page/road-surface.ts'
+import { FINISH_SIDE, ROAD_BASE_WORDS, ROAD_WORDS, roadFieldUpdater } from '../page/road-surface.ts'
 import { World } from '../page/world.ts'
 import { rows } from '../page/edits.ts'
 
@@ -210,6 +210,32 @@ await check('2. gi-world.ts planGiSlabShift computes exact 3D overlap blits & >8
   // Teleport (>= dim) or forceFull -> full.
   assert.equal(planGiSlabShift([100, 0, 200], [164, 0, 200], dims, true, false).mode, 'full')
   assert.equal(planGiSlabShift([100, 0, 200], [104, 0, 200], dims, true, true).mode, 'full')
+})
+
+await check('A rolled-back road field clears the upper profile and retains the original finish', () => {
+  const memory = new WebAssembly.Memory({ initial: 10 })
+  const ptr = 32
+  const old = new Float32Array(memory.buffer, ptr, ROAD_BASE_WORDS - 1)
+  old[0] = 12
+  old[ROAD_WORDS - 2] = 42
+  old[ROAD_WORDS - 1] = FINISH_SIDE
+  old[ROAD_WORDS] = -25
+  old[old.length - 1] = 17
+  let field
+  const sink = { roadField(knots) { field = knots } }
+  const read = roadFieldUpdater()
+  const core = { memory, bay_road_field: () => ptr, bay_road_epoch: () => 1, bay_road_field_words: () => old.length }
+  read(core, sink, 0, 0, 0, true)
+  assert.equal(field[ROAD_WORDS - 2], 42)
+  assert.equal(field[ROAD_WORDS - 1], 0)
+  assert.equal(field[ROAD_WORDS], FINISH_SIDE)
+  assert.equal(field[ROAD_WORDS + 1], -25)
+  assert.equal(field.at(-1), 17)
+  read({ ...core, bay_road_field_words: undefined }, sink, 150, 0, 150, true)
+  assert.equal(field[ROAD_WORDS - 1], 0)
+  assert.equal(field[ROAD_WORDS], 0)
+  read({ memory }, sink, 300, 0, 300, true)
+  assert.equal(field[0], -32768)
 })
 
 // ── 3. Off-main-rAF time-sliced + double-buffered survey scheduler ───────────────────────────────

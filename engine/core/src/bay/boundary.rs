@@ -349,7 +349,7 @@ pub(super) fn curb_rows(
     rows: &mut Vec<Run>,
 ) -> CurbOutcome {
     let road_top8 = curb.base_top4 * 2;
-    let pave_top8 = road_top8 + 8;
+    let pave_top8 = curb.pave_top4 * 2;
     let y_lo = road_top8.div_euclid(8).min(c.g).max(low_y);
     let y_hi = (pave_top8 - 1).div_euclid(8).max(c.g + c.kerb).min(low_y + SIDE as i32 - 1);
     if y_lo > y_hi {
@@ -390,6 +390,13 @@ pub(super) fn curb_rows(
             return CurbOutcome::Edited;
         }
     }
+    let p = &packs[curb.pack_idx as usize];
+    let retaining = matches!(curb.edge, CurbLine::Divider | CurbLine::Bank);
+    let [distance, dx, dz] = match curb.edge {
+        CurbLine::Divider => p.divider_tangent(x, z),
+        CurbLine::Bank => p.bench_tangent(x, z).unwrap_or([0;3]),
+        _ => [0;3],
+    };
     let mut mask = [0u8; 8];
     let mut all_pave = true;
     let mut all_road = true;
@@ -398,9 +405,12 @@ pub(super) fn curb_rows(
         let mut bits = 0u8;
         for sx in 0..8 {
             let px = x as f32 + (sx as f32 + 0.5) * 0.125;
-            let is_pave = match curb.pack_idx {
-                None => signed_distance_in_slice(kerbs, px, pz).map_or(c.kerb > 0, |d| d >= 0.0),
-                Some(pi) => packs[pi as usize].unkerbed_road_at(px, pz).map_or(c.kerb > 0, |r| r <= 0.5),
+            let is_pave = match curb.edge {
+                CurbLine::Survey => signed_distance_in_slice(kerbs, px, pz)
+                    .map_or(c.ground == curb.pave_kind, |d| d + p.return_offset(px, pz, d) >= 0.),
+                CurbLine::Raster => p.unkerbed_road_at(px, pz)
+                    .map_or(c.ground == curb.pave_kind, |r| r <= 0.5),
+                CurbLine::Divider | CurbLine::Bank => distance + (2 * sx - 7) * dx + (2 * sz as i32 - 7) * dz > 0,
             };
             if is_pave {
                 bits |= 1 << sx;
@@ -411,7 +421,7 @@ pub(super) fn curb_rows(
         }
         mask[sz] = bits;
     }
-    if all_pave || all_road {
+    if all_pave && !retaining || all_road {
         return CurbOutcome::None;
     }
     // The mixed kerb's coarse material is the majority among its solid
@@ -436,7 +446,10 @@ pub(super) fn curb_rows(
             continue;
         }
         let coarse = kind_at(c, x, y, z, 1);
-        if coarse != 0 && coarse != c.ground {
+        // A high retaining course can expose more than the normal
+        // surface band. Face the unedited bank down to the low street.
+        if coarse != 0 && coarse != c.ground
+            && !(retaining && y <= c.g && coarse == crate::subsurface::strata_kind(x, y, z, c.g, c.ground, 1)) {
             continue;
         }
         if coarse == c.ground && y == c.g + c.kerb {

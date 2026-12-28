@@ -55,7 +55,7 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const LANE = 33
 const GRID = new Set(['primary', 'secondary', 'tertiary', 'primary_link', 'secondary_link', 'tertiary_link'])
 // A square's name is its south-west corner in UTM 10N kilometres; the frame's origin is 500000 E, 4250000 N, z south.
-const squareOf = (name) => { const [e, n] = name.split('_').map(Number); const x0 = Math.round((e * 1000 - 500000) * 10), z1 = Math.round((4250000 - n * 1000) * 10); return [x0, z1 - 10000, x0 + 10000, z1] }
+export const squareOf = (name) => { const [e, n] = name.split('_').map(Number); const x0 = Math.round((e * 1000 - 500000) * 10), z1 = Math.round((4250000 - n * 1000) * 10); return [x0, z1 - 10000, x0 + 10000, z1] }
 
 /** A one-way carriageway of the grid this near (cells) and this square with a two-way way of its name makes it one half of a divided street. */
 const DIVIDED_NEAR = 120

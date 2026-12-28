@@ -419,6 +419,8 @@ function dropHedges(tile: Loaded) {
 
 /** Optional synchronous terrain/sidewalk probe used to slope-align concrete tree wells and detect paved sidewalks (#2647). */
 export interface TreeGroundProbe {
+  /** Finished SF well plane and curb alignment. Coordinates are the original TreeWire cells. */
+  wellAt?(x: number, z: number, base: number, radius32: number): bigint
   /** Bare terrain elevation in 10 cm cells (`core.ground_at`); values `< -4` indicate an unloaded Bay pack. */
   groundAt(x: number, z: number): number
   /** Rendered pavement/surface top in 10 cm cells (`core.surface4_at(x, z) / 4` when available). */
@@ -428,7 +430,6 @@ export interface TreeGroundProbe {
 }
 
 const CONCRETE_MAT = 7
-const ASPHALT_MAT = 6
 const GRASS_MAT = 3
 const EARTH_MAT = 1
 const MAX_WELL_SLOPE = 0.30
@@ -1114,7 +1115,7 @@ export class StreetTrees {
         if (mat === 0) mat = probe.worldKind(sx, sy - 1, sz) & 15
         if (mat === 0) continue
         validHits++
-        if (mat === CONCRETE_MAT || mat === ASPHALT_MAT) concreteHits++
+        if (mat === CONCRETE_MAT) concreteHits++
         else if (mat === GRASS_MAT || mat === EARTH_MAT) naturalHits++
       }
       if (validHits > 0) {
@@ -1136,9 +1137,25 @@ export class StreetTrees {
     f[j + 4] = w[i + 5] / SCALE
     f[j + 5] = w[i + 6] / SCALE
     f[j + 6] = w[i + 7] / SCALE
-    u[j + 7] = (w[i + 1] & 255) === 1 && fromY === 0 && this.ground ? this.probeStemWell(w, i) : mask
+    u[j + 7] = mask
     u[j + 8] = id
     u[j + 9] = w[i + 1]
+    if ((w[i + 1] & 255) === 1 && fromY === 0 && this.ground) {
+      if (this.ground.wellAt) {
+        const x = Math.floor(w[i + 2] / SCALE), z = Math.floor(w[i + 4] / SCALE)
+        const minR = ((w[i + 1] >>> 8) & 255) < 5
+          ? Math.min(2.75, Math.max(1.40, f[j + 5] * 0.021))
+          : Math.min(2.55, Math.max(1.35, f[j + 5] * 0.020))
+        const fit = this.ground.wellAt(x, z, w[i + 3] / SCALE, Math.max(w[i + 5], Math.round(minR * SCALE)))
+        if (!fit && !this.pendingSlopeProbe) this.pendingSlopeProbe = [x, z]
+        // The index byte is only used by lobes. Keep the original
+        // TreeWire intact for cuts, shadows and floating-origin changes.
+        u[j + 7] = Number(fit & 0xffffffffn)
+        u[j + 9] = (w[i + 1] & 0xff00ffff) | Number(fit >> 32n) << 16
+      } else {
+        u[j + 7] = this.probeStemWell(w, i)
+      }
+    }
     u[j + 10] = w[i + 9]
     u[j + 11] = w[i + 10]
     return slot

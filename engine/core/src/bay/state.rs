@@ -366,6 +366,7 @@ pub fn load_rules() -> i32 {
     if !forms.set_roofs(towers.unwrap_or_default(), crowns.unwrap_or_default()) { return -1; }
     forms.plans = plans.unwrap_or_default();
     if sites.iter().any(|site| forms.owns(site.key)) { return -1; }
+    let old_drives = driveways::openings();
     let changed = lot_lines::changes(order.iter().map(|&i| &sites[i]));
     crate::houses::tuning::set(tuning);
     STATE.with(|st| state_with_mut(&st.heroes, |h| h.retain(|h| h.sort < crate::landmarks::HOUSES)));
@@ -377,6 +378,7 @@ pub fn load_rules() -> i32 {
     let n = parsed.wall_overrides.len() as i32;
     STATE.with(|st| state_with_mut(&st.rules, |held| *held = parsed));
     lot_lines::refresh(&changed);
+    driveways::refresh(old_drives);
     // Ironwork is laid out against the doors and terraces of a resident tile, so a building that
     // gains or loses its form has to have it laid again (#2580).
     let sync = STATE.with(|st| {
@@ -402,7 +404,9 @@ pub fn load_rules() -> i32 {
 
 /// Turns the Bay's named landmarks (heroes.rs) on or off. On by default.
 pub fn landmarks(on: bool) {
+    let old_drives = driveways::openings();
     STATE.with(|s| s.landmarks.set(on));
+    driveways::refresh(old_drives);
     envelope::refresh_coarse();
     bump_gen();
 }
@@ -442,7 +446,11 @@ pub fn packs_mem() -> (usize, usize) {
 /// in the cooked reader so large rasters never have to find fresh contiguous space between small world objects.
 pub fn reuse_packs(on: bool) {
     STATE.with(|s| {
-        s.reuse_packs.set(on);
+        if s.reuse_packs.replace(on) != on {
+            // The phone page and mover also keep a smaller column table.
+            // Release the old allocation when the budget changes in play.
+            *s.kept_columns.borrow_mut() = Vec::new();
+        }
         if !on {
             s.spare_packs.borrow_mut().clear();
         }
@@ -510,6 +518,8 @@ pub fn extra_mem_bytes() -> usize {
             let k = s.kerbs.borrow();
             k.verts.capacity() * 8
                 + k.widths.capacity()
+                + k.openings.bytes()
+                + k.seams.bytes()
                 + k.polys.capacity() * 8
                 + k.bucket_offsets.capacity() * 4
                 + k.bucket_segs.capacity() * 4

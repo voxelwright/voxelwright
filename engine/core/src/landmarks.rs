@@ -2042,6 +2042,17 @@ pub(crate) fn lot_lines() -> Vec<[crate::houses::record::LotLine; 4]> {
     })
 }
 
+/// Geometry built in the house's final frame, including wing flips.
+pub(crate) fn garage_sills(id: u32, mut tell: impl FnMut([f32; 2], crate::houses::GarageSill)) {
+    REGISTRY.with_borrow(|reg| {
+        if let Some(h) = reg.packs.get(&id).and_then(|p| p.house.as_ref()) {
+            for &sill in &h.garage_sills {
+                tell(h.origin, sill);
+            }
+        }
+    });
+}
+
 /// How wide and deep a whole building's lot is, cells.
 pub fn house_lot(id: u32) -> Option<[f64; 2]> {
     REGISTRY.with(|r| Some(r.borrow().packs.get(&id)?.house.as_ref()?.lot.map(|v| f64::from(v) / 4.0)))

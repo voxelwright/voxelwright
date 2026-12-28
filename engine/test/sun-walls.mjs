@@ -39,11 +39,12 @@ try {
 const SHADE_CUT = 0u;
 var<private> tally: u32;
 var<private> sunBlock: f32;
+var<private> sunBlockLevel: u32;
 fn sameVoxelPlane(a: vec4u, b: vec4u) -> f32 { return 1.0; }
 ${SUN_VOGEL_8_WGSL}
 ${SUNLIT}
 ${between(soft, 'fn sunMapTap(', '// A street on a hill')}
-${between(soft, 'fn sunlitSoft(', '// Material-aware')}
+${between(soft, 'fn sunlitSoft(', '// Period-128')}
 ${between(sbvText, 'fn sunlitSbv(', '\n}\n')}
 }
 @compute @workgroup_size(64)
@@ -51,7 +52,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   if (id.x * 2u >= arrayLength(&points)) { return; }
   let p = points[id.x * 2u].xyz;
   let n = points[id.x * 2u + 1u].xyz;
-  out[id.x] = vec4f(sunlit(p, n, 0u), sunlitSoft(p, n, 0u, vec2i(0), vec4u(0)), sunlitSbv(p, n, 0u), 0.0);
+  out[id.x] = vec4f(sunlit(p, n, 0u), sunlitSoft(p, n, 0u, vec2i(0), vec4u(0), false), sunlitSbv(p, n, 0u), 0.0);
 }`
     const module = device.createShaderModule({ code })
     const bad = (await module.getCompilationInfo()).messages.filter((m) => m.type === 'error')

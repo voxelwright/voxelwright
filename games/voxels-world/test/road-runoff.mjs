@@ -2,6 +2,7 @@
 // compute dispatch and shader readback at a distant SF anchor.
 import { roadWgsl } from '../../../engine/shader/road/build.mjs'
 import { ASPHALT_MATERIAL } from '../../../engine/page/asphalt-material.ts'
+import { wetAlbedo, wetRoughness } from '../../../engine/page/material/wetness.ts'
 import { start } from '../../../engine/test/kit.mjs'
 
 const { url, page: open, check, failures, finish } = await start()
@@ -24,7 +25,7 @@ try {
     const { openGpu } = await import('/probe/gpu.ts')
     const { GLOBALS, GLOBALS_BYTES, GLOBALS_LIGHT_SUN_F32: light, MAX_LEVELS, NOISE, SUNLIT } = await import('/page/march.ts')
     const { ROAD_BASIS, ROAD_SIDE, ROAD_WORDS } = await import('/page/road-surface.ts')
-    const { SKY_COLUMN, RAIN_PUDDLE_WGSL, treeCommonWgsl } = await import('/page/march-trace.ts')
+    const { SKY_COLUMN, RAIN_PUDDLE_WGSL, VIS_PACK_WGSL, treeCommonWgsl } = await import('/page/march-trace.ts')
     const { createRoadRunoff, FLOW_STEP } = await import('/page/road-runoff.ts')
     const { asphaltLookWgsl, ASPHALT_WET_WGSL, ASPHALT_FINISH } = await import('/page/asphalt-look.ts')
     const { MARKS } = await import('/page/marks.ts')
@@ -63,6 +64,7 @@ try {
     const world = { options: { grid: [8,4,8] }, stride: top.length, topBuffer: upload(top), poolBuffer: buffer(16, STORAGE) }
     const survey = new Float32Array(ROAD_WORDS).fill(64)
     survey.set([X - 380, Z - 380])
+    survey[ROAD_WORDS - 1] = 0 // a single road grade
     // A crown two metres wide. Runoff should leave it for the flat beside it.
     for (let j = 0; j < ROAD_SIDE; j++) survey[2 + ROAD_SIDE ** 2 + j * ROAD_SIDE + 60] = 65
     const sun = device.createTexture({ size: [512,512,1], format: 'r32float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
@@ -71,7 +73,7 @@ try {
     const flow = await createRoadRunoff(device, world, globals, upload(survey), sun.createView({ dimension: '2d-array' }),
       GLOBALS + treeCommonWgsl(world) + SKY_COLUMN + SUNLIT + ROAD_BASIS)
     flow.parked = new Map([[1, { lifecycle: { kind: 'parked' }, x: X + 300, z: Z + 250, y: 64, heading: 0.5, model: { long: 44, wide: 18 } }]])
-    const code = GLOBALS + treeCommonWgsl(world) + NOISE + ASPHALT_WET_WGSL + RAIN_PUDDLE_WGSL +
+    const code = GLOBALS + treeCommonWgsl(world) + VIS_PACK_WGSL + NOISE + ASPHALT_WET_WGSL + RAIN_PUDDLE_WGSL +
       FLOW_STEP + asphaltLookWgsl(true) + MARKS + ASPHALT_FINISH + `
       @group(0) @binding(2) var<storage,read> top: array<u32>;
       @group(0) @binding(3) var<storage,read> pool: array<u32>;
@@ -119,11 +121,16 @@ try {
           // the same relief before the film, so the paint test isolates colour.
           let relief = asphaltLook(hit.cell, q, up, 32.0, 1.0, vec3f(0.135), 0.9);
           dst[8192u+k] = vec4f(err,low.rough,wet.rough,wet.albedo.x/select(relief.albedo.x,low.albedo.x,cut));
+          if (k == 0u) {
+            dst[8197] = vec4f(relief.albedo.x, relief.rough,
+              asphWetStreet(6u,6u,1.0,g.day), asphWetStreet(0x0607u,7u,1.0,g.day));
+          }
+          if (k == 2u) { dst[8198] = vec4f(low.albedo,low.rough); }
           if (k == 3u) { dst[8195] = vec4f(vec3f(roadCorner(vec3i(-1,-4,-5),4)), low.albedo.x); }
         }
       }`
     const pipe = await device.createComputePipelineAsync({ layout: 'auto', compute: { module: device.createShaderModule({ code }), entryPoint: 'inspectRoad' } })
-    const bytes = 8197 * 16 + 16
+    const bytes = 8199 * 16 + 16
     const result = buffer(bytes, STORAGE | COPY_SRC), read = buffer(bytes, MAP_READ | COPY_DST)
     const bind = device.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries: [
       { binding: 0, resource: { buffer: globals } }, { binding: 1, resource: { buffer: result } },
@@ -186,6 +193,8 @@ try {
     flow.destroy()
     return {
       skins: Array.from(first.values.slice(8192*4,8196*4)),
+      relief: Array.from(first.values.slice(8197*4,8199*4)),
+      nightMirror: Array.from(night.values.slice(8197*4+2,8198*4)),
       nightSkins: [0, 1, 2].map((k) => night.values[(8192 + k) * 4 + 3] / first.values[(8192 + k) * 4 + 3]),
       pavement: dry.values[8196*4], underRoof: first.values[8196*4+2],
       faults, peaks, openSides, clear, high: high / peaks, low: low / base, parity: Array.from(first.values.slice(16384,16392)),
@@ -200,14 +209,24 @@ try {
   check(!r.faults.length && r.finite, 'no GPU faults or nonfinite results')
   check(r.high < r.low - 0.35 && r.peaks > 20, 'paint breaks first at resolved stone peaks')
   const [base, rough, downhill, uphill, paint, paintRough] = r.parity
-  check(Math.abs(base-0.6)<1e-6 && Math.abs(rough-0.32)<1e-6 && paint===1 && Math.abs(paintRough-0.85)<1e-6, 'wet binder and protected paint match the analytic shader response')
+  // The porosity model absorbs a different fraction of dark binder and pale
+  // stone. Compare the actual input of each pass to the CPU wetness model.
+  const soaked = (v, rut = 0) => wetAlbedo([v,v,v], 0.70, 1, rut, 1)[0]
+  const polish = v => wetRoughness(v, 1, 1, 0, 0)
+  check(Math.abs(base-soaked(1,0.5))<1e-6 && Math.abs(rough-polish(0.85))<1e-6 && paint===1 && Math.abs(paintRough-0.85)<1e-6,
+    'wet binder and protected paint match the analytic shader response')
   const [dryErr, dryRough, wetRough, absorption, paintErr, gloss, wetGloss, value, cutErr, gravel, wetGravel, cutRatio, ...corner] = r.skins
-  check(dryErr + paintErr + cutErr < 1e-6 && dryRough < 0.9 && Math.abs(wetRough-0.32)<1e-5 && Math.abs(absorption-0.66)<1e-5,
+  const [binder, binderRough, roadDay, walkDay, stone] = r.relief
+  check(dryErr + paintErr + cutErr < 1e-6 && dryRough < 0.9 && Math.abs(wetRough-polish(binderRough))<1e-5 &&
+    absorption < 0.7 && Math.abs(absorption-soaked(binder)/binder)<1e-5,
     'Low preserves dry grain, normal and polish and wets bare asphalt')
   check(Math.abs(gloss-0.41)<1e-5 && gloss === wetGloss && Math.abs(value-1)<1e-5, 'Low protects beaded paint colour and gloss')
-  check(r.nightSkins[0] < 0.7 && Math.abs(r.nightSkins[1]-1)<1e-3 && Math.abs(r.nightSkins[2]-1)<1e-3,
-    `by night the soaked binder darkens, and dark paint and a crater's gravel keep their colour (${r.nightSkins.map((v) => v.toFixed(2))})`)
-  check(Math.abs(gravel-0.94)<1e-5 && wetGravel < gravel && Math.abs(cutRatio-0.66)<1e-5,
+  // Darkness changes the reflection in the finish pass. The skin itself
+  // must not absorb the same water a second time when the sun sets.
+  check(r.nightSkins.every(v => Math.abs(v-1)<1e-3) && roadDay===0 && walkDay===0 &&
+    r.nightMirror[0]===1 && Math.abs(r.nightMirror[1]-0.82)<1e-5,
+    'night brings out the wet mirror on the road and a smaller one on the sidewalk without darkening the skin twice')
+  check(Math.abs(gravel-0.94)<1e-5 && Math.abs(wetGravel-polish(gravel))<1e-5 && Math.abs(cutRatio-soaked(stone)/stone)<1e-5,
     'crater gravel absorbs water exactly once despite skipping marks')
   check(corner[0] === -1 && corner[1] === -1 && corner[2] === -2, 'negative fine cells floor across the origin')
   check(r.pavement === 1 && r.underRoof === 0, 'exposed sidewalk retains its film after rain while covered asphalt stays dry')

@@ -40,6 +40,7 @@ import {
   loadRoadSurfaceData,
   normalizeStreetName,
   obbIntersects,
+  paintedCrossings,
   validateCorridorMarks,
 } from './road-surface.mjs'
 
@@ -712,6 +713,28 @@ test('a diagonal zebra retains its complete last bar on the cell grid', () => {
   const { segs: [[x, z, a, b]] } = marksOf([g])
   const length = Math.hypot(a - x, b - z)
   assert.ok(length >= 22 && length < 23.5, `rounded length ${length}`)
+})
+
+test('a pair of zebras from an inset island node starts at the two actual curbs', () => {
+  const g = {
+    crossings: [
+      { id: 'one', nodes: [1, 2], line: [[0, 0], [202, 0]], markings: 'zebra' },
+      { id: 'two', nodes: [1, 3], line: [[0, 0], [0, 214]], markings: 'zebra' },
+    ],
+    kerbs: [{ line: [[58, -80], [58, 70], [-80, 70]] }],
+  }
+  const [first, second] = paintedCrossings([g])
+  assert.ok(Math.hypot(first.a[0] - 58, first.a[1]) <= 5)
+  assert.ok(Math.hypot(second.a[0], second.a[1] - 70) <= 5)
+  assert.ok(!obbIntersects(...first.a, ...first.b, 15, ...second.a, ...second.b, 15))
+})
+
+test('a separately mapped transit lane retains its axis along an open median', () => {
+  const block = { lanes: { E: 1 }, transit: { dirs: ['E'], active: true } }
+  const lane = computeLaneLayout(block, 'E', 28, 152, false)
+  assert.ok(lane.fitsKerb)
+  assert.equal(lane.transitCenter, 0)
+  assert.equal(lane.outerTravelEdge, 16)
 })
 
 test('rounding a skew zebra between two neighbours preserves corner clearance', () => {

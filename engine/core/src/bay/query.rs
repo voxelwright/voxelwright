@@ -291,6 +291,16 @@ impl Pack {
         x >= self.gx0 && z >= self.gz0 && x < self.gx0 + wide && z < self.gz0 + wide
     }
 
+    // The collar is shared with neighbouring tiles. Clamp each axis
+    // before flattening, as when building the index. A negative column
+    // otherwise wraps to the previous row while fitting a shared curb.
+    #[inline]
+    pub(super) fn patch_at(&self, x: i32, z: i32) -> usize {
+        let i = ((x - self.gx0) >> PATCH).clamp(0, self.pw - 1);
+        let j = ((z - self.gz0) >> PATCH).clamp(0, self.pw - 1);
+        (j * self.pw + i) as usize
+    }
+
     /// The ground's top cell at a column: between the four samples round it.
     pub(super) fn ground(&self, x: i32, z: i32) -> i32 {
         (self.ground_height(x, z) + 0.5).floor() as i32
@@ -300,13 +310,52 @@ impl Pack {
         let (fx, fz) = ((x - self.gx0) as f32 / self.gstep as f32, (z - self.gz0) as f32 / self.gstep as f32);
         let (i, j) = ((fx as i32).clamp(0, self.gw - 2), (fz as i32).clamp(0, self.gw - 2));
         let (u, v) = ((fx - i as f32).clamp(0.0, 1.0), (fz - j as f32).clamp(0.0, 1.0));
-        let s = |i: i32, j: i32| self.ground[(j * self.gw + i) as usize] as f32;
+        let centre = (j * self.gw + i) as usize;
+        let jump = |k: usize| self.walk_grade[k].unsigned_abs() > 96;
+        let w = self.gw as usize;
+        let rim = self.bench(x, z);
+        let bank = rim.is_none() && !self.walk_grade.is_empty()
+            && (jump(centre) || jump(centre+1) || jump(centre+w) || jump(centre+w+1))
+            && !self.cell(x,z).is_some_and(|k| match self.class[k] & (7 | STEPS) {
+                PAVEMENT | ROAD => true,
+                GRASS_HERE | YARD => self.surface_inner(x, z, None).0 & 7 == PAVEMENT,
+                _ => false,
+            }) && !on_lot_paving(x,z);
+        let side = self.upper_side(x, z);
+        let upper = side > 0;
+        let s = |i: i32, j: i32| {
+            let k = (j * self.gw + i) as usize;
+            if bank { self.ground[k] as f32 } else { self.course_sample(k,upper) }
+        };
         let (a, b, c, d) = (s(i, j), s(i + 1, j), s(i, j + 1), s(i + 1, j + 1));
         // Water is level: beside the shore the bed does not climb the bank a sample early.
         if a.min(b).min(c).min(d) <= BED as f32 {
             return s(i + (u > 0.5) as i32, j + (v > 0.5) as i32);
         }
-        a + (b - a) * u + (c + (d - c) * u - (a + (b - a) * u)) * v
+        let fitted = a + (b - a) * u + (c + (d - c) * u - (a + (b - a) * u)) * v;
+        if upper && self.coping(x, z, side) {
+            return fitted + 1.;
+        }
+        // Tie the soil to the top of the slab over the first metre.
+        // The interpolant itself is at gutter height, one cell lower.
+        if let Some((distance, back)) = rim && distance > 0. {
+            if back == walk_banks::Back::Planting {
+                return fitted + 0.75;
+            }
+            let h = |k: usize| f32::from(self.ground[k]);
+            let row = |k| h(k) + (h(k+1)-h(k))*u;
+            let raw = row(centre) + (row(centre+w)-row(centre))*v;
+            let offset = raw - fitted - 1.;
+            if matches!(back, walk_banks::Back::Cut | walk_banks::Back::Retained) {
+                // Hold a 30 cm cap at the low retaining edge, then
+                // return to the original slope over the next 90 cm.
+                let lip = if back == walk_banks::Back::Retained { 5. } else { offset.clamp(0., 4.) };
+                return fitted + 1. + lip + ((distance - 3.) / 9.).clamp(0., 1.) * (offset - lip);
+            }
+            let t = (distance * 0.1).min(1.);
+            return fitted + 1. + t * offset;
+        }
+        fitted
     }
 
     /// Local squared terrain slope `(dz/dx)^2 + (dz/dy)^2` from the 1 m bare-earth DEM grid, used to prevent
@@ -366,7 +415,7 @@ impl Pack {
         if class & (CANOPY | BUILT) != CANOPY || class & 7 == ROAD || self.steps(x, z, class) || !(5..28).contains(&tall) {
             return false;
         }
-        let patch = (((z - self.gz0) >> PATCH).clamp(0, self.pw - 1) * self.pw + ((x - self.gx0) >> PATCH).clamp(0, self.pw - 1)) as usize;
+        let patch = self.patch_at(x, z);
         !self.near.get(patch).iter().any(|&i| self.point_inside(&self.buildings[i as usize], x, z))
     }
 
@@ -398,8 +447,9 @@ impl Pack {
                         } else {
                             class
                         };
-                        self.top(nx, nz).filter(|&t| self.supports_bush(nx, nz, class, t - ground))
-                            .map_or(ground, |t| t.min(self.top[k] as i32).max(ground))
+                        let height = |t| self.foliage_top(nx, nz, ground, t, class & 7 == PAVEMENT);
+                        self.top(nx, nz).map(height).filter(|&t| self.supports_bush(nx, nz, class, t - ground))
+                            .map_or(ground, |t| t.min(height(self.top[k] as i32)).max(ground))
                     } else {
                         ground
                     };
@@ -421,7 +471,9 @@ impl Pack {
     /// the heights of the beds round it are blended, so two beds meet without a step; and at the finest sizes it is
     /// broken into plants a metre and a half across that are broader than they are tall. Never above `t`.
     pub(super) fn bush_top(&self, x: i32, z: i32, g: i32, t: i32, size: i32) -> i32 {
-        let here = self.cell(x, z).map_or(t, |k| t.min(self.top[k] as i32)) - g;
+        let here = self.cell(x, z).map_or(t, |k| {
+            t.min(self.foliage_top(x, z, g, self.top[k] as i32, self.class[k] & 7 == PAVEMENT))
+        }) - g;
         if here <= 0 {
             return g;
         }
@@ -444,7 +496,8 @@ impl Pack {
                 return None;
             }
             let (cx, cz) = (self.tx0 + si * s + s / 2, self.tz0 + sj * s + s / 2);
-            let tall = top as i32 - self.ground(cx, cz);
+            let ground = self.ground(cx, cz);
+            let tall = self.foliage_top(cx, cz, ground, i32::from(top), cls & 7 == PAVEMENT) - ground;
             self.supports_bush(cx, cz, cls, tall).then_some(tall)
         };
         const RAMP: f32 = 2.5; // cells a column a plant may stand over a lower one beside it
@@ -555,6 +608,16 @@ impl Pack {
     /// marked STEPS, since a rail's road sample a kerb turns to pavement keeps the same bit.
     pub(super) fn steps(&self, x: i32, z: i32, class: u8) -> bool {
         class & 7 == PAVEMENT && self.cell(x, z).is_some_and(|k| self.tread(k))
+    }
+
+    /// Keep a stair tread on its horizontal wearing surface even where
+    /// part of the flight coincides with the fitted street underneath.
+    fn paving_kind(&self, x: i32, z: i32, class: u8) -> Kind {
+        if class & STEPS != 0 && self.steps(x, z, class) {
+            kind(CONCRETE, grey(6))
+        } else {
+            road::PAVING
+        }
     }
 
     /// Whether sample `k` is a tread: a pavement's marked STEPS, among steps, with no road within a metre, so the foot of
@@ -736,13 +799,14 @@ impl Pack {
         } else {
             self.is_raster_bleed(x as f32 + 0.5, z as f32 + 0.5, hit)
         };
-        ours.then_some(hit.signed)
+        ours.then(|| hit.signed + self.return_offset(x as f32 + 0.5, z as f32 + 0.5, hit.signed))
     }
 
     pub(super) fn resolve_kerb_slice(&self, kerbs: &[KerbEval], x: i32, z: i32) -> Option<f32> {
         let (px, pz) = (x as f32 + 0.5, z as f32 + 0.5);
         if let Some(hit) = signed_distance_in_slice_reach(kerbs, px, pz, KERB_REACH) {
-            return self.street_edge(hit);
+            let by = self.return_offset(px, pz, hit.signed);
+            return if by > 0. { Some(hit.signed + by) } else { self.street_edge(hit) };
         }
         self.kerb_beyond(x, z, |reach| signed_distance_in_slice_reach(kerbs, px, pz, reach))
     }
@@ -750,9 +814,44 @@ impl Pack {
     pub(super) fn resolve_kerb_global(&self, kb: &Kerbs, x: i32, z: i32) -> Option<f32> {
         let (px, pz) = (x as f32 + 0.5, z as f32 + 0.5);
         if let Some(hit) = kb.signed_distance_within(px, pz, KERB_REACH) {
-            return self.street_edge(hit);
+            let by = self.return_offset(px, pz, hit.signed);
+            return if by > 0. { Some(hit.signed + by) } else { self.street_edge(hit) };
         }
         self.kerb_beyond(x, z, |reach| kb.signed_distance_within(px, pz, reach))
+    }
+
+    // Recover diagonal backs of walks from the 50 cm coverage samples.
+    // Interpolate the local area fraction instead of following each one
+    // of the square risers. Only settle an existing mixed sample and keep
+    // small planted cut-outs, flights and isolated paths intact.
+    fn back_of_walk(&self, k: usize, tw: usize, u: f32, v: f32) -> Option<bool> {
+        // A one-sample-wide spur can be the end of a planted strip,
+        // service walk or driveway. Keep opposing edges distinct.
+        let centre = k + usize::from(u >= 0.5) + usize::from(v >= 0.5) * tw;
+        let paved = |q: usize| self.class[q] & 7 == PAVEMENT;
+        if !paved(centre) && [1,tw].into_iter().any(|step| paved(centre - step)
+            && paved(centre + step)) { return None; }
+        let kernel = |t: f32| {
+            let w = |d: f32| (9.-(d-t).powi(2)).powi(2);
+            [w(-2.),w(-1.),w(0.),w(1.),w(2.),w(3.)]
+        };
+        let xs = kernel(u);
+        let mut amount = 0.;
+        let mut soft = 0;
+        let mut hard = 0;
+        for (j,w) in kernel(v).into_iter().enumerate() {
+            let i = k - 2 * tw - 2 + j * tw;
+            let mut line = 0.;
+            for (c,b) in self.class[i..i+6].iter().zip(xs) {
+                match c & 7 {
+                    PAVEMENT if c & STEPS == 0 => { line += b; hard += 1; },
+                    GRASS_HERE | YARD if c & CANOPY == 0 => { line -= b; soft += 1; },
+                    _ => return None,
+                }
+            }
+            amount += line * w;
+        }
+        (soft >= 9 && hard >= 9).then_some(amount >= 0.)
     }
 
     pub(super) fn surface_inner(&self, x: i32, z: i32, kerb_sdf: Option<f32>) -> (u8, u8, Option<f32>) {
@@ -765,6 +864,17 @@ impl Pack {
         // A sample settled as another surface keeps its leaves, its building and its paint, but not what only its own
         // surface means: a kerb (128), and on pavement the steps (64), which on a road would be a rail.
         let settled = |surface: u8| if surface == sort { c & !7 } else if sort == PAVEMENT { c & !(135 | STEPS) } else { c & !135 };
+        if !self.walk_back.dividers.samples.is_empty() && self.coping(x, z, self.upper_side(x, z)) {
+            return (YARD, grey(7), Some(1.));
+        }
+        let bank = self.bench(x, z);
+        if let Some((distance, walk_banks::Back::Retained)) = bank {
+            let front = distance + 18.;
+            if front < 0. { return (settled(ROAD) | ROAD, tint, Some(front)); }
+            if distance <= 0. { return (settled(PAVEMENT) | PAVEMENT, tint, Some(front)); }
+            if distance <= 3. { return (YARD, grey(7), Some(front)); }
+            return (GRASS_HERE | (c & CANOPY), tint, None);
+        }
         // Street kerb override (`ROAD <-> PAVEMENT`) owns the kerb strip (`sdf < 1.0`).
         // Past 1 cell inside the sidewalk (`sdf >= 1.0`) or without a kerb, smooth diagonal
         // `PAVEMENT <-> GRASS_HERE / YARD` plaza/park borders at 10 cm cell precision instead of 50 cm staircases.
@@ -773,6 +883,18 @@ impl Pack {
             let surface = if sdf < 0.0 { ROAD } else { PAVEMENT };
             let flags = settled(surface);
             return (flags | surface, tint, Some(sdf));
+        }
+        if self.apron_at(x, z) {
+            return (settled(PAVEMENT) | PAVEMENT, tint, kerb_sdf);
+        }
+        if let Some((distance, back)) = bank {
+            if distance <= 0. {
+                return (settled(PAVEMENT) | PAVEMENT, tint, kerb_sdf);
+            }
+            if back == walk_banks::Back::Cut && distance <= 3. {
+                return (YARD, grey(7), Some(distance));
+            }
+            return (GRASS_HERE | (c & CANOPY), tint, None);
         }
         if matches!(sort, PAVEMENT | GRASS_HERE | YARD) && self.tw >= 2 {
             let half = self.tstep as f32 / 2.0;
@@ -801,7 +923,14 @@ impl Pack {
                         _ => {}
                     }
                 }
-                let surface = if wp >= wg && wp >= wy {
+                let pave = if s.contains(&PAVEMENT) && !self.walk_grade.is_empty()
+                    && i >= 2 && j >= 2 && i + 3 < self.tw && j + 3 < self.tw
+                {
+                    self.back_of_walk(k00, tw, u, v).unwrap_or(wp >= wg && wp >= wy)
+                } else {
+                    wp >= wg && wp >= wy
+                };
+                let surface = if pave {
                     PAVEMENT
                 } else if wy >= wg {
                     YARD
@@ -968,7 +1097,7 @@ impl Pack {
     }
 
     pub(super) fn outline_idx(&self, x: i32, z: i32, include_replaced: bool) -> Option<(usize, Probe)> {
-        let patch = (((z - self.gz0) >> PATCH).clamp(0, self.pw - 1) * self.pw + ((x - self.gx0) >> PATCH).clamp(0, self.pw - 1)) as usize;
+        let patch = self.patch_at(x, z);
         let mut best: Option<(usize, Probe)> = None;
         for &i in self.near.get(patch) {
             let bi = i as usize;
@@ -1015,7 +1144,7 @@ impl Pack {
 
     /// Returns the building containing `(x, z)` and its full `Probe`, skipping edge distance calculations on non-containing buildings.
     pub(super) fn building_inside(&self, x: i32, z: i32) -> Option<(usize, Probe)> {
-        let patch = (((z - self.gz0) >> PATCH).clamp(0, self.pw - 1) * self.pw + ((x - self.gx0) >> PATCH).clamp(0, self.pw - 1)) as usize;
+        let patch = self.patch_at(x, z);
         for &i in self.near.get(patch) {
             let bi = i as usize;
             let b = &self.buildings[bi];
@@ -1143,7 +1272,7 @@ impl Pack {
     /// The trunk nearest a column, if one stands within reach: how far off it is, and the trunk.
     #[allow(dead_code)]
     pub(super) fn trunk(&self, x: i32, z: i32) -> Option<(f32, [i32; 4])> {
-        let patch = (((z - self.gz0) >> PATCH).clamp(0, self.pw - 1) * self.pw + ((x - self.gx0) >> PATCH).clamp(0, self.pw - 1)) as usize;
+        let patch = self.patch_at(x, z);
         let far = |t: &[i32; 4]| (x - t[0]) * (x - t[0]) + (z - t[1]) * (z - t[1]);
         self.stems.get(patch).iter().map(|&i| self.trunks[i as usize]).min_by_key(far).filter(|t| far(t) <= REACH * REACH).map(|t| ((far(&t) as f32).sqrt(), t))
     }
@@ -1213,7 +1342,7 @@ impl Pack {
     /// Palms and grounded stems can occupy columns without a canopy return.
     #[inline]
     pub(super) fn has_stem_near(&self, x: i32, z: i32, y: i32) -> bool {
-        let patch = (((z - self.gz0) >> PATCH).clamp(0, self.pw - 1) * self.pw + ((x - self.gx0) >> PATCH).clamp(0, self.pw - 1)) as usize;
+        let patch = self.patch_at(x, z);
         for &i in self.stems.get(patch) {
             let t = self.trunks[i as usize];
             if y > t[2] + 8 {
@@ -1245,7 +1374,7 @@ impl Pack {
         }
         let on_road = class & 7 == ROAD || self.steps(x, z, class);
         let patch = if !self.stems.is_empty() {
-            (((z - self.gz0) >> PATCH).clamp(0, self.pw - 1) * self.pw + ((x - self.gx0) >> PATCH).clamp(0, self.pw - 1)) as usize
+            self.patch_at(x, z)
         } else {
             0
         };
@@ -1283,6 +1412,7 @@ impl Pack {
         }
         if let Some((pd2, palm_tr)) = best_palm {
             let p_base_g = self.ground(palm_tr[0], palm_tr[1]);
+            let palm_tr = self.seated_stem(palm_tr, p_base_g);
             let p_tall = palm_tr[2] - p_base_g;
             if p_tall >= 28 {
                 let p_reach = palm_reach(palm_tr, p_base_g);
@@ -1322,12 +1452,13 @@ impl Pack {
         // A low or missing return limits foliage, but does not interrupt
         // the stem. Use the same wood profile as a complete survey.
         let survey = (class & CANOPY != 0).then(|| self.top(x, z)).flatten();
-        let t = survey.unwrap_or(g);
+        let t = survey.map_or(g, |h| self.foliage_top(x, z, g, h, class & 7 == PAVEMENT));
         if t < g + 28 && !on_road {
             if let Some((d2, tr)) = best_broad {
                 let stem_r = ((tr[3] & 255) as f32 + 0.5).max(size as f32 * 0.72);
                 if d2 as f32 <= stem_r * stem_r {
                     let base = self.ground(tr[0], tr[1]);
+                    let tr = self.seated_stem(tr, base);
                     if tr[2] >= base + 28 {
                         return vegetation::crown(tr, base, x, z, g, g, false, size, tint);
                     }
@@ -1337,7 +1468,10 @@ impl Pack {
         if t <= g + 4 { return None; }
         if t >= g + 28 {
             let (_, trunk) = best_broad?;
-            let sample = |tr: [i32; 4]| vegetation::crown(tr, self.ground(tr[0], tr[1]), x, z, g, t, on_road, size, tint);
+            let sample = |tr: [i32; 4]| {
+                let base = self.ground(tr[0], tr[1]);
+                vegetation::crown(self.seated_stem(tr, base), base, x, z, g, t, on_road, size, tint)
+            };
             let near = sample(trunk);
             // The raster records the highest return. When it exceeds the nearest
             // tree, keep its grounded wood and look for an overhanging crown.
@@ -1732,11 +1866,16 @@ impl FixtureSpan {
 }
 
 #[derive(Clone, Copy)]
+pub(super) enum CurbLine { Survey, Raster, Divider, Bank }
+
+#[derive(Clone, Copy)]
 pub(super) struct CurbCarve {
     pub(super) base_top4: i32,
+    pub(super) pave_top4: i32,
     pub(super) road_kind: Kind,
     pub(super) pave_kind: Kind,
-    pub(super) pack_idx: Option<u16>,
+    pub(super) pack_idx: u16,
+    pub(super) edge: CurbLine,
 }
 
 pub(super) struct OwnedColumn {
@@ -1921,18 +2060,20 @@ pub(super) struct KeptColumn {
 
 /// How many columns are kept (about 0.8 MB once any is asked for): the drive camera's rays and the traffic about it cross
 /// some hundreds beside walls and under trees each frame, most of them the last frame's.
+/// The smaller phone working set keeps half as many. Both counts are powers of two.
 const KEPT_COLUMNS: usize = 2048;
 
 /// `column_for_min_y` for one cell or a few of a column, kept and used again (#2590). `cell_cache` knows the very cells it
 /// was asked for; a ray that comes by a little higher in the next frame met the same wall at other cells, and each of them
 /// worked out the whole column anew: its kerbs, its building's nearest wall, its roof and its fixtures.
 fn with_kept_column<R>(packs: &[Pack], x: i32, z: i32, y: Option<i32>, epoch: u32, read: impl FnOnce(&Column, bool) -> R) -> R {
-    let at = (x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663)) as usize & (KEPT_COLUMNS - 1);
     STATE.with(|st| {
         let mut kept = st.kept_columns.borrow_mut();
         if kept.is_empty() {
-            kept.resize_with(KEPT_COLUMNS, || None);
+            let count = if st.reuse_packs.get() { KEPT_COLUMNS / 2 } else { KEPT_COLUMNS };
+            kept.resize_with(count, || None);
         }
+        let at = (x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663)) as usize & (kept.len() - 1);
         let slot = &mut kept[at];
         let good = slot.as_ref().is_some_and(|k| {
             k.epoch == epoch && k.x == x && k.z == z
@@ -2089,12 +2230,12 @@ pub(super) fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice:
         ROAD if class & 64 != 0 => (kind(STEEL, grey(8)), 0),
         ROAD if class & 32 != 0 => (kind(CONCRETE, grey(1)), 0),
         ROAD => (kind(ASPHALT, MEASURED_ASPHALT), 0),
-        // Uniform 10 cm kerb height: raw 50 cm flush-cutout (bit 32) and 20 cm DEM spike (bit 128) flags punched jagged notches into corners (#150).
-        PAVEMENT => (kind(CONCRETE, grey(5)), 1),
+        // Ignore raster cutout flags. Only surveyed openings interrupt the curb.
+        PAVEMENT => (p.paving_kind(x, z, class), 1),
         GRASS_HERE => (kind(GRASS, grass_tint(OWN)), 0),
         WATER_HERE if g > 4 => (kind(WATER, colour(13, 5)), 0),
         WATER_HERE => (kind(SAND, OWN), 0),
-        YARD => (kind(CONCRETE, tint), 0),
+        YARD => (kind(CONCRETE, if tint == grey(5) { grey(6) } else { tint }), 0),
         _ => (kind(EARTH, OWN), 0),
     };
     if tread.is_none() && hero_n == 0 {
@@ -2139,7 +2280,11 @@ pub(super) fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice:
         other => other,
     };
     let ramped = size == 1 && tread.is_none() && class & 7 != WATER_HERE && !p.steps(x, z, class) && !matches!(what, OwnedWhat::In(.., false) | OwnedWhat::Mass(..));
-    let road_top4 = ramped.then(|| ((ground_height + 1.0 + kerb as f32) * 4.0).round() as i32);
+    let mut rise = kerb as f32;
+    if kerb == 1 && (ramped || size > 1) {
+        (kerb, rise) = p.curb(x, z, ground_height, g);
+    }
+    let road_top4 = ramped.then(|| ((ground_height + 1.0 + rise) * 4.0).round() as i32);
     // Coarse cells snap a street's top to whole cells of 20 cm: a graded street is drawn as terraces from 51 m
     // (#1114). Its top cell is graded instead, as `road_top4` grades a 10 cm one — including under overhanging tree
     // crowns, palms, and building eaves (`What::Crown`, `What::Palm`, `What::By`), keeping the 10 cm kerb height at L1.
@@ -2149,18 +2294,30 @@ pub(super) fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice:
         // subcell centres shifts that survey by half a cell and can reverse
         // a small rise at a knot. Match the four L0 footprints instead.
         // Keep the existing slope limit at abrupt lidar discontinuities.
-        let height = |h: f32| ((h + 1.0 + kerb as f32) * 2.0).round() as i32;
+        let height = |h: f32| ((h + 1.0 + rise) * 2.0).round() as i32;
         grade_samples([p.ground_height(x - 1, z - 1), p.ground_height(x, z - 1),
             p.ground_height(x - 1, z), ground_height]).map(height)
     });
     let curb = if ramped && !bridges.has_deck() {
         let base_top4 = ((ground_height + 1.0) * 4.0).round() as i32;
         let road_kind = kind(ASPHALT, MEASURED_ASPHALT);
-        let pave_kind = kind(CONCRETE, grey(5));
-        if kerb_sdf.is_some_and(|d| d.abs() < 0.78) {
-            Some(CurbCarve { base_top4, road_kind, pave_kind, pack_idx: None })
+        let pave_kind = road::PAVING;
+        let pave_top4 = || ((ground_height + 1.0 + p.curb_rise(x, z, 0.5, 0.5)) * 4.0).round() as i32;
+        if p.walk_back.retained && kerb_sdf.is_some_and(|d| (d - 18.).abs() < 0.8)
+            && let Some([distance, ..]) = p.bench_tangent(x,z) {
+            // The bank rises 50 cm above its slab. Either side of the
+            // wall can own the centre of a cut column.
+            let top = base_top4 + if distance > 0 { -20 } else { 4 };
+            Some(CurbCarve { base_top4: top, pave_top4: top + 20, road_kind: road::PAVING,
+                pave_kind: road::COPING, pack_idx: pi as u16, edge: CurbLine::Bank })
+        } else if !p.walk_back.dividers.samples.is_empty()
+            && matches!(class & 7, PAVEMENT | YARD)
+            && let Some(cut) = p.divider_cut(x, z, pi as u16) {
+            Some(cut)
+        } else if kerb_sdf.is_some_and(|d| d.abs() < 0.78) {
+            Some(CurbCarve { base_top4, pave_top4: pave_top4(), road_kind, pave_kind, pack_idx: pi as u16, edge: CurbLine::Survey })
         } else if kerb_sdf.is_none() && p.unkerbed_road_at(x as f32 + 0.5, z as f32 + 0.5).is_some_and(|r| (r - 0.5).abs() < 0.28) {
-            Some(CurbCarve { base_top4, road_kind, pave_kind, pack_idx: Some(pi as u16) })
+            Some(CurbCarve { base_top4, pave_top4: pave_top4(), road_kind, pave_kind, pack_idx: pi as u16, edge: CurbLine::Raster })
         } else {
             None
         }
@@ -3148,10 +3305,17 @@ pub(super) fn tread_ground(places: &[Option<(Hero, f32, f32)>]) -> Option<f32> {
     })
 }
 
+// A fitted apron can extend into a former yard. The ordinary bank must
+// revert to the hillside behind the slab, but never underneath that apron.
+pub(super) fn on_lot_paving(x: i32, z: i32) -> bool {
+    let (places, n) = heroes_at(x, z, 1);
+    places[..n as usize].iter().flatten().any(|(h, u, w)| landmarks::paves(h.sort, *u, *w))
+}
+
 /// A cleared strip of the old footprint can become pavement. Stop at the existing street,
 /// including surveyed kerbs, road markings and steps on the sidewalk. Clear the old roof
 /// and tree flags even when a coarse sample has street material under the building.
-fn pave_lot_margin(p: &Pack, x: i32, z: i32, class: u8, places: &[Option<(Hero, f32, f32)>]) -> u8 {
+pub(super) fn pave_lot_margin(p: &Pack, x: i32, z: i32, class: u8, places: &[Option<(Hero, f32, f32)>]) -> u8 {
     if !places.iter().flatten().any(|(h, u, w)| landmarks::paves(h.sort, *u, *w)) {
         return class;
     }
@@ -3235,13 +3399,13 @@ pub(super) fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32,
         ROAD if class & 32 != 0 => (kind(CONCRETE, grey(1)), 0),
         ROAD => (kind(ASPHALT, MEASURED_ASPHALT), 0),
         // Pavement a grey step under the concrete's own: in sun it read brighter than the street photographs' (#450).
-        // Uniform 10 cm kerb height: raw 50 cm flush-cutout (bit 32) and 20 cm DEM spike (bit 128) flags punched jagged notches into corners (#150).
-        PAVEMENT => (kind(CONCRETE, grey(5)), 1),
+        // Ignore raster cutout flags. Only surveyed openings interrupt the curb.
+        PAVEMENT => (p.paving_kind(x, z, class), 1),
         GRASS_HERE => (kind(GRASS, grass_tint(OWN)), 0),
         // Elevated inland water (park ponds, lagoons, lakes, rivers): render as real water so it ripples and reflects (#60).
         WATER_HERE if g > 4 => (kind(WATER, colour(13, 5)), 0),
         WATER_HERE => (kind(SAND, OWN), 0),
-        YARD => (kind(CONCRETE, tint), 0),
+        YARD => (kind(CONCRETE, if tint == grey(5) { grey(6) } else { tint }), 0),
         _ => (kind(EARTH, OWN), 0),
     };
     if tread.is_none() && hero_n == 0 {
@@ -3291,7 +3455,11 @@ pub(super) fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32,
     // measured asphalt had it, and every pavement and bank up Nob Hill and Telegraph Hill was a stair of 10 cm (#450).
     // A flight of steps is that stair on purpose (#364).
     let ramped = size == 1 && tread.is_none() && class & 7 != WATER_HERE && !p.steps(x, z, class) && !matches!(what, What::In(.., false) | What::Mass(..));
-    let road_top4 = ramped.then(|| ((ground_height + 1.0 + kerb as f32) * 4.0).round() as i32);
+    let mut rise = kerb as f32;
+    if kerb == 1 && (ramped || size > 1) {
+        (kerb, rise) = p.curb(x, z, ground_height, g);
+    }
+    let road_top4 = ramped.then(|| ((ground_height + 1.0 + rise) * 4.0).round() as i32);
     let mut fixtures = p.fixture_spans(x, z, size);
     clear_cables(&mut fixtures, g);
     if let Some(soffit) = bridges.lowest_soffit_above(g) {
@@ -3783,13 +3951,16 @@ pub(super) fn footing_uncached(packs: &[Pack], x: i32, z: i32) -> (i32, bool) {
     let (mut ground, mut kerb) = match sort {
         ROAD if class & 64 != 0 && !marked_place(x, z) => (kind(STEEL, grey(8)), 0),
         ROAD => (kind(ASPHALT, OWN), 0),
-        PAVEMENT => (kind(CONCRETE, grey(5)), 1),
+        PAVEMENT => (p.paving_kind(x, z, class), 1),
         YARD => (kind(CONCRETE, OWN), 0),
         _ => (kind(EARTH, OWN), 0),
     };
     if hero_n == 0 {
         let near_motorway = STATE.with(|st| state_with_ref(&st.bridges, |b| b.near_motorway(x, z)));
         apply_steep_slope(p, x, z, class, kerb_sdf, near_motorway, &mut ground, &mut kerb);
+    }
+    if kerb == 1 && !p.steps(x, z, class) {
+        kerb = p.curb(x, z, ground_height, g).0;
     }
     (g + 1 + kerb, matches!(material(ground), CONCRETE | ASPHALT))
 }
@@ -3963,14 +4134,17 @@ pub fn top(x: i32, z: i32) -> Kind {
     if STATE.with(|st| st.tunnels.borrow().on_surface(x, z)) {
         return kind(ASPHALT, OWN);
     }
+    // Feet and wheels ask again each substep. Reuse the ray's column
+    // for this pack generation, with its kerb even if the ray skipped it.
     STATE.with(|st| state_with_ref(&st.packs, |packs| {
-        let c = column(packs, x, z, 1);
-        // The grass patch samples the original hillside even after a room
-        // replaces the earth. Keep the yard outside the footprint intact.
-        if material(c.ground) == GRASS && matches!(c.what, What::In(b, _, _, false) if b.has_rooms()) {
-            return kind(CONCRETE, grey(5));
-        }
-        c.ground
+        with_kept_column(packs, x, z, None, st.pack_gen.get(), |c, _| {
+            // The grass patch samples the original hillside even after a room
+            // replaces the earth. Keep the yard outside the footprint intact.
+            if material(c.ground) == GRASS && matches!(c.what, What::In(b, _, _, false) if b.has_rooms()) {
+                return kind(CONCRETE, grey(5));
+            }
+            c.ground
+        })
     }))
 }
 
@@ -4010,7 +4184,7 @@ pub fn street_probe(x: i32, z: i32) -> [i32; 8] {
         let stem = if p.stems.is_empty() {
             0
         } else {
-            let patch = (((z - p.gz0) >> PATCH).clamp(0, p.pw - 1) * p.pw + ((x - p.gx0) >> PATCH).clamp(0, p.pw - 1)) as usize;
+            let patch = p.patch_at(x, z);
             p.stems.get(patch).iter().any(|&i| {
                 let t = p.trunks[i as usize];
                 (x - t[0]).pow(2) + (z - t[1]).pow(2) <= REACH * REACH
@@ -4299,7 +4473,7 @@ pub(crate) fn is_uniform_earth_sector(sx: i32, sy: i32, sz: i32, lod: u32) -> bo
             for bz in bz0..=bz1 {
                 for bx in bx0..=bx1 {
                     let k = (bz * p.bw + bx) as usize;
-                    lo = lo.min(p.lows[k] as i32);
+                    lo = lo.min(p.lows[k] as i32 - if p.walk_grade.is_empty() { 0 } else { 3 });
                 }
             }
         }
@@ -4352,7 +4526,7 @@ pub fn span(sx: i32, sz: i32, lod: u32) -> (i32, i32) {
             for bz in ((z0 - p.gz0) >> BLOCK).max(0)..=((z1 - 1 - p.gz0) >> BLOCK).min(p.bw - 1) {
                 for bx in ((x0 - p.gx0) >> BLOCK).max(0)..=((x1 - 1 - p.gx0) >> BLOCK).min(p.bw - 1) {
                     let k = (bz * p.bw + bx) as usize;
-                    lo = lo.min(p.lows[k] as i32);
+                    lo = lo.min(p.lows[k] as i32 - if p.walk_grade.is_empty() { 0 } else { 3 });
                     hi = hi.max(p.high(k));
                 }
             }

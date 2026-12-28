@@ -8,8 +8,7 @@ pub(super) fn survey() -> (Vec<u8>, PlanRecord) {
     for height in raw[64..64 + 65 * 65 * 2].chunks_exact_mut(2) {
         height.copy_from_slice(&140i16.to_le_bytes());
     }
-    let mut p = pack::read(&raw).unwrap();
-    p.apply_placement(&[]);
+    let p = pack::read_placed(&raw, &[]).unwrap();
     let b = &p.buildings[0];
     let row = PlanRecord {
         key: crate::houses::record::key(b.low, b.high),
@@ -821,5 +820,59 @@ fn upper_floor_reach_can_be_restored_by_shifting_the_stair_within_the_same_wing(
     assert_eq!(c.floors.len(), 4, "stair at {:?}", c.stair);
     assert!((280..=295).contains(&c.stair[0]));
     assert!(tile.placement(0, &c.row).is_ok());
+    reset();
+}
+
+/// A plan is tested against the footway in the native admission pass and
+/// then played on a worker's cooked tile. Both need the same approach.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn entrance_selection_sees_the_finished_walk() {
+    reset();
+    let (mut raw, row) = survey();
+    let cover = 64 + 65 * 65 * 2 + 128 * 128 * 2;
+    raw[cover..cover + 31 * 128].fill(ROAD);
+    raw[cover + 31 * 128..cover + 40 * 128].fill(PAVEMENT);
+    for (i, h) in raw[64..64 + 65 * 65 * 2].chunks_exact_mut(2).enumerate() {
+        // A low ridge in the footway from the survey's hit on the facade.
+        let y: i16 = match i / 65 { 0..=15 => 139, 17..=18 => 144, _ => 140 };
+        h.copy_from_slice(&y.to_le_bytes());
+    }
+    let edges = [(false, vec![[0, 155], [600, 155]])];
+    assert_eq!(take_kerbs(&edges), 1);
+    let design = admission::SurveyTile::read(&raw).unwrap();
+    let at = |p: &Pack| (158..199).map(|z| p.ground_height(300, z)).collect::<Vec<_>>();
+    let heights = at(&design.0);
+    let on = [PlaceRules::default().encode_wrl1(), encode_plans(&[row]).unwrap()].concat();
+    stage(&raw);
+    assert!(cook(false) > 0);
+    let cooked = STATE.with(|st| st.cooked.borrow().clone());
+    for (bytes, late_rules, late_kerb) in [
+        (&raw, false, false), (&cooked, false, false),
+        (&cooked, true, false), (&raw, false, true),
+    ] {
+        reset();
+        if !late_kerb { assert_eq!(take_kerbs(&edges), 1); }
+        if !late_rules { assert_eq!(rules(&on), 0); }
+        stage(bytes);
+        assert_eq!(load(), 1);
+        if late_kerb { assert_eq!(take_kerbs(&edges), 1); }
+        if late_rules { assert_eq!(rules(&on), 0); }
+        let [x, z] = STATE.with(|st| {
+            let packs = st.packs.borrow();
+            let p = &packs[0];
+            let play = at(p);
+            let error = play.iter().zip(&heights).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+            assert!(error < 0.001, "admission and play differ by {error} cells");
+            assert!(play.iter().all(|h| (h - 139.).abs() < 1.), "street ridge entered the finished approach");
+            p.buildings[0].rooms().expect("lost occupied floor").plan.route()[0]
+        });
+        assert_eq!(top(x, 165), road::PAVING);
+        for dz in -6..=12 {
+            let floor = (136..=144).rev().find(|&y| read(x, y, z + dz) != 0).expect("open pit");
+            assert!((floor - row.floor).abs() <= 1, "abrupt entry at {dz}");
+            assert!((1..=20).all(|dy| read(x, floor + dy, z + dz) == 0), "blocked headroom at {dz}");
+        }
+    }
     reset();
 }

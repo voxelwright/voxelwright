@@ -21,7 +21,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { brotliCompressSync, constants } from 'node:zlib'
-import { kerbsBytes, kerbsIn } from './kerbs.mjs'
+import { kerbsBytesIn } from './kerbs.mjs'
 import { rulesFile } from './place-rules.mjs'
 import { BUILDING_INPUTS } from '../page/building-inputs.ts'
 import { marksBytes, marksIn, squaresBytes } from './marks.mjs'
@@ -159,7 +159,7 @@ export function writeLanding({ out, realm, scripts, pointer, manifest, graphs, b
     put('bay/marks.bin', marksBytes(marks))
     const squares = squaresBytes(marks)
     put('bay/marks-squares.bin', squares)
-    put('bay/kerbs.bin', kerbsBytes(kerbsIn(near)))
+    put('bay/kerbs.bin', kerbsBytesIn(near, { release: join(out, 'sf', dirname(pointer.manifest)) }))
     // (Its far model is the landing's cut alone, so no landmark's own far tile either.)
     realm = { ...realm, bay: { ...realm.bay, far: undefined, marksSquares: Buffer.from(squares).toString('base64') } }
   } finally {

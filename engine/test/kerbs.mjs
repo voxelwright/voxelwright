@@ -187,3 +187,75 @@ test('cutting a surveyed island keeps its original winding and only the retained
   assert.deepEqual(runs.map(r => r.pts), [[[3200, 800], [2000, 800]], [[1200, 800], [0, 800]]])
   assert.throws(() => kerbsOf([{ kerbs: [kerbs[0]] }]), /invalid surveyed kerb part count/)
 })
+
+test('a blind recess keeps a continuous footway and a vehicle mouth, a through street stays open', () => {
+  const kerb = { id: 1, line: [[0, 0], [120, 0], [120, 18], [154, 18], [154, 0], [320, 0]], road: 'right' }
+  const [drive] = kerbsOf([{ roads: [], kerbs: [kerb] }])
+  assert.deepEqual(drive.pts, [[0, 0], [480, 0], [616, 0], [1280, 0]])
+  assert.deepEqual(drive.mouths, [[480, 0, 616, 0]])
+  const [street] = kerbsOf([{ roads: [{ id: 'a/1/2', line: [[137, -40], [137, 90]] }], kerbs: [kerb] }])
+  assert.equal(street.pts.length, kerb.line.length)
+  assert.deepEqual(street.mouths, [])
+})
+
+test('crossings in cells and driveways in quarter cells precede optional sidewalk widths', () => {
+  const edge = { pts: [[0, 0], [240, 0]], widths: [24, 0], mouths: [[40, 0, 156, 0]] }
+  const bytes = kerbsBytes([edge], [{ a: [10, -80], b: [10, 2] }])
+  const section = bytes.indexOf('CW01')
+  assert.equal(section, 32)
+  assert.deepEqual(Array.from({ length: 10 }, (_, i) => bytes.readInt32LE(section + 4 + 4 * i)),
+    [1, 1, 10, -80, 10, 2, 40, 0, 156, 0])
+  assert.equal(bytes.toString('ascii', section + 44, section + 48), 'SW01')
+  assert.deepEqual([...bytes.subarray(section + 48)], [24, 0])
+})
+
+// ground_stage.py evaluates road faces 4.9 m past the square. Neighbours
+// can simplify the very same kerb into different chords, each with its own
+// polyline ID. Both used to lay out a grid and put lids on the same flag.
+function groundSquare(square, ...lines) {
+  return { square, ground: 1, kerbs: lines.map((line, i) => ({ id: square + '/' + i, road: 'right', line })) }
+}
+
+test('survey collars continue a bend on a single chain across the square boundary', () => {
+  const west = groundSquare('500_4249', [[9900, 3000], [9993, 3000], [10009, 3004], [10049, 3024]])
+  const east = groundSquare('501_4249', [[9951, 3000], [9993, 3000], [10012, 3005], [10100, 3049]])
+  const joined = kerbsOf([west, east])
+  assert.equal(joined.length, 1)
+  const [{ pts, closed, widths }] = joined
+  assert.equal(closed, false)
+  assert.deepEqual(pts[0], [39600, 12000])
+  assert.deepEqual(pts.at(-1), [40400, 12196])
+  assert.equal(widths.length, pts.length)
+  assert.ok(pts.slice(1).every(([x], i) => x > pts[i][0]))
+  assert.deepEqual(kerbsOf([east, west]), joined)
+  assert.deepEqual(kerbsOf([west])[0].pts.at(-1), [40196, 12096], 'no neighbour owns the collar')
+})
+
+test('survey collars follow the owning square along a curb parallel to the boundary', () => {
+  const south = groundSquare('500_4248', [[8300, 9975], [8700, 9951]])
+  const north = groundSquare('500_4249', [[8299, 9976], [9200, 9922]])
+  assert.deepEqual(kerbsOf([south, north]), kerbsOf([north]))
+  const on = [[10000, 3500], [10000, 3680]]
+  assert.equal(kerbsOf([groundSquare('500_4249', on), groundSquare('501_4249', on)]).length, 1)
+})
+
+test('survey collars keep a closed island intact and leave unmatched openings open', () => {
+  const west = groundSquare('500_4249', [[10049, 260], [9900, 260], [9900, 200], [10049, 200]])
+  const east = groundSquare('501_4249', [[9951, 200], [10100, 200], [10100, 260], [9951, 260]])
+  const ring = kerbsOf([west, east])
+  assert.equal(ring.length, 1)
+  assert.equal(ring[0].closed, true)
+  assert.equal(signedArea2(ring[0].pts), 2 * 800 * 240)
+  const gap = groundSquare('501_4249', [[9951, 218], [10100, 218]])
+  const separated = kerbsOf([west, gap])
+  assert.equal(separated.length, 2)
+  assert.ok(separated.every(q => !q.closed))
+})
+
+test('survey collars drop the whole exterior chord when its endpoint is on the seam', () => {
+  const west = groundSquare('500_4249', [[9780, 100], [10000, 100], [10049, 109]])
+  const east = groundSquare('501_4249', [[9951, 100], [10000, 100], [10300, 155]])
+  const runs = kerbsOf([west, east])
+  assert.equal(runs.length, 1)
+  assert.deepEqual(runs[0].pts, [[39120, 400], [40000, 400], [41200, 620]])
+})

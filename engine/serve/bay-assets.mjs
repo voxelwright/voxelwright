@@ -148,7 +148,7 @@ export function createBayAssetsHandler({ root, ground, earth, send, streamFile }
     }
     if (url.pathname === '/bay/kerbs.bin') {
       const graphs = process.env.VILLAGE_BAY_GRAPHS ?? join(homedir(), '.village', 'engine', 'bay', 'sf-450-city', 'packs', 'graph')
-      roadKerbs ??= import('../sf/kerbs.mjs').then((m) => m.kerbsBytes(m.kerbsIn(graphs)))
+      roadKerbs ??= import('../sf/kerbs.mjs').then((m) => m.kerbsBytesIn(graphs))
       roadKerbs.then((bytes) => send(res, 200, bytes, 'application/octet-stream'), (e) => { roadKerbs = null; console.error(`no surveyed kerbs from ${graphs}: ${e.message}`); send(res, 404, 'no surveyed kerbs') })
       return true
     }

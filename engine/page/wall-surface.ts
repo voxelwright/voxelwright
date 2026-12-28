@@ -1,3 +1,4 @@
+import { SIDEWALK_WORDS } from './walk-field.ts'
 import { ROAD_BUFFER_WORDS } from './road-surface.ts'
 import type { Core } from './main/types.ts'
 import type { Marcher } from './march.ts'
@@ -14,7 +15,7 @@ export const WALL_SIDE = 80
 export const WALL_PLANE = 10
 export const WALL_SLOTS = 64
 /** Where the walls start in the road survey's buffer. The trace pass has no storage binding to spare. */
-export const WALL_AT = ROAD_BUFFER_WORDS
+export const WALL_AT = ROAD_BUFFER_WORDS + SIDEWALK_WORDS
 /** `?walls=0` draws the voxel steps, for A/B at one camera. */
 export const WALLS_ON = new URLSearchParams(globalThis.location?.search ?? '').get('walls') !== '0'
 
