@@ -597,6 +597,94 @@ impl House {
         ((u - self.origin[0]) * Q, (w - self.origin[1]) * Q)
     }
 
+    /// Pre-checks whether this house has any `FINE` solid at `bit` overlapping the given house-frame box (quarter cells).
+    #[inline]
+    pub fn has_fine_in_box(&self, a: [f32; 2], y: [f32; 2], o: [f32; 2], bit: u8) -> bool {
+        if self.fine_bits & bit == 0
+            || (self.hi[1] as f32) < y[0] || (self.lo[1] as f32) > y[1]
+            || (self.hi[0] as f32) < a[0] || (self.lo[0] as f32) > a[1]
+            || (self.hi[2] as f32) < o[0] || (self.lo[2] as f32) > o[1]
+        {
+            return false;
+        }
+        self.places.iter().any(|p| {
+            p.fine_bits & bit != 0
+                && f32::from(p.hi[0]) >= a[0] && f32::from(p.lo[0]) <= a[1]
+                && f32::from(p.hi[2]) >= o[0] && f32::from(p.lo[2]) <= o[1]
+                && f32::from(p.hi[1]) >= y[0] && f32::from(p.lo[1]) <= y[1]
+        })
+    }
+
+    /// Collects places active at `bit` overlapping the house-frame box (quarter cells) in painting order.
+    /// Returns `true` if the house vertically overlaps `y`; `out` is only populated up to `cap` (if more places match,
+    /// callers fall back to per-column tile lookup `over(a, o)`).
+    pub fn collect_sector_places(&self, a: [f32; 2], y: [f32; 2], o: [f32; 2], bit: u8, cap: usize, out: &mut Vec<u16>) -> Option<bool> {
+        out.clear();
+        if (self.hi[1] as f32) < y[0] || (self.lo[1] as f32) > y[1]
+            || (self.hi[0] as f32) < a[0] || (self.lo[0] as f32) > a[1]
+            || (self.hi[2] as f32) < o[0] || (self.lo[2] as f32) > o[1]
+        {
+            return Some(true);
+        }
+        for (i, p) in self.places.iter().enumerate() {
+            if p.flags & bit == 0
+                || f32::from(p.hi[0]) < a[0] || f32::from(p.lo[0]) > a[1]
+                || f32::from(p.hi[2]) < o[0] || f32::from(p.lo[2]) > o[1]
+                || f32::from(p.hi[1]) < y[0] || f32::from(p.lo[1]) > y[1]
+            {
+                continue;
+            }
+            if out.len() >= cap {
+                out.clear();
+                return None;
+            }
+            out.push(i as u16);
+        }
+        Some(true)
+    }
+
+    /// Same as `column`, using a pre-filtered sector place list when available (`Some(list)`).
+    #[inline]
+    pub fn column_with_places(
+        &self,
+        places: Option<&[u16]>,
+        (u, w): (f32, f32),
+        mid: f32,
+        s: f32,
+        bit: u8,
+        rows: std::ops::Range<usize>,
+        out: &mut [Kind; 64],
+    ) {
+        let (a, o) = self.at(u, w);
+        let (mid, s) = (mid * Q, s * Q);
+        let span = [mid + (rows.start as f32 - 1.0) * s, mid + (rows.end as f32 + 1.0) * s];
+        if span[1] < self.lo[1] as f32 || span[0] > self.hi[1] as f32 {
+            return;
+        }
+        let some = match places {
+            Some(list) => list,
+            None => self.over(a, o),
+        };
+        if some.is_empty() {
+            return;
+        }
+        let mut any_written = false;
+        self.each(some, (a, o), span, bit, bit == NEAREST, |kind, _, lo, hi| {
+            let (from, to) = (row(lo, mid, s).max(rows.start as i32), row(hi, mid, s).min(rows.end.min(64) as i32));
+            if from < to && let Some(cells) = out.get_mut(from as usize..to as usize) {
+                cells.fill(kind);
+                any_written = true;
+            }
+        });
+        if any_written && !self.skins.is_empty() {
+            for i in rows {
+                if let Some(k) = out.get_mut(i).filter(|k| **k != 0) {
+                    *k = self.worn(*k, a, mid + i as f32 * s, o);
+                }
+            }
+        }
+    }
+
     /// What it makes of the cells `rows` of a column, `mid` the middle of cell 0 over its foot in metres, `s` their size.
     pub fn column(&self, (u, w): (f32, f32), mid: f32, s: f32, rows: std::ops::Range<usize>, out: &mut [Kind; 64]) {
         let (a, o) = self.at(u, w);

@@ -517,9 +517,112 @@ fn glazed(quarters: &[[Kind; 256]; 16], cy: usize) -> bool {
     held[1] > 0 && held[1] >= held[0]
 }
 
-/// Extracts one cell's 4×4×4 quarter-cell block (`x + 4*z + 16*y`), or returns `Err(first)` when all 64 subcells
-/// are uniform (`first == was` means no change). When `blocks` already holds an entry for `cell` (two overlapping
-/// heroes on the same column), overlays only subcells that differ from `was`, matching `sector_fine_runs` semantics.
+/// Extracts one cell's 4×4×4 quarter-cell block (`x + 4*z + 16*y`), or pushes `(cell, first)` to `whole` when
+/// all 64 subcells are uniform. Used when `cell` has not yet been written by an earlier overlapping hero.
+#[inline]
+fn push_quarter_cell_fresh(
+    quarters: &[[Kind; 256]; 16],
+    cy: usize,
+    cell: usize,
+    was: Kind,
+    blocks: &mut Vec<(u32, [Kind; 64])>,
+    whole: &mut Vec<(usize, Kind)>,
+) {
+    let base = cy * 4;
+    let first = quarters[0][base];
+    for col in quarters {
+        let s = &col[base..base + 4];
+        if s[0] != first || s[1] != first || s[2] != first || s[3] != first {
+            let plain_was = crate::scratch::plain(was);
+            let mut q = [plain_was; 64];
+            for qy in 0..4 {
+                let py = base + qy;
+                let dst_y = qy * 16;
+                for qz in 0..4 {
+                    let row_q = qz * 4;
+                    let dst = dst_y + row_q;
+                    for qx in 0..4 {
+                        let k = quarters[row_q + qx][py];
+                        if k != was {
+                            q[dst + qx] = crate::scratch::plain(k);
+                        }
+                    }
+                }
+            }
+            blocks.push((cell as u32, q));
+            return;
+        }
+    }
+    if first != was {
+        whole.push((cell, first));
+    }
+}
+
+/// Same as `push_quarter_cell_fresh`, overlaying onto a prior overlapping hero's quarter block when `cell` is in `overlap`.
+#[inline]
+fn push_quarter_cell_overlap(
+    quarters: &[[Kind; 256]; 16],
+    cy: usize,
+    cell: usize,
+    was: Kind,
+    overlap: &[(u32, usize)],
+    blocks: &mut Vec<(u32, [Kind; 64])>,
+    whole: &mut Vec<(usize, Kind)>,
+) {
+    let base = cy * 4;
+    let first = quarters[0][base];
+    let mut uniform = true;
+    for col in quarters {
+        let s = &col[base..base + 4];
+        if s[0] != first || s[1] != first || s[2] != first || s[3] != first {
+            uniform = false;
+            break;
+        }
+    }
+    if uniform {
+        if first != was {
+            whole.push((cell, first));
+        }
+        return;
+    }
+    let cell_u32 = cell as u32;
+    if let Some(&(_, idx)) = overlap.iter().find(|&&(c, _)| c == cell_u32) {
+        let existing = &mut blocks[idx].1;
+        for qy in 0..4 {
+            let py = base + qy;
+            let dst_y = qy * 16;
+            for qz in 0..4 {
+                let row_q = qz * 4;
+                let dst = dst_y + row_q;
+                for qx in 0..4 {
+                    let k = quarters[row_q + qx][py];
+                    if k != was {
+                        existing[dst + qx] = crate::scratch::plain(k);
+                    }
+                }
+            }
+        }
+        return;
+    }
+    let plain_was = crate::scratch::plain(was);
+    let mut q = [plain_was; 64];
+    for qy in 0..4 {
+        let py = base + qy;
+        let dst_y = qy * 16;
+        for qz in 0..4 {
+            let row_q = qz * 4;
+            let dst = dst_y + row_q;
+            for qx in 0..4 {
+                let k = quarters[row_q + qx][py];
+                if k != was {
+                    q[dst + qx] = crate::scratch::plain(k);
+                }
+            }
+        }
+    }
+    blocks.push((cell_u32, q));
+}
+
 #[inline]
 fn push_quarter_cell(
     quarters: &[[Kind; 256]; 16],
@@ -629,6 +732,8 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
                 } else {
                     Vec::new()
                 };
+                let hero_grid = SectorHeroGrid::build(&sector_heroes, x_min, z_min, k);
+                let mut trunk_cache = TrunkEraseCache::new();
                 let sector_marks: Vec<[i32; 4]> = STATE.with(|st| state_with_ref(&st.marks, |m| {
                     m.covers.iter().copied().filter(|c| x_max >= c[0] && z_max >= c[1] && x_min < c[2] && z_min < c[3]).collect()
                 }));
@@ -658,7 +763,8 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
                             if from >= to { continue; }
                             clipped.push((cx, cz, from, to));
                         }
-                        let mut oc = owned_column(packs, &sector_packs, &sector_heroes, &sector_marks, &cache.kerbs, &cache.bridges, &cache.piers, near_mw, x, z, size, least);
+                        let (heroes, hero_n) = hero_grid.at_col(cx as usize, cz as usize, x, z, size);
+                        let mut oc = owned_column_with_heroes(packs, &sector_packs, heroes, hero_n, &sector_marks, &cache.kerbs, &cache.bridges, &cache.piers, near_mw, x, z, size, least, Some(&mut trunk_cache));
                         oc.g = under_the_sea(oc.g, size);
                         cache.cols.push(oc);
                     }
@@ -672,6 +778,19 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
             let half = size / 2;
             let plain_walls = k == 0 && STATE.with(|st| st.rules.borrow().wall_overrides.is_empty());
             let sector_tunnel = STATE.with(|st| st.tunnels.borrow().sector_near(x_min, z_min, x_max, z_max));
+            struct HouseCol {
+                idx: u16,
+                cx: u8,
+                cz: u8,
+                cy_start: u8,
+                has_solid_fixture: bool,
+                owned_air: u64,
+                past_hero: u64,
+            }
+            let mut house_cols: Vec<HouseCol> = Vec::new();
+            let mut slot0_work: Vec<(u32, u16)> = Vec::new();
+            let mut slot1_work: Vec<(u32, u16)> = Vec::new();
+            let batch_houses = sphere.is_none() && !sector_tunnel;
             let mut hero_layers = Vec::new();
             for (idx, oc) in cache.cols.iter().enumerate() {
                 let (cx, cz, from, to) = if sphere.is_some() { clipped[idx] } else {
@@ -700,11 +819,12 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
                 } else {
                     has_fixtures
                 };
-                // Outside tunnels and landmark surfaces, every column has
-                // the same ground rule, including under buildings and trees.
+                // Outside tunnels and authored landmark surfaces, every column has
+                // the same ground rule, including under buildings, houses, and trees.
+                let pure_houses = oc.hero_n > 0 && batch_houses && oc.heroes[..oc.hero_n as usize].iter().flatten().all(|(h, ..)| h.sort >= landmarks::HOUSES);
                 let mut cy_start = from;
-                if oc.hero_n == 0 && !sector_tunnel {
-                    let open = matches!(oc.what, OwnedWhat::Open) && !has_solid_fixture && oc.bridges.is_empty();
+                if (oc.hero_n == 0 && !sector_tunnel) || pure_houses {
+                    let open = oc.hero_n == 0 && matches!(oc.what, OwnedWhat::Open) && !has_solid_fixture && oc.bridges.is_empty();
                     let top = if open && size == 1 { oc.g + oc.kerb } else { oc.g };
                     let min_mid = low_y + half;
                     if min_mid <= top {
@@ -718,6 +838,25 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
                         }
                     }
                     if open || cy_start == to { continue; }
+                }
+                if pure_houses {
+                    let wi = house_cols.len() as u16;
+                    house_cols.push(HouseCol {
+                        idx: idx as u16,
+                        cx: cx as u8,
+                        cz: cz as u8,
+                        cy_start: cy_start as u8,
+                        has_solid_fixture,
+                        owned_air: 0,
+                        past_hero: 0,
+                    });
+                    if let Some((h0, ..)) = oc.heroes[0] {
+                        slot0_work.push((h0.sort, wi));
+                    }
+                    if oc.hero_n > 1 && let Some((h1, ..)) = oc.heroes[1] {
+                        slot1_work.push((h1.sort, wi));
+                    }
+                    continue;
                 }
                 let cy_end = if oc.hero_n == 0 && !has_solid_fixture && !sector_tunnel {
                     let mut max_mid = match oc.what {
@@ -812,6 +951,220 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
                             }
                             push_quarter_cell(&quarters, cy, i, s.cells[i], col_q_start, &mut quarter_blocks, &mut quarter_whole);
                         }
+                    }
+                }
+            }
+
+            // Sector-batched whole-building evaluation: borrow each House at most once per phase instead of per column.
+            if !house_cols.is_empty() {
+                slot0_work.sort_unstable_by_key(|&(sort, _)| sort);
+                slot1_work.sort_unstable_by_key(|&(sort, _)| sort);
+                let width = size as f32 * 0.1;
+                let bit = 1u8 << k.min(4);
+                let q_scale = crate::houses::Q;
+                let mut sector_places: Vec<u16> = Vec::new();
+                // (slot, run_start, run_end, sort, has_fine, is_coated)
+                let mut quarter_runs: Vec<(u8, usize, usize, u32, bool, bool)> = Vec::new();
+
+                // Phase 1: coarse house columns, slot 0 then slot 1.
+                for (slot, work_list) in [(0usize, slot0_work.as_slice()), (1usize, slot1_work.as_slice())] {
+                    let mut run_start = 0usize;
+                    while run_start < work_list.len() {
+                        let sort = work_list[run_start].0;
+                        let mut run_end = run_start + 1;
+                        while run_end < work_list.len() && work_list[run_end].0 == sort {
+                            run_end += 1;
+                        }
+                        let run = &work_list[run_start..run_end];
+                        let (mut u_min, mut u_max, mut w_min, mut w_max) = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
+                        let mut min_cy = SIDE;
+                        let first_h = cache.cols[house_cols[run[0].1 as usize].idx as usize].heroes[slot].unwrap().0;
+                        for &(_, wi) in run {
+                            let hc = &house_cols[wi as usize];
+                            let (_, u, w) = cache.cols[hc.idx as usize].heroes[slot].unwrap();
+                            u_min = u_min.min(u);
+                            u_max = u_max.max(u);
+                            w_min = w_min.min(w);
+                            w_max = w_max.max(w);
+                            min_cy = min_cy.min(hc.cy_start as usize);
+                        }
+                        let mid0 = (low_y - first_h.at[1]) as f32 * 0.1 + size as f32 * 0.05;
+                        let foot_m = (low_y - first_h.at[1]) as f32 * 0.1;
+                        if let Some((has_fine, is_coated)) = landmarks::with_house_sector(sort, |house, general| {
+                            let (a0, o0) = house.at(u_min, w_min);
+                            let (a1, o1) = house.at(u_max, w_max);
+                            let y_span = [(mid0 + (min_cy as f32 - 1.0) * width) * q_scale, (mid0 + (SIDE as f32 + 1.0) * width) * q_scale];
+                            let collected = house.collect_sector_places([a0, a1], y_span, [o0, o1], bit, 24, &mut sector_places);
+                            let empty_solids = collected.is_some() && sector_places.is_empty();
+                            let places_opt = collected.map(|_| sector_places.as_slice());
+                            if empty_solids {
+                                for &(_, wi) in run {
+                                    let hc = &mut house_cols[wi as usize];
+                                    let (_, u, w) = cache.cols[hc.idx as usize].heroes[slot].unwrap();
+                                    if house.in_lot(u, w) {
+                                        hc.owned_air |= u64::MAX << hc.cy_start;
+                                    }
+                                }
+                            } else {
+                                let mut own = [0 as Kind; SIDE];
+                                for &(_, wi) in run {
+                                    let hc = &mut house_cols[wi as usize];
+                                    let (_, u, w) = cache.cols[hc.idx as usize].heroes[slot].unwrap();
+                                    let cs = hc.cy_start as usize;
+                                    own[cs..SIDE].fill(0);
+                                    house.column_with_places(places_opt, (u, w), mid0, width, bit, cs..SIDE, &mut own);
+                                    let in_lot = house.in_lot(u, w);
+                                    let base_xz = (hc.cz as usize) * SIDE + (hc.cx as usize);
+                                    if slot == 0 {
+                                        for cy in cs..SIDE {
+                                            let k_own = own[cy];
+                                            if k_own != 0 {
+                                                s.cells[base_xz + cy * (SIDE * SIDE)] = k_own;
+                                            } else if in_lot {
+                                                hc.owned_air |= 1u64 << cy;
+                                            }
+                                        }
+                                    } else {
+                                        for cy in cs..SIDE {
+                                            let cell_i = base_xz + cy * (SIDE * SIDE);
+                                            if s.cells[cell_i] == 0 {
+                                                let k_own = own[cy];
+                                                if k_own != 0 {
+                                                    s.cells[cell_i] = k_own;
+                                                } else if in_lot {
+                                                    hc.owned_air |= 1u64 << cy;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            let is_coated = landmark_quarters && general && house.glass != 0;
+                            let pad_q = width * 0.75 * q_scale;
+                            let has_fine = landmark_quarters
+                                && house.has_fine_in_box(
+                                    [a0 - pad_q, a1 + pad_q],
+                                    [foot_m * q_scale, (foot_m + SIDE as f32 * width) * q_scale],
+                                    [o0 - pad_q, o1 + pad_q],
+                                    bit,
+                                );
+                            (has_fine, is_coated)
+                        }) {
+                            if has_fine || is_coated {
+                                quarter_runs.push((slot as u8, run_start, run_end, sort, has_fine, is_coated));
+                            }
+                        }
+                        run_start = run_end;
+                    }
+                }
+
+                // Phase 2: evaluate `kind_past_heroes` only where neither hero produced a solid cell nor owned air.
+                for hc in &mut house_cols {
+                    let open_mask = !hc.owned_air & (u64::MAX << hc.cy_start);
+                    if open_mask == 0 {
+                        continue;
+                    }
+                    let oc = &cache.cols[hc.idx as usize];
+                    let base_xz = (hc.cz as usize) * SIDE + (hc.cx as usize);
+                    if matches!(oc.what, OwnedWhat::Open) && !hc.has_solid_fixture && oc.bridges.is_empty() {
+                        if size == 1 && oc.kerb > 0 {
+                            let cy_i = oc.g + oc.kerb - low_y;
+                            if cy_i >= hc.cy_start as i32 && cy_i < side {
+                                let cy = cy_i as usize;
+                                let cell_i = base_xz + cy * (SIDE * SIDE);
+                                if (open_mask >> cy) & 1 != 0 && s.cells[cell_i] == 0 && oc.ground != 0 {
+                                    s.cells[cell_i] = oc.ground;
+                                    hc.past_hero |= 1u64 << cy;
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    let cx = hc.cx as i32;
+                    let cz = hc.cz as i32;
+                    let x = ((s.low[0] + cx) << k) + half + ox;
+                    let z = ((s.low[2] + cz) << k) + half + oz;
+                    let mut c = oc.as_column(packs);
+                    if hc.has_solid_fixture {
+                        if skip_cables {
+                            c.fixtures.extend(oc.fixtures.iter().copied().filter(|f| f.rod[6] > 3));
+                        } else {
+                            c.fixtures.extend_from_slice(&oc.fixtures);
+                        }
+                    }
+                    let mut rem = open_mask;
+                    while rem != 0 {
+                        let cy = rem.trailing_zeros() as usize;
+                        rem &= rem - 1;
+                        let cell_i = base_xz + cy * (SIDE * SIDE);
+                        if s.cells[cell_i] != 0 {
+                            continue;
+                        }
+                        let v = kind_past_heroes(&c, x, low_y + ((cy as i32) << k), z, size);
+                        if v != 0 {
+                            s.cells[cell_i] = v;
+                            hc.past_hero |= 1u64 << cy;
+                        }
+                    }
+                }
+
+                // Phase 3: batched quarters & coats for houses that actually have FINE solids or coated glass in this sector.
+                if !quarter_runs.is_empty() {
+                    let mut overlap_qb: Vec<(u32, usize)> = Vec::new();
+                    for (slot, run_start, run_end, sort, has_fine, is_coated) in quarter_runs {
+                        let run = if slot == 0 { &slot0_work[run_start..run_end] } else { &slot1_work[run_start..run_end] };
+                        landmarks::with_house_sector(sort, |house, general| {
+                            for &(_, wi) in run {
+                                let hc = &house_cols[wi as usize];
+                                let oc = &cache.cols[hc.idx as usize];
+                                let (h, u, w) = oc.heroes[slot as usize].unwrap();
+                                let foot_m = (low_y - h.at[1]) as f32 * 0.1;
+                                let base_xz = (hc.cz as usize) * SIDE + (hc.cx as usize);
+                                let mut coats: Option<[u16; 64]> = None;
+                                if is_coated {
+                                    for cy in hc.cy_start as usize..SIDE {
+                                        if (hc.past_hero >> cy) & 1 == 0 {
+                                            let cell_i = base_xz + cy * (SIDE * SIDE);
+                                            if is_pane(s.cells[cell_i]) {
+                                                let coat = coats.get_or_insert_with(|| {
+                                                    landmarks::house_coats_for(house, general, (u, w), h.along, width, foot_m)
+                                                })[cy];
+                                                quarter_coats.push((cell_i, coat));
+                                            }
+                                        }
+                                    }
+                                }
+                                if !has_fine {
+                                    continue;
+                                }
+                                let held = house.quarters((u, w), h.along, foot_m, width, &mut quarter_near, &mut quarters);
+                                let mut rem = held & (u64::MAX << hc.cy_start) & !hc.past_hero;
+                                while rem != 0 {
+                                    let cy = rem.trailing_zeros() as usize;
+                                    rem &= rem - 1;
+                                    let cell_i = base_xz + cy * (SIDE * SIDE);
+                                    let was = s.cells[cell_i];
+                                    if was == 0 {
+                                        quarter_thin.push(cell_i as u32);
+                                    }
+                                    if is_coated && glazed(&quarters, cy) {
+                                        let coat = coats.get_or_insert_with(|| {
+                                            landmarks::house_coats_for(house, general, (u, w), h.along, width, foot_m)
+                                        })[cy];
+                                        quarter_coats.push((cell_i, coat));
+                                    }
+                                    if slot == 0 {
+                                        let qb_before = quarter_blocks.len();
+                                        push_quarter_cell_fresh(&quarters, cy, cell_i, was, &mut quarter_blocks, &mut quarter_whole);
+                                        if oc.hero_n > 1 && quarter_blocks.len() > qb_before {
+                                            overlap_qb.push((cell_i as u32, qb_before));
+                                        }
+                                    } else {
+                                        push_quarter_cell_overlap(&quarters, cy, cell_i, was, &overlap_qb, &mut quarter_blocks, &mut quarter_whole);
+                                    }
+                                }
+                            }
+                        });
                     }
                 }
             }
