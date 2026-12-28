@@ -226,7 +226,7 @@ fn build(site: &Site, request: Request) -> Option<House> {
         common::clip_party_overhangs(b, plan, 24);
     };
     if right { b.flip(f32::from(plan.w), all) } else { all(&mut b) }
-    common::clad_body(&mut b.house, p.body, site.wall_ci > 0, choices.cladding.brick_wear);
+    common::clad_body(&mut b.house, p.body, choices.cladding.brick_wear);
     let lowest = cp.ground.zones.iter().map(|z| z.floor).min().unwrap_or(plan.lobby).min(plan.lobby).min(cp.ground.street_y);
     let dig_y = common::dig_level(site, lowest);
     let front_clear = if cp.upper.bay_mode != EffectiveBay::None || cp.upper.has_turret || cp.ground.trade == HouseTrade::Stoop || cp.ground.garage_stoop { 100 } else { 80 };

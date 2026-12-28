@@ -789,6 +789,8 @@ fn wallDetail(kind: u32, base: vec3f, p: vec3f, n: vec3f, px: vec2f) -> WallDeta
     let seen = (1.0 - smoothstep(0.35, 1.0, max(px.x / 2.2, px.y / 0.75))) * distFade;
     let tone = wallGrain(floor(across), floor(row), 4u);
     v += tone * 0.15 * seen;
+    // One in nine lay nearer the fire. (It was a run of the world's cells, 40 cm long and half as light as the wall: #2580.)
+    v -= select(0.0, 0.19, wallGrain(floor(across), floor(row), 21u) > 0.39) * seen;
     let bed = wallJoint(row, 0.14, px.y / 0.75);
     let seam = wallJoint(across, 0.05, px.x / 2.2);
     let joint = max(bed.x, seam.x);

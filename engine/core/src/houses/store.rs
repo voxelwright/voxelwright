@@ -585,9 +585,12 @@ fn hung_keyed(house: &House, corner: [i32; 2], foot: i32, turn_urad: i32, key: u
 }
 
 #[inline]
-fn house_column_presence(h: &House, u: f32, w: f32, s_m: f32) -> u8 {
+pub(super) fn house_column_presence(h: &House, u: f32, w: f32, s_m: f32) -> u8 {
     let r = h.reach();
-    if u < r[0] || u >= r[3] || w < r[2] || w >= r[5] {
+    // (The last cell of a moulding has its middle past the end of it. Where three buildings' boxes meet, those that stood in
+    // none by their middles were left out, and a cornice had a notch at every fourth step.)
+    let past = if s_m <= 0.21 { s_m * 0.75 } else { 0.0 };
+    if u < r[0] - past || u >= r[3] + past || w < r[2] - past || w >= r[5] + past {
         return 0;
     }
     let (a, o) = h.at(u, w);

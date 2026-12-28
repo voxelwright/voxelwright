@@ -157,7 +157,7 @@ pub fn house(site: &Site) -> House {
         common::clip_party_overhangs(b, plan, 24);
     };
     if right { b.flip(f32::from(plan.w), all) } else { all(&mut b) }
-    common::clad_body(&mut b.house, p.body, site.wall_ci > 0, choices.cladding.brick_wear);
+    common::clad_body(&mut b.house, p.body, choices.cladding.brick_wear);
     let lowest = mp.ground.zones.iter().map(|z| z.floor).min().unwrap_or(plan.lobby).min(plan.lobby).min(mp.ground.street_y);
     let dig_y = common::dig_level(site, lowest);
     let front_clear = if mp.upper.bay_mode != EffectiveBay::None || mp.upper.has_turret || mp.ground.trade == HouseTrade::Stoop || mp.ground.garage_stoop { 100 } else { 60 };

@@ -450,15 +450,18 @@ fn dwelling(site: &Site, look: &Look, style: HouseStyle) -> Design {
 
 fn works(site: &Site, look: &Look) -> Design {
     let brick = |h, t| kind(BRICK, colour(h, t));
-    let plain = |c| kind(CONCRETE, c);
+    // (Cement laid on by hand and painted, not slabs of concrete.)
+    let plain = |c| kind(PLASTER, c);
     let body = walls(site, &[brick(1, 8), brick(2, 8), plain(grey(2)), plain(grey(4)), plain(colour(3, 0)), plain(colour(3, 7)), plain(colour(2, 7)), brick(1, 9)]);
     let trim = trims(site, body, look);
     let frame = kind(STEEL, if look.frame != 0 { look.frame } else { pick_scheme(site, 52, &[grey(11), colour(10, 9), grey(4)]) });
+    // A lot of 25 feet has a door and a bay for the van.
+    let bay = if site.width < 460 { 140 } else { pick_scheme(site, 57, &[160, 176, 196, 220]) };
     // Factory sash: many small panes from post to post.
     let shaft = Grid { lights: 1, pier: 44, sill: 44, head: 30, set: 7, bars: 4, rail: 50, sash: 2, ledge: Some(trim), ..Grid::PLAIN };
     Design { dark: DARK_ROOM, tank: false,
         body, base: body, trim, frame, roof: kind(ROOFING, pick_scheme(site, 55, &[grey(3), grey(5), grey(8)])), plant: kind(STEEL, grey(5)), metal: kind(STEEL, pick_scheme(site, 56, &[grey(4), grey(7), colour(10, 9), colour(14, 9)])),
-        glass: colour(12, 9), storey: 168, street: 200, bay: 200, corner: 24, shaft, base_storeys: 0, base_grid: shaft, top_storeys: 0, top_grid: shaft,
+        glass: colour(12, 9), storey: 168, street: 200, bay, corner: 24, shaft, base_storeys: 0, base_grid: shaft, top_storeys: 0, top_grid: shaft,
         belt: None, crown: Crown::Parapet(26), step: Crown::Parapet(20), sides_open: false, open_street: false, to_ground: false, ground: Ground::Works, door: kind(STEEL, grey(8)),
     }
 }

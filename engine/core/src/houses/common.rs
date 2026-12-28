@@ -76,31 +76,13 @@ fn darken_palette(ci: u8) -> u8 {
     }
 }
 
-/// Subtle 1-step adjacent masonry tone (`1..=247`) for brick tonal wear without stark black speckles.
+/// The brick beside one in a wall: as light, and of the next hue. (The next tone is half as light, or twice.)
 fn subtle_brick_alt(ci: u8) -> u8 {
     if ci < 16 {
         return ci.saturating_add(1).clamp(1, 15);
     }
-    let hue = (ci - 16) / 10;
-    let tone = (ci - 16) % 10;
-    let next_tone: u8 = match tone {
-        0 => 1,
-        1 => 2,
-        2 => 7,
-        3 => 8,
-        4 => 3,
-        5 => 8,
-        6 => 9,
-        7 => 8,
-        8 => 9,
-        _ => 6,
-    };
-    let candidate = 16u16 + u16::from(hue) * 10 + u16::from(next_tone);
-    if candidate <= u16::from(MAX_WALL_CI) {
-        candidate as u8
-    } else {
-        16 + next_tone
-    }
+    let (hue, tone) = ((ci - 16) / 10, (ci - 16) % 10);
+    16 + if hue < 22 { hue + 1 } else { hue - 1 } * 10 + tone
 }
 
 fn is_dark_palette(ci: u8) -> bool {
@@ -1001,55 +983,23 @@ fn legacy_roof(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, opts: RoofO
 }
 
 /// Says what a house is clad in: the paint its boards are laid under (`House::boards`), and for a `BRICK` body the skin
-/// of its tonal variation.
-/// Handles greyscale brick (`own < 16`) without underflow and keeps surveyed `wall_ci` dominant (`<= 247`).
-pub fn clad_body(house: &mut House, body: Kind, custom_wall_ci: bool, brick_wear: bool) {
+/// of its variation where a tuning asks for one.
+pub fn clad_body(house: &mut House, body: Kind, brick_wear: bool) {
     house.boards = match material_colour(body) {
         painted @ 1.. if body & 15 == Kind::from(WOOD) => painted,
         _ => NO_BOARDS,
     };
     if brick_wear && body & 15 == Kind::from(BRICK) {
         let t = super::tuning::active();
-        let wear_override = if t.brick_wear_pct >= 0.0 {
-            Some(t.brick_wear_pct.round().clamp(0.0, 80.0) as u8)
-        } else {
-            None
-        };
-        let own = material_colour(body);
-        if own < 16 {
-            let d1 = kind(BRICK, own.saturating_add(1).clamp(1, 15));
-            let d2 = kind(BRICK, own.saturating_sub(1).max(1));
-            let c0 = wear_override.unwrap_or(24);
-            let c1 = wear_override.map(|w| w / 3).unwrap_or(8);
-            house.skins.push(Skin { of: body, to: [d1, d2, d1], chance: [c0, c1, 0] });
+        // How light one brick is beside the next the page draws, at the size of a brick (`wallDetail`). In the world's cells a
+        // run of 40 cm is the least there is, and one in ten of another tone was a wall with holes in it (#2580): only where a
+        // tuning asks for it.
+        if t.brick_wear_pct < 1.0 {
             return;
         }
-        let hue = (own - 16) / 10;
-        let step = (own - 16) % 10;
-        let hue_base = own - step;
-        if !custom_wall_ci && hue <= 2 && step <= 6 {
-            let tone = |t: u8| kind(BRICK, (u16::from(hue_base) + u16::from(t)).min(u16::from(MAX_WALL_CI)) as u8);
-            let c0 = wear_override.unwrap_or(40);
-            let c1 = wear_override.map(|w| w / 8).unwrap_or(3);
-            house.skins.push(Skin { of: body, to: [tone(4), tone(5), tone(4)], chance: [c0, c1, 0] });
-        } else if !custom_wall_ci {
-            // Muted or buff brick schemes (`step >= 7` or ochre/buff `hue >= 3`): keep brick variation within
-            // adjacent desaturated tones so buff masonry never speckles with saturated yellow/gold (`tone(4)`).
-            let alt1 = kind(BRICK, subtle_brick_alt(own));
-            let alt2_step = match step {
-                7 | 9 => 8,
-                8 => 9,
-                _ => (step + 1).min(9),
-            };
-            let alt2 = kind(BRICK, (u16::from(hue_base) + u16::from(alt2_step)).min(u16::from(MAX_WALL_CI)) as u8);
-            let c0 = wear_override.unwrap_or(18);
-            let c1 = wear_override.map(|w| w / 3).unwrap_or(6);
-            house.skins.push(Skin { of: body, to: [alt1, alt2, alt1], chance: [c0, c1, 0] });
-        } else {
-            let alt = kind(BRICK, subtle_brick_alt(own));
-            let c0 = wear_override.unwrap_or(12);
-            house.skins.push(Skin { of: body, to: [alt, alt, alt], chance: [c0, 0, 0] });
-        }
+        let c0 = t.brick_wear_pct.round().clamp(0.0, 80.0) as u8;
+        let alt = kind(BRICK, subtle_brick_alt(material_colour(body)));
+        house.skins.push(Skin { of: body, to: [alt; 3], chance: [c0, c0 / 3, 0] });
     }
 }
 

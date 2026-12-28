@@ -563,10 +563,33 @@ fn edwardian_style_zero_is_bit_for_bit_unchanged() {
     assert_eq!(HouseStyle::Edwardian.as_u8(), 0);
     assert_eq!(corner().house_style(), HouseStyle::Edwardian);
     // (Told again for its windows in cells of 40 cm, which are one pane and have no curtains, for the rim of its courts, and for
-    // the clear glass of its shops: #2580.)
-    assert_eq!(house_fingerprint(&make(&corner())), 0x043c_3247_c921_67d9, "Edwardian corner() output drifted");
-    assert_eq!(house_fingerprint(&make(&corner().mirrored())), 0xea45_6367_b92c_55c8, "Edwardian mirrored corner() output drifted");
-    assert_eq!(house_fingerprint(&make(&between())), 0x2930_0c40_e1a9_0f72, "Edwardian between() output drifted");
+    // the clear glass of its shops, and for bricks the page draws: #2580.)
+    assert_eq!(house_fingerprint(&make(&corner())), 0xe306_bf6f_3e3c_c8a0, "Edwardian corner() output drifted");
+    assert_eq!(house_fingerprint(&make(&corner().mirrored())), 0x70dc_d48f_4849_9c78, "Edwardian mirrored corner() output drifted");
+    assert_eq!(house_fingerprint(&make(&between())), 0xf146_af2a_0533_ae39, "Edwardian between() output drifted");
+}
+
+/// One brick in ten was a run of 40 cm of the next tone, half as light: a wall of dark blots. The page draws its bricks, and
+/// one a tuning asks for is of the next hue, as light as its own.
+#[test]
+fn a_brick_is_as_light_as_the_brick_beside_it() {
+    use super::{common::material_colour, record::MAX_WALL_CI, tuning::{self, HouseTuning}};
+    use crate::kinds::{kind, material, BRICK};
+    let tone = |ci: u8| if ci < 16 { None } else { Some((ci - 16) % 10) };
+    for own in 1..=MAX_WALL_CI {
+        let mut house = House::default();
+        common::clad_body(&mut house, kind(BRICK, own), true);
+        assert!(house.skins.is_empty(), "{own}");
+        tuning::set(HouseTuning { brick_wear_pct: 32.0, ..HouseTuning::DEFAULT });
+        common::clad_body(&mut house, kind(BRICK, own), true);
+        tuning::reset();
+        assert_eq!(house.skins.len(), 1);
+        for &to in &house.skins[0].to {
+            let ci = material_colour(to);
+            assert!((1..=MAX_WALL_CI).contains(&ci) && material(to) == BRICK, "{own}: {ci}");
+            assert!(tone(ci) == tone(own) && (own >= 16 || ci.abs_diff(own) <= 1), "{own} has {ci} in it");
+        }
+    }
 }
 
 /// Builds a valid test [`Site`] with explicit style, lot cm dimensions, storeys over street, streets mask, trade, scheme, seed, and ground knots.
@@ -2072,7 +2095,6 @@ fn step2_garage_stoop_cladding_round_turret_and_sockets() {
     s_bc.extras.cladding = Cladding::Stucco as u8;
     let h_bc_stucco = make(&s_bc);
     assert!(h_bc_stucco.solids.iter().any(|s| material(s.kind) == PLASTER), "Cladding::Stucco on BrickCommercial must emit PLASTER wall");
-    assert!(h_bc_stucco.skins.is_empty(), "Cladding::Stucco must disable brick tonal wear skin");
 
     let mut s_sa = data_site(HouseStyle::StuccoApartment, [900, 1050], 2, 0b0001, HouseTrade::Lobby, 0, 36, 54, 0, 12, level_ground(0));
     s_sa.extras.cladding = Cladding::Clapboard as u8;
@@ -2080,7 +2102,7 @@ fn step2_garage_stoop_cladding_round_turret_and_sockets() {
     assert!(h_sa_wood.solids.iter().any(|s| material(s.kind) == WOOD), "Cladding::Clapboard on StuccoApartment must emit WOOD wall");
     s_sa.extras.cladding = Cladding::Brick as u8;
     let h_sa_brick = make(&s_sa);
-    assert!(!h_sa_brick.skins.is_empty(), "Cladding::Brick on StuccoApartment must enable brick tonal wear skin");
+    assert!(h_sa_brick.solids.iter().any(|s| material(s.kind) == BRICK), "Cladding::Brick on StuccoApartment must emit BRICK wall");
 
     // 3. BayExtra::Round emits curved BOW solids cleanly inside `o <= INTO` without leaking into interior rooms.
     let mut s_round = data_site(HouseStyle::StuccoApartment, [950, 1100], 2, 0b0001, HouseTrade::Lobby, 0, 36, 54, 0, 21, level_ground(0));
@@ -2475,8 +2497,6 @@ fn step3_side_ground_balconies_richer_roofs_entries_and_tripartite() {
 
 #[test]
 fn shallow_corner_rooms_buff_brick_skin_and_hillside_apron_cap() {
-    use crate::kinds::{BRICK, colour, material};
-    let material_colour = |k: Kind| ((k >> 4) & 0xFF) as u8;
 
     // 1. Shallow corner wing (`w = 20.4 m`, `d = 9.5 m`, `streets = FRONT | RIGHT`): previously routed into
     // `corner_flat` which assumed `d >= 16 m` and emitted partitions/lamps up to 5 m past the rear wall.
@@ -2504,26 +2524,7 @@ fn shallow_corner_rooms_buff_brick_skin_and_hillside_apron_cap() {
     let dark = dark_rooms(&h_sc, &walked);
     assert!(dark.is_empty(), "shallow corner house (max_wy={max_wy}, walked={}) has unreachable lit rooms: {dark:?}", walked.len());
 
-    // 2. Buff brick fallback scheme (`BrickCommercial`, scheme #3 `brick(3, 7)`, `wall_ci == 0`) must never
-    // speckle with bright saturated yellow/gold (`colour(3, 4)` or `colour(3, 5)`).
-    let buff_site = data_site(HouseStyle::BrickCommercial, [1200, 1400], 2, 0b0001, HouseTrade::Grocery, 3, 0, 56, 0, 99, level_ground(0));
-    let h_buff = make(&buff_site);
-    assert!(!h_buff.skins.is_empty(), "buff BrickCommercial must still apply subtle brick tonal wear");
-    let bright_gold = colour(3, 4);
-    let bright_amber = colour(3, 5);
-    for sk in &h_buff.skins {
-        assert_eq!(material(sk.of), BRICK);
-        for &to in &sk.to {
-            let ci = material_colour(to);
-            assert!(
-                ci != bright_gold && ci != bright_amber,
-                "buff brick skin must not jump to bright yellow/gold (got ci={ci}, own={})",
-                material_colour(sk.of)
-            );
-        }
-    }
-
-    // 3. Recessed hillside apron cap: caps protruding raw DEM terrain strictly inside street aprons (`o < 0`),
+    // 2. Recessed hillside apron cap: caps protruding raw DEM terrain strictly inside street aprons (`o < 0`),
     // stays None inside the lot (`o >= 0`), outside `clears`, and along wing seams / non-street walls.
     let mut apron_site = data_site(HouseStyle::ModernFlat, [1200, 950], 2, 0b0011, HouseTrade::Garages, 0, 36, 48, 0, 7, [
         [0, 10, 20, 30, 40, 50, 60, 70, 80],

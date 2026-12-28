@@ -518,18 +518,63 @@ fn a_home_has_a_door_and_windows_at_the_street_and_nothing_to_let() {
         for trade in [HouseTrade::Garages, HouseTrade::Stoop] {
             let h = make(&low(style, trade, false));
             assert!(!h.let_out && h.fronts.is_empty(), "{style:?} {trade:?} is let to a shop");
-            // Its street storey is more wall than glass, and somewhere in it a door stands back in its porch.
+            // Its street storey is more wall than glass, and somewhere in it a door stands back in its porch. (That of a
+            // workshop is of steel, and in the wall.)
             let (mut glass, mut wall, mut deepest) = (0, 0, 0);
             for t in (4..600).step_by(4) {
                 let met = (0..12).map(|n| (n, h.kind_at((t as f32 / Q + h.origin[0], n as f32 * 0.1 + 0.05 + h.origin[1]), 2.1, 0.1))).find(|&(_, k)| k != 0);
                 *(if met.is_some_and(|(_, k)| is_window(k)) { &mut glass } else { &mut wall }) += 1;
                 deepest = deepest.max(met.map_or(12, |(n, _)| n));
             }
-            assert!((6..12).contains(&deepest), "{style:?} {trade:?} has no door: {deepest}");
+            let least = if style == HouseStyle::Works { 1 } else { 6 };
+            assert!((least..12).contains(&deepest), "{style:?} {trade:?} has no door: {deepest}");
             // (A ribbon window is as long as the wall beside it.)
             assert!(wall * 4 > glass * 3, "{style:?} {trade:?}: {glass} of glass, {wall} of wall");
         }
     }
+}
+
+/// SoMa was a street of blank walls with a door each: a front of 25 feet was one bay, and no van got into most of the wider.
+#[test]
+fn a_workshop_takes_a_van_and_has_a_window_beside_its_door() {
+    for wide in [305i16, 400, 600, 900] {
+        let (mut vans, mut seen) = (0, 0);
+        for seed in 0..40 {
+            let mut site = low(HouseStyle::Works, HouseTrade::Garages, false);
+            site.seed = seed;
+            site.width = wide;
+            let ring = Ring::new(vec![outline(&[[0, 0], [wide, 0], [wide, 600], [0, 600]], &[0, 400, 400, 400])]).unwrap();
+            site.form = Form::new(Look::default(), vec![ring], vec![Volume { ring: 0, usage: Use::Rooms, top: 60 }]).map(Into::into);
+            let h = make(&site);
+            vans += usize::from(!h.garage_sills.is_empty());
+            seen += usize::from(!h.garage_sills.is_empty() || h.solids.iter().any(|s| is_window(s.kind) && s.hi[0] - s.lo[0] > 40));
+        }
+        assert!(vans >= 25, "{wide}: a van gets into {vans} of 40");
+        assert!(seen == 40, "{wide}: {} of 40 are a wall with a door", 40 - seen);
+    }
+}
+
+/// A column a moulding only comes into with its edge was not the building's own where two more of them reached over it.
+#[test]
+fn what_a_column_has_in_quarters_it_has_a_building_for() {
+    let (mut near, mut quarters) = (Vec::new(), Box::new([[0; 256]; 16]));
+    let axis = [std::f32::consts::FRAC_1_SQRT_2; 2];
+    let mut met = 0;
+    for style in HOMES.into_iter().chain([HouseStyle::Works]) {
+        let h = make(&low(style, HouseTrade::Garages, false));
+        let r = h.reach();
+        for past in [0.01, 0.03, 0.05, 0.065] {
+            let along = |from: f32, to: f32| (0..((to - from) / 0.071) as u16).map(move |i| f32::from(i).mul_add(0.071, from));
+            let sides = along(r[0], r[3]).flat_map(|u| [(u, r[2] - past), (u, r[5] + past)]);
+            for (u, w) in sides.chain(along(r[2], r[5]).flat_map(|w| [(r[0] - past, w), (r[3] + past, w)])) {
+                if h.quarters((u, w), axis, 0.0, 0.1, &mut near, &mut quarters) != 0 && quarters.iter().any(|c| c.iter().any(|&k| k != 0)) {
+                    met += 1;
+                    assert!(store::house_column_presence(&h, u, w, 0.1) != 0, "{style:?}: nothing is known of {u} {w}");
+                }
+            }
+        }
+    }
+    assert!(met > 100, "{met}");
 }
 
 /// A high wall over a shop's front was told as a room for machines, and had slats over the street.
