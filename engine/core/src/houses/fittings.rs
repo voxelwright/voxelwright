@@ -17,9 +17,12 @@ pub const INTO: i16 = 2;
 /// A floor, its joists and the ceiling under it.
 pub const SLAB: i16 = 12;
 
-/// Clear glass with a room behind it: it mirrors the street at a slant and shows the room to who stands before it. (Not the
-/// polished kind of `display.rs`: that one is a mirror wherever the page's display windows are off, as they are.)
+/// Clear glass with a room behind it: it mirrors the street at a slant and shows the room to who stands before it.
 pub const PANE: Kind = kind(GLASS, 248);
+/// The same in a shop's front, which is there to be looked into: the page keeps its mirror faint, and what is behind it has
+/// the light of its window (`DISPLAY_PANE` in the page's storefront-layout.ts). In cells of 10 cm only: past them the page takes
+/// it for a mirror.
+pub const SHOP_PANE: Kind = PANE | 128;
 /// What a window is from afar, where the room behind it is not drawn.
 pub const DARK: Kind = kind(PLASTER, grey(13));
 
@@ -688,7 +691,7 @@ pub fn shop_window(b: &mut Builder, p: &Paint, w: i16, foot: i16, sill: i16, bar
         for (from, to) in [(sill, bar), (bar + 4, head)] {
             b.put(Solid::new(p.shop, [-s, s], [from, to], [2, 6]).fine().seen(NEAREST));
             b.put(Solid::new(0, [-s + 2, s - 2], [from + 2, to - 2], [2, 6]).fine().seen(NEAREST));
-            b.put(Solid::new(PANE, [-s + 2, s - 2], [from + 2, to - 2], [4, 5]).fine().seen(NEAREST));
+            b.put(Solid::new(SHOP_PANE, [-s + 2, s - 2], [from + 2, to - 2], [4, 5]).fine().seen(NEAREST));
             b.put(Solid::new(p.shop, [-s, s], [from, to], [2, 6]).fine().seen(0b10));
             b.put(Solid::new(PANE, [-s + 4, s - 4], [from + 2, to - 2], [2, 6]).fine().seen(0b10));
             b.put(Solid::new(DARK, [-s + 4, s - 4], [from + 2, to - 2], [2, WALL + 24]).fine().seen(FAR));
@@ -782,7 +785,8 @@ fn panelled_door(b: &mut Builder, p: &Paint, w: i16, h: i16, leaves: i16, from: 
         }
         b.put(Solid::new(p.shop, [-s, s], [h, h + 3], [0, WALL]).fine());
         b.put(Solid::new(p.shop, [-s, s], [h + 15, h + 18], [0, WALL]).fine());
-        b.put(Solid::new(PANE, [-s + 3, s - 3], [h + 3, h + 15], [3, 5]).fine().seen(NEAR));
+        b.put(Solid::new(SHOP_PANE, [-s + 3, s - 3], [h + 3, h + 15], [3, 5]).fine().seen(NEAREST));
+        b.put(Solid::new(PANE, [-s + 3, s - 3], [h + 3, h + 15], [3, 5]).fine().seen(1 << 1));
         b.put(Solid::new(DARK, [-s + 3, s - 3], [0, h + 15], [3, WALL + 24]).fine().seen(FAR));
         let leaf = (w - 6) / leaves;
         for i in 0..leaves {
@@ -793,7 +797,7 @@ fn panelled_door(b: &mut Builder, p: &Paint, w: i16, h: i16, leaves: i16, from: 
             // The rear of the jamb masks part of a pivoted door's glass.
             let pane = [(from + 5).max(WALL), to - 5];
             b.put(Solid::new(0, [x, x + 3], [32, h - 6], pane).fine().seen(NEAR));
-            b.put(Solid::new(PANE, [x + 1, x + 2], [32, h - 6], pane).fine().seen(NEAREST));
+            b.put(Solid::new(SHOP_PANE, [x + 1, x + 2], [32, h - 6], pane).fine().seen(NEAREST));
             b.put(Solid::new(p.shop_light, [face, face + 1], [6, 24], [from + 5, to - 5]).fine().seen(NEAREST));
             b.put(Solid::new(p.door, [face, face + 1], [8, 22], [from + 7, to - 7]).fine().seen(NEAREST));
             // A brass kick plate and a pull.
@@ -917,7 +921,7 @@ pub fn commercial_shopfront(b: &mut Builder, p: &Paint, w: i16, foot: i16, sill:
             b.put(Solid::new(p.shop, [-s, s], [from, to], [3, 6]).fine().seen(NEAREST));
             if w > 8 && to - from > 6 {
                 b.put(Solid::new(0, [-s + 2, s - 2], [from + 2, to - 2], [3, 6]).fine().seen(NEAREST));
-                b.put(Solid::new(PANE, [-s + 2, s - 2], [from + 2, to - 2], [4, 6]).fine().seen(NEAREST));
+                b.put(Solid::new(SHOP_PANE, [-s + 2, s - 2], [from + 2, to - 2], [4, 6]).fine().seen(NEAREST));
             }
             b.put(Solid::new(p.shop, [-s, s], [from, to], [3, 6]).fine().seen(0b10));
             b.put(Solid::new(PANE, [-s + 3, s - 3], [from + 2, to - 2], [3, 6]).fine().seen(0b10));
@@ -1376,7 +1380,7 @@ pub fn cafe_shopfront(b: &mut Builder, p: &Paint, w: i16, foot: i16, sill: i16, 
             b.put(Solid::new(p.sash, [-s, s], [from, to], [3, 6]).fine().seen(NEAREST));
             if w > 8 && to - from > 6 {
                 b.put(Solid::new(0, [-s + 2, s - 2], [from + 2, to - 2], [3, 6]).fine().seen(NEAREST));
-                b.put(Solid::new(PANE, [-s + 2, s - 2], [from + 2, to - 2], [4, 6]).fine().seen(NEAREST));
+                b.put(Solid::new(SHOP_PANE, [-s + 2, s - 2], [from + 2, to - 2], [4, 6]).fine().seen(NEAREST));
             }
             b.put(Solid::new(p.sash, [-s, s], [from, to], [3, 6]).fine().seen(0b10));
             b.put(Solid::new(PANE, [-s + 3, s - 3], [from + 2, to - 2], [3, 6]).fine().seen(0b10));

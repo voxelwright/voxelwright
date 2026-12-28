@@ -657,7 +657,7 @@ fn front_station(b: &Builder, plan: &Plan, shop: Room, centre: i16) -> i16 {
         }
         let part = &h.parts[usize::from(place.part)];
         let solids = &h.solids[part.first as usize..(part.first + part.count) as usize];
-        solids.iter().any(|s| s.kind == PANE).then_some(a)
+        solids.iter().any(|s| s.kind == SHOP_PANE).then_some(a)
     }).min_by_key(|&a| (a - centre).abs()).unwrap_or(centre)
 }
 

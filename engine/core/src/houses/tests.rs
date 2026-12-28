@@ -528,10 +528,11 @@ fn house_fingerprint(h: &House) -> u64 {
 fn edwardian_style_zero_is_bit_for_bit_unchanged() {
     assert_eq!(HouseStyle::Edwardian.as_u8(), 0);
     assert_eq!(corner().house_style(), HouseStyle::Edwardian);
-    // (Told again for its windows in cells of 40 cm, which are one pane and have no curtains, and for the rim of its courts: #2580.)
-    assert_eq!(house_fingerprint(&make(&corner())), 0x080d_f5ba_b863_db05, "Edwardian corner() output drifted");
-    assert_eq!(house_fingerprint(&make(&corner().mirrored())), 0xa3d3_4897_04de_d1a4, "Edwardian mirrored corner() output drifted");
-    assert_eq!(house_fingerprint(&make(&between())), 0x937c_8392_21cd_7c0d, "Edwardian between() output drifted");
+    // (Told again for its windows in cells of 40 cm, which are one pane and have no curtains, for the rim of its courts, and for
+    // the clear glass of its shops: #2580.)
+    assert_eq!(house_fingerprint(&make(&corner())), 0x043c_3247_c921_67d9, "Edwardian corner() output drifted");
+    assert_eq!(house_fingerprint(&make(&corner().mirrored())), 0xea45_6367_b92c_55c8, "Edwardian mirrored corner() output drifted");
+    assert_eq!(house_fingerprint(&make(&between())), 0x2930_0c40_e1a9_0f72, "Edwardian between() output drifted");
 }
 
 /// Builds a valid test [`Site`] with explicit style, lot cm dimensions, storeys over street, streets mask, trade, scheme, seed, and ground knots.

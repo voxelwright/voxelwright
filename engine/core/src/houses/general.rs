@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use super::build::Builder;
 use super::common::round4;
 use super::dress::{self, Dress};
-use super::fittings::{DARK, PANE, SLAB};
+use super::fittings::{DARK, PANE, SHOP_PANE, SLAB};
 use super::form::Edge;
 use super::furniture::pendant;
 use super::premises::{self, Fit};
@@ -128,8 +128,19 @@ pub fn house(site: &Site) -> House {
     }
     plan.masses(form);
     let walls = plan.walls(form);
+    // A mass that stands partly in a lower one, or beside another as high, is told in two: what of it is under that one's roof
+    // comes first, and that one over it. Told after, its body stood behind the other's windows, and a wall 190 m high was
+    // bare from top to bottom.
+    let sunk: Vec<i16> = (0..plan.masses.len()).map(|i| plan.sunk(form, i)).collect();
+    for (i, &y) in sunk.iter().enumerate() {
+        if y > plan.masses[i].foot {
+            plan.shell(&mut b, i, [plan.masses[i].foot, y]);
+        }
+    }
     for i in 0..plan.masses.len() {
-        plan.shell(&mut b, i);
+        if sunk[i] < plan.masses[i].top {
+            plan.shell(&mut b, i, [sunk[i], plan.masses[i].top]);
+        }
         for wall in walls.iter().filter(|w| w.mass == i) {
             plan.wall(&mut b, wall);
         }
@@ -319,14 +330,32 @@ impl Plan<'_> {
         out
     }
 
-    /// The upright skin of a mass, its floors, and what is not seen into.
-    fn shell(&self, b: &mut Builder, i: usize) {
+    /// How high the part of a mass goes that another one, told before it, has round it: its foot where none has.
+    fn sunk(&self, form: &Form, i: usize) -> i16 {
+        let m = &self.masses[i];
+        if m.usage == Use::Mast {
+            return m.foot;
+        }
+        let ring = &form.rings[m.ring as usize];
+        // (What only touches it does not count.)
+        let within = |o: &Mass| {
+            let round = &form.rings[o.ring as usize];
+            ring.edges().iter().any(|e| [0.25, 0.5, 0.75].iter().any(|t| {
+                let p = e.at(e.long * t);
+                round.deep(p[0] + e.inward[0] * FLUSH, p[1] + e.inward[1] * FLUSH) > FLUSH
+            }))
+        };
+        self.masses[..i].iter().filter(|o| o.top > m.foot && o.usage == Use::Rooms && within(o)).map(|o| o.top.min(m.top)).max().unwrap_or(m.foot)
+    }
+
+    /// The upright skin of a mass, its floors, and what is not seen into, from `low` to `high`.
+    fn shell(&self, b: &mut Builder, i: usize, [low, high]: [i16; 2]) {
         let (d, m, f) = (&self.d, &self.masses[i], &self.floors);
         let body = if m.usage == Use::Rooms { d.body } else { d.plant };
         if m.usage == Use::Mast {
             return self.mast(b, m);
         }
-        let y = [m.foot, m.top];
+        let y = [low, high];
         b.within(body, m.ring, y, 0, FAR);
         b.within(0, m.ring, y, -THICK, NEAR);
         b.within(body, m.ring, y, THICK, NEAR);
@@ -335,14 +364,14 @@ impl Plan<'_> {
             return;
         }
         // The ground under it, the street's floor, and those the slope opens below.
-        let grounded = m.foot < f.ground;
+        let grounded = low < f.ground;
         let (board, white, stone) = (kind(CONCRETE, grey(5)), kind(PLASTER, grey(1)), kind(CONCRETE, colour(2, 8)));
         if grounded {
             let mut k = 0;
             while f.at(k) > self.low + 60 {
                 k -= 1;
             }
-            b.within(board, m.ring, [m.foot, f.at(k) - 4], -THICK, NEAR);
+            b.within(board, m.ring, [low, f.at(k) - 4], -THICK, NEAR);
             for k in k..=0 {
                 b.within(stone, m.ring, [f.at(k) - SLAB, f.at(k)], -THICK, NEAR);
             }
@@ -350,17 +379,18 @@ impl Plan<'_> {
         }
         // Over the street its glass is a mirror (`House::glass_from`), and its rooms are for who stands in them. From a block
         // away it is one dark mass behind the panes, by which the page tells which way each wall looks.
-        let blind = f.at(1).max(m.foot);
-        b.within(DARK, m.ring, [blind, m.top], -THICK, 1 << 1);
-        let first = (1..=m.deck).find(|&k| f.at(k) > m.foot).unwrap_or(m.deck);
+        let deck = if high < m.top { f.near(high) } else { m.deck };
+        let blind = f.at(1).max(low);
+        b.within(DARK, m.ring, [blind, high], -THICK, 1 << 1);
+        let first = (1..=deck).find(|&k| f.at(k) > low).unwrap_or(deck);
         let carpet = pick(self.site, 71, &[kind(PLASTER, grey(6)), kind(PLASTER, colour(13, 8)), kind(WOOD, colour(2, 8)), kind(PLASTER, colour(2, 9))]);
         let slab = b.part(format!("slab {}", m.ring), |b| {
             b.within(carpet, m.ring, [-SLAB, 0], -THICK, NEAREST);
             b.within(white, m.ring, [-SLAB, -4], -THICK, NEAREST);
         });
-        b.stack(slab, [0.0, f32::from(f.at(first)), 0.0], 0, false, (m.deck - first).max(0) as u16, f.storey);
-        let core = f.at(first).max(m.foot);
-        b.within(kind(PLASTER, colour(2, 7)), m.ring, [core, m.top - SLAB], -THICK - ROOM, NEAREST);
+        b.stack(slab, [0.0, f32::from(f.at(first)), 0.0], 0, false, (deck - first).max(0) as u16, f.storey);
+        let core = f.at(first).max(low);
+        b.within(kind(PLASTER, colour(2, 7)), m.ring, [core, high - SLAB], -THICK - ROOM, NEAREST);
     }
 
     /// A pole with a few rungs, never a block.
@@ -1254,7 +1284,8 @@ fn shop_front(b: &mut Builder, d: &Design, w: i16, h: i16, door: Option<i16>) ->
                 continue;
             }
             b.put(Solid::new(0, [x + 2, x + m - 1], y, [5, 9]).fine().seen(NEAR).row(n, m, 0));
-            b.put(Solid::new(PANE, [x + 2, x + m - 1], y, [6, 8]).fine().seen(NEAR).row(n, m, 0));
+            b.put(Solid::new(SHOP_PANE, [x + 2, x + m - 1], y, [6, 8]).fine().seen(NEAREST).row(n, m, 0));
+            b.put(Solid::new(PANE, [x + 2, x + m - 1], y, [6, 8]).fine().seen(1 << 1).row(n, m, 0));
         }
         if let Some(at) = door {
             let (l, r, top) = (at - DOOR / 2, at + DOOR / 2, DOOR_HIGH.min(h - 6));
@@ -1264,7 +1295,7 @@ fn shop_front(b: &mut Builder, d: &Design, w: i16, h: i16, door: Option<i16>) ->
             let leaf = [THICK - 2, THICK - 2 + DOOR - 4];
             b.put(Solid::new(d.metal, [l - 1, l + 2], [1, top], leaf).fine().seen(NEAR));
             b.put(Solid::new(0, [l - 1, l + 2], [10, top - 5], [leaf[0] + 4, leaf[1] - 4]).fine().seen(NEAR));
-            b.put(Solid::new(PANE, [l, l + 1], [10, top - 5], [leaf[0] + 4, leaf[1] - 4]).fine().seen(NEAREST));
+            b.put(Solid::new(SHOP_PANE, [l, l + 1], [10, top - 5], [leaf[0] + 4, leaf[1] - 4]).fine().seen(NEAREST));
             b.put(Solid::new(kind(STEEL, grey(2)), [l + 2, l + 4], [32, 52], [leaf[1] - 5, leaf[1] - 3]).fine().seen(NEAREST));
         }
         far_pane(b, &d, [-s, s], [kick, h], Solid::new(HALL_PANE, [-s, s], [kick, h], [0, 0]));

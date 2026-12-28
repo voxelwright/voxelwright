@@ -51,7 +51,7 @@ fn sells(name: Option<&str>, trade: HouseTrade) -> bool {
 fn shops_follow_their_own_doors() {
     let site = lot(Grocery);
     // (Told again for the joinery, cloths and side shops of #2580.) Explicit shops use the actual jamb centre for grade and furniture.
-    assert_eq!(deep_house_fingerprint(&make(&site)), 0x32b1_1d90_d471_5742);
+    assert_eq!(deep_house_fingerprint(&make(&site)), 0x66c0_da38_8644_57a4);
     for streets in [1, 0b011, 0b101] {
         let mut site = site.clone();
         site.streets = streets;
@@ -436,7 +436,7 @@ fn check_output(site: &Site, h: &House, uses: Option<[ShopUse; 3]>) {
                     let o = counter[counter.len() / 2];
                     approach(across(44), o);
                     supported(across(12), o);
-                    assert_eq!(solid(across(-3), o, y + 60), fittings::PANE);
+                    assert_eq!(solid(across(-3), o, y + 60) | 128, fittings::SHOP_PANE);
                     eprintln!("staff worktop reached from door {} at {},{o}", x(door), x(across(44)));
                 }
             }
@@ -746,7 +746,7 @@ fn fittings_visible_through_shop_windows() {
                                 let (a, o) = if !side { (t, inward) } else if idx == 0 { (inward, t) } else { (w - inward, t) };
                                 h.kind_at(at(x(a), o), (floor + height) as f32 / Q, 0.1)
                             };
-                            if sample(5) != fittings::PANE { return None; }
+                            if sample(5) | 128 != fittings::SHOP_PANE { return None; }
                             Some((9..136).map(sample).find(|&k| k != 0).unwrap_or(0))
                         };
                         let visible = |height, target| range.clone().filter(|&t| ray(t, height) == Some(target)).count();
@@ -943,13 +943,13 @@ fn fitted_return_follows_the_room_and_falling_grade() {
                 assert_eq!(f.at[0], x as f32);
                 assert!(f.at[2] < 320.0);
                 let o = f.at[2] as i32;
-                assert_eq!(sample(5, o, 32), fittings::PANE);
+                assert_eq!(sample(5, o, 32) | 128, fittings::SHOP_PANE);
                 assert_ne!(sample(-12, o, f.at[1] as i32 - 140 - i32::from(f.size[1]) + 6), 0);
             }
             check_shop_anchors(&h, &site);
             for o in [120, 240, 380, 520, 620, 720] {
                 for y in [60, 152] {
-                    assert_eq!(sample(5, o, y), fittings::PANE, "{o} +{y}");
+                    assert_eq!(sample(5, o, y) | 128, fittings::SHOP_PANE, "{o} +{y}");
                     assert!((10..40).all(|a| sample(a, o, y) == 0));
                 }
                 if o > 320 { assert_ne!(material(sample(5, o, 32)), GLASS); }
@@ -973,7 +973,7 @@ fn fitted_return_refuses_a_buried_bay() {
     // the rail. The display fits, but a canopy would hang below 2.2 m.
     let lot = sloping_return([300, 380, 300, 300, 300, 300, 300, 300, 300]);
     let h = House::brick_with_corner_shops(&lot, [ShopUse::Salon; 3]).unwrap();
-    assert_eq!(h.kind_at(at(5, 145), 5.0, 0.1), fittings::PANE);
+    assert_eq!(h.kind_at(at(5, 145), 5.0, 0.1) | 128, fittings::SHOP_PANE);
     let shades = h.fittings.iter().filter(|f| f.sort == Sort::Awning && f.at[2] > 0.0).collect::<Vec<_>>();
     assert_eq!(shades.len(), 2);
     assert!(shades.iter().all(|f| f.at[2] > 200.0));
@@ -991,7 +991,7 @@ fn fitted_return_leaves_unfurnished_corners_alone() {
     let mut lot = wide_lot();
     for side in [SideGround::Auto, SideGround::Shop] {
         lot.extras.side_ground = side as u8;
-        assert_eq!(deep_house_fingerprint(&make(&lot)), 0x82e3_7ee3_aeac_c7a4);
+        assert_eq!(deep_house_fingerprint(&make(&lot)), 0x3457_2213_2f2d_38f4);
     }
 }
 
@@ -1005,7 +1005,7 @@ fn fitted_return_keeps_daylight_above_a_rising_street() {
             // above the pavement, even when the normal high lights are buried.
             let y = (site.ground(side, o as f32) + 48.0) / Q;
             let sample = |a| h.kind_at(at(if side == record::LEFT { a } else { 800 - a }, o), y, 0.1);
-            assert_eq!(sample(5), fittings::PANE, "side {side}, depth {o}");
+            assert_eq!(sample(5) | 128, fittings::SHOP_PANE, "side {side}, depth {o}");
             assert!((10..40).all(|a| sample(a) == 0));
         }
     }
@@ -1016,7 +1016,7 @@ fn fitted_return_keeps_daylight_above_a_rising_street() {
     let mut short = data_site(HouseStyle::BrickCommercial, [2000, 2000], 2, 3, Grocery, 0, 0, 69, 0, 31, ground);
     short.extras.ground_pattern = GroundPattern::ShopStair as u8;
     let h = House::brick_with_corner_shops(&short, [ShopUse::Salon; 3]).unwrap();
-    assert_eq!(h.kind_at(at(5, 626), 256.0 / Q, 0.1), fittings::PANE);
+    assert_eq!(h.kind_at(at(5, 626), 256.0 / Q, 0.1) | 128, fittings::SHOP_PANE);
 
     // On a gentler bank the first staff window still looks out at eye level.
     let lot = sloping_return([300, 300, 300, 300, 300, 300, 380, 500, 600]);
@@ -1089,7 +1089,7 @@ fn fitted_shops_carry_their_own_shades_and_daylight() {
                     // The downhill shop is tall enough for a second band of daylight into the sales floor.
                     let upper = (board.at[1] as i32 + 16)..332;
                     assert!(upper.into_iter().any(|y| (lo + 12..door - 36).filter(|&a| {
-                        solid(a, 5, y) == fittings::PANE && solid(a, 12, y) == 0
+                        solid(a, 5, y) | 128 == fittings::SHOP_PANE && solid(a, 12, y) == 0
                     }).count() >= 48));
                     assert!(h.fittings.iter().filter(|f| f.sort == Sort::Awning && f.at[2] > 0.0)
                         .all(|f| f.kinds == shade.kinds));

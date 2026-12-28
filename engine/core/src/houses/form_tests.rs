@@ -200,6 +200,48 @@ fn every_pane_looks_the_way_its_wall_does() {
     assert!(told > 2000, "only {told} panes were met");
 }
 
+/// The scan often tells one tower as two masses, the second as high as the first and a hand's width inside it. Its body then
+/// stood behind the first one's glass, and one wall of 31 m by 190 m was bare. No mass hides the windows of another.
+#[test]
+fn a_mass_inside_another_leaves_it_its_windows() {
+    for (style, variant, site) in blocks() {
+        let one = site.form.as_ref().unwrap();
+        let windows = |rings: Vec<Ring>, volumes: Vec<Volume>, s: f32| {
+            let mut site = site.clone();
+            site.form = Form::new(one.look, rings, volumes).map(Into::into);
+            let h = make(&site);
+            let rows = (12.0 / s) as i32..(30.0 / s) as i32;
+            rows.map(|k| (2..(1400.0 / (s * Q)) as i32 - 2).filter(|&i| is_window(face(&h, (i as f32 + 0.5) * s * Q, (k as f32 + 0.5) * s, s))).count()).sum::<usize>()
+        };
+        let block = one.rings[0].clone();
+        let inner = Ring::new(vec![outline(&[[12, 12], [1388, 12], [1388, 800], [12, 800]], &[])]).unwrap();
+        // One as high, and one that also comes out at the back and goes on up.
+        let out = Ring::new(vec![outline(&[[14, 14], [1100, 14], [1100, 1300], [14, 1300]], &[])]).unwrap();
+        for s in [0.4f32, 0.8, 1.6] {
+            let alone = windows(vec![block.clone()], one.volumes.clone(), s);
+            for (ring, top) in [(&inner, 1310), (&out, 1900)] {
+                let volumes = vec![Volume { ring: 0, usage: Use::Rooms, top: 1310 }, Volume { ring: 1, usage: Use::Rooms, top }];
+                let both = windows(vec![block.clone(), ring.clone()], volumes, s);
+                // (A mass that goes on up may set its first windows a bay off, where it stands before the corner.)
+                assert!(both * 5 >= alone * 4, "{style:?} {variant} in cells of {s}: {both} of {alone} windows are left beside a mass {top} high");
+            }
+        }
+    }
+}
+
+/// The page takes the clear glass of a shop for a mirror in all but the finest cells: a street of shops was white from 30 m.
+#[test]
+fn shop_glass_is_told_in_the_finest_cells_only() {
+    let mut told = 0;
+    for (style, variant, site) in all() {
+        for solid in make(&site).solids.iter().filter(|s| s.kind == super::fittings::SHOP_PANE) {
+            told += 1;
+            assert_eq!(solid.flags & super::ALL, super::NEAREST, "{style:?} {variant}");
+        }
+    }
+    assert!(told > 20, "only {told}");
+}
+
 /// Behind posts the glass stands a walk's width in, and from afar the building is a solid body: a whole ground floor of shops
 /// was bare stone from 100 m. What is met first where a shop is let is its glass, in every size of cell.
 #[test]

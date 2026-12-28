@@ -449,7 +449,10 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     if (mir1 > 0.0) {
       let back1 = reflect(rd, n1);
       let safe1 = select(back1, vec3f(0.00001), abs(back1) < vec3f(0.00001));
-      add1 += sky(safe1, select(1.0, 0.38, shadeExtra.atmoInfo.y > 0.5)) * 0.8 * mir1;
+      // What a pane mirrors under the horizon is the street, and not the haze at the sky's foot: that lay over every shop
+      // like milk (#2580).
+      let street1 = (g.lightFill.rgb * 0.55 + vec3f(0.14, 0.145, 0.155) * (g.lightFill.a * 0.35 + g.lightSun.a * 0.95)) * STREET_IN_GLASS;
+      add1 += mix(sky(safe1, select(1.0, 0.38, shadeExtra.atmoInfo.y > 0.5)), street1, smoothstep(0.0, 0.08, -safe1.y)) * 0.8 * mir1;
     }
     var paneThroughCol = glassTint(pane1Kind, pThick + 0.5);
     if (coloured) {
