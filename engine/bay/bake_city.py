@@ -129,6 +129,11 @@ def _part(sites):
     return maker(lambda s: (s["id"], s["shape"]) in wanted)
 
 
+def seen_from_above(more, light):
+    """A house's extras with how light its roof is (`HouseExtras::roof_light`)."""
+    return more[:15] + bytes([more[15] & 1 | light << 1])
+
+
 def forms(sites, maker):
     """`maker` over the sites in a few processes. The survey is shared, not copied."""
     global _shared
@@ -203,12 +208,13 @@ def main():
     built = forms(rest, maker)
     say(len(rest), "by their form")
 
-    city = [(k, row, more, None) for k, own in told.items() for row, more in own]
+    roof = {s["id"]: s.get("roof", 0) for s in every}
+    city = [(k, row, seen_from_above(more, roof[k]), None) for k, own in told.items() for row, more in own]
     looks = Counter()
     for made, shapes, notes in built:
         for row, form, note in zip(made, shapes, notes):
             looks[note["look"]["style"]] += 1
-            city.append((note["id"], row, bytes(EXTRA), form))
+            city.append((note["id"], row, seen_from_above(bytes(EXTRA), roof[note["id"]]), form))
     data, keys = pack(city)
     old = left_over(chosen, authored, keys)
     if old:

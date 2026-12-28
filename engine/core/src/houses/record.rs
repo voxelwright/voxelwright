@@ -299,6 +299,9 @@ pub struct HouseExtras {
     pub gable_rise_dm: u8,
     /// Byte 15 requests one dwelling with a private stair. Zero keeps the style's usual plan.
     pub single_home: bool,
+    /// Byte 15 over its lowest bit: how light the roof is in the aerial picture, 1 (near white) to 15 (black), and 0 where
+    /// that was not measured.
+    pub roof_light: u8,
 }
 
 /// A set of sides as it is in the house's mirror image: left for right.
@@ -325,6 +328,7 @@ impl HouseExtras {
         win_extra: 0,
         gable_rise_dm: 0,
         single_home: false,
+        roof_light: 0,
     };
 
     #[inline]
@@ -346,6 +350,7 @@ impl HouseExtras {
             && self.win_extra == 0
             && self.gable_rise_dm == 0
             && !self.single_home
+            && self.roof_light == 0
     }
 
     #[inline]
@@ -443,7 +448,7 @@ impl HouseExtras {
             self.base_ci,
             self.win_extra,
             self.gable_rise_dm,
-            self.single_home as u8,
+            self.single_home as u8 | self.roof_light << 1,
         ]
     }
 
@@ -465,10 +470,10 @@ impl HouseExtras {
 
     #[inline]
     pub fn read(b: &[u8; HOUSE_EXTRAS_BYTES]) -> Option<Self> {
-        if b[3] > MAX_WALL_CI || b[12] > MAX_WALL_CI || b[15] > 1 {
+        if b[3] > MAX_WALL_CI || b[12] > MAX_WALL_CI || b[15] > 31 {
             return None;
         }
-        if b[14] != 0 && (b[15] != 0 || b[0] != RoofExtra::GablePeak as u8 || !(10..=30).contains(&b[14])) {
+        if b[14] != 0 && (b[15] & 1 != 0 || b[0] != RoofExtra::GablePeak as u8 || !(10..=30).contains(&b[14])) {
             return None;
         }
         Some(Self {
@@ -488,7 +493,8 @@ impl HouseExtras {
             base_ci: b[12],
             win_extra: b[13],
             gable_rise_dm: b[14],
-            single_home: b[15] == 1,
+            single_home: b[15] & 1 != 0,
+            roof_light: b[15] >> 1,
         })
     }
 }

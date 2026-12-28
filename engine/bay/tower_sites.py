@@ -24,6 +24,7 @@ import house_census as hc
 
 TALL = 240  # 24 m: seventy-five feet to the last floor is where the building code starts to say "high-rise"
 STEP = bs.STEP
+GREYS = range(1, 16)  # the colours a tile's tint has for them, near white to black
 SLIVER = 45  # an outline that a disc of this diameter does not fit in is a strip of somebody else's wall
 
 
@@ -55,6 +56,30 @@ def rise_of(heights, seen, inside, base):
     return int(np.percentile(y, 50)), int(np.percentile(y, 92))
 
 
+def roof_light(shape, tops):
+    """How light the roof is in the aerial picture: the palette's grey of its middle sample, 1 (near white) to 15, or 0
+    where too little of it is seen. The outer metre is left out: a lip, a wall that leans in the picture, or the street."""
+    inner = shape.buffer(-10)
+    inner = shape if inner.is_empty else inner
+    if inner.is_empty:
+        return 0
+    x0, z0, x1, z1 = (int(v) // STEP for v in inner.bounds)
+    xs, zs = (v.ravel() for v in np.meshgrid(np.arange(x0, x1 + 1), np.arange(z0, z1 + 1)))
+    shapely.prepare(inner)
+    keep = shapely.contains_xy(inner, (xs + 0.5) * STEP, (zs + 0.5) * STEP)
+    xs, zs, side, tints = xs[keep], zs[keep], hc.TILE // STEP, []
+    for i, j in sorted(set(zip((xs // side).tolist(), (zs // side).tolist()))):
+        grid = tops.grid(f"{i}_{j}")
+        if grid is not None:
+            own = (xs // side == i) & (zs // side == j)
+            u, v, _, open_ = grid
+            at = zs[own] - v, xs[own] - u
+            tints.append(tops.tints[f"{i}_{j}"][at][open_[at]])
+    tints = np.concatenate(tints) if tints else np.zeros(0, int)
+    tints = tints[np.isin(tints, GREYS)]
+    return int(np.median(tints)) if len(tints) >= 4 else 0
+
+
 def tall(copies, tops, least=TALL):
     best = copies[0]
     verts = [list(v) for v in bs.corners(best)]
@@ -72,7 +97,7 @@ def tall(copies, tops, least=TALL):
         storey=max(20, best.style & 255), home=bool(best.style >> 16 & 1), special=best.style >> 17 & 3,
         ground=bs.GROUNDS.get(ground, "plain"), eave=eave, middle=middle, high=high, area=round(shape.area / 100, 1),
         painted=bool(set().union(*(c.marks for c in copies)) & {"wall_bit", "glass_bit", "effective", "samples"}),
-        sliver=shape.buffer(-SLIVER / 2).is_empty)
+        sliver=shape.buffer(-SLIVER / 2).is_empty, roof=roof_light(shape, tops))
     return record, heights, seen, inside
 
 

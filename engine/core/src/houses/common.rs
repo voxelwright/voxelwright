@@ -110,9 +110,26 @@ fn is_dark_palette(ci: u8) -> bool {
     }
 }
 
+/// The deck of a roof as the aerial picture has it: most of this city's are of light gravel or painted white, and few are
+/// tarred black. A flat top under a high sun displays half again over its palette value, so the measured step comes down.
+/// Three in ten take a warm tone as light as their grey (tan, sand, brown and the red of old gravel).
+pub fn deck(site: &Site, own: Kind) -> Kind {
+    let Some(seen) = site.extras.roof_light.checked_sub(1) else { return own };
+    let step = [4, 5, 5, 6, 7, 7, 8, 9, 10, 11, 11, 12, 12, 12, 12][usize::from(seen.min(14))];
+    let warm = match step {
+        ..=5 => [colour(3, 7), colour(2, 7), colour(3, 7)],
+        6..=7 => [colour(3, 8), colour(2, 7), colour(2, 8)],
+        8..=9 => [colour(2, 8), colour(1, 8), colour(2, 9)],
+        _ => [colour(2, 9), colour(1, 9), colour(2, 9)],
+    };
+    let pick = site.choice(613);
+    kind(material(own), if pick < 0.3 { warm[(pick * 10.0) as usize % 3] } else { grey(step) })
+}
+
 /// Applies `HSX2` cladding material, `HSE1` `wall_ci` colour truth, `trim_ci`/`base_ci`, and `dark_base` overrides.
 /// When `cladding == Auto && wall_ci == 0 && trim_ci == 0 && base_ci == 0 && !site.dark_base()`, `p` is left 100% untouched.
 pub fn apply_paint_overrides(p: &mut Paint, site: &Site) {
+    p.roof = deck(site, p.roof);
     let target_mat = match site.extras.cladding_kind() {
         Cladding::Auto => None,
         Cladding::Brick => Some(BRICK),

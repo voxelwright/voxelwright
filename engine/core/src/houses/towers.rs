@@ -188,6 +188,7 @@ pub fn design(site: &Site, look: &Look) -> Design {
         HouseStyle::Works => works(site, look),
     };
     d.ground = ground;
+    d.roof = super::common::deck(site, d.roof);
     // A building of two or three floors has a street storey not much higher than the rest, and no base or top to speak of.
     let high = site.form.as_ref().and_then(|f| f.volumes.iter().map(|v| v.top).max()).unwrap_or(0) * 4;
     if home {

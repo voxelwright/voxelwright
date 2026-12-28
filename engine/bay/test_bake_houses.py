@@ -847,7 +847,8 @@ class WireParityTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 bh.encode_hse1_bytes([dict(house, singleHome=invalid)])
         with self.assertRaises(ValueError):
-            bh.decode_hse1_bytes(data[:-1] + b"\2")
+            bh.decode_hse1_bytes(data[:-1] + bytes([64]))
+        self.assertEqual(bh.decode_hse1_bytes(data[:-1] + bytes([1 | 5 << 1]))[0]["roofLight"], 5)
 
     def test_measured_gable_rise_round_trips_and_requires_a_gable(self):
         house = {

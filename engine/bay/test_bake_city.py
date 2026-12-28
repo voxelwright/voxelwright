@@ -6,6 +6,7 @@ import unittest
 
 import bake_city as bc
 import building_forms as bf
+import numpy as np
 import shapely
 import tower_sites
 
@@ -48,6 +49,23 @@ class WholeCity(unittest.TestCase):
         self.assertEqual(extras[:8], b"HSX2" + struct.pack("<I", 3))
         self.assertEqual(extras[8:8 + bc.EXTRA], b"a" * bc.EXTRA)
         self.assertEqual(extras[8 + 3 * bc.EXTRA:], bf.pack_forms([(1, form)]))
+
+    def test_a_roof_is_as_light_as_the_middle_of_what_is_seen_of_it(self):
+        side = 40
+        tint = np.full((side, side), 3, "u1")
+        tint[:, 14:] = 9     # the street
+        tint[4:7, 4:9] = 200  # a green or blue sample says nothing of the grey
+
+        class Tops:
+            tints = {"0_0": tint}
+
+            def grid(self, name):
+                return (0, 0, None, np.ones((side, side), bool)) if name == "0_0" else None
+
+        self.assertEqual(tower_sites.roof_light(shapely.box(0, 0, 70, 90), Tops()), 3)
+        self.assertEqual(tower_sites.roof_light(shapely.box(0, 0, 0, 90), Tops()), 0)
+        more = bc.seen_from_above(bytes([7] * 15 + [1]), 3)
+        self.assertEqual((more[:15], more[15]), (bytes([7] * 15), 1 | 3 << 1))
 
     def test_a_side_with_nothing_against_it_is_on_a_yard(self):
         class Row:
