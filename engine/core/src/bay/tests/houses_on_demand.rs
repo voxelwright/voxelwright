@@ -734,3 +734,220 @@ fn let_out_matches_built_house_and_general_plan_keeps_glazing() {
     crate::fittings::clear();
 }
 
+/// Item 3 regression: reviewer's three under-predicted reach cases plus a 2,500-site randomised
+/// sweep across all 12 styles, 5 trades, plain & formed lots, thin 0.8-4.5 m strips, steep slopes,
+/// and tall/low heights. Verifies conservative reach both strictly encloses `House::reach()` and
+/// stays tight (not excessively wider than actual bounds).
+#[test]
+fn conservative_reach_encloses_and_bounds_2500_randomised_sites() {
+    let tuning = houses::HouseTuning::DEFAULT;
+
+    let mut under_failures: Vec<String> = Vec::new();
+    let mut slack_failures: Vec<String> = Vec::new();
+    let mut max_du = 0.0f32;
+    let mut max_dw = 0.0f32;
+    let mut max_dy = 0.0f32;
+
+    let mut check_site = |label: &str, site: &Site, max_plan_slack: f32, max_height_slack: f32| -> bool {
+        if !site.can_build() {
+            return false;
+        }
+        let origin = site.origin();
+        let bound = site.conservative_reach(origin, tuning);
+        let Ok(mut h) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| houses::make(site))) else {
+            return false;
+        };
+        h.origin = origin;
+        let actual = h.reach();
+        if !(bound[0] <= actual[0] + 1e-3
+            && bound[1] <= actual[1] + 1e-3
+            && bound[2] <= actual[2] + 1e-3
+            && bound[3] >= actual[3] - 1e-3
+            && bound[4] >= actual[4] - 1e-3
+            && bound[5] >= actual[5] - 1e-3)
+        {
+            if under_failures.len() < 25 {
+                under_failures.push(format!(
+                    "{label} (st={}, tr={}, fl={}, eave={}, w={}, d={}, str={:#b}, form={}): bound={bound:?} actual={actual:?}",
+                    site.style, site.trade, site.floors, site.eave_2dm, site.width, site.depth, site.streets, site.form.is_some()
+                ));
+            }
+            return true;
+        }
+        let du = (bound[3] - bound[0]) - (actual[3] - actual[0]);
+        let dw = (bound[5] - bound[2]) - (actual[5] - actual[2]);
+        let dy = (bound[4] - bound[1]) - (actual[4] - actual[1]);
+        max_du = max_du.max(du);
+        max_dw = max_dw.max(dw);
+        max_dy = max_dy.max(dy);
+        if du > max_plan_slack || dw > max_plan_slack || dy > max_height_slack {
+            if slack_failures.len() < 25 {
+                slack_failures.push(format!(
+                    "{label} (st={}, tr={}, fl={}, eave={}, w={}, d={}, str={:#b}, form={}): du={du:.2} dw={dw:.2} dy={dy:.2} bound={bound:?} actual={actual:?}",
+                    site.style, site.trade, site.floors, site.eave_2dm, site.width, site.depth, site.streets, site.form.is_some()
+                ));
+            }
+        }
+        true
+    };
+
+    // Case 3a: Style 5, 18x4 m lot (shallow lot where lobby desk reaches ~7.225 m behind origin).
+    let mut shallow = Site::level([0, 0], 0, 0);
+    shallow.style = 5;
+    shallow.width = 720; // 18 m
+    shallow.depth = 160; // 4 m
+    shallow.streets = 1;
+    check_site("shallow style 5 (18x4m)", &shallow, 4.0, 4.5);
+
+    // Case 3b: Style 0 with floors=5, eave_2dm=15 (reaches ~20.725 m high).
+    let mut low_eave = Site::level([0, 0], 0, 0);
+    low_eave.style = 0;
+    low_eave.floors = 5;
+    low_eave.eave_2dm = 15;
+    check_site("style 0 floors=5 eave_2dm=15", &low_eave, 4.0, 4.5);
+
+    // Case 3c: Formed style 5 with 10 m ground slope and 5 m told top (reaches ~14.275 m high).
+    let mut sloped_form = Site::level([0, 0], 0, 0);
+    sloped_form.style = 5;
+    sloped_form.width = 720;
+    sloped_form.depth = 600;
+    let ring = Ring::new(vec![vec![
+        Corner { at: [0, 0], ground: 1000, blind: 0, street: true },
+        Corner { at: [720, 0], ground: 1000, blind: 0, street: true },
+        Corner { at: [720, 600], ground: 0, blind: 0, street: false },
+        Corner { at: [0, 600], ground: 0, blind: 0, street: false },
+    ]])
+    .unwrap();
+    sloped_form.form = Form::new(
+        Look::default(),
+        vec![ring],
+        vec![Volume { ring: 0, usage: Use::Rooms, top: 50 }], // 5 m = 200 q
+    )
+    .map(Into::into);
+    check_site("formed style 5 slope 10m top 5m", &sloped_form, 4.0, 4.5);
+
+    // 2,500 deterministic randomised sites across all 12 styles, 5 trades, plain & formed,
+    // thin strips (0.8-4.5 m), steep slopes, tall and low.
+    let mut rng = 0x9E37_79B9_7F4A_7C15u64;
+    let mut next_u32 = || -> u32 {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        (rng >> 16) as u32
+    };
+    let mut checked = 0usize;
+    for i in 0..2_500usize {
+        let style = (i % HouseStyle::ALL.len()) as u8;
+        let trade = ((i / HouseStyle::ALL.len()) % houses::HouseTrade::ALL.len()) as u8;
+        let with_form = (next_u32() & 1) != 0;
+        let thin = (next_u32() % 5) == 0;
+        let mut s = Site::level(
+            [(next_u32() % 5000) as i32, (next_u32() % 5000) as i32],
+            ((next_u32() % 6_283_185) as i32) - 3_141_592,
+            100,
+        );
+        s.style = style;
+        s.trade = trade;
+        s.seed = next_u32();
+        s.streets = (next_u32() & 15) as u8;
+        if s.streets == 0 {
+            s.streets = 1;
+        }
+        s.floors = (next_u32() % 9) as u8;
+        s.eave_2dm = match next_u32() % 5 {
+            0 => 0,
+            1 => 10 + (next_u32() % 25) as u8, // very low eave
+            2 => 40 + (next_u32() % 80) as u8,
+            _ => 80 + (next_u32() % 140) as u8,
+        };
+        s.detail_flags = (next_u32() & 0xFF) as u8;
+        let mut g_knots = [[0i16; record::KNOTS]; 4];
+        if (next_u32() % 4) == 0 {
+            let max_slope = if with_form || style >= 5 { 1000 } else { 350 };
+            let base_cm = if with_form || style >= 5 {
+                ((next_u32() % 900) as i16) - 300
+            } else {
+                ((next_u32() % 300) as i16) - 100
+            };
+            let slope_cm = ((next_u32() % (max_slope * 2)) as i16) - max_slope as i16;
+            for side in 0..4 {
+                for k in 0..record::KNOTS {
+                    g_knots[side][k] = (base_cm + (slope_cm * k as i16) / 8).clamp(-1000, 2000);
+                }
+            }
+            s.set_ground_knots(g_knots);
+        }
+        if with_form {
+            let w_q: i16 = if thin {
+                (32 + (next_u32() % 149) as i16) & !3 // 0.8 m - 4.5 m
+            } else {
+                (160 + (next_u32() % 1200) as i16) & !3
+            };
+            let d_q: i16 = if thin && (next_u32() & 1) == 0 {
+                (32 + (next_u32() % 149) as i16) & !3
+            } else {
+                (160 + (next_u32() % 1200) as i16) & !3
+            };
+            s.width = w_q.max(20);
+            s.depth = d_q.max(20);
+            let corners = vec![
+                Corner { at: [0, 0], ground: g_knots[0][0], blind: 0, street: s.streets & 1 != 0 },
+                Corner { at: [w_q, 0], ground: g_knots[0][8], blind: 0, street: s.streets & 4 != 0 },
+                Corner { at: [w_q, d_q], ground: g_knots[3][8], blind: 0, street: s.streets & 8 != 0 },
+                Corner { at: [0, d_q], ground: g_knots[3][0], blind: 0, street: s.streets & 2 != 0 },
+            ];
+            let top_dm = match next_u32() % 4 {
+                0 => 30 + (next_u32() % 40) as i16,   // 3 - 7 m low
+                1 => 80 + (next_u32() % 180) as i16,  // 8 - 26 m mid
+                _ => 250 + (next_u32() % 900) as i16, // 25 - 115 m tall
+            };
+            let mut volumes = vec![Volume { ring: 0, usage: Use::Rooms, top: top_dm }];
+            let mut rings = vec![Ring::new(vec![corners]).unwrap()];
+            if w_q >= 240 && d_q >= 240 && (next_u32() % 3) == 0 {
+                let inset = 60i16;
+                let top_ring = Ring::new(vec![vec![
+                    Corner { at: [inset, inset], ground: 0, blind: 0, street: false },
+                    Corner { at: [w_q - inset, inset], ground: 0, blind: 0, street: false },
+                    Corner { at: [w_q - inset, d_q - inset], ground: 0, blind: 0, street: false },
+                    Corner { at: [inset, d_q - inset], ground: 0, blind: 0, street: false },
+                ]])
+                .unwrap();
+                rings.push(top_ring);
+                volumes.push(Volume { ring: 1, usage: Use::Plant, top: top_dm + 40 });
+            }
+            let look = Look {
+                variant: (next_u32() % 4) as u8,
+                storeys: if (next_u32() % 4) == 0 { 1 + (next_u32() % 12) as u16 } else { 0 },
+                ..Look::default()
+            };
+            s.form = Form::new(look, rings, volumes).map(Into::into);
+        } else {
+            s.width = if thin {
+                (112 + (next_u32() % 69) as i16) & !3 // 2.8 - 4.5 m
+            } else {
+                (140 + (next_u32() % 900) as i16) & !3
+            };
+            s.depth = if thin && (next_u32() & 1) == 0 {
+                (160 + (next_u32() % 21) as i16) & !3 // 4.0 - 4.5 m
+            } else {
+                (160 + (next_u32() % 1000) as i16) & !3
+            };
+            if style == HouseStyle::ModernFlat as u8 && (next_u32() % 3) == 0 {
+                s.extras.gable_rise_dm = (next_u32() % 35) as u8;
+            }
+        }
+        if check_site(&format!("rand #{i}"), &s, 4.0, 5.5) {
+            checked += 1;
+        }
+    }
+    assert!(checked >= 2_000, "expected >= 2,000 buildable sites, got {checked}");
+    assert!(
+        under_failures.is_empty() && slack_failures.is_empty(),
+        "checked={checked} max_du={max_du:.2} max_dw={max_dw:.2} max_dy={max_dy:.2}\nUNDER ({}):\n{}\nSLACK ({}):\n{}",
+        under_failures.len(),
+        under_failures.join("\n"),
+        slack_failures.len(),
+        slack_failures.join("\n"),
+    );
+}
+
