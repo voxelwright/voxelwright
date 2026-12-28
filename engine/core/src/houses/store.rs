@@ -62,6 +62,45 @@ struct CacheSlot {
 }
 
 #[inline]
+fn house_column_presence(h: &House, u: f32, w: f32, s_m: f32) -> u8 {
+    let r = h.reach();
+    if u < r[0] || u >= r[3] || w < r[2] || w >= r[5] {
+        return 0;
+    }
+    let (a, o) = h.at(u, w);
+    let some = h.over(a, o);
+    if !some.is_empty() {
+        let bit = super::level(s_m * super::Q);
+        let mut has_solid = false;
+        h.each(
+            some,
+            (a, o),
+            [f32::NEG_INFINITY, f32::INFINITY],
+            bit,
+            bit == super::NEAREST,
+            |kind, _, _, _| {
+                if kind != 0 {
+                    has_solid = true;
+                }
+            },
+        );
+        if has_solid {
+            return 3;
+        }
+    }
+    if h.in_lot(u, w) {
+        return 2;
+    }
+    if s_m <= 0.21 && h.fine_within((u, w), s_m * 0.75, [r[1], r[4]], s_m) {
+        return 2;
+    }
+    if h.clears(u, w) {
+        return 1;
+    }
+    0
+}
+
+#[inline]
 fn house_cache_cost(h: &House) -> usize {
     size_of::<House>()
         + h.heap_bytes()
@@ -387,6 +426,21 @@ impl HouseStore {
             return Vec::new();
         }
         self.with_house(id, |_| ()).map_or_else(Vec::new, |(_, f)| f)
+    }
+
+    /// Evaluates what actually stands over column `(u, w)` (metres, cell size `s_m`) for house `id`:
+    /// - `3`: actual solid geometry stands over `(u, w)` at `s_m`
+    /// - `2`: inside the lot (`in_lot`, owns air / digs) or fine trim within `quarters` reach
+    /// - `1`: outside the lot, only clears/aprons pavement (`clears`)
+    /// - `0`: outside actual `House::reach()` or nothing stands/clears at `(u, w)`
+    pub(crate) fn column_presence(&mut self, id: u32, u: f32, w: f32, s_m: f32) -> (u8, Vec<PlacedFitting>) {
+        let Some(idx) = self.idx_of(id) else { return (0, Vec::new()) };
+        let r = self.reaches[idx];
+        if u < r[0] || u >= r[3] || w < r[2] || w >= r[5] {
+            return (0, Vec::new());
+        }
+        self.with_house(id, |h| house_column_presence(h, u, w, s_m))
+            .unwrap_or((0, Vec::new()))
     }
 
     fn build_entry(&self, idx: usize) -> Option<House> {

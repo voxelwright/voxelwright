@@ -1876,6 +1876,25 @@ pub fn reach(id: u32) -> Option<[f32; 6]> {
     REGISTRY.with(|r| r.borrow().packs.get(&id).map(|p| p.reach))
 }
 
+/// Evaluates whether landmark or house `id` actually stands over column `(u, w)` at cell size `s_m`.
+/// Returns priority `3` (authored landmark or solid house geometry), `2` (house lot interior / fine trim),
+/// `1` (street clearing only), or `0` (outside actual reach / nothing at this column).
+pub(crate) fn column_presence(id: u32, u: f32, w: f32, s_m: f32) -> u8 {
+    if id < HOUSES {
+        return REGISTRY.with(|r| {
+            let reg = r.borrow();
+            let Some(p) = reg.packs.get(&id) else { return 0 };
+            let r = p.reach;
+            if u >= r[0] && u < r[3] && w >= r[2] && w < r[5] { 3 } else { 0 }
+        });
+    }
+    let (tier, new_fittings) = REGISTRY.with(|r| r.borrow_mut().houses.column_presence(id, u, w, s_m));
+    if !new_fittings.is_empty() {
+        register_fittings(new_fittings);
+    }
+    tier
+}
+
 pub(crate) fn replacement(id: u32, x: i32, z: i32) -> Option<[i32; 4]> {
     if id >= HOUSES {
         return None;

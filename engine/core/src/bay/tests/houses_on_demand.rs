@@ -404,37 +404,37 @@ fn spatial_hero_index_preserves_exact_overlap_order() {
     STATE.with(|s| s.room.borrow_mut().clone_from(&rules));
     assert_eq!(load_rules(), 0);
 
-    // Exhaustively compare `heroes_at` (spatial index) against a naive linear scan over `st.heroes`.
-    let linear_heroes_at = |x: i32, z: i32, size: i32| -> ([Option<u32>; 2], u8) {
+    // Exhaustively compare `HeroIndex::at_point` against a linear AABB scan AND `heroes_at` against `heroes_from_slice`.
+    let linear_aabb_sorts = |x: i32, z: i32| -> Vec<u32> {
         STATE.with(|st| {
-            let all = st.heroes.borrow();
-            let half = to_middle(size);
-            let mut out = [None, None];
-            let mut n = 0u8;
-            for h in all.iter().filter(|h| x >= h.low[0] && z >= h.low[1] && x <= h.high[0] && z <= h.high[1]) {
-                let (u, w) = h.local(x, z, half);
-                if let Some(r) = landmarks::reach(h.sort) {
-                    if u >= r[0] && u < r[3] && w >= r[2] && w < r[5] {
-                        out[n as usize] = Some(h.sort);
-                        n += 1;
-                        if n == 2 {
-                            break;
-                        }
-                    }
-                }
-            }
-            (out, n)
+            st.heroes
+                .borrow()
+                .iter()
+                .filter(|h| x >= h.low[0] && z >= h.low[1] && x <= h.high[0] && z <= h.high[1])
+                .map(|h| h.sort)
+                .collect()
         })
     };
 
     let mut overlap_points = 0usize;
     for z in (880..1260).step_by(17) {
         for x in (880..1260).step_by(17) {
+            let idx_sorts = with_hero_index(|all, idx| {
+                let mut v = Vec::new();
+                idx.at_point(all, x, z, |h| {
+                    v.push(h.sort);
+                    true
+                });
+                v
+            });
+            assert_eq!(idx_sorts, linear_aabb_sorts(x, z), "HeroIndex::at_point order mismatch at ({x}, {z})");
+
             let (got, gn) = heroes_at(x, z, 1);
-            let (want, wn) = linear_heroes_at(x, z, 1);
+            let (want, wn) = STATE.with(|st| heroes_from_slice(&st.heroes.borrow(), x, z, 1));
             assert_eq!(gn, wn, "count mismatch at ({x}, {z})");
             let got_sorts = got.map(|o| o.map(|(h, ..)| h.sort));
-            assert_eq!(got_sorts, want, "order mismatch at ({x}, {z}): got {got_sorts:?} vs want {want:?}");
+            let want_sorts = want.map(|o| o.map(|(h, ..)| h.sort));
+            assert_eq!(got_sorts, want_sorts, "order mismatch at ({x}, {z}): got {got_sorts:?} vs want {want_sorts:?}");
             if gn == 2 {
                 overlap_points += 1;
             }
@@ -570,5 +570,89 @@ fn conservative_reach_encloses_actual_reach_across_all_styles_and_tuning() {
             }
         });
     }
+}
+
+/// Item 1 regression: three adjacent 18x21 m lots at (0,0), (18,0), (0,21) m in ascending key order.
+/// At cell (170, 218), the first two have only conservative-reach padding and no solid there;
+/// the third owns the column with solid cells and must not be crowded out on either query path.
+#[test]
+fn three_adjacent_lots_do_not_crowd_out_solid_third_house() {
+    reset();
+    crate::fittings::clear();
+    let corners_m = [(0i32, 0i32), (18, 0), (0, 21), (100, 100)];
+    let mut sites: Vec<Site> = corners_m
+        .iter()
+        .enumerate()
+        .map(|(i, &(xm, zm))| {
+            let mut s = Site::level([xm * 100, zm * 100], 0, 0);
+            s.width = 720; // 18 m
+            s.depth = 840; // 21 m
+            s.key = 10 + i as u64;
+            s
+        })
+        .collect();
+    // Ensure key order is strictly ascending.
+    assert!(sites.windows(2).all(|w| w[0].key < w[1].key));
+    let rules = encode_city_rules(&sites);
+    STATE.with(|s| s.room.borrow_mut().clone_from(&rules));
+    assert_eq!(load_rules(), 0);
+
+    let third_id = landmarks::HOUSES + 2;
+    let far_id = landmarks::HOUSES + 3;
+    let (hits_idx, n_idx) = heroes_at(170, 218, 1);
+    let (hits_slice, n_slice) = STATE.with(|st| {
+        let all = st.heroes.borrow();
+        heroes_from_slice(&all, 170, 218, 1)
+    });
+
+    let sorts_idx: Vec<u32> = hits_idx[..n_idx as usize].iter().flatten().map(|(h, ..)| h.sort).collect();
+    let sorts_slice: Vec<u32> = hits_slice[..n_slice as usize].iter().flatten().map(|(h, ..)| h.sort).collect();
+    assert_eq!(sorts_idx, sorts_slice, "heroes_at and heroes_from_slice must agree");
+    assert!(
+        sorts_idx.contains(&third_id),
+        "third lot ({third_id}) disappeared at (170, 218); got {sorts_idx:?}"
+    );
+    // Confirm the third lot genuinely has solid cells at (170, 218).
+    let (h3, u3, w3) = hits_idx[..n_idx as usize]
+        .iter()
+        .flatten()
+        .find(|(h, ..)| h.sort == third_id)
+        .copied()
+        .expect("third lot must be present");
+    let solid_count = (0..250)
+        .filter(|&y| {
+            let up = (y - h3.at[1]) as f32 * 0.1 + 0.05;
+            landmarks::kind_at_world(h3.sort, u3, up, up, w3, 0.1, h3.along) != 0
+        })
+        .count();
+    assert!(solid_count > 0, "expected solid cells from third lot at (170, 218), got 0");
+    // The far-away 4th lot cannot stand at (170, 218) and must never have been built.
+    assert!(!sorts_idx.contains(&far_id));
+    assert!(landmarks::house_total_builds() <= 3, "far-away house must not be built");
+
+    // Also verify deterministic handling when three houses genuinely have solids at one column:
+    // keep the first two in ascending hero order on both query paths.
+    sites.clear();
+    for i in 0..3usize {
+        let mut s = Site::level([0, 0], 0, 0);
+        s.width = 720;
+        s.depth = 840;
+        s.key = 100 + i as u64;
+        sites.push(s);
+    }
+    let rules3 = encode_city_rules(&sites);
+    STATE.with(|s| s.room.borrow_mut().clone_from(&rules3));
+    assert_eq!(load_rules(), 0);
+    let (h_idx3, n_idx3) = heroes_at(5, 5, 1);
+    let (h_sl3, n_sl3) = STATE.with(|st| heroes_from_slice(&st.heroes.borrow(), 5, 5, 1));
+    assert_eq!(n_idx3, 2);
+    assert_eq!(n_sl3, 2);
+    let s3_idx: Vec<u32> = h_idx3[..2].iter().flatten().map(|(h, ..)| h.sort).collect();
+    let s3_sl: Vec<u32> = h_sl3[..2].iter().flatten().map(|(h, ..)| h.sort).collect();
+    assert_eq!(s3_idx, vec![landmarks::HOUSES, landmarks::HOUSES + 1]);
+    assert_eq!(s3_idx, s3_sl);
+
+    reset();
+    crate::fittings::clear();
 }
 
