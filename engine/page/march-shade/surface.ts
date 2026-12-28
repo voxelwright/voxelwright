@@ -96,7 +96,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
       dirEmissiveTint = dm.emissiveTint;
     }
   }
-  ${world.options.surveyedWalls ? `if (onWall && !FAST_SHADE) {
+  ${world.options.surveyedWalls ? `if (onWall && roadMeta > 0.0 && !FAST_SHADE) {
     let tint = (paintKind >> 8u) & 255u;
     let plain = select(select(m.colour, looks.palette[tint].rgb, tint != 0u), pagedSurf.albedo, pagedSurf.valid);
     if (!HAS_OPAQUE || quarterCell || wallIndoor(roadMeta)) {

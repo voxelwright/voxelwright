@@ -2094,63 +2094,292 @@ pub(crate) fn raw_lot_lines(
     out
 }
 
-/// Emits outer wall planes `(mid_x, mid_z, half_len, outward_normal, base_y, top_y)` in 10 cm world cells
-/// relative to `field_corner` in XZ directly from raw `HSE1` + `HSV1` bytes (zero heap allocations, no house build).
-/// Plain lots emit their 4 walls; outlined `HSV1` buildings emit every ring of every non-mast volume.
+/// Emits outer wall planes and pitched roof slope planes
+/// `(mid_x, mid_z, half_len, outward_normal, y0_dm, y1_dm, slope_or_flag)` in 10 cm world cells
+/// relative to `field_corner` in XZ directly from raw `HSE1` + `HSX` + `HSV1` bytes (zero heap allocations, no house build).
+/// - `slope_or_flag == 0.0`: vertical wall with a clean flat parapet ending at exact `y1_dm`.
+/// - `slope_or_flag == -1.0`: vertical wall ending in a gable, pitched eave, projecting cornice, or stepped/shaped parapet.
+/// - `slope_or_flag > 0.0`: pitched roof slope rising inward from `y0_dm` at the eave to `y1_dm` at slope `dy/d_in`
+///   (`+100.0` offset tags terracotta brick tile eaves vs `ROOFING` slates/shingles).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn raw_far_walls(
     rec: &[u8; HOUSE_BYTES],
+    hsx_body: &[u8],
+    hsx_stride: u8,
+    idx: usize,
     hsv_section: &[u8],
     form_off: Option<u32>,
     field_corner: [i32; 2],
     min_len: f32,
-    mut emit: impl FnMut(f32, f32, f32, [f32; 2], i32, i32),
+    mut emit: impl FnMut(f32, f32, f32, [f32; 2], f32, f32, f32),
 ) {
     let corner = raw_corner(rec);
     let turn = raw_turn(rec);
     let foot = raw_foot(rec);
+    let seed = i32::from_le_bytes([rec[36], rec[37], rec[38], rec[39]]) as u32;
     if let Some(off) = form_off {
-        if form::raw_volume_walls(hsv_section, off, corner, turn, foot, rec[28], field_corner, min_len, &mut emit) {
+        if form::raw_volume_walls(
+            hsv_section, off, corner, turn, foot, rec[28], rec[31], seed, field_corner, min_len, &mut emit,
+        ) {
             return;
         }
     }
     let (s, c) = (turn as f32 * 1e-6).sin_cos();
     let (along, back) = ([c, s], [-s, c]);
-    let wide = f32::from(raw_width_q(rec)) * 0.25;
-    let deep = f32::from(raw_depth_q(rec)) * 0.25;
     let ox = (corner[0] - field_corner[0] * 10) as f32 * 0.1;
     let oz = (corner[1] - field_corner[1] * 10) as f32 * 0.1;
-    let mut min_g_cm = 0i16;
-    let mut max_g_cm = 0i16;
-    for i in 0..(4 * KNOTS) {
-        let at = 40 + i * 2;
-        let v = i16::from_le_bytes([rec[at], rec[at + 1]]);
-        min_g_cm = min_g_cm.min(v);
-        max_g_cm = max_g_cm.max(v);
-    }
-    let base = foot + i32::from(min_g_cm) / 10 - 12;
-    let max_g_dm = i32::from(max_g_cm) / 10;
-    let floors = i32::from(raw_floors(rec));
-    let eave_2dm = rec[34];
-    let eave_dm = if eave_2dm != 0 {
-        (i32::from(eave_2dm) * 2).max(max_g_dm + 30 + floors * 28)
-    } else {
-        max_g_dm + 40 + floors * 34
-    };
-    let top = foot + eave_dm + 16;
     let at = |a: f32, o: f32| (ox + along[0] * a + back[0] * o, oz + along[1] * a + back[1] * o);
+
+    // Stack-only Site decode (zero heap allocations) for exact generator roof/parapet/crown geometry.
+    let Some(mut site) = Site::read(rec) else { return };
+    if hsx_stride > 0 {
+        let off = idx.saturating_mul(usize::from(hsx_stride));
+        if let Some(slice) = hsx_body.get(off..off + usize::from(hsx_stride)) {
+            site.extras = match hsx_stride {
+                8 => slice.first_chunk::<HSX1_BYTES>().and_then(HouseExtras::read_hsx1).unwrap_or(HouseExtras::DEFAULT),
+                16 => slice.first_chunk::<HOUSE_EXTRAS_BYTES>().and_then(HouseExtras::read).unwrap_or(HouseExtras::DEFAULT),
+                _ => HouseExtras::DEFAULT,
+            };
+        }
+    }
+    let wide = f32::from(site.width) * 0.25;
+    let deep = f32::from(site.depth) * 0.25;
+    let mut min_g_cm = 0i16;
+    for &v in site.ground.iter().flatten() {
+        min_g_cm = min_g_cm.min(v);
+    }
+    let base = (foot + i32::from(min_g_cm) / 10 - 12) as f32;
+
+    if raw_uses_general_plan(rec, false) {
+        // Plain-lot building routed through `general::house` (`Form::plain`).
+        let high_q = site.eave_q().unwrap_or(150 + i16::from(site.floors) * 130);
+        let style = site.house_style();
+        let trade = site.house_trade();
+        let ground_use = super::towers::ground_for(style, trade);
+        let home = matches!(ground_use, super::towers::Ground::Home { .. });
+        use super::towers::Crown;
+        let crown = match style {
+            HouseStyle::Edwardian | HouseStyle::VictorianFlat | HouseStyle::StuccoApartment | HouseStyle::ModernFlat if home => {
+                if matches!(style, HouseStyle::VictorianFlat | HouseStyle::Edwardian) { Crown::Cornice(18) } else { Crown::Parapet(18) }
+            }
+            HouseStyle::SteppedMasonry | HouseStyle::Edwardian | HouseStyle::VictorianFlat | HouseStyle::BrickCommercial | HouseStyle::StuccoApartment => Crown::Cornice(30),
+            HouseStyle::PostwarGrid | HouseStyle::ModernFlat => Crown::Parapet(28),
+            HouseStyle::DarkOffice => Crown::Parapet(40),
+            HouseStyle::PostmodernStone => {
+                let v = 1 + (site.choice(62) * 2.0) as u8;
+                if v == 1 { Crown::Parapet(90) } else if site.choice(66) < 0.4 { Crown::Hip(90, 260) } else { Crown::Cornice(14) }
+            }
+            HouseStyle::GlassCurtain => Crown::Screen(110),
+            HouseStyle::ResidentialSlab => Crown::Parapet(40),
+            HouseStyle::Works => Crown::Parapet(26),
+        };
+        let (top_dm, flag, hip) = match crown {
+            Crown::Parapet(h) | Crown::Screen(h) => (foot as f32 + f32::from(high_q + h) * 0.25, 0.0, None),
+            Crown::Cornice(_) => (foot as f32 + f32::from(high_q + 26) * 0.25, -1.0, None),
+            Crown::Hip(pitch, high) => (foot as f32 + f32::from(high_q) * 0.25, -1.0, Some((f32::from(pitch) * 0.01, f32::from(high) * 0.25))),
+        };
+        let sides = [
+            (wide, wide * 0.5, 0.0, [-back[0], -back[1]]),
+            (wide, wide * 0.5, deep, back),
+            (deep, 0.0, deep * 0.5, [-along[0], -along[1]]),
+            (deep, wide, deep * 0.5, along),
+        ];
+        for (len, ma, mo, n) in sides {
+            if len < min_len { continue; }
+            let (mx, mz) = at(ma, mo);
+            emit(mx, mz, len * 0.5, n, base, top_dm, flag);
+            if let Some((slope, hip_h)) = hip {
+                emit(mx, mz, len * 0.5, n, top_dm, top_dm + hip_h, slope);
+            }
+        }
+        return;
+    }
+
+    // Exact floor/roof height & crown resolution for the 5 plain house styles (matches `common::allocate_floors`).
+    use super::choices::{HouseChoices, RoofCrown};
+    use super::common::{MIN_GROUND_H, MIN_UPPER_Q, MAX_GROUND_H, MAX_UPPER_Q, SHOP_STOREY, GARAGE_STOREY, STOREY, STOOP_RISE, round4};
+    use super::fittings::SLAB;
+    let choices = HouseChoices::resolve(&site);
+    let parapet_q = i32::from(super::common::effective_parapet(&choices, &site));
+    let tuning = super::tuning::active().clamped();
+    let style = site.house_style();
+    let trade = site.house_trade();
+    let default_ground_h: i16 = match style {
+        HouseStyle::Edwardian => match trade {
+            HouseTrade::Grocery | HouseTrade::Cafe => SHOP_STOREY,
+            HouseTrade::Garages => GARAGE_STOREY,
+            HouseTrade::Lobby => 152,
+            HouseTrade::Stoop => 136,
+        },
+        HouseStyle::BrickCommercial => if trade == HouseTrade::Stoop { 144 } else { SHOP_STOREY },
+        HouseStyle::StuccoApartment => if trade == HouseTrade::Stoop { 128 } else { 152 },
+        HouseStyle::VictorianFlat => if trade == HouseTrade::Stoop { 136 } else { STOOP_RISE + 136 },
+        HouseStyle::ModernFlat => if trade == HouseTrade::Stoop { 128 } else { 136 },
+        _ => SHOP_STOREY,
+    };
+    let measured_gable = style == HouseStyle::ModernFlat && site.extras.gable_rise_dm != 0;
+    let minimum_ground_h: i16 = if measured_gable { 96 + SLAB } else { MIN_GROUND_H.min(default_ground_h) };
+    let grade_pad: i16 = if style == HouseStyle::VictorianFlat && trade == HouseTrade::Stoop { 24 } else { 0 };
+    let max_front = round4(site.ground_between(FRONT, 0.0, f32::from(site.width))[1]) + grade_pad;
+    let corner_side = if site.on_street(LEFT) { Some(LEFT) } else { None };
+    let max_side = corner_side.map_or(i16::MIN, |side| round4(site.ground_between(side, 0.0, f32::from(site.depth))[1]) + grade_pad);
+    let stoop_bump = if trade == HouseTrade::Stoop { STOOP_RISE } else { 4 };
+    let base_front = max_front + stoop_bump;
+    let min_ground_y = i32::from(super::common::ground_clear_y(&site, max_front, max_side, base_front, default_ground_h));
+    let n = i32::from(site.floors);
+    let round4_i32 = |v: i32| ((v + 2).div_euclid(4)) * 4;
+    let roof_q: i32 = if site.eave_2dm == 0 {
+        let gh = if tuning.is_default() { i32::from(default_ground_h) } else { i32::from(super::HouseTuning::scale_q4(default_ground_h, tuning.ground_scale, MIN_GROUND_H, 280)) };
+        let st = if tuning.is_default() { i32::from(STOREY) } else { i32::from(super::HouseTuning::scale_q4(STOREY, tuning.storey_scale, 96, 200)) };
+        min_ground_y + gh + n * st
+    } else {
+        let target = i32::from(site.eave_2dm) * 8;
+        let min_first = min_ground_y + i32::from(minimum_ground_h);
+        let default_first = min_ground_y + i32::from(default_ground_h);
+        let max_first = min_ground_y + i32::from(MAX_GROUND_H.max(default_ground_h));
+        if n == 0 {
+            let base_roof = round4_i32(target).clamp(min_first, min_ground_y + 320);
+            if tuning.is_default() || (tuning.ground_scale - 1.0).abs() < 1e-4 {
+                base_roof
+            } else {
+                min_ground_y + i32::from(super::HouseTuning::scale_q4((base_roof - min_ground_y) as i16, tuning.ground_scale, MIN_GROUND_H, 320))
+            }
+        } else {
+            let mut best = (i32::MAX, i32::MAX, default_first, i32::from(STOREY));
+            let mut h = i32::from(MIN_UPPER_Q);
+            while h <= i32::from(MAX_UPPER_Q) {
+                let first = round4_i32(target - n * h).clamp(min_first, max_first);
+                let err = (first + n * h - target).abs();
+                let dev = (first - default_first).abs();
+                if (err, dev) < (best.0, best.1) {
+                    best = (err, dev, first, h);
+                }
+                h += 4;
+            }
+            let (_, _, mut first, mut step) = best;
+            if !tuning.is_default() {
+                if (tuning.ground_scale - 1.0).abs() >= 1e-4 {
+                    first = min_ground_y + i32::from(super::HouseTuning::scale_q4((first - min_ground_y) as i16, tuning.ground_scale, MIN_GROUND_H, 280));
+                }
+                if (tuning.storey_scale - 1.0).abs() >= 1e-4 {
+                    step = i32::from(super::HouseTuning::scale_q4(step as i16, tuning.storey_scale, 96, 200));
+                }
+            }
+            first + n * step
+        }
+    };
+
+    let crown = choices.roofline.crown;
+    let roof_dm = foot as f32 + roof_q as f32 * 0.25;
+    let top_dm = foot as f32 + (roof_q + parapet_q) as f32 * 0.25;
+
+    // Measured gable (`ModernFlat`) or peaked gable (`RoofCrown::GablePeak`): emit 2 pitched roof planes + gable walls.
+    let gable_ridge_dm = if measured_gable {
+        let ridge_q = (i32::from(site.eave_2dm) * 8 + i32::from(site.extras.gable_rise_dm) * 4)
+            .clamp(roof_q + 40, roof_q + 120);
+        let mid_q = f32::from(site.width / 2);
+        let eave_y = foot as f32 + (roof_q + 4) as f32 * 0.25;
+        let ridge_y = foot as f32 + (ridge_q - 2) as f32 * 0.25;
+        let run_l = (mid_q * 0.25).max(1.0);
+        let run_r = ((f32::from(site.width) - mid_q) * 0.25).max(1.0);
+        let o_mid = (deep - 3.0) * 0.5;
+        let o_half = (deep + 3.0) * 0.5;
+        let (lx, lz) = at(0.0, o_mid);
+        emit(lx, lz, o_half, [-along[0], -along[1]], eave_y, ridge_y, (ridge_y - eave_y) / run_l);
+        let (rx, rz) = at(wide, o_mid);
+        emit(rx, rz, o_half, along, eave_y, ridge_y, (ridge_y - eave_y) / run_r);
+        Some(foot as f32 + ridge_q as f32 * 0.25)
+    } else if crown == RoofCrown::GablePeak {
+        let peak_q = (i32::from(site.width) * 2 / 5).clamp(72, 120);
+        let half_q = i32::from(site.width / 2);
+        let eave_y = foot as f32 + (roof_q + 12) as f32 * 0.25;
+        let ridge_y = foot as f32 + (roof_q + peak_q + 14) as f32 * 0.25;
+        let run = ((half_q + 8) as f32 * 0.25).max(1.0);
+        let slope = (ridge_y - eave_y) / run;
+        let o_mid = (deep - 2.0) * 0.5;
+        let o_half = (deep + 5.0) * 0.5;
+        let (lx, lz) = at(-2.0, o_mid);
+        emit(lx, lz, o_half, [-along[0], -along[1]], eave_y, ridge_y, slope);
+        let (rx, rz) = at(wide + 2.0, o_mid);
+        emit(rx, rz, o_half, along, eave_y, ridge_y, slope);
+        Some(ridge_y)
+    } else {
+        None
+    };
+
+    let side_is_street = |side: usize| side == FRONT || site.on_street(side);
+    let side_wall_flag = |side: usize| -> f32 {
+        if gable_ridge_dm.is_some() {
+            return -1.0;
+        }
+        let st = side_is_street(side);
+        if !st {
+            return 0.0; // non-street party/yard walls end cleanly in flat `party_coping`
+        }
+        match crown {
+            RoofCrown::FlatCoping => 0.0,
+            RoofCrown::SteppedParapet { step } => if side == FRONT && step >= 12 && site.width >= 240 { -1.0 } else { 0.0 },
+            RoofCrown::Cornice { .. }
+            | RoofCrown::HeavyCornice
+            | RoofCrown::Pediment
+            | RoofCrown::Mansard
+            | RoofCrown::TileEave
+            | RoofCrown::ShapedParapet
+            | RoofCrown::GablePeak => -1.0,
+        }
+    };
+
+    let emit_street_skirt = |emit: &mut dyn FnMut(f32, f32, f32, [f32; 2], f32, f32, f32), mx: f32, mz: f32, half: f32, n: [f32; 2]| {
+        if crown == RoofCrown::Mansard {
+            // `fittings::mansard_roof`: `o = -6..22 q`, `y = roof + 6 .. roof + 66 q`.
+            let ex = mx + n[0] * 1.5;
+            let ez = mz + n[1] * 1.5;
+            emit(ex, ez, half, n, roof_dm + 1.5, roof_dm + 16.5, 60.0 / 28.0);
+        } else if crown == RoofCrown::TileEave {
+            // `fittings::tile_eave`: `o = -16..4 q`, `y = top - 14 .. top + 6 q`, material = BRICK (+100 tag).
+            let ex = mx + n[0] * 4.0;
+            let ez = mz + n[1] * 4.0;
+            emit(ex, ez, half, n, top_dm - 3.5, top_dm + 1.5, 101.0);
+        }
+    };
+
     if wide >= min_len {
         let hw = wide * 0.5;
-        let (fx, fz) = at(hw, 0.0);
-        emit(fx, fz, hw, [-back[0], -back[1]], base, top);
-        let (bx, bz) = at(hw, deep);
-        emit(bx, bz, hw, back, base, top);
+        if !site.extras.seam_on(FRONT) {
+            let (fx, fz) = at(hw, 0.0);
+            let n_f = [-back[0], -back[1]];
+            let ty = gable_ridge_dm.unwrap_or(top_dm);
+            emit(fx, fz, hw, n_f, base, ty, side_wall_flag(FRONT));
+            emit_street_skirt(&mut emit, fx, fz, hw, n_f);
+        }
+        if !site.extras.seam_on(BACK) {
+            let (bx, bz) = at(hw, deep);
+            let ty = gable_ridge_dm.unwrap_or(top_dm);
+            emit(bx, bz, hw, back, base, ty, side_wall_flag(BACK));
+            if site.on_street(BACK) {
+                emit_street_skirt(&mut emit, bx, bz, hw, back);
+            }
+        }
     }
     if deep >= min_len {
         let hd = deep * 0.5;
-        let (lx, lz) = at(0.0, hd);
-        emit(lx, lz, hd, [-along[0], -along[1]], base, top);
-        let (rx, rz) = at(wide, hd);
-        emit(rx, rz, hd, along, base, top);
+        if !site.extras.seam_on(LEFT) {
+            let (lx, lz) = at(0.0, hd);
+            let n_l = [-along[0], -along[1]];
+            let ty = if gable_ridge_dm.is_some() { roof_dm + 1.0 } else { top_dm };
+            emit(lx, lz, hd, n_l, base, ty, side_wall_flag(LEFT));
+            if site.on_street(LEFT) {
+                emit_street_skirt(&mut emit, lx, lz, hd, n_l);
+            }
+        }
+        if !site.extras.seam_on(RIGHT) {
+            let (rx, rz) = at(wide, hd);
+            let ty = if gable_ridge_dm.is_some() { roof_dm + 1.0 } else { top_dm };
+            emit(rx, rz, hd, along, base, ty, side_wall_flag(RIGHT));
+            if site.on_street(RIGHT) {
+                emit_street_skirt(&mut emit, rx, rz, hd, along);
+            }
+        }
     }
 }
 

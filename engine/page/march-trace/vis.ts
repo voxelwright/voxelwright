@@ -493,30 +493,36 @@ fn ringTurn(c: vec3i, L: u32, faceN: vec3f) -> f32 {
       flatStored = false;
     }
     if (FAR_WALLS && level >= 1u && level <= 3u && deck.y == 0.0 && hit.y == 0.0 && (g.flags & 16u) == 0u
-        && (kind & 80u) == 0u && face != 0u && face != 3u && face != 4u && ((stuff >= 7u && stuff <= 12u) || stuff == 14u)) {
+        && (kind & 80u) == 0u && face != 0u && face != 4u && !(face == 3u && rd.y >= -0.01) && ((stuff >= 7u && stuff <= 12u) || stuff == 14u)) {
       let fw = farWallHit(rd, t, cell, level, kind, face);
-      if (fw.packed > 0.0) {
+      if (fw.packed != 0.0) {
         hit = vec3f(fw.t, fw.packed, 0.0);
         bits = wallBits(fw.packed);
         ofCell = fw.cell;
         ofKind = fw.kind;
+        side = fw.face;
+      } else if (fw.face != face) {
+        hit = vec3f(fw.t, 0.0, 0.0);
+        ofCell = fw.cell;
+        ofKind = fw.kind;
+        side = fw.face;
       }
     }
-    if (windowGlass(ofKind) && face != 0u && face != 3u && face != 4u) {
+    if (windowGlass(ofKind) && side != 0u && side != 3u && side != 4u) {
       let attr = paneTold(ofCell, level, ofKind);
       if (level == 0u || hit.y == 0.0) {
         let told = paneBearing(attr, rd);
         if (any(told != vec3f(0.0))) { hit = vec3f(hit.x, packTurn(told.xz), 0.0); bits = wallBits(hit.y); }
         else if (level > 0u && level <= 5u && hit.y == 0.0) {
-          let turn = ringTurn(ofCell - g.level[level].cells, level, unpackFace(face));
+          let turn = ringTurn(ofCell - g.level[level].cells, level, unpackFace(side));
           if (turn > 0.0) { hit = vec3f(t, turn, 0.0); bits = wallBits(turn); }
         }
       }
       if (paneHasCoat(ofKind, attr)) { bits |= COATED; }
-    } else if (hit.y == 0.0 && level > 0u && level <= 5u && face != 0u && face != 3u && face != 4u && deck.y == 0.0
+    } else if (hit.y == 0.0 && level > 0u && level <= 5u && side != 0u && side != 3u && side != 4u && deck.y == 0.0
         && (stuff == 8u || stuff == 9u || stuff == 12u || (stuff == 7u && solidAt(cell - g.level[level].cells + vec3i(0, 1, 0), level)))) {
       // (Paving with nothing over it is a kerb or a step of the ground.)
-      let turn = ringTurn(cell - g.level[level].cells, level, unpackFace(face));
+      let turn = ringTurn(cell - g.level[level].cells, level, unpackFace(side));
       if (turn > 0.0) { hit = vec3f(t, turn, 0.0); bits = wallBits(turn); }
     }` : ''}
     if (visZ == 0.0 && visY == -1.0) {

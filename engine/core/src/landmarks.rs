@@ -2324,12 +2324,12 @@ pub(crate) fn for_each_house_lot_lines_filtered(
     REGISTRY.with_borrow(|reg| reg.houses.for_each_lot_lines_filtered(candidates, want, visit));
 }
 
-/// Streams outer wall planes for `ids` directly from raw house records without building any house (#2580).
+/// Streams outer wall and pitched roof planes for `ids` directly from raw house records without building any house (#2580).
 pub(crate) fn for_each_house_far_walls(
     ids: &[u32],
     field_corner: [i32; 2],
     min_len: f32,
-    emit: impl FnMut(f32, f32, f32, [f32; 2], i32, i32),
+    emit: impl FnMut(f32, f32, f32, [f32; 2], f32, f32, f32),
 ) {
     REGISTRY.with_borrow(|reg| reg.houses.for_each_far_walls(ids, field_corner, min_len, emit));
 }

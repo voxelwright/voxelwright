@@ -21,26 +21,31 @@ pub const GRID: usize = 12;
 /// A field holds no more grids than this: the nearest houses'. (A tower of an uneven outline has a hundred.)
 const GRIDS: usize = 1024;
 
-/// Far-wall field for levels 1..3 (#2580): 64 cells (6.4 m) a bin, 80 bins a side (256 m radius), 7 words a plane.
+/// Far-wall + roof field for levels 1..3 (#2580): 64 cells (6.4 m) a bin, 80 bins a side (256 m radius), 8 words a plane.
 /// The page's shader shares these constants (`wall-surface.ts`); `engine/test/style-c-finish.mjs` holds them together.
 pub const FAR_BIN: i32 = 64;
 pub const FAR_SIDE: i32 = 80;
-pub const FAR_PLANE: usize = 7;
+pub const FAR_PLANE: usize = 8;
 const FAR_SLOTS: usize = 32;
 pub const FAR_CAPACITY: usize = 131072;
 const FAR_REACH: i32 = FAR_BIN * FAR_SIDE / 2;
 /// Skip short trim facets under 1.5 m (15 cells).
 const FAR_MIN_LEN: f32 = 15.0;
 
-/// One far outer wall. `x` and `z` are its middle from the far field's corner, `n` faces out.
+/// One far outer wall or pitched roof slope.
+/// - `slope == 0.0`: vertical wall with a clean flat parapet ending at exact `top` (`x, z` = midpoint, `n` = outward).
+/// - `slope == -1.0`: vertical wall ending in a gable, pitched eave, projecting cornice, or stepped/shaped parapet.
+/// - `slope > 0.0`: pitched roof slope rising inward from `base` (eave Y) to `top` (ridge Y) at `dy / d_in = slope`
+///   (`+100.0` offset tags terracotta brick tile eaves vs `ROOFING` slates/shingles).
 #[derive(Clone, Copy, Debug)]
 struct FarPlane {
     x: f32,
     z: f32,
     half: f32,
     n: [f32; 2],
-    base: i32,
-    top: i32,
+    base: f32,
+    top: f32,
+    slope: f32,
 }
 
 #[derive(Default)]
@@ -287,18 +292,48 @@ pub extern "C" fn bay_wall_field(x: i32, z: i32) -> *const f32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_wall_field_words() -> usize { FIELD.with_borrow(Vec::len) }
 
+fn slope_run(p: &FarPlane) -> f32 {
+    if p.slope <= 0.0 {
+        return 0.0;
+    }
+    let m = if p.slope >= 100.0 { p.slope - 100.0 } else { p.slope };
+    ((p.top - p.base) / m.max(0.01)).clamp(0.0, 400.0)
+}
+
 fn bins_far(p: &FarPlane, mut visit: impl FnMut(usize)) {
     const ROOM: f32 = 12.0;
     const DIAG_ROOM: f32 = ROOM * 1.42;
-    let (tx, tz) = (p.n[1].abs() * p.half + DIAG_ROOM, p.n[0].abs() * p.half + DIAG_ROOM);
-    let range = |mid: f32, reach: f32| {
-        let bin = |v: f32| (v / FAR_BIN as f32).floor() as i32;
-        bin(mid - reach).max(0)..=bin(mid + reach).min(FAR_SIDE - 1)
-    };
     let half_bin = FAR_BIN as f32 * 0.5;
+    let range = |lo: f32, hi: f32| {
+        let bin = |v: f32| (v / FAR_BIN as f32).floor() as i32;
+        bin(lo).max(0)..=bin(hi).min(FAR_SIDE - 1)
+    };
+    if p.slope > 0.0 {
+        let half_r = slope_run(p) * 0.5;
+        let cx = p.x - p.n[0] * half_r;
+        let cz = p.z - p.n[1] * half_r;
+        let rx = p.n[1].abs() * p.half + p.n[0].abs() * half_r + DIAG_ROOM;
+        let rz = p.n[0].abs() * p.half + p.n[1].abs() * half_r + DIAG_ROOM;
+        let bin_pad = half_bin * (p.n[0].abs() + p.n[1].abs()) + ROOM;
+        let cover_n = bin_pad + half_r;
+        let cover_t = bin_pad + p.half;
+        for bz in range(cz - rz, cz + rz) {
+            for bx in range(cx - rx, cx + rx) {
+                let mx = (bx * FAR_BIN) as f32 + half_bin - cx;
+                let mz = (bz * FAR_BIN) as f32 + half_bin - cz;
+                if (mx * p.n[0] + mz * p.n[1]).abs() <= cover_n
+                    && (mx * p.n[1] - mz * p.n[0]).abs() <= cover_t
+                {
+                    visit((bz * FAR_SIDE + bx) as usize);
+                }
+            }
+        }
+        return;
+    }
+    let (tx, tz) = (p.n[1].abs() * p.half + DIAG_ROOM, p.n[0].abs() * p.half + DIAG_ROOM);
     let cover = half_bin * (p.n[0].abs() + p.n[1].abs()) + ROOM;
-    for bz in range(p.z, tz) {
-        for bx in range(p.x, tx) {
+    for bz in range(p.z - tz, p.z + tz) {
+        for bx in range(p.x - tx, p.x + tx) {
             let middle = [(bx * FAR_BIN) as f32 + half_bin - p.x, (bz * FAR_BIN) as f32 + half_bin - p.z];
             if (middle[0] * p.n[0] + middle[1] * p.n[1]).abs() <= cover {
                 visit((bz * FAR_SIDE + bx) as usize);
@@ -314,12 +349,13 @@ fn gather_far(x: i32, z: i32, ids: &mut Vec<u32>, planes: &mut Vec<FarPlane>) {
     with_hero_index(|all, idx| {
         idx.collect_house_ids_in_box_fast(all, x - FAR_REACH, z - FAR_REACH, x + FAR_REACH, z + FAR_REACH, ids);
     });
-    crate::landmarks::for_each_house_far_walls(ids, corner, FAR_MIN_LEN, |px, pz, half, n, base, top| {
-        let pad = half + 18.0;
+    crate::landmarks::for_each_house_far_walls(ids, corner, FAR_MIN_LEN, |px, pz, half, n, base, top, slope| {
+        let p = FarPlane { x: px, z: pz, half, n, base, top, slope };
+        let pad = half + slope_run(&p) + 18.0;
         if px + pad < 0.0 || pz + pad < 0.0 || px - pad > span || pz - pad > span {
             return;
         }
-        planes.push(FarPlane { x: px, z: pz, half, n, base, top });
+        planes.push(p);
     });
 }
 
@@ -335,8 +371,10 @@ fn pack_far(x: i32, z: i32, scratch: &mut FarScratch, out: &mut Vec<f32>) {
     scratch.order.reserve(planes.len());
     let reach_f = FAR_REACH as f32;
     for (i, p) in planes.iter().enumerate() {
-        let (dx, dz) = (p.x - reach_f, p.z - reach_f);
-        let dist = (dx * dx + dz * dz).sqrt() - p.half;
+        let half_r = slope_run(p) * 0.5;
+        let dx = p.x - p.n[0] * half_r - reach_f;
+        let dz = p.z - p.n[1] * half_r - reach_f;
+        let dist = (dx * dx + dz * dz).sqrt() - (p.half + half_r);
         scratch.order.push((dist, i as u32));
     }
     scratch.order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
@@ -396,8 +434,9 @@ fn pack_far(x: i32, z: i32, scratch: &mut FarScratch, out: &mut Vec<f32>) {
         out[pw + 2] = p.half;
         out[pw + 3] = p.n[0];
         out[pw + 4] = p.n[1];
-        out[pw + 5] = p.base as f32;
-        out[pw + 6] = p.top as f32;
+        out[pw + 5] = p.base;
+        out[pw + 6] = p.top;
+        out[pw + 7] = p.slope;
         pw += FAR_PLANE;
     }
 }
@@ -467,7 +506,7 @@ mod tests {
 
     fn far_wall(x: f32, z: f32, half: f32, degrees: f32) -> FarPlane {
         let (s, c) = degrees.to_radians().sin_cos();
-        FarPlane { x, z, half, n: [s, c], base: 0, top: 240 }
+        FarPlane { x, z, half, n: [s, c], base: 0.0, top: 240.0, slope: 0.0 }
     }
 
     fn far_at(field: &[f32], x: f32, z: f32) -> Vec<[f32; FAR_PLANE]> {
@@ -478,7 +517,7 @@ mod tests {
             .iter()
             .map(|&i| {
                 let k = first_plane + i as usize * FAR_PLANE;
-                [field[k], field[k + 1], field[k + 2], field[k + 3], field[k + 4], field[k + 5], field[k + 6]]
+                [field[k], field[k + 1], field[k + 2], field[k + 3], field[k + 4], field[k + 5], field[k + 6], field[k + 7]]
             })
             .collect()
     }
@@ -587,11 +626,14 @@ mod tests {
             let rec = raw.record(i).unwrap();
             crate::houses::record::raw_far_walls(
                 rec,
+                raw.hsx_body(),
+                raw.hsx_stride,
+                i,
                 raw.hsv_section(),
                 raw.form_offset(i),
                 field_corner,
                 FAR_MIN_LEN,
-                |x, z, half, n, base, top| raw_planes.push(FarPlane { x, z, half, n, base, top }),
+                |x, z, half, n, base, top, slope| raw_planes.push(FarPlane { x, z, half, n, base, top, slope }),
             );
         }
 
@@ -605,7 +647,8 @@ mod tests {
                 let mz = line.from[1] + line.way[1] * (line.long * 0.5) - field_corner[1] as f32;
                 let n = [-line.inward[0], -line.inward[1]];
                 let found = raw_planes.iter().any(|p| {
-                    (p.x - mx).abs() < 0.05
+                    p.slope <= 0.0
+                        && (p.x - mx).abs() < 0.05
                         && (p.z - mz).abs() < 0.05
                         && (p.half - line.long * 0.5).abs() < 0.05
                         && (p.n[0] - n[0]).abs() < 1e-4
@@ -614,12 +657,13 @@ mod tests {
                 assert!(found, "missing lot line for style {} key {}", site.style, site.key);
             }
         }
-        // Check set-back shaft (ring 1, foot = 100 + 180 = 280, top >= 100 + 720 = 820) and plant (foot = 820, top >= 880).
+        // Check set-back shaft (ring 1, foot = 280, exact Screen(110) parapet top = 820 + 27.5 = 847.5, flag = 0.0)
+        // and plant (foot = 820, exact plant parapet top = 880 + 2.0 = 882.0, flag = 0.0).
         let (s, c) = (tower.turn as f32 * 1e-6).sin_cos();
         let (along, back) = ([c, s], [-s, c]);
         let ox = (tower.corner[0] - field_corner[0] * 10) as f32 * 0.1;
         let oz = (tower.corner[1] - field_corner[1] * 10) as f32 * 0.1;
-        for (ring, want_foot, want_top) in [(&shaft, 100 + 180, 100 + 720), (&plant, 100 + 720, 100 + 780)] {
+        for (ring, want_foot, want_top) in [(&shaft, 280.0f32, 847.5f32), (&plant, 820.0f32, 882.0f32)] {
             for e in ring.edges() {
                 let mx = ox + along[0] * (e.from[0] + e.way[0] * e.long * 0.5) * 0.25 + back[0] * (e.from[1] + e.way[1] * e.long * 0.5) * 0.25;
                 let mz = oz + along[1] * (e.from[0] + e.way[0] * e.long * 0.5) * 0.25 + back[1] * (e.from[1] + e.way[1] * e.long * 0.5) * 0.25;
@@ -628,19 +672,21 @@ mod tests {
                     -(along[1] * e.inward[0] + back[1] * e.inward[1]),
                 ];
                 let found = raw_planes.iter().any(|p| {
-                    (p.x - mx).abs() < 0.05
+                    p.slope == 0.0
+                        && (p.x - mx).abs() < 0.05
                         && (p.z - mz).abs() < 0.05
                         && (p.half - e.long * 0.125).abs() < 0.05
                         && (p.n[0] - n[0]).abs() < 1e-4
                         && (p.n[1] - n[1]).abs() < 1e-4
-                        && p.base == want_foot
-                        && p.top >= want_top
+                        && (p.base - want_foot).abs() < 0.05
+                        && (p.top - want_top).abs() < 0.05
                 });
                 assert!(found, "missing volume edge foot={want_foot} top={want_top}");
             }
         }
-        // Verify exact count: 12 plain lots * 4 + tower (podium 4 + shaft 4 + plant 4, 0 mast) = 60 planes.
-        assert_eq!(raw_planes.len(), 12 * 4 + 12);
+        // Verify wall count: 12 plain lots * 4 + tower (podium 4 + shaft 4 + plant 4, 0 mast) = 60 wall planes.
+        let wall_count = raw_planes.iter().filter(|p| p.slope <= 0.0).count();
+        assert_eq!(wall_count, 12 * 4 + 12);
 
         // Verify bay_far_wall_field runs without building a single House in HouseStore.
         let mut store = crate::houses::store::HouseStore::default();
@@ -648,8 +694,91 @@ mod tests {
         assert_eq!(store.total_builds(), 0);
         let ids: Vec<u32> = (0..sites.len() as u32).map(|i| crate::landmarks::HOUSES + i).collect();
         let mut count = 0usize;
-        store.for_each_far_walls(&ids, field_corner, FAR_MIN_LEN, |_, _, _, _, _, _| count += 1);
-        assert_eq!(count, 60);
+        store.for_each_far_walls(&ids, field_corner, FAR_MIN_LEN, |_, _, _, _, _, _, _| count += 1);
+        assert_eq!(count, raw_planes.len());
         assert_eq!(store.total_builds(), 0, "far wall extraction must never build any house");
+    }
+
+    #[test]
+    fn far_parapet_flags_and_pitched_roof_slopes_cover_every_roof_kind() {
+        use crate::houses::record::{HouseStyle, RoofExtra, Site};
+
+        // 1. Flat-coping ModernFlat: all 4 walls get flat parapet flag == 0.0, 0 slopes.
+        let mut flat = Site::level([20_000, 30_000], 523_599, 100);
+        flat.key = 201;
+        flat.style = HouseStyle::ModernFlat.as_u8();
+        flat.streets = 0b0001; // front street only
+        flat.eave_2dm = 60; // 12.0 m roof
+
+        // 2. Peaked gable VictorianFlat: all 4 walls get flag == -1.0 (no flat parapet clip) + 2 pitched roof slopes.
+        let mut gable = Site::level([22_000, 30_000], 523_599, 100);
+        gable.key = 202;
+        gable.style = HouseStyle::VictorianFlat.as_u8();
+        gable.extras.roof_extra = RoofExtra::GablePeak as u8;
+
+        // 3. Mansard Edwardian on a corner: street front & left get flag == -1.0 + 2 steep mansard slopes,
+        //    non-street right & back party walls keep flat parapet flag == 0.0.
+        let mut mansard = Site::level([24_000, 30_000], 523_599, 100);
+        mansard.key = 203;
+        mansard.style = HouseStyle::Edwardian.as_u8();
+        mansard.streets = 0b0011; // front + left street
+        mansard.extras.roof_extra = RoofExtra::Mansard as u8;
+
+        // 4. TileEave StuccoApartment: front gets flag == -1.0 + terracotta slope (>100), non-street sides flag == 0.0.
+        let mut tile = Site::level([26_000, 30_000], 523_599, 100);
+        tile.key = 204;
+        tile.style = HouseStyle::StuccoApartment.as_u8();
+        tile.streets = 0b0001;
+        tile.extras.roof_extra = RoofExtra::TileEave as u8;
+
+        let sites = [flat, gable, mansard, tile];
+        let raw = crate::houses::store::RawHouses::from_sites(&sites);
+        let fc = [1000, 2000];
+        let extract = |i: usize| {
+            let mut out = Vec::new();
+            crate::houses::record::raw_far_walls(
+                raw.record(i).unwrap(), raw.hsx_body(), raw.hsx_stride, i, raw.hsv_section(), raw.form_offset(i),
+                fc, FAR_MIN_LEN, |x, z, half, n, base, top, slope| out.push(FarPlane { x, z, half, n, base, top, slope }),
+            );
+            out
+        };
+
+        let p_flat = extract(0);
+        assert_eq!(p_flat.len(), 4);
+        assert!(p_flat.iter().all(|p| p.slope == 0.0), "flat coping walls must all have flat parapet flag 0.0");
+
+        let p_gable = extract(1);
+        let g_walls: Vec<_> = p_gable.iter().filter(|p| p.slope <= 0.0).collect();
+        let g_slopes: Vec<_> = p_gable.iter().filter(|p| p.slope > 0.0 && p.slope < 100.0).collect();
+        assert_eq!(g_walls.len(), 4);
+        assert!(g_walls.iter().all(|p| p.slope == -1.0), "gable walls must not clip parapet");
+        assert_eq!(g_slopes.len(), 2, "gable must emit 2 pitched roof slopes");
+
+        // Verify 2D roof slope binning covers every cell from eave to ridge.
+        let mut scratch = FarScratch::default();
+        scratch.planes = g_slopes.iter().map(|&&p| p).collect();
+        let mut field = Vec::new();
+        pack_far(fc[0] + FAR_REACH, fc[1] + FAR_REACH, &mut scratch, &mut field);
+        for &sp in &g_slopes {
+            let run = slope_run(&sp);
+            for frac in [0.05f32, 0.5, 0.95] {
+                let qx = sp.x - sp.n[0] * (run * frac);
+                let qz = sp.z - sp.n[1] * (run * frac);
+                let got = far_at(&field, qx, qz);
+                assert!(got.iter().any(|g| g[7] > 0.0 && (g[0] - sp.x).abs() < 0.05), "missing slope bin at frac={frac}");
+            }
+        }
+
+        let p_mansard = extract(2);
+        let m_flat = p_mansard.iter().filter(|p| p.slope == 0.0).count();
+        let m_cornice = p_mansard.iter().filter(|p| p.slope == -1.0).count();
+        let m_slopes = p_mansard.iter().filter(|p| p.slope > 1.5 && p.slope < 100.0).count();
+        assert_eq!((m_flat, m_cornice, m_slopes), (2, 2, 2), "corner mansard: 2 party flat, 2 street no-clip, 2 slopes");
+
+        let p_tile = extract(3);
+        let t_flat = p_tile.iter().filter(|p| p.slope == 0.0).count();
+        let t_no_clip = p_tile.iter().filter(|p| p.slope == -1.0).count();
+        let t_brick_slopes = p_tile.iter().filter(|p| p.slope >= 100.0).count();
+        assert_eq!((t_flat, t_no_clip, t_brick_slopes), (3, 1, 1), "tile eave: 3 party flat, 1 street no-clip, 1 brick slope");
     }
 }
