@@ -582,3 +582,45 @@ fn a_skin_of_glass_shows_its_storeys_from_afar() {
         }
     }
 }
+
+/// The world's cells are no finer from afar than the uprights of a front, and a wall that lies at half a right angle to their
+/// grid shows only every other row of them: three in ten uprights of the towers south of Market Street were missing. Looked at
+/// square on, from any bearing and in cells of any size, they stand as evenly as the cells let them.
+#[test]
+fn no_upright_of_a_front_is_missing_from_afar() {
+    let mut told = 0;
+    for (style, variant, mut site) in blocks() {
+        let d = towers::design(&site, &site.form.as_ref().unwrap().look);
+        let Some((.., k)) = d.shaft.fin else { continue };
+        for degrees in [0.0f32, 9.4, 30.0, -45.0] {
+            site.turn = (degrees.to_radians() * 1e6) as i32;
+            let h = make(&site);
+            let (sin, cos) = (degrees.to_radians().sin(), degrees.to_radians().cos());
+            for s in [0.2f32, 0.4, 0.8, 1.6] {
+                // (Near by its piers and the bars of its windows are seen for themselves, and may be of the same stuff.)
+                if s < 0.3 && [d.frame, d.body].contains(&k) { continue; }
+                // The first cell met by a ray straight at the front, 80 m up.
+                let mid = (80.0 / s).floor() * s + 0.5 * s;
+                let seen = |a: f32| (0..80).find_map(|i| {
+                    let o = i as f32 * 0.1 * s - 3.0 * s;
+                    let world = [a * cos - o * sin, a * sin + o * cos].map(|v| ((v / s).floor() + 0.5) * s);
+                    let at = (world[0] * cos + world[1] * sin + h.origin[0], world[1] * cos - world[0] * sin + h.origin[1]);
+                    Some(h.kind_at(at, mid, s)).filter(|k| *k != 0)
+                });
+                let (from, step) = (2.0f32, 0.02f32);
+                let line: Vec<bool> = (0..((35.0 - 2.0 * from) / step) as usize).map(|i| seen(from + i as f32 * step) == Some(k)).collect();
+                let mut starts: Vec<usize> = (1..line.len()).filter(|&i| line[i] && !line[i - 1]).collect();
+                // (Of one upright two cells may be seen with a glimpse of the wall between them.)
+                starts.dedup_by(|b, a| ((*b - *a) as f32 * step) < 0.45 * f32::from(d.bay) / Q);
+                if starts.len() < 3 { continue; }
+                let mut gaps: Vec<f32> = starts.windows(2).map(|w| (w[1] - w[0]) as f32 * step).collect();
+                gaps.sort_by(f32::total_cmp);
+                // (Two uprights and the bay between them are told in whole cells: half as far again is as even as those are.)
+                let (most, usual) = (gaps[gaps.len() - 1], gaps[gaps.len() / 2]);
+                assert!(most <= usual * 1.6, "{style:?} {variant} at {degrees} degrees in cells of {s}: {most} m without an upright where one stands every {usual}");
+                told += 1;
+            }
+        }
+    }
+    assert!(told > 20, "{told} fronts looked at");
+}

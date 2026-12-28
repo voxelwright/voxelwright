@@ -453,6 +453,14 @@ impl Plan<'_> {
         Some((start, n as i16, m))
     }
 
+    /// How far apart the cells one sees of a wall stand along it, in 64ths of a cell: 64 where it runs with the world's own
+    /// grid, 91 where it lies at half a right angle to it and shows the corners of its cells.
+    fn skew(&self, e: &Edge) -> i16 {
+        let (s, c) = (self.site.turn as f32 * 1e-6).sin_cos();
+        let way = [e.way[0] * c - e.way[1] * s, e.way[0] * s + e.way[1] * c];
+        ((64.0 / way[0].abs().max(way[1].abs()) - 0.05).ceil() as i16).clamp(64, 91)
+    }
+
     fn wall(&mut self, b: &mut Builder, wall: &Wall) {
         let (e, [t0, t1]) = (wall.edge, wall.span);
         let long = t1 - t0;
@@ -461,7 +469,7 @@ impl Plan<'_> {
             return;
         }
         let bays = if rooms && !self.d.tank { self.rhythm(wall) } else { None };
-        let (d, f, m) = (self.d, &self.floors, &self.masses[wall.mass]);
+        let (d, f, m, skew) = (self.d, &self.floors, &self.masses[wall.mass], self.skew(&e));
         let foot = wall.from.unwrap_or(self.foot());
         let at = e.at(0.0);
         b.along(at[0], 0.0, at[1], e.way, |b| {
@@ -512,12 +520,12 @@ impl Plan<'_> {
                         // Over a neighbour's roof an old building has a plain wall and a few windows for light.
                         let plain = Grid { lights: 1, pier: bay * 2 - 44, sill: 34, head: 30, panel: None, fin: None, band: None, arch: false, ledge: None, oriel: None, rail: 50, ..d.shaft };
                         if n >= 4 {
-                            let part = bays_of(b, &d, &plain, bay * 2, n / 2 - 1, f.storey, true);
+                            let part = bays_of(b, &d, &plain, [bay * 2, n / 2 - 1, f.storey], true, skew);
                             b.stack(part, [start + f32::from(bay), f32::from(f.at(from)), 0.0], 0, false, (to - from) as u16, f.storey);
                         }
                         continue;
                     }
-                    let part = bays_of(b, &d, &grid, bay, n, f.storey, true);
+                    let part = bays_of(b, &d, &grid, [bay, n, f.storey], true, skew);
                     b.stack(part, [start, f32::from(f.at(from)), 0.0], 0, false, (to - from) as u16, f.storey);
                 }
                 if let Some((high, out)) = d.belt && !party {
@@ -567,7 +575,7 @@ impl Plan<'_> {
             }
             Crown::Screen(high) if m.deck == self.floors.top => {
                 if let Some((start, n, bay)) = bays {
-                    let part = bays_of(b, d, &Grid { sill: 8, head: 8, ..d.shaft }.within(bay), bay, n, high, false);
+                    let part = bays_of(b, d, &Grid { sill: 8, head: 8, ..d.shaft }.within(bay), [bay, n, high], false, self.skew(e));
                     b.stand(part, start, f32::from(y), 0.0, 0, false);
                 }
             }
@@ -700,8 +708,11 @@ impl Plan<'_> {
         let door = if is_front { fronts / 2 } else { -1 };
         let meets = b.house_ring(ring).meets(e);
         if d.to_ground && let Some((w, out, k)) = d.shaft.fin {
-            let fin = Solid::new(k, [start as i16 - w / 2, start as i16 + w - w / 2], [self.foot(), f.at(first)], [-out, 2]).fine();
-            b.put(fin.seen(NEAR | 1 << 2).row(n + 1, bay, 0));
+            let [small, great] = [8, 16].map(|c| across(c, self.skew(e)));
+            for (level, w, back) in [(NEAREST, w, 2), (1 << 1, w.max(small), small), (1 << 2, w.max(great), great)] {
+                let fin = Solid::new(k, [start as i16 - w / 2, start as i16 + w - w / 2], [self.foot(), f.at(first)], [-out, back]).fine();
+                b.put(fin.seen(level).row(n + 1, bay, 0));
+            }
         }
         for i in 0..fronts {
             let [x0, x1] = [i, i + 1].map(|i| start + f32::from(i * n / fronts) * f32::from(bay));
@@ -833,7 +844,7 @@ impl Plan<'_> {
                 } else {
                     let sill = if d.ground == Ground::Works { (h / 2 - 10).max(40) } else { 36 };
                     let grid = Grid { sill, head: if h > 130 { h / 6 } else { 20 }, oriel: None, balcony: None, fin: None, ..d.shaft }.within(bay);
-                    let part = bays_of(b, d, &grid, bay, 1, h, true);
+                    let part = bays_of(b, d, &grid, [bay, 1, h], true, self.skew(e));
                     b.stand(part, x.round(), f32::from(floor), 0.0, 0, false);
                     continue;
                 };
@@ -1068,9 +1079,9 @@ fn far_pane(b: &mut Builder, d: &Design, a: [i16; 2], y: [i16; 2], pane: Solid) 
 }
 
 /// One storey of `n` bays, each `m` wide and `h` from floor to floor.
-fn bays_of(b: &mut Builder, d: &Design, g: &Grid, m: i16, n: i16, h: i16, rooms: bool) -> u16 {
+fn bays_of(b: &mut Builder, d: &Design, g: &Grid, [m, n, h]: [i16; 3], rooms: bool, skew: i16) -> u16 {
     let (d, g) = (*d, *g);
-    b.part(format!("bays {g:?} {} {} {} {m} {n} {h} {rooms}", d.frame, d.body, d.dark), |b| {
+    b.part(format!("bays {g:?} {} {} {} {m} {n} {h} {rooms} {skew}", d.frame, d.body, d.dark), |b| {
         let row = |s: Solid| s.row(n, m, 0);
         let lit = if rooms { ROOMLIT } else { 0 };
         let (y0, y1) = (g.sill, h - g.head);
@@ -1115,13 +1126,17 @@ fn bays_of(b: &mut Builder, d: &Design, g: &Grid, m: i16, n: i16, h: i16, rooms:
                 b.put(row(Solid::new(stone, [x - 4, x + wide + 4], [y1, y1 + 8], [-1, 3]).fine().seen(NEAR)));
             }
         }
-        far_bays(b, &d, &g, m, n, h, lit);
+        far_bays(b, &d, &g, [m, n, h], lit, skew);
         if let Some((high, out, k)) = g.band {
             b.put(Solid::new(k, [0, n * m], [-high, 0], [-out, 2]).fine().seen(NEAR));
         }
         if let Some((w, out, k)) = g.fin {
-            let fin = Solid::new(k, [-w / 2, w - w / 2], [0, h], [-out, 2]).fine();
-            b.put(fin.seen(NEAR).row(n + 1, m, 0));
+            // (In cells of 20 cm it is one of them wide, and goes one deep into the wall.)
+            let cell = across(8, skew);
+            for (level, w, back) in [(NEAREST, w, 2), (1 << 1, w.max(cell), cell)] {
+                let fin = Solid::new(k, [-w / 2, w - w / 2], [0, h], [-out, back]).fine();
+                b.put(fin.seen(level).row(n + 1, m, 0));
+            }
         }
         if let Some((every, out)) = g.oriel {
             oriel(b, &d, &g, [m, n, h], every, out, lit);
@@ -1189,20 +1204,26 @@ fn at_least(w: i16, c: i16) -> i16 {
     if w * 2 >= c { w.max(c) } else { 0 }
 }
 
+/// The least that cells `c` wide cannot miss of an upright, on a wall that shows them `Plan::skew` apart.
+fn across(c: i16, skew: i16) -> i16 {
+    (c * skew + 63) / 64
+}
+
 /// The same storey in cells of 40 cm and up. What is thinner than a cell is met here and missed there, and a front of thin
 /// uprights comes out as a comb with teeth gone: each line of it is a cell wide there, or left out.
-fn far_bays(b: &mut Builder, d: &Design, g: &Grid, m: i16, n: i16, h: i16, lit: u8) {
+fn far_bays(b: &mut Builder, d: &Design, g: &Grid, [m, n, h]: [i16; 3], lit: u8, skew: i16) {
     for level in 2..5u8 {
         let (c, bit) = (4i16 << level, 1 << level);
+        let cell = across(c, skew);
         // (Behind a screen on a roof there is no room to be dark.)
         let deep = if lit != 0 { d.dark } else { c * 3 / 2 };
         let row = |s: Solid| s.seen(bit).row(n, m, 0);
-        let post = match g.fin {
+        let least = match g.fin {
             Some((w, ..)) => w.max(g.pier).max(c),
             None => at_least(g.pier, c),
         };
         // (Where a bay is only two cells wide or three, an upright to each would be half the front.)
-        let post = if m >= post * 3 { post } else { 0 };
+        let post = if least > 0 && m >= least * 3 && m * 5 >= least.max(cell) * 13 { least.max(cell) } else { 0 };
         let (from, to) = (post / 2, m - post + post / 2);
         // The wall over a window and that under the next one up are one band of it.
         let solid = g.sill + g.head;
@@ -1215,9 +1236,9 @@ fn far_bays(b: &mut Builder, d: &Design, g: &Grid, m: i16, n: i16, h: i16, lit: 
             // Slats, and the dark between them.
             b.put(row(Solid::new(towers::toned(d.body, 2), [from, to], y, [0, c * 3 / 2])));
         } else {
-            let gap = if g.lights > 1 { at_least(g.gap, c) } else { 0 };
+            let gap = if g.lights > 1 && at_least(g.gap, c) > 0 { g.gap.max(cell) } else { 0 };
             let wide = (to - from - gap * (g.lights - 1)) / g.lights;
-            let (lights, wide) = if gap > 0 && wide >= c { (g.lights, wide) } else { (1, to - from) };
+            let (lights, wide) = if gap > 0 && wide >= cell { (g.lights, wide) } else { (1, to - from) };
             for j in 0..lights {
                 let x = from + j * (wide + gap);
                 b.put(row(Solid::new(DARK, [x, x + wide], y, [0, deep])));
@@ -1226,21 +1247,28 @@ fn far_bays(b: &mut Builder, d: &Design, g: &Grid, m: i16, n: i16, h: i16, lit: 
                 b.put(pane);
             }
         }
-        // A skin of glass has its uprights too, too thin to be metal from there: a line of the darker glass that is over the floors,
-        // to each bay or as many as are not a comb. None at the ends, where half of it would hang in the air.
-        if post == 0 && lit != 0 && g.panel.is_some_and(|(k, _)| k == PANE) {
-            let every = (c * 7 + m - 1) / m;
+        // Uprights that are too many for a bay each still stand at every second, third or tenth: at as many as are not a comb.
+        // None at the ends, where half of it would hang in the air.
+        let thinned = |b: &mut Builder, k: Kind, every: i16, o: [i16; 2]| {
             let lines = (n - 1) / every;
             if lines > 0 {
                 let first = (n - (lines - 1) * every) / 2 * m;
-                b.put(Solid::new(PANE, [first - c / 2, first + c / 2], [0, h], [-2, glass_deep(d, level)]).seen(bit).row(lines, m * every, 0));
+                b.put(Solid::new(k, [first - cell / 2, first + cell - cell / 2], [0, h], o).seen(bit).row(lines, m * every, 0));
             }
+        };
+        // A skin of glass has them too, too thin to be metal from there: a line of the darker glass that is over the floors.
+        if post == 0 && lit != 0 && g.fin.is_none() && g.panel.is_some_and(|(k, _)| k == PANE) {
+            thinned(b, PANE, (cell * 7 + m - 1) / m, [-2, glass_deep(d, level)]);
         }
         if let Some((high, out, k)) = g.band && at_least(high, c) > 0 {
             b.put(Solid::new(k, [0, n * m], [-at_least(high, c), 0], [-out, c * 3 / 2]).seen(bit));
         }
-        if let Some((_, out, k)) = g.fin && post > 0 {
-            b.put(Solid::new(k, [-post / 2, post - post / 2], [0, h], [-out, c * 3 / 2]).seen(bit).row(n + 1, m, 0));
+        if let Some((_, out, k)) = g.fin {
+            if post > 0 {
+                b.put(Solid::new(k, [-post / 2, post - post / 2], [0, h], [-out, c * 3 / 2]).seen(bit).row(n + 1, m, 0));
+            } else {
+                thinned(b, k, (cell * 3 + m - 1) / m, [-out, c * 3 / 2]);
+            }
         }
     }
 }
