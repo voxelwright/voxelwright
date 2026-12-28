@@ -33,7 +33,9 @@ const ANGLE_STEP = 5.625
 const ANGLE_BINS = 16
 
 const GLASS = 11
+const ROOFING = 14
 const LAMP = 15
+const GLASS_DEFAULT_CI = 16 + 14 * 10 + 7 // colour(14, 7)
 const STYLE_WORKS = 11
 const CHARGED = 32
 const POLISHED = 128
@@ -274,32 +276,79 @@ function buildBackingFaces(two, nu, ny, nw, step, id, wallRgb, roofRgb, wallStyl
   return kept.length ? { cell: backCell, words: new Uint32Array(kept), count: kept.length / 5 } : null
 }
 
+/** Nearest palette index `1..255` in linear RGB for an sRGB `[r, g, b]` triple (when a non-ROOFING roof has `ci=0`). */
+function nearestPaletteCi(rgb) {
+  const lr = (rgb[0] / 255) ** 2.2, lg = (rgb[1] / 255) ** 2.2, lb = (rgb[2] / 255) ** 2.2
+  let best = 1, bestD = Infinity
+  for (let i = 1; i < 256; i++) {
+    const dr = colours[i * 4] - lr, dg = colours[i * 4 + 1] - lg, db = colours[i * 4 + 2] - lb
+    const d = dr * dr + dg * dg + db * db
+    if (d < bestD) { bestD = d; best = i }
+  }
+  return best
+}
+
+/**
+ * Shared dominant wall & roof finish resolver over face area histograms (used by both FAR1 far faces and BAY1 coarse
+ * tiles). `coarseWallKind` chooses coated glass (`GLASS | (ci << 8)`) when glass dominates the facade, and otherwise
+ * the dominant opaque wall kind (stripped of fine/charged/polished/rubble flags). `roofTint` is the palette byte of
+ * the dominant non-glass roof kind (or nearest palette byte if a non-ROOFING roof uses `OWN`).
+ */
+export function resolveDominantKinds(wallArea, glassAreaMap, roofArea, roofAllArea, glassTotal, totalWallArea) {
+  const bestOf = (map, fallback) => {
+    let best = fallback, bestA = -1
+    for (const [k, a] of map) if (a > bestA) { best = k; bestA = a }
+    return { kind: best, area: bestA }
+  }
+  const bestWall = bestOf(wallArea, 7)
+  const bestGlass = bestOf(glassAreaMap, 0)
+  const bestRoof = roofArea.size ? bestOf(roofArea, ROOFING) : bestOf(roofAllArea, ROOFING)
+  const bestRoofFar = bestOf(roofAllArea, ROOFING)
+  const glassShare = totalWallArea > 0 ? glassTotal / totalWallArea : 0
+  let coarseWallKind = bestWall.kind & 0xff0f
+  if (bestGlass.area > 0 && (bestGlass.area > bestWall.area || glassShare >= 0.5)) {
+    const gci = (bestGlass.kind >>> 8) & 255
+    coarseWallKind = GLASS | ((gci || GLASS_DEFAULT_CI) << 8)
+  }
+  const rMat = bestRoof.kind & 15
+  const rCi = (bestRoof.kind >>> 8) & 255
+  const roofTint = rCi !== 0 ? rCi : (rMat === ROOFING ? 0 : nearestPaletteCi(kindRgb(bestRoof.kind)))
+  return {
+    wallKind: bestWall.kind,
+    glassKind: bestGlass.kind,
+    roofKind: bestRoof.kind,
+    coarseWallKind,
+    roofTint,
+    wallRgb: kindRgb(bestWall.kind),
+    roofRgb: kindRgb(bestRoofFar.kind),
+    glassShare,
+  }
+}
+
 /** Picks dominant non-glass wall colour, roof colour, and procedural Band-0 window style from merged faces. */
 function dominantFinish(merged, step, heightM, styleByte = 0) {
   const s = step / 10
-  const wallArea = new Map(), roofArea = new Map()
+  const wallArea = new Map(), glassAreaMap = new Map(), roofArea = new Map(), roofAllArea = new Map()
   let glassArea = 0, totalWallArea = 0
   for (const f of merged) {
     const area = f.w * f.h * s * s
     const mat = f.kind & 15
     if (f.axis === 1) {
-      roofArea.set(f.kind, (roofArea.get(f.kind) ?? 0) + area)
+      roofAllArea.set(f.kind, (roofAllArea.get(f.kind) ?? 0) + area)
+      if (mat !== GLASS && mat !== LAMP) roofArea.set(f.kind, (roofArea.get(f.kind) ?? 0) + area)
     } else if (mat === GLASS) {
       glassArea += area
       totalWallArea += area
+      if ((f.kind & CHARGED) === 0 && (f.kind >>> 8) !== 0) {
+        const clean = f.kind & 0xff0f
+        glassAreaMap.set(clean, (glassAreaMap.get(clean) ?? 0) + area)
+      }
     } else if (mat !== LAMP) {
       wallArea.set(f.kind, (wallArea.get(f.kind) ?? 0) + area)
       totalWallArea += area
     }
   }
-  const bestOf = (map, fallback) => {
-    let best = fallback, bestA = -1
-    for (const [k, a] of map) if (a > bestA) { best = k; bestA = a }
-    return kindRgb(best)
-  }
-  const wallRgb = bestOf(wallArea, 7)
-  const roofRgb = bestOf(roofArea, 14)
-  const glassShare = totalWallArea > 0 ? glassArea / totalWallArea : 0
+  const { wallRgb, roofRgb, glassShare } = resolveDominantKinds(wallArea, glassAreaMap, roofArea, roofAllArea, glassArea, totalWallArea)
   let wallStyle = 0
   if (styleByte !== STYLE_WORKS || glassShare >= 0.02) {
     if (glassShare > 0.55) wallStyle = 5
@@ -532,7 +581,15 @@ export function loadAuthoredLandmarkBoxes(wasmPath, heroesJsonPath) {
       if (wx < x0) x0 = wx; if (wx > x1) x1 = wx
       if (wz < z0) z0 = wz; if (wz > z1) z1 = wz
     }
-    out.push({ name: h.name, sort: h.sort, box: [Math.floor(x0), Math.floor(z0), Math.ceil(x1), Math.ceil(z1)] })
+    out.push({
+      name: h.name,
+      sort: h.sort,
+      at: [at.x, at.z],
+      cos,
+      sin,
+      reach,
+      box: [Math.floor(x0), Math.floor(z0), Math.ceil(x1), Math.ceil(z1)],
+    })
   }
   return out
 }
@@ -751,11 +808,15 @@ function mergeGrid2D(W, H, keyAt) {
   return out
 }
 
-/** Extracts a low house's local 2.5D heightmap and dominant wall/roof finish from `core.hero_faces` output `two`. */
-function extractLowHouseColumnMap(house, two, low, s, nu, nw, actualH) {
+/**
+ * Scans `core.hero_faces` output `two` into a local 2.5D top-elevation grid and dominant wall/roof kinds (shared by
+ * `extractLowHouseColumnMap` for FAR1 low houses and `extractHouseCoarse` for BAY1 coarse tiles).
+ */
+export function scanHouseSurface(house, two, low, s, nu, nw, { quantizeY = 0 } = {}) {
   const topArr = new Int16Array(nu * nw).fill(-32768)
   let minBot = 32767
-  const wallArea = new Map(), roofArea = new Map()
+  const wallArea = new Map(), glassAreaMap = new Map(), anyGlassMap = new Map()
+  const roofArea = new Map(), roofAllArea = new Map()
   let glassA = 0, wallA = 0
   for (let i = 0; i < two.length; i += 2) {
     const a = two[i], b = two[i + 1]
@@ -764,22 +825,37 @@ function extractLowHouseColumnMap(house, two, low, s, nu, nw, actualH) {
     const mat = kind & 15
     if (axis === 1) {
       if (side === 1) {
-        roofArea.set(kind, (roofArea.get(kind) ?? 0) + len)
-        const top10 = Math.round((house.y + (low[1] + (iy + 1) * s) * 10) / LOW_YQ) * LOW_YQ
+        roofAllArea.set(kind, (roofAllArea.get(kind) ?? 0) + len)
+        if (mat !== GLASS && mat !== LAMP) roofArea.set(kind, (roofArea.get(kind) ?? 0) + len)
+        const rawTop = house.y + (low[1] + (iy + 1) * s) * 10
+        const top10 = quantizeY ? Math.round(rawTop / quantizeY) * quantizeY : Math.round(rawTop)
         const rowOff = iz * nu
         for (let d = 0; d < len; d++) {
           const p = rowOff + ix + d
           if (top10 > topArr[p]) topArr[p] = top10
         }
       } else {
-        const bot10 = Math.floor((house.y + (low[1] + iy * s) * 10) / LOW_YQ) * LOW_YQ
+        const rawBot = house.y + (low[1] + iy * s) * 10
+        const bot10 = quantizeY ? Math.floor(rawBot / quantizeY) * quantizeY : Math.floor(rawBot)
         if (bot10 < minBot) minBot = bot10
       }
     } else {
-      if (mat === GLASS) { glassA += len; wallA += len }
-      else if (mat !== LAMP) { wallArea.set(kind, (wallArea.get(kind) ?? 0) + len); wallA += len }
-      const bot10 = Math.floor((house.y + (low[1] + iy * s) * 10) / LOW_YQ) * LOW_YQ
-      const top10 = Math.round((house.y + (low[1] + (iy + 1) * s) * 10) / LOW_YQ) * LOW_YQ
+      if (mat === GLASS) {
+        glassA += len
+        wallA += len
+        const clean = kind & 0xff0f
+        anyGlassMap.set(clean, (anyGlassMap.get(clean) ?? 0) + len)
+        if ((kind & CHARGED) === 0 && (kind >>> 8) !== 0) {
+          glassAreaMap.set(clean, (glassAreaMap.get(clean) ?? 0) + len)
+        }
+      } else if (mat !== LAMP) {
+        wallArea.set(kind, (wallArea.get(kind) ?? 0) + len)
+        wallA += len
+      }
+      const rawBot = house.y + (low[1] + iy * s) * 10
+      const rawTop = house.y + (low[1] + (iy + 1) * s) * 10
+      const bot10 = quantizeY ? Math.floor(rawBot / quantizeY) * quantizeY : Math.floor(rawBot)
+      const top10 = quantizeY ? Math.round(rawTop / quantizeY) * quantizeY : Math.round(rawTop)
       if (bot10 < minBot) minBot = bot10
       if (axis === 2) {
         const rowOff = iz * nu
@@ -795,13 +871,58 @@ function extractLowHouseColumnMap(house, two, low, s, nu, nw, actualH) {
       }
     }
   }
-  const best = (map, fb) => {
-    let bk = fb, ba = -1
-    for (const [kk, aa] of map) if (aa > ba) { bk = kk; ba = aa }
-    return kindRgb(bk)
+  const finish = resolveDominantKinds(
+    wallArea,
+    glassAreaMap.size ? glassAreaMap : anyGlassMap,
+    roofArea,
+    roofAllArea,
+    glassA,
+    wallA,
+  )
+  return { topArr, minBot, glassA, wallA, finish }
+}
+
+/**
+ * Extracts a single loaded house's exact 2.5D top heightmap and dominant coarse wall kind / roof tint using the same
+ * `core.hero_faces` sampling and dominant-finish logic as `processWholeCityTile`.
+ */
+export function extractHouseCoarse(core, house, tallStep = 8) {
+  const reachH = Math.max(0, house.reach[4] - Math.max(0, house.reach[1]))
+  const sampleStep = reachH >= TALL_DETAIL_M ? tallStep : LOW_SAMPLE_STEP
+  const s = sampleStep / 10
+  const low = [0, 1, 2].map((a) => Math.floor(house.reach[a] / s) * s)
+  const from = low.map((v) => Math.round(v / s))
+  const cells = [0, 1, 2].map((a) => Math.min(1023, Math.ceil((house.reach[a + 3] - low[a]) / s - 1e-6)))
+  const wc = core.hero_faces(house.sort, sampleStep, ...from, ...cells)
+  if (!wc) return null
+  const two = new Uint32Array(core.memory.buffer, core.hero_faces_at(), wc)
+  const { topArr, finish } = scanHouseSurface(house, two, low, s, cells[0], cells[2], { quantizeY: 0 })
+  return {
+    origIndex: house.origIndex,
+    x: house.x,
+    y: house.y,
+    z: house.z,
+    cos: house.cos,
+    sin: house.sin,
+    low,
+    s,
+    nu: cells[0],
+    nw: cells[2],
+    topArr,
+    wallKind: finish.coarseWallKind,
+    roofTint: finish.roofTint,
+    roofKind: finish.roofKind,
+    glassShare: finish.glassShare,
+    heightM: reachH,
   }
-  const [wr, wg, wb] = best(wallArea, 7)
-  const [rr, rg, rb] = best(roofArea, 14)
+}
+
+/** Extracts a low house's local 2.5D heightmap and dominant wall/roof finish from `core.hero_faces` output `two`. */
+function extractLowHouseColumnMap(house, two, low, s, nu, nw, actualH) {
+  const { topArr, minBot: rawMinBot, glassA, wallA, finish } = scanHouseSurface(house, two, low, s, nu, nw, { quantizeY: LOW_YQ })
+  let minBot = rawMinBot
+  const [wr, wg, wb] = finish.wallRgb
+  const [rr, rg, rb] = finish.roofRgb
   const wallRgb = packRgb(wr, wg, wb)
   const roofRgb = packRgb(rr, rg, rb)
   // Procedural window style for low houses (<24m): readable anti-aliased window rows at 500-1000m by day & warm lit at night.

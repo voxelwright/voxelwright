@@ -67,6 +67,7 @@ To put new far tiles or a new first-view cut into a release, restock it ([releas
 | `delta.mjs` | Checks those tiles against the release and the selection, and merges them into a private build |
 | `heroes.mjs` | Landmarks' faces from their rules, as a source for `pack.mjs` |
 | `houses.mjs`, `houses-tile.mjs`, `houses-worker.mjs` | Generated buildings' (`HSE1`/`HSX2`/`HSV1`) faces from their rules in the core (`landmarks.rs` `faces`), removing old surveyed building faces in partial or tile-by-tile whole-city mode and writing changed tiles and a listing for a private build |
+| `coarse.mjs`, `coarse-tile.mjs`, `coarse-worker.mjs` | Rewrites coarse `BAY1` tiles (`tiles/1` at 2 m, `tiles/2` at 16 m) with generated buildings' dominant wall kinds, roof tints, and roof heights using the shared finish helpers in `houses-tile.mjs`, preserving landmarks, bridges, trees, and ground and clearing unreplaced surveyed blocks to open ground |
 | `landing.mjs` | The first-view cut: of every band, only the faces seen from the realm's arrival camera (`sf/realm.json`), one object a tile, fetched before the first picture |
 | `grow.sh` | Runs `bake.py`, `pack.mjs` and `coverage.mjs` |
 | `coverage.mjs` | Squares wanted, archived, baked and packed |
@@ -152,4 +153,22 @@ node engine/sf/far/houses.mjs --houses <file.hse> --release <dist-or-release> --
 
 ```sh
 node engine/test/far-houses.mjs [--houses <file.hse> --release <dist-or-release>]
+```
+
+## Generated buildings (`HSE1`) in coarse `BAY1` tiles (`tiles/1`, `tiles/2`)
+
+From level 5 on (`3.2 m` cells and coarser), the ray marcher draws buildings through `What::Mass(roof, tint, wall)` from the coarse `BAY1` packs (`tiles/1` at `tstep = 20`, `tiles/2` at `tstep = 160`) whenever the far faces are off or have not arrived yet. `coarse.mjs` bakes generated buildings into those coarse tiles in the same `BAY1` format so the coarse city matches the generated buildings and far faces:
+
+```sh
+node engine/sf/far/coarse.mjs --houses <file.hse> --release <dist-or-release> --out <dir> \
+  [--step 8] [--workers 2] [--whole-city | --partial]
+```
+
+- Reuses `houses-tile.mjs` (`extractHouseCoarse` / `resolveDominantKinds`) to build each house in `core.wasm` and extract its dominant wall kind, roof tint, and per-column roof height. Glass curtain-wall towers store `GLASS | (ci << 8)` in `walls[]`, and `What::Mass` in `engine/core/src/bay/query.rs` renders coarse `GLASS` walls as opaque `CONCRETE` in that glass colour (and honours the building's real `ROOFING` roof tint instead of a cyan glass cap or random `roof_tint` remap) so daylight colours stay close to the far faces and night windows stay lit.
+- Rasterizes `tiles/1` (`2 m` cells) with 4×4 sub-cell coverage per cell (taking the building that covers most of each cell, deterministic tie-breaks) across 1 or 2 workers, then coarsens `tiles/2` (`16 m` cells) directly from the updated `tiles/1` grids.
+- Leaves authored landmarks (`sf/heroes.json`), tile-drawn landmarks (`special = 1, 2`), surveyed bridges (`bay/bridges.bin`), trees (`CANOPY`), and open ground untouched, and clears unreplaced surveyed `BUILT` cells inside the surveyed city region to open ground.
+- Writes only changed `tiles/1/*.bay` and `tiles/2/*.bay` files plus `coarse.json` and `report.json`. Pass `--coarse <dir>` to `engine/sf/live-snap.mjs` to serve them over a release's tiles (next to `--houses` and `--far`). Check with:
+
+```sh
+node engine/test/far-coarse.mjs
 ```

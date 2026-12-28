@@ -20,6 +20,7 @@
 //      node engine/sf/live-snap.mjs snap \
 //        --dist engine/dist-sf --houses ~/.village/ws4/houses/clay_powell_v5.json \
 //        [--far ~/.village/ws4/towers-clean/far-city] \
+//        [--coarse ~/.village/ws4/towers-clean/coarse1] \
 //        [--traits ~/.village/ws4/traits/sf_city_calibrated_v1.arc1] \
 //        --shots shots.json --out /tmp/snaps [--width 1600] [--height 900] [--quality high] [--hour 11] [--query farreach=0]
 //
@@ -35,7 +36,8 @@
 //     "settleFrames": 6,                // optional full-res TAA settle frames (default 6)
 //     "out": "/tmp/custom.png"          // optional explicit output file path
 //   }
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -466,10 +468,106 @@ async function runClientOrStandalone() {
     return
   }
 
+function makeCoarseOverlayHandler(distDir, coarsePath, farOverlay) {
+  const coarseJsonPath = join(coarsePath, 'coarse.json')
+  if (!existsSync(coarseJsonPath)) {
+    throw new Error(`live-snap: --coarse directory missing coarse.json: ${coarsePath}`)
+  }
+  const coarseListing = JSON.parse(readFileSync(coarseJsonPath, 'utf8'))
+  const byLevel = new Map((coarseListing.levels ?? []).map((l) => [l.level, l]))
+  const pointerPath = join(distDir, 'sf', 'current.json')
+  if (!existsSync(pointerPath)) {
+    throw new Error(`live-snap: --coarse requires ${pointerPath}`)
+  }
+  const pointer = JSON.parse(readFileSync(pointerPath, 'utf8'))
+  if (!pointer?.manifest) throw new Error(`live-snap: invalid pointer in ${pointerPath}`)
+  const manifestRel = `sf/${pointer.manifest}`
+  const releasePrefix = `${dirname(manifestRel)}/`
+  const manifestPath = join(distDir, manifestRel)
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+
+  let farListing = manifest.far
+  if (typeof farOverlay === 'string') {
+    farListing = JSON.parse(readFileSync(join(farOverlay, 'far.json'), 'utf8'))
+  } else if (farOverlay && typeof farOverlay === 'object' && farOverlay.listing) {
+    farListing = farOverlay.listing
+  }
+  const mergedLevels = (manifest.levels ?? []).map((l) => byLevel.get(l.level) ?? l)
+  const mergedManifest = { ...manifest, ...(farListing ? { far: farListing } : {}), levels: mergedLevels }
+  const manifestBody = Buffer.from(JSON.stringify(mergedManifest))
+  const newRelease = createHash('sha256').update(manifestBody).digest('hex')
+  const pointerBody = Buffer.from(JSON.stringify({ ...pointer, release: newRelease }))
+
+  return (req, res) => {
+    const parsed = new URL(req.url ?? '/', 'http://x')
+    const rel = decodeURIComponent(parsed.pathname).replace(/^\/+/, '')
+    if (rel === 'sf/current.json') {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': pointerBody.length })
+      res.end(pointerBody)
+      return true
+    }
+    if (rel === manifestRel) {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': manifestBody.length })
+      res.end(manifestBody)
+      return true
+    }
+    if (rel.startsWith(releasePrefix)) {
+      const subRel = rel.slice(releasePrefix.length)
+      if (!subRel.includes('..') && /^tiles\/[12]\/[^/]+\.bay$/.test(subRel)) {
+        const onDisk = join(coarsePath, subRel)
+        if (existsSync(onDisk) && statSync(onDisk).isFile()) {
+          const body = readFileSync(onDisk)
+          res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'Content-Length': body.length })
+          res.end(body)
+          return true
+        }
+      }
+    }
+    if (rel === 'sf/index.html') {
+      // Let `sf-overlay.mjs` assemble the live HTML, then update `realm.pinned.release` to match our combined manifest.
+      const origWriteHead = res.writeHead.bind(res)
+      const origEnd = res.end.bind(res)
+      let savedStatus = 200
+      let savedHeaders = {}
+      res.writeHead = (status, headers) => {
+        savedStatus = status
+        savedHeaders = headers && typeof headers === 'object' ? { ...headers } : {}
+        return res
+      }
+      res.end = (chunk, encoding, cb) => {
+        if (savedStatus === 200 && chunk) {
+          const html = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk)
+          const updated = html.replace(
+            /(<script\s+type="application\/json"\s+id="realm">)([\s\S]*?)(<\/script>)/,
+            (_, open, jsonText, close) => {
+              try {
+                const realm = JSON.parse(jsonText)
+                if (realm.pinned?.release) realm.pinned.release = newRelease
+                return `${open}${JSON.stringify(realm).replace(/</g, '\\u003c')}${close}`
+              } catch {
+                return `${open}${jsonText}${close}`
+              }
+            },
+          )
+          const body = Buffer.from(updated, 'utf8')
+          savedHeaders['Content-Length'] = body.length
+          origWriteHead(savedStatus, savedHeaders)
+          return origEnd(body, cb)
+        }
+        origWriteHead(savedStatus, savedHeaders)
+        return origEnd(chunk, encoding, cb)
+      }
+      return false
+    }
+    return false
+  }
+}
+
   // Standalone one-shot mode using `sf-overlay.mjs` directly (skips `sf/build.mjs` completely!)
   const distDir = expandHome(arg('dist', process.env.ENGINE_SF_DIST ?? join(ENGINE_DIR, 'dist-sf')))
   const housesPath = expandHome(arg('houses', null))
   const farPath = expandHome(arg('far', null))
+  const coarsePath = expandHome(arg('coarse', null))
   const traitsPath = expandHome(arg('traits', null))
   const width = Number(arg('width', '1600'))
   const height = Number(arg('height', '900'))
@@ -485,7 +583,8 @@ async function runClientOrStandalone() {
     : housesPath
       ? await bakeHouseFar({ houses: housesPath, release: distDir, wasmPath: join(ENGINE_DIR, 'page', 'core.wasm') })
       : null
-  const site = await overlay(distDir, ENGINE_DIR, { port: 0, houses: housesPath, traits: traitsPath, far: farOverlay })
+  const extraHandler = coarsePath ? makeCoarseOverlayHandler(distDir, coarsePath, farOverlay) : null
+  const site = await overlay(distDir, ENGINE_DIR, { port: 0, houses: housesPath, traits: traitsPath, far: farOverlay, extraHandler })
   const firstPose = resolveShotPose(shots[0])
   const bootUrl = buildBootUrl(`${site.url}/sf/index.html`, {
     quality,
