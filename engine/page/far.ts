@@ -232,6 +232,12 @@ export const FAR_HALL = 12
 export const FAR_SPANDREL = 13
 /** The style of a landmark's lamp (sf/far/landmark-faces.mjs): its paint gives off its own light by night. */
 export const FAR_LAMP = 14
+/** Ground surface shading tags carried in `w3 >>> 24` for `layer: 'ground-own'` (`b.whole == 6`, sf/far/ground-tile.mjs). */
+const FAR_GROUND_ASPHALT = 1
+const FAR_GROUND_GRASS = 2
+const FAR_GROUND_WATER = 3
+const FAR_GROUND_RISER = 4
+const FAR_GROUND_ASPHALT_RISER = 5
 const farGuessWgsl = (): string => {
   const lin = palette()
   const chroma = FAR_WALL_BYTES.map((c) => {
@@ -251,7 +257,7 @@ fn farGuessSlot(c: u32) -> u32 {
 // brightness; anything else is as baked.
 fn farStyleCWall(rgbStyle: u32, n: vec3f) -> vec3f {
   let rgb = farRgb(rgbStyle);
-  if (abs(n.y) >= 0.5 || (rgbStyle >> 24u) != ${FAR_HOUSE}u) { return rgb; }
+  if (b.whole == 6u || abs(n.y) >= 0.5 || (rgbStyle >> 24u) != ${FAR_HOUSE}u) { return rgb; }
   let slot = farGuessSlot(rgbStyle & 0xffffffu);
   if (slot >= 12u) { return rgb; }
   var wall = FAR_C_WALL;
@@ -614,7 +620,8 @@ fn shadeFar(in: Out) -> vec4f {
   let blur = smoothstep(0.3, 0.8, max(ax, ay));
   // (Its glass as drawn sharp: a locker's light fills it, lockers.ts.)
   let sharp = pane;
-  pane = mix(mix(pane, st.size.z * st.size.w, blur), farPane(fx, fy, ax, ay, st.size.z, st.size.w), farDay()) * f32(style != 0u && style < ${FAR_HALL}u);
+  let isGroundOwn = b.whole == 6u;
+  pane = mix(mix(pane, st.size.z * st.size.w, blur), farPane(fx, fy, ax, ay, st.size.z, st.size.w), farDay()) * f32(!isGroundOwn && style != 0u && style < ${FAR_HALL}u);
   let dist = max(length(in.seen), 1.0);
   let rd = in.seen / dist;
   // The bake's shadows are for its own sun: used only while the sun stands there (v.shaded), else a face is lit by
@@ -622,7 +629,7 @@ fn shadeFar(in: Out) -> vec4f {
   let lit = select(1.0, step(in.shade, in.high + 0.5), v.shaded > 0.5);
   var n = in.n;
   // The Pyramid's surveyed skin is all steps, and is left white as it is.
-  if (in.surveySkin == 0u) {
+  if (in.surveySkin == 0u && !isGroundOwn) {
     // How many pixels across the face is on the screen: its breadth over the metres along it a pixel spans.
     let px = in.span.x * 0.1 / max(along1, 0.0001);
     let k = select(0.0, farSliver(in.n, in.seen, px), farWall(in.n, rgb, style));
@@ -631,12 +638,44 @@ fn shadeFar(in: Out) -> vec4f {
     if (style != 0u && style < ${FAR_HALL}u) { pane = mix(pane, farRows(fy, ay, st.size.w) * st.size.z, k); }
     pane = max(pane, farBlankGlass(in.n, px, in.span.y, in.high * 0.1 / ${FAR_STOREY_M.toFixed(1)}, high1 / ${FAR_STOREY_M.toFixed(1)}, rgb, style));
   }
+  var surface = rgb;
+  var surfaceRoughness = 0.9;
+  // Core-baked ground, streets, pavements, lawns, piers, and bridges (b.whole == 6u, #2838):
+  // match near-cell Style C asphalt, lawn/hillside grass, terrain-riser normals, and inland water.
+  if (isGroundOwn) {
+    surfaceRoughness = 0.88;
+    if (style == ${FAR_GROUND_ASPHALT}u || style == ${FAR_GROUND_ASPHALT_RISER}u) {
+      let wet = smoothstep(0.05, 0.6, clamp(g.weather.y, 0.0, 1.0));
+      let asphScale = mix(1.0, 0.66, shadeExtra.skyReflect.z) * mix(1.0, 0.72, wet);
+      surface = surface * asphScale * mix(vec3f(1.0), vec3f(0.90, 0.965, 1.045), shadeExtra.skyReflect.z);
+      surfaceRoughness = mix(0.855, 0.25, wet);
+      if (style == ${FAR_GROUND_ASPHALT_RISER}u) { n = vec3f(0.0, 1.0, 0.0); }
+    } else if (style == ${FAR_GROUND_GRASS}u) {
+      let atG = in.seen + g.eye;
+      let warmA = noise2(atG.xz * 0.006 + shadeExtra.patDeep4.zw);
+      let warmB = noise2(atG.xz * 0.023 + shadeExtra.patPuddle.xy);
+      let warmG = smoothstep(0.28, 0.78, warmA * 0.65 + warmB * 0.35);
+      let patchG = noise2(atG.xz * 0.023 + shadeExtra.patPuddle.xy + vec2f(7.3, 1.9)) - 0.5;
+      let coolHill = vec3f(0.105, 0.195, 0.046);
+      let warmOlive = vec3f(0.255, 0.300, 0.068);
+      var cleanGrass = mix(coolHill, warmOlive, clamp(warmG * 0.76 + patchG * 0.32 + 0.10, 0.0, 1.0)) * (0.94 + patchG * 0.12);
+      let farHillG = smoothstep(8000.0, 22000.0, dist);
+      let hillOliveG = mix(vec3f(0.042, 0.095, 0.022), vec3f(0.150, 0.215, 0.024), smoothstep(0.28, 0.74, warmA));
+      cleanGrass = mix(cleanGrass, hillOliveG, farHillG * 0.94);
+      surface = mix(surface, max(cleanGrass, vec3f(0.035, 0.072, 0.018)), shadeExtra.skyReflect.z);
+      surfaceRoughness = 0.95;
+      if (n.y < 0.88) {
+        let riserTilt = mix(0.84, 0.98, farHillG);
+        n = normalize(mix(n, vec3f(0.0, 1.0, 0.0), riserTilt * shadeExtra.skyReflect.z));
+      }
+    } else if (style == ${FAR_GROUND_RISER}u) {
+      n = vec3f(0.0, 1.0, 0.0);
+    }
+  }
   let direct = max(dot(n, v.sun), 0.0) * lit;
   // On the Pyramid the Ina fit includes the shade and exposure of one afternoon.
   // Elsewhere light the quartz and aluminium in the current sky. The beacon's
   // taper bounds the louvres, leaving the lift wings in quartz.
-  var surface = rgb;
-  var surfaceRoughness = 0.9;
   if (in.surveySkin != 0u) {
     surface = vec3f(0.82, 0.82, 0.80);
     let at = in.seen + g.eye;
@@ -663,8 +702,15 @@ fn shadeFar(in: Out) -> vec4f {
   let photoFit = select(select(1.0, v.light.z, in.surveySkin != 0u), 0.0, generated || b.whole == 2u);
   let housePaint = mix(surface, st.glass.rgb, pane);
   var paint = select(farPaint(mix(surface, rgb, photoFit), st.glass.rgb, pane, in.n.y, style, dist), housePaint, generated);
-  var rough = select(mix(select(surfaceRoughness, 0.95, b.whole == 2u && rgb.g > rgb.r), 0.35, pane), select(mix(0.85, 0.25, pane), 0.05, isCoatedGlass), generated);
+  var rough = select(mix(select(surfaceRoughness, 0.95, b.whole == 2u && rgb.g > rgb.r), 0.35, pane), select(select(mix(0.85, 0.25, pane), 0.05, isCoatedGlass), surfaceRoughness, isGroundOwn), generated);
   var col = shade(paint, n, rd, v.sun, direct, 1.0, rough, 0.0);
+  if (isGroundOwn && style == ${FAR_GROUND_WATER}u) {
+    let up = vec3f(0.0, 1.0, 0.0);
+    let reflected = skyBaseRaw(reflect(rd, up)) * g.skyGain.y;
+    let fresnel = 0.02 + 0.98 * pow(1.0 - max(dot(-rd, up), 0.0), 5.0);
+    let body = shade(paint, up, rd, v.sun, max(v.sun.y, 0.0) * lit, 1.0, 0.06, 0.0);
+    col = mix(body, reflected, fresnel * 0.76);
+  }
   if (!generated) {
     col += farFill(shade(paint, n, rd, v.sun, 0.0, 1.0, rough, 0.0), rgb, in.n.y, style, dist);
   }
@@ -702,7 +748,7 @@ fn shadeFar(in: Out) -> vec4f {
     let above = (in.seen.y + g.eye.y) * 0.1;
     let openSky = select(smoothstep(60.0, 220.0, above), smoothstep(80.0, 200.0, above), isHeroCoated);
     col = ownGlass + reflSky * mix(select(0.7, 0.8, isHeroCoated) * canyon, 0.90, openSky) * refl;
-  } else if (style == 15u) {
+  } else if (!isGroundOwn && style == 15u) {
     // A landmark's glass shows what is across from it, which from far is the sky a little darker.
     let facing = 1.0 - max(dot(-rd, in.n), 0.0);
     col = mix(col, skyBase(reflect(rd, in.n)) * 0.8, clamp(0.25 + 0.75 * (0.04 + 0.96 * pow(facing, 5.0)), 0.0, 1.0));
@@ -712,7 +758,7 @@ fn shadeFar(in: Out) -> vec4f {
   // Where its pane is under two pixels across, the pixel its bay falls in is lit whole: a point of light, not a smear.
   var locker = 0.0;
   let lockersShown = bitcast<f32>(lockers[0].z);
-  if (lockersShown > 0.0 && style != 0u && style < ${FAR_HALL}u && abs(in.n.y) < 0.5) {
+  if (lockersShown > 0.0 && !isGroundOwn && style != 0u && style < ${FAR_HALL}u && abs(in.n.y) < 0.5) {
     let found = lockerAt(in.id & 0xffffffu, in.way, i32(floor(fx)), i32(floor(fy)));
     if (found.x > 0u) {
       let glass = mix(sharp, 1.0, blur);
@@ -737,7 +783,7 @@ fn shadeFar(in: Out) -> vec4f {
     // landmark's glass is given a grid of windows here and then goes the one way every wall goes, below: where its
     // rule says a storey and a bay (heroes.rs night: a wall of glass from floor to floor) by those, under its own
     // lit part; where it says none, its glass is its windows already, each face of it a room's.
-    var lit = style != 0u && style < ${FAR_HALL}u;
+    var lit = !isGroundOwn && style != 0u && style < ${FAR_HALL}u;
     var wx = fx; var wy = fy; var bx = ax; var by = ay;
     var pw = st.size.z; var y0 = 0.26; var ph = st.size.w;
     var panes = pane;
@@ -745,7 +791,7 @@ fn shadeFar(in: Out) -> vec4f {
     // How much of the window screen its panes show: all of it, but a wall of glass from floor to floor is twice the
     // pane a wall with windows is, and showed the Matrix's rain two and a half times as strong as the towers round it.
     var shows = 1.0;
-    if (style == 15u && abs(in.n.y) < 0.5) {
+    if (!isGroundOwn && style == 15u && abs(in.n.y) < 0.5) {
       var storey = select(3.5, 3.8, isHouse);
       var bay = 3.0;
       var up = in.high * 0.1;
@@ -834,7 +880,7 @@ fn shadeFar(in: Out) -> vec4f {
     col += landmarkLamp(at) * dark + spanLight(at, n, paint, 0.0) * clamp(g.weather.z * 1.25, 0.0, 1.0);
     // A landmark's lamp, in its own colour as its cells are (lit-primary.ts, a sign's), and brighter where it is smaller than
     // the pixel it is given: from across the bay it is a point of light and not a dab of paint.
-    if (style == ${FAR_LAMP}u) { col += max(rgb + (rgb - vec3f(dot(rgb, vec3f(0.333)))) * 5.0, vec3f(0.0)) * mix(3.2, 7.0, smoothstep(0.2, 0.8, wide)) * dark; }
+    if (!isGroundOwn && style == ${FAR_LAMP}u) { col += max(rgb + (rgb - vec3f(dot(rgb, vec3f(0.333)))) * 5.0, vec3f(0.0)) * mix(3.2, 7.0, smoothstep(0.2, 0.8, wide)) * dark; }
   }
   // The march's air, from the same function (march-shade-wgsl.ts surfaceAir): the height haze, blended with the sky's
   // aerial perspective table by day as the cells are (#1616). With the haze alone here the faces past 500 m were
@@ -945,7 +991,7 @@ fn neonFar(in: Out) -> vec4f {
   let ax = max(fwidth(fx), 0.0001);
   let ay = max(fwidth(fy), 0.0001);
   var pane = within(fract(fx), 0.5 - st.size.z * 0.5, 0.5 + st.size.z * 0.5, ax) * within(fract(fy), 0.26, 0.26 + st.size.w, ay);
-  pane = mix(pane, st.size.z * st.size.w, smoothstep(0.3, 0.8, max(ax, ay))) * f32(style != 0u && style < ${FAR_HALL}u);
+  pane = mix(pane, st.size.z * st.size.w, smoothstep(0.3, 0.8, max(ax, ay))) * f32(b.whole != 6u && style != 0u && style < ${FAR_HALL}u);
   let dist = max(length(in.seen), 1.0);
   let paint = select(farPaint(rgb, st.glass.rgb, pane, in.n.y, style, dist), rgb, b.whole >= 3u);
   let rough = mix(0.9, 0.35, pane);
@@ -981,7 +1027,7 @@ struct Keys { @location(0) key: vec4u, @location(1) at: vec4f }
   let ax = max(fwidth(fx), 0.0001);
   let ay = max(fwidth(fy), 0.0001);
   let pane = within(fract(fx), 0.5 - st.size.z * 0.5, 0.5 + st.size.z * 0.5, ax) * within(fract(fy), 0.26, 0.26 + st.size.w, ay);
-  let flags = select(0u, 1u, style != 0u && style < ${FAR_HALL}u && abs(in.n.y) < 0.5) | select(0u, 2u, pane > 0.5);
+  let flags = select(0u, 1u, b.whole != 6u && style != 0u && style < ${FAR_HALL}u && abs(in.n.y) < 0.5) | select(0u, 2u, pane > 0.5);
   return Keys(vec4u((in.id & 0xffffffu) | (in.way << 24u) | (flags << 28u), bitcast<u32>(i32(floor(fx))), bitcast<u32>(i32(floor(fy))), style), vec4f(in.seen, 1.0));
 }
 // Each pixel's building, and which way its face looks (1 up, 2 to 5 the walls): for measuring.
@@ -1272,8 +1318,9 @@ export function planVisibleFinerReclaim<
 }
 
 /** What a section of a layer is to the shader (`B.whole`): 1 a landmark, 2 a tree's crown, 3 a generated tower, 4 a low
- * generated building or a tower's backing, 0 the photographed city. From 3 up it is painted as its cells are. */
-export const farWhole = (layer: string): number => layer === 'hero' ? 1 : layer === 'hero-coated' ? 5 : layer.includes('crown') ? 2 : layer === 'house' ? 3 : layer === 'house-far' ? 4 : 0
+ * generated building or a tower's backing, 5 a coated landmark, 6 core-baked ground/roads/bridges, 0 the photographed
+ * city. From 3 up it is painted as its cells are. */
+export const farWhole = (layer: string): number => layer === 'hero' ? 1 : layer === 'hero-coated' ? 5 : layer === 'ground-own' ? 6 : layer.includes('crown') ? 2 : layer === 'house' ? 3 : layer === 'house-far' ? 4 : 0
 
 /**
  * Pure admission & `whole` gate for `far.ts` (#255):

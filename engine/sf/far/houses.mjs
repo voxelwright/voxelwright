@@ -25,6 +25,7 @@ import { HOUSE_BYTES, give, openCore, readHouseSection } from '../houses.mjs'
 import { placeRulesBin } from '../place-rules.mjs'
 import { BANDS, SIZE, extent, measure, packFaces, readFaces } from './codec.mjs'
 import { NUMBER, boxOf, tilesOf } from './delta.mjs'
+import { loadGroundSurveys } from './ground-tile.mjs'
 import {
   BESIDE,
   DEFAULT_STYLES,
@@ -490,6 +491,7 @@ async function bakeWholeCity({
   const tBake0 = performance.now()
   if (workers <= 1) {
     const core = openCore(wasmPath)
+    const surveys = loadGroundSurveys(core, releaseDir, heroesJsonPath)
     let done = 0
     for (const tk of workOrder) {
       const res = processWholeCityTile({
@@ -503,6 +505,7 @@ async function bakeWholeCity({
         authoredLandmarks,
         brotliQuality,
         tiles0: tiles0 ?? null,
+        surveys,
       })
       if (res.outFiles) {
         for (const [p, b] of res.outFiles) changedFiles.set(p, b)
@@ -595,6 +598,7 @@ async function bakeWholeCity({
             authoredLandmarks,
             brotliQuality,
             tiles0: tiles0 ?? null,
+            heroesJsonPath,
           })
         }
       })
@@ -610,6 +614,7 @@ async function bakeWholeCity({
   let changedBands = 0
   let tallCount = 0, lowCount = 0, treeCount = 0
   const tallFaces = [0, 0, 0], lowFaces = [0, 0, 0], treeFaces = [0, 0, 0], replacedOldTreeFaces = [0, 0, 0]
+  const groundFaces = [0, 0, 0], bridgeFaces = [0, 0, 0], replacedOldGroundFaces = [0, 0, 0]
   const oldBandFaces = [0, 0, 0], newBandFaces = [0, 0, 0]
   const oldBandRawBytes = [0, 0, 0], newBandRawBytes = [0, 0, 0]
   const oldBandBrBytes = [0, 0, 0], newBandBrBytes = [0, 0, 0]
@@ -627,6 +632,9 @@ async function bakeWholeCity({
       lowFaces[b] += res.lowFaces[b]
       treeFaces[b] += res.treeFaces?.[b] ?? 0
       replacedOldTreeFaces[b] += res.replacedOldTreeFaces?.[b] ?? 0
+      groundFaces[b] += res.groundFaces?.[b] ?? 0
+      bridgeFaces[b] += res.bridgeFaces?.[b] ?? 0
+      replacedOldGroundFaces[b] += res.replacedOldGroundFaces?.[b] ?? 0
       oldBandFaces[b] += res.oldBandFaces[b]
       newBandFaces[b] += res.newBandFaces[b]
       oldBandRawBytes[b] += res.oldBandRawBytes[b]
@@ -650,6 +658,9 @@ async function bakeWholeCity({
       if (listing.landing?.tiles?.[tk]) delete listing.landing.tiles[tk]
     }
   }
+  // A full whole-city bake replaces the city's tiles; drop the stale landing cut so the arrival view renders real bands
+  // instead of skipping every replaced tile (`exact && !t.listed[C]` in `page/far.ts`) until `landing.mjs` cuts a new one.
+  if (listing.landing && changedTiles.length > 0 && !onlySet) delete listing.landing
 
   const sortedKeptReasons = Object.fromEntries(Object.entries(keptReasons).sort((a, b) => b[1] - a[1]))
   const leftoverBid0 = auditWholeCityBid0({
@@ -694,6 +705,9 @@ async function bakeWholeCity({
       lowFaces: lowFaces[b],
       treeFaces: treeFaces[b],
       replacedOldTreeFaces: replacedOldTreeFaces[b],
+      groundFaces: groundFaces[b],
+      bridgeFaces: bridgeFaces[b],
+      replacedOldGroundFaces: replacedOldGroundFaces[b],
       oldRawBytes: oldBandRawBytes[b],
       newRawBytes: newBandRawBytes[b],
       oldBrBytes: oldBandBrBytes[b],

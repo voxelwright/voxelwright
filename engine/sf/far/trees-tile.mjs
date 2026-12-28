@@ -565,13 +565,14 @@ export function bakeTileTrees(tk, trees, tileX0, tileZ0) {
 }
 
 /**
- * Loads tile `tk`'s L0 `BAY1` packs into `core`, queries its trees, builds its replacement mask and FAR1
- * sections, and drops the L0 packs again so worker memory stays bounded.
+ * Loads tile `tk`'s L0 `BAY1` packs into `core` (unless an already-loaded `ring` is supplied), queries its trees,
+ * builds its replacement mask and FAR1 sections, and drops any L0 packs it loaded so worker memory stays bounded.
  */
-export function bakeTreesForTile({ core, releaseDir, tiles0, tk, tileX0, tileZ0 }) {
+export function bakeTreesForTile({ core, releaseDir, tiles0, tk, tileX0, tileZ0, ring = null }) {
   const [tx, tz] = tk.split('_').map(Number)
-  const loaded = loadTileL0Packs(core, releaseDir, tiles0, tx, tz)
-  if (!loaded.length) {
+  const loaded = ring ? null : loadTileL0Packs(core, releaseDir, tiles0, tx, tz)
+  const loadedCount = ring ? ring.coveredQuads : loaded.length
+  if (!loadedCount) {
     return {
       trees: [],
       replaceMask: buildTreeReplaceMask([], tileX0, tileZ0),
@@ -586,8 +587,8 @@ export function bakeTreesForTile({ core, releaseDir, tiles0, tk, tileX0, tileZ0 
     const trees = queryTileTrees(core, tileX0, tileZ0, SIZE)
     const replaceMask = buildTreeReplaceMask(trees, tileX0, tileZ0)
     const baked = bakeTileTrees(tk, trees, tileX0, tileZ0)
-    return { trees, replaceMask, ...baked, loadedL0: loaded.length }
+    return { trees, replaceMask, ...baked, loadedL0: loadedCount }
   } finally {
-    dropTileL0Packs(core, loaded)
+    if (loaded) dropTileL0Packs(core, loaded)
   }
 }
