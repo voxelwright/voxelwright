@@ -19,7 +19,18 @@ export const WALL_AT = ROAD_BUFFER_WORDS + SIDEWALK_WORDS
 /** `?walls=0` draws the voxel steps, for A/B at one camera. */
 export const WALLS_ON = new URLSearchParams(globalThis.location?.search ?? '').get('walls') !== '0'
 
+// Far outer wall planes for levels 1..3 (#2580), appended to the same storage buffer right after the near field.
+export const FAR_WALL_WORDS = 131072
+export const FAR_WALL_BIN = 64
+export const FAR_WALL_SIDE = 80
+export const FAR_WALL_PLANE = 7
+export const FAR_WALL_SLOTS = 32
+export const FAR_WALL_AT = WALL_AT + WALL_WORDS
+/** `?farwalls=0` draws level 1..3 voxel steps, for A/B at one camera. */
+export const FAR_WALLS_ON = new URLSearchParams(globalThis.location?.search ?? '').get('farwalls') !== '0'
+
 type WallCore = Pick<Core, 'memory' | 'bay_road_epoch' | 'bay_wall_field' | 'bay_wall_field_words'>
+type FarWallCore = Pick<Core, 'memory' | 'bay_road_epoch' | 'bay_far_wall_field' | 'bay_far_wall_field_words'>
 
 /** Sends the planes round the eye again after 12 m, or when a pack lands. */
 export function wallFieldUpdater() {
@@ -41,6 +52,27 @@ export function wallFieldUpdater() {
     memory = core.memory
     const ptr = core.bay_wall_field(x, z)
     march.wallField(wasmView(Float32Array, memory, ptr, core.bay_wall_field_words()))
+  }
+}
+
+/** Sends the far level 1..3 outer wall planes round the eye again after 40 m, or when a pack lands (#2580). */
+export function farWallFieldUpdater(enabled = FAR_WALLS_ON) {
+  let epoch = -1, x = 0, z = 0, memory: WebAssembly.Memory | undefined
+  return (core: FarWallCore, march: Partial<Pick<Marcher, 'farWallField'>>, eyeX: number, eyeZ: number, active: boolean) => {
+    if (!enabled || !march.farWallField || !core.bay_far_wall_field || !core.bay_far_wall_field_words || !core.bay_road_epoch) {
+      if (memory && march.farWallField) march.farWallField(new Float32Array(4))
+      memory = undefined
+      return
+    }
+    const current = core.bay_road_epoch()
+    if (!active && (!memory || (memory === core.memory && epoch === current))) return
+    if (epoch === current && memory === core.memory && Math.abs(eyeX - x) <= 400 && Math.abs(eyeZ - z) <= 400) return
+    x = Math.floor(eyeX)
+    z = Math.floor(eyeZ)
+    epoch = current
+    memory = core.memory
+    const ptr = core.bay_far_wall_field(x, z)
+    march.farWallField(wasmView(Float32Array, memory, ptr, core.bay_far_wall_field_words()))
   }
 }
 
@@ -148,37 +180,153 @@ fn wallHit(rd: vec3f, t: f32, fineCell: vec3i, kind: u32, face: u32) -> vec2f {
 // Which way the wall looks that a pane is set in, from the side it is seen from: a pane is glazed into a wall at any bearing
 // (#2580), and the steps it is cut in are no mirrors of their own. \`n\`, the face that was met, where no wall is known.
 fn panePlane(rd: vec3f, t: f32, n: vec3f) -> vec3f {
-  if (abs(n.y) > 0.5 || arrayLength(&roadField) < ${WALL_AT + WALL_WORDS}u || roadField[${WALL_AT + 2}] != ${WALL_SIDE}.0) { return n; }
-  let corner = vec2i(i32(roadField[${WALL_AT}]), i32(roadField[${WALL_AT + 1}]));
+  if (abs(n.y) > 0.5 || arrayLength(&roadField) < ${WALL_AT + WALL_WORDS}u) { return n; }
   let anchor = vec2i(i32(g.fog.w), i32(g.fogTint.a)) / i32(ROAD_UNIT);
   let world = (g.eye + rd * t) / ROAD_UNIT;
-  let p = vec3f(world.x + f32(anchor.x - corner.x), world.y - g.sea / ROAD_UNIT, world.z + f32(anchor.y - corner.y));
-  let local = vec2i(floor(p.xz));
-  if (any(local < vec2i(0)) || any(local >= vec2i(${WALL_BIN * WALL_SIDE}))) { return n; }
-  let bin = local / ${WALL_BIN};
-  let list = u32(roadField[${WALL_AT + 4} + bin.y * ${WALL_SIDE} + bin.x]);
-  let first = ${WALL_AT}u + list / ${WALL_SLOTS}u;
-  let count = list % ${WALL_SLOTS}u;
-  let planes = ${WALL_AT}u + u32(roadField[${WALL_AT + 3}]);
-  var best = 4.0;
   var found = n;
-  for (var i = 0u; i < count; i++) {
-    let k = planes + u32(roadField[first + i]) * ${WALL_PLANE}u;
-    let own = vec2f(roadField[k + 3u], roadField[k + 4u]);
-    let away = p.xz - vec2f(roadField[k], roadField[k + 1u]);
-    let past = abs(dot(away, vec2f(own.y, -own.x))) - roadField[k + 2u];
-    if (past > 1.0 || p.y > roadField[k + 6u] + 1.0 || p.y < roadField[k + 5u] - 1.0) { continue; }
-    let toward = -dot(rd.xz, own);
-    let seen = own * select(-1.0, 1.0, toward >= 0.0);
-    if (abs(toward) < 0.004 || dot(seen, n.xz) < 0.05) { continue; }
-    let cost = abs(dot(away, own) + 1.4) + max(past, 0.0);
-    if (cost < best) { best = cost; found = vec3f(seen.x, 0.0, seen.y); }
+  var best = 4.0;
+  if (roadField[${WALL_AT + 2}] == ${WALL_SIDE}.0) {
+    let corner = vec2i(i32(roadField[${WALL_AT}]), i32(roadField[${WALL_AT + 1}]));
+    let p = vec3f(world.x + f32(anchor.x - corner.x), world.y - g.sea / ROAD_UNIT, world.z + f32(anchor.y - corner.y));
+    let local = vec2i(floor(p.xz));
+    if (all(local >= vec2i(0)) && all(local < vec2i(${WALL_BIN * WALL_SIDE}))) {
+      let bin = local / ${WALL_BIN};
+      let list = u32(roadField[${WALL_AT + 4} + bin.y * ${WALL_SIDE} + bin.x]);
+      let first = ${WALL_AT}u + list / ${WALL_SLOTS}u;
+      let count = list % ${WALL_SLOTS}u;
+      let planes = ${WALL_AT}u + u32(roadField[${WALL_AT + 3}]);
+      for (var i = 0u; i < count; i++) {
+        let k = planes + u32(roadField[first + i]) * ${WALL_PLANE}u;
+        let own = vec2f(roadField[k + 3u], roadField[k + 4u]);
+        let away = p.xz - vec2f(roadField[k], roadField[k + 1u]);
+        let past = abs(dot(away, vec2f(own.y, -own.x))) - roadField[k + 2u];
+        if (past > 1.0 || p.y > roadField[k + 6u] + 1.0 || p.y < roadField[k + 5u] - 1.0) { continue; }
+        let toward = -dot(rd.xz, own);
+        let seen = own * select(-1.0, 1.0, toward >= 0.0);
+        if (abs(toward) < 0.004 || dot(seen, n.xz) < 0.05) { continue; }
+        let cost = abs(dot(away, own) + 1.4) + max(past, 0.0);
+        if (cost < best) { best = cost; found = vec3f(seen.x, 0.0, seen.y); }
+      }
+    }
+  }
+  // Beyond the 64 m near field, fall back to the far outer wall field for level-1 mirror glass (#2580).
+  if (best >= 4.0 && arrayLength(&roadField) >= ${FAR_WALL_AT + FAR_WALL_WORDS}u && roadField[${FAR_WALL_AT + 2}] == ${FAR_WALL_SIDE}.0) {
+    let corner = vec2i(i32(roadField[${FAR_WALL_AT}]), i32(roadField[${FAR_WALL_AT + 1}]));
+    let p = vec3f(world.x + f32(anchor.x - corner.x), world.y - g.sea / ROAD_UNIT, world.z + f32(anchor.y - corner.y));
+    let local = vec2i(floor(p.xz));
+    if (all(local >= vec2i(0)) && all(local < vec2i(${FAR_WALL_BIN * FAR_WALL_SIDE}))) {
+      let bin = local / ${FAR_WALL_BIN};
+      let list = u32(roadField[${FAR_WALL_AT + 4} + bin.y * ${FAR_WALL_SIDE} + bin.x]);
+      let first = ${FAR_WALL_AT}u + list / ${FAR_WALL_SLOTS}u;
+      let count = list % ${FAR_WALL_SLOTS}u;
+      let planes = ${FAR_WALL_AT}u + u32(roadField[${FAR_WALL_AT + 3}]);
+      var fBest = 6.0;
+      for (var i = 0u; i < count; i++) {
+        let k = planes + u32(roadField[first + i]) * ${FAR_WALL_PLANE}u;
+        let own = vec2f(roadField[k + 3u], roadField[k + 4u]);
+        let away = p.xz - vec2f(roadField[k], roadField[k + 1u]);
+        let past = abs(dot(away, vec2f(own.y, -own.x))) - roadField[k + 2u];
+        if (past > 2.0 || p.y > roadField[k + 6u] + 2.0 || p.y < roadField[k + 5u] - 2.0) { continue; }
+        let toward = -dot(rd.xz, own);
+        let seen = own * select(-1.0, 1.0, toward >= 0.0);
+        if (abs(toward) < 0.004 || dot(seen, n.xz) < 0.05) { continue; }
+        let cost = abs(dot(away, own) + 1.0) + max(past, 0.0);
+        if (cost < fBest) { fBest = cost; found = vec3f(seen.x, 0.0, seen.y); }
+      }
+    }
   }
   return found;
 }
 fn wallBits(metaValue: f32) -> u32 {
   // Eighths of a turn, centred so a wall on an axis never straddles two.
   return 0x20000000u | (((((((u32(metaValue) - 1u) & 4095u) + 256u) >> 9u) & 3u)) << 30u);
+}
+`
+
+/**
+ * Far outer wall plane projection for levels 1..3 (#2580). Included alongside `WALL_SURFACE` in `march-trace/vis.ts`.
+ * Slides the primary hit to the building's exact plane, adopts its normal (full shade bits -> no level-0 belt/cornice
+ * contact shade), and re-samples the kind from the cell just behind the corrected point so window edges and floor bands
+ * come out as straight upright and level lines instead of voxel teeth. Single-exit for Metal AGX compile hygiene.
+ */
+export const FAR_WALL_SURFACE = /* wgsl */ `
+struct FarWallRes { t: f32, packed: f32, cell: vec3i, kind: u32 }
+fn farWallHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) -> FarWallRes {
+  var res = FarWallRes(t, 0.0, cell, kind);
+  let stuff = kind & 15u;
+  let wallKind = (stuff >= 7u && stuff <= 12u) || stuff == 14u;
+  if (level >= 1u && level <= 3u && (kind & 80u) == 0u && face != 0u && face != 3u && face != 4u && wallKind
+      && arrayLength(&roadField) >= ${FAR_WALL_AT + FAR_WALL_WORDS}u && roadField[${FAR_WALL_AT + 2}] == ${FAR_WALL_SIDE}.0) {
+    let lv = g.level[level];
+    let cellDm = 1.0 / (lv.scale * ROAD_UNIT);
+    let cellDmI = max(i32(round(cellDm)), 1);
+    let corner = vec2i(i32(roadField[${FAR_WALL_AT}]), i32(roadField[${FAR_WALL_AT + 1}]));
+    let local = cell.xz * cellDmI - corner;
+    if (all(local >= vec2i(0)) && all(local < vec2i(${FAR_WALL_BIN * FAR_WALL_SIDE}))) {
+      let bin = local / ${FAR_WALL_BIN};
+      let list = u32(roadField[${FAR_WALL_AT + 4} + bin.y * ${FAR_WALL_SIDE} + bin.x]);
+      let count = list % ${FAR_WALL_SLOTS}u;
+      if (count > 0u) {
+        let first = ${FAR_WALL_AT}u + list / ${FAR_WALL_SLOTS}u;
+        let planes = ${FAR_WALL_AT}u + u32(roadField[${FAR_WALL_AT + 3}]);
+        let anchor = vec2i(i32(g.fog.w), i32(g.fogTint.a)) / i32(ROAD_UNIT);
+        let world = (g.eye + rd * t) / ROAD_UNIT;
+        let p = vec3f(world.x + f32(anchor.x - corner.x), world.y - g.sea / ROAD_UNIT, world.z + f32(anchor.y - corner.y));
+        let middle = vec2f(local) + 0.5 * cellDm;
+        let cellY = (f32(cell.y) + 0.5) * cellDm;
+        let faceN = unpackFace(face).xz;
+        var best = 1e9;
+        var shift = 0.0;
+        var bestPast = 0.0;
+        var won = 0u;
+        for (var i = 0u; i < count; i++) {
+          let k = planes + u32(roadField[first + i]) * ${FAR_WALL_PLANE}u;
+          let n = vec2f(roadField[k + 3u], roadField[k + 4u]);
+          let lean = dot(faceN, n);
+          let toward = -dot(rd.xz, n);
+          if (toward < 0.015 || lean < 0.01) { continue; }
+          if (cellY < roadField[k + 5u] - cellDm || cellY > roadField[k + 6u] + cellDm) { continue; }
+          let pMid = vec2f(roadField[k], roadField[k + 1u]);
+          let away = middle - pMid;
+          let out = dot(away, n);
+          // Projecting cornices, balconies and bays lie more than a cell out of the plane and keep their own cells.
+          if (out < -1.15 * cellDm || out > 0.65 * cellDm + 0.5 || out + lean * cellDm < -0.55 * cellDm) { continue; }
+          let halfLen = roadField[k + 2u];
+          let tang = vec2f(n.y, -n.x);
+          if (abs(dot(away, tang)) > halfLen + 0.75 * cellDm) { continue; }
+          let slide = dot(p.xz - pMid, n) / toward;
+          let ahead = p.xz + rd.xz * slide - pMid;
+          let past = max(abs(dot(ahead, tang)) - halfLen - 0.05 * cellDm, 0.0);
+          let cost = abs(slide) + 20.0 * past;
+          if (cost < best) { best = cost; shift = slide; bestPast = past; won = k; }
+        }
+        if (won != 0u && bestPast <= 0.35 * cellDm && abs(shift) <= 16.0 * cellDm && t + shift * ROAD_UNIT >= 0.05) {
+          let n = vec2f(roadField[won + 3u], roadField[won + 4u]);
+          let tang = vec2f(n.y, -n.x);
+          let pMid = vec2f(roadField[won], roadField[won + 1u]);
+          let halfLen = roadField[won + 2u];
+          let probeIn = 0.5 * (abs(n.x) + abs(n.y)) + 0.05;
+          let qXZ = p.xz + rd.xz * shift;
+          let uQ = dot(qXZ - pMid, tang);
+          let inset = min(0.5 * (abs(n.x) + abs(n.y)) * cellDm, halfLen * 0.5);
+          let uClamp = clamp(uQ, -(halfLen - inset), halfLen - inset);
+          let pullXZ = tang * (uClamp - uQ);
+          let qFinest = g.eye + rd * (t + shift * ROAD_UNIT)
+            + vec3f(pullXZ.x * ROAD_UNIT - n.x * (probeIn / lv.scale), 0.0, pullXZ.y * ROAD_UNIT - n.y * (probeIn / lv.scale));
+          let behindLocal = vec3i(floor((qFinest - lv.boxMin) * lv.scale));
+          if (all(behindLocal >= vec3i(0)) && all(behindLocal < vec3i(lv.boxSize))) {
+            let live = kindExactAt(behindLocal, level);
+            let liveStuff = live & 15u;
+            if (live != 0u && (live & 80u) == 0u && ((liveStuff >= 7u && liveStuff <= 12u) || liveStuff == 14u || liveStuff == 15u)) {
+              let turn = u32(round(atan2(n.x, n.y) * ${(4096 / (2 * Math.PI)).toFixed(6)} + 4096.0)) & 4095u;
+              res = FarWallRes(t + shift * ROAD_UNIT, f32(1u + turn + (31u << 12u) + (63u << 17u)), behindLocal + lv.cells, live);
+            }
+          }
+        }
+      }
+    }
+  }
+  return res;
 }
 `
 

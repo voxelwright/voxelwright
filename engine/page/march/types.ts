@@ -349,6 +349,8 @@ export interface Marcher {
   roadField(knots: Float32Array<ArrayBuffer>, walk?: Float32Array<ArrayBuffer>): void
   /** The wall planes round the eye (wall-surface.ts, #1440). */
   wallField(planes: Float32Array<ArrayBuffer>): void
+  /** Far outer wall planes for level 1..3 facades round the eye (wall-surface.ts, #2580). */
+  farWallField(planes: Float32Array<ArrayBuffer>): void
   /** Where the far model (far.ts) takes over from the cells. */
   farCover(corner: readonly [number, number], size: number, reach: number, held: Uint32Array<ArrayBuffer>, wedge?: readonly number[] | null, keep?: readonly number[] | null, edits?: readonly (readonly number[])[]): void
   /** Rebuilds the marcher's shaders while the page runs (#264, workshop). `change` is given the shading's text;
@@ -747,6 +749,7 @@ export interface MarcherOptions {
   readonly foliageWarp?: boolean
   readonly upperWindow?: boolean
   readonly layeredAsphalt?: boolean
+  readonly farWalls?: boolean
   readonly detailedRain?: boolean
   /** When true with `deferNonCritical`, compile the mirrors-enabled `march-shade` pipeline directly at boot instead of a throwaway non-mirrors variant (#1796). */
   readonly bootMirrors?: boolean

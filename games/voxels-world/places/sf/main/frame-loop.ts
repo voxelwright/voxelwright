@@ -6,6 +6,7 @@ import { frameTurns } from '../../../../../engine/page/turns.ts'
 import { readMappedTimestampBuffer, type Offscreen } from '../../../../../engine/probe/gpu.ts'
 import type { RoadProfiles } from '../../../../../engine/page/marks.ts'
 import { createSurveyScheduler } from '../../../../../engine/page/survey-scheduler.ts'
+import { FAR_WALLS_ON } from '../../../../../engine/page/wall-surface.ts'
 import { TurnBurstController } from '../../../../../engine/page/stream-traversal.ts'
 import { ON as BAY_ON, FURNITURE_ON, holds, marks as roadMarks, trackEye } from '../../../../../engine/page/bay.ts'
 import { names as streetsNear } from '../bay.ts'
@@ -447,7 +448,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   let lastCoveredDraw = 0
   let marksAsked = false
   let roadProfiles: RoadProfiles | null = null
-  const surveyScheduler = createSurveyScheduler()
+  const surveyScheduler = createSurveyScheduler(undefined, undefined, pacing.tier !== 'phone' && FAR_WALLS_ON)
   const turnBurst = new TurnBurstController()
   const streamHint = createStreamHint(world, farModel)
   let prevEyeSpeedMps = 0
