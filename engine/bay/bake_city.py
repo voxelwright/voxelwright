@@ -165,6 +165,10 @@ def left_over(sites, authored, keys):
     return [s for s in sites if s["id"] not in authored and s["id"] not in made and tower_sites.polygon(s["verts"]).area >= bf.LEAST]
 
 
+# The game's own reader, which takes a file whole or refuses it.
+READ = "import {readHouses} from '../sf/houses.mjs'; readHouses(process.argv[1])"
+
+
 def main():
     os.umask(0o077)
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -219,7 +223,10 @@ def main():
     old = left_over(chosen, authored, keys)
     if old:
         raise SystemExit(f"{len(old)} old buildings are left, the first of them {[(s['id'], s['area']) for s in old[:8]]}")
-    out.write_bytes(data)
+    raw = out.with_suffix(".part")
+    raw.write_bytes(data)
+    subprocess.run(["node", "--input-type=module", "-e", READ, str(raw)], check=True, cwd=Path(__file__).parent)
+    raw.replace(out)
     out.with_suffix(".json").write_text(json.dumps(keys))
     say(len(keys), "houses for", len(set(keys)), "buildings,", len(data) >> 10, "KB. Forms by style:", dict(looks.most_common()))
 

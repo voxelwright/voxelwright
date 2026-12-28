@@ -227,6 +227,16 @@ def corners_of(ring, city, own, base):
 
 
 # ── The record ──
+THINNEST = 50  # cm: what the game takes for a width or a depth (`Site::read`)
+
+
+def encloses(pts, outer):
+    """Whether a loop is one the game takes (`Ring::new`): it has ground in it, and runs the right way round. A light well
+    narrower than a cell shrinks to a line when it is told in quarter cells."""
+    twice = sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(pts, pts[1:] + pts[:1]))
+    return len(pts) >= 3 and twice != 0 and (twice > 0) == outer
+
+
 def record(site, tiers, root, city, look, host=None):
     """(HSE1 row, HSV1 form) of one building."""
     outline = shapely.orient_polygons(root, exterior_cw=False)
@@ -255,8 +265,8 @@ def record(site, tiers, root, city, look, host=None):
     low, high = all_.min(0), all_.max(0)
     corner = p + along * low[0] + back * low[1]
     foot = round(min(c[2] for c in outer))
-    told = []
-    for loops in rings:
+    told, kept = [], []
+    for loops, (_, use, top) in zip(rings, volumes):
         ring = []
         for n, loop in enumerate(loops):
             pts = []
@@ -267,16 +277,21 @@ def record(site, tiers, root, city, look, host=None):
                     pts.append((*at, round((c[2] - foot) * 10), 0 if c[3] is None else max(0, c[3] - foot), c[4]))
             while len(pts) > 1 and pts[0][:2] == pts[-1][:2]:
                 pts.pop()
-            ring.append(pts)
-        told.append(ring)
+            if encloses(pts, n == 0):
+                ring.append(pts)
+            elif n == 0:
+                break
+        if ring:
+            kept.append((len(told), use, top))
+            told.append(ring)
     turn = round(math.atan2(along[1], along[0]) * 1e6)
-    width, depth = (round(float(v) * 10) for v in high - low)
+    width, depth = (max(THINNEST, round(float(v) * 10)) for v in high - low)
     knots = [round(sum(c[2] for c in outer) / len(outer) - foot) * 10] * 36
     seed = bh.deterministic_seed(int((host or site)["id"], 16)) & 0xFFFFFFFF
     row = struct.pack("<QiiiiHHBBBBBBBBI36h", int(site["id"], 16), round(corner[0] * 10), round(corner[1] * 10), turn, foot, width, depth,
                       STYLES[look["style"]], min(10, max(0, look["storeys"] - 1)), 1, look.get("trade", LOBBY), 255, look.get("wall", 0), 0, 0, seed, *knots)
     rise = site["base"] - foot
-    form = dict(look=look, rings=told, volumes=[(r, USES[u], max(10, top + rise)) for r, u, top in volumes])
+    form = dict(look=look, rings=told, volumes=[(r, USES[u], max(10, top + rise)) for r, u, top in kept])
     return row, form
 
 
