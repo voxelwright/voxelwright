@@ -723,6 +723,23 @@ impl Scratch {
         &self.fine_q
     }
 
+    /// The words of what cell `cell` holds, as every writer of sectors puts them down: how many, and whether it is told
+    /// in 8 x 8 x 8 rather than quarters. None where it holds nothing. A slot is one of two sizes: whoever looks in
+    /// `fine` alone finds none of a house's quarters.
+    pub(crate) fn pack_fine(&self, cell: u32, buf: &mut [u32; 273]) -> Option<(bool, usize)> {
+        let slot = *self.fine_of.get(&cell)?;
+        if slot & QUARTER_SLOT_BIT != 0 {
+            let q = self.fine_q.get((slot & !QUARTER_SLOT_BIT) as usize)?;
+            return q.iter().any(|&k| k != 0).then(|| (false, crate::tree::pack_quarter_block(q, buf)));
+        }
+        let block = self.fine.get(slot as usize)?;
+        if block.iter().all(|&k| k == 0) {
+            return None;
+        }
+        let (coarse, n) = crate::tree::pack_block(block, buf, &mut [0; 512]);
+        Some((!coarse, n))
+    }
+
     #[inline]
     fn slot_words(&self, slot: u32) -> usize {
         if slot & QUARTER_SLOT_BIT != 0 {

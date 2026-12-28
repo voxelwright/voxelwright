@@ -223,12 +223,9 @@ impl Image {
             let i = index(id, bit);
             let k = s.cells[i];
             if k & FINE != 0 {
-                let Some(block) = s.fine_of.get(&(i as u32)).and_then(|&b| s.fine.get(b as usize)) else {
-                    return k & !FINE;
-                };
                 let mut buf = [0; 273];
-                let (coarse, n) = tree::pack_block(block, &mut buf, &mut [0; 512]);
-                fine.push((bit, !coarse, buf[..n].into()));
+                let Some((eight, n)) = s.pack_fine(i as u32, &mut buf) else { return k & !FINE };
+                fine.push((bit, eight, buf[..n].into()));
             }
             k
         });

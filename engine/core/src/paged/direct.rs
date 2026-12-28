@@ -125,17 +125,12 @@ fn write_fine(
                 continue;
             }
             let [x, y, z] = codec::xyz(bit);
-            let i = (base + at(x, y, z)) as u32;
-            let Some(block) = fine
-                .and_then(|s| s.fine.get(*s.fine_of.get(&i)? as usize))
-                .filter(|b| b.iter().any(|&v| v != 0))
-            else {
+            let mut buf = [0; 273];
+            let Some((eight, n)) = fine.and_then(|s| s.pack_fine((base + at(x, y, z)) as u32, &mut buf)) else {
                 *k &= !FINE;
                 continue;
             };
-            let mut buf = [0; 273];
-            let (coarse, n) = tree::pack_block(block, &mut buf, &mut [0; 512]);
-            refs[bit] = words.len() as u32 | if coarse { 0 } else { UNIFORM };
+            refs[bit] = words.len() as u32 | if eight { UNIFORM } else { 0 };
             words.extend_from_slice(&buf[..n]);
         }
         let attrs = tinted.and_then(|s| brick_glass_attrs(base, brick, s));

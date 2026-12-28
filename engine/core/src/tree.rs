@@ -830,7 +830,7 @@ fn encode_fine_inner(
     })
 }
 
-fn pack_quarter_block(q: &[Kind; 64], bbuf: &mut [u32; 273]) -> usize {
+pub(crate) fn pack_quarter_block(q: &[Kind; 64], bbuf: &mut [u32; 273]) -> usize {
     let (mut m0, mut m1) = (0u32, 0u32);
     let mut pn = 0usize;
     let mut first = 0 as Kind;
