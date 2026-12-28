@@ -37,6 +37,30 @@ for (const { entry, bytes } of made) {
   for (const s of head.sections) assert.ok(Math.hypot(s.hi[0] - s.lo[0], s.hi[2] - s.lo[2]) < 3000, 'a section is short')
 }
 {
+  // The tallest tower is whole from afar. The release drew its faces down to a size that grows with the distance, and the
+  // glass between its sunshades is smaller than that: past 500 m the hills showed through a lattice of fins.
+  const tower = made.find((m) => m.entry.id === 900101)
+  assert.ok(tower, 'Salesforce Tower ships its own far tile')
+  const { head, words } = readFaces(tower.bytes)
+  for (const s of head.sections) for (const run of s.runs) assert.deepEqual([...new Set(run.lods)], [run.count], 'every face is drawn at every distance')
+  for (const [axis, side] of [[1, 0], [1, 1], [2, 0], [2, 1]]) {
+    // Rows of 80 cm, each covered from one end of the tower to the other by faces that look this way.
+    const rows = new Map(), cell = head.sections[0].cell
+    for (const s of head.sections) for (let f = s.start; f < s.start + s.count; f++) {
+      const w0 = words[f * 5], w1 = words[f * 5 + 1], w2 = words[f * 5 + 2]
+      if (((w2 >>> 10) & 3) !== axis || ((w2 >>> 12) & 1) !== side) continue
+      const from = axis === 1 ? (w0 >>> 11) & 2047 : w0 & 2047, long = axis === 1 ? w2 & 1023 : w0 >>> 22
+      for (let y = (w1 & 0xffff) / cell; y < (w1 >>> 16) / cell; y++) {
+        if (!rows.has(y)) rows.set(y, new Set())
+        for (let k = from; k < from + long; k++) rows.get(y).add(k)
+      }
+    }
+    let least = 1
+    for (let y = 20; y < 380; y++) { const row = [...(rows.get(y) ?? [])]; least = Math.min(least, row.length ? row.length / (Math.max(...row) - Math.min(...row) + 1) : 0) }
+    assert.ok(least > 0.97, `side ${axis} ${side}: ${Math.round((1 - least) * 100)}% of a row is open to what is behind the tower`)
+  }
+}
+{
   // A tile baked from another landmark is refused, not shipped.
   const other = new Uint8Array(landmarksBin()), view = new DataView(other.buffer, other.byteOffset, other.length)
   for (let i = 0, o = 16; i < view.getUint32(8, true); i++) {

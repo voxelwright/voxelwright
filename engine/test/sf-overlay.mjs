@@ -7,6 +7,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import { dirname, extname, join, resolve } from 'node:path'
 import { pageImports } from '../build/page-paths.mjs'
+import { ownFar } from '../sf/far/own.mjs'
 import { plain } from '../player/serve.mjs'
 
 const NAMED = /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s*|new URL\(\s*)(['"`])(\.{1,2}\/[^'"`?$]+?)\.(ts|mjs)\b/g
@@ -428,6 +429,12 @@ export async function overlay(dist, code, opts = {}) {
   // Settled once: a template removed during a run is an error, not a return to the build's page. A frozen renderer
   // snapshot (bay/building_judge.py) copies no .html and not the assembly, so the assembly is loaded only with one.
   const assembly = existsSync(template) ? await import('../sf/page-html.mjs') : null
+  // The far tiles landmarks ship with the page are the checkout's too, or one rebuilt here is still the build's from afar.
+  let far = []
+  if (assembly && existsSync(join(codeDir, 'sf', 'landmarks', 'far.json'))) {
+    try { far = ownFar() } catch (error) { console.warn(`sf-overlay: landmarks from afar are the build's own (${error.message})`) }
+  }
+  const farFiles = new Map(far.map((f) => [`bay/${f.entry.file}`, f.bytes]))
   /** Where the last page served got each of its parts. */
   let index = null
   const sfIndex = () => {
@@ -446,6 +453,10 @@ export async function overlay(dist, code, opts = {}) {
     const parts = assembly.sfPageParts(built)
     const place = manifest ? assembly.placeManifestTag(manifest) : ''
     index = { template: 'code', realm: parts.realmJson === null ? 'none' : 'dist', loader: parts.loader ? 'dist' : 'none', placeManifest: place ? 'code' : parts.placeManifest ? 'dist' : 'none' }
+    if (far.length && parts.realmJson) {
+      const realm = JSON.parse(parts.realmJson)
+      if (realm.bay) parts.realmJson = JSON.stringify({ ...realm, bay: { ...realm.bay, far: far.map((f) => f.entry) } }).replace(/</g, '\\u003c')
+    }
     // The build asks early for its own hashed core; the page served here loads the checkout's.
     if (existsSync(wasmPath)) parts.preloads = parts.preloads.replace(/\.\.\/assets\/core-[0-9a-f]+\.wasm/, '../page/core.wasm')
     return assembly.assembleSfPage(readFileSync(template, 'utf8'), { ...parts, placeManifest: place || parts.placeManifest, mainScriptHref: `../${entry}.js` })
@@ -572,6 +583,12 @@ export async function overlay(dist, code, opts = {}) {
       const packed = buildLiveRules()
       res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'Content-Length': packed.bytes.length })
       res.end(packed.bytes)
+      return true
+    }
+    if (farFiles.has(rel)) {
+      const bytes = farFiles.get(rel)
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'Content-Length': bytes.length })
+      res.end(bytes)
       return true
     }
     if (rel === 'sf/index.html') {
