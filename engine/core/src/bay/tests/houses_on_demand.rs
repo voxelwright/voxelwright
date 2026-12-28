@@ -1040,3 +1040,104 @@ fn colliding_fitting_ids_resolve_identically_in_any_build_order() {
     crate::fittings::clear();
 }
 
+/// Item 5 regression & benchmark: 300 downtown towers (~50 MiB built), 10 ordered passes of a
+/// lamp scan and 10 ordered passes of a column query. Keeps small query metadata (lamps, fronts,
+/// glass/reach) separate from heavy solids so page readers never force rebuilds, and makes the
+/// solids cache scan-resistant under ordered sweeps without raising the phone budget (8 MiB).
+#[test]
+fn downtown_300_towers_resist_ordered_lamp_and_column_scans() {
+    let n = 300usize;
+    let sites: Vec<Site> = (0..n).map(synthetic_tower).collect();
+    let rules = encode_city_rules(&sites);
+
+    let measure = |label: &str, budget: usize| -> (usize, f64, usize, f64) {
+        reset();
+        crate::fittings::clear();
+        STATE.with(|s| s.room.borrow_mut().clone_from(&rules));
+        assert_eq!(load_rules(), 0);
+        landmarks::set_house_budget(budget);
+
+        // 10 ordered passes of lamp scan
+        let mut lamp_builds_after_p1 = 0usize;
+        let t_lamp = Instant::now();
+        let mut lamp_total = 0usize;
+        for pass in 0..10 {
+            let b0 = landmarks::house_total_builds();
+            for i in 0..n {
+                let id = landmarks::HOUSES + i as u32;
+                for k in 0..64 {
+                    if landmarks::lamp(id, k).is_none() {
+                        break;
+                    }
+                    lamp_total += 1;
+                }
+            }
+            if pass >= 1 {
+                lamp_builds_after_p1 += landmarks::house_total_builds() - b0;
+            }
+        }
+        let lamp_ms_per_pass = t_lamp.elapsed().as_secs_f64() * 1e3 / 10.0;
+        assert!(lamp_total > 0);
+
+        // Reset cache (fresh load) for 10 ordered passes of column query
+        reset();
+        crate::fittings::clear();
+        STATE.with(|s| s.room.borrow_mut().clone_from(&rules));
+        assert_eq!(load_rules(), 0);
+        landmarks::set_house_budget(budget);
+
+        let mut col_builds_after_p1 = 0usize;
+        let t_col = Instant::now();
+        let mut solid_hits = 0usize;
+        for pass in 0..10 {
+            let b0 = landmarks::house_total_builds();
+            for i in 0..n {
+                let id = landmarks::HOUSES + i as u32;
+                if landmarks::kind_at_world(id, 15.0, 10.0, 10.0, 15.0, 0.4, [1.0, 0.0]) != 0 {
+                    solid_hits += 1;
+                }
+            }
+            if pass >= 1 {
+                col_builds_after_p1 += landmarks::house_total_builds() - b0;
+            }
+        }
+        let col_ms_per_pass = t_col.elapsed().as_secs_f64() * 1e3 / 10.0;
+        assert!(solid_hits > 0);
+        println!(
+            "SCAN300 {label:8} ({:2} MiB) | lamp: {:6.2} ms/pass (p2..10 builds={:4}) | col: {:6.2} ms/pass (p2..10 builds={:4})",
+            budget >> 20,
+            lamp_ms_per_pass,
+            lamp_builds_after_p1,
+            col_ms_per_pass,
+            col_builds_after_p1,
+        );
+        (lamp_builds_after_p1, lamp_ms_per_pass, col_builds_after_p1, col_ms_per_pass)
+    };
+
+    let (phone_lamp_b, _, phone_col_b, _) = measure("phone", 8 << 20);
+    let (def_lamp_b, _, def_col_b, _) = measure("24MiB", 24 << 20);
+
+    // Check desktop tier via world_budget(0, ...).
+    crate::ffi::world_budget(0, 32, 320, 60_000);
+    let desktop_budget = landmarks::house_budget_bytes();
+    let (desk_lamp_b, _, desk_col_b, _) = measure("desktop", desktop_budget);
+
+    // Phone budget must remain <= 8 MiB.
+    crate::ffi::world_budget(2, 8, 48, 1200);
+    assert!(landmarks::house_budget_bytes() <= 8 << 20, "phone budget must not be raised");
+
+    // Lamp scans must trigger ZERO rebuilds on passes 2..10 at every budget (metadata cached apart from solids).
+    assert_eq!(phone_lamp_b, 0, "phone lamp scan rebuilt houses on passes 2..10: {phone_lamp_b}");
+    assert_eq!(def_lamp_b, 0, "24MiB lamp scan rebuilt houses on passes 2..10: {def_lamp_b}");
+    assert_eq!(desk_lamp_b, 0, "desktop lamp scan rebuilt houses on passes 2..10: {desk_lamp_b}");
+
+    // Column scans at sub-working-set budgets must resist thrash (not rebuild all 2,700 on passes 2..10).
+    assert!(phone_col_b < 2_500, "phone column scan thrashed completely: {phone_col_b}/2700 builds");
+    assert!(def_col_b < 1_800, "24MiB column scan thrashed completely: {def_col_b}/2700 builds");
+    assert_eq!(desk_col_b, 0, "desktop budget should hold 300 downtown towers without eviction: {desk_col_b}");
+
+    landmarks::set_house_budget(houses::store::DEFAULT_BUDGET_BYTES);
+    reset();
+    crate::fittings::clear();
+}
+

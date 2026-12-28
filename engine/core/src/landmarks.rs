@@ -2078,17 +2078,11 @@ pub fn mark(id: u32, i: usize) -> Option<[f32; 7]> {
 /// for how warm, and 2 more than that for one that is out of an evening.
 pub fn lamp(id: u32, i: usize) -> Option<[f32; 4]> {
     if id >= HOUSES {
-        return with_house(id, |house| {
-            let lamp = house.lamps.get(i)?;
-            let [a, y, o] = lamp.at.map(|v| v / crate::houses::Q);
-            Some([
-                a + house.origin[0],
-                y,
-                o + house.origin[1],
-                if lamp.hall { 6.0 } else if lamp.out { 4.0 } else { 2.0 } + lamp.warm,
-            ])
-        })
-        .flatten();
+        let (res, new_fittings) = REGISTRY.with(|r| r.borrow_mut().houses.lamp(id, i));
+        if !new_fittings.is_empty() {
+            register_fittings(new_fittings);
+        }
+        return res;
     }
     REGISTRY.with(|r| {
         let registry = r.borrow();
@@ -2184,10 +2178,11 @@ pub fn is_coated(id: u32) -> bool {
     if id < HOUSES {
         return false;
     }
-    if !REGISTRY.with(|r| r.borrow().houses.uses_general_plan(id)) {
-        return false;
+    let (res, new_fittings) = REGISTRY.with(|r| r.borrow_mut().houses.is_coated(id));
+    if !new_fittings.is_empty() {
+        register_fittings(new_fittings);
     }
-    with_house(id, |h| h.glass != 0).unwrap_or(false)
+    res
 }
 
 /// The coat (`scratch::coat`) of the panes in each row of a column of cells, `s_m` wide and `up` metres over the foot at its
@@ -2227,13 +2222,14 @@ pub fn house_let_out(id: u32) -> bool {
 /// The `k`th shop front of a whole building, all metres in the landmark's own frame: the middle of it in plan, which way it
 /// looks, how wide it is and its floor over the foot. May build the house on demand.
 pub fn house_front(id: u32, k: usize) -> Option<[f32; 6]> {
-    const M: f32 = 1.0 / crate::houses::Q;
-    with_house(id, |house| {
-        let f = house.fronts.get(k)?;
-        let mid = [0, 1].map(|i| (f.from[i] + f.to[i]) * 0.5 * M + house.origin[i]);
-        Some([mid[0], mid[1], f.n[0], f.n[1], (f.to[0] - f.from[0]).hypot(f.to[1] - f.from[1]) * M, f.y[0] * M])
-    })
-    .flatten()
+    if id < HOUSES {
+        return None;
+    }
+    let (res, new_fittings) = REGISTRY.with(|r| r.borrow_mut().houses.house_front(id, k));
+    if !new_fittings.is_empty() {
+        register_fittings(new_fittings);
+    }
+    res
 }
 
 /// Whether the place is pavement now that a whole building stands on its own lot, and not where the survey had it.
