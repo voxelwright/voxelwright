@@ -114,8 +114,9 @@ export function shadeTraceWgsl(world: World, deps: ShadeCodeDeps, fine: { FINER:
         }
         let down = (roofTop - q0.y) * k.y;
         if (down > t) {
-          n = vec3f(0.0, 1.0, 0.0);
-          t = down + eps;
+          // (Four columns may reach past the box's edge, and the ray be under their roof only there: see \`beamMarch\`.)
+          if (down < leaveAt) { n = vec3f(0.0, 1.0, 0.0); }
+          t = min(down, leaveAt) + eps;
           continue;
         }
       }

@@ -22,7 +22,7 @@
 //        [--far ~/.village/ws4/towers-clean/far-city] \
 //        [--coarse ~/.village/ws4/towers-clean/coarse1] \
 //        [--traits ~/.village/ws4/traits/sf_city_calibrated_v1.arc1] \
-//        --shots shots.json --out /tmp/snaps [--width 1600] [--height 900] [--quality high] [--hour 11] [--query farreach=0]
+//        --shots shots.json --out /tmp/snaps [--width 1600] [--height 900] [--quality high] [--hour 11] [--query farreach=0] [--eval 'engine.world.stats']
 //
 // Shot JSON schema (array of shots or `{ shots: [...] }`):
 //   {
@@ -142,7 +142,7 @@ async function waitPageBoot(page, timeoutMs = 180_000) {
 /** What drew a shot's skyline, for its line in the log. */
 const farLine = ({ far }) => (far ? `  (far: ${far.cells} tiles still cells, ${far.covered} covered, ${(far.held / 1e6).toFixed(1)}M faces${far.whole ? '' : ', not whole'})` : '')
 
-async function captureShots(page, shots, { outDir, defaultHour = 11, defaultRain = 0, defaultFog = 0 }) {
+async function captureShots(page, shots, { outDir, defaultHour = 11, defaultRain = 0, defaultFog = 0, evaluate = null }) {
   if (outDir) mkdirSync(outDir, { recursive: true })
   const results = []
   for (let i = 0; i < shots.length; i++) {
@@ -221,6 +221,10 @@ async function captureShots(page, shots, { outDir, defaultHour = 11, defaultRain
     const ms = Date.now() - t0
     // (Which skyline this is: how many tiles past the reach the march still drew as coarse cells, and how full the far model is.)
     const far = await page.evaluate(() => { const f = globalThis.engine?.far; return f ? { cells: f.stats.cells, covered: f.stats.covered, held: Math.round(f.stats.held), whole: f.whole } : null })
+    if (evaluate) {
+      const said = await page.evaluate(async (src) => { try { return await new Function('engine', `return (${src})`)(globalThis.engine) } catch (e) { return `failed: ${e?.message ?? e}` } }, evaluate)
+      console.log(`  ${name} says ${JSON.stringify(said)}`)
+    }
     results.push({ name, out: outFile, bytes: buf.length, ms, settled, far })
   }
   return results
@@ -616,7 +620,7 @@ function makeCoarseOverlayHandler(distDir, coarsePath, farOverlay) {
     await page.goto(bootUrl)
     await waitPageBoot(page)
     console.log(`live-snap: booted overlay in ${((Date.now() - t0) / 1000).toFixed(1)} s (${site.dist})`)
-    const results = await captureShots(page, shots, { outDir, defaultHour, defaultRain, defaultFog })
+    const results = await captureShots(page, shots, { outDir, defaultHour, defaultRain, defaultFog, evaluate: arg('eval', null) })
     for (const s of results) {
       console.log(`  ${s.name}  ${(s.ms / 1000).toFixed(2)} s  ${s.settled ? 'settled' : 'timeout'}  -> ${s.out}${farLine(s)}`)
     }

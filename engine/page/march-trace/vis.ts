@@ -145,7 +145,8 @@ fn beamMarch(ro: vec3f, rd: vec3f, t0: f32, most: u32) -> f32 {
         }
         let down = (roofTop + cw - q0.y) * k.y;
         if (down > t) {
-          t = down + eps;
+          // (Four columns may reach past the box's edge, and the look be under their roof only there: it is the next box's then.)
+          t = min(down, leaveAt) + eps;
           continue;
         }
       }
