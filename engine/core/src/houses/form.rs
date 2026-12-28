@@ -618,9 +618,13 @@ fn raw_ring_over(ring_slice: &[u8], under_slice: &[u8], flush_q: f32) -> bool {
     true
 }
 
-/// Emits every outer wall of every non-mast volume of an `HSV1` form directly from raw bytes (zero heap allocations).
-/// Arguments passed to `emit`: `(mid_x, mid_z, half_len, outward_normal, base_y, top_y)` in 10 cm world cells
-/// relative to `field_corner` in XZ. Skips walls shorter than `min_len` (10 cm cells).
+/// Emits every outer wall (and hipped roof slope) of every non-mast volume of an `HSV1` form directly from raw bytes
+/// (zero heap allocations). Arguments passed to `emit`:
+/// `(mid_x, mid_z, half_len, outward_normal, y0_dm, y1_dm, slope_or_flag)` in 10 cm world cells relative to
+/// `field_corner` in XZ.
+/// - `slope_or_flag == 0.0`: vertical wall with a clean flat parapet ending at exact `y1_dm`.
+/// - `slope_or_flag == -1.0`: vertical wall ending in a cornice or hipped eave (no parapet clip).
+/// - `slope_or_flag > 0.0`: pitched roof slope rising inward from `y0_dm` at the eave to `y1_dm` at slope `dy/d_in`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn raw_volume_walls(
     hsv_section: &[u8],
@@ -629,12 +633,15 @@ pub(crate) fn raw_volume_walls(
     turn: i32,
     foot: i32,
     style: u8,
+    trade: u8,
+    seed: u32,
     field_corner: [i32; 2],
     min_len: f32,
-    mut emit: impl FnMut(f32, f32, f32, [f32; 2], i32, i32),
+    mut emit: impl FnMut(f32, f32, f32, [f32; 2], f32, f32, f32),
 ) -> bool {
     let Some(mut rest) = hsv_section.get(offset as usize..) else { return false };
-    let Some(_head) = take::<16>(&mut rest) else { return false };
+    let Some(head) = take::<16>(&mut rest) else { return false };
+    let variant = head[15];
     let Some([rings_u8, vols_u8]) = take::<2>(&mut rest) else { return false };
     let (rings_n, vols_n) = (usize::from(rings_u8), usize::from(vols_u8));
     if rings_n == 0 || rings_n > 64 || vols_n == 0 || vols_n > MOST_VOLUMES {
@@ -642,35 +649,55 @@ pub(crate) fn raw_volume_walls(
     }
     let mut ring_spans = [(0usize, 0usize); 64];
     let mut min_ground_cm = 0i16;
+    let mut ring0_loops = 0u8;
+    let mut ring0_edges = 0usize;
+    let mut ring0_area = 0.0f32;
+    let mut ring0_perim = 0.0f32;
     for (ri, span) in ring_spans[..rings_n].iter_mut().enumerate() {
         let start = hsv_section.len() - rest.len();
         let Some([loops]) = take::<1>(&mut rest) else { return false };
+        if ri == 0 {
+            ring0_loops = loops;
+        }
         for _ in 0..loops {
             let Some([corners]) = take::<1>(&mut rest) else { return false };
             let c_n = usize::from(corners);
             let Some((raw, next)) = rest.split_at_checked(c_n * 8) else { return false };
             rest = next;
             if ri == 0 {
-                for c in raw.as_chunks::<8>().0 {
-                    let g = i16::from_le_bytes([c[4], c[5]]);
+                ring0_edges += c_n;
+                for ci in 0..c_n {
+                    let k = ci * 8;
+                    let a0 = f32::from(i16::from_le_bytes([raw[k], raw[k + 1]]));
+                    let o0 = f32::from(i16::from_le_bytes([raw[k + 2], raw[k + 3]]));
+                    let g = i16::from_le_bytes([raw[k + 4], raw[k + 5]]);
                     min_ground_cm = min_ground_cm.min(g);
+                    let kn = ((ci + 1) % c_n) * 8;
+                    let a1 = f32::from(i16::from_le_bytes([raw[kn], raw[kn + 1]]));
+                    let o1 = f32::from(i16::from_le_bytes([raw[kn + 2], raw[kn + 3]]));
+                    ring0_area += a0 * o1 - a1 * o0;
+                    ring0_perim += (a1 - a0).hypot(o1 - o0);
                 }
             }
         }
         let end = hsv_section.len() - rest.len();
         *span = (start, end);
     }
+    ring0_area *= 0.5;
     // (ring, usage, top_dm)
     let mut vols = [(0u8, 0u8, 0i16); MOST_VOLUMES];
+    let mut max_any_top = 0i16;
     for v in &mut vols[..vols_n] {
         let Some([ring, usage]) = take::<2>(&mut rest) else { return false };
         let Some(top_b) = take::<2>(&mut rest) else { return false };
         if usize::from(ring) >= rings_n {
             return false;
         }
-        *v = (ring, usage, i16::from_le_bytes(top_b));
+        let top_v = i16::from_le_bytes(top_b);
+        max_any_top = max_any_top.max(top_v);
+        *v = (ring, usage, top_v);
     }
-    vols[..vols_n].sort_unstable_by_key(|&( _, usage, top)| (top, usage));
+    vols[..vols_n].sort_unstable_by_key(|&(_, usage, top)| (top, usage));
 
     let ground_foot = i32::from(min_ground_cm.min(0)) / 10 - 12;
     let mut vols_foot = [0i32; MOST_VOLUMES];
@@ -713,38 +740,103 @@ pub(crate) fn raw_volume_walls(
         vols_top[i] = top_dm;
     }
 
-    let crown_pad = match style {
-        8 => 24,
-        9 => 30,
-        _ => 14,
+    // Exact crown & wall/tank classification matching `towers::design` and `general::is_wall` without allocating.
+    let is_wall = ring0_area * 2.0 < ring0_perim * 48.0;
+    let house_style = super::record::HouseStyle::from_u8(style).unwrap_or(super::record::HouseStyle::Edwardian);
+    let house_trade = super::record::HouseTrade::from_u8(trade).unwrap_or(super::record::HouseTrade::Grocery);
+    let ground_use = super::towers::ground_for(house_style, house_trade);
+    let home = matches!(ground_use, super::towers::Ground::Home { .. });
+    let is_tank = ground_use == super::towers::Ground::Works
+        && ring0_loops == 1
+        && ring0_edges >= 8
+        && 4.0 * std::f32::consts::PI * ring0_area > 0.92 * ring0_perim * ring0_perim
+        && max_any_top < 160;
+    let choice = |what: u32| (crate::hash::hash(seed as i32, what as i32, 0x5EED) >> 8) as f32 / (1u32 << 24) as f32;
+    use super::towers::Crown;
+    let (top_crown, step_crown, sides_open) = if is_tank {
+        (Crown::Parapet(12), Crown::Parapet(12), false)
+    } else {
+        match house_style {
+            super::record::HouseStyle::Edwardian
+            | super::record::HouseStyle::VictorianFlat
+            | super::record::HouseStyle::StuccoApartment
+            | super::record::HouseStyle::ModernFlat
+                if home =>
+            {
+                let old = matches!(
+                    house_style,
+                    super::record::HouseStyle::VictorianFlat | super::record::HouseStyle::Edwardian
+                );
+                (if old { Crown::Cornice(18) } else { Crown::Parapet(18) }, Crown::Parapet(16), false)
+            }
+            super::record::HouseStyle::SteppedMasonry
+            | super::record::HouseStyle::Edwardian
+            | super::record::HouseStyle::VictorianFlat
+            | super::record::HouseStyle::BrickCommercial
+            | super::record::HouseStyle::StuccoApartment => {
+                (Crown::Cornice(30), Crown::Cornice(12), false)
+            }
+            super::record::HouseStyle::PostwarGrid | super::record::HouseStyle::ModernFlat => {
+                (Crown::Parapet(28), Crown::Parapet(28), true)
+            }
+            super::record::HouseStyle::DarkOffice => (Crown::Parapet(40), Crown::Parapet(30), true),
+            super::record::HouseStyle::PostmodernStone => {
+                let v = if variant != 0 { variant } else { 1 + (choice(62) * 2.0) as u8 };
+                let c = if v == 1 {
+                    Crown::Parapet(90)
+                } else if choice(66) < 0.4 {
+                    Crown::Hip(90, 260)
+                } else {
+                    Crown::Cornice(14)
+                };
+                (c, Crown::Parapet(34), true)
+            }
+            super::record::HouseStyle::GlassCurtain => (Crown::Screen(110), Crown::Parapet(40), true),
+            super::record::HouseStyle::ResidentialSlab => (Crown::Parapet(40), Crown::Parapet(40), true),
+            super::record::HouseStyle::Works => (Crown::Parapet(26), Crown::Parapet(20), false),
+        }
     };
+
     let (s, c) = (turn as f32 * 1e-6).sin_cos();
     let (along, back) = ([c, s], [-s, c]);
     let ox = (corner[0] - field_corner[0] * 10) as f32 * 0.1;
     let oz = (corner[1] - field_corner[1] * 10) as f32 * 0.1;
 
-    // Emit each ring's merged vertical spans so stacked volumes sharing a ring do not duplicate planes.
+    // Emit each ring's merged vertical spans (with exact parapet/crown metadata) plus any hipped roof slopes.
+    // Span tuple: (base_dm, top_dm, top_crown_kind: 0=flat parapet, 1=cornice on non-party, 2=hip, hip_pitch, hip_high_dm)
     for (ri, &(rs, re)) in ring_spans[..rings_n].iter().enumerate() {
-        let mut spans = [(0i32, 0i32); MOST_VOLUMES];
+        let mut spans = [(0.0f32, 0.0f32, 0u8, 0.0f32, 0.0f32); MOST_VOLUMES];
         let mut span_n = 0usize;
         for i in 0..vols_n {
             let (ring_i, usage_i, _) = vols[i];
             if usize::from(ring_i) != ri || usage_i == 2 {
                 continue;
             }
-            let pad = if usage_i == 1 {
-                4
-            } else if vols_top[i] >= max_rooms_top {
-                crown_pad
+            let b_y = (foot + vols_foot[i]) as f32;
+            let base_top = (foot + vols_top[i]) as f32;
+            let (t_y, c_kind, hip_slope, hip_high) = if is_wall {
+                (base_top, 0u8, 0.0, 0.0)
+            } else if usage_i == 1 {
+                (base_top + 2.0, 0u8, 0.0, 0.0) // plant parapet = 8 q = 2.0 dm
             } else {
-                12
+                let cr = if vols_top[i] >= max_rooms_top { top_crown } else { step_crown };
+                match cr {
+                    Crown::Parapet(h) | Crown::Screen(h) => (base_top + f32::from(h) * 0.25, 0u8, 0.0, 0.0),
+                    Crown::Cornice(_) => (base_top + 6.5, 1u8, 0.0, 0.0),
+                    Crown::Hip(pitch, high) => (base_top, 2u8, f32::from(pitch) * 0.01, f32::from(high) * 0.25),
+                }
             };
-            let (b_y, t_y) = (foot + vols_foot[i], foot + vols_top[i] + pad);
-            if span_n > 0 && b_y <= spans[span_n - 1].1 + 1 {
-                spans[span_n - 1].0 = spans[span_n - 1].0.min(b_y);
-                spans[span_n - 1].1 = spans[span_n - 1].1.max(t_y);
+            if span_n > 0 && b_y <= spans[span_n - 1].1 + 1.0 {
+                let last = &mut spans[span_n - 1];
+                last.0 = last.0.min(b_y);
+                if t_y >= last.1 {
+                    last.1 = t_y;
+                    last.2 = c_kind;
+                    last.3 = hip_slope;
+                    last.4 = hip_high;
+                }
             } else {
-                spans[span_n] = (b_y, t_y);
+                spans[span_n] = (b_y, t_y, c_kind, hip_slope, hip_high);
                 span_n += 1;
             }
         }
@@ -753,21 +845,24 @@ pub(crate) fn raw_volume_walls(
         }
         let mut r_rest = &hsv_section[rs..re];
         let Some([loops]) = take::<1>(&mut r_rest) else { return false };
-        for _ in 0..loops {
+        for li in 0..loops {
             let Some([corners]) = take::<1>(&mut r_rest) else { return false };
             let c_n = usize::from(corners);
             let Some((raw, next)) = r_rest.split_at_checked(c_n * 8) else { return false };
             r_rest = next;
-            let pt = |ci: usize| -> (f32, f32) {
+            let pt = |ci: usize| -> (f32, f32, bool, u16) {
                 let k = ci * 8;
+                let wall = u16::from_le_bytes([raw[k + 6], raw[k + 7]]);
                 (
                     f32::from(i16::from_le_bytes([raw[k], raw[k + 1]])),
                     f32::from(i16::from_le_bytes([raw[k + 2], raw[k + 3]])),
+                    wall >> 15 != 0,
+                    wall & 0x7fff,
                 )
             };
             for ci in 0..c_n {
-                let (a0, o0) = pt(ci);
-                let (a1, o1) = pt((ci + 1) % c_n);
+                let (a0, o0, street, blind) = pt(ci);
+                let (a1, o1, _, _) = pt((ci + 1) % c_n);
                 let (da, d_o) = (a1 - a0, o1 - o0);
                 let long_q = da.hypot(d_o);
                 let long_dm = long_q * 0.25;
@@ -782,8 +877,17 @@ pub(crate) fn raw_volume_walls(
                 let mx = ox + along[0] * ma + back[0] * mo;
                 let mz = oz + along[1] * ma + back[1] * mo;
                 let half = long_dm * 0.5;
-                for &(b_y, t_y) in &spans[..span_n] {
-                    emit(mx, mz, half, n, b_y, t_y);
+                let party = !street && !sides_open && blind > 0;
+                for &(b_y, t_y, c_kind, hip_slope, hip_high) in &spans[..span_n] {
+                    let wall_flag = match c_kind {
+                        0 => 0.0,
+                        1 if party => 0.0,
+                        _ => -1.0,
+                    };
+                    emit(mx, mz, half, n, b_y, t_y, wall_flag);
+                    if c_kind == 2 && li == 0 && hip_slope > 0.0 && hip_high > 0.0 {
+                        emit(mx, mz, half, n, t_y, t_y + hip_high, hip_slope);
+                    }
                 }
             }
         }

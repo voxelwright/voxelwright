@@ -23,7 +23,7 @@ export const WALLS_ON = new URLSearchParams(globalThis.location?.search ?? '').g
 export const FAR_WALL_WORDS = 131072
 export const FAR_WALL_BIN = 64
 export const FAR_WALL_SIDE = 80
-export const FAR_WALL_PLANE = 7
+export const FAR_WALL_PLANE = 8
 export const FAR_WALL_SLOTS = 32
 export const FAR_WALL_AT = WALL_AT + WALL_WORDS
 /** `?farwalls=0` draws level 1..3 voxel steps, for A/B at one camera. */
@@ -78,18 +78,29 @@ export function farWallFieldUpdater(enabled = FAR_WALLS_ON) {
 
 /** Reads the packed plan angle, the trim's contact shade, its sunlight and the indoor flag back out of vis1.z. */
 export const WALL_PACK_WGSL = /* wgsl */ `
-fn refinedWall(packed: u32, metaValue: f32) -> bool { return metaValue > 0.0 && (packed & 0x20000000u) != 0u; }
+fn refinedWall(packed: u32, metaValue: f32) -> bool { return metaValue != 0.0 && (packed & 0x20000000u) != 0u; }
 fn wallNormal(metaValue: f32) -> vec3f {
+  if (metaValue < 0.0) {
+    let code = u32(-metaValue) - 1u;
+    let a = f32(code & 4095u) * ${(2 * Math.PI / 4096).toFixed(10)};
+    let ny = f32((code >> 12u) & 1023u) / 1023.0;
+    let nh = sqrt(max(1.0 - ny * ny, 0.0));
+    return vec3f(sin(a) * nh, ny, cos(a) * nh);
+  }
   let a = f32((u32(metaValue) - 1u) & 4095u) * ${(2 * Math.PI / 4096).toFixed(10)};
   return vec3f(sin(a), 0.0, cos(a));
 }
 // x: ambient left by the belt or cornice overhead, y: sun left by its shadow.
 fn wallShade(metaValue: f32) -> vec2f {
+  if (metaValue < 0.0) { return vec2f(1.0); }
   let code = u32(metaValue) - 1u;
   return vec2f(f32((code >> 12u) & 31u) / 31.0, f32((code >> 17u) & 63u) / 63.0);
 }
 // The wall looks into a room (bit 10 of the plane's last word, #2580). Ask only where refinedWall holds.
-fn wallIndoor(metaValue: f32) -> bool { return ((u32(metaValue) - 1u) & 0x800000u) != 0u; }
+fn wallIndoor(metaValue: f32) -> bool {
+  if (metaValue < 0.0) { return false; }
+  return ((u32(metaValue) - 1u) & 0x800000u) != 0u;
+}
 `
 
 export const WALL_SURFACE = /* wgsl */ `
@@ -223,6 +234,7 @@ fn panePlane(rd: vec3f, t: f32, n: vec3f) -> vec3f {
       var fBest = 6.0;
       for (var i = 0u; i < count; i++) {
         let k = planes + u32(roadField[first + i]) * ${FAR_WALL_PLANE}u;
+        if (roadField[k + 7u] > 0.0) { continue; }
         let own = vec2f(roadField[k + 3u], roadField[k + 4u]);
         let away = p.xz - vec2f(roadField[k], roadField[k + 1u]);
         let past = abs(dot(away, vec2f(own.y, -own.x))) - roadField[k + 2u];
@@ -239,23 +251,29 @@ fn panePlane(rd: vec3f, t: f32, n: vec3f) -> vec3f {
 }
 fn wallBits(metaValue: f32) -> u32 {
   // Eighths of a turn, centred so a wall on an axis never straddles two.
-  return 0x20000000u | (((((((u32(metaValue) - 1u) & 4095u) + 256u) >> 9u) & 3u)) << 30u);
+  return 0x20000000u | (((((((u32(abs(metaValue)) - 1u) & 4095u) + 256u) >> 9u) & 3u)) << 30u);
 }
 `
 
 /**
- * Far outer wall plane projection for levels 1..3 (#2580). Included alongside `WALL_SURFACE` in `march-trace/vis.ts`.
- * Slides the primary hit to the building's exact plane, adopts its normal (full shade bits -> no level-0 belt/cornice
- * contact shade), and re-samples the kind from the cell just behind the corrected point so window edges and floor bands
- * come out as straight upright and level lines instead of voxel teeth. Single-exit for Metal AGX compile hygiene.
+ * Far outer wall and roof plane projection for levels 1..3 (#2580). Included alongside `WALL_SURFACE` in `march-trace/vis.ts`.
+ * - Vertical walls (`slope <= 0`): slides the primary hit to the building's exact plane, adopts its normal (full shade bits ->
+ *   no level-0 belt/cornice contact shade), and re-samples the outermost wall cell so window edges and floor bands stay straight.
+ * - Clean flat parapets (`slope == 0`): projects protruding `+Y` roof teeth onto the wall plane and clamps recessed vertical hits
+ *   at the parapet cap (`face = 3u`), ending turned flat roofs on one straight parapet line.
+ * - Pitched roof slopes (`slope > 0`): projects roof covering hits onto the exact 3D slope plane with packed 3D normal (`packed < 0`),
+ *   falling back to the plane's normal at silhouettes while leaving dormers, chimneys and hatches as cells.
+ * Single-exit for Metal AGX compile hygiene.
  */
 export const FAR_WALL_SURFACE = /* wgsl */ `
-struct FarWallRes { t: f32, packed: f32, cell: vec3i, kind: u32 }
+struct FarWallRes { t: f32, packed: f32, cell: vec3i, kind: u32, face: u32 }
 fn farWallHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) -> FarWallRes {
-  var res = FarWallRes(t, 0.0, cell, kind);
+  var res = FarWallRes(t, 0.0, cell, kind, face);
   let stuff = kind & 15u;
   let wallKind = (stuff >= 7u && stuff <= 12u) || stuff == 14u;
-  if (level >= 1u && level <= 3u && (kind & 80u) == 0u && face != 0u && face != 3u && face != 4u && wallKind
+  let onSide = face != 0u && face != 3u && face != 4u;
+  let onTop = face == 3u;
+  if (level >= 1u && level <= 3u && (kind & 80u) == 0u && wallKind && (onSide || onTop)
       && arrayLength(&roadField) >= ${FAR_WALL_AT + FAR_WALL_WORDS}u && roadField[${FAR_WALL_AT + 2}] == ${FAR_WALL_SIDE}.0) {
     let lv = g.level[level];
     let cellDm = 1.0 / (lv.scale * ROAD_UNIT);
@@ -274,66 +292,169 @@ fn farWallHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) 
         let p = vec3f(world.x + f32(anchor.x - corner.x), world.y - g.sea / ROAD_UNIT, world.z + f32(anchor.y - corner.y));
         let middle = vec2f(local) + 0.5 * cellDm;
         let cellY = (f32(cell.y) + 0.5) * cellDm;
-        let faceN = unpackFace(face).xz;
-        var best = 1e9;
-        var shift = 0.0;
-        var bestPast = 0.0;
-        var won = 0u;
+        let faceN3 = unpackFace(face);
+        let faceN = faceN3.xz;
+        let isRoofMat = stuff == 14u || stuff == 8u;
+        var bestWall = 1e9;
+        var shiftWall = 0.0;
+        var bestWallPast = 0.0;
+        var wonWall = 0u;
+        var bestRoof = 1e9;
+        var shiftRoof = 0.0;
+        var bestRoofPast = 0.0;
+        var wonRoof = 0u;
         for (var i = 0u; i < count; i++) {
           let k = planes + u32(roadField[first + i]) * ${FAR_WALL_PLANE}u;
-          let n = vec2f(roadField[k + 3u], roadField[k + 4u]);
-          let lean = dot(faceN, n);
-          let toward = -dot(rd.xz, n);
-          if (toward < 0.015 || lean < 0.01 || lean > 0.9995) { continue; }
-          if (cellY < roadField[k + 5u] - cellDm || cellY > roadField[k + 6u] + cellDm) { continue; }
-          let pMid = vec2f(roadField[k], roadField[k + 1u]);
-          let away = middle - pMid;
-          let out = dot(away, n);
-          // Projecting cornices, balconies and bays lie more than a cell out of the plane and keep their own cells.
-          if (out < -1.15 * cellDm || out > 0.65 * cellDm + 0.5 || out + lean * cellDm < -0.55 * cellDm) { continue; }
-          let halfLen = roadField[k + 2u];
-          let tang = vec2f(n.y, -n.x);
-          if (abs(dot(away, tang)) > halfLen + 0.75 * cellDm) { continue; }
-          let slide = dot(p.xz - pMid, n) / toward;
-          let ahead = p.xz + rd.xz * slide - pMid;
-          let past = max(abs(dot(ahead, tang)) - halfLen - 0.05 * cellDm, 0.0);
-          let cost = abs(slide) + 20.0 * past;
-          if (cost < best) { best = cost; shift = slide; bestPast = past; won = k; }
+          let pSlope = roadField[k + 7u];
+          if (pSlope > 0.0) {
+            if (!isRoofMat) { continue; }
+            let wantStuff = select(14u, 8u, pSlope >= 50.0);
+            if (stuff != wantStuff) { continue; }
+            let pBase = roadField[k + 5u];
+            let pTop = roadField[k + 6u];
+            if (cellY < pBase - 1.5 * cellDm || cellY > pTop + 1.5 * cellDm) { continue; }
+            let m = select(pSlope, pSlope - 100.0, pSlope >= 50.0);
+            let n = vec2f(roadField[k + 3u], roadField[k + 4u]);
+            let invLen = inverseSqrt(1.0 + m * m);
+            let ny = invLen;
+            let nh = m * invLen;
+            let n3 = vec3f(n.x * nh, ny, n.y * nh);
+            let toward3 = -dot(rd, n3);
+            if (toward3 < 0.02 || dot(faceN3, n3) < 0.01) { continue; }
+            let pMid = vec2f(roadField[k], roadField[k + 1u]);
+            let away = middle - pMid;
+            let dIn = -dot(away, n);
+            let run = (pTop - pBase) / m;
+            if (dIn < -1.1 * cellDm || dIn > run + 1.1 * cellDm) { continue; }
+            let halfLen = roadField[k + 2u];
+            let tang = vec2f(n.y, -n.x);
+            if (abs(dot(away, tang)) > halfLen + 1.1 * cellDm) { continue; }
+            let cDist = (cellY - pBase) * ny - dIn * nh;
+            if (abs(cDist) > 1.2 * cellDm + 1.5) { continue; }
+            let dist = (p.y - pBase) * ny + dot(p.xz - pMid, n) * nh;
+            let slide = dist / toward3;
+            let q = p + rd * slide;
+            let qIn = -dot(q.xz - pMid, n);
+            let qU = abs(dot(q.xz - pMid, tang));
+            let past = max(qU - halfLen - 0.1 * cellDm, 0.0) + max(max(-qIn - 0.1 * cellDm, qIn - run - 0.1 * cellDm), 0.0);
+            let cost = abs(cDist) + 0.15 * abs(slide) + 20.0 * past;
+            if (cost < bestRoof) { bestRoof = cost; shiftRoof = slide; bestRoofPast = past; wonRoof = k; }
+            continue;
+          }
+          if (onTop) {
+            if (pSlope < -0.5) { continue; }
+            let pTop = roadField[k + 6u];
+            if (p.y < pTop - 0.55 * cellDm || p.y > pTop + 1.55 * cellDm) { continue; }
+            let n = vec2f(roadField[k + 3u], roadField[k + 4u]);
+            if (abs(n.x) < 0.001 || abs(n.y) < 0.001) { continue; }
+            let toward = -dot(rd.xz, n);
+            if (toward < 0.015) { continue; }
+            let pMid = vec2f(roadField[k], roadField[k + 1u]);
+            let awayHit = p.xz - pMid;
+            let outHit = dot(awayHit, n);
+            if (outHit <= 0.0 || outHit > 1.15 * cellDm) { continue; }
+            let halfLen = roadField[k + 2u];
+            let tang = vec2f(n.y, -n.x);
+            if (abs(dot(awayHit, tang)) > halfLen + 0.75 * cellDm) { continue; }
+            let slide = outHit / toward;
+            let ahead = p.xz + rd.xz * slide - pMid;
+            let past = max(abs(dot(ahead, tang)) - halfLen - 0.05 * cellDm, 0.0);
+            let cost = abs(slide) + 20.0 * past;
+            if (cost < bestWall) { bestWall = cost; shiftWall = slide; bestWallPast = past; wonWall = k; }
+          } else {
+            let n = vec2f(roadField[k + 3u], roadField[k + 4u]);
+            let lean = dot(faceN, n);
+            let toward = -dot(rd.xz, n);
+            if (toward < 0.015 || lean < 0.01 || lean > 0.9995) { continue; }
+            if (cellY < roadField[k + 5u] - cellDm || cellY > roadField[k + 6u] + cellDm) { continue; }
+            let pMid = vec2f(roadField[k], roadField[k + 1u]);
+            let away = middle - pMid;
+            let out = dot(away, n);
+            // Projecting cornices, balconies and bays lie more than a cell out of the plane and keep their own cells.
+            if (out < -1.15 * cellDm || out > 0.65 * cellDm + 0.5 || out + lean * cellDm < -0.55 * cellDm) { continue; }
+            let halfLen = roadField[k + 2u];
+            let tang = vec2f(n.y, -n.x);
+            if (abs(dot(away, tang)) > halfLen + 0.75 * cellDm) { continue; }
+            let slide = dot(p.xz - pMid, n) / toward;
+            let ahead = p.xz + rd.xz * slide - pMid;
+            let past = max(abs(dot(ahead, tang)) - halfLen - 0.05 * cellDm, 0.0);
+            let cost = abs(slide) + 20.0 * past;
+            if (cost < bestWall) { bestWall = cost; shiftWall = slide; bestWallPast = past; wonWall = k; }
+          }
         }
-        if (won != 0u && bestPast <= 0.35 * cellDm && abs(shift) <= 16.0 * cellDm && t + shift * ROAD_UNIT >= 0.05) {
-          let n = vec2f(roadField[won + 3u], roadField[won + 4u]);
+        if (wonRoof != 0u && (wonWall == 0u || bestRoof <= bestWall)) {
+          let pSlope = roadField[wonRoof + 7u];
+          let m = select(pSlope, pSlope - 100.0, pSlope >= 50.0);
+          let n = vec2f(roadField[wonRoof + 3u], roadField[wonRoof + 4u]);
+          let ny = inverseSqrt(1.0 + m * m);
+          let turn = u32(round(atan2(n.x, n.y) * ${(4096 / (2 * Math.PI)).toFixed(6)} + 4096.0)) & 4095u;
+          let ny10 = clamp(u32(round(ny * 1023.0)), 1u, 1022u);
+          let packedRoof = -f32(1u + turn + (ny10 << 12u));
+          let canSlide = bestRoofPast <= 0.45 * cellDm && abs(shiftRoof) <= 6.0 * cellDm && t + shiftRoof * ROAD_UNIT >= 0.05;
+          let newT = select(t, t + shiftRoof * ROAD_UNIT, canSlide);
+          res = FarWallRes(newT, packedRoof, cell, kind, face);
+        } else if (wonWall != 0u && bestWallPast <= 0.35 * cellDm && abs(shiftWall) <= 16.0 * cellDm && t + shiftWall * ROAD_UNIT >= 0.05) {
+          let n = vec2f(roadField[wonWall + 3u], roadField[wonWall + 4u]);
           let tang = vec2f(n.y, -n.x);
-          let pMid = vec2f(roadField[won], roadField[won + 1u]);
-          let halfLen = roadField[won + 2u];
-          let qXZ = p.xz + rd.xz * shift;
-          let uQ = dot(qXZ - pMid, tang);
-          let inset = min(0.5 * (abs(n.x) + abs(n.y)) * cellDm, halfLen * 0.5);
-          let uClamp = clamp(uQ, -(halfLen - inset), halfLen - inset);
-          let pullXZ = tang * (uClamp - uQ);
-          let qPlane = g.eye + rd * (t + shift * ROAD_UNIT) + vec3f(pullXZ.x * ROAD_UNIT, 0.0, pullXZ.y * ROAD_UNIT);
-          var cLocal = vec3i(floor((qPlane - lv.boxMin) * lv.scale));
+          let pMid = vec2f(roadField[wonWall], roadField[wonWall + 1u]);
+          let halfLen = roadField[wonWall + 2u];
+          let pTop = roadField[wonWall + 6u];
+          let pSlope = roadField[wonWall + 7u];
+          let qY = p.y + rd.y * shiftWall;
+          let yCapBase = ceil((pTop - 0.05) / cellDm) * cellDm;
+          let yCap = select(yCapBase, yCapBase + cellDm, p.y >= yCapBase);
+          let domStep = select(vec3i(0, 0, select(-1, 1, n.y < 0.0)), vec3i(select(-1, 1, n.x < 0.0), 0, 0), abs(n.x) >= abs(n.y));
           let boxI = vec3i(lv.boxSize);
-          if (all(cLocal >= vec3i(0)) && all(cLocal < boxI)) {
-            // cLocal contains qPlane (d in [-h, +h], h <= 0.707 < 1.0, so never an interior room behind a 1-cell wall).
-            // If cLocal is exterior air (d in (0, h]), one step along the dominant axis of -n moves by M = max(|nx|,|nz|) >= h,
-            // guaranteeing d in (-1.0, 0.0] (strictly the outermost wall cell, never interior room).
-            var live = kindExactAt(cLocal, level);
-            if (live == 0u) {
-              let domStep = select(vec3i(0, 0, select(-1, 1, n.y < 0.0)), vec3i(select(-1, 1, n.x < 0.0), 0, 0), abs(n.x) >= abs(n.y));
-              cLocal += domStep;
-              if (all(cLocal >= vec3i(0)) && all(cLocal < boxI)) {
-                live = kindExactAt(cLocal, level);
+          if (!onTop && pSlope == 0.0 && rd.y < -0.01 && qY > yCap && p.y < yCap) {
+            // Recessed vertical notch whose ray crossed above the flat parapet line: clamp to the horizontal roof cap.
+            let shiftTop = (yCap - p.y) / rd.y;
+            if (abs(shiftTop) <= 8.0 * cellDm && t + shiftTop * ROAD_UNIT >= 0.05) {
+              let qTop = g.eye + rd * (t + shiftTop * ROAD_UNIT)
+                - vec3f(n.x * 0.35 * cellDm * ROAD_UNIT, 0.5 * cellDm * ROAD_UNIT, n.y * 0.35 * cellDm * ROAD_UNIT);
+              var cTop = vec3i(floor((qTop - lv.boxMin) * lv.scale));
+              if (all(cTop >= vec3i(0)) && all(cTop < boxI)) {
+                var live = kindExactAt(cTop, level);
                 if (live == 0u) {
-                  // Recessed window opening: allow one more inward step.
-                  cLocal += domStep;
-                  if (all(cLocal >= vec3i(0)) && all(cLocal < boxI)) { live = kindExactAt(cLocal, level); }
+                  cTop += domStep;
+                  if (all(cTop >= vec3i(0)) && all(cTop < boxI)) { live = kindExactAt(cTop, level); }
+                }
+                let liveStuff = live & 15u;
+                if (live != 0u && (live & 80u) == 0u && ((liveStuff >= 7u && liveStuff <= 12u) || liveStuff == 14u || liveStuff == 15u)) {
+                  res = FarWallRes(t + shiftTop * ROAD_UNIT, 0.0, cTop + lv.cells, live, 3u);
                 }
               }
             }
-            let liveStuff = live & 15u;
-            if (live != 0u && (live & 80u) == 0u && ((liveStuff >= 7u && liveStuff <= 12u) || liveStuff == 14u || liveStuff == 15u)) {
-              let turn = u32(round(atan2(n.x, n.y) * ${(4096 / (2 * Math.PI)).toFixed(6)} + 4096.0)) & 4095u;
-              res = FarWallRes(t + shift * ROAD_UNIT, f32(1u + turn + (31u << 12u) + (63u << 17u)), cLocal + lv.cells, live);
+          } else {
+            let qXZ = p.xz + rd.xz * shiftWall;
+            let uQ = dot(qXZ - pMid, tang);
+            let inset = min(0.5 * (abs(n.x) + abs(n.y)) * cellDm, halfLen * 0.5);
+            let uClamp = clamp(uQ, -(halfLen - inset), halfLen - inset);
+            let pullXZ = tang * (uClamp - uQ);
+            let yNudge = select(0.0, -0.25 * cellDm * ROAD_UNIT, onTop);
+            let qPlane = g.eye + rd * (t + shiftWall * ROAD_UNIT) + vec3f(pullXZ.x * ROAD_UNIT, yNudge, pullXZ.y * ROAD_UNIT);
+            var cLocal = vec3i(floor((qPlane - lv.boxMin) * lv.scale));
+            if (all(cLocal >= vec3i(0)) && all(cLocal < boxI)) {
+              // cLocal contains qPlane (d in [-h, +h], h <= 0.707 < 1.0, so never an interior room behind a 1-cell wall).
+              // If cLocal is exterior air (d in (0, h]), one step along the dominant axis of -n moves by M = max(|nx|,|nz|) >= h,
+              // guaranteeing d in (-1.0, 0.0] (strictly the outermost wall cell, never interior room).
+              var live = kindExactAt(cLocal, level);
+              if (live == 0u) {
+                cLocal += domStep;
+                if (all(cLocal >= vec3i(0)) && all(cLocal < boxI)) {
+                  live = kindExactAt(cLocal, level);
+                  if (live == 0u && !onTop) {
+                    // Recessed window opening: allow one more inward step.
+                    cLocal += domStep;
+                    if (all(cLocal >= vec3i(0)) && all(cLocal < boxI)) { live = kindExactAt(cLocal, level); }
+                  }
+                }
+              }
+              let liveStuff = live & 15u;
+              if (live != 0u && (live & 80u) == 0u && ((liveStuff >= 7u && liveStuff <= 12u) || liveStuff == 14u || liveStuff == 15u)) {
+                let turn = u32(round(atan2(n.x, n.y) * ${(4096 / (2 * Math.PI)).toFixed(6)} + 4096.0)) & 4095u;
+                let wFace = select(face, select(select(6u, 5u, n.y > 0.0), select(2u, 1u, n.x > 0.0), abs(n.x) >= abs(n.y)), onTop);
+                res = FarWallRes(t + shiftWall * ROAD_UNIT, f32(1u + turn + (31u << 12u) + (63u << 17u)), cLocal + lv.cells, live, wFace);
+              }
             }
           }
         }

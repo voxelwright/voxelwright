@@ -99,7 +99,7 @@ function makeFacadeScene(degrees, level) {
   const bins = FAR_WALL_SIDE * FAR_WALL_SIDE
   const firstPlane = 4 + bins + 1
   const binCode = (4 + bins) * FAR_WALL_SLOTS + 1
-  const planeData = [mid[0], mid[1], halfLen, n[0], n[1], baseY, topY]
+  const planeData = [mid[0], mid[1], halfLen, n[0], n[1], baseY, topY, 0.0]
 
   // Real perspective camera 150 m (1500 dm) away, elevated 65 m (looking down ~23 deg) and ~30 deg oblique,
   // matching aerial/mid-city SF views where rotated facades show sawtooth window edges and zigzag floor bands.
@@ -180,17 +180,166 @@ ${FAR_WALL_SURFACE}
     }
   }
   let fw = farWallHit(rd, t, c, L, kind, face);
+  let nOut = select(unpackFace(fw.face), wallNormal(fw.packed), fw.packed != 0.0);
   let outIdx = (id.x + id.y * ${RAYS}u) * 3u;
   outs[outIdx] = vec4f(rd, t);
   outs[outIdx + 1u] = vec4f(fw.t, fw.packed, f32(kind), f32(fw.kind));
-  outs[outIdx + 2u] = vec4f(vec3f(c), f32(face));
+  outs[outIdx + 2u] = vec4f(nOut, f32(face + fw.face * 16u));
 }`
+
+const ROOFING = 14, BRICK = 8
+
+/**
+ * Builds a turned flat-roofed building seen from above at ~150 m (`parapetFlag = 0.0` for clean flat parapet,
+ * `-1.0` for cornice/gable that must stay untouched) to test straight parapet edges.
+ */
+function makeParapetScene(degrees, level, parapetFlag = 0.0) {
+  const s = 1 << level
+  const scale = 1 / s
+  const a = (degrees * Math.PI) / 180
+  const n = [Math.sin(a), Math.cos(a)]
+  const tang = [n[1], -n[0]]
+  const mid = [NX * 0.5 * s + 0.3, NZ * 0.5 * s + 0.7]
+  const halfLen = 28 * s
+  const baseY = 0
+  const topY = 36 * s // exact multiple of s so coarse roof top is at topY
+  const cells = new Uint32Array(NX * NY * NZ)
+  for (let iy = 0; iy < NY; iy++) {
+    const y = (iy + 0.5) * s
+    if (y < baseY || y > topY) continue
+    for (let iz = 0; iz < NZ; iz++) {
+      const z = (iz + 0.5) * s
+      for (let ix = 0; ix < NX; ix++) {
+        const x = (ix + 0.5) * s
+        const dx = x - mid[0], dz = z - mid[1]
+        const out = dx * n[0] + dz * n[1]
+        const u = dx * tang[0] + dz * tang[1]
+        if (out > 0 || out < -22 * s || Math.abs(u) > halfLen) continue
+        // Flat roof felt/concrete on top layer, plaster walls below.
+        cells[ix + NX * (iz + NZ * iy)] = y > topY - 1.5 * s ? CONCRETE : PLASTER
+      }
+    }
+  }
+  const bins = FAR_WALL_SIDE * FAR_WALL_SIDE
+  const firstPlane = 4 + bins + 1
+  const binCode = (4 + bins) * FAR_WALL_SLOTS + 1
+  const planes = [[mid[0], mid[1], halfLen, n[0], n[1], baseY, topY, parapetFlag]]
+  // High aerial camera (~50 deg down) looking squarely over the turned front parapet edge.
+  const eye = [mid[0] + n[0] * 900 + tang[0] * 180, topY + 1100, mid[1] + n[1] * 900 + tang[1] * 180]
+  const aim = [mid[0], topY, mid[1]]
+  const fwd = [aim[0] - eye[0], aim[1] - eye[1], aim[2] - eye[2]]
+  const fwdLen = Math.hypot(...fwd)
+  const forward = fwd.map((v) => v / fwdLen)
+  const rawRight = [-forward[2], 0, forward[0]]
+  const rLen = Math.hypot(...rawRight)
+  const camRight = rawRight.map((v) => v / rLen)
+  const camUp = [
+    camRight[1] * forward[2] - camRight[2] * forward[1],
+    camRight[2] * forward[0] - camRight[0] * forward[2],
+    camRight[0] * forward[1] - camRight[1] * forward[0],
+  ]
+  return {
+    kind: 'parapet', degrees, level, parapetFlag, s, scale, n, tang, mid, halfLen, baseY, topY,
+    cells, bins, firstPlane, binCode, planes, eye, aim, camRight, camUp, spanU: halfLen * 0.85, spanY: 8 * s,
+  }
+}
+
+/**
+ * Builds a turned gabled house (`ROOFING` two-slope roof) with a projecting `BRICK` chimney rising
+ * 4 cells above the roof, seen from above at ~150 m.
+ */
+function makeGableScene(degrees, level) {
+  const s = 1 << level
+  const scale = 1 / s
+  const a = (degrees * Math.PI) / 180
+  const nL = [Math.sin(a), Math.cos(a)] // slope 0 outward normal
+  const nR = [-nL[0], -nL[1]]           // slope 1 outward normal
+  const tang = [nL[1], -nL[0]]
+  const center = [NX * 0.5 * s + 0.3, NZ * 0.5 * s + 0.7]
+  const halfRun = 18 * s // each slope runs 18 cells inward from eave to ridge
+  const halfLen = 26 * s
+  const eaveY = 24 * s
+  const slope = 0.65
+  const ridgeY = eaveY + halfRun * slope
+  const cells = new Uint32Array(NX * NY * NZ)
+  // Chimney placed on slope 0 at (u = 8*s, dIn = 8*s), 2x2 cells wide, rising 5*s above the slope.
+  const chimU = 8 * s, chimIn = 8 * s
+  const chimBase = eaveY + chimIn * slope
+  const chimTop = chimBase + 5 * s
+
+  for (let iy = 0; iy < NY; iy++) {
+    const y = (iy + 0.5) * s
+    for (let iz = 0; iz < NZ; iz++) {
+      const z = (iz + 0.5) * s
+      for (let ix = 0; ix < NX; ix++) {
+        const x = (ix + 0.5) * s
+        const dx = x - center[0], dz = z - center[1]
+        const across = dx * nL[0] + dz * nL[1] // [-halfRun, +halfRun]: +halfRun is slope 0 eave, -halfRun is slope 1 eave
+        const u = dx * tang[0] + dz * tang[1]
+        // Brick chimney protruding above slope 0
+        const dIn0 = halfRun - across
+        if (Math.abs(u - chimU) <= 1.6 * s && Math.abs(dIn0 - chimIn) <= 1.6 * s && y >= chimBase - s && y <= chimTop) {
+          cells[ix + NX * (iz + NZ * iy)] = BRICK
+          continue
+        }
+        if (Math.abs(across) > halfRun || Math.abs(u) > halfLen) continue
+        const roofAt = ridgeY - Math.abs(across) * slope
+        if (y <= eaveY) {
+          cells[ix + NX * (iz + NZ * iy)] = PLASTER
+        } else if (y <= roofAt && y >= roofAt - 2.2 * s) {
+          cells[ix + NX * (iz + NZ * iy)] = ROOFING
+        } else if (y < roofAt - 2.2 * s) {
+          cells[ix + NX * (iz + NZ * iy)] = PLASTER
+        }
+      }
+    }
+  }
+
+  const eave0 = [center[0] + nL[0] * halfRun, center[1] + nL[1] * halfRun]
+  const eave1 = [center[0] + nR[0] * halfRun, center[1] + nR[1] * halfRun]
+  const planes = [
+    [eave0[0], eave0[1], halfLen, nL[0], nL[1], eaveY, ridgeY, slope],
+    [eave1[0], eave1[1], halfLen, nR[0], nR[1], eaveY, ridgeY, slope],
+    [eave0[0], eave0[1], halfLen, nL[0], nL[1], 0, eaveY, -1.0],
+    [eave1[0], eave1[1], halfLen, nR[0], nR[1], 0, eaveY, -1.0],
+  ]
+  const bins = FAR_WALL_SIDE * FAR_WALL_SIDE
+  const firstPlane = 4 + bins + planes.length
+  const binCode = (4 + bins) * FAR_WALL_SLOTS + planes.length
+  // Aerial camera seeing slope 0 broadly (plus chimney and ridge).
+  const eye = [center[0] + nL[0] * 1000 + tang[0] * 350, ridgeY + 1050, center[1] + nL[1] * 1000 + tang[1] * 350]
+  const aim = [center[0] + nL[0] * (halfRun * 0.35), (eaveY + ridgeY) * 0.5, center[1] + nL[1] * (halfRun * 0.35)]
+  const fwd = [aim[0] - eye[0], aim[1] - eye[1], aim[2] - eye[2]]
+  const fwdLen = Math.hypot(...fwd)
+  const forward = fwd.map((v) => v / fwdLen)
+  const rawRight = [-forward[2], 0, forward[0]]
+  const rLen = Math.hypot(...rawRight)
+  const camRight = rawRight.map((v) => v / rLen)
+  const camUp = [
+    camRight[1] * forward[2] - camRight[2] * forward[1],
+    camRight[2] * forward[0] - camRight[0] * forward[2],
+    camRight[0] * forward[1] - camRight[1] * forward[0],
+  ]
+  const invLen = 1 / Math.hypot(1, slope)
+  const expectN0 = [nL[0] * slope * invLen, invLen, nL[1] * slope * invLen]
+  return {
+    kind: 'gable', degrees, level, s, scale, nL, tang, center, halfRun, halfLen, eaveY, ridgeY, slope, expectN0,
+    chimU, chimIn, chimBase, chimTop, cells, bins, firstPlane, binCode, planes, eye, aim, camRight, camUp,
+    spanU: halfLen * 0.9, spanY: halfRun * 0.95,
+  }
+}
 
 const scenes = [
   makeFacadeScene(30, 2),
   makeFacadeScene(15, 2),
   makeFacadeScene(45, 2),
   makeFacadeScene(30, 1),
+  makeParapetScene(30, 2, 0.0),
+  makeParapetScene(15, 2, 0.0),
+  makeParapetScene(30, 1, 0.0),
+  makeParapetScene(30, 2, -1.0),
+  makeGableScene(30, 2),
+  makeGableScene(22, 1),
 ]
 
 const server = createServer((_, res) => { res.setHeader('content-type', 'text/html'); res.end('<!doctype html><title>far-walls</title>') })
@@ -203,10 +352,13 @@ try {
   for (const sc of scenes) {
     const out = await page.evaluate(async ({ shader, sc, rays, FAR_WALL_AT, FAR_WALL_WORDS, FAR_WALL_SIDE }) => {
       const device = globalThis.device ??= await (await navigator.gpu.requestAdapter()).requestDevice()
-      const module = device.createShaderModule({ code: shader })
-      const errs = (await module.getCompilationInfo()).messages.filter((m) => m.type === 'error')
-      if (errs.length) throw new Error(errs.map((e) => `${e.lineNum}: ${e.message}`).join('\n'))
-      const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'main' } })
+      let pipeline = globalThis.pipeline
+      if (!pipeline) {
+        const module = device.createShaderModule({ code: shader })
+        const errs = (await module.getCompilationInfo()).messages.filter((m) => m.type === 'error')
+        if (errs.length) throw new Error(errs.map((e) => `${e.lineNum}: ${e.message}`).join('\n'))
+        pipeline = globalThis.pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'main' } })
+      }
       const make = (data, usage) => {
         const b = device.createBuffer({ size: Math.max(data.byteLength, 16), usage: usage | GPUBufferUsage.COPY_DST })
         device.queue.writeBuffer(b, 0, data)
@@ -223,8 +375,10 @@ try {
       const field = new Float32Array(FAR_WALL_AT + FAR_WALL_WORDS)
       field.set([0, 0, FAR_WALL_SIDE, sc.firstPlane], FAR_WALL_AT)
       field.fill(sc.binCode, FAR_WALL_AT + 4, FAR_WALL_AT + 4 + sc.bins)
-      field[FAR_WALL_AT + 4 + sc.bins] = 0
-      field.set(sc.planeData, FAR_WALL_AT + sc.firstPlane)
+      for (let pi = 0; pi < sc.planes.length; pi++) {
+        field[FAR_WALL_AT + 4 + sc.bins + pi] = pi
+        field.set(sc.planes[pi], FAR_WALL_AT + sc.firstPlane + pi * sc.planeStride)
+      }
       const view = new Float32Array([
         sc.aim[0], sc.aim[1], sc.aim[2], 0,
         sc.camRight[0], sc.camRight[1], sc.camRight[2], 0,
@@ -258,7 +412,8 @@ try {
       sc: {
         eye: sc.eye, aim: sc.aim, camRight: sc.camRight, camUp: sc.camUp, level: sc.level, spanU: sc.spanU, spanY: sc.spanY,
         nx: NX, ny: NY, nz: NZ, cells: Array.from(sc.cells),
-        bins: sc.bins, firstPlane: sc.firstPlane, binCode: sc.binCode, planeData: sc.planeData,
+        bins: sc.bins, firstPlane: sc.firstPlane, binCode: sc.binCode,
+        planes: sc.planes ?? [sc.planeData], planeStride: FAR_WALL_PLANE,
       },
     })
     results.push([sc, out])
@@ -269,6 +424,94 @@ try {
 }
 
 for (const [sc, out] of results) {
+  if (sc.kind === 'parapet') {
+    const tag = `${sc.degrees} deg flat parapet (flag=${sc.parapetFlag}) at L${sc.level} (${sc.s * 10} cm)`
+    let rawMaxTooth = 0, afterMaxTooth = 0, rawEdgeCount = 0, afterEdgeCount = 0, topClipped = 0
+    for (let x = 0; x < RAYS; x++) {
+      let prevRawTop = null, prevAfterTop = null
+      for (let y = 0; y < RAYS; y++) {
+        const k = (x + y * RAYS) * 12
+        const [rx, ry, rz, t, t2, meta, rawKind, , , , , facePack] = out.slice(k, k + 12)
+        if (!rawKind) { prevRawTop = null; prevAfterTop = null; continue }
+        const rawFace = facePack % 16
+        const afterFace = Math.floor(facePack / 16)
+        const pRaw = [sc.eye[0] + rx * t, sc.eye[1] + ry * t, sc.eye[2] + rz * t]
+        const uRaw = (pRaw[0] - sc.mid[0]) * sc.tang[0] + (pRaw[2] - sc.mid[1]) * sc.tang[1]
+        if (Math.abs(uRaw) > sc.halfLen - 3 * sc.s) { prevRawTop = null; prevAfterTop = null; continue }
+        const outRaw = (pRaw[0] - sc.mid[0]) * sc.n[0] + (pRaw[2] - sc.mid[1]) * sc.n[1]
+        const p2 = [sc.eye[0] + rx * t2, sc.eye[1] + ry * t2, sc.eye[2] + rz * t2]
+        const out2 = (p2[0] - sc.mid[0]) * sc.n[0] + (p2[2] - sc.mid[1]) * sc.n[1]
+        const isRawTop = rawFace === 3
+        const isAfterTop = afterFace === 3 && meta === 0
+        if (isRawTop && !isAfterTop) topClipped++
+        if (prevRawTop !== null && prevRawTop !== isRawTop && Math.abs(outRaw) < 3 * sc.s) {
+          rawMaxTooth = Math.max(rawMaxTooth, Math.abs(outRaw))
+          rawEdgeCount++
+        }
+        if (prevAfterTop !== null && prevAfterTop !== isAfterTop && Math.abs(out2) < 3 * sc.s) {
+          afterMaxTooth = Math.max(afterMaxTooth, Math.abs(out2))
+          afterEdgeCount++
+        }
+        prevRawTop = isRawTop
+        prevAfterTop = isAfterTop
+      }
+    }
+    if (sc.parapetFlag === 0.0) {
+      check(rawEdgeCount > 40 && rawMaxTooth > 0.35 * sc.s,
+        `${tag}: raw flat roof edge fails with saw teeth (maxTooth=${(rawMaxTooth / sc.s).toFixed(2)} cells, edges=${rawEdgeCount})`)
+      check(afterEdgeCount > 40 && afterMaxTooth <= 0.25 * sc.s,
+        `${tag}: farWallHit parapet edge straight within 0.25 cells (maxTooth=${(afterMaxTooth / sc.s).toFixed(3)} cells, edges=${afterEdgeCount})`)
+    } else {
+      check(topClipped === 0, `${tag}: cornice/gable wall keeps its roof edge untouched (${topClipped} top hits clipped)`)
+    }
+    continue
+  }
+  if (sc.kind === 'gable') {
+    const tag = `${sc.degrees} deg pitched roof at L${sc.level} (${sc.s * 10} cm)`
+    const rawFaces = new Set()
+    let roofRays = 0, roofSloped = 0, maxAngleDeg = 0, maxOffPlane = 0
+    let chimneyRays = 0, chimneySwallowed = 0
+    for (let i = 0; i < RAYS * RAYS; i++) {
+      const k = i * 12
+      const [rx, ry, rz, t, t2, meta, rawKind, , nx, ny, nz, facePack] = out.slice(k, k + 12)
+      if (!rawKind) continue
+      const rawFace = facePack % 16
+      const pRaw = [sc.eye[0] + rx * t, sc.eye[1] + ry * t, sc.eye[2] + rz * t]
+      const dx = pRaw[0] - sc.center[0], dz = pRaw[2] - sc.center[1]
+      const across = dx * sc.nL[0] + dz * sc.nL[1]
+      const u = dx * sc.tang[0] + dz * sc.tang[1]
+      const dIn0 = sc.halfRun - across
+      if (rawKind === BRICK && pRaw[1] > sc.chimBase + 0.5 * sc.s) {
+        chimneyRays++
+        if (meta !== 0) chimneySwallowed++
+        continue
+      }
+      // Interior of slope 0 away from chimney, ridge, eave and gable ends
+      const onSlope0 = rawKind === ROOFING && dIn0 > 2 * sc.s && dIn0 < sc.halfRun - 2 * sc.s
+        && Math.abs(u) < sc.halfLen - 2 * sc.s
+        && !(Math.abs(u - sc.chimU) < 3 * sc.s && Math.abs(dIn0 - sc.chimIn) < 3 * sc.s)
+      if (onSlope0) {
+        roofRays++
+        rawFaces.add(rawFace)
+        if (meta < 0) {
+          roofSloped++
+          const dot = Math.max(-1, Math.min(1, nx * sc.expectN0[0] + ny * sc.expectN0[1] + nz * sc.expectN0[2]))
+          maxAngleDeg = Math.max(maxAngleDeg, Math.acos(dot) * 180 / Math.PI)
+          const p2 = [sc.eye[0] + rx * t2, sc.eye[1] + ry * t2, sc.eye[2] + rz * t2]
+          const dIn2 = sc.halfRun - ((p2[0] - sc.center[0]) * sc.nL[0] + (p2[2] - sc.center[1]) * sc.nL[1])
+          const planeDist = ((p2[1] - sc.eaveY) * sc.expectN0[1]) - (dIn2 * sc.slope * sc.expectN0[1])
+          maxOffPlane = Math.max(maxOffPlane, Math.abs(planeDist))
+        }
+      }
+    }
+    check(roofRays > 1000 && rawFaces.size >= 2,
+      `${tag}: raw pitched roof fails with checker treads/risers (${rawFaces.size} distinct voxel faces, rays=${roofRays})`)
+    check(roofSloped === roofRays && maxAngleDeg < 0.5 && maxOffPlane < 0.05,
+      `${tag}: slope normals all one plane (${roofSloped}/${roofRays} sloped, maxAngle=${maxAngleDeg.toFixed(3)} deg, maxOff=${maxOffPlane.toFixed(3)} dm)`)
+    check(chimneyRays > 10 && chimneySwallowed === 0,
+      `${tag}: brick chimney stays cells (${chimneySwallowed}/${chimneyRays} swallowed)`)
+    continue
+  }
   const tag = `${sc.degrees} deg wall at L${sc.level} (${sc.s * 10} cm) from 150 m`
   // Measure BOTH:
   // (a) Vertical window edge straightness: along every image column inside a single storey span
@@ -290,7 +533,8 @@ for (const [sc, out] of results) {
     let prevRaw = 0, prevAfter = 0
     for (let y = 0; y < RAYS; y++) {
       const k = (x + y * RAYS) * 12
-      const [rx, ry, rz, t, t2, meta, rawKind, afterKind, , , , face] = out.slice(k, k + 12)
+      const [rx, ry, rz, t, t2, meta, rawKind, afterKind, , , , facePack] = out.slice(k, k + 12)
+      const face = facePack % 16
       if (!rawKind) { prevRaw = 0; prevAfter = 0; continue }
       const pRaw = [sc.eye[0] + rx * t, sc.eye[1] + ry * t, sc.eye[2] + rz * t]
       const dRaw = [pRaw[0] - sc.mid[0], pRaw[2] - sc.mid[1]]
@@ -345,7 +589,8 @@ for (const [sc, out] of results) {
     let rowRaw = 0, rowAfter = 0
     for (let x = 0; x < RAYS; x++) {
       const k = (x + y * RAYS) * 12
-      const [rx, ry, rz, t, t2, meta, rawKind, afterKind, , , , face] = out.slice(k, k + 12)
+      const [rx, ry, rz, t, t2, meta, rawKind, afterKind, , , , facePack] = out.slice(k, k + 12)
+      const face = facePack % 16
       if (!rawKind || face === 3 || face === 4) { prevRaw = 0; prevAfter = 0; continue }
       const p2 = [sc.eye[0] + rx * t2, sc.eye[1] + ry * t2, sc.eye[2] + rz * t2]
       const u2 = (p2[0] - sc.mid[0]) * sc.tang[0] + (p2[2] - sc.mid[1]) * sc.tang[1]
