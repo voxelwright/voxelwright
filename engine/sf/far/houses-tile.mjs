@@ -1511,8 +1511,12 @@ export function auditWholeCityBid0({
 }) {
   const sampleSurface = surfaceAt ?? makeBaySurfaceSampler(releaseDir, tiles0)
   const resolvedBridges = bridgesPath
-    ?? [join(releaseDir, '../../bay/bridges.bin'), join(releaseDir, '../bay/bridges.bin'), join(releaseDir, 'bay/bridges.bin')]
-      .find((p) => existsSync(p))
+    ?? [
+      join(releaseDir, '../../../bay/bridges.bin'),
+      join(releaseDir, '../../bay/bridges.bin'),
+      join(releaseDir, '../bay/bridges.bin'),
+      join(releaseDir, 'bay/bridges.bin'),
+    ].find((p) => existsSync(p))
   const onBridge = loadBridgeIndex(resolvedBridges)
 
   const nearLandmark = (mx, mz) => {
