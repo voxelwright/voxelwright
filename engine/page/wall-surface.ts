@@ -20,10 +20,10 @@ export const WALL_AT = ROAD_BUFFER_WORDS + SIDEWALK_WORDS
 export const WALLS_ON = new URLSearchParams(globalThis.location?.search ?? '').get('walls') !== '0'
 
 // Far outer wall planes for every level past the finest (#2580), appended to the same storage buffer right after the near field.
-export const FAR_WALL_WORDS = 262144
+export const FAR_WALL_WORDS = 294912
 export const FAR_WALL_BIN = 64
 export const FAR_WALL_SIDE = 160
-export const FAR_WALL_PLANE = 8
+export const FAR_WALL_PLANE = 9
 export const FAR_WALL_SLOTS = 32
 export const FAR_WALL_AT = WALL_AT + WALL_WORDS
 /** `?farwalls=0` draws the coarser levels' voxel steps, for A/B at one camera. */
@@ -276,7 +276,8 @@ fn wallBits(metaValue: f32) -> u32 {
  * Single-exit for Metal AGX compile hygiene.
  */
 export const FAR_WALL_SURFACE = /* wgsl */ `
-struct FarWallRes { t: f32, packed: f32, cell: vec3i, kind: u32, face: u32 }
+// \`over\`: 0, or how far along the ray it goes on, having met a cell that stands out of its wall where the wall itself is no more.
+struct FarWallRes { t: f32, packed: f32, cell: vec3i, kind: u32, face: u32, over: f32 }
 // Whether a wall ends in a cornice or an eave, and no flat edge: -1, or the lowest bit of the number that also says where its
 // uprights stand (core/src/houses/general.rs \`Bars::code\`: under -3).
 fn wallCrowned(slope: f32) -> bool { return slope == -1.0 || (slope < -3.5 && (u32(-slope) & 1u) != 0u); }
@@ -298,12 +299,104 @@ fn wallUpright(slope: f32, u: f32, n: vec2f, cellDm: f32) -> f32 {
   let away = min(max(abs(off), (post + c * (abs(n.x) + abs(n.y))) * 0.5 + 0.05 * c), bay * 0.5);
   return u + (select(-away, away, off >= 0.0) - off) * 0.25;
 }
+// What is thin on a front, drawn line by line (core/src/houses/general.rs \`Lines\`): \`kind\` is 0 where the look at \`u\` along the wall
+// and \`y\` (dm) meets none, \`out\` is how far before the wall it meets one, \`side\` is 1 or -1 where that is a fin's side that looks up
+// or down the wall. \`way\` is how far along the wall the look goes for each dm in, \`px\` how wide a pixel is there.
+struct FrontLine { kind: u32, out: f32, side: f32 }
+fn frontLine(at: u32, slope: f32, base: f32, top: f32, u: f32, y: f32, way: f32, px: f32, onGlass: bool) -> FrontLine {
+  var line = FrontLine(0u, 0.0, 0.0);
+  let shape = u32(roadField[at + 1u]);
+  let tall = roadField[at + 4u];
+  let first = roadField[at + 3u] + max(ceil((base - 2.0 - roadField[at + 3u]) / tall), 0.0) * tall;
+  let screen = roadField[at + 5u];
+  let deck = roadField[at + 3u] + floor((top - roadField[at + 3u] - 5.0) / tall) * tall;
+  let last = select(deck, top, screen > 0.0 && top > screen - 2.0);
+  let code = u32(-slope) - 4u;
+  let bay = f32((code >> 10u) & 511u) * 0.5;
+  let phase = f32((code >> 2u) & 255u) / 256.0;
+  let kinds = u32(roadField[at]);
+  let postKind = (kinds & 15u) | (((kinds >> 4u) & 255u) << 8u);
+  let barKind = ((kinds >> 12u) & 15u) | (((kinds >> 16u) & 255u) << 8u);
+  let wide = f32(shape & 31u) * 0.125;
+  let out = f32((shape >> 5u) & 31u) * 0.25;
+  if (y >= first && y < last) {
+    if (wide > 0.0) {
+      // From the fins' own front to the wall: the first of them the look goes into, by its front or by its side.
+      // Where a glance along the wall has a bay in two or three pixels it is all fins or all wall, whichever is more of it: what
+      // was seen between them was a sprinkle of single bright pixels.
+      let slant = max(abs(way), 1e-4);
+      let share = (slant * out + 2.0 * wide) / bay;
+      let whole = select(0.0, 1.0, share > 0.5);
+      let deep = clamp((mix(whole, share, smoothstep(2.0, 6.0, bay / (sqrt(1.0 + way * way) * px))) * bay - 2.0 * wide) / slant, 0.0, bay);
+      let x = (u - way * out) / bay - phase;
+      let ahead = select(x - floor(x), ceil(x) - x, way > 0.0) * bay - wide;
+      if (abs(x - round(x)) * bay <= wide) {
+        line = FrontLine(postKind, out, 0.0);
+      } else if (ahead >= 0.0 && slant * deep >= ahead) {
+        line = FrontLine(postKind, max(out - ahead / slant, 0.0), select(1.0, -1.0, way > 0.0));
+      }
+    }
+    // Lines on the wall itself fade where they are a small part of a pixel, or they would crawl.
+    let pier = min(f32((shape >> 16u) & 63u) * 0.25, bay / 3.0);
+    let x = u / bay - phase;
+    if (line.kind == 0u && abs(x - round(x)) * bay <= pier * 0.5 * smoothstep(0.1, 0.35, pier / px)) {
+      line.kind = postKind;
+    } else if (line.kind == 0u && onGlass) {
+      let thin = 0.25 * smoothstep(0.1, 0.35, 0.5 / px);
+      let bars = min((shape >> 10u) & 7u, u32(max(bay - pier, 0.0) / 6.0));
+      let step = (bay - pier) / f32(bars + 1u);
+      let into = fract(x) * bay - 0.5 * pier;
+      let bar = clamp(round(into / step), 1.0, max(f32(bars), 1.0)) * step;
+      // (As far along as it stands out from the glass.)
+      let near = into - way * f32((shape >> 13u) & 7u) * 0.25;
+      let storey = u32(roadField[at + 2u]);
+      let up = fract((y - roadField[at + 3u]) / tall) * tall;
+      let sash = f32((shape >> 22u) & 3u) * 0.25;
+      let course = f32((storey >> 14u) & 7u) * 0.25;
+      let rows = vec3f(f32(storey & 127u) * 0.25 + 0.5 * sash, tall - f32((storey >> 7u) & 127u) * 0.25 - 0.5 * sash, tall - 0.5 * course);
+      let high = vec3f(sash, sash, course);
+      let across = any(abs(vec3f(up) - rows) < 0.5 * high * smoothstep(vec3f(0.1), vec3f(0.35), high / px));
+      if ((bars > 0u && min(into, near) <= bar + thin && max(into, near) >= bar - thin)
+          || (across && y < deck && (storey & 0x20000u) != 0u)) {
+        line.kind = barKind;
+      }
+    }
+  }
+  return line;
+}
+// How high a wall with a flat top is seen from below. A look that rises crosses its plane and meets its cells up to 0.7 of one
+// further in, and higher: just under the top some of them are met and some are passed over, and the edge was a saw. All of it
+// ends where none is passed over.
+fn wallHead(k: u32, rd: vec3f, toward: f32, cellDm: f32) -> f32 {
+  // (In cells of 80 cm a roof has no parapet: 1 m of most.)
+  let top = roadField[k + 6u] - select(0.0, 10.0, cellDm > 7.0);
+  let inner = 0.5 * (abs(roadField[k + 3u]) + abs(roadField[k + 4u])) * cellDm;
+  return min(top, round(top / cellDm) * cellDm - inner * min(rd.y / toward, 16.0));
+}
+// Whether there is nothing where a wall ends: past its end (or its top) at \`q\`, a cell on, just behind its plane.
+fn wallEnds(q: vec3f, k: u32, past: bool, above: bool, cellDm: f32, level: u32) -> bool {
+  let lv = g.level[level];
+  let n = vec2f(roadField[k + 3u], roadField[k + 4u]);
+  let tang = vec2f(n.y, -n.x);
+  let mid = vec2f(roadField[k], roadField[k + 1u]);
+  let u = dot(q.xz - mid, tang);
+  let far = select(u, sign(u) * max(abs(u), roadField[k + 2u] + cellDm), past);
+  let y = select(q.y, max(q.y, roadField[k + 6u] + cellDm), above);
+  let at = mid + tang * far - n * 0.5 * cellDm;
+  let corner = vec2f(roadField[${FAR_WALL_AT}], roadField[${FAR_WALL_AT + 1}]);
+  let anchor = vec2f(g.fog.w, g.fogTint.a) / ROAD_UNIT;
+  let here = vec3f(at.x + corner.x - anchor.x, y + g.sea / ROAD_UNIT, at.y + corner.y - anchor.y) * ROAD_UNIT;
+  let c = vec3i(floor((here - lv.boxMin) * lv.scale));
+  return any(c < vec3i(0)) || any(c >= vec3i(lv.boxSize)) || kindExactAt(c, level) == 0u;
+}
 fn farWallHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) -> FarWallRes {
-  var res = FarWallRes(t, 0.0, cell, kind, face);
+  var res = FarWallRes(t, 0.0, cell, kind, face, 0.0);
   let stuff = kind & 15u;
   let wallKind = (stuff >= 7u && stuff <= 12u) || stuff == 14u;
   let onSide = face != 0u && face != 3u && face != 4u;
-  let onTop = face == 3u;
+  // (Under a cell of the wall as on top of one: from the street a tower's bands had a row of dark steps along them.)
+  let under = face == 4u;
+  let onTop = face == 3u || under;
   if (level >= 1u && level <= 5u && (kind & 80u) == 0u && wallKind && (onSide || onTop)
       && arrayLength(&roadField) >= ${FAR_WALL_AT + FAR_WALL_WORDS}u && roadField[${FAR_WALL_AT + 2}] == ${FAR_WALL_SIDE}.0) {
     let lv = g.level[level];
@@ -329,6 +422,7 @@ fn farWallHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) 
         var bestWall = 1e9;
         var shiftWall = 0.0;
         var bestWallPast = 0.0;
+        var bestWallOver = 0.0;
         var wonWall = 0u;
         var bestRoof = 1e9;
         var shiftRoof = 0.0;
@@ -376,7 +470,7 @@ fn farWallHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) 
             let pTop = roadField[k + 6u];
             // The top of a cell of the wall itself, below its edge: a floor band's, a sill's. Seen from above, a slanting wall's
             // were a row of steps over every storey. The look goes through the wall's plane, as one that met a cell's side does.
-            let ledge = p.y < pTop - 0.55 * cellDm;
+            let ledge = under || p.y < pTop - 0.55 * cellDm;
             if (wallCrowned(pSlope) && !ledge) { continue; }
             if (p.y > pTop + 1.55 * cellDm || p.y < roadField[k + 5u] + cellDm) { continue; }
             let n = vec2f(roadField[k + 3u], roadField[k + 4u]);
@@ -393,27 +487,34 @@ fn farWallHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) 
             let slide = outHit / toward;
             let ahead = p.xz + rd.xz * slide - pMid;
             let past = max(abs(dot(ahead, tang)) - halfLen - 0.05 * cellDm, 0.0);
-            let cost = abs(slide) + 20.0 * past;
-            if (cost < bestWall) { bestWall = cost; shiftWall = slide; bestWallPast = past; wonWall = k; }
+            let above = select(max(p.y + rd.y * slide - wallHead(k, rd, toward, cellDm), 0.0), 0.0, rd.y <= 0.0 || wallCrowned(pSlope));
+            let cost = abs(slide) + 5.0 * above + select(0.0, 1000.0 + 20.0 * past, past > 0.0);
+            if (cost < bestWall) { bestWall = cost; shiftWall = slide; bestWallPast = past; bestWallOver = above; wonWall = k; }
           } else {
             let n = vec2f(roadField[k + 3u], roadField[k + 4u]);
             let lean = dot(faceN, n);
             let toward = -dot(rd.xz, n);
-            if (toward < 0.015 || lean < 0.01 || lean > 0.9995) { continue; }
+            // (A wall that runs with the cells is as flat as they are, but for lines the page has to draw.)
+            if (toward < 0.015 || lean < 0.01 || (lean > 0.9995 && roadField[k + 8u] == 0.0)) { continue; }
             if (cellY < roadField[k + 5u] - cellDm || cellY > roadField[k + 6u] + cellDm) { continue; }
             let pMid = vec2f(roadField[k], roadField[k + 1u]);
             let away = middle - pMid;
             let out = dot(away, n);
             // Projecting cornices, balconies and bays lie more than a cell out of the plane and keep their own cells.
-            if (out < -1.15 * cellDm || out > 0.65 * cellDm + 0.5 || out + lean * cellDm < -0.55 * cellDm) { continue; }
+            let inside = out < -1.15 * cellDm || out + lean * cellDm < -0.55 * cellDm;
+            if (out > 0.65 * cellDm + 0.5 || out < -3.0 * cellDm) { continue; }
             let halfLen = roadField[k + 2u];
             let tang = vec2f(n.y, -n.x);
             if (abs(dot(away, tang)) > halfLen + 0.75 * cellDm) { continue; }
             let slide = dot(p.xz - pMid, n) / toward;
             let ahead = p.xz + rd.xz * slide - pMid;
             let past = max(abs(dot(ahead, tang)) - halfLen - 0.05 * cellDm, 0.0);
-            let cost = abs(slide) + 20.0 * past;
-            if (cost < bestWall) { bestWall = cost; shiftWall = slide; bestWallPast = past; wonWall = k; }
+            let above = select(max(p.y + rd.y * slide - wallHead(k, rd, toward, cellDm), 0.0), 0.0, rd.y <= 0.0 || wallCrowned(pSlope));
+            // (Deeper in there is only the back of the wall's own head, for a look that came in over it, and at its end the steps of
+            // the wall round the corner: the last cell of this one may be missing.)
+            if (inside && above == 0.0 && (out < -2.0 * cellDm || abs(dot(ahead, tang)) < halfLen - cellDm)) { continue; }
+            let cost = abs(slide) + 5.0 * above + select(0.0, 1000.0 + 20.0 * past, past > 0.0);
+            if (cost < bestWall) { bestWall = cost; shiftWall = slide; bestWallPast = past; bestWallOver = above; wonWall = k; }
           }
         }
         if (wonRoof != 0u && (wonWall == 0u || bestRoof <= bestWall)) {
@@ -426,8 +527,14 @@ fn farWallHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) 
           let packedRoof = -f32(1u + turn + (ny10 << 12u));
           let canSlide = bestRoofPast <= 0.45 * cellDm && abs(shiftRoof) <= 6.0 * cellDm && t + shiftRoof * ROAD_UNIT >= 0.05;
           let newT = select(t, t + shiftRoof * ROAD_UNIT, canSlide);
-          res = FarWallRes(newT, packedRoof, cell, kind, face);
-        } else if (wonWall != 0u && bestWallPast <= 0.35 * cellDm && abs(shiftWall) <= 16.0 * cellDm && t + shiftWall * ROAD_UNIT >= 0.05) {
+          res = FarWallRes(newT, packedRoof, cell, kind, face, 0.0);
+        } else if (wonWall != 0u && !(face == 3u) && (bestWallPast > 0.0 || bestWallOver > 0.0) && abs(shiftWall) <= 64.0 * cellDm
+            && wallEnds(p + rd * shiftWall, wonWall, bestWallPast > 0.0, bestWallOver > 0.0, cellDm, level)) {
+          // It goes past the end of the wall, or over its top: what it met is a corner of a cell that stands out of the wall there,
+          // and a tower's edges were saws against the sky.
+          let rise = select(0.0, (roadField[wonWall + 6u] - p.y) / max(rd.y, 1e-3), bestWallOver > 0.0);
+          res.over = t + max(max(shiftWall, rise), 0.0) * ROAD_UNIT;
+        } else if (wonWall != 0u && bestWallPast <= 0.35 * cellDm && abs(shiftWall) <= select(16.0, 64.0, roadField[wonWall + 8u] > 0.0) * cellDm && t + shiftWall * ROAD_UNIT >= 0.05) {
           let n = vec2f(roadField[wonWall + 3u], roadField[wonWall + 4u]);
           let tang = vec2f(n.y, -n.x);
           let pMid = vec2f(roadField[wonWall], roadField[wonWall + 1u]);
@@ -439,7 +546,7 @@ fn farWallHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) 
           let yCap = select(yCapBase, yCapBase + cellDm, p.y >= yCapBase);
           let domStep = select(vec3i(0, 0, select(-1, 1, n.y < 0.0)), vec3i(select(-1, 1, n.x < 0.0), 0, 0), abs(n.x) >= abs(n.y));
           let boxI = vec3i(lv.boxSize);
-          let onLedge = onTop && p.y < pTop - 0.55 * cellDm;
+          let onLedge = under || (onTop && p.y < pTop - 0.55 * cellDm);
           // (Not the roof of a lower wing against the wall, nor a balcony's floor: those go on outward.)
           let beyond = cell - lv.cells - 2 * domStep;
           if (onLedge && (any(beyond < vec3i(0)) || any(beyond >= boxI) || kindExactAt(beyond, level) != 0u)) { return res; }
@@ -458,7 +565,7 @@ fn farWallHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) 
                 }
                 let liveStuff = live & 15u;
                 if (live != 0u && (live & 80u) == 0u && ((liveStuff >= 7u && liveStuff <= 12u) || liveStuff == 14u || liveStuff == 15u)) {
-                  res = FarWallRes(t + shiftTop * ROAD_UNIT, 0.0, cTop + lv.cells, live, 3u);
+                  res = FarWallRes(t + shiftTop * ROAD_UNIT, 0.0, cTop + lv.cells, live, 3u, 0.0);
                 }
               }
             }
@@ -467,17 +574,29 @@ fn farWallHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) 
             let uQ = dot(qXZ - pMid, tang);
             let inset = min(0.5 * (abs(n.x) + abs(n.y)) * cellDm, halfLen * 0.5);
             let uClamp = clamp(uQ, -(halfLen - inset), halfLen - inset);
-            let barred = pSlope < -3.5 && level >= 2u;
-            let uSeen = select(uClamp, clamp(wallUpright(pSlope, uClamp, n, cellDm), -(halfLen - inset), halfLen - inset), barred);
+            let lined = u32(roadField[wonWall + 8u]);
+            let barred = lined == 0u && pSlope < -3.5 && level >= 2u;
+            var uSeen = select(uClamp, clamp(wallUpright(pSlope, uClamp, n, cellDm), -(halfLen - inset), halfLen - inset), barred);
+            var nextBay = 0.0;
+            if (lined != 0u) {
+              // What is behind the lines: the middle of the bay, where no cell is of an upright. (Where bays are too narrow for one
+              // each in cells of this size some have one that fills them; the next has none.)
+              nextBay = f32(((u32(-pSlope) - 4u) >> 10u) & 511u) * 0.5;
+              let phase = f32(((u32(-pSlope) - 4u) >> 2u) & 255u) / 256.0;
+              if (level >= 3u) { uSeen = clamp((floor(uClamp / nextBay - phase) + 0.5 + phase) * nextBay, -(halfLen - inset), halfLen - inset); }
+            }
             let pullXZ = tang * (uSeen - uQ);
             let yNudge = select(0.0, -0.25 * cellDm * ROAD_UNIT, onTop && !onLedge);
             let qPlane = g.eye + rd * (t + shiftWall * ROAD_UNIT) + vec3f(pullXZ.x * ROAD_UNIT, yNudge, pullXZ.y * ROAD_UNIT);
             var cLocal = vec3i(floor((qPlane - lv.boxMin) * lv.scale));
-            if (all(cLocal >= vec3i(0)) && all(cLocal < boxI)) {
+            // (At the end of the box the wall's own cell may be over it: then it is of what was met.)
+            let outside = any(cLocal < vec3i(0)) || any(cLocal >= boxI);
+            if (outside) { cLocal = cell - lv.cells; }
+            {
               // cLocal holds qPlane: its middle is within 0.707 of a cell of the wall's plane. Where it is air, each step along
               // the dominant axis goes at least as far in, and the first cell met is the wall's own or a window's behind it
               // (three steps reach glass a cell deep at any bearing). A flat roof's edge is one step from its plane.
-              var live = kindExactAt(cLocal, level);
+              var live = select(kindExactAt(cLocal, level), kind, outside);
               var inward = 0.0;
               for (var step = select(3, 1, onTop && !onLedge); step > 0 && live == 0u; step--) {
                 // (Among uprights straight in, by half a cell: a step along the axis is one sideways too, into the pier beside it.)
@@ -486,11 +605,30 @@ fn farWallHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) 
                 if (any(cLocal < vec3i(0)) || any(cLocal >= boxI)) { break; }
                 live = kindExactAt(cLocal, level);
               }
+              if (lined != 0u && level >= 3u && live != 0u) {
+                let kinds = u32(roadField[${FAR_WALL_AT}u + lined]);
+                if ((live & 0xff0fu) == ((kinds & 15u) | (((kinds >> 4u) & 255u) << 8u))) {
+                  let beside = vec3f(tang.x, 0.0, tang.y) * nextBay * ROAD_UNIT * select(1.0, -1.0, uSeen > 0.0);
+                  let c = vec3i(floor((qPlane + beside - vec3f(n.x, 0.0, n.y) * inward - lv.boxMin) * lv.scale));
+                  if (all(c >= vec3i(0)) && all(c < boxI)) {
+                    let other = kindExactAt(c, level);
+                    if ((other & 15u) == 11u) { live = other; cLocal = c; }
+                  }
+                }
+              }
               let liveStuff = live & 15u;
               if (live != 0u && (live & 80u) == 0u && ((liveStuff >= 7u && liveStuff <= 12u) || liveStuff == 14u || liveStuff == 15u)) {
-                let turn = u32(round(atan2(n.x, n.y) * ${(4096 / (2 * Math.PI)).toFixed(6)} + 4096.0)) & 4095u;
-                let wFace = select(face, select(select(6u, 5u, n.y > 0.0), select(2u, 1u, n.x > 0.0), abs(n.x) >= abs(n.y)), onTop);
-                res = FarWallRes(t + shiftWall * ROAD_UNIT, f32(1u + turn + (31u << 12u) + (63u << 17u)), cLocal + lv.cells, live, wFace);
+                let toward = -dot(rd.xz, n);
+                var line = FrontLine(0u, 0.0, 0.0);
+                if (lined != 0u) {
+                  line = frontLine(${FAR_WALL_AT}u + lined, pSlope, roadField[wonWall + 5u], pTop, uQ, qY,
+                    dot(rd.xz, tang) / toward, (t / ROAD_UNIT + shiftWall) * g.pixel, liveStuff == 11u);
+                }
+                let own = select(n, tang * line.side, line.side != 0.0);
+                let turn = u32(round(atan2(own.x, own.y) * ${(4096 / (2 * Math.PI)).toFixed(6)} + 4096.0)) & 4095u;
+                let ownFace = select(select(6u, 5u, own.y > 0.0), select(2u, 1u, own.x > 0.0), abs(own.x) >= abs(own.y));
+                res = FarWallRes(t + (shiftWall - line.out / toward) * ROAD_UNIT, f32(1u + turn + (31u << 12u) + (63u << 17u)), cLocal + lv.cells,
+                  select(live, line.kind, line.kind != 0u), select(face, ownFace, onTop || line.side != 0.0), 0.0);
               }
             }
           }

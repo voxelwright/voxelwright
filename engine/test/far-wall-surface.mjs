@@ -127,13 +127,15 @@ function makeFacadeScene(degrees, level) {
 const shader = /* wgsl */ `
 const ROAD_UNIT = 1.0;
 struct Level { boxMin: vec3f, scale: f32, boxSize: vec3f, pad0: f32, cells: vec3i, pad1: i32 }
-struct G { eye: vec3f, sea: f32, fog: vec4f, fogTint: vec4f, level: array<Level, 6> }
+struct G { eye: vec3f, sea: f32, fog: vec4f, fogTint: vec4f, level: array<Level, 6>, pixel: f32 }
 @group(0) @binding(0) var<uniform> g: G;
 @group(0) @binding(1) var<storage, read> roadField: array<f32>;
 @group(0) @binding(2) var<storage, read> cells: array<u32>;
 @group(0) @binding(3) var<storage, read_write> outs: array<vec4f>;
 struct View { aim: vec4f, right: vec4f, up: vec4f, params: vec4f }
 @group(0) @binding(4) var<uniform> view: View;
+// Where each look goes on from, and the side it goes into the next cell by.
+@group(0) @binding(5) var<storage, read_write> legs: array<vec2f>;
 fn kindExactAt(c: vec3i, L: u32) -> u32 {
   if (any(c < vec3i(0)) || any(c >= vec3i(${NX}, ${NY}, ${NZ}))) { return 0u; }
   return cells[u32(c.x + ${NX} * (c.z + ${NZ} * c.y))];
@@ -148,19 +150,41 @@ ${FAR_WALL_SURFACE}
 @compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) id: vec3u) {
   if (any(id.xy >= vec2u(${RAYS}))) { return; }
   let L = u32(view.params.x);
-  let lv = g.level[L];
   let at = (vec2f(id.xy) + 0.5) / ${RAYS}.0 * 2.0 - 1.0;
   let aimPt = view.aim.xyz + view.right.xyz * (at.x * view.params.y) + view.up.xyz * (at.y * view.params.z);
   let rd = normalize(aimPt - g.eye);
+  let outIdx = (id.x + id.y * ${RAYS}u) * 3u;
+  // As the marcher does (page/march-trace/vis.ts): on from where the wall is no more. (A pass for each time, as the software
+  // renderer takes minutes over one loop round both of these.)
+  let went = legs[outIdx / 3u];
+  let first = view.params.w == 0.0;
+  if (!first && went.x <= 0.0) { return; }
+  let met = lookFrom(rd, select(went.x, 0.0, first), L, select(u32(went.y), 0u, first));
+  let fw = farWallHit(rd, met.t, met.cell, L, met.kind, met.face);
+  // (From the far side of the cell at least, and into the next by the side it is left by.)
+  let lv = g.level[L];
+  let out = ((vec3f(met.cell) + max(sign(rd), vec3f(0.0))) / lv.scale + lv.boxMin - g.eye) / rd;
+  let left = min(out.x, min(out.y, out.z));
+  let side = select(select(select(5u, 6u, rd.z > 0.0), select(3u, 4u, rd.y > 0.0), out.y == left), select(1u, 2u, rd.x > 0.0), out.x == left);
+  legs[outIdx / 3u] = vec2f(select(0.0, max(left, fw.over) + 0.002, fw.over > 0.0), f32(select(side, met.face, fw.over > left)));
+  let raw = select(vec3f(outs[outIdx].w, outs[outIdx + 1u].z, outs[outIdx + 2u].w % 16.0), vec3f(met.t, f32(met.kind), f32(met.face)), first);
+  let nOut = select(unpackFace(fw.face), wallNormal(fw.packed), fw.packed != 0.0);
+  outs[outIdx] = vec4f(rd, raw.x);
+  outs[outIdx + 1u] = vec4f(fw.t, fw.packed, raw.y, f32(fw.kind));
+  outs[outIdx + 2u] = vec4f(nOut, raw.z + f32(fw.face * 16u));
+}
+struct Met { t: f32, cell: vec3i, kind: u32, face: u32 }
+/** The first cell a look meets from \`start\` on in the level-L box [0, boxSize / scale]. */
+fn lookFrom(rd: vec3f, start: f32, L: u32, came: u32) -> Met {
+  let lv = g.level[L];
   let inv = 1.0 / select(rd, vec3f(1e-6), abs(rd) < vec3f(1e-6));
-  // Intersect ray with the level-L box [0, boxSize / scale].
   let bMax = lv.boxSize / lv.scale;
   let tA = (lv.boxMin - g.eye) * inv;
   let tB = (lv.boxMin + bMax - g.eye) * inv;
-  let t0 = max(max(min(tA.x, tB.x), min(tA.y, tB.y)), max(min(tA.z, tB.z), 0.0));
+  let t0 = max(max(min(tA.x, tB.x), min(tA.y, tB.y)), max(min(tA.z, tB.z), start));
   let t1 = min(min(max(tA.x, tB.x), max(tA.y, tB.y)), max(max(tA.z, tB.z), 0.0));
   var t = t0;
-  var face = 0u;
+  var face = came;
   var kind = 0u;
   var c = vec3i(0);
   if (t1 > t0) {
@@ -181,12 +205,7 @@ ${FAR_WALL_SURFACE}
       else { t = side.z; side.z += step.z; c.z += way.z; face = select(5u, 6u, way.z > 0); }
     }
   }
-  let fw = farWallHit(rd, t, c, L, kind, face);
-  let nOut = select(unpackFace(fw.face), wallNormal(fw.packed), fw.packed != 0.0);
-  let outIdx = (id.x + id.y * ${RAYS}u) * 3u;
-  outs[outIdx] = vec4f(rd, t);
-  outs[outIdx + 1u] = vec4f(fw.t, fw.packed, f32(kind), f32(fw.kind));
-  outs[outIdx + 2u] = vec4f(nOut, f32(face + fw.face * 16u));
+  return Met(t, c, kind, face);
 }`
 
 const ROOFING = 14, BRICK = 8
@@ -333,9 +352,10 @@ function makeGableScene(degrees, level) {
 
 /**
  * A tower of ribbon windows seen from well above: concrete bands flush with the wall, glass a cell behind them, and at
- * the foot of the wall a lower wing's roof that runs out from it. Each band has a top of its own, a row of steps.
+ * the foot of the wall a lower wing's roof that runs out from it. Each band has a top of its own, a row of steps; and from
+ * the street (`below`) an underside.
  */
-function makeRibbonScene(degrees, level) {
+function makeRibbonScene(degrees, level, below = false) {
   const s = 1 << level, a = (degrees * Math.PI) / 180
   const n = [Math.sin(a), Math.cos(a)], tang = [n[1], -n[0]]
   const mid = [NX * 0.5 * s + 0.3, NZ * 0.5 * s + 0.7], halfLen = 28 * s, topY = 74 * s, wingY = 20 * s
@@ -353,10 +373,10 @@ function makeRibbonScene(degrees, level) {
     if (kind) cells[ix + NX * (iz + NZ * iy)] = kind
   }
   const bins = FAR_WALL_SIDE * FAR_WALL_SIDE
-  const away = 900 * Math.max(1, s / 4)
-  const cam = aimed([mid[0] + n[0] * away + tang[0] * 0.29 * away, topY + away, mid[1] + n[1] * away + tang[1] * 0.29 * away], [mid[0], 46 * s, mid[1]])
+  const away = below ? 60 * s : 900 * Math.max(1, s / 4)
+  const cam = aimed([mid[0] + n[0] * away + tang[0] * 0.29 * away, below ? 4 * s : topY + away, mid[1] + n[1] * away + tang[1] * 0.29 * away], [mid[0], 46 * s, mid[1]])
   return {
-    kind: 'ribbon', degrees, level, s, scale: 1 / s, n, tang, mid, halfLen, topY, wingY, cells, bins,
+    kind: 'ribbon', degrees, level, below, s, scale: 1 / s, n, tang, mid, halfLen, topY, wingY, cells, bins,
     firstPlane: 4 + bins + 1, binCode: (4 + bins) * FAR_WALL_SLOTS + 1,
     planes: [[mid[0], mid[1], halfLen, n[0], n[1], 0, topY, -1.0]], ...cam, spanU: halfLen * 0.9, spanY: 26 * s,
   }
@@ -389,6 +409,61 @@ function makeUprightScene(degrees, level, bay) {
   }
 }
 
+/**
+ * A front whose thin lines the page draws itself (#2580): fins that stand out before glass, and the frame under each storey's
+ * windows and over it. In these cells there is only what is behind them, a course of concrete at each floor and glass.
+ */
+function makeLinedScene(degrees, level, spanBays, below = false) {
+  const s = 1 << level, a = (degrees * Math.PI) / 180, bay = 80, first = 100, tall = 40, wide = 3, out = 14
+  const n = [Math.sin(a), Math.cos(a)], tang = [n[1], -n[0]]
+  const mid = [NX * 0.5 * s + 0.3, NZ * 0.5 * s + 0.7], halfLen = 30 * s, topY = 74 * s
+  const cells = new Uint32Array(NX * NY * NZ)
+  for (let iy = 0; iy < NY; iy++) for (let iz = 0; iz < NZ; iz++) for (let ix = 0; ix < NX; ix++) {
+    const dx = (ix + 0.5) * s - mid[0], dz = (iz + 0.5) * s - mid[1]
+    const deep = dx * n[0] + dz * n[1], u = dx * tang[0] + dz * tang[1]
+    if (Math.abs(u) > halfLen || (iy + 0.5) * s > topY || deep < -10 * s || deep > 0) continue
+    cells[ix + NX * (iz + NZ * iy)] = deep >= -1.5 * s ? GLASS : ROOM
+  }
+  const bins = FAR_WALL_SIDE * FAR_WALL_SIDE, away = 300 * s, firstPlane = 4 + bins + 1
+  const aim = [mid[0], 46 * s, mid[1]]
+  const cam = aimed([mid[0] + n[0] * away + tang[0] * 0.4 * away, below ? 4 * s : topY + 0.4 * away, mid[1] + n[1] * away + tang[1] * 0.4 * away], aim)
+  // As `Lines::of` and `Bars::told` (core/src/houses/general.rs) pack them: a fin and a frame of concrete, frames 5 cm high.
+  const sill = 20, head = 8, sash = 2
+  const lines = [CONCRETE | CONCRETE << 12, wide | out << 5 | sash << 22, sill | head << 7 | 1 << 17, 0, tall, 0]
+  return {
+    kind: 'lined', degrees, level, below, s, n, tang, mid, halfLen, topY, cells, bins, firstPlane, lines,
+    fin: { bay: bay / 4, phase: first / 256, half: wide / 8, out: out / 4 }, rows: { tall, at: [sill / 4 + sash / 8, tall - head / 4 - sash / 8], half: sash / 8 },
+    binCode: (4 + bins) * FAR_WALL_SLOTS + 1,
+    planes: [[mid[0], mid[1], halfLen, n[0], n[1], 0, topY, -(4 + (2 | first << 2 | bay / 2 << 10 | 1 << 19)), firstPlane + FAR_WALL_PLANE]],
+    ...cam, spanU: Math.min(spanBays * bay / 8, halfLen * 0.8), spanY: Math.min(spanBays * bay / 8, 24 * s),
+  }
+}
+
+/**
+ * The top of a tower and one of its edges against the sky, seen from the street: a turned box of cells, each a row of steps
+ * there. Its four walls are told as planes with a flat top, a metre of parapet over the deck where its cells are fine enough.
+ */
+function makeEdgeScene(degrees, level) {
+  const s = 1 << level, a = (degrees * Math.PI) / 180
+  const n = [Math.sin(a), Math.cos(a)], tang = [n[1], -n[0]]
+  const mid = [NX * 0.5 * s + 0.3, NZ * 0.5 * s + 0.7], half = 28 * s, topY = 60 * s + 0.3 * s, built = topY - (s > 7 ? 10 : 0)
+  const cells = new Uint32Array(NX * NY * NZ)
+  for (let iy = 0; iy < NY; iy++) for (let iz = 0; iz < NZ; iz++) for (let ix = 0; ix < NX; ix++) {
+    const dx = (ix + 0.5) * s - mid[0], dz = (iz + 0.5) * s - mid[1]
+    if (Math.abs(dx * tang[0] + dz * tang[1]) <= half && Math.abs(dx * n[0] + dz * n[1] + half) <= half && (iy + 0.5) * s <= built) cells[ix + NX * (iz + NZ * iy)] = CONCRETE
+  }
+  const middle = [mid[0] - n[0] * half, mid[1] - n[1] * half]
+  const planes = [n, tang, n.map((v) => -v), tang.map((v) => -v)].map((m) => [middle[0] + m[0] * half, middle[1] + m[1] * half, half, m[0], m[1], 0, topY, 0.0])
+  const bins = FAR_WALL_SIDE * FAR_WALL_SIDE, away = 110 * s
+  // The edge where `n` meets `-tang`: from here only the first of the two is seen.
+  const edge = [mid[0] - tang[0] * half, topY - 9 * s, mid[1] - tang[1] * half]
+  const cam = aimed([mid[0] + n[0] * away + tang[0] * 0.1 * away, 2 * s, mid[1] + n[1] * away + tang[1] * 0.1 * away], edge)
+  return {
+    kind: 'edge', degrees, level, s, n, tang, mid, cells, bins, planes, firstPlane: 4 + bins + 4,
+    binCode: (4 + bins) * FAR_WALL_SLOTS + 4, ...cam, spanU: 14 * s, spanY: 14 * s,
+  }
+}
+
 /** A camera at `eye` that looks at `aim`, upright. */
 function aimed(eye, aim) {
   const unit = (v) => v.map((x) => x / Math.hypot(...v))
@@ -397,6 +472,19 @@ function aimed(eye, aim) {
 }
 
 const scenes = [
+  makeLinedScene(30, 1, 4),
+  makeLinedScene(30, 2, 4),
+  makeLinedScene(20, 3, 4),
+  makeLinedScene(45, 4, 4),
+  makeLinedScene(30, 2, 4, true),
+  makeEdgeScene(30, 1),
+  makeEdgeScene(20, 2),
+  makeEdgeScene(45, 2),
+  makeEdgeScene(30, 3),
+  makeEdgeScene(9, 4),
+  makeRibbonScene(30, 2, true),
+  makeRibbonScene(45, 1, true),
+  makeRibbonScene(20, 3, true),
   makeUprightScene(30, 2, 100),
   makeUprightScene(9, 3, 156),
   makeUprightScene(45, 3, 160),
@@ -440,8 +528,9 @@ try {
         device.queue.writeBuffer(b, 0, data)
         return b
       }
-      // Uniform G: eye(4) + fog(4) + fogTint(4) + 6 * Level(12 floats each) = 84 floats
-      const g = new Float32Array(84)
+      // Uniform G: eye(4) + fog(4) + fogTint(4) + 6 * Level(12 floats each) + how wide a pixel is a dm away
+      const g = new Float32Array(88)
+      g[84] = sc.pixel
       g.set(sc.eye, 0)
       for (let L = 0; L < 6; L++) {
         const off = 12 + L * 12
@@ -464,19 +553,27 @@ try {
       const size = rays * rays * 48
       const outBuf = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
       const readBuf = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+      field.set(sc.lines, FAR_WALL_AT + sc.firstPlane + sc.planes.length * sc.planeStride)
       const bufs = [
         make(g, GPUBufferUsage.UNIFORM),
         make(field, GPUBufferUsage.STORAGE),
         make(new Uint32Array(sc.cells), GPUBufferUsage.STORAGE),
         outBuf,
         make(view, GPUBufferUsage.UNIFORM),
+        make(new Float32Array(rays * rays * 2), GPUBufferUsage.STORAGE),
       ]
+      const group = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: bufs.map((buffer, binding) => ({ binding, resource: { buffer } })) })
+      for (let leg = 0; leg < 8; leg++) {
+        device.queue.writeBuffer(bufs[4], 60, new Float32Array([leg]))
+        const enc = device.createCommandEncoder()
+        const pass = enc.beginComputePass()
+        pass.setPipeline(pipeline)
+        pass.setBindGroup(0, group)
+        pass.dispatchWorkgroups(Math.ceil(rays / 8), Math.ceil(rays / 8))
+        pass.end()
+        device.queue.submit([enc.finish()])
+      }
       const enc = device.createCommandEncoder()
-      const pass = enc.beginComputePass()
-      pass.setPipeline(pipeline)
-      pass.setBindGroup(0, device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: bufs.map((buffer, binding) => ({ binding, resource: { buffer } })) }))
-      pass.dispatchWorkgroups(Math.ceil(rays / 8), Math.ceil(rays / 8))
-      pass.end()
       enc.copyBufferToBuffer(outBuf, 0, readBuf, 0, size)
       device.queue.submit([enc.finish()])
       await readBuf.mapAsync(GPUMapMode.READ)
@@ -489,7 +586,8 @@ try {
         eye: sc.eye, aim: sc.aim, camRight: sc.camRight, camUp: sc.camUp, level: sc.level, spanU: sc.spanU, spanY: sc.spanY,
         nx: NX, ny: NY, nz: NZ, cells: Array.from(sc.cells),
         bins: sc.bins, firstPlane: sc.firstPlane, binCode: sc.binCode,
-        planes: sc.planes ?? [sc.planeData], planeStride: FAR_WALL_PLANE,
+        planes: sc.planes ?? [sc.planeData], planeStride: FAR_WALL_PLANE, lines: sc.lines ?? [],
+        pixel: 2 * sc.spanU / RAYS / Math.hypot(...sc.aim.map((v, i) => v - sc.eye[i])),
       },
     })
     results.push([sc, out])
@@ -561,10 +659,75 @@ for (const [sc, out] of results) {
     check(wrong <= 0.004 * rays, `${tag}: every fin is as wide as near by, and whole (${wrong}/${rays} looks see the wrong side of an edge)`)
     continue
   }
+  if (sc.kind === 'lined') {
+    // What is met first along each look is worked out from the front itself: a fin by its front or its side, or the wall behind.
+    const tag = `${sc.degrees} deg front of 8 cm fins at L${sc.level}${sc.below ? ' from the street' : ''}`
+    const { bay, phase, half, out: deep } = sc.fin
+    let rays = 0, fins = 0, frames = 0, rawLines = 0, wrong = 0, far = 0
+    for (let i = 0; i < RAYS * RAYS; i++) {
+      const [rx, ry, rz, , t2, , rawKind, afterKind] = out.slice(i * 12, i * 12 + 8)
+      if (!rawKind) continue
+      const into = -(rx * sc.n[0] + rz * sc.n[1]), along = rx * sc.tang[0] + rz * sc.tang[1]
+      const from = (sc.eye[0] - sc.mid[0]) * sc.n[0] + (sc.eye[2] - sc.mid[1]) * sc.n[1], side = (sc.eye[0] - sc.mid[0]) * sc.tang[0] + (sc.eye[2] - sc.mid[1]) * sc.tang[1]
+      const wall = from / into, u = side + along * wall, y = sc.eye[1] + ry * wall
+      if (Math.abs(u) > sc.halfLen - 4 * sc.s - deep || y > sc.topY - 2 * sc.rows.tall || y < 5 * sc.s) continue
+      let met = wall, near = 1e9
+      for (let k = Math.floor((u - 2 * deep) / bay - phase) - 1; k <= Math.ceil((u + 2 * deep) / bay - phase) + 1; k++) {
+        const mid = (k + phase) * bay, ends = [mid - half, mid + half].map((e) => (e - side) / along).sort((a, b) => a - b)
+        const enter = Math.max((from - deep) / into, ends[0]), leave = Math.min(wall, ends[1])
+        if (enter < leave) met = Math.min(met, enter)
+        near = Math.min(near, Math.abs(enter - leave) * Math.abs(along))
+      }
+      const up = (y / sc.rows.tall % 1) * sc.rows.tall, row = Math.min(...sc.rows.at.map((at) => Math.abs(up - at))) - sc.rows.half
+      // (An edge itself is not asked.)
+      if (near < 0.08 || Math.abs(row) < 0.08) continue
+      rays++
+      const fin = met < wall, frame = !fin && row < 0
+      if (fin) fins++
+      if (frame) frames++
+      if (rawKind === CONCRETE) rawLines++
+      if (afterKind !== (fin || frame ? CONCRETE : GLASS)) wrong++
+      else if (Math.abs(t2 - met) > 0.05) far++
+    }
+    check(rays > 5000 && fins > 150 && fins + frames > 400 && rawLines === 0, `${tag}: its cells have none of its lines (${rawLines}), and ${(100 * (fins + frames) / rays).toFixed(1)}% of what is seen of it is fins and frames`)
+    check(wrong <= 0.004 * rays, `${tag}: each is drawn where it stands and as wide as it is (${wrong}/${rays} looks see something else)`)
+    check(far === 0, `${tag}: and as far off as it is (${far}/${rays} are not)`)
+    continue
+  }
+  if (sc.kind === 'edge') {
+    // The outline is the last row, and the last column, in which something is met. Its steps are told by how far it is off a
+    // straight line through its ends (rows and columns of looks; a cell is `RAYS / 28` of them).
+    const tag = `${sc.degrees} deg tower against the sky at L${sc.level}`
+    const cell = RAYS / 28
+    const saw = (word) => {
+      const met = (x, y) => out[(x + y * RAYS) * 12 + word] !== 0
+      const off = (line) => {
+        const at = line.map((v, i) => [i, v]).filter(([, v]) => v !== null), k = at.length
+        const mean = at.reduce(([a, b], [i, v]) => [a + i / k, b + v / k], [0, 0])
+        const slope = at.reduce((sum, [i, v]) => sum + (i - mean[0]) * (v - mean[1]), 0) / at.reduce((sum, [i]) => sum + (i - mean[0]) ** 2, 0)
+        return k < RAYS / 4 ? NaN : Math.max(...at.map(([i, v]) => Math.abs(v - mean[1] - slope * (i - mean[0]))))
+      }
+      const span = [...Array(RAYS).keys()]
+      const top = span.map((x) => { const y = span.findLastIndex((y) => met(x, y)); return y < 0 ? null : y })
+      const highest = Math.min(...top.filter((v) => v !== null && v > RAYS / 2))
+      // (Of the wall well under its top, and of the top well within the wall.)
+      const end = span.map((y) => { const x = span.findIndex((x) => met(x, y)); return y > highest - 2 * cell || x < 0 ? null : x })
+      const last = Math.max(...end.filter((v) => v !== null))
+      const holes = span.reduce((sum, x) => sum + (x > last + cell ? span.filter((y) => y < top[x] && !met(x, y)).length : 0), 0)
+      return { top: off(top.map((v, x) => (x > last + 2 * cell ? v : null))), end: off(end), holes }
+    }
+    const raw = saw(6), after = saw(7)
+    let kept = 0
+    for (let i = 0; i < RAYS * RAYS; i++) if (out[i * 12 + 7] && !out[i * 12 + 5]) kept++
+    check(raw.top > 0.2 * cell, `${tag}: as cells its top is ${(raw.top / cell).toFixed(2)} of a cell off a straight line`)
+    check(after.top <= 1 && after.end <= 1, `${tag}: its top and its edge are straight (${after.top.toFixed(2)} and ${after.end.toFixed(2)} looks off, of ${cell.toFixed(1)} to a cell)`)
+    check(after.holes === 0 && kept === 0, `${tag}: with no hole in the wall (${after.holes}) nor a cell left standing out of it (${kept})`)
+    continue
+  }
   if (sc.kind === 'ribbon') {
     // What a look sees of such a wall is told by where it goes through the wall's plane, by its height alone: a band, or
     // the glass between two. (Half a cell each side of a band's edge is not asked: the cells there are cut either way.)
-    const tag = `${sc.degrees} deg ribbon windows from above at L${sc.level}`
+    const tag = `${sc.degrees} deg ribbon windows from ${sc.below ? 'the street' : 'above'} at L${sc.level}`
     let rays = 0, rawWrong = 0, wrong = 0, wing = 0, wingLost = 0
     for (let i = 0; i < RAYS * RAYS; i++) {
       const [rx, ry, rz, t, t2, , rawKind, afterKind, , , , facePack] = out.slice(i * 12, i * 12 + 12)
@@ -584,11 +747,11 @@ for (const [sc, out] of results) {
       rays++
       const want = at < 3 ? CONCRETE : GLASS
       if (rawKind !== want) rawWrong++
-      if (afterKind !== want || Math.floor(facePack / 16) === 3) wrong++
+      if (afterKind !== want || [3, 4].includes(Math.floor(facePack / 16))) wrong++
     }
-    check(rays > 5000 && rawWrong > 0.03 * rays, `${tag}: as cells ${(100 * rawWrong / rays).toFixed(1)}% of the wall is the wrong side of a band's edge`)
+    check(rays > 5000 && rawWrong > (sc.below ? 0.008 : 0.03) * rays, `${tag}: as cells ${(100 * rawWrong / rays).toFixed(1)}% of the wall is the wrong side of a band's edge`)
     check(wrong <= 0.002 * rays, `${tag}: every band is straight (${wrong}/${rays} looks see a step's top or the wrong side of an edge)`)
-    check(wing > 200 && wingLost === 0, `${tag}: a lower wing's roof keeps its cells up to the wall (${wingLost}/${wing} lost)`)
+    if (!sc.below) check(wing > 200 && wingLost === 0, `${tag}: a lower wing's roof keeps its cells up to the wall (${wingLost}/${wing} lost)`)
     continue
   }
   if (sc.kind === 'gable') {

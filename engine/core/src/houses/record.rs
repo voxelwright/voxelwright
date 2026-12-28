@@ -11,7 +11,7 @@
 //! ```
 //! Sides are front, left, right, back; their heights run with `a` (front and back) or `o` (left and right).
 
-use super::form::{self, Form};
+use super::form::{self, FarWall, Form};
 use std::sync::Arc;
 
 /// Heights told along each side.
@@ -2094,13 +2094,8 @@ pub(crate) fn raw_lot_lines(
     out
 }
 
-/// Emits outer wall planes and pitched roof slope planes
-/// `(mid_x, mid_z, half_len, outward_normal, y0_dm, y1_dm, slope_or_flag)` in 10 cm world cells
-/// relative to `field_corner` in XZ directly from raw `HSE1` + `HSX` + `HSV1` bytes (zero heap allocations, no house build).
-/// - `slope_or_flag == 0.0`: vertical wall with a clean flat parapet ending at exact `y1_dm`.
-/// - `slope_or_flag == -1.0`: vertical wall ending in a gable, pitched eave, projecting cornice, or stepped/shaped parapet.
-/// - `slope_or_flag > 0.0`: pitched roof slope rising inward from `y0_dm` at the eave to `y1_dm` at slope `dy/d_in`
-///   (`+100.0` offset tags terracotta brick tile eaves vs `ROOFING` slates/shingles).
+/// Emits outer wall planes and pitched roof slope planes in 10 cm world cells relative to `field_corner` in XZ directly from raw
+/// `HSE1` + `HSX` + `HSV1` bytes (zero heap allocations, no house build).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn raw_far_walls(
     rec: &[u8; HOUSE_BYTES],
@@ -2112,7 +2107,7 @@ pub(crate) fn raw_far_walls(
     field_corner: [i32; 2],
     min_len: f32,
     bars: Option<&super::general::Bars>,
-    mut emit: impl FnMut(f32, f32, f32, [f32; 2], f32, f32, f32),
+    mut emit: impl FnMut(FarWall),
 ) {
     let corner = raw_corner(rec);
     let turn = raw_turn(rec);
@@ -2188,9 +2183,9 @@ pub(crate) fn raw_far_walls(
         for (len, ma, mo, n) in sides {
             if len < min_len { continue; }
             let (mx, mz) = at(ma, mo);
-            emit(mx, mz, len * 0.5, n, base, top_dm, flag);
+            emit(FarWall::new(mx, mz, len * 0.5, n, base, top_dm, flag));
             if let Some((slope, hip_h)) = hip {
-                emit(mx, mz, len * 0.5, n, top_dm, top_dm + hip_h, slope);
+                emit(FarWall::new(mx, mz, len * 0.5, n, top_dm, top_dm + hip_h, slope));
             }
         }
         return;
@@ -2286,9 +2281,9 @@ pub(crate) fn raw_far_walls(
         let o_mid = (deep - 3.0) * 0.5;
         let o_half = (deep + 3.0) * 0.5;
         let (lx, lz) = at(0.0, o_mid);
-        emit(lx, lz, o_half, [-along[0], -along[1]], eave_y, ridge_y, (ridge_y - eave_y) / run_l);
+        emit(FarWall::new(lx, lz, o_half, [-along[0], -along[1]], eave_y, ridge_y, (ridge_y - eave_y) / run_l));
         let (rx, rz) = at(wide, o_mid);
-        emit(rx, rz, o_half, along, eave_y, ridge_y, (ridge_y - eave_y) / run_r);
+        emit(FarWall::new(rx, rz, o_half, along, eave_y, ridge_y, (ridge_y - eave_y) / run_r));
         Some(foot as f32 + ridge_q as f32 * 0.25)
     } else if crown == RoofCrown::GablePeak {
         let peak_q = (i32::from(site.width) * 2 / 5).clamp(72, 120);
@@ -2300,9 +2295,9 @@ pub(crate) fn raw_far_walls(
         let o_mid = (deep - 2.0) * 0.5;
         let o_half = (deep + 5.0) * 0.5;
         let (lx, lz) = at(-2.0, o_mid);
-        emit(lx, lz, o_half, [-along[0], -along[1]], eave_y, ridge_y, slope);
+        emit(FarWall::new(lx, lz, o_half, [-along[0], -along[1]], eave_y, ridge_y, slope));
         let (rx, rz) = at(wide + 2.0, o_mid);
-        emit(rx, rz, o_half, along, eave_y, ridge_y, slope);
+        emit(FarWall::new(rx, rz, o_half, along, eave_y, ridge_y, slope));
         Some(ridge_y)
     } else {
         None
@@ -2330,17 +2325,17 @@ pub(crate) fn raw_far_walls(
         }
     };
 
-    let emit_street_skirt = |emit: &mut dyn FnMut(f32, f32, f32, [f32; 2], f32, f32, f32), mx: f32, mz: f32, half: f32, n: [f32; 2]| {
+    let emit_street_skirt = |emit: &mut dyn FnMut(FarWall), mx: f32, mz: f32, half: f32, n: [f32; 2]| {
         if crown == RoofCrown::Mansard {
             // `fittings::mansard_roof`: `o = -6..22 q`, `y = roof + 6 .. roof + 66 q`.
             let ex = mx + n[0] * 1.5;
             let ez = mz + n[1] * 1.5;
-            emit(ex, ez, half, n, roof_dm + 1.5, roof_dm + 16.5, 60.0 / 28.0);
+            emit(FarWall::new(ex, ez, half, n, roof_dm + 1.5, roof_dm + 16.5, 60.0 / 28.0));
         } else if crown == RoofCrown::TileEave {
             // `fittings::tile_eave`: `o = -16..4 q`, `y = top - 14 .. top + 6 q`, material = BRICK (+100 tag).
             let ex = mx + n[0] * 4.0;
             let ez = mz + n[1] * 4.0;
-            emit(ex, ez, half, n, top_dm - 3.5, top_dm + 1.5, 101.0);
+            emit(FarWall::new(ex, ez, half, n, top_dm - 3.5, top_dm + 1.5, 101.0));
         }
     };
 
@@ -2350,13 +2345,13 @@ pub(crate) fn raw_far_walls(
             let (fx, fz) = at(hw, 0.0);
             let n_f = [-back[0], -back[1]];
             let ty = gable_ridge_dm.unwrap_or(top_dm);
-            emit(fx, fz, hw, n_f, base, ty, side_wall_flag(FRONT));
+            emit(FarWall::new(fx, fz, hw, n_f, base, ty, side_wall_flag(FRONT)));
             emit_street_skirt(&mut emit, fx, fz, hw, n_f);
         }
         if !site.extras.seam_on(BACK) {
             let (bx, bz) = at(hw, deep);
             let ty = gable_ridge_dm.unwrap_or(top_dm);
-            emit(bx, bz, hw, back, base, ty, side_wall_flag(BACK));
+            emit(FarWall::new(bx, bz, hw, back, base, ty, side_wall_flag(BACK)));
             if site.on_street(BACK) {
                 emit_street_skirt(&mut emit, bx, bz, hw, back);
             }
@@ -2368,7 +2363,7 @@ pub(crate) fn raw_far_walls(
             let (lx, lz) = at(0.0, hd);
             let n_l = [-along[0], -along[1]];
             let ty = if gable_ridge_dm.is_some() { roof_dm + 1.0 } else { top_dm };
-            emit(lx, lz, hd, n_l, base, ty, side_wall_flag(LEFT));
+            emit(FarWall::new(lx, lz, hd, n_l, base, ty, side_wall_flag(LEFT)));
             if site.on_street(LEFT) {
                 emit_street_skirt(&mut emit, lx, lz, hd, n_l);
             }
@@ -2376,7 +2371,7 @@ pub(crate) fn raw_far_walls(
         if !site.extras.seam_on(RIGHT) {
             let (rx, rz) = at(wide, hd);
             let ty = if gable_ridge_dm.is_some() { roof_dm + 1.0 } else { top_dm };
-            emit(rx, rz, hd, along, base, ty, side_wall_flag(RIGHT));
+            emit(FarWall::new(rx, rz, hd, along, base, ty, side_wall_flag(RIGHT)));
             if site.on_street(RIGHT) {
                 emit_street_skirt(&mut emit, rx, rz, hd, along);
             }

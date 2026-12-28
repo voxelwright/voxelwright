@@ -2,6 +2,7 @@
 //! bearing but the grid's is a flight of 10 cm steps. The primary pass still
 //! finds the cell, so holes, openings and collision stay the tree's own, and
 //! then draws an intact outermost cell on the plane it was cut from.
+use crate::houses::{FarWall, LINES};
 use super::{RoofEdge, STATE, landmark_near, landmark_on_wall, street_faces, with_hero_index};
 use std::cell::RefCell;
 
@@ -22,34 +23,20 @@ pub const GRID: usize = 12;
 const GRIDS: usize = 1024;
 
 /// Far-wall + roof field for levels 1..5 (#2580): 64 cells (6.4 m) a bin, 160 bins a side, as far as the city is cells at
-/// all (512 m each way), 8 words a plane.
+/// all (512 m each way), 9 words a plane, and before the planes the lines of the fronts that have some (`houses::general::Lines`).
 /// The page's shader shares these constants (`wall-surface.ts`); `engine/test/style-c-finish.mjs` holds them together.
 pub const FAR_BIN: i32 = 64;
 pub const FAR_SIDE: i32 = 160;
-pub const FAR_PLANE: usize = 8;
+pub const FAR_PLANE: usize = 9;
 const FAR_SLOTS: usize = 32;
 /// (A bin's list is packed as an f32, exact to 524,288 words.)
-pub const FAR_CAPACITY: usize = 262144;
+pub const FAR_CAPACITY: usize = 294912;
 const FAR_REACH: i32 = FAR_BIN * FAR_SIDE / 2;
 /// Skip short trim facets under 1.5 m (15 cells).
 const FAR_MIN_LEN: f32 = 15.0;
 
-/// One far outer wall or pitched roof slope.
-/// - `slope == 0.0`: vertical wall with a clean flat parapet ending at exact `top` (`x, z` = midpoint, `n` = outward).
-/// - `slope == -1.0`: vertical wall ending in a gable, pitched eave, projecting cornice, or stepped/shaped parapet.
-/// - `slope <= -4.0`: either of these, with where its uprights stand (`houses::general::Bars::code`).
-/// - `slope > 0.0`: pitched roof slope rising inward from `base` (eave Y) to `top` (ridge Y) at `dy / d_in = slope`
-///   (`+100.0` offset tags terracotta brick tile eaves vs `ROOFING` slates/shingles).
-#[derive(Clone, Copy, Debug)]
-struct FarPlane {
-    x: f32,
-    z: f32,
-    half: f32,
-    n: [f32; 2],
-    base: f32,
-    top: f32,
-    slope: f32,
-}
+/// One far outer wall or pitched roof slope: `x` and `z` from the field's corner.
+type FarPlane = FarWall;
 
 #[derive(Default)]
 struct FarScratch {
@@ -59,7 +46,9 @@ struct FarScratch {
     counts: Vec<u16>,
     offsets: Vec<u32>,
     pairs: Vec<(u16, u16)>,
-    kept: Vec<FarPlane>,
+    kept: Vec<(FarPlane, u32)>,
+    /// The lines of the fronts kept, a building's once.
+    lines: Vec<[f32; LINES]>,
 }
 
 /// One wall. `x` and `z` are its middle from the field's corner, `n` faces out.
@@ -353,10 +342,9 @@ fn gather_far(x: i32, z: i32, ids: &mut Vec<u32>, planes: &mut Vec<FarPlane>) {
     with_hero_index(|all, idx| {
         idx.collect_house_ids_in_box_fast(all, x - FAR_REACH, z - FAR_REACH, x + FAR_REACH, z + FAR_REACH, ids);
     });
-    crate::landmarks::for_each_house_far_walls(ids, corner, FAR_MIN_LEN, |px, pz, half, n, base, top, slope| {
-        let p = FarPlane { x: px, z: pz, half, n, base, top, slope };
-        let pad = half + slope_run(&p) + 18.0;
-        if px + pad < 0.0 || pz + pad < 0.0 || px - pad > span || pz - pad > span {
+    crate::landmarks::for_each_house_far_walls(ids, corner, FAR_MIN_LEN, |p| {
+        let pad = p.half + slope_run(&p) + 18.0;
+        if p.x + pad < 0.0 || p.z + pad < 0.0 || p.x - pad > span || p.z - pad > span {
             return;
         }
         planes.push(p);
@@ -371,6 +359,7 @@ fn pack_far(x: i32, z: i32, scratch: &mut FarScratch, out: &mut Vec<f32>) {
     scratch.offsets.resize(cells, 0);
     scratch.pairs.clear();
     scratch.kept.clear();
+    scratch.lines.clear();
     scratch.order.clear();
     scratch.order.reserve(planes.len());
     let reach_f = FAR_REACH as f32;
@@ -396,9 +385,20 @@ fn pack_far(x: i32, z: i32, scratch: &mut FarScratch, out: &mut Vec<f32>) {
         if uses == 0 {
             continue;
         }
-        if words + uses + FAR_PLANE > FAR_CAPACITY {
+        // (A building's walls lie near each other: its lines are looked for among the last told, or told again.)
+        let told = p.lines.map(|l| scratch.lines.iter().rev().take(32).position(|t| *t == l).map(|back| scratch.lines.len() - 1 - back));
+        if words + uses + FAR_PLANE + LINES > FAR_CAPACITY {
             break;
         }
+        let lines = match (told, p.lines) {
+            (Some(Some(at)), _) => at as u32 + 1,
+            (Some(None), Some(l)) => {
+                scratch.lines.push(l);
+                words += LINES;
+                scratch.lines.len() as u32
+            }
+            _ => 0,
+        };
         let id = scratch.kept.len() as u16;
         bins_far(&p, |k| {
             if scratch.counts[k] < max_bin {
@@ -408,7 +408,7 @@ fn pack_far(x: i32, z: i32, scratch: &mut FarScratch, out: &mut Vec<f32>) {
             }
         });
         words += FAR_PLANE;
-        scratch.kept.push(p);
+        scratch.kept.push((p, lines));
     }
 
     let first_plane = words - scratch.kept.len() * FAR_PLANE;
@@ -431,8 +431,13 @@ fn pack_far(x: i32, z: i32, scratch: &mut FarScratch, out: &mut Vec<f32>) {
         out[dst] = f32::from(id);
         scratch.offsets[usize::from(bin)] = (dst + 1) as u32;
     }
+    // (Where a front's lines are is told from the start of the field: 0 for none.)
+    let first_lines = first_plane - scratch.lines.len() * LINES;
+    for (to, l) in out[first_lines..].chunks_exact_mut(LINES).zip(&scratch.lines) {
+        to.copy_from_slice(l);
+    }
     let mut pw = first_plane;
-    for p in &scratch.kept {
+    for (p, lines) in &scratch.kept {
         out[pw] = p.x;
         out[pw + 1] = p.z;
         out[pw + 2] = p.half;
@@ -441,6 +446,7 @@ fn pack_far(x: i32, z: i32, scratch: &mut FarScratch, out: &mut Vec<f32>) {
         out[pw + 5] = p.base;
         out[pw + 6] = p.top;
         out[pw + 7] = p.slope;
+        out[pw + 8] = if *lines > 0 { (first_lines + (*lines as usize - 1) * LINES) as f32 } else { 0.0 };
         pw += FAR_PLANE;
     }
 }
@@ -510,7 +516,7 @@ mod tests {
 
     fn far_wall(x: f32, z: f32, half: f32, degrees: f32) -> FarPlane {
         let (s, c) = degrees.to_radians().sin_cos();
-        FarPlane { x, z, half, n: [s, c], base: 0.0, top: 240.0, slope: 0.0 }
+        FarPlane::new(x, z, half, [s, c], 0.0, 240.0, 0.0)
     }
 
     fn far_at(field: &[f32], x: f32, z: f32) -> Vec<[f32; FAR_PLANE]> {
@@ -521,7 +527,7 @@ mod tests {
             .iter()
             .map(|&i| {
                 let k = first_plane + i as usize * FAR_PLANE;
-                [field[k], field[k + 1], field[k + 2], field[k + 3], field[k + 4], field[k + 5], field[k + 6], field[k + 7]]
+                std::array::from_fn(|w| field[k + w])
             })
             .collect()
     }
@@ -638,7 +644,7 @@ mod tests {
                 field_corner,
                 FAR_MIN_LEN,
                 None,
-                |x, z, half, n, base, top, slope| raw_planes.push(FarPlane { x, z, half, n, base, top, slope }),
+                |p| raw_planes.push(p),
             );
         }
 
@@ -699,7 +705,7 @@ mod tests {
         assert_eq!(store.total_builds(), 0);
         let ids: Vec<u32> = (0..sites.len() as u32).map(|i| crate::landmarks::HOUSES + i).collect();
         let mut count = 0usize;
-        store.for_each_far_walls(&ids, field_corner, FAR_MIN_LEN, |_, _, _, _, _, _, _| count += 1);
+        store.for_each_far_walls(&ids, field_corner, FAR_MIN_LEN, |_| count += 1);
         assert_eq!(count, raw_planes.len());
         assert_eq!(store.total_builds(), 0, "far wall extraction must never build any house");
     }
@@ -743,7 +749,7 @@ mod tests {
             let mut out = Vec::new();
             crate::houses::record::raw_far_walls(
                 raw.record(i).unwrap(), raw.hsx_body(), raw.hsx_stride, i, raw.hsv_section(), raw.form_offset(i),
-                fc, FAR_MIN_LEN, None, |x, z, half, n, base, top, slope| out.push(FarPlane { x, z, half, n, base, top, slope }),
+                fc, FAR_MIN_LEN, None, |p| out.push(p),
             );
             out
         };

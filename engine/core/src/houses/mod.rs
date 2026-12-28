@@ -40,6 +40,8 @@ mod yards;
 
 pub use choices::HouseChoices;
 pub(crate) use modern_flat::fits_measured_gable;
+pub(crate) use form::FarWall;
+pub(crate) use general::LINES;
 pub use form::{Corner, Form, Look, Ring, Use, Volume, decode_prefix as decode_forms, encode as encode_forms};
 pub use record::{
     BayExtra, BayOverride, Cladding, EntryStyle, GroundPattern, HouseExtras, HouseStyle, HouseTrade, RoofExtra, RoofOverride, SideGround, Site,

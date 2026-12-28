@@ -579,8 +579,9 @@ fn a_skin_of_glass_shows_its_storeys_from_afar() {
             let want = ((n as f32 * s) / 4.0) as usize - 1;
             assert!(bands.iter().all(|&b| b >= want), "variant {variant} in cells of {s}: {bands:?} bands where {want} storeys are");
             assert!(uprights * 3 <= across, "variant {variant} in cells of {s}: {uprights} of {across} columns are uprights");
-            if s == 0.4 || s == 0.8 {
-                assert!(uprights > 0 || variant == 3, "variant {variant} in cells of {s} has no uprights");
+            // (Its thin uprights are the page's to draw there: `the_page_draws_the_lines_of_a_front_where_they_stand`.)
+            if s == 0.4 {
+                assert_eq!(uprights, 0, "variant {variant} in cells of {s} has uprights a whole cell wide");
             }
         }
     }
@@ -659,6 +660,57 @@ fn the_page_knows_where_the_uprights_of_a_front_stand() {
         told += 1;
     }
     assert!(told >= 10, "{told} fronts looked at");
+}
+
+/// A fin of 8 cm is 20 cm wide in cells of 20 and gone in cells of 40: a tower's front changed at every step away from it. The page
+/// draws such lines itself, at any distance, and draws them where near by they are cells: fins, posts, and the frames of windows.
+#[test]
+fn the_page_draws_the_lines_of_a_front_where_they_stand() {
+    let (mut fins, mut frames) = (0, 0);
+    for (style, variant, site) in blocks() {
+        let d = towers::design(&site, &site.form.as_ref().unwrap().look);
+        let h = make(&site);
+        let bars = general::Bars::of(&site).expect("a tower of rooms has a rhythm");
+        let lines = bars.told(0);
+        assert_eq!(lines.is_some(), d.lined(), "{style:?} {variant}");
+        let Some([kinds, shape, storey, first, tall, _]) = lines else { continue };
+        assert!([kinds, shape, storey].iter().all(|v| v.trunc() == *v && *v < 16_777_216.0), "{style:?} {variant}: no whole numbers an f32 holds");
+        let [kinds, shape, storey] = [kinds, shape, storey].map(|v| v as u32);
+        let kind_of = |v: u32| ((v & 15) | (v >> 4 & 255) << 8) as Kind;
+        let (post, bar) = (kind_of(kinds & 4095), kind_of(kinds >> 12));
+        let bays = -bars.code([0.0, 0.0], [1400.0, 0.0], false).unwrap() as u32 - 4;
+        let (phase, bay) = ((bays >> 2 & 255) as f32 / 256.0, (bays >> 10 & 511) as f32 * 2.0);
+        // The first cell met by a look straight at the front (quarter cells along, metres up).
+        let seen = |t: f32, y: f32| (-24..12).map(|o| (o as f32 + 0.5) / Q).find_map(|o| {
+            Some(h.kind_at((t / Q + h.origin[0], o + h.origin[1]), y, 0.025)).filter(|k| *k != 0).map(|k| (k, o * Q))
+        });
+        let (wide, out) = ((shape & 31) as f32, (shape >> 5 & 31) as f32);
+        let floor = (first + tall * 14.0) * 0.1;
+        for k in -8..8 {
+            let mid = 700.0 - (phase + k as f32) * bay;
+            if !(60.0..1340.0).contains(&mid) { continue; }
+            if wide > 0.0 {
+                let (k, o) = seen(mid, floor + 1.7).expect("a front");
+                assert_eq!((k, (o + out).abs() <= 1.0), (post, true), "{style:?} {variant}: a fin {out} out is {k:#x} at {o}");
+                for side in [-1.0, 1.0] {
+                    assert!(seen(mid + side * (wide * 0.5 + 1.0), floor + 1.7).is_none_or(|(_, o)| o > 1.0 - out), "{style:?} {variant}: a fin wider than {wide}");
+                }
+                fins += 1;
+            }
+            if storey & 1 << 17 != 0 {
+                // Under the window's glass and over it, a quarter of the way to the first bar.
+                let (sill, head, sash) = ((storey & 127) as f32, (storey >> 7 & 127) as f32, (shape >> 22 & 3) as f32);
+                let (pier, count) = ((shape >> 16 & 63) as f32, (shape >> 10 & 7) as f32);
+                let at = mid - pier * 0.5 - (bay - pier) / (count + 1.0) * 0.5;
+                for y in [sill + sash * 0.5, tall * 4.0 - head - sash * 0.5] {
+                    let (k, _) = seen(at, floor + y / Q).expect("a front");
+                    assert_eq!(k, bar, "{style:?} {variant}: no frame {y} over a floor");
+                    frames += 1;
+                }
+            }
+        }
+    }
+    assert!(fins > 20 && frames > 20, "{fins} fins and {frames} frames looked at");
 }
 
 /// The dark behind the windows went 3 m into a building, and through the first upright round the corner: of the fin next to a

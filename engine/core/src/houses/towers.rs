@@ -133,6 +133,18 @@ pub struct Design {
     pub tank: bool,
 }
 
+impl Design {
+    /// Whether what is thin on its fronts is drawn by the page from 50 m on, line by line, and is not in the world's cells there
+    /// (`general::Lines`): fins of steel and the bars of a wall of glass are thinner than a cell of any of them.
+    pub fn lined(&self) -> bool {
+        let g = &self.shaft;
+        let fins = g.fin.is_some_and(|(w, out, k)| w < 32 && out < 32 && (k == self.body || g.pier <= 4));
+        let same = |t: &Grid| t.fin == g.fin && (t.fin.is_some() || t.pier.abs_diff(g.pier) <= 2);
+        (fins || g.fin.is_none() && g.pier <= 10) && g.pier < 64 && g.lights == 1 && g.balcony.is_none() && g.oriel.is_none() && !self.tank
+            && (self.base_storeys == 0 || same(&self.base_grid)) && (self.top_storeys == 0 || same(&self.top_grid))
+    }
+}
+
 /// Whether a works is a tank: low, and as good as round. (The digesters of Bayview were round sheds with sash windows.)
 fn is_tank(form: &super::Form) -> bool {
     let Some(ring) = form.rings.first().filter(|r| r.loops.len() == 1) else { return false };

@@ -408,6 +408,9 @@ var<private> flatRefinedReq: u32 = 0u;
 var<private> flatWallTurn: u32 = 0u;
 var<private> flatWallT: f32 = 0.0;
 var<private> flatStored: bool = true;
+// Where the ray goes on that met no wall but a cell standing out of one, past its end (farWallHit), and how often it still may.
+var<private> farOver: f32 = 0.0;
+var<private> farGoes: u32 = 1u;
 fn roadKind(cell: vec3i) -> u32 {
   return kindExactAt(cell - g.level[0].cells, 0u);
 }
@@ -494,9 +497,13 @@ fn ringTurn(c: vec3i, L: u32, faceN: vec3f) -> f32 {
       flatStored = false;
     }
     if (FAR_WALLS && level >= 1u && level <= 5u && deck.y == 0.0 && hit.y == 0.0 && (g.flags & 16u) == 0u
-        && (kind & 80u) == 0u && face != 0u && face != 4u && !(face == 3u && rd.y >= -0.01) && ((stuff >= 7u && stuff <= 12u) || stuff == 14u)) {
+        && (kind & 80u) == 0u && face != 0u && !(face == 3u && rd.y >= -0.01) && ((stuff >= 7u && stuff <= 12u) || stuff == 14u)) {
       let fw = farWallHit(rd, t, cell, level, kind, face);
-      if (fw.packed != 0.0) {
+      if (fw.over > 0.0 && farGoes > 0u) {
+        farOver = fw.over;
+        doStore = false;
+        flatStored = false;
+      } else if (fw.packed != 0.0) {
         hit = vec3f(fw.t, fw.packed, 0.0);
         bits = wallBits(fw.packed);
         ofCell = fw.cell;
@@ -606,6 +613,9 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
   var hit2: Hit;
   hit2.t = -1.0;
 
+  ${world.options.surveyedWalls ? `farGoes = select(0u, 8u, FAR_WALLS);
+  loop {
+  farOver = 0.0;` : ''}
   for (var leg = 0u; leg < LEGS; leg++) {
     var hit = march(g.eye, rd, tCur, lvlCur, mostCur, wideCur, spreadCur, false, false, true, cameBy);
     if (FAR_MODEL && hit.t >= 0.0 && looks.far.w > 0.0) {
@@ -734,6 +744,21 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
   // The store and the surface it works out wait for the loop's end, where every ray of a thread does them together.
   if (!inPane && hit1.t >= 0.0) {
     storeOpaque(storeCoord, rd, hit1.cell, hit1.level, hit1.kind, packFace(hit1.n), hit1.t, hitFoliageMeta);
+    ${world.options.surveyedWalls ? `if (farOver > 0.0) {
+      // (On from the far side of the cell at least, and into the next by the side it is left by.)
+      let lv = g.level[hit1.level];
+      let q0 = (g.eye - lv.boxMin) * lv.scale;
+      let out = ((vec3f(hit1.cell - lv.cells) + max(sign(rd), vec3f(0.0))) - q0) / (rd * lv.scale);
+      let left = min(out.x, min(out.y, out.z));
+      tCur = max(left, farOver) + 0.002 / lv.scale;
+      cameBy = select(faceBits(out == vec3f(left)), faceBits(hit1.n != vec3f(0.0)), farOver > left);
+      lvlCur = hit1.level;
+      segLvl = hit1.level;
+      tries = 0u;
+      hit1.t = -1.0;
+      farGoes--;
+      continue;
+    }` : ''}
     return;
   }
   if (!inPane) {
@@ -741,6 +766,7 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
     textureStore(vis1Out, storeCoord, vec4f(-1.0, -1.0, 0.0, visWVal(-1.0, rd)));
     return;
   }
+  ${world.options.surveyedWalls ? 'break; }' : ''}
   // A sheet is as thick as it was cut, however many of its steps the ray went through: 5 cm (\`houses\`).
   if ((pane1Kind & 64u) != 0u && !displayPane(pane1Kind) && abs(pane1N.y) < 0.5) {
     totalThick = min(0.5 / max(abs(dot(rd, pane1N)), 0.1), 4.0);
@@ -1234,7 +1260,7 @@ fn cs_vis_flat(
             if (doFlatStore) {
               work = 1u;
               storeOpaque(vec2i(px), flatRd, flatCell, l00, flatKind, flatFace, flatT, flatMeta);
-              ${world.options.surveyedWalls ? 'resolved = select(flatStored, true, flatRefinedReq == 0u); flatRefinedReq = 0u;' : 'resolved = true;'}
+              ${world.options.surveyedWalls ? 'resolved = farOver == 0.0 && (flatStored || flatRefinedReq == 0u); flatRefinedReq = 0u;' : 'resolved = true;'}
             }
           }
         }

@@ -67,7 +67,7 @@ fn fast_sin_cos(x: f32) -> (f32, f32) {
 use crate::fittings::{Fitting, FittingKey, PlacedFitting};
 use crate::houses::form;
 use crate::houses::record::{self, HOUSE_BYTES, LotLine};
-use crate::houses::{GarageSill, House, Ring, ShopUse, Site, make, tuning};
+use crate::houses::{FarWall, GarageSill, House, Ring, ShopUse, Site, make, tuning};
 use crate::landmarks::HOUSES;
 
 /// Default LRU byte budget for built houses per Wasm instance (24 MiB; adjusted per tier by `world_budget`).
@@ -1189,7 +1189,7 @@ impl HouseStore {
         ids: &[u32],
         field_corner: [i32; 2],
         min_len: f32,
-        mut emit: impl FnMut(f32, f32, f32, [f32; 2], f32, f32, f32),
+        mut emit: impl FnMut(FarWall),
     ) {
         let hsv = self.raw.hsv_section();
         let hsx = self.raw.hsx_body();

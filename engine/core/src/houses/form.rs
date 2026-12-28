@@ -618,14 +618,34 @@ fn raw_ring_over(ring_slice: &[u8], under_slice: &[u8], flush_q: f32) -> bool {
     true
 }
 
+/// One outer wall or slope of a roof, for the page to draw whole where the world's cells are great: its middle from the corner of a
+/// field, half its length (10 cm cells), which way it faces, from what height to what (10 cm over the sea), and what it is:
+/// - `slope == 0.0`: a wall with a flat parapet that ends at `top`.
+/// - `slope == -1.0`: one that ends in a cornice, a gable or an eave.
+/// - `slope <= -4.0`: either of those two, and where its uprights stand (`general::Bars::code`).
+/// - `slope > 0.0`: a roof that rises inward from `base` at the eave to `top`, this much for each cell in (100 more: in tiles).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FarWall {
+    pub x: f32,
+    pub z: f32,
+    pub half: f32,
+    pub n: [f32; 2],
+    pub base: f32,
+    pub top: f32,
+    pub slope: f32,
+    /// What the page draws on it for itself (`general::Lines`).
+    pub lines: Option<[f32; super::general::LINES]>,
+}
+
+impl FarWall {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(x: f32, z: f32, half: f32, n: [f32; 2], base: f32, top: f32, slope: f32) -> Self {
+        Self { x, z, half, n, base, top, slope, lines: None }
+    }
+}
+
 /// Emits every outer wall (and hipped roof slope) of every non-mast volume of an `HSV1` form directly from raw bytes
-/// (zero heap allocations). Arguments passed to `emit`:
-/// `(mid_x, mid_z, half_len, outward_normal, y0_dm, y1_dm, slope_or_flag)` in 10 cm world cells relative to
-/// `field_corner` in XZ.
-/// - `slope_or_flag == 0.0`: vertical wall with a clean flat parapet ending at exact `y1_dm`.
-/// - `slope_or_flag == -1.0`: vertical wall ending in a cornice or hipped eave (no parapet clip).
-/// - `slope_or_flag <= -4.0`: either of those two, and where the wall's uprights stand (`general::Bars::code`).
-/// - `slope_or_flag > 0.0`: pitched roof slope rising inward from `y0_dm` at the eave to `y1_dm` at slope `dy/d_in`.
+/// (zero heap allocations), in 10 cm world cells relative to `field_corner` in XZ.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn raw_volume_walls(
     hsv_section: &[u8],
@@ -639,7 +659,7 @@ pub(crate) fn raw_volume_walls(
     field_corner: [i32; 2],
     min_len: f32,
     bars: Option<&super::general::Bars>,
-    mut emit: impl FnMut(f32, f32, f32, [f32; 2], f32, f32, f32),
+    mut emit: impl FnMut(FarWall),
 ) -> bool {
     let Some(mut rest) = hsv_section.get(offset as usize..) else { return false };
     let Some(head) = take::<16>(&mut rest) else { return false };
@@ -708,6 +728,10 @@ pub(crate) fn raw_volume_walls(
     for i in 0..vols_n {
         let (ring_i, usage_i, top_i) = vols[i];
         let mut top_dm = i32::from(top_i);
+        if usage_i == 0 {
+            // (Its deck is at a floor, whatever the survey has.)
+            top_dm = bars.map_or(top_dm, |b| b.deck(top_dm));
+        }
         if usage_i == 2 {
             vols_foot[i] = ground_foot;
             vols_top[i] = top_dm;
@@ -803,6 +827,7 @@ pub(crate) fn raw_volume_walls(
     let (along, back) = ([c, s], [-s, c]);
     let ox = (corner[0] - field_corner[0] * 10) as f32 * 0.1;
     let oz = (corner[1] - field_corner[1] * 10) as f32 * 0.1;
+    let lines = bars.and_then(|b| b.told(foot));
 
     // Emit each ring's merged vertical spans (with exact parapet/crown metadata) plus any hipped roof slopes.
     // Span tuple: (base_dm, top_dm, top_crown_kind: 0=flat parapet, 1=cornice on non-party, 2=hip, hip_pitch, hip_high_dm)
@@ -889,11 +914,10 @@ pub(crate) fn raw_volume_walls(
                         1 if party => 0.0,
                         _ => -1.0,
                     };
-                    let bars = bars.filter(|_| rooms && !party);
-                    let wall_flag = bars.and_then(|b| b.code([a0, o0], [a1, o1], wall_flag < 0.0)).unwrap_or(wall_flag);
-                    emit(mx, mz, half, n, b_y, t_y, wall_flag);
+                    let code = bars.filter(|_| rooms && !party).and_then(|b| b.code([a0, o0], [a1, o1], wall_flag < 0.0));
+                    emit(FarWall { lines: code.and(lines), ..FarWall::new(mx, mz, half, n, b_y, t_y, code.unwrap_or(wall_flag)) });
                     if c_kind == 2 && li == 0 && hip_slope > 0.0 && hip_high > 0.0 {
-                        emit(mx, mz, half, n, t_y, t_y + hip_high, hip_slope);
+                        emit(FarWall::new(mx, mz, half, n, t_y, t_y + hip_high, hip_slope));
                     }
                 }
             }
