@@ -31,6 +31,7 @@ import {
   HOUSES_SORT,
   HOUSE_FACE_ID,
   TILE_MARGIN,
+  auditWholeCityBid0,
   bakeTallHouse,
   loadAuthoredLandmarkBoxes,
   mergeHouseFaces2D,
@@ -645,6 +646,15 @@ async function bakeWholeCity({
   }
 
   const sortedKeptReasons = Object.fromEntries(Object.entries(keptReasons).sort((a, b) => b[1] - a[1]))
+  const leftoverBid0 = auditWholeCityBid0({
+    releaseDir,
+    listing,
+    outDir,
+    files: changedFiles,
+    tiles0,
+    authoredLandmarks,
+    protectedSpecials,
+  })
   const report = {
     version: 2,
     mode: 'whole-city',
@@ -682,6 +692,7 @@ async function bakeWholeCity({
     })),
     keptSurveyedFaces: sortedKeptReasons,
     ambiguousBid0Examples: ambiguousExamples,
+    leftoverBid0,
   }
 
   if (outDir) {
@@ -699,6 +710,8 @@ async function bakeWholeCity({
       console.log(`    ${row.band}    ${String(row.oldFaces).padStart(10)} -> ${String(row.newFaces).padStart(10)} (${ratio.padStart(6)})   ${mb(row.oldRawBytes).padStart(6)} -> ${mb(row.newRawBytes).padStart(6)} MB   ${brStr} MB`)
     }
     console.log('  kept surveyed faces:', JSON.stringify(sortedKeptReasons))
+    const where = leftoverBid0.clusters.slice(0, 8).map((c) => `(${c.xM},${c.zM}):${c.count}/${c.maxOverM}m`).join(' ')
+    console.log(`  bid0 guard: ${leftoverBid0.count} leftover non-tree faces >12m off water/bridges/landmarks in ${leftoverBid0.spotCount} spots${where ? ': ' + where : ''}`)
   }
 
   return { listing, files: changedFiles, report }
