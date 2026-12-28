@@ -376,7 +376,7 @@ Each section specifies its frame (`pos`, `cell`, `c0`, `c2`), `start`, `count`, 
 | `<out>/bay/marks.bin` | `MARK` (`0x4b52414d`) squares and style-encoded road/crossing/rail/wear segments | `bay/mod.rs` and `engine/page/marks.ts` |
 | `<out>/bay/marks-squares.bin` | Same header with no segments | Every core before building sectors |
 | `<out>/bay/junctions.bin` | `VJG1` junction graph folded from street graphs (`engine/bay/junction_graph.py`) | `junction-graph.ts` / `junction-maker.ts` ([macro routing](/macro-routing)) |
-| `<out>/bay/kerbs.bin` | `KERB` (`0x4252454b`) quarter-cell oriented kerb polylines + optional `SW01` sidewalk-width trailer (`engine/sf/kerbs.mjs`) | `bay/mod.rs` (`bay_kerbs`) |
+| `<out>/bay/kerbs.bin` | `KERB` (`0x4252454b`) oriented quarter-cell polylines. Optional sections in order are crossing ends and driveways (`CW01`), gutter elevations at tile seams (`SG01`) and sidewalk widths (`SW01`). Rebuild with the current terrain and core when the grade estimator changes. | `engine/sf/kerbs.mjs` → `bay_kerbs` |
 | `<out>/bay/bridges.bin` | `BRDG` (`0x47445242`) elevated highway viaducts, ramps, barriers, and piers (`engine/sf/bridges.mjs` from `bridges-survey.json.br`) | `bay/mod.rs` / `bridges.rs` (`bay_bridges`, `bay_bridge_y`) |
 | `<out>/bay/wires.bin` | `SFWR` (`0x52574653`) pole-to-pole catenary wire spans exported from `SFST` (`engine/sf/wires.mjs`) | `engine/page/catenary-wires.ts` / `engine/page/bay.ts` |
 | `<out>/bay/map.bin` | `MAP1` (`0x3150414d`) v1/v2 street map (`engine/sf/map.mjs`) | `parseMap` in `engine/page/nav-data.ts` (minimap & GPS) |

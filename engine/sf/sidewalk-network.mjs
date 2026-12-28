@@ -139,7 +139,10 @@ export function compare(reference, dist, set) {
 }
 
 if (import.meta.main) {
-  const { values } = parseArgs({ options: Object.fromEntries(['dist', 'reference', 'set', 'out'].map(k => [k, { type: 'string' }])) })
+  const { values } = parseArgs({ options: {
+    dist: { type: 'string' }, reference: { type: 'string' },
+    set: { type: 'string' }, out: { type: 'string' },
+  } })
   if (!values.reference || !values.dist || !values.set || !values.out) throw Error('Supply --reference, --dist, --set and --out')
   const results = compare(values.reference, values.dist, values.set)
   console.log(results.areas, 'areas,', results.stations, 'survey stations')
