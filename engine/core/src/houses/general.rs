@@ -144,7 +144,7 @@ pub fn house(site: &Site) -> House {
 
 /// Whether an outline is nowhere wide enough to stand in, between walls: then it is a wall itself. A yard's, a shelter's, or
 /// that of a basin: Bayview's clarifiers are rings 39 m across and half a metre thick.
-fn is_wall(ring: &Ring) -> bool {
+pub(super) fn is_wall(ring: &Ring) -> bool {
     let round: f32 = ring.edges().iter().map(|e| e.long).sum();
     ring.area() * 2.0 < round * 48.0
 }
@@ -215,12 +215,15 @@ impl Plan<'_> {
         for v in form.volumes.iter().filter(|v| v.usage != Use::Mast) {
             let (ring, y) = (i16::from(v.ring), [foot, v.top * 4]);
             b.within(body, ring, y, 0, NEAR);
-            // (Great cells miss it here and meet it there, so for them it is as thick as one, corner to corner.)
+            // (Great cells miss it here and meet it there, so for them it is as thick as one, corner to corner, if there is
+            // room for that in what it stands on.)
+            let ([a0, o0], [a1, o1]) = form.rings[usize::from(v.ring)].bounds();
+            let across = (a1 - a0).min(o1 - o0);
             let outer = form.rings[usize::from(v.ring)].loops[0].len();
             for e in form.rings[usize::from(v.ring)].edges().iter().take(outer) {
                 let at = e.at(0.0);
                 b.along(at[0], 0.0, at[1], e.way, |b| for level in 2..5 {
-                    b.put(Solid::new(body, [0, e.long.ceil() as i16], y, [0, 6 << level]).seen(1 << level));
+                    b.put(Solid::new(body, [0, e.long.ceil() as i16], y, [0, across.clamp(4 << level, 6 << level)]).seen(1 << level));
                 });
             }
         }
