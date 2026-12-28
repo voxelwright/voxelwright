@@ -400,6 +400,8 @@ pub struct Plan {
     pub gable: Option<super::gable::Gable>,
     /// Bitmask of sides (`FRONT=1, LEFT=2, RIGHT=4, BACK=8`) abutting a sibling wing of the same composite building.
     pub wing_seams: u8,
+    /// The sides that look on a yard (`HouseExtras::yards`).
+    pub yards: u8,
 }
 
 impl Plan {
@@ -410,13 +412,12 @@ impl Plan {
 
     /// The same house from its other side: what is told of the flats to the right of the stair holds for those to the left.
     pub fn mirrored(&self) -> Self {
-        let s = self.wing_seams;
-        let wing_seams = (s & 0b1001) | ((s & 0b10) << 1) | ((s & 0b100) >> 1);
         Self {
             stair: [self.w - self.stair[1], self.w - self.stair[0]],
             corner: self.right_street,
             right_street: self.corner,
-            wing_seams,
+            wing_seams: mirrored_sides(self.wing_seams),
+            yards: mirrored_sides(self.yards),
             ..self.clone()
         }
     }
@@ -424,6 +425,11 @@ impl Plan {
     #[inline]
     pub const fn seam_on(&self, side: usize) -> bool {
         (self.wing_seams >> side) & 1 != 0
+    }
+
+    #[inline]
+    pub const fn yard_on(&self, side: usize) -> bool {
+        (self.yards >> side) & 1 != 0 && !self.seam_on(side)
     }
 
     pub fn first(&self) -> i16 {
@@ -457,14 +463,12 @@ pub struct Hall {
 pub struct ShellOpts {
     /// Optional street-facing ground plinth / stone base band (`(kind, top_y)`).
     pub base_band: Option<(Kind, i16)>,
-    /// Optional horizontal wood clapboard shadow grooves (`(shade_kind, course_height_q)`).
-    pub clapboard: Option<(Kind, i16)>,
     /// Preserves exact legacy Edwardian shell byte layout (`Site::is_legacy_edwardian()`).
     pub legacy_shell: bool,
 }
 
 /// Builds the structural shell: outer walls, ground fill/floors, interior plaster, floor slabs, and roof deck.
-pub fn shell(b: &mut Builder, p: &Paint, plan: &Plan, steps: &[Hall], opts: ShellOpts) {
+pub fn shell(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, steps: &[Hall], opts: ShellOpts) {
     let (w, d) = (plan.w, plan.d);
     let (foot, roof, top) = (SHELL_FOOT, plan.roof(), plan.top() - 2);
     b.put(Solid::new(p.body, [0, w], [foot, roof], [0, d]).seen(FAR));
@@ -492,14 +496,30 @@ pub fn shell(b: &mut Builder, p: &Paint, plan: &Plan, steps: &[Hall], opts: Shel
         // Warm neutral architectural party-wall stucco (never dark prison grey) for non-street lot lines.
         // Shared internal wing-to-wing seams keep `p.body` cladding so multi-wing L/U buildings read seamlessly.
         let party = kind(PLASTER, grey(3));
-        for (side_idx, at, turn, long, street) in [
+        let yard = yards::skin(p, site);
+        let sides = [
             (FRONT, (0, 0), 0, w, true),
             (LEFT, (0, d), 6, d, plan.corner),
             (RIGHT, (w, 0), 2, d, plan.right_street),
             (BACK, (w, d), 4, w, plan.back_street),
-        ] {
+        ];
+        let outer_of = |side: usize, street: bool| {
+            if street || plan.seam_on(side) { p.body } else if plan.yard_on(side) { yard } else { party }
+        };
+        // From further off a wall is as thick as the cell that shows it, or a turned one comes out in stripes of what is
+        // behind it. The street's go on last: a corner is of the front.
+        for on_street in [false, true] {
+            for &(side, at, turn, long, street) in sides.iter().filter(|s| s.4 == on_street && !plan.seam_on(s.0)) {
+                b.at(f32::from(at.0), 0.0, f32::from(at.1), turn, |b| {
+                    for (level, cell) in [(0b100, 16), (0b1000, 32), (0b10000, 64)] {
+                        b.put(Solid::new(outer_of(side, street), [0, long], [foot, top], [0, cell.min(w.min(d) / 3)]).seen(level));
+                    }
+                });
+            }
+        }
+        for (side_idx, at, turn, long, street) in sides {
             let seam = plan.seam_on(side_idx);
-            let outer = if street || seam { p.body } else { party };
+            let outer = outer_of(side_idx, street);
             b.at(f32::from(at.0), 0.0, f32::from(at.1), turn, |b| {
                 // Interior plaster strictly at NEAREST (10 cm) so Level 1+ (20 cm = 8 q) never bleeds plaster through rotated walls.
                 b.put(Solid::new(plaster, [4, long - 4], [foot, roof], [4, WALL]).seen(NEAREST));
@@ -509,17 +529,6 @@ pub fn shell(b: &mut Builder, p: &Paint, plan: &Plan, steps: &[Hall], opts: Shel
                     if let Some((base_kind, band_top)) = opts.base_band {
                         b.put(Solid::new(base_kind, [0, long], [foot, band_top], [0, 4]).seen(NEAREST));
                         b.put(Solid::new(base_kind, [0, long], [foot, band_top], [0, WALL]).seen(0b11110));
-                    }
-                    if let Some((groove, step)) = opts.clapboard {
-                        let y0 = opts.base_band.map_or(plan.lobby, |(_, bt)| bt);
-                        let courses = ((top - y0).max(0) / step.max(4)).min(140);
-                        let clap = b.part(format!("clapboard {long} {courses} {step} {groove}"), |b| {
-                            for i in 0..courses {
-                                let y = i * step;
-                                b.put(Solid::new(groove, [0, long], [y, y + 1], [-1, 0]).fine().seen(NEAREST));
-                            }
-                        });
-                        b.stand(clap, 0.0, f32::from(y0), 0.0, 0, false);
                     }
                 }
                 let within = b.face([4, long - 4], [foot, roof], WALL, 1.0);
@@ -542,6 +551,9 @@ pub fn shell(b: &mut Builder, p: &Paint, plan: &Plan, steps: &[Hall], opts: Shel
         if last {
             b.put(Solid::new(p.roof, [WALL, w - WALL], [y - 4, y], [WALL, d - WALL]));
         }
+    }
+    if !opts.legacy_shell {
+        yards::sides(b, p, plan, site);
     }
 }
 
@@ -579,7 +591,9 @@ pub fn party_coping(b: &mut Builder, plan: &Plan, stone: Kind) {
             continue;
         }
         b.at(f32::from(at.0), 0.0, f32::from(at.1), turn, |b| {
-            b.put(Solid::new(stone, [0, long], [top - 2, top], [-1, WALL + 1]).fine().seen(0b111));
+            b.put(Solid::new(stone, [0, long], [top - 2, top], [-1, WALL + 1]).fine().seen(NEAR));
+            // In cells of 40 cm a cap of 5 cm comes and goes along the edge.
+            b.put(Solid::new(stone, [0, long], [top - 16, top], [0, 16]).seen(0b100));
         });
     }
 }
@@ -1026,8 +1040,8 @@ pub fn finish_house(mut b: Builder, site: &Site, plan: &Plan, right: bool, lowes
     b.house.digs.push(Dig { lo: [0, 0], hi: [w, d], y: lowest_floor - 8 });
     let front_c = if site.on_street(FRONT) && !plan.seam_on(FRONT) { front_clear } else { 0 };
     let left_c = if plan.seam_on(LEFT) { 0 } else if plan.corner { side_clear } else { 8 };
-    let right_c = if plan.seam_on(RIGHT) { 0 } else if plan.right_street { side_clear } else { 0 };
-    let back_c = if plan.seam_on(BACK) { 0 } else if plan.back_street { 48 } else { 0 };
+    let right_c = if plan.seam_on(RIGHT) { 0 } else if plan.right_street { side_clear } else if plan.yard_on(RIGHT) { 8 } else { 0 };
+    let back_c = if plan.seam_on(BACK) { 0 } else if plan.back_street || plan.yard_on(BACK) { 48 } else { 0 };
     // `site` was mirrored when `right == true`; restore unmirrored lot coordinates for `House::apron_ground/streets`.
     let orig = if right { site.mirrored() } else { site.clone() };
     b.done(

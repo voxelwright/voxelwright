@@ -82,6 +82,7 @@ pub(super) fn plan_of(site: &Site) -> common::StoreyPlan {
         parapet: common::effective_parapet(&choices, site),
         gable: None,
         wing_seams: site.extras.wing_seams,
+        yards: site.extras.yards,
     };
     common::StoreyPlan { plan, ground, upper, choices }
 }
@@ -108,7 +109,7 @@ pub(super) fn house_with_rooms(site: &Site, inside: impl Fn(&mut Builder, &Paint
         } else {
             None
         };
-        common::shell(b, &p, plan, &steps, ShellOpts { base_band, clapboard: choices.cladding.clapboard_groove.map(|g| (p.shade, g)), legacy_shell: false });
+        common::shell(b, &p, plan, site, &steps, ShellOpts { base_band, legacy_shell: false });
         common::build_ground_facade(b, &p, plan, &sp.ground, site, choices, base_top);
         common::build_upper_layout(b, &p, plan, site, &sp.upper, choices, p.body, 130);
         common::build_roofline(b, &p, plan, &sp.upper, choices, p.body);

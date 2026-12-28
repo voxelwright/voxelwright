@@ -553,7 +553,7 @@ fn styled_site(style: HouseStyle, size_cm: [u16; 2], floors: u8, streets: u8, tr
     record::decode(&bytes).expect("sound styled site").remove(0)
 }
 
-fn level_ground(cm: i16) -> [[i16; KNOTS]; 4] {
+pub(crate) fn level_ground(cm: i16) -> [[i16; KNOTS]; 4] {
     [[cm; KNOTS]; 4]
 }
 
@@ -962,7 +962,7 @@ fn all_styles_survive_narrow_medium_wide_lots_and_two_to_five_storeys_without_pa
 
 /// Builds a valid test [`Site`] with full WS4 data fields (`wall_ci`, `eave_2dm`, `detail_flags`, `trade`, `floors`).
 #[allow(clippy::too_many_arguments)]
-fn data_site(
+pub(crate) fn data_site(
     style: HouseStyle,
     size_cm: [u16; 2],
     floors: u8,
@@ -1901,6 +1901,7 @@ fn hsx2_enlarged_roundtrip_and_hsx1_legacy_compat_and_rejections() {
         bay_cols: 5,
         trim_ci: 44,
         wing_seams: 0b0101,
+        yards: 0b1010,
         shop_bays: 3,
         ground_pattern: GroundPattern::GarageStoop as u8,
         side_ground: SideGround::Plain as u8,

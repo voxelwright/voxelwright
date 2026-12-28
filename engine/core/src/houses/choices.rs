@@ -74,8 +74,6 @@ pub struct CladdingSlot {
     pub kind: Cladding,
     /// Whether rooftop stair bulkheads clad in trim-painted wood rather than main body masonry.
     pub wood_bulkhead: bool,
-    /// Clapboard groove pitch in quarter cells (`Some(8)` for horizontal wood clapboard).
-    pub clapboard_groove: Option<i16>,
     /// Whether to apply brick tonal weathering skin.
     pub brick_wear: bool,
 }
@@ -193,11 +191,6 @@ impl HouseChoices {
         let cladding = CladdingSlot {
             kind: cladding_kind,
             wood_bulkhead: matches!(style, HouseStyle::Edwardian | HouseStyle::VictorianFlat),
-            clapboard_groove: match cladding_kind {
-                Cladding::Clapboard => Some(8),
-                Cladding::Slats => Some(6),
-                _ => None,
-            },
             brick_wear: cladding_kind == Cladding::Brick,
         };
 

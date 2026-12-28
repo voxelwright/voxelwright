@@ -34,6 +34,7 @@ mod stucco_apartment;
 mod towers;
 pub mod tuning;
 mod victorian_flat;
+mod yards;
 
 pub use choices::HouseChoices;
 pub(crate) use modern_flat::fits_measured_gable;

@@ -274,6 +274,8 @@ pub struct HouseExtras {
     pub trim_ci: u8,
     /// Byte 4: Bitmask of sides (`FRONT=1, LEFT=2, RIGHT=4, BACK=8`) abutting a sibling wing of the same building.
     pub wing_seams: u8,
+    /// Byte 4, high half: the sides that look on a yard, with nothing against them. They have windows and no street.
+    pub yards: u8,
     /// Byte 5: Ground-floor storefront bay count hint (`0 = auto`, `1..=6`).
     pub shop_bays: u8,
     /// Byte 6: Composite ground-floor pattern (`GroundPattern`: `0 = Auto`, `1 = GarageStoop`, `2 = Court`, `3 = ShopStair`).
@@ -299,6 +301,11 @@ pub struct HouseExtras {
     pub single_home: bool,
 }
 
+/// A set of sides as it is in the house's mirror image: left for right.
+pub const fn mirrored_sides(s: u8) -> u8 {
+    (s & 0b1001) | ((s & 0b10) << 1) | ((s & 0b100) >> 1)
+}
+
 impl HouseExtras {
     pub const DEFAULT: Self = Self {
         roof_extra: 0,
@@ -306,6 +313,7 @@ impl HouseExtras {
         bay_cols: 0,
         trim_ci: 0,
         wing_seams: 0,
+        yards: 0,
         shop_bays: 0,
         ground_pattern: 0,
         side_ground: 0,
@@ -326,6 +334,7 @@ impl HouseExtras {
             && self.bay_cols == 0
             && self.trim_ci == 0
             && self.wing_seams == 0
+            && self.yards == 0
             && self.shop_bays == 0
             && self.ground_pattern == 0
             && self.side_ground == 0
@@ -413,9 +422,7 @@ impl HouseExtras {
 
     #[inline]
     pub const fn mirrored(&self) -> Self {
-        let s = self.wing_seams;
-        let wing_seams = (s & 0b1001) | ((s & 0b10) << 1) | ((s & 0b100) >> 1);
-        Self { wing_seams, ..*self }
+        Self { wing_seams: mirrored_sides(self.wing_seams), yards: mirrored_sides(self.yards), ..*self }
     }
 
     #[inline]
@@ -425,7 +432,7 @@ impl HouseExtras {
             self.ornament,
             self.bay_cols,
             self.trim_ci,
-            self.wing_seams,
+            self.wing_seams | self.yards << 4,
             self.shop_bays,
             self.ground_pattern,
             self.side_ground,
@@ -458,7 +465,7 @@ impl HouseExtras {
 
     #[inline]
     pub fn read(b: &[u8; HOUSE_EXTRAS_BYTES]) -> Option<Self> {
-        if b[3] > MAX_WALL_CI || b[4] > 15 || b[12] > MAX_WALL_CI || b[15] > 1 {
+        if b[3] > MAX_WALL_CI || b[12] > MAX_WALL_CI || b[15] > 1 {
             return None;
         }
         if b[14] != 0 && (b[15] != 0 || b[0] != RoofExtra::GablePeak as u8 || !(10..=30).contains(&b[14])) {
@@ -469,7 +476,8 @@ impl HouseExtras {
             ornament: b[1],
             bay_cols: b[2],
             trim_ci: b[3],
-            wing_seams: b[4],
+            wing_seams: b[4] & 15,
+            yards: b[4] >> 4,
             shop_bays: b[5],
             ground_pattern: b[6],
             side_ground: b[7],
@@ -1373,7 +1381,7 @@ impl Site {
         };
         let back_m = if self.extras.seam_on(BACK) {
             16
-        } else if self.on_street(BACK) {
+        } else if self.on_street(BACK) || self.extras.yards >> BACK & 1 != 0 {
             68
         } else {
             36

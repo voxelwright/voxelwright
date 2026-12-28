@@ -6,6 +6,7 @@ import unittest
 
 import bake_city as bc
 import building_forms as bf
+import shapely
 import tower_sites
 
 SQUARE = [[0, 0, 0], [100, 0, 0], [100, 80, 0], [0, 80, 4]]
@@ -47,6 +48,20 @@ class WholeCity(unittest.TestCase):
         self.assertEqual(extras[:8], b"HSX2" + struct.pack("<I", 3))
         self.assertEqual(extras[8:8 + bc.EXTRA], b"a" * bc.EXTRA)
         self.assertEqual(extras[8 + 3 * bc.EXTRA:], bf.pack_forms([(1, form)]))
+
+    def test_a_side_with_nothing_against_it_is_on_a_yard(self):
+        class Row:
+            """A house on the right that is as high, a shed at the back, and nothing on the left."""
+            def against(self, own, a, b, out):
+                return [(0, 180, 200)] if out[0] > 0.5 else [(0, 100, 110)] if out[1] > 0.5 else []
+
+        lot = dict(id="0a", corner=[0, 0], toward=[100, 0], depth=180, foot=100, streets=["front"])
+        self.assertEqual(bc.yards(lot, [], Row()), 0b1010)
+        self.assertEqual(bc.yards(dict(lot, streets=["front", "left"]), [], Row()), 0b1000)
+        self.assertEqual(bc.yards(dict(lot, wingSeams=["back"]), [], Row()), 0b0010)
+        # Its own other wing stands along most of the left side, or along a piece of it.
+        self.assertEqual(bc.yards(lot, [shapely.box(-60, 20, 0, 180)], Row()), 0b1000)
+        self.assertEqual(bc.yards(lot, [shapely.box(-60, 140, 0, 180)], Row()), 0b1010)
 
 
 if __name__ == "__main__":
