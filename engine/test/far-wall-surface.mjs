@@ -15,7 +15,9 @@
 //   - Rust/TS constant parity and 40 m refresh cadence / separate-frame scheduling.
 import { createServer } from 'node:http'
 import { readFileSync } from 'node:fs'
-import { CHROME, launchChrome } from './kit.mjs'
+import { CHROME, launchChrome, serve } from './kit.mjs'
+import { servePagedSectors } from './lib/paged-sectors.mjs'
+import { fineCellWgsl } from '../page/march-trace/common.ts'
 import {
   FAR_WALL_AT, FAR_WALL_BIN, FAR_WALL_PLANE, FAR_WALL_SIDE, FAR_WALL_SLOTS, FAR_WALL_SURFACE, FAR_WALL_WORDS,
   WALL_PACK_WGSL, farWallFieldUpdater,
@@ -679,6 +681,276 @@ for (const [sc, out] of results) {
   check(sameFrame === 0 && sched.stats.wallCommits >= 1 && sched.stats.farWallCommits >= 1,
     `scheduler refreshes near and far walls in separate frames (sameFrame=${sameFrame}, wall=${sched.stats.wallCommits}, far=${sched.stats.farWallCommits})`)
   sched.dispose()
+}
+
+// 4. Zero-pinhole GPU trace check (#2580): real 64-tree paged march() + cs_vis_flat + finer()
+//    over turned walls, axis walls on sector boundaries, and flat roofs across L0..L3 with jittered cameras.
+//    Every hit's met face MUST open onto air (zero hits whose met face has a solid cell across it).
+{
+  const appServer = await serve('/dev/null')
+  const pBrowser = await launchChrome({ ...CHROME, args: [...(CHROME.args ?? []), '--use-webgpu-adapter=swiftshader', '--enable-unsafe-swiftshader'], headless: true })
+  try {
+    const context = await pBrowser.newContext({ viewport: { width: 320, height: 180 }, deviceScaleFactor: 1 })
+    const pPage = await context.newPage()
+    await servePagedSectors(pPage)
+    await pPage.route('**/probe-pinholes-test', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'text/html; charset=utf-8',
+        headers: { 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp' },
+        body: '<!doctype html><meta charset="utf-8"><title>Pinholes Check</title>',
+      }),
+    )
+    await pPage.goto(`${appServer.url}/probe-pinholes-test`)
+    const pinholeReport = await pPage.evaluate(async ({ fineWgsl }) => {
+      const gpuMod = await import('/probe/gpu.ts')
+      const marchMod = await import('/page/march.ts')
+      const { pagedSectors } = await import('/paged-sectors.js')
+      const coreModule = await WebAssembly.compileStreaming(fetch('/page/core.wasm'))
+      const gpu = await gpuMod.openGpu()
+      const { device } = gpu
+      const fmt = 'rgba16float'
+      const { marcher } = marchMod
+
+      const GRID = [4, 4, 4]
+      const SLOTS = GRID[0] * GRID[1] * GRID[2]
+      const SUPER = (SLOTS / 64) * 2
+      const ROOFS_OFF = SLOTS + SUPER
+      const BLOCK_ROOFS_OFF = ROOFS_OFF + GRID[0] * GRID[2]
+      const STRIDE = BLOCK_ROOFS_OFF + (GRID[0] * GRID[2]) / 16
+      const POOL_WORDS = 1 << 20
+      const faceDir = [[0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]
+
+      function lookAt(eye, target, tanHalf = 0.6) {
+        let fx = target[0] - eye[0], fy = target[1] - eye[1], fz = target[2] - eye[2]
+        const fl = Math.hypot(fx, fy, fz) || 1
+        fx /= fl; fy /= fl; fz /= fl
+        let rx = -fz, ry = 0, rz = fx
+        const rl = Math.hypot(rx, ry, rz) || 1
+        rx /= rl; ry /= rl; rz /= rl
+        return {
+          eye, forward: [fx, fy, fz], right: [rx, ry, rz],
+          up: [ry * fz - rz * fy, rz * fx - rx * fz, rx * fy - ry * fx], tanHalf,
+        }
+      }
+
+      // Build a 4-level cascade world (L0..L3) so rays exercise L0, L1, L2, L3 and level transitions.
+      // L0 covers [0..256), L1 covers [0..512), L2 covers [0..1024), L3 covers [0..2048).
+      const LEVELS = 4
+      const poolBuffer = device.createBuffer({ size: POOL_WORDS * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+      const topBuffer = device.createBuffer({ size: STRIDE * LEVELS * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+      const levelStates = Array.from({ length: LEVELS }, (_, index) => ({
+        index, grid: GRID, origin: [0, 0, 0],
+        whole: { low: [0, 0, 0], high: [...GRID] },
+        roof: 0, roofs: [0, 0, 0, 0],
+      }))
+      const world = {
+        options: { grid: GRID, levels: LEVELS, poolWords: POOL_WORDS, surveyedWalls: false, bricks: false, fineSun: false, fine: 0, workers: 0 },
+        levels: levelStates, stride: STRIDE, poolBuffer, topBuffer, flush() {},
+      }
+
+      const ang = 27 * Math.PI / 180
+      const nx = Math.sin(ang), nz = Math.cos(ang), tx = nz, tz = -nx
+      const cellKindAt = (x, y, z, L) => {
+        if (x < 0 || x >= 256 || y < 0 || y >= 256 || z < 0 || z >= 256) return 0
+        const s = 1 << L
+        const wx = (x + 0.5) * s, wy = (y + 0.5) * s, wz = (z + 0.5) * s
+        // 1. Axis-aligned wall right on sector boundary x = 128..170, y = 0..96, z = 40..190
+        if (wx >= 128 && wx < 170 && wy < 96 && wz >= 40 && wz < 190) return wy >= 94 ? 7 : 9
+        // 2. 27-deg turned building in L0: center (80, 135), flat roof at y = 84
+        const u0 = (wx - 80) * tx + (wz - 135) * tz
+        const v0 = (wx - 80) * nx + (wz - 135) * nz
+        if (wy < 84 && Math.abs(u0) <= 32 && Math.abs(v0) <= 22) return wy >= 82 ? 7 : 9
+        // 3. Larger 27-deg turned tower spanning L1 (x=280..420, z=100..360, y=0..160)
+        const u1 = (wx - 340) * tx + (wz - 220) * tz
+        const v1 = (wx - 340) * nx + (wz - 220) * nz
+        if (wy < 160 && Math.abs(u1) <= 64 && Math.abs(v1) <= 44) return wy >= 152 ? 7 : 9
+        // 4. Distant 27-deg turned tower in L2/L3 (x=600..900, z=300..700, y=0..240)
+        const u2 = (wx - 740) * tx + (wz - 480) * tz
+        const v2 = (wx - 740) * nx + (wz - 480) * nz
+        if (wy < 240 && Math.abs(u2) <= 120 && Math.abs(v2) <= 80) return wy >= 224 ? 7 : 9
+        return 0
+      }
+
+      const pages = pagedSectors(coreModule, POOL_WORDS)
+      const top = new Uint32Array(STRIDE * LEVELS)
+      const topI32 = new Int32Array(top.buffer)
+      for (let L = 0; L < LEVELS; L++) {
+        const base = L * STRIDE
+        for (let i = 0; i < GRID[0] * GRID[2]; i++) topI32[base + ROOFS_OFF + i] = -1000000
+        topI32[base + BLOCK_ROOFS_OFF] = -1000000
+        let maxRoof = -1000000
+        const sectors = new Map()
+        const keyOf = (sx, sy, sz) => sx + 4 * (sz + 4 * sy)
+        const s = 1 << L
+        // Populate only sectors that intersect any building AABB for fast setup
+        const boxes = [
+          [128, 0, 40, 170, 96, 190],
+          [35, 0, 80, 125, 84, 190],
+          [240, 0, 120, 440, 160, 320],
+          [560, 0, 300, 920, 240, 660],
+        ]
+        for (const [x0, y0, z0, x1, y1, z1] of boxes) {
+          const sx0 = Math.max(0, Math.floor(x0 / (64 * s))), sx1 = Math.min(3, Math.floor((x1 - 1) / (64 * s)))
+          const sy0 = Math.max(0, Math.floor(y0 / (64 * s))), sy1 = Math.min(3, Math.floor((y1 - 1) / (64 * s)))
+          const sz0 = Math.max(0, Math.floor(z0 / (64 * s))), sz1 = Math.min(3, Math.floor((z1 - 1) / (64 * s)))
+          for (let sy = sy0; sy <= sy1; sy++)
+            for (let sz = sz0; sz <= sz1; sz++)
+              for (let sx = sx0; sx <= sx1; sx++) {
+                const k = keyOf(sx, sy, sz)
+                if (!sectors.has(k)) sectors.set(k, new Uint16Array(64 * 64 * 64))
+              }
+        }
+        for (const [k, arr] of sectors) {
+          const sx = k & 3, sz = (k >> 2) & 3, sy = (k >> 4) & 3
+          let any = false
+          for (let ly = 0; ly < 64; ly++) {
+            const y = sy * 64 + ly
+            for (let lz = 0; lz < 64; lz++) {
+              const z = sz * 64 + lz
+              const row = (ly * 64 + lz) * 64
+              for (let lx = 0; lx < 64; lx++) {
+                const kind = cellKindAt(sx * 64 + lx, y, z, L)
+                if (kind) { arr[row + lx] = kind; any = true }
+              }
+            }
+          }
+          if (!any) continue
+          const enc = pages.put(arr, [sx + L * 4, sy, sz])
+          if (!enc) continue
+          const slot = sx + 4 * (sz + 4 * sy)
+          top[base + slot] = enc.root
+          if (slot < 32) top[base + SLOTS] |= (1 << slot) >>> 0
+          else top[base + SLOTS + 1] |= (1 << (slot - 32)) >>> 0
+          const topY = sy * 64 + enc.high
+          const colIdx = base + ROOFS_OFF + sx + 4 * sz
+          if (topY > topI32[colIdx]) topI32[colIdx] = topY
+          if (topY > maxRoof) maxRoof = topY
+        }
+        topI32[base + BLOCK_ROOFS_OFF] = maxRoof
+        levelStates[L].roof = maxRoof * s
+        levelStates[L].roofs = [maxRoof * s, maxRoof * s, maxRoof * s, maxRoof * s]
+      }
+      pages.flush((at, words) => device.queue.writeBuffer(poolBuffer, at * 4, words))
+      device.queue.writeBuffer(topBuffer, 0, top)
+
+      const W = 256, H = 144
+      const m = await marcher(device, fmt, world, false, false, [W, H])
+      const target = gpuMod.offscreen(gpu, [W, H], fmt)
+      const bpr = Math.ceil((W * 16) / 256) * 256
+      const readBuf = device.createBuffer({ size: bpr * H, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+
+      const views = [
+        { name: 'street-axis-L0', eye: [42, 18, 95], target: [128, 42, 115] },
+        { name: 'street-turned-L0', eye: [108, 16, 195], target: [80, 42, 135] },
+        { name: 'air-flat-roofs-L0-L1', eye: [20, 210, 220], target: [180, 95, 165] },
+        { name: 'air-cascade-L0-L3', eye: [40, 260, 40], target: [460, 120, 310] },
+      ]
+
+      let totalHits = 0, totalBad = 0
+      const levelsHit = new Set()
+      for (const v of views) {
+        for (let j = 0; j < 6; j++) {
+          const jx = ((j * 0.6180339) % 1) - 0.5
+          const jy = ((j * 0.3819660) % 1) - 0.5
+          const cam = lookAt(
+            [v.eye[0] + jx * 2.1, v.eye[1] + jy * 1.5, v.eye[2] + (jx - jy) * 1.3],
+            v.target,
+          )
+          const enc = device.createCommandEncoder()
+          m.draw(enc, target, cam, { sun: [0.5, 0.7, 0.5], time: j * 0.1, jitter: [jx, jy] })
+          enc.copyTextureToBuffer({ texture: m.vis0Texture }, { buffer: readBuf, bytesPerRow: bpr }, [W, H])
+          device.queue.submit([enc.finish()])
+          await readBuf.mapAsync(GPUMapMode.READ)
+          const raw = new Uint32Array(readBuf.getMappedRange())
+          const rawI = new Int32Array(raw.buffer)
+          const stride = bpr >> 2
+          for (let py = 0; py < H; py++) {
+            for (let px = 0; px < W; px++) {
+              const idx = py * stride + px * 4
+              const w = raw[idx + 3]
+              if (((w >>> 23) & 1) === 0) continue
+              totalHits++
+              const L = (w >>> 16) & 15
+              const face = (w >>> 20) & 7
+              levelsHit.add(L)
+              const x = rawI[idx], y = rawI[idx + 1], z = rawI[idx + 2]
+              if (face === 0) { totalBad++; continue }
+              const d = faceDir[face]
+              if (cellKindAt(x + d[0], y + d[1], z + d[2], L) !== 0) totalBad++
+            }
+          }
+          readBuf.unmap()
+        }
+      }
+
+      // 4c. Fine quarter-cell exit check: verify shipped finer() r.leave never overshoots a neighbor cell boundary.
+      const fineTestShader = /* wgsl */ `
+        const UNIFORM = 0x80000000u;
+        struct Level { boxMin: vec3f, scale: f32, boxSize: vec3f, pad0: f32, cells: vec3i, pad1: i32 }
+        struct G { level: array<Level, 1> }
+        struct Hit { t: f32, kind: u32, n: vec3f, level: u32, cell: vec3i, left: bool, out: f32 }
+        var<private> work: u32 = 0u;
+        @group(0) @binding(0) var<uniform> g: G;
+        @group(0) @binding(1) var<storage, read> pool: array<u32>;
+        @group(0) @binding(2) var<storage, read_write> outBad: array<u32>;
+        fn sectorOf(c: vec3i, L: u32) -> u32 { return 1u; }
+        fn fineWord(entry: u32, c: vec3i) -> u32 { return 1u; }
+        fn leafFineBlock(word: u32) -> u32 { return 0u; }
+        ${fineWgsl}
+        @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) gid: vec3u) {
+          let i = gid.x;
+          if (i >= 128u) { return; }
+          // Grazing rays entering empty fine cell (15, 19, 10) across -X very close to y=20 (0.0005 cells away!)
+          // exit across +Y into (15, 20, 10) right before x=16: r.leave MUST stay in x=15 (never overshoot into x=16).
+          let fracY = 0.9985 + f32(i) * (0.0014 / 128.0);
+          let rd = normalize(vec3f(0.95, 0.12, 0.03));
+          // Start at x=14 so the ray crosses x=15 (entering cell (15,19,10)) at y = 19 + fracY (just below y=20),
+          // then exits cell (15,19,10) across +Y into (15,20,10) right before x=16.
+          let ro = vec3f(14.0, 19.0 + fracY - rd.y / rd.x, 10.25);
+          let tEnter = (15.0 - ro.x) / rd.x;
+          var h: Hit;
+          h.t = tEnter; h.kind = 73u; h.n = vec3f(-1.0, 0.0, 0.0); h.level = 0u; h.cell = vec3i(15, 19, 10);
+          let f = finer(ro, rd, h);
+          let pLeave = ro + rd * f.leave;
+          let cLeave = vec3i(floor(pLeave));
+          let expect = vec3i(15, 19, 10) + select(select(vec3i(0, 0, 1), vec3i(0, 1, 0), abs(f.side.y) > 0.5), vec3i(1, 0, 0), abs(f.side.x) > 0.5);
+          outBad[i] = u32(any(cLeave != expect));
+        }
+      `
+      const fMod = device.createShaderModule({ code: fineTestShader })
+      const fPipe = await device.createComputePipelineAsync({ layout: 'auto', compute: { module: fMod, entryPoint: 'main' } })
+      const fG = device.createBuffer({ size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+      device.queue.writeBuffer(fG, 0, new Float32Array([0, 0, 0, 1, 64, 64, 64, 0, 0, 0, 0, 0]))
+      const fPool = device.createBuffer({ size: 64, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+      const fOut = device.createBuffer({ size: 512, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
+      const fRead = device.createBuffer({ size: 512, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+      const fEnc = device.createCommandEncoder()
+      const fPass = fEnc.beginComputePass()
+      fPass.setPipeline(fPipe)
+      fPass.setBindGroup(0, device.createBindGroup({
+        layout: fPipe.getBindGroupLayout(0),
+        entries: [{ binding: 0, resource: { buffer: fG } }, { binding: 1, resource: { buffer: fPool } }, { binding: 2, resource: { buffer: fOut } }],
+      }))
+      fPass.dispatchWorkgroups(2)
+      fPass.end()
+      fEnc.copyBufferToBuffer(fOut, 0, fRead, 0, 512)
+      device.queue.submit([fEnc.finish()])
+      await fRead.mapAsync(GPUMapMode.READ)
+      const fineBad = Array.from(new Uint32Array(fRead.getMappedRange())).reduce((a, b) => a + b, 0)
+      fRead.unmap()
+      for (const b of [fG, fPool, fOut, fRead, readBuf, poolBuffer, topBuffer]) b.destroy()
+
+      return { totalHits, totalBad, levelsHit: Array.from(levelsHit).sort(), fineBad }
+    }, { fineWgsl: fineCellWgsl(16).FINE })
+    check(pinholeReport.totalHits > 200000 && pinholeReport.levelsHit.length >= 3 && pinholeReport.totalBad === 0,
+      `paged march/cs_vis_flat L0..L3 zero solid-across-face hits (${pinholeReport.totalBad}/${pinholeReport.totalHits} bad across levels [${pinholeReport.levelsHit.join(',')}])`)
+    check(pinholeReport.fineBad === 0,
+      `finer() quarter-cell exit never overshoots adjacent cell boundary (${pinholeReport.fineBad}/128 bad)`)
+  } finally {
+    await pBrowser.close()
+    appServer.stop()
+  }
 }
 
 console.log(failures.length ? `\n${failures.length} FAILED` : '\nfar walls: all checks passed')

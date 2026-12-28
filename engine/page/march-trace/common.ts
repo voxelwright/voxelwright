@@ -443,10 +443,16 @@ fn finer(ro: vec3f, rd: vec3f, hit: Hit) -> Fine {
   let ahead = max(sign(rd), vec3f(0.0));
   let toward = vec3i(sign(rd));
   let out = ((vec3f(c) + ahead) - q0) * k;
+  let exitT = min(out.x, min(out.y, out.z));
+  let stepX = out.x <= out.y && out.x <= out.z;
+  let stepY = !stepX && out.y <= out.z;
+  let cNext = c + select(select(vec3i(0, 0, toward.z), vec3i(0, toward.y, 0), stepY), vec3i(toward.x, 0, 0), stepX);
+  let outNext = ((vec3f(cNext) + ahead) - q0) * k;
+  let tLeaveNext = min(outNext.x, min(outNext.y, outNext.z));
   var r: Fine;
   r.kind = 0u;
-  r.leave = min(out.x, min(out.y, out.z)) + 0.002 / lv.scale;
-  r.side = select(select(vec3f(0.0, 0.0, -f32(toward.z)), vec3f(0.0, -f32(toward.y), 0.0), out.y <= out.z), vec3f(-f32(toward.x), 0.0, 0.0), out.x <= out.y && out.x <= out.z);
+  r.leave = min(exitT + 0.002 / lv.scale, 0.5 * (exitT + max(tLeaveNext, exitT)));
+  r.side = select(select(vec3f(0.0, 0.0, -f32(toward.z)), vec3f(0.0, -f32(toward.y), 0.0), stepY), vec3f(-f32(toward.x), 0.0, 0.0), stepX);
   let entry = sectorOf(c, hit.level);
   let word = fineWord(entry, c);
   if (word == 0u) { return r; }
@@ -455,6 +461,9 @@ fn finer(ro: vec3f, rd: vec3f, hit: Hit) -> Fine {
   let fs = f32(side);
   let words = u32(side * side * side) >> 5u;
   var sub = clamp(vec3i(floor((q0 + rd * (hit.t * lv.scale) - vec3f(c)) * fs)), vec3i(0), vec3i(side - 1));
+  if (abs(hit.n.x) > 0.5) { sub.x = select(0, side - 1, hit.n.x > 0.0); }
+  else if (abs(hit.n.y) > 0.5) { sub.y = select(0, side - 1, hit.n.y > 0.0); }
+  else if (abs(hit.n.z) > 0.5) { sub.z = select(0, side - 1, hit.n.z > 0.0); }
   var next = ((vec3f(c) + (vec3f(sub) + ahead) / fs) - q0) * k;
   let each = abs(k) / fs;
   r.t = hit.t;
