@@ -41,7 +41,7 @@ import { streamFar } from './stream-probe.ts'
 import { uploadFaces } from './far-upload.ts'
 import { FacePages, createFarCull, shownWgsl, type AskedList, type FarCull, type ListName } from './far-cull.ts'
 import { LOCKERS, SLOTS } from './lockers.ts'
-import { DriveDetail, drivePackDistance, wantsFarDetail } from './far-stream.ts'
+import { DriveDetail, detailWithin, drivePackDistance, wantsFarDetail } from './far-stream.ts'
 import type { StreamHint } from './road-stream.ts'
 import { streamPackName } from './stream-packs.ts'
 import { PACKS_ENABLED } from './pack.ts'
@@ -1103,7 +1103,7 @@ export interface Listing {
   /** Listed tiles completely inside the packed survey. Older packs carry no footprint. */
   ground?: string[]
 }
-type Rec = { path: string; bytes: number; sha256: string }
+type Rec = { path: string; bytes: number; sha256: string; /** How many faces it holds, once it has been here. */ faces?: number }
 
 /** A partial or legacy pack may draw faces over the cells without owning the surrounding ground. */
 export const grounded = (listing: Listing): Set<string> => new Set(listing.ground ?? [])
@@ -1184,7 +1184,7 @@ export function sortFarWants<T extends FarWantSortItem>(want: T[]): T[] {
 export const farBandReserve = (band: number, bytes: number): number => (band > 0 ? (bytes * 3) / 20 : bytes / 20)
 
 export interface EvictCandidate {
-  /** 0 = stale (unused > 120 frames), 1 = unseen finer, 2 = unseen coarse. */
+  /** 0 = stale (unused > 120 frames), 1 = finer that is out of view or past where the view's detail goes, 2 = unseen coarse. */
   tier: 0 | 1 | 2
   band: number
   dist: number
@@ -1676,7 +1676,7 @@ export interface Far {
   /** Whether faces are tested one by one on the GPU before they are drawn, where the page can (far-cull.ts). Turned off, the same frame is drawn whole, for comparing. */
   culls: boolean
   /** What the last frame drew, and what is held. */
-  readonly stats: { faces: number; sections: number; tiles: number; held: number; heldBytes: number; fetched: number; fetchedBytes: number; coming: number; covered: number; failed: number; error: string; /** 'on' while the faces drawn are tested one by one on the GPU (far-cull.ts), or why the last frame's were not. */ cull: string }
+  readonly stats: { faces: number; sections: number; tiles: number; held: number; heldBytes: number; fetched: number; fetchedBytes: number; coming: number; covered: number; /** Tiles in view, wholly past the reach, that the march still draws as coarse cells though faces of theirs are here. */ cells: number; failed: number; error: string; /** 'on' while the faces drawn are tested one by one on the GPU (far-cull.ts), or why the last frame's were not. */ cull: string }
   /** Whether every band the view needs is here. */
   readonly whole: boolean
   /** Whether the first picture's share is here: at the landing, its cut of every tile in the view (each held, or asked and failed). */
@@ -1750,7 +1750,7 @@ export async function far(
   opts?: { readonly bayHorizon?: boolean },
 ): Promise<Far> {
   const getMarch = typeof march === 'function' ? march : () => march
-  const stats = { faces: 0, sections: 0, tiles: 0, held: 0, heldBytes: 0, fetched: 0, fetchedBytes: 0, coming: 0, covered: 0, failed: 0, error: '', cull: 'off' }
+  const stats = { faces: 0, sections: 0, tiles: 0, held: 0, heldBytes: 0, fetched: 0, fetchedBytes: 0, coming: 0, covered: 0, cells: 0, failed: 0, error: '', cull: 'off' }
   const none: Far = { listing: null, draw() {}, drawIds() {}, drawKeys: async () => {}, lockers() {}, lockerHeader() {}, reach: 0, cutAlone: false, near: 0, detail: 1, culls: false, stats, whole: true, ready: true, shown() {}, left() {}, depth: null, portalMask: null, held: () => [], releaseHeld() {}, releaseScreenTargets() {}, destroy() {}, edited() {}, forget() {}, keep() {}, handover: () => Infinity, covers: () => false, onFallback: null, warmSecondary() {} }
   const reachAsked = bounded(query.get('farreach'), 500, 0, 20_000)
   if (!base || reachAsked <= 0) return none
@@ -2162,6 +2162,9 @@ export async function far(
             for (let a = 0; a < 3; a++) { t.lo[a] = Math.min(t.lo[a], s.lo[a]); t.hi[a] = Math.max(t.hi[a], s.hi[a]) }
             return { s, slot, mid: [0, 1, 2].map((a) => (s.lo[a] + s.hi[a]) / 2) }
           })
+          const rec = t.recs[band]
+          if (rec) rec.faces = faces.byteLength / 20
+          if (rec && band > 0 && band < C) { openedFaces += rec.faces!; openedBytes += rec.bytes }
           t.held[band] = { band, buffer, bytes: faces.byteLength, sections, used: frame, seenAt: performance.now(), born: bornSec, first: run?.first ?? 0, letGo }
           stats.fetched++
           t.fails[band] = 0
@@ -2200,6 +2203,11 @@ export async function far(
   const { planes, setPlanes, inView, coverage } = farVisibility()
   const needBuf: boolean[] = new Array(C).fill(false)
   const fetchBuf: boolean[] = new Array(C + 1).fill(false)
+  /** How far out the view's detail goes, by what the last frame's tiles in view asked for (`detailWithin`), and what they asked. */
+  let detailOut = Infinity, detailN = 0
+  const detailAway = new Float64Array(tiles.length), detailFaces = new Float64Array(tiles.length)
+  /** Faces a byte of a packed detail object has come to so far (an object not yet seen is reckoned a little over it); before any has come, as many as are kept free for one (`farBandReserve`). */
+  let openedFaces = 0, openedBytes = 0
   const uBuf = new Float32Array(44)
   const boxBuf = new Float32Array(EDITS * 8)
   const prevCover = new Uint32Array(128)
@@ -2413,7 +2421,7 @@ export async function far(
     const want: (FarWantSortItem & { t: Tile; bytes: number })[] = []
     cover.fill(0)
     let short = false
-    let held = 0, heldBytes = 0, comingFaces = 0
+    let held = 0, heldBytes = 0, comingFaces = 0, toCells = 0, baseFaces = 0
     let seenMissingBase = false, nearMissingBase = false, minMissingFarBase = Infinity, seenComing = false, minMissingFiner = Infinity
     /** Whether a tile draws the landing's cut, which holds no face nearer than the reach it was cut for. */
     let onCut = false
@@ -2437,6 +2445,7 @@ export async function far(
       const d = away(ex, ey, ez, t.lo, t.hi)
       const seen = d < furthCells && inView(ex, ey, ez, t.lo, t.hi) ? coverage(view, aspect, t.lo, t.hi) : 0
       // Unseen tiles are asked for by their distance from the nearer of the eye and where it is heading (#651), so a fast car prefetches ahead.
+      let without = false
       let dPre = seen || hint ? d : prefetchAway(d, ex, ey, ez, leadX, leadZ, t.lo, t.hi)
       if (hint && d < 8000) {
         const a = hint.segments
@@ -2453,17 +2462,26 @@ export async function far(
         needBuf[0] = true
         const dx = Math.max(Math.abs(ex - t.lo[0]), Math.abs(ex - t.hi[0]))
         const dz = Math.max(Math.abs(ez - t.lo[2]), Math.abs(ez - t.hi[2]))
+        let asked = 0
         for (let k = 1; k < C; k++) {
-          needBuf[k] = wantsFarDetail(k, isPhone, self.fineDetail ?? self.detail < 1, seen > 0,
+          const wants = wantsFarDetail(k, isPhone, self.fineDetail ?? self.detail < 1, seen > 0,
             d, dx * dx + dz * dz, reach, self.detail, bands[k - 1] * focal)
-            && (t.held[k] !== null || pace.allowed(k, k === 1 ? detailKeys[ti] : t.key, nowPerf, driving))
+          const h = t.held[k], rec = t.recs[k]
+          if (wants && rec) {
+            asked += rec.faces ?? (openedBytes ? 1.15 * rec.bytes * openedFaces / openedBytes : farBandReserve(k, rec.bytes))
+            // Past where the view's detail goes: not asked for, and the tile is the cells' unless it is here still.
+            if (d >= detailOut && (h === null || h === 'coming')) without = true
+          }
+          needBuf[k] = wants && d < detailOut && (h !== null || pace.allowed(k, k === 1 ? detailKeys[ti] : t.key, nowPerf, driving))
         }
+        if (asked > 0) { detailAway[detailN] = d; detailFaces[detailN++] = asked }
       }
       let all = true, baseAll = true, tileComing = false, tileMinFiner = Infinity, bandHeld = false, anyHeld = false
       for (let k = 0; k < C; k++) {
         const h = t.held[k]
         if (h === 'coming') comingFaces += farBandReserve(k, t.recs[k]?.bytes ?? 0)
         if (h && h !== 'coming') anyHeld = true
+        if (k === 0 && seen > 0 && needBuf[0]) baseFaces += (t.recs[0]?.bytes ?? 0) / 20
         if (!t.listed[k]) continue
         if (needBuf[k]) {
           if (h === 'coming') { all = false; tileComing = true; if (k === 0) baseAll = false }
@@ -2484,6 +2502,7 @@ export async function far(
           }
         }
       }
+      if (without) all = false
       t.full = all
       // The landing's cut is let go once every band the tile needs is here and the view is not the cut's own, or the eye has left the landing.
       const cut = t.held[C]
@@ -2534,8 +2553,11 @@ export async function far(
       if (replaces && d < furthCells && !changed.has(t.key) && owned.has(t.key)) {
         const bx = t.x - mapX, bz = t.z - mapZ
         if (bx >= 0 && bx < 64 && bz >= 0 && bz < 64) { const bit = bz * 64 + bx; cover[bit >> 5] |= 1 << (bit & 31) }
-      }
+      } else if (seen > 0 && d >= reach && bandHeld && owned.has(t.key) && !changed.has(t.key)) toCells++
     }
+    stats.cells = toCells
+    detailOut = detailWithin(detailAway, detailFaces, detailN, BUDGET - baseFaces)
+    detailN = 0
     // Ready once every object of the cut the first picture asks is held, or was asked and failed (a load error is said, not waited on).
     ready = !first || !short
     stats.held = held; stats.heldBytes = heldBytes
@@ -2591,7 +2613,8 @@ export async function far(
           // On phones, never evict a recently-seen nearby band-0 tile just to admit a transient finer band:
           // turning slightly would re-fetch dozens of band-0 tiles across 4-7 MB packs in a thrash loop (#544).
           if (isPhone && k === 0 && nowPerf - h.seenAt < phoneBaseStaleMs && t.lastD <= phoneBaseFarCells) continue
-          const tier: 0 | 1 | 2 | null = h.used < frame - 120 ? 0 : t.lastSeen <= 0 ? (k > 0 ? 1 : 2) : null
+          // (Detail past where the view's goes is given up for nearer detail at once.)
+          const tier: 0 | 1 | 2 | null = h.used < frame - 120 ? 0 : k > 0 && (t.lastSeen <= 0 || h.used < frame) ? 1 : t.lastSeen <= 0 ? 2 : null
           if (tier === null) continue
           evictable.push({ t, h, k, tier, band: k, dist: t.lastD, used: h.used, faces: h.bytes / 20 })
         }

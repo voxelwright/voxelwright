@@ -139,6 +139,9 @@ async function waitPageBoot(page, timeoutMs = 180_000) {
   await page.addStyleTag({ content: 'body > :not(canvas) { visibility: hidden !important }' }).catch(() => {})
 }
 
+/** What drew a shot's skyline, for its line in the log. */
+const farLine = ({ far }) => (far ? `  (far: ${far.cells} tiles still cells, ${far.covered} covered, ${(far.held / 1e6).toFixed(1)}M faces${far.whole ? '' : ', not whole'})` : '')
+
 async function captureShots(page, shots, { outDir, defaultHour = 11, defaultRain = 0, defaultFog = 0 }) {
   if (outDir) mkdirSync(outDir, { recursive: true })
   const results = []
@@ -216,7 +219,9 @@ async function captureShots(page, shots, { outDir, defaultHour = 11, defaultRain
     const buf = await shotBuffer(page, { requireCanvas: true })
     writeFileSync(outFile, buf)
     const ms = Date.now() - t0
-    results.push({ name, out: outFile, bytes: buf.length, ms, settled })
+    // (Which skyline this is: how many tiles past the reach the march still drew as coarse cells, and how full the far model is.)
+    const far = await page.evaluate(() => { const f = globalThis.engine?.far; return f ? { cells: f.stats.cells, covered: f.stats.covered, held: Math.round(f.stats.held), whole: f.whole } : null })
+    results.push({ name, out: outFile, bytes: buf.length, ms, settled, far })
   }
   return results
 }
@@ -462,7 +467,7 @@ async function runClientOrStandalone() {
     })
     if (res.reload) console.log(`live-snap: reloaded (${res.reload.kind}) in ${res.reload.ms} ms`)
     for (const s of res.shots) {
-      console.log(`  ${s.name}  ${(s.ms / 1000).toFixed(2)} s  ${s.settled ? 'settled' : 'timeout'}  -> ${s.out}`)
+      console.log(`  ${s.name}  ${(s.ms / 1000).toFixed(2)} s  ${s.settled ? 'settled' : 'timeout'}  -> ${s.out}${farLine(s)}`)
     }
     console.log(`live-snap: ${res.shots.length} shot(s) in ${(res.totalMs / 1000).toFixed(2)} s`)
     return
@@ -613,7 +618,7 @@ function makeCoarseOverlayHandler(distDir, coarsePath, farOverlay) {
     console.log(`live-snap: booted overlay in ${((Date.now() - t0) / 1000).toFixed(1)} s (${site.dist})`)
     const results = await captureShots(page, shots, { outDir, defaultHour, defaultRain, defaultFog })
     for (const s of results) {
-      console.log(`  ${s.name}  ${(s.ms / 1000).toFixed(2)} s  ${s.settled ? 'settled' : 'timeout'}  -> ${s.out}`)
+      console.log(`  ${s.name}  ${(s.ms / 1000).toFixed(2)} s  ${s.settled ? 'settled' : 'timeout'}  -> ${s.out}${farLine(s)}`)
     }
   } finally {
     await browser?.close().catch(() => {})
