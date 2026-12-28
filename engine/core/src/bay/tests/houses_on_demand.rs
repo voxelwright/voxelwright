@@ -1291,3 +1291,44 @@ fn house_faces_and_grids_callbacks_allow_reentrant_landmark_calls() {
     crate::fittings::clear();
 }
 
+/// Item 10 regression: an unformed style 5 (general-plan) house builds a Ring whose `in_lot` is
+/// inclusive on all 4 edges (`deep >= 0.0`). `Site::in_lot` must apply the exact same edge rule
+/// so `(18.0, 1.0)` on an 18x21 m lot agrees between record and built house.
+#[test]
+fn unformed_style_5_in_lot_matches_built_ring_on_edges() {
+    for style in 0..=11u8 {
+        let mut site = Site::level([0, 0], 0, 100);
+        site.key = 0xAA00_0000_0000_0000u64 + u64::from(style);
+        site.width = 720; // 18 m
+        site.depth = 840; // 21 m
+        site.floors = 4;
+        site.style = style;
+        site.streets = 0b11;
+        site.form = None;
+        let origin = site.origin();
+        let mut built = houses::make(&site);
+        built.origin = origin;
+
+        let probes = [
+            (18.0f32, 1.0f32),
+            (0.0, 1.0),
+            (1.0, 0.0),
+            (1.0, 21.0),
+            (0.0, 0.0),
+            (18.0, 21.0),
+            (9.0, 10.5),
+            (18.01, 1.0),
+            (-0.01, 1.0),
+            (1.0, 21.01),
+            (1.0, -0.01),
+        ];
+        for (u, w) in probes {
+            assert_eq!(
+                site.in_lot(origin, u, w),
+                built.in_lot(u, w),
+                "in_lot mismatch for unformed style={style} at ({u}, {w})"
+            );
+        }
+    }
+}
+
