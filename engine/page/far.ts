@@ -461,9 +461,19 @@ fn farVertex(vi: u32, w0: u32, w1: u32, w2: u32, w3: u32, w4: u32) -> Out {
   else { p = vec3f(x + cu * lu + grow.x / b.cell, mix(y0, y1, cv) + grow.y, z + side); }
   let world = b.pos + b.c0 * (p.x * b.cell) + vec3f(0.0, p.y, 0.0) + b.c2 * (p.z * b.cell) - v.eye;
   out.seen = world;
-  out.n = n;
+  var shadeN = n;
+  var shadeY = f32((w2 >> 13u) & 0xffffu);
+  if (b.whole == 5u && axis != 0u) {
+    let code = (w2 >> 13u) & 0x3ffu;
+    if (code != 0u) {
+      let ang = f32(code - 1u) * (6.283185307 / 1023.0);
+      shadeN = normalize(b.c0 * cos(ang) + b.c2 * sin(ang));
+    }
+    shadeY = 0.0;
+  }
+  out.n = shadeN;
   out.rgbStyle = w3;
-  out.shade = f32((w2 >> 13u) & 0xffffu);
+  out.shade = shadeY;
   out.high = p.y;
   out.id = w4;
   out.surveySkin = (w2 >> 29u) & 1u;
@@ -2124,7 +2134,7 @@ export async function far(
           if (head.sun && !sunBaked) sunBaked = head.sun.vector
           mark(FAR_UPLOAD)
           const bornSec = !first && band < C ? Math.max(0.01, (performance.now() - startPerf) * 0.001) : 0
-          const sections = (band < C && !t.own ? withoutOwn(head.sections, faces, ourIds) : head.sections).map((s) => {
+          const sections = (band < C && !t.own ? withoutOwn(head.sections, faces, ourIds, ours) : head.sections).map((s) => {
             secF32[0] = s.pos[0] - anchor[0]; secF32[1] = s.pos[1] - anchor[1]; secF32[2] = s.pos[2] - anchor[2]; secF32[3] = s.cell
             secU32[4] = 0
             secF32[5] = s.uw?.[0] ?? 0; secF32[6] = s.uw?.[1] ?? 0

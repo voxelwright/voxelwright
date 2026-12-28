@@ -575,6 +575,10 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           if (upperWg.power > 0.0) { lamp = clamp(g.weather.z * 3.0, 0.0, 1.0); }
         }
         if (NIGHT && g.air.z > 0.0) { lamp = max(lamp, screenOf(p).a); }
+        if (NIGHT && g.weather.z > 0.0) {
+          let crownOwn = landmarkLight(p, max(hit.t, 1.0) * g.pixel * 0.1);
+          if (crownOwn.r + crownOwn.g + crownOwn.b > 0.0) { lamp = max(lamp, clamp(g.weather.z * 3.0, 0.0, 1.0)); }
+        }
         mirror = glassMirror(rd, n);
         let coated = visCoated(packed) && lp.panePaint != 0u;
         if (coated) {

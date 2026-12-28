@@ -73,11 +73,95 @@ for (const { entry, bytes } of made) {
   assert.ok(gg.sections.every((s) => s.layer === 'hero'), 'uncoated landmark (Golden Gate) keeps hero layer')
   const farSrc = readFileSync(join(here, 'page', 'far.ts'), 'utf8')
   const cullSrc = readFileSync(join(here, 'page', 'far-cull.ts'), 'utf8')
+  const finishSrc = readFileSync(join(here, 'page', 'march-shade', 'finish.ts'), 'utf8')
   assert.ok(farSrc.includes('let isHeroCoated = b.whole == 5u;') && farSrc.includes('isHeroCoated && style == 15u'),
     'page/far.ts routes coated landmark glass through the shared generated-tower glass reflection path')
   assert.ok(farSrc.includes('b.whole == 1u || b.whole == 5u') && farSrc.includes("s.layer === 'hero' || s.layer === 'hero-coated'"),
     'page/far.ts keeps 1-px growth and hero draw flag for coated landmarks')
   assert.ok(cullSrc.includes('whole == 1u || whole == 5u'), 'page/far-cull.ts keeps coated landmarks exempt from Hi-Z self-culling')
+  assert.ok(farSrc.includes('b.whole == 5u && axis != 0u') && farSrc.includes('(w2 >> 13u) & 0x3ffu'),
+    'page/far.ts decodes smooth baked normals for coated landmarks')
+  assert.ok(finishSrc.includes('let crownOwn = landmarkLight('),
+    'page/march-shade/finish.ts keeps landmarkLight unattenuated on lit crown glass at night')
+
+  // Smooth corner normal check (#2580): neighbouring stair-step faces (axis=1 vs axis=2) on Salesforce Tower's
+  // rounded corners must carry baked smooth normals so adjacent steps agree in normal & sky reflection instead of
+  // jumping 90 deg and speckling from afar; uncoated landmarks leave those bits zero.
+  const ggFaces = readFaces(made.find((m) => m.entry.id === 900102).bytes).words
+  let ggSmooth = 0
+  for (let f = 0; f < ggFaces.length / 5; f++) {
+    const w2 = ggFaces[f * 5 + 2]
+    if (((w2 >>> 10) & 3) !== 0 && ((w2 >>> 13) & 0x3ff) !== 0) ggSmooth++
+  }
+  assert.equal(ggSmooth, 0, 'uncoated landmark (Golden Gate) must not pack smooth normal codes')
+
+  const sec = head.sections[0]
+  const decodeN = (w2) => {
+    const axis = (w2 >>> 10) & 3, side = (w2 >>> 12) & 1, code = (w2 >>> 13) & 0x3ff
+    if (code !== 0) {
+      const ang = ((code - 1) * 2 * Math.PI) / 1023
+      return [Math.cos(ang), Math.sin(ang)]
+    }
+    return axis === 1 ? [side ? 1 : -1, 0] : [0, side ? 1 : -1]
+  }
+  const byRow = new Map(), rowBounds = new Map() // yCell -> [{ axis, side, u, w, n, geoN }]
+  let vertFaces = 0, codedFaces = 0
+  for (let f = 0; f < words.length / 5; f++) {
+    const w0 = words[f * 5], w1 = words[f * 5 + 1], w2 = words[f * 5 + 2]
+    const axis = (w2 >>> 10) & 3
+    if (axis === 0) continue
+    vertFaces++
+    if (((w2 >>> 13) & 0x3ff) !== 0) codedFaces++
+    const side = (w2 >>> 12) & 1
+    const x = w0 & 2047, z = (w0 >>> 11) & 2047, lu = w0 >>> 22, lw = w2 & 1023
+    const y0 = Math.round((w1 & 0xffff) / sec.cell), y1 = Math.round((w1 >>> 16) / sec.cell)
+    const u = axis === 1 ? x + side : x + lu * 0.5
+    const w = axis === 2 ? z + side : z + lw * 0.5
+    const geoN = axis === 1 ? [side ? 1 : -1, 0] : [0, side ? 1 : -1]
+    const n = decodeN(w2)
+    for (let y = y0; y < y1; y++) {
+      if (y % 8 !== 0 || y < 80 || y > 395) continue
+      if (!byRow.has(y)) { byRow.set(y, []); rowBounds.set(y, [Infinity, -Infinity, Infinity, -Infinity]) }
+      byRow.get(y).push({ axis, side, u, w, n, geoN })
+      const rb = rowBounds.get(y)
+      if (u < rb[0]) rb[0] = u; if (u > rb[1]) rb[1] = u
+      if (w < rb[2]) rb[2] = w; if (w > rb[3]) rb[3] = w
+    }
+  }
+  assert.equal(codedFaces, vertFaces, `every vertical face of coated landmark must carry a smooth normal (${codedFaces}/${vertFaces})`)
+  // Compare neighbouring outward step faces (axis 1 next to axis 2 within 1.6 cells horizontally) on rounded corners.
+  const rd = [-Math.SQRT1_2, -Math.SQRT1_2]
+  const refl2 = (n) => {
+    const dot = rd[0] * n[0] + rd[1] * n[1]
+    return [rd[0] - 2 * dot * n[0], rd[1] - 2 * dot * n[1]]
+  }
+  let pairs = 0, maxDeg = 0, sumDeg = 0, maxReflDiff = 0
+  for (const [y, list] of byRow) {
+    const rb = rowBounds.get(y), ou = (rb[0] + rb[1]) * 0.5, ow = (rb[2] + rb[3]) * 0.5
+    const outer = list.filter((f) => (f.u - ou) * f.geoN[0] + (f.w - ow) * f.geoN[1] > 0)
+    for (let i = 0; i < outer.length; i++) {
+      const a = outer[i]
+      if (a.axis !== 1) continue
+      for (let j = 0; j < outer.length; j++) {
+        const b = outer[j]
+        if (b.axis !== 2) continue
+        if (Math.hypot(a.u - b.u, a.w - b.w) > 1.6) continue
+        pairs++
+        const cos = Math.max(-1, Math.min(1, a.n[0] * b.n[0] + a.n[1] * b.n[1]))
+        const deg = (Math.acos(cos) * 180) / Math.PI
+        sumDeg += deg
+        if (deg > maxDeg) maxDeg = deg
+        const ra = refl2(a.n), rb2 = refl2(b.n)
+        const rDiff = Math.hypot(ra[0] - rb2[0], ra[1] - rb2[1])
+        if (rDiff > maxReflDiff) maxReflDiff = rDiff
+      }
+    }
+  }
+  assert.ok(pairs >= 40, `expected >= 40 rounded-corner step pairs, got ${pairs}`)
+  assert.ok(maxDeg <= 18 && sumDeg / pairs <= 10,
+    `rounded-corner step normals must vary smoothly (mean ${(sumDeg / pairs).toFixed(1)} deg <= 10, max ${maxDeg.toFixed(1)} deg <= 18; raw steps are 90 deg)`)
+  assert.ok(maxReflDiff <= 0.65,
+    `adjacent rounded-corner step reflections differ too sharply (max |dRefl|=${maxReflDiff.toFixed(3)} > 0.65; raw steps are 1.414)`)
 }
 {
   // Coarse-cell integrity on rotated Salesforce Tower (#2580): at 40 cm, 80 cm and 1.6 m every exterior ring on the
@@ -150,11 +234,19 @@ for (const { entry, bytes } of made) {
   assert.throws(() => shipped(other), /not of the landmark that ships/)
 }
 {
-  // The release's faces of it are left out; another landmark's, and the city's, stay.
-  const words = new Uint32Array(4 * 5), section = (layer, start) => ({ layer, start, count: 1 })
-  words[4] = 900102; words[9] = 900107; words[14] = 900102; words[19] = 900102
-  const faces = new Uint8Array(words.buffer), all = [section('hero', 0), section('hero', 1), section('walls', 2), section('hero', 3)]
-  assert.deepEqual(withoutOwn(all, faces, new Set([900102])).map((s) => s.start), [1, 2])
+  // The release's faces of it are left out (both by landmark id and by box containment for legacy map-id hero bakes); another landmark's, and the city's, stay.
+  const words = new Uint32Array(4 * 5), section = (layer, start, lo, hi) => ({ layer, start, count: 1, ...(lo ? { lo, hi } : {}) })
+  words[4] = 900102; words[9] = 900107; words[14] = 506; words[19] = 900102
+  const faces = new Uint8Array(words.buffer)
+  const sf = made.find((m) => m.entry.id === 900101).entry
+  const all = [
+    section('hero', 0),
+    section('hero', 1, [500000, 0, 600000], [500100, 1000, 600100]),
+    section('walls', 2, [530668, 41, 673058], [531314, 3297, 673704]),
+    section('hero', 2, [530668, 41, 673058], [531314, 3297, 673704]),
+    section('hero', 3),
+  ]
+  assert.deepEqual(withoutOwn(all, faces, new Set([900102]), [sf]).map((s) => `${s.layer}:${s.start}`), ['hero:1', 'walls:2'])
   assert.equal(withoutOwn(all, faces, new Set()), all)
 }
 assert.deepEqual(ownFar(undefined), [])
