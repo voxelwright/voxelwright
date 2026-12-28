@@ -958,10 +958,12 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
     let mut tunnel_curbs = Vec::new();
     // A landmark's shapes in quarter cells: the rows, and the cells the quarters find all alike.
     let landmark_quarters = s.finer && s.fine_detail && size <= landmarks::REALM_MOST && sphere.is_none();
+    let landmark_coats = s.fine_detail && size <= landmarks::REALM_MOST && sphere.is_none();
     let (mut quarter_blocks, mut quarter_whole, mut quarter_thin): (Vec<(u32, [Kind; 64])>, Vec<(usize, Kind)>, Vec<u32>) = (Vec::new(), Vec::new(), Vec::new());
     // Which of a landmark's shapes come into this sector, by its sort: asked once each.
     let mut quarter_some: Vec<(u32, Vec<u16>, bool)> = Vec::new();
     let mut quarter_coats: Vec<(usize, u16)> = Vec::new();
+    let mut landmark_coated_rows: Vec<(usize, Kind, u16)> = Vec::new();
     let (mut quarter_near, mut quarters) = (Vec::new(), Box::new([[0; 256]; 16]));
     let epoch = STATE.with(|st| st.pack_gen.get());
     let origin = crate::world_source::origin().origin_cells;
@@ -1167,18 +1169,20 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
                         s.cells[at(cx as usize, cy as usize, cz as usize)] = v;
                     }
                 }
-                if landmark_quarters && !sector_tunnel {
+                if landmark_coats && !sector_tunnel && c.hero_n != 0 {
                     let col_q_start = quarter_blocks.len();
                     for (h, u, w) in c.heroes[..c.hero_n as usize].iter().flatten() {
                         let foot = ((low_y - h.at[1]) as f32 * 0.1, (low_y - c.g) as f32 * 0.1);
                         let width = size as f32 * 0.1;
                         let which = quarter_some.iter().position(|(sort, ..)| *sort == h.sort).unwrap_or_else(|| {
                             // The sector's middle from this column's, turned into the landmark's frame.
-                            let half = SIDE as f32 * 0.5;
-                            let (dx, dz) = ((half - cx as f32 - 0.5) * width, (half - cz as f32 - 0.5) * width);
-                            let mid = (*u + dx * h.along[0] + dz * h.along[1], *w + dz * h.along[0] - dx * h.along[1]);
                             let mut some = Vec::new();
-                            landmarks::quartered_within(h.sort, mid, h.along, half * width * std::f32::consts::SQRT_2, [foot.0, foot.0 + SIDE as f32 * width], width, &mut some);
+                            if landmark_quarters {
+                                let half = SIDE as f32 * 0.5;
+                                let (dx, dz) = ((half - cx as f32 - 0.5) * width, (half - cz as f32 - 0.5) * width);
+                                let mid = (*u + dx * h.along[0] + dz * h.along[1], *w + dz * h.along[0] - dx * h.along[1]);
+                                landmarks::quartered_within(h.sort, mid, h.along, half * width * std::f32::consts::SQRT_2, [foot.0, foot.0 + SIDE as f32 * width], width, &mut some);
+                            }
                             quarter_some.push((h.sort, some, landmarks::is_coated(h.sort)));
                             quarter_some.len() - 1
                         });
@@ -1187,9 +1191,20 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
                         let mut coat = |cy: usize| coats.get_or_insert_with(|| landmarks::coats(h.sort, (*u, *w), h.along, width, foot.0))[cy];
                         if *coated {
                             let rows = cy_start.max(0) as usize..cy_end.max(0) as usize;
-                            quarter_coats.extend(rows.filter(|&cy| is_pane(hero_made[cy])).map(|cy| (at(cx as usize, cy, cz as usize), coat(cy))));
+                            if h.sort < landmarks::HOUSES {
+                                landmarks::coat_landmark_column(h.sort, (*u, *w), h.along, width, foot, rows, &hero_made, &mut landmark_coated_rows);
+                                for &(cy, new_k, c) in &landmark_coated_rows {
+                                    let i = at(cx as usize, cy, cz as usize);
+                                    if s.cells[i] == hero_made[cy] {
+                                        s.cells[i] = new_k;
+                                        quarter_coats.push((i, c));
+                                    }
+                                }
+                            } else if landmark_quarters {
+                                quarter_coats.extend(rows.filter(|&cy| is_pane(hero_made[cy])).map(|cy| (at(cx as usize, cy, cz as usize), coat(cy))));
+                            }
                         }
-                        if some.is_empty() { continue }
+                        if !landmark_quarters || some.is_empty() { continue }
                         let held = landmarks::quarters(h.sort, some, (*u, *w), h.along, width, foot, &mut quarter_near, &mut quarters);
                         for cy in (cy_start.max(0) as usize..cy_end.max(0) as usize).filter(|cy| held >> cy & 1 != 0) {
                             let i = at(cx as usize, cy, cz as usize);
@@ -1784,6 +1799,7 @@ pub(crate) fn make_columns(s: &mut Scratch, cols_mask: &[u64; SIDE]) -> Option<[
     let fine_cables = s.finer && s.fine_detail && k <= 2;
     let skip_cables = fine_cables || k > 0;
     let landmark_quarters = s.finer && s.fine_detail && size <= landmarks::REALM_MOST;
+    let landmark_coats = s.fine_detail && size <= landmarks::REALM_MOST;
     let plain_walls = k == 0 && STATE.with(|st| st.rules.borrow().wall_overrides.is_empty());
     let mut cables = Vec::new();
     let mut tunnel_road = Vec::new();
@@ -1792,6 +1808,7 @@ pub(crate) fn make_columns(s: &mut Scratch, cols_mask: &[u64; SIDE]) -> Option<[
     let mut quarter_whole = Vec::new();
     let mut quarter_some: Vec<(u32, Vec<u16>, bool)> = Vec::new();
     let mut quarter_coats: Vec<(usize, u16)> = Vec::new();
+    let mut landmark_coated_rows: Vec<(usize, Kind, u16)> = Vec::new();
     let mut quarter_near = Vec::new();
     let mut fine_indices: Vec<(i32, i32)> = Vec::new();
     let mut hero_layers = Vec::new();
@@ -1924,22 +1941,25 @@ pub(crate) fn make_columns(s: &mut Scratch, cols_mask: &[u64; SIDE]) -> Option<[
                                         s.cells[at(cx, cy as usize, cz)] = v;
                                     }
                                 }
-                                if landmark_quarters
+                                if landmark_coats
                                     && has_heroes
                                     && !sector_tunnel
                                     && c.hero_n != 0
                                 {
                                     let qw0 = quarter_whole.len();
+                                    let mut col_coated = false;
                                     let col_q_start = quarter_blocks.len();
                                     for (h, u, w) in c.heroes[..c.hero_n as usize].iter().flatten() {
                                         let foot = ((low_y - h.at[1]) as f32 * 0.1, (low_y - c.g) as f32 * 0.1);
                                         let width = size as f32 * 0.1;
                                         let which = quarter_some.iter().position(|(sort, ..)| *sort == h.sort).unwrap_or_else(|| {
-                                            let half_s = SIDE as f32 * 0.5;
-                                            let (dx, dz) = ((half_s - icx as f32 - 0.5) * width, (half_s - icz as f32 - 0.5) * width);
-                                            let mid = (*u + dx * h.along[0] + dz * h.along[1], *w + dz * h.along[0] - dx * h.along[1]);
                                             let mut some = Vec::new();
-                                            landmarks::quartered_within(h.sort, mid, h.along, half_s * width * std::f32::consts::SQRT_2, [foot.0, foot.0 + SIDE as f32 * width], width, &mut some);
+                                            if landmark_quarters {
+                                                let half_s = SIDE as f32 * 0.5;
+                                                let (dx, dz) = ((half_s - icx as f32 - 0.5) * width, (half_s - icz as f32 - 0.5) * width);
+                                                let mid = (*u + dx * h.along[0] + dz * h.along[1], *w + dz * h.along[0] - dx * h.along[1]);
+                                                landmarks::quartered_within(h.sort, mid, h.along, half_s * width * std::f32::consts::SQRT_2, [foot.0, foot.0 + SIDE as f32 * width], width, &mut some);
+                                            }
                                             quarter_some.push((h.sort, some, landmarks::is_coated(h.sort)));
                                             quarter_some.len() - 1
                                         });
@@ -1948,9 +1968,21 @@ pub(crate) fn make_columns(s: &mut Scratch, cols_mask: &[u64; SIDE]) -> Option<[
                                         let mut coat = |cy: usize| coats.get_or_insert_with(|| landmarks::coats(h.sort, (*u, *w), h.along, width, foot.0))[cy];
                                         if *coated {
                                             let rows = cy_start.max(0) as usize..cy_end.max(0) as usize;
-                                            quarter_coats.extend(rows.filter(|&cy| is_pane(hero_made[cy])).map(|cy| (at(cx as usize, cy, cz as usize), coat(cy))));
+                                            if h.sort < landmarks::HOUSES {
+                                                landmarks::coat_landmark_column(h.sort, (*u, *w), h.along, width, foot, rows, &hero_made, &mut landmark_coated_rows);
+                                                for &(cy, new_k, c) in &landmark_coated_rows {
+                                                    let i = at(cx, cy, cz);
+                                                    if s.cells[i] == hero_made[cy] {
+                                                        s.cells[i] = new_k;
+                                                        quarter_coats.push((i, c));
+                                                        col_coated = true;
+                                                    }
+                                                }
+                                            } else if landmark_quarters {
+                                                quarter_coats.extend(rows.filter(|&cy| is_pane(hero_made[cy])).map(|cy| (at(cx as usize, cy, cz as usize), coat(cy))));
+                                            }
                                         }
-                                        if some.is_empty() { continue }
+                                        if !landmark_quarters || some.is_empty() { continue }
                                         let qbuf = quarters.get_or_insert_with(|| Box::new([[0; 256]; 16]));
                                         let held = landmarks::quarters(h.sort, some, (*u, *w), h.along, width, foot, &mut quarter_near, qbuf);
                                         for cy in (cy_start.max(0) as usize..cy_end.max(0) as usize).filter(|cy| held >> cy & 1 != 0) {
@@ -1964,7 +1996,7 @@ pub(crate) fn make_columns(s: &mut Scratch, cols_mask: &[u64; SIDE]) -> Option<[
                                             push_quarter_cell(qbuf, cy, i, s.cells[i], col_q_start, &mut quarter_blocks, &mut quarter_whole);
                                         }
                                     }
-                                    if quarter_whole.len() != qw0 {
+                                    if col_coated || quarter_whole.len() != qw0 {
                                         mark_brick_col(&mut col_has_fine, cx, cz);
                                     }
                                 }
