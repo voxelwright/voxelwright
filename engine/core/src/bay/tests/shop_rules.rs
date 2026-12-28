@@ -129,7 +129,8 @@ fn a_setback_clears_the_coarse_roof_above_a_paved_sample() {
             assert_eq!(load_sections(&[section]), 0);
             STATE.with(|s| state_with_ref(&s.packs, |packs| {
                 let c = column(packs, 128, 96, 16);
-                let own = state_with_ref(&s.heroes, |h| owned_column(packs, &[0], h, &[], &[], &[], &[], false, 128, 96, 16, 0));
+                let heroes_snap = super::all_heroes_snapshot();
+                let own = owned_column(packs, &[0], &heroes_snap, &[], &[], &[], &[], false, 128, 96, 16, 0);
                 assert_eq!(matches!(c.what, What::Mass(..)), !placed, "coarse pavement in the setback");
                 assert_eq!(matches!(own.what, OwnedWhat::Mass(..)), !placed, "owned coarse pavement in the setback");
                 if placed {
@@ -597,13 +598,15 @@ fn adjoining_houses_keep_shop_and_wing_indices_in_file_order() {
     for (i, site) in sites.iter().enumerate() {
         assert_eq!(crate::whole_house(i, 0), f64::from(landmarks::HOUSES) + i as f64);
         assert_eq!(crate::whole_house(i, 1), f64::from(site.corner[0] / 10));
-        assert_eq!(crate::whole_house(i, 7), 0.0, "it brings its own shop, or none");
+        // (The one the request fitted out keeps its own shops; the others let theirs to the street's directory.)
+        assert_eq!(crate::whole_house(i, 7), f64::from(u8::from(i != 2)), "who the shops of {i} are let to");
     }
     assert!(crate::whole_house(3, 0).is_nan());
-    STATE.with(|s| {
-        let indices: Vec<_> = s.heroes.borrow().iter().map(|h| h.sort - landmarks::HOUSES).collect();
-        assert_eq!(indices, [1, 0, 2]);
-    });
+    let indices: Vec<_> = super::all_heroes_snapshot()
+        .iter()
+        .map(|h| h.sort - landmarks::HOUSES)
+        .collect();
+    assert_eq!(indices, [1, 0, 2]);
     reset();
     fittings::clear();
 }

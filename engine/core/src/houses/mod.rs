@@ -863,6 +863,11 @@ impl House {
             + self.rings.iter().map(Ring::heap_bytes).sum::<usize>()
     }
 
+    #[cfg(test)]
+    pub fn zz(&self) -> [usize; 12] {
+        [self.solids.len(), self.parts.len(), self.places.len(), self.held.len(), self.starts.len(), size_of::<Solid>(), size_of::<Part>(), size_of::<Place>(), self.heap_bytes(), self.fittings.len() * size_of::<Fitting>(), size_of::<House>(), self.solids.capacity()]
+    }
+
     /// How many solids, parts and places it is told by.
     pub fn counts(&self) -> [usize; 3] {
         [self.solids.len(), self.parts.len(), self.places.len()]

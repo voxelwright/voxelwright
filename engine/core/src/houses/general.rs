@@ -933,7 +933,9 @@ impl Plan<'_> {
             if door && deep >= 180 {
                 premises::lobby(b, &d, a, [THICK, THICK + 360 - o], floor, self.site.seed as i32);
             }
-            hall_light(b, floor, high, 110);
+            if deep > 0 {
+                hall_light(b, floor, high, (THICK + deep / 2).min(110));
+            }
         });
     }
 }
@@ -966,18 +968,23 @@ fn mitred(e: &Edge, [t0, t1]: [f32; 2], out: i16) -> [i16; 2] {
     [from.round() as i16, to.round() as i16]
 }
 
+/// How far in the glass goes in cells of a level, so that no front misses it: not through a building thinner than two of them.
+fn glass_deep(d: &Design, level: u8) -> i16 {
+    (6i16 << level).min(d.dark.max(4 << level))
+}
+
 /// A window from afar: a pane as deep as a cell of each size, and the dark behind it.
-fn far_pane(b: &mut Builder, a: [i16; 2], y: [i16; 2], pane: Solid) {
-    b.put(Solid { kind: DARK, ..pane }.at(a, y, [0, 200]).seen(0b11100));
+fn far_pane(b: &mut Builder, d: &Design, a: [i16; 2], y: [i16; 2], pane: Solid) {
+    b.put(Solid { kind: DARK, ..pane }.at(a, y, [0, d.dark]).seen(0b11100));
     for level in 2..5u8 {
-        b.put(pane.at(a, y, [-2, 6 << level]).seen(1 << level));
+        b.put(pane.at(a, y, [-2, glass_deep(d, level)]).seen(1 << level));
     }
 }
 
 /// One storey of `n` bays, each `m` wide and `h` from floor to floor.
 fn bays_of(b: &mut Builder, d: &Design, g: &Grid, m: i16, n: i16, h: i16, rooms: bool) -> u16 {
     let (d, g) = (*d, *g);
-    b.part(format!("bays {g:?} {} {} {m} {n} {h} {rooms}", d.frame, d.body), |b| {
+    b.part(format!("bays {g:?} {} {} {} {m} {n} {h} {rooms}", d.frame, d.body, d.dark), |b| {
         let row = |s: Solid| s.row(n, m, 0);
         let lit = if rooms { ROOMLIT } else { 0 };
         let (y0, y1) = (g.sill, h - g.head);
@@ -1102,7 +1109,7 @@ fn far_bays(b: &mut Builder, d: &Design, g: &Grid, m: i16, n: i16, h: i16, lit: 
     for level in 2..5u8 {
         let (c, bit) = (4i16 << level, 1 << level);
         // (Behind a screen on a roof there is no room to be dark.)
-        let deep = if lit != 0 { 200 } else { c * 3 / 2 };
+        let deep = if lit != 0 { d.dark } else { c * 3 / 2 };
         let row = |s: Solid| s.seen(bit).row(n, m, 0);
         let post = match g.fin {
             Some((w, ..)) => w.max(g.pier).max(c),
@@ -1128,7 +1135,7 @@ fn far_bays(b: &mut Builder, d: &Design, g: &Grid, m: i16, n: i16, h: i16, lit: 
             for j in 0..lights {
                 let x = from + j * (wide + gap);
                 b.put(row(Solid::new(DARK, [x, x + wide], y, [0, deep])));
-                let mut pane = row(Solid::new(PANE, [x, x + wide], y, [-2, 6 << level]));
+                let mut pane = row(Solid::new(PANE, [x, x + wide], y, [-2, glass_deep(d, level)]));
                 pane.flags |= lit;
                 b.put(pane);
             }
@@ -1204,7 +1211,7 @@ fn shop_front(b: &mut Builder, d: &Design, w: i16, h: i16, door: Option<i16>) ->
             b.put(Solid::new(PANE, [l, l + 1], [10, top - 5], [leaf[0] + 4, leaf[1] - 4]).fine().seen(NEAREST));
             b.put(Solid::new(kind(STEEL, grey(2)), [l + 2, l + 4], [32, 52], [leaf[1] - 5, leaf[1] - 3]).fine().seen(NEAREST));
         }
-        far_pane(b, [-s, s], [kick, h], Solid::new(HALL_PANE, [-s, s], [kick, h], [0, 0]));
+        far_pane(b, &d, [-s, s], [kick, h], Solid::new(HALL_PANE, [-s, s], [kick, h], [0, 0]));
     })
 }
 
@@ -1302,6 +1309,6 @@ fn entrance(b: &mut Builder, d: &Design, w: i16, h: i16) -> u16 {
             b.put(Solid::new(d.metal, [-s - 10, s + 10], [head + 8, head + 14], [-52, 2]).fine().seen(NEAR));
             b.put(Solid::new(kind(LAMP, colour(2, 0)), [-s + 14, -s + 26], [head + 7, head + 8], [-34, -26]).fine().seen(NEAR).row(3, (w - 40) / 2, 0));
         }
-        far_pane(b, [-s, s], [0, h], Solid::new(HALL_PANE, [-s, s], [0, h], [0, 0]));
+        far_pane(b, &d, [-s, s], [0, h], Solid::new(HALL_PANE, [-s, s], [0, h], [0, 0]));
     })
 }

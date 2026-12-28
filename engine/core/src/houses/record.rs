@@ -726,17 +726,20 @@ pub struct LotLine {
 
 /// How far inside a lot a place is, in cells; less than 0 outside.
 pub fn lot_depth(lines: &[LotLine], [x, z]: [f32; 2]) -> f32 {
-    let (mut near, mut within) = (f32::INFINITY, false);
+    let (mut near2, mut within) = (f32::INFINITY, false);
     for l in lines {
         let ([dx, dz], [wx, wz]) = ([x - l.from[0], z - l.from[1]], l.way);
         let t = (dx * wx + dz * wz).clamp(0.0, l.long);
-        near = near.min((dx - wx * t).hypot(dz - wz * t));
+        let ex = dx - wx * t;
+        let ez = dz - wz * t;
+        near2 = near2.min(ex * ex + ez * ez);
         // Whether the line east of the place crosses this side.
         let end = dz - wz * l.long;
         if (dz >= 0.0) != (end >= 0.0) && dx < wx * dz / wz {
             within = !within;
         }
     }
+    let near = near2.sqrt();
     if within { near } else { -near }
 }
 
@@ -979,6 +982,25 @@ impl Site {
         b
     }
 
+    /// Decodes a `Site` from a raw 112-byte `HSE1` record, optional raw `HSX1`/`HSX2` extras bytes,
+    /// and optional decoded `Form`.
+    pub(crate) fn decode_from_raw(
+        b: &[u8; HOUSE_BYTES],
+        hsx: &[u8],
+        hsx_stride: u8,
+        form: Option<Form>,
+    ) -> Option<Self> {
+        let mut site = Self::read(b)?;
+        site.extras = match hsx_stride {
+            0 => HouseExtras::DEFAULT,
+            8 => HouseExtras::read_hsx1(hsx.first_chunk::<HSX1_BYTES>()?)?,
+            16 => HouseExtras::read(hsx.first_chunk::<HOUSE_EXTRAS_BYTES>()?)?,
+            _ => return None,
+        };
+        site.form = form.map(Arc::new);
+        Some(site)
+    }
+
     fn read(b: &[u8; HOUSE_BYTES]) -> Option<Self> {
         let i32_at = |at: usize| Some(i32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?));
         let i16_at = |at: usize| Some(i16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?));
@@ -1181,11 +1203,13 @@ impl Site {
                     !is_front && !has_car
                 };
                 if has_far_bays {
-                    // `general.rs` far_bays / far_pane project `DARK` 200 q inward (304 q behind WALK = 104).
+                    // (What is behind a door is as deep as this in the thinnest building too.)
+                    let dark = f32::from(d.dark.max(96));
+                    // `general.rs` far_bays / far_pane project `DARK` as far as `Design::dark` inward (behind WALK = 104 too).
                     let in_m = if d.ground == Ground::Shops && street && d.open_street && long > 480.0 {
-                        310.0f32
+                        dark + 110.0
                     } else {
-                        206.0f32
+                        dark + 6.0
                     };
                     include_pt(b, from[0] - way[0] * 6.0 + inward[0] * in_m, from[1] - way[1] * 6.0 + inward[1] * in_m);
                     include_pt(b, from[0] + way[0] * (long + 6.0) + inward[0] * in_m, from[1] + way[1] * (long + 6.0) + inward[1] * in_m);
@@ -1193,11 +1217,16 @@ impl Site {
             }
         };
 
+        // (A room is nearer to its own street than to any other side: half of the least way across is the most.)
+        let across = self.form.as_ref().and_then(|f| f.rings.first()).map_or(self.width.min(self.depth), |r| {
+            let ([a0, o0], [a1, o1]) = r.bounds();
+            (a1 - a0).min(o1 - o0)
+        });
         let include_hall_lamps = |b: &mut [i32; 4], from: [f32; 2], way: [f32; 2], inward: [f32; 2], long: f32, street: bool| {
-            if d.ground != Ground::Shops || !street || long <= 120.0 {
+            if d.ground != Ground::Shops || !street || long <= 120.0 || across < 84 {
                 return;
             }
-            let deep = if d.open_street && long > 480.0 { 214.0f32 } else { 110.0f32 };
+            let deep = (if d.open_street && long > 480.0 { 214.0f32 } else { 110.0f32 }).min(f32::from(across) * 0.5);
             let n = ((long / 360.0).round() as i32).clamp(1, 8);
             for j in [0, n - 1] {
                 let t = long * (j as f32 + 0.5) / n as f32;
@@ -1209,7 +1238,7 @@ impl Site {
         };
 
         let include_lobby_desk = |b: &mut [i32; 4], from: [f32; 2], way: [f32; 2], inward: [f32; 2], long: f32, street: bool| {
-            if d.ground != Ground::Shops || !street || long <= 120.0 {
+            if d.ground != Ground::Shops || !street || long <= 120.0 || across < 380 {
                 return;
             }
             // Mirrors `general.rs` `Plan::street` lobby desk at `p + inward * 260` with `[-62..62] x [-2..28]` (+4 `tell_part`).
@@ -1717,20 +1746,19 @@ impl<'a> ShopRequest<'a> {
         Some((Self { uses, house, extras }, rest))
     }
 
-    /// A survey key can have several wings. Resolve the key and front corner
-    /// uniquely, then require the entire lot, slope and grammar to still match.
-    pub fn resolve(&self, records: &[[u8; HOUSE_BYTES]], sites: &[Site]) -> Option<usize> {
+    /// Resolves this shop request directly over raw `HSE1` and `HSX1`/`HSX2` bytes without decoding all `Site`s.
+    pub(crate) fn resolve_raw(&self, records: &[[u8; HOUSE_BYTES]], hsx_body: &[u8], hsx_stride: u8) -> Option<usize> {
         let i = records.iter().position(|r| r == self.house)?;
-        let site = sites.get(i)?;
-        // Also refuse two survey keys claiming the same physical frontage.
-        if site.key == 0 || sites.iter().enumerate().any(|(j, other)| {
-            i != j && other.corner == site.corner && (other.key == site.key || other.turn == site.turn)
+        let rec = &records[i];
+        let key = raw_key(rec);
+        let corner = raw_corner(rec);
+        let turn = raw_turn(rec);
+        if key == 0 || records.iter().enumerate().any(|(j, other)| {
+            i != j && raw_corner(other) == corner && (raw_key(other) == key || raw_turn(other) == turn)
         }) {
             return None;
         }
-        // Legacy readers treat unknown grammar codes as Auto. An explicit
-        // request must describe a known layout, without that fallback.
-        let ex = &site.extras;
+        let ex = raw_extras(hsx_body, hsx_stride, i)?;
         if ex.encode_bytes() != *self.extras || ex.roof_kind() as u8 != ex.roof_extra
             || ex.ground_pattern_kind() as u8 != ex.ground_pattern || ex.side_ground_kind() as u8 != ex.side_ground
             || ex.cladding_kind() as u8 != ex.cladding || ex.bay_extra_kind() as u8 != ex.bay_extra
@@ -1740,4 +1768,372 @@ impl<'a> ShopRequest<'a> {
         }
         Some(i)
     }
+}
+
+// ── Zero-allocation raw record validation and field accessors (#2580) ────────
+
+#[inline]
+pub(crate) fn raw_key(b: &[u8; HOUSE_BYTES]) -> u64 {
+    u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
+}
+
+#[inline]
+pub(crate) fn raw_corner(b: &[u8; HOUSE_BYTES]) -> [i32; 2] {
+    [
+        i32::from_le_bytes([b[8], b[9], b[10], b[11]]),
+        i32::from_le_bytes([b[12], b[13], b[14], b[15]]),
+    ]
+}
+
+#[inline]
+pub(crate) fn raw_turn(b: &[u8; HOUSE_BYTES]) -> i32 {
+    i32::from_le_bytes([b[16], b[17], b[18], b[19]])
+}
+
+#[inline]
+pub(crate) fn raw_foot(b: &[u8; HOUSE_BYTES]) -> i32 {
+    i32::from_le_bytes([b[20], b[21], b[22], b[23]])
+}
+
+#[inline]
+pub(crate) fn raw_width_q(b: &[u8; HOUSE_BYTES]) -> i16 {
+    let cm = u16::from_le_bytes([b[24], b[25]]);
+    ((u32::from(cm) * 2 + 2) / 5) as i16
+}
+
+#[inline]
+pub(crate) fn raw_depth_q(b: &[u8; HOUSE_BYTES]) -> i16 {
+    let cm = u16::from_le_bytes([b[26], b[27]]);
+    ((u32::from(cm) * 2 + 2) / 5) as i16
+}
+
+#[inline]
+pub(crate) fn raw_floors(b: &[u8; HOUSE_BYTES]) -> u8 {
+    b[29]
+}
+
+#[inline]
+pub(crate) fn raw_streets(b: &[u8; HOUSE_BYTES]) -> u8 {
+    b[30]
+}
+
+#[inline]
+pub(crate) fn raw_origin(b: &[u8; HOUSE_BYTES]) -> [f32; 2] {
+    let corner = raw_corner(b);
+    let [dx, dz] = [0, 1].map(|i| corner[i].rem_euclid(10) as f32 * 0.01);
+    let (s, c) = (raw_turn(b) as f32 * 1e-6).sin_cos();
+    [dx * c + dz * s, dz * c - dx * s]
+}
+
+#[inline]
+pub(crate) fn raw_uses_general_plan(b: &[u8; HOUSE_BYTES], has_form: bool) -> bool {
+    has_form
+        || !matches!(
+            HouseStyle::from_u8(b[28]).unwrap_or(HouseStyle::Edwardian),
+            HouseStyle::Edwardian
+                | HouseStyle::BrickCommercial
+                | HouseStyle::StuccoApartment
+                | HouseStyle::VictorianFlat
+                | HouseStyle::ModernFlat
+        )
+}
+
+/// [`Site::let_out`] as far as a row says it: None for a shop that may be of the one plan that is frozen.
+#[inline]
+pub(crate) fn raw_let_out(b: &[u8; HOUSE_BYTES], has_form: bool) -> Option<bool> {
+    let style = HouseStyle::from_u8(b[28]).unwrap_or(HouseStyle::Edwardian);
+    let trade = HouseTrade::from_u8(b[31]).unwrap_or(HouseTrade::Grocery);
+    if raw_uses_general_plan(b, has_form) {
+        return Some(matches!(super::towers::ground_for(style, trade), super::towers::Ground::Shops));
+    }
+    if !matches!(trade, HouseTrade::Grocery | HouseTrade::Cafe) {
+        return Some(false);
+    }
+    (style != HouseStyle::Edwardian).then_some(true)
+}
+
+#[inline]
+pub(crate) fn raw_planned(b: &[u8; HOUSE_BYTES], has_form: bool) -> bool {
+    if has_form {
+        return true;
+    }
+    let w = raw_width_q(b);
+    let d = raw_depth_q(b);
+    (112..=2400).contains(&w) && (160..=3200).contains(&d)
+}
+
+#[inline]
+pub(crate) fn raw_extras(hsx_body: &[u8], hsx_stride: u8, idx: usize) -> Option<HouseExtras> {
+    match hsx_stride {
+        0 => Some(HouseExtras::DEFAULT),
+        8 => {
+            let start = idx * HSX1_BYTES;
+            let chunk = hsx_body.get(start..start + HSX1_BYTES)?.first_chunk::<HSX1_BYTES>()?;
+            HouseExtras::read_hsx1(chunk)
+        }
+        16 => {
+            let start = idx * HOUSE_EXTRAS_BYTES;
+            let chunk = hsx_body.get(start..start + HOUSE_EXTRAS_BYTES)?.first_chunk::<HOUSE_EXTRAS_BYTES>()?;
+            HouseExtras::read(chunk)
+        }
+        _ => None,
+    }
+}
+
+#[inline]
+pub(crate) fn raw_wing_seams(hsx_body: &[u8], hsx_stride: u8, idx: usize) -> u8 {
+    match hsx_stride {
+        8 => hsx_body.get(idx * HSX1_BYTES + 4).copied().unwrap_or(0),
+        16 => hsx_body.get(idx * HOUSE_EXTRAS_BYTES + 4).copied().unwrap_or(0) & 15,
+        _ => 0,
+    }
+}
+
+#[inline]
+pub(crate) fn raw_yards(hsx_body: &[u8], hsx_stride: u8, idx: usize) -> u8 {
+    match hsx_stride {
+        16 => hsx_body.get(idx * HOUSE_EXTRAS_BYTES + 4).copied().unwrap_or(0) >> 4,
+        _ => 0,
+    }
+}
+
+#[inline]
+pub(crate) fn raw_has_explicit_plan(hsx_body: &[u8], hsx_stride: u8, idx: usize) -> bool {
+    if hsx_stride != 16 {
+        return false;
+    }
+    let off = idx * HOUSE_EXTRAS_BYTES;
+    let gable = hsx_body.get(off + 14).copied().unwrap_or(0);
+    let single = hsx_body.get(off + 15).copied().unwrap_or(0) & 1 != 0;
+    gable != 0 || single
+}
+
+/// Validates a single 112-byte `HSE1` record in place (exact same invariants as `Site::read`).
+#[inline]
+pub(crate) fn validate_raw_record(b: &[u8; HOUSE_BYTES]) -> bool {
+    let w_cm = u16::from_le_bytes([b[24], b[25]]);
+    let d_cm = u16::from_le_bytes([b[26], b[27]]);
+    let Ok(w) = i16::try_from((u32::from(w_cm) * 2 + 2) / 5) else { return false };
+    let Ok(d) = i16::try_from((u32::from(d_cm) * 2 + 2) / 5) else { return false };
+    if w < 20
+        || d < 20
+        || HouseStyle::from_u8(b[28]).is_none()
+        || b[29] > MAX_FLOORS
+        || b[30] > 15
+        || HouseTrade::from_u8(b[31]).is_none()
+        || b[33] > MAX_WALL_CI
+    {
+        return false;
+    }
+    for i in 0..(4 * KNOTS) {
+        let at = 40 + i * 2;
+        let v = i16::from_le_bytes([b[at], b[at + 1]]);
+        if !(-1000..=3000).contains(&v) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Re-export form validation/indexing for `bay::load_rules` without exposing private `houses::form`.
+pub(crate) fn validate_hsv_section(bytes: &[u8]) -> Option<(Vec<(u32, u32)>, usize, &[u8])> {
+    form::validate_and_index(bytes)
+}
+
+/// Re-export single-form on-demand decode for `bay::load_rules`.
+pub(crate) fn decode_form_at(hsv_section: &[u8], off: u32) -> Option<(usize, Form)> {
+    form::decode_at(hsv_section, off)
+}
+
+/// Validates an `HSE1` section in place without decoding `Site` structs, returning `(count, trailing_bytes)`.
+pub(crate) fn validate_hse_section(bytes: &[u8]) -> Option<(usize, &[u8])> {
+    if !starts(bytes) {
+        return None;
+    }
+    let n = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?) as usize;
+    if n > MAX_HOUSES {
+        return None;
+    }
+    let end = 8usize.checked_add(n.checked_mul(HOUSE_BYTES)?)?;
+    let body = bytes.get(8..end)?;
+    let rest = bytes.get(end..)?;
+    let records = body.as_chunks::<HOUSE_BYTES>().0;
+    if !records.iter().all(validate_raw_record) {
+        return None;
+    }
+    Some((n, rest))
+}
+
+/// Validates an `HSX1` or `HSX2` section in place without allocating `Vec<HouseExtras>`,
+/// returning `(count, stride, trailing_bytes)`.
+pub(crate) fn validate_hsx_section(bytes: &[u8]) -> Option<(usize, u8, &[u8])> {
+    let magic = bytes.get(..4)?;
+    let n = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?) as usize;
+    if n > MAX_HOUSES {
+        return None;
+    }
+    match magic {
+        b"HSX2" => {
+            let end = 8usize.checked_add(n.checked_mul(HOUSE_EXTRAS_BYTES)?)?;
+            let body = bytes.get(8..end)?;
+            let rest = bytes.get(end..)?;
+            let ok = body.as_chunks::<HOUSE_EXTRAS_BYTES>().0.iter().all(|b| HouseExtras::read(b).is_some());
+            ok.then_some((n, HOUSE_EXTRAS_BYTES as u8, rest))
+        }
+        b"HSX1" => {
+            let end = 8usize.checked_add(n.checked_mul(HSX1_BYTES)?)?;
+            let body = bytes.get(8..end)?;
+            let rest = bytes.get(end..)?;
+            let ok = body.as_chunks::<HSX1_BYTES>().0.iter().all(|b| HouseExtras::read_hsx1(b).is_some());
+            ok.then_some((n, HSX1_BYTES as u8, rest))
+        }
+        _ => None,
+    }
+}
+
+/// Evaluates `Site::in_lot` directly from raw record/form bytes without cloning or decoding a `Site`.
+#[inline]
+pub(crate) fn raw_in_lot(
+    rec: &[u8; HOUSE_BYTES],
+    hsv_section: &[u8],
+    form_off: Option<u32>,
+    origin: [f32; 2],
+    u: f32,
+    w: f32,
+) -> bool {
+    let (a, o) = ((u - origin[0]) * super::Q, (w - origin[1]) * super::Q);
+    if let Some(off) = form_off {
+        if let Some(d) = form::raw_deep_ring0(hsv_section, off, a, o) {
+            return d >= 0.0;
+        }
+    }
+    let width = f32::from(raw_width_q(rec));
+    let depth = f32::from(raw_depth_q(rec));
+    if raw_uses_general_plan(rec, form_off.is_some()) {
+        a >= 0.0 && o >= 0.0 && a <= width && o <= depth
+    } else {
+        a >= 0.0 && o >= 0.0 && a < width && o < depth
+    }
+}
+
+/// Writes `Site::lot_lines` into `out` directly from raw record/form bytes (zero per-house `Vec` alloc).
+pub(crate) fn raw_lot_lines_into(
+    rec: &[u8; HOUSE_BYTES],
+    hsv_section: &[u8],
+    form_off: Option<u32>,
+    out: &mut Vec<LotLine>,
+) {
+    let corner = raw_corner(rec);
+    let turn = raw_turn(rec);
+    if let Some(off) = form_off {
+        if form::raw_ring0_lot_lines_into(hsv_section, off, corner, turn, out) {
+            return;
+        }
+    }
+    let (s, c) = (turn as f32 * 1e-6).sin_cos();
+    let (along, back) = ([c, s], [-s, c]);
+    let [wide, deep] = [raw_width_q(rec), raw_depth_q(rec)].map(|v| f32::from(v) * 0.25);
+    let at = |a: f32, o: f32| [0, 1].map(|i| corner[i] as f32 * 0.1 + along[i] * a + back[i] * o);
+    let streets = raw_streets(rec);
+    let on_street = |side: usize| (streets >> side) & 1 != 0;
+    let line = |side: usize, from: [f32; 2], way: [f32; 2], inward: [f32; 2], long: f32| LotLine {
+        from,
+        way,
+        inward,
+        long,
+        street: on_street(side),
+    };
+    out.clear();
+    out.reserve(4);
+    out.push(line(FRONT, at(0.0, 0.0), along, back, wide));
+    out.push(line(LEFT, at(0.0, 0.0), back, along, deep));
+    out.push(line(RIGHT, at(wide, 0.0), back, along.map(|v| -v), deep));
+    out.push(line(BACK, at(0.0, deep), along, back.map(|v| -v), wide));
+}
+
+/// Computes `Site::lot_lines` directly from raw record/form bytes without decoding a full `Site` or `Form`.
+pub(crate) fn raw_lot_lines(
+    rec: &[u8; HOUSE_BYTES],
+    hsv_section: &[u8],
+    form_off: Option<u32>,
+) -> Vec<LotLine> {
+    let mut out = Vec::with_capacity(4);
+    raw_lot_lines_into(rec, hsv_section, form_off, &mut out);
+    out
+}
+
+/// Fast zero-allocation plan-only conservative bound `[u0, w0, u1, w1]` (landmark-local metres)
+/// guaranteed to enclose `Site::conservative_reach`'s `[u0, w0, u1, w1]` for spatial bucketing.
+#[inline]
+pub(crate) fn raw_fast_plan_reach(
+    rec: &[u8; HOUSE_BYTES],
+    hsx_body: &[u8],
+    hsx_stride: u8,
+    idx: usize,
+    hsv_section: &[u8],
+    form_off: Option<u32>,
+    tuning: super::tuning::HouseTuning,
+) -> [f32; 4] {
+    let origin = raw_origin(rec);
+    let w = i32::from(raw_width_q(rec));
+    let d = i32::from(raw_depth_q(rec));
+    let (lo_a, lo_o, hi_a, hi_o) = if raw_uses_general_plan(rec, form_off.is_some()) {
+        // Encloses `general_conservative_reach`: ring corners + [0..w, -40..d] + max(out_street<=68, in_m<=310, desk<=293).
+        const GENERAL_PAD: i32 = 320;
+        let (mut a0, mut o0, mut a1, mut o1) = (0i32, -40i32, w, d);
+        if let Some(off) = form_off {
+            if let Some(([fa0, fo0], [fa1, fo1])) = form::raw_bounds(hsv_section, off) {
+                a0 = a0.min(i32::from(fa0));
+                o0 = o0.min(i32::from(fo0));
+                a1 = a1.max(i32::from(fa1));
+                o1 = o1.max(i32::from(fo1));
+            }
+        }
+        (a0 - GENERAL_PAD, o0 - GENERAL_PAD, a1 + GENERAL_PAD, o1 + GENERAL_PAD)
+    } else {
+        let tuning = tuning.clamped();
+        let out_scale = tuning.cornice_out_scale.max(tuning.bay_out_scale).max(1.0);
+        let streets = raw_streets(rec);
+        let seams = raw_wing_seams(hsx_body, hsx_stride, idx);
+        let yards = raw_yards(hsx_body, hsx_stride, idx);
+        let on_st = |side: usize| (streets >> side) & 1 != 0;
+        let seam_on = |side: usize| (seams >> side) & 1 != 0;
+        let corner_street = on_st(LEFT) || on_st(RIGHT);
+        let front_m = if on_st(FRONT) && !seam_on(FRONT) {
+            (108.0 * out_scale).ceil() as i32
+        } else if corner_street && seams == 0 {
+            (60.0 * out_scale).ceil() as i32
+        } else {
+            96
+        };
+        let side_m = |side: usize| -> i32 {
+            if seam_on(side) {
+                16
+            } else if on_st(side) {
+                (86.0 * out_scale).ceil() as i32
+            } else {
+                68
+            }
+        };
+        let back_m = if seam_on(BACK) {
+            16
+        } else if on_st(BACK) || (yards >> BACK) & 1 != 0 {
+            68
+        } else {
+            36
+        };
+        let mut hi_o = d + back_m;
+        if raw_floors(rec) >= 1 && d < 440 {
+            // Conservative upper bound on shallow-lot stair extension in `non_general_conservative_reach`.
+            hi_o = hi_o.max(600);
+        }
+        (-side_m(LEFT), -front_m, w + side_m(RIGHT), hi_o)
+    };
+    let [u, ww] = origin;
+    [
+        lo_a as f32 / super::Q + u,
+        lo_o as f32 / super::Q + ww,
+        hi_a as f32 / super::Q + u,
+        hi_o as f32 / super::Q + ww,
+    ]
 }

@@ -2578,7 +2578,7 @@ impl ShopFace {
                 if bay_head > belt_top - 10 {
                     continue;
                 }
-                let bar = (entry_y + door_h).clamp(sill + 42, bay_head - 18);
+                let bar = (entry_y + door_h).max(sill + 42).min(bay_head - 18);
                 if bar - sill < 24 {
                     continue;
                 }

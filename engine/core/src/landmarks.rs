@@ -2185,6 +2185,67 @@ pub(crate) fn raise_with_fitted(
     stood
 }
 
+/// Installs validated raw house bytes directly without decoding `Site`s or allocating per-house metadata (#2580).
+pub(crate) fn raise_raw(
+    raw: crate::houses::store::RawHouses,
+    fitted: Option<(usize, [crate::houses::ShopUse; 3], crate::houses::House)>,
+) {
+    let (old_fittings, new_fittings) = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        reg.packs.retain(|id, _| *id < HOUSES);
+        reg.houses.raise_raw(raw, fitted)
+    });
+    if !old_fittings.is_empty() {
+        remove_fittings(old_fittings);
+    }
+    if !new_fittings.is_empty() {
+        register_fittings(new_fittings);
+    }
+}
+
+/// Foot and turn of whole building `id` directly from its raw record, matching `bay::stand`.
+pub(crate) fn house_stand(id: u32) -> Option<[f64; 4]> {
+    REGISTRY.with_borrow(|reg| reg.houses.stand(id))
+}
+
+/// `id` of the `pos`th whole building in ascending key placement order.
+pub(crate) fn house_ordered_id(pos: usize) -> Option<u32> {
+    REGISTRY.with_borrow(|reg| reg.houses.ordered_id(pos))
+}
+
+/// `(id, foot)` of the `pos`th whole building in ascending key placement order.
+pub(crate) fn house_ordered_id_and_foot(pos: usize) -> Option<(u32, i32)> {
+    REGISTRY.with_borrow(|reg| reg.houses.ordered_id_and_foot(pos))
+}
+
+/// Visits `(order_pos, fast_world_aabb)` for all houses in placement order under a single `REGISTRY` borrow.
+pub(crate) fn for_each_house_fast_aabb_in_order(f: impl FnMut(usize, [i32; 4])) {
+    REGISTRY.with_borrow(|reg| reg.houses.for_each_fast_world_aabb_in_order(f));
+}
+
+/// Exact `(sort, at, along, low, high)` hero geometry of the `pos`th house in placement order.
+#[cfg(test)]
+pub(crate) fn house_exact_hero_by_order(pos: usize) -> Option<(u32, [i32; 3], [f32; 2], [i32; 2], [i32; 2])> {
+    REGISTRY.with_borrow(|reg| reg.houses.exact_hero_by_order(pos))
+}
+
+/// Exact hero geometry of the `pos`th house ONLY if it overlaps `[x0..=x1] × [z0..=z1]` (cache-first, single borrow).
+pub(crate) fn house_hero_in_box_by_order(
+    pos: usize,
+    x0: i32,
+    z0: i32,
+    x1: i32,
+    z1: i32,
+) -> Option<(u32, [i32; 3], [f32; 2], [i32; 2], [i32; 2])> {
+    REGISTRY.with_borrow(|reg| reg.houses.hero_in_box_by_order(pos, x0, z0, x1, z1))
+}
+
+/// Decodes a `Site` on demand for `id` (tests verifying on-demand parity with full decoding).
+#[cfg(test)]
+pub(crate) fn decode_house_site(id: u32) -> Option<crate::houses::Site> {
+    REGISTRY.with_borrow(|reg| reg.houses.decode_site(id))
+}
+
 /// Whether a whole building stands in the world instead of the surveyed outline of these bounds (`houses::record::key`).
 pub(crate) fn built_over(key: u64) -> bool {
     REGISTRY.with(|r| r.borrow().houses.built_over(key))
@@ -2203,6 +2264,15 @@ pub(crate) fn lot_lines() -> Vec<Vec<crate::houses::record::LotLine>> {
 /// Lot lines for specific house IDs (already in hero placement order), without building any house.
 pub(crate) fn lot_lines_for_ids(ids: &[u32]) -> Vec<Vec<crate::houses::record::LotLine>> {
     REGISTRY.with_borrow(|reg| reg.houses.lot_lines_for_ids(ids))
+}
+
+/// Streams lot lines for coarse-tile candidates where `want(aabb)` is true, reusing one buffer under one borrow.
+pub(crate) fn for_each_house_lot_lines_filtered(
+    candidates: &[(u32, [i32; 4])],
+    want: impl FnMut([i32; 4]) -> bool,
+    visit: impl FnMut(&[crate::houses::record::LotLine]),
+) {
+    REGISTRY.with_borrow(|reg| reg.houses.for_each_lot_lines_filtered(candidates, want, visit));
 }
 
 /// Whether a whole building's panes are coated at all.
