@@ -29,6 +29,7 @@ import { WALL_RAIN, WALL_RAIN_WGSL, wallHeightFromDamp, wallPorosity, wallRunoff
 import { SURFACE_CLASSES } from '../page/material/surface-class.ts'
 import { STREET_TRIM, packPavement } from '../page/street-trim.ts'
 import { shopJoinery, RUN_FLOATS } from '../page/shop-joinery.ts'
+import { DISPLAY_PANE } from '../page/storefront-layout.ts'
 import { NIGHT_SURFACE_WGSL } from '../page/march-shade-wgsl.ts'
 import { surfaceWgsl } from '../page/march-shade/surface.ts'
 import { shadeCode } from '../page/march-shade.ts'
@@ -868,12 +869,13 @@ test('upright faces: wetted once, dry indoors and under roofs, and no reflection
 test('awning cloth is never a polished mirror, in the shade pass or in the reflection passes', () => {
   // The kinds the 62% mirror takes, out of the line itself.
   const mirrors = (line) => new Function('kind', `
-    const glassStock = () => false, stuff = kind & 15;
+    const glassStock = () => false, displayPane = (k) => (k & 65535) === ${DISPLAY_PANE}, stuff = kind & 15;
     return ${line.replace(/\b(?:hit\.kind|packed)\b/g, 'kind').replace(/(\d)u\b/g, '$1').replaceAll('!=', '!==')}`)
   const finishLines = [...pageSource('march-shade/finish.ts').matchAll(/let polished = ([^;]+);/g)].map((m) => m[1])
   const reflLines = [...pageSource('march-trace/refl.ts').matchAll(/let polished = ([^;]+);/g)].map((m) => m[1])
   assert.equal(finishLines.length, 1)
   assert.equal(reflLines.length, 2, 'classifyPixel and cs_refl_trace')
+  assert.equal(mirrors(finishLines[0])(DISPLAY_PANE), false, `display pane is not a 62% mirror: ${finishLines[0]}`)
   for (const line of [...finishLines, ...reflLines]) {
     const polished = mirrors(line)
     assert.equal(polished(13 | 128), false, `cloth is matte: ${line}`)
