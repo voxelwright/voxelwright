@@ -1955,13 +1955,55 @@ fn with_kept_column<R>(packs: &[Pack], x: i32, z: i32, y: Option<i32>, epoch: u3
     })
 }
 
+/// Resolves `> 2` conservative-reach hero candidates at one column down to at most two by actual
+/// presence (`landmarks::column_presence`), without building houses outside conservative reach.
+/// Higher presence wins (3: authored landmark or solid house geometry > 2: lot interior air / fine
+/// trim > 1: street clearing; 0: excluded). Ties keep the first two in ascending `BayState::heroes` order.
+fn select_column_heroes(candidates: &[(Hero, f32, f32)], size: i32) -> ([Option<(Hero, f32, f32)>; 2], u8) {
+    let s_m = size as f32 * 0.1;
+    let mut best = [(0u8, usize::MAX); 2];
+    let mut kept = 0usize;
+    for (i, &(h, u, w)) in candidates.iter().enumerate() {
+        let tier = landmarks::column_presence(h.sort, u, w, s_m);
+        if tier == 0 {
+            continue;
+        }
+        if kept < 2 {
+            best[kept] = (tier, i);
+            kept += 1;
+        } else {
+            let worst = if best[0].0 < best[1].0 || (best[0].0 == best[1].0 && best[0].1 > best[1].1) {
+                0
+            } else {
+                1
+            };
+            if tier > best[worst].0 {
+                best[worst] = (tier, i);
+            }
+        }
+        if kept == 2 && best[0].0 == 3 && best[1].0 == 3 {
+            break;
+        }
+    }
+    if kept == 2 && best[0].1 > best[1].1 {
+        best.swap(0, 1);
+    }
+    let mut out = [None, None];
+    for slot in 0..kept {
+        out[slot] = Some(candidates[best[slot].1]);
+    }
+    (out, kept as u8)
+}
+
 #[inline]
 pub(super) fn heroes_from_slice(heroes: &[Hero], x: i32, z: i32, size: i32) -> ([Option<(Hero, f32, f32)>; 2], u8) {
     if heroes.is_empty() {
         return ([None, None], 0);
     }
-    let mut out = [None, None];
-    let mut n = 0u8;
+    const INLINE_CAP: usize = 8;
+    let mut inline = [None; INLINE_CAP];
+    let mut overflow: Vec<(Hero, f32, f32)> = Vec::new();
+    let mut n = 0usize;
     let half = to_middle(size);
     for h in heroes {
         if x < h.low[0] || z < h.low[1] || x > h.high[0] || z > h.high[1] {
@@ -1970,14 +2012,31 @@ pub(super) fn heroes_from_slice(heroes: &[Hero], x: i32, z: i32, size: i32) -> (
         let (u, w) = h.local(x, z, half);
         let Some(r) = landmarks::reach(h.sort) else { continue };
         if u >= r[0] && u < r[3] && w >= r[2] && w < r[5] {
-            out[n as usize] = Some((*h, u, w));
-            n += 1;
-            if n == 2 {
-                break;
+            if n < INLINE_CAP {
+                inline[n] = Some((*h, u, w));
+            } else {
+                if overflow.is_empty() {
+                    overflow.reserve(INLINE_CAP * 2);
+                    for entry in inline.iter().flatten() {
+                        overflow.push(*entry);
+                    }
+                }
+                overflow.push((*h, u, w));
             }
+            n += 1;
         }
     }
-    (out, n)
+    if n <= 2 {
+        return ([inline[0], inline[1]], n as u8);
+    }
+    if !overflow.is_empty() {
+        return select_column_heroes(&overflow, size);
+    }
+    let mut stack = [(heroes[0], 0.0f32, 0.0f32); INLINE_CAP];
+    for i in 0..n {
+        stack[i] = inline[i].unwrap();
+    }
+    select_column_heroes(&stack[..n], size)
 }
 
 /// Reclassify steep unpaved ground slopes so:
@@ -3031,25 +3090,46 @@ pub(super) fn heroes_at(x: i32, z: i32, size: i32) -> ([Option<(Hero, f32, f32)>
     if size > landmarks::REALM_MOST || !STATE.with(|st| st.landmarks.get()) {
         return ([None, None], 0);
     }
-    with_hero_index(|all, idx| {
-        let mut out = [None, None];
-        let mut n = 0u8;
+    const INLINE_CAP: usize = 8;
+    let (inline, overflow, n) = with_hero_index(|all, idx| {
+        let mut inline = [None; INLINE_CAP];
+        let mut overflow: Vec<(Hero, f32, f32)> = Vec::new();
+        let mut n = 0usize;
         let half = to_middle(size);
         idx.at_point(all, x, z, |h| {
             let (u, w) = h.local(x, z, half);
             if let Some(r) = landmarks::reach(h.sort) {
                 if u >= r[0] && u < r[3] && w >= r[2] && w < r[5] {
-                    out[n as usize] = Some((*h, u, w));
-                    n += 1;
-                    if n == 2 {
-                        return false;
+                    if n < INLINE_CAP {
+                        inline[n] = Some((*h, u, w));
+                    } else {
+                        if overflow.is_empty() {
+                            overflow.reserve(INLINE_CAP * 2);
+                            for entry in inline.iter().flatten() {
+                                overflow.push(*entry);
+                            }
+                        }
+                        overflow.push((*h, u, w));
                     }
+                    n += 1;
                 }
             }
             true
         });
-        (out, n)
-    })
+        (inline, overflow, n)
+    });
+    if n <= 2 {
+        return ([inline[0], inline[1]], n as u8);
+    }
+    if !overflow.is_empty() {
+        return select_column_heroes(&overflow, size);
+    }
+    let first = inline[0].unwrap();
+    let mut stack = [first; INLINE_CAP];
+    for i in 1..n {
+        stack[i] = inline[i].unwrap();
+    }
+    select_column_heroes(&stack[..n], size)
 }
 
 /// What a whole building (`houses`) has in this cell that is light built: goods, furniture, joinery. 0 for a wall, a floor

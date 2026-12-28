@@ -15,6 +15,14 @@ const CELL_SHIFT: i32 = 8;
 /// Heroes wider or deeper than `2048` cells (`204.8 m`, e.g., suspension bridges) stay in `large`
 /// so they never flood the fine grid.
 const LARGE_SPAN: i32 = 2048;
+/// Maximum fine buckets one hero may occupy before being routed to `large` (`4x4` = ~102 m;
+/// a 195x195 m form spans 81 fine buckets and goes to `large` instead of exploding memory).
+const MAX_HERO_CELLS: usize = 16;
+/// Hard cap on total CSR fine-grid references (`entries <= 4 MiB`). Past this bound, remaining
+/// heroes route to `large` (4 bytes each) so adversarial rules can never cause multi-GiB allocation.
+const MAX_TOTAL_CELL_REFS: usize = 1 << 20;
+/// Hard cap on open-addressed hash table slots (`buckets <= 16 MiB`, <= 524,288 unique 25.6 m cells).
+const MAX_BUCKETS: usize = 1 << 20;
 
 #[derive(Clone, Copy)]
 struct Bucket {
@@ -39,6 +47,24 @@ const fn bucket_hash(key: u64) -> usize {
     h ^= h >> 30;
     h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
     (h ^ (h >> 27)) as usize
+}
+
+#[inline]
+fn hero_fine_cells(h: &Hero) -> usize {
+    if h.high[0].saturating_sub(h.low[0]) > LARGE_SPAN
+        || h.high[1].saturating_sub(h.low[1]) > LARGE_SPAN
+        || h.low[0] > h.high[0]
+        || h.low[1] > h.high[1]
+    {
+        return 0;
+    }
+    let bx0 = h.low[0] >> CELL_SHIFT;
+    let bx1 = h.high[0] >> CELL_SHIFT;
+    let bz0 = h.low[1] >> CELL_SHIFT;
+    let bz1 = h.high[1] >> CELL_SHIFT;
+    let nx = (i64::from(bx1) - i64::from(bx0) + 1).max(0) as usize;
+    let nz = (i64::from(bz1) - i64::from(bz0) + 1).max(0) as usize;
+    nx.saturating_mul(nz)
 }
 
 #[derive(Default)]
@@ -100,18 +126,11 @@ impl HeroIndex {
             } else {
                 self.authored.push(i as u32);
             }
-            if h.high[0].saturating_sub(h.low[0]) > LARGE_SPAN
-                || h.high[1].saturating_sub(h.low[1]) > LARGE_SPAN
-                || h.low[0] > h.high[0]
-                || h.low[1] > h.high[1]
-            {
+            let cells = hero_fine_cells(h);
+            if cells == 0 || cells > MAX_HERO_CELLS || total_cell_refs.saturating_add(cells) > MAX_TOTAL_CELL_REFS {
                 self.large.push(i as u32);
             } else {
-                let bx0 = h.low[0] >> CELL_SHIFT;
-                let bx1 = h.high[0] >> CELL_SHIFT;
-                let bz0 = h.low[1] >> CELL_SHIFT;
-                let bz1 = h.high[1] >> CELL_SHIFT;
-                total_cell_refs += ((bx1 - bx0 + 1) as usize) * ((bz1 - bz0 + 1) as usize);
+                total_cell_refs += cells;
             }
         }
 
@@ -127,30 +146,42 @@ impl HeroIndex {
         if total_cell_refs == 0 {
             self.mask = 0;
             self.buckets.clear();
+            self.buckets.shrink_to_fit();
             self.entries.clear();
+            self.entries.shrink_to_fit();
             return;
         }
 
-        // Load factor <= 0.5 guarantees zero rehashes and short linear probes.
-        let cap = (total_cell_refs.saturating_mul(2)).next_power_of_two().max(64);
-        let mask = cap - 1;
+        // Size bucket table dynamically by unique occupied cells (not raw reference count)
+        // up to `MAX_BUCKETS` (16 MiB), keeping load factor <= 0.5 for short linear probes.
+        let init_cap = (total_cell_refs.min(4096).saturating_mul(2)).next_power_of_two().clamp(64, MAX_BUCKETS);
         self.buckets.clear();
-        self.buckets.resize(cap, Bucket::EMPTY);
-        self.mask = mask;
+        self.buckets.resize(init_cap, Bucket::EMPTY);
+        self.mask = init_cap - 1;
+        let mut unique_cells = 0usize;
+        let mut large_spilled = false;
 
-        // Pass 1: count entries per unique grid cell.
-        for h in heroes {
-            if h.high[0].saturating_sub(h.low[0]) > LARGE_SPAN
-                || h.high[1].saturating_sub(h.low[1]) > LARGE_SPAN
-                || h.low[0] > h.high[0]
-                || h.low[1] > h.high[1]
-            {
+        // Pass 1: count entries per unique grid cell, skipping heroes already in `self.large`.
+        let mut li = 0usize;
+        for (i, h) in heroes.iter().enumerate() {
+            if self.large.get(li) == Some(&(i as u32)) {
+                li += 1;
                 continue;
             }
             let bx0 = h.low[0] >> CELL_SHIFT;
             let bx1 = h.high[0] >> CELL_SHIFT;
             let bz0 = h.low[1] >> CELL_SHIFT;
             let bz1 = h.high[1] >> CELL_SHIFT;
+            let cells = ((bx1 - bx0 + 1) as usize) * ((bz1 - bz0 + 1) as usize);
+            if unique_cells + cells > MAX_BUCKETS / 2 {
+                self.large.push(i as u32);
+                large_spilled = true;
+                continue;
+            }
+            while (unique_cells + cells) * 2 > self.buckets.len() && self.buckets.len() < MAX_BUCKETS {
+                self.grow_buckets();
+            }
+            let mask = self.mask;
             for bz in bz0..=bz1 {
                 for bx in bx0..=bx1 {
                     let key = cell_key(bx, bz);
@@ -160,6 +191,7 @@ impl HeroIndex {
                         if b.len == 0 {
                             b.key = key;
                             b.len = 1;
+                            unique_cells += 1;
                             break;
                         }
                         if b.key == key {
@@ -170,6 +202,9 @@ impl HeroIndex {
                     }
                 }
             }
+        }
+        if large_spilled {
+            self.large.sort_unstable();
         }
 
         // Prefix sum into CSR offsets; temporarily reset `len` to 0 as write cursor.
@@ -185,12 +220,11 @@ impl HeroIndex {
         // Pass 2: scatter hero indices in ascending order so every bucket slice is sorted.
         self.entries.clear();
         self.entries.resize(cursor as usize, 0);
+        let mask = self.mask;
+        let mut li = 0usize;
         for (i, h) in heroes.iter().enumerate() {
-            if h.high[0].saturating_sub(h.low[0]) > LARGE_SPAN
-                || h.high[1].saturating_sub(h.low[1]) > LARGE_SPAN
-                || h.low[0] > h.high[0]
-                || h.low[1] > h.high[1]
-            {
+            if self.large.get(li) == Some(&(i as u32)) {
+                li += 1;
                 continue;
             }
             let bx0 = h.low[0] >> CELL_SHIFT;
@@ -214,6 +248,24 @@ impl HeroIndex {
                 }
             }
         }
+    }
+
+    fn grow_buckets(&mut self) {
+        let new_cap = (self.buckets.len() * 2).min(MAX_BUCKETS);
+        let new_mask = new_cap - 1;
+        let mut next = vec![Bucket::EMPTY; new_cap];
+        for b in &self.buckets {
+            if b.len == 0 {
+                continue;
+            }
+            let mut slot = bucket_hash(b.key) & new_mask;
+            while next[slot].len != 0 {
+                slot = (slot + 1) & new_mask;
+            }
+            next[slot] = *b;
+        }
+        self.buckets = next;
+        self.mask = new_mask;
     }
 
     #[inline]
@@ -565,4 +617,78 @@ pub fn houses_near(x: i32, z: i32, radius: i32) -> usize {
 /// Pointer to the `u32` house indices written by the last `houses_near` call.
 pub fn houses_near_ptr() -> *const u32 {
     NEAR_HOUSES.with_borrow(Vec::as_ptr)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wide_form_hero(i: u32) -> Hero {
+        Hero {
+            sort: landmarks::HOUSES + i,
+            at: [250, 0, 250],
+            along: [1.0, 0.0],
+            low: [250, 250],
+            high: [2200, 2200], // 195x195 m -> spans 9x9 = 81 fine buckets
+        }
+    }
+
+    /// Item 6 regression: 524,288 valid 195x195 m forms at (250, 250) span 81 fine buckets each
+    /// (previously asked for 2 GiB). Capping per-hero fine cells and total index refs keeps memory
+    /// tightly bounded while preserving exact ascending query order.
+    #[test]
+    fn hero_index_caps_allocation_for_many_wide_forms() {
+        let mut idx = HeroIndex::default();
+        let heroes: Vec<Hero> = (0..524_288u32).map(wide_form_hero).collect();
+        idx.sync(&heroes, 1);
+        assert!(
+            idx.heap_bytes() <= 16 << 20,
+            "HeroIndex allocated {} MiB for 524,288 195x195m forms (cap: 16 MiB)",
+            idx.heap_bytes() >> 20,
+        );
+        // Verify point query still returns matching heroes in strict ascending order.
+        let mut first_five = Vec::new();
+        idx.at_point(&heroes, 500, 500, |h| {
+            first_five.push(h.sort);
+            first_five.len() < 5
+        });
+        assert_eq!(
+            first_five,
+            (0..5u32).map(|i| landmarks::HOUSES + i).collect::<Vec<_>>()
+        );
+
+        // Also test mixed fine + large + overflow heroes (> 1M small refs) stay <= 32 MiB.
+        let small: Vec<Hero> = (0..300_000u32)
+            .map(|i| {
+                let x = ((i % 600) as i32) * 300;
+                let z = ((i / 600) as i32) * 300;
+                Hero {
+                    sort: landmarks::HOUSES + i,
+                    at: [x, 0, z],
+                    along: [1.0, 0.0],
+                    low: [x - 10, z - 10],
+                    high: [x + 270, z + 270], // 4 fine buckets each => 1.2M > MAX_TOTAL_CELL_REFS
+                }
+            })
+            .collect();
+        idx.sync(&small, 2);
+        assert!(
+            idx.heap_bytes() <= 32 << 20,
+            "HeroIndex allocated {} MiB for 300k overflowing small heroes (cap: 32 MiB)",
+            idx.heap_bytes() >> 20,
+        );
+        // Check a hero in fine and a hero spilled to large both resolve identically.
+        for &probe_i in &[0usize, 100, 299_999] {
+            let h = &small[probe_i];
+            let mut found = false;
+            idx.at_point(&small, h.at[0], h.at[2], |hit| {
+                if hit.sort == h.sort {
+                    found = true;
+                    return false;
+                }
+                true
+            });
+            assert!(found, "hero {probe_i} missing after ref-cap spill to large");
+        }
+    }
 }

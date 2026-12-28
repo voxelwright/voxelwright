@@ -1692,9 +1692,9 @@ struct Registry {
 }
 
 #[inline]
-fn register_fittings(fittings: Vec<crate::fittings::PlacedFitting>) {
-    for fitting in fittings {
-        crate::fittings::register(fitting);
+fn register_fittings(fittings: Vec<(crate::fittings::FittingKey, crate::fittings::PlacedFitting)>) {
+    for (key, fitting) in fittings {
+        crate::fittings::register_keyed(key, fitting);
     }
 }
 
@@ -1702,17 +1702,33 @@ fn register_fittings(fittings: Vec<crate::fittings::PlacedFitting>) {
 fn remove_fittings(spans: Vec<(u64, u32)>) {
     for (fkey, count) in spans {
         for n in 0..count {
-            crate::fittings::remove(crate::fittings::fitting_id(fkey, n));
+            crate::fittings::remove_keyed((fkey, n));
         }
     }
 }
 
 #[inline]
-fn with_house<R>(id: u32, f: impl FnOnce(&House) -> R) -> Option<R> {
-    let (res, new_fittings) = REGISTRY.with(|r| r.borrow_mut().houses.with_house(id, f))?;
-    if !new_fittings.is_empty() {
-        register_fittings(new_fittings);
+fn sync_house_fittings(
+    unloaded: Vec<(u64, u32)>,
+    added: Vec<(crate::fittings::FittingKey, crate::fittings::PlacedFitting)>,
+) {
+    if !unloaded.is_empty() {
+        remove_fittings(unloaded);
     }
+    if !added.is_empty() {
+        register_fittings(added);
+    }
+}
+
+#[inline]
+fn with_house<R>(id: u32, f: impl FnOnce(&House) -> R) -> Option<R> {
+    let (res, unloaded, new_fittings) = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let (res, added) = reg.houses.with_house(id, f)?;
+        let unloaded = reg.houses.take_unloaded_fittings();
+        Some((res, unloaded, added))
+    })?;
+    sync_house_fittings(unloaded, new_fittings);
     Some(res)
 }
 
@@ -1823,7 +1839,14 @@ pub fn house_lot_sig() -> u64 {
 }
 
 pub fn set_house_budget(bytes: usize) {
-    REGISTRY.with(|r| r.borrow_mut().houses.set_budget(bytes));
+    let unloaded = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        reg.houses.set_budget(bytes);
+        reg.houses.take_unloaded_fittings()
+    });
+    if !unloaded.is_empty() {
+        remove_fittings(unloaded);
+    }
 }
 
 pub fn house_budget_bytes() -> usize {
@@ -1854,10 +1877,13 @@ pub fn ensure_house_fittings(id: u32) {
     if id < HOUSES {
         return;
     }
-    let new_fittings = REGISTRY.with(|r| r.borrow_mut().houses.ensure_fittings(id));
-    if !new_fittings.is_empty() {
-        register_fittings(new_fittings);
-    }
+    let (unloaded, new_fittings) = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let added = reg.houses.ensure_fittings(id);
+        let unloaded = reg.houses.take_unloaded_fittings();
+        (unloaded, added)
+    });
+    sync_house_fittings(unloaded, new_fittings);
 }
 
 pub fn heap_bytes() -> usize {
@@ -1874,6 +1900,28 @@ pub fn reach(id: u32) -> Option<[f32; 6]> {
         return REGISTRY.with(|r| r.borrow().houses.reach(id));
     }
     REGISTRY.with(|r| r.borrow().packs.get(&id).map(|p| p.reach))
+}
+
+/// Evaluates whether landmark or house `id` actually stands over column `(u, w)` at cell size `s_m`.
+/// Returns priority `3` (authored landmark or solid house geometry), `2` (house lot interior / fine trim),
+/// `1` (street clearing only), or `0` (outside actual reach / nothing at this column).
+pub(crate) fn column_presence(id: u32, u: f32, w: f32, s_m: f32) -> u8 {
+    if id < HOUSES {
+        return REGISTRY.with(|r| {
+            let reg = r.borrow();
+            let Some(p) = reg.packs.get(&id) else { return 0 };
+            let r = p.reach;
+            if u >= r[0] && u < r[3] && w >= r[2] && w < r[5] { 3 } else { 0 }
+        });
+    }
+    let (tier, unloaded, new_fittings) = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let (tier, added) = reg.houses.column_presence(id, u, w, s_m);
+        let unloaded = reg.houses.take_unloaded_fittings();
+        (tier, unloaded, added)
+    });
+    sync_house_fittings(unloaded, new_fittings);
+    tier
 }
 
 pub(crate) fn replacement(id: u32, x: i32, z: i32) -> Option<[i32; 4]> {
@@ -2059,17 +2107,14 @@ pub fn mark(id: u32, i: usize) -> Option<[f32; 7]> {
 /// for how warm, and 2 more than that for one that is out of an evening.
 pub fn lamp(id: u32, i: usize) -> Option<[f32; 4]> {
     if id >= HOUSES {
-        return with_house(id, |house| {
-            let lamp = house.lamps.get(i)?;
-            let [a, y, o] = lamp.at.map(|v| v / crate::houses::Q);
-            Some([
-                a + house.origin[0],
-                y,
-                o + house.origin[1],
-                if lamp.hall { 6.0 } else if lamp.out { 4.0 } else { 2.0 } + lamp.warm,
-            ])
-        })
-        .flatten();
+        let (res, unloaded, new_fittings) = REGISTRY.with(|r| {
+            let mut reg = r.borrow_mut();
+            let (res, added) = reg.houses.lamp(id, i);
+            let unloaded = reg.houses.take_unloaded_fittings();
+            (res, unloaded, added)
+        });
+        sync_house_fittings(unloaded, new_fittings);
+        return res;
     }
     REGISTRY.with(|r| {
         let registry = r.borrow();
@@ -2165,17 +2210,21 @@ pub fn is_coated(id: u32) -> bool {
     if id < HOUSES {
         return false;
     }
-    if !REGISTRY.with(|r| r.borrow().houses.let_out(id)) {
-        return false;
-    }
-    with_house(id, |h| h.glass != 0).unwrap_or(false)
+    let (res, unloaded, new_fittings) = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let (res, added) = reg.houses.is_coated(id);
+        let unloaded = reg.houses.take_unloaded_fittings();
+        (res, unloaded, added)
+    });
+    sync_house_fittings(unloaded, new_fittings);
+    res
 }
 
 /// The coat (`scratch::coat`) of the panes in each row of a column of cells, `s_m` wide and `up` metres over the foot at its
 /// lowest side. The clear glass of a shop or a lobby has no tint, and is told its wall alone. `axis` is which way `u` runs in the world.
 pub fn coats(id: u32, (u, w): (f32, f32), axis: [f32; 2], s_m: f32, up: f32) -> [u16; 64] {
     let mut out = [0; 64];
-    if id < HOUSES || !REGISTRY.with(|r| r.borrow().houses.let_out(id)) {
+    if id < HOUSES || !REGISTRY.with(|r| r.borrow().houses.uses_general_plan(id)) {
         return out;
     }
     with_house(id, |house| {
@@ -2208,13 +2257,17 @@ pub fn house_let_out(id: u32) -> bool {
 /// The `k`th shop front of a whole building, all metres in the landmark's own frame: the middle of it in plan, which way it
 /// looks, how wide it is and its floor over the foot. May build the house on demand.
 pub fn house_front(id: u32, k: usize) -> Option<[f32; 6]> {
-    const M: f32 = 1.0 / crate::houses::Q;
-    with_house(id, |house| {
-        let f = house.fronts.get(k)?;
-        let mid = [0, 1].map(|i| (f.from[i] + f.to[i]) * 0.5 * M + house.origin[i]);
-        Some([mid[0], mid[1], f.n[0], f.n[1], (f.to[0] - f.from[0]).hypot(f.to[1] - f.from[1]) * M, f.y[0] * M])
-    })
-    .flatten()
+    if id < HOUSES {
+        return None;
+    }
+    let (res, unloaded, new_fittings) = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let (res, added) = reg.houses.house_front(id, k);
+        let unloaded = reg.houses.take_unloaded_fittings();
+        (res, unloaded, added)
+    });
+    sync_house_fittings(unloaded, new_fittings);
+    res
 }
 
 /// Whether the place is pavement now that a whole building stands on its own lot, and not where the survey had it.
@@ -2227,14 +2280,22 @@ pub fn paves(id: u32, u: f32, w: f32) -> bool {
 
 /// Tells each face of a whole building's walls: from and to in plan, which way it faces and its heights, all metres in the
 /// landmark's own frame, and whether it looks into a room.
+/// Releases the `REGISTRY` borrow before invoking `tell` so callbacks may call `landmarks::reach` etc.
 pub fn house_faces(id: u32, mut tell: impl FnMut([f32; 2], [f32; 2], [f32; 2], [f32; 2], bool)) {
     const M: f32 = 1.0 / crate::houses::Q;
-    with_house(id, |house| {
+    let Some(faces) = with_house(id, |house| {
         let [u, w] = house.origin;
-        for f in &house.faces {
-            tell([f.from[0] * M + u, f.from[1] * M + w], [f.to[0] * M + u, f.to[1] * M + w], f.n, f.y.map(|y| y * M), f.indoors);
-        }
-    });
+        house
+            .faces
+            .iter()
+            .map(|f| ([f.from[0] * M + u, f.from[1] * M + w], [f.to[0] * M + u, f.to[1] * M + w], f.n, f.y.map(|y| y * M), f.indoors))
+            .collect::<Vec<_>>()
+    }) else {
+        return;
+    };
+    for (from, to, n, y, indoors) in faces {
+        tell(from, to, n, y, indoors);
+    }
 }
 
 /// `House::light_built` of a whole building: 0 for every other landmark.
@@ -2246,10 +2307,14 @@ pub fn light_built(id: u32, at: (f32, f32), up: f32) -> Kind {
 }
 
 /// `House::grids` of a whole building.
+/// Releases the `REGISTRY` borrow before invoking `tell` so callbacks may call `landmarks::*`.
 pub fn house_grids(id: u32, mut tell: impl FnMut(crate::houses::Lattice)) {
-    with_house(id, |house| {
-        house.grids().for_each(&mut tell);
-    });
+    let Some(grids) = with_house(id, |house| house.grids().collect::<Vec<_>>()) else {
+        return;
+    };
+    for grid in grids {
+        tell(grid);
+    }
 }
 
 pub fn kind_at_world(id: u32, u: f32, up: f32, over_g: f32, w: f32, s_m: f32, axis: [f32; 2]) -> Kind {
@@ -2268,17 +2333,25 @@ pub fn kind_at_world(id: u32, u: f32, up: f32, over_g: f32, w: f32, s_m: f32, ax
 /// looking up the pack and searching its bricks, where one beside the bridge took 2: at 90 mph the road ahead never came,
 /// and every coarser box waited behind it (#1972).
 pub fn column_at_world(id: u32, layers: &mut [Layers; 2], place: (f32, f32), axis: [f32; 2], s_m: f32, at: impl Fn(usize) -> (f32, f32), cells: std::ops::Range<usize>, made: &mut [Kind; 64]) -> u64 {
+    // Evaluate `at` outside the `REGISTRY` borrow so callbacks can never panic on re-entrant reads.
+    let mut ats = [(0.0f32, 0.0f32); 64];
+    ats[0] = at(0);
+    for i in cells.clone() {
+        if i < ats.len() {
+            ats[i] = at(i);
+        }
+    }
     if id >= HOUSES {
         return with_house(id, |house| {
             let (u, w) = place;
             let mut own = [0; 64];
-            house.column((u, w), at(0).0, s_m, cells.clone(), &mut own);
+            house.column((u, w), ats[0].0, s_m, cells.clone(), &mut own);
             let in_lot = house.in_lot(u, w);
             let mut owned = 0u64;
             for i in cells {
                 if made[i] == 0 {
                     made[i] = own[i];
-                    let (_, over_g) = at(i);
+                    let (_, over_g) = ats[i];
                     owned |= u64::from(own[i] == 0 && over_g >= 0.0 && in_lot) << i;
                 }
             }
@@ -2286,7 +2359,7 @@ pub fn column_at_world(id: u32, layers: &mut [Layers; 2], place: (f32, f32), axi
         })
         .unwrap_or(0);
     }
-    REGISTRY.with(|r| r.borrow().packs.get(&id).map_or(0, |p| p.column_at_world(layers, place, axis, s_m, at, cells, made)))
+    REGISTRY.with(|r| r.borrow().packs.get(&id).map_or(0, |p| p.column_at_world(layers, place, axis, s_m, |i| ats[i], cells, made)))
 }
 
 /// What ground a landmark lays is made of where it does not say, as the world has it (`bay::query`).

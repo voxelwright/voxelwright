@@ -553,7 +553,7 @@ fn styled_site(style: HouseStyle, size_cm: [u16; 2], floors: u8, streets: u8, tr
     record::decode(&bytes).expect("sound styled site").remove(0)
 }
 
-fn level_ground(cm: i16) -> [[i16; KNOTS]; 4] {
+pub(crate) fn level_ground(cm: i16) -> [[i16; KNOTS]; 4] {
     [[cm; KNOTS]; 4]
 }
 
@@ -962,7 +962,7 @@ fn all_styles_survive_narrow_medium_wide_lots_and_two_to_five_storeys_without_pa
 
 /// Builds a valid test [`Site`] with full WS4 data fields (`wall_ci`, `eave_2dm`, `detail_flags`, `trade`, `floors`).
 #[allow(clippy::too_many_arguments)]
-fn data_site(
+pub(crate) fn data_site(
     style: HouseStyle,
     size_cm: [u16; 2],
     floors: u8,
@@ -1014,7 +1014,7 @@ fn measured_gable_checks_the_rise_and_excludes_a_private_stair() {
         // A zero rise carries no measured plan. The loader checks the
         // style and shape separately, even for a traditional roof.
         assert_eq!(HouseExtras::read(&bytes).is_some(), rise == 0);
-        bytes[15] = 2;
+        bytes[15] = 32;
         assert!(HouseExtras::read(&bytes).is_none());
     }
     for (kind, rise) in [(0, 18), (2, 18), (1, 1), (1, 9), (1, 31), (1, 255)] {
@@ -1901,6 +1901,7 @@ fn hsx2_enlarged_roundtrip_and_hsx1_legacy_compat_and_rejections() {
         bay_cols: 5,
         trim_ci: 44,
         wing_seams: 0b0101,
+        yards: 0b1010,
         shop_bays: 3,
         ground_pattern: GroundPattern::GarageStoop as u8,
         side_ground: SideGround::Plain as u8,
@@ -1911,7 +1912,8 @@ fn hsx2_enlarged_roundtrip_and_hsx1_legacy_compat_and_rejections() {
         base_ci: 12,
         win_extra: WindowExtra::Tripartite as u8,
         gable_rise_dm: 0,
-        single_home: false,
+        single_home: true,
+        roof_light: 11,
     };
     let encoded = encode_extras(&[HouseExtras::DEFAULT, full]);
     assert!(encoded.starts_with(b"HSX2"));
@@ -3360,5 +3362,43 @@ fn family_floor_lamps_share_one_household_and_leave_the_lobby_lit() {
             let lit = |lamp: &&Lamp| !lamp.out && lamp.at[1] > f32::from(plan.first()) && (lamp.at[0] - f32::from(plan.door())).abs() > 40.0;
             assert_eq!(b.house.lamps.iter().filter(lit).count() == 0, away);
         });
+    }
+}
+
+/// The roof is as light as it was seen from above, whatever the style and whoever plans the building.
+#[test]
+fn a_roof_is_as_light_as_it_was_measured() {
+    use super::common::material_colour;
+    use crate::kinds::*;
+    let lightness = |k: Kind| {
+        let c = material_colour(k);
+        if c < 16 { f32::from(c) } else { [2.0, 2.0, 4.0, 5.0, 6.0, 8.0, 10.0, 5.0, 8.0, 10.0][usize::from((c - 16) % 10)] }
+    };
+    for style in [HouseStyle::Edwardian, HouseStyle::BrickCommercial, HouseStyle::StuccoApartment, HouseStyle::VictorianFlat, HouseStyle::ModernFlat, HouseStyle::SteppedMasonry, HouseStyle::Works] {
+        let mut warm = 0;
+        for seed in 0..40 {
+            // (In cells of 40 cm, 80 cm and 1.6 m: a deck is 10 cm thick.)
+            let size = [0.4, 0.8, 1.6][seed as usize % 3];
+            let top = |light: u8| {
+                let mut site = data_site(style, [1000, 1800], 2, 1, HouseTrade::Garages, 0, 36, 0, 0, seed, level_ground(40));
+                site.extras.roof_light = light;
+                let h = make(&site);
+                // The commonest kind of the highest cells: the deck, whatever stands on it.
+                let mut seen = std::collections::HashMap::new();
+                for a in 2..9 {
+                    for o in 2..17 {
+                        let mut out = [0; 64];
+                        h.column((h.origin[0] + a as f32 + 0.5, h.origin[1] + o as f32 + 0.5), size * 0.5, size, 0..64, &mut out);
+                        *seen.entry(out.iter().rev().copied().find(|k| *k != 0).unwrap_or(0)).or_insert(0) += 1;
+                    }
+                }
+                seen.into_iter().filter(|(k, _)| material(*k) == ROOFING).max_by_key(|(_, n)| *n).map(|(k, _)| k).unwrap_or_else(|| panic!("{style:?} {seed}: no roof"))
+            };
+            let (pale, usual, dark) = (top(2), top(5), top(9));
+            // (The warm tones have three steps of lightness, the greys one for each.)
+            assert!(lightness(pale) <= lightness(usual) && lightness(usual) <= lightness(dark) && lightness(pale) < lightness(dark), "{style:?} {seed}: {pale:?} {usual:?} {dark:?}");
+            warm += i32::from(material_colour(usual) >= 16);
+        }
+        assert!((4..24).contains(&warm), "{style:?}: {warm} of 40 warm");
     }
 }

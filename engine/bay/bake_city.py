@@ -13,6 +13,7 @@ The open records of every building (use, year, storeys, streets) are joined once
 """
 import argparse
 import json
+import math
 import os
 import struct
 import subprocess
@@ -22,6 +23,7 @@ from multiprocessing import get_context
 from pathlib import Path
 
 import numpy as np
+import shapely
 
 import bake_houses as bh
 import bake_traits as bt
@@ -65,16 +67,56 @@ def is_plain(site, record, looked_at, twice):
     return record["facts"]["use"] != "industry"
 
 
+SIDES = (("front", 0), ("left", 1), ("right", 2), ("back", 3))
+
+
+def yards(rec, wings, city):
+    """The sides of a lot with a yard in front of them, as bits (`HouseExtras::yards`). A side has one where most of its
+    length is free of neighbours and of the building's own other wings. A wall that only looks over a lower roof has none:
+    it stands on the line between two lots, where windows are not allowed."""
+    a, b = (np.array(rec[k], float) for k in ("corner", "toward"))
+    along = (b - a) / math.dist(a, b)
+    back = np.array([-along[1], along[0]]) * float(rec["depth"])
+    seams = bh._resolve_wing_seams(rec.get("wingSeams", 0))
+    out = 0
+    for name, bit in SIDES:
+        if name in rec["streets"] or seams >> bit & 1 or name == "front":
+            continue
+        p, q, away = {"left": (a, a + back, -along), "right": (b, b + back, along), "back": (a + back, b + back, back / float(rec["depth"]))}[name]
+        long = math.dist(p, q)
+        hidden = [(f, t) for f, t, high in city.against({rec["id"].split("_")[0]}, tuple(p), tuple(q), away) if high >= rec["foot"] + 20]
+        beside = shapely.LineString([p + away * 5, q + away * 5])
+        for w in wings:
+            part = shapely.intersection(beside, w)
+            if part.length > 4:
+                t = sorted(float(np.dot(np.array(c) - p, (q - p) / long)) for piece in shapely.get_parts(part) for c in piece.coords)
+                hidden.append((max(0.0, t[0]), min(long, t[-1])))
+        if shapely.union_all([shapely.LineString([(f, 0), (t, 0)]) for f, t in hidden if t > f]).length < 0.35 * long:
+            out |= 1 << bit
+    return out
+
+
+def shape_of(rec):
+    a, b = (np.array(rec[k], float) for k in ("corner", "toward"))
+    way = (b - a) / math.dist(a, b)
+    back = np.array([-way[1], way[0]]) * float(rec["depth"])
+    return shapely.Polygon([a, b, b + back, a + back])
+
+
 def lots(chosen, records, outlines, ground, release, model):
     """({key: [(row, extras)]}, {key: why it has no lot}) of the plain buildings."""
     # The old rule kept a front whose paint was read from photographs. Its colour is in the tile and is used here too.
     outlines = {k: {a: b for a, b in o.items() if a != "photo_paint"} for k, o in outlines.items()}
     rows, raw, summary = bh.bake_houses(dict(release=release, buildings=[records[s["id"]] for s in chosen]), outlines, ground, priors_model=model)
     first, extra = 8, 8 + len(rows) * ROW + 8
-    told = {}
+    told, city, wings = {}, bf.City(outlines, ground), {}
+    for r in rows:
+        wings.setdefault(r["id"].split("_")[0], []).append(shape_of(r))
     for i, r in enumerate(rows):
-        more = raw[extra + i * EXTRA:extra + (i + 1) * EXTRA] or bytes(EXTRA)
-        told.setdefault(r["id"].split("_")[0], []).append((raw[first + i * ROW:first + (i + 1) * ROW], more))
+        key, shape = r["id"].split("_")[0], shape_of(r)
+        more = bytearray(raw[extra + i * EXTRA:extra + (i + 1) * EXTRA] or bytes(EXTRA))
+        more[4] |= yards(r, [w for w in wings[key] if not w.equals(shape)], city) << 4
+        told.setdefault(key, []).append((raw[first + i * ROW:first + (i + 1) * ROW], bytes(more)))
     return told, summary["skipped_by_id"]
 
 
@@ -85,6 +127,11 @@ def _part(sites):
     everything, maker = _shared
     wanted = {(s["id"], s["shape"]) for s in sites}
     return maker(lambda s: (s["id"], s["shape"]) in wanted)
+
+
+def seen_from_above(more, light):
+    """A house's extras with how light its roof is (`HouseExtras::roof_light`)."""
+    return more[:15] + bytes([more[15] & 1 | light << 1])
 
 
 def forms(sites, maker):
@@ -161,12 +208,13 @@ def main():
     built = forms(rest, maker)
     say(len(rest), "by their form")
 
-    city = [(k, row, more, None) for k, own in told.items() for row, more in own]
+    roof = {s["id"]: s.get("roof", 0) for s in every}
+    city = [(k, row, seen_from_above(more, roof[k]), None) for k, own in told.items() for row, more in own]
     looks = Counter()
     for made, shapes, notes in built:
         for row, form, note in zip(made, shapes, notes):
             looks[note["look"]["style"]] += 1
-            city.append((note["id"], row, bytes(EXTRA), form))
+            city.append((note["id"], row, seen_from_above(bytes(EXTRA), roof[note["id"]]), form))
     data, keys = pack(city)
     old = left_over(chosen, authored, keys)
     if old:

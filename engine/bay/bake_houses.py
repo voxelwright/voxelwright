@@ -2638,10 +2638,10 @@ def decode_hse1_bytes(raw):
             and 0 <= trade_code < len(TRADES)
             and 0 <= wall_ci <= MAX_WALL_CI
             and ex[3] <= MAX_WALL_CI
-            and ex[4] <= 15
             and ex[12] <= MAX_WALL_CI
             and _valid_gable_rise(ex[0], ex[14])
-            and (ex[15] == 0 or (ex[15] == 1 and ex[14] == 0))
+            and ex[15] <= 31
+            and not (ex[15] & 1 and ex[14])
         ):
             raise ValueError(f"invalid HSE1 record at index {i}")
         knots = struct.unpack_from(f"<{4 * KNOTS}h", buf, at + 40)
@@ -2673,7 +2673,7 @@ def decode_hse1_bytes(raw):
             item["ornament"] = ex[1]
             item["bayCols"] = ex[2]
             item["trimCi"] = ex[3]
-            item["wingSeams"] = ex[4]
+            item["wingSeams"] = ex[4] & 15
             item["shopBays"] = ex[5]
             item["groundPattern"] = ex[6]
             item["sideGround"] = ex[7]
@@ -2685,8 +2685,12 @@ def decode_hse1_bytes(raw):
             item["winExtra"] = ex[13]
             if ex[14]:
                 item["gableRiseDm"] = ex[14]
-            if ex[15]:
+            if ex[15] & 1:
                 item["singleHome"] = True
+            if ex[4] >> 4:
+                item["yards"] = ex[4] >> 4
+            if ex[15] >> 1:
+                item["roofLight"] = ex[15] >> 1
         out.append(item)
     return out
 

@@ -211,7 +211,7 @@ class Tops:
     """The tiles' roof grids, a few at a time. `load(name)` returns a tile's bytes, or None outside the release."""
 
     def __init__(self, load, keep=180):
-        self.load, self.keep, self.held = load, keep, OrderedDict()
+        self.load, self.keep, self.held, self.tints = load, keep, OrderedDict(), {}
 
     def grid(self, name):
         if name not in self.held:
@@ -220,13 +220,14 @@ class Tops:
             if data is not None:
                 h = tile_header(name, data)
                 n, at = h[9], 64 + 2 * h[5] ** 2
-                need(at + 3 * n * n <= len(data), f"short tile {name}")
+                need(at + 4 * n * n <= len(data), f"short tile {name}")
                 heights = np.frombuffer(data, "<i2", n * n, at).reshape(n, n).copy()
                 kinds = np.frombuffer(data, "u1", n * n, at + 2 * n * n).reshape(n, n)
+                self.tints[name] = np.frombuffer(data, "u1", n * n, at + 3 * n * n).reshape(n, n).copy()
                 found = h[10] // STEP, h[11] // STEP, heights, (kinds & CANOPY == 0) & (heights != NO_SAMPLE)
             self.held[name] = found
             if len(self.held) > self.keep:
-                self.held.popitem(last=False)
+                self.tints.pop(self.held.popitem(last=False)[0], None)
         self.held.move_to_end(name)
         return self.held[name]
 

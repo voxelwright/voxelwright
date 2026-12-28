@@ -274,6 +274,8 @@ pub struct HouseExtras {
     pub trim_ci: u8,
     /// Byte 4: Bitmask of sides (`FRONT=1, LEFT=2, RIGHT=4, BACK=8`) abutting a sibling wing of the same building.
     pub wing_seams: u8,
+    /// Byte 4, high half: the sides that look on a yard, with nothing against them. They have windows and no street.
+    pub yards: u8,
     /// Byte 5: Ground-floor storefront bay count hint (`0 = auto`, `1..=6`).
     pub shop_bays: u8,
     /// Byte 6: Composite ground-floor pattern (`GroundPattern`: `0 = Auto`, `1 = GarageStoop`, `2 = Court`, `3 = ShopStair`).
@@ -297,6 +299,14 @@ pub struct HouseExtras {
     pub gable_rise_dm: u8,
     /// Byte 15 requests one dwelling with a private stair. Zero keeps the style's usual plan.
     pub single_home: bool,
+    /// Byte 15 over its lowest bit: how light the roof is in the aerial picture, 1 (near white) to 15 (black), and 0 where
+    /// that was not measured.
+    pub roof_light: u8,
+}
+
+/// A set of sides as it is in the house's mirror image: left for right.
+pub const fn mirrored_sides(s: u8) -> u8 {
+    (s & 0b1001) | ((s & 0b10) << 1) | ((s & 0b100) >> 1)
 }
 
 impl HouseExtras {
@@ -306,6 +316,7 @@ impl HouseExtras {
         bay_cols: 0,
         trim_ci: 0,
         wing_seams: 0,
+        yards: 0,
         shop_bays: 0,
         ground_pattern: 0,
         side_ground: 0,
@@ -317,6 +328,7 @@ impl HouseExtras {
         win_extra: 0,
         gable_rise_dm: 0,
         single_home: false,
+        roof_light: 0,
     };
 
     #[inline]
@@ -326,6 +338,7 @@ impl HouseExtras {
             && self.bay_cols == 0
             && self.trim_ci == 0
             && self.wing_seams == 0
+            && self.yards == 0
             && self.shop_bays == 0
             && self.ground_pattern == 0
             && self.side_ground == 0
@@ -337,6 +350,7 @@ impl HouseExtras {
             && self.win_extra == 0
             && self.gable_rise_dm == 0
             && !self.single_home
+            && self.roof_light == 0
     }
 
     #[inline]
@@ -413,9 +427,7 @@ impl HouseExtras {
 
     #[inline]
     pub const fn mirrored(&self) -> Self {
-        let s = self.wing_seams;
-        let wing_seams = (s & 0b1001) | ((s & 0b10) << 1) | ((s & 0b100) >> 1);
-        Self { wing_seams, ..*self }
+        Self { wing_seams: mirrored_sides(self.wing_seams), yards: mirrored_sides(self.yards), ..*self }
     }
 
     #[inline]
@@ -425,7 +437,7 @@ impl HouseExtras {
             self.ornament,
             self.bay_cols,
             self.trim_ci,
-            self.wing_seams,
+            self.wing_seams | self.yards << 4,
             self.shop_bays,
             self.ground_pattern,
             self.side_ground,
@@ -436,7 +448,7 @@ impl HouseExtras {
             self.base_ci,
             self.win_extra,
             self.gable_rise_dm,
-            self.single_home as u8,
+            self.single_home as u8 | self.roof_light << 1,
         ]
     }
 
@@ -458,10 +470,10 @@ impl HouseExtras {
 
     #[inline]
     pub fn read(b: &[u8; HOUSE_EXTRAS_BYTES]) -> Option<Self> {
-        if b[3] > MAX_WALL_CI || b[4] > 15 || b[12] > MAX_WALL_CI || b[15] > 1 {
+        if b[3] > MAX_WALL_CI || b[12] > MAX_WALL_CI || b[15] > 31 {
             return None;
         }
-        if b[14] != 0 && (b[15] != 0 || b[0] != RoofExtra::GablePeak as u8 || !(10..=30).contains(&b[14])) {
+        if b[14] != 0 && (b[15] & 1 != 0 || b[0] != RoofExtra::GablePeak as u8 || !(10..=30).contains(&b[14])) {
             return None;
         }
         Some(Self {
@@ -469,7 +481,8 @@ impl HouseExtras {
             ornament: b[1],
             bay_cols: b[2],
             trim_ci: b[3],
-            wing_seams: b[4],
+            wing_seams: b[4] & 15,
+            yards: b[4] >> 4,
             shop_bays: b[5],
             ground_pattern: b[6],
             side_ground: b[7],
@@ -480,7 +493,8 @@ impl HouseExtras {
             base_ci: b[12],
             win_extra: b[13],
             gable_rise_dm: b[14],
-            single_home: b[15] == 1,
+            single_home: b[15] & 1 != 0,
+            roof_light: b[15] >> 1,
         })
     }
 }
@@ -906,6 +920,11 @@ impl Site {
         self.ground
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_ground_knots(&mut self, ground: [[i16; KNOTS]; 4]) {
+        self.ground = ground;
+    }
+
     /// Lowest and highest of nine evenly spaced samples along part of a side.
     pub fn ground_between(&self, side: usize, from: f32, to: f32) -> [f32; 2] {
         (0..=8).map(|i| self.ground(side, from + (to - from) * i as f32 / 8.0)).fold([f32::INFINITY, f32::NEG_INFINITY], |[l, h], v| [l.min(v), h.max(v)])
@@ -1034,10 +1053,9 @@ impl Site {
         [dx * c + dz * s, dz * c - dx * s]
     }
 
-    /// Whether this building brings no shop of its own and lets its street floor to directory shops.
-    /// Matches [`super::House::let_out`] without building the house.
+    /// Whether `houses::make` dispatches this record to the general plan (`general::house`).
     #[inline]
-    pub const fn let_out(&self) -> bool {
+    pub const fn uses_general_plan(&self) -> bool {
         self.form.is_some()
             || !matches!(
                 self.house_style(),
@@ -1049,12 +1067,26 @@ impl Site {
             )
     }
 
+    /// Whether this building brings no shop of its own and lets its street floor to directory shops.
+    /// Matches [`super::House::let_out`] without building the house.
+    #[inline]
+    pub const fn let_out(&self) -> bool {
+        self.uses_general_plan()
+            && matches!(
+                super::towers::ground_for(self.house_style(), self.house_trade()),
+                super::towers::Ground::Shops
+            )
+    }
+
     /// Whether landmark-local `(u, w)` (metres) lies inside this building's lot without building the house.
     #[inline]
     pub fn in_lot(&self, origin: [f32; 2], u: f32, w: f32) -> bool {
         let (a, o) = ((u - origin[0]) * super::Q, (w - origin[1]) * super::Q);
         if let Some(ring) = self.form.as_ref().and_then(|f| f.rings.first()) {
             return ring.deep(a, o) >= 0.0;
+        }
+        if self.uses_general_plan() {
+            return a >= 0.0 && o >= 0.0 && a <= f32::from(self.width) && o <= f32::from(self.depth);
         }
         a >= 0.0 && o >= 0.0 && a < f32::from(self.width) && o < f32::from(self.depth)
     }
@@ -1063,98 +1095,11 @@ impl Site {
     /// enclose [`super::House::reach`] without building the house.
     pub fn conservative_reach(&self, origin: [f32; 2], tuning: super::tuning::HouseTuning) -> [f32; 6] {
         let tuning = tuning.clamped();
-        let (mut lo_a, mut hi_a) = (0i32, i32::from(self.width));
-        let (mut lo_o, mut hi_o) = (0i32, i32::from(self.depth));
-        let (lo_y, hi_y);
-
-        if self.let_out() {
-            let mut min_g_cm = i32::MAX;
-            let mut max_top_q = 0i32;
-            if let Some(form) = &self.form {
-                for ring in &form.rings {
-                    let ([a0, o0], [a1, o1]) = ring.bounds();
-                    lo_a = lo_a.min(i32::from(a0));
-                    lo_o = lo_o.min(i32::from(o0));
-                    hi_a = hi_a.max(i32::from(a1));
-                    hi_o = hi_o.max(i32::from(o1));
-                    for c in ring.loops.iter().flatten() {
-                        min_g_cm = min_g_cm.min(i32::from(c.ground));
-                    }
-                }
-                for v in &form.volumes {
-                    max_top_q = max_top_q.max(i32::from(v.top) * 4);
-                }
-            } else {
-                for &c in self.ground.iter().flatten() {
-                    min_g_cm = min_g_cm.min(i32::from(c));
-                }
-                max_top_q = self.eave_q().map_or(150 + i32::from(self.floors) * 130, i32::from);
-            }
-            if min_g_cm == i32::MAX {
-                min_g_cm = 0;
-            }
-            let min_g_q = (min_g_cm * 2) / 5;
-            // Balconies, cornices, entrance hoods, mitred corners, and street clears stay well within 2.4 m.
-            const MARGIN_XZ: i32 = 96;
-            lo_a -= MARGIN_XZ;
-            hi_a += MARGIN_XZ;
-            lo_o -= MARGIN_XZ;
-            hi_o += MARGIN_XZ;
-            lo_y = min_g_q.min(0) - 128;
-            let crown_margin = match self.house_style() {
-                HouseStyle::PostmodernStone => 420,
-                HouseStyle::GlassCurtain => 280,
-                _ => 240,
-            };
-            hi_y = (max_top_q + crown_margin).max(lo_y + 240);
+        let ([lo_a, lo_y, lo_o], [hi_a, hi_y, hi_o]) = if self.uses_general_plan() {
+            self.general_conservative_reach()
         } else {
-            let out_scale = tuning.cornice_out_scale.max(tuning.bay_out_scale).max(1.0);
-            let front_m = if self.on_street(FRONT) && !self.extras.seam_on(FRONT) {
-                (112.0 * out_scale).ceil() as i32
-            } else {
-                96
-            };
-            let side_m = |side: usize| -> i32 {
-                if self.extras.seam_on(side) {
-                    16
-                } else if self.on_street(side) {
-                    (88.0 * out_scale).ceil() as i32
-                } else {
-                    68
-                }
-            };
-            let back_m = if self.extras.seam_on(BACK) {
-                16
-            } else if self.on_street(BACK) {
-                72
-            } else {
-                40
-            };
-            lo_a -= side_m(LEFT);
-            hi_a += side_m(RIGHT);
-            lo_o -= front_m;
-            hi_o += back_m;
-
-            let mut min_g_cm = 0i32;
-            let mut max_g_cm = 0i32;
-            for &c in self.ground.iter().flatten() {
-                min_g_cm = min_g_cm.min(i32::from(c));
-                max_g_cm = max_g_cm.max(i32::from(c));
-            }
-            let min_g_q = (min_g_cm * 2) / 5;
-            let max_g_q = (max_g_cm * 2 + 4) / 5;
-            lo_y = min_g_q.min(0) - 128;
-            let base_roof = match self.eave_q() {
-                Some(eq) => i32::from(eq) + i32::from(self.extras.gable_rise_dm) * 4,
-                None => {
-                    let g_h = (196.0 * tuning.ground_scale).ceil() as i32;
-                    let u_h = (f32::from(self.floors) * 152.0 * tuning.storey_scale).ceil() as i32;
-                    max_g_q.max(0) + g_h + u_h
-                }
-            };
-            hi_y = base_roof + 320 + tuning.parapet_offset_q.max(0.0).ceil() as i32;
-        }
-
+            self.non_general_conservative_reach(tuning)
+        };
         let [u, w] = origin;
         [
             lo_a as f32 / super::Q + u,
@@ -1164,6 +1109,473 @@ impl Site {
             hi_y as f32 / super::Q,
             hi_o as f32 / super::Q + w,
         ]
+    }
+
+    fn general_conservative_reach(&self) -> ([i32; 3], [i32; 3]) {
+        use super::towers::{Crown, Ground};
+
+        let default_look = super::Look::default();
+        let look = self.form.as_ref().map_or(&default_look, |f| &f.look);
+        let d = super::towers::design(self, look);
+
+        let mut box_xz = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
+        let include_pt = |b: &mut [i32; 4], a: f32, o: f32| {
+            b[0] = b[0].min(a.floor() as i32);
+            b[1] = b[1].min(o.floor() as i32);
+            b[2] = b[2].max(a.ceil() as i32);
+            b[3] = b[3].max(o.ceil() as i32);
+        };
+
+        // Plan edges of ring 0 plus heights of all volumes.
+        let mut low_q = i32::MAX;
+        let mut max_rooms_top_q = i32::MIN;
+        let mut has_non_rooms = false;
+        let mut max_non_rooms_vol_q = i32::MIN;
+
+        let grid_balcony = |g: super::towers::Grid| g.balcony.map_or(0i32, |(_, out)| i32::from(out) + 5);
+        let grid_oriel = |g: super::towers::Grid| g.oriel.map_or(0i32, |(_, out)| i32::from(out) + 2);
+        let grid_fin = |g: super::towers::Grid| {
+            g.fin.map_or(0i32, |(_, out, _)| i32::from(out))
+                .max(g.rib.map_or(0i32, |(_, out, _)| i32::from(out)))
+                .max(g.band.map_or(0i32, |(_, out, _)| i32::from(out)))
+        };
+        let balcony_out = grid_balcony(d.shaft).max(grid_balcony(d.base_grid)).max(grid_balcony(d.top_grid));
+        let oriel_out = grid_oriel(d.shaft).max(grid_oriel(d.base_grid)).max(grid_oriel(d.top_grid));
+        let fin_out = grid_fin(d.shaft).max(grid_fin(d.base_grid)).max(grid_fin(d.top_grid));
+        let crown_out = match d.crown { Crown::Cornice(o) => i32::from(o), _ => 0 }
+            .max(match d.step { Crown::Cornice(o) => i32::from(o), _ => 0 });
+        let belt_out = d.belt.map_or(0i32, |(_, o)| i32::from(o) + 4);
+        let door_out = if d.ground == Ground::Shops { 52 } else { 14 };
+        let out_street = balcony_out.max(oriel_out).max(crown_out).max(belt_out).max(fin_out).max(door_out) + 6;
+        let out_nonstreet = balcony_out.max(crown_out).max(belt_out).max(fin_out) + 6;
+        let end_margin = (crown_out.max(belt_out).max(16) + 6) as f32;
+        let min_bay_clear = if d.corner <= 8 { 20.0f32 } else { 40.0f32 };
+
+        let include_edge_strips = |b: &mut [i32; 4], from: [f32; 2], way: [f32; 2], inward: [f32; 2], long: f32, turns: [f32; 2], ground: [f32; 2], street: bool, is_front: bool, rooms: bool, single_storey: bool, rooms_top_est: i32, floors_ground_est: i32| {
+            let out_m = if street { out_street } else { out_nonstreet } as f32;
+            let p0 = [from[0] - way[0] * end_margin, from[1] - way[1] * end_margin];
+            let p1 = [from[0] + way[0] * (long + end_margin), from[1] + way[1] * (long + end_margin)];
+            include_pt(b, p0[0] - inward[0] * out_m, p0[1] - inward[1] * out_m);
+            include_pt(b, p1[0] - inward[0] * out_m, p1[1] - inward[1] * out_m);
+            let corner_end = |turn: f32| if turn.abs() < 0.4 { 2.0 } else { f32::from(d.corner).min(long * 0.12) };
+            let clear = long - corner_end(turns[0]).max(corner_end(turns[1])) * 2.0;
+            if rooms && clear >= min_bay_clear {
+                let n_bays = (clear / f32::from(d.bay)).round().max(1.0) as i32;
+                let has_sub_ground = (floors_ground_est as f32) > ground[0].min(ground[1]) + 60.0;
+                let min_open_h = if d.ground == Ground::Shops { 96 } else { 76 };
+                let grade_ref = if n_bays <= 1 {
+                    let m = ((clear as i32) & !1).min(i32::from(d.bay) * 3 / 2) as f32;
+                    let f0 = ((long - m) * 0.5 / long).clamp(0.0, 0.5);
+                    let g_a = ground[0] + (ground[1] - ground[0]) * f0;
+                    let g_b = ground[0] + (ground[1] - ground[0]) * (1.0 - f0);
+                    g_a.max(g_b)
+                } else {
+                    ground[0].min(ground[1])
+                };
+                let grade_blocks = single_storey && (grade_ref.ceil() as i32) > rooms_top_est - min_open_h;
+                let has_car = matches!(d.ground, Ground::Home { garage: true } | Ground::Works);
+                let has_far_bays = if grade_blocks {
+                    false
+                } else if !single_storey || has_sub_ground || d.ground == Ground::Shops || !street || n_bays > 1 {
+                    true
+                } else {
+                    !is_front && !has_car
+                };
+                if has_far_bays {
+                    // `general.rs` far_bays / far_pane project `DARK` 200 q inward (304 q behind WALK = 104).
+                    let in_m = if d.ground == Ground::Shops && street && d.open_street && long > 480.0 {
+                        310.0f32
+                    } else {
+                        206.0f32
+                    };
+                    include_pt(b, from[0] - way[0] * 6.0 + inward[0] * in_m, from[1] - way[1] * 6.0 + inward[1] * in_m);
+                    include_pt(b, from[0] + way[0] * (long + 6.0) + inward[0] * in_m, from[1] + way[1] * (long + 6.0) + inward[1] * in_m);
+                }
+            }
+        };
+
+        let include_hall_lamps = |b: &mut [i32; 4], from: [f32; 2], way: [f32; 2], inward: [f32; 2], long: f32, street: bool| {
+            if d.ground != Ground::Shops || !street || long <= 120.0 {
+                return;
+            }
+            let deep = if d.open_street && long > 480.0 { 214.0f32 } else { 110.0f32 };
+            let n = ((long / 360.0).round() as i32).clamp(1, 8);
+            for j in [0, n - 1] {
+                let t = long * (j as f32 + 0.5) / n as f32;
+                let a = (from[0] + way[0] * t + inward[0] * deep).round();
+                let o = (from[1] + way[1] * t + inward[1] * deep).round();
+                include_pt(b, a - 15.0, o - 15.0);
+                include_pt(b, a + 15.0, o + 15.0);
+            }
+        };
+
+        let include_lobby_desk = |b: &mut [i32; 4], from: [f32; 2], way: [f32; 2], inward: [f32; 2], long: f32, street: bool| {
+            if d.ground != Ground::Shops || !street || long <= 120.0 {
+                return;
+            }
+            // Mirrors `general.rs` `Plan::street` lobby desk at `p + inward * 260` with `[-62..62] x [-2..28]` (+4 `tell_part`).
+            let mid = [from[0] + way[0] * (long * 0.5) + inward[0] * 260.0, from[1] + way[1] * (long * 0.5) + inward[1] * 260.0];
+            for la in [-67.0f32, 67.0] {
+                for lo in [-7.0f32, 33.0] {
+                    include_pt(b, mid[0] + way[0] * la + inward[0] * lo, mid[1] + way[1] * la + inward[1] * lo);
+                }
+            }
+        };
+
+        let floors_ground_q: i32;
+        let mut ring0_span = (0i32, 0i32);
+
+        if let Some(form) = &self.form {
+            let mut ring_has_rooms = vec![false; form.rings.len()];
+            for v in &form.volumes {
+                let top_q = i32::from(v.top) * 4;
+                match v.usage {
+                    super::Use::Rooms => {
+                        max_rooms_top_q = max_rooms_top_q.max(top_q);
+                        if let Some(slot) = ring_has_rooms.get_mut(usize::from(v.ring)) {
+                            *slot = true;
+                        }
+                    }
+                    super::Use::Plant | super::Use::Mast => {
+                        has_non_rooms = true;
+                        max_non_rooms_vol_q = max_non_rooms_vol_q.max(top_q);
+                        if v.usage == super::Use::Mast {
+                            if let Some(ring) = form.rings.get(usize::from(v.ring)) {
+                                let ([a0, o0], [a1, o1]) = ring.bounds();
+                                let (ca, co) = (f32::from((a0 + a1) / 2), f32::from((o0 + o1) / 2));
+                                include_pt(&mut box_xz, ca - 26.0, co - 26.0);
+                                include_pt(&mut box_xz, ca + 26.0, co + 26.0);
+                            }
+                        }
+                    }
+                }
+            }
+            let edges0 = form.rings.first().map_or_else(Vec::new, |r| r.edges());
+            for e in &edges0 {
+                low_q = low_q.min(e.ground[0].floor() as i32);
+                include_hall_lamps(&mut box_xz, e.from, e.way, e.inward, e.long, e.street);
+            }
+            let front = edges0
+                .iter()
+                .enumerate()
+                .max_by(|(_, p), (_, q)| (p.street, p.long).partial_cmp(&(q.street, q.long)).unwrap_or(std::cmp::Ordering::Equal));
+            let front_long = front.map_or(0.0f32, |(_, fe)| fe.long);
+            if let Some((_, fe)) = front {
+                floors_ground_q = (fe.ground_at(fe.long * 0.5) / 4.0).round() as i32 * 4;
+                include_lobby_desk(&mut box_xz, fe.from, fe.way, fe.inward, fe.long, fe.street);
+            } else {
+                floors_ground_q = 0;
+            }
+            let rooms_top_est = max_rooms_top_q.max(floors_ground_q + 100);
+            let high_est = rooms_top_est - floors_ground_q;
+            let given_ok = |n: i32| n > 1 && (100..=230).contains(&((high_est - i32::from(d.street)) / (n - 1).max(1)));
+            let single_storey = match i32::from(form.look.storeys) {
+                1 => true,
+                n if given_ok(n) => false,
+                _ => high_est < i32::from(d.street) + i32::from(d.storey) * 2 / 3,
+            };
+            for (ri, ring) in form.rings.iter().enumerate() {
+                let ([a0, o0], [a1, o1]) = ring.bounds();
+                if ri == 0 {
+                    ring0_span = (i32::from(a1) - i32::from(a0), i32::from(o1) - i32::from(o0));
+                }
+                include_pt(&mut box_xz, f32::from(a0) - 4.0, f32::from(o0) - 4.0);
+                include_pt(&mut box_xz, f32::from(a1) + 4.0, f32::from(o1) + 4.0);
+                let edges = ring.edges();
+                let rooms = ring_has_rooms[ri];
+                for e in &edges {
+                    let is_front = e.street && (e.long - front_long).abs() < 0.5;
+                    include_edge_strips(&mut box_xz, e.from, e.way, e.inward, e.long, e.turns, e.ground, e.street, is_front, rooms, single_storey, rooms_top_est, floors_ground_q);
+                }
+            }
+        } else {
+            let (w, h) = (f32::from(self.width), f32::from(self.depth));
+            ring0_span = (i32::from(self.width), i32::from(self.depth));
+            include_pt(&mut box_xz, -4.0, -4.0);
+            include_pt(&mut box_xz, w + 4.0, h + 4.0);
+            let high = self.eave_q().unwrap_or(150 + i16::from(self.floors) * 130);
+            max_rooms_top_q = i32::from(high / 4) * 4;
+
+            let corner_g = |side: usize, t: i16| ((self.ground(side, f32::from(t)) * 2.5) as i16) as f32 * 0.4;
+            let g0 = corner_g(FRONT, 0);
+            let g1 = corner_g(RIGHT, 0);
+            let g2 = corner_g(BACK, self.width);
+            let g3 = corner_g(LEFT, self.depth);
+            let plain_edges = [
+                ([0.0f32, 0.0], [1.0f32, 0.0], [0.0f32, 1.0], w, self.on_street(FRONT), [g0, g1]),
+                ([w, 0.0], [0.0, 1.0], [-1.0, 0.0], h, self.on_street(RIGHT), [g1, g2]),
+                ([w, h], [-1.0, 0.0], [0.0, -1.0], w, self.on_street(BACK), [g2, g3]),
+                ([0.0, h], [0.0, -1.0], [1.0, 0.0], h, self.on_street(LEFT), [g3, g0]),
+            ];
+            let mut best_front = 0usize;
+            for (i, &(_, _, _, long, street, ground)) in plain_edges.iter().enumerate() {
+                low_q = low_q.min(ground[0].floor() as i32);
+                let prev = plain_edges[best_front];
+                if (street, long).partial_cmp(&(prev.4, prev.3)).is_some_and(|o| o.is_gt() || o.is_eq()) {
+                    best_front = i;
+                }
+            }
+            let fe = plain_edges[best_front];
+            let mid_g = (fe.5[0] + fe.5[1]) * 0.5;
+            floors_ground_q = (mid_g / 4.0).round() as i32 * 4;
+            let rooms_top_est = max_rooms_top_q.max(floors_ground_q + 100);
+            let single_storey = rooms_top_est - floors_ground_q < i32::from(d.street) + i32::from(d.storey) * 2 / 3;
+            for &(from, way, inward, long, street, ground) in &plain_edges {
+                let is_front = street && (long - w).abs() < 0.5;
+                include_edge_strips(&mut box_xz, from, way, inward, long, [1.0, 1.0], ground, street, is_front, true, single_storey, rooms_top_est, floors_ground_q);
+                include_hall_lamps(&mut box_xz, from, way, inward, long, street);
+            }
+            include_lobby_desk(&mut box_xz, fe.0, fe.1, fe.2, fe.3, fe.4);
+        }
+
+        // `general.rs` calls `b.done(site, [0, 40, 0, 0])` which always includes `[0, width] x [-40, depth]`.
+        let lo_a = box_xz[0].min(0);
+        let hi_a = box_xz[2].max(i32::from(self.width));
+        let lo_o = box_xz[1].min(-40);
+        let hi_o = box_xz[3].max(i32::from(self.depth));
+
+        if low_q == i32::MAX {
+            low_q = 0;
+        }
+        if max_rooms_top_q == i32::MIN {
+            max_rooms_top_q = 0;
+        }
+
+        // Exact floor/roof height from `general.rs::Floors::lay` (`roof = max_rooms_top.max(ground + 100)`).
+        let foot_q = low_q.min(floors_ground_q) - 48;
+        let rooms_top_q = max_rooms_top_q.max(floors_ground_q + 100);
+        let machines_h = if ring0_span.0 > 104 && ring0_span.1 > 104 { 70 } else { 0 };
+        let crown_add = match d.crown {
+            Crown::Parapet(h) | Crown::Screen(h) => i32::from(h).max(machines_h),
+            Crown::Cornice(_) => 26i32.max(machines_h),
+            Crown::Hip(_, h) => i32::from(h),
+        };
+        let mut hi_y = rooms_top_q + crown_add + 8;
+        if has_non_rooms {
+            // `Plan::masses` raises plant/mast masses over a lower rooms roof to at least `m.foot + 60`,
+            // plus plant parapet `+8` (+4 padding).
+            let non_rooms_top = max_non_rooms_vol_q.max(rooms_top_q + 60) + 12;
+            hi_y = hi_y.max(non_rooms_top);
+        }
+        let lo_y = foot_q.min(low_q - 84);
+
+        ([lo_a, lo_y, lo_o], [hi_a, hi_y, hi_o])
+    }
+
+    fn non_general_conservative_reach(&self, tuning: super::tuning::HouseTuning) -> ([i32; 3], [i32; 3]) {
+        use super::common::{
+            GARAGE_STOREY, MAX_GROUND_H, MAX_UPPER_Q, MIN_GROUND_H, MIN_UPPER_Q, SHOP_STOREY, STOOP_RISE, STOREY, round4,
+            round4_i32,
+        };
+        use super::fittings::SLAB;
+
+        let out_scale = tuning.cornice_out_scale.max(tuning.bay_out_scale).max(1.0);
+        let corner_street = self.on_street(LEFT) || self.on_street(RIGHT);
+        let front_m = if self.on_street(FRONT) && !self.extras.seam_on(FRONT) {
+            (108.0 * out_scale).ceil() as i32
+        } else if corner_street && self.extras.wing_seams == 0 {
+            // `clip_party_overhangs` skips `[-90, 4]` when `corner && wing_seams == 0`; only side cornice/turret returns reach front.
+            (60.0 * out_scale).ceil() as i32
+        } else {
+            96
+        };
+        let side_m = |side: usize| -> i32 {
+            if self.extras.seam_on(side) {
+                16
+            } else if self.on_street(side) {
+                (86.0 * out_scale).ceil() as i32
+            } else {
+                68
+            }
+        };
+        let back_m = if self.extras.seam_on(BACK) {
+            16
+        } else if self.on_street(BACK) || self.extras.yards >> BACK & 1 != 0 {
+            68
+        } else {
+            36
+        };
+        let lo_a = -side_m(LEFT);
+        let hi_a = i32::from(self.width) + side_m(RIGHT);
+        let lo_o = -front_m;
+        let mut hi_o = i32::from(self.depth) + back_m;
+
+        let mut min_street_cm = 0i32;
+        for side in 0..4 {
+            if self.on_street(side) || side == FRONT {
+                for &c in &self.ground[side] {
+                    min_street_cm = min_street_cm.min(i32::from(c));
+                }
+            }
+        }
+        let min_street_q = (min_street_cm * 2) / 5;
+        let min_front_q = (self.ground[FRONT].iter().copied().min().unwrap_or(0) as i32 * 2) / 5;
+        let lo_y = (-84i32).min(min_street_q - 36);
+
+        let style = self.house_style();
+        let trade = self.house_trade();
+        let default_ground_h: i16 = match style {
+            HouseStyle::Edwardian => match trade {
+                HouseTrade::Grocery | HouseTrade::Cafe => SHOP_STOREY,
+                HouseTrade::Garages => GARAGE_STOREY,
+                HouseTrade::Lobby => 152,
+                HouseTrade::Stoop => 136,
+            },
+            HouseStyle::BrickCommercial => if trade == HouseTrade::Stoop { 144 } else { SHOP_STOREY },
+            HouseStyle::StuccoApartment => if trade == HouseTrade::Stoop { 128 } else { 152 },
+            HouseStyle::VictorianFlat => if trade == HouseTrade::Stoop { 136 } else { STOOP_RISE + 136 },
+            HouseStyle::ModernFlat => if trade == HouseTrade::Stoop { 128 } else { 136 },
+            _ => SHOP_STOREY,
+        };
+        let minimum_ground_h: i16 = if style == HouseStyle::ModernFlat && self.extras.gable_rise_dm != 0 {
+            96 + SLAB
+        } else {
+            MIN_GROUND_H.min(default_ground_h)
+        };
+        let grade_pad: i16 = if style == HouseStyle::VictorianFlat && trade == HouseTrade::Stoop {
+            24
+        } else {
+            0
+        };
+
+        let max_front = round4(self.ground_between(FRONT, 0.0, f32::from(self.width))[1]) + grade_pad;
+        let corner_side = if self.on_street(LEFT) {
+            Some(LEFT)
+        } else if self.on_street(RIGHT) {
+            Some(RIGHT)
+        } else {
+            None
+        };
+        let max_side = corner_side.map_or(i16::MIN, |side| {
+            round4(self.ground_between(side, 0.0, f32::from(self.depth))[1]) + grade_pad
+        });
+        let stoop_bump = if trade == HouseTrade::Stoop { STOOP_RISE } else { 4 };
+        let base_front = max_front + stoop_bump;
+
+        // Mirrors `common::ground_clear_y` with upper-bound safety on `floor_max`.
+        let min_ground_y: i32 = if self.eave_2dm == 0 || max_side <= base_front {
+            i32::from(base_front.max(max_side))
+        } else {
+            let target = i32::from(self.eave_2dm) * 8;
+            let min_stack = i32::from(self.floors) * i32::from(MIN_UPPER_Q);
+            let min_gh = i32::from(MIN_GROUND_H.min(default_ground_h));
+            if i32::from(base_front.max(max_side)) + min_gh + min_stack <= target {
+                i32::from(base_front.max(max_side))
+            } else if let Some(side) = corner_side {
+                let front_half = round4(self.ground_between(side, 0.0, f32::from(self.depth) * 0.5)[1]) + grade_pad;
+                if i32::from(base_front.max(front_half)) + min_gh + min_stack <= target {
+                    i32::from(base_front.max(front_half))
+                } else {
+                    i32::from(base_front)
+                }
+            } else {
+                i32::from(base_front)
+            }
+        };
+
+        // Mirrors `common::allocate_floors_with_minimum` using the explicit `tuning`.
+        let n = i32::from(self.floors);
+        let (first_q, step_q, roof_q): (i32, i32, i32) = if self.eave_2dm == 0 {
+            let gh = if tuning.is_default() {
+                i32::from(default_ground_h)
+            } else {
+                i32::from(super::HouseTuning::scale_q4(default_ground_h, tuning.ground_scale, MIN_GROUND_H, 280))
+            };
+            let st = if tuning.is_default() {
+                i32::from(STOREY)
+            } else {
+                i32::from(super::HouseTuning::scale_q4(STOREY, tuning.storey_scale, 96, 200))
+            };
+            let first = min_ground_y + gh;
+            (first, st, first + n * st)
+        } else {
+            let target = i32::from(self.eave_2dm) * 8;
+            let min_first = min_ground_y + i32::from(minimum_ground_h);
+            let default_first = min_ground_y + i32::from(default_ground_h);
+            let max_first = min_ground_y + i32::from(MAX_GROUND_H.max(default_ground_h));
+            if n == 0 {
+                let base_roof = round4_i32(target).clamp(min_first, min_ground_y + 320);
+                let roof = if tuning.is_default() || (tuning.ground_scale - 1.0).abs() < 1e-4 {
+                    base_roof
+                } else {
+                    let gh = super::HouseTuning::scale_q4((base_roof - min_ground_y) as i16, tuning.ground_scale, MIN_GROUND_H, 320);
+                    min_ground_y + i32::from(gh)
+                };
+                (roof, 0, roof)
+            } else {
+                let mut best = (i32::MAX, i32::MAX, default_first, i32::from(STOREY));
+                let mut h = i32::from(MIN_UPPER_Q);
+                while h <= i32::from(MAX_UPPER_Q) {
+                    let first = round4_i32(target - n * h).clamp(min_first, max_first);
+                    let err = (first + n * h - target).abs();
+                    let dev = (first - default_first).abs();
+                    if (err, dev) < (best.0, best.1) {
+                        best = (err, dev, first, h);
+                    }
+                    h += 4;
+                }
+                let (_, _, mut first, mut step) = best;
+                if !tuning.is_default() {
+                    if (tuning.ground_scale - 1.0).abs() >= 1e-4 {
+                        let gh = super::HouseTuning::scale_q4((first - min_ground_y) as i16, tuning.ground_scale, MIN_GROUND_H, 280);
+                        first = min_ground_y + i32::from(gh);
+                    }
+                    if (tuning.storey_scale - 1.0).abs() >= 1e-4 {
+                        step = i32::from(super::HouseTuning::scale_q4(step as i16, tuning.storey_scale, 96, 200));
+                    }
+                }
+                (first, step, first + n * step)
+            }
+        };
+
+        // On shallow multi-storey non-general lots (`d < 440 q`), interior stair flights in `rooms.rs`
+        // (`rooms.rs:321-356`: `60 + 32 + (n1 + n2) * s_run` or `140 + (n1 + n2) * 10`) and upper flights
+        // (`max_end = (d - 64).max(160)`) can extend past `self.depth`.
+        if self.floors >= 1 && self.depth < 440 {
+            let max_end = 264i32.min(i32::from(self.depth) - 64).max(160);
+            let (_, _, upper_end, _) = super::common::flight_params(step_q as i16, max_end as i16);
+            let ground_rise = (first_q - min_front_q).max(0);
+            let steps = ((ground_rise + 7) / 8).max(1) + 1;
+            let avail_top = (i32::from(self.depth) - 68).max(180);
+            let ground_end = if self.is_legacy_edwardian() || 100 + steps * 10 + 40 <= avail_top {
+                140 + steps * 10
+            } else {
+                let r = ((avail_top - 92) / steps).clamp(8, 10);
+                92 + steps * r
+            };
+            let stair_o = (i32::from(upper_end) + 52).max(ground_end + 16);
+            hi_o = hi_o.max(stair_o);
+        }
+
+        let parapet_q = (36 + tuning.parapet_offset_q.round() as i32).clamp(14, 80);
+        let mut roof_add = parapet_q + 60;
+        if self.floors >= 1 {
+            roof_add = roof_add.max(112); // stair bulkhead + trim
+        }
+        if self.floors >= 4 && self.width >= 280 && self.depth >= 420 {
+            roof_add = roof_add.max(124); // mechanical penthouse + exhaust stacks
+        }
+        if matches!(style, HouseStyle::Edwardian | HouseStyle::BrickCommercial)
+            && self.floors >= 2
+            && self.width >= 320
+            && self.depth >= 460
+        {
+            roof_add = roof_add.max(164); // rooftop water tank
+        }
+        let has_corner_turret = style == HouseStyle::Edwardian
+            && ((self.on_street(LEFT) && !self.extras.seam_on(LEFT))
+                || (self.on_street(RIGHT) && !self.extras.seam_on(RIGHT)));
+        if has_corner_turret {
+            roof_add = roof_add.max(parapet_q + 128); // octagonal turret + finial
+        }
+        if style == HouseStyle::ModernFlat && self.extras.gable_rise_dm != 0 {
+            roof_add = roof_add.max(124); // measured gable ridge clamped to deck + 120
+        } else if matches!(style, HouseStyle::Edwardian | HouseStyle::VictorianFlat | HouseStyle::StuccoApartment) {
+            roof_add = roof_add.max(120); // GablePeak crown + gable chimney
+        }
+
+        let hi_y = roof_q + roof_add + 8;
+        ([lo_a, lo_y, lo_o], [hi_a, hi_y, hi_o])
     }
 }
 

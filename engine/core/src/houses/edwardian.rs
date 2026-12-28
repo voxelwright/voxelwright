@@ -43,6 +43,7 @@ pub fn plan_of(site: &Site) -> Plan {
         parapet: PARAPET,
         gable: None,
         wing_seams: 0,
+        yards: 0,
     }
 }
 
@@ -75,6 +76,7 @@ fn over_garages(site: &Site) -> Plan {
         parapet: PARAPET,
         gable: None,
         wing_seams: 0,
+        yards: 0,
     }
 }
 
@@ -148,7 +150,7 @@ fn legacy_house(site: &Site) -> House {
     b.legacy_lights = true;
     let all = |b: &mut Builder| {
         let steps = halls(&plan);
-        common::shell(b, &p, &plan, &steps, ShellOpts { legacy_shell: true, ..ShellOpts::default() });
+        common::shell(b, &p, &plan, site, &steps, ShellOpts { legacy_shell: true, ..ShellOpts::default() });
         if plan.garages.is_empty() {
             street_storey(b, &p, &plan, site);
         } else {
@@ -211,6 +213,7 @@ pub(super) fn data_plan(site: &Site) -> common::StoreyPlan {
         parapet: common::effective_parapet(&choices, site),
         gable: None,
         wing_seams: site.extras.wing_seams,
+        yards: site.extras.yards,
     };
     common::StoreyPlan { plan, ground: gp, upper, choices }
 }
@@ -239,8 +242,9 @@ fn data_driven_house(site: &Site) -> House {
             b,
             &p,
             &plan,
+            site,
             &steps,
-            ShellOpts { base_band, clapboard: choices.cladding.clapboard_groove.map(|g| (p.shade, g)), legacy_shell: false },
+            ShellOpts { base_band, legacy_shell: false },
         );
         common::build_ground_facade(b, &p, &plan, &gp, site, &choices, base_top);
         common::build_upper_layout(b, &p, &plan, site, &upper, &choices, bay_wall, 50);

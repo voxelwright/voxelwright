@@ -105,6 +105,7 @@ fn plan_of(site: &Site) -> ModernPlan {
         parapet: common::effective_parapet(&choices, site),
         gable,
         wing_seams: site.extras.wing_seams,
+        yards: site.extras.yards,
     };
     ModernPlan { plan, ground, upper, choices }
 }
@@ -145,7 +146,7 @@ pub fn house(site: &Site) -> House {
         let steps = common::ground_halls(plan, &mp.ground, choices);
         let base_top = plan.first() - 12;
         let base_band = site.dark_base().then_some((p.base, base_top));
-        common::shell(b, &p, plan, &steps, ShellOpts { base_band, clapboard: choices.cladding.clapboard_groove.map(|g| (p.shade, g)), legacy_shell: false });
+        common::shell(b, &p, plan, site, &steps, ShellOpts { base_band, legacy_shell: false });
         common::build_ground_facade(b, &p, plan, &mp.ground, site, choices, base_top);
         common::build_upper_layout(b, &p, plan, site, &mp.upper, choices, p.body, 210);
         common::build_roofline(b, &p, plan, &mp.upper, choices, p.body);

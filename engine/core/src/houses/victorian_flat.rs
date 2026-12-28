@@ -101,6 +101,7 @@ fn plan_of(site: &Site) -> VicPlan {
         parapet: common::effective_parapet(&choices, site),
         gable: None,
         wing_seams: site.extras.wing_seams,
+        yards: site.extras.yards,
     };
     VicPlan { plan, ground, upper, choices }
 }
@@ -127,10 +128,10 @@ pub fn house(site: &Site) -> House {
             b,
             &p,
             plan,
+            site,
             &steps,
             ShellOpts {
                 base_band: Some((p.base, band_top)),
-                clapboard: choices.cladding.clapboard_groove.map(|g| (p.shade, g)),
                 legacy_shell: false,
             },
         );

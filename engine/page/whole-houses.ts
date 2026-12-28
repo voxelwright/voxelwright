@@ -164,6 +164,13 @@ function readFrontsOf(core: HouseCore, i: number, fronts: LetFront[]): void {
   }
 }
 
+/** Shop fronts to let for one building `i` without touching any other building. */
+export function letFrontsOf(core: HouseCore, i: number): LetFront[] {
+  const fronts: LetFront[] = []
+  readFrontsOf(core, i, fronts)
+  return fronts
+}
+
 /** Shop fronts to let for houses near `(x, z)` within `radius` (world cells). Only those nearby let-out houses are built. */
 export function letFrontsNear(core: HouseCore, x: number, z: number, radius: number): LetFront[] {
   const fronts: LetFront[] = []
@@ -183,7 +190,7 @@ export function letFronts(core: HouseCore): LetFront[] {
 }
 
 /** How far a shop is moved for a front of its own, metres. */
-const TENANT_REACH = 30
+export const TENANT_REACH = 30
 
 /** Of a front's width, what its shop's name board takes: the rest is its posts'. */
 const BOARD = 0.88
@@ -197,7 +204,10 @@ export function tenancies(shops: readonly RawShop[], fronts: readonly LetFront[]
   for (const f of fronts) by.put(f, f.x - TENANT_REACH, f.z - TENANT_REACH, f.x + TENANT_REACH, f.z + TENANT_REACH)
   const asked = shops.flatMap((s) => by.at(s.x, s.z).map((f) => ({ s, f, d: Math.hypot(f.x - s.x, f.z - s.z) }))
     .filter(({ f, d }) => d < TENANT_REACH && f.nx * s.nx + f.nz * s.nz > 0.7))
-  asked.sort((a, b) => a.d - b.d)
+  asked.sort((a, b) =>
+    (a.d - b.d)
+    || (a.s.x - b.s.x) || (a.s.z - b.s.z) || (a.s.n < b.s.n ? -1 : a.s.n > b.s.n ? 1 : 0)
+    || (a.f.x - b.f.x) || (a.f.z - b.f.z) || (a.f.nx - b.f.nx) || (a.f.nz - b.f.nz) || (a.f.w - b.f.w))
   for (let most = 1; asked.some(({ s }) => !seated.has(s)); most++) for (const { s, f } of asked) {
     const those = held.get(f) ?? []
     if (seated.has(s) || those.length >= most) continue

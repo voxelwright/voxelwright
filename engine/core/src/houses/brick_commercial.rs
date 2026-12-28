@@ -100,6 +100,7 @@ fn plan_of(site: &Site, shops: Option<[HouseTrade; 2]>, wide: bool) -> Option<Co
         parapet: common::effective_parapet(&choices, site),
         gable: None,
         wing_seams: site.extras.wing_seams,
+        yards: site.extras.yards,
     };
     if wide {
         // Reserve the belt above the highest display and enough run for both
@@ -211,7 +212,7 @@ fn build(site: &Site, request: Request) -> Option<House> {
         } else {
             None
         };
-        common::shell(b, &p, plan, &steps, ShellOpts { base_band, clapboard: choices.cladding.clapboard_groove.map(|g| (p.shade, g)), legacy_shell: false });
+        common::shell(b, &p, plan, site, &steps, ShellOpts { base_band, legacy_shell: false });
         common::build_ground_facade(b, &p, plan, &cp.ground, site, choices, base_top);
         common::build_upper_layout(b, &p, plan, site, &cp.upper, choices, p.body, 90);
         common::build_roofline(b, &p, plan, &cp.upper, choices, p.body);

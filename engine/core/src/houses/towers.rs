@@ -163,14 +163,19 @@ pub fn darker(glass: u8) -> u8 {
     }
 }
 
-pub fn design(site: &Site, look: &Look) -> Design {
-    let style = site.house_style();
-    let ground = match site.house_trade() {
-        _ if style == HouseStyle::Works => Ground::Works,
+/// Street-storey ground usage shared by [`design`] and [`Site::let_out`].
+pub(super) const fn ground_for(style: HouseStyle, trade: HouseTrade) -> Ground {
+    match trade {
+        _ if matches!(style, HouseStyle::Works) => Ground::Works,
         HouseTrade::Garages => Ground::Home { garage: true },
         HouseTrade::Stoop => Ground::Home { garage: false },
         HouseTrade::Grocery | HouseTrade::Lobby | HouseTrade::Cafe => Ground::Shops,
-    };
+    }
+}
+
+pub fn design(site: &Site, look: &Look) -> Design {
+    let style = site.house_style();
+    let ground = ground_for(style, site.house_trade());
     let home = matches!(ground, Ground::Home { .. });
     let mut d = match style {
         HouseStyle::Edwardian | HouseStyle::VictorianFlat | HouseStyle::StuccoApartment | HouseStyle::ModernFlat if home => dwelling(site, look, style),
@@ -183,6 +188,7 @@ pub fn design(site: &Site, look: &Look) -> Design {
         HouseStyle::Works => works(site, look),
     };
     d.ground = ground;
+    d.roof = super::common::deck(site, d.roof);
     // A building of two or three floors has a street storey not much higher than the rest, and no base or top to speak of.
     let high = site.form.as_ref().and_then(|f| f.volumes.iter().map(|v| v.top).max()).unwrap_or(0) * 4;
     if home {

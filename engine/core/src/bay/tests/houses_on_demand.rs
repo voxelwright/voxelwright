@@ -82,6 +82,14 @@ fn encode_city_rules(sites: &[Site]) -> Vec<u8> {
     bytes
 }
 
+/// Returns `(extra_mem_bytes, landmarks_bytes, hero_index_bytes)` AFTER ensuring the spatial
+/// `HeroIndex` is materialized (first `heroes_at` builds it lazily without building any house).
+fn resident_bytes_with_index() -> (usize, usize, usize) {
+    let _ = black_box(heroes_at(10_500, 10_500, 1));
+    let index_bytes = STATE.with(|s| s.hero_index.borrow().heap_bytes());
+    (extra_mem_bytes(), landmarks::heap_bytes(), index_bytes)
+}
+
 #[test]
 #[ignore]
 fn bench_synthetic_city() {
@@ -104,12 +112,9 @@ fn bench_synthetic_city() {
         let load_ms = t0.elapsed().as_secs_f64() * 1e3;
         assert_eq!(rc, 0, "load_rules failed for n={n}");
 
-        let resident_bytes = extra_mem_bytes();
-        let landmarks_bytes = landmarks::heap_bytes();
-
-        // Warm up once
+        // Warm up once and measure resident memory AFTER the spatial index is built on first query.
         let _ = black_box(heroes_at(10_150, 10_150, 1));
-        let _ = black_box(heroes_at(10_500, 10_500, 1));
+        let (resident_bytes, landmarks_bytes, index_bytes) = resident_bytes_with_index();
 
         let iters = 50_000usize;
         // Empty street: between blocks (cx + 500, cz + 500 is in the 22.5 m gap)
@@ -169,11 +174,12 @@ fn bench_synthetic_city() {
         let worst_q = *query_first_ms.last().unwrap();
 
         println!(
-            "BENCH n={n:6} | wire={:7.2} MiB | load={:8.2} ms | resident={:8.2} MiB (landmarks={:8.2} MiB) | empty={:7.1} ns | lot={:7.1} ns | make_med={:.3} ms make_max={:.3} ms | first_q_med={:.3} ms first_q_max={:.3} ms",
+            "BENCH n={n:6} | wire={:7.2} MiB | load={:8.2} ms | resident={:8.2} MiB (landmarks={:8.2} MiB, index={:6.2} MiB) | empty={:7.1} ns | lot={:7.1} ns | make_med={:.3} ms make_max={:.3} ms | first_q_med={:.3} ms first_q_max={:.3} ms",
             wire_bytes as f64 / (1024.0 * 1024.0),
             load_ms,
             resident_bytes as f64 / (1024.0 * 1024.0),
             landmarks_bytes as f64 / (1024.0 * 1024.0),
+            index_bytes as f64 / (1024.0 * 1024.0),
             empty_ns,
             lot_ns,
             med_build,
@@ -404,37 +410,37 @@ fn spatial_hero_index_preserves_exact_overlap_order() {
     STATE.with(|s| s.room.borrow_mut().clone_from(&rules));
     assert_eq!(load_rules(), 0);
 
-    // Exhaustively compare `heroes_at` (spatial index) against a naive linear scan over `st.heroes`.
-    let linear_heroes_at = |x: i32, z: i32, size: i32| -> ([Option<u32>; 2], u8) {
+    // Exhaustively compare `HeroIndex::at_point` against a linear AABB scan AND `heroes_at` against `heroes_from_slice`.
+    let linear_aabb_sorts = |x: i32, z: i32| -> Vec<u32> {
         STATE.with(|st| {
-            let all = st.heroes.borrow();
-            let half = to_middle(size);
-            let mut out = [None, None];
-            let mut n = 0u8;
-            for h in all.iter().filter(|h| x >= h.low[0] && z >= h.low[1] && x <= h.high[0] && z <= h.high[1]) {
-                let (u, w) = h.local(x, z, half);
-                if let Some(r) = landmarks::reach(h.sort) {
-                    if u >= r[0] && u < r[3] && w >= r[2] && w < r[5] {
-                        out[n as usize] = Some(h.sort);
-                        n += 1;
-                        if n == 2 {
-                            break;
-                        }
-                    }
-                }
-            }
-            (out, n)
+            st.heroes
+                .borrow()
+                .iter()
+                .filter(|h| x >= h.low[0] && z >= h.low[1] && x <= h.high[0] && z <= h.high[1])
+                .map(|h| h.sort)
+                .collect()
         })
     };
 
     let mut overlap_points = 0usize;
     for z in (880..1260).step_by(17) {
         for x in (880..1260).step_by(17) {
+            let idx_sorts = with_hero_index(|all, idx| {
+                let mut v = Vec::new();
+                idx.at_point(all, x, z, |h| {
+                    v.push(h.sort);
+                    true
+                });
+                v
+            });
+            assert_eq!(idx_sorts, linear_aabb_sorts(x, z), "HeroIndex::at_point order mismatch at ({x}, {z})");
+
             let (got, gn) = heroes_at(x, z, 1);
-            let (want, wn) = linear_heroes_at(x, z, 1);
+            let (want, wn) = STATE.with(|st| heroes_from_slice(&st.heroes.borrow(), x, z, 1));
             assert_eq!(gn, wn, "count mismatch at ({x}, {z})");
             let got_sorts = got.map(|o| o.map(|(h, ..)| h.sort));
-            assert_eq!(got_sorts, want, "order mismatch at ({x}, {z}): got {got_sorts:?} vs want {want:?}");
+            let want_sorts = want.map(|o| o.map(|(h, ..)| h.sort));
+            assert_eq!(got_sorts, want_sorts, "order mismatch at ({x}, {z}): got {got_sorts:?} vs want {want_sorts:?}");
             if gn == 2 {
                 overlap_points += 1;
             }
@@ -570,5 +576,792 @@ fn conservative_reach_encloses_actual_reach_across_all_styles_and_tuning() {
             }
         });
     }
+}
+
+/// Item 1 regression: three adjacent 18x21 m lots at (0,0), (18,0), (0,21) m in ascending key order.
+/// At cell (170, 218), the first two have only conservative-reach padding and no solid there;
+/// the third owns the column with solid cells and must not be crowded out on either query path.
+#[test]
+fn three_adjacent_lots_do_not_crowd_out_solid_third_house() {
+    reset();
+    crate::fittings::clear();
+    let corners_m = [(0i32, 0i32), (18, 0), (0, 21), (100, 100)];
+    let mut sites: Vec<Site> = corners_m
+        .iter()
+        .enumerate()
+        .map(|(i, &(xm, zm))| {
+            let mut s = Site::level([xm * 100, zm * 100], 0, 0);
+            s.width = 720; // 18 m
+            s.depth = 840; // 21 m
+            s.key = 10 + i as u64;
+            s
+        })
+        .collect();
+    // Ensure key order is strictly ascending.
+    assert!(sites.windows(2).all(|w| w[0].key < w[1].key));
+    let rules = encode_city_rules(&sites);
+    STATE.with(|s| s.room.borrow_mut().clone_from(&rules));
+    assert_eq!(load_rules(), 0);
+
+    let third_id = landmarks::HOUSES + 2;
+    let far_id = landmarks::HOUSES + 3;
+    let (hits_idx, n_idx) = heroes_at(170, 218, 1);
+    let (hits_slice, n_slice) = STATE.with(|st| {
+        let all = st.heroes.borrow();
+        heroes_from_slice(&all, 170, 218, 1)
+    });
+
+    let sorts_idx: Vec<u32> = hits_idx[..n_idx as usize].iter().flatten().map(|(h, ..)| h.sort).collect();
+    let sorts_slice: Vec<u32> = hits_slice[..n_slice as usize].iter().flatten().map(|(h, ..)| h.sort).collect();
+    assert_eq!(sorts_idx, sorts_slice, "heroes_at and heroes_from_slice must agree");
+    assert!(
+        sorts_idx.contains(&third_id),
+        "third lot ({third_id}) disappeared at (170, 218); got {sorts_idx:?}"
+    );
+    // Confirm the third lot genuinely has solid cells at (170, 218).
+    let (h3, u3, w3) = hits_idx[..n_idx as usize]
+        .iter()
+        .flatten()
+        .find(|(h, ..)| h.sort == third_id)
+        .copied()
+        .expect("third lot must be present");
+    let solid_count = (0..250)
+        .filter(|&y| {
+            let up = (y - h3.at[1]) as f32 * 0.1 + 0.05;
+            landmarks::kind_at_world(h3.sort, u3, up, up, w3, 0.1, h3.along) != 0
+        })
+        .count();
+    assert!(solid_count > 0, "expected solid cells from third lot at (170, 218), got 0");
+    // The far-away 4th lot cannot stand at (170, 218) and must never have been built.
+    assert!(!sorts_idx.contains(&far_id));
+    assert!(landmarks::house_total_builds() <= 3, "far-away house must not be built");
+
+    // Also verify deterministic handling when three houses genuinely have solids at one column:
+    // keep the first two in ascending hero order on both query paths.
+    sites.clear();
+    for i in 0..3usize {
+        let mut s = Site::level([0, 0], 0, 0);
+        s.width = 720;
+        s.depth = 840;
+        s.key = 100 + i as u64;
+        sites.push(s);
+    }
+    let rules3 = encode_city_rules(&sites);
+    STATE.with(|s| s.room.borrow_mut().clone_from(&rules3));
+    assert_eq!(load_rules(), 0);
+    let (h_idx3, n_idx3) = heroes_at(5, 5, 1);
+    let (h_sl3, n_sl3) = STATE.with(|st| heroes_from_slice(&st.heroes.borrow(), 5, 5, 1));
+    assert_eq!(n_idx3, 2);
+    assert_eq!(n_sl3, 2);
+    let s3_idx: Vec<u32> = h_idx3[..2].iter().flatten().map(|(h, ..)| h.sort).collect();
+    let s3_sl: Vec<u32> = h_sl3[..2].iter().flatten().map(|(h, ..)| h.sort).collect();
+    assert_eq!(s3_idx, vec![landmarks::HOUSES, landmarks::HOUSES + 1]);
+    assert_eq!(s3_idx, s3_sl);
+
+    reset();
+    crate::fittings::clear();
+}
+
+/// Item 2 regression: `Site::let_out` must match `House::let_out` across all styles, trades,
+/// and form presence — including formed homes `(0, 1)`, `(0, 4)` and workshops `(11, 0)` —
+/// without panicking in `HouseStore`, while general-plan homes/workshops keep `is_coated`/`coats`.
+#[test]
+fn let_out_matches_built_house_and_general_plan_keeps_glazing() {
+    reset();
+    crate::fittings::clear();
+    let sample_form = synthetic_tower(0).form.clone().unwrap();
+
+    // Reviewer's exact failing cases: formed (style, trade) = (0, 1), (0, 4), (11, 0).
+    let mut formed_sites = Vec::new();
+    for (idx, &(style, trade)) in [(0u8, 1u8), (0, 4), (11, 0), (5, 1), (5, 4), (11, 2)].iter().enumerate() {
+        let mut s = Site::level([(10_000 + idx as i32 * 500) * 10, 10_000 * 10], 0, 200);
+        s.key = 9000 + idx as u64;
+        s.width = 1500;
+        s.depth = 1300;
+        s.style = style;
+        s.trade = trade;
+        s.form = Some(sample_form.clone());
+        let built = houses::make(&s);
+        assert_eq!(
+            s.let_out(),
+            built.let_out,
+            "Site::let_out mismatch for formed (style={style}, trade={trade})"
+        );
+        formed_sites.push(s);
+    }
+
+    // All 12 styles x 5 trades, plain and formed.
+    for &style in &HouseStyle::ALL {
+        for &trade in &houses::HouseTrade::ALL {
+            for with_form in [false, true] {
+                let mut s = Site::level([1000, 1000], 0, 200);
+                s.style = style as u8;
+                s.trade = trade as u8;
+                if with_form {
+                    s.width = 1500;
+                    s.depth = 1300;
+                    s.form = Some(sample_form.clone());
+                }
+                let built = houses::make(&s);
+                assert_eq!(
+                    s.let_out(),
+                    built.let_out,
+                    "Site::let_out mismatch for style={style:?} trade={trade:?} form={with_form}"
+                );
+            }
+        }
+    }
+
+    // Load the formed homes/workshops through HouseStore: must not panic on build and must keep glazing.
+    let placed = landmarks::raise(&formed_sites);
+    for (i, &(id, ..)) in placed.iter().enumerate() {
+        let built = houses::make(&formed_sites[i]);
+        assert_eq!(landmarks::house_let_out(id), built.let_out);
+        let _ = landmarks::kind_at_world(id, 15.0, 10.0, 10.0, 15.0, 0.1, [1.0, 0.0]);
+        assert_eq!(
+            landmarks::is_coated(id),
+            built.glass != 0,
+            "general-plan building {i} (style={}, trade={}) lost mirrored glass coating",
+            formed_sites[i].style,
+            formed_sites[i].trade,
+        );
+        if built.glass != 0 {
+            let coated = landmarks::coats(id, (15.0, 0.2), [1.0, 0.0], 0.4, 8.0);
+            assert!(
+                coated.iter().any(|&c| c != 0),
+                "general-plan building {i} (style={}, trade={}) returned zero coats",
+                formed_sites[i].style,
+                formed_sites[i].trade,
+            );
+        }
+    }
+
+    reset();
+    crate::fittings::clear();
+}
+
+/// Item 3 regression: reviewer's three under-predicted reach cases plus a 2,500-site randomised
+/// sweep across all 12 styles, 5 trades, plain & formed lots, thin 0.8-4.5 m strips, steep slopes,
+/// and tall/low heights. Verifies conservative reach both strictly encloses `House::reach()` and
+/// stays tight (not excessively wider than actual bounds).
+#[test]
+fn conservative_reach_encloses_and_bounds_2500_randomised_sites() {
+    let tuning = houses::HouseTuning::DEFAULT;
+
+    let mut under_failures: Vec<String> = Vec::new();
+    let mut slack_failures: Vec<String> = Vec::new();
+    let mut max_du = 0.0f32;
+    let mut max_dw = 0.0f32;
+    let mut max_dy = 0.0f32;
+
+    let mut check_site = |label: &str, site: &Site, max_plan_slack: f32, max_height_slack: f32| -> bool {
+        if !site.can_build() {
+            return false;
+        }
+        let origin = site.origin();
+        let bound = site.conservative_reach(origin, tuning);
+        let Ok(mut h) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| houses::make(site))) else {
+            return false;
+        };
+        h.origin = origin;
+        let actual = h.reach();
+        if !(bound[0] <= actual[0] + 1e-3
+            && bound[1] <= actual[1] + 1e-3
+            && bound[2] <= actual[2] + 1e-3
+            && bound[3] >= actual[3] - 1e-3
+            && bound[4] >= actual[4] - 1e-3
+            && bound[5] >= actual[5] - 1e-3)
+        {
+            if under_failures.len() < 25 {
+                under_failures.push(format!(
+                    "{label} (st={}, tr={}, fl={}, eave={}, w={}, d={}, str={:#b}, form={}): bound={bound:?} actual={actual:?}",
+                    site.style, site.trade, site.floors, site.eave_2dm, site.width, site.depth, site.streets, site.form.is_some()
+                ));
+            }
+            return true;
+        }
+        let du = (bound[3] - bound[0]) - (actual[3] - actual[0]);
+        let dw = (bound[5] - bound[2]) - (actual[5] - actual[2]);
+        let dy = (bound[4] - bound[1]) - (actual[4] - actual[1]);
+        max_du = max_du.max(du);
+        max_dw = max_dw.max(dw);
+        max_dy = max_dy.max(dy);
+        if du > max_plan_slack || dw > max_plan_slack || dy > max_height_slack {
+            if slack_failures.len() < 25 {
+                slack_failures.push(format!(
+                    "{label} (st={}, tr={}, fl={}, eave={}, w={}, d={}, str={:#b}, form={}): du={du:.2} dw={dw:.2} dy={dy:.2} bound={bound:?} actual={actual:?}",
+                    site.style, site.trade, site.floors, site.eave_2dm, site.width, site.depth, site.streets, site.form.is_some()
+                ));
+            }
+        }
+        true
+    };
+
+    // Case 3a: Style 5, 18x4 m lot (shallow lot where lobby desk reaches ~7.225 m behind origin).
+    let mut shallow = Site::level([0, 0], 0, 0);
+    shallow.style = 5;
+    shallow.width = 720; // 18 m
+    shallow.depth = 160; // 4 m
+    shallow.streets = 1;
+    check_site("shallow style 5 (18x4m)", &shallow, 4.0, 4.5);
+
+    // Case 3b: Style 0 with floors=5, eave_2dm=15 (reaches ~20.725 m high).
+    let mut low_eave = Site::level([0, 0], 0, 0);
+    low_eave.style = 0;
+    low_eave.floors = 5;
+    low_eave.eave_2dm = 15;
+    check_site("style 0 floors=5 eave_2dm=15", &low_eave, 4.0, 4.5);
+
+    // Case 3c: Formed style 5 with 10 m ground slope and 5 m told top (reaches ~14.275 m high).
+    let mut sloped_form = Site::level([0, 0], 0, 0);
+    sloped_form.style = 5;
+    sloped_form.width = 720;
+    sloped_form.depth = 600;
+    let ring = Ring::new(vec![vec![
+        Corner { at: [0, 0], ground: 1000, blind: 0, street: true },
+        Corner { at: [720, 0], ground: 1000, blind: 0, street: true },
+        Corner { at: [720, 600], ground: 0, blind: 0, street: false },
+        Corner { at: [0, 600], ground: 0, blind: 0, street: false },
+    ]])
+    .unwrap();
+    sloped_form.form = Form::new(
+        Look::default(),
+        vec![ring],
+        vec![Volume { ring: 0, usage: Use::Rooms, top: 50 }], // 5 m = 200 q
+    )
+    .map(Into::into);
+    check_site("formed style 5 slope 10m top 5m", &sloped_form, 4.0, 4.5);
+
+    // 2,500 deterministic randomised sites across all 12 styles, 5 trades, plain & formed,
+    // thin strips (0.8-4.5 m), steep slopes, tall and low.
+    let mut rng = 0x9E37_79B9_7F4A_7C15u64;
+    let mut next_u32 = || -> u32 {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        (rng >> 16) as u32
+    };
+    let mut checked = 0usize;
+    for i in 0..2_500usize {
+        let style = (i % HouseStyle::ALL.len()) as u8;
+        let trade = ((i / HouseStyle::ALL.len()) % houses::HouseTrade::ALL.len()) as u8;
+        let with_form = (next_u32() & 1) != 0;
+        let thin = (next_u32() % 5) == 0;
+        let mut s = Site::level(
+            [(next_u32() % 5000) as i32, (next_u32() % 5000) as i32],
+            ((next_u32() % 6_283_185) as i32) - 3_141_592,
+            100,
+        );
+        s.style = style;
+        s.trade = trade;
+        s.seed = next_u32();
+        s.streets = (next_u32() & 15) as u8;
+        if s.streets == 0 {
+            s.streets = 1;
+        }
+        s.floors = (next_u32() % 9) as u8;
+        s.eave_2dm = match next_u32() % 5 {
+            0 => 0,
+            1 => 10 + (next_u32() % 25) as u8, // very low eave
+            2 => 40 + (next_u32() % 80) as u8,
+            _ => 80 + (next_u32() % 140) as u8,
+        };
+        s.detail_flags = (next_u32() & 0xFF) as u8;
+        let mut g_knots = [[0i16; record::KNOTS]; 4];
+        if (next_u32() % 4) == 0 {
+            let max_slope = if with_form || style >= 5 { 1000 } else { 350 };
+            let base_cm = if with_form || style >= 5 {
+                ((next_u32() % 900) as i16) - 300
+            } else {
+                ((next_u32() % 300) as i16) - 100
+            };
+            let slope_cm = ((next_u32() % (max_slope * 2)) as i16) - max_slope as i16;
+            for side in 0..4 {
+                for k in 0..record::KNOTS {
+                    g_knots[side][k] = (base_cm + (slope_cm * k as i16) / 8).clamp(-1000, 2000);
+                }
+            }
+            s.set_ground_knots(g_knots);
+        }
+        if with_form {
+            let w_q: i16 = if thin {
+                (32 + (next_u32() % 149) as i16) & !3 // 0.8 m - 4.5 m
+            } else {
+                (160 + (next_u32() % 1200) as i16) & !3
+            };
+            let d_q: i16 = if thin && (next_u32() & 1) == 0 {
+                (32 + (next_u32() % 149) as i16) & !3
+            } else {
+                (160 + (next_u32() % 1200) as i16) & !3
+            };
+            s.width = w_q.max(20);
+            s.depth = d_q.max(20);
+            let corners = vec![
+                Corner { at: [0, 0], ground: g_knots[0][0], blind: 0, street: s.streets & 1 != 0 },
+                Corner { at: [w_q, 0], ground: g_knots[0][8], blind: 0, street: s.streets & 4 != 0 },
+                Corner { at: [w_q, d_q], ground: g_knots[3][8], blind: 0, street: s.streets & 8 != 0 },
+                Corner { at: [0, d_q], ground: g_knots[3][0], blind: 0, street: s.streets & 2 != 0 },
+            ];
+            let top_dm = match next_u32() % 4 {
+                0 => 30 + (next_u32() % 40) as i16,   // 3 - 7 m low
+                1 => 80 + (next_u32() % 180) as i16,  // 8 - 26 m mid
+                _ => 250 + (next_u32() % 900) as i16, // 25 - 115 m tall
+            };
+            let mut volumes = vec![Volume { ring: 0, usage: Use::Rooms, top: top_dm }];
+            let mut rings = vec![Ring::new(vec![corners]).unwrap()];
+            if w_q >= 240 && d_q >= 240 && (next_u32() % 3) == 0 {
+                let inset = 60i16;
+                let top_ring = Ring::new(vec![vec![
+                    Corner { at: [inset, inset], ground: 0, blind: 0, street: false },
+                    Corner { at: [w_q - inset, inset], ground: 0, blind: 0, street: false },
+                    Corner { at: [w_q - inset, d_q - inset], ground: 0, blind: 0, street: false },
+                    Corner { at: [inset, d_q - inset], ground: 0, blind: 0, street: false },
+                ]])
+                .unwrap();
+                rings.push(top_ring);
+                volumes.push(Volume { ring: 1, usage: Use::Plant, top: top_dm + 40 });
+            }
+            let look = Look {
+                variant: (next_u32() % 4) as u8,
+                storeys: if (next_u32() % 4) == 0 { 1 + (next_u32() % 12) as u16 } else { 0 },
+                ..Look::default()
+            };
+            s.form = Form::new(look, rings, volumes).map(Into::into);
+        } else {
+            s.width = if thin {
+                (112 + (next_u32() % 69) as i16) & !3 // 2.8 - 4.5 m
+            } else {
+                (140 + (next_u32() % 900) as i16) & !3
+            };
+            s.depth = if thin && (next_u32() & 1) == 0 {
+                (160 + (next_u32() % 21) as i16) & !3 // 4.0 - 4.5 m
+            } else {
+                (160 + (next_u32() % 1000) as i16) & !3
+            };
+            if style == HouseStyle::ModernFlat as u8 && (next_u32() % 3) == 0 {
+                s.extras.gable_rise_dm = (next_u32() % 35) as u8;
+            }
+        }
+        if check_site(&format!("rand #{i}"), &s, 4.0, 5.5) {
+            checked += 1;
+        }
+    }
+    assert!(checked >= 2_000, "expected >= 2,000 buildable sites, got {checked}");
+    assert!(
+        under_failures.is_empty() && slack_failures.is_empty(),
+        "checked={checked} max_du={max_du:.2} max_dw={max_dw:.2} max_dy={max_dy:.2}\nUNDER ({}):\n{}\nSLACK ({}):\n{}",
+        under_failures.len(),
+        under_failures.join("\n"),
+        slack_failures.len(),
+        slack_failures.join("\n"),
+    );
+}
+
+/// Item 4 regression: two BrickCommercial houses with keys `10312684612891328722` and
+/// `10473125591208313042` collide on 32-bit fascia id `4166272956` and previously depended on build order.
+/// Verifies full `(building_key, ordinal)` identity resolves collisions canonically (smaller key wins)
+/// in any registration or build order, and promotes the backup on removal.
+#[test]
+fn colliding_fitting_ids_resolve_identically_in_any_build_order() {
+    let key_a: u64 = 10_312_684_612_891_328_722;
+    let key_b: u64 = 10_473_125_591_208_313_042;
+    assert_eq!(
+        crate::fittings::fitting_id(key_a, 2),
+        crate::fittings::fitting_id(key_b, 2),
+        "reviewer keys must still exercise the real 32-bit wire-id collision"
+    );
+
+    let make_brick = |key: u64, x_cells: i32| {
+        let mut s = Site::level([x_cells * 10, 1000 * 10], 0, 100);
+        s.key = key;
+        s.style = HouseStyle::BrickCommercial as u8;
+        s.streets = 0b11;
+        s.floors = 2;
+        s.trade = 0; // Grocery -> Brick ShopStair with fascia fittings
+        s
+    };
+
+    let run_order = |build_first: usize| -> (usize, Vec<i32>, Vec<u8>) {
+        reset();
+        crate::fittings::clear();
+        let sites = vec![make_brick(key_a, 1000), make_brick(key_b, 1400)];
+        let placed = landmarks::raise(&sites);
+        let order = if build_first == 0 { [0usize, 1] } else { [1, 0] };
+        for idx in order {
+            landmarks::ensure_house_fittings(placed[idx].0);
+        }
+        let n = crate::fittings::tell(800, 800, 1200);
+        assert!(n >= 3, "expected colliding BrickCommercial houses' fittings, got {n}");
+        let words = unsafe {
+            std::slice::from_raw_parts(crate::fittings::told(), n * crate::fittings::FITTING_STRIDE).to_vec()
+        };
+        let text = unsafe {
+            std::slice::from_raw_parts(crate::fittings::text_ptr(), crate::fittings::text_len()).to_vec()
+        };
+        (n, words, text)
+    };
+
+    let ab = run_order(0);
+    let ba = run_order(1);
+    assert_eq!(ab, ba, "colliding fitting survivor depended on build order");
+
+    // Also verify forced 32-bit wire-id collision resolves identically in any order.
+    let mut store_ab = crate::fittings::FittingsStore::new();
+    let mut store_ba = crate::fittings::FittingsStore::new();
+    let base = crate::fittings::Fitting {
+        sort: crate::fittings::Sort::Fascia,
+        form: 0,
+        proxy: crate::fittings::Proxy::None,
+        at: [0.0; 3],
+        turn: 0,
+        size: [80, 12, 8],
+        kinds: [1, 2, 3],
+        text: Some("SHOP A".into()),
+        anchor: [0, 0, 10, 10],
+        mass: 40,
+        lit: true,
+        seed: 1,
+    };
+    let mut fa = crate::fittings::PlacedFitting::from_fitting(key_a, 2, &base, [1000, 200, 1000], 0);
+    let mut fb = crate::fittings::PlacedFitting::from_fitting(
+        key_b,
+        2,
+        &crate::fittings::Fitting { text: Some("SHOP B".into()), seed: 2, ..base },
+        [2000, 200, 1000],
+        0,
+    );
+    fa.id = 4_166_272_956;
+    fb.id = 4_166_272_956;
+    store_ab.register_keyed((key_a, 2), fa.clone());
+    store_ab.register_keyed((key_b, 2), fb.clone());
+    store_ba.register_keyed((key_b, 2), fb.clone());
+    store_ba.register_keyed((key_a, 2), fa.clone());
+    assert_eq!(store_ab.get(4_166_272_956), store_ba.get(4_166_272_956));
+    assert_eq!(store_ab.get(4_166_272_956).unwrap().text.as_deref(), Some("SHOP A"));
+
+    reset();
+    crate::fittings::clear();
+}
+
+/// Item 5 regression & benchmark: 300 downtown towers (~50 MiB built), 10 ordered passes of a
+/// lamp scan and 10 ordered passes of a column query. Keeps small query metadata (lamps, fronts,
+/// glass/reach) separate from heavy solids so page readers never force rebuilds, and makes the
+/// solids cache scan-resistant under ordered sweeps without raising the phone budget (8 MiB).
+#[test]
+fn downtown_300_towers_resist_ordered_lamp_and_column_scans() {
+    let n = 300usize;
+    let sites: Vec<Site> = (0..n).map(synthetic_tower).collect();
+    let rules = encode_city_rules(&sites);
+
+    let measure = |label: &str, budget: usize| -> (usize, f64, usize, f64) {
+        reset();
+        crate::fittings::clear();
+        STATE.with(|s| s.room.borrow_mut().clone_from(&rules));
+        assert_eq!(load_rules(), 0);
+        landmarks::set_house_budget(budget);
+
+        // 10 ordered passes of lamp scan
+        let mut lamp_builds_after_p1 = 0usize;
+        let t_lamp = Instant::now();
+        let mut lamp_total = 0usize;
+        for pass in 0..10 {
+            let b0 = landmarks::house_total_builds();
+            for i in 0..n {
+                let id = landmarks::HOUSES + i as u32;
+                for k in 0..64 {
+                    if landmarks::lamp(id, k).is_none() {
+                        break;
+                    }
+                    lamp_total += 1;
+                }
+            }
+            if pass >= 1 {
+                lamp_builds_after_p1 += landmarks::house_total_builds() - b0;
+            }
+        }
+        let lamp_ms_per_pass = t_lamp.elapsed().as_secs_f64() * 1e3 / 10.0;
+        assert!(lamp_total > 0);
+
+        // Reset cache (fresh load) for 10 ordered passes of column query
+        reset();
+        crate::fittings::clear();
+        STATE.with(|s| s.room.borrow_mut().clone_from(&rules));
+        assert_eq!(load_rules(), 0);
+        landmarks::set_house_budget(budget);
+
+        let mut col_builds_after_p1 = 0usize;
+        let t_col = Instant::now();
+        let mut solid_hits = 0usize;
+        for pass in 0..10 {
+            let b0 = landmarks::house_total_builds();
+            for i in 0..n {
+                let id = landmarks::HOUSES + i as u32;
+                if landmarks::kind_at_world(id, 15.0, 10.0, 10.0, 15.0, 0.4, [1.0, 0.0]) != 0 {
+                    solid_hits += 1;
+                }
+            }
+            if pass >= 1 {
+                col_builds_after_p1 += landmarks::house_total_builds() - b0;
+            }
+        }
+        let col_ms_per_pass = t_col.elapsed().as_secs_f64() * 1e3 / 10.0;
+        assert!(solid_hits > 0);
+        println!(
+            "SCAN300 {label:8} ({:2} MiB) | lamp: {:6.2} ms/pass (p2..10 builds={:4}) | col: {:6.2} ms/pass (p2..10 builds={:4})",
+            budget >> 20,
+            lamp_ms_per_pass,
+            lamp_builds_after_p1,
+            col_ms_per_pass,
+            col_builds_after_p1,
+        );
+        (lamp_builds_after_p1, lamp_ms_per_pass, col_builds_after_p1, col_ms_per_pass)
+    };
+
+    let (phone_lamp_b, _, phone_col_b, _) = measure("phone", 8 << 20);
+    let (def_lamp_b, _, def_col_b, _) = measure("24MiB", 24 << 20);
+
+    // Check desktop tier via world_budget(0, ...).
+    crate::ffi::world_budget(0, 32, 320, 60_000);
+    let desktop_budget = landmarks::house_budget_bytes();
+    let (desk_lamp_b, _, desk_col_b, _) = measure("desktop", desktop_budget);
+
+    // Phone budget must remain <= 8 MiB.
+    crate::ffi::world_budget(2, 8, 48, 1200);
+    assert!(landmarks::house_budget_bytes() <= 8 << 20, "phone budget must not be raised");
+
+    // Lamp scans must trigger ZERO rebuilds on passes 2..10 at every budget (metadata cached apart from solids).
+    assert_eq!(phone_lamp_b, 0, "phone lamp scan rebuilt houses on passes 2..10: {phone_lamp_b}");
+    assert_eq!(def_lamp_b, 0, "24MiB lamp scan rebuilt houses on passes 2..10: {def_lamp_b}");
+    assert_eq!(desk_lamp_b, 0, "desktop lamp scan rebuilt houses on passes 2..10: {desk_lamp_b}");
+
+    // Column scans at sub-working-set budgets must resist thrash (not rebuild all 2,700 on passes 2..10).
+    assert!(phone_col_b < 2_500, "phone column scan thrashed completely: {phone_col_b}/2700 builds");
+    assert!(def_col_b < 1_800, "24MiB column scan thrashed completely: {def_col_b}/2700 builds");
+    assert_eq!(desk_col_b, 0, "desktop budget should hold 300 downtown towers without eviction: {desk_col_b}");
+
+    landmarks::set_house_budget(houses::store::DEFAULT_BUDGET_BYTES);
+    reset();
+    crate::fittings::clear();
+}
+
+#[test]
+fn fallen_fascia_survives_reload_and_fittings_are_bounded_and_indexed() {
+    reset();
+    crate::fittings::clear();
+
+    let make_shop_site = |i: usize| -> Site {
+        let gx = (i % 60) as i32;
+        let gz = (i / 60) as i32;
+        let mut s = Site::level([gx * 6000, gz * 6000], 0, 100);
+        s.width = 720;
+        s.depth = 840;
+        s.floors = 2;
+        s.style = HouseStyle::BrickCommercial as u8;
+        s.seed = (i as u32).wrapping_mul(1664525).wrapping_add(1013904223);
+        s.trade = 0; // Grocery -> BrickCommercial ShopStair with fascia fittings
+        s.streets = 0b11;
+        s.key = 0x8800_0000_0000_0000u64 + i as u64;
+        s
+    };
+
+    // Part A: fallen fascia must stay fallen across an identical rules reload.
+    let single = vec![make_shop_site(0)];
+    let rules_single = encode_city_rules(&single);
+    STATE.with(|s| s.room.borrow_mut().clone_from(&rules_single));
+    assert_eq!(load_rules(), 0);
+
+    let n0 = crate::fittings::tell(-100, -100, 500);
+    assert!(n0 > 0, "expected BrickCommercial shop to emit fittings");
+    assert!(crate::fittings::has_x_index(), "fittings::tell must use spatial X index instead of scanning all entries");
+
+    let first_id = unsafe { *crate::fittings::told() as u32 };
+    assert!(crate::fittings::mark_fallen(first_id), "mark_fallen should mark standing fascia");
+
+    // Identical rules reload must keep the fascia fallen.
+    STATE.with(|s| s.room.borrow_mut().clone_from(&rules_single));
+    assert_eq!(load_rules(), 0);
+    let n1 = crate::fittings::tell(-100, -100, 500);
+    assert!(n1 > 0);
+    let mut found_fallen = false;
+    let words = unsafe { std::slice::from_raw_parts(crate::fittings::told(), n1 * crate::fittings::FITTING_STRIDE) };
+    for chunk in words.chunks_exact(crate::fittings::FITTING_STRIDE) {
+        if chunk[0] as u32 == first_id {
+            let flags = ((chunk[1] as u32) >> 24) as u8;
+            assert_ne!(flags & crate::fittings::FLAG_FALLEN, 0, "fallen fascia came back standing after identical reload");
+            assert_eq!(flags & crate::fittings::FLAG_LIT, 0, "fallen fascia must stay unlit after identical reload");
+            found_fallen = true;
+        }
+    }
+    assert!(found_fallen, "fallen fascia missing after reload");
+
+    // Part B: visiting 2,500 houses across the city must bound registered fittings by unloading old houses,
+    // and returning to house 0 must re-register its fittings with damage preserved.
+    let count = 2_500usize;
+    let city: Vec<Site> = (0..count).map(make_shop_site).collect();
+    let per_house = crate::fittings::registered_count();
+    assert!(per_house > 0);
+    let rules_city = encode_city_rules(&city);
+    STATE.with(|s| s.room.borrow_mut().clone_from(&rules_city));
+    assert_eq!(load_rules(), 0);
+
+    // Ensure house 0 is visited first (its fascia is still fallen), then scan all 2,500 houses.
+    let _ = crate::fittings::tell(-100, -100, 500);
+    for i in 0..count {
+        let id = landmarks::HOUSES + i as u32;
+        landmarks::ensure_house_fittings(id);
+    }
+    let reg_after = crate::fittings::registered_count();
+    let unbounded_total = count * per_house;
+    assert!(
+        reg_after < unbounded_total,
+        "registered fittings grew without limit: {reg_after} (expected unloading below {unbounded_total})"
+    );
+    assert!(
+        reg_after <= 2_100 * per_house,
+        "registered fittings exceeded bounded cap: {reg_after} (per_house={per_house})"
+    );
+
+    // Returning to house 0 re-registers its fittings on demand and preserves fallen damage.
+    let n_ret = crate::fittings::tell(-100, -100, 500);
+    assert!(n_ret > 0, "returning to house 0 must re-register its unloaded fittings");
+    let words_ret = unsafe { std::slice::from_raw_parts(crate::fittings::told(), n_ret * crate::fittings::FITTING_STRIDE) };
+    let mut ret_fallen = false;
+    for chunk in words_ret.chunks_exact(crate::fittings::FITTING_STRIDE) {
+        if chunk[0] as u32 == first_id {
+            let flags = ((chunk[1] as u32) >> 24) as u8;
+            assert_ne!(flags & crate::fittings::FLAG_FALLEN, 0, "fallen fascia lost damage after unload+reload");
+            ret_fallen = true;
+        }
+    }
+    assert!(ret_fallen, "house 0 fascia missing on return");
+
+    reset();
+    crate::fittings::clear();
+}
+
+/// Item 9 regression: calling `landmarks::reach` (or other REGISTRY readers) inside
+/// `landmarks::house_faces`, `landmarks::house_grids`, and `landmarks::column_at_world`
+/// callbacks must not panic on a live borrow.
+#[test]
+fn house_faces_and_grids_callbacks_allow_reentrant_landmark_calls() {
+    reset();
+    crate::fittings::clear();
+
+    let mut site = Site::level([0, 0], 0, 100);
+    site.key = 0x9900_0000_0000_0001u64;
+    site.width = 720;
+    site.depth = 840;
+    site.floors = 4;
+    site.style = HouseStyle::SteppedMasonry as u8;
+    site.streets = 0b11;
+    let placed = landmarks::raise(&[site]);
+    let id = placed[0].0;
+
+    let mut face_count = 0usize;
+    landmarks::house_faces(id, |_from, _to, _n, _y, _indoors| {
+        assert!(landmarks::reach(id).is_some(), "reach inside house_faces must succeed");
+        let _ = landmarks::house_let_out(id);
+        let _ = landmarks::house_lot(id);
+        face_count += 1;
+    });
+    assert!(face_count > 0, "expected faces from raised house");
+
+    let mut grid_count = 0usize;
+    landmarks::house_grids(id, |_lattice| {
+        assert!(landmarks::reach(id).is_some(), "reach inside house_grids must succeed");
+        let _ = landmarks::house_let_out(id);
+        grid_count += 1;
+    });
+    assert!(grid_count > 0, "expected lattice grids from raised house");
+
+    let mut layers = [landmarks::Layers::default(), landmarks::Layers::default()];
+    let mut made = [0u16; 64];
+    let _ = landmarks::column_at_world(
+        id,
+        &mut layers,
+        (9.0, 10.0),
+        [1.0, 0.0],
+        0.1,
+        |i| {
+            assert!(landmarks::reach(id).is_some(), "reach inside column_at_world must succeed");
+            (i as f32 * 0.1, i as f32 * 0.1)
+        },
+        0..16,
+        &mut made,
+    );
+
+    reset();
+    crate::fittings::clear();
+}
+
+/// Item 10 regression: an unformed style 5 (general-plan) house builds a Ring whose `in_lot` is
+/// inclusive on all 4 edges (`deep >= 0.0`). `Site::in_lot` must apply the exact same edge rule
+/// so `(18.0, 1.0)` on an 18x21 m lot agrees between record and built house.
+#[test]
+fn unformed_style_5_in_lot_matches_built_ring_on_edges() {
+    for style in 0..=11u8 {
+        let mut site = Site::level([0, 0], 0, 100);
+        site.key = 0xAA00_0000_0000_0000u64 + u64::from(style);
+        site.width = 720; // 18 m
+        site.depth = 840; // 21 m
+        site.floors = 4;
+        site.style = style;
+        site.streets = 0b11;
+        site.form = None;
+        let origin = site.origin();
+        let mut built = houses::make(&site);
+        built.origin = origin;
+
+        let probes = [
+            (18.0f32, 1.0f32),
+            (0.0, 1.0),
+            (1.0, 0.0),
+            (1.0, 21.0),
+            (0.0, 0.0),
+            (18.0, 21.0),
+            (9.0, 10.5),
+            (18.01, 1.0),
+            (-0.01, 1.0),
+            (1.0, 21.01),
+            (1.0, -0.01),
+        ];
+        for (u, w) in probes {
+            assert_eq!(
+                site.in_lot(origin, u, w),
+                built.in_lot(u, w),
+                "in_lot mismatch for unformed style={style} at ({u}, {w})"
+            );
+        }
+    }
+}
+
+/// Item 11 regression: resident memory accounting in `bench_synthetic_city` must include the
+/// `HeroIndex` built lazily on the first `heroes_at` query.
+#[test]
+fn resident_memory_accounting_includes_hero_index() {
+    reset();
+    crate::fittings::clear();
+
+    let sites: Vec<Site> = (0..500).map(synthetic_tower).collect();
+    let rules = encode_city_rules(&sites);
+    STATE.with(|s| s.room.borrow_mut().clone_from(&rules));
+    assert_eq!(load_rules(), 0);
+
+    let before_query = extra_mem_bytes();
+    let before_index = STATE.with(|s| s.hero_index.borrow().heap_bytes());
+    assert_eq!(before_index, 0, "hero index should be built lazily on first query");
+
+    let (with_index, landmarks_bytes, index_bytes) = resident_bytes_with_index();
+    assert!(index_bytes > 0, "hero index must be non-empty after first query");
+    assert_eq!(
+        with_index,
+        before_query + index_bytes,
+        "resident_bytes_with_index must include hero index bytes"
+    );
+    assert!(with_index >= landmarks_bytes + index_bytes);
+    assert_eq!(landmarks::house_built_count(), 0, "measuring index must not build any house");
+
+    reset();
+    crate::fittings::clear();
 }
 
