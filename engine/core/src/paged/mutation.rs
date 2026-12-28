@@ -95,11 +95,12 @@ pub(super) fn is_window(k: Kind) -> bool {
 #[inline]
 pub(super) fn glass_tint_attr(k: Kind, coat: u16) -> Option<u32> {
     let tint = coat & 255;
-    if is_window(k) && tint != 0 && tint < 242 {
-        Some(surface::surface((k & 0xff) | (tint << 8)) ^ u32::from(coat >> 8) << 20)
-    } else {
-        None
+    if !is_window(k) || coat == 0 || tint >= 242 {
+        return None;
     }
+    // Clear glass has no coat, and tells its wall all the same.
+    let own = if tint == 0 { k } else { (k & 0xff) | (tint << 8) };
+    Some(surface::surface(own) ^ u32::from(coat >> 8) << 20)
 }
 
 pub(super) fn attrs_from_tints(cells: &[Kind; 64], tints: Option<&[u16; 64]>) -> Option<[u32; 64]> {

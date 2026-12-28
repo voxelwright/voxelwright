@@ -755,15 +755,24 @@ pub extern "C" fn hero_lamp(sort: u32, i: usize, which: usize) -> f32 {
 
 /// One number of the `i`th building that is made whole from rules (`houses`): 0 its landmark's number, 1 to 3 its foot in
 /// the world (x, y, z: cells), 4 how its `u` is turned from east to south, 5 and 6 how
-/// wide and deep its lot is (cells). NaN past the last.
+/// wide and deep its lot is (cells), 7 whether its street floor is let to the shops the city's directory has there (1) or it
+/// brings its own (0). NaN past the last.
 #[unsafe(no_mangle)]
 pub extern "C" fn whole_house(i: usize, which: usize) -> f64 {
     let sort = landmarks::HOUSES + i as u32;
     let all = || {
         let ([x, y, z, turn], [wide, deep]) = (crate::bay::stand(sort)?, landmarks::house_lot(sort)?);
-        [f64::from(sort), x, y, z, turn, wide, deep].get(which).copied()
+        [f64::from(sort), x, y, z, turn, wide, deep, f64::from(u8::from(landmarks::house_let_out(sort)))].get(which).copied()
     };
     all().unwrap_or(f64::NAN)
+}
+
+/// One number of the `k`th shop front of the `i`th building made from rules (`landmarks::house_front`): 0 and 1 its middle in
+/// the building's own plan, 2 and 3 which way it looks there, 4 how wide it is and 5 its floor over the foot, metres. NaN
+/// past the last.
+#[unsafe(no_mangle)]
+pub extern "C" fn whole_house_front(i: usize, k: usize, which: usize) -> f64 {
+    landmarks::house_front(landmarks::HOUSES + i as u32, k).and_then(|f| f.get(which).copied()).map_or(f64::NAN, f64::from)
 }
 
 /// Whether a streamed landmark pack owns `(u, w)` in its local frame, metres (`landmarks::owns`): 1, or 0.

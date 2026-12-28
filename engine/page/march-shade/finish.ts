@@ -498,6 +498,14 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       skyLit = mix(INDOORS, 1.0, g.weather.w);
       rainReach = g.weather.w;
       ${SHOP_WINDOWS ? 'if (displayPane(pane1Kind)) { skyLit = 1.0; roomLit = 1.0; }' : ''}
+      if (paneOutAgain(pMeta)) {
+        // Through the far side of the room, and its pane, into the street behind.
+        keep *= 0.8;
+        lights = shadows;
+        skyLit = 1.0;
+        roomLit = 1.0;
+        rainReach = 1.0 - g.weather.w;
+      }
     } else {
       shadeBehind = false;
       visT = pane1T;

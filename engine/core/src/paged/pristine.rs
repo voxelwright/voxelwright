@@ -74,7 +74,7 @@ fn extract_brick_tints(s: &Scratch, id: usize, cells: &[Kind; 64]) -> Option<[u1
     for (bit, &k) in cells.iter().enumerate() {
         if is_window(k) {
             let coat = s.coat(index(id, bit));
-            if (1..242).contains(&(coat & 255)) {
+            if coat != 0 && coat & 255 < 242 {
                 out[bit] = coat;
                 any = true;
             }

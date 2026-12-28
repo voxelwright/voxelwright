@@ -7,6 +7,7 @@ import { ROAD_SURFACE, roadCutWgsl } from '../road-surface.ts'
 import { HOUSE_SURFACE } from '../house-surface.ts'
 import { WALL_SURFACE, UPPER_WINDOW_WALL_PLANE_WGSL } from '../wall-surface.ts'
 import { SPAN_LINE, SPAN_DECK } from '../march/span.ts'
+import { WINDOW_UNLIT_CI } from '../upper-window.ts'
 import { RING_WGSL } from '../march-shade/common.ts'
 
 /**
@@ -409,11 +410,16 @@ fn roadKind(cell: vec3i) -> u32 {
   return kindExactAt(cell - g.level[0].cells, 0u);
 }
 ` : ''}
-// What a pane is coated with, 0 where it is clear.
-fn paneCoat(cell: vec3i, level: u32, kind: u32) -> u32 {
+// What is told of a pane on the cell it is in (which way its wall looks, and its coat), 0 where nothing is.
+fn paneTold(cell: vec3i, level: u32, kind: u32) -> u32 {
   if (!windowGlass(kind)) { return 0u; }
   let attr = pagedSurfaceAt(cell - g.level[level].cells, level);
-  return select(0u, attr, paneHasCoat(kind, attr));
+  return select(0u, attr, ((attr >> 16u) & 15u) == 11u);
+}
+// Whether it can be looked through by day: no coat on it, no colour, and no picture of a room.
+fn paneClear(cell: vec3i, level: u32, kind: u32) -> bool {
+  let ci = (kind >> 8u) & 255u;
+  return windowGlass(kind) && (ci == 0u || ci == ${WINDOW_UNLIT_CI}u) && !paneHasCoat(kind, paneTold(cell, level, kind));
 }
 ${world.options.surveyedWalls ? RING_WGSL + `
 // A wall that looks to "n", with no shade told, as a wall's turn is packed (refinedWall).
@@ -480,14 +486,14 @@ fn ringTurn(c: vec3i, L: u32, faceN: vec3f) -> f32 {
       flatStored = false;
     }
     if (windowGlass(kind) && face != 0u && face != 3u && face != 4u) {
-      let coat = paneCoat(cell, level, kind);
-      let told = paneBearing(coat, rd);
+      let attr = paneTold(cell, level, kind);
+      let told = paneBearing(attr, rd);
       if (any(told != vec3f(0.0))) { hit = vec3f(hit.x, packTurn(told.xz), 0.0); bits = wallBits(hit.y); }
       else if (level > 0u && level <= 5u && hit.y == 0.0) {
         let turn = ringTurn(cell - g.level[level].cells, level, unpackFace(face));
         if (turn > 0.0) { hit = vec3f(t, turn, 0.0); bits = wallBits(turn); }
       }
-      if (coat != 0u) { bits |= COATED; }
+      if (paneHasCoat(kind, attr)) { bits |= COATED; }
     } else if (hit.y == 0.0 && level > 0u && level <= 5u && face != 0u && face != 3u && face != 4u && deck.y == 0.0
         && (stuff == 8u || stuff == 9u || stuff == 12u || (stuff == 7u && solidAt(cell - g.level[level].cells + vec3i(0, 1, 0), level)))) {
       // (Paving with nothing over it is a kerb or a step of the ground.)
@@ -565,6 +571,7 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
   var pane1T = 0.0;
   var pane1Kind = 0u;
   var pane1N = vec3f(0.0);
+  var outAgain = false;
   var pane1Level = 0u;
   var totalThick = 0.0;
   var lastLeave = 0.0;
@@ -611,13 +618,16 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
       if (MIRRORS && (!UNDERWATER || (g.flags & 128u) == 0u) && (g.flags & 16u) == 0u && windowGlass(hit.kind) && !isSealedUpperWindow(hit.kind) && hit.level <= 1u) {
         let scale = g.level[hit.level].scale;
         let across = 1.0 / (scale * max(hit.t, 1.0) * g.pixel);
-        ${world.options.surveyedWalls && world.options.bricks ? 'if ((hit.kind & 64u) != 0u) { hit.n = paneFace(rd, hit.t, hit.n, hit.level); }\n        hit.n = panePlane(rd, hit.t, hit.n);\n        ' : ''}var n1 = hit.n;
+        ${world.options.surveyedWalls && world.options.bricks ? 'if ((hit.kind & 64u) != 0u) { hit.n = paneFace(rd, hit.t, hit.n, hit.level); }\n        hit.n = panePlane(rd, hit.t, hit.n);\n        ' : ''}let attr1 = paneTold(hit.cell, hit.level, hit.kind);
+        let told1 = paneBearing(attr1, rd);
+        if (any(told1 != vec3f(0.0)) && abs(hit.n.y) < 0.5) { hit.n = told1; }
+        var n1 = hit.n;
         if (dot(n1, n1) < 0.5) { n1 = -rd; }
         let polished = (hit.kind & 128u) != 0u && !displayPane(hit.kind);
         var mir1 = sashMirror(hit.kind, rd, n1);
         if (polished) { mir1 = max(mir1, 0.62); }
         // (A coated pane, #2580, shows the street and the sky by day and its own light by night, and never the room.)
-        let goes = across >= GLASS_THROUGH * glassFar(hit.kind) && GLASS_PANES > 1u && mir1 < 0.33 && paneCoat(hit.cell, hit.level, hit.kind) == 0u;
+        let goes = across >= GLASS_THROUGH * glassFar(hit.kind) && GLASS_PANES > 1u && mir1 < 0.33 && !paneHasCoat(hit.kind, attr1);
         if (goes) {
           let whole = (hit.kind & 64u) != 0u && hit.t * g.pixel * max(g.detail, 2.0) * 2.0 * scale >= 1.0;
           var leave = leaving(g.eye, rd, hit, whole);
@@ -681,6 +691,17 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
         hit2.t = -1.0;
         continue;
       }
+      // The far side of a room that is looked right through: the street goes on behind its pane too.
+      if (!displayPane(pane1Kind) && abs(hit2.n.y) < 0.5 && seg < PANES_MOST - 1u && paneClear(hit2.cell, hit2.level, hit2.kind)) {
+        let whole3 = (hit2.kind & 64u) != 0u && hit2.t * g.pixel * max(g.detail, 2.0) * 2.0 * sc2 >= 1.0;
+        var lv3 = leaving(g.eye, rd, hit2, whole3);
+        if ((hit2.kind & 64u) == 0u || whole3) { lv3 = paneEnd(rd, hit2, lv3); }${world.options.surveyedWalls && world.options.bricks ? ' else { lv3 = paneOut(rd, lv3, hit2.level); }' : ''}
+        outAgain = true;
+        lastLeave = lv3; tCur = lv3; lvlCur = hit2.level; wideCur = tCur * spreadCur;
+        segLvl = lvlCur; cameBy = 0u; tries = 0u; seg++;
+        hit2.t = -1.0;
+        continue;
+      }
       break;
     }
   }
@@ -702,7 +723,7 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
   let cell2 = select(vec3u(0u), bitcast<vec3u>(hit2.cell), valid2);
   let w2 = packVis0W(select(0u, hit2.kind, valid2), select(0u, hit2.level, valid2), select(0u, packFace(hit2.n), valid2), valid2, true, pane1Level);
   textureStore(vis0Out, storeCoord, vec4u(cell2, w2));
-  textureStore(vis1Out, storeCoord, vec4f(hit2.t, pane1T, packPaneMeta(pane1Kind, pane1N, totalThick), visWVal(hit2.t, rd)));
+  textureStore(vis1Out, storeCoord, vec4f(hit2.t, pane1T, packPaneMeta(pane1Kind, pane1N, totalThick, outAgain), visWVal(hit2.t, rd)));
 }
 
 @compute @workgroup_size(8, 8)

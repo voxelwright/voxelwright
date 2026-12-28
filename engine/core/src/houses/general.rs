@@ -103,6 +103,7 @@ pub fn house(site: &Site) -> House {
     let (front, door) = front.map_or((0, 0.0), |(i, e)| (i, e.long * 0.5));
     let floors = Floors::lay(form, &d, (edges[front].ground_at(door) / 4.0).round() as i16 * 4);
     b.house.glass_from = floors.ground + floors.street;
+    b.house.let_out = true;
     let mut plan = Plan { site, d, floors, front, low, masses: Vec::new(), lines: Vec::new() };
     plan.masses(form);
     let walls = plan.walls(form);
@@ -573,6 +574,7 @@ impl Plan<'_> {
             while f.at(k) > low as i16 + 80 {
                 k -= 1;
             }
+            let street = k;
             for k in k..first {
                 let (floor, over) = (f.at(k).max(high), f.at(k + 1) - SLAB - if k == 0 { 24 } else { 14 });
                 let post = if d.base_storeys > 0 { 34 } else { 24 };
@@ -585,13 +587,22 @@ impl Plan<'_> {
                     continue;
                 }
                 let high = over - floor;
-                if d.open_street && k == 0 && e.long > 480.0 {
+                let walk = d.open_street && k == 0 && e.long > 480.0;
+                // One that is let to a shop, and where its glass is.
+                let let_to = |b: &mut Builder, wide: i16, mid: f32, o: i16| {
+                    if k == street && i != door && wide > 80 {
+                        let front = b.face([mid as i16 - wide / 2, mid as i16 + wide / 2], [floor, over], o, -1.0);
+                        b.house.fronts.push(front);
+                    }
+                };
+                if walk {
                     // Between the posts it is open, and the glass is a walk's width in. Round an outer corner the walk goes on.
                     let open = b.part(format!("walk {wide} {high}"), |b| b.cut([-wide / 2, wide / 2], [0, high], [-1, THICK + 1]));
                     b.stand(open, mid, f32::from(floor), 0.0, 0, false);
                     let from = if i == 0 && e.turns[0] > 0.4 { x0.max(f32::from(WALK) + THICK as f32) } else { x0 };
                     let to = if i == fronts - 1 && e.turns[1] > 0.4 { x1.min(e.long - f32::from(WALK) - THICK as f32) } else { x1 };
                     let (wide, mid) = ((to - from) as i16 & !1, ((from + to) * 0.5).round());
+                    let_to(b, wide, mid, WALK);
                     if wide > 40 {
                         let part = if i == door { entrance(b, d, wide.min(150), high) } else { shop_front(b, d, wide, high) };
                         if i == door && wide > 190 {
@@ -606,6 +617,7 @@ impl Plan<'_> {
                     }
                     continue;
                 }
+                let_to(b, wide, mid, 0);
                 let part = if i == door && k == 0 { entrance(b, d, wide.min(150), high) } else { shop_front(b, d, wide, high) };
                 b.stand(part, mid, f32::from(floor), 0.0, 0, false);
             }
@@ -804,7 +816,8 @@ fn within(b: &mut Builder, a: [i16; 2], y: [i16; 2], o: i16) {
 fn shop_front(b: &mut Builder, d: &Design, w: i16, h: i16) -> u16 {
     let d = *d;
     b.part(format!("street front {w} {h} {}", d.metal), |b| {
-        let (s, bar) = (w / 2, if h > 130 { h - 44 } else { h });
+        // The rail over the doors, where a shop's name stands (`House::fronts`): 2.9 m up.
+        let (s, bar) = (w / 2, if h > 150 { 116 } else if h > 130 { h - 44 } else { h });
         b.cut([-s, s], [0, h], [-1, THICK + 1]);
         let kick = if h > 100 { 14 } else { 4 };
         b.put(Solid::new(d.trim, [-s, s], [0, kick], [2, THICK]).fine().seen(NEAR));

@@ -595,6 +595,7 @@ fn adjoining_houses_keep_shop_and_wing_indices_in_file_order() {
     for (i, site) in sites.iter().enumerate() {
         assert_eq!(crate::whole_house(i, 0), f64::from(landmarks::HOUSES) + i as f64);
         assert_eq!(crate::whole_house(i, 1), f64::from(site.corner[0] / 10));
+        assert_eq!(crate::whole_house(i, 7), 0.0, "it brings its own shop, or none");
     }
     assert!(crate::whole_house(3, 0).is_nan());
     STATE.with(|s| {

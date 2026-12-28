@@ -243,7 +243,9 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
   let linZPrimary = max(hit.t * dot(rd, g.forward), NEAR);
   var gtaoCache = GtaoSample(1.0, vec4f(1.0), vec2i(0), vec2i(0), vec2f(0.0), false);
   let kerbLip = HAS_ROAD && stuff == 7u && roadMeta <= -5.0;
-  let giMix = select(0.0, indirectWeight(hit.t, kerbFace), USE_GI && !bwSmooth && shadows > 0u && (g.flags & 32u) == 0u && stuff != 5u && stuff != 15u && shadeExtra.moonshotInfo.z > 0.001);
+  // (What stands in a room behind a pane has no bounce of its own in the half-size surfaces: read there, it drew upright
+  // streaks down every wall seen through a shop window, #2580. The room's share of the sky lights it.)
+  let giMix = select(0.0, indirectWeight(hit.t, kerbFace), USE_GI && skyLit > 0.9 && !bwSmooth && shadows > 0u && (g.flags & 32u) == 0u && stuff != 5u && stuff != 15u && shadeExtra.moonshotInfo.z > 0.001);
   let wantGi = USE_GI && giMix > 0.001;
   let wantRestir = NIGHT && USE_RESTIR && !bwSmooth && stuff != 5u && shadeExtra.anchorInfo.w < 0.5 && shadeExtra.moonshotInfo.w > 0.5 && hit.t < 4000.0;
   // A kerb's face is level ground in the half-size surfaces, so it asks for them as that.
@@ -339,7 +341,8 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
     let roadMark = ${world.options.surveyedWalls ? 'select(0.0, max(markProtected, markFinish.beads), !FAST_SHADE && stuff == 6u && hit.out >= 0.0)' : '0.0'};
     let needWetAsph = HAS_ROAD && !FAST_SHADE && dp0.z > 0.0 && stuff == 6u && n.y > 0.5 && dsWet > 0.03 && roadMark < 0.5;
     let needGlass = dp0.w > 0.0 && (flags.translucent || stuff == 11u);
-    let needWeather = !FAST_SHADE && dp0.y > 0.0 && !flags.translucent && USE_BRICK_SURFACE && brickPacked.x != 0u;
+    // (No rain runs down a wall that is seen in a room, through its window.)
+    let needWeather = !FAST_SHADE && dp0.y > 0.0 && !flags.translucent && USE_BRICK_SURFACE && brickPacked.x != 0u && skyLit > 0.9;
     let needRecess = !FAST_SHADE && dp1.x > 0.0 && dirRecess > 0.01;
     let needEmi = dirEmissive > 0.001;
     if (needMicro || needWetAsph || needGlass || needWeather || needRecess || needEmi) {
@@ -411,7 +414,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
       authoredEmi = false;
       surfGlow = max(select(dirEmissive, 0.0, sign), bwEmit);
     }
-  } else if (USE_BRICK_SURFACE && brickPacked.x != 0u && !bwSmooth) {
+  } else if (USE_BRICK_SURFACE && brickPacked.x != 0u && !bwSmooth && skyLit > 0.9) {
     let weathered = applyBrickWeatheringPacked(albedo, surfRough, brickPacked, stuff);
     albedo = weathered.rgb;
     surfRough = weathered.a;

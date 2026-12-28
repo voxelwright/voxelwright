@@ -79,6 +79,7 @@ fn every_style_builds_on_a_crooked_lot_within_its_limits() {
         let [solids, parts, places] = h.counts();
         assert!(places < 4096 && solids < 12_288 && h.heap_bytes() < 512 * 1024, "{style:?} {variant}: {solids} solids, {parts} parts, {places} places, {} bytes", h.heap_bytes());
         assert!(h.glass != 0, "{style:?} {variant} has no glass of its own");
+        assert!(h.let_out, "{style:?} {variant} turns the shops the city has there out of their signs");
         // Built up to its roof, and nowhere much past its walls.
         let ring = Ring::new(vec![crooked()]).unwrap();
         for (a, o) in (-200..1700).step_by(50).flat_map(|a| (-200..1500).step_by(50).map(move |o| (a as f32 + 3.0, o as f32 + 3.0))) {
@@ -183,6 +184,35 @@ fn every_pane_looks_the_way_its_wall_does() {
         }
     }
     assert!(told > 2000, "only {told} panes were met");
+}
+
+/// A shop's sign hung in the open where the walk goes on round a corner, and between a row's posts its glass was in every
+/// other cell of 10 cm: a body went through it, and the page took the front for a hole. Each front to let has glass all
+/// the way across.
+#[test]
+fn a_front_to_let_has_glass_behind_every_part_of_it() {
+    let mut met = 0;
+    for (style, variant, site) in all() {
+        let h = make(&site);
+        assert!(h.fronts.len() > 2, "{style:?} {variant}: {} fronts to let", h.fronts.len());
+        for f in &h.fronts {
+            let long = (f.to[0] - f.from[0]).hypot(f.to[1] - f.from[1]);
+            let y = f.y[0] / Q + 1.55;
+            for t in (8..long as i32 - 8).step_by(3).map(|t| t as f32 / long) {
+                // Along the line a sign is fixed on, through every cell of 10 cm it crosses.
+                let mut cells: Vec<[i32; 2]> = (-400..750).map(|d| {
+                    [0, 1].map(|k| ((f.from[k] + (f.to[k] - f.from[k]) * t) / Q * 10.0 - f.n[k] * d as f32 * 0.01).floor() as i32)
+                }).collect();
+                cells.dedup();
+                // (Past a corner by less than the step: through the cell beside it.)
+                let beside: Vec<[i32; 2]> = cells.windows(2).filter(|w| w[0][0] != w[1][0] && w[0][1] != w[1][1]).map(|w| [w[0][0], w[1][1]]).collect();
+                let glazed = cells.iter().chain(&beside).any(|c| h.kind_at((c[0] as f32 * 0.1 + 0.05 + h.origin[0], c[1] as f32 * 0.1 + 0.05 + h.origin[1]), y, 0.1) != 0);
+                assert!(glazed, "{style:?} {variant}: nothing {t} along a front of {} m that looks {:?}", long / Q, f.n);
+                met += 1;
+            }
+        }
+    }
+    assert!(met > 1000, "only {met} places were tried");
 }
 
 /// The scan had a tower's upper floors 15 cm inside its lowest three, and the bay at each corner was given up for a post of

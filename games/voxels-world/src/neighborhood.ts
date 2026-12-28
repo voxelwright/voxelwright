@@ -36,7 +36,7 @@ const SHOP_KEEP_RADIUS = 133 // m: hysteresis exit radius so signs/props don't f
 const PLAZA_RADIUS = 195 // m: town squares, pavilions, benches, market stalls & gathering crowds
 const PLAZA_KEEP_RADIUS = 215 // m: hysteresis exit radius for active plazas
 
-import { type HouseCore, houseStands, onHouseLot } from '../../../engine/page/whole-houses.ts'
+import { type HouseCore, houseStands, letFronts, onHouseLot, tenancies } from '../../../engine/page/whole-houses.ts'
 import { type NeighborhoodLand, pavementAt, type PlacesPayload, type RawPlaza, type RawShop } from '../../../engine/page/places-data.ts'
 export type { RawShop, RawPlaza, PlazaConfig, PlacesPayload, NeighborhoodLand } from '../../../engine/page/places-data.ts'
 
@@ -359,21 +359,26 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   // Compare just the footprint used by onHouseLot, so changing a shop's
   // furnishings or tuning on the same site leaves the street alone.
   let lotKey: string | undefined
+  /** Those in a building made from rules that brings no shop of its own, each behind a front of it. */
+  let lodgers = new Map<RawShop, RawShop>()
   let pendingCore: HouseCore | undefined
-  const indexShops = (shops: readonly RawShop[], { whole_house }: Partial<HouseCore>) => {
+  const indexShops = (shops: readonly RawShop[], { whole_house, whole_house_front }: Partial<HouseCore>) => {
     const key = whole_house ? JSON.stringify(houseStands({ whole_house }).map(({ foot, turn }, i) =>
-      [foot[0], foot[2], turn, whole_house(i, 5), whole_house(i, 6)])) : '[]'
+      [foot[0], foot[2], turn, whole_house(i, 5), whole_house(i, 6), whole_house(i, 7)])) : '[]'
     if (key === lotKey) return null
     // The predicate closes over the core. Keep it local so a swap can release the old Wasm instance.
     const owns = whole_house ? onHouseLot({ whole_house }) : () => false
+    const lets = whole_house ? onHouseLot({ whole_house }, true) : () => false
     const next = new Set<RawShop>(), changed: RawShop[] = []
     parodyTotal = 0
     shopGrid.clear()
+    const letting: RawShop[] = []
     for (const s of shops) {
       const eligible = !owns(s.x * M, s.z * M)
       if (ready && eligible !== directory.has(s)) changed.push(s)
       if (!eligible) continue
       next.add(s)
+      if (lets(s.x * M, s.z * M)) letting.push(s)
       if (s.po) parodyTotal++
       const k = bucketKey(Math.floor(s.x / GRID_CELL), Math.floor(s.z / GRID_CELL))
       let arr = shopGrid.get(k)
@@ -381,6 +386,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       arr.push(s)
     }
     directory = next
+    lodgers = whole_house && letting.length ? tenancies(letting, letFronts({ whole_house, whole_house_front })) : new Map()
     lotKey = key
     return changed
   }
@@ -458,17 +464,27 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   /** True if solid building facade (non-air, non-foliage, non-water) exists behind `(xM, yM, zM)` along `-normal`. */
   const hasWallBacking = (xM: number, yM: number, zM: number, nx: number, nz: number, maxOut = 0.45): boolean => {
     const py = Math.round(yM * M)
-    for (let step = -0.75; step <= maxOut; step += 0.15) {
-      const px = Math.round((xM + nx * step) * M)
-      const pz = Math.round((zM + nz * step) * M)
+    // Every cell the line goes through, for a shop front is a pane one cell deep and at a slant a step goes over it.
+    const from = -0.75, dx = nx * M, dz = nz * M
+    let x = (xM + nx * from) * M + 0.5, z = (zM + nz * from) * M + 0.5
+    let px = Math.floor(x), pz = Math.floor(z)
+    for (let at = from; at <= maxOut;) {
       const kind = o.land.world_kind(px, py, pz) & 15
       if (kind !== 0 && kind !== 13 && kind !== 5) return true
+      const toX = dx > 0 ? (px + 1 - x) / dx : dx < 0 ? (px - x) / dx : Infinity
+      const toZ = dz > 0 ? (pz + 1 - z) / dz : dz < 0 ? (pz - z) / dz : Infinity
+      const to = Math.min(toX, toZ)
+      if (toX <= toZ) px += Math.sign(dx); else pz += Math.sign(dz)
+      x += dx * to
+      z += dz * to
+      at += to
     }
     return false
   }
 
   /** Lightweight terrain/L0 + backing-wall signature so shops immediately re-seat on L0 arrival or drop orphaned signs when blasted. */
-  const shopSig = (s: RawShop): number | null => {
+  const shopSig = (listed: RawShop): number | null => {
+    const s = lodgers.get(listed) ?? listed
     const gWall = groundCells(s.x, s.z)
     if (gWall === null) return null
     const fx = Math.round((s.x + s.nx * 0.9) * M), fz = Math.round((s.z + s.nz * 0.9) * M)
@@ -547,9 +563,9 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     }
   }
   /** `buildShop`'s own: it stops where the wall has been read at one height, and between things set out. `instead` goes as the first of its own comes. */
-  function* measureAndBuild(s: RawShop, doors: readonly RawShop[], fitted: readonly WalkInPlacement[], pieces: Piece[], instead?: BuiltShop): Generator<void, BuiltShop | null, void> {
-    const ownFit = o.placementFor?.(storefrontId(s))
-    const sig = shopSig(s)
+  function* measureAndBuild(listed: RawShop, doors: readonly RawShop[], fitted: readonly WalkInPlacement[], pieces: Piece[], instead?: BuiltShop): Generator<void, BuiltShop | null, void> {
+    const ownFit = o.placementFor?.(storefrontId(listed))
+    const sig = shopSig(listed), s = lodgers.get(listed) ?? listed
     if (sig === null) return null
     const gWall = groundCells(s.x, s.z)
     if (gWall === null) return null
@@ -659,7 +675,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     const blade = bladePlace(s, measure, solid)
     yield
     // (The old one's things and the new one's never stand at once, and nothing is missing for a frame: from here a shop that is built again is built in one go.)
-    if (instead && activeShops.get(shopKey(s)) === instead) destroyShop(instead)
+    if (instead && activeShops.get(shopKey(listed)) === instead) destroyShop(instead)
     if (blade) {
       const bxWall = s.x + rx * blade.along
       const bzWall = s.z + rz * blade.along
@@ -685,7 +701,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     // Catalogued fronts of neighbours run into each other, so what they have set out already keeps its place (#2364).
     const theirs: Footprint[] = []
     for (const b of activeShops.values()) {
-      if (b.shop === s) continue
+      if (b.shop === listed) continue
       for (const p of b.propFootprints) if (Math.hypot(p.x - s.x, p.z - s.z) < s.w + 12) theirs.push(p)
     }
     const taken = (area: Footprint) => occupied.some(p => footprintsMeet(area, p)) || theirs.some(p => footprintsMeet(area, p))
@@ -874,7 +890,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
 
     }
 
-    return { shop: s, ownFit, pieces, signs, crowd, sig, groundM, signYM: signCenterY, outOffsetM, clearedAwning, fittedDoors: fitted, propFootprints: occupied }
+    return { shop: listed, ownFit, pieces, signs, crowd, sig, groundM, signYM: signCenterY, outOffsetM, clearedAwning, fittedDoors: fitted, propFootprints: occupied }
   }
 
   /** Build civic architecture, real OSM benches/bookcases/fountains, market stalls & gathering crowd for one plaza/square. */

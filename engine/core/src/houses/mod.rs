@@ -215,7 +215,7 @@ impl Solid {
     #[inline]
     fn whole(&self) -> Self {
         let mut wide = *self;
-        if self.flags & FINE != 0 && self.count <= 1 && crate::kinds::material(self.kind) == crate::kinds::GLASS {
+        if self.flags & FINE != 0 && crate::kinds::material(self.kind) == crate::kinds::GLASS {
             for i in [0, 2] {
                 let more = (4 - (self.hi[i] - self.lo[i])).max(0);
                 wide.lo[i] -= more / 2;
@@ -372,6 +372,10 @@ pub struct House {
     pub board: u8,
     /// From this height over its foot up, quarter cells. The panes of a shop and a lobby are clear.
     pub glass_from: i16,
+    /// Whether it brings no shop of its own: its street floor is let to whoever the city's directory has there.
+    pub let_out: bool,
+    /// Its shop fronts at the pavement, each from post to post in the line of its glass, for the names over them.
+    pub fronts: Vec<Face>,
     /// Which places stand over each tile, in painting order: `held[starts[i]..starts[i + 1]]`.
     from: [i32; 2],
     wide: i32,
@@ -836,7 +840,7 @@ impl House {
             + self.starts.capacity() * 4
             + self.held.capacity() * 2
             + self.digs.capacity() * size_of::<Dig>()
-            + self.faces.capacity() * size_of::<Face>()
+            + (self.faces.capacity() + self.fronts.capacity()) * size_of::<Face>()
             + self.lamps.capacity() * size_of::<Lamp>()
             + self.lattices.capacity() * size_of::<Lattice>()
             + self.skins.capacity() * size_of::<Skin>()

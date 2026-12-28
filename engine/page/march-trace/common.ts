@@ -84,23 +84,24 @@ fn packVis0W(kind: u32, level: u32, faceIdx: u32, hitValid: bool, hasPane: bool,
     | ((paneLevel & 15u) << 25u);
 }
 // Packs first-pane metadata into 24 exact integer bits stored safely in f32 (never NaN/Inf): the swatch, the high kind
-// flags, the face, how thick it is (the root of eighths of a cell) and how far its wall is turned from that face, in 32nds
-// of a quarter turn about 16 (#2580). A wall at 45 degrees is met on two faces by turns, and must mirror one sky.
-fn packPaneMeta(kind: u32, n: vec3f, thickCells: f32) -> f32 {
+// flags, the face, how thick it is (the root of eighths of a cell, up to 6), whether the ray went out of the room again by
+// another clear pane, and how far its wall is turned from that face, in 32nds of a quarter turn, 0 where it is not (#2580). A wall at 45 degrees is met on two faces by turns, and must mirror one sky.
+fn packPaneMeta(kind: u32, n: vec3f, thickCells: f32, outAgain: bool) -> f32 {
   let ci = (kind >> 8u) & 255u;
   let kf = (kind >> 4u) & 15u;
-  let th = u32(clamp(round(sqrt(thickCells * 8.0)), 0.0, 15.0));
+  let th = u32(clamp(round(sqrt(thickCells * 8.0)), 0.0, 7.0));
   let alongX = abs(n.x) > abs(n.z);
   let main = select(n, select(vec3f(0.0, 0.0, sign(n.z)), vec3f(sign(n.x), 0.0, 0.0), alongX), abs(n.y) < 0.5 && any(n != vec3f(0.0)));
   let off = select(0.0, atan2(main.z * n.x - main.x * n.z, dot(main.xz, n.xz)), abs(n.y) < 0.5 && any(n != vec3f(0.0)));
   let turn = u32(clamp(round(off * ${(32 / (Math.PI / 2)).toFixed(6)}) + 16.0, 0.0, 31.0));
-  return f32(ci | (kf << 8u) | ((packFace(main) & 7u) << 12u) | (th << 15u) | (turn << 19u));
+  return f32(ci | (kf << 8u) | ((packFace(main) & 7u) << 12u) | (th << 15u) | (u32(outAgain) << 18u) | ((turn ^ 16u) << 19u));
 }
-fn paneThick(pMeta: u32) -> f32 { let r = f32((pMeta >> 15u) & 15u); return r * r * 0.125; }
+fn paneThick(pMeta: u32) -> f32 { let r = f32((pMeta >> 15u) & 7u); return r * r * 0.125; }
+fn paneOutAgain(pMeta: u32) -> bool { return (pMeta & 0x40000u) != 0u; }
 // Which way a packed pane looks, 0 where it was met with no face.
 fn paneNormal(pMeta: u32) -> vec3f {
   let main = unpackFace((pMeta >> 12u) & 7u);
-  let off = (f32((pMeta >> 19u) & 31u) - 16.0) * ${((Math.PI / 2) / 32).toFixed(9)};
+  let off = (f32(((pMeta >> 19u) & 31u) ^ 16u) - 16.0) * ${((Math.PI / 2) / 32).toFixed(9)};
   if (off == 0.0 || abs(main.y) > 0.5) { return main; }
   let c = cos(off);
   let s = sin(off);

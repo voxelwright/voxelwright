@@ -2048,7 +2048,7 @@ pub fn is_coated(id: u32) -> bool {
 }
 
 /// The coat (`scratch::coat`) of the panes in each row of a column of cells, `s_m` wide and `up` metres over the foot at its
-/// lowest side; 0 for the clear glass of a shop or a lobby. `axis` is which way `u` runs in the world.
+/// lowest side. The clear glass of a shop or a lobby has no tint, and is told its wall alone. `axis` is which way `u` runs in the world.
 pub fn coats(id: u32, (u, w): (f32, f32), axis: [f32; 2], s_m: f32, up: f32) -> [u16; 64] {
     let mut out = [0; 64];
     REGISTRY.with(|r| {
@@ -2057,9 +2057,9 @@ pub fn coats(id: u32, (u, w): (f32, f32), axis: [f32; 2], s_m: f32, up: f32) -> 
         let mut told = [None; 64];
         house.coats((u, w), up, s_m, &mut told);
         for (row, (coat, told)) in out.iter_mut().zip(told).enumerate() {
-            if up + row as f32 * s_m < f32::from(house.glass_from) / crate::houses::Q { continue }
-            *coat = told.map_or(u16::from(house.glass), |(tint, [a, o])| {
-                crate::scratch::coat(tint, [a * axis[0] - o * axis[1], a * axis[1] + o * axis[0]])
+            let clear = up + row as f32 * s_m < f32::from(house.glass_from) / crate::houses::Q;
+            *coat = told.map_or(if clear { 0 } else { u16::from(house.glass) }, |(tint, [a, o])| {
+                crate::scratch::coat(if clear { 0 } else { tint }, [a * axis[0] - o * axis[1], a * axis[1] + o * axis[0]])
             });
         }
     });
@@ -2069,6 +2069,24 @@ pub fn coats(id: u32, (u, w): (f32, f32), axis: [f32; 2], s_m: f32, up: f32) -> 
 /// How wide and deep a whole building's lot is, cells.
 pub fn house_lot(id: u32) -> Option<[f64; 2]> {
     REGISTRY.with(|r| Some(r.borrow().packs.get(&id)?.house.as_ref()?.lot.map(|v| f64::from(v) / 4.0)))
+}
+
+/// Whether a whole building's street floor is let to the shops the city's directory has there (`House::let_out`).
+pub fn house_let_out(id: u32) -> bool {
+    REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.house.as_ref()).is_some_and(|h| h.let_out))
+}
+
+/// The `k`th shop front of a whole building, all metres in the landmark's own frame: the middle of it in plan, which way it
+/// looks, how wide it is and its floor over the foot.
+pub fn house_front(id: u32, k: usize) -> Option<[f32; 6]> {
+    const M: f32 = 1.0 / crate::houses::Q;
+    REGISTRY.with(|r| {
+        let r = r.borrow();
+        let house = r.packs.get(&id)?.house.as_ref()?;
+        let f = house.fronts.get(k)?;
+        let mid = [0, 1].map(|i| (f.from[i] + f.to[i]) * 0.5 * M + house.origin[i]);
+        Some([mid[0], mid[1], f.n[0], f.n[1], (f.to[0] - f.from[0]).hypot(f.to[1] - f.from[1]) * M, f.y[0] * M])
+    })
 }
 
 /// Whether the place is pavement now that a whole building stands on its own lot, and not where the survey had it.
