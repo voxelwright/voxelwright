@@ -714,7 +714,12 @@ impl Plan<'_> {
                 let walk = d.open_street && k == 0 && e.long > 480.0;
                 if walk {
                     // Between the posts it is open, and the glass is a walk's width in. Round an outer corner the walk goes on.
-                    let open = b.part(format!("walk {wide} {high}"), |b| b.cut([-wide / 2, wide / 2], [0, high], [-1, THICK + 1]));
+                    // (From afar the mass is solid up to its face, and that glass is within it: so the opening is told as glass.)
+                    let open = b.part(format!("walk {wide} {high}"), |b| {
+                        let span = [-wide / 2, wide / 2];
+                        b.cut(span, [0, high], [-1, THICK + 1]);
+                        far_pane(b, d, span, [0, high], Solid::new(HALL_PANE, span, [0, high], [0, 0]));
+                    });
                     b.stand(open, mid, f32::from(floor), 0.0, 0, false);
                     if k == street {
                         // (Under the opening too: the wall's foot beside the walk's floor was a line of dark teeth.)

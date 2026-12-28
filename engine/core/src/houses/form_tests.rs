@@ -200,6 +200,37 @@ fn every_pane_looks_the_way_its_wall_does() {
     assert!(told > 2000, "only {told} panes were met");
 }
 
+/// Behind posts the glass stands a walk's width in, and from afar the building is a solid body: a whole ground floor of shops
+/// was bare stone from 100 m. What is met first where a shop is let is its glass, in every size of cell.
+#[test]
+fn a_front_to_let_is_glass_from_afar_too() {
+    let mut walks = 0;
+    for (style, variant, site) in all().chain(blocks()) {
+        let h = make(&site);
+        for f in h.fronts.iter().map(|f| f.glass) {
+            let long = (f.to[0] - f.from[0]).hypot(f.to[1] - f.from[1]);
+            if long < 120.0 || f.y[1] - f.y[0] < 100.0 {
+                continue;
+            }
+            for s in [0.4f32, 0.8] {
+                // (At the height of who looks in: over that is the board with its name.)
+                let y = ((f.y[0] / Q + 1.3) / s).floor() * s + s * 0.5;
+                let met = |t: f32| {
+                    let at = [0, 1].map(|k| (f.from[k] + (f.to[k] - f.from[k]) * t) / Q + h.origin[k]);
+                    let kind = |d: f32| h.kind_at((at[0] - f.n[0] * d, at[1] - f.n[1] * d), y, s);
+                    // (From over the pavement to a cell behind the glass; read a hair within the face, not on it.)
+                    (-45..20).map(|d| d as f32 * 0.1).find(|&d| kind(d) != 0).map(|d| (kind(d + 0.05), d))
+                };
+                let first: Vec<_> = (1..20).map(|i| met(i as f32 / 20.0)).collect();
+                walks += usize::from(first.iter().flatten().any(|m| m.1 < -2.0));
+                let glass = first.iter().flatten().filter(|m| is_window(m.0)).count();
+                assert!(glass >= 10, "{style:?} {variant} in cells of {s}: {glass} of 19 places of a front {} m long are glass", long / Q);
+            }
+        }
+    }
+    assert!(walks > 10, "only {walks} fronts were behind posts");
+}
+
 /// A shop's sign hung in the open where the walk goes on round a corner, and between a row's posts its glass was in every
 /// other cell of 10 cm: a body went through it, and the page took the front for a hole. Each front to let has glass all
 /// the way across but for its door, which stands open.
