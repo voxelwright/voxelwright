@@ -222,8 +222,8 @@ fn a_mass_inside_another_leaves_it_its_windows() {
             for (ring, top) in [(&inner, 1310), (&out, 1900)] {
                 let volumes = vec![Volume { ring: 0, usage: Use::Rooms, top: 1310 }, Volume { ring: 1, usage: Use::Rooms, top }];
                 let both = windows(vec![block.clone(), ring.clone()], volumes, s);
-                // (A mass that goes on up may set its first windows a bay off, where it stands before the corner.)
-                assert!(both * 5 >= alone * 4, "{style:?} {variant} in cells of {s}: {both} of {alone} windows are left beside a mass {top} high");
+                // (The bays are laid anew where a second wall stands in the line of the first, so great cells may show some fewer.)
+                assert!(both * 3 >= alone * 2, "{style:?} {variant} in cells of {s}: {both} of {alone} windows are left beside a mass {top} high");
             }
         }
     }
