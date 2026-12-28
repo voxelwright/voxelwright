@@ -19,7 +19,8 @@
 //   3. Standalone one-shot (spins up `sf-overlay.mjs` directly, zero `sf/build.mjs`!):
 //      node engine/sf/live-snap.mjs snap \
 //        --dist engine/dist-sf --houses ~/.village/ws4/houses/clay_powell_v5.json \
-//        --traits ~/.village/ws4/traits/sf_city_calibrated_v1.arc1 \
+//        [--far ~/.village/ws4/towers-clean/far-city] \
+//        [--traits ~/.village/ws4/traits/sf_city_calibrated_v1.arc1] \
 //        --shots shots.json --out /tmp/snaps [--width 1600] [--height 900] [--quality high] [--hour 11]
 //
 // Shot JSON schema (array of shots or `{ shots: [...] }`):
@@ -468,10 +469,13 @@ async function runClientOrStandalone() {
   const defaultHour = Number(arg('hour', '11'))
   const defaultRain = Number(arg('rain', '0'))
   const defaultFog = Number(arg('fog', '0'))
+  if (farPath && !existsSync(join(farPath, 'far.json'))) {
+    throw new Error(`live-snap: --far directory missing far.json: ${farPath}`)
+  }
   const farOverlay = farPath
     ? farPath
     : housesPath
-      ? bakeHouseFar({ houses: housesPath, release: distDir, wasmPath: join(ENGINE_DIR, 'page', 'core.wasm') })
+      ? await bakeHouseFar({ houses: housesPath, release: distDir, wasmPath: join(ENGINE_DIR, 'page', 'core.wasm') })
       : null
   const site = await overlay(distDir, ENGINE_DIR, { port: 0, houses: housesPath, traits: traitsPath, far: farOverlay })
   const firstPose = resolveShotPose(shots[0])
