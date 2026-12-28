@@ -12,6 +12,7 @@ import { HOUSE_BYTES, HOUSE_EXTRAS_BYTES, HSX1_BYTES, give, openCore } from '../
 import { landmarkPaint, loadLandmarksInto } from '../landmarks.mjs'
 import { BANDS, SIZE, extent, measure, packFaces, readFaces, sizeOf, wayOf } from './codec.mjs'
 import { NUMBER, boxOf, tilesOf } from './delta.mjs'
+import { bakeTreesForTile } from './trees-tile.mjs'
 
 /** Base landmark sort id for generated houses (`core/src/landmarks.rs` `HOUSES`). */
 export const HOUSES_SORT = 0x4853_0000
@@ -1221,13 +1222,14 @@ function bakeLowBucketsForTile(tk, lowHouses) {
  */
 export function processWholeCityTile({
   core, wrl, pack, tk, houseIndices, releaseDir, oldRecs, outDir,
-  step = 8, protectedSpecials = [], authoredLandmarks = [], brotliQuality = null,
+  step = 8, protectedSpecials = [], authoredLandmarks = [], brotliQuality = null, tiles0 = null,
 }) {
   const t0 = performance.now()
   const [tx, tz] = tk.split('_').map(Number)
   const tileX0 = tx * SIZE, tileZ0 = tz * SIZE, tileX1 = tileX0 + SIZE, tileZ1 = tileZ0 + SIZE
 
-  // 1. Load only the houses touching this tile (+ margin) into core.wasm
+  // 1. Load only the houses touching this tile (+ margin) into core.wasm.
+  // Always reload `wrl` even when `houseIndices` is empty so `bay_trees` never sees houses left over from another tile.
   const list = []
   if (houseIndices.length) {
     const sub = buildSubsetHse(pack, houseIndices)
@@ -1250,14 +1252,23 @@ export function processWholeCityTile({
       const box = [pack.boxes[bOff], pack.boxes[bOff + 1], pack.boxes[bOff + 2], pack.boxes[bOff + 3]]
       list.push({ origIndex, sort, x, y, z, cos, sin, reach, wx0, wz0, wx1, wz1, box, styleByte: pack.styles[origIndex] })
     }
+  } else if (tiles0) {
+    give(core, wrl, core.world_rules_load, `tile ${tk} (no houses)`)
   }
   const spatial = makeHouseSpatialGrid(list)
 
-  // 2. Bake tall (>= 24 m actual height) and low (< 24 m) houses for this tile
+  // 2. Bake tall (>= 24 m actual height) and low (< 24 m) houses, plus core surveyed trees for this tile
   const addedByBand = [[], [], []]
   const lowMaps = []
   let tallCount = 0, lowCount = 0
   const tallFaces = [0, 0, 0], lowFaces = [0, 0, 0]
+
+  const treeBake = bakeTreesForTile({ core, releaseDir, tiles0, tk, tileX0, tileZ0 })
+  const treeCount = treeBake.treeCount
+  const treeFaces = treeBake.facesByBand
+  for (let b = 0; b < 3; b++) {
+    for (const sec of treeBake.sectionsByBand[b]) addedByBand[b].push(sec)
+  }
 
   for (const h of list) {
     const reachH = Math.max(0, h.reach[4] - Math.max(0, h.reach[1]))
@@ -1402,6 +1413,7 @@ export function processWholeCityTile({
   const oldBandRawBytes = [0, 0, 0], newBandRawBytes = [0, 0, 0]
   const oldBandBrBytes = [0, 0, 0], newBandBrBytes = [0, 0, 0]
   const removedOldFaces = [0, 0, 0]
+  const replacedOldTreeFaces = [0, 0, 0]
   const keptReasons = {} // reason -> count
   let ambiguousExample = null
   const addKept = (reason, n = 1) => { keptReasons[reason] = (keptReasons[reason] ?? 0) + n }
@@ -1463,9 +1475,11 @@ export function processWholeCityTile({
         const mz = s.pos[2] + (s.c0[2] * (e.x0 + e.x1) + s.c2[2] * (e.z0 + e.z1)) * s.cell * 0.5
         const topY = s.pos[1] + e.y1
         if (crowns || isSurveyedTreeFace(rgb, style)) {
-          if (tooHigh(mx, mz, topY)) {
+          const replacedByTree = treeBake.replaceMask.replaces(mx, mz)
+          if (tooHigh(mx, mz, topY) || replacedByTree) {
             removedHere++
             removedOldFaces[band]++
+            if (replacedByTree) replacedOldTreeFaces[band]++
             continue
           }
           keepIndices.push(f)
@@ -1574,6 +1588,9 @@ export function processWholeCityTile({
     lowCount,
     tallFaces,
     lowFaces,
+    treeCount,
+    treeFaces,
+    replacedOldTreeFaces,
     oldBandFaces,
     newBandFaces,
     oldBandRawBytes,

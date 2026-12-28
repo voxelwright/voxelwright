@@ -33,7 +33,13 @@ The Transamerica Pyramid uses the DataSF footprint and the lidar surface. Its re
 
 ### Trees
 
-Lidar sees a tree as a solid green column, and a crown over a building's outline as part of that building. One rule, `crown_rule` in `landing/ina/matte.py`, finds every crown and gives it trunks, a ragged top and gaps. Both the wedge and `bake.py` call it. The wedge bakes crowns in layered slabs, with the ragged top and gaps only within 400 m of the eye (`DETAILED`). The square bake writes one smooth slab per crown. Raising `VERSION` in `bake.py` makes `grow.sh` bake every square again.
+Lidar sees a tree as a solid green column, and a crown over a building's outline as part of that building. For the base release, `crown_rule` in `landing/ina/matte.py` finds every crown and gives it trunks, a ragged top and gaps. Both the wedge and `bake.py` call it. The wedge bakes crowns in layered slabs, with the ragged top and gaps only within 400 m of the eye (`DETAILED`). The square bake writes one smooth slab per crown. Raising `VERSION` in `bake.py` makes `grow.sh` bake every square again.
+
+In whole-city far bakes (`houses.mjs` + `trees-tile.mjs`, #2836), surveyed trees come directly from the core (`bay_trees` over each 500 m tile's four level-0 `BAY1` packs) instead of the old lidar canopy slabs:
+
+- **Crowns and stems**: broadleaf lobe unions and arched palm rosettes are rasterized per tree onto a `1.0 m` (`TREE_CELL = 10`) grid and 2D greedy-merged (`mergeHouseFaces2D`) into Band 1/2 (`layer: "tree-crown"`, `farWhole() === 2`), with `0.5 m` (`STEM_CELL = 5`) vertical/leaning bark stems and an inscribed `0.5 m`-grid Band-0 proxy box for large trees so Band 0 stays cheap without poking past the rounded Band-1 crown. Every tree belongs once to the 500 m tile its trunk stands in; shrubs (`TreeForm::Shrub`) are omitted from the far model.
+- **Replacing old canopy**: each tile builds a `16 m` (`TREE_REPLACE_SQUARE = 160`) per-square mask marked wherever any core tree part (plus a `4 m` halo) falls. Old `far-crown0` and `isSurveyedTreeFace` bark/leafy faces are dropped in marked squares and kept where the city has no trees of its own (hills across the water, trunkless coastal scrub, squares without trunks), still respecting `treesTooHigh` (`LONE_TREE_MOST = 32 m`).
+- **Shading (`page/far.ts`)**: `b.whole == 2u` faces keep bark in its own colour and paint leaf faces in the cells' near-leaf colour (`march-shade/surface.ts`, and `leafNight(..., 1.0) * dark * 0.6` by night) at the 500 m handover, blending smoothly into the distant-hill olive and `hillFill` between `900 m` and `2 km` so distant hills and the far coast stay unchanged. Check with `node engine/test/far-trees.mjs`.
 
 ## Run it
 
@@ -66,7 +72,7 @@ To put new far tiles or a new first-view cut into a release, restock it ([releas
 | `towers.py`, `tower-guard.mjs` | The far tiles that go with a building selection's measured towers |
 | `delta.mjs` | Checks those tiles against the release and the selection, and merges them into a private build |
 | `heroes.mjs` | Landmarks' faces from their rules, as a source for `pack.mjs` |
-| `houses.mjs`, `houses-tile.mjs`, `houses-worker.mjs` | Generated buildings' (`HSE1`/`HSX2`/`HSV1`) faces from their rules in the core (`landmarks.rs` `faces`), removing old surveyed building faces in partial or tile-by-tile whole-city mode and writing changed tiles and a listing for a private build |
+| `houses.mjs`, `houses-tile.mjs`, `houses-worker.mjs`, `trees-tile.mjs` | Generated buildings' (`HSE1`/`HSX2`/`HSV1`) and core surveyed trees' (`bay_trees`) faces from the core, removing old surveyed building faces and replaced canopy slabs in partial or tile-by-tile whole-city mode and writing changed tiles and a listing for a private build |
 | `coarse.mjs`, `coarse-tile.mjs`, `coarse-worker.mjs` | Rewrites coarse `BAY1` tiles (`tiles/1` at 2 m, `tiles/2` at 16 m) with generated buildings' dominant wall kinds, roof tints, and roof heights using the shared finish helpers in `houses-tile.mjs`, preserving landmarks, bridges, trees, and ground and clearing unreplaced surveyed blocks to open ground |
 | `landing.mjs` | The first-view cut: of every band, only the faces seen from the realm's arrival camera (`sf/realm.json`), one object a tile, fetched before the first picture |
 | `grow.sh` | Runs `bake.py`, `pack.mjs` and `coverage.mjs` |

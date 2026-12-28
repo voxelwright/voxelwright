@@ -23,6 +23,7 @@ process.on('message', (msg) => {
         protectedSpecials: msg.protectedSpecials,
         authoredLandmarks: msg.authoredLandmarks,
         brotliQuality: msg.brotliQuality,
+        tiles0: msg.tiles0 ?? null,
       }
       process.send({ type: 'ready' })
       return

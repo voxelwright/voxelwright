@@ -261,10 +261,10 @@ fn farStyleCWall(rgbStyle: u32, n: vec3f) -> vec3f {
 const FAR_PAINT = /* wgsl */ `
 fn farDay() -> f32 { return 1.0 - clamp(g.weather.z * 3.0, 0.0, 1.0); }
 ${farGuessWgsl()}
-// Trees keep their own colour: a crown's section, or a face with no windows (style 0) that is plainly greener than it
-// is red or blue. (Some towers' glass was baked greenish too, and has windows.)
+// Trees keep their own colour: a crown's section (leaf faces; bark stems stay wood), or a face with no windows
+// (style 0) that is plainly greener than it is red or blue. (Some towers' glass was baked greenish too, and has windows.)
 fn farLeafWeight(wall: vec3f, style: u32) -> f32 {
-  if (b.whole == 2u) { return 1.0; }
+  if (b.whole == 2u) { return select(0.0, 1.0, wall.g > wall.r); }
   if (style != 0u) { return 0.0; }
   // Smoothly include both sunlit green and cool shaded hillside foliage (e.g. Angel Island) while excluding neutral/warm concrete roofs.
   let overR = smoothstep(1.01, 1.16, wall.g / max(wall.r, 0.001));
@@ -273,8 +273,20 @@ fn farLeafWeight(wall: vec3f, style: u32) -> f32 {
   return clamp(max(overR * overB, darkCool * 0.85), 0.0, 1.0);
 }
 fn farLeaf(wall: vec3f, style: u32) -> bool { return farLeafWeight(wall, style) > 0.5; }
-fn farPaint(wall: vec3f, glass: vec3f, pane: f32, up: f32, style: u32) -> vec3f {
+fn farPaint(wall: vec3f, glass: vec3f, pane: f32, up: f32, style: u32, dist: f32) -> vec3f {
   let day = farDay();
+  // Core-baked crowns and stems (b.whole == 2u): bark keeps its own colour; leaves match near cells (march-shade/surface.ts)
+  // at the handover and blend into the distant-hill olive from 900 m to 2 km (#2836).
+  if (b.whole == 2u) {
+    if (wall.g <= wall.r) { return wall; }
+    let nearOlive = vec3f(wall.r * 1.24 + wall.g * 0.10, wall.g * 0.93, wall.b * 0.78);
+    let nearLum = dot(nearOlive, vec3f(0.2126, 0.7152, 0.0722));
+    let nearLeaf = mix(wall, max(mix(nearOlive, vec3f(nearLum), 0.16), vec3f(0.042, 0.082, 0.024)), shadeExtra.skyReflect.z);
+    let rawOlive = vec3f(wall.r * 1.02 + wall.g * 0.14, wall.g * 0.88 + wall.r * 0.08, wall.b * 0.44);
+    let olive = clamp(rawOlive, vec3f(0.048, 0.068, 0.032), vec3f(0.145, 0.185, 0.072));
+    let hillT = smoothstep(9000.0, 20000.0, dist);
+    return mix(nearLeaf, mix(wall, olive, day * 0.92), hillT);
+  }
   let y = dot(wall, vec3f(0.2126, 0.7152, 0.0722));
   // The floor scales the colour, so dark brick stays brick.
   var face = (wall + vec3f(0.01)) * (sqrt(y * y + ${FAR_WALL_FLOOR} * ${FAR_WALL_FLOOR}) / (y + 0.01));
@@ -294,11 +306,14 @@ fn farPaint(wall: vec3f, glass: vec3f, pane: f32, up: f32, style: u32) -> vec3f 
   let leafCol = mix(wall, olive, day * 0.92);
   return mix(built, leafCol, leafW);
 }
-fn farFill(skyLit: vec3f, wall: vec3f, up: f32, style: u32) -> vec3f {
+fn farFill(skyLit: vec3f, wall: vec3f, up: f32, style: u32, dist: f32) -> vec3f {
   let leafW = farLeafWeight(wall, style);
-  let builtFill = skyLit * (0.45 * farDay() * f32(abs(up) < 0.5));
   let skyLum = dot(skyLit, vec3f(0.2126, 0.7152, 0.0722));
   let hillFill = mix(skyLit, vec3f(skyLum * 0.84, skyLum * 1.10, skyLum * 0.50), 0.72) * (0.28 * farDay());
+  if (b.whole == 2u) {
+    return hillFill * (leafW * smoothstep(9000.0, 20000.0, dist));
+  }
+  let builtFill = skyLit * (0.45 * farDay() * f32(abs(up) < 0.5));
   return mix(builtFill, hillFill, leafW);
 }
 // How much of a face is a sliver, 0 to 1: under FAR_SLIVER_PX across (fading in over a pixel, so a strip does not jump
@@ -645,13 +660,13 @@ fn shadeFar(in: Out) -> vec4f {
   // A generated building's faces, tall or low, carry the colours its cells are drawn in: none of the photographed
   // city's corrections are for them (its pale roofs come down to a third, its panes up to a mid blue-grey).
   let generated = b.whole >= 3u;
-  let photoFit = select(select(1.0, v.light.z, in.surveySkin != 0u), 0.0, generated);
+  let photoFit = select(select(1.0, v.light.z, in.surveySkin != 0u), 0.0, generated || b.whole == 2u);
   let housePaint = mix(surface, st.glass.rgb, pane);
-  var paint = select(farPaint(mix(surface, rgb, photoFit), st.glass.rgb, pane, in.n.y, style), housePaint, generated);
-  var rough = select(mix(surfaceRoughness, 0.35, pane), select(mix(0.85, 0.25, pane), 0.05, isCoatedGlass), generated);
+  var paint = select(farPaint(mix(surface, rgb, photoFit), st.glass.rgb, pane, in.n.y, style, dist), housePaint, generated);
+  var rough = select(mix(select(surfaceRoughness, 0.95, b.whole == 2u && rgb.g > rgb.r), 0.35, pane), select(mix(0.85, 0.25, pane), 0.05, isCoatedGlass), generated);
   var col = shade(paint, n, rd, v.sun, direct, 1.0, rough, 0.0);
   if (!generated) {
-    col += farFill(shade(paint, n, rd, v.sun, 0.0, 1.0, rough, 0.0), rgb, in.n.y, style);
+    col += farFill(shade(paint, n, rd, v.sun, 0.0, 1.0, rough, 0.0), rgb, in.n.y, style, dist);
   }
   // The light the faces' colours were fitted under (#423's light.json): the sky's and the ground's light fill times the
   // engine's, the whole gain times brighter. Drawn in the engine's own, the wedge's walls were a third darker than
@@ -793,8 +808,8 @@ fn shadeFar(in: Out) -> vec4f {
       // Street-floor hall glass (general.rs HALL_PANE): warm lit hall by night, matching windowGlow(251).
       col = col * (1.0 - dark * 0.85) + vec3f(1.0, 0.74, 0.42) * 0.90 * g.weather.z * ${PANE_LIGHT} * 0.85;
     }
-    // A tree's crown in a city at night is not black (march.ts LEAF_NIGHT).
-    if (b.whole == 2u) { col += leafNight(rgb, in.n, at, 1.0) * dark; }
+    // A tree's crown in a city at night is not black (march.ts LEAF_NIGHT, matching lit-primary.ts * 0.6 on leaf faces).
+    if (b.whole == 2u && rgb.g > rgb.r) { col += leafNight(paint, in.n, at, 1.0) * dark * 0.6; }
     // A landmark's own light (heroes.rs night, march.ts LANDMARK_LIGHT): its crown, its spire. Its lamps are the city's
     // too: what the windows show, the crown's screen shows, and its own light as much as that leaves on.
     let own = landmarkLight(at, wide);
@@ -931,9 +946,9 @@ fn neonFar(in: Out) -> vec4f {
   let ay = max(fwidth(fy), 0.0001);
   var pane = within(fract(fx), 0.5 - st.size.z * 0.5, 0.5 + st.size.z * 0.5, ax) * within(fract(fy), 0.26, 0.26 + st.size.w, ay);
   pane = mix(pane, st.size.z * st.size.w, smoothstep(0.3, 0.8, max(ax, ay))) * f32(style != 0u && style < ${FAR_HALL}u);
-  let paint = select(farPaint(rgb, st.glass.rgb, pane, in.n.y, style), rgb, b.whole >= 3u);
-  let rough = mix(0.9, 0.35, pane);
   let dist = max(length(in.seen), 1.0);
+  let paint = select(farPaint(rgb, st.glass.rgb, pane, in.n.y, style, dist), rgb, b.whole >= 3u);
+  let rough = mix(0.9, 0.35, pane);
   let rd = in.seen / dist;
   var add = neonLight(in.seen + g.eye, in.n, rd, paint, rough) * dark;
   if (add.r + add.g + add.b <= 0.0) { return vec4f(0.0); }

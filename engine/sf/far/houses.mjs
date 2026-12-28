@@ -446,7 +446,7 @@ function bakePartial({ hseBytes, releaseDir, far, tiles0, out, step, wasmPath, q
 /** Tile-by-tile, bounded-memory whole-city baker across 1 or 2 deterministic worker processes. */
 async function bakeWholeCity({
   housesPathOnDisk, pack, releaseDir, far, tiles0, out, step, wasmPath, quiet, workers, brotliQuality,
-  extraSpecials, heroesJsonPath, tStart,
+  extraSpecials, heroesJsonPath, onlyTiles = null, tStart,
 }) {
   const outDir = out ? expandHome(out) : null
   if (outDir) mkdirSync(outDir, { recursive: true })
@@ -457,7 +457,8 @@ async function bakeWholeCity({
   const authoredLandmarks = tiles0 ? loadAuthoredLandmarkBoxes(wasmPath, heroesJsonPath) : []
 
   // Map every release tile to the sorted list of valid house indices touching it (+ seam margin).
-  const allTiles = Object.keys(far.tiles).sort()
+  const onlySet = onlyTiles?.length ? new Set(onlyTiles) : null
+  const allTiles = Object.keys(far.tiles).filter((tk) => !onlySet || onlySet.has(tk)).sort()
   const tileHouses = new Map(allTiles.map((tk) => [tk, []]))
   for (let i = 0; i < pack.count; i++) {
     if (!pack.valid[i]) continue
@@ -501,6 +502,7 @@ async function bakeWholeCity({
         protectedSpecials,
         authoredLandmarks,
         brotliQuality,
+        tiles0: tiles0 ?? null,
       })
       if (res.outFiles) {
         for (const [p, b] of res.outFiles) changedFiles.set(p, b)
@@ -592,6 +594,7 @@ async function bakeWholeCity({
             protectedSpecials,
             authoredLandmarks,
             brotliQuality,
+            tiles0: tiles0 ?? null,
           })
         }
       })
@@ -605,8 +608,8 @@ async function bakeWholeCity({
   const listing = structuredClone(far)
   const changedTiles = []
   let changedBands = 0
-  let tallCount = 0, lowCount = 0
-  const tallFaces = [0, 0, 0], lowFaces = [0, 0, 0]
+  let tallCount = 0, lowCount = 0, treeCount = 0
+  const tallFaces = [0, 0, 0], lowFaces = [0, 0, 0], treeFaces = [0, 0, 0], replacedOldTreeFaces = [0, 0, 0]
   const oldBandFaces = [0, 0, 0], newBandFaces = [0, 0, 0]
   const oldBandRawBytes = [0, 0, 0], newBandRawBytes = [0, 0, 0]
   const oldBandBrBytes = [0, 0, 0], newBandBrBytes = [0, 0, 0]
@@ -618,9 +621,12 @@ async function bakeWholeCity({
     const res = resultsByTile.get(tk)
     tallCount += res.tallCount
     lowCount += res.lowCount
+    treeCount += res.treeCount ?? 0
     for (let b = 0; b < 3; b++) {
       tallFaces[b] += res.tallFaces[b]
       lowFaces[b] += res.lowFaces[b]
+      treeFaces[b] += res.treeFaces?.[b] ?? 0
+      replacedOldTreeFaces[b] += res.replacedOldTreeFaces?.[b] ?? 0
       oldBandFaces[b] += res.oldBandFaces[b]
       newBandFaces[b] += res.newBandFaces[b]
       oldBandRawBytes[b] += res.oldBandRawBytes[b]
@@ -669,6 +675,7 @@ async function bakeWholeCity({
     badFormIndices: pack.badFormIndices,
     tallCount,
     lowCount,
+    treeCount,
     totalTiles: allTiles.length,
     changedTilesCount: changedTiles.length,
     changedTiles,
@@ -685,6 +692,8 @@ async function bakeWholeCity({
       removedOldFaces: removedOldFaces[b],
       tallFaces: tallFaces[b],
       lowFaces: lowFaces[b],
+      treeFaces: treeFaces[b],
+      replacedOldTreeFaces: replacedOldTreeFaces[b],
       oldRawBytes: oldBandRawBytes[b],
       newRawBytes: newBandRawBytes[b],
       oldBrBytes: oldBandBrBytes[b],
@@ -702,7 +711,7 @@ async function bakeWholeCity({
 
   if (!quiet) {
     const mb = (n) => (n / 1e6).toFixed(1)
-    console.log(`far/houses [whole-city]: ${pack.count} records (${tallCount} >=24m, ${lowCount} <24m, ${pack.clampedSliverForms} clamped sliver forms, ${pack.skippedInvalid} invalid) across ${changedTiles.length}/${allTiles.length} tiles (${changedBands} bands) in ${(report.totalMs / 1000).toFixed(1)} s, peak RSS ${report.peakRssMB} MiB (${workers} worker${workers > 1 ? 's' : ''})`)
+    console.log(`far/houses [whole-city]: ${pack.count} records (${tallCount} >=24m, ${lowCount} <24m, ${treeCount} trees, ${pack.clampedSliverForms} clamped sliver forms, ${pack.skippedInvalid} invalid) across ${changedTiles.length}/${allTiles.length} tiles (${changedBands} bands) in ${(report.totalMs / 1000).toFixed(1)} s, peak RSS ${report.peakRssMB} MiB (${workers} worker${workers > 1 ? 's' : ''})`)
     console.log('  band   old faces -> new faces (ratio)     old raw -> new raw MB   old br -> new br MB')
     for (const row of report.bands) {
       const ratio = row.faceRatio !== null ? `${(row.faceRatio * 100).toFixed(1)}%` : 'n/a'
@@ -733,6 +742,7 @@ export async function bakeHouseFar({
   brotliQuality = null,
   extraSpecials = [],
   heroesJsonPath = DEFAULT_HEROES,
+  onlyTiles = null,
 }) {
   const tStart = performance.now()
   const { releaseDir, far, tiles0 } = resolveRelease(release)
@@ -774,6 +784,7 @@ export async function bakeHouseFar({
       brotliQuality,
       extraSpecials,
       heroesJsonPath,
+      onlyTiles,
       tStart,
     })
   }
@@ -798,9 +809,11 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[
   const wholeCity = has('--whole-city') ? true : has('--partial') ? false : null
   const brotliArg = arg('brotli', null)
   const brotliQuality = brotliArg !== null ? Number(brotliArg) : has('--brotli') ? 5 : null
+  const tilesArg = arg('tiles', null)
+  const onlyTiles = tilesArg ? tilesArg.split(',').map((s) => s.trim()).filter(Boolean) : null
   if (!houses || !release || !out) {
     console.error('usage: node engine/sf/far/houses.mjs --houses <file.hse|records.json> --release <dir> --out <dir> [--step 8] [--workers 2] [--whole-city|--partial] [--brotli [5|11]]')
     process.exit(2)
   }
-  await bakeHouseFar({ houses, release, out, step, wasmPath, wholeCity, workers, brotliQuality })
+  await bakeHouseFar({ houses, release, out, step, wasmPath, wholeCity, workers, brotliQuality, onlyTiles })
 }
