@@ -627,3 +627,69 @@ fn no_upright_of_a_front_is_missing_from_afar() {
     }
     assert!(told > 20, "{told} fronts looked at");
 }
+
+/// In great cells a pier of 65 cm and a fin of 30 were 80 cm wide, and a tower turned paler wherever its cells grew: the page is told
+/// where each of them stands and how wide it is, and it has to be where the building has it.
+#[test]
+fn the_page_knows_where_the_uprights_of_a_front_stand() {
+    let mut told = 0;
+    for (style, variant, site) in blocks() {
+        let h = make(&site);
+        let bars = general::Bars::of(&site).expect("a tower of rooms has a rhythm");
+        let Some(code) = bars.code([0.0, 0.0], [1400.0, 0.0], false) else { panic!("{style:?} {variant}: no uprights on its front") };
+        assert!(code <= -4.0 && code.trunc() == code && code > -16_777_216.0, "{code} is no whole number an f32 holds");
+        let code = -code as u32 - 4;
+        let (first, bay, wide) = ((code >> 2 & 255) as f32 / 256.0, (code >> 10 & 511) as f32 * 2.0, (code >> 19) as f32 * 2.0);
+        // On a storey half way up, at the height with the most window in it.
+        let row = |y: f32| (0..1400).map(|t| is_window(h.kind_at((t as f32 / Q + h.origin[0], 0.13 + h.origin[1]), y, 0.1))).collect::<Vec<_>>();
+        let best = (0..40).map(|k| row(80.05 + k as f32 * 0.1)).max_by_key(|r| r.iter().filter(|w| **w).count()).unwrap();
+        if best.iter().filter(|w| **w).count() < 300 { continue; }
+        let (mut on, mut all) = (0, 0);
+        for k in -40..40 {
+            // (Told from the wall's middle, against the way it runs.)
+            let mid = 700.0 - (first + k as f32) * bay;
+            if mid < 60.0 || mid > 1340.0 { continue; }
+            all += 1;
+            on += i32::from(!best[mid.round() as usize]);
+            // (Windows may go in pairs, with a post between them half a bay on.)
+            let between = &best[(mid - bay * 0.75) as usize..(mid - bay * 0.25) as usize];
+            assert!(between.iter().filter(|w| **w).count() * 2 > between.len(), "{style:?} {variant}: little window between two uprights");
+        }
+        assert!(all > 2 && on == all, "{style:?} {variant}: {on} of {all} uprights stand where they are told, {bay} apart and {wide} wide");
+        told += 1;
+    }
+    assert!(told >= 10, "{told} fronts looked at");
+}
+
+/// The dark behind the windows went 3 m into a building, and through the first upright round the corner: of the fin next to a
+/// tower's edge only its floors were left, a dashed line down the whole of it.
+#[test]
+fn the_first_upright_round_a_corner_is_whole_in_great_cells() {
+    let mut told = 0;
+    // (Bays of 2.6 m: the first upright stands within 3 m of the corner.)
+    for (style, variant, mut site) in blocks() {
+        let mut form = site.form.as_deref().unwrap().clone();
+        form.look.bay = 260;
+        site.form = Some(form.into());
+        let h = make(&site);
+        let Some(code) = general::Bars::of(&site).and_then(|bars| bars.code([0.0, 0.0], [1400.0, 0.0], false)) else { continue };
+        let code = -code as u32 - 4;
+        let (first, bay) = ((code >> 2 & 255) as f32 / 256.0, (code >> 10 & 511) as f32 * 2.0);
+        for s in [0.4f32, 0.8] {
+            // At the line of each upright, as far in as it goes: 80 m up to 92.
+            let whole = |k: i32| {
+                let mid = 700.0 - (first + k as f32) * bay;
+                let mut rows = (0..24).flat_map(|i| [0.05, 0.7, 1.4].map(|o| (80.0 + i as f32 * 0.5, o * s)));
+                (mid > bay * 0.75 && mid < 1400.0 - bay * 0.75)
+                    .then(|| rows.all(|(y, o)| !is_window(h.kind_at((mid / Q + h.origin[0], o + h.origin[1]), y, s))))
+            };
+            let all: Vec<bool> = (-40..40).filter_map(whole).collect();
+            let on = all.iter().filter(|w| **w).count();
+            // (Where bays are too narrow for an upright each there are none, or every third: those are not told of.)
+            if all.len() < 3 || on * 3 < all.len() * 2 { continue; }
+            assert_eq!(on, all.len(), "{style:?} {variant} in cells of {s}: {all:?}");
+            told += 1;
+        }
+    }
+    assert!(told > 10, "{told} fronts looked at");
+}

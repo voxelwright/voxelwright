@@ -40,6 +40,8 @@ pub struct Grid {
     pub oriel: Option<(i16, i16)>,
     /// Its head is round.
     pub arch: bool,
+    /// No windows: upright slats with the dark behind them, for the machines of a storey to breathe through.
+    pub slats: bool,
 }
 
 impl Grid {
@@ -58,7 +60,7 @@ impl Grid {
 impl Grid {
     const PLAIN: Self = Self {
         lights: 1, pier: 24, gap: 12, sill: 32, head: 24, set: 6, bars: 0, sash: 2, rail: 0, panel: None, fin: None, rib: None,
-        band: None, ledge: None, balcony: None, oriel: None, arch: false,
+        band: None, ledge: None, balcony: None, oriel: None, arch: false, slats: false,
     };
 }
 
@@ -299,7 +301,7 @@ fn postwar(site: &Site, look: &Look) -> Design {
     };
     let bay = match (shaft.pier, shaft.fin.is_some()) { (10, _) => 336, (_, true) => 124, (18, _) => 150, _ => 92 };
     // Its highest storeys are machines behind upright slats.
-    let slats = Grid { lights: bay / 18, pier: 12, gap: 7, sill: 8, head: 8, set: 8, bars: 0, sash: 0, panel: None, ..shaft };
+    let slats = Grid { lights: 1, pier: 12, sill: 4, head: 4, set: 8, bars: 0, sash: 0, panel: None, slats: true, ..shaft };
     let tall = site.form.as_ref().is_some_and(|f| f.volumes.iter().any(|v| v.top > 900));
     Design { dark: DARK_ROOM, tank: false,
         body, base: trim, trim, frame, roof: kind(ROOFING, grey(6)), plant: of(STEEL, toned(body, 1)), metal: kind(STEEL, grey(5)),

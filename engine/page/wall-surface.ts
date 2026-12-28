@@ -277,6 +277,27 @@ fn wallBits(metaValue: f32) -> u32 {
  */
 export const FAR_WALL_SURFACE = /* wgsl */ `
 struct FarWallRes { t: f32, packed: f32, cell: vec3i, kind: u32, face: u32 }
+// Whether a wall ends in a cornice or an eave, and no flat edge: -1, or the lowest bit of the number that also says where its
+// uprights stand (core/src/houses/general.rs \`Bars::code\`: under -3).
+fn wallCrowned(slope: f32) -> bool { return slope == -1.0 || (slope < -3.5 && (u32(-slope) & 1u) != 0u); }
+// Where to look for what is at \`u\` along such a wall (dm from its middle). In great cells a pier or a fin is a whole cell wide at
+// least, whatever it is near by: 80 cm for 30, and a tower's front grew paler at every step away from it. What is over the
+// upright's own width is taken from beside it. As \`far_bays\` there has it: the same least, the same bays too narrow for one.
+fn wallUpright(slope: f32, u: f32, n: vec2f, cellDm: f32) -> f32 {
+  if (slope > -3.5) { return u; }
+  let code = u32(-slope) - 4u;
+  let c = cellDm * 4.0;
+  let bay = f32((code >> 10u) & 511u) * 2.0;
+  let wide = f32(code >> 19u) * 2.0;
+  let least = select(select(0.0, max(wide, c), wide * 2.0 >= c), max(wide, c), (code & 2u) != 0u);
+  let post = max(least, c / max(abs(n.x), abs(n.y)));
+  if (least == 0.0 || bay < least * 3.0 || bay * 5.0 < post * 13.0) { return u; }
+  let at = u * 4.0 / bay - f32((code >> 2u) & 255u) / 256.0;
+  let off = (at - round(at)) * bay;
+  if (abs(off) <= wide * 0.5) { return u - off * 0.25; }
+  let away = min(max(abs(off), (post + c * (abs(n.x) + abs(n.y))) * 0.5 + 0.05 * c), bay * 0.5);
+  return u + (select(-away, away, off >= 0.0) - off) * 0.25;
+}
 fn farWallHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) -> FarWallRes {
   var res = FarWallRes(t, 0.0, cell, kind, face);
   let stuff = kind & 15u;
@@ -356,7 +377,7 @@ fn farWallHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) 
             // The top of a cell of the wall itself, below its edge: a floor band's, a sill's. Seen from above, a slanting wall's
             // were a row of steps over every storey. The look goes through the wall's plane, as one that met a cell's side does.
             let ledge = p.y < pTop - 0.55 * cellDm;
-            if (pSlope < -0.5 && !ledge) { continue; }
+            if (wallCrowned(pSlope) && !ledge) { continue; }
             if (p.y > pTop + 1.55 * cellDm || p.y < roadField[k + 5u] + cellDm) { continue; }
             let n = vec2f(roadField[k + 3u], roadField[k + 4u]);
             if (abs(n.x) < 0.001 || abs(n.y) < 0.001) { continue; }
@@ -422,7 +443,7 @@ fn farWallHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) 
           // (Not the roof of a lower wing against the wall, nor a balcony's floor: those go on outward.)
           let beyond = cell - lv.cells - 2 * domStep;
           if (onLedge && (any(beyond < vec3i(0)) || any(beyond >= boxI) || kindExactAt(beyond, level) != 0u)) { return res; }
-          if (!onTop && pSlope == 0.0 && rd.y < -0.01 && qY > yCap && p.y < yCap) {
+          if (!onTop && !wallCrowned(pSlope) && rd.y < -0.01 && qY > yCap && p.y < yCap) {
             // Recessed vertical notch whose ray crossed above the flat parapet line: clamp to the horizontal roof cap.
             let shiftTop = (yCap - p.y) / rd.y;
             if (abs(shiftTop) <= 8.0 * cellDm && t + shiftTop * ROAD_UNIT >= 0.05) {
@@ -446,7 +467,9 @@ fn farWallHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) 
             let uQ = dot(qXZ - pMid, tang);
             let inset = min(0.5 * (abs(n.x) + abs(n.y)) * cellDm, halfLen * 0.5);
             let uClamp = clamp(uQ, -(halfLen - inset), halfLen - inset);
-            let pullXZ = tang * (uClamp - uQ);
+            let barred = pSlope < -3.5 && level >= 2u;
+            let uSeen = select(uClamp, clamp(wallUpright(pSlope, uClamp, n, cellDm), -(halfLen - inset), halfLen - inset), barred);
+            let pullXZ = tang * (uSeen - uQ);
             let yNudge = select(0.0, -0.25 * cellDm * ROAD_UNIT, onTop && !onLedge);
             let qPlane = g.eye + rd * (t + shiftWall * ROAD_UNIT) + vec3f(pullXZ.x * ROAD_UNIT, yNudge, pullXZ.y * ROAD_UNIT);
             var cLocal = vec3i(floor((qPlane - lv.boxMin) * lv.scale));
@@ -455,8 +478,11 @@ fn farWallHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) 
               // the dominant axis goes at least as far in, and the first cell met is the wall's own or a window's behind it
               // (three steps reach glass a cell deep at any bearing). A flat roof's edge is one step from its plane.
               var live = kindExactAt(cLocal, level);
+              var inward = 0.0;
               for (var step = select(3, 1, onTop && !onLedge); step > 0 && live == 0u; step--) {
-                cLocal += domStep;
+                // (Among uprights straight in, by half a cell: a step along the axis is one sideways too, into the pier beside it.)
+                inward += 0.5 * cellDm * ROAD_UNIT;
+                cLocal = select(cLocal + domStep, vec3i(floor((qPlane - vec3f(n.x, 0.0, n.y) * inward - lv.boxMin) * lv.scale)), barred);
                 if (any(cLocal < vec3i(0)) || any(cLocal >= boxI)) { break; }
                 live = kindExactAt(cLocal, level);
               }

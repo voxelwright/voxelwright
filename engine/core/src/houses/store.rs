@@ -38,6 +38,9 @@ impl Hasher for FastU32Hasher {
     }
 }
 
+/// Buildings whose uprights are remembered: three times as many as stand within 512 m of anybody.
+const MOST_BARS: usize = 8192;
+
 type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastU32Hasher>>;
 type FastSet<K> = HashSet<K, BuildHasherDefault<FastU32Hasher>>;
 
@@ -652,6 +655,8 @@ pub(crate) struct HouseStore {
     failed: FastSet<u32>,
     /// Lazy 4-way 4096-entry cache for `conservative_reach` + exact `Hero` geometry (allocated on first query).
     reach_cache: RefCell<Vec<ReachCacheEntry>>,
+    /// Where the uprights of the buildings whose walls the page asked for stand (`for_each_far_walls`).
+    bars: RefCell<FastMap<u32, Option<super::general::Bars>>>,
     /// `(fitting_key, count)` for houses whose fittings were registered without a `MetaSlot`.
     unslotted_fittings: Vec<(u64, u32)>,
     /// `(fitting_key, count)` for houses whose `MetaSlot` was LRU-evicted and whose fittings
@@ -703,6 +708,7 @@ impl HouseStore {
             fittings_reg: FastSet::default(),
             failed: FastSet::default(),
             reach_cache: RefCell::new(Vec::new()),
+            bars: RefCell::default(),
             unslotted_fittings: Vec::new(),
             pending_unloaded_fittings: Vec::new(),
             slots: Vec::new(),
@@ -781,6 +787,7 @@ impl HouseStore {
         self.fittings_reg.shrink_to_fit();
         self.failed.clear();
         self.failed.shrink_to_fit();
+        self.bars.take();
         {
             let mut rc = self.reach_cache.borrow_mut();
             rc.clear();
@@ -1187,10 +1194,20 @@ impl HouseStore {
         let hsv = self.raw.hsv_section();
         let hsx = self.raw.hsx_body();
         let stride = self.raw.hsx_stride;
+        // (Those of a whole drive across the city are not kept.)
+        if self.bars.borrow().len() > MOST_BARS {
+            self.bars.take();
+        }
         for &id in ids {
             let Some(idx) = self.idx_of(id) else { continue };
             let Some(rec) = self.raw.record(idx) else { continue };
-            record::raw_far_walls(rec, hsx, stride, idx, hsv, self.raw.form_offset(idx), field_corner, min_len, &mut emit);
+            let form = self.raw.form_offset(idx);
+            // Where a building's uprights stand is worked out once: the plan of a tower takes a hundred times as long as its walls.
+            let mut known = self.bars.borrow_mut();
+            let bars = form.and_then(|_| {
+                known.entry(idx as u32).or_insert_with(|| self.raw.decode_site(idx).and_then(|site| super::general::Bars::of(&site))).as_ref()
+            });
+            record::raw_far_walls(rec, hsx, stride, idx, hsv, form, field_corner, min_len, bars, &mut emit);
         }
     }
 

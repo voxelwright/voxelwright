@@ -112,15 +112,9 @@ pub fn house(site: &Site) -> House {
     b.house.outline = Some(0);
     b.house.glass = d.glass;
     b.house.board = towers::darker(d.glass);
-    let edges = form.rings[0].edges();
-    let low = edges.iter().map(|e| e.ground[0]).fold(f32::INFINITY, f32::min).floor() as i16;
-    // It is entered from its longest side on a street.
-    let front = edges.iter().enumerate().max_by(|(_, p), (_, q)| (p.street, p.long).partial_cmp(&(q.street, q.long)).unwrap_or(std::cmp::Ordering::Equal));
-    let (front, door) = front.map_or((0, 0.0), |(i, e)| (i, e.long * 0.5));
-    let floors = Floors::lay(form, &d, (edges[front].ground_at(door) / 4.0).round() as i16 * 4);
-    b.house.glass_from = floors.ground + floors.street;
+    let mut plan = Plan::new(site, form, d);
+    b.house.glass_from = plan.floors.ground + plan.floors.street;
     b.house.let_out = d.ground == Ground::Shops;
-    let mut plan = Plan { site, d, floors, front, low, masses: Vec::new(), lines: Vec::new(), corners: RefCell::default() };
     if is_wall(&form.rings[0]) {
         b.house.let_out = false;
         plan.wall_alone(&mut b, form);
@@ -151,6 +145,57 @@ pub fn house(site: &Site) -> House {
     b.house.digs.push(Dig { lo: [a0, o0], hi: [a1, o1], y: plan.foot() + 8 });
     common::clad_body(&mut b.house, d.body, site.wall_ci != 0, true);
     b.done(site, [0, 40, 0, 0])
+}
+
+/// Where the uprights of a building's fronts stand, for a page that draws them no wider than they are in cells that are.
+pub(crate) struct Bars {
+    /// How wide its piers are and its fins, where it has any (0: none), and whether the two are of one stuff.
+    pier: i16,
+    fin: i16,
+    alike: bool,
+    /// As [`Plan::lines`].
+    lines: Vec<([f32; 2], f32, f32, i16)>,
+}
+
+impl Bars {
+    pub fn of(site: &Site) -> Option<Self> {
+        let form = site.form.as_deref()?;
+        let d = towers::design(site, &form.look);
+        if d.tank || is_wall(form.rings.first()?) {
+            return None;
+        }
+        let mut plan = Plan::new(site, form, d);
+        plan.masses(form);
+        let walls = plan.walls(form);
+        // (In the order they are built in: the first on a line says where the bays of the rest of it fall.)
+        for i in (0..plan.masses.len()).filter(|&i| plan.masses[i].usage == Use::Rooms).collect::<Vec<_>>() {
+            for wall in walls.iter().filter(|w| w.mass == i && w.span[1] - w.span[0] >= 2.0) {
+                plan.rhythm(wall);
+            }
+        }
+        let fin = d.shaft.fin.map_or(0, |(w, ..)| w);
+        Some(Self { pier: d.shaft.pier, fin, alike: d.shaft.fin.is_some_and(|(.., k)| k == d.body), lines: plan.lines })
+    }
+
+    /// The uprights of the wall from `from` to `to`, in one number under -3 that an f32 holds whole: 1 where the wall has a
+    /// `crown`, 2 for fins, how far the first is past the wall's middle against its way in 256ths of a bay, half the bay and
+    /// half their width (quarter cells).
+    pub fn code(&self, from: [f32; 2], to: [f32; 2], crown: bool) -> Option<f32> {
+        let long = (to[0] - from[0]).hypot(to[1] - from[1]);
+        let way = [(to[0] - from[0]) / long, (to[1] - from[1]) / long];
+        let off = way[0] * from[1] - way[1] * from[0];
+        let &(.., phase, m) = self.lines.iter().find(|(w, at, ..)| w[0] * way[0] + w[1] * way[1] > 0.9998 && (at - off).abs() < FLUSH)?;
+        let pier = self.pier.min(m / 3);
+        let wide = if self.fin == 0 || self.alike { pier.max(self.fin) } else { self.fin };
+        if !(8..=510).contains(&(m / 2)) || !(2..64).contains(&wide) {
+            return None;
+        }
+        let middle = (from[0] + to[0]) * 0.5 * way[0] + (from[1] + to[1]) * 0.5 * way[1];
+        let first = ((middle - phase) / f32::from(m)).rem_euclid(1.0);
+        let code = u32::from(crown) | u32::from(self.fin > 0) << 1 | ((first * 256.0).round() as u32 & 255) << 2
+            | (m as u32 / 2) << 10 | (wide as u32 / 2) << 19;
+        Some(-(4.0 + code as f32))
+    }
 }
 
 /// Whether an outline is nowhere wide enough to stand in, between walls: then it is a wall itself. A yard's, a shelter's, or
@@ -207,7 +252,17 @@ impl Let {
     }
 }
 
-impl Plan<'_> {
+impl<'a> Plan<'a> {
+    fn new(site: &'a Site, form: &Form, d: Design) -> Self {
+        let edges = form.rings[0].edges();
+        let low = edges.iter().map(|e| e.ground[0]).fold(f32::INFINITY, f32::min).floor() as i16;
+        // It is entered from its longest side on a street.
+        let front = edges.iter().enumerate().max_by(|(_, p), (_, q)| (p.street, p.long).partial_cmp(&(q.street, q.long)).unwrap_or(std::cmp::Ordering::Equal));
+        let (front, door) = front.map_or((0, 0.0), |(i, e)| (i, e.long * 0.5));
+        let floors = Floors::lay(form, &d, (edges[front].ground_at(door) / 4.0).round() as i16 * 4);
+        Self { site, d, floors, front, low, masses: Vec::new(), lines: Vec::new(), corners: RefCell::default() }
+    }
+
     /// Under everything: the ground its walls go down into.
     fn foot(&self) -> i16 {
         self.low.min(self.floors.ground) - 48
@@ -623,12 +678,13 @@ impl Plan<'_> {
         };
         let screen = topmost && matches!(crown, Crown::Screen(_));
         b.within(if m.usage == Use::Rooms { d.body } else { d.plant }, m.ring, [y, y + edge], if screen { 6 } else { 10 }, NEAR);
-        b.within(d.body, m.ring, [y, y + edge], 40, 1 << 2);
+        // (No wider than cells of 40 cm need to close it at any bearing: its inner side is a flight of steps.)
+        b.within(d.body, m.ring, [y, y + edge], 24, 1 << 2);
         if !screen {
             // (A cap of metal; and from 30 m on the roof turned up over the wall's head, or a pale wall is hemmed in teeth.)
             b.within(d.trim, m.ring, [y + edge - 3, y + edge], 12, NEAREST);
             b.within(d.roof, m.ring, [y + edge - 8, y + edge], 10, 1 << 1);
-            b.within(d.roof, m.ring, [y + edge - 16, y + edge], 40, 1 << 2);
+            b.within(d.roof, m.ring, [y + edge - 16, y + edge], 24, 1 << 2);
         }
         if m.usage == Use::Rooms && !d.tank {
             self.machines(b, form, i);
@@ -1078,6 +1134,9 @@ fn far_pane(b: &mut Builder, d: &Design, a: [i16; 2], y: [i16; 2], pane: Solid) 
     }
 }
 
+/// From slat to slat.
+const SLAT: i16 = 18;
+
 /// One storey of `n` bays, each `m` wide and `h` from floor to floor.
 fn bays_of(b: &mut Builder, d: &Design, g: &Grid, [m, n, h]: [i16; 3], rooms: bool, skew: i16) -> u16 {
     let (d, g) = (*d, *g);
@@ -1092,8 +1151,17 @@ fn bays_of(b: &mut Builder, d: &Design, g: &Grid, [m, n, h]: [i16; 3], rooms: bo
             }
             b.put(row(Solid::new(k, [from, to], [0, h], [back, back + 4]).fine().seen(NEAR)));
         }
+        if g.slats {
+            b.put(row(Solid::new(0, [from, to], [y0, y1], [-1, g.set]).fine().seen(NEAR)));
+            b.put(row(Solid::new(DARK, [from, to], [y0, y1], [g.set, g.set + 4]).fine().seen(NEAR)));
+            let slats = ((to - from) / SLAT).max(1);
+            for i in 0..slats {
+                let mid = from + (2 * i + 1) * (to - from) / (2 * slats);
+                b.put(row(Solid::new(towers::toned(d.body, 1), [mid - 3, mid + 4], [y0, y1], [1, g.set]).fine().seen(NEAR)));
+            }
+        }
         let wide = (to - from - g.gap * (g.lights - 1)) / g.lights;
-        for j in 0..g.lights {
+        for j in 0..if g.slats { 0 } else { g.lights } {
             let x = from + j * (wide + g.gap);
             let a = [x, x + wide];
             let hole = Solid::new(0, a, [y0, y1], [-1, THICK + 1]).fine().seen(NEAR);
@@ -1216,7 +1284,8 @@ fn far_bays(b: &mut Builder, d: &Design, g: &Grid, [m, n, h]: [i16; 3], lit: u8,
         let (c, bit) = (4i16 << level, 1 << level);
         let cell = across(c, skew);
         // (Behind a screen on a roof there is no room to be dark.)
-        let deep = if lit != 0 { d.dark } else { c * 3 / 2 };
+        // (A cell behind the glass and no more: 3 m of it went through the first upright of the next wall.)
+        let deep = if lit != 0 { d.dark.min(glass_deep(d, level) + c) } else { c * 3 / 2 };
         let row = |s: Solid| s.seen(bit).row(n, m, 0);
         let least = match g.fin {
             Some((w, ..)) => w.max(g.pier).max(c),
@@ -1228,12 +1297,13 @@ fn far_bays(b: &mut Builder, d: &Design, g: &Grid, [m, n, h]: [i16; 3], lit: u8,
         // The wall over a window and that under the next one up are one band of it.
         let solid = g.sill + g.head;
         let more = (at_least(solid, c) - solid) / 2;
-        let y = [(g.sill + more).max(0), (h - g.head - more).min(h)];
+        // (Slats run from floor to floor there: the narrow course between two storeys of them came and went with the cells' size.)
+        let y = if g.slats { [0, h] } else { [(g.sill + more).max(0), (h - g.head - more).min(h)] };
         if let Some((k, _)) = g.panel {
             b.put(row(Solid::new(k, [from, to], [0, h], [0, deep.min(c + 90)])));
         }
-        if g.lights > 4 {
-            // Slats, and the dark between them.
+        if g.slats {
+            // Slats and the dark between them, as one.
             b.put(row(Solid::new(towers::toned(d.body, 2), [from, to], y, [0, c * 3 / 2])));
         } else {
             let gap = if g.lights > 1 && at_least(g.gap, c) > 0 { g.gap.max(cell) } else { 0 };
@@ -1264,6 +1334,7 @@ fn far_bays(b: &mut Builder, d: &Design, g: &Grid, [m, n, h]: [i16; 3], lit: u8,
             b.put(Solid::new(k, [0, n * m], [-at_least(high, c), 0], [-out, c * 3 / 2]).seen(bit));
         }
         if let Some((_, out, k)) = g.fin {
+            // (A line of cells is wider than the upright it stands for: the page draws no more of it than that, [`Bars`].)
             if post > 0 {
                 b.put(Solid::new(k, [-post / 2, post - post / 2], [0, h], [-out, c * 3 / 2]).seen(bit).row(n + 1, m, 0));
             } else {

@@ -37,6 +37,7 @@ const FAR_MIN_LEN: f32 = 15.0;
 /// One far outer wall or pitched roof slope.
 /// - `slope == 0.0`: vertical wall with a clean flat parapet ending at exact `top` (`x, z` = midpoint, `n` = outward).
 /// - `slope == -1.0`: vertical wall ending in a gable, pitched eave, projecting cornice, or stepped/shaped parapet.
+/// - `slope <= -4.0`: either of these, with where its uprights stand (`houses::general::Bars::code`).
 /// - `slope > 0.0`: pitched roof slope rising inward from `base` (eave Y) to `top` (ridge Y) at `dy / d_in = slope`
 ///   (`+100.0` offset tags terracotta brick tile eaves vs `ROOFING` slates/shingles).
 #[derive(Clone, Copy, Debug)]
@@ -636,6 +637,7 @@ mod tests {
                 raw.form_offset(i),
                 field_corner,
                 FAR_MIN_LEN,
+                None,
                 |x, z, half, n, base, top, slope| raw_planes.push(FarPlane { x, z, half, n, base, top, slope }),
             );
         }
@@ -741,7 +743,7 @@ mod tests {
             let mut out = Vec::new();
             crate::houses::record::raw_far_walls(
                 raw.record(i).unwrap(), raw.hsx_body(), raw.hsx_stride, i, raw.hsv_section(), raw.form_offset(i),
-                fc, FAR_MIN_LEN, |x, z, half, n, base, top, slope| out.push(FarPlane { x, z, half, n, base, top, slope }),
+                fc, FAR_MIN_LEN, None, |x, z, half, n, base, top, slope| out.push(FarPlane { x, z, half, n, base, top, slope }),
             );
             out
         };

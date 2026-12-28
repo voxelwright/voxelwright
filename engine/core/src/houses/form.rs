@@ -624,6 +624,7 @@ fn raw_ring_over(ring_slice: &[u8], under_slice: &[u8], flush_q: f32) -> bool {
 /// `field_corner` in XZ.
 /// - `slope_or_flag == 0.0`: vertical wall with a clean flat parapet ending at exact `y1_dm`.
 /// - `slope_or_flag == -1.0`: vertical wall ending in a cornice or hipped eave (no parapet clip).
+/// - `slope_or_flag <= -4.0`: either of those two, and where the wall's uprights stand (`general::Bars::code`).
 /// - `slope_or_flag > 0.0`: pitched roof slope rising inward from `y0_dm` at the eave to `y1_dm` at slope `dy/d_in`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn raw_volume_walls(
@@ -637,6 +638,7 @@ pub(crate) fn raw_volume_walls(
     seed: u32,
     field_corner: [i32; 2],
     min_len: f32,
+    bars: Option<&super::general::Bars>,
     mut emit: impl FnMut(f32, f32, f32, [f32; 2], f32, f32, f32),
 ) -> bool {
     let Some(mut rest) = hsv_section.get(offset as usize..) else { return false };
@@ -806,6 +808,7 @@ pub(crate) fn raw_volume_walls(
     // Span tuple: (base_dm, top_dm, top_crown_kind: 0=flat parapet, 1=cornice on non-party, 2=hip, hip_pitch, hip_high_dm)
     for (ri, &(rs, re)) in ring_spans[..rings_n].iter().enumerate() {
         let mut spans = [(0.0f32, 0.0f32, 0u8, 0.0f32, 0.0f32); MOST_VOLUMES];
+        let mut rooms = [false; MOST_VOLUMES];
         let mut span_n = 0usize;
         for i in 0..vols_n {
             let (ring_i, usage_i, _) = vols[i];
@@ -829,6 +832,7 @@ pub(crate) fn raw_volume_walls(
             if span_n > 0 && b_y <= spans[span_n - 1].1 + 1.0 {
                 let last = &mut spans[span_n - 1];
                 last.0 = last.0.min(b_y);
+                rooms[span_n - 1] |= usage_i == 0;
                 if t_y >= last.1 {
                     last.1 = t_y;
                     last.2 = c_kind;
@@ -837,6 +841,7 @@ pub(crate) fn raw_volume_walls(
                 }
             } else {
                 spans[span_n] = (b_y, t_y, c_kind, hip_slope, hip_high);
+                rooms[span_n] = usage_i == 0;
                 span_n += 1;
             }
         }
@@ -878,12 +883,14 @@ pub(crate) fn raw_volume_walls(
                 let mz = oz + along[1] * ma + back[1] * mo;
                 let half = long_dm * 0.5;
                 let party = !street && !sides_open && blind > 0;
-                for &(b_y, t_y, c_kind, hip_slope, hip_high) in &spans[..span_n] {
+                for (&(b_y, t_y, c_kind, hip_slope, hip_high), &rooms) in spans[..span_n].iter().zip(&rooms) {
                     let wall_flag = match c_kind {
                         0 => 0.0,
                         1 if party => 0.0,
                         _ => -1.0,
                     };
+                    let bars = bars.filter(|_| rooms && !party);
+                    let wall_flag = bars.and_then(|b| b.code([a0, o0], [a1, o1], wall_flag < 0.0)).unwrap_or(wall_flag);
                     emit(mx, mz, half, n, b_y, t_y, wall_flag);
                     if c_kind == 2 && li == 0 && hip_slope > 0.0 && hip_high > 0.0 {
                         emit(mx, mz, half, n, t_y, t_y + hip_high, hip_slope);

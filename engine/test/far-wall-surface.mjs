@@ -362,6 +362,33 @@ function makeRibbonScene(degrees, level) {
   }
 }
 
+/**
+ * A tower of thin fins before glass (#2580): 30 cm wide near by, a cell and more of it in these, and the wall's plane says where
+ * they stand and how wide they are (`Bars::code`: core/src/houses/general.rs).
+ */
+function makeUprightScene(degrees, level, bay) {
+  const s = 1 << level, a = (degrees * Math.PI) / 180, wide = 12, first = 100
+  const n = [Math.sin(a), Math.cos(a)], tang = [n[1], -n[0]]
+  const mid = [NX * 0.5 * s + 0.3, NZ * 0.5 * s + 0.7], halfLen = 28 * s, topY = 74 * s
+  const post = Math.max(4 * s, wide) / Math.max(Math.abs(n[0]), Math.abs(n[1])) / 4
+  const off = (u) => { const at = u * 4 / bay - first / 256; return (at - Math.round(at)) * bay / 4 }
+  const cells = new Uint32Array(NX * NY * NZ)
+  for (let iy = 0; iy < NY; iy++) for (let iz = 0; iz < NZ; iz++) for (let ix = 0; ix < NX; ix++) {
+    const y = (iy + 0.5) * s, dx = (ix + 0.5) * s - mid[0], dz = (iz + 0.5) * s - mid[1]
+    const out = dx * n[0] + dz * n[1], u = dx * tang[0] + dz * tang[1]
+    if (Math.abs(u) > halfLen || y > topY || out < -10 * s || out > 3) continue
+    if (out > -1.5 * s && Math.abs(off(u)) <= post / 2) cells[ix + NX * (iz + NZ * iy)] = CONCRETE
+    else if (out <= 0) cells[ix + NX * (iz + NZ * iy)] = out >= -1.5 * s ? GLASS : ROOM
+  }
+  const bins = FAR_WALL_SIDE * FAR_WALL_SIDE, away = 300 * s
+  const cam = aimed([mid[0] + n[0] * away + tang[0] * 0.4 * away, topY + 0.4 * away, mid[1] + n[1] * away + tang[1] * 0.4 * away], [mid[0], 46 * s, mid[1]])
+  return {
+    kind: 'upright', degrees, level, s, scale: 1 / s, n, tang, mid, halfLen, topY, off, wide: wide / 4, cells, bins,
+    firstPlane: 4 + bins + 1, binCode: (4 + bins) * FAR_WALL_SLOTS + 1,
+    planes: [[mid[0], mid[1], halfLen, n[0], n[1], 0, topY, -(4 + (2 | first << 2 | bay / 2 << 10 | wide / 2 << 19))]], ...cam, spanU: halfLen * 0.9, spanY: 26 * s,
+  }
+}
+
 /** A camera at `eye` that looks at `aim`, upright. */
 function aimed(eye, aim) {
   const unit = (v) => v.map((x) => x / Math.hypot(...v))
@@ -370,6 +397,10 @@ function aimed(eye, aim) {
 }
 
 const scenes = [
+  makeUprightScene(30, 2, 100),
+  makeUprightScene(9, 3, 156),
+  makeUprightScene(45, 3, 160),
+  makeUprightScene(20, 4, 240),
   makeRibbonScene(45, 2),
   makeRibbonScene(30, 2),
   makeRibbonScene(45, 1),
@@ -509,6 +540,25 @@ for (const [sc, out] of results) {
     } else {
       check(topClipped === 0, `${tag}: cornice/gable wall keeps its roof edge untouched (${topClipped} top hits clipped)`)
     }
+    continue
+  }
+  if (sc.kind === 'upright') {
+    const tag = `${sc.degrees} deg wall of 30 cm fins at L${sc.level}`
+    let rays = 0, fins = 0, rawFins = 0, wrong = 0
+    for (let i = 0; i < RAYS * RAYS; i++) {
+      const [rx, ry, rz, , , , rawKind, afterKind] = out.slice(i * 12, i * 12 + 8)
+      if (!rawKind) continue
+      const from = (sc.eye[0] - sc.mid[0]) * sc.n[0] + (sc.eye[2] - sc.mid[1]) * sc.n[1], q = -from / (rx * sc.n[0] + rz * sc.n[1])
+      const y = sc.eye[1] + ry * q, u = (sc.eye[0] + rx * q - sc.mid[0]) * sc.tang[0] + (sc.eye[2] + rz * q - sc.mid[1]) * sc.tang[1]
+      const past = Math.abs(sc.off(u)) - sc.wide / 2
+      if (Math.abs(u) > sc.halfLen - 4 * sc.s || y > sc.topY - 5 * sc.s || y < 5 * sc.s || Math.abs(past) < 0.1) continue
+      rays++
+      if (past < 0) fins++
+      if (rawKind === CONCRETE) rawFins++
+      if (afterKind !== (past < 0 ? CONCRETE : GLASS)) wrong++
+    }
+    check(fins > 300 && rawFins > 1.6 * fins, `${tag}: as cells ${(100 * rawFins / rays).toFixed(1)}% of the wall is fins, and ${(100 * fins / rays).toFixed(1)}% of the building's`)
+    check(wrong <= 0.004 * rays, `${tag}: every fin is as wide as near by, and whole (${wrong}/${rays} looks see the wrong side of an edge)`)
     continue
   }
   if (sc.kind === 'ribbon') {

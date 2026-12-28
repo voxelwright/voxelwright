@@ -2111,6 +2111,7 @@ pub(crate) fn raw_far_walls(
     form_off: Option<u32>,
     field_corner: [i32; 2],
     min_len: f32,
+    bars: Option<&super::general::Bars>,
     mut emit: impl FnMut(f32, f32, f32, [f32; 2], f32, f32, f32),
 ) {
     let corner = raw_corner(rec);
@@ -2119,7 +2120,7 @@ pub(crate) fn raw_far_walls(
     let seed = i32::from_le_bytes([rec[36], rec[37], rec[38], rec[39]]) as u32;
     if let Some(off) = form_off {
         if form::raw_volume_walls(
-            hsv_section, off, corner, turn, foot, rec[28], rec[31], seed, field_corner, min_len, &mut emit,
+            hsv_section, off, corner, turn, foot, rec[28], rec[31], seed, field_corner, min_len, bars, &mut emit,
         ) {
             return;
         }
