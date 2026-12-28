@@ -170,8 +170,8 @@ for (const { entry, bytes } of made) {
     `adjacent rounded-corner step reflections differ too sharply (max |dRefl|=${maxReflDiff.toFixed(3)} > 0.65; raw steps are 1.414)`)
 }
 {
-  // Coarse-cell integrity on rotated Salesforce Tower (#2580): at 40 cm, 80 cm and 1.6 m every exterior ring on the
-  // crown and shaft is whole by height in the floor grid, with no interior plaster/concrete blotches or knocked-out steel.
+  // Coarse-cell integrity on rotated Salesforce Tower (#2580): at 80 cm and 1.6 m every exterior ring on the
+  // shaft is whole by height in the floor grid and the crown is metal all round, with no interior plaster/concrete blotches or knocked-out steel.
   const core = (await WebAssembly.instantiate(readFileSync(join(here, 'page', 'core.wasm')), {})).instance.exports
   loadLandmarksInto(core, landmarksBin())
   const STEEL = 12, GLASS = 11
@@ -223,8 +223,9 @@ for (const { entry, bytes } of made) {
     }
     assert.equal(badMat, 0, `step=${step}: exterior wall exposed non-steel/glass material (${badMat} rows)`)
     assert.equal(mixedCrown, 0, `step=${step}: mixed steel/glass within the same horizontal ring (${mixedCrown} rows)`)
-    assert.ok(crownSteel / crownTotal >= 0.25 && crownSteel / crownTotal <= 0.50,
-      `step=${step}: crown ring ratio ${(crownSteel / crownTotal).toFixed(2)} out of [0.25, 0.50]`)
+    // Its crown is shut by pale metal between the rings. Of pale glass, it was the colour of the sky behind it and the grid
+    // stood by itself, a cage.
+    assert.equal(crownSteel, crownTotal, `step=${step}: ${crownTotal - crownSteel} of ${crownTotal} rows of the crown are glass`)
     assert.ok(shaftSteel / shaftTotal >= 0.14 && shaftSteel / shaftTotal <= 0.45,
       `step=${step}: shaft floor-line ratio ${(shaftSteel / shaftTotal).toFixed(2)} out of [0.14, 0.45]`)
   }
