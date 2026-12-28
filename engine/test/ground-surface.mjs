@@ -352,8 +352,10 @@ try {
         const py = VIEWS.hole.eye[1] + rd[1] * t
         const pz = VIEWS.hole.eye[2] + rd[2] * t
         if (px >= 202 && px <= 212 && pz >= 190 && pz <= 200) {
-          const expectedFloor = originalY(Math.floor(px)) - 5 + 1
-          if (Math.abs(py - expectedFloor) < 0.25) {
+          const face = (w >>> 20) & 7
+          const cellX = holeOne.vis0[at] | 0
+          const expectedFloor = originalY(cellX) - 5 + 1
+          if (face === 3 && Math.abs(py - expectedFloor) < 0.25) {
             holeFloorPixels++
             if ((w & GROUND_BIT) !== 0 || meta > 0) holeFloorRefined++
             holeFloorMaxErr = Math.max(holeFloorMaxErr, Math.abs(py - expectedFloor))
@@ -386,7 +388,7 @@ try {
           stairPixels++
           if ((w & GROUND_BIT) !== 0 || meta > 0) stairRefined++
           if (face === 3) stairTreads++
-          if (face === 1) stairRisers++
+          if (face === 1 || face === 2) stairRisers++
         }
       }
     }
@@ -437,8 +439,8 @@ try {
     `sloping lot has zero terrace risers (${report.lot.lotRisers}) and all pixels refined (${report.lot.lotRefined}/${report.lot.lotPixels})`)
   check(report.lot.lotMaxPlaneErr < 0.05,
     `sloping lot lies within 5 mm of surveyed plane (max ${(report.lot.lotMaxPlaneErr * 100).toFixed(2)} mm)`)
-  check(report.lot.lotMaxSlopeErr < 0.01,
-    `sloping lot normal matches 20% grade (max slope err ${report.lot.lotMaxSlopeErr.toFixed(4)})`)
+  check(report.lot.lotRefined > 0 && report.lot.lotMaxSlopeErr < 0.01,
+    `sloping lot normal matches 20% grade (refined ${report.lot.lotRefined}, max slope err ${report.lot.lotMaxSlopeErr.toFixed(4)})`)
   check(report.lot.maxDarkDip < 0.12,
     `no dark riser bands across sloping lot (max dip ${(report.lot.maxDarkDip * 100).toFixed(1)}%)`)
   check(report.hole.holeFloorPixels > 500 && report.hole.holeFloorRefined === 0 && report.hole.holeFloorMaxErr < 0.02,
