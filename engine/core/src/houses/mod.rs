@@ -333,6 +333,8 @@ pub struct Lamp {
     pub at: [f32; 3],
     pub warm: f32,
     pub out: bool,
+    /// Of a hall behind shop fronts: higher and brighter than a room's.
+    pub hall: bool,
 }
 
 /// How a wall's paint or brick has worn: some of a kind's cells are another, `chance` in 256 each.

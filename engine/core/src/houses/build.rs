@@ -320,7 +320,15 @@ impl Builder {
 
     pub fn lamp(&mut self, a: f32, y: f32, o: f32, warm: f32) {
         let [x, z] = self.frame.world(a, o);
-        self.house.lamps.push(Lamp { at: [x, self.frame.at[1] + y, z], warm, out: self.out });
+        self.house.lamps.push(Lamp { at: [x, self.frame.at[1] + y, z], warm, out: self.out, hall: false });
+    }
+
+    /// A lamp of a hall behind shop fronts, which is high and is lit all evening.
+    pub fn hall_lamp(&mut self, a: f32, y: f32, o: f32, warm: f32) {
+        self.lamp(a, y, o, warm);
+        if let Some(l) = self.house.lamps.last_mut() {
+            (l.hall, l.out) = (true, false);
+        }
     }
 
     /// Hangs a fitting on the wall at (a, y, o) of the present frame, the middle of its top line there: it looks to low `o`,

@@ -33,6 +33,9 @@ const HOME_NEAR = 70, HOME_FAR = 110
 /** How far over and under somebody's eyes the lamps of their own floor hang, a shop's (to somebody lower down a hill) and a
  *  home's, and over how much more they fade. The next floor's are over 12 cells off, and those of the one below too. */
 const SHOP_OVER = 20, SHOP_UNDER = 14, HOME_OVER = 8, HOME_UNDER = 10, OFF = 4
+/** A hall's behind a tower's shop fronts: high up, seen through from pavement to pavement, and on from dusk. By day it is lit
+ *  to somebody near enough to look in. */
+const HALL_RANGE = 140, HALL_HALF = 50, HALL_NIGHT = 2.6, HALL_DAY = 1.1, HALL_REACH = 1200
 /** The colour of a shop's strip light, and what a warm one is from it: within the room, and a home's from the street. */
 const COOL = [1, 0.93, 0.8] as const, COSY = [1, 0.72, 0.42] as const, AMBER = [1, 0.6, 0.27] as const
 
@@ -41,7 +44,7 @@ export interface LampStand { readonly sort: number; readonly foot: readonly [num
 
 export interface LandmarkLamps {
   /** Where each hangs, world cells, and whether under a roof (2 and up to 1 more: in a room, and how warm, and
-   *  2 more yet: out of an evening): `[x, y, z, roofed, ...]`. */
+   *  2 more yet: out of an evening; from 6: of a hall behind shop fronts): `[x, y, z, roofed, ...]`. */
   readonly at: readonly number[]
   /** Reads those of the landmarks that stand, in place of what it had: a page that lost its GPU reads them again. */
   read(core: LampCore, stands: readonly LampStand[]): void
@@ -68,6 +71,15 @@ export function createLandmarkLamps(): LandmarkLamps {
       for (let i = 0; i < at.length; i += 4) {
         const dx = at[i] - sink.eyeX, dz = at[i + 2] - sink.eyeZ
         if (Math.abs(dx) > REACH || Math.abs(dz) > REACH) continue
+        if (at[i + 3] >= 6) {
+          const off = Math.hypot(dx, at[i + 1] - sink.eyeY, dz), warm = at[i + 3] - 6, dark = night / POWER
+          const fade = Math.min(1, Math.max(0, (HALL_REACH - off) / (HALL_REACH * 0.25)))
+          const power = HALL_NIGHT * dark * fade + HALL_DAY * (1 - dark) * Math.min(1, Math.max(0, (ROOM_FAR - off) / (ROOM_FAR - ROOM_NEAR)))
+          if (power <= 0) continue
+          const [r, g, b] = COOL.map((c, k) => power * (c + (COSY[k] - c) * warm))
+          sink.addSpot(at[i], at[i + 1], at[i + 2], 0, -1, 0, r, g, b, HALL_RANGE, HALL_HALF, -2, -1, 0, 1, 0.5, 60, LIGHT_EXTRA, true)
+          continue
+        }
         if (at[i + 3] >= 2) {
           const high = at[i + 1] - sink.eyeY, off = Math.hypot(dx, high, dz)
           if (off > ROOM_REACH) continue

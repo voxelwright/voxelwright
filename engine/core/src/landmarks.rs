@@ -1923,7 +1923,7 @@ pub fn lamp(id: u32, i: usize) -> Option<[f32; 4]> {
         if let Some(house) = &pack.house {
             let lamp = house.lamps.get(i)?;
             let [a, y, o] = lamp.at.map(|v| v / crate::houses::Q);
-            return Some([a + house.origin[0], y, o + house.origin[1], if lamp.out { 4.0 } else { 2.0 } + lamp.warm]);
+            return Some([a + house.origin[0], y, o + house.origin[1], if lamp.hall { 6.0 } else if lamp.out { 4.0 } else { 2.0 } + lamp.warm]);
         }
         pack.shapes.as_ref().and_then(|s| s.lamp(i))
     })

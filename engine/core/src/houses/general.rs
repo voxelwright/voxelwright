@@ -16,6 +16,8 @@ const THICK: i16 = 12;
 const ROOM: i16 = 240;
 /// How far in the glass stands where the pavement goes on under a building.
 const WALK: i16 = 104;
+/// The glass of a hall from afar, where its lamps are not seen: all of it lit of an evening, as the hall is.
+const HALL_PANE: Kind = PANE + (3 << 8);
 /// A mass within this of another's side stands on the same line.
 const FLUSH: f32 = 10.0;
 
@@ -583,10 +585,17 @@ impl Plan<'_> {
                     continue;
                 }
                 let mid = ((x0 + x1) * 0.5).round();
+                let high = over - floor;
                 if !e.street {
+                    // Over a yard or a square: windows from the waist up, a bay each, and no way in.
+                    let n = ((x1 - x0) / f32::from(bay)).round().max(1.0) as i16;
+                    let (each, sill) = ((x1 - x0) / f32::from(n), 36);
+                    let part = shop_front(b, d, (each as i16 - post).max(30) & !1, high - sill);
+                    for j in 0..n {
+                        b.stand(part, (x0 + each * (f32::from(j) + 0.5)).round(), f32::from(floor + sill), 0.0, 0, false);
+                    }
                     continue;
                 }
-                let high = over - floor;
                 let walk = d.open_street && k == 0 && e.long > 480.0;
                 // One that is let to a shop, and where its glass is.
                 let let_to = |b: &mut Builder, wide: i16, mid: f32, o: i16| {
@@ -635,14 +644,16 @@ impl Plan<'_> {
         let lamp = kind(LAMP, colour(2, 0));
         let mut hung = 0;
         for (i, e) in edges.iter().enumerate().filter(|(_, e)| e.street && e.long > 120.0) {
-            let n = ((e.long / 240.0) as i16).clamp(1, 8);
+            let n = ((e.long / 360.0).round() as i16).clamp(1, 8);
+            // (Behind the glass, which may stand a walk's width in.)
+            let deep = if self.d.open_street && e.long > 480.0 { f32::from(WALK) + 110.0 } else { 110.0 };
             for j in 0..n {
                 let t = e.long * (f32::from(j) + 0.5) / f32::from(n);
                 let p = e.at(t);
-                let [a, o] = [0, 1].map(|k| (p[k] + e.inward[k] * 110.0).round());
+                let [a, o] = [0, 1].map(|k| (p[k] + e.inward[k] * deep).round());
                 if hung < 24 {
                     b.put(Solid::new(lamp, [a as i16 - 10, a as i16 + 10], [ceiling - 3, ceiling], [o as i16 - 10, o as i16 + 10]).fine().seen(NEAR));
-                    b.lamp(a, f32::from(ceiling - 8), o, 0.6);
+                    b.hall_lamp(a, f32::from(ceiling - 12), o, 0.5);
                     hung += 1;
                 }
             }
@@ -830,13 +841,9 @@ fn shop_front(b: &mut Builder, d: &Design, w: i16, h: i16) -> u16 {
                 continue;
             }
             b.put(Solid::new(0, [x + 2, x + m - 1], y, [5, 9]).fine().seen(NEAR).row(n, m, 0));
-            let mut pane = Solid::new(PANE, [x + 2, x + m - 1], y, [6, 8]).fine().seen(NEAR).row(n, m, 0);
-            pane.flags |= ROOMLIT;
-            b.put(pane);
+            b.put(Solid::new(PANE, [x + 2, x + m - 1], y, [6, 8]).fine().seen(NEAR).row(n, m, 0));
         }
-        let mut pane = Solid::new(PANE, [-s, s], [kick, h], [0, 0]);
-        pane.flags |= ROOMLIT;
-        far_pane(b, [-s, s], [kick, h], pane);
+        far_pane(b, [-s, s], [kick, h], Solid::new(HALL_PANE, [-s, s], [kick, h], [0, 0]));
     })
 }
 
@@ -868,6 +875,6 @@ fn entrance(b: &mut Builder, d: &Design, w: i16, h: i16) -> u16 {
             b.put(Solid::new(d.metal, [-s - 10, s + 10], [head + 8, head + 14], [-52, 2]).fine().seen(NEAR));
             b.put(Solid::new(kind(LAMP, colour(2, 0)), [-s + 14, -s + 26], [head + 7, head + 8], [-34, -26]).fine().seen(NEAR).row(3, (w - 40) / 2, 0));
         }
-        far_pane(b, [-s, s], [0, h], Solid::new(PANE, [-s, s], [0, h], [0, 0]));
+        far_pane(b, [-s, s], [0, h], Solid::new(HALL_PANE, [-s, s], [0, h], [0, 0]));
     })
 }
