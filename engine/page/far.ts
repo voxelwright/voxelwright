@@ -226,6 +226,10 @@ export const FAR_GUESS_LOW: readonly (readonly [number, number, number])[] = [[2
 export const FAR_WALL_BYTES: readonly number[] = [46, 46, 146, 36, 146, 46, 136, 156, 106, 246, 26, 246]
 /** The far's house window style (looks.py STYLES). */
 const FAR_HOUSE = 1
+/** Clear street-hall glass of a generated building (sf/far/houses.mjs): dark mirror by day, warm hall glow by night. */
+export const FAR_HALL = 12
+/** Unlit coated/spandrel glass of a generated building (sf/far/houses.mjs): mirrors the sky in its coat colour, dark by night. */
+export const FAR_SPANDREL = 13
 /** The style of a landmark's lamp (sf/far/landmark-faces.mjs): its paint gives off its own light by night. */
 export const FAR_LAMP = 14
 const farGuessWgsl = (): string => {
@@ -307,7 +311,16 @@ fn farSliver(n: vec3f, seen: vec3f, px: f32) -> f32 {
 }
 // Whether a face is a building's wall by day: not a flat top, a landmark or a tree.
 fn farWall(n: vec3f, wall: vec3f, style: u32) -> bool {
-  return farDay() > 0.5 && abs(n.y) < 0.5 && b.whole == 0u && !farLeaf(wall, style) && style < 14u;
+  return farDay() > 0.5 && abs(n.y) < 0.5 && b.whole == 0u && !farLeaf(wall, style) && style < ${FAR_HALL}u;
+}
+// Coated tower glass reflection matching march/wgsl-lib.ts coatMirror (#2580).
+fn farCoatMirror(rd: vec3f, n: vec3f, coat: vec3f) -> vec3f {
+  let facing = 1.0 - clamp(dot(-rd, n), 0.0, 1.0);
+  let f2 = facing * facing;
+  let glance = f2 * f2 * facing;
+  let pale = max(max(coat.r, coat.g), max(coat.b, 0.001));
+  let square = mix(0.16, 0.55, smoothstep(0.02, 0.2, pale));
+  return mix(square * mix(vec3f(1.0), coat / pale, 0.7), vec3f(1.0), glance);
 }
 // The way a face is lit: its own, turned toward the wall square to it (the one toward the eye) as far as it is a
 // sliver (\`k\`).
@@ -575,7 +588,7 @@ fn shadeFar(in: Out) -> vec4f {
   let blur = smoothstep(0.3, 0.8, max(ax, ay));
   // (Its glass as drawn sharp: a locker's light fills it, lockers.ts.)
   let sharp = pane;
-  pane = mix(mix(pane, st.size.z * st.size.w, blur), farPane(fx, fy, ax, ay, st.size.z, st.size.w), farDay()) * f32(style != 0u && style < 14u);
+  pane = mix(mix(pane, st.size.z * st.size.w, blur), farPane(fx, fy, ax, ay, st.size.z, st.size.w), farDay()) * f32(style != 0u && style < ${FAR_HALL}u);
   let dist = max(length(in.seen), 1.0);
   let rd = in.seen / dist;
   // The bake's shadows are for its own sun: used only while the sun stands there (v.shaded), else a face is lit by
@@ -589,7 +602,7 @@ fn shadeFar(in: Out) -> vec4f {
     let k = select(0.0, farSliver(in.n, in.seen, px), farWall(in.n, rgb, style));
     n = farWay(in.n, in.seen, k);
     // A sliver is too thin to hold a bay: the storeys' rows of glass run on across it.
-    if (style != 0u && style < 14u) { pane = mix(pane, farRows(fy, ay, st.size.w) * st.size.z, k); }
+    if (style != 0u && style < ${FAR_HALL}u) { pane = mix(pane, farRows(fy, ay, st.size.w) * st.size.z, k); }
     pane = max(pane, farBlankGlass(in.n, px, in.span.y, in.high * 0.1 / ${FAR_STOREY_M.toFixed(1)}, high1 / ${FAR_STOREY_M.toFixed(1)}, rgb, style));
   }
   let direct = max(dot(n, v.sun), 0.0) * lit;
@@ -614,11 +627,16 @@ fn shadeFar(in: Out) -> vec4f {
       }
     }
   }
-  let photoFit = select(1.0, v.light.z, in.surveySkin != 0u);
-  var paint = farPaint(mix(surface, rgb, photoFit), st.glass.rgb, pane, in.n.y, style);
-  var rough = mix(surfaceRoughness, 0.35, pane);
+  let isHouse = b.whole == 3u;
+  let isHouseGlass = isHouse && (style == 15u || style == ${FAR_SPANDREL}u || style == ${FAR_HALL}u);
+  let photoFit = select(select(1.0, v.light.z, in.surveySkin != 0u), 0.0, isHouse);
+  let housePaint = mix(surface, st.glass.rgb, pane);
+  var paint = select(farPaint(mix(surface, rgb, photoFit), st.glass.rgb, pane, in.n.y, style), housePaint, isHouse);
+  var rough = select(mix(surfaceRoughness, 0.35, pane), select(mix(0.85, 0.25, pane), 0.05, isHouseGlass), isHouse);
   var col = shade(paint, n, rd, v.sun, direct, 1.0, rough, 0.0);
-  col += farFill(shade(paint, n, rd, v.sun, 0.0, 1.0, rough, 0.0), rgb, in.n.y, style);
+  if (!isHouse) {
+    col += farFill(shade(paint, n, rd, v.sun, 0.0, 1.0, rough, 0.0), rgb, in.n.y, style);
+  }
   // The light the faces' colours were fitted under (#423's light.json): the sky's and the ground's light fill times the
   // engine's, the whole gain times brighter. Drawn in the engine's own, the wedge's walls were a third darker than
   // the photograph, and its foreground (100 m on, through the park's lens) darker still. Only in the wedge, where the
@@ -630,7 +648,21 @@ fn shadeFar(in: Out) -> vec4f {
       col = mix(col, fitted, photoFit);
     }
   }
-  if (style == 15u) {
+  if (isHouseGlass) {
+    // Generated building glass (#2580): match near march-shade/finish.ts (0.1 body + coatMirror/glassMirror reflection).
+    // Distant faces do not trace neighbouring towers, so dim downward/level reflections toward dark urban canyon shade
+    // while keeping upward reflections crisp sky-lit.
+    let hasCoat = (in.rgbStyle & 0xffffffu) != 0u;
+    let glassBase = select(vec3f(0.35, 0.55, 0.67), rgb, hasCoat);
+    let ownGlass = shade(glassBase, in.n, rd, v.sun, direct, 1.0, 0.05, 0.0) * 0.1;
+    let facing = 1.0 - clamp(dot(-rd, in.n), 0.0, 1.0);
+    let f2 = facing * facing;
+    let clearMirror = vec3f(0.75 * (0.08 + 0.92 * f2 * f2 * facing));
+    let refl = select(clearMirror, farCoatMirror(rd, in.n, rgb), hasCoat);
+    let reflDir = reflect(rd, in.n);
+    let canyon = mix(0.28, 0.90, smoothstep(-0.18, 0.22, reflDir.y)) * select(1.0, 0.72, style == ${FAR_SPANDREL}u);
+    col = ownGlass + skyBase(reflDir) * (0.8 * canyon) * refl;
+  } else if (style == 15u) {
     // A landmark's glass shows what is across from it, which from far is the sky a little darker.
     let facing = 1.0 - max(dot(-rd, in.n), 0.0);
     col = mix(col, skyBase(reflect(rd, in.n)) * 0.8, clamp(0.25 + 0.75 * (0.04 + 0.96 * pow(facing, 5.0)), 0.0, 1.0));
@@ -640,7 +672,7 @@ fn shadeFar(in: Out) -> vec4f {
   // Where its pane is under two pixels across, the pixel its bay falls in is lit whole: a point of light, not a smear.
   var locker = 0.0;
   let lockersShown = bitcast<f32>(lockers[0].z);
-  if (lockersShown > 0.0 && style != 0u && style < 14u && abs(in.n.y) < 0.5) {
+  if (lockersShown > 0.0 && style != 0u && style < ${FAR_HALL}u && abs(in.n.y) < 0.5) {
     let found = lockerAt(in.id & 0xffffffu, in.way, i32(floor(fx)), i32(floor(fy)));
     if (found.x > 0u) {
       let glass = mix(sharp, 1.0, blur);
@@ -665,7 +697,7 @@ fn shadeFar(in: Out) -> vec4f {
     // landmark's glass is given a grid of windows here and then goes the one way every wall goes, below: where its
     // rule says a storey and a bay (heroes.rs night: a wall of glass from floor to floor) by those, under its own
     // lit part; where it says none, its glass is its windows already, each face of it a room's.
-    var lit = style != 0u && style < 14u;
+    var lit = style != 0u && style < ${FAR_HALL}u;
     var wx = fx; var wy = fy; var bx = ax; var by = ay;
     var pw = st.size.z; var y0 = 0.26; var ph = st.size.w;
     var panes = pane;
@@ -674,21 +706,25 @@ fn shadeFar(in: Out) -> vec4f {
     // pane a wall with windows is, and showed the Matrix's rain two and a half times as strong as the towers round it.
     var shows = 1.0;
     if (style == 15u && abs(in.n.y) < 0.5) {
-      var storey = 3.5;
+      var storey = select(3.5, 3.8, isHouse);
       var bay = 3.0;
       var up = in.high * 0.1;
       var under = 1e9;
-      pw = 1.0; y0 = 0.0; ph = 1.0;
-      for (var i = 0u; i < 8u; i++) {
-        let h = g.beacon[i];
-        if (h.more.w <= 0.0) { break; }
-        let q = (at - h.at.xyz) * 0.1;
-        if (length(q.xz) > h.more.w) { continue; }
-        up = q.y;
-        // (A tower of glass from floor to floor is let to firms that work late: two fifths of it are lit, where a building's share falls out a sixth to a half. Left to that chance, Salesforce Tower drew a fifth and stood dim among brighter towers.)
-        if (h.more.y > 0.0) { storey = h.more.y; bay = h.more.z; pw = 0.86; y0 = 0.2; ph = 0.62; least = 0.42; shows = 0.6; }
-        if (h.colour.a > 0.0) { under = h.span.x; }
-        break;
+      pw = select(1.0, 0.82, isHouse);
+      y0 = select(0.0, 0.16, isHouse);
+      ph = select(1.0, 0.68, isHouse);
+      if (!isHouse) {
+        for (var i = 0u; i < 8u; i++) {
+          let h = g.beacon[i];
+          if (h.more.w <= 0.0) { break; }
+          let q = (at - h.at.xyz) * 0.1;
+          if (length(q.xz) > h.more.w) { continue; }
+          up = q.y;
+          // (A tower of glass from floor to floor is let to firms that work late: two fifths of it are lit, where a building's share falls out a sixth to a half. Left to that chance, Salesforce Tower drew a fifth and stood dim among brighter towers.)
+          if (h.more.y > 0.0) { storey = h.more.y; bay = h.more.z; pw = 0.86; y0 = 0.2; ph = 0.62; least = 0.42; shows = 0.6; }
+          if (h.colour.a > 0.0) { under = h.span.x; }
+          break;
+        }
       }
       lit = up < under;
       wx = in.along / bay; wy = up / storey; bx = max(along1 / bay, 0.0001); by = max(high1 / storey, 0.0001);
@@ -698,8 +734,13 @@ fn shadeFar(in: Out) -> vec4f {
     // a time, which fade into the wall's own glow as they go under two pixels (march.ts NIGHT_WALL).
     if (lit) {
       let wall = nightWall(wx, wy, bx, by, pw, y0, ph, in.id + in.way * 7919u, least);
+      let litDark = select(dark, g.weather.z, isHouse);
+      if (isHouse && style == 15u) {
+        col *= 1.0 - clamp(wall.a, 0.0, 1.0) * dark * 0.85;
+      }
       // (A pane some pixels across is a lit room and no lamp, march.ts PANE_LIGHT: from a pixel and a half wide to four.)
       let near = smoothstep(1.5, 4.0, pw / bx);
+      let paneGain = select(mix(mix(2.4, ${PANE_LIGHT}, near), 1.5, smoothstep(0.3, 0.8, bx)), mix(1.35, ${PANE_LIGHT}, near), isHouse);
       let uv = in.pos.xy / g.res;
       if (portalOn) {
         // YouTube skyscraper portal: cut transparent glass holes inside g.portal so the live video behind the canvas
@@ -711,16 +752,20 @@ fn shadeFar(in: Out) -> vec4f {
           let glass = clamp(panes * farLift, 0.0, 1.0);
           let hole = glass * g.air.z * edgeX * edgeY * 0.94;
           outAlpha = min(outAlpha, 1.0 - hole);
-          col += wall.rgb * wall.a * dark * mix(mix(2.4, ${PANE_LIGHT}, near), 1.5, smoothstep(0.3, 0.8, bx)) * (1.0 - hole) * (1.0 - locker);
+          col += wall.rgb * wall.a * litDark * paneGain * (1.0 - hole) * (1.0 - locker);
         } else {
-          col += wall.rgb * wall.a * dark * mix(mix(2.4, ${PANE_LIGHT}, near), 1.5, smoothstep(0.3, 0.8, bx)) * (1.0 - g.air.z * 0.6) * (1.0 - locker);
+          col += wall.rgb * wall.a * litDark * paneGain * (1.0 - g.air.z * 0.6) * (1.0 - locker);
         }
       } else {
         // The window screen (march.ts SCREEN, eggs.ts): the panes show the picture where they are in the view, and their
         // own lamps as much as it leaves on.
         let pic = screenAt(uv);
-        col += wall.rgb * wall.a * dark * mix(mix(2.4, ${PANE_LIGHT}, near), 1.5, smoothstep(0.3, 0.8, bx)) * (1.0 - pic.a) * (1.0 - locker) + pic.rgb * panes * shows * 2.4;
+        col += wall.rgb * wall.a * litDark * paneGain * (1.0 - pic.a) * (1.0 - locker) + pic.rgb * panes * shows * 2.4;
       }
+    }
+    if (isHouse && style == ${FAR_HALL}u && abs(in.n.y) < 0.5) {
+      // Street-floor hall glass (general.rs HALL_PANE): warm lit hall by night, matching windowGlow(251).
+      col = col * (1.0 - dark * 0.85) + vec3f(1.0, 0.74, 0.42) * 0.90 * g.weather.z * ${PANE_LIGHT} * 0.85;
     }
     // A tree's crown in a city at night is not black (march.ts LEAF_NIGHT).
     if (b.whole == 2u) { col += leafNight(rgb, in.n, at, 1.0) * dark; }
@@ -859,8 +904,8 @@ fn neonFar(in: Out) -> vec4f {
   let ax = max(fwidth(fx), 0.0001);
   let ay = max(fwidth(fy), 0.0001);
   var pane = within(fract(fx), 0.5 - st.size.z * 0.5, 0.5 + st.size.z * 0.5, ax) * within(fract(fy), 0.26, 0.26 + st.size.w, ay);
-  pane = mix(pane, st.size.z * st.size.w, smoothstep(0.3, 0.8, max(ax, ay))) * f32(style != 0u && style < 14u);
-  let paint = farPaint(rgb, st.glass.rgb, pane, in.n.y, style);
+  pane = mix(pane, st.size.z * st.size.w, smoothstep(0.3, 0.8, max(ax, ay))) * f32(style != 0u && style < ${FAR_HALL}u);
+  let paint = select(farPaint(rgb, st.glass.rgb, pane, in.n.y, style), rgb, b.whole == 3u);
   let rough = mix(0.9, 0.35, pane);
   let dist = max(length(in.seen), 1.0);
   let rd = in.seen / dist;
@@ -895,7 +940,7 @@ struct Keys { @location(0) key: vec4u, @location(1) at: vec4f }
   let ax = max(fwidth(fx), 0.0001);
   let ay = max(fwidth(fy), 0.0001);
   let pane = within(fract(fx), 0.5 - st.size.z * 0.5, 0.5 + st.size.z * 0.5, ax) * within(fract(fy), 0.26, 0.26 + st.size.w, ay);
-  let flags = select(0u, 1u, style != 0u && style < 14u && abs(in.n.y) < 0.5) | select(0u, 2u, pane > 0.5);
+  let flags = select(0u, 1u, style != 0u && style < ${FAR_HALL}u && abs(in.n.y) < 0.5) | select(0u, 2u, pane > 0.5);
   return Keys(vec4u((in.id & 0xffffffu) | (in.way << 24u) | (flags << 28u), bitcast<u32>(i32(floor(fx))), bitcast<u32>(i32(floor(fy))), style), vec4f(in.seen, 1.0));
 }
 // Each pixel's building, and which way its face looks (1 up, 2 to 5 the walls): for measuring.
@@ -2062,7 +2107,7 @@ export async function far(
             secF32[0] = s.pos[0] - anchor[0]; secF32[1] = s.pos[1] - anchor[1]; secF32[2] = s.pos[2] - anchor[2]; secF32[3] = s.cell
             secU32[4] = 0
             secF32[5] = s.uw?.[0] ?? 0; secF32[6] = s.uw?.[1] ?? 0
-            secU32[7] = s.layer === 'hero' ? 1 : s.layer.includes('crown') ? 2 : 0
+            secU32[7] = s.layer === 'hero' ? 1 : s.layer.includes('crown') ? 2 : s.layer === 'house' ? 3 : 0
             secF32[8] = s.c0[0]; secF32[9] = s.c0[1]; secF32[10] = s.c0[2]; secF32[11] = bornSec
             secF32[12] = s.c2[0]; secF32[13] = s.c2[1]; secF32[14] = s.c2[2]; secF32[15] = 0
             const hasBounds = Number.isFinite(s.lo?.[0]) && Number.isFinite(s.lo?.[1]) && Number.isFinite(s.lo?.[2])

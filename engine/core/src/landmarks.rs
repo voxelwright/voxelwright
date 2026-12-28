@@ -2160,6 +2160,63 @@ pub fn faces(id: u32, step: i32, from: [i32; 3], size: [i32; 3]) -> usize {
             return false;
         };
         let step_dm = step.clamp(1, u16::MAX as i32) as u16;
+        if let Some(house) = &pack.house {
+            let mut column = [0; 64];
+            let mut coats = [None; 64];
+            let glass_from = f32::from(house.glass_from) / crate::houses::Q;
+            for iw in 0..gw {
+                let w = (from[2] + iw as i32 - 1) as f32 * s + s * 0.5;
+                for iu in 0..gu {
+                    let u = (from[0] + iu as i32 - 1) as f32 * s + s * 0.5;
+                    for low in (0..gy).step_by(64) {
+                        let rows = (gy - low).min(64);
+                        column.fill(0);
+                        let mid = (from[1] + low as i32 - 1) as f32 * s + s * 0.5;
+                        house.column((u, w), mid, s, 0..rows, &mut column);
+                        let has_glass = column[..rows].iter().any(|&k| crate::kinds::material(k) == crate::kinds::GLASS);
+                        if has_glass && house.glass != 0 {
+                            coats.fill(None);
+                            house.coats((u, w), mid - s * 0.5, s, &mut coats);
+                        }
+                        for (iy, &raw) in column[..rows].iter().enumerate() {
+                            if raw == 0 {
+                                continue;
+                            }
+                            let mut k = raw;
+                            if crate::kinds::material(k) == crate::kinds::GLASS {
+                                let y = mid + iy as f32 * s;
+                                let ci = (k >> 8) as u8;
+                                if y < glass_from {
+                                    k = if matches!(ci, 251 | 254 | 255) {
+                                        crate::kinds::kind(crate::kinds::GLASS, 0) | crate::kinds::CHARGED
+                                    } else {
+                                        crate::kinds::kind(crate::kinds::GLASS, 0) | crate::kinds::POLISHED
+                                    };
+                                } else if house.glass != 0 {
+                                    let coat = coats[iy].map_or(house.glass, |(c, _)| c);
+                                    k = if house.board != 0 && house.board != house.glass && coat == house.board {
+                                        crate::kinds::kind(crate::kinds::GLASS, house.board) | crate::kinds::POLISHED
+                                    } else {
+                                        crate::kinds::kind(crate::kinds::GLASS, coat)
+                                    };
+                                } else {
+                                    k = crate::kinds::kind(crate::kinds::GLASS, if ci < 242 { ci } else { 0 });
+                                }
+                            } else if !house.skins.is_empty() {
+                                for skin in &house.skins {
+                                    if skin.to.contains(&k) {
+                                        k = skin.of;
+                                        break;
+                                    }
+                                }
+                            }
+                            grid[((low + iy) * gw + iw) * gu + iu] = k;
+                        }
+                    }
+                }
+            }
+            return true;
+        }
         if let Some(shapes) = &pack.shapes {
             // (What stands on the ground is the world's cells' alone: the far model does not know the ground. Of a deck a
             // landmark lays itself, and of what grows on it, it knows no more than it is told here.)
