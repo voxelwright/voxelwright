@@ -93,9 +93,11 @@ test('one point on a secondary wing holds the entire source and every other site
   assert.deepEqual(result.section, encodeHouses(records.slice(3)))
   const core = openCore(wasm)
   give(core, Buffer.concat([rules, result.section]), core.world_rules_load, 'homes')
+  assert.equal(core.core_mem_stat(22), 0, 'loading homes builds zero houses')
   assert.equal(onHouseLot(core)(201, 50), false)
   assert.equal(onHouseLot(core)(720, 50), true)
   assert.equal(onHouseLot(core, true)(720, 50), false)
+  assert.equal(core.core_mem_stat(22), 0, 'onHouseLot queries build zero houses')
 })
 
 test('a building that brings no shop of its own keeps the ones the directory has there', () => {

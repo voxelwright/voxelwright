@@ -4,8 +4,73 @@ import type { LampStand } from './landmark-lamps.ts'
 import type { RawShop } from './places-data.ts'
 
 export interface HouseCore {
+  readonly memory?: WebAssembly.Memory
   whole_house(i: number, which: number): number
+  whole_house_count?(): number
+  whole_house_lot_sig?(): bigint
   whole_house_front?(i: number, k: number, which: number): number
+  houses_near?(x: number, z: number, radius: number): number
+  houses_near_ptr?(): number
+}
+
+/** Number of whole-building records registered in the core without building any. */
+export function houseCount(core: HouseCore): number {
+  if (core.whole_house_count) return core.whole_house_count()
+  let n = 0
+  while (!Number.isNaN(core.whole_house(n, 0))) n++
+  return n
+}
+
+/** One building's stand read directly from its compact record without building it. */
+export function houseStandAt(core: HouseCore, i: number): LampStand | null {
+  const sort = core.whole_house(i, 0)
+  if (Number.isNaN(sort)) return null
+  return {
+    sort,
+    foot: [core.whole_house(i, 1), core.whole_house(i, 2), core.whole_house(i, 3)],
+    turn: core.whole_house(i, 4),
+  }
+}
+
+/**
+ * Indices of whole buildings whose reach overlaps `(x, z)` within `radius` (world cells),
+ * answered from the core's spatial index without building any house.
+ */
+export function houseIdsNear(core: HouseCore, x: number, z: number, radius: number, out: number[] = []): number[] {
+  out.length = 0
+  if (core.houses_near && core.houses_near_ptr && core.memory) {
+    const n = core.houses_near(Math.round(x), Math.round(z), Math.round(radius))
+    if (n > 0) {
+      const view = new Uint32Array(core.memory.buffer, core.houses_near_ptr(), n)
+      for (let k = 0; k < n; k++) out.push(view[k])
+    }
+    return out
+  }
+  const reach = radius + 800
+  for (let i = 0; !Number.isNaN(core.whole_house(i, 0)); i++) {
+    const hx = core.whole_house(i, 1), hz = core.whole_house(i, 3)
+    if (Math.abs(hx - x) <= reach && Math.abs(hz - z) <= reach) out.push(i)
+  }
+  return out
+}
+
+/** Stands of whole buildings near `(x, z)` within `radius` (world cells), without building any house. */
+export function houseStandsNear(core: HouseCore, x: number, z: number, radius: number): LampStand[] {
+  const ids = houseIdsNear(core, x, z, radius)
+  const stands: LampStand[] = []
+  for (let k = 0; k < ids.length; k++) {
+    const stand = houseStandAt(core, ids[k])
+    if (stand) stands.push(stand)
+  }
+  return stands
+}
+
+/** Compact signature of all whole-building lots `(x, z, turn, wide, deep, let_out)` without building any house. */
+export function houseLotKey(core: Partial<HouseCore>, preferLegacy = false): string {
+  if (!core.whole_house) return '[]'
+  if (!preferLegacy && core.whole_house_lot_sig) return `sig:${core.whole_house_lot_sig()}`
+  return JSON.stringify(houseStands(core as HouseCore).map(({ foot, turn }, i) =>
+    [foot[0], foot[2], turn, core.whole_house!(i, 5), core.whole_house!(i, 6), core.whole_house!(i, 7)]))
 }
 
 /** Their places, as landmarks'. */
@@ -24,8 +89,27 @@ export const HOUSE_LOT_MARGIN = 15
 /**
  * Whether a place (cells) is on one's lot, or on a wall of the building the survey had there: of those that bring their own
  * shops, or with `letOut` of those that bring none, whose street floor is let to the shops the city's directory has there.
+ * Answered from compact records without building any house.
  */
 export function onHouseLot(core: HouseCore, letOut = false): (x: number, z: number) => boolean {
+  if (core.houses_near && core.houses_near_ptr && core.memory) {
+    const queryRadius = HOUSE_LOT_MARGIN + 2
+    return (x, z) => {
+      const n = core.houses_near!(Math.round(x), Math.round(z), queryRadius)
+      if (n <= 0) return false
+      const ids = new Uint32Array(core.memory!.buffer, core.houses_near_ptr!(), n)
+      for (let k = 0; k < n; k++) {
+        const i = ids[k]
+        if ((core.whole_house(i, 7) === 1) !== letOut) continue
+        const hx = core.whole_house(i, 1), hz = core.whole_house(i, 3), turn = core.whole_house(i, 4)
+        const wide = core.whole_house(i, 5), deep = core.whole_house(i, 6)
+        const cos = Math.cos(turn), sin = Math.sin(turn)
+        const dx = x - hx, dz = z - hz, a = dx * cos + dz * sin, o = dz * cos - dx * sin
+        if (a > -HOUSE_LOT_MARGIN && o > -HOUSE_LOT_MARGIN && a < wide + HOUSE_LOT_MARGIN && o < deep + HOUSE_LOT_MARGIN) return true
+      }
+      return false
+    }
+  }
   interface Lot { x: number; z: number; cos: number; sin: number; wide: number; deep: number }
   const lots = near<Lot>(320)
   houseStands(core).forEach(({ foot, turn }, i) => {
@@ -60,20 +144,41 @@ function near<T>(size: number) {
 /** A shop front of a building that is let out: its middle in the line of the glass, which way it looks, and its width, metres. */
 export interface LetFront { x: number; z: number; nx: number; nz: number; w: number }
 
+function readFrontsOf(core: HouseCore, i: number, fronts: LetFront[]): void {
+  if (!core.whole_house_front || core.whole_house(i, 7) !== 1) return
+  const fx = core.whole_house(i, 1), fz = core.whole_house(i, 3), turn = core.whole_house(i, 4)
+  if (Number.isNaN(fx)) return
+  const cos = Math.cos(turn), sin = Math.sin(turn)
+  for (let k = 0; ; k++) {
+    const u = core.whole_house_front(i, k, 0)
+    if (Number.isNaN(u)) break
+    const w = core.whole_house_front(i, k, 1), nu = core.whole_house_front(i, k, 2)
+    const nw = core.whole_house_front(i, k, 3), wide = core.whole_house_front(i, k, 4)
+    fronts.push({
+      x: fx / 10 + u * cos - w * sin,
+      z: fz / 10 + u * sin + w * cos,
+      nx: nu * cos - nw * sin,
+      nz: nu * sin + nw * cos,
+      w: wide,
+    })
+  }
+}
+
+/** Shop fronts to let for houses near `(x, z)` within `radius` (world cells). Only those nearby let-out houses are built. */
+export function letFrontsNear(core: HouseCore, x: number, z: number, radius: number): LetFront[] {
+  const fronts: LetFront[] = []
+  if (!core.whole_house_front) return fronts
+  const ids = houseIdsNear(core, x, z, radius)
+  for (let k = 0; k < ids.length; k++) readFrontsOf(core, ids[k], fronts)
+  return fronts
+}
+
 /** Every front there is to let. */
 export function letFronts(core: HouseCore): LetFront[] {
   const fronts: LetFront[] = []
   if (!core.whole_house_front) return fronts
-  houseStands(core).forEach(({ foot, turn }, i) => {
-    if (core.whole_house(i, 7) !== 1) return
-    const cos = Math.cos(turn), sin = Math.sin(turn)
-    const world = (u: number, w: number): [number, number] => [u * cos - w * sin, u * sin + w * cos]
-    for (let k = 0; !Number.isNaN(core.whole_house_front!(i, k, 0)); k++) {
-      const [u, w, nu, nw, wide] = [0, 1, 2, 3, 4].map((v) => core.whole_house_front!(i, k, v))
-      const [x, z] = world(u, w), [nx, nz] = world(nu, nw)
-      fronts.push({ x: foot[0] / 10 + x, z: foot[2] / 10 + z, nx, nz, w: wide })
-    }
-  })
+  const n = houseCount(core)
+  for (let i = 0; i < n; i++) readFrontsOf(core, i, fronts)
   return fronts
 }
 

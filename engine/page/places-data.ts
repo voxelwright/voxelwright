@@ -86,7 +86,11 @@ export interface NeighborhoodLand {
   bay_street_blade_edited?(index: number, pier: number, x: number, z: number): number
   bay_street_revision?(): bigint
   whole_house?(i: number, which: number): number
+  whole_house_count?(): number
+  whole_house_lot_sig?(): bigint
   whole_house_front?(i: number, k: number, which: number): number
+  houses_near?(x: number, z: number, radius: number): number
+  houses_near_ptr?(): number
   /** The top solid cell. What stands there stands on `surface4_at`, a cell or two higher. */
   ground_at(x: number, z: number): number
   /** The visible surface, in quarter cells. */
