@@ -22,7 +22,7 @@ const SIZE = 5000, LODS = 7
 /** A section's longest side, metres: one is drawn or left to the cells whole (page/far.ts `touchesChanged`). */
 const SIDE = 204.8
 /** Raised when this bakes the same landmark differently. */
-const BAKED = 3
+const BAKED = 4
 /** Matches `landmarks::FLAG_COATED_GLASS` in `core/src/landmarks.rs`. */
 const FLAG_COATED_GLASS = 1 << 5
 const sha = (...parts) => parts.reduce((h, p) => h.update(p), createHash('sha256')).digest('hex')
@@ -69,9 +69,10 @@ async function bake() {
   loadLandmarksInto(core, bundle)
   const listed = []
   for (const hero of owners()) {
-    const blocks = landmarkBlocks(core, hero, { under: false, side: SIDE })
+    const coated = isCoated(bundle, hero.sort)
+    const blocks = landmarkBlocks(core, hero, { under: false, side: SIDE, smoothNormals: coated })
     if (!blocks?.length) throw new Error(`the core has no faces for ${hero.name}`)
-    const layer = isCoated(bundle, hero.sort) ? 'hero-coated' : 'hero'
+    const layer = coated ? 'hero-coated' : 'hero'
     const sections = [], chunks = []
     let start = 0
     for (const { words, faces, pos, cell, c0, c2 } of blocks) {
