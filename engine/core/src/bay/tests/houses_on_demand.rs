@@ -82,6 +82,14 @@ fn encode_city_rules(sites: &[Site]) -> Vec<u8> {
     bytes
 }
 
+/// Returns `(extra_mem_bytes, landmarks_bytes, hero_index_bytes)` AFTER ensuring the spatial
+/// `HeroIndex` is materialized (first `heroes_at` builds it lazily without building any house).
+fn resident_bytes_with_index() -> (usize, usize, usize) {
+    let _ = black_box(heroes_at(10_500, 10_500, 1));
+    let index_bytes = STATE.with(|s| s.hero_index.borrow().heap_bytes());
+    (extra_mem_bytes(), landmarks::heap_bytes(), index_bytes)
+}
+
 #[test]
 #[ignore]
 fn bench_synthetic_city() {
@@ -104,12 +112,9 @@ fn bench_synthetic_city() {
         let load_ms = t0.elapsed().as_secs_f64() * 1e3;
         assert_eq!(rc, 0, "load_rules failed for n={n}");
 
-        let resident_bytes = extra_mem_bytes();
-        let landmarks_bytes = landmarks::heap_bytes();
-
-        // Warm up once
+        // Warm up once and measure resident memory AFTER the spatial index is built on first query.
         let _ = black_box(heroes_at(10_150, 10_150, 1));
-        let _ = black_box(heroes_at(10_500, 10_500, 1));
+        let (resident_bytes, landmarks_bytes, index_bytes) = resident_bytes_with_index();
 
         let iters = 50_000usize;
         // Empty street: between blocks (cx + 500, cz + 500 is in the 22.5 m gap)
@@ -169,11 +174,12 @@ fn bench_synthetic_city() {
         let worst_q = *query_first_ms.last().unwrap();
 
         println!(
-            "BENCH n={n:6} | wire={:7.2} MiB | load={:8.2} ms | resident={:8.2} MiB (landmarks={:8.2} MiB) | empty={:7.1} ns | lot={:7.1} ns | make_med={:.3} ms make_max={:.3} ms | first_q_med={:.3} ms first_q_max={:.3} ms",
+            "BENCH n={n:6} | wire={:7.2} MiB | load={:8.2} ms | resident={:8.2} MiB (landmarks={:8.2} MiB, index={:6.2} MiB) | empty={:7.1} ns | lot={:7.1} ns | make_med={:.3} ms make_max={:.3} ms | first_q_med={:.3} ms first_q_max={:.3} ms",
             wire_bytes as f64 / (1024.0 * 1024.0),
             load_ms,
             resident_bytes as f64 / (1024.0 * 1024.0),
             landmarks_bytes as f64 / (1024.0 * 1024.0),
+            index_bytes as f64 / (1024.0 * 1024.0),
             empty_ns,
             lot_ns,
             med_build,
@@ -1330,5 +1336,35 @@ fn unformed_style_5_in_lot_matches_built_ring_on_edges() {
             );
         }
     }
+}
+
+/// Item 11 regression: resident memory accounting in `bench_synthetic_city` must include the
+/// `HeroIndex` built lazily on the first `heroes_at` query.
+#[test]
+fn resident_memory_accounting_includes_hero_index() {
+    reset();
+    crate::fittings::clear();
+
+    let sites: Vec<Site> = (0..500).map(synthetic_tower).collect();
+    let rules = encode_city_rules(&sites);
+    STATE.with(|s| s.room.borrow_mut().clone_from(&rules));
+    assert_eq!(load_rules(), 0);
+
+    let before_query = extra_mem_bytes();
+    let before_index = STATE.with(|s| s.hero_index.borrow().heap_bytes());
+    assert_eq!(before_index, 0, "hero index should be built lazily on first query");
+
+    let (with_index, landmarks_bytes, index_bytes) = resident_bytes_with_index();
+    assert!(index_bytes > 0, "hero index must be non-empty after first query");
+    assert_eq!(
+        with_index,
+        before_query + index_bytes,
+        "resident_bytes_with_index must include hero index bytes"
+    );
+    assert!(with_index >= landmarks_bytes + index_bytes);
+    assert_eq!(landmarks::house_built_count(), 0, "measuring index must not build any house");
+
+    reset();
+    crate::fittings::clear();
 }
 
