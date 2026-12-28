@@ -73,6 +73,7 @@ export class MarchState {
   foliageWarpEnabled!: boolean
   upperWindowEnabled!: boolean
   layeredAsphaltEnabled!: boolean
+  farWallsEnabled!: boolean
   traceDeps!: TraceCodeDeps
   reflDeps!: ReflCodeDeps
   deferNonCritical!: boolean

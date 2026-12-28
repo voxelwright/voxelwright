@@ -2094,6 +2094,66 @@ pub(crate) fn raw_lot_lines(
     out
 }
 
+/// Emits outer wall planes `(mid_x, mid_z, half_len, outward_normal, base_y, top_y)` in 10 cm world cells
+/// relative to `field_corner` in XZ directly from raw `HSE1` + `HSV1` bytes (zero heap allocations, no house build).
+/// Plain lots emit their 4 walls; outlined `HSV1` buildings emit every ring of every non-mast volume.
+pub(crate) fn raw_far_walls(
+    rec: &[u8; HOUSE_BYTES],
+    hsv_section: &[u8],
+    form_off: Option<u32>,
+    field_corner: [i32; 2],
+    min_len: f32,
+    mut emit: impl FnMut(f32, f32, f32, [f32; 2], i32, i32),
+) {
+    let corner = raw_corner(rec);
+    let turn = raw_turn(rec);
+    let foot = raw_foot(rec);
+    if let Some(off) = form_off {
+        if form::raw_volume_walls(hsv_section, off, corner, turn, foot, rec[28], field_corner, min_len, &mut emit) {
+            return;
+        }
+    }
+    let (s, c) = (turn as f32 * 1e-6).sin_cos();
+    let (along, back) = ([c, s], [-s, c]);
+    let wide = f32::from(raw_width_q(rec)) * 0.25;
+    let deep = f32::from(raw_depth_q(rec)) * 0.25;
+    let ox = (corner[0] - field_corner[0] * 10) as f32 * 0.1;
+    let oz = (corner[1] - field_corner[1] * 10) as f32 * 0.1;
+    let mut min_g_cm = 0i16;
+    let mut max_g_cm = 0i16;
+    for i in 0..(4 * KNOTS) {
+        let at = 40 + i * 2;
+        let v = i16::from_le_bytes([rec[at], rec[at + 1]]);
+        min_g_cm = min_g_cm.min(v);
+        max_g_cm = max_g_cm.max(v);
+    }
+    let base = foot + i32::from(min_g_cm) / 10 - 12;
+    let max_g_dm = i32::from(max_g_cm) / 10;
+    let floors = i32::from(raw_floors(rec));
+    let eave_2dm = rec[34];
+    let eave_dm = if eave_2dm != 0 {
+        (i32::from(eave_2dm) * 2).max(max_g_dm + 30 + floors * 28)
+    } else {
+        max_g_dm + 40 + floors * 34
+    };
+    let top = foot + eave_dm + 16;
+    let at = |a: f32, o: f32| (ox + along[0] * a + back[0] * o, oz + along[1] * a + back[1] * o);
+    if wide >= min_len {
+        let hw = wide * 0.5;
+        let (fx, fz) = at(hw, 0.0);
+        emit(fx, fz, hw, [-back[0], -back[1]], base, top);
+        let (bx, bz) = at(hw, deep);
+        emit(bx, bz, hw, back, base, top);
+    }
+    if deep >= min_len {
+        let hd = deep * 0.5;
+        let (lx, lz) = at(0.0, hd);
+        emit(lx, lz, hd, [-along[0], -along[1]], base, top);
+        let (rx, rz) = at(wide, hd);
+        emit(rx, rz, hd, along, base, top);
+    }
+}
+
 /// Fast zero-allocation plan-only conservative bound `[u0, w0, u1, w1]` (landmark-local metres)
 /// guaranteed to enclose `Site::conservative_reach`'s `[u0, w0, u1, w1]` for spatial bucketing.
 #[inline]

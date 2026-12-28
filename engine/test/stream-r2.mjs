@@ -251,8 +251,8 @@ await check('3. SurveyScheduler runs 0 synchronous Wasm calls inside live rAF an
   let epoch = 1
   let inRaf = false
   let wasmInRaf = 0
-  let finishCalls = 0, roadCalls = 0, wallCalls = 0
-  const roadPtr = 4096, walkPtr = 4096 + (ROAD_WORDS + 16) * 4, wallPtr = 4096 + 80_000 * 4
+  let finishCalls = 0, roadCalls = 0, wallCalls = 0, farWallCalls = 0
+  const roadPtr = 4096, walkPtr = 4096 + (ROAD_WORDS + 16) * 4, wallPtr = 4096 + 80_000 * 4, farWallPtr = 4096 + 81_000 * 4
   const core = {
     memory: mem,
     bay_road_epoch: () => epoch,
@@ -276,14 +276,23 @@ await check('3. SurveyScheduler runs 0 synchronous Wasm calls inside live rAF an
       return wallPtr
     },
     bay_wall_field_words: () => 64,
+    bay_far_wall_field: (x, z) => {
+      if (inRaf) wasmInRaf++
+      farWallCalls++
+      const f = new Float32Array(mem.buffer, farWallPtr, 64)
+      f[0] = x; f[1] = z; f[2] = 80
+      return farWallPtr
+    },
+    bay_far_wall_field_words: () => 64,
   }
 
   let frameUploads = 0
   let maxUploadsInOneFrame = 0
-  let lastRoadX = NaN, lastWallX = NaN
+  let lastRoadX = NaN, lastWallX = NaN, lastFarWallX = NaN
   const march = {
     roadField(knots) { frameUploads++; lastRoadX = knots[0] },
     wallField(planes) { frameUploads++; lastWallX = planes[0] },
+    farWallField(planes) { frameUploads++; lastFarWallX = planes[0] },
   }
   const profBytes = new Uint8Array(16)
   const roadProfiles = () => profBytes
@@ -315,8 +324,9 @@ await check('3. SurveyScheduler runs 0 synchronous Wasm calls inside live rAF an
 
   assert.equal(wasmInRaf, 0, `0 synchronous Wasm survey calls allowed in live rAF (got ${wasmInRaf})`)
   assert.ok(maxUploadsInOneFrame <= 1, `at most 1 survey GPU upload per rAF frame (got ${maxUploadsInOneFrame})`)
-  assert.ok(sched.stats.roadCommits >= 10 && sched.stats.wallCommits >= 10, `live road/wall commits progressed (road=${sched.stats.roadCommits}, wall=${sched.stats.wallCommits})`)
-  assert.ok(lastRoadX > 1500 && lastWallX > 1500, `road/wall survey followed 150 mph eye (roadX=${lastRoadX}, wallX=${lastWallX})`)
+  assert.ok(sched.stats.roadCommits >= 10 && sched.stats.wallCommits >= 10 && sched.stats.farWallCommits >= 3, `live road/wall/farWall commits progressed (road=${sched.stats.roadCommits}, wall=${sched.stats.wallCommits}, far=${sched.stats.farWallCommits})`)
+  assert.ok(lastRoadX > 1500 && lastWallX > 1500 && lastFarWallX > 1500, `road/wall/farWall survey followed 150 mph eye (roadX=${lastRoadX}, wallX=${lastWallX}, farX=${lastFarWallX})`)
+  assert.ok(farWallCalls < wallCalls, `far wall refreshes less often than near wall (far=${farWallCalls}, near=${wallCalls})`)
   sched.dispose()
 })
 

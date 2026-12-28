@@ -563,6 +563,234 @@ pub(crate) fn raw_ring0_lot_lines_into(
     true
 }
 
+/// Evaluates `Ring::deep(a, o)` on a single raw ring byte slice (starting at `loops: u8`), zero allocations.
+fn raw_deep_ring_slice(mut rest: &[u8], a: f32, o: f32) -> Option<f32> {
+    let [loops] = take(&mut rest)?;
+    let mut near = f32::INFINITY;
+    let mut within = false;
+    for _ in 0..loops {
+        let [corners] = take(&mut rest)?;
+        let c_n = usize::from(corners);
+        let (raw, next) = rest.split_at_checked(c_n * 8)?;
+        rest = next;
+        let corner_f = |ci: usize| -> (f32, f32) {
+            let k = ci * 8;
+            (
+                f32::from(i16::from_le_bytes([raw[k], raw[k + 1]])),
+                f32::from(i16::from_le_bytes([raw[k + 2], raw[k + 3]])),
+            )
+        };
+        let (fa, fo) = corner_f(0);
+        let (mut a0, mut o0) = (fa, fo);
+        for ci in 1..=c_n {
+            let (a1, o1) = if ci < c_n { corner_f(ci) } else { (fa, fo) };
+            let (da, d_o) = (a1 - a0, o1 - o0);
+            let over = 1.0 / (da * da + d_o * d_o);
+            let t = (((a - a0) * da + (o - o0) * d_o) * over).clamp(0.0, 1.0);
+            near = near.min((a - a0 - da * t).powi(2) + (o - o0 - d_o * t).powi(2));
+            if (o0 > o) != (o1 > o) && a < a0 + da * (o - o0) / d_o {
+                within = !within;
+            }
+            a0 = a1;
+            o0 = o1;
+        }
+    }
+    Some(if within { near.sqrt() } else { -near.sqrt() })
+}
+
+/// True when every corner of `ring_slice` lies within `flush_q` quarter cells of `under_slice` (matches `general.rs`).
+fn raw_ring_over(ring_slice: &[u8], under_slice: &[u8], flush_q: f32) -> bool {
+    let mut rest = ring_slice;
+    let Some([loops]) = take::<1>(&mut rest) else { return false };
+    for _ in 0..loops {
+        let Some([corners]) = take::<1>(&mut rest) else { return false };
+        let c_n = usize::from(corners);
+        let Some((raw, next)) = rest.split_at_checked(c_n * 8) else { return false };
+        rest = next;
+        for c in raw.as_chunks::<8>().0 {
+            let a = f32::from(i16::from_le_bytes([c[0], c[1]]));
+            let o = f32::from(i16::from_le_bytes([c[2], c[3]]));
+            if raw_deep_ring_slice(under_slice, a, o).is_none_or(|d| d <= -flush_q) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Emits every outer wall of every non-mast volume of an `HSV1` form directly from raw bytes (zero heap allocations).
+/// Arguments passed to `emit`: `(mid_x, mid_z, half_len, outward_normal, base_y, top_y)` in 10 cm world cells
+/// relative to `field_corner` in XZ. Skips walls shorter than `min_len` (10 cm cells).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn raw_volume_walls(
+    hsv_section: &[u8],
+    offset: u32,
+    corner: [i32; 2],
+    turn: i32,
+    foot: i32,
+    style: u8,
+    field_corner: [i32; 2],
+    min_len: f32,
+    mut emit: impl FnMut(f32, f32, f32, [f32; 2], i32, i32),
+) -> bool {
+    let Some(mut rest) = hsv_section.get(offset as usize..) else { return false };
+    let Some(_head) = take::<16>(&mut rest) else { return false };
+    let Some([rings_u8, vols_u8]) = take::<2>(&mut rest) else { return false };
+    let (rings_n, vols_n) = (usize::from(rings_u8), usize::from(vols_u8));
+    if rings_n == 0 || rings_n > 64 || vols_n == 0 || vols_n > MOST_VOLUMES {
+        return false;
+    }
+    let mut ring_spans = [(0usize, 0usize); 64];
+    let mut min_ground_cm = 0i16;
+    for (ri, span) in ring_spans[..rings_n].iter_mut().enumerate() {
+        let start = hsv_section.len() - rest.len();
+        let Some([loops]) = take::<1>(&mut rest) else { return false };
+        for _ in 0..loops {
+            let Some([corners]) = take::<1>(&mut rest) else { return false };
+            let c_n = usize::from(corners);
+            let Some((raw, next)) = rest.split_at_checked(c_n * 8) else { return false };
+            rest = next;
+            if ri == 0 {
+                for c in raw.as_chunks::<8>().0 {
+                    let g = i16::from_le_bytes([c[4], c[5]]);
+                    min_ground_cm = min_ground_cm.min(g);
+                }
+            }
+        }
+        let end = hsv_section.len() - rest.len();
+        *span = (start, end);
+    }
+    // (ring, usage, top_dm)
+    let mut vols = [(0u8, 0u8, 0i16); MOST_VOLUMES];
+    for v in &mut vols[..vols_n] {
+        let Some([ring, usage]) = take::<2>(&mut rest) else { return false };
+        let Some(top_b) = take::<2>(&mut rest) else { return false };
+        if usize::from(ring) >= rings_n {
+            return false;
+        }
+        *v = (ring, usage, i16::from_le_bytes(top_b));
+    }
+    vols[..vols_n].sort_unstable_by_key(|&( _, usage, top)| (top, usage));
+
+    let ground_foot = i32::from(min_ground_cm.min(0)) / 10 - 12;
+    let mut vols_foot = [0i32; MOST_VOLUMES];
+    let mut vols_top = [0i32; MOST_VOLUMES];
+    let mut max_rooms_top = i32::MIN;
+    for i in 0..vols_n {
+        let (ring_i, usage_i, top_i) = vols[i];
+        let mut top_dm = i32::from(top_i);
+        if usage_i == 2 {
+            vols_foot[i] = ground_foot;
+            vols_top[i] = top_dm;
+            continue;
+        }
+        let (rs, re) = ring_spans[usize::from(ring_i)];
+        let ring_slice = &hsv_section[rs..re];
+        let mut best_foot: Option<i32> = None;
+        for j in 0..i {
+            let (ring_j, usage_j, _) = vols[j];
+            if usage_j == 2 || vols_top[j] >= top_dm {
+                continue;
+            }
+            let supported = if ring_j == ring_i {
+                true
+            } else {
+                let (us, ue) = ring_spans[usize::from(ring_j)];
+                raw_ring_over(ring_slice, &hsv_section[us..ue], 10.0)
+            };
+            if supported {
+                best_foot = Some(best_foot.map_or(vols_top[j], |p| p.max(vols_top[j])));
+            }
+        }
+        let f_dm = best_foot.unwrap_or(ground_foot);
+        if usage_i == 1 && f_dm > 0 {
+            top_dm = top_dm.max(f_dm + 15);
+        }
+        if usage_i == 0 {
+            max_rooms_top = max_rooms_top.max(top_dm);
+        }
+        vols_foot[i] = f_dm;
+        vols_top[i] = top_dm;
+    }
+
+    let crown_pad = match style {
+        8 => 24,
+        9 => 30,
+        _ => 14,
+    };
+    let (s, c) = (turn as f32 * 1e-6).sin_cos();
+    let (along, back) = ([c, s], [-s, c]);
+    let ox = (corner[0] - field_corner[0] * 10) as f32 * 0.1;
+    let oz = (corner[1] - field_corner[1] * 10) as f32 * 0.1;
+
+    // Emit each ring's merged vertical spans so stacked volumes sharing a ring do not duplicate planes.
+    for (ri, &(rs, re)) in ring_spans[..rings_n].iter().enumerate() {
+        let mut spans = [(0i32, 0i32); MOST_VOLUMES];
+        let mut span_n = 0usize;
+        for i in 0..vols_n {
+            let (ring_i, usage_i, _) = vols[i];
+            if usize::from(ring_i) != ri || usage_i == 2 {
+                continue;
+            }
+            let pad = if usage_i == 1 {
+                4
+            } else if vols_top[i] >= max_rooms_top {
+                crown_pad
+            } else {
+                12
+            };
+            let (b_y, t_y) = (foot + vols_foot[i], foot + vols_top[i] + pad);
+            if span_n > 0 && b_y <= spans[span_n - 1].1 + 1 {
+                spans[span_n - 1].0 = spans[span_n - 1].0.min(b_y);
+                spans[span_n - 1].1 = spans[span_n - 1].1.max(t_y);
+            } else {
+                spans[span_n] = (b_y, t_y);
+                span_n += 1;
+            }
+        }
+        if span_n == 0 {
+            continue;
+        }
+        let mut r_rest = &hsv_section[rs..re];
+        let Some([loops]) = take::<1>(&mut r_rest) else { return false };
+        for _ in 0..loops {
+            let Some([corners]) = take::<1>(&mut r_rest) else { return false };
+            let c_n = usize::from(corners);
+            let Some((raw, next)) = r_rest.split_at_checked(c_n * 8) else { return false };
+            r_rest = next;
+            let pt = |ci: usize| -> (f32, f32) {
+                let k = ci * 8;
+                (
+                    f32::from(i16::from_le_bytes([raw[k], raw[k + 1]])),
+                    f32::from(i16::from_le_bytes([raw[k + 2], raw[k + 3]])),
+                )
+            };
+            for ci in 0..c_n {
+                let (a0, o0) = pt(ci);
+                let (a1, o1) = pt((ci + 1) % c_n);
+                let (da, d_o) = (a1 - a0, o1 - o0);
+                let long_q = da.hypot(d_o);
+                let long_dm = long_q * 0.25;
+                if long_dm < min_len {
+                    continue;
+                }
+                let inv = 1.0 / long_q;
+                let (wx, wo) = (da * inv, d_o * inv);
+                // `inward` is `[-wo, wx]` in `(a, o)`, so outward is `[wo, -wx]`.
+                let n = [along[0] * wo - back[0] * wx, along[1] * wo - back[1] * wx];
+                let (ma, mo) = ((a0 + a1) * 0.125, (o0 + o1) * 0.125);
+                let mx = ox + along[0] * ma + back[0] * mo;
+                let mz = oz + along[1] * ma + back[1] * mo;
+                let half = long_dm * 0.5;
+                for &(b_y, t_y) in &spans[..span_n] {
+                    emit(mx, mz, half, n, b_y, t_y);
+                }
+            }
+        }
+    }
+    true
+}
+
 pub fn encode<'a>(forms: impl Iterator<Item = (u32, &'a Form)>) -> Vec<u8> {
     let told: Vec<Vec<u8>> = forms.map(|(house, form)| form.encode(house)).collect();
     let mut out = b"HSV1".to_vec();

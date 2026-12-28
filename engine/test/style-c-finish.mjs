@@ -13,7 +13,7 @@ import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { CHROME, launchChrome } from './kit.mjs'
 import { decodePng } from './sf-towers.mjs'
-import { WALL_AT, WALL_BIN, WALL_PLANE, WALL_SIDE, WALL_SLOTS, WALL_SURFACE, WALL_WORDS, wallFieldUpdater } from '../page/wall-surface.ts'
+import { WALL_AT, WALL_BIN, WALL_PLANE, WALL_SIDE, WALL_SLOTS, WALL_SURFACE, WALL_WORDS, FAR_WALL_BIN, FAR_WALL_PLANE, FAR_WALL_SIDE, FAR_WALL_SLOTS, FAR_WALL_WORDS, wallFieldUpdater } from '../page/wall-surface.ts'
 import { readSource } from './lib/page-source.mjs'
 
 const args = process.argv.slice(2)
@@ -74,7 +74,10 @@ if (args.includes('--self-check')) {
 // --- The field is laid out twice, in Rust and here. ---------------------------------------------------------------
 const rust = readFileSync(new URL('../core/src/bay/wall_planes.rs', import.meta.url), 'utf8')
 const constant = (name) => Number(new RegExp(`const ${name}: \\w+ = (\\d+);`).exec(rust)?.[1])
-for (const [name, ours] of [['BIN', WALL_BIN], ['SIDE', WALL_SIDE], ['PLANE', WALL_PLANE], ['SLOTS', WALL_SLOTS], ['CAPACITY', WALL_WORDS]]) {
+for (const [name, ours] of [
+  ['BIN', WALL_BIN], ['SIDE', WALL_SIDE], ['PLANE', WALL_PLANE], ['SLOTS', WALL_SLOTS], ['CAPACITY', WALL_WORDS],
+  ['FAR_BIN', FAR_WALL_BIN], ['FAR_SIDE', FAR_WALL_SIDE], ['FAR_PLANE', FAR_WALL_PLANE], ['FAR_SLOTS', FAR_WALL_SLOTS], ['FAR_CAPACITY', FAR_WALL_WORDS],
+]) {
   check(constant(name) === ours, `${name} is ${ours} in the page and in Rust`)
 }
 

@@ -1176,6 +1176,22 @@ impl HouseStore {
         }
     }
 
+    /// Streams raw outer wall planes for `ids` directly from `RawHouses` bytes without building any house (#2580).
+    pub(crate) fn for_each_far_walls(
+        &self,
+        ids: &[u32],
+        field_corner: [i32; 2],
+        min_len: f32,
+        mut emit: impl FnMut(f32, f32, f32, [f32; 2], i32, i32),
+    ) {
+        let hsv = self.raw.hsv_section();
+        for &id in ids {
+            let Some(idx) = self.idx_of(id) else { continue };
+            let Some(rec) = self.raw.record(idx) else { continue };
+            record::raw_far_walls(rec, hsv, self.raw.form_offset(idx), field_corner, min_len, &mut emit);
+        }
+    }
+
     /// Runs `f` on the built `House` for `id`, building it on demand if not cached and updating LRU order.
     /// Strictly respects `budget_bytes` even if a single house exceeds `budget_bytes`.
     /// Returns `(result, new_fittings_to_register)` — caller registers any returned fittings outside `REGISTRY`.

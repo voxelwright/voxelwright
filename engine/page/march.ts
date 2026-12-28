@@ -16,7 +16,7 @@ import { LANDMARK_LIGHT } from './march/materials.ts'
 import type { Span } from './march/span.ts'
 import { createLayouts, bootPipelines, visKeyOf, warmShade, ensureReflNightPipelines, warmSparseVis, ensureReflPipelines, defaultSplitRefl, warmVis, buildModules, preferClusteredLights, expectLocalOcc, warmActiveShadeVariants, ensureHalfGbuf, wantsHalfGbuf, classPipelinesReady, classCompileMsSnapshot } from './march/pipelines.ts'
 import { createFrameBuffers, ensureVisTextures, createAuxCache, destroyAux, auxFor, runoffCommon, createFallbacks, makeBeamBind0, makeVisBind0, makeShadeBind0, panesView, ensureGtaoSize, releaseGtao, releaseSplitRefl, releaseRestirPacked, releaseHalfGbuf, releaseTileLists, invalidateShadeBind3, makeReflWorldBind0, ensureRunoff, releaseScreenTargets } from './march/resources.ts'
-import { WALL_AT, WALL_WORDS } from './wall-surface.ts'
+import { WALL_AT, WALL_WORDS, FAR_WALL_AT, FAR_WALL_WORDS, FAR_WALLS_ON } from './wall-surface.ts'
 import { ROAD_WATER_BYTES, createRoadRunoff } from './road-runoff.ts'
 import { type VoxelBvh, createVoxelBvh } from './voxel-bvh.ts'
 import { createDynamicSbvRenderer } from './dynamic-sbv.ts'
@@ -87,6 +87,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   st.foliageWarpEnabled = (options?.foliageWarp ?? !isPhone) && st.hasCompute
   st.upperWindowEnabled = options?.upperWindow ?? true
   st.layeredAsphaltEnabled = options?.layeredAsphalt ?? !isPhone
+  st.farWallsEnabled = (options?.farWalls ?? (!isPhone && FAR_WALLS_ON)) && Boolean(st.world.options.surveyedWalls)
 
   st.traceDeps = { GLOBALS, HANDOVER, EDITED, GLASS, LIT_LETTERS, EDITS, TRIES, THROUGH, PANES }
   st.reflDeps = {
@@ -116,6 +117,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     ...(TRIES !== 16 && st.world.options.bricks ? { FINE_TRIES: TRIES } : {}),
     ...(THROUGH_NUM !== 2 ? { GLASS_THROUGH: THROUGH_NUM } : {}),
     ...(PANES !== 2 ? { GLASS_PANES: PANES } : {}),
+    ...(st.world.options.surveyedWalls ? { FAR_WALLS: st.farWallsEnabled ? 1 : 0 } : {}),
   }
   st.shadeExtraConstants = {
     ...(TRIES !== 16 && st.world.options.bricks ? { FINE_TRIES: TRIES } : {}),
@@ -266,7 +268,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   // ── Shared Buffers & Bind Groups ──
   st.screenTexture = st.device.createTexture({ label: 'window screen', size: [...SCREEN_SIZE], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC | GPUTextureUsage.RENDER_ATTACHMENT })
   st.screen = { texture: st.screenTexture, view: st.screenTexture.createView(), up: 0, moon: 0, sky: false, portal: false, rect: [0, 0, 1, 1] as [number, number, number, number] }
-  st.roadBuffer = st.device.createBuffer({ label: 'road survey', size: st.world.options.surveyedWalls ? (WALL_AT + WALL_WORDS) * 4 : 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+  const roadBufferWords = WALL_AT + WALL_WORDS + (st.farWallsEnabled ? FAR_WALL_WORDS : 0)
+  st.roadBuffer = st.device.createBuffer({ label: 'road survey', size: st.world.options.surveyedWalls ? roadBufferWords * 4 : 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
   const noWalk = new Float32Array(4)
   st.fallbackWaterMap = st.device.createBuffer({ label: 'march-water-fallback', size: ROAD_WATER_BYTES, usage: GPUBufferUsage.UNIFORM })
   st.runoff = st.world.options.surveyedWalls && st.detailedRain && st.hasCompute && !st.behind && !st.deferNonCritical
@@ -1164,6 +1167,9 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     },
     wallField(planes) {
       if (st.world.options.surveyedWalls && planes.length <= WALL_WORDS) st.device.queue.writeBuffer(st.roadBuffer, WALL_AT * 4, planes)
+    },
+    farWallField(planes) {
+      if (st.world.options.surveyedWalls && st.farWallsEnabled && planes.length <= FAR_WALL_WORDS) st.device.queue.writeBuffer(st.roadBuffer, FAR_WALL_AT * 4, planes)
     },
     marks(bytes, onFinish) {
       const words = marksGrid(bytes, onFinish, !st.isPhone)

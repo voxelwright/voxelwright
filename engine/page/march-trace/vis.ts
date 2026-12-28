@@ -5,7 +5,7 @@ import { windFieldBindings, WIND_SAMPLE_WGSL, FOLIAGE_META_PACK_WGSL } from '../
 import { marchTraceCoreWgsl, SASH_GAP_WGSL, VEIL_KIND, VEIL_KIND_MASK } from './core.ts'
 import { ROAD_SURFACE, roadCutWgsl } from '../road-surface.ts'
 import { HOUSE_SURFACE } from '../house-surface.ts'
-import { WALL_SURFACE, UPPER_WINDOW_WALL_PLANE_WGSL } from '../wall-surface.ts'
+import { WALL_SURFACE, FAR_WALL_SURFACE, UPPER_WINDOW_WALL_PLANE_WGSL } from '../wall-surface.ts'
 import { SPAN_LINE, SPAN_DECK } from '../march/span.ts'
 import { WINDOW_UNLIT_CI } from '../upper-window.ts'
 import { RING_WGSL } from '../march-shade/common.ts'
@@ -353,6 +353,7 @@ override MIRRORS: bool = true;
 override FAR_MODEL: bool = false;
 override UNDERWATER: bool = false;
 override USE_FOLIAGE_WARP: bool = false;
+${world.options.surveyedWalls ? 'override FAR_WALLS: bool = true;' : ''}
 
 ${treeCommonWgsl(world)}
 ${VIS_PACK_WGSL}
@@ -396,7 +397,7 @@ fn visWVal(t: f32, rd: vec3f) -> f32 {
   return clamp(1.0 / max(depthT * dot(rd, g.forward), 1.0), 0.0, 1.0);
 }
 
-${world.options.surveyedWalls ? roadCutWgsl(Boolean(world.options.bricks)) + ROAD_SURFACE + WALL_SURFACE + (world.options.bricks ? HOUSE_SURFACE : '') + UPPER_WINDOW_WALL_PLANE_WGSL + SPAN_LINE + SPAN_DECK + `
+${world.options.surveyedWalls ? roadCutWgsl(Boolean(world.options.bricks)) + ROAD_SURFACE + WALL_SURFACE + FAR_WALL_SURFACE + (world.options.bricks ? HOUSE_SURFACE : '') + UPPER_WINDOW_WALL_PLANE_WGSL + SPAN_LINE + SPAN_DECK + `
 // The flat fill (cs_vis_flat) goes by how far off a cell's own flat top is, so what it goes by keeps a bridge's steps as
 // they are met (and a step is no wall to smooth).
 var<private> deckAsMet: bool = false;
@@ -491,15 +492,27 @@ fn ringTurn(c: vec3i, L: u32, faceN: vec3f) -> f32 {
       doStore = false;
       flatStored = false;
     }
-    if (windowGlass(kind) && face != 0u && face != 3u && face != 4u) {
-      let attr = paneTold(cell, level, kind);
-      let told = paneBearing(attr, rd);
-      if (any(told != vec3f(0.0))) { hit = vec3f(hit.x, packTurn(told.xz), 0.0); bits = wallBits(hit.y); }
-      else if (level > 0u && level <= 5u && hit.y == 0.0) {
-        let turn = ringTurn(cell - g.level[level].cells, level, unpackFace(face));
-        if (turn > 0.0) { hit = vec3f(t, turn, 0.0); bits = wallBits(turn); }
+    if (FAR_WALLS && level >= 1u && level <= 3u && deck.y == 0.0 && hit.y == 0.0 && (g.flags & 16u) == 0u
+        && (kind & 80u) == 0u && face != 0u && face != 3u && face != 4u && ((stuff >= 7u && stuff <= 12u) || stuff == 14u)) {
+      let fw = farWallHit(rd, t, cell, level, kind, face);
+      if (fw.packed > 0.0) {
+        hit = vec3f(fw.t, fw.packed, 0.0);
+        bits = wallBits(fw.packed);
+        ofCell = fw.cell;
+        ofKind = fw.kind;
       }
-      if (paneHasCoat(kind, attr)) { bits |= COATED; }
+    }
+    if (windowGlass(ofKind) && face != 0u && face != 3u && face != 4u) {
+      let attr = paneTold(ofCell, level, ofKind);
+      if (level == 0u || hit.y == 0.0) {
+        let told = paneBearing(attr, rd);
+        if (any(told != vec3f(0.0))) { hit = vec3f(hit.x, packTurn(told.xz), 0.0); bits = wallBits(hit.y); }
+        else if (level > 0u && level <= 5u && hit.y == 0.0) {
+          let turn = ringTurn(ofCell - g.level[level].cells, level, unpackFace(face));
+          if (turn > 0.0) { hit = vec3f(t, turn, 0.0); bits = wallBits(turn); }
+        }
+      }
+      if (paneHasCoat(ofKind, attr)) { bits |= COATED; }
     } else if (hit.y == 0.0 && level > 0u && level <= 5u && face != 0u && face != 3u && face != 4u && deck.y == 0.0
         && (stuff == 8u || stuff == 9u || stuff == 12u || (stuff == 7u && solidAt(cell - g.level[level].cells + vec3i(0, 1, 0), level)))) {
       // (Paving with nothing over it is a kerb or a step of the ground.)
@@ -998,10 +1011,11 @@ fn cs_vis_flat(
                   let localPlane = p00 - cCellAx;
                   let planeW = bMinAx + (f32(localPlane) + select(0.0, 1.0, (f00 & 1u) != 0u)) / lv.scale;
                   let tPlane = (planeW - eyeAx) / rdAx;
-                  // Coarse corners of L0 surveyed roads/walls store post-projected t shifted up to ~3 cells from the raw voxel face.
+                  // Coarse corners of L0 surveyed roads/walls and L1..L3 far walls store post-projected t shifted from the raw voxel face.
                   let anyRefined = l00 == 0u && (s00.z > 0.0 || s10.z > 0.0 || s01.z > 0.0 || s11.z > 0.0)
                     && ((maskAny & 0x20000000u) != 0u || refinedRoad(v00.w, s00.z) || refinedRoad(v10.w, s10.z) || refinedRoad(v01.w, s01.z) || refinedRoad(v11.w, s11.z));
-                  let refinePad = select(0.05, 4.0 * ROAD_UNIT, anyRefined);
+                  let anyFarRefined = ${world.options.surveyedWalls ? 'FAR_WALLS && l00 >= 1u && l00 <= 3u && (maskAny & 0x20000000u) != 0u' : 'false'};
+                  let refinePad = select(select(0.05, 4.0 * ROAD_UNIT, anyRefined), 4.0 / lv.scale, anyFarRefined);
                   if (tPlane > begins && tPlane >= minT4 * 0.99 - refinePad && tPlane <= maxT4 * 1.01 + refinePad) {
                     let slopeSlack = 4.5 * max(maxT4 - minT4, 0.0);
                     let coneSlack = max(4.0 / lv.scale, 8.0 * g.pixel * max(g.detail, 1.0) * tPlane);

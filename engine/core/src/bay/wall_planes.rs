@@ -21,6 +21,39 @@ pub const GRID: usize = 12;
 /// A field holds no more grids than this: the nearest houses'. (A tower of an uneven outline has a hundred.)
 const GRIDS: usize = 1024;
 
+/// Far-wall field for levels 1..3 (#2580): 64 cells (6.4 m) a bin, 80 bins a side (256 m radius), 7 words a plane.
+/// The page's shader shares these constants (`wall-surface.ts`); `engine/test/style-c-finish.mjs` holds them together.
+pub const FAR_BIN: i32 = 64;
+pub const FAR_SIDE: i32 = 80;
+pub const FAR_PLANE: usize = 7;
+const FAR_SLOTS: usize = 32;
+pub const FAR_CAPACITY: usize = 131072;
+const FAR_REACH: i32 = FAR_BIN * FAR_SIDE / 2;
+/// Skip short trim facets under 1.5 m (15 cells).
+const FAR_MIN_LEN: f32 = 15.0;
+
+/// One far outer wall. `x` and `z` are its middle from the far field's corner, `n` faces out.
+#[derive(Clone, Copy, Debug)]
+struct FarPlane {
+    x: f32,
+    z: f32,
+    half: f32,
+    n: [f32; 2],
+    base: i32,
+    top: i32,
+}
+
+#[derive(Default)]
+struct FarScratch {
+    ids: Vec<u32>,
+    planes: Vec<FarPlane>,
+    order: Vec<(f32, u32)>,
+    counts: Vec<u16>,
+    offsets: Vec<u32>,
+    pairs: Vec<(u16, u16)>,
+    kept: Vec<FarPlane>,
+}
+
 /// One wall. `x` and `z` are its middle from the field's corner, `n` faces out.
 #[derive(Clone, Copy, Debug)]
 struct Plane {
@@ -41,6 +74,8 @@ struct Plane {
 
 thread_local! {
     static FIELD: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
+    static FAR_FIELD: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
+    static FAR_SCRATCH: RefCell<FarScratch> = RefCell::new(FarScratch::default());
     static FACES: RefCell<Vec<street_faces::StreetFace>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -252,6 +287,137 @@ pub extern "C" fn bay_wall_field(x: i32, z: i32) -> *const f32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_wall_field_words() -> usize { FIELD.with_borrow(Vec::len) }
 
+fn bins_far(p: &FarPlane, mut visit: impl FnMut(usize)) {
+    const ROOM: f32 = 12.0;
+    const DIAG_ROOM: f32 = ROOM * 1.42;
+    let (tx, tz) = (p.n[1].abs() * p.half + DIAG_ROOM, p.n[0].abs() * p.half + DIAG_ROOM);
+    let range = |mid: f32, reach: f32| {
+        let bin = |v: f32| (v / FAR_BIN as f32).floor() as i32;
+        bin(mid - reach).max(0)..=bin(mid + reach).min(FAR_SIDE - 1)
+    };
+    let half_bin = FAR_BIN as f32 * 0.5;
+    let cover = half_bin * (p.n[0].abs() + p.n[1].abs()) + ROOM;
+    for bz in range(p.z, tz) {
+        for bx in range(p.x, tx) {
+            let middle = [(bx * FAR_BIN) as f32 + half_bin - p.x, (bz * FAR_BIN) as f32 + half_bin - p.z];
+            if (middle[0] * p.n[0] + middle[1] * p.n[1]).abs() <= cover {
+                visit((bz * FAR_SIDE + bx) as usize);
+            }
+        }
+    }
+}
+
+fn gather_far(x: i32, z: i32, ids: &mut Vec<u32>, planes: &mut Vec<FarPlane>) {
+    let corner = [x - FAR_REACH, z - FAR_REACH];
+    let span = (FAR_BIN * FAR_SIDE) as f32;
+    planes.clear();
+    with_hero_index(|all, idx| {
+        idx.collect_house_ids_in_box_fast(all, x - FAR_REACH, z - FAR_REACH, x + FAR_REACH, z + FAR_REACH, ids);
+    });
+    crate::landmarks::for_each_house_far_walls(ids, corner, FAR_MIN_LEN, |px, pz, half, n, base, top| {
+        let pad = half + 18.0;
+        if px + pad < 0.0 || pz + pad < 0.0 || px - pad > span || pz - pad > span {
+            return;
+        }
+        planes.push(FarPlane { x: px, z: pz, half, n, base, top });
+    });
+}
+
+fn pack_far(x: i32, z: i32, scratch: &mut FarScratch, out: &mut Vec<f32>) {
+    let cells = (FAR_SIDE * FAR_SIDE) as usize;
+    let planes = &scratch.planes;
+    scratch.counts.resize(cells, 0);
+    scratch.counts.fill(0);
+    scratch.offsets.resize(cells, 0);
+    scratch.pairs.clear();
+    scratch.kept.clear();
+    scratch.order.clear();
+    scratch.order.reserve(planes.len());
+    let reach_f = FAR_REACH as f32;
+    for (i, p) in planes.iter().enumerate() {
+        let (dx, dz) = (p.x - reach_f, p.z - reach_f);
+        let dist = (dx * dx + dz * dz).sqrt() - p.half;
+        scratch.order.push((dist, i as u32));
+    }
+    scratch.order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+
+    let mut words = HEAD + cells;
+    let max_bin = (FAR_SLOTS - 1) as u16;
+    for &(_, idx) in &scratch.order {
+        let p = planes[idx as usize];
+        let mut uses = 0usize;
+        bins_far(&p, |k| {
+            if scratch.counts[k] < max_bin {
+                uses += 1;
+            }
+        });
+        if uses == 0 {
+            continue;
+        }
+        if words + uses + FAR_PLANE > FAR_CAPACITY {
+            break;
+        }
+        let id = scratch.kept.len() as u16;
+        bins_far(&p, |k| {
+            if scratch.counts[k] < max_bin {
+                scratch.counts[k] += 1;
+                scratch.pairs.push((k as u16, id));
+                words += 1;
+            }
+        });
+        words += FAR_PLANE;
+        scratch.kept.push(p);
+    }
+
+    let first_plane = words - scratch.kept.len() * FAR_PLANE;
+    out.clear();
+    out.resize(words, 0.0);
+    out[0] = (x - FAR_REACH) as f32;
+    out[1] = (z - FAR_REACH) as f32;
+    out[2] = FAR_SIDE as f32;
+    out[3] = first_plane as f32;
+
+    let mut at = HEAD + cells;
+    for k in 0..cells {
+        let c = usize::from(scratch.counts[k]);
+        out[HEAD + k] = (at * FAR_SLOTS + c) as f32;
+        scratch.offsets[k] = at as u32;
+        at += c;
+    }
+    for &(bin, id) in &scratch.pairs {
+        let dst = scratch.offsets[usize::from(bin)] as usize;
+        out[dst] = f32::from(id);
+        scratch.offsets[usize::from(bin)] = (dst + 1) as u32;
+    }
+    let mut pw = first_plane;
+    for p in &scratch.kept {
+        out[pw] = p.x;
+        out[pw + 1] = p.z;
+        out[pw + 2] = p.half;
+        out[pw + 3] = p.n[0];
+        out[pw + 4] = p.n[1];
+        out[pw + 5] = p.base as f32;
+        out[pw + 6] = p.top as f32;
+        pw += FAR_PLANE;
+    }
+}
+
+/// The outer walls of generated houses within ~256 m of a column, binned for level 1..3 walls (#2580).
+/// Reads raw records directly without building any house. Borrowed through the next call.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_far_wall_field(x: i32, z: i32) -> *const f32 {
+    FAR_FIELD.with_borrow_mut(|out| {
+        FAR_SCRATCH.with_borrow_mut(|scratch| {
+            gather_far(x, z, &mut scratch.ids, &mut scratch.planes);
+            pack_far(x, z, scratch, out);
+        });
+        out.as_ptr()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_far_wall_field_words() -> usize { FAR_FIELD.with_borrow(Vec::len) }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,5 +463,193 @@ mod tests {
         assert!(!at(&field, 640.0, 640.0).is_empty(), "the walls at the eye were dropped");
         let codes = &field[HEAD..HEAD + (SIDE * SIDE) as usize];
         assert!(codes.iter().all(|&c| c as usize / SLOTS + c as usize % SLOTS <= field[3] as usize));
+    }
+
+    fn far_wall(x: f32, z: f32, half: f32, degrees: f32) -> FarPlane {
+        let (s, c) = degrees.to_radians().sin_cos();
+        FarPlane { x, z, half, n: [s, c], base: 0, top: 240 }
+    }
+
+    fn far_at(field: &[f32], x: f32, z: f32) -> Vec<[f32; FAR_PLANE]> {
+        let bin = (z as usize / FAR_BIN as usize) * FAR_SIDE as usize + x as usize / FAR_BIN as usize;
+        let code = field[HEAD + bin] as usize;
+        let first_plane = field[3] as usize;
+        field[code / FAR_SLOTS..code / FAR_SLOTS + code % FAR_SLOTS]
+            .iter()
+            .map(|&i| {
+                let k = first_plane + i as usize * FAR_PLANE;
+                [field[k], field[k + 1], field[k + 2], field[k + 3], field[k + 4], field[k + 5], field[k + 6]]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_far_cell_beside_a_wall_finds_it_at_levels_1_to_3() {
+        for degrees in [0.0, 12.0, 30.0, 45.0, 81.0, 170.0, 260.0] {
+            let p = far_wall(2560.3, 2511.7, 180.0, degrees);
+            let mut scratch = FarScratch::default();
+            scratch.planes.push(p);
+            let mut field = Vec::new();
+            pack_far(50000, 60000, &mut scratch, &mut field);
+            assert_eq!(field[..3], [(50000 - FAR_REACH) as f32, (60000 - FAR_REACH) as f32, FAR_SIDE as f32]);
+            for level in [1u32, 2, 3] {
+                let s = (1u32 << level) as f32;
+                let mut u = -178.0f32;
+                while u <= 178.0 {
+                    for depth in [-1.15 * s, 0.0, 0.7 * s] {
+                        let x = p.x + p.n[1] * u + p.n[0] * depth;
+                        let z = p.z - p.n[0] * u + p.n[1] * depth;
+                        let got = far_at(&field, x, z);
+                        assert_eq!(got.len(), 1, "{degrees} deg, L{level}, u={u}, depth={depth}");
+                        assert!((got[0][0] - p.x).abs() < 1e-3);
+                    }
+                    u += s;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_crowded_far_field_keeps_the_near_walls_and_its_size() {
+        let mut scratch = FarScratch::default();
+        scratch.planes = (0..30_000)
+            .map(|i| far_wall(40.0 + (i % 250) as f32 * 20.0, 40.0 + (i / 250) as f32 * 40.0, 40.0, i as f32))
+            .collect();
+        let mut field = Vec::new();
+        pack_far(0, 0, &mut scratch, &mut field);
+        assert!(field.len() <= FAR_CAPACITY, "{} words", field.len());
+        assert!(!far_at(&field, FAR_REACH as f32, FAR_REACH as f32).is_empty(), "the walls at the eye were dropped");
+        let codes = &field[HEAD..HEAD + (FAR_SIDE * FAR_SIDE) as usize];
+        assert!(codes.iter().all(|&c| c as usize / FAR_SLOTS + c as usize % FAR_SLOTS <= field[3] as usize));
+    }
+
+    #[test]
+    fn far_planes_from_raw_records_match_lot_lines_and_setback_without_building() {
+        use crate::houses::{Corner, Form, Look, Ring, Use, Volume};
+        use crate::houses::record::{HouseStyle, Site};
+        use std::sync::Arc;
+
+        let mut sites = Vec::new();
+        // Plain lots across styles at non-zero turns.
+        for (i, style) in [
+            HouseStyle::Edwardian,
+            HouseStyle::BrickCommercial,
+            HouseStyle::StuccoApartment,
+            HouseStyle::VictorianFlat,
+            HouseStyle::ModernFlat,
+            HouseStyle::SteppedMasonry,
+            HouseStyle::PostwarGrid,
+            HouseStyle::DarkOffice,
+            HouseStyle::PostmodernStone,
+            HouseStyle::GlassCurtain,
+            HouseStyle::ResidentialSlab,
+            HouseStyle::Works,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut s = Site::level([20_000 + i as i32 * 4_000, 30_000], 523_599 + i as i32 * 70_000, 120);
+            s.key = 100 + i as u64;
+            s.style = style.as_u8();
+            sites.push(s);
+        }
+
+        // An outlined tower with a podium ring (0..180 dm), a set-back shaft ring (180..720 dm),
+        // a rooftop plant room (720..780 dm), and a mast (must be skipped).
+        let corner = |a: i16, o: i16| Corner { at: [a, o], ground: 0, blind: 0, street: true };
+        let podium = Ring::new(vec![vec![corner(0, 0), corner(1200, 0), corner(1200, 1000), corner(0, 1000)]]).unwrap();
+        let shaft = Ring::new(vec![vec![corner(200, 200), corner(1000, 200), corner(1000, 800), corner(200, 800)]]).unwrap();
+        let plant = Ring::new(vec![vec![corner(400, 350), corner(800, 350), corner(800, 650), corner(400, 650)]]).unwrap();
+        let mast = Ring::new(vec![vec![corner(580, 480), corner(620, 480), corner(620, 520), corner(580, 520)]]).unwrap();
+        let form = Form::new(
+            Look::default(),
+            vec![podium.clone(), shaft.clone(), plant.clone(), mast],
+            vec![
+                Volume { ring: 0, usage: Use::Rooms, top: 180 },
+                Volume { ring: 1, usage: Use::Rooms, top: 720 },
+                Volume { ring: 2, usage: Use::Plant, top: 780 },
+                Volume { ring: 3, usage: Use::Mast, top: 920 },
+            ],
+        )
+        .unwrap();
+        let mut tower = Site::level([24_000, 34_000], 523_599, 100);
+        tower.key = 999;
+        tower.style = HouseStyle::GlassCurtain.as_u8();
+        tower.width = 1200;
+        tower.depth = 1000;
+        tower.form = Some(Arc::new(form));
+        sites.push(tower.clone());
+
+        let raw = crate::houses::store::RawHouses::from_sites(&sites);
+        let field_corner = [1000, 2000];
+        let mut raw_planes = Vec::new();
+        for i in 0..raw.len() {
+            let rec = raw.record(i).unwrap();
+            crate::houses::record::raw_far_walls(
+                rec,
+                raw.hsv_section(),
+                raw.form_offset(i),
+                field_corner,
+                FAR_MIN_LEN,
+                |x, z, half, n, base, top| raw_planes.push(FarPlane { x, z, half, n, base, top }),
+            );
+        }
+
+        // Every plain lot's 4 lot_lines and the tower's podium + shaft + plant walls must appear, with zero mast walls.
+        for site in &sites {
+            for line in site.lot_lines() {
+                if line.long < FAR_MIN_LEN {
+                    continue;
+                }
+                let mx = line.from[0] + line.way[0] * (line.long * 0.5) - field_corner[0] as f32;
+                let mz = line.from[1] + line.way[1] * (line.long * 0.5) - field_corner[1] as f32;
+                let n = [-line.inward[0], -line.inward[1]];
+                let found = raw_planes.iter().any(|p| {
+                    (p.x - mx).abs() < 0.05
+                        && (p.z - mz).abs() < 0.05
+                        && (p.half - line.long * 0.5).abs() < 0.05
+                        && (p.n[0] - n[0]).abs() < 1e-4
+                        && (p.n[1] - n[1]).abs() < 1e-4
+                });
+                assert!(found, "missing lot line for style {} key {}", site.style, site.key);
+            }
+        }
+        // Check set-back shaft (ring 1, foot = 100 + 180 = 280, top >= 100 + 720 = 820) and plant (foot = 820, top >= 880).
+        let (s, c) = (tower.turn as f32 * 1e-6).sin_cos();
+        let (along, back) = ([c, s], [-s, c]);
+        let ox = (tower.corner[0] - field_corner[0] * 10) as f32 * 0.1;
+        let oz = (tower.corner[1] - field_corner[1] * 10) as f32 * 0.1;
+        for (ring, want_foot, want_top) in [(&shaft, 100 + 180, 100 + 720), (&plant, 100 + 720, 100 + 780)] {
+            for e in ring.edges() {
+                let mx = ox + along[0] * (e.from[0] + e.way[0] * e.long * 0.5) * 0.25 + back[0] * (e.from[1] + e.way[1] * e.long * 0.5) * 0.25;
+                let mz = oz + along[1] * (e.from[0] + e.way[0] * e.long * 0.5) * 0.25 + back[1] * (e.from[1] + e.way[1] * e.long * 0.5) * 0.25;
+                let n = [
+                    -(along[0] * e.inward[0] + back[0] * e.inward[1]),
+                    -(along[1] * e.inward[0] + back[1] * e.inward[1]),
+                ];
+                let found = raw_planes.iter().any(|p| {
+                    (p.x - mx).abs() < 0.05
+                        && (p.z - mz).abs() < 0.05
+                        && (p.half - e.long * 0.125).abs() < 0.05
+                        && (p.n[0] - n[0]).abs() < 1e-4
+                        && (p.n[1] - n[1]).abs() < 1e-4
+                        && p.base == want_foot
+                        && p.top >= want_top
+                });
+                assert!(found, "missing volume edge foot={want_foot} top={want_top}");
+            }
+        }
+        // Verify exact count: 12 plain lots * 4 + tower (podium 4 + shaft 4 + plant 4, 0 mast) = 60 planes.
+        assert_eq!(raw_planes.len(), 12 * 4 + 12);
+
+        // Verify bay_far_wall_field runs without building a single House in HouseStore.
+        let mut store = crate::houses::store::HouseStore::default();
+        store.raise(&sites, None);
+        assert_eq!(store.total_builds(), 0);
+        let ids: Vec<u32> = (0..sites.len() as u32).map(|i| crate::landmarks::HOUSES + i).collect();
+        let mut count = 0usize;
+        store.for_each_far_walls(&ids, field_corner, FAR_MIN_LEN, |_, _, _, _, _, _| count += 1);
+        assert_eq!(count, 60);
+        assert_eq!(store.total_builds(), 0, "far wall extraction must never build any house");
     }
 }
