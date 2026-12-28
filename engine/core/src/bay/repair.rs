@@ -1369,6 +1369,55 @@ pub(super) fn level_street_mounds(p: &mut Pack) {
 /// How far from a wall `clean_sidewalks` paves along wide streets (>= 11.5 m road span): 2.5 m.
 pub(super) const SIDEWALK_WIDE: f32 = 25.0;
 
+/// How far one sample of a yard's grey is evened out with the others round it, samples, twice over.
+const YARD_REACH: usize = 7;
+/// A yard is one of two greys, both under the walk's own: weathered concrete, or the grey of the lots by a motorway
+/// where it was darker than this from above. (Not the step between them, which is a retaining wall's coping.)
+const YARD_DARK: f32 = 6.5;
+pub(super) const YARD_GREYS: [u8; 2] = [grey(6), grey(8)];
+
+/// A yard's grey is one aerial picture's, a sample at a time: the shade that lay there that morning, the parked cars
+/// and the noise of the picture between them. Drawn as they were they made a plaza a patchwork of 50 cm blocks (#2580).
+/// Every sample is told by the yard within some 7 m of it.
+pub(super) fn settle_yards(p: &mut Pack) {
+    let tw = p.tw as usize;
+    let paved = |class: u8, tint: u8| class & 7 == YARD && class & BUILT == 0 && (1..16).contains(&tint);
+    if p.tstep != 5 || tw < 4 * YARD_REACH || !p.class.iter().zip(&p.tint).any(|(&c, &t)| paved(c, t)) {
+        return;
+    }
+    // The greys and how many samples they are of: 15 * 15^4 is well inside 32 bits.
+    let mut told: Vec<[u32; 2]> = p.class.iter().zip(&p.tint)
+        .map(|(&c, &t)| if paved(c, t) { [u32::from(t), 1] } else { [0; 2] })
+        .collect();
+    let mut line = vec![[0u32; 2]; tw];
+    for pass in 0..4 {
+        // Rows, then columns, twice.
+        let (along, across) = if pass % 2 == 0 { (1, tw) } else { (tw, 1) };
+        for row in 0..tw {
+            let from = row * across;
+            let mut sum = [0u32; 2];
+            for k in 0..YARD_REACH {
+                for a in 0..2 { sum[a] += told[from + k * along][a]; }
+            }
+            for (k, out) in line.iter_mut().enumerate() {
+                if k + YARD_REACH < tw {
+                    for a in 0..2 { sum[a] += told[from + (k + YARD_REACH) * along][a]; }
+                }
+                *out = sum;
+                if k >= YARD_REACH {
+                    for a in 0..2 { sum[a] -= told[from + (k - YARD_REACH) * along][a]; }
+                }
+            }
+            for (k, v) in line.iter().enumerate() { told[from + k * along] = *v; }
+        }
+    }
+    for ((class, tint), [sum, n]) in p.class.iter().zip(&mut p.tint).zip(told) {
+        if paved(*class, *tint) {
+            *tint = YARD_GREYS[usize::from(sum as f32 > YARD_DARK * n as f32)];
+        }
+    }
+}
+
 /// Restore sidewalks (`PAVEMENT`) along street-facing building fronts where `bake.py` flood-filled `ROAD`
 /// up to the building wall for lack of a surveyed curb on a wide street (e.g. west side of 7th St at 30 7th St).
 /// Preserves narrow alleys (< 9 m across) and lets surveyed `kerbs.bin` boundaries win via `restored_sidewalk`.

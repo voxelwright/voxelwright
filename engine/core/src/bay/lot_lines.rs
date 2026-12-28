@@ -265,6 +265,19 @@ pub(super) struct LotEdits {
 }
 
 impl LotEdits {
+    /// Samples that a whole building's paving takes in though the survey had no part of a building there.
+    pub(super) fn reclaim(&mut self, samples: &[u32], of: usize) {
+        if samples.is_empty() {
+            return;
+        }
+        if self.uncovered.is_empty() {
+            self.uncovered.resize(of.div_ceil(64), 0);
+        }
+        for &k in samples {
+            self.uncovered[k as usize / 64] |= 1 << (k % 64);
+        }
+    }
+
     pub(super) fn uncovered(&self, index: usize) -> bool {
         self.uncovered.get(index / 64).is_some_and(|word| word & (1 << (index % 64)) != 0)
     }

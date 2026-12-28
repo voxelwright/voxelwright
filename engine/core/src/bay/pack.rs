@@ -13,6 +13,11 @@ pub(super) const KERB_REACH: f32 = 18.0;
 pub(super) const MEASURED_ASPHALT: u8 = 9;
 /// Maximum reach (6.5 m) to strip continuous raster ROAD bleed past a surveyed kerb into an adjoining sidewalk.
 pub(super) const KERB_BLEED_REACH: f32 = 65.0;
+/// A kerb with no walk behind it: the stone's width, how far off its line the 50 cm samples of road and lot may be
+/// drawn (cells), and how many samples round one are read for it.
+pub(super) const LOT_KERB: f32 = 2.0;
+pub(super) const LOT_KERB_REACH: f32 = 9.0;
+pub(super) const LOT_KERB_SAMPLES: i32 = 2;
 /// Spatial bucket size for surveyed kerb segments: 512 cells (51.2 m) in a compact CSR grid.
 pub(super) const KERB_BUCKET_SHIFT: i32 = 9;
 pub(super) const KERB_POLY_CLOSED: u32 = 1 << 31;
@@ -2791,6 +2796,7 @@ pub(super) fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
         }
     }
     clean_sidewalks(&mut p);
+    settle_yards(&mut p);
     p.fit_segments();
     Some(p)
 }

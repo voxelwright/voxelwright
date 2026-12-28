@@ -6,7 +6,7 @@
 // Draws a synthetic sloping Bay scene with the real marcher (`page/march.ts`) and core (`core.wasm`):
 //   - A 20% sloping concrete lot (`0x0407`) beside a pavement slab (`0x0607`), with 10 cm raw terrace risers
 //     facing the camera (plus a rock strip): verifies zero dark risers, hit points within a few mm of the
-//     surveyed plane, and smooth slope normals.
+//     surveyed plane, smooth slope normals, and one pour of concrete with no 10 cm squares in it (#2580).
 //   - A 5-cell dug hole carved inside the sloping lot: verifies the hole floor stays unsmoothed while the
 //     surrounding rim stays smooth.
 //   - A 20 cm (2-cell) concrete stair flight on the same 20% slope: verifies treads and risers stay unchanged.
@@ -333,6 +333,26 @@ try {
       }
     }
 
+    // One pour of concrete: neither one flat tone nor a patchwork of 10 cm squares (#2580). Two points beside each other differ no more over the
+    // line between two cells than inside one.
+    const over = [], inside = []
+    {
+      const place = (x, y) => {
+        const at = y * stride4 + x * 4, w = lotOne.vis0[at + 3]
+        if (((w >>> 23) & 1) === 0 || (w & 0xffff) !== K_YARD) return null
+        const t = lotOne.vis1[at], rd = rayDir(VIEWS.lot, x, y), px = VIEWS.lot.eye[0] + rd[0] * t, pz = VIEWS.lot.eye[2] + rd[2] * t
+        if (px < 176 || px > 200 || pz < 154 || pz > 182) return null
+        const c = y * strideCol + x * 4
+        return { cell: `${Math.floor(px)},${Math.floor(pz)}`, luma: 0.2126 * f16ToF32(lotOne.color[c]) + 0.7152 * f16ToF32(lotOne.color[c + 1]) + 0.0722 * f16ToF32(lotOne.color[c + 2]) }
+      }
+      for (let y = 0; y < H; y++) for (let x = 0; x + 1 < W; x++) {
+        const a = place(x, y), b = place(x + 1, y)
+        if (a && b && a.luma + b.luma > 0) (a.cell === b.cell ? inside : over).push(2 * Math.abs(a.luma - b.luma) / (a.luma + b.luma))
+      }
+    }
+    const mean = (list) => list.reduce((sum, v) => sum + v, 0) / Math.max(list.length, 1)
+    const squares = { over: mean(over), inside: mean(inside), n: over.length }
+
     // 2. Dug hole inside sloping lot
     const holeOne = await draw(VIEWS.hole, false, false)
     await draw(away, true)
@@ -420,7 +440,7 @@ try {
     return {
       loadedPacks,
       errors,
-      lot: { lotPixels, pavePixels, lotRefined, lotRisers, lotMaxPlaneErr, lotMaxSlopeErr, maxDarkDip },
+      lot: { lotPixels, pavePixels, lotRefined, lotRisers, lotMaxPlaneErr, lotMaxSlopeErr, maxDarkDip, squares },
       hole: { holeFloorPixels, holeFloorRefined, holeFloorMaxErr, holeRimPixels, holeRimRefined },
       stairs: { stairPixels, stairRefined, stairTreads, stairRisers },
       passes: {
@@ -443,6 +463,9 @@ try {
     `sloping lot normal matches 20% grade (refined ${report.lot.lotRefined}, max slope err ${report.lot.lotMaxSlopeErr.toFixed(4)})`)
   check(report.lot.maxDarkDip < 0.12,
     `no dark riser bands across sloping lot (max dip ${(report.lot.maxDarkDip * 100).toFixed(1)}%)`)
+  const { squares } = report.lot
+  check(squares.n > 500 && squares.inside > 0.001 && squares.over < 1.5 * squares.inside,
+    `one pour of concrete, neither flat nor in 10 cm squares (neighbours differ by ${(100 * squares.over).toFixed(2)} % over a cell's edge, ${(100 * squares.inside).toFixed(2)} % inside one, ${squares.n} edges)`)
   check(report.hole.holeFloorPixels > 500 && report.hole.holeFloorRefined === 0 && report.hole.holeFloorMaxErr < 0.02,
     `dug hole floor unchanged (${report.hole.holeFloorPixels} px, refined ${report.hole.holeFloorRefined}, max err ${(report.hole.holeFloorMaxErr * 100).toFixed(2)} mm)`)
   check(report.hole.holeRimPixels > 200 && report.hole.holeRimRefined === report.hole.holeRimPixels,

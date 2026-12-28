@@ -11,7 +11,7 @@
 
 use super::vegetation;
 use super::{
-    BUILT, CANOPY, GRASS_HERE, NONE, PATCH, PAVEMENT, Pack, ROAD, STATE, TRUNK_PALM, TRUNK_PALM_FAN,
+    BUILT, CANOPY, NONE, PATCH, PAVEMENT, Pack, ROAD, STATE, TRUNK_PALM, TRUNK_PALM_FAN,
     TRUNK_PLANTED, TreeWhat, What, column_for_min_y, cos_sin_turns, foliage_tint, heroes_at,
     kind_at, lidar_pole, measured_foliage, palm_reach, pick, state_with_ref,
 };
@@ -746,8 +746,7 @@ fn may_hold_hedge(p: &Pack, x: i32, z: i32) -> bool {
 /// Whether no leaf mesh may reach over a column: road as drawn (surveyed kerbs included) or inside a building.
 fn hedge_keeps_off(packs: &[Pack], x: i32, z: i32) -> bool {
     let Some(p) = pick(packs, x, z, 1) else { return false };
-    let raw = p.cell(x, z).map_or(GRASS_HERE, |k| p.class[k]);
-    let sdf = if matches!(raw & 7, ROAD | PAVEMENT) {
+    let sdf = if p.cell(x, z).is_some_and(|here| p.kerb_settles(here)) {
         STATE.with(|st| state_with_ref(&st.kerbs, |kerbs| p.resolve_kerb_global(kerbs, x, z)))
     } else {
         None
@@ -1056,7 +1055,7 @@ pub fn told() -> *const i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bay::{Building, PatchIndex, hero, wall_lengths};
+    use crate::bay::{Building, GRASS_HERE, PatchIndex, hero, wall_lengths};
 
     fn make_pack(origin: [i32; 2], trunks: Vec<[i32; 4]>, canopy_top: Option<i16>) -> Pack {
         let gw = 32i32;

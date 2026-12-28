@@ -96,20 +96,23 @@ pub(super) fn fit(p: &mut Pack, k: &Kerbs) {
     super::walk_grade::fit(p, k);
 }
 
+/// How far from the kerb the front of a whole building is looked for, cells.
+const LOT_FRONT: i32 = 140;
+
 // The bake labels both bare lots and the private concrete up to the
 // foundation as YARD. Only the latter continues an existing sidewalk,
 // meets an actual wall and has room to carry that same grade. A strip
 // of garden, a separate lane, or an open plaza terminates the search.
-fn join_front(p: &Pack, fill: &mut Vec<(u32, u8)>, at: impl Fn(i32) -> (i32, i32)) {
+fn join_front(p: &Pack, fill: &mut Vec<(u32, u8)>, lots: &mut Vec<u32>, at: impl Fn(i32) -> (i32, i32)) {
     if p.buildings.is_empty() || p.pw == 0 {
         return;
     }
-    let mut cells = [0usize; 14];
+    let mut cells = [(0u32, 0u8); 24];
     let mut n = 0;
     let mut paved = 0;
     let mut street = 0;
     let mut last = 0;
-    for d in (5..=75).step_by(3) {
+    for d in (5..=LOT_FRONT).step_by(3) {
         let (x, z) = at(d);
         let Some(i) = p.cell(x, z) else { return };
         let c = p.class[i];
@@ -118,10 +121,22 @@ fn join_front(p: &Pack, fill: &mut Vec<(u32, u8)>, at: impl Fn(i32) -> (i32, i32
             last = d;
             continue;
         }
-        if c != YARD || paved < 3 || d - last > 42 {
+        if paved < 3 {
             return;
         }
-        if n > 0 && cells[n - 1] == i {
+        // A whole building stands back from the outline the survey had of it, and its own paving comes out to meet
+        // the walk. What the survey left bare between the two was a trench a cell deep along the shop fronts (#2580).
+        if n > 0 && (c & 7 == PAVEMENT && p.lot_edits.uncovered(i) || super::query::on_house_lot(x, z)) {
+            fill.extend_from_slice(&cells[..n]);
+            lots.extend(cells[..n].iter().map(|c| c.0));
+            return;
+        }
+        // A crown well overhead shades the ground and does not plant it.
+        let bare = c == YARD || c == (YARD | CANOPY) && i32::from(p.top[i]) - p.ground(x, z) >= 28;
+        if !bare {
+            return;
+        }
+        if n > 0 && cells[n - 1].0 == i as u32 {
             continue;
         }
         if n == 0 {
@@ -131,15 +146,16 @@ fn join_front(p: &Pack, fill: &mut Vec<(u32, u8)>, at: impl Fn(i32) -> (i32, i32
         if (p.ground(x, z) - street).abs() > 5 || n == cells.len() {
             return;
         }
-        cells[n] = i;
+        cells[n] = (i as u32, c);
         n += 1;
-        if p.top[i] == super::NONE {
+        if c != YARD || p.top[i] == super::NONE {
             continue;
         }
-        if p.outline_idx(x, z, false)
-            .is_some_and(|(_, q)| q.inside || q.far < 4.)
+        // A building of the survey stands on its outline: the walk goes on to it over no more than 4.2 m.
+        if d <= 75 && d - last <= 42 && cells[..n].iter().all(|c| c.1 == YARD)
+            && p.outline_idx(x, z, false).is_some_and(|(_, q)| q.inside || q.far < 4.)
         {
-            fill.extend(cells[..n].iter().map(|&k| (k as u32, YARD)));
+            fill.extend_from_slice(&cells[..n]);
         }
         return;
     }
@@ -270,6 +286,7 @@ fn repair(p: &mut Pack, k: &Kerbs) {
     };
     let mut banks = super::walk_banks::Banks::default();
     let mut fronts = Vec::new();
+    let mut lots = Vec::new();
     let wide = (p.gw - 1) * p.gstep;
     for id in k.nearby_ids(p.gx0, p.gz0, p.gx0 + wide, p.gz0 + wide) {
         let (poly, seg) = ((id >> 15) as usize, (id & 0x7fff) as usize);
@@ -347,7 +364,7 @@ fn repair(p: &mut Pack, k: &Kerbs) {
             };
             let first = along(4);
             if first & (7 | STEPS) == PAVEMENT {
-                join_front(p, &mut fronts, at);
+                join_front(p, &mut fronts, &mut lots, at);
                 if width == 0 {
                     banks.unmeasured(p, k, &e, at);
                 }
@@ -572,6 +589,8 @@ fn repair(p: &mut Pack, k: &Kerbs) {
         }
     }
 
+    // (Its own paving goes down to a door below the street, and this with it.)
+    p.lot_edits.reclaim(&lots, p.class.len());
     finish_fronts(p, &fronts);
     banks.finish(p, k);
 }

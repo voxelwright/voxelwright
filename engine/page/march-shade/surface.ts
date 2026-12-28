@@ -123,6 +123,8 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
     // climbed a cell. Keep the material tint and get wear from continuous XZ.
     let tint = (paintKind >> 8u) & 255u;
     albedo = select(select(m.colour, looks.palette[tint].rgb, tint != 0u), select(pagedSurf.albedo, albedo, dirMipUsed), pagedSurf.valid);
+  } else if (HAS_ROAD && stuff == 7u && !bridgeDeck && n.y > 0.5 && (paintKind & 0xb0u) == 0u && !FAST_SHADE && refinedRoad(v0Center.w, roadMeta)) {
+    albedo = groundPour(paintBase(paintKind), ro, rd, hit.t);
   } else if (bridgeDeck) {
     albedo = paintBase(paintKind);
   } else if (pagedSurf.valid) {

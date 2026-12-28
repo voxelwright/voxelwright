@@ -58,6 +58,24 @@ fn walkGutter(p: vec3f, rd: vec3f, dist: f32, n: vec3f) -> Gutter {
                 vec2f(rise, occluded) * mask);
 }
 
+// Concrete ground with no kerb to lay flags from: a plaza, a parking lot, the back of a wide walk. One pour, told by
+// place and not by cell: painted a cell at a time it was a patchwork of 10 cm squares wherever the fitted top lay on
+// a whole cell, and one flat tone where it lay on a quarter cell (#2580).
+fn groundPour(plain: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32) -> vec3f {
+  let t = distanceToHit / ROAD_UNIT;
+  let p = eye.xz / ROAD_UNIT + rd.xz * t;
+  let at = vec2i(i32(g.fog.w), i32(g.fogTint.a)) / i32(ROAD_UNIT) + vec2i(floor(p));
+  let fr = fract(p);
+  let foot = max(g.pixel * t, 0.009) / max(abs(rd.y), 0.05);
+  let shade = markField(at, fr, 6u) - 0.5;
+  let wash = (markField(at, fr, 4u) - 0.5) * (1.0 - smoothstep(6.0, 16.0, foot));
+  let bloom = (markField(at, fr, 2u) - 0.5) * (1.0 - smoothstep(1.5, 4.0, foot));
+  let grit = (markField(at, fr, 0u) - 0.5) * (1.0 - smoothstep(0.25, 0.85, foot));
+  let stone = asphStone(((at & vec2i(2047)) * 2 + vec2i(fr * 2.0)) & vec2i(2047), fract(fr * 2.0));
+  let pebble = stone.z * (stone.w - 0.5) * (1.0 - smoothstep(0.016, 0.058, foot));
+  return plain * (1.0 + 0.10 * shade + 0.12 * wash + 0.10 * bloom + 0.10 * grit + 0.17 * pebble);
+}
+
 fn sidewalkLook(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, normal: vec3f, grade: f32, fast: bool) -> WalkSurface {
   let bare = WalkSurface(col, normal, normal, -1.0, 0.0);
   let t = distanceToHit / ROAD_UNIT;

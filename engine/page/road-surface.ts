@@ -146,6 +146,16 @@ fn roadRaw(column: vec2i, grid: vec2i, a: vec3f, b: vec3f, c: vec3f) -> f32 {
 fn roadOriginal(column: vec2i, grid: vec2i, a: vec3f, b: vec3f, c: vec3f) -> i32 {
   return i32(floor(roadRaw(column, grid, a, b, c) + 0.5001)) - 1;
 }
+// The same for a column up to two knots from knot \`i\`, which lies at \`grid\`.
+fn roadOriginalFar(column: vec2i, grid: vec2i, i: i32) -> i32 {
+  let v = vec2f(column - grid) * 0.1;
+  let q = vec2i(floor(v));
+  let f = v - vec2f(q);
+  let j = i + q.y * ${ROAD_SIDE} + q.x;
+  let low = mix(roadField[j], roadField[j + 1], f.x);
+  let high = mix(roadField[j + ${ROAD_SIDE}], roadField[j + ${ROAD_SIDE + 1}], f.x);
+  return i32(floor(mix(low, high, f.y) + 0.5001)) - 1;
+}
 
 fn roadGrade(i: i32, f: vec2f) -> vec3f {
   let j = i + ${ROAD_SIDE * ROAD_SIDE};
@@ -309,7 +319,15 @@ fn roadHit(rd: vec3f, t: f32, fineCell: vec3i, face: u32, kind: u32) -> vec3f {
         // Accept only the surveyed ground course (or a 2.5 cm grade cap sitting within 3.5 cm of rawHere,
         // never a raised bench/cut lip at original + 1).
         let course = cell.y == original || (cell.y == original + 1 && fine && topRel - rawHere <= 0.35);
-        if (course) {
+        // Ground that comes up to a walk beside it (\`verge\` in the core) goes up by 2.5 cm at a time, over the course. It is
+        // drawn where it lies and lit as the slope it is: by the risers' own light it was a band of dark dashes.
+        var verge = false;
+        if (!course && cell.y == original + 1 && topRel - rawHere <= 1.3) {
+          let before = anchor + vec2i(floor(p.xz - rd.xz * 0.02));
+          let beside = roadKind(vec3i(before.x, cell.y, before.y) * i32(ROAD_UNIT));
+          verge = face == 3u || (fine && topRel - rawHere <= 0.6) || ((beside & 64u) != 0u && hardGroundKind(beside));
+        }
+        if (course || verge) {
           var openTop = true;
           if (face != 3u || fine) {
             let above = roadKind(vec3i(cell.x, cell.y + 1, cell.z) * i32(ROAD_UNIT));
@@ -326,7 +344,12 @@ fn roadHit(rd: vec3f, t: f32, fineCell: vec3i, face: u32, kind: u32) -> vec3f {
             let error = h - topRel;
             let toward = dot(slope, rd.xz) - rd.y;
             let g2 = dot(slope, slope);
-            if (abs(h - f32(original + 1)) <= 1.0 && abs(error) <= 1.5 && toward > 0.035 && g2 < 0.26) {
+            if (verge) {
+              if (toward > 0.035 && g2 < select(0.01, 0.26, fine)) {
+                hitGround = true;
+                out = vec3f(t, roadSlope(slope), 0.0);
+              }
+            } else if (abs(h - f32(original + 1)) <= 1.0 && abs(error) <= 1.5 && toward > 0.035 && g2 < 0.26) {
               // Leave 20 cm (2-cell) stair flights alone: on any slope > 10%, a whole-cell
               // concrete/stone tread has a sibling step standing 1 whole cell above the survey.
               var stair = false;
@@ -341,7 +364,9 @@ fn roadHit(rd: vec3f, t: f32, fineCell: vec3i, face: u32, kind: u32) -> vec3f {
                 }
                 if (all(abs(stepXZ) <= vec2i(10))) {
                   let probeXZ = cell.xz + stepXZ;
-                  let probeY = i32(floor(rawHere + dot(slope, vec2f(stepXZ)) + 0.5001)) - 1;
+                  // (By the survey there, not by going on up this grade: at the end of a ramp a metre long that put the
+                  // whole cells beside it a step over the ground, and squares of it stayed as they were.)
+                  let probeY = roadOriginalFar(probeXZ, grid, i);
                   if (roadKind(vec3i(probeXZ.x, probeY + 1, probeXZ.y) * i32(ROAD_UNIT)) == kind) {
                     stair = roadKind(vec3i(probeXZ.x, probeY + 2, probeXZ.y) * i32(ROAD_UNIT)) == 0u;
                   }

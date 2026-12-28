@@ -1045,7 +1045,7 @@ mod tests {
             };
             raw.extend(std::iter::repeat_n(cls, tw as usize));
         }
-        raw.extend(std::iter::repeat_n(kinds::grey(3), (tw * tw) as usize));
+        raw.extend(std::iter::repeat_n(kinds::grey(8), (tw * tw) as usize));
         STATE.with(|s| state_with_mut(&s.room, |b| *b = raw));
         assert_eq!(load(), 1);
 
@@ -1070,7 +1070,7 @@ mod tests {
             })
         };
 
-        let yard_kind = kinds::kind(kinds::CONCRETE, kinds::grey(3));
+        let yard_kind = kinds::kind(kinds::CONCRETE, kinds::grey(8));
         for x in 120..220 {
             let z = 190; // j = 38: YARD band, well behind pavement
             let y = ground(x, z);

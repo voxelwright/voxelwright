@@ -1,3 +1,4 @@
+mod lot_ground;
 mod door_trim;
 mod occupied;
 mod crowns;
@@ -2715,8 +2716,9 @@ fn opposite_roads_on_a_steep_planted_median_keep_their_own_kerbs() {
     for z in 99..=135 {
         let c = match z {
             99 | 135 => ROAD,
-            100..=102 | 132..=134 => PAVEMENT,
-            109..=125 => GRASS_HERE,
+            // A walk is surveyed behind the lower kerb. The upper one is a 20 cm stone with the planting right behind it.
+            100..=102 | 133..=134 => PAVEMENT,
+            109..=125 | 131..=132 => GRASS_HERE,
             _ => continue,
         };
         assert_eq!(class(z), c, "median at {z}");

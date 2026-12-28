@@ -837,6 +837,7 @@ let checks = [
   ['wand-look', 'node', ['test/wand-look.mjs'], false, here, { noCore: true }],
   ['regrow-and-warm', 'node', ['../games/voxels-world/test/regrow-and-warm.mjs'], false, here],
   ['gi', 'node', ['test/gi.mjs'], true, here, { noCore: true }],
+  ['gi-ground', 'node', ['test/gi-ground.mjs'], true],
   ['gi-mass', 'node', ['test/gi-mass.mjs'], true, here, { noCore: true }],
   ['gi-pane', 'node', ['test/gi-pane.mjs'], false, here, { noCore: true }],
   ['gi-stall', 'node', ['test/gi-stall.mjs'], true],
