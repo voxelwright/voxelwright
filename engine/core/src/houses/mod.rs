@@ -1320,11 +1320,21 @@ impl House {
                 if solid.flags & bit == 0 || solid.form >= WITHIN || crate::kinds::material(solid.kind) != crate::kinds::GLASS { continue }
                 let (from, to) = solid.reach();
                 if la + half < from[0] as f32 || la - half > to[0] as f32 || lo + half < from[2] as f32 || lo - half > to[2] as f32 { continue }
+                // Whether one of its row stands before the middle of the cell, and not the gap between two.
+                let step = i32::from(solid.step[0]) as f32;
+                let nth = if solid.count > 1 && step > 0.0 { ((la - from[0] as f32) / step).floor().clamp(0.0, f32::from(solid.count - 1)) } else { 0.0 };
+                let before = (0.0..f32::from(solid.hi[0] - solid.lo[0])).contains(&(la - from[0] as f32 - nth * step));
                 for floor in 0..i32::from(p.up.max(1)) {
                     let up = p.at[1] as f32 / PLACED + (floor * i32::from(p.rise)) as f32 - foot;
-                    let rows = ((from[1] as f32 + up) / whole).floor().max(0.0) as usize..((to[1] as f32 + up) / whole).ceil().clamp(0.0, 64.0) as usize;
-                    if let Some(rows) = out.get_mut(rows) {
-                        rows.fill(Some((if solid.flags & ROOMLIT != 0 || self.board == 0 { self.glass } else { self.board }, [-n, c])));
+                    let [low, high] = [from[1], to[1]].map(|y| (y as f32 + up) / whole);
+                    let told = (if solid.flags & ROOMLIT != 0 || self.board == 0 { self.glass } else { self.board }, [-n, c]);
+                    // A cell has the coat of the pane at its middle. One that only comes into it tells it where nothing else does:
+                    // in cells of 80 cm the windows took the darker field over each floor, and a tower was one blank sheet.
+                    for row in low.floor().max(0.0) as usize..high.ceil().clamp(0.0, 64.0) as usize {
+                        let mid = row as f32 + 0.5;
+                        if out[row].is_none() || (before && low <= mid && mid < high) {
+                            out[row] = Some(told);
+                        }
                     }
                 }
             }

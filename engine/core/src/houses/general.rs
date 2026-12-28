@@ -1226,6 +1226,14 @@ fn far_bays(b: &mut Builder, d: &Design, g: &Grid, m: i16, n: i16, h: i16, lit: 
                 b.put(pane);
             }
         }
+        // A skin of glass has its uprights too, too thin to be metal from there: a line of the darker glass that is over the floors,
+        // to each bay or as many as are not a comb.
+        if post == 0 && lit != 0 && g.panel.is_some_and(|(k, _)| k == PANE) {
+            let every = (c * 7 + m - 1) / m;
+            if n > every {
+                b.put(Solid::new(PANE, [-c / 2, c / 2], [0, h], [-2, glass_deep(d, level)]).seen(bit).row(n / every + 1, m * every, 0));
+            }
+        }
         if let Some((high, out, k)) = g.band && at_least(high, c) > 0 {
             b.put(Solid::new(k, [0, n * m], [-at_least(high, c), 0], [-out, c * 3 / 2]).seen(bit));
         }

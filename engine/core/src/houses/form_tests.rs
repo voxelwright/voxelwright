@@ -548,3 +548,37 @@ fn an_outline_too_thin_to_stand_in_is_a_wall() {
         }
     }
 }
+
+/// In cells of 80 cm a window took the coat of every cell it came into, the darker field over each floor with them, and a
+/// tower of glass was one blank sheet from 115 m. Each storey shows its band of darker glass in cells of every size.
+#[test]
+fn a_skin_of_glass_shows_its_storeys_from_afar() {
+    for variant in 1..4u8 {
+        let site = tower(HouseStyle::GlassCurtain, variant);
+        let h = make(&site);
+        assert_ne!(h.glass, h.board);
+        for s in [0.2f32, 0.4, 0.8, 1.6] {
+            let mut uprights = 0;
+            let across = (900.0 / (s * Q)) as i32;
+            let n = ((18.0 / s) as usize).min(64);
+            let mut bands = Vec::new();
+            for i in 0..across {
+                let mut rows = [None; 64];
+                h.coats(((300.0 / Q + i as f32 * s) + h.origin[0], 0.5 * s + h.origin[1]), 12.0, s, &mut rows);
+                let dark: Vec<bool> = rows[..n].iter().map(|r| r.is_some_and(|(c, _)| c == h.board)).collect();
+                if dark.iter().all(|&d| d) {
+                    uprights += 1;
+                } else {
+                    bands.push((1..dark.len()).filter(|&k| dark[k] && !dark[k - 1]).count());
+                }
+            }
+            // (Storeys are 4 m here: a band to each, less one that the span may begin in.)
+            let want = ((n as f32 * s) / 4.0) as usize - 1;
+            assert!(bands.iter().all(|&b| b >= want), "variant {variant} in cells of {s}: {bands:?} bands where {want} storeys are");
+            assert!(uprights * 3 <= across, "variant {variant} in cells of {s}: {uprights} of {across} columns are uprights");
+            if s == 0.4 || s == 0.8 {
+                assert!(uprights > 0 || variant == 3, "variant {variant} in cells of {s} has no uprights");
+            }
+        }
+    }
+}
