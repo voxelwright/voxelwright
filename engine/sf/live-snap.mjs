@@ -21,7 +21,7 @@
 //        --dist engine/dist-sf --houses ~/.village/ws4/houses/clay_powell_v5.json \
 //        [--far ~/.village/ws4/towers-clean/far-city] \
 //        [--traits ~/.village/ws4/traits/sf_city_calibrated_v1.arc1] \
-//        --shots shots.json --out /tmp/snaps [--width 1600] [--height 900] [--quality high] [--hour 11]
+//        --shots shots.json --out /tmp/snaps [--width 1600] [--height 900] [--quality high] [--hour 11] [--query farreach=0]
 //
 // Shot JSON schema (array of shots or `{ shots: [...] }`):
 //   {
@@ -73,6 +73,8 @@ function buildBootUrl(baseUrl, { quality = 'high', hour = 11, rain = 0, at = nul
   if (!u.searchParams.has('rain')) u.searchParams.set('rain', String(rain))
   if (at && !u.searchParams.has('at')) u.searchParams.set('at', at)
   if (look && !u.searchParams.has('look')) u.searchParams.set('look', look)
+  // (`--query farreach=0`: any of the page's own switches, over what is set here.)
+  for (const [k, v] of new URLSearchParams(arg('query', ''))) u.searchParams.set(k, v)
   if (packs !== null && !u.searchParams.has('packs')) u.searchParams.set('packs', String(packs))
   return u.toString()
 }
