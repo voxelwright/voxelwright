@@ -129,7 +129,8 @@ fn a_setback_clears_the_coarse_roof_above_a_paved_sample() {
             assert_eq!(load_sections(&[section]), 0);
             STATE.with(|s| state_with_ref(&s.packs, |packs| {
                 let c = column(packs, 128, 96, 16);
-                let own = state_with_ref(&s.heroes, |h| owned_column(packs, &[0], h, &[], &[], &[], &[], false, 128, 96, 16, 0));
+                let heroes_snap = super::all_heroes_snapshot();
+                let own = owned_column(packs, &[0], &heroes_snap, &[], &[], &[], &[], false, 128, 96, 16, 0);
                 assert_eq!(matches!(c.what, What::Mass(..)), !placed, "coarse pavement in the setback");
                 assert_eq!(matches!(own.what, OwnedWhat::Mass(..)), !placed, "owned coarse pavement in the setback");
                 if placed {
@@ -600,10 +601,11 @@ fn adjoining_houses_keep_shop_and_wing_indices_in_file_order() {
         assert_eq!(crate::whole_house(i, 7), 0.0, "it brings its own shop, or none");
     }
     assert!(crate::whole_house(3, 0).is_nan());
-    STATE.with(|s| {
-        let indices: Vec<_> = s.heroes.borrow().iter().map(|h| h.sort - landmarks::HOUSES).collect();
-        assert_eq!(indices, [1, 0, 2]);
-    });
+    let indices: Vec<_> = super::all_heroes_snapshot()
+        .iter()
+        .map(|h| h.sort - landmarks::HOUSES)
+        .collect();
+    assert_eq!(indices, [1, 0, 2]);
     reset();
     fittings::clear();
 }

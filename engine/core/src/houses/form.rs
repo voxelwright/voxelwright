@@ -328,6 +328,228 @@ pub fn decode_prefix(bytes: &[u8]) -> Option<(Vec<(usize, Form)>, &[u8])> {
     Some((forms, rest))
 }
 
+/// Validates an `HSV1` section in place without decoding `Form`/`Ring` allocations, returning
+/// sorted `(house_idx, byte_offset_from_section_start)` pairs, total section byte length, and trailing bytes.
+pub(crate) fn validate_and_index(bytes: &[u8]) -> Option<(Vec<(u32, u32)>, usize, &[u8])> {
+    let base = bytes.as_ptr() as usize;
+    let mut rest = bytes.strip_prefix(b"HSV1")?;
+    let n = u32::from_le_bytes(take(&mut rest)?) as usize;
+    if n > super::record::MAX_HOUSES {
+        return None;
+    }
+    let mut index = Vec::with_capacity(n.min(rest.len() / 16));
+    let mut prev_house: Option<u32> = None;
+    for _ in 0..n {
+        let off = (rest.as_ptr() as usize) - base;
+        let off_u32 = u32::try_from(off).ok()?;
+        let house = u32::from_le_bytes(take(&mut rest)?);
+        if prev_house.is_some_and(|last| last >= house) {
+            return None;
+        }
+        prev_house = Some(house);
+        // storeys, storey, street, bay (8 bytes)
+        let _look_u16: [u8; 8] = take(&mut rest)?;
+        let [glass, frame, accent, _variant, rings, volumes] = take(&mut rest)?;
+        if rings == 0
+            || volumes == 0
+            || usize::from(volumes) > MOST_VOLUMES
+            || glass > super::record::MAX_WALL_CI
+            || frame > super::record::MAX_WALL_CI
+            || accent > super::record::MAX_WALL_CI
+        {
+            return None;
+        }
+        for _ in 0..rings {
+            let [loops] = take(&mut rest)?;
+            if loops == 0 {
+                return None;
+            }
+            let mut total_corners = 0usize;
+            for loop_idx in 0..loops {
+                let [corners] = take(&mut rest)?;
+                let c_n = usize::from(corners);
+                if c_n < 3 {
+                    return None;
+                }
+                total_corners += c_n;
+                if total_corners > MOST_CORNERS {
+                    return None;
+                }
+                let byte_len = c_n * 8;
+                let (raw_corners, next) = rest.split_at_checked(byte_len)?;
+                rest = next;
+                let mut area: i64 = 0;
+                let corner_at = |ci: usize| -> [i16; 2] {
+                    let o = ci * 8;
+                    [
+                        i16::from_le_bytes([raw_corners[o], raw_corners[o + 1]]),
+                        i16::from_le_bytes([raw_corners[o + 2], raw_corners[o + 3]]),
+                    ]
+                };
+                let first = corner_at(0);
+                let mut prev = first;
+                for ci in 1..c_n {
+                    let cur = corner_at(ci);
+                    if prev == cur {
+                        return None;
+                    }
+                    area += i64::from(prev[0]) * i64::from(cur[1]) - i64::from(cur[0]) * i64::from(prev[1]);
+                    prev = cur;
+                }
+                if prev == first {
+                    return None;
+                }
+                area += i64::from(prev[0]) * i64::from(first[1]) - i64::from(first[0]) * i64::from(prev[1]);
+                if area == 0 || (area > 0) != (loop_idx == 0) {
+                    return None;
+                }
+            }
+        }
+        let mut any_rooms = false;
+        for _ in 0..volumes {
+            let [ring, usage] = take(&mut rest)?;
+            let top = i16::from_le_bytes(take(&mut rest)?);
+            if usage > 2 || ring >= rings || !(10..=8000).contains(&top) {
+                return None;
+            }
+            if usage == 0 {
+                any_rooms = true;
+            }
+        }
+        if !any_rooms {
+            return None;
+        }
+        index.push((house, off_u32));
+    }
+    let section_len = bytes.len() - rest.len();
+    Some((index, section_len, rest))
+}
+
+/// Decodes one `Form` from its validated byte offset inside an `HSV1` section.
+pub(crate) fn decode_at(hsv_section: &[u8], off: u32) -> Option<(usize, Form)> {
+    let mut slice = hsv_section.get(off as usize..)?;
+    Form::read(&mut slice)
+}
+
+/// Scans all corners of all rings of the form at `off` without allocating, returning `([min_a, min_o], [max_a, max_o])`.
+pub(crate) fn raw_bounds(hsv_section: &[u8], off: u32) -> Option<([i16; 2], [i16; 2])> {
+    let mut rest = hsv_section.get(off as usize..)?;
+    // house (4) + 4*u16 (8) + glass,frame,accent,variant (4) = 16 bytes
+    let _head: [u8; 16] = take(&mut rest)?;
+    let [rings, _volumes] = take(&mut rest)?;
+    let (mut lo, mut hi) = ([i16::MAX; 2], [i16::MIN; 2]);
+    for _ in 0..rings {
+        let [loops] = take(&mut rest)?;
+        for _ in 0..loops {
+            let [corners] = take(&mut rest)?;
+            let byte_len = usize::from(corners) * 8;
+            let (raw, next) = rest.split_at_checked(byte_len)?;
+            rest = next;
+            for c in raw.as_chunks::<8>().0 {
+                let a = i16::from_le_bytes([c[0], c[1]]);
+                let o = i16::from_le_bytes([c[2], c[3]]);
+                lo[0] = lo[0].min(a);
+                lo[1] = lo[1].min(o);
+                hi[0] = hi[0].max(a);
+                hi[1] = hi[1].max(o);
+            }
+        }
+    }
+    Some((lo, hi))
+}
+
+/// Evaluates `Ring::deep(a, o)` directly on ring 0's raw bytes at `off` with zero allocations.
+pub(crate) fn raw_deep_ring0(hsv_section: &[u8], off: u32, a: f32, o: f32) -> Option<f32> {
+    let mut rest = hsv_section.get(off as usize..)?;
+    let _head: [u8; 16] = take(&mut rest)?;
+    let [rings, _volumes] = take(&mut rest)?;
+    if rings == 0 {
+        return None;
+    }
+    let [loops] = take(&mut rest)?;
+    let mut near = f32::INFINITY;
+    let mut within = false;
+    for _ in 0..loops {
+        let [corners] = take(&mut rest)?;
+        let c_n = usize::from(corners);
+        let (raw, next) = rest.split_at_checked(c_n * 8)?;
+        rest = next;
+        let corner_f = |ci: usize| -> (f32, f32) {
+            let k = ci * 8;
+            (
+                f32::from(i16::from_le_bytes([raw[k], raw[k + 1]])),
+                f32::from(i16::from_le_bytes([raw[k + 2], raw[k + 3]])),
+            )
+        };
+        let (fa, fo) = corner_f(0);
+        let (mut a0, mut o0) = (fa, fo);
+        for ci in 1..=c_n {
+            let (a1, o1) = if ci < c_n { corner_f(ci) } else { (fa, fo) };
+            let (da, d_o) = (a1 - a0, o1 - o0);
+            let over = 1.0 / (da * da + d_o * d_o);
+            let t = (((a - a0) * da + (o - o0) * d_o) * over).clamp(0.0, 1.0);
+            near = near.min((a - a0 - da * t).powi(2) + (o - o0 - d_o * t).powi(2));
+            if (o0 > o) != (o1 > o) && a < a0 + da * (o - o0) / d_o {
+                within = !within;
+            }
+            a0 = a1;
+            o0 = o1;
+        }
+    }
+    Some(if within { near.sqrt() } else { -near.sqrt() })
+}
+
+/// Emits `Site::lot_lines` for ring 0 directly into `out` from raw `HSV1` bytes (zero `Form`/`Vec` allocs).
+pub(crate) fn raw_ring0_lot_lines_into(
+    hsv_section: &[u8],
+    offset: u32,
+    corner: [i32; 2],
+    turn: i32,
+    out: &mut Vec<super::record::LotLine>,
+) -> bool {
+    let Some(mut rest) = hsv_section.get(offset as usize..) else { return false };
+    let Some(_head) = take::<16>(&mut rest) else { return false };
+    let Some([rings, _volumes]) = take::<2>(&mut rest) else { return false };
+    if rings == 0 {
+        return false;
+    }
+    let Some([loops]) = take::<1>(&mut rest) else { return false };
+    let (s, c) = (turn as f32 * 1e-6).sin_cos();
+    let (along, back) = ([c, s], [-s, c]);
+    let at = |a: f32, o: f32| [0, 1].map(|i| corner[i] as f32 * 0.1 + along[i] * a + back[i] * o);
+    let turned = |v: [f32; 2]| [0, 1].map(|i| along[i] * v[0] + back[i] * v[1]);
+    out.clear();
+    for _ in 0..loops {
+        let Some([corners]) = take::<1>(&mut rest) else { out.clear(); return false };
+        let c_n = usize::from(corners);
+        let Some((raw, next)) = rest.split_at_checked(c_n * 8) else { out.clear(); return false };
+        rest = next;
+        out.reserve(c_n);
+        let pt = |ci: usize| -> ([f32; 2], bool) {
+            let k = ci * 8;
+            let a = f32::from(i16::from_le_bytes([raw[k], raw[k + 1]]));
+            let o = f32::from(i16::from_le_bytes([raw[k + 2], raw[k + 3]]));
+            let wall = u16::from_le_bytes([raw[k + 6], raw[k + 7]]);
+            ([a, o], wall >> 15 != 0)
+        };
+        for i in 0..c_n {
+            let ([a, o], street) = pt(i);
+            let ([b, e], _) = pt((i + 1) % c_n);
+            let long = (b - a).hypot(e - o);
+            let own = [(b - a) / long, (e - o) / long];
+            let inward = [-own[1], own[0]];
+            out.push(super::record::LotLine {
+                from: at(a * 0.25, o * 0.25),
+                way: turned(own),
+                inward: turned(inward),
+                long: long * 0.25,
+                street,
+            });
+        }
+    }
+    true
+}
+
 pub fn encode<'a>(forms: impl Iterator<Item = (u32, &'a Form)>) -> Vec<u8> {
     let told: Vec<Vec<u8>> = forms.map(|(house, form)| form.encode(house)).collect();
     let mut out = b"HSV1".to_vec();

@@ -622,32 +622,11 @@ pub fn hero(sort: u32, x: i32, z: i32, foot: i32, turn: i32) -> i32 {
     1
 }
 
-/// Batch-registers hero placements (e.g. from `load_rules`) with a single coarse-roof refresh and epoch bump.
-pub(super) fn push_heroes_batch(items: impl IntoIterator<Item = (u32, [i32; 2], i32, i32)>) {
-    let iter = items.into_iter();
-    let (lower, _) = iter.size_hint();
-    let mut added = false;
-    STATE.with(|st| {
-        let mut heroes = st.heroes.borrow_mut();
-        heroes.reserve(lower);
-        for (sort, [x, z], foot, turn) in iter {
-            if let Some(h) = make_hero(sort, x, z, foot, turn) {
-                heroes.push(h);
-                added = true;
-            }
-        }
-        if added {
-            st.bump_hero_epoch();
-        }
-    });
-    if added {
-        envelope::refresh_coarse();
-        bump_gen();
-    }
-}
-
 /// Where a landmark stands: its foot in the world (x, y, z: cells) and how its `u` is turned from east to south, radians.
 pub fn stand(sort: u32) -> Option<[f64; 4]> {
+    if sort >= landmarks::HOUSES && STATE.with(|st| st.house_heroes_implicit.get()) {
+        return landmarks::house_stand(sort);
+    }
     with_hero_index(|all, idx| {
         let h = if sort >= landmarks::HOUSES {
             all.get(idx.house_hero_index(sort)?)?
@@ -1153,7 +1132,11 @@ pub fn load() -> i32 {
         }));
     }
     let Some(mut pack) = pack else { return -1 };
-    let lots = house_lot_lines_for_pack(&pack);
+    let lots = if pack.is_coarse() {
+        Vec::new()
+    } else {
+        house_lot_lines_for_pack(&pack)
+    };
     pack.apply_placement(&lots);
     let (held, is_fine) = STATE.with(|st| state_with_mut(&st.packs, |p| {
         // Replace any existing pack covering the exact same `(gx0, gz0, gstep)` so overlapping fetches can never duplicate it (#255).
@@ -1213,11 +1196,12 @@ impl Pack {
                 gone.push(i);
             }
         }
-        self.line_up(lots);
-        for i in gone {
-            self.clear_outline(i, lots);
+        self.apply_fine_lots(lots, &gone);
+        if self.is_coarse() && lots.is_empty() {
+            self.clear_coarse_from_index();
+        } else {
+            self.clear_coarse(lots);
         }
-        self.clear_coarse(lots);
         // Unlike a vacant lot, a reconstructed building still bounds the sidewalk.
         // Keep its row in the spatial index for kerb projections, but suppress its
         // generated facade, props and rooms on every tile that carries the row.
