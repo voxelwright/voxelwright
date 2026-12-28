@@ -842,6 +842,15 @@ impl FittingsStore {
         }
     }
 
+    fn x_index(&self) -> (&[usize], i32) {
+        let (indices, reach) = self.by_x.get_or_init(|| {
+            let mut indices: Vec<_> = (0..self.entries.len()).collect();
+            indices.sort_unstable_by_key(|&i| self.entries[i].pos32[0]);
+            (indices, self.entries.iter().map(PlacedFitting::reach).max().unwrap_or(0))
+        });
+        (indices.as_slice(), *reach)
+    }
+
     /// Queries fittings whose world `(x, z)` falls in `[x, x + size) × [z, z + size)` (cells),
     /// packs them in deterministic ID order into `self.told` (`FITTING_STRIDE = 16` words each)
     /// and `self.text` (UTF-8 byte pool), and returns the record count.
@@ -857,14 +866,15 @@ impl FittingsStore {
         let x1 = x0 + span;
         let z1 = z0 + span;
 
-        let mut matched: Vec<usize> = self
-            .entries
+        let (indices, _) = self.x_index();
+        let lo = indices.partition_point(|&i| i64::from(self.entries[i].pos32[0]) < x0);
+        let hi = lo + indices[lo..].partition_point(|&i| i64::from(self.entries[i].pos32[0]) < x1);
+        let mut matched: Vec<usize> = indices[lo..hi]
             .iter()
-            .enumerate()
-            .filter_map(|(idx, f)| {
-                let px = i64::from(f.pos32[0]);
-                let pz = i64::from(f.pos32[2]);
-                (px >= x0 && px < x1 && pz >= z0 && pz < z1).then_some(idx)
+            .copied()
+            .filter(|&idx| {
+                let pz = i64::from(self.entries[idx].pos32[2]);
+                pz >= z0 && pz < z1
             })
             .collect();
         matched.sort_unstable_by_key(|&idx| self.entries[idx].id);
@@ -974,13 +984,9 @@ pub(crate) fn standing(span: Option<[i32; 2]>, mut near: impl FnMut(&PlacedFitti
             if !f.fallen && f.sort != Sort::Plant && near(f) { found.push(f.clone()); }
         };
         if let Some([lo, hi]) = span {
-            let (indices, reach) = s.by_x.get_or_init(|| {
-                let mut indices: Vec<_> = (0..s.len()).collect();
-                indices.sort_unstable_by_key(|&i| s.entries[i].pos32[0]);
-                (indices, s.entries.iter().map(PlacedFitting::reach).max().unwrap_or(0))
-            });
+            let (indices, reach) = s.x_index();
             let start = |x| indices.partition_point(|&i| s.entries[i].pos32[0].div_euclid(POS_SCALE) < x);
-            for &i in &indices[start(lo.saturating_sub(*reach))..start(hi.saturating_add(*reach))] {
+            for &i in &indices[start(lo.saturating_sub(reach))..start(hi.saturating_add(reach))] {
                 visit(&s.entries[i]);
             }
         } else {
@@ -1076,6 +1082,16 @@ pub fn text_ptr() -> *const u8 {
 /// Byte length of the pooled UTF-8 sign text buffer for the last `tell()` call.
 pub fn text_len() -> usize {
     STORE.with_borrow(FittingsStore::text_len)
+}
+
+#[cfg(test)]
+pub(crate) fn registered_count() -> usize {
+    STORE.with_borrow(FittingsStore::len)
+}
+
+#[cfg(test)]
+pub(crate) fn has_x_index() -> bool {
+    STORE.with_borrow(|s| s.by_x.get().is_some())
 }
 
 #[cfg(test)]

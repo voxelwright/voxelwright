@@ -1708,11 +1708,27 @@ fn remove_fittings(spans: Vec<(u64, u32)>) {
 }
 
 #[inline]
-fn with_house<R>(id: u32, f: impl FnOnce(&House) -> R) -> Option<R> {
-    let (res, new_fittings) = REGISTRY.with(|r| r.borrow_mut().houses.with_house(id, f))?;
-    if !new_fittings.is_empty() {
-        register_fittings(new_fittings);
+fn sync_house_fittings(
+    unloaded: Vec<(u64, u32)>,
+    added: Vec<(crate::fittings::FittingKey, crate::fittings::PlacedFitting)>,
+) {
+    if !unloaded.is_empty() {
+        remove_fittings(unloaded);
     }
+    if !added.is_empty() {
+        register_fittings(added);
+    }
+}
+
+#[inline]
+fn with_house<R>(id: u32, f: impl FnOnce(&House) -> R) -> Option<R> {
+    let (res, unloaded, new_fittings) = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let (res, added) = reg.houses.with_house(id, f)?;
+        let unloaded = reg.houses.take_unloaded_fittings();
+        Some((res, unloaded, added))
+    })?;
+    sync_house_fittings(unloaded, new_fittings);
     Some(res)
 }
 
@@ -1823,7 +1839,14 @@ pub fn house_lot_sig() -> u64 {
 }
 
 pub fn set_house_budget(bytes: usize) {
-    REGISTRY.with(|r| r.borrow_mut().houses.set_budget(bytes));
+    let unloaded = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        reg.houses.set_budget(bytes);
+        reg.houses.take_unloaded_fittings()
+    });
+    if !unloaded.is_empty() {
+        remove_fittings(unloaded);
+    }
 }
 
 pub fn house_budget_bytes() -> usize {
@@ -1854,10 +1877,13 @@ pub fn ensure_house_fittings(id: u32) {
     if id < HOUSES {
         return;
     }
-    let new_fittings = REGISTRY.with(|r| r.borrow_mut().houses.ensure_fittings(id));
-    if !new_fittings.is_empty() {
-        register_fittings(new_fittings);
-    }
+    let (unloaded, new_fittings) = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let added = reg.houses.ensure_fittings(id);
+        let unloaded = reg.houses.take_unloaded_fittings();
+        (unloaded, added)
+    });
+    sync_house_fittings(unloaded, new_fittings);
 }
 
 pub fn heap_bytes() -> usize {
@@ -1888,10 +1914,13 @@ pub(crate) fn column_presence(id: u32, u: f32, w: f32, s_m: f32) -> u8 {
             if u >= r[0] && u < r[3] && w >= r[2] && w < r[5] { 3 } else { 0 }
         });
     }
-    let (tier, new_fittings) = REGISTRY.with(|r| r.borrow_mut().houses.column_presence(id, u, w, s_m));
-    if !new_fittings.is_empty() {
-        register_fittings(new_fittings);
-    }
+    let (tier, unloaded, new_fittings) = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let (tier, added) = reg.houses.column_presence(id, u, w, s_m);
+        let unloaded = reg.houses.take_unloaded_fittings();
+        (tier, unloaded, added)
+    });
+    sync_house_fittings(unloaded, new_fittings);
     tier
 }
 
@@ -2078,10 +2107,13 @@ pub fn mark(id: u32, i: usize) -> Option<[f32; 7]> {
 /// for how warm, and 2 more than that for one that is out of an evening.
 pub fn lamp(id: u32, i: usize) -> Option<[f32; 4]> {
     if id >= HOUSES {
-        let (res, new_fittings) = REGISTRY.with(|r| r.borrow_mut().houses.lamp(id, i));
-        if !new_fittings.is_empty() {
-            register_fittings(new_fittings);
-        }
+        let (res, unloaded, new_fittings) = REGISTRY.with(|r| {
+            let mut reg = r.borrow_mut();
+            let (res, added) = reg.houses.lamp(id, i);
+            let unloaded = reg.houses.take_unloaded_fittings();
+            (res, unloaded, added)
+        });
+        sync_house_fittings(unloaded, new_fittings);
         return res;
     }
     REGISTRY.with(|r| {
@@ -2178,10 +2210,13 @@ pub fn is_coated(id: u32) -> bool {
     if id < HOUSES {
         return false;
     }
-    let (res, new_fittings) = REGISTRY.with(|r| r.borrow_mut().houses.is_coated(id));
-    if !new_fittings.is_empty() {
-        register_fittings(new_fittings);
-    }
+    let (res, unloaded, new_fittings) = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let (res, added) = reg.houses.is_coated(id);
+        let unloaded = reg.houses.take_unloaded_fittings();
+        (res, unloaded, added)
+    });
+    sync_house_fittings(unloaded, new_fittings);
     res
 }
 
@@ -2225,10 +2260,13 @@ pub fn house_front(id: u32, k: usize) -> Option<[f32; 6]> {
     if id < HOUSES {
         return None;
     }
-    let (res, new_fittings) = REGISTRY.with(|r| r.borrow_mut().houses.house_front(id, k));
-    if !new_fittings.is_empty() {
-        register_fittings(new_fittings);
-    }
+    let (res, unloaded, new_fittings) = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let (res, added) = reg.houses.house_front(id, k);
+        let unloaded = reg.houses.take_unloaded_fittings();
+        (res, unloaded, added)
+    });
+    sync_house_fittings(unloaded, new_fittings);
     res
 }
 

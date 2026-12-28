@@ -22,6 +22,9 @@ const FLAG_GENERAL_PLAN: u8 = 1 << 3;
 const NONE_SLOT: u32 = u32::MAX;
 const META_BUDGET_MIN: usize = 2 << 20;
 const META_BUDGET_MAX: usize = 16 << 20;
+/// Cap on resident per-house metadata + registered fitting sets so driving across the city
+/// unloads distant houses' fittings instead of growing `crate::fittings` without limit (#2580).
+const MAX_META_ENTRIES: usize = 2_048;
 
 struct HouseRecord {
     site: Site,
@@ -121,6 +124,7 @@ impl HouseMeta {
 struct MetaSlot {
     house_idx: u32,
     bytes: usize,
+    fitting_count: u32,
     prev: u32,
     next: u32,
     meta: Option<HouseMeta>,
@@ -219,8 +223,11 @@ pub(crate) struct HouseStore {
     lot_sig: u64,
     /// Optional `HSU1` corner-shop override so eviction + rebuild reproduces the exact corner shops.
     fitted_shop: Option<(usize, [ShopUse; 3])>,
-    /// `(fitting_key, count)` for houses whose fittings have been registered in `crate::fittings`.
-    registered_fittings: Vec<(u64, u32)>,
+    /// `(fitting_key, count)` for houses whose fittings were registered without a `MetaSlot`.
+    unslotted_fittings: Vec<(u64, u32)>,
+    /// `(fitting_key, count)` for houses whose `MetaSlot` was LRU-evicted and whose fittings
+    /// should be unloaded from `crate::fittings` outside the `REGISTRY` borrow (preserving damage).
+    pending_unloaded_fittings: Vec<(u64, u32)>,
     // Scan-resistant 2-segment SLRU cache for built House solids:
     // - `protected` (75% of budget, LRU eviction -> demotes to probation)
     // - `probation` (remaining budget, MRU eviction on scan so cyclic sweeps keep the cached working set)
@@ -241,6 +248,7 @@ pub(crate) struct HouseStore {
     free_meta_slots: Vec<u32>,
     meta_head: u32,
     meta_tail: u32,
+    meta_count: usize,
     meta_used_bytes: usize,
     meta_budget_bytes: usize,
 }
@@ -265,7 +273,8 @@ impl HouseStore {
             sorted_keys: Vec::new(),
             lot_sig: 0,
             fitted_shop: None,
-            registered_fittings: Vec::new(),
+            unslotted_fittings: Vec::new(),
+            pending_unloaded_fittings: Vec::new(),
             slots: Vec::new(),
             free_slots: Vec::new(),
             prot_head: NONE_SLOT,
@@ -282,6 +291,7 @@ impl HouseStore {
             free_meta_slots: Vec::new(),
             meta_head: NONE_SLOT,
             meta_tail: NONE_SLOT,
+            meta_count: 0,
             meta_used_bytes: 0,
             meta_budget_bytes: meta_budget_for(budget_bytes),
         }
@@ -300,6 +310,17 @@ impl HouseStore {
 
     /// Clears all records, metadata cache, and cached houses, returning the `(fitting_key, count)` spans to remove from `crate::fittings`.
     pub(crate) fn clear(&mut self) -> Vec<(u64, u32)> {
+        let mut to_remove = std::mem::take(&mut self.unslotted_fittings);
+        to_remove.append(&mut self.pending_unloaded_fittings);
+        for rec in &self.meta_slots {
+            if rec.meta.is_some() && rec.fitting_count > 0 {
+                if let Some(entry) = self.entries.get(rec.house_idx as usize) {
+                    if entry.fittings_registered() {
+                        to_remove.push((entry.fitting_key(), rec.fitting_count));
+                    }
+                }
+            }
+        }
         self.entries.clear();
         self.reaches.clear();
         self.origins.clear();
@@ -321,8 +342,15 @@ impl HouseStore {
         self.free_meta_slots.clear();
         self.meta_head = NONE_SLOT;
         self.meta_tail = NONE_SLOT;
+        self.meta_count = 0;
         self.meta_used_bytes = 0;
-        std::mem::take(&mut self.registered_fittings)
+        to_remove
+    }
+
+    /// Drains fitting spans for houses evicted from `meta_slots` so the caller can remove them
+    /// from `crate::fittings` outside the `REGISTRY` borrow.
+    pub(crate) fn take_unloaded_fittings(&mut self) -> Vec<(u64, u32)> {
+        std::mem::take(&mut self.pending_unloaded_fittings)
     }
 
     /// Replaces all resident house records without building any `House` (except caching/registering an
@@ -400,8 +428,8 @@ impl HouseStore {
                 house.fitting_key = fkey;
                 new_fittings.extend(hung_keyed(&house, &entry.site));
                 entry.flags |= FLAG_FITTINGS_REGISTERED;
-                self.registered_fittings.push((fkey, house.fittings.len() as u32));
-                self.store_meta(idx, HouseMeta::from_house(&house));
+                let fitting_count = house.fittings.len() as u32;
+                self.store_meta(idx, HouseMeta::from_house(&house), fitting_count);
                 self.insert_cached(idx, house);
             }
         }
@@ -495,8 +523,24 @@ impl HouseStore {
         let slot = self.entries[idx].slot;
         if slot != NONE_SLOT {
             self.touch(slot);
+            let mut new_fittings = Vec::new();
+            let need_meta = !self.entries[idx].fittings_registered() || self.entries[idx].meta_slot == NONE_SLOT;
+            if need_meta {
+                let (meta, fcount) = {
+                    let house = self.slots[slot as usize].house.as_ref()?;
+                    if !self.entries[idx].fittings_registered() {
+                        new_fittings.extend(hung_keyed(house, &self.entries[idx].site));
+                    }
+                    (HouseMeta::from_house(house), house.fittings.len() as u32)
+                };
+                self.entries[idx].flags |= FLAG_FITTINGS_REGISTERED;
+                self.store_meta(idx, meta, fcount);
+            } else {
+                let mslot = self.entries[idx].meta_slot;
+                self.touch_meta(mslot);
+            }
             let house = self.slots[slot as usize].house.as_ref()?;
-            return Some((f(house), Vec::new()));
+            return Some((f(house), new_fittings));
         }
         if self.entries[idx].failed() {
             return None;
@@ -533,17 +577,15 @@ impl HouseStore {
         }
 
         let mut new_fittings = Vec::new();
+        let fitting_count = house.fittings.len() as u32;
         if !self.entries[idx].fittings_registered() {
             new_fittings.extend(hung_keyed(&house, &self.entries[idx].site));
             self.entries[idx].flags |= FLAG_FITTINGS_REGISTERED;
-            if !house.fittings.is_empty() {
-                self.registered_fittings.push((fkey, house.fittings.len() as u32));
-            }
         }
         self.total_builds += 1;
 
         let cost = house_cache_cost(&house);
-        self.store_meta(idx, HouseMeta::from_house(&house));
+        self.store_meta(idx, HouseMeta::from_house(&house), fitting_count);
         if cost <= self.budget_bytes {
             let slot = self.insert_cached(idx, house).expect("cost <= budget_bytes fits after eviction");
             let h = self.slots[slot as usize].house.as_ref()?;
@@ -565,13 +607,21 @@ impl HouseStore {
             let meta = self.meta_slots[mslot as usize].meta.as_ref()?;
             return Some((f(meta), Vec::new()));
         }
-        // If solids are already cached, populate meta without rebuilding.
+        // If solids are already cached, populate meta (and re-register unloaded fittings) without rebuilding.
         let slot = self.entries[idx].slot;
         if slot != NONE_SLOT {
-            let meta = HouseMeta::from_house(self.slots[slot as usize].house.as_ref()?);
+            let mut new_fittings = Vec::new();
+            let (meta, fcount) = {
+                let house = self.slots[slot as usize].house.as_ref()?;
+                if !self.entries[idx].fittings_registered() {
+                    new_fittings.extend(hung_keyed(house, &self.entries[idx].site));
+                }
+                (HouseMeta::from_house(house), house.fittings.len() as u32)
+            };
+            self.entries[idx].flags |= FLAG_FITTINGS_REGISTERED;
             let res = f(&meta);
-            self.store_meta(idx, meta);
-            return Some((res, Vec::new()));
+            self.store_meta(idx, meta, fcount);
+            return Some((res, new_fittings));
         }
         if self.entries[idx].failed() {
             return None;
@@ -588,18 +638,16 @@ impl HouseStore {
         house.fitting_key = fkey;
 
         let mut new_fittings = Vec::new();
+        let fitting_count = house.fittings.len() as u32;
         if !self.entries[idx].fittings_registered() {
             new_fittings.extend(hung_keyed(&house, &self.entries[idx].site));
             self.entries[idx].flags |= FLAG_FITTINGS_REGISTERED;
-            if !house.fittings.is_empty() {
-                self.registered_fittings.push((fkey, house.fittings.len() as u32));
-            }
         }
         self.total_builds += 1;
 
         let meta = HouseMeta::from_house(&house);
         let res = f(&meta);
-        self.store_meta(idx, meta);
+        self.store_meta(idx, meta, fitting_count);
         // Only retain the built solids if there is free budget headroom; never evict hot solids for a metadata scan.
         let cost = house_cache_cost(&house);
         if self.used_bytes + cost <= self.budget_bytes {
@@ -627,10 +675,18 @@ impl HouseStore {
             .unwrap_or((false, Vec::new()))
     }
 
-    /// Ensures house `id`'s fittings have been collected if not already registered.
+    /// Ensures house `id`'s fittings have been collected if not already registered, touching
+    /// its metadata slot so nearby houses' fittings stay warm in the LRU.
     pub(crate) fn ensure_fittings(&mut self, id: u32) -> Vec<(FittingKey, PlacedFitting)> {
         let Some(idx) = self.idx_of(id) else { return Vec::new() };
-        if self.entries[idx].fittings_registered() || self.entries[idx].failed() {
+        if self.entries[idx].fittings_registered() {
+            let mslot = self.entries[idx].meta_slot;
+            if mslot != NONE_SLOT {
+                self.touch_meta(mslot);
+            }
+            return Vec::new();
+        }
+        if self.entries[idx].failed() {
             return Vec::new();
         }
         self.with_meta(id, |_| ()).map_or_else(Vec::new, |(_, f)| f)
@@ -824,31 +880,41 @@ impl HouseStore {
         true
     }
 
-    fn store_meta(&mut self, house_idx: usize, meta: HouseMeta) {
+    fn store_meta(&mut self, house_idx: usize, meta: HouseMeta, fitting_count: u32) {
         let existing = self.entries[house_idx].meta_slot;
         if existing != NONE_SLOT {
             let old_bytes = self.meta_slots[existing as usize].bytes;
             let new_bytes = meta.heap_bytes();
             self.meta_slots[existing as usize].meta = Some(meta);
             self.meta_slots[existing as usize].bytes = new_bytes;
+            self.meta_slots[existing as usize].fitting_count = fitting_count;
             self.meta_used_bytes = self.meta_used_bytes.saturating_sub(old_bytes) + new_bytes;
             self.touch_meta(existing);
-            while self.meta_used_bytes > self.meta_budget_bytes && self.meta_tail != NONE_SLOT && self.meta_tail != existing {
+            while (self.meta_used_bytes > self.meta_budget_bytes || self.meta_count > MAX_META_ENTRIES)
+                && self.meta_tail != NONE_SLOT
+                && self.meta_tail != existing
+            {
                 self.evict_meta_tail();
             }
             return;
         }
         let bytes = meta.heap_bytes();
         if bytes > self.meta_budget_bytes {
+            if fitting_count > 0 {
+                self.unslotted_fittings.push((self.entries[house_idx].fitting_key(), fitting_count));
+            }
             return;
         }
-        while self.meta_used_bytes + bytes > self.meta_budget_bytes && self.meta_tail != NONE_SLOT {
+        while (self.meta_used_bytes + bytes > self.meta_budget_bytes || self.meta_count >= MAX_META_ENTRIES)
+            && self.meta_tail != NONE_SLOT
+        {
             self.evict_meta_tail();
         }
         let slot = if let Some(s) = self.free_meta_slots.pop() {
             self.meta_slots[s as usize] = MetaSlot {
                 house_idx: house_idx as u32,
                 bytes,
+                fitting_count,
                 prev: NONE_SLOT,
                 next: self.meta_head,
                 meta: Some(meta),
@@ -859,6 +925,7 @@ impl HouseStore {
             self.meta_slots.push(MetaSlot {
                 house_idx: house_idx as u32,
                 bytes,
+                fitting_count,
                 prev: NONE_SLOT,
                 next: self.meta_head,
                 meta: Some(meta),
@@ -872,6 +939,7 @@ impl HouseStore {
         }
         self.meta_head = slot;
         self.entries[house_idx].meta_slot = slot;
+        self.meta_count += 1;
         self.meta_used_bytes += bytes;
     }
 
@@ -913,13 +981,22 @@ impl HouseStore {
         let rec = &mut self.meta_slots[slot as usize];
         let house_idx = rec.house_idx as usize;
         let bytes = rec.bytes;
+        let fcount = rec.fitting_count;
         rec.meta = None;
         rec.bytes = 0;
+        rec.fitting_count = 0;
         rec.prev = NONE_SLOT;
         rec.next = NONE_SLOT;
         if let Some(entry) = self.entries.get_mut(house_idx) {
             entry.meta_slot = NONE_SLOT;
+            if entry.fittings_registered() {
+                entry.flags &= !FLAG_FITTINGS_REGISTERED;
+                if fcount > 0 {
+                    self.pending_unloaded_fittings.push((entry.fitting_key(), fcount));
+                }
+            }
         }
+        self.meta_count = self.meta_count.saturating_sub(1);
         self.meta_used_bytes = self.meta_used_bytes.saturating_sub(bytes);
         self.free_meta_slots.push(slot);
     }
@@ -979,7 +1056,8 @@ impl HouseStore {
             + self.meta_slots.capacity() * size_of::<MetaSlot>()
             + self.free_meta_slots.capacity() * size_of::<u32>()
             + self.meta_used_bytes
-            + self.registered_fittings.capacity() * size_of::<(u64, u32)>()
+            + self.unslotted_fittings.capacity() * size_of::<(u64, u32)>()
+            + self.pending_unloaded_fittings.capacity() * size_of::<(u64, u32)>()
             + forms
     }
 

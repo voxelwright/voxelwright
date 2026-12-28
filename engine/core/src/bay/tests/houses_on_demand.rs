@@ -1141,3 +1141,98 @@ fn downtown_300_towers_resist_ordered_lamp_and_column_scans() {
     crate::fittings::clear();
 }
 
+#[test]
+fn fallen_fascia_survives_reload_and_fittings_are_bounded_and_indexed() {
+    reset();
+    crate::fittings::clear();
+
+    let make_shop_site = |i: usize| -> Site {
+        let gx = (i % 60) as i32;
+        let gz = (i / 60) as i32;
+        let mut s = Site::level([gx * 6000, gz * 6000], 0, 100);
+        s.width = 720;
+        s.depth = 840;
+        s.floors = 2;
+        s.style = HouseStyle::BrickCommercial as u8;
+        s.seed = (i as u32).wrapping_mul(1664525).wrapping_add(1013904223);
+        s.trade = 0; // Grocery -> BrickCommercial ShopStair with fascia fittings
+        s.streets = 0b11;
+        s.key = 0x8800_0000_0000_0000u64 + i as u64;
+        s
+    };
+
+    // Part A: fallen fascia must stay fallen across an identical rules reload.
+    let single = vec![make_shop_site(0)];
+    let rules_single = encode_city_rules(&single);
+    STATE.with(|s| s.room.borrow_mut().clone_from(&rules_single));
+    assert_eq!(load_rules(), 0);
+
+    let n0 = crate::fittings::tell(-100, -100, 500);
+    assert!(n0 > 0, "expected BrickCommercial shop to emit fittings");
+    assert!(crate::fittings::has_x_index(), "fittings::tell must use spatial X index instead of scanning all entries");
+
+    let first_id = unsafe { *crate::fittings::told() as u32 };
+    assert!(crate::fittings::mark_fallen(first_id), "mark_fallen should mark standing fascia");
+
+    // Identical rules reload must keep the fascia fallen.
+    STATE.with(|s| s.room.borrow_mut().clone_from(&rules_single));
+    assert_eq!(load_rules(), 0);
+    let n1 = crate::fittings::tell(-100, -100, 500);
+    assert!(n1 > 0);
+    let mut found_fallen = false;
+    let words = unsafe { std::slice::from_raw_parts(crate::fittings::told(), n1 * crate::fittings::FITTING_STRIDE) };
+    for chunk in words.chunks_exact(crate::fittings::FITTING_STRIDE) {
+        if chunk[0] as u32 == first_id {
+            let flags = ((chunk[1] as u32) >> 24) as u8;
+            assert_ne!(flags & crate::fittings::FLAG_FALLEN, 0, "fallen fascia came back standing after identical reload");
+            assert_eq!(flags & crate::fittings::FLAG_LIT, 0, "fallen fascia must stay unlit after identical reload");
+            found_fallen = true;
+        }
+    }
+    assert!(found_fallen, "fallen fascia missing after reload");
+
+    // Part B: visiting 2,500 houses across the city must bound registered fittings by unloading old houses,
+    // and returning to house 0 must re-register its fittings with damage preserved.
+    let count = 2_500usize;
+    let city: Vec<Site> = (0..count).map(make_shop_site).collect();
+    let per_house = crate::fittings::registered_count();
+    assert!(per_house > 0);
+    let rules_city = encode_city_rules(&city);
+    STATE.with(|s| s.room.borrow_mut().clone_from(&rules_city));
+    assert_eq!(load_rules(), 0);
+
+    // Ensure house 0 is visited first (its fascia is still fallen), then scan all 2,500 houses.
+    let _ = crate::fittings::tell(-100, -100, 500);
+    for i in 0..count {
+        let id = landmarks::HOUSES + i as u32;
+        landmarks::ensure_house_fittings(id);
+    }
+    let reg_after = crate::fittings::registered_count();
+    let unbounded_total = count * per_house;
+    assert!(
+        reg_after < unbounded_total,
+        "registered fittings grew without limit: {reg_after} (expected unloading below {unbounded_total})"
+    );
+    assert!(
+        reg_after <= 2_100 * per_house,
+        "registered fittings exceeded bounded cap: {reg_after} (per_house={per_house})"
+    );
+
+    // Returning to house 0 re-registers its fittings on demand and preserves fallen damage.
+    let n_ret = crate::fittings::tell(-100, -100, 500);
+    assert!(n_ret > 0, "returning to house 0 must re-register its unloaded fittings");
+    let words_ret = unsafe { std::slice::from_raw_parts(crate::fittings::told(), n_ret * crate::fittings::FITTING_STRIDE) };
+    let mut ret_fallen = false;
+    for chunk in words_ret.chunks_exact(crate::fittings::FITTING_STRIDE) {
+        if chunk[0] as u32 == first_id {
+            let flags = ((chunk[1] as u32) >> 24) as u8;
+            assert_ne!(flags & crate::fittings::FLAG_FALLEN, 0, "fallen fascia lost damage after unload+reload");
+            ret_fallen = true;
+        }
+    }
+    assert!(ret_fallen, "house 0 fascia missing on return");
+
+    reset();
+    crate::fittings::clear();
+}
+
