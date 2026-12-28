@@ -7,8 +7,11 @@
 //      far roof produces 0 flickering pixels across 4 Halton jitter phases.
 //   4. `far-cull.ts` (`- v.jitter.zw` in PREP/TEST): pixel-by-pixel parity (`off === 0`) against unculled `far.ts`
 //      under non-zero jitter across sub-pixel strips and faces straddling all 4 screen edges.
+//   4b. the same for a tree's crown, whose corners the vertex shader bends (`crownBend`): no holes to the sky.
 //   5. `far.ts` (`vsHorizon` hills + `horizon` sea): both the East Bay DEM hill mesh and the analytic sea ray shift
 //      with `ndcJitter` and emit `< 0.05 px` stationary velocity in `fsHorizonVel`.
+//   6. `far.ts` (`farAir`): the open sea ends in the sky as it is drawn, by day (the look and air tables) and by night (the
+//      painted sky), and none of the eight rows under the horizon is brighter than that sky (#2580: a white band by day, a blue one by night).
 //
 //   node engine/test/far-jitter.mjs
 import { start } from './kit.mjs'
@@ -157,6 +160,20 @@ try {
     },
   ])
 
+  // A tree's crown, a ball of metre boxes: its corners are bent in the vertex shader, so the cull must ask with that room.
+  const crownFaces = []
+  const inCrown = (x, y, z) => (x - 4) ** 2 + (y - 4) ** 2 + (z - 4) ** 2 < 15
+  for (let x = 0; x < 9; x++) for (let y = 0; y < 9; y++) for (let z = 0; z < 9; z++) {
+    if (!inCrown(x, y, z)) continue
+    for (const [axis, dx, dy, dz] of [[1, 1, 0, 0], [0, 0, 1, 0], [2, 0, 0, 1]]) for (const side of [0, 1]) {
+      const s = side * 2 - 1
+      if (inCrown(x + dx * s, y + dy * s, z + dz * s)) continue
+      const top = 3600 + y * 10 + (axis === 0 ? side * 10 : 10)
+      crownFaces.push({ x, z, lu: 1, lw: 1, y0: axis === 0 ? top - 10 : 3600 + y * 10, y1: top, axis, side, rgbStyle: 0x00306030, id: 7 })
+    }
+  }
+  const crownTileBytes = makeFarTile([{ pos: [-45, 0, 5900], cell: 10, lo: [-45, 3600, 5900], hi: [45, 3700, 6000], layer: 'tree-crown', faces: crownFaces }])
+
   // Roof tile for matched-jitter coplanar roof stability across Halton phases.
   const roofTileBytes = makeFarTile([{
     pos: [-700, 0, 5000],
@@ -184,6 +201,7 @@ try {
   })
   const wallListing = listingFor('wall.far', wallTileBytes.byteLength)
   const cullListing = listingFor('cull.far', cullTileBytes.byteLength)
+  const crownListing = listingFor('crown.far', crownTileBytes.byteLength)
   const roofListing = listingFor('roof.far', roofTileBytes.byteLength)
   const horizonListing = listingFor('dummy.far', horizonDummyBytes.byteLength, '0_0')
 
@@ -191,6 +209,8 @@ try {
   await page.route('**/synth-wall/wall.far', (r) => r.fulfill({ contentType: 'application/octet-stream', body: Buffer.from(wallTileBytes) }))
   await page.route('**/synth-cull/far.json', (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify(cullListing) }))
   await page.route('**/synth-cull/cull.far', (r) => r.fulfill({ contentType: 'application/octet-stream', body: Buffer.from(cullTileBytes) }))
+  await page.route('**/synth-crown/far.json', (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify(crownListing) }))
+  await page.route('**/synth-crown/crown.far', (r) => r.fulfill({ contentType: 'application/octet-stream', body: Buffer.from(crownTileBytes) }))
   await page.route('**/synth-roof/far.json', (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify(roofListing) }))
   await page.route('**/synth-roof/roof.far', (r) => r.fulfill({ contentType: 'application/octet-stream', body: Buffer.from(roofTileBytes) }))
   await page.route('**/synth-horizon/far.json', (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify(horizonListing) }))
@@ -198,9 +218,9 @@ try {
 
   await page.goto(`${url}/far-jitter?bay=1`)
 
-  const result = await page.evaluate(async ({ wallListing, cullListing, roofListing, horizonListing }) => {
+  const result = await page.evaluate(async ({ wallListing, cullListing, crownListing, roofListing, horizonListing }) => {
     const { openGpu, DEPTH, NEAR, shader } = await import('/probe/gpu.ts')
-    const { GLOBALS_BYTES, SHADE_EXTRA_BYTES, VELOCITY_FORMAT } = await import('/page/march.ts')
+    const { GLOBALS_BYTES, GLOBALS_LIGHT_SUN_F32, GLOBALS_SKY_GAIN_F32, SHADE_EXTRA_BYTES, SHADE_EXTRA_SKY_EXPOSURES_F32, VELOCITY_FORMAT } = await import('/page/march.ts')
     const { far } = await import('/page/far.ts')
 
     const gpu = await openGpu()
@@ -259,7 +279,10 @@ try {
     const globalsBuf = device.createBuffer({ size: GLOBALS_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
     const shadeExtraBuf = device.createBuffer({ size: SHADE_EXTRA_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
     const screenTex = device.createTexture({ size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING })
-    const aerialTex = device.createTexture({ dimension: '3d', size: [2, 2, 2], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING })
+    const aerialTex = device.createTexture({ dimension: '3d', size: [2, 2, 2], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+    const lookTex = device.createTexture({ size: [1, 1], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+    // What section 6 sets of the sky, over the plain numbers the other sections draw with.
+    let sky = null
     const globalsF32 = new Float32Array(GLOBALS_BYTES / 4)
     const shadeExtraF32 = new Float32Array(SHADE_EXTRA_BYTES / 4)
     const writeMarchBuffers = (v, jx, jy) => {
@@ -279,6 +302,7 @@ try {
       globalsF32[28] = 0.4; globalsF32[29] = 0.5; globalsF32[30] = 0.7; globalsF32[31] = 1
       globalsF32[32] = 0.7; globalsF32[33] = 0.8; globalsF32[34] = 0.9; globalsF32[35] = 1
       globalsF32[36] = 0.3; globalsF32[37] = 0.5; globalsF32[38] = 0.8; globalsF32[39] = 0.5
+      if (sky) { globalsF32[23] = -ay; sky.globals(globalsF32) }
       device.queue.writeBuffer(globalsBuf, 0, globalsF32)
 
       shadeExtraF32.fill(0)
@@ -288,6 +312,7 @@ try {
       shadeExtraF32[18] = H
       shadeExtraF32[20] = jx
       shadeExtraF32[21] = jy
+      sky?.extra(shadeExtraF32)
       device.queue.writeBuffer(shadeExtraBuf, 0, shadeExtraF32)
     }
     const mockMarch = {
@@ -296,6 +321,8 @@ try {
       sun: { s: [0.3, 0.85, -0.43] },
       screen: { portal: false, up: 0, view: screenTex.createView() },
       aerialView: aerialTex.createView(),
+      skyView: lookTex.createView(),
+      skyViewSampler: device.createSampler({}),
       day: 1, rain: 0, cloud: 0, fog: 0, lights: 0, neonLights: [], under: false, fastShade: false,
       farCover() {},
     }
@@ -328,7 +355,9 @@ try {
           if (vm > maxVelPx) maxVelPx = vm
         }
       }
-      return { count, meanX: count ? sumX / count : NaN, meanY: count ? sumY / count : NaN, maxVelPx, mask }
+      // The middle column's colours, from the top down.
+      const column = Array.from({ length: H }, (_, y) => [0, 1, 2].map((c) => half(c16[4 * (y * W + W / 2) + c])))
+      return { count, meanX: count ? sumX / count : NaN, meanY: count ? sumY / count : NaN, maxVelPx, mask, column, c16 }
     }
     const diffMasks = (a, b) => {
       let off = 0
@@ -487,6 +516,26 @@ try {
       if (cullNegNo.mask[0 * W + x]) edgeHitsNeg++
     }
     cullFar.destroy?.()
+    // 4b: a tree's crown with and without the cull, colour by colour.
+    const crownFar = await far(device, format, mockMarch, '/synth-crown/far.json', crownListing)
+    crownFar.reach = 500
+    crownFar.detail = 0
+    const crown = { off: 0, count: 0, state: '' }
+    for (const [ex, ey] of [[0, 3645], [900, 3900], [-700, 4400]]) {
+      const crownView = { ...basis([-ex, 3645 - ey, 5945]), eye: [ex, ey, 0], tanHalf: 0.012 }
+      await waitFarLoaded(crownFar, crownView)
+      for (let i = 0; i < 120; i++) {
+        await drawFarFrame(crownFar, crownView, 0.2, 0.2, { culls: true })
+        if (crownFar.stats.cull === 'on' || crownFar.stats.error) break
+        await new Promise((r) => setTimeout(r, 50))
+      }
+      crown.state = crownFar.stats.cull
+      const no = await drawFarFrame(crownFar, crownView, 0.2, 0.2, { culls: false })
+      const yes = await drawFarFrame(crownFar, crownView, 0.2, 0.2, { culls: true })
+      crown.count += no.count
+      for (let i = 0; i < W * H * 4; i += 4) if ([0, 1, 2, 3].some((c) => Math.abs(half(no.c16[i + c]) - half(yes.c16[i + c])) > 0.02)) crown.off++
+    }
+    crownFar.destroy?.()
 
     // ── 5. `vsHorizon` (East Bay DEM hills) & `horizon()` (analytic sea ray) ──
     const horizonFar = await far(device, format, mockMarch, '/synth-horizon/far.json', horizonListing, { bayHorizon: true })
@@ -511,6 +560,38 @@ try {
     const seaVel = await drawFarFrame(horizonFar, seaView, 0.42, -0.37)
     const seaEdgeNeg = meanEdgeY(seaNeg.mask)
     const seaEdgePos = meanEdgeY(seaPos.mask)
+    // 6: Straight and level over the open sea: the row at the horizon beside the sky just over it.
+    const toHalf = (v) => { const f = new Float32Array([v]), b = new Uint32Array(f.buffer)[0]; return v === 0 ? 0 : (((b >>> 23) - 112) << 10) | ((b >>> 13) & 1023) }
+    const LOOK = [0.9, 1.2, 1.5], AIR = [0.2, 0.3, 0.45, 0.6], NIGHT = [0.02, 0.03, 0.055]
+    device.queue.writeTexture({ texture: lookTex }, new Uint16Array([...LOOK, 1].map(toHalf)), { bytesPerRow: 8 }, [1, 1])
+    device.queue.writeTexture({ texture: aerialTex }, new Uint16Array(Array.from({ length: 8 }, () => AIR.map(toHalf)).flat()), { bytesPerRow: 16, rowsPerImage: 2 }, [2, 2, 2])
+    const levelView = { ...basis(dirOf(-135, 0)), eye: [420000, 2300, 660000], tanHalf: Math.tan(rad(8)) }
+    const ends = {}
+    for (const [when, day] of [['day', 1], ['night', 0]]) {
+      sky = {
+        globals: (g) => {
+          const l = GLOBALS_LIGHT_SUN_F32, of = day ? LOOK : NIGHT
+          g.fill(0, l, l + 40)
+          g[26] = day
+          g.set([...of.map((v) => v * 0.8 * day), 0], l) // the sun's light; by night there is none, so nothing on the water is the moon's
+          g.set([...of.map((v) => v * 0.4), 1], l + 4)
+          g.set([...of, 1], l + 8) // the sky overhead
+          g.set([...of, 0], l + 12) // and at the horizon
+          g[l + 36] = 1 // air.x: the haze's weight
+          g.set([1, 1, 0, 1], GLOBALS_SKY_GAIN_F32)
+        },
+        extra: (e) => {
+          e[28] = day // the look table's share of the sky
+          e.set([0, 1, 0], 32)
+          e.set([0, 1, 0, day], 36) // no cloud, the whole of the air's table
+          e.set([1, 1, 1, 1], SHADE_EXTRA_SKY_EXPOSURES_F32)
+        },
+      }
+      const frame = await drawFarFrame(horizonFar, levelView, 0, 0)
+      const first = frame.column.findIndex((_, y) => frame.mask[y * W + W / 2])
+      ends[when] = { sky: day ? LOOK : NIGHT, first, rows: first < 0 ? [] : frame.column.slice(first) }
+    }
+    sky = null
     horizonFar.destroy?.()
 
     await device.queue.onSubmittedWorkDone()
@@ -522,7 +603,7 @@ try {
       farVelCount: farVelCheck.count,
       coplanarMaxPixels,
       controlRoofPixels: controlRoof.count,
-      cullState, cullError,
+      cullState, cullError, crown,
       cullPosCount: cullPosNo.count, cullNegCount: cullNegNo.count,
       cullOffPos, cullOffNeg, cullOffPrep, edgeHitsPos, edgeHitsNeg, prepEdgeHits,
       hills: {
@@ -535,8 +616,9 @@ try {
         edgeNeg: seaEdgeNeg.mean, edgePos: seaEdgePos.mean, cols: Math.min(seaEdgeNeg.cols, seaEdgePos.cols),
         velMax: seaVel.maxVelPx, velCount: seaVel.count,
       },
+      ends,
     }
-  }, { wallListing, cullListing, roofListing, horizonListing })
+  }, { wallListing, cullListing, crownListing, roofListing, horizonListing })
 
   const dFarX = result.farPos.meanX - result.farNeg.meanX
   const dFarY = result.farPos.meanY - result.farNeg.meanY
@@ -558,6 +640,10 @@ try {
       && result.cullOffPos === 0 && result.cullOffNeg === 0 && result.cullOffPrep === 0,
     `far-cull pixel-by-pixel parity under jitter (${result.cullState}${result.cullError ? `: ${result.cullError}` : ''}): +0.45 off=${result.cullOffPos}/${result.cullPosCount} (edge=${result.edgeHitsPos}), -0.45 off=${result.cullOffNeg}/${result.cullNegCount} (edge=${result.edgeHitsNeg}), prep off-edge off=${result.cullOffPrep} (edge=${result.prepEdgeHits})`,
   )
+  check(
+    result.crown.state === 'on' && result.crown.count > 3000 && result.crown.off <= result.crown.count * 0.002,
+    `far-cull leaves no holes in a tree's bent crown (${result.crown.state}): ${result.crown.off} of ${result.crown.count} px differ from the crown drawn whole (want at most 1 in 500)`,
+  )
   const dHillsY = result.hills.edgePos - result.hills.edgeNeg
   check(
     result.hills.cols >= 40 && Math.abs(dHillsY + 1.0) < 0.35 && result.hills.velCount > 200 && result.hills.velMax < 0.05,
@@ -568,6 +654,15 @@ try {
     result.sea.cols >= 40 && Math.abs(dSeaY + 1.0) < 0.35 && result.sea.velCount > 200 && result.sea.velMax < 0.05,
     `far.ts horizon() analytic sea shifts with ndcJitter and cancels stationary vel: dy=${dSeaY.toFixed(3)} (want -1.0; cols=${result.sea.cols}), maxVel=${result.sea.velMax.toFixed(4)} px`,
   )
+  for (const [when, { sky, first, rows }] of Object.entries(result.ends)) {
+    const say = (c) => c.map((v) => v.toFixed(3)).join(' ')
+    const off = rows.length ? Math.max(...rows[0].map((v, c) => Math.abs(v / sky[c] - 1))) : Infinity
+    const over = Math.max(...rows.slice(0, 8).map((row) => Math.max(...row.map((v, c) => v / sky[c]))))
+    check(
+      first >= 62 && first <= 66 && off < 0.04 && over < 1.04,
+      `far.ts farAir: by ${when} the sea ends in the sky it stands before: at the horizon (row ${first}) ${rows.length ? say(rows[0]) : 'nothing'} under a sky of ${say(sky)}, and at most ${over.toFixed(2)} of the sky's light on the eight rows under it, 13 km off and more (want within 0.04, at most 1.04)`,
+    )
+  }
   check(result.faults.length === 0, `no GPU validation errors${result.faults.length ? `: ${result.faults.join('; ')}` : ''}`)
 } catch (e) {
   failures.push(String(e?.stack ?? e))

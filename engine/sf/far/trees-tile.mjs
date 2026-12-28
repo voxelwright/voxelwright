@@ -45,6 +45,29 @@ const FRAME_PAD = 200
 /** Minimum column leaf thickness (10 cm cells = 30 cm), matching `vegetation::crown`. */
 const MIN_LEAF_SPAN = 3
 
+/** How far a crown's surface stands in and out of its lobes (a share of their radius) and how wide its clumps are (cells). */
+const CLUMP_LOW = 0.76, CLUMP_HIGH = 1.24, CLUMP = 27
+
+const clumpHash = (x, y, z) => {
+  let h = (Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791)) >>> 0
+  h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d) >>> 0
+  h = Math.imul(h ^ (h >>> 12), 0x297a2d39) >>> 0
+  return ((h ^ (h >>> 15)) >>> 8) / 16777216
+}
+/** 0 to 1 by the place in the world (cells): the clumps leaves lie in, the same whichever tile asks. */
+const clumps = (x, y, z) => {
+  const px = x / CLUMP, py = y / CLUMP, pz = z / CLUMP
+  const cx = Math.floor(px), cy = Math.floor(py), cz = Math.floor(pz)
+  const ease = (f) => f * f * (3 - 2 * f)
+  const u = ease(px - cx), v = ease(py - cy), w = ease(pz - cz)
+  let sum = 0
+  for (let i = 0; i < 8; i++) {
+    const a = i & 1, b = (i >> 1) & 1, c = i >> 2
+    sum += clumpHash(cx + a, cy + b, cz + c) * (a ? u : 1 - u) * (b ? v : 1 - v) * (c ? w : 1 - w)
+  }
+  return sum
+}
+
 const packRgb = (r, g, b) => ((r << 16) | (g << 8) | b) >>> 0
 
 /** Loads the up to 4 level-0 `BAY1` packs covering 500 m far tile `(tx, tz)`. Returns drop descriptors `[gx0, gz0, gstep]`. */
@@ -313,7 +336,7 @@ export function bakeTileTrees(tk, trees, tileX0, tileZ0) {
       let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity
       for (let k = 0; k < parts.length; k++) {
         const p = parts[k]
-        const sc = t.palm ? PALM_HORIZ_SCALE : LOBE_HORIZ_SCALE
+        const sc = t.palm ? PALM_HORIZ_SCALE : LOBE_HORIZ_SCALE * CLUMP_HIGH
         const rx = Math.max(4, p.rx * sc), rz = Math.max(4, p.rz * sc)
         if (p.x - rx < x0) x0 = p.x - rx
         if (p.x + rx > x1) x1 = p.x + rx
@@ -329,6 +352,9 @@ export function bakeTileTrees(tk, trees, tileX0, tileZ0) {
       const colLo = new Int16Array(nx * nz).fill(32767)
       const colHi = new Int16Array(nx * nz).fill(-32768)
       let minIy = 32767, maxIy = -32768, filledCols = 0
+      const held = new Set()
+      let lowest = Infinity, highest = -Infinity
+      for (const p of parts) { lowest = Math.min(lowest, p.foot); highest = Math.max(highest, p.top) }
 
       for (let iz = 0; iz < nz; iz++) {
         const wz = (gz0 + iz + 0.5) * TREE_CELL
@@ -349,22 +375,31 @@ export function bakeTileTrees(tk, trees, tileX0, tileZ0) {
               if (topY - botY >= MIN_LEAF_SPAN) { lo = botY; hi = topY }
             }
           } else {
-            for (let k = 0; k < parts.length; k++) {
-              const p = parts[k]
-              const rx = Math.max(4, p.rx * LOBE_HORIZ_SCALE)
-              const rz = Math.max(4, p.rz * LOBE_HORIZ_SCALE)
-              const dx = (wx - p.x) / rx, dz = (wz - p.z) / rz
-              const q = dx * dx + dz * dz
-              if (q >= 1.0) continue
-              const half = Math.max(4, p.ry * LOBE_VERT_SCALE) * Math.sqrt(1.0 - q)
-              const a = Math.max(p.foot, p.y - half)
-              const b = Math.min(p.top, p.y + half)
-              if (b - a >= MIN_LEAF_SPAN) {
-                if (a < lo) lo = a
-                if (b > hi) hi = b
+            // Cell by cell: a lobe's surface goes in and out with the clumps its leaves lie in, and the gaps between
+            // lobes are left open. (One span a column, from the lowest lobe to the highest, made slabs of a crown.)
+            const from = Math.floor(lowest / TREE_CELL), to = Math.ceil(highest / TREE_CELL)
+            for (let iy = from; iy < to; iy++) {
+              const wy = (iy + 0.5) * TREE_CELL
+              let near = Infinity
+              for (let k = 0; k < parts.length; k++) {
+                const p = parts[k]
+                if (wy + TREE_CELL / 2 <= p.foot || wy - TREE_CELL / 2 >= p.top) continue
+                const dx = (wx - p.x) / Math.max(4, p.rx * LOBE_HORIZ_SCALE)
+                const dy = (wy - p.y) / Math.max(4, p.ry * LOBE_VERT_SCALE)
+                const dz = (wz - p.z) / Math.max(4, p.rz * LOBE_HORIZ_SCALE)
+                near = Math.min(near, dx * dx + dy * dy + dz * dz)
               }
+              if (near >= CLUMP_HIGH * CLUMP_HIGH) continue
+              if (near >= CLUMP_LOW * CLUMP_LOW) {
+                const reach = CLUMP_LOW + (CLUMP_HIGH - CLUMP_LOW) * clumps(wx, wy, wz)
+                if (near >= reach * reach) continue
+              }
+              held.add(ix | ((iy - from) << 10) | (iz << 20))
+              if (iy * TREE_CELL < lo) lo = iy * TREE_CELL
+              if ((iy + 1) * TREE_CELL > hi) hi = (iy + 1) * TREE_CELL
             }
           }
+
           if (hi >= lo + MIN_LEAF_SPAN) {
             const iy0 = Math.floor(lo / TREE_CELL)
             const iy1 = Math.max(iy0 + 1, Math.ceil(hi / TREE_CELL))
@@ -390,9 +425,10 @@ export function bakeTileTrees(tk, trees, tileX0, tileZ0) {
         minIy = iy0
         maxIy = iy1
         filledCols = 1
+        for (let iy = iy0; iy < iy1; iy++) held.add(ix | ((iy - Math.floor(lowest / TREE_CELL)) << 10) | (iz << 20))
       }
 
-      const ny = Math.max(1, maxIy - minIy)
+      const ny = Math.max(1, maxIy - minIy), base = Math.floor(lowest / TREE_CELL)
       const two = []
       const hasAt = (x, y, z) => {
         if (x < 0 || x >= nx || z < 0 || z >= nz) return false
@@ -400,7 +436,7 @@ export function bakeTileTrees(tk, trees, tileX0, tileZ0) {
         const lo = colLo[pIdx]
         if (lo === 32767) return false
         const wy = minIy + y
-        return wy >= lo && wy < colHi[pIdx]
+        return wy >= lo && wy < colHi[pIdx] && (Boolean(t.palm) || held.has(x | ((wy - base) << 10) | (z << 20)))
       }
       for (let iz = 0; iz < nz; iz++) {
         for (let ix = 0; ix < nx; ix++) {
@@ -410,11 +446,11 @@ export function bakeTileTrees(tk, trees, tileX0, tileZ0) {
           const hi = colHi[pIdx]
           const yStart = lo - minIy
           const yEnd = hi - minIy
-          // +Y top of column (axis 1, side 1)
-          const topA = ix | ((yEnd - 1) << 10) | (iz << 20)
-          two.push(topA, 1 | (1 << 8) | (1 << 10) | (1 << 16))
           for (let iy = yStart; iy < yEnd; iy++) {
+            if (!hasAt(ix, iy, iz)) continue
             const a = ix | (iy << 10) | (iz << 20)
+            // +Y (axis 1, side 1)
+            if (!hasAt(ix, iy + 1, iz)) two.push(a, 1 | (1 << 8) | (1 << 10) | (1 << 16))
             if (!hasAt(ix - 1, iy, iz)) two.push(a, 1 | (0 << 8) | (0 << 10) | (1 << 16))
             if (!hasAt(ix + 1, iy, iz)) two.push(a, 1 | (0 << 8) | (1 << 10) | (1 << 16))
             if (!hasAt(ix, iy, iz - 1)) two.push(a, 1 | (2 << 8) | (0 << 10) | (1 << 16))

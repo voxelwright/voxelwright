@@ -979,6 +979,8 @@ test('hidden warmup hooks exercise gameplay-effect and scene -vel pipelines with
     dynShadowSource: () => ({ uniform: {}, view: {}, sampler: {} }),
     screen: { view: {} },
     aerialView: {},
+    skyView: {},
+    skyViewSampler: {},
   }
   const worldRef = { globals: march.globals, sunMap: march.sun.all, localLights: march.localLights.buffer }
 

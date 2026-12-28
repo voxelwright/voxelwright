@@ -27,6 +27,8 @@ export const FACE = 20
 export const PAGE_FACES = 3_200_000
 /** Faces one workgroup tests: a chunk of one draw. */
 export const CHUNK = 256
+/** How far (cells) the vertex shader bends a tree crown's corner out of its boxes at most (far.ts `crownBend`). */
+export const LEAF_BEND = 8.5
 /** Draws a frame may ask, and faces: past either the frame is drawn the old way, whole. */
 export const MOST_ASKED = 12_000_000
 /** Maximum draws per frame accepted by `far-cull`. */
@@ -178,8 +180,10 @@ fn sectionVisible(slot: u32, stride: u32) -> bool {
   let bLo = sections[o + 4u];
   let bHi = sections[o + 5u];
   if (bLo.w < 0.5) { return true; }
-  let loRel = bLo.xyz - v.eye;
-  let hiRel = bHi.xyz - v.eye;
+  // (A crown's corners are bent out of its box by up to that much.)
+  let bend = select(0.0, ${LEAF_BEND.toFixed(1)}, whole == 2u);
+  let loRel = bLo.xyz - v.eye - bend;
+  let hiRel = bHi.xyz - v.eye + bend;
   let rx = v.right / (v.tanHalf * v.aspect);
   let uy = -v.up / v.tanHalf;
   var lo = vec2f(1e9); var hi = vec2f(-1e9);
@@ -339,6 +343,7 @@ var<workgroup> wgYCam: vec3f;
 var<workgroup> wgC0Dots: vec4f;
 var<workgroup> wgC2Dots: vec4f;
 var<workgroup> wgWhole: u32;
+const LEAF_BEND: f32 = ${LEAF_BEND.toFixed(1)};
 fn kept(w0: u32, w1: u32, w2: u32) -> bool {
   let x = f32(w0 & 0x7ffu); let z = f32((w0 >> 11u) & 0x7ffu); let luC = f32(w0 >> 22u);
   let y0 = f32(w1 & 0xffffu); let y1 = f32(w1 >> 16u); let lwC = f32(w2 & 0x3ffu);
@@ -354,7 +359,10 @@ fn kept(w0: u32, w1: u32, w2: u32) -> bool {
     p = vec3f(x, y0, z + side);
     nDotAt = (side * 2.0 - 1.0) * (wgC2Dots.x + x * wgC2Dots.y + y0 * wgC2Dots.z + p.z * wgC2Dots.w);
   }
-  if (nDotAt >= 0.0) { return false; }
+  // A tree's crown is bent in the vertex shader (far.ts \`crownBend\`, up to LEAF_BEND cells at a corner): its faces are asked
+  // about with that much room, and only those well turned away are left out, or the crowns had holes to the sky.
+  let leaf = wgWhole == 2u;
+  if (nDotAt >= select(0.0, 0.5 * length(wgOrigin + p.x * wgC0s + vec3f(0.0, p.y, 0.0) + p.z * wgC2s), leaf)) { return false; }
   // A landmark's faces are grown to a pixel in the vertex shader: they are only turned away by which way they look.
   if (wgWhole == 1u) { return true; }
   let baseCam = wgOCam + p.x * wgUCam + p.y * wgYCam + p.z * wgVCam;
@@ -375,11 +383,12 @@ fn kept(w0: u32, w1: u32, w2: u32) -> bool {
     let furthest = max(max(dot(at, at), dot(w10, w10)), max(dot(w01, w01), dot(w11, w11)));
     if (furthest < job.nearest * job.nearest) { return false; }
   }
-  if (near < 2.0) { return true; }
+  if (near < select(2.0, 2.0 + 2.0 * LEAF_BEND, leaf)) { return true; }
   let q00 = c00.xy / c00.z; let q10 = c10.xy / c10.z; let q01 = c01.xy / c01.z; let q11 = c11.xy / c11.z;
   let lo = min(min(q00, q10), min(q01, q11));
   let hi = max(max(q00, q10), max(q01, q11));
-  let a = (lo * 0.5 + 0.5) * job.size - v.jitter.zw; let z1 = (hi * 0.5 + 0.5) * job.size - v.jitter.zw;
+  let room = select(vec2f(0.0), 0.5 * job.size * vec2f(1.0 / v.aspect, 1.0) * (1.5 * LEAF_BEND / (v.tanHalf * near)), leaf);
+  let a = (lo * 0.5 + 0.5) * job.size - v.jitter.zw - room; let z1 = (hi * 0.5 + 0.5) * job.size - v.jitter.zw + room;
   if (z1.x <= 0.0 || z1.y <= 0.0 || a.x >= job.size.x || a.y >= job.size.y) { return false; }
   // No pixel's middle inside it (a hundredth of a pixel to spare: the raster rounds corners to a 256th).
   if (any(round(a - 0.01) == round(z1 + 0.01))) { return false; }
@@ -388,7 +397,7 @@ fn kept(w0: u32, w1: u32, w2: u32) -> bool {
   let srcSize = max(vec2u(job.size), vec2u(1u));
   let met = sampleFarHiz(farthest, p0, p1, srcSize, job.hizSize, job.maxMip);
   // Behind what the march met in every pixel it covers, by the seed's own margin (far.ts \`seedDepth\`).
-  return met <= 0.0 || 1.0 / near > met / (1.003 + 0.02 * met) * 0.997;
+  return met <= 0.0 || 1.0 / (near - select(0.0, 1.5 * LEAF_BEND, leaf)) > met / (1.003 + 0.02 * met) * 0.997;
 }
 @compute @workgroup_size(64) fn count(@builtin(workgroup_id) g: vec3u, @builtin(local_invocation_index) l: u32) {
   if (l == 0u) {

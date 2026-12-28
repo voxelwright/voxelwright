@@ -32,14 +32,14 @@
 import { DEPTH, FAR, NEAR, withShader, type Target } from '../probe/gpu.ts'
 import { AIR, EDITED, EDITS, FOG, GLOBALS, HANDOVER, LANDMARK_LIGHT, LEAF_NIGHT, LIGHT, NEON_LIGHT, NEON_LIGHTS, NIGHT_WALL, NOISE, PANE_LIGHT, SCREEN, SHADE_EXTRA_BYTES, bounded, materials, type Marcher, type View } from './march.ts'
 import { farHandoverHalfBand } from './march/wgsl-lib.ts'
-import { SHADE_EXTRA_WGSL, SKY_AERIAL_WGSL, SURFACE_AIR_WGSL } from './march-shade-wgsl.ts'
+import { SHADE_EXTRA_WGSL, SKY_AERIAL_WGSL, SKY_BASE_PHYS_WGSL, SKY_VIEW_SAMPLE_WGSL, SURFACE_AIR_WGSL } from './march-shade-wgsl.ts'
 import { BUDGET as HELD, DEVICE, ON as BAY_ON, TIER, bayFile, lookaheadOf } from './bay.ts'
 import { createVelocityTracker, lookahead } from './perf-mode.ts'
 import { LOCAL } from './local.ts'
 import { mark, FAR_UPLOAD } from './pace-probe.ts'
 import { streamFar } from './stream-probe.ts'
 import { uploadFaces } from './far-upload.ts'
-import { FacePages, createFarCull, shownWgsl, type AskedList, type FarCull, type ListName } from './far-cull.ts'
+import { FacePages, LEAF_BEND, createFarCull, shownWgsl, type AskedList, type FarCull, type ListName } from './far-cull.ts'
 import { LOCKERS, SLOTS } from './lockers.ts'
 import { DriveDetail, detailWithin, drivePackDistance, wantsFarDetail } from './far-stream.ts'
 import type { StreamHint } from './road-stream.ts'
@@ -324,6 +324,57 @@ fn farPaint(wall: vec3f, glass: vec3f, pane: f32, up: f32, style: u32, dist: f32
   let leafCol = mix(wall, olive, day * 0.92);
   return mix(built, leafCol, leafW);
 }
+fn clumpHash(c: vec3i, seed: u32) -> f32 {
+  var h = (u32(c.x) * 73856093u) ^ (u32(c.y) * 19349663u) ^ (u32(c.z) * 83492791u) ^ (seed * 2654435761u);
+  h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
+  h = (h ^ (h >> 12u)) * 0x297a2d39u;
+  return f32((h ^ (h >> 15u)) >> 8u) / 16777216.0;
+}
+// How far a tree crown's boxes are bent at a place (cells): every corner by its place alone, so that boxes that share it keep it.
+fn crownBend(at: vec3f) -> vec3f {
+  let corner = vec3i(vec3f(g.fog.w, -g.sea, g.fogTint.a));
+  let whole = vec3i(floor(vec3f(corner) / 1088.0));
+  let p = (vec3f(corner - whole * 1088) + at) / 17.0;
+  let c = whole * 64 + vec3i(floor(p));
+  let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  var sum = vec3f(0.0);
+  for (var i = 0; i < 8; i++) {
+    let o = vec3i(i & 1, (i >> 1u) & 1, i >> 2u);
+    let w = mix(1.0 - u, u, vec3f(o));
+    sum += (vec3f(clumpHash(c + o, 5u), clumpHash(c + o, 6u), clumpHash(c + o, 7u)) - 0.5) * (w.x * w.y * w.z);
+  }
+  return sum * vec3f(${(2 * LEAF_BEND).toFixed(1)}, ${(1.3 * LEAF_BEND).toFixed(1)}, ${(2 * LEAF_BEND).toFixed(1)});
+}
+// A crown is boxes of a metre with one flat green on each side. Its leaves lie in clumps: x is how far a place stands out of
+// the crown (-1 a hollow, 1 a clump's top) and yzw which way the clump looks there, told by the place in the world, so that
+// clumps go on round a box's edge. Gone where a clump is less than two pixels (foot: cells a pixel covers).
+fn farClumps(at: vec3f, foot: f32) -> vec4f {
+  let corner = vec3f(g.fog.w, -g.sea, g.fogTint.a);
+  var sum = vec4f(0.0);
+  var size = 26.0;
+  var most = 0.62;
+  for (var i = 0u; i < 2u; i++) {
+    let whole = vec3i(floor(corner / (size * 64.0)));
+    let p = (corner - vec3f(whole) * size * 64.0 + at) / size;
+    let c = whole * 64 + vec3i(floor(p));
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let du = 6.0 * f * (1.0 - f);
+    let a = vec4f(clumpHash(c, i), clumpHash(c + vec3i(1, 0, 0), i), clumpHash(c + vec3i(0, 1, 0), i), clumpHash(c + vec3i(1, 1, 0), i));
+    let b = vec4f(clumpHash(c + vec3i(0, 0, 1), i), clumpHash(c + vec3i(1, 0, 1), i), clumpHash(c + vec3i(0, 1, 1), i), clumpHash(c + vec3i(1), i));
+    let z = mix(a, b, u.z);
+    let dz = b - a;
+    let y = mix(z.xy, z.zw, u.y);
+    let value = mix(y.x, y.y, u.x);
+    let slope = vec3f(y.y - y.x, mix(z.z - z.x, z.w - z.y, u.x), mix(mix(dz.x, dz.y, u.x), mix(dz.z, dz.w, u.x), u.y)) * du;
+    let shown = most * (1.0 - smoothstep(0.25, 0.6, foot / size));
+    sum += vec4f(value * 2.0 - 1.0, -slope) * shown;
+    size = 9.0;
+    most = 0.38;
+  }
+  return sum;
+}
 fn farFill(skyLit: vec3f, wall: vec3f, up: f32, style: u32, dist: f32) -> vec3f {
   let leafW = farLeafWeight(wall, style);
   let skyLum = dot(skyLit, vec3f(0.2126, 0.7152, 0.0722));
@@ -420,6 +471,9 @@ ${GLOBALS}
 @group(0) @binding(6) var<uniform> shadeExtra: ShadeExtra;
 @group(0) @binding(7) var skyAerialTex: texture_3d<f32>;
 @group(0) @binding(8) var skyClampSampler: sampler;
+// The sky's own look table: where the sea and the hills end (farAir).
+@group(0) @binding(9) var skyViewTex: texture_2d<f32>;
+@group(0) @binding(10) var skyViewSampler: sampler;
 @group(1) @binding(0) var<uniform> b: B;
 ${LIGHT}
 ${AIR}
@@ -429,6 +483,8 @@ ${NOISE}
 ${FOG}
 ${SKY_AERIAL_WGSL}
 ${SURFACE_AIR_WGSL}
+${SKY_VIEW_SAMPLE_WGSL}
+${SKY_BASE_PHYS_WGSL}
 ${SCREEN}
 ${NIGHT_WALL}
 ${LOCKERS}
@@ -492,7 +548,8 @@ fn farVertex(vi: u32, w0: u32, w1: u32, w2: u32, w3: u32, w4: u32) -> Out {
   if (axis == 0u) { p = vec3f(x + cu * lu + grow.x / b.cell, y1, z + cv * lw + grow.y / b.cell); }
   else if (axis == 1u) { p = vec3f(x + side, mix(y0, y1, cv) + grow.y, z + cu * lw + grow.x / b.cell); }
   else { p = vec3f(x + cu * lu + grow.x / b.cell, mix(y0, y1, cv) + grow.y, z + side); }
-  let world = b.pos + b.c0 * (p.x * b.cell) + vec3f(0.0, p.y, 0.0) + b.c2 * (p.z * b.cell) - v.eye;
+  var world = b.pos + b.c0 * (p.x * b.cell) + vec3f(0.0, p.y, 0.0) + b.c2 * (p.z * b.cell) - v.eye;
+  if (b.whole == 2u && ((w3 >> 8u) & 255u) > ((w3 >> 16u) & 255u)) { world += crownBend(world + g.eye); }
   out.seen = world;
   var shadeN = n;
   var shadeY = f32((w2 >> 13u) & 0xffffu);
@@ -683,6 +740,11 @@ fn shadeFar(in: Out) -> vec4f {
     } else if (style == ${FAR_GROUND_RISER}u) {
       n = vec3f(0.0, 1.0, 0.0);
     }
+  }
+  if (b.whole == 2u && rgb.g > rgb.r) {
+    let clumps = farClumps(in.seen + g.eye, dist * g.pixel);
+    n = normalize(n + clumps.yzw * 0.9);
+    surface = rgb * (1.0 + 0.45 * clumps.x);
   }
   let direct = max(dot(n, v.sun), 0.0) * lit;
   // On the Pyramid the Ina fit includes the shade and exposure of one afternoon.
@@ -1090,6 +1152,13 @@ struct HorizonOut {
                           dot(at, v.up) / v.tanHalf - v.jitter.y * d, NEAR, d), at, normal, point.y, 0u);
 }
 struct HorizonSample { colour: vec4f, depth: f32, seen: vec3f }
+// The air over the sea and the hills past the city's own faces: the air every other surface has (surfaceAir), and past
+// 16 km more and more of the sky they stand before, all of it at the edge of the world. The haze alone ended in a light
+// 1.6 times the sky's: a white band along the horizon by day and a blue one by night (#2580).
+fn farAir(col: vec3f, rd: vec3f, dist: f32, uv: vec2f) -> vec3f {
+  let edge = skyBasePhys(normalize(vec3f(rd.x, 0.0, rd.z))) * stormSky(0.0);
+  return mix(surfaceAir(col, edge, rd, dist, uv), edge, 1.0 - exp(-max(dist - 160000.0, 0.0) / 240000.0));
+}
 fn horizon(in: HorizonOut) -> HorizonSample {
   if (textureLoad(marched, vec2i(in.pos.xy), 0) > 0.0) { discard; }
   var seen = in.seen;
@@ -1120,7 +1189,7 @@ fn horizon(in: HorizonOut) -> HorizonSample {
   }
   let dist = length(seen);
   if (depth <= 0.0 || depth > 1.0 || dist < 5000.0) { discard; }
-  var lit = air(colour, rd, dist);
+  var lit = farAir(colour, rd, dist, (in.pos.xy + shadeExtra.jitter.xy) / g.res);
   // The weather's fog, as over the far faces in shadeFar: the march drew before this, so its own cannot reach here.
   if (g.fog.x > 0.0) { lit = inFog(lit, rd, dist); }
   return HorizonSample(vec4f(lit, 1.0), depth, seen);
@@ -1846,7 +1915,7 @@ export async function far(
   const vertexBuffers: GPUVertexBufferLayout[] = [{ arrayStride: 20, stepMode: 'instance', attributes: [0, 1, 2, 3, 4].map((n) => ({ shaderLocation: n, offset: n * 4, format: 'uint32' as const })) }]
   const F = GPUShaderStage.FRAGMENT, VF = GPUShaderStage.VERTEX | F
   const VEL_FORMAT: GPUTextureFormat = 'rg16float'
-  const viewLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: VF, buffer: {} }, { binding: 1, visibility: VF, buffer: {} }, { binding: 2, visibility: F, buffer: {} }, { binding: 3, visibility: F, texture: { sampleType: 'depth' } }, { binding: 4, visibility: F, texture: {} }, { binding: 5, visibility: F, buffer: { type: 'read-only-storage' } }, { binding: 6, visibility: F, buffer: {} }, { binding: 7, visibility: F, texture: { viewDimension: '3d' } }, { binding: 8, visibility: F, sampler: {} }] })
+  const viewLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: VF, buffer: {} }, { binding: 1, visibility: VF, buffer: {} }, { binding: 2, visibility: F, buffer: {} }, { binding: 3, visibility: F, texture: { sampleType: 'depth' } }, { binding: 4, visibility: F, texture: {} }, { binding: 5, visibility: F, buffer: { type: 'read-only-storage' } }, { binding: 6, visibility: F, buffer: {} }, { binding: 7, visibility: F, texture: { viewDimension: '3d' } }, { binding: 8, visibility: F, sampler: {} }, { binding: 9, visibility: F, texture: {} }, { binding: 10, visibility: F, sampler: {} }] })
   const blockLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: VF, buffer: { hasDynamicOffset: true, minBindingSize: 64 } }] })
   const layout = device.createPipelineLayout({ bindGroupLayouts: [viewLayout, blockLayout] })
   const seedLayout = device.createPipelineLayout({ bindGroupLayouts: [viewLayout] })
@@ -1990,6 +2059,7 @@ export async function far(
   const fallbackMotion = device.createBuffer({ label: 'far motion fallback', size: SHADE_EXTRA_BYTES, usage: GPUBufferUsage.UNIFORM })
   const aerialSampler = device.createSampler({ label: 'far aerial', magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge', addressModeW: 'clamp-to-edge' })
   let boundAerial: GPUTextureView | null = null
+  let boundLook: GPUTextureView | null = null
   // The lockers' table (lockers.ts): empty (mask 0) until the eggs lay theirs in it.
   const lockerTable = device.createBuffer({ label: 'lockers', size: (SLOTS + 1) * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
   let styled = false
@@ -2835,12 +2905,12 @@ export async function far(
     }
 
     // The sky's aerial table is attached after boot (and swapped with the preset): a bind group made with the old one is dropped.
-    const aerial = activeMarch.aerialView
-    if (aerial !== boundAerial) { viewBinds = new WeakMap(); boundAerial = aerial }
+    const aerial = activeMarch.aerialView, look = activeMarch.skyView
+    if (aerial !== boundAerial || look !== boundLook) { viewBinds = new WeakMap(); boundAerial = aerial; boundLook = look }
     let bind = viewBinds.get(depth)
     if (!bind) {
       const motionBuf = (activeMarch as { shadeExtra?: GPUBuffer }).shadeExtra ?? fallbackMotion
-      bind = device.createBindGroup({ layout: viewLayout, entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: { buffer: activeMarch.globals } }, { binding: 2, resource: { buffer: windows } }, { binding: 3, resource: depth }, { binding: 4, resource: activeMarch.screen.view }, { binding: 5, resource: { buffer: lockerTable } }, { binding: 6, resource: { buffer: motionBuf } }, { binding: 7, resource: aerial }, { binding: 8, resource: aerialSampler }] })
+      bind = device.createBindGroup({ layout: viewLayout, entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: { buffer: activeMarch.globals } }, { binding: 2, resource: { buffer: windows } }, { binding: 3, resource: depth }, { binding: 4, resource: activeMarch.screen.view }, { binding: 5, resource: { buffer: lockerTable } }, { binding: 6, resource: { buffer: motionBuf } }, { binding: 7, resource: aerial }, { binding: 8, resource: aerialSampler }, { binding: 9, resource: look }, { binding: 10, resource: activeMarch.skyViewSampler }] })
       viewBinds.set(depth, bind)
     }
     let neonCount = 0
@@ -2966,6 +3036,8 @@ export async function far(
         { binding: 6, resource: { buffer: motionBuf } },
         { binding: 7, resource: activeMarch.aerialView },
         { binding: 8, resource: aerialSampler },
+        { binding: 9, resource: activeMarch.skyView },
+        { binding: 10, resource: activeMarch.skyViewSampler },
       ],
     })
     const tmpBlockBuf = device.createBuffer({ label: 'warmup-far-block', size: 64, usage: GPUBufferUsage.UNIFORM })

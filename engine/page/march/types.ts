@@ -539,6 +539,9 @@ export interface Marcher {
   /** Base atmosphere and sunlight shared by detail drawn over the voxel walls. */
   readonly direct: number
   readonly aerialView: GPUTextureView
+  /** The sky's look table and its sampler: the far model's sea and hills end in the sky as it is drawn (far.ts farAir). */
+  readonly skyView: GPUTextureView
+  readonly skyViewSampler: GPUSampler
   readonly skySh: GPUBuffer
   /** March cells per 10 cm world cell, including in the shared atmosphere. */
   readonly fineScale: number

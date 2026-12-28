@@ -459,6 +459,8 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     fineScale: st.fineScale,
     get skySh() { return st.extSkyLut?.shBuffer ?? st.skyShFallbackBuf },
     get aerialView() { return st.extSkyLut?.aerialView ?? st.skyAerialFallbackView },
+    get skyView() { return st.extSkyLut?.skyView ?? st.skyViewFallbackView },
+    get skyViewSampler() { return st.extSkyLut?.skyViewSampler ?? st.skyFallbackLinear },
     get moon() { return st.moon },
     set moon(m: Moon) { if (m.disc !== st.moon.disc || m.light !== st.moon.light || (m.fade ?? 1) !== (st.moon.fade ?? 1) || m.sun.some((v, i) => v !== st.moon.sun[i])) { st.moon = m; colours(st) } },
     get overlaySun(): readonly [number, number, number, number] {

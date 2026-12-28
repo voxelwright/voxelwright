@@ -13,7 +13,9 @@
 //   5. Band 0 holds only the cheaper inscribed proxy (fewer faces than Band 1, no unsplit detailed 1 m quads).
 //   6. Old lidar canopy (`far-crown0`, `tree:bark`, `tree:leafy`) is dropped in 16 m squares around core trees,
 //      kept in trunkless squares and tiles without L0 trees, and `treesTooHigh` still drops crane spikes.
-//   7. 1-worker and 2-worker whole-city bakes produce byte-identical `far.json` and `.far` files with honest `measure()` headers.
+//   7. A crown is no stack of slabs (#2580): seen from the side its outline goes in and out, and the air between two lobes
+//      one over the other stays open.
+//   8. 1-worker and 2-worker whole-city bakes produce byte-identical `far.json` and `.far` files with honest `measure()` headers.
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -28,6 +30,7 @@ import {
   TREE_CELL,
   TREE_LAYER,
   TREE_REPLACE_SQUARE,
+  bakeTileTrees,
   dropTileL0Packs,
   loadTileL0Packs,
   queryTileTrees,
@@ -47,6 +50,35 @@ const STYLES = [
   { name: 'offices', storey: 3.9, bay: 1.7, wide: 0.62, tall: 0.5, glass: [46, 56, 70] },
   { name: 'tower', storey: 4, bay: 1.5, wide: 0.7, tall: 0.55, glass: [44, 54, 68] },
 ]
+
+// 7. The shape of a crown: two lobes 14 m across, one over the other with 8 m of air between them.
+{
+  const lobe = (y) => ({ x: 1500, z: 1500, y, rx: 90, ry: 60, rz: 90, foot: y - 60, top: y + 60 })
+  const { sectionsByBand } = bakeTileTrees('0_0', [{ stem: null, palm: null, lobes: [lobe(120), lobe(320)], leafKind: 10 | (2 << 8), barkKind: 8 }], 0, 0)
+  const rows = new Map()
+  for (const { frame, words, count } of sectionsByBand.flat()) {
+    if (frame.cell !== TREE_CELL) continue
+    for (let f = 0; f < count; f++) {
+      const o = f * 5
+      if (((words[o + 2] >>> 10) & 3) !== 2) continue
+      const x = words[o] & 0x7ff, across = words[o] >>> 22
+      for (let y = (words[o + 1] & 0xffff) / TREE_CELL; y < (words[o + 1] >>> 16) / TREE_CELL; y++) {
+        const row = rows.get(y) ?? rows.set(y, new Set()).get(y)
+        for (let k = 0; k < across; k++) row.add(x + k)
+      }
+    }
+  }
+  const wide = Array.from({ length: 40 }, (_, y) => rows.get(y)?.size ?? 0)
+  const lowest = wide.findIndex((w) => w > 0), highest = wide.findLastIndex((w) => w > 0)
+  const open = wide.slice(lowest, highest + 1).filter((w) => w === 0).length
+  // A smooth lobe grows to its middle and shrinks again: its width turns once. The two together turn twice.
+  const turns = [wide.slice(0, 22), wide.slice(22)].map((half) => {
+    const steps = half.slice(1).map((w, i) => Math.sign(w - half[i])).filter(Boolean)
+    return steps.filter((v, i) => i && v !== steps[i - 1]).length
+  })
+  check(open >= 2, `the air between two lobes stays open (${open} rows of 1 m; widths ${wide.slice(lowest, highest + 1).join(' ')})`)
+  check(turns.some((n) => n >= 3), `a crown's outline goes in and out with its clumps (its width turns ${turns.join(' and ')} times, 1 on a smooth one)`)
+}
 
 // 1. Shader & layer contract
 {
