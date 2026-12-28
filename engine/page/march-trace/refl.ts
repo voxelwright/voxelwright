@@ -1,6 +1,6 @@
 // Split reflections: classify, trace and denoise compute passes and the env probe (#1603: split from march-trace.ts).
 import type { World } from '../world.ts'
-import { fineCellWgsl, treeCommonWgsl, VIS_PACK_WGSL, VIS_SURF_TAG_WGSL } from './common.ts'
+import { fineCellWgsl, treeCommonWgsl, STREET_IN_GLASS_WGSL, VIS_PACK_WGSL, VIS_SURF_TAG_WGSL } from './common.ts'
 import { LOCAL_LIGHTS_STRUCT, localLightsEval } from '../lights.ts'
 import { NEON_LIGHT } from '../march/materials.ts'
 import { WET_LAMP_WGSL } from '../lamp-reflections.ts'
@@ -158,6 +158,7 @@ ${SHADE_TILE_BUCKET_WGSL}
 ${treeCommonWgsl(world)}
 ${VIS_PACK_WGSL}
 ${VIS_SURF_TAG_WGSL}
+${STREET_IN_GLASS_WGSL}
 ${deps.NOISE}
 ${RAIN_PUDDLE_WGSL}
 ${deps.GLASS}
@@ -816,7 +817,7 @@ fn classifyPixel(fpx: vec2u, v0: vec4u, v1: vec4f, checkRainSky: bool) -> ReflCl
       let scale = g.level[level].scale;
       let across = 1.0 / (scale * max(v1.x, 1.0) * g.pixel);
       if (isGlass) {
-        if (across >= select(2.0, COAT_ASK, visCoated(packed))) { res = ReflClass(true, false, true, false, false, 0.045); }
+        if (across >= PANE_ASK) { res = ReflClass(true, false, true, false, false, 0.045); }
       } else {
         let rd = reflRayAt(fpx);
         let p = g.eye + rd * v1.x;
@@ -1228,6 +1229,8 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   let hitR = reflTrace(startR, safe, 0.0, level, stepCap, v1.x * g.pixel * coarse, g.pixel * coarse, roughTrace, isWater);
   var seen = skySeen;
   var outReflT = 60000.0;
+  // (A ray that ran out of steps is somewhere down a street: the sky there stood in rows of windows as white bars, #2580.)
+  if (isGlass) { seen = select(streetInGlass(), overStreet(safe, skySeen), hitR.left); }
   if (hitR.t >= 0.0) {
     outReflT = min(hitR.t, 59000.0);
     let spillFade = 1.0 - smoothstep(200.0, 320.0, hitR.t);

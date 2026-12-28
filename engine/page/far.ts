@@ -124,8 +124,13 @@ const BAY_HORIZON_ORIGIN = [380000, 500000] as const
 const BAY_HORIZON_STEP = 5000
 const BAY_HORIZON_COLS = 85
 
-/** Indexed backdrop geometry, in cells relative to the surveyed grid origin. */
-export function bayHorizonMesh() {
+/** How far under its height the backdrop lies where the far tiles have the city's own ground, 10 cm cells. */
+const BAY_HORIZON_SUNK = 1000
+
+/** Indexed backdrop geometry, in cells relative to the surveyed grid origin. One height for each 500 m tile's corner cuts
+ * straight through a hill between them: in a tile of `ground` (the listing's keys) it is only what stands in while that
+ * tile is on its way, and lies deep under it, or a flat sheet of it lay over the slope below Sutro Tower (#2580). */
+export function bayHorizonMesh(ground: ReadonlySet<string> = new Set()) {
   const heights = BAY_ELEVATION.split('\n').map((row) => Uint8Array.from(atob(row), (byte) => byte.charCodeAt(0)))
   const nx = BAY_HORIZON_COLS, nz = heights.length
   // Taper relief at the edge of the extract so a rectangular cutoff cannot become a ridge.
@@ -136,7 +141,8 @@ export function bayHorizonMesh() {
   }
   // The first triangle is the screen-space carrier for the analytic sea plane.
   // A zero normal identifies those vertices, while the land normals have y = 1.
-  const verts = new Float32Array((3 + nx * nz) * 6)
+  const [tx, tz] = BAY_HORIZON_ORIGIN.map((v) => v / BAY_HORIZON_STEP)
+  const verts = new Float32Array((3 + nx * nz * (ground.size ? 2 : 1)) * 6)
   verts.set([-1, -1, 0, 0, 0, 0, 3, -1, 0, 0, 0, 0, -1, 3, 0, 0, 0, 0])
   const faces = [0, 1, 2]
   for (let z = 0; z < nz; z++) {
@@ -149,10 +155,16 @@ export function bayHorizonMesh() {
         (at(left, z) - at(right, z)) / ((right - left) * BAY_HORIZON_STEP), 1,
         (at(x, north) - at(x, south)) / ((south - north) * BAY_HORIZON_STEP),
       ], i * 6)
+      if (ground.size) {
+        verts.copyWithin((i + nx * nz) * 6, i * 6, (i + 1) * 6)
+        const y = at(x, z)
+        if (y > 0) verts[(i + nx * nz) * 6 + 1] = Math.max(y - BAY_HORIZON_SUNK, 1)
+      }
       if (x + 1 === nx || z + 1 === nz) continue
       // Drop fully submerged quads. Keep their edge samples where they meet the coast.
       if (!(heights[z][x] || heights[z][x + 1] || heights[z + 1][x] || heights[z + 1][x + 1])) continue
-      faces.push(i, i + nx, i + 1, i + 1, i + nx, i + nx + 1)
+      const k = ground.has(`${tx + x}_${tz + z}`) ? i + nx * nz : i
+      faces.push(k, k + nx, k + 1, k + 1, k + nx, k + nx + 1)
     }
   }
   const indices = new Uint16Array(faces.length + (faces.length % 2))
@@ -703,7 +715,9 @@ fn shadeFar(in: Out) -> vec4f {
   let housePaint = mix(surface, st.glass.rgb, pane);
   var paint = select(farPaint(mix(surface, rgb, photoFit), st.glass.rgb, pane, in.n.y, style, dist), housePaint, generated);
   var rough = select(mix(select(surfaceRoughness, 0.95, b.whole == 2u && rgb.g > rgb.r), 0.35, pane), select(select(mix(0.85, 0.25, pane), 0.05, isCoatedGlass), surfaceRoughness, isGroundOwn), generated);
+  pastGi = select(0.0, 1.0, (generated || b.whole == 2u) && shadeExtra.moonshotInfo.z > 0.001);
   var col = shade(paint, n, rd, v.sun, direct, 1.0, rough, 0.0);
+  pastGi = 0.0;
   if (isGroundOwn && style == ${FAR_GROUND_WATER}u) {
     let up = vec3f(0.0, 1.0, 0.0);
     let reflected = skyBaseRaw(reflect(rd, up)) * g.skyGain.y;
@@ -1960,7 +1974,7 @@ export async function far(
   let keyed: Promise<GPURenderPipeline> | null = null
   const mergeBinds = new WeakMap<GPUTextureView, GPUBindGroup>()
   const horizonMesh = useBayHorizon ? (() => {
-    const { verts, indices, indexCount } = bayHorizonMesh()
+    const { verts, indices, indexCount } = bayHorizonMesh(grounded(listing))
     const upload = (data: Float32Array<ArrayBuffer> | Uint16Array<ArrayBuffer>, usage: GPUBufferUsageFlags) => {
       const buffer = device.createBuffer({ size: data.byteLength, usage, mappedAtCreation: true })
       new Uint8Array(buffer.getMappedRange()).set(new Uint8Array(data.buffer))

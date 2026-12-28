@@ -839,6 +839,7 @@ let checks = [
   ['effects-steam-skid', 'node', ['test/effects-steam-skid.mjs'], false, here, { noCore: true }],
   ['fog-water-rooms', 'node', ['test/fog-water-rooms.mjs'], true],
   ['rooms-gi', 'node', ['test/rooms-gi.mjs'], true],
+  ['past-gi-light', 'node', ['test/past-gi-light.mjs'], true],
   ['blast-core', 'node', ['test/blast-core.mjs'], true],
   ['grass-sun-shadow', 'node', ['test/grass-sun-shadow.mjs'], true],
   ['anchor-patterns', 'node', ['test/anchor-patterns.mjs'], true],

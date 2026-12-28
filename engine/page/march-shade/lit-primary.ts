@@ -264,6 +264,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
   // streaks down every wall seen through a shop window, #2580. The room's share of the sky lights it.)
   let giMix = select(0.0, indirectWeight(hit.t, kerbFace), USE_GI && skyLit > 0.9 && !bwSmooth && shadows > 0u && (g.flags & 32u) == 0u && stuff != 5u && stuff != 15u && shadeExtra.moonshotInfo.z > 0.001);
   let wantGi = USE_GI && giMix > 0.001;
+  pastGi = select(0.0, 1.0, USE_GI && hit.t > 3200.0 && skyLit > 0.9 && !bwSmooth && stuff != 5u && stuff != 15u && shadeExtra.moonshotInfo.z > 0.001);
   let wantRestir = NIGHT && USE_RESTIR && !bwSmooth && stuff != 5u && shadeExtra.anchorInfo.w < 0.5 && shadeExtra.moonshotInfo.w > 0.5 && hit.t < 4000.0;
   // A kerb's face is level ground in the half-size surfaces, so it asks for them as that.
   let halfN = select(n, vec3f(0.0, 1.0, 0.0), kerbLip);
@@ -490,7 +491,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
     let emiAdd = pagedEmiColor * 3.2;
     ${useF16 ? 'col += vec3<f16>(min(max(emiAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += max(emiAdd, vec3f(0.0));'}
   }
-  giOverride = vec4f(0.0); nightGlowW = vec2f(0.0); nightAlbedoRef = -1.0;
+  giOverride = vec4f(0.0); pastGi = 0.0; nightGlowW = vec2f(0.0); nightAlbedoRef = -1.0;
   skyShIrr = vec4f(0.0);
   if (trailSparkle > 0.001 && effDirect > 0.01 && g.day > 0.05) {
     let sparkAdd = g.lightSun.rgb * vec3f(0.95, 0.98, 1.04) * (trailSparkle * effDirect * g.day);

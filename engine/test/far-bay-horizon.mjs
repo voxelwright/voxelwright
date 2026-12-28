@@ -70,6 +70,20 @@ async function headless() {
   const mesh = bayHorizonMesh()
   assert.equal(mesh.indices.byteLength % 4, 0, 'index upload is aligned')
   assert.ok(mesh.indices.subarray(0, mesh.indexCount).every((i) => i * 6 < mesh.verts.length), 'all indices address vertex data')
+  // Under a tile of the city's own ground it lies deep, corners and all, and beside one it is as it was (#2580).
+  const city = new Set(['96_141', '96_142', '97_141', '97_142']), under = bayHorizonMesh(city)
+  assert.equal(under.indexCount, mesh.indexCount, 'the backdrop still stands in for a tile that is not in yet')
+  let sunk = 0
+  for (let i = 3; i < mesh.indexCount; i++) {
+    const [was, is] = [mesh, under].map((m) => m.verts.subarray(m.indices[i] * 6, m.indices[i] * 6 + 3))
+    assert.deepEqual([is[0], is[2]], [was[0], was[2]])
+    const quad = 3 + Math.floor((i - 3) / 6) * 6, corner = mesh.verts.subarray(mesh.indices[quad] * 6, mesh.indices[quad] * 6 + 3)
+    const mine = city.has(`${(corner[0] + mesh.origin[0]) / 5000}_${(corner[2] + mesh.origin[1]) / 5000}`)
+    if (!mine) { assert.equal(is[1], was[1]); continue }
+    sunk++
+    assert.ok(was[1] <= 0 ? is[1] === was[1] : Math.abs(is[1] - Math.max(was[1] - 1000, 1)) < 0.01, `a corner at ${was[1]} lies at ${is[1]}`)
+  }
+  assert.equal(sunk, 4 * 6, 'the four tiles of the city')
   let waterRays = 0
   for (const yaw of yaws) {
     for (let r = waterNear; r <= waterFar; r += 250) {

@@ -5,6 +5,7 @@ import { glassClassWgsl } from '../march-trace.ts'
 import { SPAN_STRUCT } from './span.ts'
 import { SPAN_LIT_STRUCT } from './span-light.ts'
 import { NIGHT_GLOW, NIGHT_RAIN_GLOW, NIGHT_GLOW_PALE, CITY_GLOW, CITY_GLOW_FALL, NIGHT_LIFT, NIGHT_LIFT_FALLOFF, NIGHT_LIFT_PAINT, NIGHT_LIFT_PAINT_FALLOFF, NIGHT_LIFT_RED_LESS, NIGHT_LIFT_SHELTERED, NIGHT_LIFT_UP, NIGHT_LIFT_WALL, STORM_SKY_FALL, STORM_SKY_HIGH, STORM_SKY_LOW } from '../style.ts'
+import { GI_SKY_GAIN } from '../gi/sample.ts'
 import { SHOP_WINDOWS } from '../storefront-layout.ts'
 import { UPPER_WINDOW_SEED_WGSL, UPPER_WINDOW_CI_MIN } from '../upper-window.ts'
 
@@ -388,6 +389,22 @@ var<private> skyLit: f32 = 1.0;
 var<private> hungAtGlass: f32 = 0.0;
 var<private> paneSun: f32 = 1.0;
 var<private> giOverride: vec4f = vec4f(0.0);
+// 1 on what stands in the open past the voxel GI's reach (the last cells, the far model) while GI lights what is nearer.
+var<private> pastGi: f32 = 0.0;
+// The day's light on a face in the open as GI finds it: its own sky, and what sunlit ground and the sunlit walls across the
+// way send back. The sky model alone has half of that on a roof and a third on a wall in shade, so a city seen from a hill
+// went dark and blue at a line 390 m off (#2580). The two shares are fitted to what GI gives the walls of six places at
+// 9:00, 14:00 and 16:30: 0.88, 0.90 and 0.62 in the middle; roofs have 0.64 at any of them.
+const OPEN_GROUND = 1.33;
+const OPEN_ACROSS = 0.24;
+fn openAir(n: vec3f, sun: vec3f) -> vec3f {
+  let above = 0.5 + 0.5 * n.y;
+  let upright = 1.0 - abs(n.y);
+  let sky = g.lightFill.rgb * (${GI_SKY_GAIN.base} + ${GI_SKY_GAIN.day} * g.day) * above;
+  let across = max(length(sun.xz) - 0.6 * dot(n.xz, sun.xz), 0.0) * upright;
+  let light = dayBounce(sky + g.lightSun.rgb * (OPEN_GROUND * max(sun.y, 0.0) * (1.0 - above) + OPEN_ACROSS * across));
+  return mix(light, vec3f(dot(light, vec3f(0.2126, 0.7152, 0.0722))), 0.5 * upright);
+}
 // Directional L2 sky SH irradiance (linear, scaled to skylight luminance) set by march-shade when skyLut is active (#810).
 var<private> skyShIrr: vec4f = vec4f(0.0);
 // Where the voxel GI is on (giOverride.a > 0) it is the ambient: a room it finds sealed is dark but readable. Its floor
@@ -422,7 +439,8 @@ fn ambientLight(n: vec3f, ndv: f32, sun: vec3f, direct: f32) -> AmbientLight {
   let room = g.lightSun.rgb * g.lightSun.a * g.weather.w * roomLit * ROOM_LIGHT * roomMask;
   let outAmb = (skylight + bounce) * skyLit;
   let nf = nightFill(ndv);
-  let baseAmb = outAmb * nightNoGiSky() + room + nf;
+  var baseAmb = outAmb * nightNoGiSky() + room + nf;
+  if (pastGi > 0.0) { baseAmb = mix(baseAmb, openAir(n, sun), pastGi * g.day); }
   let ambIrrad = select(baseAmb, mix(baseAmb, max(dayBounce(giOverride.rgb), max(nf, vec3f(GI_FLOOR))), giOverride.a), giOverride.a > 0.001);
   return AmbientLight(outAmb, ambIrrad * dayFill(n.y, giOpenness(outAmb, ndv)) + nightLift(giOpenness(outAmb, ndv), n.y) + nightGlow(n.y));
 }
@@ -481,7 +499,8 @@ fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, direc
   let room = sunCol * f16(g.lightSun.a * g.weather.w * roomLit * ROOM_LIGHT * roomMask);
   let outAmb = (skylight + bounce) * f16(skyLit);
   let nf = nightFill(ndv);
-  let baseAmb = outAmb * f16(nightNoGiSky()) + room + vec3<f16>(nf);
+  var baseAmb = outAmb * f16(nightNoGiSky()) + room + vec3<f16>(nf);
+  if (pastGi > 0.0) { baseAmb = mix(baseAmb, vec3<f16>(openAir(n, sun)), f16(pastGi * g.day)); }
   let giRgbH = vec3<f16>(min(max(dayBounce(giOverride.rgb), vec3f(0.0)), vec3f(60000.0)));
   let giFloor = vec3<f16>(max(nf, vec3f(GI_FLOOR)));
   let giOpen = giOpenness(vec3f(outAmb), ndv);

@@ -449,7 +449,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     if (mir1 > 0.0) {
       let back1 = reflect(rd, n1);
       let safe1 = select(back1, vec3f(0.00001), abs(back1) < vec3f(0.00001));
-      add1 += overStreet(safe1, sky(safe1, select(1.0, 0.38, shadeExtra.atmoInfo.y > 0.5))) * 0.8 * mir1;
+      add1 += acrossStreet(safe1, sky(safe1, select(1.0, 0.38, shadeExtra.atmoInfo.y > 0.5))) * 0.8 * mir1;
     }
     var paneThroughCol = glassTint(pane1Kind, pThick + 0.5);
     if (coloured) {
@@ -588,7 +588,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
         mirror *= select(1.0 - lamp, 1.0, upperParallax);
         own *= mix(0.1, 1.0, select(lamp, 0.0, upperParallax));
         effRough = 0.045;
-        ask = across >= select(2.0, COAT_ASK, coated) && mirror * max(keep.r, max(keep.g, keep.b)) > 0.12;
+        ask = across >= PANE_ASK && mirror * max(keep.r, max(keep.g, keep.b)) > 0.12;
       } else {
         if (onPodiumFloor) { mirror = 0.0; }
         else {
@@ -710,7 +710,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
             seen = max(skyWaterBasePhys(safe), vec3f(0.0));
           } else {
             seen = sky(safe, reflectCloud) * 0.8;
-            if (glass) { seen = overStreet(safe, seen); }
+            if (glass) { seen = acrossStreet(safe, seen); }
             if (waterDay > 0.001) { seen = mix(seen, max(skyWaterBasePhys(safe), vec3f(0.0)), waterDay); }
           }
         }
@@ -730,6 +730,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
             if (waterDay > 0.001) { skySeen = mix(skySeen, max(skyWaterBasePhys(safeDir), vec3f(0.0)), waterDay); }
           }
           seen = skySeen;
+          if (glass) { seen = select(streetInGlass(), overStreet(safeDir, skySeen), farHit.left); }
           if (farHit.t >= 0.0) {
             reflT = farHit.t;
             let reflCol = air(litReflect(startR, safeDir, farHit, shadows * 2u), safeDir, farHit.t);

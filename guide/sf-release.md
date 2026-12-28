@@ -103,7 +103,7 @@ Both core and page select a level with `least_step` in [bay/mod.rs](https://gith
 
 `release.py` validates `version === 1`, `size === 5000`, `bands === [4, 1, 0]`, every object's path/length/hash, and that landing keys exist in `tiles`.
 
-**The Bay horizon.** The voxel ray march intersects the sea only inside its level boxes. The far pass fills unresolved background pixels with a sea-level plane and a smooth 500 m terrain backdrop mesh from cached Mapterhorn elevation (East Bay shoreline, foothills, and distant Marin relief), depth-tested against streamed far faces and sharing the realm's sunlight, sky reflection, and haze with zero extra release requests. Verify horizon rays with `node engine/test/far-bay-horizon.mjs` (add `--gpu --dist PATH --shots DIR` on a GPU host).
+**The Bay horizon.** The voxel ray march intersects the sea only inside its level boxes. The far pass fills unresolved background pixels with a sea-level plane and a smooth 500 m terrain backdrop mesh from cached Mapterhorn elevation (East Bay shoreline, foothills, and distant Marin relief), depth-tested against streamed far faces and sharing the realm's sunlight, sky reflection, and haze with zero extra release requests. Where the far tiles bring the city's own ground, the backdrop lies 100 m lower: one height for each 500 m cut through the hills and showed as flat olive triangles. Verify horizon rays with `node engine/test/far-bay-horizon.mjs` (add `--gpu --dist PATH --shots DIR` on a GPU host).
 
 ## What a reader checks
 

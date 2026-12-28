@@ -110,6 +110,49 @@ const CASES = array<vec4f, ${CASES.length}>(${CASES.map((c) => `vec4f(${c.map((v
   console.log(`  night light: rough GI off ${nRough.toFixed(4)}, GI sealed ${nRoughSealed.toFixed(4)}; metal GI off ${nMetal.toFixed(4)}, GI sealed ${nMetalSealed.toFixed(4)}`)
   await page.evaluate(() => { globalThis.engine.hour = 13 })
 
+  // What a pane mirrors where a trace has no answer (#2580): never the white haze at the sky's foot, which stood in every
+  // shop window 40 m off as a sheet of white. Down the street and across it, against that haze, by day.
+  const panes = await page.evaluate(async () => {
+    const e = globalThis.engine, { device } = e.gpu, { GLOBALS, LIGHT, AIR, NOISE } = await import('/page/march.ts')
+    const { STREET_IN_GLASS_WGSL } = await import('/page/march-trace.ts')
+    const code = `${GLOBALS}
+@group(0) @binding(0) var<uniform> g: Globals;
+@group(0) @binding(1) var<storage, read_write> out: array<f32, 5>;
+${LIGHT}
+${NOISE}
+${AIR}
+${STREET_IN_GLASS_WGSL}
+@compute @workgroup_size(1) fn main() {
+  let lum = vec3f(0.2126, 0.7152, 0.0722);
+  let level = normalize(vec3f(1.0, 0.02, 0.2)); let down = normalize(vec3f(1.0, -0.03, 0.2)); let up = normalize(vec3f(1.0, 0.8, 0.2));
+  out[0] = dot(hazeColour(level), lum);
+  out[1] = dot(acrossStreet(level, hazeColour(level)), lum);
+  out[2] = dot(overStreet(down, hazeColour(down)), lum);
+  out[3] = dot(acrossStreet(up, vec3f(1.0)), lum);
+  out[4] = dot(overStreet(up, vec3f(1.0)), lum);
+}`
+    const module = device.createShaderModule({ code })
+    const errors = (await module.getCompilationInfo()).messages.filter((m) => m.type === 'error').map((m) => `${m.lineNum}: ${m.message}`)
+    if (errors.length) return { errors }
+    const pipeline = device.createComputePipeline({ layout: 'auto', compute: { module, entryPoint: 'main' } })
+    const buf = device.createBuffer({ size: 20, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC }), read = device.createBuffer({ size: 20, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+    const group = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: e.march.globals } }, { binding: 1, resource: { buffer: buf } }] })
+    const encoder = device.createCommandEncoder(), pass = encoder.beginComputePass()
+    pass.setPipeline(pipeline); pass.setBindGroup(0, group); pass.dispatchWorkgroups(1); pass.end()
+    encoder.copyBufferToBuffer(buf, 0, read, 0, 20)
+    device.queue.submit([encoder.finish()])
+    await read.mapAsync(GPUMapMode.READ)
+    return { lum: [...new Float32Array(read.getMappedRange())] }
+  })
+  if (panes.errors) throw new Error(`the panes' light did not compile: ${panes.errors.join('; ')}`)
+  const [hazeFoot, across, below, upAcross, upOver] = panes.lum
+  check(across < 0.5 * hazeFoot && below < 0.5 * hazeFoot, `a pane mirrors a street, not the haze at the sky's foot (${hazeFoot.toFixed(3)}): ${across.toFixed(3)} with nothing traced, ${below.toFixed(3)} where a ray found nothing`)
+  check(upAcross > 0.99 && upOver > 0.99, 'and the sky over the roofs')
+  // (Both passes that have a say in it ask `PANE_ASK`: a shop's pane 100 m down a street, cells of 10 cm, 1080 lines at 60 degrees.)
+  const { VIS_PACK_WGSL } = await import('../page/march-trace/common.ts')
+  const least = Number(/const PANE_ASK = ([0-9.]+);/.exec(VIS_PACK_WGSL)?.[1]), across100 = 1 / (1000 * 2 * Math.tan(Math.PI / 6) / 1080)
+  check(across100 >= least, `what a pane 100 m down the street mirrors is traced: a cell of it is ${across100.toFixed(2)} pixels wide, and ${least} is the least`)
+
   // The yard's canopy (cells 400..550 by 470..550 of the block at z 4000) and its glass office (940..1060 by 550..650),
   // each seen from inside, near a corner, looking down across the floor.
   const canopyY = await page.evaluate(() => globalThis.engine.ground(47, 451) + 1.7)

@@ -78,9 +78,9 @@ ${WALL_PACK_WGSL}fn surfaceNormal(packed: u32, metaValue: f32) -> vec3f {
 // A pane that is not looked through and has a coat on it (#2580): a mirror of its own colour. (With a pane in front the bit
 // is of that pane's level.)
 const COATED = 0x02000000u;
-// How many pixels a cell of one spans, at the least, where what it mirrors is traced. A building of glass is looked at as a
-// whole, from down the street, and clear panes only from the pavement.
-const COAT_ASK = 0.5;
+// How many pixels a cell of a pane spans, at the least, where what it mirrors is traced. A pane is looked at from down the
+// street as much as from the pavement: with 2 for clear ones, a row of shops 40 m off stood there as sheets of white sky.
+const PANE_ASK = 0.5;
 fn visCoated(packed: u32) -> bool { return (packed & 0x03800000u) == 0x02800000u; }
 // How far over its face, in cells, what a surface mirrors is looked for from. A pane on its wall's own bearing is a flight
 // of steps in the cells, whole ones or quarters: from the face itself the ray ends on the next step, a strip of bare sky
@@ -125,6 +125,20 @@ fn paneNormal(pMeta: u32) -> vec3f {
 }
 `
 /** Shared 8-bit voxel plane/face identifier (1..255, 0 = sky/unmarched/overlay) and single-exit coplanarity weight. */
+/** What a pane mirrors where a trace has no answer: used by both passes that trace mirrors (#2580). */
+export const STREET_IN_GLASS_WGSL = /* wgsl */ `
+// How bright a street is in a pane, of the light that lies on open ground.
+const STREET_IN_GLASS = 0.45;
+fn streetInGlass() -> vec3f {
+  return (g.lightFill.rgb * 0.55 + vec3f(0.14, 0.145, 0.155) * (g.lightFill.a * 0.35 + g.lightSun.a * 0.95)) * STREET_IN_GLASS;
+}
+// Along \`dir\` where a trace met nothing on its way out: the sky, and under the horizon the street. The haze at the sky's
+// foot lay over every shop like milk.
+fn overStreet(dir: vec3f, above: vec3f) -> vec3f { return mix(above, streetInGlass(), smoothstep(0.0, 0.02, -dir.y)); }
+// Along \`dir\` where nothing was traced: a pane over a street has the houses across the way up to their roofs, 5 to 20
+// degrees over the horizon, and only then the sky.
+fn acrossStreet(dir: vec3f, above: vec3f) -> vec3f { return mix(streetInGlass(), above, smoothstep(0.09, 0.34, dir.y)); }
+`
 export const VIS_SURF_TAG_WGSL = /* wgsl */ `
 // Compact 8-bit voxel plane hash (1..255, 0 = sky/unmarched/overlay) from (face, level, planeCoord).
 fn visSurfTag(v0: vec4u, marched: bool) -> u32 {
