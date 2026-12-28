@@ -71,6 +71,7 @@ export const RULES = [
   [/^engine\/(?:page\/(?:far-cull|hiz-cull)\.ts|test\/(?:far-cull|far-hiz-pyramid)\.mjs)$/, "the far city's faces tested on the GPU and unified Reversed-Z Hi-Z pyramid (#2590, #2646; picture check needs a build: far-cull --gpu --dist)", ['types', 'far-cull', 'far-jitter', 'far-hiz-pyramid', 'far-draws', 'far-upload', 'first-use-warmup', 'render-graph', 'pipeline-chokepoint']],
   [/^engine\/test\/far-jitter\.mjs$/, 'shared Halton ndcJitter, stationary velocity cancellation, and far-cull/horizon parity in far.ts and far-cull.ts', ['types', 'wgsl-dawn-check', 'far-jitter', 'far-cull', 'far-bay-horizon']],
   [/^engine\/(page\/(decals|world-marks)\.ts|test\/(decal-boxes|bullet-carve-decals)\.mjs)$/, 'what shots, blasts and tyres leave on the world (#2590)', ['types', 'decal-boxes', 'bullet-carve-decals', 'night-racing-shade', 'pipeline-chokepoint', 'combat-v4-optics', 'feature-registry']],
+  [/^engine\/(page\/edit-reactions\.ts|test\/far-exclusion\.mjs)$/, 'what a change of the world reaches: lamps, leaves, the skyline (#2580)', ['types', 'far-exclusion', 'shop-front']],
   [/^engine\/test\/far-bay-horizon\.mjs$/, 'the Bay horizon geometry (its SF frame check needs a build; run it with --gpu)', ['far-bay-horizon']],
   [/^engine\/test\/(lib\/(walker|city-core)|walk-(stairs|buildings))\.mjs$/, 'somebody walked through a building, floor by floor (#2580)', ['walk-stairs']],
   [/^engine\/test\/([a-z0-9.-]+)\.mjs$/, "a check's own script, or a helper of the checks that import it", (m) => script(m[1])],

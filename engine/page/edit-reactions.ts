@@ -125,24 +125,60 @@ export function canopyHits(worldKind: (x: number, y: number, z: number) => numbe
 export interface FarEdit {
   index: number
   box?: number[]
+  /** A second slot that changed with it: two older boxes became one to make room. */
+  also?: { index: number; box: number[] }
   tiles?: [number, number][]
 }
 
-/** A padded shader exclusion, or the fallback tiles when all uniforms are
- * occupied. Return only the change the renderer needs to apply. */
+/** What is narrower than this (cells) in two of its directions cannot be made out where the far model stands (from
+ * 500 m, where a metre is a few pixels): a knocked shop sign, a fallen awning, one bullet's hole. */
+const UNSEEN = 12
+/** Small damage already done, for each list of exclusions: a wall shot away a hole at a time grows into one that shows. */
+const crumbs = new WeakMap<number[][], number[][]>()
+const CRUMBS = 512
+const near = (a: readonly number[], b: readonly number[], by: number) => [0, 1, 2].every(i => a[i] - b[i + 3] <= by && b[i] - a[i + 3] <= by)
+const grow = (a: number[], b: readonly number[]) => {
+  for (let i = 0; i < 3; i++) { a[i] = Math.min(a[i], b[i]); a[i + 3] = Math.max(a[i + 3], b[i + 3]) }
+  return a
+}
+const ground = (b: readonly number[]) => (b[3] - b[0]) * (b[5] - b[2])
+const small = (b: readonly number[]) => [0, 1, 2].map(i => b[i + 3] - b[i]).sort((x, y) => x - y)[1] <= UNSEEN
+
+/** A padded shader exclusion for what can be seen from far off. When all uniforms are occupied the two boxes that waste
+ * the least ground become one. Only a box that would then reach further than a tile falls back to whole tiles, which the
+ * coarse cells draw as plain boxes. Return only the change the renderer needs to apply. */
 export function excludeFar(edits: number[][], limit: number, size: number, box: Edit['box']): FarEdit {
   const pad = 10, join = 200
-  const b = [box[0] - pad, box[1] - pad, box[2] - pad, box[3] + pad, box[4] + pad, box[5] + pad]
-  const i = edits.findIndex(e => [0, 1, 2].every(a => e[a] - b[a + 3] <= join && b[a] - e[a + 3] <= join))
-  if (i >= 0) {
-    const near = edits[i]
-    for (let a = 0; a < 3; a++) {
-      near[a] = Math.min(near[a], b[a])
-      near[a + 3] = Math.max(near[a + 3], b[a + 3])
+  const padded = (b: readonly number[]) => [b[0] - pad, b[1] - pad, b[2] - pad, b[3] + pad, b[4] + pad, b[5] + pad]
+  let whole: number[] = [...box]
+  if (small(whole)) {
+    let list = crumbs.get(edits)
+    if (!list) crumbs.set(edits, list = [])
+    // Damage beside damage is one hole. Two signs on one wall are not.
+    for (let i = list.length - 1; i >= 0; i--) if (near(list[i], whole, 4)) { grow(whole, list[i]); list.splice(i, 1) }
+    if (small(whole)) {
+      if (list.length >= CRUMBS) list.shift()
+      list.push(whole)
+      return { index: -1 }
     }
-    return { index: i, box: near.slice() }
   }
+  const b = padded(whole)
+  const i = edits.findIndex(e => near(e, b, join))
+  if (i >= 0) return { index: i, box: grow(edits[i], b).slice() }
   if (edits.length < limit) return { index: edits.push(b) - 1, box: b.slice() }
+  let best = size * size, pair: [number, number] | undefined
+  const all = [...edits, b]
+  for (let m = 0; m < all.length; m++) for (let n = m + 1; n < all.length; n++) {
+    const one = grow([...all[m]], all[n]), more = ground(one) - ground(all[m]) - ground(all[n])
+    if (more < best && Math.max(one[3] - one[0], one[5] - one[2]) <= size) { best = more; pair = [m, n] }
+  }
+  if (pair) {
+    const [m, n] = pair
+    grow(edits[m], all[n])
+    if (n === edits.length) return { index: m, box: edits[m].slice() }
+    edits[n] = b
+    return { index: m, box: edits[m].slice(), also: { index: n, box: b.slice() } }
+  }
   const tiles: [number, number][] = []
   for (let x = Math.floor(box[0] / size); x <= Math.floor((box[3] - 1) / size); x++) {
     for (let z = Math.floor(box[2] / size); z <= Math.floor((box[5] - 1) / size); z++) tiles.push([x, z])

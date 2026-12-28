@@ -1773,8 +1773,9 @@ export interface Far {
   destroy?(): void
   /**
    * The world changed in this box (finest cells, high corner exclusive): the far model leaves the box (a little wider)
-   * to the cells, which hold the change, however far off; the rest of its tiles it draws as before. Boxes near one
-   * another are one; past EDITS of them, the tiles a further box reaches are the cells' whole, as before #450's X tower
+   * to the cells, which hold the change, however far off; the rest of its tiles it draws as before. What is too small to
+   * see from there (a knocked sign) stays the far model's. Boxes near one another are one, and past EDITS of them the two
+   * that waste the least ground are; where that is more than a tile, the box's tiles are the cells' whole, as before #450's X tower
    * (a cell broken on the EXPLORE roof had taken the tower beside it out of the first view). `forget` (a reset) takes them back.
    */
   edited(box: readonly [number, number, number, number, number, number]): void
@@ -2327,8 +2328,9 @@ export async function far(
     setStreamHint(next) { hint = next },
     setTurnBurst(active: boolean) { turnBurstPaused = active },
     edited(box) { self.applyEdit!(excludeFar(edits, EDITS, size, box)) },
-    applyEdit({ index, box, tiles }) {
+    applyEdit({ index, box, also, tiles }) {
       if (box) edits[index] = box
+      if (also) edits[also.index] = also.box
       if (tiles) for (const [x, z] of tiles) {
         const k = `${x}_${z}`, fresh = !changed.has(k)
         changed.add(k)

@@ -2062,7 +2062,7 @@ mod tests {
                 let local: Vec<_> = both.iter().filter(|f| f.pos32[0] / POS_SCALE / 640 == side).collect();
                 assert!(!local.is_empty());
                 for f in &local {
-                    assert!(!f.unsupported(&mut bodies.ground), "unsupported seam bracket {f:?}");
+                    assert!(f.on_wall(&mut bodies.ground), "unsupported seam bracket {f:?}");
                     assert_eq!(f.pos32[1] / POS_SCALE, if side == 0 { 289 } else { 279 });
                 }
                 assert_eq!(crate::bay::drop((1 - side) * 640, 0, 10), 1);
@@ -2225,7 +2225,7 @@ mod tests {
             assert!(seen_ids.insert(f.id), "duplicate fitting id {}", f.id);
             assert_eq!(f.proxy, Proxy::SolverOnly, "citywide ironwork must use Proxy::SolverOnly");
             assert!(
-                !f.unsupported(&mut bodies.ground),
+                f.on_wall(&mut bodies.ground),
                 "emitted {:?} (form={}) at {:?} lacks solid wall behind anchor {:?}",
                 f.sort, f.form, f.pos32, f.anchor
             );
@@ -2273,7 +2273,7 @@ mod tests {
         for f in &victorian {
             assert_eq!(f.proxy, Proxy::SolverOnly);
             assert!(
-                !f.unsupported(&mut bodies_v.ground),
+                f.on_wall(&mut bodies_v.ground),
                 "Victorian {:?} (form={}) at {:?} lacks solid wall behind anchor {:?}",
                 f.sort, f.form, f.pos32, f.anchor
             );
@@ -2398,8 +2398,8 @@ mod tests {
         assert_eq!(upper.pos32[1] - lower.pos32[1], 32 * POS_SCALE);
 
         let mut bodies = Bodies::new();
-        assert!(!lower.unsupported(&mut bodies.ground), "lower storey must be supported at spawn");
-        assert!(!upper.unsupported(&mut bodies.ground), "upper storey must be supported at spawn");
+        assert!(lower.on_wall(&mut bodies.ground), "lower storey must be supported at spawn");
+        assert!(upper.on_wall(&mut bodies.ground), "upper storey must be supported at spawn");
 
         // Carve the entire solid wall rectangle behind `lower`'s anchor ONLY (leaving `upper` untouched).
         let [a0, y0, a1, y1] = lower.anchor.map(i32::from);
@@ -2413,7 +2413,7 @@ mod tests {
         }
         bodies.change(cuts);
         assert!(lower.unsupported(&mut bodies.ground), "lower storey anchor must now fail");
-        assert!(!upper.unsupported(&mut bodies.ground), "upper storey anchor must remain intact");
+        assert!(upper.on_wall(&mut bodies.ground), "upper storey anchor must remain intact");
 
         bodies.advance(STEP);
 

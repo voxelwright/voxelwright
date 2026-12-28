@@ -169,6 +169,7 @@ let checks = [
   ['sign-light-frame', 'node', ['../games/voxels-world/test/sign-light-frame.mjs'], false, here, { noCore: true }],
   ['sign-words', 'node', ['test/sign-words.mjs'], false, here, { noCore: true }],
   ['far-draws', 'node', ['test/far-draws.mjs'], false, here, { noCore: true }],
+  ['far-exclusion', 'node', ['test/far-exclusion.mjs'], false, here, { noCore: true }],
   ['far-cull', 'node', ['test/far-cull.mjs'], false, here, { noCore: true }],
   ['far-jitter', 'node', ['test/far-jitter.mjs'], true, here, { noCore: true }],
   ['far-hiz-pyramid', 'node', ['--test', 'test/far-hiz-pyramid.mjs'], false, here, { noCore: true }],
