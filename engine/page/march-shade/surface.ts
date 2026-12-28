@@ -63,9 +63,13 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   var rainPorosity = wallPorosity(paintKind);
   // Phase 5 (#1767): Unpack full 32-bit SurfaceAttr once per visible pixel (RGB565 linear albedo,
   // sqrt(r) roughness, metallic, HDR emissive, materialClass, flags) without collapsing to 8-bit palette.
+  // Analytic bridge deck paint/barriers (#2839) override kind in Pass 1: use paintKind's exact palette
+  // colour instead of the underlying voxel cell's AttrPool albedo or directional brick mip.
+  let bridgeDeck = ${world.options.surveyedWalls ? 'refinedRoad(v0Center.w, roadMeta) && stuff == 7u && (paintKind & 0xff1fu) != 0x0607u' : 'false'};
+  let bridgeWall = ${world.options.surveyedWalls ? 'onWall && wallPlain(roadMeta) && stuff == 7u' : 'false'};
   var pagedSurf = PagedSurface(vec3f(0.0), m.rough, m.metallic, m.glow, stuff, false, false, false);
   var panePaint = 0u;
-  if ((hit.kind & 64u) == 0u && !seawallWater) {
+  if ((hit.kind & 64u) == 0u && !seawallWater && !bridgeDeck && !bridgeWall) {
     let pagedHit = pagedSurfaceHitAt(hit.cell - lvCells, hit.level);
     let unpacked = pagedUnpackSurface(pagedHit.x);
     if (unpacked.valid && unpacked.materialClass == stuff) {
@@ -119,6 +123,8 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
     // climbed a cell. Keep the material tint and get wear from continuous XZ.
     let tint = (paintKind >> 8u) & 255u;
     albedo = select(select(m.colour, looks.palette[tint].rgb, tint != 0u), select(pagedSurf.albedo, albedo, dirMipUsed), pagedSurf.valid);
+  } else if (bridgeDeck) {
+    albedo = paintBase(paintKind);
   } else if (pagedSurf.valid) {
     let richBase = select(pagedSurf.albedo, albedo, dirMipUsed);
     albedo = select(richBase, m.colour, stuff == 11u && panePaint == 0u);

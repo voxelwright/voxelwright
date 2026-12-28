@@ -17,6 +17,7 @@ import type { Span } from './march/span.ts'
 import { createLayouts, bootPipelines, visKeyOf, warmShade, ensureReflNightPipelines, warmSparseVis, ensureReflPipelines, defaultSplitRefl, warmVis, buildModules, preferClusteredLights, expectLocalOcc, warmActiveShadeVariants, ensureHalfGbuf, wantsHalfGbuf, classPipelinesReady, classCompileMsSnapshot } from './march/pipelines.ts'
 import { createFrameBuffers, ensureVisTextures, createAuxCache, destroyAux, auxFor, runoffCommon, createFallbacks, makeBeamBind0, makeVisBind0, makeShadeBind0, panesView, ensureGtaoSize, releaseGtao, releaseSplitRefl, releaseRestirPacked, releaseHalfGbuf, releaseTileLists, invalidateShadeBind3, makeReflWorldBind0, ensureRunoff, releaseScreenTargets } from './march/resources.ts'
 import { WALL_AT, WALL_WORDS, FAR_WALL_AT, FAR_WALL_WORDS, FAR_WALLS_ON } from './wall-surface.ts'
+import { BRIDGE_AT, BRIDGE_WORDS } from './bridge-surface.ts'
 import { ROAD_WATER_BYTES, createRoadRunoff } from './road-runoff.ts'
 import { type VoxelBvh, createVoxelBvh } from './voxel-bvh.ts'
 import { createDynamicSbvRenderer } from './dynamic-sbv.ts'
@@ -269,7 +270,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   // ── Shared Buffers & Bind Groups ──
   st.screenTexture = st.device.createTexture({ label: 'window screen', size: [...SCREEN_SIZE], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC | GPUTextureUsage.RENDER_ATTACHMENT })
   st.screen = { texture: st.screenTexture, view: st.screenTexture.createView(), up: 0, moon: 0, sky: false, portal: false, rect: [0, 0, 1, 1] as [number, number, number, number] }
-  const roadBufferWords = WALL_AT + WALL_WORDS + (st.farWallsEnabled ? FAR_WALL_WORDS : 0)
+  const roadBufferWords = WALL_AT + WALL_WORDS + (st.farWallsEnabled ? FAR_WALL_WORDS + BRIDGE_WORDS : 0)
   st.roadBuffer = st.device.createBuffer({ label: 'road survey', size: st.world.options.surveyedWalls ? roadBufferWords * 4 : 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
   const noWalk = new Float32Array(4)
   st.fallbackWaterMap = st.device.createBuffer({ label: 'march-water-fallback', size: ROAD_WATER_BYTES, usage: GPUBufferUsage.UNIFORM })
@@ -1171,6 +1172,9 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     },
     farWallField(planes) {
       if (st.world.options.surveyedWalls && st.farWallsEnabled && planes.length <= FAR_WALL_WORDS) st.device.queue.writeBuffer(st.roadBuffer, FAR_WALL_AT * 4, planes)
+    },
+    bridgeField(data) {
+      if (st.world.options.surveyedWalls && st.farWallsEnabled && data.length <= BRIDGE_WORDS) st.device.queue.writeBuffer(st.roadBuffer, BRIDGE_AT * 4, data)
     },
     marks(bytes, onFinish) {
       const words = marksGrid(bytes, onFinish, !st.isPhone)
