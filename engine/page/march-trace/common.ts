@@ -82,6 +82,15 @@ const COATED = 0x02000000u;
 // whole, from down the street, and clear panes only from the pavement.
 const COAT_ASK = 0.5;
 fn visCoated(packed: u32) -> bool { return (packed & 0x03800000u) == 0x02800000u; }
+// How far over its face, in cells, what a surface mirrors is looked for from. A pane on its wall's own bearing is a flight
+// of steps in the cells, whole ones or quarters: from the face itself the ray ends on the next step, a strip of bare sky
+// at each.
+fn mirrorLift(packed: u32, clear: bool, n: vec3f) -> f32 {
+  if (visCoated(packed)) { return 1.2; }
+  if (!clear) { return 0.06; }
+  if ((packed & 64u) != 0u) { return 0.5; }
+  return select(0.06, 1.2, min(abs(n.x), abs(n.z)) > 0.002);
+}
 fn packVis0W(kind: u32, level: u32, faceIdx: u32, hitValid: bool, hasPane: bool, paneLevel: u32) -> u32 {
   return (kind & 0xffffu)
     | ((level & 15u) << 16u)

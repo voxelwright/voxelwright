@@ -123,6 +123,24 @@ fn wallUnder(gap: f32, reach: f32, n: vec3f) -> vec2f {
   let lit = select(1.0, mix(0.14, 1.0, smoothstep(-0.3, 0.3 + 0.14 * reach, near - drop)), out > 0.02 && g.sun.y > 0.0);
   return vec2f(shade, lit);
 }
+// The packed surface of the plane at \`won\`, \`high\` cells over the sea: its bearing, and what its belts and cornice shade.
+fn wallTold(won: u32, high: f32, kind: u32) -> f32 {
+  let n = vec3f(roadField[won + 3u], 0.0, roadField[won + 4u]);
+  let trim = u32(roadField[won + 7u]);
+  let base = roadField[won + 5u];
+  let eave = roadField[won + 6u];
+  let storey = f32(trim & 255u);
+  let line = max(f32((trim >> 8u) & 255u), ceil((high - base + 0.15) / storey));
+  let belt = base + line * storey - 0.35;
+  var shade = vec2f(1.0);
+  if (belt < eave - 6.0) { shade = wallUnder(belt - high, 3.1, n); }
+  if ((trim & 65536u) != 0u) { shade = min(shade, wallUnder(eave - 5.7 - high, 6.6, n)); }
+  let turn = u32(round(atan2(n.x, n.z) * ${(4096 / (2 * Math.PI)).toFixed(6)} + 4096.0)) & 4095u;
+  let told = u32(roadField[won + 9u]);
+  let planed = isTrim(kind, (told >> 11u) & 255u);
+  // The 24th and last bit an f32 holds whole tells a wall that looks into a room.
+  return f32(1u + turn + (select(u32(round(shade.x * 31.0)), 0u, planed) << 12u) + (u32(round(shade.y * 63.0)) << 17u) + (((told >> 10u) & 1u) << 23u));
+}
 // Returns the corrected distance, and the packed surface or 0 where the cell keeps its own face.
 fn wallHit(rd: vec3f, t: f32, fineCell: vec3i, kind: u32, face: u32) -> vec2f {
   let none = vec2f(t, 0.0);
@@ -184,19 +202,7 @@ fn wallHit(rd: vec3f, t: f32, fineCell: vec3i, kind: u32, face: u32) -> vec2f {
     let live = kindExactAt(behind * i32(ROAD_UNIT) - g.level[0].cells, 0u) & 15u;
     if (live == 0u || live == 5u || live == 11u) { return none; }
   }
-  let trim = u32(roadField[won + 7u]);
-  let base = roadField[won + 5u];
-  let eave = roadField[won + 6u];
-  let storey = f32(trim & 255u);
-  let line = max(f32((trim >> 8u) & 255u), ceil((q.y - base + 0.15) / storey));
-  let belt = base + line * storey - 0.35;
-  var shade = vec2f(1.0);
-  if (belt < eave - 6.0) { shade = wallUnder(belt - q.y, 3.1, n); }
-  if ((trim & 65536u) != 0u) { shade = min(shade, wallUnder(eave - 5.7 - q.y, 6.6, n)); }
-  let turn = u32(round(atan2(n.x, n.z) * ${(4096 / (2 * Math.PI)).toFixed(6)} + 4096.0)) & 4095u;
-  let planed = isTrim(kind, (u32(roadField[won + 9u]) >> 11u) & 255u);
-  // The 24th and last bit an f32 holds whole tells a wall that looks into a room.
-  return vec2f(t + shift * ROAD_UNIT, f32(1u + turn + (select(u32(round(shade.x * 31.0)), 0u, planed) << 12u) + (u32(round(shade.y * 63.0)) << 17u) + (indoor << 23u)));
+  return vec2f(t + shift * ROAD_UNIT, wallTold(won, q.y, kind));
 }
 // Which way the wall looks that a pane is set in, from the side it is seen from: a pane is glazed into a wall at any bearing
 // (#2580), and the steps it is cut in are no mirrors of their own. \`n\`, the face that was met, where no wall is known.

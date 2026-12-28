@@ -1224,8 +1224,7 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   let coarse = select(select(2.0, 3.0 + effRough * 22.0, effRough >= 0.08), 6.0, isWater);
   let styleWater = shadeExtra.skyReflect.y > 0.001;
   let stepCap = select(select(64u, 48u, effRough >= 0.14 && !isWater), ${BAY_WATER_REFL.stepCap}u, isWater && styleWater);
-  // (A pane drawn on its wall's own bearing is a flight of steps in the cells: its mirror looks out from past them.)
-  let startR = roadRayPoint(p, packed, v1.z, ROAD_UNIT) + n * (select(0.06, 1.2, visCoated(packed)) / scale);
+  let startR = roadRayPoint(p, packed, v1.z, ROAD_UNIT) + n * (mirrorLift(packed, isGlass, n) / scale);
   let hitR = reflTrace(startR, safe, 0.0, level, stepCap, v1.x * g.pixel * coarse, g.pixel * coarse, roughTrace, isWater);
   var seen = skySeen;
   var outReflT = 60000.0;

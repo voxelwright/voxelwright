@@ -480,8 +480,17 @@ fn ringTurn(c: vec3i, L: u32, faceN: vec3f) -> f32 {
         }
         ${world.options.bricks ? `// (A whole cell too: where a wall of whole cells ends in quarter ones, it has a side no plane was told for.)
         if (hit.y == 0.0 && visY == -1.0 && (kind & 16u) == 0u && stuff != 6u && stuff != 15u) {
-          let fitted = houseHit(rd, t, kind, face);
-          if (fitted.y > 0.0) { hit = vec3f(fitted, 0.0); bits = wallBits(fitted.y); }
+          let past = wallPast(rd, t, cell, kind, face);
+          if (past.packed > 0.0) {
+            hit = vec3f(past.t, past.packed, 0.0);
+            bits = wallBits(past.packed);
+            ofKind = past.kind;
+            ofCell = past.cell;
+            side = past.face;
+          } else {
+            let fitted = houseHit(rd, t, kind, face);
+            if (fitted.y > 0.0) { hit = vec3f(fitted, 0.0); bits = wallBits(fitted.y); }
+          }
         }` : ''}
       }
       if (flatRefinedReq != 0u) {

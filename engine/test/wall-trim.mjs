@@ -43,7 +43,7 @@ ok('wood is trim where its paint is not that of the boards its house names', () 
 })
 
 ok('a face is asked both where a wall was told for it and where only the grid of its house was', () => {
-  assert.match(WALL_SURFACE, /let planed = isTrim\(kind, \(u32\(roadField\[won \+ 9u\]\) >> 11u\) & 255u\);/)
+  assert.match(WALL_SURFACE, /let told = u32\(roadField\[won \+ 9u\]\);\s+let planed = isTrim\(kind, \(told >> 11u\) & 255u\);/)
   assert.match(HOUSE_SURFACE, /select\(31u, 0u, isTrim\(kind, u32\(roadField\[k \+ 11u\]\)\)\) << 12u/)
 })
 

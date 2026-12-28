@@ -222,7 +222,7 @@ test("a wall's packed word tells a room's side without moving its angle, shade o
   const [[a, am], [b, bm]] = [...field('wallShade').matchAll(/>> (\d+)u\) & (\d+)u/g)].map(m => [Number(m[1]), Number(m[2])])
   const indoorBit = Number(field('wallIndoor').match(/0x[0-9a-f]+/)[0])
   assert.match(WALL_SURFACE, /let indoor = \(u32\(roadField\[won \+ 9u\]\) >> 10u\) & 1u;/)
-  const at = Number(WALL_SURFACE.match(/\(indoor << (\d+)u\)/)[1])
+  const at = Number(WALL_SURFACE.match(/\(\(told >> 10u\) & 1u\) << (\d+)u\)/)[1])
   assert.equal(2 ** at, indoorBit)
   for (const indoor of [0, 1]) for (const turn of [0, 1, 2048, 4095]) for (const dim of [0, 17, 31]) for (const sun of [0, 40, 63]) {
     const word = 1 + turn + dim * 2 ** a + sun * 2 ** b + indoor * 2 ** at
