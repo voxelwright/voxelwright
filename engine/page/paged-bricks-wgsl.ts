@@ -1,5 +1,7 @@
 // BMD2, engine/core/src/paged. The directory resolves to immutable six-word
 // records. All addresses, including the palette inverse, share one binding.
+import { UPPER_WINDOW_CI_MIN, WINDOW_UNLIT_CI } from './upper-window.ts'
+
 export function pagedWgsl(pool: string) {
   return /* wgsl */ `
 // Whole sectors store their Kind in the box. They use the exact same
@@ -91,14 +93,30 @@ fn pagedExtra(base: u32, bit: u32) -> u32 {
 fn pagedSide(node: u32) -> u32 {
   return (${pool}[node + 5u] & 0x03ffffffu) << 2u;
 }
+fn pagedSwatch(attr: u32) -> u32 {
+  let rgb = attr & 65535u;
+  return (${pool}[rgb >> 2u] >> ((rgb & 3u) * 8u)) & 255u;
+}
+// A light code in the side record can coexist with a real coating
+// in the surface. Ordinary room codes have no daytime pigment.
+fn paneHasColour(ci: u32, attr: u32) -> bool {
+  if (ci < ${UPPER_WINDOW_CI_MIN}u) { return true; }
+  if (ci < ${WINDOW_UNLIT_CI}u) { return false; }
+  let swatch = pagedSwatch(attr);
+  return swatch > 0u && swatch < ${UPPER_WINDOW_CI_MIN}u;
+}
+// The same of the cell round a pane cut in quarter cells, which may be of another stuff.
+fn paneHasCoat(ci: u32, attr: u32) -> bool {
+  return ci >= ${WINDOW_UNLIT_CI}u && ((attr >> 16u) & 15u) == 11u && paneHasColour(ci, attr);
+}
+
 // The current visibility buffer carries a Kind. Preserve its exact color
 // index, including the default swatch, until rich shading consumes RGB565.
 fn pagedKind(node: u32, bit: u32) -> u32 {
   let side = pagedSide(node);
   if (side == 0u && ${pool}[node + 2u] == 0u) { return ${pool}[node + 3u] & 0xffffu; }
   let attr = pagedAttr(node, bit);
-  let rgb = attr & 65535u;
-  var color = (${pool}[rgb >> 2u] >> ((rgb & 3u) * 8u)) & 255u;
+  var color = pagedSwatch(attr);
   let s = pagedExtra(side, bit);
   if ((s >> 31u) == 0u && (s & 255u) != 0u) { color = s & 255u; }
   return ((attr >> 16u) & 15u) | ((attr >> 26u) & 16u) | (color << 8u)

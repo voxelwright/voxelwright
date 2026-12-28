@@ -503,6 +503,16 @@ pub fn make_base(s: &mut Scratch) {
     make_clipped(s, None);
 }
 
+/// A window of a whole building, which takes the building's own glass by day (`House::glass`).
+const fn is_pane(k: Kind) -> bool {
+    k & 15 == GLASS as Kind && k >> 8 >= 248
+}
+
+/// Whether an eighth or more of a cell told in quarter cells is window.
+fn glazed(quarters: &[[Kind; 256]; 16], cy: usize) -> bool {
+    quarters.iter().flat_map(|column| &column[cy * 4..cy * 4 + 4]).filter(|&&k| is_pane(k)).count() >= 8
+}
+
 /// One cell of a column told in quarter cells (`landmarks::quarters`), `was` its own kind: `whole` where they are all
 /// alike and not that, else `row` for each row of them, from and to along x, that is not what the cell already is.
 fn quarter_cell(quarters: &[[Kind; 256]; 16], cy: usize, was: Kind, mut row: impl FnMut([i32; 2], i32, i32, Kind), whole: impl FnOnce(Kind)) {
@@ -542,7 +552,8 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
     let landmark_quarters = s.finer && s.fine_detail && size <= landmarks::REALM_MOST && sphere.is_none();
     let (mut quarter_rows, mut quarter_whole, mut quarter_thin) = (Vec::new(), Vec::new(), Vec::new());
     // Which of a landmark's shapes come into this sector, by its sort: asked once each.
-    let mut quarter_some: Vec<(u32, Vec<u16>)> = Vec::new();
+    let mut quarter_some: Vec<(u32, Vec<u16>, u8)> = Vec::new();
+    let mut quarter_coats: Vec<(usize, u8)> = Vec::new();
     let (mut quarter_near, mut quarters) = (Vec::new(), Box::new([[0; 256]; 16]));
     let epoch = STATE.with(|st| st.pack_gen.get());
     let origin = crate::world_source::origin().origin_cells;
@@ -722,17 +733,22 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
                     for (h, u, w) in c.heroes[..c.hero_n as usize].iter().flatten() {
                         let foot = ((low_y - h.at[1]) as f32 * 0.1, (low_y - c.g) as f32 * 0.1);
                         let width = size as f32 * 0.1;
-                        let which = quarter_some.iter().position(|(sort, _)| *sort == h.sort).unwrap_or_else(|| {
+                        let which = quarter_some.iter().position(|(sort, ..)| *sort == h.sort).unwrap_or_else(|| {
                             // The sector's middle from this column's, turned into the landmark's frame.
                             let half = SIDE as f32 * 0.5;
                             let (dx, dz) = ((half - cx as f32 - 0.5) * width, (half - cz as f32 - 0.5) * width);
                             let mid = (*u + dx * h.along[0] + dz * h.along[1], *w + dz * h.along[0] - dx * h.along[1]);
                             let mut some = Vec::new();
                             landmarks::quartered_within(h.sort, mid, h.along, half * width * std::f32::consts::SQRT_2, [foot.0, foot.0 + SIDE as f32 * width], width, &mut some);
-                            quarter_some.push((h.sort, some));
+                            quarter_some.push((h.sort, some, landmarks::glass_tint(h.sort)));
                             quarter_some.len() - 1
                         });
-                        let Some((_, some)) = quarter_some.get(which).filter(|(_, some)| !some.is_empty()) else { continue };
+                        let Some((_, some, coat)) = quarter_some.get(which) else { continue };
+                        if *coat != 0 {
+                            let rows = cy_start.max(0) as usize..cy_end.max(0) as usize;
+                            quarter_coats.extend(rows.filter(|&cy| is_pane(hero_made[cy])).map(|cy| (at(cx as usize, cy, cz as usize), *coat)));
+                        }
+                        if some.is_empty() { continue }
                         let held = landmarks::quarters(h.sort, some, (*u, *w), h.along, width, foot, &mut quarter_near, &mut quarters);
                         for cy in (cy_start.max(0) as usize..cy_end.max(0) as usize).filter(|cy| held >> cy & 1 != 0) {
                             let i = at(cx as usize, cy, cz as usize);
@@ -742,6 +758,9 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
                             }
                             if h.sort >= landmarks::HOUSES && s.cells[i] == 0 {
                                 quarter_thin.push(i as u32);
+                            }
+                            if *coat != 0 && glazed(&quarters, cy) {
+                                quarter_coats.push((i, *coat));
                             }
                             quarter_cell(&quarters, cy, s.cells[i], |sx, sy, sz, kind| {
                                 let [x, y, z] = [s.low[0] + cx, s.low[1] + cy as i32, s.low[2] + cz].map(|v| v * 4);
@@ -766,6 +785,9 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
                     .any(|(h, u, w)| landmarks::kind_at_world(h.sort, *u, (low_y + (cy << k) - h.at[1]) as f32 * 0.1 + width * 0.5, 0.0, *w, width, h.along) != 0)
             });
         }
+    }
+    for (i, coat) in quarter_coats {
+        s.glaze(i, coat);
     }
     if origin != [0, 0, 0] {
         for r in &mut tunnel_road {
@@ -1318,7 +1340,8 @@ pub(crate) fn make_columns(s: &mut Scratch, cols_mask: &[u64; SIDE]) -> Option<[
     let mut tunnel_curbs = Vec::new();
     let mut quarter_rows = Vec::new();
     let mut quarter_whole = Vec::new();
-    let mut quarter_some: Vec<(u32, Vec<u16>)> = Vec::new();
+    let mut quarter_some: Vec<(u32, Vec<u16>, u8)> = Vec::new();
+    let mut quarter_coats: Vec<(usize, u8)> = Vec::new();
     let mut quarter_near = Vec::new();
     let mut fine_indices: Vec<(i32, i32)> = Vec::new();
     let mut hero_layers = Vec::new();
@@ -1460,22 +1483,30 @@ pub(crate) fn make_columns(s: &mut Scratch, cols_mask: &[u64; SIDE]) -> Option<[
                                     for (h, u, w) in c.heroes[..c.hero_n as usize].iter().flatten() {
                                         let foot = ((low_y - h.at[1]) as f32 * 0.1, (low_y - c.g) as f32 * 0.1);
                                         let width = size as f32 * 0.1;
-                                        let which = quarter_some.iter().position(|(sort, _)| *sort == h.sort).unwrap_or_else(|| {
+                                        let which = quarter_some.iter().position(|(sort, ..)| *sort == h.sort).unwrap_or_else(|| {
                                             let half_s = SIDE as f32 * 0.5;
                                             let (dx, dz) = ((half_s - icx as f32 - 0.5) * width, (half_s - icz as f32 - 0.5) * width);
                                             let mid = (*u + dx * h.along[0] + dz * h.along[1], *w + dz * h.along[0] - dx * h.along[1]);
                                             let mut some = Vec::new();
                                             landmarks::quartered_within(h.sort, mid, h.along, half_s * width * std::f32::consts::SQRT_2, [foot.0, foot.0 + SIDE as f32 * width], width, &mut some);
-                                            quarter_some.push((h.sort, some));
+                                            quarter_some.push((h.sort, some, landmarks::glass_tint(h.sort)));
                                             quarter_some.len() - 1
                                         });
-                                        let Some((_, some)) = quarter_some.get(which).filter(|(_, some)| !some.is_empty()) else { continue };
+                                        let Some((_, some, coat)) = quarter_some.get(which) else { continue };
+                                        if *coat != 0 {
+                                            let rows = cy_start.max(0) as usize..cy_end.max(0) as usize;
+                                            quarter_coats.extend(rows.filter(|&cy| is_pane(hero_made[cy])).map(|cy| (at(cx as usize, cy, cz as usize), *coat)));
+                                        }
+                                        if some.is_empty() { continue }
                                         let qbuf = quarters.get_or_insert_with(|| Box::new([[0; 256]; 16]));
                                         let held = landmarks::quarters(h.sort, some, (*u, *w), h.along, width, foot, &mut quarter_near, qbuf);
                                         for cy in (cy_start.max(0) as usize..cy_end.max(0) as usize).filter(|cy| held >> cy & 1 != 0) {
                                             let i = at(cx, cy, cz);
                                             if s.cells[i] != hero_made[cy] || ground_kind(&c, x, low_y + ((cy as i32) << k), z, size).is_some() {
                                                 continue;
+                                            }
+                                            if *coat != 0 && glazed(qbuf, cy) {
+                                                quarter_coats.push((i, *coat));
                                             }
                                             quarter_cell(qbuf, cy, s.cells[i], |sx, sy, sz, kind| {
                                                 let [qx, qy, qz] = [s.low[0] + icx, s.low[1] + cy as i32, s.low[2] + icz].map(|v| v * 4);
@@ -1511,6 +1542,9 @@ pub(crate) fn make_columns(s: &mut Scratch, cols_mask: &[u64; SIDE]) -> Option<[
             }
         }
         if ok {
+            for (i, coat) in quarter_coats {
+                s.glaze(i, coat);
+            }
             if origin != [0, 0, 0] {
                 for r in &mut tunnel_road {
                     r.x0 -= ox << 2;

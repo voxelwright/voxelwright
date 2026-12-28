@@ -7,7 +7,7 @@ import type { World } from '../world.ts'
 
 /** Panes, reflections, motion vectors and the shade pass's entry points. */
 export function shadeFinishWgsl(world: World, probe: boolean): string {
-  return /* wgsl */ `fn litPane(rd: vec3f, p: vec3f, n: vec3f, kind: u32, level: u32, cell: vec3i, t: f32, shadows: u32, screenUv: vec2f, pSurf: PagedSurface) -> vec3f {
+  return /* wgsl */ `fn litPane(rd: vec3f, p: vec3f, n: vec3f, kind: u32, level: u32, cell: vec3i, t: f32, shadows: u32, screenUv: vec2f, pSurf: PagedSurface, coloured: bool) -> vec3f {
   let m = looks.material[11u];
   let ci = (kind >> 8u) & 255u;
   let lvh = g.level[level];
@@ -19,7 +19,7 @@ export function shadeFinishWgsl(world: World, probe: boolean): string {
   var panePaged = false;
   if (pSurf.valid && pSurf.materialClass == 11u) {
     panePaged = true;
-    albedo = select(pSurf.albedo, m.colour, ci >= ${UPPER_WINDOW_CI_MIN}u);
+    albedo = select(m.colour, pSurf.albedo, coloured);
     paneRough = pSurf.roughness;
     paneMet = pSurf.metallic;
     paneGlow = pSurf.emissive;
@@ -85,7 +85,7 @@ fn litReflect(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
     let sh = pagedSurfaceHitAt(hit.cell - g.level[hit.level].cells, hit.level);
     let ps = pagedUnpackSurface(sh.x);
     if (ps.valid && ps.materialClass == stuff) {
-      if (!(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u)) {
+      if (stuff != 11u || paneHasColour(ci, sh.x)) {
         albedo = ps.albedo;
       }
       surfRough = ps.roughness;
@@ -406,20 +406,20 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     let pMeta = u32(v1.z);
     let pCi = pMeta & 255u;
     let pKf = (pMeta >> 8u) & 15u;
-    let pFace = (pMeta >> 12u) & 7u;
-    let pThick = f32((pMeta >> 15u) & 255u) * 0.125;
+    let pThick = paneThick(pMeta);
     let pane1Kind = 11u | (pKf << 4u) | (pCi << 8u);
     let pane1Level = (packed >> 25u) & 15u;
     let lv1 = g.level[pane1Level];
     let p1 = g.eye + rd * pane1T;
     let pane1Cell = vec3i(floor((g.eye + rd * (pane1T + 0.001 / lv1.scale) - lv1.boxMin) * lv1.scale)) + lv1.cells;
-    var n1 = unpackFace(pFace);
+    var n1 = paneNormal(pMeta);
     if (dot(n1, n1) < 0.5) { n1 = -rd; }
-    var pane1Surf = PagedSurface(vec3f(0.0), 0.08, 0.0, 0.0, 11u, false, false, false);
-    if ((pane1Kind & 64u) == 0u) {
-      pane1Surf = pagedUnpackSurface(pagedSurfaceHitAt(pane1Cell - lv1.cells, pane1Level).x);
-    }
-    var own1 = litPane(rd, p1, n1, pane1Kind, pane1Level, pane1Cell, pane1T, shadows, jitUV, pane1Surf);
+    var paneAttr = pagedSurfaceAt(pane1Cell - lv1.cells, pane1Level);
+    // (A pane in quarter cells has its building's coating on the cell they are of, if on anything.)
+    if ((pane1Kind & 64u) != 0u && !paneHasCoat(pCi, paneAttr)) { paneAttr = 0u; }
+    let pane1Surf = pagedUnpackSurface(paneAttr);
+    let coloured = pane1Surf.valid && pane1Surf.materialClass == 11u && paneHasColour(pCi, paneAttr);
+    var own1 = litPane(rd, p1, n1, pane1Kind, pane1Level, pane1Cell, pane1T, shadows, jitUV, pane1Surf, coloured);
     var lamp1 = 0.0;
     if (NIGHT && g.weather.z > 0.0) {
       let fine1 = pane1Cell * i32(1u << pane1Level);
@@ -450,7 +450,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       add1 += sky(safe1, select(1.0, 0.38, shadeExtra.atmoInfo.y > 0.5)) * 0.8 * mir1;
     }
     var paneThroughCol = glassTint(pane1Kind, pThick + 0.5);
-    if ((pane1Kind & 64u) == 0u && pCi < ${UPPER_WINDOW_CI_MIN}u && pane1Surf.valid && pane1Surf.materialClass == 11u) {
+    if (coloured) {
       let absorb = max(vec3f(1.0) - clamp(pane1Surf.albedo, vec3f(0.04), vec3f(0.98)), vec3f(0.02));
       paneThroughCol = exp(-absorb * (pThick + 0.5) * 0.45);
     }
@@ -807,13 +807,9 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       }
       if (glass) {
         var glass2Col = glassTint(hit.kind, 1.5);
-        let ciG2 = (hit.kind >> 8u) & 255u;
-        if ((hit.kind & 64u) == 0u && ciG2 < ${UPPER_WINDOW_CI_MIN}u) {
-          let g2Surf = pagedUnpackSurface(pagedSurfaceHitAt(hit.cell - g.level[hit.level].cells, hit.level).x);
-          if (g2Surf.valid && g2Surf.materialClass == 11u) {
-            let absorb2 = max(vec3f(1.0) - clamp(g2Surf.albedo, vec3f(0.04), vec3f(0.98)), vec3f(0.02));
-            glass2Col = exp(-absorb2 * 1.5 * 0.45);
-          }
+        if (lp.panePaint != 0u) {
+          let absorb2 = max(vec3f(1.0) - clamp(pagedAlbedoLinear(lp.panePaint), vec3f(0.04), vec3f(0.98)), vec3f(0.02));
+          glass2Col = exp(-absorb2 * 1.5 * 0.45);
         }
         let through2 = glass2Col * 0.94 * (1.0 - mirror) * select(1.0 - lamp, 1.0, upperParallax);
         var room2 = (g.lightFill.rgb * 0.3 + g.lightSun.rgb * g.lightSun.a * 0.12) * 0.35 * INDOORS;

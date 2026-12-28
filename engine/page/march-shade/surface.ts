@@ -2,7 +2,6 @@
 import { HILL_FOLDS } from './common.ts'
 import { wgslF32 } from '../march-shade-wgsl.ts'
 import { BRICK_SURF_TUNE } from '../brick-surface-wgsl.ts'
-import { UPPER_WINDOW_CI_MIN } from '../upper-window.ts'
 import { WALL_RAIN } from '../material/wall-rain.ts'
 import type { World } from '../world.ts'
 
@@ -21,6 +20,7 @@ struct Surface {
   rough: f32, metallic: f32, f0: vec3f, ao: f32, emissive: f32,
   wet: f32, puddle: f32, cls: u32, stuff: u32, flags: SurfaceFlags,
 
+  panePaint: u32,
   // Keep the authored surface separate from the directional mip for deferred layers.
   dirMipUsed: bool, dirSggxRough: f32, dirRecess: f32,
   dirEmissive: f32, dirEmissiveTint: vec3f,
@@ -64,12 +64,20 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   // Phase 5 (#1767): Unpack full 32-bit SurfaceAttr once per visible pixel (RGB565 linear albedo,
   // sqrt(r) roughness, metallic, HDR emissive, materialClass, flags) without collapsing to 8-bit palette.
   var pagedSurf = PagedSurface(vec3f(0.0), m.rough, m.metallic, m.glow, stuff, false, false, false);
+  var panePaint = 0u;
   if ((hit.kind & 64u) == 0u && !seawallWater) {
     let pagedHit = pagedSurfaceHitAt(hit.cell - lvCells, hit.level);
     let unpacked = pagedUnpackSurface(pagedHit.x);
     if (unpacked.valid && unpacked.materialClass == stuff) {
       pagedSurf = unpacked;
+      if (stuff == 11u && paneHasColour((paintKind >> 8u) & 255u, pagedHit.x)) {
+        panePaint = pagedHit.x;
+      }
     }
+  }
+  if ((hit.kind & 64u) != 0u && stuff == 11u) {
+    let coat = pagedSurfaceAt(hit.cell - lvCells, hit.level);
+    if (paneHasCoat((paintKind >> 8u) & 255u, coat)) { panePaint = coat; }
   }
   var albedo = vec3f(0.0);
   var dirSggxRough = 0.045;
@@ -111,21 +119,20 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
     let tint = (paintKind >> 8u) & 255u;
     albedo = select(select(m.colour, looks.palette[tint].rgb, tint != 0u), select(pagedSurf.albedo, albedo, dirMipUsed), pagedSurf.valid);
   } else if (pagedSurf.valid) {
-    let tint = (paintKind >> 8u) & 255u;
     let richBase = select(pagedSurf.albedo, albedo, dirMipUsed);
-    albedo = select(richBase, m.colour, stuff == 11u && tint >= ${UPPER_WINDOW_CI_MIN}u);
+    albedo = select(richBase, m.colour, stuff == 11u && panePaint == 0u);
   } else if (FAST_SHADE) {
     // Palette fallback for cells without an authored surface. Leave out procedural grain.
     albedo = paintBase(paintKind);
   } else {
     albedo = paint(paintKind, hit.cell * i32(1u << hit.level), face, select(0.0, 1.0, hit.level == 0u && faced && !quarterTrim), qc, select(0.0, 1.0 / (max(hit.t, 1.0) * g.pixel), hit.level == 0u && faced));
   }` : `if (pagedSurf.valid) {
-    let tint = (paintKind >> 8u) & 255u;
     let richBase = select(pagedSurf.albedo, albedo, dirMipUsed);
-    albedo = select(richBase, m.colour, stuff == 11u && tint >= ${UPPER_WINDOW_CI_MIN}u);
+    albedo = select(richBase, m.colour, stuff == 11u && panePaint == 0u);
   } else {
     albedo = paint(paintKind, hit.cell * i32(1u << hit.level), face, select(0.0, 1.0, hit.level == 0u && faced && !quarterTrim), qc, select(0.0, 1.0 / (max(hit.t, 1.0) * g.pixel), hit.level == 0u && faced));
   }`}
+  if (panePaint != 0u) { albedo = pagedAlbedoLinear(panePaint); }
   // Style C (#1159, #1288): distant hillside terrain is shaded by broad world-space macro folds instead of coarse voxel
   // faces, their 16.7 m albedo patches (warmA) and their sun-map self-shadow speckle (W-01, C-03). Two bands, combined
   // by max: by day from 3.2 km (Angel Island at ~6 km, unchanged), and at every hour from ${HILL_FOLDS.midFrom / 10} m to
@@ -259,6 +266,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   result.cls = pagedSurf.materialClass;
   result.stuff = stuff;
   result.flags = SurfaceFlags(pagedSurf.valid, pagedSurf.rubble, pagedSurf.translucent);
+  result.panePaint = panePaint;
   result.dirMipUsed = dirMipUsed;
   result.dirSggxRough = dirSggxRough;
   result.dirRecess = dirRecess;

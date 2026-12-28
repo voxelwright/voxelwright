@@ -526,7 +526,7 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
   var inPane = false;
   var pane1T = 0.0;
   var pane1Kind = 0u;
-  var pane1Face = 0u;
+  var pane1N = vec3f(0.0);
   var pane1Level = 0u;
   var totalThick = 0.0;
   var lastLeave = 0.0;
@@ -573,7 +573,7 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
       if (MIRRORS && (!UNDERWATER || (g.flags & 128u) == 0u) && (g.flags & 16u) == 0u && windowGlass(hit.kind) && !isSealedUpperWindow(hit.kind) && hit.level <= 1u) {
         let scale = g.level[hit.level].scale;
         let across = 1.0 / (scale * max(hit.t, 1.0) * g.pixel);
-        ${world.options.surveyedWalls && world.options.bricks ? 'if ((hit.kind & 64u) != 0u) { hit.n = paneFace(rd, hit.t, hit.n, hit.level); }\n        ' : ''}var n1 = hit.n;
+        ${world.options.surveyedWalls && world.options.bricks ? 'if ((hit.kind & 64u) != 0u) { hit.n = paneFace(rd, hit.t, hit.n, hit.level); }\n        hit.n = panePlane(rd, hit.t, hit.n);\n        ' : ''}var n1 = hit.n;
         if (dot(n1, n1) < 0.5) { n1 = -rd; }
         let polished = (hit.kind & 128u) != 0u && !displayPane(hit.kind);
         var mir1 = sashMirror(hit.kind, rd, n1);
@@ -585,7 +585,7 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
           if ((hit.kind & 64u) == 0u || whole) { leave = paneEnd(rd, hit, leave); }${world.options.surveyedWalls && world.options.bricks ? ' else { leave = paneOut(rd, leave, hit.level); }' : ''}
           pane1T = hit.t;
           pane1Kind = hit.kind;
-          pane1Face = packFace(hit.n);
+          pane1N = hit.n;
           pane1Level = hit.level;
           totalThick = max(leave - pane1T, 0.0);
           lastLeave = leave;
@@ -618,6 +618,20 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
         // (Between two steps of a sheet cut in quarter cells there is air too, less than half a cell of it.)
         if ((pane1Kind & 64u) != 0u) { gap = max(gap, 0.5); }
       }
+      // One sheet in a wall at a bearing is a flight of steps, met again and again by a ray along it (#2580): what lies no
+      // deeper into the wall than the sheet itself is the sheet, and the ray goes on from its far side in one go. (The ray
+      // widens behind the pane, so the next step can be one of a coarser level.)
+      let into = abs(dot(rd, pane1N));
+      let quarters = (pane1Kind & 64u) != 0u && hit2.level == pane1Level && hit2.t * g.pixel * max(g.detail, 2.0) * 2.0 * sc2 < 1.0;
+      let sheet = select(2.2, 0.8, quarters) / sc2;
+      if (windowGlass(hit2.kind) && !displayPane(pane1Kind) && seg < PANES_MOST - 1u && abs(pane1N.y) < 0.5
+          && into > 0.01 && (hit2.t - pane1T) * into < sheet) {
+        lastLeave = pane1T + sheet / into;
+        tCur = lastLeave; lvlCur = hit2.level; wideCur = tCur * spreadCur;
+        segLvl = lvlCur; cameBy = 0u; tries = 0u; seg++;
+        hit2.t = -1.0;
+        continue;
+      }
       if (windowGlass(hit2.kind) && hit2.t <= lastLeave + gap / sc2 && seg < PANES_MOST - 1u) {
         let whole2 = (hit2.kind & 64u) != 0u && hit2.t * g.pixel * max(g.detail, 2.0) * 2.0 * sc2 >= 1.0;
         var lv2 = leaving(g.eye, rd, hit2, whole2);
@@ -641,11 +655,15 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
     textureStore(vis1Out, storeCoord, vec4f(-1.0, -1.0, 0.0, visWVal(-1.0, rd)));
     return;
   }
+  // A sheet is as thick as it was cut, however many of its steps the ray went through: 5 cm (\`houses\`).
+  if ((pane1Kind & 64u) != 0u && !displayPane(pane1Kind) && abs(pane1N.y) < 0.5) {
+    totalThick = min(0.5 / max(abs(dot(rd, pane1N)), 0.1), 4.0);
+  }
   let valid2 = hit2.t >= 0.0;
   let cell2 = select(vec3u(0u), bitcast<vec3u>(hit2.cell), valid2);
   let w2 = packVis0W(select(0u, hit2.kind, valid2), select(0u, hit2.level, valid2), select(0u, packFace(hit2.n), valid2), valid2, true, pane1Level);
   textureStore(vis0Out, storeCoord, vec4u(cell2, w2));
-  textureStore(vis1Out, storeCoord, vec4f(hit2.t, pane1T, packPaneMeta(pane1Kind, pane1Face, totalThick), visWVal(hit2.t, rd)));
+  textureStore(vis1Out, storeCoord, vec4f(hit2.t, pane1T, packPaneMeta(pane1Kind, pane1N, totalThick), visWVal(hit2.t, rd)));
 }
 
 @compute @workgroup_size(8, 8)

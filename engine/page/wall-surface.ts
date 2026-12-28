@@ -144,6 +144,37 @@ fn wallHit(rd: vec3f, t: f32, fineCell: vec3i, kind: u32, face: u32) -> vec2f {
   // The 24th and last bit an f32 holds whole tells a wall that looks into a room.
   return vec2f(t + shift * ROAD_UNIT, f32(1u + turn + (u32(round(shade.x * 31.0)) << 12u) + (u32(round(shade.y * 63.0)) << 17u) + (indoor << 23u)));
 }
+// Which way the wall looks that a pane is set in, from the side it is seen from: a pane is glazed into a wall at any bearing
+// (#2580), and the steps it is cut in are no mirrors of their own. \`n\`, the face that was met, where no wall is known.
+fn panePlane(rd: vec3f, t: f32, n: vec3f) -> vec3f {
+  if (abs(n.y) > 0.5 || arrayLength(&roadField) < ${WALL_AT + WALL_WORDS}u || roadField[${WALL_AT + 2}] != ${WALL_SIDE}.0) { return n; }
+  let corner = vec2i(i32(roadField[${WALL_AT}]), i32(roadField[${WALL_AT + 1}]));
+  let anchor = vec2i(i32(g.fog.w), i32(g.fogTint.a)) / i32(ROAD_UNIT);
+  let world = (g.eye + rd * t) / ROAD_UNIT;
+  let p = vec3f(world.x + f32(anchor.x - corner.x), world.y - g.sea / ROAD_UNIT, world.z + f32(anchor.y - corner.y));
+  let local = vec2i(floor(p.xz));
+  if (any(local < vec2i(0)) || any(local >= vec2i(${WALL_BIN * WALL_SIDE}))) { return n; }
+  let bin = local / ${WALL_BIN};
+  let list = u32(roadField[${WALL_AT + 4} + bin.y * ${WALL_SIDE} + bin.x]);
+  let first = ${WALL_AT}u + list / ${WALL_SLOTS}u;
+  let count = list % ${WALL_SLOTS}u;
+  let planes = ${WALL_AT}u + u32(roadField[${WALL_AT + 3}]);
+  var best = 4.0;
+  var found = n;
+  for (var i = 0u; i < count; i++) {
+    let k = planes + u32(roadField[first + i]) * ${WALL_PLANE}u;
+    let own = vec2f(roadField[k + 3u], roadField[k + 4u]);
+    let away = p.xz - vec2f(roadField[k], roadField[k + 1u]);
+    let past = abs(dot(away, vec2f(own.y, -own.x))) - roadField[k + 2u];
+    if (past > 1.0 || p.y > roadField[k + 6u] + 1.0 || p.y < roadField[k + 5u] - 1.0) { continue; }
+    let toward = -dot(rd.xz, own);
+    let seen = own * select(-1.0, 1.0, toward >= 0.0);
+    if (abs(toward) < 0.004 || dot(seen, n.xz) < 0.05) { continue; }
+    let cost = abs(dot(away, own) + 1.4) + max(past, 0.0);
+    if (cost < best) { best = cost; found = vec3f(seen.x, 0.0, seen.y); }
+  }
+  return found;
+}
 fn wallBits(metaValue: f32) -> u32 {
   // Eighths of a turn, centred so a wall on an axis never straddles two.
   return 0x20000000u | (((((((u32(metaValue) - 1u) & 4095u) + 256u) >> 9u) & 3u)) << 30u);

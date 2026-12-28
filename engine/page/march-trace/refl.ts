@@ -8,7 +8,7 @@ import { SKY_LUT_WGSL, skyLutBindings, BAY_WATER_NORMAL_WGSL, wgslF32, BAY_WATER
 import { ASPHALT_WET_WGSL } from '../asphalt-look.ts'
 import { RAIN_PUDDLE_WGSL } from './sky.ts'
 import { warmWindowWgsl, nightGlowAtWgsl } from '../style.ts'
-import { UPPER_WINDOW_CI_MIN } from '../upper-window.ts'
+import { UPPER_WINDOW_CI_MIN, WINDOW_UNLIT_CI } from '../upper-window.ts'
 import { CUBE_FACE_DIR_WGSL, ENV_PROBE_SIZE } from '../env-probe.ts'
 import { SHADE_CLASS_WGSL } from '../march-shade/shade-class.ts'
 import { SHADE_TILE_BUCKET_WGSL } from '../march-shade/tile-lists.ts'
@@ -607,6 +607,19 @@ fn reflTrace(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, s
   return hit;
 }
 
+// Window lighting stays in the hit. Its daylight coating lives on the brick.
+fn reflAlbedo(hit: Hit) -> vec3f {
+  let stuff = hit.kind & 15u;
+  let ci = (hit.kind >> 8u) & 255u;
+  if (stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u) {
+    if (ci >= ${WINDOW_UNLIT_CI}u) {
+      let attr = pagedSurfaceAt(hit.cell - g.level[hit.level].cells, hit.level);
+      if (((attr >> 16u) & 15u) == 11u && paneHasColour(ci, attr)) { return pagedAlbedoLinear(attr); }
+    }
+  } else if (ci != 0u) { return looks.palette[ci].rgb; }
+  return looks.material[stuff].colour;
+}
+
 // given: how much of the local lights its caller adds (span-light.ts).
 fn reflLitHit(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, given: f32) -> vec3f {
   let stuff = hit.kind & 15u;
@@ -615,8 +628,7 @@ fn reflLitHit(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, given: f32) -> vec3f
   var n = hit.n;
   if (dot(n, n) < 0.5) { n = -rd; }
   let ci = (hit.kind >> 8u) & 255u;
-  var albedo = m.colour;
-  if (ci != 0u && !(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u)) { albedo = looks.palette[ci].rgb; }
+  let albedo = reflAlbedo(hit);
   var direct = max(dot(n, g.sun), 0.0);
   if (shadows > 0u && direct > 0.0 && g.sunMaps != 0u) {
     let sunny = sunlit(p, n, hit.level);
@@ -1222,10 +1234,8 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
     // Distance-capped (< 32 m) dynamic local-light spill in split reflections (localLights is bound in reflTraceLayout1, #2095).
     if (NIGHT && g.weather.z > 0.0 && hitR.t < 320.0) {
       let hStuff = hitR.kind & 15u;
-      let hCi = (hitR.kind >> 8u) & 255u;
       let hMat = looks.material[hStuff];
-      var hAlb = hMat.colour;
-      if (hCi != 0u && !(hStuff == 11u && hCi >= ${UPPER_WINDOW_CI_MIN}u)) { hAlb = looks.palette[hCi].rgb; }
+      let hAlb = reflAlbedo(hitR);
       let hN = select(-safe, hitR.n, dot(hitR.n, hitR.n) >= 0.5);
       let hRough = select(hMat.rough, min(hMat.rough, 0.22), (hitR.kind & 128u) != 0u);
       hitCol += evalLocalLights(startR + safe * hitR.t, hN, safe, hAlb, hRough, 0.0, 0.0) * (g.weather.z * spillFade);

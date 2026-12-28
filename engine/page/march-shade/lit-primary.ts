@@ -103,7 +103,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
       }
     }
   }` : ''}
-  ${world.options.surveyedWalls ? `if (!FAST_SHADE && (SHADE_CUT & 2u) == 0u && !onWall && faced && abs(n.y) < 0.5 && ((HAS_MASONRY && (stuff == 8u || stuff == 9u)) || (HAS_ROAD && stuff == 7u && !slope)) && hit.level <= 2u) {
+  ${world.options.surveyedWalls ? `if (!FAST_SHADE && (SHADE_CUT & 2u) == 0u && !onWall && faced && abs(n.y) < 0.5 && ((HAS_MASONRY && (stuff == 8u || stuff == 9u)) || (HAS_ROAD && stuff == 7u && !slope) || (HAS_SOFT && stuff == 10u && hit.level > 0u) || ((stuff == 11u || stuff == 12u) && hit.level > 0u)) && hit.level <= 5u) {
     let c = hit.cell - lvCells;
     var inward = 0u;
     var outside = 0u;
@@ -680,7 +680,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
     }
   }
   var neonVWallHit = false;
-  var outLit = PrimaryLit(vec3f(0.0), n, surfRough, outAlpha, albedo, surfMet, trailMirror);
+  var outLit = PrimaryLit(vec3f(0.0), n, surfRough, outAlpha, albedo, surfMet, trailMirror, surface.panePaint);
   if (USE_STUDIO_PODIUM) {
     let studioDark = tubeLights.header.y;
     let studioGloss = tubeLights.header.z;
@@ -695,7 +695,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
         // cyclorama wall cleanly all the way down to y = 0.0 with zero mid-air horizon cutoff (garage ref B)!
         let wallHit = evalNeonVWall(g.eye, rd, hit.t);
         if (wallHit.a > 0.5) {
-          outLit = PrimaryLit(wallHit.rgb, vec3f(-1.0, 0.0, 0.0), 0.9, outAlpha, wallHit.rgb, 0.0, 0.0);
+          outLit = PrimaryLit(wallHit.rgb, vec3f(-1.0, 0.0, 0.0), 0.9, outAlpha, wallHit.rgb, 0.0, 0.0, 0u);
           neonVWallHit = true;
         }
       }
@@ -748,7 +748,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
       let retroAdd = retroLocalLights(select(p, at, bwSmooth), n, rd, albedo, retro, screenUv, linZPrimary);
       ${useF16 ? 'col += vec3<f16>(min(max(retroAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += retroAdd;'}
     }
-    outLit = PrimaryLit(vec3f(col), n, surfRough, outAlpha, albedo, surfMet, trailMirror);
+    outLit = PrimaryLit(vec3f(col), n, surfRough, outAlpha, albedo, surfMet, trailMirror, surface.panePaint);
   }
   return outLit;
 }
