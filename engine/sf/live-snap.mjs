@@ -42,6 +42,7 @@ import { fileURLToPath } from 'node:url'
 import { launchChrome, shotBuffer, turn } from '../test/kit.mjs'
 import { mirrorPage } from '../test/lib/mirror.mjs'
 import { overlay } from '../test/sf-overlay.mjs'
+import { bakeHouseFar } from './far/houses.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ENGINE_DIR = resolve(HERE, '..')
@@ -60,7 +61,7 @@ const STILL_PARAMS = {
   fire: '0', sound: '0', music: '0', rest: '0', scale: '1', fly: '1',
 }
 
-function buildBootUrl(baseUrl, { quality = 'high', hour = 11, rain = 0, at = null, look = null }) {
+function buildBootUrl(baseUrl, { quality = 'high', hour = 11, rain = 0, at = null, look = null, packs = null }) {
   const u = new URL(baseUrl)
   for (const [k, v] of Object.entries(STILL_PARAMS)) {
     if (!u.searchParams.has(k)) u.searchParams.set(k, v)
@@ -71,6 +72,7 @@ function buildBootUrl(baseUrl, { quality = 'high', hour = 11, rain = 0, at = nul
   if (!u.searchParams.has('rain')) u.searchParams.set('rain', String(rain))
   if (at && !u.searchParams.has('at')) u.searchParams.set('at', at)
   if (look && !u.searchParams.has('look')) u.searchParams.set('look', look)
+  if (packs !== null && !u.searchParams.has('packs')) u.searchParams.set('packs', String(packs))
   return u.toString()
 }
 
@@ -178,7 +180,8 @@ async function captureShots(page, shots, { outDir, defaultHour = 11, defaultRain
       const quiet = s.wanted === 0 && s.stale === 0
       if (!quiet) globalThis.__vwSnapAsked = true
       if (!globalThis.__vwSnapAsked && performance.now() - globalThis.__vwSnapJumped < 3000) return false
-      const ok = s.wanted === 0 && s.stale === 0 && s.ready > 0 && !e.settling && e.march.sun.undrawn === 0 && e.march.sun.spoiled === 0
+      const farReady = !e.far || (e.far.whole && e.far.stats.coming === 0)
+      const ok = s.wanted === 0 && s.stale === 0 && s.ready > 0 && !e.settling && e.march.sun.undrawn === 0 && e.march.sun.spoiled === 0 && farReady
       const now = performance.now()
       if (!ok) { globalThis.__vwSnapReadySince = 0; return false }
       globalThis.__vwSnapReadySince ||= now
@@ -457,6 +460,7 @@ async function runClientOrStandalone() {
   // Standalone one-shot mode using `sf-overlay.mjs` directly (skips `sf/build.mjs` completely!)
   const distDir = expandHome(arg('dist', process.env.ENGINE_SF_DIST ?? join(ENGINE_DIR, 'dist-sf')))
   const housesPath = expandHome(arg('houses', null))
+  const farPath = expandHome(arg('far', null))
   const traitsPath = expandHome(arg('traits', null))
   const width = Number(arg('width', '1600'))
   const height = Number(arg('height', '900'))
@@ -464,7 +468,12 @@ async function runClientOrStandalone() {
   const defaultHour = Number(arg('hour', '11'))
   const defaultRain = Number(arg('rain', '0'))
   const defaultFog = Number(arg('fog', '0'))
-  const site = await overlay(distDir, ENGINE_DIR, { port: 0, houses: housesPath, traits: traitsPath })
+  const farOverlay = farPath
+    ? farPath
+    : housesPath
+      ? bakeHouseFar({ houses: housesPath, release: distDir, wasmPath: join(ENGINE_DIR, 'page', 'core.wasm') })
+      : null
+  const site = await overlay(distDir, ENGINE_DIR, { port: 0, houses: housesPath, traits: traitsPath, far: farOverlay })
   const firstPose = resolveShotPose(shots[0])
   const bootUrl = buildBootUrl(`${site.url}/sf/index.html`, {
     quality,
@@ -472,6 +481,7 @@ async function runClientOrStandalone() {
     rain: firstPose.rain ?? defaultRain,
     at: `${firstPose.x},${firstPose.y},${firstPose.z}`,
     look: `${(firstPose.yaw * 180) / Math.PI},${(firstPose.pitch * 180) / Math.PI}`,
+    packs: farOverlay ? 0 : null,
   })
   let back = () => {}, browser
   try {

@@ -2292,6 +2292,65 @@ pub fn column_at_world(id: u32, layers: &mut [Layers; 2], place: (f32, f32), axi
 /// What ground a landmark lays is made of where it does not say, as the world has it (`bay::query`).
 pub const LAID: Kind = crate::kinds::kind(crate::kinds::CONCRETE, crate::kinds::colour(2, 7));
 
+/// The cells of a whole building's block for `faces`: a wall in one colour however its bricks have worn, and glass by its coat.
+#[cfg(feature = "offline-tools")]
+fn house_cells(house: &House, s: f32, from: [i32; 3], [gu, gy, gw]: [usize; 3], grid: &mut [Kind]) {
+    let mut column = [0; 64];
+    let mut coats = [None; 64];
+    let glass_from = f32::from(house.glass_from) / crate::houses::Q;
+    for iw in 0..gw {
+        let w = (from[2] + iw as i32 - 1) as f32 * s + s * 0.5;
+        for iu in 0..gu {
+            let u = (from[0] + iu as i32 - 1) as f32 * s + s * 0.5;
+            for low in (0..gy).step_by(64) {
+                let rows = (gy - low).min(64);
+                column.fill(0);
+                let mid = (from[1] + low as i32 - 1) as f32 * s + s * 0.5;
+                house.column((u, w), mid, s, 0..rows, &mut column);
+                let has_glass = column[..rows].iter().any(|&k| crate::kinds::material(k) == crate::kinds::GLASS);
+                if has_glass && house.glass != 0 {
+                    coats.fill(None);
+                    house.coats((u, w), mid - s * 0.5, s, &mut coats);
+                }
+                for (iy, &raw) in column[..rows].iter().enumerate() {
+                    if raw == 0 {
+                        continue;
+                    }
+                    let mut k = raw;
+                    if crate::kinds::material(k) == crate::kinds::GLASS {
+                        let y = mid + iy as f32 * s;
+                        let ci = (k >> 8) as u8;
+                        if y < glass_from {
+                            k = if matches!(ci, 251 | 254 | 255) {
+                                crate::kinds::kind(crate::kinds::GLASS, 0) | crate::kinds::CHARGED
+                            } else {
+                                crate::kinds::kind(crate::kinds::GLASS, 0) | crate::kinds::POLISHED
+                            };
+                        } else if house.glass != 0 {
+                            let coat = coats[iy].map_or(house.glass, |(c, _)| c);
+                            k = if house.board != 0 && house.board != house.glass && coat == house.board {
+                                crate::kinds::kind(crate::kinds::GLASS, house.board) | crate::kinds::POLISHED
+                            } else {
+                                crate::kinds::kind(crate::kinds::GLASS, coat)
+                            };
+                        } else {
+                            k = crate::kinds::kind(crate::kinds::GLASS, if ci < 242 { ci } else { 0 });
+                        }
+                    } else if !house.skins.is_empty() {
+                        for skin in &house.skins {
+                            if skin.to.contains(&k) {
+                                k = skin.of;
+                                break;
+                            }
+                        }
+                    }
+                    grid[((low + iy) * gw + iw) * gu + iu] = k;
+                }
+            }
+        }
+    }
+}
+
 /// Emits outside voxel faces for a block of a loaded landmark pack (for far-bake & audit tools).
 #[cfg(feature = "offline-tools")]
 pub fn faces(id: u32, step: i32, from: [i32; 3], size: [i32; 3]) -> usize {
@@ -2302,7 +2361,9 @@ pub fn faces(id: u32, step: i32, from: [i32; 3], size: [i32; 3]) -> usize {
     let s = step as f32 * 0.1;
     let (gu, gy, gw) = (nu + 2, ny + 2, nw + 2);
     let mut grid = vec![0u16; gu * gy * gw];
-    let has_pack = REGISTRY.with(|r| {
+    let has_pack = if id >= HOUSES {
+        with_house(id, |house| house_cells(house, s, from, [gu, gy, gw], &mut grid)).is_some()
+    } else { REGISTRY.with(|r| {
         let reg = r.borrow();
         let Some(pack) = reg.packs.get(&id) else {
             return false;
@@ -2351,7 +2412,7 @@ pub fn faces(id: u32, step: i32, from: [i32; 3], size: [i32; 3]) -> usize {
             }
         }
         true
-    });
+    }) };
     if !has_pack {
         return 0;
     }

@@ -66,6 +66,7 @@ To put new far tiles or a new first-view cut into a release, restock it ([releas
 | `towers.py`, `tower-guard.mjs` | The far tiles that go with a building selection's measured towers |
 | `delta.mjs` | Checks those tiles against the release and the selection, and merges them into a private build |
 | `heroes.mjs` | Landmarks' faces from their rules, as a source for `pack.mjs` |
+| `houses.mjs` | Generated buildings' (`HSE1`) faces from their rules in the core (`landmarks.rs` `faces`), removing old building faces on those lots and writing changed tiles and a listing for a private build |
 | `landing.mjs` | The first-view cut: of every band, only the faces seen from the realm's arrival camera (`sf/realm.json`), one object a tile, fetched before the first picture |
 | `grow.sh` | Runs `bake.py`, `pack.mjs` and `coverage.mjs` |
 | `coverage.mjs` | Squares wanted, archived, baked and packed |
@@ -130,3 +131,19 @@ cargo test --manifest-path engine/core/Cargo.toml --example building_rules --exa
 ```
 
 `far-towers` runs the Python tests of this folder in an environment `uv` makes. CI skips it, so run it after a change to the bake.
+
+## Generated buildings (`HSE1`) in the far view
+
+Buildings generated from rules (`engine/core/src/houses/`, `HSE1` records) register as landmarks (`landmarks::HOUSES + i`) and are drawn in cells near the eye. `houses.mjs` bakes the same generated buildings into `FAR1` faces in all three bands so near and far agree past 500 m:
+
+```sh
+node engine/sf/far/houses.mjs --houses <file.hse> --release <dist-or-release> --out <dir> [--step 8]
+```
+
+Each building is sampled at `step` (default `8` = 0.8 m) through `core.hero_faces` (`landmarks.rs` `faces`), with weathered brick skins normalized and glass tagged as room glass (`style 15`, coated RGB), unlit spandrel glass (`FAR_SPANDREL = 13`), or street-floor hall glass (`FAR_HALL = 12`). Equal faces are 2D greedy-merged on each slice plane into `layer: "house"` sections (`b.whole = 3` in `page/far.ts`) with a minimal inset Band-0 backing shell so punched-window towers remain solid past 1.5 km. Old building faces on the selected lots (including numbered footprints with `>= 50%` of faces inside `house.in_lot` and tall unnumbered lidar overhangs along the perimeter) are removed, untouched tiles stay byte-identical to the release, and touched tiles are dropped from the arrival landing cut.
+
+`live-snap.mjs snap --houses <file.hse>` automatically bakes and overlays these far tiles (or accepts a pre-baked `--far <dir>`) so captures past 500 m show the generated buildings. Check the baker with:
+
+```sh
+node engine/test/far-houses.mjs [--houses <file.hse> --release <dist-or-release>]
+```
