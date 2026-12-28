@@ -517,31 +517,70 @@ fn glazed(quarters: &[[Kind; 256]; 16], cy: usize) -> bool {
     held[1] > 0 && held[1] >= held[0]
 }
 
-/// One cell of a column told in quarter cells (`landmarks::quarters`), `was` its own kind: `whole` where they are all
-/// alike and not that, else `row` for each row of them, from and to along x, that is not what the cell already is.
-fn quarter_cell(quarters: &[[Kind; 256]; 16], cy: usize, was: Kind, mut row: impl FnMut([i32; 2], i32, i32, Kind), whole: impl FnOnce(Kind)) {
-    let kind = |x: usize, y: usize, z: usize| quarters[z * 4 + x][cy * 4 + y];
-    let first = kind(0, 0, 0);
-    if quarters.iter().all(|column| column[cy * 4..cy * 4 + 4].iter().all(|&k| k == first)) {
+/// Extracts one cell's 4×4×4 quarter-cell block (`x + 4*z + 16*y`), or returns `Err(first)` when all 64 subcells
+/// are uniform (`first == was` means no change). When `blocks` already holds an entry for `cell` (two overlapping
+/// heroes on the same column), overlays only subcells that differ from `was`, matching `sector_fine_runs` semantics.
+#[inline]
+fn push_quarter_cell(
+    quarters: &[[Kind; 256]; 16],
+    cy: usize,
+    cell: usize,
+    was: Kind,
+    col_start: usize,
+    blocks: &mut Vec<(u32, [Kind; 64])>,
+    whole: &mut Vec<(usize, Kind)>,
+) {
+    let base = cy * 4;
+    let first = quarters[0][base];
+    let mut uniform = true;
+    'chk: for col in quarters {
+        let s = &col[base..base + 4];
+        if s[0] != first || s[1] != first || s[2] != first || s[3] != first {
+            uniform = false;
+            break 'chk;
+        }
+    }
+    if uniform {
         if first != was {
-            whole(first);
+            whole.push((cell, first));
         }
         return;
     }
-    for y in 0..4 {
-        for z in 0..4 {
-            let mut x = 0;
-            while x < 4 {
-                let (from, made) = (x, kind(x, y, z));
-                while x < 4 && kind(x, y, z) == made {
-                    x += 1;
+    let cell_u32 = cell as u32;
+    let plain_was = crate::scratch::plain(was);
+    if let Some((_, existing)) = blocks[col_start..].iter_mut().find(|(c, _)| *c == cell_u32) {
+        for qy in 0..4 {
+            let py = base + qy;
+            let dst_y = qy * 16;
+            for qz in 0..4 {
+                let row_q = qz * 4;
+                let dst = dst_y + row_q;
+                for qx in 0..4 {
+                    let k = quarters[row_q + qx][py];
+                    if k != was {
+                        existing[dst + qx] = crate::scratch::plain(k);
+                    }
                 }
-                if made != was {
-                    row([from as i32, x as i32], y as i32, z as i32, made);
+            }
+        }
+        return;
+    }
+    let mut q = [plain_was; 64];
+    for qy in 0..4 {
+        let py = base + qy;
+        let dst_y = qy * 16;
+        for qz in 0..4 {
+            let row_q = qz * 4;
+            let dst = dst_y + row_q;
+            for qx in 0..4 {
+                let k = quarters[row_q + qx][py];
+                if k != was {
+                    q[dst + qx] = crate::scratch::plain(k);
                 }
             }
         }
     }
+    blocks.push((cell_u32, q));
 }
 
 /// The non-glass part of a cold blast only needs this sphere. A clipped
@@ -554,7 +593,7 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
     let mut tunnel_curbs = Vec::new();
     // A landmark's shapes in quarter cells: the rows, and the cells the quarters find all alike.
     let landmark_quarters = s.finer && s.fine_detail && size <= landmarks::REALM_MOST && sphere.is_none();
-    let (mut quarter_rows, mut quarter_whole, mut quarter_thin) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut quarter_blocks, mut quarter_whole, mut quarter_thin): (Vec<(u32, [Kind; 64])>, Vec<(usize, Kind)>, Vec<u32>) = (Vec::new(), Vec::new(), Vec::new());
     // Which of a landmark's shapes come into this sector, by its sort: asked once each.
     let mut quarter_some: Vec<(u32, Vec<u16>, bool)> = Vec::new();
     let mut quarter_coats: Vec<(usize, u16)> = Vec::new();
@@ -736,6 +775,7 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
                     }
                 }
                 if landmark_quarters && !sector_tunnel {
+                    let col_q_start = quarter_blocks.len();
                     for (h, u, w) in c.heroes[..c.hero_n as usize].iter().flatten() {
                         let foot = ((low_y - h.at[1]) as f32 * 0.1, (low_y - c.g) as f32 * 0.1);
                         let width = size as f32 * 0.1;
@@ -770,17 +810,14 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
                             if *coated && glazed(&quarters, cy) {
                                 quarter_coats.push((i, coat(cy)));
                             }
-                            quarter_cell(&quarters, cy, s.cells[i], |sx, sy, sz, kind| {
-                                let [x, y, z] = [s.low[0] + cx, s.low[1] + cy as i32, s.low[2] + cz].map(|v| v * 4);
-                                quarter_rows.push(Run { x0: x + sx[0], x1: x + sx[1], y: y + sy, z: z + sz, kind });
-                            }, |kind| quarter_whole.push((i, kind)));
+                            push_quarter_cell(&quarters, cy, i, s.cells[i], col_q_start, &mut quarter_blocks, &mut quarter_whole);
                         }
                     }
                 }
             }
         }));
     }));
-    if quarter_rows.is_empty() || s.sector_fine_runs(&quarter_rows, 2) {
+    if quarter_blocks.is_empty() || s.sector_quarter_blocks(&quarter_blocks) {
         for (i, kind) in quarter_whole {
             s.cells[i] = kind;
         }
@@ -1348,7 +1385,7 @@ pub(crate) fn make_columns(s: &mut Scratch, cols_mask: &[u64; SIDE]) -> Option<[
     let mut cables = Vec::new();
     let mut tunnel_road = Vec::new();
     let mut tunnel_curbs = Vec::new();
-    let mut quarter_rows = Vec::new();
+    let mut quarter_blocks: Vec<(u32, [Kind; 64])> = Vec::new();
     let mut quarter_whole = Vec::new();
     let mut quarter_some: Vec<(u32, Vec<u16>, bool)> = Vec::new();
     let mut quarter_coats: Vec<(usize, u16)> = Vec::new();
@@ -1490,6 +1527,7 @@ pub(crate) fn make_columns(s: &mut Scratch, cols_mask: &[u64; SIDE]) -> Option<[
                                     && c.hero_n != 0
                                 {
                                     let qw0 = quarter_whole.len();
+                                    let col_q_start = quarter_blocks.len();
                                     for (h, u, w) in c.heroes[..c.hero_n as usize].iter().flatten() {
                                         let foot = ((low_y - h.at[1]) as f32 * 0.1, (low_y - c.g) as f32 * 0.1);
                                         let width = size as f32 * 0.1;
@@ -1520,10 +1558,7 @@ pub(crate) fn make_columns(s: &mut Scratch, cols_mask: &[u64; SIDE]) -> Option<[
                                             if *coated && glazed(qbuf, cy) {
                                                 quarter_coats.push((i, coat(cy)));
                                             }
-                                            quarter_cell(qbuf, cy, s.cells[i], |sx, sy, sz, kind| {
-                                                let [qx, qy, qz] = [s.low[0] + icx, s.low[1] + cy as i32, s.low[2] + icz].map(|v| v * 4);
-                                                quarter_rows.push(Run { x0: qx + sx[0], x1: qx + sx[1], y: qy + sy, z: qz + sz, kind });
-                                            }, |kind| quarter_whole.push((i, kind)));
+                                            push_quarter_cell(qbuf, cy, i, s.cells[i], col_q_start, &mut quarter_blocks, &mut quarter_whole);
                                         }
                                     }
                                     if quarter_whole.len() != qw0 {
@@ -1540,8 +1575,8 @@ pub(crate) fn make_columns(s: &mut Scratch, cols_mask: &[u64; SIDE]) -> Option<[
             }
         }));
         let mut ok = true;
-        if !quarter_rows.is_empty() {
-            if !s.sector_fine_runs(&quarter_rows, 2) {
+        if !quarter_blocks.is_empty() {
+            if !s.sector_quarter_blocks(&quarter_blocks) {
                 ok = false;
             } else {
                 for (i, kind) in quarter_whole {

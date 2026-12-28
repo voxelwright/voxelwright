@@ -823,14 +823,54 @@ pub(crate) fn pack_block(block: &[Kind; 512], bbuf: &mut [u32; 273], present: &m
 }
 
 /// Whether every two cells each way of a block are alike: it is then written 4 a side.
+#[inline]
 fn alike_in_twos(block: &[Kind; 512]) -> bool {
-    (0..512).all(|c| block[c] == block[c & !0b001_001_001])
+    for y in 0..4 {
+        let base = y * 128;
+        if block[base..base + 64] != block[base + 64..base + 128] {
+            return false;
+        }
+        for z in 0..4 {
+            let r = base + z * 16;
+            if block[r..r + 8] != block[r + 8..r + 16] {
+                return false;
+            }
+            if block[r] != block[r + 1]
+                || block[r + 2] != block[r + 3]
+                || block[r + 4] != block[r + 5]
+                || block[r + 6] != block[r + 7]
+            {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// How many words `encode_fine` writes for a block that holds something: its mask, its one kind or a 0, and then its
 /// kinds where they are not all one.
 pub fn block_words(block: &[Kind; 512]) -> usize {
-    let coarse = alike_in_twos(block);
+    if alike_in_twos(block) {
+        let (mut count, mut first, mut one) = (0usize, 0 as Kind, true);
+        for y in 0..4 {
+            let yb = y * 128;
+            for z in 0..4 {
+                let r = yb + z * 16;
+                for x in [0, 2, 4, 6] {
+                    let k = block[r + x];
+                    if k != 0 {
+                        if count == 0 {
+                            first = k;
+                        } else if k != first {
+                            one = false;
+                        }
+                        count += 1;
+                    }
+                }
+            }
+        }
+        return if count == 0 { 0 } else { 3 + if one { 0 } else { count.div_ceil(2) } };
+    }
     let mut present = block.iter().filter(|&&k| k != 0);
     let Some(&first) = present.next() else { return 0 };
     let (mut count, mut one) = (1usize, true);
@@ -838,8 +878,7 @@ pub fn block_words(block: &[Kind; 512]) -> usize {
         count += 1;
         one &= k == first;
     }
-    let (mask, cells) = if coarse { (2, count / 8) } else { (16, count) };
-    mask + 1 + if one { 0 } else { cells.div_ceil(2) }
+    17 + if one { 0 } else { count.div_ceil(2) }
 }
 
 /// How many of a mask's bits below `bit` are set: where child `bit` is among the children present.

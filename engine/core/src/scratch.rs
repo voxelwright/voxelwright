@@ -585,6 +585,68 @@ fn paint_fine_row(b: &mut [Kind; 512], from: usize, to: usize, ly: usize, lz: us
     }
 }
 
+#[inline]
+fn quarter_kind_and_words(q: &[Kind; 64]) -> (Kind, u32) {
+    use crate::kinds::FINE;
+    let mut uniq = [(0 as Kind, 0u8); 64];
+    let mut ulen = 0usize;
+    let mut non_zero = 0u32;
+    for &k in q {
+        if k == 0 {
+            continue;
+        }
+        non_zero += 1;
+        let mut found = false;
+        for slot in &mut uniq[..ulen] {
+            if slot.0 == k {
+                slot.1 += 1;
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            uniq[ulen] = (k, 1);
+            ulen += 1;
+        }
+    }
+    if ulen == 0 {
+        return (0, 0);
+    }
+    if ulen == 1 {
+        let (k, cnt) = uniq[0];
+        if cnt == 64 {
+            return (k, 0);
+        }
+        return (k | FINE, 3);
+    }
+    let (mut best, mut best_n) = (0 as Kind, 0u8);
+    for &(k, cnt) in &uniq[..ulen] {
+        if cnt >= best_n {
+            best = k;
+            best_n = cnt;
+        }
+    }
+    (best | FINE, 3 + non_zero.div_ceil(2))
+}
+
+#[inline]
+fn expand_quarter_block(q: &[Kind; 64]) -> [Kind; 512] {
+    let mut b = [0 as Kind; 512];
+    for qy in 0..4 {
+        let y_dst = qy * 128;
+        for qz in 0..4 {
+            let src = qy * 16 + qz * 4;
+            let z_dst = y_dst + qz * 16;
+            let (k0, k1, k2, k3) = (q[src], q[src + 1], q[src + 2], q[src + 3]);
+            let row = [k0, k0, k1, k1, k2, k2, k3, k3];
+            b[z_dst..z_dst + 8].copy_from_slice(&row);
+            b[z_dst + 8..z_dst + 16].copy_from_slice(&row);
+        }
+        b.copy_within(y_dst..y_dst + 64, y_dst + 64);
+    }
+    b
+}
+
 fn fine_kind(b: &[Kind; 512], counts: &mut Vec<(Kind, u32)>) -> Kind {
     use crate::kinds::FINE;
     counts.clear();
@@ -1199,6 +1261,96 @@ impl Scratch {
         }
         self.refused += !took as u32;
         took
+    }
+
+    /// Writes 4×4×4 quarter-cell blocks directly into `fine` storage (each entry is `(cell_idx, [Kind; 64])` with
+    /// `plain` kinds in `x + 4*z + 16*y` order), enforcing the exact same atomic `FINE_BLOCKS` and `TREE_WORDS`
+    /// budgets and majority-kind tie-breaking as `sector_fine_runs(..., 2)` without per-run hashing or 512-cell rescans.
+    pub fn sector_quarter_blocks(&mut self, incoming: &[(u32, [Kind; 64])]) -> bool {
+        use crate::kinds::FINE;
+        if !self.finer {
+            self.refused += 1;
+            return false;
+        }
+        if incoming.is_empty() {
+            return true;
+        }
+        self.prune_stale_fine();
+        if incoming.len() > FINE_BLOCKS {
+            self.refused += 1;
+            return false;
+        }
+        let mut leaves = [0u64; 64];
+        let (mut total_blocks, mut total_words) = (0usize, 0usize);
+        if !self.fine_of.is_empty() {
+            for (&i, &slot) in &self.fine_of {
+                total_blocks += 1;
+                let iu = i as usize;
+                let leaf = (iu % SIDE) / 4 + 16 * ((iu / SIDE % SIDE) / 4 + 16 * (iu / (SIDE * SIDE) / 4));
+                if leaves[leaf / 64] >> (leaf % 64) & 1 == 0 {
+                    leaves[leaf / 64] |= 1 << (leaf % 64);
+                    total_words += 64;
+                }
+                total_words += self.words[slot as usize] as usize;
+            }
+        }
+        let mut evals: Vec<(Kind, u32)> = Vec::with_capacity(incoming.len());
+        let mut need_new = 0usize;
+        for &(cell, ref q) in incoming {
+            let (kind, bwords) = quarter_kind_and_words(q);
+            evals.push((kind, bwords));
+            if kind & FINE != 0 {
+                total_blocks += 1;
+                need_new += 1;
+                let iu = cell as usize;
+                let leaf = (iu % SIDE) / 4 + 16 * ((iu / SIDE % SIDE) / 4 + 16 * (iu / (SIDE * SIDE) / 4));
+                if leaves[leaf / 64] >> (leaf % 64) & 1 == 0 {
+                    leaves[leaf / 64] |= 1 << (leaf % 64);
+                    total_words += 64;
+                }
+                total_words += bwords as usize;
+            }
+        }
+        if total_blocks > FINE_BLOCKS || PLAIN_WORDS + total_words > TREE_WORDS {
+            self.refused += 1;
+            return false;
+        }
+        let need_alloc = need_new.saturating_sub(self.spare.len());
+        if self.fine.capacity() < self.fine.len() + need_alloc {
+            self.fine.reserve_exact(need_alloc);
+            self.words.reserve_exact(need_alloc);
+        }
+        if self.fine_of.capacity() < self.fine_of.len() + need_new {
+            self.fine_of.reserve(need_new);
+        }
+        for (&(cell, ref q), (kind, bwords)) in incoming.iter().zip(evals) {
+            let iu = cell as usize;
+            self.cells[iu] = kind;
+            self.glass_tints.clear_cell(iu);
+            if kind & FINE == 0 {
+                if let Some(old) = self.fine_of.remove(&cell) {
+                    self.spare.push(old);
+                }
+                continue;
+            }
+            let block = expand_quarter_block(q);
+            let slot = match self.spare.pop() {
+                Some(slot) => {
+                    self.fine[slot as usize] = block;
+                    self.words[slot as usize] = bwords;
+                    slot
+                }
+                None => {
+                    self.fine.push(block);
+                    self.words.push(bwords);
+                    self.fine.len() as u32 - 1
+                }
+            };
+            if let Some(old) = self.fine_of.insert(cell, slot) {
+                self.spare.push(old);
+            }
+        }
+        true
     }
 
     /// Restore an already validated block for an incremental paged write.
