@@ -170,7 +170,7 @@ fn what_hangs_over_the_pavement_is_no_cell() {
     let cloth: Vec<Kind> = h.fittings.iter().filter(|f| f.sort == Sort::Awning).flat_map(|f| [f.kinds[0], f.kinds[1]]).collect();
     // How far along an awning, over its top line and out from the wall a place is.
     let within = |f: &Fitting, [a, y, o]: [f32; 3]| {
-        let place = Place { part: 0, turn: (12 - f.turn) & 7, at: [f.at[0], 0.0, f.at[2]].map(|v| (v * PLACED) as i32), way: 0, up: 1, rise: 1, lo: [0; 3], hi: [0; 3] };
+        let place = Place { part: 0, turn: (12 - f.turn) & 7, flags: 0, at: [f.at[0], 0.0, f.at[2]].map(|v| (v * PLACED) as i32), way: 0, up: 1, rise: 1, fine_bits: 0, lo: [0; 3], hi: [0; 3] };
         let (la, lo) = place.local(&[], a, o);
         [la.abs() - f32::from(f.size[0]) * 0.5, y - f.at[1], -lo - f32::from(f.size[2])]
     };

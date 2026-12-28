@@ -222,8 +222,21 @@ impl Builder {
                 hi[i] = hi[i].max((to[i] + more).min(32_000) as i16);
             }
         }
+        let mut fine_bits = 0u8;
+        let mut has_glass = false;
+        for solid in solids {
+            if solid.flags & FINE != 0 {
+                fine_bits |= solid.flags & ALL;
+            }
+            if solid.form < WITHIN && crate::kinds::material(solid.kind) == crate::kinds::GLASS {
+                has_glass = true;
+            }
+        }
+        if has_glass {
+            fine_bits |= PART_HAS_GLASS;
+        }
         let flags = solids.iter().fold(0, |f, s| f | s.flags);
-        self.house.parts.push(Part { first, count: solids.len() as u32, flags, lo, hi });
+        self.house.parts.push(Part { first, count: solids.len() as u32, flags, fine_bits, lo, hi });
     }
 
     /// The same for a thing that stands in a room or an opening and is no wall: `LIGHT_BUILT`.
@@ -271,9 +284,11 @@ impl Builder {
         self.house.places.push(Place {
             part,
             turn: frame.turn | u8::from(frame.mirrored) << 3,
+            flags: told.flags,
             way,
             up,
             rise: rise.max(1),
+            fine_bits: told.fine_bits,
             at: frame.at.map(|v| (v * PLACED).round() as i32),
             lo: lo.map(|v| (v - 0.1).floor() as i16),
             hi: hi.map(|v| (v + 0.1).ceil() as i16),
