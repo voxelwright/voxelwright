@@ -35,6 +35,9 @@ pub const FLAG_HAS_NIGHT: u32 = 1 << 3;
 /// For an axis-aligned reconstruction the 10 cm ownership grid spans exactly
 /// the original survey bounds. Only a loaded replacement hides that row.
 pub const FLAG_REPLACES_LOT: u32 = 1 << 4;
+/// Coated glass: glass cells with a palette colour (`1..=241`) become coated panes carrying
+/// their colour and wall bearing via the standard glass coat encoding (#2580).
+pub const FLAG_COATED_GLASS: u32 = 1 << 5;
 
 /// `mask_grid` per-cell bitflags.
 pub const MASK_ERASE_TREE_STEM: u8 = 1 << 0;
@@ -478,6 +481,57 @@ impl LandmarkVolume {
         let vy = (y * inv).floor() as i32;
         let vw = (w * inv).floor() as i32;
         self.sample_voxel(vu, vy, vw)
+    }
+
+    /// Estimates the horizontal wall normal `(nu, nw)` at voxel `(vu, vy, vw)` in landmark-local space.
+    /// Uses the solid-vs-air gradient over a radius-3 disk for solid volumes, falling back to the
+    /// minor eigenvector of occupied shell voxels for 1-voxel-thick hollow shells (e.g. open crowns).
+    pub fn wall_normal(&self, vu: i32, vy: i32, vw: i32) -> [f32; 2] {
+        let mut gu = 0.0f32;
+        let mut gw = 0.0f32;
+        let mut cxx = 0.0f32;
+        let mut czz = 0.0f32;
+        let mut cxz = 0.0f32;
+        for dw in -3..=3i32 {
+            for du in -3..=3i32 {
+                let r2 = du * du + dw * dw;
+                if r2 == 0 || r2 > 10 {
+                    continue;
+                }
+                if self.sample_voxel(vu + du, vy, vw + dw) != 0 {
+                    let inv = 1.0 / (r2 as f32);
+                    let fdu = du as f32;
+                    let fdw = dw as f32;
+                    gu -= fdu * inv;
+                    gw -= fdw * inv;
+                    cxx += fdu * fdu;
+                    czz += fdw * fdw;
+                    cxz += fdu * fdw;
+                }
+            }
+        }
+        let g2 = gu * gu + gw * gw;
+        if g2 > 4.0 {
+            let inv = g2.sqrt().recip();
+            return [gu * inv, gw * inv];
+        }
+        let trace = cxx + czz;
+        let diff = cxx - czz;
+        let disc = (diff * diff + 4.0 * cxz * cxz).sqrt();
+        if trace > 0.0 && disc > 1e-3 * trace {
+            let lam = 0.5 * (trace - disc);
+            let (nu, nw) = if cxx <= czz { (czz - lam, -cxz) } else { (-cxz, cxx - lam) };
+            let n2 = nu * nu + nw * nw;
+            if n2 > 1e-6 {
+                let inv = n2.sqrt().recip();
+                return [nu * inv, nw * inv];
+            }
+        }
+        if g2 > 1e-6 {
+            let inv = g2.sqrt().recip();
+            return [gu * inv, gw * inv];
+        }
+        [0.0, 0.0]
     }
 
     /// Builds a deduplicated sparse `LandmarkVolume` from a map of `(bx, by, bz) -> [Kind; 64]`.
@@ -969,6 +1023,46 @@ impl LandmarkPack {
     pub fn volume_for_step(&self, step_dm: u16) -> Option<&LandmarkVolume> {
         self.volume_for_step_mode(step_dm, false)
             .or_else(|| self.volume_for_step_mode(step_dm, true))
+    }
+
+    /// Night room light code (`248..=253`) for a coated landmark pane at local `(u, y_up, w)`,
+    /// matching `far.ts` `nightWall`: dark (`248`) inside a lit crown (`y >= night[0]`) and
+    /// office-suite floor/bay runs below it.
+    fn coated_room_ci(&self, u: f32, y_up: f32, w: f32) -> u8 {
+        let has_night = self.flags & FLAG_HAS_NIGHT != 0;
+        if has_night && self.night[7] > 0.0 && y_up >= self.night[0] {
+            return 248;
+        }
+        let storey = if has_night && self.night[10] > 0.0 { self.night[10] } else { 3.5 };
+        let bay = if has_night && self.night[11] > 0.0 { self.night[11] } else { 3.0 };
+        let floor = (y_up / storey).floor() as i32;
+        let side = if u.abs() >= w.abs() {
+            if u >= 0.0 { 0i32 } else { 1 }
+        } else if w >= 0.0 {
+            2
+        } else {
+            3
+        };
+        let along = if side < 2 { w } else { u };
+        let bay_i = (along / bay).floor() as i32;
+        let unit = |h: u32| (h >> 8) as f32 * (1.0 / 16_777_216.0);
+        let hf = unit(crate::hash::hash3(self.id as i32, floor, 7, 11));
+        let busy = if has_night && self.night[10] > 0.0 { 0.42 } else { 0.30 };
+        let floor_share = (busy * (0.2 + 2.4 * hf * hf)).min(0.82);
+        let run = ((bay_i as f32) / 6.0 + hf * 6.0).floor() as i32;
+        let h_run = unit(crate::hash::hash3(self.id as i32 + side * 31, floor, run, 31));
+        if h_run < 1.0 - floor_share {
+            return 248;
+        }
+        let h_bay = unit(crate::hash::hash3(self.id as i32 + side * 77, floor, bay_i, 77));
+        if h_bay < 0.14 {
+            return 248;
+        }
+        let cold = unit(crate::hash::hash3(self.id as i32 + side * 19, floor, run, 5));
+        if cold >= 0.92 {
+            return 253;
+        }
+        249 + (((h_bay - 0.14) / 0.86) * 4.0).clamp(0.0, 3.0) as u8
     }
 
     /// The decks over a place, for cells coarser than 0.4 m: a coarse volume is sampled at its cells' middles, a deck is
@@ -2334,10 +2428,10 @@ pub(crate) fn for_each_house_far_walls(
     REGISTRY.with_borrow(|reg| reg.houses.for_each_far_walls(ids, field_corner, min_len, emit));
 }
 
-/// Whether a whole building's panes are coated at all.
+/// Whether a landmark's or whole building's panes are coated at all.
 pub fn is_coated(id: u32) -> bool {
     if id < HOUSES {
-        return false;
+        return REGISTRY.with(|r| r.borrow().packs.get(&id).is_some_and(|p| p.flags & FLAG_COATED_GLASS != 0));
     }
     let (res, unloaded, new_fittings) = REGISTRY.with(|r| {
         let mut reg = r.borrow_mut();
@@ -2349,11 +2443,124 @@ pub fn is_coated(id: u32) -> bool {
     res
 }
 
+/// For a coated authored landmark (`FLAG_COATED_GLASS`), computes `(cy, room_kind, coat)` for each row in `rows`
+/// whose cell in `hero_made` is coloured glass (`GLASS` with palette colour `1..=241`).
+pub fn coat_landmark_column(
+    id: u32,
+    (u, w): (f32, f32),
+    axis: [f32; 2],
+    s_m: f32,
+    (up0, over_g0): (f32, f32),
+    rows: std::ops::Range<usize>,
+    hero_made: &[Kind; 64],
+    out: &mut Vec<(usize, Kind, u16)>,
+) {
+    out.clear();
+    if id >= HOUSES {
+        return;
+    }
+    if !rows.clone().any(|cy| {
+        let k = hero_made[cy];
+        crate::kinds::material(k) == crate::kinds::GLASS && (1..242).contains(&(k >> 8))
+    }) {
+        return;
+    }
+    REGISTRY.with(|r| {
+        let reg = r.borrow();
+        let Some(pack) = reg.packs.get(&id) else {
+            return;
+        };
+        if pack.flags & FLAG_COATED_GLASS == 0 {
+            return;
+        }
+        let step_dm = ((s_m * 10.0).round() as u16).max(1);
+        let by_ground = pack.flags & FLAG_OVER_GROUND_Y != 0;
+        let vol = pack
+            .volume_for_step_mode(step_dm, by_ground)
+            .or_else(|| pack.volume_for_step(step_dm));
+        let inv = vol.map_or(1.0, |v| 10.0 / f32::from(v.step_dm.max(1)));
+        let vu = (u * inv).floor() as i32;
+        let vw = (w * inv).floor() as i32;
+        let mut cached_vy = i32::MIN;
+        let mut cached_world_n = [0.0f32; 2];
+        for cy in rows {
+            let k = hero_made[cy];
+            if crate::kinds::material(k) != crate::kinds::GLASS {
+                continue;
+            }
+            let tint = (k >> 8) as u8;
+            if !(1..242).contains(&tint) {
+                continue;
+            }
+            let y_up = up0 + (cy as f32 + 0.5) * s_m;
+            let y_sample = if by_ground { over_g0 + (cy as f32 + 0.5) * s_m } else { y_up };
+            let world_n = if let Some(v) = vol {
+                let vy = (y_sample * inv).floor() as i32;
+                if vy != cached_vy {
+                    cached_vy = vy;
+                    let [nu, nw] = v.wall_normal(vu, vy, vw);
+                    cached_world_n = [nu * axis[0] - nw * axis[1], nu * axis[1] + nw * axis[0]];
+                }
+                cached_world_n
+            } else {
+                [0.0, 0.0]
+            };
+            let coat = if world_n[0] * world_n[0] + world_n[1] * world_n[1] > 1e-6 {
+                crate::scratch::coat(tint, world_n)
+            } else {
+                u16::from(tint)
+            };
+            let room_ci = pack.coated_room_ci(u, y_up, w);
+            let new_k = (k & 0xff) | (u16::from(room_ci) << 8);
+            out.push((cy, new_k, coat));
+        }
+    });
+}
+
 /// The coat (`scratch::coat`) of the panes in each row of a column of cells, `s_m` wide and `up` metres over the foot at its
 /// lowest side. The clear glass of a shop or a lobby has no tint, and is told its wall alone. `axis` is which way `u` runs in the world.
 pub fn coats(id: u32, (u, w): (f32, f32), axis: [f32; 2], s_m: f32, up: f32) -> [u16; 64] {
     let mut out = [0; 64];
-    if id < HOUSES || !REGISTRY.with(|r| r.borrow().houses.uses_general_plan(id)) {
+    if id < HOUSES {
+        REGISTRY.with(|r| {
+            let reg = r.borrow();
+            let Some(pack) = reg.packs.get(&id) else { return };
+            if pack.flags & FLAG_COATED_GLASS == 0 {
+                return;
+            }
+            let step_dm = ((s_m * 10.0).round() as u16).max(1);
+            let Some(vol) = pack.volume_for_step(step_dm) else { return };
+            let inv = 10.0 / f32::from(vol.step_dm.max(1));
+            let vu = (u * inv).floor() as i32;
+            let vw = (w * inv).floor() as i32;
+            let mut cached_vy = i32::MIN;
+            let mut cached_world_n = [0.0f32; 2];
+            for (row, slot) in out.iter_mut().enumerate() {
+                let y = up + (row as f32 + 0.5) * s_m;
+                let vy = (y * inv).floor() as i32;
+                let k = vol.sample_voxel(vu, vy, vw);
+                if crate::kinds::material(k) != crate::kinds::GLASS {
+                    continue;
+                }
+                let tint = (k >> 8) as u8;
+                if !(1..242).contains(&tint) {
+                    continue;
+                }
+                if vy != cached_vy {
+                    cached_vy = vy;
+                    let [nu, nw] = vol.wall_normal(vu, vy, vw);
+                    cached_world_n = [nu * axis[0] - nw * axis[1], nu * axis[1] + nw * axis[0]];
+                }
+                *slot = if cached_world_n[0] * cached_world_n[0] + cached_world_n[1] * cached_world_n[1] > 1e-6 {
+                    crate::scratch::coat(tint, cached_world_n)
+                } else {
+                    u16::from(tint)
+                };
+            }
+        });
+        return out;
+    }
+    if !REGISTRY.with(|r| r.borrow().houses.uses_general_plan(id)) {
         return out;
     }
     with_house(id, |house| {

@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import { dirname, extname, join, resolve } from 'node:path'
+import { brotliDecompressSync } from 'node:zlib'
 import { pageImports } from '../build/page-paths.mjs'
 import { plain } from '../player/serve.mjs'
 
@@ -464,6 +465,12 @@ export async function overlay(dist, code, opts = {}) {
     try { far = (await import('../sf/far/own.mjs')).ownFar() } catch (error) { console.warn(`sf-overlay: landmarks from afar are the build's own (${error.message})`) }
   }
   const ownFiles = new Map(far.map((f) => [`bay/${f.entry.file}`, f.bytes]))
+  if (assembly) {
+    const landmarksBr = join(codeDir, 'sf', 'landmarks', 'landmarks.bin.br')
+    if (existsSync(landmarksBr)) {
+      ownFiles.set('bay/landmarks.bin', brotliDecompressSync(readFileSync(landmarksBr)))
+    }
+  }
   /** Where the last page served got each of its parts. */
   let index = null
   const sfIndex = () => {

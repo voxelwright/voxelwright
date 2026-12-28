@@ -7,7 +7,12 @@ import { landmarksBin } from '../sf/landmarks.mjs'
 import { ownFar as shipped } from '../sf/far/own.mjs'
 import { readFaces } from '../sf/far/codec.mjs'
 import { ownFar, withoutOwn } from '../page/far-own.ts'
+import { farWhole } from '../page/far.ts'
 import { place } from '../page/bay.ts'
+import { loadLandmarksInto } from '../sf/landmarks.mjs'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { here } from './kit.mjs'
 
 const made = shipped()
 assert.ok(made.some((m) => m.entry.id === 900102), 'the Golden Gate Bridge ships its own far tile')
@@ -58,6 +63,80 @@ for (const { entry, bytes } of made) {
     let least = 1
     for (let y = 20; y < 380; y++) { const row = [...(rows.get(y) ?? [])]; least = Math.min(least, row.length ? row.length / (Math.max(...row) - Math.min(...row) + 1) : 0) }
     assert.ok(least > 0.97, `side ${axis} ${side}: ${Math.round((1 - least) * 100)}% of a row is open to what is behind the tower`)
+  }
+  // Coated landmark far faces (#2580): Salesforce Tower ships on the coated hero layer (`farWhole === 5 >= 3`) so
+  // `page/far.ts` shades its glass through the shared `farCoatMirror` path, while uncoated landmarks stay on `hero` (1).
+  assert.equal(farWhole('hero-coated'), 5, 'farWhole maps hero-coated to 5')
+  assert.equal(farWhole('hero'), 1, 'farWhole keeps uncoated hero at 1')
+  assert.ok(head.sections.every((s) => s.layer === 'hero-coated'), `Salesforce Tower far sections must use hero-coated, got ${[...new Set(head.sections.map((s) => s.layer))].join(', ')}`)
+  const gg = readFaces(made.find((m) => m.entry.id === 900102).bytes).head
+  assert.ok(gg.sections.every((s) => s.layer === 'hero'), 'uncoated landmark (Golden Gate) keeps hero layer')
+  const farSrc = readFileSync(join(here, 'page', 'far.ts'), 'utf8')
+  const cullSrc = readFileSync(join(here, 'page', 'far-cull.ts'), 'utf8')
+  assert.ok(farSrc.includes('let isHeroCoated = b.whole == 5u;') && farSrc.includes('isHeroCoated && style == 15u'),
+    'page/far.ts routes coated landmark glass through the shared generated-tower glass reflection path')
+  assert.ok(farSrc.includes('b.whole == 1u || b.whole == 5u') && farSrc.includes("s.layer === 'hero' || s.layer === 'hero-coated'"),
+    'page/far.ts keeps 1-px growth and hero draw flag for coated landmarks')
+  assert.ok(cullSrc.includes('whole == 1u || whole == 5u'), 'page/far-cull.ts keeps coated landmarks exempt from Hi-Z self-culling')
+}
+{
+  // Coarse-cell integrity on rotated Salesforce Tower (#2580): at 40 cm, 80 cm and 1.6 m every exterior ring on the
+  // crown and shaft is whole by height in the floor grid, with no interior plaster/concrete blotches or knocked-out steel.
+  const core = (await WebAssembly.instantiate(readFileSync(join(here, 'page', 'core.wasm')), {})).instance.exports
+  loadLandmarksInto(core, landmarksBin())
+  const STEEL = 12, GLASS = 11
+  for (const step of [8, 16]) {
+    const s = step / 10
+    const nu = Math.ceil(68 / s), ny = Math.ceil(327 / s), nw = Math.ceil(68 / s)
+    const words = core.hero_faces(1, step, Math.round(-34 / s), 0, Math.round(-34 / s), nu, ny, nw)
+    const two = new Uint32Array(core.memory.buffer, core.hero_faces_at(), words).slice()
+    // For each side (axis 0 = u-face, axis 2 = w-face; side 0 = low, side 1 = high), find the OUTERMOST face at each
+    // (y, transverse) column — exactly what a camera outside the tower sees. Any hole in the skin exposes interior
+    // plaster/concrete as the outermost face!
+    const outer = new Map() // `${axis}:${side}:${y}:${trans}` -> { depth, mat }
+    for (let i = 0; i < two.length; i += 2) {
+      const a = two[i], b = two[i + 1]
+      const axis = (b >> 8) & 3
+      if (axis === 1) continue // skip horizontal tops/undersides
+      const side = (b >> 10) & 1
+      const y = (a >> 10) & 1023
+      const yM = (y + 0.5) * s
+      if (yM < 20 || yM > 322) continue
+      const x = a & 1023, z = (a >> 20) & 1023, len = b & 255
+      const mat = (b >>> 16) & 15
+      const depth = axis === 0 ? (side ? x : -x) : (side ? z : -z)
+      const t0 = axis === 0 ? z : x
+      for (let t = t0; t < t0 + len; t++) {
+        const key = `${axis}:${side}:${y}:${t}`
+        const prev = outer.get(key)
+        if (!prev || depth > prev.depth) outer.set(key, { depth, mat, y })
+      }
+    }
+    const outerRows = new Map()
+    for (const { mat, y } of outer.values()) {
+      if (!outerRows.has(y)) outerRows.set(y, new Set())
+      outerRows.get(y).add(mat)
+    }
+    let mixedCrown = 0, badMat = 0, crownSteel = 0, crownTotal = 0, shaftSteel = 0, shaftTotal = 0
+    for (const [y, mats] of outerRows) {
+      const yM = (y + 0.5) * s
+      for (const m of mats) if (m !== STEEL && m !== GLASS) badMat++
+      if (yM >= 282 && yM <= 322) {
+        crownTotal++
+        if (mats.size !== 1) mixedCrown++
+        if (mats.has(STEEL)) crownSteel++
+      } else if (yM >= 60 && yM <= 274) {
+        shaftTotal++
+        if (step === 16 && mats.size !== 1) mixedCrown++
+        if (mats.has(STEEL)) shaftSteel++
+      }
+    }
+    assert.equal(badMat, 0, `step=${step}: exterior wall exposed non-steel/glass material (${badMat} rows)`)
+    assert.equal(mixedCrown, 0, `step=${step}: mixed steel/glass within the same horizontal ring (${mixedCrown} rows)`)
+    assert.ok(crownSteel / crownTotal >= 0.25 && crownSteel / crownTotal <= 0.50,
+      `step=${step}: crown ring ratio ${(crownSteel / crownTotal).toFixed(2)} out of [0.25, 0.50]`)
+    assert.ok(shaftSteel / shaftTotal >= 0.14 && shaftSteel / shaftTotal <= 0.45,
+      `step=${step}: shaft floor-line ratio ${(shaftSteel / shaftTotal).toFixed(2)} out of [0.14, 0.45]`)
   }
 }
 {
