@@ -311,7 +311,7 @@ fn farSliver(n: vec3f, seen: vec3f, px: f32) -> f32 {
 }
 // Whether a face is a building's wall by day: not a flat top, a landmark or a tree.
 fn farWall(n: vec3f, wall: vec3f, style: u32) -> bool {
-  return farDay() > 0.5 && abs(n.y) < 0.5 && b.whole == 0u && !farLeaf(wall, style) && style < ${FAR_HALL}u;
+  return farDay() > 0.5 && abs(n.y) < 0.5 && (b.whole == 0u || b.whole == 4u) && !farLeaf(wall, style) && style < ${FAR_HALL}u;
 }
 // Coated tower glass reflection matching march/wgsl-lib.ts coatMirror (#2580).
 fn farCoatMirror(rd: vec3f, n: vec3f, coat: vec3f) -> vec3f {
@@ -368,7 +368,8 @@ struct V {
 // A section: where its low corner is (from the anchor) and its cell; where it is in its own frame (for windows that
 // run on from one to the next); its turn, a column at a time.
 // A landmark's section (whole 1) has every face drawn, each at least a pixel across. A tree's crown (whole 2) is
-// leaf: by night it takes the city's glow and the street's lamps (LEAF_NIGHT).
+// leaf: by night it takes the city's glow and the street's lamps (LEAF_NIGHT). A generated building (3 a tower, 4 a low
+// one, sf/far/houses.mjs) is painted as its cells are; a low one's windows by night are the surveyed city's.
 struct B { pos: vec3f, cell: f32, nth: u32, u0: f32, w0: f32, whole: u32, c0: vec3f, born: f32, c2: vec3f, pad4: f32 }
 struct Style { size: vec4f, glass: vec4f }
 struct Styles { s: array<Style, 16> }
@@ -629,12 +630,15 @@ fn shadeFar(in: Out) -> vec4f {
   }
   let isHouse = b.whole == 3u;
   let isHouseGlass = isHouse && (style == 15u || style == ${FAR_SPANDREL}u || style == ${FAR_HALL}u);
-  let photoFit = select(select(1.0, v.light.z, in.surveySkin != 0u), 0.0, isHouse);
+  // A generated building's faces, tall or low, carry the colours its cells are drawn in: none of the photographed
+  // city's corrections are for them (its pale roofs come down to a third, its panes up to a mid blue-grey).
+  let generated = b.whole >= 3u;
+  let photoFit = select(select(1.0, v.light.z, in.surveySkin != 0u), 0.0, generated);
   let housePaint = mix(surface, st.glass.rgb, pane);
-  var paint = select(farPaint(mix(surface, rgb, photoFit), st.glass.rgb, pane, in.n.y, style), housePaint, isHouse);
-  var rough = select(mix(surfaceRoughness, 0.35, pane), select(mix(0.85, 0.25, pane), 0.05, isHouseGlass), isHouse);
+  var paint = select(farPaint(mix(surface, rgb, photoFit), st.glass.rgb, pane, in.n.y, style), housePaint, generated);
+  var rough = select(mix(surfaceRoughness, 0.35, pane), select(mix(0.85, 0.25, pane), 0.05, isHouseGlass), generated);
   var col = shade(paint, n, rd, v.sun, direct, 1.0, rough, 0.0);
-  if (!isHouse) {
+  if (!generated) {
     col += farFill(shade(paint, n, rd, v.sun, 0.0, 1.0, rough, 0.0), rgb, in.n.y, style);
   }
   // The light the faces' colours were fitted under (#423's light.json): the sky's and the ground's light fill times the
@@ -905,7 +909,7 @@ fn neonFar(in: Out) -> vec4f {
   let ay = max(fwidth(fy), 0.0001);
   var pane = within(fract(fx), 0.5 - st.size.z * 0.5, 0.5 + st.size.z * 0.5, ax) * within(fract(fy), 0.26, 0.26 + st.size.w, ay);
   pane = mix(pane, st.size.z * st.size.w, smoothstep(0.3, 0.8, max(ax, ay))) * f32(style != 0u && style < ${FAR_HALL}u);
-  let paint = select(farPaint(rgb, st.glass.rgb, pane, in.n.y, style), rgb, b.whole == 3u);
+  let paint = select(farPaint(rgb, st.glass.rgb, pane, in.n.y, style), rgb, b.whole >= 3u);
   let rough = mix(0.9, 0.35, pane);
   let dist = max(length(in.seen), 1.0);
   let rd = in.seen / dist;
@@ -1229,6 +1233,10 @@ export function planVisibleFinerReclaim<
   }
   return dropped
 }
+
+/** What a section of a layer is to the shader (`B.whole`): 1 a landmark, 2 a tree's crown, 3 a generated tower, 4 a low
+ * generated building or a tower's backing, 0 the photographed city. From 3 up it is painted as its cells are. */
+export const farWhole = (layer: string): number => layer === 'hero' ? 1 : layer.includes('crown') ? 2 : layer === 'house' ? 3 : layer === 'house-far' ? 4 : 0
 
 /**
  * Pure admission & `whole` gate for `far.ts` (#255):
@@ -2107,7 +2115,7 @@ export async function far(
             secF32[0] = s.pos[0] - anchor[0]; secF32[1] = s.pos[1] - anchor[1]; secF32[2] = s.pos[2] - anchor[2]; secF32[3] = s.cell
             secU32[4] = 0
             secF32[5] = s.uw?.[0] ?? 0; secF32[6] = s.uw?.[1] ?? 0
-            secU32[7] = s.layer === 'hero' ? 1 : s.layer.includes('crown') ? 2 : s.layer === 'house' ? 3 : 0
+            secU32[7] = farWhole(s.layer)
             secF32[8] = s.c0[0]; secF32[9] = s.c0[1]; secF32[10] = s.c0[2]; secF32[11] = bornSec
             secF32[12] = s.c2[0]; secF32[13] = s.c2[1]; secF32[14] = s.c2[2]; secF32[15] = 0
             const hasBounds = Number.isFinite(s.lo?.[0]) && Number.isFinite(s.lo?.[1]) && Number.isFinite(s.lo?.[2])

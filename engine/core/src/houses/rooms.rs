@@ -1633,8 +1633,11 @@ fn build_court(b: &mut Builder, p: &Paint, plan: &Plan, c: Court) {
     let (first, roof) = (plan.first(), plan.roof());
     let lap = kind(WOOD, WHITE + 1);
     let (a, o) = ([c.a[0] - WALL, c.a[1]], [c.o[0] - WALL, c.o[1] + WALL]);
-    let curb = if plan.gable.is_some() { roof } else { roof + 8 };
-    b.put(Solid::new(lap, a, [first, curb], o));
+    b.put(Solid::new(lap, a, [first, roof], o));
+    if plan.gable.is_none() {
+        // (The roof is turned up round it and over: with a rim of white boards every court was a white frame on its roof.)
+        b.put(Solid::new(p.roof, a, [roof, roof + 8], o));
+    }
     let open_top = if let Some(gable) = plan.gable {
         gable.line_court(b, lap, a, o);
         gable.ridge + 1
@@ -1643,7 +1646,7 @@ fn build_court(b: &mut Builder, p: &Paint, plan: &Plan, c: Court) {
     };
     b.cut(c.a, [first, open_top], c.o);
     b.put(Solid::new(p.roof, c.a, [first, first + 2], c.o).seen(NEAR));
-    let y = [first, curb];
+    let y = [first, roof];
     let mid = [(c.a[0] + c.a[1]) / 2, (c.o[0] + c.o[1]) / 2];
     b.at(0.0, 0.0, f32::from(c.o[1]), 0, |b| b.wall(lap, a, y, [0, WALL], NEAR, 3));
     b.at(0.0, 0.0, f32::from(c.o[0]), 4, |b| b.wall(lap, [-a[1], -a[0]], y, [0, WALL], NEAR, 3));
