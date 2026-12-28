@@ -306,7 +306,7 @@ A generated house's walls are not left to their steps at all. The core lists the
 A sun-map tile traces 4,096 rays up-sun. While the eye moves faster than 1 m/s, `sunMost` (`main.ts`) caps tile updates to 1/12th of frame GPU time; standing still allows up to 8 tiles/frame. `march.tend` dispatches all scheduled tiles in one compute pass (`sun-compute.ts`, `?sun_compute=0` falls back to `fs_sun` render passes), measuring per-tile ms into `engine.sunRoom` (`?suntiles=N` pins a fixed count).
 
 - Each level's map builds once its own box and coarser boxes are whole (`wholeFrom`), so coarse maps never stall behind fast-moving L0 columns. Sun rays pass through glass (L0–L1) and fine steel wires (L0–L2).
-- Unbuilt tiles fall back to the next coarser map; `sunProud` (`march/wgsl-lib.ts`) ignores coarse self-shadowing within one coarse cell of upright walls so coarse reconstructions never stripe fine facades (`node engine/test/sun-walls.mjs`).
+- Unbuilt tiles fall back to the next coarser map; `sunProud` (`march/wgsl-lib.ts`) ignores coarse self-shadowing within one coarse cell of upright walls so coarse reconstructions never stripe fine facades. A flat top follows its own plane from texel to texel, or a roof under a sun lower than 31° shades itself in lines (`node engine/test/sun-walls.mjs`).
 
 ## A street in play
 
