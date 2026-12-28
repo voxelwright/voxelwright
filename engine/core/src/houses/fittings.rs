@@ -87,8 +87,9 @@ pub fn window(b: &mut Builder, p: &Paint, w: i16, h: i16, dress: u8) -> u16 {
         for (from, to) in [(half + 2, h - 5), (5, half - 2)] {
             b.put(Solid::new(0, [-s + 4, s - 4], [from, to], [2, 6]).fine().seen(0b10));
             b.put(Solid::new(PANE, [-s + 4, s - 4], [from, to], [3, 6]).fine().seen(0b10));
-            b.put(Solid::new(DARK, [-s + 4, s - 4], [from, to], [2, 6]).fine().seen(0b100));
         }
+        // (And from a block away one pane: the rail between the two is a tenth of a cell, and turned whole windows white.)
+        b.put(Solid::new(DARK, [-s + 4, s - 4], [5, h - 5], [2, 6]).fine().seen(0b100));
         b.put(Solid::new(kind(GLASS, 242 + (dress * 5 + 3) % 6), [-s, s], [0, h], [2, WALL + 24]).fine().seen(0b11000));
         dressing(b, &p, s, h, dress, [2, 6]);
     })
@@ -100,9 +101,6 @@ pub fn window(b: &mut Builder, p: &Paint, w: i16, h: i16, dress: u8) -> u16 {
 /// looks as if nobody lived there.
 fn dressing(b: &mut Builder, p: &Paint, s: i16, h: i16, dress: u8, dark: [i16; 2]) {
     let cloth = p.cloth[usize::from(dress & 1)];
-    let half = h / 2;
-    // The two sashes, as the coarser windows have them.
-    let sashes = [[5, half - 2], [half + 2, h - 5]];
     match dress >> 1 & 3 {
         // A blind, drawn part of the way, with its cord.
         0 => {
@@ -110,11 +108,7 @@ fn dressing(b: &mut Builder, p: &Paint, s: i16, h: i16, dress: u8, dark: [i16; 2
             b.put(Solid::new(p.cloth[0], [-s + 2, s - 2], [low, h - 2], [WALL, WALL + 1]).fine().seen(NEAREST));
             b.put(Solid::new(p.shade, [-s + 2, s - 2], [low - 1, low], [WALL - 1, WALL + 1]).fine().seen(NEAREST));
             b.put(Solid::new(p.cloth[0], [-s + 2, s - 2], [low, h - 2], [WALL, WALL + 2]).fine().seen(0b10));
-            for [from, to] in sashes {
-                if to - low.max(from) >= 4 {
-                    b.put(Solid::new(p.cloth[0], [-s + 4, s - 4], [low.max(from), to], dark).fine().seen(0b100));
-                }
-            }
+            b.put(Solid::new(p.cloth[0], [-s + 4, s - 4], [low, h - 5], dark).fine().seen(0b100));
         }
         // Curtains to each side, in folds.
         1 | 2 => {
@@ -124,11 +118,7 @@ fn dressing(b: &mut Builder, p: &Paint, s: i16, h: i16, dress: u8, dark: [i16; 2
                 b.put(Solid::new(cloth, [x, x + 1], [2, h + 4], [WALL + 1, WALL + 4]).fine().seen(NEAREST).row(wide / 3, step, 0));
                 b.put(Solid::new(cloth, [x, x + wide], [2, h + 4], [WALL + 2, WALL + 4]).fine().seen(0b10));
             }
-            for [from, to] in sashes {
-                for x in [[-s + 4, -s - 2 + wide], [s + 2 - wide, s - 4]] {
-                    b.put(Solid::new(cloth, x, [from, to], dark).fine().seen(0b100));
-                }
-            }
+            // (From a block away there are none: a cell is as wide as a curtain, and the window would be all cloth.)
             b.put(Solid::new(p.sash, [-s - 4, s + 4], [h + 4, h + 6], [WALL + 2, WALL + 4]).fine().seen(NEAREST));
         }
         _ => {}
@@ -228,7 +218,7 @@ impl Bay {
 
     /// The main cornice, carried round it: see `cornice`.
     pub fn cornice(&self, b: &mut Builder, p: &Paint, top: i16) {
-        for (kind, y, e, levels) in profile(p) {
+        for (kind, y, e, levels) in profile(b, p) {
             b.put(self.band(kind, [top + y[0], top + y[1]], e).fine().seen(levels));
         }
         let flat = self.w / 2 - self.out;
@@ -422,7 +412,7 @@ impl SquareBay {
         if top > roof {
             b.put(self.band(wall_kind, [roof, top], 0).seen(ALL));
         }
-        for (kind, y, e, levels) in profile(p) {
+        for (kind, y, e, levels) in profile(b, p) {
             b.put(self.band(kind, [top + y[0], top + y[1]], e).fine().seen(levels));
         }
         let br = bracket(b, p);
@@ -536,7 +526,7 @@ impl RoundBay {
         if top > roof {
             b.put(self.band(wall_kind, [roof, top], 0).seen(ALL));
         }
-        for (kind, y, e, levels) in profile(p) {
+        for (kind, y, e, levels) in profile(b, p) {
             b.put(self.band(kind, [top + y[0], top + y[1]], e).fine().seen(levels));
         }
         let br = bracket(b, p);
@@ -567,7 +557,8 @@ impl RoundBay {
 }
 
 /// The main cornice's bands, from its foot up: kind, heights from its top, how far out, and in which cell sizes.
-pub fn profile(p: &Paint) -> [(Kind, [i16; 2], i16, u8); 8] {
+/// Its mouldings are each too thin for a cell of 40 cm: from afar it is one band.
+pub fn profile(b: &Builder, p: &Paint) -> impl Iterator<Item = (Kind, [i16; 2], i16, u8)> + use<> {
     let cs = super::tuning::active().cornice_out_scale;
     let s = |e: i16| HouseTuning::scale_i16(e, cs, 1, 52);
     [
@@ -579,7 +570,8 @@ pub fn profile(p: &Paint) -> [(Kind, [i16; 2], i16, u8); 8] {
         (p.trim, [-15, -8], s(20), ALL),
         (p.trim, [-8, -4], s(23), 0b111),
         (p.trim, [-4, 0], s(26), ALL),
-    ]
+        (p.trim, [-16, 0], s(22), FAR),
+    ].into_iter().take(if b.legacy_lights { 8 } else { 9 })
 }
 
 /// A scroll bracket under the main cornice, hung from the top at y = 0.
@@ -648,7 +640,7 @@ pub fn entry_planter(b: &mut Builder, p: &Paint, seed: u32) -> u16 {
 
 /// The main cornice along the wall at o = 0 from `a[0]` to `a[1]`, its top at `top`.
 pub fn cornice(b: &mut Builder, p: &Paint, a: [i16; 2], top: i16) {
-    for (kind, y, e, levels) in profile(p) {
+    for (kind, y, e, levels) in profile(b, p) {
         b.put(Solid::new(kind, a, [top + y[0], top + y[1]], [-e, INTO]).fine().seen(levels));
     }
     // Dentils, then a bracket every 60 cm.
@@ -857,15 +849,15 @@ pub fn recessed_sash_window(b: &mut Builder, p: &Paint, w: i16, h: i16, paired: 
                 for (from, to) in [(half + 2, h - 5), (5, half - 2)] {
                     b.put(Solid::new(0, [x0, x1], [from, to], [4, 7]).fine().seen(0b10));
                     b.put(Solid::new(PANE, [x0, x1], [from, to], [5, 7]).fine().seen(0b10));
-                    b.put(Solid::new(DARK, [x0, x1], [from, to], [4, 7]).fine().seen(0b100));
                 }
+                b.put(Solid::new(DARK, [x0, x1], [5, h - 5], [4, 7]).fine().seen(0b100));
             }
         } else {
             for (from, to) in [(half + 2, h - 5), (5, half - 2)] {
                 b.put(Solid::new(0, [-s + 4, s - 4], [from, to], [4, 7]).fine().seen(0b10));
                 b.put(Solid::new(PANE, [-s + 4, s - 4], [from, to], [5, 7]).fine().seen(0b10));
-                b.put(Solid::new(DARK, [-s + 4, s - 4], [from, to], [4, 7]).fine().seen(0b100));
             }
+            b.put(Solid::new(DARK, [-s + 4, s - 4], [5, h - 5], [4, 7]).fine().seen(0b100));
         }
         b.put(Solid::new(kind(GLASS, 242 + (dress * 5 + 3) % 6), [-s, s], [0, h], [4, WALL + 24]).fine().seen(0b11000));
         dressing(b, &p, s, h, dress, [4, 7]);
@@ -884,6 +876,7 @@ pub fn heavy_cornice(b: &mut Builder, p: &Paint, a: [i16; 2], top: i16) {
         (p.trim, [-15, -7], s(22), ALL),
         (p.trim, [-7, -3], s(26), 0b111),
         (p.trim, [-3, 0], s(28), ALL),
+        (p.trim, [-18, 0], s(26), FAR),
     ];
     for (kind, y, e, levels) in bands {
         b.put(Solid::new(kind, a, [top + y[0], top + y[1]], [-e, INTO]).fine().seen(levels));
@@ -1137,8 +1130,8 @@ pub fn victorian_sash_window(b: &mut Builder, p: &Paint, w: i16, h: i16, dress: 
         for (from, to) in [(half + 2, h - 5), (5, half - 2)] {
             b.put(Solid::new(0, [-s + 3, s - 3], [from, to], [2, 6]).fine().seen(0b10));
             b.put(Solid::new(PANE, [-s + 3, s - 3], [from, to], [3, 6]).fine().seen(0b10));
-            b.put(Solid::new(DARK, [-s + 3, s - 3], [from, to], [2, 6]).fine().seen(0b100));
         }
+        b.put(Solid::new(DARK, [-s + 3, s - 3], [5, h - 5], [2, 6]).fine().seen(0b100));
         b.put(Solid::new(kind(GLASS, 242 + (dress * 5 + 3) % 6), [-s, s], [0, h], [2, WALL + 24]).fine().seen(0b11000));
         dressing(b, &p, s, h, dress, [2, 6]);
     })

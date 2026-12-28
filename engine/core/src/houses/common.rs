@@ -550,7 +550,7 @@ pub fn shell(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, steps: &[Hall
                 // Interior plaster strictly at NEAREST (10 cm) so Level 1+ (20 cm = 8 q) never bleeds plaster through rotated walls.
                 b.put(Solid::new(plaster, [4, long - 4], [foot, roof], [4, WALL]).seen(NEAREST));
                 b.wall(outer, [0, long], [foot, top], [0, 4], NEAREST, 1);
-                b.put(Solid::new(outer, [0, long], [foot, top], [0, WALL]).seen(0b11110));
+                b.put(Solid::new(outer, [0, long], [foot, top], [0, WALL]).seen(0b10));
                 if street && !seam {
                     if let Some((base_kind, band_top)) = opts.base_band {
                         b.put(Solid::new(base_kind, [0, long], [foot, band_top], [0, 4]).seen(NEAREST));
@@ -565,7 +565,7 @@ pub fn shell(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, steps: &[Hall
                 }
                 // Uniform parapet core matching outer wall (omitted on internal wing seams so decks merge cleanly).
                 if !seam {
-                    b.put(Solid::new(outer, [0, long], [roof, top], [4, WALL]));
+                    b.put(Solid::new(outer, [0, long], [roof, top], [4, WALL]).seen(NEAR));
                 }
             });
         }
@@ -1859,7 +1859,7 @@ fn build_corner_turret(
     b.cut([CUT - 4, mid + ap + 8], [first - SLAB - 9, first - SLAB], [CUT - 4, mid + ap + 8]);
     // Drum, bracketed cornice crown, octagonal slate spire, and gold finial.
     b.put(ring(bay_wall, [plan.roof(), top], 0));
-    for (kind, y, e, levels) in profile(p) {
+    for (kind, y, e, levels) in profile(b, p) {
         b.put(ring(kind, [top + y[0], top + y[1]], e).fine().seen(levels));
     }
     let br = bracket(b, p);

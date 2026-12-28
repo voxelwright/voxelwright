@@ -265,6 +265,9 @@ impl Solid {
 pub struct Part {
     first: u32,
     count: u32,
+    /// Of `count`, those up to `near` are seen from near by and those from `far` on in cells of 40 cm and up.
+    near: u32,
+    far: u32,
     /// The cell sizes any of it is drawn in, and whether any is `FINE`.
     flags: u8,
     /// Cell-size bits (0..5) where at least one `FINE` solid in this part is drawn, plus `PART_HAS_GLASS` (bit 5).
@@ -272,6 +275,15 @@ pub struct Part {
     /// The box round all of it but what is ringed, in its own frame: most columns a slanted wall's box holds are not at it.
     lo: [i16; 3],
     hi: [i16; 3],
+}
+
+impl Part {
+    /// Its solids that may be seen in the cells of a level.
+    #[inline]
+    fn told<'a>(&self, solids: &'a [Solid], bit: u8) -> &'a [Solid] {
+        let some = if bit & NEAR != 0 { self.first..self.first + self.near.min(self.count) } else { self.first + self.far..self.first + self.count };
+        solids.get(some.start as usize..some.end as usize).unwrap_or(&[])
+    }
 }
 
 /// Parts of a quarter cell that a place is kept to: turned by 45 degrees, few things stand on whole ones.
@@ -576,7 +588,7 @@ impl House {
             } else {
                 0..1
             };
-            let solids = self.solids.get(part.first as usize..(part.first + part.count) as usize).unwrap_or(&[]);
+            let solids = part.told(&self.solids, bit);
             for floor in floors {
                 let foot = foot + floor as f32 * rise;
                 for solid in solids {
@@ -1047,7 +1059,7 @@ impl House {
             } else {
                 0..1
             };
-            let solids = self.solids.get(part.first as usize..(part.first + part.count) as usize).unwrap_or(&[]);
+            let solids = part.told(&self.solids, bit);
             let need = FINE | bit;
             for solid in solids {
                 if solid.flags & need != need {
@@ -1144,7 +1156,7 @@ impl House {
             } else {
                 0..1
             };
-            let solids = self.solids.get(part.first as usize..(part.first + part.count) as usize).unwrap_or(&[]);
+            let solids = part.told(&self.solids, bit);
             for floor in floors {
                 let f_foot = p_foot + floor as f32 * rise;
                 for solid in solids {

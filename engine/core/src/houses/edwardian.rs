@@ -613,7 +613,7 @@ fn turret(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site) {
     b.cut([CUT - 4, mid + ap + 8], [first - SLAB - 9, first - SLAB], [CUT - 4, mid + ap + 8]);
     // Its drum over the roof, the cornice, and an eight-sided roof of slate with a finial.
     b.put(ring(p.trim, [plan.roof(), top], 0));
-    for (kind, y, e, levels) in profile(p) {
+    for (kind, y, e, levels) in profile(b, p) {
         b.put(ring(kind, [top + y[0], top + y[1]], e).fine().seen(levels));
     }
     let bracket = bracket(b, p);

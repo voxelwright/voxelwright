@@ -39,6 +39,51 @@ impl Solid {
     }
 }
 
+/// A solid as cells `c` quarter cells wide show it, or None where they do not. What is thinner than a cell is met by one
+/// and missed by the next, and a front told by such things comes out as crumbs of its sills and its panes: each of them is a
+/// whole cell or is left out. What lies in a wall's front, or stands out of it by less than half a cell, is the outermost
+/// cell of that wall; a cut that goes no deeper is none at all; and a deck is as thick as a cell, down from its top.
+fn from_afar(s: &Solid, c: i16) -> Option<Solid> {
+    let mut far = *s;
+    let deep = i32::from(s.hi[2]) - i32::from(s.lo[2]);
+    let wide = i32::from(s.hi[0]) - i32::from(s.lo[0]);
+    let cell = i32::from(c);
+    if s.kind == 0 {
+        return (i32::from(s.hi[2] - s.lo[2].max(0)) >= cell && wide >= cell && s.hi[1] - s.lo[1] >= c).then_some(far);
+    }
+    let at_least = |lo: &mut i16, hi: &mut i16| {
+        let short = c - (*hi - *lo);
+        if short > 0 {
+            *lo -= short / 2;
+            *hi += short - short / 2;
+        }
+        short * 2 <= c
+    };
+    let [(mut a0, mut a1), (mut y0, mut y1), (mut o0, mut o1)] = [0, 1, 2].map(|i| (s.lo[i], s.hi[i]));
+    if matches!(s.form, SLOPE_A | SLOPE_O | PIPE_A | PIPE_O) {
+        return (wide * 2 >= cell && deep * 2 >= cell).then_some(far);
+    }
+    if deep >= cell * 2 && wide >= cell * 2 {
+        y0 = y0.min(y1 - c);
+    } else if !at_least(&mut y0, &mut y1) {
+        return None;
+    }
+    if !at_least(&mut a0, &mut a1) {
+        return None;
+    }
+    if o0 > -c && o0 < c && o1 > 0 {
+        o0 = if -o0 * 2 >= c { -c.max(-o0) } else { 0 };
+        o1 = o1.max(o0 + c);
+    } else if deep * 2 < cell {
+        return None;
+    } else {
+        // (Inward, so that nothing reaches further over the street from afar than near by.)
+        o1 = o1.max(o0 + c);
+    }
+    (far.lo, far.hi) = ([a0, y0, o0], [a1, y1, o1]);
+    Some(far)
+}
+
 /// A wall's faces: to low `o`, to high `o`, or both and each to a room.
 pub const OUTSIDE: u8 = 1;
 pub const INSIDE: u8 = 2;
@@ -191,17 +236,51 @@ impl Builder {
         self.frame.mirrored
     }
 
-    /// Stands one solid in the present frame, or adds it to the part being told.
+    /// Stands one solid in the present frame, or adds it to the part being told: as it is where it is seen from near by, and
+    /// in cells of 40 cm and up as `from_afar` has it.
     pub fn put(&mut self, solid: Solid) {
         if solid.lo[0] >= solid.hi[0] || solid.lo[2] >= solid.hi[2] {
             return;
         }
-        self.house.solids.push(Solid { flags: solid.flags | if self.light { LIGHT_BUILT } else { 0 }, ..solid });
+        if self.legacy_lights || solid.flags & FAR == 0 || solid.form >= WITHIN {
+            return self.put_as_told(solid);
+        }
+        let mut said = [solid; 4];
+        let mut n = 0;
+        if solid.flags & NEAR != 0 {
+            said[0] = solid.seen(solid.flags & NEAR);
+            n = 1;
+        }
+        let near = n;
+        for level in (2..5u8).filter(|level| solid.flags & 1 << level != 0) {
+            let Some(far) = from_afar(&solid, 4 << level) else { continue };
+            // (Many are the same at all three distances, and are told once.)
+            if n > near && said[n - 1].lo == far.lo && said[n - 1].hi == far.hi {
+                said[n - 1].flags |= 1 << level;
+            } else {
+                said[n] = Solid { flags: solid.flags & (LIGHT_BUILT | ROOMLIT) | 1 << level, ..far };
+                n += 1;
+            }
+        }
+        self.put_all(&said[..n]);
+    }
+
+    fn put_as_told(&mut self, solid: Solid) {
+        self.put_all(&[solid]);
+    }
+
+    fn put_all(&mut self, some: &[Solid]) {
+        if some.is_empty() {
+            return;
+        }
+        let light = if self.light { LIGHT_BUILT } else { 0 };
+        let mut first = self.house.solids.len() as u32;
+        self.house.solids.extend(some.iter().map(|s| Solid { flags: s.flags | light, ..*s }));
         if self.telling {
             return;
         }
         // Skin, floors and roof of one outline are one place: each its own, a tower's tiles were full of them.
-        let mut first = self.house.solids.len() as u32 - 1;
+        let solid = some[0];
         if self.alone == (self.house.places.len(), self.frame) && solid.form >= WITHIN && let Some(last) = self.house.parts.last() {
             let before = self.house.solids[last.first as usize];
             let plan = |s: &Solid| [s.lo[0], s.lo[2], s.hi[0], s.hi[2]];
@@ -267,7 +346,29 @@ impl Builder {
             fine_bits |= PART_HAS_GLASS;
         }
         self.part_raw_bounds.push((raw_lo, raw_hi));
-        self.house.parts.push(Part { first, count: solids.len() as u32, flags, fine_bits, lo, hi });
+        let (near, far) = self.sort_by_distance(first as usize);
+        self.house.parts.push(Part { first, count: self.house.solids.len() as u32 - first, near, far, flags, fine_bits, lo, hi });
+    }
+
+    /// Puts what is seen from near by before what is seen from afar, each in the order it was told: how many come before the
+    /// end of the first, and before the start of the second. From afar a house is looked at in few solids, and near by in
+    /// none of those. (The one frozen plan stays as it was told.)
+    fn sort_by_distance(&mut self, first: usize) -> (u32, u32) {
+        let told = &mut self.house.solids;
+        if self.legacy_lights {
+            return ((told.len() - first) as u32, 0);
+        }
+        let far: Vec<Solid> = told[first..].iter().filter(|s| s.flags & FAR != 0).map(|s| Solid { flags: s.flags & !NEAR, ..*s }).collect();
+        let mut n = first;
+        for i in first..told.len() {
+            if told[i].flags & NEAR != 0 {
+                told[n] = Solid { flags: told[i].flags & !FAR, ..told[i] };
+                n += 1;
+            }
+        }
+        told.truncate(n);
+        told.extend(far);
+        ((n - first) as u32, (n - first) as u32)
     }
 
     /// The same for a thing that stands in a room or an opening and is no wall: `LIGHT_BUILT`.

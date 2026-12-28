@@ -528,9 +528,10 @@ fn house_fingerprint(h: &House) -> u64 {
 fn edwardian_style_zero_is_bit_for_bit_unchanged() {
     assert_eq!(HouseStyle::Edwardian.as_u8(), 0);
     assert_eq!(corner().house_style(), HouseStyle::Edwardian);
-    assert_eq!(house_fingerprint(&make(&corner())), 0x4e30_6c92_06db_f2bd, "Edwardian corner() output drifted");
-    assert_eq!(house_fingerprint(&make(&corner().mirrored())), 0xf3c4_e896_86a3_dbc0, "Edwardian mirrored corner() output drifted");
-    assert_eq!(house_fingerprint(&make(&between())), 0xd3ee_4300_0a29_5c12, "Edwardian between() output drifted");
+    // (Told again for its windows in cells of 40 cm, which are one pane and have no curtains: #2580.)
+    assert_eq!(house_fingerprint(&make(&corner())), 0x18c1_cb64_5410_130a, "Edwardian corner() output drifted");
+    assert_eq!(house_fingerprint(&make(&corner().mirrored())), 0x83f3_bc9b_8645_0243, "Edwardian mirrored corner() output drifted");
+    assert_eq!(house_fingerprint(&make(&between())), 0x545c_7f91_5e5c_7d2c, "Edwardian between() output drifted");
 }
 
 /// Builds a valid test [`Site`] with explicit style, lot cm dimensions, storeys over street, streets mask, trade, scheme, seed, and ground knots.
@@ -3415,7 +3416,8 @@ fn a_roof_is_as_light_as_it_was_measured() {
 }
 
 /// Curtains and blinds were told to the nearest level only, and from across the street every window of an old street was a
-/// dark hole. What hangs behind a pane is there as far as the pane is seen through.
+/// dark hole. What hangs behind a pane is there as far as the pane is seen through, in cells of 10 cm and of 20; from a
+/// block away, in cells as wide as a curtain, some windows still have their blinds down and the rest are dark.
 #[test]
 fn a_window_has_its_curtains_as_far_as_it_is_seen_into() {
     use crate::kinds::{GLASS, PLASTER, material};
@@ -3434,7 +3436,8 @@ fn a_window_has_its_curtains_as_far_as_it_is_seen_into() {
             hung
         });
         assert!(near > 40, "{style:?}: {near} of curtain");
-        assert!(mid * 10 > near * 6 && far * 10 > near * 5, "{style:?}: {near} of curtain near by, {mid} from 6 m and {far} from 13");
+        assert!(mid * 10 > near * 6, "{style:?}: {near} of curtain in cells of 10 cm, {mid} in cells of 20");
+        assert!(far > 0 && far * 2 < mid, "{style:?}: {mid} of curtain in cells of 20 cm, {far} in cells of 40");
     }
 }
 
@@ -3707,4 +3710,42 @@ fn a_record_says_which_houses_can_have_a_garage() {
         }
     }
     assert!(with > 30 && outlined > 15 && spared > 80, "{with} with a garage, {outlined} of them outlined, {spared} spared");
+}
+
+/// From a roof or a hill a street is seen in cells of 40 cm, and its fronts came out as crumbs: a pane a hand thick is met
+/// by one cell in five, its sill by another. Wherever the cells of the world fall on a front, a window is a window there
+/// and the wall beside it is a wall.
+#[test]
+fn a_houses_windows_are_all_there_from_afar() {
+    use crate::kinds::{GLASS, material};
+    for style in [HouseStyle::Edwardian, HouseStyle::VictorianFlat, HouseStyle::BrickCommercial, HouseStyle::StuccoApartment, HouseStyle::ModernFlat] {
+        // (A record that tells nothing of its walls is a house of the first street, which is kept as it was.)
+        let mut site = medium_lot(style);
+        site.wall_ci = 3;
+        let h = make(&site);
+        let open = |k: Kind| k == fittings::DARK || material(k) == GLASS;
+        let met = |t: f32, y: f32, from: f32, step: f32, size: f32| (0..60).map(|i| h.kind_at((t, from + i as f32 * step), y, size)).find(|&k| k != 0);
+        let near = |t: f32, y: f32| met(t, y, -1.225, 0.05, 0.1).is_some_and(open);
+        let (mut panes, mut dark, mut walls, mut bare) = (0, 0, 0, 0);
+        for t in (5..95).map(|i| i as f32 * 0.1 + 0.05) {
+            for y in (45..125).step_by(2).map(|i| i as f32 * 0.1 + 0.05) {
+                let round = [[-0.2, 0.0], [0.2, 0.0], [0.0, -0.3], [0.0, 0.3], [0.0, 0.0]].map(|[a, b]| near(t + a, y + b));
+                let whole = round.iter().all(|&o| o);
+                if !whole && round.iter().any(|&o| o) {
+                    continue;
+                }
+                for phase in 0..4 {
+                    let seen = met(t, y, -1.6 + phase as f32 * 0.1 + 0.05, 0.4, 0.4).unwrap_or(0);
+                    if whole {
+                        (panes, dark) = (panes + 1, dark + i32::from(open(seen)));
+                    } else {
+                        (walls, bare) = (walls + 1, bare + i32::from(!open(seen)));
+                    }
+                }
+            }
+        }
+        assert!(panes > 200 && walls > 1000, "{style:?}: {panes} {walls}");
+        assert!(dark * 100 > panes * 85, "{style:?}: {dark} of {panes} looks at a pane meet one");
+        assert!(bare * 100 > walls * 85, "{style:?}: {bare} of {walls} looks at a wall meet one");
+    }
 }

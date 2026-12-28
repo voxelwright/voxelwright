@@ -1167,13 +1167,15 @@ impl Site {
             .max(match d.step { Crown::Cornice(o) => i32::from(o), _ => 0 });
         let belt_out = d.belt.map_or(0i32, |(_, o)| i32::from(o) + 4);
         let door_out = if d.ground == Ground::Shops { 52 } else { 14 };
-        let out_street = balcony_out.max(oriel_out).max(crown_out).max(belt_out).max(fin_out).max(door_out) + 6;
-        let out_nonstreet = balcony_out.max(crown_out).max(belt_out).max(fin_out) + 6;
+        let out_street = balcony_out.max(oriel_out).max(crown_out).max(belt_out).max(fin_out).max(door_out) + 8;
+        let out_nonstreet = balcony_out.max(crown_out).max(belt_out).max(fin_out) + 8;
         let end_margin = (crown_out.max(belt_out).max(16) + 6) as f32;
         let min_bay_clear = if d.corner <= 8 { 20.0f32 } else { 40.0f32 };
 
         let include_edge_strips = |b: &mut [i32; 4], from: [f32; 2], way: [f32; 2], inward: [f32; 2], long: f32, turns: [f32; 2], ground: [f32; 2], street: bool, is_front: bool, rooms: bool, single_storey: bool, rooms_top_est: i32, floors_ground_est: i32| {
             let out_m = if street { out_street } else { out_nonstreet } as f32;
+            // (A face narrower than the widest cell is told as wide as one from afar.)
+            let end_margin = end_margin + (64.0 - long).max(0.0) * 0.5;
             let p0 = [from[0] - way[0] * end_margin, from[1] - way[1] * end_margin];
             let p1 = [from[0] + way[0] * (long + end_margin), from[1] + way[1] * (long + end_margin)];
             include_pt(b, p0[0] - inward[0] * out_m, p0[1] - inward[1] * out_m);
@@ -1402,8 +1404,9 @@ impl Site {
         let front_m = if self.on_street(FRONT) && !self.extras.seam_on(FRONT) {
             (108.0 * out_scale).ceil() as i32
         } else if corner_street && self.extras.wing_seams == 0 {
-            // `clip_party_overhangs` skips `[-90, 4]` when `corner && wing_seams == 0`; only side cornice/turret returns reach front.
-            (60.0 * out_scale).ceil() as i32
+            // `clip_party_overhangs` skips `[-90, 4]` when `corner && wing_seams == 0`; only side cornice/turret returns reach front
+            // (and what `from_afar` widens to a cell of theirs).
+            (66.0 * out_scale).ceil() as i32
         } else {
             96
         };
