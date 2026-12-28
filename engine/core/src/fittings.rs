@@ -6,7 +6,7 @@
 //! precision loss at city scale), and crosses the Wasm FFI as a fixed 16-word (`64`-byte)
 //! [`FittingWire`] record plus a pooled UTF-8 byte buffer for sign lettering.
 
-use crate::hash::{FastMap, FastSet};
+use crate::hash::{self, FastMap, FastSet};
 use crate::tree::Kind;
 use std::cell::{Cell, OnceCell, RefCell};
 
@@ -466,14 +466,10 @@ impl PlacedFitting {
 /// Deterministic, non-zero fitting identifier from a building key and per-building ordinal.
 /// Stable across reloads and identical across native and Wasm builds.
 #[inline]
-pub const fn fitting_id(building_key: u64, ordinal: u32) -> u32 {
-    let mut z = building_key
-        .wrapping_add((ordinal as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
-        .wrapping_add(0x4649_5454_9E37_79B9);
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^= z >> 31;
-    let mixed = (z as u32) ^ ((z >> 32) as u32);
+pub fn fitting_id(building_key: u64, ordinal: u32) -> u32 {
+    let lo = building_key as u32 as i32;
+    let hi = (building_key >> 32) as u32 as i32;
+    let mixed = hash::hash3(lo, hi, ordinal as i32, 0x4649_5454);
     if mixed == 0 { 1 } else { mixed }
 }
 
