@@ -517,9 +517,38 @@ fn glazed(quarters: &[[Kind; 256]; 16], cy: usize) -> bool {
     held[1] > 0 && held[1] >= held[0]
 }
 
-/// Extracts one cell's 4×4×4 quarter-cell block (`x + 4*z + 16*y`), or pushes `(cell, first)` to `whole` when
-/// all 64 subcells are uniform. Used when `cell` has not yet been written by an earlier overlapping hero.
-#[inline]
+/// Overlays subcells of `quarters[0..16][cy*4..cy*4+4]` that differ from `was` into `dst`.
+fn overlay_quarter_block(quarters: &[[Kind; 256]; 16], cy: usize, was: Kind, dst: &mut [Kind; 64]) {
+    let base = cy * 4;
+    for qy in 0..4 {
+        let py = base + qy;
+        let dst_y = qy * 16;
+        for qz in 0..4 {
+            let row_q = qz * 4;
+            let row_dst = dst_y + row_q;
+            for qx in 0..4 {
+                let k = quarters[row_q + qx][py];
+                if k != was {
+                    dst[row_dst + qx] = crate::scratch::plain(k);
+                }
+            }
+        }
+    }
+}
+
+/// Checks if all 64 quarter subcells of `cy` are equal; returns `Some(first)` if uniform, `None` if mixed.
+fn uniform_quarter_cell(quarters: &[[Kind; 256]; 16], cy: usize) -> Option<Kind> {
+    let base = cy * 4;
+    let first = quarters[0][base];
+    for col in quarters {
+        let s = &col[base..base + 4];
+        if s[0] != first || s[1] != first || s[2] != first || s[3] != first {
+            return None;
+        }
+    }
+    Some(first)
+}
+
 fn push_quarter_cell_fresh(
     quarters: &[[Kind; 256]; 16],
     cy: usize,
@@ -528,38 +557,17 @@ fn push_quarter_cell_fresh(
     blocks: &mut Vec<(u32, [Kind; 64])>,
     whole: &mut Vec<(usize, Kind)>,
 ) {
-    let base = cy * 4;
-    let first = quarters[0][base];
-    for col in quarters {
-        let s = &col[base..base + 4];
-        if s[0] != first || s[1] != first || s[2] != first || s[3] != first {
-            let plain_was = crate::scratch::plain(was);
-            let mut q = [plain_was; 64];
-            for qy in 0..4 {
-                let py = base + qy;
-                let dst_y = qy * 16;
-                for qz in 0..4 {
-                    let row_q = qz * 4;
-                    let dst = dst_y + row_q;
-                    for qx in 0..4 {
-                        let k = quarters[row_q + qx][py];
-                        if k != was {
-                            q[dst + qx] = crate::scratch::plain(k);
-                        }
-                    }
-                }
-            }
-            blocks.push((cell as u32, q));
-            return;
+    if let Some(first) = uniform_quarter_cell(quarters, cy) {
+        if first != was {
+            whole.push((cell, first));
         }
+        return;
     }
-    if first != was {
-        whole.push((cell, first));
-    }
+    let mut q = [crate::scratch::plain(was); 64];
+    overlay_quarter_block(quarters, cy, was, &mut q);
+    blocks.push((cell as u32, q));
 }
 
-/// Same as `push_quarter_cell_fresh`, overlaying onto a prior overlapping hero's quarter block when `cell` is in `overlap`.
-#[inline]
 fn push_quarter_cell_overlap(
     quarters: &[[Kind; 256]; 16],
     cy: usize,
@@ -569,17 +577,7 @@ fn push_quarter_cell_overlap(
     blocks: &mut Vec<(u32, [Kind; 64])>,
     whole: &mut Vec<(usize, Kind)>,
 ) {
-    let base = cy * 4;
-    let first = quarters[0][base];
-    let mut uniform = true;
-    for col in quarters {
-        let s = &col[base..base + 4];
-        if s[0] != first || s[1] != first || s[2] != first || s[3] != first {
-            uniform = false;
-            break;
-        }
-    }
-    if uniform {
+    if let Some(first) = uniform_quarter_cell(quarters, cy) {
         if first != was {
             whole.push((cell, first));
         }
@@ -587,43 +585,14 @@ fn push_quarter_cell_overlap(
     }
     let cell_u32 = cell as u32;
     if let Some(&(_, idx)) = overlap.iter().find(|&&(c, _)| c == cell_u32) {
-        let existing = &mut blocks[idx].1;
-        for qy in 0..4 {
-            let py = base + qy;
-            let dst_y = qy * 16;
-            for qz in 0..4 {
-                let row_q = qz * 4;
-                let dst = dst_y + row_q;
-                for qx in 0..4 {
-                    let k = quarters[row_q + qx][py];
-                    if k != was {
-                        existing[dst + qx] = crate::scratch::plain(k);
-                    }
-                }
-            }
-        }
+        overlay_quarter_block(quarters, cy, was, &mut blocks[idx].1);
         return;
     }
-    let plain_was = crate::scratch::plain(was);
-    let mut q = [plain_was; 64];
-    for qy in 0..4 {
-        let py = base + qy;
-        let dst_y = qy * 16;
-        for qz in 0..4 {
-            let row_q = qz * 4;
-            let dst = dst_y + row_q;
-            for qx in 0..4 {
-                let k = quarters[row_q + qx][py];
-                if k != was {
-                    q[dst + qx] = crate::scratch::plain(k);
-                }
-            }
-        }
-    }
+    let mut q = [crate::scratch::plain(was); 64];
+    overlay_quarter_block(quarters, cy, was, &mut q);
     blocks.push((cell_u32, q));
 }
 
-#[inline]
 fn push_quarter_cell(
     quarters: &[[Kind; 256]; 16],
     cy: usize,
@@ -633,56 +602,19 @@ fn push_quarter_cell(
     blocks: &mut Vec<(u32, [Kind; 64])>,
     whole: &mut Vec<(usize, Kind)>,
 ) {
-    let base = cy * 4;
-    let first = quarters[0][base];
-    let mut uniform = true;
-    'chk: for col in quarters {
-        let s = &col[base..base + 4];
-        if s[0] != first || s[1] != first || s[2] != first || s[3] != first {
-            uniform = false;
-            break 'chk;
-        }
-    }
-    if uniform {
+    if let Some(first) = uniform_quarter_cell(quarters, cy) {
         if first != was {
             whole.push((cell, first));
         }
         return;
     }
     let cell_u32 = cell as u32;
-    let plain_was = crate::scratch::plain(was);
     if let Some((_, existing)) = blocks[col_start..].iter_mut().find(|(c, _)| *c == cell_u32) {
-        for qy in 0..4 {
-            let py = base + qy;
-            let dst_y = qy * 16;
-            for qz in 0..4 {
-                let row_q = qz * 4;
-                let dst = dst_y + row_q;
-                for qx in 0..4 {
-                    let k = quarters[row_q + qx][py];
-                    if k != was {
-                        existing[dst + qx] = crate::scratch::plain(k);
-                    }
-                }
-            }
-        }
+        overlay_quarter_block(quarters, cy, was, existing);
         return;
     }
-    let mut q = [plain_was; 64];
-    for qy in 0..4 {
-        let py = base + qy;
-        let dst_y = qy * 16;
-        for qz in 0..4 {
-            let row_q = qz * 4;
-            let dst = dst_y + row_q;
-            for qx in 0..4 {
-                let k = quarters[row_q + qx][py];
-                if k != was {
-                    q[dst + qx] = crate::scratch::plain(k);
-                }
-            }
-        }
-    }
+    let mut q = [crate::scratch::plain(was); 64];
+    overlay_quarter_block(quarters, cy, was, &mut q);
     blocks.push((cell_u32, q));
 }
 
@@ -963,8 +895,8 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
                 let bit = 1u8 << k.min(4);
                 let q_scale = crate::houses::Q;
                 let mut sector_places: Vec<u16> = Vec::new();
-                // (slot, run_start, run_end, sort, has_fine, is_coated)
-                let mut quarter_runs: Vec<(u8, usize, usize, u32, bool, bool)> = Vec::new();
+                // (slot, run_start, run_end, sort, fine_bounds, is_coated)
+                let mut quarter_runs: Vec<(u8, usize, usize, u32, Option<[f32; 4]>, bool)> = Vec::new();
 
                 // Phase 1: coarse house columns, slot 0 then slot 1.
                 for (slot, work_list) in [(0usize, slot0_work.as_slice()), (1usize, slot1_work.as_slice())] {
@@ -990,7 +922,7 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
                         }
                         let mid0 = (low_y - first_h.at[1]) as f32 * 0.1 + size as f32 * 0.05;
                         let foot_m = (low_y - first_h.at[1]) as f32 * 0.1;
-                        if let Some((has_fine, is_coated)) = landmarks::with_house_sector(sort, |house, general| {
+                        if let Some((fine_bounds, is_coated)) = landmarks::with_house_sector(sort, |house, general| {
                             let (a0, o0) = house.at(u_min, w_min);
                             let (a1, o1) = house.at(u_max, w_max);
                             let y_span = [(mid0 + (min_cy as f32 - 1.0) * width) * q_scale, (mid0 + (SIDE as f32 + 1.0) * width) * q_scale];
@@ -1012,8 +944,7 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
                                     let (_, u, w) = cache.cols[hc.idx as usize].heroes[slot].unwrap();
                                     let cs = hc.cy_start as usize;
                                     own[cs..SIDE].fill(0);
-                                    house.column_with_places(places_opt, (u, w), mid0, width, bit, cs..SIDE, &mut own);
-                                    let in_lot = house.in_lot(u, w);
+                                    let in_lot = house.column_with_places(places_opt, (u, w), mid0, width, bit, cs..SIDE, &mut own);
                                     let base_xz = (hc.cz as usize) * SIDE + (hc.cx as usize);
                                     if slot == 0 {
                                         for cy in cs..SIDE {
@@ -1041,17 +972,20 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
                             }
                             let is_coated = landmark_quarters && general && house.glass != 0;
                             let pad_q = width * 0.75 * q_scale;
-                            let has_fine = landmark_quarters
-                                && house.has_fine_in_box(
+                            let fine_bounds = if landmark_quarters {
+                                house.fine_bounds_in_box(
                                     [a0 - pad_q, a1 + pad_q],
                                     [foot_m * q_scale, (foot_m + SIDE as f32 * width) * q_scale],
                                     [o0 - pad_q, o1 + pad_q],
                                     bit,
-                                );
-                            (has_fine, is_coated)
+                                )
+                            } else {
+                                None
+                            };
+                            (fine_bounds, is_coated)
                         }) {
-                            if has_fine || is_coated {
-                                quarter_runs.push((slot as u8, run_start, run_end, sort, has_fine, is_coated));
+                            if fine_bounds.is_some() || is_coated {
+                                quarter_runs.push((slot as u8, run_start, run_end, sort, fine_bounds, is_coated));
                             }
                         }
                         run_start = run_end;
@@ -1110,8 +1044,9 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
 
                 // Phase 3: batched quarters & coats for houses that actually have FINE solids or coated glass in this sector.
                 if !quarter_runs.is_empty() {
+                    let pad_q = width * 0.75 * q_scale;
                     let mut overlap_qb: Vec<(u32, usize)> = Vec::new();
-                    for (slot, run_start, run_end, sort, has_fine, is_coated) in quarter_runs {
+                    for (slot, run_start, run_end, sort, fine_bounds, is_coated) in quarter_runs {
                         let run = if slot == 0 { &slot0_work[run_start..run_end] } else { &slot1_work[run_start..run_end] };
                         landmarks::with_house_sector(sort, |house, general| {
                             for &(_, wi) in run {
@@ -1134,7 +1069,11 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
                                         }
                                     }
                                 }
-                                if !has_fine {
+                                let Some(fb) = fine_bounds else {
+                                    continue;
+                                };
+                                let (ha, ho) = house.at(u, w);
+                                if ha + pad_q < fb[0] || ha - pad_q > fb[1] || ho + pad_q < fb[2] || ho - pad_q > fb[3] {
                                     continue;
                                 }
                                 let held = house.quarters((u, w), h.along, foot_m, width, &mut quarter_near, &mut quarters);

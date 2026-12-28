@@ -433,7 +433,7 @@ pub struct House {
 }
 
 impl House {
-    /// Sorts the places into tiles. Called once, when all is placed.
+    /// Sorts the places into tiles using two-pass CSR counting (zero per-tile heap allocations). Called once, when all is placed.
     fn settle(&mut self) {
         let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
         let mut fine_bits = 0u8;
@@ -452,21 +452,46 @@ impl House {
         self.from = [lo[0].div_euclid(TILE), lo[2].div_euclid(TILE)];
         self.wide = hi[0].div_euclid(TILE) + 1 - self.from[0];
         let deep = hi[2].div_euclid(TILE) + 1 - self.from[1];
-        let mut lists = vec![Vec::new(); (self.wide * deep) as usize];
-        for (i, p) in self.places.iter().enumerate() {
-            for z in i32::from(p.lo[2]).div_euclid(TILE)..=(i32::from(p.hi[2]) - 1).div_euclid(TILE) {
-                for x in i32::from(p.lo[0]).div_euclid(TILE)..=(i32::from(p.hi[0]) - 1).div_euclid(TILE) {
-                    if let Some(list) = lists.get_mut(((z - self.from[1]) * self.wide + x - self.from[0]) as usize) {
-                        list.push(i as u16);
-                    }
+        let n_tiles = (self.wide * deep) as usize;
+        let mut counts = vec![0u32; n_tiles];
+        for p in &self.places {
+            let x0 = (i32::from(p.lo[0]).div_euclid(TILE) - self.from[0]).max(0);
+            let x1 = ((i32::from(p.hi[0]) - 1).div_euclid(TILE) - self.from[0]).min(self.wide - 1);
+            let z0 = (i32::from(p.lo[2]).div_euclid(TILE) - self.from[1]).max(0);
+            let z1 = ((i32::from(p.hi[2]) - 1).div_euclid(TILE) - self.from[1]).min(deep - 1);
+            for z in z0..=z1 {
+                let row = (z * self.wide) as usize;
+                for x in x0..=x1 {
+                    counts[row + x as usize] += 1;
                 }
             }
         }
-        self.starts = vec![0];
+        self.starts.clear();
+        self.starts.reserve_exact(n_tiles + 1);
+        let mut cursor = 0u32;
+        for &c in &counts {
+            self.starts.push(cursor);
+            cursor += c;
+        }
+        self.starts.push(cursor);
         self.held.clear();
-        for list in lists {
-            self.held.extend(list);
-            self.starts.push(self.held.len() as u32);
+        self.held.resize(cursor as usize, 0);
+        // Reuse `counts` as per-tile write cursors initialized from `starts`.
+        counts.copy_from_slice(&self.starts[..n_tiles]);
+        for (i, p) in self.places.iter().enumerate() {
+            let x0 = (i32::from(p.lo[0]).div_euclid(TILE) - self.from[0]).max(0);
+            let x1 = ((i32::from(p.hi[0]) - 1).div_euclid(TILE) - self.from[0]).min(self.wide - 1);
+            let z0 = (i32::from(p.lo[2]).div_euclid(TILE) - self.from[1]).max(0);
+            let z1 = ((i32::from(p.hi[2]) - 1).div_euclid(TILE) - self.from[1]).min(deep - 1);
+            for z in z0..=z1 {
+                let row = (z * self.wide) as usize;
+                for x in x0..=x1 {
+                    let slot = row + x as usize;
+                    let dst = counts[slot] as usize;
+                    self.held[dst] = i as u16;
+                    counts[slot] = (dst + 1) as u32;
+                }
+            }
         }
         self.starts.shrink_to_fit();
         self.held.shrink_to_fit();
@@ -498,9 +523,9 @@ impl House {
     }
 
     /// Every solid that holds something over (a, o) between the heights `y`, in painting order: its kind, its flags and its
-    /// lower and upper side.
+    /// lower and upper side. Returns `(ring_id, ring_deep)` for the last evaluated ring so callers can reuse `in_lot`.
     #[inline]
-    fn each(&self, some: &[u16], (a, o): (f32, f32), y: [f32; 2], bit: u8, whole: bool, mut take: impl FnMut(Kind, u8, f32, f32)) {
+    fn each(&self, some: &[u16], (a, o): (f32, f32), y: [f32; 2], bit: u8, whole: bool, mut take: impl FnMut(Kind, u8, f32, f32)) -> (u16, f32) {
         let mut ring = (u16::MAX, 0.0f32);
         for &i in some {
             let Some(place) = self.places.get(usize::from(i)) else { continue };
@@ -562,6 +587,7 @@ impl House {
                 }
             }
         }
+        ring
     }
 
     /// A pane's own light: the codes past `kind` say how warm its room is of an evening (`bay::detail::window_glass`).
@@ -597,27 +623,87 @@ impl House {
         ((u - self.origin[0]) * Q, (w - self.origin[1]) * Q)
     }
 
-    /// Pre-checks whether this house has any `FINE` solid at `bit` overlapping the given house-frame box (quarter cells).
+    /// Returns the tight `[a_lo, a_hi, o_lo, o_hi]` box of all `FINE` places at `bit` overlapping the sector box,
+    /// or `None` when no `FINE` place overlaps it.
     #[inline]
-    pub fn has_fine_in_box(&self, a: [f32; 2], y: [f32; 2], o: [f32; 2], bit: u8) -> bool {
+    pub fn fine_bounds_in_box(&self, a: [f32; 2], y: [f32; 2], o: [f32; 2], bit: u8) -> Option<[f32; 4]> {
         if self.fine_bits & bit == 0
             || (self.hi[1] as f32) < y[0] || (self.lo[1] as f32) > y[1]
             || (self.hi[0] as f32) < a[0] || (self.lo[0] as f32) > a[1]
             || (self.hi[2] as f32) < o[0] || (self.lo[2] as f32) > o[1]
         {
-            return false;
+            return None;
         }
-        self.places.iter().any(|p| {
-            p.fine_bits & bit != 0
+        let mut b = [f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY];
+        let mut any = false;
+        for p in &self.places {
+            if p.fine_bits & bit != 0
                 && f32::from(p.hi[0]) >= a[0] && f32::from(p.lo[0]) <= a[1]
                 && f32::from(p.hi[2]) >= o[0] && f32::from(p.lo[2]) <= o[1]
                 && f32::from(p.hi[1]) >= y[0] && f32::from(p.lo[1]) <= y[1]
-        })
+            {
+                b[0] = b[0].min(f32::from(p.lo[0]));
+                b[1] = b[1].max(f32::from(p.hi[0]));
+                b[2] = b[2].min(f32::from(p.lo[2]));
+                b[3] = b[3].max(f32::from(p.hi[2]));
+                any = true;
+            }
+        }
+        any.then_some(b)
+    }
+
+    /// Same as `column`, using a pre-filtered sector place list when available (`Some(list)`), and returning `in_lot(u, w)`
+    /// while reusing any outline `Ring::deep` already evaluated during `each`.
+    #[inline]
+    pub fn column_with_places(
+        &self,
+        places: Option<&[u16]>,
+        (u, w): (f32, f32),
+        mid: f32,
+        s: f32,
+        bit: u8,
+        rows: std::ops::Range<usize>,
+        out: &mut [Kind; 64],
+    ) -> bool {
+        let (a, o) = self.at(u, w);
+        let (mid, s) = (mid * Q, s * Q);
+        let span = [mid + (rows.start as f32 - 1.0) * s, mid + (rows.end as f32 + 1.0) * s];
+        let mut ring = (u16::MAX, 0.0f32);
+        if span[1] >= self.lo[1] as f32 && span[0] <= self.hi[1] as f32 {
+            let some = match places {
+                Some(list) => list,
+                None => self.over(a, o),
+            };
+            if !some.is_empty() {
+                let mut any_written = false;
+                ring = self.each(some, (a, o), span, bit, bit == NEAREST, |kind, _, lo, hi| {
+                    let (from, to) = (row(lo, mid, s).max(rows.start as i32), row(hi, mid, s).min(rows.end.min(64) as i32));
+                    if from < to && let Some(cells) = out.get_mut(from as usize..to as usize) {
+                        cells.fill(kind);
+                        any_written = true;
+                    }
+                });
+                if any_written && !self.skins.is_empty() {
+                    for i in rows {
+                        if let Some(k) = out.get_mut(i).filter(|k| **k != 0) {
+                            *k = self.worn(*k, a, mid + i as f32 * s, o);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(oi) = self.outline {
+            if ring.0 == oi {
+                return ring.1 >= 0.0;
+            }
+            return self.rings.get(usize::from(oi)).is_some_and(|r| r.deep(a, o) >= 0.0);
+        }
+        a >= 0.0 && o >= 0.0 && a < f32::from(self.lot[0]) && o < f32::from(self.lot[1])
     }
 
     /// Collects places active at `bit` overlapping the house-frame box (quarter cells) in painting order.
-    /// Returns `true` if the house vertically overlaps `y`; `out` is only populated up to `cap` (if more places match,
-    /// callers fall back to per-column tile lookup `over(a, o)`).
+    /// Returns `Some(true)` if all matching places fit within `cap` (with `out` populated), or `None` when callers
+    /// should fall back to per-column tile lookup `over(a, o)`.
     pub fn collect_sector_places(&self, a: [f32; 2], y: [f32; 2], o: [f32; 2], bit: u8, cap: usize, out: &mut Vec<u16>) -> Option<bool> {
         out.clear();
         if (self.hi[1] as f32) < y[0] || (self.lo[1] as f32) > y[1]
@@ -641,48 +727,6 @@ impl House {
             out.push(i as u16);
         }
         Some(true)
-    }
-
-    /// Same as `column`, using a pre-filtered sector place list when available (`Some(list)`).
-    #[inline]
-    pub fn column_with_places(
-        &self,
-        places: Option<&[u16]>,
-        (u, w): (f32, f32),
-        mid: f32,
-        s: f32,
-        bit: u8,
-        rows: std::ops::Range<usize>,
-        out: &mut [Kind; 64],
-    ) {
-        let (a, o) = self.at(u, w);
-        let (mid, s) = (mid * Q, s * Q);
-        let span = [mid + (rows.start as f32 - 1.0) * s, mid + (rows.end as f32 + 1.0) * s];
-        if span[1] < self.lo[1] as f32 || span[0] > self.hi[1] as f32 {
-            return;
-        }
-        let some = match places {
-            Some(list) => list,
-            None => self.over(a, o),
-        };
-        if some.is_empty() {
-            return;
-        }
-        let mut any_written = false;
-        self.each(some, (a, o), span, bit, bit == NEAREST, |kind, _, lo, hi| {
-            let (from, to) = (row(lo, mid, s).max(rows.start as i32), row(hi, mid, s).min(rows.end.min(64) as i32));
-            if from < to && let Some(cells) = out.get_mut(from as usize..to as usize) {
-                cells.fill(kind);
-                any_written = true;
-            }
-        });
-        if any_written && !self.skins.is_empty() {
-            for i in rows {
-                if let Some(k) = out.get_mut(i).filter(|k| **k != 0) {
-                    *k = self.worn(*k, a, mid + i as f32 * s, o);
-                }
-            }
-        }
     }
 
     /// What it makes of the cells `rows` of a column, `mid` the middle of cell 0 over its foot in metres, `s` their size.
@@ -760,6 +804,46 @@ impl House {
         })
     }
 
+    /// Transforms the 16 quarter subcolumns into `place`'s local frame and returns `(local_mask, la_min, la_max, lo_min, lo_max)`.
+    #[inline]
+    fn place_subcolumns(
+        &self,
+        place: &Place,
+        part: &Part,
+        sub_a: &[f32; 16],
+        sub_o: &[f32; 16],
+        la_arr: &mut [f32; 16],
+        lo_arr: &mut [f32; 16],
+    ) -> (u16, f32, f32, f32, f32) {
+        let (plo0, phi0, plo2, phi2) = (f32::from(place.lo[0]), f32::from(place.hi[0]), f32::from(place.lo[2]), f32::from(place.hi[2]));
+        let (ptlo0, pthi0, ptlo2, pthi2) = (f32::from(part.lo[0]), f32::from(part.hi[0]), f32::from(part.lo[2]), f32::from(part.hi[2]));
+        let [pc, ps] = place.along(&self.ways);
+        let (at_a, at_o) = (place.at[0] as f32 / PLACED, place.at[2] as f32 / PLACED);
+        let mirror = place.turn & 8 != 0;
+        let mut local_mask = 0u16;
+        let (mut la_min, mut la_max, mut lo_min, mut lo_max) = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
+        for s in 0..16 {
+            let (sa, so) = (sub_a[s], sub_o[s]);
+            if sa < plo0 || sa >= phi0 || so < plo2 || so >= phi2 {
+                continue;
+            }
+            let (da, d_o) = (sa - at_a, so - at_o);
+            let raw_la = da * pc + d_o * ps;
+            let la = if mirror { -raw_la } else { raw_la };
+            let lo = d_o * pc - da * ps;
+            if la >= ptlo0 && la < pthi0 && lo >= ptlo2 && lo < pthi2 {
+                local_mask |= 1u16 << s;
+                la_arr[s] = la;
+                lo_arr[s] = lo;
+                la_min = la_min.min(la);
+                la_max = la_max.max(la);
+                lo_min = lo_min.min(lo);
+                lo_max = lo_max.max(lo);
+            }
+        }
+        (local_mask, la_min, la_max, lo_min, lo_max)
+    }
+
     /// A column of cells `s` metres wide in cells a quarter of that, `foot` the height of row 0's lower side: `out` has the
     /// 4 x 4 thinner columns, x first, of 256 rows. Answers a bit for each whole cell that is to be taken from it. `axis`
     /// is which way `u` runs in the world's grid.
@@ -780,21 +864,36 @@ impl House {
         {
             return 0;
         }
+        let fine = whole * 0.25;
+        let [c, n] = axis;
+        let mut sub_a = [0.0f32; 16];
+        let mut sub_o = [0.0f32; 16];
+        let (mut min_a, mut max_a, mut min_o, mut max_o) = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
+        for i in 0..16 {
+            let (x, z) = (((i % 4) as f32 - 1.5) * fine, ((i / 4) as f32 - 1.5) * fine);
+            let (sa, so) = (a + x * c + z * n, o + z * c - x * n);
+            sub_a[i] = sa;
+            sub_o[i] = so;
+            min_a = min_a.min(sa);
+            max_a = max_a.max(sa);
+            min_o = min_o.min(so);
+            max_o = max_o.max(so);
+        }
         near.clear();
         let mut any = false;
         let mut unique_tiles = 0u8;
-        // The column's square may lie over up to four tiles.
+        // The column's square may lie over up to four tiles; keep exact corner lookup, filter places by tight subcolumn AABB.
         let corners = [self.over(a - half, o - half), self.over(a + half, o - half), self.over(a - half, o + half), self.over(a + half, o + half)];
-        for (n, some) in corners.iter().enumerate() {
-            if some.is_empty() || corners[..n].iter().any(|c| std::ptr::eq(*c, *some)) {
+        for (idx, some) in corners.iter().enumerate() {
+            if some.is_empty() || corners[..idx].iter().any(|c| std::ptr::eq(*c, *some)) {
                 continue;
             }
             unique_tiles += 1;
             for &i in *some {
                 let Some(p) = self.places.get(usize::from(i)) else { continue };
                 if p.flags & bit == 0
-                    || f32::from(p.lo[0]) > a + half || f32::from(p.hi[0]) < a - half
-                    || f32::from(p.lo[2]) > o + half || f32::from(p.hi[2]) < o - half
+                    || f32::from(p.lo[0]) > max_a || f32::from(p.hi[0]) <= min_a
+                    || f32::from(p.lo[2]) > max_o || f32::from(p.hi[2]) <= min_o
                     || f32::from(p.hi[1]) < foot || f32::from(p.lo[1]) > top_y
                 {
                     continue;
@@ -817,67 +916,22 @@ impl House {
             near.sort_unstable();
             near.dedup();
         }
-        let fine = whole * 0.25;
-        let [c, n] = axis;
-        let mut sub_a = [0.0f32; 16];
-        let mut sub_o = [0.0f32; 16];
-        let (mut min_a, mut max_a, mut min_o, mut max_o) = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
-        for i in 0..16 {
-            let (x, z) = (((i % 4) as f32 - 1.5) * fine, ((i / 4) as f32 - 1.5) * fine);
-            let (sa, so) = (a + x * c + z * n, o + z * c - x * n);
-            sub_a[i] = sa;
-            sub_o[i] = so;
-            min_a = min_a.min(sa);
-            max_a = max_a.max(sa);
-            min_o = min_o.min(so);
-            max_o = max_o.max(so);
-        }
         let mid = foot + fine * 0.5;
         let mut ring_id = u16::MAX;
         let mut ring_valid = 0u16;
         let mut ring_vals = [0.0f32; 16];
+        let mut la_arr = [0.0f32; 16];
+        let mut lo_arr = [0.0f32; 16];
 
         // Pass 1: find the exact set of whole cells `told` touched by any `FINE` solid at this level.
-        // Avoids zeroing 8 KiB and evaluating non-FINE solids when no FINE solid actually hits the 16 subcolumns,
-        // and tightens the vertical band for Pass 2.
         let mut told = 0u64;
         for &i in near.iter() {
             let Some(place) = self.places.get(usize::from(i)) else { continue };
             if place.fine_bits & bit == 0 {
                 continue;
             }
-            let (plo0, phi0, plo2, phi2) = (f32::from(place.lo[0]), f32::from(place.hi[0]), f32::from(place.lo[2]), f32::from(place.hi[2]));
-            if max_a < plo0 || min_a >= phi0 || max_o < plo2 || min_o >= phi2 {
-                continue;
-            }
             let Some(part) = self.parts.get(usize::from(place.part)) else { continue };
-            let (ptlo0, pthi0, ptlo2, pthi2) = (f32::from(part.lo[0]), f32::from(part.hi[0]), f32::from(part.lo[2]), f32::from(part.hi[2]));
-            let [pc, ps] = place.along(&self.ways);
-            let (at_a, at_o) = (place.at[0] as f32 / PLACED, place.at[2] as f32 / PLACED);
-            let mirror = place.turn & 8 != 0;
-            let mut local_mask = 0u16;
-            let mut la_arr = [0.0f32; 16];
-            let mut lo_arr = [0.0f32; 16];
-            let (mut la_min, mut la_max, mut lo_min, mut lo_max) = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
-            for s in 0..16 {
-                let (sa, so) = (sub_a[s], sub_o[s]);
-                if sa < plo0 || sa >= phi0 || so < plo2 || so >= phi2 {
-                    continue;
-                }
-                let (da, d_o) = (sa - at_a, so - at_o);
-                let raw_la = da * pc + d_o * ps;
-                let la = if mirror { -raw_la } else { raw_la };
-                let lo = d_o * pc - da * ps;
-                if la >= ptlo0 && la < pthi0 && lo >= ptlo2 && lo < pthi2 {
-                    local_mask |= 1u16 << s;
-                    la_arr[s] = la;
-                    lo_arr[s] = lo;
-                    la_min = la_min.min(la);
-                    la_max = la_max.max(la);
-                    lo_min = lo_min.min(lo);
-                    lo_max = lo_max.max(lo);
-                }
-            }
+            let (local_mask, la_min, la_max, lo_min, lo_max) = self.place_subcolumns(place, part, &sub_a, &sub_o, &mut la_arr, &mut lo_arr);
             if local_mask == 0 {
                 continue;
             }
@@ -994,38 +1048,8 @@ impl House {
             if y_clip[1] < f32::from(place.lo[1]) || y_clip[0] > f32::from(place.hi[1]) {
                 continue;
             }
-            let (plo0, phi0, plo2, phi2) = (f32::from(place.lo[0]), f32::from(place.hi[0]), f32::from(place.lo[2]), f32::from(place.hi[2]));
-            if max_a < plo0 || min_a >= phi0 || max_o < plo2 || min_o >= phi2 {
-                continue;
-            }
             let Some(part) = self.parts.get(usize::from(place.part)) else { continue };
-            let (ptlo0, pthi0, ptlo2, pthi2) = (f32::from(part.lo[0]), f32::from(part.hi[0]), f32::from(part.lo[2]), f32::from(part.hi[2]));
-            let [pc, ps] = place.along(&self.ways);
-            let (at_a, at_o) = (place.at[0] as f32 / PLACED, place.at[2] as f32 / PLACED);
-            let mirror = place.turn & 8 != 0;
-            let mut local_mask = 0u16;
-            let mut la_arr = [0.0f32; 16];
-            let mut lo_arr = [0.0f32; 16];
-            let (mut la_min, mut la_max, mut lo_min, mut lo_max) = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
-            for s in 0..16 {
-                let (sa, so) = (sub_a[s], sub_o[s]);
-                if sa < plo0 || sa >= phi0 || so < plo2 || so >= phi2 {
-                    continue;
-                }
-                let (da, d_o) = (sa - at_a, so - at_o);
-                let raw_la = da * pc + d_o * ps;
-                let la = if mirror { -raw_la } else { raw_la };
-                let lo = d_o * pc - da * ps;
-                if la >= ptlo0 && la < pthi0 && lo >= ptlo2 && lo < pthi2 {
-                    local_mask |= 1u16 << s;
-                    la_arr[s] = la;
-                    lo_arr[s] = lo;
-                    la_min = la_min.min(la);
-                    la_max = la_max.max(la);
-                    lo_min = lo_min.min(lo);
-                    lo_max = lo_max.max(lo);
-                }
-            }
+            let (local_mask, la_min, la_max, lo_min, lo_max) = self.place_subcolumns(place, part, &sub_a, &sub_o, &mut la_arr, &mut lo_arr);
             if local_mask == 0 {
                 continue;
             }

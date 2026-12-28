@@ -81,6 +81,8 @@ pub struct Builder {
     pub house: House,
     frame: Frame,
     known: HashMap<String, u16>,
+    /// Unpadded union `(lo, hi)` of `solid.reach()` per part, for O(1) axis-aligned `stack` bounds.
+    part_raw_bounds: Vec<([i32; 3], [i32; 3])>,
     /// The part being told, while one is, and whether it is light built.
     telling: bool,
     light: bool,
@@ -92,7 +94,7 @@ pub struct Builder {
 
 impl Default for Builder {
     fn default() -> Self {
-        Self { house: House::default(), frame: Frame { at: [0.0; 3], turn: 0, mirrored: false, way: None }, known: HashMap::new(), telling: false, light: false, out: false, legacy_lights: false }
+        Self { house: House::default(), frame: Frame { at: [0.0; 3], turn: 0, mirrored: false, way: None }, known: HashMap::new(), part_raw_bounds: Vec::new(), telling: false, light: false, out: false, legacy_lights: false }
     }
 }
 
@@ -213,18 +215,21 @@ impl Builder {
     fn tell_part(&mut self, first: u32) {
         let solids = &self.house.solids[first as usize..];
         let (mut lo, mut hi) = ([i16::MAX; 3], [i16::MIN; 3]);
+        let (mut raw_lo, mut raw_hi) = ([i32::MAX; 3], [i32::MIN; 3]);
+        let mut fine_bits = 0u8;
+        let mut has_glass = false;
+        let mut flags = 0u8;
         for solid in solids {
             // (A thin pane is widened to a cell for bodies: `whole`.)
             let (from, to) = solid.reach();
             for i in 0..3 {
+                raw_lo[i] = raw_lo[i].min(from[i]);
+                raw_hi[i] = raw_hi[i].max(to[i]);
                 let more = if i == 1 { 0 } else { 4 };
                 lo[i] = lo[i].min((from[i] - more).max(-32_000) as i16);
                 hi[i] = hi[i].max((to[i] + more).min(32_000) as i16);
             }
-        }
-        let mut fine_bits = 0u8;
-        let mut has_glass = false;
-        for solid in solids {
+            flags |= solid.flags;
             if solid.flags & FINE != 0 {
                 fine_bits |= solid.flags & ALL;
             }
@@ -235,7 +240,7 @@ impl Builder {
         if has_glass {
             fine_bits |= PART_HAS_GLASS;
         }
-        let flags = solids.iter().fold(0, |f, s| f | s.flags);
+        self.part_raw_bounds.push((raw_lo, raw_hi));
         self.house.parts.push(Part { first, count: solids.len() as u32, flags, fine_bits, lo, hi });
     }
 
@@ -258,29 +263,52 @@ impl Builder {
             return;
         }
         let told = self.house.parts[usize::from(part)];
-        let [x, z] = self.frame.world(a, o);
-        let mut frame = Frame { at: [x, self.frame.at[1] + y, z], turn: self.frame.turned(turn), mirrored: self.frame.mirrored != mirrored, ..self.frame };
-        // On the house's own grid, whole quarter cells: what the page draws its faces on (`Lattice`).
-        if frame.turn & 1 == 0 && frame.way.is_none() {
-            frame.at = frame.at.map(f32::round);
-        }
-        let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
-        for solid in &self.house.solids[told.first as usize..(told.first + told.count) as usize] {
-            let (from, to) = solid.reach();
-            for a in [from[0], to[0]] {
-                for o in [from[2], to[2]] {
-                    let [x, z] = frame.world(a as f32, o as f32);
-                    (lo[0], hi[0]) = (lo[0].min(x), hi[0].max(x));
-                    (lo[2], hi[2]) = (lo[2].min(z), hi[2].max(z));
-                }
-            }
-            (lo[1], hi[1]) = (lo[1].min(from[1] as f32 + frame.at[1]), hi[1].max(to[1] as f32 + frame.at[1]));
-        }
         if told.count == 0 {
             return;
         }
+        let [x, z] = self.frame.world(a, o);
+        let mut frame = Frame { at: [x, self.frame.at[1] + y, z], turn: self.frame.turned(turn), mirrored: self.frame.mirrored != mirrored, ..self.frame };
+        let axis_aligned = frame.turn & 1 == 0 && frame.way.is_none();
+        // On the house's own grid, whole quarter cells: what the page draws its faces on (`Lattice`).
+        if axis_aligned {
+            frame.at = frame.at.map(f32::round);
+        }
+        let [c, s] = frame.axes();
+        let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+        if axis_aligned {
+            // For 90°-multiple turns, x and z each depend on a single local axis, so the union of solid boxes
+            // attains the exact same min/max as transforming every solid's four corners.
+            let (from, to) = self.part_raw_bounds[usize::from(part)];
+            for a in [from[0], to[0]] {
+                let fa = if frame.mirrored { -(a as f32) } else { a as f32 };
+                for o in [from[2], to[2]] {
+                    let fo = o as f32;
+                    let wx = frame.at[0] + fa * c - fo * s;
+                    let wz = frame.at[2] + fa * s + fo * c;
+                    (lo[0], hi[0]) = (lo[0].min(wx), hi[0].max(wx));
+                    (lo[2], hi[2]) = (lo[2].min(wz), hi[2].max(wz));
+                }
+            }
+            lo[1] = from[1] as f32 + frame.at[1];
+            hi[1] = to[1] as f32 + frame.at[1];
+        } else {
+            for solid in &self.house.solids[told.first as usize..(told.first + told.count) as usize] {
+                let (from, to) = solid.reach();
+                for a in [from[0], to[0]] {
+                    let fa = if frame.mirrored { -(a as f32) } else { a as f32 };
+                    for o in [from[2], to[2]] {
+                        let fo = o as f32;
+                        let wx = frame.at[0] + fa * c - fo * s;
+                        let wz = frame.at[2] + fa * s + fo * c;
+                        (lo[0], hi[0]) = (lo[0].min(wx), hi[0].max(wx));
+                        (lo[2], hi[2]) = (lo[2].min(wz), hi[2].max(wz));
+                    }
+                }
+                (lo[1], hi[1]) = (lo[1].min(from[1] as f32 + frame.at[1]), hi[1].max(to[1] as f32 + frame.at[1]));
+            }
+        }
         hi[1] += f32::from(up - 1) * f32::from(rise);
-        let way = frame.way.map_or(0, |_| self.way(frame.axes()));
+        let way = frame.way.map_or(0, |_| self.way([c, s]));
         self.house.places.push(Place {
             part,
             turn: frame.turn | u8::from(frame.mirrored) << 3,

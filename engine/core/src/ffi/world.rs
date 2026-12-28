@@ -177,7 +177,7 @@ pub extern "C" fn make_sector(sx: i32, sy: i32, sz: i32, lod: u32) -> usize {
             i.tree.push(u32::from(k));
             return 1;
         }
-        match tree::encode_fine(&i.scratch.cells, &i.scratch.fine_of, &i.scratch.fine, &mut i.tree) {
+        match tree::encode_fine_with_words(&i.scratch.cells, &i.scratch.fine_of, &i.scratch.fine, i.scratch.fine_words(), &mut i.tree) {
             Whole::Empty => 0,
             Whole::Uniform(kind) => {
                 i.tree.clear();
