@@ -121,6 +121,11 @@ pub fn house(site: &Site) -> House {
     b.house.glass_from = floors.ground + floors.street;
     b.house.let_out = d.ground == Ground::Shops;
     let mut plan = Plan { site, d, floors, front, low, masses: Vec::new(), lines: Vec::new(), corners: RefCell::default() };
+    if is_wall(&form.rings[0]) {
+        b.house.let_out = false;
+        plan.wall_alone(&mut b, form);
+        return b.done(site, [0, 40, 0, 0]);
+    }
     plan.masses(form);
     let walls = plan.walls(form);
     for i in 0..plan.masses.len() {
@@ -135,6 +140,13 @@ pub fn house(site: &Site) -> House {
     b.house.digs.push(Dig { lo: [a0, o0], hi: [a1, o1], y: plan.foot() + 8 });
     common::push_brick_skin(&mut b.house, d.body, site.wall_ci != 0);
     b.done(site, [0, 40, 0, 0])
+}
+
+/// Whether an outline is nowhere wide enough to stand in, between walls: then it is a wall itself. A yard's, a shelter's, or
+/// that of a basin: Bayview's clarifiers are rings 39 m across and half a metre thick.
+fn is_wall(ring: &Ring) -> bool {
+    let round: f32 = ring.edges().iter().map(|e| e.long).sum();
+    ring.area() * 2.0 < round * 48.0
 }
 
 struct Plan<'a> {
@@ -188,6 +200,35 @@ impl Plan<'_> {
     /// Under everything: the ground its walls go down into.
     fn foot(&self) -> i16 {
         self.low.min(self.floors.ground) - 48
+    }
+
+    /// A wall with no rooms in it, and the water it holds where it goes round some.
+    fn wall_alone(&self, b: &mut Builder, form: &Form) {
+        let foot = self.foot();
+        // (Round but for the bridge to its middle, which is of one outline with it. A yard with a wall round it is no pool.)
+        let pools: Vec<Ring> = form.rings[0].loops[1..].iter().filter_map(|l| Ring::new(vec![l.iter().rev().copied().collect()])).filter(|r| {
+            let ([a0, o0], [a1, o1]) = r.bounds();
+            let round = std::f32::consts::FRAC_PI_4 * f32::from(a1 - a0) * f32::from(o1 - o0);
+            r.area() > 90_000.0 && (0.9..1.1).contains(&(r.area() / round))
+        }).collect();
+        let body = kind(CONCRETE, if pools.is_empty() { common::material_colour(self.d.body) } else { grey(4) });
+        for v in form.volumes.iter().filter(|v| v.usage != Use::Mast) {
+            let (ring, y) = (i16::from(v.ring), [foot, v.top * 4]);
+            b.within(body, ring, y, 0, NEAR);
+            // (Great cells miss it here and meet it there, so for them it is as thick as one, corner to corner.)
+            let outer = form.rings[usize::from(v.ring)].loops[0].len();
+            for e in form.rings[usize::from(v.ring)].edges().iter().take(outer) {
+                let at = e.at(0.0);
+                b.along(at[0], 0.0, at[1], e.way, |b| for level in 2..5 {
+                    b.put(Solid::new(body, [0, e.long.ceil() as i16], y, [0, 6 << level]).seen(1 << level));
+                });
+            }
+        }
+        let top = form.volumes.iter().filter(|v| v.ring == 0).map(|v| v.top * 4).max().unwrap_or(0);
+        for pool in pools {
+            let ring = b.ring(pool);
+            b.within(kind(WATER, colour(13, 5)), ring, [foot, top - 24], 0, ALL);
+        }
     }
 
     fn masses(&mut self, form: &Form) {
@@ -386,7 +427,7 @@ impl Plan<'_> {
         if self.masses[wall.mass].usage == Use::Mast || long < 2.0 {
             return;
         }
-        let bays = if rooms { self.rhythm(wall) } else { None };
+        let bays = if rooms && !self.d.tank { self.rhythm(wall) } else { None };
         let (d, f, m) = (self.d, &self.floors, &self.masses[wall.mass]);
         let foot = wall.from.unwrap_or(self.foot());
         let at = e.at(0.0);
@@ -399,7 +440,7 @@ impl Plan<'_> {
             }
             if !rooms {
                 // Flush with the front it is that front's own high wall, not a room for machines.
-                if !wall.sheer {
+                if !wall.sheer && !d.tank {
                     self.louvres(b, [from, to], [foot + 12, m.top - 14]);
                 }
                 return;
@@ -543,9 +584,12 @@ impl Plan<'_> {
         b.within(if m.usage == Use::Rooms { d.body } else { d.plant }, m.ring, [y, y + edge], if screen { 6 } else { 10 }, NEAR);
         b.within(d.body, m.ring, [y, y + edge], 40, 1 << 2);
         if !screen {
-            b.within(d.trim, m.ring, [y + edge - 3, y + edge], 12, NEAR);
+            // (A cap of metal; and from 30 m on the roof turned up over the wall's head, or a pale wall is hemmed in teeth.)
+            b.within(d.trim, m.ring, [y + edge - 3, y + edge], 12, NEAREST);
+            b.within(d.roof, m.ring, [y + edge - 8, y + edge], 10, 1 << 1);
+            b.within(d.roof, m.ring, [y + edge - 16, y + edge], 40, 1 << 2);
         }
-        if m.usage == Use::Rooms {
+        if m.usage == Use::Rooms && !d.tank {
             self.machines(b, form, i);
         }
     }

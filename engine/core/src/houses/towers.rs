@@ -127,6 +127,17 @@ pub struct Design {
     /// How far in it is dark behind its windows where they are too far off to be seen into: [`DARK_ROOM`], or in a
     /// building too thin for that, as far as the middle.
     pub dark: i16,
+    /// It holds water, or gas: a round wall with no window in it and nothing on its lid.
+    pub tank: bool,
+}
+
+/// Whether a works is a tank: low, and as good as round. (The digesters of Bayview were round sheds with sash windows.)
+fn is_tank(form: &super::Form) -> bool {
+    let Some(ring) = form.rings.first().filter(|r| r.loops.len() == 1) else { return false };
+    let edges = ring.edges();
+    let round_: f32 = edges.iter().map(|e| e.long).sum();
+    edges.len() >= 8 && 4.0 * std::f32::consts::PI * ring.area() > 0.92 * round_ * round_
+        && form.volumes.iter().map(|v| v.top).max().unwrap_or(0) < 160
 }
 
 /// How deep the dark behind a far window is.
@@ -219,6 +230,11 @@ pub fn design(site: &Site, look: &Look) -> Design {
         let across = |ring: &super::Ring| { let ([a0, o0], [a1, o1]) = ring.bounds(); (a1 - a0).min(o1 - o0) };
         rooms.filter_map(|v| form.rings.get(usize::from(v.ring)).map(across)).min().unwrap_or(i16::MAX)
     }).clamp(0, DARK_ROOM * 2) / 2;
+    d.tank = ground == Ground::Works && site.form.as_ref().is_some_and(|form| is_tank(form));
+    if d.tank {
+        (d.body, d.crown) = (of(CONCRETE, d.body), Crown::Parapet(12));
+        d.plant = d.body;
+    }
     // (A walk behind the posts, and shops behind the walk, need a building as deep as that.)
     d.open_street &= d.dark >= DARK_ROOM;
     d
@@ -258,7 +274,7 @@ fn masonry(site: &Site, look: &Look, style: HouseStyle) -> Design {
     let base_grid = Grid { pier: 34, sill: 24, head: 26, ledge: None, panel: Some((toned(trim, 1), 3)), ..shaft };
     let tall = site.choice(64) < 0.6;
     let top_grid = Grid { pier: 30, sill: 28, head: 26, panel: Some((trim, 2)), fin: Some((16, 4, trim)), arch: tall, ..shaft };
-    Design { dark: DARK_ROOM,
+    Design { dark: DARK_ROOM, tank: false,
         body, base: trim, trim, frame: sash, roof: kind(ROOFING, grey(9)), plant: of(material(body), toned(body, 1)), metal: kind(STEEL, colour(2, 9)),
         glass: colour(13, 9), storey: 144, street: 210, bay, corner: 28, shaft, base_storeys: 2, base_grid, top_storeys: 2, top_grid,
         belt: Some((14, 8)), crown: Crown::Cornice(30), step: Crown::Cornice(12), sides_open: false, open_street: false, to_ground: false, ground: Ground::Shops, door: METAL,
@@ -285,7 +301,7 @@ fn postwar(site: &Site, look: &Look) -> Design {
     // Its highest storeys are machines behind upright slats.
     let slats = Grid { lights: bay / 18, pier: 12, gap: 7, sill: 8, head: 8, set: 8, bars: 0, sash: 0, panel: None, ..shaft };
     let tall = site.form.as_ref().is_some_and(|f| f.volumes.iter().any(|v| v.top > 900));
-    Design { dark: DARK_ROOM,
+    Design { dark: DARK_ROOM, tank: false,
         body, base: trim, trim, frame, roof: kind(ROOFING, grey(6)), plant: of(STEEL, toned(body, 1)), metal: kind(STEEL, grey(5)),
         glass, storey: 146, street: 200, bay, corner: 12, shaft, base_storeys: 0, base_grid: shaft, top_storeys: if tall { 1 + i16::from(site.choice(67) < 0.5) } else { 0 }, top_grid: slats,
         belt: None, crown: Crown::Parapet(28), step: Crown::Parapet(28), sides_open: true, open_street: site.choice(65) < 0.6, to_ground: shaft.fin.is_some(), ground: Ground::Shops, door: METAL,
@@ -308,7 +324,7 @@ fn dark(site: &Site, look: &Look) -> Design {
         // Bays of stone, each a cant of window between piers.
         _ => Grid { pier: 34, sill: 20, head: 14, set: 10, bars: 2, panel: Some((toned(body, 1), 7)), fin: Some((22, 10, body)), ..Grid::PLAIN },
     };
-    Design { dark: DARK_ROOM,
+    Design { dark: DARK_ROOM, tank: false,
         body, base: body, trim: toned(body, -1), frame, roof: kind(ROOFING, grey(9)), plant: toned(body, 1), metal: steel(grey(11)),
         glass, storey: 156, street: 300, bay: [60, 124, 200][usize::from(variant - 1).min(2)], corner: 8, shaft, base_storeys: 0, base_grid: shaft,
         top_storeys: 1, top_grid: Grid { sill: 120, head: 16, ..shaft }, belt: None, crown: Crown::Parapet(40), step: Crown::Parapet(30), sides_open: true,
@@ -338,7 +354,7 @@ fn postmodern(site: &Site, look: &Look) -> Design {
             if site.choice(66) < 0.4 { Crown::Hip(90, 260) } else { Crown::Cornice(14) },
         ),
     };
-    Design { dark: DARK_ROOM,
+    Design { dark: DARK_ROOM, tank: false,
         body, base: dark, trim, frame, roof: kind(ROOFING, grey(7)), plant: toned(body, 1), metal: kind(STEEL, colour(2, 8)),
         glass: pick_scheme(site, 53, &[colour(12, 9), colour(13, 9), colour(14, 6)]), storey: 152, street: 280, bay: 176, corner: 20, shaft,
         base_storeys: 2, base_grid: Grid { sill: 20, fin: Some((24, 5, dark)), band: None, ..shaft }, top_storeys: 3, top_grid,
@@ -360,7 +376,7 @@ fn curtain(site: &Site, look: &Look) -> Design {
         2 => Grid { pier: 2, sill: 6, head: 26, set: 2, bars: 1, rail: 0, panel: Some((board, 1)), band: Some((3, 4, frame)), ..Grid::PLAIN },
         _ => Grid { pier: 4, sill: 22, head: 10, set: 3, bars: 0, panel: Some((board, 1)), fin: Some((3, 14, frame)), ..Grid::PLAIN },
     };
-    Design { dark: DARK_ROOM,
+    Design { dark: DARK_ROOM, tank: false,
         body, base: toned(body, 1), trim: frame, frame, roof: kind(ROOFING, grey(4)), plant: steel(grey(5)), metal: steel(grey(4)),
         glass, storey: 160, street: 320, bay: 124, corner: 4, shaft, base_storeys: 0, base_grid: shaft, top_storeys: 0, top_grid: shaft,
         belt: None, crown: Crown::Screen(110), step: Crown::Parapet(40), sides_open: true, open_street: site.choice(65) < 0.5, to_ground: false, ground: Ground::Shops, door: METAL,
@@ -373,7 +389,7 @@ fn residential(site: &Site, look: &Look) -> Design {
     let trim = trims(site, body, look);
     let frame = kind(STEEL, if look.frame != 0 { look.frame } else { pick_scheme(site, 52, &[grey(2), grey(12), colour(2, 6)]) });
     let shaft = Grid { lights: 1, pier: 54, sill: 26, head: 20, set: 6, bars: 2, band: Some((SLAB_SHOWN, 1, trim)), balcony: Some((if look.variant == 1 { 1 } else { 2 }, 56)), ..Grid::PLAIN };
-    Design { dark: DARK_ROOM,
+    Design { dark: DARK_ROOM, tank: false,
         body, base: toned(body, 1), trim, frame, roof: kind(ROOFING, grey(5)), plant: toned(body, 1), metal: kind(STEEL, grey(10)),
         glass: colour(13, 9), storey: 114, street: 170, bay: 176, corner: 26, shaft, base_storeys: 0, base_grid: Grid { balcony: None, ..shaft }, top_storeys: 0,
         top_grid: shaft, belt: None, crown: Crown::Parapet(40), step: Crown::Parapet(40), sides_open: true, open_street: false, to_ground: false, ground: Ground::Shops, door: METAL,
@@ -410,7 +426,7 @@ fn dwelling(site: &Site, look: &Look, style: HouseStyle) -> Design {
     };
     let bay = match style { HouseStyle::VictorianFlat => 104, HouseStyle::Edwardian => 112, HouseStyle::ModernFlat => 132, _ => 122 };
     let old = matches!(style, HouseStyle::VictorianFlat | HouseStyle::Edwardian);
-    Design { dark: DARK_ROOM,
+    Design { dark: DARK_ROOM, tank: false,
         body, base: if old { body } else { toned(body, 1) }, trim, frame: sash, roof: kind(ROOFING, pick_scheme(site, 55, &[grey(6), grey(8), grey(10), colour(2, 9)])), plant: toned(body, 1),
         metal: kind(STEEL, grey(11)), glass: colour(13, 9), storey: if old { 126 } else { 114 }, street: 112, bay, corner: 20, shaft, base_storeys: 0,
         base_grid: shaft, top_storeys: 0, top_grid: shaft, belt: old.then_some((8, 5)), crown: if old { Crown::Cornice(18) } else { Crown::Parapet(18) },
@@ -426,7 +442,7 @@ fn works(site: &Site, look: &Look) -> Design {
     let frame = kind(STEEL, if look.frame != 0 { look.frame } else { pick_scheme(site, 52, &[grey(11), colour(10, 9), grey(4)]) });
     // Factory sash: many small panes from post to post.
     let shaft = Grid { lights: 1, pier: 44, sill: 44, head: 30, set: 7, bars: 4, rail: 50, sash: 2, ledge: Some(trim), ..Grid::PLAIN };
-    Design { dark: DARK_ROOM,
+    Design { dark: DARK_ROOM, tank: false,
         body, base: body, trim, frame, roof: kind(ROOFING, pick_scheme(site, 55, &[grey(3), grey(5), grey(8)])), plant: kind(STEEL, grey(5)), metal: kind(STEEL, pick_scheme(site, 56, &[grey(4), grey(7), colour(10, 9), colour(14, 9)])),
         glass: colour(12, 9), storey: 168, street: 200, bay: 200, corner: 24, shaft, base_storeys: 0, base_grid: shaft, top_storeys: 0, top_grid: shaft,
         belt: None, crown: Crown::Parapet(26), step: Crown::Parapet(20), sides_open: false, open_street: false, to_ground: false, ground: Ground::Works, door: kind(STEEL, grey(8)),

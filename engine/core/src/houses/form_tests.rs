@@ -4,7 +4,7 @@ use super::form::{self, Corner, Form, Look, Ring, Use, Volume};
 use super::fittings::DARK;
 use super::record::{HouseStyle, HouseTrade, Site};
 use super::*;
-use crate::kinds::{GLASS, STEEL, grey, kind, material};
+use crate::kinds::{CONCRETE, GLASS, STEEL, WATER, grey, kind, material};
 
 fn outline(at: &[[i16; 2]], blind: &[u16]) -> Vec<Corner> {
     at.iter().enumerate().map(|(i, &at)| {
@@ -418,6 +418,60 @@ fn a_strip_of_wall_stands_as_high_as_it_is_told() {
             let at = |y: f32, s: f32| (0..wide / 4).any(|o| h.kind_at((9.0 + h.origin[0], f32::from(o) * 0.1 + 0.05 + h.origin[1]), y, s) != 0);
             assert!((4..28).all(|y| at(y as f32 + 0.5, 0.1)), "{style:?} {wide} wide is open to the wall behind it");
             assert!(!at(38.0, 0.1), "{style:?} {wide} wide is far too high");
+        }
+    }
+}
+
+/// The digesters of Bayview were sheds with sash windows all round, and from afar rings of teeth.
+#[test]
+fn a_round_works_is_a_tank() {
+    for (sides, round) in [(24usize, true), (4, false)] {
+        let mut site = tower(HouseStyle::Works, 1);
+        let ring: Vec<Corner> = (0..sides).map(|i| {
+            let (s, c) = (std::f32::consts::TAU * (i as f32 + 0.5) / sides as f32).sin_cos();
+            Corner { at: [(640.0 + 620.0 * c) as i16, (640.0 + 620.0 * s) as i16], ground: 0, blind: 0, street: false }
+        }).collect();
+        site.form = Form::new(Look::default(), vec![Ring::new(vec![ring]).unwrap()], vec![Volume { ring: 0, usage: Use::Rooms, top: 65 }]).map(Into::into);
+        let h = make(&site);
+        let glass = h.solids.iter().filter(|s| is_window(s.kind)).count();
+        assert_eq!(glass == 0, round, "{sides} sides: {glass} panes");
+    }
+}
+
+/// Bayview's clarifiers were houses with windows in a wall half a metre thick: twenty rings of dark teeth.
+#[test]
+fn an_outline_too_thin_to_stand_in_is_a_wall() {
+    let circle = |r: f32, back: bool| -> Vec<Corner> {
+        let mut ring: Vec<Corner> = (0..30).map(|i| {
+            let (s, c) = (std::f32::consts::TAU * (i as f32 + 0.5) / 30.0).sin_cos();
+            Corner { at: [(800.0 + r * c) as i16, (800.0 + r * s) as i16], ground: 0, blind: 0, street: false }
+        }).collect();
+        if back {
+            // The bridge to its middle is of one outline with it.
+            let (side, end) = ([ring[14].at[0], 824], [800, 824]);
+            ring.splice(15..15, [side, end, [800, 776], [side[0], 776]].map(|at| Corner { at, ..ring[0] }));
+            ring.reverse();
+        }
+        ring
+    };
+    for style in STYLES {
+        let mut site = tower(style, 1);
+        site.form = Form::new(Look::default(), vec![Ring::new(vec![circle(780.0, false), circle(760.0, true)]).unwrap()],
+            vec![Volume { ring: 0, usage: Use::Rooms, top: 30 }]).map(Into::into);
+        let h = make(&site);
+        assert!(h.solids.iter().all(|s| !is_window(s.kind)), "{style:?}: a window in half a metre of wall");
+        let at = |a: f32, y: f32, o: f32, s: f32| h.kind_at((a / Q + h.origin[0], o / Q + h.origin[1]), y / Q, s);
+        for s in [0.1, 0.2, 0.4, 0.8] {
+            // Seen from above, all round, whichever cells it falls in.
+            let round = (0..360).filter(|&i| {
+                let (y, x) = (i as f32).to_radians().sin_cos();
+                (740..784).step_by(4).any(|r| {
+                    let [a, o] = [800.0 + r as f32 * x, 800.0 + r as f32 * y].map(|v| ((v / Q / s).floor() + 0.5) * s * Q);
+                    material(at(a, 100.0, o, s)) == CONCRETE
+                })
+            }).count();
+            assert_eq!(round, 360, "{style:?}: gaps in the wall in cells of {s}");
+            assert_eq!(material(at(800.0, 40.0, 400.0, s)), WATER, "{style:?}: a dry basin in cells of {s}");
         }
     }
 }
