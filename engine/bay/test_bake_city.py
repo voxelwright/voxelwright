@@ -38,6 +38,12 @@ class WholeCity(unittest.TestCase):
         self.assertFalse(bc.is_plain(site("0a"), record, set(), {"0a"}))
         self.assertFalse(bc.is_plain(site("0a"), dict(record, facts=dict(use="industry")), set(), set()))
 
+    def test_a_broad_building_of_several_wings_is_told_whole(self):
+        # 31 by 61 m in the Western Addition: one wing touched its long side and left 35 m of it without a window.
+        sites = [dict(site("0a"), area=1900.0), dict(site("0b"), area=1900.0), dict(site("0c"), area=180.0)]
+        told = {"0a": [1, 2, 3, 4], "0b": [1], "0c": [1, 2]}
+        self.assertEqual(bc.told_whole(sites, told), {"0a"})
+
     def test_houses_come_by_key_and_a_form_finds_its_own(self):
         row = lambda key: struct.pack("<Q", int(key, 16)) + bytes(bc.ROW - 8)
         form = dict(look=dict(storeys=3), rings=[[[(0, 0, 0, 0, True), (400, 0, 0, 0, False), (0, 400, 0, 0, False)]]], volumes=[(0, 0, 90)])

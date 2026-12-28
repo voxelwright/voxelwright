@@ -1712,6 +1712,9 @@ def pack_detail_flags(bay_form, roof_edge, window_style, sockets):
     return flags & 0xFF
 
 
+FLAT_ROOF_OVER_EAVE_M = 1.2
+
+
 def _enrich_building(building, outline_row):
     """Return a non-mutating copy of `building` enriched with tile lidar eave and tile shopfront facts if absent."""
     facts = dict(building.get("facts") or {})
@@ -1736,6 +1739,12 @@ def _enrich_building(building, outline_row):
                 facts["eave_m"] = round(p50, 2)
                 facts["storeys_measured"] = max(1, js_round(p50 / 3.3))
                 facts["eave_clamped_from_roof"] = True
+            # The other way round: a flat roof stands higher than its edge was measured, because the edge's own points
+            # fell on an awning or on the pavement. The wall goes up to the roof. (A pitched roof does rise from its eave.)
+            elif (p50 - p20) <= 0.6 and eave_val < p20 - FLAT_ROOF_OVER_EAVE_M:
+                facts["eave_m"] = round(p50, 2)
+                facts["storeys_measured"] = max(1, js_round(p50 / 3.3))
+                facts["eave_raised_to_roof"] = True
         if "tile_shop" not in out and "style" in outline_row and "verts" in outline_row:
             out["tile_shop"] = hc.has_tile_shop(outline_row)
     return out

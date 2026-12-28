@@ -1408,6 +1408,16 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
         self.assertAlmostEqual(enr_strip["facts"]["eave_m"], 6.7, places=1)
         self.assertEqual(hp.estimate_floors(enr_strip), 1)
 
+        #    The other way round, an edge measured on an awning (3.6 m under a flat roof of 5.8 m) goes up to the roof,
+        #    and the eave of a pitched roof stays where it is.
+        for stats, eave in (((5.6, 5.8, 6.8), 5.8), ((5.2, 6.4, 7.6), 3.6)):
+            o_low = dict(o_strip, roof_stats=stats)
+            b_awning = make_building_from_outline(
+                42, o_low, hood="Mission", year_built=1910, era="1907-1929",
+                use="shops", units=1, storeys_assessor=1, storeys_measured=1, eave_m=3.6, width_m=7.9,
+            )
+            self.assertAlmostEqual(bh._enrich_building(b_awning, o_low)["facts"]["eave_m"], eave, places=1)
+
         # 2. Institutional/clinic parcel (`use="unknown"`, `ground="plain"`, `tile_shop=False`, `storeys_assessor=2`,
         #    `eave_m=10.1`, steep `site_relief_m=3.7`) stays 2 storeys and maps to `"lobby"` (never fake `"grocery"`).
         b_clinic = make_building_from_outline(

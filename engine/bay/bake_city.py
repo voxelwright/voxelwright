@@ -120,6 +120,16 @@ def lots(chosen, records, outlines, ground, release, model):
     return told, summary["skipped_by_id"]
 
 
+WHOLE_FROM = 400  # m2
+
+
+def told_whole(sites, told):
+    """The keys of the broad buildings that `lots` could only tell as several lots side by side. A lot has windows on a
+    whole side or on none, so a long wall that a wing touches once stayed blank. A form knows it edge by edge."""
+    area = {s["id"]: s["area"] for s in sites}
+    return {k for k, own in told.items() if len(own) > 1 and area[k] >= WHOLE_FROM}
+
+
 _shared = None
 
 
@@ -203,6 +213,10 @@ def main():
     say(len(chosen), "to build,", len(plain), "of them plain lots at first sight")
     told, why = lots(plain, records, rows, ground, release, bt.load_priors_model(args.priors) if args.priors else None)
     say(len(told), "are plain lots. The others by reason:", dict(Counter(why.values())))
+
+    whole = told_whole(plain, told)
+    told = {k: own for k, own in told.items() if k not in whole}
+    say(len(whole), "of them were cut into wings and are told as one building")
 
     rest = [s for s in chosen if s["id"] not in told]
     facts = {k: facts_of(b) for k, b in records.items()}
