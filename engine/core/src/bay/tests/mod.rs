@@ -5699,6 +5699,22 @@ fn a_species_match_cannot_use_yard_spillover_to_support_a_measured_stem() {
     }
 }
 
+/// The survey gave a palm in a car park the height of the crane over it (177 m), and it was drawn (#2580). What stands
+/// alone over the street is measured again; a wood's tall trees are what they are, up to what a tree reaches.
+#[test]
+fn no_tree_stands_as_high_as_a_tower() {
+    let tall = |bytes: &[u8]| read(bytes).unwrap().trunks.iter().map(|t| t[2] - 100).collect::<Vec<_>>();
+    let palm = 5 | (20 << 8) | TRUNK_PALM | TRUNK_SPECIES_KNOWN;
+    let lone = tall(&palm_test_pack(&[[102, 102, 100 + 1774, palm], [302, 302, 100 + 620, 2 | (25 << 8)]], 0));
+    assert_eq!(lone.len(), 2, "both trees are still there");
+    assert!((140..180).contains(&lone[0]) && (110..150).contains(&lone[1]), "a palm and a street tree of {lone:?}");
+    let common = [[102, 102, 100 + 210, palm], [302, 302, 100 + 260, 2 | (25 << 8)]];
+    assert_eq!(tall(&palm_test_pack(&common, 0)), [210, 260], "a height a tree can have is left");
+    let wood = |high: i32| (0..49).map(|k| [52 + k % 7 * 50, 52 + k / 7 * 50, 100 + high, 2 | (25 << 8)]).collect::<Vec<_>>();
+    assert!(tall(&palm_test_pack(&wood(480), 0)).iter().all(|&h| h == 480), "a wood of blue gums");
+    assert!(tall(&palm_test_pack(&wood(1470), 0)).iter().all(|&h| (420..460).contains(&h)), "no wood is 147 m high");
+}
+
 #[test]
 fn a_planted_yard_tree_survives_without_seeding_other_yard_returns() {
     let tr = [

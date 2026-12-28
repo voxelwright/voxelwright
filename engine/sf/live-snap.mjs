@@ -200,8 +200,14 @@ async function captureShots(page, shots, { outDir, defaultHour = 11, defaultRain
       e.taa?.reset?.()
       e.gi?.reset?.()
       e.restir?.reset?.()
-      for (let k = 0; k < frames; k++) {
-        await new Promise((r) => requestAnimationFrame(() => r()))
+      const pass = async (n) => { for (let k = 0; k < n; k++) await new Promise((r) => requestAnimationFrame(() => r())) }
+      await pass(frames)
+      // At full size a distant tower asks for finer faces than the small picture did: they come now, and dissolve in over
+      // a quarter of a second (far.ts). Taken before that, a skyline is full of holes.
+      const by = performance.now() + 20_000
+      for (let still = 0; e.far && still < 30 && performance.now() < by; still++) {
+        await pass(1)
+        if (!e.far.whole || e.far.stats.coming !== 0) still = -1
       }
     }, { frames: target.settleFrames, fov: target.fov })
 

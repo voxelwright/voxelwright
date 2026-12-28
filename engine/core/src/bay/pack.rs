@@ -2631,6 +2631,7 @@ pub(super) fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
     booms::lower_booms(&mut top, &p.class, tw, p.tstep, margin, |i, j| p.ground(p.tx0 + i * p.tstep, p.tz0 + j * p.tstep));
     p.top = top;
     despike_roofs(&mut p.top, &p.class, tw, p.tstep);
+    trees::believe_heights(&mut p);
     clean_canopy(&mut p, raw_class);
     if p.tstep > 0 {
         for i in 0..p.trunks.len() {
