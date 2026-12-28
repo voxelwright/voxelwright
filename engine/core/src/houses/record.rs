@@ -1135,6 +1135,23 @@ impl Site {
     fn general_conservative_reach(&self) -> ([i32; 3], [i32; 3]) {
         use super::towers::{Crown, Ground};
 
+        // (`general::Plan::wall_alone`: nothing stands on it or out of it, and great cells show it at most one of them thick.)
+        if let Some(form) = self.form.as_ref().filter(|f| super::general::is_wall(&f.rings[0])) {
+            let (mut lo, mut hi) = ([0, 0, -40], [i32::from(self.width), i32::MIN, i32::from(self.depth)]);
+            for v in &form.volumes {
+                let (from, to) = form.rings[usize::from(v.ring)].bounds();
+                let over = (66 - i32::from((to[0] - from[0]).min(to[1] - from[1]))).max(2);
+                for (i, axis) in [0, 2].into_iter().enumerate() {
+                    lo[axis] = lo[axis].min(i32::from(from[i]) - over);
+                    hi[axis] = hi[axis].max(i32::from(to[i]) + over);
+                }
+                hi[1] = hi[1].max(i32::from(v.top) * 4 + 8);
+            }
+            let low = form.rings[0].edges().iter().map(|e| e.ground[0]).fold(f32::INFINITY, f32::min).floor() as i32;
+            lo[1] = low - 84;
+            return (lo, hi);
+        }
+
         let default_look = super::Look::default();
         let look = self.form.as_ref().map_or(&default_look, |f| &f.look);
         let d = super::towers::design(self, look);
