@@ -1935,7 +1935,6 @@ pub(crate) fn with_house_sector(id: u32, f: &mut dyn FnMut(&House, bool)) -> boo
 }
 
 /// Computes pane coats for one column of an already-borrowed `House` (matching `landmarks::coats`).
-#[inline]
 pub(crate) fn house_coats_for(house: &House, general: bool, (u, w): (f32, f32), axis: [f32; 2], s_m: f32, up: f32) -> [u16; 64] {
     let mut out = [0; 64];
     if !general || house.glass == 0 {

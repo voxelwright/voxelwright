@@ -830,32 +830,14 @@ fn encode_fine_inner(
     })
 }
 
-#[inline]
 fn pack_quarter_block(q: &[Kind; 64], bbuf: &mut [u32; 273]) -> usize {
     let (mut m0, mut m1) = (0u32, 0u32);
     let mut pn = 0usize;
     let mut first = 0 as Kind;
     let mut one = true;
-    for (c, &k) in q[..32].iter().enumerate() {
+    for (c, &k) in q.iter().enumerate() {
         if k != 0 {
-            m0 |= 1u32 << c;
-            if pn == 0 {
-                first = k;
-            } else if k != first {
-                one = false;
-            }
-            let dst = 3 + (pn >> 1);
-            if pn & 1 == 0 {
-                bbuf[dst] = k as u32;
-            } else {
-                bbuf[dst] |= (k as u32) << 16;
-            }
-            pn += 1;
-        }
-    }
-    for (c, &k) in q[32..64].iter().enumerate() {
-        if k != 0 {
-            m1 |= 1u32 << c;
+            if c < 32 { m0 |= 1u32 << c; } else { m1 |= 1u32 << (c - 32); }
             if pn == 0 {
                 first = k;
             } else if k != first {
@@ -881,7 +863,6 @@ fn pack_quarter_block(q: &[Kind; 64], bbuf: &mut [u32; 273]) -> usize {
     }
 }
 
-#[inline]
 fn pack_block_coarse(block: &[Kind; 512], bbuf: &mut [u32; 273], present: &mut [Kind; 512]) -> usize {
     debug_assert!(alike_in_twos(block));
     let (mut m0, mut m1) = (0u32, 0u32);
@@ -954,7 +935,6 @@ pub(crate) fn pack_block(block: &[Kind; 512], bbuf: &mut [u32; 273], present: &m
 }
 
 /// Whether every two cells each way of a block are alike: it is then written 4 a side.
-#[inline]
 fn alike_in_twos(block: &[Kind; 512]) -> bool {
     for y in 0..4 {
         let base = y * 128;

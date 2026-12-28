@@ -2027,7 +2027,6 @@ impl TrunkEraseCache {
         Self { slots: [(0, 0, 0); 64] }
     }
 
-    #[inline]
     fn get_or_insert(&mut self, tx: i32, tz: i32, compute: impl FnOnce() -> bool) -> bool {
         let slot = ((tx.wrapping_mul(73856093) ^ tz.wrapping_mul(19349663)) as usize) & 63;
         let e = self.slots[slot];
@@ -2108,7 +2107,6 @@ impl SectorHeroGrid {
         Self { heroes, starts, entries }
     }
 
-    #[inline]
     pub(super) fn at_col(&self, cx: usize, cz: usize, x: i32, z: i32, size: i32) -> ([Option<(Hero, f32, f32)>; 2], u8) {
         if self.heroes.is_empty() {
             return ([None, None], 0);

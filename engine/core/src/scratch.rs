@@ -1408,17 +1408,25 @@ impl Scratch {
                 self.fine_q.reserve_exact(need_alloc);
                 self.words_q.reserve_exact(need_alloc);
             }
-            for (idx, &(cell, ref q)) in incoming.iter().enumerate() {
-                let (kind, bwords) = self.q_evals[idx];
-                let iu = cell as usize;
-                self.cells[iu] = kind;
-                self.glass_tints.clear_cell(iu);
-                if kind & FINE == 0 {
-                    if let Some(old) = self.fine_of.remove(&cell) {
-                        self.recycle_slot(old);
-                    }
-                    continue;
+        } else {
+            let need_alloc = need_new.saturating_sub(self.spare.len());
+            if self.fine.capacity() < self.fine.len() + need_alloc {
+                self.fine.reserve_exact(need_alloc);
+                self.words.reserve_exact(need_alloc);
+            }
+        }
+        for (idx, &(cell, ref q)) in incoming.iter().enumerate() {
+            let (kind, bwords) = self.q_evals[idx];
+            let iu = cell as usize;
+            self.cells[iu] = kind;
+            self.glass_tints.clear_cell(iu);
+            if kind & FINE == 0 {
+                if let Some(old) = self.fine_of.remove(&cell) {
+                    self.recycle_slot(old);
                 }
+                continue;
+            }
+            let new_slot = if self.quarter_compact {
                 let qslot = match self.spare_q.pop() {
                     Some(s) => {
                         self.fine_q[s as usize] = *q;
@@ -1431,29 +1439,10 @@ impl Scratch {
                         self.fine_q.len() as u32 - 1
                     }
                 };
-                if let Some(old) = self.fine_of.insert(cell, qslot | QUARTER_SLOT_BIT) {
-                    self.recycle_slot(old);
-                }
-            }
-        } else {
-            let need_alloc = need_new.saturating_sub(self.spare.len());
-            if self.fine.capacity() < self.fine.len() + need_alloc {
-                self.fine.reserve_exact(need_alloc);
-                self.words.reserve_exact(need_alloc);
-            }
-            for (idx, &(cell, ref q)) in incoming.iter().enumerate() {
-                let (kind, bwords) = self.q_evals[idx];
-                let iu = cell as usize;
-                self.cells[iu] = kind;
-                self.glass_tints.clear_cell(iu);
-                if kind & FINE == 0 {
-                    if let Some(old) = self.fine_of.remove(&cell) {
-                        self.recycle_slot(old);
-                    }
-                    continue;
-                }
+                qslot | QUARTER_SLOT_BIT
+            } else {
                 let tagged = bwords | COARSE_BLOCK_BIT;
-                let slot = match self.spare.pop() {
+                match self.spare.pop() {
                     Some(slot) => {
                         expand_quarter_block_into(q, &mut self.fine[slot as usize]);
                         self.words[slot as usize] = tagged;
@@ -1466,10 +1455,10 @@ impl Scratch {
                         self.words.push(tagged);
                         self.fine.len() as u32 - 1
                     }
-                };
-                if let Some(old) = self.fine_of.insert(cell, slot) {
-                    self.recycle_slot(old);
                 }
+            };
+            if let Some(old) = self.fine_of.insert(cell, new_slot) {
+                self.recycle_slot(old);
             }
         }
         true

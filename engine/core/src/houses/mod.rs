@@ -524,7 +524,6 @@ impl House {
 
     /// Every solid that holds something over (a, o) between the heights `y`, in painting order: its kind, its flags and its
     /// lower and upper side. Returns `(ring_id, ring_deep)` for the last evaluated ring so callers can reuse `in_lot`.
-    #[inline]
     fn each(&self, some: &[u16], (a, o): (f32, f32), y: [f32; 2], bit: u8, whole: bool, mut take: impl FnMut(Kind, u8, f32, f32)) -> (u16, f32) {
         let mut ring = (u16::MAX, 0.0f32);
         for &i in some {
@@ -625,7 +624,6 @@ impl House {
 
     /// Returns the tight `[a_lo, a_hi, o_lo, o_hi]` box of all `FINE` places at `bit` overlapping the sector box,
     /// or `None` when no `FINE` place overlaps it.
-    #[inline]
     pub fn fine_bounds_in_box(&self, a: [f32; 2], y: [f32; 2], o: [f32; 2], bit: u8) -> Option<[f32; 4]> {
         if self.fine_bits & bit == 0
             || (self.hi[1] as f32) < y[0] || (self.lo[1] as f32) > y[1]
@@ -654,7 +652,6 @@ impl House {
 
     /// Same as `column`, using a pre-filtered sector place list when available (`Some(list)`), and returning `in_lot(u, w)`
     /// while reusing any outline `Ring::deep` already evaluated during `each`.
-    #[inline]
     pub fn column_with_places(
         &self,
         places: Option<&[u16]>,
@@ -731,32 +728,7 @@ impl House {
 
     /// What it makes of the cells `rows` of a column, `mid` the middle of cell 0 over its foot in metres, `s` their size.
     pub fn column(&self, (u, w): (f32, f32), mid: f32, s: f32, rows: std::ops::Range<usize>, out: &mut [Kind; 64]) {
-        let (a, o) = self.at(u, w);
-        let (mid, s) = (mid * Q, s * Q);
-        let span = [mid + (rows.start as f32 - 1.0) * s, mid + (rows.end as f32 + 1.0) * s];
-        if span[1] < self.lo[1] as f32 || span[0] > self.hi[1] as f32 {
-            return;
-        }
-        let bit = level(s);
-        let some = self.over(a, o);
-        if some.is_empty() {
-            return;
-        }
-        let mut any_written = false;
-        self.each(some, (a, o), span, bit, bit == NEAREST, |kind, _, lo, hi| {
-            let (from, to) = (row(lo, mid, s).max(rows.start as i32), row(hi, mid, s).min(rows.end.min(64) as i32));
-            if from < to && let Some(cells) = out.get_mut(from as usize..to as usize) {
-                cells.fill(kind);
-                any_written = true;
-            }
-        });
-        if any_written && !self.skins.is_empty() {
-            for i in rows {
-                if let Some(k) = out.get_mut(i).filter(|k| **k != 0) {
-                    *k = self.worn(*k, a, mid + i as f32 * s, o);
-                }
-            }
-        }
+        self.column_with_places(None, (u, w), mid, s, level(s * Q), rows, out);
     }
 
     /// What of a 10 cm cell is light built, or 0: its middle is `mid` over the foot, in metres.
@@ -805,7 +777,6 @@ impl House {
     }
 
     /// Transforms the 16 quarter subcolumns into `place`'s local frame and returns `(local_mask, la_min, la_max, lo_min, lo_max)`.
-    #[inline]
     fn place_subcolumns(
         &self,
         place: &Place,
@@ -902,7 +873,6 @@ impl House {
         }
     }
 
-    #[inline]
     fn box_hit_mask(la_arr: &[f32; 16], lo_arr: &[f32; 16], local_mask: u16, a0: f32, a1: f32, o0: f32, o1: f32) -> u16 {
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
         {
@@ -1062,15 +1032,7 @@ impl House {
                     if y0 >= y1 || la_max < a0 || la_min >= a1 || lo_max < o0 || lo_min >= o1 {
                         continue;
                     }
-                    let mut solid_bits = 0u64;
-                    for floor in floors.clone() {
-                        let f_foot = p_foot + floor as f32 * rise;
-                        let (from, to) = (row(y0 + f_foot, mid, fine).max(0), row(y1 + f_foot, mid, fine).min(256));
-                        if from < to {
-                            let (first, last) = (from as u32 / 4, (to as u32 - 1) / 4);
-                            solid_bits |= (u64::MAX >> (63 - (last - first))) << first;
-                        }
-                    }
+                    let solid_bits = floor_told_bits(y0, y1, p_foot, rise, floors.clone(), mid, fine);
                     if (solid_bits & !told) == 0 {
                         continue;
                     }
@@ -1096,14 +1058,7 @@ impl House {
                             ring_valid |= 1u16 << s;
                         }
                         if let Some((y0, y1)) = solid.ringed(ring_vals[s]) {
-                            for floor in floors.clone() {
-                                let f_foot = p_foot + floor as f32 * rise;
-                                let (from, to) = (row(y0 + f_foot, mid, fine).max(0), row(y1 + f_foot, mid, fine).min(256));
-                                if from < to {
-                                    let (first, last) = (from as u32 / 4, (to as u32 - 1) / 4);
-                                    told |= (u64::MAX >> (63 - (last - first))) << first;
-                                }
-                            }
+                            told |= floor_told_bits(y0, y1, p_foot, rise, floors.clone(), mid, fine);
                         }
                     }
                 } else {
@@ -1117,14 +1072,7 @@ impl House {
                         let s = m.trailing_zeros() as usize;
                         m &= m - 1;
                         if let Some((y0, y1)) = solid.rows(la_arr[s], lo_arr[s]) {
-                            for floor in floors.clone() {
-                                let f_foot = p_foot + floor as f32 * rise;
-                                let (from, to) = (row(y0 + f_foot, mid, fine).max(0), row(y1 + f_foot, mid, fine).min(256));
-                                if from < to {
-                                    let (first, last) = (from as u32 / 4, (to as u32 - 1) / 4);
-                                    told |= (u64::MAX >> (63 - (last - first))) << first;
-                                }
-                            }
+                            told |= floor_told_bits(y0, y1, p_foot, rise, floors.clone(), mid, fine);
                         }
                     }
                 }
@@ -1519,6 +1467,19 @@ pub(crate) fn fits_single_home(site: &Site) -> bool {
 }
 
 /// The house a record tells, dispatched by its [`HouseStyle`].
+fn floor_told_bits(y0: f32, y1: f32, p_foot: f32, rise: f32, floors: std::ops::Range<i32>, mid: f32, fine: f32) -> u64 {
+    let mut bits = 0u64;
+    for floor in floors {
+        let f_foot = p_foot + floor as f32 * rise;
+        let (from, to) = (row(y0 + f_foot, mid, fine).max(0), row(y1 + f_foot, mid, fine).min(256));
+        if from < to {
+            let (first, last) = (from as u32 / 4, (to as u32 - 1) / 4);
+            bits |= (u64::MAX >> (63 - (last - first))) << first;
+        }
+    }
+    bits
+}
+
 pub fn make(site: &Site) -> House {
     if site.form.is_some() {
         return general::house(site);
