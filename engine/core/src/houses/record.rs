@@ -1085,6 +1085,9 @@ impl Site {
         if let Some(ring) = self.form.as_ref().and_then(|f| f.rings.first()) {
             return ring.deep(a, o) >= 0.0;
         }
+        if self.uses_general_plan() {
+            return a >= 0.0 && o >= 0.0 && a <= f32::from(self.width) && o <= f32::from(self.depth);
+        }
         a >= 0.0 && o >= 0.0 && a < f32::from(self.width) && o < f32::from(self.depth)
     }
 
