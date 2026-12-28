@@ -351,6 +351,8 @@ export interface Marcher {
   wallField(planes: Float32Array<ArrayBuffer>): void
   /** Far outer wall planes for the facades of levels 1..5 round the eye (wall-surface.ts, #2580). */
   farWallField(planes: Float32Array<ArrayBuffer>): void
+  /** Nearby elevated bridge spans round the eye for straight deck lines and barriers (bridge-surface.ts, #2839). */
+  bridgeField?(data: Float32Array<ArrayBuffer>): void
   /** Where the far model (far.ts) takes over from the cells. */
   farCover(corner: readonly [number, number], size: number, reach: number, held: Uint32Array<ArrayBuffer>, wedge?: readonly number[] | null, keep?: readonly number[] | null, edits?: readonly (readonly number[])[]): void
   /** Rebuilds the marcher's shaders while the page runs (#264, workshop). `change` is given the shading's text;

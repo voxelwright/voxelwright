@@ -548,6 +548,25 @@ pub fn bridges() -> i32 {
     n
 }
 
+thread_local! {
+    static BRIDGE_FIELD: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Bridge segments within 512 m of `(x, z)`, binned on a 16 m grid for analytic deck paint & barriers (#2839).
+/// Borrowed through the next call.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_bridge_field(x: i32, z: i32) -> *const f32 {
+    BRIDGE_FIELD.with_borrow_mut(|out| {
+        STATE.with(|st| state_with_ref(&st.bridges, |b| b.pack_field(x, z, out)));
+        out.as_ptr()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_bridge_field_words() -> usize {
+    BRIDGE_FIELD.with_borrow(Vec::len)
+}
+
 /// Elevated bridge deck top cell (`top_g + 1`, matching `feet_at`) at `(x, z)` for OSM `layer`, or `i32::MIN`.
 /// Falls back to hero suspension bridge decks (Golden Gate Bridge, Bay Bridge) for `layer >= 1` so traffic rides on
 /// the roadway deck instead of dropping onto the shore or water beneath (#228, #249).

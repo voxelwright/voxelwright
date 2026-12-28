@@ -6,6 +6,7 @@ import { marchTraceCoreWgsl, SASH_GAP_WGSL, VEIL_KIND, VEIL_KIND_MASK } from './
 import { ROAD_SURFACE, roadCutWgsl } from '../road-surface.ts'
 import { HOUSE_SURFACE } from '../house-surface.ts'
 import { WALL_SURFACE, FAR_WALL_SURFACE, UPPER_WINDOW_WALL_PLANE_WGSL } from '../wall-surface.ts'
+import { BRIDGE_MAY_BE, BRIDGE_SURFACE } from '../bridge-surface.ts'
 import { SPAN_LINE, SPAN_DECK } from '../march/span.ts'
 import { WINDOW_UNLIT_CI } from '../upper-window.ts'
 import { RING_WGSL } from '../march-shade/common.ts'
@@ -451,7 +452,7 @@ fn visWVal(t: f32, rd: vec3f) -> f32 {
   return clamp(1.0 / max(depthT * dot(rd, g.forward), 1.0), 0.0, 1.0);
 }
 
-${world.options.surveyedWalls ? roadCutWgsl(Boolean(world.options.bricks)) + ROAD_SURFACE + WALL_SURFACE + FAR_WALL_SURFACE + (world.options.bricks ? HOUSE_SURFACE : '') + UPPER_WINDOW_WALL_PLANE_WGSL + SPAN_LINE + SPAN_DECK + `
+${world.options.surveyedWalls ? roadCutWgsl(Boolean(world.options.bricks)) + ROAD_SURFACE + WALL_SURFACE + FAR_WALL_SURFACE + BRIDGE_MAY_BE + BRIDGE_SURFACE + (world.options.bricks ? HOUSE_SURFACE : '') + UPPER_WINDOW_WALL_PLANE_WGSL + SPAN_LINE + SPAN_DECK + `
 // The flat fill (cs_vis_flat) goes by how far off a cell's own flat top is, so what it goes by keeps a bridge's steps as
 // they are met (and a step is no wall to smooth).
 var<private> deckAsMet: bool = false;
@@ -561,7 +562,30 @@ fn ringTurn(c: vec3i, L: u32, faceN: vec3f) -> f32 {
       doStore = false;
       flatStored = false;
     }
-    if (FAR_WALLS && level >= 1u && level <= 5u && deck.y == 0.0 && hit.y == 0.0 && (g.flags & 16u) == 0u
+    if (FAR_WALLS && doStore && deck.y == 0.0 && hit.y == 0.0 && visY == -1.0 && (g.flags & 16u) == 0u
+        && bridgeMayBe(cell, level, kind, face)) {
+      if (FAR_LATER) {
+        let c = vec3u(cell - g.level[level].cells);
+        let size = vec3u(g.level[level].boxSize);
+        let atIdx = c.x + size.x * (c.y + size.y * c.z);
+        farAsk = vec2u(atIdx | select(0u, 0x80000000u, level == 0u), select(1u + (level - 1u) * 6u + (face - 1u), face, level == 0u));
+        doStore = false;
+      } else {
+        let br = bridgeHit(rd, t, cell, level, kind, face);
+        if (br.over > 0.0 && farGoes > 0u) {
+          farOver = br.over;
+          doStore = false;
+          flatStored = false;
+        } else if (br.hit) {
+          hit = vec3f(br.t, br.packed, 0.0);
+          bits = br.bits;
+          ofCell = br.cell;
+          ofKind = br.kind;
+          side = br.face;
+        }
+      }
+    }
+    if (FAR_WALLS && doStore && level >= 1u && level <= 5u && deck.y == 0.0 && hit.y == 0.0 && (g.flags & 16u) == 0u
         && (kind & 80u) == 0u && face != 0u && !(face == 3u && rd.y >= -0.01) && ((stuff >= 7u && stuff <= 12u) || stuff == 14u)) {
       if (FAR_LATER) {
         let c = vec3u(cell - g.level[level].cells);
@@ -905,13 +929,15 @@ fn farPut(px: vec2u, coarse: bool) {
 fn cs_vis_walls(@builtin(global_invocation_id) gid: vec3u) {
   let idx = gid.y * (EDGE_WG_X * 64u) + gid.x;
   if (idx >= laterRO.count || idx * 2u + 1u >= arrayLength(&laterRO.list)) { return; }
-  let at = laterRO.list[idx * 2u];
+  let atRaw = laterRO.list[idx * 2u];
   let told = laterRO.list[idx * 2u + 1u];
   let px = vec2u(told & 8191u, (told >> 13u) & 8191u);
   let coarse = (told >> 31u) != 0u;
   let code = ((told >> 26u) & 31u) - 1u;
-  let level = 1u + code / 6u;
-  let face = 1u + code % 6u;
+  let isL0 = (atRaw & 0x80000000u) != 0u;
+  let at = atRaw & 0x7fffffffu;
+  let level = select(1u + code / 6u, 0u, isL0);
+  let face = select(1u + code % 6u, code + 1u, isL0);
   let lv = g.level[level];
   let size = vec3u(lv.boxSize);
   let local = vec3i(vec3u(at % size.x, (at / size.x) % size.y, at / (size.x * size.y)));

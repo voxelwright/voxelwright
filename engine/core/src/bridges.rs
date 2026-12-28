@@ -14,6 +14,18 @@ const BRIDGE_MAGIC: i32 = 0x4744_5242; // 'BRDG'
 const BRIDGE_VERSION: i32 = 1;
 /// Spatial bucket size: 256 cells = 25.6 m.
 const BUCKET_SHIFT: i32 = 8;
+/// Half-width (cells, 512 m) of the GPU bridge deck field centred on the eye (#2839).
+pub const BRIDGE_REACH: i32 = 5120;
+/// Bin size (cells, 16 m) of the GPU bridge deck spatial grid.
+pub const BRIDGE_BIN: i32 = 160;
+/// Grid side in bins (64 x 16 m = 1024 m across).
+pub const BRIDGE_SIDE: usize = 64;
+/// Floats per packed bridge segment record.
+pub const BRIDGE_SEG: usize = 16;
+/// Bin list stride (at most 63 segments per 16 m bin).
+pub const BRIDGE_SLOTS: usize = 64;
+/// Maximum float words in one packed bridge deck field (128 KiB).
+pub const BRIDGE_CAPACITY: usize = 32768;
 const MAX_SPANS: usize = (1 << 16) - 1;
 const MAX_VERTS_PER_SPAN: usize = 4096;
 const MAX_TOTAL_VERTS: usize = 500_000;
@@ -951,6 +963,197 @@ impl Bridges {
     /// `deck_y_for_layer`'s answer with how many layers off the hint the deck it found is (0: the road's own).
     pub fn deck_for_layer(&self, x: i32, z: i32, layer_hint: i32) -> Option<(i32, i32)> {
         self.eval_point(x as f32 + 0.5, z as f32 + 0.5, 1).deck_for_layer(layer_hint)
+    }
+
+    /// Pack all bridge segments within `BRIDGE_REACH` (512 m) of `(x, z)` into a flat `f32` storage buffer
+    /// with a `BRIDGE_SIDE x BRIDGE_SIDE` coarse spatial grid (2 words/bin: list descriptor + packed Y bounds)
+    /// so the GPU visibility pass draws straight lane lines, edge lines, and Jersey barriers at any bearing (#2839).
+    pub fn pack_field(&self, x: i32, z: i32, out: &mut Vec<f32>) {
+        out.clear();
+        if self.bw <= 0 || self.bh <= 0 || self.spans.is_empty() {
+            out.resize(4, 0.0);
+            return;
+        }
+        let cx = x - BRIDGE_REACH;
+        let cz = z - BRIDGE_REACH;
+        let span_w = (BRIDGE_SIDE as i32) * BRIDGE_BIN;
+        let x1 = cx + span_w;
+        let z1 = cz + span_w;
+        let bx0 = (cx >> BUCKET_SHIFT).max(self.bx0);
+        let bx1 = (x1 >> BUCKET_SHIFT).min(self.bx0 + self.bw - 1);
+        let bz0 = (cz >> BUCKET_SHIFT).max(self.bz0);
+        let bz1 = (z1 >> BUCKET_SHIFT).min(self.bz0 + self.bh - 1);
+        if bx0 > bx1 || bz0 > bz1 {
+            out.resize(4, 0.0);
+            return;
+        }
+        let mut s_ids = Vec::new();
+        for bz in bz0..=bz1 {
+            let row = ((bz - self.bz0) * self.bw) as usize;
+            for bx in bx0..=bx1 {
+                let idx = row + (bx - self.bx0) as usize;
+                let slo = self.seg_offsets[idx] as usize;
+                let shi = self.seg_offsets[idx + 1] as usize;
+                if slo < shi {
+                    s_ids.extend_from_slice(&self.seg_ids[slo..shi]);
+                }
+            }
+        }
+        if s_ids.is_empty() {
+            out.resize(4, 0.0);
+            return;
+        }
+        s_ids.sort_unstable();
+        s_ids.dedup();
+
+        const HEAD: usize = 4;
+        const CELLS: usize = BRIDGE_SIDE * BRIDGE_SIDE;
+        const GRID_WORDS: usize = CELLS * 2;
+        let max_bin = (BRIDGE_SLOTS - 1) as u16;
+        let mut counts = vec![0u16; CELLS];
+        let mut min_ys = vec![i32::MAX; CELLS];
+        let mut max_ys = vec![i32::MIN; CELLS];
+        let mut pairs: Vec<(u16, u16)> = Vec::new();
+        let mut kept: Vec<[f32; BRIDGE_SEG]> = Vec::new();
+        let mut words = HEAD + GRID_WORDS;
+        let fcx = cx as f32;
+        let fcz = cz as f32;
+        let fspan = span_w as f32;
+        let inv_bin = 1.0 / (BRIDGE_BIN as f32);
+
+        let ext_code = |ext: f32| -> u32 {
+            if ext > 1.0 { 2 } else if ext > 0.01 { 1 } else { 0 }
+        };
+
+        for packed in s_ids {
+            let spi = (packed >> 12) as usize;
+            let si = (packed & 0xfff) as usize;
+            let Some(e) = self.eval_of(spi, si) else { continue };
+            let ax = e.ax - fcx;
+            let az = e.az - fcz;
+            let bx = e.bx - fcx;
+            let bz = e.bz - fcz;
+            let inv_len = 1.0 / e.len;
+            let ux = (bx - ax) * inv_len;
+            let uz = (bz - az) * inv_len;
+            let aex = ax - ux * e.ext_start;
+            let aez = az - uz * e.ext_start;
+            let bex = bx + ux * e.ext_end;
+            let bez = bz + uz * e.ext_end;
+            let c0x = aex + e.nx * e.hl_a;
+            let c0z = aez + e.nz * e.hl_a;
+            let c1x = aex - e.nx * e.hr_a;
+            let c1z = aez - e.nz * e.hr_a;
+            let c2x = bex + e.nx * e.hl_b;
+            let c2z = bez + e.nz * e.hl_b;
+            let c3x = bex - e.nx * e.hr_b;
+            let c3z = bez - e.nz * e.hr_b;
+            let pad = 24.0f32;
+            let min_x = c0x.min(c1x).min(c2x).min(c3x) - pad;
+            let max_x = c0x.max(c1x).max(c2x).max(c3x) + pad;
+            let min_z = c0z.min(c1z).min(c2z).min(c3z) - pad;
+            let max_z = c0z.max(c1z).max(c2z).max(c3z) + pad;
+            if max_x < 0.0 || min_x >= fspan || max_z < 0.0 || min_z >= fspan {
+                continue;
+            }
+            let gx0 = (min_x * inv_bin).floor().max(0.0) as usize;
+            let gx1 = (max_x * inv_bin).floor().min((BRIDGE_SIDE - 1) as f32) as usize;
+            let gz0 = (min_z * inv_bin).floor().max(0.0) as usize;
+            let gz1 = (max_z * inv_bin).floor().min((BRIDGE_SIDE - 1) as f32) as usize;
+            let mut uses = 0usize;
+            for gz in gz0..=gz1 {
+                let row = gz * BRIDGE_SIDE;
+                for gx in gx0..=gx1 {
+                    if counts[row + gx] < max_bin {
+                        uses += 1;
+                    }
+                }
+            }
+            if uses == 0 {
+                continue;
+            }
+            if words + uses + BRIDGE_SEG > BRIDGE_CAPACITY || kept.len() >= u16::MAX as usize {
+                break;
+            }
+            let ya = e.y4_a * 0.25 + 1.0;
+            let yb = e.y4_b * 0.25 + 1.0;
+            let seg_min_y = (ya.min(yb).floor() as i32) - e.thick - 4;
+            let seg_max_y = (ya.max(yb).ceil() as i32) + 12;
+            let id = kept.len() as u16;
+            for gz in gz0..=gz1 {
+                let row = gz * BRIDGE_SIDE;
+                for gx in gx0..=gx1 {
+                    let k = row + gx;
+                    if counts[k] < max_bin {
+                        counts[k] += 1;
+                        if seg_min_y < min_ys[k] {
+                            min_ys[k] = seg_min_y;
+                        }
+                        if seg_max_y > max_ys[k] {
+                            max_ys[k] = seg_max_y;
+                        }
+                        pairs.push((k as u16, id));
+                        words += 1;
+                    }
+                }
+            }
+            let lanes = (((e.flags >> 6) & 7) as u32).max(1);
+            let flags_bits = u32::from((e.flags & FLAG_MOTORWAY) != 0)
+                | (u32::from((e.flags & FLAG_BARRIER_L) != 0) << 1)
+                | (u32::from((e.flags & FLAG_BARRIER_R) != 0) << 2)
+                | (u32::from((e.flags & FLAG_TWO_WAY) != 0) << 3)
+                | (u32::from((e.flags & FLAG_AGAINST) != 0) << 4)
+                | (ext_code(e.ext_start) << 5)
+                | (ext_code(e.ext_end) << 7)
+                | ((lanes & 7) << 9)
+                | ((u32::from(e.vf_a) & 7) << 12)
+                | ((u32::from(e.vf_b) & 7) << 15)
+                | (((e.thick.clamp(4, 40)) as u32 & 63) << 18);
+            kept.push([
+                ax, az, bx, bz,
+                e.ta_x, e.ta_z, e.tb_x, e.tb_z,
+                ya, yb,
+                e.hl_a, e.hr_a, e.hl_b, e.hr_b,
+                e.arc_a,
+                flags_bits as f32,
+            ]);
+            words += BRIDGE_SEG;
+        }
+
+        if kept.is_empty() {
+            out.resize(4, 0.0);
+            return;
+        }
+        let first_seg = words - kept.len() * BRIDGE_SEG;
+        out.resize(words, 0.0);
+        out[0] = fcx;
+        out[1] = fcz;
+        out[2] = BRIDGE_SIDE as f32;
+        out[3] = first_seg as f32;
+
+        let mut offsets = vec![0u32; CELLS];
+        let mut at = HEAD + GRID_WORDS;
+        for k in 0..CELLS {
+            let c = usize::from(counts[k]);
+            if c > 0 {
+                out[HEAD + k * 2] = (at * BRIDGE_SLOTS + c) as f32;
+                let lo = (min_ys[k].div_euclid(2) + 512).clamp(0, 4095) as u32;
+                let hi = (max_ys[k].div_euclid(2) + 1 + 512).clamp(0, 4095) as u32;
+                out[HEAD + k * 2 + 1] = (lo | (hi << 12)) as f32;
+                offsets[k] = at as u32;
+                at += c;
+            }
+        }
+        for &(bin, id) in &pairs {
+            let dst = offsets[usize::from(bin)] as usize;
+            out[dst] = f32::from(id);
+            offsets[usize::from(bin)] = (dst + 1) as u32;
+        }
+        let mut sw = first_seg;
+        for rec in &kept {
+            out[sw..sw + BRIDGE_SEG].copy_from_slice(rec);
+            sw += BRIDGE_SEG;
+        }
     }
 }
 
@@ -2189,5 +2392,57 @@ mod tests {
         let cb_cap = br.eval_point(450.5, 225.5, 1);
         assert_eq!(material(kind_at(&cb_cap, 100, 220, 1)), CONCRETE, "asymmetric inward bent cap solid beneath soffit");
         assert_eq!(kind_at(&cb_cap, 100, 244, 1), 0, "bent cap never pokes above driving deck");
+    }
+
+    #[test]
+    fn pack_field_bins_angled_and_stacked_decks_within_capacity() {
+        let mut out = Vec::new();
+        Bridges::default().pack_field(0, 0, &mut out);
+        assert_eq!(out, vec![0.0; 4], "empty bridges emit sentinel header");
+
+        let f_lo = FLAG_MOTORWAY | FLAG_BARRIER_L | FLAG_BARRIER_R | FLAG_AGAINST | (3 << 6) | (3 << 9);
+        let f_hi = FLAG_MOTORWAY | FLAG_BARRIER_L | FLAG_BARRIER_R | FLAG_CAP_START | FLAG_CAP_END | (4 << 6) | (4 << 9);
+        let bin = make_test_bin(
+            &[
+                (f_lo, 14, &[(1000, 1000, 560, 62, 58, VFLAG_LEFT_OPEN), (1500, 1288, 600, 62, 58, 0)]),
+                (f_hi, 16, &[(1000, 1000, 960, 70, 70, 0), (1500, 1288, 960, 70, 70, VFLAG_RAMP_IN)]),
+            ],
+            &[],
+        );
+        let br = Bridges::parse(&bin).unwrap();
+        br.pack_field(1250, 1144, &mut out);
+        assert!(out.len() <= BRIDGE_CAPACITY && out.len() > 4 + BRIDGE_SIDE * BRIDGE_SIDE * 2);
+        assert_eq!(out[2], BRIDGE_SIDE as f32);
+        let cx = out[0];
+        let cz = out[1];
+        let first_seg = out[3] as usize;
+        assert_eq!((out.len() - first_seg) / BRIDGE_SEG, 2, "both stacked segments packed");
+
+        // Midpoint bin must list both segments and span both heights.
+        let gx = ((1250.0 - cx) / BRIDGE_BIN as f32).floor() as usize;
+        let gz = ((1144.0 - cz) / BRIDGE_BIN as f32).floor() as usize;
+        let bin_idx = gz * BRIDGE_SIDE + gx;
+        let list = out[4 + bin_idx * 2] as usize;
+        let count = list % BRIDGE_SLOTS;
+        assert_eq!(count, 2, "midpoint bin lists both stacked decks");
+        let yr = out[4 + bin_idx * 2 + 1] as u32;
+        let lo_y = ((yr & 4095) as i32 - 512) * 2;
+        let hi_y = ((yr >> 12) as i32 - 512) * 2;
+        assert!(lo_y <= 141 - 14 && hi_y >= 241 + 9, "bin Y range [{lo_y}, {hi_y}] covers lower soffit through upper barrier");
+
+        // Verify exact 24-bit packed flags round-trip for both records.
+        let p0 = out[first_seg + 15] as u32;
+        assert_eq!(p0 & 1, 1, "motorway");
+        assert_eq!((p0 >> 4) & 1, 1, "against");
+        assert_eq!((p0 >> 9) & 7, 3, "3 lanes");
+        assert_eq!((p0 >> 12) & 7, u32::from(VFLAG_LEFT_OPEN), "vf_a");
+        assert_eq!((p0 >> 18) & 63, 14, "thick 14");
+
+        let p1 = out[first_seg + BRIDGE_SEG + 15] as u32;
+        assert_eq!((p1 >> 5) & 3, 2, "ext_start 10.0");
+        assert_eq!((p1 >> 7) & 3, 2, "ext_end 10.0");
+        assert_eq!((p1 >> 9) & 7, 4, "4 lanes");
+        assert_eq!((p1 >> 15) & 7, u32::from(VFLAG_RAMP_IN), "vf_b");
+        assert_eq!((p1 >> 18) & 63, 16, "thick 16");
     }
 }
