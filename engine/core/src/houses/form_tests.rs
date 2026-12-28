@@ -159,3 +159,54 @@ fn a_ground_floor_behind_posts_tells_the_page_of_its_glass() {
     let back = h.faces.iter().filter(|f| f.n[1] < -0.99 && f.from[1] > 80.0 && f.from[1] < 140.0 && f.y[0] < 40.0).count();
     assert!(back > 2, "{back} of its fronts are known");
 }
+
+/// Glass took the sky and the houses across the street from the cells round it, and on a wall at an angle the picture in it
+/// came out in waves. Every pane tells the wall it is in.
+#[test]
+fn every_pane_looks_the_way_its_wall_does() {
+    let mut told = 0;
+    for (style, variant, site) in all() {
+        let h = make(&site);
+        for f in h.faces.iter().filter(|f| f.y[0] >= 100.0 && f.y[1] - f.y[0] > 200.0) {
+            let way = [-f.n[1], f.n[0]];
+            for t in [0.3f32, 0.5, 0.7] {
+                let at = [0, 1].map(|k| f.from[k] + (f.to[k] - f.from[k]) * t - f.n[k] * 4.0);
+                let mut rows = [None; 64];
+                let foot = (f.y[0] / Q) + 6.0;
+                h.coats((at[0] / Q + h.origin[0], at[1] / Q + h.origin[1]), foot, 0.1, &mut rows);
+                for (_, n) in rows.into_iter().flatten() {
+                    told += 1;
+                    let off = (n[0] * way[0] + n[1] * way[1]).abs();
+                    assert!(off < 0.02, "{style:?} {variant}: a pane {off} off its wall's {:?}", f.n);
+                }
+            }
+        }
+    }
+    assert!(told > 2000, "only {told} panes were met");
+}
+
+/// The scan had a tower's upper floors 15 cm inside its lowest three, and the bay at each corner was given up for a post of
+/// 3 m, all the way up.
+#[test]
+fn a_wall_a_hair_inside_the_one_below_keeps_its_last_bay() {
+    let square = |by: i16| Ring::new(vec![outline(&[[by, by], [1691 - by, by], [1691 - by, 1691 - by], [by, 1691 - by]], &[])]).unwrap();
+    for by in 0..8 {
+        let mut site = super::tests::corner();
+        site.style = HouseStyle::GlassCurtain as u8;
+        let volumes = [(0, 600), (1, 2400)].map(|(ring, top)| Volume { ring, usage: Use::Rooms, top }).into();
+        site.form = Form::new(Look { variant: 1, ..Look::default() }, vec![square(0), square(by)], volumes).map(Into::into);
+        let h = make(&site);
+        let glass = |t: f32, y: f32| (0..12).any(|k| material(h.kind_at((t / Q + h.origin[0], (k as f32 + 0.5) * 0.1 + h.origin[1]), y, 0.1)) == GLASS);
+        for from in [0, 1691 - 80] {
+            assert!((90..110).any(|k| (from..from + 80).step_by(4).any(|t| glass(t as f32, k as f32))), "{by} in, there is no window at {from}");
+        }
+    }
+}
+
+#[test]
+fn the_pane_over_a_floor_is_never_the_colour_of_a_window() {
+    for c in 1..=241u8 {
+        let d = super::towers::darker(c);
+        assert!((1..=241).contains(&d) && (d != c || c == 15), "{c} has board of {d}");
+    }
+}

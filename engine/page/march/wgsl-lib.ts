@@ -204,6 +204,16 @@ fn glassMirror(rd: vec3f, n: vec3f) -> f32 {
   let f2 = facing * facing;
   return looks.material[11].mirror * (0.08 + 0.92 * f2 * f2 * facing);
 }
+// The same of a pane with a coat on it (#2580), which is there to throw the sun back: a sixth to a half of what falls on
+// it square, by how pale the coat is, and in the coat's own colour the more it is met square.
+fn coatMirror(rd: vec3f, n: vec3f, coat: vec3f) -> vec3f {
+  let facing = 1.0 - clamp(dot(-rd, n), 0.0, 1.0);
+  let f2 = facing * facing;
+  let glance = f2 * f2 * facing;
+  let pale = max(max(coat.r, coat.g), max(coat.b, 0.001));
+  let square = mix(0.16, 0.55, smoothstep(0.02, 0.2, pale));
+  return mix(square * mix(vec3f(1.0), coat / pale, 0.7), vec3f(1.0), glance);
+}
 // The short return faces of a stepped display pane are part of one sheet.
 // Keep them transmissive in both the visibility and shading passes.
 fn sashMirror(kind: u32, rd: vec3f, n: vec3f) -> f32 {

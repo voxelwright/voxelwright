@@ -7,6 +7,7 @@ import { ROAD_SURFACE, roadCutWgsl } from '../road-surface.ts'
 import { HOUSE_SURFACE } from '../house-surface.ts'
 import { WALL_SURFACE, UPPER_WINDOW_WALL_PLANE_WGSL } from '../wall-surface.ts'
 import { SPAN_LINE, SPAN_DECK } from '../march/span.ts'
+import { RING_WGSL } from '../march-shade/common.ts'
 
 /**
  * Generates Pass 0 — 1/4-Res Conservative Cone Beam Pre-Pass WGSL.
@@ -408,7 +409,29 @@ fn roadKind(cell: vec3i) -> u32 {
   return kindExactAt(cell - g.level[0].cells, 0u);
 }
 ` : ''}
-fn storeOpaque(dest: vec2i, rd: vec3f, cell: vec3i, level: u32, kind: u32, face: u32, t: f32, foliageMeta: f32) {
+// What a pane is coated with, 0 where it is clear.
+fn paneCoat(cell: vec3i, level: u32, kind: u32) -> u32 {
+  if (!windowGlass(kind)) { return 0u; }
+  let attr = pagedSurfaceAt(cell - g.level[level].cells, level);
+  return select(0u, attr, paneHasCoat(kind, attr));
+}
+${world.options.surveyedWalls ? RING_WGSL + `
+// A wall that looks to "n", with no shade told, as a wall's turn is packed (refinedWall).
+fn packTurn(n: vec2f) -> f32 {
+  return f32(1u + (u32(round(atan2(n.x, n.y) * ${(4096 / (2 * Math.PI)).toFixed(6)} + 4096.0)) & 4095u) + (31u << 12u) + (63u << 17u));
+}
+// Which way a wall of whole cells looks, told from which of the sixteen cells round one hold anything: packed as a wall's
+// turn, 0 where that says nothing. Worked out here for glass, whose mirror is traced and drawn by two later passes.
+fn ringTurn(c: vec3i, L: u32, faceN: vec3f) -> f32 {
+  var outward = vec2f(0.0);
+  for (var i = 0u; i < 8u; i++) {
+    let off = vec3i(RING_OFF[i].x, 0, RING_OFF[i].y);
+    outward += RING_DIR[i] * f32(i32(solidAt(c - off, L)) - i32(solidAt(c + off, L)));
+  }
+  if (length(outward) <= 3.3 || dot(outward, faceN.xz) <= 0.0) { return 0.0; }
+  return packTurn(outward);
+}
+` : ''}fn storeOpaque(dest: vec2i, rd: vec3f, cell: vec3i, level: u32, kind: u32, face: u32, t: f32, foliageMeta: f32) {
   let stuff = kind & 15u;
   var hit = vec3f(t, 0.0, 0.0);
   var side = face;
@@ -455,6 +478,21 @@ fn storeOpaque(dest: vec2i, rd: vec3f, cell: vec3i, level: u32, kind: u32, face:
     } else if (flatRefinedReq != 0u) {
       doStore = false;
       flatStored = false;
+    }
+    if (windowGlass(kind) && face != 0u && face != 3u && face != 4u) {
+      let coat = paneCoat(cell, level, kind);
+      let told = paneBearing(coat, rd);
+      if (any(told != vec3f(0.0))) { hit = vec3f(hit.x, packTurn(told.xz), 0.0); bits = wallBits(hit.y); }
+      else if (level > 0u && level <= 5u && hit.y == 0.0) {
+        let turn = ringTurn(cell - g.level[level].cells, level, unpackFace(face));
+        if (turn > 0.0) { hit = vec3f(t, turn, 0.0); bits = wallBits(turn); }
+      }
+      if (coat != 0u) { bits |= COATED; }
+    } else if (hit.y == 0.0 && level > 0u && level <= 5u && face != 0u && face != 3u && face != 4u && deck.y == 0.0
+        && (stuff == 8u || stuff == 9u || stuff == 12u || (stuff == 7u && solidAt(cell - g.level[level].cells + vec3i(0, 1, 0), level)))) {
+      // (Paving with nothing over it is a kerb or a step of the ground.)
+      let turn = ringTurn(cell - g.level[level].cells, level, unpackFace(face));
+      if (turn > 0.0) { hit = vec3f(t, turn, 0.0); bits = wallBits(turn); }
     }` : ''}
     if (visZ == 0.0 && visY == -1.0) {
       visY = hit.z - 1.0;
@@ -578,7 +616,8 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
         let polished = (hit.kind & 128u) != 0u && !displayPane(hit.kind);
         var mir1 = sashMirror(hit.kind, rd, n1);
         if (polished) { mir1 = max(mir1, 0.62); }
-        let goes = across >= GLASS_THROUGH * glassFar(hit.kind) && GLASS_PANES > 1u && mir1 < 0.33;
+        // (A coated pane, #2580, shows the street and the sky by day and its own light by night, and never the room.)
+        let goes = across >= GLASS_THROUGH * glassFar(hit.kind) && GLASS_PANES > 1u && mir1 < 0.33 && paneCoat(hit.cell, hit.level, hit.kind) == 0u;
         if (goes) {
           let whole = (hit.kind & 64u) != 0u && hit.t * g.pixel * max(g.detail, 2.0) * 2.0 * scale >= 1.0;
           var leave = leaving(g.eye, rd, hit, whole);

@@ -18,8 +18,8 @@ const REACH: i32 = BIN * SIDE / 2;
 /// Words a grid of a whole building's quarter cells takes (`houses::Lattice`): they lie before the planes, how many there
 /// are after them, so that word is the one before the first plane.
 pub const GRID: usize = 12;
-/// A field holds no more grids than this: the nearest houses'.
-const GRIDS: usize = 256;
+/// A field holds no more grids than this: the nearest houses'. (A tower of an uneven outline has a hundred.)
+const GRIDS: usize = 1024;
 
 /// One wall. `x` and `z` are its middle from the field's corner, `n` faces out.
 #[derive(Clone, Copy, Debug)]
@@ -186,7 +186,7 @@ fn grids(x: i32, z: i32) -> Vec<[f32; GRID]> {
     houses.sort_by_key(|(off, _)| *off);
     let mut out = Vec::new();
     for (_, of) in houses {
-        if out.len() + of.len() > GRIDS { break; }
+        if out.len() + of.len() > GRIDS { continue; }
         out.extend(of);
     }
     out

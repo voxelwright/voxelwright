@@ -95,12 +95,14 @@ pub fn house(site: &Site) -> House {
     }
     b.house.outline = Some(0);
     b.house.glass = d.glass;
+    b.house.board = towers::darker(d.glass);
     let edges = form.rings[0].edges();
     let low = edges.iter().map(|e| e.ground[0]).fold(f32::INFINITY, f32::min).floor() as i16;
     // It is entered from its longest side on a street.
     let front = edges.iter().enumerate().max_by(|(_, p), (_, q)| (p.street, p.long).partial_cmp(&(q.street, q.long)).unwrap_or(std::cmp::Ordering::Equal));
     let (front, door) = front.map_or((0, 0.0), |(i, e)| (i, e.long * 0.5));
     let floors = Floors::lay(form, &d, (edges[front].ground_at(door) / 4.0).round() as i16 * 4);
+    b.house.glass_from = floors.ground + floors.street;
     let mut plan = Plan { site, d, floors, front, low, masses: Vec::new(), lines: Vec::new() };
     plan.masses(form);
     let walls = plan.walls(form);
@@ -251,15 +253,19 @@ impl Plan<'_> {
             }
             b.within(kind(CONCRETE, colour(2, 7)), m.ring, [f.at(k), f.at(1)], -THICK - 360, NEAR);
         }
+        // Over the street its glass is a mirror (`House::glass_from`), and its rooms are for who stands in them. From a block
+        // away it is one dark mass behind the panes, by which the page tells which way each wall looks.
+        let blind = f.at(1).max(m.foot);
+        b.within(DARK, m.ring, [blind, m.top], -THICK, 1 << 1);
         let first = (1..=m.deck).find(|&k| f.at(k) > m.foot).unwrap_or(m.deck);
         let carpet = pick(self.site, 71, &[kind(PLASTER, grey(6)), kind(PLASTER, colour(13, 8)), kind(WOOD, colour(2, 8)), kind(PLASTER, colour(2, 9))]);
         let slab = b.part(format!("slab {}", m.ring), |b| {
-            b.within(carpet, m.ring, [-SLAB, 0], -THICK, NEAR);
-            b.within(white, m.ring, [-SLAB, -4], -THICK, NEAR);
+            b.within(carpet, m.ring, [-SLAB, 0], -THICK, NEAREST);
+            b.within(white, m.ring, [-SLAB, -4], -THICK, NEAREST);
         });
         b.stack(slab, [0.0, f32::from(f.at(first)), 0.0], 0, false, (m.deck - first).max(0) as u16, f.storey);
         let core = f.at(first).max(m.foot);
-        b.within(kind(PLASTER, colour(2, 7)), m.ring, [core, m.top - SLAB], -THICK - ROOM, NEAR);
+        b.within(kind(PLASTER, colour(2, 7)), m.ring, [core, m.top - SLAB], -THICK - ROOM, NEAREST);
     }
 
     /// A pole with a few rungs, never a block.
@@ -287,7 +293,8 @@ impl Plan<'_> {
         let (e, [t0, t1]) = (&wall.edge, wall.span);
         let along = |t: f32| { let p = e.at(t); p[0] * e.way[0] + p[1] * e.way[1] };
         let off = e.from[0] * e.inward[0] + e.from[1] * e.inward[1];
-        let least = f32::from(self.d.corner.min(16));
+        // (Of glass from corner to corner, a pane may stand out by a frame's width sooner than a whole bay is lost.)
+        let least = if self.d.corner <= 8 { -3.0 } else { f32::from(self.d.corner.min(16)) - 2.0 };
         if let Some(&(_, _, phase, m)) = self.lines.iter().find(|(way, at, ..)| way[0] * e.way[0] + way[1] * e.way[1] > 0.9998 && (at - off).abs() < FLUSH) {
             let (from, to, m_) = (along(t0) + least, along(t1) - least, f32::from(m));
             let first = phase + ((from - phase) / m_).ceil() * m_;
@@ -301,8 +308,21 @@ impl Plan<'_> {
         let ends = [corner(e.turns[0]), corner(e.turns[1])];
         let clear = long - ends[0].max(ends[1]) * 2.0;
         let bay = f32::from(self.d.bay);
-        let n = if clear < 40.0 { return None } else { (clear / bay).round().max(1.0) };
-        let m = ((clear / n) as i16 & !1).min(self.d.bay * 3 / 2);
+        // (A corner cut off a building of glass is one pane.)
+        if clear < if self.d.corner <= 8 { 20.0 } else { 40.0 } {
+            return None;
+        }
+        let even = |n: f32| ((clear / n) as i16 & !1).min(self.d.bay * 3 / 2);
+        let mut n = (clear / bay).round().max(1.0);
+        if self.d.corner <= 8 {
+            // A front that is window from corner to corner has nothing to take up what is over: as many bays as leave the least.
+            let over = |n: f32| clear - n * f32::from(even(n));
+            let (few, many) = ((clear / bay * 0.87).ceil().max(1.0) as i16, (clear / bay * 1.15).floor() as i16);
+            for other in (few..=many).map(f32::from) {
+                if over(other) + 0.5 < over(n) { n = other; }
+            }
+        }
+        let m = even(n);
         let start = t0 + (long - n * f32::from(m)) * 0.5;
         self.lines.push((e.way, off, along(start), m));
         Some((start, n as i16, m))

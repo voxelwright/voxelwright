@@ -28,6 +28,8 @@ QUARTER = 4  # quarter cells in a cell
 STYLES = dict(edwardian=0, brick=1, stucco=2, victorian=3, modern=4, stepped=5, postwar=6, dark=7, postmodern=8, curtain=9, residential=10)
 USES = dict(rooms=0, plant=1, mast=2)
 MOST_CORNERS, MOST_VOLUMES = 160, 24
+# dm: a step less than this is the scan's, not the building's.
+PLUMB = 5
 CITY = "sf"
 
 
@@ -41,7 +43,7 @@ def colour(hue, tone):
 
 # What a reader of photographs calls a wall or a pane, in the world's palette (kinds.rs).
 SOLID = dict(sand=colour(2, 7), grey=grey(5), ivory=colour(3, 0), white=grey(1), charcoal=grey(12), silver=grey(3), brown=colour(1, 9), rust=colour(1, 8))
-GLASS = dict(clear=colour(13, 9), blue=colour(14, 9), smoke=grey(12), bronze=colour(2, 6), green=colour(10, 9))
+GLASS = dict(clear=colour(13, 9), blue=colour(14, 5), smoke=grey(12), bronze=colour(2, 6), green=colour(10, 9))
 
 
 # ── What it is ──
@@ -107,6 +109,23 @@ def clean(shape):
             plain = flat
     plain = bm.biggest(shapely.make_valid(plain.simplify(4)))
     return plain if plain.area > 0.8 * shape.area else shape
+
+
+def plumb(ring, root):
+    """An upper outline whose walls go straight up where the scan has them less than half a metre off the wall below."""
+    base, corners = root.exterior, shapely.get_coordinates(root.exterior)[:-1]
+    out = []
+    for at in shapely.get_coordinates(shapely.Polygon(ring).exterior)[:-1]:
+        far = np.hypot(*(corners - at).T)
+        on = base.interpolate(base.project(shapely.Point(at)))
+        if far.min() < PLUMB * 1.5:
+            at = corners[far.argmin()]
+        elif math.dist(at, (on.x, on.y)) < PLUMB:
+            at = np.array([on.x, on.y])
+        out.append(tuple(at))
+    moved = bm.biggest(shapely.make_valid(shapely.Polygon(out)))
+    own = shapely.Polygon(ring)
+    return moved if moved.area > 0.9 * own.area else own
 
 
 class City:
@@ -195,7 +214,7 @@ def record(site, tiers, root, city, look):
         ring[far] = (*ring[far][:4], True)
     volumes = [(0, "rooms", tiers[0]["top"])]
     for t in tiers[1:MOST_VOLUMES]:
-        inner = shapely.orient_polygons(shapely.Polygon(t["ring"]), exterior_cw=False)
+        inner = shapely.orient_polygons(plumb(t["ring"], root), exterior_cw=False)
         rings.append([corners_of(inner.exterior, city, own, site["base"])])
         volumes.append((len(rings) - 1, t["use"], t["top"]))
     outer = rings[0][0]

@@ -77,7 +77,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   }
   if ((hit.kind & 64u) != 0u && stuff == 11u) {
     let coat = pagedSurfaceAt(hit.cell - lvCells, hit.level);
-    if (paneHasCoat((paintKind >> 8u) & 255u, coat)) { panePaint = coat; }
+    if (paneHasCoat(paintKind, coat)) { panePaint = coat; }
   }
   var albedo = vec3f(0.0);
   var dirSggxRough = 0.045;

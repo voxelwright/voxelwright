@@ -2042,10 +2042,28 @@ pub(crate) fn lot_lines() -> Vec<Vec<crate::houses::record::LotLine>> {
     })
 }
 
-/// What a whole building's panes are coated with, a colour of the palette, or 0.
-pub fn glass_tint(id: u32) -> u8 {
-    if id < HOUSES { return 0; }
-    REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.house.as_ref()).map_or(0, |h| h.glass))
+/// Whether a whole building's panes are coated at all.
+pub fn is_coated(id: u32) -> bool {
+    id >= HOUSES && REGISTRY.with(|r| r.borrow().packs.get(&id).and_then(|p| p.house.as_ref()).is_some_and(|h| h.glass != 0))
+}
+
+/// The coat (`scratch::coat`) of the panes in each row of a column of cells, `s_m` wide and `up` metres over the foot at its
+/// lowest side; 0 for the clear glass of a shop or a lobby. `axis` is which way `u` runs in the world.
+pub fn coats(id: u32, (u, w): (f32, f32), axis: [f32; 2], s_m: f32, up: f32) -> [u16; 64] {
+    let mut out = [0; 64];
+    REGISTRY.with(|r| {
+        let registry = r.borrow();
+        let Some(house) = registry.packs.get(&id).and_then(|p| p.house.as_ref()).filter(|h| h.glass != 0) else { return };
+        let mut told = [None; 64];
+        house.coats((u, w), up, s_m, &mut told);
+        for (row, (coat, told)) in out.iter_mut().zip(told).enumerate() {
+            if up + row as f32 * s_m < f32::from(house.glass_from) / crate::houses::Q { continue }
+            *coat = told.map_or(u16::from(house.glass), |(tint, [a, o])| {
+                crate::scratch::coat(tint, [a * axis[0] - o * axis[1], a * axis[1] + o * axis[0]])
+            });
+        }
+    });
+    out
 }
 
 /// How wide and deep a whole building's lot is, cells.

@@ -90,16 +90,19 @@ pub(super) fn is_window(k: Kind) -> bool {
 /// Returns the authored `SurfaceAttr` for a tinted glass cell (`GLASS` with room lit code
 /// `248..=255` and daytime tint swatch `1..=241`), preserving `RUBBLE`/`POLISHED` finish flags on `k`. Returns `None` for
 /// untinted or non-glass cells. A cell cut finer keeps its light codes in its quarter cells, and the tint of them all here.
+/// All glass is as smooth and no metal, so where those are told of another surface a coat tells which way its wall looks
+/// (`scratch::coat`), turned so that plain glass says it is not known.
 #[inline]
-pub(super) fn glass_tint_attr(k: Kind, tint: u8) -> Option<u32> {
+pub(super) fn glass_tint_attr(k: Kind, coat: u16) -> Option<u32> {
+    let tint = coat & 255;
     if is_window(k) && tint != 0 && tint < 242 {
-        Some(surface::surface((k & 0xff) | (Kind::from(tint) << 8)))
+        Some(surface::surface((k & 0xff) | (tint << 8)) ^ u32::from(coat >> 8) << 20)
     } else {
         None
     }
 }
 
-pub(super) fn attrs_from_tints(cells: &[Kind; 64], tints: Option<&[u8; 64]>) -> Option<[u32; 64]> {
+pub(super) fn attrs_from_tints(cells: &[Kind; 64], tints: Option<&[u16; 64]>) -> Option<[u32; 64]> {
     let tints = tints?;
     let mut attrs = [0u32; 64];
     let mut custom = false;
@@ -129,7 +132,7 @@ pub(super) fn attrs_from_scratch(s: &Scratch, id: usize, cells: &[Kind; 64]) -> 
     let mut custom = false;
     for (bit, &k) in cells.iter().enumerate() {
         let tinted = if is_window(k) {
-            glass_tint_attr(k, s.glass_tint(index(id, bit)))
+            glass_tint_attr(k, s.coat(index(id, bit)))
         } else {
             None
         };

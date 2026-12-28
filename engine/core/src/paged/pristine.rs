@@ -55,27 +55,27 @@ enum KeptData {
         whole: Vec<(u16, Kind)>,
         mixed: Vec<(u16, [Kind; 64])>,
         fine: Vec<(u16, Image)>,
-        /// Sparse per-brick glass tint swatches (`1..=241`). Empty (zero heap allocations) for untinted sectors.
-        tints: FastMap<u16, [u8; 64]>,
+        /// Sparse per-brick coats of panes (`scratch::coat`). Empty (zero heap allocations) for untinted sectors.
+        tints: FastMap<u16, [u16; 64]>,
     },
 }
 
 #[inline]
-fn tints_bytes(tints: &FastMap<u16, [u8; 64]>) -> usize {
-    tints.capacity() * (size_of::<(u16, [u8; 64])>() + 1)
+fn tints_bytes(tints: &FastMap<u16, [u16; 64]>) -> usize {
+    tints.capacity() * (size_of::<(u16, [u16; 64])>() + 1)
 }
 
-fn extract_brick_tints(s: &Scratch, id: usize, cells: &[Kind; 64]) -> Option<[u8; 64]> {
+fn extract_brick_tints(s: &Scratch, id: usize, cells: &[Kind; 64]) -> Option<[u16; 64]> {
     if !s.has_glass_tints() || (s.glass_tint_mid_mask(id >> 6) >> (id & 63)) & 1 == 0 {
         return None;
     }
-    let mut out = [0u8; 64];
+    let mut out = [0u16; 64];
     let mut any = false;
     for (bit, &k) in cells.iter().enumerate() {
         if is_window(k) {
-            let tint = s.glass_tint(index(id, bit));
-            if tint != 0 && tint < 242 {
-                out[bit] = tint;
+            let coat = s.coat(index(id, bit));
+            if (1..242).contains(&(coat & 255)) {
+                out[bit] = coat;
                 any = true;
             }
         }
@@ -521,9 +521,9 @@ impl Kept {
                     image.load(s, *id as usize);
                 }
                 for (&id, brick_tints) in tints {
-                    for (bit, &tint) in brick_tints.iter().enumerate() {
-                        if tint != 0 {
-                            s.set_glass_tint(index(id as usize, bit), tint);
+                    for (bit, &coat) in brick_tints.iter().enumerate() {
+                        if coat != 0 {
+                            s.set_coat(index(id as usize, bit), coat);
                         }
                     }
                 }

@@ -37,7 +37,9 @@ fn pagedAttr(node: u32, bit: u32) -> u32 {
     default: { return ${pool}[base + bit]; }
   }
 }
+// (All glass is as smooth and no metal: a coat keeps the bearing of its wall there, paneBearing.)
 fn pagedRoughness(attr: u32) -> f32 {
+  if (((attr >> 16u) & 15u) == 11u) { return 0.045; }
   let r = f32((attr >> 20u) & 15u) / 15.0;
   return max(0.045, r * r);
 }
@@ -50,6 +52,7 @@ fn pagedAlbedoLinear(attr: u32) -> vec3f {
   return pow(srgb, vec3f(2.2));
 }
 fn pagedMetallic(attr: u32) -> f32 {
+  if (((attr >> 16u) & 15u) == 11u) { return 0.0; }
   return f32((attr >> 24u) & 7u) * (1.0 / 7.0);
 }
 fn pagedEmissive(attr: u32) -> f32 {
@@ -105,9 +108,21 @@ fn paneHasColour(ci: u32, attr: u32) -> bool {
   let swatch = pagedSwatch(attr);
   return swatch > 0u && swatch < ${UPPER_WINDOW_CI_MIN}u;
 }
-// The same of the cell round a pane cut in quarter cells, which may be of another stuff.
-fn paneHasCoat(ci: u32, attr: u32) -> bool {
-  return ci >= ${WINDOW_UNLIT_CI}u && ((attr >> 16u) & 15u) == 11u && paneHasColour(ci, attr);
+// The same of the cell round a pane cut in quarter cells, which may be of another stuff. (Met whole, from so far that its
+// quarters are not told apart, such a cell has the coat itself for its colour.)
+fn paneHasCoat(kind: u32, attr: u32) -> bool {
+  let ci = (kind >> 8u) & 255u;
+  let whole = (kind & 64u) != 0u && ci > 0u && ci < ${UPPER_WINDOW_CI_MIN}u;
+  return (kind & 15u) == 11u && (whole || ci >= ${WINDOW_UNLIT_CI}u) && ((attr >> 16u) & 15u) == 11u && paneHasColour(ci, attr);
+}
+// Which way a coated pane looks, of the two ways along its wall's normal the one seen along the ray (core/src/scratch.rs,
+// "coat"), or 0 where that is not told.
+fn paneBearing(attr: u32, rd: vec3f) -> vec3f {
+  let code = ((attr >> 20u) & 127u) ^ 3u;
+  if (code == 0u) { return vec3f(0.0); }
+  let turn = f32(code - 1u) * ${(Math.PI / 127).toFixed(9)};
+  let n = vec3f(sin(turn), 0.0, cos(turn));
+  return select(n, -n, dot(n, rd) > 0.0);
 }
 
 // The current visibility buffer carries a Kind. Preserve its exact color

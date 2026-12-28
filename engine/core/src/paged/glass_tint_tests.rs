@@ -212,7 +212,7 @@ fn glass_tint_filter_flags_ties_and_untinted_stock_unchanged() {
     assert_eq!(glass_tint_attr(glass_248 | CHARGED | POLISHED, 210), Some(surface::surface(kinds::kind(GLASS, 210) | POLISHED)));
     assert_eq!(glass_tint_attr(glass_248 | FINE, 210), Some(glass_210_a), "a window cut in quarter cells keeps its building's coat");
     assert_eq!(glass_tint_attr(concrete_k | FINE, 210), None, "a finely cut wall is no window");
-    assert_eq!(glass_tint_attr(kinds::kind(GLASS, 242), 210), None, "legacy upper window 242 must stay untinted");
+    assert_eq!(crate::paged::mutation::glass_tint_attr(kinds::kind(GLASS, 242), 210), None, "legacy upper window 242 must stay untinted");
     assert_eq!(glass_tint_attr(concrete_k, 210), None);
     assert_eq!(glass_tint_attr(glass_248, 0), None);
     assert_eq!(glass_tint_attr(glass_248, 242), None);
@@ -303,4 +303,20 @@ fn glass_tint_filter_flags_ties_and_untinted_stock_unchanged() {
     });
     assert_eq!(pc2[0], concrete_k);
     assert_eq!(pa2, None, "parent brick with no winning custom attrs must collapse to None");
+}
+
+/// The page reads it back so (`page/paged-bricks-wgsl.ts`, "paneBearing"): 7 bits over the material's, 3 of them glass's own.
+#[test]
+fn a_coat_tells_its_wall_within_a_degree() {
+    for k in 0..3600 {
+        let turn = k as f32 * std::f32::consts::TAU / 3600.0;
+        let told = crate::scratch::coat(161, [turn.sin(), turn.cos()]);
+        let attr = crate::paged::mutation::glass_tint_attr(kinds::kind(GLASS, 248), told).unwrap();
+        assert_eq!(told & 255, 161);
+        let code = (attr >> 20 & 127) ^ 3;
+        assert!((1..=127).contains(&code), "{turn}: {code}");
+        let back = (code - 1) as f32 * std::f32::consts::PI / 127.0;
+        assert!((back - turn).sin().abs() < 0.0175, "{turn} came back as {back}");
+    }
+    assert_eq!(crate::paged::mutation::glass_tint_attr(kinds::kind(GLASS, 248), 161).unwrap() >> 20 & 127, 3, "a pane of no known wall is plain glass");
 }

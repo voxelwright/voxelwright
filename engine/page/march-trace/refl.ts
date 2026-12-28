@@ -815,7 +815,7 @@ fn classifyPixel(fpx: vec2u, v0: vec4u, v1: vec4f, checkRainSky: bool) -> ReflCl
       let scale = g.level[level].scale;
       let across = 1.0 / (scale * max(v1.x, 1.0) * g.pixel);
       if (isGlass) {
-        if (across >= 2.0) { res = ReflClass(true, false, true, false, false, 0.045); }
+        if (across >= select(2.0, COAT_ASK, visCoated(packed))) { res = ReflClass(true, false, true, false, false, 0.045); }
       } else {
         let rd = reflRayAt(fpx);
         let p = g.eye + rd * v1.x;
@@ -1223,7 +1223,8 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   let coarse = select(select(2.0, 3.0 + effRough * 22.0, effRough >= 0.08), 6.0, isWater);
   let styleWater = shadeExtra.skyReflect.y > 0.001;
   let stepCap = select(select(64u, 48u, effRough >= 0.14 && !isWater), ${BAY_WATER_REFL.stepCap}u, isWater && styleWater);
-  let startR = roadRayPoint(p, packed, v1.z, ROAD_UNIT) + n * (0.06 / scale);
+  // (A pane drawn on its wall's own bearing is a flight of steps in the cells: its mirror looks out from past them.)
+  let startR = roadRayPoint(p, packed, v1.z, ROAD_UNIT) + n * (select(0.06, 1.2, visCoated(packed)) / scale);
   let hitR = reflTrace(startR, safe, 0.0, level, stepCap, v1.x * g.pixel * coarse, g.pixel * coarse, roughTrace, isWater);
   var seen = skySeen;
   var outReflT = 60000.0;

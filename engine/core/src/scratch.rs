@@ -123,10 +123,18 @@ const fn cell_brick_mb(i: usize) -> (usize, usize) {
     (m, b)
 }
 
+/// A pane's coat: its tint, and in the high byte the bearing of the wall it is set in, that a mirror needs and no count of the
+/// cells round it tells (#2580). `n` is a level normal of the wall, whichever of its two sides. There are 127 of them to the
+/// half turn, from 1, and 0 where it is not known.
+pub fn coat(tint: u8, n: [f32; 2]) -> u16 {
+    let turn = n[0].atan2(n[1]).rem_euclid(std::f32::consts::PI) * (127.0 / std::f32::consts::PI);
+    u16::from(tint) | (1 + turn.round() as u16 % 127) << 8
+}
+
 /// Lazy per-cell glazing tint storage with sparse brick masks.
 /// Stock sectors never allocate `tints`; sector reuse clears only dirty bricks.
 struct GlassTints {
-    tints: Vec<u8>,
+    tints: Vec<u16>,
     bricks: [u64; 64],
     mids: u64,
 }
@@ -147,7 +155,7 @@ impl GlassTints {
     }
 
     #[inline]
-    fn get(&self, i: usize) -> u8 {
+    fn get(&self, i: usize) -> u16 {
         if self.mids == 0 {
             return 0;
         }
@@ -155,12 +163,11 @@ impl GlassTints {
     }
 
     #[inline]
-    fn set(&mut self, i: usize, tint: u8) {
+    fn set(&mut self, i: usize, coat: u16) {
         if i >= CELLS {
             return;
         }
-        let tint = if (1..=241).contains(&tint) { tint } else { 0 };
-        if tint == 0 {
+        if !(1..=241).contains(&(coat & 255)) {
             self.clear_cell(i);
             return;
         }
@@ -170,7 +177,7 @@ impl GlassTints {
             self.tints.resize(CELLS, 0);
         }
         let (m, b) = cell_brick_mb(i);
-        self.tints[i] = tint;
+        self.tints[i] = coat;
         self.bricks[m] |= 1u64 << b;
         self.mids |= 1u64 << m;
     }
@@ -611,24 +618,36 @@ impl Scratch {
     /// or clears it when `tint` is `0` or outside `1..=241`. Allocates backing storage lazily.
     #[inline]
     pub fn set_glass_tint(&mut self, i: usize, tint: u8) {
-        self.glass_tints.set(i, tint);
+        self.glass_tints.set(i, tint.into());
+    }
+
+    /// The same with which way the pane looks (`coat`).
+    #[inline]
+    pub fn set_coat(&mut self, i: usize, coat: u16) {
+        self.glass_tints.set(i, coat);
     }
 
     /// The same of a window's cell. One cut finer is known as a window by its own kind, whatever its quarter cells began as:
     /// the tint is told of the cell, and its panes and their lights are the quarter cells' own.
-    pub fn glaze(&mut self, i: usize, tint: u8) {
+    pub fn glaze(&mut self, i: usize, coat: u16) {
         use crate::kinds::{FINE, GLASS, kind, material};
         let Some(cell) = self.cells.get_mut(i) else { return };
         if *cell & FINE != 0 && (material(*cell) != GLASS || *cell >> 8 < 248) {
             *cell = kind(GLASS, 248) | FINE;
         }
-        self.set_glass_tint(i, tint);
+        self.set_coat(i, coat);
+    }
+
+    /// The tint of a cell and which way its pane looks (`coat`), or 0.
+    #[inline]
+    pub fn coat(&self, i: usize) -> u16 {
+        self.glass_tints.get(i)
     }
 
     /// Returns the glass tint palette swatch (`1..=241`) at flat cell index `i`, or `0` if untinted.
     #[inline]
     pub fn glass_tint(&self, i: usize) -> u8 {
-        self.glass_tints.get(i)
+        self.glass_tints.get(i) as u8
     }
 
     /// Returns whether any cell in this sector carries an active glass tint.

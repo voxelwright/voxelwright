@@ -136,6 +136,17 @@ pub fn toned(k: Kind, by: i16) -> Kind {
     k & 0xFF | (c as Kind) << 8
 }
 
+/// The coat of a pane with board at its back.
+pub fn darker(glass: u8) -> u8 {
+    match material_colour(toned(kind(GLASS, glass), 1)) {
+        // (There is no coat past 241.)
+        c if c > 241 => 14,
+        c if c != glass => c,
+        c if c >= 16 => 16 + (c - 16) / 10 * 10 + 6,
+        c => c,
+    }
+}
+
 pub fn design(site: &Site, look: &Look) -> Design {
     let style = site.house_style();
     let mut d = match style {
@@ -226,8 +237,10 @@ fn postwar(site: &Site, look: &Look) -> Design {
 
 fn dark(site: &Site, look: &Look) -> Design {
     let steel = |c| kind(STEEL, c);
-    let body = walls(site, &[steel(grey(12)), steel(colour(2, 6)), steel(colour(1, 9)), steel(grey(10))]);
-    let frame = if look.frame != 0 { steel(look.frame) } else { toned(body, 1) };
+    // Painted, or gone dull: bright steel this dark would show nothing but the sky.
+    let dull = |c| kind(CONCRETE, c);
+    let body = walls(site, &[dull(grey(12)), dull(colour(2, 6)), dull(colour(1, 9)), dull(grey(10))]);
+    let frame = if look.frame != 0 { dull(look.frame) } else { toned(body, 1) };
     let glass = pick_scheme(site, 53, &[grey(13), colour(2, 6), colour(13, 6), colour(3, 6)]);
     let variant = if look.variant != 0 { look.variant } else { 1 + (site.choice(62) * 3.0) as u8 };
     let shaft = match variant {
@@ -271,12 +284,12 @@ fn postmodern(site: &Site, look: &Look) -> Design {
 
 fn curtain(site: &Site, look: &Look) -> Design {
     let steel = |c| kind(STEEL, c);
-    let glass = if look.glass != 0 { look.glass } else { pick_scheme(site, 53, &[colour(13, 8), colour(14, 9), colour(12, 9), colour(13, 9)]) };
+    let glass = if look.glass != 0 { look.glass } else { pick_scheme(site, 53, &[colour(14, 5), colour(13, 8), colour(14, 8), colour(12, 8)]) };
     // What is solid of it is a thin line at the corners and the roof.
     let body = pick_scheme(site, 51, &[steel(grey(6)), steel(grey(8)), steel(grey(10))]);
     let frame = steel(if look.frame != 0 { look.frame } else { pick_scheme(site, 52, &[grey(4), grey(7), grey(10)]) });
-    // The panes over the floors have board behind them: a darker field of the same glass.
-    let board = kind(STEEL, glass) | POLISHED;
+    // The panes over the floors have board behind them: a darker field of the same glass (`House::board`).
+    let board = super::fittings::PANE;
     let shaft = match if look.variant != 0 { look.variant } else { 1 + (site.choice(62) * 3.0) as u8 } {
         1 => Grid { pier: 2, sill: 26, head: 8, set: 2, bars: 1, panel: Some((board, 1)), rib: Some((2, 5, frame)), ..Grid::PLAIN },
         2 => Grid { pier: 2, sill: 6, head: 26, set: 2, bars: 1, rail: 0, panel: Some((board, 1)), band: Some((3, 4, frame)), ..Grid::PLAIN },

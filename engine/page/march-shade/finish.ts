@@ -416,7 +416,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     if (dot(n1, n1) < 0.5) { n1 = -rd; }
     var paneAttr = pagedSurfaceAt(pane1Cell - lv1.cells, pane1Level);
     // (A pane in quarter cells has its building's coating on the cell they are of, if on anything.)
-    if ((pane1Kind & 64u) != 0u && !paneHasCoat(pCi, paneAttr)) { paneAttr = 0u; }
+    if ((pane1Kind & 64u) != 0u && !paneHasCoat(pane1Kind, paneAttr)) { paneAttr = 0u; }
     let pane1Surf = pagedUnpackSurface(paneAttr);
     let coloured = pane1Surf.valid && pane1Surf.materialClass == 11u && paneHasColour(pCi, paneAttr);
     var own1 = litPane(rd, p1, n1, pane1Kind, pane1Level, pane1Cell, pane1T, shadows, jitUV, pane1Surf, coloured);
@@ -531,6 +531,8 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       // (Polished leaves are cloth, and cloth is matte: no mirror, #2648.)
       let polished = (hit.kind & 128u) != 0u && !glassStock(hit.kind) && stuff != 13u;
       if (glassStock(hit.kind)) { mirror = 0.0; }
+      // What of the light a mirror throws back, by colour: all alike but on coated glass.
+      var throws = vec3f(1.0);
       let isWater = HAS_CLEAR && !glass && stuff == 5u && hit.n.y > 0.5 && waterFace(hit.kind, p.y - g.sea);
       var wp = WetSample(0.0, 0.0, lp.rough, 0.0, n, 0.0, 0.0, 0.0, 0.0);
       var wetFilmW = 0.0;
@@ -557,11 +559,17 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
         }
         if (NIGHT && g.air.z > 0.0) { lamp = max(lamp, screenOf(p).a); }
         mirror = glassMirror(rd, n);
+        let coated = visCoated(packed) && lp.panePaint != 0u;
+        if (coated) {
+          let back = coatMirror(rd, n, pagedAlbedoLinear(lp.panePaint));
+          mirror = max(back.r, max(back.g, back.b));
+          throws = back / mirror;
+        }
         if (polished) { mirror = max(mirror, 0.62); }
         mirror *= select(1.0 - lamp, 1.0, upperParallax);
         own *= mix(0.1, 1.0, select(lamp, 0.0, upperParallax));
         effRough = 0.045;
-        ask = across >= 2.0 && mirror * max(keep.r, max(keep.g, keep.b)) > 0.12;
+        ask = across >= select(2.0, COAT_ASK, coated) && mirror * max(keep.r, max(keep.g, keep.b)) > 0.12;
       } else {
         if (onPodiumFloor) { mirror = 0.0; }
         else {
@@ -729,8 +737,8 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           seen = select(seen * (1.0 - 0.8 * clamp(lights.r, 0.0, 1.0)) + lights, max(seen, lights), reflT >= 0.0);
         }
         if (glass) {
-          add += seen * mirror;
-          ${probe ? 'probeEnv += seen * mirror;' : ''}
+          add += seen * throws * mirror;
+          ${probe ? 'probeEnv += seen * throws * mirror;' : ''}
         } else if (isWater || wp.localWet > 0.01) {
           // Keep mirror weight continuous across reflection boundaries (no sharp diagonal step at shed rooflines) while modulating ripples cleanly.
           let waveMod = select(1.0, 0.68 + 0.64 * smoothstep(-0.38, 0.40, waterCrest), isWater && waterDay > 0.001);

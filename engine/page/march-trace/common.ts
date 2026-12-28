@@ -68,6 +68,13 @@ ${WALL_PACK_WGSL}fn surfaceNormal(packed: u32, metaValue: f32) -> vec3f {
   }
   return unpackFace((packed >> 20u) & 7u);
 }
+// A pane that is not looked through and has a coat on it (#2580): a mirror of its own colour. (With a pane in front the bit
+// is of that pane's level.)
+const COATED = 0x02000000u;
+// How many pixels a cell of one spans, at the least, where what it mirrors is traced. A building of glass is looked at as a
+// whole, from down the street, and clear panes only from the pavement.
+const COAT_ASK = 0.5;
+fn visCoated(packed: u32) -> bool { return (packed & 0x03800000u) == 0x02800000u; }
 fn packVis0W(kind: u32, level: u32, faceIdx: u32, hitValid: bool, hasPane: bool, paneLevel: u32) -> u32 {
   return (kind & 0xffffu)
     | ((level & 15u) << 16u)

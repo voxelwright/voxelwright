@@ -1,8 +1,8 @@
 //! Maker snapshots in directory order. Keep just one 4³ brick and its subcells
 //! live. Uniform 16³ mids go straight to RUN, including when the whole grid
 //! eventually collapses to the worker's one-word solid shortcut.
-use super::{Error, Key, codec, surface};
-use crate::kinds::{self, FINE, POLISHED, RUBBLE};
+use super::{Error, Key, codec, mutation::glass_tint_attr};
+use crate::kinds::{self, FINE};
 use crate::scratch::Scratch;
 use crate::tree::{self, Kind, UNIFORM, at};
 
@@ -16,18 +16,6 @@ pub(super) fn scratch_words() -> usize {
     BLOCKS.with_borrow(Vec::capacity)
 }
 
-#[inline]
-fn glass_tint_attr(k: Kind, tint: u8) -> Option<u32> {
-    if kinds::material(k) == kinds::GLASS
-        && (k >> 8) >= 248
-        && (1..=241).contains(&tint)
-    {
-        Some(surface::surface(kinds::kind(kinds::GLASS, tint) | (k & (RUBBLE | POLISHED))))
-    } else {
-        None
-    }
-}
-
 fn brick_glass_attrs(base: usize, brick: &[Kind; 64], s: &Scratch) -> Option<[u32; 64]> {
     let mut attrs = [0u32; 64];
     let mut any = false;
@@ -36,7 +24,7 @@ fn brick_glass_attrs(base: usize, brick: &[Kind; 64], s: &Scratch) -> Option<[u3
             let i = base + at(0, y, z);
             let j = y * 16 + z * 4;
             for x in 0..4 {
-                if let Some(a) = glass_tint_attr(brick[j + x], s.glass_tint(i + x)) {
+                if let Some(a) = glass_tint_attr(brick[j + x], s.coat(i + x)) {
                     attrs[j + x] = a;
                     any = true;
                 }

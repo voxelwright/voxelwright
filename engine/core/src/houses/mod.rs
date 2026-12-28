@@ -281,12 +281,18 @@ const EIGHTHS: [[f32; 2]; 8] = {
 };
 
 impl Place {
+    /// Which way its `a` runs in the house's frame, but for the mirroring.
     #[inline]
-    fn local(&self, ways: &[[f32; 2]], a: f32, o: f32) -> (f32, f32) {
-        let [c, s] = match self.way {
+    fn along(&self, ways: &[[f32; 2]]) -> [f32; 2] {
+        match self.way {
             0 => EIGHTHS[usize::from(self.turn & 7)],
             n => ways.get(usize::from(n) - 1).copied().unwrap_or(EIGHTHS[0]),
-        };
+        }
+    }
+
+    #[inline]
+    fn local(&self, ways: &[[f32; 2]], a: f32, o: f32) -> (f32, f32) {
+        let [c, s] = self.along(ways);
         let (da, d_o) = (a - self.at[0] as f32 / PLACED, o - self.at[2] as f32 / PLACED);
         let la = da * c + d_o * s;
         (if self.turn & 8 != 0 { -la } else { la }, d_o * c - da * s)
@@ -362,6 +368,10 @@ pub struct House {
     seed: u32,
     /// What its panes are coated with by day: a swatch of the palette, or 0 for clear glass.
     pub glass: u8,
+    /// The same of panes that no room is lit behind: there is board at their backs.
+    pub board: u8,
+    /// From this height over its foot up, quarter cells. The panes of a shop and a lobby are clear.
+    pub glass_from: i16,
     /// Which places stand over each tile, in painting order: `held[starts[i]..starts[i + 1]]`.
     from: [i32; 2],
     wide: i32,
@@ -672,6 +682,37 @@ impl House {
             }
         }
         told
+    }
+
+    /// The coat of the pane in each row of a column of 64 cells, as `quarters` takes it, and which way its wall looks: a level
+    /// normal in the house's own frame. A pane is told flat along its wall. Nothing in the rows no pane comes into.
+    pub fn coats(&self, (u, w): (f32, f32), foot: f32, s: f32, out: &mut [Option<(u8, [f32; 2])>; 64]) {
+        let (a, o) = self.at(u, w);
+        let (foot, whole) = (foot * Q, s * Q);
+        let (bit, half) = (level(whole), whole * std::f32::consts::FRAC_1_SQRT_2);
+        let mut some: Vec<u16> = [(a - half, o - half), (a + half, o - half), (a - half, o + half), (a + half, o + half)].iter()
+            .flat_map(|&(a, o)| self.over(a, o)).copied().collect();
+        some.sort_unstable();
+        some.dedup();
+        for p in some.iter().filter_map(|&i| self.places.get(usize::from(i))) {
+            let near = |v: f32, axis: usize| v + half > f32::from(p.lo[axis]) && v - half < f32::from(p.hi[axis]);
+            if !near(a, 0) || !near(o, 2) { continue }
+            let Some(part) = self.parts.get(usize::from(p.part)).filter(|p| p.flags & bit != 0) else { continue };
+            let (la, lo) = p.local(&self.ways, a, o);
+            let [c, n] = p.along(&self.ways);
+            for solid in self.solids.get(part.first as usize..(part.first + part.count) as usize).unwrap_or(&[]) {
+                if solid.flags & bit == 0 || solid.form >= WITHIN || crate::kinds::material(solid.kind) != crate::kinds::GLASS { continue }
+                let (from, to) = solid.reach();
+                if la + half < from[0] as f32 || la - half > to[0] as f32 || lo + half < from[2] as f32 || lo - half > to[2] as f32 { continue }
+                for floor in 0..i32::from(p.up.max(1)) {
+                    let up = p.at[1] as f32 / PLACED + (floor * i32::from(p.rise)) as f32 - foot;
+                    let rows = ((from[1] as f32 + up) / whole).floor().max(0.0) as usize..((to[1] as f32 + up) / whole).ceil().clamp(0.0, 64.0) as usize;
+                    if let Some(rows) = out.get_mut(rows) {
+                        rows.fill(Some((if solid.flags & ROOMLIT != 0 || self.board == 0 { self.glass } else { self.board }, [-n, c])));
+                    }
+                }
+            }
+        }
     }
 
     /// The kind a cell has worn to: bricks and boards of a wall are not all alike.

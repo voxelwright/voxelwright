@@ -103,7 +103,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
       }
     }
   }` : ''}
-  ${world.options.surveyedWalls ? `if (!FAST_SHADE && (SHADE_CUT & 2u) == 0u && !onWall && faced && abs(n.y) < 0.5 && ((HAS_MASONRY && (stuff == 8u || stuff == 9u)) || (HAS_ROAD && stuff == 7u && !slope) || (HAS_SOFT && stuff == 10u && hit.level > 0u) || ((stuff == 11u || stuff == 12u) && hit.level > 0u)) && hit.level <= 5u) {
+  ${world.options.surveyedWalls ? `if (!FAST_SHADE && (SHADE_CUT & 2u) == 0u && !onWall && faced && abs(n.y) < 0.5 && ((HAS_MASONRY && (stuff == 8u || stuff == 9u)) || (HAS_ROAD && stuff == 7u && !slope) || (HAS_SOFT && stuff == 10u && hit.level > 0u) || (stuff == 12u && hit.level > 0u)) && hit.level <= 5u) {
     let c = hit.cell - lvCells;
     var inward = 0u;
     var outside = 0u;
