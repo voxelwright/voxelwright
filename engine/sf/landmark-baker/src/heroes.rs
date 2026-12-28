@@ -316,15 +316,26 @@ fn salesforce(u: f32, y: f32, w: f32, s: f32) -> Kind {
     let skin = -(2.5 * s + 0.3);
     if y >= SF_CROWN {
         // The crown. Its skin is the grid alone with the air between; within it a wall that is the screen, and the
-        // plant under an open top.
-        let ring = line(y, SF_FLOOR / 2.0, 0.0, 0.3, s) || y >= SF_TOP - 0.6f32.max(s);
+        // plant under an open top. At coarse cells (> 1 m) space rings every floor so each ring stays one thin band
+        // rather than merging into solid steel, and thicken the closed skin to `skin` so a rotated grid never punches
+        // through to the dark interior wall behind it.
+        let crown_step = if s > 1.0 { SF_FLOOR } else { SF_FLOOR / 2.0 };
+        let ring = line(y, crown_step, 0.0, 0.3, s) || y >= SF_TOP - 0.6f32.max(s);
         if d > 0.0 {
             return if s <= 0.45 && d <= 0.3 && (ring || line(along, 1.5, 0.75, 0.2, s)) { white } else { 0 };
         }
-        if d > -0.6f32.max(s) {
+        let crown_skin = if s > 0.45 { skin } else { -0.6f32.max(s) };
+        if d > crown_skin {
             // In cells of half a metre or more the grid is too fine to be open (it came out a skin with holes at
-            // random): a pale skin, its rings paler still until they too are finer than a cell.
-            return if s > 0.45 { if rib || ring && s <= 2.4 { kind(STEEL, grey(1)) } else { kind(GLASS, colour(14, 7)) } } else if rib || ring || line(along, 1.5, 0.75, 0.2, s) { white } else { 0 };
+            // random): a pale skin whose material is decided purely by its height in the ring grid so every ring is
+            // whole around the perimeter.
+            return if s > 0.45 {
+                if ring && s <= 2.4 { kind(STEEL, grey(1)) } else { kind(GLASS, colour(14, 7)) }
+            } else if rib || ring || line(along, 1.5, 0.75, 0.2, s) {
+                white
+            } else {
+                0
+            };
         }
         if y < SF_CROWN + 0.6f32.max(s) {
             return kind(ROOFING, grey(9));
@@ -347,8 +358,8 @@ fn salesforce(u: f32, y: f32, w: f32, s: f32) -> Kind {
         return if line(along, 9.0, 4.5, 1.2, s) && s <= 1.0 { kind(STEEL, grey(3)) } else { kind(GLASS, colour(14, 8)) };
     }
     if shade {
-        // A sunshade's row. Where a cell is a third of a floor or more the row is part glass: paler glass, not white.
-        return if s <= 1.0 { white } else if s <= 2.4 { kind(GLASS, colour(14, 0)) } else { glass };
+        // A sunshade's row: whole horizontal ring at every floor up to 1.6 m cells.
+        return if s <= 2.4 { white } else { glass };
     }
     if fin { white } else if far_fin { kind(GLASS, colour(14, 0)) } else { glass }
 }

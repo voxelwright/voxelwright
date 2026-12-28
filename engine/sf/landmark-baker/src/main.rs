@@ -56,7 +56,7 @@ struct LandmarkJob {
 }
 
 const SF_JOBS: &[LandmarkJob] = &[
-    LandmarkJob { id: heroes::SALESFORCE, name: "Salesforce Tower", steps: &[8], night_only: false, owns_step_dm: 0, surface_step_dm: 0 },
+    LandmarkJob { id: heroes::SALESFORCE, name: "Salesforce Tower", steps: &[16, 8], night_only: false, owns_step_dm: 0, surface_step_dm: 0 },
     LandmarkJob { id: heroes::GOLDEN_GATE, name: "Golden Gate Bridge", steps: &[], night_only: false, owns_step_dm: 20, surface_step_dm: 20 },
     LandmarkJob { id: heroes::TRANSAMERICA, name: "Transamerica Pyramid", steps: &[8], night_only: true, owns_step_dm: 0, surface_step_dm: 0 },
     LandmarkJob { id: heroes::BAY_BRIDGE, name: "Bay Bridge, western span", steps: &[8, 4], night_only: false, owns_step_dm: 20, surface_step_dm: 0 },

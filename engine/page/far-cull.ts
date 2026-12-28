@@ -174,7 +174,7 @@ fn sectionVisible(slot: u32, stride: u32) -> bool {
   let o = slot * stride;
   let whole = bitcast<u32>(sections[o + 1u].w);
   // Landmark faces grow to 1 px in the vertex shader; keep landmarks conservatively.
-  if (whole == 1u) { return true; }
+  if (whole == 1u || whole == 5u) { return true; }
   let bLo = sections[o + 4u];
   let bHi = sections[o + 5u];
   if (bLo.w < 0.5) { return true; }

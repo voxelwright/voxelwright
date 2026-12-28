@@ -449,7 +449,7 @@ fn farVertex(vi: u32, w0: u32, w1: u32, w2: u32, w3: u32, w4: u32) -> Out {
   // A landmark's faces are a cell high and its grid's breadth across: from far they are under a pixel and fall
   // between pixels, and the sky shows through the tower. Each is grown about its middle to a pixel each way.
   var grow = vec2f(0.0);
-  if (b.whole == 1u) {
+  if (b.whole == 1u || b.whole == 5u) {
     let mid = b.pos + b.c0 * ((x + lu * 0.5) * b.cell) + vec3f(0.0, (y0 + y1) * 0.5, 0.0) + b.c2 * ((z + lw * 0.5) * b.cell) - v.eye;
     let least = max(dot(mid, v.forward), 1.0) * v.pixel;
     let across = select(select(vec2f(lu * b.cell, y1 - y0), vec2f(lw * b.cell, y1 - y0), axis == 1u), vec2f(lu * b.cell, lw * b.cell), axis == 0u);
@@ -629,14 +629,16 @@ fn shadeFar(in: Out) -> vec4f {
     }
   }
   let isHouse = b.whole == 3u;
+  let isHeroCoated = b.whole == 5u;
   let isHouseGlass = isHouse && (style == 15u || style == ${FAR_SPANDREL}u || style == ${FAR_HALL}u);
+  let isCoatedGlass = isHouseGlass || (isHeroCoated && style == 15u);
   // A generated building's faces, tall or low, carry the colours its cells are drawn in: none of the photographed
   // city's corrections are for them (its pale roofs come down to a third, its panes up to a mid blue-grey).
   let generated = b.whole >= 3u;
   let photoFit = select(select(1.0, v.light.z, in.surveySkin != 0u), 0.0, generated);
   let housePaint = mix(surface, st.glass.rgb, pane);
   var paint = select(farPaint(mix(surface, rgb, photoFit), st.glass.rgb, pane, in.n.y, style), housePaint, generated);
-  var rough = select(mix(surfaceRoughness, 0.35, pane), select(mix(0.85, 0.25, pane), 0.05, isHouseGlass), generated);
+  var rough = select(mix(surfaceRoughness, 0.35, pane), select(mix(0.85, 0.25, pane), 0.05, isCoatedGlass), generated);
   var col = shade(paint, n, rd, v.sun, direct, 1.0, rough, 0.0);
   if (!generated) {
     col += farFill(shade(paint, n, rd, v.sun, 0.0, 1.0, rough, 0.0), rgb, in.n.y, style);
@@ -652,8 +654,8 @@ fn shadeFar(in: Out) -> vec4f {
       col = mix(col, fitted, photoFit);
     }
   }
-  if (isHouseGlass) {
-    // Generated building glass (#2580): match near march-shade/finish.ts (0.1 body + coatMirror/glassMirror reflection).
+  if (isCoatedGlass) {
+    // Generated building & coated landmark glass (#2580): match near march-shade/finish.ts (0.1 body + coatMirror/glassMirror reflection).
     // Distant faces do not trace neighbouring towers, so dim downward/level reflections toward dark urban canyon shade
     // while keeping upward reflections crisp sky-lit.
     let hasCoat = (in.rgbStyle & 0xffffffu) != 0u;
@@ -665,7 +667,17 @@ fn shadeFar(in: Out) -> vec4f {
     let refl = select(clearMirror, farCoatMirror(rd, in.n, rgb), hasCoat);
     let reflDir = reflect(rd, in.n);
     let canyon = mix(0.28, 0.90, smoothstep(-0.18, 0.22, reflDir.y)) * select(1.0, 0.72, style == ${FAR_SPANDREL}u);
-    col = ownGlass + skyBase(reflDir) * (0.8 * canyon) * refl;
+    var reflSky = skyBase(reflDir);
+    if (isHeroCoated) {
+      // Match near Style C glass reflections (march-trace/refl.ts reflSkyBasePhys: reflectedSkyGain, whitening, and
+      // the physical horizon sky LUT's brighter day band) and lift urban-canyon dimming above surrounding rooftops.
+      let hDir = normalize(vec3f(reflDir.x, max(reflDir.y, 0.02), reflDir.z));
+      reflSky = skyBaseRaw(hDir) * g.skyGain.y * mix(1.0, 2.5, farDay());
+      let whiten = shadeExtra.skyReflect.x;
+      if (whiten > 0.0) { reflSky = mix(reflSky, vec3f(max(reflSky.r, max(reflSky.g, reflSky.b))), whiten); }
+    }
+    let openSky = select(0.0, smoothstep(80.0, 200.0, (in.seen.y + g.eye.y) * 0.1), isHeroCoated);
+    col = ownGlass + reflSky * mix(0.8 * canyon, 0.90, openSky) * refl;
   } else if (style == 15u) {
     // A landmark's glass shows what is across from it, which from far is the sky a little darker.
     let facing = 1.0 - max(dot(-rd, in.n), 0.0);
@@ -738,13 +750,14 @@ fn shadeFar(in: Out) -> vec4f {
     // a time, which fade into the wall's own glow as they go under two pixels (march.ts NIGHT_WALL).
     if (lit) {
       let wall = nightWall(wx, wy, bx, by, pw, y0, ph, in.id + in.way * 7919u, least);
-      let litDark = select(dark, g.weather.z, isHouse);
-      if (isHouse && style == 15u) {
+      let coatedNight = isHouse || isHeroCoated;
+      let litDark = select(dark, g.weather.z, coatedNight);
+      if (coatedNight && style == 15u) {
         col *= 1.0 - clamp(wall.a, 0.0, 1.0) * dark * 0.85;
       }
       // (A pane some pixels across is a lit room and no lamp, march.ts PANE_LIGHT: from a pixel and a half wide to four.)
       let near = smoothstep(1.5, 4.0, pw / bx);
-      let paneGain = select(mix(mix(2.4, ${PANE_LIGHT}, near), 1.5, smoothstep(0.3, 0.8, bx)), mix(1.35, ${PANE_LIGHT}, near), isHouse);
+      let paneGain = select(mix(mix(2.4, ${PANE_LIGHT}, near), 1.5, smoothstep(0.3, 0.8, bx)), mix(1.35, ${PANE_LIGHT}, near) * select(1.0, 0.68, isHeroCoated), coatedNight);
       let uv = in.pos.xy / g.res;
       if (portalOn) {
         // YouTube skyscraper portal: cut transparent glass holes inside g.portal so the live video behind the canvas
@@ -1236,7 +1249,7 @@ export function planVisibleFinerReclaim<
 
 /** What a section of a layer is to the shader (`B.whole`): 1 a landmark, 2 a tree's crown, 3 a generated tower, 4 a low
  * generated building or a tower's backing, 0 the photographed city. From 3 up it is painted as its cells are. */
-export const farWhole = (layer: string): number => layer === 'hero' ? 1 : layer.includes('crown') ? 2 : layer === 'house' ? 3 : layer === 'house-far' ? 4 : 0
+export const farWhole = (layer: string): number => layer === 'hero' ? 1 : layer === 'hero-coated' ? 5 : layer.includes('crown') ? 2 : layer === 'house' ? 3 : layer === 'house-far' ? 4 : 0
 
 /**
  * Pure admission & `whole` gate for `far.ts` (#255):
@@ -1331,7 +1344,7 @@ export function flattenBand(sections: readonly FarDrawSection[], L: number, firs
     const { s, slot } = sections[i]
     for (let a = 0; a < 3; a++) { f.box[i * 6 + a] = s.lo[a]; f.box[i * 6 + 3 + a] = s.hi[a]; f.axes[i * 6 + a] = s.c0[a]; f.axes[i * 6 + 3 + a] = s.c2[a] }
     f.slot[i] = slot
-    f.hero[i] = s.layer === 'hero' ? 1 : 0
+    f.hero[i] = s.layer === 'hero' || s.layer === 'hero-coated' ? 1 : 0
     f.runFrom[i] = r
     for (const run of s.runs) {
       f.way[r] = run.way; f.start[r] = first + run.start

@@ -1048,7 +1048,7 @@ impl LandmarkPack {
         let unit = |h: u32| (h >> 8) as f32 * (1.0 / 16_777_216.0);
         let hf = unit(crate::hash::hash3(self.id as i32, floor, 7, 11));
         let busy = if has_night && self.night[10] > 0.0 { 0.42 } else { 0.30 };
-        let floor_share = (busy * (0.2 + 2.4 * hf * hf)).min(0.96);
+        let floor_share = (busy * (0.2 + 2.4 * hf * hf)).min(0.82);
         let run = ((bay_i as f32) / 6.0 + hf * 6.0).floor() as i32;
         let h_run = unit(crate::hash::hash3(self.id as i32 + side * 31, floor, run, 31));
         if h_run < 1.0 - floor_share {
@@ -1058,7 +1058,7 @@ impl LandmarkPack {
         if h_bay < 0.14 {
             return 248;
         }
-        let cold = unit(crate::hash::hash3(self.id as i32, floor, 5, 5));
+        let cold = unit(crate::hash::hash3(self.id as i32 + side * 19, floor, run, 5));
         if cold >= 0.92 {
             return 253;
         }
