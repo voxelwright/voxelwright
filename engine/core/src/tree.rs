@@ -383,6 +383,50 @@ pub fn encode_fine<S: std::hash::BuildHasher>(
     fine: &[[Kind; 512]],
     out: &mut Vec<u32>,
 ) -> Whole {
+    encode_fine_with_words(cells, fine_of, fine, &[], &[], out)
+}
+
+/// Same as `encode_fine`, additionally reading `COARSE_BLOCK_BIT` from `fine_words[slot]` and compact
+/// 4×4×4 quarter blocks from `fine_q[slot & !QUARTER_SLOT_BIT]` when provided.
+pub(crate) fn encode_fine_with_words<S: std::hash::BuildHasher>(
+    cells: &[Kind],
+    fine_of: &std::collections::HashMap<u32, u32, S>,
+    fine: &[[Kind; 512]],
+    fine_q: &[[Kind; 64]],
+    fine_words: &[u32],
+    out: &mut Vec<u32>,
+) -> Whole {
+    let fine_mark = crate::kinds::FINE;
+    let qbit = crate::scratch::QUARTER_SLOT_BIT;
+    let slot_of = |i: usize| -> Option<u32> {
+        if cells[i] & fine_mark == 0 {
+            return None;
+        }
+        let &b = fine_of.get(&(i as u32))?;
+        if b & qbit != 0 {
+            let qi = (b & !qbit) as usize;
+            return fine_q.get(qi).map(|_| b);
+        }
+        let bi = b as usize;
+        let block = fine.get(bi)?;
+        if fine_words.get(bi).is_some_and(|&w| w != 0) || block.iter().any(|&k| k != 0) {
+            Some(b)
+        } else {
+            None
+        }
+    };
+    encode_fine_inner(cells, fine_of.is_empty(), &slot_of, fine, fine_q, fine_words, out)
+}
+
+fn encode_fine_inner(
+    cells: &[Kind],
+    plain_fast: bool,
+    slot_of: &dyn Fn(usize) -> Option<u32>,
+    fine: &[[Kind; 512]],
+    fine_q: &[[Kind; 64]],
+    fine_words: &[u32],
+    out: &mut Vec<u32>,
+) -> Whole {
     let fine_mark = crate::kinds::FINE;
     assert_eq!(cells.len(), CELLS);
     out.clear();
@@ -413,21 +457,8 @@ pub fn encode_fine<S: std::hash::BuildHasher>(
         let mut fine_leaf_used = 0usize;
         let mut block_used = 0usize;
         let cur_mono_stamp = next_stamp_mono(mono_stamp, mono_table);
-        // A cell's block, where it has the mark and a block that is not empty.
-        let block_of = |i: usize| -> Option<&[Kind; 512]> {
-            if cells[i] & fine_mark == 0 {
-                return None;
-            }
-            fine_of.get(&(i as u32)).and_then(|&b| fine.get(b as usize)).filter(|b| b.iter().any(|&k| k != 0))
-        };
-        // A cell's kind as the tree says it.
-        let kind_of = |i: usize| -> Kind {
-            let k = cells[i];
-            if k & fine_mark != 0 && block_of(i).is_none() { k & !fine_mark } else { k }
-        };
         // Leaves: 16 a side, each 4 cells a side.
         let mut any = false;
-        let plain_fast = fine_of.is_empty();
         let clear_fine4 = !((fine_mark as u64) * 0x0001_0001_0001_0001u64);
         let fine_mask4 = (fine_mark as u64) * 0x0001_0001_0001_0001u64;
         for ly in 0..16usize {
@@ -530,13 +561,28 @@ pub fn encode_fine<S: std::hash::BuildHasher>(
                     let mut kinds = [0 as Kind; 64];
                     let mut n = 0;
                     let mut any_fine = false;
-                    for c in 0..64usize {
-                        let k = kind_of(at(lx * 4 + (c & 3), ly * 4 + (c >> 4), lz * 4 + ((c >> 2) & 3)));
-                        if k != 0 {
-                            mask |= 1 << c;
-                            kinds[n] = k;
-                            n += 1;
-                            any_fine |= k & fine_mark != 0;
+                    for (ri, &r) in rows.iter().enumerate() {
+                        if r == 0 {
+                            continue;
+                        }
+                        let c0 = ri * 4;
+                        let dy = ri >> 2;
+                        let dz = ri & 3;
+                        let row_base = base0 + dy * (SIDE * SIDE) + dz * SIDE;
+                        for dx in 0..4usize {
+                            let mut k = (r >> (dx * 16)) as Kind;
+                            if k != 0 {
+                                if k & fine_mark != 0 {
+                                    if slot_of(row_base + dx).is_some() {
+                                        any_fine = true;
+                                    } else {
+                                        k &= !fine_mark;
+                                    }
+                                }
+                                mask |= 1u64 << (c0 + dx);
+                                kinds[n] = k;
+                                n += 1;
+                            }
                         }
                     }
                     let idx = leaf_row + lx;
@@ -669,6 +715,8 @@ pub fn encode_fine<S: std::hash::BuildHasher>(
         pointers.clear();
         let cur_mid_stamp = next_stamp_dedup(mid_stamp, mid_table);
         let mut mid_leaves = [0u32; 256];
+        let mut bbuf = [0u32; 273];
+        let mut present = [0 as Kind; 512];
         for (m, mid) in mids.iter().enumerate() {
             if mid.mask == 0 {
                 continue;
@@ -695,27 +743,44 @@ pub fn encode_fine<S: std::hash::BuildHasher>(
                             let (bx, by, bz) = (lx * 4, ly * 4, lz * 4);
                             let mut flbuf = [0u32; 96];
                             let mut fl_kinds = [0 as Kind; 64];
-                            let mut fl_cells = [0usize; 64];
+                            let mut fl_slots = [u32::MAX; 64];
                             let mut n = 0usize;
                             let mut lm = leaf.mask;
                             while lm != 0 {
                                 let cell = lm.trailing_zeros() as usize;
                                 lm &= lm - 1;
                                 let ci = at(bx + (cell & 3), by + (cell >> 4), bz + ((cell >> 2) & 3));
-                                fl_cells[n] = ci;
-                                fl_kinds[n] = kind_of(ci);
+                                let k = cells[ci];
+                                if k & fine_mark != 0 {
+                                    if let Some(bi) = slot_of(ci) {
+                                        fl_kinds[n] = k;
+                                        fl_slots[n] = bi as u32;
+                                    } else {
+                                        fl_kinds[n] = k & !fine_mark;
+                                    }
+                                } else {
+                                    fl_kinds[n] = k;
+                                }
                                 n += 1;
                             }
                             let kw = pack_kinds_slice(&fl_kinds[..n], &mut flbuf);
-                            let mut bbuf = [0u32; 273];
-                            let mut present = [0 as Kind; 512];
                             for j in 0..n {
-                                let ci = fl_cells[j];
-                                let Some(block) = block_of(ci) else {
+                                let bi = fl_slots[j];
+                                if bi == u32::MAX {
                                     flbuf[kw + j] = 0;
                                     continue;
+                                }
+                                let (coarse, blen) = if bi & crate::scratch::QUARTER_SLOT_BIT != 0 {
+                                    (true, pack_quarter_block(&fine_q[(bi & !crate::scratch::QUARTER_SLOT_BIT) as usize], &mut bbuf))
+                                } else {
+                                    let bi = bi as usize;
+                                    let known_coarse = fine_words.get(bi).is_some_and(|&w| w & crate::scratch::COARSE_BLOCK_BIT != 0);
+                                    if known_coarse {
+                                        (true, pack_block_coarse(&fine[bi], &mut bbuf, &mut present))
+                                    } else {
+                                        pack_block(&fine[bi], &mut bbuf, &mut present)
+                                    }
                                 };
-                                let (coarse, blen) = pack_block(block, &mut bbuf, &mut present);
                                 let (boff, _) = dedup_slice_capped(block_table, cur_block_stamp, &mut block_used, blocks_out, &bbuf[..blen]);
                                 flbuf[kw + j] = boff | if coarse { 0 } else { 1 << 31 };
                             }
@@ -765,33 +830,80 @@ pub fn encode_fine<S: std::hash::BuildHasher>(
     })
 }
 
+fn pack_quarter_block(q: &[Kind; 64], bbuf: &mut [u32; 273]) -> usize {
+    let (mut m0, mut m1) = (0u32, 0u32);
+    let mut pn = 0usize;
+    let mut first = 0 as Kind;
+    let mut one = true;
+    for (c, &k) in q.iter().enumerate() {
+        if k != 0 {
+            if c < 32 { m0 |= 1u32 << c; } else { m1 |= 1u32 << (c - 32); }
+            if pn == 0 {
+                first = k;
+            } else if k != first {
+                one = false;
+            }
+            let dst = 3 + (pn >> 1);
+            if pn & 1 == 0 {
+                bbuf[dst] = k as u32;
+            } else {
+                bbuf[dst] |= (k as u32) << 16;
+            }
+            pn += 1;
+        }
+    }
+    bbuf[0] = m0;
+    bbuf[1] = m1;
+    if one {
+        bbuf[2] = first as u32 | UNIFORM;
+        3
+    } else {
+        bbuf[2] = 0;
+        3 + pn.div_ceil(2)
+    }
+}
+
+fn pack_block_coarse(block: &[Kind; 512], bbuf: &mut [u32; 273], present: &mut [Kind; 512]) -> usize {
+    debug_assert!(alike_in_twos(block));
+    let (mut m0, mut m1) = (0u32, 0u32);
+    let mut pn = 0usize;
+    let mut first = 0 as Kind;
+    let mut one = true;
+    for y in 0..4usize {
+        let yb = y * 128;
+        let c_y = y * 16;
+        for z in 0..4usize {
+            let r = yb + z * 16;
+            let c_yz = c_y + z * 4;
+            for x in 0..4usize {
+                let k = block[r + x * 2];
+                if k != 0 {
+                    let c = c_yz + x;
+                    if c < 32 { m0 |= 1u32 << c; } else { m1 |= 1u32 << (c - 32); }
+                    if pn == 0 { first = k; } else if k != first { one = false; }
+                    present[pn] = k;
+                    pn += 1;
+                }
+            }
+        }
+    }
+    bbuf[0] = m0;
+    bbuf[1] = m1;
+    if one {
+        bbuf[2] = first as u32 | UNIFORM;
+        3
+    } else {
+        bbuf[2] = 0;
+        3 + pack_kinds_slice(&present[..pn], &mut bbuf[3..])
+    }
+}
+
 /// Shared by full trees and the mutable paged writer. A set high bit in
 /// the eventual pointer selects the eight-wide representation.
 pub(crate) fn pack_block(block: &[Kind; 512], bbuf: &mut [u32; 273], present: &mut [Kind; 512]) -> (bool, usize) {
     let coarse = alike_in_twos(block);
     let blen = if coarse {
-        let (mut m0, mut m1) = (0u32, 0u32);
-        let mut pn = 0usize;
-        let mut first = 0 as Kind;
-        let mut one = true;
-        for c in 0..64usize {
-            let k = block[(c & 3) * 2 + 16 * ((c >> 2) & 3) + 128 * (c >> 4)];
-            if k != 0 {
-                if c < 32 { m0 |= 1u32 << c; } else { m1 |= 1u32 << (c - 32); }
-                if pn == 0 { first = k; } else if k != first { one = false; }
-                present[pn] = k;
-                pn += 1;
-            }
-        }
-        bbuf[0] = m0;
-        bbuf[1] = m1;
-        if one {
-            bbuf[2] = first as u32 | UNIFORM;
-            3
-        } else {
-            bbuf[2] = 0;
-            3 + pack_kinds_slice(&present[..pn], &mut bbuf[3..])
-        }
+        pack_block_coarse(block, bbuf, present)
     } else {
         let mut pn = 0usize;
         let mut first = 0 as Kind;
@@ -824,22 +936,65 @@ pub(crate) fn pack_block(block: &[Kind; 512], bbuf: &mut [u32; 273], present: &m
 
 /// Whether every two cells each way of a block are alike: it is then written 4 a side.
 fn alike_in_twos(block: &[Kind; 512]) -> bool {
-    (0..512).all(|c| block[c] == block[c & !0b001_001_001])
+    for y in 0..4 {
+        let base = y * 128;
+        if block[base..base + 64] != block[base + 64..base + 128] {
+            return false;
+        }
+        for z in 0..4 {
+            let r = base + z * 16;
+            if block[r..r + 8] != block[r + 8..r + 16] {
+                return false;
+            }
+            if block[r] != block[r + 1]
+                || block[r + 2] != block[r + 3]
+                || block[r + 4] != block[r + 5]
+                || block[r + 6] != block[r + 7]
+            {
+                return false;
+            }
+        }
+    }
+    true
 }
 
-/// How many words `encode_fine` writes for a block that holds something: its mask, its one kind or a 0, and then its
-/// kinds where they are not all one.
-pub fn block_words(block: &[Kind; 512]) -> usize {
-    let coarse = alike_in_twos(block);
+/// How many words `encode_fine` writes for a block that holds something, plus whether it is 2×2×2 coarse.
+pub(crate) fn block_words_and_coarse(block: &[Kind; 512]) -> (bool, usize) {
+    if alike_in_twos(block) {
+        let (mut count, mut first, mut one) = (0usize, 0 as Kind, true);
+        for y in 0..4 {
+            let yb = y * 128;
+            for z in 0..4 {
+                let r = yb + z * 16;
+                for x in [0, 2, 4, 6] {
+                    let k = block[r + x];
+                    if k != 0 {
+                        if count == 0 {
+                            first = k;
+                        } else if k != first {
+                            one = false;
+                        }
+                        count += 1;
+                    }
+                }
+            }
+        }
+        return (true, if count == 0 { 0 } else { 3 + if one { 0 } else { count.div_ceil(2) } });
+    }
     let mut present = block.iter().filter(|&&k| k != 0);
-    let Some(&first) = present.next() else { return 0 };
+    let Some(&first) = present.next() else { return (false, 0) };
     let (mut count, mut one) = (1usize, true);
     for &k in present {
         count += 1;
         one &= k == first;
     }
-    let (mask, cells) = if coarse { (2, count / 8) } else { (16, count) };
-    mask + 1 + if one { 0 } else { cells.div_ceil(2) }
+    (false, 17 + if one { 0 } else { count.div_ceil(2) })
+}
+
+/// How many words `encode_fine` writes for a block that holds something: its mask, its one kind or a 0, and then its
+/// kinds where they are not all one.
+pub fn block_words(block: &[Kind; 512]) -> usize {
+    block_words_and_coarse(block).1
 }
 
 /// How many of a mask's bits below `bit` are set: where child `bit` is among the children present.

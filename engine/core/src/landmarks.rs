@@ -1902,6 +1902,55 @@ pub fn reach(id: u32) -> Option<[f32; 6]> {
     REGISTRY.with(|r| r.borrow().packs.get(&id).map(|p| p.reach))
 }
 
+/// Fetches `reach` for a batch of landmark/house IDs under a single `REGISTRY` borrow.
+pub(crate) fn reaches_into(ids: impl Iterator<Item = u32>, out: &mut Vec<Option<[f32; 6]>>) {
+    out.clear();
+    REGISTRY.with(|r| {
+        let reg = r.borrow();
+        for id in ids {
+            let reach = if id >= HOUSES {
+                reg.houses.reach(id)
+            } else {
+                reg.packs.get(&id).map(|p| p.reach)
+            };
+            out.push(reach);
+        }
+    });
+}
+
+/// Runs `f(&house, uses_general_plan)` once for a whole building under a single `REGISTRY` borrow and SLRU touch.
+/// Non-generic (`dyn FnMut`) so all sector phases share one `HouseStore::with_house` monomorphization.
+pub(crate) fn with_house_sector(id: u32, f: &mut dyn FnMut(&House, bool)) -> bool {
+    let Some((unloaded, new_fittings)) = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let general = reg.houses.uses_general_plan(id);
+        let ((), added) = reg.houses.with_house(id, |h| f(h, general))?;
+        let unloaded = reg.houses.take_unloaded_fittings();
+        Some((unloaded, added))
+    }) else {
+        return false;
+    };
+    sync_house_fittings(unloaded, new_fittings);
+    true
+}
+
+/// Computes pane coats for one column of an already-borrowed `House` (matching `landmarks::coats`).
+pub(crate) fn house_coats_for(house: &House, general: bool, (u, w): (f32, f32), axis: [f32; 2], s_m: f32, up: f32) -> [u16; 64] {
+    let mut out = [0; 64];
+    if !general || house.glass == 0 {
+        return out;
+    }
+    let mut told = [None; 64];
+    house.coats((u, w), up, s_m, &mut told);
+    for (row, (coat, told)) in out.iter_mut().zip(told).enumerate() {
+        let clear = up + row as f32 * s_m < f32::from(house.glass_from) / crate::houses::Q;
+        *coat = told.map_or(if clear { 0 } else { u16::from(house.glass) }, |(tint, [a, o])| {
+            crate::scratch::coat(if clear { 0 } else { tint }, [a * axis[0] - o * axis[1], a * axis[1] + o * axis[0]])
+        });
+    }
+    out
+}
+
 /// Evaluates whether landmark or house `id` actually stands over column `(u, w)` at cell size `s_m`.
 /// Returns priority `3` (authored landmark or solid house geometry), `2` (house lot interior / fine trim),
 /// `1` (street clearing only), or `0` (outside actual reach / nothing at this column).

@@ -62,6 +62,13 @@ pub const PLAIN_WORDS: usize = 4 + 4 * 64 + 4 * 4096 + CELLS / 2;
 /// How many blocks' room a scratch keeps from one sector to the next: more is given back when the next is begun.
 const KEPT_BLOCKS: usize = 1024;
 const NONE: u32 = u32::MAX;
+/// High bit on `Scratch::words[slot]` marking a fine block known to be constant in every 2×2×2 sub-block
+/// (all quarter-cell blocks and quarter-cell slabs), letting `tree::encode_fine_with_words` skip `alike_in_twos`.
+pub(crate) const COARSE_BLOCK_BIT: u32 = 1 << 31;
+/// High bit on `Scratch::fine_of` slot values indicating a compact 4×4×4 quarter block stored directly in
+/// `Scratch::fine_q` (128 bytes) instead of expanded 8×8×8 `Scratch::fine` (1024 bytes).
+pub(crate) const QUARTER_SLOT_BIT: u32 = 1 << 31;
+const BLOCK_WORDS_MASK: u32 = 0x7FFF_FFFF;
 
 pub struct Scratch {
     pub cells: Vec<Kind>,
@@ -94,6 +101,14 @@ pub struct Scratch {
     /// edit being tried reaches, a bit each; and what it changed: the cell, what it was, its block before and now.
     spare: Vec<u32>,
     words: Vec<u32>,
+    /// Compact 4×4×4 quarter blocks used by `make_sector` (`quarter_compact == true`) to avoid 8× expansion to 512 cells.
+    pub(crate) quarter_compact: bool,
+    /// Whether `bay::make_clipped` should populate `thin` via `keep_thin` (only needed when edits may run `drop_thin`).
+    pub(crate) track_thin: bool,
+    fine_q: Vec<[Kind; 64]>,
+    words_q: Vec<u32>,
+    spare_q: Vec<u32>,
+    q_evals: Vec<(Kind, u32)>,
     reached: Vec<u64>,
     tried: Vec<(u32, Kind, u32, u32)>,
     /// For a coarse copy taking rows (`rows`) or boxes (`boxes`): sparse per-cell emptied counts and cleared-part
@@ -585,6 +600,90 @@ fn paint_fine_row(b: &mut [Kind; 512], from: usize, to: usize, ly: usize, lz: us
     }
 }
 
+fn quarter_kind_and_words(q: &[Kind; 64]) -> (Kind, u32) {
+    use crate::kinds::FINE;
+    // Fast register path for the overwhelming majority of quarter blocks (0, 1, or 2 non-zero kinds).
+    let (mut k0, mut c0) = (0 as Kind, 0u8);
+    let (mut k1, mut c1) = (0 as Kind, 0u8);
+    let mut non_zero = 0u32;
+    for (idx, &k) in q.iter().enumerate() {
+        if k == 0 {
+            continue;
+        }
+        non_zero += 1;
+        if k == k0 {
+            c0 += 1;
+        } else if k0 == 0 {
+            k0 = k;
+            c0 = 1;
+        } else if k == k1 {
+            c1 += 1;
+        } else if k1 == 0 {
+            k1 = k;
+            c1 = 1;
+        } else {
+            // 3+ distinct non-zero kinds: preserve exact first-appearance order and finish in a small stack table.
+            let mut uniq = [(0 as Kind, 0u8); 64];
+            uniq[0] = (k0, c0);
+            uniq[1] = (k1, c1);
+            uniq[2] = (k, 1);
+            let mut ulen = 3usize;
+            for &rk in &q[idx + 1..] {
+                if rk == 0 {
+                    continue;
+                }
+                non_zero += 1;
+                let mut found = false;
+                for slot in &mut uniq[..ulen] {
+                    if slot.0 == rk {
+                        slot.1 += 1;
+                        found = true;
+                        break;
+                    }
+                }
+                if !found {
+                    uniq[ulen] = (rk, 1);
+                    ulen += 1;
+                }
+            }
+            let (mut best, mut best_n) = (0 as Kind, 0u8);
+            for &(uk, cnt) in &uniq[..ulen] {
+                if cnt >= best_n {
+                    best = uk;
+                    best_n = cnt;
+                }
+            }
+            return (best | FINE, 3 + non_zero.div_ceil(2));
+        }
+    }
+    if k0 == 0 {
+        return (0, 0);
+    }
+    if k1 == 0 {
+        if c0 == 64 {
+            return (k0, 0);
+        }
+        return (k0 | FINE, 3);
+    }
+    let best = if c1 >= c0 { k1 } else { k0 };
+    (best | FINE, 3 + non_zero.div_ceil(2))
+}
+
+fn expand_quarter_block_into(q: &[Kind; 64], b: &mut [Kind; 512]) {
+    for qy in 0..4 {
+        let y_dst = qy * 128;
+        for qz in 0..4 {
+            let src = qy * 16 + qz * 4;
+            let z_dst = y_dst + qz * 16;
+            let (k0, k1, k2, k3) = (q[src], q[src + 1], q[src + 2], q[src + 3]);
+            let row = [k0, k0, k1, k1, k2, k2, k3, k3];
+            b[z_dst..z_dst + 8].copy_from_slice(&row);
+            b[z_dst + 8..z_dst + 16].copy_from_slice(&row);
+        }
+        b.copy_within(y_dst..y_dst + 64, y_dst + 64);
+    }
+}
+
 fn fine_kind(b: &[Kind; 512], counts: &mut Vec<(Kind, u32)>) -> Kind {
     use crate::kinds::FINE;
     counts.clear();
@@ -611,7 +710,35 @@ struct Thin {
 
 impl Scratch {
     pub fn new() -> Self {
-        Scratch { cells: vec![0; CELLS], low: [0; 3], lod: 0, finer: false, fine_detail: true, refused: 0, fine_of: Default::default(), fine: Vec::new(), thin: Vec::new(), spare: Vec::new(), words: Vec::new(), reached: Vec::new(), tried: Vec::new(), emptied_sparse: Default::default(), track_occ: false, occ: Vec::new(), glass_tints: GlassTints::new() }
+        Scratch { cells: vec![0; CELLS], low: [0; 3], lod: 0, finer: false, fine_detail: true, refused: 0, fine_of: Default::default(), fine: Vec::new(), thin: Vec::new(), spare: Vec::new(), words: Vec::new(), quarter_compact: false, track_thin: true, fine_q: Vec::new(), words_q: Vec::new(), spare_q: Vec::new(), q_evals: Vec::new(), reached: Vec::new(), tried: Vec::new(), emptied_sparse: Default::default(), track_occ: false, occ: Vec::new(), glass_tints: GlassTints::new() }
+    }
+
+    #[inline]
+    pub(crate) fn fine_words(&self) -> &[u32] {
+        &self.words
+    }
+
+    #[inline]
+    pub(crate) fn fine_q(&self) -> &[[Kind; 64]] {
+        &self.fine_q
+    }
+
+    #[inline]
+    fn slot_words(&self, slot: u32) -> usize {
+        if slot & QUARTER_SLOT_BIT != 0 {
+            self.words_q[(slot & !QUARTER_SLOT_BIT) as usize] as usize
+        } else {
+            (self.words[slot as usize] & BLOCK_WORDS_MASK) as usize
+        }
+    }
+
+    #[inline]
+    fn recycle_slot(&mut self, slot: u32) {
+        if slot & QUARTER_SLOT_BIT != 0 {
+            self.spare_q.push(slot & !QUARTER_SLOT_BIT);
+        } else {
+            self.spare.push(slot);
+        }
     }
 
     /// Associates a glass tint palette swatch (`1..=241`) with flat cell index `i`,
@@ -681,6 +808,9 @@ impl Scratch {
         self.thin.clear();
         self.spare.clear();
         self.words.clear();
+        self.fine_q.clear();
+        self.words_q.clear();
+        self.spare_q.clear();
         self.glass_tints.clear();
         self.refused = 0;
         self.track_occ = false;
@@ -697,6 +827,13 @@ impl Scratch {
             self.spare = Vec::new();
             self.words = Vec::new();
             self.tried = Vec::new();
+        }
+        if self.fine_q.capacity() > KEPT_BLOCKS {
+            self.fine_q = Vec::new();
+            self.fine_of = Default::default();
+            self.words_q = Vec::new();
+            self.spare_q = Vec::new();
+            self.q_evals = Vec::new();
         }
     }
 
@@ -1073,16 +1210,7 @@ impl Scratch {
             (y >= 0 && y < side && z >= 0 && z < side && x0 < x1).then_some((y as usize, z as usize, x0, x1))
         };
         // Cells that lost their mark to a later shape give their blocks back.
-        {
-            let Scratch { cells, fine_of, spare, .. } = self;
-            fine_of.retain(|&i, slot| {
-                let keeps = cells[i as usize] & FINE != 0;
-                if !keeps {
-                    spare.push(*slot);
-                }
-                keeps
-            });
-        }
+        self.prune_stale_fine();
         // How many cells the rows reach, before any is given a block. Nothing taken out of air changes it.
         self.reached.clear();
         self.reached.resize(CELLS / 64, 0);
@@ -1130,7 +1258,17 @@ impl Scratch {
                     self.reached[i / 64] &= !(1 << (i % 64));
                     let was = self.cells[i];
                     let old = if was & FINE != 0 { self.fine_of.get(&(i as u32)).copied().unwrap_or(NONE) } else { NONE };
-                    let from = if old != NONE { self.fine[old as usize] } else { [plain(was); 512] };
+                    let from = if old != NONE {
+                        if old & QUARTER_SLOT_BIT != 0 {
+                            let mut b = [0 as Kind; 512];
+                            expand_quarter_block_into(&self.fine_q[(old & !QUARTER_SLOT_BIT) as usize], &mut b);
+                            b
+                        } else {
+                            self.fine[old as usize]
+                        }
+                    } else {
+                        [plain(was); 512]
+                    };
                     let slot = match self.spare.pop() {
                         Some(slot) => {
                             self.fine[slot as usize] = from;
@@ -1158,7 +1296,8 @@ impl Scratch {
         for &(i, _, _, slot) in &self.tried {
             let b = &self.fine[slot as usize];
             self.cells[i as usize] = fine_kind(b, &mut counts);
-            self.words[slot as usize] = crate::tree::block_words(b) as u32;
+            let (coarse, bw) = crate::tree::block_words_and_coarse(b);
+            self.words[slot as usize] = (bw as u32) | if coarse { COARSE_BLOCK_BIT } else { 0 };
         }
         // How many blocks the sector now has, and what they and a table for each leaf that has one are in its tree.
         let (mut blocks, mut words, mut leaves) = (0, 0, [0u64; 64]);
@@ -1173,7 +1312,7 @@ impl Scratch {
                 leaves[leaf / 64] |= 1 << (leaf % 64);
                 words += 64;
             }
-            words += self.words[slot as usize] as usize;
+            words += self.slot_words(slot);
         }
         let took = blocks <= FINE_BLOCKS && PLAIN_WORDS + words <= TREE_WORDS;
         for &(i, was, old, slot) in &self.tried {
@@ -1189,7 +1328,11 @@ impl Scratch {
                 continue;
             }
             if old != NONE {
-                self.spare.push(old);
+                if old & QUARTER_SLOT_BIT != 0 {
+                    self.spare_q.push(old & !QUARTER_SLOT_BIT);
+                } else {
+                    self.spare.push(old);
+                }
             }
             if self.cells[i as usize] & FINE == 0 {
                 self.fine_of.remove(&i);
@@ -1199,6 +1342,126 @@ impl Scratch {
         }
         self.refused += !took as u32;
         took
+    }
+
+    /// Writes 4×4×4 quarter-cell blocks directly into `fine` storage (each entry is `(cell_idx, [Kind; 64])` with
+    /// `plain` kinds in `x + 4*z + 16*y` order), enforcing the exact same atomic `FINE_BLOCKS` and `TREE_WORDS`
+    /// budgets and majority-kind tie-breaking as `sector_fine_runs(..., 2)` without per-run hashing or 512-cell rescans.
+    pub fn sector_quarter_blocks(&mut self, incoming: &[(u32, [Kind; 64])]) -> bool {
+        use crate::kinds::FINE;
+        if !self.finer {
+            self.refused += 1;
+            return false;
+        }
+        if incoming.is_empty() {
+            return true;
+        }
+        self.prune_stale_fine();
+        if incoming.len() > FINE_BLOCKS {
+            self.refused += 1;
+            return false;
+        }
+        let mut leaves = [0u64; 64];
+        let (mut total_blocks, mut total_words) = (0usize, 0usize);
+        if !self.fine_of.is_empty() {
+            for (&i, &slot) in &self.fine_of {
+                total_blocks += 1;
+                let iu = i as usize;
+                let leaf = (iu % SIDE) / 4 + 16 * ((iu / SIDE % SIDE) / 4 + 16 * (iu / (SIDE * SIDE) / 4));
+                if leaves[leaf / 64] >> (leaf % 64) & 1 == 0 {
+                    leaves[leaf / 64] |= 1 << (leaf % 64);
+                    total_words += 64;
+                }
+                total_words += self.slot_words(slot);
+            }
+        }
+        self.q_evals.clear();
+        if self.q_evals.capacity() < incoming.len() {
+            self.q_evals.reserve(incoming.len() - self.q_evals.len());
+        }
+        let mut need_new = 0usize;
+        for &(cell, ref q) in incoming {
+            let (kind, bwords) = quarter_kind_and_words(q);
+            self.q_evals.push((kind, bwords));
+            if kind & FINE != 0 {
+                total_blocks += 1;
+                need_new += 1;
+                let iu = cell as usize;
+                let leaf = (iu % SIDE) / 4 + 16 * ((iu / SIDE % SIDE) / 4 + 16 * (iu / (SIDE * SIDE) / 4));
+                if leaves[leaf / 64] >> (leaf % 64) & 1 == 0 {
+                    leaves[leaf / 64] |= 1 << (leaf % 64);
+                    total_words += 64;
+                }
+                total_words += bwords as usize;
+            }
+        }
+        if total_blocks > FINE_BLOCKS || PLAIN_WORDS + total_words > TREE_WORDS {
+            self.refused += 1;
+            return false;
+        }
+        if self.fine_of.capacity() < self.fine_of.len() + need_new {
+            self.fine_of.reserve(need_new);
+        }
+        if self.quarter_compact {
+            let need_alloc = need_new.saturating_sub(self.spare_q.len());
+            if self.fine_q.capacity() < self.fine_q.len() + need_alloc {
+                self.fine_q.reserve_exact(need_alloc);
+                self.words_q.reserve_exact(need_alloc);
+            }
+        } else {
+            let need_alloc = need_new.saturating_sub(self.spare.len());
+            if self.fine.capacity() < self.fine.len() + need_alloc {
+                self.fine.reserve_exact(need_alloc);
+                self.words.reserve_exact(need_alloc);
+            }
+        }
+        for (idx, &(cell, ref q)) in incoming.iter().enumerate() {
+            let (kind, bwords) = self.q_evals[idx];
+            let iu = cell as usize;
+            self.cells[iu] = kind;
+            self.glass_tints.clear_cell(iu);
+            if kind & FINE == 0 {
+                if let Some(old) = self.fine_of.remove(&cell) {
+                    self.recycle_slot(old);
+                }
+                continue;
+            }
+            let new_slot = if self.quarter_compact {
+                let qslot = match self.spare_q.pop() {
+                    Some(s) => {
+                        self.fine_q[s as usize] = *q;
+                        self.words_q[s as usize] = bwords;
+                        s
+                    }
+                    None => {
+                        self.fine_q.push(*q);
+                        self.words_q.push(bwords);
+                        self.fine_q.len() as u32 - 1
+                    }
+                };
+                qslot | QUARTER_SLOT_BIT
+            } else {
+                let tagged = bwords | COARSE_BLOCK_BIT;
+                match self.spare.pop() {
+                    Some(slot) => {
+                        expand_quarter_block_into(q, &mut self.fine[slot as usize]);
+                        self.words[slot as usize] = tagged;
+                        slot
+                    }
+                    None => {
+                        let mut block = [0 as Kind; 512];
+                        expand_quarter_block_into(q, &mut block);
+                        self.fine.push(block);
+                        self.words.push(tagged);
+                        self.fine.len() as u32 - 1
+                    }
+                }
+            };
+            if let Some(old) = self.fine_of.insert(cell, new_slot) {
+                self.recycle_slot(old);
+            }
+        }
+        true
     }
 
     /// Restore an already validated block for an incremental paged write.
@@ -1282,11 +1545,15 @@ impl Scratch {
         if self.fine_of.is_empty() {
             return;
         }
-        let Scratch { cells, fine_of, spare, .. } = self;
+        let Scratch { cells, fine_of, spare, spare_q, .. } = self;
         fine_of.retain(|&i, slot| {
             let keeps = cells[i as usize] & FINE != 0;
             if !keeps {
-                spare.push(*slot);
+                if *slot & QUARTER_SLOT_BIT != 0 {
+                    spare_q.push(*slot & !QUARTER_SLOT_BIT);
+                } else {
+                    spare.push(*slot);
+                }
             }
             keeps
         });
@@ -1316,7 +1583,7 @@ impl Scratch {
                 leaves[leaf / 64] |= 1 << (leaf % 64);
                 words += 64;
             }
-            words += self.words[slot as usize] as usize;
+            words += self.slot_words(slot);
         }
         let mut new_blocks = 0usize;
         for slab in slabs {
@@ -1329,7 +1596,10 @@ impl Scratch {
             }
             self.reached[i / 64] |= 1 << (i % 64);
             if let Some(&old_slot) = self.fine_of.get(&slab.cell) {
-                words = words + 3 - self.words[old_slot as usize] as usize;
+                words = words + 3 - self.slot_words(old_slot);
+                if old_slot & QUARTER_SLOT_BIT != 0 {
+                    new_blocks += 1;
+                }
             } else {
                 blocks += 1;
                 new_blocks += 1;
@@ -1365,8 +1635,11 @@ impl Scratch {
             let k = plain(slab.kind);
             let split = (slab.fill as usize) * 128;
             let slot = match self.fine_of.get(&slab.cell).copied() {
-                Some(existing) => existing,
-                None => {
+                Some(existing) if existing & QUARTER_SLOT_BIT == 0 => existing,
+                old_opt => {
+                    if let Some(old_q) = old_opt {
+                        self.spare_q.push(old_q & !QUARTER_SLOT_BIT);
+                    }
                     let slot = match self.spare.pop() {
                         Some(s) => s,
                         None => {
@@ -1383,7 +1656,7 @@ impl Scratch {
             b[..split].fill(k);
             b[split..].fill(0);
             self.cells[i] = k | FINE;
-            self.words[slot as usize] = 3;
+            self.words[slot as usize] = 3 | COARSE_BLOCK_BIT;
             self.glass_tints.clear_cell(i);
         }
         true

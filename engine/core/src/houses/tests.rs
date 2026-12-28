@@ -170,7 +170,7 @@ fn what_hangs_over_the_pavement_is_no_cell() {
     let cloth: Vec<Kind> = h.fittings.iter().filter(|f| f.sort == Sort::Awning).flat_map(|f| [f.kinds[0], f.kinds[1]]).collect();
     // How far along an awning, over its top line and out from the wall a place is.
     let within = |f: &Fitting, [a, y, o]: [f32; 3]| {
-        let place = Place { part: 0, turn: (12 - f.turn) & 7, at: [f.at[0], 0.0, f.at[2]].map(|v| (v * PLACED) as i32), way: 0, up: 1, rise: 1, lo: [0; 3], hi: [0; 3] };
+        let place = Place { part: 0, turn: (12 - f.turn) & 7, flags: 0, at: [f.at[0], 0.0, f.at[2]].map(|v| (v * PLACED) as i32), way: 0, up: 1, rise: 1, fine_bits: 0, lo: [0; 3], hi: [0; 3] };
         let (la, lo) = place.local(&[], a, o);
         [la.abs() - f32::from(f.size[0]) * 0.5, y - f.at[1], -lo - f32::from(f.size[2])]
     };
@@ -3436,4 +3436,244 @@ fn a_window_has_its_curtains_as_far_as_it_is_seen_into() {
         assert!(near > 40, "{style:?}: {near} of curtain");
         assert!(mid * 10 > near * 6 && far * 10 > near * 5, "{style:?}: {near} of curtain near by, {mid} from 6 m and {far} from 13");
     }
+}
+
+/// Verifies that the batched sector column path (`collect_sector_places` + `column_with_places`),
+/// `fine_bounds_in_box`, `quarters`, and compact `Scratch::sector_quarter_blocks` + `tree::encode_fine_with_words`
+/// produce the exact same cells one by one as `kind_at`, `in_lot`, and `sector_fine_runs` across all styles,
+/// polygonal `Form` buildings, LOD levels 0 to 4, and ten distinct turns (#2580).
+#[test]
+fn batched_column_and_quarters_equal_kind_at_all_styles_forms_levels_and_ten_turns() {
+    use super::form::{Corner, Form, Look, Ring, Use, Volume};
+    use crate::scratch::{Run, Scratch};
+    use crate::tree;
+
+    let mut cases: Vec<(String, House)> = Vec::new();
+    for (idx, &style) in HouseStyle::ALL.iter().enumerate() {
+        let s = styled_site(
+            style,
+            [1100 + (idx as u16 % 3) * 250, 1750],
+            3 + (idx as u8 % 2),
+            if idx % 2 == 0 { 0b1 } else { 0b11 },
+            record::GROCERY,
+            (idx as u8) % 4,
+            2580 + idx as u32 * 17,
+            level_ground(40),
+        );
+        cases.push((format!("style:{style:?}"), make(&s)));
+    }
+    // Also exercise a taller tower building (`floors = 10`, the HSE1 maximum).
+    {
+        let s_tall = styled_site(HouseStyle::ModernFlat, [1800, 1800], 10, 0b11, record::LOBBY, 2, 7000, level_ground(40));
+        cases.push(("style:tall_tower".into(), make(&s_tall)));
+    }
+    // Polygonal Form buildings: plain, L-shaped stepped multi-volume, and diagonal-edge polygon.
+    {
+        let mut s_plain = styled_site(HouseStyle::ModernFlat, [1200, 1600], 3, 0b11, record::LOBBY, 1, 7001, level_ground(40));
+        s_plain.form = Some(std::sync::Arc::new(Form::plain(&s_plain, 440)));
+        cases.push(("form:plain".into(), make(&s_plain)));
+
+        let mut s_l = styled_site(HouseStyle::StuccoApartment, [1400, 1800], 4, 0b11, record::CAFE, 2, 7002, level_ground(40));
+        let c = |a: i16, o: i16, street: bool| Corner { at: [a, o], ground: 100, blind: if street { 0 } else { 200 }, street };
+        let outer = Ring::new(vec![vec![c(0, 0, true), c(560, 0, true), c(560, 320, false), c(320, 320, false), c(320, 720, false), c(0, 720, true)]]).unwrap();
+        let upper = Ring::new(vec![vec![c(0, 0, true), c(320, 0, true), c(320, 320, false), c(0, 320, true)]]).unwrap();
+        s_l.form = Form::new(Look { storeys: 4, variant: 1, ..Look::default() }, vec![outer, upper], vec![
+            Volume { ring: 0, usage: Use::Rooms, top: 140 },
+            Volume { ring: 1, usage: Use::Rooms, top: 280 },
+        ]).map(Into::into);
+        cases.push(("form:stepped_l".into(), make(&s_l)));
+
+        let mut s_diag = styled_site(HouseStyle::BrickCommercial, [1200, 1600], 3, 0b1, record::GROCERY, 0, 7003, level_ground(40));
+        let diag_ring = Ring::new(vec![vec![c(0, 0, true), c(480, 0, true), c(420, 620, false), c(60, 640, false)]]).unwrap();
+        s_diag.form = Form::new(Look { storeys: 3, variant: 0, ..Look::default() }, vec![diag_ring], vec![
+            Volume { ring: 0, usage: Use::Rooms, top: 160 },
+        ]).map(Into::into);
+        cases.push(("form:diagonal".into(), make(&s_diag)));
+    }
+
+    // Ten distinct turns covering axis-aligned, 45-degree, negative, and arbitrary SF street angles.
+    let turns: [f32; 10] = [0.0, -0.1649, 0.27, 0.785_398_2, 1.15, 1.570_796_4, 2.13, 3.141_592_7, -0.83, -2.41];
+    let mut sector_places = Vec::new();
+    let mut near = Vec::new();
+    let mut quarters = Box::new([[0 as Kind; 256]; 16]);
+
+    for (label, house) in &cases {
+        let [lo_u, lo_y, lo_w, hi_u, _hi_y, hi_w] = house.reach();
+        let mid_u = 0.5 * (lo_u + hi_u);
+        let mid_w = 0.5 * (lo_w + hi_w);
+
+        for lod in 0..5u32 {
+            let size = 0.1 * (1u32 << lod) as f32;
+            let bit = 1u8 << lod;
+            let foot_m = (lo_y - 0.5).floor();
+            let mid0 = foot_m + size * 0.5;
+            let rows_range = 0..64usize;
+
+            for (ti, &angle) in turns.iter().enumerate() {
+                let (sn, cs) = angle.sin_cos();
+                let axis = [cs, sn];
+                // Sample a row of 12 columns crossing the building along the turned world grid.
+                let mut cols: Vec<(f32, f32)> = Vec::with_capacity(12);
+                let (mut u_min, mut u_max, mut w_min, mut w_max) = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
+                for step in -5..7i32 {
+                    let dx = (step as f32 * 1.3 + (ti as f32) * 0.17) * size.max(0.4);
+                    let dz = ((step % 3 - 1) as f32 * 1.1) * size.max(0.4);
+                    let u = mid_u + dx * cs + dz * sn;
+                    let w = mid_w + dz * cs - dx * sn;
+                    u_min = u_min.min(u);
+                    u_max = u_max.max(u);
+                    w_min = w_min.min(w);
+                    w_max = w_max.max(w);
+                    cols.push((u, w));
+                }
+                let (a0, o0) = house.at(u_min, w_min);
+                let (a1, o1) = house.at(u_max, w_max);
+                let y_span = [(mid0 - size) * Q, (mid0 + 65.0 * size) * Q];
+                let collected = house.collect_sector_places([a0, a1], y_span, [o0, o1], bit, 24, &mut sector_places);
+                let places_opt = collected.map(|_| sector_places.as_slice());
+
+                let pad_q = size * 0.75 * Q;
+                let fine_bounds = house.fine_bounds_in_box(
+                    [a0 - pad_q, a1 + pad_q],
+                    [foot_m * Q, (foot_m + 64.0 * size) * Q],
+                    [o0 - pad_q, o1 + pad_q],
+                    bit,
+                );
+
+                for &(u, w) in &cols {
+                    // 1. Batched `column_with_places` (using sector pre-filter) vs unbatched `column` and `kind_at` cell-by-cell.
+                    let mut out = [0 as Kind; 64];
+                    let mut out_unbatched = [0 as Kind; 64];
+                    let in_lot = house.column_with_places(places_opt, (u, w), mid0, size, bit, rows_range.clone(), &mut out);
+                    house.column((u, w), mid0, size, rows_range.clone(), &mut out_unbatched);
+                    assert_eq!(in_lot, house.in_lot(u, w), "{label} lod={lod} turn={ti} in_lot mismatch at ({u},{w})");
+                    assert_eq!(out, out_unbatched, "{label} lod={lod} turn={ti} batched vs unbatched column mismatch at ({u},{w})");
+                    let (mid_q, s_q) = (mid0 * Q, size * Q);
+                    for cy in 0..64 {
+                        let y = (mid_q + cy as f32 * s_q) / Q;
+                        let expected = house.kind_at((u, w), y, size);
+                        assert_eq!(out[cy], expected, "{label} lod={lod} turn={ti} cy={cy} kind_at mismatch at ({u},{w})");
+                    }
+
+                    // 2. `fine_bounds_in_box` must never suppress a column where `quarters` produces non-zero `told`.
+                    let held = house.quarters((u, w), axis, foot_m, size, &mut near, &mut quarters);
+                    if held != 0 {
+                        let fb = fine_bounds.unwrap_or_else(|| panic!("{label} lod={lod} turn={ti}: fine_bounds_in_box returned None when quarters held={held:#x}"));
+                        let (ha, ho) = house.at(u, w);
+                        assert!(
+                            ha + pad_q >= fb[0] && ha - pad_q <= fb[1] && ho + pad_q >= fb[2] && ho - pad_q <= fb[3],
+                            "{label} lod={lod} turn={ti}: fine_bounds_in_box missed active quarter column"
+                        );
+                    }
+                    // Verify `quarters` subcolumn values against naive `each` for every active cell on the first 2 turns.
+                    if held != 0 && ti < 2 {
+                        let (foot_q, whole_q) = (foot_m * Q, size * Q);
+                        let fine_q = whole_q * 0.25;
+                        let mid_q = foot_q + fine_q * 0.5;
+                        let (ca, co) = house.at(u, w);
+                        let half_q = whole_q * 0.75;
+                        let mut near_ref = Vec::new();
+                        for (da, d_o) in [(-half_q, -half_q), (half_q, -half_q), (-half_q, half_q), (half_q, half_q)] {
+                            near_ref.extend_from_slice(house.over(ca + da, co + d_o));
+                        }
+                        near_ref.sort_unstable();
+                        near_ref.dedup();
+                        let mut rem = held;
+                        while rem != 0 {
+                            let cy = rem.trailing_zeros() as usize;
+                            rem &= rem - 1;
+                            for sub in 0..16usize {
+                                let (sx, sz) = (((sub % 4) as f32 - 1.5) * fine_q, ((sub / 4) as f32 - 1.5) * fine_q);
+                                let (sa, so) = (ca + sx * cs + sz * sn, co + sz * cs - sx * sn);
+                                let mut ref_col = [0 as Kind; 256];
+                                house.each(&near_ref, (sa, so), [foot_q, foot_q + 64.0 * whole_q], bit, false, |k, _, y0, y1| {
+                                    let (from, to) = (row(y0, mid_q, fine_q).max(0), row(y1, mid_q, fine_q).min(256));
+                                    if from < to {
+                                        ref_col[from as usize..to as usize].fill(k);
+                                    }
+                                });
+                                for qy in 0..4usize {
+                                    let r = cy * 4 + qy;
+                                    let mut expected_q = ref_col[r];
+                                    if expected_q != 0 && !house.skins.is_empty() {
+                                        expected_q = house.worn(expected_q, sa, foot_q + (r as f32 + 0.5) * fine_q, so);
+                                    }
+                                    assert_eq!(
+                                        quarters[sub][r], expected_q,
+                                        "{label} lod={lod} turn={ti} cy={cy} sub={sub} qy={qy} quarters mismatch"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Verify `Scratch::sector_quarter_blocks` (compact + expanded) + `tree::encode_fine_with_words`
+    //    produces the exact same encoded tree words as `Scratch::sector_fine_runs(..., 2)` + `tree::encode_fine`.
+    let house = &cases[0].1;
+    let [lo_u, lo_y, lo_w, hi_u, _, hi_w] = house.reach();
+    let mut s_runs = Scratch::new();
+    let mut s_q_exp = Scratch::new();
+    let mut s_q_cmp = Scratch::new();
+    s_runs.finer = true;
+    s_q_exp.finer = true;
+    s_q_cmp.finer = true;
+    s_q_cmp.quarter_compact = true;
+    s_runs.start(0, 0, 0, 0);
+    s_q_exp.start(0, 0, 0, 0);
+    s_q_cmp.start(0, 0, 0, 0);
+
+    let mut runs = Vec::new();
+    let mut qblocks = Vec::new();
+    let foot_m = lo_y.floor();
+    for cx in 0..8usize {
+        for cz in 0..8usize {
+            let u = lo_u + (cx as f32 + 0.5) * 0.8;
+            let w = lo_w + (cz as f32 + 0.5) * 0.8;
+            if u > hi_u || w > hi_w { continue; }
+            let held = house.quarters((u, w), [1.0, 0.0], foot_m, 0.1, &mut near, &mut quarters);
+            let mut rem = held;
+            while rem != 0 {
+                let cy = rem.trailing_zeros() as usize;
+                rem &= rem - 1;
+                let cell = tree::at(cx, cy, cz);
+                let mut q = [0 as Kind; 64];
+                for qy in 0..4 {
+                    for qz in 0..4 {
+                        for qx in 0..4 {
+                            let k = crate::scratch::plain(quarters[qx + 4 * qz][cy * 4 + qy]);
+                            q[qx + 4 * qz + 16 * qy] = k;
+                            if k != 0 {
+                                runs.push(Run {
+                                    x0: (cx * 4 + qx) as i32,
+                                    x1: (cx * 4 + qx + 1) as i32,
+                                    y: (cy * 4 + qy) as i32,
+                                    z: (cz * 4 + qz) as i32,
+                                    kind: k,
+                                });
+                            }
+                        }
+                    }
+                }
+                qblocks.push((cell as u32, q));
+            }
+        }
+    }
+    assert!(!qblocks.is_empty(), "test house must emit at least one quarter block");
+    assert!(s_runs.sector_fine_runs(&runs, 2));
+    assert!(s_q_exp.sector_quarter_blocks(&qblocks));
+    assert!(s_q_cmp.sector_quarter_blocks(&qblocks));
+    assert_eq!(s_runs.cells, s_q_exp.cells);
+    assert_eq!(s_runs.cells, s_q_cmp.cells);
+    let (mut t_runs, mut t_exp, mut t_cmp) = (Vec::new(), Vec::new(), Vec::new());
+    let w_runs = tree::encode_fine(&s_runs.cells, &s_runs.fine_of, &s_runs.fine, &mut t_runs);
+    let w_exp = tree::encode_fine_with_words(&s_q_exp.cells, &s_q_exp.fine_of, &s_q_exp.fine, s_q_exp.fine_q(), s_q_exp.fine_words(), &mut t_exp);
+    let w_cmp = tree::encode_fine_with_words(&s_q_cmp.cells, &s_q_cmp.fine_of, &s_q_cmp.fine, s_q_cmp.fine_q(), s_q_cmp.fine_words(), &mut t_cmp);
+    assert_eq!(w_runs, w_exp);
+    assert_eq!(w_runs, w_cmp);
+    assert_eq!(t_runs, t_exp, "expanded quarter blocks tree words must be bit-identical to fine_runs");
+    assert_eq!(t_runs, t_cmp, "compact quarter blocks tree words must be bit-identical to fine_runs");
 }

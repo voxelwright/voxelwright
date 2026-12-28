@@ -108,6 +108,9 @@ pub const LIGHT_BUILT: u8 = 1 << 6;
 /// A pane of a room that is lit of an evening or is not: each of a row, on each floor, by its own number.
 pub const ROOMLIT: u8 = 1 << 5;
 
+/// Bit 5 in `Part::fine_bits` / `Place::fine_bits`: part contains at least one non-ring `GLASS` solid.
+const PART_HAS_GLASS: u8 = 1 << 5;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Solid {
     /// 0 cuts what was there.
@@ -149,9 +152,10 @@ impl Solid {
         if a >= a1 {
             return None;
         }
+        if self.form == BOX {
+            return (y0 < y1).then_some((y0 + up, y1 + up, n));
+        }
         let [p, q] = self.p.map(f32::from);
-        let (half_a, half_o) = ((a1 - a0) * 0.5, (o1 - o0) * 0.5);
-        let (da, d_o) = (a - a0 - half_a, o - o0 - half_o);
         let (lo, hi) = match self.form {
             SLOPE_A | SLOPE_O => {
                 let t = if self.form == SLOPE_A { (a - a0) / (a1 - a0) } else { (o - o0) / (o1 - o0) };
@@ -159,6 +163,8 @@ impl Solid {
                 (if q > 0.0 { top - q } else { y0 }, top)
             }
             ROUND => {
+                let (half_a, half_o) = ((a1 - a0) * 0.5, (o1 - o0) * 0.5);
+                let (da, d_o) = (a - a0 - half_a, o - o0 - half_o);
                 let r = (da / half_a).hypot(d_o / half_o);
                 if r > 1.0 || p > 0.0 && r < 1.0 - p / half_a.min(half_o) {
                     return None;
@@ -167,7 +173,8 @@ impl Solid {
                 (y0, if q > 0.0 && r > top { y0 + (y1 - y0) * (1.0 - r) / (1.0 - top) } else { y1 })
             }
             PIPE_A | PIPE_O => {
-                let off = if self.form == PIPE_A { d_o / half_o } else { da / half_a };
+                let (half_a, half_o) = ((a1 - a0) * 0.5, (o1 - o0) * 0.5);
+                let off = if self.form == PIPE_A { (o - o0 - half_o) / half_o } else { (a - a0 - half_a) / half_a };
                 let (mid, high) = ((y0 + y1) * 0.5, (y1 - y0) * 0.5 * (1.0 - off * off).max(0.0).sqrt());
                 (mid - high, mid + high)
             }
@@ -178,17 +185,22 @@ impl Solid {
                 (y0, y1)
             }
             OCT => {
-                let r = da.abs().max(d_o.abs()).max((da.abs() + d_o.abs()) * std::f32::consts::FRAC_1_SQRT_2);
+                let (half_a, half_o) = ((a1 - a0) * 0.5, (o1 - o0) * 0.5);
+                let (da, d_o) = ((a - a0 - half_a).abs(), (o - o0 - half_o).abs());
+                let r = da.max(d_o).max((da + d_o) * std::f32::consts::FRAC_1_SQRT_2);
                 if r > half_a || q > 0.0 && r < half_a - q {
                     return None;
                 }
                 (y0, if p > 0.0 && r > p { y0 + (y1 - y0) * (half_a - r) / (half_a - p) } else { y1 })
             }
             ARCH => {
-                let x = da / half_a;
+                let half_a = (a1 - a0) * 0.5;
+                let x = (a - a0 - half_a) / half_a;
                 (y0, y1 - p + p * (1.0 - x * x).max(0.0).sqrt())
             }
             BOW => {
+                let half_a = (a1 - a0) * 0.5;
+                let da = a - a0 - half_a;
                 let span_o = (o1 - o0).max(1.0);
                 let r = (da / half_a).hypot((o1 - o) / span_o);
                 if r > 1.0 || (p > 0.0 && r < 1.0 - p / half_a.min(span_o)) {
@@ -255,6 +267,8 @@ pub struct Part {
     count: u32,
     /// The cell sizes any of it is drawn in, and whether any is `FINE`.
     flags: u8,
+    /// Cell-size bits (0..5) where at least one `FINE` solid in this part is drawn, plus `PART_HAS_GLASS` (bit 5).
+    fine_bits: u8,
     /// The box round all of it but what is ringed, in its own frame: most columns a slanted wall's box holds are not at it.
     lo: [i16; 3],
     hi: [i16; 3],
@@ -265,18 +279,22 @@ const PLACED: f32 = 8.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Place {
+    at: [i32; 3],
+    /// What it reaches in the house's frame, quarter cells.
+    lo: [i16; 3],
+    hi: [i16; 3],
     part: u16,
-    /// Eighths of a turn, and bit 3 where it is mirrored along `a`.
-    turn: u8,
     /// Which of the house's own ways its `a` runs, counted from 1, or 0 for an eighth of a turn.
     way: u16,
     /// How many of it stand one over the other, each `rise` quarter cells higher: a floor of a building of many.
     up: u16,
     rise: i16,
-    at: [i32; 3],
-    /// What it reaches in the house's frame, quarter cells.
-    lo: [i16; 3],
-    hi: [i16; 3],
+    /// Eighths of a turn, and bit 3 where it is mirrored along `a`.
+    turn: u8,
+    /// Copy of `Part::flags` so per-level filtering skips places without touching `House::parts`.
+    flags: u8,
+    /// Copy of `Part::fine_bits`.
+    fine_bits: u8,
 }
 
 const EIGHTHS: [[f32; 2]; 8] = {
@@ -389,6 +407,8 @@ pub struct House {
     pub glass_from: i16,
     /// Whether its shops are let to whoever the city's directory has there (`Site::let_out`).
     pub let_out: bool,
+    /// Union of `Part::fine_bits` across all placed parts (bits 0..5 = levels with `FINE` solids, bit 5 = has glass).
+    fine_bits: u8,
     /// Its shop fronts at the pavement, each from post to post in the line of its glass, for the names over them.
     pub fronts: Vec<Front>,
     /// Which places stand over each tile, in painting order: `held[starts[i]..starts[i + 1]]`.
@@ -424,15 +444,18 @@ pub struct House {
 }
 
 impl House {
-    /// Sorts the places into tiles. Called once, when all is placed.
+    /// Sorts the places into tiles using two-pass CSR counting (zero per-tile heap allocations). Called once, when all is placed.
     fn settle(&mut self) {
         let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
+        let mut fine_bits = 0u8;
         for p in &self.places {
+            fine_bits |= p.fine_bits;
             for i in 0..3 {
                 lo[i] = lo[i].min(i32::from(p.lo[i]));
                 hi[i] = hi[i].max(i32::from(p.hi[i]));
             }
         }
+        self.fine_bits = fine_bits;
         if self.places.is_empty() {
             (lo, hi) = ([0; 3], [0; 3]);
         }
@@ -440,21 +463,46 @@ impl House {
         self.from = [lo[0].div_euclid(TILE), lo[2].div_euclid(TILE)];
         self.wide = hi[0].div_euclid(TILE) + 1 - self.from[0];
         let deep = hi[2].div_euclid(TILE) + 1 - self.from[1];
-        let mut lists = vec![Vec::new(); (self.wide * deep) as usize];
-        for (i, p) in self.places.iter().enumerate() {
-            for z in i32::from(p.lo[2]).div_euclid(TILE)..=(i32::from(p.hi[2]) - 1).div_euclid(TILE) {
-                for x in i32::from(p.lo[0]).div_euclid(TILE)..=(i32::from(p.hi[0]) - 1).div_euclid(TILE) {
-                    if let Some(list) = lists.get_mut(((z - self.from[1]) * self.wide + x - self.from[0]) as usize) {
-                        list.push(i as u16);
-                    }
+        let n_tiles = (self.wide * deep) as usize;
+        let mut counts = vec![0u32; n_tiles];
+        for p in &self.places {
+            let x0 = (i32::from(p.lo[0]).div_euclid(TILE) - self.from[0]).max(0);
+            let x1 = ((i32::from(p.hi[0]) - 1).div_euclid(TILE) - self.from[0]).min(self.wide - 1);
+            let z0 = (i32::from(p.lo[2]).div_euclid(TILE) - self.from[1]).max(0);
+            let z1 = ((i32::from(p.hi[2]) - 1).div_euclid(TILE) - self.from[1]).min(deep - 1);
+            for z in z0..=z1 {
+                let row = (z * self.wide) as usize;
+                for x in x0..=x1 {
+                    counts[row + x as usize] += 1;
                 }
             }
         }
-        self.starts = vec![0];
+        self.starts.clear();
+        self.starts.reserve_exact(n_tiles + 1);
+        let mut cursor = 0u32;
+        for &c in &counts {
+            self.starts.push(cursor);
+            cursor += c;
+        }
+        self.starts.push(cursor);
         self.held.clear();
-        for list in lists {
-            self.held.extend(list);
-            self.starts.push(self.held.len() as u32);
+        self.held.resize(cursor as usize, 0);
+        // Reuse `counts` as per-tile write cursors initialized from `starts`.
+        counts.copy_from_slice(&self.starts[..n_tiles]);
+        for (i, p) in self.places.iter().enumerate() {
+            let x0 = (i32::from(p.lo[0]).div_euclid(TILE) - self.from[0]).max(0);
+            let x1 = ((i32::from(p.hi[0]) - 1).div_euclid(TILE) - self.from[0]).min(self.wide - 1);
+            let z0 = (i32::from(p.lo[2]).div_euclid(TILE) - self.from[1]).max(0);
+            let z1 = ((i32::from(p.hi[2]) - 1).div_euclid(TILE) - self.from[1]).min(deep - 1);
+            for z in z0..=z1 {
+                let row = (z * self.wide) as usize;
+                for x in x0..=x1 {
+                    let slot = row + x as usize;
+                    let dst = counts[slot] as usize;
+                    self.held[dst] = i as u16;
+                    counts[slot] = (dst + 1) as u32;
+                }
+            }
         }
         self.starts.shrink_to_fit();
         self.held.shrink_to_fit();
@@ -486,18 +534,18 @@ impl House {
     }
 
     /// Every solid that holds something over (a, o) between the heights `y`, in painting order: its kind, its flags and its
-    /// lower and upper side.
-    #[inline]
-    fn each(&self, some: &[u16], (a, o): (f32, f32), y: [f32; 2], bit: u8, whole: bool, mut take: impl FnMut(Kind, u8, f32, f32)) {
+    /// lower and upper side. Returns `(ring_id, ring_deep)` for the last evaluated ring so callers can reuse `in_lot`.
+    fn each(&self, some: &[u16], (a, o): (f32, f32), y: [f32; 2], bit: u8, whole: bool, mut take: impl FnMut(Kind, u8, f32, f32)) -> (u16, f32) {
         let mut ring = (u16::MAX, 0.0f32);
         for &i in some {
             let Some(place) = self.places.get(usize::from(i)) else { continue };
-            if a < f32::from(place.lo[0]) || a >= f32::from(place.hi[0]) || o < f32::from(place.lo[2]) || o >= f32::from(place.hi[2])
+            if place.flags & bit == 0
+                || a < f32::from(place.lo[0]) || a >= f32::from(place.hi[0]) || o < f32::from(place.lo[2]) || o >= f32::from(place.hi[2])
                 || y[1] < f32::from(place.lo[1]) || y[0] > f32::from(place.hi[1])
             {
                 continue;
             }
-            let Some(part) = self.parts.get(usize::from(place.part)).filter(|p| p.flags & bit != 0) else { continue };
+            let Some(part) = self.parts.get(usize::from(place.part)) else { continue };
             let (la, lo) = place.local(&self.ways, a, o);
             if la < f32::from(part.lo[0]) || la >= f32::from(part.hi[0]) || lo < f32::from(part.lo[2]) || lo >= f32::from(part.hi[2]) {
                 continue;
@@ -528,15 +576,28 @@ impl House {
                             take(solid.kind, solid.flags, from + foot, to + foot);
                         }
                     } else if solid.flags & ROOMLIT != 0 {
-                        if let Some((from, to, n)) = if whole { solid.whole().nth(la, lo) } else { solid.nth(la, lo) } {
+                        let res = if whole && solid.flags & FINE != 0 && crate::kinds::material(solid.kind) == crate::kinds::GLASS {
+                            solid.whole().nth(la, lo)
+                        } else {
+                            solid.nth(la, lo)
+                        };
+                        if let Some((from, to, n)) = res {
                             take(self.lit(solid.kind, i, n, floor), solid.flags, from + foot, to + foot);
                         }
-                    } else if let Some((from, to)) = if whole { solid.whole().rows(la, lo) } else { solid.rows(la, lo) } {
-                        take(solid.kind, solid.flags, from + foot, to + foot);
+                    } else {
+                        let res = if whole && solid.flags & FINE != 0 && crate::kinds::material(solid.kind) == crate::kinds::GLASS {
+                            solid.whole().rows(la, lo)
+                        } else {
+                            solid.rows(la, lo)
+                        };
+                        if let Some((from, to)) = res {
+                            take(solid.kind, solid.flags, from + foot, to + foot);
+                        }
                     }
                 }
             }
         }
+        ring
     }
 
     /// A pane's own light: the codes past `kind` say how warm its room is of an evening (`bay::detail::window_glass`).
@@ -572,25 +633,113 @@ impl House {
         ((u - self.origin[0]) * Q, (w - self.origin[1]) * Q)
     }
 
-    /// What it makes of the cells `rows` of a column, `mid` the middle of cell 0 over its foot in metres, `s` their size.
-    pub fn column(&self, (u, w): (f32, f32), mid: f32, s: f32, rows: std::ops::Range<usize>, out: &mut [Kind; 64]) {
+    /// Returns the tight `[a_lo, a_hi, o_lo, o_hi]` box of all `FINE` places at `bit` overlapping the sector box,
+    /// or `None` when no `FINE` place overlaps it.
+    pub fn fine_bounds_in_box(&self, a: [f32; 2], y: [f32; 2], o: [f32; 2], bit: u8) -> Option<[f32; 4]> {
+        if self.fine_bits & bit == 0
+            || (self.hi[1] as f32) < y[0] || (self.lo[1] as f32) > y[1]
+            || (self.hi[0] as f32) < a[0] || (self.lo[0] as f32) > a[1]
+            || (self.hi[2] as f32) < o[0] || (self.lo[2] as f32) > o[1]
+        {
+            return None;
+        }
+        let mut b = [f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY];
+        let mut any = false;
+        for p in &self.places {
+            if p.fine_bits & bit != 0
+                && f32::from(p.hi[0]) >= a[0] && f32::from(p.lo[0]) <= a[1]
+                && f32::from(p.hi[2]) >= o[0] && f32::from(p.lo[2]) <= o[1]
+                && f32::from(p.hi[1]) >= y[0] && f32::from(p.lo[1]) <= y[1]
+            {
+                b[0] = b[0].min(f32::from(p.lo[0]));
+                b[1] = b[1].max(f32::from(p.hi[0]));
+                b[2] = b[2].min(f32::from(p.lo[2]));
+                b[3] = b[3].max(f32::from(p.hi[2]));
+                any = true;
+            }
+        }
+        any.then_some(b)
+    }
+
+    /// Same as `column`, using a pre-filtered sector place list when available (`Some(list)`), and returning `in_lot(u, w)`
+    /// while reusing any outline `Ring::deep` already evaluated during `each`.
+    pub fn column_with_places(
+        &self,
+        places: Option<&[u16]>,
+        (u, w): (f32, f32),
+        mid: f32,
+        s: f32,
+        bit: u8,
+        rows: std::ops::Range<usize>,
+        out: &mut [Kind; 64],
+    ) -> bool {
         let (a, o) = self.at(u, w);
         let (mid, s) = (mid * Q, s * Q);
-        let bit = level(s);
         let span = [mid + (rows.start as f32 - 1.0) * s, mid + (rows.end as f32 + 1.0) * s];
-        self.each(self.over(a, o), (a, o), span, bit, bit == NEAREST, |kind, _, lo, hi| {
-            let (from, to) = (row(lo, mid, s).max(rows.start as i32), row(hi, mid, s).min(rows.end.min(64) as i32));
-            if from < to && let Some(cells) = out.get_mut(from as usize..to as usize) {
-                cells.fill(kind);
-            }
-        });
-        if !self.skins.is_empty() {
-            for i in rows {
-                if let Some(k) = out.get_mut(i).filter(|k| **k != 0) {
-                    *k = self.worn(*k, a, mid + i as f32 * s, o);
+        let mut ring = (u16::MAX, 0.0f32);
+        if span[1] >= self.lo[1] as f32 && span[0] <= self.hi[1] as f32 {
+            let some = match places {
+                Some(list) => list,
+                None => self.over(a, o),
+            };
+            if !some.is_empty() {
+                let mut any_written = false;
+                ring = self.each(some, (a, o), span, bit, bit == NEAREST, |kind, _, lo, hi| {
+                    let (from, to) = (row(lo, mid, s).max(rows.start as i32), row(hi, mid, s).min(rows.end.min(64) as i32));
+                    if from < to && let Some(cells) = out.get_mut(from as usize..to as usize) {
+                        cells.fill(kind);
+                        any_written = true;
+                    }
+                });
+                if any_written && !self.skins.is_empty() {
+                    for i in rows {
+                        if let Some(k) = out.get_mut(i).filter(|k| **k != 0) {
+                            *k = self.worn(*k, a, mid + i as f32 * s, o);
+                        }
+                    }
                 }
             }
         }
+        if let Some(oi) = self.outline {
+            if ring.0 == oi {
+                return ring.1 >= 0.0;
+            }
+            return self.rings.get(usize::from(oi)).is_some_and(|r| r.deep(a, o) >= 0.0);
+        }
+        a >= 0.0 && o >= 0.0 && a < f32::from(self.lot[0]) && o < f32::from(self.lot[1])
+    }
+
+    /// Collects places active at `bit` overlapping the house-frame box (quarter cells) in painting order.
+    /// Returns `Some(true)` if all matching places fit within `cap` (with `out` populated), or `None` when callers
+    /// should fall back to per-column tile lookup `over(a, o)`.
+    pub fn collect_sector_places(&self, a: [f32; 2], y: [f32; 2], o: [f32; 2], bit: u8, cap: usize, out: &mut Vec<u16>) -> Option<bool> {
+        out.clear();
+        if (self.hi[1] as f32) < y[0] || (self.lo[1] as f32) > y[1]
+            || (self.hi[0] as f32) < a[0] || (self.lo[0] as f32) > a[1]
+            || (self.hi[2] as f32) < o[0] || (self.lo[2] as f32) > o[1]
+        {
+            return Some(true);
+        }
+        for (i, p) in self.places.iter().enumerate() {
+            if p.flags & bit == 0
+                || f32::from(p.hi[0]) < a[0] || f32::from(p.lo[0]) > a[1]
+                || f32::from(p.hi[2]) < o[0] || f32::from(p.lo[2]) > o[1]
+                || f32::from(p.hi[1]) < y[0] || f32::from(p.lo[1]) > y[1]
+            {
+                continue;
+            }
+            if out.len() >= cap {
+                out.clear();
+                return None;
+            }
+            out.push(i as u16);
+        }
+        Some(true)
+    }
+
+    /// What it makes of the cells `rows` of a column, `mid` the middle of cell 0 over its foot in metres, `s` their size.
+    pub fn column(&self, (u, w): (f32, f32), mid: f32, s: f32, rows: std::ops::Range<usize>, out: &mut [Kind; 64]) {
+        self.column_with_places(None, (u, w), mid, s, level(s * Q), rows, out);
     }
 
     /// What of a 10 cm cell is light built, or 0: its middle is `mid` over the foot, in metres.
@@ -622,80 +771,451 @@ impl House {
     pub fn fine_within(&self, (u, w): (f32, f32), reach: f32, y: [f32; 2], s: f32) -> bool {
         let (a, o) = self.at(u, w);
         let (reach, bit) = (reach * Q, level(s * Q));
+        if self.fine_bits & bit == 0
+            || (self.lo[0] as f32) >= a + reach || (self.hi[0] as f32) <= a - reach
+            || (self.lo[2] as f32) >= o + reach || (self.hi[2] as f32) <= o - reach
+            || (self.lo[1] as f32) >= y[1] * Q || (self.hi[1] as f32) <= y[0] * Q
+        {
+            return false;
+        }
+        let (y0, y1) = (y[0] * Q, y[1] * Q);
         self.places.iter().any(|p| {
-            f32::from(p.lo[0]) < a + reach && f32::from(p.hi[0]) > a - reach && f32::from(p.lo[2]) < o + reach && f32::from(p.hi[2]) > o - reach
-                && f32::from(p.lo[1]) < y[1] * Q && f32::from(p.hi[1]) > y[0] * Q
-                && self.parts.get(usize::from(p.part)).is_some_and(|p| p.flags & FINE != 0 && p.flags & bit != 0)
+            p.fine_bits & bit != 0
+                && f32::from(p.lo[0]) < a + reach && f32::from(p.hi[0]) > a - reach
+                && f32::from(p.lo[2]) < o + reach && f32::from(p.hi[2]) > o - reach
+                && f32::from(p.lo[1]) < y1 && f32::from(p.hi[1]) > y0
         })
+    }
+
+    /// Transforms the 16 quarter subcolumns into `place`'s local frame and returns `(local_mask, la_min, la_max, lo_min, lo_max)`.
+    fn place_subcolumns(
+        &self,
+        place: &Place,
+        part: &Part,
+        sub_a: &[f32; 16],
+        sub_o: &[f32; 16],
+        la_arr: &mut [f32; 16],
+        lo_arr: &mut [f32; 16],
+    ) -> (u16, f32, f32, f32, f32) {
+        let (plo0, phi0, plo2, phi2) = (f32::from(place.lo[0]), f32::from(place.hi[0]), f32::from(place.lo[2]), f32::from(place.hi[2]));
+        let (ptlo0, pthi0, ptlo2, pthi2) = (f32::from(part.lo[0]), f32::from(part.hi[0]), f32::from(part.lo[2]), f32::from(part.hi[2]));
+        let [pc, ps] = place.along(&self.ways);
+        let (at_a, at_o) = (place.at[0] as f32 / PLACED, place.at[2] as f32 / PLACED);
+        let mirror = place.turn & 8 != 0;
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        {
+            use core::arch::wasm32::*;
+            let (vplo0, vphi0, vplo2, vphi2) = (f32x4_splat(plo0), f32x4_splat(phi0), f32x4_splat(plo2), f32x4_splat(phi2));
+            let (vptlo0, vpthi0, vptlo2, vpthi2) = (f32x4_splat(ptlo0), f32x4_splat(pthi0), f32x4_splat(ptlo2), f32x4_splat(pthi2));
+            let (vat_a, vat_o) = (f32x4_splat(at_a), f32x4_splat(at_o));
+            let (vpc, vps) = (f32x4_splat(pc), f32x4_splat(ps));
+            let vinf = f32x4_splat(f32::INFINITY);
+            let vninf = f32x4_splat(f32::NEG_INFINITY);
+            let (mut vmin_a, mut vmax_a, mut vmin_o, mut vmax_o) = (vinf, vninf, vinf, vninf);
+            let mut local_mask = 0u16;
+            for g in 0..4usize {
+                let b = g * 4;
+                let sa = f32x4(sub_a[b], sub_a[b + 1], sub_a[b + 2], sub_a[b + 3]);
+                let so = f32x4(sub_o[b], sub_o[b + 1], sub_o[b + 2], sub_o[b + 3]);
+                let in_p = v128_and(
+                    v128_and(f32x4_ge(sa, vplo0), f32x4_lt(sa, vphi0)),
+                    v128_and(f32x4_ge(so, vplo2), f32x4_lt(so, vphi2)),
+                );
+                let da = f32x4_sub(sa, vat_a);
+                let d_o = f32x4_sub(so, vat_o);
+                let raw_la = f32x4_add(f32x4_mul(da, vpc), f32x4_mul(d_o, vps));
+                let la = if mirror { f32x4_neg(raw_la) } else { raw_la };
+                let lo = f32x4_sub(f32x4_mul(d_o, vpc), f32x4_mul(da, vps));
+                let in_pt = v128_and(
+                    v128_and(f32x4_ge(la, vptlo0), f32x4_lt(la, vpthi0)),
+                    v128_and(f32x4_ge(lo, vptlo2), f32x4_lt(lo, vpthi2)),
+                );
+                let valid = v128_and(in_p, in_pt);
+                let bits = i32x4_bitmask(valid) as u16;
+                if bits != 0 {
+                    local_mask |= bits << b;
+                    la_arr[b] = f32x4_extract_lane::<0>(la);
+                    la_arr[b + 1] = f32x4_extract_lane::<1>(la);
+                    la_arr[b + 2] = f32x4_extract_lane::<2>(la);
+                    la_arr[b + 3] = f32x4_extract_lane::<3>(la);
+                    lo_arr[b] = f32x4_extract_lane::<0>(lo);
+                    lo_arr[b + 1] = f32x4_extract_lane::<1>(lo);
+                    lo_arr[b + 2] = f32x4_extract_lane::<2>(lo);
+                    lo_arr[b + 3] = f32x4_extract_lane::<3>(lo);
+                    vmin_a = f32x4_min(vmin_a, v128_bitselect(la, vinf, valid));
+                    vmax_a = f32x4_max(vmax_a, v128_bitselect(la, vninf, valid));
+                    vmin_o = f32x4_min(vmin_o, v128_bitselect(lo, vinf, valid));
+                    vmax_o = f32x4_max(vmax_o, v128_bitselect(lo, vninf, valid));
+                }
+            }
+            if local_mask == 0 {
+                return (0, f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
+            }
+            let la_min = f32x4_extract_lane::<0>(vmin_a).min(f32x4_extract_lane::<1>(vmin_a)).min(f32x4_extract_lane::<2>(vmin_a).min(f32x4_extract_lane::<3>(vmin_a)));
+            let la_max = f32x4_extract_lane::<0>(vmax_a).max(f32x4_extract_lane::<1>(vmax_a)).max(f32x4_extract_lane::<2>(vmax_a).max(f32x4_extract_lane::<3>(vmax_a)));
+            let lo_min = f32x4_extract_lane::<0>(vmin_o).min(f32x4_extract_lane::<1>(vmin_o)).min(f32x4_extract_lane::<2>(vmin_o).min(f32x4_extract_lane::<3>(vmin_o)));
+            let lo_max = f32x4_extract_lane::<0>(vmax_o).max(f32x4_extract_lane::<1>(vmax_o)).max(f32x4_extract_lane::<2>(vmax_o).max(f32x4_extract_lane::<3>(vmax_o)));
+            return (local_mask, la_min, la_max, lo_min, lo_max);
+        }
+        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+        {
+            let mut local_mask = 0u16;
+            let (mut la_min, mut la_max, mut lo_min, mut lo_max) = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
+            for s in 0..16 {
+                let (sa, so) = (sub_a[s], sub_o[s]);
+                if sa < plo0 || sa >= phi0 || so < plo2 || so >= phi2 {
+                    continue;
+                }
+                let (da, d_o) = (sa - at_a, so - at_o);
+                let raw_la = da * pc + d_o * ps;
+                let la = if mirror { -raw_la } else { raw_la };
+                let lo = d_o * pc - da * ps;
+                if la >= ptlo0 && la < pthi0 && lo >= ptlo2 && lo < pthi2 {
+                    local_mask |= 1u16 << s;
+                    la_arr[s] = la;
+                    lo_arr[s] = lo;
+                    la_min = la_min.min(la);
+                    la_max = la_max.max(la);
+                    lo_min = lo_min.min(lo);
+                    lo_max = lo_max.max(lo);
+                }
+            }
+            (local_mask, la_min, la_max, lo_min, lo_max)
+        }
+    }
+
+    fn box_hit_mask(la_arr: &[f32; 16], lo_arr: &[f32; 16], local_mask: u16, a0: f32, a1: f32, o0: f32, o1: f32) -> u16 {
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        {
+            use core::arch::wasm32::*;
+            let (va0, va1, vo0, vo1) = (f32x4_splat(a0), f32x4_splat(a1), f32x4_splat(o0), f32x4_splat(o1));
+            let mut hit = 0u16;
+            for g in 0..4usize {
+                let b = g * 4;
+                if (local_mask >> b) & 0xF == 0 {
+                    continue;
+                }
+                let la = f32x4(la_arr[b], la_arr[b + 1], la_arr[b + 2], la_arr[b + 3]);
+                let lo = f32x4(lo_arr[b], lo_arr[b + 1], lo_arr[b + 2], lo_arr[b + 3]);
+                let ok = v128_and(
+                    v128_and(f32x4_ge(la, va0), f32x4_lt(la, va1)),
+                    v128_and(f32x4_ge(lo, vo0), f32x4_lt(lo, vo1)),
+                );
+                hit |= (i32x4_bitmask(ok) as u16) << b;
+            }
+            return hit & local_mask;
+        }
+        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+        {
+            let mut hit = 0u16;
+            let mut m = local_mask;
+            while m != 0 {
+                let s = m.trailing_zeros() as usize;
+                m &= m - 1;
+                if la_arr[s] >= a0 && la_arr[s] < a1 && lo_arr[s] >= o0 && lo_arr[s] < o1 {
+                    hit |= 1u16 << s;
+                }
+            }
+            hit
+        }
     }
 
     /// A column of cells `s` metres wide in cells a quarter of that, `foot` the height of row 0's lower side: `out` has the
     /// 4 x 4 thinner columns, x first, of 256 rows. Answers a bit for each whole cell that is to be taken from it. `axis`
     /// is which way `u` runs in the world's grid.
     pub fn quarters(&self, (u, w): (f32, f32), axis: [f32; 2], foot: f32, s: f32, near: &mut Vec<u16>, out: &mut [[Kind; 256]; 16]) -> u64 {
-        let (a, o) = self.at(u, w);
         let (foot, whole) = (foot * Q, s * Q);
-        let (bit, fine) = (level(whole), whole * 0.25);
+        let bit = level(whole);
+        if self.fine_bits & bit == 0 {
+            return 0;
+        }
+        let top_y = foot + 64.0 * whole;
+        if (self.hi[1] as f32) < foot || (self.lo[1] as f32) > top_y {
+            return 0;
+        }
+        let (a, o) = self.at(u, w);
         let half = whole * 0.75;
+        if (self.hi[0] as f32) < a - half || (self.lo[0] as f32) > a + half
+            || (self.hi[2] as f32) < o - half || (self.lo[2] as f32) > o + half
+        {
+            return 0;
+        }
+        let fine = whole * 0.25;
+        let [c, n] = axis;
+        // Exact conservative AABB of the 16 subcolumn centres so we skip computing them when no FINE place overlaps.
+        let sub_span = 1.5 * fine * (c.abs() + n.abs()) + 1e-4;
+        let (min_a, max_a, min_o, max_o) = (a - sub_span, a + sub_span, o - sub_span, o + sub_span);
         near.clear();
         let mut any = false;
-        // The column's square may lie over up to four tiles.
+        let mut unique_tiles = 0u8;
+        // The column's square may lie over up to four tiles; keep exact corner lookup, filter places by tight subcolumn AABB.
         let corners = [self.over(a - half, o - half), self.over(a + half, o - half), self.over(a - half, o + half), self.over(a + half, o + half)];
-        for (n, some) in corners.iter().enumerate() {
-            if corners[..n].iter().any(|c| std::ptr::eq(*c, *some)) {
+        for (idx, some) in corners.iter().enumerate() {
+            if some.is_empty() || corners[..idx].iter().any(|c| std::ptr::eq(*c, *some)) {
                 continue;
             }
+            unique_tiles += 1;
             for &i in *some {
                 let Some(p) = self.places.get(usize::from(i)) else { continue };
-                if f32::from(p.lo[0]) > a + half || f32::from(p.hi[0]) < a - half || f32::from(p.lo[2]) > o + half || f32::from(p.hi[2]) < o - half
-                    || f32::from(p.hi[1]) < foot || f32::from(p.lo[1]) > foot + 64.0 * whole
+                if p.flags & bit == 0
+                    || f32::from(p.lo[0]) > max_a || f32::from(p.hi[0]) <= min_a
+                    || f32::from(p.lo[2]) > max_o || f32::from(p.hi[2]) <= min_o
+                    || f32::from(p.hi[1]) < foot || f32::from(p.lo[1]) > top_y
                 {
                     continue;
                 }
-                let Some(part) = self.parts.get(usize::from(p.part)).filter(|p| p.flags & bit != 0) else { continue };
                 if p.way != 0 {
+                    let Some(part) = self.parts.get(usize::from(p.part)) else { continue };
                     let ((la, lo), past) = (p.local(&self.ways, a, o), half * std::f32::consts::SQRT_2);
                     if la + past < f32::from(part.lo[0]) || la - past > f32::from(part.hi[0]) || lo + past < f32::from(part.lo[2]) || lo - past > f32::from(part.hi[2]) {
                         continue;
                     }
                 }
-                any |= part.flags & FINE != 0;
+                any |= p.fine_bits & bit != 0;
                 near.push(i);
             }
         }
         if !any {
             return 0;
         }
-        near.sort_unstable();
-        near.dedup();
-        out.fill([0; 256]);
-        let [c, n] = axis;
-        let mut told = 0u64;
-        for (i, column) in out.iter_mut().enumerate() {
+        if unique_tiles > 1 {
+            near.sort_unstable();
+            near.dedup();
+        }
+        let mut sub_a = [0.0f32; 16];
+        let mut sub_o = [0.0f32; 16];
+        for i in 0..16 {
             let (x, z) = (((i % 4) as f32 - 1.5) * fine, ((i / 4) as f32 - 1.5) * fine);
-            let (a, o) = (a + x * c + z * n, o + z * c - x * n);
-            let mid = foot + fine * 0.5;
-            self.each(near, (a, o), [foot, foot + 64.0 * whole], bit, false, |kind, flags, lo, hi| {
-                let (from, to) = (row(lo, mid, fine).max(0), row(hi, mid, fine).min(256));
-                if from < to {
-                    column[from as usize..to as usize].fill(kind);
-                    if flags & FINE != 0 {
-                        let (first, last) = (from as u32 / 4, (to as u32 - 1) / 4);
-                        told |= (u64::MAX >> (63 - (last - first))) << first;
+            sub_a[i] = a + x * c + z * n;
+            sub_o[i] = o + z * c - x * n;
+        }
+        let mid = foot + fine * 0.5;
+        let mut ring_id = u16::MAX;
+        let mut ring_valid = 0u16;
+        let mut ring_vals = [0.0f32; 16];
+        let mut la_arr = [0.0f32; 16];
+        let mut lo_arr = [0.0f32; 16];
+
+        // Pass 1: find the exact set of whole cells `told` touched by any `FINE` solid at this level.
+        let mut told = 0u64;
+        let mut skip_near = 0u64;
+        for (nidx, &i) in near.iter().enumerate() {
+            let Some(place) = self.places.get(usize::from(i)) else { continue };
+            if place.fine_bits & bit == 0 {
+                continue;
+            }
+            let p_from = row(f32::from(place.lo[1]), mid, fine).max(0);
+            let p_to = row(f32::from(place.hi[1]), mid, fine).min(256);
+            if p_from >= p_to {
+                continue;
+            }
+            let (pf, pl) = (p_from as u32 / 4, (p_to as u32 - 1) / 4);
+            let p_bits = (u64::MAX >> (63 - (pl - pf))) << pf;
+            if (p_bits & !told) == 0 {
+                continue;
+            }
+            let Some(part) = self.parts.get(usize::from(place.part)) else { continue };
+            let (local_mask, la_min, la_max, lo_min, lo_max) = self.place_subcolumns(place, part, &sub_a, &sub_o, &mut la_arr, &mut lo_arr);
+            if local_mask == 0 {
+                if nidx < 64 {
+                    skip_near |= 1u64 << nidx;
+                }
+                continue;
+            }
+            let p_foot = place.at[1] as f32 / PLACED;
+            let rise = f32::from(place.rise);
+            let floors = if place.up > 1 {
+                let from = ((foot - p_foot - f32::from(part.hi[1])) / rise).floor().max(0.0) as i32;
+                let to = ((top_y - p_foot - f32::from(part.lo[1])) / rise).ceil().min(f32::from(place.up) - 1.0) as i32;
+                from..to + 1
+            } else {
+                0..1
+            };
+            let solids = self.solids.get(part.first as usize..(part.first + part.count) as usize).unwrap_or(&[]);
+            let need = FINE | bit;
+            for solid in solids {
+                if solid.flags & need != need {
+                    continue;
+                }
+                if solid.form == BOX && solid.count == 1 {
+                    let [a0, y0, o0] = solid.lo.map(f32::from);
+                    let [a1, y1, o1] = solid.hi.map(f32::from);
+                    if y0 >= y1 || la_max < a0 || la_min >= a1 || lo_max < o0 || lo_min >= o1 {
+                        continue;
+                    }
+                    let solid_bits = floor_told_bits(y0, y1, p_foot, rise, floors.clone(), mid, fine);
+                    if (solid_bits & !told) == 0 {
+                        continue;
+                    }
+                    if Self::box_hit_mask(&la_arr, &lo_arr, local_mask, a0, a1, o0, o1) != 0 {
+                        told |= solid_bits;
+                        if (p_bits & !told) == 0 {
+                            break;
+                        }
+                    }
+                } else if solid.form >= WITHIN {
+                    let id = solid.p[0] as u16;
+                    if ring_id != id {
+                        ring_id = id;
+                        ring_valid = 0;
+                    }
+                    let ring = self.rings.get(usize::from(id));
+                    let mut m = local_mask;
+                    while m != 0 {
+                        let s = m.trailing_zeros() as usize;
+                        m &= m - 1;
+                        if ring_valid & (1u16 << s) == 0 {
+                            ring_vals[s] = ring.map_or(-1.0, |r| r.deep(sub_a[s], sub_o[s]));
+                            ring_valid |= 1u16 << s;
+                        }
+                        if let Some((y0, y1)) = solid.ringed(ring_vals[s]) {
+                            told |= floor_told_bits(y0, y1, p_foot, rise, floors.clone(), mid, fine);
+                        }
+                    }
+                } else {
+                    let [a0, _, o0] = solid.lo.map(f32::from);
+                    let [a1, _, o1] = solid.hi.map(f32::from);
+                    if lo_max < o0 || lo_min >= o1 || la_max < a0 || (solid.count <= 1 && la_min >= a1) {
+                        continue;
+                    }
+                    let mut m = local_mask;
+                    while m != 0 {
+                        let s = m.trailing_zeros() as usize;
+                        m &= m - 1;
+                        if let Some((y0, y1)) = solid.rows(la_arr[s], lo_arr[s]) {
+                            told |= floor_told_bits(y0, y1, p_foot, rise, floors.clone(), mid, fine);
+                        }
                     }
                 }
-            });
+            }
+        }
+        if told == 0 {
+            return 0;
+        }
+
+        // Pass 2: zero and paint only the active vertical window `[q_lo, q_hi)` across all 16 subcolumns in painting order.
+        let cy_lo = told.trailing_zeros() as usize;
+        let cy_hi = (64 - told.leading_zeros()) as usize;
+        let (q_lo, q_hi) = (cy_lo * 4, cy_hi * 4);
+        for column in out.iter_mut() {
+            column[q_lo..q_hi].fill(0);
+        }
+        let y_clip = [
+            (foot + q_lo as f32 * fine - fine).max(foot),
+            (foot + q_hi as f32 * fine + fine).min(top_y),
+        ];
+        let (q_lo_i, q_hi_i) = (q_lo as i32, q_hi as i32);
+
+        for (nidx, &i) in near.iter().enumerate() {
+            if nidx < 64 && (skip_near >> nidx) & 1 != 0 {
+                continue;
+            }
+            let Some(place) = self.places.get(usize::from(i)) else { continue };
+            if y_clip[1] < f32::from(place.lo[1]) || y_clip[0] > f32::from(place.hi[1]) {
+                continue;
+            }
+            let Some(part) = self.parts.get(usize::from(place.part)) else { continue };
+            let (local_mask, la_min, la_max, lo_min, lo_max) = self.place_subcolumns(place, part, &sub_a, &sub_o, &mut la_arr, &mut lo_arr);
+            if local_mask == 0 {
+                continue;
+            }
+            let p_foot = place.at[1] as f32 / PLACED;
+            let rise = f32::from(place.rise);
+            let floors = if place.up > 1 {
+                let from = ((y_clip[0] - p_foot - f32::from(part.hi[1])) / rise).floor().max(0.0) as i32;
+                let to = ((y_clip[1] - p_foot - f32::from(part.lo[1])) / rise).ceil().min(f32::from(place.up) - 1.0) as i32;
+                from..to + 1
+            } else {
+                0..1
+            };
+            let solids = self.solids.get(part.first as usize..(part.first + part.count) as usize).unwrap_or(&[]);
+            for floor in floors {
+                let f_foot = p_foot + floor as f32 * rise;
+                for solid in solids {
+                    if solid.flags & bit == 0 {
+                        continue;
+                    }
+                    if solid.form == BOX && solid.count == 1 {
+                        let [a0, y0, o0] = solid.lo.map(f32::from);
+                        let [a1, y1, o1] = solid.hi.map(f32::from);
+                        if y0 >= y1 || la_max < a0 || la_min >= a1 || lo_max < o0 || lo_min >= o1 {
+                            continue;
+                        }
+                        let (from, to) = (row(y0 + f_foot, mid, fine).max(q_lo_i), row(y1 + f_foot, mid, fine).min(q_hi_i));
+                        if from >= to {
+                            continue;
+                        }
+                        let mut hit = Self::box_hit_mask(&la_arr, &lo_arr, local_mask, a0, a1, o0, o1);
+                        if hit == 0 {
+                            continue;
+                        }
+                        let kind = if solid.flags & ROOMLIT != 0 { self.lit(solid.kind, i, 0, floor) } else { solid.kind };
+                        let (uf, ut) = (from as usize, to as usize);
+                        while hit != 0 {
+                            let s = hit.trailing_zeros() as usize;
+                            hit &= hit - 1;
+                            out[s][uf..ut].fill(kind);
+                        }
+                    } else if solid.form >= WITHIN {
+                        let id = solid.p[0] as u16;
+                        if ring_id != id {
+                            ring_id = id;
+                            ring_valid = 0;
+                        }
+                        let ring = self.rings.get(usize::from(id));
+                        let mut m = local_mask;
+                        while m != 0 {
+                            let s = m.trailing_zeros() as usize;
+                            m &= m - 1;
+                            if ring_valid & (1u16 << s) == 0 {
+                                ring_vals[s] = ring.map_or(-1.0, |r| r.deep(sub_a[s], sub_o[s]));
+                                ring_valid |= 1u16 << s;
+                            }
+                            if let Some((y0, y1)) = solid.ringed(ring_vals[s]) {
+                                let (from, to) = (row(y0 + f_foot, mid, fine).max(q_lo_i), row(y1 + f_foot, mid, fine).min(q_hi_i));
+                                if from < to {
+                                    out[s][from as usize..to as usize].fill(solid.kind);
+                                }
+                            }
+                        }
+                    } else {
+                        let [a0, _, o0] = solid.lo.map(f32::from);
+                        let [a1, _, o1] = solid.hi.map(f32::from);
+                        if lo_max < o0 || lo_min >= o1 || la_max < a0 || (solid.count <= 1 && la_min >= a1) {
+                            continue;
+                        }
+                        let roomlit = solid.flags & ROOMLIT != 0;
+                        let mut m = local_mask;
+                        while m != 0 {
+                            let s = m.trailing_zeros() as usize;
+                            m &= m - 1;
+                            if roomlit {
+                                if let Some((y0, y1, n)) = solid.nth(la_arr[s], lo_arr[s]) {
+                                    let (from, to) = (row(y0 + f_foot, mid, fine).max(q_lo_i), row(y1 + f_foot, mid, fine).min(q_hi_i));
+                                    if from < to {
+                                        out[s][from as usize..to as usize].fill(self.lit(solid.kind, i, n, floor));
+                                    }
+                                }
+                            } else if let Some((y0, y1)) = solid.rows(la_arr[s], lo_arr[s]) {
+                                let (from, to) = (row(y0 + f_foot, mid, fine).max(q_lo_i), row(y1 + f_foot, mid, fine).min(q_hi_i));
+                                if from < to {
+                                    out[s][from as usize..to as usize].fill(solid.kind);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
         if !self.skins.is_empty() {
             for (i, column) in out.iter_mut().enumerate() {
-                let (x, z) = (((i % 4) as f32 - 1.5) * fine, ((i / 4) as f32 - 1.5) * fine);
-                let (a, o) = (a + x * c + z * n, o + z * c - x * n);
+                let (sa, so) = (sub_a[i], sub_o[i]);
                 let mut left = told;
                 while left != 0 {
                     let cell = left.trailing_zeros() as usize;
                     left &= left - 1;
                     for (j, k) in column[cell * 4..cell * 4 + 4].iter_mut().enumerate().filter(|(_, k)| **k != 0) {
-                        *k = self.worn(*k, a, foot + ((cell * 4 + j) as f32 + 0.5) * fine, o);
+                        *k = self.worn(*k, sa, foot + ((cell * 4 + j) as f32 + 0.5) * fine, so);
                     }
                 }
             }
@@ -706,17 +1226,66 @@ impl House {
     /// The coat of the pane in each row of a column of 64 cells, as `quarters` takes it, and which way its wall looks: a level
     /// normal in the house's own frame. A pane is told flat along its wall. Nothing in the rows no pane comes into.
     pub fn coats(&self, (u, w): (f32, f32), foot: f32, s: f32, out: &mut [Option<(u8, [f32; 2])>; 64]) {
+        if self.fine_bits & PART_HAS_GLASS == 0 {
+            return;
+        }
         let (a, o) = self.at(u, w);
         let (foot, whole) = (foot * Q, s * Q);
         let (bit, half) = (level(whole), whole * std::f32::consts::FRAC_1_SQRT_2);
-        let mut some: Vec<u16> = [(a - half, o - half), (a + half, o - half), (a - half, o + half), (a + half, o + half)].iter()
-            .flat_map(|&(a, o)| self.over(a, o)).copied().collect();
-        some.sort_unstable();
-        some.dedup();
-        for p in some.iter().filter_map(|&i| self.places.get(usize::from(i))) {
-            let near = |v: f32, axis: usize| v + half > f32::from(p.lo[axis]) && v - half < f32::from(p.hi[axis]);
-            if !near(a, 0) || !near(o, 2) { continue }
-            let Some(part) = self.parts.get(usize::from(p.part)).filter(|p| p.flags & bit != 0) else { continue };
+        let corners = [self.over(a - half, o - half), self.over(a + half, o - half), self.over(a - half, o + half), self.over(a + half, o + half)];
+        let mut stack = [0u16; 32];
+        let mut stack_len = 0usize;
+        let mut overflow = Vec::new();
+        let mut unique_tiles = 0u8;
+        for (n, some) in corners.iter().enumerate() {
+            if some.is_empty() || corners[..n].iter().any(|c| std::ptr::eq(*c, *some)) {
+                continue;
+            }
+            unique_tiles += 1;
+            for &i in *some {
+                let Some(p) = self.places.get(usize::from(i)) else { continue };
+                if p.fine_bits & PART_HAS_GLASS == 0 || p.flags & bit == 0
+                    || a + half <= f32::from(p.lo[0]) || a - half >= f32::from(p.hi[0])
+                    || o + half <= f32::from(p.lo[2]) || o - half >= f32::from(p.hi[2])
+                {
+                    continue;
+                }
+                if overflow.is_empty() {
+                    if stack_len < stack.len() {
+                        stack[stack_len] = i;
+                        stack_len += 1;
+                    } else {
+                        overflow.extend_from_slice(&stack);
+                        overflow.push(i);
+                    }
+                } else {
+                    overflow.push(i);
+                }
+            }
+        }
+        let slice: &[u16] = if !overflow.is_empty() {
+            if unique_tiles > 1 {
+                overflow.sort_unstable();
+                overflow.dedup();
+            }
+            &overflow
+        } else {
+            if unique_tiles > 1 && stack_len > 1 {
+                stack[..stack_len].sort_unstable();
+                let mut w = 1usize;
+                for r in 1..stack_len {
+                    if stack[r] != stack[w - 1] {
+                        stack[w] = stack[r];
+                        w += 1;
+                    }
+                }
+                stack_len = w;
+            }
+            &stack[..stack_len]
+        };
+        for &i in slice {
+            let p = &self.places[usize::from(i)];
+            let Some(part) = self.parts.get(usize::from(p.part)) else { continue };
             let (la, lo) = p.local(&self.ways, a, o);
             let [c, n] = p.along(&self.ways);
             for solid in self.solids.get(part.first as usize..(part.first + part.count) as usize).unwrap_or(&[]) {
@@ -877,7 +1446,18 @@ impl House {
 /// The bit of a cell size, quarter cells.
 #[inline]
 fn level(s: f32) -> u8 {
-    1 << ((s * 0.25).max(1.0).log2().round() as u32).min(4)
+    // Matches `1 << ((s * 0.25).max(1.0).log2().round() as u32).min(4)` without libm log2.
+    if s < 5.656_854_2 {
+        1
+    } else if s < 11.313_708_5 {
+        2
+    } else if s < 22.627_417 {
+        4
+    } else if s < 45.254_834 {
+        8
+    } else {
+        16
+    }
 }
 
 /// The first row whose middle is at `y` or over it, `mid` the middle of row 0.
@@ -903,6 +1483,19 @@ pub(crate) fn fits_single_home(site: &Site) -> bool {
 }
 
 /// The house a record tells, dispatched by its [`HouseStyle`].
+fn floor_told_bits(y0: f32, y1: f32, p_foot: f32, rise: f32, floors: std::ops::Range<i32>, mid: f32, fine: f32) -> u64 {
+    let mut bits = 0u64;
+    for floor in floors {
+        let f_foot = p_foot + floor as f32 * rise;
+        let (from, to) = (row(y0 + f_foot, mid, fine).max(0), row(y1 + f_foot, mid, fine).min(256));
+        if from < to {
+            let (first, last) = (from as u32 / 4, (to as u32 - 1) / 4);
+            bits |= (u64::MAX >> (63 - (last - first))) << first;
+        }
+    }
+    bits
+}
+
 pub fn make(site: &Site) -> House {
     if site.form.is_some() {
         return general::house(site);

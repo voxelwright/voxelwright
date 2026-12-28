@@ -1540,3 +1540,13 @@ fn decoded_on_demand_sites_match_full_decode_across_all_styles_and_forms() {
     crate::fittings::clear();
 }
 
+
+#[test]
+fn zz_sizes() {
+    let mut t = [0usize; 12];
+    for i in 0..300 {
+        let v = houses::make(&synthetic_tower(i)).zz();
+        for k in 0..12 { t[k] += v[k]; }
+    }
+    println!("ZZ {:?}", t.map(|v| v / 300));
+}
