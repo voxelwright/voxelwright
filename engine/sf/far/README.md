@@ -66,7 +66,7 @@ To put new far tiles or a new first-view cut into a release, restock it ([releas
 | `towers.py`, `tower-guard.mjs` | The far tiles that go with a building selection's measured towers |
 | `delta.mjs` | Checks those tiles against the release and the selection, and merges them into a private build |
 | `heroes.mjs` | Landmarks' faces from their rules, as a source for `pack.mjs` |
-| `houses.mjs` | Generated buildings' (`HSE1`) faces from their rules in the core (`landmarks.rs` `faces`), removing old building faces on those lots and writing changed tiles and a listing for a private build |
+| `houses.mjs`, `houses-tile.mjs`, `houses-worker.mjs` | Generated buildings' (`HSE1`/`HSX2`/`HSV1`) faces from their rules in the core (`landmarks.rs` `faces`), removing old surveyed building faces in partial or tile-by-tile whole-city mode and writing changed tiles and a listing for a private build |
 | `landing.mjs` | The first-view cut: of every band, only the faces seen from the realm's arrival camera (`sf/realm.json`), one object a tile, fetched before the first picture |
 | `grow.sh` | Runs `bake.py`, `pack.mjs` and `coverage.mjs` |
 | `coverage.mjs` | Squares wanted, archived, baked and packed |
@@ -134,15 +134,21 @@ cargo test --manifest-path engine/core/Cargo.toml --example building_rules --exa
 
 ## Generated buildings (`HSE1`) in the far view
 
-Buildings generated from rules (`engine/core/src/houses/`, `HSE1` records) register as landmarks (`landmarks::HOUSES + i`) and are drawn in cells near the eye. `houses.mjs` bakes the same generated buildings into `FAR1` faces in all three bands so near and far agree past 500 m:
+Buildings generated from rules (`engine/core/src/houses/`, `HSE1` + optional `HSX2`/`HSV1` records) register as landmarks (`landmarks::HOUSES + i`) and are drawn in cells near the eye. `houses.mjs` bakes the same generated buildings into `FAR1` faces in all three bands so near and far agree past 500 m:
 
 ```sh
-node engine/sf/far/houses.mjs --houses <file.hse> --release <dist-or-release> --out <dir> [--step 8]
+node engine/sf/far/houses.mjs --houses <file.hse> --release <dist-or-release> --out <dir> \
+  [--step 8] [--workers 2] [--whole-city | --partial] [--brotli [5|11]]
 ```
 
-Each building is sampled at `step` (default `8` = 0.8 m) through `core.hero_faces` (`landmarks.rs` `faces`), with weathered brick skins normalized and glass tagged as room glass (`style 15`, coated RGB), unlit spandrel glass (`FAR_SPANDREL = 13`), or street-floor hall glass (`FAR_HALL = 12`). Equal faces are 2D greedy-merged on each slice plane into `layer: "house"` sections (`b.whole = 3` in `page/far.ts`) with a minimal inset Band-0 backing shell so punched-window towers remain solid past 1.5 km. Old building faces on the selected lots (including numbered footprints with `>= 50%` of faces inside `house.in_lot` and tall unnumbered lidar overhangs along the perimeter) are removed, untouched tiles stay byte-identical to the release, and touched tiles are dropped from the arrival landing cut.
+- **Partial mode** (default for `< 50,000` houses or `--partial`): runs in-process, replaces only old building faces on the selected lots (numbered footprints with `>= 50%` of faces inside `house.in_lot`, `solid` church faces on those lots, and tall unnumbered lidar overhangs along the perimeter), bakes every selected building at full `step` detail, and keeps untouched tiles byte-identical to the release.
+- **Whole-city mode** (default for `>= 50,000` houses or `--whole-city`): streams tile by tile across 1 or 2 deterministic worker processes (`houses-worker.mjs`, bounded memory, bit-for-bit identical output regardless of worker count). Only the houses touching each 500 m tile (plus a 25 m seam margin) are loaded into `core.wasm` at a time.
+  - **Tall buildings (`>= 24 m` actual height)**: sampled at `step` (default `8` = 0.8 m) through `core.hero_faces`, with weathered brick skins normalized and glass tagged as room glass (`style 15`, coated RGB), unlit spandrel glass (`FAR_SPANDREL = 13`), or street-floor hall glass (`FAR_HALL = 12`). Equal faces are 2D greedy-merged on each slice plane into `layer: "house"` sections (`b.whole = 3` in `page/far.ts`) with a minimal inset Band-0 backing shell so punched-window towers remain solid past 1.5 km.
+  - **Low houses (`< 24 m` actual height)**: sampled at 1.2 m to extract each house's heightmap and dominant wall/roof colours, then merged into shared 4.5-degree global angle-bucket 2.5D heightfields on a 1.0 m global lattice (1.0 m vertical quantization). Touching rowhouse party walls cancel seamlessly across lots and tile seams, roofs keep their own colour (`style 0`), walls carry anti-aliased procedural window rows (`style 1..3`, day and night), and zero sub-1 m Band-2 flicker faces are emitted.
+  - **Surveyed face removal**: every `solid` face and every surveyed `bid > 0` face in `far`/`near` is deleted except protected landmarks: Transamerica Pyramid (`surveySkin = 1`), Coit Tower and any unreplaced `special` outline from level-0 `BAY1` tiles, and unreplaced surveyed footprints adjacent to authored landmarks (`sf/heroes.json`, e.g. Pier 3 shed behind Pier 3 bulkhead). Ground (`ground*`, `land`), `hero`, tree crowns (`far-crown0`), tree bark/leafy faces, and unclassified non-tree `bid = 0` structures outside house lots/overhangs (piers, freeways, seawalls, bridges) are preserved and tallied in `report.json`.
+- Touched tiles are dropped from the arrival landing cut.
 
-`live-snap.mjs snap --houses <file.hse>` automatically bakes and overlays these far tiles (or accepts a pre-baked `--far <dir>`) so captures past 500 m show the generated buildings. Check the baker with:
+`live-snap.mjs snap --far <dir>` serves a pre-baked far folder directly (zero re-baking), and `live-snap.mjs snap --houses <file.hse>` without `--far` runs the fast in-process partial bake for small house files. Check the baker with:
 
 ```sh
 node engine/test/far-houses.mjs [--houses <file.hse> --release <dist-or-release>]

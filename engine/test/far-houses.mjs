@@ -103,9 +103,9 @@ function writeSyntheticTile(dir, key, sectionSpecs) {
 }
 
 /** Verifies every Scope #5 invariant on a `bakeHouseFar` run against `releaseDir`. */
-function verifyBake(label, housesInput, releaseDir, outDir, step = 8) {
+async function verifyBake(label, housesInput, releaseDir, outDir, step = 8) {
   const { releaseDir: baseReleaseDir, far: oldFar, tiles0 } = resolveRelease(releaseDir)
-  const { listing, files, report } = bakeHouseFar({ houses: housesInput, release: releaseDir, out: outDir, step, wasmPath, quiet: true })
+  const { listing, files, report } = await bakeHouseFar({ houses: housesInput, release: releaseDir, out: outDir, step, wasmPath, quiet: true })
 
   // Load the same houses into core.wasm to query ground-truth near rule bounds & lot polygons.
   const wrl = placeRulesBin(tiles0)
@@ -245,12 +245,12 @@ const cliRelease = arg('release')
 if (cliHouses && cliRelease) {
   const outDir = mkdtempSync(join(tmpdir(), 'vw-far-houses-check-'))
   try {
-    verifyBake('selection', cliHouses, cliRelease, outDir, Number(arg('step', '8')))
+    await verifyBake('selection', cliHouses, cliRelease, outDir, Number(arg('step', '8')))
   } finally {
     rmSync(outDir, { recursive: true, force: true })
   }
 } else {
-  // Synthetic end-to-end fixture test (runs everywhere without private files).
+  // Synthetic end-to-end fixture tests (run everywhere without private files).
   const root = mkdtempSync(join(tmpdir(), 'vw-far-houses-test-'))
   try {
     const relDir = join(root, 'release')
@@ -307,7 +307,7 @@ if (cliHouses && cliRelease) {
     }
     writeFileSync(join(relDir, 'far.json'), JSON.stringify(farListing))
 
-    const { listing, files } = verifyBake('synthetic', hsePath, relDir, outDir, 8)
+    const { listing, files } = await verifyBake('synthetic', hsePath, relDir, outDir, 8)
 
     // Verify ground, hero, and neighbour bid=200 survived in tile 0_0, and landing cut dropped 0_0 but kept 1_0.
     const band0 = readFaces(files.get('far/0/0_0.far'))
@@ -326,6 +326,193 @@ if (cliHouses && cliRelease) {
     check(hasGround && hasHero, 'synthetic: ground and hero sections stay untouched in modified tile')
     check(neighbourFaces === 5 && replacedLeft === 0, `synthetic: neighbour preserved (${neighbourFaces} band-0 faces) and replaced buildings purged (${replacedLeft} left)`)
     check(!listing.landing.tiles['0_0'] && Boolean(listing.landing.tiles['1_0']), 'synthetic: touched tile dropped from landing cut while untouched tile stays')
+
+    // ── Whole-city synthetic 3-tile test: surveyed-building purge + 1-worker vs 2-worker byte determinism ──
+    const cityRelDir = join(root, 'city-release')
+    const cityOut1 = join(root, 'city-out-w1')
+    const cityOut2 = join(root, 'city-out-w2')
+    mkdirSync(cityRelDir, { recursive: true })
+
+    // Tag surveySkin bit (1 << 29) on Pyramid landmark faces (bid=4243)
+    const pyramidFaces = boxFaces(320, 320, 30, 30, 10, 400, 4243, 6, 0xe2ded4)
+    for (let i = 0; i < pyramidFaces.length; i += 5) pyramidFaces[i + 2] = (pyramidFaces[i + 2] | (1 << 29)) >>> 0
+    // Coit-like special=1 landmark in tile 1_0 (bid=374756) at world [7000..7200, 1500..1700]
+    const coitFaces = boxFaces(200, 150, 20, 20, 10, 350, 374756, 0, 0xd4d0c8)
+    // Non-building bid=0 faces in tile 0_0: tree bark, leafy tree, and distant pier/freeway (>2m from houses)
+    const barkFaces = boxFaces(380, 50, 4, 4, 10, 80, 0, 0, 0x544230)
+    const leafyFaces = boxFaces(400, 50, 6, 6, 10, 90, 0, 0, 0x3e622e)
+    const pierFaces = boxFaces(420, 420, 20, 12, 10, 50, 0, 0, 0xbebab2)
+
+    const cityRecords = [
+      // Tile 0_0: one low house (<24m) and one tall building (>=24m, 9 floors)
+      {
+        id: 'city-low-0', replaces: [1000, 1000, 1180, 1200], corner: [1000, 1000], toward: [1180, 1000], depth: 200,
+        style: 'Edwardian', floors: 2, streets: ['front'], trade: 'stoop', seed: 301, scheme: 0, foot: 10, ground,
+      },
+      {
+        id: 'city-tall-0', replaces: [2000, 1500, 2240, 1740], corner: [2000, 1500], toward: [2240, 1500], depth: 240,
+        style: 'ModernFlat', floors: 8, streets: ['front', 'left'], trade: 'lobby', seed: 302, scheme: 1, foot: 10, ground,
+      },
+      // Tile 1_0: rotated low house
+      {
+        id: 'city-low-1', replaces: [5800, 1000, 6000, 1200], corner: [5800, 1040], toward: [5960, 960], depth: 180,
+        style: 'StuccoApartment', floors: 3, streets: ['front'], trade: 'garages', seed: 303, scheme: 2, foot: 10, ground,
+      },
+      // Tile 2_0: one low house, leaving ordinary surveyed bid=777 unreplaced on another lot in tile 2_0!
+      {
+        id: 'city-low-2', replaces: [11000, 1000, 11180, 1200], corner: [11000, 1000], toward: [11180, 1000], depth: 200,
+        style: 'VictorianFlat', floors: 2, streets: ['front'], trade: 'stoop', seed: 304, scheme: 3, foot: 10, ground,
+      },
+    ]
+    const cityHsePath = join(root, 'city.hse')
+    writeFileSync(cityHsePath, encodeHouses(cityRecords, wasmPath))
+
+    const cTile0 = writeSyntheticTile(cityRelDir, '0_0', [
+      {
+        layer: 'ground', pos: [0, 0, 0], cell: 20,
+        words: new Uint32Array([0 | (0 << 11) | (200 << 22), 10 | (10 << 16), 200 | (0 << 10) | (1 << 12), 0x808080, 0]),
+      },
+      {
+        layer: 'far-crown0', pos: [0, 0, 0], cell: 10,
+        words: new Uint32Array(boxFaces(380, 50, 8, 8, 80, 130, 0, 0, 0x3e622e)),
+      },
+      {
+        layer: 'hero', pos: [4500, 10, 4500], cell: 10,
+        words: new Uint32Array(boxFaces(0, 0, 10, 10, 0, 200, 900101, 0, 0xd0d0d0)),
+      },
+      {
+        layer: 'solid', pos: [1000, 0, 1000], cell: 1,
+        words: new Uint32Array(boxFaces(0, 0, 20, 20, 10, 150, 1376, 0, 0xf0f0ec)),
+      },
+      {
+        layer: 'far', pos: [0, 0, 0], cell: 10,
+        words: new Uint32Array([
+          ...boxFaces(100, 100, 18, 20, 10, 140, 101, 1), // replaced by city-low-0
+          ...boxFaces(200, 150, 24, 24, 10, 320, 102, 4), // replaced by city-tall-0
+          ...boxFaces(50, 350, 16, 16, 10, 160, 200, 2),  // unreplaced ordinary surveyed building -> MUST GO in whole-city!
+          ...pyramidFaces,                                 // surveySkin=1 -> MUST STAY!
+          ...barkFaces, ...leafyFaces, ...pierFaces,       // non-buildings -> MUST STAY!
+        ]),
+      },
+    ])
+    const cTile1 = writeSyntheticTile(cityRelDir, '1_0', [
+      {
+        layer: 'ground', pos: [5000, 0, 0], cell: 20,
+        words: new Uint32Array([0 | (0 << 11) | (200 << 22), 10 | (10 << 16), 200 | (0 << 10) | (1 << 12), 0x808080, 0]),
+      },
+      {
+        layer: 'far', pos: [5000, 0, 0], cell: 10,
+        words: new Uint32Array([
+          ...boxFaces(80, 100, 20, 20, 10, 160, 301, 2),  // replaced by city-low-1
+          ...boxFaces(350, 350, 20, 20, 10, 200, 302, 2), // unreplaced ordinary surveyed building -> MUST GO!
+          ...coitFaces,                                    // special=1 Coit landmark -> MUST STAY!
+        ]),
+      },
+    ])
+    const cTile2 = writeSyntheticTile(cityRelDir, '2_0', [
+      {
+        layer: 'ground', pos: [10000, 0, 0], cell: 20,
+        words: new Uint32Array([0 | (0 << 11) | (200 << 22), 10 | (10 << 16), 200 | (0 << 10) | (1 << 12), 0x808080, 0]),
+      },
+      {
+        layer: 'far', pos: [10000, 0, 0], cell: 10,
+        words: new Uint32Array([
+          ...boxFaces(100, 100, 18, 20, 10, 140, 401, 1), // replaced by city-low-2
+          ...boxFaces(300, 300, 20, 20, 10, 180, 777, 2), // unreplaced ordinary surveyed building -> MUST GO!
+        ]),
+      },
+    ])
+    const cityFarListing = {
+      version: 1, size: SIZE, bands: BANDS, lods: [16, 8, 4, 2, 1, 0.5, 0.25],
+      ground: ['0_0', '1_0', '2_0'],
+      tiles: { '0_0': cTile0, '1_0': cTile1, '2_0': cTile2 },
+    }
+    writeFileSync(join(cityRelDir, 'far.json'), JSON.stringify(cityFarListing))
+
+    const extraSpecials = [{ special: 1, box: [7000, 1500, 7200, 1700], tile: '1_0' }]
+    const run1 = await bakeHouseFar({
+      houses: cityHsePath, release: cityRelDir, out: cityOut1, step: 8, wasmPath, quiet: true,
+      wholeCity: true, workers: 1, extraSpecials,
+    })
+    const run2 = await bakeHouseFar({
+      houses: cityHsePath, release: cityRelDir, out: cityOut2, step: 8, wasmPath, quiet: true,
+      wholeCity: true, workers: 2, extraSpecials,
+    })
+
+    // Check A: Zero ordinary surveyed building faces left across all 3 tiles; landmarks & non-buildings preserved!
+    const keptBids = new Set()
+    let straySurveyedFaces = 0, keptSolid = 0, keptGround = 0, keptHero = 0, keptCrown = 0
+    let keptBark = 0, keptLeafy = 0, keptPier = 0, badCityHeaders = 0
+    let lowHouseWallWindows = 0, lowHouseRoofs = 0, lowHouseBand2 = 0
+    for (const tk of ['0_0', '1_0', '2_0']) {
+      for (let band = 0; band < 3; band++) {
+        const rec = run1.listing.tiles[tk]?.[band]
+        if (!rec) continue
+        const p1 = join(cityOut1, rec.path)
+        const bytes = readFileSync(existsSync(p1) ? p1 : join(cityRelDir, rec.path))
+        if (sha(bytes) !== rec.sha256 || bytes.length !== rec.bytes) badCityHeaders++
+        const dec = readFaces(bytes)
+        for (const s of dec.head.sections) {
+          const w = dec.words.subarray(s.start * 5, (s.start + s.count) * 5)
+          if (s.layer !== 'hero' && !s.layer.startsWith('ground') && !s.layer.includes('crown')) {
+            const expected = measure(w, s, s.start)
+            if (!expected || !isDeepStrictEqual(expected, { runs: s.runs, lo: s.lo, hi: s.hi })) badCityHeaders++
+          }
+          if (s.layer === 'ground') { keptGround += s.count; continue }
+          if (s.layer === 'hero') { keptHero += s.count; continue }
+          if (s.layer === 'far-crown0') { keptCrown += s.count; continue }
+          if (s.layer === 'solid') { keptSolid += s.count; continue }
+          if (s.layer === 'house') {
+            if (s.cell === 10) {
+              if (band === 2) lowHouseBand2 += s.count
+              for (let f = 0; f < s.count; f++) {
+                const axis = (w[f * 5 + 2] >>> 10) & 3
+                const style = w[f * 5 + 3] >>> 24
+                if (axis === 0 && style === 0) lowHouseRoofs++
+                if (axis !== 0 && style >= 1 && style <= 3) lowHouseWallWindows++
+              }
+            }
+            continue
+          }
+          for (let f = 0; f < s.count; f++) {
+            const o = f * 5
+            const bid = w[o + 4] & NUMBER
+            const rgb = w[o + 3] & 0xffffff
+            if (bid > 0) {
+              keptBids.add(bid)
+              if (bid !== 4243 && bid !== 374756) straySurveyedFaces++
+            } else if (rgb === 0x544230) keptBark++
+            else if (rgb === 0x3e622e) keptLeafy++
+            else if (rgb === 0xbebab2) keptPier++
+          }
+        }
+      }
+    }
+    check(badCityHeaders === 0, 'whole-city 3-tile: every modified band has valid digest and honest measure() headers')
+    check(straySurveyedFaces === 0 && keptSolid === 0, `whole-city 3-tile: zero ordinary surveyed building or solid faces remain (stray=${straySurveyedFaces}, solid=${keptSolid})`)
+    check(keptBids.has(4243) && keptBids.has(374756) && keptBids.size === 2, `whole-city 3-tile: only surveySkin (4243) and special (374756) landmarks kept (keptBids=${JSON.stringify([...keptBids])})`)
+    check(keptGround > 0 && keptHero > 0 && keptCrown > 0 && keptBark > 0 && keptLeafy > 0 && keptPier > 0, 'whole-city 3-tile: ground, hero, crown, bark, leafy, and pier faces preserved')
+    check(lowHouseRoofs > 0 && lowHouseWallWindows > 0 && lowHouseBand2 === 0, `whole-city 3-tile: low houses have coloured roofs (${lowHouseRoofs}), procedural window walls (${lowHouseWallWindows}), and zero band-2 flicker faces (${lowHouseBand2})`)
+
+    // Check B: 1-worker vs 2-worker byte-for-byte determinism across far.json and all .far files!
+    const far1 = readFileSync(join(cityOut1, 'far.json'))
+    const far2 = readFileSync(join(cityOut2, 'far.json'))
+    let byteDiffs = far1.equals(far2) ? 0 : 1
+    for (const tk of ['0_0', '1_0', '2_0']) {
+      for (let band = 0; band < 3; band++) {
+        const r1 = run1.listing.tiles[tk]?.[band], r2 = run2.listing.tiles[tk]?.[band]
+        if (Boolean(r1) !== Boolean(r2)) { byteDiffs++; continue }
+        if (!r1) continue
+        const p1 = join(cityOut1, r1.path), p2 = join(cityOut2, r2.path)
+        const b1 = readFileSync(existsSync(p1) ? p1 : join(cityRelDir, r1.path))
+        const b2 = readFileSync(existsSync(p2) ? p2 : join(cityRelDir, r2.path))
+        if (!b1.equals(b2)) byteDiffs++
+      }
+    }
+    check(
+      run1.report.mode === 'whole-city' && run1.report.workers === 1 && run2.report.workers === 2 && byteDiffs === 0,
+      `whole-city 3-tile: 1-worker and 2-worker runs produce byte-identical far.json and .far files (mode=${run1.report.mode}, w=${run1.report.workers}/${run2.report.workers}, diffs=${byteDiffs})`,
+    )
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
