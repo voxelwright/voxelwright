@@ -3368,6 +3368,7 @@ fn family_floor_lamps_share_one_household_and_leave_the_lobby_lit() {
 /// The roof is as light as it was seen from above, whatever the style and whoever plans the building.
 #[test]
 fn a_roof_is_as_light_as_it_was_measured() {
+    use super::common::material_colour;
     use crate::kinds::*;
     let lightness = |k: Kind| {
         let c = material_colour(k);
@@ -3376,6 +3377,8 @@ fn a_roof_is_as_light_as_it_was_measured() {
     for style in [HouseStyle::Edwardian, HouseStyle::BrickCommercial, HouseStyle::StuccoApartment, HouseStyle::VictorianFlat, HouseStyle::ModernFlat, HouseStyle::SteppedMasonry, HouseStyle::Works] {
         let mut warm = 0;
         for seed in 0..40 {
+            // (In cells of 40 cm, 80 cm and 1.6 m: a deck is 10 cm thick.)
+            let size = [0.4, 0.8, 1.6][seed as usize % 3];
             let top = |light: u8| {
                 let mut site = data_site(style, [1000, 1800], 2, 1, HouseTrade::Garages, 0, 36, 0, 0, seed, level_ground(40));
                 site.extras.roof_light = light;
@@ -3385,14 +3388,15 @@ fn a_roof_is_as_light_as_it_was_measured() {
                 for a in 2..9 {
                     for o in 2..17 {
                         let mut out = [0; 64];
-                        h.column((h.origin[0] + a as f32 + 0.5, h.origin[1] + o as f32 + 0.5), 0.2, 0.4, 0..64, &mut out);
+                        h.column((h.origin[0] + a as f32 + 0.5, h.origin[1] + o as f32 + 0.5), size * 0.5, size, 0..64, &mut out);
                         *seen.entry(out.iter().rev().copied().find(|k| *k != 0).unwrap_or(0)).or_insert(0) += 1;
                     }
                 }
                 seen.into_iter().filter(|(k, _)| material(*k) == ROOFING).max_by_key(|(_, n)| *n).map(|(k, _)| k).unwrap_or_else(|| panic!("{style:?} {seed}: no roof"))
             };
             let (pale, usual, dark) = (top(2), top(5), top(9));
-            assert!(lightness(pale) < lightness(usual) && lightness(usual) < lightness(dark), "{style:?} {seed}: {pale:?} {usual:?} {dark:?}");
+            // (The warm tones have three steps of lightness, the greys one for each.)
+            assert!(lightness(pale) <= lightness(usual) && lightness(usual) <= lightness(dark) && lightness(pale) < lightness(dark), "{style:?} {seed}: {pale:?} {usual:?} {dark:?}");
             warm += i32::from(material_colour(usual) >= 16);
         }
         assert!((4..24).contains(&warm), "{style:?}: {warm} of 40 warm");

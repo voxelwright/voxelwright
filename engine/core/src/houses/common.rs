@@ -567,6 +567,10 @@ pub fn shell(b: &mut Builder, p: &Paint, plan: &Plan, site: &Site, steps: &[Hall
         b.put(Solid::new(kind(PLASTER, WHITE), [WALL, w - WALL], [y - SLAB, y - SLAB + 4], [WALL, d - WALL]).seen(NEAR));
         if last {
             b.put(Solid::new(p.roof, [WALL, w - WALL], [y - 4, y], [WALL, d - WALL]));
+            // In bigger cells it is a cell thick, or most roofs come out in the colour of the walls.
+            for (level, cell) in [(0b100, 16), (0b1000, 32), (0b10000, 64)].into_iter().filter(|_| !opts.legacy_shell) {
+                b.put(Solid::new(p.roof, [WALL, w - WALL], [y - cell, y], [WALL, d - WALL]).seen(level));
+            }
         }
     }
     if !opts.legacy_shell {
