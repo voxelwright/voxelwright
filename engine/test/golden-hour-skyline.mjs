@@ -9,7 +9,8 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { CHROME, has, here, loadPlaywright, still, turn } from './kit.mjs'
+import { CHROME, has, here, loadPlaywright, shotBuffer, still, turn } from './kit.mjs'
+import { mirrorPage } from './lib/mirror.mjs'
 import { plain } from '../player/serve.mjs'
 import { decodePng } from './sf-towers.mjs'
 
@@ -35,6 +36,7 @@ const browser = await chromium.launch({ ...CHROME, headless: !has('headed') })
 
 try {
   const context = await browser.newContext({ viewport: { width: 1280, height: 720 } })
+  await mirrorPage(context)
   const page = await context.newPage()
   await page.goto(`${site.url}/sf/index.html?tier=desktop&fly=0&fire=0&people=0&sound=0&music=0&boards=0&street=0`)
   await page.waitForFunction(() => globalThis.engine?.seen?.whole > 0 && globalThis.engine?.world?.stats, null, { timeout: 120_000 })
@@ -90,12 +92,16 @@ try {
       froxelActive: globalThis.engine.froxelFog?.active ?? false,
       skyLutActive: globalThis.engine.skyLut?.active ?? false,
     }))
-    const buf = await page.screenshot({ type: 'png' })
+    const buf = await shotBuffer(page)
     const { w, h: imgH, data } = decodePng(buf)
     const lumaAt = (x, y) => {
       const i = (y * w + x) * 4
       return 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]
     }
+    // (A black picture passes every bound below: the browser did not get the drawn frame.)
+    let lit = 0
+    for (let i = 0; i < data.length; i += 4) if (data[i] + data[i + 1] + data[i + 2] > 24) lit++
+    if (lit < 0.2 * w * imgH) throw new Error(`the picture at ${hour} is black: ${lit} of ${w * imgH} pixels are lit`)
     // Downhill Columbus Ave asphalt patch (center-bottom, below cars/trees/signs)
     let r255Asphalt = 0, asphaltCount = 0
     let sumR = 0, sumG = 0, sumB = 0

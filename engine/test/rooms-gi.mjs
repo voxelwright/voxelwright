@@ -10,12 +10,13 @@
 //
 //   node test/rooms-gi.mjs [--out /tmp/lane-e-rooms] [--tag new] [--gi-off]
 import { mkdirSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { arg, here, realmShot, shotBuffer, start, still } from './kit.mjs'
+import { arg, realmShot, shotBuffer, start, still } from './kit.mjs'
 import { lookFrom } from './rows.mjs'
 import { mirrorPage } from './lib/mirror.mjs'
 
-const out = arg('out', join(here, 'test/out/rooms-gi'))
+const out = arg('out', join(tmpdir(), 'voxelwright-rooms-gi'))
 const tag = arg('tag', 'new')
 const giOn = !process.argv.includes('--gi-off')
 mkdirSync(out, { recursive: true })

@@ -60,7 +60,15 @@ try {
       await still(page, { sun: true })
       await page.waitForTimeout(4000)
       if (first) continue
-      seen.push(await middle(page))
+      // (Beside other checks the page draws few pictures a second, and GI fills by the picture: wait until it stands still.)
+      let now = await middle(page)
+      for (let i = 0, same = 0; i < 20 && same < 2; i++) {
+        await page.waitForTimeout(1000)
+        const next = await middle(page)
+        same = next.every((v, c) => Math.abs(v - now[c]) < 0.02 * v + 0.001) ? same + 1 : 0
+        now = next
+      }
+      seen.push(now)
       if (out) await realmShot(page, join(out, `past-gi-${hour}-${off}.png`))
     }
     if (first) continue

@@ -871,6 +871,8 @@ export async function start(opts) {
     const context = await browser.newContext({ viewport: { width: size[0], height: size[1] }, deviceScaleFactor: dpr, ...(phone ? { hasTouch: true, isMobile: true, screen: { width: size[0], height: size[1] } } : {}) })
     const p = await context.newPage()
     p.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') console.log(`  page ${m.type()}: ${m.text().slice(0, 600)}`) })
+    // (An effect whose hidden first draw fails stalls the game when it is first seen: #2590 broke the rubble's unseen.)
+    p.on('console', (m) => { if (/hidden warmup effect .* failed/.test(m.text())) failures.push(m.text().slice(0, 300)) })
     p.on('pageerror', (e) => failures.push(`page error: ${e.message}`))
     return p
   }
