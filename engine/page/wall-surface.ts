@@ -146,7 +146,7 @@ fn wallHit(rd: vec3f, t: f32, fineCell: vec3i, kind: u32, face: u32) -> vec2f {
   let none = vec2f(t, 0.0);
   let stuff = kind & 15u;
   if ((kind & 80u) != 0u || face == 0u || face == 3u || face == 4u
-      || !(stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 14u)) { return none; }
+      || !(stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u)) { return none; }
   if (arrayLength(&roadField) < ${WALL_AT + WALL_WORDS}u || roadField[${WALL_AT + 2}] != ${WALL_SIDE}.0) { return none; }
   let corner = vec2i(i32(roadField[${WALL_AT}]), i32(roadField[${WALL_AT + 1}]));
   let cell = vec3i(floor(vec3f(fineCell) / ROAD_UNIT));

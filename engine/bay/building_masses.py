@@ -337,6 +337,12 @@ def leaves(out):
     return [i for i in range(len(out.tiers)) if not any(t["parent"] == i for t in out.tiers)]
 
 
+def fronted(deck, below, rise):
+    """Whether what stands on a roof goes up from the walls of the building: a storey over a part of it, and no plant."""
+    on = deck.exterior.intersection(below.exterior.buffer(6)).length
+    return rise >= 25 and on > 40 and on >= 0.3 * deck.exterior.length
+
+
 def plant(out, turns, about, site, h, inside):
     """The lift overrun and the machines beside it, on the highest deck that has none. Every tall building has one."""
     if len(out.tiers) >= MAX_TIERS:
@@ -345,7 +351,7 @@ def plant(out, turns, about, site, h, inside):
     deck, top = out.tiers[i]["shape"], out.tiers[i]["top"]
     if i:
         below = out.tiers[out.tiers[i]["parent"]]
-        if top - below["top"] <= PLANT and deck.area < 0.6 * below["shape"].area:
+        if top - below["top"] <= PLANT and deck.area < 0.6 * below["shape"].area and not fronted(deck, below["shape"], top - below["top"]):
             out.tiers[i]["use"] = "plant"  # that is it
             return
     room = biggest(deck.buffer(-32, join_style="mitre", mitre_limit=2.5))

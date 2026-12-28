@@ -530,7 +530,7 @@ fn ringTurn(c: vec3i, L: u32, faceN: vec3f) -> f32 {
           let up = upperWindowPlane(rd, t, cell, kind);
           visY = up.x;
           visZ = up.y;
-        } else if ((kind & 80u) == 0u && face != 0u && face != 3u && face != 4u && (stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 14u)) {
+        } else if ((kind & 80u) == 0u && face != 0u && face != 3u && face != 4u && (stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u)) {
           let wall = wallHit(rd, t, cell, kind, face);
           if (wall.y > 0.0) { hit = vec3f(wall, 0.0); bits = wallBits(wall.y); fromWall = true; }
         }

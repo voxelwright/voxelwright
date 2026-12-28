@@ -586,8 +586,13 @@ impl<'a> Plan<'a> {
         let at = e.at(0.0);
         b.along(at[0], 0.0, at[1], e.way, |b| {
             let (from, to) = (t0.round() as i16, t1.round() as i16);
-            let face = b.face([from, to], [foot, m.top], 0, -1.0);
+            // (With its parapet, or that is a flight of steps along the head of a flat wall: from the street, and from the roof.)
+            let face = b.face([from, to], [foot, m.top + self.edge(m)], 0, -1.0);
             b.house.faces.push(face);
+            if rooms && self.edge(m) > 12 {
+                let back = b.face([from, to], [m.top, m.top + self.edge(m)], self.edge_thick(m), 1.0);
+                b.house.faces.push(Face { indoors: false, ..back });
+            }
             if b.slanted() {
                 b.lattice([from, to], [-40, THICK + 2], [foot, m.top + 60]);
             }
@@ -609,7 +614,7 @@ impl<'a> Plan<'a> {
             let open = (first..=m.deck).find(|&k| f.at(k) + f.storey / 2 > shown).unwrap_or(m.deck);
             let party = !e.street && e.blind > 0.0 && !d.sides_open;
             if wall.from.is_none() {
-                self.street_storeys(b, &e, m.ring, [t0, t1], bays, first, party);
+                self.street_storeys(b, &e, m, [t0, t1], bays, first, party);
             }
             if let Some((start, n, bay)) = bays {
                 let [base_to, top_from] = [(1 + d.base_storeys).min(m.deck), (m.deck - d.top_storeys).max(1 + d.base_storeys)];
@@ -668,9 +673,8 @@ impl<'a> Plan<'a> {
 
     fn crown(&self, b: &mut Builder, e: &Edge, span: [f32; 2], bays: Option<(f32, i16, i16)>, m: &Mass, party: bool) {
         let d = &self.d;
-        let crown = if m.deck == self.floors.top { d.crown } else { d.step };
         let y = m.top;
-        match crown {
+        match self.crown_of(m) {
             Crown::Cornice(out) if !party => {
                 // Frieze, bed mould, corona on its brackets, and the cap over it.
                 let high = out * 5 / 4;
@@ -709,6 +713,25 @@ impl<'a> Plan<'a> {
         }
     }
 
+    fn crown_of(&self, m: &Mass) -> Crown {
+        if m.usage == Use::Rooms && m.deck == self.floors.top { self.d.crown } else { self.d.step }
+    }
+
+    /// How far the wall of a mass goes on over its deck.
+    fn edge(&self, m: &Mass) -> i16 {
+        match self.crown_of(m) {
+            _ if m.usage != Use::Rooms => 8,
+            Crown::Parapet(h) | Crown::Screen(h) => h,
+            Crown::Cornice(_) => 26,
+            Crown::Hip(..) => 0,
+        }
+    }
+
+    /// (A screen of glass is thinner than a wall.)
+    fn edge_thick(&self, m: &Mass) -> i16 {
+        if m.usage == Use::Rooms && m.deck == self.floors.top && matches!(self.d.crown, Crown::Screen(_)) { 6 } else { 10 }
+    }
+
     /// Deck, parapet and what stands on it.
     fn roof(&self, b: &mut Builder, form: &Form, i: usize) {
         let (d, m) = (&self.d, &self.masses[i]);
@@ -722,19 +745,14 @@ impl<'a> Plan<'a> {
         for level in 2..5u8 {
             b.within(d.roof, m.ring, [y - (4 << level), y], -(4 << level), 1 << level);
         }
-        let topmost = m.usage == Use::Rooms && m.deck == self.floors.top;
-        let crown = if topmost { d.crown } else { d.step };
-        let edge = match crown {
-            _ if m.usage != Use::Rooms => 8,
-            Crown::Parapet(h) | Crown::Screen(h) => h,
-            Crown::Cornice(_) => 26,
-            Crown::Hip(pitch, high) => {
-                b.hip(kind(ROOFING, colour(10, 8)), m.ring, [y, y + high], pitch, ALL);
-                return;
-            }
-        };
-        let screen = topmost && matches!(crown, Crown::Screen(_));
-        b.within(if m.usage == Use::Rooms { d.body } else { d.plant }, m.ring, [y, y + edge], if screen { 6 } else { 10 }, NEAR);
+        let crown = self.crown_of(m);
+        if let (Use::Rooms, Crown::Hip(pitch, high)) = (m.usage, crown) {
+            b.hip(kind(ROOFING, colour(10, 8)), m.ring, [y, y + high], pitch, ALL);
+            return;
+        }
+        let edge = self.edge(m);
+        let screen = self.edge_thick(m) < 10;
+        b.within(if m.usage == Use::Rooms { d.body } else { d.plant }, m.ring, [y, y + edge], self.edge_thick(m), NEAR);
         // (No wider than cells of 40 cm need to close it at any bearing: its inner side is a flight of steps.)
         b.within(d.body, m.ring, [y, y + edge], 24, 1 << 2);
         if !screen {
@@ -799,13 +817,13 @@ impl<'a> Plan<'a> {
     }
 
     /// The storeys at the ground: shop fronts and doors where the street is, and plain wall where the hill or a neighbour is.
-    fn street_storeys(&self, b: &mut Builder, e: &Edge, ring: i16, [t0, t1]: [f32; 2], bays: Option<(f32, i16, i16)>, first: i16, party: bool) {
-        let (d, f) = (&self.d, &self.floors);
+    fn street_storeys(&self, b: &mut Builder, e: &Edge, m: &Mass, [t0, t1]: [f32; 2], bays: Option<(f32, i16, i16)>, first: i16, party: bool) {
+        let (d, f, ring) = (&self.d, &self.floors, m.ring);
         let Some((start, n, bay)) = bays else { return };
-        // The base's own stone, up to the first storey like the rest.
+        // The base's own stone, up to the first storey like the rest, or to the roof of what is lower than a base.
         if e.street && d.base != d.body {
             let top = f.at(first) - if d.belt.is_some() { 16 } else { 0 };
-            let up = if d.base_storeys > 0 { f.at((1 + d.base_storeys).min(f.top)) } else { top };
+            let up = if d.base_storeys > 0 { f.at((1 + d.base_storeys).min(m.deck)) } else { top };
             b.put(Solid::new(d.base, [t0.round() as i16, t1.round() as i16], [self.foot(), up], [0, THICK]).seen(0b11111));
         }
         if !e.street && (e.blind > 0.0 || party) {

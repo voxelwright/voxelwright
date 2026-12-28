@@ -7,6 +7,7 @@ import unittest
 import shapely
 
 import building_forms as bf
+import building_masses as bm
 
 
 class Plumb(unittest.TestCase):
@@ -27,6 +28,20 @@ class Plumb(unittest.TestCase):
         base = shapely.Polygon([(20, 0), (420, 0), (420, 420), (0, 420), (0, 20)])
         upper = shapely.Polygon([(21, 1), (419, 1), (419, 419), (1, 419), (1, 21)])
         self.assertTrue(bf.plumb(upper.exterior.coords, base).equals(base))
+
+
+class Fronted(unittest.TestCase):
+    def test_a_storey_that_goes_up_from_the_front_is_no_plant(self):
+        # Half of a shed in SoMa, a storey over the rest of it: it was built as a wall of steel over the street.
+        below = shapely.box(0, 0, 200, 420)
+        self.assertTrue(bm.fronted(shapely.box(0, 0, 200, 180), below, 41))
+        self.assertTrue(bm.fronted(shapely.box(3, 4, 198, 180), below, 41))
+
+    def test_what_stands_back_or_is_low_is_plant(self):
+        below = shapely.box(0, 0, 400, 420)
+        self.assertFalse(bm.fronted(shapely.box(60, 60, 200, 180), below, 41))
+        self.assertFalse(bm.fronted(shapely.box(0, 60, 180, 180), below, 41))  # a stair's head against one wall
+        self.assertFalse(bm.fronted(shapely.box(0, 0, 400, 180), below, 20))
 
 
 class Blunt(unittest.TestCase):

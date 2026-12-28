@@ -4,7 +4,7 @@ use super::form::{self, Corner, Form, Look, Ring, Use, Volume};
 use super::fittings::DARK;
 use super::record::{HouseStyle, HouseTrade, Site};
 use super::*;
-use crate::kinds::{CONCRETE, GLASS, STEEL, WATER, grey, kind, material};
+use crate::kinds::{CONCRETE, GLASS, ROOFING, STEEL, WATER, grey, kind, material};
 
 fn outline(at: &[[i16; 2]], blind: &[u16]) -> Vec<Corner> {
     at.iter().enumerate().map(|(i, &at)| {
@@ -143,6 +143,66 @@ fn no_window_shows_through_a_roof() {
 }
 
 /// Thin uprights came out of great cells as a comb with teeth gone: every bay has its own, or none has.
+/// A base of three storeys on a mass of one went on over its roof: 7 m of bare wall before the windows behind it.
+#[test]
+fn a_low_mass_has_nothing_over_its_roof_but_its_parapet() {
+    for (style, variant, mut site) in all() {
+        let mut form = site.form.as_ref().unwrap().as_ref().clone();
+        form.volumes[0].top = 62;
+        site.form = Some(form.into());
+        let h = make(&site);
+        let edges = Ring::new(vec![crooked()]).unwrap().edges();
+        let over = |e: &form::Edge, t: f32, deep: f32| {
+            let [a, o] = e.at(e.long * t);
+            let place = ((a + e.inward[0] * deep) / Q + h.origin[0], (o + e.inward[1] * deep) / Q + h.origin[1]);
+            (0..200).rev().map(|k| 0.05 + k as f32 * 0.1).find(|&y| h.kind_at(place, y, 0.1) != 0).unwrap_or(0.0)
+        };
+        let spots = || edges.iter().filter(|e| e.long > 100.0).flat_map(|e| [0.21, 0.37, 0.5, 0.63, 0.79].map(|t| (e, t)));
+        // (The lowest: a fan or a stair's head may stand at some.)
+        let deck = spots().map(|(e, t)| over(e, t, 100.0)).fold(f32::MAX, f32::min);
+        let edge = spots().map(|(e, t)| over(e, t, 5.0)).fold(0.0, f32::max);
+        assert!(deck > 4.0 && edge <= deck + 1.3, "{style:?} {variant}: a wall {edge} m high round a roof at {deck}");
+    }
+}
+
+/// The page draws a turned wall flat as far as it is told of one: over that, a parapet was a flight of steps.
+#[test]
+fn a_wall_is_told_to_its_very_top() {
+    let mut seen = 0;
+    for (style, variant, site) in all().chain(blocks()) {
+        let h = make(&site);
+        let mut worst: Option<String> = None;
+        for f in h.faces.iter().filter(|f| !f.indoors) {
+            let long = (f.to[0] - f.from[0]).hypot(f.to[1] - f.from[1]);
+            // (Not a shop's glass, in under the wall.)
+            let mid = [(f.from[0] + f.to[0]) * 0.5, (f.from[1] + f.to[1]) * 0.5];
+            let outer = site.form.as_ref().unwrap().rings.iter().any(|r| r.deep(mid[0], mid[1]).abs() < 1.0);
+            if long < 80.0 || !outer { continue; }
+            for t in [0.23, 0.41, 0.59, 0.77] {
+                let at = [0, 1].map(|k| f.from[k] + (f.to[k] - f.from[k]) * t - f.n[k] * 4.0);
+                let place = (at[0] / Q + h.origin[0], at[1] / Q + h.origin[1]);
+                let y = f.y[1] + 9.0;
+                let higher = h.faces.iter().any(|g| {
+                    let d = [at[0] - g.from[0], at[1] - g.from[1]];
+                    let way = [(g.to[0] - g.from[0]), (g.to[1] - g.from[1])];
+                    let l = way[0].hypot(way[1]);
+                    let u = (d[0] * way[0] + d[1] * way[1]) / l;
+                    let out = d[0] * g.n[0] + d[1] * g.n[1];
+                    g.n[0] * f.n[0] + g.n[1] * f.n[1] > 0.9 && (-24.0..1.0).contains(&out) && (-24.0..l + 24.0).contains(&u) && g.y[0] < y && g.y[1] > y
+                });
+                seen += 1;
+                // (A roof that climbs round it is no wall.)
+                let over = h.kind_at(place, y / Q, 0.1);
+                if !higher && over != 0 && material(over) != ROOFING {
+                    worst = Some(format!("{f:?} goes on at {t}"));
+                }
+            }
+        }
+        assert!(worst.is_none(), "{style:?} {variant}: {}", worst.unwrap());
+    }
+    assert!(seen > 1000);
+}
+
 #[test]
 fn a_front_is_as_regular_from_afar_as_near() {
     for (style, variant, site) in all() {
