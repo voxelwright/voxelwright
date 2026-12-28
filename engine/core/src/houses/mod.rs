@@ -466,16 +466,7 @@ impl House {
         let n_tiles = (self.wide * deep) as usize;
         let mut counts = vec![0u32; n_tiles];
         for p in &self.places {
-            let x0 = (i32::from(p.lo[0]).div_euclid(TILE) - self.from[0]).max(0);
-            let x1 = ((i32::from(p.hi[0]) - 1).div_euclid(TILE) - self.from[0]).min(self.wide - 1);
-            let z0 = (i32::from(p.lo[2]).div_euclid(TILE) - self.from[1]).max(0);
-            let z1 = ((i32::from(p.hi[2]) - 1).div_euclid(TILE) - self.from[1]).min(deep - 1);
-            for z in z0..=z1 {
-                let row = (z * self.wide) as usize;
-                for x in x0..=x1 {
-                    counts[row + x as usize] += 1;
-                }
-            }
+            self.tiles(p, deep, |tile| counts[tile] += 1);
         }
         self.starts.clear();
         self.starts.reserve_exact(n_tiles + 1);
@@ -485,33 +476,48 @@ impl House {
             cursor += c;
         }
         self.starts.push(cursor);
-        self.held.clear();
-        self.held.resize(cursor as usize, 0);
+        let mut held = vec![0u16; cursor as usize];
         // Reuse `counts` as per-tile write cursors initialized from `starts`.
         counts.copy_from_slice(&self.starts[..n_tiles]);
         for (i, p) in self.places.iter().enumerate() {
-            let x0 = (i32::from(p.lo[0]).div_euclid(TILE) - self.from[0]).max(0);
-            let x1 = ((i32::from(p.hi[0]) - 1).div_euclid(TILE) - self.from[0]).min(self.wide - 1);
-            let z0 = (i32::from(p.lo[2]).div_euclid(TILE) - self.from[1]).max(0);
-            let z1 = ((i32::from(p.hi[2]) - 1).div_euclid(TILE) - self.from[1]).min(deep - 1);
-            for z in z0..=z1 {
-                let row = (z * self.wide) as usize;
-                for x in x0..=x1 {
-                    let slot = row + x as usize;
-                    let dst = counts[slot] as usize;
-                    self.held[dst] = i as u16;
-                    counts[slot] = (dst + 1) as u32;
-                }
-            }
+            self.tiles(p, deep, |tile| {
+                held[counts[tile] as usize] = i as u16;
+                counts[tile] += 1;
+            });
         }
-        self.starts.shrink_to_fit();
-        self.held.shrink_to_fit();
+        self.held = held;
         self.solids.shrink_to_fit();
         self.parts.shrink_to_fit();
         self.places.shrink_to_fit();
         self.faces.shrink_to_fit();
         self.rings.shrink_to_fit();
         self.ways.shrink_to_fit();
+    }
+
+    /// The tiles of the plan a place stands over. One that is turned stands over few of those in the box round it: a wall
+    /// 40 m long at a slant was looked at from every tile between its ends, and the lists were half of what a tower weighs.
+    fn tiles(&self, p: &Place, deep: i32, mut take: impl FnMut(usize)) {
+        let span = |lo: i16, hi: i16, from: i32, wide: i32| {
+            (i32::from(lo).div_euclid(TILE) - from).max(0)..=((i32::from(hi) - 1).div_euclid(TILE) - from).min(wide - 1)
+        };
+        let skewed = p.way != 0 || p.turn & 1 != 0;
+        let part = self.parts[usize::from(p.part)];
+        let [c, s] = p.along(&self.ways);
+        // (Half a tile from its middle to its side, along the place's own axes, and a cell for what is rounded.)
+        let half = TILE as f32 * 0.5 * (c.abs() + s.abs()) + 1.0;
+        for z in span(p.lo[2], p.hi[2], self.from[1], deep) {
+            for x in span(p.lo[0], p.hi[0], self.from[0], self.wide) {
+                if skewed {
+                    let mid = |i: i32, from: i32| ((i + from) * TILE + TILE / 2) as f32;
+                    let (a, o) = p.local(&self.ways, mid(x, self.from[0]), mid(z, self.from[1]));
+                    let off = |v: f32, i: usize| v + half < f32::from(part.lo[i]) || v - half > f32::from(part.hi[i]);
+                    if off(a, 0) || off(o, 2) {
+                        continue;
+                    }
+                }
+                take((z * self.wide + x) as usize);
+            }
+        }
     }
 
     /// How far inside its own outline a place is, quarter cells: less than 0 outside. None where its lot is a rectangle.
@@ -1430,11 +1436,6 @@ impl House {
             + self.skins.capacity() * size_of::<Skin>()
             + self.ways.capacity() * size_of::<[f32; 2]>()
             + self.rings.iter().map(Ring::heap_bytes).sum::<usize>()
-    }
-
-    #[cfg(test)]
-    pub fn zz(&self) -> [usize; 12] {
-        [self.solids.len(), self.parts.len(), self.places.len(), self.held.len(), self.starts.len(), size_of::<Solid>(), size_of::<Part>(), size_of::<Place>(), self.heap_bytes(), self.fittings.len() * size_of::<Fitting>(), size_of::<House>(), self.solids.capacity()]
     }
 
     /// How many solids, parts and places it is told by.

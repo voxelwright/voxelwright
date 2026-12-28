@@ -1042,7 +1042,7 @@ fn colliding_fitting_ids_resolve_identically_in_any_build_order() {
     crate::fittings::clear();
 }
 
-/// Item 5 regression & benchmark: 300 downtown towers (~67 MiB built), 10 ordered passes of a
+/// Item 5 regression & benchmark: 300 downtown towers (~52 MiB built), 10 ordered passes of a
 /// lamp scan and 10 ordered passes of a column query. Keeps small query metadata (lamps, fronts,
 /// glass/reach) separate from heavy solids so page readers never force rebuilds, and makes the
 /// solids cache scan-resistant under ordered sweeps without raising the phone budget (8 MiB).
@@ -1135,8 +1135,7 @@ fn downtown_300_towers_resist_ordered_lamp_and_column_scans() {
 
     // Column scans at sub-working-set budgets must resist thrash (not rebuild all 2,700 on passes 2..10).
     assert!(phone_col_b < 2_500, "phone column scan thrashed completely: {phone_col_b}/2700 builds");
-    // (24 MiB hold a little over a quarter of them, now that their shops and lobbies are fitted out: 67 MiB in all.)
-    assert!(def_col_b < 2_050, "24MiB column scan thrashed completely: {def_col_b}/2700 builds");
+    assert!(def_col_b < 1_800, "24MiB column scan thrashed completely: {def_col_b}/2700 builds");
     assert_eq!(desk_col_b, 0, "desktop budget should hold 300 downtown towers without eviction: {desk_col_b}");
 
     landmarks::set_house_budget(houses::store::DEFAULT_BUDGET_BYTES);
@@ -1541,12 +1540,11 @@ fn decoded_on_demand_sites_match_full_decode_across_all_styles_and_forms() {
 }
 
 
+/// What a tower weighs is what decides how many of them a phone or a desktop holds. Half of it was the lists of what stands
+/// over each tile of its plan: every floor of an outline had a place of its own, and a slanted wall lay on every tile of its box.
 #[test]
-fn zz_sizes() {
-    let mut t = [0usize; 12];
-    for i in 0..300 {
-        let v = houses::make(&synthetic_tower(i)).zz();
-        for k in 0..12 { t[k] += v[k]; }
-    }
-    println!("ZZ {:?}", t.map(|v| v / 300));
+fn a_tower_weighs_no_more_than_it_is_told_by() {
+    let weigh = |i: usize| houses::make(&synthetic_tower(i)).heap_bytes();
+    let mean = (0..60).map(weigh).sum::<usize>() / 60;
+    assert!(mean < 195_000, "{mean} bytes a tower");
 }

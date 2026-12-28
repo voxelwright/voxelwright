@@ -44,7 +44,7 @@ pub const OUTSIDE: u8 = 1;
 pub const INSIDE: u8 = 2;
 pub const ROOMS: u8 = 7;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Frame {
     at: [f32; 3],
     turn: u8,
@@ -86,6 +86,8 @@ pub struct Builder {
     /// The part being told, while one is, and whether it is light built.
     telling: bool,
     light: bool,
+    /// The place what was put last out of any part stands in, and the frame it was put in: how many places there were.
+    alone: (usize, Frame),
     /// Whether the lamps hung now are out of an evening.
     pub out: bool,
     /// Preserves legacy `Room::light` drop height strictly for `Site::is_legacy_edwardian()`.
@@ -94,7 +96,7 @@ pub struct Builder {
 
 impl Default for Builder {
     fn default() -> Self {
-        Self { house: House::default(), frame: Frame { at: [0.0; 3], turn: 0, mirrored: false, way: None }, known: HashMap::new(), part_raw_bounds: Vec::new(), telling: false, light: false, out: false, legacy_lights: false }
+        Self { house: House::default(), frame: Frame { at: [0.0; 3], turn: 0, mirrored: false, way: None }, known: HashMap::new(), part_raw_bounds: Vec::new(), telling: false, light: false, alone: (0, Frame { at: [0.0; 3], turn: 0, mirrored: false, way: None }), out: false, legacy_lights: false }
     }
 }
 
@@ -187,9 +189,22 @@ impl Builder {
         if self.telling {
             return;
         }
-        let first = self.house.solids.len() as u32 - 1;
+        // Skin, floors and roof of one outline are one place: each its own, a tower's tiles were full of them.
+        let mut first = self.house.solids.len() as u32 - 1;
+        if self.alone == (self.house.places.len(), self.frame) && solid.form >= WITHIN && let Some(last) = self.house.parts.last() {
+            let before = self.house.solids[last.first as usize];
+            let plan = |s: &Solid| [s.lo[0], s.lo[2], s.hi[0], s.hi[2]];
+            let stood = self.house.places.last().is_some_and(|p| usize::from(p.part) + 1 == self.house.parts.len());
+            if stood && last.first + last.count == first && before.form >= WITHIN && before.p[0] == solid.p[0] && plan(&before) == plan(&solid) {
+                first = last.first;
+                self.house.parts.pop();
+                self.house.places.pop();
+                self.part_raw_bounds.pop();
+            }
+        }
         self.tell_part(first);
         self.stand(self.house.parts.len() as u16 - 1, 0.0, 0.0, 0.0, 0, false);
+        self.alone = (self.house.places.len(), self.frame);
     }
 
     pub fn cut(&mut self, a: [i16; 2], y: [i16; 2], o: [i16; 2]) {
