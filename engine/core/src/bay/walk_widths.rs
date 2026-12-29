@@ -66,6 +66,7 @@ pub(super) fn undo(p: &mut Pack) {
     p.walk_back.clear();
     p.landings = Default::default();
     p.returns = Default::default();
+    p.lot_edits.undo_reclaim();
     for (i, original) in p.walk_edits.drain(..) {
         p.class[i as usize] = original;
     }

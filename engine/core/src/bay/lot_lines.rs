@@ -260,6 +260,8 @@ pub(super) struct LotEdits {
     // A copied sidewalk over formerly unpaved ground may need lowering to
     // the door. An actual street under a projecting bay keeps its grade.
     pub(super) uncovered: Vec<u64>,
+    /// Those of them that the sidewalks took in. They go with the sidewalks: another survey takes in others.
+    pub(super) reclaimed: Vec<u32>,
     pub(super) bridge_walks: Vec<(u32, u8)>,
     pub(super) survey_bridges: Option<Vec<Skybridge>>,
 }
@@ -274,7 +276,16 @@ impl LotEdits {
             self.uncovered.resize(of.div_ceil(64), 0);
         }
         for &k in samples {
-            self.uncovered[k as usize / 64] |= 1 << (k % 64);
+            if !self.uncovered(k as usize) {
+                self.uncovered[k as usize / 64] |= 1 << (k % 64);
+                self.reclaimed.push(k);
+            }
+        }
+    }
+
+    pub(super) fn undo_reclaim(&mut self) {
+        for k in self.reclaimed.drain(..) {
+            self.uncovered[k as usize / 64] &= !(1 << (k % 64));
         }
     }
 
@@ -298,6 +309,7 @@ impl LotEdits {
             + self.edges.capacity() * size_of::<(usize, [i32; 3], f32)>()
             + self.cells.capacity() * size_of::<(u32, i16, u8, u8, u16)>()
             + self.uncovered.capacity() * size_of::<u64>()
+            + self.reclaimed.capacity() * size_of::<u32>()
             + self.bridge_walks.capacity() * size_of::<(u32, u8)>()
             + self.survey_bridges.as_ref().map_or(0, |v| v.capacity() * size_of::<Skybridge>())
     }

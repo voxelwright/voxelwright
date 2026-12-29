@@ -58,10 +58,14 @@ fn fits_alike(p: &Pack) -> bool {
     })
 }
 
+/// Whether sidewalks and drives are laid on this tile. A fine one may have no building of the survey, and be coarse by
+/// `is_coarse`: it has a house's drives all the same.
+fn paved(p: &Pack) -> bool {
+    p.gstep == 10 && p.tstep == 5
+}
+
 fn walks(p: &Pack, k: &Kerbs) -> bool {
     k.survey != 0
-        && p.gstep == 10
-        && p.tstep == 5
         && p.ground.len() <= u16::MAX as usize
         && !(k.verts.is_empty() && k.openings.is_empty())
 }
@@ -74,21 +78,21 @@ pub(super) fn append(p: &mut Pack, out: &mut Vec<u8>) {
     }
     STATE.with(|st| {
         let k = st.kerbs.borrow();
-        let coarse = p.is_coarse();
-        if !coarse && !walks(p, &k) {
+        let paved = paved(p);
+        if paved && !walks(p, &k) {
             return;
         }
-        let lots = if coarse { Vec::new() } else { house_lot_lines_for_pack(p) };
+        let lots = if p.is_coarse() { Vec::new() } else { house_lot_lines_for_pack(p) };
         p.apply_place_rules(&st.rules.borrow());
         p.fit_lots(&lots);
-        if coarse && !p.lot_edits.changed_outline() && st.rules_key.get() == 0 {
+        if !paved && !p.lot_edits.changed_outline() && st.rules_key.get() == 0 {
             return;
         }
         out.extend(b"FIT1");
-        out.extend(if coarse { 0 } else { k.survey }.to_le_bytes());
+        out.extend(if paved { k.survey } else { 0 }.to_le_bytes());
         out.extend(st.rules_key.get().to_le_bytes());
         write_lots(p, !lots.is_empty(), out);
-        if !coarse {
+        if paved {
             walk_widths::fit(p, &k);
             driveways::place(p, &k);
             if !write_walk(p, out) {
@@ -155,12 +159,16 @@ fn write_walk(p: &mut Pack, out: &mut Vec<u8>) -> bool {
         p.walk_back.dividers.samples.len(),
         p.landings.aprons.len(),
         p.lot_edits.uncovered.len(),
+        p.lot_edits.reclaimed.len(),
     ] {
         out.extend((n as u32).to_le_bytes());
     }
     // (The walk takes in ground that a lot leaves bare, so only now is it known.)
     for word in &p.lot_edits.uncovered {
         out.extend(word.to_le_bytes());
+    }
+    for cell in &p.lot_edits.reclaimed {
+        out.extend(cell.to_le_bytes());
     }
     // (The first note of a cell is of what the survey had there.)
     p.walk_edits.sort_by_key(|e| e.0);
@@ -229,8 +237,8 @@ pub(super) fn split(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
 pub(super) fn matches(p: &Pack, cache: &[u8]) -> bool {
     let key = |at: usize| cache.get(at..at + 8).and_then(|b| b.try_into().ok()).map(u64::from_le_bytes);
     STATE.with(|st| {
-        let kerbs = if p.is_coarse() { 0 } else { st.kerbs.borrow().survey };
-        key(4) == Some(kerbs) && (p.is_coarse() || kerbs != 0) && key(12) == Some(st.rules_key.get())
+        let kerbs = if paved(p) { st.kerbs.borrow().survey } else { 0 };
+        key(4) == Some(kerbs) && (!paved(p) || kerbs != 0) && key(12) == Some(st.rules_key.get())
     }) && fits_alike(p)
 }
 
@@ -249,13 +257,12 @@ fn frame(bytes: &mut &[u8]) -> Option<[f32; 4]> {
     (x.abs() < 11e6 && z.abs() < 11e6 && (u * u + v * v - 1.).abs() < 0.01).then_some(f)
 }
 
-// Never install a partial fit. A malformed record rejects the incoming
-// tile and the previous live tile stays in place.
-/// Answers whether any whole building stands on it.
+/// Answers whether any whole building stands on it. None where a record is malformed: the tile is then half fitted, and
+/// `read_placed` reads it again and fits it itself.
 pub(super) fn restore(p: &mut Pack, cache: &[u8]) -> Option<bool> {
     let mut bytes = cache.get(20..)?;
     let among = restore_lots(p, &mut bytes)?;
-    if p.is_coarse() {
+    if !paved(p) {
         return bytes.is_empty().then_some(among);
     }
     restore_walk(p, bytes)?;
@@ -290,7 +297,7 @@ fn restore_lots(p: &mut Pack, bytes: &mut &[u8]) -> Option<bool> {
         let z = i32::from_le_bytes(take(bytes)?);
         let long = f32::from_le_bytes(take(bytes)?);
         let (v, length) = (p.verts.get_mut(i)?, p.edge_len.get_mut(i)?);
-        if x.abs().max(z.abs()) > 11_000_000 || !(0.0..=100_000.).contains(&long) {
+        if x.unsigned_abs().max(z.unsigned_abs()) > 11_000_000 || !(0.0..=100_000.).contains(&long) {
             return None;
         }
         p.lot_edits.edges.push((i, *v, *length));
@@ -316,10 +323,8 @@ fn restore_lots(p: &mut Pack, bytes: &mut &[u8]) -> Option<bool> {
 }
 
 fn restore_walk(p: &mut Pack, mut bytes: &[u8]) -> Option<()> {
-    let [edits, banks, cuts, runs, grade, dividers, aprons, uncovered] = counts(&mut bytes)?;
-    if p.gstep != 10
-        || p.tstep != 5
-        || p.ground.len() > u16::MAX as usize
+    let [edits, banks, cuts, runs, grade, dividers, aprons, uncovered, reclaimed] = counts(&mut bytes)?;
+    if p.ground.len() > u16::MAX as usize
         || edits > p.class.len()
         || banks > p.class.len()
         || dividers > grade
@@ -327,6 +332,7 @@ fn restore_walk(p: &mut Pack, mut bytes: &[u8]) -> Option<()> {
         || runs > MAX_RECORDS
         || aprons > p.class.len()
         || (uncovered != 0 && uncovered != p.class.len().div_ceil(64))
+        || reclaimed > uncovered * 64
         || (grade != 0 && grade != p.ground.len())
     {
         return None;
@@ -334,6 +340,14 @@ fn restore_walk(p: &mut Pack, mut bytes: &[u8]) -> Option<()> {
     p.lot_edits.uncovered.reserve_exact(uncovered);
     for _ in 0..uncovered {
         p.lot_edits.uncovered.push(u64::from_le_bytes(take(&mut bytes)?));
+    }
+    p.lot_edits.reclaimed.reserve_exact(reclaimed);
+    for _ in 0..reclaimed {
+        let cell = u32::from_le_bytes(take(&mut bytes)?);
+        if !p.lot_edits.uncovered(cell as usize) {
+            return None;
+        }
+        p.lot_edits.reclaimed.push(cell);
     }
     for _ in 0..edits {
         let word = u32::from_le_bytes(take(&mut bytes)?);

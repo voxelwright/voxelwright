@@ -139,19 +139,46 @@ fn a_cooked_tile_of_a_generated_city_is_fitted_once_for_every_core() {
     assert_eq!(u32::from_le_bytes(cooked(&raw)[124..128].try_into().unwrap()), 0, "a fit no core can take");
     STATE.with(|s| s.heroes.borrow_mut().clear());
 
-    // Bytes that end too soon, or say too much, are no tile.
+    // Bytes that end too soon, or say too much, are no fit: the tile is good without it, and is fitted here.
     let extent = u32::from_le_bytes(tile[124..128].try_into().unwrap()) as usize;
     let from = tile.len() - extent;
     for end in [tile.len() - 1, tile.len() - 20, from + 60] {
         let mut cut = tile[..end].to_vec();
         cut[124..128].copy_from_slice(&((end - from) as u32).to_le_bytes());
-        assert!(read_placed(&cut).is_none(), "cut to {end}");
+        same("cut short", &read_placed(&cut).unwrap().0, &want);
     }
     for count in 0..4 {
         let mut bad = tile.clone();
         bad[from + 20 + count * 4..][..4].copy_from_slice(&u32::MAX.to_le_bytes());
-        assert!(read_placed(&bad).is_none(), "count {count}");
+        same("a wrong count", &read_placed(&bad).unwrap().0, &want);
     }
+    let eaves = u32::from_le_bytes(tile[from + 20..][..4].try_into().unwrap()) as usize;
+    let mut bad = tile.clone();
+    let edges = u32::from_le_bytes(tile[from + 24..][..4].try_into().unwrap());
+    bad[from + 24..][..4].copy_from_slice(&(edges + 1).to_le_bytes());
+    let edge = [0, i32::MIN, 0, 0].map(i32::to_le_bytes);
+    bad.splice(from + 36 + eaves * 4..from + 36 + eaves * 4, edge.into_iter().flatten());
+    bad[124..128].copy_from_slice(&(extent as u32 + 16).to_le_bytes());
+    same("a corner off the world", &read_placed(&bad).unwrap().0, &want);
+
+    // Another survey takes other ground into the walk, and gives back what the last one took.
+    assert_eq!(say(&tile, load), 1);
+    assert_eq!(take_kerbs(&[(false, vec![[0, 550], [600, 550]])]), 1);
+    let fresh = read_placed(&raw).unwrap().0;
+    assert!(state(&fresh) != state(&want));
+    STATE.with(|s| same("kerbs that came after the tile", &s.packs.borrow()[0], &fresh));
+    assert_eq!(take_kerbs(&kerbs), 1);
+
+    // A fine tile with nothing of the survey on it has the drives of the houses beside it.
+    let mut open = raw[..64 + 65 * 65 * 2 + 128 * 128 * 4].to_vec();
+    open[48..60].fill(0);
+    open[60] = 1;
+    open.resize(open.len() + 128 * 128 * 2, 0);
+    let (want, _) = read_placed(&open).unwrap();
+    assert!(want.is_coarse() && !want.landings.aprons.is_empty());
+    let open = cooked(&open);
+    assert_ne!(open[124..128], [0; 4]);
+    same("cooked, with no survey", &read_placed(&open).unwrap().0, &want);
     reset();
     crate::fittings::clear();
 }

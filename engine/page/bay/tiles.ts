@@ -86,6 +86,9 @@ export function createTiles(
       const canStore = !rawOnly && requests.usesStore && tileStore.enabled
       const stripWires = level === 0 && CATENARY_WIRES_ON
       const format = canStore ? await cookFormat(level, stripWires) : ''
+      // Rules that changed while the tile was on its way (a live edit) made it: it is not what the name says.
+      const keep = (hash: string, cooked: ArrayBuffer) => cookFormat(level, stripWires)
+        .then((now) => { if (now === format) return saveCooked(hash, format, tile, cooked) }).catch(() => {})
       const manifestHash = canStore && source.checked ? found.sha256 : undefined
       if (manifestHash && format) {
         const hit = await readCooked(manifestHash, format, tile)
@@ -97,7 +100,7 @@ export function createTiles(
         if (!local.raw) return null
         if (level === 0) fit(tile, local.raw, local.sha256)
         const cooked = await cookTile(local.raw, stripWires)
-        if (local.sha256 && isCookedBay(cooked)) void saveCooked(local.sha256, format, tile, cooked).catch(() => {})
+        if (local.sha256 && isCookedBay(cooked)) void keep(local.sha256, cooked)
         return toStreamTileBuffer(cooked)
       }
       const raw = await fetchTile(found)
@@ -107,7 +110,7 @@ export function createTiles(
         : manifestHash
       if (level === 0) fit(tile, raw, saveHash)
       const cooked = rawOnly ? (stripWires ? stripWireFixtures(raw) : raw) : await cookTile(raw, stripWires)
-      if (saveHash && format && isCookedBay(cooked)) void saveCooked(saveHash, format, tile, cooked).catch(() => {})
+      if (saveHash && format && isCookedBay(cooked)) void keep(saveHash, cooked)
       return toStreamTileBuffer(cooked)
     })
     return tiles.acquire(name, load, pin, () => {

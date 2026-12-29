@@ -1210,13 +1210,19 @@ pub(super) fn read_placed(bytes: &[u8]) -> Option<(Pack, bool)> {
     let (mut pack, kept) = read_with_fit(bytes)?;
     STATE.with(|st| {
         pack.apply_place_rules(&st.rules.borrow());
-        let among_houses = if fit_cache::matches(&pack, kept) {
-            fit_cache::restore(&mut pack, kept)?
-        } else {
+        let mut fitted = None;
+        if fit_cache::matches(&pack, kept) {
+            fitted = fit_cache::restore(&mut pack, kept);
+            if fitted.is_none() {
+                pack = read_with_fit(bytes)?.0;
+                pack.apply_place_rules(&st.rules.borrow());
+            }
+        }
+        let among_houses = fitted.unwrap_or_else(|| {
             let lots = if pack.is_coarse() { Vec::new() } else { house_lot_lines_for_pack(&pack) };
             pack.apply_lots(&lots);
             !lots.is_empty()
-        };
+        });
         let forms = st.forms.borrow();
         if !forms.is_empty() {
             pack.apply_forms(&forms);

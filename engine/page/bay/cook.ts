@@ -113,20 +113,11 @@ export function createCookWorker(env: StreamContext, { shareCore }: CoreCache, p
     // Only fine L0 tiles run `level_street_mounds` and need `bridges.bin` installed before cooking; coarse L1/L2
     // tiles must never wait on the bridge download (#1115).
     const [bridges, rules] = await Promise.all([fine ? surveyedBridgesOrWarn() : null, streamedRules().catch(() => null)])
-    // (A tile among a city's houses that is cooked without its kerbs is fitted again by every core that takes it.)
-    if (fine && packs.generated) await surveyedKerbs().catch(() => null)
+    // (A tile among a city's houses that is cooked without its kerbs is fitted again by every core that takes it. Once
+    // the worker has them there is nothing to wait for: the page may have let its own copy go.)
+    if (fine && packs.generated && !(cookWorker && sentSurveys)) await surveyedKerbs().catch(() => null)
     const w = ensureCookWorker()
     if (!w) return stripWires ? stripWireFixtures(raw) : raw
-    if (rules !== sentRules) {
-      try {
-        send(w, 'world_rules_load', rules)
-      } catch (err) {
-        cookFailures++
-        stopCookWorker(String(err))
-        return stripWires ? stripWireFixtures(raw) : raw
-      }
-      sentRules = rules
-    }
     if (fine && !sentSurveys) {
       try {
         send(w, 'bay_bridges', bridges)
@@ -144,6 +135,18 @@ export function createCookWorker(env: StreamContext, { shareCore }: CoreCache, p
         .finally(() => mainPackReleaseGuard.endHandoff())
     }
     if (fine) await Promise.resolve()
+    if (w !== cookWorker) return stripWires ? stripWireFixtures(raw) : raw
+    // The rules go in the same turn as the tile: another tile's, of a live edit, never come between the two.
+    if (rules !== sentRules) {
+      try {
+        send(w, 'world_rules_load', rules)
+      } catch (err) {
+        cookFailures++
+        stopCookWorker(String(err))
+        return stripWires ? stripWireFixtures(raw) : raw
+      }
+      sentRules = rules
+    }
     const id = ++cookSeq
     return new Promise<ArrayBuffer>((resolve, reject) => {
       cooking.set(id, { resolve, reject })

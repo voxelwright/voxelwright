@@ -610,9 +610,9 @@ console.log('Eight callers shared one failed request and one retry, retaining on
     const kerbs = Promise.withResolvers()
     const first = Uint8Array.of(5, 5).buffer, shared = new SharedArrayBuffer(2)
     new Uint8Array(shared).set([6, 6])
-    let rules = first
+    let rules = first, kerbsOf = () => kerbs.promise
     const { cookTile } = createCookWorker({ owns: true }, { shareCore: w => w }, {
-      surveyedBridgesOrWarn: async () => Uint8Array.of(8).buffer, surveyedKerbs: () => kerbs.promise,
+      surveyedBridgesOrWarn: async () => Uint8Array.of(8).buffer, surveyedKerbs: () => kerbsOf(),
       streamedRules: async () => rules, generated: true,
       mainPackReleaseGuard: createPackReleaseGuard({ canRelease: () => false, onRelease() {} }),
     }, { cooks: 0 })
@@ -629,6 +629,18 @@ console.log('Eight callers shared one failed request and one retry, retaining on
     kerbs.resolve(Uint8Array.of(3).buffer)
     await fine
     assert.deepEqual(sent.splice(0), [['bay_bridges', 8], ['bay_kerbs', 3], 'tile'])
+    // The page lets its own copy of the kerbs go once every worker has them. The next tile does not wait for it to come again.
+    let asked = 0
+    const again = kerbsOf
+    kerbsOf = () => { asked++; return new Promise(() => {}) }
+    await cookTile(raw.slice().buffer, false)
+    assert.deepEqual([asked, sent.splice(0)], [0, ['tile']])
+    kerbsOf = again
+    // Two tiles at once, either side of an edit: each comes right behind its own rules.
+    const before = cookTile(raw.slice().buffer, false)
+    rules = Uint8Array.of(7, 7).buffer
+    await Promise.all([before, cookTile(raw.slice().buffer, false)])
+    assert.deepEqual(sent.splice(0), ['tile', ['world_rules_load', 7, 7], 'tile'])
     rules = shared
     await cookTile(raw.slice().buffer, false)
     await cookTile(raw.slice().buffer, false)
