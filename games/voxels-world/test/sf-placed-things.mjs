@@ -2,7 +2,6 @@
 // own rule, against made-up ground. The check itself is in engine/test/placed-things.mjs.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { harmed } from '../../../engine/sf/placed-things.mjs'
 import { things as listed } from '../../../engine/page/eggs-things.ts'
 import { PLACED } from '../places/sf/ad-boards/placed.ts'
 import { HELIPADS } from '../places/sf/flight/pads.ts'
@@ -10,6 +9,12 @@ import { billboard, placedThings } from '../places/sf/placed-things.mjs'
 
 /** Ground whose highest solid cell is right under `y`. */
 const flat = y => ({ roof_at: () => y, world_solid: (x, at) => Number(at < y), world_under: () => y, world_kind: (x, at) => at < y ? 7 : 0 })
+
+/** What one look at a thing has lost since another, in words, or null. */
+function harmed(before, after) {
+  if (before.held.some((was, i) => was && !after.held[i])) return 'loses what it stands on'
+  return before.clear.some((was, i) => was && !after.clear[i]) ? 'is inside the new building' : null
+}
 
 test('the city\'s own records are all asked, each by the page\'s own rule', async () => {
   const things = await placedThings(), kinds = Map.groupBy(things, ({ id }) => id.split(' ')[0])
