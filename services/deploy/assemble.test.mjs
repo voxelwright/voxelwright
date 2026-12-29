@@ -130,8 +130,11 @@ test('assemble separates the personal site from the public realm', (t) => {
 
   assert.deepEqual(JSON.parse(read('dist-world/current.json')), { release: 'p', offline: { objects: [{ path: 'bay/map.bin' }] } })
 
-  // the street graphs and the house pack stay out, plain and Brotli: the page has them in the marks and the rules
-  for (const unused of ['graph', 'houses']) assert.equal(existsSync(join(root, 'dist-world/releases/p', unused)), false)
+  // the street graphs stay out, plain and Brotli: the page has them in the marks
+  assert.equal(existsSync(join(root, 'dist-world/releases/p/graph')), false)
+  // the generated buildings go as their Brotli copy alone: plain they are over the host's 25 MiB for a file
+  assert.equal(existsSync(join(root, 'dist-world/releases/p/houses/city.hse')), false)
+  assert.equal(read('dist-world/releases/p/houses/city.hse.br'), 'compressed buildings')
 
   // its own share card, favicon, title and social metadata
   const og = readFileSync(join(root, 'dist-world/og.png'))
@@ -890,7 +893,6 @@ test('planReleaseCarry, fetchCarry and readCarry enforce 24 h window, file caps,
     'tiles/0/3_4.bay.br': sha256('expected-tile-2'),
     '../escape.bay.br': sha256('evil'),
     'graph/1_2.json': sha256('unused-graph'),
-    'houses/city.hse.br': sha256('unused-houses'),
   })
   const list = {
     version: 2,

@@ -476,22 +476,23 @@ if (staged === STAGED && pointer.release !== pinned.release) fail(`${STAGED} nam
 const manifest = JSON.parse(readFileSync(join(out, 'sf', pointer.manifest), 'utf8'))
 if (manifest.buildings || pointer.buildings) fail('build a building release from the original survey and its selection')
 const surveyManifest = pointer.manifest
-// The release's generated buildings (#2844, release.py `--houses`) ride behind the rules, so every core of a page and its
-// server has the same. `--houses <records>` stands others in the places of outlines instead, for a trial that never ships.
+// The release's generated buildings (#2844, release.py `--houses`) are an object of its own, which a page and its server put
+// behind these rules. `--houses <records>` stands others in the places of outlines instead, for a trial that never ships:
+// they ride in the rules file itself.
 // `--traits <json-or-bin>` appends optional `ARC1` per-building compositional facade overrides (#2580); omitted emits zero bytes.
 const housesAt = process.argv.indexOf('--houses')
 const traitsFile = arg('traits', null)
 const baseRules = placeRulesBin(manifest.levels[0].tiles)
 const placeRules = Buffer.concat([
-  housesAt < 0 ? releaseRules(manifest, (path) => readFileSync(join(out, 'sf', dirname(pointer.manifest), path)))
-    : Buffer.concat([baseRules, readHouseSection(process.argv[housesAt + 1], pageCorePath, baseRules)]),
+  baseRules,
+  housesAt < 0 ? Buffer.alloc(0) : readHouseSection(process.argv[housesAt + 1], pageCorePath, baseRules),
   traitsFile ? readBuildingTraits(resolve(traitsFile)) : Buffer.alloc(0),
 ])
 if (housesAt >= 0 || traitsFile) pointer.trial = 1
 if (manifest.houses && housesAt < 0) {
   // The core this page ships takes them, or there is no build.
   const core = openCore(pageCorePath)
-  give(core, placeRules, core.world_rules_load, 'the release and its generated buildings')
+  give(core, releaseRules(manifest, (path) => readFileSync(join(out, 'sf', dirname(pointer.manifest), path))), core.world_rules_load, 'the release and its generated buildings')
   console.log(`  generated buildings: ${manifest.houses.houses} houses for ${manifest.houses.buildings} buildings, ${manifest.houses.bytes} bytes, baked from ${manifest.houses.survey.slice(0, 12)}`)
 }
 const heroesRaw = readFileSync(join(root, 'sf/heroes.json'), 'utf8')

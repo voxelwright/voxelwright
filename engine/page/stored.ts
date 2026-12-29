@@ -44,20 +44,21 @@ export const storedTally = { decoded: 0, plain: 0 }
  * Fetches a release or bay file, from its stored Brotli copy when this context can decode it. Answers as `fetch` would
  * for the plain address: the decoded bytes, the copy's status and caching headers, and no Content-Length (the copy's
  * is the compressed length). A copy that is not there, will not decode, or fails to come falls back to the plain address.
+ * `came` is told of every piece that comes over the wire (page/bay/requests.ts `readSteady`).
  */
-export async function fetchStored(url: string | URL, init?: RequestInit, hash?: string): Promise<Response> {
+export async function fetchStored(url: string | URL, init?: RequestInit, hash?: string, came?: () => void): Promise<Response> {
   if (hash && tileStore.enabled) {
     const hit = await readStored(hash)
     if (hit) return new Response(hit)
     let wire: ArrayBuffer | undefined
-    const response = await fetchWire(url, init, bytes => { wire = bytes.byteLength ? bytes : undefined })
+    const response = await fetchWire(url, init, bytes => { wire = bytes.byteLength ? bytes : undefined }, undefined, came)
     if (!response.ok) return response
     const body = await response.arrayBuffer()
     if (await sha256(body) !== hash) throw new Error('release object sha256 mismatch')
     void saveStored(hash, body, wire)
     return new Response(body, { headers: response.headers })
   }
-  return fetchWire(url, init)
+  return fetchWire(url, init, undefined, undefined, came)
 }
 
 /** A release file by its address, with its content hash where it has one. */
@@ -101,7 +102,15 @@ export async function fetchWireCopy(url: string | URL, hash: string, init?: Requ
   return { data: wireCopy(body, wire), wire: (wire ?? body).byteLength }
 }
 
-async function fetchWire(url: string | URL, init?: RequestInit, capture?: (bytes: ArrayBuffer) => void, staged?: Cache): Promise<Response> {
+/** The same answer, telling `came` of its headers and of each piece of its body. */
+function telling(answer: Response, came: () => void): Response {
+  came()
+  if (!answer.body) return answer
+  const told = new TransformStream<Uint8Array, Uint8Array>({ transform(piece, out) { came(); out.enqueue(piece) } })
+  return new Response(answer.body.pipeThrough(told), { status: answer.status, statusText: answer.statusText, headers: answer.headers })
+}
+
+async function fetchWire(url: string | URL, init?: RequestInit, capture?: (bytes: ArrayBuffer) => void, staged?: Cache, came?: () => void): Promise<Response> {
   const read = async (at: URL) => {
     if (staged) {
       const hit = await staged.match(at.href).catch(() => undefined)
@@ -110,7 +119,8 @@ async function fetchWire(url: string | URL, init?: RequestInit, capture?: (bytes
         return hit
       }
     }
-    return fetch(at, init)
+    const answer = await fetch(at, init)
+    return came && answer.ok ? telling(answer, came) : answer
   }
   const href = String(url)
   const at = new URL(href, typeof location !== 'undefined' ? location.href : undefined)

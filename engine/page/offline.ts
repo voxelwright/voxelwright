@@ -30,6 +30,7 @@ interface Inventory { objects: Rec[]; manifestBytes: number; wire: number }
 /** The parts of a release manifest (sf/release.md) a plan reads. */
 export interface Manifest {
   buildings?: Partial<Buildings>
+  houses?: Rec
   names?: Record<string, Rec>
   life?: Library
   cars?: Library
@@ -61,6 +62,8 @@ function plan(release: string, tier: OfflineTier, base: URL, recs: Iterable<Rec>
  * keep their members once so a change to one square never downloads its neighbours. */
 function* cityFiles(manifest: Manifest, release: string, base: URL): Generator<Rec> {
   yield* Object.values(manifest.names ?? {})
+  // The generated buildings, which no tile of such a city can be made without (#2844).
+  if (manifest.houses) yield manifest.houses
   for (const lib of [manifest.life, manifest.cars]) if (lib) {
     yield lib.index
     yield* Object.values(lib.objects)

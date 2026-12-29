@@ -177,7 +177,7 @@ def restock(out, life=None, cars=None, landing=None, base=None, far=None, houses
     release = base or json.loads((out / "current.json").read_text())["release"]
     old = out / "releases" / release
     body = (old / "manifest.json").read_bytes()
-    if hashlib.sha256(body).hexdigest() != release or encode(json.loads(body)) != body:
+    if hashlib.sha256(body).hexdigest() != release:
         raise ValueError("base manifest differs from its digest")
     inventory = json.loads(body)
     files = {}

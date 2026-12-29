@@ -72,10 +72,9 @@ const SENT_BY_WORKER = (path) => path.startsWith('releases/') || path.startsWith
 // Binary city tiles, far faces and road/map tables are only read by WebGPU browsers (all of which send
 // Accept-Encoding: br): drop their uncompressed copies when a quality-11 .br sibling exists so dist-world stays
 // compact (~800 MB / ~6,800 files instead of ~6.7 GB / ~12,400 files). Text and JSON keep both plain and .br.
-const BROTLI_ONLY_BINARY = (path) => SENT_BY_WORKER(path) && /\.(bay|far|bin|pack|vlod|glb)$/.test(path)
-// releases/<pin>/graph/, the street graphs, and houses/, the generated buildings, plain and .br: build input. No page asks for
-// them (engine/page has no reference): the marks and the junctions hold the one, and the end of bay/rules-<sha256>.bin the other.
-const UNUSED = (path) => /^releases\/[^/]+\/(?:graph|houses)\//.test(path)
+const BROTLI_ONLY_BINARY = (path) => SENT_BY_WORKER(path) && /\.(bay|far|bin|pack|vlod|glb|hse)$/.test(path)
+// releases/<pin>/graph/: the street graphs, plain and .br. No page code reads them (engine/page has no reference).
+const UNUSED = (path) => /^releases\/[^/]+\/graph\//.test(path)
 const worldFiles = new Map()
 const placeWorld = (from, path) => {
   if (worldFiles.has(path)) fail(`/${path} comes from both ${relative(repo, worldFiles.get(path))} and ${relative(repo, from)}`)

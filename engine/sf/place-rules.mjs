@@ -210,8 +210,8 @@ export function noShops() {
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
 
 /**
- * The rules of a release's place: this checkout's, and behind them the generated buildings the release holds (its
- * manifest's `houses`, #2844), where it has any. `read` gives an object of the release by its path there.
+ * The rules of a release's place as a core takes them: this checkout's, and behind them the generated buildings the
+ * release holds (its manifest's `houses`, #2844), where it has any. `read` gives an object of the release by its path there.
  */
 export function releaseRules(manifest, read) {
   const place = Buffer.from(placeRulesBin(manifest.levels?.[0]?.tiles)), { houses } = manifest
@@ -222,8 +222,8 @@ export function releaseRules(manifest, read) {
 }
 
 /**
- * Whether these are the rules of that release's place, told without its pack: this checkout's, with the very buildings
- * its manifest names behind them. (A deploy checks a build it has only the shipped files of.)
+ * Whether these are the rules of a place with `houses` behind them, told without their pack: this checkout's, and the
+ * very buildings that are named. (A deploy checks the landing, whose file has them together, by its shipped files alone.)
  */
 export function areReleaseRules(rules, manifest) {
   const place = Buffer.from(placeRulesBin(manifest.levels?.[0]?.tiles)), { houses } = manifest

@@ -150,10 +150,12 @@ class PanelPromotion(unittest.TestCase):
             far = dict(version=1, size=5000, bands=[4, 1, 0], lods=[16], ground=["1_2", "1_3"],
                        tiles={k: [put(old, f"far/0/{k}.far", f"old far {k}".encode()), None, None] for k in ("1_2", "1_3")},
                        landing=dict(version=1, eye=[0, 0, 0], tiles={"1_2": put(old, "far/landing/1_2.far", b"old cut")}))
-            survey = dict(levels=[level(0, "0_0"), level(1, "0_0", "0_1"), level(2, "0_0")], far=far, credits=["survey"])
-            base = digest(encode(survey))
+            survey = dict(levels=[level(0, "0_0"), level(1, "0_0", "0_1"), level(2, "0_0")], far=far, credits=["survey \u2014 1"])
+            # The ground's own baker wrote the survey's manifest, and spells a dash its way: the bytes are what is pinned.
+            written = json.dumps(survey, sort_keys=True).encode()
+            base = digest(written)
             old = old.rename(root / "releases" / base)
-            (old / "manifest.json").write_bytes(encode(survey))
+            (old / "manifest.json").write_bytes(written)
             (old / "tiles").symlink_to("../../library/tiles")
 
             baked = root / "baked"

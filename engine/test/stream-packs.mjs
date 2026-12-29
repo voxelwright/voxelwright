@@ -269,36 +269,58 @@ if (loose) {
   offline.objects[0].sha256 = sha('stale')
   assert.throws(download, /building rules/)
 
-  // A release with generated buildings (#2844): its rules end in them, or there is no city. Without them a core would
-  // raise the survey's old buildings under the new far model, and nothing would say so.
-  const pack = Buffer.from('HSE1 a house for every building'), other = Buffer.from('HSE1 a house for other building'), few = Buffer.from('HSE1 three houses')
+  // A release with generated buildings (#2844): they are an object of it, put behind the place's rules here, or there is
+  // no city. Without them a core would raise the survey's old buildings under the new far model, and nothing would say so.
+  const place = Uint8Array.of(9, 9), pack = Buffer.from('HSE1 a house for every building'), other = Buffer.from('HSE1 a house for other building'), few = Buffer.from('HSE1 three houses')
   const city = JSON.stringify({ ...manifest, houses: { path: 'houses/city.hse', bytes: pack.length, sha256: sha(pack), whole: true, houses: 9, buildings: 8, survey: sha(json) } })
+  const pointer = { version: 1, release: sha(city), manifest: 'manifest.json', rulesSha256: sha('named') }
   let turn = 0
-  /** What `answer` (a file's bytes by name) loads into a core on a page that has `local`. */
-  const visit = async (answer, local = {}) => {
-    const pointer = { version: 1, release: sha(city), manifest: 'manifest.json' }
-    LOCAL.pinned = { ...pointer, rulesSha256: sha('named') }; LOCAL.bay = undefined
-    Object.assign(LOCAL, local)
+  /** The rules a core is given by a page of that city, or by one with other `local`, whose files `answer` has by name, and how often it asked for the pack. */
+  const visit = async (answer, { local = {}, takes = true } = {}) => {
+    LOCAL.bay = undefined
+    Object.assign(LOCAL, { pinned: pointer }, local)
+    let asked = 0
     globalThis.fetch = async url => {
       const file = new URL(url).pathname.split('/').pop()
+      if (file === 'city.hse') asked++
       const body = file === 'manifest.json' ? city : answer(file)
       return body ? new Response(body) : new Response(null, { status: 404 })
     }
-    const before = loaded.length
-    await (await import(`../page/bay.ts?city-${turn++}`)).applyPlacePacks(core())
-    return loaded.slice(before)
+    const memory = new WebAssembly.Memory({ initial: 1 }), page = await import(`../page/bay.ts?city-${turn++}`)
+    let given = null, size = 0
+    page.setFetchTimeout(PIECE)
+    await page.applyPlacePacks({ memory, bay_begin() {}, bay_room: bytes => { size = bytes; return 0 }, world_tunnel_load: () => 0, world_landmark_load: () => 0,
+      world_rules_load: () => { given = Buffer.from(new Uint8Array(memory.buffer).slice(0, size)); return takes ? 0 : -1 } })
+    return { given, asked }
   }
-  const place = Uint8Array.of(9, 9), named = bytes => file => file === `rules-${sha('named')}.bin` ? Buffer.concat([place, bytes]) : null
-  const without = /buildings of this city's release/
-  assert.deepEqual(await visit(named(pack)), [9])
-  await assert.rejects(visit(named(other)), without, 'other houses of the same length')
-  await assert.rejects(visit(named(Buffer.alloc(0))), without, 'none at all')
-  await assert.rejects(visit(file => file === 'rules.bin' ? Uint8Array.of(7) : null), without, 'a site that has only the old palette')
-  // A trial holds others on purpose (sf/build.mjs --houses), and the landing the few its view can show (sf/landing.mjs).
-  assert.deepEqual(await visit(named(other), { pinned: { version: 1, release: sha(city), manifest: 'manifest.json', rulesSha256: sha('named'), trial: 1 } }), [9])
-  const cut = { bay: { houses: { bytes: few.length, sha256: sha(few) } } }
-  assert.deepEqual(await visit(named(few), cut), [9])
-  await assert.rejects(visit(named(pack), cut), without)
+  /** How long a piece may take, ms. The wait before another try is cut out. */
+  const PIECE = 300, timer = globalThis.setTimeout
+  globalThis.setTimeout = (run, ms, ...more) => timer(run, ms === 1000 ? 0 : ms, ...more)
+  const site = (sent, rules = place) => file => (file === `rules-${sha('named')}.bin` ? rules : file === 'city.hse' ? sent() : null)
+  const both = Buffer.concat([place, pack]), without = /buildings of this city's release/
+  assert.deepEqual(await visit(site(() => pack)), { given: both, asked: 1 })
+  /** `bytes` a few at a time, far longer altogether than one piece may take, or for ever if it `stalls`. */
+  const drip = (bytes, stalls) => () => new ReadableStream({ async start(out) {
+    for (let at = 0; at < bytes.length; at += 4) { out.enqueue(new Uint8Array(bytes.subarray(at, at + 4))); await new Promise(next => timer(next, PIECE / 5)); if (stalls) return }
+    out.close()
+  } })
+  assert.deepEqual(await visit(site(drip(pack))), { given: both, asked: 1 }, 'a slow link is waited for')
+  await assert.rejects(visit(site(drip(pack, true))), without, 'one that stopped is not')
+  let sent = 0
+  assert.deepEqual(await visit(site(() => (++sent < 3 ? other : pack))), { given: both, asked: 3 }, 'a bad copy is asked for again')
+  await assert.rejects(visit(site(() => other)), without, 'other houses of the same length')
+  await assert.rejects(visit(site(() => null)), without, 'none at all')
+  await assert.rejects(visit(() => null), without, 'a site without the rules')
+  await assert.rejects(visit(site(() => pack), { takes: false }), /rejected the place rules/, 'a core that cannot build them')
+  wire.set(sha(pack), pack)
+  assert.deepEqual(await visit(site(() => null)), { given: both, asked: 0 }, 'the kept copy, whatever site this is')
+  wire.delete(sha(pack))
+  // A trial's rules hold others on purpose (sf/build.mjs --houses), and the landing's the few its view can show (sf/landing.mjs).
+  const trial = Buffer.concat([place, other]), seen = Buffer.concat([place, few]), local = { bay: { houses: { bytes: few.length, sha256: sha(few), of: sha(pack) } } }
+  assert.deepEqual(await visit(site(() => pack, trial), { local: { pinned: { ...pointer, trial: 1 } } }), { given: trial, asked: 0 })
+  assert.deepEqual(await visit(site(() => pack, seen), { local }), { given: seen, asked: 0 })
+  await assert.rejects(visit(site(() => pack), { local }), without, 'a landing with the rules of the whole city')
+  globalThis.setTimeout = timer
 } else {
   delete globalThis.document
   globalThis.self = new EventTarget()
@@ -314,5 +336,13 @@ if (loose) {
   self.dispatchEvent(new MessageEvent('message', { data: { tiles: {}, heroes: [], squares: null,
     landmarks: null, tunnels: null, bridges: null, kerbs: null, buildingRules: sha(rules), rules: null } }))
   await assert.rejects(bad.prepare(core()), /worker missing required/)
+  // The workers of a generated city (#2844): no release digest says so to them, the page does.
+  for (const [rules, takes, said] of [[null, true, /worker missing required/], [Uint8Array.of(9).buffer, false, /rejected required/]]) {
+    globalThis.self = new EventTarget()
+    const city = await import(`../page/bay.ts?city-worker-${takes}`)
+    self.dispatchEvent(new MessageEvent('message', { data: { tiles: {}, heroes: [], squares: null,
+      landmarks: null, tunnels: null, bridges: null, kerbs: null, generated: true, rules } }))
+    await assert.rejects(city.prepare({ ...core(), world_rules_load: () => (takes ? 0 : -1) }), said)
+  }
 }
 console.log('ok stream packs, priorities, fallback, detail policy', loose ? 'packs off' : 'packs on')

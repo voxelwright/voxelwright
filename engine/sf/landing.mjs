@@ -24,7 +24,7 @@ import { createHash } from 'node:crypto'
 import { brotliCompressSync, constants } from 'node:zlib'
 import { kerbsBytesIn } from './kerbs.mjs'
 import { rulesFile } from './place-rules.mjs'
-import { BUILDING_INPUTS, housesIn } from '../page/building-inputs.ts'
+import { BUILDING_INPUTS } from '../page/building-inputs.ts'
 import { buildSubsetHse, parseHousePack } from './far/houses-tile.mjs'
 import { marksBytes, marksIn, squaresBytes } from './marks.mjs'
 import { unseen } from '../page/landing-view.ts'
@@ -111,21 +111,21 @@ export function putLandingFile(dest, path, body, { brCache = null, quality = 11 
 
 /** How far past its survey box (cells) a generated building's cornices, stairs and shadow are still its own. */
 const HOUSE_REACH = 100
+const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
 /**
- * A city's rules with only the generated buildings whose ground `sees` ([x0, z0, x1, z1] in cells) has some of, each as
- * it is in `rules`. Returns {rules, houses}: the shorter file, and what its page holds the end of it to (page/bay/packs.ts).
+ * A place's rules with those of a release's generated buildings (`city`, its pack) behind them whose ground `sees`
+ * ([x0, z0, x1, z1] in cells) has some of, each as it is there. Returns {rules, houses}: the file, and what its page
+ * holds the end of it to (page/bay/packs.ts), with the pack they are `of`.
  */
-export function rulesSeen(rules, houses, sees) {
-  const whole = housesIn(rules, houses)
-  if (!whole) throw new Error('the rules do not end in the generated buildings of their release')
-  const pack = parseHousePack(whole), kept = []
+export function rulesSeen(rules, city, sees) {
+  const pack = parseHousePack(city), kept = []
   for (let i = 0; i < pack.count; i++) {
     const [x0, z0, x1, z1] = pack.boxes.subarray(i * 4, i * 4 + 4)
     if (sees([x0 - HOUSE_REACH, z0 - HOUSE_REACH, x1 + HOUSE_REACH, z1 + HOUSE_REACH])) kept.push(i)
   }
   if (!kept.length) throw new Error('the first view sees none of the generated buildings')
   const cut = buildSubsetHse(pack, kept)
-  return { rules: Buffer.concat([rules.subarray(0, rules.length - whole.length), cut]), houses: { bytes: cut.length, sha256: createHash('sha256').update(cut).digest('hex') }, count: kept.length }
+  return { rules: Buffer.concat([rules, cut]), houses: { bytes: cut.length, sha256: sha256(cut), of: sha256(city) }, count: kept.length }
 }
 
 function brotliCopy(body, brCache, quality) {
@@ -188,11 +188,11 @@ export function writeLanding({ out, realm, scripts, pointer, manifest, graphs, b
   }
   for (const f of ['heroes.json', 'bridges.bin', 'tunnels.bin']) copy(join(out, 'bay', f), `bay/${f}`)
   let rules = readFileSync(join(out, 'bay', rulesFile(pointer)))
-  // (A trial's rules are others than its release's, and go whole.)
+  // (A trial's rules hold others than its release's, and go whole.)
   if (manifest.houses && !pointer.trial) {
-    const seen = rulesSeen(rules, manifest.houses, sees)
+    const seen = rulesSeen(rules, readFileSync(join(out, 'sf', dirname(pointer.manifest), manifest.houses.path)), sees)
     rules = seen.rules
-    pointer = { ...pointer, rulesSha256: createHash('sha256').update(rules).digest('hex') }
+    pointer = { ...pointer, rulesSha256: sha256(rules) }
     realm = { ...realm, pinned: { ...realm.pinned, rulesSha256: pointer.rulesSha256 }, bay: { ...realm.bay, houses: seen.houses } }
     console.log(`  the landing's buildings: ${seen.count} of ${manifest.houses.houses}, ${seen.houses.bytes} bytes`)
   }

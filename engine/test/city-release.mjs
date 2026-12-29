@@ -1,16 +1,18 @@
-// The generated city in a release (#2844): one house pack behind the place's rules, the same one near, far and coarse,
-// in the build, a server, the landing's cut and the deploy's check. The page's side of it is in stream-packs.mjs, and
-// the staging of such a release in bay/test_panel_gate.py (the `release-restock` check).
+// The generated city in a release (#2844): one house pack, the same one near, far and coarse, which the build, a server and
+// the landing's cut put behind the place's rules. The page's side of it is in stream-packs.mjs, the deploy's in
+// services/deploy/buildings.test.mjs, and the staging of such a release in bay/test_panel_gate.py (the `release-restock` check).
 //
 //   node test/city-release.mjs
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { ground } from '../ground.mjs'
 import { housesIn } from '../page/building-inputs.ts'
+import { planPlace } from '../page/offline.ts'
 import { isCity, packNote, parseHousePack } from '../sf/far/houses-tile.mjs'
 import { encodeHouses, give, openCore } from '../sf/houses.mjs'
 import { rulesSeen } from '../sf/landing.mjs'
@@ -39,15 +41,14 @@ test('the rules of a release end in the generated buildings it names, and a core
 })
 
 test("the landing's rules hold the buildings its view can see and say which they are", () => {
-  const seen = rulesSeen(rules, houses, ([x0, , x1]) => x1 >= 2000 && x0 <= 3000), kept = housesIn(seen.rules, seen.houses)
-  assert.equal(sha(kept), seen.houses.sha256)
+  const seen = rulesSeen(place, pack, ([x0, , x1]) => x1 >= 2000 && x0 <= 3000), kept = housesIn(seen.rules, seen.houses)
+  assert.deepEqual(seen.houses, { bytes: kept.length, sha256: sha(kept), of: sha(pack) })
   assert.deepEqual([...parseHousePack(kept).boxes], [2000, 1000, 2240, 1240])
   assert.ok(areReleaseRules(seen.rules, { ...manifest, houses: seen.houses }) && !areReleaseRules(seen.rules, manifest))
   const core = openCore(wasm)
   give(core, seen.rules, core.world_rules_load, 'the cut')
   assert.equal(core.whole_house(0, 1), 2000)
-  assert.throws(() => rulesSeen(rules, houses, () => false), /sees none/)
-  assert.throws(() => rulesSeen(place, houses, () => true), /do not end in/)
+  assert.throws(() => rulesSeen(place, pack, () => false), /sees none/)
 })
 
 test('a bake goes by the note beside its pack, and never from a city that was generated already', () => {
@@ -70,25 +71,56 @@ test('a bake goes by the note beside its pack, and never from a city that was ge
   } finally { rmSync(at, { recursive: true, force: true }) }
 })
 
+test('a downloaded city has its buildings', () => {
+  const plan = planPlace({ version: 1, levels: [], houses }, survey, new URL(`https://example.test/releases/${survey}/manifest.json`), 'desktop')
+  assert.equal(plan.objects.find(({ hash }) => hash === houses.sha256)?.url, `https://example.test/releases/${survey}/houses/city.hse`)
+})
+
 test("a server stands on its release's buildings or does not start", async () => {
   const at = mkdtempSync(join(tmpdir(), 'vw-city-server-'))
+  let site = null
   try {
-    const body = JSON.stringify(manifest), release = sha(body), beside = join(at, 'sf/releases', release)
+    const body = JSON.stringify(manifest), release = sha(body), beside = join(at, 'sf/releases', release), file = join(beside, houses.path)
     mkdirSync(join(beside, 'houses'), { recursive: true }); mkdirSync(join(at, 'bay'))
     writeFileSync(join(beside, 'manifest.json'), body)
-    const publish = (file, extra = {}) => {
-      writeFileSync(join(at, 'bay', `rules-${sha(file)}.bin`), file)
-      writeFileSync(join(at, 'sf/current.json'), JSON.stringify({ version: 1, release, manifest: `releases/${release}/manifest.json`, rulesSha256: sha(file), ...extra }))
+    const point = (extra) => writeFileSync(join(at, 'sf/current.json'), JSON.stringify({ version: 1, release, manifest: `releases/${release}/manifest.json`, ...extra }))
+    const publish = (rules, extra = {}) => {
+      writeFileSync(join(at, 'bay', `rules-${sha(rules)}.bin`), rules)
+      point({ rulesSha256: sha(rules), ...extra })
       return ground(at)
     }
-    assert.deepEqual(Buffer.from((await publish(rules)).rules), rules)
-    await assert.rejects(publish(place), /without its generated buildings/)
-    await assert.rejects(publish(Buffer.concat([place, other])), /without its generated buildings/)
-    assert.ok(await publish(Buffer.concat([place, other]), { trial: 1 }), 'a trial is of others on purpose')
-    // A staged release has no built rules: they are made from its own pack.
-    writeFileSync(join(at, 'sf/current.json'), JSON.stringify({ version: 1, release, manifest: `releases/${release}/manifest.json` }))
-    await assert.rejects(ground(at), /not the one its release names/)
-    writeFileSync(join(beside, houses.path), pack)
-    assert.deepEqual(Buffer.from((await ground(at)).rules), rules)
-  } finally { rmSync(at, { recursive: true, force: true }) }
+    /** What a server has: the place's rules for its pages, which add the buildings themselves, and both for its own world. */
+    const whole = (has) => { assert.deepEqual(Buffer.from(has.pageRules), place); assert.deepEqual(Buffer.from(has.rules), rules) }
+    const without = new RegExp(`generated buildings of release ${release} did not come`)
+    await assert.rejects(publish(place), without, 'none')
+    writeFileSync(file, other)
+    await assert.rejects(publish(place), without, 'others')
+    const trial = Buffer.concat([place, other])
+    assert.deepEqual(Buffer.from((await publish(trial, { trial: 1 })).rules), trial, 'a trial is of others on purpose')
+    writeFileSync(file, pack)
+    whole(await publish(place))
+    // A staged release has no built rules: they are made here.
+    point()
+    whole(await ground(at))
+
+    // The same from an address: the pack is checked, kept, and not asked for twice.
+    point({ rulesSha256: sha(place) })
+    const asked = []
+    let sent = other
+    site = createServer((req, res) => {
+      asked.push(req.url)
+      const from = join(at, req.url)
+      if (req.url.endsWith('city.hse')) res.end(sent)
+      else if (existsSync(from)) res.end(readFileSync(from))
+      else res.writeHead(404).end()
+    })
+    await new Promise((up) => site.listen(0, '127.0.0.1', up))
+    const where = `http://127.0.0.1:${site.address().port}/sf/current.json`, cache = join(at, 'kept'), packs = () => asked.filter((url) => url.endsWith('city.hse')).length
+    await assert.rejects(ground(where, { cache }), without)
+    sent = pack
+    whole(await ground(where, { cache }))
+    const once = packs()
+    whole(await ground(where, { cache }))
+    assert.equal(packs(), once)
+  } finally { site?.close(); site?.closeAllConnections(); rmSync(at, { recursive: true, force: true }) }
 })

@@ -114,12 +114,13 @@ export function createPreparation(
 
   function applyRulesPack(core: Core, bytes: TileBuffer | null): void {
     if (!opened.includes(core)) return
-    if (packs.buildingRules && (!bytes || !core.world_rules_load)) throw new Error('core cannot load required building rules')
+    const required = packs.buildingRules || packs.generated
+    if (required && (!bytes || !core.world_rules_load)) throw new Error('core cannot load required building rules')
     if (!bytes || !core.world_rules_load) return
     const at = core.bay_room(bytes.byteLength)
     wasmView(Uint8Array, core.memory, at, bytes.byteLength).set(new Uint8Array(bytes))
     if (core.world_rules_load() < 0) {
-      if (packs.buildingRules) throw new Error('core rejected required building rules')
+      if (required) throw new Error('core rejected required building rules')
       console.warn('streamed place rules pack rejected by core')
     }
   }
@@ -273,7 +274,7 @@ export function createPreparation(
         console.warn(`streamed ${label} pack rejected by core`)
       }
     }
-    stage(rulBytes, c.world_rules_load, 'place rules', !!packs.buildingRules)
+    stage(rulBytes, c.world_rules_load, 'place rules', !!packs.buildingRules || packs.generated)
     stage(tunBytes, c.world_tunnel_load, 'tunnels', !!packs.buildingInputs)
     streamLandmarksInto(
       { memory: c.memory, bay_room: c.bay_room, world_landmark_load: c.world_landmark_load, world_landmark_load_min_step: c.world_landmark_load_min_step },

@@ -19,7 +19,7 @@ import { ingestFeedback, isUrgentWebhookConfigured, queryAdminHotspots, updateHo
 import { takesBrotli } from './encoding.mjs'
 import { orNotFoundPage } from './not-found.mjs'
 
-const TYPES = { '.json': 'application/json', '.bin': 'application/octet-stream', '.bay': 'application/octet-stream', '.far': 'application/octet-stream', '.pack': 'application/octet-stream', '.vlod': 'application/octet-stream', '.glb': 'model/gltf-binary', '.txt': 'text/plain; charset=utf-8' }
+const TYPES = { '.json': 'application/json', '.bin': 'application/octet-stream', '.hse': 'application/octet-stream', '.bay': 'application/octet-stream', '.far': 'application/octet-stream', '.pack': 'application/octet-stream', '.vlod': 'application/octet-stream', '.glb': 'model/gltf-binary', '.txt': 'text/plain; charset=utf-8' }
 const extension = (path) => (path.includes('.') ? path.slice(path.lastIndexOf('.')) : '')
 
 export const WEATHER = 'https://api.weather.gov/stations/KSFO/observations?limit=8'
