@@ -168,7 +168,7 @@ fn test_building(traits: BuildingTraits) -> Building {
         eave_med: 260,
         low: [200, 200],
         high: [360, 300],
-        form: None,
+       
         traits,
     }
 }
@@ -1241,7 +1241,7 @@ fn ribbon_and_grouped_windows_align_under_rooftop_parapet_with_zero_dangling_mul
             eave_med: eave,
             low: [0, 0],
             high: [240, 180],
-            form: None,
+           
             traits: BuildingTraits {
                 bay_form: BayForm::None,
                 bay_count: 0,

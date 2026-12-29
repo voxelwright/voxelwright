@@ -189,79 +189,40 @@ The building `style` word packs cells per storey (bits 0–7), cells per bay (8�
 - **`SFST` (street fixtures):** `4B` magic `SFST`, `u32` count, then `count × 8 i32` (`x0, y0, z0, x1, y1, z1` in cells, radius `1..100` cm, material kind `1..65535`). Standing lamps/poles landing on asphalt relocate onto the nearest street-grade pavement/verge (re-aiming lamp arms over the carriageway) and stay visible through `L3`; overhead cables (`radius <= 3 cm`) rasterize one subcell thick across `L0–L2` with `>= 4.5 m` ground clearance (`CABLE_CLEAR`).
 - **`SFPT` (wall paint, level 0 only):** `4B` magic `SFPT`, `u32` count (`<= vertex count`), then per record: `u32` directed edge vertex index, `i32` base height in cells, `u16` width, `u16` height, and `width × height` row-major palette bytes (`0` keeps procedural wall).
 
-### Measured towers and world identity
+### Rooms cut into buildings
 
-An ordinary survey building can have a measured podium, shafts and roof decks. The optional `TWR1`
-section holds one set of outlines in world cells per building. The core matches the original foundation,
-ordered outline and courtyard cuts on each tile. Both the cells a player sees up close and single cell
-queries use the same vertical bands. A taller shaft extends the sector bounds. Dropping the section
-restores the original survey. A building cannot also be replaced by an `HSE1` lot. A tall building with
-sloped roofs can have a `CRN1` crown instead of tiers ([city pipeline](/city-pipeline#writing-sloped-tower-roofs)).
-A building in both sections is refused.
+The page cuts its walk-in shops, garages and the showroom into a [whole building](#whole-buildings). The fit measures its street floor under its own first ceiling and stays on its lot. The storefront, showroom and garage checks load the release's `houses` pack with its rules, as the page does, so they judge the city a player sees.
 
-A `BPL1` section can open the building and fit a stair through the podium into a taller shaft. At street level the door, landing, floors and walls are part of the 10 cm city. A broken window opens into the existing room. Clearing a voxel records the cut alone. A plan does not allocate a grid for each floor. Distant views keep the shell.
-
-The page's older walk-in shops, real shopfronts, garages and showroom keep out of these buildings
-(`engine/core/src/bay/room_guard.rs`). A business pinned to the front of a selected building therefore
-opens no separate room, so its plan has to supply the shop. Choosing a building that holds one of the
-page's garages closes that garage and removes its map pin. If it is the garage of a delivery under way, the
-delivery ends, and the opening lets the player out into the city. A closed showroom takes its cars with it. The
-heist is not offered while the showroom or its delivery garage is known to be closed. Leave both buildings out of
-a selection to keep those stories. A missing tile closes nothing. The room is laid once the tile is in. A closed one
-opens again if the building goes.
-
-The guard covers new cuts. It cannot remove a shell already recorded in a saved
-world or one sent by a client that lacks it. Verify with `npm --prefix engine run check -- --only room-guard,garages,heist,intro-chase`.
-
-A [whole building](#whole-buildings) does take these rooms. The fit measures its street floor under its own first ceiling and stays on its lot. The storefront, showroom and garage checks load the release's `houses` pack with its rules, as the page does, so they judge the city a player sees.
-
-Both the showroom and garage driving checks load the installed selection before fitting a bay. Run `node games/voxels-world/test/sf-garage-doors.mjs --dist "$OUT"` and `node games/voxels-world/test/sf-showroom.mjs --dist "$OUT"` against the candidate. A missing rules file on a selected release stops both checks.
+Run `node games/voxels-world/test/sf-garage-doors.mjs --dist "$OUT"` and `node games/voxels-world/test/sf-showroom.mjs --dist "$OUT"` against the candidate.
 
 The showroom check drives the gold car at the middle pane five times, each in a fresh city. The page takes the whole sheet out before the car touches it. Left to the core, the car still goes through, because [`breach.rs`](https://github.com/voxelwright/voxelwright/blob/main/engine/core/src/bodies/breach.rs) breaks a pane it has the energy for (#2017). Speed alone does not pass that drive: the car must strike glass, and the core must report every cell of it in the car's way gone by the time the nose is past. Three controls keep this honest. With `living_breaks` off, the car stops at the glass even though the crash can still damage it. Steel in the same cells stops the car too. A simulated drive through an unbroken sheet fails the glass check.
 
-Use the native writers in `engine/core/examples/building_rules.rs` and `crown_rules.rs` for private input. To stage a separate
-world, pass `--buildings "$SELECTION"` and `--placed-things games/voxels-world/places/sf/placed-things.mjs` to `node engine/sf/build.mjs` with its own `--out`. Set `SELECTION` to the private selection file. Set `version` to 1 and `source` to the original survey release digest. Supply any of `towers`, `crowns` and `plans`, which join the rules in that order. The build refuses a name it does not know.
-Each object has a `file` relative to the selection and the `sha256` of those bytes. The ship core must accept the entire
-rules pack. The build loads tunnel reservations and authored landmarks into the full offline core before checking each fine tile against its digest.
-That is the checkout's own full core, even when the build ships the browser one. Run `npm --prefix engine run core` first: a `--buildings` build stops when that core is missing or is itself a browser one.
-It refuses missing keys and any copy whose final boundary, after neighbour placement, no longer
-matches. For plans, the fitted stair, floor heights and entrance have to agree on every copy, even where the building occupies a different row in its tile. The comparison uses local wall numbers and checks the entrance materials. It allows a change in the tint picked from neighbouring buildings. A floor plan is fitted under one roof, so fit `plans` after `crowns` is chosen: a plan made under the survey's roof can lose its headroom under a crown, and that stops the build. The production core carries no verification history. Coarser tiles retain the original
-survey except for occupied cells inside a tower, outside authored landmarks and bridges.
-Private source records and imagery stay out of the build.
+### Things placed at a height of their own
 
-The build also asks whether everything placed by hand at a height of its own still stands (`engine/sf/placed-things.mjs`): the billboards made of cells, the things a player can use and the helicopter pads.
-The place lists them in `games/voxels-world/places/sf/placed-things.mjs`. Add to it whatever else is put in the city at a fixed height. Whoever starts the build names that file with `--placed-things`: it is code that runs, so a selection or a release cannot name one. A build with new buildings stops before it clears its output if the file is missing, broken or lists nothing.
-The pinned release brings its own buildings. For it the same flag asks each thing by itself: it has to stand on something, and no building may fill a quarter of its room. The deploy passes the flag; pass it when you build a new release, before you pin it.
+The build asks whether everything placed by hand at a height of its own still stands (`engine/sf/placed-things.mjs`): the billboards made of cells, the things a player can use and the helicopter pads.
+The place lists them in `games/voxels-world/places/sf/placed-things.mjs`. Add to it whatever else is put in the city at a fixed height. Whoever starts the build names that file with `--placed-things`: it is code that runs, so a release cannot name one.
+Each thing has to stand on something, and no building may fill a quarter of its room. The deploy passes the flag; pass it when you build a new release, before you pin it.
 Move what it names: a thing's height is in `engine/page/eggs-things.ts`, a pad's in `flight/pads.ts`, and `ad-boards/place.mjs --settle` places the billboards again.
-For a selection it loads the tiles round each into the full core twice, without the selection and with it, and applies the rule the game applies to that record.
-It refuses a selection that takes away what one stands on or builds into the room of a board or a thing, and names each. Being near a changed building is no reason. What a private trial's own `--houses` or `--traits` change is in both cities, so it is not judged, and the build says so.
-It says how many it asked, and names those it could not judge: the ones with no survey tile, and the ones that stood on nothing in the survey. The latter are refused if the selection puts something under them.
-Leave that building out, or place the thing again first. The far model's signs and lit windows are measured in the first view, whose far tiles no selection may change.
 The check does not say whether a taller neighbour now hides a board from the street. Test the check itself with `npm --prefix engine run check -- --only placed-things,sf-placed-things`.
 
-To rehearse a release build from a packed copy of the selection, use `services/deploy/buildings.mjs` and `SF_BUILDINGS` ([Deploy](/deploy#rebuilt-buildings)). No deploy takes a rebuilt city yet.
+### A release that names its rules and cores
 
-A release with measured towers or crowns needs a `far` object with the `file` and `sha256` of a far model delta, made by
-`engine/sf/far/towers.py` from the same `TWR1` and `CRN1` bytes ([far README](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/far/README.md#the-skyline-of-measured-towers)).
-The build then replaces those far bands in its own copy and records the delta's digest as `buildings.farSha256`.
-It refuses a delta made for another release, other towers or other crowns, so a selection that gains crowns needs its delta baked again. `plans` can change without that. Photographed tiles, the first view and landmarks
-keep their faces. Only a `--fast` trial can select a measured roof without the matching skyline, or one listed in the delta’s `kept` keys.
-For a release, omit those keys and bake again. A selection of floor plans alone keeps the survey skyline.
+A release's manifest can carry `buildings`: the pages, workers, servers and offline installs then take exactly the rules, core and files it names. Nothing in the repository makes such a release now. The pinned city has its generated buildings in `houses` and names none of this. The readers are still here (#2847).
 
-The new manifest binds everything the city's cells are made of, each by SHA-256:
+The manifest binds everything the city's cells are made of, each by SHA-256:
 
 | In `buildings` | What it names |
 |---|---|
 | `source` | The original survey release |
-| `rulesSha256` | The rules pack with the selected sections |
+| `rulesSha256` | The rules pack |
 | `coreSha256` | The core file the built pages load: the browser core in a full build |
 | `serverCoreSha256` | The checkout's own full core, which checked every tile. A server of this city must run it ([hosting](/hosting#rebuilt-buildings)) |
 | `inputs` | The seven files written beside the release: `heroes.json`, `marks-squares.bin`, `marks.bin`, `kerbs.bin`, `bridges.bin`, `landmarks.bin` and `tunnels.bin` |
 | `placesSha256` | `<out>/bay/places.json`, the shops and plazas, which the game fits its walk-in garages to |
 | `farSha256` | The far model delta, if there is one |
 
-The build names the release only after those files are written. A page, its workers, a server and an offline install
-take exactly these files. The build keeps each one twice: in `<out>/bay/`, which the next build replaces, and in `releases/<release>/bay/`,
+A page, its workers, a server and an offline install
+take exactly these files. Each one is there twice: in `<out>/bay/`, which the next build replaces, and in `releases/<release>/bay/`,
 which never changes. A deploy carries the second on with the last release's tiles, for 24 hours. A page that was built with the city asks there
 first, so a tab left open through an update still finds its own rules, landmarks, road marks, shops and garages. A page on a server
 asks `/bay/` first and there next. A worker that starts again is told the same place, and an offline copy answers for both addresses with one download.
@@ -282,12 +243,8 @@ missing, changes bytes or fails core validation blocks loading. The old palette 
 releases without that requirement. An offline install checks that the inventory includes the exact rules
 file, the seven others and the places file. When the player reopens an older install, the page reads the rule requirement from the saved
 manifest after checking its digest. If that install was built with another core than the page's own (`core` in its page record), the page opens its
-own city instead, which needs the network until the download is updated. The storefront and garage checks verify the survey pin, manifest
-and rules together for a measured trial. To roll back, select the earlier complete world and its save.
-Verify with `npm --prefix engine run check -- --only building-release,building-damage,building-skyline,walk-stairs,stream-packs` and
-`cargo test --manifest-path engine/core/Cargo.toml --lib -- bay::tests::towers bay::tests::crowns bay::tests::occupied` before a city trial.
-Check real routes in the built world before promoting a selection. A successful build proves that each
-tile accepts its plans. It cannot prove the player can climb the stair or reach the front from across the street.
+own city instead, which needs the network until the download is updated. To roll back, select the earlier complete world and its save.
+Verify with `npm --prefix engine run check -- --only building-inputs,building-damage,stream-packs`.
 
 ### The generated city
 
@@ -488,11 +445,11 @@ An edit is saved as plain cells. Replayed in a city with other buildings, a seal
 - Worlds without `buildings` still write and read `v1`, byte for byte. Older pages refuse `v2`.
 - Capture and restore also stop if the release cannot be read, or if the page has run a core other than the pinned one. That happens in a world `serve.mjs` hosts with a full core while the city's pages load the browser one. That city still plays, since its release names both cores.
 - **Live changes.** On a rebuilt release, `engine.reloadRules` and the house tuning sliders refuse any rules but the release's own, before the main core, the cache or a worker has them. Reloading the same bytes works. `engine.recore` and Studio's core swap refuse every core. Try other rules or cores on the original city, where both work as before.
-- **Older trials.** A rebuilt release staged before the cores and files were pinned lacks `coreSha256`, `serverCoreSha256` or `inputs`. Pages, servers and the gameplay checks refuse it, and nothing converts it. Build it again from the same selection. That gives it a new digest, so its old snapshots and world files are refused and left as they are. They still open with the older checkout and the older build together.
+- **Older trials.** A rebuilt release staged before the cores and files were pinned lacks `coreSha256`, `serverCoreSha256` or `inputs`. Pages, servers and the gameplay checks refuse it, and nothing converts it or builds it again. Its snapshots and world files are left as they are. They still open with the older checkout and the older build together.
 - A server runs a rebuilt release only with the core and files it names, and binds each world's file to that release and core. [Hosting](/hosting#rebuilt-buildings) has the new file, the backup and the way back.
 - **Not covered:** a trial staged with `--houses` alone, or rules reloaded onto the original city, changes buildings without changing the release. Nor does the digest cover the build's other files: the overhead wires, the map, the junction graph, and the far tiles of landmarks that ship with the page.
 
-Check with `npm --prefix engine run check -- --only building-release,building-inputs,snapshot-buildings,bound-live-edits,stream-packs,world-packs,landing-folder`.
+Check with `npm --prefix engine run check -- --only building-inputs,snapshot-buildings,bound-live-edits,stream-packs,world-packs,landing-folder`.
 
 ## What breaks if a format changes
 

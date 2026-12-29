@@ -635,7 +635,6 @@ export interface RecorderDeps {
   pageWasmBytes?: () => number
   clock: () => number
   groundAt: (x: number, z: number) => number
-  roomFloor?: (x: number, z: number) => number | undefined
   tunnelY?: (x: number, z: number) => number
   topAt: (x: number, z: number) => number
   worldKind: (x: number, y: number, z: number) => number
@@ -859,15 +858,6 @@ const governorOf = (g: GovernorFacts | null | undefined): GovernorFacts | null =
 
 const resolutionOf = (r: ResolutionFacts | null | undefined): ResolutionFacts | null =>
   r ? { setup: String(r.setup).slice(0, 24), auto: Boolean(r.auto), autoDetected: Boolean(r.autoDetected), detected: String(r.detected).slice(0, 24), fixed: Boolean(r.fixed) } : null
-
-/** In an excavated building a player can stand below the hillside. Query
- * the lowest plate only on a possible fall. A fall through that plate still
- * counts, and roads and ordinary ground keep their existing datum. */
-export function fallReference(terrain: number, y: number, x: number, z: number, floor: RecorderDeps['roomFloor']): number {
-  if (!floor || y >= terrain - 30) return terrain
-  const at = floor(x, z)
-  return at !== undefined && Number.isFinite(at) && at > -1_000_000 ? Math.min(terrain, at) : terrain
-}
 
 export function createRecorder(deps: RecorderDeps): Recorder {
   const sessionId = `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`
@@ -1449,12 +1439,11 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     // 6. Fell through ground / out of world
     if (f || rw) {
       const cx = Math.round(center[0]), cz = Math.round(center[2])
-      const terrain = deps.groundAt(cx, cz)
-      const ground = fallReference(terrain, center[1], cx, cz, deps.roomFloor)
+      const ground = deps.groundAt(cx, cz)
       const tunnel = deps.tunnelY?.(cx, cz) ?? -1_000_000_000
       const inTunnel = tunnel > -1_000_000 && center[1] >= tunnel - 15
       const topMat = deps.topAt(cx, cz) & 15
-      const isWater = topMat === MAT_WATER || terrain <= 2
+      const isWater = topMat === MAT_WATER || ground <= 2
       if (center[1] < -500 || (!isWater && !inTunnel && Number.isFinite(ground) && center[1] < ground - 30)) {
         pushAnomaly(
           'fell_under_ground',

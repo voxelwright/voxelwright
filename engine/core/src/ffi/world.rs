@@ -674,14 +674,6 @@ pub extern "C" fn bay_roofs(on: i32) {
     INSTANCE.with_borrow_mut(|i| i.finer_of = None);
 }
 
-/// For a build on the full core. Verify every selected building on a
-/// staged fine tile. Returns rows still unseen, or -1 for a mismatch.
-#[cfg(feature = "offline-tools")]
-#[unsafe(no_mangle)]
-pub extern "C" fn bay_check_buildings() -> i32 {
-    bay::check_building_tile()
-}
-
 /// Diagnostic: fitted roof kind for building `bldg_idx` in loaded pack `pack_idx` (#1108).
 /// Returns `0=Scan`, `1=Flat`, `2=Shed`, `3=Gable`, `4=Hip`, or `-1` if out of bounds.
 #[cfg(feature = "offline-tools")]
@@ -1007,18 +999,6 @@ pub extern "C" fn town_shop_front(x: i32, z: i32, shop: u32) -> *const i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn ground_at(x: i32, z: i32) -> i32 {
     city::ground(x, z)
-}
-
-/// Ground floor of a physical room for the fall detector. Reports no room
-/// outside the footprint or on a retaining wall, even on the same hillside.
-#[unsafe(no_mangle)]
-pub extern "C" fn bay_room_floor(x: i32, z: i32) -> i32 {
-    if !crate::bay::on() || crate::podium::on() {
-        return i32::MIN;
-    }
-    let o = crate::world_source::origin();
-    let [px, _, pz] = o.local_to_pack(x, 0, z);
-    crate::bay::room_floor(px, pz).map_or(i32::MIN, |y| y.saturating_sub(o.origin_cells[1]))
 }
 
 /// Where someone on foot stands at a column by the town's rule (city::footing): the height of their feet.

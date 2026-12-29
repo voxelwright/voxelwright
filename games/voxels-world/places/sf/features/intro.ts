@@ -31,8 +31,6 @@ export interface IntroInit {
     boosted(): boolean
     inCar(car: Thing): boolean
     delivered(): boolean
-    /** Whether Mack's garage is closed (features/garages.ts `shut`), so the delivery can never be made. */
-    shut?(): boolean
     cancelDelivery(): void
     /** Covers the picture and holds the controls (resolves once it is dark), or gives both back. */
     cover?(on: boolean): Promise<void>
@@ -947,8 +945,6 @@ function stepOpening(init: IntroInit, open: NonNullable<IntroInit['opening']>, s
     k3 = null
     return
   }
-  // Nowhere to deliver to (#2580): out into the city, as a player who skips goes.
-  if (story.scene === 'garage' && open.shut?.()) { log('garage closed'); introFeature.skip(); return }
   const at = where?.at, m = fix.s / M, fromEnd = (route.length - fix.s) / M
   if (!story.failure && state === 'chase' && at) {
     if (story.scene === 'bridge') {

@@ -19,7 +19,7 @@ fn survey(origin: i32) -> Pack {
     let building = |first, count, lo, hi, eave_med| Building {
         first, count, low: [origin + lo; 2], high: [origin + hi; 2], eave_med,
         wall: 0, trim: 0, glass: None, storey: 32, module: 40, home: true, special: 0, ground_floor: 0,
-        seed: 0, base: 0, has_surveyed_bays: false, guessed_wall: true, form: None, traits: BuildingTraits::default(),
+        seed: 0, base: 0, has_surveyed_bays: false, guessed_wall: true, traits: BuildingTraits::default(),
     };
     let n = 36 * 36;
     Pack {
@@ -86,7 +86,7 @@ fn a_shop_keeps_its_front_when_the_lots_beside_it_change() {
                 first: 0, count: verts.len(), low: [-8, -12], high: [208, 150], ground_floor,
                 wall: 0, trim: 0, glass: None, storey: 32, module: 40, home: true, special: 0,
                 seed: 0, base: 0, has_surveyed_bays: false, guessed_wall: true, eave_med: 100,
-                form: None, traits: BuildingTraits::default(),
+                traits: BuildingTraits::default(),
             };
             let edge_len = wall_lengths(&verts).collect();
             let mut pack = Pack { buildings: vec![b], verts, edge_len, ..Pack::default() };

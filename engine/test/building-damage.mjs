@@ -1,6 +1,6 @@
 // A window broken in a building of the city, saved and joined again (#2580). A building without rooms keeps its one
-// stamped room behind a broken upper window. A building whose rooms stand in the world is only ever cut: no path of the
-// page may put a sealed room over them, whatever colour the pane still has.
+// stamped room behind a broken upper window. A building made whole from rules has its rooms in the world and is only ever
+// cut: no path of the page may put a sealed room over them.
 // The shipping page, streaming worker and fresh join each load the same rules into a real Wasm instance.
 // The last test alone simulates an absent or refusing core for pages that cannot query a window.
 //
@@ -10,9 +10,8 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { placeRulesBin } from '../sf/place-rules.mjs'
-import { give as loadSection } from '../sf/houses.mjs'
+import { encodeHouses, give as loadSection } from '../sf/houses.mjs'
 import { ball, boxes, rows, stream } from '../page/edits.ts'
-import { shopJoinery } from '../page/shop-joinery.ts'
 import { PagedRuntime } from '../page/paged-runtime.ts'
 import { decodeWorldSnapshot, encodeWorldSnapshot } from '../page/realms.ts'
 import { createUpperWindowMaterializer, isSealedUpperWindowKind } from '../page/upper-window.ts'
@@ -23,7 +22,7 @@ const LOT = [100, 200, 260, 400], GROUND = 100, ROOF = 300
 const AIR = 0, YARD = 6
 
 /** Flat ground and one plain block of flats, as a tile of the bake's own shape. */
-function tile(home = false) {
+function tile() {
   const gw = 65, tw = 128, out = Buffer.alloc(64 + gw * gw * 2 + tw * tw * 4 + 24 + 48)
   let at = 0
   const i32 = (...v) => { for (const n of v) at = out.writeInt32LE(n, at) }
@@ -34,26 +33,30 @@ function tile(home = false) {
   out.fill(YARD, at, at += tw * tw)
   out.fill(3, at, at += tw * tw)
   // Concrete walls, white trim, storeys of 35 cells, bays of 40.
-  i32(0, 4, 7 | 6 << 8, 9 | 1 << 8, 35 | (home ? 30 : 40) << 8 | Number(home) << 16 | 7 << 24, GROUND)
+  i32(0, 4, 7 | 6 << 8, 9 | 1 << 8, 35 | 40 << 8 | 7 << 24, GROUND)
   i32(x0, z0, 3, x1, z0, 1, x1, z1, 1, x0, z1, 5)
   assert.equal(at, out.length)
   return out
 }
 const TILE = tile()
 
-function give(c, bytes = TILE) {
-  const at = c.bay_room(bytes.length)
-  new Uint8Array(c.memory.buffer, at, bytes.length).set(bytes)
+function give(c) {
+  const at = c.bay_room(TILE.length)
+  new Uint8Array(c.memory.buffer, at, TILE.length).set(TILE)
   assert.equal(c.bay_load(), 1)
 }
-// Native building_rules example, the four corners of TILE, no prescribed shaft.
-const occupied = Buffer.concat([placeRulesBin(), Buffer.from('QlBMMQEAAADIAAUyACQDgKvKvAUSWsvFZADIAA==', 'base64')])
-function city(own = false, bytes = TILE) {
+// The same lot with a building made whole.
+const FLAT = Array(9).fill(0), [X0, Z0, X1, Z1] = LOT
+const WHOLE = Buffer.concat([placeRulesBin(), encodeHouses([{
+  id: 'whole', replaces: LOT, corner: [X0, Z0], toward: [X1, Z0], depth: Z1 - Z0, style: 'BrickCommercial', floors: 4,
+  streets: ['front'], trade: 'cafe', seed: 7, scheme: 0, foot: GROUND + 1, ground: { front: FLAT, left: FLAT, right: FLAT, back: FLAT },
+}])])
+function city(own = false) {
   const c = new WebAssembly.Instance(module).exports
   c.bay_begin()
   c.fine_cells(1)
-  if (own) loadSection(c, occupied, c.world_rules_load, 'occupied block')
-  give(c, bytes)
+  if (own) loadSection(c, WHOLE, c.world_rules_load, 'whole building')
+  give(c)
   return c
 }
 /** What the page is told where the building has its own rooms. The panes keep the sealed colours: the harder case. */
@@ -77,6 +80,15 @@ function pane(c) {
   }
   assert.ok(best && near < 6, 'no sealed pane in the test window')
   return best
+}
+
+/** A pane of the whole building's front over its first storey, with its room behind it. */
+function ownPane(c) {
+  for (let y = 160; y < 200; y++) for (let x = 140; x < 220; x++) for (let z = 192; z < 210; z++) {
+    const glass = (dx, dy) => (c.world_kind(x + dx, y + dy, z) & 15) === 11
+    if (glass(0, 0) && glass(4, 0) && glass(-4, 0) && glass(0, 4) && glass(0, -4) && c.world_kind(x, y, z + 4) === AIR) return [x, y, z]
+  }
+  assert.fail('no pane in the front of the whole building')
 }
 
 /** The page without paged bricks: the room before the crater, both kept in order. */
@@ -122,66 +134,9 @@ test('a building without rooms: the broken window opens on its one room, and it 
   assert.equal(later.log.length, 1)
 })
 
-test('a neighbouring tile can list another outline first without moving a door or changing a window', () => {
-  const own = tile(true)
-  // Give the same building a different range in the corner table.
-  const start = own.length - 4 * 12
-  const next = Buffer.concat([own.subarray(0, start), Buffer.alloc(4 * 12), own.subarray(start)])
-  next.writeInt32LE(8, 13 * 4)
-  next.writeInt32LE(4, start - 24)
-  const a = city(true, own), b = city(true, next)
-  assert.equal(b.bay_room_floor(180, 250), GROUND)
-  if (a.bay_check_buildings) {
-    for (const t of [own, next]) {
-      const ptr = a.bay_room(t.length)
-      new Uint8Array(a.memory.buffer, ptr, t.length).set(t)
-      assert.equal(a.bay_check_buildings(), 0, 'the fitted door changed at a seam')
-    }
-  }
-  for (const y of [105, 112, 121, 146, 154, 186]) {
-    for (let x = 102; x < 258; x++) for (let z = 190; z <= 203; z++) {
-      assert.equal(b.world_kind(x, y, z), a.world_kind(x, y, z), `different wall at ${x} ${y} ${z}`)
-    }
-  }
-})
-
-test('street trim keeps the sill and casing without drawing a made-up room over real windows', () => {
-  // The same footprint with both plain windows and projecting bays.
-  const home = tile(true)
-  const materials = c => {
-    const { data } = shopJoinery(c, 180, 120, [], [])
-    return new Set(data.filter((_, i) => i % 20 === 3).map(v => -v))
-  }
-  const old = materials(city(false, home)), c = city(true, home), now = materials(c)
-  assert.equal(c.bay_room_floor(180, 250), GROUND)
-  for (const m of [10, 11, 26]) {
-    assert.ok(old.has(m), `control needs the painted room or backing ${m}`)
-    assert.ok(!now.has(m), `street panels hide the real room with material ${m}`)
-  }
-  for (const m of [12, 14, 15, 21]) assert.ok(now.has(m), `lost the window trim ${m}`)
-  loadSection(c, placeRulesBin(), c.world_rules_load, 'restore shell')
-  assert.deepEqual(materials(c), old)
-})
-
-test('the pane alone separates the real room from the street, including after a one-cell cut', () => {
-  const old = city(), [x, y, z] = pane(old)
-  const c = city(true)
-  assert.equal(c.world_kind(x, y, z) & 15, 11)
-  assert.notEqual(old.world_kind(x, y, z + 1), AIR, 'control lost its solid backing')
-  for (let depth = z + 1; depth <= 206; depth++) {
-    assert.equal(c.world_kind(x, y, depth), AIR, `backing behind occupied pane at depth ${depth}`)
-  }
-  writeWorldEdit(c, rows([x, x + 1, y, z, 0], [x, y, z, x + 1, y + 1, z + 1]))
-  for (let depth = z; depth <= 206; depth++) assert.equal(c.world_kind(x, y, depth), AIR)
-})
-
 test('a building with its own rooms: every way to break a window only cuts, and it replays as the cut alone', async () => {
-  const c = city(true), before = field(c.world_kind), at = pane(city()), game = play(c)
-  const glass = c.world_kind(...at)
-  assert.equal(glass & 15, 11)
-  assert.ok(glass >>> 8 >= 248 && glass >>> 8 <= 253, 'room has a printed scene')
+  const c = city(true), before = field(c.world_kind), at = ownPane(c), game = play(c)
   assert.equal(c.bay_upper_window_at(...at), 0)
-  assert.equal(c.world_kind(at[0], at[1], 206), AIR, 'room missing before the window broke')
   assert.deepEqual(game.blast(at, 3), [])
   assert.equal(game.rooms.onBreachAt(...at, 2), null)
   const [x, y, z] = at
@@ -208,10 +163,11 @@ test('a building with its own rooms: every way to break a window only cuts, and 
 })
 
 test('the paged worker prepares the same room or none, and holds the same cells', async () => {
-  const at = [...pane(city())]
-  for (const own of [false, true]) {
-    const c = city(own), maker = city(own)
-    const r = new PagedRuntime(c, { levels: 1, words: 1 << 22, furniture: false, podium: false, fine: true }, async () => true)
+  // (Without fine detail every cell is the same. With it, a whole building's mouldings are drawn on a grid of their own.)
+  for (const [own, fine] of [[false, true], [true, true], [true, false]]) {
+    const c = city(own), maker = city(own), at = own ? ownPane(c) : pane(c)
+    const r = new PagedRuntime(c, { levels: 1, words: 1 << 22, furniture: false, podium: false, fine }, async () => true)
+    maker.fine_cells(fine ? 1 : 0)
     const seeds = []
     for (let sx = 1; sx < 5; sx++) for (let sy = 1; sy < 5; sy++) for (let sz = 2; sz < 5; sz++) {
       const n = maker.make_sector(sx, sy, sz, 0)
@@ -241,7 +197,8 @@ test('the paged worker prepares the same room or none, and holds the same cells'
     for (let j = y - 16; j < y + 20; j++) for (let k = z - 4; k < z + 40; k++) for (let i = x - 20; i < x + 24; i++) {
       const held = c.paged_kind(i, j, k)
       solid += held !== 0
-      differ += held !== legacy.world_kind(i, j, k)
+      // (Bit 64 marks such a moulding.)
+      differ += !(fine && own && held & 64) && held !== legacy.world_kind(i, j, k)
     }
     assert.ok(solid > 0)
     assert.equal(differ, 0, `${own ? 'rooms of its own' : 'one stamped room'}: the worker holds other cells than the page's log`)

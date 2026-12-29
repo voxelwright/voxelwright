@@ -27,7 +27,7 @@ import { fileURLToPath } from 'node:url'
 import { HOUSE_BYTES, give, openCore, readHouseSection } from '../houses.mjs'
 import { placeRulesBin } from '../place-rules.mjs'
 import { BANDS, SIZE, extent, measure, packFaces, readFaces } from './codec.mjs'
-import { NUMBER, boxOf, tilesOf } from './delta.mjs'
+import { NUMBER, boxOf, tilesOf } from './codec.mjs'
 import { loadGroundSurveys } from './ground-tile.mjs'
 import {
   BESIDE,

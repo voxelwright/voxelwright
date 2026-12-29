@@ -11,7 +11,7 @@ import { materials, palette } from '../../page/march.ts'
 import { HOUSE_BYTES, HOUSE_EXTRAS_BYTES, HSX1_BYTES, give, openCore } from '../houses.mjs'
 import { landmarkPaint, loadLandmarksInto } from '../landmarks.mjs'
 import { BANDS, SIZE, extent, measure, packFaces, readFaces, sizeOf, wayOf } from './codec.mjs'
-import { NUMBER, boxOf, tilesOf } from './delta.mjs'
+import { NUMBER, boxOf, tilesOf } from './codec.mjs'
 import { bakeGroundForTile, dropTileL0Ring, loadTileL0Ring } from './ground-tile.mjs'
 import { bakeTreesForTile } from './trees-tile.mjs'
 

@@ -8,7 +8,6 @@
 // Units: metres where a site is named (as the places data has it), cells (10 cm) for the bay and every car.
 // Strictly erasable TypeScript.
 import { boxes, type Edit } from '../../../../engine/page/edits.ts'
-import { GROUND_FREE, groundState, nearRefusal, shellGround, type GuardedLand, type Refusal } from '../../../../engine/page/room-guard.ts'
 import { fitWalkInFootprint, type WalkInPlacement } from '../../../../engine/page/walkin-interiors.ts'
 import type { InteriorLand, StorePlaceMeta } from '../../../../engine/page/interior-blueprint.ts'
 import { FACTORY_BASE_PAINT, carPaintOverrideFor } from '../../../../engine/page/car-paint.ts'
@@ -176,34 +175,13 @@ const DOOR_WIDE = 42, DOOR_MIN = 36, DOOR_HIGH = 32
 const ENTRY_CLEAR = 14
 
 /**
- * What keeps a bay from being cut, or null: a building with rooms of its own under it, or a tile that is not here to
- * say (#2580). Asked again each time its cells are put back. Only a taken ground closes a garage.
- */
-export function bayRefusal(bay: Pick<Bay, 'fit'>, land: GuardedLand): Refusal | null {
-  const ground = shellGround(bay.fit, ENTRY_CLEAR, 1), state = groundState(land, ground)
-  return state === GROUND_FREE ? null : { ground, state }
-}
-
-/**
  * The bay in a garage's building, or null when its tiles are not in yet or the building cannot hold one: a room the
  * walk-in measure finds behind its front (inside the building, out of its neighbours'), at least `BAY_LEAST`, square
- * to the grid, with a door as wide as a car needs. `refused` hears of a building with rooms that may be why there is
- * none (room-guard.ts), for asking again.
+ * to the grid, with a door as wide as a car needs.
  */
-export function fitBay(site: GarageSite, land: InteriorLand & GuardedLand & { feet_at?(x: number, z: number): number }, neighbors: readonly StorePlaceMeta[] = [], refused?: (why: Refusal) => void): Bay | null {
-  let told = false
-  const bay = measureBay(site, land, neighbors, (why) => { told = true; refused?.(why) })
-  // (A room cut short by the building next door is only too small, and nothing above says why.)
-  const near = bay || told || !refused ? null : nearRefusal(land, site.x, site.z)
-  if (near) refused?.(near)
-  return bay
-}
-
-function measureBay(site: GarageSite, land: InteriorLand & GuardedLand & { feet_at?(x: number, z: number): number }, neighbors: readonly StorePlaceMeta[], refused: (why: Refusal) => void): Bay | null {
-  const fit = fitWalkInFootprint({ id: `garage:${site.id}`, name: site.name, category: 'garage', x: site.x, z: site.z, nx: site.nx, nz: site.nz, widthM: site.widthM, pinned: site.pinned }, land, neighbors, refused)
+export function fitBay(site: GarageSite, land: InteriorLand & { feet_at?(x: number, z: number): number }, neighbors: readonly StorePlaceMeta[] = []): Bay | null {
+  const fit = fitWalkInFootprint({ id: `garage:${site.id}`, name: site.name, category: 'garage', x: site.x, z: site.z, nx: site.nx, nz: site.nz, widthM: site.widthM, pinned: site.pinned }, land, neighbors)
   if (!fit || fit.compact || fit.widthM < BAY_LEAST.width || fit.depthM < BAY_LEAST.depth || fit.heightM < BAY_LEAST.height) return null
-  const why = bayRefusal({ fit }, land)
-  if (why) { refused(why); return null }
   const W = Math.round(fit.widthM * M), H = Math.round(fit.heightM * M), D = Math.round(fit.depthM * M), mid = Math.round(W / 2)
   const high = Math.min(H - 5, DOOR_HIGH)
   // (All four corners: a room at an angle to the grid reaches past the two it is measured by.)

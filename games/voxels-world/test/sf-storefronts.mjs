@@ -16,7 +16,6 @@ import { decodeWorldSnapshot, encodeWorldSnapshot } from '../../../engine/page/r
 import { boxes, moverEdit } from '../../../engine/page/edits.ts'
 import { isBurst, isPiece, pieceEdges } from '../../../engine/page/joinery-damage.ts'
 import { withHouses } from '../../../engine/page/building-inputs.ts'
-import { checkBuildingIdentity } from '../../../engine/sf/building-release.mjs'
 import { arg, here } from '../../../engine/test/kit.mjs'
 import { loadLandmarksInto } from '../../../engine/sf/landmarks.mjs'
 import { insideHero, loadHeroExclusions } from '../../../engine/sf/places.mjs'
@@ -40,9 +39,7 @@ const isPin = release.release === pin
 const rulesPath = join(dist, 'bay', rulesFile(release))
 const hasRules = existsSync(rulesPath)
 const releaseRules = hasRules ? readFileSync(rulesPath) : null
-const measured = checkBuildingIdentity(release, readFileSync(manifestPath), releaseRules, pin)
-const releaseNote = measured ? `buildings ${release.release.slice(0, 12)} on pinned survey ${pin.slice(0, 12)}`
-  : isPin ? `release ${pin.slice(0, 12)} (the pin)` : `release ${release.release.slice(0, 12)}, but the pin is ${pin.slice(0, 12)}: rebuild ${dist} (node sf/build.mjs --fast --out <dir>) before trusting a failure`
+const releaseNote = isPin ? `release ${pin.slice(0, 12)} (the pin)` : `release ${release.release.slice(0, 12)}, but the pin is ${pin.slice(0, 12)}: rebuild ${dist} (node sf/build.mjs --fast --out <dir>) before trusting a failure`
 console.log(releaseNote)
 // Coordinate wall overrides (Vallejo's upper setback) moved from the core into the streamed WRL1 rules pack (#1524).
 // The pinned release must ship the listed rules pack; older builds before that pack fall back to the repository's rules.

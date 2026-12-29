@@ -548,7 +548,6 @@ pub fn bridges() -> i32 {
     let n = parsed.span_count() as i32;
     STATE.with(|st| state_with_mut(&st.bridges, |held| *held = parsed));
     STATE.with(|st| st.bridges_loaded.set(true));
-    envelope::refresh_coarse();
     bump_gen();
     n
 }
@@ -648,7 +647,6 @@ pub fn hero(sort: u32, x: i32, z: i32, foot: i32, turn: i32) -> i32 {
         st.heroes.borrow_mut().push(h);
         st.bump_hero_epoch();
     });
-    envelope::refresh_coarse();
     bump_gen();
     1
 }
@@ -932,8 +930,6 @@ pub(super) struct Building {
     pub(super) high: [i32; 2],
     /// Compositional facade overrides from streamed `ARC1` traits (#2580).
     pub(super) traits: BuildingTraits,
-    /// The world's active geometry, reapplied after loading either raw or cooked survey data.
-    pub(super) form: Option<Box<envelope::Form>>,
 }
 
 impl Building {
@@ -1064,10 +1060,6 @@ pub(super) struct Pack {
     /// The lowest ground and the highest thing in each patch of 6.4 m.
     pub(super) lows: Vec<i16>,
     pub(super) highs: Vec<i16>,
-    pub(super) form_caps: Vec<i16>,
-    /// Lowest occupied plate. Below this, the terrain fast path still applies.
-    pub(super) lowest_floor: Option<i32>,
-    pub(super) coarse_roofs: coarse_roofs::CoarseRoofs,
     pub(super) bw: i32,
     /// Per-building fitted parametric roofs (`len() == buildings.len()` when enabled, else empty; #1108).
     pub(super) roofs: Vec<FittedRoof>,
@@ -1223,10 +1215,6 @@ pub(super) fn read_placed(bytes: &[u8]) -> Option<(Pack, bool)> {
             pack.apply_lots(&lots);
             !lots.is_empty()
         });
-        let forms = st.forms.borrow();
-        if !forms.is_empty() {
-            pack.apply_forms(&forms);
-        }
         Some((pack, among_houses))
     })
 }
@@ -1822,10 +1810,6 @@ impl Pack {
             + self.lot_edits.heap_bytes()
             + self.lows.capacity() * 2
             + self.highs.capacity() * 2
-            + self.form_caps.capacity() * 2
-            + self.coarse_roofs.heap_bytes()
-            + self.buildings.iter().filter(|b| b.form.is_some()).count() * size_of::<envelope::Form>()
-            + self.buildings.iter().filter(|b| b.has_rooms()).count() * size_of::<envelope::Rooms>()
             + self.roofs.capacity() * std::mem::size_of::<FittedRoof>()
             + self.roof_boxes.capacity() * std::mem::size_of::<RoofBox>()
     }
@@ -1838,10 +1822,6 @@ pub(super) fn recycle_pack(mut pack: Pack) {
     if !reuse || !pack.cooked {
         return;
     }
-    // Never pin an old world's measured towers or room plans in the reuse pool.
-    pack.form_caps.clear();
-    pack.lowest_floor = None;
-    pack.coarse_roofs.clear();
     pack.buildings.clear();
     // Keep up to two recycled packs (6 MiB total) on page/mover cores so diagonal tile crossings reuse rasters
     // in place instead of fragmenting dlmalloc (#544); lean phone makers cap to 1 pack / 3 MiB (#1613).
@@ -2240,7 +2220,6 @@ pub(super) fn read_bayc(b: &[u8]) -> Option<Pack> {
             low: [i32_at(c, 40), i32_at(c, 44)],
             high: [i32_at(c, 48), i32_at(c, 52)],
             traits,
-            form: None,
         });
     }
     let sb_bytes = take(n_skybridges.checked_mul(44)?)?;
@@ -2635,7 +2614,6 @@ pub(super) fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
             low: [own.iter().map(|v| v[0]).min()?, own.iter().map(|v| v[1]).min()?],
             high: [own.iter().map(|v| v[0]).max()?, own.iter().map(|v| v[1]).max()?],
             traits: BuildingTraits::default(),
-            form: None,
         });
     }
     style_c_nudge(&mut buildings, &guessed_walls);
@@ -2647,7 +2625,7 @@ pub(super) fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
             *slot = len;
         }
     }
-    let mut p = Pack { cooked: false, gstep: head[4], gw: head[5], gx0: head[6], gz0: head[7], ground, tstep: head[8], tw: tw as i32, tx0: head[10], tz0: head[11], top, class, tint, under_leaf_road, walls, generated: head[15] & 2 != 0, buildings, verts, edge_len, segments: Vec::new(), trunks, near: PatchIndex::default(), stems: PatchIndex::default(), fixtures, fixtures_near: PatchIndex::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), walk_grade: Vec::new(), walk_back: Default::default(), landings: Default::default(), returns: Default::default(), lot_edits: Default::default(), pw: 0, lows: Vec::new(), highs: Vec::new(), form_caps: Vec::new(), lowest_floor: None, coarse_roofs: Default::default(), bw: 0, roofs: Vec::new(), roof_boxes: Vec::new() };
+    let mut p = Pack { cooked: false, gstep: head[4], gw: head[5], gx0: head[6], gz0: head[7], ground, tstep: head[8], tw: tw as i32, tx0: head[10], tz0: head[11], top, class, tint, under_leaf_road, walls, generated: head[15] & 2 != 0, buildings, verts, edge_len, segments: Vec::new(), trunks, near: PatchIndex::default(), stems: PatchIndex::default(), fixtures, fixtures_near: PatchIndex::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), walk_grade: Vec::new(), walk_back: Default::default(), landings: Default::default(), returns: Default::default(), lot_edits: Default::default(), pw: 0, lows: Vec::new(), highs: Vec::new(), bw: 0, roofs: Vec::new(), roof_boxes: Vec::new() };
     p.read_segments(tail)?;
     clean_ground(&mut p);
     // Only run load-time street mound repair when a valid `bridges.bin` survey is installed in this core (#1115).

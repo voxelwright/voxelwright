@@ -272,7 +272,7 @@ test('every engine/test/ script and kit or game test, including nested units, ha
 
 test('the shared garage city loader runs the checks for the buildings it opens', () => {
   const { names } = covering(['games/voxels-world/test/lib/garage-city.mjs'])
-  for (const name of ['room-guard', 'garages', 'heist', 'walkin-offframe', 'ffi-abi']) assert.ok(names.has(name), name)
+  for (const name of ['house-rooms', 'garages', 'heist', 'walkin-offframe', 'ffi-abi']) assert.ok(names.has(name), name)
   assert.ok(!names.has(EVERY))
 })
 
@@ -304,7 +304,7 @@ test('whatever puts a thing in the city at a height of its own asks what stands 
   }
   // A thing's own module is any module of the page: it keeps every check.
   assert.ok(covering(['engine/page/eggs-things.ts']).names.has(EVERY))
-  for (const file of ['engine/sf/build.mjs', 'engine/sf/placed-things.mjs', 'engine/test/placed-things.mjs']) for (const check of ['placed-things', 'building-release']) assert.ok(covering([file]).names.has(check), `${file} runs ${check}`)
+  for (const file of ['engine/sf/build.mjs', 'engine/sf/placed-things.mjs', 'engine/test/placed-things.mjs']) assert.ok(covering([file]).names.has('placed-things'), file)
 })
 
 test('nested test edits select just their registered check', () => {

@@ -1140,7 +1140,7 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
                     && p.far >= 12.0 && p.shop.is_none() && step_far >= 3.0
                 {
                     let b = &packs[pi].buildings[bi];
-                    if b.form.is_none() && !(2..=3).contains(&b.special) {
+                    if !(2..=3).contains(&b.special) {
                         let end = cy_end.min(roof - low_y).min(wall_top - low_y + 1);
                         for cy in cy_start..end {
                             s.cells[at(cx as usize, cy as usize, cz as usize)] = wall_at(b, low_y + cy - oc.g);
@@ -1914,7 +1914,7 @@ pub(crate) fn make_columns(s: &mut Scratch, cols_mask: &[u64; SIDE]) -> Option<[
                                 && p.far >= 12.0 && p.shop.is_none() && step_far >= 3.0
                             {
                                 let b = &packs[pi].buildings[bi];
-                                if b.form.is_none() && !(2..=3).contains(&b.special) {
+                                if !(2..=3).contains(&b.special) {
                                     let end = cy_end.min(roof - low_y).min(wall_top - low_y + 1);
                                     for cy in cy_start..end {
                                         s.cells[at(cx, cy as usize, cz)] = wall_at(b, low_y + cy - oc.g);

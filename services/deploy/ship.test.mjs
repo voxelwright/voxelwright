@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
 import test from 'node:test'
-import { fileURLToPath } from 'node:url'
 import { buildPlan, parseShipArgs, resolveEggMedia } from './ship.mjs'
 
 test('parseShipArgs handles defaults, targets and rejects conflicting or unknown flags', () => {
@@ -60,9 +58,4 @@ test('buildPlan builds once and deploys chosen targets with commit SHA message',
   assert.deepEqual(fast.map((s) => s.label), ['check the city in dist-world', 'verify shipped world recordings', 'deploy voxels.world'])
   const site = buildPlan(parseShipArgs(['--site-only', '--skip-build']), 'deadbeef')
   assert.deepEqual(site.map((s) => s.label), ['check that the post store is there', 'check the city in dist', 'deploy zahynailo.dev'])
-})
-
-test('ship refuses a shell that is opted in to rebuilt buildings, before anything else', () => {
-  const r = spawnSync(process.execPath, [fileURLToPath(new URL('ship.mjs', import.meta.url)), '--dry-run'], { encoding: 'utf8', env: { ...process.env, SF_BUILDINGS: '/packed/buildings.json' } })
-  assert.notEqual(r.status, 0); assert.match(r.stderr, /SF_BUILDINGS is set/); assert.equal(r.stdout, '')
 })

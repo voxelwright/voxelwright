@@ -6,7 +6,7 @@
 //   idle ── near the store a few seconds, nothing else going on ──▶ offered ── I'm in ──▶ steal ── at its wheel ──▶ deliver
 //                                                                   offered or idle ── at its wheel ───────────────▶ deliver
 //   offered ── not now ──▶ idle, and quiet for a while             steal ── far away for a while ──▶ offered
-//   steal, deliver ── call it off, start a race, or a door closed for good ──▶ idle, and quiet for a while
+//   steal, deliver ── call it off, or start a race ──▶ idle, and quiet for a while
 //   steal ── arrested or killed ──▶ steal (nothing is lost yet: the car still stands in the window)
 //   deliver ── in the bay with no police after them ──▶ paid, idle, and quiet for longer
 //   deliver ── arrested, killed, car wrecked, car left behind ──▶ offered (another try needs no second call)
@@ -107,8 +107,6 @@ export interface Seen {
   caught: 'busted' | 'dead' | null
   /** They started a race, which has the wheel now. */
   raced: boolean
-  /** The job has nowhere to go: Mack's, or the showroom while the car is still to be taken, is closed (#2580). */
-  shut?: boolean
 }
 
 export interface HeistHost {
@@ -178,7 +176,7 @@ export function heist(host: HeistHost): Heist {
   const deliver = (dt: number, s: Seen) => {
     if (s.caught) return lose(s.caught)
     if (!s.whole) return lose('wrecked')
-    if (s.raced || s.shut) return stop()
+    if (s.raced) return stop()
     if (!s.driving) {
       out += dt
       if (out >= LEFT_S || s.away > LEFT_FAR) return lose('left')
@@ -209,9 +207,9 @@ export function heist(host: HeistHost): Heist {
       if (!s.player) return
       quiet = Math.max(0, quiet - dt)
       if (stage === 'deliver') return deliver(dt, s)
-      if (stage === 'steal' && (s.raced || s.shut)) return stop()
+      if (stage === 'steal' && s.raced) return stop()
       // (Whoever gets in it has taken the job, asked or not, once nothing else has the player.)
-      if (s.driving && s.whole && !s.shift && !s.raced && !s.shut && !s.caught) return take(s.again ? SAYS.back : stage === 'idle' ? SAYS.uninvited : SAYS.taken)
+      if (s.driving && s.whole && !s.shift && !s.raced && !s.caught) return take(s.again ? SAYS.back : stage === 'idle' ? SAYS.uninvited : SAYS.taken)
       const d = fromStore(s.player)
       if (d > REARM_FAR) armed = true
       if (stage === 'steal') {

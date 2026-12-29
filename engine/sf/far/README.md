@@ -78,8 +78,6 @@ To put new far tiles or a new first-view cut into a release, restock it ([releas
 | `bake.py` | One square's faces, a block per 500 m tile it touches. Skips a square whose archive is unchanged. |
 | `pack.mjs` | Packs the blocks into far tiles and their listing (`far.json`, `far/<band>/<x>_<z>.far`). Repacks only tiles whose sources changed. Raise `PACKED` when the object layout changes. |
 | `codec.mjs` | Groups the 20 byte planes. For band 1 the Rust codec sorts within each LOD slice and stores deltas. Offline readers use the same decoder as the worker. |
-| `towers.py`, `tower-guard.mjs` | The far tiles that go with a building selection's measured towers |
-| `delta.mjs` | Checks those tiles against the release and the selection, and merges them into a private build |
 | `heroes.mjs` | Landmarks' faces from their rules, as a source for `pack.mjs` |
 | `houses.mjs`, `houses-tile.mjs`, `houses-worker.mjs`, `trees-tile.mjs`, `ground-tile.mjs` | Generated buildings' (`HSE1`/`HSX2`/`HSV1`), core surveyed trees' (`bay_trees`), and core ground/bridges/tunnels' (`ground-own`) faces from the core, removing old surveyed building faces, replaced canopy slabs, and old lidar ground/clutter in partial or tile-by-tile whole-city mode and writing changed tiles and a listing for a private build |
 | `coarse.mjs`, `coarse-tile.mjs`, `coarse-worker.mjs` | Rewrites coarse `BAY1` tiles (`tiles/1` at 2 m, `tiles/2` at 16 m) with generated buildings' dominant wall kinds, roof tints, and roof heights using the shared finish helpers in `houses-tile.mjs`, preserving landmarks, bridges, trees, and ground and clearing unreplaced surveyed blocks to open ground |
@@ -107,46 +105,6 @@ To put new far tiles or a new first-view cut into a release, restock it ([releas
 | `?packs=0` | enabled | Disables reading `VXPK` release packs (landing cut pack and 2 km band-0 packs under the built release) and falls back to individual `.far` objects |
 
 The two-metre ground cells use the same inland shorelines as the near bake. A mapped island keeps its own ground colour. The source signature includes the water geometry and any measured pond levels. The packaged water check reads the elevation of actual FAR1 faces and all four near-ground samples at two points in each levelled pond.
-
-## The skyline of measured towers
-
-A building selection ([the San Francisco release](../../../guide/sf-release.md#measured-towers-and-world-identity)) gives some towers measured tiers (`TWR1`) and others a crown of level and sloped planes (`CRN1`). Without the steps here their cells change up close and the far model keeps the lidar's old shape past 500 m. `towers.py` bakes the far tiles that go with a selection. `sf/build.mjs --buildings` merges them into the private release it makes.
-
-Run it from the repository root with the far bake's Python environment, Shapely 2, and the built core and Brotli Wasm modules. `$DIST` is a build of the survey release the selection names, which is only read. `$EXAMPLES` is the folder of debug examples in the Cargo target folder, where the first line builds the two readers. Give `--reader` only for a selection with `towers` and `--crowns-reader` only for one with `crowns`. `$OUT` must not exist yet. On a shared machine queue the bake with `node engine/heavy.mjs cpu`. Baking 68 towers and 14 crowns took two minutes and 1.3 GB.
-
-```sh
-cargo build --manifest-path engine/core/Cargo.toml --example building_rules --example crown_rules
-python engine/sf/far/towers.py --sf "$DIST/sf" --buildings "$SELECTION" \
-  --reader "$EXAMPLES/building_rules" --crowns-reader "$EXAMPLES/crown_rules" --out "$OUT"
-node engine/sf/build.mjs --buildings "$OUT/buildings.json" \
-  --placed-things games/voxels-world/places/sf/placed-things.mjs --out "$PRIVATE_DIST"
-```
-
-`$OUT/buildings.json` is the selection with a `far` record. `$OUT/far.json` names the release and the exact `TWR1` and `CRN1` sections it was baked from, each replaced band with the digest of the one it replaces, the building number each tower's faces carry, and what became of every tower of both. Keep both folders private.
-
-There is one encoding of a tower, under one survey key. The heights come from the selection's own sections through the core's readers, rounded to the far model's whole metres. For a crown, `crown_rules roofs` answers the roof at the middle of each metre column, so no plane is read here, and a slope becomes terraces of one metre. A column changes only where it is the building's own in the survey, inside the tier and its parents or the crown's outline, and where no neighbour's wall is bared or buried. Ground, crowns, colours and window styles stay the original bake's.
-
-A tower keeps its old skyline, with the reason in `kept`, when:
-
-- the tile holds the photograph's faces, or the tower stands in the photographed wedge or the first view
-- it stands beside a landmark
-- the archives do not repack to the release's own faces for its tiles, for example where a landmark's rule took lidar faces out
-- the archive has no outline of its key, or an ambiguous one, or another base or shape
-- the release's own faces do not single out one building that fills the outline's box, or the bake gives the tower more than one building number
-- two survey squares disagree about it at their seam
-
-A fast trial can show these roofs up close while the skyline stays as surveyed. A release build refuses a selection with any such keys in `kept`, or measured roofs without a skyline. Leave the held keys out of the measured sections and bake the skyline again. Review the handover even for a complete bake.
-
-The build proves the delta again before it merges anything. It refuses another release, other towers or other crowns, a band whose old or new bytes are not the ones named, a tower left out of the account or selected twice, and any changed face that does not carry the number of a tower named for its tile or does not stand at it. So a neighbour inside a turned tower's box cannot change with it. The delta's word on the numbers is not enough: each must be the one building that fills the box of the tower's survey key in the release's own faces, and still fill it in the new ones. A band's header is worked out again from its faces, so no neighbour can be hidden by a wrong bound, a wrong LOD count or a move to a finer band. All other sections must keep every word. The heights themselves are not read again: they rest on the bake. The new bands are part of the manifest, so the release gets a new digest. A build of linked folders first makes its own folder of links, and the staged release is never written.
-
-To go back, build with the selection that has no `far` record, or select the earlier release.
-
-```sh
-npm --prefix engine run check -- --only building-skyline,far-towers,building-release
-cargo test --manifest-path engine/core/Cargo.toml --example building_rules --example crown_rules
-```
-
-`far-towers` runs the Python tests of this folder in an environment `uv` makes. CI skips it, so run it after a change to the bake.
 
 ## Generated buildings (`HSE1`) in the far view
 

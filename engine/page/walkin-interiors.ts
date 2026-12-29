@@ -32,7 +32,6 @@ import {
   type ShoppingAisleZone,
 } from './interior-modules.ts'
 import { isSupermarketCategory } from './interior-blueprint.ts'
-import { fitGuard, GROUND_TAKEN, groundState, shellGround, squareFront, stillRefused, type FitGuard, type GuardedLand, type Refusal } from './room-guard.ts'
 import { houseLotsNear, type HouseLots, type LotAt } from './whole-houses.ts'
 import type {
   ActiveShoppingTask,
@@ -107,7 +106,7 @@ export interface WalkInTaskBinding {
   shopping?: ActiveShoppingTask
 }
 
-interface WalkInLand extends InteriorLand, GuardedLand, Omit<HouseLots, 'memory'>, Pick<NeighborhoodLand, 'memory' | 'bay_street_faces_local' | 'bay_street_face_count'> {
+interface WalkInLand extends InteriorLand, Omit<HouseLots, 'memory'>, Pick<NeighborhoodLand, 'memory' | 'bay_street_faces_local' | 'bay_street_face_count'> {
   /** In the Bay, the unedited height of the roof (or the sidewalk outside), in cells. */
   feet_at?(x: number, z: number): number
 }
@@ -272,11 +271,8 @@ function hasApproach(land: WalkInLand, x: number, z: number, nx: number, nz: num
  * Probes the real voxel building behind a storefront (`place.x, place.z, place.nx, place.nz`) and returns the
  * maximal safe interior placement contained strictly inside the building's footprint, or `null` if no suitable
  * building exists (e.g. unloaded tile, tiny kiosk, or synthetic store with no building).
- *
- * A building with rooms of its own is never cut (#2580). A shop beside one gets what is left on its side of the wall, and
- * a shop whose own front is such a building's gets nothing, here or next door. `refused` hears why, for asking again.
  */
-export function fitWalkInFootprint(place: StorePlaceMeta, land: WalkInLand, neighbors: readonly StorePlaceMeta[] = [], refused?: (why: Refusal) => void): WalkInPlacement | null {
+export function fitWalkInFootprint(place: StorePlaceMeta, land: WalkInLand, neighbors: readonly StorePlaceMeta[] = []): WalkInPlacement | null {
   if (!land.world_kind) return null
   if (place.nx === undefined || place.nz === undefined) return null
   const nLen = Math.hypot(place.nx, place.nz)
@@ -285,13 +281,10 @@ export function fitWalkInFootprint(place: StorePlaceMeta, land: WalkInLand, neig
     const width = place.widthM - 0.6
     return { ...placement(place.x, place.z, 0, place.nz, place.lot.floorYCells, width, Math.min(9, place.lot.depthM - 0.5), 2.8, width / 2), townFront: true }
   }
-  const guard = fitGuard(land, place.x, place.z)
-  const fit = fitFrontage(place, land, neighbors, place.nx / nLen, place.nz / nLen, guard)
-  if (!fit && guard?.refusal) refused?.(guard.refusal)
-  return fit
+  return fitFrontage(place, land, neighbors, place.nx / nLen, place.nz / nLen)
 }
 
-function fitFrontage(place: StorePlaceMeta, land: WalkInLand, neighbors: readonly StorePlaceMeta[], actualX: number, actualZ: number, guard: FitGuard | null): WalkInPlacement | null {
+function fitFrontage(place: StorePlaceMeta, land: WalkInLand, neighbors: readonly StorePlaceMeta[], actualX: number, actualZ: number): WalkInPlacement | null {
   let nx = actualX, nz = actualZ
   if (Math.abs(nx) > 0.99) { nx = Math.sign(nx); nz = 0 }
   else if (Math.abs(nz) > 0.99) { nx = 0; nz = Math.sign(nz) }
@@ -321,21 +314,17 @@ function fitFrontage(place: StorePlaceMeta, land: WalkInLand, neighbors: readonl
     housesBehind(inward + 0.6)
     break
   }
-  const along = (recess: number, shift: number): WalkInPlacement | 'none' | null => {
+  const along = (recess: number, shift: number): WalkInPlacement | null => {
     const x = place.x - actualZ * shift, z = place.z + actualX * shift
-    const square = measureRoom(place, land, inLot, lotAt, pinnedTo, ceilingOver, x, z, nx, nz, recess, guard)
-    if (square === 'taken' && !shift || guard?.unknown) return 'none'
-    if (square && square !== 'taken') return square
-    if (nx === actualX && nz === actualZ) return null
-    const angled = measureRoom(place, land, inLot, lotAt, pinnedTo, ceilingOver, x, z, actualX, actualZ, recess, guard)
-    if (guard?.unknown) return 'none'
-    return angled === 'taken' ? null : angled
+    const square = measureRoom(place, land, inLot, lotAt, pinnedTo, ceilingOver, x, z, nx, nz, recess)
+    if (square || nx === actualX && nz === actualZ) return square
+    return measureRoom(place, land, inLot, lotAt, pinnedTo, ceilingOver, x, z, actualX, actualZ, recess)
   }
   for (const recess of [0, 1.2]) {
     for (const shift of [0, 0.6, -0.6, 1.8, -1.8, 3.6, -3.6]) {
       if (Math.abs(shift) > Math.max(0, halfFront)) continue
       const fit = along(recess, shift)
-      if (fit) return fit === 'none' ? null : fit
+      if (fit) return fit
     }
   }
   // A house made from rules takes no stall below, and stands to its party walls. A pin at such a wall or at a lot's corner
@@ -343,7 +332,7 @@ function fitFrontage(place: StorePlaceMeta, land: WalkInLand, neighbors: readonl
   if (pinnedTo.size) {
     for (const shift of [1.2, -1.2, 2.4, -2.4, 3, -3, 4.2, -4.2, 5, -5, 6, -6, 7.5, -7.5, 9, -9]) {
       const fit = along(0, shift)
-      if (fit) return fit === 'none' ? null : fit
+      if (fit) return fit
     }
   }
   // Some mapped businesses occupy an open stall or a building too small for the fitted floor
@@ -370,9 +359,7 @@ function fitFrontage(place: StorePlaceMeta, land: WalkInLand, neighbors: readonl
               }
             }
             if (!safe || !hasApproach(land, x, z, dx, dz, floor)) continue
-            const stall = { ...placement(x, z, dx, dz, floor, width, depth, 2.8, width / 2), compact: true }
-            if (!guard || guard.free(walkInGround(stall))) return stall
-            if (guard.unknown) return null
+            return { ...placement(x, z, dx, dz, floor, width, depth, 2.8, width / 2), compact: true }
           }
         }
       }
@@ -451,14 +438,11 @@ const HOUSE_CEILING = 120
 /** All of the ground a fit looks at round its pin (cells): 20 m out, 9 m along and the room itself. */
 const HOUSE_REACH = 280
 
-/** The columns a shop's room and its way in from the street take. */
-const walkInGround = (fit: WalkInPlacement) => shellGround(fit, ENTRY_CLEAR_CELLS + Math.round((fit.recessM ?? 0) * M))
-/** The same for a shopfront made of cells. */
-const frontGround = (fit: WalkInPlacement) => shellGround(fit, FRONT_REACH)
-const groundOf = (fit: WalkInPlacement) => fit.front ? frontGround(fit) : walkInGround(fit)
+const squareFront = (fit: Pick<WalkInPlacement, 'nx' | 'nz'>) =>
+  (Math.abs(fit.nx) > 1 - 1e-6 && Math.abs(fit.nz) < 1e-6) || (Math.abs(fit.nz) > 1 - 1e-6 && Math.abs(fit.nx) < 1e-6)
 
-/** The largest room behind a front, null where there is none, or 'taken' where the front is a building's with its own rooms. */
-function measureRoom(place: StorePlaceMeta, land: WalkInLand, inLot: (x: number, z: number) => boolean, lotAt: LotAt, pinnedTo: ReadonlySet<number>, ceilingOver: ReturnType<typeof ceilings>, frontX: number, frontZ: number, nx: number, nz: number, recessM: number, guard: FitGuard | null): WalkInPlacement | 'taken' | null {
+/** The largest room behind a front, or null where there is none. */
+function measureRoom(place: StorePlaceMeta, land: WalkInLand, inLot: (x: number, z: number) => boolean, lotAt: LotAt, pinnedTo: ReadonlySet<number>, ceilingOver: ReturnType<typeof ceilings>, frontX: number, frontZ: number, nx: number, nz: number, recessM: number): WalkInPlacement | null {
   const tx = -nz
   const tz = nx
 
@@ -495,13 +479,12 @@ function measureRoom(place: StorePlaceMeta, land: WalkInLand, inLot: (x: number,
     break
   }
   if (wallOut === null) return null
-  if (guard && !guard.freeAt(frontX + nx * (wallOut - 0.5), frontZ + nz * (wallOut - 0.5))) return 'taken'
   if (!hasApproach(land, frontX + nx * wallOut, frontZ + nz * wallOut, nx, nz, floorYCells)) return null
   const doorX = frontX + nx * (wallOut - recessM), doorZ = frontZ + nz * (wallOut - recessM)
 
   const fits = (side: number, depth: number) => {
     const x = doorX + tx * side - nx * depth, z = doorZ + tz * side - nz * depth
-    return inLot(x, z) && covered(x, z, floorYCells) && (!guard || guard.freeAt(x, z))
+    return inLot(x, z) && covered(x, z, floorYCells)
   }
   // The points above are half a metre apart. Where another lot reaches into the room, or into the air cleared before its
   // front, every column there is looked at, and the room is as much narrower as it takes. An open part of the lot over the
@@ -607,9 +590,7 @@ function measureRoom(place: StorePlaceMeta, land: WalkInLand, inLot: (x: number,
   const heightM = Math.min(3.8, (clearance - 1) / M)
   const doorLocalX = leftSpan
 
-  const fit = placement(doorX, doorZ, nx, nz, floorYCells, widthM, depthM, heightM, doorLocalX, recessM)
-  // The room was measured at points half a metre apart. This is every column it would write.
-  return !guard || guard.free(walkInGround(fit)) ? fit : null
+  return placement(doorX, doorZ, nx, nz, floorYCells, widthM, depthM, heightM, doorLocalX, recessM)
 }
 
 function placement(doorX: number, doorZ: number, nx: number, nz: number, floorYCells: number, widthM: number, depthM: number, heightM: number, doorLocalX: number, recessM = 0, fromM = -recessM - (ENTRY_CLEAR_CELLS + 2) / M): WalkInPlacement {
@@ -842,10 +823,10 @@ function shellColumns(fit: WalkInPlacement, doorCX: number): (wx: number, wz: nu
 }
 
 /**
- * Where a painted front of the street can be made real, or null: the house has to stand over the whole of it, and no
- * building with rooms of its own under any of it (#2580). The paint stays where it is refused.
+ * Where a painted front of the street can be made real, or null: the house has to stand over the whole of it. The
+ * paint stays where it does not.
  */
-export function fitStreetFrontage(place: StorePlaceMeta, land: WalkInLand, refused?: (why: Refusal) => void): WalkInPlacement | null {
+export function fitStreetFrontage(place: StorePlaceMeta, land: WalkInLand): WalkInPlacement | null {
   const f = place.front
   if (!f || !frontTrade(f) || !land.feet_at) return null
   const W = frontWidth(f)
@@ -862,8 +843,6 @@ export function fitStreetFrontage(place: StorePlaceMeta, land: WalkInLand, refus
     if (land.feet_at(...at(u, -depth)) - 1 < f.ground + FRONT_TOP + 1) return null
   }
   const fit = placement(f.x / M, f.z / M, f.nx, f.nz, f.ground, W / M, FRONT_DEPTH / M, FRONT_TOP / M, W / (2 * M), 0, -(FRONT_REACH + 2) / M)
-  const ground = frontGround(fit), state = groundState(land, ground)
-  if (state) { refused?.({ ground, state }); return null }
   const [x0, , z0, x1, , z1] = fit.box
   return { ...fit, front: planFront(f, pave), box: [x0, f.ground + FRONT_LOW, z0, x1, f.ground + FRONT_TOP, z1] }
 }
@@ -1348,14 +1327,6 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
   const carvedMeta = new Map<string, { place: StorePlaceMeta; fit: WalkInPlacement; driverQueueCount: number; firstSequence: number; sequences: number[]; covers: number[] }>()
   const carvedFits: WalkInPlacement[] = []
   const unfitIds = new Set<string>()
-  /** Places kept out of a building with its own rooms, or waiting for a tile to say. Not unfit: rules and tiles change. */
-  const refusals = new Map<string, Refusal>()
-  const refused = (id: string) => {
-    const why = refusals.get(id)
-    if (!why || stillRefused(opts.land, why)) return !!why
-    refusals.delete(id)
-    return false
-  }
   let nearbyPlaces: readonly StorePlaceMeta[] = []
 
   let signsPass: StorefrontSigns | null = null
@@ -1544,23 +1515,14 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
   const measure = (place: StorePlaceMeta) => {
     const known = measured.get(place.id)
     if (known) return known
-    if (unfitIds.has(place.id) || refused(place.id) || (opts.terrainReady && !opts.terrainReady(place))) return null
-    const refuse = (why: Refusal) => { refusals.set(place.id, why) }
+    if (unfitIds.has(place.id) || (opts.terrainReady && !opts.terrainReady(place))) return null
     // The list also names shops nobody can enter. They have no room to share a wall with.
-    const fit = place.front ? fitStreetFrontage(place, opts.land, refuse) : fitWalkInFootprint(place, opts.land, nearbyPlaces.filter(p => hasStoreInterior(p.category)), refuse)
+    const fit = place.front ? fitStreetFrontage(place, opts.land) : fitWalkInFootprint(place, opts.land, nearbyPlaces.filter(p => hasStoreInterior(p.category)))
     if (fit) {
       measured.set(place.id, fit)
       if (!place.front) opts.onPlacement?.(fit)
-    } else if (!refusals.has(place.id) && (place.front || sampleLoadedGroundCells(opts.land, place.x, place.z) !== null)) unfitIds.add(place.id)
+    } else if (place.front || sampleLoadedGroundCells(opts.land, place.x, place.z) !== null) unfitIds.add(place.id)
     return fit
-  }
-  /** Whether a room measured earlier may still go down. Its rules or its tile can have changed since. */
-  const mayLay = (id: string, fit: WalkInPlacement) => {
-    const ground = groundOf(fit), state = groundState(opts.land, ground)
-    if (!state) return true
-    refusals.set(id, { ground, state })
-    measured.delete(id)
-    return false
   }
   // One room at a time: build the shell and stage hidden furniture in separate slices, then open the room (#958).
   // A built shell is kept (`shells`, bounded), so a room whose cells the world let go is laid again, not rebuilt.
@@ -1659,7 +1621,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
   }
   const startJob = (place: StorePlaceMeta, driverQueueCount: number, keep?: ReadonlySet<string>, checkShellReady = true): Job | null => {
     const fit = measure(place)
-    if (!fit || !mayLay(place.id, fit)) return null
+    if (!fit) return null
     const build = needsShell(place.id)
     if (checkShellReady && build && opts.shellReady && !opts.shellReady(fit.box)) return null
     const edit = build ? cachedShell(place.id) : null
@@ -1726,7 +1688,6 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
       cancelJob()
       return null
     }
-    if (!mayLay(id, j.fit)) { cancelJob(); return null }
     if (j.tier === 'front') {
       if (needsShell(id)) layShell(j)
       else if (!stream.active.has(id)) stream.publish(j.place, 'front', 0)
@@ -1846,7 +1807,6 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     measured.clear()
     carvedFits.length = 0
     unfitIds.clear()
-    refusals.clear()
     nearbyPlaces = []
     scanAcc = 0
     lastPlayer.onFoot = false
@@ -1966,23 +1926,6 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
           evictedAny = true
         }
       }
-      // Rules loaded into a running world can give a building its own rooms under a shop already open. What stands in the
-      // shop and hangs on it goes. The cells of a room are lasting edits and stay, as any cut made before the rules did.
-      const overtaken = (fit: WalkInPlacement) => !playerInsideFit(fit, player) &&
-        groundState(opts.land, groundOf(fit)) === GROUND_TAKEN
-      for (const [id, shop] of hydrated) {
-        if (shop === currentInside || !overtaken(shop.fit)) continue
-        mayLay(id, shop.fit)
-        hydrated.delete(id)
-        destroyShop(shop)
-        evictedAny = true
-      }
-      for (const p of frontPlaces) {
-        const fit = stream.active.has(p.id) ? measured.get(p.id) : undefined
-        if (!fit || !overtaken(fit) || (opts.retire && !opts.retire(carvedMeta.get(p.id)?.sequences ?? []))) continue
-        mayLay(p.id, fit)
-        forgetFront(p.id)
-      }
       for (const p of frontPlaces) {
         if (!stream.active.has(p.id) || distanceTo(p) <= EVICT_RADIUS_M || playerInsideFit(measured.get(p.id), player)) continue
         if (opts.retire && !opts.retire(carvedMeta.get(p.id)?.sequences ?? [])) continue
@@ -1997,7 +1940,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
         if (priorityStore && !measured.has(priorityStore.id) && !unfitIds.has(priorityStore.id)) measure(priorityStore)
         else if (!offFoot) {
           const unknown = candidates.filter(p => hasStoreInterior(p.category) && !measured.has(p.id) && !unfitIds.has(p.id) &&
-            Math.hypot(p.x - player.x, p.z - player.z) < STREAM_RADIUS_M + 24 && !refused(p.id))
+            Math.hypot(p.x - player.x, p.z - player.z) < STREAM_RADIUS_M + 24)
           unknown.sort((a, b) =>
             shopPriority(a.x, a.z, a.nx ?? 0, a.nz ?? 0, player.x, player.z, fwdX, fwdZ, false, false)
             - shopPriority(b.x, b.z, b.nx ?? 0, b.nz ?? 0, player.x, player.z, fwdX, fwdZ, false, false))
@@ -2013,7 +1956,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
           const nx = f?.nx ?? place.nx, nz = f?.nz ?? place.nz
           const visible = dx * nx + dz * nz <= 0 && dx * fwdX + dz * fwdZ >= 0
           if (visible) stream.visible.add(place.id)
-          if (unfitIds.has(place.id) || refused(place.id)) return
+          if (unfitIds.has(place.id)) return
           const priority = place.id === priorityStore?.id
           if (place.front ? stream.active.has(place.id) && standing(place.id) || !visible : offFoot && !priority) return
           const score = shopPriority(
@@ -2060,7 +2003,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
               if (started) {
                 job = started
                 if (!place.front) keep.add(place.id)
-              } else if (place.front && (unfitIds.has(place.id) || refusals.has(place.id))) {
+              } else if (place.front && unfitIds.has(place.id)) {
                 // One failed frontage probe is enough work for this frame.
                 scanAcc = SCAN_INTERVAL_S
                 break
