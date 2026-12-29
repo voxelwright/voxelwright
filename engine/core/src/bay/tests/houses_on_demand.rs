@@ -68,6 +68,10 @@ fn synthetic_tower(index: usize) -> Site {
     site
 }
 
+fn any_house(x: i32, z: i32) -> bool {
+    heroes_at(x, z, 1).1 > 0
+}
+
 fn encode_city_rules(sites: &[Site]) -> Vec<u8> {
     let mut bytes = PlaceRules::default().encode_wrl1();
     bytes.extend_from_slice(&record::encode(sites));
@@ -574,6 +578,53 @@ fn a_house_s_column_is_walked_as_its_cells_are_one_by_one() {
         }
     }));
     assert!(solid > 1000 && shut > 1000, "{solid} solid cells, {shut} barriers");
+    reset();
+    crate::fittings::clear();
+}
+
+/// A sound and a sight line ask the city cell by cell. Every building of the generated city is a landmark, and a cell over
+/// a lot worked out its whole column: under rockets that was 2.6 ms of every frame (#2855). The house answers alone, and
+/// answers what the whole column would.
+#[test]
+fn a_line_through_houses_works_out_no_columns() {
+    reset();
+    crate::fittings::clear();
+    let bytes = crate::bodies::tests::streaming::make_test_bay_pack(10, 20, Some(([420, 60, 520, 160], 180)));
+    STATE.with(|s| s.room.borrow_mut().clone_from(&bytes));
+    assert_eq!(load(), 1);
+    let mut sites: Vec<Site> = (0..4).map(|i| {
+        let mut s = Site::level([(100 + i * 90) * 10, (100 + i * 12) * 10], i * 300_000, 20);
+        (s.key, s.seed) = (100 - i as u64, 5 + i as u32);
+        s
+    }).collect();
+    let mut tower = synthetic_tower(1);
+    (tower.corner, tower.foot, tower.key) = ([1_000, 3_000], 20, 7);
+    sites.push(tower);
+    STATE.with(|s| s.room.borrow_mut().clone_from(&encode_city_rules(&sites)));
+    assert_eq!(load_rules(), 0);
+    let whole = |x: i32, y: i32, z: i32| STATE.with(|st| state_with_ref(&st.packs, |packs| kind_at(&column(packs, x, z, 1), x, y, z, 1)));
+    let (mut over, mut solid) = (0, 0);
+    for (x, z) in (40..560).step_by(7).flat_map(|x| (40..480).step_by(9).map(move |z| (x, z))) {
+        for y in (12..60).chain((60..340).step_by(11)) {
+            let k = kind_single(x, y, z);
+            assert_eq!(k, whole(x, y, z), "({x}, {y}, {z})");
+            assert_eq!(solid_single(x, y, z), k != 0, "({x}, {y}, {z})");
+            over += usize::from(any_house(x, z));
+            solid += usize::from(k != 0 && y > 22 && any_house(x, z));
+        }
+    }
+    assert!(over > 50_000 && solid > 2_000, "{over} cells over lots, {solid} of them of a house");
+    // Lines at a head's height and over the roofs, along the row: all but the pavements' own cells.
+    bump_public_gen();
+    let (mut asked, before) = (0, crate::bodies::stats::column_builds());
+    for (y, z) in [(37, 130), (37, 170), (75, 150), (110, 190), (240, 150), (60, 340), (90, 380)] {
+        for x in 100..460 {
+            let _ = black_box(solid_single(x, y, z));
+            asked += usize::from(any_house(x, z));
+        }
+    }
+    let built = crate::bodies::stats::column_builds().wrapping_sub(before) as usize;
+    assert!(asked > 1_000 && built * 20 <= asked, "{built} columns worked out for {asked} cells over lots");
     reset();
     crate::fittings::clear();
 }

@@ -1370,9 +1370,10 @@ impl House {
     /// The top of the ground the house lays at a place of its lot, metres over its foot.
     pub fn dug(&self, u: f32, w: f32) -> Option<f32> {
         let (a, o) = self.at(u, w);
-        if self.deep(a, o).is_some_and(|d| d < 0.0) {
-            return None;
-        }
+        if self.deep(a, o).is_some_and(|d| d < 0.0) { None } else { self.dug_at(a, o) }
+    }
+
+    fn dug_at(&self, a: f32, o: f32) -> Option<f32> {
         self.digs.iter().find(|d| a >= f32::from(d.lo[0]) && a < f32::from(d.hi[0]) && o >= f32::from(d.lo[1]) && o < f32::from(d.hi[1])).map(|d| f32::from(d.y) / Q)
     }
 
@@ -1429,6 +1430,18 @@ impl House {
 
     pub fn in_lot(&self, u: f32, w: f32) -> bool {
         let (a, o) = self.at(u, w);
+        self.in_lot_at(a, o)
+    }
+
+    /// All that one cell asks of it, with its place worked out once: `in_lot`, there `dug`, and `kind_at`.
+    pub fn cell(&self, (u, w): (f32, f32), mid: f32, s: f32) -> (bool, Option<f32>, Kind) {
+        let (a, o) = self.at(u, w);
+        let lot = self.in_lot_at(a, o);
+        (lot, if lot { self.dug_at(a, o) } else { None }, self.kind_at((u, w), mid, s))
+    }
+
+    #[inline]
+    fn in_lot_at(&self, a: f32, o: f32) -> bool {
         if let Some(deep) = self.deep(a, o) {
             return deep >= 0.0;
         }

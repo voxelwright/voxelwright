@@ -2583,17 +2583,12 @@ pub(super) fn owned_column_with_heroes(
     OwnedColumn { g, road_top4, ground, kerb, curb, graded, fixtures, what, heroes, hero_n, bridges }
 }
 
-/// Zero-allocation fast solidity/air check for `(x, y, z)` in unedited Bay packs:
+/// Zero-allocation fast solidity/air check for `(x, y, z)` in unedited Bay packs, away from tunnels and landmarks:
 /// - Ground is solid.
 /// - Returns `Some(false)` immediately when `y` is strictly above ground, lidar DSM/roofs, buildings, and fixtures.
-/// - Returns `None` on hero/bridge columns or in the thin surface/wall band where full `column()` detail is required.
-#[inline]
-pub(super) fn fast_solid_check(packs: &[Pack], x: i32, y: i32, z: i32) -> Option<bool> {
-    if STATE.with(|st| st.tunnels.borrow().near(x, z)) {
-        return None;
-    }
-    let (_, hero_n) = heroes_at(x, z, 1);
-    if hero_n > 0 || STATE.with(|st| state_with_ref(&st.bridges, |b| !b.eval_point(x as f32 + 0.5, z as f32 + 0.5, 1).is_empty())) {
+/// - Returns `None` on bridge columns or in the thin surface/wall band where full `column()` detail is required.
+fn fast_open_check(packs: &[Pack], x: i32, y: i32, z: i32) -> Option<bool> {
+    if STATE.with(|st| state_with_ref(&st.bridges, |b| !b.eval_point(x as f32 + 0.5, z as f32 + 0.5, 1).is_empty())) {
         return None;
     }
     let Some(p) = pick(packs, x, z, 1) else {
@@ -2653,6 +2648,34 @@ pub(super) fn fast_solid_check(packs: &[Pack], x: i32, y: i32, z: i32) -> Option
     }
 }
 
+/// A cell over the ground in what whole buildings (`houses`) reach over, or None where the whole column has to be
+/// worked out (#2855). Every building of the generated city is such a landmark, so `fast_open_check` had nothing to say
+/// of any lot, and a ray through a room worked out each column's kerbs, trees, surveyed roof and street fixtures, none
+/// of which has a say there: the ground is first, then the house, and the air of its lot is its own
+/// (`kind_outside_tunnels`, whose order this keeps).
+fn house_cell(packs: &[Pack], heroes: &[Option<(Hero, f32, f32)>], x: i32, y: i32, z: i32) -> Option<Kind> {
+    if heroes.iter().flatten().any(|(h, ..)| h.sort < landmarks::HOUSES) {
+        return None;
+    }
+    let p = pick(packs, x, z, 1)?;
+    let (mut owned, mut laid, mut made) = (false, None, 0);
+    for (h, u, w) in heroes.iter().flatten() {
+        let (lot, dug, kind) = landmarks::house_cell(h.sort, *u, (y - h.at[1]) as f32 * 0.1 + 0.05, *w, 0.1);
+        owned |= lot;
+        laid = laid.or_else(|| dug.map(|height| h.at[1] as f32 + height * 10.0 - 1.0));
+        made = if made == 0 { kind } else { made };
+    }
+    // (An apron lowers the ground, never raises it: over the uncapped ground is over the capped.)
+    if y <= p.ground_cells(x, z, laid.unwrap_or_else(|| p.ground_height(x, z))) {
+        return None;
+    }
+    if made != 0 {
+        return Some(made);
+    }
+    // The pavement before a house is the street's: a lamp or a tree may stand there.
+    if owned || fast_open_check(packs, x, y, z) == Some(false) { Some(0) } else { None }
+}
+
 /// Fast single-cell kind query for unedited Bay columns (#73). Uses a 2048-entry direct-mapped cache for open columns
 /// and upper-air bounds across non-bridge columns, skips kerb SDF above ground+kerb, and fast-checks open air above roofs/fixtures.
 pub fn kind_single(x: i32, y: i32, z: i32) -> Kind {
@@ -2660,7 +2683,7 @@ pub fn kind_single(x: i32, y: i32, z: i32) -> Kind {
     kind_single_pack(px, py, pz)
 }
 
-/// Evaluates a cache-missed single-cell kind query after `in_tunnel`, `solid_cache`, and `fast_solid_check`
+/// Evaluates a cache-missed single-cell kind query after `in_tunnel`, `solid_cache`, and `fast_open_check`
 /// have already been checked, and caches the resulting column bounds when safe (#73, #1595).
 fn kind_single_miss(x: i32, y: i32, z: i32, in_tunnel: bool, epoch: u32, idx: usize) -> Kind {
     STATE.with(|st| state_with_ref(&st.packs, |packs| {
@@ -2755,7 +2778,7 @@ pub(crate) fn kind_single_paged(x: i32, y: i32, z: i32) -> Kind {
 /// `kind_single_miss` for a cell out of a tunnel, kept in `cell_cache` for the pack generation (#1924). A building's
 /// column, and the band over a kerb, are never in `solid_cache`: a car held against a wall asked the same cells of
 /// them every substep, and worked out each one's whole column every time (about 1,200 columns a substep).
-fn kind_single_kept(x: i32, y: i32, z: i32, in_tunnel: bool, epoch: u32, idx: usize) -> Kind {
+fn kind_single_kept(heroes: &[Option<(Hero, f32, f32)>], x: i32, y: i32, z: i32, in_tunnel: bool, epoch: u32, idx: usize) -> Kind {
     let Ok(y16) = i16::try_from(y) else {
         return kind_single_miss(x, y, z, in_tunnel, epoch, idx);
     };
@@ -2771,7 +2794,8 @@ fn kind_single_kept(x: i32, y: i32, z: i32, in_tunnel: bool, epoch: u32, idx: us
     if let Some(kind) = kept {
         return kind;
     }
-    let kind = kind_single_miss(x, y, z, in_tunnel, epoch, idx);
+    let house = if heroes.is_empty() { None } else { STATE.with(|st| state_with_ref(&st.packs, |packs| house_cell(packs, heroes, x, y, z))) };
+    let kind = house.unwrap_or_else(|| kind_single_miss(x, y, z, in_tunnel, epoch, idx));
     // The newest first: the oldest of the set makes room.
     STATE.with(|st| state_with_mut(&st.cell_cache, |cache| {
         let ways = &mut cache[set..set + CELL_WAYS];
@@ -2814,10 +2838,11 @@ fn kind_single_pack(x: i32, y: i32, z: i32) -> Kind {
             };
         }
     }
-    if matches!(STATE.with(|st| state_with_ref(&st.packs, |packs| fast_solid_check(packs, x, y, z))), Some(false)) {
+    let (heroes, n) = heroes_at(x, z, 1);
+    if n == 0 && !in_tunnel && STATE.with(|st| state_with_ref(&st.packs, |packs| fast_open_check(packs, x, y, z))) == Some(false) {
         return 0;
     }
-    kind_single_kept(x, y, z, in_tunnel, epoch, idx)
+    kind_single_kept(&heroes[..n as usize], x, y, z, in_tunnel, epoch, idx)
 }
 
 /// Column-batched Bay cell sampler built once per `(x, z)` so vertical sweeps (`paged_solid_box`, `patch_floor`)
@@ -3157,10 +3182,11 @@ pub fn solid_single(x: i32, y: i32, z: i32) -> bool {
             return y <= e.top;
         }
     }
-    if let Some(hit) = STATE.with(|st| state_with_ref(&st.packs, |packs| fast_solid_check(packs, x, y, z))) {
+    let (heroes, n) = heroes_at(x, z, 1);
+    if n == 0 && !in_tunnel && let Some(hit) = STATE.with(|st| state_with_ref(&st.packs, |packs| fast_open_check(packs, x, y, z))) {
         return hit;
     }
-    kind_single_kept(x, y, z, in_tunnel, epoch, idx) != 0
+    kind_single_kept(&heroes[..n as usize], x, y, z, in_tunnel, epoch, idx) != 0
 }
 
 /// Evaluates whether any height in `y_min..=y_max` (or `trio` when `Some`) is solid on an unedited Bay column,

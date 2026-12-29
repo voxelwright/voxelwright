@@ -673,12 +673,12 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
       for (const d of told.dust) {
         if ((d.kind & 15) === 11 && d.amount >= 1 && glassPlayed < 3) {
           glassPlayed++
-          voice.play(BREAK.glass, { at: d.at, force: Math.min(1, 0.42 + d.amount / 40), reach: 8 })
+          voice.play(BREAK.glass, { at: d.at, force: Math.min(1, 0.42 + d.amount / 40), reach: 8, soon: true })
         }
         // Something going through leaves (#1447): the solver tells it a few times a second, more for more of it in them.
         else if ((d.kind & 15) === 13 && leavesPlayed < 2) {
           leavesPlayed++
-          voice.play(HIT.leaves, { at: d.at, force: Math.min(0.9, 0.3 + d.amount / 16), size: 0.85 + 0.3 * Math.random(), reach: 7, travels: false })
+          voice.play(HIT.leaves, { at: d.at, force: Math.min(0.9, 0.3 + d.amount / 16), size: 0.85 + 0.3 * Math.random(), reach: 7, travels: false, soon: true })
         }
       }
       // Real impacts reported by the core for living things (people bumping into cars/walls, or cars hitting walls, kerbs, props, or each other).
@@ -757,10 +757,10 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
       for (let i = 0; i < blows.length; i++) {
         const b = blows[i], force = Math.min(1, (b.hard / 160) ** 0.8) * (0.9 + 0.2 * Math.random())
         if (i < BLOWS) count.blows++; else count.folded++
-        if (i < BLOWS) voice.play(HIT[stuff(b.kind)] ?? HIT.brick, { at: b.at, force, size: sized(b.cells) * (0.9 + 0.2 * Math.random()), reach: 3 + Math.cbrt(b.cells) / 2, travels: false })
+        if (i < BLOWS) voice.play(HIT[stuff(b.kind)] ?? HIT.brick, { at: b.at, force, size: sized(b.cells) * (0.9 + 0.2 * Math.random()), reach: 3 + Math.cbrt(b.cells) / 2, travels: false, soon: true })
         else loose += force
       }
-      if (blows.length > BLOWS) grindPan = voice.hear(blows[BLOWS].at).pan
+      if (blows.length > BLOWS) grindPan = voice.hear(blows[BLOWS].at, undefined, 'heap').pan
     },
     /** Once a frame: where the ears are, and the beds brought to what is so there. */
     frame(at: readonly [number, number, number], facing: number, dt: number) {

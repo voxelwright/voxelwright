@@ -2118,6 +2118,11 @@ pub fn owns_world(id: u32, u: f32, up: f32, over_g: f32, w: f32) -> bool {
     REGISTRY.with(|r| r.borrow().packs.get(&id).is_some_and(|p| p.owns_world(u, up, over_g, w)))
 }
 
+/// `House::cell` of a whole building: its lot, the ground it lays there (`tread_at`) and its kind (`kind_at_world`).
+pub(crate) fn house_cell(id: u32, u: f32, up: f32, w: f32, s_m: f32) -> (bool, Option<f32>, Kind) {
+    with_house(id, |h| h.cell((u, w), up, s_m)).unwrap_or_else(|| (REGISTRY.with(|r| r.borrow().houses.in_lot(id, u, w)), None, 0))
+}
+
 pub fn surface_at(id: u32, u: f32, w: f32) -> Option<Kind> {
     if id >= HOUSES {
         return None;

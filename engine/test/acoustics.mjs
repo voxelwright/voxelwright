@@ -274,6 +274,15 @@ console.log('AudioWorklet Synth (dsp.ts) early reflections, RT60 shift, HF dampi
   late = probe
   later.frame(listener, 1, 1 / 60)
   check(before === null && attachedProbe === probe && later.room !== null && sets.has(SET.roomTime), 'a probe that comes after hearing() is given to the voice and its room is heard')
+  // What the solver tells of a fall: seven panes gone to dust and nine heavy pieces struck, in one telling.
+  const played = [], moving = new Map(Array.from({ length: 9 }, (_, i) => [i + 1, { born: { cells: 400, faces: [0, 6 << 16] } }]))
+  const falling = hearing({ ...fakeVoice, play: (_, how) => played.push(how) > 0 }, scene, { music: false })
+  const said = (y, dust = []) => ({ bursts: [], edits: [], dust, live: [], struck: [], scrapes: [], gone: [], broke: [], moves: [...moving.keys()].map((id) => ({ id, pos: [id * 40, y, 0] })) })
+  const wait = (ms) => new Promise((done) => setTimeout(done, ms))
+  falling.told(said(200), moving); await wait(170)
+  falling.told(said(140), moving); await wait(20)
+  falling.told(said(140, Array.from({ length: 7 }, (_, i) => ({ kind: 11, amount: 9, at: [i * 40, 100, 0] }))), moving)
+  check(played.length === 8 && played.every((how) => how.soon), `a fall is ${played.length} sounds in one telling, and each waits its turn to be searched for (${played.filter((how) => how.soon).length})`)
 }
 
 console.log('A look or a search made over several frames answers as one made at once (#2590)')
@@ -322,6 +331,34 @@ console.log('Sounds that go on: the way to the ear is kept between askings (#259
   check(again === 1, 'a sound that is suddenly somewhere else is asked about at once')
   kept.frame(9)
   check(kept.size === 0, 'sounds nobody places any more are forgotten')
+}
+
+console.log('Sounds that fall and break: a volley waits its turn (#2855)')
+{
+  // Rockets down a street: six tellings a tenth of a second apart, each of eight sounds at two places. A search takes 2 ms.
+  let ms = 0, searches = 0, worst = 0, late = 0, now = 0
+  const kept = createKeptPaths(() => ms), heard = [], asked = []
+  for (let i = 0; i < 60; i++) {
+    const t = now = i / 60, before = searches
+    if (i % 6 === 0 && i < 36) for (let k = 0; k < 8; k++) {
+      const n = asked.length, at = [(k & 1) * 300 + k, 10, i * 40]
+      asked.push(t)
+      kept.soon(at, t, () => { searches++; ms += 2; return { transmission: 0.5, occlusion: 0.5, diffraction: 0, cutoffHz: 900, directTransmission: 0.5, apparentDir: [0, 0, -1] } }, (way) => { heard[n] = way.transmission; late = Math.max(late, now - asked[n]) })
+    }
+    kept.frame(t)
+    worst = Math.max(worst, searches - before)
+  }
+  check(worst === 1 && searches === 12, `48 sounds at 12 places make ${searches} searches, at most ${worst} in a frame (8 before)`)
+  check(asked.length === 48 && asked.every((_, n) => heard[n] === 0.5) && late < 0.05, `all of them are heard, each with a way through the walls, at most ${(late * 1000).toFixed(0)} ms late`)
+  // More places than there is time for: none is lost, and none waits long.
+  const far = [], from = searches
+  let longest = 0
+  for (let i = 0; i < 60; i++) {
+    const t = now = 10 + i / 60
+    if (i < 30) for (let k = 0; k < 8; k++) { const n = far.push(null) - 1; kept.soon([n * 100, 0, 0], t, () => { searches++; ms += 2; return { transmission: 1, occlusion: 0, diffraction: 0, cutoffHz: 20000, directTransmission: 1, apparentDir: [0, 0, -1] } }, () => { far[n] = now; longest = Math.max(longest, now - t) }) }
+    kept.frame(t)
+  }
+  check(far.every((t) => t !== null) && searches - from <= 60 && longest < 0.1, `240 places in half a second: all are heard, with ${searches - from} searches in 60 frames, at most ${(longest * 1000).toFixed(0)} ms late`)
 }
 
 console.log('Safety, sample-rate independence (44.1 / 48 kHz), CEILING & timing')

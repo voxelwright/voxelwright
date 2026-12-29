@@ -6,6 +6,10 @@
  * most of what made the slowest frames slow. An ear does not hear the way change sixty times a second. So each sound
  * that goes on keeps its own way and asks again eight times a second; one search runs at a time, a few openings a frame;
  * and what is heard goes to the new way smoothly.
+ *
+ * What falls and breaks comes in volleys: up to eight sounds in one telling of the solver, each with a whole search. Under
+ * rockets they took 9 ms of a frame and once 23 (#2855). They wait their turn (`soon`): a millisecond of searches a
+ * frame, and sounds that are near one another have one way.
  */
 import type { PathAcoustics, PathSearch } from './acoustics.ts'
 
@@ -15,9 +19,17 @@ export const KEPT_S = 0.125, EASE_S = 0.08
 const JUMP = 120
 /** Sounds nobody has placed for this long (s) are not asked about, and later forgotten. */
 const QUIET_S = 0.25, FORGET_S = 5
+/** How long a frame searches for sounds that wait (ms); one search is made whatever it takes. */
+export const SOON_MS = 1
+/** Sounds this near one another (cells) have one way, while it is kept. */
+const NEAR = 15
+/** A sound that has waited so long (s), or behind so many, is heard by the nearest way there is; after `STALE_S` (a page that was put away) not at all. */
+const WAIT_S = 0.06, WAITING = 24, STALE_S = 0.5
 
 type Vec3 = readonly [number, number, number]
 type Way = Omit<PathAcoustics, 'apparentDir'> & { apparentDir: [number, number, number] }
+interface Waiting { at: Vec3; t: number; ask: () => PathAcoustics; heard: (way: PathAcoustics) => void }
+interface Found { at: Vec3; t: number; way: Way }
 interface Kept { x: number; y: number; z: number; asked: number; eased: number; used: number; at: Vec3; ask: () => PathSearch; goal: Way; now: Way }
 
 const copy = (p: PathAcoustics): Way => ({ ...p, apparentDir: [p.apparentDir[0], p.apparentDir[1], p.apparentDir[2]] })
@@ -28,7 +40,12 @@ export interface KeptPaths {
    * the way. A sound heard for the first time has what the straight line lets through, and the rest once it is found.
    */
   path(key: string, at: Vec3, t: number, ask: () => PathSearch): PathAcoustics
-  /** A new frame: the search under way goes on, or the sound that has waited longest is asked about. */
+  /**
+   * The way of a sound that is struck once and can wait a frame or two: `heard` is told it, at once where a sound near by
+   * has just had one, else from a coming `frame`. `ask` makes the whole search.
+   */
+  soon(at: Vec3, t: number, ask: () => PathAcoustics, heard: (way: PathAcoustics) => void): void
+  /** A new frame: the search under way goes on, or the sound that has waited longest is asked about; then those that wait. */
   frame(t: number): void
   /** Forgets every way: another probe, another world. */
   clear(): void
@@ -36,9 +53,23 @@ export interface KeptPaths {
 }
 
 /** The kept ways of the sounds that go on. */
-export function createKeptPaths(): KeptPaths {
+export function createKeptPaths(clock: () => number = () => performance.now()): KeptPaths {
   const kept = new Map<string, Kept>()
   let job: { of: Kept; search: PathSearch } | null = null, swept = 0
+  let waiting: Waiting[] = [], found: Found[] = []
+  const nearest = (at: Vec3, within: number) => {
+    let best: Way | null = null
+    for (const f of found) {
+      const d = Math.abs(at[0] - f.at[0]) + Math.abs(at[1] - f.at[1]) + Math.abs(at[2] - f.at[2])
+      if (d <= within) { best = f.way; within = d }
+    }
+    return best
+  }
+  const search = (at: Vec3, t: number, ask: () => PathAcoustics) => {
+    const way = copy(ask())
+    found.push({ at, t, way })
+    return way
+  }
   const begin = (k: Kept, t: number) => {
     // One search runs at a time: the one this ends is asked for again when its turn comes.
     if (job) job.of.asked = -Infinity
@@ -69,7 +100,25 @@ export function createKeptPaths(): KeptPaths {
       for (let i = 0; i < 3; i++) now.apparentDir[i] += (goal.apparentDir[i] - now.apparentDir[i]) * a
       return now
     },
+    soon(at, t, ask, heard) {
+      const way = nearest(at, waiting.length < WAITING ? NEAR : Infinity)
+      if (way) heard(way)
+      else waiting.push({ at, t, ask, heard })
+    },
     frame(t) {
+      found = found.filter((f) => t - f.t < KEPT_S)
+      if (waiting.length) {
+        const from = clock(), all = waiting
+        waiting = []
+        let searched = false
+        for (const w of all) {
+          if (t - w.t > STALE_S) continue
+          let way = nearest(w.at, t - w.t < WAIT_S ? NEAR : Infinity)
+          if (!way && (!searched || clock() - from < SOON_MS)) { way = search(w.at, t, w.ask); searched = true }
+          if (way) w.heard(way)
+          else waiting.push(w)
+        }
+      }
       if (job) {
         job.search.step()
         if (job.search.done) { job.of.goal = copy(job.search.path); job = null }
@@ -82,7 +131,7 @@ export function createKeptPaths(): KeptPaths {
       swept = t
       for (const [key, k] of kept) if (t - k.used > FORGET_S) kept.delete(key)
     },
-    clear() { kept.clear(); job = null },
+    clear() { kept.clear(); job = null; waiting = []; found = [] },
     get size() { return kept.size },
   }
 }

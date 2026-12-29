@@ -47,6 +47,8 @@ export interface Play {
   pan?: number
   /** Whether it waits for sound to cross the distance (a blast does; default yes). */
   travels?: boolean
+  /** One of many at once, that nobody waits for the answer of: its way through the walls may be found in the next frames (kept-paths.ts `soon`). */
+  soon?: boolean
   /** Force AudioWorklet synthesis instead of AI SFX sample playback (e.g. to match a held synth patch). */
   synth?: boolean
   /** Play a sample or leave this event quiet while it loads. */
@@ -310,7 +312,8 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
 
   const clearPathCache = () => { lastPathX = NaN }
   const kept = createKeptPaths()
-  const hear = (at: readonly [number, number, number], reach = 4, goesOn = '') => {
+  /** A place as the ears have it with nothing between, and how far a search for its way through the walls goes: 0 where none is made. */
+  const placed = (at: readonly [number, number, number], reach = 4) => {
     const dx = (at[0] - ear.at[0]) / M, dy = (at[1] - ear.at[1]) / M, dz = (at[2] - ear.at[2]) / M, far = Math.hypot(dx, dy, dz), flat = Math.hypot(dx, dz) || 1
     // Half as loud at its reach, and so on outward; nothing at all past sixty times that, faded so that nothing switches off.
     const most = reach * 60, gain = far >= most ? 0 : (reach / (reach + far)) * Math.min(1, (most - far) / (most * 0.2))
@@ -318,12 +321,16 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
     const side = ((dx * ear.right[0] + dz * ear.right[1]) / flat) * Math.min(1, far / 1.5) * 0.9, front = (dx * ear.ahead[0] + dz * ear.ahead[1]) / flat
     // Air and the ground between take the top off what is far: half of it by 60 m, nearly all by half a kilometre.
     const base = { gain, pan: side, lp: (400 + 19600 * Math.exp(-far / 90)) * (front < 0 ? 0.75 + 0.25 * (1 + front) : 1), late: far / SPEED, far }
-    if (probe && base.gain >= 0.002 && far > 0.35) {
+    return { base, search: gain >= 0.002 && far > 0.35 ? Math.min(most * M, 1200) : 0 }
+  }
+  const hear = (at: readonly [number, number, number], reach = 4, goesOn = '') => {
+    const { base, search } = placed(at, reach)
+    if (probe && search) {
       const through = probe
-      if (goesOn) return applyPathToHear(base, kept.path(goesOn, at, performance.now() / 1000, () => through.searchPath?.(at, ear.at, Math.min(most * M, 1200)) ?? { path: through.probePath(at, ear.at, Math.min(most * M, 1200)), done: true, step() {} }), ear.right)
+      if (goesOn) return applyPathToHear(base, kept.path(goesOn, at, performance.now() / 1000, () => through.searchPath?.(at, ear.at, search) ?? { path: through.probePath(at, ear.at, search), done: true, step() {} }), ear.right)
       const qx = Math.floor(at[0]), qy = Math.floor(at[1]), qz = Math.floor(at[2])
       if (qx !== lastPathX || qy !== lastPathY || qz !== lastPathZ) {
-        const p = through.probePath(at, ear.at, Math.min(most * M, 1200))
+        const p = through.probePath(at, ear.at, search)
         lastPathX = qx; lastPathY = qy; lastPathZ = qz
         lastPathTrans = p.transmission; lastPathOccl = p.occlusion; lastPathDiff = p.diffraction; lastPathCut = p.cutoffHz
         lastPathDir[0] = p.apparentDir[0]; lastPathDir[1] = p.apparentDir[1]; lastPathDir[2] = p.apparentDir[2]
@@ -343,12 +350,24 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
     if (notes.length) { node.port.postMessage({ notes: Float64Array.from(notes) }); notes = [] }
     if (sets.length) { node.port.postMessage({ set: sets }); sets = [] }
   }
-  const play = (patch: Patch, how: Play = {}, name = 0) => {
+  const play = (patch: Patch, how: Play = {}, name = 0): boolean => {
     if (context.state !== 'running') return false
+    if (how.soon && how.at && probe) {
+      const { base, search } = placed(how.at, how.reach), through = probe, at = [how.at[0], how.at[1], how.at[2]] as const
+      if (base.gain < 0.002) return false
+      if (search) {
+        // (Its own moment is now, however long it waits.)
+        const now = { ...how, when: how.when ?? context.currentTime + (how.after ?? 0) }
+        kept.soon(at, performance.now() / 1000, () => through.probePath(at, ear.at, search), (way) => { if (context.state === 'running') sing(patch, now, name, applyPathToHear(base, way, ear.right)) })
+        return true
+      }
+    }
+    return sing(patch, how, name, how.at ? hear(how.at, how.reach) : null)
+  }
+  const sing = (patch: Patch, how: Play, name: number, h: ReturnType<typeof hear> | null) => {
     const t0 = performance.now()
     let gain = how.gain ?? 1, pan = how.pan ?? 0, lp = 0, late = 0, send = how.room ?? 0
-    if (how.at) {
-      const h = hear(how.at, how.reach)
+    if (h) {
       if (h.gain < 0.002) return false
       gain = h.gain; pan = h.pan; lp = h.lp; late = how.travels === false ? 0 : h.late
       // What is far is heard more off the town than straight; enclosed spaces feed more into early reflections and FDN.
