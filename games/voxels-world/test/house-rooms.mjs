@@ -132,6 +132,27 @@ test('a room that everything round it was arranged for stays at its pin, through
   assert.deepEqual(block(c, 104, 256, 260, 396, y, y + 3), before)
 })
 
+test('a half floor is found at any height and any angle, and no more of it goes than a stair would take', () => {
+  // The slab is 1.6 to 2.2 m over the shop's floor and starts 6 m behind the front, over the whole back of the house.
+  for (const y of [GROUND + 16, GROUND + 18, GROUND + 20, GROUND + 22]) for (const turn of [0, 0.4, 0.75, -0.75]) {
+    const c = city()
+    writeWorldEdit(c, { words: Int32Array.of(5, 1, 104, 256, y, y + 3, 260, 396, 9), box: [104, y, 260, 256, y + 3, 396] })
+    const fit = fitWalkInFootprint(place(18, { nx: Math.sin(turn), nz: -Math.cos(turn) }), landOf(c)), slab = () => block(c, 104, 256, 260, 396, y, y + 3).filter(Boolean).length, before = slab()
+    assert.ok(fit && !fit.compact, `a room, slab at ${y - GROUND}, turned ${turn}`)
+    open(c, fit)
+    const gone = (before - slab()) / 300
+    assert.ok(gone <= (turn ? 2.5 : 0), `${gone} m² of the floor, slab at ${y - GROUND}, turned ${turn}, room ${fit.widthM} by ${fit.depthM} m`)
+  }
+})
+
+test('desks, shelves and the raised ground of a slope take no room away', () => {
+  const c = city(), empty = fitWalkInFootprint(place(18), landOf(c))
+  // Tops 0.2 m thick at two heights over the whole floor, and ground 0.6 m over the street from 3 m in.
+  writeWorldEdit(c, { words: Int32Array.of(5, 3, 104, 256, GROUND + 9, GROUND + 11, 204, 230, 9, 104, 256, GROUND + 19, GROUND + 21, 204, 396, 9, 104, 256, GROUND + 1, GROUND + 7, 230, 396, 7), box: [104, GROUND + 1, 204, 256, GROUND + 21, 396] })
+  const fit = fitWalkInFootprint(place(18), landOf(c))
+  assert.deepEqual([fit?.widthM, fit?.depthM, fit?.compact], [empty.widthM, empty.depthM, undefined])
+})
+
 test('a shopfront at an angle to the party wall cuts nothing next door', () => {
   for (const x of [22, 23, 24, 25]) for (const turn of [0.5, 0.6, 0.75]) {
     const c = city(), fit = fitWalkInFootprint(place(x, { nx: Math.sin(turn), nz: -Math.cos(turn) }), landOf(c)), before = block(c, 260, 330, 200, 300)
@@ -148,6 +169,14 @@ test('a front across a narrow alley keeps its wall', () => {
   assert.ok(at(182, 414) >= 0 && at(182, 414) !== at(180, 300), 'its corner is just over the way')
   if (back) open(across, back)
   assert.deepEqual(block(across, 90, 420, 400, 600).filter((_, i) => corner[i] !== 0), corner.filter(Boolean), 'the corner of a house at an angle')
+  // A garage's writer rounds its door to whole cells, so at the far edge of its clearing a wall is still in reach.
+  for (const z0 of [412, 413, 414, 415]) {
+    const c = city(Buffer.concat([placeRulesBin(), encodeHouses([house(WEST, 'west', { trade: 'garages', seed: 11 }), house([196, z0, 385, 620], 'over the way')])]))
+    const bay = fitBay({ id: 'g', name: 'g', street: '', x: 18, z: 39.86, nx: 0, nz: 1, widthM: 14 }, landOf(c)), before = block(c, 196, 385, z0, z0 + 6)
+    assert.ok(before.some(Boolean))
+    if (bay) writeWorldEdit(c, { ...bayEdit(bay), walkInShell: true })
+    assert.deepEqual(block(c, 196, 385, z0, z0 + 6), before, `a garage, wall at ${z0}`)
+  }
   for (const gap of [11, 13]) {
     const c = city(Buffer.concat([placeRulesBin(), encodeHouses([house(WEST, 'west'), house([100, 20, 260, 200 - gap], 'over the way')])]))
     const fit = fitWalkInFootprint(place(18), landOf(c)), before = block(c, 100, 260, 160, 200 - gap)

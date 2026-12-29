@@ -392,16 +392,34 @@ function ceilings(land: WalkInLand): (cx: number, floorY: number, cz: number) =>
   }
 }
 /**
- * How far over a shop's floor the storey above it begins in one column of a house (cells): the underside of its slab,
- * or `most` and up where it is no lower than that.
+ * How far over a shop's floor the storey above it begins in one column of a house (cells): the underside of its slab.
  * A column in a wall between two rooms is solid up to that slab's top, or on past it where the wall goes on.
  */
-function storeyOver(land: WalkInLand, cx: number, floorY: number, cz: number, most = HOUSE_CEILING): number {
+function storeyOver(land: WalkInLand, cx: number, floorY: number, cz: number): number {
   const solid = (dy: number) => { const kind = land.world_kind!(cx, floorY + dy, cz); return kind !== 0 && !HUNG.has(kind & 15) }
   let dy = 20
-  if (!solid(dy)) { while (dy < most && !solid(dy)) dy++; return dy }
-  while (dy < most + SLAB && solid(dy)) dy++
+  if (!solid(dy)) { while (dy < HOUSE_CEILING && !solid(dy)) dy++; return dy }
+  while (dy < HOUSE_CEILING && solid(dy)) dy++
   return dy - SLAB
+}
+/**
+ * Whether a floor of the house hangs over a column lower than a room is high, from knee height over the shop's floor up.
+ * (Steps of a slab's thickness miss none.) Ground raised over a street that falls away is solid to its top and is no such
+ * thing, and neither are the top of a desk and a shelf, which are thinner. A wall goes through all of that, and it is its
+ * slab that is asked for.
+ */
+function lowOver(land: WalkInLand, cx: number, cz: number, floorY: number): boolean {
+  const solid = (dy: number) => { const kind = land.world_kind!(cx, floorY + dy, cz); return kind !== 0 && !HUNG.has(kind & 15) }
+  let air = false
+  for (let dy = 5; dy < LEAST_UNDER; dy += SLAB) {
+    if (!solid(dy)) { air = true; continue }
+    if (!air) continue
+    let from = dy, to = dy
+    while (solid(from - 1)) from--
+    while (to < from + SLAB && solid(to)) to++
+    if (to - from >= SLAB) return true
+  }
+  return !air && storeyOver(land, cx, floorY, cz) < LEAST_UNDER
 }
 /** What a house hangs under a ceiling or stands beneath it: treads, steel and lamps (kinds.rs). */
 const HUNG: ReadonlySet<number> = new Set([10, 12, 15])
@@ -409,6 +427,8 @@ const HUNG: ReadonlySet<number> = new Set([10, 12, 15])
 type Room = readonly [leftSpan: number, widthM: number, depthM: number]
 /** Under a house's own slab a room is as high as the low shops of the city are (cells from its floor to the slab). */
 const LEAST_UNDER = 27
+/** How much of such a floor gives way to a room, in columns half a metre apart: a stair's landing, a beam, a wall with a door in it. */
+const MOST_LOW = 10
 /** How far before a front its old trim is cleared at the most (cells): a garage's and the showroom's (garages.ts, showroom.ts). */
 const FRONT_CLEARED = 14
 /** A house's floors are this thick (cells). */
@@ -477,9 +497,10 @@ function measureRoom(place: StorePlaceMeta, land: WalkInLand, inLot: (x: number,
     for (let dy = 2; dy < 29; dy += 3) if (land.world_kind!(cx, floorYCells + dy, cz) !== 0) return true
     return false
   }
+  // (A cell more on every side: the writers round the door to whole cells.)
   const onOwnLot = ([leftSpan, widthM, depthM]: Room): Room | null => {
     let left = leftSpan * M, right = widthM * M - left
-    const from = -left - 1, to = right + 1, front = -recessM * M - FRONT_CLEARED, back = depthM * M + 1
+    const from = -left - 1, to = right + 1, front = -recessM * M - FRONT_CLEARED - 1, back = depthM * M + 1
     if (!lotAt.others(own, [doorX * M, doorZ * M, tx, tz, from, to, front, back])) return [leftSpan, widthM, depthM]
     // (Steps of 0.7 leave out no cell, however the front is turned.)
     for (let s = from; s <= to; s += 0.7) for (let d = front; d <= back; d += 0.7) {
@@ -516,18 +537,21 @@ function measureRoom(place: StorePlaceMeta, land: WalkInLand, inLot: (x: number,
     if (depth >= 3) rooms.push([left - 0.3, width, depth])
   }
 
-  /** The storey over six columns across a room, `back` metres in. */
-  const across = ([leftSpan, widthM]: Room, back: number, most?: number) => [0.5, 1.5, 2.5, 3.5, 4.5, 5.5].map((u) => {
-    const side = widthM * u / 6 - leftSpan
-    return storeyOver(land, Math.floor((doorX + tx * side - nx * back) * M), floorYCells, Math.floor((doorZ + tz * side - nz * back) * M), most)
-  })
-  /** How far in a floor begins that is too low for a shop across most of its width: a house on a slope can have a half floor at its back. */
-  const lowFloor = (room: Room): number => {
-    const low = (back: number) => across(room, back, LEAST_UNDER).filter((y) => y < LEAST_UNDER).length > 3
-    for (let c = 5; ; c = Math.min(c + 5, room[2] * M)) {
-      if (low(c / M)) { while (c > 1 && low((c - 1) / M)) c--; return c / M }
-      if (c >= room[2] * M) return Infinity
+  const cellAt = (side: number, back: number) => [Math.floor((doorX + tx * side - nx * back) * M), Math.floor((doorZ + tz * side - nz * back) * M)] as const
+  /** The depth at which a room comes to a floor of the house that is too low to be over it: a house on a slope can have a half floor at its back. */
+  const lowFloor = ([leftSpan, widthM, depthM]: Room): number => {
+    const right = widthM - leftSpan, low = (back: number) => {
+      let n = 0
+      for (let side = 0.25 - leftSpan; side < right; side += 0.5) if (lowOver(land, ...cellAt(side, back), floorYCells)) n++
+      return n
     }
+    for (let c = 5, total = 0; c < depthM * M + 5; c += 5) {
+      const back = Math.min(c / M, depthM), n = low(back)
+      total += n
+      if (n > widthM) { for (c = Math.round(back * M); c > 1 && low((c - 1) / M) > widthM;) c--; return c / M }
+      if (total > MOST_LOW) return back
+    }
+    return Infinity
   }
   // The largest room that keeps to its own lot and ends before such a floor.
   let room: Room | null = null, under = 0
@@ -540,9 +564,13 @@ function measureRoom(place: StorePlaceMeta, land: WalkInLand, inLot: (x: number,
     if (own < 0) { room = kept; break }
     const low = place.pinned ? Infinity : lowFloor(kept)
     if (low < Infinity) { most = Math.min(low, best[2] - 0.1); continue }
-    // The storey over most of the room. (A stair or a beam hangs lower in a small part of a floor, and gives way to it.)
-    const heights = [0.1, 0.3, 0.5, 0.7, 0.9].flatMap((v) => across(kept, kept[2] * v)).sort((x, y) => x - y)
-    under = heights[place.pinned ? heights.length / 2 : heights.length / 5]
+    // The storey over most of the room.
+    const heights: number[] = []
+    for (let u = 0.5; u < 6; u++) for (let v = 0.5; v < 5; v++) {
+      const [cx, cz] = cellAt(kept[1] * u / 6 - kept[0], kept[2] * v / 5)
+      heights.push(storeyOver(land, cx, floorYCells, cz))
+    }
+    under = heights.sort((x, y) => x - y)[place.pinned ? heights.length / 2 : heights.length / 5]
     if (under < LEAST_UNDER && !place.pinned) most = best[2] - 1
     else room = kept
   }

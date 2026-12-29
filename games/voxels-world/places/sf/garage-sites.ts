@@ -13,7 +13,6 @@ export const GARAGE_SITES: readonly GarageSite[] = [
   { id: "pierre-s-auto-body", name: "Pierre's Auto Body", street: "9th Avenue", x: 46981.1, z: 70319.6, nx: -0.066, nz: -0.998, widthM: 14 },
   { id: "pierre-s-auto-body-2", name: "Pierre's Auto Body", street: "9th Avenue", x: 46984.2, z: 70072.3, nx: 0.998, nz: -0.064, widthM: 14 },
   { id: "mike-s-union-auto-service", name: "Mike's Union Auto Service", street: "7th Avenue", x: 47184, z: 70245, nx: 0.998, nz: -0.062, widthM: 14 },
-  { id: "atech-auto-repair", name: "Atech Auto Repair", street: "Mission Street", x: 48093.3, z: 76430.2, nx: -0.405, nz: -0.914, widthM: 14 },
   { id: "stan-carlsen-body-shop", name: "Stan Carlsen Body Shop", street: "Frederick Street", x: 48104.5, z: 69942.3, nx: -0.066, nz: -0.998, widthM: 14 },
   { id: "big-o-tires", name: "Big O Tires", street: "Cook Street", x: 48245.4, z: 68219, nx: -0.987, nz: 0.163, widthM: 14 },
   { id: "excelsior-auto-care", name: "Excelsior Auto Care", street: "Alemany Boulevard", x: 48360, z: 75857.9, nx: 0.713, nz: 0.701, widthM: 14 },
