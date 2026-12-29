@@ -89,8 +89,6 @@ pub(super) struct BayState {
     /// When true, whole buildings registered by `load_rules()` are indexed directly from `landmarks`
     /// raw records instead of duplicating 192k `Hero` structs in `heroes` (#2580).
     pub(super) house_heroes_implicit: Cell<bool>,
-    /// Index in `heroes` where implicit houses sit in logical placement order.
-    pub(super) houses_at_hero_pos: Cell<usize>,
     pub(super) landmarks: Cell<bool>,
     pub(super) fit_roofs: Cell<bool>,
     pub(super) marks: RefCell<Marks>,
@@ -124,7 +122,6 @@ impl BayState {
             hero_index: RefCell::new(HeroIndex::default()),
             hero_epoch: Cell::new(1),
             house_heroes_implicit: Cell::new(false),
-            houses_at_hero_pos: Cell::new(0),
             landmarks: Cell::new(true),
             fit_roofs: Cell::new(true),
             marks: RefCell::new(Marks::default()),
@@ -185,7 +182,6 @@ impl BayState {
         self.heroes.borrow_mut().clear();
         self.hero_index.borrow_mut().clear();
         self.house_heroes_implicit.set(false);
-        self.houses_at_hero_pos.set(0);
         self.bump_hero_epoch();
         *self.rules.borrow_mut() = PlaceRules::default();
         *self.forms.borrow_mut() = envelope::Forms::default();
@@ -526,7 +522,6 @@ pub fn load_rules() -> i32 {
         let had = st.house_heroes_implicit.get() || st.heroes.borrow().iter().any(|h| h.sort >= crate::landmarks::HOUSES);
         let mut heroes = st.heroes.borrow_mut();
         heroes.retain(|h| h.sort < crate::landmarks::HOUSES);
-        st.houses_at_hero_pos.set(heroes.len());
         st.house_heroes_implicit.set(hse_count > 0);
         st.bump_hero_epoch();
         had

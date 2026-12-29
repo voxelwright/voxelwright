@@ -87,7 +87,7 @@ function mapHousesToLevelTiles(pack, levelEntry) {
   for (const tk of Object.keys(levelEntry.tiles)) map.set(tk, [])
   for (let i = 0; i < pack.count; i++) {
     if (!pack.valid[i]) continue
-    const b0 = pack.boxes[i * 4], b1 = pack.boxes[i * 4 + 1], b2 = pack.boxes[i * 4 + 2], b3 = pack.boxes[i * 4 + 3]
+    const [b0, b1, b2, b3] = pack.spans.subarray(i * 4, i * 4 + 4)
     const tx0 = Math.floor((b0 - pad) / sz), tx1 = Math.floor((b2 + pad) / sz)
     const tz0 = Math.floor((b1 - pad) / sz), tz1 = Math.floor((b3 + pad) / sz)
     for (let tx = tx0; tx <= tx1; tx++) {

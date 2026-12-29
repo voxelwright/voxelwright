@@ -696,6 +696,21 @@ impl Pack {
             (self.class[to], self.tint[to], self.top[to], self.walls[to]) =
                 (self.class[from], self.tint[from], self.top[from], self.walls[from]);
         }
+        // (Each once, so in any order: `house_mass` looks one up.)
+        self.lot_edits.cells.sort_unstable_by_key(|c| c.0);
+    }
+
+    /// The generated building that a coarse sample was made from, where `clear_coarse` took it off for the building itself
+    /// to stand there. Cells too coarse for that (`landmarks::REALM_MOST`) have only the sample: a house was a stump in
+    /// them, or nothing (#2844).
+    pub(super) fn house_mass(&self, x: i32, z: i32, size: i32, g: i32) -> Option<(i32, u8, Kind)> {
+        if !self.generated || size <= landmarks::REALM_MOST {
+            return None;
+        }
+        let here = self.cell(x, z)? as u32;
+        let cells = &self.lot_edits.cells;
+        let &(_, top, class, tint, wall) = &cells[cells.binary_search_by_key(&here, |c| c.0).ok()?];
+        (class & BUILT != 0 && i32::from(top) > g).then_some((i32::from(top), tint, wall as Kind))
     }
 
     pub(super) fn is_coarse(&self) -> bool {

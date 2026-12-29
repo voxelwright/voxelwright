@@ -584,13 +584,19 @@ fn hung_keyed(house: &House, corner: [i32; 2], foot: i32, turn_urad: i32, key: u
     out
 }
 
+/// Whether a column whose cell is `s_m` wide may have something of a house that reaches so far.
+/// (The last cell of a moulding has its middle past the end of it. Where three buildings' boxes meet, those that stood in
+/// none by their middles were left out, and a cornice had a notch at every fourth step.)
+#[inline]
+fn reaches(r: [f32; 6], u: f32, w: f32, s_m: f32) -> bool {
+    let past = if s_m <= 0.21 { s_m * 0.75 } else { 0.0 };
+    u >= r[0] - past && u < r[3] + past && w >= r[2] - past && w < r[5] + past
+}
+
 #[inline]
 pub(super) fn house_column_presence(h: &House, u: f32, w: f32, s_m: f32) -> u8 {
     let r = h.reach();
-    // (The last cell of a moulding has its middle past the end of it. Where three buildings' boxes meet, those that stood in
-    // none by their middles were left out, and a cornice had a notch at every fourth step.)
-    let past = if s_m <= 0.21 { s_m * 0.75 } else { 0.0 };
-    if u < r[0] - past || u >= r[3] + past || w < r[2] - past || w >= r[5] + past {
+    if !reaches(r, u, w, s_m) {
         return 0;
     }
     let (a, o) = h.at(u, w);
@@ -1433,15 +1439,15 @@ impl HouseStore {
     pub(crate) fn column_presence(&mut self, id: u32, u: f32, w: f32, s_m: f32) -> (u8, Vec<(FittingKey, PlacedFitting)>) {
         let Some(idx) = self.idx_of(id) else { return (0, Vec::new()) };
         let Some(r) = self.reach(id) else { return (0, Vec::new()) };
-        if u < r[0] || u >= r[3] || w < r[2] || w >= r[5] {
+        if !reaches(r, u, w, s_m) {
             return (0, Vec::new());
         }
-        // Fast reject via cached actual reach without rebuilding an evicted house.
+        // Fast reject via cached actual reach without rebuilding an evicted house. (By the very rule of a house that was
+        // built for it: a cell of trim must not depend on what this core happens to hold.)
         let mslot = self.meta_slot_of(idx);
         if mslot != NONE_SLOT {
             if let Some(meta) = self.meta_slots[mslot as usize].meta.as_ref() {
-                let ar = meta.actual_reach;
-                if u < ar[0] || u >= ar[3] || w < ar[2] || w >= ar[5] {
+                if !reaches(meta.actual_reach, u, w, s_m) {
                     return (0, Vec::new());
                 }
             }

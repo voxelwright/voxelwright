@@ -12,6 +12,8 @@ export const MAGIC_BRDG = 0x47445242 // 'BRDG'
 export const NONE = -32768
 export const CANOPY = 8
 export const BUILT = 16
+/** Of a tile's flags: its samples were made from the generated buildings (`Pack::generated` in core/src/bay/pack.rs). */
+export const GENERATED = 2
 export const COARSE_MARGIN_PAD = 250 // 25 m seam pad when gathering houses for a coarse tile
 
 const POP16 = new Uint8Array(65536)
@@ -75,6 +77,13 @@ export function writeBay1Coarse(tile) {
   for (let i = 0; i < topN; i++, off += 2) out.writeUInt16LE(tile.walls[i], off)
   if (tile.tail?.length) tile.tail.copy(out, off)
   return out
+}
+
+/** Marks a tile whose samples were made from generated buildings. Whether that changed it. */
+function tellGenerated(tile, made) {
+  if (!made || tile.flags & GENERATED) return false
+  tile.flags |= GENERATED
+  return true
 }
 
 /** Bilinear ground height in decimetres at world `(wx, wz)`, matching `Pack::ground`. */
@@ -340,6 +349,7 @@ export function processDirectCoarseTile({
     }
   }
 
+  tileChanged = tellGenerated(tile, housesBaked > 0) || tileChanged
   let outBytes = null
   let nextRec = rec
   if (tileChanged) {
@@ -541,6 +551,7 @@ export function coarsenL2TileFromL1({
     }
   }
 
+  tileChanged = tellGenerated(tile, [...l1Cache.values()].some((src) => src.flags & GENERATED)) || tileChanged
   let outBytes = null
   let nextRec = rec
   if (tileChanged) {

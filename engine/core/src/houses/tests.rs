@@ -3822,6 +3822,36 @@ fn turned_sites() -> Vec<Site> {
     sites
 }
 
+/// What stands over a column must not depend on what this core has built before: a page and a server ask in different orders,
+/// and a cell of a cornice whose middle is past its end was there for the one that asked first only (#2844).
+#[test]
+fn a_column_is_the_same_whether_the_house_was_asked_for_before() {
+    let sites = turned_sites();
+    let mut past = 0;
+    for (i, site) in sites.iter().enumerate() {
+        let id = crate::landmarks::HOUSES + i as u32;
+        let h = make(site);
+        let r = h.reach();
+        let mid = [(r[0] + r[3]) * 0.5, (r[2] + r[5]) * 0.5];
+        for s_m in [0.1f32, 0.2, 0.4] {
+            let out = s_m * 0.6;
+            for k in 0..40 {
+                let [u, w] = [0, 1].map(|a| r[[0, 2][a]] + (r[[3, 5][a]] - r[[0, 2][a]]) * (k as f32 + 0.5) / 40.0);
+                for (u, w) in [(r[0] - out, w), (r[3] + out, w), (u, r[2] - out), (u, r[5] + out), (u, mid[1])] {
+                    let want = store::house_column_presence(&h, u, w, s_m);
+                    let mut store = store::HouseStore::default();
+                    store.raise(std::slice::from_ref(site), None);
+                    let first = crate::landmarks::HOUSES;
+                    assert_eq!(store.column_presence(first, u, w, s_m).0, want, "house {id} asked first at {u},{w} of {s_m}");
+                    assert_eq!(store.column_presence(first, u, w, s_m).0, want, "house {id} asked again at {u},{w} of {s_m}");
+                    past += u32::from(want != 0 && (u < r[0] || u >= r[3] || w < r[2] || w >= r[5]));
+                }
+            }
+        }
+    }
+    assert!(past > 20, "{past} columns past the end of a house");
+}
+
 /// The page draws the head of a wall, and a machine, where a look meets a cell of one (#2840): in cells of 20 to 80 cm there must be
 /// one everywhere along it, up to its top, and none that stands further out of it than the page looks.
 #[test]

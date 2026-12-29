@@ -13,15 +13,17 @@
 //   4. Where two generated houses share a coarse cell, the one covering more of the cell wins.
 //   5. Authored landmark, tree canopy, and ground cells stay untouched; unreplaced surveyed built cells become open
 //      ground; untouched tiles stay byte-identical and unwritten.
-//   6. A second run (including 1-worker vs 2-worker) produces byte-identical `coarse.json` and `.bay` files.
+//   6. A baked tile says that its samples were made from the generated buildings (#2844).
+//   7. A hall longer than its key can tell (204.7 m) stands to its end, in the next tile too (#2844).
+//   8. A second run (including 1-worker vs 2-worker) produces byte-identical `coarse.json` and `.bay` files.
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { BUILT, CANOPY, MAGIC_BAY1, NONE, readBay1Coarse, writeBay1Coarse } from '../sf/far/coarse-tile.mjs'
+import { BUILT, CANOPY, GENERATED, MAGIC_BAY1, NONE, readBay1Coarse, writeBay1Coarse } from '../sf/far/coarse-tile.mjs'
 import { bakeCoarseTiles } from '../sf/far/coarse.mjs'
-import { extractHouseCoarse } from '../sf/far/houses-tile.mjs'
+import { extractHouseCoarse, parseHousePack } from '../sf/far/houses-tile.mjs'
 import { HOUSE_BYTES, encodeHouses, give, openCore } from '../sf/houses.mjs'
 import { placeRulesBin } from '../sf/place-rules.mjs'
 
@@ -81,61 +83,60 @@ function cellAt(tile, wx, wz) {
   return { k, top: tile.top[k], cls: tile.cls[k], tint: tile.tint[k], wall: tile.walls[k] }
 }
 
-/** Appends an `HSV1` rectangular glass curtain-wall tower form onto a binary `HSE1` pack for house index `houseIdx`. */
-function withGlassTowerForm(hseBuf, houseIdx, { widthDm, depthDm, topDm, glassCi, frameCi, storeys = 18 }) {
+/** Appends rectangular glass curtain-wall towers (`HSV1`) to a binary `HSE1` pack, each for a house by its index. */
+function withGlassForms(hseBuf, forms) {
   const hse = Buffer.from(hseBuf)
-  // Set `style = GlassCurtain (9)` and `floors = 0` on the target house record so HSV1 drives the glass tower.
-  const recAt = 8 + houseIdx * HOUSE_BYTES
-  hse[recAt + 28] = 9
-  hse[recAt + 29] = 0
-  const wQ = widthDm * 4
-  const dQ = depthDm * 4
-  // Clockwise / positive-signed-area outer loop in (a, o) quarter cells: (0,0) -> (wQ,0) -> (wQ,dQ) -> (0,dQ).
-  const corners = [
-    [0, 0],
-    [wQ, 0],
-    [wQ, dQ],
-    [0, dQ],
-  ]
-  const formParts = []
   const hdr = Buffer.alloc(8)
   hdr.write('HSV1', 0, 'latin1')
-  hdr.writeUInt32LE(1, 4)
-  formParts.push(hdr)
+  hdr.writeUInt32LE(forms.length, 4)
+  const parts = [hdr]
+  for (const { houseIdx, widthDm, depthDm, topDm, glassCi, frameCi, storeys } of forms) {
+    // Set `style = GlassCurtain (9)` and `floors = 0` on the target house record so HSV1 drives the glass tower.
+    const recAt = 8 + houseIdx * HOUSE_BYTES
+    hse[recAt + 28] = 9
+    hse[recAt + 29] = 0
+    const wQ = widthDm * 4
+    const dQ = depthDm * 4
+    // Clockwise / positive-signed-area outer loop in (a, o) quarter cells: (0,0) -> (wQ,0) -> (wQ,dQ) -> (0,dQ).
+    const corners = [
+      [0, 0],
+      [wQ, 0],
+      [wQ, dQ],
+      [0, dQ],
+    ]
+    const fHead = Buffer.alloc(18)
+    fHead.writeUInt32LE(houseIdx, 0)
+    fHead.writeUInt16LE(storeys, 4)
+    fHead.writeUInt16LE(380, 6) // storey cm
+    fHead.writeUInt16LE(500, 8) // street storey cm
+    fHead.writeUInt16LE(300, 10) // bay cm
+    fHead.writeUInt8(glassCi, 12)
+    fHead.writeUInt8(frameCi, 13)
+    fHead.writeUInt8(frameCi, 14)
+    fHead.writeUInt8(0, 15) // variant
+    fHead.writeUInt8(1, 16) // rings
+    fHead.writeUInt8(1, 17) // volumes
+    parts.push(fHead)
 
-  const fHead = Buffer.alloc(18)
-  fHead.writeUInt32LE(houseIdx, 0)
-  fHead.writeUInt16LE(storeys, 4)
-  fHead.writeUInt16LE(380, 6) // storey cm
-  fHead.writeUInt16LE(500, 8) // street storey cm
-  fHead.writeUInt16LE(300, 10) // bay cm
-  fHead.writeUInt8(glassCi, 12)
-  fHead.writeUInt8(frameCi, 13)
-  fHead.writeUInt8(frameCi, 14)
-  fHead.writeUInt8(0, 15) // variant
-  fHead.writeUInt8(1, 16) // rings
-  fHead.writeUInt8(1, 17) // volumes
-  formParts.push(fHead)
+    const ringBuf = Buffer.alloc(2 + corners.length * 8)
+    ringBuf.writeUInt8(1, 0) // 1 loop
+    ringBuf.writeUInt8(corners.length, 1)
+    for (let i = 0; i < corners.length; i++) {
+      const off = 2 + i * 8
+      ringBuf.writeInt16LE(corners[i][0], off)
+      ringBuf.writeInt16LE(corners[i][1], off + 2)
+      ringBuf.writeInt16LE(0, off + 4) // ground cm over foot
+      ringBuf.writeUInt16LE(0x8000, off + 6) // street edge, blind=0
+    }
+    parts.push(ringBuf)
 
-  const ringBuf = Buffer.alloc(2 + corners.length * 8)
-  ringBuf.writeUInt8(1, 0) // 1 loop
-  ringBuf.writeUInt8(corners.length, 1)
-  for (let i = 0; i < corners.length; i++) {
-    const off = 2 + i * 8
-    ringBuf.writeInt16LE(corners[i][0], off)
-    ringBuf.writeInt16LE(corners[i][1], off + 2)
-    ringBuf.writeInt16LE(0, off + 4) // ground cm over foot
-    ringBuf.writeUInt16LE(0x8000, off + 6) // street edge, blind=0
+    const volBuf = Buffer.alloc(4)
+    volBuf.writeUInt8(0, 0) // ring 0
+    volBuf.writeUInt8(0, 1) // usage 0 (rooms)
+    volBuf.writeInt16LE(topDm, 2)
+    parts.push(volBuf)
   }
-  formParts.push(ringBuf)
-
-  const volBuf = Buffer.alloc(4)
-  volBuf.writeUInt8(0, 0) // ring 0
-  volBuf.writeUInt8(0, 1) // usage 0 (rooms)
-  volBuf.writeInt16LE(topDm, 2)
-  formParts.push(volBuf)
-
-  return Buffer.concat([hse, ...formParts])
+  return Buffer.concat([hse, ...parts])
 }
 
 /** Loads one coarse BAY1 buffer into a fresh `core.wasm` (no houses, no fine tiles) to query `What::Mass` directly. */
@@ -179,9 +180,17 @@ try {
       id: 'overlap-minor', replaces: [3156, 1000, 3320, 1200], corner: [3156, 1000], toward: [3320, 1000], depth: 200,
       style: 'BrickCommercial', floors: 3, streets: ['front', 'left', 'right', 'back'], trade: 'cafe', seed: 404, scheme: 1, wallCi: 34, foot: 20, ground,
     },
+    {
+      // Covers [5360..5600, 7400..10400]: 300 m long, its last 40 m in L1 0_1.
+      id: 'long-hall', replaces: [5360, 7400, 5600, 10400], corner: [5600, 7400], toward: [5600, 10400], depth: 240,
+      style: 'BrickCommercial', floors: 3, streets: ['front', 'left', 'right', 'back'], trade: 'cafe', seed: 505, scheme: 1, wallCi: 34, foot: 20, ground,
+    },
   ]
   const rawHse = encodeHouses(baseRecords, wasmPath)
-  const hseBuf = withGlassTowerForm(rawHse, 1, { widthDm: 360, depthDm: 360, topDm: 720, glassCi: GLASS_CI, frameCi: 12, storeys: 18 })
+  const hseBuf = withGlassForms(rawHse, [
+    { houseIdx: 1, widthDm: 360, depthDm: 360, topDm: 720, glassCi: GLASS_CI, frameCi: 12, storeys: 18 },
+    { houseIdx: 4, widthDm: 3000, depthDm: 240, topDm: 160, glassCi: GLASS_CI, frameCi: 12, storeys: 4 },
+  ])
   const hsePath = join(root, 'houses.hse')
   writeFileSync(hsePath, hseBuf)
 
@@ -218,6 +227,8 @@ try {
   const l1Tile1 = makeSyntheticCoarseTile({ x0: 10000, z0: 0, size: 10000, gstep: 20, tstep: 20, margin: 80, groundY: 20 })
   paintRect(l1Tile1, 11000, 1000, 11400, 1400, { top: 240, cls: YARD | BUILT, tint: 4, wall: OLD_RED_WALL })
 
+  const l1Below = makeSyntheticCoarseTile({ x0: 0, z0: 10000, size: 10000, gstep: 20, tstep: 20, margin: 80, groundY: 20 })
+
   const l2Tile0 = makeSyntheticCoarseTile({ x0: 0, z0: 0, size: 40000, gstep: 160, tstep: 160, margin: 320, groundY: 20 })
   paintRect(l2Tile0, 960, 960, 1280, 1280, { top: 220, cls: YARD | BUILT, tint: 2, wall: OLD_UGLY_WALL })
   paintRect(l2Tile0, 1920, 1920, 2400, 2400, { top: 500, cls: YARD | BUILT, tint: 2, wall: OLD_UGLY_WALL })
@@ -233,13 +244,14 @@ try {
   }
   const t1_0 = writeTile('tiles/1/0_0.bay', l1Tile0)
   const t1_1 = writeTile('tiles/1/1_0.bay', l1Tile1)
+  const t1_2 = writeTile('tiles/1/0_1.bay', l1Below)
   const t2_0 = writeTile('tiles/2/0_0.bay', l2Tile0)
 
   const manifest = {
     version: 1,
     frame: '10n4250',
     levels: [
-      { level: 1, size: 10000, gstep: 20, tiles: { '0_0': { path: t1_0.path, bytes: t1_0.bytes, sha256: t1_0.sha256 }, '1_0': { path: t1_1.path, bytes: t1_1.bytes, sha256: t1_1.sha256 } }, sea: [] },
+      { level: 1, size: 10000, gstep: 20, tiles: { '0_0': { path: t1_0.path, bytes: t1_0.bytes, sha256: t1_0.sha256 }, '1_0': { path: t1_1.path, bytes: t1_1.bytes, sha256: t1_1.sha256 }, '0_1': { path: t1_2.path, bytes: t1_2.bytes, sha256: t1_2.sha256 } }, sea: [] },
       { level: 2, size: 40000, gstep: 160, tiles: { '0_0': { path: t2_0.path, bytes: t2_0.bytes, sha256: t2_0.sha256 } }, sea: [] },
     ],
     names: {},
@@ -326,6 +338,14 @@ try {
     'baked L1 unreplaced surveyed built cell becomes open ground')
   check(after.l2Matches,
     'baked L2 (16 m) coarsens glass tower, preserves landmark, and clears unreplaced built block')
+
+  check([l1OutBytes, l2OutBytes].every((b) => readBay1Coarse(b).flags & GENERATED) && !(readBay1Coarse(t1_1.raw).flags & GENERATED),
+    'baked tiles say that their samples were made from the generated buildings')
+  const { boxes, spans } = parseHousePack(hseBuf), hall = baseRecords.length - 1
+  check([boxes, spans].every((b) => Math.abs(b[hall * 4 + 3] - 10400) <= 1), `a hall 300 m long is told to its end (box to ${boxes[hall * 4 + 3]}, ground to ${spans[hall * 4 + 3]})`)
+  const belowOut = join(out1, 'tiles/1/0_1.bay')
+  const cHall = existsSync(belowOut) ? cellAt(readBay1Coarse(readFileSync(belowOut)), 5480, 10210) : null
+  check(cHall && (cHall.cls & BUILT) !== 0, 'baked L1 of the tile that only the end of the long hall is in has it')
 
   // Untouched tile L1 1_0 must NOT be written into `out1` and must keep its exact release record.
   const untouchedRec = run1.listing.levels.find((l) => l.level === 1).tiles['1_0']

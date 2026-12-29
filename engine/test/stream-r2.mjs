@@ -330,6 +330,54 @@ await check('3. SurveyScheduler runs 0 synchronous Wasm calls inside live rAF an
   sched.dispose()
 })
 
+await check('3b. A survey that comes between two stages is drawn in every field, with the eye at rest', () => {
+  const queue = []
+  const sched = createSurveyScheduler((fn) => { queue.push(fn); return queue.length }, () => {})
+  const memory = new WebAssembly.Memory({ initial: 16 })
+  let epoch = 1, finish = 0, profile = new Uint8Array(16)
+  const seen = { road: 0, wall: 0, far: 0 }, asked = { road: 0, wall: 0, far: 0 }
+  const field = (name, words) => () => {
+    asked[name]++
+    new Float32Array(memory.buffer, 4096, words).fill(epoch).fill(0, words - 1)
+    return 4096
+  }
+  const core = {
+    memory,
+    bay_road_epoch: () => epoch,
+    bay_marks_room: () => 64,
+    bay_road_finish: () => { finish++; epoch++; return 1 },
+    bay_road_field: field('road', ROAD_WORDS + 1), bay_road_field_words: () => ROAD_WORDS + 1,
+    bay_wall_field: field('wall', 64), bay_wall_field_words: () => 64,
+    bay_far_wall_field: field('far', 64), bay_far_wall_field_words: () => 64,
+  }
+  const march = {
+    roadField(knots) { seen.road = knots[0] },
+    wallField(planes) { seen.wall = planes[0] },
+    farWallField(planes) { seen.far = planes[0] },
+  }
+  let now = 0
+  const frame = (x = 0, sync = false) => { sched.frame(core, march, () => profile, x, 0, now += 16, true, sync); sched.kickAfterSubmit() }
+  frame(0, true)
+  // Whichever stage it comes after: each field ends as the last survey has it.
+  for (let after = 1; after <= 3; after++) {
+    epoch++
+    frame()
+    for (let i = 0; i < after; i++) queue.shift()?.()
+    epoch++
+    queue.shift()?.() // (The next stage, before a frame has seen it.)
+    for (let i = 0; i < 20; i++) { frame(); queue.shift()?.() }
+    assert.deepEqual(seen, { road: epoch, wall: epoch, far: epoch }, `the survey came after stage ${after}`)
+  }
+  // A finish is the road's alone: the walls are not made again for it.
+  const before = { ...asked }, finishes = finish
+  profile = new Uint8Array(32)
+  for (let i = 1; i <= 20; i++) { frame(110); queue.shift()?.() }
+  assert.equal(finish, finishes + 1)
+  assert.ok(asked.road > before.road, 'the road is made again')
+  assert.deepEqual([asked.wall, asked.far], [before.wall, before.far], 'the walls are not')
+  sched.dispose()
+})
+
 // ── 4. Coalesced ring-buffered SectorUploadRing ──────────────────────────────────────────────────
 await check('4. SectorUploadRing coalesces copyBufferToBuffer in 3-buffer ring', () => {
   const { device, writes, submits, restore } = createRingMockDevice()

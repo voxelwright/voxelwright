@@ -466,7 +466,7 @@ async function bakeWholeCity({
   const tileHouses = new Map(allTiles.map((tk) => [tk, []]))
   for (let i = 0; i < pack.count; i++) {
     if (!pack.valid[i]) continue
-    const b0 = pack.boxes[i * 4], b1 = pack.boxes[i * 4 + 1], b2 = pack.boxes[i * 4 + 2], b3 = pack.boxes[i * 4 + 3]
+    const [b0, b1, b2, b3] = pack.spans.subarray(i * 4, i * 4 + 4)
     const tx0 = Math.floor((b0 - TILE_MARGIN) / SIZE)
     const tx1 = Math.floor((b2 + TILE_MARGIN) / SIZE)
     const tz0 = Math.floor((b1 - TILE_MARGIN) / SIZE)

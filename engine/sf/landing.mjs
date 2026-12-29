@@ -109,7 +109,7 @@ export function putLandingFile(dest, path, body, { brCache = null, quality = 11 
   writeFileSync(to, body)
 }
 
-/** How far past its survey box (cells) a generated building's cornices, stairs and shadow are still its own. */
+/** How far past its ground (cells) a generated building's cornices, stairs and shadow are still its own. */
 const HOUSE_REACH = 100
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
 /**
@@ -120,7 +120,7 @@ const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
 export function rulesSeen(rules, city, sees) {
   const pack = parseHousePack(city), kept = []
   for (let i = 0; i < pack.count; i++) {
-    const [x0, z0, x1, z1] = pack.boxes.subarray(i * 4, i * 4 + 4)
+    const [x0, z0, x1, z1] = pack.spans.subarray(i * 4, i * 4 + 4)
     if (sees([x0 - HOUSE_REACH, z0 - HOUSE_REACH, x1 + HOUSE_REACH, z1 + HOUSE_REACH])) kept.push(i)
   }
   if (!kept.length) throw new Error('the first view sees none of the generated buildings')

@@ -2627,6 +2627,7 @@ pub(super) fn owned_column_with_heroes(
         Some(TreeWhat::Palm(palm)) => OwnedWhat::Palm(palm),
         None => OwnedWhat::Open,
     };
+    let house = p.house_mass(x, z, size, g);
     let what = match p.open_facade(packs, x, z, size) {
         Some((bi, probe)) if probe.inside => {
             let roof = p.roof_column(bi, &probe, x, z, size, g, tint);
@@ -2646,7 +2647,7 @@ pub(super) fn owned_column_with_heroes(
                 None => vegetation(foliage),
             }
         }
-        _ if class & BUILT != 0 => match p.mass(x, z, g, tint) {
+        _ if house.is_some() || class & BUILT != 0 => match house.or_else(|| p.mass(x, z, g, tint)) {
             Some((roof, tint, wall)) => OwnedWhat::Mass(roof, tint, wall),
             None => OwnedWhat::Open,
         },
@@ -3857,6 +3858,7 @@ pub(super) fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32,
         Some(TreeWhat::Palm(palm)) => What::Palm(palm),
         None => What::Open,
     };
+    let house = p.house_mass(x, z, size, g);
     let what = match facade {
         Some((bi, probe)) if probe.inside => {
             let b = &p.buildings[bi];
@@ -3877,7 +3879,7 @@ pub(super) fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32,
                 None => vegetation(foliage),
             }
         }
-        _ if class & BUILT != 0 => match p.mass(x, z, g, tint) {
+        _ if house.is_some() || class & BUILT != 0 => match house.or_else(|| p.mass(x, z, g, tint)) {
             Some((roof, tint, wall)) => What::Mass(roof, tint, wall),
             None => What::Open,
         },

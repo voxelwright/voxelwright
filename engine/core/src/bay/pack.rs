@@ -1033,6 +1033,8 @@ pub(super) struct Pack {
     pub(super) under_leaf_road: Vec<u8>,
     /// In a coarse pack: the wall's kind (its material and colour) of what stands over each sample.
     pub(super) walls: Vec<u16>,
+    /// Whether a coarse pack's samples were made from the generated buildings themselves (sf/far/coarse.mjs).
+    pub(super) generated: bool,
     pub(super) buildings: Vec<Building>,
     /// Corners: x, z, and what the side from this corner on looks at (1 open air, 2 the street; 4 ends a ring).
     pub(super) verts: Vec<[i32; 3]>,
@@ -1963,7 +1965,7 @@ pub(super) fn write_bayc(p: &Pack, out: &mut Vec<u8>) {
         p.ground.len() as u32,
         p.top.len() as u32,
         p.under_leaf_road.len() as u32,
-        p.walls.len() as u32,
+        p.walls.len() as u32 | (u32::from(p.generated) << 31),
         p.buildings.len() as u32,
         p.verts.len() as u32,
         p.trunks.len() as u32,
@@ -1979,7 +1981,7 @@ pub(super) fn write_bayc(p: &Pack, out: &mut Vec<u8>) {
         stored_lows as u32,
         p.roofs.len() as u32,
         p.roof_boxes.len() as u32,
-        0,
+        0, // The length of what follows the tile (`walk_cache::EXTENT`).
     ];
     for w in head {
         push_u32(out, w);
@@ -2144,7 +2146,7 @@ pub(super) fn read_bayc(b: &[u8]) -> Option<Pack> {
     let n_ground = h[12] as usize;
     let n_samples = h[13] as usize;
     let n_under_leaf = h[14] as usize;
-    let n_walls = h[15] as usize;
+    let n_walls = (h[15] & !(1 << 31)) as usize;
     let n_buildings = h[16] as usize;
     let n_verts = h[17] as usize;
     let n_trunks = h[18] as usize;
@@ -2197,6 +2199,7 @@ pub(super) fn read_bayc(b: &[u8]) -> Option<Pack> {
     pack.tz0 = tz0;
     pack.pw = pw;
     pack.bw = bw;
+    pack.generated = h[15] >> 31 != 0;
 
     refill(&mut pack.restored_sidewalk, take(n_restored.checked_mul(8)?)?
         .as_chunks::<8>().0.iter()
@@ -2641,7 +2644,7 @@ pub(super) fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
             *slot = len;
         }
     }
-    let mut p = Pack { cooked: false, gstep: head[4], gw: head[5], gx0: head[6], gz0: head[7], ground, tstep: head[8], tw: tw as i32, tx0: head[10], tz0: head[11], top, class, tint, under_leaf_road, walls, buildings, verts, edge_len, segments: Vec::new(), trunks, near: PatchIndex::default(), stems: PatchIndex::default(), fixtures, fixtures_near: PatchIndex::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), walk_grade: Vec::new(), walk_back: Default::default(), landings: Default::default(), returns: Default::default(), lot_edits: Default::default(), pw: 0, lows: Vec::new(), highs: Vec::new(), form_caps: Vec::new(), lowest_floor: None, coarse_roofs: Default::default(), bw: 0, roofs: Vec::new(), roof_boxes: Vec::new() };
+    let mut p = Pack { cooked: false, gstep: head[4], gw: head[5], gx0: head[6], gz0: head[7], ground, tstep: head[8], tw: tw as i32, tx0: head[10], tz0: head[11], top, class, tint, under_leaf_road, walls, generated: head[15] & 2 != 0, buildings, verts, edge_len, segments: Vec::new(), trunks, near: PatchIndex::default(), stems: PatchIndex::default(), fixtures, fixtures_near: PatchIndex::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), walk_grade: Vec::new(), walk_back: Default::default(), landings: Default::default(), returns: Default::default(), lot_edits: Default::default(), pw: 0, lows: Vec::new(), highs: Vec::new(), form_caps: Vec::new(), lowest_floor: None, coarse_roofs: Default::default(), bw: 0, roofs: Vec::new(), roof_boxes: Vec::new() };
     p.read_segments(tail)?;
     clean_ground(&mut p);
     // Only run load-time street mound repair when a valid `bridges.bin` survey is installed in this core (#1115).

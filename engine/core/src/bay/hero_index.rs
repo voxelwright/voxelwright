@@ -30,11 +30,10 @@ const MAX_BUCKETS: usize = 1 << 20;
 const TEMP_CHUNK_LEN: usize = 256;
 
 /// Stack-scoped view combining `BayState::heroes` (authored landmarks) with implicit whole houses
-/// materialized on demand into pinned heap chunks for `collect_in_box` callers.
+/// materialized on demand into pinned heap chunks for `collect_in_box` callers. The landmarks come first, whichever
+/// of the two was loaded first: where they meet, the first answers, and a page and a server must have the same city (#2844).
 pub(super) struct HeroCatalog<'a> {
     authored: &'a [Hero],
-    /// Position in `authored` where implicit whole houses are inserted in logical hero order.
-    split: usize,
     /// Number of implicit whole houses sourced directly from `landmarks` (`0` when houses live in `authored`).
     implicit_houses: usize,
     /// Pinned 256-slot chunks holding materialized house `Hero`s for the lifetime of one `with_hero_index` call.
@@ -44,10 +43,9 @@ pub(super) struct HeroCatalog<'a> {
 
 impl<'a> HeroCatalog<'a> {
     #[inline]
-    pub(super) fn new(authored: &'a [Hero], split: usize, implicit_houses: usize) -> Self {
+    pub(super) fn new(authored: &'a [Hero], implicit_houses: usize) -> Self {
         Self {
             authored,
-            split: split.min(authored.len()),
             implicit_houses,
             chunks: RefCell::new(Vec::new()),
             temp_len: Cell::new(0),
@@ -56,7 +54,7 @@ impl<'a> HeroCatalog<'a> {
 
     #[cfg(test)]
     pub(super) fn from_slice(heroes: &'a [Hero]) -> Self {
-        Self::new(heroes, heroes.len(), 0)
+        Self::new(heroes, 0)
     }
 
     #[inline]
@@ -76,62 +74,51 @@ impl<'a> HeroCatalog<'a> {
 
     #[inline]
     fn for_each_fast_aabb(&self, mut f: impl FnMut(usize, [i32; 4])) {
-        for (i, h) in self.authored[..self.split].iter().enumerate() {
+        for (i, h) in self.authored.iter().enumerate() {
             f(i, [h.low[0], h.low[1], h.high[0], h.high[1]]);
         }
         if self.implicit_houses > 0 {
-            let split = self.split;
+            let first = self.authored.len();
             landmarks::for_each_house_fast_aabb_in_order(|rel, aabb| {
-                f(split + rel, aabb);
+                f(first + rel, aabb);
             });
-        }
-        let shift = self.implicit_houses;
-        for (ai, h) in self.authored[self.split..].iter().enumerate() {
-            f(self.split + shift + ai, [h.low[0], h.low[1], h.high[0], h.high[1]]);
         }
     }
 
     #[inline]
     fn house_sort_of(&self, logical_idx: usize) -> Option<u32> {
-        if logical_idx < self.split {
-            let sort = self.authored[logical_idx].sort;
-            return (sort >= landmarks::HOUSES).then_some(sort);
+        if let Some(h) = self.authored.get(logical_idx) {
+            return (h.sort >= landmarks::HOUSES).then_some(h.sort);
         }
-        let rel = logical_idx - self.split;
-        if rel < self.implicit_houses {
-            return landmarks::house_ordered_id(rel);
-        }
-        let sort = self.authored.get(logical_idx - self.implicit_houses)?.sort;
-        (sort >= landmarks::HOUSES).then_some(sort)
+        let rel = logical_idx - self.authored.len();
+        (rel < self.implicit_houses).then(|| landmarks::house_ordered_id(rel)).flatten()
     }
 
     #[inline]
     fn exact_hero_in_box(&self, logical_idx: usize, x0: i32, z0: i32, x1: i32, z1: i32) -> Option<Hero> {
-        if logical_idx < self.split {
-            let h = self.authored.get(logical_idx)?;
+        if let Some(h) = self.authored.get(logical_idx) {
             return (x1 >= h.low[0] && z1 >= h.low[1] && x0 <= h.high[0] && z0 <= h.high[1]).then_some(*h);
         }
-        let rel = logical_idx - self.split;
-        if rel < self.implicit_houses {
-            let (sort, at, along, low, high) = landmarks::house_hero_in_box_by_order(rel, x0, z0, x1, z1)?;
-            return Some(Hero { sort, at, along, low, high });
+        let rel = logical_idx - self.authored.len();
+        if rel >= self.implicit_houses {
+            return None;
         }
-        let h = self.authored.get(logical_idx - self.implicit_houses)?;
-        (x1 >= h.low[0] && z1 >= h.low[1] && x0 <= h.high[0] && z0 <= h.high[1]).then_some(*h)
+        let (sort, at, along, low, high) = landmarks::house_hero_in_box_by_order(rel, x0, z0, x1, z1)?;
+        Some(Hero { sort, at, along, low, high })
     }
 
     #[cfg(test)]
     #[inline]
     fn exact_hero(&self, logical_idx: usize) -> Option<Hero> {
-        if logical_idx < self.split {
-            return self.authored.get(logical_idx).copied();
+        if let Some(h) = self.authored.get(logical_idx) {
+            return Some(*h);
         }
-        let rel = logical_idx - self.split;
-        if rel < self.implicit_houses {
-            let (sort, at, along, low, high) = landmarks::house_exact_hero_by_order(rel)?;
-            return Some(Hero { sort, at, along, low, high });
+        let rel = logical_idx - self.authored.len();
+        if rel >= self.implicit_houses {
+            return None;
         }
-        self.authored.get(logical_idx - self.implicit_houses).copied()
+        let (sort, at, along, low, high) = landmarks::house_exact_hero_by_order(rel)?;
+        Some(Hero { sort, at, along, low, high })
     }
 
     #[inline]
@@ -160,14 +147,7 @@ impl<'a> HeroCatalog<'a> {
 
     #[inline]
     fn materialize_index(&self, logical_idx: usize, hero: Hero) -> u32 {
-        if logical_idx < self.split {
-            return logical_idx as u32;
-        }
-        let rel = logical_idx - self.split;
-        if rel < self.implicit_houses {
-            return self.push_temp(hero) as u32;
-        }
-        (logical_idx - self.implicit_houses) as u32
+        if logical_idx < self.authored.len() { logical_idx as u32 } else { self.push_temp(hero) as u32 }
     }
 
     #[inline]
@@ -828,8 +808,7 @@ pub(super) fn with_hero_index<R>(f: impl FnOnce(&HeroCatalog<'_>, &HeroIndex) ->
         } else {
             0
         };
-        let split = st.houses_at_hero_pos.get();
-        let catalog = HeroCatalog::new(&heroes, split, implicit);
+        let catalog = HeroCatalog::new(&heroes, implicit);
         let epoch = st.hero_epoch.get();
         {
             let mut idx = st.hero_index.borrow_mut();
@@ -850,8 +829,7 @@ pub(super) fn all_heroes_snapshot() -> Vec<Hero> {
         } else {
             0
         };
-        let split = st.houses_at_hero_pos.get();
-        let catalog = HeroCatalog::new(&heroes, split, implicit);
+        let catalog = HeroCatalog::new(&heroes, implicit);
         (0..catalog.logical_len())
             .filter_map(|i| catalog.exact_hero(i))
             .collect()

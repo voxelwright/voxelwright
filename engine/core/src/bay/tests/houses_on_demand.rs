@@ -450,6 +450,44 @@ fn spatial_hero_index_preserves_exact_overlap_order() {
     crate::fittings::clear();
 }
 
+/// Where a landmark and a house meet, the first of them answers. A page may have the landmarks before the houses and a
+/// server or a worker after them: it must be the same city (#2844).
+#[test]
+fn a_landmark_and_a_house_answer_alike_whichever_was_loaded_first() {
+    let sites: Vec<Site> = (0..4i32).map(|i| {
+        let mut s = Site::level([(960 + i * 20) * 10, (960 + i * 20) * 10], 0, 120);
+        s.key = 100 - i as u64;
+        s
+    }).collect();
+    let rules = encode_city_rules(&sites);
+    let ask = |landmark_first: bool| {
+        reset();
+        crate::fittings::clear();
+        let landmark = || {
+            assert_eq!(landmarks::load(&landmarks::a_bridge(37).encode_lnd1()), 1);
+            assert_eq!(hero(37, 1000, 1000, 120, 0), 1);
+        };
+        if landmark_first {
+            landmark();
+        }
+        STATE.with(|s| s.room.borrow_mut().clone_from(&rules));
+        assert_eq!(load_rules(), 0);
+        if !landmark_first {
+            landmark();
+        }
+        let mut told = Vec::new();
+        for (x, z) in (880..1260).step_by(7).flat_map(|z| (880..1260).step_by(7).map(move |x| (x, z))) {
+            told.push(heroes_at(x, z, 1).0.map(|o| o.map(|(h, ..)| h.sort)));
+        }
+        told
+    };
+    let (first, last) = (ask(true), ask(false));
+    assert!(first.iter().filter(|t| matches!(t, [Some(37), Some(house)] if *house >= landmarks::HOUSES)).count() > 20, "they must meet");
+    assert_eq!(first, last);
+    reset();
+    crate::fittings::clear();
+}
+
 /// Promise 5: Records past 65,536 decode, register, query, and build cleanly (including `HSV1` form at index > 65,536).
 #[test]
 fn record_past_65536_decodes_registers_and_builds() {
