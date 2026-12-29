@@ -132,7 +132,7 @@ impl Bodies {
         for _ in 0..PLACES_A_STEP {
             let Some([x, z]) = self.rooms_built.pop_first() else { break };
             let [x, z] = [x, z].map(|v| v * SIDE as i32);
-            crate::bay::ensure_house_fittings_in(x, z, x + SIDE as i32 - 1, z + SIDE as i32 - 1);
+            crate::bay::ensure_house_fittings_in(x, z, x + (SIDE as i32 - 1), z + (SIDE as i32 - 1));
         }
         let Some(rev) = self.fittings_changed() else { return };
         let (since, old) = self.fitting_check;

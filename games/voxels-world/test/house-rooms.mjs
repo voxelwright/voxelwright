@@ -123,7 +123,13 @@ test('a room that everything round it was arranged for stays at its pin, through
   const at = (pinned) => { const c = city(); writeWorldEdit(c, half); return fitWalkInFootprint(place(18, { pinned }), landOf(c)) }
   assert.equal(at(true)?.doorX, 18)
   assert.ok(at(true).depthM > 8 && at(true).heightM > 3.4)
-  assert.ok(!at(false) || at(false).compact || at(false).depthM < 8 || at(false).doorX !== 18, 'any other shop leaves that floor alone')
+  // Any other shop ends before that floor, to the cell.
+  const c = city()
+  writeWorldEdit(c, half)
+  const fit = fitWalkInFootprint(place(18), landOf(c)), before = block(c, 104, 256, 260, 396, y, y + 3)
+  assert.ok(fit && !fit.compact && fit.doorX === 18 && fit.depthM > 5 && fit.depthM <= 6, `${fit?.depthM} m deep`)
+  open(c, fit)
+  assert.deepEqual(block(c, 104, 256, 260, 396, y, y + 3), before)
 })
 
 test('a shopfront at an angle to the party wall cuts nothing next door', () => {
@@ -137,6 +143,11 @@ test('a shopfront at an angle to the party wall cuts nothing next door', () => {
 
 test('a front across a narrow alley keeps its wall', () => {
   // The clearing before a front reaches 1.2 m out, and a garage's 1.4 m.
+  const FAR = house([182, 411, 410, 620], 'at an angle', { corner: [182, 411], toward: [282, 511], depth: 128 }), across = city(Buffer.concat([placeRulesBin(), encodeHouses([house(WEST, 'west'), FAR])]))
+  const back = fitWalkInFootprint(place(18, { z: 39.86, nz: 1 }), landOf(across)), corner = block(across, 90, 420, 400, 600), at = houseLotsNear(across, 182, 411, 40)
+  assert.ok(at(182, 414) >= 0 && at(182, 414) !== at(180, 300), 'its corner is just over the way')
+  if (back) open(across, back)
+  assert.deepEqual(block(across, 90, 420, 400, 600).filter((_, i) => corner[i] !== 0), corner.filter(Boolean), 'the corner of a house at an angle')
   for (const gap of [11, 13]) {
     const c = city(Buffer.concat([placeRulesBin(), encodeHouses([house(WEST, 'west'), house([100, 20, 260, 200 - gap], 'over the way')])]))
     const fit = fitWalkInFootprint(place(18), landOf(c)), before = block(c, 100, 260, 160, 200 - gap)
