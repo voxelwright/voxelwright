@@ -1053,6 +1053,16 @@ impl Ground {
         })
     }
 
+    /// Whether the page emptied a cell to build there out of boxes, as it builds a garage's bay, and not the solver or a
+    /// blast. None where nothing has touched the cell.
+    pub(super) fn cleared_to_build(&self, at: [i32; 3]) -> Option<bool> {
+        let key = at.map(|v| v.div_euclid(SIDE as i32));
+        let (found, blast) = self.eval_edits_at(at[0], at[1], at[2], key, false)?;
+        let Some((pos, kind)) = found else { return blast.then_some(false) };
+        let i = self.sector_edits[&key][pos] as usize;
+        Some(kind == 0 && matches!(self.edits[i], Edit::Boxes(_)) && self.edit_roles[i] != EditRole::Transient)
+    }
+
     /// Whether a shop's room put its own air, glass or wood here. What has broken since is looked through: splinters
     /// that came to lie in the hole of one shot made the next one there a hit on the house (#2504).
     pub(super) fn walk_in_fitting(&self, at: [i32; 3]) -> bool {

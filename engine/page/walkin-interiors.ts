@@ -33,6 +33,7 @@ import {
 } from './interior-modules.ts'
 import { isSupermarketCategory } from './interior-blueprint.ts'
 import { fitGuard, GROUND_TAKEN, groundState, shellGround, squareFront, stillRefused, type FitGuard, type GuardedLand, type Refusal } from './room-guard.ts'
+import { houseLotsNear, type HouseLots } from './whole-houses.ts'
 import type {
   ActiveShoppingTask,
   IndoorMapState,
@@ -106,7 +107,7 @@ export interface WalkInTaskBinding {
   shopping?: ActiveShoppingTask
 }
 
-interface WalkInLand extends InteriorLand, GuardedLand, Pick<NeighborhoodLand, 'memory' | 'bay_street_faces_local' | 'bay_street_face_count'> {
+interface WalkInLand extends InteriorLand, GuardedLand, Omit<HouseLots, 'memory'>, Pick<NeighborhoodLand, 'memory' | 'bay_street_faces_local' | 'bay_street_face_count'> {
   /** In the Bay, the unedited height of the roof (or the sidewalk outside), in cells. */
   feet_at?(x: number, z: number): number
 }
@@ -305,19 +306,31 @@ function fitFrontage(place: StorePlaceMeta, land: WalkInLand, neighbors: readonl
       return { dx, dz, limit: (dx * dx + dz * dz) / 2 - 0.25 * Math.hypot(dx, dz) }
     })
   const inLot = (x: number, z: number) => boundaries.every(b => (x - place.x) * b.dx + (z - place.z) * b.dz <= b.limit)
+  const lotAt = houseLotsNear(land, place.x * M, place.z * M, HOUSE_REACH), ceilingOver = ceilings(land)
+  const along = (recess: number, shift: number): WalkInPlacement | 'none' | null => {
+    const x = place.x - actualZ * shift, z = place.z + actualX * shift
+    const square = measureRoom(place, land, inLot, lotAt, ceilingOver, x, z, nx, nz, recess, guard)
+    if (square === 'taken' && !shift || guard?.unknown) return 'none'
+    if (square && square !== 'taken') return square
+    if (nx === actualX && nz === actualZ) return null
+    const angled = measureRoom(place, land, inLot, lotAt, ceilingOver, x, z, actualX, actualZ, recess, guard)
+    if (guard?.unknown) return 'none'
+    return angled === 'taken' ? null : angled
+  }
   for (const recess of [0, 1.2]) {
     for (const shift of [0, 0.6, -0.6, 1.8, -1.8, 3.6, -3.6]) {
       if (Math.abs(shift) > Math.max(0, halfFront)) continue
-      const x = place.x - actualZ * shift, z = place.z + actualX * shift
-      const square = measureRoom(place, land, inLot, x, z, nx, nz, recess, guard)
-      if (square === 'taken' && !shift) return null
-      if (guard?.unknown) return null
-      if (square && square !== 'taken') return square
-      if (nx !== actualX || nz !== actualZ) {
-        const angled = measureRoom(place, land, inLot, x, z, actualX, actualZ, recess, guard)
-        if (guard?.unknown) return null
-        if (angled && angled !== 'taken') return angled
-      }
+      const fit = along(recess, shift)
+      if (fit) return fit === 'none' ? null : fit
+    }
+  }
+  // A house made from rules takes no stall below, and stands to its party walls. A pin at such a wall or at a lot's corner
+  // gets a room further along the front, on its own side of the line it shares with the next shop.
+  const at = (inward: number) => lotAt(Math.round((place.x - nx * inward) * M), Math.round((place.z - nz * inward) * M))
+  if ([0, 1.5, 3, 6].some(inward => at(inward) >= 0)) {
+    for (const shift of [1.2, -1.2, 2.4, -2.4, 3, -3, 4.2, -4.2, 5, -5, 6, -6, 7.5, -7.5, 9, -9]) {
+      const fit = along(0, shift)
+      if (fit) return fit === 'none' ? null : fit
     }
   }
   // Some mapped businesses occupy an open stall or a building too small for the fitted floor
@@ -329,6 +342,8 @@ function fitFrontage(place: StorePlaceMeta, land: WalkInLand, neighbors: readonl
         for (const side of [0, -0.6, 0.6, -1.2, 1.2, -1.8, 1.8, -2.4, 2.4, -3.6, 3.6, -5, 5, -7, 7, -9, 9]) {
           for (const out of [0, 0.6, -0.6, 1.2, -1.2, 2.4, -2.4, 4, -4, 6, -6, 8, -8, 10, -10, 12, -12, 14, -14, 16, -16, 18, -18, 20, -20]) {
             const x = place.x + dx * out - dz * side, z = place.z + dz * out + dx * side
+            // (No stall in a house made from rules: its floor is hollow and reads as open ground.)
+            if (lotAt(Math.round((x - dx * depth / 2) * M), Math.round((z - dz * depth / 2) * M)) >= 0) continue
             const sx = Math.round((x + dx * 0.9) * M), sz = Math.round((z + dz * 0.9) * M)
             const ground = land.ground_at(sx, sz), floor = land.feet_at(sx, sz) - 1
             if (ground <= -30 || Math.abs(floor - ground) > 5 || isSolidWall(land, sx, floor + 12, sz)) continue
@@ -338,7 +353,7 @@ function fitFrontage(place: StorePlaceMeta, land: WalkInLand, neighbors: readonl
                 const px = x - dz * u - dx * v, pz = z + dx * u - dz * v
                 const cx = Math.round(px * M), cz = Math.round(pz * M)
                 const mat = land.top_at(cx, cz) & 15
-                if (!inLot(px, pz) || mat === 5 || mat === 6 || Math.abs(land.ground_at(cx, cz) - floor) > 9) safe = false
+                if (!inLot(px, pz) || mat === 5 || mat === 6 || Math.abs(land.ground_at(cx, cz) - floor) > 9 || lotAt(cx, cz) >= 0) safe = false
               }
             }
             if (!safe || !hasApproach(land, x, z, dx, dz, floor)) continue
@@ -360,6 +375,27 @@ function sidewalkFloor(land: WalkInLand, x: number, z: number, ground: number) {
   return floor >= ground && floor <= ground + 5 ? floor : ground
 }
 
+/**
+ * The lowest cell of the first ceiling over a column of a house, room high at least, or null. One fit asks of the same
+ * columns from many places along a front, so what was found is kept: from which height up, and where the solid begins.
+ */
+function ceilings(land: WalkInLand): (cx: number, floorY: number, cz: number) => number | null {
+  const known = new Map<number, readonly [from: number, solid: number]>()
+  return (cx, floorY, cz) => {
+    const from = floorY + 29, most = floorY + HOUSE_CEILING, key = (cx + 1_000_000) * 2_097_152 + (cz + 1_000_000), was = known.get(key)
+    // (Nothing solid is between the two. The second may be only as high as the last look went.)
+    const kept = was && was[0] <= from && from <= was[1]
+    let y = kept ? was[1] : from
+    while (y <= most && land.world_kind!(cx, y, cz) === 0) y++
+    if (!kept || y > was[1]) known.set(key, [kept ? was[0] : from, y])
+    return y <= most ? y : null
+  }
+}
+/** As high over the pavement as a street floor's ceiling is looked for (cells): the tallest shed's. */
+const HOUSE_CEILING = 120
+/** All of the ground a fit looks at round its pin (cells): 20 m out, 9 m along and the room itself. */
+const HOUSE_REACH = 280
+
 /** The columns a shop's room and its way in from the street take. */
 const walkInGround = (fit: WalkInPlacement) => shellGround(fit, ENTRY_CLEAR_CELLS + Math.round((fit.recessM ?? 0) * M))
 /** The same for a shopfront made of cells. */
@@ -367,7 +403,7 @@ const frontGround = (fit: WalkInPlacement) => shellGround(fit, FRONT_REACH)
 const groundOf = (fit: WalkInPlacement) => fit.front ? frontGround(fit) : walkInGround(fit)
 
 /** The largest room behind a front, null where there is none, or 'taken' where the front is a building's with its own rooms. */
-function measureRoom(place: StorePlaceMeta, land: WalkInLand, inLot: (x: number, z: number) => boolean, frontX: number, frontZ: number, nx: number, nz: number, recessM: number, guard: FitGuard | null): WalkInPlacement | 'taken' | null {
+function measureRoom(place: StorePlaceMeta, land: WalkInLand, inLot: (x: number, z: number) => boolean, lotAt: (x: number, z: number) => number, ceilingOver: ReturnType<typeof ceilings>, frontX: number, frontZ: number, nx: number, nz: number, recessM: number, guard: FitGuard | null): WalkInPlacement | 'taken' | null {
   const tx = -nz
   const tz = nx
 
@@ -377,8 +413,13 @@ function measureRoom(place: StorePlaceMeta, land: WalkInLand, inLot: (x: number,
   // feet_at reads the original roof polygon even inside a hollow building or an already carved neighbor.
   // The town supplies only voxel samples because its feet_at describes the ground on a lot.
   const roof = (cx: number, cz: number) => land.feet_at?.(cx, cz) ?? -Infinity
+  // A house made whole from rules is hollow and `feet_at` answers its lot's ground: it covers what is under its own first
+  // ceiling. The room keeps to the house its front is on, and under that ceiling, so the rooms over it and next door stay.
+  let own = -1
   const covered = (wx: number, wz: number, floorY: number): boolean => {
-    const cx = Math.round(wx * M), cz = Math.round(wz * M)
+    const cx = Math.round(wx * M), cz = Math.round(wz * M), house = lotAt(cx, cz)
+    if (house >= 0) return (own < 0 || house === own) && ceilingOver(cx, floorY, cz) !== null
+    if (own >= 0) return false
     if (land.feet_at) return roof(cx, cz) - 1 >= floorY + 29
     return [14, 24, 34, 42].some(dy => isSolidWall(land, cx, floorY + dy, cz))
   }
@@ -394,6 +435,7 @@ function measureRoom(place: StorePlaceMeta, land: WalkInLand, inLot: (x: number,
     if (covered(sx, sz, g)) continue
     wallOut = out
     floorYCells = sidewalkFloor(land, sx, sz, g)
+    own = lotAt(Math.round((frontX + nx * out) * M), Math.round((frontZ + nz * out) * M))
     break
   }
   if (wallOut === null) return null
@@ -436,12 +478,20 @@ function measureRoom(place: StorePlaceMeta, land: WalkInLand, inLot: (x: number,
   const midX = Math.round((doorX + tx * (widthM / 2 - leftSpan) - nx * depthM / 2) * M)
   const midZ = Math.round((doorZ + tz * (widthM / 2 - leftSpan) - nz * depthM / 2) * M)
   let clearance = roof(midX, midZ) - 1 - floorYCells
-  if (!land.feet_at) {
+  if (own >= 0) {
+    // (One column can stand in a wall between two rooms, which reaches down past the ceiling.)
+    clearance = 0
+    for (const u of [0.2, 0.35, 0.5, 0.65, 0.8]) for (const v of [0.25, 0.5, 0.75]) {
+      const side = widthM * u - leftSpan, x = doorX + tx * side - nx * depthM * v, z = doorZ + tz * side - nz * depthM * v
+      clearance = Math.max(clearance, (ceilingOver(Math.round(x * M), floorYCells, Math.round(z * M)) ?? 0) - floorYCells)
+    }
+  } else if (!land.feet_at) {
     for (let dy = 76; dy >= 30; dy -= 2) {
       if (isSolidWall(land, midX, floorYCells + dy, midZ)) { clearance = dy; break }
     }
   }
-  if (clearance < 30) return null
+  // (Under a house's own slab a room is as high as a stall.)
+  if (clearance < (own >= 0 ? 29 : 30)) return null
   const heightM = Math.min(3.8, (clearance - 1) / M)
   const doorLocalX = leftSpan
 

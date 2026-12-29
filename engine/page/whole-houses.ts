@@ -83,6 +83,32 @@ export function houseStands(core: HouseCore): LampStand[] {
   return stands
 }
 
+/** What of the core says whose lot a place is on. */
+export type HouseLots = Partial<Pick<HouseCore, 'whole_house' | 'houses_near' | 'houses_near_ptr'>> & { readonly memory?: { readonly buffer: ArrayBufferLike } }
+
+const NO_LOT = () => -1
+/**
+ * Which building's lot a column (cells) within `radius` of a place is on, or -1. The lots are read once, from the compact
+ * records and without building any house, so a fit can ask of thousands of columns.
+ */
+export function houseLotsNear(core: HouseLots, x: number, z: number, radius: number): (x: number, z: number) => number {
+  if (!core.whole_house || !core.houses_near || !core.houses_near_ptr || !core.memory) return NO_LOT
+  const n = core.houses_near(Math.round(x), Math.round(z), Math.round(radius))
+  if (n <= 0) return NO_LOT
+  // (Copied out: the next question to the core writes over them.)
+  const lots = Array.from(new Uint32Array(core.memory.buffer, core.houses_near_ptr(), n), (i) => {
+    const turn = core.whole_house!(i, 4)
+    return { i, x: core.whole_house!(i, 1), z: core.whole_house!(i, 3), cos: Math.cos(turn), sin: Math.sin(turn), wide: core.whole_house!(i, 5), deep: core.whole_house!(i, 6) }
+  })
+  return (x, z) => {
+    for (const l of lots) {
+      const dx = x + 0.5 - l.x, dz = z + 0.5 - l.z, a = dx * l.cos + dz * l.sin, o = dz * l.cos - dx * l.sin
+      if (a > 0 && o > 0 && a < l.wide && o < l.deep) return l.i
+    }
+    return -1
+  }
+}
+
 /** How far past its lot a building's old walls stood, and its signs hung, cells. */
 export const HOUSE_LOT_MARGIN = 15
 

@@ -4,6 +4,7 @@
 //
 //   - every bay's way in is drivable once it is cut (`wayIn`: from 6 m out in the street, through the door, to the
 //     stop line, nothing solid as high as a car, no hole, no step a wheel cannot climb);
+//   - no sign or awning that hung where a bay or the Marconi showroom is cut lands on the pavement (#2844);
 //   - the check can fail: a block planted in each door is found;
 //   - the garages the page opens (page/garage-sites.ts) are exactly the shops that hold such a bay, so every wrench on
 //     the map is a shop a car can drive into. `--write` writes that list from what is found.
@@ -18,7 +19,9 @@ import { hasStoreInterior, rawShopToMeta } from '../places/sf/delivery.ts'
 import { car as makeCar, numbers } from '../../../engine/page/living.ts'
 import { read } from '../../../engine/page/told.ts'
 import { GARAGES, DELIVERY_GARAGE, bayEdit, fitBay, garageSites, toRoom, toWorld, wayIn } from '../places/sf/garages.ts'
+import { fitShowroom, SHOWROOM, showroomEdit } from '../places/sf/showroom.ts'
 import { boxes, rows } from '../../../engine/page/edits.ts'
+import { fallenFittings } from '../../../engine/page/fitting-wire.ts'
 import { writeCoreEdits } from '../../../engine/page/wasm.ts'
 import { garageCity } from './lib/garage-city.mjs'
 import { arg, has, here } from '../../../engine/test/kit.mjs'
@@ -52,7 +55,8 @@ function checkPacificPhoneDoor() {
   const [doorX, doorZ] = toWorld(fit, lane, 2)
   const [jambX, jambZ] = toWorld(fit, door.left - 1, 0)
   const y = fit.floorYCells + 10
-  check(solid(doorX, y, doorZ), 'the original facade is solid where the door is cut')
+  // (A generated front is one cell of glass or wall, a cell or two either side of the line the bay is measured from.)
+  check([-3, -2, -1, 0, 1, 2, 3].some((lz) => { const [cx, cz] = toWorld(fit, lane, lz); return solid(cx, y, cz) }), 'the original facade is solid where the door is cut')
   core.world_budget(2, 32, 64, 64)
   core.world_set_focus(x + 2000, z)
   writeCoreEdits(core, bayEdit(bay).words)
@@ -96,7 +100,19 @@ function checkPacificPhoneDoor() {
 
 console.log(`${sites.length} repair and body shops in the places data`)
 const t0 = performance.now()
-const kept = [], left = []
+const kept = [], left = [], dropped = []
+let takenDown = 0
+/** Whether what hung on a front comes off it as a loose thing once a room is cut there, in the next half second. */
+function hangings(core, name) {
+  for (let i = 0; i < 30; i++) {
+    const count = core.bodies_advance(1 / 60)
+    for (const fall of read(new Uint32Array(core.memory.buffer, core.bodies_words(), count)).felled) {
+      if (!fallenFittings.owns(fall)) continue
+      if (fall.id) dropped.push(`${name} at ${fall.at}`)
+      else takenDown++
+    }
+  }
+}
 let planted = 0, caught = 0
 for (const group of Map.groupBy(sites, (s) => tileOf(s.x) + '_' + tileOf(s.z)).values()) {
   const core = cityAt(group[0].x, group[0].z), solid = (x, y, z) => core.world_solid(x, y, z) !== 0
@@ -109,6 +125,7 @@ for (const group of Map.groupBy(sites, (s) => tileOf(s.x) + '_' + tileOf(s.z)).v
     const way = wayIn(bay, solid)
     if (way) { left.push(`${s.name} (${s.street}): way in ${way.why} at ${way.at} once cut`); failures.push(`${s.name}: its way in is ${way.why} once its bay is cut`); continue }
     kept.push({ site: s, bay })
+    hangings(core, s.name)
     // A block planted in the door, as high as a bumper: the way in is no longer drivable, and that is seen.
     const [ax, az] = toWorld(bay.fit, bay.lane, 0), y = bay.fit.floorYCells + 1, box = [ax - 2, y, az - 2, ax + 3, y + 7, az + 3]
     writeCoreEdits(core, boxes(Int32Array.of(ax - 2, ax + 3, y, y + 7, az - 2, az + 3, 12), box).words)
@@ -117,11 +134,18 @@ for (const group of Map.groupBy(sites, (s) => tileOf(s.x) + '_' + tileOf(s.z)).v
     writeCoreEdits(core, boxes(Int32Array.of(ax - 2, ax + 3, y, y + 7, az - 2, az + 3, 0), box).words)
   }
 }
+{
+  const core = cityAt(SHOWROOM.x, SHOWROOM.z)
+  const room = fitShowroom(core, walkIns.filter((w) => Math.hypot(w.x - SHOWROOM.x, w.z - SHOWROOM.z) < 52))
+  check(!!room, 'the Marconi showroom has its room')
+  if (room) { writeCoreEdits(core, showroomEdit(room).words); hangings(core, SHOWROOM.name) }
+}
 const ms = performance.now() - t0
 console.log(`\n${kept.length} hold a bay a car drives into (${(ms / 1000).toFixed(1)} s); left out:`)
 for (const l of left) console.log(`  - ${l}`)
 console.log('')
 check(failures.length === 0, `every bay cut has a drivable way in (${kept.length})`)
+check(takenDown > 0 && !dropped.length, `signs and awnings in the way of a room are taken down and none falls (${takenDown} down, ${dropped.length ? `fell: ${dropped.join('; ')}` : 'none fell'})`)
 check(planted > 0 && caught === planted, `a block planted in a door is found every time (${caught} of ${planted})`)
 check(kept.length >= 60, `garages all over the city (${kept.length} of ${sites.length} shops)`)
 

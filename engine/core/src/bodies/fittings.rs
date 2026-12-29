@@ -1,6 +1,7 @@
 //! Architectural fittings (#2647). Only confirmed ground holds an anchor.
 //! Once detached the same shape moves as a whole, even when the blast
 //! already took some of its cells, or the standing sign had no proxy.
+//! Only a room built into the front takes a fitting off without a fall.
 use super::*;
 use crate::fittings::{self as registry, POS_SCALE, PlacedFitting, Proxy, Sort};
 
@@ -41,13 +42,32 @@ impl PlacedFitting {
         stands >= lost + never
     }
 
+    /// Whether rooms alone took more than half of the wall that held it: a garage's bay or a showroom, which the page
+    /// builds into a front as boxes. Whoever built it took the sign down first (#2844). Nobody shot it off.
+    fn made_way(&self, ground: &mut Ground) -> bool {
+        let (mut built, mut others) = (0, 0);
+        self.each_anchor(ground, |ground, at, stands| match if stands { Some(false) } else { ground.cleared_to_build(at) } {
+            Some(true) => built += 1,
+            Some(false) => others += 1,
+            None => {}
+        });
+        built > others
+    }
+
     /// The cells it is fixed to: how many stand, how many an edit took, how many were never wall.
     fn anchor_cells(&self, ground: &mut Ground) -> [u32; 3] {
+        let mut cells = [0; 3];
+        self.each_anchor(ground, |ground, at, stands| {
+            cells[if stands { 0 } else if ground.edited_box(at, at) { 1 } else { 2 }] += 1;
+        });
+        cells
+    }
+
+    fn each_anchor(&self, ground: &mut Ground, mut visit: impl FnMut(&Ground, [i32; 3], bool)) {
         let [a0, y0, a1, y1] = self.anchor.map(i32::from);
         let wall = self.wall();
         // Half-open rectangle, half a cell behind the fixing line. At an
         // oblique wall neighbouring samples can land on the same column.
-        let mut cells = [0; 3];
         let mut last = None;
         for a in a0..a1 {
             let [x, y, z] = wall.cell(2 * a + 1, y0, -1);
@@ -58,11 +78,9 @@ impl PlacedFitting {
                 // It no longer belongs to the wall. Ignore predicted holes too.
                 let at = [x, y + dy, z];
                 let kind = ground.kind_unpredicted_no_alloc(x, y + dy, z);
-                let i = if kind != 0 && !rubble(kind) { 0 } else if ground.edited_box(at, at) { 1 } else { 2 };
-                cells[i] += 1;
+                visit(ground, at, kind != 0 && !rubble(kind));
             }
         }
-        cells
     }
 
     fn weight(&self) -> f32 {
@@ -100,8 +118,41 @@ impl Bodies {
         // Decide the whole batch before removing any proxies.
         let falling: Vec<_> = candidates.into_iter().filter(|f| f.unsupported(&mut self.ground)).collect();
         for f in falling {
-            self.drop_fitting(&f, f.body_cells(), knock::CUT);
+            if f.made_way(&mut self.ground) {
+                self.take_down(&f);
+            } else {
+                self.drop_fitting(&f, f.body_cells(), knock::CUT);
+            }
         }
+    }
+
+    /// Off the wall with no body: `FELLED` then names none (0), and the page stops drawing it.
+    fn take_down(&mut self, f: &PlacedFitting) {
+        if !registry::mark_fallen(f.id) { return; }
+        let proxy = self.proxy_runs(f, &f.body_cells());
+        self.change(proxy);
+        self.record_felled(0, f, knock::CUT);
+    }
+
+    fn record_felled(&mut self, id: u32, f: &PlacedFitting, how: u32) {
+        let at = f.at();
+        let [x, z] = f.wall().toward();
+        self.record(FELLED, &[id, f.id, at[0] as u32, at[1] as u32, at[2] as u32, x.to_bits(), z.to_bits(), FITTING | how]);
+    }
+
+    /// Air for what the solver still has of its shape.
+    fn proxy_runs(&mut self, f: &PlacedFitting, cells: &[[i32; 3]]) -> Vec<Run> {
+        let mut erase: Vec<Run> = Vec::new();
+        if f.proxy == Proxy::None { return erase; }
+        for &[x, y, z] in cells {
+            let k = self.ground.kind_unpredicted_no_alloc(x, y, z);
+            if k == 0 || !f.kinds.contains(&k) { continue; }
+            match erase.last_mut() {
+                Some(r) if r.x1 == x && r.y == y && r.z == z => r.x1 += 1,
+                _ => erase.push(Run { x0: x, x1: x + 1, y, z, kind: 0 }),
+            }
+        }
+        erase
     }
 
     /// Test the actual occupied columns, so a car can drive under a sign
@@ -132,18 +183,11 @@ impl Bodies {
     fn drop_fitting(&mut self, f: &PlacedFitting, cells: Vec<[i32; 3]>, how: u32) -> Option<u32> {
         if cells.is_empty() { return None; }
         let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
-        let mut erase: Vec<Run> = Vec::new();
         for &[x, y, z] in &cells {
             lo = [lo[0].min(x), lo[1].min(y), lo[2].min(z)];
             hi = [hi[0].max(x + 1), hi[1].max(y + 1), hi[2].max(z + 1)];
-            if f.proxy == Proxy::None { continue; }
-            let k = self.ground.kind_unpredicted_no_alloc(x, y, z);
-            if k == 0 || !f.kinds.contains(&k) { continue; }
-            match erase.last_mut() {
-                Some(r) if r.x1 == x && r.y == y && r.z == z => r.x1 += 1,
-                _ => erase.push(Run { x0: x, x1: x + 1, y, z, kind: 0 }),
-            }
         }
+        let erase = self.proxy_runs(f, &cells);
         if !registry::mark_fallen(f.id) { return None; }
         self.change(erase);
         let size = [0, 1, 2].map(|i| (hi[i] - lo[i]) as usize);
@@ -161,8 +205,7 @@ impl Bodies {
         body.limit_points(64);
         body.persist_sleep = true;
         self.born(&body);
-        let [x, z] = f.wall().toward();
-        self.record(FELLED, &[id, f.id, at[0] as u32, at[1] as u32, at[2] as u32, x.to_bits(), z.to_bits(), FITTING | how]);
+        self.record_felled(id, f, how);
         self.list.push(body);
         self.broadphase_stale = true;
         Some(id)
@@ -252,6 +295,41 @@ mod tests {
         b.advance(STEP);
         assert_eq!(records(&b.out, FELLED).len(), 1);
         assert_eq!(fallen().len(), 1);
+    }
+
+    #[test]
+    fn a_room_built_into_the_front_takes_its_awning_down_without_a_fall() {
+        // A garage's bay, as the page lays it: air behind the front, over so much of the wall the awning hangs on.
+        let bay = |b: &mut Bodies, wide: i32| {
+            let air = BoxRun { x0: X - 5, x1: X - 5 + wide, y0: Y - 30, y1: Y, z0: Z - 40, z1: Z, kind: 0 };
+            b.ground.push(Edit::Boxes(vec![air]), false, None);
+        };
+        let hung = |b: &mut Bodies| {
+            registry::clear();
+            let f = fitting(Sort::Awning, Proxy::Enclosed, Y);
+            install(b, &f);
+            b.advance(STEP);
+            b.out.clear();
+            f
+        };
+        let mut b = Bodies::new();
+        let f = hung(&mut b);
+        bay(&mut b, 6);
+        b.advance(STEP);
+        assert_eq!(fallen(), vec![f.id]);
+        assert!(b.list.is_empty() && records(&b.out, BORN).is_empty(), "nothing lands on the pavement");
+        let told = records(&b.out, FELLED);
+        assert_eq!(told.iter().map(|r| (r[0], r[1], r[7])).collect::<Vec<_>>(), [(0, f.id, FITTING | knock::CUT)], "the page hides it");
+        for [x, y, z] in f.proxy_cells() { assert_eq!(b.ground.kind(x, y, z), 0); }
+        // Where the room leaves it enough wall it stays, and a shot that takes the rest brings it down as ever.
+        let mut b = Bodies::new();
+        let f = hung(&mut b);
+        bay(&mut b, 4);
+        b.advance(STEP);
+        assert!(fallen().is_empty() && b.list.is_empty());
+        cut(&mut b, Y, 0..100);
+        b.advance(STEP);
+        assert_eq!((fallen(), b.list.len()), (vec![f.id], 1));
     }
 
     #[test]

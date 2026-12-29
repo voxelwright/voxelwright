@@ -213,6 +213,8 @@ opens again if the building goes.
 The guard covers new cuts. It cannot remove a shell already recorded in a saved
 world or one sent by a client that lacks it. Verify with `npm --prefix engine run check -- --only room-guard,garages,heist,intro-chase`.
 
+A [whole building](#whole-buildings) does take these rooms. The fit measures its street floor under its own first ceiling and stays on its lot. The storefront, showroom and garage checks load the release's `houses` pack with its rules, as the page does, so they judge the city a player sees.
+
 Both the showroom and garage driving checks load the installed selection before fitting a bay. Run `node games/voxels-world/test/sf-garage-doors.mjs --dist "$OUT"` and `node games/voxels-world/test/sf-showroom.mjs --dist "$OUT"` against the candidate. A missing rules file on a selected release stops both checks.
 
 The showroom check drives the gold car at the middle pane five times, each in a fresh city. The page takes the whole sheet out before the car touches it. Left to the core, the car still goes through, because [`breach.rs`](https://github.com/voxelwright/voxelwright/blob/main/engine/core/src/bodies/breach.rs) breaks a pane it has the energy for (#2017). Speed alone does not pass that drive: the car must strike glass, and the core must report every cell of it in the car's way gone by the time the nose is past. Three controls keep this honest. With `living_breaks` off, the car stops at the glass even though the crash can still damage it. Steel in the same cells stops the car too. A simulated drive through an unbroken sheet fails the glass check.
