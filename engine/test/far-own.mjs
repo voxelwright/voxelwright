@@ -7,6 +7,7 @@ import { landmarksBin } from '../sf/landmarks.mjs'
 import { ownFar as shipped } from '../sf/far/own.mjs'
 import { readFaces } from '../sf/far/codec.mjs'
 import { ownFar, withoutOwn } from '../page/far-own.ts'
+import { GROWN } from '../page/far-cull.ts'
 import { farWhole } from '../page/far.ts'
 import { place } from '../page/bay.ts'
 import { loadLandmarksInto } from '../sf/landmarks.mjs'
@@ -82,9 +83,10 @@ for (const { entry, bytes } of made) {
   const mirror = farSrc.slice(farSrc.indexOf('if (isCoatedGlass) {'), farSrc.indexOf('} else if (style == 15u) {'))
   assert.match(mirror, /var reflSky = skyBaseRaw\(hDir\) \* g\.skyGain\.y/, 'far glass mirrors the sky the near glass does')
   assert.doesNotMatch(mirror, /skyBase\(reflDir\)|if \(isHeroCoated\)/, 'and no kind of generated tower has a sky of its own')
-  assert.ok(farSrc.includes('b.whole == 1u || b.whole == 5u') && farSrc.includes("s.layer === 'hero' || s.layer === 'hero-coated'"),
+  assert.ok(farSrc.includes('grownToPixel(b.whole)') && farSrc.includes("s.layer === 'hero' || s.layer === 'hero-coated'"),
     'page/far.ts keeps 1-px growth and hero draw flag for coated landmarks')
-  assert.ok(cullSrc.includes('whole == 1u || whole == 5u'), 'page/far-cull.ts keeps coated landmarks exempt from Hi-Z self-culling')
+  assert.ok(GROWN.includes(1) && GROWN.includes(5) && cullSrc.includes('grownToPixel(whole)') && cullSrc.includes('grownToPixel(wgWhole)'),
+    'page/far-cull.ts keeps coated landmarks, by the section and by the face, exempt from Hi-Z self-culling')
   assert.ok(farSrc.includes('b.whole == 5u && axis != 0u') && farSrc.includes('(w2 >> 13u) & 0x3ffu'),
     'page/far.ts decodes smooth baked normals for coated landmarks')
   assert.ok(finishSrc.includes('let crownOwn = landmarkLight('),

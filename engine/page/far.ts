@@ -39,7 +39,7 @@ import { LOCAL } from './local.ts'
 import { mark, FAR_UPLOAD } from './pace-probe.ts'
 import { streamFar } from './stream-probe.ts'
 import { uploadFaces } from './far-upload.ts'
-import { FacePages, LEAF_BEND, createFarCull, shownWgsl, type AskedList, type FarCull, type ListName } from './far-cull.ts'
+import { FacePages, GROWN_WGSL, LEAF_BEND, createFarCull, shownWgsl, type AskedList, type FarCull, type ListName } from './far-cull.ts'
 import { LOCKERS, SLOTS } from './lockers.ts'
 import { DriveDetail, detailWithin, drivePackDistance, wantsFarDetail } from './far-stream.ts'
 import type { StreamHint } from './road-stream.ts'
@@ -475,6 +475,7 @@ ${GLOBALS}
 @group(0) @binding(9) var skyViewTex: texture_2d<f32>;
 @group(0) @binding(10) var skyViewSampler: sampler;
 @group(1) @binding(0) var<uniform> b: B;
+${GROWN_WGSL}
 ${LIGHT}
 ${AIR}
 ${HANDOVER}
@@ -538,7 +539,7 @@ fn farVertex(vi: u32, w0: u32, w1: u32, w2: u32, w3: u32, w4: u32) -> Out {
   // A landmark's faces are a cell high and its grid's breadth across: from far they are under a pixel and fall
   // between pixels, and the sky shows through the tower. Each is grown about its middle to a pixel each way.
   var grow = vec2f(0.0);
-  if (b.whole == 1u || b.whole == 5u) {
+  if (grownToPixel(b.whole)) {
     let mid = b.pos + b.c0 * ((x + lu * 0.5) * b.cell) + vec3f(0.0, (y0 + y1) * 0.5, 0.0) + b.c2 * ((z + lw * 0.5) * b.cell) - v.eye;
     let least = max(dot(mid, v.forward), 1.0) * v.pixel;
     let across = select(select(vec2f(lu * b.cell, y1 - y0), vec2f(lw * b.cell, y1 - y0), axis == 1u), vec2f(lu * b.cell, lw * b.cell), axis == 0u);

@@ -821,8 +821,12 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
         let across = 1.0 / (scale * max(hit.t, 1.0) * g.pixel);
         // (A coated pane, #2580, shows the street and the sky by day and its own light by night, and never the room: it is asked
         // first, as which way a pane looks takes a dozen looks at the cells round it, and a tower is all coated panes.)
-        let attr1 = paneTold(hit.cell, hit.level, hit.kind);
-        var goes = across >= GLASS_THROUGH * glassFar(hit.kind) && GLASS_PANES > 1u && !paneHasCoat(hit.kind, attr1);
+        var attr1 = 0u;
+        var goes = across >= GLASS_THROUGH * glassFar(hit.kind) && GLASS_PANES > 1u;
+        if (goes) {
+          attr1 = paneTold(hit.cell, hit.level, hit.kind);
+          goes = !paneHasCoat(hit.kind, attr1);
+        }
         if (goes) {
           let told1 = paneBearing(attr1, rd);
           let told = any(told1 != vec3f(0.0));
