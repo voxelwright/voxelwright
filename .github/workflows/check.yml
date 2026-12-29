@@ -307,8 +307,7 @@ jobs:
       - run: rustup toolchain install "$RUST" --profile minimal --target wasm32-unknown-unknown && rustup default "$RUST"
       - run: cargo test --release --locked --manifest-path engine/sf/landmark-baker/Cargo.toml
       - run: node engine/test/landmark-pack.mjs
-      - run: node engine/test/far-own.mjs
-      - run: node engine/core/build.mjs --fast && node engine/test/span-deck.mjs && node engine/test/span-light.mjs && node engine/test/span-fog.mjs
+      - run: node engine/core/build.mjs --fast && node engine/test/far-own.mjs && node engine/test/span-deck.mjs && node engine/test/span-light.mjs && node engine/test/span-fog.mjs
 
   # Who can hurt whom in a shared city, against a real server (#2447): the rule, the wire and an actual blast, car and fight.
   shared-city:

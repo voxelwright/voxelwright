@@ -173,6 +173,7 @@ for (const { entry, bytes } of made) {
   // Coarse-cell integrity on rotated Salesforce Tower (#2580): at 80 cm and 1.6 m every exterior ring on the
   // shaft is whole by height in the floor grid and the crown is metal all round, with no interior plaster/concrete blotches or knocked-out steel.
   const core = (await WebAssembly.instantiate(readFileSync(join(here, 'page', 'core.wasm')), {})).instance.exports
+  assert.ok(core.hero_faces, 'page/core.wasm is the browser core, which has no hero_faces: build the full one with `npm --prefix engine run core`')
   loadLandmarksInto(core, landmarksBin())
   const STEEL = 12, GLASS = 11
   for (const step of [8, 16]) {
