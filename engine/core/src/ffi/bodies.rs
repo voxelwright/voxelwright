@@ -190,8 +190,8 @@ pub(super) fn tell_world_edit(after: i32, group: Option<u32>, walk_in: bool, bac
                 b.wake_in_cells(lo, hi, 2);
                 b.stir_edit(&e);
                 if back { b.gave_back(vec![(lo, hi)]) } else { b.was_cut(lo, hi) }
-                if !back && (walk_in || group.is_none()) {
-                    b.built_a_room(&e, walk_in);
+                if !back && !walk_in && group.is_none() {
+                    b.built_a_room(&e);
                 }
                 if walk_in {
                     b.ground.push_grouped_walk_in(e, after, group.unwrap_or(0));

@@ -9,6 +9,7 @@ export const GARAGE_SITES: readonly GarageSite[] = [
   { id: "parkside-garage", name: "Parkside Garage", street: "Taraval Street", x: 45284, z: 72606.6, nx: 0.058, nz: 0.998, widthM: 14 },
   { id: "parkside-paint-and-body-shop", name: "Parkside Paint and Body Shop", street: "Taraval Street", x: 45294.5, z: 72606.1, nx: 0.057, nz: 0.998, widthM: 7.6 },
   { id: "clement-street-garage", name: "Clement Street Garage", street: "Clement Street", x: 45771.8, z: 68206.3, nx: 0.069, nz: 0.998, widthM: 14 },
+  { id: "19th-auto-body", name: "19th Auto Body", street: "19th Avenue", x: 46536.2, z: 75483.1, nx: -0.794, nz: 0.607, widthM: 14 },
   { id: "paul-s-battery-tire-company", name: "Paul's Battery & Tire Company", street: "Geary Boulevard", x: 46761.6, z: 68345.4, nx: 0.055, nz: 0.998, widthM: 11.3 },
   { id: "pierre-s-auto-body", name: "Pierre's Auto Body", street: "9th Avenue", x: 46981.1, z: 70319.6, nx: -0.066, nz: -0.998, widthM: 14 },
   { id: "pierre-s-auto-body-2", name: "Pierre's Auto Body", street: "9th Avenue", x: 46984.2, z: 70072.3, nx: 0.998, nz: -0.064, widthM: 14 },

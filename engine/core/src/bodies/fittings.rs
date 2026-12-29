@@ -7,6 +7,8 @@ use crate::fittings::{self as registry, POS_SCALE, PlacedFitting, Proxy, Sort};
 
 /// In FELLED.how, distinguish a fitting ID in word 1 from a furniture type.
 const FITTING: u32 = 1 << 8;
+/// How many places where rooms were built have their houses' fittings asked for in one step.
+const PLACES_A_STEP: usize = 4;
 
 impl PlacedFitting {
     fn at(&self) -> [i32; 3] {
@@ -98,24 +100,27 @@ impl PlacedFitting {
 }
 
 impl Bodies {
-    /// The page or the server built this into the world. Where it made room, what hung on the wall there is looked at.
-    /// (A core that only draws is told too and never looks: it keeps no more of them than this.)
-    pub(crate) fn built_a_room(&mut self, edit: &Edit, walk_in: bool) {
-        if !crate::bay::on() || self.rooms_built.len() >= 4096 { return; }
-        let air = match edit {
-            Edit::Boxes(boxes) => boxes.iter().filter(|b| b.kind == 0).map(|b| [b.x0, b.z0, b.x1, b.z1])
-                .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]),
-            _ if walk_in => {
-                let (lo, hi) = reach(edit);
-                Some([lo[0], lo[2], hi[0], hi[2]])
+    /// The page or the server built this into the world. Where boxes of it made room, what hung on the wall there is
+    /// looked at. (A core that only draws is told too and never looks: it keeps a mark a sector, and no more.)
+    pub(crate) fn built_a_room(&mut self, edit: &Edit) {
+        let Edit::Boxes(boxes) = edit else { return };
+        if !crate::bay::on() { return; }
+        let side = SIDE as i32;
+        for b in boxes.iter().filter(|b| b.kind == 0 && b.x0 < b.x1 && b.y0 < b.y1 && b.z0 < b.z1) {
+            for x in b.x0.div_euclid(side)..=(b.x1 - 1).div_euclid(side) {
+                for z in b.z0.div_euclid(side)..=(b.z1 - 1).div_euclid(side) { self.rooms_built.insert([x, z]); }
             }
-            _ => None,
-        };
-        self.rooms_built.extend(air);
+        }
     }
 
     pub(super) fn fittings_pending(&self) -> bool {
-        !self.rooms_built.is_empty() || self.ground.edit_gen != 0 && registry::revision().is_some_and(|rev| self.fitting_check != (self.ground.edit_gen, rev))
+        !self.rooms_built.is_empty() || self.fittings_changed().is_some()
+    }
+
+    /// The registry's revision, where the walls or the registry have changed since the last recount. None while nothing
+    /// hangs anywhere.
+    fn fittings_changed(&self) -> Option<u64> {
+        registry::revision().filter(|&rev| self.ground.edit_gen != 0 && self.fitting_check != (self.ground.edit_gen, rev))
     }
 
     /// Recount after the edits have landed. This includes streamed blasts,
@@ -123,12 +128,14 @@ impl Bodies {
     pub(super) fn check_fittings(&mut self) {
         // A house's fittings are registered with its cells, and nothing here may have asked for those yet. The page draws
         // the awning all the same, over the open door of the bay it has just built.
-        for [x0, z0, x1, z1] in std::mem::take(&mut self.rooms_built) {
-            crate::bay::ensure_house_fittings_in(x0, z0, x1, z1);
+        // (A few places a step: a saved world can be told of a thousand at once, and each makes its houses.)
+        for _ in 0..PLACES_A_STEP {
+            let Some([x, z]) = self.rooms_built.pop_first() else { break };
+            let [x, z] = [x, z].map(|v| v * SIDE as i32);
+            crate::bay::ensure_house_fittings_in(x, z, x + SIDE as i32 - 1, z + SIDE as i32 - 1);
         }
-        if !self.fittings_pending() { return; }
+        let Some(rev) = self.fittings_changed() else { return };
         let (since, old) = self.fitting_check;
-        let rev = registry::revision().unwrap();
         self.fitting_check = (self.ground.edit_gen, rev);
         // A square of the city that comes in is logged as one wide change: it brings walls and takes none away.
         let all = rev != old || since < self.ground.dropped_mutation_gen;
@@ -342,13 +349,17 @@ mod tests {
         let told = records(&b.out, FELLED);
         assert_eq!(told.iter().map(|r| (r[0], r[1], r[7])).collect::<Vec<_>>(), [(0, f.id, FITTING | knock::CUT)], "the page hides it");
         for [x, y, z] in f.proxy_cells() { assert_eq!(b.ground.kind(x, y, z), 0); }
-        // A shop's room does the same however its cells were written down.
-        let mut b = Bodies::new();
-        let f = hung(&mut b);
-        let rows = (0..10).flat_map(|i| (0..10).map(move |j| (i, j)));
-        b.ground.push_walk_in(Edit::Runs(rows.map(|(i, j)| Run { x0: X - 5, x1: X + 1, y: Y - 10 + i, z: Z - 1 - j, kind: 0 }).collect()), None);
-        b.advance(STEP);
-        assert_eq!((fallen(), b.list.len()), (vec![f.id], 0));
+        // A shop's room is no damage: its sign and awning stay over its new front, however its cells were written down,
+        // and a shot that takes what else held one brings it down as ever.
+        let rows = |x1: i32| (0..10).flat_map(move |i| (0..10).map(move |j| Run { x0: X - 5, x1, y: Y - 10 + i, z: Z - 1 - j, kind: 0 })).collect();
+        for shop in [Edit::Runs(rows(X + 1)), Edit::Boxes(vec![BoxRun { x0: X - 5, x1: X + 1, y0: Y - 10, y1: Y, z0: Z - 10, z1: Z, kind: 0 }])] {
+            let mut b = Bodies::new();
+            let f = hung(&mut b);
+            b.ground.push_walk_in(shop, None);
+            cut(&mut b, Y, 6..7);
+            b.advance(STEP);
+            assert_eq!((fallen(), b.list.len()), (vec![f.id], 1));
+        }
         // Where the room leaves it enough wall it stays, and a shot that takes the rest brings it down as ever.
         let mut b = Bodies::new();
         let f = hung(&mut b);

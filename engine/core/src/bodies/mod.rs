@@ -1980,9 +1980,9 @@ pub struct Bodies {
     pub(crate) cut_boxes: Vec<([i32; 3], [i32; 3])>,
     /// Last confirmed ground generation and registry revision checked for wall support.
     fitting_check: (u64, u64),
-    /// Columns (x0, z0, x1, z1) somebody built a room into since the last look: the houses there have to say what they hang
-    /// on that wall before it can be asked about.
-    rooms_built: Vec<[i32; 4]>,
+    /// Sectors (x, z) somebody built a room into since the last look: the houses there have to say what they hang on that
+    /// wall before it can be asked about.
+    rooms_built: std::collections::BTreeSet<[i32; 2]>,
     /// The tree each car has come to, by the car's id (`meet_trunks`): worked out again as it moves.
     stems: Vec<(u32, trunk::Trunk)>,
     /// What is about to come down over the stems that cars broke.
@@ -2380,7 +2380,7 @@ impl Bodies {
             stress_creaks: Vec::new(),
             pancake_events: Vec::new(),
             cable_snaps: Vec::new(),
-            cut_boxes: Vec::new(), fitting_check: (0, 0), rooms_built: Vec::new(), stems: Vec::new(), crowns: Vec::new(), given_back: Vec::new(),
+            cut_boxes: Vec::new(), fitting_check: (0, 0), rooms_built: Default::default(), stems: Vec::new(), crowns: Vec::new(), given_back: Vec::new(),
             cable_live_wires: Vec::new(),
             ragdolls: Vec::new(),
             next_ragdoll: 1,

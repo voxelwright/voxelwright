@@ -48,10 +48,15 @@ const house = ([x0, z0, x1, z1], id, over) => ({
 })
 const RULES = Buffer.concat([placeRulesBin(), encodeHouses([house(WEST, 'west'), house(EAST, 'east', { trade: 'garages', seed: 11 }), house(TINY, 'tiny', { floors: 1 })])])
 const TILE = tile()
-function city() {
+/** The rules alone: nothing has asked for a building's cells yet. */
+function untold(rules = RULES) {
   const c = new WebAssembly.Instance(module).exports
   c.bay_begin()
-  give(c, RULES, c.world_rules_load, 'rules')
+  give(c, rules, c.world_rules_load, 'rules')
+  return c
+}
+function city(rules) {
+  const c = untold(rules)
   const at = c.bay_room(TILE.length)
   new Uint8Array(c.memory.buffer, at, TILE.length).set(TILE)
   assert.equal(c.bay_load(), 1)
@@ -113,6 +118,14 @@ test('a shop under a low ceiling is as low, though part of its floor is open fur
   assert.deepEqual(block(c, 104, 188, 204, 396, y, y + 3), over)
 })
 
+test('a room that everything round it was arranged for stays at its pin, through a half floor', () => {
+  const y = GROUND + 20, half = { words: Int32Array.of(5, 1, 104, 256, y, y + 3, 260, 396, 9), box: [104, y, 260, 256, y + 3, 396] }
+  const at = (pinned) => { const c = city(); writeWorldEdit(c, half); return fitWalkInFootprint(place(18, { pinned }), landOf(c)) }
+  assert.equal(at(true)?.doorX, 18)
+  assert.ok(at(true).depthM > 8 && at(true).heightM > 3.4)
+  assert.ok(!at(false) || at(false).compact || at(false).depthM < 8 || at(false).doorX !== 18, 'any other shop leaves that floor alone')
+})
+
 test('a shopfront at an angle to the party wall cuts nothing next door', () => {
   for (const x of [22, 23, 24, 25]) for (const turn of [0.5, 0.6, 0.75]) {
     const c = city(), fit = fitWalkInFootprint(place(x, { nx: Math.sin(turn), nz: -Math.cos(turn) }), landOf(c)), before = block(c, 260, 330, 200, 300)
@@ -122,13 +135,32 @@ test('a shopfront at an angle to the party wall cuts nothing next door', () => {
   }
 })
 
+test('a front across a narrow alley keeps its wall', () => {
+  // The clearing before a front reaches 1.2 m out, and a garage's 1.4 m.
+  for (const gap of [11, 13]) {
+    const c = city(Buffer.concat([placeRulesBin(), encodeHouses([house(WEST, 'west'), house([100, 20, 260, 200 - gap], 'over the way')])]))
+    const fit = fitWalkInFootprint(place(18), landOf(c)), before = block(c, 100, 260, 160, 200 - gap)
+    assert.ok(before.some(Boolean))
+    if (fit) open(c, fit)
+    assert.deepEqual(block(c, 100, 260, 160, 200 - gap), before, `${gap / 10} m`)
+  }
+})
+
 test('what hung where a room now opens is taken down, though nothing had asked for the cells of its building', () => {
   // The solver's core: the page tells it of a tall door, and it has never made this house.
-  const c = city(), door = [110, 160, GROUND + 1, GROUND + 38, 190, 230]
-  writeWorldEdit(c, { words: Int32Array.of(5, 1, ...door, 0), box: [110, GROUND + 1, 190, 160, GROUND + 38, 230] })
+  const door = [110, 160, GROUND + 1, GROUND + 38, 190, 230], tell = (c, box) => writeWorldEdit(c, { words: Int32Array.of(5, 1, ...box, 0), box: [box[0], box[2], box[4], box[1], box[3], box[5]] })
+  const fell = (c) => { const n = c.bodies_advance(1 / 60); return read(new Uint32Array(c.memory.buffer, c.bodies_words(), n)).felled.filter((f) => fallenFittings.owns(f)).map((f) => f.id) }
+  const c = untold()
+  tell(c, door)
   assert.ok(c.bodies_count() > 0, 'it has something to look at')
-  const n = c.bodies_advance(1 / 60), felled = read(new Uint32Array(c.memory.buffer, c.bodies_words(), n)).felled.filter((f) => fallenFittings.owns(f))
-  assert.deepEqual(felled.map((f) => f.id), [0], 'the board over that shop alone, and it does not fall on the pavement')
+  assert.deepEqual(fell(c), [0], 'the board over that shop alone, and it does not fall on the pavement')
+  // A saved world's edits come all at once, and their places are looked at a few a step. None is left out.
+  const saved = untold(), all = []
+  for (let i = 0; i < 5000; i++) tell(saved, [-9000 + 64 * (i % 50), -8990 + 64 * (i % 50), 300, 310, 9000 + 64 * Math.floor(i / 50 % 4), 9010 + 64 * Math.floor(i / 50 % 4)])
+  tell(saved, door)
+  for (let i = 0; i < 80 && saved.bodies_count() > 0; i++) all.push(...fell(saved))
+  assert.deepEqual(all, [0])
+  assert.equal(saved.bodies_count(), 0, 'and then there is nothing left to look at')
 })
 
 test('a garage opens in one, and leaves the storeys over it and the building next door as they were', () => {
