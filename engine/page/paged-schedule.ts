@@ -166,6 +166,8 @@ export function promote(queue: Command[]) {
 }
 
 // How far one commit may grow: sectors of its joint box, words of its edits, and commands looked at to find them.
+// BMD2 limits a mutation to 256 distinct level-zero sectors (paged/mod.rs).
+const MAX_EDIT_SECTORS = 256
 const FOLD_SECTORS = 8, FOLD_WORDS = 1 << 18, FOLD_REACH = 1024
 
 const sectorBox = (b: Box): Box => [b[0] >> 6, b[1] >> 6, b[2] >> 6, (b[3] + 63) >> 6, (b[4] + 63) >> 6, (b[5] + 63) >> 6]
@@ -185,7 +187,10 @@ export function fold(queue: Command[], at: number): Write[] {
   if (head.type !== 'edit' || !bulk(head)) return []
   const taken: Write[] = [], skipped: Box[] = []
   let sectors = sectorBox(head.edit.box), words = head.edit.words.length
+  // A sparse wave can already fill the BMD2 allowance while its outer
+  // box still has gaps. Filling one of those gaps can reject the whole wave.
   const limit = Math.max(FOLD_SECTORS, volume(sectors))
+  if (limit > MAX_EDIT_SECTORS) return []
   const end = Math.min(queue.length, at + FOLD_REACH)
   let put = at + 1, i = put
   for (; i < end; i++) {

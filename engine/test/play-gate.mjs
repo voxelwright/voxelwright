@@ -27,6 +27,7 @@
 //   --url      a deployed site (what players have now); otherwise this checkout's page (or `--code`'s) over a built
 //              folder (`--dist`, ENGINE_SF_DIST or dist-sf), or with `--built` that folder as it was built
 //   --stand    no chase: the page stands where it lands for `--seconds` (what the place itself costs)
+//   --demolition tower|shops|drive   Fire up to 50 rockets. With drive, also pass --route clay or columbus.
 //   --destruction  standing run with one ground blast after handoff. Keeps post-trigger gaps and compile counts in --json.
 //   --burst    with --ablate: each reading is `engine.burst`'s (frames drawn back to back, no refresh waited for), so
 //              it is not snapped to the refresh and can read under one; `--no-scales` leaves the render scales out.
@@ -60,6 +61,7 @@
 // Nothing here is relative to the machine: a GPU too slow for the tier the page chose is the page's fault (its tier,
 // its governor), and the verdict names which. What does void a run is another check drawing on the same GPU: then it
 // exits 2 and says who, and proves nothing either way. Exit 3: the page crashed or could not be played, nothing judged.
+import { demolitionShots, judgeDemolition, prepareDemolition, startDemolition } from './demolition-sites.mjs'
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -320,9 +322,11 @@ export async function guardRenderer(page, run, timeoutMs) {
 
 async function main() {
   const profileName = arg('profile', 'desktop-ultrawide'), prefs = arg('prefs', 'auto'), limit = Number(arg('limit', '0'))
-  const destruction = has('destruction')
+  const destruction = has('destruction'), demolition = arg('demolition', '')
+  const shots = demolition && demolition !== 'drive' ? demolitionShots(demolition) : null
+  if (demolition && (destruction || has('stand') || has('route') !== (demolition === 'drive'))) throw new Error('Use --demolition tower|shops alone, or --demolition drive with --route')
   const routeName = arg('route', ''), route = ROUTES[routeName] ?? null, recordTo = arg('record', '') ? resolve(arg('record', '')) : ''
-  const seconds = Number(arg('seconds', route ? '45' : '30')), seed = Number(arg('seed', '1')), stand = destruction || has('stand')
+  const seconds = Number(arg('seconds', route ? '45' : '30')), seed = Number(arg('seed', '1')), stand = !!shots || destruction || has('stand')
   const tracing = has('trace'), traceGiven = arg('trace', '')
   const traceDir = tracing ? resolve(!traceGiven || traceGiven.startsWith('--') ? join(tmpdir(), 'voxelwright-play-trace') : traceGiven) : null
   // Every process's own trace (the GPU process, the compositor), for when the page's thread was waiting: `--chrome-trace file`.
@@ -611,6 +615,7 @@ async function main() {
     if (recordTo) film = await startFilm(page)
     await openWindow()
     shooting = shoot(page, shotsDir, shotEverySec)
+    if (demolition) await page.evaluate(startDemolition, null)
     chase = await driveRoute(page, route, { seconds })
     shooting.stop()
     shooting = null
@@ -661,12 +666,14 @@ async function main() {
       }, crowd)
       console.log(`a crowd of ${crowd} skinned people stood in front of the eye: ${drawn} drawn before the window`)
     }
+    if (shots) await prepareDemolition(page, shots)
     await holdParts(destruction ? 'destruction' : 'stand')
     if (chromeTrace) await browser.startTracing(page, { categories: CHROME_TRACE })
     if (tracing) trace = await startTrace(context, page)
     if (recordTo) film = await startFilm(page)
     await openWindow()
     shooting = shoot(page, shotsDir, shotEverySec)
+    if (shots) await page.evaluate(startDemolition, shots)
     if (destruction) {
       // Anchor a measured gap before asking for the edit. Otherwise the window filter
       // can discard the entire first hitch when it precedes the first drawn frame.
@@ -693,6 +700,7 @@ async function main() {
     G.on = false
     const pm = performance.memory, gl = e.gpuLedger?.() ?? null, cm = e.coreMem?.() ?? null, pr = e.pipelineRegistry?.() ?? null
     return {
+      demolition: globalThis.__stopDemolition?.(),
       gpuPassMs: e.gpuPassMs ?? null,
       recorderStalls: (e.recorder?.anomalies ?? []).filter(a => a.kind === 'frame_stall' && Date.parse(a.at) >= performance.timeOrigin + G.openedAt).map(a => a.detail),
       windowMs: performance.now() - G.openedAt, openedWallMs: performance.timeOrigin + G.openedAt, openedPageMs: G.openedAt, gaps: G.gaps, gapAt: G.gapAt, slowCalls: G.preChaseCalls.concat(G.slowCalls), husk: (() => { const st = e.huskStreet?.(); return e.huskLoad ? { preChaseAt: G.preChaseAt, coverDismissedAt: G.coverDismissedAt, load: { ...e.huskLoad }, cars: st?.cars ?? null, drawn: st?.drawn ?? null, decodes: st?.decodes ?? null, byLevel: st?.byLevel ?? null, draws: st?.draws ?? null, triangles: st?.triangles ?? null, uploadQueueBytes: st?.uploadQueueBytes ?? null } : null })(), samples: G.samples, stalls: G.stalls, calls: G.calls, ticks: Array.from(G.ticks.subarray(0, G.n)), frameGpu: Array.from(G.frameGpu.subarray(0, G.n)), queued: Array.from(G.queued.subarray(0, G.n)), lock: { fps: e.perf?.lockedFps ?? null, refreshHz: e.perf?.refreshHz ?? null }, laps: Array.from(G.laps.subarray(0, G.n * (G.laps.length / G.ticks.length))), told: e.recorder?.summary?.() ?? null, arrivals: (() => { const a = e.alive?.arrivals; return a ? { worn: a.worn.slice(), kits: { ...a.kits }, openedAt: G.openedAt } : null })(), gpuErrors: G.gpuErrors, lockAtOpen: G.lockAtOpen ?? null, governor: e.governor ?? null, tiered: (() => { const g = e.graphics; return g ? { preset: g.preset ?? null, settler: g.autoDetect?.settler ?? null, atOpen: globalThis.__play.tierAtOpen ?? null } : null })(), characters: (() => { const st = e.avatar?.status?.(); return st ? { drawn: st.drawnInstances, triangles: st.drawnTriangles, shadowCasters: st.shadowCasters ?? null, dynamicShadows: Boolean(e.dynShadows?.active), dynamicShadowsMs: e.dynShadows?.ms ?? null } : null })(), resolution: (() => { const r = e.graphics?.resolution ?? {}; return { target: r.target ?? null, refreshHz: r.refreshHz ?? null } })(), pipelines: pr ? { totalCompiled: pr.totalCompiled, warmupFrames: pr.warmupFrames, latePipelineCompiles: pr.latePipelineCompiles, playCompilesStarted: pr.playCompilesStarted ?? null, playCompilesPending: pr.playCompilesPending ?? null, playCompileLabels: pr.playCompileLabels ?? [], lateCompiles: (pr.lateCompiles ?? []).slice(0, 16).map((c) => ({ ...c, atS: typeof pr.loaderDismissedAtMs === 'number' ? Math.round((pr.loaderDismissedAtMs + c.elapsedSec * 1000 - G.openedAt) / 100) / 10 : null })) } : null, pageMem: { jsUsedMB: pm ? Math.round(pm.usedJSHeapSize / 1048576) : null, jsTotalMB: pm ? Math.round(pm.totalJSHeapSize / 1048576) : null, gpuLedgerMB: gl ? Math.round((gl.totalBytes ?? 0) / 1048576) : null, gpuPeakMB: gl ? Math.round((gl.peakBytes ?? 0) / 1048576) : null, coreWasmMB: cm ? Math.round((cm.wasmBytes ?? 0) / 1048576) : null, workersWasmMB: null, workerCount: null, tilesHeldMB: null },
@@ -749,6 +757,13 @@ async function main() {
   const DRIVER_TICK_MS = Math.round((1000 / judgedTargetFps / 2) * 10) / 10
   const proves = provesNothing({ shots: Boolean(shotsDir), heldOut: holdOff, contended, driverMs: chase?.driverWorstMs, driverMostMs: DRIVER_TICK_MS, onRefresh: owner ? onRefreshShare(got.gaps, SCREEN.periodMs) : 1 })
   const played = judgePlay({ summary, targetFps: judgedTargetFps, samples: got.samples, stalls: got.stalls, pace, pipelines: got.pipelines })
+  if (demolition) {
+    const { report, failures } = judgeDemolition(demolition, got.demolition, device.preset, got.gaps)
+    got.demolition = report
+    played.failures.push(...failures)
+    played.ok = played.failures.length === 0
+    console.log(`demolition ${demolition}: ${report.fired} fired, ${report.blasts} blasts, ${report.inFlight} in flight, ${report.over} gaps over ${report.limitMs} ms`)
+  }
   // On the owner's screen the run must also hold a lock (#2272): 55 fps, smooth by the other rules, is not 82.
   const onScreen = owner ? judgeScreen({ gaps: got.gaps, refreshMs: SCREEN.periodMs }) : null
   const verdict = voided(onScreen ? { ...played, ok: played.ok && onScreen.ok, failures: [...played.failures, ...onScreen.failures] } : played,
@@ -766,7 +781,7 @@ async function main() {
     impact.playCompilesStarted = got.pipelines.playCompilesStarted - impact.startedBefore
     console.log(`  first destruction at ${r1(impact.atMs)} ms: ${impact.gapsMs.length} gaps, worst ${Math.max(...impact.gapsMs)} ms, latePipelineCompileCount ${impact.latePipelineCompileCount}, ${impact.playCompilesStarted} started`)
   }
-  const label = `${profileName}, ${prefs === 'auto' ? `auto (${device.preset})` : prefs}${limit ? ` held to ${limit} fps` : ''}, ${destruction ? 'first destruction' : stand ? 'standing' : route ? route.at : 'night chase'}`
+  const label = `${profileName}, ${prefs === 'auto' ? `auto (${device.preset})` : prefs}${limit ? ` held to ${limit} fps` : ''}, ${demolition ? 'demolition ' + demolition : destruction ? 'first destruction' : stand ? 'standing' : route ? route.at : 'night chase'}`
   console.log(`\n${sayVerdict(verdict, label)}`)
   console.log(`  gaps (ms) over ${summary.durationS} s of play, ${summary.frames} frames: p50 ${summary.gapP50Ms} · p95 ${summary.gapP95Ms} · p99 ${summary.gapP99Ms} · worst ${summary.worstGapMs} · late ${summary.lateFrames} · dropped ${summary.droppedFrames} · >50 ms ${summary.stalls50} · >150 ms ${summary.stalls}`)
   let keys = null
@@ -870,6 +885,9 @@ async function main() {
   if (ablating) {
     // In one page, one after another: the scene as it stands (again between every four parts, since the scene and
     // the GPU drift), then without a part. The governor is held where it stood so only the part changes.
+    // Re-fire during attribution. The judged window ends several seconds after
+    // the final blast, by which point most short-lived effects have cleared.
+    if (shots) await page.evaluate(startDemolition, shots)
     ablation = await page.evaluate(async ({ names, scales, burst }) => {
       const e = globalThis.engine, raf = () => new Promise((r) => requestAnimationFrame(r))
       const read = async (settleMs = 500, ms = 2200) => {
@@ -911,6 +929,7 @@ async function main() {
       if (burst && e.burst && e.perf && rateWas !== undefined) e.perf.rate = rateWas
       return { scale: scaleWas, baseMs: bases.map(r2), parts, atScale, gpuClockMs: r2(e.gpuMs ?? 0), burst: Boolean(burst && e.burst), cpuMs: r2(cpu) }
     }, { names: ablateNames, scales: has('no-scales') ? [] : SCALES, burst: has('burst') })
+    if (shots) ablation.demolition = await page.evaluate(() => globalThis.__stopDemolition())
     const b = ablation.baseMs
     // A probe that breaks drawing must say so: what the GPU refused while parts were left out.
     const refused = (await page.evaluate(() => globalThis.__play.gpuErrors)).slice(got.gpuErrors?.length ?? 0)
@@ -922,7 +941,7 @@ async function main() {
     for (const x of [...ablation.parts].sort((p, q) => q.saves - p.saves)) console.log(`  ${String(x.saves).padStart(7)} ms saved without ${x.part.padEnd(14)} (${x.ms})${Math.abs(x.saves) <= noise ? '  within the readings\' spread' : ''}`)
     console.log(`  by render scale: ${ablation.atScale.map((x) => `${x.scale}: ${x.ms}`).join(' · ')}`)
   }
-  const out = { profile: profileName, prefs, limit: limit || null, off: holdOff.length ? holdOff : null, offToggleMs: Number(arg('off-toggle', '0')) || null, stand, destruction: impact, seconds, seed, site: url || site.commit, device, summary, verdict, pipelines: got.pipelines, memory, huskLoad, huskLoadedBeforeDrive: loadedInSetup, huskCalls: got.husk ? got.slowCalls.filter((c) => /husk/.test(c.on)) : null, pace, laps: lapRows, calls, traced: tracing, attribution, census, ablation, governor: got.governor, tiered: got.tiered, recorder: got.told, recorderStalls: got.recorderStalls, gpuPassMs: got.gpuPassMs, arrivals: got.arrivals, chase, screen: onScreen ? { ...onScreen, probe: refresh, keys } : null, route: route ? { name: routeName, ...route, setup: routeSetup } : null, recorded: recordTo || null, contended, pageErrors, samples: got.samples, stalls: got.stalls.slice(0, 10) }
+  const out = { demolition: got.demolition, profile: profileName, prefs, limit: limit || null, off: holdOff.length ? holdOff : null, offToggleMs: Number(arg('off-toggle', '0')) || null, stand, destruction: impact, seconds, seed, site: url || site.commit, device, summary, verdict, pipelines: got.pipelines, memory, huskLoad, huskLoadedBeforeDrive: loadedInSetup, huskCalls: got.husk ? got.slowCalls.filter((c) => /husk/.test(c.on)) : null, pace, laps: lapRows, calls, traced: tracing, attribution, census, ablation, governor: got.governor, tiered: got.tiered, recorder: got.told, recorderStalls: got.recorderStalls, gpuPassMs: got.gpuPassMs, arrivals: got.arrivals, chase, screen: onScreen ? { ...onScreen, probe: refresh, keys } : null, route: route ? { name: routeName, ...route, setup: routeSetup } : null, recorded: recordTo || null, contended, pageErrors, samples: got.samples, stalls: got.stalls.slice(0, 10) }
   const json = arg('json', '')
   if (json) { mkdirSync(dirname(resolve(json)), { recursive: true }); writeFileSync(resolve(json), JSON.stringify(out, null, 1)) }
   // What the governor was fed frame by frame, and the window's gaps, beside it: test/res-governor.mjs replays a feed

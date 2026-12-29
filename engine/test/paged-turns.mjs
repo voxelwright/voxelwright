@@ -9,6 +9,7 @@ import { test } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
 import { ball, boxes, rows } from '../page/edits.ts'
 import { PagedRuntime } from '../page/paged-runtime.ts'
+import { fold } from '../page/paged-schedule.ts'
 import { columnKey } from '../page/world-types.ts'
 
 const MiB = 1 << 20
@@ -496,4 +497,47 @@ test('a blast pulls an overlapping debris edit ahead of thousands of unrelated d
     assert.equal(turn.remaining, 2000)
     assert.equal(c.paged_kind(...at), 0, 'blast crater clears the overlapping debris')
   } finally { PagedRuntime.turnMs = savedTurn }
+})
+
+test('fold cannot enlarge a sparse tower wave past 256 occupied sectors', () => {
+  // The two full layers touch 240 sectors. The narrow top strip touches
+  // another 16. A write next to the strip fits the bounds but adds sector 257.
+  const request = { upper: false }
+  const wave = { type: 'edit', intent: 1, group: 0, request,
+    edit: boxes(Int32Array.of(0, 768, 0, 128, 0, 640, 0, 0, 8, 128, 1152, 0, 8, 0), [0, 0, 0, 768, 1152, 640]) }
+  const row = { ...paint(2, 100, 1), request }
+  const queue = [wave, row]
+  assert.equal(fold(queue, 0).length, 0)
+  assert.deepEqual(queue, [wave, row])
+})
+
+test('a tower of permanent air stays compact and survives a fresh sector seed', () => {
+  const c = open()
+  assert.equal(c.paged_open(4 * MiB), 1)
+  c.paged_levels(1)
+  const seed = x => {
+    const at = c.paged_room(1)
+    new Uint32Array(c.memory.buffer, at, 1)[0] = 0x2108
+    assert.equal(c.paged_install(x, 8, 0, 0, 0, 0), 1)
+  }
+  const clear = x => {
+    seed(x)
+    assert.equal(c.paged_kind(x * 64, 512, 0), 0x2108)
+    const words = [5, 1, x * 64, x * 64 + 64, 512, 576, 0, 64, 0]
+    const at = c.edits_room(words.length)
+    new Int32Array(c.memory.buffer, at, words.length).set(words)
+    assert.equal(c.paged_edit(x + 1, 0), 1)
+  }
+  clear(0)
+  clear(1)
+  const warm = c.memory.buffer.byteLength
+  for (let x = 2; x < 18; x++) clear(x)
+  const growth = (c.memory.buffer.byteLength - warm) / MiB
+  assert.equal(c.paged_stat(19), 18 * 4096)
+  seed(0)
+  assert.equal(c.paged_kind(0, 512, 0), 0)
+  assert.equal(c.paged_kind(63, 575, 63), 0)
+  // After warm-up, leave 256 bytes per cleared brick for staging and all
+  // worker overhead. A retained full-resolution image alone exceeds that.
+  assert.ok(growth <= 16, `16 cleared sectors grew Wasm by ${growth} MiB`)
 })

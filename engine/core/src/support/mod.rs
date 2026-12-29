@@ -28,6 +28,8 @@ pub use brick_graph::{
     face_abut_count, flood_brick, opposite_face, split_brick_components,
 };
 
+/// Percentage of the shaft below which a cut can shear the remaining piers.
+pub(crate) const TOWER_SHEAR_PERCENT: u64 = 35;
 pub(crate) use far::release_far_waves_with_kind;
 pub use far::{BLOCK, far_box, far_loose, release_far, release_far_waves, tall_far_loose};
 pub use grid::BitGrid;

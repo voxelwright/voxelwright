@@ -199,6 +199,10 @@ const HARD: f32 = 8000.0;
 /// A blast this big or bigger is asked about again in a wide box, this many seconds on.
 const FAR_FROM: i32 = 12;
 const FAR_AFTER: f32 = 0.25;
+/// Large charges can start a tower gather immediately. Smaller blasts use
+/// the ordinary gather to check how much of the floor remains first.
+const TALL_CHARGE: i32 = 20;
+const _: () = assert!(FAR_FROM <= TALL_CHARGE);
 /// The page and mover can each retain at most one recent impact history.
 pub(crate) const DISPLAY_HIT_LIMIT: usize = 48;
 

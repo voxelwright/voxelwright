@@ -145,6 +145,41 @@ impl Bodies {
         }
     }
 
+    /// The ordinary gather anchors all four side faces. A floor reaching
+    /// opposite faces can therefore stand over a cut. Only escalate a weakened
+    /// section, using the 4³ blocks we already gathered and repaired. A single
+    /// floor slab above an open lobby must not count as an entire shaft.
+    fn tower_cut(&self, blocks: &support::Blocks) -> Option<([i32; 3], i32)> {
+        if !crate::bay::on() { return None; }
+        // Use the center of three layers outside the nominal crater. At
+        // four cells per layer the reference center is two metres higher.
+        const SHAFT_OFFSET: usize = TALL_CHARGE as usize / support::BLOCK;
+        let r = &blocks.region;
+        let [nx, ny, nz] = r.size;
+        let layer = nx * nz;
+        let plane = |y: usize| &blocks.count[y * layer..(y + 1) * layer];
+        let area = |y| plane(y).iter().map(|&n| n as u64).sum::<u64>();
+        let mut checked = 0u64;
+        for &(at, radius) in self.scars.iter().rev() {
+            if !(FAR_FROM..TALL_CHARGE).contains(&radius) || Self::far_low(at) != r.low { continue; }
+            let y = (at[1] - r.low[1]) as usize / blocks.by;
+            let reference = y + SHAFT_OFFSET;
+            debug_assert!(y > 0 && reference + 1 < ny && y < 64);
+            if checked & (1 << y) != 0 { continue; }
+            checked |= 1 << y;
+            let above = plane(reference);
+            let spans_x = above.chunks_exact(nx).any(|row| row[0] > 0)
+                && above.chunks_exact(nx).any(|row| row[nx - 1] > 0);
+            let spans_z = above[..nx].iter().any(|&v| v > 0) && above[layer - nx..].iter().any(|&v| v > 0);
+            if !spans_x && !spans_z { continue; }
+            let weakest = |i| area(i).min(area(i - 1)).min(area(i + 1));
+            let cut = weakest(y);
+            let shaft = weakest(reference);
+            if cut * 100 < shaft * support::TOWER_SHEAR_PERCENT { return Some((at, radius)); }
+        }
+        None
+    }
+
     /// What a narrow box could not say: a thing wider than the box round a blast stands on that box's sides, which
     /// are taken for ground, however little is left under it. So a moment after a charge a box twice as wide is asked
     /// about in blocks of four cells (support.rs `far_loose`), and what is loose there, of what a charge reached,
@@ -342,6 +377,16 @@ impl Bodies {
             self.far[k].repair_sectors = Vec::new();
             self.far[k].repair_next = 0;
             self.far[k].repair_rounds = repair_rounds;
+            // Only the authoritative base pass can start a tower collapse.
+            // Recovery replays committed edits and must never release twice.
+            if !self.far[k].display_only && self.far[k].from_y == low[1]
+                && let Some((at, radius)) = self.tower_cut(&blocks)
+                && self.ask_tall_far(at, radius)
+            {
+                self.finish_far(k);
+                self.prune_ground_mutations();
+                return 0;
+            }
             super::stats::tally(|t| t.far_solves += 1);
             let job = &self.far[k];
             let loose = if job.display_only {
@@ -640,8 +685,7 @@ impl Bodies {
 
         // Tall skyscrapers (> 36 m) are owned exclusively by `TallFar` so `Far` never runs a competing 23 MB pass on them,
         // and local `release_box` stays tight (`<= 96x144x96` on phone, `<= 112x144x112` on desktop/tablet).
-        const { assert!(FAR_FROM <= 20) };
-        let tall_owned = radius >= 20 && self.ask_tall_far(at, radius);
+        let tall_owned = radius >= TALL_CHARGE && self.ask_tall_far(at, radius);
         let rel_size = self.blast_support_size(radius, tall_owned);
         let rel_low = [at[0] - rel_size[0] as i32 / 2, at[1] - 48.min(rel_size[1] as i32 / 2), at[2] - rel_size[2] as i32 / 2];
         let rel_sbox = (
@@ -1335,7 +1379,7 @@ impl Bodies {
             }
         }
         // Pre-mark sectors wholly above ground that this wave empties to 100% air as `Kept::Same(0)` + `Sector::Air`
-        // BEFORE `self.change_boxes(clear_boxes)`: both `Ground::push` and `Ground::boxes_update` skip them in O(1),
+        // BEFORE `self.change_tower_boxes(low, clear_boxes)`: both `Ground::push` and `Ground::boxes_update` skip them in O(1),
         // and falling chunks tumbling through the emptied 260 m of sky never trigger 11 ms `fill_of` rebuilds!
         let max_ground = col_ground.iter().copied().filter(|&g| g != i32::MIN).max().unwrap_or(i32::MIN);
         if max_ground != i32::MIN {
@@ -1383,7 +1427,7 @@ impl Bodies {
         // Tower waves clear whole structural slabs without classifying
         // individual cells. They belong to transient tower debris, outside
         // the local and regular wide display-cut protocol.
-        self.change_boxes(clear_boxes);
+        self.change_tower_boxes(low, clear_boxes);
 
         // Schedule the next upward progressive pancake wave if more building remains above this slice.
         if hits_top && top_cnt > 0 {
