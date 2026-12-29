@@ -339,16 +339,15 @@ export function createWalkGraph() {
    * frame. Cleared with `routes`; a route evicted from `routes` is marked `gone` and looked up again.
    */
   const held = new Map()
-  /** Work done, counted for the checks: `placed` residents placed in full, `routed` route lookups by key, `routines` routines worked out. */
-  const work = { placed: 0, routed: 0, routines: 0 }
-  let routeEpoch = 0
-  const dropRoutes = () => { routes.clear(); held.clear(); routeEpoch++ }
+  /** Work done, counted for the checks: `placed` residents placed in full, `routed` route lookups by key, `routines` routines worked out, `shockProbes` resident-event tests. */
+  const work = { placed: 0, routed: 0, routines: 0, shockProbes: 0 }
+  const dropRoutes = () => { routes.clear(); held.clear() }
   /** The memo for one seed, made on first sight. */
   const heldOf = (seed) => {
     let m = held.get(seed)
     if (!m) {
       if (held.size > 16000) held.clear()
-      m = { busy: -1, phase: '', wet: false, routine: null, r: null, k: 0, bias: '', id: null }
+      m = { busy: -1, phase: '', wet: false, routine: null, r: null, k: 0, bias: '', id: null, blast: null, crash: null }
       held.set(seed, m)
     }
     return m
@@ -357,6 +356,7 @@ export function createWalkGraph() {
   const routineHeld = (m, seed, busy, hour, rain, phase = schedulePhase(hour), wet = rain > 0.3) => {
     if (m.routine && m.busy === busy && m.phase === phase && m.wet === wet) return m.routine
     work.routines++
+    m.blast = m.crash = null
     m.busy = busy; m.phase = phase; m.wet = wet
     return (m.routine = routineOf(seed, busy, hour, rain))
   }
@@ -917,45 +917,69 @@ export function createWalkGraph() {
 
   const SHOCK_SCRATCH = {}
   const SHOCK_CLIP = [0, 0, 0]
-  const shockPlaces = new WeakMap()
+  // A barrage is normally append-only, with expired shocks falling off the front. Share that order
+  // across all residents. A rewind, reorder or edit of a horizontal footprint breaks the sequence.
+  const blasts = { rows: [], first: 0, revision: 0 }
+  const crashes = { rows: [], first: 0, revision: 0 }
+  function syncShocks(list, input, t, crash) {
+    const rows = list.rows
+    let n = 0
+    if (input) for (const shock of input) {
+      const age = t - shock.t
+      if (age < 0 || age > (crash ? 18 : 45)) continue
+      if (!n && rows.length && rows[0].shock !== shock) {
+        const expired = rows.findIndex((s) => s.shock === shock)
+        if (expired > 0) { rows.splice(0, expired); list.first += expired }
+      }
+      const old = rows[n], x = shock.at[0], z = shock.at[2], radius = shock.radius
+      if (!old || old.shock !== shock || old.t !== shock.t || old.x !== x || old.z !== z || old.radius !== radius) {
+        if (old) { rows.length = n; list.revision++ }
+        const reach = crash ? radius * 4 + 50 : radius * 6 + 60
+        const close = crash ? 28 : radius * 2.5 + 10
+        rows.push({ shock, t: shock.t, x, z, radius, reach, close, maxR: Math.max(reach, close) })
+      }
+      n++
+    }
+    if (n < rows.length) { rows.length = n; list.revision++ }
+  }
 
-  /**
-   * Where a resident was when `shock` went off (`placeOf` at its time, clipped to `maxR` round it), or null when out of
-   * that reach. Kept per shock and seed while what the place depends on holds (the walk, its busyness, the phase, the
-   * rain, the routes, the shock's time, place and reach), so a resident is placed once per shock and not again each frame (#974).
-   */
-  function shockPlace(shock, wi, seed, hour, rain, maxR) {
-    const phase = schedulePhase(hour), wet = rain > 0.3, busy = walks[wi].busy
-    let here = shockPlaces.get(shock)
-    if (!here) shockPlaces.set(shock, (here = new Map()))
-    let e = here.get(seed)
-    if (e && e.wi === wi && e.busy === busy && e.phase === phase && e.wet === wet && e.epoch === routeEpoch
-      && e.t === shock.t && e.ax === shock.at[0] && e.az === shock.at[2] && e.maxR === maxR) return e.hit ? e : null
-    SHOCK_CLIP[0] = shock.at[0]; SHOCK_CLIP[1] = shock.at[2]; SHOCK_CLIP[2] = maxR
-    const hit = !!placeOf(wi, seed, shock.t, hour, rain, SHOCK_SCRATCH, SHOCK_CLIP)
-    if (!e) here.set(seed, (e = { wi, busy, phase, wet, epoch: 0, t: 0, ax: 0, az: 0, maxR: 0, hit, x: 0, z: 0 }))
-    e.wi = wi; e.busy = busy; e.phase = phase; e.wet = wet; e.epoch = routeEpoch; e.hit = hit
-    e.t = shock.t; e.ax = shock.at[0]; e.az = shock.at[2]; e.maxR = maxR
-    if (hit) { e.x = SHOCK_SCRATCH.x; e.z = SHOCK_SCRATCH.z }
-    return hit ? e : null
+  // A resident's horizontal position at the instant of an explosion is fixed for this routine and
+  // route. Remember only possible hits, as indices and coordinates, never the shocks themselves.
+  // Terrain and impact height can change every frame, so always test those live below.
+  function encounters(list, seen, wi, seed, hour, rain) {
+    const w = walks[wi], rows = list.rows, end = list.first + rows.length
+    if (!seen || seen.wi !== wi || seen.revision !== list.revision) {
+      seen = { wi, revision: list.revision, next: list.first, near: [] }
+    }
+    const near = seen.near
+    if (seen.next < end) {
+      const maxWalkReach = w.len * 0.5 + WALK_MOST + 25
+      // Keep placeOf's newest-first order (a route may be cut to fit a crossing).
+      const insert = near.length
+      for (let k = rows.length - 1; k >= 0 && list.first + k >= seen.next; k--) {
+        work.shockProbes++
+        const { x, z, t, maxR } = rows[k]
+        if (Math.abs(w.mx - x) > maxWalkReach + maxR || Math.abs(w.mz - z) > maxWalkReach + maxR) continue
+        SHOCK_CLIP[0] = x; SHOCK_CLIP[1] = z; SHOCK_CLIP[2] = maxR
+        const was = placeOf(wi, seed, t, hour, rain, SHOCK_SCRATCH, SHOCK_CLIP)
+        if (!was || Math.abs(was.x - x) >= maxR || Math.abs(was.z - z) >= maxR) continue
+        near.splice(insert, 0, { index: list.first + k, x: was.x, z: was.z })
+      }
+      seen.next = end
+    }
+    return seen
   }
 
   /** Evaluates startle (blast or crash shock) on one pedestrian at `(wi, seed, t)`. */
-  function startleOf(wi, seed, t, hour, rain, shocks, crashShocks, feetAt, out = {}) {
+  function startleOf(wi, seed, t, hour, rain, m, feetAt, out = {}) {
     out.when = t; out.down = 0; out.flinch = 0; out.towards = 0; out.turned = 0; out.frozen = false
     let hasVisual = false
-    const w = walks[wi]
-    const maxWalkReach = w.len * 0.5 + WALK_MOST + 25
-    const checkList = (list, crash) => {
-      for (let k = list.length - 1; k >= 0; k--) {
-        const shock = list[k], age = t - shock.t
-        if (age < 0 || age > (crash ? 18 : 45)) continue
-        const reach = crash ? shock.radius * 4 + 50 : shock.radius * 6 + 60
-        const close = crash ? 28 : shock.radius * 2.5 + 10
-        const maxR = Math.max(reach, close)
-        if (Math.abs(w.mx - shock.at[0]) > maxWalkReach + maxR || Math.abs(w.mz - shock.at[2]) > maxWalkReach + maxR) continue
-        const was = shockPlace(shock, wi, seed, hour, rain, maxR)
-        if (!was) continue
+    const checkList = (list, near, crash) => {
+      for (let k = near.length - 1; k >= 0; k--) {
+        const was = near[k]
+        if (was.index < list.first) { near.splice(0, k + 1); break }
+        const { shock, reach, close } = list.rows[was.index - list.first]
+        const age = t - shock.t
         const sy = feetAt ? feetAt(was.x, was.z) + 9 : (shock.at[1] ?? 0)
         const far = Math.hypot(was.x - shock.at[0], was.z - shock.at[2], sy - shock.at[1])
         const isClose = far < close
@@ -979,8 +1003,14 @@ export function createWalkGraph() {
         }
       }
     }
-    if (shocks?.length) checkList(shocks, false)
-    if (crashShocks?.length) checkList(crashShocks, true)
+    if (blasts.rows.length) {
+      m.blast = encounters(blasts, m.blast, wi, seed, hour, rain)
+      checkList(blasts, m.blast.near, false)
+    }
+    if (crashes.rows.length) {
+      m.crash = encounters(crashes, m.crash, wi, seed, hour, rain)
+      checkList(crashes, m.crash.near, true)
+    }
     return out
   }
 
@@ -1022,8 +1052,14 @@ export function createWalkGraph() {
     const found = findResident(seed, home)
     if (!found) return null
     const w = walks[found.wi]
+    const m = heldOf(seed)
+    routineHeld(m, seed, w.busy, hour, rain)
+    if (opts.shocks?.length || opts.crashShocks?.length) {
+      syncShocks(blasts, opts.shocks, t, false)
+      syncShocks(crashes, opts.crashShocks, t, true)
+    }
     const st = opts.shocks?.length || opts.crashShocks?.length
-      ? startleOf(found.wi, seed, t, hour, rain, opts.shocks, opts.crashShocks, opts.feetAt)
+      ? startleOf(found.wi, seed, t, hour, rain, m, opts.feetAt)
       : { when: t, down: 0, flinch: 0, towards: 0, turned: 0, frozen: false }
     const ev = placeOf(found.wi, seed, st.when, hour, rain)
     let yaw = ev.yaw
@@ -1100,10 +1136,9 @@ export function createWalkGraph() {
     const candidates = []
     let suppressedTaken = 0
     const shockState = { when: 0, down: 0, flinch: 0, towards: 0, turned: 0, frozen: false }
-    // Pre-filter shocks once per query so expired or far-away shocks never invoke per-resident startle work.
-    const activeShocks = shocks?.length ? shocks.filter((s) => { const a = t - s.t; return a >= 0 && a <= 45 }) : null
-    const activeCrash = crashShocks?.length ? crashShocks.filter((s) => { const a = t - s.t; return a >= 0 && a <= 18 }) : null
-    const hasShocks = !!((activeShocks && activeShocks.length) || (activeCrash && activeCrash.length))
+    syncShocks(blasts, shocks, t, false)
+    syncShocks(crashes, crashShocks, t, true)
+    const hasShocks = blasts.rows.length || crashes.rows.length
     const queryClip = [eye[0], eye[1], reach]
     // Placed into, and kept as the candidate when it is in reach (a fresh one takes its place): no copy per person.
     let evScratch = {}
@@ -1120,10 +1155,11 @@ export function createWalkGraph() {
       const mx = Math.round(w.mx), mz = Math.round(w.mz)
       for (let h = 0; h < w.homes; h++) {
         const seed = mix(w.seed, h)
-        const { archetype } = routineHeld(heldOf(seed), seed, w.busy, hour, rain, phaseNow, wetNow)
+        const m = heldOf(seed)
+        const { archetype } = routineHeld(m, seed, w.busy, hour, rain, phaseNow, wetNow)
         if (chance(seed, 20) >= Math.min(1, presenceOf(archetype, w.busy, homeNow, shopsNow, CURVES[archetype], wetNow) * density)) continue
         if (taken?.has(seed)) { suppressedTaken++; continue }
-        if (hasShocks) startleOf(wi, seed, t, hour, rain, activeShocks, activeCrash, feetAt, shockState)
+        if (hasShocks) startleOf(wi, seed, t, hour, rain, m, feetAt, shockState)
         else { shockState.when = t; shockState.down = 0; shockState.flinch = 0; shockState.towards = 0; shockState.turned = 0; shockState.frozen = false }
         const routeTime = timeOf ? timeOf(seed, shockState.when, shockState) : shockState.when
         if (!placeOf(wi, seed, routeTime, hour, rain, evScratch, queryClip)) continue

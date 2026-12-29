@@ -2,7 +2,7 @@
 // every resident of every walk in reach each frame through a route looked up by a string key, about 400 at Columbus
 // to show 100, which was most of `street.ts` `folk`'s 2.3 ms a frame on the ROG Ally. A resident's routine and route
 // change only with its round, the phase or the rain, so the graph keeps them per seed, and a resident's place at a
-// shock's time is kept per shock.
+// shock's time is kept when it could be in reach.
 //
 // Proves, at Columbus on the pilot squares:
 //   1. Work a frame, once warm: no route looked up by key, no routine worked out, and at most 1.6 residents placed in
@@ -91,6 +91,42 @@ console.log('2. The same people, asked every frame or every twentieth')
     if (!same) differ++
   }
   check(compared === 12 && differ === 0, `${compared - differ} of ${compared} moments the same, field for field${firstDiff ? ` (${firstDiff})` : ''}`)
+}
+
+console.log('2b. A 50-blast barrage checks new encounters once, while the ground stays live')
+{
+  const g = graph()
+  let heights = 0, floor = 0
+  const shocks = [], crashShocks = []
+  const ask = (t) => g.query(COLUMBUS, { reach: REACH, t, hour: 13, shocks, crashShocks, feetAt: () => { heights++; return floor } }).people
+  const p = ask(10)[0]
+  const hit = (x, z, t) => ({ t, at: [x, 9, z], radius: 18 })
+  for (let i = 0; i < 49; i++) shocks.push(hit(p.x + i * 36, p.z + 80, 10))
+  shocks.push(hit(p.x, p.z, 10))
+  const frozen = () => ask(10.25).find((q) => q.seed === p.seed)?.frozen
+  check(frozen(), 'the nearest walker is hit')
+  const full = g.work.shockProbes
+  heights = 0
+  const repeat = ask(10.25)
+  check(full > 1000 && g.work.shockProbes === full, 'a steady barrage repeats no resident × shock searches')
+  check(heights < 400, `only the walkers in reach query live ground (${heights} height calls)`)
+  floor = 1000
+  check(!frozen(), 'live terrain can lift the walker above a blast')
+  floor = 0
+  check(JSON.stringify(ask(10.25)) === JSON.stringify(repeat), 'returning the terrain restores every field')
+  shocks.push(hit(p.x + 10, p.z, 10.1))
+  const q = ask(10.25).find((q) => q.seed === p.seed)
+  check(g.work.shockProbes > full && g.work.shockProbes - full < full / 10, 'appending one blast only checks the new event')
+  check(q.frozen && q.towards > 1, 'the newest blast sets the turn')
+  for (const s of shocks) s.at[1] += 1000
+  check(!frozen(), 'the shock height stays live too')
+  crashShocks.push(hit(p.x, p.z, 10))
+  check(frozen(), 'a crash can still reach the walker')
+  crashShocks[0].at[0] += 500
+  check(!frozen(), 'moving an existing crash invalidates its horizontal reach')
+  crashShocks[0].radius = 200
+  check(frozen(), 'changing its radius updates reach')
+  check(!ask(29).some((q) => q.frozen) && frozen(), 'a clock rewind can bring back an expired crash')
 }
 
 console.log('3. Nav tiles baked round a moving eye')
