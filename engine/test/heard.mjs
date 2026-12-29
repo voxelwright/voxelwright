@@ -62,6 +62,19 @@ try {
   check(ears.peak(blow.l) > 0.05, `and it is not faint (peak ${ears.db(ears.peak(blow.l)).toFixed(0)} dB)`)
   await still(page)
 
+  // Panes gone to dust and pieces landing, as the solver tells of them: each waits its turn for its way to the ear (#2855).
+  // (Told twice: a recorded sound is fetched when it is first wanted.)
+  for (let i = 0; i < 2; i++) { await wait(1500); t0 = await page.evaluate(() => {
+    const e = globalThis.engine, p = e.pose, at = (i) => [p.x * 10 + (i - 1) * 20, p.y * 10, p.z * 10 - 40], none = { bursts: [], edits: [], dust: [], live: [], struck: [], scrapes: [], gone: [], broke: [], moves: [] }
+    const t = e.ears.voice.context.currentTime
+    e.ears.told({ ...none, dust: [0, 1, 2].map((i) => ({ kind: 11, amount: 20, at: at(i) })) }, new Map())
+    return t
+  }) }
+  await wait(1200)
+  const panes = await take(t0, t0 + 1), broke = ears.onset(panes.l.map((v, i) => v + panes.r[i]), panes.sr, 0.02)
+  check(broke >= 0 && broke < 0.2 && ears.peak(panes.l) > 0.05, `three panes breaking 4 m off are heard ${(broke * 1000).toFixed(0)} ms after the solver tells of them (peak ${ears.db(ears.peak(panes.l)).toFixed(0)} dB)`)
+  await still(page)
+
   // A charge 170 m off: seen at once, heard after sound has crossed the distance.
   await wait(2500)
   const far = 1700
