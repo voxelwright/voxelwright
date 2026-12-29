@@ -470,6 +470,34 @@ fn mutable_fine_strokes_survive_replacement_of_an_adjacent_cell_and_reseed() {
 }
 
 #[test]
+fn permanent_air_survives_temporary_rubble_and_mixed_brick_reseeding() {
+    let mut s = Store::new(1 << 20);
+    let mut scratch = crate::Scratch::new();
+    let mut packet = vec![];
+    let key = Key::default();
+    seed(&mut s, key, 0x2108);
+    s.mutate(1, 0, &mut scratch, &[5, 1, 0, 64, 0, 64, 0, 64, 0], &mut packet).unwrap();
+    assert_eq!(s.overlay.bricks, 4096);
+    assert!(s.overlay.sectors[&key].images.is_empty());
+    let row = |x, kind| [1, 1, x, x + 1, 0, 0, kind];
+    s.mutate(2, 0, &mut scratch, &row(31, 0x5509), &mut packet).unwrap();
+    s.mutate(3, 7, &mut scratch, &row(48, 0x5518), &mut packet).unwrap();
+    assert_eq!(s.overlay.sectors[&key].images.len(), 2);
+    s.retire(4, 7, &mut packet).unwrap();
+    s.remove(key);
+    assert_eq!(s.kind(48, 0, 0), 0);
+    assert_eq!(s.overlay.bricks, 4096);
+    assert_eq!(s.overlay.sectors[&key].images.len(), 1);
+    seed(&mut s, key, 0x3308);
+    for x in 0..64 {
+        assert_eq!(s.kind(x, 0, 0), if x == 31 { 0x5509 } else { 0 });
+    }
+    s.mutate(5, 0, &mut scratch, &row(31, 0), &mut packet).unwrap();
+    assert_eq!(s.overlay.bricks, 4096);
+    assert!(s.overlay.sectors[&key].images.is_empty());
+}
+
+#[test]
 fn an_evicted_multi_brick_paint_is_sorted_when_reinstalled() {
     let mut store = Store::new(1 << 20);
     let key = Key::default();

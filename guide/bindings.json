@@ -639,7 +639,7 @@
     "engine/page/paged-schedule.ts": "lines:export function (bulk|footprint|promote|evict|prioritizeRoad|fold)|MAX_EDIT_SECTORS",
     "engine/page/paged-runtime.ts": "lines:paged_(advance|edit|retire|install)|lastDelta = c",
     "engine/core/src/paged/mod.rs": "lines:MAX_EDIT_SECTORS",
-    "engine/core/src/paged/mutation.rs": "lines:fn (mutate|publish|restore|begin)|keys[.]len[(][)] ==|patches[.]len[(][)] >",
+    "engine/core/src/paged/mutation.rs": "lines:fn (mutate|publish|restore|begin)|keys[.]len[(][)] ==|patches[.]len[(][)] >|struct SavedBlocks|image == AIR|air: Option<Box<Dirty>>",
     "engine/core/src/paged/retire.rs": "lines:fn retire|struct Saved",
     "engine/core/src/paged/confirmed.rs": "lines:fn accept|struct Projected",
     "engine/core/src/paged/arena.rs": "lines:^const (PAGE|SIZES)|^pub.*const ROOT",

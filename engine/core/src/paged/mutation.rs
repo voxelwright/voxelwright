@@ -15,7 +15,7 @@ pub(super) type Layer = FastMap<Key, Blocks>;
 #[derive(Default)]
 pub(super) struct Overlay {
     pub live: bool,
-    pub sectors: Layer,
+    pub sectors: FastMap<Key, SavedBlocks>,
     pub bricks: usize,
     pub delta_words: usize,
     pub writes: usize,
@@ -42,6 +42,73 @@ pub(super) struct Image {
     pub attrs: Option<[u32; 64]>,
     // Keep nested blocks packed. A street has many identical 4³ grades.
     pub fine: Fine,
+}
+
+// A permanent empty L0 brick is a tombstone: an old sector arriving
+// tomorrow must still lose these cells. A tower can leave over a million
+// of them. Keep one bit per brick instead of a full cell/attribute image.
+// Temporary images and parents keep their individual retention state.
+#[derive(Default, PartialEq)]
+pub(super) struct SavedBlocks {
+    pub(super) images: Blocks,
+    air: Option<Box<Dirty>>,
+}
+
+static AIR: Image = Image { retention: Retention::Permanent, cells: [0; 64], attrs: None, fine: Vec::new() };
+
+impl SavedBlocks {
+    fn cleared(&self, id: usize) -> bool {
+        self.air.as_ref().is_some_and(|mask| mask.0[id / 64] & (1 << (id & 63)) != 0)
+    }
+
+    pub(super) fn get(&self, &id: &usize) -> Option<&Image> {
+        if self.cleared(id) { Some(&AIR) } else { self.images.get(&id) }
+    }
+
+    pub(super) fn contains_key(&self, id: &usize) -> bool {
+        self.get(id).is_some()
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.images.is_empty() && self.air.is_none()
+    }
+
+    // BMD2 emits ids in increasing order, including interleaved holes.
+    pub(super) fn occupied(&self) -> Dirty {
+        let mut ids = self.air.as_deref().copied().unwrap_or_default();
+        for &id in self.images.keys() {
+            ids.add(id);
+        }
+        ids
+    }
+
+    pub(super) fn remove(&mut self, id: usize) -> bool {
+        if !self.cleared(id) {
+            return self.images.remove(&id).is_some();
+        }
+        let mask = self.air.as_mut().unwrap();
+        mask.0[id / 64] &= !(1 << (id & 63));
+        if mask.empty() {
+            self.air = None;
+        }
+        true
+    }
+
+    /// True for a new brick, including one cleared on its first edit.
+    fn insert(&mut self, level: u32, id: usize, image: Image) -> bool {
+        if level == 0 && image == AIR {
+            if self.cleared(id) {
+                return false;
+            }
+            self.air.get_or_insert_with(Default::default).add(id);
+            return self.images.remove(&id).is_none();
+        }
+        let cleared = self.cleared(id);
+        if cleared {
+            self.remove(id);
+        }
+        self.images.insert(id, image).is_none() && !cleared
+    }
 }
 
 pub(super) fn index(id: usize, bit: usize) -> usize {
@@ -157,7 +224,7 @@ pub(super) fn attrs_from_scratch(s: &Scratch, id: usize, cells: &[Kind; 64]) -> 
 #[inline]
 pub(super) fn read_cold_brick(
     staged: Option<&Blocks>,
-    overlay: Option<&Blocks>,
+    overlay: Option<&SavedBlocks>,
     kept: Option<&super::pristine::Kept>,
     id: usize,
 ) -> ([Kind; 64], Option<[u32; 64]>) {
@@ -260,7 +327,7 @@ impl Image {
 
 impl Overlay {
     fn insert(&mut self, key: Key, id: usize, image: Image) {
-        if self.sectors.entry(key).or_default().insert(id, image).is_none() && key.level == 0 {
+        if self.sectors.entry(key).or_default().insert(key.level, id, image) && key.level == 0 {
             self.bricks += 1;
         }
     }
@@ -285,7 +352,8 @@ impl Overlay {
         let Some(patches) = self.sectors.get(&key) else { return Ok((seed, dirty)) };
         let mut data = Vec::new();
         let mut count = 0;
-        for (&id, image) in patches {
+        for id in patches.occupied().ids() {
+            let image = patches.get(&id).unwrap();
             // A final reduction may still need this old image if evicted.
             // A fresh seed already supplies the current base.
             if image.retention == Retention::Restore {
@@ -845,7 +913,8 @@ impl Store {
                 super::pristine::fill(s, key);
                 let saved = self.overlay.sectors.get(&key);
                 if let Some(saved) = saved {
-                    for (&id, image) in saved {
+                    for id in saved.occupied().ids() {
+                        let image = saved.get(&id).unwrap();
                         image.load(s, id);
                     }
                 }
@@ -1055,7 +1124,7 @@ impl Store {
                     let mut need_survey = false;
                     if fast_span {
                         let mut active_secs: [Option<&super::Resident>; 8] = [None; 8];
-                        let mut overlay_secs: [Option<&Blocks>; 8] = [None; 8];
+                        let mut overlay_secs: [Option<&SavedBlocks>; 8] = [None; 8];
                         let mut kept_secs: [Option<&super::pristine::Kept>; 8] = [None; 8];
                         for k in 0..span_secs {
                             let key = Key { x: sx, y: sy_lo + k as i32, z: sz, level: 0 };
@@ -1176,7 +1245,7 @@ impl Store {
                     let px = lx & 3;
                     let pz = lz & 3;
                     let mut active_secs: [Option<&super::Resident>; 4] = [None; 4];
-                    let mut overlay_secs: [Option<&Blocks>; 4] = [None; 4];
+                    let mut overlay_secs: [Option<&SavedBlocks>; 4] = [None; 4];
                     let mut kept_secs: [Option<&super::pristine::Kept>; 4] = [None; 4];
                     for k in 0..n_sec {
                         let key = Key { x: sx, y: sy0 + k as i32, z: sz, level: 0 };
@@ -1259,7 +1328,7 @@ impl Store {
                 let px = lx & 3;
                 let pz = lz & 3;
                 let mut active_secs: [Option<&super::Resident>; 4] = [None; 4];
-                let mut overlay_secs: [Option<&Blocks>; 4] = [None; 4];
+                let mut overlay_secs: [Option<&SavedBlocks>; 4] = [None; 4];
                 let mut kept_secs: [Option<&super::pristine::Kept>; 4] = [None; 4];
                 for k in 0..n_sec {
                     let key = Key { x: sx, y: sy0 + k as i32, z: sz, level: 0 };
@@ -1335,7 +1404,7 @@ impl Store {
                 for x in x0 >> 6..=(x0 + 252) >> 6 {
                     let key = Key { x, y, z, level: 0 };
                     let Some(blocks) = self.overlay.sectors.get(&key) else { continue };
-                    for &id in blocks.keys() {
+                    for id in blocks.occupied().ids() {
                         let [bx, _, bz] = brick_xyz(id);
                         let i = x * 16 + bx as i32 - (x0 >> 2);
                         let j = z * 16 + bz as i32 - (z0 >> 2);

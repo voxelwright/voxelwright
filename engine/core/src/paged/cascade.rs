@@ -11,7 +11,7 @@ use crate::{
     tree::{Kind, UNIFORM, most},
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct Dirty(pub [u64; 64]);
 impl Default for Dirty {
     fn default() -> Self {
@@ -232,7 +232,7 @@ impl Store {
             }
         }
         if key.level >= 2 && key.level < self.filter_to {
-            if let Some(image) = self.overlay.sectors.get_mut(&key).and_then(|b| b.get_mut(&id)) {
+            if let Some(image) = self.overlay.sectors.get_mut(&key).and_then(|b| b.images.get_mut(&id)) {
                 image.retention = Retention::Restore;
             }
         } else {
@@ -242,7 +242,7 @@ impl Store {
 
     fn forget_overlay(&mut self, key: Key, id: usize) {
         let Some(blocks) = self.overlay.sectors.get_mut(&key) else { return };
-        if blocks.remove(&id).is_none() {
+        if !blocks.remove(id) {
             return;
         }
         if key.level == 0 {
@@ -545,7 +545,7 @@ impl Store {
             if key.level != 0 {
                 continue;
             }
-            for &id in blocks.keys() {
+            for id in blocks.occupied().ids() {
                 let (mut child, mut brick) = (key, id);
                 while child.level < self.filter_to {
                     brick = child.parent_brick(brick);
@@ -559,7 +559,7 @@ impl Store {
                 return true;
             }
             let Some(keep) = owned.get(key) else { return false };
-            blocks.retain(|&id, _| keep.0[id / 64] & (1 << (id & 63)) != 0);
+            blocks.images.retain(|&id, _| keep.0[id / 64] & (1 << (id & 63)) != 0);
             !blocks.is_empty()
         });
         self.overlay.live = !self.overlay.sectors.is_empty();
