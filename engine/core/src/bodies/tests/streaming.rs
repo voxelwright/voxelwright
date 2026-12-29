@@ -2748,3 +2748,40 @@ fn rubble_waiting_to_be_laid_is_bounded() {
         assert!(b.spilt.iter().all(|c| ((c.0[1] - 60) * 64) < most as i32), "{tier:?}: the lowest are kept");
     }
 }
+
+/// A tower wave can clear several full storeys and a narrow strip all the way to
+/// the sky. The page must be able to replay every solver edit through BMD2.
+#[test]
+fn tower_boxes_fit_the_paged_edit_limit() {
+    let mut bodies = Bodies::new();
+    let s = SIDE as i32;
+    let low = [-12 * s, -s, 3 * s];
+    let slab = BoxRun { x0: low[0] + 8, x1: 0, y0: low[1] + 8, y1: 3 * s, z0: low[2], z1: 13 * s, kind: 0 };
+    let strip = BoxRun { x0: -8, y0: slab.y1, y1: 15 * s - 1, z1: low[2] + 8, ..slab };
+    bodies.change_tower_boxes(low, vec![slab, strip]);
+    let mut joined = [slab.y0, strip.y0];
+    let mut total = 0;
+    for edit in &bodies.ground.edits {
+        let Edit::Boxes(boxes) = edit else { panic!("expected box edit") };
+        let mut sectors = std::collections::BTreeSet::new();
+        for b in boxes {
+            let i = usize::from(b.x0 == strip.x0);
+            let original = [slab, strip][i];
+            assert_eq!(*b, BoxRun { y0: joined[i], y1: b.y1, ..original });
+            assert!(b.y0 < b.y1 && b.y1 <= original.y1);
+            joined[i] = b.y1;
+            for y in b.y0.div_euclid(s)..=(b.y1 - 1).div_euclid(s) {
+                for z in b.z0.div_euclid(s)..=(b.z1 - 1).div_euclid(s) {
+                    for x in b.x0.div_euclid(s)..=(b.x1 - 1).div_euclid(s) {
+                        sectors.insert([x, y, z]);
+                    }
+                }
+            }
+        }
+        assert!((1..=256).contains(&sectors.len()), "paged edit spans {} sectors", sectors.len());
+        total += sectors.len();
+    }
+    assert_eq!(joined, [slab.y1, strip.y1]);
+    assert_eq!(total, 492);
+    assert_eq!(bodies.ground.edits.len(), 2);
+}

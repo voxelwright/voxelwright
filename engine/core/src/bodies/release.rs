@@ -52,6 +52,57 @@ impl Bodies {
         self.record_boxes(boxes, EDIT_BOXES);
     }
 
+    /// A wave stays within the sector-aligned tower footprint, but the last
+    /// strips can extend far above it. Count the union in each sector layer
+    /// and cut between layers so the solver and page replay identical edits.
+    pub(super) fn change_tower_boxes(&mut self, low: [i32; 3], boxes: Vec<BoxRun>) {
+        use crate::paged::MAX_EDIT_SECTORS;
+        const NX: usize = TALL_WIDE[0] / SIDE;
+        const NZ: usize = TALL_WIDE[2] / SIDE;
+        const { assert!(NX < 16 && NX * NZ <= MAX_EDIT_SECTORS) };
+        let s = SIDE as i32;
+        let Some(top) = boxes.iter().map(|b| b.y1).max() else { return };
+        let mut bottom = low[1];
+        let mut used = 0;
+        for y in (low[1]..top).step_by(SIDE) {
+            let mut rows = [0u16; NZ];
+            for b in &boxes {
+                if b.y1 <= y || b.y0 >= y + s {
+                    continue;
+                }
+                let x0 = (b.x0 - low[0]) / s;
+                let x1 = (b.x1 - 1 - low[0]) / s;
+                let mask = ((1u16 << (x1 - x0 + 1)) - 1) << x0;
+                let z0 = ((b.z0 - low[2]) / s) as usize;
+                let z1 = ((b.z1 - 1 - low[2]) / s) as usize;
+                for row in &mut rows[z0..=z1] {
+                    *row |= mask;
+                }
+            }
+            let count = rows.iter().map(|row| row.count_ones() as usize).sum::<usize>();
+            if used + count > MAX_EDIT_SECTORS {
+                let mut part = Vec::with_capacity(boxes.len());
+                for b in &boxes {
+                    if b.y0 < y && b.y1 > bottom {
+                        part.push(BoxRun { y0: b.y0.max(bottom), y1: b.y1.min(y), ..*b });
+                    }
+                }
+                self.change_boxes(part);
+                bottom = y;
+                used = 0;
+            }
+            used += count;
+        }
+        let mut boxes = boxes;
+        if bottom != low[1] {
+            boxes.retain_mut(|b| {
+                b.y0 = b.y0.max(bottom);
+                b.y1 > bottom
+            });
+        }
+        self.change_boxes(boxes);
+    }
+
     pub(crate) fn record_boxes(&mut self, boxes: Vec<BoxRun>, tag: u32) {
         if boxes.is_empty() {
             return;

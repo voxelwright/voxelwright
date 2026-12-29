@@ -9,6 +9,7 @@ import { test } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
 import { ball, boxes, rows } from '../page/edits.ts'
 import { PagedRuntime } from '../page/paged-runtime.ts'
+import { fold } from '../page/paged-schedule.ts'
 import { columnKey } from '../page/world-types.ts'
 
 const MiB = 1 << 20
@@ -496,4 +497,16 @@ test('a blast pulls an overlapping debris edit ahead of thousands of unrelated d
     assert.equal(turn.remaining, 2000)
     assert.equal(c.paged_kind(...at), 0, 'blast crater clears the overlapping debris')
   } finally { PagedRuntime.turnMs = savedTurn }
+})
+
+test('fold cannot enlarge a sparse tower wave past 256 occupied sectors', () => {
+  // The two full layers touch 240 sectors. The narrow top strip touches
+  // another 16. A write next to the strip fits the bounds but adds sector 257.
+  const request = { upper: false }
+  const wave = { type: 'edit', intent: 1, group: 0, request,
+    edit: boxes(Int32Array.of(0, 768, 0, 128, 0, 640, 0, 0, 8, 128, 1152, 0, 8, 0), [0, 0, 0, 768, 1152, 640]) }
+  const row = { ...paint(2, 100, 1), request }
+  const queue = [wave, row]
+  assert.equal(fold(queue, 0).length, 0)
+  assert.deepEqual(queue, [wave, row])
 })

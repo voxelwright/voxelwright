@@ -1335,7 +1335,7 @@ impl Bodies {
             }
         }
         // Pre-mark sectors wholly above ground that this wave empties to 100% air as `Kept::Same(0)` + `Sector::Air`
-        // BEFORE `self.change_boxes(clear_boxes)`: both `Ground::push` and `Ground::boxes_update` skip them in O(1),
+        // BEFORE `self.change_tower_boxes(low, clear_boxes)`: both `Ground::push` and `Ground::boxes_update` skip them in O(1),
         // and falling chunks tumbling through the emptied 260 m of sky never trigger 11 ms `fill_of` rebuilds!
         let max_ground = col_ground.iter().copied().filter(|&g| g != i32::MIN).max().unwrap_or(i32::MIN);
         if max_ground != i32::MIN {
@@ -1383,7 +1383,7 @@ impl Bodies {
         // Tower waves clear whole structural slabs without classifying
         // individual cells. They belong to transient tower debris, outside
         // the local and regular wide display-cut protocol.
-        self.change_boxes(clear_boxes);
+        self.change_tower_boxes(low, clear_boxes);
 
         // Schedule the next upward progressive pancake wave if more building remains above this slice.
         if hits_top && top_cnt > 0 {

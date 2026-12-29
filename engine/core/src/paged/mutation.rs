@@ -1,6 +1,6 @@
 //! One ordered intent in, absolute BMD2 brick replacements out. Only current
 //! values outlive an edit. Immutable seeds may arrive before or after a write.
-use super::{Arena, Dirty, Error, FastMap, Key, MAGIC, Sector, Store, VERSION, codec::*, sector, surface};
+use super::{Arena, Dirty, Error, FastMap, Key, MAGIC, MAX_EDIT_SECTORS, Sector, Store, VERSION, codec::*, sector, surface};
 use crate::{
     Edit, Scratch,
     kinds::{self, FINE},
@@ -363,12 +363,12 @@ fn affected(edits: &[Edit]) -> Result<(FastMap<Key, Dirty>, Option<FastMap<Key, 
                         if local.empty() {
                             continue;
                         }
-                        if keys.len() == 256 && !keys.contains_key(&key) {
+                        if keys.len() == MAX_EDIT_SECTORS && !keys.contains_key(&key) {
                             return Err(Error::Invalid);
                         }
                         keys.entry(key).or_default().merge(&local);
                     } else {
-                        if keys.len() == 256 && !keys.contains_key(&key) {
+                        if keys.len() == MAX_EDIT_SECTORS && !keys.contains_key(&key) {
                             return Err(Error::Invalid);
                         }
                         let dirty = keys.entry(key).or_default();
@@ -412,7 +412,7 @@ fn affected(edits: &[Edit]) -> Result<(FastMap<Key, Dirty>, Option<FastMap<Key, 
                                 keys.entry(prev).or_default().merge(&last_dirty);
                                 last_dirty = Dirty::default();
                             }
-                            if keys.len() == 256 && !keys.contains_key(&key) {
+                            if keys.len() == MAX_EDIT_SECTORS && !keys.contains_key(&key) {
                                 return Err(Error::Invalid);
                             }
                             last_key = Some(key);
@@ -967,7 +967,7 @@ impl Store {
         let mut releases = Vec::new();
         let mut cold_releases = Vec::new();
         let mut absent = 0;
-        if patches.len() > 256 {
+        if patches.len() > MAX_EDIT_SECTORS {
             return Err(Error::Invalid);
         }
         for (key, images) in &patches {
