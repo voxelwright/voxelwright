@@ -194,6 +194,7 @@ export interface Ask {
     heights: Int32Array;
     fine?: number;
     bricks?: boolean;
+    houseQuarters?: number;
     paged?: boolean;
     pillars?: readonly PillarCommand[];
     drainPillars?: boolean;

@@ -157,7 +157,7 @@ node engine/sf/far/houses.mjs --houses <file.hse> --release <dist-or-release> --
   [--step 8] [--workers 2] [--whole-city | --partial] [--brotli [5|11]]
 ```
 
-The mode comes from the pack's own note (`city.json` beside `city.hse`, written by `engine/bay/bake_city.py`), or from the flag where there is none. A whole-city `far.json` names its pack's digest (`houses`), and `release.py --restock` takes only the pack, the far tiles and the coarse tiles of one bake. Both bakers refuse a release that has generated buildings already: `--release` is the survey it was made from.
+The mode comes from the pack's own note (the `.json` of the same name beside it, written by `engine/bay/bake_city.py`), or from the flag where there is none. A whole-city `far.json` names its pack's digest (`houses`), and `release.py --restock` takes only the pack, the far tiles and the coarse tiles of one bake. Both bakers refuse a release that has generated buildings already: `--release` is the survey it was made from.
 
 - **Partial mode** (default, or `--partial`): runs in-process, replaces only old building faces on the selected lots (numbered footprints with `>= 50%` of faces inside `house.in_lot`, `solid` church faces on those lots, and tall unnumbered lidar overhangs along the perimeter), bakes every selected building at full `step` detail, and keeps untouched tiles byte-identical to the release.
 - **Whole-city mode** (a pack noted as whole, or `--whole-city`): streams tile by tile across 1 or 2 deterministic worker processes (`houses-worker.mjs`, bounded memory, bit-for-bit identical output regardless of worker count). Only the houses touching each 500 m tile (plus a 25 m seam margin) are loaded into `core.wasm` at a time.

@@ -289,11 +289,7 @@ tile accepts its plans. It cannot prove the player can climb the stair or reach 
 
 ### The generated city
 
-Every ordinary building of the city is generated (#2580, #2844). The release holds them as one object, `houses/city.hse`, and the manifest's `houses` names it:
-
-```json
-{ "path": "houses/city.hse", "bytes": 28336732, "sha256": "<64 hex>", "whole": true, "houses": 189733, "buildings": 183456, "survey": "<release it was baked from>" }
-```
+Every ordinary building of the city is generated (#2580, #2844). The release holds them as one object, `releases/<sha256>/houses/city.hse`. The manifest's `houses` names it by `path`, `bytes` (28,336,732) and `sha256`, says with `whole` that they are the whole city's, counts its `houses` (189,733) and the `buildings` they were made for (183,456), and gives as `survey` the release they were baked from.
 
 `whole` says that no surveyed building is left standing beside them. A building of several wings is several `houses`.
 
