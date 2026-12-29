@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { place } from '../../page/bay.ts'
+import { withHouses } from '../../page/building-inputs.ts'
 
 const ENGINE = dirname(dirname(dirname(fileURLToPath(import.meta.url))))
 
@@ -25,7 +26,9 @@ export async function openCity(dist) {
   }
   const pointer = JSON.parse(readFileSync(join(at, 'sf', 'current.json'), 'utf8'))
   const release = join(at, 'sf', dirname(pointer.manifest))
-  const level0 = JSON.parse(readFileSync(join(release, 'manifest.json'), 'utf8')).levels.find((l) => l.level === 0)
+  const manifest = JSON.parse(readFileSync(join(release, 'manifest.json'), 'utf8')), level0 = manifest.levels.find((l) => l.level === 0)
+  let rules = pointer.rulesSha256 ? readFileSync(join(at, 'bay', `rules-${pointer.rulesSha256}.bin`)) : null
+  if (rules && manifest.houses && !pointer.trial) rules = withHouses(rules, readFileSync(join(release, manifest.houses.path)))
   const wasm = await WebAssembly.compile(readFileSync(join(ENGINE, 'page', 'core.wasm')))
   return {
     heroes: JSON.parse(readFileSync(join(at, 'bay', 'heroes.json'), 'utf8')).filter((h) => h.only !== 'night'),
@@ -40,6 +43,7 @@ export async function openCity(dist) {
       }
       api.bay_begin()
       give(readFileSync(join(at, 'bay', 'landmarks.bin')), api.world_landmark_load, 'landmarks.bin')
+      if (rules) give(rules, api.world_rules_load, 'the rules')
       for (const p of landmarks.map(placed)) api.bay_hero(p.sort, p.x, p.z, p.foot, p.turn)
       for (let i = Math.floor(x0 / level0.size); i <= Math.floor(x1 / level0.size); i++) {
         for (let j = Math.floor(z0 / level0.size); j <= Math.floor(z1 / level0.size); j++) {

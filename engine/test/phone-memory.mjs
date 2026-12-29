@@ -12,8 +12,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { join, resolve } from 'node:path'
-import { chromium } from 'playwright'
-import { CHROME, here, holders, shotBuffer, turn } from './kit.mjs'
+import { CHROME, here, holders, launchChrome, shotBuffer, turn } from './kit.mjs'
 import { DEFAULT_INBOX, saveSession } from '../inbox.mjs'
 import { anomalySignature } from '../scan.mjs'
 import { plain } from '../player/serve.mjs'
@@ -335,7 +334,7 @@ export async function launchPhoneSession(options = {}) {
     .map((h) => ({ place: h.place, pid: h.pid, what: h.what, since: h.since ? h.since.toISOString() : null }))
   const gpuAtStart = gpuSnapshot()
   const port = await freePort()
-  const browser = await chromium.launch({
+  const browser = await launchChrome({
     ...CHROME,
     ...(options.headed ? { headless: false } : {}),
     args: [...CHROME.args, `--remote-debugging-port=${port}`],
