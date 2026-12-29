@@ -86,7 +86,7 @@ fn encode_city_rules(sites: &[Site]) -> Vec<u8> {
 /// `HeroIndex` is materialized (first `heroes_at` builds it lazily without building any house).
 fn resident_bytes_with_index() -> (usize, usize, usize) {
     let _ = black_box(heroes_at(10_500, 10_500, 1));
-    let index_bytes = STATE.with(|s| s.hero_index.borrow().heap_bytes());
+    let index_bytes = STATE.with(|s| s.hero_index.borrow().heap_bytes() + s.near_tiles.borrow().heap_bytes());
     (extra_mem_bytes(), landmarks::heap_bytes(), index_bytes)
 }
 
@@ -446,6 +446,137 @@ fn spatial_hero_index_preserves_exact_overlap_order() {
         }
     }
     assert!(overlap_points > 20, "test must exercise overlapping hero columns (got {overlap_points})");
+    reset();
+    crate::fittings::clear();
+}
+
+/// A sight line goes through the world cell by cell. Each cell used to go through every house of 51 m round it, and in the
+/// generated city that made the page's frames uneven (#2844): a tile of 1.6 m asks the index once, and answers the same.
+#[test]
+fn a_column_is_answered_by_its_tile_as_by_the_index() {
+    reset();
+    crate::fittings::clear();
+    assert_eq!(landmarks::load(&landmarks::a_bridge(37).encode_lnd1()), 1);
+    assert_eq!(hero(37, 1000, 1000, 120, 0), 1);
+    let rules = |sites: &[Site]| {
+        STATE.with(|s| s.room.borrow_mut().clone_from(&encode_city_rules(sites)));
+        assert_eq!(load_rules(), 0);
+    };
+    let site = |i: i32, step: i32| {
+        let mut s = Site::level([(960 + i * step) * 10, (960 + i * step) * 10], i * 200_000, 120);
+        s.key = 100 - i as u64;
+        s
+    };
+    let told = |found: ([Option<(Hero, f32, f32)>; 2], u8)| (found.0.map(|o| o.map(|(h, u, w)| (h.sort, h.at, u.to_bits(), w.to_bits()))), found.1);
+    let alike = || {
+        let mut most = 0;
+        for z in (840..1300).step_by(3) {
+            for x in (840..1300).step_by(3) {
+                for size in [1, 2] {
+                    assert_eq!(told(heroes_at(x, z, size)), told(heroes_asked(x, z, size)), "({x}, {z}), cells of {size}");
+                }
+                most = most.max(with_hero_index(|all, idx| {
+                    let mut n = 0;
+                    idx.at_point(all, x, z, |_| { n += 1; true });
+                    n
+                }));
+            }
+        }
+        most
+    };
+    // A few that meet; then more on one place than a tile keeps; then the city without them.
+    rules(&(0..4).map(|i| site(i, 20)).collect::<Vec<_>>());
+    assert!(alike() > 1);
+    rules(&(0..12).map(|i| site(i, 2)).collect::<Vec<_>>());
+    assert!(alike() > hero_index::NEAR_MOST);
+    rules(&[site(3, 40)]);
+    alike();
+    // Again over a line that was just gone along, then over ground nobody asked about.
+    let line = |z: i32| {
+        let before = hero_index::ASKED.get();
+        for x in 2000..2320 {
+            let _ = black_box(heroes_at(x, z, 1));
+        }
+        hero_index::ASKED.get() - before
+    };
+    assert_eq!([line(2000), line(2000), line(2005)], [20, 0, 0], "320 columns are 20 tiles");
+    reset();
+    crate::fittings::clear();
+}
+
+/// The ways of the people on foot ask a column cell by cell, from the knee to the head and from the ground up. A house
+/// answers 64 cells at once for it, the same ones (#2844).
+#[test]
+fn a_house_s_column_is_walked_as_its_cells_are_one_by_one() {
+    reset();
+    crate::fittings::clear();
+    assert_eq!(landmarks::load(&landmarks::a_bridge(37).encode_lnd1()), 1);
+    assert_eq!(hero(37, 1100, 1000, 120, 0), 1);
+    let sites: Vec<Site> = (0..3).map(|i| {
+        let mut s = Site::level([(960 + i * 40) * 10, (960 + i * 30) * 10], i * 300_000, 120);
+        s.key = 100 - i as u64;
+        s
+    }).collect();
+    STATE.with(|s| s.room.borrow_mut().clone_from(&encode_city_rules(&sites)));
+    assert_eq!(load_rules(), 0);
+    let (mut solid, mut shut) = (0, 0);
+    STATE.with(|st| state_with_ref(&st.packs, |packs| {
+        let mut layers = Vec::new();
+        for z in (900..1160).step_by(7) {
+            for x in (900..1240).step_by(5) {
+                let c = column(packs, x, z, 1);
+                let mut heroes = HeroSlab::NONE;
+                for y in (60..330).chain([129, 40, 128, 127, -1, 300]) {
+                    let one = kind_at(&c, x, y, z, 1);
+                    assert_eq!(heroes.kind(&c, [x, y, z], &mut layers), one, "({x}, {y}, {z})");
+                    solid += usize::from(one != 0 && c.hero_n > 0);
+                }
+                for y in (100..200).step_by(3) {
+                    let dense = crate::nav::heightfield::probe_barrier_dense(|wy| crate::nav::heightfield::walked(kind_at(&c, x, wy, z, 1)) != 0, y);
+                    assert_eq!(nav_barrier_column(x, z, y), dense, "standing at {y} on ({x}, {z})");
+                    shut += usize::from(dense != 0);
+                }
+            }
+        }
+    }));
+    assert!(solid > 1000 && shut > 1000, "{solid} solid cells, {shut} barriers");
+    reset();
+    crate::fittings::clear();
+}
+
+/// The feet of whoever walks through a house are on its lot's ground. Whoever is set down on it from over it, and a
+/// thing that stands on its roof, are on the last of its cells; beside it nothing changes (#2844).
+#[test]
+fn a_house_s_roof_is_where_one_is_set_down_on_it() {
+    reset();
+    crate::fittings::clear();
+    let sites: Vec<Site> = (0..2).map(|i| {
+        let mut s = Site::level([(960 + i * 160) * 10, 10_000], i * 300_000, 120);
+        s.key = 100 - i as u64;
+        s
+    }).collect();
+    STATE.with(|s| s.room.borrow_mut().clone_from(&encode_city_rules(&sites)));
+    assert_eq!(load_rules(), 0);
+    let (mut roofs, mut beside) = (0, 0);
+    for z in (880..1120).step_by(3) {
+        for x in (860..1240).step_by(3) {
+            let feet = footing(x, z).0;
+            let own = with_hero_index(|all, idx| {
+                let mut own = false;
+                idx.at_point(all, x, z, |h| {
+                    let (u, w) = h.local(x, z, 0.5);
+                    own |= landmarks::owns_world(h.sort, u, 0.0, 0.0, w);
+                    true
+                });
+                own
+            });
+            let top = (feet..feet + 700).rev().find(|&y| kind_single(x, y, z) != 0).map_or(feet, |y| y + 1);
+            assert_eq!(roof_footing(x, z), if own { top } else { feet }, "({x}, {z})");
+            roofs += usize::from(own && top > feet + 25);
+            beside += usize::from(!own && top > feet + 25);
+        }
+    }
+    assert!(roofs > 200, "{roofs} columns with a roof, {beside} under what a house hangs over the street");
     reset();
     crate::fittings::clear();
 }

@@ -1027,6 +1027,18 @@ pub extern "C" fn feet_at(x: i32, z: i32) -> i32 {
     city::footing(x, z).0
 }
 
+/// Where someone set down on a column from over it stands (`bay::roof_footing`): `feet_at`, but on top of a house made
+/// whole that covers it. May build the house on demand: for an arrival or a thing that settles, not for a street of people.
+#[unsafe(no_mangle)]
+pub extern "C" fn roof_at(x: i32, z: i32) -> i32 {
+    if podium::on() || !bay::on() {
+        return city::footing(x, z).0;
+    }
+    let o = crate::world_source::origin();
+    let [px, _, pz] = o.local_to_pack(x, 0, z);
+    bay::roof_footing(px, pz).saturating_sub(o.origin_cells[1])
+}
+
 /// Where the ground's surface is at a column of the Bay, in quarter cells (2.5 cm): what a wheel meets on a graded road
 /// (bay.rs `surface4`). On the podium or in the town, the top of its top cell.
 #[unsafe(no_mangle)]

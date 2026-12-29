@@ -454,16 +454,24 @@ impl HeroIndex {
     /// Stops early if `visit` returns `false`. Zero heap allocations.
     #[inline]
     pub(super) fn at_point(&self, all: &HeroCatalog<'_>, x: i32, z: i32, mut visit: impl FnMut(&Hero) -> bool) {
-        let cell = self.bucket_slice(x >> CELL_SHIFT, z >> CELL_SHIFT);
+        self.in_cell_box(all, [x, z, x, z], |_, h| visit(h));
+    }
+
+    /// `at_point` for a box that lies in one cell of the grid; `visit` is also given the hero's logical index.
+    #[inline]
+    fn in_cell_box(&self, all: &HeroCatalog<'_>, [x0, z0, x1, z1]: [i32; 4], mut visit: impl FnMut(usize, &Hero) -> bool) {
+        #[cfg(test)]
+        ASKED.set(ASKED.get() + 1);
+        let cell = self.bucket_slice(x0 >> CELL_SHIFT, z0 >> CELL_SHIFT);
         let aabbs = &self.aabbs;
         let mut check = |idx: u32| -> bool {
             let i = idx as usize;
             let [lx, lz, hx, hz] = aabbs[i];
-            if x < lx || z < lz || x > hx || z > hz {
+            if x1 < lx || z1 < lz || x0 > hx || z0 > hz {
                 return true;
             }
-            let Some(h) = all.exact_hero_in_box(i, x, z, x, z) else { return true };
-            visit(&h)
+            let Some(h) = all.exact_hero_in_box(i, x0, z0, x1, z1) else { return true };
+            visit(i, &h)
         };
         if self.large.is_empty() {
             for &idx in cell {
@@ -796,6 +804,112 @@ impl HeroIndex {
             + self.authored.capacity() * size_of::<u32>()
             + self.house_hero_idx.capacity() * size_of::<u32>()
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often a cell of the grid was gone through.
+    pub(super) static ASKED: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Columns of a side of a tile of `NearTiles`, as a shift (1.6 m).
+const NEAR_SHIFT: i32 = 4;
+const NEAR_TILES: usize = 1024;
+/// Heroes a tile may keep. Three meet behind a party wall at a corner; a tile with more is asked of the index.
+pub(super) const NEAR_MOST: usize = 5;
+
+#[derive(Clone, Copy)]
+struct NearHero {
+    hero: Hero,
+    /// Its reach on the plan (`u0, w0, u1, w1`), if it is a house of the place's rules. A landmark's is asked for every
+    /// time: its pack may load after it was placed.
+    reach: Option<[f32; 4]>,
+}
+
+#[derive(Clone)]
+struct NearTile {
+    epoch: u32,
+    at: [i32; 2],
+    /// `None` where more reach it than are kept.
+    n: Option<u8>,
+    heroes: [Option<NearHero>; NEAR_MOST],
+}
+
+/// Which heroes reach each tile of 1.6 m that was asked about lately. A person's sight, a car's and a sound's all go
+/// through the world cell by cell, and at each the index looked at every house of 51 m round it: in the generated city
+/// that was a quarter of the page's whole frame (#2844). About 300 KB, taken by the first question in such a city.
+#[derive(Default)]
+pub(super) struct NearTiles(Vec<NearTile>);
+
+impl NearTiles {
+    pub(super) fn clear(&mut self) {
+        self.0 = Vec::new();
+    }
+
+    pub(super) fn heap_bytes(&self) -> usize {
+        self.0.capacity() * size_of::<NearTile>()
+    }
+}
+
+/// Visits every hero that reaches `(x, z)` with its place in the hero's own frame (`Hero::local` of the cell's middle),
+/// in placement order. `false`, and nothing visited, where the index has to be asked.
+#[inline]
+pub(super) fn near_heroes(x: i32, z: i32, half: f32, mut visit: impl FnMut(&Hero, f32, f32)) -> bool {
+    let at = [x >> NEAR_SHIFT, z >> NEAR_SHIFT];
+    let slot = bucket_hash(cell_key(at[0], at[1])) & (NEAR_TILES - 1);
+    STATE.with(|st| {
+        let epoch = st.hero_epoch.get();
+        let kept = |tiles: &NearTiles| tiles.0.get(slot).is_some_and(|t| t.epoch == epoch && t.at == at);
+        let mut tiles = st.near_tiles.borrow();
+        if !kept(&tiles) {
+            drop(tiles);
+            keep_near(&mut st.near_tiles.borrow_mut(), slot, at, epoch);
+            tiles = st.near_tiles.borrow();
+        }
+        let tile = &tiles.0[slot];
+        let Some(n) = tile.n else { return false };
+        for near in tile.heroes[..usize::from(n)].iter().flatten() {
+            let h = &near.hero;
+            if x < h.low[0] || z < h.low[1] || x > h.high[0] || z > h.high[1] {
+                continue;
+            }
+            let Some(r) = near.reach.or_else(|| landmarks::reach(h.sort).map(plan_reach)) else { continue };
+            let (u, w) = h.local(x, z, half);
+            if u >= r[0] && u < r[2] && w >= r[1] && w < r[3] {
+                visit(h, u, w);
+            }
+        }
+        true
+    })
+}
+
+fn plan_reach(r: [f32; 6]) -> [f32; 4] {
+    [r[0], r[2], r[3], r[5]]
+}
+
+#[cold]
+#[inline(never)]
+fn keep_near(tiles: &mut NearTiles, slot: usize, at: [i32; 2], epoch: u32) {
+    if tiles.0.is_empty() {
+        // No epoch is 0 (`bump_hero_epoch`).
+        tiles.0 = vec![NearTile { epoch: 0, at: [0; 2], n: None, heroes: [None; NEAR_MOST] }; NEAR_TILES];
+    }
+    let tile = &mut tiles.0[slot];
+    (tile.epoch, tile.at) = (epoch, at);
+    let (x0, z0) = (at[0] << NEAR_SHIFT, at[1] << NEAR_SHIFT);
+    let last = (1 << NEAR_SHIFT) - 1;
+    tile.n = with_hero_index(|all, idx| {
+        let mut n = 0;
+        idx.in_cell_box(all, [x0, z0, x0 + last, z0 + last], |i, h| {
+            if n < NEAR_MOST {
+                let ruled = i >= all.authored.len();
+                tile.heroes[n] = Some(NearHero { hero: *h, reach: if ruled { landmarks::reach(h.sort).map(plan_reach) } else { None } });
+            }
+            n += 1;
+            n <= NEAR_MOST
+        });
+        (n <= NEAR_MOST).then_some(n as u8)
+    });
 }
 
 /// Runs `f` with the current `HeroCatalog` (authored landmarks + implicit raw houses) and an up-to-date `HeroIndex`.

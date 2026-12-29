@@ -86,6 +86,7 @@ pub(super) struct BayState {
     pub(super) heroes: RefCell<Vec<Hero>>,
     pub(super) hero_index: RefCell<HeroIndex>,
     pub(super) hero_epoch: Cell<u32>,
+    pub(super) near_tiles: RefCell<super::hero_index::NearTiles>,
     /// When true, whole buildings registered by `load_rules()` are indexed directly from `landmarks`
     /// raw records instead of duplicating 192k `Hero` structs in `heroes` (#2580).
     pub(super) house_heroes_implicit: Cell<bool>,
@@ -123,6 +124,7 @@ impl BayState {
             heroes: RefCell::new(Vec::new()),
             hero_index: RefCell::new(HeroIndex::default()),
             hero_epoch: Cell::new(1),
+            near_tiles: RefCell::new(super::hero_index::NearTiles::default()),
             house_heroes_implicit: Cell::new(false),
             landmarks: Cell::new(true),
             fit_roofs: Cell::new(true),
@@ -184,6 +186,7 @@ impl BayState {
         self.clear();
         self.heroes.borrow_mut().clear();
         self.hero_index.borrow_mut().clear();
+        self.near_tiles.borrow_mut().clear();
         self.house_heroes_implicit.set(false);
         self.bump_hero_epoch();
         *self.rules.borrow_mut() = PlaceRules::default();
@@ -532,6 +535,8 @@ pub fn load_rules() -> i32 {
         had
     });
     crate::landmarks::raise_raw(raw, fitted);
+    // What was asked of the index between the two was of the buildings before.
+    STATE.with(BayState::bump_hero_epoch);
     if had_houses || hse_count > 0 {
         envelope::refresh_coarse();
     }
@@ -673,7 +678,8 @@ pub fn extra_mem_bytes() -> usize {
         let room = s.room.borrow().capacity();
         let cooked = s.cooked.borrow().capacity();
         let heroes = s.heroes.borrow().capacity() * std::mem::size_of::<Hero>()
-            + s.hero_index.borrow().heap_bytes();
+            + s.hero_index.borrow().heap_bytes()
+            + s.near_tiles.borrow().heap_bytes();
         let marks = {
             let m = s.marks.borrow();
             m.covers.capacity() * 16 + m.lines.bytes()

@@ -2987,9 +2987,47 @@ pub(crate) struct ColumnQuery<'a, 'b> {
     tunnel_g: Option<f32>,
     inner: ColumnQueryInner<'a>,
     hero_layers: &'b mut Vec<(u32, [landmarks::Layers; 2])>,
-    hero_slab_y0: i32,
-    hero_made: [Kind; 64],
-    hero_air: u64,
+    heroes: HeroSlab,
+}
+
+/// What the landmarks and houses over one column make of the 64 cells last asked about: a question about a cell of them
+/// costs near as much as one about all (`heroes_column`).
+pub(super) struct HeroSlab {
+    y0: i32,
+    made: [Kind; 64],
+    /// A bit for each cell whose air is a landmark's own.
+    air: u64,
+}
+
+impl HeroSlab {
+    pub(super) const NONE: Self = Self { y0: i32::MIN, made: [0; 64], air: 0 };
+
+    /// Has the cells round `y` at hand; `true` if they had to be worked out.
+    #[inline]
+    fn reach(&mut self, c: &Column, y: i32, layers: &mut Vec<(u32, [landmarks::Layers; 2])>) -> bool {
+        let y0 = y & !63;
+        if y0 == self.y0 {
+            return false;
+        }
+        self.y0 = y0;
+        self.made.fill(0);
+        self.air = heroes_column(c, y0, 0, 0..64, layers, &mut self.made);
+        true
+    }
+
+    /// `kind_outside_tunnels` of a fine cell.
+    #[inline]
+    pub(super) fn kind(&mut self, c: &Column, [x, y, z]: [i32; 3], layers: &mut Vec<(u32, [landmarks::Layers; 2])>) -> Kind {
+        if c.hero_n == 0 {
+            return kind_outside_tunnels(c, x, y, z, 1);
+        }
+        if let Some(ground) = ground_kind(c, x, y, z, 1) {
+            return ground;
+        }
+        self.reach(c, y, layers);
+        let row = (y - self.y0) as usize;
+        if self.made[row] != 0 || self.air >> row & 1 != 0 { self.made[row] } else { kind_past_heroes(c, x, y, z, 1) }
+    }
 }
 
 enum ColumnQueryInner<'a> {
@@ -3018,27 +3056,7 @@ impl ColumnQuery<'_, '_> {
                     0
                 }
             }
-            ColumnQueryInner::Full(c) => {
-                if c.hero_n == 0 {
-                    return kind_outside_tunnels(c, self.px, py, self.pz, 1);
-                }
-                if let Some(ground) = ground_kind(c, self.px, py, self.pz, 1) {
-                    return ground;
-                }
-                let slab = py & !63;
-                if slab != self.hero_slab_y0 {
-                    self.hero_slab_y0 = slab;
-                    self.hero_made.fill(0);
-                    self.hero_air = heroes_column(c, slab, 0, 0..64, self.hero_layers, &mut self.hero_made);
-                }
-                let cy = (py - slab) as usize;
-                let made = self.hero_made[cy];
-                if made != 0 || (self.hero_air >> cy) & 1 != 0 {
-                    made
-                } else {
-                    kind_past_heroes(c, self.px, py, self.pz, 1)
-                }
-            }
+            ColumnQueryInner::Full(c) => self.heroes.kind(c, [self.px, py, self.pz], self.hero_layers),
         }
     }
     /// Evaluates `kind(y) != 0` and, whenever a 64-cell slab is already available in O(1) (open column or
@@ -3066,16 +3084,11 @@ impl ColumnQuery<'_, '_> {
                     if let Some(ground) = ground_kind(c, self.px, py, self.pz, 1) {
                         return (ground != 0, None);
                     }
-                    let slab = py & !63;
-                    let freshly_built = slab != self.hero_slab_y0;
-                    if freshly_built {
-                        self.hero_slab_y0 = slab;
-                        self.hero_made.fill(0);
-                        self.hero_air = heroes_column(c, slab, 0, 0..64, self.hero_layers, &mut self.hero_made);
-                    }
+                    let freshly_built = self.heroes.reach(c, py, self.hero_layers);
+                    let slab = self.heroes.y0;
                     let cy = (py - slab) as usize;
-                    let made = self.hero_made[cy];
-                    let solid = if made != 0 || (self.hero_air >> cy) & 1 != 0 {
+                    let made = self.heroes.made[cy];
+                    let solid = if made != 0 || (self.heroes.air >> cy) & 1 != 0 {
                         made != 0
                     } else {
                         kind_past_heroes(c, self.px, py, self.pz, 1) != 0
@@ -3085,11 +3098,11 @@ impl ColumnQuery<'_, '_> {
                         let mut bits = 0u64;
                         let first_above = (c.g + 1 - slab).clamp(0, 64) as usize;
                         for i in first_above..64 {
-                            let m = self.hero_made[i];
+                            let m = self.heroes.made[i];
                             if m != 0 {
                                 known |= 1u64 << i;
                                 bits |= 1u64 << i;
-                            } else if (self.hero_air >> i) & 1 != 0 {
+                            } else if (self.heroes.air >> i) & 1 != 0 {
                                 known |= 1u64 << i;
                             }
                         }
@@ -3134,7 +3147,7 @@ impl BayRegion<'_> {
                 let mut q = ColumnQuery {
                     px, pz, oy: self.oy, in_tunnel: false, tunnel_g: None,
                     inner: ColumnQueryInner::Open(e), hero_layers: &mut self.hero_layers,
-                    hero_slab_y0: i32::MIN, hero_made: [0; 64], hero_air: 0,
+                    heroes: HeroSlab::NONE,
                 };
                 return f(&mut q);
             }
@@ -3169,7 +3182,7 @@ impl BayRegion<'_> {
             let mut q = ColumnQuery {
                 px, pz, oy: self.oy, in_tunnel, tunnel_g,
                 inner: ColumnQueryInner::Full(&c), hero_layers: &mut self.hero_layers,
-                hero_slab_y0: i32::MIN, hero_made: [0; 64], hero_air: 0,
+                heroes: HeroSlab::NONE,
             };
             f(&mut q)
         })
@@ -3261,7 +3274,8 @@ pub(crate) fn nav_barrier_column(x: i32, z: i32, y_hi: i32) -> u8 {
             }
             // Every cell from knee to head, as the heightfield probes a region (#401): a thin rail or deck between the old
             // five sample heights is a barrier here too.
-            crate::nav::heightfield::probe_barrier_dense(|wy| crate::nav::heightfield::walked(kind_at(c, x, wy, z, 1)) != 0, y_hi)
+            let (mut heroes, mut layers) = (HeroSlab::NONE, Vec::new());
+            crate::nav::heightfield::probe_barrier_dense(|wy| crate::nav::heightfield::walked(if in_tunnel { kind_at(c, x, wy, z, 1) } else { heroes.kind(c, [x, wy, z], &mut layers) }) != 0, y_hi)
         })
     }))
 }
@@ -3571,6 +3585,27 @@ pub(super) fn heroes_at(x: i32, z: i32, size: i32) -> ([Option<(Hero, f32, f32)>
     if size > landmarks::REALM_MOST || !STATE.with(|st| st.landmarks.get()) {
         return ([None, None], 0);
     }
+    let half = to_middle(size);
+    let mut near = [None; hero_index::NEAR_MOST];
+    let mut n = 0;
+    if hero_index::near_heroes(x, z, half, |h, u, w| {
+        near[n] = Some((*h, u, w));
+        n += 1;
+    }) {
+        if n <= 2 {
+            return ([near[0], near[1]], n as u8);
+        }
+        let mut found = [near[0].unwrap(); hero_index::NEAR_MOST];
+        for (to, from) in found.iter_mut().zip(near.iter().flatten()) {
+            *to = *from;
+        }
+        return select_column_heroes(&found[..n], size);
+    }
+    heroes_asked(x, z, size)
+}
+
+/// `heroes_at` of the index itself, where more than a tile keeps reach the column.
+pub(super) fn heroes_asked(x: i32, z: i32, size: i32) -> ([Option<(Hero, f32, f32)>; 2], u8) {
     const INLINE_CAP: usize = 8;
     let (inline, overflow, n) = with_hero_index(|all, idx| {
         let mut inline = [None; INLINE_CAP];
@@ -3971,12 +4006,19 @@ fn hero_heights(c: &Column, foot: i32, y: i32, size: i32) -> (f32, f32) {
 pub(super) fn heroes_column(c: &Column, low_y: i32, k: i32, cells: std::ops::Range<usize>, layers: &mut Vec<(u32, [landmarks::Layers; 2])>, made: &mut [Kind; 64]) -> u64 {
     let size = 1 << k;
     let mut owned = 0;
+    // A house has no layers of bricks, and a street of them would be a long list to look through.
+    let mut none = Default::default();
     for (h, u, w) in c.heroes[..c.hero_n as usize].iter().flatten() {
-        let at = layers.iter().position(|l| l.0 == h.sort).unwrap_or_else(|| {
-            layers.push((h.sort, Default::default()));
-            layers.len() - 1
-        });
-        owned |= landmarks::column_at_world(h.sort, &mut layers[at].1, (*u, *w), h.along, size as f32 * 0.1, |i| hero_heights(c, h.at[1], low_y + ((i as i32) << k), size), cells.clone(), made);
+        let own = if h.sort >= landmarks::HOUSES {
+            &mut none
+        } else {
+            let at = layers.iter().position(|l| l.0 == h.sort).unwrap_or_else(|| {
+                layers.push((h.sort, Default::default()));
+                layers.len() - 1
+            });
+            &mut layers[at].1
+        };
+        owned |= landmarks::column_at_world(h.sort, own, (*u, *w), h.along, size as f32 * 0.1, |i| hero_heights(c, h.at[1], low_y + ((i as i32) << k), size), cells.clone(), made);
     }
     owned
 }
@@ -4368,6 +4410,21 @@ pub fn footing(x: i32, z: i32) -> (i32, bool, i32) {
     (y, paved, 0)
 }
 
+/// Where someone set down on a column from over it stands: `footing`, but on top of a house made whole that covers it.
+/// `footing` has the ground of the house's lot there, for whoever walks through its rooms.
+pub fn roof_footing(x: i32, z: i32) -> i32 {
+    let feet = footing(x, z).0;
+    STATE.with(|st| state_with_ref(&st.packs, |packs| {
+        let c = column(packs, x, z, 1);
+        let covers = |(h, u, w): &&(Hero, f32, f32)| h.sort >= landmarks::HOUSES && landmarks::owns_world(h.sort, *u, 0.0, 0.0, *w);
+        let Some(over) = c.heroes[..c.hero_n as usize].iter().flatten().filter(covers).filter_map(|(h, ..)| Some(h.at[1] + (landmarks::reach(h.sort)?[4] * 10.0).ceil() as i32)).max() else {
+            return feet;
+        };
+        let (mut cells, mut layers) = (HeroSlab::NONE, Vec::new());
+        (feet..=over).rev().find(|&y| cells.kind(&c, [x, y, z], &mut layers) != 0).map_or(feet, |y| y + 1)
+    }))
+}
+
 pub(super) fn footing_uncached(packs: &[Pack], x: i32, z: i32) -> (i32, bool) {
     let (heroes, hero_n) = heroes_at(x, z, 1);
     let Some(p) = pick(packs, x, z, 1) else {
@@ -4449,6 +4506,7 @@ pub(crate) fn extract_nav_spans(
     let mut raw_spans: Vec<NavSpan> = Vec::with_capacity(TILE_COL_COUNT * 2);
     let mut col_counts = [0u8; TILE_COL_COUNT];
     let stop_down = (y_lo - 64).max(min_foot - 1);
+    let mut layers = Vec::new();
     STATE.with(|st| state_with_ref(&st.packs, |packs| {
         for cz in 0..TILE_COLS {
             let wz = col_center(tz, cz).saturating_add(oz);
@@ -4456,7 +4514,8 @@ pub(crate) fn extract_nav_spans(
                 let wx = col_center(tx, cx).saturating_add(ox);
                 let cidx = col_index(cx, cz);
                 let c = column(packs, wx, wz, 1);
-                if c.hero_n == 0 && c.fixtures.is_empty() && c.bridges.is_empty() && !STATE.with(|st| st.tunnels.borrow().near(wx, wz)) {
+                let in_tunnel = STATE.with(|st| st.tunnels.borrow().near(wx, wz));
+                if c.hero_n == 0 && c.fixtures.is_empty() && c.bridges.is_empty() && !in_tunnel {
                     let solid_top: Option<(i32, Kind)> = match &c.what {
                         What::Open => Some((c.g + c.kerb, c.ground)),
                         What::In(b, p, RoofColumn { roof, step_below, .. }, false)
@@ -4502,11 +4561,13 @@ pub(crate) fn extract_nav_spans(
                 let mut floor_flags = 0u8;
                 let mut air_run = 0u16;
                 let mut last_span = u16::MAX;
-                let k0 = crate::nav::heightfield::walked(kind_at(&c, wx, y_lo, wz, 1));
+                let mut heroes = HeroSlab::NONE;
+                let mut kind = |y: i32| crate::nav::heightfield::walked(if in_tunnel { kind_at(&c, wx, y, wz, 1) } else { heroes.kind(&c, [wx, y, wz], &mut layers) });
+                let k0 = kind(y_lo);
                 if k0 == 0 {
                     let mut py = y_lo - 1;
                     while py >= stop_down {
-                        let kp = crate::nav::heightfield::walked(kind_at(&c, wx, py, wz, 1));
+                        let kp = kind(py);
                         if kp != 0 {
                             let mat = material(kp);
                             if mat != WATER && py + 1 >= min_foot {
@@ -4538,7 +4599,7 @@ pub(crate) fn extract_nav_spans(
                     }
                 }
                 for y in y_lo..y_hi {
-                    let k = crate::nav::heightfield::walked(kind_at(&c, wx, y, wz, 1));
+                    let k = kind(y);
                     if k == 0 {
                         if has_floor {
                             air_run = air_run.saturating_add(1);

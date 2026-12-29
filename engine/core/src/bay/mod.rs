@@ -81,7 +81,7 @@ pub(crate) use hero_index::ensure_house_fittings_in;
 pub use hero_index::{houses_near, houses_near_ptr};
 pub(crate) use query::{in_house, BayRegion, ColumnQuery, extract_nav_spans, is_uniform_earth_sector, kind_single_paged, nav_barrier_column, room_floor, rubble_tile_cols, with_region};
 pub use query::{
-    building_at, building_bounds, column_built, footing, ground, kind_single, solid_column_3, solid_column_range,
+    building_at, building_bounds, column_built, footing, ground, kind_single, roof_footing, solid_column_3, solid_column_range,
     solid_single, span, street_probe,
     surface4, top, under, yields_single, light_built,
 };
