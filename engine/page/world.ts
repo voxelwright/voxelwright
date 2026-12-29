@@ -25,7 +25,7 @@ import type {
   ThrusterPartSpec,
 } from './contraptions.ts'
 import { BAY, bootCoreModule, bootCoreURL, workerBuild, DEVICE, FITTINGS_ON, FURNITURE_ON, generatedCity, levels as bayLevels, lookaheadOf, ON as BAY_ON, recordBreadcrumb, share, TIER, TIER_CODE, TREE_MESH_ON } from './bay.ts'
-import { BrickPages, type EditHooks, type PageHooks, type PagedHealth } from './paged-bricks.ts'
+import { BrickPages, houseQuartersFor, type EditHooks, type PageHooks, type PagedHealth } from './paged-bricks.ts'
 import type { FloorImage } from './paged-effects.ts'
 import { Level, SLOT, mod } from './world-slots.ts'
 // Slot states (world-slots.ts owns them) as this module's own constants: hot loops below compare against them per
@@ -348,7 +348,8 @@ export class World {
   constructor(device: GPUDevice, options: WorldOptions) {
     if (options.fine) throw new Error('Legacy shifted-grid ?fine= mode was retired (#1876); use paged FINE bricks')
     this.device = device
-    this.options = options
+    // How fine its houses are is as its pool has room (#2844): a page that does not say must not fill it.
+    this.options = { ...options, houseQuarters: options.houseQuarters ?? houseQuartersFor(options.poolWords / (1 << 18)) }
     this.maxEditsBytes = options.maxEditsBytes ?? (DEVICE === 'phone' ? 3 << 20 : Infinity)
     this.maxWorkerWasmBytes = options.maxWorkerWasmBytes ?? (DEVICE === 'phone' ? 24 << 20 : Infinity)
     this.recycleCooldownMs = options.recycleCooldownMs ?? (DEVICE === 'phone' ? 10_000 : 20_000)

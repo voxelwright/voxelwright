@@ -96,6 +96,18 @@ test('tier budgets cap a single binding at either adapter limit and on constrain
   assert.deepEqual(['med', 'high', 'ultra'].map(tier => houseQuartersFor(pagedBudget(limits, tier, false))), [1, 1, 1])
 })
 
+test('a world that is not told how fine its houses are goes by its pool', () => {
+  // The front page's view did not say, had them in both boxes of a phone's pool, and made the same columns without end (#2844).
+  const told = (mib, extra) => {
+    const post = Worker.prototype.postMessage, asked = []
+    Worker.prototype.postMessage = function (data, transfer) { if (data.open) asked.push(data.open.houseQuarters); return post.call(this, data, transfer) }
+    const { world } = setup(mib * MiB / 4, extra)
+    try { return [world.options.houseQuarters, ...asked] } finally { world.destroy(); Worker.prototype.postMessage = post }
+  }
+  assert.deepEqual([PHONE_DEFAULT_POOL_MIB, 160].map(mib => told(mib)), [[0, 0], [1, 1]])
+  assert.deepEqual(told(PHONE_DEFAULT_POOL_MIB, { houseQuarters: 2 }), [2, 2])
+})
+
 test('Wasm BMD2 accepts exact revisions, rejects a gap or a corrupt tail atomically and retains the ACK', () => {
   const c = open()
   c.paged_open(MiB)
