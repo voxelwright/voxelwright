@@ -68,6 +68,13 @@ class WholeCity(unittest.TestCase):
         self.assertEqual(bc.told_of(b"HSE1", ["0a", "0a", "0b"], "925e", whole=True),
                          dict(version=1, whole=True, survey="925e", sha256=hashlib.sha256(b"HSE1").hexdigest(), houses=3, buildings=2))
 
+    def test_a_city_of_only_some_sites_is_no_whole_one(self):
+        # The sites are of buildings over 24 m unless every height is asked for, and may be of one place.
+        every = dict(release="925e", least=0, near=None, rows=[])
+        self.assertTrue(bc.whole_city(every, None))
+        for part, near in ((every, "1,2,3"), (dict(every, near="1,2,3"), None), (dict(every, least=240), None), (dict(release="925e", rows=[]), None)):
+            self.assertFalse(bc.whole_city(part, near))
+
     def test_a_city_is_made_from_the_survey_and_not_from_the_last_city(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)

@@ -74,13 +74,14 @@ export function packNote(file, bytes) {
 
 /**
  * Whether a bake is of the whole city, as asked or as the pack's note says (#2844). The old faces and tiles come from
- * the survey, so a release that has generated buildings already is no base for one, nor is another survey than the
- * pack was made from.
+ * the survey, so a release or a far listing (`far`) that has generated buildings already is no base for one, nor is
+ * another survey than the pack was made from.
  */
-export function isCity({ asked, note, count, manifestPath }) {
+export function isCity({ asked, note, count, manifestPath, far }) {
   const body = manifestPath ? readFileSync(manifestPath) : null
   const has = body && JSON.parse(body).houses
   if (has) throw new Error(`${manifestPath} has generated buildings already: bake from the survey it was made of, release ${has.survey}`)
+  if (far?.houses) throw new Error('that far.json is of generated buildings already: bake from the survey release they were made of')
   if (asked === null && !note && count >= 50_000) throw new Error(`${count} houses, and nothing says whether they are the whole city: pass --whole-city or --partial`)
   const whole = asked ?? note?.whole ?? false
   if (whole && note && !note.whole) throw new Error('the pack holds a part of the city: --whole-city would clear the rest')

@@ -66,6 +66,7 @@ test('a bake goes by the note beside its pack, and never from a city that was ge
     assert.throws(() => said(null, null, 180_000), /--whole-city or --partial/)
     assert.throws(() => said(true, { ...whole, whole: false }), /a part of the city/)
     assert.throws(() => said(null, { ...whole, survey }), /was made from survey/)
+    assert.throws(() => isCity({ asked: false, note: null, count: 3, manifestPath: null, far: { houses: sha(pack) } }), /generated buildings already/)
     writeFileSync(base, JSON.stringify({ houses }))
     for (const asked of [true, false, null]) assert.throws(() => said(asked, whole), new RegExp(`the survey it was made of, release ${survey}`))
   } finally { rmSync(at, { recursive: true, force: true }) }

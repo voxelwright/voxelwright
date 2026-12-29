@@ -202,6 +202,11 @@ def left_over(sites, authored, keys):
     return [s for s in sites if s["id"] not in authored and s["id"] not in made and tower_sites.polygon(s["verts"]).area >= bf.LEAST]
 
 
+def whole_city(sites, near):
+    """Whether these are all the buildings there are: the sites of every height and place, and all of them asked for."""
+    return near is None and sites.get("least") == 0 and "near" in sites and sites["near"] is None
+
+
 def told_of(data, keys, survey, whole):
     return dict(version=1, whole=whole, survey=survey, sha256=hashlib.sha256(data).hexdigest(), houses=len(keys), buildings=len(set(keys)))
 
@@ -226,7 +231,7 @@ def main():
     dist = args.dist.expanduser()
     pin = hc.survey_pin(dist)
     sites = json.loads((args.sites / "sites.json").read_bytes())
-    release, every = sites["release"], sites["rows"]
+    release, every, whole = sites["release"], sites["rows"], whole_city(sites, args.near)
     authored = json.loads(subprocess.run(["node", Path(__file__).with_name("landmark_lots.mjs"), args.sites / "sites.json"], check=True, capture_output=True, text=True).stdout)
     records = {b["id"]: b for b in records_of(args.sites, pin, release)}
     say(len(every), "buildings,", len(records), "with records,", len(authored), "under landmarks")
@@ -246,9 +251,9 @@ def main():
     told, why = lots(plain, records, rows, ground, release, bt.load_priors_model(args.priors) if args.priors else None)
     say(len(told), "are plain lots. The others by reason:", dict(Counter(why.values())))
 
-    whole = told_whole(plain, told)
-    told = {k: own for k, own in told.items() if k not in whole}
-    say(len(whole), "of them were cut into wings and are told as one building")
+    broad = told_whole(plain, told)
+    told = {k: own for k, own in told.items() if k not in broad}
+    say(len(broad), "of them were cut into wings and are told as one building")
 
     rest = [s for s in chosen if s["id"] not in told]
     facts, rows = far_facts_and_rows(every, {k: facts_of(b) for k, b in records.items()}, rows)
@@ -273,7 +278,7 @@ def main():
     raw.write_bytes(data)
     subprocess.run(["node", "--input-type=module", "-e", READ, str(raw)], check=True, cwd=Path(__file__).parent)
     raw.replace(out)
-    out.with_suffix(".json").write_text(json.dumps(told_of(data, keys, release, whole=near is None)))
+    out.with_suffix(".json").write_text(json.dumps(told_of(data, keys, release, whole)))
     say(len(keys), "houses for", len(set(keys)), "buildings,", len(data) >> 10, "KB. Forms by style:", dict(looks.most_common()))
 
 

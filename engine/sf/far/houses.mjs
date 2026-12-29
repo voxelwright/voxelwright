@@ -781,7 +781,7 @@ export async function bakeHouseFar({
   }
 
   const note = isBinaryHseOnDisk ? packNote(resolvedPath, rawHse) : null
-  const isWholeCity = isCity({ asked: wholeCity, note, count: rawHse?.readUInt32LE(4) ?? 0, manifestPath })
+  const isWholeCity = isCity({ asked: wholeCity, note, count: rawHse?.readUInt32LE(4) ?? 0, manifestPath, far })
   const clampedWorkers = Math.max(1, Math.min(2, workers ?? (isWholeCity ? 2 : 1)))
 
   if (isWholeCity) {

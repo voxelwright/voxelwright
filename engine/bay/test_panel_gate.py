@@ -11,7 +11,7 @@ from unittest.mock import patch
 from panel_gate import HERE
 
 sys.path.insert(0, str(HERE.parent / "sf"))
-from release import encode, generate, restock
+from release import encode, generate, restock, shown
 
 
 class PanelPromotion(unittest.TestCase):
@@ -60,10 +60,27 @@ class PanelPromotion(unittest.TestCase):
             body = b"new faces"
             (cut / path).write_bytes(body)
             row = dict(path=path, sha256=hashlib.sha256(body).hexdigest(), bytes=len(body))
-            (cut / "landing.json").write_bytes(encode(dict(version=1, eye=[0, 0, 0], tiles={"1_2": row})))
+            of = lambda *tile: (cut / "landing.json").write_bytes(encode(dict(version=1, of=shown({"1_2": tile}), eye=[0, 0, 0], tiles={"1_2": row})))
+            of(None, None, None)
             digest = restock(root, landing=cut, base=base)
             self.assertEqual((root / "releases" / digest / path).read_bytes(), body)
             self.assertEqual((old / path).read_bytes(), b"old faces")
+            # Faces of another city's tiles are not this one's first view (#2844).
+            of(None, dict(sha256="0" * 64), None)
+            with self.assertRaisesRegex(ValueError, "cut from other far tiles"):
+                restock(root, landing=cut, base=base)
+            # A tile the cut has nothing of can stand in front of what it has.
+            far = {"version": 1, "size": 5000, "bands": [4, 1, 0], "lods": [16], "tiles": {"1_2": [None, None, None], "1_3": [None, None, None]}}
+            manifest = encode({"far": {**far, "landing": dict(version=1, eye=[0, 0, 0], tiles={"1_2": row})}})
+            base = hashlib.sha256(manifest).hexdigest()
+            (root / "releases" / base).mkdir()
+            (root / "releases" / base / "manifest.json").write_bytes(manifest)
+            path = root / "far/0/1_3.far"
+            path.parent.mkdir(parents=True)
+            path.write_bytes(body)
+            (root / "far.json").write_bytes(encode({**far, "tiles": {"1_3": [{**row, "path": "far/0/1_3.far"}, None, None]}}))
+            digest = restock(root, far=root / "far.json", base=base)
+            self.assertNotIn("landing", json.loads((root / "releases" / digest / "manifest.json").read_text())["far"])
 
     def test_far_restock_carries_the_landmarks_only_tiles(self):
         # Without them page/far.ts hands the Golden Gate's Marin tiles over and their ground is drawn as sea (#60).
@@ -187,6 +204,10 @@ class PanelPromotion(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "other buildings"):
                 restock(root, far=baked / "far.json", base=base)  # new towers far off, the old ones near
             coarse(digest(pack))
+            (baked / "far.json").write_bytes(encode({**faces, "tiles": {"1_2": tiles["1_2"]}}))
+            with self.assertRaisesRegex(ValueError, "a part of the far model"):
+                restock(root, **whole)
+            (baked / "far.json").write_bytes(encode(faces))
 
             first = restock(root, **whole)
             made = json.loads((root / "releases" / first / "manifest.json").read_text())
@@ -207,7 +228,12 @@ class PanelPromotion(unittest.TestCase):
             (baked / "far/0/1_2.far").unlink()
             (baked / "far.json").write_bytes(encode({**faces, "tiles": far["tiles"], "houses": digest(pack)}))
             coarse(digest(pack))
+            # (Its folder of buildings may be a link to one that others share.)
+            shared = root / "library/houses"
+            (root / "releases" / first / "houses").rename(shared)
+            (root / "releases" / first / "houses").symlink_to("../../library/houses")
             again = root / "releases" / restock(root, **{**whole, "base": first})
+            self.assertEqual((shared / "city.hse").read_bytes(), b"HSE1 a house for every building")
             self.assertEqual((again / "far/0/1_2.far").read_bytes(), b"old far 1_2")
             self.assertEqual((again / "houses/city.hse").read_bytes(), pack)
             self.assertEqual(json.loads((again / "manifest.json").read_text())["houses"]["survey"], base)
@@ -229,6 +255,9 @@ class PanelPromotion(unittest.TestCase):
             core = root / "core.wasm"
             core.write_bytes(b"test renderer")
             out = root / "sf"
+            (root / "far.json").write_text(json.dumps(dict(version=1, size=5000, bands=[4, 1, 0], tiles={}, houses="0" * 64)))
+            with self.assertRaisesRegex(ValueError, "generated buildings"):
+                generate(root, out, far_index=root / "far.json")
             digest = generate(root, out)
             pointer = out / "current.json"
             self.assertFalse(pointer.exists())

@@ -128,6 +128,12 @@ def hero_sidecars(car):
     return names
 
 
+def shown(tiles):
+    """The digest of a far listing's tiles, as sf/far/landing.mjs names the ones it cut its faces from."""
+    lines = (" ".join([key, *(row["sha256"] if row else "-" for row in tiles[key])]) + "\n" for key in sorted(tiles))
+    return hashlib.sha256("".join(lines).encode()).hexdigest()
+
+
 def cut(source, far, record):
     """The `far.landing` section: sf/far/landing.mjs's listing, each tile's cut checked and recorded like a band's."""
     listing = json.loads((source / "landing.json").read_text())
@@ -136,6 +142,8 @@ def cut(source, far, record):
         isinstance(eye, list) and len(eye) == 3 and all(isinstance(v, (int, float)) for v in eye)
     ):
         raise ValueError("unknown landing cut")
+    if listing.get("of") != shown(far["tiles"]):
+        raise ValueError("the landing was cut from other far tiles than this release has: cut it again")
     for key, row in listing["tiles"].items():
         path = f"far/landing/{key}.far"
         if key not in far["tiles"] or row["path"] != path or record(source / path, path) != row:
@@ -206,6 +214,8 @@ def restock(out, life=None, cars=None, landing=None, base=None, far=None, houses
         inventory["credits"] = [c for c in inventory.get("credits", []) if c != HOUSES_CREDIT] + [HOUSES_CREDIT]
         if not far or not coarse:
             raise ValueError("a new city needs the far and coarse tiles baked from it: pass --far and --coarse too")
+        if set(json.loads(far.read_text())["tiles"]) != set(inventory.get("far", {}).get("tiles", {})):
+            raise ValueError(f"{far} lists a part of the far model, and the rest would show the city before this one")
     for told in (far, coarse and coarse / "coarse.json"):
         if told and json.loads(told.read_text()).get("houses") != inventory.get("houses", {}).get("sha256"):
             raise ValueError(f"{told} shows other buildings than this release has: bake it from the release's own pack")
@@ -256,9 +266,10 @@ def restock(out, life=None, cars=None, landing=None, base=None, far=None, houses
                 elif row["path"] != path or listed(far.parent, row, mine["tiles"][key][band]) != row:
                     raise ValueError(f"invalid far object: {path}")
             mine["tiles"][key] = bands
-        # A cut holds faces of the tiles it was made from: without it, the first view draws the tiles themselves.
-        if changed & set(mine.get("landing", {}).get("tiles", {})):
-            del mine["landing"]
+        # A cut holds the faces seen past the others, so any tile can change it, one it has nothing of too. Without a cut
+        # the first view draws the tiles themselves.
+        if changed:
+            mine.pop("landing", None)
         for key in ("wedge", "light"):
             if key in listing:
                 mine[key] = listing[key]
@@ -287,7 +298,8 @@ def restock(out, life=None, cars=None, landing=None, base=None, far=None, houses
             if entry.name in (*replaced, "manifest.json") or entry.name.startswith(("panel-", ".")):
                 continue
             target = tmp / entry.name
-            if entry.is_symlink() and not (entry.name == "far" and (far or landing)) and not (entry.name == "tiles" and coarse):
+            written = {"far": far or landing, "tiles": coarse, "houses": houses}
+            if entry.is_symlink() and not written.get(entry.name):
                 target.symlink_to(os.readlink(entry))
             elif sys.platform == "darwin":
                 subprocess.run(["/bin/cp", "-cRL", entry, target], check=True)
@@ -465,6 +477,8 @@ def generate(
         far = json.loads(far_index.read_text())
         if far.get("version") != 1 or far["size"] != 5000 or far["bands"] != [4, 1, 0]:
             raise ValueError("unsupported far inventory")
+        if far.get("houses"):
+            raise ValueError("these far tiles show generated buildings, which go into a release with their pack: --restock --houses")
         if listed_tiles(far, "ground") & listed_tiles(far, "landmarks"):
             raise ValueError("a landmark-only tile cannot certify ground coverage")
         for key, bands in far["tiles"].items():
