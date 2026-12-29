@@ -90,7 +90,7 @@ A new bake of [every building](../../guide/city-pipeline.md#generating-every-bui
 
 ```sh
 $PY engine/sf/release.py --restock --houses city.hse --far city-far/far.json --coarse city-coarse --base DIGEST - OUT
-node engine/sf/far/landing.mjs OUT/releases/NEW --out city-landing
+node engine/sf/far/landing.mjs OUT/releases/NEW --reach 100 --out city-landing
 $PY engine/sf/release.py --restock --landing city-landing --base NEW - OUT
 ```
 
