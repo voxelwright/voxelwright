@@ -300,6 +300,8 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
     pending.catch(() => { if (rulesPack === pending) rulesPack = null })
     return pending
   }
+  /** A core that failed leaves none of what the page lent for it: 28 MB, and by the next try the page may have other rules. */
+  const forgetLentRules = () => { if (rulesLetGo) rulesPack = null }
   /** Names the rules by what is in them, for what is kept that was made with them: '' where they could not be had. */
   let named: { rules: TileBuffer; name: Promise<string> } | null = null
   const rulesName = async (): Promise<string> => {
@@ -449,7 +451,7 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
     prefetch, heroes, markedSquares, surveyedKerbs, surveyedBridges, surveyedBridgesOrWarn,
     streamedLandmarks, landmarkDemandBoxes, getLandmarkPack,
     streamedTunnels, streamedRules, rulesName, setRulesPack, ownRules, mayRequire, buildingRelease, marks, mapData, placesData, releasePlacesData,
-    mainPackReleaseGuard, useServerPacks, releaseWorkerPacks, movers,
+    mainPackReleaseGuard, useServerPacks, releaseWorkerPacks, forgetLentRules, movers,
     get buildingRules() { return required },
     get generated() { return generated },
     get buildingInputs() { return bound },

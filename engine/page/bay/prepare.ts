@@ -147,6 +147,7 @@ export function createPreparation(
       return instance as T
     } catch (err) {
       dropped(core)
+      packs.forgetLentRules()
       throw err
     } finally {
       underWay--

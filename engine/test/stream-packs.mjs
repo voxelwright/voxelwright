@@ -354,6 +354,11 @@ if (loose) {
   page.setRulesPack(Uint8Array.of(43).buffer)
   await worker.prepare(core())
   assert.deepEqual(loaded, [42, 42, 42, 43])
+  // One that fails after its page answered leaves none of the answer behind: the next has the rules the page has by then.
+  await assert.rejects(worker.prepare({ ...core(), world_rules_load() { throw new Error('no room') } }), /no room/)
+  page.setRulesPack(Uint8Array.of(44).buffer)
+  await worker.prepare(core())
+  assert.deepEqual(loaded, [42, 42, 42, 43, 44])
   assert.deepEqual(requests, [])
   seat.terminate()
   globalThis.self = new EventTarget()
