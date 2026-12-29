@@ -244,7 +244,7 @@ pub extern "C" fn paged_stamp_rubble(intent: u32) -> i32 {
                         i.rubble_stamp_runs.clone()
                     };
                     let (batch, remaining) =
-                        crate::bodies::Bodies::partition_runs_by_sector_limit(reconciled, 256);
+                        crate::bodies::Bodies::partition_runs_by_sector_limit(reconciled, super::MAX_EDIT_SECTORS);
                     let res = if batch.is_empty() {
                         s.stamp_rubble_batch(intent, &[], &mut i.scratch, packet)
                             .map_or_else(|e| e as i32, |_| 0)

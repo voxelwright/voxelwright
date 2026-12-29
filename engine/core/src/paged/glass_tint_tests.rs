@@ -148,7 +148,7 @@ fn glass_tint_cold_l0_mutation_and_cold_l1_prefilter_preserve_survivors_and_skip
         .unwrap();
 
     // Verify cold L0 overlay brick 0: bit 0 dropped tint, bit 1 kept tint 180.
-    let ov0 = &store.overlay.sectors[&l0][&0];
+    let ov0 = store.overlay.sectors[&l0].get(&0).unwrap();
     assert_eq!(ov0.cells[0], other_glass_k);
     assert_eq!(ov0.attr_at(0), surface::surface(other_glass_k));
     assert_eq!(ov0.cells[1], glass_k);
@@ -186,7 +186,7 @@ fn glass_tint_cold_l0_mutation_and_cold_l1_prefilter_preserve_survivors_and_skip
     store
         .mutate(3, 0, &mut scratch, &[3, 1, 8, 10, 0, 0, i32::from(concrete_k)], &mut pkt)
         .unwrap();
-    let ov0_fine = &store.overlay.sectors[&l0][&0];
+    let ov0_fine = store.overlay.sectors[&l0].get(&0).unwrap();
     assert_ne!(ov0_fine.cells[2] & FINE, 0, "cell (2,0,0) must become FINE");
     assert_eq!(ov0_fine.attr_at(2), surface::surface(ov0_fine.cells[2]), "changed FINE cell must drop tint");
     assert_eq!(ov0_fine.attr_at(3), glass_tint_a, "untouched glass cell in same brick must keep tint");

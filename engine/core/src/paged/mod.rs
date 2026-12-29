@@ -50,6 +50,9 @@ use codec::{COVER, take};
 use sector::Sector;
 use std::collections::VecDeque;
 
+/// Maximum distinct sectors in one BMD2 mutation and its publication.
+pub(crate) const MAX_EDIT_SECTORS: usize = 256;
+
 #[repr(C)]
 pub struct Publication {
     pub key: Key,
@@ -270,7 +273,7 @@ impl Store {
     ) -> Result<(), Error> {
         self.publications.clear();
         let (h, data) = packet.split_at_checked(5).ok_or(Error::Invalid)?;
-        if h[0] != MAGIC || h[1] != VERSION || h[4] > 256 || (h[4] == 0 && staged.is_empty()) {
+        if h[0] != MAGIC || h[1] != VERSION || h[4] as usize > MAX_EDIT_SECTORS || (h[4] == 0 && staged.is_empty()) {
             return Err(Error::Invalid);
         }
         if h[2] <= self.revision || h[3] < self.ack {

@@ -470,6 +470,34 @@ fn mutable_fine_strokes_survive_replacement_of_an_adjacent_cell_and_reseed() {
 }
 
 #[test]
+fn permanent_air_survives_temporary_rubble_and_mixed_brick_reseeding() {
+    let mut s = Store::new(1 << 20);
+    let mut scratch = crate::Scratch::new();
+    let mut packet = vec![];
+    let key = Key::default();
+    seed(&mut s, key, 0x2108);
+    s.mutate(1, 0, &mut scratch, &[5, 1, 0, 64, 0, 64, 0, 64, 0], &mut packet).unwrap();
+    assert_eq!(s.overlay.bricks, 4096);
+    assert!(s.overlay.sectors[&key].images.is_empty());
+    let row = |x, kind| [1, 1, x, x + 1, 0, 0, kind];
+    s.mutate(2, 0, &mut scratch, &row(31, 0x5509), &mut packet).unwrap();
+    s.mutate(3, 7, &mut scratch, &row(48, 0x5518), &mut packet).unwrap();
+    assert_eq!(s.overlay.sectors[&key].images.len(), 2);
+    s.retire(4, 7, &mut packet).unwrap();
+    s.remove(key);
+    assert_eq!(s.kind(48, 0, 0), 0);
+    assert_eq!(s.overlay.bricks, 4096);
+    assert_eq!(s.overlay.sectors[&key].images.len(), 1);
+    seed(&mut s, key, 0x3308);
+    for x in 0..64 {
+        assert_eq!(s.kind(x, 0, 0), if x == 31 { 0x5509 } else { 0 });
+    }
+    s.mutate(5, 0, &mut scratch, &row(31, 0), &mut packet).unwrap();
+    assert_eq!(s.overlay.bricks, 4096);
+    assert!(s.overlay.sectors[&key].images.is_empty());
+}
+
+#[test]
 fn an_evicted_multi_brick_paint_is_sorted_when_reinstalled() {
     let mut store = Store::new(1 << 20);
     let key = Key::default();
@@ -2240,4 +2268,42 @@ fn fittings_drawn_suppresses_ironwork_in_edited_paged_sectors() {
     let restored_store = Store::new(8 << 20);
     assert_eq!(count_escape_steel(&restored_store), solver_steel);
     assert_eq!(count_brackets(&restored_store), solver_brackets);
+}
+
+#[test]
+fn tower_clear_replaces_a_solid_lod_even_where_the_rooms_are_already_empty() {
+    let mut scratch = crate::Scratch::new();
+    let mut packet = Vec::new();
+    let fine = Key { x: -1, y: 128, z: 0, level: 0 };
+    let parent = fine.parent();
+    let wall = 0x0e09;
+    let wave = [5, 1, -16, -8, 8192, 8200, 8, 16, 0];
+    for warm in [true, false] {
+        let mut store = Store::new(1 << 20);
+        if warm {
+            seed(&mut store, fine, 0);
+        }
+        seed(&mut store, parent, wall);
+        store.mutate(1, 0, &mut scratch, &wave, &mut packet).unwrap();
+        let check = |s: &Store| {
+            for x in 56..60 {
+                for y in 0..4 {
+                    for z in 4..8 {
+                        assert_eq!(get(s, parent, [x, y, z]), 0, "coarse wall left in a cleared room, warm={warm}");
+                    }
+                }
+            }
+            assert_eq!(get(s, parent, [55, 0, 4]), wall);
+            assert_eq!(get(s, parent, [60, 3, 7]), wall);
+        };
+        check(&store);
+        assert!(store.damage.iter().all(|&v| v == 0));
+        store.remove(parent);
+        store.remove(fine);
+        seed(&mut store, parent, wall);
+        check(&store);
+        store.mutate(2, 0, &mut scratch, &wave, &mut packet).unwrap();
+        assert_eq!(store.ack, 2);
+        assert!(packet.is_empty(), "repeat clears must coalesce");
+    }
 }
