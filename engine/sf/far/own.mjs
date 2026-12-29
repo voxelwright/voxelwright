@@ -22,7 +22,9 @@ const SIZE = 5000, LODS = 7
 /** A section's longest side, metres: one is drawn or left to the cells whole (page/far.ts `touchesChanged`). */
 const SIDE = 204.8
 /** Raised when this bakes the same landmark differently. */
-const BAKED = 2
+const BAKED = 4
+/** Matches `landmarks::FLAG_COATED_GLASS` in `core/src/landmarks.rs`. */
+const FLAG_COATED_GLASS = 1 << 5
 const sha = (...parts) => parts.reduce((h, p) => h.update(p), createHash('sha256')).digest('hex')
 
 /** One landmark's own record in the streamed pack. */
@@ -34,6 +36,12 @@ function record(bundle, sort) {
     o += 4 + long
   }
   throw new Error(`landmarks.bin holds no landmark ${sort}`)
+}
+
+function isCoated(bundle, sort) {
+  const rec = record(bundle, sort)
+  const flags = new DataView(rec.buffer, rec.byteOffset, rec.byteLength).getUint32(12, true)
+  return (flags & FLAG_COATED_GLASS) !== 0
 }
 
 const owners = () => JSON.parse(readFileSync(join(here, 'sf', 'heroes.json'), 'utf8')).filter((h) => h.far === 'own')
@@ -61,8 +69,10 @@ async function bake() {
   loadLandmarksInto(core, bundle)
   const listed = []
   for (const hero of owners()) {
-    const blocks = landmarkBlocks(core, hero, { under: false, side: SIDE })
+    const coated = isCoated(bundle, hero.sort)
+    const blocks = landmarkBlocks(core, hero, { under: false, side: SIDE, smoothNormals: coated })
     if (!blocks?.length) throw new Error(`the core has no faces for ${hero.name}`)
+    const layer = coated ? 'hero-coated' : 'hero'
     const sections = [], chunks = []
     let start = 0
     for (const { words, faces, pos, cell, c0, c2 } of blocks) {
@@ -85,7 +95,7 @@ async function bake() {
       }
       const xs = [], zs = []
       for (const u of [u0, u1]) for (const w of [w0, w1]) { xs.push(pos[0] + (c0[0] * u + c2[0] * w) * cell); zs.push(pos[2] + (c0[2] * u + c2[2] * w) * cell) }
-      sections.push({ layer: 'hero', pos, cell, c0, c2, uw: [0, 0], start, count: faces, runs,
+      sections.push({ layer, pos, cell, c0, c2, uw: [0, 0], start, count: faces, runs,
         lo: [Math.min(...xs), pos[1] + y0, Math.min(...zs)].map(Math.floor), hi: [Math.max(...xs), pos[1] + y1, Math.max(...zs)].map(Math.ceil) })
       chunks.push(sorted)
       start += faces

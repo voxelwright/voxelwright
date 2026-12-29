@@ -1,16 +1,15 @@
 //! Draws a whole building to a picture with the core alone, in a second or two: for shaping a style's rules (#2580).
 //!
 //!   node engine/sf/houses.mjs write /tmp/city.hse
-//!   cargo run --release --example house -- /tmp/city.hse palette.txt out.ppm [index | row] [look]
+//!   cargo run --release --example house -- /tmp/city.hse palette.txt out.ppm [index | row] [look] [degrees wide] [pixels 1600x900]
 //!
 //! `row` stands every house of the file side by side, each on the slope of its own lot, the next where the last one ends.
 //! `look` is `eye a,o,y at a,o,y` in metres of the house's own frame (its front corner the zero, the street at o < 0), or one
-//! of: start, corner, front, side, roof, shop. The light is simple: sun, sky, corners. Judge shape and colour here only.
+//! of: start, corner, front, side, roof, shop, tower, left, back, base, crown. The light is simple: sun, sky, corners. Judge shape and colour here only.
 use std::collections::HashMap;
 use std::io::Write;
 use village_core::houses::{self, House};
 
-const SIZE: (usize, usize) = (1600, 900);
 /// Bricks of quarter cells: none, all of one kind, or each its own.
 enum Brick {
     One(u16),
@@ -23,6 +22,8 @@ struct World {
     low: [i32; 3],
     n: [i32; 3],
     bricks: Vec<Brick>,
+    /// The coat on its panes.
+    glass: u8,
 }
 
 fn solid(house: &House, low: [i32; 3], n: [i32; 3]) -> World {
@@ -75,7 +76,7 @@ fn solid(house: &House, low: [i32; 3], n: [i32; 3]) -> World {
     for (at, b) in made.into_iter().flatten() {
         bricks[at] = b;
     }
-    World { at: [0.0; 3], low, n, bricks }
+    World { at: [0.0; 3], low, n, bricks, glass: house.glass }
 }
 
 struct Hit {
@@ -85,8 +86,8 @@ struct Hit {
 }
 
 impl World {
-    /// First thing met; clear glass is passed and counted.
-    fn cast(&self, o: [f32; 3], d: [f32; 3], most: f32, glass: &mut u32) -> Option<Hit> {
+    /// First thing met; clear glass is passed and counted, `pane` the side of the first of it.
+    fn cast(&self, o: [f32; 3], d: [f32; 3], most: f32, glass: &mut u32, pane: &mut Option<(f32, usize)>) -> Option<Hit> {
         let o = [0, 1, 2].map(|i| o[i] - self.at[i]);
         let inv = d.map(|v| if v.abs() < 1e-9 { 1e9 } else { 1.0 / v });
         let (mut t0, mut t1) = (0.0f32, most);
@@ -110,6 +111,7 @@ impl World {
             };
             if k & 15 == 11 {
                 if !in_glass { *glass += 1; }
+                if pane.is_none() { *pane = Some((t, axis)); }
                 in_glass = true;
             } else if k != 0 {
                 let mut n = [0.0; 3];
@@ -131,10 +133,17 @@ impl World {
 
 /// The same through every house there is.
 fn cast(all: &[World], o: [f32; 3], d: [f32; 3], most: f32, glass: &mut u32) -> Option<Hit> {
+    cast_pane(all, o, d, most, glass, &mut None)
+}
+
+fn cast_pane(all: &[World], o: [f32; 3], d: [f32; 3], most: f32, glass: &mut u32, pane: &mut Option<(f32, usize, u8)>) -> Option<Hit> {
     let mut first: Option<Hit> = None;
     for world in all {
-        let mut panes = 0;
-        let hit = world.cast(o, d, first.as_ref().map_or(most, |h| h.t), &mut panes);
+        let (mut panes, mut own) = (0, None);
+        let hit = world.cast(o, d, first.as_ref().map_or(most, |h| h.t), &mut panes, &mut own);
+        if let Some((t, axis)) = own.filter(|p| pane.is_none_or(|q| p.0 < q.0)) {
+            *pane = Some((t, axis, world.glass));
+        }
         *glass += panes;
         first = hit.or(first);
     }
@@ -148,6 +157,7 @@ fn norm(v: [f32; 3]) -> [f32; 3] {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let size: (usize, usize) = args.get(6).and_then(|v| v.split_once('x')).map_or((1600, 900), |(w, h)| (w.parse().unwrap(), h.parse().unwrap()));
     let sites = houses::record::decode(&std::fs::read(&args[0]).unwrap()).expect("a sound section");
     let palette: Vec<[f32; 3]> = std::fs::read_to_string(&args[1]).unwrap().lines().map(|l| { let v: Vec<f32> = l.split(' ').map(|x| x.parse().unwrap()).collect(); [v[0], v[1], v[2]] }).collect();
     let row = args.get(3).is_some_and(|v| v == "row");
@@ -170,7 +180,7 @@ fn main() {
         }
         world.at = [along, up.round(), 0.0];
         lamps_at.extend(house.lamps.iter().map(|l| [0, 1, 2].map(|i| l.at[i] + world.at[i])));
-        stands.push((along, up, *site));
+        stands.push((along, up, (*site).clone()));
         along += f32::from(site.width);
         up += site.ground(0, f32::from(site.width));
         worlds.push(world);
@@ -178,6 +188,11 @@ fn main() {
     println!("cells {:?}", t.elapsed());
     let (w, d) = (f32::from(site.width) / houses::Q, f32::from(site.depth) / houses::Q);
     let ground = |a: f32| site.ground(0, a * houses::Q) / houses::Q;
+    let tall = worlds[0].low[1] as f32 / houses::Q + worlds[0].n[1] as f32 * 0.2;
+    // Far enough to see all of it, from above the street, the front on the right.
+    let fov = args.get(5).map_or(68.0f32, |v| v.parse().unwrap());
+    let tan = (fov.to_radians() * 0.5).tan();
+    let far = (tall * 0.56 / (tan * size.1 as f32 / size.0 as f32)).max((w + d) * 0.36 / tan) + (w + d) * 0.3;
     let named: HashMap<&str, [f32; 6]> = HashMap::from([
         ("start", [-0.5, -7.6, ground(0.0) + 1.9, 16.0, -1.0, ground(0.0) + 1.5]),
         ("corner", [-9.0, -9.0, ground(0.0) + 1.7, 3.0, 3.0, ground(0.0) + 5.5]),
@@ -185,6 +200,11 @@ fn main() {
         ("side", [-18.0, d * 0.5, ground(0.0) + 3.0, 0.0, d * 0.5, ground(0.0) + 5.0]),
         ("roof", [-8.0, -10.0, ground(0.0) + 26.0, w * 0.5, d * 0.45, ground(0.0) + 12.0]),
         ("shop", [1.6, 1.6, ground(0.0) + 1.9, 9.0, 7.0, ground(0.0) + 1.0]),
+        ("tower", [w * 0.5 - far * 0.55, d * 0.5 - far * 0.83, tall * 0.3 + 6.0, w * 0.5, d * 0.5, tall * 0.48]),
+        ("back", [w * 0.5 + far * 0.6, d * 0.5 + far * 0.8, tall * 0.3 + 6.0, w * 0.5, d * 0.5, tall * 0.48]),
+        ("left", [w * 0.5 + far * 0.55, d * 0.5 - far * 0.83, tall * 0.3 + 6.0, w * 0.5, d * 0.5, tall * 0.48]),
+        ("base", [-14.0, -30.0, ground(0.0) + 2.0, w * 0.45, 0.0, ground(0.0) + 9.0]),
+        ("crown", [w * 0.5 - far * 0.3, d * 0.5 - far * 0.42, tall + 22.0, w * 0.5, d * 0.5, tall - 12.0]),
         ("above", [w * 0.55, d * 0.5, ground(0.0) + 34.0, w * 0.5, d * 0.52, ground(0.0) + 12.0]),
     ]);
     let look = args.get(4).map_or("corner", |v| v.as_str());
@@ -198,18 +218,16 @@ fn main() {
     let sun = norm([-0.55, 0.62, -0.5]);
     let own: HashMap<u16, [f32; 3]> = HashMap::from([(7, [0.4, 0.39, 0.37]), (8, [0.32, 0.12, 0.08]), (9, [0.68, 0.66, 0.6]), (10, [0.25, 0.15, 0.08]), (12, [0.3, 0.31, 0.33]), (14, [0.16, 0.15, 0.15])]);
     let albedo = |k: u16| if k >> 8 == 0 { own.get(&(k & 15)).copied().unwrap_or([0.4; 3]) } else { palette[usize::from(k >> 8)] };
-    let fov = args.get(5).map_or(68.0f32, |v| v.parse().unwrap());
-    let tan = (fov.to_radians() * 0.5).tan();
     let shade = |px: f32, py: f32, seed: u32| -> [f32; 3] {
-        let (sx, sy) = ((px / SIZE.0 as f32 * 2.0 - 1.0) * tan, (1.0 - py / SIZE.1 as f32 * 2.0) * tan * SIZE.1 as f32 / SIZE.0 as f32);
+        let (sx, sy) = ((px / size.0 as f32 * 2.0 - 1.0) * tan, (1.0 - py / size.1 as f32 * 2.0) * tan * size.1 as f32 / size.0 as f32);
         let d = norm([0, 1, 2].map(|i| f[i] + right[i] * sx + up[i] * sy));
-        let mut glass = 0;
-        let hit = cast(&worlds, eye, d, 6000.0, &mut glass);
+        let (mut glass, mut pane) = (0, None);
+        let hit = cast_pane(&worlds, eye, d, 40_000.0, &mut glass, &mut pane);
         // The pavement: the street's own slope.
         let floor = {
             let mut t = 0.0;
             let mut found = None;
-            while t < 4000.0 && found.is_none() {
+            while t < 40_000.0 && found.is_none() {
                 let p = [0, 1, 2].map(|i| eye[i] + d[i] * t);
                 let (from, high, on) = stands.iter().rev().find(|s| p[0] >= s.0).unwrap_or(&stands[0]);
                 let g = high + on.ground(0, p[0] - from) + if p[2] > 0.0 && p[0] < 0.0 { site.ground(1, p[2]) - site.ground(1, 0.0) } else { 0.0 };
@@ -218,13 +236,24 @@ fn main() {
             }
             found
         };
-        let sky = [0.42, 0.58, 0.85].map(|v| v + (1.0 - d[1].max(0.0)) * 0.12);
+        // Below the horizon a pane mirrors the city across the street.
+        let above = |d: [f32; 3]| if d[1] < 0.0 { [0.24, 0.24, 0.25].map(|v| v + 0.3 * (1.0 + d[1] * 3.0).max(0.0)) } else { [0.30, 0.47, 0.80].map(|v: f32| v + (1.0 - d[1]).powi(3) * 0.4) };
+        let sky = above(d);
+        // A coated pane is the sky it mirrors, and dims the room behind it in its own colour.
+        let coat = pane.filter(|p| p.2 != 0 && hit.as_ref().is_none_or(|h| p.0 < h.t)).map(|(_, axis, c)| {
+            let mut to = d;
+            to[axis] = -to[axis];
+            let slant = 0.16 + 0.84 * (1.0 - d[axis].abs()).powi(4);
+            let own = palette[usize::from(c)];
+            (own, above(to).map(|v| v * slant))
+        });
+        let seen = |c: [f32; 3]| coat.map_or(c, |(own, mirrored)| [0, 1, 2].map(|i| c[i] * own[i].sqrt() * 0.55 + own[i] * 0.25 + mirrored[i]));
         let (t, base, n, lit) = match (&hit, floor) {
             (Some(h), g) if g.is_none_or(|g| h.t < g) => (h.t, albedo(h.kind), h.n, h.kind & 15 == 15),
             (_, Some(g)) => (g, [0.2, 0.2, 0.2], [0.0, 1.0, 0.0], false),
-            _ => return sky,
+            _ => return seen(sky),
         };
-        if lit { return base.map(|v| v * 3.0); }
+        if lit { return seen(base.map(|v| v * 3.0)); }
         let p = [0, 1, 2].map(|i| eye[i] + d[i] * t + n[i] * 0.06);
         let cos = (n[0] * sun[0] + n[1] * sun[1] + n[2] * sun[2]).max(0.0);
         let mut through = 0;
@@ -251,16 +280,16 @@ fn main() {
             let cos = n[0] * way[0] + n[1] * way[1] + n[2] * way[2];
             if cos > 0.0 && cast(&worlds, p, way, long - 14.0, &mut through).is_none() { lamps += cos * 5200.0 / (d2 + 1600.0) * (1.0 - long / 260.0); }
         }
-        [0, 1, 2].map(|i| (base[i] * (bright * [1.0, 0.93, 0.8][i] + open * [0.62, 0.72, 0.9][i] + lamps * [1.0, 0.8, 0.55][i])) * tint + if glass > 0 { sky[i] * 0.05 } else { 0.0 })
+        seen([0, 1, 2].map(|i| (base[i] * (bright * [1.0, 0.93, 0.8][i] + open * [0.62, 0.72, 0.9][i] + lamps * [1.0, 0.8, 0.55][i])) * tint + if glass > 0 && coat.is_none() { sky[i] * 0.05 } else { 0.0 }))
     };
     let threads = std::thread::available_parallelism().map_or(8, |v| v.get());
     let rows: Vec<(usize, Vec<u8>)> = std::thread::scope(|s| {
-        let handles: Vec<_> = (0..threads).map(|k| { let shade = &shade; s.spawn(move || (k..SIZE.1).step_by(threads).map(|y| {
-            let mut row = Vec::with_capacity(SIZE.0 * 3);
-            for x in 0..SIZE.0 {
+        let handles: Vec<_> = (0..threads).map(|k| { let shade = &shade; s.spawn(move || (k..size.1).step_by(threads).map(|y| {
+            let mut row = Vec::with_capacity(size.0 * 3);
+            for x in 0..size.0 {
                 let mut c = [0.0f32; 3];
                 for (i, (dx, dy)) in [(0.25, 0.3), (0.75, 0.7), (0.3, 0.8), (0.8, 0.2)].into_iter().enumerate() {
-                    let v = shade(x as f32 + dx, y as f32 + dy, ((y * SIZE.0 + x) * 4 + i) as u32);
+                    let v = shade(x as f32 + dx, y as f32 + dy, ((y * size.0 + x) * 4 + i) as u32);
                     for i in 0..3 { c[i] += v[i] * 0.25; }
                 }
                 row.extend(c.map(|v| { let v = v * 0.9; ((v * (2.51 * v + 0.03) / (v * (2.43 * v + 0.59) + 0.14)).clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8 }));
@@ -269,10 +298,10 @@ fn main() {
         }).collect::<Vec<_>>()) }).collect();
         handles.into_iter().flat_map(|h| h.join().unwrap()).collect()
     });
-    let mut picture = vec![0; SIZE.0 * SIZE.1 * 3];
-    for (y, row) in rows { picture[y * SIZE.0 * 3..(y + 1) * SIZE.0 * 3].copy_from_slice(&row); }
+    let mut picture = vec![0; size.0 * size.1 * 3];
+    for (y, row) in rows { picture[y * size.0 * 3..(y + 1) * size.0 * 3].copy_from_slice(&row); }
     let mut file = std::fs::File::create(&args[2]).unwrap();
-    writeln!(file, "P6 {} {} 255", SIZE.0, SIZE.1).unwrap();
+    writeln!(file, "P6 {} {} 255", size.0, size.1).unwrap();
     file.write_all(&picture).unwrap();
     println!("picture {:?}", t.elapsed());
 }

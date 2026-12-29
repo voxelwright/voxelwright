@@ -8,7 +8,7 @@ pub(super) fn survey() -> (Vec<u8>, PlanRecord) {
     for height in raw[64..64 + 65 * 65 * 2].chunks_exact_mut(2) {
         height.copy_from_slice(&140i16.to_le_bytes());
     }
-    let p = pack::read_placed(&raw, &[]).unwrap();
+    let p = pack::read_placed(&raw).unwrap().0;
     let b = &p.buildings[0];
     let row = PlanRecord {
         key: crate::houses::record::key(b.low, b.high),

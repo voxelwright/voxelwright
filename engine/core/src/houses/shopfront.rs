@@ -33,19 +33,8 @@ pub(super) struct Shade {
 
 impl Shade {
     pub fn hang(self, b: &mut Builder, p: &Paint) {
-        // Five stripes per piece of cloth, just as on the side street.
-        // Divide the common rail in whole pairs of cells so each piece
-        // has a separate line of fixings, with no gaps at the joins.
-        let count = (self.width + 44) / 88;
-        let edge = |i| self.mid - self.width / 2 + 8 * ((i * (self.width / 8) + count / 2) / count);
-        let mut p = Paint { cloth: self.cloth, ..*p };
-        for i in 0..count {
-            let (lo, hi) = (edge(i), edge(i + 1));
-            b.at(f32::from((lo + hi) / 2), f32::from(self.rail), 0.0, 0, |b| {
-                awning(b, &p, hi - lo, self.seed ^ i as u32);
-            });
-            p.cloth.swap(0, 1);
-        }
+        let half = self.width / 2;
+        dress::cloth(b, self.cloth, p.iron, [self.mid - half, self.mid + half], self.rail, self.seed);
     }
 }
 

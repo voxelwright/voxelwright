@@ -151,17 +151,16 @@ pub const COPING: Kind = kinds::kind(kinds::CONCRETE, kinds::grey(7));
 /// a material. The live ray has to meet the original course at the right
 /// height. Feet and tyres use Place coordinates, the survey uses pack cells.
 pub fn profile_on(laid: Kind, [x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<(f32, f32)> {
-    if kinds::rubble(laid) {
+    if kinds::rubble(laid) || laid & (kinds::CHARGED | kinds::POLISHED) != 0 {
         return None;
     }
     let origin = world_source::origin();
     let cell = origin.local_to_pack(x, y, z);
     let (h, runoff) = match kinds::material(laid) {
         kinds::ASPHALT => surveyed(cell, fx, fz, laid).or_else(|| on_deck(cell, fx, fz)),
-        kinds::CONCRETE if matches!(laid, PAVING | COPING) => {
-            on_deck(cell, fx, fz).or_else(|| surveyed(cell, fx, fz, laid))
-        }
-        kinds::PLASTER | kinds::CONCRETE => on_deck(cell, fx, fz),
+        kinds::CONCRETE => on_deck(cell, fx, fz).or_else(|| surveyed(cell, fx, fz, laid)),
+        kinds::EARTH | kinds::ROCK | kinds::SAND => surveyed(cell, fx, fz, laid),
+        kinds::PLASTER => on_deck(cell, fx, fz),
         _ => None,
     }?;
     Some((h - origin.origin_cells[1] as f32, runoff))
@@ -225,19 +224,25 @@ pub(super) fn surveyed([x, y, z]: [i32; 3], fx: f32, fz: f32, laid: Kind) -> Opt
     STATE.with(|s| state_with_ref(&s.packs, |packs| {
         let p = pick(packs, x, z, 1)?;
         if p.gstep != STEP { return None; }
-        let walk = matches!(laid, PAVING | COPING);
+        let plain = laid & !kinds::FINE;
         let side = p.upper_side(x, z);
-        if laid == COPING && !p.coping(x, z, side) {
-            return None;
-        }
+        let coping = plain == COPING && p.coping(x, z, side);
+        let walk = plain == PAVING || coping;
+        let ground = !walk && kinds::material(plain) != kinds::ASPHALT;
         let gh = p.ground_height(x, z);
         let g = (gh + 0.5).floor() as i32;
-        let kerb = if laid == PAVING { p.curb(x, z, gh, g).0 } else { 0 };
+        let kerb = if plain == PAVING { p.curb(x, z, gh, g).0 } else { 0 };
         if g + kerb != y {
             return None;
         }
-        if walk && (p.cell(x, z).is_some_and(|i| p.tread(i)) || super::query::top(x, z) != laid) {
+        if (walk || ground) && (p.cell(x, z).is_some_and(|i| p.tread(i)) || super::query::top(x, z) != plain) {
             return None;
+        }
+        if ground {
+            let (heroes, hero_n) = super::query::heroes_at(x, z, 1);
+            if super::query::tread_ground(&heroes[..hero_n as usize]).is_some() {
+                return None;
+            }
         }
         // A column represents its centre, not the north-west corner.
         let axis = |v: i32, f: f32| {
@@ -272,14 +277,14 @@ pub(super) fn surveyed([x, y, z]: [i32; 3], fx: f32, fz: f32, laid: Kind) -> Opt
                 }
             }
         }
-        if walk {
+        if walk || ground {
             // The fitted plane continues *under* a steep bank. A step,
             // apron or terrace may sit on uncut ground above it. Check
             // the centre of the actual column, just as roadHit does.
             // Never clamp the continuous result at a rounding boundary.
             let (u, v) = ((x - cx) as f32 * 0.1, (z - cz) as f32 * 0.1);
             let (center, _) = walk_quad(&raw, u, v);
-            let course = if laid == COPING { gh } else { gh + 1. };
+            let course = if coping { gh } else { gh + 1. };
             if (center - course).abs() > 0.501 {
                 return None;
             }
@@ -303,11 +308,16 @@ pub(super) fn surveyed([x, y, z]: [i32; 3], fx: f32, fz: f32, laid: Kind) -> Opt
                 slope[1] += a * dz[j] * dy;
             }
         }
-        if walk {
+        if walk || ground {
             limit_walk(&raw, wx[2] - wx[0], wz[2] - wz[0], &mut h, &mut slope);
-            h += if laid == COPING { 1. } else { p.curb_rise(x, z, fx, fz) };
+            if walk {
+                h += if coping { 1. } else { p.curb_rise(x, z, fx, fz) };
+            }
         }
         let grade2 = slope[0] * slope[0] + slope[1] * slope[1];
+        if ground && grade2 >= 26.0 {
+            return None;
+        }
         (walk || (h - (y + 1) as f32).abs() <= 1.0).then_some((h, runoff(grade2)))
     }))
 }
@@ -1003,5 +1013,114 @@ mod tests {
     fn giant_mark_rejected_before_bin_expansion() {
         assert!(Lines::read(&[0, 0, 2000000, 2000000, 1]).is_none());
         assert!(Lines::read(&[i32::MIN, 1, 0, 1, 2]).is_none());
+    }
+
+    #[test]
+    fn lot_standing_height_follows_drawn_surface_and_rejects_cuts_and_steps() {
+        use super::super::{GRASS_HERE, NONE, PAVEMENT, ROAD, STEPS, YARD, ground, load};
+        super::super::clear();
+        let (gw, tw) = (65i32, 128i32);
+        let mut raw: Vec<u8> = Vec::new();
+        for v in [0x3159_4142, 0, 0, 640, 10, gw, 0, 0, 5, tw, 0, 0, 0, 0, 0, 0] {
+            raw.extend(v.to_le_bytes());
+        }
+        // Diagonal 10% x + 10% z slope (14.1% grade, under apply_steep_slope's 19% turf cutoff).
+        for j in 0..gw {
+            for i in 0..gw {
+                raw.extend(((100 + i + j) as i16).to_le_bytes());
+            }
+        }
+        for _ in 0..tw * tw {
+            raw.extend(NONE.to_le_bytes());
+        }
+        // Bands along z (5 cells/sample): road, pavement, yard concrete, earth, grass, steps.
+        for j in 0..tw {
+            let cls = match j {
+                0..20 => ROAD,
+                20..30 => PAVEMENT,
+                30..55 => YARD,
+                55..80 => 3,
+                80..95 => GRASS_HERE,
+                _ => PAVEMENT | STEPS,
+            };
+            raw.extend(std::iter::repeat_n(cls, tw as usize));
+        }
+        raw.extend(std::iter::repeat_n(kinds::grey(8), (tw * tw) as usize));
+        STATE.with(|s| state_with_mut(&s.room, |b| *b = raw));
+        assert_eq!(load(), 1);
+
+        // GPU field knots must agree with standing height on a sloping concrete lot.
+        field(200, 200);
+        let gpu_fit = |x: i32, z: i32, fx: f32, fz: f32| -> f32 {
+            FIELD.with_borrow(|out| {
+                let (x0, z0) = (out[0], out[1]);
+                let p = [(x as f32 + fx - 0.5 - x0) * 0.1, (z as f32 + fz - 0.5 - z0) * 0.1];
+                let i0 = (p[0] + 0.5).floor() as i32;
+                let j0 = (p[1] + 0.5).floor() as i32;
+                let wx = weights(p[0] - i0 as f32);
+                let wz = weights(p[1] - j0 as f32);
+                let mut h = 0.0;
+                for (dj, b) in wz.into_iter().enumerate() {
+                    for (di, a) in wx.into_iter().enumerate() {
+                        let k = 2 + AREA + ((j0 + dj as i32 - 1) as usize * SIDE + (i0 + di as i32 - 1) as usize);
+                        h += a * b * out[k];
+                    }
+                }
+                h
+            })
+        };
+
+        let yard_kind = kinds::kind(kinds::CONCRETE, kinds::grey(8));
+        for x in 120..220 {
+            let z = 190; // j = 38: YARD band, well behind pavement
+            let y = ground(x, z);
+            let (fx, fz) = (0.7, 0.25);
+            let (h, runoff) = profile_on(yard_kind, [x, y, z], fx, fz).expect("yard lot smoothed");
+            let drawn = gpu_fit(x, z, fx, fz);
+            let plane = 101.0 + (x as f32 + fx - 0.5) * 0.1 + (z as f32 + fz - 0.5) * 0.1;
+            assert!((h - drawn).abs() < 0.001, "x={x}: stand={h} drawn={drawn}");
+            assert!((h - plane).abs() < 0.001, "x={x}: stand={h} plane={plane}");
+            assert!(runoff < 0.0, "sloped yard should have runoff");
+
+            // Dug hole and raised block are untouched.
+            assert!(profile_on(yard_kind, [x, y - 1, z], fx, fz).is_none(), "dug hole");
+            assert!(profile_on(yard_kind, [x, y + 1, z], fx, fz).is_none(), "built block");
+            // Edited or non-surveyed materials on the same cell are untouched.
+            for wrong in [
+                yard_kind | kinds::RUBBLE,
+                yard_kind | kinds::POLISHED,
+                yard_kind | kinds::CHARGED,
+                PAVING,
+                kinds::kind(kinds::WOOD, kinds::OWN),
+            ] {
+                assert!(profile_on(wrong, [x, y, z], fx, fz).is_none(), "wrong kind {wrong}");
+            }
+        }
+
+        // Earth lots follow the same surveyed fit; grass and steps stay raw.
+        for (z, laid, expect) in [
+            (320, kinds::kind(kinds::EARTH, kinds::OWN), true),
+            (430, kinds::kind(kinds::GRASS, kinds::OWN), false),
+            (510, PAVING, false),
+        ] {
+            let x = 180;
+            let y = ground(x, z);
+            let res = profile_on(laid, [x, y, z], 0.5, 0.5);
+            assert_eq!(res.is_some(), expect, "z={z} laid={laid}");
+            if let Some((h, _)) = res {
+                assert!((h - gpu_fit(x, z, 0.5, 0.5)).abs() < 0.001);
+            }
+        }
+
+        // Origin shift keeps standing height aligned in local coordinates.
+        let (x, z) = (180, 190);
+        let y = ground(x, z);
+        let base = profile_on(yard_kind, [x, y, z], 0.3, 0.8).unwrap().0;
+        world_source::set_origin(64, 32, 128);
+        let moved = profile_on(yard_kind, [x - 64, y - 32, z - 128], 0.3, 0.8);
+        world_source::set_origin(0, 0, 0);
+        assert_eq!(moved.unwrap().0 + 32.0, base);
+
+        super::super::clear();
     }
 }

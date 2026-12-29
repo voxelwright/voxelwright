@@ -847,7 +847,8 @@ class WireParityTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 bh.encode_hse1_bytes([dict(house, singleHome=invalid)])
         with self.assertRaises(ValueError):
-            bh.decode_hse1_bytes(data[:-1] + b"\2")
+            bh.decode_hse1_bytes(data[:-1] + bytes([64]))
+        self.assertEqual(bh.decode_hse1_bytes(data[:-1] + bytes([1 | 5 << 1]))[0]["roofLight"], 5)
 
     def test_measured_gable_rise_round_trips_and_requires_a_gable(self):
         house = {
@@ -1350,8 +1351,13 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
             o_gar = make_outline_row(v_gar, base=500, wall=bt.PLASTER | (47 << 8))
             b_gar = make_building_from_outline(34, o_gar, hood="Pacific Heights", year_built=1962, era="1946-1979", use="flats", units=3, storeys_assessor=3, storeys_measured=3, eave_m=10.5, width_m=12.0)
 
-            census = {"version": 1, "release": "rel-s3", "splits": {"multi_neighbourhood_sample": {"buildings": [b_med, b_mod, b_civ, b_ind, b_gar]}}}
-            outlines = {o["id"]: o for o in (o_med, o_mod, o_civ, o_ind, o_gar)}
+            # 6. Corner 1-storey shops -> the shop goes round the corner: its side street was a blank wall.
+            v_sho = make_rect_verts(519400, 668800, 120, 160, street_sides=("front", "left"), eave_abs=550)
+            o_sho = make_outline_row(v_sho, base=500, wall=bt.PLASTER | (47 << 8))
+            b_sho = make_building_from_outline(35, o_sho, hood="Pacific Heights", year_built=1924, era="1907-1929", use="shops", units=1, storeys_assessor=1, storeys_measured=1, eave_m=5.0, width_m=12.0)
+
+            census = {"version": 1, "release": "rel-s3", "splits": {"multi_neighbourhood_sample": {"buildings": [b_med, b_mod, b_civ, b_ind, b_gar, b_sho]}}}
+            outlines = {o["id"]: o for o in (o_med, o_mod, o_civ, o_ind, o_gar, o_sho)}
 
             recs, raw, summary = bh.bake_houses(
                 census,
@@ -1362,16 +1368,17 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
                 neighbourhoods=["Pacific Heights"],
                 holdout_neighbourhoods=("Noe Valley", "Pacific Heights"),
             )
-            self.assertEqual(len(recs), 5)
+            self.assertEqual(len(recs), 6)
             by_id = {r["id"]: r for r in recs}
 
             self.assertEqual(by_id[b_med["id"]].get("sideGround"), "windows")
+            self.assertNotEqual(by_id[b_sho["id"]].get("sideGround", "auto"), "plain")
             self.assertTrue(by_id[b_mod["id"]].get("ornament2", 0) & bh.ORN2_BALCONY)
             self.assertEqual(by_id[b_civ["id"]].get("roofExtra"), bh.ROOF_EXTRA_PEDIMENT)
             self.assertEqual(by_id[b_ind["id"]].get("sideGround"), "plain")
             self.assertEqual(by_id[b_gar["id"]].get("entryStyle"), "recessed_alcove")
 
-            # Verify exact Python <-> Node houses.mjs byte-for-byte HSX2 parity across all 5 Step 3 records.
+            # Verify exact Python <-> Node houses.mjs byte-for-byte HSX2 parity across all 6 Step 3 records.
             js_path = Path(folder) / "s3.json"
             js_path.write_text(json.dumps(recs))
             node_out = subprocess.check_output(
@@ -1400,6 +1407,16 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
         self.assertTrue(enr_strip["facts"].get("eave_clamped_from_roof"))
         self.assertAlmostEqual(enr_strip["facts"]["eave_m"], 6.7, places=1)
         self.assertEqual(hp.estimate_floors(enr_strip), 1)
+
+        #    The other way round, an edge measured on an awning (3.6 m under a flat roof of 5.8 m) goes up to the roof,
+        #    and the eave of a pitched roof stays where it is.
+        for stats, eave in (((5.6, 5.8, 6.8), 5.8), ((5.2, 6.4, 7.6), 3.6)):
+            o_low = dict(o_strip, roof_stats=stats)
+            b_awning = make_building_from_outline(
+                42, o_low, hood="Mission", year_built=1910, era="1907-1929",
+                use="shops", units=1, storeys_assessor=1, storeys_measured=1, eave_m=3.6, width_m=7.9,
+            )
+            self.assertAlmostEqual(bh._enrich_building(b_awning, o_low)["facts"]["eave_m"], eave, places=1)
 
         # 2. Institutional/clinic parcel (`use="unknown"`, `ground="plain"`, `tile_shop=False`, `storeys_assessor=2`,
         #    `eave_m=10.1`, steep `site_relief_m=3.7`) stays 2 storeys and maps to `"lobby"` (never fake `"grocery"`).

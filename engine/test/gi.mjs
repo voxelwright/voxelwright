@@ -213,6 +213,8 @@ struct GbufU {
   camUpAspect: vec4f,    // xyz: up, w: aspect
   gridInfo: vec4f,       // xyz: gridSize, w: voxelCells
   prevVp: mat4x4<f32>,   // previous frame viewProjection for exact screen velocity
+  ledge: vec4f,          // what lies right of picture column x stands y cells farther off; z: the floor lies in patches this much higher or not
+  jitter: vec4f,         // xy: where in its pixel a ray goes through
 }
 
 @group(0) @binding(0) var srcAlbedoTex: texture_3d<f32>;
@@ -232,11 +234,12 @@ struct VsOut {
 struct GbufOut {
   @location(0) normal: vec4f,
   @location(1) vel: vec2f,
+  @location(2) tag: vec4f, // a: the surface's plane, as the visibility buffer names it
   @builtin(frag_depth) depth: f32,
 }
 
 @fragment fn fs(@builtin(position) at: vec4f) -> GbufOut {
-  let curUV = at.xy * u.renderInfo.zw;
+  let curUV = (at.xy + u.jitter.xy) * u.renderInfo.zw;
   let sx = (curUV.x * 2.0 - 1.0) * u.camRightTan.w * u.camUpAspect.w;
   let sy = (1.0 - curUV.y * 2.0) * u.camRightTan.w;
   let rayStep = u.camFwdFar.xyz + u.camRightTan.xyz * sx + u.camUpAspect.xyz * sy;
@@ -259,7 +262,7 @@ struct GbufOut {
   let tExitBox = min(tMaxV.x, min(tMaxV.y, tMaxV.z));
 
   if (tExitBox <= tEnter) {
-    return GbufOut(vec4f(0.0), vec2f(0.0), 1.0);
+    return GbufOut(vec4f(0.0), vec2f(0.0), vec4f(0.0), 1.0);
   }
 
   let startP = ro + rd * (tEnter + 1e-4);
@@ -298,11 +301,20 @@ struct GbufOut {
   }
 
   if (!hit || dot(hitN, hitN) < 0.5) {
-    return GbufOut(vec4f(0.0), vec2f(0.0), 0.0);
+    return GbufOut(vec4f(0.0), vec2f(0.0), vec4f(0.0), 0.0);
   }
 
   let hitCells = tHit * vox;
-  let linZ = hitCells / rdLen;
+  var linZ = hitCells / rdLen;
+  if (at.x >= u.ledge.x) { linZ += u.ledge.y; }
+  var tag = 10.0;
+  if (u.ledge.z > 0.0 && hitN.y > 0.5) {
+    let patchAt = floor((u.camEyeNear.xyz + rayStep * linZ).xz / 12.0);
+    if (fract(sin(dot(patchAt, vec2f(12.9898, 78.233))) * 43758.5453) > 0.5) {
+      linZ *= 1.0 - u.ledge.z / (u.camEyeNear.y - (u.camEyeNear.y + rayStep.y * linZ));
+      tag = 20.0;
+    }
+  }
   let nearD = u.camEyeNear.w;
   let depth = clamp(nearD / max(linZ, nearD), 0.0, 1.0);
 
@@ -312,10 +324,10 @@ struct GbufOut {
   if (prevClip.w > 1e-4) {
     let prevNdc = prevClip.xy / prevClip.w;
     let prevUV = vec2f(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
-    vel = prevUV - curUV;
+    vel = prevUV - at.xy * u.renderInfo.zw - u.jitter.xy * u.renderInfo.zw;
   }
 
-  return GbufOut(vec4f(hitN, 1.0), vel, depth);
+  return GbufOut(vec4f(hitN, 1.0), vel, vec4f(0.0, 0.0, 0.0, tag / 255.0), depth);
 }
 `
 
@@ -333,13 +345,13 @@ struct GbufOut {
       fragment: {
         module: gbufMod,
         entryPoint: 'fs',
-        targets: [{ format: 'rgba16float' }, { format: 'rg16float' }],
+        targets: [{ format: 'rgba16float' }, { format: 'rg16float' }, { format: 'rgba8unorm' }],
       },
       depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'always' },
     })
 
-    const gbufUbo = device.createBuffer({ size: 160, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
-    const gbufRaw = new ArrayBuffer(160)
+    const gbufUbo = device.createBuffer({ size: 192, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+    const gbufRaw = new ArrayBuffer(192)
     const gbufF32 = new Float32Array(gbufRaw)
 
     const depthTex = device.createTexture({
@@ -357,11 +369,17 @@ struct GbufOut {
       format: 'rg16float',
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
     })
+    const planeTex = device.createTexture({
+      size: [MAX_W, MAX_H],
+      format: 'rgba8unorm',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    })
+    const planeView = planeTex.createView()
     const depthView = depthTex.createView()
     const normalView = normalTex.createView()
     const velView = velTex.createView()
 
-    function renderGBuffer(encoder, scene, cam, prevCam, w, h) {
+    function renderGBuffer(encoder, scene, cam, prevCam, w, h, { ledge = [0, 0, 0], jitter = [0, 0] } = {}) {
       const aspect = w / h
       const prevVp = gpuMod.viewProjection(prevCam, aspect, gpuMod.NEAR, gpuMod.FAR)
       gbufF32[0] = w
@@ -389,6 +407,8 @@ struct GbufOut {
       gbufF32[22] = GRID_Z
       gbufF32[23] = VOX
       gbufF32.set(prevVp, 24)
+      gbufF32.set(ledge, 40)
+      gbufF32.set(jitter, 44)
       device.queue.writeBuffer(gbufUbo, 0, gbufRaw)
 
       const bg = device.createBindGroup({
@@ -402,6 +422,7 @@ struct GbufOut {
         colorAttachments: [
           { view: normalView, clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'store' },
           { view: velView, clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'store' },
+          { view: planeView, clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'store' },
         ],
         depthStencilAttachment: { view: depthView, depthClearValue: 0.0, depthLoadOp: 'clear', depthStoreOp: 'store' },
       })
@@ -1168,10 +1189,10 @@ fn main() {
       Math.abs(probeVals[4] - (0.1 + 0.8 * probeVals[0])) < 1e-3
 
     // ── Test 3D: SVGF `surfTag` Plane-ID Anti-Bleed & History Rejection ────────
-    // Dark sealed room shares the exact back-wall depth & normal (z=25, +Z) with Cornell Box, so switching from
-    // Cornell Box to the sealed dark room without changing surfTag ghosts bright history on depth/normal alone,
-    // whereas changing surfTag (10 -> 20) must reject 100% of stale history in 1 frame. We also check spatial
-    // à-trous preservation across a vertical split on the Cornell back wall near the red bounce gradient.
+    // The dark sealed room shares the back wall (z=25, +Z) with the Cornell box, but for one that stands 2 cells
+    // farther off: near enough that depth and normal alone keep the bright history, while another surfTag (10 -> 20)
+    // must drop all of it in 1 frame. We also check that the a-trous filter keeps a ledge of 6 cm, a vertical split on
+    // the Cornell back wall near the red bounce gradient. (What lies on one plane is one surface, whatever its tag.)
     const makeSurfTagTex = (splitX, leftTag, rightTag) => {
       const tex = device.createTexture({
         size: [TEST_W, TEST_H],
@@ -1197,7 +1218,7 @@ fn main() {
     // Warm 4 inject passes so multi-bounce red wall light reaches the back wall before measuring seam contrast.
     {
       const enc = device.createCommandEncoder()
-      renderGBuffer(enc, cornellScene, cornellCam, cornellCam, TEST_W, TEST_H)
+      renderGBuffer(enc, cornellScene, cornellCam, cornellCam, TEST_W, TEST_H, { ledge: [xSeamSplit, 0.6, 0] })
       device.queue.submit([enc.finish()])
     }
     for (let i = 0; i < 4; i++) {
@@ -1244,6 +1265,12 @@ fn main() {
 
     // Temporal same-depth same-normal history rejection when surfTag changes (10 -> 20, reset: false).
     const runTagGhostCheck = async (tag1, tag2) => {
+      const wallAt = (farther) => {
+        const enc = device.createCommandEncoder()
+        renderGBuffer(enc, cornellScene, cornellCam, cornellCam, TEST_W, TEST_H, { ledge: [0, farther, 0] })
+        device.queue.submit([enc.finish()])
+      }
+      wallAt(0)
       for (let f = 0; f < 6; f++) {
         const enc = device.createCommandEncoder()
         gi.inject(enc, { cameraPosCells: cornellCam.eye, source: cornellScene.source, sunDir: [0, 1, 0], sunIrradiance: [0, 0, 0], sky: zeroSky, reset: f === 0 })
@@ -1254,6 +1281,7 @@ fn main() {
         })
         device.queue.submit([enc.finish()])
       }
+      wallAt(2)
       const enc = device.createCommandEncoder()
       gi.inject(enc, { cameraPosCells: cornellCam.eye, source: sealedSameWall.source, sunDir: [0, 1, 0], sunIrradiance: [0, 0, 0], sky: zeroSky, reset: true })
       gi.traceAndDenoise(enc, {
@@ -1278,6 +1306,41 @@ fn main() {
     tagSame10.tex.destroy()
     tagSame20.tex.destroy()
     tagSeamSplit.tex.destroy()
+
+    // ── Test 3E: ground at a slant, in patches one cell higher or lower, must not be left with the grain of one ray ──
+    // At eye height 20 to 45 m off, one pixel is up to a tenth of the depth, and every patch has a plane of its own:
+    // a filter that compares depths or planes averages nothing there (#2837).
+    const street = createVoxelScene()
+    street.box(0, 5, 0, 63, 5, 63, 0.4, 0.4, 0.42)
+    street.box(20, 6, 0, 21, 30, 63, 0.88, 0.5, 0.3)
+    const streetScene = street.upload()
+    const streetCam = gpuMod.camera([32 * VOX, 6 * VOX + 17, 62 * VOX], [32 * VOX, 6 * VOX, 25 * VOX], 50)
+    const halton = (i, b) => { let f = 1, v = 0; while (i > 0) { f /= b; v += f * (i % b); i = Math.floor(i / b) } return v }
+    const groundGrain = async (step) => {
+      for (let f = 0; f < 40; f++) {
+        const enc = device.createCommandEncoder()
+        renderGBuffer(enc, streetScene, streetCam, streetCam, TEST_W, TEST_H, { ledge: [0, 0, step], jitter: [(halton(f % 8 + 1, 2) - 0.5) / 2, (halton(f % 8 + 1, 3) - 0.5) / 2] })
+        gi.inject(enc, { cameraPosCells: streetCam.eye, source: streetScene.source, sunDir: [0.8, 0.6, 0], sunIrradiance: [8, 8, 8], sky: daySky, reset: f === 0 })
+        gi.traceAndDenoise(enc, {
+          depth: depthView, normal: normalView, velocity: velView, renderSize: [TEST_W, TEST_H], allocSize: [MAX_W, MAX_H],
+          camera: { ...streetCam, aspect: TEST_W / TEST_H }, sunDir: [0.8, 0.6, 0], sky: daySky,
+          mode: giMod.GI_MODE_STOCHASTIC, spp: 1, atrousPasses: 3, reset: f === 0, surfTag: planeView,
+        })
+        device.queue.submit([enc.finish()])
+      }
+      const img = await readRgba16f2D(gi.giTexture, TEST_W, TEST_H), norm = await readRgba16f2D(normalTex, TEST_W, TEST_H)
+      const pitch = Math.asin(streetCam.forward[1]), rowAt = (off) => Math.round(TEST_H / 2 * (1 + Math.tan(Math.atan(17 / off) + pitch) / streetCam.tanHalf))
+      let jump = 0, sum = 0, n = 0
+      for (let y = rowAt(450); y <= rowAt(200); y++) for (let x = 200; x < TEST_W - 200; x++) {
+        const i = (y * TEST_W + x) * 4
+        if (norm.data[i + 1] < 0.5 || norm.data[i + 5] < 0.5) continue
+        const a = luma(img.data[i], img.data[i + 1], img.data[i + 2]), b = luma(img.data[i + 4], img.data[i + 5], img.data[i + 6])
+        jump += Math.abs(a - b); sum += a; n++
+      }
+      return { grain: jump / Math.max(sum, 1e-6), light: sum / Math.max(n, 1), n }
+    }
+    const groundFlat = await groundGrain(0), groundPatches = await groundGrain(1)
+    streetScene.destroy()
 
     // ── GPU Performance Benchmark via timestamp-query (640x360 & 1280x720) ──
     async function benchmarkResolution(w, h, mode) {
@@ -1416,6 +1479,8 @@ fn main() {
         seamJumpWithTag,
         ghostSameTag,
         rejectDiffTag,
+        groundFlat,
+        groundPatches,
         seamNonFinite: seamNoTagGi.nonFinite + seamWithTagGi.nonFinite + ghostSameTag.nonFinite + rejectDiffTag.nonFinite,
         seamNegatives: seamNoTagGi.negatives + seamWithTagGi.negatives + ghostSameTag.negatives + rejectDiffTag.negatives,
         panNonFinite: panGi.nonFinite,
@@ -1505,6 +1570,10 @@ fn main() {
       t3.ghostSameTag.lum > 0.15 &&
       t3.seamJumpWithTag >= t3.seamJumpNoTag,
     `Test 3D (SVGF surfTag plane-ID rejection & seam): stale tag10->tag20 lum=${t3.rejectDiffTag.lum.toFixed(5)} (<0.01) vs untagged=${t3.ghostSameTag.lum.toFixed(3)}; 1px R/G step=${t3.seamJumpWithTag.toFixed(4)} vs ${t3.seamJumpNoTag.toFixed(4)}`,
+  )
+  check(
+    t3.groundFlat.n > 1000 && t3.groundPatches.n > 1000 && t3.groundFlat.light > 0.01 && t3.groundFlat.grain < 0.01 && t3.groundPatches.grain < 0.01,
+    `Test 3E (ground at a slant is smooth): neighbours differ by ${(100 * t3.groundFlat.grain).toFixed(2)} % on flat ground, ${(100 * t3.groundPatches.grain).toFixed(2)} % on patches a cell apart (< 1 %), light ${t3.groundFlat.light.toFixed(3)} and ${t3.groundPatches.light.toFixed(3)}, ${t3.groundPatches.n} pixels`,
   )
 
   // ── Test 4 Checks ─────────────────────────────────────────────────────────

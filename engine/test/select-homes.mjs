@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { after, test } from 'node:test'
 import { encodeHouses, give, openCore, readHouseSection, STYLES } from '../sf/houses.mjs'
 import { placeRulesBin, rulesFile } from '../sf/place-rules.mjs'
-import { onHouseLot } from '../page/whole-houses.ts'
+import { letFronts, onHouseLot, tenancies } from '../page/whole-houses.ts'
 import { surveyGables } from '../sf/survey-gables.mjs'
 import { privateOutput, selectHomes } from '../sf/select-homes.mjs'
 
@@ -93,8 +93,55 @@ test('one point on a secondary wing holds the entire source and every other site
   assert.deepEqual(result.section, encodeHouses(records.slice(3)))
   const core = openCore(wasm)
   give(core, Buffer.concat([rules, result.section]), core.world_rules_load, 'homes')
+  assert.equal(core.core_mem_stat(22), 0, 'loading homes builds zero houses')
   assert.equal(onHouseLot(core)(201, 50), false)
   assert.equal(onHouseLot(core)(720, 50), true)
+  assert.equal(onHouseLot(core, true)(720, 50), false)
+  assert.equal(core.core_mem_stat(22), 0, 'onHouseLot queries build zero houses')
+})
+
+test('a building that brings no shop of its own keeps the ones the directory has there', () => {
+  // Two lots of 100 by 100 cells side by side: a house with its own shop, and a tower that is let out.
+  const rows = [[0, 0, 0, 0, 0, 100, 100, 0], [1, 300, 0, 0, 0, 100, 100, 1]]
+  const core = { whole_house: (i, which) => rows[i]?.[which] ?? NaN }
+  assert.deepEqual([50, 350].map(x => onHouseLot(core)(x, 50)), [true, false])
+  assert.deepEqual([50, 350].map(x => onHouseLot(core, true)(x, 50)), [false, true])
+})
+
+test('every tenant gets a front of its own, the nearest that looks its way', () => {
+  // A tower turned a quarter, with three fronts along its street side and one round the corner.
+  const quarter = Math.PI / 2, rows = [[0, 300, 0, 0, quarter, 200, 200, 1]]
+  const fronts = [[3, 0, 0, -1, 5, 0], [9, 0, 0, -1, 5, 0], [15, 0, 0, -1, 5, 0], [0, 6, -1, 0, 4, 0]]
+  const core = { whole_house: (i, which) => rows[i]?.[which] ?? NaN, whole_house_front: (i, k, which) => fronts[k]?.[which] ?? NaN }
+  const told = letFronts(core)
+  assert.deepEqual(told.map(f => [f.x, f.z, f.nx, f.nz, f.w].map(v => Math.round(v * 10) / 10 + 0)), [[30, 3, 1, 0, 5], [30, 9, 1, 0, 5], [30, 15, 1, 0, 5], [24, 0, 0, -1, 4]])
+  const shop = (n, x, z, nx = 1, nz = 0) => ({ n, x, z, nx, nz, w: 14 })
+  const shops = [shop('a', 31, 8), shop('b', 31, 9.5), shop('c', 31, 10), shop('d', 31, 9), shop('round', 25, 0.4, 0, -1), shop('back', 10, 9, -1, 0)]
+  const seats = tenancies(shops, told)
+  assert.deepEqual(['a', 'b', 'c', 'd'].map(n => seats.get(shops.find(s => s.n === n)).z).sort((p, q) => p - q), [3, 7.75, 10.25, 15], 'four shops behind three fronts, two side by side')
+  assert.deepEqual(['a', 'b', 'c', 'd'].map(n => seats.get(shops.find(s => s.n === n)).w).sort((p, q) => p - q), [2.5, 2.5, 5, 5])
+  for (const s of seats.values()) assert.ok(s.fw < s.w || s.fw < 4.5, 'a board is no wider than its front')
+  assert.equal(Math.round(seats.get(shops[4]).x), 24)
+  assert.equal(seats.get(shops[4]).w, 4)
+  assert.equal(seats.has(shops[5]), false, 'no front looks its way')
+})
+
+test('a building\'s own board has the name of the shop nearest to it, and blades keep clear of it', () => {
+  const shop = (n, x, z) => ({ n, x, z, nx: 1, nz: 0, w: 14, bl: 1 })
+  const front = (z, w, board) => ({ x: 30, z, nx: 1, nz: 0, w, board })
+  // One front with a board on its own wall and two shops, one whose board is out over a walk, and one with none.
+  const own = [300.8, 32, 40], out = [326, 40, 140], shops = [shop('near', 31, 4), shop('far', 31, 6.5), shop('walk', 31, 14), shop('plain', 31, 24)]
+  const [near, , walk, plain] = shops.map(s => tenancies(shops, [front(4, 6, own), front(14, 6, out), front(24, 5)]).get(s))
+  assert.deepEqual([near.board, walk.board, plain.board], [own, out, undefined])
+  assert.deepEqual([near.fw, walk.fw], [0, 0], 'no second fascia over the building\'s')
+  assert.ok(plain.fw > 4)
+  assert.equal(walk.bl, 0, 'a blade under a walk is hidden by its posts')
+  assert.equal(near.bl, 1)
+  // Two behind one front: one board, and a blade at each end of it, not before the name.
+  const [a, b] = shops.slice(0, 2).map(s => tenancies(shops.slice(0, 2), [front(4, 6, own)]).get(s))
+  assert.deepEqual([a.board, b.board].filter(Boolean), [own])
+  const ends = [a, b].map(s => s.z - s.nx * s.ba).toSorted((p, q) => p - q)
+  assert.deepEqual(ends, [1, 7])
 })
 
 test('keep an original listing even when the proposed rectangle ends before it', () => {

@@ -213,7 +213,12 @@ const open = (loadPayload, sliceMs, faces) => createNeighborhood({
 })
 let hood = null, pageCore = core
 const rules = createLiveRules({ getInner: () => pageCore, getNeighborhood: () => hood, resetTaa() {} }, () => ({ reloadRules() {} }), () => {})
-const moved = Buffer.concat([city, lotAt(400)])
+const fittedAt = (x, uses = [2, 1, 1]) => {
+  const l = lotAt(x)
+  return Buffer.concat([city, l, Buffer.from([72, 83, 85, 49, 3, ...uses]), l.subarray(8, 120), l.subarray(128)])
+}
+const moved = fittedAt(400)
+const fittedAgain = fittedAt(100, [1, 2, 1])
 const active = () => hood.inspect().shops.map(s => s.name).sort()
 const check = expected => {
   assert.deepEqual(hood.spots(50, 20, 70).filter(s => s.kind === 'shop').map(s => s.name).sort(), expected)
@@ -237,6 +242,8 @@ const visitors = () => hood.settled().map(person => Math.round(person.at[0] / 10
 hood.folk(view, 0)
 assert.deepEqual(visitors().sort(), [2, 5, 8])
 await rules.reloadRules(ordinary)
+assert.deepEqual(active(), ['A', 'B', 'C'], 'a let-out building keeps the directory shops on its lot')
+await rules.reloadRules(fitted)
 assert.deepEqual(active(), ['B', 'C'], 'a covered shop retires before the next frame')
 assert.deepEqual(at(20), [])
 assert.equal(hood.goods().fronts, 1)
@@ -244,7 +251,7 @@ assert.deepEqual(visitors().sort(), [5, 8])
 assert.deepEqual(hood.visibleSigns().map(s => s.title).sort(), ['B', 'C'])
 check(['B', 'C'])
 scans = 0
-await rules.reloadRules(fitted)
+await rules.reloadRules(fittedAgain)
 await assert.rejects(rules.reloadRules(fitted.subarray(0, -1)), /core rejected/)
 assert.equal(scans, 0, 'same lots and rejected packs leave the directory alone')
 assert.ok(hood.built)
@@ -271,7 +278,7 @@ hood = await open(() => loading.promise)
 hood.frame(view)
 // The land stub still points at the old page core. Use the one that accepted the pack.
 pageCore = new WebAssembly.Instance(wasm, {}).exports
-await rules.reloadRules(ordinary)
+await rules.reloadRules(fitted)
 loading.resolve(payload)
 await loading.promise
 check(['B', 'C'])

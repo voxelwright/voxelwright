@@ -84,6 +84,13 @@ pub(super) struct BayState {
     /// The pack `load` last took, until it is asked after (`came`): where its columns start and end, and its `gstep`.
     pub(super) came: Cell<Option<([i32; 2], [i32; 2], i32)>>,
     pub(super) heroes: RefCell<Vec<Hero>>,
+    pub(super) hero_index: RefCell<HeroIndex>,
+    pub(super) hero_epoch: Cell<u32>,
+    /// When true, whole buildings registered by `load_rules()` are indexed directly from `landmarks`
+    /// raw records instead of duplicating 192k `Hero` structs in `heroes` (#2580).
+    pub(super) house_heroes_implicit: Cell<bool>,
+    /// Index in `heroes` where implicit houses sit in logical placement order.
+    pub(super) houses_at_hero_pos: Cell<usize>,
     pub(super) landmarks: Cell<bool>,
     pub(super) fit_roofs: Cell<bool>,
     pub(super) marks: RefCell<Marks>,
@@ -114,6 +121,10 @@ impl BayState {
             cooked: RefCell::new(Vec::new()),
             came: Cell::new(None),
             heroes: RefCell::new(Vec::new()),
+            hero_index: RefCell::new(HeroIndex::default()),
+            hero_epoch: Cell::new(1),
+            house_heroes_implicit: Cell::new(false),
+            houses_at_hero_pos: Cell::new(0),
             landmarks: Cell::new(true),
             fit_roofs: Cell::new(true),
             marks: RefCell::new(Marks::default()),
@@ -135,6 +146,12 @@ impl BayState {
     pub(super) fn bump_gen(&self) {
         let next = self.pack_gen.get().wrapping_add(1);
         self.pack_gen.set(if next == 0 { 1 } else { next });
+    }
+
+    #[inline]
+    pub(super) fn bump_hero_epoch(&self) {
+        let next = self.hero_epoch.get().wrapping_add(1);
+        self.hero_epoch.set(if next == 0 { 1 } else { next });
     }
 
     /// Lets every loaded pack and overlay go, returning the world to the procedural town.
@@ -166,6 +183,10 @@ impl BayState {
     pub(super) fn reset(&self) {
         self.clear();
         self.heroes.borrow_mut().clear();
+        self.hero_index.borrow_mut().clear();
+        self.house_heroes_implicit.set(false);
+        self.houses_at_hero_pos.set(0);
+        self.bump_hero_epoch();
         *self.rules.borrow_mut() = PlaceRules::default();
         *self.forms.borrow_mut() = envelope::Forms::default();
         crate::landmarks::clear();
@@ -237,17 +258,18 @@ pub fn tunnels_count() -> usize {
 }
 
 /// Takes streamed place palette & facade override rules (`WRL1`) plus optional trailing sections
-/// (`HSE1`, `HSX1/2`, `HSU1`, `ARC1`, `TWR1`, `CRN1`, `BPL1`, `HTUN`) in the staging room (`room`). Returns total wall overrides loaded, or `-1` on invalid bytes.
+/// (`HSE1`, `HSX1/2`, `HSV1`, `HSU1`, `ARC1`, `TWR1`, `CRN1`, `BPL1`, `HTUN`) in the staging room (`room`). Returns total wall overrides loaded, or `-1` on invalid bytes.
 pub fn load_rules() -> i32 {
     let bytes = STATE.with(|st| std::mem::take(&mut *st.room.borrow_mut()));
-    // Sections can follow WRL1 in any order. Resolve requests only after attaching all extras.
+    let base = bytes.as_ptr() as usize;
+    // Sections can follow WRL1 in any order. Validate all raw sections in place without decoding `Site`s or `Form`s.
     let Some((mut parsed, mut rest)) = PlaceRules::decode_wrl1_prefix(&bytes) else {
         return -1;
     };
-    let mut sites = Vec::new();
-    let mut extras: Option<Vec<crate::houses::HouseExtras>> = None;
     let mut tuning = crate::houses::tuning::HouseTuning::DEFAULT;
-    let mut records = None;
+    let mut hse_range: Option<(usize, usize)> = None;
+    let mut hsx_range: Option<(usize, usize, u8)> = None;
+    let mut hsv_range: Option<(usize, usize, Vec<(u32, u32)>)> = None;
     let mut shops = None;
     let mut seen_hsx = false;
     let mut seen_arc1 = false;
@@ -260,20 +282,29 @@ pub fn load_rules() -> i32 {
             return -1;
         };
         match magic {
-            b"HSE1" if records.is_none() => {
-                let Some((decoded, raw, next)) = crate::houses::record::decode_with_records(rest) else {
+            b"HSE1" if hse_range.is_none() => {
+                let Some((count, next)) = crate::houses::record::validate_hse_section(rest) else {
                     return -1;
                 };
-                sites = decoded;
-                records = Some(raw);
+                let body_off = (rest.as_ptr() as usize) - base + 8;
+                hse_range = Some((body_off, count));
                 rest = next;
             }
             b"HSX1" | b"HSX2" if !seen_hsx => {
-                let Some((decoded, next)) = crate::houses::record::decode_extras_prefix(rest) else {
+                let Some((count, stride, next)) = crate::houses::record::validate_hsx_section(rest) else {
                     return -1;
                 };
-                extras = Some(decoded);
+                let body_off = (rest.as_ptr() as usize) - base + 8;
+                hsx_range = Some((body_off, count, stride));
                 seen_hsx = true;
+                rest = next;
+            }
+            b"HSV1" if hsv_range.is_none() => {
+                let Some((index, sec_len, next)) = crate::houses::record::validate_hsv_section(rest) else {
+                    return -1;
+                };
+                let sec_off = (rest.as_ptr() as usize) - base;
+                hsv_range = Some((sec_off, sec_len, index));
                 rest = next;
             }
             b"HSU1" if shops.is_none() => {
@@ -317,63 +348,192 @@ pub fn load_rules() -> i32 {
             _ => return -1,
         }
     }
-    let mut has_explicit_plan = false;
-    if let Some(ex_list) = extras {
-        if ex_list.len() != sites.len() {
-            return -1;
+
+    let (hse_off, hse_count) = hse_range.unwrap_or((0, 0));
+    let (hsx_off, hsx_stride) = match hsx_range {
+        Some((off, n, stride)) => {
+            if n != hse_count {
+                return -1;
+            }
+            (off, stride)
         }
-        for (site, ex) in sites.iter_mut().zip(ex_list) {
-            site.extras = ex;
-            has_explicit_plan |= ex.gable_rise_dm != 0 || ex.single_home;
-        }
-    }
-    // Validate explicit plans before replacing active rules, placements,
-    // outline suppression or registered fittings.
-    let fitted = if let Some(request) = shops {
-        let Some(i) = request.resolve(records.unwrap_or_default(), &sites) else { return -1 };
-        let site = &sites[i];
-        let Some(house) = crate::houses::tuning::preview(tuning, || {
-            crate::houses::House::brick_with_corner_shops(site, request.uses)
-        }) else { return -1 };
-        if house.hung(site).count() != house.fittings.len() {
-            return -1;
-        }
-        Some((i, house))
-    } else {
-        None
+        None => (0, 0),
     };
-    // Register in file order for whole_house, fitted shops and sibling identities.
-    // Place after authored landmarks, lowest survey key first at a shared edge.
-    // The stable sort keeps each source's wings in their original sequence.
-    let mut order: Vec<_> = (0..sites.len()).collect();
-    order.sort_by_key(|&i| sites[i].key);
-    if has_explicit_plan && !crate::houses::tuning::preview(tuning, || {
-        order.chunk_by(|&a, &b| sites[a].key == sites[b].key).all(|group| {
-            group.iter().all(|&i| {
-                let site = &sites[i];
-                if site.extras.single_home {
-                    group.len() == 1 && crate::houses::fits_single_home(site)
-                } else {
-                    site.extras.gable_rise_dm == 0 || (group.len() == 1 && crate::houses::fits_measured_gable(site))
-                }
-            })
-        })
-    }) {
-        return -1;
-    }
+    let (hsv_off, hsv_len, form_index) = match hsv_range {
+        Some((off, len, index)) => {
+            if index.last().is_some_and(|&(h, _)| (h as usize) >= hse_count) {
+                return -1;
+            }
+            (off, len, index)
+        }
+        None => (0, 0, Vec::new()),
+    };
+
     let mut forms = envelope::Forms::default();
     // One building has one measured roof.
-    if !forms.set_roofs(towers.unwrap_or_default(), crowns.unwrap_or_default()) { return -1; }
+    if !forms.set_roofs(towers.unwrap_or_default(), crowns.unwrap_or_default()) {
+        return -1;
+    }
     forms.plans = plans.unwrap_or_default();
-    if sites.iter().any(|site| forms.owns(site.key)) { return -1; }
+
+    let (keys_sorted, key_order, fitted) = {
+        let records = if hse_count > 0 {
+            let end = hse_off + hse_count * crate::houses::record::HOUSE_BYTES;
+            bytes[hse_off..end].as_chunks::<{ crate::houses::record::HOUSE_BYTES }>().0
+        } else {
+            &[][..]
+        };
+        let hsx_body = if hsx_stride > 0 {
+            &bytes[hsx_off..hsx_off + hse_count * usize::from(hsx_stride)]
+        } else {
+            &[]
+        };
+        let hsv_section = if hsv_len > 0 {
+            &bytes[hsv_off..hsv_off + hsv_len]
+        } else {
+            &[]
+        };
+
+        let mut keys_sorted = true;
+        let mut prev_k = 0u64;
+        let mut form_cur = 0usize;
+        let mut has_explicit_plan = false;
+        for (i, rec) in records.iter().enumerate() {
+            let has_form = form_index.get(form_cur).is_some_and(|&(h, _)| h as usize == i);
+            if has_form {
+                form_cur += 1;
+            }
+            if !crate::houses::record::raw_planned(rec, has_form) {
+                return -1;
+            }
+            let k = crate::houses::record::raw_key(rec);
+            if i > 0 && k < prev_k {
+                keys_sorted = false;
+            }
+            prev_k = k;
+            if !forms.is_empty() && forms.owns(k) {
+                return -1;
+            }
+            if hsx_stride == 16 && crate::houses::record::raw_has_explicit_plan(hsx_body, hsx_stride, i) {
+                has_explicit_plan = true;
+            }
+        }
+
+        let decode_one = |i: usize| -> Option<crate::houses::Site> {
+            let rec = records.get(i)?;
+            let hsx_slice = if hsx_stride == 0 {
+                &[]
+            } else {
+                let s = usize::from(hsx_stride);
+                hsx_body.get(i * s..(i + 1) * s)?
+            };
+            let form = form_index
+                .binary_search_by_key(&(i as u32), |&(h, _)| h)
+                .ok()
+                .and_then(|pos| crate::houses::record::decode_form_at(hsv_section, form_index[pos].1).map(|(_, f)| f));
+            crate::houses::Site::decode_from_raw(rec, hsx_slice, hsx_stride, form)
+        };
+
+        // Validate explicit shop requests before replacing active rules or placements.
+        let fitted = if let Some(request) = shops {
+            let Some(i) = request.resolve_raw(records, hsx_body, hsx_stride) else {
+                return -1;
+            };
+            let Some(site) = decode_one(i) else { return -1 };
+            let Some(house) = crate::houses::tuning::preview(tuning, || {
+                crate::houses::House::brick_with_corner_shops(&site, request.uses)
+            }) else {
+                return -1;
+            };
+            if house.hung(&site).count() != house.fittings.len() {
+                return -1;
+            }
+            Some((i, request.uses, house))
+        } else {
+            None
+        };
+
+        let key_order = if keys_sorted {
+            Vec::new()
+        } else {
+            let mut order: Vec<u32> = (0..hse_count as u32).collect();
+            order.sort_by_key(|&i| crate::houses::record::raw_key(&records[i as usize]));
+            order
+        };
+
+        if has_explicit_plan {
+            let order_at = |pos: usize| if keys_sorted { pos } else { key_order[pos] as usize };
+            let ok = crate::houses::tuning::preview(tuning, || {
+                let mut pos = 0usize;
+                while pos < hse_count {
+                    let i0 = order_at(pos);
+                    let k0 = crate::houses::record::raw_key(&records[i0]);
+                    let mut end = pos + 1;
+                    while end < hse_count && crate::houses::record::raw_key(&records[order_at(end)]) == k0 {
+                        end += 1;
+                    }
+                    let group_len = end - pos;
+                    for p in pos..end {
+                        let i = order_at(p);
+                        if !crate::houses::record::raw_has_explicit_plan(hsx_body, hsx_stride, i) {
+                            continue;
+                        }
+                        if group_len != 1 {
+                            return false;
+                        }
+                        let Some(site) = decode_one(i) else { return false };
+                        if site.extras.single_home {
+                            if !crate::houses::fits_single_home(&site) {
+                                return false;
+                            }
+                        } else if site.extras.gable_rise_dm != 0 && !crate::houses::fits_measured_gable(&site) {
+                            return false;
+                        }
+                    }
+                    pos = end;
+                }
+                true
+            });
+            if !ok {
+                return -1;
+            }
+        }
+
+        (keys_sorted, key_order, fitted)
+    };
+
+    let raw = if hse_count > 0 {
+        crate::houses::store::RawHouses {
+            bytes,
+            count: hse_count,
+            hse_off,
+            hsx_off,
+            hsx_stride,
+            hsv_off,
+            hsv_len,
+            form_index,
+            keys_sorted,
+            key_order,
+        }
+    } else {
+        crate::houses::store::RawHouses::empty()
+    };
+
     let old_drives = driveways::openings();
-    let changed = lot_lines::changes(order.iter().map(|&i| &sites[i]));
+    let changed = lot_lines::changes_raw(&raw);
     crate::houses::tuning::set(tuning);
-    STATE.with(|st| state_with_mut(&st.heroes, |h| h.retain(|h| h.sort < crate::landmarks::HOUSES)));
-    let registered = crate::landmarks::raise_with_fitted(&sites, fitted);
-    for i in order {
-        let (id, [x, z], foot, turn) = registered[i];
-        super::hero(id, x, z, foot, turn);
+    let had_houses = STATE.with(|st| {
+        let had = st.house_heroes_implicit.get() || st.heroes.borrow().iter().any(|h| h.sort >= crate::landmarks::HOUSES);
+        let mut heroes = st.heroes.borrow_mut();
+        heroes.retain(|h| h.sort < crate::landmarks::HOUSES);
+        st.houses_at_hero_pos.set(heroes.len());
+        st.house_heroes_implicit.set(hse_count > 0);
+        st.bump_hero_epoch();
+        had
+    });
+    crate::landmarks::raise_raw(raw, fitted);
+    if had_houses || hse_count > 0 {
+        envelope::refresh_coarse();
     }
     let n = parsed.wall_overrides.len() as i32;
     STATE.with(|st| state_with_mut(&st.rules, |held| *held = parsed));
@@ -509,7 +669,8 @@ pub fn extra_mem_bytes() -> usize {
     STATE.with(|s| {
         let room = s.room.borrow().capacity();
         let cooked = s.cooked.borrow().capacity();
-        let heroes = s.heroes.borrow().capacity() * std::mem::size_of::<Hero>();
+        let heroes = s.heroes.borrow().capacity() * std::mem::size_of::<Hero>()
+            + s.hero_index.borrow().heap_bytes();
         let marks = {
             let m = s.marks.borrow();
             m.covers.capacity() * 16 + m.lines.bytes()

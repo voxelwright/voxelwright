@@ -626,13 +626,29 @@ impl CoarseRoofs {
     where
         F: FnMut(usize, i32, i32) -> Option<i32>,
     {
+        let landmarks_on = STATE.with(|st| st.landmarks.get());
+        let local_heroes: Vec<Hero> = if landmarks_on && !towers.is_empty() {
+            let wide = (p.gw - 1) * p.gstep;
+            let pad = 400i32;
+            let (x0, z0, x1, z1) = (p.gx0 - pad, p.gz0 - pad, p.gx0 + wide + pad, p.gz0 + wide + pad);
+            with_hero_index(|all, idx| {
+                let mut matched = Vec::new();
+                idx.collect_in_box(all, x0, z0, x1, z1, &mut matched);
+                if !idx.authored().is_empty() {
+                    matched.extend_from_slice(idx.authored());
+                    matched.sort_unstable();
+                    matched.dedup();
+                }
+                matched.into_iter().map(|i| all[i as usize]).collect()
+            })
+        } else {
+            Vec::new()
+        };
         STATE.with(|st| {
-            let landmarks_on = st.landmarks.get();
-            let heroes = st.heroes.borrow();
             let bridges = st.bridges.borrow();
             let ctx = CoarseContext {
                 landmarks_on,
-                heroes: &heroes,
+                heroes: &local_heroes,
                 bridges: st.bridges_loaded.get().then_some(&*bridges),
             };
             Self::new(p, ctx, towers, eval)

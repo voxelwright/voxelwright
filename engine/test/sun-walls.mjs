@@ -4,6 +4,8 @@
 // over a made wall askew to the cells, with a bay a metre deep. One level of map is drawn at a time, so this cannot pass
 // because the finer maps filled in. The truth is each point's own line to the sun through the fine cells.
 //
+// Behind the wall's head runs a flat roof with a box on it: under a low sun a roof must not shade itself in lines either (#2580).
+//
 //   node test/sun-walls.mjs
 import { start } from './kit.mjs'
 
@@ -62,10 +64,12 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     // The wall looks west and steps a cell every nine. Its bay stands ten cells out of it, from 60 cells up.
     const LONG = 160, HIGH = 112, X0 = 40
     const face = (z) => X0 + Math.floor(z / 9)
-    const solid = (x, y, z) => y >= 0 && y < HIGH && z >= 0 && z < LONG && (x >= face(z) && x < face(z) + 4 || y >= 60 && y < 90 && z >= 50 && z < 100 && x >= face(z) - 10 && x < face(z))
+    const DECK = 140, box = (x, z) => x >= 72 && x < 88 && z >= 56 && z < 96
+    const roof = (x, y, z) => z >= 0 && z < LONG && x >= face(z) && x < DECK && (y >= HIGH - 4 && y < HIGH || y >= HIGH && y < HIGH + 16 && box(x, z))
+    const solid = (x, y, z) => roof(x, y, z) || y >= 0 && y < HIGH && z >= 0 && z < LONG && (x >= face(z) && x < face(z) + 4 || y >= 60 && y < 90 && z >= 50 && z < 100 && x >= face(z) - 10 && x < face(z))
     const cellsAt = (size) => {
       const on = new Set()
-      for (let z = 0; z < LONG; z++) for (let y = 0; y < HIGH; y++) for (let x = face(z) - 10; x < face(z) + 4; x++) {
+      for (let z = 0; z < LONG; z++) for (let y = 0; y < HIGH + 16; y++) for (let x = face(z) - 10; x < DECK; x++) {
         if (solid(x, y, z)) on.add([x, y, z].map((v) => Math.floor(v / size)).join())
       }
       return on
@@ -107,6 +111,17 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         // Lit or shaded by the bay alone: its line clears the wall's own steps by starting a cell off them.
         truth.push(leaves(grids[0], 1, [x - 1.2, y, z], 200) < 0)
       }
+      // Points on the roof, two of the coarsest map's texels from any edge of the box's shade.
+      const sunny = (x, z) => leaves(grids[0], 1, [x, HIGH + 0.01, z], 200) < 0
+      while (truth.length < 4500) {
+        const x = 60 + random() * 72, z = 8 + random() * (LONG - 16), lit = sunny(x, z)
+        if (box(x, z) || [[-16, 0], [16, 0], [0, -16], [0, 16], [-11, -11], [11, 11], [11, -11], [-11, 11]].some(([a, b]) => box(x + a, z + b) || sunny(x + a, z + b) !== lit)) {
+          // (The shade itself is narrower than that: well inside it will do.)
+          if (lit || box(x, z) || [[-5, 0], [5, 0], [0, -5], [0, 5]].some(([a, b]) => sunny(x + a, z + b))) continue
+        }
+        points.push(x, HIGH, z, 0, 0, 1, 0, 2)
+        truth.push(lit)
+      }
       const pointBuffer = device.createBuffer({ size: points.length * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
       device.queue.writeBuffer(pointBuffer, 0, new Float32Array(points))
       const outBuffer = device.createBuffer({ size: truth.length * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
@@ -115,7 +130,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       const vis = device.createTexture({ size: [1, 1], format: 'rgba32uint', usage: GPUTextureUsage.TEXTURE_BINDING })
       for (const L of LEVELS) {
         const size = 1 << L, map = new Float32Array(SUN_SIDE * SUN_SIDE).fill(-1e30)
-        const corners = [X0 - 20, X0 + 30].flatMap((x) => [-8, HIGH + 8].flatMap((y) => [-8, LONG + 8].map((z) => [x, y, z])))
+        const corners = [X0 - 20, DECK + 10].flatMap((x) => [-8, HIGH + 24].flatMap((y) => [-8, LONG + 8].map((z) => [x, y, z])))
         const span = (axis) => { const d = corners.map((c) => dot(c, axis) / size); return [Math.floor(Math.min(...d)), Math.ceil(Math.max(...d))] }
         const [u0, u1] = span(U), [v0, v1] = span(V), near = Math.min(...corners.map((c) => dot(c, S))) - 20
         for (let j = v0; j < v1; j++) for (let i = u0; i < u1; i++) {
@@ -137,13 +152,14 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         await back.mapAsync(GPUMapMode.READ)
         const got = new Float32Array(back.getMappedRange().slice(0)); back.unmap(); globals.destroy()
         for (const [k, name] of ['sunlit', 'sunlitSoft', 'sunlitSbv'].entries()) {
-          let lit = 0, dark = 0, shaded = 0, kept = 0, unread = 0
+          let lit = 0, dark = 0, shaded = 0, kept = 0, unread = 0, roofLit = 0, roofDark = 0, roofShaded = 0, roofKept = 0
           truth.forEach((sunny, i) => {
             const v = got[i * 4 + k]
             if (v < 0) unread++
-            if (points[i * 8 + 7] === 1) { if (!sunny) throw new Error('the bare wall is in shade'); lit++; if (v < 0.8) dark++ } else if (!sunny) { shaded++; if (v < 0.5) kept++ }
+            if (points[i * 8 + 7] === 2) { if (sunny) { roofLit++; if (v < 0.98) roofDark++ } else { roofShaded++; if (v < 0.5) roofKept++ } }
+            else if (points[i * 8 + 7] === 1) { if (!sunny) throw new Error('the bare wall is in shade'); lit++; if (v < 0.8) dark++ } else if (!sunny) { shaded++; if (v < 0.5) kept++ }
           })
-          rows.push({ sun: suns.indexOf(raw), drawn, name, lit, shaded, unread, dark: dark / lit, kept: kept / shaded })
+          rows.push({ sun: suns.indexOf(raw), drawn, name, lit, shaded, unread, dark: dark / lit, kept: kept / shaded, roof: [roofLit, roofDark, roofShaded, roofKept] })
         }
       }
     }
@@ -154,9 +170,15 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   // shade must still be there. One level coarser keeps the usual offset (march/wgsl-lib.ts SUN_PROUD), whose harder lookup
   // leaves one point in ten a little dark; before #1867 two and three levels gave 11 to 26%.
   const DARK = [0.05, 0.12, 0.08, 0.05], KEPT = [0.8, 0.85, 0.9, 0.9]
+  // (The shade of a box 1.6 m high is two texels of the coarsest map wide.)
+  const ROOF_KEPT = [0.95, 0.95, 0.9, 0.65]
   for (const r of rows) {
     check(r.unread === 0 && r.lit > 500 && r.shaded > 100 && r.dark < DARK[r.drawn] && r.kept > KEPT[r.drawn],
       `sun ${r.sun}, only map ${r.drawn} drawn, ${r.name}: ${(r.dark * 100).toFixed(1)}% of ${r.lit} lit points dark, ${(r.kept * 100).toFixed(1)}% of ${r.shaded} under the bay still shaded`)
+    // (A line across the roof a fiftieth darker than the rest is seen: nothing on a bare roof may be.)
+    const [lit, dark, shaded, kept] = r.roof
+    check(lit > 500 && shaded > 60 && dark === 0 && kept > ROOF_KEPT[r.drawn] * shaded,
+      `sun ${r.sun}, only map ${r.drawn} drawn, ${r.name}: ${dark} of ${lit} points of the sunny roof less than fully lit, ${kept} of ${shaded} behind its box shaded`)
   }
 } catch (e) {
   failures.push(String(e))

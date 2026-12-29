@@ -326,7 +326,7 @@ fn a_building_without_rooms_keeps_its_old_front() {
         bump_gen();
         for x in span(form) {
             for z in FRONT - 14..FRONT + 4 {
-                for y in 141..EAVE + 6 {
+                for y in 142..EAVE + 6 {
                     hash = (hash ^ u64::from(kind_single(x, y, z))).wrapping_mul(0x100_0000_01b3);
                 }
             }
@@ -336,8 +336,8 @@ fn a_building_without_rooms_keeps_its_old_front() {
     reset();
 }
 
-/// The cells before the two sides shared a foot.
-const OLD_FRONT: u64 = 16_095_840_692_581_439_714;
+/// The cells before the two sides shared a foot, over the ground's own.
+const OLD_FRONT: u64 = 17_810_490_823_743_490_788;
 
 #[test]
 fn warmed_bay_height_follows_the_arrival_and_departure_of_its_neighbour() {

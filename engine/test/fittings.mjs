@@ -9,6 +9,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fallenFittings, FITTING_BUDGETS, FITTING_STRIDE, FITTING_TILE, fittingWire, Fittings, INSTANCE_WORDS, SORT } from '../page/fittings.ts'
+import { tenantBoards } from '../page/fitting-wire.ts'
 import { awningMesh, NOMINAL, railingMesh, signMesh, VERTEX_WORDS } from '../page/fittings-mesh.ts'
 import { buildFittingTemplates, createFittingLayout, createFittingsView, FITTINGS_FINISH, fittingsWgsl, fittingWetCover, warmFittingPipelines } from '../page/fittings-view.ts'
 import { PagedRuntime } from '../page/paged-runtime.ts'
@@ -432,6 +433,21 @@ test('boards are lettered in the street\'s one atlas, lit ones light the street,
   store.pack()
   assert.notEqual(store.signRevision, seen)
   assert.deepEqual(store.signs().map(s => s.title).toSorted(), ['Closed', 'Tea House'])
+
+  // Whoever the city's directory has in the shop: its own name on the building's board, until the building goes.
+  const closed = store.signs().find(s => s.title === 'Closed'), before = store.signRevision
+  tenantBoards.let(160.3, 60.2, 99.8, { name: 'The Plant Fairies', bg: '#123456' })
+  store.update(150, 110)
+  store.pack()
+  assert.ok(store.signRevision > before)
+  const let_ = store.signs().find(s => s.title === 'The Plant Fairies')
+  assert.ok(let_ && let_.id !== closed.id && let_.style.bg === '#123456')
+  assert.deepEqual(let_.at, closed.at)
+  assert.equal(store.signs().filter(s => s.title === 'Tea House').length, 1, 'and on no other')
+  tenantBoards.clear()
+  store.update(150, 110)
+  store.pack()
+  assert.ok(store.signs().some(s => s.title === 'Closed'))
   signs.destroy()
   assert.equal(signLight.count, 0)
 })

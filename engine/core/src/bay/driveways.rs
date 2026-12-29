@@ -3,7 +3,7 @@
 //! walk to the sill even when the road survey stops short. Never infer a
 //! door from a building's use, or pave across an intervening garden.
 use super::landings::{Landing, Landings};
-use super::{BLOCK, Kerbs, PAVEMENT, Pack, ROAD, STATE, STEPS, landmarks};
+use super::{BLOCK, Hero, Kerbs, PAVEMENT, Pack, ROAD, STATE, STEPS, landmarks, with_hero_index};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Opening {
@@ -15,36 +15,54 @@ pub(super) struct Opening {
     floor: f32,
 }
 
+/// Those that lie near the fine tiles held now: a city's worth of houses is not built to ask where their garages are.
 pub(super) fn openings() -> Vec<Opening> {
-    STATE.with(|s| {
-        let mut out = Vec::new();
-        if !s.landmarks.get() {
-            return out;
+    let boxes: Vec<[i32; 4]> = STATE.with(|s| s.packs.borrow().iter().filter(|p| p.gstep == 10).map(reach).collect());
+    let mut out: Vec<Opening> = Vec::new();
+    for near in boxes {
+        for door in openings_in(near) {
+            if !out.contains(&door) {
+                out.push(door);
+            }
         }
-        for h in s
-            .heroes
-            .borrow()
-            .iter()
-            .filter(|h| h.sort >= landmarks::HOUSES)
-        {
-            let [c, sn] = h.along;
-            let rotate = |x, z| (x * c - z * sn, z * c + x * sn);
-            landmarks::garage_sills(h.sort, |[a, o], sill| {
-                let [x, y, z] = sill.at;
-                let (x, z) = rotate(a * 10. + x * 0.25, o * 10. + z * 0.25);
-                let (u, v) = rotate(sill.along[0], sill.along[1]);
-                out.push(Opening {
-                    x: h.at[0] as f32 + x,
-                    z: h.at[2] as f32 + z,
-                    u,
-                    v,
-                    half: f32::from(sill.width) * 0.125,
-                    floor: h.at[1] as f32 + y * 0.25,
-                });
+    }
+    out
+}
+
+/// Where a door can be that has to do with a tile's pavement.
+fn reach(p: &Pack) -> [i32; 4] {
+    let wide = (p.gw - 1) * p.gstep;
+    [p.gx0 - 120, p.gz0 - 120, p.gx0 + wide + 120, p.gz0 + wide + 120]
+}
+
+fn openings_in([x0, z0, x1, z1]: [i32; 4]) -> Vec<Opening> {
+    let mut out = Vec::new();
+    if !STATE.with(|s| s.landmarks.get()) {
+        return out;
+    }
+    let near: Vec<Hero> = with_hero_index(|heroes, idx| {
+        let mut held = Vec::new();
+        idx.collect_in_box(heroes, x0, z0, x1, z1, &mut held);
+        held.iter().filter_map(|&i| heroes.get(i as usize)).filter(|h| h.sort >= landmarks::HOUSES).copied().collect()
+    });
+    for h in near {
+        let [c, sn] = h.along;
+        let rotate = |x, z| (x * c - z * sn, z * c + x * sn);
+        landmarks::garage_sills(h.sort, |[a, o], sill| {
+            let [x, y, z] = sill.at;
+            let (x, z) = rotate(a * 10. + x * 0.25, o * 10. + z * 0.25);
+            let (u, v) = rotate(sill.along[0], sill.along[1]);
+            out.push(Opening {
+                x: h.at[0] as f32 + x,
+                z: h.at[2] as f32 + z,
+                u,
+                v,
+                half: f32::from(sill.width) * 0.125,
+                floor: h.at[1] as f32 + y * 0.25,
             });
-        }
-        out
-    })
+        });
+    }
+    out
 }
 
 fn surface(p: &Pack, k: &Kerbs, x: i32, z: i32) -> u8 {
@@ -76,9 +94,8 @@ impl Pack {
 
 impl Opening {
     fn touches(self, p: &Pack) -> bool {
-        let wide = (p.gw - 1) * p.gstep;
-        (p.gx0 - 120..=p.gx0 + wide + 120).contains(&(self.x as i32))
-            && (p.gz0 - 120..=p.gz0 + wide + 120).contains(&(self.z as i32))
+        let [x0, z0, x1, z1] = reach(p);
+        (x0..=x1).contains(&(self.x as i32)) && (z0..=z1).contains(&(self.z as i32))
     }
 
     fn at(self, along: f32, depth: f32) -> (i32, i32) {
@@ -405,7 +422,7 @@ pub(super) fn place(p: &mut Pack, k: &Kerbs) {
     if p.gstep != 10 || p.tstep != 5 || p.pw == 0 || p.bw == 0 {
         return;
     }
-    let mut doors = openings();
+    let mut doors = openings_in(reach(p));
     doors.retain(|door| door.touches(p));
 
     let mut fill = Vec::new();

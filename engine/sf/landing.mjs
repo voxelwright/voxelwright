@@ -36,12 +36,12 @@ export const CORE_NEAR = [2000, 4000, 8000]
 export const GRAPH_REACH = 10400
 /**
  * How near the arrival (cells) a landmark stands that is drawn from its own model: any by the first streets, and past them
- * only one the far model leaves to the place (`far: 'place'`: the tall tower's lit crown). The rest of the skyline is the
+ * only one the first picture shows lit (`landing: 'far'`: the tall tower's crown). The rest of the skyline is the
  * far model's, landmarks and all: the bridges', the bayfront's and the piers' models are 2.2 MB and change no pixel here.
  */
-const LANDMARK_REACH = { near: 12000, place: 20000 }
+const LANDMARK_REACH = { near: 12000, far: 20000 }
 /** Whether the landmark `hero` (bay/heroes.json), `away` cells from the arrival, is drawn from its own model. */
-export const landmarkShown = (hero, away) => away < (hero.far === 'place' ? LANDMARK_REACH.place : LANDMARK_REACH.near)
+export const landmarkShown = (hero, away) => away < (hero.landing === 'far' ? LANDMARK_REACH.far : LANDMARK_REACH.near)
 /** The folders whose files page/stored.ts asks for as their stored Brotli copy first (its `STORED`). */
 const STORED = /^(?:releases|bay)\//
 /** The binary files kept only as their Brotli copy when they have one (deploy/assemble.mjs `BROTLI_ONLY_BINARY`). */

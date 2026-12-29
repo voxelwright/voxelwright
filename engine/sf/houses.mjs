@@ -131,6 +131,14 @@ export function hasShopOrder(bytes) {
   return bytes.length === at + 8 + HOUSE_BYTES + HOUSE_EXTRAS_BYTES && bytes.toString('latin1', at, at + 4) === 'HSU1'
 }
 
+/** Whether buildings of any outline (`HSV1`, core/src/houses/form.rs) stand behind the rows and what is told of them. */
+export function hasForms(bytes) {
+  const count = bytes.readUInt32LE(4), end = 8 + count * HOUSE_BYTES
+  const magic = (at) => bytes.length >= at + 8 ? bytes.toString('latin1', at, at + 4) : ''
+  const row = { HSX1: HSX1_BYTES, HSX2: HOUSE_EXTRAS_BYTES }[magic(end)]
+  return magic(row ? end + 8 + count * row : end) === 'HSV1'
+}
+
 // HSX2 byte 14 gives the measured rise above the eave. Older gables leave it zero.
 export const GABLE_PEAK = 1
 const validRise = (roof, dm) => dm === 0 || (roof === GABLE_PEAK && Number.isInteger(dm) && dm >= 10 && dm <= 30)
@@ -143,6 +151,12 @@ function validateHse1Buffer(buf, label = 'HSE1', wasmPath = new URL('../page/cor
   const count = bytes.readUInt32LE(4)
   const hseEnd = 8 + count * HOUSE_BYTES
   if (bytes.length === hseEnd) return bytes
+  if (hasForms(bytes)) {
+    // Only Rust reads what a building of any outline holds.
+    const core = openCore(wasmPath)
+    give(core, Buffer.concat([rules ?? placeRulesBin(), bytes]), core.world_rules_load, `${label} with forms`)
+    return bytes
+  }
   if (bytes.length >= hseEnd + 8) {
     const xMagic = bytes.subarray(hseEnd, hseEnd + 4).toString('latin1')
     const xCount = bytes.readUInt32LE(hseEnd + 4)

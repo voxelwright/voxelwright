@@ -10,11 +10,15 @@
 // depth buffer is reduced once per frame, not twice).
 //
 // Stage 1 (`cullDraws`) rejects whole occluded or off-frustum sections via their conservative anchor-relative AABB stored
-// in the section slab's unused padding; Stage 2 (`compactJobs`) compacts surviving draws in deterministic order and writes
-// indirect dispatch counts (zeroing empty jobs and skipping `depthSeed` when zero opaque faces survive); Stages 3-6
-// (`count`, `blocks`, `whole`, `write`) run indirectly only over surviving chunks using workgroup-shared section basis
-// projection and 64-thread full-warp list emission. The tests only leave out what the raster and the depth test would
-// have: the picture is the same.
+// in the section slab's unused padding; Stage 2 (`compactJobs`) compacts surviving draws in deterministic order and says
+// how many chunks they are (skipping `depthSeed` when zero opaque faces survive); Stages 3-6 (`count`, `blocks`, `whole`,
+// `write`) work only on surviving chunks using workgroup-shared section basis projection and 64-thread full-warp list
+// emission. The tests only leave out what the raster and the depth test would have: the picture is the same.
+//
+// Those four are dispatched for every chunk asked, and a group past the surviving ones ends at once. Dispatched indirectly
+// for the surviving alone they were some fifty `dispatchWorkgroupsIndirect` a frame, and the browser checks each on the one
+// thread that hands all of the page's commands to the GPU: 88 us each, 4 ms of every frame, where a plain dispatch takes 2.5
+// (#2580, Chrome on Vulkan). That thread, not the GPU, was what kept a chase through downtown from its next frame.
 //
 // A list keeps its order within a page, and the pages follow one another: where two faces lie at one depth the same one
 // wins each frame. (Between two pages it may be the other of the two than in the frame drawn whole.)
@@ -27,6 +31,12 @@ export const FACE = 20
 export const PAGE_FACES = 3_200_000
 /** Faces one workgroup tests: a chunk of one draw. */
 export const CHUNK = 256
+/** How far (cells) the vertex shader bends a tree crown's corner out of its boxes at most (far.ts `crownBend`). */
+export const LEAF_BEND = 8.5
+/** The sections (`B.whole`) whose faces far.ts's vertex shader grows to a pixel each way: a landmark's, plain and coated. None of
+ *  them is left out for being small, or the sky showed through a coated tower. */
+export const GROWN = [1, 5]
+export const GROWN_WGSL = /* wgsl */ `fn grownToPixel(whole: u32) -> bool { return ${GROWN.map((w) => `whole == ${w}u`).join(' || ')}; }`
 /** Draws a frame may ask, and faces: past either the frame is drawn the old way, whole. */
 export const MOST_ASKED = 12_000_000
 /** Maximum draws per frame accepted by `far-cull`. */
@@ -169,17 +179,20 @@ struct PrepU {
 @group(0) @binding(4) var<uniform> prep: PrepU;
 @group(0) @binding(5) var farthest: texture_2d<f32>;
 ${HIZ_SAMPLE_WGSL}
+${GROWN_WGSL}
 fn sectionVisible(slot: u32, stride: u32) -> bool {
   if (stride < 6u) { return true; }
   let o = slot * stride;
   let whole = bitcast<u32>(sections[o + 1u].w);
   // Landmark faces grow to 1 px in the vertex shader; keep landmarks conservatively.
-  if (whole == 1u) { return true; }
+  if (grownToPixel(whole)) { return true; }
   let bLo = sections[o + 4u];
   let bHi = sections[o + 5u];
   if (bLo.w < 0.5) { return true; }
-  let loRel = bLo.xyz - v.eye;
-  let hiRel = bHi.xyz - v.eye;
+  // (A crown's corners are bent out of its box by up to that much.)
+  let bend = select(0.0, ${LEAF_BEND.toFixed(1)}, whole == 2u);
+  let loRel = bLo.xyz - v.eye - bend;
+  let hiRel = bHi.xyz - v.eye + bend;
   let rx = v.right / (v.tanHalf * v.aspect);
   let uy = -v.up / v.tanHalf;
   var lo = vec2f(1e9); var hi = vec2f(-1e9);
@@ -216,10 +229,9 @@ fn sectionVisible(slot: u32, stride: u32) -> bool {
   drawVis[idx] = select(0u, (d.y + ${CHUNK - 1}u) / ${CHUNK}u, vis);
 }`
 
-// Stage 2: deterministic per-job draw compaction & indirect dispatch argument writer (#2646).
+// Stage 2: deterministic per-job draw compaction (#2646).
 // 1 workgroup per job compacts surviving draws in original order into `activeDraws`, stores per-job active counts
-// at `activeDraws[MOST_DRAWS + jobIdx]`, writes 4 `DispatchIndirectArgs` (`count`, `blocks`, `whole`, `write`) into
-// `dispatchBuf`, zeroes empty jobs' `DrawIndirectArgs`, and resets the shared `depthSeed` indirect draw count.
+// at `activeDraws[MOST_DRAWS + jobIdx]`, and resets the shared `depthSeed` indirect draw count.
 const COMPACT_WGSL = /* wgsl */ `
 struct JobRec {
   firstDraw: u32,
@@ -235,8 +247,7 @@ struct JobRec {
 @group(0) @binding(1) var<storage, read> drawVis: array<u32>;
 @group(0) @binding(2) var<storage, read> jobTable: array<JobRec>;
 @group(0) @binding(3) var<storage, read_write> activeDraws: array<vec4u>;
-@group(0) @binding(4) var<storage, read_write> dispatchBuf: array<u32>;
-@group(0) @binding(5) var<storage, read_write> args: array<atomic<u32>>;
+@group(0) @binding(4) var<storage, read_write> args: array<atomic<u32>>;
 var<workgroup> scanVis: array<u32, 256>;
 var<workgroup> scanChk: array<u32, 256>;
 @compute @workgroup_size(256) fn compactJobs(
@@ -282,24 +293,11 @@ var<workgroup> scanChk: array<u32, 256>;
   }
   if (l == 0u) {
     activeDraws[${MOST_DRAWS}u + jobIdx] = vec4u(j.firstDraw, runningDraws, runningChunks, 0u);
-    let blocksCount = (runningChunks + 255u) / 256u;
-    let writeGroups = (runningChunks + 7u) / 8u;
-    let dBase = jobIdx * 16u;
-    dispatchBuf[dBase + 0u] = runningChunks; dispatchBuf[dBase + 1u] = 1u; dispatchBuf[dBase + 2u] = 1u; dispatchBuf[dBase + 3u] = 0u;
-    dispatchBuf[dBase + 4u] = blocksCount; dispatchBuf[dBase + 5u] = 1u; dispatchBuf[dBase + 6u] = 1u; dispatchBuf[dBase + 7u] = 0u;
-    dispatchBuf[dBase + 8u] = select(0u, 1u, runningChunks > 0u); dispatchBuf[dBase + 9u] = 1u; dispatchBuf[dBase + 10u] = 1u; dispatchBuf[dBase + 11u] = 0u;
-    dispatchBuf[dBase + 12u] = writeGroups; dispatchBuf[dBase + 13u] = 1u; dispatchBuf[dBase + 14u] = 1u; dispatchBuf[dBase + 15u] = 0u;
-    if (runningChunks == 0u) {
-      atomicStore(&args[j.args], 4u);
-      atomicStore(&args[j.args + 1u], 0u);
-      atomicStore(&args[j.args + 2u], 0u);
-      atomicStore(&args[j.args + 3u], 0u);
-    }
   }
 }`
 
 // Stages 3-6: per-face culling (`count`), two-level prefix sum (`blocks`, `whole`), and full-warp compaction (`write`)
-// dispatched indirectly only over chunks surviving section-level Hi-Z culling (#2590, #2646).
+// over the chunks surviving section-level Hi-Z culling (#2590, #2646): groups past those have nothing to do.
 const TEST_WGSL = /* wgsl */ `
 struct V { eye: vec3f, tanHalf: f32, right: vec3f, aspect: f32, up: vec3f, reach: f32, forward: vec3f, shaded: f32, sun: vec3f, pixel: f32, wedge: vec4f, bear: vec4f, light: vec4f, keep0: vec4f, keep1: vec4f, jitter: vec4f }
 struct B { pos: vec3f, cell: f32, nth: u32, u0: f32, w0: f32, whole: u32, c0: vec3f, born: f32, c2: vec3f, pad4: f32 }
@@ -321,6 +319,7 @@ struct Job {
 @group(2) @binding(0) var<uniform> job: Job;
 ${SECTION_WGSL}
 ${HIZ_SAMPLE_WGSL}
+${GROWN_WGSL}
 /** The surviving draw a compacted chunk belongs to: draws are in order of their compacted first chunk (\`w\`). */
 fn drawOfActive(chunk: u32, firstDraw: u32, drawCount: u32) -> vec4u {
   var lo = firstDraw; var hi = firstDraw + drawCount - 1u;
@@ -339,6 +338,7 @@ var<workgroup> wgYCam: vec3f;
 var<workgroup> wgC0Dots: vec4f;
 var<workgroup> wgC2Dots: vec4f;
 var<workgroup> wgWhole: u32;
+const LEAF_BEND: f32 = ${LEAF_BEND.toFixed(1)};
 fn kept(w0: u32, w1: u32, w2: u32) -> bool {
   let x = f32(w0 & 0x7ffu); let z = f32((w0 >> 11u) & 0x7ffu); let luC = f32(w0 >> 22u);
   let y0 = f32(w1 & 0xffffu); let y1 = f32(w1 >> 16u); let lwC = f32(w2 & 0x3ffu);
@@ -354,9 +354,12 @@ fn kept(w0: u32, w1: u32, w2: u32) -> bool {
     p = vec3f(x, y0, z + side);
     nDotAt = (side * 2.0 - 1.0) * (wgC2Dots.x + x * wgC2Dots.y + y0 * wgC2Dots.z + p.z * wgC2Dots.w);
   }
-  if (nDotAt >= 0.0) { return false; }
+  // A tree's crown is bent in the vertex shader (far.ts \`crownBend\`, up to LEAF_BEND cells at a corner): its faces are asked
+  // about with that much room, and only those well turned away are left out, or the crowns had holes to the sky.
+  let leaf = wgWhole == 2u;
+  if (nDotAt >= select(0.0, 0.5 * length(wgOrigin + p.x * wgC0s + vec3f(0.0, p.y, 0.0) + p.z * wgC2s), leaf)) { return false; }
   // A landmark's faces are grown to a pixel in the vertex shader: they are only turned away by which way they look.
-  if (wgWhole == 1u) { return true; }
+  if (grownToPixel(wgWhole)) { return true; }
   let baseCam = wgOCam + p.x * wgUCam + p.y * wgYCam + p.z * wgVCam;
   var duCam: vec3f; var dvCam: vec3f;
   if (axis == 0u) { duCam = luC * wgUCam; dvCam = lwC * wgVCam; }
@@ -375,11 +378,12 @@ fn kept(w0: u32, w1: u32, w2: u32) -> bool {
     let furthest = max(max(dot(at, at), dot(w10, w10)), max(dot(w01, w01), dot(w11, w11)));
     if (furthest < job.nearest * job.nearest) { return false; }
   }
-  if (near < 2.0) { return true; }
+  if (near < select(2.0, 2.0 + 2.0 * LEAF_BEND, leaf)) { return true; }
   let q00 = c00.xy / c00.z; let q10 = c10.xy / c10.z; let q01 = c01.xy / c01.z; let q11 = c11.xy / c11.z;
   let lo = min(min(q00, q10), min(q01, q11));
   let hi = max(max(q00, q10), max(q01, q11));
-  let a = (lo * 0.5 + 0.5) * job.size - v.jitter.zw; let z1 = (hi * 0.5 + 0.5) * job.size - v.jitter.zw;
+  let room = select(vec2f(0.0), 0.5 * job.size * vec2f(1.0 / v.aspect, 1.0) * (1.5 * LEAF_BEND / (v.tanHalf * near)), leaf);
+  let a = (lo * 0.5 + 0.5) * job.size - v.jitter.zw - room; let z1 = (hi * 0.5 + 0.5) * job.size - v.jitter.zw + room;
   if (z1.x <= 0.0 || z1.y <= 0.0 || a.x >= job.size.x || a.y >= job.size.y) { return false; }
   // No pixel's middle inside it (a hundredth of a pixel to spare: the raster rounds corners to a 256th).
   if (any(round(a - 0.01) == round(z1 + 0.01))) { return false; }
@@ -388,11 +392,12 @@ fn kept(w0: u32, w1: u32, w2: u32) -> bool {
   let srcSize = max(vec2u(job.size), vec2u(1u));
   let met = sampleFarHiz(farthest, p0, p1, srcSize, job.hizSize, job.maxMip);
   // Behind what the march met in every pixel it covers, by the seed's own margin (far.ts \`seedDepth\`).
-  return met <= 0.0 || 1.0 / near > met / (1.003 + 0.02 * met) * 0.997;
+  return met <= 0.0 || 1.0 / (near - select(0.0, 1.5 * LEAF_BEND, leaf)) > met / (1.003 + 0.02 * met) * 0.997;
 }
 @compute @workgroup_size(64) fn count(@builtin(workgroup_id) g: vec3u, @builtin(local_invocation_index) l: u32) {
+  let jobInfo = activeDraws[${MOST_DRAWS}u + job.jobIdx];
+  if (g.x >= jobInfo.z) { return; }
   if (l == 0u) {
-    let jobInfo = activeDraws[${MOST_DRAWS}u + job.jobIdx];
     let d = drawOfActive(g.x, jobInfo.x, jobInfo.y);
     let b = sectionAt(d.z, job.stride);
     let rx = v.right / (v.tanHalf * v.aspect);
@@ -448,7 +453,7 @@ var<workgroup> part: array<u32, 256>;
 @compute @workgroup_size(256) fn whole(@builtin(local_invocation_index) l: u32) {
   let activeChunks = activeDraws[${MOST_DRAWS}u + job.jobIdx].z;
   let blocksCount = (activeChunks + BLOCK - 1u) / BLOCK;
-  part[l] = select(0u, sums[job.firstChunk + min((l + 1u) * BLOCK, activeChunks) - 1u], l < blocksCount);
+  part[l] = select(0u, sums[job.firstChunk + max(min((l + 1u) * BLOCK, activeChunks), 1u) - 1u], l < blocksCount);
   workgroupBarrier();
   for (var s = 1u; s < BLOCK; s = s << 1u) {
     if ((l & s) != 0u) { part[l] += part[(l & ~(s - 1u)) - 1u]; }
@@ -519,7 +524,6 @@ export function layOut(lists: readonly { name: ListName; list: AskedList }[], pa
 
 const JOB = 256
 const JOB_REC_WORDS = 8
-const DISPATCH_STRIDE_WORDS = 16
 
 export interface FarCull {
   /** Tests the frame's sections and faces against `depth` using the unified Reversed-Z Hi-Z pyramid: false when it cannot, and the frame is then drawn whole. */
@@ -548,7 +552,7 @@ export async function createFarCull(device: GPUDevice, pages: FacePages, uniform
     { binding: 5, visibility: C, texture: { sampleType: 'unfilterable-float' } },
   ] })
   const compactLayout = device.createBindGroupLayout({ label: 'far cull compact', entries: [
-    read(0), read(1), read(2), write(3), write(4), write(5),
+    read(0), read(1), read(2), write(3), write(4),
   ] })
   const testLayout = device.createBindGroupLayout({ label: 'far cull', entries: [
     { binding: 0, visibility: C, buffer: {} }, read(1), read(2), write(3), write(4), write(5), write(6), { binding: 7, visibility: C, texture: { sampleType: 'unfilterable-float' } },
@@ -586,7 +590,6 @@ export async function createFarCull(device: GPUDevice, pages: FacePages, uniform
   const activeDraws = device.createBuffer({ label: 'far cull active draws', size: (MOST_DRAWS + MOST_JOBS) * 16, usage: STORAGE })
   const prepUniform = device.createBuffer({ label: 'far cull prep u', size: 48, usage: UNIFORM | COPY_DST })
   const jobTable = device.createBuffer({ label: 'far cull job table', size: jobRecWords.byteLength, usage: STORAGE | COPY_DST })
-  const dispatchBuf = device.createBuffer({ label: 'far cull dispatch args', size: MOST_JOBS * DISPATCH_STRIDE_WORDS * 4, usage: STORAGE | INDIRECT })
   const jobsAt = device.createBuffer({ label: 'far cull jobs', size: jobWords.byteLength, usage: UNIFORM | COPY_DST })
   const listsAt = device.createBuffer({ label: 'far shown lists', size: listWords.byteLength, usage: UNIFORM | COPY_DST })
   const args = device.createBuffer({ label: 'far cull args', size: (SEED_ARGS_WORD + 4) * 4, usage: STORAGE | INDIRECT | COPY_SRC })
@@ -596,8 +599,7 @@ export async function createFarCull(device: GPUDevice, pages: FacePages, uniform
     { binding: 1, resource: { buffer: drawVis } },
     { binding: 2, resource: { buffer: jobTable } },
     { binding: 3, resource: { buffer: activeDraws } },
-    { binding: 4, resource: { buffer: dispatchBuf } },
-    { binding: 5, resource: { buffer: args } },
+    { binding: 4, resource: { buffer: args } },
   ] })
   let shown: GPUBuffer | null = null, marks: GPUBuffer | null = null, sums: GPUBuffer | null = null, room = 0, chunkRoom = 0
   let prepBind: GPUBindGroup | null = null, testBind: GPUBindGroup | null = null
@@ -691,19 +693,20 @@ export async function createFarCull(device: GPUDevice, pages: FacePages, uniform
       pass.setPipeline(compactJobs); pass.setBindGroup(0, compactBind)
       pass.dispatchWorkgroups(asked.jobs.length)
       pass.setBindGroup(0, testBind)
-      const eachIndirect = (pipeline: GPUComputePipeline, stageSlot: number) => {
+      const each = (pipeline: GPUComputePipeline, groups: (chunks: number) => number) => {
         pass.setPipeline(pipeline)
         for (const [i, j] of asked.jobs.entries()) {
           offset[0] = i * JOB
           pass.setBindGroup(1, pageBinds[j.page])
           pass.setBindGroup(2, jobBind, offset, 0, 1)
-          pass.dispatchWorkgroupsIndirect(dispatchBuf, (i * DISPATCH_STRIDE_WORDS + stageSlot * 4) * 4)
+          pass.dispatchWorkgroups(groups(j.chunks))
         }
       }
-      eachIndirect(count, 0)
-      eachIndirect(blocks, 1)
-      eachIndirect(whole, 2)
-      eachIndirect(lay, 3)
+      each(count, (chunks) => chunks)
+      each(blocks, (chunks) => Math.ceil(chunks / 256))
+      // (Always: it is what says that a list is empty.)
+      each(whole, () => 1)
+      each(lay, (chunks) => Math.ceil(chunks / 8))
       pass.end()
       return true
     },
@@ -726,7 +729,7 @@ export async function createFarCull(device: GPUDevice, pages: FacePages, uniform
     destroy() {
       release()
       hiz.destroy()
-      for (const b of [draws, drawVis, activeDraws, prepUniform, jobTable, dispatchBuf, jobsAt, listsAt, args]) b.destroy()
+      for (const b of [draws, drawVis, activeDraws, prepUniform, jobTable, jobsAt, listsAt, args]) b.destroy()
     },
   }
 }

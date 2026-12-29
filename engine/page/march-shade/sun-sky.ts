@@ -1,6 +1,6 @@
 // The shade pass WGSL, split from march-shade.ts (#1603). `shadeCode` joins the chunks back into one module.
 import { localLightsEval } from '../lights.ts'
-import { NIGHT_SURFACE_WGSL } from '../march-shade-wgsl.ts'
+import { NIGHT_SURFACE_WGSL, SKY_BASE_PHYS_WGSL } from '../march-shade-wgsl.ts'
 import { WET_LAMP_WGSL } from '../lamp-reflections.ts'
 import type { World } from '../world.ts'
 import type { ShadeCodeDeps } from '../march-shade.ts'
@@ -160,7 +160,9 @@ fn sunlitSoft(p: vec3f, nFace: vec3f, level: u32, px: vec2i, v0Center: vec4u, gr
     if (((word >> (tile & 31u)) & 1u) == 0u) { continue; }
     let texel = 1.0 / scale;
     let d = pS + select(0.6 * nS + 0.35, proud / max(nS, 0.05), proud > 0.0) * texel;
-    let slope = select(vec2f(0.0), vec2f(nU, nV) * (-texel / max(nS, 0.05)), proud > 0.0 || graded);
+    // (A flat top follows its plane too: under a sun lower than 31 degrees a texel's step along it is more than the offset, and
+    // roofs and squares shaded themselves in lines.)
+    let slope = select(vec2f(0.0), vec2f(nU, nV) * (-texel / max(nS, 0.05)), proud > 0.0 || graded || nFace.y > 0.5);
     let between = uvBase - 0.5;
     let low = vec2i(floor(between)) + ${deps.SUN_SIDE};
     let f = fract(between);
@@ -417,32 +419,7 @@ fn cloud(p: vec2f) -> f32 {
   }
   return sum;
 }
-fn skyBasePhys(rd: vec3f) -> vec3f {
-  let analytic = skyBase(rd);
-  let lutBlend = shadeExtra.atmoInfo.x;
-  if (lutBlend <= 0.001) { return analytic; }
-  let physSun = shadeExtra.skySunDir.xyz;
-  let expo = shadeExtra.skyExposures.x;
-  var phys = sampleSkyView(rd, physSun) * expo;
-  if (rd.y < 0.0) {
-    let horiz = sampleSkyView(normalize(vec3f(rd.x, 0.015, rd.z)), physSun) * expo;
-    phys = mix(phys, horiz * 0.72, clamp(-rd.y * 6.0, 0.0, 1.0));
-  }
-  // Soft-rolloff only extreme >3.0 linear sun-core Mie spikes so golden-hour sky keeps warm luminous glow (#810).
-  phys = phys / (vec3f(1.0) + max(phys - vec3f(3.0), vec3f(0.0)) * 0.28);
-  let dayFade = shadeExtra.skyOvercast.w;
-  let ov = shadeExtra.skyOvercast.x;
-  if (ov > 0.001) {
-    let lum = dot(phys, vec3f(0.2126, 0.7152, 0.0722));
-    // Cool coastal slate-blue mist sky so overcast/foggy glass reflections never read flat tan/beige.
-    let grey = mix(vec3f(0.022, 0.028, 0.044), vec3f(0.50, 0.57, 0.67), dayFade);
-    phys = mix(phys, mix(vec3f(lum), grey, 0.78), ov * 0.90);
-  }
-  let up = clamp(rd.y, 0.0, 1.0);
-  let nightFloor = mix(vec3f(0.020, 0.030, 0.054), vec3f(0.004, 0.007, 0.020), pow(up, 0.55));
-  phys = max(phys, nightFloor * (1.0 - dayFade * 0.92));
-  return mix(analytic, phys, lutBlend);
-}
+${SKY_BASE_PHYS_WGSL}
 // Style C Bay water sky reflection (#1159): matches march-trace's reflSkyWaterBasePhys so open Bay water has
 // zero step seam at the reflection trace cutoff and split/inline paths agree.
 fn skyWaterBasePhys(rd: vec3f) -> vec3f {

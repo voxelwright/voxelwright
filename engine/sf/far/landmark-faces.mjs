@@ -32,7 +32,7 @@ export function stand(hero) {
  * no rule for it. `under: false` leaves out what looks down: the far model draws every level face from above. `side` is
  * how long a block may be, whole cells of `step`.
  */
-export function landmarkBlocks(core, hero, { step = hero.step ?? 8, under = true, side = BLOCK } = {}) {
+export function landmarkBlocks(core, hero, { step = hero.step ?? 8, under = true, side = BLOCK, smoothNormals = false } = {}) {
   const s = step / 10
   const box = [0, 1, 2, 3, 4, 5].map((i) => core.hero_reach(hero.sort, i))
   if (box.some(Number.isNaN)) return null
@@ -47,15 +47,44 @@ export function landmarkBlocks(core, hero, { step = hero.step ?? 8, under = true
     // A landmark's face is a row of cells one cell high (pieces.ts); a wall's rows that stand one on another are
     // drawn as one face as tall as they are, so that a tower is as big to the far model as it looks (its sizes of
     // detail, pack.mjs `sizeOf`), and the far model's is five words (matte.py `pack`).
-    const rows = new Map(), flat = []
+    const rows = new Map(), flat = [], rawVert = smoothNormals ? [] : null, rowBounds = smoothNormals ? new Map() : null
     for (let i = 0; i < two.length; i += 2) {
       const a = two[i], b = two[i + 1]
       const f = { x: a & 1023, y: (a >> 10) & 1023, z: (a >> 20) & 1023, long: b & 255, axis: (b >> 8) & 3, side: (b >> 10) & 1, kind: b >>> 16, top: 0 }
       f.top = f.y
       if (f.axis === 1) { if (under || f.side) flat.push(f); continue }
+      if (rawVert) {
+        rawVert.push(f)
+        let rb = rowBounds.get(f.y)
+        if (!rb) { rb = [Infinity, -Infinity, Infinity, -Infinity]; rowBounds.set(f.y, rb) }
+        const u0 = f.axis === 0 ? f.x + f.side : f.x, u1 = f.axis === 0 ? f.x + f.side : f.x + f.long
+        const w0 = f.axis === 2 ? f.z + f.side : f.z, w1 = f.axis === 2 ? f.z + f.side : f.z + f.long
+        if (u0 < rb[0]) rb[0] = u0; if (u1 > rb[1]) rb[1] = u1
+        if (w0 < rb[2]) rb[2] = w0; if (w1 > rb[3]) rb[3] = w1
+      }
       const key = `${f.axis} ${f.side} ${f.x} ${f.z} ${f.long} ${f.kind}`
       if (!rows.has(key)) rows.set(key, [])
       rows.get(key).push(f)
+    }
+    const rowCells = smoothNormals ? new Map() : null
+    if (rowCells) {
+      for (const f of rawVert) {
+        const rb = rowBounds.get(f.y)
+        const ou = (rb[0] + rb[1]) * 0.5, ow = (rb[2] + rb[3]) * 0.5
+        const nu = f.axis === 0 ? (f.side ? 1 : -1) : 0
+        const nw = f.axis === 2 ? (f.side ? 1 : -1) : 0
+        const mu = f.axis === 0 ? f.x + f.side : f.x + f.long * 0.5
+        const mw = f.axis === 2 ? f.z + f.side : f.z + f.long * 0.5
+        // Keep only outward exterior perimeter faces so hollow interior cavities never contaminate outer normals.
+        if ((mu - ou) * nu + (mw - ow) * nw <= 0) continue
+        let list = rowCells.get(f.y)
+        if (!list) { list = []; rowCells.set(f.y, list) }
+        for (let k = 0; k < f.long; k++) {
+          const cu = f.axis === 0 ? f.x + f.side : f.x + k + 0.5
+          const cw = f.axis === 2 ? f.z + f.side : f.z + k + 0.5
+          list.push(cu, cw, nu, nw)
+        }
+      }
     }
     const merged = [...flat]
     for (const list of rows.values()) {
@@ -63,6 +92,37 @@ export function landmarkBlocks(core, hero, { step = hero.step ?? 8, under = true
       let run = list[0]
       for (const f of list.slice(1)) { if (f.y === run.top + 1) run.top = f.y; else { merged.push(run); run = f } }
       merged.push(run)
+    }
+    // For coated landmarks (#2580), bake a single axis-independent smooth horizontal normal field from outward
+    // exterior boundary cells into `w2` bits 13..22 (10-bit azimuth `1..=1023`, unused `shade` on `sun: null` faces)
+    // so adjacent rounded-corner stair steps reflect one continuous sky instead of 90-degree alternating normals.
+    const smoothCode = (f) => {
+      const fnu = f.axis === 0 ? (f.side ? 1 : -1) : 0
+      const fnw = f.axis === 2 ? (f.side ? 1 : -1) : 0
+      const mu = f.axis === 0 ? f.x + f.side : f.x + f.long * 0.5
+      const mw = f.axis === 2 ? f.z + f.side : f.z + f.long * 0.5
+      const my = Math.round((f.y + f.top) * 0.5)
+      const rb = rowBounds.get(my) ?? rowBounds.get(f.y)
+      let su = fnu, sw = fnw
+      if (rb && (mu - (rb[0] + rb[1]) * 0.5) * fnu + (mw - (rb[2] + rb[3]) * 0.5) * fnw > 0) {
+        su = 0; sw = 0
+        const R2 = 36, inv2s2 = 1 / (2 * 3.0 * 3.0)
+        for (let dy = -2; dy <= 2; dy++) {
+          const list = rowCells.get(my + dy)
+          if (!list) continue
+          const wy = 1 / (1 + Math.abs(dy))
+          for (let j = 0; j < list.length; j += 4) {
+            const du = list[j] - mu, dw = list[j + 1] - mw, d2 = du * du + dw * dw
+            if (d2 > R2) continue
+            const wt = wy * Math.exp(-d2 * inv2s2)
+            su += list[j + 2] * wt
+            sw += list[j + 3] * wt
+          }
+        }
+        if (su * su + sw * sw < 1e-6) { su = fnu; sw = fnw }
+      }
+      const ang = Math.atan2(sw, su)
+      return 1 + (((Math.round((ang / (2 * Math.PI)) * 1023) % 1023) + 1023) % 1023)
     }
     const five = new Uint32Array(merged.length * 5)
     let top = 0
@@ -73,8 +133,8 @@ export function landmarkBlocks(core, hero, { step = hero.step ?? 8, under = true
       const o = n * 5
       let lu = 1, lw = 1, y0, y1, shade = 0
       if (axis === 1) { lu = long; y0 = y1 = (y + side) * step; if (!side) shade = 65535 }
-      else if (axis === 2) { lu = long; y0 = y * step; y1 = (f.top + 1) * step }
-      else { lw = long; y0 = y * step; y1 = (f.top + 1) * step }
+      else if (axis === 2) { lu = long; y0 = y * step; y1 = (f.top + 1) * step; if (smoothNormals) shade = smoothCode(f) }
+      else { lw = long; y0 = y * step; y1 = (f.top + 1) * step; if (smoothNormals) shade = smoothCode(f) }
       const way = axis === 1 ? 0 : axis === 2 ? 2 : 1
       five[o] = (x | (z << 11) | (lu << 22)) >>> 0
       five[o + 1] = (y0 | (y1 << 16)) >>> 0

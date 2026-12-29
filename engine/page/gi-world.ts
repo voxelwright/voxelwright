@@ -414,7 +414,22 @@ fn sampleWorldKind(wVox: vec3i, casVoxel: i32, startL: u32) -> vec2u {
   return vec2u(0u, L);
 }
 
-// Matches Cascade 0's 2x2x2 L=1 opacity rule (solidN >= 3 -> solid) so sun tests only run on
+// Ground that fills only the lower half of a Cascade 0 voxel is no block of 80 cm (#2580): the surface of a lot that comes
+// up over a voxel's floor would stand as a wall beside the ground a few centimetres lower, and shade it in squares. Solid
+// under it, nothing solid in its upper half: the light goes to the solid voxel under it. (A floor between two rooms has air
+// under it, and stays: it keeps the rooms sealed.) lo, hi: how many of the odd corners are solid, lower and upper half.
+fn groundSkin(cBase1: vec3i, lo: u32, hi: u32) -> bool {
+  if (hi != 0u || lo < 3u || cBase1.y < 1) { return false; }
+  var under = 0u;
+  for (var sz = 0; sz < 2; sz++) {
+    for (var sx = 0; sx < 2; sx++) {
+      if (!isAirKind(kindAt(cBase1 + vec3i(sx * 2 + 1, -1, sz * 2 + 1), 1u))) { under += 1u; }
+    }
+  }
+  return under >= 3u;
+}
+
+// Matches Cascade 0's 2x2x2 L=1 opacity rule (solidN >= 3 -> solid, but for groundSkin) so sun tests only run on
 // exposed air-facing voxel boundaries and never poke across thin walls into dark sealed interiors.
 fn isCascade0Air(wVox: vec3i) -> bool {
   if (isAirKind(sampleWorldKind(wVox, 8, 3u).x)) {
@@ -424,19 +439,16 @@ fn isCascade0Air(wVox: vec3i) -> bool {
     let lv1 = g.level[1u];
     let cBase1 = (wVox * 4) - lv1.cells;
     if (all(cBase1 >= vec3i(0)) && all(cBase1 + vec3i(3) < vec3i(lv1.boxSize))) {
-      var solidN = 0u;
-      for (var sz = 0; sz < 2; sz++) {
-        for (var sy = 0; sy < 2; sy++) {
+      var solid = vec2u(0u);
+      for (var sy = 0; sy < 2; sy++) {
+        for (var sz = 0; sz < 2; sz++) {
           for (var sx = 0; sx < 2; sx++) {
             let sk = kindAt(cBase1 + vec3i(sx * 2 + 1, sy * 2 + 1, sz * 2 + 1), 1u);
-            if (!isAirKind(sk)) {
-              solidN += 1u;
-              if (solidN >= 3u) { return false; }
-            }
+            if (!isAirKind(sk)) { solid[sy] += 1u; }
           }
         }
       }
-      return true;
+      return solid.x + solid.y < 3u || groundSkin(cBase1, solid.x, solid.y);
     }
   }
   return false;
@@ -565,6 +577,7 @@ fn cs_voxelize_world(@builtin(global_invocation_id) gid: vec3u) {
   var hasHiY = false;
   var hasLoZ = false;
   var hasHiZ = false;
+  var upperN = 0u;
   if (casVoxel == 8 && vp.emitterInfo.z >= 1u) {
     let lv1 = g.level[1u];
     let cBase1 = (w * 4) - lv1.cells;
@@ -642,6 +655,7 @@ fn cs_voxelize_world(@builtin(global_invocation_id) gid: vec3u) {
               if (ix == 1) { hasLoX = true; } else { hasHiX = true; }
               if (sy == 0) { hasLoY = true; } else { hasHiY = true; }
               if (iz == 1) { hasLoZ = true; } else { hasHiZ = true; }
+              upperN += u32(sy);
               if (st == 15u) {
                 solidN += 1u;
                 albSum += sAlb;
@@ -664,6 +678,7 @@ fn cs_voxelize_world(@builtin(global_invocation_id) gid: vec3u) {
         }
       }
       let glassEm = select(vec3f(0.0), glassEmSum / max(f32(glassN), 8.0), glassN > 0u);
+      if (leaf1.mode == 2u && groundSkin(cBase1, solidN - upperN, upperN)) { solidN = 0u; }
       if (solidN >= 3u) {
         opacity = 1.0;
         albedo = albSum / f32(solidN);
@@ -805,14 +820,26 @@ fn cs_voxelize_world(@builtin(global_invocation_id) gid: vec3u) {
           if (syDir > 0 && hasHiY) {
             let lv1 = g.level[1u];
             let cBase1 = (w * 4) - lv1.cells;
-            if (cBase1.y + 4 >= 0 && cBase1.y + 4 < i32(lv1.boxSize.y)) {
+            // (Up through a ground skin in the voxel above, which may reach 60 cm into it; its colour is the one light meets.)
+            var skin = 0u;
+            for (var up = 4; up < 7; up++) {
+              if (cBase1.y + up < 0 || cBase1.y + up >= i32(lv1.boxSize.y)) { break; }
               var lipN = 0u;
+              var found = 0u;
               for (var sz = 0; sz < 2; sz++) {
                 for (var sx = 0; sx < 2; sx++) {
-                  if (!isAirKind(kindAt(cBase1 + vec3i(sx * 2 + 1, 4, sz * 2 + 1), 1u))) { lipN += 1u; }
+                  let sk = kindAt(cBase1 + vec3i(sx * 2 + 1, up, sz * 2 + 1), 1u);
+                  if (!isAirKind(sk)) { lipN += 1u; found = sk; }
                 }
               }
-              if (lipN >= 2u) { hiY = 10.0; }
+              if (lipN < 2u) { break; }
+              hiY = f32(up * 2 + 2);
+              skin = found;
+            }
+            let skinStuff = skin & 15u;
+            if (skinStuff != 0u && skinStuff != 5u && skinStuff != 15u) {
+              let ci = (skin >> 8u) & 255u;
+              albedo = select(looks.material[skinStuff].colour, looks.palette[ci].rgb, ci != 0u);
             }
           }
           fPy.y = select(pMin.y + loY - 0.16, pMin.y + hiY + 0.16, syDir > 0);

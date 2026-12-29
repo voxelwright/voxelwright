@@ -14,6 +14,8 @@ export const ROAD_WORDS = 3 + 2 * ROAD_SIDE * ROAD_SIDE
 export const FINISH_SIDE = 320
 export const ROAD_BASE_WORDS = ROAD_WORDS + 1 + FINISH_SIDE * FINISH_SIDE
 export const ROAD_BUFFER_WORDS = ROAD_BASE_WORDS + 3 * ROAD_SIDE * ROAD_SIDE
+/** `?smoothground=0` draws hard ground as raw 10 cm cells (for A/B and ground-surface.mjs --raw). */
+export const GROUND_SURFACE_ON = new URLSearchParams(globalThis.location?.search ?? '').get('smoothground') !== '0'
 
 type SurveyCore = Pick<Core, 'memory' | 'bay_road_epoch' | 'bay_road_field' | 'bay_road_field_words' | 'bay_sidewalks' | 'bay_sidewalk_words'>
 
@@ -89,6 +91,13 @@ fn roadKnotLayer(i: i32, cell: vec2i) -> i32 {
 fn retainingCourse(kind: u32) -> bool {
   return (kind & 0xff1fu) == 0x0807u && roadField[${ROAD_WORDS - 1}] > 0.0;
 }
+// Hard ground laid by the survey: concrete (other than 0x0607 pavement), rock, sand and earth.
+// Excludes rubble (16), charged (32) and polished (128); allows fine 2.5 cm grade caps (64).
+fn hardGroundKind(kind: u32) -> bool {
+  ${GROUND_SURFACE_ON ? `let stuff = kind & 15u;
+  return (kind & 176u) == 0u
+    && (stuff == 1u || stuff == 2u || stuff == 4u || (stuff == 7u && (kind & 0xff1fu) != 0x0607u));` : 'return false;'}
+}
 // Centred quadratic basis and its derivative (core/src/road.rs).
 fn roadWeight(a: f32) -> vec3f {
   return vec3f(0.5 * (0.5 - a) * (0.5 - a), 0.75 - a*a, 0.5 * (0.5 + a) * (0.5 + a));
@@ -136,6 +145,16 @@ fn roadRaw(column: vec2i, grid: vec2i, a: vec3f, b: vec3f, c: vec3f) -> f32 {
 }
 fn roadOriginal(column: vec2i, grid: vec2i, a: vec3f, b: vec3f, c: vec3f) -> i32 {
   return i32(floor(roadRaw(column, grid, a, b, c) + 0.5001)) - 1;
+}
+// The same for a column up to two knots from knot \`i\`, which lies at \`grid\`.
+fn roadOriginalFar(column: vec2i, grid: vec2i, i: i32) -> i32 {
+  let v = vec2f(column - grid) * 0.1;
+  let q = vec2i(floor(v));
+  let f = v - vec2f(q);
+  let j = i + q.y * ${ROAD_SIDE} + q.x;
+  let low = mix(roadField[j], roadField[j + 1], f.x);
+  let high = mix(roadField[j + ${ROAD_SIDE}], roadField[j + ${ROAD_SIDE + 1}], f.x);
+  return i32(floor(mix(low, high, f.y) + 0.5001)) - 1;
 }
 
 fn roadGrade(i: i32, f: vec2f) -> vec3f {
@@ -206,6 +225,9 @@ var<private> edgeCell: vec3i;
 // Bit 28 of the opaque surface word only selects candidates. The
 // material pass tests the fitted position and protects all markings.
 var<private> nearGutter: bool;
+// Whether the last roadHit refined a retaining coping or surveyed hard ground.
+var<private> hitCoping: bool;
+var<private> hitGround: bool;
 fn curbReveal(outward: vec2f, depth: f32) -> f32 {
   let axis = outward / max(dot(abs(outward), vec2f(1.0)), 0.001);
   let code = u32(round((axis.x + 1.0) * 1023.5)) | select(0u, 2048u, axis.y < 0.0);
@@ -237,6 +259,8 @@ fn roadBeside(cell: vec3i, before: vec2i, grid: vec2i, a: vec3f, b: vec3f, c: ve
 fn roadHit(rd: vec3f, t: f32, fineCell: vec3i, face: u32, kind: u32) -> vec3f {
   edgeKind = 0u;
   nearGutter = false;
+  hitCoping = false;
+  hitGround = false;
   var out = vec3f(t, 0.0, 0.0);
   // The octree and ray use finest cells. The field, grade and projection
   // limits use the survey's 10 cm cells, including at negative coordinates.
@@ -247,30 +271,142 @@ fn roadHit(rd: vec3f, t: f32, fineCell: vec3i, face: u32, kind: u32) -> vec3f {
   let uv = (vec2f(delta) + p.xz - 0.5) * 0.1;
   let ij = vec2i(floor(uv + 0.5));
   if (all(ij >= vec2i(1)) && all(ij < vec2i(${ROAD_SIDE - 1})) && face != 4u) {
-    let grid = vec2i(i32(roadField[0]), i32(roadField[1])) + 10 * ij;
+    let stuff = kind & 15u;
+    let asphalt = stuff == 6u;
+    var coping = retainingCourse(kind);
+    let plainWalk = (kind & 0xff1fu) == 0x0607u;
     let k = 2 + ij.y * ${ROAD_SIDE} + ij.x;
+    // Fast 1-float vertical reject for concrete building walls above ground when no split-level median is present.
+    if (!asphalt && !plainWalk && !coping) {
+      if (!hardGroundKind(kind)) { return out; }
+      if (roadField[${ROAD_WORDS - 1}] <= 0.0) {
+        let nearH = roadField[k];
+        if (nearH < -32000.0 || abs(f32(cell.y) - nearH) > 4.0) { return out; }
+      }
+    }
+    let grid = vec2i(i32(roadField[0]), i32(roadField[1])) + 10 * ij;
     let split = roadSplit(k, cell.xz - grid);
-    let coping = retainingCourse(kind);
     // A cut crossed by the face can have its centre on the lower
     // street. The coping itself always belongs to the upper plane.
     if (coping && (split.y < -5000 || split.y > 9280)) {
-      return out;
+      coping = false;
     }
-    let i = select(k, k + split.x, split.y > 0 || coping);
-    let a = roadRow(i - ${ROAD_SIDE});
-    let b = roadRow(i);
-    let c = roadRow(i + ${ROAD_SIDE});
+    var i = select(k, k + split.x, split.y > 0 || coping);
+    var a = roadRow(i - ${ROAD_SIDE});
+    var b = roadRow(i);
+    var c = roadRow(i + ${ROAD_SIDE});
     if (coping) {
       // Like Pack::coping, test the height difference at the signed
       // column, including where a wall tapers out between metre knots.
-      let riseAtCut = roadRaw(cell.xz, grid, a - roadRow(k - ${ROAD_SIDE}), b - roadRow(k), c - roadRow(k + ${ROAD_SIDE}));
-      if (riseAtCut <= 1.5) { return out; }
+      let ka = roadRow(k - ${ROAD_SIDE});
+      let kb = roadRow(k);
+      let kc = roadRow(k + ${ROAD_SIDE});
+      let riseAtCut = roadRaw(cell.xz, grid, a - ka, b - kb, c - kc);
+      if (riseAtCut <= 1.5) {
+        if (split.y <= 0) { i = k; a = ka; b = kb; c = kc; }
+        coping = false;
+      }
     }
+    let walk = plainWalk || coping;
+    let ground = !asphalt && !walk;
+    if (ground && !hardGroundKind(kind)) { return out; }
     if (all(min(a, min(b, c)) > vec3f(-32000.0))) {
+      if (ground) {
+        let rawHere = roadRaw(cell.xz, grid, a, b, c);
+        let original = i32(floor(rawHere + 0.5001)) - 1;
+        let fine = (kind & 64u) != 0u;
+        let topRel = p.y - g.sea / ROAD_UNIT;
+        // Accept only the surveyed ground course (or a 2.5 cm grade cap sitting within 3.5 cm of rawHere,
+        // never a raised bench/cut lip at original + 1).
+        let course = cell.y == original || (cell.y == original + 1 && fine && topRel - rawHere <= 0.35);
+        // Ground that comes up to a walk beside it (\`verge\` in the core) goes up by 2.5 cm at a time, over the course. It is
+        // drawn where it lies and lit as the slope it is: by the risers' own light it was a band of dark dashes.
+        var verge = false;
+        if (!course && cell.y == original + 1 && topRel - rawHere <= 1.3) {
+          let before = anchor + vec2i(floor(p.xz - rd.xz * 0.02));
+          let beside = roadKind(vec3i(before.x, cell.y, before.y) * i32(ROAD_UNIT));
+          verge = face == 3u || (fine && topRel - rawHere <= 0.6) || ((beside & 64u) != 0u && hardGroundKind(beside));
+        }
+        if (course || verge) {
+          var openTop = true;
+          if (face != 3u || fine) {
+            let above = roadKind(vec3i(cell.x, cell.y + 1, cell.z) * i32(ROAD_UNIT));
+            if (above != 0u) {
+              openTop = cell.y == original && (above & 64u) != 0u && hardGroundKind(above)
+                && roadKind(vec3i(cell.x, cell.y + 2, cell.z) * i32(ROAD_UNIT)) == 0u;
+            }
+          }
+          if (openTop) {
+            let f = uv - vec2f(ij);
+            let surface = walkGrade(roadGrade(i, f), f, a, b, c);
+            let h = surface.x;
+            let slope = surface.yz;
+            let error = h - topRel;
+            let toward = dot(slope, rd.xz) - rd.y;
+            let g2 = dot(slope, slope);
+            if (verge) {
+              if (toward > 0.035 && g2 < select(0.01, 0.26, fine)) {
+                hitGround = true;
+                out = vec3f(t, roadSlope(slope), 0.0);
+              }
+            } else if (abs(h - f32(original + 1)) <= 1.0 && abs(error) <= 1.5 && toward > 0.035 && g2 < 0.26) {
+              // Leave 20 cm (2-cell) stair flights alone: on any slope > 10%, a whole-cell
+              // concrete/stone tread has a sibling step standing 1 whole cell above the survey.
+              var stair = false;
+              if (!fine && (stuff == 7u || stuff == 2u) && g2 > 0.01) {
+                let frac = rawHere - f32(original + 1);
+                let delta = select(1.25 - frac, -0.75 - frac, frac < 0.0);
+                var stepXZ = vec2i(round(delta * slope / g2));
+                let overshoot = dot(slope, vec2f(stepXZ)) - delta;
+                if (abs(overshoot) > 0.24) {
+                  let axisStep = select(vec2i(0, i32(sign(slope.y))), vec2i(i32(sign(slope.x)), 0), abs(slope.x) >= abs(slope.y));
+                  stepXZ -= axisStep * i32(sign(overshoot));
+                }
+                if (all(abs(stepXZ) <= vec2i(10))) {
+                  let probeXZ = cell.xz + stepXZ;
+                  // (By the survey there, not by going on up this grade: at the end of a ramp a metre long that put the
+                  // whole cells beside it a step over the ground, and squares of it stayed as they were.)
+                  let probeY = roadOriginalFar(probeXZ, grid, i);
+                  if (roadKind(vec3i(probeXZ.x, probeY + 1, probeXZ.y) * i32(ROAD_UNIT)) == kind) {
+                    stair = roadKind(vec3i(probeXZ.x, probeY + 2, probeXZ.y) * i32(ROAD_UNIT)) == 0u;
+                  }
+                }
+              }
+              if (!stair) {
+                let fade = (1.0 - smoothstep(360.0, 480.0, t / ROAD_UNIT)) * smoothstep(0.035, 0.09, toward);
+                let distance = error / max(toward, 0.035);
+                var corrected = max(0.0, t - ROAD_UNIT * fade * clamp(distance, -3.0, 3.0));
+                let atXZ = (g.eye.xz + rd.xz * corrected) / ROAD_UNIT;
+                let columnXZ = anchor + vec2i(floor(atXZ));
+                var ok = true;
+                if (any(columnXZ != cell.xz)) {
+                  let y = roadOriginal(columnXZ, grid, a, b, c);
+                  let live = roadKind(vec3i(columnXZ.x, y, columnXZ.y) * i32(ROAD_UNIT));
+                  if (live == 0u) {
+                    ok = false;
+                  } else if (!hardGroundKind(live) && (live & 15u) != 6u) {
+                    // Do not slide under a sidewalk slab, kerb or wall's foot.
+                    corrected = t;
+                  } else {
+                    let over = roadKind(vec3i(columnXZ.x, y + 1, columnXZ.y) * i32(ROAD_UNIT));
+                    if (over != 0u && !((over & 64u) != 0u && (hardGroundKind(over) || (over & 15u) == 6u))) {
+                      corrected = t;
+                    }
+                  }
+                }
+                if (ok) {
+                  hitGround = true;
+                  out = vec3f(corrected, roadSlope(slope * fade), 0.0);
+                }
+              }
+            }
+          }
+        }
+        return out;
+      }
       // Reconstruct the ungraded column at its centre using the bake's
       // bilinear interpolation. Even a one-cell cut on the high side of a
       // rounding boundary must stay cut, regardless of the smoothed height.
-      let walk = (kind & 15u) == 7u;
       let w = walkAt(anchor, p.xz);
       nearGutter = w.d > -8.0 && w.d < 4.0;
       let ramp = select(walkRise(w, vec2f(0.0)), vec3f(1.0, 0.0, 0.0), coping);
@@ -375,13 +511,14 @@ fn roadHit(rd: vec3f, t: f32, fineCell: vec3i, face: u32, kind: u32) -> vec3f {
             return vec3f(t, select(-1.0, roadLip(error, (corrected - t) / ROAD_UNIT), (below & 15u) == 6u), 0.0);
           }
           if (!walk && (live & 15u) != 6u) {
-            // Asphalt that would slide under the pavement stays where it is.
-            if ((live & 0xff1fu) != 0x0607u) { return vec3f(t, -1.0, 0.0); }
+            // Asphalt that would slide under the pavement or adjacent hard ground stays where it is.
+            if ((live & 0xff1fu) != 0x0607u && !hardGroundKind(live)) { return vec3f(t, -1.0, 0.0); }
             corrected = t;
           }
         }
         let grade2 = dot(grade,grade);
         let retention = detail.y - 0.24 * grade2 / (0.0036 + grade2);
+        hitCoping = coping;
         out = vec3f(corrected, roadSlope(slope * fade), select(retention * fade, 0.0, walk));
       } else if (error > 1.0 && error < 7.5) {
         out.y = -1.0;

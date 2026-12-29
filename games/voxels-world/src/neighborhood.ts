@@ -36,7 +36,8 @@ const SHOP_KEEP_RADIUS = 133 // m: hysteresis exit radius so signs/props don't f
 const PLAZA_RADIUS = 195 // m: town squares, pavilions, benches, market stalls & gathering crowds
 const PLAZA_KEEP_RADIUS = 215 // m: hysteresis exit radius for active plazas
 
-import { type HouseCore, houseStands, onHouseLot } from '../../../engine/page/whole-houses.ts'
+import { tenantBoards } from '../../../engine/page/fitting-wire.ts'
+import { type HouseCore, houseIdsNear, houseLotKey, type LetFront, letFrontsOf, onHouseLot, TENANT_REACH, tenancies } from '../../../engine/page/whole-houses.ts'
 import { type NeighborhoodLand, pavementAt, type PlacesPayload, type RawPlaza, type RawShop } from '../../../engine/page/places-data.ts'
 export type { RawShop, RawPlaza, PlazaConfig, PlacesPayload, NeighborhoodLand } from '../../../engine/page/places-data.ts'
 
@@ -234,6 +235,8 @@ interface BuiltShop {
   fittedDoors: readonly WalkInPlacement[]
   propFootprints: readonly Footprint[]
   shop: RawShop
+  /** Effective placement (lodger front if assigned, else listed shop) used when built. */
+  placed: RawShop
   pieces: Piece[]
   signs: SignSpec[]
   crowd: CrowdSpot[]
@@ -359,21 +362,47 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   // Compare just the footprint used by onHouseLot, so changing a shop's
   // furnishings or tuning on the same site leaves the street alone.
   let lotKey: string | undefined
+  /** Those in a building made from rules that brings no shop of its own, each behind a front of it. */
+  let lodgers = new Map<RawShop, RawShop>()
+  let lettingShops = new Set<RawShop>()
+  /** Letting shops whose full connected tenancy component has been solved for the current `houseCore`. */
+  const solvedLetting = new Set<RawShop>()
+  const houseFrontsCache = new Map<number, LetFront[]>()
+  const nearIdsScratch: number[] = []
+  let houseCore: HouseCore | undefined
+  let lastLodgerX = -1e9, lastLodgerZ = -1e9
   let pendingCore: HouseCore | undefined
-  const indexShops = (shops: readonly RawShop[], { whole_house }: Partial<HouseCore>) => {
-    const key = whole_house ? JSON.stringify(houseStands({ whole_house }).map(({ foot, turn }, i) =>
-      [foot[0], foot[2], turn, whole_house(i, 5), whole_house(i, 6)])) : '[]'
-    if (key === lotKey) return null
+  const samePlacement = (a: RawShop, b: RawShop) =>
+    a.x === b.x && a.z === b.z && a.nx === b.nx && a.nz === b.nz && a.w === b.w && a.fw === b.fw
+  const indexShops = (shops: readonly RawShop[], core: Partial<HouseCore>) => {
+    const preferLegacy = lotKey !== undefined && lotKey.startsWith('[')
+    const key = houseLotKey(core, preferLegacy)
+    const hc = core.whole_house ? (core as HouseCore) : undefined
+    if (key === lotKey) {
+      // Rebind before the early return so a rules swap with the same lot signature never retains the previous core.
+      houseCore = lettingShops.size ? hc : undefined
+      if (lettingShops.size) {
+        solvedLetting.clear()
+        houseFrontsCache.clear()
+        lastLodgerX = -1e9
+        lastLodgerZ = -1e9
+        lastSyncX = -1e9
+      }
+      return null
+    }
     // The predicate closes over the core. Keep it local so a swap can release the old Wasm instance.
-    const owns = whole_house ? onHouseLot({ whole_house }) : () => false
+    const owns = hc ? onHouseLot(hc) : () => false
+    const lets = hc ? onHouseLot(hc, true) : () => false
     const next = new Set<RawShop>(), changed: RawShop[] = []
     parodyTotal = 0
     shopGrid.clear()
+    const letting = new Set<RawShop>()
     for (const s of shops) {
       const eligible = !owns(s.x * M, s.z * M)
       if (ready && eligible !== directory.has(s)) changed.push(s)
       if (!eligible) continue
       next.add(s)
+      if (lets(s.x * M, s.z * M)) letting.add(s)
       if (s.po) parodyTotal++
       const k = bucketKey(Math.floor(s.x / GRID_CELL), Math.floor(s.z / GRID_CELL))
       let arr = shopGrid.get(k)
@@ -381,8 +410,96 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       arr.push(s)
     }
     directory = next
+    lettingShops = letting
+    houseCore = letting.size ? hc : undefined
+    lodgers = new Map()
+    tenantBoards.clear()
+    solvedLetting.clear()
+    houseFrontsCache.clear()
+    lastLodgerX = -1e9
+    lastLodgerZ = -1e9
     lotKey = key
     return changed
+  }
+
+  /**
+   * Streams shop-front tenancies for let-out buildings near `(eyeXM, eyeZM)` so boot builds zero houses,
+   * expanding each touched bipartite `(shop, front)` component completely so assignments are independent of eye position.
+   */
+  const refreshLodgersAround = (eyeXM: number, eyeZM: number) => {
+    if (!houseCore || !lettingShops.size) {
+      if (lodgers.size) lodgers.clear()
+      tenantBoards.clear()
+      if (solvedLetting.size) solvedLetting.clear()
+      if (houseFrontsCache.size) houseFrontsCache.clear()
+      return
+    }
+    if (Math.hypot(eyeXM - lastLodgerX, eyeZM - lastLodgerZ) < 35) return
+    lastLodgerX = eyeXM
+    lastLodgerZ = eyeZM
+    const shopSpan = SHOP_KEEP_RADIUS + 35
+    const compShops = new Set<RawShop>()
+    let queueShops: RawShop[] = []
+    const gx0 = Math.floor((eyeXM - shopSpan) / GRID_CELL), gx1 = Math.floor((eyeXM + shopSpan) / GRID_CELL)
+    const gz0 = Math.floor((eyeZM - shopSpan) / GRID_CELL), gz1 = Math.floor((eyeZM + shopSpan) / GRID_CELL)
+    for (let gz = gz0; gz <= gz1; gz++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        for (const s of shopGrid.get(bucketKey(gx, gz)) ?? []) {
+          if (lettingShops.has(s) && !solvedLetting.has(s) && Math.hypot(s.x - eyeXM, s.z - eyeZM) <= shopSpan) {
+            compShops.add(s)
+            queueShops.push(s)
+          }
+        }
+      }
+    }
+    if (!queueShops.length) return
+    const compFronts = new Set<LetFront>()
+    while (queueShops.length) {
+      const batch = queueShops
+      queueShops = []
+      for (let bi = 0; bi < batch.length; bi++) {
+        const s = batch[bi]
+        const ids = houseIdsNear(houseCore, s.x * M, s.z * M, TENANT_REACH * M, nearIdsScratch)
+        for (let k = 0; k < ids.length; k++) {
+          const id = ids[k]
+          let fronts = houseFrontsCache.get(id)
+          if (!fronts) {
+            fronts = letFrontsOf(houseCore, id)
+            houseFrontsCache.set(id, fronts)
+          }
+          for (let j = 0; j < fronts.length; j++) {
+            const f = fronts[j]
+            if (compFronts.has(f)) continue
+            if (Math.hypot(f.x - s.x, f.z - s.z) >= TENANT_REACH || f.nx * s.nx + f.nz * s.nz <= 0.7) continue
+            compFronts.add(f)
+            const fgx0 = Math.floor((f.x - TENANT_REACH) / GRID_CELL), fgx1 = Math.floor((f.x + TENANT_REACH) / GRID_CELL)
+            const fgz0 = Math.floor((f.z - TENANT_REACH) / GRID_CELL), fgz1 = Math.floor((f.z + TENANT_REACH) / GRID_CELL)
+            for (let gz = fgz0; gz <= fgz1; gz++) {
+              for (let gx = fgx0; gx <= fgx1; gx++) {
+                for (const s2 of shopGrid.get(bucketKey(gx, gz)) ?? []) {
+                  if (!lettingShops.has(s2) || compShops.has(s2)) continue
+                  if (Math.hypot(f.x - s2.x, f.z - s2.z) < TENANT_REACH && f.nx * s2.nx + f.nz * s2.nz > 0.7) {
+                    compShops.add(s2)
+                    queueShops.push(s2)
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    const solved = compFronts.size ? tenancies([...compShops], [...compFronts]) : new Map<RawShop, RawShop>()
+    for (const s of compShops) {
+      solvedLetting.add(s)
+      const placed = solved.get(s)
+      if (placed) lodgers.set(s, placed)
+      else lodgers.delete(s)
+      if (placed?.board) {
+        const chain = s.br ? styles[s.s] : undefined
+        tenantBoards.let(...placed.board, { name: s.n, ...(chain ? { bg: chain.bg, ink: chain.ink } : {}) })
+      }
+    }
   }
 
   const loadOnce = () => {
@@ -458,17 +575,27 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   /** True if solid building facade (non-air, non-foliage, non-water) exists behind `(xM, yM, zM)` along `-normal`. */
   const hasWallBacking = (xM: number, yM: number, zM: number, nx: number, nz: number, maxOut = 0.45): boolean => {
     const py = Math.round(yM * M)
-    for (let step = -0.75; step <= maxOut; step += 0.15) {
-      const px = Math.round((xM + nx * step) * M)
-      const pz = Math.round((zM + nz * step) * M)
+    // Every cell the line goes through, for a shop front is a pane one cell deep and at a slant a step goes over it.
+    const from = -0.75, dx = nx * M, dz = nz * M
+    let x = (xM + nx * from) * M + 0.5, z = (zM + nz * from) * M + 0.5
+    let px = Math.floor(x), pz = Math.floor(z)
+    for (let at = from; at <= maxOut;) {
       const kind = o.land.world_kind(px, py, pz) & 15
       if (kind !== 0 && kind !== 13 && kind !== 5) return true
+      const toX = dx > 0 ? (px + 1 - x) / dx : dx < 0 ? (px - x) / dx : Infinity
+      const toZ = dz > 0 ? (pz + 1 - z) / dz : dz < 0 ? (pz - z) / dz : Infinity
+      const to = Math.min(toX, toZ)
+      if (toX <= toZ) px += Math.sign(dx); else pz += Math.sign(dz)
+      x += dx * to
+      z += dz * to
+      at += to
     }
     return false
   }
 
   /** Lightweight terrain/L0 + backing-wall signature so shops immediately re-seat on L0 arrival or drop orphaned signs when blasted. */
-  const shopSig = (s: RawShop): number | null => {
+  const shopSig = (listed: RawShop): number | null => {
+    const s = lodgers.get(listed) ?? listed
     const gWall = groundCells(s.x, s.z)
     if (gWall === null) return null
     const fx = Math.round((s.x + s.nx * 0.9) * M), fz = Math.round((s.z + s.nz * 0.9) * M)
@@ -490,7 +617,13 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     if (s.bl === 2) for (let i = 0, u = bladeAlong(s); i < 8; i++) {
       if (hasWallBacking(s.x + rx * u, gRef / M + 4 + i * 0.5, s.z + rz * u, s.nx, s.nz)) wallBits |= 8 << i
     }
-    return ((gWall >> 1) * 73856093) ^ ((gFront >> 1) * 19349663) ^ (topF << 4) ^ (k1 << 8) ^ (k2 << 12) ^ (wallBits << 16)
+    const qx = Math.round(s.x * 20), qz = Math.round(s.z * 20)
+    const qw = Math.round(s.w * 20), qfw = Math.round((s.fw ?? 0) * 20)
+    const qnx = Math.round(s.nx * 1000), qnz = Math.round(s.nz * 1000)
+    let h = ((gWall >> 1) * 73856093) ^ ((gFront >> 1) * 19349663) ^ (topF << 4) ^ (k1 << 8) ^ (k2 << 12) ^ (wallBits << 16)
+    h = (Math.imul(h ^ qx, 2654435761) ^ Math.imul(qz, 2246822519)) | 0
+    h = (Math.imul(h ^ qw, 3266489917) ^ Math.imul(qfw, 668265263)) | 0
+    return (Math.imul(h ^ qnx, 374761393) ^ Math.imul(qnz, 1274126177)) | 0
   }
 
   const plazaSig = (p: RawPlaza): number | null => {
@@ -547,9 +680,9 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     }
   }
   /** `buildShop`'s own: it stops where the wall has been read at one height, and between things set out. `instead` goes as the first of its own comes. */
-  function* measureAndBuild(s: RawShop, doors: readonly RawShop[], fitted: readonly WalkInPlacement[], pieces: Piece[], instead?: BuiltShop): Generator<void, BuiltShop | null, void> {
-    const ownFit = o.placementFor?.(storefrontId(s))
-    const sig = shopSig(s)
+  function* measureAndBuild(listed: RawShop, doors: readonly RawShop[], fitted: readonly WalkInPlacement[], pieces: Piece[], instead?: BuiltShop): Generator<void, BuiltShop | null, void> {
+    const ownFit = o.placementFor?.(storefrontId(listed))
+    const sig = shopSig(listed), s = lodgers.get(listed) ?? listed
     if (sig === null) return null
     const gWall = groundCells(s.x, s.z)
     if (gWall === null) return null
@@ -659,7 +792,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     const blade = bladePlace(s, measure, solid)
     yield
     // (The old one's things and the new one's never stand at once, and nothing is missing for a frame: from here a shop that is built again is built in one go.)
-    if (instead && activeShops.get(shopKey(s)) === instead) destroyShop(instead)
+    if (instead && activeShops.get(shopKey(listed)) === instead) destroyShop(instead)
     if (blade) {
       const bxWall = s.x + rx * blade.along
       const bzWall = s.z + rz * blade.along
@@ -685,7 +818,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     // Catalogued fronts of neighbours run into each other, so what they have set out already keeps its place (#2364).
     const theirs: Footprint[] = []
     for (const b of activeShops.values()) {
-      if (b.shop === s) continue
+      if (b.shop === listed) continue
       for (const p of b.propFootprints) if (Math.hypot(p.x - s.x, p.z - s.z) < s.w + 12) theirs.push(p)
     }
     const taken = (area: Footprint) => occupied.some(p => footprintsMeet(area, p)) || theirs.some(p => footprintsMeet(area, p))
@@ -874,7 +1007,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
 
     }
 
-    return { shop: s, ownFit, pieces, signs, crowd, sig, groundM, signYM: signCenterY, outOffsetM, clearedAwning, fittedDoors: fitted, propFootprints: occupied }
+    return { shop: listed, placed: s, ownFit, pieces, signs, crowd, sig, groundM, signYM: signCenterY, outOffsetM, clearedAwning, fittedDoors: fitted, propFootprints: occupied }
   }
 
   /** Build civic architecture, real OSM benches/bookcases/fountains, market stalls & gathering crowd for one plaza/square. */
@@ -1473,6 +1606,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     return refresh(eyeXM, eyeZM, marketOpen, shocked, streetMemory, replaced || moved >= 8.0)
   }
   function* refresh(eyeXM: number, eyeZM: number, marketOpen: boolean, shocked: boolean, streetMemory: WebAssembly.Memory | undefined, dirty: boolean): Generator<void, void, void> {
+    refreshLodgersAround(eyeXM, eyeZM)
 
     // If market stalls toggled open/closed, rebuild active plazas once.
     if (marketOpen !== lastMarketOn) {
@@ -1558,16 +1692,18 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
         }
         continue
       }
-      // Re-check already-built shops on shocks or in a small rotating batch so L0 tile refinement
+      const placed = lodgers.get(s) ?? s
+      const lodgerChanged = !samePlacement(existing.placed, placed)
+      // Re-check already-built shops on shocks, lodger assignment changes, or in a small rotating batch so L0 tile refinement
       // re-seats signage without running `shopSig` on all 56 storefronts every refresh while driving.
       const offset = (i - revalidateStart + topLen) % topLen
-      if (!shocked && offset >= REVALIDATE_SHOPS_PER_REFRESH) continue
+      if (!shocked && !lodgerChanged && offset >= REVALIDATE_SHOPS_PER_REFRESH) continue
       revalidated++
       yield
       const curSig = shopSig(s)
       if (curSig === null) continue
       const doors = propDoors(s), fitted = fittedDoors(doors)
-      if (existing.sig === curSig && existing.ownFit === o.placementFor?.(storefrontId(s)) && sameFits(existing, doors)) continue
+      if (!lodgerChanged && existing.sig === curSig && existing.ownFit === o.placementFor?.(storefrontId(s)) && sameFits(existing, doors)) continue
       if (buildBudget <= 0) { morePending = true; continue }
       const built = yield* buildShop(s, doors, fitted, existing)
       buildBudget--
@@ -2034,6 +2170,12 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     },
     destroy() {
       pendingCore = undefined
+      houseCore = undefined
+      lettingShops.clear()
+      lodgers.clear()
+      tenantBoards.clear()
+      solvedLetting.clear()
+      houseFrontsCache.clear()
       claimed = null
       clearAll()
       signsPass.destroy()

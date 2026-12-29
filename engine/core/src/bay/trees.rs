@@ -11,7 +11,7 @@
 
 use super::vegetation;
 use super::{
-    BUILT, CANOPY, GRASS_HERE, NONE, PATCH, PAVEMENT, Pack, ROAD, STATE, TRUNK_PALM, TRUNK_PALM_FAN,
+    BUILT, CANOPY, NONE, PATCH, PAVEMENT, Pack, ROAD, STATE, TRUNK_PALM, TRUNK_PALM_FAN,
     TRUNK_PLANTED, TreeWhat, What, column_for_min_y, cos_sin_turns, foliage_tint, heroes_at,
     kind_at, lidar_pole, measured_foliage, palm_reach, pick, state_with_ref,
 };
@@ -302,14 +302,17 @@ fn trunk_erased_by_landmark(tr: [i32; 4], base_g: i32, is_palm: bool) -> bool {
     if !STATE.with(|st| st.landmarks.get()) {
         return false;
     }
-    let erased_by_mask = STATE.with(|st| {
-        st.heroes.borrow().iter().any(|h| {
-            if tr[0] < h.low[0] || tr[0] > h.high[0] || tr[1] < h.low[1] || tr[1] > h.high[1] {
+    let erased_by_mask = super::with_hero_index(|all, idx| {
+        let mut erased = false;
+        idx.at_point(all, tr[0], tr[1], |h| {
+            let (u, w) = h.local(tr[0], tr[1], 0.0);
+            if landmarks::erases_tree(h.sort, u, w) {
+                erased = true;
                 return false;
             }
-            let (u, w) = h.local(tr[0], tr[1], 0.0);
-            landmarks::erases_tree(h.sort, u, w)
-        })
+            true
+        });
+        erased
     });
     if erased_by_mask {
         return true;
@@ -322,6 +325,80 @@ fn trunk_erased_by_landmark(tr: [i32; 4], base_g: i32, is_palm: bool) -> bool {
         let up = (base_g + 15 - h.at[1]) as f32 * 0.1;
         landmarks::owns_world(h.sort, u, up, 1.5, w)
     })
+}
+
+/// What stands taller than this on its own (1 dm) is no street tree of this city's: its return is a crane's, or the wall's of
+/// the tower beside it. A palm of 177 m stood in a car park where a tower was being built (#2580).
+const LONE_MOST: i32 = 320;
+/// And no wood's tree is taller than this: the blue gums on the hills reach sixty metres.
+const WOOD_MOST: i32 = 600;
+/// A block of the canopy survey (cells of half a metre), and the share of tall crowns within two blocks that makes a wood.
+/// Over downtown's giants it is a hundredth, in the parks and on the hills it is a third and more.
+const WOOD_BLOCK: usize = 32;
+const WOOD_SHARE: f32 = 0.15;
+
+/// Trees no higher than trees grow: measured again as a common one of the street, or of the wood.
+pub(super) fn believe_heights(p: &mut Pack) {
+    if p.tstep != 5 || p.tw < 5 {
+        return;
+    }
+    let tw = p.tw as usize;
+    let wide = tw.div_ceil(WOOD_BLOCK);
+    // (The ground's middle of each block does to count by: on a hill it is two metres out at its rim.)
+    let ground: Vec<i32> = (0..wide * wide).map(|b| {
+        let middle = |k: usize| ((k * WOOD_BLOCK + WOOD_BLOCK / 2).min(tw - 1)) as i32 * p.tstep;
+        p.ground(p.tx0 + middle(b % wide), p.tz0 + middle(b / wide))
+    }).collect();
+    let mut tall = vec![0u32; wide * wide];
+    let mut giants = Vec::new();
+    for j in 0..tw {
+        let row = j * tw;
+        for i in 0..tw {
+            let k = row + i;
+            if p.class[k] & (CANOPY | BUILT) != CANOPY || p.top[k] == NONE { continue; }
+            let b = j / WOOD_BLOCK * wide + i / WOOD_BLOCK;
+            let height = i32::from(p.top[k]) - ground[b];
+            tall[b] += u32::from(height > 200);
+            if height > LONE_MOST - 40 { giants.push(k as u32); }
+        }
+    }
+    // (A pole's return is no tree at any height: it is left out where the trunks are counted.)
+    let tall_trunk = |p: &Pack, t: &[i32; 4]| {
+        let height = t[2] - p.ground(t[0], t[1]);
+        height > LONE_MOST && !lidar_pole(t[3], height)
+    };
+    if giants.is_empty() && !p.trunks.iter().any(|t| tall_trunk(p, t)) {
+        return;
+    }
+    let wood: Vec<bool> = (0..wide * wide).map(|b| {
+        let near = |k: usize| k.saturating_sub(2)..=(k + 2).min(wide - 1);
+        let span = |k: usize| (tw - k * WOOD_BLOCK).min(WOOD_BLOCK);
+        let (mut held, mut all) = (0, 0);
+        for z in near(b / wide) { for x in near(b % wide) {
+            held += tall[z * wide + x];
+            all += span(x) * span(z);
+        } }
+        held as f32 > all as f32 * WOOD_SHARE
+    }).collect();
+    let believed = |height: i32, wood: bool, palm: bool, x: i32, z: i32| {
+        if height <= if wood && !palm { WOOD_MOST } else { LONE_MOST } { return height; }
+        let own = (hash(x >> 6, z >> 6, 2580) % 40) as i32;
+        if palm { 140 + own } else if wood { 420 + own } else { 110 + own }
+    };
+    for k in giants {
+        let (i, j) = (k as usize % tw, k as usize / tw);
+        let (x, z) = (p.tx0 + i as i32 * p.tstep + 2, p.tz0 + j as i32 * p.tstep + 2);
+        let g = p.ground(x, z);
+        p.top[k as usize] = (g + believed(i32::from(p.top[k as usize]) - g, wood[j / WOOD_BLOCK * wide + i / WOOD_BLOCK], false, x, z)) as i16;
+    }
+    for n in 0..p.trunks.len() {
+        let t = p.trunks[n];
+        if !tall_trunk(p, &t) { continue; }
+        let block = |v: i32, o: i32| ((v - o).max(0) / p.tstep) as usize / WOOD_BLOCK;
+        let b = block(t[1], p.tz0).min(wide - 1) * wide + block(t[0], p.tx0).min(wide - 1);
+        let g = p.ground(t[0], t[1]);
+        p.trunks[n][2] = g + believed(t[2] - g, wood[b], t[3] & TRUNK_PALM != 0, t[0], t[1]);
+    }
 }
 
 impl Pack {
@@ -669,8 +746,7 @@ fn may_hold_hedge(p: &Pack, x: i32, z: i32) -> bool {
 /// Whether no leaf mesh may reach over a column: road as drawn (surveyed kerbs included) or inside a building.
 fn hedge_keeps_off(packs: &[Pack], x: i32, z: i32) -> bool {
     let Some(p) = pick(packs, x, z, 1) else { return false };
-    let raw = p.cell(x, z).map_or(GRASS_HERE, |k| p.class[k]);
-    let sdf = if matches!(raw & 7, ROAD | PAVEMENT) {
+    let sdf = if p.cell(x, z).is_some_and(|here| p.kerb_settles(here)) {
         STATE.with(|st| state_with_ref(&st.kerbs, |kerbs| p.resolve_kerb_global(kerbs, x, z)))
     } else {
         None
@@ -979,7 +1055,7 @@ pub fn told() -> *const i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bay::{Building, PatchIndex, hero, wall_lengths};
+    use crate::bay::{Building, GRASS_HERE, PatchIndex, hero, wall_lengths};
 
     fn make_pack(origin: [i32; 2], trunks: Vec<[i32; 4]>, canopy_top: Option<i16>) -> Pack {
         let gw = 32i32;

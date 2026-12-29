@@ -7,7 +7,8 @@ import type { RoadProfiles } from './marks.ts'
 import type { Core } from './main/types.ts'
 import type { Marcher } from './march.ts'
 import { ROAD_BASE_WORDS, ROAD_STRIDE, ROAD_WORDS, roadFieldUpdater } from './road-surface.ts'
-import { WALL_WORDS, wallFieldUpdater } from './wall-surface.ts'
+import { FAR_WALLS_ON, FAR_WALL_WORDS, WALL_WORDS, farWallFieldUpdater, wallFieldUpdater } from './wall-surface.ts'
+import { BRIDGE_DECKS_ON, BRIDGE_WORDS, bridgeFieldUpdater } from './bridge-surface.ts'
 import { roadFinishInstaller } from './wasm.ts'
 
 export type SurveyCore = Pick<
@@ -20,17 +21,22 @@ export type SurveyCore = Pick<
   | 'bay_sidewalk_words'
   | 'bay_wall_field'
   | 'bay_wall_field_words'
+  | 'bay_far_wall_field'
+  | 'bay_far_wall_field_words'
+  | 'bay_bridge_field'
+  | 'bay_bridge_field_words'
   | 'bay_marks_room'
   | 'bay_road_finish'
 >
 
-export type SurveyMarchSink = Pick<Marcher, 'roadField' | 'wallField'>
+export type SurveyMarchSink = Pick<Marcher, 'roadField' | 'wallField'> & Partial<Pick<Marcher, 'farWallField' | 'bridgeField'>>
 
 export interface SurveySchedulerStats {
   readonly syncRuns: number
   readonly asyncStages: number
   readonly roadCommits: number
   readonly wallCommits: number
+  readonly farWallCommits: number
   readonly rafChecks: number
 }
 
@@ -60,16 +66,20 @@ export interface SurveyScheduler {
 }
 
 const WALL_STRIDE = 120
+const FAR_WALL_STRIDE = 400
 const SIDEWALK_INITIAL_WORDS = 16_384
 
 export function createSurveyScheduler(
   scheduleTask: (fn: () => void) => ReturnType<typeof setTimeout> = (fn) => setTimeout(fn, 0),
   cancelTask: (handle: ReturnType<typeof setTimeout>) => void = (handle) => clearTimeout(handle),
+  farWallsEnabled: boolean = FAR_WALLS_ON,
 ): SurveyScheduler {
   let nearbyProfiles: Uint8Array | null = null
   const installRoadFinish = roadFinishInstaller(() => nearbyProfiles)
   const updateRoadField = roadFieldUpdater()
   const updateWallField = wallFieldUpdater()
+  const updateFarWallField = farWallFieldUpdater(farWallsEnabled)
+  const updateBridgeField = bridgeFieldUpdater(farWallsEnabled && BRIDGE_DECKS_ON)
 
   // Pre-allocated double-buffered CPU staging arrays (zero per-update heap allocations).
   let roadBufs: [Float32Array<ArrayBuffer>, Float32Array<ArrayBuffer>] = [
@@ -84,6 +94,9 @@ export function createSurveyScheduler(
     new Float32Array(WALL_WORDS),
     new Float32Array(WALL_WORDS),
   ]
+  // Allocate far-wall & bridge staging lazily only when enabled so phone tiers pay zero RAM.
+  let farWallBufs: [Float32Array<ArrayBuffer>, Float32Array<ArrayBuffer>] | null = null
+  let bridgeBufs: [Float32Array<ArrayBuffer>, Float32Array<ArrayBuffer>] | null = null
 
   let roadBack = 0
   let roadReadySlot = -1
@@ -95,6 +108,14 @@ export function createSurveyScheduler(
   let wallReadySlot = -1
   let wallReadyLen = 0
 
+  let farWallBack = 0
+  let farWallReadySlot = -1
+  let farWallReadyLen = 0
+
+  let bridgeBack = 0
+  let bridgeReadySlot = -1
+  let bridgeReadyLen = 0
+
   let hasPublishedOnce = false
   let lastReqEpoch = -1
   let lastReqMemory: WebAssembly.Memory | undefined
@@ -102,6 +123,10 @@ export function createSurveyScheduler(
   let lastReqRoadZ = NaN
   let lastReqWallX = NaN
   let lastReqWallZ = NaN
+  let lastReqFarWallX = NaN
+  let lastReqFarWallZ = NaN
+  let lastReqBridgeX = NaN
+  let lastReqBridgeZ = NaN
   let lastFinishX = NaN
   let lastFinishZ = NaN
   let lastFinishProfile: Uint8Array | null = null
@@ -120,6 +145,8 @@ export function createSurveyScheduler(
   let wantFinish = false
   let wantRoad = false
   let wantWall = false
+  let wantFarWall = false
+  let wantBridge = false
   let timer: ReturnType<typeof setTimeout> | null = null
   let needKick = false
   let disposed = false
@@ -128,6 +155,7 @@ export function createSurveyScheduler(
   let asyncStages = 0
   let roadCommits = 0
   let wallCommits = 0
+  let farWallCommits = 0
   let rafChecks = 0
 
   const ensureRoadBuf = (slot: 0 | 1, len: number): Float32Array<ArrayBuffer> => {
@@ -141,6 +169,24 @@ export function createSurveyScheduler(
   const ensureWallBuf = (slot: 0 | 1, len: number): Float32Array<ArrayBuffer> => {
     if (wallBufs[slot].length < len) wallBufs[slot] = new Float32Array(len)
     return wallBufs[slot]
+  }
+  const ensureFarWallBuf = (slot: 0 | 1, len: number): Float32Array<ArrayBuffer> => {
+    if (!farWallBufs) {
+      const cap = Math.max(FAR_WALL_WORDS, len)
+      farWallBufs = [new Float32Array(cap), new Float32Array(cap)]
+    } else if (farWallBufs[slot].length < len) {
+      farWallBufs[slot] = new Float32Array(len)
+    }
+    return farWallBufs[slot]
+  }
+  const ensureBridgeBuf = (slot: 0 | 1, len: number): Float32Array<ArrayBuffer> => {
+    if (!bridgeBufs) {
+      const cap = Math.max(BRIDGE_WORDS, len)
+      bridgeBufs = [new Float32Array(cap), new Float32Array(cap)]
+    } else if (bridgeBufs[slot].length < len) {
+      bridgeBufs[slot] = new Float32Array(len)
+    }
+    return bridgeBufs[slot]
   }
 
   const stageSink: SurveyMarchSink = {
@@ -176,16 +222,33 @@ export function createSurveyScheduler(
       wallReadySlot = slot
       wallBack = 1 - slot
     },
+    farWallField(planes) {
+      const slot = farWallBack as 0 | 1
+      const dst = ensureFarWallBuf(slot, planes.length)
+      dst.set(planes, 0)
+      farWallReadyLen = planes.length
+      farWallReadySlot = slot
+      farWallBack = 1 - slot
+    },
+    bridgeField(data) {
+      const slot = bridgeBack as 0 | 1
+      const dst = ensureBridgeBuf(slot, data.length)
+      dst.set(data, 0)
+      bridgeReadyLen = data.length
+      bridgeReadySlot = slot
+      bridgeBack = 1 - slot
+    },
   }
 
   const runOneAsyncStage = (): void => {
     timer = null
     if (disposed || !latestCore) return
     const core = latestCore
-    // Round-robin across Finish -> Road -> Wall so continuous 150 mph motion can never starve a stage (#1617).
-    for (let tries = 0; tries < 3; tries++) {
+    // Round-robin across Finish -> Road -> Wall -> FarWall -> Bridge so continuous motion never starves a stage
+    // and near/far wall/bridge refreshes never run in the same frame (#1617, #2580, #2839).
+    for (let tries = 0; tries < 5; tries++) {
       const stage = stageCursor
-      stageCursor = (stageCursor + 1) % 3
+      stageCursor = (stageCursor + 1) % 5
       if (stage === 0 && wantFinish) {
         wantFinish = false
         if (latestActive && latestProfiles && core.bay_road_field && core.bay_road_epoch) {
@@ -221,15 +284,35 @@ export function createSurveyScheduler(
         asyncStages++
         break
       }
+      if (stage === 3 && wantFarWall) {
+        wantFarWall = false
+        updateFarWallField(core, stageSink, latestEyeX, latestEyeZ, latestActive)
+        lastReqFarWallX = Math.floor(latestEyeX)
+        lastReqFarWallZ = Math.floor(latestEyeZ)
+        if (core.bay_road_epoch) lastReqEpoch = core.bay_road_epoch()
+        lastReqMemory = core.memory
+        asyncStages++
+        break
+      }
+      if (stage === 4 && wantBridge) {
+        wantBridge = false
+        updateBridgeField(core, stageSink, latestEyeX, latestEyeZ, latestActive)
+        lastReqBridgeX = Math.floor(latestEyeX)
+        lastReqBridgeZ = Math.floor(latestEyeZ)
+        if (core.bay_road_epoch) lastReqEpoch = core.bay_road_epoch()
+        lastReqMemory = core.memory
+        asyncStages++
+        break
+      }
     }
-    if (!disposed && (wantFinish || wantRoad || wantWall) && timer === null) {
+    if (!disposed && (wantFinish || wantRoad || wantWall || wantFarWall || wantBridge) && timer === null) {
       timer = scheduleTask(runOneAsyncStage)
     }
   }
 
   const commitOneReady = (march: SurveyMarchSink): void => {
-    // Upload at most one staged survey buffer per rAF frame so road (540 KB) and wall (328 KB)
-    // GPU writes never stack in a single frame (#1617).
+    // Upload at most one staged survey buffer per rAF frame so road, near-wall, and far-wall
+    // GPU writes never stack in a single frame (#1617, #2580).
     if (roadReadySlot >= 0) {
       const slot = roadReadySlot
       roadReadySlot = -1
@@ -245,12 +328,27 @@ export function createSurveyScheduler(
       const planes = wallBufs[slot].subarray(0, wallReadyLen)
       march.wallField(planes)
       wallCommits++
+      return
+    }
+    if (farWallReadySlot >= 0 && farWallBufs && march.farWallField) {
+      const slot = farWallReadySlot
+      farWallReadySlot = -1
+      const planes = farWallBufs[slot].subarray(0, farWallReadyLen)
+      march.farWallField(planes)
+      farWallCommits++
+      return
+    }
+    if (bridgeReadySlot >= 0 && bridgeBufs && march.bridgeField) {
+      const slot = bridgeReadySlot
+      bridgeReadySlot = -1
+      const data = bridgeBufs[slot].subarray(0, bridgeReadyLen)
+      march.bridgeField(data)
     }
   }
 
   return {
     get stats(): SurveySchedulerStats {
-      return { syncRuns, asyncStages, roadCommits, wallCommits, rafChecks }
+      return { syncRuns, asyncStages, roadCommits, wallCommits, farWallCommits, rafChecks }
     },
 
     frame(core, march, roadProfiles, eyeX, eyeZ, now, active, sync) {
@@ -259,8 +357,8 @@ export function createSurveyScheduler(
       if (forceSync) {
         // Cancel any stale async work and run synchronously for Frame-1 boot or deterministic `burst()`.
         if (timer !== null) { cancelTask(timer); timer = null }
-        wantFinish = false; wantRoad = false; wantWall = false; needKick = false
-        roadReadySlot = -1; wallReadySlot = -1
+        wantFinish = false; wantRoad = false; wantWall = false; wantFarWall = false; wantBridge = false; needKick = false
+        roadReadySlot = -1; wallReadySlot = -1; farWallReadySlot = -1; bridgeReadySlot = -1
         if (active && roadProfiles && core.bay_road_field && core.bay_road_epoch) {
           nearbyProfiles = roadProfiles(eyeX, eyeZ)
           lastFinishProfile = nearbyProfiles
@@ -269,6 +367,8 @@ export function createSurveyScheduler(
         }
         updateRoadField(core, march, eyeX, eyeZ, now, active)
         updateWallField(core, march, eyeX, eyeZ, active)
+        if (farWallsEnabled) updateFarWallField(core, march, eyeX, eyeZ, active)
+        if (farWallsEnabled && BRIDGE_DECKS_ON) updateBridgeField(core, march, eyeX, eyeZ, active)
         if (active && core.bay_road_field && core.bay_road_epoch) {
           hasPublishedOnce = true
           lastReqEpoch = core.bay_road_epoch()
@@ -277,6 +377,10 @@ export function createSurveyScheduler(
           lastReqRoadZ = Math.floor(eyeZ)
           lastReqWallX = Math.floor(eyeX)
           lastReqWallZ = Math.floor(eyeZ)
+          lastReqFarWallX = Math.floor(eyeX)
+          lastReqFarWallZ = Math.floor(eyeZ)
+          lastReqBridgeX = Math.floor(eyeX)
+          lastReqBridgeZ = Math.floor(eyeZ)
           lastFinishX = Math.floor(eyeX)
           lastFinishZ = Math.floor(eyeZ)
         }
@@ -303,6 +407,8 @@ export function createSurveyScheduler(
         // Core rollback without survey exports: clear via async stage.
         wantRoad = true
         wantWall = true
+        if (farWallsEnabled) wantFarWall = true
+        if (farWallsEnabled && BRIDGE_DECKS_ON) wantBridge = true
       } else if (active) {
         if (roadProfiles && hasCoreRoad) {
           const movedFinish = !Number.isFinite(lastFinishX) || Math.abs(eyeX - lastFinishX) > ROAD_STRIDE || Math.abs(eyeZ - lastFinishZ) > ROAD_STRIDE
@@ -320,12 +426,26 @@ export function createSurveyScheduler(
         if (epochChanged || memChanged || movedWall) {
           wantWall = true
         }
+        if (farWallsEnabled && core.bay_far_wall_field && march.farWallField) {
+          const movedFarWall = !Number.isFinite(lastReqFarWallX) || Math.abs(eyeX - lastReqFarWallX) > FAR_WALL_STRIDE || Math.abs(eyeZ - lastReqFarWallZ) > FAR_WALL_STRIDE
+          if (epochChanged || memChanged || movedFarWall) {
+            wantFarWall = true
+          }
+        }
+        if (farWallsEnabled && BRIDGE_DECKS_ON && core.bay_bridge_field && march.bridgeField) {
+          const movedBridge = !Number.isFinite(lastReqBridgeX) || Math.abs(eyeX - lastReqBridgeX) > FAR_WALL_STRIDE || Math.abs(eyeZ - lastReqBridgeZ) > FAR_WALL_STRIDE
+          if (epochChanged || memChanged || movedBridge) {
+            wantBridge = true
+          }
+        }
       } else if (epochChanged || memChanged) {
         // Indoors: a swapped core or landed pack updates wall planes through windows.
         wantWall = true
+        if (farWallsEnabled && core.bay_far_wall_field && march.farWallField) wantFarWall = true
+        if (farWallsEnabled && BRIDGE_DECKS_ON && core.bay_bridge_field && march.bridgeField) wantBridge = true
       }
 
-      if (wantFinish || wantRoad || wantWall) {
+      if (wantFinish || wantRoad || wantWall || wantFarWall || wantBridge) {
         needKick = true
       }
     },
@@ -333,7 +453,7 @@ export function createSurveyScheduler(
     kickAfterSubmit() {
       if (disposed || !needKick || timer !== null) return
       needKick = false
-      if (wantFinish || wantRoad || wantWall) {
+      if (wantFinish || wantRoad || wantWall || wantFarWall || wantBridge) {
         timer = scheduleTask(runOneAsyncStage)
       }
     },
@@ -343,8 +463,8 @@ export function createSurveyScheduler(
       if (timer !== null) { cancelTask(timer); timer = null }
       latestCore = null
       latestProfiles = null
-      wantFinish = false; wantRoad = false; wantWall = false; needKick = false
-      roadReadySlot = -1; wallReadySlot = -1
+      wantFinish = false; wantRoad = false; wantWall = false; wantFarWall = false; wantBridge = false; needKick = false
+      roadReadySlot = -1; wallReadySlot = -1; farWallReadySlot = -1; bridgeReadySlot = -1
     },
   }
 }

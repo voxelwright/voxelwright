@@ -32,16 +32,16 @@
 import { DEPTH, FAR, NEAR, withShader, type Target } from '../probe/gpu.ts'
 import { AIR, EDITED, EDITS, FOG, GLOBALS, HANDOVER, LANDMARK_LIGHT, LEAF_NIGHT, LIGHT, NEON_LIGHT, NEON_LIGHTS, NIGHT_WALL, NOISE, PANE_LIGHT, SCREEN, SHADE_EXTRA_BYTES, bounded, materials, type Marcher, type View } from './march.ts'
 import { farHandoverHalfBand } from './march/wgsl-lib.ts'
-import { SHADE_EXTRA_WGSL, SKY_AERIAL_WGSL, SURFACE_AIR_WGSL } from './march-shade-wgsl.ts'
+import { SHADE_EXTRA_WGSL, SKY_AERIAL_WGSL, SKY_BASE_PHYS_WGSL, SKY_VIEW_SAMPLE_WGSL, SURFACE_AIR_WGSL } from './march-shade-wgsl.ts'
 import { BUDGET as HELD, DEVICE, ON as BAY_ON, TIER, bayFile, lookaheadOf } from './bay.ts'
 import { createVelocityTracker, lookahead } from './perf-mode.ts'
 import { LOCAL } from './local.ts'
 import { mark, FAR_UPLOAD } from './pace-probe.ts'
 import { streamFar } from './stream-probe.ts'
 import { uploadFaces } from './far-upload.ts'
-import { FacePages, createFarCull, shownWgsl, type AskedList, type FarCull, type ListName } from './far-cull.ts'
+import { FacePages, GROWN_WGSL, LEAF_BEND, createFarCull, shownWgsl, type AskedList, type FarCull, type ListName } from './far-cull.ts'
 import { LOCKERS, SLOTS } from './lockers.ts'
-import { DriveDetail, drivePackDistance, wantsFarDetail } from './far-stream.ts'
+import { DriveDetail, detailWithin, drivePackDistance, wantsFarDetail } from './far-stream.ts'
 import type { StreamHint } from './road-stream.ts'
 import { streamPackName } from './stream-packs.ts'
 import { PACKS_ENABLED } from './pack.ts'
@@ -124,8 +124,13 @@ const BAY_HORIZON_ORIGIN = [380000, 500000] as const
 const BAY_HORIZON_STEP = 5000
 const BAY_HORIZON_COLS = 85
 
-/** Indexed backdrop geometry, in cells relative to the surveyed grid origin. */
-export function bayHorizonMesh() {
+/** How far under its height the backdrop lies where the far tiles have the city's own ground, 10 cm cells. */
+const BAY_HORIZON_SUNK = 1000
+
+/** Indexed backdrop geometry, in cells relative to the surveyed grid origin. One height for each 500 m tile's corner cuts
+ * straight through a hill between them: in a tile of `ground` (the listing's keys) it is only what stands in while that
+ * tile is on its way, and lies deep under it, or a flat sheet of it lay over the slope below Sutro Tower (#2580). */
+export function bayHorizonMesh(ground: ReadonlySet<string> = new Set()) {
   const heights = BAY_ELEVATION.split('\n').map((row) => Uint8Array.from(atob(row), (byte) => byte.charCodeAt(0)))
   const nx = BAY_HORIZON_COLS, nz = heights.length
   // Taper relief at the edge of the extract so a rectangular cutoff cannot become a ridge.
@@ -136,7 +141,8 @@ export function bayHorizonMesh() {
   }
   // The first triangle is the screen-space carrier for the analytic sea plane.
   // A zero normal identifies those vertices, while the land normals have y = 1.
-  const verts = new Float32Array((3 + nx * nz) * 6)
+  const [tx, tz] = BAY_HORIZON_ORIGIN.map((v) => v / BAY_HORIZON_STEP)
+  const verts = new Float32Array((3 + nx * nz * (ground.size ? 2 : 1)) * 6)
   verts.set([-1, -1, 0, 0, 0, 0, 3, -1, 0, 0, 0, 0, -1, 3, 0, 0, 0, 0])
   const faces = [0, 1, 2]
   for (let z = 0; z < nz; z++) {
@@ -149,10 +155,16 @@ export function bayHorizonMesh() {
         (at(left, z) - at(right, z)) / ((right - left) * BAY_HORIZON_STEP), 1,
         (at(x, north) - at(x, south)) / ((south - north) * BAY_HORIZON_STEP),
       ], i * 6)
+      if (ground.size) {
+        verts.copyWithin((i + nx * nz) * 6, i * 6, (i + 1) * 6)
+        const y = at(x, z)
+        if (y > 0) verts[(i + nx * nz) * 6 + 1] = Math.max(y - BAY_HORIZON_SUNK, 1)
+      }
       if (x + 1 === nx || z + 1 === nz) continue
       // Drop fully submerged quads. Keep their edge samples where they meet the coast.
       if (!(heights[z][x] || heights[z][x + 1] || heights[z + 1][x] || heights[z + 1][x + 1])) continue
-      faces.push(i, i + nx, i + 1, i + 1, i + nx, i + nx + 1)
+      const k = ground.has(`${tx + x}_${tz + z}`) ? i + nx * nz : i
+      faces.push(k, k + nx, k + 1, k + 1, k + nx, k + nx + 1)
     }
   }
   const indices = new Uint16Array(faces.length + (faces.length % 2))
@@ -226,8 +238,18 @@ export const FAR_GUESS_LOW: readonly (readonly [number, number, number])[] = [[2
 export const FAR_WALL_BYTES: readonly number[] = [46, 46, 146, 36, 146, 46, 136, 156, 106, 246, 26, 246]
 /** The far's house window style (looks.py STYLES). */
 const FAR_HOUSE = 1
+/** Clear street-hall glass of a generated building (sf/far/houses.mjs): dark mirror by day, warm hall glow by night. */
+export const FAR_HALL = 12
+/** Unlit coated/spandrel glass of a generated building (sf/far/houses.mjs): mirrors the sky in its coat colour, dark by night. */
+export const FAR_SPANDREL = 13
 /** The style of a landmark's lamp (sf/far/landmark-faces.mjs): its paint gives off its own light by night. */
 export const FAR_LAMP = 14
+/** Ground surface shading tags carried in `w3 >>> 24` for `layer: 'ground-own'` (`b.whole == 6`, sf/far/ground-tile.mjs). */
+const FAR_GROUND_ASPHALT = 1
+const FAR_GROUND_GRASS = 2
+const FAR_GROUND_WATER = 3
+const FAR_GROUND_RISER = 4
+const FAR_GROUND_ASPHALT_RISER = 5
 const farGuessWgsl = (): string => {
   const lin = palette()
   const chroma = FAR_WALL_BYTES.map((c) => {
@@ -247,7 +269,7 @@ fn farGuessSlot(c: u32) -> u32 {
 // brightness; anything else is as baked.
 fn farStyleCWall(rgbStyle: u32, n: vec3f) -> vec3f {
   let rgb = farRgb(rgbStyle);
-  if (abs(n.y) >= 0.5 || (rgbStyle >> 24u) != ${FAR_HOUSE}u) { return rgb; }
+  if (b.whole == 6u || abs(n.y) >= 0.5 || (rgbStyle >> 24u) != ${FAR_HOUSE}u) { return rgb; }
   let slot = farGuessSlot(rgbStyle & 0xffffffu);
   if (slot >= 12u) { return rgb; }
   var wall = FAR_C_WALL;
@@ -257,10 +279,10 @@ fn farStyleCWall(rgbStyle: u32, n: vec3f) -> vec3f {
 const FAR_PAINT = /* wgsl */ `
 fn farDay() -> f32 { return 1.0 - clamp(g.weather.z * 3.0, 0.0, 1.0); }
 ${farGuessWgsl()}
-// Trees keep their own colour: a crown's section, or a face with no windows (style 0) that is plainly greener than it
-// is red or blue. (Some towers' glass was baked greenish too, and has windows.)
+// Trees keep their own colour: a crown's section (leaf faces; bark stems stay wood), or a face with no windows
+// (style 0) that is plainly greener than it is red or blue. (Some towers' glass was baked greenish too, and has windows.)
 fn farLeafWeight(wall: vec3f, style: u32) -> f32 {
-  if (b.whole == 2u) { return 1.0; }
+  if (b.whole == 2u) { return select(0.0, 1.0, wall.g > wall.r); }
   if (style != 0u) { return 0.0; }
   // Smoothly include both sunlit green and cool shaded hillside foliage (e.g. Angel Island) while excluding neutral/warm concrete roofs.
   let overR = smoothstep(1.01, 1.16, wall.g / max(wall.r, 0.001));
@@ -269,8 +291,20 @@ fn farLeafWeight(wall: vec3f, style: u32) -> f32 {
   return clamp(max(overR * overB, darkCool * 0.85), 0.0, 1.0);
 }
 fn farLeaf(wall: vec3f, style: u32) -> bool { return farLeafWeight(wall, style) > 0.5; }
-fn farPaint(wall: vec3f, glass: vec3f, pane: f32, up: f32, style: u32) -> vec3f {
+fn farPaint(wall: vec3f, glass: vec3f, pane: f32, up: f32, style: u32, dist: f32) -> vec3f {
   let day = farDay();
+  // Core-baked crowns and stems (b.whole == 2u): bark keeps its own colour; leaves match near cells (march-shade/surface.ts)
+  // at the handover and blend into the distant-hill olive from 900 m to 2 km (#2836).
+  if (b.whole == 2u) {
+    if (wall.g <= wall.r) { return wall; }
+    let nearOlive = vec3f(wall.r * 1.24 + wall.g * 0.10, wall.g * 0.93, wall.b * 0.78);
+    let nearLum = dot(nearOlive, vec3f(0.2126, 0.7152, 0.0722));
+    let nearLeaf = mix(wall, max(mix(nearOlive, vec3f(nearLum), 0.16), vec3f(0.042, 0.082, 0.024)), shadeExtra.skyReflect.z);
+    let rawOlive = vec3f(wall.r * 1.02 + wall.g * 0.14, wall.g * 0.88 + wall.r * 0.08, wall.b * 0.44);
+    let olive = clamp(rawOlive, vec3f(0.048, 0.068, 0.032), vec3f(0.145, 0.185, 0.072));
+    let hillT = smoothstep(9000.0, 20000.0, dist);
+    return mix(nearLeaf, mix(wall, olive, day * 0.92), hillT);
+  }
   let y = dot(wall, vec3f(0.2126, 0.7152, 0.0722));
   // The floor scales the colour, so dark brick stays brick.
   var face = (wall + vec3f(0.01)) * (sqrt(y * y + ${FAR_WALL_FLOOR} * ${FAR_WALL_FLOOR}) / (y + 0.01));
@@ -290,11 +324,65 @@ fn farPaint(wall: vec3f, glass: vec3f, pane: f32, up: f32, style: u32) -> vec3f 
   let leafCol = mix(wall, olive, day * 0.92);
   return mix(built, leafCol, leafW);
 }
-fn farFill(skyLit: vec3f, wall: vec3f, up: f32, style: u32) -> vec3f {
+fn clumpHash(c: vec3i, seed: u32) -> f32 {
+  var h = (u32(c.x) * 73856093u) ^ (u32(c.y) * 19349663u) ^ (u32(c.z) * 83492791u) ^ (seed * 2654435761u);
+  h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
+  h = (h ^ (h >> 12u)) * 0x297a2d39u;
+  return f32((h ^ (h >> 15u)) >> 8u) / 16777216.0;
+}
+// How far a tree crown's boxes are bent at a place (cells): every corner by its place alone, so that boxes that share it keep it.
+fn crownBend(at: vec3f) -> vec3f {
+  let corner = vec3i(vec3f(g.fog.w, -g.sea, g.fogTint.a));
+  let whole = vec3i(floor(vec3f(corner) / 1088.0));
+  let p = (vec3f(corner - whole * 1088) + at) / 17.0;
+  let c = whole * 64 + vec3i(floor(p));
+  let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  var sum = vec3f(0.0);
+  for (var i = 0; i < 8; i++) {
+    let o = vec3i(i & 1, (i >> 1u) & 1, i >> 2u);
+    let w = mix(1.0 - u, u, vec3f(o));
+    sum += (vec3f(clumpHash(c + o, 5u), clumpHash(c + o, 6u), clumpHash(c + o, 7u)) - 0.5) * (w.x * w.y * w.z);
+  }
+  return sum * vec3f(${(2 * LEAF_BEND).toFixed(1)}, ${(1.3 * LEAF_BEND).toFixed(1)}, ${(2 * LEAF_BEND).toFixed(1)});
+}
+// A crown is boxes of a metre with one flat green on each side. Its leaves lie in clumps: x is how far a place stands out of
+// the crown (-1 a hollow, 1 a clump's top) and yzw which way the clump looks there, told by the place in the world, so that
+// clumps go on round a box's edge. Gone where a clump is less than two pixels (foot: cells a pixel covers).
+fn farClumps(at: vec3f, foot: f32) -> vec4f {
+  let corner = vec3f(g.fog.w, -g.sea, g.fogTint.a);
+  var sum = vec4f(0.0);
+  var size = 26.0;
+  var most = 0.62;
+  for (var i = 0u; i < 2u; i++) {
+    let whole = vec3i(floor(corner / (size * 64.0)));
+    let p = (corner - vec3f(whole) * size * 64.0 + at) / size;
+    let c = whole * 64 + vec3i(floor(p));
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let du = 6.0 * f * (1.0 - f);
+    let a = vec4f(clumpHash(c, i), clumpHash(c + vec3i(1, 0, 0), i), clumpHash(c + vec3i(0, 1, 0), i), clumpHash(c + vec3i(1, 1, 0), i));
+    let b = vec4f(clumpHash(c + vec3i(0, 0, 1), i), clumpHash(c + vec3i(1, 0, 1), i), clumpHash(c + vec3i(0, 1, 1), i), clumpHash(c + vec3i(1), i));
+    let z = mix(a, b, u.z);
+    let dz = b - a;
+    let y = mix(z.xy, z.zw, u.y);
+    let value = mix(y.x, y.y, u.x);
+    let slope = vec3f(y.y - y.x, mix(z.z - z.x, z.w - z.y, u.x), mix(mix(dz.x, dz.y, u.x), mix(dz.z, dz.w, u.x), u.y)) * du;
+    let shown = most * (1.0 - smoothstep(0.25, 0.6, foot / size));
+    sum += vec4f(value * 2.0 - 1.0, -slope) * shown;
+    size = 9.0;
+    most = 0.38;
+  }
+  return sum;
+}
+fn farFill(skyLit: vec3f, wall: vec3f, up: f32, style: u32, dist: f32) -> vec3f {
   let leafW = farLeafWeight(wall, style);
-  let builtFill = skyLit * (0.45 * farDay() * f32(abs(up) < 0.5));
   let skyLum = dot(skyLit, vec3f(0.2126, 0.7152, 0.0722));
   let hillFill = mix(skyLit, vec3f(skyLum * 0.84, skyLum * 1.10, skyLum * 0.50), 0.72) * (0.28 * farDay());
+  if (b.whole == 2u) {
+    return hillFill * (leafW * smoothstep(9000.0, 20000.0, dist));
+  }
+  let builtFill = skyLit * (0.45 * farDay() * f32(abs(up) < 0.5));
   return mix(builtFill, hillFill, leafW);
 }
 // How much of a face is a sliver, 0 to 1: under FAR_SLIVER_PX across (fading in over a pixel, so a strip does not jump
@@ -307,7 +395,16 @@ fn farSliver(n: vec3f, seen: vec3f, px: f32) -> f32 {
 }
 // Whether a face is a building's wall by day: not a flat top, a landmark or a tree.
 fn farWall(n: vec3f, wall: vec3f, style: u32) -> bool {
-  return farDay() > 0.5 && abs(n.y) < 0.5 && b.whole == 0u && !farLeaf(wall, style) && style < 14u;
+  return farDay() > 0.5 && abs(n.y) < 0.5 && (b.whole == 0u || b.whole == 4u) && !farLeaf(wall, style) && style < ${FAR_HALL}u;
+}
+// Coated tower glass reflection matching march/wgsl-lib.ts coatMirror (#2580).
+fn farCoatMirror(rd: vec3f, n: vec3f, coat: vec3f) -> vec3f {
+  let facing = 1.0 - clamp(dot(-rd, n), 0.0, 1.0);
+  let f2 = facing * facing;
+  let glance = f2 * f2 * facing;
+  let pale = max(max(coat.r, coat.g), max(coat.b, 0.001));
+  let square = mix(0.16, 0.55, smoothstep(0.02, 0.2, pale));
+  return mix(square * mix(vec3f(1.0), coat / pale, 0.7), vec3f(1.0), glance);
 }
 // The way a face is lit: its own, turned toward the wall square to it (the one toward the eye) as far as it is a
 // sliver (\`k\`).
@@ -355,7 +452,8 @@ struct V {
 // A section: where its low corner is (from the anchor) and its cell; where it is in its own frame (for windows that
 // run on from one to the next); its turn, a column at a time.
 // A landmark's section (whole 1) has every face drawn, each at least a pixel across. A tree's crown (whole 2) is
-// leaf: by night it takes the city's glow and the street's lamps (LEAF_NIGHT).
+// leaf: by night it takes the city's glow and the street's lamps (LEAF_NIGHT). A generated building (3 a tower, 4 a low
+// one, sf/far/houses.mjs) is painted as its cells are; a low one's windows by night are the surveyed city's.
 struct B { pos: vec3f, cell: f32, nth: u32, u0: f32, w0: f32, whole: u32, c0: vec3f, born: f32, c2: vec3f, pad4: f32 }
 struct Style { size: vec4f, glass: vec4f }
 struct Styles { s: array<Style, 16> }
@@ -373,7 +471,11 @@ ${GLOBALS}
 @group(0) @binding(6) var<uniform> shadeExtra: ShadeExtra;
 @group(0) @binding(7) var skyAerialTex: texture_3d<f32>;
 @group(0) @binding(8) var skyClampSampler: sampler;
+// The sky's own look table: where the sea and the hills end (farAir).
+@group(0) @binding(9) var skyViewTex: texture_2d<f32>;
+@group(0) @binding(10) var skyViewSampler: sampler;
 @group(1) @binding(0) var<uniform> b: B;
+${GROWN_WGSL}
 ${LIGHT}
 ${AIR}
 ${HANDOVER}
@@ -382,6 +484,8 @@ ${NOISE}
 ${FOG}
 ${SKY_AERIAL_WGSL}
 ${SURFACE_AIR_WGSL}
+${SKY_VIEW_SAMPLE_WGSL}
+${SKY_BASE_PHYS_WGSL}
 ${SCREEN}
 ${NIGHT_WALL}
 ${LOCKERS}
@@ -435,7 +539,7 @@ fn farVertex(vi: u32, w0: u32, w1: u32, w2: u32, w3: u32, w4: u32) -> Out {
   // A landmark's faces are a cell high and its grid's breadth across: from far they are under a pixel and fall
   // between pixels, and the sky shows through the tower. Each is grown about its middle to a pixel each way.
   var grow = vec2f(0.0);
-  if (b.whole == 1u) {
+  if (grownToPixel(b.whole)) {
     let mid = b.pos + b.c0 * ((x + lu * 0.5) * b.cell) + vec3f(0.0, (y0 + y1) * 0.5, 0.0) + b.c2 * ((z + lw * 0.5) * b.cell) - v.eye;
     let least = max(dot(mid, v.forward), 1.0) * v.pixel;
     let across = select(select(vec2f(lu * b.cell, y1 - y0), vec2f(lw * b.cell, y1 - y0), axis == 1u), vec2f(lu * b.cell, lw * b.cell), axis == 0u);
@@ -445,11 +549,22 @@ fn farVertex(vi: u32, w0: u32, w1: u32, w2: u32, w3: u32, w4: u32) -> Out {
   if (axis == 0u) { p = vec3f(x + cu * lu + grow.x / b.cell, y1, z + cv * lw + grow.y / b.cell); }
   else if (axis == 1u) { p = vec3f(x + side, mix(y0, y1, cv) + grow.y, z + cu * lw + grow.x / b.cell); }
   else { p = vec3f(x + cu * lu + grow.x / b.cell, mix(y0, y1, cv) + grow.y, z + side); }
-  let world = b.pos + b.c0 * (p.x * b.cell) + vec3f(0.0, p.y, 0.0) + b.c2 * (p.z * b.cell) - v.eye;
+  var world = b.pos + b.c0 * (p.x * b.cell) + vec3f(0.0, p.y, 0.0) + b.c2 * (p.z * b.cell) - v.eye;
+  if (b.whole == 2u && ((w3 >> 8u) & 255u) > ((w3 >> 16u) & 255u)) { world += crownBend(world + g.eye); }
   out.seen = world;
-  out.n = n;
+  var shadeN = n;
+  var shadeY = f32((w2 >> 13u) & 0xffffu);
+  if (b.whole == 5u && axis != 0u) {
+    let code = (w2 >> 13u) & 0x3ffu;
+    if (code != 0u) {
+      let ang = f32(code - 1u) * (6.283185307 / 1023.0);
+      shadeN = normalize(b.c0 * cos(ang) + b.c2 * sin(ang));
+    }
+    shadeY = 0.0;
+  }
+  out.n = shadeN;
   out.rgbStyle = w3;
-  out.shade = f32((w2 >> 13u) & 0xffffu);
+  out.shade = shadeY;
   out.high = p.y;
   out.id = w4;
   out.surveySkin = (w2 >> 29u) & 1u;
@@ -575,7 +690,8 @@ fn shadeFar(in: Out) -> vec4f {
   let blur = smoothstep(0.3, 0.8, max(ax, ay));
   // (Its glass as drawn sharp: a locker's light fills it, lockers.ts.)
   let sharp = pane;
-  pane = mix(mix(pane, st.size.z * st.size.w, blur), farPane(fx, fy, ax, ay, st.size.z, st.size.w), farDay()) * f32(style != 0u && style < 14u);
+  let isGroundOwn = b.whole == 6u;
+  pane = mix(mix(pane, st.size.z * st.size.w, blur), farPane(fx, fy, ax, ay, st.size.z, st.size.w), farDay()) * f32(!isGroundOwn && style != 0u && style < ${FAR_HALL}u);
   let dist = max(length(in.seen), 1.0);
   let rd = in.seen / dist;
   // The bake's shadows are for its own sun: used only while the sun stands there (v.shaded), else a face is lit by
@@ -583,21 +699,58 @@ fn shadeFar(in: Out) -> vec4f {
   let lit = select(1.0, step(in.shade, in.high + 0.5), v.shaded > 0.5);
   var n = in.n;
   // The Pyramid's surveyed skin is all steps, and is left white as it is.
-  if (in.surveySkin == 0u) {
+  if (in.surveySkin == 0u && !isGroundOwn) {
     // How many pixels across the face is on the screen: its breadth over the metres along it a pixel spans.
     let px = in.span.x * 0.1 / max(along1, 0.0001);
     let k = select(0.0, farSliver(in.n, in.seen, px), farWall(in.n, rgb, style));
     n = farWay(in.n, in.seen, k);
     // A sliver is too thin to hold a bay: the storeys' rows of glass run on across it.
-    if (style != 0u && style < 14u) { pane = mix(pane, farRows(fy, ay, st.size.w) * st.size.z, k); }
+    if (style != 0u && style < ${FAR_HALL}u) { pane = mix(pane, farRows(fy, ay, st.size.w) * st.size.z, k); }
     pane = max(pane, farBlankGlass(in.n, px, in.span.y, in.high * 0.1 / ${FAR_STOREY_M.toFixed(1)}, high1 / ${FAR_STOREY_M.toFixed(1)}, rgb, style));
+  }
+  var surface = rgb;
+  var surfaceRoughness = 0.9;
+  // Core-baked ground, streets, pavements, lawns, piers, and bridges (b.whole == 6u, #2838):
+  // match near-cell Style C asphalt, lawn/hillside grass, terrain-riser normals, and inland water.
+  if (isGroundOwn) {
+    surfaceRoughness = 0.88;
+    if (style == ${FAR_GROUND_ASPHALT}u || style == ${FAR_GROUND_ASPHALT_RISER}u) {
+      let wet = smoothstep(0.05, 0.6, clamp(g.weather.y, 0.0, 1.0));
+      let asphScale = mix(1.0, 0.66, shadeExtra.skyReflect.z) * mix(1.0, 0.72, wet);
+      surface = surface * asphScale * mix(vec3f(1.0), vec3f(0.90, 0.965, 1.045), shadeExtra.skyReflect.z);
+      surfaceRoughness = mix(0.855, 0.25, wet);
+      if (style == ${FAR_GROUND_ASPHALT_RISER}u) { n = vec3f(0.0, 1.0, 0.0); }
+    } else if (style == ${FAR_GROUND_GRASS}u) {
+      let atG = in.seen + g.eye;
+      let warmA = noise2(atG.xz * 0.006 + shadeExtra.patDeep4.zw);
+      let warmB = noise2(atG.xz * 0.023 + shadeExtra.patPuddle.xy);
+      let warmG = smoothstep(0.28, 0.78, warmA * 0.65 + warmB * 0.35);
+      let patchG = noise2(atG.xz * 0.023 + shadeExtra.patPuddle.xy + vec2f(7.3, 1.9)) - 0.5;
+      let coolHill = vec3f(0.105, 0.195, 0.046);
+      let warmOlive = vec3f(0.255, 0.300, 0.068);
+      var cleanGrass = mix(coolHill, warmOlive, clamp(warmG * 0.76 + patchG * 0.32 + 0.10, 0.0, 1.0)) * (0.94 + patchG * 0.12);
+      let farHillG = smoothstep(8000.0, 22000.0, dist);
+      let hillOliveG = mix(vec3f(0.042, 0.095, 0.022), vec3f(0.150, 0.215, 0.024), smoothstep(0.28, 0.74, warmA));
+      cleanGrass = mix(cleanGrass, hillOliveG, farHillG * 0.94);
+      surface = mix(surface, max(cleanGrass, vec3f(0.035, 0.072, 0.018)), shadeExtra.skyReflect.z);
+      surfaceRoughness = 0.95;
+      if (n.y < 0.88) {
+        let riserTilt = mix(0.84, 0.98, farHillG);
+        n = normalize(mix(n, vec3f(0.0, 1.0, 0.0), riserTilt * shadeExtra.skyReflect.z));
+      }
+    } else if (style == ${FAR_GROUND_RISER}u) {
+      n = vec3f(0.0, 1.0, 0.0);
+    }
+  }
+  if (b.whole == 2u && rgb.g > rgb.r) {
+    let clumps = farClumps(in.seen + g.eye, dist * g.pixel);
+    n = normalize(n + clumps.yzw * 0.9);
+    surface = rgb * (1.0 + 0.45 * clumps.x);
   }
   let direct = max(dot(n, v.sun), 0.0) * lit;
   // On the Pyramid the Ina fit includes the shade and exposure of one afternoon.
   // Elsewhere light the quartz and aluminium in the current sky. The beacon's
   // taper bounds the louvres, leaving the lift wings in quartz.
-  var surface = rgb;
-  var surfaceRoughness = 0.9;
   if (in.surveySkin != 0u) {
     surface = vec3f(0.82, 0.82, 0.80);
     let at = in.seen + g.eye;
@@ -614,11 +767,30 @@ fn shadeFar(in: Out) -> vec4f {
       }
     }
   }
-  let photoFit = select(1.0, v.light.z, in.surveySkin != 0u);
-  var paint = farPaint(mix(surface, rgb, photoFit), st.glass.rgb, pane, in.n.y, style);
-  var rough = mix(surfaceRoughness, 0.35, pane);
+  let isHouse = b.whole == 3u;
+  let isHeroCoated = b.whole == 5u;
+  let isHouseGlass = isHouse && (style == 15u || style == ${FAR_SPANDREL}u || style == ${FAR_HALL}u);
+  let isCoatedGlass = isHouseGlass || (isHeroCoated && style == 15u);
+  // A generated building's faces, tall or low, carry the colours its cells are drawn in: none of the photographed
+  // city's corrections are for them (its pale roofs come down to a third, its panes up to a mid blue-grey).
+  let generated = b.whole >= 3u;
+  let photoFit = select(select(1.0, v.light.z, in.surveySkin != 0u), 0.0, generated || b.whole == 2u);
+  let housePaint = mix(surface, st.glass.rgb, pane);
+  var paint = select(farPaint(mix(surface, rgb, photoFit), st.glass.rgb, pane, in.n.y, style, dist), housePaint, generated);
+  var rough = select(mix(select(surfaceRoughness, 0.95, b.whole == 2u && rgb.g > rgb.r), 0.35, pane), select(select(mix(0.85, 0.25, pane), 0.05, isCoatedGlass), surfaceRoughness, isGroundOwn), generated);
+  pastGi = select(0.0, 1.0, (generated || b.whole == 2u) && shadeExtra.moonshotInfo.z > 0.001);
   var col = shade(paint, n, rd, v.sun, direct, 1.0, rough, 0.0);
-  col += farFill(shade(paint, n, rd, v.sun, 0.0, 1.0, rough, 0.0), rgb, in.n.y, style);
+  pastGi = 0.0;
+  if (isGroundOwn && style == ${FAR_GROUND_WATER}u) {
+    let up = vec3f(0.0, 1.0, 0.0);
+    let reflected = skyBaseRaw(reflect(rd, up)) * g.skyGain.y;
+    let fresnel = 0.02 + 0.98 * pow(1.0 - max(dot(-rd, up), 0.0), 5.0);
+    let body = shade(paint, up, rd, v.sun, max(v.sun.y, 0.0) * lit, 1.0, 0.06, 0.0);
+    col = mix(body, reflected, fresnel * 0.76);
+  }
+  if (!generated) {
+    col += farFill(shade(paint, n, rd, v.sun, 0.0, 1.0, rough, 0.0), rgb, in.n.y, style, dist);
+  }
   // The light the faces' colours were fitted under (#423's light.json): the sky's and the ground's light fill times the
   // engine's, the whole gain times brighter. Drawn in the engine's own, the wedge's walls were a third darker than
   // the photograph, and its foreground (100 m on, through the park's lens) darker still. Only in the wedge, where the
@@ -630,7 +802,30 @@ fn shadeFar(in: Out) -> vec4f {
       col = mix(col, fitted, photoFit);
     }
   }
-  if (style == 15u) {
+  if (isCoatedGlass) {
+    // Generated building & coated landmark glass (#2580): match near march-shade/finish.ts (0.1 body + coatMirror/glassMirror reflection).
+    // Distant faces do not trace neighbouring towers, so dim downward/level reflections toward dark urban canyon shade
+    // while keeping upward reflections crisp sky-lit.
+    let hasCoat = (in.rgbStyle & 0xffffffu) != 0u;
+    let glassBase = select(vec3f(0.35, 0.55, 0.67), rgb, hasCoat);
+    let ownGlass = shade(glassBase, in.n, rd, v.sun, direct, 1.0, 0.05, 0.0) * 0.1;
+    let facing = 1.0 - clamp(dot(-rd, in.n), 0.0, 1.0);
+    let f2 = facing * facing;
+    let clearMirror = vec3f(0.75 * (0.08 + 0.92 * f2 * f2 * facing));
+    let refl = select(clearMirror, farCoatMirror(rd, in.n, rgb), hasCoat);
+    let reflDir = reflect(rd, in.n);
+    let canyon = mix(0.28, 0.90, smoothstep(-0.18, 0.22, reflDir.y)) * select(1.0, 0.72, style == ${FAR_SPANDREL}u);
+    // The sky as the near panes' own mirrors have it (march-trace/refl.ts reflSkyBasePhys: its gain, its whitening, and the
+    // brighter band of the horizon). High over the roofs round it a pane shows nothing but that.
+    let hDir = normalize(vec3f(reflDir.x, max(reflDir.y, 0.02), reflDir.z));
+    var reflSky = skyBaseRaw(hDir) * g.skyGain.y * mix(1.0, 2.5, farDay());
+    // (The near mirrors' sky is the physical one, a quarter paler still at the horizon than this one.)
+    let whiten = 1.0 - 0.73 * (1.0 - clamp(shadeExtra.skyReflect.x, 0.0, 1.0));
+    reflSky = mix(reflSky, vec3f(max(reflSky.r, max(reflSky.g, reflSky.b))), whiten);
+    let above = (in.seen.y + g.eye.y) * 0.1;
+    let openSky = select(smoothstep(60.0, 220.0, above), smoothstep(80.0, 200.0, above), isHeroCoated);
+    col = ownGlass + reflSky * mix(select(0.7, 0.8, isHeroCoated) * canyon, 0.90, openSky) * refl;
+  } else if (!isGroundOwn && style == 15u) {
     // A landmark's glass shows what is across from it, which from far is the sky a little darker.
     let facing = 1.0 - max(dot(-rd, in.n), 0.0);
     col = mix(col, skyBase(reflect(rd, in.n)) * 0.8, clamp(0.25 + 0.75 * (0.04 + 0.96 * pow(facing, 5.0)), 0.0, 1.0));
@@ -640,7 +835,7 @@ fn shadeFar(in: Out) -> vec4f {
   // Where its pane is under two pixels across, the pixel its bay falls in is lit whole: a point of light, not a smear.
   var locker = 0.0;
   let lockersShown = bitcast<f32>(lockers[0].z);
-  if (lockersShown > 0.0 && style != 0u && style < 14u && abs(in.n.y) < 0.5) {
+  if (lockersShown > 0.0 && !isGroundOwn && style != 0u && style < ${FAR_HALL}u && abs(in.n.y) < 0.5) {
     let found = lockerAt(in.id & 0xffffffu, in.way, i32(floor(fx)), i32(floor(fy)));
     if (found.x > 0u) {
       let glass = mix(sharp, 1.0, blur);
@@ -665,7 +860,7 @@ fn shadeFar(in: Out) -> vec4f {
     // landmark's glass is given a grid of windows here and then goes the one way every wall goes, below: where its
     // rule says a storey and a bay (heroes.rs night: a wall of glass from floor to floor) by those, under its own
     // lit part; where it says none, its glass is its windows already, each face of it a room's.
-    var lit = style != 0u && style < 14u;
+    var lit = !isGroundOwn && style != 0u && style < ${FAR_HALL}u;
     var wx = fx; var wy = fy; var bx = ax; var by = ay;
     var pw = st.size.z; var y0 = 0.26; var ph = st.size.w;
     var panes = pane;
@@ -673,22 +868,26 @@ fn shadeFar(in: Out) -> vec4f {
     // How much of the window screen its panes show: all of it, but a wall of glass from floor to floor is twice the
     // pane a wall with windows is, and showed the Matrix's rain two and a half times as strong as the towers round it.
     var shows = 1.0;
-    if (style == 15u && abs(in.n.y) < 0.5) {
-      var storey = 3.5;
+    if (!isGroundOwn && style == 15u && abs(in.n.y) < 0.5) {
+      var storey = select(3.5, 3.8, isHouse);
       var bay = 3.0;
       var up = in.high * 0.1;
       var under = 1e9;
-      pw = 1.0; y0 = 0.0; ph = 1.0;
-      for (var i = 0u; i < 8u; i++) {
-        let h = g.beacon[i];
-        if (h.more.w <= 0.0) { break; }
-        let q = (at - h.at.xyz) * 0.1;
-        if (length(q.xz) > h.more.w) { continue; }
-        up = q.y;
-        // (A tower of glass from floor to floor is let to firms that work late: two fifths of it are lit, where a building's share falls out a sixth to a half. Left to that chance, Salesforce Tower drew a fifth and stood dim among brighter towers.)
-        if (h.more.y > 0.0) { storey = h.more.y; bay = h.more.z; pw = 0.86; y0 = 0.2; ph = 0.62; least = 0.42; shows = 0.6; }
-        if (h.colour.a > 0.0) { under = h.span.x; }
-        break;
+      pw = select(1.0, 0.82, isHouse);
+      y0 = select(0.0, 0.16, isHouse);
+      ph = select(1.0, 0.68, isHouse);
+      if (!isHouse) {
+        for (var i = 0u; i < 8u; i++) {
+          let h = g.beacon[i];
+          if (h.more.w <= 0.0) { break; }
+          let q = (at - h.at.xyz) * 0.1;
+          if (length(q.xz) > h.more.w) { continue; }
+          up = q.y;
+          // (A tower of glass from floor to floor is let to firms that work late: two fifths of it are lit, where a building's share falls out a sixth to a half. Left to that chance, Salesforce Tower drew a fifth and stood dim among brighter towers.)
+          if (h.more.y > 0.0) { storey = h.more.y; bay = h.more.z; pw = 0.86; y0 = 0.2; ph = 0.62; least = 0.42; shows = 0.6; }
+          if (h.colour.a > 0.0) { under = h.span.x; }
+          break;
+        }
       }
       lit = up < under;
       wx = in.along / bay; wy = up / storey; bx = max(along1 / bay, 0.0001); by = max(high1 / storey, 0.0001);
@@ -698,8 +897,14 @@ fn shadeFar(in: Out) -> vec4f {
     // a time, which fade into the wall's own glow as they go under two pixels (march.ts NIGHT_WALL).
     if (lit) {
       let wall = nightWall(wx, wy, bx, by, pw, y0, ph, in.id + in.way * 7919u, least);
+      let coatedNight = isHouse || isHeroCoated;
+      let litDark = select(dark, g.weather.z, coatedNight);
+      if (coatedNight && style == 15u) {
+        col *= 1.0 - clamp(wall.a, 0.0, 1.0) * dark * 0.85;
+      }
       // (A pane some pixels across is a lit room and no lamp, march.ts PANE_LIGHT: from a pixel and a half wide to four.)
       let near = smoothstep(1.5, 4.0, pw / bx);
+      let paneGain = select(mix(mix(2.4, ${PANE_LIGHT}, near), 1.5, smoothstep(0.3, 0.8, bx)), mix(1.35, ${PANE_LIGHT}, near) * select(1.0, 0.68, isHeroCoated), coatedNight);
       let uv = in.pos.xy / g.res;
       if (portalOn) {
         // YouTube skyscraper portal: cut transparent glass holes inside g.portal so the live video behind the canvas
@@ -711,19 +916,23 @@ fn shadeFar(in: Out) -> vec4f {
           let glass = clamp(panes * farLift, 0.0, 1.0);
           let hole = glass * g.air.z * edgeX * edgeY * 0.94;
           outAlpha = min(outAlpha, 1.0 - hole);
-          col += wall.rgb * wall.a * dark * mix(mix(2.4, ${PANE_LIGHT}, near), 1.5, smoothstep(0.3, 0.8, bx)) * (1.0 - hole) * (1.0 - locker);
+          col += wall.rgb * wall.a * litDark * paneGain * (1.0 - hole) * (1.0 - locker);
         } else {
-          col += wall.rgb * wall.a * dark * mix(mix(2.4, ${PANE_LIGHT}, near), 1.5, smoothstep(0.3, 0.8, bx)) * (1.0 - g.air.z * 0.6) * (1.0 - locker);
+          col += wall.rgb * wall.a * litDark * paneGain * (1.0 - g.air.z * 0.6) * (1.0 - locker);
         }
       } else {
         // The window screen (march.ts SCREEN, eggs.ts): the panes show the picture where they are in the view, and their
         // own lamps as much as it leaves on.
         let pic = screenAt(uv);
-        col += wall.rgb * wall.a * dark * mix(mix(2.4, ${PANE_LIGHT}, near), 1.5, smoothstep(0.3, 0.8, bx)) * (1.0 - pic.a) * (1.0 - locker) + pic.rgb * panes * shows * 2.4;
+        col += wall.rgb * wall.a * litDark * paneGain * (1.0 - pic.a) * (1.0 - locker) + pic.rgb * panes * shows * 2.4;
       }
     }
-    // A tree's crown in a city at night is not black (march.ts LEAF_NIGHT).
-    if (b.whole == 2u) { col += leafNight(rgb, in.n, at, 1.0) * dark; }
+    if (isHouse && style == ${FAR_HALL}u && abs(in.n.y) < 0.5) {
+      // Street-floor hall glass (general.rs HALL_PANE): warm lit hall by night, matching windowGlow(251).
+      col = col * (1.0 - dark * 0.85) + vec3f(1.0, 0.74, 0.42) * 0.90 * g.weather.z * ${PANE_LIGHT} * 0.85;
+    }
+    // A tree's crown in a city at night is not black (march.ts LEAF_NIGHT, matching lit-primary.ts * 0.6 on leaf faces).
+    if (b.whole == 2u && rgb.g > rgb.r) { col += leafNight(paint, in.n, at, 1.0) * dark * 0.6; }
     // A landmark's own light (heroes.rs night, march.ts LANDMARK_LIGHT): its crown, its spire. Its lamps are the city's
     // too: what the windows show, the crown's screen shows, and its own light as much as that leaves on.
     let own = landmarkLight(at, wide);
@@ -748,7 +957,7 @@ fn shadeFar(in: Out) -> vec4f {
     col += landmarkLamp(at) * dark + spanLight(at, n, paint, 0.0) * clamp(g.weather.z * 1.25, 0.0, 1.0);
     // A landmark's lamp, in its own colour as its cells are (lit-primary.ts, a sign's), and brighter where it is smaller than
     // the pixel it is given: from across the bay it is a point of light and not a dab of paint.
-    if (style == ${FAR_LAMP}u) { col += max(rgb + (rgb - vec3f(dot(rgb, vec3f(0.333)))) * 5.0, vec3f(0.0)) * mix(3.2, 7.0, smoothstep(0.2, 0.8, wide)) * dark; }
+    if (!isGroundOwn && style == ${FAR_LAMP}u) { col += max(rgb + (rgb - vec3f(dot(rgb, vec3f(0.333)))) * 5.0, vec3f(0.0)) * mix(3.2, 7.0, smoothstep(0.2, 0.8, wide)) * dark; }
   }
   // The march's air, from the same function (march-shade-wgsl.ts surfaceAir): the height haze, blended with the sky's
   // aerial perspective table by day as the cells are (#1616). With the haze alone here the faces past 500 m were
@@ -859,10 +1068,10 @@ fn neonFar(in: Out) -> vec4f {
   let ax = max(fwidth(fx), 0.0001);
   let ay = max(fwidth(fy), 0.0001);
   var pane = within(fract(fx), 0.5 - st.size.z * 0.5, 0.5 + st.size.z * 0.5, ax) * within(fract(fy), 0.26, 0.26 + st.size.w, ay);
-  pane = mix(pane, st.size.z * st.size.w, smoothstep(0.3, 0.8, max(ax, ay))) * f32(style != 0u && style < 14u);
-  let paint = farPaint(rgb, st.glass.rgb, pane, in.n.y, style);
-  let rough = mix(0.9, 0.35, pane);
+  pane = mix(pane, st.size.z * st.size.w, smoothstep(0.3, 0.8, max(ax, ay))) * f32(b.whole != 6u && style != 0u && style < ${FAR_HALL}u);
   let dist = max(length(in.seen), 1.0);
+  let paint = select(farPaint(rgb, st.glass.rgb, pane, in.n.y, style, dist), rgb, b.whole >= 3u);
+  let rough = mix(0.9, 0.35, pane);
   let rd = in.seen / dist;
   var add = neonLight(in.seen + g.eye, in.n, rd, paint, rough) * dark;
   if (add.r + add.g + add.b <= 0.0) { return vec4f(0.0); }
@@ -895,7 +1104,7 @@ struct Keys { @location(0) key: vec4u, @location(1) at: vec4f }
   let ax = max(fwidth(fx), 0.0001);
   let ay = max(fwidth(fy), 0.0001);
   let pane = within(fract(fx), 0.5 - st.size.z * 0.5, 0.5 + st.size.z * 0.5, ax) * within(fract(fy), 0.26, 0.26 + st.size.w, ay);
-  let flags = select(0u, 1u, style != 0u && style < 14u && abs(in.n.y) < 0.5) | select(0u, 2u, pane > 0.5);
+  let flags = select(0u, 1u, b.whole != 6u && style != 0u && style < ${FAR_HALL}u && abs(in.n.y) < 0.5) | select(0u, 2u, pane > 0.5);
   return Keys(vec4u((in.id & 0xffffffu) | (in.way << 24u) | (flags << 28u), bitcast<u32>(i32(floor(fx))), bitcast<u32>(i32(floor(fy))), style), vec4f(in.seen, 1.0));
 }
 // Each pixel's building, and which way its face looks (1 up, 2 to 5 the walls): for measuring.
@@ -944,6 +1153,13 @@ struct HorizonOut {
                           dot(at, v.up) / v.tanHalf - v.jitter.y * d, NEAR, d), at, normal, point.y, 0u);
 }
 struct HorizonSample { colour: vec4f, depth: f32, seen: vec3f }
+// The air over the sea and the hills past the city's own faces: the air every other surface has (surfaceAir), and past
+// 16 km more and more of the sky they stand before, all of it at the edge of the world. The haze alone ended in a light
+// 1.6 times the sky's: a white band along the horizon by day and a blue one by night (#2580).
+fn farAir(col: vec3f, rd: vec3f, dist: f32, uv: vec2f) -> vec3f {
+  let edge = skyBasePhys(normalize(vec3f(rd.x, 0.0, rd.z))) * stormSky(0.0);
+  return mix(surfaceAir(col, edge, rd, dist, uv), edge, 1.0 - exp(-max(dist - 160000.0, 0.0) / 240000.0));
+}
 fn horizon(in: HorizonOut) -> HorizonSample {
   if (textureLoad(marched, vec2i(in.pos.xy), 0) > 0.0) { discard; }
   var seen = in.seen;
@@ -974,7 +1190,7 @@ fn horizon(in: HorizonOut) -> HorizonSample {
   }
   let dist = length(seen);
   if (depth <= 0.0 || depth > 1.0 || dist < 5000.0) { discard; }
-  var lit = air(colour, rd, dist);
+  var lit = farAir(colour, rd, dist, (in.pos.xy + shadeExtra.jitter.xy) / g.res);
   // The weather's fog, as over the far faces in shadeFar: the march drew before this, so its own cannot reach here.
   if (g.fog.x > 0.0) { lit = inFog(lit, rd, dist); }
   return HorizonSample(vec4f(lit, 1.0), depth, seen);
@@ -1031,7 +1247,7 @@ export interface Listing {
   /** Listed tiles completely inside the packed survey. Older packs carry no footprint. */
   ground?: string[]
 }
-type Rec = { path: string; bytes: number; sha256: string }
+type Rec = { path: string; bytes: number; sha256: string; /** How many faces it holds, once it has been here. */ faces?: number }
 
 /** A partial or legacy pack may draw faces over the cells without owning the surrounding ground. */
 export const grounded = (listing: Listing): Set<string> => new Set(listing.ground ?? [])
@@ -1112,7 +1328,7 @@ export function sortFarWants<T extends FarWantSortItem>(want: T[]): T[] {
 export const farBandReserve = (band: number, bytes: number): number => (band > 0 ? (bytes * 3) / 20 : bytes / 20)
 
 export interface EvictCandidate {
-  /** 0 = stale (unused > 120 frames), 1 = unseen finer, 2 = unseen coarse. */
+  /** 0 = stale (unused > 120 frames), 1 = finer that is out of view or past where the view's detail goes, 2 = unseen coarse. */
   tier: 0 | 1 | 2
   band: number
   dist: number
@@ -1184,6 +1400,11 @@ export function planVisibleFinerReclaim<
   }
   return dropped
 }
+
+/** What a section of a layer is to the shader (`B.whole`): 1 a landmark, 2 a tree's crown, 3 a generated tower, 4 a low
+ * generated building or a tower's backing, 5 a coated landmark, 6 core-baked ground/roads/bridges, 0 the photographed
+ * city. From 3 up it is painted as its cells are. */
+export const farWhole = (layer: string): number => layer === 'hero' ? 1 : layer === 'hero-coated' ? 5 : layer === 'ground-own' ? 6 : layer.includes('crown') ? 2 : layer === 'house' ? 3 : layer === 'house-far' ? 4 : 0
 
 /**
  * Pure admission & `whole` gate for `far.ts` (#255):
@@ -1278,7 +1499,7 @@ export function flattenBand(sections: readonly FarDrawSection[], L: number, firs
     const { s, slot } = sections[i]
     for (let a = 0; a < 3; a++) { f.box[i * 6 + a] = s.lo[a]; f.box[i * 6 + 3 + a] = s.hi[a]; f.axes[i * 6 + a] = s.c0[a]; f.axes[i * 6 + 3 + a] = s.c2[a] }
     f.slot[i] = slot
-    f.hero[i] = s.layer === 'hero' ? 1 : 0
+    f.hero[i] = s.layer === 'hero' || s.layer === 'hero-coated' ? 1 : 0
     f.runFrom[i] = r
     for (const run of s.runs) {
       f.way[r] = run.way; f.start[r] = first + run.start
@@ -1600,7 +1821,7 @@ export interface Far {
   /** Whether faces are tested one by one on the GPU before they are drawn, where the page can (far-cull.ts). Turned off, the same frame is drawn whole, for comparing. */
   culls: boolean
   /** What the last frame drew, and what is held. */
-  readonly stats: { faces: number; sections: number; tiles: number; held: number; heldBytes: number; fetched: number; fetchedBytes: number; coming: number; covered: number; failed: number; error: string; /** 'on' while the faces drawn are tested one by one on the GPU (far-cull.ts), or why the last frame's were not. */ cull: string }
+  readonly stats: { faces: number; sections: number; tiles: number; held: number; heldBytes: number; fetched: number; fetchedBytes: number; coming: number; covered: number; /** Tiles in view, wholly past the reach, that the march still draws as coarse cells though faces of theirs are here. */ cells: number; failed: number; error: string; /** 'on' while the faces drawn are tested one by one on the GPU (far-cull.ts), or why the last frame's were not. */ cull: string }
   /** Whether every band the view needs is here. */
   readonly whole: boolean
   /** Whether the first picture's share is here: at the landing, its cut of every tile in the view (each held, or asked and failed). */
@@ -1622,8 +1843,9 @@ export interface Far {
   destroy?(): void
   /**
    * The world changed in this box (finest cells, high corner exclusive): the far model leaves the box (a little wider)
-   * to the cells, which hold the change, however far off; the rest of its tiles it draws as before. Boxes near one
-   * another are one; past EDITS of them, the tiles a further box reaches are the cells' whole, as before #450's X tower
+   * to the cells, which hold the change, however far off; the rest of its tiles it draws as before. What is too small to
+   * see from there (a knocked sign) stays the far model's. Boxes near one another are one, and past EDITS of them the two
+   * that waste the least ground are; where that is more than a tile, the box's tiles are the cells' whole, as before #450's X tower
    * (a cell broken on the EXPLORE roof had taken the tower beside it out of the first view). `forget` (a reset) takes them back.
    */
   edited(box: readonly [number, number, number, number, number, number]): void
@@ -1674,7 +1896,7 @@ export async function far(
   opts?: { readonly bayHorizon?: boolean },
 ): Promise<Far> {
   const getMarch = typeof march === 'function' ? march : () => march
-  const stats = { faces: 0, sections: 0, tiles: 0, held: 0, heldBytes: 0, fetched: 0, fetchedBytes: 0, coming: 0, covered: 0, failed: 0, error: '', cull: 'off' }
+  const stats = { faces: 0, sections: 0, tiles: 0, held: 0, heldBytes: 0, fetched: 0, fetchedBytes: 0, coming: 0, covered: 0, cells: 0, failed: 0, error: '', cull: 'off' }
   const none: Far = { listing: null, draw() {}, drawIds() {}, drawKeys: async () => {}, lockers() {}, lockerHeader() {}, reach: 0, cutAlone: false, near: 0, detail: 1, culls: false, stats, whole: true, ready: true, shown() {}, left() {}, depth: null, portalMask: null, held: () => [], releaseHeld() {}, releaseScreenTargets() {}, destroy() {}, edited() {}, forget() {}, keep() {}, handover: () => Infinity, covers: () => false, onFallback: null, warmSecondary() {} }
   const reachAsked = bounded(query.get('farreach'), 500, 0, 20_000)
   if (!base || reachAsked <= 0) return none
@@ -1694,7 +1916,7 @@ export async function far(
   const vertexBuffers: GPUVertexBufferLayout[] = [{ arrayStride: 20, stepMode: 'instance', attributes: [0, 1, 2, 3, 4].map((n) => ({ shaderLocation: n, offset: n * 4, format: 'uint32' as const })) }]
   const F = GPUShaderStage.FRAGMENT, VF = GPUShaderStage.VERTEX | F
   const VEL_FORMAT: GPUTextureFormat = 'rg16float'
-  const viewLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: VF, buffer: {} }, { binding: 1, visibility: VF, buffer: {} }, { binding: 2, visibility: F, buffer: {} }, { binding: 3, visibility: F, texture: { sampleType: 'depth' } }, { binding: 4, visibility: F, texture: {} }, { binding: 5, visibility: F, buffer: { type: 'read-only-storage' } }, { binding: 6, visibility: F, buffer: {} }, { binding: 7, visibility: F, texture: { viewDimension: '3d' } }, { binding: 8, visibility: F, sampler: {} }] })
+  const viewLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: VF, buffer: {} }, { binding: 1, visibility: VF, buffer: {} }, { binding: 2, visibility: F, buffer: {} }, { binding: 3, visibility: F, texture: { sampleType: 'depth' } }, { binding: 4, visibility: F, texture: {} }, { binding: 5, visibility: F, buffer: { type: 'read-only-storage' } }, { binding: 6, visibility: F, buffer: {} }, { binding: 7, visibility: F, texture: { viewDimension: '3d' } }, { binding: 8, visibility: F, sampler: {} }, { binding: 9, visibility: F, texture: {} }, { binding: 10, visibility: F, sampler: {} }] })
   const blockLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: VF, buffer: { hasDynamicOffset: true, minBindingSize: 64 } }] })
   const layout = device.createPipelineLayout({ bindGroupLayouts: [viewLayout, blockLayout] })
   const seedLayout = device.createPipelineLayout({ bindGroupLayouts: [viewLayout] })
@@ -1823,7 +2045,7 @@ export async function far(
   let keyed: Promise<GPURenderPipeline> | null = null
   const mergeBinds = new WeakMap<GPUTextureView, GPUBindGroup>()
   const horizonMesh = useBayHorizon ? (() => {
-    const { verts, indices, indexCount } = bayHorizonMesh()
+    const { verts, indices, indexCount } = bayHorizonMesh(grounded(listing))
     const upload = (data: Float32Array<ArrayBuffer> | Uint16Array<ArrayBuffer>, usage: GPUBufferUsageFlags) => {
       const buffer = device.createBuffer({ size: data.byteLength, usage, mappedAtCreation: true })
       new Uint8Array(buffer.getMappedRange()).set(new Uint8Array(data.buffer))
@@ -1838,6 +2060,7 @@ export async function far(
   const fallbackMotion = device.createBuffer({ label: 'far motion fallback', size: SHADE_EXTRA_BYTES, usage: GPUBufferUsage.UNIFORM })
   const aerialSampler = device.createSampler({ label: 'far aerial', magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge', addressModeW: 'clamp-to-edge' })
   let boundAerial: GPUTextureView | null = null
+  let boundLook: GPUTextureView | null = null
   // The lockers' table (lockers.ts): empty (mask 0) until the eggs lay theirs in it.
   const lockerTable = device.createBuffer({ label: 'lockers', size: (SLOTS + 1) * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
   let styled = false
@@ -2058,11 +2281,11 @@ export async function far(
           if (head.sun && !sunBaked) sunBaked = head.sun.vector
           mark(FAR_UPLOAD)
           const bornSec = !first && band < C ? Math.max(0.01, (performance.now() - startPerf) * 0.001) : 0
-          const sections = (band < C && !t.own ? withoutOwn(head.sections, faces, ourIds) : head.sections).map((s) => {
+          const sections = (band < C && !t.own ? withoutOwn(head.sections, faces, ourIds, ours) : head.sections).map((s) => {
             secF32[0] = s.pos[0] - anchor[0]; secF32[1] = s.pos[1] - anchor[1]; secF32[2] = s.pos[2] - anchor[2]; secF32[3] = s.cell
             secU32[4] = 0
             secF32[5] = s.uw?.[0] ?? 0; secF32[6] = s.uw?.[1] ?? 0
-            secU32[7] = s.layer === 'hero' ? 1 : s.layer.includes('crown') ? 2 : 0
+            secU32[7] = farWhole(s.layer)
             secF32[8] = s.c0[0]; secF32[9] = s.c0[1]; secF32[10] = s.c0[2]; secF32[11] = bornSec
             secF32[12] = s.c2[0]; secF32[13] = s.c2[1]; secF32[14] = s.c2[2]; secF32[15] = 0
             const hasBounds = Number.isFinite(s.lo?.[0]) && Number.isFinite(s.lo?.[1]) && Number.isFinite(s.lo?.[2])
@@ -2086,6 +2309,9 @@ export async function far(
             for (let a = 0; a < 3; a++) { t.lo[a] = Math.min(t.lo[a], s.lo[a]); t.hi[a] = Math.max(t.hi[a], s.hi[a]) }
             return { s, slot, mid: [0, 1, 2].map((a) => (s.lo[a] + s.hi[a]) / 2) }
           })
+          const rec = t.recs[band]
+          if (rec) rec.faces = faces.byteLength / 20
+          if (rec && band > 0 && band < C) { openedFaces += rec.faces!; openedBytes += rec.bytes }
           t.held[band] = { band, buffer, bytes: faces.byteLength, sections, used: frame, seenAt: performance.now(), born: bornSec, first: run?.first ?? 0, letGo }
           stats.fetched++
           t.fails[band] = 0
@@ -2124,6 +2350,11 @@ export async function far(
   const { planes, setPlanes, inView, coverage } = farVisibility()
   const needBuf: boolean[] = new Array(C).fill(false)
   const fetchBuf: boolean[] = new Array(C + 1).fill(false)
+  /** How far out the view's detail goes, by what the last frame's tiles in view asked for (`detailWithin`), and what they asked. */
+  let detailOut = Infinity, detailN = 0
+  const detailAway = new Float64Array(tiles.length), detailFaces = new Float64Array(tiles.length)
+  /** Faces a byte of a packed detail object has come to so far (an object not yet seen is reckoned a little over it); before any has come, as many as are kept free for one (`farBandReserve`). */
+  let openedFaces = 0, openedBytes = 0
   const uBuf = new Float32Array(44)
   const boxBuf = new Float32Array(EDITS * 8)
   const prevCover = new Uint32Array(128)
@@ -2168,8 +2399,9 @@ export async function far(
     setStreamHint(next) { hint = next },
     setTurnBurst(active: boolean) { turnBurstPaused = active },
     edited(box) { self.applyEdit!(excludeFar(edits, EDITS, size, box)) },
-    applyEdit({ index, box, tiles }) {
+    applyEdit({ index, box, also, tiles }) {
       if (box) edits[index] = box
+      if (also) edits[also.index] = also.box
       if (tiles) for (const [x, z] of tiles) {
         const k = `${x}_${z}`, fresh = !changed.has(k)
         changed.add(k)
@@ -2337,7 +2569,7 @@ export async function far(
     const want: (FarWantSortItem & { t: Tile; bytes: number })[] = []
     cover.fill(0)
     let short = false
-    let held = 0, heldBytes = 0, comingFaces = 0
+    let held = 0, heldBytes = 0, comingFaces = 0, toCells = 0, baseFaces = 0
     let seenMissingBase = false, nearMissingBase = false, minMissingFarBase = Infinity, seenComing = false, minMissingFiner = Infinity
     /** Whether a tile draws the landing's cut, which holds no face nearer than the reach it was cut for. */
     let onCut = false
@@ -2361,6 +2593,7 @@ export async function far(
       const d = away(ex, ey, ez, t.lo, t.hi)
       const seen = d < furthCells && inView(ex, ey, ez, t.lo, t.hi) ? coverage(view, aspect, t.lo, t.hi) : 0
       // Unseen tiles are asked for by their distance from the nearer of the eye and where it is heading (#651), so a fast car prefetches ahead.
+      let without = false
       let dPre = seen || hint ? d : prefetchAway(d, ex, ey, ez, leadX, leadZ, t.lo, t.hi)
       if (hint && d < 8000) {
         const a = hint.segments
@@ -2377,17 +2610,26 @@ export async function far(
         needBuf[0] = true
         const dx = Math.max(Math.abs(ex - t.lo[0]), Math.abs(ex - t.hi[0]))
         const dz = Math.max(Math.abs(ez - t.lo[2]), Math.abs(ez - t.hi[2]))
+        let asked = 0
         for (let k = 1; k < C; k++) {
-          needBuf[k] = wantsFarDetail(k, isPhone, self.fineDetail ?? self.detail < 1, seen > 0,
+          const wants = wantsFarDetail(k, isPhone, self.fineDetail ?? self.detail < 1, seen > 0,
             d, dx * dx + dz * dz, reach, self.detail, bands[k - 1] * focal)
-            && (t.held[k] !== null || pace.allowed(k, k === 1 ? detailKeys[ti] : t.key, nowPerf, driving))
+          const h = t.held[k], rec = t.recs[k]
+          if (wants && rec) {
+            asked += rec.faces ?? (openedBytes ? 1.15 * rec.bytes * openedFaces / openedBytes : farBandReserve(k, rec.bytes))
+            // Past where the view's detail goes: not asked for, and the tile is the cells' unless it is here still.
+            if (d >= detailOut && (h === null || h === 'coming')) without = true
+          }
+          needBuf[k] = wants && d < detailOut && (h !== null || pace.allowed(k, k === 1 ? detailKeys[ti] : t.key, nowPerf, driving))
         }
+        if (asked > 0) { detailAway[detailN] = d; detailFaces[detailN++] = asked }
       }
       let all = true, baseAll = true, tileComing = false, tileMinFiner = Infinity, bandHeld = false, anyHeld = false
       for (let k = 0; k < C; k++) {
         const h = t.held[k]
         if (h === 'coming') comingFaces += farBandReserve(k, t.recs[k]?.bytes ?? 0)
         if (h && h !== 'coming') anyHeld = true
+        if (k === 0 && seen > 0 && needBuf[0]) baseFaces += (t.recs[0]?.bytes ?? 0) / 20
         if (!t.listed[k]) continue
         if (needBuf[k]) {
           if (h === 'coming') { all = false; tileComing = true; if (k === 0) baseAll = false }
@@ -2408,6 +2650,7 @@ export async function far(
           }
         }
       }
+      if (without) all = false
       t.full = all
       // The landing's cut is let go once every band the tile needs is here and the view is not the cut's own, or the eye has left the landing.
       const cut = t.held[C]
@@ -2458,8 +2701,11 @@ export async function far(
       if (replaces && d < furthCells && !changed.has(t.key) && owned.has(t.key)) {
         const bx = t.x - mapX, bz = t.z - mapZ
         if (bx >= 0 && bx < 64 && bz >= 0 && bz < 64) { const bit = bz * 64 + bx; cover[bit >> 5] |= 1 << (bit & 31) }
-      }
+      } else if (seen > 0 && d >= reach && bandHeld && owned.has(t.key) && !changed.has(t.key)) toCells++
     }
+    stats.cells = toCells
+    detailOut = detailWithin(detailAway, detailFaces, detailN, BUDGET - baseFaces)
+    detailN = 0
     // Ready once every object of the cut the first picture asks is held, or was asked and failed (a load error is said, not waited on).
     ready = !first || !short
     stats.held = held; stats.heldBytes = heldBytes
@@ -2515,7 +2761,8 @@ export async function far(
           // On phones, never evict a recently-seen nearby band-0 tile just to admit a transient finer band:
           // turning slightly would re-fetch dozens of band-0 tiles across 4-7 MB packs in a thrash loop (#544).
           if (isPhone && k === 0 && nowPerf - h.seenAt < phoneBaseStaleMs && t.lastD <= phoneBaseFarCells) continue
-          const tier: 0 | 1 | 2 | null = h.used < frame - 120 ? 0 : t.lastSeen <= 0 ? (k > 0 ? 1 : 2) : null
+          // (Detail past where the view's goes is given up for nearer detail at once.)
+          const tier: 0 | 1 | 2 | null = h.used < frame - 120 ? 0 : k > 0 && (t.lastSeen <= 0 || h.used < frame) ? 1 : t.lastSeen <= 0 ? 2 : null
           if (tier === null) continue
           evictable.push({ t, h, k, tier, band: k, dist: t.lastD, used: h.used, faces: h.bytes / 20 })
         }
@@ -2659,12 +2906,12 @@ export async function far(
     }
 
     // The sky's aerial table is attached after boot (and swapped with the preset): a bind group made with the old one is dropped.
-    const aerial = activeMarch.aerialView
-    if (aerial !== boundAerial) { viewBinds = new WeakMap(); boundAerial = aerial }
+    const aerial = activeMarch.aerialView, look = activeMarch.skyView
+    if (aerial !== boundAerial || look !== boundLook) { viewBinds = new WeakMap(); boundAerial = aerial; boundLook = look }
     let bind = viewBinds.get(depth)
     if (!bind) {
       const motionBuf = (activeMarch as { shadeExtra?: GPUBuffer }).shadeExtra ?? fallbackMotion
-      bind = device.createBindGroup({ layout: viewLayout, entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: { buffer: activeMarch.globals } }, { binding: 2, resource: { buffer: windows } }, { binding: 3, resource: depth }, { binding: 4, resource: activeMarch.screen.view }, { binding: 5, resource: { buffer: lockerTable } }, { binding: 6, resource: { buffer: motionBuf } }, { binding: 7, resource: aerial }, { binding: 8, resource: aerialSampler }] })
+      bind = device.createBindGroup({ layout: viewLayout, entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: { buffer: activeMarch.globals } }, { binding: 2, resource: { buffer: windows } }, { binding: 3, resource: depth }, { binding: 4, resource: activeMarch.screen.view }, { binding: 5, resource: { buffer: lockerTable } }, { binding: 6, resource: { buffer: motionBuf } }, { binding: 7, resource: aerial }, { binding: 8, resource: aerialSampler }, { binding: 9, resource: look }, { binding: 10, resource: activeMarch.skyViewSampler }] })
       viewBinds.set(depth, bind)
     }
     let neonCount = 0
@@ -2790,6 +3037,8 @@ export async function far(
         { binding: 6, resource: { buffer: motionBuf } },
         { binding: 7, resource: activeMarch.aerialView },
         { binding: 8, resource: aerialSampler },
+        { binding: 9, resource: activeMarch.skyView },
+        { binding: 10, resource: activeMarch.skyViewSampler },
       ],
     })
     const tmpBlockBuf = device.createBuffer({ label: 'warmup-far-block', size: 64, usage: GPUBufferUsage.UNIFORM })

@@ -1612,6 +1612,38 @@ fn direct_maker_matches_tree_handoff() {
     }
 }
 
+/// A house's quarter cells are kept in blocks of 64 for the maker (`quarter_compact`), in blocks of 512 elsewhere. The
+/// packet a page is sent must not tell which: a writer that knew only the second sent every moulding, sash and shelf of
+/// the city as a whole 10 cm cell.
+#[test]
+fn a_houses_quarter_cells_are_in_the_packet_however_they_are_kept() {
+    let key = Key { x: 0, y: 0, z: 0, level: 0 };
+    let blocks: Vec<(u32, [Kind; 64])> = (0..40).map(|n: u32| {
+        let q = std::array::from_fn(|i| match n % 3 {
+            0 => if i % 16 < 4 { 0x5503 } else { 0 },
+            1 => if i < 32 { 0x5503 } else { 0x2208 },
+            _ => if (i as u32 + n).is_multiple_of(5) { 0 } else { 0x1107 },
+        });
+        (at(3 + n as usize, 9, 20) as u32, q)
+    }).collect();
+    let packet = |compact| {
+        let mut s = crate::scratch::Scratch::new();
+        (s.finer, s.quarter_compact) = (true, compact);
+        s.start(0, 0, 0, 0);
+        assert!(s.sector_quarter_blocks(&blocks));
+        let mut out = vec![];
+        direct::encode(key, &s.cells, Some(&s), &mut out).unwrap();
+        (out, s)
+    };
+    let ((kept, whole), (compact, small)) = (packet(false), packet(true));
+    assert!(kept == compact, "{} words of large blocks, {} of small ones", kept.len(), compact.len());
+    let mut bare = vec![];
+    direct::encode(key, &small.cells, None, &mut bare).unwrap();
+    assert!(compact.len() > bare.len() + 40 * 3, "{} words with quarter cells, {} without", compact.len(), bare.len());
+    let (a, b) = (image_of(&whole), image_of(&small));
+    assert_eq!((0..4096).find(|&id| a[id] != b[id]), None, "a brick as an edit reads it");
+}
+
 #[test]
 fn direct_maker_rejects_bad_levels_before_generation_and_never_stages_a_tree() {
     for (x, level, fine) in [(0, 16, 0), (0, 1, 32), (i32::MIN, 0, 0)] {

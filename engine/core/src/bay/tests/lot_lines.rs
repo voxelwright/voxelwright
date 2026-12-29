@@ -34,7 +34,7 @@ fn survey(origin: i32) -> Pack {
 /// As the survey has the flats behind the corner of Clay and Powell: 1.4 m over the pavement of both streets.
 #[test]
 fn a_neighbour_goes_back_to_the_line_of_a_lot_beside_it() {
-    let lines = crate::houses::Site::level([5_199_718, 6_689_868], -164_950, 0).lot_lines();
+    let lines = crate::houses::Site::level([5_199_718, 6_689_868], -164_950, 0).four_lines();
     assert_eq!(lines.map(|l| l.street), [true, true, false, false]);
     let (front, side) = (lines[0], lines[1]);
     let place = |a: f32, o: f32| [0, 1].map(|i| (front.from[i] + front.way[i] * a + side.way[i] * o).round() as i32);
@@ -79,7 +79,7 @@ fn a_shop_keeps_its_front_when_the_lots_beside_it_change() {
         site.lot_lines()
     };
     let (left, right) = (lot(-180), lot(200));
-    for lots in [[left, right], [right, left]] {
+    for lots in [[left.clone(), right.clone()], [right, left]] {
         for ground_floor in [0, 1, 2] {
             let verts = vec![[-8, -12, STREET], [208, -12, 0], [208, 150, 0], [-8, 150, 4]];
             let b = Building {
@@ -100,7 +100,7 @@ fn a_shop_keeps_its_front_when_the_lots_beside_it_change() {
 
 #[test]
 fn a_shop_on_one_street_does_not_pin_the_garage_on_the_other() {
-    let [front, side, ..] = crate::houses::Site::level([0, 0], 0, 0).lot_lines();
+    let [front, side, ..] = crate::houses::Site::level([0, 0], 0, 0).four_lines();
     let garage = STREET | (4 << 24);
     for lines in [[front, side], [side, front]] {
         let mut ring = [[-12, -10, STREET], [140, -10, 0], [140, 150, 0], [-12, 150, garage | 4]];
@@ -118,7 +118,7 @@ fn a_shop_on_one_street_does_not_pin_the_garage_on_the_other() {
 fn an_attached_front_keeps_its_bay_beyond_the_lot() {
     let mut site = crate::houses::Site::level([0, 0], 0, 0);
     site.streets = 1;
-    let [street, side, ..] = site.lot_lines();
+    let [street, side, ..] = site.four_lines();
     for lines in [[street, side], [side, street]] {
         let mut ring = [
             [7, 0, STREET], [-30, 0, STREET], [-30, -9, STREET], [-65, -9, STREET],
@@ -138,7 +138,7 @@ fn an_attached_front_keeps_its_bay_beyond_the_lot() {
 
 #[test]
 fn a_bay_does_not_pin_a_wall_alongside_the_lot() {
-    let [street, ..] = crate::houses::Site::level([0, 0], 0, 0).lot_lines();
+    let [street, ..] = crate::houses::Site::level([0, 0], 0, 0).four_lines();
     let mut ring = [
         [-70, 0, 0], [-70, -8, STREET], [-40, -8, 0], [-40, 0, STREET],
         [-10, 0, 0], [-10, -12, STREET], [90, -12, 0], [90, -60, 0], [-100, -60, 4],
@@ -176,7 +176,7 @@ fn rounding_at_either_end_of_a_corner_lot_does_not_flatten_the_bay() {
 /// A rear corner can be in the fitting strip of the side without being alongside it.
 #[test]
 fn a_side_does_not_cut_the_diagonally_opposite_corner() {
-    let [_, side, ..] = crate::houses::Site::level([0, 0], 0, 0).lot_lines();
+    let [_, side, ..] = crate::houses::Site::level([0, 0], 0, 0).four_lines();
     let end = side.long as i32;
     let mut ring = [[15, end + 10, 0], [90, end + 10, 0], [90, end + 110, 0], [15, end + 110, 4]];
     let was = ring;
@@ -190,7 +190,7 @@ fn a_side_does_not_cut_the_diagonally_opposite_corner() {
 fn a_staggered_front_keeps_its_returns_and_joins_at_the_side() {
     let mut site = crate::houses::Site::level([0, 0], 0, 0);
     site.streets = 1;
-    let [front, side, ..] = site.lot_lines();
+    let [front, side, ..] = site.four_lines();
     for lines in [[front, side], [side, front]] {
         let mut ring = [
             [0, -10, STREET], [-15, -10, STREET], [-24, -22, STREET], [-48, -22, STREET],
@@ -207,7 +207,7 @@ fn a_staggered_front_keeps_its_returns_and_joins_at_the_side() {
 
 #[test]
 fn a_wall_across_the_street_does_not_expand_into_the_walk() {
-    let [front, ..] = crate::houses::Site::level([0, 0], 0, 0).lot_lines();
+    let [front, ..] = crate::houses::Site::level([0, 0], 0, 0).four_lines();
     for gap in [9, 12] {
         let mut ring = [[5, -gap, STREET], [160, -gap, 0], [160, -100, 0], [5, -100, 4]];
         let was = ring;
@@ -218,7 +218,7 @@ fn a_wall_across_the_street_does_not_expand_into_the_walk() {
 
 #[test]
 fn a_straight_neighbouring_front_still_clears_the_pavement() {
-    let [front, ..] = crate::houses::Site::level([0, 0], 0, 0).lot_lines();
+    let [front, ..] = crate::houses::Site::level([0, 0], 0, 0).four_lines();
     let mut ring = [[-6, -12, STREET], [-95, -10, 0], [-95, 140, 0], [-6, 140, 4]];
     assert!(draw_back(&mut ring, &front, None));
     assert_eq!((ring[0][1], ring[1][1]), (0, 0));
@@ -228,7 +228,7 @@ fn a_straight_neighbouring_front_still_clears_the_pavement() {
 fn splayed_bays_survive_a_lap_and_a_shift_across_the_pull_limit() {
     let mut site = crate::houses::Site::level([0, 0], 0, 0);
     site.streets = 1;
-    let [front, side, ..] = site.lot_lines();
+    let [front, side, ..] = site.four_lines();
     for lap in [0, 2, 5] {
         for (base, tip, run) in [(-10, -21, 14), (-10, -19, 9), (3, -6, 9)] {
             for lines in [[front, side], [side, front]] {
@@ -254,7 +254,7 @@ fn splayed_bays_survive_a_lap_and_a_shift_across_the_pull_limit() {
 fn an_exposed_bay_corner_does_not_expand_onto_the_sidewalk() {
     let mut site = crate::houses::Site::level([0, 0], 0, 0);
     site.streets = 1;
-    let [_, side, ..] = site.lot_lines();
+    let [_, side, ..] = site.four_lines();
     for back in [false, true] {
         let z = |d| if back { side.long as i32 - d } else { d };
         for reverse in [false, true] {
@@ -282,7 +282,7 @@ fn an_exposed_bay_corner_does_not_expand_onto_the_sidewalk() {
 fn both_corners_of_a_square_bay_stay_on_its_return() {
     let mut site = crate::houses::Site::level([0, 0], 0, 0);
     site.streets = 1;
-    let [_, side, ..] = site.lot_lines();
+    let [_, side, ..] = site.four_lines();
     for back in [false, true] {
         let z = |d| if back { side.long as i32 - d } else { d };
         for reverse in [false, true] {
@@ -312,7 +312,7 @@ fn a_distant_street_does_not_reopen_a_shared_wall() {
     neighbour.streets = 1;
     let street = crate::houses::Site::level([0, 0], 0, 0).lot_lines();
     let lot = neighbour.lot_lines();
-    for lots in [[lot, street], [street, lot]] {
+    for lots in [[lot.clone(), street.clone()], [street, lot]] {
         for z in [-11, -6] {
             let mut pack = survey(0);
             pack.verts = vec![
@@ -342,7 +342,7 @@ fn a_distant_street_does_not_reopen_a_shared_wall() {
 fn the_party_wall_meets_the_lot_without_stretching_the_street_return() {
     let mut site = crate::houses::Site::level([0, 0], 0, 0);
     site.streets = 1;
-    let [_, side, ..] = site.lot_lines();
+    let [_, side, ..] = site.four_lines();
     for reverse in [false, true] {
         let mut ring = [[-60, 17, STREET], [-9, 17, 0], [-9, 17, 0], [-8, 144, 0], [-60, 144, 0]];
         let mut want = ring;
@@ -532,4 +532,44 @@ fn a_sloping_street_return_keeps_its_length_and_bounds_through_undo() {
         assert_eq!(pack.verts, was);
         assert_eq!(pack.edge_len, lengths);
     }
+}
+
+/// From afar the city is heights a cell wide and no outlines. The cells a whole building's walls ran through kept the height
+/// and the paint of the one before it: red posts at the corners of a new tower (#2580).
+#[test]
+fn no_post_of_the_old_building_is_left_from_afar() {
+    let (step, tw) = (20, 40);
+    let n = (tw * tw) as usize;
+    let mut p = Pack {
+        gstep: step, gw: tw + 1, ground: vec![100; ((tw + 1) * (tw + 1)) as usize], tstep: step, tw,
+        top: vec![NONE; n], class: vec![PAVEMENT; n], tint: vec![3; n], walls: vec![0; n], ..Pack::default()
+    };
+    // The old one, over the lot by part of a cell all round, and a lower neighbour against its right side.
+    let (old, beside) = (kind(BRICK, 61) as u16, kind(PLASTER, 40) as u16);
+    for j in 9..26 {
+        for (across, top, wall) in [(9..26, 900, old), (26..32, 300, beside)] {
+            for k in across {
+                let i = (j * tw + k) as usize;
+                (p.top[i], p.class[i], p.walls[i]) = (top, YARD | BUILT, wall);
+            }
+        }
+    }
+    let before = (p.top.clone(), p.class.clone(), p.tint.clone(), p.walls.clone());
+    // Its lot: 195 to 505 cells each way, so the middles of the cells at its edges are outside.
+    let mut site = crate::houses::Site::level([1950, 1950], 0, 100);
+    (site.width, site.depth) = (1240, 1240);
+    let lots = [site.lot_lines()];
+    p.apply_lots(&lots);
+    for j in 0..tw {
+        for k in 0..tw {
+            let i = (j * tw + k) as usize;
+            let depth = crate::houses::record::lot_depth(&lots[0], [(k * step + step / 2) as f32, (j * step + step / 2) as f32]);
+            if depth < 0.0 {
+                assert!(p.top[i] < 900 && (p.class[i] & BUILT == 0 || p.walls[i] == beside), "a post of the old one at {k}, {j}");
+            }
+        }
+    }
+    assert_eq!((p.top[(15 * tw + 27) as usize], p.walls[(15 * tw + 27) as usize]), (300, beside), "the neighbour stays");
+    p.undo_lots();
+    assert_eq!((p.top, p.class, p.tint, p.walls), before);
 }

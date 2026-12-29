@@ -38,11 +38,20 @@ fn walk(h: &House, cells: &Cells, door: i32, floor: i32, bounds: [i32; 2], stair
     }).collect()
 }
 
+/// The names over the doors on the front, in order from the left. (A corner shop has its name on the side street too.)
+fn on_front(h: &House) -> Vec<&crate::fittings::Fitting> {
+    h.fittings.iter().filter(|f| f.sort == Sort::Fascia && f.turn == 4).collect()
+}
+
+fn sells(name: Option<&str>, trade: HouseTrade) -> bool {
+    name.is_some_and(|name| (0..16).any(|i| dress::name_for(trade, i) == name))
+}
+
 #[test]
 fn shops_follow_their_own_doors() {
     let site = lot(Grocery);
-    // Pinned on the unmodified builder. Explicit shops use the actual jamb centre for grade and furniture.
-    assert_eq!(deep_house_fingerprint(&make(&site)), 0x1176_e89a_3711_43b9);
+    // (Told again for the joinery, cloths, side shops and bricks of #2580, and for the heads of its walls in cells of 20 cm and up, #2840.) Explicit shops use the actual jamb centre for grade and furniture.
+    assert_eq!(deep_house_fingerprint(&make(&site)), 0xd241_461c_f534_66c2);
     for streets in [1, 0b011, 0b101] {
         let mut site = site.clone();
         site.streets = streets;
@@ -57,7 +66,7 @@ fn check_shops(site: &Site) {
     for uses in [[Cafe, Grocery], [Grocery, Cafe]] {
         let h = House::brick_with_shops(site, uses).unwrap();
         let cells = Cells::of(&h, site);
-        let boards: Vec<_> = h.fittings.iter().filter(|f| f.sort == Sort::Fascia).collect();
+        let boards = on_front(&h);
         assert_eq!(boards.len(), 2);
         for (i, trade) in uses.into_iter().enumerate() {
             // Independent of the planner. The 80-wide stair and its two 5-wide walls occupy [211,301).
@@ -76,8 +85,8 @@ fn check_shops(site: &Site) {
             assert_eq!(material(h.kind_at(at(door, 18), y(-2), 0.1)), CONCRETE);
             let idx = if mirrored { 1 - i } else { i };
             let board = boards[idx];
-            let expected = if is_cafe { ["CAFE", "COFFEE"] } else { ["DRY GOODS", "MERCHANT"] };
-            assert_eq!(board.text.as_deref(), Some(expected[idx]));
+            assert!(sells(board.text.as_deref(), trade), "{trade:?} is called {:?}", board.text);
+            assert_ne!(boards[0].text, boards[1].text);
             let [a, top, o] = board.at;
             assert_eq!(a, [109.0, 402.0][i] + f32::from(mirrored));
             assert!(top > (floor + 110) as f32 && o < 0.0);
@@ -174,11 +183,15 @@ fn mirrored_corner_keeps_site_order_and_side_glass() {
         for right in [Cafe, Grocery] {
             let left = if right == Cafe { Grocery } else { Cafe };
             let h = House::brick_with_shops(&site, [left, right]).unwrap();
-            let board = h.fittings.iter().find(|f| f.sort == Sort::Fascia && f.at[0] > 301.0).unwrap();
-            assert_eq!(board.text.as_deref(), Some(if right == Cafe { "CAFE" } else { "DRY GOODS" }));
+            // On the front and on the side street, by one name.
+            let boards: Vec<_> = h.fittings.iter().filter(|f| f.sort == Sort::Fascia && f.at[0] > 301.0).collect();
+            assert_eq!(boards.len(), 2);
+            assert!(boards.iter().all(|f| sells(f.text.as_deref(), right)) && boards[0].text == boards[1].text, "{right:?}: {:?}", boards[0].text);
             assert_eq!(material(h.kind_at(at(339, 80), 46.0 / Q, 0.1)), if right == Cafe { WOOD } else { CONCRETE });
-            assert_eq!(material(h.kind_at(at(507, 120), 96.0 / Q, 0.1)), GLASS);
-            assert_eq!(material(h.kind_at(at(507, 120), 79.0 / Q, 0.1)) == GLASS, right == Cafe);
+            // Its windows go on round the corner, those of a cafe nearer to the ground.
+            let glass = |y: f32| (40..240).step_by(4).filter(|&o| material(h.kind_at(at(507, o), y / Q, 0.1)) == GLASS).count();
+            assert!(glass(96.0) > 25, "{right:?} {side:?}: {} of 50", glass(96.0));
+            assert_eq!(glass(79.0) > 10, right == Cafe, "{right:?} {side:?}: {} of 50 low down", glass(79.0));
         }
     }
 }
@@ -246,7 +259,7 @@ fn wide_lot() -> Site {
 #[test]
 fn wide_shops_are_separate() {
     let h = make(&wide_lot());
-    assert_eq!(h.fittings.iter().filter(|f| f.sort == Sort::Fascia).count(), 3);
+    assert_eq!(on_front(&h).len(), 3);
     // Left flank [8,455) has two rooms with a 5 q party wall between them.
     assert_eq!(material(h.kind_at(at(231, 90), 2.0, 0.1)), PLASTER, "two doors share one room");
 }
@@ -345,7 +358,7 @@ fn check_output(site: &Site, h: &House, uses: Option<[ShopUse; 3]>) {
     let cuts: Vec<_> = (1..w).filter(|&a| open(a) && !open(a - 1)).collect();
     eprintln!("width={w} depth={d} turn={} cuts={cuts:?} stair={} lobby={lobby} levels={levels:?}", site.turn, x(stair));
     assert_eq!(cuts.len(), 4);
-    let boards: Vec<_> = h.fittings.iter().filter(|f| f.sort == Sort::Fascia).collect();
+    let boards = on_front(h);
     assert_eq!(boards.len(), 3);
     let back = (d - 200).min(460);
     for (idx, (lo, hi, door)) in rooms.into_iter().enumerate() {
@@ -423,7 +436,7 @@ fn check_output(site: &Site, h: &House, uses: Option<[ShopUse; 3]>) {
                     let o = counter[counter.len() / 2];
                     approach(across(44), o);
                     supported(across(12), o);
-                    assert_eq!(solid(across(-3), o, y + 60), fittings::PANE);
+                    assert_eq!(solid(across(-3), o, y + 60) | 128, fittings::SHOP_PANE);
                     eprintln!("staff worktop reached from door {} at {},{o}", x(door), x(across(44)));
                 }
             }
@@ -733,7 +746,7 @@ fn fittings_visible_through_shop_windows() {
                                 let (a, o) = if !side { (t, inward) } else if idx == 0 { (inward, t) } else { (w - inward, t) };
                                 h.kind_at(at(x(a), o), (floor + height) as f32 / Q, 0.1)
                             };
-                            if sample(5) != fittings::PANE { return None; }
+                            if sample(5) | 128 != fittings::SHOP_PANE { return None; }
                             Some((9..136).map(sample).find(|&k| k != 0).unwrap_or(0))
                         };
                         let visible = |height, target| range.clone().filter(|&t| ray(t, height) == Some(target)).count();
@@ -930,13 +943,13 @@ fn fitted_return_follows_the_room_and_falling_grade() {
                 assert_eq!(f.at[0], x as f32);
                 assert!(f.at[2] < 320.0);
                 let o = f.at[2] as i32;
-                assert_eq!(sample(5, o, 32), fittings::PANE);
+                assert_eq!(sample(5, o, 32) | 128, fittings::SHOP_PANE);
                 assert_ne!(sample(-12, o, f.at[1] as i32 - 140 - i32::from(f.size[1]) + 6), 0);
             }
             check_shop_anchors(&h, &site);
             for o in [120, 240, 380, 520, 620, 720] {
                 for y in [60, 152] {
-                    assert_eq!(sample(5, o, y), fittings::PANE, "{o} +{y}");
+                    assert_eq!(sample(5, o, y) | 128, fittings::SHOP_PANE, "{o} +{y}");
                     assert!((10..40).all(|a| sample(a, o, y) == 0));
                 }
                 if o > 320 { assert_ne!(material(sample(5, o, 32)), GLASS); }
@@ -960,7 +973,7 @@ fn fitted_return_refuses_a_buried_bay() {
     // the rail. The display fits, but a canopy would hang below 2.2 m.
     let lot = sloping_return([300, 380, 300, 300, 300, 300, 300, 300, 300]);
     let h = House::brick_with_corner_shops(&lot, [ShopUse::Salon; 3]).unwrap();
-    assert_eq!(h.kind_at(at(5, 145), 5.0, 0.1), fittings::PANE);
+    assert_eq!(h.kind_at(at(5, 145), 5.0, 0.1) | 128, fittings::SHOP_PANE);
     let shades = h.fittings.iter().filter(|f| f.sort == Sort::Awning && f.at[2] > 0.0).collect::<Vec<_>>();
     assert_eq!(shades.len(), 2);
     assert!(shades.iter().all(|f| f.at[2] > 200.0));
@@ -978,7 +991,7 @@ fn fitted_return_leaves_unfurnished_corners_alone() {
     let mut lot = wide_lot();
     for side in [SideGround::Auto, SideGround::Shop] {
         lot.extras.side_ground = side as u8;
-        assert_eq!(deep_house_fingerprint(&make(&lot)), 0x1cee_10cb_a086_e614);
+        assert_eq!(deep_house_fingerprint(&make(&lot)), 0x8f5a_2acc_5d3e_9c56);
     }
 }
 
@@ -992,7 +1005,7 @@ fn fitted_return_keeps_daylight_above_a_rising_street() {
             // above the pavement, even when the normal high lights are buried.
             let y = (site.ground(side, o as f32) + 48.0) / Q;
             let sample = |a| h.kind_at(at(if side == record::LEFT { a } else { 800 - a }, o), y, 0.1);
-            assert_eq!(sample(5), fittings::PANE, "side {side}, depth {o}");
+            assert_eq!(sample(5) | 128, fittings::SHOP_PANE, "side {side}, depth {o}");
             assert!((10..40).all(|a| sample(a) == 0));
         }
     }
@@ -1003,7 +1016,7 @@ fn fitted_return_keeps_daylight_above_a_rising_street() {
     let mut short = data_site(HouseStyle::BrickCommercial, [2000, 2000], 2, 3, Grocery, 0, 0, 69, 0, 31, ground);
     short.extras.ground_pattern = GroundPattern::ShopStair as u8;
     let h = House::brick_with_corner_shops(&short, [ShopUse::Salon; 3]).unwrap();
-    assert_eq!(h.kind_at(at(5, 626), 256.0 / Q, 0.1), fittings::PANE);
+    assert_eq!(h.kind_at(at(5, 626), 256.0 / Q, 0.1) | 128, fittings::SHOP_PANE);
 
     // On a gentler bank the first staff window still looks out at eye level.
     let lot = sloping_return([300, 300, 300, 300, 300, 300, 380, 500, 600]);
@@ -1076,7 +1089,7 @@ fn fitted_shops_carry_their_own_shades_and_daylight() {
                     // The downhill shop is tall enough for a second band of daylight into the sales floor.
                     let upper = (board.at[1] as i32 + 16)..332;
                     assert!(upper.into_iter().any(|y| (lo + 12..door - 36).filter(|&a| {
-                        solid(a, 5, y) == fittings::PANE && solid(a, 12, y) == 0
+                        solid(a, 5, y) | 128 == fittings::SHOP_PANE && solid(a, 12, y) == 0
                     }).count() >= 48));
                     assert!(h.fittings.iter().filter(|f| f.sort == Sort::Awning && f.at[2] > 0.0)
                         .all(|f| f.kinds == shade.kinds));

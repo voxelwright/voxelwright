@@ -67,7 +67,12 @@
     "engine/page/matte.ts": "Original renderer in the historical Ina checkout."
   },
   "engine/sf/far/README.md": {
-    "far.json": "Generated far release index."
+    "far.json": "Generated far release index.",
+    "core.wasm": "Cargo build output copied by engine/core/build.mjs.",
+    "brotli.wasm": "Cargo build output copied by engine/core/build.mjs (the page's Brotli decoder, #1113).",
+    "report.json": "Written by the far and coarse bakers into their output folder.",
+    "coarse.json": "Written by engine/sf/far/coarse.mjs into its output folder.",
+    "bay/bridges.bin": "A file of the built SF release."
   },
   "services/site/README.md": {
     "photo.jpg": "Example attachment relative to a post.",

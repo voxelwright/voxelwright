@@ -7,7 +7,7 @@ import type { World } from '../world.ts'
 
 /** Panes, reflections, motion vectors and the shade pass's entry points. */
 export function shadeFinishWgsl(world: World, probe: boolean): string {
-  return /* wgsl */ `fn litPane(rd: vec3f, p: vec3f, n: vec3f, kind: u32, level: u32, cell: vec3i, t: f32, shadows: u32, screenUv: vec2f, pSurf: PagedSurface) -> vec3f {
+  return /* wgsl */ `fn litPane(rd: vec3f, p: vec3f, n: vec3f, kind: u32, level: u32, cell: vec3i, t: f32, shadows: u32, screenUv: vec2f, pSurf: PagedSurface, coloured: bool) -> vec3f {
   let m = looks.material[11u];
   let ci = (kind >> 8u) & 255u;
   let lvh = g.level[level];
@@ -19,7 +19,7 @@ export function shadeFinishWgsl(world: World, probe: boolean): string {
   var panePaged = false;
   if (pSurf.valid && pSurf.materialClass == 11u) {
     panePaged = true;
-    albedo = select(pSurf.albedo, m.colour, ci >= ${UPPER_WINDOW_CI_MIN}u);
+    albedo = select(m.colour, pSurf.albedo, coloured);
     paneRough = pSurf.roughness;
     paneMet = pSurf.metallic;
     paneGlow = pSurf.emissive;
@@ -30,7 +30,7 @@ export function shadeFinishWgsl(world: World, probe: boolean): string {
   var direct = max(dot(n, g.sun), 0.0);
   if (shadows > 0u && direct > 0.0 && g.sunMaps != 0u) {
     let sunny = sunlit(p, n, level);
-    if (sunny >= 0.0) { direct *= sunny; }
+    if (sunny >= 0.0) { direct *= sunny; paneSun = sunny; }
   }
   var col = shadePbr(albedo, n, rd, g.sun, direct, 1.0, paneRough, paneGlow, paneMet);
   var paneSurface = 1.0;
@@ -85,7 +85,7 @@ fn litReflect(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
     let sh = pagedSurfaceHitAt(hit.cell - g.level[hit.level].cells, hit.level);
     let ps = pagedUnpackSurface(sh.x);
     if (ps.valid && ps.materialClass == stuff) {
-      if (!(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u)) {
+      if (stuff != 11u || paneHasColour(ci, sh.x)) {
         albedo = ps.albedo;
       }
       surfRough = ps.roughness;
@@ -393,6 +393,8 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
   var lights = shadows;
   roomLit = 1.0;
   skyLit = 1.0;
+  hungAtGlass = 0.0;
+  paneSun = 1.0;
   rainReach = 1.0 - g.weather.w;
 
   var probeAlbedoOut = vec3f(0.0);
@@ -406,20 +408,20 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     let pMeta = u32(v1.z);
     let pCi = pMeta & 255u;
     let pKf = (pMeta >> 8u) & 15u;
-    let pFace = (pMeta >> 12u) & 7u;
-    let pThick = f32((pMeta >> 15u) & 255u) * 0.125;
+    let pThick = paneThick(pMeta);
     let pane1Kind = 11u | (pKf << 4u) | (pCi << 8u);
     let pane1Level = (packed >> 25u) & 15u;
     let lv1 = g.level[pane1Level];
     let p1 = g.eye + rd * pane1T;
     let pane1Cell = vec3i(floor((g.eye + rd * (pane1T + 0.001 / lv1.scale) - lv1.boxMin) * lv1.scale)) + lv1.cells;
-    var n1 = unpackFace(pFace);
+    var n1 = paneNormal(pMeta);
     if (dot(n1, n1) < 0.5) { n1 = -rd; }
-    var pane1Surf = PagedSurface(vec3f(0.0), 0.08, 0.0, 0.0, 11u, false, false, false);
-    if ((pane1Kind & 64u) == 0u) {
-      pane1Surf = pagedUnpackSurface(pagedSurfaceHitAt(pane1Cell - lv1.cells, pane1Level).x);
-    }
-    var own1 = litPane(rd, p1, n1, pane1Kind, pane1Level, pane1Cell, pane1T, shadows, jitUV, pane1Surf);
+    var paneAttr = pagedSurfaceAt(pane1Cell - lv1.cells, pane1Level);
+    // (A pane in quarter cells has its building's coating on the cell they are of, if on anything.)
+    if ((pane1Kind & 64u) != 0u && !paneHasCoat(pane1Kind, paneAttr)) { paneAttr = 0u; }
+    let pane1Surf = pagedUnpackSurface(paneAttr);
+    let coloured = pane1Surf.valid && pane1Surf.materialClass == 11u && paneHasColour(pCi, paneAttr);
+    var own1 = litPane(rd, p1, n1, pane1Kind, pane1Level, pane1Cell, pane1T, shadows, jitUV, pane1Surf, coloured);
     var lamp1 = 0.0;
     if (NIGHT && g.weather.z > 0.0) {
       let fine1 = pane1Cell * i32(1u << pane1Level);
@@ -447,10 +449,10 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     if (mir1 > 0.0) {
       let back1 = reflect(rd, n1);
       let safe1 = select(back1, vec3f(0.00001), abs(back1) < vec3f(0.00001));
-      add1 += sky(safe1, select(1.0, 0.38, shadeExtra.atmoInfo.y > 0.5)) * 0.8 * mir1;
+      add1 += acrossStreet(safe1, sky(safe1, select(1.0, 0.38, shadeExtra.atmoInfo.y > 0.5))) * 0.8 * mir1;
     }
     var paneThroughCol = glassTint(pane1Kind, pThick + 0.5);
-    if ((pane1Kind & 64u) == 0u && pCi < ${UPPER_WINDOW_CI_MIN}u && pane1Surf.valid && pane1Surf.materialClass == 11u) {
+    if (coloured) {
       let absorb = max(vec3f(1.0) - clamp(pane1Surf.albedo, vec3f(0.04), vec3f(0.98)), vec3f(0.02));
       paneThroughCol = exp(-absorb * (pThick + 0.5) * 0.45);
     }
@@ -495,9 +497,21 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       seenThrough = vec4f(keep, pane1T);
       lights = shadows * 2u;
       roomLit = 0.0;
-      skyLit = mix(INDOORS, 1.0, g.weather.w);
+      // What hangs in the window itself, a blind or a curtain, has the sky in front of it and the sun that falls on the
+      // pane, and not a room's light.
+      hungAtGlass = 1.0 - smoothstep(AT_GLASS.x, AT_GLASS.y, hit.t - pane1T);
+      skyLit = mix(mix(INDOORS, AT_GLASS.z, hungAtGlass), 1.0, g.weather.w);
       rainReach = g.weather.w;
       ${SHOP_WINDOWS ? 'if (displayPane(pane1Kind)) { skyLit = 1.0; roomLit = 1.0; }' : ''}
+      if (paneOutAgain(pMeta)) {
+        // Through the far side of the room, and its pane, into the street behind.
+        hungAtGlass = 0.0;
+        keep *= 0.8;
+        lights = shadows;
+        skyLit = 1.0;
+        roomLit = 1.0;
+        rainReach = 1.0 - g.weather.w;
+      }
     } else {
       shadeBehind = false;
       visT = pane1T;
@@ -529,8 +543,11 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       var ask = false;
       var lamp = 0.0;
       // (Polished leaves are cloth, and cloth is matte: no mirror, #2648.)
-      let polished = (hit.kind & 128u) != 0u && !glassStock(hit.kind) && stuff != 13u;
+      // (Nor is a shop's pane polished: the bit tells it from other glass. It was a mirror wherever the ray stopped at it, #2580.)
+      let polished = (hit.kind & 128u) != 0u && !glassStock(hit.kind) && stuff != 13u && !displayPane(hit.kind);
       if (glassStock(hit.kind)) { mirror = 0.0; }
+      // What of the light a mirror throws back, by colour: all alike but on coated glass.
+      var throws = vec3f(1.0);
       let isWater = HAS_CLEAR && !glass && stuff == 5u && hit.n.y > 0.5 && waterFace(hit.kind, p.y - g.sea);
       var wp = WetSample(0.0, 0.0, lp.rough, 0.0, n, 0.0, 0.0, 0.0, 0.0);
       var wetFilmW = 0.0;
@@ -556,12 +573,22 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           if (upperWg.power > 0.0) { lamp = clamp(g.weather.z * 3.0, 0.0, 1.0); }
         }
         if (NIGHT && g.air.z > 0.0) { lamp = max(lamp, screenOf(p).a); }
+        if (NIGHT && g.weather.z > 0.0) {
+          let crownOwn = landmarkLight(p, max(hit.t, 1.0) * g.pixel * 0.1);
+          if (crownOwn.r + crownOwn.g + crownOwn.b > 0.0) { lamp = max(lamp, clamp(g.weather.z * 3.0, 0.0, 1.0)); }
+        }
         mirror = glassMirror(rd, n);
+        let coated = visCoated(packed) && lp.panePaint != 0u;
+        if (coated) {
+          let back = coatMirror(rd, n, pagedAlbedoLinear(lp.panePaint));
+          mirror = max(back.r, max(back.g, back.b));
+          throws = back / mirror;
+        }
         if (polished) { mirror = max(mirror, 0.62); }
         mirror *= select(1.0 - lamp, 1.0, upperParallax);
         own *= mix(0.1, 1.0, select(lamp, 0.0, upperParallax));
         effRough = 0.045;
-        ask = across >= 2.0 && mirror * max(keep.r, max(keep.g, keep.b)) > 0.12;
+        ask = across >= PANE_ASK && mirror * max(keep.r, max(keep.g, keep.b)) > 0.12;
       } else {
         if (onPodiumFloor) { mirror = 0.0; }
         else {
@@ -683,6 +710,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
             seen = max(skyWaterBasePhys(safe), vec3f(0.0));
           } else {
             seen = sky(safe, reflectCloud) * 0.8;
+            if (glass) { seen = acrossStreet(safe, seen); }
             if (waterDay > 0.001) { seen = mix(seen, max(skyWaterBasePhys(safe), vec3f(0.0)), waterDay); }
           }
         }
@@ -692,7 +720,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           let coarse = select(select(2.0, 3.0 + effRough * 22.0, effRough >= 0.08), 6.0, isWater);
           let roughTrace = isWater || effRough >= 0.14;
           let stepCap = select(select(64u, 48u, effRough >= 0.14 && !isWater), ${BAY_WATER_REFL.stepCap}u, isWater && waterStyle > 0.001);
-          let startR = roadRayPoint(p, packed, v1.z, ROAD_UNIT) + n * (0.06 / scale);
+          let startR = roadRayPoint(p, packed, v1.z, ROAD_UNIT) + n * (mirrorLift(packed, glass, n) / scale);
           let farHit = shadeTrace(startR, safeDir, 0.0, hit.level, stepCap, hit.t * g.pixel * coarse, g.pixel * coarse, roughTrace, isWater);
           var skySeen = vec3f(0.0);
           if (waterDay >= 0.999) {
@@ -702,6 +730,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
             if (waterDay > 0.001) { skySeen = mix(skySeen, max(skyWaterBasePhys(safeDir), vec3f(0.0)), waterDay); }
           }
           seen = skySeen;
+          if (glass) { seen = select(streetInGlass(), overStreet(safeDir, skySeen), farHit.left); }
           if (farHit.t >= 0.0) {
             reflT = farHit.t;
             let reflCol = air(litReflect(startR, safeDir, farHit, shadows * 2u), safeDir, farHit.t);
@@ -729,8 +758,8 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           seen = select(seen * (1.0 - 0.8 * clamp(lights.r, 0.0, 1.0)) + lights, max(seen, lights), reflT >= 0.0);
         }
         if (glass) {
-          add += seen * mirror;
-          ${probe ? 'probeEnv += seen * mirror;' : ''}
+          add += seen * throws * mirror;
+          ${probe ? 'probeEnv += seen * throws * mirror;' : ''}
         } else if (isWater || wp.localWet > 0.01) {
           // Keep mirror weight continuous across reflection boundaries (no sharp diagonal step at shed rooflines) while modulating ripples cleanly.
           let waveMod = select(1.0, 0.68 + 0.64 * smoothstep(-0.38, 0.40, waterCrest), isWater && waterDay > 0.001);
@@ -807,13 +836,9 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       }
       if (glass) {
         var glass2Col = glassTint(hit.kind, 1.5);
-        let ciG2 = (hit.kind >> 8u) & 255u;
-        if ((hit.kind & 64u) == 0u && ciG2 < ${UPPER_WINDOW_CI_MIN}u) {
-          let g2Surf = pagedUnpackSurface(pagedSurfaceHitAt(hit.cell - g.level[hit.level].cells, hit.level).x);
-          if (g2Surf.valid && g2Surf.materialClass == 11u) {
-            let absorb2 = max(vec3f(1.0) - clamp(g2Surf.albedo, vec3f(0.04), vec3f(0.98)), vec3f(0.02));
-            glass2Col = exp(-absorb2 * 1.5 * 0.45);
-          }
+        if (lp.panePaint != 0u) {
+          let absorb2 = max(vec3f(1.0) - clamp(pagedAlbedoLinear(lp.panePaint), vec3f(0.04), vec3f(0.98)), vec3f(0.02));
+          glass2Col = exp(-absorb2 * 1.5 * 0.45);
         }
         let through2 = glass2Col * 0.94 * (1.0 - mirror) * select(1.0 - lamp, 1.0, upperParallax);
         var room2 = (g.lightFill.rgb * 0.3 + g.lightSun.rgb * g.lightSun.a * 0.12) * 0.35 * INDOORS;
@@ -827,7 +852,10 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           if (!(NIGHT && g.weather.z > 0.0)) { wgU = windowGlow(ciU, fineU); }
           room2 = upperRoomParallax(rd, n, fineU, qcU, ciU, v1.y, v1.z, wgU.power, wgU.tint, darkU);
         }
-        add += through2 * select(room2, skyBasePhys(vec3f(rd.x, max(rd.y, 0.02) * 0.3, rd.z)) * 0.7, hasPane);
+        // Glass a long way behind a pane is the window across the room, with the day in it. Glass close behind it is the same
+        // window over again, cut coarser, and what is in there is the room: a shop past 30 m was a slab of sky (#2580).
+        let dayBehind = hasPane && hit.t - v1.y > WINDOW_ACROSS;
+        add += through2 * select(room2, overStreet(rd, skyBasePhys(vec3f(rd.x, max(rd.y, 0.02) * 0.3, rd.z))) * 0.7, dayBehind);
         probeTransOut = vec4f(through2, clamp(1.0 - max(through2.r, max(through2.g, through2.b)), 0.0, 1.0));
       }
       if (hasPane) {

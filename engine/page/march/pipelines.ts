@@ -78,11 +78,11 @@ export function visDesc(st: MarchState, mod: GPUShaderModule, mirrors: boolean, 
 export function visCoarseDesc(st: MarchState, mod: GPUShaderModule, mirrors: boolean, far: boolean, isUnder: boolean, foliageWarp: boolean = false): GPUComputePipelineDescriptor {
   return ({
   label: `march-vis-coarse${mirrors ? '' : ' plain'}${far ? ' far' : ''}${isUnder ? ' under' : ''}${foliageWarp ? ' warp' : ''}`,
-  layout: st.visLayout,
+  layout: st.visCoarseLayout,
   compute: {
     module: mod,
     entryPoint: 'cs_vis_coarse',
-    constants: { MIRRORS: mirrors ? 1 : 0, FAR_MODEL: far ? 1 : 0, UNDERWATER: isUnder ? 1 : 0, USE_FOLIAGE_WARP: foliageWarp ? 1 : 0, ...st.visExtraConstants },
+    constants: { MIRRORS: mirrors ? 1 : 0, FAR_MODEL: far ? 1 : 0, UNDERWATER: isUnder ? 1 : 0, USE_FOLIAGE_WARP: foliageWarp ? 1 : 0, ...st.visExtraConstants, ...visLater(st, mirrors) },
   },
 })
 }
@@ -94,21 +94,38 @@ export function visFlatDesc(st: MarchState, mod: GPUShaderModule, mirrors: boole
   compute: {
     module: mod,
     entryPoint: 'cs_vis_flat',
-    constants: { MIRRORS: mirrors ? 1 : 0, FAR_MODEL: far ? 1 : 0, UNDERWATER: isUnder ? 1 : 0, USE_FOLIAGE_WARP: foliageWarp ? 1 : 0, ...st.visExtraConstants },
+    constants: { MIRRORS: mirrors ? 1 : 0, FAR_MODEL: far ? 1 : 0, UNDERWATER: isUnder ? 1 : 0, USE_FOLIAGE_WARP: foliageWarp ? 1 : 0, ...st.visExtraConstants, ...visLater(st, false) },
   },
 })
 }
 
-export function visEdgeDesc(st: MarchState, mod: GPUShaderModule, mirrors: boolean, far: boolean, isUnder: boolean, foliageWarp: boolean = false): GPUComputePipelineDescriptor {
+export function visEdgeDesc(st: MarchState, mod: GPUShaderModule, mirrors: boolean, far: boolean, isUnder: boolean, foliageWarp: boolean = false, whole: boolean = false): GPUComputePipelineDescriptor {
   return ({
-  label: `march-vis-edges${mirrors ? '' : ' plain'}${far ? ' far' : ''}${isUnder ? ' under' : ''}${foliageWarp ? ' warp' : ''}`,
+  label: `march-vis-${whole ? 'panes' : 'edges'}${mirrors ? '' : ' plain'}${far ? ' far' : ''}${isUnder ? ' under' : ''}${foliageWarp ? ' warp' : ''}`,
   layout: st.visEdgeLayout,
   compute: {
     module: mod,
     entryPoint: 'cs_vis_edges',
-    constants: { MIRRORS: mirrors ? 1 : 0, FAR_MODEL: far ? 1 : 0, UNDERWATER: isUnder ? 1 : 0, USE_FOLIAGE_WARP: foliageWarp ? 1 : 0, ...st.visExtraConstants },
+    constants: { MIRRORS: mirrors ? 1 : 0, FAR_MODEL: far ? 1 : 0, UNDERWATER: isUnder ? 1 : 0, USE_FOLIAGE_WARP: foliageWarp ? 1 : 0, ...st.visExtraConstants, ...visLater(st, mirrors && !whole) },
   },
 })
+}
+
+/** The coarse, flat and edge stages leave far walls to a pass of their own (`cs_vis_walls`), and panes that are looked through to one with the whole walk in it. */
+const visLater = (st: MarchState, panes: boolean): Record<string, number> => ({
+  ...(st.farWallsEnabled ? { FAR_LATER: 1 } : {}),
+  ...(panes && st.panesLaterEnabled ? { PANES_LATER: 1 } : {}),
+})
+
+/** Far walls laid smooth, of the pixels the coarse and the edge stage left: one program, whatever is drawn with it. */
+export function makeVisWallsPipeline(st: MarchState, mod: GPUShaderModule | null) {
+  return mod && st.hasCompute && st.farWallsEnabled
+    ? createComputePipelineAsync(st.device, {
+        label: 'march-vis-walls',
+        layout: st.visWallsLayout,
+        compute: { module: mod, entryPoint: 'cs_vis_walls', constants: { MIRRORS: 0, FAR_MODEL: 0, UNDERWATER: 0, USE_FOLIAGE_WARP: 0, ...st.visExtraConstants, FAR_PASS: 1 } },
+      }, { warmPhase: 'boot' })
+    : Promise.resolve(null)
 }
 
 export function makeBeamPipeline(st: MarchState, mod: GPUShaderModule | null) { return mod && st.hasCompute ? createComputePipelineAsync(st.device, { label: 'march-beam', layout: st.beamLayout, compute: { module: mod, entryPoint: 'cs_beam' } }, { warmPhase: 'boot' }) : Promise.resolve(null) }
@@ -122,6 +139,9 @@ export function makeVisCoarsePipeline(st: MarchState, mod: GPUShaderModule | nul
 export function makeVisFlatPipeline(st: MarchState, mod: GPUShaderModule | null, mirrors: boolean, far: boolean = false, isUnder: boolean = false, foliageWarp: boolean = false) { return mod && st.hasCompute ? createComputePipelineAsync(st.device, visFlatDesc(st, mod, mirrors, far, isUnder, foliageWarp), { warmPhase: 'boot' }) : Promise.resolve(null) }
 
 export function makeVisEdgePipeline(st: MarchState, mod: GPUShaderModule | null, mirrors: boolean, far: boolean = false, isUnder: boolean = false, foliageWarp: boolean = false) { return mod && st.hasCompute ? createComputePipelineAsync(st.device, visEdgeDesc(st, mod, mirrors, far, isUnder, foliageWarp), { warmPhase: 'boot' }) : Promise.resolve(null) }
+
+/** The edge stage with the whole walk in it, for what the other left: null where it leaves no pane, and is itself the whole walk. */
+export function makeVisPanesPipeline(st: MarchState, mod: GPUShaderModule | null, mirrors: boolean, far: boolean = false, isUnder: boolean = false, foliageWarp: boolean = false) { return mod && st.hasCompute && mirrors && st.panesLaterEnabled ? createComputePipelineAsync(st.device, visEdgeDesc(st, mod, mirrors, far, isUnder, foliageWarp, true), { warmPhase: 'boot' }) : Promise.resolve(null) }
 
 export function makeHalfGbufPipeline(st: MarchState, mod: GPUShaderModule | null) {
   return mod && st.hasCompute
@@ -719,18 +739,31 @@ export function ensureVoxelizer(st: MarchState) {
   ).finally(() => { st.voxelizerLoading = null })
 }
 
+/** The far walls' pipeline, made once for each module: every set of sparse stages waits for it. */
+async function visWalls(st: MarchState, mod: GPUShaderModule | null): Promise<GPUComputePipeline | null> {
+  if (st.visWallsOf !== mod) {
+    st.visWallsOf = mod
+    st.visWallsMade = makeVisWallsPipeline(st, mod)
+  }
+  const made = await st.visWallsMade
+  if (st.visWallsOf === mod) st.visWallsPipeline = made
+  return made
+}
+
 export function warmSparseVis(st: MarchState, mirrors: boolean, far: boolean, isUnder: boolean, foliageWarp: boolean = false) {
   if (st.marchDestroyed || !st.hasCompute || !st.visModNow || !st.sparseVisOn || isUnder) return
   const k = visKeyOf(st, mirrors, far, isUnder, foliageWarp)
   if (st.sparsePipelines.has(k)) return
   const mod = st.visModNow
   st.sparsePipelines.warm(k, 'march-vis sparse', async () => {
-    const [coarse, flat, edge] = await Promise.all([
+    const [coarse, flat, edge, panes] = await Promise.all([
       makeVisCoarsePipeline(st, mod, mirrors, far, isUnder, foliageWarp),
       makeVisFlatPipeline(st, mod, mirrors, far, isUnder, foliageWarp),
       makeVisEdgePipeline(st, mod, mirrors, far, isUnder, foliageWarp),
+      makeVisPanesPipeline(st, mod, mirrors, far, isUnder, foliageWarp),
     ])
-    return coarse && flat && edge ? [coarse, flat, edge] as const : null
+    const walls = await visWalls(st, mod)
+    return coarse && flat && edge && (walls || !st.farWallsEnabled) ? [coarse, flat, edge, panes ?? edge] as const : null
   })
 }
 
@@ -939,6 +972,32 @@ export function createLayouts(st: MarchState): void {
   })
   st.visLayout = st.device.createPipelineLayout({ bindGroupLayouts: [st.visLayout0, st.visLayout1] })
 
+  // (The coarse and the edge stage also leave pixels to later passes, 11: `cs_vis_walls` reads the far walls among them, 12, and says of some that they go on, 13.)
+  const LATER: GPUBindGroupLayoutEntry = { binding: 11, visibility: C, buffer: { type: 'storage' } }
+  st.visCoarseLayout1 = st.device.createBindGroupLayout({
+    label: 'march-vis-coarse-bgl1',
+    entries: [
+      { binding: 0, visibility: C, buffer: {} },
+      { binding: 1, visibility: C, texture: { sampleType: 'unfilterable-float' } },
+      { binding: 2, visibility: C, storageTexture: { access: 'write-only', format: 'rgba32uint' } },
+      { binding: 3, visibility: C, storageTexture: { access: 'write-only', format: 'rgba32float' } },
+      TREE_VEIL,
+      LATER,
+    ],
+  })
+  st.visCoarseLayout = st.device.createPipelineLayout({ bindGroupLayouts: [st.visLayout0, st.visCoarseLayout1] })
+  st.visWallsLayout1 = st.device.createBindGroupLayout({
+    label: 'march-vis-walls-bgl1',
+    entries: [
+      { binding: 0, visibility: C, buffer: {} },
+      { binding: 2, visibility: C, storageTexture: { access: 'write-only', format: 'rgba32uint' } },
+      { binding: 3, visibility: C, storageTexture: { access: 'write-only', format: 'rgba32float' } },
+      { binding: 12, visibility: C, buffer: { type: 'read-only-storage' } },
+      { binding: 13, visibility: C, buffer: { type: 'storage' } },
+    ],
+  })
+  st.visWallsLayout = st.device.createPipelineLayout({ bindGroupLayouts: [st.visLayout0, st.visWallsLayout1] })
+
   st.visFlatLayout1 = st.device.createBindGroupLayout({
     label: 'march-vis-flat-bgl1',
     entries: [
@@ -951,6 +1010,7 @@ export function createLayouts(st: MarchState): void {
       { binding: 5, visibility: C, texture: { sampleType: 'unfilterable-float' } },
       { binding: 6, visibility: C, buffer: { type: 'storage' } },
       { binding: 7, visibility: C, buffer: { type: 'storage' } },
+      LATER,
     ],
   })
   st.visFlatLayout = st.device.createPipelineLayout({ bindGroupLayouts: [st.visLayout0, st.visFlatLayout1] })
@@ -963,6 +1023,7 @@ export function createLayouts(st: MarchState): void {
       { binding: 2, visibility: C, storageTexture: { access: 'write-only', format: 'rgba32uint' } },
       { binding: 3, visibility: C, storageTexture: { access: 'write-only', format: 'rgba32float' } },
       TREE_VEIL,
+      LATER,
       { binding: 8, visibility: C, buffer: { type: 'read-only-storage' } },
       { binding: 9, visibility: C, buffer: { type: 'read-only-storage' } },
     ],
@@ -1200,7 +1261,7 @@ export async function bootPipelines(st: MarchState, dive: boolean) {
     bootPodium ? withShader(st.device, 'march-vis-podium', visPodiumCode(st.traceDeps), (mod) => makeVisPodiumPipeline(st, mod)) : Promise.resolve<GPUComputePipeline | null>(null),
     st.hasCompute
       ? withShader(st.device, 'march-vis', visCode(st.world, st.traceDeps, st.behind), async (mod) => {
-          const [plain, mirrors, under, coarsePlain, flatPlain, edgePlain, coarseMirrors, flatMirrors, edgeMirrors] = await Promise.all([
+          const [plain, mirrors, under, coarsePlain, flatPlain, edgePlain, coarseMirrors, flatMirrors, edgeMirrors, panesMirrors] = await Promise.all([
             st.oneForm ? null : makeVisPipeline(st, mod, false, false, false),
             st.bootMirrors ? makeVisPipeline(st, mod, true, st.oneForm, false) : Promise.resolve(null),
             dive ? makeVisPipeline(st, mod, false, false, true).catch(diveFailed) : null,
@@ -1210,10 +1271,12 @@ export async function bootPipelines(st: MarchState, dive: boolean) {
             bootSparseVis && st.bootMirrors ? makeVisCoarsePipeline(st, mod, true, false, false) : Promise.resolve(null),
             bootSparseVis && st.bootMirrors ? makeVisFlatPipeline(st, mod, true, false, false) : Promise.resolve(null),
             bootSparseVis && st.bootMirrors ? makeVisEdgePipeline(st, mod, true, false, false) : Promise.resolve(null),
+            bootSparseVis && st.bootMirrors ? makeVisPanesPipeline(st, mod, true, false, false) : Promise.resolve(null),
+            bootSparseVis ? visWalls(st, mod) : Promise.resolve(null),
           ])
-          return { mod, plain, mirrors, under, coarsePlain, flatPlain, edgePlain, coarseMirrors, flatMirrors, edgeMirrors }
+          return { mod, plain, mirrors, under, coarsePlain, flatPlain, edgePlain, coarseMirrors, flatMirrors, edgeMirrors, panesMirrors }
         })
-      : Promise.resolve({ mod: null, plain: null, mirrors: null, under: null, coarsePlain: null, flatPlain: null, edgePlain: null, coarseMirrors: null, flatMirrors: null, edgeMirrors: null }),
+      : Promise.resolve({ mod: null, plain: null, mirrors: null, under: null, coarsePlain: null, flatPlain: null, edgePlain: null, coarseMirrors: null, flatMirrors: null, edgeMirrors: null, panesMirrors: null }),
     bootHalfGbuf ? withShader(st.device, 'march-half-gbuf', halfGbufCode(st.traceDeps), (mod) => makeHalfGbufPipeline(st, mod)) : Promise.resolve<GPURenderPipeline | null>(null),
     bootSplitRefl || bootSurface
       ? withShader(st.device, 'march-refl', reflCode(st.world, st.reflDeps, st.canF16), async (mod) => {
@@ -1257,10 +1320,10 @@ export async function bootPipelines(st: MarchState, dive: boolean) {
   if (visInit.plain) st.visPipelines.set(plainKey, visInit.plain)
   if (visInit.mirrors) st.visPipelines.set(mirrorsKey, visInit.mirrors)
   if (visInit.coarsePlain && visInit.flatPlain && visInit.edgePlain) {
-    st.sparsePipelines.set(plainKey, [visInit.coarsePlain, visInit.flatPlain, visInit.edgePlain])
+    st.sparsePipelines.set(plainKey, [visInit.coarsePlain, visInit.flatPlain, visInit.edgePlain, visInit.edgePlain])
   }
   if (visInit.coarseMirrors && visInit.flatMirrors && visInit.edgeMirrors) {
-    st.sparsePipelines.set(mirrorsKey, [visInit.coarseMirrors, visInit.flatMirrors, visInit.edgeMirrors])
+    st.sparsePipelines.set(mirrorsKey, [visInit.coarseMirrors, visInit.flatMirrors, visInit.edgeMirrors, visInit.panesMirrors ?? visInit.edgeMirrors])
   }
 
   st.reshadeGen = 0

@@ -170,8 +170,8 @@ fn what_hangs_over_the_pavement_is_no_cell() {
     let cloth: Vec<Kind> = h.fittings.iter().filter(|f| f.sort == Sort::Awning).flat_map(|f| [f.kinds[0], f.kinds[1]]).collect();
     // How far along an awning, over its top line and out from the wall a place is.
     let within = |f: &Fitting, [a, y, o]: [f32; 3]| {
-        let place = Place { part: 0, turn: (12 - f.turn) & 7, at: [f.at[0], 0.0, f.at[2]].map(|v| (v * PLACED) as i16), lo: [0; 3], hi: [0; 3] };
-        let (la, lo) = place.local(a, o);
+        let place = Place { part: 0, turn: (12 - f.turn) & 7, flags: 0, at: [f.at[0], 0.0, f.at[2]].map(|v| (v * PLACED) as i32), way: 0, up: 1, rise: 1, fine_bits: 0, lo: [0; 3], hi: [0; 3] };
+        let (la, lo) = place.local(&[], a, o);
         [la.abs() - f32::from(f.size[0]) * 0.5, y - f.at[1], -lo - f32::from(f.size[2])]
     };
     let (mut soffit, mut out) = (0, [0; 64]);
@@ -212,10 +212,13 @@ fn what_hangs_on_a_wall_has_the_wall_behind_it() {
             let (mut held, mut all) = (0, 0);
             for a in a0..a1 {
                 for y in y0..y1 {
-                    let [x, _, z] = cell(place.of([-(a as f32 + 0.5) * 4.0, 0.0, 2.0]).map(|v| v / Q));
                     let y = (f.at[1] * 0.25).floor() as i32 + y;
                     all += 1;
-                    held += i32::from(h.kind_at(world(&h, x, z), y as f32 * 0.1 + 0.05, 0.1) != 0);
+                    // (In the first cell behind it, or on a turned lot the next.)
+                    held += i32::from([2.0, 5.0].iter().any(|&back| {
+                        let [x, _, z] = cell(place.of([-(a as f32 + 0.5) * 4.0, 0.0, back]).map(|v| v / Q));
+                        h.kind_at(world(&h, x, z), y as f32 * 0.1 + 0.05, 0.1) != 0
+                    }));
                 }
             }
             println!("{:?} {:?} at {:?}: {held} of {all}", f.sort, f.text, f.at);
@@ -293,6 +296,40 @@ fn it_stands_on_its_lot() {
 }
 
 /// Boards, glass and stone from the pavement to the belt under the flats: brick there is a hole in the shop's front.
+/// The page lays clapboards on the paint a house names and on no other (`House::boards`). It laid them on all painted wood,
+/// so that sills, casings, cornices and the posts of shops were as striped as the wall round them.
+#[test]
+fn a_house_tells_its_boards_from_its_trim() {
+    use crate::kinds::{BRICK, WOOD};
+    let mut clad = 0;
+    for style in [HouseStyle::VictorianFlat, HouseStyle::Edwardian, HouseStyle::BrickCommercial, HouseStyle::StuccoApartment, HouseStyle::ModernFlat] {
+        for seed in 1..9 {
+            let mut site = between();
+            (site.style, site.seed) = (style as u8, seed);
+            let h = make(&site);
+            // The paint of the wood a street sees: how much of it there is in each.
+            let mut paint = [0u32; 256];
+            let mut brick = 0;
+            for a in 0..160 {
+                for y in 0..260 {
+                    let seen = (-60..12).map(|o| h.kind_at((a as f32 * 0.05 + 0.27 + h.origin[0], o as f32 * 0.025 + h.origin[1]), y as f32 * 0.05 + 0.02, 0.025)).find(|k| *k != 0);
+                    match seen.map(|k| ((k & 15) as u8, common::material_colour(k))) {
+                        Some((WOOD, c)) if c != 0 => paint[usize::from(c)] += 1,
+                        Some((BRICK, _)) => brick += 1,
+                        _ => {}
+                    }
+                }
+            }
+            if h.boards == fittings::NO_BOARDS { continue; }
+            let own = paint[usize::from(h.boards)];
+            assert!(own > 1000 && own > brick, "{style:?} {seed}: {own} of its boards' paint seen, {brick} of brick");
+            assert!(paint.iter().sum::<u32>() > own, "{style:?} {seed}: no trim in another paint");
+            clad += 1;
+        }
+    }
+    assert!(clad >= 6, "{clad} houses in boards");
+}
+
 #[test]
 fn a_shop_front_shows_no_brick() {
     let (site, h) = (corner(), make(&corner()));
@@ -454,7 +491,7 @@ fn house_fingerprint(h: &House) -> u64 {
     for p in &h.places {
         mix(&p.part.to_le_bytes());
         mix(&[p.turn]);
-        for v in p.at { mix(&v.to_le_bytes()); }
+        for v in p.at { mix(&(v as i16).to_le_bytes()); }
         for v in p.lo { mix(&v.to_le_bytes()); }
         for v in p.hi { mix(&v.to_le_bytes()); }
     }
@@ -525,9 +562,34 @@ fn house_fingerprint(h: &House) -> u64 {
 fn edwardian_style_zero_is_bit_for_bit_unchanged() {
     assert_eq!(HouseStyle::Edwardian.as_u8(), 0);
     assert_eq!(corner().house_style(), HouseStyle::Edwardian);
-    assert_eq!(house_fingerprint(&make(&corner())), 0xb4e0_e8b2_9326_6c92, "Edwardian corner() output drifted");
-    assert_eq!(house_fingerprint(&make(&corner().mirrored())), 0x2a07_97b7_3a5c_bd6b, "Edwardian mirrored corner() output drifted");
-    assert_eq!(house_fingerprint(&make(&between())), 0xd8b8_4053_adc3_c00d, "Edwardian between() output drifted");
+    // (Told again for its windows in cells of 40 cm, which are one pane and have no curtains, for the rim of its courts, and for
+    // the clear glass of its shops, and for bricks the page draws: #2580.)
+    assert_eq!(house_fingerprint(&make(&corner())), 0xe306_bf6f_3e3c_c8a0, "Edwardian corner() output drifted");
+    assert_eq!(house_fingerprint(&make(&corner().mirrored())), 0x70dc_d48f_4849_9c78, "Edwardian mirrored corner() output drifted");
+    assert_eq!(house_fingerprint(&make(&between())), 0xf146_af2a_0533_ae39, "Edwardian between() output drifted");
+}
+
+/// One brick in ten was a run of 40 cm of the next tone, half as light: a wall of dark blots. The page draws its bricks, and
+/// one a tuning asks for is of the next hue, as light as its own.
+#[test]
+fn a_brick_is_as_light_as_the_brick_beside_it() {
+    use super::{common::material_colour, record::MAX_WALL_CI, tuning::{self, HouseTuning}};
+    use crate::kinds::{kind, material, BRICK};
+    let tone = |ci: u8| if ci < 16 { None } else { Some((ci - 16) % 10) };
+    for own in 1..=MAX_WALL_CI {
+        let mut house = House::default();
+        common::clad_body(&mut house, kind(BRICK, own), true);
+        assert!(house.skins.is_empty(), "{own}");
+        tuning::set(HouseTuning { brick_wear_pct: 32.0, ..HouseTuning::DEFAULT });
+        common::clad_body(&mut house, kind(BRICK, own), true);
+        tuning::reset();
+        assert_eq!(house.skins.len(), 1);
+        for &to in &house.skins[0].to {
+            let ci = material_colour(to);
+            assert!((1..=MAX_WALL_CI).contains(&ci) && material(to) == BRICK, "{own}: {ci}");
+            assert!(tone(ci) == tone(own) && (own >= 16 || ci.abs_diff(own) <= 1), "{own} has {ci} in it");
+        }
+    }
 }
 
 /// Builds a valid test [`Site`] with explicit style, lot cm dimensions, storeys over street, streets mask, trade, scheme, seed, and ground knots.
@@ -553,7 +615,7 @@ fn styled_site(style: HouseStyle, size_cm: [u16; 2], floors: u8, streets: u8, tr
     record::decode(&bytes).expect("sound styled site").remove(0)
 }
 
-fn level_ground(cm: i16) -> [[i16; KNOTS]; 4] {
+pub(crate) fn level_ground(cm: i16) -> [[i16; KNOTS]; 4] {
     [[cm; KNOTS]; 4]
 }
 
@@ -588,8 +650,9 @@ fn hse1_roundtrip_all_styles_and_rejects_unknown_style_codes() {
     assert_eq!(prefix_sites, sites);
     assert_eq!(rest, b"ARC1\x00\x00\x00\x00");
 
-    // Unknown reserved style codes (`>= 5`) are cleanly rejected by `decode_prefix` / `decode`.
-    for bad in [5u8, 6, 42, 255] {
+    // Unknown reserved style codes are cleanly rejected by `decode_prefix` / `decode`.
+    let first = HouseStyle::Works as u8 + 1;
+    for bad in [first, first + 1, 42, 255] {
         let mut corrupt = record::encode(&sites[..1]);
         corrupt[8 + 28] = bad;
         assert!(record::decode_prefix(&corrupt).is_none(), "style={bad} must be rejected");
@@ -604,7 +667,7 @@ fn hse1_roundtrip_all_styles_and_rejects_unknown_style_codes() {
 }
 
 #[test]
-fn all_four_new_styles_have_distinct_truthful_wall_materials_and_no_fake_awnings() {
+fn all_four_new_styles_have_distinct_truthful_wall_materials_and_awnings_over_their_shops_only() {
     use crate::kinds::{BRICK, CONCRETE, GLASS, PLASTER, ROCK, WOOD, material};
     let expected = [
         (HouseStyle::BrickCommercial, BRICK, "BrickCommercial"),
@@ -616,12 +679,13 @@ fn all_four_new_styles_have_distinct_truthful_wall_materials_and_no_fake_awnings
         for scheme in 0..4u8 {
             let site = styled_site(style, [1000, 1800], 3, 0b1, record::GROCERY, scheme, 2580 + u32::from(scheme), level_ground(40));
             let h = make(&site);
-            // Zero synthetic striped awnings on any of the four non-Edwardian styles.
-            assert_eq!(
-                h.fittings.iter().filter(|f| f.sort == Sort::Awning).count(),
-                0,
-                "{name} scheme={scheme} must not invent synthetic striped awnings"
-            );
+            // A cloth belongs to a shop's window: it hangs over the pavement and clear of the heads there, and no lobby has one.
+            let cloths = |h: &House| h.fittings.iter().filter(|f| f.sort == Sort::Awning).map(|f| f.at).collect::<Vec<_>>();
+            for at in cloths(&h) {
+                assert!(at[1] - 24.0 - 16.0 >= 88.0 && at[1] < 200.0, "{name} scheme={scheme}: a cloth {} over the pavement", at[1] - 16.0);
+            }
+            let lobby = make(&styled_site(style, [1000, 1800], 3, 0b1, HouseTrade::Lobby as u8, scheme, 2580 + u32::from(scheme), level_ground(40)));
+            assert!(cloths(&lobby).is_empty(), "{name} scheme={scheme} has a cloth over its lobby");
             // Sample upper-storey front exterior wall plane (`o = 0.05 m`, `y = 6.0..12.5 m`) excluding glass/air.
             let mut counts = [0usize; 16];
             let mut total = 0usize;
@@ -905,10 +969,13 @@ fn all_four_new_styles_are_walkable_from_sidewalk_into_every_room_floor_and_roof
             let (mut held, mut all) = (0, 0);
             for a in a0..a1 {
                 for y in y0..y1 {
-                    let [x, _, z] = cell(place.of([-(a as f32 + 0.5) * 4.0, 0.0, 2.0]).map(|v| v / Q));
                     let y = (f.at[1] * 0.25).floor() as i32 + y;
                     all += 1;
-                    held += i32::from(h.kind_at(world(&h, x, z), y as f32 * 0.1 + 0.05, 0.1) != 0);
+                    // (In the first cell behind it, or on a turned lot the next.)
+                    held += i32::from([2.0, 5.0].iter().any(|&back| {
+                        let [x, _, z] = cell(place.of([-(a as f32 + 0.5) * 4.0, 0.0, back]).map(|v| v / Q));
+                        h.kind_at(world(&h, x, z), y as f32 * 0.1 + 0.05, 0.1) != 0
+                    }));
                 }
             }
             assert!(all > 0 && held * 10 >= all * 9, "{label} fitting {:?} {:?}: {held} of {all} backed", f.sort, f.text);
@@ -961,7 +1028,7 @@ fn all_styles_survive_narrow_medium_wide_lots_and_two_to_five_storeys_without_pa
 
 /// Builds a valid test [`Site`] with full WS4 data fields (`wall_ci`, `eave_2dm`, `detail_flags`, `trade`, `floors`).
 #[allow(clippy::too_many_arguments)]
-fn data_site(
+pub(crate) fn data_site(
     style: HouseStyle,
     size_cm: [u16; 2],
     floors: u8,
@@ -1013,7 +1080,7 @@ fn measured_gable_checks_the_rise_and_excludes_a_private_stair() {
         // A zero rise carries no measured plan. The loader checks the
         // style and shape separately, even for a traditional roof.
         assert_eq!(HouseExtras::read(&bytes).is_some(), rise == 0);
-        bytes[15] = 2;
+        bytes[15] = 32;
         assert!(HouseExtras::read(&bytes).is_none());
     }
     for (kind, rise) in [(0, 18), (2, 18), (1, 1), (1, 9), (1, 31), (1, 255)] {
@@ -1659,10 +1726,13 @@ fn all_five_trades_across_styles_and_sloped_corners_are_walkable_and_light_built
             let (mut held, mut all) = (0, 0);
             for a in a0..a1 {
                 for y in y0..y1 {
-                    let [x, _, z] = cell(place.of([-(a as f32 + 0.5) * 4.0, 0.0, 2.0]).map(|v| v / Q));
                     let y = (f.at[1] * 0.25).floor() as i32 + y;
                     all += 1;
-                    held += i32::from(h.kind_at(world(&h, x, z), y as f32 * 0.1 + 0.05, 0.1) != 0);
+                    // (In the first cell behind it, or on a turned lot the next.)
+                    held += i32::from([2.0, 5.0].iter().any(|&back| {
+                        let [x, _, z] = cell(place.of([-(a as f32 + 0.5) * 4.0, 0.0, back]).map(|v| v / Q));
+                        h.kind_at(world(&h, x, z), y as f32 * 0.1 + 0.05, 0.1) != 0
+                    }));
                 }
             }
             assert!(all > 0 && held * 10 >= all * 9, "{label} fitting {:?} {:?}: {held} of {all} backed", f.sort, f.text);
@@ -1900,6 +1970,7 @@ fn hsx2_enlarged_roundtrip_and_hsx1_legacy_compat_and_rejections() {
         bay_cols: 5,
         trim_ci: 44,
         wing_seams: 0b0101,
+        yards: 0b1010,
         shop_bays: 3,
         ground_pattern: GroundPattern::GarageStoop as u8,
         side_ground: SideGround::Plain as u8,
@@ -1910,7 +1981,8 @@ fn hsx2_enlarged_roundtrip_and_hsx1_legacy_compat_and_rejections() {
         base_ci: 12,
         win_extra: WindowExtra::Tripartite as u8,
         gable_rise_dm: 0,
-        single_home: false,
+        single_home: true,
+        roof_light: 11,
     };
     let encoded = encode_extras(&[HouseExtras::DEFAULT, full]);
     assert!(encoded.starts_with(b"HSX2"));
@@ -2007,7 +2079,7 @@ fn step2_garage_stoop_cladding_round_turret_and_sockets() {
     let has_stoop_proj = h_gs.places.iter().any(|pl| {
         let pt = &h_gs.parts[usize::from(pl.part)];
         let slice = &h_gs.solids[pt.first as usize..(pt.first + pt.count) as usize];
-        slice.iter().any(|s| pl.at[2] + s.lo[2] <= -30 && pl.at[1] <= 4)
+        slice.iter().any(|s| pl.at[2] + i32::from(s.lo[2]) <= -30 && pl.at[1] <= 4)
     });
     assert!(has_stoop_proj, "GarageStoop must project exterior stoop steps onto front apron");
     // Verify open walkable doorway air at stoop threshold (`y = 1.0..2.0 m` above street grade at door mid `w/2 = 4.5 m`, `o = 0.15 m`).
@@ -2023,7 +2095,6 @@ fn step2_garage_stoop_cladding_round_turret_and_sockets() {
     s_bc.extras.cladding = Cladding::Stucco as u8;
     let h_bc_stucco = make(&s_bc);
     assert!(h_bc_stucco.solids.iter().any(|s| material(s.kind) == PLASTER), "Cladding::Stucco on BrickCommercial must emit PLASTER wall");
-    assert!(h_bc_stucco.skins.is_empty(), "Cladding::Stucco must disable brick tonal wear skin");
 
     let mut s_sa = data_site(HouseStyle::StuccoApartment, [900, 1050], 2, 0b0001, HouseTrade::Lobby, 0, 36, 54, 0, 12, level_ground(0));
     s_sa.extras.cladding = Cladding::Clapboard as u8;
@@ -2031,7 +2102,7 @@ fn step2_garage_stoop_cladding_round_turret_and_sockets() {
     assert!(h_sa_wood.solids.iter().any(|s| material(s.kind) == WOOD), "Cladding::Clapboard on StuccoApartment must emit WOOD wall");
     s_sa.extras.cladding = Cladding::Brick as u8;
     let h_sa_brick = make(&s_sa);
-    assert!(!h_sa_brick.skins.is_empty(), "Cladding::Brick on StuccoApartment must enable brick tonal wear skin");
+    assert!(h_sa_brick.solids.iter().any(|s| material(s.kind) == BRICK), "Cladding::Brick on StuccoApartment must emit BRICK wall");
 
     // 3. BayExtra::Round emits curved BOW solids cleanly inside `o <= INTO` without leaking into interior rooms.
     let mut s_round = data_site(HouseStyle::StuccoApartment, [950, 1100], 2, 0b0001, HouseTrade::Lobby, 0, 36, 54, 0, 21, level_ground(0));
@@ -2050,7 +2121,8 @@ fn step2_garage_stoop_cladding_round_turret_and_sockets() {
     assert!(h_tur.solids.iter().any(|s| s.form == OCT), "BayExtra::Turret on corner must emit OCT turret geometry");
 
     // 5. Verified sockets: ORN2_FASCIA, ORN2_BRACKET, ORN2_PLANT each produce distinct, clean facade geometry.
-    let mut s_sock = data_site(HouseStyle::StuccoApartment, [1000, 1050], 2, 0b0001, HouseTrade::Grocery, 0, 36, 54, 0, 41, level_ground(0));
+    // (A shop has a band of its own whether it is asked for or not: `dress.rs`.)
+    let mut s_sock = data_site(HouseStyle::StuccoApartment, [1000, 1050], 2, 0b0001, HouseTrade::Garages, 0, 36, 54, 0, 41, level_ground(0));
     let h_plain = make(&s_sock);
     s_sock.extras.ornament2 = ORN2_FASCIA;
     let h_fascia = make(&s_sock);
@@ -2180,7 +2252,7 @@ fn side_panels(h: &House) -> Vec<(i16, i16, i16)> {
         let part = h.parts[usize::from(p.part)];
         let cut = h.solids[part.first as usize..(part.first + part.count) as usize].get(1)?;
         (cut.kind == 0 && cut.lo[1] == 0 && matches!(cut.lo[2], -3 | -2) && cut.hi[2] == fittings::WALL + 1
-            && cut.hi[0] >= 44 && cut.hi[1] >= 72).then_some((p.at[2] / 8, p.at[1] / 8, cut.hi[0]))
+            && cut.hi[0] >= 44 && cut.hi[1] >= 72).then_some(((p.at[2] / 8) as i16, (p.at[1] / 8) as i16, cut.hi[0]))
     }).collect()
 }
 
@@ -2425,8 +2497,6 @@ fn step3_side_ground_balconies_richer_roofs_entries_and_tripartite() {
 
 #[test]
 fn shallow_corner_rooms_buff_brick_skin_and_hillside_apron_cap() {
-    use crate::kinds::{BRICK, colour, material};
-    let material_colour = |k: Kind| ((k >> 4) & 0xFF) as u8;
 
     // 1. Shallow corner wing (`w = 20.4 m`, `d = 9.5 m`, `streets = FRONT | RIGHT`): previously routed into
     // `corner_flat` which assumed `d >= 16 m` and emitted partitions/lamps up to 5 m past the rear wall.
@@ -2454,26 +2524,7 @@ fn shallow_corner_rooms_buff_brick_skin_and_hillside_apron_cap() {
     let dark = dark_rooms(&h_sc, &walked);
     assert!(dark.is_empty(), "shallow corner house (max_wy={max_wy}, walked={}) has unreachable lit rooms: {dark:?}", walked.len());
 
-    // 2. Buff brick fallback scheme (`BrickCommercial`, scheme #3 `brick(3, 7)`, `wall_ci == 0`) must never
-    // speckle with bright saturated yellow/gold (`colour(3, 4)` or `colour(3, 5)`).
-    let buff_site = data_site(HouseStyle::BrickCommercial, [1200, 1400], 2, 0b0001, HouseTrade::Grocery, 3, 0, 56, 0, 99, level_ground(0));
-    let h_buff = make(&buff_site);
-    assert!(!h_buff.skins.is_empty(), "buff BrickCommercial must still apply subtle brick tonal wear");
-    let bright_gold = colour(3, 4);
-    let bright_amber = colour(3, 5);
-    for sk in &h_buff.skins {
-        assert_eq!(material(sk.of), BRICK);
-        for &to in &sk.to {
-            let ci = material_colour(to);
-            assert!(
-                ci != bright_gold && ci != bright_amber,
-                "buff brick skin must not jump to bright yellow/gold (got ci={ci}, own={})",
-                material_colour(sk.of)
-            );
-        }
-    }
-
-    // 3. Recessed hillside apron cap: caps protruding raw DEM terrain strictly inside street aprons (`o < 0`),
+    // 2. Recessed hillside apron cap: caps protruding raw DEM terrain strictly inside street aprons (`o < 0`),
     // stays None inside the lot (`o >= 0`), outside `clears`, and along wing seams / non-street walls.
     let mut apron_site = data_site(HouseStyle::ModernFlat, [1200, 950], 2, 0b0011, HouseTrade::Garages, 0, 36, 48, 0, 7, [
         [0, 10, 20, 30, 40, 50, 60, 70, 80],
@@ -2777,7 +2828,7 @@ fn sectional_fronts(h: &House) -> Vec<(i16, i16, i16)> {
         let solids = &h.solids[part.first as usize..(part.first + part.count) as usize];
         let cut = solids.get(1)?;
         (cut.kind == 0 && cut.lo[1..] == [0, -3] && cut.hi[1..] == [86, fittings::WALL + 1] && cut.hi[0] >= 38)
-            .then_some((p.at[0] / 8, p.at[1] / 8, cut.hi[0] * 2))
+            .then_some(((p.at[0] / 8) as i16, (p.at[1] / 8) as i16, cut.hi[0] * 2))
     }).collect()
 }
 
@@ -2959,7 +3010,7 @@ fn parking_room_keeps_a_supported_lane_past_the_open_hall_door() {
             let Some(c) = solids.get(1) else { continue };
             if p.at[2] == 0 && c.kind == 0 && c.lo[1] == 0 && matches!(c.lo[2], -3 | -2)
                 && c.hi[0] >= 38 && matches!(c.hi[1], 86 | 88) && c.hi[2] == fittings::WALL + 1 {
-                cuts.push((p.at[0] / 8, p.at[1] / 8, c.hi[0]));
+                cuts.push(((p.at[0] / 8) as i16, (p.at[1] / 8) as i16, c.hi[0]));
                 part.count = 2; // raise only the shutter, leaving surround and cut
             }
         }
@@ -3360,4 +3411,462 @@ fn family_floor_lamps_share_one_household_and_leave_the_lobby_lit() {
             assert_eq!(b.house.lamps.iter().filter(lit).count() == 0, away);
         });
     }
+}
+
+/// The roof is as light as it was seen from above, whatever the style and whoever plans the building.
+#[test]
+fn a_roof_is_as_light_as_it_was_measured() {
+    use super::common::material_colour;
+    use crate::kinds::*;
+    let lightness = |k: Kind| {
+        let c = material_colour(k);
+        if c < 16 { f32::from(c) } else { [2.0, 2.0, 4.0, 5.0, 6.0, 8.0, 10.0, 5.0, 8.0, 10.0][usize::from((c - 16) % 10)] }
+    };
+    for style in [HouseStyle::Edwardian, HouseStyle::BrickCommercial, HouseStyle::StuccoApartment, HouseStyle::VictorianFlat, HouseStyle::ModernFlat, HouseStyle::SteppedMasonry, HouseStyle::Works] {
+        let mut warm = 0;
+        for seed in 0..40 {
+            // (In cells of 40 cm, 80 cm and 1.6 m: a deck is 10 cm thick.)
+            let size = [0.4, 0.8, 1.6][seed as usize % 3];
+            let top = |light: u8| {
+                let mut site = data_site(style, [1000, 1800], 2, 1, HouseTrade::Garages, 0, 36, 0, 0, seed, level_ground(40));
+                site.extras.roof_light = light;
+                let h = make(&site);
+                // The commonest kind of the highest cells: the deck, whatever stands on it.
+                let mut seen = std::collections::HashMap::new();
+                for a in 2..9 {
+                    for o in 2..17 {
+                        let mut out = [0; 64];
+                        h.column((h.origin[0] + a as f32 + 0.5, h.origin[1] + o as f32 + 0.5), size * 0.5, size, 0..64, &mut out);
+                        *seen.entry(out.iter().rev().copied().find(|k| *k != 0).unwrap_or(0)).or_insert(0) += 1;
+                    }
+                }
+                seen.into_iter().filter(|(k, _)| material(*k) == ROOFING).max_by_key(|(_, n)| *n).map(|(k, _)| k).unwrap_or_else(|| panic!("{style:?} {seed}: no roof"))
+            };
+            let (pale, usual, dark) = (top(2), top(5), top(9));
+            // (The warm tones have three steps of lightness, the greys one for each.)
+            assert!(lightness(pale) <= lightness(usual) && lightness(usual) <= lightness(dark) && lightness(pale) < lightness(dark), "{style:?} {seed}: {pale:?} {usual:?} {dark:?}");
+            warm += i32::from(material_colour(usual) >= 16);
+        }
+        assert!((4..24).contains(&warm), "{style:?}: {warm} of 40 warm");
+    }
+}
+
+/// Curtains and blinds were told to the nearest level only, and from across the street every window of an old street was a
+/// dark hole. What hangs behind a pane is there as far as the pane is seen through, in cells of 10 cm and of 20; from a
+/// block away, in cells as wide as a curtain, some windows still have their blinds down and the rest are dark.
+#[test]
+fn a_window_has_its_curtains_as_far_as_it_is_seen_into() {
+    use crate::kinds::{GLASS, PLASTER, material};
+    for site in [corner(), between(), medium_lot(HouseStyle::VictorianFlat), medium_lot(HouseStyle::BrickCommercial)] {
+        let h = make(&site);
+        let style = site.house_style();
+        let [near, mid, far] = [0.1f32, 0.2, 0.4].map(|size| {
+            let mut hung = 0;
+            for t in (6..site.width as i32 - 6).step_by(4) {
+                for y in (200..420).step_by(6) {
+                    // What is met first, through any glass: a cloth, where walls and frames are of wood or brick.
+                    let met = (-40..14).map(|d| h.kind_at((t as f32 / Q, d as f32 * 0.05 + 0.025), y as f32 / Q, size)).find(|&k| k != 0 && material(k) != GLASS);
+                    hung += i32::from(met.is_some_and(|k| k != fittings::DARK && material(k) == PLASTER));
+                }
+            }
+            hung
+        });
+        assert!(near > 40, "{style:?}: {near} of curtain");
+        assert!(mid * 10 > near * 6, "{style:?}: {near} of curtain in cells of 10 cm, {mid} in cells of 20");
+        assert!(far > 0 && far * 2 < mid, "{style:?}: {mid} of curtain in cells of 20 cm, {far} in cells of 40");
+    }
+}
+
+/// Verifies that the batched sector column path (`collect_sector_places` + `column_with_places`),
+/// `fine_bounds_in_box`, `quarters`, and compact `Scratch::sector_quarter_blocks` + `tree::encode_fine_with_words`
+/// produce the exact same cells one by one as `kind_at`, `in_lot`, and `sector_fine_runs` across all styles,
+/// polygonal `Form` buildings, LOD levels 0 to 4, and ten distinct turns (#2580).
+#[test]
+fn batched_column_and_quarters_equal_kind_at_all_styles_forms_levels_and_ten_turns() {
+    use super::form::{Corner, Form, Look, Ring, Use, Volume};
+    use crate::scratch::{Run, Scratch};
+    use crate::tree;
+
+    let mut cases: Vec<(String, House)> = Vec::new();
+    for (idx, &style) in HouseStyle::ALL.iter().enumerate() {
+        let s = styled_site(
+            style,
+            [1100 + (idx as u16 % 3) * 250, 1750],
+            3 + (idx as u8 % 2),
+            if idx % 2 == 0 { 0b1 } else { 0b11 },
+            record::GROCERY,
+            (idx as u8) % 4,
+            2580 + idx as u32 * 17,
+            level_ground(40),
+        );
+        cases.push((format!("style:{style:?}"), make(&s)));
+    }
+    // Also exercise a taller tower building (`floors = 10`, the HSE1 maximum).
+    {
+        let s_tall = styled_site(HouseStyle::ModernFlat, [1800, 1800], 10, 0b11, record::LOBBY, 2, 7000, level_ground(40));
+        cases.push(("style:tall_tower".into(), make(&s_tall)));
+    }
+    // Polygonal Form buildings: plain, L-shaped stepped multi-volume, and diagonal-edge polygon.
+    {
+        let mut s_plain = styled_site(HouseStyle::ModernFlat, [1200, 1600], 3, 0b11, record::LOBBY, 1, 7001, level_ground(40));
+        s_plain.form = Some(std::sync::Arc::new(Form::plain(&s_plain, 440)));
+        cases.push(("form:plain".into(), make(&s_plain)));
+
+        let mut s_l = styled_site(HouseStyle::StuccoApartment, [1400, 1800], 4, 0b11, record::CAFE, 2, 7002, level_ground(40));
+        let c = |a: i16, o: i16, street: bool| Corner { at: [a, o], ground: 100, blind: if street { 0 } else { 200 }, street };
+        let outer = Ring::new(vec![vec![c(0, 0, true), c(560, 0, true), c(560, 320, false), c(320, 320, false), c(320, 720, false), c(0, 720, true)]]).unwrap();
+        let upper = Ring::new(vec![vec![c(0, 0, true), c(320, 0, true), c(320, 320, false), c(0, 320, true)]]).unwrap();
+        s_l.form = Form::new(Look { storeys: 4, variant: 1, ..Look::default() }, vec![outer, upper], vec![
+            Volume { ring: 0, usage: Use::Rooms, top: 140 },
+            Volume { ring: 1, usage: Use::Rooms, top: 280 },
+        ]).map(Into::into);
+        cases.push(("form:stepped_l".into(), make(&s_l)));
+
+        let mut s_diag = styled_site(HouseStyle::BrickCommercial, [1200, 1600], 3, 0b1, record::GROCERY, 0, 7003, level_ground(40));
+        let diag_ring = Ring::new(vec![vec![c(0, 0, true), c(480, 0, true), c(420, 620, false), c(60, 640, false)]]).unwrap();
+        s_diag.form = Form::new(Look { storeys: 3, variant: 0, ..Look::default() }, vec![diag_ring], vec![
+            Volume { ring: 0, usage: Use::Rooms, top: 160 },
+        ]).map(Into::into);
+        cases.push(("form:diagonal".into(), make(&s_diag)));
+    }
+
+    // Ten distinct turns covering axis-aligned, 45-degree, negative, and arbitrary SF street angles.
+    let turns: [f32; 10] = [0.0, -0.1649, 0.27, std::f32::consts::FRAC_PI_4, 1.15, std::f32::consts::FRAC_PI_2, 2.13, std::f32::consts::PI, -0.83, -2.41];
+    let mut sector_places = Vec::new();
+    let mut near = Vec::new();
+    let mut quarters = Box::new([[0 as Kind; 256]; 16]);
+
+    for (label, house) in &cases {
+        let [lo_u, lo_y, lo_w, hi_u, _hi_y, hi_w] = house.reach();
+        let mid_u = 0.5 * (lo_u + hi_u);
+        let mid_w = 0.5 * (lo_w + hi_w);
+
+        for lod in 0..5u32 {
+            let size = 0.1 * (1u32 << lod) as f32;
+            let bit = 1u8 << lod;
+            let foot_m = (lo_y - 0.5).floor();
+            let mid0 = foot_m + size * 0.5;
+            let rows_range = 0..64usize;
+
+            for (ti, &angle) in turns.iter().enumerate() {
+                let (sn, cs) = angle.sin_cos();
+                let axis = [cs, sn];
+                // Sample a row of 12 columns crossing the building along the turned world grid.
+                let mut cols: Vec<(f32, f32)> = Vec::with_capacity(12);
+                let (mut u_min, mut u_max, mut w_min, mut w_max) = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
+                for step in -5..7i32 {
+                    let dx = (step as f32 * 1.3 + (ti as f32) * 0.17) * size.max(0.4);
+                    let dz = ((step % 3 - 1) as f32 * 1.1) * size.max(0.4);
+                    let u = mid_u + dx * cs + dz * sn;
+                    let w = mid_w + dz * cs - dx * sn;
+                    u_min = u_min.min(u);
+                    u_max = u_max.max(u);
+                    w_min = w_min.min(w);
+                    w_max = w_max.max(w);
+                    cols.push((u, w));
+                }
+                let (a0, o0) = house.at(u_min, w_min);
+                let (a1, o1) = house.at(u_max, w_max);
+                let y_span = [(mid0 - size) * Q, (mid0 + 65.0 * size) * Q];
+                let collected = house.collect_sector_places([a0, a1], y_span, [o0, o1], bit, 24, &mut sector_places);
+                let places_opt = collected.map(|_| sector_places.as_slice());
+
+                let pad_q = size * 0.75 * Q;
+                let fine_bounds = house.fine_bounds_in_box(
+                    [a0 - pad_q, a1 + pad_q],
+                    [foot_m * Q, (foot_m + 64.0 * size) * Q],
+                    [o0 - pad_q, o1 + pad_q],
+                    bit,
+                );
+
+                for &(u, w) in &cols {
+                    // 1. Batched `column_with_places` (using sector pre-filter) vs unbatched `column` and `kind_at` cell-by-cell.
+                    let mut out = [0 as Kind; 64];
+                    let mut out_unbatched = [0 as Kind; 64];
+                    let in_lot = house.column_with_places(places_opt, (u, w), mid0, size, bit, rows_range.clone(), &mut out);
+                    house.column((u, w), mid0, size, rows_range.clone(), &mut out_unbatched);
+                    assert_eq!(in_lot, house.in_lot(u, w), "{label} lod={lod} turn={ti} in_lot mismatch at ({u},{w})");
+                    assert_eq!(out, out_unbatched, "{label} lod={lod} turn={ti} batched vs unbatched column mismatch at ({u},{w})");
+                    let (mid_q, s_q) = (mid0 * Q, size * Q);
+                    for cy in 0..64 {
+                        let y = (mid_q + cy as f32 * s_q) / Q;
+                        let expected = house.kind_at((u, w), y, size);
+                        assert_eq!(out[cy], expected, "{label} lod={lod} turn={ti} cy={cy} kind_at mismatch at ({u},{w})");
+                    }
+
+                    // 2. `fine_bounds_in_box` must never suppress a column where `quarters` produces non-zero `told`.
+                    let held = house.quarters((u, w), axis, foot_m, size, &mut near, &mut quarters);
+                    if held != 0 {
+                        let fb = fine_bounds.unwrap_or_else(|| panic!("{label} lod={lod} turn={ti}: fine_bounds_in_box returned None when quarters held={held:#x}"));
+                        let (ha, ho) = house.at(u, w);
+                        assert!(
+                            ha + pad_q >= fb[0] && ha - pad_q <= fb[1] && ho + pad_q >= fb[2] && ho - pad_q <= fb[3],
+                            "{label} lod={lod} turn={ti}: fine_bounds_in_box missed active quarter column"
+                        );
+                    }
+                    // Verify `quarters` subcolumn values against naive `each` for every active cell on the first 2 turns.
+                    if held != 0 && ti < 2 {
+                        let (foot_q, whole_q) = (foot_m * Q, size * Q);
+                        let fine_q = whole_q * 0.25;
+                        let mid_q = foot_q + fine_q * 0.5;
+                        let (ca, co) = house.at(u, w);
+                        let half_q = whole_q * 0.75;
+                        let mut near_ref = Vec::new();
+                        for (da, d_o) in [(-half_q, -half_q), (half_q, -half_q), (-half_q, half_q), (half_q, half_q)] {
+                            near_ref.extend_from_slice(house.over(ca + da, co + d_o));
+                        }
+                        near_ref.sort_unstable();
+                        near_ref.dedup();
+                        let mut rem = held;
+                        while rem != 0 {
+                            let cy = rem.trailing_zeros() as usize;
+                            rem &= rem - 1;
+                            for sub in 0..16usize {
+                                let (sx, sz) = (((sub % 4) as f32 - 1.5) * fine_q, ((sub / 4) as f32 - 1.5) * fine_q);
+                                let (sa, so) = (ca + sx * cs + sz * sn, co + sz * cs - sx * sn);
+                                let mut ref_col = [0 as Kind; 256];
+                                house.each(&near_ref, (sa, so), [foot_q, foot_q + 64.0 * whole_q], bit, false, |k, _, y0, y1| {
+                                    let (from, to) = (row(y0, mid_q, fine_q).max(0), row(y1, mid_q, fine_q).min(256));
+                                    if from < to {
+                                        ref_col[from as usize..to as usize].fill(k);
+                                    }
+                                });
+                                for qy in 0..4usize {
+                                    let r = cy * 4 + qy;
+                                    let mut expected_q = ref_col[r];
+                                    if expected_q != 0 && !house.skins.is_empty() {
+                                        expected_q = house.worn(expected_q, sa, foot_q + (r as f32 + 0.5) * fine_q, so);
+                                    }
+                                    assert_eq!(
+                                        quarters[sub][r], expected_q,
+                                        "{label} lod={lod} turn={ti} cy={cy} sub={sub} qy={qy} quarters mismatch"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Verify `Scratch::sector_quarter_blocks` (compact + expanded) + `tree::encode_fine_with_words`
+    //    produces the exact same encoded tree words as `Scratch::sector_fine_runs(..., 2)` + `tree::encode_fine`.
+    let house = &cases[0].1;
+    let [lo_u, lo_y, lo_w, hi_u, _, hi_w] = house.reach();
+    let mut s_runs = Scratch::new();
+    let mut s_q_exp = Scratch::new();
+    let mut s_q_cmp = Scratch::new();
+    s_runs.finer = true;
+    s_q_exp.finer = true;
+    s_q_cmp.finer = true;
+    s_q_cmp.quarter_compact = true;
+    s_runs.start(0, 0, 0, 0);
+    s_q_exp.start(0, 0, 0, 0);
+    s_q_cmp.start(0, 0, 0, 0);
+
+    let mut runs = Vec::new();
+    let mut qblocks = Vec::new();
+    let foot_m = lo_y.floor();
+    for cx in 0..8usize {
+        for cz in 0..8usize {
+            let u = lo_u + (cx as f32 + 0.5) * 0.8;
+            let w = lo_w + (cz as f32 + 0.5) * 0.8;
+            if u > hi_u || w > hi_w { continue; }
+            let held = house.quarters((u, w), [1.0, 0.0], foot_m, 0.1, &mut near, &mut quarters);
+            let mut rem = held;
+            while rem != 0 {
+                let cy = rem.trailing_zeros() as usize;
+                rem &= rem - 1;
+                let cell = tree::at(cx, cy, cz);
+                let mut q = [0 as Kind; 64];
+                for qy in 0..4 {
+                    for qz in 0..4 {
+                        for qx in 0..4 {
+                            let k = crate::scratch::plain(quarters[qx + 4 * qz][cy * 4 + qy]);
+                            q[qx + 4 * qz + 16 * qy] = k;
+                            if k != 0 {
+                                runs.push(Run {
+                                    x0: (cx * 4 + qx) as i32,
+                                    x1: (cx * 4 + qx + 1) as i32,
+                                    y: (cy * 4 + qy) as i32,
+                                    z: (cz * 4 + qz) as i32,
+                                    kind: k,
+                                });
+                            }
+                        }
+                    }
+                }
+                qblocks.push((cell as u32, q));
+            }
+        }
+    }
+    assert!(!qblocks.is_empty(), "test house must emit at least one quarter block");
+    assert!(s_runs.sector_fine_runs(&runs, 2));
+    assert!(s_q_exp.sector_quarter_blocks(&qblocks));
+    assert!(s_q_cmp.sector_quarter_blocks(&qblocks));
+    assert_eq!(s_runs.cells, s_q_exp.cells);
+    assert_eq!(s_runs.cells, s_q_cmp.cells);
+    let (mut t_runs, mut t_exp, mut t_cmp) = (Vec::new(), Vec::new(), Vec::new());
+    let w_runs = tree::encode_fine(&s_runs.cells, &s_runs.fine_of, &s_runs.fine, &mut t_runs);
+    let w_exp = tree::encode_fine_with_words(&s_q_exp.cells, &s_q_exp.fine_of, &s_q_exp.fine, s_q_exp.fine_q(), s_q_exp.fine_words(), &mut t_exp);
+    let w_cmp = tree::encode_fine_with_words(&s_q_cmp.cells, &s_q_cmp.fine_of, &s_q_cmp.fine, s_q_cmp.fine_q(), s_q_cmp.fine_words(), &mut t_cmp);
+    assert_eq!(w_runs, w_exp);
+    assert_eq!(w_runs, w_cmp);
+    assert_eq!(t_runs, t_exp, "expanded quarter blocks tree words must be bit-identical to fine_runs");
+    assert_eq!(t_runs, t_cmp, "compact quarter blocks tree words must be bit-identical to fine_runs");
+}
+
+/// A tile asks every house near it where its garages are, to lower the kerb before them. One whose record leaves no place
+/// for a garage is not built to be asked, so the record may never say no of a house that has one.
+#[test]
+fn a_record_says_which_houses_can_have_a_garage() {
+    let (mut with, mut spared, mut outlined) = (0, 0, 0);
+    for style in HouseStyle::ALL {
+        for trade in 0..5u8 {
+            for streets in [0b1, 0b11, 0b101, 0b1111] {
+                for ringed in [false, true] {
+                    let mut site = styled_site(style, [1000, 1800], 3, streets, trade, 0, 2580, level_ground(40));
+                    if ringed {
+                        let at = [[0i16, 0], [400, 0], [400, 720], [0, 720]];
+                        let on = [streets & 1 != 0, streets & 4 != 0, streets & 8 != 0, streets & 2 != 0];
+                        let ring = at.iter().zip(on).map(|(&at, street)| form::Corner { at, ground: 40, blind: 0, street }).collect();
+                        let volumes = vec![form::Volume { ring: 0, usage: form::Use::Rooms, top: 110 }];
+                        site.form = form::Form::new(form::Look::default(), vec![form::Ring::new(vec![ring]).unwrap()], volumes).map(Into::into);
+                        assert!(site.form.is_some());
+                    }
+                    let has = !make(&site).garage_sills.is_empty();
+                    let may = record::raw_may_have_garage(&site.encode_record(), ringed);
+                    assert!(may || !has, "{style:?} {trade} {streets:b} {ringed}: its garage is not told of");
+                    with += usize::from(has);
+                    outlined += usize::from(has && ringed);
+                    spared += usize::from(!may);
+                }
+            }
+        }
+    }
+    assert!(with > 30 && outlined > 15 && spared > 80, "{with} with a garage, {outlined} of them outlined, {spared} spared");
+}
+
+/// From a roof or a hill a street is seen in cells of 40 cm, and its fronts came out as crumbs: a pane a hand thick is met
+/// by one cell in five, its sill by another. Wherever the cells of the world fall on a front, a window is a window there
+/// and the wall beside it is a wall.
+#[test]
+fn a_houses_windows_are_all_there_from_afar() {
+    use crate::kinds::{GLASS, material};
+    for style in [HouseStyle::Edwardian, HouseStyle::VictorianFlat, HouseStyle::BrickCommercial, HouseStyle::StuccoApartment, HouseStyle::ModernFlat] {
+        // (A record that tells nothing of its walls is a house of the first street, which is kept as it was.)
+        let mut site = medium_lot(style);
+        site.wall_ci = 3;
+        let h = make(&site);
+        let open = |k: Kind| k == fittings::DARK || material(k) == GLASS;
+        let met = |t: f32, y: f32, from: f32, step: f32, size: f32| (0..60).map(|i| h.kind_at((t, from + i as f32 * step), y, size)).find(|&k| k != 0);
+        let near = |t: f32, y: f32| met(t, y, -1.225, 0.05, 0.1).is_some_and(open);
+        let (mut panes, mut dark, mut walls, mut bare) = (0, 0, 0, 0);
+        for t in (5..95).map(|i| i as f32 * 0.1 + 0.05) {
+            for y in (45..125).step_by(2).map(|i| i as f32 * 0.1 + 0.05) {
+                let round = [[-0.2, 0.0], [0.2, 0.0], [0.0, -0.3], [0.0, 0.3], [0.0, 0.0]].map(|[a, b]| near(t + a, y + b));
+                let whole = round.iter().all(|&o| o);
+                if !whole && round.iter().any(|&o| o) {
+                    continue;
+                }
+                for phase in 0..4 {
+                    let seen = met(t, y, -1.6 + phase as f32 * 0.1 + 0.05, 0.4, 0.4).unwrap_or(0);
+                    if whole {
+                        (panes, dark) = (panes + 1, dark + i32::from(open(seen)));
+                    } else {
+                        (walls, bare) = (walls + 1, bare + i32::from(!open(seen)));
+                    }
+                }
+            }
+        }
+        assert!(panes > 200 && walls > 1000, "{style:?}: {panes} {walls}");
+        assert!(dark * 100 > panes * 85, "{style:?}: {dark} of {panes} looks at a pane meet one");
+        assert!(bare * 100 > walls * 85, "{style:?}: {bare} of {walls} looks at a wall meet one");
+    }
+}
+
+/// Seen from a hill, every roof of the city was hemmed in white teeth: the walls between houses are of pale plaster, and
+/// so were their heads and the caps on them. The roof is turned up over them.
+#[test]
+fn a_roof_is_turned_up_over_the_walls_that_look_on_no_street() {
+    for style in [HouseStyle::Edwardian, HouseStyle::VictorianFlat, HouseStyle::BrickCommercial, HouseStyle::StuccoApartment, HouseStyle::ModernFlat] {
+        let mut site = medium_lot(style);
+        site.wall_ci = 3;
+        let h = make(&site);
+        for s in [0.1f32, 0.2, 0.4] {
+            let head = (0..300).rev().map(|i| h.kind_at((0.1, 9.05), i as f32 * 0.1 + 0.05, s)).find(|&k| k != 0).unwrap();
+            assert_eq!(crate::kinds::material(head), crate::kinds::ROOFING, "{style:?} in cells of {s} m");
+        }
+    }
+}
+
+/// A house of every style, turned 30 degrees, and a tower on a podium.
+fn turned_sites() -> Vec<Site> {
+    use super::form::{Corner, Form, Look, Ring, Use, Volume};
+    let mut sites: Vec<Site> = HouseStyle::ALL.into_iter().map(|style| {
+        let mut site = medium_lot(style);
+        (site.turn, site.corner, site.eave_2dm) = (523_599, [100_000, 100_000], 73);
+        site
+    }).collect();
+    let corner = |a: i16, o: i16| Corner { at: [a, o], ground: 0, blind: 0, street: true };
+    let ring = |[a0, a1]: [i16; 2], [o0, o1]: [i16; 2]| Ring::new(vec![vec![corner(a0, o0), corner(a1, o0), corner(a1, o1), corner(a0, o1)]]).unwrap();
+    let rooms = |ring, top| Volume { ring, usage: Use::Rooms, top };
+    let form = Form::new(Look::default(), vec![ring([0, 1200], [0, 1000]), ring([200, 1000], [200, 800])], vec![rooms(0, 180), rooms(1, 720)]).unwrap();
+    for style in [HouseStyle::PostwarGrid, HouseStyle::GlassCurtain] {
+        let mut tower = Site::level([100_000, 100_000], 523_599, 100);
+        (tower.key, tower.style, tower.width, tower.depth) = (999, style.as_u8(), 1200, 1000);
+        tower.form = Some(std::sync::Arc::new(form.clone()));
+        sites.push(tower);
+    }
+    sites
+}
+
+/// The page draws the head of a wall, and a machine, where a look meets a cell of one (#2840): in cells of 20 to 80 cm there must be
+/// one everywhere along it, up to its top, and none that stands further out of it than the page looks.
+#[test]
+fn what_the_page_is_told_of_a_roof_has_cells_in_every_size() {
+    let sites = turned_sites();
+    let mut store = store::HouseStore::default();
+    store.raise(&sites, None);
+    let (mut parapets, mut machines, mut asked, mut own, mut missed) = (0, 0, 0, 0, Vec::new());
+    let (sin, cos) = std::f32::consts::FRAC_PI_6.sin_cos();
+    for (i, site) in sites.iter().enumerate() {
+        let h = make(site);
+        let mut walls = Vec::new();
+        store.for_each_far_walls(&[crate::landmarks::HOUSES + i as u32], [10_000, 10_000], 15.0, |w| walls.push(w));
+        for w in &walls {
+            let Some(head) = w.head else { continue };
+            let machine = head.sort == heads::HeadSort::Machine;
+            if head.sort == heads::HeadSort::Screen { continue; }
+            if machine { machines += 1 } else { parapets += 1 }
+            let kinds = [head.cap, head.body];
+            for c in if machine { 1..3 } else { 1..4 }.map(|level| (1 << level) as f32) {
+                let deep = if machine { f32::from(head.thick) * 0.25 } else { (f32::from(head.thick) * 0.25).max(c) };
+                let axis = if w.n[0].abs() > w.n[1].abs() { (c, 0.0) } else { (0.0, c) };
+                // (The last ten centimetres of 80 may have none, and a machine is as high as its cells' middles.)
+                let mid = (((w.top - if machine { 0.52 } else { 0.13 } * c) / c).floor() + 0.5) * c;
+                let mut u = -w.half + c;
+                while u < w.half - c {
+                    let (x, z) = (w.x + w.n[1] * u - w.n[0] * deep * 0.5, w.z - w.n[0] * u - w.n[1] * deep * 0.5);
+                    let across = |mid: f32| [0.0, 1.0, -1.0].map(|k| {
+                        let cell = |v: f32| ((v / c).floor() + 0.5) * c;
+                        // (The field's corner is the lot's own here.)
+                        let (x, z) = (cell(x + axis.0 * k), cell(z + axis.1 * k));
+                        h.kind_at(((x * cos + z * sin) * 0.1 + h.origin[0], (z * cos - x * sin) * 0.1 + h.origin[1]), (mid - site.foot as f32) * 0.1, c * 0.1) & 0xff0f
+                    });
+                    // (At a corner they are of the other wall's head, and chimneys stand in some. At the back of some lots a yard is cut
+                    // out of the wall.)
+                    let there = across(mid) != [0; 3];
+                    own += u32::from(across(mid).into_iter().any(|kind| kinds.contains(&kind)));
+                    let cut = !machine && across(w.top - f32::from(head.high) * 0.25 - 1.5 * c) == [0; 3];
+                    if !there && !cut { missed.push(format!("style {} {:?} {:?} cell {c} at {u} of {}", site.style, head.sort, w.n, w.half)); }
+                    asked += u32::from(!cut);
+                    u += 0.37 * c;
+                }
+            }
+        }
+    }
+    assert!(missed.len() * 200 < asked as usize, "{} of {asked} places have no cell: {missed:#?}", missed.len());
+    assert!(parapets > 20 && machines > 3 && asked > 5000 && own * 10 > asked * 9, "{parapets} heads, {machines} machines, {asked} places, {own} of the kinds told");
 }

@@ -760,7 +760,7 @@ impl Pack {
     pub(super) fn accepts_kerb(&self, x: i32, z: i32) -> bool {
         let Some(k) = self.cell(x, z) else { return true };
         let class = self.class[k] & 7;
-        class != YARD && !(class == PAVEMENT && !self.road_within(k, 1)
+        (class != YARD || self.road_within(k, 1)) && !(class == PAVEMENT && !self.road_within(k, 1)
             && self.outline_idx(x, z, true).is_some_and(|(_, p)| p.inside || p.far < 12.0))
     }
 
@@ -768,6 +768,132 @@ impl Pack {
     pub(super) fn street_edge(&self, hit: KerbHit) -> Option<f32> {
         (hit.signed >= 0.0 || self.accepts_kerb(hit.cx.floor() as i32, hit.cz.floor() as i32))
             .then_some(hit.signed)
+    }
+
+    /// Whether a surveyed kerb can move the surface of this sample: road and pavement anywhere, and a lot or a planted
+    /// strip where a road runs beside it.
+    #[inline]
+    pub(super) fn kerb_settles(&self, here: usize) -> bool {
+        match self.class[here] & 7 {
+            ROAD | PAVEMENT => true,
+            YARD | GRASS_HERE => self.road_within(here, LOT_KERB_SAMPLES),
+            _ => false,
+        }
+    }
+
+    /// Where a road meets a lot or a planted strip with no pavement between them: the sample of the strip nearest to
+    /// this one. With only road and pavement told apart, the corners of the road's 50 cm samples that stick out past
+    /// the surveyed kerb were laid as pavement, a row of loose 30 cm blocks along the lot (#2580).
+    fn strip_beside_road(&self, here: usize) -> Option<usize> {
+        let tw = self.tw as usize;
+        let (i, j) = ((here % tw) as i32, (here / tw) as i32);
+        let (mut road, mut strip) = (false, None::<(i32, usize)>);
+        for dj in -LOT_KERB_SAMPLES..=LOT_KERB_SAMPLES {
+            for di in -LOT_KERB_SAMPLES..=LOT_KERB_SAMPLES {
+                let (ni, nj) = (i + di, j + dj);
+                if ni < 0 || nj < 0 || ni >= self.tw || nj >= self.tw { continue; }
+                let k = nj as usize * tw + ni as usize;
+                match self.class[k] & 7 {
+                    ROAD if self.is_restored_sidewalk(k) => return None,
+                    ROAD => road = true,
+                    YARD | GRASS_HERE => {
+                        let far = di * di + dj * dj;
+                        if strip.is_none_or(|(d, _)| far < d) { strip = Some((far, k)); }
+                    }
+                    _ => return None,
+                }
+            }
+        }
+        strip.filter(|_| road).map(|(_, k)| k)
+    }
+
+    /// What a yard is laid with. A sample of the coarsest tiles is 16 m of a town with no walls of its own: roofs, streets
+    /// and gardens in one, and the towns across the bay, all of pale concrete, lay on their hills like snow (#2580).
+    fn yard_kind(&self, x: i32, z: i32, tint: u8) -> Kind {
+        if self.tstep < 160 { return kind(CONCRETE, self.yard_grey(x, z, tint)); }
+        match hash(x.div_euclid(self.tstep), z.div_euclid(self.tstep), 0x70f2) % 16 {
+            0..=5 => kind(GRASS, grass_tint(OWN)),
+            6..=8 => kind(ASPHALT, MEASURED_ASPHALT),
+            9..=11 => kind(CONCRETE, grey(9)),
+            12..=13 => kind(CONCRETE, grey(8)),
+            _ => kind(CONCRETE, self.yard_grey(x, z, tint)),
+        }
+    }
+
+    /// The grey of a yard's paving: where the samples round a cell differ (`settle_yards`), the line between the two
+    /// greys runs smooth through them.
+    fn yard_grey(&self, x: i32, z: i32, tint: u8) -> u8 {
+        let [light, dark] = repair::YARD_GREYS;
+        // (`grey(5)` is the walk's own, so a yard is never taken for one.)
+        if tint == grey(5) { return light; }
+        if self.tw < 2 || self.tstep != 5 || !(tint == light || tint == dark) { return tint; }
+        let at = |c: i32, o: i32| ((c - o) as f32 - 2.0) / 5.0;
+        let (fx, fz) = (at(x, self.tx0), at(z, self.tz0));
+        let (i, j) = ((fx.floor() as i32).clamp(0, self.tw - 2), (fz.floor() as i32).clamp(0, self.tw - 2));
+        let tw = self.tw as usize;
+        let k = j as usize * tw + i as usize;
+        let four = [k, k + 1, k + tw, k + tw + 1];
+        if four.iter().all(|&q| self.tint[q] == tint) { return tint; }
+        let (u, v) = ((fx - i as f32).clamp(0.0, 1.0), (fz - j as f32).clamp(0.0, 1.0));
+        let w = [(1.0 - u) * (1.0 - v), u * (1.0 - v), (1.0 - u) * v, u * v];
+        let of = |sort: u8| -> f32 {
+            four.iter().zip(w).filter(|&(&q, _)| self.class[q] & (7 | BUILT) == YARD && self.tint[q] == sort).map(|(_, w)| w).sum()
+        };
+        let (a, b) = (of(light), of(dark));
+        if a == b { tint } else if a > b { light } else { dark }
+    }
+
+    /// How far over its own ground a yard or a planting stands beside a walk, of the walk's one cell: level with it at
+    /// the walk's edge and down to nothing over a metre. The walk alone was raised, over its kerb, and every place it
+    /// met a plaza or a lawn was a black riser 10 cm high (#2580).
+    #[inline]
+    fn verge(&self, x: i32, z: i32, class: u8) -> f32 {
+        const OVER: f32 = 10.0;
+        if !matches!(class & 7, YARD | GRASS_HERE) || self.tstep != 5 { return 0.0; }
+        let Some(here) = self.cell(x, z) else { return 0.0 };
+        let tw = self.tw as usize;
+        let (i, j) = (here % tw, here / tw);
+        let (i0, i1) = (i.saturating_sub(2), (i + 2).min(tw - 1));
+        let mut near = OVER * OVER;
+        for nj in j.saturating_sub(2)..=(j + 2).min(tw - 1) {
+            for ni in i0..=i1 {
+                let k = nj * tw + ni;
+                if self.class[k] & 7 != PAVEMENT || self.tread(k) { continue; }
+                // To the nearest point of that sample's square.
+                let gap = |c: i32, o: i32, n: usize| {
+                    let low = o + n as i32 * 5;
+                    ((low - c).max(c - low - 4).max(0)) as f32
+                };
+                let (dx, dz) = (gap(x, self.tx0, ni), gap(z, self.tz0, nj));
+                near = near.min(dx * dx + dz * dz);
+            }
+        }
+        if near >= OVER * OVER || self.bench(x, z).is_some() { return 0.0; }
+        1.0 - near.sqrt() / OVER
+    }
+
+    /// The edge of a road beside a lot or a planted strip with neither a kerb nor a walk between them: straight along a
+    /// diagonal, where the 50 cm samples step. `None` where the four samples round a cell hold no such edge.
+    fn unkerbed_lot_at(&self, x: i32, z: i32, tint: u8) -> Option<(u8, u8)> {
+        if self.tw < 2 { return None; }
+        let half = self.tstep as f32 / 2.0;
+        let at = |c: i32, o: i32| ((c - o) as f32 + 0.5 - half) / self.tstep as f32;
+        let (fx, fz) = (at(x, self.tx0), at(z, self.tz0));
+        let (i, j) = ((fx.floor() as i32).clamp(0, self.tw - 2), (fz.floor() as i32).clamp(0, self.tw - 2));
+        let tw = self.tw as usize;
+        let k = j as usize * tw + i as usize;
+        let four = [k, k + 1, k + tw, k + tw + 1];
+        let class = four.map(|q| self.class[q] & 7);
+        if !class.contains(&ROAD) || class == [ROAD; 4] || class.iter().any(|c| !matches!(*c, ROAD | YARD | GRASS_HERE)) {
+            return None;
+        }
+        let (u, v) = ((fx - i as f32).clamp(0.0, 1.0), (fz - j as f32).clamp(0.0, 1.0));
+        let w = [(1.0 - u) * (1.0 - v), u * (1.0 - v), (1.0 - u) * v, u * v];
+        let share = |sort: u8| (0..4).filter(|&m| class[m] == sort).map(|m| w[m]).sum::<f32>();
+        if share(ROAD) >= 0.5 { return Some((ROAD, tint)); }
+        let sort = if share(YARD) >= share(GRASS_HERE) { YARD } else { GRASS_HERE };
+        let from = (0..4).filter(|&m| class[m] == sort).max_by(|&a, &b| w[a].total_cmp(&w[b]))?;
+        Some((sort, self.tint[four[from]]))
     }
 
     /// Whether `clean_sidewalks` paved a sample within `reach` samples of sample `here`.
@@ -875,6 +1001,16 @@ impl Pack {
             if distance <= 3. { return (YARD, grey(7), Some(front)); }
             return (GRASS_HERE | (c & CANOPY), tint, None);
         }
+        // With no walk behind it the surveyed kerb is a stone of its own: the road up to it, then the lot.
+        if matches!(sort, ROAD | YARD | GRASS_HERE) && self.tstep <= 5
+            && let Some(sdf) = kerb_sdf.filter(|s| s.abs() < LOT_KERB_REACH)
+            && let Some(strip) = self.strip_beside_road(here)
+        {
+            if sdf < 0. { return (settled(ROAD) | ROAD, tint, Some(sdf)); }
+            if sdf < LOT_KERB { return (settled(PAVEMENT) | PAVEMENT, tint, Some(sdf)); }
+            let behind = self.class[strip] & 7;
+            return (settled(behind) | behind, self.tint[strip], None);
+        }
         // Street kerb override (`ROAD <-> PAVEMENT`) owns the kerb strip (`sdf < 1.0`).
         // Past 1 cell inside the sidewalk (`sdf >= 1.0`) or without a kerb, smooth diagonal
         // `PAVEMENT <-> GRASS_HERE / YARD` plaza/park borders at 10 cm cell precision instead of 50 cm staircases.
@@ -952,6 +1088,11 @@ impl Pack {
                 };
                 return (flags | surface, out_tint, kerb_sdf.filter(|_| surface == PAVEMENT));
             }
+        }
+        if kerb_sdf.is_none() && matches!(sort, ROAD | YARD | GRASS_HERE)
+            && let Some((surface, tint)) = self.unkerbed_lot_at(x, z, tint)
+        {
+            return (settled(surface) | surface, tint, None);
         }
         if sort == ROAD || sort == PAVEMENT {
             if let Some(sdf) = kerb_sdf {
@@ -1369,6 +1510,20 @@ impl Pack {
         class: u8,
         tint: u8,
     ) -> Option<TreeWhat> {
+        self.tree_what_cached(heroes, x, z, g, size, class, tint, None)
+    }
+
+    pub(super) fn tree_what_cached(
+        &self,
+        heroes: &[Option<(Hero, f32, f32)>; 2],
+        x: i32,
+        z: i32,
+        g: i32,
+        size: i32,
+        class: u8,
+        tint: u8,
+        trunk_cache: Option<&mut TrunkEraseCache>,
+    ) -> Option<TreeWhat> {
         if self.stems.is_empty() && class & CANOPY == 0 {
             return None;
         }
@@ -1446,8 +1601,14 @@ impl Pack {
                 landmarks::owns_world(h.sort, u, up, 1.5, w)
             })
         };
-        if best_broad.is_some_and(|(_, tr)| erased(tr)) {
-            best_broad = None;
+        if let Some((_, tr)) = best_broad {
+            let is_erased = match trunk_cache {
+                Some(cache) => cache.get_or_insert(tr[0], tr[1], || erased(tr)),
+                None => erased(tr),
+            };
+            if is_erased {
+                best_broad = None;
+            }
         }
         // A low or missing return limits foliage, but does not interrupt
         // the stem. Use the same wood profile as a complete survey.
@@ -2096,13 +2257,202 @@ fn with_kept_column<R>(packs: &[Pack], x: i32, z: i32, y: Option<i32>, epoch: u3
     })
 }
 
+/// Resolves `> 2` conservative-reach hero candidates at one column down to at most two by actual
+/// presence (`landmarks::column_presence`), without building houses outside conservative reach.
+/// Higher presence wins (3: authored landmark or solid house geometry > 2: lot interior air / fine
+/// trim > 1: street clearing; 0: excluded). Ties keep the first two in ascending `BayState::heroes` order.
+fn select_column_heroes(candidates: &[(Hero, f32, f32)], size: i32) -> ([Option<(Hero, f32, f32)>; 2], u8) {
+    let s_m = size as f32 * 0.1;
+    let mut best = [(0u8, usize::MAX); 2];
+    let mut kept = 0usize;
+    for (i, &(h, u, w)) in candidates.iter().enumerate() {
+        let tier = landmarks::column_presence(h.sort, u, w, s_m);
+        if tier == 0 {
+            continue;
+        }
+        if kept < 2 {
+            best[kept] = (tier, i);
+            kept += 1;
+        } else {
+            let worst = if best[0].0 < best[1].0 || (best[0].0 == best[1].0 && best[0].1 > best[1].1) {
+                0
+            } else {
+                1
+            };
+            if tier > best[worst].0 {
+                best[worst] = (tier, i);
+            }
+        }
+        if kept == 2 && best[0].0 == 3 && best[1].0 == 3 {
+            break;
+        }
+    }
+    if kept == 2 && best[0].1 > best[1].1 {
+        best.swap(0, 1);
+    }
+    let mut out = [None, None];
+    for slot in 0..kept {
+        out[slot] = Some(candidates[best[slot].1]);
+    }
+    (out, kept as u8)
+}
+
+/// Direct-mapped per-sector cache of broadleaf trunk erasure checks (`tree_what`), avoiding repeated `heroes_at`
+/// calls across the ~200 crown columns sharing the same trunk.
+pub(super) struct TrunkEraseCache {
+    slots: [(i32, i32, u8); 64],
+}
+
+impl TrunkEraseCache {
+    #[inline]
+    pub(super) const fn new() -> Self {
+        Self { slots: [(0, 0, 0); 64] }
+    }
+
+    fn get_or_insert(&mut self, tx: i32, tz: i32, compute: impl FnOnce() -> bool) -> bool {
+        let slot = ((tx.wrapping_mul(73856093) ^ tz.wrapping_mul(19349663)) as usize) & 63;
+        let e = self.slots[slot];
+        if e.2 != 0 && e.0 == tx && e.1 == tz {
+            return e.2 == 2;
+        }
+        let res = compute();
+        self.slots[slot] = (tx, tz, if res { 2 } else { 1 });
+        res
+    }
+}
+
+/// 8×8 bucketed spatial grid of heroes touching one 64×64 sector, with pre-fetched reaches so per-column lookups
+/// scan only 0–3 nearby heroes with zero `REGISTRY` borrows.
+pub(super) struct SectorHeroGrid {
+    heroes: Vec<(Hero, [f32; 6])>,
+    starts: [u32; 65],
+    entries: Vec<u16>,
+}
+
+impl SectorHeroGrid {
+    pub(super) fn build(raw: &[Hero], x_min: i32, z_min: i32, k: u32) -> Self {
+        if raw.is_empty() {
+            return Self { heroes: Vec::new(), starts: [0; 65], entries: Vec::new() };
+        }
+        let size = 1i32 << k;
+        let mut reaches = Vec::with_capacity(raw.len());
+        landmarks::reaches_into(raw.iter().map(|h| h.sort), &mut reaches);
+        let mut heroes = Vec::with_capacity(raw.len());
+        for (h, r) in raw.iter().zip(reaches) {
+            let Some(r) = r else { continue };
+            let cx0 = ((h.low[0] - x_min + size - 1) >> k).max(0);
+            let cx1 = ((h.high[0] - x_min) >> k).min(SIDE as i32 - 1);
+            let cz0 = ((h.low[1] - z_min + size - 1) >> k).max(0);
+            let cz1 = ((h.high[1] - z_min) >> k).min(SIDE as i32 - 1);
+            if cx0 <= cx1 && cz0 <= cz1 {
+                heroes.push((*h, r));
+            }
+        }
+        if heroes.len() <= 8 || heroes.len() > u16::MAX as usize {
+            return Self { heroes, starts: [0; 65], entries: Vec::new() };
+        }
+        let mut counts = [0u32; 64];
+        for (h, _) in &heroes {
+            let cx0 = ((h.low[0] - x_min + size - 1) >> k).max(0);
+            let cx1 = ((h.high[0] - x_min) >> k).min(SIDE as i32 - 1);
+            let cz0 = ((h.low[1] - z_min + size - 1) >> k).max(0);
+            let cz1 = ((h.high[1] - z_min) >> k).min(SIDE as i32 - 1);
+            for gz in (cz0 >> 3)..=(cz1 >> 3) {
+                for gx in (cx0 >> 3)..=(cx1 >> 3) {
+                    counts[(gz * 8 + gx) as usize] += 1;
+                }
+            }
+        }
+        let mut starts = [0u32; 65];
+        let mut cursor = 0u32;
+        for b in 0..64 {
+            starts[b] = cursor;
+            cursor += counts[b];
+        }
+        starts[64] = cursor;
+        let mut entries = vec![0u16; cursor as usize];
+        let mut write = [0u32; 64];
+        write.copy_from_slice(&starts[..64]);
+        for (hi, (h, _)) in heroes.iter().enumerate() {
+            let cx0 = ((h.low[0] - x_min + size - 1) >> k).max(0);
+            let cx1 = ((h.high[0] - x_min) >> k).min(SIDE as i32 - 1);
+            let cz0 = ((h.low[1] - z_min + size - 1) >> k).max(0);
+            let cz1 = ((h.high[1] - z_min) >> k).min(SIDE as i32 - 1);
+            for gz in (cz0 >> 3)..=(cz1 >> 3) {
+                for gx in (cx0 >> 3)..=(cx1 >> 3) {
+                    let b = (gz * 8 + gx) as usize;
+                    entries[write[b] as usize] = hi as u16;
+                    write[b] += 1;
+                }
+            }
+        }
+        Self { heroes, starts, entries }
+    }
+
+    pub(super) fn at_col(&self, cx: usize, cz: usize, x: i32, z: i32, size: i32) -> ([Option<(Hero, f32, f32)>; 2], u8) {
+        if self.heroes.is_empty() {
+            return ([None, None], 0);
+        }
+        const INLINE_CAP: usize = 8;
+        let mut inline = [None; INLINE_CAP];
+        let mut overflow: Vec<(Hero, f32, f32)> = Vec::new();
+        let mut n = 0usize;
+        let half = to_middle(size);
+        let mut check = |h: &Hero, r: &[f32; 6]| {
+            if x < h.low[0] || z < h.low[1] || x > h.high[0] || z > h.high[1] {
+                return;
+            }
+            let (u, w) = h.local(x, z, half);
+            if u >= r[0] && u < r[3] && w >= r[2] && w < r[5] {
+                if n < INLINE_CAP {
+                    inline[n] = Some((*h, u, w));
+                } else {
+                    if overflow.is_empty() {
+                        overflow.reserve(INLINE_CAP * 2);
+                        for entry in inline.iter().flatten() {
+                            overflow.push(*entry);
+                        }
+                    }
+                    overflow.push((*h, u, w));
+                }
+                n += 1;
+            }
+        };
+        if self.entries.is_empty() {
+            for (h, r) in &self.heroes {
+                check(h, r);
+            }
+        } else {
+            let b = (cz >> 3) * 8 + (cx >> 3);
+            let slice = &self.entries[self.starts[b] as usize..self.starts[b + 1] as usize];
+            for &hi in slice {
+                let (h, r) = &self.heroes[hi as usize];
+                check(h, r);
+            }
+        }
+        if n <= 2 {
+            return ([inline[0], inline[1]], n as u8);
+        }
+        if !overflow.is_empty() {
+            return select_column_heroes(&overflow, size);
+        }
+        let mut stack = [(self.heroes[0].0, 0.0f32, 0.0f32); INLINE_CAP];
+        for i in 0..n {
+            stack[i] = inline[i].unwrap();
+        }
+        select_column_heroes(&stack[..n], size)
+    }
+}
+
 #[inline]
 pub(super) fn heroes_from_slice(heroes: &[Hero], x: i32, z: i32, size: i32) -> ([Option<(Hero, f32, f32)>; 2], u8) {
     if heroes.is_empty() {
         return ([None, None], 0);
     }
-    let mut out = [None, None];
-    let mut n = 0u8;
+    const INLINE_CAP: usize = 8;
+    let mut inline = [None; INLINE_CAP];
+    let mut overflow: Vec<(Hero, f32, f32)> = Vec::new();
+    let mut n = 0usize;
     let half = to_middle(size);
     for h in heroes {
         if x < h.low[0] || z < h.low[1] || x > h.high[0] || z > h.high[1] {
@@ -2111,14 +2461,31 @@ pub(super) fn heroes_from_slice(heroes: &[Hero], x: i32, z: i32, size: i32) -> (
         let (u, w) = h.local(x, z, half);
         let Some(r) = landmarks::reach(h.sort) else { continue };
         if u >= r[0] && u < r[3] && w >= r[2] && w < r[5] {
-            out[n as usize] = Some((*h, u, w));
-            n += 1;
-            if n == 2 {
-                break;
+            if n < INLINE_CAP {
+                inline[n] = Some((*h, u, w));
+            } else {
+                if overflow.is_empty() {
+                    overflow.reserve(INLINE_CAP * 2);
+                    for entry in inline.iter().flatten() {
+                        overflow.push(*entry);
+                    }
+                }
+                overflow.push((*h, u, w));
             }
+            n += 1;
         }
     }
-    (out, n)
+    if n <= 2 {
+        return ([inline[0], inline[1]], n as u8);
+    }
+    if !overflow.is_empty() {
+        return select_column_heroes(&overflow, size);
+    }
+    let mut stack = [(heroes[0], 0.0f32, 0.0f32); INLINE_CAP];
+    for i in 0..n {
+        stack[i] = inline[i].unwrap();
+    }
+    select_column_heroes(&stack[..n], size)
 }
 
 /// Reclassify steep unpaved ground slopes so:
@@ -2157,21 +2524,14 @@ pub(super) fn apply_steep_slope(p: &Pack, x: i32, z: i32, class: u8, kerb_sdf: O
             _ => {}
         }
     }
-    // Unkerbed `YARD` strips directly abutting `ROAD` in motorway corridors (e.g. grounded I-280/US-101 shoulders & medians):
-    // tone raw bright aerial tint down to weathered highway shoulder concrete (`grey(8)`), leaving courtyards & plazas untouched.
+    // The lots under and beside a motorway are weathered shoulder concrete, all of one grey. Told by what lies 3.5 m and
+    // 7 m off in eight directions, one lot came out in diagonal stripes of two greys (#2580).
     if (class & 7) == YARD && kerb_sdf.is_none() && p.tstep > 0 && p.tstep <= 10 {
-        let mut adj_road = false;
-        let mut adj_pave = false;
-        for (ox, oz) in [(35, 0), (-35, 0), (0, 35), (0, -35), (70, 0), (-70, 0), (0, 70), (0, -70)] {
-            let c = p.surface(x + ox, z + oz).0 & 7;
-            if c == ROAD { adj_road = true; }
-            else if c == PAVEMENT { adj_pave = true; }
-        }
-        if adj_road && !adj_pave {
-            *ground = kind(CONCRETE, grey(8));
-        } else if slope_sq > 0.0361 {
+        if slope_sq > 0.0361 {
             *ground = kind(GRASS, grass_tint(OWN));
             *kerb = 0;
+        } else {
+            *ground = kind(CONCRETE, grey(8));
         }
     }
 }
@@ -2196,6 +2556,26 @@ pub(super) fn grade_samples([nw, n, w, c]: [f32; 4]) -> [f32; 4] {
 
 pub(super) fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], marks: &[[i32; 4]], kerbs: &[KerbEval], bridges_slice: &[BridgeSegEval], piers_slice: &[BridgePier], near_motorway: bool, x: i32, z: i32, size: i32, least: i32) -> OwnedColumn {
     let (heroes, hero_n) = heroes_from_slice(heroes_slice, x, z, size);
+    owned_column_with_heroes(packs, pack_indices, heroes, hero_n, marks, kerbs, bridges_slice, piers_slice, near_motorway, x, z, size, least, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn owned_column_with_heroes(
+    packs: &[Pack],
+    pack_indices: &[usize],
+    heroes: [Option<(Hero, f32, f32)>; 2],
+    hero_n: u8,
+    marks: &[[i32; 4]],
+    kerbs: &[KerbEval],
+    bridges_slice: &[BridgeSegEval],
+    piers_slice: &[BridgePier],
+    near_motorway: bool,
+    x: i32,
+    z: i32,
+    size: i32,
+    least: i32,
+    mut trunk_cache: Option<&mut TrunkEraseCache>,
+) -> OwnedColumn {
     let half = to_middle(size);
     let mut bridges = bridges::eval_slice(bridges_slice, piers_slice, x as f32 + half, z as f32 + half, size);
     let picked = pack_indices.iter().copied().find(|&pi| packs[pi].gstep >= least && packs[pi].holds(x, z))
@@ -2216,7 +2596,7 @@ pub(super) fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice:
     let raw_sdf = p.resolve_kerb_slice(kerbs, x, z);
     let (mut class, tint, kerb_sdf) = p.surface_with_kerbs(x, z, raw_sdf);
     if class & 7 == ROAD && heroes[..hero_n as usize].iter().flatten().any(|(h, u, w)| {
-        landmarks::draped_road(h.sort, *u, *w, (g - h.at[1]) as f32 * 0.1)
+        h.sort < landmarks::HOUSES && landmarks::draped_road(h.sort, *u, *w, (g - h.at[1]) as f32 * 0.1)
     }) {
         class = GRASS_HERE;
     }
@@ -2235,13 +2615,13 @@ pub(super) fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice:
         GRASS_HERE => (kind(GRASS, grass_tint(OWN)), 0),
         WATER_HERE if g > 4 => (kind(WATER, colour(13, 5)), 0),
         WATER_HERE => (kind(SAND, OWN), 0),
-        YARD => (kind(CONCRETE, if tint == grey(5) { grey(6) } else { tint }), 0),
+        YARD => (p.yard_kind(x, z, tint), 0),
         _ => (kind(EARTH, OWN), 0),
     };
     if tread.is_none() && hero_n == 0 {
         apply_steep_slope(p, x, z, class, kerb_sdf, near_motorway, &mut ground, &mut kerb);
     }
-    let tree = || p.tree_what(&heroes, x, z, g, size, class, tint).and_then(|t| t.clipped(&bridges, g));
+    let mut tree = || p.tree_what_cached(&heroes, x, z, g, size, class, tint, trunk_cache.as_deref_mut()).and_then(|t| t.clipped(&bridges, g));
     let vegetation = |tree| match tree {
         Some(TreeWhat::Crown { foot, top, lower, trunk, tint, edge }) => OwnedWhat::Crown { foot, top, lower, trunk, tint, edge },
         Some(TreeWhat::Palm(palm)) => OwnedWhat::Palm(palm),
@@ -2283,6 +2663,8 @@ pub(super) fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice:
     let mut rise = kerb as f32;
     if kerb == 1 && (ramped || size > 1) {
         (kerb, rise) = p.curb(x, z, ground_height, g);
+    } else if kerb == 0 && ramped && kerb_sdf.is_none() {
+        (kerb, rise) = over_ground(p.verge(x, z, class), ground_height, g);
     }
     let road_top4 = ramped.then(|| ((ground_height + 1.0 + rise) * 4.0).round() as i32);
     // Coarse cells snap a street's top to whole cells of 20 cm: a graded street is drawn as terraces from 51 m
@@ -3183,28 +3565,51 @@ pub(super) fn to_middle(size: i32) -> f32 {
 }
 
 /// The landmarks a column is in (up to two overlapping), where the world's cells are fine enough to show them.
+/// Preserves the exact ascending order of `BayState::heroes` for overlap resolution.
 pub(super) fn heroes_at(x: i32, z: i32, size: i32) -> ([Option<(Hero, f32, f32)>; 2], u8) {
     if size > landmarks::REALM_MOST || !STATE.with(|st| st.landmarks.get()) {
         return ([None, None], 0);
     }
-    STATE.with(|st| state_with_ref(&st.heroes, |all| {
-        let mut out = [None, None];
-        let mut n = 0u8;
+    const INLINE_CAP: usize = 8;
+    let (inline, overflow, n) = with_hero_index(|all, idx| {
+        let mut inline = [None; INLINE_CAP];
+        let mut overflow: Vec<(Hero, f32, f32)> = Vec::new();
+        let mut n = 0usize;
         let half = to_middle(size);
-        for h in all.iter().filter(|h| x >= h.low[0] && z >= h.low[1] && x <= h.high[0] && z <= h.high[1]) {
+        idx.at_point(all, x, z, |h| {
             let (u, w) = h.local(x, z, half);
             if let Some(r) = landmarks::reach(h.sort) {
                 if u >= r[0] && u < r[3] && w >= r[2] && w < r[5] {
-                    out[n as usize] = Some((*h, u, w));
-                    n += 1;
-                    if n == 2 {
-                        break;
+                    if n < INLINE_CAP {
+                        inline[n] = Some((*h, u, w));
+                    } else {
+                        if overflow.is_empty() {
+                            overflow.reserve(INLINE_CAP * 2);
+                            for entry in inline.iter().flatten() {
+                                overflow.push(*entry);
+                            }
+                        }
+                        overflow.push((*h, u, w));
                     }
+                    n += 1;
                 }
             }
-        }
-        (out, n)
-    }))
+            true
+        });
+        (inline, overflow, n)
+    });
+    if n <= 2 {
+        return ([inline[0], inline[1]], n as u8);
+    }
+    if !overflow.is_empty() {
+        return select_column_heroes(&overflow, size);
+    }
+    let first = inline[0].unwrap();
+    let mut stack = [first; INLINE_CAP];
+    for i in 1..n {
+        stack[i] = inline[i].unwrap();
+    }
+    select_column_heroes(&stack[..n], size)
 }
 
 /// What a whole building (`houses`) has in this cell that is light built: goods, furniture, joinery. 0 for a wall, a floor
@@ -3225,26 +3630,34 @@ pub(crate) fn in_house(x: i32, z: i32) -> bool {
 /// there, or what stands on it. A pack with no outlines has it as a solid block from the ground up, and cells too coarse for
 /// landmarks showed that: a tan wall across the Golden Gate's arch, and its north tower as a slab (#2325).
 fn surveyed_deck(x: i32, z: i32, size: i32, g: i32, roof: i32) -> bool {
+    if !STATE.with(|st| st.landmarks.get()) {
+        return false;
+    }
     // As far past the deck's edges as a sample of the survey and a cell reach. Something else far higher may stand there, but
-    // not where the deck's own towers do.
+    // not where the deck's own towers do. Only authored landmarks carry bridge decks.
     let (beside, tower) = (4.0 + size as f32 * 0.25, 3.0 + size as f32 * 0.05);
     let (reach, half) = ((beside * 10.0) as i32, to_middle(size));
-    STATE.with(|st| st.landmarks.get() && state_with_ref(&st.heroes, |all| all.iter()
-        .filter(|h| x >= h.low[0] - reach && z >= h.low[1] - reach && x <= h.high[0] + reach && z <= h.high[1] + reach)
-        .any(|h| {
+    with_hero_index(|all, idx| {
+        idx.authored().iter().any(|&hi| {
+            let h = &all[hi as usize];
+            if x < h.low[0] - reach || z < h.low[1] - reach || x > h.high[0] + reach || z > h.high[1] + reach {
+                return false;
+            }
             let (u, w) = h.local(x, z, half);
             landmarks::deck_beside(h.sort, u, w, beside).is_some_and(|(deck, past)| {
                 let deck = h.at[1] + (deck * 10.0) as i32;
                 deck - g > 120 && roof >= deck - 150 && (past <= tower || roof <= deck + 100)
             })
-        })))
+        })
+    })
 }
 
 /// Whether a landmark comes anywhere near a building, before asking wall by wall.
 pub(super) fn landmark_near(b: &Building) -> bool {
-    STATE.with(|st| st.landmarks.get() && state_with_ref(&st.heroes, |all| all.iter().any(|h| {
-        b.low[0] <= h.high[0] && b.low[1] <= h.high[1] && b.high[0] >= h.low[0] && b.high[1] >= h.low[1]
-    })))
+    if !STATE.with(|st| st.landmarks.get()) {
+        return false;
+    }
+    with_hero_index(|all, idx| idx.any_in_box(all, b.low[0], b.low[1], b.high[0], b.high[1], |_| true))
 }
 
 /// Whether a landmark decides the cell at (x, y, z), solid or air, as `kind_outside_tunnels` has it. What is drawn
@@ -3299,7 +3712,11 @@ pub(super) fn landmark_on_wall(p: &Pack, mid: [f32; 2], n: [f32; 2], width: f32,
 }
 
 /// The top solid cell of a measured stair tread. Its upper face is the walking height.
+#[inline]
 pub(super) fn tread_ground(places: &[Option<(Hero, f32, f32)>]) -> Option<f32> {
+    if places.is_empty() {
+        return None;
+    }
     places.iter().flatten().find_map(|(h, u, w)| {
         landmarks::tread_at(h.sort, *u, *w).map(|height| h.at[1] as f32 + height * 10.0 - 1.0)
     })
@@ -3312,14 +3729,34 @@ pub(super) fn on_lot_paving(x: i32, z: i32) -> bool {
     places[..n as usize].iter().flatten().any(|(h, u, w)| landmarks::paves(h.sort, *u, *w))
 }
 
+/// A rise of part of a cell over the fitted ground: whole cells over `g`, and the rise itself.
+#[inline]
+fn over_ground(rise: f32, h: f32, g: i32) -> (i32, f32) {
+    (if rise > 0.0 { ((h + rise + 0.5).floor() as i32 - g).clamp(0, 1) } else { 0 }, rise)
+}
+
+/// Whether a building made whole from rules stands here, answered from its record without building it.
+pub(super) fn on_house_lot(x: i32, z: i32) -> bool {
+    let (places, n) = heroes_at(x, z, 1);
+    places[..n as usize].iter().flatten().any(|(h, u, w)| h.sort >= landmarks::HOUSES && landmarks::erases_tree(h.sort, *u, *w))
+}
+
 /// A cleared strip of the old footprint can become pavement. Stop at the existing street,
 /// including surveyed kerbs, road markings and steps on the sidewalk. Clear the old roof
 /// and tree flags even when a coarse sample has street material under the building.
+#[inline]
 pub(super) fn pave_lot_margin(p: &Pack, x: i32, z: i32, class: u8, places: &[Option<(Hero, f32, f32)>]) -> u8 {
+    if places.is_empty() {
+        return class;
+    }
+    let street_preserved = matches!(class & 7, ROAD | PAVEMENT) && !p.cell(x, z).is_some_and(|i| p.lot_edits.uncovered(i));
+    if street_preserved && class & (BUILT | CANOPY) == 0 {
+        return class;
+    }
     if !places.iter().flatten().any(|(h, u, w)| landmarks::paves(h.sort, *u, *w)) {
         return class;
     }
-    if matches!(class & 7, ROAD | PAVEMENT) && !p.cell(x, z).is_some_and(|i| p.lot_edits.uncovered(i)) {
+    if street_preserved {
         class & !(BUILT | CANOPY)
     } else {
         PAVEMENT
@@ -3328,14 +3765,11 @@ pub(super) fn pave_lot_margin(p: &Pack, x: i32, z: i32, class: u8, places: &[Opt
 
 /// Lower hillside mounds in the setback to the building's grade. Road and sidewalk samples
 /// already have their own continuous grade, including where a surveyed kerb divides the two.
+#[inline]
 fn apron_cap_ground(p: &Pack, x: i32, z: i32, places: &[Option<(Hero, f32, f32)>]) -> Option<f32> {
-    let cap = places
-        .iter()
-        .flatten()
-        .filter_map(|(h, u, w)| {
-            landmarks::apron_cap_at(h.sort, *u, *w).map(|height| h.at[1] as f32 + height * 10.0 - 0.5)
-        })
-        .reduce(f32::min)?;
+    if places.is_empty() {
+        return None;
+    }
     // A surveyed kerb takes priority over a grass blend on a pavement sample.
     // Protect the raster street and the sidewalk that blends out past it.
     if p.cell(x, z).is_some_and(|i| {
@@ -3344,7 +3778,13 @@ fn apron_cap_ground(p: &Pack, x: i32, z: i32, places: &[Option<(Hero, f32, f32)>
     }) {
         return None;
     }
-    Some(cap)
+    places
+        .iter()
+        .flatten()
+        .filter_map(|(h, u, w)| {
+            landmarks::apron_cap_at(h.sort, *u, *w).map(|height| h.at[1] as f32 + height * 10.0 - 0.5)
+        })
+        .reduce(f32::min)
 }
 
 pub(super) fn column<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32) -> Column<'a> {
@@ -3369,7 +3809,7 @@ pub(super) fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32,
     let here4 = ((ground_height + 1.0) * 4.0).round() as i32;
     bridges.yield_to_ground(x, z, |qx, qz| if (qx, qz) == (x, z) { here4 } else { ((p.ground_height(qx, qz) + 1.0) * 4.0).round() as i32 });
     let raw_class = p.cell(x, z).map_or(GRASS_HERE, |here| p.class[here]);
-    let kerb_eligible = size <= 4 && matches!(raw_class & 7, ROAD | PAVEMENT);
+    let kerb_eligible = size <= 4 && p.cell(x, z).is_some_and(|here| p.kerb_settles(here));
     let facade = p.open_facade(packs, x, z, size);
     // Projecting walls also depend on the surveyed roadway above kerb height.
     let by_wall = size <= 2 && facade.is_some_and(|(_, q)| !q.inside && q.looks & 2 != 0);
@@ -3405,7 +3845,7 @@ pub(super) fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32,
         // Elevated inland water (park ponds, lagoons, lakes, rivers): render as real water so it ripples and reflects (#60).
         WATER_HERE if g > 4 => (kind(WATER, colour(13, 5)), 0),
         WATER_HERE => (kind(SAND, OWN), 0),
-        YARD => (kind(CONCRETE, if tint == grey(5) { grey(6) } else { tint }), 0),
+        YARD => (p.yard_kind(x, z, tint), 0),
         _ => (kind(EARTH, OWN), 0),
     };
     if tread.is_none() && hero_n == 0 {
@@ -3458,6 +3898,8 @@ pub(super) fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32,
     let mut rise = kerb as f32;
     if kerb == 1 && (ramped || size > 1) {
         (kerb, rise) = p.curb(x, z, ground_height, g);
+    } else if kerb == 0 && ramped && kerb_sdf.is_none() {
+        (kerb, rise) = over_ground(p.verge(x, z, class), ground_height, g);
     }
     let road_top4 = ramped.then(|| ((ground_height + 1.0 + rise) * 4.0).round() as i32);
     let mut fixtures = p.fixture_spans(x, z, size);
@@ -3542,7 +3984,9 @@ pub(super) fn ground_kind(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Opti
     }
     for slot in 0..c.hero_n as usize {
         if let Some((h, u, w)) = c.heroes[slot] {
-            if let Some(surf) = landmarks::surface_at_world(h.sort, u, w, (c.g - h.at[1]) as f32 * 0.1) {
+            if h.sort < landmarks::HOUSES
+                && let Some(surf) = landmarks::surface_at_world(h.sort, u, w, (c.g - h.at[1]) as f32 * 0.1)
+            {
                 return Some(surf);
             }
         }
@@ -3674,8 +4118,19 @@ pub(super) fn kind_past_heroes(c: &Column, x: i32, y: i32, z: i32, size: i32) ->
             }
         }
         What::Mass(roof, tint, wall) => if mid > *roof { 0 } else if mid > *roof - size {
-            if material(*wall) == GLASS { kind(GLASS, colour(14, 7)) } else if living_roof_foliage(*tint) { kind(GRASS, grass_tint(*tint)) } else { kind(ROOFING, roof_tint(*tint, || u32::from(*wall))) }
-        } else { *wall },
+            if material(*wall) == GLASS && *tint == OWN {
+                kind(CONCRETE, colour(14, 7))
+            } else if living_roof_foliage(*tint) {
+                kind(GRASS, grass_tint(*tint))
+            } else {
+                kind(ROOFING, *tint)
+            }
+        } else if material(*wall) == GLASS {
+            let ci = (*wall >> 8) as u8;
+            kind(CONCRETE, if ci != 0 { ci } else { colour(14, 7) })
+        } else {
+            *wall
+        },
         What::By(b, p, roof, stepped, tree) => {
             let foliage = || tree.as_ref().map_or(0, |t| tree_cell(t, c, x, z, mid, size));
             if size == 1 && mid <= c.g + c.kerb {
@@ -3930,7 +4385,7 @@ pub(super) fn footing_uncached(packs: &[Pack], x: i32, z: i32) -> (i32, bool) {
     if tread.is_some() {
         return (g + 1, true);
     }
-    let raw_sdf = if p.cell(x, z).is_some_and(|here| matches!(p.class[here] & 7, ROAD | PAVEMENT)) {
+    let raw_sdf = if p.cell(x, z).is_some_and(|here| p.kerb_settles(here)) {
         STATE.with(|st| state_with_ref(&st.kerbs, |kb| p.resolve_kerb_global(kb, x, z)))
     } else {
         None
@@ -3961,6 +4416,8 @@ pub(super) fn footing_uncached(packs: &[Pack], x: i32, z: i32) -> (i32, bool) {
     }
     if kerb == 1 && !p.steps(x, z, class) {
         kerb = p.curb(x, z, ground_height, g).0;
+    } else if kerb == 0 && kerb_sdf.is_none() {
+        kerb = over_ground(p.verge(x, z, class), ground_height, g).0;
     }
     (g + 1 + kerb, matches!(material(ground), CONCRETE | ASPHALT))
 }
@@ -4171,7 +4628,7 @@ pub fn street_probe(x: i32, z: i32) -> [i32; 8] {
         let Some(p) = pick(packs, x, z, 1) else { return [-1, -1, BED, 0, BED, 0, 0, 0] };
         let raw = p.cell(x, z).map_or(-1, |k| p.class[k] as i32);
         let c = column(packs, x, z, 1);
-        let sdf = if matches!(raw & 7, 0 | 1) { STATE.with(|st| state_with_ref(&st.kerbs, |kb| p.resolve_kerb_global(kb, x, z))) } else { None };
+        let sdf = if p.cell(x, z).is_some_and(|here| p.kerb_settles(here)) { STATE.with(|st| state_with_ref(&st.kerbs, |kb| p.resolve_kerb_global(kb, x, z))) } else { None };
         let drawn = p.surface_with_kerbs(x, z, sdf).0 as i32;
         let (tag, high, trunk) = match &c.what {
             What::Open => (0, c.g, 0),
@@ -4292,9 +4749,11 @@ pub(crate) fn rubble_tile_cols(x0: i32, z0: i32, step: i32, n: usize, out: &mut 
     let (bridge_segs, bridge_piers) = STATE.with(|st| state_with_ref(&st.bridges, |br| br.for_box(x0, z0, x1 + 1, z1 + 1)));
     let has_bridges = !bridge_segs.is_empty() || !bridge_piers.is_empty();
     let tile_heroes: Vec<Hero> = if STATE.with(|st| st.landmarks.get()) {
-        STATE.with(|st| state_with_ref(&st.heroes, |all| {
-            all.iter().copied().filter(|h| h.high[0] >= x0 && h.low[0] <= x1 && h.high[1] >= z0 && h.low[1] <= z1).collect()
-        }))
+        with_hero_index(|all, idx| {
+            let mut matched = Vec::new();
+            idx.collect_in_box(all, x0, z0, x1, z1, &mut matched);
+            matched.into_iter().map(|i| all[i as usize]).collect()
+        })
     } else {
         Vec::new()
     };
@@ -4497,9 +4956,7 @@ pub(crate) fn is_uniform_earth_sector(sx: i32, sy: i32, sz: i32, lod: u32) -> bo
         if STATE.with(|st| st.tunnels.borrow().sector_near(x0, z0, x1 - 1, z1 - 1)) {
             return false;
         }
-        if STATE.with(|st| state_with_ref(&st.heroes, |all| {
-            all.iter().any(|h| x1 > h.low[0] && z1 > h.low[1] && x0 <= h.high[0] && z0 <= h.high[1])
-        })) {
+        if with_hero_index(|all, idx| idx.any_in_box(all, x0, z0, x1 - 1, z1 - 1, |_| true)) {
             return false;
         }
         true
@@ -4532,14 +4989,14 @@ pub fn span(sx: i32, sz: i32, lod: u32) -> (i32, i32) {
             }
         }
         // A landmark stands higher than what the map has under it: its sectors are worth making too.
-        STATE.with(|st| state_with_ref(&st.heroes, |all| {
-            for h in all.iter().filter(|h| x1 > h.low[0] && z1 > h.low[1] && x0 <= h.high[0] && z0 <= h.high[1]) {
+        with_hero_index(|all, idx| {
+            idx.for_each_in_box_unordered(all, x0, z0, x1 - 1, z1 - 1, |h| {
                 if let Some(r) = landmarks::reach(h.sort) {
                     lo = lo.min(h.at[1] + (r[1] * 10.0) as i32);
                     hi = hi.max(h.at[1] + (r[4] * 10.0) as i32);
                 }
-            }
-        }));
+            });
+        });
         // Elevated highway viaducts & flyover ramps rise well above the bare-earth DEM (#228).
         STATE.with(|st| state_with_ref(&st.bridges, |br| {
             let b_hi = br.max_y_in(x0, z0, x1, z1);

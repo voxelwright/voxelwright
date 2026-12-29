@@ -10,14 +10,16 @@
 import { createServer } from 'node:http'
 import { CHROME, launchChrome } from './kit.mjs'
 import { HOUSE_GRID, HOUSE_SURFACE } from '../page/house-surface.ts'
-import { WALL_AT, WALL_SIDE, WALL_WORDS } from '../page/wall-surface.ts'
+import { WALL_PACK_WGSL, WALL_SURFACE, WALL_AT, WALL_SIDE, WALL_WORDS } from '../page/wall-surface.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 
 /** Of the rays that meet an upright face clear of its edges: how many must be drawn facing as it does, and within a centimetre of it. */
 const BOUNDS = { facing: 0.95, place: 0.95 }
-const BRICK = 8, GLASS = 11, UNIFORM = 0x80000000
+const BRICK = 8, GLASS = 11, UNIFORM = 0x80000000, WHOLE = 0x40000000
+/** Where the planes start in the field, after the bins and the one list they all share. */
+const PLANES = 7000, LIST = 6500
 const N = 28, Q = N * 4, RAYS = 160
 
 /** Two grids: the front's own, and one turned a further eighth where a bay's side slants. Boxes: [grid, a, o, y] in quarter cells. */
@@ -56,6 +58,29 @@ function scene(degrees, side, near, pane = 0) {
   const words = [...grids.flatMap((l, i) => [l.from[0], l.from[1], Math.cos(l.turn), Math.sin(l.turn), ...l.a, ...l.o, l.y[0] / 4, l.y[1] / 4, i ? 0 : grids.length - 1, 0]), grids.length]
   return { pane, name: `${pane ? `a pane ${pane} thick at ` : ''}${degrees} degrees, seen from ${side < 0 ? 'the left' : side > 0 ? 'the right' : 'the front'}${near ? ' up close' : ''}`, grids, boxes, pool, words, eye: point(30 + side * 90, near ? -40 : -90, 36), aim: point(30, 0, 40), along: [c, 0, s] }
 }
+/** A wall of whole cells with a belt, a sill and an upright casing on it, which stand in cells cut in quarters (core/src/bay/boundary.rs). */
+function wall(degrees, side, up) {
+  const { grids: [own] } = front(degrees), grids = [{ ...own, o: [-24, 40] }]
+  const boxes = [[0, [0, 60], [0, 40], [0, 100]], [0, [0, 60], [-3, 0], [38, 43]], [0, [18, 34], [-4, 0], [60, 63]], [0, [44, 47], [-2, 0], [47, 90]]]
+  const pool = new Uint32Array(N ** 3 * 3), g = grids[0], c = Math.cos(g.turn), s = Math.sin(g.turn)
+  const inside = ([, a, o, h], x, y, z) => { const [u, w] = local(g, x, z); return u >= a[0] && u < a[1] && w >= o[0] && w < o[1] && y * 4 >= h[0] && y * 4 < h[1] }
+  for (let y = 0; y < N; y++) for (let z = 0; z < N; z++) for (let x = 0; x < N; x++) {
+    const word = (x + N * (z + N * y)) * 3, bits = [0, 0]
+    let trims = false
+    for (let i = 0; i < 64; i++) {
+      const at = [x + ((i & 3) + 0.5) / 4, y + ((i >> 4) + 0.5) / 4, z + (((i >> 2) & 3) + 0.5) / 4], trim = boxes.slice(1).some((b) => inside(b, ...at))
+      trims ||= trim
+      if (trim || inside(boxes[0], ...at)) bits[i >> 5] |= 1 << (i & 31)
+    }
+    if (trims) pool.set([bits[0], bits[1], UNIFORM | BRICK], word)
+    else if (inside(boxes[0], x + 0.5, y + 0.5, z + 0.5)) pool.set([~0, ~0, UNIFORM | WHOLE | BRICK], word)
+  }
+  const point = (a, o, y) => [g.from[0] + (a * c - o * s) / 4, y / 4, g.from[1] + (a * s + o * c) / 4]
+  const words = [g.from[0], g.from[1], c, s, ...g.a, ...g.o, 0, 25, 0, 0, 1], middle = point(30, 0, 0)
+  // (No belts of its own to shade by: a storey of 255 cells, and the eave at the wall's top.)
+  const plane = [middle[0], middle[2], 7.5, s, -c, 0, 25, 255 | 255 << 8, 0, 0]
+  return { wall: true, name: `a wall at ${degrees} degrees with mouldings on it, seen from ${side < 0 ? 'the left' : side > 0 ? 'the right' : 'the front'} ${up ? 'and above' : 'and below'}`, grids, boxes, pool, words, plane, eye: point(30 + side * 90, -70, up ? 110 : 4), aim: point(30, 0, 52), along: [c, 0, s] }
+}
 /** Where a ray meets the solids themselves: how far, and which way the face looks. */
 function truth({ grids, boxes }, eye, rd) {
   let best = { t: Infinity }
@@ -77,12 +102,13 @@ function truth({ grids, boxes }, eye, rd) {
 
 const shader = /* wgsl */ `
 struct Level { boxMin: vec3f, scale: f32, cells: vec3i, pad: i32 }
-struct G { eye: vec3f, sea: f32, fog: vec4f, fogTint: vec4f, to: vec3f, pixel: f32, right: vec4f, level: array<Level, 1> }
+struct G { eye: vec3f, sea: f32, fog: vec4f, fogTint: vec4f, to: vec3f, pixel: f32, right: vec4f, sun: vec4f, level: array<Level, 1> }
 @group(0) @binding(0) var<uniform> g: G;
 @group(0) @binding(1) var<storage, read> roadField: array<f32>;
 @group(0) @binding(2) var<storage, read> pool: array<u32>;
 @group(0) @binding(3) var<storage, read_write> outs: array<vec4f>;
 const UNIFORM = 0x80000000u;
+const ROAD_UNIT = 1.0;
 fn windowGlass(kind: u32) -> bool { return (kind & 15u) == ${GLASS}u; }
 fn cellAt(c: vec3i) -> u32 { return u32(c.x + ${N} * (c.z + ${N} * c.y)); }
 fn sectorOf(c: vec3i, L: u32) -> u32 { return 0u; }
@@ -91,14 +117,23 @@ fn leafFineBlock(w: u32) -> u32 { return (w - 1u) * 3u; }
 fn kindExactAt(c: vec3i, L: u32) -> u32 {
   if (any(c < vec3i(0)) || any(c >= vec3i(${N}))) { return 0u; }
   let k = cellAt(c) * 3u;
-  return select(0u, 64u | (pool[k + 2u] & 0xffffu), (pool[k] | pool[k + 1u]) != 0u);
+  return select(0u, select(64u, 0u, (pool[k + 2u] & ${WHOLE}u) != 0u) | (pool[k + 2u] & 0xffffu), (pool[k] | pool[k + 1u]) != 0u);
 }
 fn unpackFace(i: u32) -> vec3f {
   if (i == 1u) { return vec3f(1, 0, 0); } if (i == 2u) { return vec3f(-1, 0, 0); }
   if (i == 3u) { return vec3f(0, 1, 0); } if (i == 4u) { return vec3f(0, -1, 0); }
   if (i == 5u) { return vec3f(0, 0, 1); } return vec3f(0, 0, -1);
 }
-${HOUSE_SURFACE}
+${WALL_PACK_WGSL}${WALL_SURFACE}${HOUSE_SURFACE}
+// As march-trace/vis.ts asks them, in its order.
+fn drawnAt(rd: vec3f, t: f32, c: vec3i, face: u32) -> vec2f {
+  let kind = kindExactAt(c, 0u);
+  let whole = wallHit(rd, t, c, kind, face);
+  if (whole.y > 0.0) { return whole; }
+  let past = wallPast(rd, t, c, kind, face);
+  if (past.packed > 0.0) { return vec2f(past.t, past.packed); }
+  return houseHit(rd, t, kind, face);
+}
 @compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) id: vec3u) {
   let at = (vec2f(id.xy) + 0.5) / ${RAYS}.0 * 2.0 - 1.0;
   let rd = normalize(g.to + g.right.xyz * at.x * 5.5 + vec3f(0.0, at.y * 5.5, 0.0) - g.eye);
@@ -118,7 +153,7 @@ ${HOUSE_SURFACE}
   let k = (id.x + id.y * ${RAYS}u) * 3u;
   outs[k] = vec4f(rd, select(0.0, t, met));
   let looks = paneFace(rd, t, unpackFace(face), 0u);
-  outs[k + 1u] = vec4f(houseHit(rd, t, face), f32(face), abs(looks.x) + 2.0 * abs(looks.z));
+  outs[k + 1u] = vec4f(drawnAt(rd, t, c >> vec3u(2u), face), f32(face), abs(looks.x) + 2.0 * abs(looks.z));
   // Through the pane: how many cells of glass a ray has before it on the way, and how many are left past \`paneOut\`.
   let first = min(next.x, min(next.y, next.z)) + 0.0003;
   let past = paneOut(rd, first, 0u);
@@ -142,7 +177,7 @@ ${HOUSE_SURFACE}
   outs[k + 2u] = vec4f(cells, left, gap, 0.0);
 }`
 
-const scenes = [-9.45, 9.45, 31, 3].flatMap((d) => [scene(d, 0), scene(d, -1), scene(d, 1), scene(d, 0.3, true), ...[1, 2].flatMap((thick) => [scene(d, 0.5, true, thick), scene(d, 1.4, false, thick)])])
+const scenes = [-9.45, 9.45, 31, 3].flatMap((d) => [scene(d, 0), scene(d, -1), scene(d, 1), scene(d, 0.3, true), ...[1, 2].flatMap((thick) => [scene(d, 0.5, true, thick), scene(d, 1.4, false, thick)]), ...[0, -1, 1].flatMap((side) => [wall(d, side), wall(d, side, true)])])
 const server = createServer((_, res) => { res.setHeader('content-type', 'text/html'); res.end('<!doctype html><title>house</title>') })
 await new Promise((done) => server.listen(0, '127.0.0.1', done))
 const browser = await launchChrome({ ...CHROME, args: [...(CHROME.args ?? []), '--use-webgpu-adapter=swiftshader', '--enable-unsafe-swiftshader'], headless: true })
@@ -150,15 +185,17 @@ try {
   const page = await browser.newPage()
   await page.goto(`http://127.0.0.1:${server.address().port}/`)
   for (const s of scenes) {
-    const outs = await page.evaluate(async ({ shader, pool, words, first, head, eye, aim, along, rays }) => {
+    const outs = await page.evaluate(async ({ shader, pool, words, first, head, plane, list, eye, aim, along, rays }) => {
       const device = globalThis.device ??= await (await navigator.gpu.requestAdapter()).requestDevice()
       const module = device.createShaderModule({ code: shader })
       const errors = (await module.getCompilationInfo()).messages.filter((m) => m.type === 'error')
       if (errors.length) throw new Error(errors.map((m) => `${m.lineNum}: ${m.message}`).join('\n'))
       const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'main' } })
       const make = (data, usage) => { const b = device.createBuffer({ size: data.byteLength, usage: usage | GPUBufferUsage.COPY_DST }); device.queue.writeBuffer(b, 0, data); return b }
-      const g = new Float32Array(28); g[23] = 1; g.set(eye); g.set([...aim, 1e-4], 12); g.set(along, 16)
+      const g = new Float32Array(32); g[27] = 1; g.set([0.3, 0.8, 0.5], 20); g.set(eye); g.set([...aim, 1e-4], 12); g.set(along, 16)
       const field = new Float32Array(head[4]); field.set(head.slice(0, 4), head[5]); field.set(words, first)
+      // One plane, or none: every bin has the same list.
+      if (plane) { field.fill(list * 64 + 1, head[5] + 4, head[5] + 4 + head[2] ** 2); field.set(plane, head[5] + head[3]) }
       const size = rays * rays * 48
       const out = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
       const read = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
@@ -174,8 +211,8 @@ try {
       return got
     }, {
       shader, pool: Array.from(s.pool), words: s.words, eye: s.eye, aim: s.aim, along: s.along, rays: RAYS,
-      // The planes start 5,000 words in; the grids and their count lie just before them.
-      first: WALL_AT + 5000 - s.words.length, head: [0, 0, WALL_SIDE, 5000, WALL_AT + WALL_WORDS, WALL_AT],
+      // The grids and their count lie just before the planes.
+      first: WALL_AT + PLANES - s.words.length, head: [0, 0, WALL_SIDE, PLANES, WALL_AT + WALL_WORDS, WALL_AT], plane: s.plane, list: LIST,
     })
     if (s.pane) {
       // One sheet: every ray that meets it finds it looking the one way, and not at its steps' short sides.
@@ -192,12 +229,13 @@ try {
       check(met.stuck <= 0.002 * met.all, `${s.name}: ${pct(met.stuck)} of them have glass left behind the pane (max 0.2%); a walk for each cell would leave ${pct(met.more)} in it`)
       continue
     }
-    const count = { all: 0, facing: 0, place: 0, raw: 0, missed: 0 }
+    const count = { all: 0, facing: 0, place: 0, raw: 0, dashes: 0 }
     for (let i = 0; i < outs.length; i += 12) {
       const rd = outs.slice(i, i + 3), t = outs[i + 3], [drawn, packed, face] = outs.slice(i + 4, i + 7)
       const real = truth(s, s.eye, rd)
       // Tops and undersides are flat in both grids and keep their own faces. An edge a ray only grazes is left out.
-      if (!t || !real.upright || face === 3 || face === 4 || Math.abs(real.t - t) > 0.75) continue
+      // On a wall that ends on whole cells such a face may be a notch's, which the wall itself does not have.
+      if (!t || !real.upright || (!s.wall && (face === 3 || face === 4 || Math.abs(real.t - t) > 0.75))) continue
       // (A cell's middle decides for all of it, so within half a cell's diagonal of an edge either side of it is right.)
       const edge = [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([x, y]) => {
         const by = 0.18, there = truth(s, [s.eye[0] + s.along[0] * by * x, s.eye[1] + by * y, s.eye[2] + s.along[2] * by * x], rd)
@@ -205,6 +243,7 @@ try {
       })
       if (edge) continue
       count.all++
+      if (packed <= 0) count.dashes++
       const angle = ((packed - 1) & 4095) * 2 * Math.PI / 4096
       if (packed > 0) {
         if (Math.sin(angle) * real.n[0] + Math.cos(angle) * real.n[1] > 0.999) count.facing++
@@ -216,6 +255,11 @@ try {
     }
     if (count.why) console.log(count.why)
     const share = (v) => v / count.all, pct = (v) => `${(share(v) * 100).toFixed(1)}%`
+    if (s.wall) {
+      check(count.all > 3000 && share(count.dashes) <= 0.002 && share(count.facing) >= 0.965 && share(count.place) >= 0.97,
+        `${s.name}: ${pct(count.dashes)} of ${count.all} rays end in a notch between whole cells and quarters (max 0.2%), ${pct(count.facing)} face as told (min 96.5%), ${pct(count.place)} within 1 cm (min 97%)`)
+      continue
+    }
     check(count.all > 3000 && share(count.facing) >= BOUNDS.facing && share(count.place) >= BOUNDS.place && share(count.raw) < BOUNDS.facing,
       `${s.name}: ${pct(count.facing)} of ${count.all} rays face as told (min ${BOUNDS.facing * 100}%), ${pct(count.place)} within 1 cm (min ${BOUNDS.place * 100}%); as cells ${pct(count.raw)}`)
   }

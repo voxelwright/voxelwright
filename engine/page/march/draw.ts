@@ -8,7 +8,8 @@ import { packDeferredSurfaceWords } from '../deferred-surface-material.ts'
 import { selectShade } from './select-shade.ts'
 import { ensureVisPodium, warmVis, visKeyOf, ensureReflPipelines, ensureReflNightPipelines, shadeVariant, warmShade, warmSparseVis, requireVisPipeline, ensureHalfGbuf, halfGbufMaker, wantsHalfGbuf, tileListsWanted, classPipelinesReady } from './pipelines.ts'
 import { DEFAULT_SKY_EXPOSURE, getSkyControls, nightWeight } from '../style.ts'
-import { ensureGtaoSize, auxFor, ensureVisTextures, resolveVisBind0, ensureCoarseVisTextures, ensureHalfGbufTextures, rebuildShadeBind1, ensureReflTextures, ensureSurfaceBind, ensureTileListBuffers, resolveShadeBind2, resolveShadeBind3 } from './resources.ts'
+import { ensureGtaoSize, auxFor, ensureVisTextures, resolveVisBind0, ensureCoarseVisTextures, FAR_GOES, LATER_RESET_BYTES, ensureHalfGbufTextures, rebuildShadeBind1, ensureReflTextures, ensureSurfaceBind, ensureTileListBuffers, resolveShadeBind2, resolveShadeBind3 } from './resources.ts'
+import { LATER_GO } from '../march-trace/vis.ts'
 import { SHADE_TILE_ARGS_BYTES, SHADE_TILE_ARGS_STRIDE_BYTES, SHADE_TILE_BUCKETS, SHADE_TILE_MAX_COLS, SHADE_TILE_SPAN_MAX_ROWS, shadeTileGrid } from '../march-shade/tile-lists.ts'
 import { paceRan, PACE_GPU_VIS_TRACE, PACE_GPU_SHADE } from '../pace-probe.ts'
 import { lightBudget } from '../light-budget.ts'
@@ -545,13 +546,38 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
     const sparse = st.sparseVisOn && !only && w >= 32 && h >= 32 && ((flags & (PLAIN | PICK | HEAT | COUNT | UNDER)) === 0 || asDrawn) && !wantUnder
       ? st.sparsePipelines.get(activeVisKey) : undefined
     if (sparse) {
-      const [coarsePipe, flatPipe, edgePipe] = sparse
+      const [coarsePipe, flatPipe, edgePipe, wholePipe] = sparse
       ensureCoarseVisTextures(st, st.visAllocW, st.visAllocH)
       const cw = Math.max(1, (ow + 1) >> 1)
       const ch = Math.max(1, (oh + 1) >> 1)
       // (Frozen for a costing, a stage keeps what it last wrote: the edge list too, so the edge trace does the same work.)
       const noVis = frozen?.has('vis') ?? false, noFlat = noVis || (frozen?.has('visFlat') ?? false)
       if (!noFlat) encoder.copyBufferToBuffer(st.edgeArgsResetBuf!, 0, st.edgeArgsBuf!, 0, 16)
+      // What the stages leave is done after the coarse one and after the edges (visLater): far walls laid smooth, and rays taken up
+      // again with the whole walk, through a pane or past the end of a far wall. `goes`: how often a ray may still go on past one.
+      const wallsPipe = st.farWallsEnabled ? st.visWallsPipeline : null
+      // (Only past the end of a wall or a freeway that is told does a ray go on.)
+      const mostGoes = st.farWallsTold || st.bridgesTold ? FAR_GOES : 0
+      const later = wallsPipe !== null || wholePipe !== edgePipe
+      const beginLater = (list: GPUBuffer, goes: number) => { if (later) encoder.copyBufferToBuffer(st.laterResetBuf!, goes * LATER_RESET_BYTES, list, 0, LATER_RESET_BYTES) }
+      const takeUp = (label: string, list: GPUBuffer, bind: GPUBindGroup) => {
+        const pass = encoder.beginComputePass({ label })
+        pass.setPipeline(wholePipe)
+        pass.setBindGroup(0, activeVisBind0)
+        pass.setBindGroup(1, bind)
+        pass.dispatchWorkgroupsIndirect(list, LATER_GO * 4)
+        pass.end()
+      }
+      const layFarWalls = (label: string, bind: GPUBindGroup) => {
+        const pass = encoder.beginComputePass({ label })
+        pass.setPipeline(wallsPipe!)
+        pass.setBindGroup(0, activeVisBind0)
+        pass.setBindGroup(1, bind)
+        pass.dispatchWorkgroupsIndirect(st.laterBuf!, 0)
+        pass.end()
+      }
+      beginLater(st.laterBuf!, 1)
+      beginLater(st.againBuf!, 0)
 
       const coarsePass = encoder.beginComputePass({
         label: 'march-vis-coarse',
@@ -564,7 +590,9 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
         coarsePass.dispatchWorkgroups(Math.ceil(cw / 8), Math.ceil(ch / 8), 1)
       }
       coarsePass.end()
+      if (wallsPipe && !noVis && !frozen?.has('visCoarse')) layFarWalls('march-vis-walls-coarse', st.visWallsBind1![0])
 
+      beginLater(st.laterBuf!, mostGoes)
       if (!noFlat) {
         const flatPass = encoder.beginComputePass({ label: 'march-vis-flat' })
         flatPass.setPipeline(flatPipe)
@@ -581,6 +609,16 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
         edgePass.setBindGroup(1, st.visEdgeBind1!)
         edgePass.dispatchWorkgroupsIndirect(st.edgeArgsBuf!, 0)
         edgePass.end()
+        if (wholePipe !== edgePipe) takeUp('march-vis-panes', st.laterBuf!, st.visPanesBind1!)
+        if (wallsPipe) {
+          layFarWalls('march-vis-walls', st.visWallsBind1![1])
+          for (let goes = mostGoes - 1; goes >= 0; goes--) {
+            beginLater(st.laterBuf!, goes)
+            takeUp('march-vis-again', st.againBuf!, st.visAgainBind1!)
+            beginLater(st.againBuf!, 0)
+            layFarWalls('march-vis-walls', st.visWallsBind1![1])
+          }
+        }
       }
     } else {
       const activeVis = st.visPipelines.get(activeVisKey) ?? requireVisPipeline(st, visMirrors, useFar, wantUnder, useFoliageWarp)

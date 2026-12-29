@@ -2,10 +2,12 @@
 // assets from a built `--dist` folder (`ENGINE_SF_DIST` or `dist-sf`) while overlaying live TypeScript modules
 // (stripped on the fly with mtime caching), `page/core.wasm` and the page itself (#1924) from a target checkout's
 // `engine/` directory. What still comes from the build is in the server's `served.dist`, and `report()` says it.
+import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import { dirname, extname, join, resolve } from 'node:path'
+import { brotliDecompressSync } from 'node:zlib'
 import { pageImports } from '../build/page-paths.mjs'
 import { plain } from '../player/serve.mjs'
 
@@ -314,6 +316,35 @@ export async function overlay(dist, code, opts = {}) {
   const liveReloadOn = Boolean(opts?.liveReload)
   let housesPath = opts?.houses ? resolve(opts.houses) : null
   let traitsPath = opts?.traits ? resolve(opts.traits) : null
+  // Optional private far-tile overlay (dir with far.json + far/<band>/<x>_<z>.far, or { listing, files } from sf/far/houses.mjs).
+  let farManifestRel = null, farReleasePrefix = null, farManifestBody = null, farPointerBody = null
+  let farOldRelease = null, farNewRelease = null, farFiles = null, farDir = null
+  if (opts?.far) {
+    let farListing = null
+    if (typeof opts.far === 'string') {
+      farDir = resolve(opts.far)
+      farListing = JSON.parse(readFileSync(join(farDir, 'far.json'), 'utf8'))
+    } else if (opts.far && typeof opts.far === 'object' && opts.far.listing) {
+      farListing = opts.far.listing
+      farFiles = opts.far.files instanceof Map ? opts.far.files : new Map(Object.entries(opts.far.files ?? {}))
+    }
+    const pointerPath = join(distDir, 'sf', 'current.json')
+    if (farListing && existsSync(pointerPath)) {
+      const pointer = JSON.parse(readFileSync(pointerPath, 'utf8'))
+      if (pointer?.manifest) {
+        farManifestRel = `sf/${pointer.manifest}`
+        farReleasePrefix = `${dirname(farManifestRel)}/`
+        const manifestPath = join(distDir, farManifestRel)
+        if (existsSync(manifestPath)) {
+          const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+          farManifestBody = Buffer.from(JSON.stringify({ ...manifest, far: farListing }))
+          farOldRelease = pointer.release
+          farNewRelease = createHash('sha256').update(farManifestBody).digest('hex')
+          farPointerBody = Buffer.from(JSON.stringify({ ...pointer, release: farNewRelease }))
+        }
+      }
+    }
+  }
   const distTiles = loadDistTiles(distDir)
   // Lazily load SF rules packers only when live rules/reload is requested so frozen snapshots without `engine/sf/` still load cleanly.
   const rulesTools = (housesPath || traitsPath || liveReloadOn)
@@ -428,6 +459,18 @@ export async function overlay(dist, code, opts = {}) {
   // Settled once: a template removed during a run is an error, not a return to the build's page. A frozen renderer
   // snapshot (bay/building_judge.py) copies no .html and not the assembly, so the assembly is loaded only with one.
   const assembly = existsSync(template) ? await import('../sf/page-html.mjs') : null
+  // The far tiles landmarks ship with the page are the checkout's too, or one rebuilt here is still the build's from afar.
+  let far = []
+  if (assembly && existsSync(join(codeDir, 'sf', 'landmarks', 'far.json'))) {
+    try { far = (await import('../sf/far/own.mjs')).ownFar() } catch (error) { console.warn(`sf-overlay: landmarks from afar are the build's own (${error.message})`) }
+  }
+  const ownFiles = new Map(far.map((f) => [`bay/${f.entry.file}`, f.bytes]))
+  if (assembly) {
+    const landmarksBr = join(codeDir, 'sf', 'landmarks', 'landmarks.bin.br')
+    if (existsSync(landmarksBr)) {
+      ownFiles.set('bay/landmarks.bin', brotliDecompressSync(readFileSync(landmarksBr)))
+    }
+  }
   /** Where the last page served got each of its parts. */
   let index = null
   const sfIndex = () => {
@@ -444,8 +487,18 @@ export async function overlay(dist, code, opts = {}) {
       return html
     }
     const parts = assembly.sfPageParts(built)
+    if (farNewRelease && parts.realmJson) {
+      const realm = JSON.parse(parts.realmJson)
+      if (realm.pinned?.release === farOldRelease) realm.pinned.release = farNewRelease
+      if (realm.packs) { delete realm.packs.far0; delete realm.packs.far1; delete realm.packs.landing }
+      parts.realmJson = JSON.stringify(realm)
+    }
     const place = manifest ? assembly.placeManifestTag(manifest) : ''
     index = { template: 'code', realm: parts.realmJson === null ? 'none' : 'dist', loader: parts.loader ? 'dist' : 'none', placeManifest: place ? 'code' : parts.placeManifest ? 'dist' : 'none' }
+    if (far.length && parts.realmJson) {
+      const realm = JSON.parse(parts.realmJson)
+      if (realm.bay) parts.realmJson = JSON.stringify({ ...realm, bay: { ...realm.bay, far: far.map((f) => f.entry) } }).replace(/</g, '\\u003c')
+    }
     // The build asks early for its own hashed core; the page served here loads the checkout's.
     if (existsSync(wasmPath)) parts.preloads = parts.preloads.replace(/\.\.\/assets\/core-[0-9a-f]+\.wasm/, '../page/core.wasm')
     return assembly.assembleSfPage(readFileSync(template, 'utf8'), { ...parts, placeManifest: place || parts.placeManifest, mainScriptHref: `../${entry}.js` })
@@ -568,10 +621,41 @@ export async function overlay(dist, code, opts = {}) {
       res.end(body)
       return true
     }
+    if (farPointerBody && rel === 'sf/current.json') {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': farPointerBody.length })
+      res.end(farPointerBody)
+      return true
+    }
+    if (farManifestBody && farManifestRel && rel === farManifestRel) {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': farManifestBody.length })
+      res.end(farManifestBody)
+      return true
+    }
+    if (farManifestBody && farReleasePrefix && rel.startsWith(farReleasePrefix)) {
+      const subRel = rel.slice(farReleasePrefix.length)
+      if (!subRel.includes('..') && subRel.startsWith('far/')) {
+        let body = farFiles?.get(subRel) ?? null
+        if (!body && farDir) {
+          const onDisk = join(farDir, subRel)
+          if (existsSync(onDisk) && statSync(onDisk).isFile()) body = readFileSync(onDisk)
+        }
+        if (body) {
+          res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'Content-Length': body.length })
+          res.end(body)
+          return true
+        }
+      }
+    }
     if (RULES_PATH.test(rel) && (housesPath || traitsPath)) {
       const packed = buildLiveRules()
       res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'Content-Length': packed.bytes.length })
       res.end(packed.bytes)
+      return true
+    }
+    if (ownFiles.has(rel)) {
+      const bytes = ownFiles.get(rel)
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'Content-Length': bytes.length })
+      res.end(bytes)
       return true
     }
     if (rel === 'sf/index.html') {

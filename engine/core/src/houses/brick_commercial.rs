@@ -12,7 +12,7 @@ use super::rooms;
 use super::*;
 use crate::kinds::*;
 
-fn paint(site: &Site) -> Paint {
+pub(super) fn paint(site: &Site) -> Paint {
     let brick = |h, t| kind(BRICK, colour(h, t));
     let stone = |h, t| kind(CONCRETE, colour(h, t));
     let wood = |h, t| kind(WOOD, colour(h, t));
@@ -100,6 +100,7 @@ fn plan_of(site: &Site, shops: Option<[HouseTrade; 2]>, wide: bool) -> Option<Co
         parapet: common::effective_parapet(&choices, site),
         gable: None,
         wing_seams: site.extras.wing_seams,
+        yards: site.extras.yards,
     };
     if wide {
         // Reserve the belt above the highest display and enough run for both
@@ -162,7 +163,10 @@ impl House {
         {
             return None;
         }
-        build(site, Request::Corner(uses))
+        build(site, Request::Corner(uses)).map(|mut house| {
+            house.let_out = false;
+            house
+        })
     }
 }
 
@@ -211,7 +215,7 @@ fn build(site: &Site, request: Request) -> Option<House> {
         } else {
             None
         };
-        common::shell(b, &p, plan, &steps, ShellOpts { base_band, clapboard: choices.cladding.clapboard_groove.map(|g| (p.shade, g)), legacy_shell: false });
+        common::shell(b, &p, plan, site, &steps, ShellOpts { base_band, legacy_shell: false });
         common::build_ground_facade(b, &p, plan, &cp.ground, site, choices, base_top);
         common::build_upper_layout(b, &p, plan, site, &cp.upper, choices, p.body, 90);
         common::build_roofline(b, &p, plan, &cp.upper, choices, p.body);
@@ -222,9 +226,7 @@ fn build(site: &Site, request: Request) -> Option<House> {
         common::clip_party_overhangs(b, plan, 24);
     };
     if right { b.flip(f32::from(plan.w), all) } else { all(&mut b) }
-    if choices.cladding.brick_wear {
-        common::push_brick_skin(&mut b.house, p.body, site.wall_ci > 0);
-    }
+    common::clad_body(&mut b.house, p.body, choices.cladding.brick_wear);
     let lowest = cp.ground.zones.iter().map(|z| z.floor).min().unwrap_or(plan.lobby).min(plan.lobby).min(cp.ground.street_y);
     let dig_y = common::dig_level(site, lowest);
     let front_clear = if cp.upper.bay_mode != EffectiveBay::None || cp.upper.has_turret || cp.ground.trade == HouseTrade::Stoop || cp.ground.garage_stoop { 100 } else { 80 };

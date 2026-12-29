@@ -107,7 +107,7 @@ pub fn prepare(
 
 impl SurveyTile {
     pub fn read(bytes: &[u8]) -> Option<Self> {
-        pack::read_placed(bytes, &landmarks::lot_lines()).map(Self)
+        pack::read_placed(bytes).map(|(pack, _)| Self(pack))
     }
 
     /// Replay the finished record just as a tile does. No new stair search

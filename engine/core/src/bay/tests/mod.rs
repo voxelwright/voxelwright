@@ -1,3 +1,4 @@
+mod lot_ground;
 mod door_trim;
 mod occupied;
 mod crowns;
@@ -151,7 +152,7 @@ fn nothing_is_left_of_an_outline_beside_the_lot_of_the_whole_building_in_its_pla
     reset();
     STATE.with(|st| state_with_mut(&st.room, |b| *b = pack()));
     assert_eq!(load(), 1);
-    let clear = |lots: &[[crate::houses::record::LotLine; 4]]| STATE.with(|st| state_with_mut(&st.packs, |packs| {
+    let clear = |lots: &[Vec<crate::houses::record::LotLine>]| STATE.with(|st| state_with_mut(&st.packs, |packs| {
         let pack = &mut packs[0];
         pack.buildings[0].eave_med = i32::from(NONE);
         for (i, class) in pack.class.iter_mut().enumerate() {
@@ -2715,8 +2716,9 @@ fn opposite_roads_on_a_steep_planted_median_keep_their_own_kerbs() {
     for z in 99..=135 {
         let c = match z {
             99 | 135 => ROAD,
-            100..=102 | 132..=134 => PAVEMENT,
-            109..=125 => GRASS_HERE,
+            // A walk is surveyed behind the lower kerb. The upper one is a 20 cm stone with the planting right behind it.
+            100..=102 | 133..=134 => PAVEMENT,
+            109..=125 | 131..=132 => GRASS_HERE,
             _ => continue,
         };
         assert_eq!(class(z), c, "median at {z}");
@@ -5699,6 +5701,22 @@ fn a_species_match_cannot_use_yard_spillover_to_support_a_measured_stem() {
     }
 }
 
+/// The survey gave a palm in a car park the height of the crane over it (177 m), and it was drawn (#2580). What stands
+/// alone over the street is measured again; a wood's tall trees are what they are, up to what a tree reaches.
+#[test]
+fn no_tree_stands_as_high_as_a_tower() {
+    let tall = |bytes: &[u8]| read(bytes).unwrap().trunks.iter().map(|t| t[2] - 100).collect::<Vec<_>>();
+    let palm = 5 | (20 << 8) | TRUNK_PALM | TRUNK_SPECIES_KNOWN;
+    let lone = tall(&palm_test_pack(&[[102, 102, 100 + 1774, palm], [302, 302, 100 + 620, 2 | (25 << 8)]], 0));
+    assert_eq!(lone.len(), 2, "both trees are still there");
+    assert!((140..180).contains(&lone[0]) && (110..150).contains(&lone[1]), "a palm and a street tree of {lone:?}");
+    let common = [[102, 102, 100 + 210, palm], [302, 302, 100 + 260, 2 | (25 << 8)]];
+    assert_eq!(tall(&palm_test_pack(&common, 0)), [210, 260], "a height a tree can have is left");
+    let wood = |high: i32| (0..49).map(|k| [52 + k % 7 * 50, 52 + k / 7 * 50, 100 + high, 2 | (25 << 8)]).collect::<Vec<_>>();
+    assert!(tall(&palm_test_pack(&wood(480), 0)).iter().all(|&h| h == 480), "a wood of blue gums");
+    assert!(tall(&palm_test_pack(&wood(1470), 0)).iter().all(|&h| (420..460).contains(&h)), "no wood is 147 m high");
+}
+
 #[test]
 fn a_planted_yard_tree_survives_without_seeding_other_yard_returns() {
     let tr = [
@@ -8310,4 +8328,255 @@ fn kept_columns_answer_as_fresh_ones() {
     let built = crate::bodies::stats::column_builds().wrapping_sub(before) as usize;
     assert!(built <= 2 * places.len(), "{built} columns worked out for {} places", places.len());
     clear();
+}
+
+#[test]
+fn coated_landmark_glass_carries_coat_and_bearing_across_lods_and_uncoated_does_not() {
+    use crate::landmarks::{
+        self as l, FLAG_COATED_GLASS, FLAG_HAS_NIGHT, FLAG_OWNS_ALL, LandmarkBrick, LandmarkPack, LandmarkVolume,
+    };
+    let tint = colour(14, 2);
+    let glass = kind(GLASS, tint);
+    let clear_glass = kind(GLASS, 0);
+    let steel = kind(STEEL, WHITE);
+    let core_concrete = kind(CONCRETE, grey(8));
+    let turn_rad = 0.855_f32; // ~49 deg, rotated off world axes
+    let turn_urad = (turn_rad * 1e6).round() as i32;
+    let (cos_t, sin_t) = (turn_rad.cos(), turn_rad.sin());
+
+    // Build a 0.8 m-voxel rounded-square tower (half-width 12 m, corner radius 6.6 m, height 40 m, hollow crown >= 32 m).
+    let step_dm = 8u16;
+    let s_vol = 0.8f32;
+    let mut bricks: std::collections::BTreeMap<[i32; 3], [Kind; 64]> = std::collections::BTreeMap::new();
+    let half = 12.0f32;
+    let rad = half * 0.55;
+    for vy in 0..50i32 {
+        let y = (vy as f32 + 0.5) * s_vol;
+        for vw in -16..16i32 {
+            let w = (vw as f32 + 0.5) * s_vol;
+            for vu in -16..16i32 {
+                let u = (vu as f32 + 0.5) * s_vol;
+                let (qu, qw) = (u.abs() - (half - rad), w.abs() - (half - rad));
+                let d = (qu.max(0.0).hypot(qw.max(0.0))) + qu.max(qw).min(0.0) - rad;
+                if d > 0.0 {
+                    continue;
+                }
+                let k = if y >= 32.0 {
+                    // Hollow 1-voxel crown shell.
+                    if d > -0.9 { glass } else { 0 }
+                } else if vy == 2 {
+                    if d > -2.0 { clear_glass } else { core_concrete }
+                } else if vy % 5 == 0 {
+                    if d > -2.0 { steel } else { core_concrete }
+                } else if d > -2.0 {
+                    glass
+                } else {
+                    core_concrete
+                };
+                if k != 0 {
+                    let bk = [vu.div_euclid(4), vy.div_euclid(4), vw.div_euclid(4)];
+                    let bi = LandmarkBrick::bit_index(
+                        vu.rem_euclid(4) as usize,
+                        vy.rem_euclid(4) as usize,
+                        vw.rem_euclid(4) as usize,
+                    );
+                    bricks.entry(bk).or_insert([0; 64])[bi] = k;
+                }
+            }
+        }
+    }
+    let vol = LandmarkVolume::from_bricks(step_dm, bricks);
+    let make_pack = |id: u32, coated: bool| LandmarkPack {
+        id,
+        flags: FLAG_OWNS_ALL | FLAG_HAS_NIGHT | if coated { FLAG_COATED_GLASS } else { 0 },
+        reach: [-14.0, 0.0, -14.0, 14.0, 42.0, 14.0],
+        night: [32.0, 40.0, half, half, 0.62, 0.8, 1.0, 0.95, 2.2, 0.0, 4.42, 3.0],
+        volumes: vec![vol.clone()],
+        owns_grid: None,
+        surface_grid: None,
+        tread_grid: None,
+        mask_grid: None,
+        decks: vec![],
+        shapes: None,
+        house: None,
+    };
+
+    let bearing_angle = |coat: u16| -> f32 {
+        let code = (coat >> 8) as i32;
+        assert!(code >= 1 && code <= 127, "expected non-zero bearing code, got {code}");
+        (code - 1) as f32 * (std::f32::consts::PI / 127.0)
+    };
+    let ang_diff = |a: f32, b: f32| -> f32 {
+        let d = (a - b).rem_euclid(std::f32::consts::PI);
+        d.min(std::f32::consts::PI - d)
+    };
+
+    let tower_at = [320i32, 120i32, 320i32]; // cells (32 m, 12 m, 32 m), above ground=100 in pack()
+
+    for coated in [true, false] {
+        reset();
+        landmarks(true);
+        let id = if coated { 91 } else { 92 };
+        let wire = make_pack(id, coated).encode_lnd1();
+        assert_eq!(l::load(&wire), 1);
+        assert_eq!(l::is_coated(id), coated);
+        assert_eq!(hero(id, tower_at[0], tower_at[2], tower_at[1], turn_urad), 1);
+        STATE.with(|st| state_with_mut(&st.room, |b| *b = pack()));
+        assert_eq!(load(), 1);
+
+        // Test at 10 cm (lod 0), 40 cm (lod 2), and 1.6 m (lod 4).
+        let lod_sectors: [(u32, &[(i32, i32, i32)]); 3] = [
+            (0, &[(6, 3, 6), (4, 3, 6)]),
+            (2, &[(1, 0, 1), (1, 1, 1)]),
+            (4, &[(0, 0, 0)]),
+        ];
+        for (lod, sectors) in lod_sectors {
+            let size = 1i32 << lod;
+            let mut coated_cells = 0usize;
+            let mut raw_coloured_glass = 0usize;
+            let mut lit_shaft = 0usize;
+            let mut dark_shaft = 0usize;
+            let mut crown_cells = 0usize;
+            let mut flat_checked = 0usize;
+            let mut corner_checked = 0usize;
+
+            for &(sx, sy, sz) in sectors {
+                let mut s = Scratch::new();
+                s.finer = true;
+                s.fine_detail = true;
+                s.start(sx, sy, sz, lod);
+                make(&mut s);
+
+                for cy in 0..SIDE {
+                    let wy = ((s.low[1] + cy as i32) << lod) + size / 2;
+                    let y_up = (wy - tower_at[1]) as f32 * 0.1;
+                    for cz in 0..SIDE {
+                        let wz = ((s.low[2] + cz as i32) << lod) + size / 2;
+                        for cx in 0..SIDE {
+                            let wx = ((s.low[0] + cx as i32) << lod) + size / 2;
+                            let dx = (wx - tower_at[0]) as f32 * 0.1;
+                            let dz = (wz - tower_at[2]) as f32 * 0.1;
+                            let u = dx * cos_t + dz * sin_t;
+                            let w = -dx * sin_t + dz * cos_t;
+                            let i = at(cx, cy, cz);
+                            let k = s.cells[i];
+                            let c = s.coat(i);
+                            if u.abs() > 14.0 || w.abs() > 14.0 || y_up < 0.0 || y_up > 42.0 {
+                                continue;
+                            }
+                            if material(k) == STEEL || (material(k) == GLASS && (k >> 8) == 0) {
+                                assert_eq!(c, 0, "steel and clear glass must never be coated (lod={lod})");
+                                continue;
+                            }
+                            if material(k) != GLASS {
+                                continue;
+                            }
+                            let ci = (k >> 8) as u8;
+                            if coated {
+                                assert!(
+                                    ci >= 248,
+                                    "coated landmark glass must use window room code >= 248 (got {ci} at lod={lod})"
+                                );
+                                assert_eq!(c & 255, u16::from(tint), "coat must preserve glass colour (lod={lod})");
+                                assert_ne!(c >> 8, 0, "coat must carry face bearing (lod={lod})");
+                                coated_cells += 1;
+                                if y_up >= 32.0 {
+                                    assert_eq!(ci, 248, "crown glass above night[0] must stay dark room 248");
+                                    crown_cells += 1;
+                                } else if ci == 248 {
+                                    dark_shaft += 1;
+                                } else {
+                                    assert!((249..=253).contains(&ci));
+                                    lit_shaft += 1;
+                                }
+                                // Check bearing on +u flat (u near +11.6 m, |w| <= 2 m) matches rotated [cos_t, sin_t].
+                                if u > 11.0 && w.abs() < 2.0 && y_up > 5.0 && y_up < 30.0 {
+                                    let want = cos_t.atan2(sin_t).rem_euclid(std::f32::consts::PI);
+                                    let got = bearing_angle(c);
+                                    assert!(
+                                        ang_diff(got, want) < 0.08,
+                                        "flat bearing off at lod={lod}: got={got:.3} want={want:.3}"
+                                    );
+                                    flat_checked += 1;
+                                }
+                                // Check bearing on (+u, +w) 45-deg rounded corner matches rotated [cos_t - sin_t, sin_t + cos_t].
+                                if u > 6.5 && w > 6.5 && (u - w).abs() < 1.2 && y_up > 5.0 && y_up < 30.0 {
+                                    let nx = cos_t - sin_t;
+                                    let nz = sin_t + cos_t;
+                                    let want = nx.atan2(nz).rem_euclid(std::f32::consts::PI);
+                                    let got = bearing_angle(c);
+                                    assert!(
+                                        ang_diff(got, want) < 0.16,
+                                        "corner bearing off at lod={lod}: got={got:.3} want={want:.3}"
+                                    );
+                                    corner_checked += 1;
+                                }
+                            } else {
+                                assert_eq!(ci, tint, "uncoated landmark glass must keep original colour (lod={lod})");
+                                assert_eq!(c, 0, "uncoated landmark glass must carry no coat (lod={lod})");
+                                raw_coloured_glass += 1;
+                            }
+                        }
+                    }
+                }
+
+                if coated {
+                    // Verify BMD2 encoding & store validation pass cleanly with the coated landmark sector.
+                    unsafe extern "C" {
+                        fn paged_make_sector(x: i32, y: i32, z: i32, level: u32, fine: u32) -> i32;
+                        fn paged_packet() -> *const u32;
+                    }
+                    crate::ffi::fine_cells(1);
+                    let n = unsafe { paged_make_sector(sx, sy, sz, lod, 0) };
+                    assert!(n > 1, "paged_make_sector must emit a BMD2 packet for coated landmark at lod={lod}, got {n}");
+                    let mut pkt = unsafe { std::slice::from_raw_parts(paged_packet(), n as usize) }.to_vec();
+                    let mut store = crate::paged::Store::new(4 << 20);
+                    pkt[2] = 1;
+                    pkt[3] = 0;
+                    store.apply(&pkt).expect("Store::apply must accept coated landmark BMD2 packet");
+
+                    // Verify make_columns matches make() on glass columns.
+                    let mut cols_mask = [0u64; SIDE];
+                    for cz in 0..SIDE {
+                        for cx in 0..SIDE {
+                            if (0..SIDE).any(|cy| s.coat(at(cx, cy, cz)) != 0) {
+                                cols_mask[cz] |= 1u64 << cx;
+                            }
+                        }
+                    }
+                    let mut sc = Scratch::new();
+                    sc.finer = true;
+                    sc.fine_detail = true;
+                    sc.start(sx, sy, sz, lod);
+                    assert!(make_columns(&mut sc, &cols_mask).is_some());
+                    for cz in 0..SIDE {
+                        if cols_mask[cz] == 0 { continue; }
+                        for cx in 0..SIDE {
+                            if (cols_mask[cz] >> cx) & 1 == 0 { continue; }
+                            for cy in 0..SIDE {
+                                let i = at(cx, cy, cz);
+                                assert_eq!(sc.cells[i], s.cells[i], "make_columns cell mismatch at lod={lod}");
+                                assert_eq!(sc.coat(i), s.coat(i), "make_columns coat mismatch at lod={lod}");
+                            }
+                        }
+                    }
+                } else {
+                    assert!(!s.has_glass_tints(), "uncoated landmark must allocate zero glass tints at lod={lod}");
+                }
+            }
+
+            if coated {
+                assert!(coated_cells > 50, "expected coated glass cells at lod={lod}, got {coated_cells}");
+                assert!(flat_checked > 0, "expected flat bearing samples at lod={lod}");
+                assert!(corner_checked > 0, "expected corner bearing samples at lod={lod}");
+                if lod >= 2 {
+                    assert!(crown_cells > 0, "expected coated hollow crown cells at lod={lod}");
+                    assert!(lit_shaft > 0 && dark_shaft > 0, "expected mix of lit & dark shaft rooms at lod={lod}");
+                }
+            } else {
+                assert!(raw_coloured_glass > 50, "expected uncoated glass cells at lod={lod}");
+            }
+        }
+    }
+    reset();
 }

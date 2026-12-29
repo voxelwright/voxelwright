@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { bundleHorizon, makePack, streamPacks } from '../sf/stream-packs.mjs'
 import { boundTo, placesFile, sideFiles } from './lib/bound-city.mjs'
-import { DRIVE_REVERSE_GAP, DRIVE_STEADY_MS, DriveDetail, wantsFarDetail } from '../page/far-stream.ts'
+import { DRIVE_REVERSE_GAP, DRIVE_STEADY_MS, DriveDetail, detailWithin, wantsFarDetail } from '../page/far-stream.ts'
 import { streamGroups } from '../page/stream-packs.ts'
 
 const malformed = { levels: [], far: { tiles: { '0_0': [{ path: 'bad.far' }] } } }
@@ -74,6 +74,34 @@ assert.ok(!wants(2, false, true, false, 6000, 11000))
 assert.ok(!wants(2, false, true, true, 3000, 9000))
 assert.ok(wants(2, false, true, true, 6000, 11000))
 assert.ok(!wants(2, false, true, true, 12500, 17500))
+{
+  // Detail for more tiles than the far model may hold goes to the nearest ones, whatever came in first (#2580). A look
+  // at the tallest tower from a kilometre off, over a budget the small tiles behind it had filled, left it to coarse cells.
+  const { farBandReserve, planFarFetches, planVisibleFinerReclaim } = await import('../page/far.ts')
+  const budget = 6_000_000, near = { d: 8000, faces: 900_000 }
+  const tiles = [near, ...Array.from({ length: 40 }, (_, i) => ({ d: 12_000 + i * 400, faces: 280_000 }))]
+  /** The tiles whose detail is held once nothing more is asked for, from a view that had filled the budget with far ones. */
+  const settle = nearestFirst => {
+    const held = new Set(tiles.slice(-21))
+    let out = Infinity
+    for (let frame = 0; frame < 60; frame++) {
+      const has = [...held].reduce((sum, t) => sum + t.faces, 0)
+      const want = tiles.filter(t => t.d < out && !held.has(t)).map(t => ({ t, band: 1, seen: 1, bytes: t.faces * 20 / 3 }))
+      const spare = [...held].filter(t => t.d >= out).map(t => ({ t, tier: 1, band: 1, dist: t.d, used: 0, faces: t.faces }))
+      for (const e of planVisibleFinerReclaim(want, spare, has, 0, 0, budget)) held.delete(e.t)
+      const left = [...held].reduce((sum, t) => sum + t.faces, 0)
+      for (const w of planFarFetches(want, left, 0, 0, budget, false, false, farBandReserve(1, near.faces * 20 / 3)).admit) held.add(w.t)
+      if (nearestFirst) out = detailWithin(Float64Array.from(tiles, t => t.d), Float64Array.from(tiles, t => t.faces), tiles.length, budget)
+    }
+    return held
+  }
+  assert.ok(!settle(false).has(near), 'the scenario: with every tile asking, the big near one never fits')
+  const held = settle(true), kept = [...held].map(t => t.d).sort((a, b) => a - b)
+  assert.ok(held.has(near), 'the nearest tile has its detail')
+  assert.deepEqual(kept, tiles.slice(0, kept.length).map(t => t.d), 'what is held is the nearest, with none left out between')
+  assert.ok([...held].reduce((sum, t) => sum + t.faces, 0) <= budget)
+  assert.equal(detailWithin(Float64Array.of(5, 6), Float64Array.of(10, 10), 2, 20), Infinity, 'all of it, where all of it fits')
+}
 const pace = new DriveDetail()
 pace.start(1, 'a', 0)
 assert.ok(pace.allowed(1, 'a', 100, true))

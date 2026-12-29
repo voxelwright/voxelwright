@@ -516,29 +516,434 @@ pub fn make_base(s: &mut Scratch) {
     make_clipped(s, None);
 }
 
-/// One cell of a column told in quarter cells (`landmarks::quarters`), `was` its own kind: `whole` where they are all
-/// alike and not that, else `row` for each row of them, from and to along x, that is not what the cell already is.
-fn quarter_cell(quarters: &[[Kind; 256]; 16], cy: usize, was: Kind, mut row: impl FnMut([i32; 2], i32, i32, Kind), whole: impl FnOnce(Kind)) {
-    let kind = |x: usize, y: usize, z: usize| quarters[z * 4 + x][cy * 4 + y];
-    let first = kind(0, 0, 0);
-    if quarters.iter().all(|column| column[cy * 4..cy * 4 + 4].iter().all(|&k| k == first)) {
+/// A window of a whole building, which takes the building's own glass by day (`House::glass`).
+const fn is_pane(k: Kind) -> bool {
+    k & 15 == GLASS as Kind && k >> 8 >= 248
+}
+
+/// Whether a cell told in quarter cells is window, if only by the edge of a pane, and no more of it wall.
+fn glazed(quarters: &[[Kind; 256]; 16], cy: usize) -> bool {
+    let mut held = [0; 2];
+    for &k in quarters.iter().flat_map(|column| &column[cy * 4..cy * 4 + 4]).filter(|&&k| k != 0) {
+        held[usize::from(is_pane(k))] += 1;
+    }
+    held[1] > 0 && held[1] >= held[0]
+}
+
+/// Overlays subcells of `quarters[0..16][cy*4..cy*4+4]` that differ from `was` into `dst`.
+fn overlay_quarter_block(quarters: &[[Kind; 256]; 16], cy: usize, was: Kind, dst: &mut [Kind; 64]) {
+    let base = cy * 4;
+    for qy in 0..4 {
+        let py = base + qy;
+        let dst_y = qy * 16;
+        for qz in 0..4 {
+            let row_q = qz * 4;
+            let row_dst = dst_y + row_q;
+            for qx in 0..4 {
+                let k = quarters[row_q + qx][py];
+                if k != was {
+                    dst[row_dst + qx] = crate::scratch::plain(k);
+                }
+            }
+        }
+    }
+}
+
+/// Checks if all 64 quarter subcells of `cy` are equal; returns `Some(first)` if uniform, `None` if mixed.
+fn uniform_quarter_cell(quarters: &[[Kind; 256]; 16], cy: usize) -> Option<Kind> {
+    let base = cy * 4;
+    let first = quarters[0][base];
+    for col in quarters {
+        let s = &col[base..base + 4];
+        if s[0] != first || s[1] != first || s[2] != first || s[3] != first {
+            return None;
+        }
+    }
+    Some(first)
+}
+
+fn push_quarter_cell_at(
+    quarters: &[[Kind; 256]; 16],
+    cy: usize,
+    cell: usize,
+    was: Kind,
+    existing_idx: Option<usize>,
+    blocks: &mut Vec<(u32, [Kind; 64])>,
+    whole: &mut Vec<(usize, Kind)>,
+) {
+    if let Some(first) = uniform_quarter_cell(quarters, cy) {
         if first != was {
-            whole(first);
+            whole.push((cell, first));
         }
         return;
     }
-    for y in 0..4 {
-        for z in 0..4 {
-            let mut x = 0;
-            while x < 4 {
-                let (from, made) = (x, kind(x, y, z));
-                while x < 4 && kind(x, y, z) == made {
-                    x += 1;
-                }
-                if made != was {
-                    row([from as i32, x as i32], y as i32, z as i32, made);
+    if let Some(idx) = existing_idx {
+        overlay_quarter_block(quarters, cy, was, &mut blocks[idx].1);
+        return;
+    }
+    let mut q = [crate::scratch::plain(was); 64];
+    overlay_quarter_block(quarters, cy, was, &mut q);
+    blocks.push((cell as u32, q));
+}
+
+fn push_quarter_cell_fresh(
+    quarters: &[[Kind; 256]; 16],
+    cy: usize,
+    cell: usize,
+    was: Kind,
+    blocks: &mut Vec<(u32, [Kind; 64])>,
+    whole: &mut Vec<(usize, Kind)>,
+) {
+    push_quarter_cell_at(quarters, cy, cell, was, None, blocks, whole);
+}
+
+fn push_quarter_cell_overlap(
+    quarters: &[[Kind; 256]; 16],
+    cy: usize,
+    cell: usize,
+    was: Kind,
+    overlap: &[(u32, usize)],
+    blocks: &mut Vec<(u32, [Kind; 64])>,
+    whole: &mut Vec<(usize, Kind)>,
+) {
+    let existing = overlap.binary_search_by_key(&(cell as u32), |&(c, _)| c).ok().map(|p| overlap[p].1);
+    push_quarter_cell_at(quarters, cy, cell, was, existing, blocks, whole);
+}
+
+fn push_quarter_cell(
+    quarters: &[[Kind; 256]; 16],
+    cy: usize,
+    cell: usize,
+    was: Kind,
+    col_start: usize,
+    blocks: &mut Vec<(u32, [Kind; 64])>,
+    whole: &mut Vec<(usize, Kind)>,
+) {
+    let existing = blocks[col_start..].iter().position(|(c, _)| *c == cell as u32).map(|p| col_start + p);
+    push_quarter_cell_at(quarters, cy, cell, was, existing, blocks, whole);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_house_quarters_col(
+    house: &crate::houses::House,
+    general: bool,
+    cells: &[Kind],
+    (u, w): (f32, f32),
+    along: [f32; 2],
+    foot_m: f32,
+    width: f32,
+    pad_q: f32,
+    base_xz: usize,
+    cy_start: usize,
+    past_hero: u64,
+    fine_bounds: Option<[f32; 4]>,
+    is_coated: bool,
+    track_thin: bool,
+    slot: u8,
+    record_overlap: bool,
+    quarter_near: &mut Vec<u16>,
+    quarters: &mut [[Kind; 256]; 16],
+    quarter_coats: &mut Vec<(usize, u16)>,
+    quarter_thin: &mut Vec<u32>,
+    quarter_blocks: &mut Vec<(u32, [Kind; 64])>,
+    quarter_whole: &mut Vec<(usize, Kind)>,
+    overlap_qb: &mut Vec<(u32, usize)>,
+) {
+    let mut coats: Option<[u16; 64]> = None;
+    if is_coated {
+        for cy in cy_start..SIDE {
+            if (past_hero >> cy) & 1 == 0 {
+                let cell_i = base_xz + cy * (SIDE * SIDE);
+                if is_pane(cells[cell_i]) {
+                    let coat = coats.get_or_insert_with(|| {
+                        landmarks::house_coats_for(house, general, (u, w), along, width, foot_m)
+                    })[cy];
+                    quarter_coats.push((cell_i, coat));
                 }
             }
+        }
+    }
+    let Some(fb) = fine_bounds else {
+        return;
+    };
+    let (ha, ho) = house.at(u, w);
+    if ha + pad_q < fb[0] || ha - pad_q > fb[1] || ho + pad_q < fb[2] || ho - pad_q > fb[3] {
+        return;
+    }
+    let held = house.quarters((u, w), along, foot_m, width, quarter_near, quarters);
+    let mut rem = held & (u64::MAX << cy_start) & !past_hero;
+    while rem != 0 {
+        let cy = rem.trailing_zeros() as usize;
+        rem &= rem - 1;
+        let cell_i = base_xz + cy * (SIDE * SIDE);
+        let was = cells[cell_i];
+        if was == 0 && track_thin {
+            quarter_thin.push(cell_i as u32);
+        }
+        if is_coated && glazed(quarters, cy) {
+            let coat = coats.get_or_insert_with(|| {
+                landmarks::house_coats_for(house, general, (u, w), along, width, foot_m)
+            })[cy];
+            quarter_coats.push((cell_i, coat));
+        }
+        if slot == 0 {
+            let qb_before = quarter_blocks.len();
+            push_quarter_cell_fresh(quarters, cy, cell_i, was, quarter_blocks, quarter_whole);
+            if record_overlap && quarter_blocks.len() > qb_before {
+                overlap_qb.push((cell_i as u32, qb_before));
+            }
+        } else {
+            push_quarter_cell_overlap(quarters, cy, cell_i, was, overlap_qb, quarter_blocks, quarter_whole);
+        }
+    }
+}
+
+struct HouseCol {
+    idx: u16,
+    cx: u8,
+    cz: u8,
+    cy_start: u8,
+    has_solid_fixture: bool,
+    quarters_done: bool,
+    owned_air: u64,
+    past_hero: u64,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_batched_houses(
+    s: &mut Scratch,
+    packs: &[Pack],
+    cols: &[OwnedColumn],
+    house_cols: &mut [HouseCol],
+    slot0_work: &mut [(u32, u16)],
+    slot1_work: &mut [(u32, u16)],
+    k: u32,
+    size: i32,
+    low_y: i32,
+    ox: i32,
+    oz: i32,
+    skip_cables: bool,
+    landmark_quarters: bool,
+    quarter_near: &mut Vec<u16>,
+    quarters: &mut [[Kind; 256]; 16],
+    quarter_coats: &mut Vec<(usize, u16)>,
+    quarter_thin: &mut Vec<u32>,
+    quarter_blocks: &mut Vec<(u32, [Kind; 64])>,
+    quarter_whole: &mut Vec<(usize, Kind)>,
+) {
+    let side = SIDE as i32;
+    let half = size / 2;
+    slot0_work.sort_unstable_by_key(|&(sort, _)| sort);
+    slot1_work.sort_unstable_by_key(|&(sort, _)| sort);
+    let width = size as f32 * 0.1;
+    let bit = 1u8 << k.min(4);
+    let q_scale = crate::houses::Q;
+    let mut sector_places: Vec<u16> = Vec::new();
+    let mut quarter_runs: Vec<(u8, usize, usize, u32, Option<[f32; 4]>, bool)> = Vec::new();
+    let pad_q = width * 0.75 * q_scale;
+    let track_thin = s.track_thin;
+    let mut overlap_qb: Vec<(u32, usize)> = Vec::new();
+
+    // Phase 1: coarse house columns, slot 0 then slot 1. For single-hero `slot == 0` columns whose
+    // `past_hero` is guaranteed 0, evaluate quarters & coats right here under the same House borrow.
+    for (slot, work_list) in [(0usize, &*slot0_work), (1usize, &*slot1_work)] {
+        let mut run_start = 0usize;
+        while run_start < work_list.len() {
+            let sort = work_list[run_start].0;
+            let mut run_end = run_start + 1;
+            while run_end < work_list.len() && work_list[run_end].0 == sort {
+                run_end += 1;
+            }
+            let run = &work_list[run_start..run_end];
+            let (mut u_min, mut u_max, mut w_min, mut w_max) = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
+            let mut min_cy = SIDE;
+            let first_h = cols[house_cols[run[0].1 as usize].idx as usize].heroes[slot].unwrap().0;
+            for &(_, wi) in run {
+                let hc = &house_cols[wi as usize];
+                let (_, u, w) = cols[hc.idx as usize].heroes[slot].unwrap();
+                u_min = u_min.min(u);
+                u_max = u_max.max(u);
+                w_min = w_min.min(w);
+                w_max = w_max.max(w);
+                min_cy = min_cy.min(hc.cy_start as usize);
+            }
+            let mid0 = (low_y - first_h.at[1]) as f32 * 0.1 + size as f32 * 0.05;
+            let foot_m = (low_y - first_h.at[1]) as f32 * 0.1;
+            let mut deferred: Option<(Option<[f32; 4]>, bool)> = None;
+            landmarks::with_house_sector(sort, &mut |house, general| {
+                let (a0, o0) = house.at(u_min, w_min);
+                let (a1, o1) = house.at(u_max, w_max);
+                let y_span = [(mid0 + (min_cy as f32 - 1.0) * width) * q_scale, (mid0 + (SIDE as f32 + 1.0) * width) * q_scale];
+                let collected = house.collect_sector_places([a0, a1], y_span, [o0, o1], bit, 24, &mut sector_places);
+                let empty_solids = collected.is_some() && sector_places.is_empty();
+                let places_opt = collected.map(|_| sector_places.as_slice());
+                let is_coated = landmark_quarters && general && house.glass != 0;
+                let fine_bounds = if landmark_quarters {
+                    house.fine_bounds_in_box(
+                        [a0 - pad_q, a1 + pad_q],
+                        [foot_m * q_scale, (foot_m + SIDE as f32 * width) * q_scale],
+                        [o0 - pad_q, o1 + pad_q],
+                        bit,
+                    )
+                } else {
+                    None
+                };
+                let want_quarters = fine_bounds.is_some() || is_coated;
+                let mut any_deferred = false;
+                if empty_solids {
+                    for &(_, wi) in run {
+                        let hc = &mut house_cols[wi as usize];
+                        let oc = &cols[hc.idx as usize];
+                        let (_, u, w) = oc.heroes[slot].unwrap();
+                        if house.in_lot(u, w) {
+                            hc.owned_air |= u64::MAX << hc.cy_start;
+                        }
+                    }
+                    any_deferred = want_quarters;
+                } else {
+                    let mut own = [0 as Kind; SIDE];
+                    for &(_, wi) in run {
+                        let hc = &mut house_cols[wi as usize];
+                        let oc = &cols[hc.idx as usize];
+                        let (h, u, w) = oc.heroes[slot].unwrap();
+                        let cs = hc.cy_start as usize;
+                        own[cs..SIDE].fill(0);
+                        let in_lot = house.column_with_places(places_opt, (u, w), mid0, width, bit, cs..SIDE, &mut own);
+                        let base_xz = (hc.cz as usize) * SIDE + (hc.cx as usize);
+                        if slot == 0 {
+                            for cy in cs..SIDE {
+                                let k_own = own[cy];
+                                if k_own != 0 {
+                                    s.cells[base_xz + cy * (SIDE * SIDE)] = k_own;
+                                } else if in_lot {
+                                    hc.owned_air |= 1u64 << cy;
+                                }
+                            }
+                            if want_quarters {
+                                let no_past_hero = in_lot
+                                    || (matches!(oc.what, OwnedWhat::Open)
+                                        && !hc.has_solid_fixture
+                                        && oc.bridges.is_empty()
+                                        && !(size == 1 && oc.kerb > 0));
+                                if oc.hero_n == 1 && no_past_hero {
+                                    hc.quarters_done = true;
+                                    apply_house_quarters_col(
+                                        house, general, &s.cells, (u, w), h.along, foot_m, width, pad_q,
+                                        base_xz, cs, 0, fine_bounds, is_coated, track_thin, 0, false,
+                                        quarter_near, quarters, quarter_coats,
+                                        quarter_thin, quarter_blocks, quarter_whole, &mut overlap_qb,
+                                    );
+                                } else {
+                                    any_deferred = true;
+                                }
+                            }
+                        } else {
+                            for cy in cs..SIDE {
+                                let cell_i = base_xz + cy * (SIDE * SIDE);
+                                if s.cells[cell_i] == 0 {
+                                    let k_own = own[cy];
+                                    if k_own != 0 {
+                                        s.cells[cell_i] = k_own;
+                                    } else if in_lot {
+                                        hc.owned_air |= 1u64 << cy;
+                                    }
+                                }
+                            }
+                            if want_quarters {
+                                any_deferred = true;
+                            }
+                        }
+                    }
+                }
+                if any_deferred {
+                    deferred = Some((fine_bounds, is_coated));
+                }
+            });
+            if let Some((fine_bounds, is_coated)) = deferred {
+                quarter_runs.push((slot as u8, run_start, run_end, sort, fine_bounds, is_coated));
+            }
+            run_start = run_end;
+        }
+    }
+
+    // Phase 2: evaluate `kind_past_heroes` only where neither hero produced a solid cell nor owned air.
+    for hc in house_cols.iter_mut() {
+        let open_mask = !hc.owned_air & (u64::MAX << hc.cy_start);
+        if open_mask == 0 {
+            continue;
+        }
+        let oc = &cols[hc.idx as usize];
+        let base_xz = (hc.cz as usize) * SIDE + (hc.cx as usize);
+        if matches!(oc.what, OwnedWhat::Open) && !hc.has_solid_fixture && oc.bridges.is_empty() {
+            if size == 1 && oc.kerb > 0 {
+                let cy_i = oc.g + oc.kerb - low_y;
+                if cy_i >= hc.cy_start as i32 && cy_i < side {
+                    let cy = cy_i as usize;
+                    let cell_i = base_xz + cy * (SIDE * SIDE);
+                    if (open_mask >> cy) & 1 != 0 && s.cells[cell_i] == 0 && oc.ground != 0 {
+                        s.cells[cell_i] = oc.ground;
+                        hc.past_hero |= 1u64 << cy;
+                    }
+                }
+            }
+            continue;
+        }
+        let cx = hc.cx as i32;
+        let cz = hc.cz as i32;
+        let x = ((s.low[0] + cx) << k) + half + ox;
+        let z = ((s.low[2] + cz) << k) + half + oz;
+        let mut c = oc.as_column(packs);
+        if hc.has_solid_fixture {
+            if skip_cables {
+                c.fixtures.extend(oc.fixtures.iter().copied().filter(|f| f.rod[6] > 3));
+            } else {
+                c.fixtures.extend_from_slice(&oc.fixtures);
+            }
+        }
+        let mut rem = open_mask;
+        while rem != 0 {
+            let cy = rem.trailing_zeros() as usize;
+            rem &= rem - 1;
+            let cell_i = base_xz + cy * (SIDE * SIDE);
+            if s.cells[cell_i] != 0 {
+                continue;
+            }
+            let v = kind_past_heroes(&c, x, low_y + ((cy as i32) << k), z, size);
+            if v != 0 {
+                s.cells[cell_i] = v;
+                hc.past_hero |= 1u64 << cy;
+            }
+        }
+    }
+
+    // Phase 3: batched quarters & coats for columns deferred from Phase 1 (multi-hero overlap or possible past_hero).
+    if !quarter_runs.is_empty() {
+        let mut overlap_sorted = false;
+        for (slot, run_start, run_end, sort, fine_bounds, is_coated) in quarter_runs {
+            if slot == 1 && !overlap_sorted {
+                overlap_qb.sort_unstable_by_key(|&(c, _)| c);
+                overlap_sorted = true;
+            }
+            let run = if slot == 0 { &slot0_work[run_start..run_end] } else { &slot1_work[run_start..run_end] };
+            landmarks::with_house_sector(sort, &mut |house, general| {
+                for &(_, wi) in run {
+                    let hc = &house_cols[wi as usize];
+                    if slot == 0 && hc.quarters_done {
+                        continue;
+                    }
+                    let oc = &cols[hc.idx as usize];
+                    let (h, u, w) = oc.heroes[slot as usize].unwrap();
+                    let foot_m = (low_y - h.at[1]) as f32 * 0.1;
+                    let base_xz = (hc.cz as usize) * SIDE + (hc.cx as usize);
+                    apply_house_quarters_col(
+                        house, general, &s.cells, (u, w), h.along, foot_m, width, pad_q,
+                        base_xz, hc.cy_start as usize, hc.past_hero, fine_bounds, is_coated, track_thin,
+                        slot, oc.hero_n > 1,
+                        quarter_near, quarters, quarter_coats,
+                        quarter_thin, quarter_blocks, quarter_whole, &mut overlap_qb,
+                    );
+                }
+            });
         }
     }
 }
@@ -553,9 +958,12 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
     let mut tunnel_curbs = Vec::new();
     // A landmark's shapes in quarter cells: the rows, and the cells the quarters find all alike.
     let landmark_quarters = s.finer && s.fine_detail && size <= landmarks::REALM_MOST && sphere.is_none();
-    let (mut quarter_rows, mut quarter_whole, mut quarter_thin) = (Vec::new(), Vec::new(), Vec::new());
+    let landmark_coats = s.fine_detail && size <= landmarks::REALM_MOST && sphere.is_none();
+    let (mut quarter_blocks, mut quarter_whole, mut quarter_thin): (Vec<(u32, [Kind; 64])>, Vec<(usize, Kind)>, Vec<u32>) = (Vec::new(), Vec::new(), Vec::new());
     // Which of a landmark's shapes come into this sector, by its sort: asked once each.
-    let mut quarter_some: Vec<(u32, Vec<u16>)> = Vec::new();
+    let mut quarter_some: Vec<(u32, Vec<u16>, bool)> = Vec::new();
+    let mut quarter_coats: Vec<(usize, u16)> = Vec::new();
+    let mut landmark_coated_rows: Vec<(usize, Kind, u16)> = Vec::new();
     let (mut quarter_near, mut quarters) = (Vec::new(), Box::new([[0; 256]; 16]));
     let epoch = STATE.with(|st| st.pack_gen.get());
     let origin = crate::world_source::origin().origin_cells;
@@ -580,12 +988,16 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
                     (x_max >= p.gx0 && z_max >= p.gz0 && x_min < p.gx0 + wide && z_min < p.gz0 + wide).then_some(i)
                 }).collect();
                 let sector_heroes: Vec<Hero> = if size <= landmarks::REALM_MOST && STATE.with(|st| st.landmarks.get()) {
-                    STATE.with(|st| state_with_ref(&st.heroes, |all| {
-                        all.iter().copied().filter(|h| x_max >= h.low[0] && z_max >= h.low[1] && x_min <= h.high[0] && z_min <= h.high[1]).collect()
-                    }))
+                    with_hero_index(|all, idx| {
+                        let mut matched = Vec::new();
+                        idx.collect_in_box(all, x_min, z_min, x_max, z_max, &mut matched);
+                        matched.into_iter().map(|i| all[i as usize]).collect()
+                    })
                 } else {
                     Vec::new()
                 };
+                let hero_grid = SectorHeroGrid::build(&sector_heroes, x_min, z_min, k);
+                let mut trunk_cache = TrunkEraseCache::new();
                 let sector_marks: Vec<[i32; 4]> = STATE.with(|st| state_with_ref(&st.marks, |m| {
                     m.covers.iter().copied().filter(|c| x_max >= c[0] && z_max >= c[1] && x_min < c[2] && z_min < c[3]).collect()
                 }));
@@ -615,7 +1027,8 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
                             if from >= to { continue; }
                             clipped.push((cx, cz, from, to));
                         }
-                        let mut oc = owned_column(packs, &sector_packs, &sector_heroes, &sector_marks, &cache.kerbs, &cache.bridges, &cache.piers, near_mw, x, z, size, least);
+                        let (heroes, hero_n) = hero_grid.at_col(cx as usize, cz as usize, x, z, size);
+                        let mut oc = owned_column_with_heroes(packs, &sector_packs, heroes, hero_n, &sector_marks, &cache.kerbs, &cache.bridges, &cache.piers, near_mw, x, z, size, least, Some(&mut trunk_cache));
                         oc.g = under_the_sea(oc.g, size);
                         cache.cols.push(oc);
                     }
@@ -629,6 +1042,10 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
             let half = size / 2;
             let plain_walls = k == 0 && STATE.with(|st| st.rules.borrow().wall_overrides.is_empty());
             let sector_tunnel = STATE.with(|st| st.tunnels.borrow().sector_near(x_min, z_min, x_max, z_max));
+            let mut house_cols: Vec<HouseCol> = Vec::new();
+            let mut slot0_work: Vec<(u32, u16)> = Vec::new();
+            let mut slot1_work: Vec<(u32, u16)> = Vec::new();
+            let batch_houses = sphere.is_none() && !sector_tunnel;
             let mut hero_layers = Vec::new();
             for (idx, oc) in cache.cols.iter().enumerate() {
                 let (cx, cz, from, to) = if sphere.is_some() { clipped[idx] } else {
@@ -657,11 +1074,12 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
                 } else {
                     has_fixtures
                 };
-                // Outside tunnels and landmark surfaces, every column has
-                // the same ground rule, including under buildings and trees.
+                // Outside tunnels and authored landmark surfaces, every column has
+                // the same ground rule, including under buildings, houses, and trees.
+                let pure_houses = oc.hero_n > 0 && batch_houses && oc.heroes[..oc.hero_n as usize].iter().flatten().all(|(h, ..)| h.sort >= landmarks::HOUSES);
                 let mut cy_start = from;
-                if oc.hero_n == 0 && !sector_tunnel {
-                    let open = matches!(oc.what, OwnedWhat::Open) && !has_solid_fixture && oc.bridges.is_empty();
+                if (oc.hero_n == 0 && !sector_tunnel) || pure_houses {
+                    let open = oc.hero_n == 0 && matches!(oc.what, OwnedWhat::Open) && !has_solid_fixture && oc.bridges.is_empty();
                     let top = if open && size == 1 { oc.g + oc.kerb } else { oc.g };
                     let min_mid = low_y + half;
                     if min_mid <= top {
@@ -675,6 +1093,26 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
                         }
                     }
                     if open || cy_start == to { continue; }
+                }
+                if pure_houses {
+                    let wi = house_cols.len() as u16;
+                    house_cols.push(HouseCol {
+                        idx: idx as u16,
+                        cx: cx as u8,
+                        cz: cz as u8,
+                        cy_start: cy_start as u8,
+                        has_solid_fixture,
+                        quarters_done: false,
+                        owned_air: 0,
+                        past_hero: 0,
+                    });
+                    if let Some((h0, ..)) = oc.heroes[0] {
+                        slot0_work.push((h0.sort, wi));
+                    }
+                    if oc.hero_n > 1 && let Some((h1, ..)) = oc.heroes[1] {
+                        slot1_work.push((h1.sort, wi));
+                    }
+                    continue;
                 }
                 let cy_end = if oc.hero_n == 0 && !has_solid_fixture && !sector_tunnel {
                     let mut max_mid = match oc.what {
@@ -731,21 +1169,42 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
                         s.cells[at(cx as usize, cy as usize, cz as usize)] = v;
                     }
                 }
-                if landmark_quarters && !sector_tunnel {
+                if landmark_coats && !sector_tunnel && c.hero_n != 0 {
+                    let col_q_start = quarter_blocks.len();
                     for (h, u, w) in c.heroes[..c.hero_n as usize].iter().flatten() {
                         let foot = ((low_y - h.at[1]) as f32 * 0.1, (low_y - c.g) as f32 * 0.1);
                         let width = size as f32 * 0.1;
-                        let which = quarter_some.iter().position(|(sort, _)| *sort == h.sort).unwrap_or_else(|| {
+                        let which = quarter_some.iter().position(|(sort, ..)| *sort == h.sort).unwrap_or_else(|| {
                             // The sector's middle from this column's, turned into the landmark's frame.
-                            let half = SIDE as f32 * 0.5;
-                            let (dx, dz) = ((half - cx as f32 - 0.5) * width, (half - cz as f32 - 0.5) * width);
-                            let mid = (*u + dx * h.along[0] + dz * h.along[1], *w + dz * h.along[0] - dx * h.along[1]);
                             let mut some = Vec::new();
-                            landmarks::quartered_within(h.sort, mid, h.along, half * width * std::f32::consts::SQRT_2, [foot.0, foot.0 + SIDE as f32 * width], width, &mut some);
-                            quarter_some.push((h.sort, some));
+                            if landmark_quarters {
+                                let half = SIDE as f32 * 0.5;
+                                let (dx, dz) = ((half - cx as f32 - 0.5) * width, (half - cz as f32 - 0.5) * width);
+                                let mid = (*u + dx * h.along[0] + dz * h.along[1], *w + dz * h.along[0] - dx * h.along[1]);
+                                landmarks::quartered_within(h.sort, mid, h.along, half * width * std::f32::consts::SQRT_2, [foot.0, foot.0 + SIDE as f32 * width], width, &mut some);
+                            }
+                            quarter_some.push((h.sort, some, landmarks::is_coated(h.sort)));
                             quarter_some.len() - 1
                         });
-                        let Some((_, some)) = quarter_some.get(which).filter(|(_, some)| !some.is_empty()) else { continue };
+                        let Some((_, some, coated)) = quarter_some.get(which) else { continue };
+                        let mut coats = None;
+                        let mut coat = |cy: usize| coats.get_or_insert_with(|| landmarks::coats(h.sort, (*u, *w), h.along, width, foot.0))[cy];
+                        if *coated {
+                            let rows = cy_start.max(0) as usize..cy_end.max(0) as usize;
+                            if h.sort < landmarks::HOUSES {
+                                landmarks::coat_landmark_column(h.sort, (*u, *w), h.along, width, foot, rows, &hero_made, &mut landmark_coated_rows);
+                                for &(cy, new_k, c) in &landmark_coated_rows {
+                                    let i = at(cx as usize, cy, cz as usize);
+                                    if s.cells[i] == hero_made[cy] {
+                                        s.cells[i] = new_k;
+                                        quarter_coats.push((i, c));
+                                    }
+                                }
+                            } else if landmark_quarters {
+                                quarter_coats.extend(rows.filter(|&cy| is_pane(hero_made[cy])).map(|cy| (at(cx as usize, cy, cz as usize), coat(cy))));
+                            }
+                        }
+                        if !landmark_quarters || some.is_empty() { continue }
                         let held = landmarks::quarters(h.sort, some, (*u, *w), h.along, width, foot, &mut quarter_near, &mut quarters);
                         for cy in (cy_start.max(0) as usize..cy_end.max(0) as usize).filter(|cy| held >> cy & 1 != 0) {
                             let i = at(cx as usize, cy, cz as usize);
@@ -753,24 +1212,34 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
                             if s.cells[i] != hero_made[cy] || ground_kind(&c, x, low_y + ((cy as i32) << k), z, size).is_some() {
                                 continue;
                             }
-                            if h.sort >= landmarks::HOUSES && s.cells[i] == 0 {
+                            if h.sort >= landmarks::HOUSES && s.cells[i] == 0 && s.track_thin {
                                 quarter_thin.push(i as u32);
                             }
-                            quarter_cell(&quarters, cy, s.cells[i], |sx, sy, sz, kind| {
-                                let [x, y, z] = [s.low[0] + cx, s.low[1] + cy as i32, s.low[2] + cz].map(|v| v * 4);
-                                quarter_rows.push(Run { x0: x + sx[0], x1: x + sx[1], y: y + sy, z: z + sz, kind });
-                            }, |kind| quarter_whole.push((i, kind)));
+                            if *coated && glazed(&quarters, cy) {
+                                quarter_coats.push((i, coat(cy)));
+                            }
+                            push_quarter_cell(&quarters, cy, i, s.cells[i], col_q_start, &mut quarter_blocks, &mut quarter_whole);
                         }
                     }
                 }
             }
+
+            // Sector-batched whole-building evaluation: borrow each House at most once per phase instead of per column.
+            if !house_cols.is_empty() {
+                eval_batched_houses(
+                    s, packs, &cache.cols, &mut house_cols, &mut slot0_work, &mut slot1_work,
+                    k, size, low_y, ox, oz, skip_cables, landmark_quarters,
+                    &mut quarter_near, &mut quarters, &mut quarter_coats,
+                    &mut quarter_thin, &mut quarter_blocks, &mut quarter_whole,
+                );
+            }
         }));
     }));
-    if quarter_rows.is_empty() || s.sector_fine_runs(&quarter_rows, 2) {
+    if quarter_blocks.is_empty() || s.sector_quarter_blocks(&quarter_blocks) {
         for (i, kind) in quarter_whole {
             s.cells[i] = kind;
         }
-        if !quarter_thin.is_empty() {
+        if s.track_thin && !quarter_thin.is_empty() {
             let low = s.low;
             s.keep_thin(quarter_thin, |[cx, cy, cz]| {
                 let (x, z) = (((low[0] + cx) << k) + size / 2 + ox, ((low[2] + cz) << k) + size / 2 + oz);
@@ -779,6 +1248,9 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
                     .any(|(h, u, w)| landmarks::kind_at_world(h.sort, *u, (low_y + (cy << k) - h.at[1]) as f32 * 0.1 + width * 0.5, 0.0, *w, width, h.along) != 0)
             });
         }
+    }
+    for (i, coat) in quarter_coats.into_iter().filter(|c| c.1 != 0) {
+        s.glaze(i, coat);
     }
     if origin != [0, 0, 0] {
         for r in &mut tunnel_road {
@@ -1093,9 +1565,11 @@ impl PartialColsSlot {
             }).collect()
         }));
         self.sector_heroes = if size <= landmarks::REALM_MOST && STATE.with(|st| st.landmarks.get()) {
-            STATE.with(|st| state_with_ref(&st.heroes, |all| {
-                all.iter().copied().filter(|h| x_max >= h.low[0] && z_max >= h.low[1] && x_min <= h.high[0] && z_min <= h.high[1]).collect()
-            }))
+            with_hero_index(|all, idx| {
+                let mut matched = Vec::new();
+                idx.collect_in_box(all, x_min, z_min, x_max, z_max, &mut matched);
+                matched.into_iter().map(|i| all[i as usize]).collect()
+            })
         } else {
             Vec::new()
         };
@@ -1325,13 +1799,16 @@ pub(crate) fn make_columns(s: &mut Scratch, cols_mask: &[u64; SIDE]) -> Option<[
     let fine_cables = s.finer && s.fine_detail && k <= 2;
     let skip_cables = fine_cables || k > 0;
     let landmark_quarters = s.finer && s.fine_detail && size <= landmarks::REALM_MOST;
+    let landmark_coats = s.fine_detail && size <= landmarks::REALM_MOST;
     let plain_walls = k == 0 && STATE.with(|st| st.rules.borrow().wall_overrides.is_empty());
     let mut cables = Vec::new();
     let mut tunnel_road = Vec::new();
     let mut tunnel_curbs = Vec::new();
-    let mut quarter_rows = Vec::new();
+    let mut quarter_blocks: Vec<(u32, [Kind; 64])> = Vec::new();
     let mut quarter_whole = Vec::new();
-    let mut quarter_some: Vec<(u32, Vec<u16>)> = Vec::new();
+    let mut quarter_some: Vec<(u32, Vec<u16>, bool)> = Vec::new();
+    let mut quarter_coats: Vec<(usize, u16)> = Vec::new();
+    let mut landmark_coated_rows: Vec<(usize, Kind, u16)> = Vec::new();
     let mut quarter_near = Vec::new();
     let mut fine_indices: Vec<(i32, i32)> = Vec::new();
     let mut hero_layers = Vec::new();
@@ -1464,25 +1941,48 @@ pub(crate) fn make_columns(s: &mut Scratch, cols_mask: &[u64; SIDE]) -> Option<[
                                         s.cells[at(cx, cy as usize, cz)] = v;
                                     }
                                 }
-                                if landmark_quarters
+                                if landmark_coats
                                     && has_heroes
                                     && !sector_tunnel
                                     && c.hero_n != 0
                                 {
                                     let qw0 = quarter_whole.len();
+                                    let mut col_coated = false;
+                                    let col_q_start = quarter_blocks.len();
                                     for (h, u, w) in c.heroes[..c.hero_n as usize].iter().flatten() {
                                         let foot = ((low_y - h.at[1]) as f32 * 0.1, (low_y - c.g) as f32 * 0.1);
                                         let width = size as f32 * 0.1;
-                                        let which = quarter_some.iter().position(|(sort, _)| *sort == h.sort).unwrap_or_else(|| {
-                                            let half_s = SIDE as f32 * 0.5;
-                                            let (dx, dz) = ((half_s - icx as f32 - 0.5) * width, (half_s - icz as f32 - 0.5) * width);
-                                            let mid = (*u + dx * h.along[0] + dz * h.along[1], *w + dz * h.along[0] - dx * h.along[1]);
+                                        let which = quarter_some.iter().position(|(sort, ..)| *sort == h.sort).unwrap_or_else(|| {
                                             let mut some = Vec::new();
-                                            landmarks::quartered_within(h.sort, mid, h.along, half_s * width * std::f32::consts::SQRT_2, [foot.0, foot.0 + SIDE as f32 * width], width, &mut some);
-                                            quarter_some.push((h.sort, some));
+                                            if landmark_quarters {
+                                                let half_s = SIDE as f32 * 0.5;
+                                                let (dx, dz) = ((half_s - icx as f32 - 0.5) * width, (half_s - icz as f32 - 0.5) * width);
+                                                let mid = (*u + dx * h.along[0] + dz * h.along[1], *w + dz * h.along[0] - dx * h.along[1]);
+                                                landmarks::quartered_within(h.sort, mid, h.along, half_s * width * std::f32::consts::SQRT_2, [foot.0, foot.0 + SIDE as f32 * width], width, &mut some);
+                                            }
+                                            quarter_some.push((h.sort, some, landmarks::is_coated(h.sort)));
                                             quarter_some.len() - 1
                                         });
-                                        let Some((_, some)) = quarter_some.get(which).filter(|(_, some)| !some.is_empty()) else { continue };
+                                        let Some((_, some, coated)) = quarter_some.get(which) else { continue };
+                                        let mut coats = None;
+                                        let mut coat = |cy: usize| coats.get_or_insert_with(|| landmarks::coats(h.sort, (*u, *w), h.along, width, foot.0))[cy];
+                                        if *coated {
+                                            let rows = cy_start.max(0) as usize..cy_end.max(0) as usize;
+                                            if h.sort < landmarks::HOUSES {
+                                                landmarks::coat_landmark_column(h.sort, (*u, *w), h.along, width, foot, rows, &hero_made, &mut landmark_coated_rows);
+                                                for &(cy, new_k, c) in &landmark_coated_rows {
+                                                    let i = at(cx, cy, cz);
+                                                    if s.cells[i] == hero_made[cy] {
+                                                        s.cells[i] = new_k;
+                                                        quarter_coats.push((i, c));
+                                                        col_coated = true;
+                                                    }
+                                                }
+                                            } else if landmark_quarters {
+                                                quarter_coats.extend(rows.filter(|&cy| is_pane(hero_made[cy])).map(|cy| (at(cx, cy, cz), coat(cy))));
+                                            }
+                                        }
+                                        if !landmark_quarters || some.is_empty() { continue }
                                         let qbuf = quarters.get_or_insert_with(|| Box::new([[0; 256]; 16]));
                                         let held = landmarks::quarters(h.sort, some, (*u, *w), h.along, width, foot, &mut quarter_near, qbuf);
                                         for cy in (cy_start.max(0) as usize..cy_end.max(0) as usize).filter(|cy| held >> cy & 1 != 0) {
@@ -1490,13 +1990,13 @@ pub(crate) fn make_columns(s: &mut Scratch, cols_mask: &[u64; SIDE]) -> Option<[
                                             if s.cells[i] != hero_made[cy] || ground_kind(&c, x, low_y + ((cy as i32) << k), z, size).is_some() {
                                                 continue;
                                             }
-                                            quarter_cell(qbuf, cy, s.cells[i], |sx, sy, sz, kind| {
-                                                let [qx, qy, qz] = [s.low[0] + icx, s.low[1] + cy as i32, s.low[2] + icz].map(|v| v * 4);
-                                                quarter_rows.push(Run { x0: qx + sx[0], x1: qx + sx[1], y: qy + sy, z: qz + sz, kind });
-                                            }, |kind| quarter_whole.push((i, kind)));
+                                            if *coated && glazed(qbuf, cy) {
+                                                quarter_coats.push((i, coat(cy)));
+                                            }
+                                            push_quarter_cell(qbuf, cy, i, s.cells[i], col_q_start, &mut quarter_blocks, &mut quarter_whole);
                                         }
                                     }
-                                    if quarter_whole.len() != qw0 {
+                                    if col_coated || quarter_whole.len() != qw0 {
                                         mark_brick_col(&mut col_has_fine, cx, cz);
                                     }
                                 }
@@ -1510,8 +2010,8 @@ pub(crate) fn make_columns(s: &mut Scratch, cols_mask: &[u64; SIDE]) -> Option<[
             }
         }));
         let mut ok = true;
-        if !quarter_rows.is_empty() {
-            if !s.sector_fine_runs(&quarter_rows, 2) {
+        if !quarter_blocks.is_empty() {
+            if !s.sector_quarter_blocks(&quarter_blocks) {
                 ok = false;
             } else {
                 for (i, kind) in quarter_whole {
@@ -1524,6 +2024,9 @@ pub(crate) fn make_columns(s: &mut Scratch, cols_mask: &[u64; SIDE]) -> Option<[
             }
         }
         if ok {
+            for (i, coat) in quarter_coats.into_iter().filter(|c| c.1 != 0) {
+                s.glaze(i, coat);
+            }
             if origin != [0, 0, 0] {
                 for r in &mut tunnel_road {
                     r.x0 -= ox << 2;

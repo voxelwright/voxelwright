@@ -99,6 +99,9 @@ pub extern "C" fn core_mem_stat(which: u32) -> usize {
         18 => INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.ground.kept_entries_count())),
         19 => INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.rested.len())),
         20 => INSTANCE.with_borrow(|i| i.nav.heap_bytes()),
+        21 => landmarks::house_cache_bytes(),
+        22 => landmarks::house_built_count(),
+        23 => landmarks::house_build_failures(),
         _ => 0,
     }
 }
@@ -151,6 +154,7 @@ pub(crate) fn fill_sector(i: &mut super::Instance, sx: i32, sy: i32, sz: i32, lo
         }
         return Some(earth);
     }
+    i.scratch.quarter_compact = true;
     fill_encoded(&mut i.scratch, sx, sy, sz, lod, &i.edits, &mut i.run_buf, &mut i.box_buf);
     if i.run_buf.capacity() > 4096 {
         i.run_buf.shrink_to(4096);
@@ -174,7 +178,7 @@ pub extern "C" fn make_sector(sx: i32, sy: i32, sz: i32, lod: u32) -> usize {
             i.tree.push(u32::from(k));
             return 1;
         }
-        match tree::encode_fine(&i.scratch.cells, &i.scratch.fine_of, &i.scratch.fine, &mut i.tree) {
+        match tree::encode_fine_with_words(&i.scratch.cells, &i.scratch.fine_of, &i.scratch.fine, i.scratch.fine_q(), i.scratch.fine_words(), &mut i.tree) {
             Whole::Empty => 0,
             Whole::Uniform(kind) => {
                 i.tree.clear();
@@ -210,13 +214,30 @@ pub extern "C" fn sector_top8(cx: u32, cz: u32, sub: u32, below: u32) -> u32 {
             if cell & kinds::FINE == 0 {
                 return ((y * 8 + 8 + 1) << 16 | cell as usize) as u32;
             }
-            let Some(block) = s.fine_of.get(&(n as u32)).and_then(|&b| s.fine.get(b as usize)) else {
+            let Some(&slot) = s.fine_of.get(&(n as u32)) else {
                 return ((y * 8 + 8 + 1) << 16 | (cell & !kinds::FINE) as usize) as u32;
             };
-            for sy in (0..8).rev() {
-                let k = block[sub % 8 + 8 * (sub / 8) + 64 * sy];
-                if k != 0 {
-                    return ((y * 8 + sy + 1 + 1) << 16 | k as usize) as u32;
+            if slot & crate::scratch::QUARTER_SLOT_BIT != 0 {
+                let Some(q) = s.fine_q().get((slot & !crate::scratch::QUARTER_SLOT_BIT) as usize) else {
+                    return ((y * 8 + 8 + 1) << 16 | (cell & !kinds::FINE) as usize) as u32;
+                };
+                let qx = (sub % 8) / 2;
+                let qz = (sub / 8) / 2;
+                for sy in (0..8).rev() {
+                    let k = q[qx + 4 * qz + 16 * (sy / 2)];
+                    if k != 0 {
+                        return ((y * 8 + sy + 1 + 1) << 16 | k as usize) as u32;
+                    }
+                }
+            } else {
+                let Some(block) = s.fine.get(slot as usize) else {
+                    return ((y * 8 + 8 + 1) << 16 | (cell & !kinds::FINE) as usize) as u32;
+                };
+                for sy in (0..8).rev() {
+                    let k = block[sub % 8 + 8 * (sub / 8) + 64 * sy];
+                    if k != 0 {
+                        return ((y * 8 + sy + 1 + 1) << 16 | k as usize) as u32;
+                    }
                 }
             }
         }
@@ -449,7 +470,7 @@ pub extern "C" fn world_road_top(x: f64, z: f64, top: i32) -> f32 {
     let (fx, fz) = ((x - x.floor()) as f32, (z - z.floor()) as f32);
     let cell = [ix, top - 1, iz];
     let Some((h, _)) = bay::road::profile_on(laid, cell, fx, fz) else { return top as f32 };
-    if matches!(laid, bay::road::PAVING | bay::road::COPING) { return h; }
+    if crate::kinds::material(laid) != crate::kinds::ASPHALT { return h; }
     h + bay::road::contact(cell, fx, fz, [0.0; 2], |_, _| true).lift()
 }
 
@@ -758,15 +779,54 @@ pub extern "C" fn hero_lamp(sort: u32, i: usize, which: usize) -> f32 {
 
 /// One number of the `i`th building that is made whole from rules (`houses`): 0 its landmark's number, 1 to 3 its foot in
 /// the world (x, y, z: cells), 4 how its `u` is turned from east to south, 5 and 6 how
-/// wide and deep its lot is (cells). NaN past the last.
+/// wide and deep its lot is (cells), 7 whether its street floor is let to the shops the city's directory has there (1) or it
+/// brings its own (0). NaN past the last. Answered from the compact record without building the house.
 #[unsafe(no_mangle)]
 pub extern "C" fn whole_house(i: usize, which: usize) -> f64 {
-    let sort = landmarks::HOUSES + i as u32;
     let all = || {
+        let sort = landmarks::HOUSES.checked_add(u32::try_from(i).ok()?)?;
         let ([x, y, z, turn], [wide, deep]) = (crate::bay::stand(sort)?, landmarks::house_lot(sort)?);
-        [f64::from(sort), x, y, z, turn, wide, deep].get(which).copied()
+        [f64::from(sort), x, y, z, turn, wide, deep, f64::from(u8::from(landmarks::house_let_out(sort)))].get(which).copied()
     };
     all().unwrap_or(f64::NAN)
+}
+
+/// Number of whole-building records currently registered (`houses`), without building any.
+#[unsafe(no_mangle)]
+pub extern "C" fn whole_house_count() -> usize {
+    landmarks::house_count()
+}
+
+/// Deterministic 64-bit signature of all registered whole-building lots `(x, z, turn, width, depth, let_out)`,
+/// unchanged when tuning or furnishings change on the same lots. Answered without building any house.
+#[unsafe(no_mangle)]
+pub extern "C" fn whole_house_lot_sig() -> u64 {
+    landmarks::house_lot_sig()
+}
+
+/// Finds whole-building indices (`0..whole_house_count()`) whose reach overlaps `[x - radius, x + radius] × [z - radius, z + radius]`
+/// (world cells) without building any house. Writes `u32` indices at `houses_near_ptr()` and returns the count.
+#[unsafe(no_mangle)]
+pub extern "C" fn houses_near(x: i32, z: i32, radius: i32) -> usize {
+    bay::houses_near(x, z, radius)
+}
+
+/// Pointer to the `u32` house indices written by the last `houses_near` call.
+#[unsafe(no_mangle)]
+pub extern "C" fn houses_near_ptr() -> *const u32 {
+    bay::houses_near_ptr()
+}
+
+/// One number of the `k`th shop front of the `i`th building made from rules (`landmarks::house_front`): 0 and 1 its middle in
+/// the building's own plan, 2 and 3 which way it looks there, 4 how wide it is, 5 its floor over the foot, and
+/// 6 to 8 the middle of the top line of its name's board (a fascia of its fittings; NaN: none), metres. NaN past the last.
+/// May build the house on demand.
+#[unsafe(no_mangle)]
+pub extern "C" fn whole_house_front(i: usize, k: usize, which: usize) -> f64 {
+    let Some(sort) = u32::try_from(i).ok().and_then(|n| landmarks::HOUSES.checked_add(n)) else {
+        return f64::NAN;
+    };
+    landmarks::house_front(sort, k).and_then(|f| f.get(which).copied()).map_or(f64::NAN, f64::from)
 }
 
 /// Whether a streamed landmark pack owns `(u, w)` in its local frame, metres (`landmarks::owns`): 1, or 0.

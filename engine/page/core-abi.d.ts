@@ -9,6 +9,9 @@
  */
 export interface CoreBrowserExports {
   readonly memory: WebAssembly.Memory
+  // bay/pack.rs
+  bay_bridge_field(x: number, z: number): number
+  bay_bridge_field_words(): number
   // bay/room_guard.rs
   bay_rooms_at(x: number, z: number, nx: number, nz: number, left: number, right: number, front: number, back: number): number
   // bay/sidewalks.rs
@@ -30,6 +33,8 @@ export interface CoreBrowserExports {
   // bay/wall_planes.rs
   bay_wall_field(x: number, z: number): number
   bay_wall_field_words(): number
+  bay_far_wall_field(x: number, z: number): number
+  bay_far_wall_field_words(): number
   // crash_field.rs
   crash_field_impacts_room(count: number): number
   crash_field_wheels_room(count: number): number
@@ -377,6 +382,11 @@ export interface CoreBrowserExports {
   hero_light(sort: number, which: number): number
   hero_lamp(sort: number, i: number, which: number): number
   whole_house(i: number, which: number): number
+  whole_house_count(): number
+  whole_house_lot_sig(): bigint
+  houses_near(x: number, z: number, radius: number): number
+  houses_near_ptr(): number
+  whole_house_front(i: number, k: number, which: number): number
   world_set_origin(ox: number, oy: number, oz: number): void
   world_origin_axis(axis: number): number
   world_source_kind(): number

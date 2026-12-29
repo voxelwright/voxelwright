@@ -5,7 +5,7 @@
 // the shaders are compiled from (a layout computed from the text with WGSL's alignment rules). Exact equality, no
 // tolerance: a field added on one side without the other fails here.
 //   node test/ffi-abi.mjs      (after npm run core)
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { BLAST_I32_MAX_RADIUS, blastCrumbles, blastGives } from '../page/paged-predict.ts'
@@ -113,7 +113,8 @@ const T = (name) => { if (!streams[name]) { failures++; console.error(`FAIL the 
         here + 'core/target/browser/wasm32-unknown-unknown/fast-wasm/village_core.wasm',
         here + 'core/target/browser/wasm32-unknown-unknown/release/village_core.wasm',
       ]
-  const browserWasmPath = browserWasmCandidates.find((p) => existsSync(p))
+  // (The one built last: a fast build of the day before is not what the tree makes now.)
+  const browserWasmPath = browserWasmCandidates.filter((p) => existsSync(p)).sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0]
   if (bArgIdx !== -1 && !browserWasmPath) {
     failures++
     console.error(`FAIL --browser-wasm file not found: ${browserWasmCandidates[0]}`)

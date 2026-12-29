@@ -8,11 +8,11 @@
 //   node test/far-cull.mjs --gpu --dist DIR       and in a built SF realm (sf/build.mjs): the far city drawn whole and tested,
 //                                                 in the same frame, to the same pixels: over an open sky, and behind walls
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { arg, has } from './kit.mjs'
-import { CHUNK, FACE, FacePages, PAGE_FACES, Runs, layOut } from '../page/far-cull.ts'
-import { FAR_WGSL, looksFromWedge } from '../page/far.ts'
+import { CHUNK, FACE, FacePages, GROWN, PAGE_FACES, Runs, layOut } from '../page/far-cull.ts'
+import { FAR_WGSL, farWhole, looksFromWedge } from '../page/far.ts'
 import { shownWgsl } from '../page/far-cull.ts'
 import { cappedVerticalFovDeg } from '../page/fov.ts'
 
@@ -27,6 +27,16 @@ import { cappedVerticalFovDeg } from '../page/fov.ts'
     assert.ok(!looksFromWedge(wedge, ...clay, lens(58, w / h) / zoom), `${w} x ${h}, ${zoom} times zoomed, on Clay St: the city is cells to its usual reach`)
   }
   console.log('  ok   the photo view stays on the front page, for wide windows and raised guns too')
+}
+// ── Faces grown to a pixel ──
+// A landmark's faces are under a pixel from far, and the vertex shader grows them: a test that asks about one as it was laid
+// leaves it out, and the sky shows through the tower. (A coated tower lost its so: 100 pixels of one, from Clay St.)
+{
+  for (const layer of ['hero', 'hero-coated']) assert.ok(GROWN.includes(farWhole(layer)), `the faces of ${layer} are grown to a pixel`)
+  const uses = (text) => text.match(/grownToPixel\((?:b\.whole|whole|wgWhole)\)/g) ?? []
+  assert.equal(uses(FAR_WGSL).length, 1, 'the vertex shader grows those')
+  assert.deepEqual(uses(readFileSync(new URL('../page/far-cull.ts', import.meta.url), 'utf8')), ['grownToPixel(whole)', 'grownToPixel(wgWhole)'], 'and neither a section nor a face of those is left out for being small')
+  console.log("  ok   no landmark's face, plain or coated, is left out for being under a pixel")
 }
 // ── Runs of a page ──
 {

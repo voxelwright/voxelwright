@@ -14,7 +14,7 @@ use crate::kinds::*;
 
 const MODERN_GROUND: i16 = 136;
 
-fn paint(site: &Site) -> Paint {
+pub(super) fn paint(site: &Site) -> Paint {
     let conc = |c| kind(CONCRETE, c);
     // [concrete wall, anodized steel trim/coping, concrete shadow, dark concrete garage/plinth, warm wood entry]
     let [body, trim, shade, accent, door] = pick_scheme(site, 41, &[
@@ -105,6 +105,7 @@ fn plan_of(site: &Site) -> ModernPlan {
         parapet: common::effective_parapet(&choices, site),
         gable,
         wing_seams: site.extras.wing_seams,
+        yards: site.extras.yards,
     };
     ModernPlan { plan, ground, upper, choices }
 }
@@ -145,7 +146,7 @@ pub fn house(site: &Site) -> House {
         let steps = common::ground_halls(plan, &mp.ground, choices);
         let base_top = plan.first() - 12;
         let base_band = site.dark_base().then_some((p.base, base_top));
-        common::shell(b, &p, plan, &steps, ShellOpts { base_band, clapboard: choices.cladding.clapboard_groove.map(|g| (p.shade, g)), legacy_shell: false });
+        common::shell(b, &p, plan, site, &steps, ShellOpts { base_band, legacy_shell: false });
         common::build_ground_facade(b, &p, plan, &mp.ground, site, choices, base_top);
         common::build_upper_layout(b, &p, plan, site, &mp.upper, choices, p.body, 210);
         common::build_roofline(b, &p, plan, &mp.upper, choices, p.body);
@@ -156,9 +157,7 @@ pub fn house(site: &Site) -> House {
         common::clip_party_overhangs(b, plan, 24);
     };
     if right { b.flip(f32::from(plan.w), all) } else { all(&mut b) }
-    if choices.cladding.brick_wear {
-        common::push_brick_skin(&mut b.house, p.body, site.wall_ci > 0);
-    }
+    common::clad_body(&mut b.house, p.body, choices.cladding.brick_wear);
     let lowest = mp.ground.zones.iter().map(|z| z.floor).min().unwrap_or(plan.lobby).min(plan.lobby).min(mp.ground.street_y);
     let dig_y = common::dig_level(site, lowest);
     let front_clear = if mp.upper.bay_mode != EffectiveBay::None || mp.upper.has_turret || mp.ground.trade == HouseTrade::Stoop || mp.ground.garage_stoop { 100 } else { 60 };

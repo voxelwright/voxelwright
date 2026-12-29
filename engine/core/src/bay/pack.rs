@@ -13,6 +13,11 @@ pub(super) const KERB_REACH: f32 = 18.0;
 pub(super) const MEASURED_ASPHALT: u8 = 9;
 /// Maximum reach (6.5 m) to strip continuous raster ROAD bleed past a surveyed kerb into an adjoining sidewalk.
 pub(super) const KERB_BLEED_REACH: f32 = 65.0;
+/// A kerb with no walk behind it: the stone's width, how far off its line the 50 cm samples of road and lot may be
+/// drawn (cells), and how many samples round one are read for it.
+pub(super) const LOT_KERB: f32 = 2.0;
+pub(super) const LOT_KERB_REACH: f32 = 9.0;
+pub(super) const LOT_KERB_SAMPLES: i32 = 2;
 /// Spatial bucket size for surveyed kerb segments: 512 cells (51.2 m) in a compact CSR grid.
 pub(super) const KERB_BUCKET_SHIFT: i32 = 9;
 pub(super) const KERB_POLY_CLOSED: u32 = 1 << 31;
@@ -548,6 +553,25 @@ pub fn bridges() -> i32 {
     n
 }
 
+thread_local! {
+    static BRIDGE_FIELD: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Bridge segments within 512 m of `(x, z)`, binned on a 16 m grid for analytic deck paint & barriers (#2839).
+/// Borrowed through the next call.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_bridge_field(x: i32, z: i32) -> *const f32 {
+    BRIDGE_FIELD.with_borrow_mut(|out| {
+        STATE.with(|st| state_with_ref(&st.bridges, |b| b.pack_field(x, z, out)));
+        out.as_ptr()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_bridge_field_words() -> usize {
+    BRIDGE_FIELD.with_borrow(Vec::len)
+}
+
 /// Elevated bridge deck top cell (`top_g + 1`, matching `feet_at`) at `(x, z)` for OSM `layer`, or `i32::MIN`.
 /// Falls back to hero suspension bridge decks (Golden Gate Bridge, Bay Bridge) for `layer >= 1` so traffic rides on
 /// the roadway deck instead of dropping onto the shore or water beneath (#228, #249).
@@ -601,10 +625,8 @@ impl Hero {
     }
 }
 
-/// A landmark stands at (x, z) in cells, its foot at height `foot`, its `u` turned `turn` millionths of a radian from
-/// the world's x towards z. 0 where no rule has that sort.
-pub fn hero(sort: u32, x: i32, z: i32, foot: i32, turn: i32) -> i32 {
-    let Some(r) = landmarks::reach(sort) else { return 0 };
+fn make_hero(sort: u32, x: i32, z: i32, foot: i32, turn: i32) -> Option<Hero> {
+    let r = landmarks::reach(sort)?;
     let t = turn as f32 * 1e-6;
     let along = [t.cos(), t.sin()];
     let (mut low, mut high) = ([i32::MAX; 2], [i32::MIN; 2]);
@@ -615,7 +637,17 @@ pub fn hero(sort: u32, x: i32, z: i32, foot: i32, turn: i32) -> i32 {
             high[a] = high[a].max(corner[a] + 1);
         }
     }
-    STATE.with(|st| state_with_mut(&st.heroes, |h| h.push(Hero { sort, at: [x, foot, z], along, low, high })));
+    Some(Hero { sort, at: [x, foot, z], along, low, high })
+}
+
+/// A landmark stands at (x, z) in cells, its foot at height `foot`, its `u` turned `turn` millionths of a radian from
+/// the world's x towards z. 0 where no rule has that sort.
+pub fn hero(sort: u32, x: i32, z: i32, foot: i32, turn: i32) -> i32 {
+    let Some(h) = make_hero(sort, x, z, foot, turn) else { return 0 };
+    STATE.with(|st| {
+        st.heroes.borrow_mut().push(h);
+        st.bump_hero_epoch();
+    });
     envelope::refresh_coarse();
     bump_gen();
     1
@@ -623,10 +655,18 @@ pub fn hero(sort: u32, x: i32, z: i32, foot: i32, turn: i32) -> i32 {
 
 /// Where a landmark stands: its foot in the world (x, y, z: cells) and how its `u` is turned from east to south, radians.
 pub fn stand(sort: u32) -> Option<[f64; 4]> {
-    STATE.with(|st| state_with_ref(&st.heroes, |all| {
-        let h = all.iter().find(|h| h.sort == sort)?;
+    if sort >= landmarks::HOUSES && STATE.with(|st| st.house_heroes_implicit.get()) {
+        return landmarks::house_stand(sort);
+    }
+    with_hero_index(|all, idx| {
+        let h = if sort >= landmarks::HOUSES {
+            all.get(idx.house_hero_index(sort)?)?
+        } else {
+            let i = idx.authored().iter().copied().find(|&i| all[i as usize].sort == sort)?;
+            &all[i as usize]
+        };
         Some([f64::from(h.at[0]), f64::from(h.at[1]), f64::from(h.at[2]), f64::from(h.along[1].atan2(h.along[0]))])
-    }))
+    })
 }
 
 pub fn roof_kind(pack_idx: i32, bldg_idx: i32) -> i32 {
@@ -1119,8 +1159,7 @@ pub fn cooked_ptr() -> *const u8 {
 /// Takes the pack in the room. Returns how many packs are held, or -1 where the bytes are not a pack (nothing changes).
 pub fn load() -> i32 {
     let mut bytes = STATE.with(|st| std::mem::take(&mut *st.room.borrow_mut()));
-    let lots = landmarks::lot_lines();
-    let pack = read_placed(&bytes, &lots);
+    let pack = read_placed(&bytes);
     // Keep up to 4 MiB of reusable staging capacity in ROOM so every 1.7-2.2 MiB L0 Bay tile reuses one contiguous
     // slot instead of handing a 2 MiB block to dlmalloc to fragment with NavTile/Ground allocations (#541, #544).
     if bytes.capacity() <= 4 << 20 {
@@ -1131,7 +1170,7 @@ pub fn load() -> i32 {
             }
         }));
     }
-    let Some(pack) = pack else { return -1 };
+    let Some((pack, among_houses)) = pack else { return -1 };
     let (held, is_fine) = STATE.with(|st| state_with_mut(&st.packs, |p| {
         // Replace any existing pack covering the exact same `(gx0, gz0, gstep)` so overlapping fetches can never duplicate it (#255).
         if let Some(at) = p.iter().position(|q| (q.gx0, q.gz0, q.gstep) == (pack.gx0, pack.gz0, pack.gstep)) {
@@ -1148,7 +1187,7 @@ pub fn load() -> i32 {
         if is_fine {
             // Stable sort leaves this tile last among those of its step.
             let at = p.partition_point(|q| q.gstep <= added_step) - 1;
-            let touch = adjacent_skybridge_tiles(p, at, !lots.is_empty());
+            let touch = adjacent_skybridge_tiles(p, at, among_houses);
             refresh_skybridges(p, touch);
         }
         (p.len() as i32, has_fine_buildings)
@@ -1164,8 +1203,10 @@ pub fn load() -> i32 {
 /// Door selection, the release checker and live tile loads must agree
 /// on the approach. Fit the frontage before grading, then place the room
 /// against the final pavement. Never reuse a fit across a changed outline.
-pub(super) fn read_placed(bytes: &[u8], lots: &[[crate::houses::record::LotLine; 4]]) -> Option<Pack> {
+/// Answers whether any whole building stands on it too.
+pub(super) fn read_placed(bytes: &[u8]) -> Option<(Pack, bool)> {
     let (mut pack, cache) = read_with_walk(bytes)?;
+    let lots = if pack.is_coarse() { Vec::new() } else { house_lot_lines_for_pack(&pack) };
     STATE.with(|st| {
         let cleared = {
             let rules = st.rules.borrow();
@@ -1174,7 +1215,7 @@ pub(super) fn read_placed(bytes: &[u8], lots: &[[crate::houses::record::LotLine;
             pack.apply_building_traits(&rules.building_traits);
             cleared
         };
-        pack.fit_lots(lots);
+        pack.fit_lots(&lots);
         {
             let k = st.kerbs.borrow();
             if !cleared && !pack.lot_edits.changed_outline() && walk_cache::matches(&k, cache) {
@@ -1188,18 +1229,18 @@ pub(super) fn read_placed(bytes: &[u8], lots: &[[crate::houses::record::LotLine;
         if !forms.is_empty() {
             pack.apply_forms(&forms);
         }
-        Some(pack)
+        Some((pack, !lots.is_empty()))
     })
 }
 
 impl Pack {
     /// Shared by initial ingest and accepted changes of whole-building placement.
-    pub(super) fn apply_lots(&mut self, lots: &[[crate::houses::record::LotLine; 4]]) {
+    pub(super) fn apply_lots(&mut self, lots: &[Vec<crate::houses::record::LotLine>]) {
         self.fit_lots(lots);
         STATE.with(|st| state_with_ref(&st.kerbs, |k| walk_widths::apply(self, k)));
     }
 
-    fn fit_lots(&mut self, lots: &[[crate::houses::record::LotLine; 4]]) {
+    fn fit_lots(&mut self, lots: &[Vec<crate::houses::record::LotLine>]) {
         // A building made whole from rules stands on its true lot, in the place of the outline the survey has of it (#2580),
         // and those beside it on the same line.
         let mut gone = Vec::new();
@@ -1209,28 +1250,32 @@ impl Pack {
                 gone.push(i);
             }
         }
-        self.line_up(lots);
-        for i in gone {
-            self.clear_outline(i, lots);
+        self.apply_fine_lots(lots, &gone);
+        if self.is_coarse() && lots.is_empty() {
+            self.clear_coarse_from_index();
+        } else {
+            self.clear_coarse(lots);
         }
         // Unlike a vacant lot, a reconstructed building still bounds the sidewalk.
         // Keep its row in the spatial index for kerb projections, but suppress its
         // generated facade, props and rooms on every tile that carries the row.
-        STATE.with(|st| {
-            if st.landmarks.get() && !self.buildings.is_empty() {
-                state_with_ref(&st.heroes, |heroes| {
-                    for h in heroes.iter().filter(|h| h.along == [1., 0.]) {
-                        if let Some(lot) = landmarks::replacement(h.sort, h.at[0], h.at[2]) {
-                            for (i, b) in self.buildings.iter_mut().enumerate() {
-                                if lot == [b.low[0], b.low[1], b.high[0], b.high[1]] {
-                                    self.lot_edits.hide(i, b);
-                                }
+        if STATE.with(|st| st.landmarks.get()) && !self.buildings.is_empty() {
+            with_hero_index(|heroes, idx| {
+                for &hi in idx.authored() {
+                    let h = &heroes[hi as usize];
+                    if h.along != [1., 0.] {
+                        continue;
+                    }
+                    if let Some(lot) = landmarks::replacement(h.sort, h.at[0], h.at[2]) {
+                        for (i, b) in self.buildings.iter_mut().enumerate() {
+                            if lot == [b.low[0], b.low[1], b.high[0], b.high[1]] {
+                                self.lot_edits.hide(i, b);
                             }
                         }
                     }
-                });
-            }
-        });
+                }
+            });
+        }
         // A landmark drawn by hand rarely fills the surveyed outline to the cell. City Hall left a skin of generated shops
         // and windows standing in front of its own stone (#2318). In San Francisco a landmark covers 95% or more of what it
         // replaces and 72% or less of anything else.
@@ -2610,6 +2655,7 @@ pub(super) fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
     booms::lower_booms(&mut top, &p.class, tw, p.tstep, margin, |i, j| p.ground(p.tx0 + i * p.tstep, p.tz0 + j * p.tstep));
     p.top = top;
     despike_roofs(&mut p.top, &p.class, tw, p.tstep);
+    trees::believe_heights(&mut p);
     clean_canopy(&mut p, raw_class);
     if p.tstep > 0 {
         for i in 0..p.trunks.len() {
@@ -2750,6 +2796,7 @@ pub(super) fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
         }
     }
     clean_sidewalks(&mut p);
+    settle_yards(&mut p);
     p.fit_segments();
     Some(p)
 }

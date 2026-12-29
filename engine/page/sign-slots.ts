@@ -143,7 +143,7 @@ const BLADE_CLEAR = 0.15, BLADE_HEADROOM = 2.5, BLADE_EAVE = 0.35
 export interface BladePlace { along: number; y: number; tall?: number }
 
 /** How far along its wall from its middle a shop's blade hangs, metres. */
-export const bladeAlong = (s: RawShop) => Math.min(s.w * 0.34, fasciaSize(s).w * 0.45 + 0.35) * (hash01(shopSeed(s), 3) < 0.5 ? 1 : -1)
+export const bladeAlong = (s: RawShop) => s.ba ?? Math.min(s.w * 0.34, fasciaSize(s).w * 0.45 + 0.35) * (hash01(shopSeed(s), 3) < 0.5 ? 1 : -1)
 
 /** Whether the world is solid at a point (x, height, z), metres. */
 export type Solid = (x: number, y: number, z: number) => boolean

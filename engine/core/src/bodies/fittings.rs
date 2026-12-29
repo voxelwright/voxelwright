@@ -25,13 +25,29 @@ impl PlacedFitting {
         ground.edited_box(lo, hi.map(|v| v - 1))
     }
 
+    /// Whether edits took more than half of the wall that held it. Only a cell that an edit reached can be lost:
+    /// one that was open from the start (a cell the ground does not know as wall, on a turned front or on a square
+    /// of the city that is still coming in) never held it, so it cannot let go of it either (#2580).
     pub(crate) fn unsupported(&self, ground: &mut Ground) -> bool {
+        if !self.anchor_edited(ground) { return false; }
+        let [stands, lost, _] = self.anchor_cells(ground);
+        lost > stands
+    }
+
+    /// Whether the wall behind it is there at all: what a generator promises for every fitting it hangs.
+    #[cfg(test)]
+    pub(crate) fn on_wall(&self, ground: &mut Ground) -> bool {
+        let [stands, lost, never] = self.anchor_cells(ground);
+        stands >= lost + never
+    }
+
+    /// The cells it is fixed to: how many stand, how many an edit took, how many were never wall.
+    fn anchor_cells(&self, ground: &mut Ground) -> [u32; 3] {
         let [a0, y0, a1, y1] = self.anchor.map(i32::from);
         let wall = self.wall();
         // Half-open rectangle, half a cell behind the fixing line. At an
         // oblique wall neighbouring samples can land on the same column.
-        let mut remaining = 0u64;
-        let mut total = 0u64;
+        let mut cells = [0; 3];
         let mut last = None;
         for a in a0..a1 {
             let [x, y, z] = wall.cell(2 * a + 1, y0, -1);
@@ -40,12 +56,13 @@ impl PlacedFitting {
             for dy in 0..y1 - y0 {
                 // A blast can heap loose rubble right back into the cut.
                 // It no longer belongs to the wall. Ignore predicted holes too.
+                let at = [x, y + dy, z];
                 let kind = ground.kind_unpredicted_no_alloc(x, y + dy, z);
-                remaining += u64::from(kind != 0 && !rubble(kind));
-                total += 1;
+                let i = if kind != 0 && !rubble(kind) { 0 } else if ground.edited_box(at, at) { 1 } else { 2 };
+                cells[i] += 1;
             }
         }
-        remaining * 2 < total
+        cells
     }
 
     fn weight(&self) -> f32 {
@@ -74,13 +91,11 @@ impl Bodies {
         let (since, old) = self.fitting_check;
         let rev = registry::revision().unwrap();
         self.fitting_check = (self.ground.edit_gen, rev);
+        // A square of the city that comes in is logged as one wide change: it brings walls and takes none away.
+        let all = rev != old || since < self.ground.dropped_mutation_gen;
         let candidates = registry::standing(None, |f| {
-            if rev != old || since < self.ground.dropped_mutation_gen {
-                f.anchor_edited(&self.ground)
-            } else {
-                let (lo, hi) = f.anchor_bounds();
-                self.ground.changed_since(since, lo, hi)
-            }
+            let (lo, hi) = f.anchor_bounds();
+            (all || self.ground.changed_since(since, lo, hi)) && f.anchor_edited(&self.ground)
         });
         // Decide the whole batch before removing any proxies.
         let falling: Vec<_> = candidates.into_iter().filter(|f| f.unsupported(&mut self.ground)).collect();
@@ -237,6 +252,29 @@ mod tests {
         b.advance(STEP);
         assert_eq!(records(&b.out, FELLED).len(), 1);
         assert_eq!(fallen().len(), 1);
+    }
+
+    #[test]
+    fn a_shop_keeps_its_awning_when_the_city_round_it_comes_in() {
+        registry::clear();
+        let mut b = Bodies::new();
+        // Its wall is not in the ground's cells yet, as on a square that is still coming in.
+        let f = fitting(Sort::Awning, Proxy::Enclosed, Y);
+        registry::register(f.clone());
+        b.change(vec![Run { x0: X + 900, x1: X + 901, y: Y, z: Z, kind: WALL }]);
+        b.advance(STEP);
+        b.ground.record_mutation(true, ([X - 4000, 0, Z - 4000], [X + 4000, 4096, Z + 4000]));
+        b.out.clear();
+        b.advance(STEP);
+        assert!(fallen().is_empty() && b.list.is_empty());
+        assert!(records(&b.out, FELLED).is_empty() && records(&b.out, EDIT).is_empty());
+        // The wall arrives, and then somebody takes it down.
+        install(&mut b, &f);
+        b.advance(STEP);
+        assert!(fallen().is_empty());
+        cut(&mut b, Y, 0..51);
+        b.advance(STEP);
+        assert_eq!(fallen(), vec![f.id]);
     }
 
     #[test]

@@ -1712,6 +1712,9 @@ def pack_detail_flags(bay_form, roof_edge, window_style, sockets):
     return flags & 0xFF
 
 
+FLAT_ROOF_OVER_EAVE_M = 1.2
+
+
 def _enrich_building(building, outline_row):
     """Return a non-mutating copy of `building` enriched with tile lidar eave and tile shopfront facts if absent."""
     facts = dict(building.get("facts") or {})
@@ -1736,6 +1739,12 @@ def _enrich_building(building, outline_row):
                 facts["eave_m"] = round(p50, 2)
                 facts["storeys_measured"] = max(1, js_round(p50 / 3.3))
                 facts["eave_clamped_from_roof"] = True
+            # The other way round: a flat roof stands higher than its edge was measured, because the edge's own points
+            # fell on an awning or on the pavement. The wall goes up to the roof. (A pitched roof does rise from its eave.)
+            elif (p50 - p20) <= 0.6 and eave_val < p20 - FLAT_ROOF_OVER_EAVE_M:
+                facts["eave_m"] = round(p50, 2)
+                facts["storeys_measured"] = max(1, js_round(p50 / 3.3))
+                facts["eave_raised_to_roof"] = True
         if "tile_shop" not in out and "style" in outline_row and "verts" in outline_row:
             out["tile_shop"] = hc.has_tile_shop(outline_row)
     return out
@@ -2165,7 +2174,7 @@ def map_house_record(
         #    so corner flanks stop blindly mirroring front retail or sitting blank.
         side_ground = "auto"
         if has_corner:
-            if use == "industry" or (total_floors == 1 and use == "shops" and not tile_shop):
+            if use == "industry":
                 side_ground = "plain"
             elif trade_name == "lobby" and total_floors <= 3:
                 side_ground = "windows"
@@ -2638,10 +2647,10 @@ def decode_hse1_bytes(raw):
             and 0 <= trade_code < len(TRADES)
             and 0 <= wall_ci <= MAX_WALL_CI
             and ex[3] <= MAX_WALL_CI
-            and ex[4] <= 15
             and ex[12] <= MAX_WALL_CI
             and _valid_gable_rise(ex[0], ex[14])
-            and (ex[15] == 0 or (ex[15] == 1 and ex[14] == 0))
+            and ex[15] <= 31
+            and not (ex[15] & 1 and ex[14])
         ):
             raise ValueError(f"invalid HSE1 record at index {i}")
         knots = struct.unpack_from(f"<{4 * KNOTS}h", buf, at + 40)
@@ -2673,7 +2682,7 @@ def decode_hse1_bytes(raw):
             item["ornament"] = ex[1]
             item["bayCols"] = ex[2]
             item["trimCi"] = ex[3]
-            item["wingSeams"] = ex[4]
+            item["wingSeams"] = ex[4] & 15
             item["shopBays"] = ex[5]
             item["groundPattern"] = ex[6]
             item["sideGround"] = ex[7]
@@ -2685,8 +2694,12 @@ def decode_hse1_bytes(raw):
             item["winExtra"] = ex[13]
             if ex[14]:
                 item["gableRiseDm"] = ex[14]
-            if ex[15]:
+            if ex[15] & 1:
                 item["singleHome"] = True
+            if ex[4] >> 4:
+                item["yards"] = ex[4] >> 4
+            if ex[15] >> 1:
+                item["roofLight"] = ex[15] >> 1
         out.append(item)
     return out
 

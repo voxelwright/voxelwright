@@ -1364,7 +1364,7 @@ export async function prepareAvbdWarmDraw(device: GPUDevice, format: GPUTextureF
   const p = await avbdPipelinesFor(device, format)
   return ctx => {
     const storage = (size: number) => ({ buffer: warmupBuffer(ctx, size, GPUBufferUsage.STORAGE) })
-    const zero = { buffer: warmupBuffer(ctx, Math.max(GLOBALS_BYTES, 32 + SLABS * 16), GPUBufferUsage.UNIFORM) }
+    const zero = { buffer: warmupBuffer(ctx, Math.max(GLOBALS_BYTES, 32 + SLABS * 16, LIGHTS_BYTES), GPUBufferUsage.UNIFORM) }
     const body = storage(AVBD_BODY_BYTES)
     const map = warmupTexture(ctx, { size: [1, 1], format: 'r32float', usage: GPUTextureUsage.TEXTURE_BINDING })
       .createView({ dimension: '2d-array' })
@@ -1378,7 +1378,7 @@ export async function prepareAvbdWarmDraw(device: GPUDevice, format: GPUTextureF
     }
     compute.end()
     const cube = warmupBuffer(ctx, 3 * 24, GPUBufferUsage.VERTEX)
-    const draw = warmupGroup(ctx, p.rendLayout0, zero, body)
+    const draw = warmupGroup(ctx, p.rendLayout0, zero, body, zero)
     const sun = warmupGroup(ctx, p.sunLayout, zero, map)
     for (const pipe of [p.renderPipe, p.renderVelPipe]) {
       const pass = warmupPass(ctx, pipe, pipe === p.renderPipe ? [ctx.colorView] : [ctx.colorView, ctx.velocityView])
