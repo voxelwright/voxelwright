@@ -1345,7 +1345,6 @@ const SLAT: i16 = 18;
 
 /// One storey of `n` bays, each `m` wide and `h` from floor to floor.
 /// `lined`: what is thin of it is the page's to draw past the nearest cells ([`Lines`]), and is told to none of those here.
-#[expect(clippy::too_many_arguments)]
 fn bays_of(b: &mut Builder, d: &Design, g: &Grid, [m, n, h]: [i16; 3], rooms: bool, skew: i16, lined: bool) -> u16 {
     let (d, g) = (*d, *g);
     b.part(format!("bays {g:?} {} {} {} {m} {n} {h} {rooms} {skew} {lined}", d.frame, d.body, d.dark), |b| {

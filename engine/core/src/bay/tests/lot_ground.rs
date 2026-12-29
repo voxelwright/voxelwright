@@ -141,3 +141,25 @@ fn the_walk_goes_on_to_a_whole_buildings_front() {
     assert!(bed.iter().any(|c| !c.0), "a planted strip stays: {bed:?}");
     reset();
 }
+
+/// Towns past the survey have no walls in the coarsest tiles, only samples of town ground 16 m wide. All of them one pale
+/// concrete, Oakland and Berkeley lay on their hills like snow.
+#[test]
+fn a_town_across_the_bay_is_roofs_streets_and_gardens() {
+    reset();
+    let mut b = tile(|_, _| YARD, |_, _| grey(5));
+    // The same tile as the coarsest grid has it: 16 m a sample, and its size with it.
+    for (at, v) in [(3usize, 20480i32), (4, 320), (8, 160)] { b[at * 4..at * 4 + 4].copy_from_slice(&v.to_le_bytes()); }
+    stand(b);
+    let mut seen = std::collections::BTreeMap::new();
+    let (mut pale, mut all) = (0, 0);
+    for i in 4..124 { for j in 4..124 {
+        let c = STATE.with(|st| state_with_ref(&st.packs, |packs| column(packs, i * 160 + 80, j * 160 + 80, 256).ground));
+        *seen.entry(material(c)).or_insert(0) += 1;
+        pale += (material(c) == CONCRETE && c == kind(CONCRETE, repair::YARD_GREYS[0])) as i32;
+        all += 1;
+    } }
+    assert!(pale * 5 < all, "{pale} of {all} are the pale concrete of a yard");
+    assert!(seen[&GRASS] * 4 > all && seen[&GRASS] * 2 < all, "{seen:?}: a quarter to a half of it is green");
+    assert!(seen[&ASPHALT] * 8 > all, "{seen:?}: streets");
+}

@@ -570,10 +570,10 @@ mod tests {
 
     #[test]
     fn a_crowded_far_field_keeps_the_near_walls_and_its_size() {
-        let mut scratch = FarScratch::default();
-        scratch.planes = (0..30_000)
+        let planes = (0..30_000)
             .map(|i| far_wall((i % 250) as f32 * (FAR_REACH as f32 / 125.0), (i / 250) as f32 * (FAR_REACH as f32 / 60.0), 40.0, i as f32))
             .collect();
+        let mut scratch = FarScratch { planes, ..FarScratch::default() };
         let mut field = Vec::new();
         pack_far(0, 0, &mut scratch, &mut field);
         assert!(field.len() <= FAR_CAPACITY, "{} words", field.len());
@@ -778,12 +778,11 @@ mod tests {
         assert_eq!(g_slopes.len(), 2, "gable must emit 2 pitched roof slopes");
 
         // Verify 2D roof slope binning covers every cell from eave to ridge.
-        let mut scratch = FarScratch::default();
-        scratch.planes = g_slopes.iter().map(|&&p| p).collect();
+        let mut scratch = FarScratch { planes: g_slopes.iter().map(|&&p| p).collect(), ..FarScratch::default() };
         let mut field = Vec::new();
         pack_far(fc[0] + FAR_REACH, fc[1] + FAR_REACH, &mut scratch, &mut field);
         for &sp in &g_slopes {
-            let run = slope_run(&sp);
+            let run = slope_run(sp);
             for frac in [0.05f32, 0.5, 0.95] {
                 let qx = sp.x - sp.n[0] * (run * frac);
                 let qz = sp.z - sp.n[1] * (run * frac);

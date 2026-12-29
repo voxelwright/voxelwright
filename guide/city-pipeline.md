@@ -308,7 +308,8 @@ $GEO engine/bay/tower_sites.py --dist "$ENGINE_SF_DIST" --least 0 --out "$SITES"
 $GEO engine/bay/bake_city.py --dist "$ENGINE_SF_DIST" --sites "$SITES" --out city.hse \
   --priors learned.json --study photo-study.json --reads reads.json
 node engine/sf/far/houses.mjs --houses city.hse --release "$ENGINE_SF_DIST" --out city-far --whole-city
-node engine/sf/live-snap.mjs snap --dist "$ENGINE_SF_DIST" --houses city.hse --far city-far --shots shots.json --out pictures
+node engine/sf/far/coarse.mjs --houses city.hse --release "$ENGINE_SF_DIST" --out city-coarse --whole-city
+node engine/sf/live-snap.mjs snap --dist "$ENGINE_SF_DIST" --houses city.hse --far city-far --coarse city-coarse --shots shots.json --out pictures
 ```
 
 Everything private (the photo study, the reads and the built city) stays under `~/.village`. The whole city takes about five minutes to bake on `knz-omarchy`, and `--near x,z,cells` bakes the buildings round one place in seconds.
@@ -321,7 +322,7 @@ Everything private (the photo study, the reads and the built city) stays under `
 
 The styles are in `engine/core/src/houses/`: each house style in a file of its own, the designs of large buildings in `towers.rs`, and in `general.rs` the plan of any outline at any height. A form that is cut too narrow or too shallow for rooms is a solid wall with windows, never an empty space.
 
-To judge a change, take the same shots before and after and look at them at full size beside a photograph. `live-snap.mjs --query` passes page switches, for example `--query "&farwalls=0"`.
+To judge a change, take the same shots before and after and look at them at full size beside a photograph. `live-snap.mjs --query` passes page switches, for example `--query "&farwalls=0"`, and `--eval` prints what an expression in the page gives at each shot. The first picture of a run can come before the bounce light has settled, so begin the list with one that is thrown away. `node engine/sf/house-time.mjs <built sf> <city.hse> <x> <z>` times the core alone: loading the pack, and making the sectors round a place.
 
 ### Baking HSE1 whole buildings
 

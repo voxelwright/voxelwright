@@ -807,6 +807,19 @@ impl Pack {
         strip.filter(|_| road).map(|(_, k)| k)
     }
 
+    /// What a yard is laid with. A sample of the coarsest tiles is 16 m of a town with no walls of its own: roofs, streets
+    /// and gardens in one, and the towns across the bay, all of pale concrete, lay on their hills like snow (#2580).
+    fn yard_kind(&self, x: i32, z: i32, tint: u8) -> Kind {
+        if self.tstep < 160 { return kind(CONCRETE, self.yard_grey(x, z, tint)); }
+        match hash(x.div_euclid(self.tstep), z.div_euclid(self.tstep), 0x70f2) % 16 {
+            0..=5 => kind(GRASS, grass_tint(OWN)),
+            6..=8 => kind(ASPHALT, MEASURED_ASPHALT),
+            9..=11 => kind(CONCRETE, grey(9)),
+            12..=13 => kind(CONCRETE, grey(8)),
+            _ => kind(CONCRETE, self.yard_grey(x, z, tint)),
+        }
+    }
+
     /// The grey of a yard's paving: where the samples round a cell differ (`settle_yards`), the line between the two
     /// greys runs smooth through them.
     fn yard_grey(&self, x: i32, z: i32, tint: u8) -> u8 {
@@ -2602,7 +2615,7 @@ pub(super) fn owned_column_with_heroes(
         GRASS_HERE => (kind(GRASS, grass_tint(OWN)), 0),
         WATER_HERE if g > 4 => (kind(WATER, colour(13, 5)), 0),
         WATER_HERE => (kind(SAND, OWN), 0),
-        YARD => (kind(CONCRETE, p.yard_grey(x, z, tint)), 0),
+        YARD => (p.yard_kind(x, z, tint), 0),
         _ => (kind(EARTH, OWN), 0),
     };
     if tread.is_none() && hero_n == 0 {
@@ -3832,7 +3845,7 @@ pub(super) fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32,
         // Elevated inland water (park ponds, lagoons, lakes, rivers): render as real water so it ripples and reflects (#60).
         WATER_HERE if g > 4 => (kind(WATER, colour(13, 5)), 0),
         WATER_HERE => (kind(SAND, OWN), 0),
-        YARD => (kind(CONCRETE, p.yard_grey(x, z, tint)), 0),
+        YARD => (p.yard_kind(x, z, tint), 0),
         _ => (kind(EARTH, OWN), 0),
     };
     if tread.is_none() && hero_n == 0 {

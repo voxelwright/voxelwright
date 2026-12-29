@@ -3531,7 +3531,7 @@ fn batched_column_and_quarters_equal_kind_at_all_styles_forms_levels_and_ten_tur
     }
 
     // Ten distinct turns covering axis-aligned, 45-degree, negative, and arbitrary SF street angles.
-    let turns: [f32; 10] = [0.0, -0.1649, 0.27, 0.785_398_2, 1.15, 1.570_796_4, 2.13, 3.141_592_7, -0.83, -2.41];
+    let turns: [f32; 10] = [0.0, -0.1649, 0.27, std::f32::consts::FRAC_PI_4, 1.15, std::f32::consts::FRAC_PI_2, 2.13, std::f32::consts::PI, -0.83, -2.41];
     let mut sector_places = Vec::new();
     let mut near = Vec::new();
     let mut quarters = Box::new([[0 as Kind; 256]; 16]);
@@ -3830,7 +3830,7 @@ fn what_the_page_is_told_of_a_roof_has_cells_in_every_size() {
     let mut store = store::HouseStore::default();
     store.raise(&sites, None);
     let (mut parapets, mut machines, mut asked, mut own, mut missed) = (0, 0, 0, 0, Vec::new());
-    let (sin, cos) = 0.523_599f32.sin_cos();
+    let (sin, cos) = std::f32::consts::FRAC_PI_6.sin_cos();
     for (i, site) in sites.iter().enumerate() {
         let h = make(site);
         let mut walls = Vec::new();

@@ -1979,7 +1979,7 @@ pub(crate) fn make_columns(s: &mut Scratch, cols_mask: &[u64; SIDE]) -> Option<[
                                                     }
                                                 }
                                             } else if landmark_quarters {
-                                                quarter_coats.extend(rows.filter(|&cy| is_pane(hero_made[cy])).map(|cy| (at(cx as usize, cy, cz as usize), coat(cy))));
+                                                quarter_coats.extend(rows.filter(|&cy| is_pane(hero_made[cy])).map(|cy| (at(cx, cy, cz), coat(cy))));
                                             }
                                         }
                                         if !landmark_quarters || some.is_empty() { continue }

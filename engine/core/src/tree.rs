@@ -754,7 +754,7 @@ fn encode_fine_inner(
                                 if k & fine_mark != 0 {
                                     if let Some(bi) = slot_of(ci) {
                                         fl_kinds[n] = k;
-                                        fl_slots[n] = bi as u32;
+                                        fl_slots[n] = bi;
                                     } else {
                                         fl_kinds[n] = k & !fine_mark;
                                     }
