@@ -4,7 +4,6 @@ import { furniture, furnitureView } from '../../../../../engine/page/street-furn
 import type { Edit } from '../../../../../engine/page/edits.ts'
 import type { CombatTools } from '../../../../../engine/page/combat-api.ts'
 import { patrolPulseMask } from '../../../../../engine/page/hero-constants.ts'
-import { hallLamps, type HallCore } from '../../../../../engine/page/hall-lamps.ts'
 import { landmarkLamps } from '../../../../../engine/page/landmark-lamps.ts'
 import { LIGHT_EXTRA, type LocalLightSink } from '../../../../../engine/page/lights.ts'
 import { lampTracker, type PlacedLamp } from '../../../../../engine/page/edit-reactions.ts'
@@ -91,7 +90,7 @@ const addTunnelBay = (
 export type { PlacedLamp } from '../../../../../engine/page/edit-reactions.ts'
 
 export interface LocalLightsDeps {
-  readonly core: Pick<Core, 'world_kind'> & HallCore
+  readonly core: Pick<Core, 'world_kind'>
   readonly pose: Pick<Pose, 'x' | 'y' | 'z'>
   readonly march: Pick<Marcher, 'localLights' | 'lights' | 'rain' | 'roofed' | 'day' | 'span'>
   readonly off: ReadonlySet<string>
@@ -316,7 +315,6 @@ export function createLocalLights(deps: LocalLightsDeps): LocalLightsController 
     if (BAY_ON && !podiumActive) shopLight.lights(march.localLights)
     if (march.span && !podiumActive) spanLamps(march.span, march.localLights)
     if (BAY_ON && !podiumActive) landmarkLamps.lights(march.localLights)
-    if (BAY_ON && !podiumActive) hallLamps.lights(core, march.localLights)
     getPillars()?.syncLocalLights()
     march.localLights.finishFrame()
   }

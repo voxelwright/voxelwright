@@ -7,14 +7,13 @@
 import { BOSS, DROP, GOLD, heist, type Ended, type Goal, type Heist, type Seen } from '../heist.ts'
 import { bossMessages, type BossMessages } from '../heist-ui.ts'
 import { SHOWROOM, alarmAt, fitShowroom, mendEdit, panesMet, shardsOf, shatterEdit, showroomEdit, showroomLights, standingAt, type Showroom, type Spot } from '../showroom.ts'
-import { bayRefusal, inBay, onFloor, type Bay } from '../garages.ts'
+import { inBay, onFloor, type Bay } from '../garages.ts'
 import { hasStoreInterior, rawShopToMeta } from '../../../../../engine/page/storefront-layout.ts'
 import type { PlacesPayload } from '../../../src/neighborhood.ts'
 import { ALARM_ROUND_S } from '../../../../../engine/page/sound/environment.ts'
 import type { Edit } from '../../../../../engine/page/edits.ts'
 import type { Feature } from '../../../../../engine/page/feature-registry.ts'
 import type { InteriorLand } from '../../../../../engine/page/interior-blueprint.ts'
-import { GROUND_TAKEN, stillRefused, type GuardedLand, type Refusal } from '../../../../../engine/page/room-guard.ts'
 import type { LocalLightSink } from '../../../../../engine/page/lights.ts'
 import type { Living, Thing } from '../../../../../engine/page/living.ts'
 import { coatOf, type Respray } from '../../../../../engine/page/paint.ts'
@@ -30,8 +29,6 @@ const CUT_NEAR = 320, DRESS_NEAR = 140, UNDRESS_FAR = 240
 const DRESS_CLEAR = 12, RESTOCK_CLEAR = 60
 /** A car that could not be brought out is asked for again after this long (seconds). */
 const RETRY_S = 5
-/** A building or a tile that keeps the room out is asked about this often (seconds). */
-const ASK_S = 0.25
 /** A car taken out of the showroom and left is taken away once the player is this far from it (metres): one from the side, the gold one once it has changed hands, and the gold one of a job that ended without pay. */
 const STRAY_FAR = 250, HANDED_FAR = 40, LOOSE_FAR = RESTOCK_CLEAR
 /** How long the player is held in Mack's bay before they get out (seconds): a car coming in at 6 m/s has stopped by then. */
@@ -55,7 +52,7 @@ const CARS: Readonly<Record<Spot, { ask: Remade; kind: CarKind }>> = {
 const SPOTS = ['gold', 'left', 'right'] as const
 
 export interface HeistInit {
-  land: InteriorLand & GuardedLand & { feet_at?(x: number, z: number): number }
+  land: InteriorLand & { feet_at?(x: number, z: number): number }
   /** The places data, null while it cannot be had: the room keeps out of the walk-in shops' rooms beside it. */
   places(): Promise<PlacesPayload | null>
   /** Whether the tiles round a place (metres) are in; and the physics' ground round one (cells). */
@@ -83,8 +80,6 @@ export interface HeistInit {
   /** Whether a garage has the car now (it goes and comes back as another Thing meanwhile), and Mack's bay once it is cut. */
   inWork(): boolean
   bay(id: string): Bay | null
-  /** Whether a garage is closed for good (features/garages.ts `shut`). */
-  shut?(id: string): boolean
   goal(g: Goal | null): void
   /** Holds the driven car still. */
   hold(on: boolean): void
@@ -122,9 +117,6 @@ let init: HeistInit | null = null
 let job: Heist | null = null
 let messages: BossMessages | null = null
 let room: Showroom | null | undefined
-/** Why there is no room for now (#2580), as the garages keep it, and when it may be asked about again (seconds). */
-let refusal: Refusal | null = null
-let askAgain = -Infinity
 let shops: PlacesPayload | null = null
 let placesAsked = -Infinity
 let cut: number | null = null
@@ -157,34 +149,10 @@ let goal: Goal | null = null
 const flat = (a: readonly number[], b: readonly number[]) => Math.hypot(a[0] - b[0], a[2] - b[2]) / M
 const place = [SHOWROOM.x * M, 0, SHOWROOM.z * M]
 
-/** A building with rooms of its own stands where the showroom goes: the room is gone, and the cars on show with it. */
-function close(o: HeistInit, why: Refusal) {
-  refusal = why
-  room = undefined
-  cut = null
-  broken = new Set()
-  visit++
-  for (const spot of SPOTS) {
-    const { car } = stands[spot]
-    stands[spot] = stand()
-    // (One the player has just got into is theirs to take: `taking` finds it here.)
-    if (car && car === o.alive.riding) stands[spot].car = car
-    else if (car?.alive) o.alive.vanish(car)
-  }
-}
-/** Whether cells may go into the room now. A missing tile only puts it off. */
-function mayLay(o: HeistInit, r: Showroom): boolean {
-  const why = bayRefusal(r, o.land)
-  if (why?.state === GROUND_TAKEN) close(o, why)
-  return !why
-}
-const closed = () => refusal?.state === GROUND_TAKEN
-
 /** Measures the room once the places data and its tiles are in, and lays it. */
 function cutRoom(o: HeistInit, away: number, seconds: number) {
-  if (away > CUT_NEAR || room === null || seconds < askAgain) return
+  if (away > CUT_NEAR || room === null) return
   if (room === undefined) {
-    if (refusal && stillRefused(o.land, refusal)) { askAgain = seconds + ASK_S; return }
     if (!shops) {
       if (seconds - placesAsked > 4) { placesAsked = seconds; void o.places().then((p) => { shops = p }) }
       return
@@ -192,21 +160,14 @@ function cutRoom(o: HeistInit, away: number, seconds: number) {
     if (!o.ready(SHOWROOM.x, SHOWROOM.z)) return
     const payload = shops
     const near = payload.shops.filter((s) => hasStoreInterior(s.c) && Math.hypot(s.x - SHOWROOM.x, s.z - SHOWROOM.z) < 52).map((s) => rawShopToMeta(s, payload))
-    let why = null as Refusal | null
-    const fitted = fitShowroom(o.land, near, (r) => { why = r })
-    refusal = fitted ? null : why
-    if (refusal) return
-    room = fitted
+    room = fitShowroom(o.land, near)
     if (!room) { console.warn('the Marconi showroom: its building holds no room'); return }
   }
   // (Again once the page has let its cells go. New glass is put in once no one is near to see it.)
   if (cut === null || !o.retained(cut)) {
-    cut = null
-    if (!mayLay(o, room)) { askAgain = seconds + ASK_S; return }
     cut = o.lay(showroomEdit(room))
     broken = new Set()
   } else if (broken.size && away > UNDRESS_FAR) {
-    if (!mayLay(o, room)) { askAgain = seconds + ASK_S; return }
     o.lay(mendEdit(room, [...broken]))
     broken = new Set()
   }
@@ -258,7 +219,7 @@ function glass(o: HeistInit, dt: number) {
   // (A car put somewhere else in a frame has not driven there.)
   if (Math.hypot(v[0], v[2]) > 1500) return
   const met = panesMet(room, w.at, v, w.front, HALF).filter((p) => !broken.has(p))
-  if (!met.length || !mayLay(o, room)) return
+  if (!met.length) return
   o.lay(shatterEdit(room, met))
   const speed = Math.hypot(v[0], v[2]) || 1
   alarm ||= ALARM_S
@@ -306,18 +267,15 @@ function clear(o: HeistInit, me: readonly number[]) {
   if (handed && handing === null && gone(o, handed, me, HANDED_FAR)) handed = null
 }
 
-/** Why the job cannot be finished, in words, or ''. Once the car is out the showroom has done its part. */
-const shutWhy = (o: HeistInit) => o.shut?.(DROP.id) ? `${DROP.name} is closed.` : closed() && !loot && !loose ? `${SHOWROOM.name} is closed.` : ''
-
 function look(o: HeistInit, me: readonly number[] | null): Seen {
   const police = o.police(), working = !!loot && o.inWork()
   const car = loot?.alive ? loot : null, w = car ? o.alive.where(car) : null, bay = o.bay(DROP.id)
-  const riding = o.alive.riding, why = shutWhy(o)
+  const riding = o.alive.riding
   // (At speed the car is drawn ahead of its body, through a wall its body is about to hit: Mack takes the body.)
   const body = car && bay ? o.alive.where(car, 'solver') : null
   return {
     player: me ? { x: me[0] / M, z: me[2] / M } : null,
-    busy: o.busy() || why,
+    busy: o.busy(),
     shift: o.shift(),
     onShow: !!stands.gold.car?.alive && !stands.gold.car.state?.wrecked,
     // (A garage takes the car apart and makes it again: it is still the job's car, with the player in it.)
@@ -332,7 +290,6 @@ function look(o: HeistInit, me: readonly number[] | null): Seen {
     stars: police.stars,
     caught: police.busted ? 'busted' : o.dead() ? 'dead' : null,
     raced: o.raced(),
-    shut: !!why,
   }
 }
 
@@ -420,8 +377,7 @@ export const heistFeature: HeistFeature = {
       if (alarm === ALARM_S || (left > 0 && Math.ceil(left / ALARM_ROUND_S) !== Math.ceil(alarm / ALARM_ROUND_S))) o.alarm(alarmAt(room))
       alarm = left
     }
-    const before = job.lines.length, why = me && (job.stage === 'steal' || job.stage === 'deliver') ? shutWhy(o) : ''
-    if (why) o.notice(why)
+    const before = job.lines.length
     job.tick(dt, look(o, me))
     // (Taken while something else had the player, and left before the job could start.)
     if (loot && job.stage !== 'deliver' && o.alive.riding !== loot && !o.inWork()) { loose = loot; loot = null }
@@ -459,7 +415,6 @@ export const heistFeature: HeistFeature = {
     alarm = 0
     // The world's cells went with it: the room is laid again.
     cut = null
-    askAgain = -Infinity
     broken = new Set()
     if (o) show(o, null)
     messages?.sync()
@@ -467,6 +422,6 @@ export const heistFeature: HeistFeature = {
   destroy() {
     if (init) this.reset()
     if (routed) init?.route(null)
-    init = null; job = null; messages = null; room = undefined; refusal = null; shops = null; placesAsked = -Infinity; routed = null
+    init = null; job = null; messages = null; room = undefined; shops = null; placesAsked = -Infinity; routed = null
   },
 }

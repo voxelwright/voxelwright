@@ -89,3 +89,20 @@ export function packFaces(head, flat, delta) {
 if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === import.meta.filename) {
   process.stdout.write(new Uint8Array(readFaces(readFileSync(0)).words.buffer))
 }
+
+/** What every face keeps of its building's number: a roof has no room for more (matte.py `faces`). */
+export const NUMBER = 0x7ffff
+
+/** Where a survey key says its building stands (core/src/houses/record.rs `key`), in cells. */
+export function boxOf(id) {
+  const key = BigInt(`0x${id}`), field = (shift, bits) => Number(key >> BigInt(shift) & (1n << BigInt(bits)) - 1n)
+  const x = field(43, 21) - (1 << 20), z = field(22, 21) - (1 << 20)
+  return [x, z, x + field(11, 11), z + field(0, 11)]
+}
+
+/** The tiles a building's faces can lie in: its box and a cell round it. */
+export function tilesOf(id) {
+  const [x0, z0, x1, z1] = boxOf(id).map((v, i) => Math.floor((v + (i < 2 ? -10 : 10)) / SIZE)), out = []
+  for (let x = x0; x <= x1; x++) for (let z = z0; z <= z1; z++) out.push(`${x}_${z}`)
+  return out
+}

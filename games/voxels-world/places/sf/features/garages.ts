@@ -2,10 +2,9 @@
 // are in, the work runs while the player's car is in one (repair, then respray), the eye watches it from inside the
 // bay, and the map pins every garage. The K3's delivery (`deliver`) is a goal to one of them: the intro (#712) calls
 // it on escaping, and `?delivery=1` calls it at once from just down the street.
-import { BAY_ANGLES, DELIVERY_GARAGE, GARAGES, ORBIT_MOST, bayEdit, bayEye, bayRefusal, fitBay, inBay, mechanicAt, onFloor, orbitEye, phoneBayView, service, standing, CLANK_SOUND, DOOR_SOUND, SPRAY_SOUND, WRENCH_SOUND, type Bay, type GarageSite, type Phase, type Service } from '../garages.ts'
+import { BAY_ANGLES, DELIVERY_GARAGE, GARAGES, ORBIT_MOST, bayEdit, bayEye, fitBay, inBay, mechanicAt, onFloor, orbitEye, phoneBayView, service, standing, CLANK_SOUND, DOOR_SOUND, SPRAY_SOUND, WRENCH_SOUND, type Bay, type GarageSite, type Phase, type Service } from '../garages.ts'
 import { garageUi, type GarageUi } from '../garage-ui.ts'
 import type { Edit } from '../../../../../engine/page/edits.ts'
-import { GROUND_FREE, GROUND_TAKEN, groundState, stillRefused, type GuardedLand, type Refusal } from '../../../../../engine/page/room-guard.ts'
 import type { Feature } from '../../../../../engine/page/feature-registry.ts'
 import type { InteriorLand, StorePlaceMeta } from '../../../../../engine/page/interior-blueprint.ts'
 import { hasStoreInterior, rawShopToMeta } from '../delivery.ts'
@@ -27,7 +26,7 @@ export interface GaragesInit {
   /** Input stack to lock game controls and release pointer lock while the bay card is open (#930). */
   input?: Pick<Input, 'push'>
   /** The world's cells, for measuring a building (walkin-interiors.ts). */
-  land: InteriorLand & GuardedLand & { feet_at?(x: number, z: number): number }
+  land: InteriorLand & { feet_at?(x: number, z: number): number }
   /** Which garages are open: their ids (garages.ts `openGarages`). */
   open: readonly string[]
   /** The places data (bay/places.json), null while it cannot be had: a bay keeps out of the walk-in shops' rooms beside it, as test/sf-garage-doors.mjs fits it. */
@@ -76,8 +75,6 @@ export interface GaragesInit {
   route(xM: number, zM: number, name: string): boolean
   unroute(): void
   openMap(): void
-  /** Says that the garage of a delivery under way has closed. */
-  notice?(text: string): void
 }
 
 export interface GaragesFeature extends Feature<'garages', GaragesInit> {
@@ -96,9 +93,7 @@ export interface GaragesFeature extends Feature<'garages', GaragesInit> {
   readonly bays: readonly Bay[]
   /** Whether a column (cells) is in one of them. */
   inRoom(cx: number, cz: number): boolean
-  /** Whether a garage (the delivery's, unless named) is closed: its building has rooms of its own (#2580). One whose tile is not in yet is not. */
-  shut(id?: string): boolean
-  /** The pins for the map (minimap.ts `markers`): every open garage that is not shut. */
+  /** The pins for the map (minimap.ts `markers`): every open garage. */
   markers(): readonly MapMarker[]
   /** The mechanic at work in the bay (people.ts), while a car is in one: `seconds` the people's clock. */
   folk(seconds: number): readonly Person[]
@@ -140,11 +135,6 @@ let walkInGrid: Map<number, StorePlaceMeta[]> | null = null
 let placesAsked = -Infinity
 /** Each open garage's bay once measured (null: its building cannot hold one), cached bayEdit, and the edit seq that cut it. */
 const fitted = new Map<string, Bay | null>()
-/** Why a garage has no bay for now (#2580): kept with the ground that said so, and measured again once that changes. */
-const refusals = new Map<string, Refusal>()
-/** The garages known to be shut. One stays shut while its tile is away, so its pin does not come and go. */
-const shut = new Set<string>()
-let shutAsked = 0
 const cachedBayEdits = new Map<string, { mack: boolean; edit: Edit }>()
 const cut = new Map<string, number>()
 let bays: Bay[] = []
@@ -240,31 +230,7 @@ function onFlank(at: readonly number[], front: readonly number[], along: number,
 
 const site = (id: string) => GARAGES.find((g) => g.id === id) ?? null
 
-const pins = () => { markers = sites.filter((s) => !shut.has(s.id) && fitted.get(s.id) !== null).map((s) => ({ x: s.x, z: s.z, name: s.name, colour: '#d9822b', glyph: WRENCH })) }
-
-/** A building with rooms of its own stands where this garage's bay goes: no bay, no pin, and no delivery to it. */
-function close(o: GaragesInit, s: GarageSite, why: Refusal) {
-  refusals.set(s.id, why)
-  fitted.delete(s.id)
-  cachedBayEdits.delete(s.id)
-  if (cut.delete(s.id)) baysDirty = true
-  if (!shut.has(s.id)) { shut.add(s.id); pins() }
-  endDelivery(o, s)
-}
-function reopen(id: string) { if (shut.delete(id)) pins() }
-function endDelivery(o: GaragesInit, s: GarageSite) {
-  if (delivery !== 'going' || s.id !== DELIVERY_GARAGE) return
-  garagesFeature.cancelDelivery()
-  o.notice?.(`${s.name} is closed.`)
-}
-/** Asks one shut garage a scan, from any distance: with its building gone it has its pin back before anyone is near. */
-function askShut(o: GaragesInit) {
-  if (!shut.size) return
-  const id = [...shut][shutAsked++ % shut.size], why = refusals.get(id)
-  if (why && groundState(o.land, why.ground) !== GROUND_FREE) return
-  refusals.delete(id)
-  reopen(id)
-}
+const pins = () => { markers = sites.filter((s) => fitted.get(s.id) !== null).map((s) => ({ x: s.x, z: s.z, name: s.name, colour: '#d9822b', glyph: WRENCH })) }
 
 function cutBays(o: GaragesInit, at: readonly number[] | null, seconds: number) {
   const atX = at ? at[0] / M : null
@@ -275,7 +241,6 @@ function cutBays(o: GaragesInit, at: readonly number[] | null, seconds: number) 
   }
   if (atX !== null && atZ !== null) { lastCutScanX = atX; lastCutScanZ = atZ }
   lastCutScanS = seconds
-  askShut(o)
   // Amortize garage fitting/cutting to at most 1 heavy operation per frame (nearest first),
   // eliminating multi-garage 100+ ms laps.steer spikes when entering dense Mission/SoMa corridors (#1599).
   let bestSite: GarageSite | null = null
@@ -293,8 +258,6 @@ function cutBays(o: GaragesInit, at: readonly number[] | null, seconds: number) 
     }
     const bay = fitted.get(s.id)
     if (bay === undefined) {
-      const why = refusals.get(s.id)
-      if (why && stillRefused(o.land, why)) { if (why.state === GROUND_TAKEN) endDelivery(o, s); continue }
       if (!walkIns) {
         // (Asked again every few seconds until the places data is in: it is fetched once, after the first picture.)
         if (seconds - placesAsked > 4) {
@@ -318,28 +281,17 @@ function cutBays(o: GaragesInit, at: readonly number[] | null, seconds: number) 
     if (!bay) continue
     const was = cut.get(s.id)
     if (was === undefined || !o.retained(was)) {
-      // The rules or the tile can have changed since it was measured. Until the tile is in the bay waits, and holds up no other.
-      const why = bayRefusal(bay, o.land)
-      if (why) {
-        if (why.state === GROUND_TAKEN) close(o, s, why)
-        else if (cut.delete(s.id)) baysDirty = true
-        continue
-      }
       pendingCount++
       if (d2 < bestDist2) { bestDist2 = d2; bestSite = s; bestKind = 'lay' }
     }
   }
   if (bestSite && bestKind === 'fit') {
-    let why = null as Refusal | null
-    const bay = fitBay(bestSite, o.land, walkInsNear(bestSite.x, bestSite.z, 52), (r) => { why = r })
-    refusals.delete(bestSite.id)
-    if (bay || !why) fitted.set(bestSite.id, bay)
+    const bay = fitBay(bestSite, o.land, walkInsNear(bestSite.x, bestSite.z, 52))
+    fitted.set(bestSite.id, bay)
     if (!bay) {
-      if (why?.state === GROUND_TAKEN) close(o, bestSite, why)
-      else if (why) refusals.set(bestSite.id, why)
-      else { console.warn(`garage ${bestSite.id} (${bestSite.name}): its building holds no bay`); pins() }
+      console.warn(`garage ${bestSite.id} (${bestSite.name}): its building holds no bay`)
+      pins()
     } else {
-      reopen(bestSite.id)
       const mack = (!!toro || reserved) && bestSite.id === DELIVERY_GARAGE
       let cached = cachedBayEdits.get(bestSite.id)
       if (!cached || cached.mack !== mack) {
@@ -532,7 +484,6 @@ export const garagesFeature: GaragesFeature = {
     }
   },
   markers: () => markers,
-  shut: (id = DELIVERY_GARAGE) => shut.has(id),
   goal(g) { if (delivery !== 'going') ui?.goal(g) },
   folk(seconds) {
     const o = init, phase = work?.phase ?? 'idle', bay = work?.bay
@@ -621,7 +572,7 @@ export const garagesFeature: GaragesFeature = {
     ui?.destroy()
     if (shotOn && init) { lensBack(init); init.shot(null) }
     ui = null; work = null; init = null; shotOn = false
-    fitted.clear(); refusals.clear(); shut.clear(); shutAsked = 0; cachedBayEdits.clear(); cut.clear(); bays = []; baysDirty = true; cutWorkPending = false; lastCutScanS = -Infinity; lastCutScanX = -1e9; lastCutScanZ = -1e9; sites = []; markers = []; walkIns = null; walkInGrid = null; placesAsked = -Infinity
+    fitted.clear(); cachedBayEdits.clear(); cut.clear(); bays = []; baysDirty = true; cutWorkPending = false; lastCutScanS = -Infinity; lastCutScanX = -1e9; lastCutScanZ = -1e9; sites = []; markers = []; walkIns = null; walkInGrid = null; placesAsked = -Infinity
     delivery = 'none'; toro = null; deliveredNow = false; routed = false; lastPhase = 'idle'; mechanic = null; reserved = false
   },
 }

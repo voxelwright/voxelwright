@@ -340,13 +340,6 @@ for (const lanes of [3, 4, 5]) {
   }
 }
 
-// Mack's closed (#2580): the opening lets the player go into the city, where it used to wait for a delivery that cannot be made.
-{
-  let ended = '', shut = false
-  const r = await playIntro({ driver: attentive(), hidden: (c) => c.s > 46_500, most: 170, opening: { shut: () => shut, finish: (scene) => { ended = scene } }, until: (s) => { shut ||= s.feature.state === 'escaped'; return !!ended } })
-  check(ended === 'garage' && r.events.some((e) => e.kind === 'garage closed'), `a delivery with nowhere to go ends the opening (${ended || 'never'})`)
-}
-
 // The quiet drive after the escape is cut to the last block before Mack's (#2063): 9 to 10 minutes of lights and traffic without it.
 for (const [name, opening] of [['covered', { cover: async (on) => { covers.push(on) } }], ['no cover', {}]]) {
   covers.length = 0

@@ -27,7 +27,7 @@ import { dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { farWhole } from '../page/far.ts'
 import { BANDS, SIZE, extent, measure, packFaces, readFaces, sizeOf, wayOf } from '../sf/far/codec.mjs'
-import { NUMBER } from '../sf/far/delta.mjs'
+import { NUMBER } from '../sf/far/codec.mjs'
 import {
   BRIDGE_CELL,
   GROUND_LAYER,

@@ -8,7 +8,6 @@
 // Strictly erasable TypeScript.
 import type { Edit } from '../../../../engine/page/edits.ts'
 import type { InteriorLand, StorePlaceMeta } from '../../../../engine/page/interior-blueprint.ts'
-import { nearRefusal, type GuardedLand, type Refusal } from '../../../../engine/page/room-guard.ts'
 import { WINDOW_UNLIT_CI } from '../../../../engine/page/upper-window.ts'
 import { SHOWROOM_FRONT } from './auto-stores.ts'
 import { fitBay, roomCells, toRoom, toWorld, type Bay, type GarageSite } from './garages.ts'
@@ -35,14 +34,10 @@ export type Showroom = Bay
 /** Least room for three cars side by side and the way in between them (metres). */
 export const SHOWROOM_LEAST = { width: 11.5, depth: 9, height: 3.4 } as const
 
-/** The showroom in its building, or null when its tiles are not in or the building cannot hold it. `refused` as in `fitBay`. */
-export function fitShowroom(land: InteriorLand & GuardedLand & { feet_at?(x: number, z: number): number }, neighbours: readonly StorePlaceMeta[] = [], refused?: (why: Refusal) => void): Showroom | null {
-  const room = fitBay(SHOWROOM, land, neighbours, refused)
-  if (!room) return null
-  if (room.fit.widthM >= SHOWROOM_LEAST.width && room.fit.depthM >= SHOWROOM_LEAST.depth && room.fit.heightM >= SHOWROOM_LEAST.height) return room
-  const near = refused && nearRefusal(land, SHOWROOM.x, SHOWROOM.z)
-  if (near) refused(near)
-  return null
+/** The showroom in its building, or null when its tiles are not in or the building cannot hold it. */
+export function fitShowroom(land: InteriorLand & { feet_at?(x: number, z: number): number }, neighbours: readonly StorePlaceMeta[] = []): Showroom | null {
+  const room = fitBay(SHOWROOM, land, neighbours)
+  return room && room.fit.widthM >= SHOWROOM_LEAST.width && room.fit.depthM >= SHOWROOM_LEAST.depth && room.fit.heightM >= SHOWROOM_LEAST.height ? room : null
 }
 
 /** The way in for a person: an opening this wide beside the middle pane (cells), left of its post. */

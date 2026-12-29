@@ -174,7 +174,7 @@ export function headroom(kind, [x, z], y, most = 40) {
 }
 
 /**
- * The buildings `core/examples/fit_rooms.rs` found a way through, from its output: one a line, `KEY open BANKS`, then x z pairs
+ * Buildings with a way through, from text: one a line, `KEY open BANKS`, then x z pairs
  * (the approach, the middle of the stair, seven of the route) and how high each floor is. A line that is not `open` is left out.
  */
 export function openPlans(text) {
@@ -190,7 +190,7 @@ export function openPlans(text) {
 export function wayUp({ approach, route, floors }) {
   const way = [{ at: approach, y: null, stage: 'approach' }, { at: route[0], y: floors[0] + 1, stage: 'door' }, { at: route[1], y: floors[0] + 1, stage: 'lobby' }, { at: route[2], y: floors[0] + 1, stage: 'landing 0' }]
   for (let n = 1; n < floors.length; n++) {
-    // (The platform between two flights is half way up, `Plan::tread`: known, so that the one a storey below is not taken for it.)
+    // (The platform between two flights is half way up: known, so that the one a storey below is not taken for it.)
     const stage = `flight ${n}`, half = floors[n - 1] + Math.trunc((floors[n] - floors[n - 1]) / 2) + 1
     way.push({ at: route[3], y: floors[n - 1] + 1, stage }, { at: route[4], y: half, stage }, { at: route[5], y: half, stage }, { at: route[6], y: floors[n] + 1, stage }, { at: route[2], y: floors[n] + 1, stage: `landing ${n}` })
   }

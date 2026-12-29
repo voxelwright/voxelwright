@@ -709,95 +709,17 @@ await check('the thread shows what was said, only adds to it, keeps focus on a l
   p.job.reset(); thread.sync()
   assert.equal(thread.app.badge(), null, 'a reset leaves no unread mark')
 })
-/** The showroom's page over a core that answers `p.says` for its ground: 0 free, 1 a building with rooms, 2 its tile is away. */
-const guarded = async (says = 0, by = {}) => {
-  const ground = { says }
-  const p = await page({ land: { ...land, bay_rooms_at: () => ground.says }, ...by })
-  p.ground = ground
-  p.release = () => { p.live.clear(); p.edits = 100; p.laid.length = 0 }
-  return p
-}
-const standing = () => Object.values(heistFeature.shown).filter((c) => c?.alive).length
-await check('the showroom waits for a missing tile, and is laid once it is in (#2580)', async () => {
-  const p = await guarded()
+await check('the showroom is laid again with its cars once the world has let its cells go', async () => {
+  const p = await page()
   try {
     assert.equal(p.laid.length, 1)
     for (const how of ['released', 'reset']) {
-      p.release(); p.ground.says = 2
+      p.live.clear(); p.edits = 100; p.laid.length = 0
       if (how === 'reset') heistFeature.reset()
       await p.tick(2)
-      assert.equal(p.laid.length, 0, `${how}: laid blind`)
-      assert.ok(heistFeature.room, `${how}: the room was struck off`)
-      p.ground.says = 0; await p.tick(2)
-      assert.equal(p.laid.length, 1, `${how}: never laid again`)
-      assert.equal(standing(), 3, how)
+      assert.equal(p.laid.length, 1, how)
+      assert.equal(Object.values(heistFeature.shown).filter((c) => c?.alive).length, 3, how)
     }
-  } finally { over() }
-  const q = await guarded(2)
-  try {
-    assert.equal(q.laid.length + q.cars.length, 0)
-    q.ground.says = 0; await q.tick(2)
-    assert.equal(q.laid.length, 1, 'one never measured waits too')
-    assert.equal(standing(), 3)
-  } finally { over() }
-})
-await check('a building with rooms in its place closes the showroom with its cars and its job, until it goes (#2580)', async () => {
-  const p = await guarded()
-  try {
-    await p.tick(4)
-    assert.equal(heistFeature.job.accept(), '')
-    p.release(); p.ground.says = 1
-    await p.tick(1)
-    assert.equal(p.laid.length, 0)
-    assert.equal(heistFeature.room, null)
-    assert.equal(p.cars.filter((c) => c.alive).length, 0, 'its cars stand in the new rooms')
-    assert.equal(heistFeature.job.stage, 'idle', 'a car that is not there cannot be stolen')
-    assert.equal(p.routes.at(-1), null)
-    assert.equal(p.did.filter((d) => /is closed/.test(d)).length, 1)
-    p.ground.says = 0; await p.tick(2)
-    assert.equal(p.laid.length, 1)
-    assert.equal(standing(), 3)
-  } finally { over() }
-})
-await check('new rooms under a showroom still standing are not cut by its glass going or coming back (#2580)', async () => {
-  for (const when of ['shatter', 'mend']) {
-    const p = await guarded()
-    try {
-      const gold = heistFeature.gold
-      p.drive(gold); await p.tick(0.1)
-      if (when === 'shatter') p.ground.says = 1
-      await smashOut(p, gold)
-      const laid = p.laid.length
-      assert.equal(laid, when === 'shatter' ? 1 : 2)
-      p.ground.says = 1
-      p.put(gold, [store(260).x * M, 405, store(260).z * M]); await p.tick(1)
-      assert.equal(p.laid.length, laid, when)
-      assert.equal(heistFeature.job.stage, 'deliver', 'the car is out, and can still be handed over')
-      assert.equal(gold.alive, true)
-    } finally { over() }
-  }
-})
-await check('with Mack’s closed the job is not offered, and one under way ends (#2580)', async () => {
-  let shut = true
-  const p = await page({ shut: (id) => shut && id === DROP.id })
-  try {
-    await p.tick(8)
-    assert.equal(p.rings, 0)
-    const gold = heistFeature.gold
-    p.drive(gold); await p.tick(1)
-    assert.equal(heistFeature.job.stage, 'idle', 'the gold car is only a stolen car')
-    assert.equal(p.routes.filter(Boolean).length, 0)
-  } finally { over() }
-  shut = false
-  const q = await page({ shut: (id) => shut && id === DROP.id })
-  try {
-    q.drive(heistFeature.gold); await q.tick(0.2)
-    assert.equal(heistFeature.job.stage, 'deliver')
-    shut = true; await q.tick(1)
-    assert.equal(heistFeature.job.stage, 'idle')
-    assert.equal(q.routes.at(-1), null)
-    assert.equal(q.goal, null)
-    assert.deepEqual(q.did.filter((d) => /is closed/.test(d)), [`notice ${DROP.name} is closed.`])
   } finally { over() }
 })
 await check('nothing the boss says names a real person or firm, and each line fits a phone', () => {

@@ -30,7 +30,7 @@ fn roofs_vary_by_building() {
 /// #1101: the outer 40 cm of a re-toned deck is the lip; inside it the deck, and a dark tint has none.
 #[test]
 fn roof_lip_runs_round_the_deck() {
-    let b = Building { first: 0, count: 0, wall: kind(PLASTER, WHITE), trim: kind(PLASTER, WHITE), glass: None, storey: 32, module: 30, home: false, special: 0, ground_floor: 0, seed: 7, base: 0, has_surveyed_bays: false, guessed_wall: false, eave_med: 100, low: [0, 0], high: [200, 200], form: None, traits: BuildingTraits::default() };
+    let b = Building { first: 0, count: 0, wall: kind(PLASTER, WHITE), trim: kind(PLASTER, WHITE), glass: None, storey: 32, module: 30, home: false, special: 0, ground_floor: 0, seed: 7, base: 0, has_surveyed_bays: false, guessed_wall: false, eave_med: 100, low: [0, 0], high: [200, 200], traits: BuildingTraits::default() };
     let (deck, lip) = style_c_roof(style_c_key(&b));
     for size in [1, 2, 4] { assert_eq!(style_c_deck(183, &b, 0.5, size), lip); }
     assert_eq!(style_c_deck(183, &b, 20.0, 1), deck);
@@ -59,7 +59,7 @@ fn foliage_saturates_clean_greens() {
 /// #1101: only the top course of a paper-white roofline changes; coloured trim and the courses under it are left.
 #[test]
 fn cap_takes_the_paper_white_top_course_only() {
-    let b = Building { first: 0, count: 0, wall: kind(PLASTER, WHITE), trim: kind(PLASTER, WHITE), glass: None, storey: 32, module: 30, home: false, special: 0, ground_floor: 0, seed: 7, base: 0, has_surveyed_bays: false, guessed_wall: false, eave_med: 100, low: [0, 0], high: [200, 200], form: None, traits: BuildingTraits::default() };
+    let b = Building { first: 0, count: 0, wall: kind(PLASTER, WHITE), trim: kind(PLASTER, WHITE), glass: None, storey: 32, module: 30, home: false, special: 0, ground_floor: 0, seed: 7, base: 0, has_surveyed_bays: false, guessed_wall: false, eave_med: 100, low: [0, 0], high: [200, 200], traits: BuildingTraits::default() };
     let white = kind(PLASTER, WHITE);
     for dy in [0, 1] {
         let k = style_c_cap(white, &b, dy, 1);

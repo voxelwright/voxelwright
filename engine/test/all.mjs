@@ -217,7 +217,6 @@ let checks = [
   ['paged-watchdog', 'node', ['--test', 'test/paged-watchdog.mjs'], false],
   ['building-damage', 'node', ['--test', 'test/building-damage.mjs'], false],
   ['house-rooms', 'node', ['--test', '../games/voxels-world/test/house-rooms.mjs'], false],
-  ['room-guard', 'node', ['--test', '../games/voxels-world/test/room-guard.mjs'], false],
   ['brickmap-phase4b', 'node', ['--test', 'test/brickmap-phase4b.mjs'], false],
   ['brickmap-paged', 'node', ['test/brickmap-paged.mjs'], true, here, { ciSkip: 'requires staged SF tiles and WebGPU' }],
   ['brickmap-predict', 'node', ['test/brickmap-predict.mjs'], true, here, { ciSkip: 'requires staged SF tiles and WebGPU' }],
@@ -742,16 +741,13 @@ let checks = [
   // On Chrome's software adapter: it takes no GPU turn.
   ['house-surface', 'node', ['test/house-surface.mjs'], false, here, { noCore: true }],
   ['house-lamps', 'node', ['test/house-lamps.mjs'], false],
-  ['hall-lamps', 'node', ['--test', 'test/hall-lamps.mjs'], false, here, { noCore: true }],
-  ['building-release', 'node', ['--test', 'test/building-release.mjs'], false],
   ['placed-things', 'node', ['--test', 'test/placed-things.mjs'], false],
   ['sf-placed-things', 'node', ['--test', '../games/voxels-world/test/sf-placed-things.mjs'], false, here, { noCore: true }],
   ['building-inputs', 'node', ['--test', 'test/building-inputs.mjs'], false, here, { noCore: true }],
   ['snapshot-buildings', 'node', ['--test', 'test/snapshot-buildings.mjs'], false, here, { noCore: true }],
   ['bound-live-edits', 'node', ['--test', '../games/voxels-world/test/bound-live-edits.mjs'], false, here, { noCore: true }],
-  ['building-skyline', 'node', ['--test', 'test/building-skyline.mjs', 'core/examples/tower_tiers.test.mjs', 'core/examples/tower_crowns.test.mjs'], false],
   // The bake's side of it: which columns and which towers may change (sf/far/test_*.py).
-  ['far-towers', 'uv', ['run', '--quiet', '--no-project', '--python', '3.13', '--with', 'numpy', '--with', 'scipy', '--with', 'pyproj', '--with', 'shapely', '--with', 'pillow', '--with', 'opencv-python-headless', 'python', '-m', 'unittest', 'discover', '-s', 'sf/far'], false, here, { ciSkip: 'needs uv and a Python environment for the bake' }],
+  ['far-bake', 'uv', ['run', '--quiet', '--no-project', '--python', '3.13', '--with', 'numpy', '--with', 'scipy', '--with', 'pyproj', '--with', 'shapely', '--with', 'pillow', '--with', 'opencv-python-headless', 'python', '-m', 'unittest', 'discover', '-s', 'sf/far'], false, here, { ciSkip: 'needs uv and a Python environment for the bake' }],
   // Every building of the city has a generated one, and its record is sound (bay/bake_city.py, bay/building_forms.py).
   ['generated-city', 'uv', ['run', '--quiet', '--no-project', '--python', '3.13', '--with', 'numpy', '--with', 'scipy', '--with', 'pyproj', '--with', 'shapely', '--with', 'pillow', '--with', 'opencv-python-headless', 'python', '-c',
     "import sys, unittest; sys.path.insert(0, 'bay'); unittest.main(None, argv=['', 'test_bake_city', 'test_building_forms'])"], false, here, { ciSkip: 'needs uv and a Python environment for the bake' }],

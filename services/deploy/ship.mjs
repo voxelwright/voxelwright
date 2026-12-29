@@ -112,7 +112,6 @@ async function main() {
     console.log('usage: npm --prefix deploy run ship [-- --dev | --world-only | --site-only] [--public] [--skip-build] [--skip-live] [--allow-dirty] [--dry-run]')
     return
   }
-  if (process.env.SF_BUILDINGS) throw new Error('SF_BUILDINGS is set: a rehearsal with rebuilt buildings is never deployed. Unset it')
   const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim()
   const dirty = execFileSync('git', ['status', '--porcelain'], { cwd: repo, encoding: 'utf8' }).trim()
   if (dirty && !opts.allowDirty && !opts.dryRun) {

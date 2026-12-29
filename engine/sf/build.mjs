@@ -2,7 +2,7 @@
 // the realm's record (sf/realm.json) in the page, a pinned release of the city's tiles beside it (sf/release.md), and
 // its kept living things. Any host of plain files serves it: no page server, no world's process, no helper.
 //
-//   node sf/build.mjs [--out dist-sf] [--from <full_run.py output>] [--far <far.json>] [--staged <a staged sf folder>] [--buildings <selection.json>] [--street-manifest <a release manifest>] [--car <shelf record>] [--quality 11] [--br-only releases/,bay/] [--place reflink,link,copy] [--fast [--reuse <an earlier build>]] [--names]
+//   node sf/build.mjs [--out dist-sf] [--from <full_run.py output>] [--far <far.json>] [--staged <a staged sf folder>] [--street-manifest <a release manifest>] [--car <shelf record>] [--quality 11] [--br-only releases/,bay/] [--place reflink,link,copy] [--fast [--reuse <an earlier build>]] [--names]
 //
 // `--place` says how the release's files and their Brotli copies may reach the output, first choice first
 // (sf/release-files.mjs, #2423): sharing blocks with ~/.village where the disk can, else hard-linked, else copied. Write
@@ -25,10 +25,6 @@
 // (`<file>.br`), for a host to send with `Content-Encoding: br` (player/serve.mjs does, as R2 objects stored with that
 // encoding would). A host that does not send the plain file, which is the same release: nothing is lost but bytes.
 //
-// `--buildings` stands a private selection of rebuilt buildings in the city (sf/building-release.mjs). SF_BUILDINGS does it
-// for a rehearsal of the pinned release, with the selection services/deploy/buildings.mjs packed and restored. Without
-// either, a build is the original city, whatever files are there. deploy/assemble.mjs ships neither.
-//
 // Modules are written as player/build.mjs writes them: Node's own stripper over each module the page reaches, with
 // `.ts` addresses written `.js`, nothing bundled. The tiles, the car and this folder never go in git.
 import { stripTypeScriptTypes } from 'node:module'
@@ -49,9 +45,7 @@ import { landmarksBin } from './landmarks.mjs'
 import { ownFar } from './far/own.mjs'
 import { tunnelsBin } from './tunnels.mjs'
 import { placeRulesBin, readBuildingTraits, releaseRules, reviewedLots, rulesFile } from './place-rules.mjs'
-import { bindBuildings, buildingRules, checkBuildingTiles, fullCore, shelveInputs, shippedCore, writtenInputs } from './building-release.mjs'
-import { checkPlacedInRelease, checkPlacedThings, loadPlacedThings, saidOfPlaced } from './placed-things.mjs'
-import { readFarDelta } from './far/delta.mjs'
+import { checkPlacedInRelease, loadPlacedThings } from './placed-things.mjs'
 import { give, openCore, readHouseSection } from './houses.mjs'
 import { said as wiresSaid } from './wires.mjs'
 import { buildPlaces } from './places.mjs'
@@ -125,6 +119,8 @@ for (const dir of [...(existsSync(defaultWheelsDir) ? [defaultWheelsDir] : []), 
     if (/\.bin$/i.test(name)) wheelPacks.push(join(dir, name))
   }
 }
+// An old command for a city with rebuilt buildings (#2844) must not clear the ordinary one.
+if (process.argv.includes('--buildings') || process.env.SF_BUILDINGS) { console.error('--buildings and SF_BUILDINGS are gone: a release brings its own buildings (guide/sf-release.md)'); process.exit(1) }
 // deploy/assemble.mjs ships engine/dist-sf as it finds it: a linked, uncompressed build must never land there.
 if (fast && (!arg('out', null) || out === resolve(root, 'dist-sf'))) { console.error('--fast needs an --out of its own (not dist-sf, which deploy/assemble.mjs ships)'); process.exit(1) }
 if (reuse && (reuse === out || reuse.startsWith(out + sep))) { console.error(`--reuse ${reuse} is inside --out ${out}, which the build clears first`); process.exit(1) }
@@ -158,21 +154,11 @@ const stages = []
 let stageFrom = performance.now()
 const stage = (name) => { const now = performance.now(); stages.push(`${name} ${((now - stageFrom) / 1000).toFixed(1)}`); stageFrom = now }
 const saidStages = () => `  seconds: ${stages.join(', ')}; ${(performance.now() / 1000).toFixed(1)} in all`
-// The buildings to stand in the survey's places (#2580), decided before anything is cleared.
-let selected = arg('buildings', null)
-if (selected === undefined) fail('--buildings takes a selection file')
-if (process.env.SF_BUILDINGS) {
-  const other = ['--buildings', '--fast', '--staged', '--from', '--far', '--houses', '--traits', '--graphs'].find((flag) => process.argv.includes(flag))
-  if (other) fail(`SF_BUILDINGS builds the pinned release with its own buildings: leave out ${other}, or unset it`)
-  if (!arg('out', null) || out === resolve(root, 'dist-sf')) fail('SF_BUILDINGS needs an --out of its own (not dist-sf, which deploy/assemble.mjs ships)')
-  try { selected = (await import('../../services/deploy/buildings.mjs')).optedSelection() } catch (e) { fail(e.message) }
-  console.log(`  rebuilt buildings: SF_BUILDINGS gives ${selected}`)
-}
 // What stands in the place at a height of its own, from the module the caller names. A build that names none asks nothing.
 let placedThings = null
-if (selected !== null || process.argv.includes('--placed-things')) {
+if (process.argv.includes('--placed-things')) {
   const module = arg('placed-things', null)
-  if (!module) fail('new buildings need --placed-things <module>: what the place holds at a height of its own (guide/sf-release.md)')
+  if (!module) fail('--placed-things takes a module: what the place holds at a height of its own (guide/sf-release.md)')
   try { placedThings = await loadPlacedThings(module) } catch (e) { fail(e.message) }
 }
 if (process.argv.includes('--fresh-out')) {
@@ -277,9 +263,6 @@ const restoreCore = () => {
 }
 const onSigInt = () => { restoreCore(); process.exit(130) }
 const onSigTerm = () => { restoreCore(); process.exit(143) }
-/** The full core every tile is checked with (`--buildings`), whichever core the build ships: read while it is surely in its place. */
-let offlineCore = null
-const readOfflineCore = () => { if (selected !== null) try { offlineCore = fullCore(pageCorePath) } catch (e) { fail(e.message) } }
 const prebuiltBrowserCorePath = join(root, 'page/core.browser.wasm')
 let coreWasmBytes = null
 if (browserCore) {
@@ -298,7 +281,6 @@ if (browserCore) {
   process.once('exit', restoreCore)
   process.once('SIGINT', onSigInt)
   process.once('SIGTERM', onSigTerm)
-  readOfflineCore()
   if (existsSync(pageCorePath)) {
     savedCoreBackup = join(root, `page/.core-full.${process.pid}.bak`)
     renameSync(pageCorePath, savedCoreBackup)
@@ -318,7 +300,7 @@ try {
 if (!existsSync(pageCorePath)) fail('page/core.wasm is not built: npm run core')
 if (!existsSync(join(root, 'page/brotli.wasm'))) fail('page/brotli.wasm is not built: npm run core')
 if (!existsSync(join(root, 'page/engine-sound.wasm'))) fail('page/engine-sound.wasm is not built: npm run core')
-if (!coreWasmBytes) { coreWasmBytes = readFileSync(pageCorePath); readOfflineCore() }
+coreWasmBytes ??= readFileSync(pageCorePath)
 if (esbuild) {
   // Content-hashed immutable bundles under assets/ (#82, sf/bundle.mjs): cuts ~240 module fetches and repeat-visit
   // revalidations to ~20 immutable ES module chunks while keeping page/serve.mjs unbundled for local development.
@@ -474,9 +456,8 @@ const pointer = JSON.parse(readFileSync(join(out, 'sf', 'current.json'), 'utf8')
 const pinned = JSON.parse(readFileSync(join(root, 'sf', 'pilot', 'current.json'), 'utf8'))
 if (staged === STAGED && pointer.release !== pinned.release) fail(`${STAGED} names release ${pointer.release}, not the pinned ${pinned.release} (sf/pilot/current.json)`)
 const manifest = JSON.parse(readFileSync(join(out, 'sf', pointer.manifest), 'utf8'))
-if (manifest.buildings || pointer.buildings) fail('build a building release from the original survey and its selection')
-if (selected !== null && manifest.houses) fail(`release ${pointer.release.slice(0, 12)} brings its own buildings: a selection is for a surveyed one`)
-const surveyManifest = pointer.manifest
+if (manifest.buildings || pointer.buildings) fail('this release was made with rebuilt buildings of its own, which no build carries any more: take the pinned one')
+const release = join(out, 'sf', dirname(pointer.manifest))
 // The release's generated buildings (#2844, release.py `--houses`) are an object of its own, which a page and its server put
 // behind these rules. `--houses <records>` stands others in the places of outlines instead, for a trial that never ships:
 // they ride in the rules file itself.
@@ -500,12 +481,7 @@ if (housedRules) {
 const heroesRaw = readFileSync(join(root, 'sf/heroes.json'), 'utf8')
 const landmarksPack = landmarksBin()
 const tunnelsPack = tunnelsBin()
-const rulesPack = selected === null ? placeRules : buildingRules(resolve(selected), pointer.release, placeRules, coreWasmBytes)
-pointer.rulesSha256 = createHash('sha256').update(rulesPack).digest('hex')
-let skyline = null
-if (selected !== null) {
-  skyline = readFarDelta(resolve(selected), join(out, 'sf', dirname(surveyManifest)), manifest, { requireMatch: !fast })
-}
+pointer.rulesSha256 = createHash('sha256').update(placeRules).digest('hex')
 const tiles = manifest.levels.reduce((n, l) => n + Object.keys(l.tiles).length, 0), sea = manifest.levels.reduce((n, l) => n + l.sea.length, 0)
 // The far model: in the release where it has one (main.ts gives far.ts the pinned manifest), else beside the page as
 // sf/far/pack.mjs wrote it.
@@ -518,24 +494,18 @@ mkdirSync(join(out, 'bay'), { recursive: true })
 writeFileSync(join(out, 'bay/heroes.json'), heroesRaw)
 // Use the graph that clipped these tiles' kerbs. Older pins kept only six squares.
 const cachedGraphs = join(VILLAGE, 'bay', 'sf-450-city', 'packs', 'graph')
-let GRAPHS = arg('graphs') ?? cityGraphs(join(out, 'sf', dirname(pointer.manifest)), cachedGraphs)
+const GRAPHS = arg('graphs') ?? cityGraphs(join(out, 'sf', dirname(pointer.manifest)), cachedGraphs)
 if (!existsSync(GRAPHS)) fail(`no street graphs for the road's marks at ${GRAPHS} (--graphs <the city run's packs/graph>)`)
 // Compact pole-to-pole catenary wire metadata (#836, sf/wires.mjs): exported beside tiles so future wire-free packs
 // and tools share one SFWR binary format; in `--fast --reuse` mode reuse the cached file when the release matches.
-const reusedWires = reuse && existsSync(join(reuse, 'bay/wires.bin')) && existsSync(join(reuse, 'sf', surveyManifest))
-  && createHash('sha256').update(readFileSync(join(reuse, 'sf', surveyManifest))).digest('hex') === (manifest.buildings?.source ?? pointer.release)
+const reusedWires = reuse && existsSync(join(reuse, 'bay/wires.bin')) && existsSync(join(reuse, 'sf', pointer.manifest))
+  && createHash('sha256').update(readFileSync(join(reuse, 'sf', pointer.manifest))).digest('hex') === pointer.release
   ? join(reuse, 'bay/wires.bin') : null
 // In threads of their own while this one does the rest (sf/build-aside.mjs); each is awaited where it is written.
 const placesMade = buildPlaces()
-const surveyDir = join(out, 'sf', dirname(surveyManifest))
-const kerbsAside = aside('kerbs', { graphs: GRAPHS, terrain: { release: surveyDir, wasm: coreWasmBytes } })
-// (These read the release's folder, which a build with rebuilt buildings names anew below: there they start after that.)
-const releaseAsides = () => {
-  const release = join(out, 'sf', dirname(pointer.manifest))
-  return { wires: reusedWires ? null : aside('wires', { release, manifest }), map: aside('map', { releaseDir: release, graphDir: GRAPHS, extraPlaces: placesMade.mapPlaces }) }
-}
-let asides = selected === null ? releaseAsides() : null
-const bridges = bridgesBin(undefined, GRAPHS, join(out, 'sf', dirname(pointer.manifest), 'tiles', '0'))
+const kerbsAside = aside('kerbs', { graphs: GRAPHS, terrain: { release, wasm: coreWasmBytes } })
+const asides = { wires: reusedWires ? null : aside('wires', { release, manifest }), map: aside('map', { releaseDir: release, graphDir: GRAPHS, extraPlaces: placesMade.mapPlaces }) }
+const bridges = bridgesBin(undefined, GRAPHS, join(release, 'tiles', '0'))
 // Each mark under a deck carries that deck's height, so the march does not paint the street on the deck (#712).
 const marksMade = underDecks(marksIn(GRAPHS), await coreDecks({ wasm: coreWasmBytes, bridges, heroes: JSON.parse(heroesRaw) })), marks = marksBytes(marksMade)
 writeFileSync(join(out, 'bay/marks.bin'), marks)
@@ -548,13 +518,8 @@ const { bytes: kerbs } = await kerbsAside
 // The approach at a shop or a garage depends on the fitted sidewalk.
 // Validate against the exact geometry the build is about to bind.
 const site = { heroes: realm.bay.heroes, landmarks: landmarksPack, tunnels: tunnelsPack, kerbs, bridges, marks }
-if (selected !== null) {
-  await checkBuildingTiles(surveyDir, manifest.levels[0].tiles, rulesPack, offlineCore, site)
-  // Compare the two selections on the same street with the same houses and traits.
-  const stood = await checkPlacedThings(surveyDir, manifest.levels[0], placeRules, rulesPack, offlineCore, site, placedThings)
-  console.log(`  ${saidOfPlaced(stood)}${placeRules.length > baseRules.length ? '; what --houses and --traits change is not judged' : ''}`)
-} else if (housedRules && placedThings) {
-  const { asked, skipped } = await checkPlacedInRelease(surveyDir, manifest.levels[0], housedRules, coreWasmBytes, site, placedThings)
+if (housedRules && placedThings) {
+  const { asked, skipped } = await checkPlacedInRelease(release, manifest.levels[0], housedRules, coreWasmBytes, site, placedThings)
   console.log(`  placed things: ${asked} asked, each stands in the release's city${skipped.length ? `; ${skipped.length} have no tile: ${skipped.join(', ')}` : ''}`)
 }
 writeFileSync(join(out, 'bay/kerbs.bin'), kerbs)
@@ -569,26 +534,15 @@ realm.bay.far = own.map((o) => o.entry)
 writeFileSync(join(out, 'bay/tunnels.bin'), tunnelsPack)
 writeFileSync(join(out, 'bay/places.json'), placesMade.bytes)
 console.log(`  neighborhoods: ${placesMade.summary}`)
-if (selected !== null) {
-  // Everything its cells are made of is written: the release is named by all of it. The page's own address of its core,
-  // from a folder beside sf/: assets/core-<hash>.wasm, or page/core.wasm unbundled.
-  const coreSha256 = shippedCore(join(out, 'sf', coreAssetHref), coreWasmBytes), serverCoreSha256 = createHash('sha256').update(offlineCore).digest('hex')
-  bindBuildings(join(out, 'sf'), pointer, manifest, { rulesSha256: pointer.rulesSha256, coreSha256, serverCoreSha256, ...writtenInputs(join(out, 'bay')) }, skyline)
-  GRAPHS = arg('graphs') ?? cityGraphs(join(out, 'sf', dirname(pointer.manifest)), cachedGraphs)
-  asides = releaseAsides()
-  console.log(`  rebuilt buildings: release ${pointer.release.slice(0, 12)}, for servers with core ${serverCoreSha256.slice(0, 12)}`)
-  if (skyline) console.log(`  far model: ${skyline.towers} measured towers in ${Object.keys(skyline.tiles).length} tiles, ${skyline.same} as surveyed, ${Object.keys(skyline.kept).length} keep the old skyline`)
-}
 // Street life and its vehicles from the release where it has them (page/street.ts reads their indexes).
 if (realm.street && manifest.life && manifest.cars && !streetManifest) for (const kind of ['life', 'cars']) realm.street[kind] = `${dirname(pointer.manifest)}/${kind}/`
 // Keep the original length for older cores. The new shell and server
 // request an immutable pack, even on a previously visited deployment.
-writeFileSync(join(out, 'bay', rulesFile(pointer)), rulesPack)
-if (selected !== null) shelveInputs(join(out, 'sf'), pointer, manifest, join(out, 'bay'))
+writeFileSync(join(out, 'bay', rulesFile(pointer)), placeRules)
 writeFileSync(join(out, 'bay/rules.bin'), placeRulesBin())
 const cleared = reviewedLots(manifest.levels[0].tiles)
 console.log(`  Mission Bay open lots: ${cleared.length} applied, ${3 - cleared.length} withdrawn after tile changes`)
-console.log(`  streamed place packs: landmarks ${landmarksPack.length}B, tunnels ${tunnelsPack.length}B, rules ${rulesPack.length}B`)
+console.log(`  streamed place packs: landmarks ${landmarksPack.length}B, tunnels ${tunnelsPack.length}B, rules ${placeRules.length}B`)
 const wiresBytes = reusedWires ? readFileSync(reusedWires) : (await asides.wires).bytes
 writeFileSync(join(out, 'bay/wires.bin'), wiresBytes)
 console.log(`  catenary wires: ${wiresSaid(wiresBytes)}${reusedWires ? ' (reused)' : ''}`)

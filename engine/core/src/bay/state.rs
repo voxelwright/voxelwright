@@ -100,7 +100,6 @@ pub(super) struct BayState {
     pub(super) rules: RefCell<PlaceRules>,
     /// Their name by their bytes (`fit_cache::rules`), 0 where there are none.
     pub(super) rules_key: Cell<u64>,
-    pub(super) forms: RefCell<envelope::Forms>,
     pub(super) sector_cols: RefCell<SectorColCache>,
     pub(super) solid_cache: RefCell<Box<[SolidEntry; 2048]>>,
     pub(super) footing_cache: RefCell<Box<[FootingEntry; 1024]>>,
@@ -135,7 +134,6 @@ impl BayState {
             tunnels: RefCell::new(Tunnels::default()),
             rules: RefCell::new(PlaceRules::default()),
             rules_key: Cell::new(0),
-            forms: RefCell::default(),
             sector_cols: RefCell::new(SectorColCache::default()),
             solid_cache: RefCell::new(Box::new([SolidEntry::EMPTY; 2048])),
             footing_cache: RefCell::new(Box::new([FootingEntry::EMPTY; 1024])),
@@ -195,7 +193,6 @@ impl BayState {
         self.bump_hero_epoch();
         *self.rules.borrow_mut() = PlaceRules::default();
         self.rules_key.set(0);
-        *self.forms.borrow_mut() = envelope::Forms::default();
         crate::landmarks::clear();
         self.room.borrow_mut().clear();
         self.cooked.borrow_mut().clear();
@@ -265,7 +262,7 @@ pub fn tunnels_count() -> usize {
 }
 
 /// Takes streamed place palette & facade override rules (`WRL1`) plus optional trailing sections
-/// (`HSE1`, `HSX1/2`, `HSV1`, `HSU1`, `ARC1`, `TWR1`, `CRN1`, `BPL1`, `HTUN`) in the staging room (`room`). Returns total wall overrides loaded, or `-1` on invalid bytes.
+/// (`HSE1`, `HSX1/2`, `HSV1`, `HSU1`, `ARC1`, `HTUN`) in the staging room (`room`). Returns total wall overrides loaded, or `-1` on invalid bytes.
 pub fn load_rules() -> i32 {
     let bytes = STATE.with(|st| std::mem::take(&mut *st.room.borrow_mut()));
     let base = bytes.as_ptr() as usize;
@@ -281,9 +278,6 @@ pub fn load_rules() -> i32 {
     let mut shops = None;
     let mut seen_hsx = false;
     let mut seen_arc1 = false;
-    let mut towers = None;
-    let mut crowns = None;
-    let mut plans = None;
     let mut seen_htun = false;
     while !rest.is_empty() {
         let Some(magic) = rest.get(..4) else {
@@ -330,21 +324,6 @@ pub fn load_rules() -> i32 {
                 seen_arc1 = true;
                 rest = next;
             }
-            b"TWR1" if towers.is_none() => {
-                let Some((rows, next)) = building_rules::decode_towers(rest) else { return -1 };
-                towers = Some(rows);
-                rest = next;
-            }
-            b"CRN1" if crowns.is_none() => {
-                let Some((rows, next)) = crowns::decode_crowns(rest) else { return -1 };
-                crowns = Some(rows);
-                rest = next;
-            }
-            b"BPL1" if plans.is_none() => {
-                let Some((rows, next)) = building_rules::decode_plans(rest) else { return -1 };
-                plans = Some(rows);
-                rest = next;
-            }
             b"HTUN" if !seen_htun => {
                 let Some((decoded, next)) = crate::houses::tuning::HouseTuning::decode_prefix(rest) else {
                     return -1;
@@ -376,13 +355,6 @@ pub fn load_rules() -> i32 {
         }
         None => (0, 0, Vec::new()),
     };
-
-    let mut forms = envelope::Forms::default();
-    // One building has one measured roof.
-    if !forms.set_roofs(towers.unwrap_or_default(), crowns.unwrap_or_default()) {
-        return -1;
-    }
-    forms.plans = plans.unwrap_or_default();
 
     let (keys_sorted, key_order, fitted) = {
         let records = if hse_count > 0 {
@@ -419,9 +391,6 @@ pub fn load_rules() -> i32 {
                 keys_sorted = false;
             }
             prev_k = k;
-            if !forms.is_empty() && forms.owns(k) {
-                return -1;
-            }
             if hsx_stride == 16 && crate::houses::record::raw_has_explicit_plan(hsx_body, hsx_stride, i) {
                 has_explicit_plan = true;
             }
@@ -530,20 +499,15 @@ pub fn load_rules() -> i32 {
     let old_drives = driveways::openings();
     let changed = lot_lines::changes_raw(&raw);
     crate::houses::tuning::set(tuning);
-    let had_houses = STATE.with(|st| {
-        let had = st.house_heroes_implicit.get() || st.heroes.borrow().iter().any(|h| h.sort >= crate::landmarks::HOUSES);
+    STATE.with(|st| {
         let mut heroes = st.heroes.borrow_mut();
         heroes.retain(|h| h.sort < crate::landmarks::HOUSES);
         st.house_heroes_implicit.set(hse_count > 0);
         st.bump_hero_epoch();
-        had
     });
     crate::landmarks::raise_raw(raw, fitted);
     // What was asked of the index between the two was of the buildings before.
     STATE.with(BayState::bump_hero_epoch);
-    if had_houses || hse_count > 0 {
-        envelope::refresh_coarse();
-    }
     let n = parsed.wall_overrides.len() as i32;
     STATE.with(|st| {
         st.rules_key.set(key);
@@ -551,26 +515,7 @@ pub fn load_rules() -> i32 {
     });
     lot_lines::refresh(&changed);
     driveways::refresh(old_drives);
-    // Ironwork is laid out against the doors and terraces of a resident tile, so a building that
-    // gains or loses its form has to have it laid again (#2580).
-    let sync = STATE.with(|st| {
-        let mut current = st.forms.borrow_mut();
-        let mut sync = false;
-        if !forms.is_empty() || !current.is_empty() {
-            let formed = |p: &Pack| p.gstep <= 10 && p.buildings.iter().any(|b| b.form.is_some());
-            for pack in st.packs.borrow_mut().iter_mut() {
-                let before = formed(pack);
-                pack.apply_forms(&forms);
-                sync |= before || formed(pack);
-            }
-            *current = forms;
-        }
-        sync
-    });
     bump_gen();
-    if sync {
-        super::frontage::sync_fittings();
-    }
     n
 }
 
@@ -579,7 +524,6 @@ pub fn landmarks(on: bool) {
     let old_drives = driveways::openings();
     STATE.with(|s| s.landmarks.set(on));
     driveways::refresh(old_drives);
-    envelope::refresh_coarse();
     bump_gen();
 }
 
@@ -610,7 +554,7 @@ pub fn came() -> Option<([i32; 2], [i32; 2], i32)> {
 pub fn packs_mem() -> (usize, usize) {
     STATE.with(|s| {
         let packs = s.packs.borrow();
-        (packs.len(), packs.iter().map(Pack::heap_bytes).sum::<usize>() + s.forms.borrow().heap_bytes())
+        (packs.len(), packs.iter().map(Pack::heap_bytes).sum::<usize>())
     })
 }
 

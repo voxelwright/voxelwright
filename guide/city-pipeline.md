@@ -276,28 +276,6 @@ $PY engine/bay/city_traits.py --mode calibrated \
 
 `Noe Valley` (matched via both neighbourhood polygons and DataSF street `areas`) and every repeatable `--holdout-neighbourhood` are unconditionally protected from `--priors-model` `trained_on`, `--observations`, and `--views-dir` leakage: even under `--mode calibrated`, held-out buildings receive strictly open-data `priors-only` traits with survey-colour preservation (`wall_ci == 0`), or are omitted altogether when `--omit-holdouts` is passed. Both `--out` and `--summary` refuse paths inside a git repository.
 
-### Ordinary building floor plans
-
-The optional Rust kernel in `bay/plan.rs` fits an entrance and stairwell inside one decoded `BAY1` or `BAYC` outline. It checks the complete approach and stairwell against every ring, including courtyards. Slabs follow the selected front's `ARC1` upper bands or the building's legacy storey spacing. A raised entrance can consume a low band. The same plan yields 10 cm cells for the portal, landings, stairs and rooms on demand.
-
-Run `engine/core/examples/fit_rooms.rs` on an isolated copy of the survey with its existing rules, kerbs, bridges, tunnels, marks and placed landmarks. Supply one source key, tile row, occupied roof height and tile path per candidate. The native reader checks that the row belongs to that key. The input is grouped by tile so the fitter can release each tile as it goes. Keep the refusal table and successful walk routes with the private build. The public section holds the measurements needed to repeat each fit.
-
-The survey peak can belong to a rooftop box. The fitter checks every column of the entrance hall, stair and both landings. It can lower the highest floor to the deck that spans the stair. If a higher wing remains, the fitter tries moving the stair by 60 cm, 1.2 m and 2.4 m in each direction, along with the other positions behind the street walls. It keeps a move only if it serves more floors and reaches higher. When a drive or an obstruction blocks the middle of a wall, the offline fitter tries other positions for the door and stair together. The selected centre goes into the rules so a streaming worker makes the same choice without repeating the search. The fitter and the build both exclude tunnel corridors.
-
-If no such stair fits, the fitter chooses the door first. It walks along every street wall, starting with walls that have a recorded entry and with the places nearest the painted door, and keeps the garage. Behind each door it looks for a stair anywhere in the outline that a side hall can reach. The rules store that choice as a point less than 1.8 m from the wall, where no stair centre can lie. Its position along the wall is the door. Its depth in whole decimetres picks one of 18 search orders for the stair, so every tile finds the same one. Among the positions behind a door, the fitter takes the one with the most floors, then the most rooms. A stair may stand across a narrow lot only when a player starting at the stair can reach 95% of the open floor through gaps of at least 70 cm. The fitter checks every storey for these doors. The available floor follows the actual roof at each column, the walls of the tower above the podium and the boundary with other buildings. A path stops at a low ceiling or a neighbour’s wall. In this second search a path may pass under a tree when its branches or fronds are more than 2.1 m above the pavement. Trunks, roads, fixtures, neighbours and steep ground still block it. These points need a core that reads them. An older core leaves those buildings closed.
-
-A room cut into a bank can sit entirely below the lowest surveyed ground in a sector. Both fresh and streamed sectors preserve the excavation. The recorder uses the actual floor inside the retaining wall to distinguish an underground room from a fall through the floor. Street and vehicle queries keep their usual terrain height.
-
-`bay/entrance.rs` cuts the chosen street door and fits its steps to the pavement. The floor continues into an uphill bank behind the retaining wall. Terrain under the street stays put. An existing uphill porch keeps its original street height, so lowering the floor cannot open a second entrance. The floor covers the old grass within the footprint and blocks garden plants there. Shop sites remain out of this selection until the doors and shop partitions can be verified together.
-
-Finishes and lights belong to the same cells. The shaft walls and ceilings are pale concrete, the floors a shade darker, and the front edge of each step has a dark strip. The door sill alone keeps the pavement's kind, because the page draws that kind as a sidewalk with kerbs. Each floor repeats the same small lights, set flush into walls that already stand: one at the landing, one over the half-landing, one on each side of the shaft and one beside each room along one side of the front hall. They take no headroom and can be broken. No list of lights is stored.
-
-A few glowing cells cannot light a closed stair by day, so `engine/page/hall-lamps.ts` passes up to eight of them to the local lights. The core picks only one building and only the storeys around the eye. Somebody in a room or in the street must be able to see a light before it is lit. Lights in the front hall reach no further than the street wall.
-
-A building with an active plan uses clear glass. A flat window that would cross a floor slab or the plan’s roof keeps the largest opening that fits on one storey, down to 80 cm of glass. Its frame and the wall cut use the same sill and head. In the fine city only the window, its frame and the actual room sit behind a sill. The dark backing on a sealed wall is absent, including in projecting bays. A projecting bay starts as a whole at one height. The core reads every column under it, with the surveyed kerbs, the grade and any second tile, and keeps 4.8 m over road and the usual headroom elsewhere. If that would cut a sash, the bay starts on the next floor and the flat window stays below it. The bay also ends as a whole, under the ceiling of the rooms behind it and the lowest eave along it. Its last sash can be shorter there, always with a solid crown over it. A bay that a neighbour, or a corner of its own building, would cut into is left out, and the wall keeps its flat windows. Single columns, sectors and the painted faces use the same rows, so a kerb away from the bake's edge, a low roof or a raised floor cannot leave a hole or a second pane. The page cannot add a sealed room behind a broken pane or stamp one over an adjoining occupied building. Load the matching release before replaying edits. Switching rules in an existing save cannot remove a previously stamped room.
-
-The drawn front is laid out before that door is cut. `frontage::Doorway` reads the finished entrance back, cell by cell, so street faces and city ironwork follow it. A painted stoop, garage, window or balconet that the door replaced goes whole, with its hood and rails. Foundations, belts and cornices stop at both casings, and a bay over a raised door starts above the lintel. A fire escape loses only a landing that hangs in the clear way, drawn and solid cells alike. Loading rules lays the ironwork of resident tiles again whenever a building gains or loses its plan or measured form. Other openings, upper storeys and buildings without a plan keep the same records and fitting ids.
-
 ### Generating every building of the city
 
 One generator makes every ordinary building, from a cottage to the tallest tower (#2580). The survey gives the lot, the slope, the height and the setbacks. A style designs the building on them, from the door to the roof. Only an authored landmark keeps its ground, and the build stops if any ordinary old building would be left.
@@ -386,72 +364,6 @@ The entrance side stays clear for the trip to the central stockroom door. In a s
 
 Check the actual glass, fittings and walking routes together. The Rust shop tests sample the first solid behind the panes and approach the fixtures from the street on the collision grid. High sills on steep streets can still hide seats. Judge visibility separately in fixed pavement views with the words hidden.
 
-### Writing tower and floor plan rules
-
-`engine/core/src/bay/building_rules.rs` (#2580) defines two optional rules sections for ordinary survey buildings. `TWR1` holds measured setbacks for selected towers. `BPL1` holds a floor, a roof and an optional position of the stair or the door for each building with a chosen floor plan. The core checks each measured outline against the ordered footprint after the tile has placed its neighbours. Every tile carrying that building must agree. The two sections can name the same building. Loading one without the other also works. The builder refuses the release if any selected entry has no matching building or a tile cannot reproduce the selection. See the [SF release checks](/sf-release) for world identity and rollback.
-
-```bash
-cd engine/core
-cargo run --release --example building_rules -- towers out.twr1 < towers.txt
-cargo run --release --example building_rules -- plans out.bpl1 < plans.txt
-cargo run --release --example building_rules -- join-plans out.bpl1 west.bpl1 east.bpl1
-cargo run --release --example building_rules -- read out.twr1 > towers.txt
-```
-
-The [example's header](https://github.com/voxelwright/voxelwright/blob/main/engine/core/examples/building_rules.rs) gives the text format. Coordinates are world decimetres. `read` prints a tower section back as its rows, which is how the far model takes the same tiers. Give each building's survey corners in their original order with holes and repeated corners. A tower keeps them exactly, while a plan keeps a 64-bit fingerprint of the corners, ring ends and street flags. Loading a tile can add street flags and move corners, so take the corners from the stage the reader will compare.
-
-### Writing sloped tower roofs
-
-`engine/core/src/bay/crowns.rs` (#2580) defines a third optional section, `CRN1`, for tall buildings whose roofs slope or step in ways that level setbacks cannot follow. A crown is a map of up to 64 level or sloped planes with shared walls. Each row carries the building's key, base and ordered corners by the same rules as `TWR1`. A building may have tiers or a crown, not both, and either one can stand beside a `BPL1` floor plan. The core reads the section with the other rules and refuses the whole file when a key is also in `TWR1` or `HSE1`. A building selection names the section as `crowns`, and the far model takes the same roofs ([SF release](/sf-release#measured-towers-and-world-identity)).
-
-```bash
-cd engine/core
-cargo run --release --example crown_rules -- write out.crn1 < crowns.txt
-cargo run --release --example crown_rules -- check out.crn1 < samples.txt
-cargo run --release --example crown_rules -- read out.crn1 > crowns.txt
-cargo run --release --example crown_rules -- roofs out.crn1 < columns.txt
-```
-
-The [example's header](https://github.com/voxelwright/voxelwright/blob/main/engine/core/examples/crown_rules.rs) gives the text formats. The writer refuses a map with a missing, open or crossing wall, and any roof at or below the base. `check` compares every sample with the height the core reads and fails if any differ. `read` prints a section back as its rows. `roofs` gives the height over each column asked for, so an offline tool never has to work out a plane itself.
-
-`engine/core/examples/tower_crowns.rs` fits the crowns offline from the half-metre survey, and `tower_crowns.mjs` scores each fit against the roof the game draws today. The fitter weighs height misses against the length of the walls. A miss beyond the survey's 3 dm of noise weighs triple for the next 8 dm, so a deck, kerb or parapet a metre up keeps its own surface, while a stray return or a small scar does not get one. Among scattered returns beside a tall wall, the wall lands between the high and the low ones. Where the survey falls gradually down a whole façade there is no roof surface to find. Such a tower fails the hidden-patch check and keeps its survey roof.
-
-Near cells, collision, walking spans and distant blocks all take the crown's height. A selected crown attaches only to the building with its exact base and corners. Any other copy keeps its survey roof in play and fails the offline release check. The core follows four rules, and any other reader has to as well:
-
-- Ask for a height only where the building's own outline has claimed the column. Planes run on past the outline, over ground that can belong to a neighbour.
-- Every cell size reads the centre of the column it names, so near and far cells agree wherever they sample the same column.
-- Upper walls hold windows only where the roof rises by at least one of the building's storeys, with 1.5 m of building behind and 1.5 m of open air in front. Windows are spaced along a straight front, even where the survey left that wall in jogs.
-- A room needs its headroom under the lowest roof over its whole floor. Under a slope that is less than the height at the middle or at the stair. In a stepped shaft the same rule keeps rooms off the lower deck. The core refuses a floor plan when a plane comes within 2.4 m of the hall or the top landing. The building then stays closed, and the release check fails.
-
-One bad row refuses the whole section. Every tier must be a simple ring inside its parent, clear of courtyards and of its siblings, with a higher roof. Buildings with a side of 204.7 m or more are refused because their survey key can stand for several outlines.
-
-For a large survey, batch the fit by building key. Put every copy of that building in the same batch and use the same source, rules and placements in every run. Check that the route logs account for every input key, then use `join-plans` to assemble the batches into a single sorted section. A missing file, a partial section or a repeated key stops the join before it writes anything. Recheck the combined section when staging the release.
-
-For a fitted interior, number the window sides from the start of the building's outline. The position of that outline in the tile's vertex table can change across a seam. The entrance fitter checks the same window spacing that the wall uses at play time.
-
-### Checking a plan on neighbouring tiles
-
-Run the native fitter on the unmodified survey release, with the tower and crown rules installed if those roofs will be present in play. After choosing another crown, fit only its buildings again: take their rows out of the plans, run the fitter on every copy of them and join the two sections. Start without any floor plans. Supply the landmark placements in world cells, one `sort x z foot turn` per line, with the angle in microradians.
-
-```sh
-cargo run --release --manifest-path engine/core/Cargo.toml --example fit_rooms -- \
-  "$BAY" "$RULES" "$PLACEMENTS" "$PLANS" --copies < "$CANDIDATES" > "$ROUTES"
-```
-
-Each input line gives the outline key in hex, its zero-based row in that tile, the occupied roof elevation in cells and the path to the tile. Put the primary row of each building first, then its other copies. Group each part by tile to read each tile once per part. The fitter tries the entrance and stair on the primary row. If the stair stops under a lower wing, it looks for a position with room for another storey. A room ends at the lowest of its own roof, the wall beside a lower roof, a party wall and the lowest crown plane within 30 cm. On the remaining copies it places the exact same record. A different door or floor plan excludes the entire building, and so does a crown too low for the plan (`copy-roof`). The routes file has one result per key, including a reason for each refusal. The release build still checks the selected keys against the full survey.
-
-### Walking the fitted buildings
-
-`engine/test/walk-buildings.mjs` (#2580) walks the page's own player through every building that `engine/core/examples/fit_rooms.rs` found a way into. It opens a finished build with the core that made it and streams tiles as a shared world does, checking each against the manifest. The walker pins the ground within 200 m on each side while dropping earlier tiles. It checks that the whole area is still loaded before taking a step. The player starts on the approach outside, goes in at the door, climbs every flight to the top landing and walks back to the spot where their feet settled. A single step at a kerb can separate that spot from the requested starting column. They are put down once. A jump, a push or a move by anything but their feet voids the walk.
-
-```bash
-node engine/test/walk-buildings.mjs --dist DIST --core CORE --routes ROUTES --out OUT
-```
-
-`ROUTES` is what `fit_rooms` printed for the floor plans in that build. On a shared machine, queue the command through `engine/heavy.mjs` as one CPU job. Each building takes about a second and adds a line to a log in `OUT`. After `--seconds` (240) it starts no more and ends with code 3. Run the same command again to go on. Code 0 means every building passed, and 1 means one or more failed. `--only KEY,KEY` picks buildings, and `--pace jog` goes at the speed of the W key. At the end, `--again N` (default 1) repeats the first N walks, including ones saved in earlier batches. Each landing must be present, disappear on eviction and return at the same height. Reaching the same rooms must take the same number of ticks.
-
-A walk that stops records the stage, the feet, the target, the headroom there and the first cell in the way. A search of the cells nearby then sorts it. `blocked` means there is no way through even 30 cm wide, or a ceiling too low to stand under. `tight` means the way is under 50 cm wide. `steering` means the building has a way through that the player did not take, so look at the route first. The walk leaves out what only the page adds, such as furniture, swinging doors, cars and people. `engine/test/walk-stairs.mjs` checks these verdicts on a small made-up building.
-
 ## Promotion
 
 A release with new tiles must pass a visual panel before its pointer moves. `release.py` stages a candidate and prints its digest. A person or agent scores the 16 fixed cameras in `engine/bay/neighbourhoods.json` against reference photographs, at street level and at 100 m. `--panel RECEIPT` moves the pointer only when no score falls below the previous pin or the floors in `engine/bay/panel-floors.json` (`check` in `engine/bay/panel_gate.py`). A restock that changes only street life, vehicles or the far model keeps the tiles, so it needs no panel. [Cut a new release](/sf-release#cut-a-new-release) lists the steps.
@@ -489,26 +401,6 @@ Test a general house rule on streets outside the block used to develop it. Inclu
 On a mixed-use wall, test the same building with and without the new tenants. A shop needs to appear in its assigned section while each old entrance keeps its stairs, doorway and clear approach. [Check the fitted faces and wall cells](https://github.com/voxelwright/voxelwright/blob/main/engine/bay/README.md#check-neighbouring-entrances-1436) before comparing the street views. A count alone can miss a lost door when another appears elsewhere. Keep the independent street comparisons free of hand-entered photo notes.
 
 The near-tile cutter uses measured cross sections for two pitched fronts on 36th Avenue. It matches a directed edge in each DataSF footprint and writes the contour into the half-metre height grid. The source records in `engine/bay/sf-roof-fronts.json` identify the corresponding OSM buildings and lidar square. [Northern footprint](https://www.openstreetmap.org/way/285266662) · [Southern footprint](https://www.openstreetmap.org/way/285266687)
-
-### Offline tower setbacks
-
-For the private development split, compare measured tower levels with the original core before considering a replacement. Run from the repository root with an existing private output directory. Supply the native executable path, offline core, pinned survey directory containing the current release pointer, development census, matching height facts and output directory in that order.
-
-```sh
-rustc --edition=2024 -O engine/core/examples/tower_tiers.rs -o "$OUT/tower_tiers"
-node engine/core/examples/tower_tiers.mjs "$OUT/tower_tiers" "$WASM" "$SF" "$CENSUS" "$FACTS" "$OUT"
-node engine/core/examples/tower_tiers.test.mjs
-```
-
-The tool checks the 78 development outlines at least 40 metres tall and the 374 in the 24 to 40 metre band. It verifies the release and near-tile digests, joins half-metre returns from the owning tiles, and excludes canopy, courtyards and samples claimed by a neighbour. Connected high patches vote for cuts parallel and perpendicular to the longest supporting wall. Every resulting polygon must lie entirely within its parent. The fitter allows up to eight tiers and a 512 by 512 sample crop.
-
-The private **tiers.json** lists absolute decimetre heights and horizontal coordinates. An empty root ring keeps the full surveyed footprint including holes. Each child names the index of an earlier support. **refusals.json** records where to keep the original. **provenance.json** identifies the inputs and executables by digest.
-
-The podium fit must reduce mean absolute error against both core settings, with roof fitting enabled and disabled. It must keep the major decks and cannot increase the largest connected area displaced by a metre or more. Even an improvement can still miss ledges. The screen limits that loss to 3% of the observed area.
-
-The second fit keeps the original outline under a dominant level and can raise smaller measured crowns. It tries the densest deck first. A second estimate can shift at most 30 cm from the median of the main two-metre band, subject to the same checks. It refuses a missing five-metre step over a two-metre square or a two-metre step over a four-metre square. On adjacent returns within 30 cm of one another, it counts pairs drawn at exactly the same height with both ends within one metre of the survey. A crown must gain at least five percentage points of these pairs over raw and two over the default core. It can increase mean height error by up to 70 cm, with a 1.2 metre absolute limit. Its largest connected loss may cover up to 8% of the observed area. Review these massing proposals before use. A flatter roof does not establish the shape of the plant on it.
-
-Evidence includes summed absolute error in decimetres, counts within one metre and beyond five metres, and overlap at the measured steps. Three refits withhold one square metre in nine on different offsets. The interpolation check reports sample count, nearest-return and fitted absolute error sums, then both within-metre counts. These samples share a scan. They measure sensitivity to missing data. No photographs, runtime settings or city assets change.
 
 ## Place and check a landmark
 

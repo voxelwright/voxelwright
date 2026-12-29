@@ -1,12 +1,7 @@
 mod fit_cache;
 mod lot_ground;
-mod door_trim;
-mod occupied;
-mod crowns;
-mod shop_ground;
-mod bay_clearance;
-mod towers;
 mod shop_rules;
+mod survey_front;
 mod period;
 use super::*;
 
@@ -1388,7 +1383,7 @@ fn faceted_bays_get_windows_without_double_bays_or_floating_cornices() {
     let b = Building {
         first: 0, count: 4, wall: kind(PLASTER, WHITE), trim: kind(PLASTER, grey(2)), glass: None,
         storey: 32, module: 30, home: true, special: 0, ground_floor: 0, seed: 1, base: 100,
-        has_surveyed_bays: true, guessed_wall: false, eave_med: 180, low: [0, 0], high: [100, 100], form: None, traits: BuildingTraits::default(),
+        has_surveyed_bays: true, guessed_wall: false, eave_med: 180, low: [0, 0], high: [100, 100], traits: BuildingTraits::default(),
     };
     let p_pane = Probe { shop: None, escape_min: 0, house: Default::default(), inside: true, far: 1.5, along: 5.0, round: 23.0, long: 14.0, looks: 3, side: 1, on: [5.0, 0.0] };
     assert_eq!(material(front(&b, &p_pane, 48, 96, 48, 1.5, 1, false)), GLASS);
@@ -1405,7 +1400,7 @@ fn faceted_bays_get_windows_without_double_bays_or_floating_cornices() {
     // Living green roofs and glass roofs render as GRASS / GLASS rather than grey ROOFING shingles.
     let c_green = Column {
         g: 100, road_top4: None, ground: kind(GRASS, OWN), kerb: 0,
-        what: What::In(&b, p, RoofColumn { lower_roof: i32::MAX, street: 100, roof: 180, tint: colour(8, 5), pitched: false, wall_top: 180, step_below: i32::MAX, step_far: 1e9, stack: Default::default(), lid: i32::MAX }, false), fixtures: Vec::new(), heroes: [None, None], hero_n: 0, bridges: ColumnBridges::EMPTY,
+        what: What::In(&b, p, RoofColumn { roof: 180, tint: colour(8, 5), pitched: false, wall_top: 180, step_below: i32::MAX, step_far: 1e9 }, false), fixtures: Vec::new(), heroes: [None, None], hero_n: 0, bridges: ColumnBridges::EMPTY,
     };
     assert_eq!(material(kind_at(&c_green, 10, 180, 10, 1)), GRASS);
     // 2-story Outer Sunset house (5.9 m tall, storey 34): floor 1 must get real GLASS windows below its cornice,
@@ -1413,7 +1408,7 @@ fn faceted_bays_get_windows_without_double_bays_or_floating_cornices() {
     let sunset = Building {
         first: 0, count: 4, wall: kind(PLASTER, colour(6, 7)), trim: kind(PLASTER, WHITE), glass: None,
         storey: 34, module: 30, home: true, special: 0, ground_floor: 0, seed: 2, base: 585,
-        has_surveyed_bays: false, guessed_wall: false, eave_med: 643, low: [0, 0], high: [100, 100], form: None, traits: BuildingTraits::default(),
+        has_surveyed_bays: false, guessed_wall: false, eave_med: 643, low: [0, 0], high: [100, 100], traits: BuildingTraits::default(),
     };
     let p_sun = Probe { shop: None, escape_min: 0, house: Default::default(), inside: true, far: 1.5, along: 22.0, round: 22.0, long: 48.0, looks: 3, side: 1, on: [22.0, 0.0] };
     let glass_cells = (34..58).filter(|&up| material(front(&sunset, &p_sun, up, 58, up, 1.5, 1, false)) == GLASS).count();
@@ -1422,7 +1417,7 @@ fn faceted_bays_get_windows_without_double_bays_or_floating_cornices() {
     let p_setback = Probe { shop: None, escape_min: 0, house: Default::default(), inside: true, far: 18.0, along: 22.0, round: 22.0, long: 48.0, looks: 3, side: 1, on: [22.0, 0.0] };
     let c_setback = Column {
         g: 585, road_top4: None, ground: kind(CONCRETE, grey(5)), kerb: 0,
-        what: What::In(&sunset, p_setback, RoofColumn { lower_roof: i32::MAX, street: 585, roof: 643, tint: 0, pitched: false, wall_top: 643, step_below: 611, step_far: 1.6, stack: Default::default(), lid: i32::MAX }, false), fixtures: Vec::new(), heroes: [None, None], hero_n: 0, bridges: ColumnBridges::EMPTY,
+        what: What::In(&sunset, p_setback, RoofColumn { roof: 643, tint: 0, pitched: false, wall_top: 643, step_below: 611, step_far: 1.6 }, false), fixtures: Vec::new(), heroes: [None, None], hero_n: 0, bridges: ColumnBridges::EMPTY,
     };
     let setback_glass = (619..643).filter(|&y| material(kind_at(&c_setback, 22, y, 18, 1)) == GLASS).count();
     assert!(setback_glass >= 8, "stepped-back 2nd floor behind wing should have windows, got {setback_glass}");
@@ -5065,7 +5060,7 @@ fn procedural_window_panes_keep_coherent_night_lighting_across_every_cell_of_eac
         eave_med: 590,
         low: [0, 0],
         high: [230, 230],
-        form: None, traits: BuildingTraits::default(),
+        traits: BuildingTraits::default(),
     };
     let top = 196;
     let long = 229.0;
@@ -6268,7 +6263,7 @@ fn style_c_bay_has_three_glazed_faces_and_a_continuous_sill() {
     let b = Building {
         first: 0, count: 4, wall: kind(PLASTER, colour(12, 3)), trim: kind(PLASTER, WHITE), glass: None,
         storey: 32, module: 36, home: true, special: 0, ground_floor: 0, seed: 2, base: 100,
-        has_surveyed_bays: false, guessed_wall: false, eave_med: 196, low: [0, 0], high: [108, 100], form: None, traits: BuildingTraits::default(),
+        has_surveyed_bays: false, guessed_wall: false, eave_med: 196, low: [0, 0], high: [108, 100], traits: BuildingTraits::default(),
     };
     let at = |u: f32, d: f32, y| {
         let p = Probe { shop: None, escape_min: 0, house: Default::default(), inside: false, far: d, along: 18.0 + u, round: 18.0 + u, long: 108.0, looks: 3 | (1 << 24), side: 1, on: [0.0, 0.0] };
@@ -6661,7 +6656,7 @@ fn style_c_escape_grating_stays_attached_on_diagonal_walls() {
     let b = Building {
         first: 0, count: 4, wall: kind(PLASTER, colour(12, 3)), trim: kind(PLASTER, WHITE), glass: None,
         storey: 32, module: 36, home: true, special: 0, ground_floor: 0, seed: 1, base: 100,
-        has_surveyed_bays: false, guessed_wall: false, eave_med: 196, low: [0, 0], high: [108, 100], form: None, traits: BuildingTraits::default(),
+        has_surveyed_bays: false, guessed_wall: false, eave_med: 196, low: [0, 0], high: [108, 100], traits: BuildingTraits::default(),
     };
     let probe = |along: f32, far| Probe {
         shop: None, escape_min: 0, house: Default::default(), inside: false, far, along, round: along, long: 108.0,
@@ -6700,7 +6695,7 @@ fn style_c_cornice_has_a_continuous_cap_and_room_for_the_fire_escape() {
     let b = Building {
         first: 0, count: 4, wall: kind(PLASTER, colour(12, 3)), trim: kind(PLASTER, WHITE), glass: None,
         storey: 32, module: 36, home: true, special: 0, ground_floor: 0, seed: 1, base: 100,
-        has_surveyed_bays: false, guessed_wall: false, eave_med: 196, low: [0, 0], high: [108, 100], form: None, traits: BuildingTraits::default(),
+        has_surveyed_bays: false, guessed_wall: false, eave_med: 196, low: [0, 0], high: [108, 100], traits: BuildingTraits::default(),
     };
     let probe = |along: f32, far| Probe {
         shop: None, escape_min: 0, house: Default::default(), inside: false, far, along, round: along, long: 108.0,
@@ -6722,7 +6717,7 @@ fn victorian_bay_window_relief_has_corbel_sill_header_mullions_and_dark_backing(
     let b = Building {
         first: 0, count: 4, wall: kind(PLASTER, colour(3, 2)), trim: kind(PLASTER, WHITE), glass: Some(0.35),
         storey: 32, module: 30, home: true, special: 0, ground_floor: 0, seed: 2, base: 100,
-        has_surveyed_bays: false, guessed_wall: false, eave_med: 196, low: [0, 0], high: [100, 100], form: None, traits: BuildingTraits::default(),
+        has_surveyed_bays: false, guessed_wall: false, eave_med: 196, low: [0, 0], high: [100, 100], traits: BuildingTraits::default(),
     };
     let top = 96; // 3 storeys
     // Center of bay 0 (bay 0 active for even seed 2; bay 1 alternates flat) on a 60-cell (6 m) street front.
@@ -6767,7 +6762,7 @@ fn surveyed_bay_windows_get_3d_hood_sill_pilasters_without_double_bay_box() {
     let b = Building {
         first: 0, count: 4, wall: kind(PLASTER, colour(10, 8)), trim: kind(PLASTER, WHITE), glass: None,
         storey: 32, module: 30, home: true, special: 0, ground_floor: 0, seed: 3, base: 100,
-        has_surveyed_bays: true, guessed_wall: false, eave_med: 196, low: [0, 0], high: [100, 100], form: None, traits: BuildingTraits::default(),
+        has_surveyed_bays: true, guessed_wall: false, eave_med: 196, low: [0, 0], high: [100, 100], traits: BuildingTraits::default(),
     };
     let top = 96;
     // 1.6 m surveyed bay facet (`p.long = 16.0`), Floor 1 (`up = 32..64`).
@@ -6788,7 +6783,7 @@ fn surveyed_bay_windows_get_3d_hood_sill_pilasters_without_double_bay_box() {
     let p_return = Probe { shop: None, escape_min: 0, house: Default::default(), inside: true, far: 0.5, along: 2.0, round: 24.0, long: 5.0, looks: 3, side: 47, on: [2.0, 0.0] };
     assert!(bay_window_layout(&b, &p_return, 18, top, 18).is_none(), "short street return suppresses orphan sash");
     assert_eq!(window_surround_at(&b, &Probe { inside: false, far: 1.0, ..p_return }, 32 + 27, top, 59, 1), None, "short street return emits no projecting hood");
-    let b_curved = Building { special: 1, form: None, ..b };
+    let b_curved = Building { special: 1, ..b };
     let p_chord_a = p_return;
     let p_chord_b = Probe { side: 48, ..p_return };
     let wb_a = bay_window_layout(&b_curved, &p_chord_a, 18, top, 18).expect("chord a layout");
@@ -6867,7 +6862,7 @@ fn recessed_entry_stoop_carves_alcove_and_steps_without_sidewalk_or_road_intrusi
     let b = Building {
         first: 0, count: 4, wall: kind(PLASTER, colour(11, 2)), trim: kind(PLASTER, WHITE), glass: None,
         storey: 32, module: 28, home: true, special: 0, ground_floor: 0, seed: 2, base: 100,
-        has_surveyed_bays: false, guessed_wall: false, eave_med: 196, low: [80, 60], high: [200, 140], form: None, traits: BuildingTraits::default(),
+        has_surveyed_bays: false, guessed_wall: false, eave_med: 196, low: [80, 60], high: [200, 140], traits: BuildingTraits::default(),
     };
     let p_road = Probe { shop: None, escape_min: 0, house: Default::default(), inside: false, far: 1.0, along: 19.2, round: 19.2, long: 80.0, looks: front_looks, side: 0, on: [80.0, 120.8] };
     let c_road = Column {
@@ -6908,7 +6903,7 @@ fn stepped_roofline_cornice_moulding_preserves_pitched_and_stepped_guards() {
     let mut b = Building {
         first: 0, count: 4, wall: kind(PLASTER, colour(3, 1)), trim: kind(PLASTER, WHITE), glass: None,
         storey: 32, module: 30, home: true, special: 0, ground_floor: 0, seed: 5, base: 100,
-        has_surveyed_bays: false, guessed_wall: false, eave_med: 196, low: [0, 0], high: [100, 100], form: None, traits: BuildingTraits::default(),
+        has_surveyed_bays: false, guessed_wall: false, eave_med: 196, low: [0, 0], high: [100, 100], traits: BuildingTraits::default(),
     };
     let top = 96;
     let looks_flat_cornice = 3 | 128 | ((196 & 0xffff) << 8) | (2 << 24);
@@ -6956,7 +6951,7 @@ fn critic_defect_regressions_dark_stoops_hillside_windows_and_clean_bays() {
     let b26 = Building {
         first: 0, count: 4, wall: kind(PLASTER, colour(3, 1)), trim: kind(PLASTER, WHITE), glass: None,
         storey: 31, module: 35, home: true, special: 0, ground_floor: 0, seed: 178, base: 528,
-        has_surveyed_bays: true, guessed_wall: false, eave_med: 684, low: [0, 0], high: [100, 100], form: None, traits: BuildingTraits::default(),
+        has_surveyed_bays: true, guessed_wall: false, eave_med: 684, low: [0, 0], high: [100, 100], traits: BuildingTraits::default(),
     };
     let p_narrow = Probe { shop: None, escape_min: 0, house: Default::default(), inside: true, far: 3.0, along: 13.85, round: 13.85, long: 27.7, looks: 3 | (10 << 24), side: 11, on: [13.85, 0.0] };
     let spec = stoop_spec(&b26, &p_narrow, 156).expect("narrow residential front gets stoop");
@@ -7000,7 +6995,7 @@ fn critic_defect_regressions_dark_stoops_hillside_windows_and_clean_bays() {
     let b_hill = Building {
         first: 0, count: 4, wall: kind(PLASTER, colour(3, 2)), trim: kind(PLASTER, WHITE), glass: None,
         storey: 31, module: 33, home: true, special: 0, ground_floor: 0, seed: 213, base: 540,
-        has_surveyed_bays: false, guessed_wall: false, eave_med: 665, low: [0, 0], high: [100, 100], form: None, traits: BuildingTraits::default(),
+        has_surveyed_bays: false, guessed_wall: false, eave_med: 665, low: [0, 0], high: [100, 100], traits: BuildingTraits::default(),
     };
     let p_hill = Probe { shop: None, escape_min: 0, house: Default::default(), inside: true, far: 1.5, along: 16.5, round: 16.5, long: 69.9, looks: 3, side: 18, on: [16.5, 0.0] };
     // Floor 1 window spans fy = 8..26; when ground climbed to base + 42, at up = 50 (fy = 19, over_ground = 8),
@@ -7199,7 +7194,7 @@ fn dipping_unsurveyed_roof_does_not_slice_partial_top_windows() {
     let b = Building {
         first: 0, count: 4, wall: kind(PLASTER, colour(3, 1)), trim: kind(PLASTER, WHITE), glass: None,
         storey: 32, module: 30, home: true, special: 0, ground_floor: 0, seed: 7, base: 100,
-        has_surveyed_bays: false, guessed_wall: false, eave_med: 196, low: [0, 0], high: [100, 100], form: None, traits: BuildingTraits::default(),
+        has_surveyed_bays: false, guessed_wall: false, eave_med: 196, low: [0, 0], high: [100, 100], traits: BuildingTraits::default(),
     };
     // Unsurveyed dipping roof (`looks & 128 == 0`) dipping to `top = 82` (only 18 cells into Floor 2 = 64..96 -> max_fy = 14 < foot+8=16):
     // must NOT force-shift the sill down to carve a half-sliced partial window right under the dipping roof.
@@ -7412,7 +7407,7 @@ fn residential_cornices_have_dentils_and_windows_have_3d_interiors() {
     let b = Building {
         first: 0, count: 4, wall: kind(PLASTER, colour(14, 1)), trim: kind(PLASTER, WHITE), glass: None,
         storey: 34, module: 32, home: true, special: 0, ground_floor: 0, seed: 42, base: 500,
-        has_surveyed_bays: false, guessed_wall: false, eave_med: 600, low: [0, 0], high: [100, 100], form: None, traits: BuildingTraits::default(),
+        has_surveyed_bays: false, guessed_wall: false, eave_med: 600, low: [0, 0], high: [100, 100], traits: BuildingTraits::default(),
     };
     // Low residential corniced front (top in 44..50) produces alternating dentil teeth & contrasting frieze accent.
     let flat_eave = 128 | ((600i16 as u16 as i32) << 8);
@@ -7429,7 +7424,7 @@ fn residential_cornices_have_dentils_and_windows_have_3d_interiors() {
     let dark = kind(PLASTER, grey(13));
     let mut non_dark = 0usize;
     for seed in 0..12u32 {
-        let bs = Building { seed, form: None, ..b };
+        let bs = Building { seed, ..b };
         let p_in = Probe { shop: None, escape_min: 0, house: Default::default(), inside: true, far: 2.5, along: 25.0, round: 25.0, long: 60.0, looks: 3, side: 1, on: [25.0, 0.0] };
         let k = front(&bs, &p_in, 54, 100, 54, 2.5, 1, false);
         if k != dark && k != bs.wall {
@@ -7465,7 +7460,7 @@ fn broadleaf_trees_stay_grounded_at_l0_and_l1_and_never_float_at_landmark_edges(
         skybridges: Vec::new(),
         walk_grade: Vec::new(), walk_back: Default::default(), landings: Default::default(), returns: Default::default(),
         restored_sidewalk: Vec::new(), walk_edits: Vec::new(), lot_edits: Default::default(),
-        pw: 1, lows: vec![100], highs: vec![200], form_caps: Vec::new(), lowest_floor: None, coarse_roofs: Default::default(), bw: 1,
+        pw: 1, lows: vec![100], highs: vec![200], bw: 1,
         roofs: Vec::new(), roof_boxes: Vec::new(),
     };
     // Crown sits slightly offset from trunk (105..120, 95..115), leaving (100, 100) without CANOPY.
@@ -7545,7 +7540,7 @@ fn clean_ground_heals_road_and_plaza_sinkholes_but_keeps_hills_and_tunnels() {
         near: PatchIndex::default(), stems: PatchIndex::default(),
         fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
         walk_grade: Vec::new(), walk_back: Default::default(), landings: Default::default(), returns: Default::default(),
-        skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), lot_edits: Default::default(), pw: 1, lows: vec![10], highs: vec![200], form_caps: Vec::new(), lowest_floor: None, coarse_roofs: Default::default(), bw: 1,
+        skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), lot_edits: Default::default(), pw: 1, lows: vec![10], highs: vec![200], bw: 1,
         roofs: Vec::new(), roof_boxes: Vec::new(),
     };
     // 1. Enclosed 8x8 m road crater (like 5th St Powell BART sinkhole: 100 -> 14 -> 100) + narrow sidewalk trench.
@@ -7595,7 +7590,7 @@ fn level_street_mounds_flattens_compact_lumps_without_potholes_and_preserves_sf_
             near: PatchIndex::default(), stems: PatchIndex::default(),
             fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
             walk_grade: Vec::new(), walk_back: Default::default(), landings: Default::default(), returns: Default::default(),
-            skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), lot_edits: Default::default(), pw: 1, lows: vec![10], highs: vec![200], form_caps: Vec::new(), lowest_floor: None, coarse_roofs: Default::default(), bw: 1,
+            skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), lot_edits: Default::default(), pw: 1, lows: vec![10], highs: vec![200], bw: 1,
             roofs: Vec::new(), roof_boxes: Vec::new(),
         }
     };
@@ -7932,7 +7927,7 @@ fn sloped_street_awnings_align_to_floor_belts_and_clear_windows() {
     let b = Building {
         first: 0, count: 4, wall: kind(PLASTER, grey(12)), trim: kind(PLASTER, WHITE), glass: None,
         storey: 30, module: 30, home: true, special: 0, ground_floor: 0, seed: 7, base: 287,
-        has_surveyed_bays: false, guessed_wall: false, eave_med: 373, low: [0, 0], high: [200, 100], form: None, traits: BuildingTraits::default(),
+        has_surveyed_bays: false, guessed_wall: false, eave_med: 373, low: [0, 0], high: [200, 100], traits: BuildingTraits::default(),
     };
     let p_by = Probe { shop: None, escape_min: 0, house: Default::default(), inside: false, far: 4.0, along: 25.0, round: 25.0, long: 160.0, looks: 3 | (16 << 24), side: 0, on: [25.0, 100.0] };
     let p_in = Probe { shop: None, escape_min: 0, house: Default::default(), inside: true, far: 1.5, along: 25.0, round: 25.0, long: 160.0, looks: 3 | (16 << 24), side: 0, on: [25.0, 100.0] };
@@ -7996,12 +7991,12 @@ fn clean_sidewalks_restores_unkerbed_wide_street_sidewalks_and_keeps_kerbs_and_a
         Building {
             first: 0, count: 4, wall: kind(PLASTER, WHITE), trim: kind(PLASTER, WHITE), glass: None,
             storey: 30, module: 30, home: false, special: 0, ground_floor: 0, seed: 1, base: 100,
-            has_surveyed_bays: false, guessed_wall: false, eave_med: 200, low: [40, 40], high: [120, 160], form: None, traits: BuildingTraits::default(),
+            has_surveyed_bays: false, guessed_wall: false, eave_med: 200, low: [40, 40], high: [120, 160], traits: BuildingTraits::default(),
         },
         Building {
             first: 4, count: 4, wall: kind(PLASTER, WHITE), trim: kind(PLASTER, WHITE), glass: None,
             storey: 30, module: 30, home: false, special: 0, ground_floor: 0, seed: 2, base: 100,
-            has_surveyed_bays: false, guessed_wall: false, eave_med: 200, low: [40, 170], high: [120, 220], form: None, traits: BuildingTraits::default(),
+            has_surveyed_bays: false, guessed_wall: false, eave_med: 200, low: [40, 170], high: [120, 220], traits: BuildingTraits::default(),
         },
     ];
     let mut p = Pack {
@@ -8016,7 +8011,7 @@ fn clean_sidewalks_restores_unkerbed_wide_street_sidewalks_and_keeps_kerbs_and_a
         near: PatchIndex::default(), stems: PatchIndex::default(),
         fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
         walk_grade: Vec::new(), walk_back: Default::default(), landings: Default::default(), returns: Default::default(),
-        skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), lot_edits: Default::default(), pw: 1, lows: vec![100], highs: vec![200], form_caps: Vec::new(), lowest_floor: None, coarse_roofs: Default::default(), bw: 1,
+        skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), lot_edits: Default::default(), pw: 1, lows: vec![100], highs: vec![200], bw: 1,
         roofs: Vec::new(), roof_boxes: Vec::new(),
     };
     clean_sidewalks(&mut p);

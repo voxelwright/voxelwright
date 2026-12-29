@@ -330,12 +330,4 @@ impl Store {
 }
 
 #[cfg(test)]
-pub(crate) fn cold_test_sector(key: Key) -> crate::Scratch {
-    pristine::open(16 << 20);
-    let mut s = crate::Scratch::new();
-    pristine::fill(&mut s, key);
-    s
-}
-
-#[cfg(test)]
 mod tests;

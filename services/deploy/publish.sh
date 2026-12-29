@@ -3,10 +3,6 @@
 # Usage: bash publish.sh [dev | site | production]
 set -euo pipefail
 target=${1:-production}
-if [[ -n "${SF_BUILDINGS:-}" ]]; then
-  echo "SF_BUILDINGS is set: a rehearsal with rebuilt buildings is never deployed. Unset it." >&2
-  exit 1
-fi
 if [[ -z "${CLOUDFLARE_API_TOKEN:-}" || -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]]; then
   echo "Missing CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID for target '$target'. Configure them in the GitHub environment secrets." >&2
   exit 1
