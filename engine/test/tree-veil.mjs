@@ -512,7 +512,8 @@ test('the march has a 1x1 of nothing bound until a veil is set, and each view st
   assert.equal(m.setTreeVeil(null), false)
 
   const visLayouts = stub.layouts.filter((l) => l.entries.some((e) => e.binding === 10 && e.texture?.sampleType === 'uint'))
-  assert.equal(visLayouts.length, 3, 'one for each kind of visibility pass')
+  assert.deepEqual(visLayouts.map((l) => l.label ?? 'march-vis'), ['march-vis', 'march-vis-coarse-bgl1', 'march-vis-flat-bgl1', 'march-vis-edge-bgl1'],
+    'every kind of visibility pass that walks sees the veil (the far walls\' own pass walks nothing)')
 })
 
 // ── The meshes ──
