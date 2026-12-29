@@ -23,8 +23,10 @@ const QUIET_S = 0.25, FORGET_S = 5
 export const SOON_MS = 1
 /** Sounds this near one another (cells) have one way, while it is kept. */
 const NEAR = 15
-/** A sound that has waited so long (s), or behind so many, is heard by the nearest way there is; after `STALE_S` (a page that was put away) not at all. */
-const WAIT_S = 0.06, WAITING = 24, STALE_S = 0.5
+/** A sound that has waited so long (s) takes the way of one within so many cells: more sounds come than there is time for. */
+const LATE = [[0.2, Infinity], [0.06, 100], [-Infinity, NEAR]] as const
+/** Of a page that draws no frames, the last so many sounds wait, and none longer than this (s). */
+const WAITING = 256, STALE_S = 0.5
 
 type Vec3 = readonly [number, number, number]
 type Way = Omit<PathAcoustics, 'apparentDir'> & { apparentDir: [number, number, number] }
@@ -57,9 +59,10 @@ export function createKeptPaths(clock: () => number = () => performance.now()): 
   const kept = new Map<string, Kept>()
   let job: { of: Kept; search: PathSearch } | null = null, swept = 0
   let waiting: Waiting[] = [], found: Found[] = []
-  const nearest = (at: Vec3, within: number) => {
+  const nearest = (at: Vec3, t: number, within: number) => {
     let best: Way | null = null
     for (const f of found) {
+      if (t - f.t >= KEPT_S) continue
       const d = Math.abs(at[0] - f.at[0]) + Math.abs(at[1] - f.at[1]) + Math.abs(at[2] - f.at[2])
       if (d <= within) { best = f.way; within = d }
     }
@@ -101,9 +104,10 @@ export function createKeptPaths(clock: () => number = () => performance.now()): 
       return now
     },
     soon(at, t, ask, heard) {
-      const way = nearest(at, waiting.length < WAITING ? NEAR : Infinity)
-      if (way) heard(way)
-      else waiting.push({ at, t, ask, heard })
+      const way = nearest(at, t, NEAR)
+      if (way) { heard(way); return }
+      if (waiting.length >= WAITING) waiting.shift()
+      waiting.push({ at, t, ask, heard })
     },
     frame(t) {
       found = found.filter((f) => t - f.t < KEPT_S)
@@ -113,7 +117,7 @@ export function createKeptPaths(clock: () => number = () => performance.now()): 
         let searched = false
         for (const w of all) {
           if (t - w.t > STALE_S) continue
-          let way = nearest(w.at, t - w.t < WAIT_S ? NEAR : Infinity)
+          let way = nearest(w.at, t, LATE.find(([s]) => t - w.t >= s)?.[1] ?? NEAR)
           if (!way && (!searched || clock() - from < SOON_MS)) { way = search(w.at, t, w.ask); searched = true }
           if (way) w.heard(way)
           else waiting.push(w)

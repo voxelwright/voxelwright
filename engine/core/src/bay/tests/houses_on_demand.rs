@@ -629,6 +629,43 @@ fn a_line_through_houses_works_out_no_columns() {
     crate::fittings::clear();
 }
 
+/// Just before a house, where the next sample of the survey is higher than all of a block's own: the pavement and a
+/// neighbour's roof there are over the block's `highs`, and were air to the short way (#2855).
+#[test]
+fn what_is_over_its_block_before_a_house_is_solid() {
+    // (Of `make_test_bay_pack`: 16 words, then the ground and the top of 65 x 65 samples 10 cells apart, two bytes each.)
+    const W: usize = 65;
+    let ground = |b: &mut Vec<u8>, i: usize, h: i16| b[64 + 2 * i..66 + 2 * i].copy_from_slice(&h.to_le_bytes());
+    let steep = |b: &mut Vec<u8>| (0..W * W).filter(|i| i / W <= 19).for_each(|i| ground(b, i, 26));
+    let roofed = |b: &mut Vec<u8>| {
+        (0..W * W).for_each(|i| ground(b, W * W + i, if i % W >= 32 && i / W >= 32 { 100 } else { 110 }));
+        b[64 + 4 * W * W..64 + 5 * W * W].fill(BUILT | YARD);
+    };
+    type Lay<'a> = &'a dyn Fn(&mut Vec<u8>);
+    for (lay, corner, [x, z], ys, at) in [(&steep as Lay, [1200, 2180], [220, 192], 20..40, 26), (&roofed as Lay, [2200, 3460], [320, 320], 90..125, 105)] {
+        reset();
+        crate::fittings::clear();
+        let mut bytes = crate::bodies::tests::streaming::make_test_bay_pack(10, 20, None);
+        lay(&mut bytes);
+        STATE.with(|s| s.room.borrow_mut().clone_from(&bytes));
+        assert_eq!(load(), 1);
+        let mut site = Site::level(corner, 0, 200);
+        site.key = 7;
+        STATE.with(|s| s.room.borrow_mut().clone_from(&encode_city_rules(&[site])));
+        assert_eq!(load_rules(), 0);
+        assert!(any_house(x, z), "the house reaches over ({x}, {z})");
+        for (x, z) in (x - 12..x + 12).flat_map(|x| (z - 12..z + 12).map(move |z| (x, z))) {
+            for y in ys.clone().filter(|_| any_house(x, z)) {
+                let whole = STATE.with(|st| state_with_ref(&st.packs, |packs| kind_at(&column(packs, x, z, 1), x, y, z, 1)));
+                assert_eq!(kind_single(x, y, z), whole, "({x}, {y}, {z})");
+            }
+        }
+        assert_ne!(kind_single(x, at, z), 0, "({x}, {at}, {z}) is solid");
+    }
+    reset();
+    crate::fittings::clear();
+}
+
 /// The feet of whoever walks through a house are on its lot's ground. Whoever is set down on it from over it, and a
 /// thing that stands on its roof, are on the last of its cells; beside it nothing changes (#2844).
 #[test]

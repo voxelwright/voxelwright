@@ -2599,6 +2599,12 @@ fn fast_open_check(packs: &[Pack], x: i32, y: i32, z: i32) -> Option<bool> {
     if y > i32::from(p.highs[(bz * p.bw + bx) as usize]) + 4 {
         return Some(false);
     }
+    fast_pack_check(p, x, y, z)
+}
+
+/// `fast_open_check` from the place's own ground, trees, fixtures and roof, without its block's `highs`: where a block's
+/// next sample is higher than all of its own, the ground and the roofs at its edge are over that bound.
+fn fast_pack_check(p: &Pack, x: i32, y: i32, z: i32) -> Option<bool> {
     let g = p.ground(x, z);
     if y <= g {
         return Some(true);
@@ -2673,7 +2679,8 @@ fn house_cell(packs: &[Pack], heroes: &[Option<(Hero, f32, f32)>], x: i32, y: i3
         return Some(made);
     }
     // The pavement before a house is the street's: a lamp or a tree may stand there.
-    if owned || fast_open_check(packs, x, y, z) == Some(false) { Some(0) } else { None }
+    let bridged = || STATE.with(|st| state_with_ref(&st.bridges, |b| !b.eval_point(x as f32 + 0.5, z as f32 + 0.5, 1).is_empty()));
+    if owned || (!bridged() && fast_pack_check(p, x, y, z) == Some(false)) { Some(0) } else { None }
 }
 
 /// Fast single-cell kind query for unedited Bay columns (#73). Uses a 2048-entry direct-mapped cache for open columns

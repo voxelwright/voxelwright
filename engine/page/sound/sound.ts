@@ -352,13 +352,14 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
   }
   const play = (patch: Patch, how: Play = {}, name = 0): boolean => {
     if (context.state !== 'running') return false
-    if (how.soon && how.at && probe) {
+    if (how.soon && how.at && probe && name === 0) {
       const { base, search } = placed(how.at, how.reach), through = probe, at = [how.at[0], how.at[1], how.at[2]] as const
-      if (base.gain < 0.002) return false
+      // (Past where a search goes nothing is heard: said here, or a nearer sound beside it would be given its silence.)
+      if (base.gain < 0.002 || (search && base.far * M > search)) return false
       if (search) {
         // (Its own moment is now, however long it waits.)
         const now = { ...how, when: how.when ?? context.currentTime + (how.after ?? 0) }
-        kept.soon(at, performance.now() / 1000, () => through.probePath(at, ear.at, search), (way) => { if (context.state === 'running') sing(patch, now, name, applyPathToHear(base, way, ear.right)) })
+        kept.soon(at, performance.now() / 1000, () => through.probePath(at, ear.at, 2 * search), (way) => { if (context.state === 'running') sing(patch, now, name, applyPathToHear(base, way, ear.right)) })
         return true
       }
     }

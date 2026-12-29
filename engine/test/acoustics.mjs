@@ -358,7 +358,18 @@ console.log('Sounds that fall and break: a volley waits its turn (#2855)')
     if (i < 30) for (let k = 0; k < 8; k++) { const n = far.push(null) - 1; kept.soon([n * 100, 0, 0], t, () => { searches++; ms += 2; return { transmission: 1, occlusion: 0, diffraction: 0, cutoffHz: 20000, directTransmission: 1, apparentDir: [0, 0, -1] } }, () => { far[n] = now; longest = Math.max(longest, now - t) }) }
     kept.frame(t)
   }
-  check(far.every((t) => t !== null) && searches - from <= 60 && longest < 0.1, `240 places in half a second: all are heard, with ${searches - from} searches in 60 frames, at most ${(longest * 1000).toFixed(0)} ms late`)
+  check(far.every((t) => t !== null) && searches - from <= 60 && longest < 0.25, `240 places in half a second: all are heard, with ${searches - from} searches in 60 frames, at most ${(longest * 1000).toFixed(0)} ms late`)
+  // A page put away draws no frames: what falls meanwhile neither piles up nor is told by a way long gone.
+  let begun = 0, told = 0
+  const open = () => { begun++; ms += 2; return { transmission: 1, occlusion: 0, diffraction: 0, cutoffHz: 20000, directTransmission: 1, apparentDir: [0, 0, -1] } }
+  kept.soon([0, 0, 0], 20, open, () => { told++ })
+  kept.frame(20)
+  kept.soon([1, 0, 0], 25, open, () => { told++ })
+  check(told === 1, 'a way found five seconds ago is not given to a sound now')
+  for (let i = 0; i < 500; i++) kept.soon([1000 + i * 200, 0, 0], 30, open, () => { told++ })
+  begun = told = 0
+  for (let i = 0; i < 60; i++) kept.frame(30 + i / 60)
+  check(told === 256 && begun <= 60, `of 500 sounds with no frame drawn, the last ${told} are heard, with ${begun} searches`)
 }
 
 console.log('Safety, sample-rate independence (44.1 / 48 kHz), CEILING & timing')
