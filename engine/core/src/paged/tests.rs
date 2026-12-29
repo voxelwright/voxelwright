@@ -2269,3 +2269,41 @@ fn fittings_drawn_suppresses_ironwork_in_edited_paged_sectors() {
     assert_eq!(count_escape_steel(&restored_store), solver_steel);
     assert_eq!(count_brackets(&restored_store), solver_brackets);
 }
+
+#[test]
+fn tower_clear_replaces_a_solid_lod_even_where_the_rooms_are_already_empty() {
+    let mut scratch = crate::Scratch::new();
+    let mut packet = Vec::new();
+    let fine = Key { x: -1, y: 128, z: 0, level: 0 };
+    let parent = fine.parent();
+    let wall = 0x0e09;
+    let wave = [5, 1, -16, -8, 8192, 8200, 8, 16, 0];
+    for warm in [true, false] {
+        let mut store = Store::new(1 << 20);
+        if warm {
+            seed(&mut store, fine, 0);
+        }
+        seed(&mut store, parent, wall);
+        store.mutate(1, 0, &mut scratch, &wave, &mut packet).unwrap();
+        let check = |s: &Store| {
+            for x in 56..60 {
+                for y in 0..4 {
+                    for z in 4..8 {
+                        assert_eq!(get(s, parent, [x, y, z]), 0, "coarse wall left in a cleared room, warm={warm}");
+                    }
+                }
+            }
+            assert_eq!(get(s, parent, [55, 0, 4]), wall);
+            assert_eq!(get(s, parent, [60, 3, 7]), wall);
+        };
+        check(&store);
+        assert!(store.damage.iter().all(|&v| v == 0));
+        store.remove(parent);
+        store.remove(fine);
+        seed(&mut store, parent, wall);
+        check(&store);
+        store.mutate(2, 0, &mut scratch, &wave, &mut packet).unwrap();
+        assert_eq!(store.ack, 2);
+        assert!(packet.is_empty(), "repeat clears must coalesce");
+    }
+}

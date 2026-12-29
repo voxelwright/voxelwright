@@ -559,7 +559,7 @@ impl Store {
                 return true;
             }
             let Some(keep) = owned.get(key) else { return false };
-            blocks.images.retain(|&id, _| keep.0[id / 64] & (1 << (id & 63)) != 0);
+            blocks.retain_ids(keep);
             !blocks.is_empty()
         });
         self.overlay.live = !self.overlay.sectors.is_empty();

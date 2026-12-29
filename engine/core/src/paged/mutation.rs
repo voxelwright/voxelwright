@@ -44,10 +44,10 @@ pub(super) struct Image {
     pub fine: Fine,
 }
 
-// A permanent empty L0 brick is a tombstone: an old sector arriving
+// A permanent empty near brick is a tombstone: an old sector arriving
 // tomorrow must still lose these cells. A tower can leave over a million
 // of them. Keep one bit per brick instead of a full cell/attribute image.
-// Temporary images and parents keep their individual retention state.
+// Temporary images and L2+ parents can have deferred restores and keep their state.
 #[derive(Default, PartialEq)]
 pub(super) struct SavedBlocks {
     pub(super) images: Blocks,
@@ -82,6 +82,18 @@ impl SavedBlocks {
         ids
     }
 
+    pub(super) fn retain_ids(&mut self, keep: &Dirty) {
+        self.images.retain(|&id, _| keep.0[id / 64] & (1 << (id & 63)) != 0);
+        if let Some(mask) = &mut self.air {
+            for (word, bits) in mask.0.iter_mut().zip(&keep.0) {
+                *word &= bits;
+            }
+            if mask.empty() {
+                self.air = None;
+            }
+        }
+    }
+
     pub(super) fn remove(&mut self, id: usize) -> bool {
         if !self.cleared(id) {
             return self.images.remove(&id).is_some();
@@ -96,7 +108,7 @@ impl SavedBlocks {
 
     /// True for a new brick, including one cleared on its first edit.
     fn insert(&mut self, level: u32, id: usize, image: Image) -> bool {
-        if level == 0 && image == AIR {
+        if level <= 1 && image == AIR {
             if self.cleared(id) {
                 return false;
             }
@@ -695,6 +707,14 @@ impl Store {
         }
         let edits = crate::read_edits(words);
         let (keys, sector_runs) = affected(&edits)?;
+        // A generated L1 wall can span rooms which already read as air at L0.
+        // An aligned permanent clear covers whole L1 bricks. Even if none of
+        // the eight children changed, their parent must be reduced once.
+        const PARENT_SIDE: i32 = 8;
+        let clear_parents = group == 0 && self.filter_to > 0 && edits.iter().all(|e| {
+            matches!(e, Edit::Boxes(boxes) if boxes.iter().all(|b|
+                b.kind == 0 && (b.x0 | b.x1 | b.y0 | b.y1 | b.z0 | b.z1) & (PARENT_SIDE - 1) == 0))
+        });
         let fine = edits.iter().any(|e| matches!(e, Edit::Fine(..)));
         let blast = match edits.as_slice() {
             [Edit::Ball { centre, radius, kind: 0 }] => {
@@ -719,6 +739,18 @@ impl Store {
                 }
             } else {
                 FastMap::default()
+            };
+            let parent = if clear_parents { self.overlay.sectors.get(&key.parent()) } else { None };
+            let needs_parent = |id: usize, dirty: &Dirty| {
+                // Visit in increasing id order. The low x,z,y bits select
+                // the last sibling. A changed sibling already owns the
+                // reduction. Otherwise save one empty child with zero
+                // damage to carry the clear through eviction and fallback.
+                const LAST: usize = 1 | 4 | 16;
+                const SIBLINGS: u64 = 0x0033_0033;
+                clear_parents && id & LAST == LAST
+                    && dirty.0[id / 64] & (SIBLINGS << ((id & 63) - LAST)) == 0
+                    && !parent.is_some_and(|p| p.cleared(key.parent_brick(id)))
             };
             let resident = self.active.get(&key).filter(|r| !r.provisional);
             if resident.is_none() && !fine {
@@ -781,7 +813,7 @@ impl Store {
                             let cell_diff = old.difference(&after);
                             after.preserve_untouched(&old, cell_diff);
                             let changed = cell_diff | hidden.get(&id).copied().unwrap_or(0);
-                            if changed != 0 {
+                            if changed != 0 || needs_parent(id, &sector_dirty) {
                                 damage.entry(key).or_default().push(changed);
                                 sector_dirty.add(id);
                                 patches.entry(key).or_default().insert(id, after);
@@ -969,7 +1001,7 @@ impl Store {
                     let cell_diff = old.difference(&after);
                     after.preserve_untouched(&old, cell_diff);
                     let changed = cell_diff | hidden.get(&id).copied().unwrap_or(0);
-                    if changed != 0 {
+                    if changed != 0 || needs_parent(id, &sector_dirty) {
                         // dirty.ids() and the patch map both enumerate ascending
                         // brick ids. A removable layer is support, not damage.
                         damage.entry(key).or_default().push(changed);
