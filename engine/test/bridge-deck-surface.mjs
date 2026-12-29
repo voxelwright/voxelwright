@@ -18,7 +18,7 @@ import { readFileSync } from 'node:fs'
 import { CHROME, launchChrome, serve } from './kit.mjs'
 import { servePagedSectors } from './lib/paged-sectors.mjs'
 import {
-  BRIDGE_BIN, BRIDGE_REACH, BRIDGE_SEG, BRIDGE_SIDE, BRIDGE_SLOTS, BRIDGE_WORDS,
+  BRIDGE_BIN, BRIDGE_HEAD, BRIDGE_PIER, BRIDGE_REACH, BRIDGE_SEG, BRIDGE_SIDE, BRIDGE_SLOTS, BRIDGE_WORDS,
 } from '../page/bridge-surface.ts'
 
 const RAW_MODE = process.argv.includes('--raw')
@@ -32,7 +32,9 @@ for (const [name, ours] of [
   ['BRIDGE_REACH', BRIDGE_REACH],
   ['BRIDGE_BIN', BRIDGE_BIN],
   ['BRIDGE_SIDE', BRIDGE_SIDE],
+  ['BRIDGE_HEAD', BRIDGE_HEAD],
   ['BRIDGE_SEG', BRIDGE_SEG],
+  ['BRIDGE_PIER', BRIDGE_PIER],
   ['BRIDGE_SLOTS', BRIDGE_SLOTS],
   ['BRIDGE_CAPACITY', BRIDGE_WORDS],
 ]) {
@@ -97,9 +99,9 @@ try {
       return { ax, az, bx, bz, yTop, y4, hl, hr, flags, thick, verts: [[ax, az, y4, hl, hr, 0], [bx, bz, y4, hl, hr, 0]] }
     }
 
-    function encodeBridgesBin(spans) {
+    function encodeBridgesBin(spans, piers = []) {
       const nVerts = spans.reduce((n, s) => n + s.verts.length, 0)
-      let bytes = 20
+      let bytes = 20 + piers.length * 20
       for (const s of spans) bytes += 8 + 16 + (s.verts.length - 1) * 10
       const buf = new ArrayBuffer(bytes)
       const dv = new DataView(buf)
@@ -108,7 +110,7 @@ try {
       dv.setInt32(4, 1, true)
       dv.setInt32(8, spans.length, true)
       dv.setInt32(12, nVerts, true)
-      dv.setInt32(16, 0, true)
+      dv.setInt32(16, piers.length, true)
       let o = 20
       for (const s of spans) {
         dv.setUint16(o, s.flags, true); u8[o + 2] = s.thick; u8[o + 3] = 0
@@ -123,10 +125,20 @@ try {
           u8[o + 6] = cur[3]; u8[o + 7] = cur[4]; u8[o + 8] = cur[5]; u8[o + 9] = 0; o += 10
         }
       }
+      for (const p of piers) {
+        dv.setInt32(o, p.x, true); dv.setInt32(o + 4, p.z, true)
+        dv.setInt16(o + 8, p.yTop, true); dv.setInt16(o + 10, p.yBot, true)
+        u8[o + 12] = p.rad; dv.setInt8(o + 13, p.nx); dv.setInt8(o + 14, p.nz); u8[o + 15] = 0
+        u8[o + 16] = p.capL; u8[o + 17] = p.capR; u8[o + 18] = 0; u8[o + 19] = 0
+        o += 20
+      }
       return u8
     }
 
-    function evalBridgesVoxel(spans, wx, wy, wz, size) {
+    function evalBridgesVoxel(spans, wx, wy, wz, size, piers = [], hole = null) {
+      if (hole && wx >= hole.x0 && wx <= hole.x1 && wy >= hole.y0 && wy <= hole.y1 && wz >= hole.z0 && wz <= hole.z1) {
+        return 0
+      }
       const decks = []
       for (const s of spans) {
         const dx = s.bx - s.ax, dz = s.bz - s.az
@@ -197,6 +209,22 @@ try {
         if (d.edgeDist < 4.5) return K_FASCIA
         return K_GIRDER
       }
+      for (const p of piers) {
+        const dx = wx - p.x, dz = wz - p.z
+        const rad = Math.max(p.rad, size * 0.5)
+        const ax = Math.abs(dx), az = Math.abs(dz)
+        if (ax <= rad && az <= rad && ax + az <= rad * 1.42) {
+          if (wy >= p.yBot && wy <= p.yTop) return wy >= p.yTop - 5 ? K_GIRDER : K_FASCIA
+        }
+        const pnx = p.nx / 127, pnz = p.nz / 127
+        const along = dx * pnx + dz * pnz
+        const across = Math.abs(dx * -pnz + dz * pnx)
+        const capHalf = Math.max(7, size * 0.5)
+        if (across <= capHalf && along >= -p.capR && along <= p.capL) {
+          const capBot = Math.max(p.yTop - 8, p.yBot)
+          if (wy >= capBot && wy <= p.yTop) return wy <= capBot + 1 ? K_GIRDER : K_FASCIA
+        }
+      }
       return 0
     }
 
@@ -234,7 +262,7 @@ try {
     for (let L = 0; L < LEVELS; L++) new Int32Array(emptyTop.buffer).fill(-1000000, L * STRIDE + SLOTS + SUP_WORDS, (L + 1) * STRIDE)
     let pageKey = 0
 
-    function buildLevelTop(L, spansHere) {
+    function buildLevelTop(L, spansHere, piersHere = [], hole = null) {
       const top = emptyTop.slice(), signed = new Int32Array(top.buffer)
       const s = 1 << L
       const base = L * STRIDE
@@ -247,29 +275,44 @@ try {
           minY: sp.yTop - 32, maxY: sp.yTop + 32,
         }
       })
+      const pierBoxes = piersHere.map((p) => {
+        const reach = Math.max(p.rad, p.capL, p.capR) + 12
+        return {
+          minX: p.x - reach, maxX: p.x + reach,
+          minZ: p.z - reach, maxZ: p.z + reach,
+          minY: p.yBot - 4, maxY: p.yTop + 4,
+        }
+      })
+      const allBoxes = [...boxes, ...pierBoxes]
       for (let sy = 0; sy < GRID[1]; sy++) {
         const wy0 = sy * 64 * s, wy1 = (sy + 1) * 64 * s
-        if (!boxes.some((b) => wy1 >= b.minY && wy0 <= b.maxY)) continue
+        if (!allBoxes.some((b) => wy1 >= b.minY && wy0 <= b.maxY)) continue
         for (let sz = 0; sz < GRID[2]; sz++) {
           const wz0 = sz * 64 * s, wz1 = (sz + 1) * 64 * s
-          if (!boxes.some((b) => wz1 >= b.minZ && wz0 <= b.maxZ)) continue
+          if (!allBoxes.some((b) => wz1 >= b.minZ && wz0 <= b.maxZ)) continue
           for (let sx = 0; sx < GRID[0]; sx++) {
             const wx0 = sx * 64 * s, wx1 = (sx + 1) * 64 * s
             const active = spansHere.filter((_, idx) => {
               const b = boxes[idx]
               return wx1 >= b.minX && wx0 <= b.maxX && wz1 >= b.minZ && wz0 <= b.maxZ && wy1 >= b.minY && wy0 <= b.maxY
             })
-            if (!active.length) continue
+            const activePiers = piersHere.filter((_, idx) => {
+              const b = pierBoxes[idx]
+              return wx1 >= b.minX && wx0 <= b.maxX && wz1 >= b.minZ && wz0 <= b.maxZ && wy1 >= b.minY && wy0 <= b.maxY
+            })
+            if (!active.length && !activePiers.length) continue
             const cells = new Uint16Array(64 * 64 * 64)
             let any = false
             for (let y = 0; y < 64; y++) {
               const wy = Math.floor((sy * 64 + y) * s + s * 0.5)
-              if (!active.some((sp) => wy >= sp.yTop - 24 && wy <= sp.yTop + 16)) continue
+              const yOk = active.some((sp) => wy >= sp.yTop - 24 && wy <= sp.yTop + 16)
+                || activePiers.some((p) => wy >= p.yBot - 2 && wy <= p.yTop + 2)
+              if (!yOk) continue
               for (let z = 0; z < 64; z++) {
                 const wz = (sz * 64 + z + 0.5) * s
                 for (let x = 0; x < 64; x++) {
                   const wx = (sx * 64 + x + 0.5) * s
-                  const k = evalBridgesVoxel(active, wx, wy, wz, s)
+                  const k = evalBridgesVoxel(active, wx, wy, wz, s, activePiers, hole)
                   if (k) { cells[x + 64 * (z + 64 * y)] = k; any = true }
                 }
               }
@@ -294,23 +337,34 @@ try {
       return { top, roof: roof * s }
     }
 
+    const spanUnder = makeSpan(256, 256, 160, 140, 62, 62)
+    const pierUnder = {
+      x: 256, z: 256, yTop: 125, yBot: 10, rad: 12,
+      nx: Math.round(nx * 127), nz: Math.round(nz * 127),
+      capL: 42, capR: 42,
+    }
+    // 5x12x5 cell dug hole centered on the (-X, -Z) 45-degree slanted pier face around (247.5, 65, 247.5)
+    const pierHole = { x0: 243, x1: 250, y0: 58, y1: 72, z0: 243, z1: 250 }
+
     const sceneL1 = buildLevelTop(1, [spanL1])
     const sceneL2 = buildLevelTop(2, [spanL2])
     const sceneL3 = buildLevelTop(3, [spanL3])
     const sceneStack = buildLevelTop(1, [spanMergeA, spanMergeB, spanUpper])
+    const sceneUnder = buildLevelTop(0, [spanUnder], [pierUnder])
+    const sceneUnderDug = buildLevelTop(0, [spanUnder], [pierUnder], pierHole)
     pages.flush((at, words) => device.queue.writeBuffer(poolBuffer, at * 4, words))
 
     const levels = Array.from({ length: LEVELS }, (_, L) => ({
       index: L, grid: GRID, origin: [0, 0, 0], whole: { low: [0, 0, 0], high: [...GRID] }, roof: 256, roofs: [256, 256, 256, 256],
     }))
-    const activateScene = (scene, L, spansForCore) => {
+    const activateScene = (scene, L, spansForCore, piersForCore = []) => {
       device.queue.writeBuffer(topBuffer, 0, scene.top)
       for (let i = 0; i < LEVELS; i++) {
         const r = i === L ? scene.roof : 0
         levels[i].roof = r
         levels[i].roofs = [r, r, r, r]
       }
-      const bytes = encodeBridgesBin(spansForCore)
+      const bytes = encodeBridgesBin(spansForCore, piersForCore)
       core.bay_begin()
       const rm = core.bay_room(bytes.length)
       new Uint8Array(core.memory.buffer, rm, bytes.length).set(bytes)
@@ -515,8 +569,156 @@ try {
       }
     }
 
+    const unpackFace = (f) => {
+      if (f === 1) return [1, 0, 0]
+      if (f === 2) return [-1, 0, 0]
+      if (f === 3) return [0, 1, 0]
+      if (f === 4) return [0, -1, 0]
+      if (f === 5) return [0, 0, 1]
+      if (f === 6) return [0, 0, -1]
+      return [0, 0, 0]
+    }
+    const normalAtPx = (vis0, vis1, x, y) => {
+      const idx = y * rowStrideU32 + x * 4
+      const w = vis0[idx + 3]
+      if ((w & 0x00800000) === 0) return null
+      const meta = vis1[idx + 2]
+      if (meta !== 0 && (w & 0x20000000) !== 0) {
+        if (meta < 0) {
+          const code = (Math.round(-meta) - 1) >>> 0
+          const a = (code & 4095) * ((2 * Math.PI) / 4096)
+          const magY = ((code >>> 12) & 1023) / 1023
+          const ny = (code & 0x400000) !== 0 ? -magY : magY
+          const nh = Math.sqrt(Math.max(1 - ny * ny, 0))
+          return [Math.sin(a) * nh, ny, Math.cos(a) * nh]
+        }
+        const a = ((Math.round(meta) - 1) & 4095) * ((2 * Math.PI) / 4096)
+        return [Math.sin(a), 0, Math.cos(a)]
+      }
+      return unpackFace((w >>> 20) & 7)
+    }
+    const normalStats = (samples, expected) => {
+      const distinct = new Set()
+      let maxAngleDeg = 0, transitions = 0, prevKey = null
+      for (const n of samples) {
+        const key = `${Math.round(n[0] * 20)},${Math.round(n[1] * 20)},${Math.round(n[2] * 20)}`
+        distinct.add(key)
+        if (prevKey !== null && prevKey !== key) transitions++
+        prevKey = key
+        const d = Math.max(-1, Math.min(1, n[0] * expected[0] + n[1] * expected[1] + n[2] * expected[2]))
+        const angDeg = (Math.acos(d) * 180) / Math.PI
+        if (angDeg > maxAngleDeg) maxAngleDeg = angDeg
+      }
+      return { count: samples.length, distinct: distinct.size, transitions, maxAngleDeg }
+    }
+
+    // Check wing sloping underside (one normal along a line across the wing seen from below),
+    // slanted pier face (one normal over its height and width), rotated bent cap, and a dug hole in the pier (#2842).
+    activateScene(sceneUnder, 0, [spanUnder], [pierUnder])
+    uploadBridgeFieldAt(256, 256)
+
+    // 1) Wing underside: camera below the right wing (outN = (-nx, -nz)), looking up at the wing center (~6 cells in from outer edge).
+    const outRx = -nx, outRz = -nz
+    const wingLen = Math.hypot(0.52 * outRx, -1, 0.52 * outRz)
+    const wingExpectedN = [(0.52 * outRx) / wingLen, -1 / wingLen, (0.52 * outRz) / wingLen]
+    const wingTarget = [256 + ux * 60 + outRx * 56, 129, 256 + uz * 60 + outRz * 56]
+    const wingEye = [wingTarget[0] + outRx * 36 - ux * 20, 72, wingTarget[2] + outRz * 36 - uz * 20]
+    const wingView = lookAt(wingEye, wingTarget, 45)
+    const wingFrame = await draw(wingView, true)
+    const wingSingle = await draw(wingView, false)
+    let wingParityDiff = 0
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      if (kindAtPx(wingFrame.vis0, x, y) !== kindAtPx(wingSingle.vis0, x, y)) wingParityDiff++
+    }
+    // Sample a vertical screen column crossing the wing from girder soffit out to fascia (around screen center x = W/2).
+    // Wing spans ~12 cells wide (~1.2 m) at ~65 cells distance -> ~200 px vertically near center; find all K_SOFFIT hits on the sloped wing.
+    const wingSamples = []
+    const wingColX = Math.floor(W * 0.5)
+    for (let y = Math.floor(H * 0.2); y < Math.floor(H * 0.8); y++) {
+      const idx = y * rowStrideU32 + wingColX * 4
+      const w = wingFrame.vis0[idx + 3]
+      if ((w & 0x00800000) === 0) continue
+      const k = w & 0xffff
+      if (k !== K_SOFFIT && k !== K_FASCIA && k !== K_GIRDER) continue
+      const cx = wingFrame.vis0[idx] | 0
+      const cz = wingFrame.vis0[idx + 2] | 0
+      const signed = (cx + 0.5 - spanUnder.ax) * nx + (cz + 0.5 - spanUnder.az) * nz
+      const edgeDist = 62 - Math.abs(signed)
+      // Strictly interior to the 12-cell cantilevered wing (edgeDist in [1.5, 10.5])
+      if (signed < 0 && edgeDist > 1.5 && edgeDist < 10.5) {
+        const n = normalAtPx(wingFrame.vis0, wingFrame.vis1, wingColX, y)
+        if (n) wingSamples.push(n)
+      }
+    }
+    const wingStats = normalStats(wingSamples, wingExpectedN)
+
+    // 2) Slanted 45-degree pier face (-X, -Z) and rotated bent cap: camera looking straight at (-0.7071, 0, -0.7071) face.
+    const pierExpectedN = [-Math.SQRT1_2, 0, -Math.SQRT1_2]
+    const pierEye = [256 - 72, 65, 256 - 72]
+    const pierView = lookAt(pierEye, [256, 75, 256], 55)
+    const pierFrame = await draw(pierView, true)
+    const pierSingle = await draw(pierView, false)
+    let pierParityDiff = 0
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      if (kindAtPx(pierFrame.vis0, x, y) !== kindAtPx(pierSingle.vis0, x, y)) pierParityDiff++
+    }
+    const pierSamples = []
+    for (let y = Math.floor(H * 0.28); y < Math.floor(H * 0.85); y += 2) {
+      for (let x = Math.floor(W * 0.44); x < Math.floor(W * 0.56); x += 2) {
+        const idx = y * rowStrideU32 + x * 4
+        const w = pierFrame.vis0[idx + 3]
+        if ((w & 0x00800000) === 0) continue
+        const cx = pierFrame.vis0[idx] | 0
+        const cy = pierFrame.vis0[idx + 1] | 0
+        const cz = pierFrame.vis0[idx + 2] | 0
+        const dx = cx + 0.5 - pierUnder.x, dz = cz + 0.5 - pierUnder.z
+        // Interior to the (-X, -Z) 45-degree chamfered face, below the bent cap
+        if (cy >= 25 && cy <= 108 && dx < -3 && dz < -3 && Math.abs(dx - dz) < 4.5) {
+          const n = normalAtPx(pierFrame.vis0, pierFrame.vis1, x, y)
+          if (n) pierSamples.push(n)
+        }
+      }
+    }
+    const pierStats = normalStats(pierSamples, pierExpectedN)
+
+    // 3) Dug hole in the slanted pier face: carve pierHole out of the voxel grid while keeping pierUnder in bridges.bin.
+    activateScene(sceneUnderDug, 0, [spanUnder], [pierUnder])
+    uploadBridgeFieldAt(256, 256)
+    const dugFrame = await draw(pierView, true)
+    // Compare center of dug hole (world ~(247.5, 65, 247.5)) vs intact frame:
+    // Every pixel aimed into the dug hole must step deeper into the pier (tDug > tIntact + 1.5 cells),
+    // while undamaged pier face pixels above/below the hole keep the single smooth slanted normal.
+    let holeDeeperPx = 0, holeCheckedPx = 0
+    const dugIntactSamples = []
+    for (let y = Math.floor(H * 0.28); y < Math.floor(H * 0.85); y += 2) {
+      for (let x = Math.floor(W * 0.44); x < Math.floor(W * 0.56); x += 2) {
+        const idx = y * rowStrideU32 + x * 4
+        const w0 = pierFrame.vis0[idx + 3]
+        const w1 = dugFrame.vis0[idx + 3]
+        if ((w0 & 0x00800000) === 0 || (w1 & 0x00800000) === 0) continue
+        const cy0 = pierFrame.vis0[idx + 1] | 0
+        const cx0 = pierFrame.vis0[idx] | 0
+        const cz0 = pierFrame.vis0[idx + 2] | 0
+        const dx0 = cx0 + 0.5 - pierUnder.x, dz0 = cz0 + 0.5 - pierUnder.z
+        if (dx0 >= -3 || dz0 >= -3 || Math.abs(dx0 - dz0) >= 4.5) continue
+        if (cy0 >= 61 && cy0 <= 69 && Math.abs(dx0 - dz0) < 2.2) {
+          holeCheckedPx++
+          const t0 = pierFrame.vis1[idx]
+          const t1 = dugFrame.vis1[idx]
+          if (t1 - t0 >= 1.5 && (w1 & 0x20000000) === 0) holeDeeperPx++
+        } else if ((cy0 >= 25 && cy0 <= 50) || (cy0 >= 80 && cy0 <= 108)) {
+          const n = normalAtPx(dugFrame.vis0, dugFrame.vis1, x, y)
+          if (n) dugIntactSamples.push(n)
+        }
+      }
+    }
+    const dugIntactStats = normalStats(dugIntactSamples, pierExpectedN)
+
     m.destroy()
-    return { loadedSpans, hasBridgeField, errors, results, goreDeckPx, goreBarPx, upperBarPx }
+    return {
+      loadedSpans, hasBridgeField, errors, results, goreDeckPx, goreBarPx, upperBarPx,
+      wingStats, wingParityDiff, pierStats, pierParityDiff, holeCheckedPx, holeDeeperPx, dugIntactStats,
+    }
   }, RAW_MODE)
 
   check(report.errors.length === 0, `zero WebGPU uncaptured errors (got ${report.errors.join('; ')})`)
@@ -540,6 +742,26 @@ try {
     }
   }
   check(report.goreDeckPx > 200 && report.upperBarPx > 200, `stacked double-deck + merge gore rendered (lower deck=${report.goreDeckPx}, upper barrier=${report.upperBarPx}, lower outer barrier=${report.goreBarPx})`)
+  check(
+    report.wingStats.count >= 40 && report.wingStats.distinct === 1 && report.wingStats.maxAngleDeg < 1.5,
+    `wing underside has one normal across its width (n=${report.wingStats.count}, distinct=${report.wingStats.distinct}, transitions=${report.wingStats.transitions}, maxErr=${report.wingStats.maxAngleDeg.toFixed(2)} deg)`,
+  )
+  check(
+    report.pierStats.count >= 120 && report.pierStats.distinct === 1 && report.pierStats.maxAngleDeg < 1.5,
+    `slanted pier face has one normal over height and width (n=${report.pierStats.count}, distinct=${report.pierStats.distinct}, transitions=${report.pierStats.transitions}, maxErr=${report.pierStats.maxAngleDeg.toFixed(2)} deg)`,
+  )
+  check(
+    report.holeCheckedPx >= 20 && report.holeDeeperPx >= Math.floor(report.holeCheckedPx * 0.85),
+    `dug hole in pier still shows (deepened=${report.holeDeeperPx}/${report.holeCheckedPx} px)`,
+  )
+  check(
+    report.dugIntactStats.count >= 80 && report.dugIntactStats.distinct === 1 && report.dugIntactStats.maxAngleDeg < 1.5,
+    `undamaged pier face around dug hole keeps one normal (n=${report.dugIntactStats.count}, distinct=${report.dugIntactStats.distinct}, maxErr=${report.dugIntactStats.maxAngleDeg.toFixed(2)} deg)`,
+  )
+  check(
+    report.wingParityDiff === 0 && report.pierParityDiff === 0,
+    `underside/pier sparse multi-pass matches single-pass cs_vis (wingDiff=${report.wingParityDiff}, pierDiff=${report.pierParityDiff})`,
+  )
 } finally {
   await browser.close().catch(() => {})
   app.stop()

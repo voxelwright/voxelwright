@@ -85,12 +85,17 @@ fn wallNormal(metaValue: f32) -> vec3f {
   if (metaValue < 0.0) {
     let code = u32(-metaValue) - 1u;
     let a = f32(code & 4095u) * ${(2 * Math.PI / 4096).toFixed(10)};
-    let ny = f32((code >> 12u) & 1023u) / 1023.0;
+    let magY = f32((code >> 12u) & 1023u) / 1023.0;
+    let ny = select(magY, -magY, (code & 0x400000u) != 0u);
     let nh = sqrt(max(1.0 - ny * ny, 0.0));
     return vec3f(sin(a) * nh, ny, cos(a) * nh);
   }
   let a = f32((u32(metaValue) - 1u) & 4095u) * ${(2 * Math.PI / 4096).toFixed(10)};
   return vec3f(sin(a), 0.0, cos(a));
+}
+// Downward-facing refined plane (freeway wing/girder/cap soffit, bit 22 of negative metaValue, #2842).
+fn wallDown(metaValue: f32) -> bool {
+  return metaValue < 0.0 && (((u32(-metaValue) - 1u) & 0x400000u) != 0u);
 }
 // x: ambient left by the belt or cornice overhead, y: sun left by its shadow.
 fn wallShade(metaValue: f32) -> vec2f {

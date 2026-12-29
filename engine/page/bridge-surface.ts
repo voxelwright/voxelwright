@@ -3,34 +3,36 @@ import type { Core } from './main/types.ts'
 import type { Marcher } from './march.ts'
 import { wasmView } from './wasm.ts'
 
-// Analytic elevated freeway deck paint, edges and Jersey barriers (#2839).
-// Every span of `bridges.bin` within 512 m of the eye is packed by the Rust core
+// Analytic elevated freeway decks, cantilevered wing soffits, girder sides, piers and bent caps (#2839, #2842).
+// Every span and pier of `bridges.bin` within 512 m of the eye is packed by the Rust core
 // (`Bridges::pack_field` -> `bay_bridge_field`) into a 64 x 64 grid of 16 m bins
 // appended right after `FAR_WALL` in the shared `roadField` storage buffer (zero
 // extra storage buffer bindings).
 //
 // In the visibility pass:
 // - `bridgeMayBe` is a 1-bin + Y-range prefilter safe for `cs_vis_coarse`/`cs_vis_edges`
-//   (zero segment loop, zero extra register pressure when no freeway is in view).
+//   (zero segment/pier loop, zero extra register pressure when no freeway is in view).
 // - `bridgeHit` runs in `cs_vis_walls` (desktop multi-pass), `cs_vis_flat`, and fallback
-//   `cs_vis`: it intersects the exact 3D Jersey barrier prism, outer girder fascia, and
-//   smooth sloped deck plane from L0 through L4 (up to 500 m), draws straight lane dashes,
-//   yellow/white edge lines, shoulders and barriers at any bearing, respects merge gores
-//   and stacked viaducts, and emits `over` (`farOver`) on protruding edge/top teeth.
+//   `cs_vis`: it intersects the exact 3D Jersey barrier prism, outer girder fascia/side,
+//   sloping cantilevered wing underside, flat box-girder soffit, smooth sloped deck plane,
+//   octagonal pier shafts, and rotated transverse bent caps from L0 through L4 (up to 500 m),
+//   keeping player-dug holes visible by gating on the undamaged shape's skin and live backing cells.
 export const BRIDGE_REACH = 5120
 export const BRIDGE_BIN = 160
 export const BRIDGE_SIDE = 64
+export const BRIDGE_HEAD = 8
 export const BRIDGE_SEG = 16
+export const BRIDGE_PIER = 8
 export const BRIDGE_SLOTS = 64
-export const BRIDGE_WORDS = 32768
-/** Where bridge segments start in `roadField`, right after `FAR_WALL`. */
+export const BRIDGE_WORDS = 49152
+/** Where bridge segments and piers start in `roadField`, right after `FAR_WALL`. */
 export const BRIDGE_AT = FAR_WALL_AT + FAR_WALL_WORDS
 /** `?bridgedeck=0` draws raw bridge voxel cells, for A/B at one camera. */
 export const BRIDGE_DECKS_ON = new URLSearchParams(globalThis.location?.search ?? '').get('bridgedeck') !== '0'
 
 type BridgeCore = Pick<Core, 'memory' | 'bay_road_epoch' | 'bay_bridge_field' | 'bay_bridge_field_words'>
 
-/** Sends nearby bridge segments again after 40 m of travel, or when a pack / bridges.bin lands (#2839). */
+/** Sends nearby bridge segments and piers again after 40 m of travel, or when a pack / bridges.bin lands (#2839, #2842). */
 export function bridgeFieldUpdater(enabled = BRIDGE_DECKS_ON) {
   let epoch = -1, x = 0, z = 0, memory: WebAssembly.Memory | undefined
   return (core: BridgeCore, march: Partial<Pick<Marcher, 'bridgeField'>>, eyeX: number, eyeZ: number, active: boolean) => {
@@ -53,12 +55,12 @@ export function bridgeFieldUpdater(enabled = BRIDGE_DECKS_ON) {
 
 /**
  * Cheap bin + Y-range prefilter for `cs_vis_coarse`, `cs_vis_edges`, `cs_vis_flat`, and `cs_vis_walls`.
- * Single-exit, zero segment loops, zero reserved WGSL identifiers.
+ * Single-exit, zero segment/pier loops, zero reserved WGSL identifiers.
  */
 export const BRIDGE_MAY_BE = /* wgsl */ `
 fn bridgeMayBe(cell: vec3i, level: u32, kind: u32, face: u32) -> bool {
   var may = false;
-  if (level <= 4u && (kind & 15u) == 7u && (kind & 16u) == 0u && face != 0u && face != 4u
+  if (level <= 4u && (kind & 15u) == 7u && (kind & 16u) == 0u && face != 0u
       && arrayLength(&roadField) >= ${BRIDGE_AT + BRIDGE_WORDS}u && roadField[${BRIDGE_AT + 2}] == ${BRIDGE_SIDE}.0) {
     let lv = g.level[level];
     let cellDm = 1.0 / (lv.scale * ROAD_UNIT);
@@ -66,7 +68,7 @@ fn bridgeMayBe(cell: vec3i, level: u32, kind: u32, face: u32) -> bool {
     let local = vec2i(floor((vec2f(cell.xz) + 0.5) * cellDm)) - corner;
     if (all(local >= vec2i(0)) && all(local < vec2i(${BRIDGE_BIN * BRIDGE_SIDE}))) {
       let bin = local / ${BRIDGE_BIN};
-      let bIdx = ${BRIDGE_AT + 4}u + u32(bin.y * ${BRIDGE_SIDE} + bin.x) * 2u;
+      let bIdx = ${BRIDGE_AT + BRIDGE_HEAD}u + u32(bin.y * ${BRIDGE_SIDE} + bin.x) * 2u;
       let list = u32(roadField[bIdx]);
       if ((list % ${BRIDGE_SLOTS}u) > 0u) {
         let yr = u32(roadField[bIdx + 1u]);
@@ -82,7 +84,7 @@ fn bridgeMayBe(cell: vec3i, level: u32, kind: u32, face: u32) -> bool {
 `
 
 /**
- * Analytic bridge deck, lane paint, edge lines, Jersey barriers, and outer fascia (#2839).
+ * Analytic bridge deck, lane paint, Jersey barriers, wing/girder soffits, octagonal piers and bent caps (#2839, #2842).
  * All helpers are single-exit for Metal AGX compile hygiene and free of WGSL reserved words.
  */
 export const BRIDGE_SURFACE = /* wgsl */ `
@@ -93,6 +95,7 @@ const BR_YELLOW: u32 = 0x3c07u;
 const BR_CAP: u32 = 0x0407u;
 const BR_BARRIER: u32 = 0x0507u;
 const BR_SIDEWALK: u32 = 0x0607u;
+const BR_GIRDER: u32 = 0x0707u;
 const BR_SOFFIT: u32 = 0x0807u;
 const BR_SHOULDER: u32 = 0x0907u;
 const BR_DECK: u32 = 0x0a07u;
@@ -105,11 +108,33 @@ fn bridgeFade(dist: f32, ext: f32) -> f32 {
   return select(1.0, clamp((dist + ext) / max(2.0 * ext, 0.001), 0.0, 1.0), ext > 1.0);
 }
 
-// Plain upright wall metadata (wallPlain == true, full ambient/sun shade) so barriers and fascia
-// shade as smooth concrete without house cladding or voxel step stripes.
+// Plain upright wall metadata (wallPlain == true, full ambient/sun shade) so barriers, fascia,
+// pier shafts and bent caps shade as smooth concrete without house cladding or voxel step stripes.
 fn bridgePlainWall(n2: vec2f) -> f32 {
   let turn = u32(round(atan2(n2.x, n2.y) * ${(4096 / (2 * Math.PI)).toFixed(6)} + 4096.0)) & 4095u;
   return f32(1u + turn + (63u << 17u));
+}
+
+// Pack any 3D unit normal (using bit 22 of negative metaValue when ny < 0) as a plain refinedWall plane.
+fn bridgePlainNormal(n3: vec3f) -> f32 {
+  let nh = length(n3.xz);
+  let turn = select(0u, u32(round(atan2(n3.x, n3.z) * ${(4096 / (2 * Math.PI)).toFixed(6)} + 4096.0)) & 4095u, nh > 1e-4);
+  let ny10 = clamp(u32(round(abs(n3.y) * 1023.0)), 0u, 1023u);
+  let negBit = select(0u, 0x400000u, n3.y < 0.0);
+  return -f32(1u + turn + (ny10 << 12u) + negBit);
+}
+
+// Confirm at L0 that the cell just behind an analytic surface point is still solid (not a player-dug hole).
+fn bridgeBacked(qProbe: vec3f, cell: vec3i, level: u32, corner: vec2i) -> bool {
+  var ok = true;
+  if (level == 0u) {
+    let behind = (vec3i(floor(qProbe)) + vec3i(corner.x, 0, corner.y)) * i32(ROAD_UNIT);
+    if (any(behind != cell)) {
+      let live = kindExactAt(behind - g.level[0].cells, 0u) & 15u;
+      ok = live != 0u && live != 5u && live != 11u;
+    }
+  }
+  return ok;
 }
 
 // Analytic lane markings, edge lines, shoulder, and sidewalk at (signed, edgeDist, along) in 10 cm cells,
@@ -172,11 +197,13 @@ fn bridgePaint(signed: f32, edgeDist: f32, along: f32, flags: u32, rampIn: bool,
 
 // True when another same-level deck covers qXZ without a barrier (a merge gore or fork),
 // respecting bridges.rs WALL_STEP (3 cells) / WALL_CLEAR (10 cells) when the higher road keeps its wall.
-fn bridgeBarSuppressed(qXZ: vec2f, ySeg: f32, sideOutN: vec2f, edgeDistSeg: f32, skipIdx: u32, first: u32, count: u32, segsBase: u32) -> bool {
+fn bridgeBarSuppressed(qXZ: vec2f, ySeg: f32, sideOutN: vec2f, edgeDistSeg: f32, skipIdx: u32, first: u32, count: u32, segCount: u32, segsBase: u32) -> bool {
   var suppressed = false;
   for (var j = 0u; j < count; j++) {
+    let rawId = u32(roadField[first + j]);
+    if (rawId >= segCount) { break; }
     if (j == skipIdx) { continue; }
-    let kj = segsBase + u32(roadField[first + j]) * ${BRIDGE_SEG}u;
+    let kj = segsBase + rawId * ${BRIDGE_SEG}u;
     let ya = roadField[kj + 8u];
     let yb = roadField[kj + 9u];
     if (ySeg < min(ya, yb) - 20.0 || ySeg > max(ya, yb) + 20.0) { continue; }
@@ -226,7 +253,7 @@ fn bridgeBarSuppressed(qXZ: vec2f, ySeg: f32, sideOutN: vec2f, edgeDistSeg: f32,
 
 fn bridgeHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) -> BridgeRes {
   var res = BridgeRes(t, 0.0, cell, kind, face, 0u, 0.0, false);
-  if (level <= 4u && (kind & 15u) == 7u && (kind & 16u) == 0u && face != 0u && face != 4u
+  if (level <= 4u && (kind & 15u) == 7u && (kind & 16u) == 0u && face != 0u
       && arrayLength(&roadField) >= ${BRIDGE_AT + BRIDGE_WORDS}u && roadField[${BRIDGE_AT + 2}] == ${BRIDGE_SIDE}.0) {
     let lv = g.level[level];
     let cellDm = 1.0 / (lv.scale * ROAD_UNIT);
@@ -235,12 +262,14 @@ fn bridgeHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) -
     let local = vec2i(floor(cellMidXZ));
     if (all(local >= vec2i(0)) && all(local < vec2i(${BRIDGE_BIN * BRIDGE_SIDE}))) {
       let bin = local / ${BRIDGE_BIN};
-      let bIdx = ${BRIDGE_AT + 4}u + u32(bin.y * ${BRIDGE_SIDE} + bin.x) * 2u;
+      let bIdx = ${BRIDGE_AT + BRIDGE_HEAD}u + u32(bin.y * ${BRIDGE_SIDE} + bin.x) * 2u;
       let list = u32(roadField[bIdx]);
       let count = list % ${BRIDGE_SLOTS}u;
       if (count > 0u) {
         let first = ${BRIDGE_AT}u + list / ${BRIDGE_SLOTS}u;
         let segsBase = ${BRIDGE_AT}u + u32(roadField[${BRIDGE_AT + 3}]);
+        let piersBase = ${BRIDGE_AT}u + u32(roadField[${BRIDGE_AT + 4}]);
+        let segCount = u32(roadField[${BRIDGE_AT + 5}]);
         let anchor = vec2i(i32(g.fog.w), i32(g.fogTint.a)) / i32(ROAD_UNIT);
         let world = (g.eye + rd * t) / ROAD_UNIT;
         let p = vec3f(world.x + f32(anchor.x - corner.x), world.y - g.sea / ROAD_UNIT, world.z + f32(anchor.y - corner.y));
@@ -277,8 +306,12 @@ fn bridgeHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) -
         var winAlong = 0.0;
         var winFlags = 0u;
 
-        for (var i = 0u; i < count; i++) {
-          let k = segsBase + u32(roadField[first + i]) * ${BRIDGE_SEG}u;
+        // Segments precede piers in every bin list (rawId < segCount).
+        var listIdx = 0u;
+        for (; listIdx < count; listIdx++) {
+          let rawId = u32(roadField[first + listIdx]);
+          if (rawId >= segCount) { break; }
+          let k = segsBase + rawId * ${BRIDGE_SEG}u;
           let ya = roadField[k + 8u];
           let yb = roadField[k + 9u];
           let fl = u32(roadField[k + 15u]);
@@ -302,39 +335,48 @@ fn bridgeHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) -
           let gradeS = (yb - ya) / segLen;
           let vfA = (fl >> 12u) & 7u;
           let vfB = (fl >> 15u) & 7u;
-          let fasciaDepth = max(thick - 6.0, 4.0);
+          let soffitDepth = thick + 1.0;
+          let fasciaDepth = max(thick - 5.24, 5.0);
+          let wingCapD = min(0.0, (thick - 4.0) / 0.52 - 12.0);
 
           // Check whether the hit voxel cell lies longitudinally within this segment.
           let cAp = cellMidXZ - a;
           let cDa = dot(cAp, ta);
           let cDb = dot(b - cellMidXZ, tb);
-          let cInSpan = cDa >= -extA && cDb >= -extB;
+          let cInSpan = cDa >= -extA - 0.5 * cellDm && cDb >= -extB - 0.5 * cellDm;
           let cDaP = max(cDa, 0.0);
           let cDbP = max(cDb, 0.0);
           let cDen = cDaP + cDbP;
           let cU = select(0.0, clamp(cDaP / cDen, 0.0, 1.0), cDen > 1e-4);
           let cVf = select(vfB, vfA, cU < 0.5);
           let cRamp = (cVf & 4u) != 0u;
+          let cYSeg = ya + gradeS * dot(cAp, dir);
 
           let h0 = p.y - (ya + gradeS * dot(p.xz - a, dir));
           let dh = rd.y - gradeS * dot(rd.xz, dir);
 
-          // 1) 3D Jersey barrier prism + outer girder fascia on both walled sides.
-          if (!(((vfA & 4u) != 0u) && ((vfB & 4u) != 0u))) {
-            for (var sideI = 0u; sideI < 2u; sideI++) {
-              let isLeft = sideI == 0u;
-              let barFlag = select((fl & 4u) != 0u, (fl & 2u) != 0u, isLeft);
-              let openBit = select(2u, 1u, isLeft);
-              if (!barFlag || (((vfA & openBit) != 0u) && ((vfB & openBit) != 0u))) { continue; }
-              let eA = select(a - n * hrA, a + n * hlA, isLeft);
-              let eB = select(b - n * hrB, b + n * hlB, isLeft);
-              let eVec = eB - eA;
-              let eDir = eVec / max(length(eVec), 1e-4);
-              let outN = select(vec2f(eDir.y, -eDir.x), vec2f(-eDir.y, eDir.x), isLeft);
-              let dOut = dot(p.xz - eA, outN);
-              if (abs(dOut) > 4.2 + 8.0 * cellDm + 8.0) { continue; }
+          // 1) Jersey barrier prism, outer girder fascia/side, and cantilevered wing sloping underside.
+          for (var sideI = 0u; sideI < 2u; sideI++) {
+            let isLeft = sideI == 0u;
+            let barFlag = select((fl & 4u) != 0u, (fl & 2u) != 0u, isLeft);
+            let openBit = select(2u, 1u, isLeft);
+            let alwaysOpen = !barFlag || (((vfA & openBit) != 0u) && ((vfB & openBit) != 0u));
+            let eA = select(a - n * hrA, a + n * hlA, isLeft);
+            let eB = select(b - n * hrB, b + n * hlB, isLeft);
+            let eVec = eB - eA;
+            let eDir = eVec / max(length(eVec), 1e-4);
+            let outN = select(vec2f(eDir.y, -eDir.x), vec2f(-eDir.y, eDir.x), isLeft);
+            let dOut = dot(p.xz - eA, outN);
+            if (dOut < -12.0 - 4.0 * cellDm - 4.0 || dOut > 4.2 + 8.0 * cellDm + 8.0) { continue; }
 
-              let rdOut = dot(rd.xz, outN);
+            let rdOut = dot(rd.xz, outN);
+            let cDOut = dot(cellMidXZ - eA, outN);
+            let cWingH = min(-soffitDepth + 0.52 * (12.0 + clamp(cDOut, -12.0, 0.0)), -5.0);
+            let wingCellOk = cInSpan && cDOut >= -12.0 - 1.5 * cellDm && cDOut <= 1.2 * cellDm
+              && cellY >= cYSeg + cWingH - 1.2 * cellDm && cellY <= cYSeg + cWingH + 1.15 * cellDm;
+            let fasciaCellOk = cInSpan && cDOut >= -1.2 * cellDm - 0.5 && cDOut <= 1.2 * cellDm + 0.5;
+
+            if (!alwaysOpen && !(((vfA & 4u) != 0u) && ((vfB & 4u) != 0u))) {
               var latOk = true;
               var tLatMin = -1e9;
               var tLatMax = 1e9;
@@ -358,12 +400,12 @@ fn bridgeHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) -
               let towardBar = max(abs(rdOut), 0.015);
               let hTop = select(9.0, min(9.0, (yVoxTop - yMid) - innerR * min(rd.y / towardBar, 16.0)), rd.y > 0.0);
 
-              // Only a protruding outer fascia/soffit tooth (dOut > -0.05) or barrier-height tooth (p.y >= yMid - 0.25*cellDm)
-              // may step past via farOver; never punch through the solid cantilevered wing soffit inside dOut < 0.
+              // Protruding outer fascia/wing-corner tooth or barrier-height tooth may step past via farOver.
               if (cInSpan && !cRamp && (cVf & openBit) == 0u
                   && dOut >= -max(4.2, cellDm) - 1.5 * cellDm && dOut <= 2.0 * cellDm + 2.0
                   && ((p.y >= yMid - 0.25 * cellDm && cellY <= yMid + 10.5 + 1.5 * cellDm)
-                      || (dOut > -0.05 && cellY >= yMid - thick - 0.5 * cellDm && p.y < yMid - 0.25 * cellDm))) {
+                      || (dOut > -0.05 && cellY >= yMid - soffitDepth - 0.5 * cellDm && p.y < yMid - 0.25 * cellDm)
+                      || (wingCellOk && dOut >= -1.2 * cellDm && p.y < yMid - fasciaDepth + 0.5 * cellDm && rd.y > -0.05))) {
                 nearBridgeEdge = true;
                 var clearS = 1e9;
                 if (rd.y > 1e-3 && p.y < yVoxTop + cellDm) {
@@ -378,6 +420,10 @@ fn bridgeHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) -
                   if (h0 + dh * tOutPl < -fasciaDepth - 0.25 * cellDm) {
                     clearS = min(clearS, tOutPl);
                   }
+                }
+                if (dh < -1e-3 && p.y < yMid - fasciaDepth + 0.5 * cellDm) {
+                  let sDn = (-soffitDepth - 0.5 * cellDm - h0) / dh;
+                  if (sDn > 0.0) { clearS = min(clearS, sDn); }
                 }
                 if (clearS < 1e8) {
                   bestOverSlide = max(bestOverSlide, min(clearS, 16.0 * cellDm));
@@ -415,7 +461,7 @@ fn bridgeHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) -
                     if ((qVf & (openBit | 4u)) == 0u) {
                       let yAtQ = mix(ya, yb, qU);
                       let dOutQ = dot(q.xz - eA, outN);
-                      if (!bridgeBarSuppressed(q.xz, yAtQ, outN, max(-dOutQ, 0.0), i, first, count, segsBase)) {
+                      if (!bridgeBarSuppressed(q.xz, yAtQ, outN, max(-dOutQ, 0.0), listIdx, first, count, segCount, segsBase)) {
                         barFound = true;
                         bestBarSlide = tEnter;
                         let hHit = h0 + dh * tEnter;
@@ -438,11 +484,11 @@ fn bridgeHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) -
               }
 
               // Outer vertical girder fascia below the barrier (from -fasciaDepth to 0.0).
-              if (rdOut < -1e-4) {
+              if (rdOut < -1e-4 && (level > 0u || fasciaCellOk)) {
                 let tOuter = -dOut / rdOut;
                 if (tOuter < bestBarSlide && abs(tOuter) <= maxSlide && t + tOuter * ROAD_UNIT >= 0.05) {
                   let hHit = h0 + dh * tOuter;
-                  if (hHit >= -fasciaDepth && hHit <= 0.05) {
+                  if (hHit >= -fasciaDepth - 0.05 && hHit <= 0.05) {
                     let q = p + rd * tOuter;
                     let qAp = q.xz - a;
                     let qDa = dot(qAp, ta);
@@ -455,7 +501,9 @@ fn bridgeHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) -
                       let qVf = select(vfB, vfA, qU < 0.5);
                       if ((qVf & (openBit | 4u)) == 0u) {
                         let yAtQ = mix(ya, yb, qU);
-                        if (!bridgeBarSuppressed(q.xz, yAtQ, outN, 0.0, i, first, count, segsBase)) {
+                        let qProbe = vec3f(q.x - outN.x * 0.75, clamp(q.y, yAtQ - fasciaDepth + 0.1, yAtQ - 0.1), q.z - outN.y * 0.75);
+                        if (bridgeBacked(qProbe, cell, level, corner)
+                            && !bridgeBarSuppressed(q.xz, yAtQ, outN, 0.0, listIdx, first, count, segCount, segsBase)) {
                           barFound = true;
                           bestBarSlide = tOuter;
                           bestBarKind = select(BR_SIDEWALK, BR_SOFFIT, hHit < -fasciaDepth + 1.5);
@@ -465,6 +513,146 @@ fn bridgeHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) -
                         }
                       }
                     }
+                  }
+                }
+              }
+            }
+
+            // Cantilevered wing sloping underside (from dOut = -12.0 out to wingCapD / 0.0) on non-open sides.
+            if (!alwaysOpen && wingCellOk) {
+              let wRate = dh - 0.52 * rdOut;
+              if (wRate > 0.002) {
+                let wVal = h0 - 0.52 * dOut + (soffitDepth - 6.24);
+                let tWing = -wVal / wRate;
+                if (tWing < bestBarSlide && abs(tWing) <= maxSlide && t + tWing * ROAD_UNIT >= 0.05) {
+                  let dOutQ = dOut + rdOut * tWing;
+                  if (dOutQ >= -12.05 && dOutQ <= wingCapD + 0.05) {
+                    let q = p + rd * tWing;
+                    let qAp = q.xz - a;
+                    let qDa = dot(qAp, ta);
+                    let qDb = dot(b - q.xz, tb);
+                    if (qDa >= -extA - 0.1 && qDb >= -extB - 0.1) {
+                      let qDaP = max(qDa, 0.0);
+                      let qDbP = max(qDb, 0.0);
+                      let qDen = qDaP + qDbP;
+                      let qU = select(0.0, clamp(qDaP / qDen, 0.0, 1.0), qDen > 1e-4);
+                      let qVf = select(vfB, vfA, qU < 0.5);
+                      if ((qVf & openBit) == 0u) {
+                        let wingN = normalize(vec3f(gradeS * dir.x + 0.52 * outN.x, -1.0, gradeS * dir.y + 0.52 * outN.y));
+                        let qProbe = q + vec3f(-outN.x * 0.75, 0.75, -outN.y * 0.75);
+                        if (bridgeBacked(qProbe, cell, level, corner)) {
+                          barFound = true;
+                          bestBarSlide = tWing;
+                          bestBarKind = BR_SOFFIT;
+                          bestBarFace = face;
+                          bestBarPacked = bridgePlainNormal(wingN);
+                          bestBarBits = wallBits(bestBarPacked);
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+              // Flat outer wing underside cap when thick < 10.24 clamps (thick - wing_lift).max(4).
+              if (wingCapD < -0.01 && dh > 0.002) {
+                let tCap = (-5.0 - h0) / dh;
+                if (tCap < bestBarSlide && abs(tCap) <= maxSlide && t + tCap * ROAD_UNIT >= 0.05) {
+                  let dOutQ = dOut + rdOut * tCap;
+                  if (dOutQ >= wingCapD - 0.05 && dOutQ <= 0.05) {
+                    let q = p + rd * tCap;
+                    let qAp = q.xz - a;
+                    let qDa = dot(qAp, ta);
+                    let qDb = dot(b - q.xz, tb);
+                    if (qDa >= -extA - 0.1 && qDb >= -extB - 0.1) {
+                      let qDaP = max(qDa, 0.0);
+                      let qDbP = max(qDb, 0.0);
+                      let qDen = qDaP + qDbP;
+                      let qU = select(0.0, clamp(qDaP / qDen, 0.0, 1.0), qDen > 1e-4);
+                      let qVf = select(vfB, vfA, qU < 0.5);
+                      if ((qVf & openBit) == 0u) {
+                        let capN = normalize(vec3f(gradeS * dir.x, -1.0, gradeS * dir.y));
+                        let qProbe = q + vec3f(-outN.x * 0.75, 0.75, -outN.y * 0.75);
+                        if (bridgeBacked(qProbe, cell, level, corner)) {
+                          barFound = true;
+                          bestBarSlide = tCap;
+                          bestBarKind = BR_SOFFIT;
+                          bestBarFace = face;
+                          bestBarPacked = bridgePlainNormal(capN);
+                          bestBarBits = wallBits(bestBarPacked);
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+
+            // Open-side vertical box-girder side wall (no barrier/wing, outside merge gores).
+            if ((alwaysOpen || (cVf & openBit) != 0u) && rdOut < -1e-4 && !cRamp && fasciaCellOk) {
+              let tSide = -dOut / rdOut;
+              if (tSide < bestBarSlide && abs(tSide) <= maxSlide && t + tSide * ROAD_UNIT >= 0.05) {
+                let hHit = h0 + dh * tSide;
+                if (hHit >= -soffitDepth - 0.05 && hHit <= 0.05) {
+                  let q = p + rd * tSide;
+                  let qAp = q.xz - a;
+                  let qDa = dot(qAp, ta);
+                  let qDb = dot(b - q.xz, tb);
+                  if (qDa >= -extA - 0.1 && qDb >= -extB - 0.1) {
+                    let qDaP = max(qDa, 0.0);
+                    let qDbP = max(qDb, 0.0);
+                    let qDen = qDaP + qDbP;
+                    let qU = select(0.0, clamp(qDaP / qDen, 0.0, 1.0), qDen > 1e-4);
+                    let qVf = select(vfB, vfA, qU < 0.5);
+                    if ((!barFlag || (qVf & openBit) != 0u) && (qVf & 4u) == 0u) {
+                      let yAtQ = mix(ya, yb, qU);
+                      let qProbe = vec3f(q.x - outN.x * 0.75, clamp(q.y, yAtQ - soffitDepth + 0.1, yAtQ - 0.1), q.z - outN.y * 0.75);
+                      if (bridgeBacked(qProbe, cell, level, corner)
+                          && !bridgeBarSuppressed(q.xz, yAtQ, outN, 0.0, listIdx, first, count, segCount, segsBase)) {
+                        barFound = true;
+                        bestBarSlide = tSide;
+                        bestBarKind = select(BR_SIDEWALK, BR_SOFFIT, hHit < -soffitDepth + 1.5);
+                        bestBarFace = face;
+                        bestBarPacked = bridgePlainWall(outN);
+                        bestBarBits = wallBits(bestBarPacked);
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          // 1b) Flat box-girder soffit (inward of the 12-cell wing taper, or full width on open sides).
+          if (dh > 0.002 && cInSpan
+              && cellY >= cYSeg - soffitDepth - 1.2 * cellDm && cellY <= cYSeg - soffitDepth + 1.15 * cellDm) {
+            let tSof = (-soffitDepth - h0) / dh;
+            if (tSof < bestBarSlide && abs(tSof) <= maxSlide && t + tSof * ROAD_UNIT >= 0.05) {
+              let q = p + rd * tSof;
+              let qAp = q.xz - a;
+              let qDa = dot(qAp, ta);
+              let qDb = dot(b - q.xz, tb);
+              if (qDa >= -extA - 0.1 && qDb >= -extB - 0.1) {
+                let qDaP = max(qDa, 0.0);
+                let qDbP = max(qDb, 0.0);
+                let qDen = qDaP + qDbP;
+                let qU = select(0.0, clamp(qDaP / qDen, 0.0, 1.0), qDen > 1e-4);
+                let hl = mix(hlA, hlB, qU);
+                let hr = mix(hrA, hrB, qU);
+                let signed = dot(qAp, n);
+                let qVf = select(vfB, vfA, qU < 0.5);
+                let leftOpen = ((qVf & 1u) != 0u) || ((fl & 2u) == 0u);
+                let rightOpen = ((qVf & 2u) != 0u) || ((fl & 4u) == 0u);
+                let maxS = select(hr - select(12.0, 0.0, rightOpen), hl - select(12.0, 0.0, leftOpen), signed >= 0.0);
+                if (abs(signed) <= maxS + 0.05) {
+                  let soffitN = normalize(vec3f(gradeS * dir.x, -1.0, gradeS * dir.y));
+                  let qProbe = q - soffitN * 0.75;
+                  if (bridgeBacked(qProbe, cell, level, corner)) {
+                    barFound = true;
+                    bestBarSlide = tSof;
+                    bestBarKind = BR_SOFFIT;
+                    bestBarFace = face;
+                    bestBarPacked = bridgePlainNormal(soffitN);
+                    bestBarBits = wallBits(bestBarPacked);
                   }
                 }
               }
@@ -529,7 +717,251 @@ fn bridgeHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) -
           }
         }
 
-        // Resolve deck vs barrier: whichever is nearer along the ray wins.
+        // 3) Concrete viaduct piers (8-sided octagonal shaft) and transverse bent caps at any bearing (#2842).
+        for (; listIdx < count; listIdx++) {
+          let pierId = u32(roadField[first + listIdx]) - segCount;
+          let kp = piersBase + pierId * ${BRIDGE_PIER}u;
+          let pyTop = roadField[kp + 2u];
+          let pyBot = roadField[kp + 3u];
+          if (cellY < pyBot - 2.0 * cellDm - 1.0 || cellY > pyTop + 2.0 * cellDm + 2.0) { continue; }
+          let pPos = vec2f(roadField[kp], roadField[kp + 1u]);
+          let rad = max(roadField[kp + 4u], 0.5 * cellDm);
+          let capN = vec2f(roadField[kp + 5u], roadField[kp + 6u]);
+          let capT = vec2f(-capN.y, capN.x);
+          let capPacked = u32(roadField[kp + 7u]);
+          let capL = f32(capPacked & 255u);
+          let capR = f32((capPacked >> 8u) & 255u);
+          let capHalf = max(7.0, 0.5 * cellDm);
+          let reach = max(rad, max(capL, capR)) + capHalf + 2.0 * cellDm + 2.0;
+          let cRel = cellMidXZ - pPos;
+          if (abs(cRel.x) > reach || abs(cRel.y) > reach) { continue; }
+
+          let o = p.xz - pPos;
+          let r = rd.xz;
+          let yTopFace = pyTop + 1.0;
+
+          // 3a) Eight-sided octagonal pier shaft: |dx| <= rad, |dz| <= rad, |dx| + |dz| <= 1.42 * rad.
+          let dDiag = rad * 1.42;
+          let cAx = abs(cRel.x);
+          let cAz = abs(cRel.y);
+          let shaftSdXZ = max(max(cAx - rad, cAz - rad), (cAx + cAz - dDiag) * 0.70710678);
+          let shaftSdY = max(cellY - yTopFace, pyBot - cellY);
+          let shaftSkin = shaftSdXZ >= -1.05 * cellDm && shaftSdXZ <= 0.85 * cellDm && shaftSdY <= 0.65 * cellDm;
+          if (shaftSkin) {
+            var sOk = true;
+            var sEnter = -1e9;
+            var sExit = 1e9;
+            var sN = vec3f(0.0, 1.0, 0.0);
+
+            if (abs(r.x) > 1e-5) {
+              let tA = (-rad - o.x) / r.x;
+              let tB = (rad - o.x) / r.x;
+              let lo = min(tA, tB);
+              let hi = max(tA, tB);
+              if (lo > sEnter) { sEnter = lo; sN = vec3f(select(1.0, -1.0, tA < tB), 0.0, 0.0); }
+              sExit = min(sExit, hi);
+            } else if (abs(o.x) > rad) { sOk = false; }
+
+            if (sOk) {
+              if (abs(r.y) > 1e-5) {
+                let tA = (-rad - o.y) / r.y;
+                let tB = (rad - o.y) / r.y;
+                let lo = min(tA, tB);
+                let hi = max(tA, tB);
+                if (lo > sEnter) { sEnter = lo; sN = vec3f(0.0, 0.0, select(1.0, -1.0, tA < tB)); }
+                sExit = min(sExit, hi);
+              } else if (abs(o.y) > rad) { sOk = false; }
+            }
+
+            if (sOk) {
+              let os = o.x + o.y;
+              let rs = r.x + r.y;
+              if (abs(rs) > 1e-5) {
+                let tA = (-dDiag - os) / rs;
+                let tB = (dDiag - os) / rs;
+                let lo = min(tA, tB);
+                let hi = max(tA, tB);
+                if (lo > sEnter) {
+                  sEnter = lo;
+                  let sgn = select(0.70710678, -0.70710678, tA < tB);
+                  sN = vec3f(sgn, 0.0, sgn);
+                }
+                sExit = min(sExit, hi);
+              } else if (abs(os) > dDiag) { sOk = false; }
+            }
+
+            if (sOk) {
+              let od = o.x - o.y;
+              let rDiff = r.x - r.y;
+              if (abs(rDiff) > 1e-5) {
+                let tA = (-dDiag - od) / rDiff;
+                let tB = (dDiag - od) / rDiff;
+                let lo = min(tA, tB);
+                let hi = max(tA, tB);
+                if (lo > sEnter) {
+                  sEnter = lo;
+                  let sgn = select(0.70710678, -0.70710678, tA < tB);
+                  sN = vec3f(sgn, 0.0, -sgn);
+                }
+                sExit = min(sExit, hi);
+              } else if (abs(od) > dDiag) { sOk = false; }
+            }
+
+            if (sOk) {
+              if (abs(rd.y) > 1e-5) {
+                let tA = (pyBot - p.y) / rd.y;
+                let tB = (yTopFace - p.y) / rd.y;
+                let lo = min(tA, tB);
+                let hi = max(tA, tB);
+                if (lo > sEnter) { sEnter = lo; sN = vec3f(0.0, select(1.0, -1.0, tA < tB), 0.0); }
+                sExit = min(sExit, hi);
+              } else if (p.y < pyBot || p.y > yTopFace) { sOk = false; }
+            }
+
+            if (sOk && sExit >= sEnter) {
+              if (sEnter < bestBarSlide && abs(sEnter) <= maxSlide && t + sEnter * ROAD_UNIT >= 0.05) {
+                let q = p + rd * sEnter;
+                let probeY = select(q.y - sN.y * 0.75, clamp(q.y, pyBot + 0.1, yTopFace - 0.1), abs(sN.y) < 0.5);
+                let qProbe = vec3f(q.x - sN.x * 0.75, probeY, q.z - sN.z * 0.75);
+                if (bridgeBacked(qProbe, cell, level, corner)) {
+                  barFound = true;
+                  bestBarSlide = sEnter;
+                  if (abs(sN.y) < 0.5) {
+                    bestBarKind = select(BR_SIDEWALK, BR_GIRDER, q.y >= pyTop - 5.0);
+                    bestBarFace = face;
+                    bestBarPacked = bridgePlainWall(sN.xz);
+                    bestBarBits = wallBits(bestBarPacked);
+                  } else if (sN.y < 0.0) {
+                    bestBarKind = BR_GIRDER;
+                    bestBarFace = face;
+                    bestBarPacked = bridgePlainNormal(sN);
+                    bestBarBits = wallBits(bestBarPacked);
+                  } else {
+                    bestBarKind = BR_GIRDER;
+                    bestBarFace = 3u;
+                    bestBarPacked = roadSlope(vec2f(0.0));
+                    bestBarBits = 0u;
+                  }
+                }
+              }
+            } else {
+              // Grazing ray clipped a protruding octagonal voxel corner tooth: step past the inflated voxel shell in one hop.
+              let radO = rad + 1.05 * cellDm;
+              let dDiagO = dDiag + 1.5 * cellDm;
+              var sOut = 1e9;
+              if (abs(r.x) > 1e-5) { sOut = min(sOut, max((-radO - o.x) / r.x, (radO - o.x) / r.x)); }
+              if (abs(r.y) > 1e-5) { sOut = min(sOut, max((-radO - o.y) / r.y, (radO - o.y) / r.y)); }
+              let rsO = r.x + r.y;
+              if (abs(rsO) > 1e-5) { sOut = min(sOut, max((-dDiagO - (o.x + o.y)) / rsO, (dDiagO - (o.x + o.y)) / rsO)); }
+              let rdO = r.x - r.y;
+              if (abs(rdO) > 1e-5) { sOut = min(sOut, max((-dDiagO - (o.x - o.y)) / rdO, (dDiagO - (o.x - o.y)) / rdO)); }
+              nearBridgeEdge = true;
+              bestOverSlide = max(bestOverSlide, clamp(select(0.001, sOut + 0.1 * cellDm, sOut < 1e8 && sOut > 0.0), 0.001, 16.0 * cellDm));
+            }
+          }
+
+          // 3b) Transverse bent cap OBB at any bearing: along in [-capR, capL], across in [-capHalf, capHalf], y in [capBot, pyTop + 1].
+          if (capL > 0.0 || capR > 0.0) {
+            let capBot = max(pyTop - 8.0, pyBot);
+            let cAlong = dot(cRel, capN);
+            let cAcross = abs(dot(cRel, capT));
+            let capSdXZ = max(max(cAlong - capL, -capR - cAlong), cAcross - capHalf);
+            let capSdY = max(cellY - yTopFace, capBot - cellY);
+            let capSd = max(capSdXZ, capSdY);
+            let capSkin = capSd >= -1.05 * cellDm && capSd <= 0.85 * cellDm
+              && (capSdXZ >= -1.05 * cellDm || face == 4u || face == 3u
+                  || abs(cellY - capBot) <= 1.15 * cellDm || abs(cellY - yTopFace) <= 1.15 * cellDm);
+            if (capSkin) {
+              var cOk = true;
+              var cEnter = -1e9;
+              var cExit = 1e9;
+              var cN = vec3f(0.0, 1.0, 0.0);
+
+              let oA = dot(o, capN);
+              let rA = dot(r, capN);
+              if (abs(rA) > 1e-5) {
+                let tA = (-capR - oA) / rA;
+                let tB = (capL - oA) / rA;
+                let lo = min(tA, tB);
+                let hi = max(tA, tB);
+                if (lo > cEnter) {
+                  cEnter = lo;
+                  let cn2 = select(capN, -capN, tA < tB);
+                  cN = vec3f(cn2.x, 0.0, cn2.y);
+                }
+                cExit = min(cExit, hi);
+              } else if (oA < -capR || oA > capL) { cOk = false; }
+
+              if (cOk) {
+                let oT = dot(o, capT);
+                let rT = dot(r, capT);
+                if (abs(rT) > 1e-5) {
+                  let tA = (-capHalf - oT) / rT;
+                  let tB = (capHalf - oT) / rT;
+                  let lo = min(tA, tB);
+                  let hi = max(tA, tB);
+                  if (lo > cEnter) {
+                    cEnter = lo;
+                    let ct2 = select(capT, -capT, tA < tB);
+                    cN = vec3f(ct2.x, 0.0, ct2.y);
+                  }
+                  cExit = min(cExit, hi);
+                } else if (abs(oT) > capHalf) { cOk = false; }
+              }
+
+              if (cOk) {
+                if (abs(rd.y) > 1e-5) {
+                  let tA = (capBot - p.y) / rd.y;
+                  let tB = (yTopFace - p.y) / rd.y;
+                  let lo = min(tA, tB);
+                  let hi = max(tA, tB);
+                  if (lo > cEnter) { cEnter = lo; cN = vec3f(0.0, select(1.0, -1.0, tA < tB), 0.0); }
+                  cExit = min(cExit, hi);
+                } else if (p.y < capBot || p.y > yTopFace) { cOk = false; }
+              }
+
+              if (cOk && cExit >= cEnter) {
+                if (cEnter < bestBarSlide && abs(cEnter) <= maxSlide && t + cEnter * ROAD_UNIT >= 0.05) {
+                  let q = p + rd * cEnter;
+                  let probeY = select(q.y - cN.y * 0.75, clamp(q.y, capBot + 0.1, yTopFace - 0.1), abs(cN.y) < 0.5);
+                  let qProbe = vec3f(q.x - cN.x * 0.75, probeY, q.z - cN.z * 0.75);
+                  if (bridgeBacked(qProbe, cell, level, corner)) {
+                    barFound = true;
+                    bestBarSlide = cEnter;
+                    if (abs(cN.y) < 0.5) {
+                      bestBarKind = select(BR_SIDEWALK, BR_GIRDER, q.y <= capBot + 2.0);
+                      bestBarFace = face;
+                      bestBarPacked = bridgePlainWall(cN.xz);
+                      bestBarBits = wallBits(bestBarPacked);
+                    } else if (cN.y < 0.0) {
+                      bestBarKind = BR_GIRDER;
+                      bestBarFace = face;
+                      bestBarPacked = bridgePlainNormal(cN);
+                      bestBarBits = wallBits(bestBarPacked);
+                    } else {
+                      bestBarKind = BR_GIRDER;
+                      bestBarFace = 3u;
+                      bestBarPacked = roadSlope(vec2f(0.0));
+                      bestBarBits = 0u;
+                    }
+                  }
+                }
+              } else {
+                let padO = 1.05 * cellDm;
+                var cOut = 1e9;
+                if (abs(rA) > 1e-5) { cOut = min(cOut, max((-(capR + padO) - oA) / rA, ((capL + padO) - oA) / rA)); }
+                let oTo = dot(o, capT);
+                let rTo = dot(r, capT);
+                if (abs(rTo) > 1e-5) { cOut = min(cOut, max((-(capHalf + padO) - oTo) / rTo, ((capHalf + padO) - oTo) / rTo)); }
+                if (abs(rd.y) > 1e-5) { cOut = min(cOut, max((capBot - padO - p.y) / rd.y, (yTopFace + padO - p.y) / rd.y)); }
+                nearBridgeEdge = true;
+                bestOverSlide = max(bestOverSlide, clamp(select(0.001, cOut + 0.1 * cellDm, cOut < 1e8 && cOut > 0.0), 0.001, 16.0 * cellDm));
+              }
+            }
+          }
+        }
+
+        // Resolve deck vs barrier/fascia/wing/soffit/pier: whichever is nearer along the ray wins.
         var useDeck = false;
         var finalDeckSlide = deckFirstSlide;
         var finalDeckGrade = deckFirstGrade;
@@ -576,7 +1008,7 @@ fn bridgeHit(rd: vec3f, t: f32, cell: vec3i, level: u32, kind: u32, face: u32) -
         } else if (barFound) {
           res = BridgeRes(t + bestBarSlide * ROAD_UNIT, bestBarPacked, cell, bestBarKind, bestBarFace, bestBarBits, 0.0, true);
         } else if (nearBridgeEdge) {
-          // Protruding edge or barrier-top voxel tooth missed by the true deck and barrier: step past it.
+          // Protruding edge, barrier-top, pier, or bent-cap voxel tooth missed by the true surface: step past it.
           res.over = t + max(bestOverSlide, 0.001) * ROAD_UNIT;
         }
       }

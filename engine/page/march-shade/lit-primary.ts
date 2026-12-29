@@ -27,7 +27,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
   // Drawn on the wall's own plane (wall-surface.ts): nothing below may read a step's face, terrace or bevel into it.
   let onWall = ${world.options.surveyedWalls ? 'refinedWall(v0Center.w, roadMeta)' : 'false'};
   let ground = HAS_TREADS && !onWall && (rawStuff == 1u || rawStuff == 3u || rawStuff == 4u || rawStuff == 6u || rawStuff == 7u);
-  let fittedCurb = HAS_ROAD && (paintKind & 0xff1fu) == 0x0607u && roadMeta <= -1024.0;
+  let fittedCurb = HAS_ROAD && !onWall && (paintKind & 0xff1fu) == 0x0607u && roadMeta <= -1024.0;
   var slope = onWall || fittedCurb;
   if (onWall) { at = p + n * (0.95 * lvInvScale); }
   // Retagged road hits and fine cells reach the same plane. Keep the
@@ -259,7 +259,7 @@ export function litPrimaryWgsl(world: World, useF16: boolean, probe: boolean): s
   }
   let linZPrimary = max(hit.t * dot(rd, g.forward), NEAR);
   var gtaoCache = GtaoSample(1.0, vec4f(1.0), vec2i(0), vec2i(0), vec2f(0.0), false);
-  let kerbLip = HAS_ROAD && stuff == 7u && roadMeta <= -5.0;
+  let kerbLip = HAS_ROAD && !onWall && stuff == 7u && roadMeta <= -5.0;
   // (What stands in a room behind a pane has no bounce of its own in the half-size surfaces: read there, it drew upright
   // streaks down every wall seen through a shop window, #2580. The room's share of the sky lights it.)
   let giMix = select(0.0, indirectWeight(hit.t, kerbFace), USE_GI && skyLit > 0.9 && !bwSmooth && shadows > 0u && (g.flags & 32u) == 0u && stuff != 5u && stuff != 15u && shadeExtra.moonshotInfo.z > 0.001);
