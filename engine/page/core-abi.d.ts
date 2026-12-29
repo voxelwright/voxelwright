@@ -330,6 +330,7 @@ export interface CoreBrowserExports {
   merged_words(): number
   core_mem_stat(which: number): number
   fine_cells(on: number): void
+  house_quarters(boxes: number): void
   fine_refused(): number
   make_sector(sx: number, sy: number, sz: number, lod: number): number
   make_finer(sx: number, sy: number, sz: number, fine: number): number

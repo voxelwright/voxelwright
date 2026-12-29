@@ -84,6 +84,10 @@ pub struct Scratch {
     /// edited sectors stay identical to `bay::kind_single` / `bay::solid_single` on every unedited cell while still
     /// applying user `Edit::Fine` edits (#431).
     pub fine_detail: bool,
+    /// In how many of the finest boxes a generated building's cells may hold quarters (2.5 cm parts of a front at a
+    /// 10 cm cell, 5 cm at 20 cm): `landmarks::REALM_MOST` lets no more than two. They are most of what a city street
+    /// takes of the brick pool, so a small pool has fewer (the page's `houseQuarters`, #2844). A landmark's own stay.
+    pub house_quarters: u32,
     /// How many edits of finer cells this sector refused: the switch is off, or a limit above.
     pub refused: u32,
     /// Cells that hold finer cells (kinds.rs FINE): which block each such cell has (by its place in `cells`), and the
@@ -710,7 +714,7 @@ struct Thin {
 
 impl Scratch {
     pub fn new() -> Self {
-        Scratch { cells: vec![0; CELLS], low: [0; 3], lod: 0, finer: false, fine_detail: true, refused: 0, fine_of: Default::default(), fine: Vec::new(), thin: Vec::new(), spare: Vec::new(), words: Vec::new(), quarter_compact: false, track_thin: true, fine_q: Vec::new(), words_q: Vec::new(), spare_q: Vec::new(), q_evals: Vec::new(), reached: Vec::new(), tried: Vec::new(), emptied_sparse: Default::default(), track_occ: false, occ: Vec::new(), glass_tints: GlassTints::new() }
+        Scratch { cells: vec![0; CELLS], low: [0; 3], lod: 0, finer: false, fine_detail: true, house_quarters: 2, refused: 0, fine_of: Default::default(), fine: Vec::new(), thin: Vec::new(), spare: Vec::new(), words: Vec::new(), quarter_compact: false, track_thin: true, fine_q: Vec::new(), words_q: Vec::new(), spare_q: Vec::new(), q_evals: Vec::new(), reached: Vec::new(), tried: Vec::new(), emptied_sparse: Default::default(), track_occ: false, occ: Vec::new(), glass_tints: GlassTints::new() }
     }
 
     #[inline]

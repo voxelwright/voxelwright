@@ -8,7 +8,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { ball, fineRows, rows } from '../page/edits.ts'
 import { GpuCascadeMips } from '../page/paged-cascade-mips.ts'
 import { PagedRuntime } from '../page/paged-runtime.ts'
-import { confirmPatch as confirm, pagedBudget } from '../page/paged-bricks.ts'
+import { confirmPatch as confirm, houseQuartersFor, pagedBudget, PHONE_DEFAULT_POOL_MIB, PHONE_MIN_POOL_MIB } from '../page/paged-bricks.ts'
 import {
   GpuBrickPredictor,
   PREDICT_RING_CAP,
@@ -90,6 +90,10 @@ test('tier budgets cap a single binding at either adapter limit and on constrain
   assert.equal(pagedBudget({ ...limits, maxBufferSize: 64 * MiB + 123 }, 'high', false), 64)
   assert.throws(() => pagedBudget({ ...limits, maxStorageBuffersPerShaderStage: 7 }, 'min', false))
   assert.throws(() => pagedBudget({ ...limits, maxBufferSize: 1 }, 'min', false))
+  // Quarter cells of house fronts are most of what a city street takes of the pool (#2844): none where it would not be
+  // whole with them, and those of the nearest box alone where it would.
+  assert.deepEqual([PHONE_MIN_POOL_MIB, PHONE_DEFAULT_POOL_MIB, pagedBudget(limits, 'med', true, 2048), pagedBudget(limits, 'min', false)].map(houseQuartersFor), [0, 0, 0, 0])
+  assert.deepEqual(['med', 'high', 'ultra'].map(tier => houseQuartersFor(pagedBudget(limits, tier, false))), [1, 1, 1])
 })
 
 test('Wasm BMD2 accepts exact revisions, rejects a gap or a corrupt tail atomically and retains the ACK', () => {

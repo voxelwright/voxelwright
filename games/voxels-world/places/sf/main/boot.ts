@@ -27,7 +27,7 @@ import {
   TIER_CODE,
   where,
 } from '../../../../../engine/page/bay.ts'
-import { confirmPatch, pagedBudget, PHONE_MIN_POOL_MIB } from '../../../../../engine/page/paged-bricks.ts'
+import { confirmPatch, houseQuartersFor, pagedBudget, PHONE_MIN_POOL_MIB } from '../../../../../engine/page/paged-bricks.ts'
 import type { Door } from '../../../../../engine/page/door.ts'
 import type { Edit } from '../../../../../engine/page/edits.ts'
 import { isEnvProbeSize, type EnvProbeSize } from '../../../../../engine/page/env-probe.ts'
@@ -888,6 +888,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
       // start, `?bricks=0` never; otherwise from the moment this world first holds such a thing, so that a world
       // without one pays nothing (world.ts `bricksLater`).
       bricks: query.get('bricks') === '1' || (BAY_ON && query.get('bricks') !== '0'),
+      houseQuarters: bounded(query.get('housequarters'), houseQuartersFor(devPoolMb), 0, 2, true),
       fineSun: query.get('bricks') === '1' && query.get('finesun') !== '0',
       // Shadows at the thing's own grain are dear where a fine thing fills the view (#372: 47% of the frame against 30% without, a car 5 m off and a house front), so they are for `?finesun=1`; without, a fine thing shades as its cells of 10 cm.
       bricksLater: !BAY_ON && query.get('bricks') === null ? { fineSun: query.get('finesun') === '1' } : undefined,

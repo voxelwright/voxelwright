@@ -48,7 +48,7 @@ export interface Turn {
   budget: number
   road?: Map<number, number>
   eyeY?: number
-  open?: { module?: WebAssembly.Module; levels: number; words: number; furniture: boolean; podium: boolean; fine: boolean; treeMesh?: boolean; fittings?: boolean }
+  open?: { module?: WebAssembly.Module; levels: number; words: number; furniture: boolean; podium: boolean; fine: boolean; houseQuarters?: number; treeMesh?: boolean; fittings?: boolean }
 }
 
 export interface Result {
@@ -106,6 +106,7 @@ export class PagedRuntime {
     if (!core.paged_open(options.words)) throw new Error('Cannot open the paged brick pool')
     core.paged_levels(options.levels)
     core.fine_cells(options.fine ? 1 : 0)
+    core.house_quarters(options.houseQuarters ?? 2)
     if (options.podium) core.world_podium(1)
     core.bay_furniture_drawn(options.furniture ? 1 : 0)
     // This core makes the picture's edited sectors again: without this a blast beside a tree or fitting would bring

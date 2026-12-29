@@ -844,7 +844,7 @@ export class World {
   private openPages(replayPodium = false) {
     const o = this.options
     const pages = new BrickPages(o.pagedCore!, o.poolWords, this.levels, {
-      furniture: this.furnitureAsCells || !FURNITURE_ON, podium: this.podium, fine: !!o.bricks || !!o.bricksLater,
+      furniture: this.furnitureAsCells || !FURNITURE_ON, podium: this.podium, fine: !!o.bricks || !!o.bricksLater, houseQuarters: o.houseQuarters,
       treeMesh: BAY_ON && TREE_MESH_ON,
       fittings: BAY_ON && FITTINGS_ON,
       device: this.device,

@@ -1588,3 +1588,79 @@ fn a_tower_weighs_no_more_than_it_is_told_by() {
     let mean = (0..60).map(weigh).sum::<usize>() / 60;
     assert!(mean < 195_000, "{mean} bytes a tower");
 }
+
+/// A small brick pool cannot hold a city street with every front in quarter cells (#2844): the page says in how many of the
+/// finest boxes a generated building may have them. A landmark keeps its own whatever is said.
+#[test]
+fn a_house_has_quarter_cells_in_as_many_boxes_as_it_is_told() {
+    use crate::kinds::{STEEL, grey, kind};
+    use crate::landmark_shapes::{BOLD, BOX, Frame, LandmarkShapes, QUARTERED, Shape, THIN};
+    reset();
+    crate::fittings::clear();
+    landmarks(true);
+    let rope = Shape {
+        kind: kind(STEEL, grey(4)), form: BOX, frame: 0, flags: THIN | BOLD | QUARTERED, cells: [1, 1], count: 12, every: 3.0,
+        at: [-16.0, 0.0, 0.0], p: [0.04, 0.04, 0.04, 0.04, 30.0, 0.0, 0.0, 0.0],
+    };
+    let made = landmarks::LandmarkPack {
+        id: 9006, flags: 0, reach: [-20.0, 0.0, -5.0, 20.0, 40.0, 5.0], night: [0.0; 12], volumes: vec![], owns_grid: None, surface_grid: None,
+        tread_grid: None, mask_grid: None, decks: vec![], shapes: LandmarkShapes::new(vec![], vec![Frame::FOOT], vec![rope]), house: None,
+    };
+    assert_eq!(landmarks::load(&made.encode_lnd1()), 1);
+    assert_eq!(hero(9006, 9_000, 10_100, 200, 0), 1);
+    STATE.with(|s| s.room.borrow_mut().clone_from(&encode_city_rules(&[synthetic_tower(0)])));
+    assert_eq!(load_rules(), 0);
+    let mut s = Scratch::new();
+    s.finer = true;
+    /// The blocks of finer cells in the sectors round a place, and those sectors' cells and blocks as they were made.
+    fn made_round(s: &mut Scratch, x: i32, z: i32, reach: i32, lod: u32) -> (usize, Vec<(Vec<Kind>, Vec<[Kind; 512]>)>) {
+        let side = (SIDE as i32) << lod;
+        let mut out = Vec::new();
+        for sz in (z - reach).div_euclid(side)..=(z + reach).div_euclid(side) {
+            for sx in (x - reach).div_euclid(side)..=(x + reach).div_euclid(side) {
+                let sy = 260i32.div_euclid(side);
+                s.start(sx, sy, sz, lod);
+                make(s);
+                let clipped = (s.cells.clone(), whole_blocks(s));
+                s.start(sx, sy, sz, lod);
+                assert!(make_columns(s, &[!0; SIDE]).is_some());
+                assert!(clipped.0 == s.cells, "make_columns and make tell the same cells at {sx},{sy},{sz} of box {lod}");
+                assert!(clipped.1 == whole_blocks(s), "and the same finer ones");
+                out.push(clipped);
+            }
+        }
+        (out.iter().map(|(_, blocks)| blocks.len()).sum(), out)
+    }
+    fn whole_blocks(s: &Scratch) -> Vec<[Kind; 512]> {
+        let mut at: Vec<_> = s.fine_of.iter().filter(|(cell, _)| s.cells[**cell as usize] & crate::kinds::FINE != 0).collect();
+        at.sort_unstable();
+        at.into_iter().map(|(_, &block)| s.fine[block as usize]).collect()
+    }
+    let house = |s: &mut Scratch, boxes: u32, lod: u32| {
+        s.house_quarters = boxes;
+        made_round(s, 10_180, 10_160, 190, lod)
+    };
+    assert_eq!(s.house_quarters, 2, "every front in full until told");
+    let full = [house(&mut s, 2, 0), house(&mut s, 2, 1)];
+    assert!(full[0].0 > 500 && full[1].0 > 100, "{} and {} finer blocks", full[0].0, full[1].0);
+    let nearest = [house(&mut s, 1, 0), house(&mut s, 1, 1)];
+    assert!(nearest[0] == full[0], "the nearest box is as it was");
+    let none = [house(&mut s, 0, 0), house(&mut s, 0, 1)];
+    assert_eq!((none[0].0, none[1].0, nearest[1].0), (0, 0, 0));
+    assert!(none[1] == nearest[1]);
+    let stands = |made: &[(Vec<Kind>, Vec<[Kind; 512]>)]| made.iter().flat_map(|(cells, _)| cells).filter(|&&c| c != 0).count();
+    for lod in 0..2 {
+        let (with, without) = (stands(&full[lod].1), stands(&none[lod].1));
+        assert!(without * 10 > with * 9 && without * 10 < with * 11, "the same building in whole cells: {without} of {with} at box {lod}");
+    }
+    for lod in 0..2 {
+        s.house_quarters = 2;
+        let (blocks, all) = made_round(&mut s, 9_000, 10_100, 170, lod);
+        assert!(blocks > 10, "{blocks} blocks of the ropes at box {lod}");
+        s.house_quarters = 0;
+        assert!(made_round(&mut s, 9_000, 10_100, 170, lod).1 == all, "a landmark's own quarters stay");
+    }
+    landmarks::drop_pack(9006);
+    reset();
+    crate::fittings::clear();
+}

@@ -124,6 +124,13 @@ pub extern "C" fn fine_cells(on: u32) {
     })
 }
 
+/// In how many of the finest boxes a generated building's cells may hold quarters: 0, 1 or 2, and 2 until told
+/// (`Scratch::house_quarters`). Said before the first sector is made: what is made already stays as it is.
+#[unsafe(no_mangle)]
+pub extern "C" fn house_quarters(boxes: u32) {
+    INSTANCE.with_borrow_mut(|i| i.scratch.house_quarters = boxes);
+}
+
 /// How many edits of finer cells the sector last made by `make_sector` refused whole: the switch is off, or the
 /// sector's limits (scratch.rs `FINE_BLOCKS`, `TREE_WORDS`).
 #[unsafe(no_mangle)]

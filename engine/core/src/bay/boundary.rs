@@ -724,6 +724,7 @@ fn eval_batched_houses(
     oz: i32,
     skip_cables: bool,
     landmark_quarters: bool,
+    house_quarters: bool,
     quarter_near: &mut Vec<u16>,
     quarters: &mut [[Kind; 256]; 16],
     quarter_coats: &mut Vec<(usize, u16)>,
@@ -778,7 +779,7 @@ fn eval_batched_houses(
                 let empty_solids = collected.is_some() && sector_places.is_empty();
                 let places_opt = collected.map(|_| sector_places.as_slice());
                 let is_coated = landmark_quarters && general && house.glass != 0;
-                let fine_bounds = if landmark_quarters {
+                let fine_bounds = if house_quarters {
                     house.fine_bounds_in_box(
                         [a0 - pad_q, a1 + pad_q],
                         [foot_m * q_scale, (foot_m + SIDE as f32 * width) * q_scale],
@@ -958,6 +959,8 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
     let mut tunnel_curbs = Vec::new();
     // A landmark's shapes in quarter cells: the rows, and the cells the quarters find all alike.
     let landmark_quarters = s.finer && s.fine_detail && size <= landmarks::REALM_MOST && sphere.is_none();
+    let house_quarters = landmark_quarters && k < s.house_quarters;
+    let quartered = |sort: u32| if sort < landmarks::HOUSES { landmark_quarters } else { house_quarters };
     let landmark_coats = s.fine_detail && size <= landmarks::REALM_MOST && sphere.is_none();
     let (mut quarter_blocks, mut quarter_whole, mut quarter_thin): (Vec<(u32, [Kind; 64])>, Vec<(usize, Kind)>, Vec<u32>) = (Vec::new(), Vec::new(), Vec::new());
     // Which of a landmark's shapes come into this sector, by its sort: asked once each.
@@ -1177,7 +1180,7 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
                         let which = quarter_some.iter().position(|(sort, ..)| *sort == h.sort).unwrap_or_else(|| {
                             // The sector's middle from this column's, turned into the landmark's frame.
                             let mut some = Vec::new();
-                            if landmark_quarters {
+                            if quartered(h.sort) {
                                 let half = SIDE as f32 * 0.5;
                                 let (dx, dz) = ((half - cx as f32 - 0.5) * width, (half - cz as f32 - 0.5) * width);
                                 let mid = (*u + dx * h.along[0] + dz * h.along[1], *w + dz * h.along[0] - dx * h.along[1]);
@@ -1204,7 +1207,7 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
                                 quarter_coats.extend(rows.filter(|&cy| is_pane(hero_made[cy])).map(|cy| (at(cx as usize, cy, cz as usize), coat(cy))));
                             }
                         }
-                        if !landmark_quarters || some.is_empty() { continue }
+                        if some.is_empty() { continue }
                         let held = landmarks::quarters(h.sort, some, (*u, *w), h.along, width, foot, &mut quarter_near, &mut quarters);
                         for cy in (cy_start.max(0) as usize..cy_end.max(0) as usize).filter(|cy| held >> cy & 1 != 0) {
                             let i = at(cx as usize, cy, cz as usize);
@@ -1228,7 +1231,7 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
             if !house_cols.is_empty() {
                 eval_batched_houses(
                     s, packs, &cache.cols, &mut house_cols, &mut slot0_work, &mut slot1_work,
-                    k, size, low_y, ox, oz, skip_cables, landmark_quarters,
+                    k, size, low_y, ox, oz, skip_cables, landmark_quarters, house_quarters,
                     &mut quarter_near, &mut quarters, &mut quarter_coats,
                     &mut quarter_thin, &mut quarter_blocks, &mut quarter_whole,
                 );
@@ -1799,6 +1802,8 @@ pub(crate) fn make_columns(s: &mut Scratch, cols_mask: &[u64; SIDE]) -> Option<[
     let fine_cables = s.finer && s.fine_detail && k <= 2;
     let skip_cables = fine_cables || k > 0;
     let landmark_quarters = s.finer && s.fine_detail && size <= landmarks::REALM_MOST;
+    let house_quarters = landmark_quarters && k < s.house_quarters;
+    let quartered = |sort: u32| if sort < landmarks::HOUSES { landmark_quarters } else { house_quarters };
     let landmark_coats = s.fine_detail && size <= landmarks::REALM_MOST;
     let plain_walls = k == 0 && STATE.with(|st| st.rules.borrow().wall_overrides.is_empty());
     let mut cables = Vec::new();
@@ -1954,7 +1959,7 @@ pub(crate) fn make_columns(s: &mut Scratch, cols_mask: &[u64; SIDE]) -> Option<[
                                         let width = size as f32 * 0.1;
                                         let which = quarter_some.iter().position(|(sort, ..)| *sort == h.sort).unwrap_or_else(|| {
                                             let mut some = Vec::new();
-                                            if landmark_quarters {
+                                            if quartered(h.sort) {
                                                 let half_s = SIDE as f32 * 0.5;
                                                 let (dx, dz) = ((half_s - icx as f32 - 0.5) * width, (half_s - icz as f32 - 0.5) * width);
                                                 let mid = (*u + dx * h.along[0] + dz * h.along[1], *w + dz * h.along[0] - dx * h.along[1]);
@@ -1982,7 +1987,7 @@ pub(crate) fn make_columns(s: &mut Scratch, cols_mask: &[u64; SIDE]) -> Option<[
                                                 quarter_coats.extend(rows.filter(|&cy| is_pane(hero_made[cy])).map(|cy| (at(cx, cy, cz), coat(cy))));
                                             }
                                         }
-                                        if !landmark_quarters || some.is_empty() { continue }
+                                        if some.is_empty() { continue }
                                         let qbuf = quarters.get_or_insert_with(|| Box::new([[0; 256]; 16]));
                                         let held = landmarks::quarters(h.sort, some, (*u, *w), h.along, width, foot, &mut quarter_near, qbuf);
                                         for cy in (cy_start.max(0) as usize..cy_end.max(0) as usize).filter(|cy| held >> cy & 1 != 0) {

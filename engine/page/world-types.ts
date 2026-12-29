@@ -102,6 +102,8 @@ export interface WorldOptions {
   fine?: number
   /** Whether cells may hold cells a quarter their size (#259, an experiment): the marcher then walks them (march-trace/common.ts `fineCellWgsl`). */
   bricks?: boolean
+  /** In how many of the finest boxes a generated building's cells may hold quarters: 0, 1 or 2, as the pool has room (paged-bricks.ts `houseQuartersFor`, #2844). */
+  houseQuarters?: number
   /** @deprecated Removed in #1876 (Zero Legacy P1a); kept as `false` only until march-trace/common.ts drops its read. */
   readonly brickmap?: false
   /** BMD2 receiver module for the paged Sparse Brick Volume world. */
