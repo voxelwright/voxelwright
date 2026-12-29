@@ -2749,6 +2749,67 @@ fn rubble_waiting_to_be_laid_is_bounded() {
     }
 }
 
+/// The 40 m floor plate extends through the sides of both ordinary support
+/// windows. A previous cut leaves one pier for a volley of rockets to sever.
+#[test]
+fn rocket_grid_removes_the_roof_only_after_the_tower_is_severed() {
+    let _guard = BayClearGuard;
+    crate::bay::clear();
+    crate::bay::begin();
+    let bytes = make_test_bay_pack(4, 20, Some(([120, 120, 520, 520], 620)));
+    let ptr = crate::bay::room(bytes.len());
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len()) };
+    assert_eq!(crate::bay::load(), 1);
+    let _ = crate::bay::came();
+    let mut b = Bodies::new();
+    b.set_budget(Tier::Desktop, 64, 128, 12_000);
+    // Drain the actual wide gathers, without unrelated contact and fire jobs.
+    let drain = |b: &mut Bodies| {
+        let mut tall = false;
+        for _ in 0..1500 {
+            for job in &mut b.far { job.wait = 0.0; }
+            b.far(2);
+            tall |= !b.tall_far.is_empty();
+            for job in &mut b.tall_far { job.wait = 0.0; }
+            b.tall_far_step(1);
+            if b.tall_far.is_empty() && b.far.is_empty() { return tall; }
+        }
+        panic!("the tower cascade did not finish");
+    };
+    let slice = |b: &mut Bodies, y| {
+        (298..339).flat_map(|z| (298..339).map(move |x| (x, z))).filter(|&(x, z)| {
+            let k = b.ground.kind_no_alloc(x, y, z);
+            k != 0 && !crate::kinds::rubble(k)
+        }).count()
+    };
+    // A neighboring pier is inside the tall gather but outside the crater.
+    let neighbor = crate::scratch::BoxRun {
+        x0: 560, x1: 568, y0: 20, y1: 220, z0: 320, z1: 328, kind: kind(BRICK, OWN),
+    };
+    b.ground.push(Edit::Boxes(vec![neighbor]), false, None);
+    let roof = slice(&mut b, 617);
+    assert!(roof > 0);
+    b.blast([123, 100, 123], 12, None, false);
+    assert!(!drain(&mut b), "ordinary facade damage needs no tower solve");
+    assert_eq!(slice(&mut b, 617), roof, "a corner hit must not bring the tower down");
+    let cut = |x0, z0, x1, z1| crate::scratch::BoxRun { x0, x1, y0: 88, y1: 112, z0, z1, kind: 0 };
+    b.ground.push(Edit::Boxes(vec![
+        cut(112, 112, 300, 528), cut(336, 112, 528, 528),
+        cut(300, 112, 336, 300), cut(300, 336, 336, 528),
+    ]), false, None);
+    assert!(slice(&mut b, 100) > 0, "the last pier is present");
+    for z in (303..336).step_by(6) {
+        for x in (303..336).step_by(6) {
+            b.blast([x, 100, z], 12, None, false);
+        }
+    }
+    assert_eq!(slice(&mut b, 100), 0, "fixture must sever the whole floor");
+    assert!(drain(&mut b), "a cut through the side anchors must reach the tower solver");
+    assert_eq!(slice(&mut b, 617), 0, "roof still hanging above a complete cut");
+    assert!(slice(&mut b, 48) > 0, "the stump still stands");
+    assert_eq!(b.ground.kind_no_alloc(563, 219, 323), kind(BRICK, OWN), "the neighbor still stands");
+}
+
 /// A tower wave can clear several full storeys and a narrow strip all the way to
 /// the sky. The page must be able to replay every solver edit through BMD2.
 #[test]

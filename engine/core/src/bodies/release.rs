@@ -1266,8 +1266,7 @@ impl Bodies {
         } else {
             self.ground.push(crater, false, None);
         }
-        const { assert!(FAR_FROM <= 20) };
-        let tall = radius >= 20 && Self::tall_far_center(at).is_some();
+        let tall = radius >= TALL_CHARGE && Self::tall_far_center(at).is_some();
         let size = if Self::fitting_chip(in_shop, hit_materials) {
             Self::DISPLAY_SUPPORT
         } else {

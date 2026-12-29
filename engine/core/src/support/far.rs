@@ -316,7 +316,7 @@ pub fn tall_far_loose(blocks: &Blocks, overburden: &[u32], scars: &[([i32; 3], i
                     }
                 }
                 // Shear when < 35% of the tower's load-bearing cross-section remains intact at `cut_by`.
-                if tower_area >= 20 * 64 && min_support != u64::MAX && min_support * 100 < tower_area * 35 {
+                if tower_area >= 20 * 64 && min_support != u64::MAX && min_support * 100 < tower_area * TOWER_SHEAR_PERCENT {
                     // Only a tower that shears is done with: one that held at this scar's floors is asked again at
                     // a later scar's, which may be floors away (#332).
                     for &col in &tower_cols {
