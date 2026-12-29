@@ -307,13 +307,15 @@ function fitFrontage(place: StorePlaceMeta, land: WalkInLand, neighbors: readonl
     })
   const inLot = (x: number, z: number) => boundaries.every(b => (x - place.x) * b.dx + (z - place.z) * b.dz <= b.limit)
   const lotAt = houseLotsNear(land, place.x * M, place.z * M, HOUSE_REACH), ceilingOver = ceilings(land)
+  // The houses the pin is on. No room moves from them into the one next door. (A pin out in the street is on none.)
+  const pinnedTo = new Set([0, 0.6, 1.5, 3, 6].map((inward) => lotAt(Math.round((place.x - nx * inward) * M), Math.round((place.z - nz * inward) * M))).filter((lot) => lot >= 0))
   const along = (recess: number, shift: number): WalkInPlacement | 'none' | null => {
     const x = place.x - actualZ * shift, z = place.z + actualX * shift
-    const square = measureRoom(place, land, inLot, lotAt, ceilingOver, x, z, nx, nz, recess, guard)
+    const square = measureRoom(place, land, inLot, lotAt, pinnedTo, ceilingOver, x, z, nx, nz, recess, guard)
     if (square === 'taken' && !shift || guard?.unknown) return 'none'
     if (square && square !== 'taken') return square
     if (nx === actualX && nz === actualZ) return null
-    const angled = measureRoom(place, land, inLot, lotAt, ceilingOver, x, z, actualX, actualZ, recess, guard)
+    const angled = measureRoom(place, land, inLot, lotAt, pinnedTo, ceilingOver, x, z, actualX, actualZ, recess, guard)
     if (guard?.unknown) return 'none'
     return angled === 'taken' ? null : angled
   }
@@ -326,8 +328,7 @@ function fitFrontage(place: StorePlaceMeta, land: WalkInLand, neighbors: readonl
   }
   // A house made from rules takes no stall below, and stands to its party walls. A pin at such a wall or at a lot's corner
   // gets a room further along the front, on its own side of the line it shares with the next shop.
-  const at = (inward: number) => lotAt(Math.round((place.x - nx * inward) * M), Math.round((place.z - nz * inward) * M))
-  if ([0, 1.5, 3, 6].some(inward => at(inward) >= 0)) {
+  if (pinnedTo.size) {
     for (const shift of [1.2, -1.2, 2.4, -2.4, 3, -3, 4.2, -4.2, 5, -5, 6, -6, 7.5, -7.5, 9, -9]) {
       const fit = along(0, shift)
       if (fit) return fit === 'none' ? null : fit
@@ -403,21 +404,21 @@ function storeyOver(land: WalkInLand, cx: number, floorY: number, cz: number): n
   return dy - SLAB
 }
 /**
- * Whether a floor of the house hangs over a column lower than a room is high, from knee height over the shop's floor up.
- * (Steps of a slab's thickness miss none.) Ground raised over a street that falls away is solid to its top and is no such
- * thing, and neither are the top of a desk and a shelf, which are thinner. A wall goes through all of that, and it is its
- * slab that is asked for.
+ * Whether a floor of the house hangs over a column lower than a room is high, from knee height over the shop's floor up: a
+ * slab, or boards on a plaster ceiling. (Steps of a slab's thickness miss none.) Ground raised over a street that falls away
+ * is solid to its top and is no such thing. Neither are a stair, which is wood to its underside, and the top of a desk or a
+ * shelf, which is thinner. A wall goes through all of that, and it is its slab that is asked for.
  */
 function lowOver(land: WalkInLand, cx: number, cz: number, floorY: number): boolean {
-  const solid = (dy: number) => { const kind = land.world_kind!(cx, floorY + dy, cz); return kind !== 0 && !HUNG.has(kind & 15) }
+  const at = (dy: number) => { const kind = land.world_kind!(cx, floorY + dy, cz) & 15; return kind === 12 || kind === 15 ? 0 : kind }
   let air = false
-  for (let dy = 5; dy < LEAST_UNDER; dy += SLAB) {
-    if (!solid(dy)) { air = true; continue }
+  for (let dy = 2; dy < LEAST_UNDER; dy += SLAB) {
+    if (!at(dy)) { air = true; continue }
     if (!air) continue
     let from = dy, to = dy
-    while (solid(from - 1)) from--
-    while (to < from + SLAB && solid(to)) to++
-    if (to - from >= SLAB) return true
+    while (at(from - 1)) from--
+    while (to < from + SLAB && at(to)) to++
+    if (to - from >= SLAB && at(from) !== 10) return true
   }
   return !air && storeyOver(land, cx, floorY, cz) < LEAST_UNDER
 }
@@ -445,7 +446,7 @@ const frontGround = (fit: WalkInPlacement) => shellGround(fit, FRONT_REACH)
 const groundOf = (fit: WalkInPlacement) => fit.front ? frontGround(fit) : walkInGround(fit)
 
 /** The largest room behind a front, null where there is none, or 'taken' where the front is a building's with its own rooms. */
-function measureRoom(place: StorePlaceMeta, land: WalkInLand, inLot: (x: number, z: number) => boolean, lotAt: LotAt, ceilingOver: ReturnType<typeof ceilings>, frontX: number, frontZ: number, nx: number, nz: number, recessM: number, guard: FitGuard | null): WalkInPlacement | 'taken' | null {
+function measureRoom(place: StorePlaceMeta, land: WalkInLand, inLot: (x: number, z: number) => boolean, lotAt: LotAt, pinnedTo: ReadonlySet<number>, ceilingOver: ReturnType<typeof ceilings>, frontX: number, frontZ: number, nx: number, nz: number, recessM: number, guard: FitGuard | null): WalkInPlacement | 'taken' | null {
   const tx = -nz
   const tz = nx
 
@@ -478,6 +479,7 @@ function measureRoom(place: StorePlaceMeta, land: WalkInLand, inLot: (x: number,
     wallOut = out
     floorYCells = sidewalkFloor(land, sx, sz, g)
     own = lotAt(Math.round((frontX + nx * out) * M), Math.round((frontZ + nz * out) * M))
+    if (own >= 0 && pinnedTo.size && !pinnedTo.has(own)) return null
     break
   }
   if (wallOut === null) return null
@@ -545,10 +547,12 @@ function measureRoom(place: StorePlaceMeta, land: WalkInLand, inLot: (x: number,
       for (let side = 0.25 - leftSpan; side < right; side += 0.5) if (lowOver(land, ...cellAt(side, back), floorYCells)) n++
       return n
     }
-    for (let c = 5, total = 0; c < depthM * M + 5; c += 5) {
+    // (From the front itself: before a door set back, the room's writer clears what is over the way in.)
+    const front = -Math.round(recessM * M)
+    for (let c = front + 5, total = 0; c < depthM * M + 5; c += 5) {
       const back = Math.min(c / M, depthM), n = low(back)
       total += n
-      if (n > widthM) { for (c = Math.round(back * M); c > 1 && low((c - 1) / M) > widthM;) c--; return c / M }
+      if (n > widthM) { for (c = Math.round(back * M); c > front + 1 && low((c - 1) / M) > widthM;) c--; return c / M }
       if (total > MOST_LOW) return back
     }
     return Infinity
@@ -570,7 +574,9 @@ function measureRoom(place: StorePlaceMeta, land: WalkInLand, inLot: (x: number,
       const [cx, cz] = cellAt(kept[1] * u / 6 - kept[0], kept[2] * v / 5)
       heights.push(storeyOver(land, cx, floorYCells, cz))
     }
-    under = heights.sort((x, y) => x - y)[place.pinned ? heights.length / 2 : heights.length / 5]
+    // (To a pinned room a half floor gives way, however much there is of it.)
+    const over = (place.pinned ? heights.filter((y) => y >= LEAST_UNDER) : heights).sort((x, y) => x - y)
+    under = over[Math.floor(over.length / (place.pinned ? 2 : 5))] ?? 0
     if (under < LEAST_UNDER && !place.pinned) most = best[2] - 1
     else room = kept
   }
