@@ -261,6 +261,8 @@ async function deliver(name, { viewport = { width: 1280, height: 720 }, mobile =
   await page.goto(`${site.url}/sf/index.html?delivery=1`)
   await page.waitForFunction(() => globalThis.engine?.garages?.delivery === 'going' && globalThis.engine.alive.riding?.name === 'Richter K3', null, { timeout: 180_000 })
   await page.waitForFunction(() => globalThis.engine.map?.destination, null, { timeout: 30_000 }).catch(() => {})
+  // (A car driven off behind the loading screen can be at the respray card before a phone has warmed its graphics, and the card is then under the cover.)
+  await page.waitForFunction(() => !document.querySelector('#loading')?.checkVisibility({ opacityProperty: true, visibilityProperty: true }), null, { timeout: 120_000 }).catch(() => {})
   await page.waitForTimeout(5000)
   const start = await page.evaluate(() => {
     const e = globalThis.engine, car = e.alive.riding, d = e.alive.damage(car)

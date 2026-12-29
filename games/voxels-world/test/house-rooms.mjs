@@ -7,7 +7,9 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { fitWalkInFootprint, walkInLocalToWorld } from '../../../engine/page/walkin-interiors.ts'
+import { fallenFittings } from '../../../engine/page/fitting-wire.ts'
+import { read } from '../../../engine/page/told.ts'
+import { buildWalkInShellEdit, fitWalkInFootprint, walkInLocalToWorld } from '../../../engine/page/walkin-interiors.ts'
 import { houseLotsNear } from '../../../engine/page/whole-houses.ts'
 import { writeWorldEdit } from '../../../engine/page/wasm.ts'
 import { encodeHouses, give } from '../../../engine/sf/houses.mjs'
@@ -88,6 +90,45 @@ test('a shop in a generated building gets a whole room, in that building alone a
     while (!c.world_kind(mx, ceiling, mz)) ceiling++
     assert.ok(fit.floorYCells + fit.heightM * 10 <= ceiling, `the shop ends under the storey above (${fit.heightM} m, ceiling at ${ceiling - fit.floorYCells} cells)`)
   }
+})
+
+/** Lays a shop's room as the page does. */
+const THEME = { floor: 'checker', wallKind: 9, wainscotKind: 9, floorKindA: 7, floorKindB: 7, ceilingKind: 9, accentKind: 9, trimKind: 12 }
+const open = (c, fit) => writeWorldEdit(c, { ...buildWalkInShellEdit({ theme: THEME }, fit), walkInShell: true })
+/** Every cell from the ground to over the first storey in a block of columns. */
+const block = (c, x0, x1, z0, z1, y0 = GROUND + 1, y1 = GROUND + 60) => {
+  const out = []
+  for (let z = z0; z < z1; z++) for (let x = x0; x < x1; x++) for (let y = y0; y < y1; y++) out.push(c.world_kind(x, y, z))
+  return out
+}
+
+test('a shop under a low ceiling is as low, though part of its floor is open further up, and the storey over it stays', () => {
+  const c = city(), land = landOf(c), y = GROUND + 31
+  // The floor of the storey above steps down to 3 m over the west half of the room.
+  writeWorldEdit(c, { words: Int32Array.of(5, 1, 104, 188, y, y + 3, 204, 396, 9), box: [104, y, 204, 188, y + 3, 396] })
+  const fit = fitWalkInFootprint(place(18), land), over = block(c, 104, 188, 204, 396, y, y + 3)
+  assert.ok(fit && !fit.compact && fit.heightM > 2.5, 'there is a shop all the same')
+  open(c, fit)
+  assert.ok(fit.floorYCells + Math.round(fit.heightM * 10) <= y, `${fit.heightM} m high under ${y - fit.floorYCells} cells`)
+  assert.deepEqual(block(c, 104, 188, 204, 396, y, y + 3), over)
+})
+
+test('a shopfront at an angle to the party wall cuts nothing next door', () => {
+  for (const x of [22, 23, 24, 25]) for (const turn of [0.5, 0.6, 0.75]) {
+    const c = city(), fit = fitWalkInFootprint(place(x, { nx: Math.sin(turn), nz: -Math.cos(turn) }), landOf(c)), before = block(c, 260, 330, 200, 300)
+    assert.ok(fit && !fit.compact, `a room at ${x} m, turned ${turn}`)
+    open(c, fit)
+    assert.deepEqual(block(c, 260, 330, 200, 300), before, `at ${x} m, turned ${turn}`)
+  }
+})
+
+test('what hung where a room now opens is taken down, though nothing had asked for the cells of its building', () => {
+  // The solver's core: the page tells it of a tall door, and it has never made this house.
+  const c = city(), door = [110, 160, GROUND + 1, GROUND + 38, 190, 230]
+  writeWorldEdit(c, { words: Int32Array.of(5, 1, ...door, 0), box: [110, GROUND + 1, 190, 160, GROUND + 38, 230] })
+  assert.ok(c.bodies_count() > 0, 'it has something to look at')
+  const n = c.bodies_advance(1 / 60), felled = read(new Uint32Array(c.memory.buffer, c.bodies_words(), n)).felled.filter((f) => fallenFittings.owns(f))
+  assert.deepEqual(felled.map((f) => f.id), [0], 'the board over that shop alone, and it does not fall on the pavement')
 })
 
 test('a garage opens in one, and leaves the storeys over it and the building next door as they were', () => {

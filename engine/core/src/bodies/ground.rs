@@ -1053,14 +1053,16 @@ impl Ground {
         })
     }
 
-    /// Whether the page emptied a cell to build there out of boxes, as it builds a garage's bay, and not the solver or a
-    /// blast. None where nothing has touched the cell.
+    /// Whether a cell was emptied to build there: by a shop's room, or by boxes the page laid, as a garage's bay is, and
+    /// not by the solver or a blast. None where nothing has touched the cell. (What the solver cut is told again without
+    /// its mark when a world is replayed. Then it counts as built, and what hung there goes without falling a second time.)
     pub(super) fn cleared_to_build(&self, at: [i32; 3]) -> Option<bool> {
         let key = at.map(|v| v.div_euclid(SIDE as i32));
         let (found, blast) = self.eval_edits_at(at[0], at[1], at[2], key, false)?;
         let Some((pos, kind)) = found else { return blast.then_some(false) };
         let i = self.sector_edits[&key][pos] as usize;
-        Some(kind == 0 && matches!(self.edits[i], Edit::Boxes(_)) && self.edit_roles[i] != EditRole::Transient)
+        let built = matches!(self.edits[i], Edit::Boxes(_)) && self.edit_roles[i] != EditRole::Transient;
+        Some(kind == 0 && (built || self.edit_is_walk_in(i)))
     }
 
     /// Whether a shop's room put its own air, glass or wood here. What has broken since is looked through: splinters

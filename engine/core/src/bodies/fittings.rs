@@ -98,13 +98,34 @@ impl PlacedFitting {
 }
 
 impl Bodies {
+    /// The page or the server built this into the world. Where it made room, what hung on the wall there is looked at.
+    /// (A core that only draws is told too and never looks: it keeps no more of them than this.)
+    pub(crate) fn built_a_room(&mut self, edit: &Edit, walk_in: bool) {
+        if !crate::bay::on() || self.rooms_built.len() >= 4096 { return; }
+        let air = match edit {
+            Edit::Boxes(boxes) => boxes.iter().filter(|b| b.kind == 0).map(|b| [b.x0, b.z0, b.x1, b.z1])
+                .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]),
+            _ if walk_in => {
+                let (lo, hi) = reach(edit);
+                Some([lo[0], lo[2], hi[0], hi[2]])
+            }
+            _ => None,
+        };
+        self.rooms_built.extend(air);
+    }
+
     pub(super) fn fittings_pending(&self) -> bool {
-        self.ground.edit_gen != 0 && registry::revision().is_some_and(|rev| self.fitting_check != (self.ground.edit_gen, rev))
+        !self.rooms_built.is_empty() || self.ground.edit_gen != 0 && registry::revision().is_some_and(|rev| self.fitting_check != (self.ground.edit_gen, rev))
     }
 
     /// Recount after the edits have landed. This includes streamed blasts,
     /// which never call was_cut, and edits inserted in the middle of replay.
     pub(super) fn check_fittings(&mut self) {
+        // A house's fittings are registered with its cells, and nothing here may have asked for those yet. The page draws
+        // the awning all the same, over the open door of the bay it has just built.
+        for [x0, z0, x1, z1] in std::mem::take(&mut self.rooms_built) {
+            crate::bay::ensure_house_fittings_in(x0, z0, x1, z1);
+        }
         if !self.fittings_pending() { return; }
         let (since, old) = self.fitting_check;
         let rev = registry::revision().unwrap();
@@ -321,6 +342,13 @@ mod tests {
         let told = records(&b.out, FELLED);
         assert_eq!(told.iter().map(|r| (r[0], r[1], r[7])).collect::<Vec<_>>(), [(0, f.id, FITTING | knock::CUT)], "the page hides it");
         for [x, y, z] in f.proxy_cells() { assert_eq!(b.ground.kind(x, y, z), 0); }
+        // A shop's room does the same however its cells were written down.
+        let mut b = Bodies::new();
+        let f = hung(&mut b);
+        let rows = (0..10).flat_map(|i| (0..10).map(move |j| (i, j)));
+        b.ground.push_walk_in(Edit::Runs(rows.map(|(i, j)| Run { x0: X - 5, x1: X + 1, y: Y - 10 + i, z: Z - 1 - j, kind: 0 }).collect()), None);
+        b.advance(STEP);
+        assert_eq!((fallen(), b.list.len()), (vec![f.id], 0));
         // Where the room leaves it enough wall it stays, and a shot that takes the rest brings it down as ever.
         let mut b = Bodies::new();
         let f = hung(&mut b);

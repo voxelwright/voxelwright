@@ -109,7 +109,9 @@ export function* shorter(log, mended, parts = new WeakMap(), own = () => false) 
     for (let k = 28; k < f.length;) {
       const tag = f.readUInt32LE(k), end = k + 8 + f.readUInt32LE(k + 4) * 4, was = f.subarray(k, end)
       k = end
-      if ((SEEN.has(tag) && !own(i)) || ((OF_BODY.has(tag) || tag === FELLED) && !still(i, was.readUInt32LE(8)))) { same = false; continue }
+      // (A sign a new room took off its wall never was a body: word 0 is 0, and it stays off.)
+      const body = OF_BODY.has(tag) || tag === FELLED && was.readUInt32LE(8) !== 0
+      if ((SEEN.has(tag) && !own(i)) || (body && !still(i, was.readUInt32LE(8)))) { same = false; continue }
       const boxes = tag === EDIT_BOXES || tag === DISPLAY_CUT
       if (tag !== EDIT && !boxes) { records.push(was); continue }
       const v = new Int32Array(was.buffer.slice(was.byteOffset, was.byteOffset + was.length))

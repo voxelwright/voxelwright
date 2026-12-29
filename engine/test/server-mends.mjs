@@ -246,6 +246,11 @@ const differ = (a, b) => { let n = 0; for (let k = 0; k < a.length; k++) if (a[k
   check(wrong === 0 && cut > rounds / 2, `${rounds} made-up histories, some of it mended, come to the same cells when they are made shorter (${wrong} did not; ${cut} were cut, ${was} bytes to ${now})`)
   check(both > 8 && astray === 0, `and so do ${both} of them when they are folded with what was mended taken out in the same go (${astray} did not)`)
   rmSync(by, { recursive: true, force: true })
+  // What fell off a wall goes with its body. A sign that a new room took down never had one (#2844), and whoever joins hides it still.
+  const fell = (body, sign) => frame(LOG, 0, told([0, 0, 0, 0], Uint32Array.from([18, 8, body, sign, X, Y, Z, 0, 0, 257]))), off = shorter([fell(0, 5), fell(7, 6)], [])
+  let signs
+  do signs = off.next(); while (!signs.done)
+  check(signs.value.map((f) => !!f).join() === 'true,false', `a sign with no body stays off its wall in a shorter file, and one whose body is gone is told of no more (${signs.value.map((f) => !!f).join()})`)
   // Someone else takes frames out of the file as well (a car of the valet that went), before it is made shorter and right in the middle of it.
   const dir = mkdtempSync(join(tmpdir(), 'server-mends-')), file = join(dir, 'log'), log = [], c = await fresh()
   const say = (ask) => { log.push(frame(ECHO, log.length, Buffer.from(JSON.stringify(ask)))); const k = kept(ECHO, log.at(-1).subarray(12)); if (k?.edit) put(c, k.edit) }
