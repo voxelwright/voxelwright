@@ -164,6 +164,10 @@ test('a shop finds no room under a half floor in front, and takes none next door
     if (beside) open(c, beside)
     same(block(c, 260, 420, 200, 400), next, `the building next door, at ${x} m`)
   }
+  // A pin at the party wall itself is on both, though a slanted front has only one of them right beside the pin.
+  const w = city(), corner = place(25.3, { nx: Math.sin(-0.5), nz: -Math.cos(-0.5) })
+  writeWorldEdit(w, { words: Int32Array.of(5, 1, 104, 256, GROUND + 18, GROUND + 21, 200, 396, 9), box: [104, GROUND + 18, 200, 256, GROUND + 21, 396] })
+  assert.deepEqual(lotOf(w, fitWalkInFootprint(corner, landOf(w))).filter((lot) => lot >= 0), [houseAt(w, 300, 300)])
   // Neither does it stand back from the front, where clearing the way in would take the floor over it.
   const d = city(), porch = () => block(d, 104, 256, 204, 216, GROUND + 18, GROUND + 21).filter(Boolean).length
   writeWorldEdit(d, { words: Int32Array.of(5, 1, 104, 256, GROUND + 18, GROUND + 21, 204, 216, 9), box: [104, GROUND + 18, 204, 256, GROUND + 21, 216] })

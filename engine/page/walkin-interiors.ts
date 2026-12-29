@@ -307,15 +307,19 @@ function fitFrontage(place: StorePlaceMeta, land: WalkInLand, neighbors: readonl
     })
   const inLot = (x: number, z: number) => boundaries.every(b => (x - place.x) * b.dx + (z - place.z) * b.dz <= b.limit)
   const lotAt = houseLotsNear(land, place.x * M, place.z * M, HOUSE_REACH), ceilingOver = ceilings(land)
-  // The house the pin is on, or both where it is at their party wall. No room moves from it into the one next door. (A pin
-  // stands up to a few metres before its front. The first house behind it is its own. One out in the street has none.)
-  const pinnedTo = new Set<number>()
-  for (const inward of [0, 0.6, 1.5, 3, 6]) {
+  // The house the pin is on, or both where it is within a step of their party wall. No room moves from it into the one next
+  // door. (A pin stands up to a few metres before its front. The first house behind it is its own. One out in the street has none.)
+  const pinnedTo = new Set<number>(), housesBehind = (inward: number) => {
     for (const side of [-0.6, 0, 0.6]) {
       const lot = lotAt(Math.round((place.x - actualX * inward - actualZ * side) * M), Math.round((place.z - actualZ * inward + actualX * side) * M))
       if (lot >= 0) pinnedTo.add(lot)
     }
-    if (pinnedTo.size) break
+  }
+  for (const inward of [0, 0.6, 1.5, 3, 6]) {
+    housesBehind(inward)
+    if (!pinnedTo.size) continue
+    housesBehind(inward + 0.6)
+    break
   }
   const along = (recess: number, shift: number): WalkInPlacement | 'none' | null => {
     const x = place.x - actualZ * shift, z = place.z + actualX * shift
