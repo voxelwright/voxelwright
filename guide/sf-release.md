@@ -160,7 +160,7 @@ A tile (or baked square pack) is little-endian binary read by `read` in [bay/mod
 | 36 | 9 | `tw`: top samples per side |
 | 40 | 10, 11 | First top sample `x`, `z` |
 | 48 | 12, 13, 14 | Counts: buildings, outline vertices, trunks |
-| 60 | 15 | Flags. Bit 0: `walls` array follows `tint`. |
+| 60 | 15 | Flags. Bit 0: `walls` array follows `tint`. Bit 1: the samples of a coarse tile were made from the [generated buildings](#the-generated-city). |
 
 **Body (starts at byte 64):**
 
@@ -295,10 +295,12 @@ Every ordinary building of the city is generated (#2580, #2844). The release hol
 
 `whole` says that no surveyed building is left standing beside them. A building of several wings is several `houses`.
 
-- **No page asks for that path.** `engine/sf/build.mjs` puts the object behind the place's rules, so `bay/rules-<sha256>.bin` ends in exactly its bytes. A core takes the rules and the buildings in one call, before the first tile.
-- **Everyone checks that end against the manifest** (`housesIn` in `engine/page/building-inputs.ts`): the page, an installed copy, a guest whose rules come from a world's host, the server (`engine/ground.mjs`) and the deploy (`services/deploy/buildings.mjs`). The manifest is named by its own digest, so none of them can end up with old buildings near and new ones far off. A page without them stops with an error.
-- **The landing has a cut.** It holds only the buildings its one view can show (`rulesSeen` in `engine/sf/landing.mjs`), and its page record says which bytes those are.
-- **A trial is marked.** `build.mjs --houses` and `--traits`, and the live tools, put other buildings in on purpose. Their pointer says `trial`, the page then skips the check, and nothing with that mark can be deployed.
+- **The buildings stay an object of their own.** `bay/rules-<sha256>.bin` holds only the place's rules, some 70 KB that change with the engine. The page, the server (`engine/ground.mjs`) and the build each put the two together (`withHouses` in `engine/page/building-inputs.ts`), and a core takes them in one call, before the first tile. So a new build of the engine, a rollback or a visit to a shared world finds the 12.6 MB in the browser's store, and only a new city downloads them again.
+- **Everyone checks them against the manifest.** That covers the page, an installed copy, a guest whose rules come from a world's host, the server and the deploy (`services/deploy/buildings.mjs`). The manifest is named by its own digest, so none of them can end up with old buildings near and new ones far off. The page gives a slow download as long as it keeps coming, asks up to three times, and stops with an error if it still has no whole copy.
+- **The landing has a cut.** Its rules file ends in the buildings that its one view can show (`rulesSeen` in `engine/sf/landing.mjs`). Its page record says which bytes those are and which city they were cut from (`of`).
+- **A trial is marked.** `build.mjs --houses` and `--traits`, and the live tools, put other buildings in on purpose, all of them in the rules file. Their pointer says `trial`, the page then skips the check, and nothing with that mark can be deployed.
+- **The coarse tiles are made from them too**, and say so (bit 1 of the [flags](#bay1-a-tile)). Up to 1.6 m a cell a building stands from its own rules, and the samples it covers are taken off as a tile loads. In bigger cells those samples are the building.
+- **Where a landmark and a building meet, the landmark answers**, in whatever order the two were loaded.
 - **The survey stays.** `survey` names the release the city was baked from. Its level-0 tiles are in the new release unchanged, and the next bake [starts from it again](/city-pipeline#generating-every-building-of-the-city).
 
 Saved edits belong to the release as before: a new city keeps them at the same cells, whatever stands there now.
