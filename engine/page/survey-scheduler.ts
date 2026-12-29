@@ -68,6 +68,7 @@ export interface SurveyScheduler {
 const WALL_STRIDE = 120
 const FAR_WALL_STRIDE = 400
 const SIDEWALK_INITIAL_WORDS = 16_384
+const ROAD = 0, WALL = 1, FAR_WALL = 2, BRIDGE = 3
 
 export function createSurveyScheduler(
   scheduleTask: (fn: () => void) => ReturnType<typeof setTimeout> = (fn) => setTimeout(fn, 0),
@@ -117,8 +118,14 @@ export function createSurveyScheduler(
   let bridgeReadyLen = 0
 
   let hasPublishedOnce = false
-  let lastReqEpoch = -1
-  let lastReqMemory: WebAssembly.Memory | undefined
+  // The survey (and the core) each field was last made from. One for all lost a survey that came between two stages: the
+  // later stage noted it, and the earlier field stayed as it was until the player had moved on (#2844).
+  const madeEpoch = [-1, -1, -1, -1]
+  const madeMemory: (WebAssembly.Memory | undefined)[] = [undefined, undefined, undefined, undefined]
+  const made = (field: number, core: SurveyCore): void => {
+    if (core.bay_road_epoch) madeEpoch[field] = core.bay_road_epoch()
+    madeMemory[field] = core.memory
+  }
   let lastReqRoadX = NaN
   let lastReqRoadZ = NaN
   let lastReqWallX = NaN
@@ -258,7 +265,10 @@ export function createSurveyScheduler(
           lastFinishMemory = core.memory
           lastFinishX = Math.floor(latestEyeX)
           lastFinishZ = Math.floor(latestEyeZ)
+          // (A finish that was taken in moves the epoch too, and only the road is made of it.)
+          const before = core.bay_road_epoch()
           installRoadFinish(core, latestNow)
+          for (const field of [WALL, FAR_WALL, BRIDGE]) if (madeEpoch[field] === before) madeEpoch[field] = core.bay_road_epoch()
           asyncStages++
           wantRoad = true
         }
@@ -267,10 +277,12 @@ export function createSurveyScheduler(
       if (stage === 1 && wantRoad) {
         wantRoad = false
         updateRoadField(core, stageSink, latestEyeX, latestEyeZ, latestNow, latestActive)
-        lastReqRoadX = Math.floor(latestEyeX)
-        lastReqRoadZ = Math.floor(latestEyeZ)
-        if (core.bay_road_epoch) lastReqEpoch = core.bay_road_epoch()
-        lastReqMemory = core.memory
+        // (Indoors, or in a core without one, the road is left as it is.)
+        if (latestActive || !core.bay_road_epoch) {
+          lastReqRoadX = Math.floor(latestEyeX)
+          lastReqRoadZ = Math.floor(latestEyeZ)
+          made(ROAD, core)
+        }
         asyncStages++
         break
       }
@@ -279,8 +291,7 @@ export function createSurveyScheduler(
         updateWallField(core, stageSink, latestEyeX, latestEyeZ, latestActive)
         lastReqWallX = Math.floor(latestEyeX)
         lastReqWallZ = Math.floor(latestEyeZ)
-        if (core.bay_road_epoch) lastReqEpoch = core.bay_road_epoch()
-        lastReqMemory = core.memory
+        made(WALL, core)
         asyncStages++
         break
       }
@@ -289,8 +300,7 @@ export function createSurveyScheduler(
         updateFarWallField(core, stageSink, latestEyeX, latestEyeZ, latestActive)
         lastReqFarWallX = Math.floor(latestEyeX)
         lastReqFarWallZ = Math.floor(latestEyeZ)
-        if (core.bay_road_epoch) lastReqEpoch = core.bay_road_epoch()
-        lastReqMemory = core.memory
+        made(FAR_WALL, core)
         asyncStages++
         break
       }
@@ -299,8 +309,7 @@ export function createSurveyScheduler(
         updateBridgeField(core, stageSink, latestEyeX, latestEyeZ, latestActive)
         lastReqBridgeX = Math.floor(latestEyeX)
         lastReqBridgeZ = Math.floor(latestEyeZ)
-        if (core.bay_road_epoch) lastReqEpoch = core.bay_road_epoch()
-        lastReqMemory = core.memory
+        made(BRIDGE, core)
         asyncStages++
         break
       }
@@ -371,8 +380,7 @@ export function createSurveyScheduler(
         if (farWallsEnabled && BRIDGE_DECKS_ON) updateBridgeField(core, march, eyeX, eyeZ, active)
         if (active && core.bay_road_field && core.bay_road_epoch) {
           hasPublishedOnce = true
-          lastReqEpoch = core.bay_road_epoch()
-          lastReqMemory = core.memory
+          for (const field of [ROAD, WALL, FAR_WALL, BRIDGE]) made(field, core)
           lastReqRoadX = Math.floor(eyeX)
           lastReqRoadZ = Math.floor(eyeZ)
           lastReqWallX = Math.floor(eyeX)
@@ -400,10 +408,9 @@ export function createSurveyScheduler(
 
       const hasCoreRoad = Boolean(core.bay_road_field && core.bay_road_epoch)
       const currentEpoch = hasCoreRoad ? core.bay_road_epoch!() : -1
-      const memChanged = lastReqMemory !== core.memory
-      const epochChanged = hasCoreRoad && currentEpoch !== lastReqEpoch
+      const stale = (field: number): boolean => madeMemory[field] !== core.memory || (hasCoreRoad && currentEpoch !== madeEpoch[field])
 
-      if (!hasCoreRoad && lastReqMemory !== undefined) {
+      if (!hasCoreRoad && madeMemory[ROAD] !== undefined) {
         // Core rollback without survey exports: clear via async stage.
         wantRoad = true
         wantWall = true
@@ -412,37 +419,38 @@ export function createSurveyScheduler(
       } else if (active) {
         if (roadProfiles && hasCoreRoad) {
           const movedFinish = !Number.isFinite(lastFinishX) || Math.abs(eyeX - lastFinishX) > ROAD_STRIDE || Math.abs(eyeZ - lastFinishZ) > ROAD_STRIDE
-          if (movedFinish || memChanged || lastFinishMemory !== core.memory || lastFinishProfile === null) {
+          if (movedFinish || lastFinishMemory !== core.memory || lastFinishProfile === null) {
             wantFinish = true
           }
         }
         const movedRoad = !Number.isFinite(lastReqRoadX) || Math.abs(eyeX - lastReqRoadX) > ROAD_STRIDE || Math.abs(eyeZ - lastReqRoadZ) > ROAD_STRIDE
-        if (epochChanged || memChanged || movedRoad || now >= roadRetryDue) {
-          if (epochChanged || memChanged || movedRoad) roadRetryDelay = 500
+        const newRoad = stale(ROAD) || movedRoad
+        if (newRoad || now >= roadRetryDue) {
+          if (newRoad) roadRetryDelay = 500
           roadRetryDue = Infinity
           wantRoad = true
         }
         const movedWall = !Number.isFinite(lastReqWallX) || Math.abs(eyeX - lastReqWallX) > WALL_STRIDE || Math.abs(eyeZ - lastReqWallZ) > WALL_STRIDE
-        if (epochChanged || memChanged || movedWall) {
+        if (stale(WALL) || movedWall) {
           wantWall = true
         }
         if (farWallsEnabled && core.bay_far_wall_field && march.farWallField) {
           const movedFarWall = !Number.isFinite(lastReqFarWallX) || Math.abs(eyeX - lastReqFarWallX) > FAR_WALL_STRIDE || Math.abs(eyeZ - lastReqFarWallZ) > FAR_WALL_STRIDE
-          if (epochChanged || memChanged || movedFarWall) {
+          if (stale(FAR_WALL) || movedFarWall) {
             wantFarWall = true
           }
         }
         if (farWallsEnabled && BRIDGE_DECKS_ON && core.bay_bridge_field && march.bridgeField) {
           const movedBridge = !Number.isFinite(lastReqBridgeX) || Math.abs(eyeX - lastReqBridgeX) > FAR_WALL_STRIDE || Math.abs(eyeZ - lastReqBridgeZ) > FAR_WALL_STRIDE
-          if (epochChanged || memChanged || movedBridge) {
+          if (stale(BRIDGE) || movedBridge) {
             wantBridge = true
           }
         }
-      } else if (epochChanged || memChanged) {
+      } else {
         // Indoors: a swapped core or landed pack updates wall planes through windows.
-        wantWall = true
-        if (farWallsEnabled && core.bay_far_wall_field && march.farWallField) wantFarWall = true
-        if (farWallsEnabled && BRIDGE_DECKS_ON && core.bay_bridge_field && march.bridgeField) wantBridge = true
+        if (stale(WALL)) wantWall = true
+        if (farWallsEnabled && core.bay_far_wall_field && march.farWallField && stale(FAR_WALL)) wantFarWall = true
+        if (farWallsEnabled && BRIDGE_DECKS_ON && core.bay_bridge_field && march.bridgeField && stale(BRIDGE)) wantBridge = true
       }
 
       if (wantFinish || wantRoad || wantWall || wantFarWall || wantBridge) {

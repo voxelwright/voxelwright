@@ -3,6 +3,7 @@ import type { StreamContext, TileBuffer } from './context.ts'
 import { stripWireFixtures } from './fixtures.ts'
 import type { StaticPacks } from './packs.ts'
 import type { Tally } from './telemetry.ts'
+import type { CookSurveyName } from '../bay-cook.ts'
 
 /** True only for fine L0 `BAY1` packs (`gstep == 10 && tstep == 5`) where `level_street_mounds` runs (#1115). */
 export function isFineBay1(b: TileBuffer | null): boolean {
@@ -11,11 +12,17 @@ export function isFineBay1(b: TileBuffer | null): boolean {
   return dv.getUint32(0, true) === 0x31594142 && dv.getInt32(16, true) === 10 && dv.getInt32(32, true) === 5
 }
 
+/** How long a phone keeps the cook worker with nothing to cook: longer once it holds a city's buildings, which are 28 MB to hand over again. */
+const IDLE_MS = 1200, IDLE_WITH_BUILDINGS_MS = 20_000
+
 // ── Off-thread once-per-tile Bay pre-cooking (`BAY1` -> `BAYC`) ──
-export function createCookWorker(env: StreamContext, { shareCore }: CoreCache, { surveyedBridgesOrWarn, surveyedKerbs, mainPackReleaseGuard }: StaticPacks, tally: Tally) {
+export function createCookWorker(env: StreamContext, { shareCore }: CoreCache, packs: StaticPacks, tally: Tally) {
   const { WASM_SHARED_QUERY } = env
+  const { surveyedBridgesOrWarn, surveyedKerbs, streamedRules, mainPackReleaseGuard } = packs
   let cookWorker: Worker | null = null
   let sentSurveys = false
+  /** The rules the worker holds, by the very buffer: others that came since are sent to it as well. */
+  let sentRules: TileBuffer | null = null
   let cookSeq = 0
   let cookFailures = 0
   let cookIdleTimer: ReturnType<typeof setTimeout> | null = null
@@ -33,14 +40,16 @@ export function createCookWorker(env: StreamContext, { shareCore }: CoreCache, {
         cookWorker.terminate()
         cookWorker = null
         sentSurveys = false
+        sentRules = null
       }
-    }, 1200)
+    }, sentRules && packs.generated ? IDLE_WITH_BUILDINGS_MS : IDLE_MS)
   }
   function stopCookWorker(reason: string) {
     clearCookIdle()
     const w = cookWorker
     cookWorker = null
     sentSurveys = false
+    sentRules = null
     if (w) { try { w.terminate() } catch {} }
     const err = new Error(reason)
     for (const job of cooking.values()) job.reject(err)
@@ -74,16 +83,18 @@ export function createCookWorker(env: StreamContext, { shareCore }: CoreCache, {
       }
       cookWorker = w
       sentSurveys = false
+      sentRules = null
       return w
     } catch {
       cookFailures = 3
       return null
     }
   }
-  function send(w: Worker, survey: 'bay_bridges' | 'bay_kerbs', buf: TileBuffer | null) {
+  function send(w: Worker, survey: CookSurveyName, buf: TileBuffer | null) {
     if (w !== cookWorker || !buf?.byteLength) return
     // The original may be shared by the page, mover and sector workers.
-    const bytes = new Uint8Array(buf).slice().buffer
+    if (!(buf instanceof ArrayBuffer)) return w.postMessage({ survey, bytes: buf })
+    const bytes = buf.slice(0)
     w.postMessage({ survey, bytes }, [bytes])
   }
 
@@ -91,13 +102,20 @@ export function createCookWorker(env: StreamContext, { shareCore }: CoreCache, {
    * Pre-cooks a raw `BAY1` tile into a flat `BAYC` pack once on the cook worker so main, mover, and sector cores
    * ingest it in < 0.5 ms. Falls back cleanly to raw `BAY1` (with `stripWireFixtures` on L0) when workers are absent
    * (Node tests) or if the cook worker fails.
+   *
+   * The worker holds the place's rules, with a generated city's buildings: what those leave of a tile, its sidewalks and
+   * its drives are worked out here once and go with it (core/src/bay/fit_cache.rs). No core takes a tile in before it has
+   * the rules, so to wait for them holds nothing up.
    */
   async function cookTile(raw: ArrayBuffer, stripWires: boolean): Promise<ArrayBuffer> {
     if (raw.byteLength < 64 || new DataView(raw, 0, 4).getUint32(0, true) !== 0x31594142) return raw
     const fine = isFineBay1(raw)
     // Only fine L0 tiles run `level_street_mounds` and need `bridges.bin` installed before cooking; coarse L1/L2
     // tiles must never wait on the bridge download (#1115).
-    const bridges = fine ? await surveyedBridgesOrWarn() : null
+    const [bridges, rules] = await Promise.all([fine ? surveyedBridgesOrWarn() : null, streamedRules().catch(() => null)])
+    // (A tile among a city's houses that is cooked without its kerbs is fitted again by every core that takes it. Once
+    // the worker has them there is nothing to wait for: the page may have let its own copy go.)
+    if (fine && packs.generated && !(cookWorker && sentSurveys)) await surveyedKerbs().catch(() => null)
     const w = ensureCookWorker()
     if (!w) return stripWires ? stripWireFixtures(raw) : raw
     if (fine && !sentSurveys) {
@@ -117,6 +135,18 @@ export function createCookWorker(env: StreamContext, { shareCore }: CoreCache, {
         .finally(() => mainPackReleaseGuard.endHandoff())
     }
     if (fine) await Promise.resolve()
+    if (w !== cookWorker) return stripWires ? stripWireFixtures(raw) : raw
+    // The rules go in the same turn as the tile: another tile's, of a live edit, never come between the two.
+    if (rules !== sentRules) {
+      try {
+        send(w, 'world_rules_load', rules)
+      } catch (err) {
+        cookFailures++
+        stopCookWorker(String(err))
+        return stripWires ? stripWireFixtures(raw) : raw
+      }
+      sentRules = rules
+    }
     const id = ++cookSeq
     return new Promise<ArrayBuffer>((resolve, reject) => {
       cooking.set(id, { resolve, reject })

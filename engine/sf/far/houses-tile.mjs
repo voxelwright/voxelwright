@@ -59,6 +59,36 @@ const stuff = materials()
 const byte = (linear) => Math.max(0, Math.min(255, Math.round(255 * Math.max(0, linear) ** (1 / 2.2))))
 export const sha = (bytes) => createHash('sha256').update(bytes).digest('hex')
 
+/**
+ * What `bay/bake_city.py` wrote beside a house pack (`city.json` beside `city.hse`): `whole` where the pack holds every
+ * building of the `survey` release, and its digest. Null where nothing of the kind is there.
+ */
+export function packNote(file, bytes) {
+  const at = file?.replace(/\.[^./]+$/, '.json')
+  if (!at || at === file || !existsSync(at)) return null
+  const note = JSON.parse(readFileSync(at, 'utf8'))
+  if (typeof note?.sha256 !== 'string') return null
+  if (note.sha256 !== sha(bytes)) throw new Error(`${at} tells of another pack than ${file}: bake the city again`)
+  return note
+}
+
+/**
+ * Whether a bake is of the whole city, as asked or as the pack's note says (#2844). The old faces and tiles come from
+ * the survey, so a release or a far listing (`far`) that has generated buildings already is no base for one, nor is
+ * another survey than the pack was made from.
+ */
+export function isCity({ asked, note, count, manifestPath, far }) {
+  const body = manifestPath ? readFileSync(manifestPath) : null
+  const has = body && JSON.parse(body).houses
+  if (has) throw new Error(`${manifestPath} has generated buildings already: bake from the survey it was made of, release ${has.survey}`)
+  if (far?.houses) throw new Error('that far.json is of generated buildings already: bake from the survey release they were made of')
+  if (asked === null && !note && count >= 50_000) throw new Error(`${count} houses, and nothing says whether they are the whole city: pass --whole-city or --partial`)
+  const whole = asked ?? note?.whole ?? false
+  if (whole && note && !note.whole) throw new Error('the pack holds a part of the city: --whole-city would clear the rest')
+  if (whole && note && body && sha(body) !== note.survey) throw new Error(`the pack was made from survey ${note.survey}, not from ${manifestPath}`)
+  return whole
+}
+
 export function kindRgb(kind) {
   const mat = kind & 15
   const c = landmarkPaint(kind)
@@ -362,6 +392,23 @@ function dominantFinish(merged, step, heightM, styleByte = 0) {
   return { wallRgb, roofRgb, wallStyle }
 }
 
+/** The bounds of the ground a house stands on, cells: of its form's outline, or of its lot (core/src/houses/record.rs `lot_lines`). */
+function footprint(buf, at, form) {
+  const x = buf.readInt32LE(at + 8) / 10, z = buf.readInt32LE(at + 12) / 10, turn = buf.readInt32LE(at + 16) * 1e-6
+  const wide = buf.readUInt16LE(at + 24) / 10, deep = buf.readUInt16LE(at + 26) / 10, cos = Math.cos(turn), sin = Math.sin(turn)
+  let corners = [[0, 0], [wide, 0], [wide, deep], [0, deep]]
+  if (form) {
+    // (Past the form's head and the count of the first ring's loops: its outline.)
+    let off = form[0] + 19
+    corners = Array.from({ length: buf[off++] }, () => { const c = [buf.readInt16LE(off) / 4, buf.readInt16LE(off + 2) / 4]; off += 8; return c })
+  }
+  const xs = corners.map(([a, o]) => x + cos * a - sin * o), zs = corners.map(([a, o]) => z + sin * a + cos * o)
+  return [Math.floor(Math.min(...xs)), Math.floor(Math.min(...zs)), Math.ceil(Math.max(...xs)), Math.ceil(Math.max(...zs))]
+}
+
+/** What a survey box's key tells of a side this long or longer (record.rs `key`). */
+const KEY_MOST = 2047
+
 /**
  * Parses an `HSE1` (+ optional `HSX1`/`HSX2` + optional `HSV1` + optional `HSU1`) buffer in JS without loading all
  * houses into Wasm at once. Validates `HSV1` rings/volumes so per-tile slices never fail `world_rules_load`.
@@ -453,8 +500,9 @@ export function parseHousePack(rawBytes) {
   }
   if (off !== buf.length) throw new Error(`parseHousePack: trailing length mismatch (${off} !== ${buf.length})`)
 
-  // Compact bounding boxes & styles for every house (`boxOf(key)` in 10 cm cells)
-  const boxes = new Int32Array(count * 4)
+  // For every house, in 10 cm cells: the box of the outline it replaces, by its key, which has no side over 204.7 m (so a
+  // longer one is taken from the house's own ground), and the span of that box and its ground, a lot's turned corners too.
+  const boxes = new Int32Array(count * 4), spans = new Int32Array(count * 4)
   const styles = new Uint8Array(count)
   const valid = new Uint8Array(count)
   let clampedSliverForms = 0
@@ -462,11 +510,10 @@ export function parseHousePack(rawBytes) {
   for (let i = 0; i < count; i++) {
     const at = 8 + i * HOUSE_BYTES
     const key = buf.readBigUInt64LE(at).toString(16).padStart(16, '0')
-    const b = boxOf(key)
-    boxes[i * 4] = b[0]
-    boxes[i * 4 + 1] = b[1]
-    boxes[i * 4 + 2] = b[2]
-    boxes[i * 4 + 3] = b[3]
+    const b = boxOf(key), f = footprint(buf, at, badFormIndices.has(i) ? null : formSlice?.get(i))
+    for (const a of [0, 1]) if (b[a + 2] - b[a] >= KEY_MOST) b[a + 2] = Math.max(b[a + 2], f[a + 2])
+    boxes.set(b, i * 4)
+    spans.set([Math.min(b[0], f[0]), Math.min(b[1], f[1]), Math.max(b[2], f[2]), Math.max(b[3], f[3])], i * 4)
     styles[i] = buf[at + 28]
     if (badFormIndices.has(i)) { skippedInvalid++; continue }
     const wcm = buf.readUInt16LE(at + 24), dcm = buf.readUInt16LE(at + 26)
@@ -479,7 +526,7 @@ export function parseHousePack(rawBytes) {
   }
   return {
     buf, count, hsxMagic, hsxRowBytes, hsxStart, formSlice, hsuSlice,
-    boxes, styles, valid, clampedSliverForms, skippedInvalid, badFormIndices: [...badFormIndices],
+    boxes, spans, styles, valid, clampedSliverForms, skippedInvalid, badFormIndices: [...badFormIndices],
   }
 }
 

@@ -434,7 +434,7 @@ export async function open(o: ViewOptions): Promise<LiveView> {
       reach: () => farModel.reach * M, handover: (x, z) => (farModel.reach > 0 ? farModel.handover(x, z) : Infinity),
       cell: (x, y, z) => { const p = [x, y, z]; for (const l of world.levels) { const s = SIDE << l.index; if (p.every((v, a) => v >= l.origin[a] * s && v < (l.origin[a] + l.grid[a]) * s)) return 1 << l.index } return Infinity },
       done: () => world.editCount, edits: () => world.done(), editsSince: (from) => world.editsSince(from),
-      kind: (x, y, z) => core.world_kind(x, y, z), feet: (x, z) => core.feet_at(x, z), ground: (x, z) => core.ground_at(x, z), top: (x, z) => core.top_at(x, z),
+      kind: (x, y, z) => core.world_kind(x, y, z), feet: (x, z) => core.roof_at(x, z), ground: (x, z) => core.ground_at(x, z), top: (x, z) => core.top_at(x, z),
       pose, began: { ...pose }, view: () => seen, canvas,
       input: { locked: false, always: () => () => {} } as unknown as BoardNeeds['input'], hud: { notice() {} } as unknown as BoardNeeds['hud'],
       day: () => march.day, dull: () => Math.max(march.rain, march.cloud, 0.2 * march.fog), faced: () => farModel.depth, pick: () => Promise.resolve(null), aloft() {}, edit: false,

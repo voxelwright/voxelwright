@@ -33,6 +33,7 @@ export interface GarageSite {
   nx: number
   nz: number
   widthM: number
+  pinned?: boolean
 }
 
 /**
@@ -199,7 +200,7 @@ export function fitBay(site: GarageSite, land: InteriorLand & GuardedLand & { fe
 }
 
 function measureBay(site: GarageSite, land: InteriorLand & GuardedLand & { feet_at?(x: number, z: number): number }, neighbors: readonly StorePlaceMeta[], refused: (why: Refusal) => void): Bay | null {
-  const fit = fitWalkInFootprint({ id: `garage:${site.id}`, name: site.name, category: 'garage', x: site.x, z: site.z, nx: site.nx, nz: site.nz, widthM: site.widthM }, land, neighbors, refused)
+  const fit = fitWalkInFootprint({ id: `garage:${site.id}`, name: site.name, category: 'garage', x: site.x, z: site.z, nx: site.nx, nz: site.nz, widthM: site.widthM, pinned: site.pinned }, land, neighbors, refused)
   if (!fit || fit.compact || fit.widthM < BAY_LEAST.width || fit.depthM < BAY_LEAST.depth || fit.heightM < BAY_LEAST.height) return null
   const why = bayRefusal({ fit }, land)
   if (why) { refused(why); return null }

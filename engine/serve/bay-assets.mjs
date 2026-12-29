@@ -108,7 +108,7 @@ export function createBayAssetsHandler({ root, ground, earth, send, streamFile }
               : url.pathname === '/bay/bridges.bin' ? ground.bridges
                 : url.pathname === '/bay/landmarks.bin' ? ground.landmarks
                   : url.pathname === '/bay/tunnels.bin' ? ground.tunnels
-                    : url.pathname === '/bay/rules.bin' ? ground.rules
+                    : url.pathname === '/bay/rules.bin' ? ground.pageRules
                       : ground.map
       if (bytes) { send(res, 200, bytes, url.pathname.endsWith('.json') ? MIME_TYPES['.json'] : 'application/octet-stream'); return true }
       if (!['/bay/map.bin', '/bay/kerbs.bin', '/bay/bridges.bin', '/bay/landmarks.bin', '/bay/tunnels.bin', '/bay/rules.bin'].includes(url.pathname)) { send(res, 404, 'no road marks'); return true }

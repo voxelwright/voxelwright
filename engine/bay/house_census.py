@@ -758,6 +758,18 @@ class Ground:
         return int(levels[j, i]) if 0 <= j < levels.shape[0] and 0 <= i < levels.shape[1] else None
 
 
+def survey_pin(dist):
+    """The pointer of a build of the survey release, which is what a generated city is made from: its far scan finds the
+    towers built since. The release this checkout pins may hold generated buildings already, and then names its survey."""
+    pin = json.loads(PIN.read_text())
+    want = json.loads((PIN.parent / pin["manifest"]).read_text()).get("houses", {}).get("survey", pin["release"])
+    live = Path(dist).expanduser() / "sf/current.json"
+    got = json.loads(live.read_text())["release"]
+    if got != want:
+        raise ValueError(f"{dist} is a build of release {got}: the city is made from its survey, {want} (guide/city-pipeline.md)")
+    return live
+
+
 def read_tiles(root, pin):
     """Every outline row of every near tile, and the ground under them."""
     manifest = root / json.loads(pin.read_text())["manifest"]

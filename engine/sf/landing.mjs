@@ -10,6 +10,7 @@
 //   those the page's core asks round the eye, the far model's landing cut, and the names of the squares the view
 //   sees; the road's marks and kerbs only from the street graphs of those squares (the squares they cover go in the
 //   record, as for the realm).
+// - The place's rules with, of the release's generated buildings, those the view can see: the whole city's are 12 MB.
 // - The radio: the stations' tracks, and radio.json that lists them. The page plays them; the view has no sound.
 // - The release's and the bay's files (releases/, bay/) beside their stored Brotli copy `<file>.br` where Brotli makes
 //   them smaller, as voxels.world has them (#1113, page/stored.ts): zahynailo.dev runs no Worker code, so a `.br` is a
@@ -24,6 +25,7 @@ import { brotliCompressSync, constants } from 'node:zlib'
 import { kerbsBytesIn } from './kerbs.mjs'
 import { rulesFile } from './place-rules.mjs'
 import { BUILDING_INPUTS } from '../page/building-inputs.ts'
+import { buildSubsetHse, parseHousePack } from './far/houses-tile.mjs'
 import { marksBytes, marksIn, squaresBytes } from './marks.mjs'
 import { unseen } from '../page/landing-view.ts'
 import { place } from '../runtime/utm.ts'
@@ -107,6 +109,25 @@ export function putLandingFile(dest, path, body, { brCache = null, quality = 11 
   writeFileSync(to, body)
 }
 
+/** How far past its ground (cells) a generated building's cornices, stairs and shadow are still its own. */
+const HOUSE_REACH = 100
+const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
+/**
+ * A place's rules with those of a release's generated buildings (`city`, its pack) behind them whose ground `sees`
+ * ([x0, z0, x1, z1] in cells) has some of, each as it is there. Returns {rules, houses}: the file, and what its page
+ * holds the end of it to (page/bay/packs.ts), with the pack they are `of`.
+ */
+export function rulesSeen(rules, city, sees) {
+  const pack = parseHousePack(city), kept = []
+  for (let i = 0; i < pack.count; i++) {
+    const [x0, z0, x1, z1] = pack.spans.subarray(i * 4, i * 4 + 4)
+    if (sees([x0 - HOUSE_REACH, z0 - HOUSE_REACH, x1 + HOUSE_REACH, z1 + HOUSE_REACH])) kept.push(i)
+  }
+  if (!kept.length) throw new Error('the first view sees none of the generated buildings')
+  const cut = buildSubsetHse(pack, kept)
+  return { rules: Buffer.concat([rules, cut]), houses: { bytes: cut.length, sha256: sha256(cut), of: sha256(city) }, count: kept.length }
+}
+
 function brotliCopy(body, brCache, quality) {
   const cached = brCache && join(brCache, `${createHash('sha256').update(body).update(`q${quality}`).digest('hex')}.br`)
   if (cached && existsSync(cached)) return readFileSync(cached)
@@ -165,7 +186,17 @@ export function writeLanding({ out, realm, scripts, pointer, manifest, graphs, b
   } finally {
     rmSync(near, { recursive: true, force: true })
   }
-  for (const f of ['heroes.json', 'bridges.bin', 'tunnels.bin', rulesFile(pointer)]) copy(join(out, 'bay', f), `bay/${f}`)
+  for (const f of ['heroes.json', 'bridges.bin', 'tunnels.bin']) copy(join(out, 'bay', f), `bay/${f}`)
+  let rules = readFileSync(join(out, 'bay', rulesFile(pointer)))
+  // (A trial's rules hold others than its release's, and go whole.)
+  if (manifest.houses && !pointer.trial) {
+    const seen = rulesSeen(rules, readFileSync(join(out, 'sf', dirname(pointer.manifest), manifest.houses.path)), sees)
+    rules = seen.rules
+    pointer = { ...pointer, rulesSha256: sha256(rules) }
+    realm = { ...realm, pinned: { ...realm.pinned, rulesSha256: pointer.rulesSha256 }, bay: { ...realm.bay, houses: seen.houses } }
+    console.log(`  the landing's buildings: ${seen.count} of ${manifest.houses.houses}, ${seen.houses.bytes} bytes`)
+  }
+  put(`bay/${rulesFile(pointer)}`, rules)
   const heroes = JSON.parse(readFileSync(join(out, 'bay/heroes.json'), 'utf8'))
   const shown = heroes.filter((h) => { const p = place(...h.at); return landmarkShown(h, Math.hypot(p.x - ax, p.z - az)) })
   put('bay/landmarks.bin', landmarksOf(readFileSync(join(out, 'bay/landmarks.bin')), new Set(shown.map((h) => h.sort))))

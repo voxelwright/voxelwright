@@ -48,11 +48,11 @@ import { bridgesBin, said as bridgesSaid } from './bridges.mjs'
 import { landmarksBin } from './landmarks.mjs'
 import { ownFar } from './far/own.mjs'
 import { tunnelsBin } from './tunnels.mjs'
-import { placeRulesBin, readBuildingTraits, reviewedLots, rulesFile } from './place-rules.mjs'
+import { placeRulesBin, readBuildingTraits, releaseRules, reviewedLots, rulesFile } from './place-rules.mjs'
 import { bindBuildings, buildingRules, checkBuildingTiles, fullCore, shelveInputs, shippedCore, writtenInputs } from './building-release.mjs'
-import { checkPlacedThings, loadPlacedThings, saidOfPlaced } from './placed-things.mjs'
+import { checkPlacedInRelease, checkPlacedThings, loadPlacedThings, saidOfPlaced } from './placed-things.mjs'
 import { readFarDelta } from './far/delta.mjs'
-import { readHouseSection } from './houses.mjs'
+import { give, openCore, readHouseSection } from './houses.mjs'
 import { said as wiresSaid } from './wires.mjs'
 import { buildPlaces } from './places.mjs'
 import { releaseCredits } from '../page/release-credits.ts'
@@ -168,9 +168,9 @@ if (process.env.SF_BUILDINGS) {
   try { selected = (await import('../../services/deploy/buildings.mjs')).optedSelection() } catch (e) { fail(e.message) }
   console.log(`  rebuilt buildings: SF_BUILDINGS gives ${selected}`)
 }
-// What stands in the place at a height of its own, from the module the caller names. An ordinary build does not read it.
+// What stands in the place at a height of its own, from the module the caller names. A build that names none asks nothing.
 let placedThings = null
-if (selected !== null) {
+if (selected !== null || process.argv.includes('--placed-things')) {
   const module = arg('placed-things', null)
   if (!module) fail('new buildings need --placed-things <module>: what the place holds at a height of its own (guide/sf-release.md)')
   try { placedThings = await loadPlacedThings(module) } catch (e) { fail(e.message) }
@@ -475,9 +475,11 @@ const pinned = JSON.parse(readFileSync(join(root, 'sf', 'pilot', 'current.json')
 if (staged === STAGED && pointer.release !== pinned.release) fail(`${STAGED} names release ${pointer.release}, not the pinned ${pinned.release} (sf/pilot/current.json)`)
 const manifest = JSON.parse(readFileSync(join(out, 'sf', pointer.manifest), 'utf8'))
 if (manifest.buildings || pointer.buildings) fail('build a building release from the original survey and its selection')
+if (selected !== null && manifest.houses) fail(`release ${pointer.release.slice(0, 12)} brings its own buildings: a selection is for a surveyed one`)
 const surveyManifest = pointer.manifest
-// `--houses <records>` stands buildings made whole from rules (#2580) in the places of outlines, for a trial: they ride behind
-// the rules, so every core of a page and its server has the same.
+// The release's generated buildings (#2844, release.py `--houses`) are an object of its own, which a page and its server put
+// behind these rules. `--houses <records>` stands others in the places of outlines instead, for a trial that never ships:
+// they ride in the rules file itself.
 // `--traits <json-or-bin>` appends optional `ARC1` per-building compositional facade overrides (#2580); omitted emits zero bytes.
 const housesAt = process.argv.indexOf('--houses')
 const traitsFile = arg('traits', null)
@@ -487,6 +489,14 @@ const placeRules = Buffer.concat([
   housesAt < 0 ? Buffer.alloc(0) : readHouseSection(process.argv[housesAt + 1], pageCorePath, baseRules),
   traitsFile ? readBuildingTraits(resolve(traitsFile)) : Buffer.alloc(0),
 ])
+if (housesAt >= 0 || traitsFile) pointer.trial = 1
+const housedRules = manifest.houses && housesAt < 0 ? releaseRules(manifest, (path) => readFileSync(join(out, 'sf', dirname(pointer.manifest), path))) : null
+if (housedRules) {
+  // The core this page ships takes them, or there is no build.
+  const core = openCore(coreWasmBytes)
+  give(core, housedRules, core.world_rules_load, 'the release and its generated buildings')
+  console.log(`  generated buildings: ${manifest.houses.houses} houses for ${manifest.houses.buildings} buildings, ${manifest.houses.bytes} bytes, baked from ${manifest.houses.survey.slice(0, 12)}`)
+}
 const heroesRaw = readFileSync(join(root, 'sf/heroes.json'), 'utf8')
 const landmarksPack = landmarksBin()
 const tunnelsPack = tunnelsBin()
@@ -537,12 +547,15 @@ console.log(`  road marks: ${said(marks)}`)
 const { bytes: kerbs } = await kerbsAside
 // The approach at a shop or a garage depends on the fitted sidewalk.
 // Validate against the exact geometry the build is about to bind.
+const site = { heroes: realm.bay.heroes, landmarks: landmarksPack, tunnels: tunnelsPack, kerbs, bridges, marks }
 if (selected !== null) {
-  const site = { heroes: realm.bay.heroes, landmarks: landmarksPack, tunnels: tunnelsPack, kerbs, bridges, marks }
   await checkBuildingTiles(surveyDir, manifest.levels[0].tiles, rulesPack, offlineCore, site)
   // Compare the two selections on the same street with the same houses and traits.
   const stood = await checkPlacedThings(surveyDir, manifest.levels[0], placeRules, rulesPack, offlineCore, site, placedThings)
   console.log(`  ${saidOfPlaced(stood)}${placeRules.length > baseRules.length ? '; what --houses and --traits change is not judged' : ''}`)
+} else if (housedRules && placedThings) {
+  const { asked, skipped } = await checkPlacedInRelease(surveyDir, manifest.levels[0], housedRules, coreWasmBytes, site, placedThings)
+  console.log(`  placed things: ${asked} asked, each stands in the release's city${skipped.length ? `; ${skipped.length} have no tile: ${skipped.join(', ')}` : ''}`)
 }
 writeFileSync(join(out, 'bay/kerbs.bin'), kerbs)
 console.log(`  surveyed kerbs: ${kerbsSaid(kerbs)}`)
@@ -708,7 +721,7 @@ const loader = loaderPage({ root, name: realm.name, release: pointer.release, pu
 // Keep <head> fetch preloads minimal and low-priority so the loader's first picture (fetchPriority="high" in <body>)
 // always arrives within 1 s of first paint without being queued behind 25+ chunk/binary preloads.
 realm.core = createHash('sha256').update(coreWasmBytes).digest('hex')
-realm.pinned = { version: pointer.version, release: pointer.release, manifest: pointer.manifest, rulesSha256: pointer.rulesSha256, buildings: pointer.buildings }
+realm.pinned = { version: pointer.version, release: pointer.release, manifest: pointer.manifest, rulesSha256: pointer.rulesSha256, buildings: pointer.buildings, trial: pointer.trial }
 const preloads = [
   `<link rel="preload" href="${coreAssetHref}" as="fetch" crossorigin fetchpriority="low">`,
   `<link rel="preload" href="${pointer.manifest}.br" as="fetch" crossorigin fetchpriority="low">`,

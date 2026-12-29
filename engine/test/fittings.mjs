@@ -502,6 +502,7 @@ test('rain wetness, roughness matrix, default-ON switch, paged core wiring and n
     paged_open: () => 1,
     paged_levels() {},
     fine_cells() {},
+    house_quarters() {},
     bay_furniture_drawn() {},
     tree_trunks_drawn() {},
     fittings_drawn(on) { calls.push(on) },

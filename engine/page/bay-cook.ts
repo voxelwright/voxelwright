@@ -7,11 +7,13 @@ import type { CoreSubset } from './core-abi.d.ts'
 
 type CookCore = CoreSubset<
   'bay_room' | 'bay_cook' | 'bay_cooked',
-  'bay_bridges' | 'bay_kerbs'
+  'bay_bridges' | 'bay_kerbs' | 'world_rules_load' | 'world_budget'
 >
 
 type CookAsk = { id: number; buf: ArrayBuffer; stripWires: boolean }
-type CookSurvey = { survey: 'bay_bridges' | 'bay_kerbs'; bytes: ArrayBuffer }
+/** What a tile is fitted to besides itself. The rules may be shared with other workers. */
+export type CookSurveyName = 'bay_bridges' | 'bay_kerbs' | 'world_rules_load'
+type CookSurvey = { survey: CookSurveyName; bytes: ArrayBufferLike }
 type CookMsg = { wasm: WebAssembly.Module | null } | CookSurvey | CookAsk
 
 const worker = self as unknown as Worker
@@ -45,7 +47,8 @@ async function openCore(): Promise<CookCore> {
 }
 
 let corePromise: Promise<CookCore> | null = null
-const getCore = (): Promise<CookCore> => (corePromise ??= openCore())
+// (A tile's houses are each asked once for their garages, so this core keeps as few of them built as a phone's.)
+const getCore = (): Promise<CookCore> => (corePromise ??= openCore().then((core) => { core.world_budget?.(2, 4, 0, 0); return core }))
 let queue: Promise<void> = Promise.resolve()
 
 async function handle(ask: CookAsk): Promise<void> {

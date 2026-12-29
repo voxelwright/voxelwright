@@ -177,7 +177,9 @@ rmSync(join(out, 'far', 'landing'), { recursive: true, force: true })
 mkdirSync(join(out, 'far', 'landing'), { recursive: true })
 const byTile = new Map()
 for (const [oi, o] of objects.entries()) { let l = byTile.get(o.key); if (!l) byTile.set(o.key, (l = [])); l.push(oi) }
-const listing = { version: 1, eye, yaw, pitch, fov: realm.fov, roll: realm.roll ?? 0, size: [W0, H0], heights, over, detail, reach: reach / 10, tiles: {} }
+/** The tiles these faces are of (sf/release.py `shown`): a release takes the cut only with them. */
+const of = createHash('sha256').update(Object.keys(far.tiles).sort().map((key) => `${[key, ...far.tiles[key].map((rec) => rec?.sha256 ?? '-')].join(' ')}\n`).join('')).digest('hex')
+const listing = { version: 1, of, eye, yaw, pitch, fov: realm.fov, roll: realm.roll ?? 0, size: [W0, H0], heights, over, detail, reach: reach / 10, tiles: {} }
 let faces = 0, bytes = 0
 for (const [key, list] of [...byTile].sort()) {
   const sections = [], chunks = []

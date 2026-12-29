@@ -809,7 +809,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
           jumped,
           fov: getFov,
           setFov,
-          feet: (x, z) => core.feet_at(x, z),
+          feet: (x, z) => core.roof_at(x, z),
           // Round the destination: this page's own core and the mover hold it, and the finest tiles the makers of sectors
           // will want there are fetched ahead of them (as far out as the boxes of cells up to 80 cm reach: bay.ts `need`).
           near: (x, z) => {
@@ -843,7 +843,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
           },
           ground: {
             within,
-            feet: (x, z) => core.feet_at(Math.round(x), Math.round(z)),
+            feet: (x, z) => core.roof_at(Math.round(x), Math.round(z)),
             kind: (x, y, z) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)),
           },
           terrainAt: (x, z) => core.ground_at(Math.round(x), Math.round(z)),
@@ -1138,7 +1138,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
               }
             },
             feet: () => me.feet?.at ?? null,
-            ground: (x, z) => core.feet_at(Math.round(x), Math.round(z)),
+            ground: (x, z) => core.roof_at(Math.round(x), Math.round(z)),
             far: farModel,
             windowEffect: getWindowEffect,
             setPortal,
@@ -1369,7 +1369,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
   const arriveHome = (ctrl: EntryController, within: (x: number, z: number) => boolean) => {
     const ground = {
       within,
-      feet: (x: number, z: number) => core.feet_at(Math.round(x), Math.round(z)),
+      feet: (x: number, z: number) => core.roof_at(Math.round(x), Math.round(z)),
       kind: (x: number, y: number, z: number) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)),
     }
     const home = homecoming({

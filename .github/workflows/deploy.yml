@@ -199,7 +199,7 @@ jobs:
           exit $rc
       # Only releases/ and bay/ keep their Brotli copies (deploy/assemble.mjs drops the rest), so only those are compressed.
       - if: inputs.target != 'site' || steps.landing-cache.outputs.cache-hit != 'true'
-        run: node sf/build.mjs --br-only releases/,bay/
+        run: node sf/build.mjs --br-only releases/,bay/ --placed-things ../games/voxels-world/places/sf/placed-things.mjs
         working-directory: engine
         env:
           VW_REQUIRE_WASM_OPT: '1'

@@ -2,7 +2,9 @@
 // Moved out of `engine/core/src/bay/` so `core.wasm` carries zero hardcoded SF
 // palette overrides or building coordinates. Loaded at runtime via `world_rules_load`.
 
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
+import { housesIn } from '../page/building-inputs.ts'
 
 const MAGIC_WRL1 = 0x314c5257 // 'WRL1'
 const WRL1_VERSION = 1
@@ -203,6 +205,31 @@ export function reviewedLots(tiles) {
  * by its exact outline, so a tile whose survey changes keeps what its own bake decided. */
 export function noShops() {
   return readFileSync(new URL('no-shops.bin', import.meta.url))
+}
+
+const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
+
+/**
+ * The rules of a release's place as a core takes them: this checkout's, and behind them the generated buildings the
+ * release holds (its manifest's `houses`, #2844), where it has any. `read` gives an object of the release by its path there.
+ */
+export function releaseRules(manifest, read) {
+  const place = Buffer.from(placeRulesBin(manifest.levels?.[0]?.tiles)), { houses } = manifest
+  if (!houses) return place
+  const pack = read(houses.path)
+  if (pack?.length !== houses.bytes || sha256(pack) !== houses.sha256) throw new Error(`${houses.path} is not the one its release names`)
+  return Buffer.concat([place, pack])
+}
+
+/**
+ * Whether these are the rules of a place with `houses` behind them, told without their pack: this checkout's, and the
+ * very buildings that are named. (A deploy checks the landing, whose file has them together, by its shipped files alone.)
+ */
+export function areReleaseRules(rules, manifest) {
+  const place = Buffer.from(placeRulesBin(manifest.levels?.[0]?.tiles)), { houses } = manifest
+  if (!houses) return place.equals(rules)
+  const behind = housesIn(rules, houses)
+  return !!behind && sha256(behind) === houses.sha256 && place.equals(rules.subarray(0, rules.length - behind.length))
 }
 
 // Only the digest comes from a release pointer, never a relative path.

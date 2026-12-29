@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { checkPlacedThings, harmed, loadPlacedThings, ofCells, saidOfPlaced, settling } from '../sf/placed-things.mjs'
+import { checkPlacedInRelease, checkPlacedThings, fallen, harmed, loadPlacedThings, ofCells, saidOfPlaced, settling } from '../sf/placed-things.mjs'
 import { placeRulesBin } from '../sf/place-rules.mjs'
 import { give, openCore } from '../sf/houses.mjs'
 import { landmarksBin } from '../sf/landmarks.mjs'
@@ -36,7 +36,8 @@ function survey(t) {
   const level = { size: 2500, tiles: { '0_0': { path, bytes: tile.length, sha256: sha(tile) } } }
   const core = openCore(offline)
   give(core, rules, core.world_rules_load, 'rules'); give(core, tile, core.bay_load, 'tile')
-  return { dir, path, level, roof: core.feet_at(222, 280), ask: (things, section = TOWERS) => checkPlacedThings(dir, level, rules, Buffer.concat([rules, section]), offline, { heroes: [], landmarks, tunnels }, things) }
+  return { dir, path, level, roof: core.feet_at(222, 280), ask: (things, section = TOWERS) => checkPlacedThings(dir, level, rules, Buffer.concat([rules, section]), offline, { heroes: [], landmarks, tunnels }, things),
+    askRelease: (things, section = TOWERS) => checkPlacedInRelease(dir, level, Buffer.concat([rules, section]), offline, { heroes: [], landmarks, tunnels }, things) }
 }
 const ONE = { asked: 1, skipped: [], unsupported: [] }
 /** A sign of cells: a post at (x, z) from 2 under `foot`, and a panel `reach` cells along x over it. */
@@ -69,15 +70,15 @@ test('every fault is told at once', async t => {
 
 test('a thing that finds its own ground may follow it, and is refused where it cannot', async t => {
   const { roof, ask } = survey(t)
-  const thing = most => settling('thing', [215, roof, 280], [8, 10, 8], core => { const g = core.feet_at(215, 280); return Math.abs(g - roof) < most ? g : roof })
+  const thing = most => settling('thing', [215, roof, 280], [8, 10, 8], core => { const g = core.roof_at(215, 280); return Math.abs(g - roof) < most ? g : roof })
   assert.deepEqual(await ask([thing(Infinity)]), ONE)
   await assert.rejects(ask([thing(1)]), /thing loses what it stands on/)
 })
 
 test('a wall that rises into the room of a thing is refused, though its foot stands', () => {
   // Ground whose feet are at `y`, but for one column in the thing's room.
-  const ground = (y, column) => { const at = (i, j) => i === 3 && j === 0 ? column : y; return { feet_at: at, world_solid: (i, h, j) => Number(h < at(i, j)) } }
-  const thing = settling('thing', [0, 100, 0], [8, 20, 8], core => core.feet_at(0, 0)), stood = thing.look(ground(100, 98)), says = core => harmed(stood, thing.look(core))
+  const ground = (y, column) => { const at = (i, j) => i === 3 && j === 0 ? column : y; return { roof_at: at, world_solid: (i, h, j) => Number(h < at(i, j)) } }
+  const thing = settling('thing', [0, 100, 0], [8, 20, 8], core => core.roof_at(0, 0)), stood = thing.look(ground(100, 98)), says = core => harmed(stood, thing.look(core))
   assert.equal(says(ground(100, 98)), null)
   assert.equal(says(ground(100, 90)), null)
   assert.match(says(ground(100, 140)), /is inside the new building \(20 cells\)/)
@@ -106,6 +107,20 @@ test('nothing to ask, or nothing to be sure of', async t => {
   assert.match(harmed(stands(false, false), stands(true, false)), /stands on nothing in the survey/)
   assert.equal(harmed(stands(true, false), stands(true, true)), null)
   assert.throws(() => ofCells('flying', [0, 1, 50, 60, 0, 1], 50), /nothing to stand on/)
+})
+
+test('a release that brings its own buildings is asked by itself', async t => {
+  const { roof, askRelease } = survey(t)
+  const thing = (id, y) => settling(id, [215, y, 280], [8, 10, 8], core => { const g = core.roof_at(215, 280); return Math.abs(g - y) < 30 ? g : y })
+  // The podium's roof is 7 m under what the survey had there: a thing put at the old height hangs in the air (#2844).
+  await assert.rejects(askRelease([thing('the old height', roof), thing('the new height', 229), sign('at its wall', 404, 280, 141)]), (e) => {
+    assert.match(e.message, /the old height stands on nothing/); assert.doesNotMatch(e.message, /the new height|at its wall/); return true
+  })
+  assert.deepEqual(await askRelease([thing('the new height', 229), sign('in no tile', 9000, 9000, 141)]), { asked: 1, skipped: ['in no tile'] })
+  await assert.rejects(askRelease([ofCells('in the shaft', [250, 254, 139, 400, 280, 284, 250, 300, 400, 420, 280, 284], 400)]), /in the shaft is inside a building \(\d+ of \d+ cells\)/)
+  await assert.rejects(askRelease([]), /does not say what is placed/)
+  // The ground slopes, and a cornice may touch a sign.
+  assert.equal(fallen({ held: [false, true, false], clear: [true, true, true, false] }), null)
 })
 
 test('a module that gives no whole list is refused', async t => {

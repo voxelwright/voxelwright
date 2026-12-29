@@ -51,7 +51,7 @@ export interface CameraAndEntryDeps {
   readonly canvas: HTMLCanvasElement
   readonly laid: { readonly w: number; readonly h: number }
   readonly controls: Input
-  readonly core: Pick<Core, 'ground_at' | 'feet_at'>
+  readonly core: Pick<Core, 'ground_at' | 'roof_at'>
   readonly getInner: () => object
   readonly nearMain: (core: object, x: number, z: number, velocity?: readonly [number, number]) => Promise<boolean>
   readonly world: Pick<World, 'update' | 'onPoolBuffer'>
@@ -207,7 +207,7 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
     ? earlyAt
     : stageWorkbench && !query.has('at')
       ? (initialPodiumActive ? [5.8, Math.max(0, core.ground_at(0, 0) / M) + 2.1, 5.0] : [83.5, Math.max(-2, core.ground_at(760, 4074) / M) + 2.4, 412.9])
-      : numbers(query, 'at', [startX / M, Math.max(core.ground_at(startX, startZ), BAY_START ? core.feet_at(startX, startZ) : 0) / M + 12, startZ / M])
+      : numbers(query, 'at', [startX / M, Math.max(core.ground_at(startX, startZ), BAY_START ? core.roof_at(startX, startZ) : 0) / M + 12, startZ / M])
   const look = earlyLook
   /** The eye's angle from top to bottom, degrees. */
   let fov = earlyFov

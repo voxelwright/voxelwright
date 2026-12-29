@@ -252,6 +252,29 @@ function checkLanding(folder, pointer, inputs) {
   }
 }
 
+/** The copies a folder has of a file, plain and Brotli, each as its page gets it. */
+const copiesOf = (file) => [existsSync(file) && readFileSync(file), existsSync(`${file}.br`) && brotliDecompressSync(readFileSync(`${file}.br`))].filter(Boolean)
+/**
+ * The rules an ordinary city's page asks for: this checkout's and no others, and beside its tiles the generated buildings
+ * its release names (#2844), whole. The landing's pointer names no rules: its view does, and those end in the few of the
+ * same buildings it can see.
+ */
+function ordinaryRules(folder, at, pointer, manifest, areReleaseRules) {
+  const wrong = `${folder} was built with other building rules than this checkout's (--houses or --traits, or an older build): build it again`
+  const views = readdirSync(folder).filter((name) => /^view-[0-9a-f]+\.json$/.test(name))
+  must(views.length < 2, `${folder} has ${views.length} landing views`)
+  const { pinned, bay } = views.length ? parsed(readFileSync(join(folder, views[0])), 'landing view').realm ?? {} : { pinned: pointer }
+  must(pinned?.release === pointer.release && pinned.manifest === pointer.manifest, `the landing view in ${folder} names another city: build it again`)
+  must(pointer.trial === undefined && pinned.trial === undefined && DIGEST.test(pinned.rulesSha256), wrong)
+  const cut = views.length ? bay?.houses : undefined, { houses } = manifest
+  must(!views.length || cut?.of === houses?.sha256, wrong)
+  const kept = copiesOf(join(folder, 'bay', `rules-${pinned.rulesSha256}.bin`))
+  must(kept.length && kept.every((rules) => sha(rules) === pinned.rulesSha256 && areReleaseRules(rules, { ...manifest, houses: cut })), wrong)
+  if (!houses || views.length) return
+  const packs = copiesOf(join(at, dirname(pointer.manifest), houses.path))
+  must(packs.length && packs.every((pack) => sha(pack) === houses.sha256), `${folder} lacks the generated buildings of its release: build it again`)
+}
+
 /**
  * What city a folder holds: a build's (`dist-sf`), an assembled one (`dist-world`) or the landing's (`dist`). Without
  * SF_BUILDINGS it must be the pinned release with the ordinary place rules. With it, that release with exactly those
@@ -265,13 +288,11 @@ async function cityIn(folder, cores = []) {
   must(existsSync(join(at, pointer.manifest)), `${folder} lacks the manifest of the release it names: build the city again`)
   const bytes = readFileSync(join(at, pointer.manifest)), manifest = parsed(bytes, 'its manifest')
   must(sha(bytes) === pointer.release, `${folder}'s manifest is not the release it names`)
-  const { placeRulesBin } = await import('../../engine/sf/place-rules.mjs'), placeRules = placeRulesBin(manifest.levels[0].tiles)
+  const { areReleaseRules, placeRulesBin } = await import('../../engine/sf/place-rules.mjs'), placeRules = placeRulesBin(manifest.levels[0].tiles)
   if (!record) {
     must(pointer.buildings === undefined && manifest.buildings === undefined, `${folder} has rebuilt buildings, which nothing may ship yet: build the ordinary city`)
     must(pointer.release === pin, `${folder} holds release ${pointer.release.slice(0, 12)}, not the pinned ${pin.slice(0, 12)}`)
-    // (The landing's pointer names no rules; its bay/ has them all the same.)
-    const wanted = sha(placeRules), rules = join(folder, 'bay', `rules-${wanted}.bin`)
-    must((pointer.rulesSha256 ?? wanted) === wanted && (existsSync(rules) || existsSync(`${rules}.br`)), `${folder} was built with other building rules than this checkout's (--houses or --traits, or an older build): build it again`)
+    ordinaryRules(folder, at, pointer, manifest, areReleaseRules)
     must(!cores.length, 'the ordinary city names no server core to compare with')
     return { release: pin, manifest: pointer.manifest, serverCoreSha256: null }
   }

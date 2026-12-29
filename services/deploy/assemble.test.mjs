@@ -55,6 +55,8 @@ test('assemble separates the personal site from the public realm', (t) => {
   put('realm/kit/voxelmorphism-12345678.css', 'body{}')
   put('realm/sf/releases/p/graph/1_2.json', '{"graph":1}')
   put('realm/sf/releases/p/graph/1_2.json.br', 'compressed graph')
+  put('realm/sf/releases/p/houses/city.hse', 'generated buildings')
+  put('realm/sf/releases/p/houses/city.hse.br', 'compressed buildings')
   put('realm/sf/loader-card-wide-0-0123456789ab.webp', 'picture')
   put('realm/sf/loader-card-wide-1-0123456789ab.webp', 'picture')
   put('realm/bay/map.bin', 'uncompressed map')
@@ -128,8 +130,11 @@ test('assemble separates the personal site from the public realm', (t) => {
 
   assert.deepEqual(JSON.parse(read('dist-world/current.json')), { release: 'p', offline: { objects: [{ path: 'bay/map.bin' }] } })
 
-  // the street graphs stay out, plain and Brotli
+  // the street graphs stay out, plain and Brotli: the page has them in the marks
   assert.equal(existsSync(join(root, 'dist-world/releases/p/graph')), false)
+  // the generated buildings go as their Brotli copy alone: plain they are over the host's 25 MiB for a file
+  assert.equal(existsSync(join(root, 'dist-world/releases/p/houses/city.hse')), false)
+  assert.equal(read('dist-world/releases/p/houses/city.hse.br'), 'compressed buildings')
 
   // its own share card, favicon, title and social metadata
   const og = readFileSync(join(root, 'dist-world/og.png'))

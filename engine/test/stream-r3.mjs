@@ -183,9 +183,9 @@ test('cooked tile storage uses bayc3 keys, restores v3 with fixtures, and reject
         restored.push([tile, hash, parsed])
       },
     }
-    const mkStorage = (bridges, cookDigest) => createTileStorage(
+    const mkStorage = (bridges, cookDigest, rules = 'rules') => createTileStorage(
       fixtures,
-      { surveyedBridges: async () => bridges },
+      { surveyedBridges: async () => bridges, rulesName: async () => rules },
       { cookDigest },
     )
 
@@ -193,14 +193,17 @@ test('cooked tile storage uses bayc3 keys, restores v3 with fixtures, and reject
     const fmtL0Strip = await sA.cookFormat(0, true)
     const fmtL0Keep = await sA.cookFormat(0, false)
     const fmtL1 = await sA.cookFormat(1, false)
-    assert.ok(fmtL0Strip.startsWith(`bayc${BAYC_VERSION}-1-1-`) && fmtL0Strip.endsWith(`-${coreA}`), fmtL0Strip)
-    assert.ok(fmtL0Keep.startsWith(`bayc${BAYC_VERSION}-1-0-`) && fmtL0Keep !== fmtL0Strip)
-    assert.equal(fmtL1, `bayc${BAYC_VERSION}-1-0-coarse-${coreA}`)
+    assert.ok(fmtL0Strip.startsWith(`bayc${BAYC_VERSION}-2-1-`) && fmtL0Strip.endsWith(`-${coreA}`), fmtL0Strip)
+    assert.ok(fmtL0Keep.startsWith(`bayc${BAYC_VERSION}-2-0-`) && fmtL0Keep !== fmtL0Strip)
+    assert.equal(fmtL1, `bayc${BAYC_VERSION}-2-0-coarse-rules-${coreA}`)
 
     // Unverified or missing cooker identity disables caching completely.
     for (const badDigest of [undefined, Promise.resolve(null), Promise.resolve(''), Promise.resolve('stock'), Promise.resolve('other')]) {
       assert.equal(await mkStorage(bridgeA, badDigest).cookFormat(0, true), '')
     }
+    // What the place's rules leave of a tile is kept with it: other rules are another name, and none could be told is none.
+    assert.notEqual(await mkStorage(bridgeA, Promise.resolve(coreA), 'others').cookFormat(1, false), fmtL1)
+    assert.equal(await mkStorage(bridgeA, Promise.resolve(coreA), '').cookFormat(1, false), '')
     // Empty bridges buffer hashes identically to absent bridges.
     const fmtNone = await mkStorage(null, Promise.resolve(coreA)).cookFormat(0, true)
     const fmtEmpty = await mkStorage(new ArrayBuffer(0), Promise.resolve(coreA)).cookFormat(0, true)

@@ -36,6 +36,9 @@ const FLUSH: f32 = 10.0;
 /// How thick the wall round a roof is.
 pub(super) const EDGE: i16 = 10;
 
+/// What it paves round its lot (`House::clears`: left, front, right, back). `HouseStore::paves` answers by this unbuilt.
+pub(super) const CLEARS: [i16; 4] = [0, 40, 0, 0];
+
 /// The heights of its floors. The street's is 0, and what the slope opens below it is under 0.
 struct Floors {
     ground: i16,
@@ -120,7 +123,7 @@ pub fn house(site: &Site) -> House {
     if is_wall(&form.rings[0]) {
         b.house.let_out = false;
         plan.wall_alone(&mut b, form);
-        return b.done(site, [0, 40, 0, 0]);
+        return b.done(site, CLEARS);
     }
     plan.masses(form);
     let walls = plan.walls(form);
@@ -146,7 +149,7 @@ pub fn house(site: &Site) -> House {
     let ([a0, o0], [a1, o1]) = form.rings[0].bounds();
     b.house.digs.push(Dig { lo: [a0, o0], hi: [a1, o1], y: plan.foot() + 8 });
     common::clad_body(&mut b.house, d.body, true);
-    b.done(site, [0, 40, 0, 0])
+    b.done(site, CLEARS)
 }
 
 /// Where the uprights of a building's fronts stand, for a page that draws them no wider than they are in cells that are.

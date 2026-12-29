@@ -83,6 +83,56 @@ export function houseStands(core: HouseCore): LampStand[] {
   return stands
 }
 
+/** What of the core says whose lot a place is on. */
+export type HouseLots = Partial<Pick<HouseCore, 'whole_house' | 'houses_near' | 'houses_near_ptr'>> & { readonly memory?: { readonly buffer: ArrayBufferLike } }
+
+/** A rectangle turned with a front (cells): a point, the way along the front, then from and to along it and back from it. */
+export type Turned = readonly [x: number, z: number, tx: number, tz: number, from: number, to: number, front: number, back: number]
+/** Which building's lot a column (cells) is on, or -1. */
+export interface LotAt {
+  (x: number, z: number): number
+  /** Whether any other lot than `own` reaches into a rectangle. */
+  others(own: number, ground: Turned): boolean
+}
+const NO_LOT: LotAt = Object.assign(() => -1, { others: () => false })
+/**
+ * The lots within `radius` of a place. They are read once, from the compact records and without building any house, so a
+ * fit can ask of thousands of columns.
+ */
+export function houseLotsNear(core: HouseLots, x: number, z: number, radius: number): LotAt {
+  if (!core.whole_house || !core.houses_near || !core.houses_near_ptr || !core.memory) return NO_LOT
+  const n = core.houses_near(Math.round(x), Math.round(z), Math.round(radius))
+  if (n <= 0) return NO_LOT
+  // (Copied out: the next question to the core writes over them.)
+  const lots = Array.from(new Uint32Array(core.memory.buffer, core.houses_near_ptr(), n), (i) => {
+    const turn = core.whole_house!(i, 4)
+    return { i, x: core.whole_house!(i, 1), z: core.whole_house!(i, 3), cos: Math.cos(turn), sin: Math.sin(turn), wide: core.whole_house!(i, 5), deep: core.whole_house!(i, 6) }
+  })
+  const lotAt = (x: number, z: number) => {
+    for (const l of lots) {
+      const dx = x + 0.5 - l.x, dz = z + 0.5 - l.z, a = dx * l.cos + dz * l.sin, o = dz * l.cos - dx * l.sin
+      if (a > 0 && o > 0 && a < l.wide && o < l.deep) return l.i
+    }
+    return -1
+  }
+  // Two rectangles are apart where one side of either has all of the other beyond it.
+  const others = (own: number, [x, z, tx, tz, from, to, front, back]: Turned) => lots.some((l) => {
+    if (l.i === own) return false
+    const beyond = (corners: number[][], wide: readonly [number, number], deep: readonly [number, number]) =>
+      corners.every(([a]) => a <= wide[0]) || corners.every(([a]) => a >= wide[1]) || corners.every(([, o]) => o <= deep[0]) || corners.every(([, o]) => o >= deep[1])
+    const mine = [[from, front], [to, front], [from, back], [to, back]].map(([s, d]) => {
+      const dx = x + tx * s - tz * d - l.x, dz = z + tz * s + tx * d - l.z
+      return [dx * l.cos + dz * l.sin, dz * l.cos - dx * l.sin]
+    })
+    const its = [[0, 0], [l.wide, 0], [0, l.deep], [l.wide, l.deep]].map(([a, o]) => {
+      const dx = l.x + a * l.cos - o * l.sin - x, dz = l.z + a * l.sin + o * l.cos - z
+      return [dx * tx + dz * tz, dz * tx - dx * tz]
+    })
+    return !beyond(mine, [0, l.wide], [0, l.deep]) && !beyond(its, [from, to], [front, back])
+  })
+  return Object.assign(lotAt, { others })
+}
+
 /** How far past its lot a building's old walls stood, and its signs hung, cells. */
 export const HOUSE_LOT_MARGIN = 15
 

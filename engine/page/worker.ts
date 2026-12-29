@@ -35,6 +35,8 @@ export interface Ask {
   fine?: number
   /** Whether cells may hold finer cells (#259, `?bricks=1`): where not, the core refuses every edit of tags 3 and 4. */
   bricks?: boolean
+  /** In how many of the finest boxes a generated building's cells may hold quarters (the core's `house_quarters`); all it can until told. */
+  houseQuarters?: number
   paged?: boolean
   /** Optional Wave 2C-1 systemic physics / contraption / AI commands executed on this worker's core (#601). */
   pillars?: readonly PillarCommand[]
@@ -99,7 +101,7 @@ export type WorkerAnswer = Answer | PillarAnswer
 import type { CoreSubset } from './core-abi.d.ts'
 
 type Core = PillarWasmCore & CoreSubset<
-  | 'edits_room' | 'make_sector' | 'make_finer' | 'fine_cells' | 'fine_refused'
+  | 'edits_room' | 'make_sector' | 'make_finer' | 'fine_cells' | 'house_quarters' | 'fine_refused'
   | 'tree_words' | 'sector_span' | 'paged_make_sector' | 'paged_packet',
   | 'world_podium' | 'bay_furniture_drawn' | 'bay_furniture' | 'bay_furniture_told'
   | 'bay_trees' | 'bay_trees_told' | 'tree_trunks_drawn'
@@ -391,6 +393,7 @@ async function handle(data: WorkerAsk): Promise<void> {
     const count = ask.y1 - ask.y0 + 1, sizes = new Uint32Array(count)
     let total = 0, refused = 0
     core.fine_cells(ask.bricks ? 1 : 0)
+    core.house_quarters(ask.houseQuarters ?? 2)
     // Check which sectors in `y0..y1` are touched by any edit before touching WASM edit scratch (#544):
     // untouched vertical spans skip copying edits into `edits_room`, and `edits_room(0)` reclaims scratch on exit.
     if (touchedScratch.length < count) touchedScratch = new Uint8Array(count)

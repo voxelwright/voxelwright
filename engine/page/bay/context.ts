@@ -53,7 +53,7 @@ export function toShared(buf: ArrayBuffer | null): TileBuffer | null {
 }
 
 const hex = (b: ArrayBuffer) => [...new Uint8Array(b)].map((v) => v.toString(16).padStart(2, '0')).join('')
-export const digest = async (b: ArrayBuffer): Promise<string | null> => (globalThis.crypto?.subtle ? hex(await crypto.subtle.digest('SHA-256', b)) : null)
+export const digest = async (b: ArrayBuffer | Uint8Array<ArrayBuffer>): Promise<string | null> => (globalThis.crypto?.subtle ? hex(await crypto.subtle.digest('SHA-256', b)) : null)
 
 export const pause = (ms: number) => new Promise((r) => setTimeout(r, ms))
 

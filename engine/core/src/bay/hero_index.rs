@@ -30,11 +30,10 @@ const MAX_BUCKETS: usize = 1 << 20;
 const TEMP_CHUNK_LEN: usize = 256;
 
 /// Stack-scoped view combining `BayState::heroes` (authored landmarks) with implicit whole houses
-/// materialized on demand into pinned heap chunks for `collect_in_box` callers.
+/// materialized on demand into pinned heap chunks for `collect_in_box` callers. The landmarks come first, whichever
+/// of the two was loaded first: where they meet, the first answers, and a page and a server must have the same city (#2844).
 pub(super) struct HeroCatalog<'a> {
     authored: &'a [Hero],
-    /// Position in `authored` where implicit whole houses are inserted in logical hero order.
-    split: usize,
     /// Number of implicit whole houses sourced directly from `landmarks` (`0` when houses live in `authored`).
     implicit_houses: usize,
     /// Pinned 256-slot chunks holding materialized house `Hero`s for the lifetime of one `with_hero_index` call.
@@ -44,10 +43,9 @@ pub(super) struct HeroCatalog<'a> {
 
 impl<'a> HeroCatalog<'a> {
     #[inline]
-    pub(super) fn new(authored: &'a [Hero], split: usize, implicit_houses: usize) -> Self {
+    pub(super) fn new(authored: &'a [Hero], implicit_houses: usize) -> Self {
         Self {
             authored,
-            split: split.min(authored.len()),
             implicit_houses,
             chunks: RefCell::new(Vec::new()),
             temp_len: Cell::new(0),
@@ -56,7 +54,7 @@ impl<'a> HeroCatalog<'a> {
 
     #[cfg(test)]
     pub(super) fn from_slice(heroes: &'a [Hero]) -> Self {
-        Self::new(heroes, heroes.len(), 0)
+        Self::new(heroes, 0)
     }
 
     #[inline]
@@ -76,62 +74,51 @@ impl<'a> HeroCatalog<'a> {
 
     #[inline]
     fn for_each_fast_aabb(&self, mut f: impl FnMut(usize, [i32; 4])) {
-        for (i, h) in self.authored[..self.split].iter().enumerate() {
+        for (i, h) in self.authored.iter().enumerate() {
             f(i, [h.low[0], h.low[1], h.high[0], h.high[1]]);
         }
         if self.implicit_houses > 0 {
-            let split = self.split;
+            let first = self.authored.len();
             landmarks::for_each_house_fast_aabb_in_order(|rel, aabb| {
-                f(split + rel, aabb);
+                f(first + rel, aabb);
             });
-        }
-        let shift = self.implicit_houses;
-        for (ai, h) in self.authored[self.split..].iter().enumerate() {
-            f(self.split + shift + ai, [h.low[0], h.low[1], h.high[0], h.high[1]]);
         }
     }
 
     #[inline]
     fn house_sort_of(&self, logical_idx: usize) -> Option<u32> {
-        if logical_idx < self.split {
-            let sort = self.authored[logical_idx].sort;
-            return (sort >= landmarks::HOUSES).then_some(sort);
+        if let Some(h) = self.authored.get(logical_idx) {
+            return (h.sort >= landmarks::HOUSES).then_some(h.sort);
         }
-        let rel = logical_idx - self.split;
-        if rel < self.implicit_houses {
-            return landmarks::house_ordered_id(rel);
-        }
-        let sort = self.authored.get(logical_idx - self.implicit_houses)?.sort;
-        (sort >= landmarks::HOUSES).then_some(sort)
+        let rel = logical_idx - self.authored.len();
+        (rel < self.implicit_houses).then(|| landmarks::house_ordered_id(rel)).flatten()
     }
 
     #[inline]
     fn exact_hero_in_box(&self, logical_idx: usize, x0: i32, z0: i32, x1: i32, z1: i32) -> Option<Hero> {
-        if logical_idx < self.split {
-            let h = self.authored.get(logical_idx)?;
+        if let Some(h) = self.authored.get(logical_idx) {
             return (x1 >= h.low[0] && z1 >= h.low[1] && x0 <= h.high[0] && z0 <= h.high[1]).then_some(*h);
         }
-        let rel = logical_idx - self.split;
-        if rel < self.implicit_houses {
-            let (sort, at, along, low, high) = landmarks::house_hero_in_box_by_order(rel, x0, z0, x1, z1)?;
-            return Some(Hero { sort, at, along, low, high });
+        let rel = logical_idx - self.authored.len();
+        if rel >= self.implicit_houses {
+            return None;
         }
-        let h = self.authored.get(logical_idx - self.implicit_houses)?;
-        (x1 >= h.low[0] && z1 >= h.low[1] && x0 <= h.high[0] && z0 <= h.high[1]).then_some(*h)
+        let (sort, at, along, low, high) = landmarks::house_hero_in_box_by_order(rel, x0, z0, x1, z1)?;
+        Some(Hero { sort, at, along, low, high })
     }
 
     #[cfg(test)]
     #[inline]
     fn exact_hero(&self, logical_idx: usize) -> Option<Hero> {
-        if logical_idx < self.split {
-            return self.authored.get(logical_idx).copied();
+        if let Some(h) = self.authored.get(logical_idx) {
+            return Some(*h);
         }
-        let rel = logical_idx - self.split;
-        if rel < self.implicit_houses {
-            let (sort, at, along, low, high) = landmarks::house_exact_hero_by_order(rel)?;
-            return Some(Hero { sort, at, along, low, high });
+        let rel = logical_idx - self.authored.len();
+        if rel >= self.implicit_houses {
+            return None;
         }
-        self.authored.get(logical_idx - self.implicit_houses).copied()
+        let (sort, at, along, low, high) = landmarks::house_exact_hero_by_order(rel)?;
+        Some(Hero { sort, at, along, low, high })
     }
 
     #[inline]
@@ -160,14 +147,7 @@ impl<'a> HeroCatalog<'a> {
 
     #[inline]
     fn materialize_index(&self, logical_idx: usize, hero: Hero) -> u32 {
-        if logical_idx < self.split {
-            return logical_idx as u32;
-        }
-        let rel = logical_idx - self.split;
-        if rel < self.implicit_houses {
-            return self.push_temp(hero) as u32;
-        }
-        (logical_idx - self.implicit_houses) as u32
+        if logical_idx < self.authored.len() { logical_idx as u32 } else { self.push_temp(hero) as u32 }
     }
 
     #[inline]
@@ -474,16 +454,24 @@ impl HeroIndex {
     /// Stops early if `visit` returns `false`. Zero heap allocations.
     #[inline]
     pub(super) fn at_point(&self, all: &HeroCatalog<'_>, x: i32, z: i32, mut visit: impl FnMut(&Hero) -> bool) {
-        let cell = self.bucket_slice(x >> CELL_SHIFT, z >> CELL_SHIFT);
+        self.in_cell_box(all, [x, z, x, z], |_, h| visit(h));
+    }
+
+    /// `at_point` for a box that lies in one cell of the grid; `visit` is also given the hero's logical index.
+    #[inline]
+    fn in_cell_box(&self, all: &HeroCatalog<'_>, [x0, z0, x1, z1]: [i32; 4], mut visit: impl FnMut(usize, &Hero) -> bool) {
+        #[cfg(test)]
+        ASKED.set(ASKED.get() + 1);
+        let cell = self.bucket_slice(x0 >> CELL_SHIFT, z0 >> CELL_SHIFT);
         let aabbs = &self.aabbs;
         let mut check = |idx: u32| -> bool {
             let i = idx as usize;
             let [lx, lz, hx, hz] = aabbs[i];
-            if x < lx || z < lz || x > hx || z > hz {
+            if x1 < lx || z1 < lz || x0 > hx || z0 > hz {
                 return true;
             }
-            let Some(h) = all.exact_hero_in_box(i, x, z, x, z) else { return true };
-            visit(&h)
+            let Some(h) = all.exact_hero_in_box(i, x0, z0, x1, z1) else { return true };
+            visit(i, &h)
         };
         if self.large.is_empty() {
             for &idx in cell {
@@ -818,6 +806,112 @@ impl HeroIndex {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often a cell of the grid was gone through.
+    pub(super) static ASKED: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Columns of a side of a tile of `NearTiles`, as a shift (1.6 m).
+const NEAR_SHIFT: i32 = 4;
+const NEAR_TILES: usize = 1024;
+/// Heroes a tile may keep. Three meet behind a party wall at a corner; a tile with more is asked of the index.
+pub(super) const NEAR_MOST: usize = 5;
+
+#[derive(Clone, Copy)]
+struct NearHero {
+    hero: Hero,
+    /// Its reach on the plan (`u0, w0, u1, w1`), if it is a house of the place's rules. A landmark's is asked for every
+    /// time: its pack may load after it was placed.
+    reach: Option<[f32; 4]>,
+}
+
+#[derive(Clone)]
+struct NearTile {
+    epoch: u32,
+    at: [i32; 2],
+    /// `None` where more reach it than are kept.
+    n: Option<u8>,
+    heroes: [Option<NearHero>; NEAR_MOST],
+}
+
+/// Which heroes reach each tile of 1.6 m that was asked about lately. A person's sight, a car's and a sound's all go
+/// through the world cell by cell, and at each the index looked at every house of 51 m round it: in the generated city
+/// that was a quarter of the page's whole frame (#2844). About 300 KB, taken by the first question in such a city.
+#[derive(Default)]
+pub(super) struct NearTiles(Vec<NearTile>);
+
+impl NearTiles {
+    pub(super) fn clear(&mut self) {
+        self.0 = Vec::new();
+    }
+
+    pub(super) fn heap_bytes(&self) -> usize {
+        self.0.capacity() * size_of::<NearTile>()
+    }
+}
+
+/// Visits every hero that reaches `(x, z)` with its place in the hero's own frame (`Hero::local` of the cell's middle),
+/// in placement order. `false`, and nothing visited, where the index has to be asked.
+#[inline]
+pub(super) fn near_heroes(x: i32, z: i32, half: f32, mut visit: impl FnMut(&Hero, f32, f32)) -> bool {
+    let at = [x >> NEAR_SHIFT, z >> NEAR_SHIFT];
+    let slot = bucket_hash(cell_key(at[0], at[1])) & (NEAR_TILES - 1);
+    STATE.with(|st| {
+        let epoch = st.hero_epoch.get();
+        let kept = |tiles: &NearTiles| tiles.0.get(slot).is_some_and(|t| t.epoch == epoch && t.at == at);
+        let mut tiles = st.near_tiles.borrow();
+        if !kept(&tiles) {
+            drop(tiles);
+            keep_near(&mut st.near_tiles.borrow_mut(), slot, at, epoch);
+            tiles = st.near_tiles.borrow();
+        }
+        let tile = &tiles.0[slot];
+        let Some(n) = tile.n else { return false };
+        for near in tile.heroes[..usize::from(n)].iter().flatten() {
+            let h = &near.hero;
+            if x < h.low[0] || z < h.low[1] || x > h.high[0] || z > h.high[1] {
+                continue;
+            }
+            let Some(r) = near.reach.or_else(|| landmarks::reach(h.sort).map(plan_reach)) else { continue };
+            let (u, w) = h.local(x, z, half);
+            if u >= r[0] && u < r[2] && w >= r[1] && w < r[3] {
+                visit(h, u, w);
+            }
+        }
+        true
+    })
+}
+
+fn plan_reach(r: [f32; 6]) -> [f32; 4] {
+    [r[0], r[2], r[3], r[5]]
+}
+
+#[cold]
+#[inline(never)]
+fn keep_near(tiles: &mut NearTiles, slot: usize, at: [i32; 2], epoch: u32) {
+    if tiles.0.is_empty() {
+        // No epoch is 0 (`bump_hero_epoch`).
+        tiles.0 = vec![NearTile { epoch: 0, at: [0; 2], n: None, heroes: [None; NEAR_MOST] }; NEAR_TILES];
+    }
+    let tile = &mut tiles.0[slot];
+    (tile.epoch, tile.at) = (epoch, at);
+    let (x0, z0) = (at[0] << NEAR_SHIFT, at[1] << NEAR_SHIFT);
+    let last = (1 << NEAR_SHIFT) - 1;
+    tile.n = with_hero_index(|all, idx| {
+        let mut n = 0;
+        idx.in_cell_box(all, [x0, z0, x0 + last, z0 + last], |i, h| {
+            if n < NEAR_MOST {
+                let ruled = i >= all.authored.len();
+                tile.heroes[n] = Some(NearHero { hero: *h, reach: if ruled { landmarks::reach(h.sort).map(plan_reach) } else { None } });
+            }
+            n += 1;
+            n <= NEAR_MOST
+        });
+        (n <= NEAR_MOST).then_some(n as u8)
+    });
+}
+
 /// Runs `f` with the current `HeroCatalog` (authored landmarks + implicit raw houses) and an up-to-date `HeroIndex`.
 #[inline]
 pub(super) fn with_hero_index<R>(f: impl FnOnce(&HeroCatalog<'_>, &HeroIndex) -> R) -> R {
@@ -828,8 +922,7 @@ pub(super) fn with_hero_index<R>(f: impl FnOnce(&HeroCatalog<'_>, &HeroIndex) ->
         } else {
             0
         };
-        let split = st.houses_at_hero_pos.get();
-        let catalog = HeroCatalog::new(&heroes, split, implicit);
+        let catalog = HeroCatalog::new(&heroes, implicit);
         let epoch = st.hero_epoch.get();
         {
             let mut idx = st.hero_index.borrow_mut();
@@ -850,8 +943,7 @@ pub(super) fn all_heroes_snapshot() -> Vec<Hero> {
         } else {
             0
         };
-        let split = st.houses_at_hero_pos.get();
-        let catalog = HeroCatalog::new(&heroes, split, implicit);
+        let catalog = HeroCatalog::new(&heroes, implicit);
         (0..catalog.logical_len())
             .filter_map(|i| catalog.exact_hero(i))
             .collect()

@@ -296,7 +296,7 @@ export function createRealmsAndMaking(deps: RealmsMakingDeps): RealmsMakingContr
     came: () => { setAdopted(false) },
     // On foot the body is set down where it is to be, and the eye put back where it rides: it stays there until the body is made.
     place: (to, body) => { jumpEye(body ?? to); if (afoot) { afoot = false; me.walk(true); for (const code of heldKeys) dispatchEvent(new KeyboardEvent('keydown', { code })) } jumpEye(to) },
-    arrival: (a) => ({ x: a.at[0] / M, y: (a.at.length === 3 ? a.at[1] : core.feet_at(a.at[0], a.at[a.at.length - 1])) / M + 1.65, z: a.at[a.at.length - 1] / M, yaw: a.yaw, pitch: a.pitch }),
+    arrival: (a) => ({ x: a.at[0] / M, y: (a.at.length === 3 ? a.at[1] : core.roof_at(a.at[0], a.at[a.at.length - 1])) / M + 1.65, z: a.at[a.at.length - 1] / M, yaw: a.yaw, pitch: a.pitch }),
     // (A world with a sky of its own has the hour and the rain from that, shared-sky.ts.)
     look: (l) => { if (l?.sky === undefined) { setHour(l?.hour !== undefined ? l.hour : ownLook.hour); march.rain = l?.rain ?? ownLook.rain } realmLook.grade = l?.grade ?? null; realmLook.tint = l?.tint ?? [1, 1, 1] },
     made: () => ({ shown: far.live && world.levels.every((l) => l.whole.high.every((h, a) => h - l.whole.low[a] >= l.grid[a] / 2)), near: far.live && world.levels.slice(0, 3).every((l) => l.whole.high.every((h, a) => h - l.whole.low[a] === l.grid[a])) && world.stats.stale === 0, whole: far.live && world.stats.wanted === 0 && world.stats.stale === 0, sectors: world.stats.made, edits: world.done().length }),
@@ -352,7 +352,7 @@ export interface PortalFlightDeps {
   readonly eyeFine: (at: readonly [number, number, number]) => readonly [number, number, number]
   readonly people: typeof peopleFn
   readonly townsfolk: typeof townsfolkFn
-  readonly core: Pick<Core, 'feet_at' | 'paving_at' | 'world_kind'>
+  readonly core: Pick<Core, 'feet_at' | 'roof_at' | 'paving_at' | 'world_kind'>
   readonly folkClock: { readonly now: () => number }
   readonly ownLook: { readonly hour: number | null; readonly rain: number }
   readonly sunOf: (h: number | null) => { sun: [number, number, number]; rawSun: [number, number, number]; day: number; low: number }
@@ -426,7 +426,7 @@ export async function bootPortalAndFlight(deps: PortalFlightDeps): Promise<Porta
     feet: () => me.feet,
     riding: (to) => { if (to) me.view = to; return me.view },
     kind: (x, y, z) => core.world_kind(x, y, z),
-    ground: (x, z) => core.feet_at(x, z),
+    ground: (x, z) => core.roof_at(x, z),
     notice: (text) => over.notice(text, 5000),
   })).catch((e: unknown) => { console.warn(`no portal: ${e instanceof Error ? e.message : String(e)}`); return null }) : null
   let portalToggle: (() => void) | null = null

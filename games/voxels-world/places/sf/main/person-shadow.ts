@@ -47,7 +47,7 @@ export interface PersonShadowDeps {
   readonly far: Link | null
   readonly mover: { postMessage(ask: Ask): void }
   readonly mainBudget: { readonly tier: number; readonly keeps: number; readonly maxBodies: number; readonly maxFires: number }
-  readonly core: Pick<Core, 'memory' | 'world_kind' | 'world_clear_way' | 'world_columns' | 'feet_at'>
+  readonly core: Pick<Core, 'memory' | 'world_kind' | 'world_clear_way' | 'world_columns' | 'roof_at'>
   readonly getInner: () => object
   readonly world: Pick<World, 'done' | 'onCoreReverted'>
   readonly folk: People
@@ -326,12 +326,12 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
         host: named && ready[0] ? named : null,
         own: ready[ready.length - 1] ? own : null,
         spot: joined!.spot, others: others?.standing() ?? [],
-        ground: { within, feet: (x, z) => core.feet_at(Math.round(x), Math.round(z)), kind: (x, y, z) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)) },
+        ground: { within, feet: (x, z) => core.roof_at(Math.round(x), Math.round(z)), kind: (x, y, z) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)) },
       })
       if (!found) return null
       const [x, , z] = found.at
       const ax = x + Math.sin(found.yaw) * 100, az = z - Math.cos(found.yaw) * 100
-      return { found, ax, az, ay: core.feet_at(Math.round(ax), Math.round(az)) }
+      return { found, ax, az, ay: core.roof_at(Math.round(ax), Math.round(az)) }
     })
     if (moved()) return arrived('moved')
     if (!placement) return arrived('eye')

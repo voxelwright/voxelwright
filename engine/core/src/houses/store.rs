@@ -491,6 +491,7 @@ struct HouseMeta {
     lamps: Box<[[f32; 4]]>,
     fronts: Box<[[f32; 9]]>,
     actual_reach: [f32; 6],
+    clears: [i16; 4],
     garages: Box<[GarageSill]>,
     glass: u8,
 }
@@ -534,6 +535,7 @@ impl HouseMeta {
             lamps,
             fronts,
             actual_reach: house.reach(),
+            clears: house.clears,
             garages: house.garage_sills.as_slice().into(),
             glass: house.glass,
         }
@@ -584,13 +586,19 @@ fn hung_keyed(house: &House, corner: [i32; 2], foot: i32, turn_urad: i32, key: u
     out
 }
 
+/// Whether a column whose cell is `s_m` wide may have something of a house that reaches so far.
+/// (The last cell of a moulding has its middle past the end of it. Where three buildings' boxes meet, those that stood in
+/// none by their middles were left out, and a cornice had a notch at every fourth step.)
+#[inline]
+fn reaches(r: [f32; 6], u: f32, w: f32, s_m: f32) -> bool {
+    let past = if s_m <= 0.21 { s_m * 0.75 } else { 0.0 };
+    u >= r[0] - past && u < r[3] + past && w >= r[2] - past && w < r[5] + past
+}
+
 #[inline]
 pub(super) fn house_column_presence(h: &House, u: f32, w: f32, s_m: f32) -> u8 {
     let r = h.reach();
-    // (The last cell of a moulding has its middle past the end of it. Where three buildings' boxes meet, those that stood in
-    // none by their middles were left out, and a cornice had a notch at every fourth step.)
-    let past = if s_m <= 0.21 { s_m * 0.75 } else { 0.0 };
-    if u < r[0] - past || u >= r[3] + past || w < r[2] - past || w >= r[5] + past {
+    if !reaches(r, u, w, s_m) {
         return 0;
     }
     let (a, o) = h.at(u, w);
@@ -1028,6 +1036,33 @@ impl HouseStore {
         self.raw.in_lot(idx, u, w)
     }
 
+    /// Whether a place outside its lot is in the strip it paves (`House::clears`). The strip is noted of each house once
+    /// built. It is not built for a place that no strip comes to, or where the record alone tells how wide it is: a tile
+    /// that came in built most of the houses of its streets to be told that a yard is a yard (#2844).
+    pub(crate) fn paves(&mut self, id: u32, u: f32, w: f32) -> (bool, Vec<(FittingKey, PlacedFitting)>) {
+        let no = (false, Vec::new());
+        let Some(idx) = self.idx_of(id) else { return no };
+        let Some(rec) = self.raw.record(idx) else { return no };
+        let origin = record::raw_origin(rec);
+        let (a, o) = ((u - origin[0]) * super::Q, (w - origin[1]) * super::Q);
+        let lot = [record::raw_width_q(rec), record::raw_depth_q(rec)].map(f32::from);
+        let within = |[left, front, right, back]: [i16; 4]| {
+            a >= -f32::from(left) && o >= -f32::from(front) && a < lot[0] + f32::from(right) && o < lot[1] + f32::from(back)
+        };
+        if self.raw.uses_general_plan(idx) {
+            let past = self
+                .raw
+                .form_offset(idx)
+                .and_then(|off| super::form::raw_deep_ring0(self.raw.hsv_section(), off, a, o))
+                .map_or_else(|| (-a).max(a - lot[0]).max(0.0).hypot((-o).max(o - lot[1]).max(0.0)), |deep| -deep);
+            return (past <= f32::from(super::general::CLEARS[1]) && !self.raw.in_lot(idx, u, w), Vec::new());
+        }
+        if !within(super::common::MOST_CLEARED) || self.raw.in_lot(idx, u, w) {
+            return no;
+        }
+        self.with_meta(id, |m| m.clears).map_or(no, |(clears, added)| (within(clears), added))
+    }
+
     /// Fast pre-check before building for `apron_cap_at`: general-plan buildings (`outline.is_some()`) and interior columns never have an apron cap.
     #[inline]
     pub(crate) fn may_have_apron(&self, id: u32, u: f32, w: f32) -> bool {
@@ -1433,15 +1468,15 @@ impl HouseStore {
     pub(crate) fn column_presence(&mut self, id: u32, u: f32, w: f32, s_m: f32) -> (u8, Vec<(FittingKey, PlacedFitting)>) {
         let Some(idx) = self.idx_of(id) else { return (0, Vec::new()) };
         let Some(r) = self.reach(id) else { return (0, Vec::new()) };
-        if u < r[0] || u >= r[3] || w < r[2] || w >= r[5] {
+        if !reaches(r, u, w, s_m) {
             return (0, Vec::new());
         }
-        // Fast reject via cached actual reach without rebuilding an evicted house.
+        // Fast reject via cached actual reach without rebuilding an evicted house. (By the very rule of a house that was
+        // built for it: a cell of trim must not depend on what this core happens to hold.)
         let mslot = self.meta_slot_of(idx);
         if mslot != NONE_SLOT {
             if let Some(meta) = self.meta_slots[mslot as usize].meta.as_ref() {
-                let ar = meta.actual_reach;
-                if u < ar[0] || u >= ar[3] || w < ar[2] || w >= ar[5] {
+                if !reaches(meta.actual_reach, u, w, s_m) {
                     return (0, Vec::new());
                 }
             }

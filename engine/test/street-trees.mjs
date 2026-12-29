@@ -493,7 +493,7 @@ test('only the cores that make the picture leave trunks out, and only when the p
   }
   // The core that makes edited sectors of the picture again is told as the makers are.
   drawn.length = 0
-  const paged = { memory, paged_open: () => 1, paged_levels() {}, fine_cells() {}, bay_furniture_drawn() {}, tree_trunks_drawn: on => drawn.push(on) }
+  const paged = { memory, paged_open: () => 1, paged_levels() {}, fine_cells() {}, house_quarters() {}, bay_furniture_drawn() {}, tree_trunks_drawn: on => drawn.push(on) }
   const open = { levels: 1, words: 1024, furniture: false, podium: false, fine: false }
   new PagedRuntime(paged, open, async () => true)
   assert.deepEqual(drawn, [])

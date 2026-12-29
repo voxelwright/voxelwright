@@ -738,8 +738,7 @@ def find_far_sites(
 
 
 def build(dist, least=TALL, near=None):
-    pin, live = json.loads(hc.PIN.read_bytes()), json.loads((dist / "sf/current.json").read_bytes())
-    bs.need(pin["release"] == live.get("release"), "not the pinned release")
+    pin = json.loads(hc.survey_pin(dist).read_bytes())
     manifest = dist / "sf" / pin["manifest"]
     man = json.loads(bs.read_pinned(manifest, pin["release"]))
     [tiles] = [v["tiles"] for v in man["levels"] if v["level"] == 0]
@@ -816,7 +815,7 @@ def main():
     out = hc.outside_git(args.out / "sites.json").parent
     release, rows, roofs = build(args.dist.expanduser(), args.least, [float(v) for v in args.near.split(",")] if args.near else None)
     out.mkdir(parents=True, exist_ok=True)
-    (out / "sites.json").write_text(json.dumps({"release": release, "rows": rows}, separators=(",", ":")) + "\n")
+    (out / "sites.json").write_text(json.dumps({"release": release, "least": args.least, "near": args.near, "rows": rows}, separators=(",", ":")) + "\n")
     np.savez_compressed(out / "roofs.npz", **roofs)
     far_n = sum(r.get("source") == "far" for r in rows)
     print(len(rows), "buildings,", far_n, "from far scan,", sum(r["sliver"] for r in rows), "slivers,", sum(r["high"] >= 600 for r in rows), "over 60 m")

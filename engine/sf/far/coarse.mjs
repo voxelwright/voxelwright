@@ -6,7 +6,8 @@
 //   node engine/sf/far/coarse.mjs --houses <pack> --release <dist> --out <dir> \
 //     [--step 8] [--workers 2] [--whole-city | --partial]
 //
-// Writes only changed `.bay` tiles, their listing (`coarse.json`), and `report.json` into `--out`.
+// Writes only changed `.bay` tiles, their listing (`coarse.json`), and `report.json` into `--out`. Without a mode, the
+// note beside the pack says whether it is the whole city; a whole-city `coarse.json` names its pack (houses.mjs).
 import { fork } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
@@ -23,10 +24,13 @@ import {
   writeBay1Coarse,
 } from './coarse-tile.mjs'
 import {
+  isCity,
   loadAuthoredLandmarkBoxes,
+  packNote,
   parseHousePack,
   scanSpecialOutlines,
   selectProtectedSpecials,
+  sha,
 } from './houses-tile.mjs'
 
 export { readBay1Coarse, writeBay1Coarse }
@@ -35,7 +39,6 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const DEFAULT_WASM = resolve(HERE, '../../page/core.wasm')
 const DEFAULT_HEROES = resolve(HERE, '../heroes.json')
 const WORKER_SCRIPT = resolve(HERE, 'coarse-worker.mjs')
-const AUTO_WHOLE_CITY_COUNT = 50_000
 
 const expandHome = (p) => (p ? resolve(p.replace(/^~(?=\/|$)/, homedir())) : null)
 
@@ -84,7 +87,7 @@ function mapHousesToLevelTiles(pack, levelEntry) {
   for (const tk of Object.keys(levelEntry.tiles)) map.set(tk, [])
   for (let i = 0; i < pack.count; i++) {
     if (!pack.valid[i]) continue
-    const b0 = pack.boxes[i * 4], b1 = pack.boxes[i * 4 + 1], b2 = pack.boxes[i * 4 + 2], b3 = pack.boxes[i * 4 + 3]
+    const [b0, b1, b2, b3] = pack.spans.subarray(i * 4, i * 4 + 4)
     const tx0 = Math.floor((b0 - pad) / sz), tx1 = Math.floor((b2 + pad) / sz)
     const tz0 = Math.floor((b1 - pad) / sz), tz1 = Math.floor((b3 + pad) / sz)
     for (let tx = tx0; tx <= tx1; tx++) {
@@ -306,7 +309,8 @@ export async function bakeCoarseTiles({
   const pack = parseHousePack(hseBytes)
   if (!pack.count) throw new Error('houses file contains 0 records')
 
-  const isWholeCity = wholeCity !== null ? Boolean(wholeCity) : pack.count >= AUTO_WHOLE_CITY_COUNT
+  const note = isBinaryOnDisk ? packNote(resolvedPath, rawHse) : null
+  const isWholeCity = isCity({ asked: wholeCity, note, count: rawHse ? pack.count : 0, manifestPath: rel.manifestPath })
   const clampedWorkers = Math.max(1, Math.min(2, workers ?? (isWholeCity ? 2 : 1)))
 
   const rawSpecials = [...scanSpecialOutlines(rel.releaseDir, rel.level0?.tiles), ...extraSpecials]
@@ -445,6 +449,7 @@ export async function bakeCoarseTiles({
   const listing = {
     version: 1,
     levels: [nextL1, nextL2].filter(Boolean),
+    ...(isWholeCity ? { houses: sha(hseBytes) } : {}),
   }
   const report = {
     version: 1,

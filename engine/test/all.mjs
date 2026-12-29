@@ -216,6 +216,7 @@ let checks = [
   ['paged-turns', 'node', ['--test', 'test/paged-turns.mjs'], false],
   ['paged-watchdog', 'node', ['--test', 'test/paged-watchdog.mjs'], false],
   ['building-damage', 'node', ['--test', 'test/building-damage.mjs'], false],
+  ['house-rooms', 'node', ['--test', '../games/voxels-world/test/house-rooms.mjs'], false],
   ['room-guard', 'node', ['--test', '../games/voxels-world/test/room-guard.mjs'], false],
   ['brickmap-phase4b', 'node', ['--test', 'test/brickmap-phase4b.mjs'], false],
   ['brickmap-paged', 'node', ['test/brickmap-paged.mjs'], true, here, { ciSkip: 'requires staged SF tiles and WebGPU' }],
@@ -389,6 +390,9 @@ let checks = [
   ['far-ground', 'node', ['test/far-ground.mjs'], false],
   ['far-houses', 'node', ['test/far-houses.mjs'], false],
   ['far-coarse', 'node', ['test/far-coarse.mjs'], false],
+  // The whole generated city in a release: one house pack, near, far, in a server and on the landing (#2844).
+  ['city-release', 'node', ['test/city-release.mjs'], false],
+  ['release-restock', 'python3', ['-c', "import sys, unittest; sys.path.insert(0, 'bay'); unittest.main(None, argv=['', 'test_panel_gate.PanelPromotion'])"], false, here, { noCore: true }],
   ['far-trees', 'node', ['test/far-trees.mjs'], false],
   ['far-ground-own', 'node', ['test/far-ground-own.mjs'], false],
   ['shop-glass', 'node', ['test/shop-glass.mjs'], false, here, { noCore: true }],

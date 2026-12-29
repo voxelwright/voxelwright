@@ -45,7 +45,7 @@ export interface Local extends Realm {
   /** Where the world's tiles come from: a release pointer beside the page (sf/release.md), read once a page load. */
   release?: string
   /** Build-inlined release pointer (sf/build.mjs), eliminating the cold-boot current.json RTT before manifest fetch. */
-  pinned?: { version: number; release: string; manifest: string; rulesSha256?: string; buildings?: 1 }
+  pinned?: { version: number; release: string; manifest: string; rulesSha256?: string; buildings?: 1; /** A trial (sf/build.mjs `--houses`, `--traits`): its rules hold other houses than the release's, on purpose. Nothing with it ships. */ trial?: 1 }
   /** The eye's angle from top to bottom, degrees, where the address does not say. */
   fov?: number
   /**
@@ -75,7 +75,7 @@ export interface Local extends Realm {
   /** The packed character the player wears by default (#1059), when the release ships it: `sf-resident-roster.ts` `SF_PLAYER_SKIN`. */
   playerAvatar?: string
   /** Embedded Bay metadata (sf/build.mjs): landmarks and road-mark square table, avoiding extra Worker requests on load. */
-  bay?: { heroes?: unknown[]; marksSquares?: string; /** Landmarks' far tiles that ship with the page (far-own.ts). */ far?: unknown[]; /** The landing alone (sf/landing.mjs), whose files are cut to what it shows of a rebuilt city: the digest of each, in place of the release's. */ cut?: Record<string, string> }
+  bay?: { heroes?: unknown[]; marksSquares?: string; /** Landmarks' far tiles that ship with the page (far-own.ts). */ far?: unknown[]; /** The landing alone (sf/landing.mjs), whose files are cut to what it shows of a rebuilt city: the digest of each, in place of the release's. */ cut?: Record<string, string>; /** The landing's as well: the few of the release's generated buildings its view can show, which its own rules end in. */ houses?: { bytes: number; sha256: string } }
   /** Release packs (sf/build.mjs, pack.ts): bundled small files under the release's packs/ folder. */
   packs?: PackConfig
   /** Shipped 5-tier sculpted VLOD1 vehicle packages under `sculpted/` (sf/build.mjs --sculpted-dir, #2161). */

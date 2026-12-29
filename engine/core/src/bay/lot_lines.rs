@@ -254,12 +254,14 @@ fn keep_return(ring: &mut [[i32; 3]], original: &[[i32; 3]], i: usize, line: &Lo
 /// A sample may be written by several outlines, so restore writes in reverse order.
 #[derive(Default)]
 pub(super) struct LotEdits {
-    eaves: Vec<(usize, i32)>,
-    edges: Vec<(usize, [i32; 3], f32)>,
-    cells: Vec<(u32, i16, u8, u8, u16)>,
+    pub(super) eaves: Vec<(usize, i32)>,
+    pub(super) edges: Vec<(usize, [i32; 3], f32)>,
+    pub(super) cells: Vec<(u32, i16, u8, u8, u16)>,
     // A copied sidewalk over formerly unpaved ground may need lowering to
     // the door. An actual street under a projecting bay keeps its grade.
-    uncovered: Vec<u64>,
+    pub(super) uncovered: Vec<u64>,
+    /// Those of them that the sidewalks took in. They go with the sidewalks: another survey takes in others.
+    pub(super) reclaimed: Vec<u32>,
     pub(super) bridge_walks: Vec<(u32, u8)>,
     pub(super) survey_bridges: Option<Vec<Skybridge>>,
 }
@@ -274,7 +276,16 @@ impl LotEdits {
             self.uncovered.resize(of.div_ceil(64), 0);
         }
         for &k in samples {
-            self.uncovered[k as usize / 64] |= 1 << (k % 64);
+            if !self.uncovered(k as usize) {
+                self.uncovered[k as usize / 64] |= 1 << (k % 64);
+                self.reclaimed.push(k);
+            }
+        }
+    }
+
+    pub(super) fn undo_reclaim(&mut self) {
+        for k in self.reclaimed.drain(..) {
+            self.uncovered[k as usize / 64] &= !(1 << (k % 64));
         }
     }
 
@@ -298,17 +309,18 @@ impl LotEdits {
             + self.edges.capacity() * size_of::<(usize, [i32; 3], f32)>()
             + self.cells.capacity() * size_of::<(u32, i16, u8, u8, u16)>()
             + self.uncovered.capacity() * size_of::<u64>()
+            + self.reclaimed.capacity() * size_of::<u32>()
             + self.bridge_walks.capacity() * size_of::<(u32, u8)>()
             + self.survey_bridges.as_ref().map_or(0, |v| v.capacity() * size_of::<Skybridge>())
     }
 }
 
 impl Pack {
-    fn save_cell(&mut self, i: usize) {
+    pub(super) fn save_cell(&mut self, i: usize) {
         self.lot_edits.cells.push((i as u32, self.top[i], self.class[i], self.tint[i], self.walls.get(i).copied().unwrap_or(0)));
     }
 
-    fn undo_lots(&mut self) {
+    pub(super) fn undo_lots(&mut self) {
         walk_widths::undo(self);
         let edits = std::mem::take(&mut self.lot_edits);
         for (i, top, class, tint, wall) in edits.cells.into_iter().rev() {
@@ -696,6 +708,21 @@ impl Pack {
             (self.class[to], self.tint[to], self.top[to], self.walls[to]) =
                 (self.class[from], self.tint[from], self.top[from], self.walls[from]);
         }
+        // (Each once, so in any order: `house_mass` looks one up.)
+        self.lot_edits.cells.sort_unstable_by_key(|c| c.0);
+    }
+
+    /// The generated building that a coarse sample was made from, where `clear_coarse` took it off for the building itself
+    /// to stand there. Cells too coarse for that (`landmarks::REALM_MOST`) have only the sample: a house was a stump in
+    /// them, or nothing (#2844).
+    pub(super) fn house_mass(&self, x: i32, z: i32, size: i32, g: i32) -> Option<(i32, u8, Kind)> {
+        if !self.generated || size <= landmarks::REALM_MOST {
+            return None;
+        }
+        let here = self.cell(x, z)? as u32;
+        let cells = &self.lot_edits.cells;
+        let &(_, top, class, tint, wall) = &cells[cells.binary_search_by_key(&here, |c| c.0).ok()?];
+        (class & BUILT != 0 && i32::from(top) > g).then_some((i32::from(top), tint, wall as Kind))
     }
 
     pub(super) fn is_coarse(&self) -> bool {

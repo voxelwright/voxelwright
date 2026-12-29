@@ -9,7 +9,7 @@ export const MAGIC_BAYC = 0x43594142
 export const BAYC_VERSION = 3
 /** Fixed 32-word `BAYC` header size (`[u32; 32]` in `engine/core/src/bay/pack.rs`). */
 export const BAYC_HEADER_BYTES = 128
-const COOK_RECIPE = 1
+const COOK_RECIPE = 2
 const HEX64 = /^[a-f0-9]{64}$/
 
 const isCookedBayHeader = (view: DataView, offset: number, length: number): boolean =>
@@ -21,16 +21,16 @@ const isCookedBayHeader = (view: DataView, offset: number, length: number): bool
 export const isCookedBay = (body: TileBuffer): boolean =>
   body.byteLength >= BAYC_HEADER_BYTES && isCookedBayHeader(new DataView(body, 0, 8), 0, body.byteLength)
 
-export function createTileStorage(fixtures: Fixtures, { surveyedBridges }: StaticPacks, cache: CoreCache) {
-  // BAYC v3 depends on the wire policy, bridge survey and cooker build. Bump COOK_RECIPE when
+export function createTileStorage(fixtures: Fixtures, { surveyedBridges, rulesName }: StaticPacks, cache: CoreCache) {
+  // BAYC v3 depends on the wire policy, bridge survey, place rules (with a generated city's buildings) and cooker build. Bump COOK_RECIPE when
   // cooking changes even if the Rust binary layout stays compatible.
   let bridgeHash: Promise<string> | undefined
   async function cookFormat(level: number, strip: boolean) {
     const survey = level ? 'coarse' : await (bridgeHash ??= surveyedBridges().then(b =>
       b && b.byteLength ? sha256(new Uint8Array(b).slice().buffer) : 'none').catch(() => 'none'))
-    const build = await cache.cookDigest
-    return survey && typeof build === 'string' && HEX64.test(build)
-      ? `bayc${BAYC_VERSION}-${COOK_RECIPE}-${+strip}-${survey}-${build}`
+    const [rules, build] = await Promise.all([rulesName(), cache.cookDigest])
+    return survey && rules && typeof build === 'string' && HEX64.test(build)
+      ? `bayc${BAYC_VERSION}-${COOK_RECIPE}-${+strip}-${survey}-${rules}-${build}`
       : ''
   }
 

@@ -1,3 +1,4 @@
+mod fit_cache;
 mod lot_ground;
 mod door_trim;
 mod occupied;
@@ -535,6 +536,7 @@ fn recycle_pack_holds_two_downtown_l0_packs() {
         tint: vec![0u8; 532 * 532],
         under_leaf_road: vec![0u8; 532 * 532],
         walls: vec![0u16; 532 * 532],
+        generated: false,
         verts: vec![[0i32; 3]; 12_000],
         ..Pack::default()
     };
@@ -7451,6 +7453,7 @@ fn broadleaf_trees_stay_grounded_at_l0_and_l1_and_never_float_at_landmark_edges(
         tint: vec![colour(7, 5); 64 * 64],
         under_leaf_road: Vec::new(),
         walls: Vec::new(),
+        generated: false,
         buildings: Vec::new(),
         verts: Vec::new(),
         edge_len: Vec::new(), segments: Vec::new(),
@@ -7537,7 +7540,7 @@ fn clean_ground_heals_road_and_plaza_sinkholes_but_keeps_hills_and_tunnels() {
         top: vec![NONE; (tw * tw) as usize],
         class: vec![PAVEMENT; (tw * tw) as usize],
         tint: vec![grey(5); (tw * tw) as usize],
-        under_leaf_road: Vec::new(), walls: Vec::new(), buildings: Vec::new(),
+        under_leaf_road: Vec::new(), walls: Vec::new(), generated: false, buildings: Vec::new(),
         verts: Vec::new(), edge_len: Vec::new(), segments: Vec::new(), trunks: Vec::new(),
         near: PatchIndex::default(), stems: PatchIndex::default(),
         fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
@@ -7587,7 +7590,7 @@ fn level_street_mounds_flattens_compact_lumps_without_potholes_and_preserves_sf_
             top: vec![NONE; (tw * tw) as usize],
             class: vec![ROAD; (tw * tw) as usize],
             tint: vec![grey(9); (tw * tw) as usize],
-            under_leaf_road: Vec::new(), walls: Vec::new(), buildings: Vec::new(),
+            under_leaf_road: Vec::new(), walls: Vec::new(), generated: false, buildings: Vec::new(),
             verts: Vec::new(), edge_len: Vec::new(), segments: Vec::new(), trunks: Vec::new(),
             near: PatchIndex::default(), stems: PatchIndex::default(),
             fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
@@ -8009,7 +8012,7 @@ fn clean_sidewalks_restores_unkerbed_wide_street_sidewalks_and_keeps_kerbs_and_a
         top: vec![200; (tw * tw) as usize],
         class: cls,
         tint: vec![grey(5); (tw * tw) as usize],
-        under_leaf_road: Vec::new(), walls: Vec::new(), buildings, verts, edge_len, segments: Vec::new(), trunks: Vec::new(),
+        under_leaf_road: Vec::new(), walls: Vec::new(), generated: false, buildings, verts, edge_len, segments: Vec::new(), trunks: Vec::new(),
         near: PatchIndex::default(), stems: PatchIndex::default(),
         fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
         walk_grade: Vec::new(), walk_back: Default::default(), landings: Default::default(), returns: Default::default(),
@@ -8208,6 +8211,7 @@ fn lean_recycle_and_trim_lean_release_spare_packs_and_staging() {
         tint: vec![0u8; 532 * 532],
         under_leaf_road: vec![0u8; 532 * 532],
         walls: vec![0u16; 532 * 532],
+        generated: false,
         ..Pack::default()
     };
     recycle_pack(make_l0());

@@ -130,7 +130,7 @@ export function postColumnOp(host: WorldDispatchHost, w: Maker, ask: ColumnAsk, 
   streamAsk()
   w.worker.postMessage({
     id: askId, level: ask.level, sx: ask.sx, sz: ask.sz, y0: ask.y0, y1: ask.y1,
-    edits, heights, fine: host.options.fine, bricks: host.options.bricks, paged: true,
+    edits, heights, fine: host.options.fine, bricks: host.options.bricks, houseQuarters: host.options.houseQuarters, paged: true,
   } satisfies Ask, [edits.buffer, heights.buffer])
   return true
 }

@@ -27,7 +27,7 @@ import {
   TIER_CODE,
   where,
 } from '../../../../../engine/page/bay.ts'
-import { confirmPatch, pagedBudget, PHONE_MIN_POOL_MIB } from '../../../../../engine/page/paged-bricks.ts'
+import { confirmPatch, houseQuartersFor, pagedBudget, PHONE_MIN_POOL_MIB } from '../../../../../engine/page/paged-bricks.ts'
 import type { Door } from '../../../../../engine/page/door.ts'
 import type { Edit } from '../../../../../engine/page/edits.ts'
 import { isEnvProbeSize, type EnvProbeSize } from '../../../../../engine/page/env-probe.ts'
@@ -230,6 +230,7 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
     surface4_at: 2,
     top_at: 2,
     feet_at: 2,
+    roof_at: 2,
     paving_at: 2,
     bay_tunnel_y: 2,
     hero_night: 2,
@@ -273,15 +274,20 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
     'acoustics_room_begin', 'acoustics_room_step', 'acoustics_path_begin', 'acoustics_path_step',
     'whole_house_count', 'whole_house_lot_sig', 'houses_near', 'houses_near_ptr',
   ])
+  // A rollback to a core from before `roof_at` (#2844): that city's roofs are its survey's, which `feet_at` stands on.
+  const exported = (k: string): unknown => {
+    const has = inner as unknown as Record<string, unknown>
+    return has[k] ?? (k === 'roof_at' ? has.feet_at : undefined)
+  }
   const core = Object.defineProperties(
     {},
     Object.fromEntries(
-      [...new Set([...Object.keys(inner), ...optionalQueries])].map((k) => {
-        const raw = (inner as unknown as Record<string, unknown>)[k]
+      [...new Set([...Object.keys(inner), ...optionalQueries, 'roof_at'])].map((k) => {
+        const raw = exported(k)
         if (typeof raw !== 'function' && !optionalQueries.has(k)) return [k, { get: () => (inner as unknown as Record<string, unknown>)[k] }]
         let fn = raw as (...a: number[]) => number
         rebindCore.push(() => {
-          fn = (inner as unknown as Record<string, (...a: number[]) => number>)[k]
+          fn = exported(k) as (...a: number[]) => number
         })
         const arity = CORE_ARITY[k]
         const value =
@@ -888,6 +894,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
       // start, `?bricks=0` never; otherwise from the moment this world first holds such a thing, so that a world
       // without one pays nothing (world.ts `bricksLater`).
       bricks: query.get('bricks') === '1' || (BAY_ON && query.get('bricks') !== '0'),
+      houseQuarters: bounded(query.get('housequarters'), houseQuartersFor(devPoolMb), 0, 2, true),
       fineSun: query.get('bricks') === '1' && query.get('finesun') !== '0',
       // Shadows at the thing's own grain are dear where a fine thing fills the view (#372: 47% of the frame against 30% without, a car 5 m off and a house front), so they are for `?finesun=1`; without, a fine thing shades as its cells of 10 cm.
       bricksLater: !BAY_ON && query.get('bricks') === null ? { fineSun: query.get('finesun') === '1' } : undefined,

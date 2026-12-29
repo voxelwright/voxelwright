@@ -9,6 +9,27 @@ export type BuildingInputs = Record<string, string>
  * `placesSha256` is `bay/places.json`, the shops and plazas: no core takes it, but a page cuts its walk-in garages into the city by it, and asks for it late. */
 export interface Buildings { version: number; source: string; rulesSha256: string; coreSha256: string; serverCoreSha256: string; inputs: BuildingInputs; placesSha256: string; farSha256?: string }
 
+/**
+ * The generated city (#2844): every ordinary building as a record a style builds it from (core/src/houses), one object of
+ * the release (its manifest's `houses`, sf/release.py), so the release digest covers them. `whole` says that no building of
+ * the survey is left standing beside them, and `survey` names the release they were baked from. A core takes them behind
+ * the place's rules, which are the engine's own and change with it: a page, a server and a build each put the two together
+ * (`withHouses`). The landing's file has them together already, and only those its one view can show.
+ */
+export interface Houses { path: string; bytes: number; sha256: string; whole: true; houses: number; buildings: number; survey: string }
+/** The part of a rules file that must be the release's houses (its digest is `sha256`), or null where the file has none of that length. */
+export function housesIn<B extends ArrayBufferLike>(rules: Uint8Array<B>, { bytes }: Pick<Houses, 'bytes'>): Uint8Array<B> | null {
+  const at = rules.byteLength - bytes
+  return at >= 0 && bytes > 8 && String.fromCharCode(...rules.subarray(at, at + 4)) === 'HSE1' ? rules.subarray(at) : null
+}
+/** A place's rules with a release's houses behind them, as a core takes them. */
+export function withHouses(rules: Uint8Array, houses: Uint8Array): Uint8Array<ArrayBuffer> {
+  const both = new Uint8Array(rules.byteLength + houses.byteLength)
+  both.set(rules)
+  both.set(houses, rules.byteLength)
+  return both
+}
+
 const DIGEST = /^[0-9a-f]{64}$/
 const isDigest = (said: unknown): said is string => typeof said === 'string' && DIGEST.test(said)
 /** Exactly the files above, each with its digest: one missing is not checked, and one this engine does not know would not be loaded. */

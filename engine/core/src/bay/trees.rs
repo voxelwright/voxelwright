@@ -1081,6 +1081,7 @@ mod tests {
             tint: vec![colour(7, 5); (tw * tw) as usize],
             under_leaf_road: Vec::new(),
             walls: Vec::new(),
+            generated: false,
             buildings: Vec::new(),
             verts: Vec::new(),
             edge_len: Vec::new(),

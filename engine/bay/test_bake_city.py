@@ -1,10 +1,14 @@
 """Focused tests for the whole city's file (bake_city.py, #2580): nothing old is left in it, and the game can look a
 building up. Nothing outside the repository is read."""
 
+import hashlib
 import json
 import math
 import struct
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import bake_city as bc
 import building_forms as bf
@@ -59,6 +63,32 @@ class WholeCity(unittest.TestCase):
         self.assertEqual(extras[:8], b"HSX2" + struct.pack("<I", 3))
         self.assertEqual(extras[8:8 + bc.EXTRA], b"a" * bc.EXTRA)
         self.assertEqual(extras[8 + 3 * bc.EXTRA:], bf.pack_forms([(1, form)]))
+
+    def test_the_note_beside_a_pack_tells_what_it_holds(self):
+        self.assertEqual(bc.told_of(b"HSE1", ["0a", "0a", "0b"], "925e", whole=True),
+                         dict(version=1, whole=True, survey="925e", sha256=hashlib.sha256(b"HSE1").hexdigest(), houses=3, buildings=2))
+
+    def test_a_city_of_only_some_sites_is_no_whole_one(self):
+        # The sites are of buildings over 24 m unless every height is asked for, and may be of one place.
+        every = dict(release="925e", least=0, near=None, rows=[])
+        self.assertTrue(bc.whole_city(every, None))
+        for part, near in ((every, "1,2,3"), (dict(every, near="1,2,3"), None), (dict(every, least=240), None), (dict(release="925e", rows=[]), None)):
+            self.assertFalse(bc.whole_city(part, near))
+
+    def test_a_city_is_made_from_the_survey_and_not_from_the_last_city(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            put = lambda path, told: ((root / path).parent.mkdir(parents=True, exist_ok=True), (root / path).write_text(json.dumps(told)))
+            put("pilot/current.json", dict(release="new", manifest="new.json"))
+            with patch.object(hc, "PIN", root / "pilot/current.json"):
+                put("pilot/new.json", dict(houses=dict(survey="old")))
+                put("dist/sf/current.json", dict(release="old"))
+                self.assertEqual(hc.survey_pin(root / "dist"), root / "dist/sf/current.json")
+                put("dist/sf/current.json", dict(release="new"))
+                with self.assertRaisesRegex(ValueError, "its survey, old"):
+                    hc.survey_pin(root / "dist")
+                put("pilot/new.json", {})  # the pin is a survey itself
+                self.assertEqual(hc.survey_pin(root / "dist"), root / "dist/sf/current.json")
 
     def test_a_roof_is_as_light_as_the_middle_of_what_is_seen_of_it(self):
         side = 40

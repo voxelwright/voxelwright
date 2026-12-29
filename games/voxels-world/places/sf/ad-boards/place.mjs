@@ -42,7 +42,7 @@ async function open(box) {
     if (api[call](bytes.length) < 0) throw Error(`${file}: this core does not read it`)
   }
   const deck = (x, z) => Math.max(api.bay_bridge_y(x, z, 1), api.bay_bridge_y(x, z, 2), api.bay_bridge_y(x, z, 3))
-  return { ground: (x, z) => api.ground_at(x, z), feet: (x, z) => api.feet_at(x, z), top: (x, z) => api.top_at(x, z) & 15, deck }
+  return { ground: (x, z) => api.ground_at(x, z), feet: (x, z) => api.roof_at(x, z), top: (x, z) => api.top_at(x, z) & 15, deck }
 }
 const round = (v) => Math.round(v)
 /** Over the ground a board's panel and walkways cover, `each(x, z)`; false as soon as one is. */

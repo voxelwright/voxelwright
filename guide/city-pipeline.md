@@ -304,15 +304,31 @@ One generator makes every ordinary building, from a cottage to the tallest tower
 
 ```sh
 GEO=~/.village/engine/bay/recon-1867/venv/bin/python
-$GEO engine/bay/tower_sites.py --dist "$ENGINE_SF_DIST" --least 0 --out "$SITES"
-$GEO engine/bay/bake_city.py --dist "$ENGINE_SF_DIST" --sites "$SITES" --out city.hse \
-  --priors learned.json --study photo-study.json --reads reads.json
-node engine/sf/far/houses.mjs --houses city.hse --release "$ENGINE_SF_DIST" --out city-far --whole-city
-node engine/sf/far/coarse.mjs --houses city.hse --release "$ENGINE_SF_DIST" --out city-coarse --whole-city
-node engine/sf/live-snap.mjs snap --dist "$ENGINE_SF_DIST" --houses city.hse --far city-far --coarse city-coarse --shots shots.json --out pictures
+SURVEY=engine/dist-sf-survey   # a build of the survey release, see below
+W=~/.village/city              # any folder outside the checkout: the bakers refuse one inside it
+$GEO engine/bay/tower_sites.py --dist "$SURVEY" --least 0 --out $W/sites
+$GEO engine/bay/bake_city.py --dist "$SURVEY" --sites $W/sites --out $W/city.hse \
+  --priors $W/learned.json --study $W/photo-study.json --reads $W/reads.json
+node engine/sf/far/houses.mjs --houses $W/city.hse --release "$SURVEY" --out $W/far
+node engine/sf/far/coarse.mjs --houses $W/city.hse --release "$SURVEY" --out $W/coarse
+node engine/sf/live-snap.mjs snap --dist "$SURVEY" --houses $W/city.hse --far $W/far --coarse $W/coarse --shots shots.json --out pictures
 ```
 
-Everything private (the photo study, the reads and the built city) stays under `~/.village`. The whole city takes about five minutes to bake on `knz-omarchy`, and `--near x,z,cells` bakes the buildings round one place in seconds.
+On `knz-omarchy` the city takes about 5 minutes to bake, its far faces 8 and its coarse tiles a few more, with two processes and up to 7 GB. `--near x,z,cells` bakes the buildings round one place in seconds. The photo study, the reads and the photographs behind them are private and stay under `~/.village`. The baked city holds only what each building is made of (its outline, storeys, style and palette colours), and ships as part of the release (#2844).
+
+**A city is always made from the survey, never from the last city.** The far faces and coarse tiles of a release with generated buildings show those buildings, and the scan of what was built since the survey is gone from them. Its manifest names the survey it was made from (`houses.survey`), and every baker refuses a release that has generated buildings. Build the survey beside your own build:
+
+```sh
+RELEASES=~/.village/engine/bay/450-city-paint/sf/releases
+OLD=$(node -p "const p = require('./engine/sf/pilot/current.json').release; require('./engine/sf/pilot/releases/' + p + '/manifest.json').houses?.survey ?? p")
+mkdir -p "$STAGE" && ln -sfn "$RELEASES" "$STAGE/releases"
+echo "{\"version\":1,\"release\":\"$OLD\",\"manifest\":\"releases/$OLD/manifest.json\"}" > "$STAGE/current.json"
+node engine/sf/build.mjs --staged "$STAGE" --out engine/dist-sf-survey --fast --full-core
+```
+
+On a machine that lacks the survey release, check out the last commit that pinned it in a worktree of its own and run `node services/deploy/data.mjs fetch` there. The command reads both `services/deploy/data.json` and `engine/sf/pilot/current.json`, and stops where they name different releases.
+
+`bake_city.py` writes a note beside the pack, the `.json` of the same name: whether it is the whole city, the survey it was made from, and the pack's digest. A pack is the whole city only when `tower_sites.py` listed every outline (`--least 0`) and no `--near` was given. The far and coarse bakes go by it, and name that digest in their own listings (`$W/far/far.json` and `$W/coarse/coarse.json`). The release tool then takes the three together or not at all, so no distance can show another city. [Restock a generated city](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/release.md#a-generated-city) has the commands.
 
 - `tower_sites.py` lists the surveyed outlines with their heights and roof scans. It has no list of buildings to skip.
 - `landmark_lots.mjs` asks each authored landmark's own model which ground it has. A landmark takes a lot when it covers nine tenths of it.

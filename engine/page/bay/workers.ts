@@ -61,7 +61,7 @@ export function createWorkers(
         () => { if (!terminated) worker.postMessage({ wasm: null }) },
       )
     }
-    port1.onmessage = async (m: MessageEvent<{ id: number; level: number; key: string; consumer?: string } | { id: number; landmark: number; minStep: number } | { build: string } | { memory: number } | { pong: number } | { packsApplied: true }>) => {
+    port1.onmessage = async (m: MessageEvent<{ id: number; level: number; key: string; consumer?: string } | { id: number; landmark: number; minStep: number } | { id: number; rules: true } | { build: string } | { memory: number } | { pong: number } | { packsApplied: true }>) => {
       entry.owed = false; entry.missed = 0
       if ('packsApplied' in m.data) { resolvePacks(); return }
       if ('build' in m.data) { entry.build = m.data.build; workersChanged(); return }
@@ -75,6 +75,12 @@ export function createWorkers(
         } catch (e) { port1.postMessage({ id, error: String((e as Error).message ?? e) } satisfies Said) }
         return
       }
+      if ('rules' in m.data) {
+        const { id } = m.data
+        try { port1.postMessage({ id, body: await streamedRules() } satisfies Said) }
+        catch (e) { port1.postMessage({ id, error: String((e as Error).message ?? e) } satisfies Said) }
+        return
+      }
       const { id, level, key } = m.data
       try {
         const { body, release } = await acquireTile(level, key, false, m.data.consumer)
@@ -82,7 +88,7 @@ export function createWorkers(
       } catch (e) { port1.postMessage({ id, error: String((e as Error).message ?? e) } satisfies Said) }
     }
     const give = (levels: Level[], h: Landmark[], sq: TileBuffer | null, kb: TileBuffer | null, br: TileBuffer | null, lm: TileBuffer | null, lmBoxes: LandmarkBox[] | null, tn: TileBuffer | null, rl: TileBuffer | null, shelf: string | undefined, ackPacks: boolean) =>
-      worker.postMessage({ tiles: port2, ...(ackPacks ? { ackPacks: true } : {}), ...(sentWasm ? {} : { wasm: null }), levels, keep: HOLD.keep, heroes: h, squares: sq, kerbs: kb, bridges: br, landmarks: lm, landmarkBoxes: lmBoxes, tunnels: tn, rules: rl, buildingRules: packs.buildingRules, buildingInputs: packs.buildingInputs, buildingShelf: shelf }, [port2])
+      worker.postMessage({ tiles: port2, ...(ackPacks ? { ackPacks: true } : {}), ...(sentWasm ? {} : { wasm: null }), levels, keep: HOLD.keep, heroes: h, squares: sq, kerbs: kb, bridges: br, landmarks: lm, landmarkBoxes: lmBoxes, tunnels: tn, rules: rl, buildingRules: packs.buildingRules, generated: packs.generated, buildingInputs: packs.buildingInputs, buildingShelf: shelf }, [port2])
     // Hand levels, landmarks, marked squares, surveyed kerbs, bridges, streamed landmark/tunnel/rule packs once from the page so workers never duplicate /bay/ fetches (#82, #228, #1505).
     // Start the 1 Hz ping watchdog only after `port2` is transferred so slow bootstrap or metadata fetches never kill healthy workers (#330).
     // On non-isolated phones (`!canShareBuffer()`), serialize the static-pack structured-clone handoff one worker

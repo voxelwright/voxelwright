@@ -32,6 +32,14 @@ export function pagedBudget(limits: Pick<GPUSupportedLimits, 'maxBufferSize' | '
   return mb
 }
 
+/**
+ * In how many of the finest boxes a generated building's cells may hold quarters, in a pool of `mib` (#2844).
+ * With them in both boxes the opening view takes 183 MiB and a street downtown 110. In the second they are 5 cm parts of
+ * a front over 50 m away, and frames with and without them look alike. The first box's do not fit a phone's pool or Min's
+ * either, and a full pool makes the same columns over and over and is never whole.
+ */
+export const houseQuartersFor = (mib: number): number => mib >= 160 ? 1 : 0
+
 /** The page's ordinary query core holds only sparse confirmed L0 values.
  * Damage accompanies a delta separately so the BMD2 wire stays unchanged. */
 export function confirmPatch(core: CoreSubset<never, 'paged_room' | 'paged_confirm'>, patch: Uint32Array | null, damage?: Uint32Array) {
@@ -175,7 +183,7 @@ export class BrickPages {
   private readonly levels: readonly Level[]
 
   constructor(module: WebAssembly.Module, words: number, levels: readonly Level[],
-    options: { furniture: boolean; podium: boolean; fine: boolean; treeMesh?: boolean; fittings?: boolean; device?: GPUDevice }) {
+    options: { furniture: boolean; podium: boolean; fine: boolean; houseQuarters?: number; treeMesh?: boolean; fittings?: boolean; device?: GPUDevice }) {
     this.levels = levels
     this.scratchWords = predictScratchWords(words)
     this.scratchBase = (words - this.scratchWords) & ~3
@@ -198,7 +206,7 @@ export class BrickPages {
     if (canCompute && mipSlots > 0) {
       this.cascadeMips = new GpuCascadeMips(options.device!, this.mipBase, mipSlots, { async: asyncCompute })
     }
-    this.opening = { words: this.mipBase, levels: levels.length, furniture: options.furniture, podium: options.podium, fine: options.fine, treeMesh: options.treeMesh, fittings: options.fittings, module: options.podium ? module : undefined }
+    this.opening = { words: this.mipBase, levels: levels.length, furniture: options.furniture, podium: options.podium, fine: options.fine, houseQuarters: options.houseQuarters, treeMesh: options.treeMesh, fittings: options.fittings, module: options.podium ? module : undefined }
     this.held = levels.map(l => new Uint8Array(l.state.length))
     const worker = new Worker(new URL(`./paged-worker.ts${options.podium ? '' : BAY}`, import.meta.url), { type: 'module' })
     this.worker = options.podium ? worker : share(worker, false, { url: null, module })

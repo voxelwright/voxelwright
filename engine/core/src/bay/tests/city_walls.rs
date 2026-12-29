@@ -509,6 +509,58 @@ fn style_on_a_wall_is_the_same_in_the_fine_and_the_coarse_pack() {
     }
 }
 
+/// From 3.2 m a cell on, a house is only the samples of the coarse tile. Those its walls run through are taken off as it is
+/// loaded, for the house itself to stand there: of a home three samples wide one was left in the distance (#2844).
+#[test]
+fn a_generated_house_stands_in_cells_too_coarse_for_its_walls() {
+    // One 16 m wide and one of 6 m, in a tile of the whole city that was made from them.
+    let lots = [[60, 60, 160, 160], [240, 200, 60, 160]];
+    let mut bytes = coarse(&[kind(PLASTER, colour(4, 1)); 21 * 21]);
+    let n = 21 * 21;
+    let (tops, classes) = (64 + 11 * 11 * 2, 64 + 11 * 11 * 2 + n * 2);
+    for i in 0..n {
+        let [x, z] = [i % 21, i / 21].map(|c| c as i32 * 20 + 10);
+        let built = lots.iter().any(|&[a, b, wide, deep]| x > a && x < a + wide && z > b && z < b + deep);
+        bytes[classes + i] = if built { YARD | BUILT } else { YARD };
+        bytes[tops + i * 2..][..2].copy_from_slice(&if built { 120i16 } else { NONE }.to_le_bytes());
+    }
+    let sites = lots.map(|[x, z, wide, deep]| {
+        let mut site = crate::houses::Site::level([x * 10, z * 10], 0, 20);
+        (site.width, site.depth) = (wide as i16 * 4, deep as i16 * 4);
+        site
+    });
+    let mut whole = PlaceRules::default().encode_wrl1();
+    whole.extend(crate::houses::record::encode(&sites));
+    let give = |b: &[u8]| STATE.with(|st| *st.room.borrow_mut() = b.to_vec());
+    let roof = |x, z, size| STATE.with(|st| match column(&st.packs.borrow(), x, z, size).what { What::Mass(roof, ..) => roof, _ => 0 });
+    for (made_from_them, cooked) in [(false, false), (true, false), (true, true)] {
+        reset();
+        landmarks(true);
+        give(&whole);
+        assert_eq!(load_rules(), 0);
+        bytes[60] = if made_from_them { 3 } else { 1 };
+        give(&bytes);
+        if cooked {
+            let n = cook(false);
+            // SAFETY: `cooked_ptr()` points to `n` bytes produced by `cook`.
+            give(unsafe { std::slice::from_raw_parts(cooked_ptr(), n as usize) });
+        }
+        assert_eq!(load(), 1);
+        let far = if made_from_them { 120 } else { 0 };
+        for size in [32, 64] {
+            assert_eq!(roof(140, 140, size), 120, "the middle of the big one");
+            assert_eq!([roof(70, 140, size), roof(250, 290, size), roof(290, 290, size)], [far; 3], "the walls, {size}");
+            assert_eq!(roof(45, 140, size), 0, "the yard beside it");
+        }
+        assert_eq!([roof(70, 140, 16), roof(250, 290, 16)], [0; 2], "the houses themselves stand there");
+        // The houses gone, the tile is as it came.
+        give(&PlaceRules::default().encode_wrl1());
+        assert_eq!(load_rules(), 0);
+        assert_eq!([roof(70, 140, 16), roof(250, 290, 32)], [120; 2]);
+    }
+    reset();
+}
+
 #[test]
 fn style_on_cooked_pack_carries_the_same_walls() {
     let rows = street(10, 0, 3);

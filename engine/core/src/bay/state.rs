@@ -86,11 +86,10 @@ pub(super) struct BayState {
     pub(super) heroes: RefCell<Vec<Hero>>,
     pub(super) hero_index: RefCell<HeroIndex>,
     pub(super) hero_epoch: Cell<u32>,
+    pub(super) near_tiles: RefCell<super::hero_index::NearTiles>,
     /// When true, whole buildings registered by `load_rules()` are indexed directly from `landmarks`
     /// raw records instead of duplicating 192k `Hero` structs in `heroes` (#2580).
     pub(super) house_heroes_implicit: Cell<bool>,
-    /// Index in `heroes` where implicit houses sit in logical placement order.
-    pub(super) houses_at_hero_pos: Cell<usize>,
     pub(super) landmarks: Cell<bool>,
     pub(super) fit_roofs: Cell<bool>,
     pub(super) marks: RefCell<Marks>,
@@ -99,6 +98,8 @@ pub(super) struct BayState {
     pub(super) bridges_loaded: Cell<bool>,
     pub(super) tunnels: RefCell<Tunnels>,
     pub(super) rules: RefCell<PlaceRules>,
+    /// Their name by their bytes (`fit_cache::rules`), 0 where there are none.
+    pub(super) rules_key: Cell<u64>,
     pub(super) forms: RefCell<envelope::Forms>,
     pub(super) sector_cols: RefCell<SectorColCache>,
     pub(super) solid_cache: RefCell<Box<[SolidEntry; 2048]>>,
@@ -123,8 +124,8 @@ impl BayState {
             heroes: RefCell::new(Vec::new()),
             hero_index: RefCell::new(HeroIndex::default()),
             hero_epoch: Cell::new(1),
+            near_tiles: RefCell::new(super::hero_index::NearTiles::default()),
             house_heroes_implicit: Cell::new(false),
-            houses_at_hero_pos: Cell::new(0),
             landmarks: Cell::new(true),
             fit_roofs: Cell::new(true),
             marks: RefCell::new(Marks::default()),
@@ -133,6 +134,7 @@ impl BayState {
             bridges_loaded: Cell::new(false),
             tunnels: RefCell::new(Tunnels::default()),
             rules: RefCell::new(PlaceRules::default()),
+            rules_key: Cell::new(0),
             forms: RefCell::default(),
             sector_cols: RefCell::new(SectorColCache::default()),
             solid_cache: RefCell::new(Box::new([SolidEntry::EMPTY; 2048])),
@@ -151,7 +153,11 @@ impl BayState {
     #[inline]
     pub(super) fn bump_hero_epoch(&self) {
         let next = self.hero_epoch.get().wrapping_add(1);
-        self.hero_epoch.set(if next == 0 { 1 } else { next });
+        if next == 0 {
+            // A tile kept in the first round would pass for one of the second.
+            self.near_tiles.borrow_mut().clear();
+        }
+        self.hero_epoch.set(next.max(1));
     }
 
     /// Lets every loaded pack and overlay go, returning the world to the procedural town.
@@ -184,10 +190,11 @@ impl BayState {
         self.clear();
         self.heroes.borrow_mut().clear();
         self.hero_index.borrow_mut().clear();
+        self.near_tiles.borrow_mut().clear();
         self.house_heroes_implicit.set(false);
-        self.houses_at_hero_pos.set(0);
         self.bump_hero_epoch();
         *self.rules.borrow_mut() = PlaceRules::default();
+        self.rules_key.set(0);
         *self.forms.borrow_mut() = envelope::Forms::default();
         crate::landmarks::clear();
         self.room.borrow_mut().clear();
@@ -262,6 +269,7 @@ pub fn tunnels_count() -> usize {
 pub fn load_rules() -> i32 {
     let bytes = STATE.with(|st| std::mem::take(&mut *st.room.borrow_mut()));
     let base = bytes.as_ptr() as usize;
+    let key = super::fit_cache::rules(&bytes);
     // Sections can follow WRL1 in any order. Validate all raw sections in place without decoding `Site`s or `Form`s.
     let Some((mut parsed, mut rest)) = PlaceRules::decode_wrl1_prefix(&bytes) else {
         return -1;
@@ -526,17 +534,21 @@ pub fn load_rules() -> i32 {
         let had = st.house_heroes_implicit.get() || st.heroes.borrow().iter().any(|h| h.sort >= crate::landmarks::HOUSES);
         let mut heroes = st.heroes.borrow_mut();
         heroes.retain(|h| h.sort < crate::landmarks::HOUSES);
-        st.houses_at_hero_pos.set(heroes.len());
         st.house_heroes_implicit.set(hse_count > 0);
         st.bump_hero_epoch();
         had
     });
     crate::landmarks::raise_raw(raw, fitted);
+    // What was asked of the index between the two was of the buildings before.
+    STATE.with(BayState::bump_hero_epoch);
     if had_houses || hse_count > 0 {
         envelope::refresh_coarse();
     }
     let n = parsed.wall_overrides.len() as i32;
-    STATE.with(|st| state_with_mut(&st.rules, |held| *held = parsed));
+    STATE.with(|st| {
+        st.rules_key.set(key);
+        state_with_mut(&st.rules, |held| *held = parsed);
+    });
     lot_lines::refresh(&changed);
     driveways::refresh(old_drives);
     // Ironwork is laid out against the doors and terraces of a resident tile, so a building that
@@ -670,7 +682,8 @@ pub fn extra_mem_bytes() -> usize {
         let room = s.room.borrow().capacity();
         let cooked = s.cooked.borrow().capacity();
         let heroes = s.heroes.borrow().capacity() * std::mem::size_of::<Hero>()
-            + s.hero_index.borrow().heap_bytes();
+            + s.hero_index.borrow().heap_bytes()
+            + s.near_tiles.borrow().heap_bytes();
         let marks = {
             let m = s.marks.borrow();
             m.covers.capacity() * 16 + m.lines.bytes()

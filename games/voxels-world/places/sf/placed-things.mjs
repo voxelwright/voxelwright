@@ -45,7 +45,7 @@ export async function placedThings() {
   const none = { add: () => ({ destroy() {} }) }
   const list = (core, eye) => {
     const all = things({ hasMedia: true, pieces: none, hud: {}, input: { live: () => false }, view: () => ({ eye, forward: [0, 0, -1] }), feet: () => null,
-      ground: (x, z) => core ? core.feet_at(Math.round(x), Math.round(z)) : NaN, touch: () => false, look: () => 0, words: () => '', use() {} })
+      ground: (x, z) => core ? core.roof_at(Math.round(x), Math.round(z)) : NaN, touch: () => false, look: () => 0, words: () => '', use() {} })
     if (core) all.frame(0)
     return all.list
   }

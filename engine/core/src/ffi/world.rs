@@ -124,6 +124,13 @@ pub extern "C" fn fine_cells(on: u32) {
     })
 }
 
+/// In how many of the finest boxes a generated building's cells may hold quarters: 0, 1 or 2, and 2 until told
+/// (`Scratch::house_quarters`). Said before the first sector is made: what is made already stays as it is.
+#[unsafe(no_mangle)]
+pub extern "C" fn house_quarters(boxes: u32) {
+    INSTANCE.with_borrow_mut(|i| i.scratch.house_quarters = boxes);
+}
+
 /// How many edits of finer cells the sector last made by `make_sector` refused whole: the switch is off, or the
 /// sector's limits (scratch.rs `FINE_BLOCKS`, `TREE_WORDS`).
 #[unsafe(no_mangle)]
@@ -1018,6 +1025,18 @@ pub extern "C" fn bay_room_floor(x: i32, z: i32) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn feet_at(x: i32, z: i32) -> i32 {
     city::footing(x, z).0
+}
+
+/// Where someone set down on a column from over it stands (`bay::roof_footing`): `feet_at`, but on top of a house made
+/// whole that covers it. May build the house on demand: for an arrival or a thing that settles, not for a street of people.
+#[unsafe(no_mangle)]
+pub extern "C" fn roof_at(x: i32, z: i32) -> i32 {
+    if podium::on() || !bay::on() {
+        return city::footing(x, z).0;
+    }
+    let o = crate::world_source::origin();
+    let [px, _, pz] = o.local_to_pack(x, 0, z);
+    bay::roof_footing(px, pz).saturating_sub(o.origin_cells[1])
 }
 
 /// Where the ground's surface is at a column of the Bay, in quarter cells (2.5 cm): what a wheel meets on a graded road

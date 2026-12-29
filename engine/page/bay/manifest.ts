@@ -4,7 +4,7 @@ import { PACKS_ENABLED } from '../pack.ts'
 import { releaseCredits } from '../release-credits.ts'
 import { streamPackName } from '../stream-packs.ts'
 import { tileStore } from '../tile-store.ts'
-import { checkBuildings, type BuildingInputs, type Buildings } from '../building-inputs.ts'
+import { checkBuildings, type BuildingInputs, type Buildings, type Houses } from '../building-inputs.ts'
 import { digest, LEVELS, pause, type Level, type StreamContext } from './context.ts'
 import type { Requests } from './requests.ts'
 
@@ -22,8 +22,8 @@ import type { Requests } from './requests.ts'
 //     asking (bay/earth.py). A 404 there is a place nobody made, and sea.
 /** A tile's record in a release manifest. */
 interface Record { path: string; bytes: number; sha256: string }
-interface Pointer { version: number; release: string; manifest: string; rulesSha256?: string; buildings?: number }
-interface Manifest { buildings?: Buildings; version: number; frame: string; far?: object; levels: (Level & { level: number; tiles: { [key: string]: Record }; sea: string[] })[]; names: { [square: string]: Record }; credits: string[] }
+interface Pointer { version: number; release: string; manifest: string; rulesSha256?: string; buildings?: number; trial?: number }
+interface Manifest { buildings?: Buildings; houses?: Houses; version: number; frame: string; far?: object; levels: (Level & { level: number; tiles: { [key: string]: Record }; sea: string[] })[]; names: { [square: string]: Record }; credits: string[] }
 /** What the page knows of where tiles are: their levels, how to find one, the squares' names and whose data it is. */
 export interface Source {
   levels: Level[]
@@ -43,6 +43,8 @@ export interface Source {
   buildingInputs?: BuildingInputs
   /** And of its shops and plazas (`placesData`). */
   buildingPlaces?: string
+  /** The generated buildings the release holds, which its rules must end in (packs.ts). None in a trial of others. */
+  houses?: Houses
   /** Whether the release holds a far model (its manifest's `far`). */
   far: boolean
   /** Parsed `manifest.far` listing from the release manifest so `far.ts` skips a duplicate 800 KB fetch/parse. */
@@ -173,6 +175,7 @@ export function createManifestSource(env: StreamContext, requests: Requests, pin
       buildingServerCore: manifest.buildings?.serverCoreSha256,
       buildingPlaces: manifest.buildings?.placesSha256,
       buildingInputs: manifest.buildings?.inputs,
+      houses: at.trial ? undefined : manifest.houses,
       far: !!manifest.far,
       farListing: manifest.far ?? null,
       checked: sum !== null,

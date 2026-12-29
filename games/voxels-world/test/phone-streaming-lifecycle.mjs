@@ -539,6 +539,7 @@ console.log('\n4. worker.ts world_budget(2, 4, 0, 0) & world.ts phone worker URL
       memory: mem,
       edits_room() { return 64 },
       fine_cells() {},
+      house_quarters() {},
       fine_refused() { return 0 },
       sector_span() { return 0 },
       make_sector() { return 0 },

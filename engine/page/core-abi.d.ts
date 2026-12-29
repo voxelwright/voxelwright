@@ -330,6 +330,7 @@ export interface CoreBrowserExports {
   merged_words(): number
   core_mem_stat(which: number): number
   fine_cells(on: number): void
+  house_quarters(boxes: number): void
   fine_refused(): number
   make_sector(sx: number, sy: number, sz: number, lod: number): number
   make_finer(sx: number, sy: number, sz: number, fine: number): number
@@ -405,6 +406,7 @@ export interface CoreBrowserExports {
   ground_at(x: number, z: number): number
   bay_room_floor(x: number, z: number): number
   feet_at(x: number, z: number): number
+  roof_at(x: number, z: number): number
   surface4_at(x: number, z: number): number
   paving_at(x: number, z: number): number
   top_at(x: number, z: number): number

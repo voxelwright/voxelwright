@@ -17,6 +17,7 @@ flowchart LR
   Manifest --> Tiles["tiles/&lt;level&gt;/&lt;x&gt;_&lt;z&gt;.bay<br/>BAY1"]
   Manifest --> Names["names/&lt;square&gt;.json"]
   Manifest --> Graph["graph/&lt;square&gt;.json<br/>street graph"]
+  Manifest --> Houses["houses/city.hse<br/>the generated buildings"]
   Manifest --> Life["life/ and cars/<br/>index.json + objects"]
   Manifest --> Far["far/&lt;band&gt;/&lt;x&gt;_&lt;z&gt;.far<br/>far/landing/&lt;x&gt;_&lt;z&gt;.far<br/>FAR1"]
 ```
@@ -27,6 +28,7 @@ releases/<sha256>/manifest.json              the manifest; its SHA-256 is the re
 releases/<sha256>/tiles/<level>/<x>_<z>.bay  ground, buildings and trees (BAY1)
 releases/<sha256>/names/<square>.json        street names and addresses for one square
 releases/<sha256>/graph/<square>.json        the street graph for one square
+releases/<sha256>/houses/city.hse            every ordinary building of the city, generated (HSE1)
 releases/<sha256>/life/, cars/               street life and vehicles, each with its index.json
 releases/<sha256>/far/<band>/<x>_<z>.far     the far model's faces (FAR1)
 releases/<sha256>/far/landing/<x>_<z>.far    the faces seen from the first view's eye (FAR1)
@@ -63,6 +65,7 @@ The committed pin is what ships. Beside it, `engine/sf/pilot/releases/<sha256>/m
 | `levels` | Three levels of tiles, finest first. |
 | `names` | Square name to object record for `names/<square>.json`. |
 | `graph` | Optional. Square name to object record for `graph/<square>.json` ([street graph](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/streets.md)). |
+| `houses` | Optional. The [generated city](#the-generated-city): an object record with `whole`, `houses`, `buildings` and `survey`. |
 | `life`, `cars` | Optional. Each is `{index, objects}`: a record for `index.json` and a record per object. |
 | `far` | Optional. The far model's listing. |
 
@@ -122,7 +125,7 @@ Both core and page select a level with `least_step` in [bay/mod.rs](https://gith
 - At speeds `>= 10 m/s`, each detail layer admits one new pack per 90 s aimed 1 km ahead along the view heading. A sustained `> 120°` reversal (heading held within 10° for 300 ms) grants an immediate pack along the new heading at most once every 20 s (`DriveDetail.turned` in `engine/page/far-stream.ts`). Verify pacing and reversal response with `node engine/test/far-turn.mjs` (pass `--release <directory>` for a staged release).
 
 **OPFS content cache and cooked tiles:**
-- Fetched wire objects and cooked `BAYC` v3 tiles are keyed in OPFS by decoded-byte SHA-256, surviving release bumps whenever a tile's content hash is unchanged. Cooked entries also key on the `BAYC` format version (`bayc3-*`), recipe, wire policy, bridge survey, and Wasm digest (including lamp/wire indices under a SHA-256 envelope), rejecting stale v2 entries and mismatched core/survey caches so matching tiles skip decompression and cooking. Browsers without OPFS/Web Locks use the regular fetch path.
+- Fetched wire objects and cooked `BAYC` v3 tiles are keyed in OPFS by decoded-byte SHA-256, surviving release bumps whenever a tile's content hash is unchanged. Cooked entries also key on the `BAYC` format version (`bayc3-*`), recipe, wire policy, bridge survey, place rules with their generated buildings, and Wasm digest (including lamp/wire indices under a SHA-256 envelope), rejecting stale v2 entries and mismatched core/survey caches so matching tiles skip decompression and cooking. Browsers without OPFS/Web Locks use the regular fetch path.
 - Storage is capped at `min(1 GiB, 35% of origin quota)`, reserving 10% free headroom; cooked tiles have a sub-cap of 192 MiB on desktop and 128 MiB on phones. Eviction is LRU, never touching pinned offline Places. Manifest maintenance prunes hashes absent from pinned and two recent manifests. Verify cache reuse across visits with `node engine/test/stream-r3-cache.mjs`.
 
 **Honest boot gate and deferred startup:**
@@ -157,7 +160,7 @@ A tile (or baked square pack) is little-endian binary read by `read` in [bay/mod
 | 36 | 9 | `tw`: top samples per side |
 | 40 | 10, 11 | First top sample `x`, `z` |
 | 48 | 12, 13, 14 | Counts: buildings, outline vertices, trunks |
-| 60 | 15 | Flags. Bit 0: `walls` array follows `tint`. |
+| 60 | 15 | Flags. Bit 0: `walls` array follows `tint`. Bit 1: the samples of a coarse tile were made from the [generated buildings](#the-generated-city). |
 
 **Body (starts at byte 64):**
 
@@ -210,6 +213,8 @@ opens again if the building goes.
 The guard covers new cuts. It cannot remove a shell already recorded in a saved
 world or one sent by a client that lacks it. Verify with `npm --prefix engine run check -- --only room-guard,garages,heist,intro-chase`.
 
+A [whole building](#whole-buildings) does take these rooms. The fit measures its street floor under its own first ceiling and stays on its lot. The storefront, showroom and garage checks load the release's `houses` pack with its rules, as the page does, so they judge the city a player sees.
+
 Both the showroom and garage driving checks load the installed selection before fitting a bay. Run `node games/voxels-world/test/sf-garage-doors.mjs --dist "$OUT"` and `node games/voxels-world/test/sf-showroom.mjs --dist "$OUT"` against the candidate. A missing rules file on a selected release stops both checks.
 
 The showroom check drives the gold car at the middle pane five times, each in a fresh city. The page takes the whole sheet out before the car touches it. Left to the core, the car still goes through, because [`breach.rs`](https://github.com/voxelwright/voxelwright/blob/main/engine/core/src/bodies/breach.rs) breaks a pane it has the energy for (#2017). Speed alone does not pass that drive: the car must strike glass, and the core must report every cell of it in the car's way gone by the time the nose is past. Three controls keep this honest. With `living_breaks` off, the car stops at the glass even though the crash can still damage it. Steel in the same cells stops the car too. A simulated drive through an unbroken sheet fails the glass check.
@@ -225,8 +230,10 @@ survey except for occupied cells inside a tower, outside authored landmarks and 
 Private source records and imagery stay out of the build.
 
 The build also asks whether everything placed by hand at a height of its own still stands (`engine/sf/placed-things.mjs`): the billboards made of cells, the things a player can use and the helicopter pads.
-The place lists them in `games/voxels-world/places/sf/placed-things.mjs`. Add to it whatever else is put in the city at a fixed height. Whoever starts the build names that file with `--placed-things`: it is code that runs, so a selection or a release cannot name one. A build with new buildings stops before it clears its output if the file is missing, broken or lists nothing. An ordinary build does not read it.
-It loads the tiles round each into the full core twice, without the selection and with it, and applies the rule the game applies to that record.
+The place lists them in `games/voxels-world/places/sf/placed-things.mjs`. Add to it whatever else is put in the city at a fixed height. Whoever starts the build names that file with `--placed-things`: it is code that runs, so a selection or a release cannot name one. A build with new buildings stops before it clears its output if the file is missing, broken or lists nothing.
+The pinned release brings its own buildings. For it the same flag asks each thing by itself: it has to stand on something, and no building may fill a quarter of its room. The deploy passes the flag; pass it when you build a new release, before you pin it.
+Move what it names: a thing's height is in `engine/page/eggs-things.ts`, a pad's in `flight/pads.ts`, and `ad-boards/place.mjs --settle` places the billboards again.
+For a selection it loads the tiles round each into the full core twice, without the selection and with it, and applies the rule the game applies to that record.
 It refuses a selection that takes away what one stands on or builds into the room of a board or a thing, and names each. Being near a changed building is no reason. What a private trial's own `--houses` or `--traits` change is in both cities, so it is not judged, and the build says so.
 It says how many it asked, and names those it could not judge: the ones with no survey tile, and the ones that stood on nothing in the survey. The latter are refused if the selection puts something under them.
 Leave that building out, or place the thing again first. The far model's signs and lit windows are measured in the first view, whose far tiles no selection may change.
@@ -281,6 +288,23 @@ Verify with `npm --prefix engine run check -- --only building-release,building-d
 `cargo test --manifest-path engine/core/Cargo.toml --lib -- bay::tests::towers bay::tests::crowns bay::tests::occupied` before a city trial.
 Check real routes in the built world before promoting a selection. A successful build proves that each
 tile accepts its plans. It cannot prove the player can climb the stair or reach the front from across the street.
+
+### The generated city
+
+Every ordinary building of the city is generated (#2580, #2844). The release holds them as one object, `releases/<sha256>/houses/city.hse`. The manifest's `houses` names it by `path`, `bytes` (28,336,732) and `sha256`, says with `whole` that they are the whole city's, counts its `houses` (189,733) and the `buildings` they were made for (183,456), and gives as `survey` the release they were baked from.
+
+`whole` says that no surveyed building is left standing beside them. A building of several wings is several `houses`.
+
+- **The buildings stay an object of their own.** `bay/rules-<sha256>.bin` holds only the place's rules, some 70 KB that change with the engine. The page, the server (`engine/ground.mjs`) and the build each put the two together (`withHouses` in `engine/page/building-inputs.ts`), and a core takes them in one call, before the first tile. So a new build of the engine, a rollback or a visit to a shared world finds the 12.6 MB in the browser's store, and only a new city downloads them again.
+- **Everyone checks them against the manifest.** That covers the page, an installed copy, a guest whose rules come from a world's host, the server and the deploy (`services/deploy/buildings.mjs`). The manifest is named by its own digest, so none of them can end up with old buildings near and new ones far off. The page gives a slow download as long as it keeps coming, asks up to three times, and stops with an error if it still has no whole copy.
+- **Every core holds all of them**, 36 MB of its memory with their index: the page's, the mover's, the paged picture's, the cook's and each sector worker's. That is why a phone keeps few of the buildings built (`houses/store.rs`). A worker lets go of the bytes once its core has them (`releaseWorkerPacks` in `engine/page/bay/packs.ts`), and a core that takes that one's place asks the page for them again.
+- **The landing has a cut.** Its rules file ends in the buildings that its one view can show (`rulesSeen` in `engine/sf/landing.mjs`). Its page record says which bytes those are and which city they were cut from (`of`).
+- **A trial is marked.** `build.mjs --houses` and `--traits`, and the live tools, put other buildings in on purpose, all of them in the rules file. Their pointer says `trial`, the page then skips the check, and nothing with that mark can be deployed.
+- **The coarse tiles are made from them too**, and say so (bit 1 of the [flags](#bay1-a-tile)). Up to 1.6 m a cell a building stands from its own rules, and the samples it covers are taken off as a tile loads. In bigger cells those samples are the building.
+- **Where a landmark and a building meet, the landmark answers**, in whatever order the two were loaded.
+- **The survey stays.** `survey` names the release the city was baked from. Its level-0 tiles are in the new release unchanged, and the next bake [starts from it again](/city-pipeline#generating-every-building-of-the-city).
+
+Saved edits belong to the release as before: a new city keeps them at the same cells, whatever stands there now.
 
 ### Whole buildings
 
@@ -423,7 +447,7 @@ Machines without `~/.village` (CI and fresh clones running `./world`) fetch the 
 
 <Steps>
 <Step title="Stage">
-Run `release.py ROOT OUT` on a finished `full_run.py` output, or `release.py --restock` to replace only street life, vehicles, far tiles, or the landing cut (`--landing`). See the [operator procedure](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/release.md).
+Run `release.py ROOT OUT` on a finished `full_run.py` output, or `release.py --restock` to replace only street life, vehicles, far tiles, the landing cut (`--landing`) or the generated buildings (`--houses`). See the [operator procedure](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/release.md).
 </Step>
 <Step title="Check geometry and spots">
 For testing an external car record without touching staging, pass `--fast --extra-car <record.json>` to `engine/sf/build.mjs` and open with `?streetModel=<id>`.

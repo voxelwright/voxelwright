@@ -2,12 +2,12 @@
 // Run after building the release core and a private SF build, passing --dist <build>.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { ground } from '../ground.mjs'
+import { withHouses } from '../page/building-inputs.ts'
 import { placeRulesBin, rulesFile } from './place-rules.mjs'
 
 const { values: { dist } } = parseArgs({ options: { dist: { type: 'string' } } })
@@ -25,32 +25,40 @@ assert.equal(createHash('sha256').update(rules).digest('hex'), rulesSha256)
 assert.ok(readFileSync(join(dist, 'sf/index.html'), 'utf8').includes(rulesSha256), 'shell pins the pack')
 const legacy = readFileSync(join(dist, 'bay/rules.bin'))
 assert.deepEqual(legacy, Buffer.from(placeRulesBin()), 'a previously cached shell can read the original rules')
-const listed = JSON.parse(readFileSync(join(root, 'manifest.json'))).levels[0].tiles
-const fallback = await ground(fileURLToPath(new URL('./pilot/', import.meta.url)))
-assert.ok(rules.equals(fallback.rules), 'the SF build and the server fallback must agree on place rules')
+const inventory = JSON.parse(readFileSync(join(root, 'manifest.json'))), listed = inventory.levels[0].tiles
+// A server holds the release's generated buildings behind the place's rules (#2844).
+const houses = inventory.houses && readFileSync(join(root, inventory.houses.path))
+const held = (rules) => (houses ? Buffer.from(withHouses(rules, houses).buffer) : rules)
+// A staged release names no rules: the server makes them, and they are the build's.
+const staged = mkdtempSync(join(tmpdir(), 'mission-bay-staged-'))
+try {
+  writeFileSync(join(staged, 'current.json'), JSON.stringify(pin))
+  symlinkSync(resolve(dist, 'sf/releases'), join(staged, 'releases'))
+  assert.ok(held(rules).equals((await ground(staged + '/')).rules), 'the SF build and the server fallback must agree on place rules')
+} finally {
+  rmSync(staged, { recursive: true, force: true })
+}
 // Upgrade on one host with a warm server cache, without changing the city pin.
 const cache = mkdtempSync(join(tmpdir(), 'mission-bay-rules-'))
 const originalFetch = globalThis.fetch
 try {
   const url = 'https://city.example.invalid/sf/current.json'
-  const assets = new Map([
-    ['/sf/current.json', JSON.stringify(pin)],
-    ['/sf/' + pin.manifest, readFileSync(join(root, 'manifest.json'))],
-    ['/bay/rules.bin', legacy],
-  ])
+  // The host serves the build, but for what is set here (`null`: it lacks that file).
+  const assets = new Map([['/sf/current.json', JSON.stringify(pin)], ['/bay/rules.bin', legacy]])
   globalThis.fetch = async input => {
-    const bytes = assets.get(new URL(input).pathname)
+    const at = new URL(input).pathname, file = join(dist, at)
+    const bytes = assets.has(at) ? assets.get(at) : existsSync(file) ? readFileSync(file) : null
     return bytes ? new Response(bytes) : new Response(null, { status: 404 })
   }
-  assert.deepEqual((await ground(url, { cache })).rules, legacy)
+  assert.ok(held(legacy).equals((await ground(url, { cache })).rules))
   assets.set('/sf/current.json', JSON.stringify(pointer))
   const path = '/bay/' + rulesFile(pointer)
   assets.set(path, legacy)
-  await assert.rejects(ground(url, { cache }), /place rules do not match/)
+  await assert.rejects(ground(url, { cache }), /is not the one .* lists/)
   assets.set(path, rules)
-  assert.deepEqual((await ground(url, { cache })).rules, rules)
-  assets.delete(path)
-  assert.deepEqual((await ground(url, { cache })).rules, rules)
+  assert.ok(held(rules).equals((await ground(url, { cache })).rules))
+  assets.set(path, null)
+  assert.ok(held(rules).equals((await ground(url, { cache })).rules), 'kept from before')
 } finally {
   globalThis.fetch = originalFetch
   rmSync(cache, { recursive: true, force: true })
@@ -89,10 +97,10 @@ for (const cooked of [false, true]) {
   const packs = new Map(tiles.map(key => [key, tile(key)]))
   give(rules)
   assert.ok(api.world_rules_load() >= 0)
-  let held = 0
+  let count = 0
   function load(key) {
     give(packs.get(key))
-    assert.equal(api.bay_load(), ++held, key)
+    assert.equal(api.bay_load(), ++count, key)
   }
   function probe(x, z) {
     const ptr = api.bay_street_probe(x, z)
@@ -141,7 +149,7 @@ for (const cooked of [false, true]) {
     sweep()
     if (first === 212) {
       for (const col of [212, 213]) {
-        for (const row of [277, 278]) assert.equal(api.bay_drop(col * 2500, row * 2500, 10), --held)
+        for (const row of [277, 278]) assert.equal(api.bay_drop(col * 2500, row * 2500, 10), --count)
         if (col === 212) side(false)
       }
     }

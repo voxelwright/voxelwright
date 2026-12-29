@@ -97,7 +97,7 @@ pub fn window(b: &mut Builder, p: &Paint, w: i16, h: i16, dress: u8) -> u16 {
         }
         // (And from a block away one pane: the rail between the two is a tenth of a cell, and turned whole windows white.)
         b.put(Solid::new(DARK, [-s + 4, s - 4], [5, h - 5], [2, 6]).fine().seen(0b100));
-        b.put(Solid::new(kind(GLASS, 242 + (dress * 5 + 3) % 6), [-s, s], [0, h], [2, WALL + 24]).fine().seen(0b11000));
+        b.put(Solid::new(kind(GLASS, 242 + dress.wrapping_mul(5).wrapping_add(3) % 6), [-s, s], [0, h], [2, WALL + 24]).fine().seen(0b11000));
         dressing(b, &p, s, h, dress, [2, 6]);
     })
 }
@@ -867,7 +867,7 @@ pub fn recessed_sash_window(b: &mut Builder, p: &Paint, w: i16, h: i16, paired: 
             }
             b.put(Solid::new(DARK, [-s + 4, s - 4], [5, h - 5], [4, 7]).fine().seen(0b100));
         }
-        b.put(Solid::new(kind(GLASS, 242 + (dress * 5 + 3) % 6), [-s, s], [0, h], [4, WALL + 24]).fine().seen(0b11000));
+        b.put(Solid::new(kind(GLASS, 242 + dress.wrapping_mul(5).wrapping_add(3) % 6), [-s, s], [0, h], [4, WALL + 24]).fine().seen(0b11000));
         dressing(b, &p, s, h, dress, [4, 7]);
     })
 }
@@ -1019,7 +1019,7 @@ pub fn grouped_window(b: &mut Builder, p: &Paint, w: i16, h: i16, panes: i16, dr
         b.put(Solid::new(p.sash, [-s, s], [0, h], [2, 6]).fine().seen(MID));
         b.put(Solid::new(PANE, [-s + 3, s - 3], [3, h - 3], [3, 6]).fine().seen(0b10));
         b.put(Solid::new(DARK, [-s + 3, s - 3], [3, h - 3], [2, 6]).fine().seen(0b100));
-        b.put(Solid::new(kind(GLASS, 242 + (dress * 5 + 3) % 6), [-s, s], [0, h], [2, WALL + 24]).fine().seen(0b11000));
+        b.put(Solid::new(kind(GLASS, 242 + dress.wrapping_mul(5).wrapping_add(3) % 6), [-s, s], [0, h], [2, WALL + 24]).fine().seen(0b11000));
         dressing(b, &p, s, h, dress, [2, 6]);
     })
 }
@@ -1140,7 +1140,7 @@ pub fn victorian_sash_window(b: &mut Builder, p: &Paint, w: i16, h: i16, dress: 
             b.put(Solid::new(PANE, [-s + 3, s - 3], [from, to], [3, 6]).fine().seen(0b10));
         }
         b.put(Solid::new(DARK, [-s + 3, s - 3], [5, h - 5], [2, 6]).fine().seen(0b100));
-        b.put(Solid::new(kind(GLASS, 242 + (dress * 5 + 3) % 6), [-s, s], [0, h], [2, WALL + 24]).fine().seen(0b11000));
+        b.put(Solid::new(kind(GLASS, 242 + dress.wrapping_mul(5).wrapping_add(3) % 6), [-s, s], [0, h], [2, WALL + 24]).fine().seen(0b11000));
         dressing(b, &p, s, h, dress, [2, 6]);
     })
 }
@@ -1295,7 +1295,7 @@ pub fn ribbon_window(b: &mut Builder, p: &Paint, w: i16, h: i16, panes: i16, dre
         b.put(Solid::new(p.trim, [-s, s], [0, h], [1, 5]).fine().seen(MID));
         b.put(Solid::new(PANE, [-s + 2, s - 2], [2, h - 2], [2, 5]).fine().seen(0b10));
         b.put(Solid::new(DARK, [-s + 2, s - 2], [2, h - 2], [1, 5]).fine().seen(0b100));
-        b.put(Solid::new(kind(GLASS, 242 + (dress * 5 + 3) % 6), [-s, s], [0, h], [1, WALL + 24]).fine().seen(0b11000));
+        b.put(Solid::new(kind(GLASS, 242 + dress.wrapping_mul(5).wrapping_add(3) % 6), [-s, s], [0, h], [1, WALL + 24]).fine().seen(0b11000));
         dressing(b, &p, s, h, dress, [1, 5]);
     })
 }
@@ -1449,7 +1449,7 @@ pub fn arched_sash_window(b: &mut Builder, p: &Paint, w: i16, h: i16, paired: bo
         b.put(Solid::new(p.sash, [-s, s], [0, h], [4, 7]).fine().seen(MID));
         b.put(Solid::new(PANE, [-s + 4, s - 4], [4, h - 4], [5, 7]).fine().seen(0b10));
         b.put(Solid::new(DARK, [-s + 4, s - 4], [4, h - 4], [4, 7]).fine().seen(0b100));
-        b.put(Solid::new(kind(GLASS, 242 + (dress * 5 + 3) % 6), [-s, s], [0, h], [4, WALL + 24]).fine().seen(0b11000));
+        b.put(Solid::new(kind(GLASS, 242 + dress.wrapping_mul(5).wrapping_add(3) % 6), [-s, s], [0, h], [4, WALL + 24]).fine().seen(0b11000));
         dressing(b, &p, s, h, dress, [4, 7]);
     })
 }
@@ -1615,7 +1615,7 @@ pub fn tripartite_window(b: &mut Builder, p: &Paint, w: i16, h: i16, arched: boo
                 b.put(Solid::new(DARK, [x0, x1], [3, h - 3], [3, 6]).fine().seen(0b100));
             }
         }
-        b.put(Solid::new(kind(GLASS, 242 + (dress * 5 + 3) % 6), [-s, s], [0, h], [3, WALL + 24]).fine().seen(0b11000));
+        b.put(Solid::new(kind(GLASS, 242 + dress.wrapping_mul(5).wrapping_add(3) % 6), [-s, s], [0, h], [3, WALL + 24]).fine().seen(0b11000));
         dressing(b, &p, s, h, dress, [3, 6]);
     })
 }

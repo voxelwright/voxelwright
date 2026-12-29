@@ -1037,9 +1037,9 @@ const shoot = shooting({
     emitWorldStimulus('gunshot', at, { now })
   },
 })
-/** The highest place to stand within six metres of where the land's rule puts the ground: on a heap, if one lies there. Or null. */
+/** The highest place to stand within six metres of where the land's rule puts the ground or a roof: on a heap, if one lies there. Or null. */
 function stand(x, z) {
-  const ground = core.feet_at(x, z)
+  const ground = core.roof_at(x, z)
   for (let y = ground + 60; y > ground - 60; y--) if (solid(x, y - 1, z) && footing(x, y, z) === y) return y
   return null
 }

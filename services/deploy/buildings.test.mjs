@@ -40,7 +40,8 @@ function crown(id) {
   return bytes
 }
 
-function checkout(t) {
+/** `city`: the generated buildings its release holds (#2844). */
+function checkout(t, city = null) {
   const dir = mkdtempSync(join(tmpdir(), 'sf-buildings-test-')), root = join(dir, 'checkout'), home = join(dir, 'home'), deploy = join(root, 'services', 'deploy'), sf = join(root, 'engine', 'sf')
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const put = (path, bytes) => { const file = join(dir, path); mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, bytes); return file }
@@ -55,9 +56,10 @@ function checkout(t) {
   put('checkout/engine/sf/heroes.json', '[]')
   put('checkout/engine/sf/landmarks/landmarks.bin', 'its landmarks.bin')
   const record = { path: 'far/0/0_0.far', bytes: old.length, sha256: sha(old) }
-  const manifest = { version: 1, frame: '10n4250', levels: [{ tiles: {} }], far: { version: 1, size: 5000, bands: [4], ground: ['0_0'], landmarks: [], tiles: { '0_0': [record, null] } }, names: {} }
+  const manifest = { version: 1, frame: '10n4250', levels: [{ tiles: {} }], far: { version: 1, size: 5000, bands: [4], ground: ['0_0'], landmarks: [], tiles: { '0_0': [record, null] } }, names: {}, ...(city ? { houses: { path: 'houses/city.hse', bytes: city.length, sha256: sha(city), whole: true, houses: 2, buildings: 2, survey: sha('survey') } } : {}) }
   const survey = JSON.stringify(manifest), pin = sha(survey), staged = `home/.village/engine/bay/450-city-paint/sf/releases/${pin}`
   put(`${staged}/manifest.json`, survey); put(`${staged}/far/0/0_0.far`, old)
+  if (city) put(`${staged}/houses/city.hse`, city)
   put(`checkout/engine/sf/pilot/releases/${pin}/manifest.json`, survey)
   put('checkout/engine/sf/pilot/current.json', JSON.stringify({ version: 1, release: pin, manifest: `releases/${pin}/manifest.json` }))
   /** A private selection. `edit(far, plan)` changes either before it is hashed. */
@@ -70,8 +72,8 @@ function checkout(t) {
     return put(`${name}/buildings.json`, JSON.stringify({ ...plan, far: { file: 'far.json', sha256: sha(body) } }, null, 2))
   }
   /** A build of the city as sf/build.mjs leaves it: the original one, or with the selection in `from`. */
-  const build = (name, from = null, { rules = null } = {}) => {
-    const out = join(dir, name), at = join(out, 'sf', 'releases', pin), city = structuredClone(manifest), pointer = { version: 1, release: pin, manifest: `releases/${pin}/manifest.json` }
+  const build = (name, from = null, { rules = null, seen = null, view = {}, mark = {} } = {}) => {
+    const out = join(dir, name), at = join(out, 'sf', 'releases', pin), next = structuredClone(manifest), pointer = { version: 1, release: pin, manifest: `releases/${pin}/manifest.json`, ...mark }
     cpSync(join(dir, staged), at, { recursive: true })
     const pack = rules ?? Buffer.concat([placeRulesBin({}), ...(from ? [towers, plans] : [])])
     pointer.rulesSha256 = sha(pack)
@@ -81,8 +83,8 @@ function checkout(t) {
     put(`${name}/bay/rules-${sha(pack)}.bin`, pack)
     if (from) {
       const bay = join(out, 'bay'), pins = { rulesSha256: sha(pack), coreSha256: sha('browser core'), serverCoreSha256: sha('full core'), ...writtenInputs(bay) }
-      bindBuildings(join(out, 'sf'), pointer, city, pins, readFarDelta(from, at, manifest))
-      shelveInputs(join(out, 'sf'), pointer, city, bay)
+      bindBuildings(join(out, 'sf'), pointer, next, pins, readFarDelta(from, at, manifest))
+      shelveInputs(join(out, 'sf'), pointer, next, bay)
     }
     put(`${name}/sf/current.json`, JSON.stringify(pointer))
     put(`${name}/sf/index.html`, '<html></html>')
@@ -93,8 +95,10 @@ function checkout(t) {
       cut[file] = sha(body)
       put(`${name}/landing/bay/${file}.br`, brotliCompressSync(body))
     }
-    put(`${name}/landing/view-0a.json`, JSON.stringify({ realm: { pinned: pointer, bay: { cut } } }))
-    put(`${name}/landing/bay/rules-${sha(pack)}.bin.br`, brotliCompressSync(pack))
+    // Of a generated city it has the few buildings it can see (sf/landing.mjs `rulesSeen`).
+    const own = seen ? Buffer.concat([placeRulesBin({}), seen]) : pack
+    put(`${name}/landing/view-0a.json`, JSON.stringify({ realm: { pinned: { ...pointer, rulesSha256: sha(own), ...view }, bay: { cut, ...(seen ? { houses: { bytes: seen.length, sha256: sha(seen), of: sha(city) } } : {}) } } }))
+    put(`${name}/landing/bay/rules-${sha(own)}.bin.br`, brotliCompressSync(own))
     put(`${name}/landing/current.json`, JSON.stringify(from ? pointer : { version: 1, release: pin, manifest: `releases/${pin}/manifest.json` }))
     put(`${name}/landing/${pointer.manifest}`, readFileSync(join(out, 'sf', pointer.manifest)))
     put(`${name}/landing/${pointer.manifest}.br`, brotliCompressSync(readFileSync(join(out, 'sf', pointer.manifest))))
@@ -261,8 +265,9 @@ test('only SF_BUILDINGS turns a build on, never a file in the repository', (t) =
   const decided = (env, ...more) => { const r = c.run(env, BUILD, ...args, '--fresh-out', ...more); c.refused(r, /Output already exists/); return r.said }
   for (const env of [{}, { SF_BUILDINGS: '' }, { CI: 'true', GITHUB_ACTIONS: 'true' }]) assert.equal(decided(env), '')
   assert.equal(decided({}, '--fast'), '')
-  // An ordinary build reads no module, whatever is named.
-  c.refused(c.run({}, BUILD, ...plain, '--placed-things', join(c.dir, 'gone.mjs'), '--fresh-out'), /Output already exists/)
+  // An ordinary build needs no module, and one it names has to be there.
+  c.refused(c.run({}, BUILD, ...plain, '--fresh-out'), /Output already exists/)
+  c.refused(c.run({}, BUILD, ...plain, '--placed-things', join(c.dir, 'gone.mjs'), '--fresh-out'), /is not a file/)
   assert.ok(decided(c.SF_BUILDINGS).includes(`SF_BUILDINGS gives ${join(folder, 'buildings.json')}`))
   // Anything wrong stops the build before it clears its output. It never falls back to the original city.
   const stops = (why, env = c.SF_BUILDINGS, ...more) => { const r = c.run(env, BUILD, ...args, ...more); c.refused(r, why); assert.doesNotMatch(r.said, said); assert.equal(readFileSync(kept, 'utf8'), 'the build before') }
@@ -334,6 +339,30 @@ test('without SF_BUILDINGS only the ordinary city passes, with it only the packe
   c.put(`rebuilt/sf/releases/${sha(changed)}/manifest.json`, changed)
   c.put('rebuilt/sf/current.json', JSON.stringify({ ...rebuilt.pointer, release: sha(changed), manifest: `releases/${sha(changed)}/manifest.json` }))
   c.refused(check(rebuilt.out), /in more than the packed buildings/)
+})
+
+test('a generated city passes with the very buildings its release names, near and on the landing', (t) => {
+  const all = Buffer.from('HSE1 a house for every building'), few = Buffer.from('HSE1 one house'), c = checkout(t, all), place = Buffer.from(placeRulesBin({}))
+  const check = (folder) => c.tool('check', folder), other = /other building rules/
+  const { out } = c.build('city', null, { seen: few }), world = c.assembled('dist-world', out)
+  for (const folder of [out, world, join(out, 'landing')]) assert.equal(check(folder).why, '')
+  // Beside its tiles are the ones its release names, whole.
+  const near = join(world, 'releases', c.pin, 'houses/city.hse')
+  writeFileSync(near, 'HSE1 a house for other building'); c.refused(check(world), /lacks the generated buildings/)
+  rmSync(near); c.refused(check(world), /lacks the generated buildings/)
+  writeFileSync(`${near}.br`, brotliCompressSync(all)); assert.equal(check(world).why, '')
+  // A trial, whatever its file is called: its rules hold houses themselves.
+  for (const [name, rules] of [['others', Buffer.concat([place, Buffer.from('HSE1 a house for other building')])], ['twice', Buffer.concat([place, all])]]) c.refused(check(c.build(name, null, { rules, seen: few }).out), other)
+  c.refused(check(c.build('trial', null, { seen: few, mark: { trial: 1 } }).out), other)
+  // A landing is of this release, says which few it has and of which buildings, and has them.
+  c.refused(check(join(c.build('old-view', null, { seen: few, view: { release: 'a'.repeat(64) } }).out, 'landing')), /names another city/)
+  c.refused(check(join(c.build('trial-view', null, { seen: few, view: { trial: 1 } }).out, 'landing')), other)
+  c.refused(check(join(c.build('unsaid').out, 'landing')), other)
+  const view = join(out, 'landing/view-0a.json'), told = json(view)
+  for (const wrong of [{ sha256: sha('others') }, { of: sha('others') }]) {
+    writeFileSync(view, JSON.stringify({ realm: { ...told.realm, bay: { ...told.realm.bay, houses: { ...told.realm.bay.houses, ...wrong } } } }))
+    c.refused(check(join(out, 'landing')), other)
+  }
 })
 
 test('a rehearsal rejects a stale first view and changed files in its landing', (t) => {

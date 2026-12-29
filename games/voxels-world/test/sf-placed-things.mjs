@@ -9,7 +9,7 @@ import { HELIPADS } from '../places/sf/flight/pads.ts'
 import { billboard, placedThings } from '../places/sf/placed-things.mjs'
 
 /** Ground whose highest solid cell is right under `y`. */
-const flat = y => ({ feet_at: () => y, world_solid: (x, at) => Number(at < y), world_under: () => y, world_kind: (x, at) => at < y ? 7 : 0 })
+const flat = y => ({ roof_at: () => y, world_solid: (x, at) => Number(at < y), world_under: () => y, world_kind: (x, at) => at < y ? 7 : 0 })
 
 test('the city\'s own records are all asked, each by the page\'s own rule', async () => {
   const things = await placedThings(), kinds = Map.groupBy(things, ({ id }) => id.split(' ')[0])

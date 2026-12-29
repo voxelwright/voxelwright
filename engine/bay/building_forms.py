@@ -376,9 +376,9 @@ def host_of(site, by_id):
 
 
 def build(dist, sites, roofs, facts, study, reads, wanted):
-    pin = json.loads(hc.PIN.read_bytes())
+    pin = hc.survey_pin(dist)
     near = [s["bounds"] for s in sites["rows"] if wanted(s)]
-    rows, ground, _ = bh.read_tile_outlines(dist / "sf", hc.PIN, target_bounds=near, expected_release=pin["release"])
+    rows, ground, _ = bh.read_tile_outlines(dist / "sf", pin, target_bounds=near, expected_release=json.loads(pin.read_bytes())["release"])
     return maker(dist, sites, roofs, rows, ground, facts, study, reads)(wanted)
 
 

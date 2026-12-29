@@ -1,6 +1,7 @@
 import { LOCAL } from '../local.ts'
 import { MAX_MARK_BYTES, releaseBuffer } from '../wasm.ts'
-import { inputsWhole, isBoundFile, type BuildingInputs } from '../building-inputs.ts'
+import { housesIn, inputsWhole, isBoundFile, withHouses, type BuildingInputs } from '../building-inputs.ts'
+import { tileStore } from '../tile-store.ts'
 import type { Source } from './manifest.ts'
 import { canShareBuffer, digest, toShared, type Landmark, type StreamContext, type TileBuffer } from './context.ts'
 import { computeLandmarkBoxes, createLandmarkDemandStore, type LandmarkBox, type LandmarkDemandStore } from './landmark-demand.ts'
@@ -17,7 +18,7 @@ const fromBase64 = (b64: string): ArrayBuffer => {
 export function createStaticPacks(env: StreamContext, requests: Requests, worker: WorkerPort, where: () => Promise<Source>) {
   const { BASE, FRAME, WORLD } = env
   const { portReady, packs } = worker
-  const { readTimed } = requests
+  const { readTimed, readSteady } = requests
   const mainPackReleaseGuard = createPackReleaseGuard({
     canRelease: () => env.owns && env.DEVICE === 'phone' && !canShareBuffer(),
     onRelease: (kind, buf) => {
@@ -163,12 +164,12 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
   const placePackFileOnce = async (name: string, without: string): Promise<{ ok: boolean; missing?: boolean; buf: ArrayBuffer | null }> => {
     if (!(env.ON && FRAME === '10n4250')) return { ok: true, buf: null }
     try {
-      return await readTimed(at(name), async (r) => {
+      return await readSteady(at(name), async (r) => {
         if (r.ok) return { ok: true, buf: await r.arrayBuffer() }
         if (r.status === 404) return { ok: true, missing: true, buf: null }
         console.error(`streamed place pack failed (${at(name)}: ${r.status}): ${without}`)
         return { ok: false, buf: null }
-      }, requests.fetchTimeout)
+      })
     } catch (e) {
       console.error(`streamed place pack failed (${at(name)}: ${(e as Error).message}): ${without}`)
       return { ok: false, buf: null }
@@ -185,7 +186,38 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
     }
   }
   /** `theOne` for the rules. What is wrong with others `checkedRules` says. */
-  const ownPalette = (bytes: ArrayBuffer | null) => (required ? theOne(`rules-${required}.bin`, bytes, required).catch(() => bytes) : bytes)
+  const ownPalette = async (bytes: ArrayBuffer | null) => (required ? theOne(`rules-${required}.bin`, bytes, required).catch(() => bytes) : ownHouses(bytes))
+  /**
+   * The rules of a release that holds generated buildings, with those very buildings behind them (#2844). They are an
+   * object of the release, so a new build of the engine, a rollback or a visit to a shared world finds the kept copy.
+   * Without them a core would raise the survey's old buildings under this release's far model. So that is an error, and
+   * never a city.
+   */
+  const ownHouses = async (bytes: ArrayBuffer | null): Promise<ArrayBuffer | null> => {
+    if (!env.owns || !(WORLD?.pointer || LOCAL?.release)) return bytes
+    // (The landing's rules end in the few houses its one view can show: sf/landing.mjs.)
+    const cut = LOCAL?.bay?.houses, release = await where(), houses = cut ?? release.houses
+    generated = !!houses
+    behind = houses ?? null
+    if (!houses) return bytes
+    const is = async (body: Uint8Array<ArrayBuffer> | null) => { const sum = body?.byteLength === houses.bytes && await digest(body); return sum === null || sum === houses.sha256 }
+    if (bytes && await is(housesIn(new Uint8Array(bytes), houses))) return bytes
+    const at = !cut && bytes ? release.record(release.houses!.path) : null
+    for (let tries = 3; at && tries > 0; tries--) {
+      const hash = requests.usesStore && tileStore.enabled ? at.sha256 : undefined
+      const pack = await readSteady(at.url, (r) => (r.ok ? r.arrayBuffer() : null), { hash }).catch((e: Error) => { console.error(`${at.url}: ${e.message}`); return null })
+      if (pack && await is(new Uint8Array(pack))) {
+        requests.passed(at.url, pack)
+        return withHouses(new Uint8Array(bytes!), new Uint8Array(pack)).buffer
+      }
+      if (tries > 1) await new Promise((r) => setTimeout(r, requests.wait))
+    }
+    throw new Error("the buildings of this city's release did not come with its rules")
+  }
+  /** Whether the cells of this city are made of generated buildings, so that no core may go on without its rules. */
+  let generated = false
+  /** The buildings that `ownHouses` put behind the rules. */
+  let behind: { bytes: number; sha256: string } | null = null
   let landmarksPack: Promise<TileBuffer | null> | null = null
   let landmarkStore: LandmarkDemandStore | null = null
   let landmarkBoxesCache: Promise<LandmarkBox[] | null> | null = null
@@ -249,13 +281,17 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
     return checkedRules(bytes, required)
   }
   let rulesPack: Promise<TileBuffer | null> | null = null
+  /** A worker's own copy went once its core had it: another core of this worker asks the page for the rules (`releaseWorkerPacks`). */
+  let rulesLetGo = false
   const streamedRules = () => {
     if (rulesPack) return rulesPack
     const pending = !(env.ON && FRAME === '10n4250') ? Promise.resolve(null)
-      : !env.owns ? portReady.then(() => {
+      : !env.owns ? portReady.then(async () => {
           required = packs.buildingRules
-          if (required && !packs.rules) throw new Error('worker missing required building rules')
-          return packs.rules !== undefined ? packs.rules : fetchRules()
+          generated = !!packs.generated
+          const rules = rulesLetGo ? await worker.rulesFromPage() : packs.rules
+          if ((required || generated) && !rules) throw new Error('worker missing required building rules')
+          return rules !== undefined ? rules : fetchRules()
         })
         : fetchRules()
     rulesPack = pending
@@ -263,6 +299,20 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
     // newer promise installed by a live edit while the first read was out.
     pending.catch(() => { if (rulesPack === pending) rulesPack = null })
     return pending
+  }
+  /** A core that failed leaves none of what the page lent for it: 28 MB, and by the next try the page may have other rules. */
+  const forgetLentRules = () => { if (rulesLetGo) rulesPack = null }
+  /** Names the rules by what is in them, for what is kept that was made with them: '' where they could not be had. */
+  let named: { rules: TileBuffer; name: Promise<string> } | null = null
+  const rulesName = async (): Promise<string> => {
+    const rules = await streamedRules().catch(() => undefined)
+    if (!rules) return rules === null ? 'none' : ''
+    if (named?.rules !== rules) {
+      // (The buildings were checked as they came: 28 MB are not to be read again.)
+      const houses = replaced ? null : behind, own = new Uint8Array(rules, 0, rules.byteLength - (houses?.bytes ?? 0))
+      named = { rules, name: digest(own.slice()).then((sum) => (sum ? sum.slice(0, 12) + (houses?.sha256.slice(0, 12) ?? '') : '')) }
+    }
+    return named.name
   }
   /** Set by the first live reload and never cleared: what was built since may stand on other rules than the last ones. A rebuilt release takes none (`ownRules`). */
   let replaced = false
@@ -372,21 +422,24 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
   }
 
   function releaseWorkerPacks(lndBytes: TileBuffer | null, workerKerbs: TileBuffer | null, workerBridges: TileBuffer | null,
-    lines: TileBuffer | null, tunBytes: TileBuffer | null, rulBytes: TileBuffer | null) {
+    lines: TileBuffer | null, tunBytes: TileBuffer | null, rulBytes: TileBuffer | null, alsoRead: boolean) {
     // Workers do not need their structured-cloned 26 MB static pack ArrayBuffers after ingest (#1659):
     // detach and release them immediately (clearing worker caches so any later recore() re-fetches cleanly)
     // and notify the page so the next phone worker can begin its serialized handoff.
+    // (`alsoRead`: another core of this worker is taking in the same buffers, so they go when it is done with them.)
     const dropWorkerBuf = (buf: TileBuffer | null | undefined) => {
-      if (buf instanceof ArrayBuffer) releaseBuffer(buf)
+      if (!alsoRead && buf instanceof ArrayBuffer) releaseBuffer(buf)
     }
     if (lndBytes === packs.landmarks) { packs.landmarks = undefined; landmarksPack = null; dropWorkerBuf(lndBytes) }
     if (workerKerbs === packs.kerbs) { packs.kerbs = undefined; kerbing = null; dropWorkerBuf(workerKerbs) }
     if (workerBridges === packs.bridges) { packs.bridges = undefined; bridging = null; dropWorkerBuf(workerBridges) }
     if (lines === packs.squares) { packs.squares = undefined; squaring = null; dropWorkerBuf(lines) }
     if (tunBytes === packs.tunnels) { packs.tunnels = undefined; tunnelsPack = null; dropWorkerBuf(tunBytes) }
-    // Keep the tiny rules pack for replacement cores. Workers have no shell
-    // digest, and refetching rules.bin would restore the legacy geometry.
-    if (!rulBytes) { packs.rules = undefined; rulesPack = null }
+    // The rules end in a generated city's buildings, 28 MB that the core now holds itself (#2844). A replacement core
+    // asks the page for them again: a worker has no shell digest, and refetching rules.bin would restore the legacy
+    // geometry.
+    packs.rules = undefined; rulesPack = null
+    if (rulBytes) { rulesLetGo = true; dropWorkerBuf(rulBytes) }
     worker.acknowledgePacks()
   }
 
@@ -397,9 +450,10 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
   return {
     prefetch, heroes, markedSquares, surveyedKerbs, surveyedBridges, surveyedBridgesOrWarn,
     streamedLandmarks, landmarkDemandBoxes, getLandmarkPack,
-    streamedTunnels, streamedRules, setRulesPack, ownRules, mayRequire, buildingRelease, marks, mapData, placesData, releasePlacesData,
-    mainPackReleaseGuard, useServerPacks, releaseWorkerPacks, movers,
+    streamedTunnels, streamedRules, rulesName, setRulesPack, ownRules, mayRequire, buildingRelease, marks, mapData, placesData, releasePlacesData,
+    mainPackReleaseGuard, useServerPacks, releaseWorkerPacks, forgetLentRules, movers,
     get buildingRules() { return required },
+    get generated() { return generated },
     get buildingInputs() { return bound },
     shelf,
     get contactMarks() { return contactMarks },
