@@ -94,7 +94,7 @@ export function visFlatDesc(st: MarchState, mod: GPUShaderModule, mirrors: boole
   compute: {
     module: mod,
     entryPoint: 'cs_vis_flat',
-    constants: { MIRRORS: mirrors ? 1 : 0, FAR_MODEL: far ? 1 : 0, UNDERWATER: isUnder ? 1 : 0, USE_FOLIAGE_WARP: foliageWarp ? 1 : 0, ...st.visExtraConstants },
+    constants: { MIRRORS: mirrors ? 1 : 0, FAR_MODEL: far ? 1 : 0, UNDERWATER: isUnder ? 1 : 0, USE_FOLIAGE_WARP: foliageWarp ? 1 : 0, ...st.visExtraConstants, ...visLater(st, false) },
   },
 })
 }
@@ -111,7 +111,7 @@ export function visEdgeDesc(st: MarchState, mod: GPUShaderModule, mirrors: boole
 })
 }
 
-/** The coarse and edge stages leave far walls to a pass of their own (`cs_vis_walls`), and panes that are looked through to one with the whole walk in it. */
+/** The coarse, flat and edge stages leave far walls to a pass of their own (`cs_vis_walls`), and panes that are looked through to one with the whole walk in it. */
 const visLater = (st: MarchState, panes: boolean): Record<string, number> => ({
   ...(st.farWallsEnabled ? { FAR_LATER: 1 } : {}),
   ...(panes && st.panesLaterEnabled ? { PANES_LATER: 1 } : {}),
@@ -1010,6 +1010,7 @@ export function createLayouts(st: MarchState): void {
       { binding: 5, visibility: C, texture: { sampleType: 'unfilterable-float' } },
       { binding: 6, visibility: C, buffer: { type: 'storage' } },
       { binding: 7, visibility: C, buffer: { type: 'storage' } },
+      LATER,
     ],
   })
   st.visFlatLayout = st.device.createPipelineLayout({ bindGroupLayouts: [st.visLayout0, st.visFlatLayout1] })

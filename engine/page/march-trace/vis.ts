@@ -5,7 +5,7 @@ import { windFieldBindings, WIND_SAMPLE_WGSL, FOLIAGE_META_PACK_WGSL } from '../
 import { marchTraceCoreWgsl, SASH_GAP_WGSL, VEIL_KIND, VEIL_KIND_MASK } from './core.ts'
 import { ROAD_SURFACE, roadCutWgsl } from '../road-surface.ts'
 import { HOUSE_SURFACE } from '../house-surface.ts'
-import { WALL_SURFACE, FAR_WALL_SURFACE, UPPER_WINDOW_WALL_PLANE_WGSL } from '../wall-surface.ts'
+import { FAR_WALL_AT, WALL_SURFACE, FAR_WALL_SURFACE, UPPER_WINDOW_WALL_PLANE_WGSL } from '../wall-surface.ts'
 import { BRIDGE_MAY_BE, BRIDGE_SURFACE } from '../bridge-surface.ts'
 import { SPAN_LINE, SPAN_DECK } from '../march/span.ts'
 import { WINDOW_UNLIT_CI } from '../upper-window.ts'
@@ -413,7 +413,7 @@ ${VIS_PACK_WGSL}
 ${WIND_SAMPLE_WGSL}
 ${FOLIAGE_META_PACK_WGSL}
 ${deps.GLASS}
-${world.options.bricks ? '// The brick the last walk met its cell in (0: a whole node of one kind).\nvar<private> hitLeaf: u32 = 0u;' : ''}
+${world.options.bricks ? '// The brick the last walk met its cell in (0: a whole node of one kind).\nvar<private> hitLeaf: u32 = 0u;\n// Where that brick is, in bricks from the corner of its level\'s box, and the level.\nvar<private> hitLeafAt: vec4i = vec4i(0);' : ''}
 ${marchTraceCoreWgsl(world, deps, true, false, true, true)}
 ${world.options.bricks ? FINER_ON_WGSL : ''}
 
@@ -472,12 +472,29 @@ var<private> farAsk: vec2u = vec2u(0u);
 fn roadKind(cell: vec3i) -> u32 {
   return kindExactAt(cell - g.level[0].cells, 0u);
 }
+// Whether any far wall is told round the eye (Marcher.farWallField). Where none is there is no pass to leave them to.
+fn farWallsTold() -> bool { return roadField[${FAR_WALL_AT + 2}] != 0.0; }
 ` : ''}
 // What is told of a pane on the cell it is in (which way its wall looks, and its coat), 0 where nothing is.
+// (The walk asks it of the pane it meets and the store asks again: it is kept. And the walk knows the pane's brick, so the
+// way down to it from the top of the tree is spared: over a street of glass towers that way was a millisecond.)
+var<private> paneToldAt: vec4i = vec4i(0x7fffffff);
+var<private> paneToldIs: u32 = 0u;
 fn paneTold(cell: vec3i, level: u32, kind: u32) -> u32 {
   if (!windowGlass(kind)) { return 0u; }
-  let attr = pagedSurfaceAt(cell - g.level[level].cells, level);
-  return select(0u, attr, ((attr >> 16u) & 15u) == 11u);
+  let at = vec4i(cell, i32(level));
+  if (any(at != paneToldAt)) {
+    let c = cell - g.level[level].cells;
+    var attr = 0u;
+    ${world.options.bricks ? `if (hitLeaf != 0u && all(vec4i(c >> vec3u(2u), at.w) == hitLeafAt)) {
+      let cc = vec3u(c) & vec3u(3u);
+      let bit = cc.x + 4u * cc.z + 16u * cc.y;
+      if (has(pool[hitLeaf], pool[hitLeaf + 1u], bit)) { attr = pagedAttr(hitLeaf, bit); }
+    } else { attr = pagedSurfaceAt(c, level); }` : 'attr = pagedSurfaceAt(c, level);'}
+    paneToldIs = select(0u, attr, ((attr >> 16u) & 15u) == 11u);
+    paneToldAt = at;
+  }
+  return paneToldIs;
 }
 // Whether it can be looked through by day: no coat on it, no colour, and no picture of a room.
 fn paneClear(cell: vec3i, level: u32, kind: u32) -> bool {
@@ -491,11 +508,49 @@ fn packTurn(n: vec2f) -> f32 {
 }
 // Which way a wall of whole cells looks, told from which of the sixteen cells round one hold anything: packed as a wall's
 // turn, 0 where that says nothing. Worked out here for glass, whose mirror is traced and drawn by two later passes.
+// (Those behind it and then those before it, so that neighbours are asked one after another: the way down the tree is walked
+// again only for a cell in another block of sixteen, and the brick is read again only for one in another brick.)
 fn ringTurn(c: vec3i, L: u32, faceN: vec3f) -> f32 {
   var outward = vec2f(0.0);
-  for (var i = 0u; i < 8u; i++) {
-    let off = vec3i(RING_OFF[i].x, 0, RING_OFF[i].y);
-    outward += RING_DIR[i] * f32(i32(solidAt(c - off, L)) - i32(solidAt(c + off, L)));
+  var block = vec2i(0x7fffffff);
+  var brick = vec2i(0x7fffffff);
+  // The block: 0 empty, 1 full, else its node, with which bricks it has and where they are.
+  var mid = 0u;
+  var midHas = vec2u(0u);
+  var midChild = 0u;
+  var cells = vec2u(0u);
+  for (var i = 0u; i < 16u; i++) {
+    let side = select(-1, 1, i < 8u);
+    let at = c - side * vec3i(RING_OFF[i & 7u].x, 0, RING_OFF[i & 7u].y);
+    if (any((at.xz >> vec2u(2u)) != brick)) {
+      brick = at.xz >> vec2u(2u);
+      if (any((at.xz >> vec2u(4u)) != block)) {
+        block = at.xz >> vec2u(4u);
+        let entry = sectorOf(at, L);
+        mid = 0u;
+        if ((entry & UNIFORM) != 0u) { mid = select(0u, 1u, (entry & 0xffffu) != 0u); }
+        else if (entry != 0u) {
+          mid = midOf(entry, pool[entry], pool[entry + 1u], pool[entry + 2u], at);
+          if (mid >= 2u) {
+            midHas = vec2u(pool[mid], pool[mid + 1u]);
+            midChild = entry + (pool[mid + 2u] & 0xfffffu);
+          }
+        }
+      }
+      cells = vec2u(select(0u, 0xffffffffu, mid == 1u));
+      if (mid >= 2u) {
+        let cl = vec3u(at >> vec3u(2u)) & vec3u(3u);
+        let bit = cl.x + 4u * cl.z + 16u * cl.y;
+        if (has(midHas.x, midHas.y, bit)) {
+          let leaf = leafNode(midChild, before(midHas.x, midHas.y, bit));
+          let info = pool[leaf + 3u];
+          if ((info & UNIFORM) != 0u) { cells = vec2u(select(0u, 0xffffffffu, (info & 0xffffu) != 0u)); }
+          else { cells = vec2u(pool[leaf], pool[leaf + 1u]); }
+        }
+      }
+    }
+    let cc = vec3u(at) & vec3u(3u);
+    if (has(cells.x, cells.y, cc.x + 4u * cc.z + 16u * cc.y)) { outward += f32(side) * RING_DIR[i & 7u]; }
   }
   if (length(outward) <= 3.3 || dot(outward, faceN.xz) <= 0.0) { return 0.0; }
   return packTurn(outward);
@@ -588,8 +643,11 @@ fn ringTurn(c: vec3i, L: u32, faceN: vec3f) -> f32 {
         }
       }
     }
+    // (With no far wall told a side is still left to that pass, where which way it looks is worked out: beside the walk that
+    // alone cost a street of the released city a millisecond and a half.)
     if (FAR_WALLS && doStore && level >= 1u && level <= 5u && deck.y == 0.0 && hit.y == 0.0 && (g.flags & 16u) == 0u
-        && (kind & 80u) == 0u && face != 0u && !(face == 3u && rd.y >= -0.01) && ((stuff >= 7u && stuff <= 12u) || stuff == 14u)) {
+        && (kind & 80u) == 0u && face != 0u && !(face == 3u && rd.y >= -0.01) && ((stuff >= 7u && stuff <= 12u) || stuff == 14u)
+        && (farWallsTold() || (FAR_LATER && face != 3u && face != 4u && stuff != 10u && stuff != 14u))) {
       if (FAR_LATER) {
         let c = vec3u(cell - g.level[level].cells);
         let size = vec3u(g.level[level].boxSize);
@@ -623,13 +681,13 @@ fn ringTurn(c: vec3i, L: u32, faceN: vec3f) -> f32 {
       if (level == 0u || hit.y == 0.0) {
         let told = paneBearing(attr, rd);
         if (any(told != vec3f(0.0))) { hit = vec3f(hit.x, packTurn(told.xz), 0.0); bits = wallBits(hit.y); }
-        else if (level > 0u && level <= 5u && hit.y == 0.0) {
+        else if (!FAR_LATER && level > 0u && level <= 5u && hit.y == 0.0) {
           let turn = ringTurn(ofCell - g.level[level].cells, level, unpackFace(side));
           if (turn > 0.0) { hit = vec3f(t, turn, 0.0); bits = wallBits(turn); }
         }
       }
       if (paneHasCoat(ofKind, attr)) { bits |= COATED; }
-    } else if (hit.y == 0.0 && level > 0u && level <= 5u && side != 0u && side != 3u && side != 4u && deck.y == 0.0
+    } else if (!FAR_LATER && hit.y == 0.0 && level > 0u && level <= 5u && side != 0u && side != 3u && side != 4u && deck.y == 0.0
         && (stuff == 8u || stuff == 9u || stuff == 12u || (stuff == 7u && solidAt(cell - g.level[level].cells + vec3i(0, 1, 0), level)))) {
       // (Paving with nothing over it is a kerb or a step of the ground.)
       let turn = ringTurn(cell - g.level[level].cells, level, unpackFace(side));
@@ -1448,7 +1506,9 @@ fn cs_vis_flat(
             if (doFlatStore) {
               work = 1u;
               storeOpaque(vec2i(px), flatRd, flatCell, l00, flatKind, flatFace, flatT, flatMeta);
-              ${world.options.surveyedWalls ? 'resolved = farOver == 0.0 && (flatStored || flatRefinedReq == 0u); flatRefinedReq = 0u;' : 'resolved = true;'}
+              ${world.options.surveyedWalls ? `resolved = farOver == 0.0 && (flatStored || flatRefinedReq == 0u);
+              flatRefinedReq = 0u;
+              if (FAR_LATER && farAsk.y != 0u && resolved) { farPut(px, false); }` : 'resolved = true;'}
             }
           }
         }

@@ -9,6 +9,10 @@
 // see-through window and turned towers on levels 0 to 3, the wall planes of both ends of the towers told, once in one
 // pass and once in parts, right after a frame that looks elsewhere, and holds the two against each other pixel by pixel.
 // The real marcher over the real paged core.
+// And once more with no far wall told, as in the released city, whose buildings have none: the picture and which way its
+// walls look stay the same, the passes for what lies past a far wall are not begun at all, and which way a wall of cells looks
+// is not worked out in the programs that walk (there it cost a street of that city a millisecond and a half of 11).
+import { readFileSync } from 'node:fs'
 import { CHROME, launchChrome, serve } from './kit.mjs'
 import { servePagedSectors } from './lib/paged-sectors.mjs'
 import { FAR_WALL_BIN, FAR_WALL_PLANE, FAR_WALL_SIDE, FAR_WALL_SLOTS } from '../page/wall-surface.ts'
@@ -173,13 +177,14 @@ try {
     }
     const inOne = (await draw(away, false)).labels
     const rows = []
-    for (const [name, view] of Object.entries(VIEWS)) {
+    for (const [name, view, told] of [true, false].flatMap((told) => Object.entries(VIEWS).map((v) => [...v, told]))) {
+      m.farWallField(told ? field : field.slice(0, lists).fill(lists * SLOTS_A_BIN, 4))
       const one = await draw(view, false)
       const row4 = row >> 2
       const against = async (without) => {
         await draw(away, true)
         const parts = await draw(view, true, without)
-        const count = { panes: 0, smooth: 0, sky: 0, off: 0, sample: [] }
+        const count = { panes: 0, smooth: 0, sky: 0, off: 0, sample: [], labels: parts.labels }
         for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
           const at = y * row4 + x * 4
           const a = one.cells[at + 3], b = parts.cells[at + 3]
@@ -190,6 +195,7 @@ try {
           else if (((a >>> 16) & 15) > 0 && one.far[at + 2] > 0) count.smooth++
           const dist = one.far[at], gone = Math.abs(dist - parts.far[at])
           const same = a === b && (dist < 0 ? parts.far[at] < 0 : gone < 0.02 + dist * 0.001) && (!pane || Math.abs(one.far[at + 1] - parts.far[at + 1]) < 0.02)
+            && (!met || one.far[at + 2] === parts.far[at + 2])
           if (same) continue
           count.off++
           if (count.sample.length < 4) count.sample.push(`${x},${y} ${a.toString(16)}/${b.toString(16)} ${dist.toFixed(1)}/${parts.far[at].toFixed(1)}`)
@@ -199,12 +205,13 @@ try {
       const all = await against('')
       const without = {}
       for (const pass of ['march-vis-panes', 'march-vis-walls', 'march-vis-again']) without[pass] = (await against(pass)).off
-      rows.push({ name, ...all, without })
+      rows.push({ name: told ? name : `${name}, no far wall told`, told, ...all, without })
     }
     return { rows, errors, labels, inOne }
   }, { BIN: FAR_WALL_BIN, SIDE: FAR_WALL_SIDE, PLANE: FAR_WALL_PLANE, SLOTS_A_BIN: FAR_WALL_SLOTS })
   const by = Object.fromEntries(report.rows.map((r) => [r.name, r]))
-  const total = (pass) => report.rows.reduce((sum, r) => sum + r.without[pass], 0)
+  const told = report.rows.filter((r) => r.told), bare = report.rows.filter((r) => !r.told)
+  const total = (pass, rows = told) => rows.reduce((sum, r) => sum + r.without[pass], 0)
   check(report.errors.length === 0, `no GPU errors ${report.errors.slice(0, 2).join(' | ')}`)
   check(['march-vis-coarse', 'march-vis-flat', 'march-vis-edges', 'march-vis-panes', 'march-vis-walls', 'march-vis-again'].every((l) => report.labels.includes(l))
     && report.inOne.includes('march-vis') && !report.inOne.includes('march-vis-edges'), 'the picture is traced in parts, and in one pass to hold it against')
@@ -214,6 +221,13 @@ try {
   // Any of them left out has to show, or this says nothing of it.
   check(total('march-vis-panes') > 5000 && total('march-vis-walls') > 5000 && total('march-vis-again') > 5,
     `a pass left out shows: panes ${total('march-vis-panes')}, far walls ${total('march-vis-walls')}, rays past the end of one ${total('march-vis-again')} pixels off`)
+  check(told.every((r) => r.labels.includes('march-vis-again')) && bare.every((r) => r.labels.includes('march-vis-walls') && !r.labels.includes('march-vis-again')),
+    'with no far wall told no pass is begun for what lies past one')
+  check(total('march-vis-walls', bare) > 5000, `and which way a wall of cells looks still comes of the walls' own pass (${total('march-vis-walls', bare)} pixels off without it)`)
+  // (A program pays for code it does not run: these may stand in the one-pass program and the walls' own, not in the four that walk.)
+  const asks = readFileSync(new URL('../page/march-trace/vis.ts', import.meta.url), 'utf8').split('fn cs_vis_walls')[0].split('fn storeOpaque')[1]
+  const branches = asks.split(/\n(?= *(?:\} )?else if|(?= *if \())/).filter((b) => b.includes('ringTurn('))
+  check(branches.length > 0 && branches.every((b) => b.includes('!FAR_LATER &&')), `the programs that walk do not have that work in them (${branches.length} places)`)
 } finally {
   await browser.close()
   app.stop()

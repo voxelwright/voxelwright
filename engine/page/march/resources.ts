@@ -500,6 +500,7 @@ export function ensureCoarseVisTextures(st: MarchState, w: number, h: number) {
     st.laterBuf = st.device.createBuffer({ label: 'march-vis-later', size: (LATER_HEAD + st.laterCapPixels * 2) * 4, usage })
     st.againBuf = st.device.createBuffer({ label: 'march-vis-again', size: (LATER_HEAD + 2 * Math.ceil(st.laterCapPixels / 8)) * 4, usage })
     st.visCoarseBind1 = null
+    st.visFlatBind1 = null
     st.visEdgeBind1 = null
     st.visPanesBind1 = null
     st.visAgainBind1 = null
@@ -556,6 +557,7 @@ export function ensureCoarseVisTextures(st: MarchState, w: number, h: number) {
         { binding: 5, resource: st.vis1CoarseView! },
         { binding: 6, resource: { buffer: st.edgeArgsBuf } },
         { binding: 7, resource: { buffer: st.edgeListBuf } },
+        { binding: 11, resource: { buffer: st.laterBuf } },
       ],
     })
   }

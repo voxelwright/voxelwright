@@ -553,9 +553,11 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
       // (Frozen for a costing, a stage keeps what it last wrote: the edge list too, so the edge trace does the same work.)
       const noVis = frozen?.has('vis') ?? false, noFlat = noVis || (frozen?.has('visFlat') ?? false)
       if (!noFlat) encoder.copyBufferToBuffer(st.edgeArgsResetBuf!, 0, st.edgeArgsBuf!, 0, 16)
-      // What the two stages that walk leave is done after each of them (visLater): far walls laid smooth, and rays taken up
+      // What the stages leave is done after the coarse one and after the edges (visLater): far walls laid smooth, and rays taken up
       // again with the whole walk, through a pane or past the end of a far wall. `goes`: how often a ray may still go on past one.
       const wallsPipe = st.farWallsEnabled ? st.visWallsPipeline : null
+      // (Only past the end of a wall or a freeway that is told does a ray go on.)
+      const mostGoes = st.farWallsTold || st.bridgesTold ? FAR_GOES : 0
       const later = wallsPipe !== null || wholePipe !== edgePipe
       const beginLater = (list: GPUBuffer, goes: number) => { if (later) encoder.copyBufferToBuffer(st.laterResetBuf!, goes * LATER_RESET_BYTES, list, 0, LATER_RESET_BYTES) }
       const takeUp = (label: string, list: GPUBuffer, bind: GPUBindGroup) => {
@@ -590,6 +592,7 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
       coarsePass.end()
       if (wallsPipe && !noVis && !frozen?.has('visCoarse')) layFarWalls('march-vis-walls-coarse', st.visWallsBind1![0])
 
+      beginLater(st.laterBuf!, mostGoes)
       if (!noFlat) {
         const flatPass = encoder.beginComputePass({ label: 'march-vis-flat' })
         flatPass.setPipeline(flatPipe)
@@ -600,7 +603,6 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
       }
 
       if (!noVis && !frozen?.has('visEdges')) {
-        beginLater(st.laterBuf!, FAR_GOES)
         const edgePass = encoder.beginComputePass({ label: 'march-vis-edges' })
         edgePass.setPipeline(edgePipe)
         edgePass.setBindGroup(0, activeVisBind0)
@@ -610,7 +612,7 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
         if (wholePipe !== edgePipe) takeUp('march-vis-panes', st.laterBuf!, st.visPanesBind1!)
         if (wallsPipe) {
           layFarWalls('march-vis-walls', st.visWallsBind1![1])
-          for (let goes = FAR_GOES - 1; goes >= 0; goes--) {
+          for (let goes = mostGoes - 1; goes >= 0; goes--) {
             beginLater(st.laterBuf!, goes)
             takeUp('march-vis-again', st.againBuf!, st.visAgainBind1!)
             beginLater(st.againBuf!, 0)

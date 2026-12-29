@@ -1173,10 +1173,15 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       if (st.world.options.surveyedWalls && planes.length <= WALL_WORDS) st.device.queue.writeBuffer(st.roadBuffer, WALL_AT * 4, planes)
     },
     farWallField(planes) {
-      if (st.world.options.surveyedWalls && st.farWallsEnabled && planes.length <= FAR_WALL_WORDS) st.device.queue.writeBuffer(st.roadBuffer, FAR_WALL_AT * 4, planes)
+      if (!st.world.options.surveyedWalls || !st.farWallsEnabled || planes.length > FAR_WALL_WORDS) return
+      // (A field with no plane in it, its bins and nothing after them, is told as none: the passes for far walls are then left out.)
+      st.farWallsTold = planes[2] > 0 && planes[3] < planes.length
+      st.device.queue.writeBuffer(st.roadBuffer, FAR_WALL_AT * 4, st.farWallsTold ? planes : new Float32Array(4))
     },
     bridgeField(data) {
-      if (st.world.options.surveyedWalls && st.farWallsEnabled && data.length <= BRIDGE_WORDS) st.device.queue.writeBuffer(st.roadBuffer, BRIDGE_AT * 4, data)
+      if (!st.world.options.surveyedWalls || !st.farWallsEnabled || data.length > BRIDGE_WORDS) return
+      st.bridgesTold = data[2] > 0
+      st.device.queue.writeBuffer(st.roadBuffer, BRIDGE_AT * 4, data)
     },
     marks(bytes, onFinish) {
       const words = marksGrid(bytes, onFinish, !st.isPhone)

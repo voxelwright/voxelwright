@@ -74,6 +74,9 @@ export class MarchState {
   upperWindowEnabled!: boolean
   layeredAsphaltEnabled!: boolean
   farWallsEnabled!: boolean
+  /** Whether any far wall, and any freeway, is told round the eye now: with neither their passes are left out. */
+  farWallsTold = false
+  bridgesTold = false
   traceDeps!: TraceCodeDeps
   reflDeps!: ReflCodeDeps
   deferNonCritical!: boolean

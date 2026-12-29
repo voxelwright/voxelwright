@@ -828,7 +828,7 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
   hit.left = hit.t < 0.0 && L >= g.levels;
   hit.level = min(L, g.levels - 1u);
   if (hit.t >= 0.0 && !through) {
-    ${veilLeaves && world.options.bricks ? 'hitLeaf = leaf;\n    ' : ''}if (leaf != 0u) { hit.kind = pagedKind(leaf, hit.kind); }
+    ${veilLeaves && world.options.bricks ? 'hitLeaf = leaf; hitLeafAt = vec4i(hit.cell >> vec3u(2u), i32(L));\n    ' : ''}if (leaf != 0u) { hit.kind = pagedKind(leaf, hit.kind); }
     hit.n = faceNormal(faces, rd);
     hit.cell += reachOf(L).cells;
   }

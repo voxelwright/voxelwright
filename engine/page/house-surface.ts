@@ -172,6 +172,8 @@ fn wallPast(rd: vec3f, t: f32, fineCell: vec3i, kind: u32, face: u32) -> WallPas
   let first = ${WALL_AT}u + list / ${WALL_SLOTS}u;
   let count = list % ${WALL_SLOTS}u;
   let planes = ${WALL_AT}u + u32(roadField[${WALL_AT + 3}]);
+  // (Only a house made whole has mouldings in quarters: with none in reach there is no such notch to look for.)
+  if (count == 0u || roadField[planes - 1u] == 0.0) { return res; }
   let anchor = vec2i(i32(g.fog.w), i32(g.fogTint.a)) / i32(ROAD_UNIT);
   let world = (g.eye + rd * t) / ROAD_UNIT;
   let p = vec3f(world.x + f32(anchor.x - corner.x), world.y - g.sea / ROAD_UNIT, world.z + f32(anchor.y - corner.y));
