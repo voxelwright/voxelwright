@@ -228,8 +228,10 @@ survey except for occupied cells inside a tower, outside authored landmarks and 
 Private source records and imagery stay out of the build.
 
 The build also asks whether everything placed by hand at a height of its own still stands (`engine/sf/placed-things.mjs`): the billboards made of cells, the things a player can use and the helicopter pads.
-The place lists them in `games/voxels-world/places/sf/placed-things.mjs`. Add to it whatever else is put in the city at a fixed height. Whoever starts the build names that file with `--placed-things`: it is code that runs, so a selection or a release cannot name one. A build with new buildings stops before it clears its output if the file is missing, broken or lists nothing. An ordinary build does not read it.
-It loads the tiles round each into the full core twice, without the selection and with it, and applies the rule the game applies to that record.
+The place lists them in `games/voxels-world/places/sf/placed-things.mjs`. Add to it whatever else is put in the city at a fixed height. Whoever starts the build names that file with `--placed-things`: it is code that runs, so a selection or a release cannot name one. A build with new buildings stops before it clears its output if the file is missing, broken or lists nothing.
+The pinned release brings its own buildings. For it the same flag asks each thing by itself: it has to stand on something, and no building may fill a quarter of its room. The deploy passes the flag; pass it when you build a new release, before you pin it.
+Move what it names: a thing's height is in `engine/page/eggs-things.ts`, a pad's in `flight/pads.ts`, and `ad-boards/place.mjs --settle` places the billboards again.
+For a selection it loads the tiles round each into the full core twice, without the selection and with it, and applies the rule the game applies to that record.
 It refuses a selection that takes away what one stands on or builds into the room of a board or a thing, and names each. Being near a changed building is no reason. What a private trial's own `--houses` or `--traits` change is in both cities, so it is not judged, and the build says so.
 It says how many it asked, and names those it could not judge: the ones with no survey tile, and the ones that stood on nothing in the survey. The latter are refused if the selection puts something under them.
 Leave that building out, or place the thing again first. The far model's signs and lit windows are measured in the first view, whose far tiles no selection may change.

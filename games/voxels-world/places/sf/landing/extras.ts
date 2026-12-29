@@ -81,7 +81,7 @@ export async function extras(live: LiveView, o: ExtrasOptions): Promise<Extras> 
     calm() {}, darkBoards: (on) => { boards.dark = on }, still: () => true,
     pieces: inner.pieces, smoke, debris, hud: { notice: o.notice, cue: () => ({ text: '', remove() {} }) } as unknown as Hud,
     fov: () => inner.fov, setFov: (deg) => { inner.fov = deg },
-    feet: () => null, ground: (x, z) => core.feet_at(Math.round(x), Math.round(z)), far: farModel,
+    feet: () => null, ground: (x, z) => core.roof_at(Math.round(x), Math.round(z)), far: farModel,
     overrideScale: (scale) => { inner.scaled = scale },
     setPortal: inner.setPortal, hush: o.hush, windowEffect: o.glow,
   })

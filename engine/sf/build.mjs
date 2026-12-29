@@ -50,7 +50,7 @@ import { ownFar } from './far/own.mjs'
 import { tunnelsBin } from './tunnels.mjs'
 import { placeRulesBin, readBuildingTraits, releaseRules, reviewedLots, rulesFile } from './place-rules.mjs'
 import { bindBuildings, buildingRules, checkBuildingTiles, fullCore, shelveInputs, shippedCore, writtenInputs } from './building-release.mjs'
-import { checkPlacedThings, loadPlacedThings, saidOfPlaced } from './placed-things.mjs'
+import { checkPlacedInRelease, checkPlacedThings, loadPlacedThings, saidOfPlaced } from './placed-things.mjs'
 import { readFarDelta } from './far/delta.mjs'
 import { give, openCore, readHouseSection } from './houses.mjs'
 import { said as wiresSaid } from './wires.mjs'
@@ -168,9 +168,9 @@ if (process.env.SF_BUILDINGS) {
   try { selected = (await import('../../services/deploy/buildings.mjs')).optedSelection() } catch (e) { fail(e.message) }
   console.log(`  rebuilt buildings: SF_BUILDINGS gives ${selected}`)
 }
-// What stands in the place at a height of its own, from the module the caller names. An ordinary build does not read it.
+// What stands in the place at a height of its own, from the module the caller names. A build that names none asks nothing.
 let placedThings = null
-if (selected !== null) {
+if (selected !== null || process.argv.includes('--placed-things')) {
   const module = arg('placed-things', null)
   if (!module) fail('new buildings need --placed-things <module>: what the place holds at a height of its own (guide/sf-release.md)')
   try { placedThings = await loadPlacedThings(module) } catch (e) { fail(e.message) }
@@ -489,10 +489,11 @@ const placeRules = Buffer.concat([
   traitsFile ? readBuildingTraits(resolve(traitsFile)) : Buffer.alloc(0),
 ])
 if (housesAt >= 0 || traitsFile) pointer.trial = 1
-if (manifest.houses && housesAt < 0) {
+const housedRules = manifest.houses && housesAt < 0 ? releaseRules(manifest, (path) => readFileSync(join(out, 'sf', dirname(pointer.manifest), path))) : null
+if (housedRules) {
   // The core this page ships takes them, or there is no build.
   const core = openCore(pageCorePath)
-  give(core, releaseRules(manifest, (path) => readFileSync(join(out, 'sf', dirname(pointer.manifest), path))), core.world_rules_load, 'the release and its generated buildings')
+  give(core, housedRules, core.world_rules_load, 'the release and its generated buildings')
   console.log(`  generated buildings: ${manifest.houses.houses} houses for ${manifest.houses.buildings} buildings, ${manifest.houses.bytes} bytes, baked from ${manifest.houses.survey.slice(0, 12)}`)
 }
 const heroesRaw = readFileSync(join(root, 'sf/heroes.json'), 'utf8')
@@ -545,12 +546,15 @@ console.log(`  road marks: ${said(marks)}`)
 const { bytes: kerbs } = await kerbsAside
 // The approach at a shop or a garage depends on the fitted sidewalk.
 // Validate against the exact geometry the build is about to bind.
+const site = { heroes: realm.bay.heroes, landmarks: landmarksPack, tunnels: tunnelsPack, kerbs, bridges, marks }
 if (selected !== null) {
-  const site = { heroes: realm.bay.heroes, landmarks: landmarksPack, tunnels: tunnelsPack, kerbs, bridges, marks }
   await checkBuildingTiles(surveyDir, manifest.levels[0].tiles, rulesPack, offlineCore, site)
   // Compare the two selections on the same street with the same houses and traits.
   const stood = await checkPlacedThings(surveyDir, manifest.levels[0], placeRules, rulesPack, offlineCore, site, placedThings)
   console.log(`  ${saidOfPlaced(stood)}${placeRules.length > baseRules.length ? '; what --houses and --traits change is not judged' : ''}`)
+} else if (housedRules && placedThings) {
+  const { asked, skipped } = await checkPlacedInRelease(surveyDir, manifest.levels[0], housedRules, pageCorePath, site, placedThings)
+  console.log(`  placed things: ${asked} asked, each stands in the release's city${skipped.length ? `; ${skipped.length} have no tile: ${skipped.join(', ')}` : ''}`)
 }
 writeFileSync(join(out, 'bay/kerbs.bin'), kerbs)
 console.log(`  surveyed kerbs: ${kerbsSaid(kerbs)}`)

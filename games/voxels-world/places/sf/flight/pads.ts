@@ -6,7 +6,7 @@ import { helicopter, ROTOR } from './craft.ts'
 // Cell under the mast, y at the sole. Never follow a damaged roof down to the floor below.
 export const HELIPADS = {
   waterfront: { x: 491200, y: 24, z: 655340 }, // Marina Green
-  downtown: { x: 530780, y: 1485, z: 671740 }, // Fremont, between Mission and Market
+  downtown: { x: 530780, y: 1484, z: 671740 }, // Fremont, between Mission and Market
 } as const
 
 type Site = keyof typeof HELIPADS

@@ -265,8 +265,9 @@ test('only SF_BUILDINGS turns a build on, never a file in the repository', (t) =
   const decided = (env, ...more) => { const r = c.run(env, BUILD, ...args, '--fresh-out', ...more); c.refused(r, /Output already exists/); return r.said }
   for (const env of [{}, { SF_BUILDINGS: '' }, { CI: 'true', GITHUB_ACTIONS: 'true' }]) assert.equal(decided(env), '')
   assert.equal(decided({}, '--fast'), '')
-  // An ordinary build reads no module, whatever is named.
-  c.refused(c.run({}, BUILD, ...plain, '--placed-things', join(c.dir, 'gone.mjs'), '--fresh-out'), /Output already exists/)
+  // An ordinary build needs no module, and one it names has to be there.
+  c.refused(c.run({}, BUILD, ...plain, '--fresh-out'), /Output already exists/)
+  c.refused(c.run({}, BUILD, ...plain, '--placed-things', join(c.dir, 'gone.mjs'), '--fresh-out'), /is not a file/)
   assert.ok(decided(c.SF_BUILDINGS).includes(`SF_BUILDINGS gives ${join(folder, 'buildings.json')}`))
   // Anything wrong stops the build before it clears its output. It never falls back to the original city.
   const stops = (why, env = c.SF_BUILDINGS, ...more) => { const r = c.run(env, BUILD, ...args, ...more); c.refused(r, why); assert.doesNotMatch(r.said, said); assert.equal(readFileSync(kept, 'utf8'), 'the build before') }

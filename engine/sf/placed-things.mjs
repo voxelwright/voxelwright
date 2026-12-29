@@ -11,6 +11,9 @@
 // changes there too: that cannot be judged. What stands on nothing before and after is not judged either, and is named,
 // as is a thing with no tile under it.
 //
+// A release may bring the city's buildings itself (#2844). There is then no city without them to compare with, and the
+// build asks each thing by itself (`checkPlacedInRelease`): it stands on something and is not built in.
+//
 // Not asked here: what the far model alone holds (the lit windows of the first view, the logos' and the neon's seats).
 // They are measured in the first view, whose far tiles no selection may change (far/delta.mjs `readFarDelta`).
 import { createHash } from 'node:crypto'
@@ -69,7 +72,7 @@ export function settling(id, [x, , z], [across, tall, along], settle) {
     look(core) {
       const foot = settle(core), clear = []
       for (const [i, j] of spots) for (let y = 0; y < tall; y++) clear.push(!core.world_solid(i, Math.round(foot) + y, j))
-      return { held: spots.map(([i, j]) => core.feet_at(i, j) === foot), clear }
+      return { held: spots.map(([i, j]) => core.roof_at(i, j) === foot), clear }
     },
   }
 }
@@ -98,10 +101,39 @@ export function harmed(before, after) {
   return null
 }
 
+/** How much of a thing's room a building may fill before the thing is inside it: a sign may touch a cornice, or a lamp its panel. */
+const BUILT_IN = 0.25
+
+/** What is wrong with where a thing stands, in words, or null. Not all of its foot has to be held: the ground slopes. */
+export function fallen({ held, clear }) {
+  if (!held.some(Boolean)) return 'stands on nothing'
+  const buried = clear.filter((free) => !free).length
+  return buried > clear.length * BUILT_IN ? `is inside a building (${buried} of ${clear.length} cells)` : null
+}
+
 /** What a build says of `checkPlacedThings`: nothing it could not judge is called sound. */
 export function saidOfPlaced({ asked, skipped, unsupported }) {
   const named = (why, ids) => ids.length ? `; ${ids.length} ${why}: ${ids.join(', ')}` : ''
   return `placed things: ${asked} of ${asked + skipped.length} asked, ${asked - unsupported.length} keep what they stood on${named('have no tile', skipped)}${named('stood on nothing in the survey, not judged', unsupported)}`
+}
+
+const tilesUnder = (level, [x0, z0, x1, z1], round) => {
+  const tile = v => Math.floor(v / level.size), names = []
+  for (let i = tile(x0 - round); i <= tile(Math.ceil(x1) - 1 + round); i++) for (let j = tile(z0 - round); j <= tile(Math.ceil(z1) - 1 + round); j++) if (level.tiles[`${i}_${j}`]) names.push(`${i}_${j}`)
+  return names
+}
+
+/** What each of `things` finds in the city of these place rules, with the tiles round it loaded. */
+async function lookAll(directory, level, rules, wasm, site, things) {
+  const core = openCore(wasm)
+  await prepareSite(core, site)
+  give(core, rules, core.world_rules_load, 'place rules')
+  for (const name of [...new Set(things.flatMap(({ box }) => tilesUnder(level, box, ROUND)))].sort()) {
+    const { path, sha256 } = level.tiles[name], data = readFileSync(join(directory, path))
+    if (createHash('sha256').update(data).digest('hex') !== sha256) throw Error(`changed building source tile ${path}`)
+    give(core, data, core.bay_load, path)
+  }
+  return things.map(t => t.look(core))
 }
 
 /**
@@ -112,28 +144,26 @@ export function saidOfPlaced({ asked, skipped, unsupported }) {
  */
 export async function checkPlacedThings(directory, level, before, after, offline, site, things) {
   if (!things?.length) throw Error('the place does not say what is placed in it')
-  const tile = v => Math.floor(v / level.size)
-  const tiles = ([x0, z0, x1, z1], round) => {
-    const names = []
-    for (let i = tile(x0 - round); i <= tile(Math.ceil(x1) - 1 + round); i++) for (let j = tile(z0 - round); j <= tile(Math.ceil(z1) - 1 + round); j++) if (level.tiles[`${i}_${j}`]) names.push(`${i}_${j}`)
-    return names
-  }
-  const stands = ({ box }) => tiles(box, 0).length > 0, skipped = things.filter(t => !stands(t)).map(({ id }) => id)
+  const stands = ({ box }) => tilesUnder(level, box, 0).length > 0, skipped = things.filter(t => !stands(t)).map(({ id }) => id)
   things = things.filter(stands)
   if (!things.length) return { asked: 0, skipped, unsupported: [] }
-  const wanted = new Set(things.flatMap(({ box }) => tiles(box, ROUND))), seen = []
-  for (const rules of [before, after]) {
-    const core = openCore(offline)
-    await prepareSite(core, site)
-    give(core, rules, core.world_rules_load, 'place rules')
-    for (const name of [...wanted].sort()) {
-      const { path, sha256 } = level.tiles[name], data = readFileSync(join(directory, path))
-      if (createHash('sha256').update(data).digest('hex') !== sha256) throw Error(`changed building source tile ${path}`)
-      give(core, data, core.bay_load, path)
-    }
-    seen.push(things.map(t => t.look(core)))
-  }
+  const seen = []
+  for (const rules of [before, after]) seen.push(await lookAll(directory, level, rules, offline, site, things))
   const wrong = things.flatMap(({ id }, i) => { const why = harmed(seen[0][i], seen[1][i]); return why ? [`${id} ${why}`] : [] })
   if (wrong.length) throw Error(`the selected buildings cannot stand with what is placed in the city:\n  ${wrong.join('\n  ')}\nLeave those buildings out, or place these again first`)
   return { asked: things.length, skipped, unsupported: things.filter((_, i) => !seen[0][i].held.some(Boolean)).map(({ id }) => id) }
+}
+
+/**
+ * Refuses a release whose own buildings leave a placed thing on nothing or stand where it is. `rules` are the place
+ * rules with the release's houses. Returns how many were asked and the ids of those with no tile under them (`skipped`).
+ */
+export async function checkPlacedInRelease(directory, level, rules, wasm, site, things) {
+  if (!things?.length) throw Error('the place does not say what is placed in it')
+  const stands = ({ box }) => tilesUnder(level, box, 0).length > 0, skipped = things.filter(t => !stands(t)).map(({ id }) => id)
+  things = things.filter(stands)
+  const seen = things.length ? await lookAll(directory, level, rules, wasm, site, things) : []
+  const wrong = things.flatMap(({ id }, i) => { const why = fallen(seen[i]); return why ? [`${id} ${why}`] : [] })
+  if (wrong.length) throw Error(`the release's buildings cannot stand with what is placed in the city:\n  ${wrong.join('\n  ')}\nPlace these again (guide/sf-release.md)`)
+  return { asked: things.length, skipped }
 }

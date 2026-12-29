@@ -230,6 +230,7 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
     surface4_at: 2,
     top_at: 2,
     feet_at: 2,
+    roof_at: 2,
     paving_at: 2,
     bay_tunnel_y: 2,
     hero_night: 2,

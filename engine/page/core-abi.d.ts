@@ -406,6 +406,7 @@ export interface CoreBrowserExports {
   ground_at(x: number, z: number): number
   bay_room_floor(x: number, z: number): number
   feet_at(x: number, z: number): number
+  roof_at(x: number, z: number): number
   surface4_at(x: number, z: number): number
   paving_at(x: number, z: number): number
   top_at(x: number, z: number): number

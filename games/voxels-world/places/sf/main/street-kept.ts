@@ -581,7 +581,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
       done: () => world.editCount,
       edits: () => world.done(),
       editsSince: (from) => world.editsSince(from),
-      kind: (x, y, z) => core.world_kind(x, y, z), feet: (x, z) => core.feet_at(x, z), ground: (x, z) => core.ground_at(x, z), top: (x, z) => core.top_at(x, z),
+      kind: (x, y, z) => core.world_kind(x, y, z), feet: (x, z) => core.roof_at(x, z), ground: (x, z) => core.ground_at(x, z), top: (x, z) => core.top_at(x, z),
       pose, began, view, canvas, input: controls, hud: over, day: () => march.day, dull: () => Math.max(march.rain, march.cloud, 0.2 * march.fog), faced: () => farModel.depth, pick: () => march.pick(view()),
       aloft: () => { if (me.on) me.walk(false) }, edit: boardsEdit,
       does: (b) => { if (b.does !== 'explore' || !first || first.engaged) return false; enter(false); return true },
