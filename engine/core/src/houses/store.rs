@@ -491,6 +491,7 @@ struct HouseMeta {
     lamps: Box<[[f32; 4]]>,
     fronts: Box<[[f32; 9]]>,
     actual_reach: [f32; 6],
+    clears: [i16; 4],
     garages: Box<[GarageSill]>,
     glass: u8,
 }
@@ -534,6 +535,7 @@ impl HouseMeta {
             lamps,
             fronts,
             actual_reach: house.reach(),
+            clears: house.clears,
             garages: house.garage_sills.as_slice().into(),
             glass: house.glass,
         }
@@ -1032,6 +1034,33 @@ impl HouseStore {
             }
         }
         self.raw.in_lot(idx, u, w)
+    }
+
+    /// Whether a place outside its lot is in the strip it paves (`House::clears`). The strip is noted of each house once
+    /// built. It is not built for a place that no strip comes to, or where the record alone tells how wide it is: a tile
+    /// that came in built most of the houses of its streets to be told that a yard is a yard (#2844).
+    pub(crate) fn paves(&mut self, id: u32, u: f32, w: f32) -> (bool, Vec<(FittingKey, PlacedFitting)>) {
+        let no = (false, Vec::new());
+        let Some(idx) = self.idx_of(id) else { return no };
+        let Some(rec) = self.raw.record(idx) else { return no };
+        let origin = record::raw_origin(rec);
+        let (a, o) = ((u - origin[0]) * super::Q, (w - origin[1]) * super::Q);
+        let lot = [record::raw_width_q(rec), record::raw_depth_q(rec)].map(f32::from);
+        let within = |[left, front, right, back]: [i16; 4]| {
+            a >= -f32::from(left) && o >= -f32::from(front) && a < lot[0] + f32::from(right) && o < lot[1] + f32::from(back)
+        };
+        if self.raw.uses_general_plan(idx) {
+            let past = self
+                .raw
+                .form_offset(idx)
+                .and_then(|off| super::form::raw_deep_ring0(self.raw.hsv_section(), off, a, o))
+                .map_or_else(|| (-a).max(a - lot[0]).max(0.0).hypot((-o).max(o - lot[1]).max(0.0)), |deep| -deep);
+            return (past <= f32::from(super::general::CLEARS[1]) && !self.raw.in_lot(idx, u, w), Vec::new());
+        }
+        if !within(super::common::MOST_CLEARED) || self.raw.in_lot(idx, u, w) {
+            return no;
+        }
+        self.with_meta(id, |m| m.clears).map_or(no, |(clears, added)| (within(clears), added))
     }
 
     /// Fast pre-check before building for `apron_cap_at`: general-plan buildings (`outline.is_some()`) and interior columns never have an apron cap.

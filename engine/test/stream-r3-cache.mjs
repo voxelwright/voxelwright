@@ -453,6 +453,8 @@ try {
   }
   let brPlain404 = 0, br200 = 0, br304 = 0, brBytes = 0
   await brPage.route('**/br-local-test*', r => r.fulfill({ contentType: 'text/html', body: '<!doctype html><meta charset="utf-8">' }))
+  // (Rules this page server has only plain would be one more sign, before the first tile, of a host with no `.br` at all.)
+  await brPage.route('**/bay/rules*', r => r.fulfill({ status: 404 }))
   await brPage.route('**/bay/tiles/**', r => {
     const pathname = new URL(r.request().url()).pathname
     if (pathname.endsWith('/index.json')) return r.fulfill({ json: brIndex })

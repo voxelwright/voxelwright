@@ -229,7 +229,7 @@ const pointer = { version: 1, release: sha(manifest), manifest: 'manifest.json' 
   try {
     let restored = 0
     const fixtures = { snapshot: () => '{}', restore: () => { restored++ } }
-    const storage = createTileStorage(fixtures, { surveyedBridges: async () => null }, { cookDigest: Promise.resolve(sha(readFileSync(new URL('../page/core.wasm', import.meta.url)))) })
+    const storage = createTileStorage(fixtures, { surveyedBridges: async () => null, rulesName: async () => 'none' }, { cookDigest: Promise.resolve(sha(readFileSync(new URL('../page/core.wasm', import.meta.url)))) })
     const format = await storage.cookFormat(0, true)
     assert.ok(format.startsWith(`bayc${BAYC_VERSION}-`), `cookFormat uses BAYC v${BAYC_VERSION} key: ${format}`)
     const rawHash = sha(rawPack)
@@ -583,7 +583,7 @@ console.log('Eight callers shared one failed request and one retry, retaining on
       const guard = createPackReleaseGuard({ canRelease: () => false, onRelease() {} })
       const { cookTile } = createCookWorker({ owns: true }, { shareCore: w => w }, {
         surveyedBridgesOrWarn: async () => Uint8Array.of(8).buffer, surveyedKerbs: () => kerbs.promise,
-        mainPackReleaseGuard: guard,
+        streamedRules: async () => null, generated: false, mainPackReleaseGuard: guard,
       }, { cooks: 0 })
       const raw = new Uint32Array(16)
       raw[0] = 0x31594142
@@ -604,10 +604,39 @@ console.log('Eight callers shared one failed request and one retry, retaining on
       assert.equal(guard.activeHandoffs, 0)
       assert.equal(source.byteLength, 3)
     }
+
+    // The rules go before the first tile, once, and again when others took their place (a live edit). What they leave of a
+    // tile goes with it only when they were there, so a generated city's fine tiles wait for the kerbs as well (#2844).
+    const kerbs = Promise.withResolvers()
+    const first = Uint8Array.of(5, 5).buffer, shared = new SharedArrayBuffer(2)
+    new Uint8Array(shared).set([6, 6])
+    let rules = first
+    const { cookTile } = createCookWorker({ owns: true }, { shareCore: w => w }, {
+      surveyedBridgesOrWarn: async () => Uint8Array.of(8).buffer, surveyedKerbs: () => kerbs.promise,
+      streamedRules: async () => rules, generated: true,
+      mainPackReleaseGuard: createPackReleaseGuard({ canRelease: () => false, onRelease() {} }),
+    }, { cooks: 0 })
+    const raw = new Uint32Array(16)
+    raw[0] = 0x31594142
+    await Promise.all([0, 1].map(() => cookTile(raw.slice().buffer, false)))
+    assert.deepEqual(sent.splice(0), [['world_rules_load', 5, 5], 'tile', 'tile'], 'a coarse tile takes the rules and waits for no kerbs')
+    assert.equal(first.byteLength, 2, 'the page keeps its own copy of the rules')
+    raw[4] = 10
+    raw[8] = 5
+    const fine = cookTile(raw.slice().buffer, false)
+    await new Promise(r => setTimeout(r, 5))
+    assert.deepEqual(sent, [], 'a fine tile of a generated city waits for the kerbs')
+    kerbs.resolve(Uint8Array.of(3).buffer)
+    await fine
+    assert.deepEqual(sent.splice(0), [['bay_bridges', 8], ['bay_kerbs', 3], 'tile'])
+    rules = shared
+    await cookTile(raw.slice().buffer, false)
+    await cookTile(raw.slice().buffer, false)
+    assert.deepEqual(sent.splice(0), [['world_rules_load', 6, 6], 'tile', 'tile'], 'other rules are sent before the next tile')
   } finally {
     if (saved) globalThis.Worker = saved
     else delete globalThis.Worker
   }
 }
 
-console.log('Fine tiles share one kerb handoff, delayed kerbs leave the first tile unblocked, and the current cooked format survives reload')
+console.log('Fine tiles share one kerb handoff, delayed kerbs leave the first tile unblocked, rules reach the cook worker before its tiles, and the current cooked format survives reload')

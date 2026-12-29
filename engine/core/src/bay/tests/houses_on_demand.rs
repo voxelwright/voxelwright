@@ -1575,6 +1575,30 @@ fn decoded_on_demand_sites_match_full_decode_across_all_styles_and_forms() {
     }
     assert_eq!(landmarks::house_built_count(), 0, "all record queries must build zero houses");
 
+    // What a house paves round its lot is the strip that it clears once built, though most are never built to be asked.
+    let mut paved = 0;
+    for (i, site) in full_decoded.iter().enumerate() {
+        let mut built = houses::make(site);
+        built.origin = site.origin();
+        let id = landmarks::HOUSES + i as u32;
+        let [wide, deep] = [site.width, site.depth].map(|v| f32::from(v) / houses::Q);
+        for k in 0..240 {
+            // Along each side, from inside the lot to past the widest strip.
+            let (along, out) = (0.03 + (k / 4 % 10) as f32 * 0.1, (k / 40) as f32 * 0.62 - 0.4);
+            let (a, o) = match k % 4 {
+                0 => (along * wide, -out),
+                1 => (along * wide, deep + out),
+                2 => (-out, along * deep),
+                _ => (wide + out, along * deep),
+            };
+            let (u, w) = (built.origin[0] + a, built.origin[1] + o);
+            let want = built.clears(u, w) && !built.in_lot(u, w);
+            assert_eq!(landmarks::paves(id, u, w), want, "style {} trade {} form {} at {a}, {o}", site.style, site.trade, site.form.is_some());
+            paved += usize::from(want);
+        }
+    }
+    assert!(paved > 1000, "{paved}");
+
     reset();
     crate::fittings::clear();
 }

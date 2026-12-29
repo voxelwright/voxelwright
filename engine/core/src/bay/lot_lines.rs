@@ -254,12 +254,12 @@ fn keep_return(ring: &mut [[i32; 3]], original: &[[i32; 3]], i: usize, line: &Lo
 /// A sample may be written by several outlines, so restore writes in reverse order.
 #[derive(Default)]
 pub(super) struct LotEdits {
-    eaves: Vec<(usize, i32)>,
-    edges: Vec<(usize, [i32; 3], f32)>,
-    cells: Vec<(u32, i16, u8, u8, u16)>,
+    pub(super) eaves: Vec<(usize, i32)>,
+    pub(super) edges: Vec<(usize, [i32; 3], f32)>,
+    pub(super) cells: Vec<(u32, i16, u8, u8, u16)>,
     // A copied sidewalk over formerly unpaved ground may need lowering to
     // the door. An actual street under a projecting bay keeps its grade.
-    uncovered: Vec<u64>,
+    pub(super) uncovered: Vec<u64>,
     pub(super) bridge_walks: Vec<(u32, u8)>,
     pub(super) survey_bridges: Option<Vec<Skybridge>>,
 }
@@ -304,11 +304,11 @@ impl LotEdits {
 }
 
 impl Pack {
-    fn save_cell(&mut self, i: usize) {
+    pub(super) fn save_cell(&mut self, i: usize) {
         self.lot_edits.cells.push((i as u32, self.top[i], self.class[i], self.tint[i], self.walls.get(i).copied().unwrap_or(0)));
     }
 
-    fn undo_lots(&mut self) {
+    pub(super) fn undo_lots(&mut self) {
         walk_widths::undo(self);
         let edits = std::mem::take(&mut self.lot_edits);
         for (i, top, class, tint, wall) in edits.cells.into_iter().rev() {

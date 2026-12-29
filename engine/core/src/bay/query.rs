@@ -3742,6 +3742,12 @@ pub(super) fn on_house_lot(x: i32, z: i32) -> bool {
     places[..n as usize].iter().flatten().any(|(h, u, w)| h.sort >= landmarks::HOUSES && landmarks::erases_tree(h.sort, *u, *w))
 }
 
+/// Whether a column is of the street that was there before any whole building.
+#[inline]
+pub(super) fn keeps_street(p: &Pack, x: i32, z: i32, class: u8) -> bool {
+    matches!(class & 7, ROAD | PAVEMENT) && !p.cell(x, z).is_some_and(|i| p.lot_edits.uncovered(i))
+}
+
 /// A cleared strip of the old footprint can become pavement. Stop at the existing street,
 /// including surveyed kerbs, road markings and steps on the sidewalk. Clear the old roof
 /// and tree flags even when a coarse sample has street material under the building.
@@ -3750,7 +3756,7 @@ pub(super) fn pave_lot_margin(p: &Pack, x: i32, z: i32, class: u8, places: &[Opt
     if places.is_empty() {
         return class;
     }
-    let street_preserved = matches!(class & 7, ROAD | PAVEMENT) && !p.cell(x, z).is_some_and(|i| p.lot_edits.uncovered(i));
+    let street_preserved = keeps_street(p, x, z, class);
     if street_preserved && class & (BUILT | CANOPY) == 0 {
         return class;
     }

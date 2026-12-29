@@ -2628,10 +2628,16 @@ pub fn house_front(id: u32, k: usize) -> Option<[f32; 9]> {
 
 /// Whether the place is pavement now that a whole building stands on its own lot, and not where the survey had it.
 pub fn paves(id: u32, u: f32, w: f32) -> bool {
-    if id < HOUSES || REGISTRY.with(|r| r.borrow().houses.in_lot(id, u, w)) {
+    if id < HOUSES {
         return false;
     }
-    with_house(id, |h| h.clears(u, w) && !h.in_lot(u, w)).unwrap_or(false)
+    let (paved, unloaded, new_fittings) = REGISTRY.with(|r| {
+        let mut reg = r.borrow_mut();
+        let (paved, added) = reg.houses.paves(id, u, w);
+        (paved, reg.houses.take_unloaded_fittings(), added)
+    });
+    sync_house_fittings(unloaded, new_fittings);
+    paved
 }
 
 /// Tells each face of a whole building's walls: from and to in plan, which way it faces and its heights, all metres in the

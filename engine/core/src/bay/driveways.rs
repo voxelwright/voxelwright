@@ -68,6 +68,10 @@ fn openings_in([x0, z0, x1, z1]: [i32; 4]) -> Vec<Opening> {
 fn surface(p: &Pack, k: &Kerbs, x: i32, z: i32) -> u8 {
     let sdf = p.resolve_kerb_global(k, x, z);
     let class = p.surface_with_kerbs(x, z, sdf).0;
+    // (What a building's paving leaves as it is needs no building asked.)
+    if super::query::keeps_street(p, x, z, class) {
+        return class & 7;
+    }
     let (heroes, n) = super::heroes_at(x, z, 1);
     super::pave_lot_margin(p, x, z, class, &heroes[..n as usize]) & 7
 }

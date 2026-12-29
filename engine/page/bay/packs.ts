@@ -198,6 +198,7 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
     // (The landing's rules end in the few houses its one view can show: sf/landing.mjs.)
     const cut = LOCAL?.bay?.houses, release = await where(), houses = cut ?? release.houses
     generated = !!houses
+    behind = houses ?? null
     if (!houses) return bytes
     const is = async (body: Uint8Array<ArrayBuffer> | null) => { const sum = body?.byteLength === houses.bytes && await digest(body); return sum === null || sum === houses.sha256 }
     if (bytes && await is(housesIn(new Uint8Array(bytes), houses))) return bytes
@@ -215,6 +216,8 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
   }
   /** Whether the cells of this city are made of generated buildings, so that no core may go on without its rules. */
   let generated = false
+  /** The buildings that `ownHouses` put behind the rules. */
+  let behind: { bytes: number; sha256: string } | null = null
   let landmarksPack: Promise<TileBuffer | null> | null = null
   let landmarkStore: LandmarkDemandStore | null = null
   let landmarkBoxesCache: Promise<LandmarkBox[] | null> | null = null
@@ -293,6 +296,18 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
     // newer promise installed by a live edit while the first read was out.
     pending.catch(() => { if (rulesPack === pending) rulesPack = null })
     return pending
+  }
+  /** Names the rules by what is in them, for what is kept that was made with them: '' where they could not be had. */
+  let named: { rules: TileBuffer; name: Promise<string> } | null = null
+  const rulesName = async (): Promise<string> => {
+    const rules = await streamedRules().catch(() => undefined)
+    if (!rules) return rules === null ? 'none' : ''
+    if (named?.rules !== rules) {
+      // (The buildings were checked as they came: 28 MB are not to be read again.)
+      const houses = replaced ? null : behind, own = new Uint8Array(rules, 0, rules.byteLength - (houses?.bytes ?? 0))
+      named = { rules, name: digest(own.slice()).then((sum) => (sum ? sum.slice(0, 12) + (houses?.sha256.slice(0, 12) ?? '') : '')) }
+    }
+    return named.name
   }
   /** Set by the first live reload and never cleared: what was built since may stand on other rules than the last ones. A rebuilt release takes none (`ownRules`). */
   let replaced = false
@@ -427,7 +442,7 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
   return {
     prefetch, heroes, markedSquares, surveyedKerbs, surveyedBridges, surveyedBridgesOrWarn,
     streamedLandmarks, landmarkDemandBoxes, getLandmarkPack,
-    streamedTunnels, streamedRules, setRulesPack, ownRules, mayRequire, buildingRelease, marks, mapData, placesData, releasePlacesData,
+    streamedTunnels, streamedRules, rulesName, setRulesPack, ownRules, mayRequire, buildingRelease, marks, mapData, placesData, releasePlacesData,
     mainPackReleaseGuard, useServerPacks, releaseWorkerPacks, movers,
     get buildingRules() { return required },
     get generated() { return generated },

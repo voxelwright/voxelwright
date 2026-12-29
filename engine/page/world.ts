@@ -24,7 +24,7 @@ import type {
   StressCreakRecord,
   ThrusterPartSpec,
 } from './contraptions.ts'
-import { BAY, bootCoreModule, bootCoreURL, workerBuild, DEVICE, FITTINGS_ON, FURNITURE_ON, levels as bayLevels, lookaheadOf, ON as BAY_ON, recordBreadcrumb, share, TIER, TIER_CODE, TREE_MESH_ON } from './bay.ts'
+import { BAY, bootCoreModule, bootCoreURL, workerBuild, DEVICE, FITTINGS_ON, FURNITURE_ON, generatedCity, levels as bayLevels, lookaheadOf, ON as BAY_ON, recordBreadcrumb, share, TIER, TIER_CODE, TREE_MESH_ON } from './bay.ts'
 import { BrickPages, type EditHooks, type PageHooks, type PagedHealth } from './paged-bricks.ts'
 import type { FloorImage } from './paged-effects.ts'
 import { Level, SLOT, mod } from './world-slots.ts'
@@ -247,7 +247,12 @@ export class World {
   private lastRecycleAt = -Infinity
   private readonly maxEditsBytes: number
   private readonly maxWorkerWasmBytes: number
-  private readonly workerGrowthHeadroomBytes: number
+  /**
+   * How much a maker may grow past what its core began with before another takes its place. More where the buildings are
+   * generated: with those round a view found and built a phone's stand near 90 MB from 42, and with 24 of room they were
+   * replaced 28 times while one view came in, which took it from 8 s to 12 (#2844).
+   */
+  private get workerGrowthHeadroomBytes(): number { return DEVICE !== 'phone' ? 32 << 20 : generatedCity() ? 40 << 20 : 24 << 20 }
   private readonly recycleCooldownMs: number
   private plan = true
   /** Active camera frustum for frustum-first column prioritization, and whether to defer back-hemisphere & coarse levels until `seen.near` (#840). */
@@ -346,7 +351,6 @@ export class World {
     this.options = options
     this.maxEditsBytes = options.maxEditsBytes ?? (DEVICE === 'phone' ? 3 << 20 : Infinity)
     this.maxWorkerWasmBytes = options.maxWorkerWasmBytes ?? (DEVICE === 'phone' ? 24 << 20 : Infinity)
-    this.workerGrowthHeadroomBytes = DEVICE === 'phone' ? 24 << 20 : 32 << 20
     this.recycleCooldownMs = options.recycleCooldownMs ?? (DEVICE === 'phone' ? 10_000 : 20_000)
     this.compactL0Enabled = options.compactL0 ?? (DEVICE === 'phone')
     this.uploadBudgetBytes = DEVICE === 'phone' ? SECTOR_UPLOAD_BUDGET_PHONE_BYTES : SECTOR_UPLOAD_BUDGET_DESKTOP_BYTES

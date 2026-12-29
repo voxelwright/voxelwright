@@ -273,7 +273,9 @@ export const { setFetchTimeout } = requests
 export const { where, water, lists, keepRaceCorridor, releasePointer, offlineTier } = manifest
 export const { levels } = worker
 export const { compileCore, compiledCore, shareCore } = cache
-export const { heroes, marks, mapData, placesData, releasePlacesData, setRulesPack, ownRules, streamedRules } = packs
+export const { heroes, marks, mapData, placesData, releasePlacesData, setRulesPack, ownRules, streamedRules, rulesName } = packs
+/** Whether this city's buildings are generated, which its rules tell as they come: every core then holds them all (28 MB). */
+export const generatedCity = (): boolean => packs.generated
 export const { recordBreadcrumb, isBreadcrumbTile, clearBreadcrumbs } = tileCache
 export const { streetLamps, loadWireSpans, overheadWiresRevision, overheadWires, overheadMasts } = fixtures
 export const { listed, setTileArrived, tile, warm, clearCorridor } = tiles

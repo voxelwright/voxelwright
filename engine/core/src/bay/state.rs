@@ -97,6 +97,8 @@ pub(super) struct BayState {
     pub(super) bridges_loaded: Cell<bool>,
     pub(super) tunnels: RefCell<Tunnels>,
     pub(super) rules: RefCell<PlaceRules>,
+    /// Their name by their bytes (`fit_cache::rules`), 0 where there are none.
+    pub(super) rules_key: Cell<u64>,
     pub(super) forms: RefCell<envelope::Forms>,
     pub(super) sector_cols: RefCell<SectorColCache>,
     pub(super) solid_cache: RefCell<Box<[SolidEntry; 2048]>>,
@@ -130,6 +132,7 @@ impl BayState {
             bridges_loaded: Cell::new(false),
             tunnels: RefCell::new(Tunnels::default()),
             rules: RefCell::new(PlaceRules::default()),
+            rules_key: Cell::new(0),
             forms: RefCell::default(),
             sector_cols: RefCell::new(SectorColCache::default()),
             solid_cache: RefCell::new(Box::new([SolidEntry::EMPTY; 2048])),
@@ -184,6 +187,7 @@ impl BayState {
         self.house_heroes_implicit.set(false);
         self.bump_hero_epoch();
         *self.rules.borrow_mut() = PlaceRules::default();
+        self.rules_key.set(0);
         *self.forms.borrow_mut() = envelope::Forms::default();
         crate::landmarks::clear();
         self.room.borrow_mut().clear();
@@ -258,6 +262,7 @@ pub fn tunnels_count() -> usize {
 pub fn load_rules() -> i32 {
     let bytes = STATE.with(|st| std::mem::take(&mut *st.room.borrow_mut()));
     let base = bytes.as_ptr() as usize;
+    let key = super::fit_cache::rules(&bytes);
     // Sections can follow WRL1 in any order. Validate all raw sections in place without decoding `Site`s or `Form`s.
     let Some((mut parsed, mut rest)) = PlaceRules::decode_wrl1_prefix(&bytes) else {
         return -1;
@@ -531,7 +536,10 @@ pub fn load_rules() -> i32 {
         envelope::refresh_coarse();
     }
     let n = parsed.wall_overrides.len() as i32;
-    STATE.with(|st| state_with_mut(&st.rules, |held| *held = parsed));
+    STATE.with(|st| {
+        st.rules_key.set(key);
+        state_with_mut(&st.rules, |held| *held = parsed);
+    });
     lot_lines::refresh(&changed);
     driveways::refresh(old_drives);
     // Ironwork is laid out against the doors and terraces of a resident tile, so a building that

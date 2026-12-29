@@ -449,7 +449,7 @@ pub fn kerbs() -> i32 {
         [b'S', b'W', b'0', b'1', w @ ..] if w.len() == n_verts && w.iter().all(|&n| n <= 122) => w.to_vec(),
         _ => return -1,
     };
-    let survey = walk_cache::survey(&bytes);
+    let survey = fit_cache::survey(&bytes);
     if n_polys == 0 {
         install_kerbs(Kerbs { survey, openings, ..Kerbs::default() });
         bump_gen();
@@ -1148,7 +1148,7 @@ pub fn cook(strip_wires: bool) -> i32 {
         }
         write_bayc(&pack, out);
         // Keep the base tile unchanged for late surveys and live lot edits.
-        state_with_ref(&st.kerbs, |k| walk_cache::append(&mut pack, k, out));
+        fit_cache::append(&mut pack, out);
         i32::try_from(out.len()).unwrap_or(-1)
     }))
 }
@@ -1207,31 +1207,21 @@ pub fn load() -> i32 {
 /// against the final pavement. Never reuse a fit across a changed outline.
 /// Answers whether any whole building stands on it too.
 pub(super) fn read_placed(bytes: &[u8]) -> Option<(Pack, bool)> {
-    let (mut pack, cache) = read_with_walk(bytes)?;
-    let lots = if pack.is_coarse() { Vec::new() } else { house_lot_lines_for_pack(&pack) };
+    let (mut pack, kept) = read_with_fit(bytes)?;
     STATE.with(|st| {
-        let cleared = {
-            let rules = st.rules.borrow();
-            let cleared = pack.apply_cleared_lots(&rules.cleared_lots);
-            pack.apply_no_shops(&rules);
-            pack.apply_building_traits(&rules.building_traits);
-            cleared
+        pack.apply_place_rules(&st.rules.borrow());
+        let among_houses = if fit_cache::matches(&pack, kept) {
+            fit_cache::restore(&mut pack, kept)?
+        } else {
+            let lots = if pack.is_coarse() { Vec::new() } else { house_lot_lines_for_pack(&pack) };
+            pack.apply_lots(&lots);
+            !lots.is_empty()
         };
-        pack.fit_lots(&lots);
-        {
-            let k = st.kerbs.borrow();
-            if !cleared && !pack.lot_edits.changed_outline() && walk_cache::matches(&k, cache) {
-                walk_cache::restore(&mut pack, cache)?;
-                driveways::place(&mut pack, &k);
-            } else {
-                walk_widths::apply(&mut pack, &k);
-            }
-        }
         let forms = st.forms.borrow();
         if !forms.is_empty() {
             pack.apply_forms(&forms);
         }
-        Some((pack, !lots.is_empty()))
+        Some((pack, among_houses))
     })
 }
 
@@ -1242,7 +1232,14 @@ impl Pack {
         STATE.with(|st| state_with_ref(&st.kerbs, |k| walk_widths::apply(self, k)));
     }
 
-    fn fit_lots(&mut self, lots: &[Vec<crate::houses::record::LotLine>]) {
+    /// What the place's rules say of the survey's own rows, before anything is fitted to them.
+    pub(super) fn apply_place_rules(&mut self, rules: &PlaceRules) {
+        self.apply_cleared_lots(&rules.cleared_lots);
+        self.apply_no_shops(rules);
+        self.apply_building_traits(&rules.building_traits);
+    }
+
+    pub(super) fn fit_lots(&mut self, lots: &[Vec<crate::houses::record::LotLine>]) {
         // A building made whole from rules stands on its true lot, in the place of the outline the survey has of it (#2580),
         // and those beside it on the same line.
         let mut gone = Vec::new();
@@ -1904,18 +1901,18 @@ pub(super) const WIRE_MAX_RADIUS: i32 = 3;
 
 #[cfg(test)]
 pub(super) fn read(b: &[u8]) -> Option<Pack> {
-    read_with_walk(b).map(|(pack, _)| pack)
+    read_with_fit(b).map(|(pack, _)| pack)
 }
 
-fn read_with_walk(b: &[u8]) -> Option<(Pack, &[u8])> {
+fn read_with_fit(b: &[u8]) -> Option<(Pack, &[u8])> {
     if b.len() < 4 {
         return None;
     }
     let magic = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
     match magic {
         MAGIC_BAYC => {
-            let (tile, walk) = walk_cache::split(b)?;
-            Some((read_bayc(tile)?, walk))
+            let (tile, fit) = fit_cache::split(b)?;
+            Some((read_bayc(tile)?, fit))
         }
         MAGIC_BAY1 => Some((read_bay1(b, false)?, &[])),
         _ => None,
@@ -1981,7 +1978,7 @@ pub(super) fn write_bayc(p: &Pack, out: &mut Vec<u8>) {
         stored_lows as u32,
         p.roofs.len() as u32,
         p.roof_boxes.len() as u32,
-        0, // The length of what follows the tile (`walk_cache::EXTENT`).
+        0, // The length of what follows the tile (`fit_cache::EXTENT`).
     ];
     for w in head {
         push_u32(out, w);

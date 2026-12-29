@@ -291,8 +291,12 @@ if (loose) {
     page.setFetchTimeout(PIECE)
     await page.applyPlacePacks({ memory, bay_begin() {}, bay_room: bytes => { size = bytes; return 0 }, world_tunnel_load: () => 0, world_landmark_load: () => 0,
       world_rules_load: () => { given = Buffer.from(new Uint8Array(memory.buffer).slice(0, size)); return takes ? 0 : -1 } })
+    names.push(await page.rulesName())
+    assert.equal(page.generatedCity(), !LOCAL.pinned.trial, 'the page knows whether its city is of generated buildings')
     return { given, asked }
   }
+  /** What each visit named its rules, for the tiles kept with what they leave of them. */
+  const names = []
   /** How long a piece may take, ms. The wait before another try is cut out. */
   const PIECE = 300, timer = globalThis.setTimeout
   globalThis.setTimeout = (run, ms, ...more) => timer(run, ms === 1000 ? 0 : ms, ...more)
@@ -320,6 +324,12 @@ if (loose) {
   assert.deepEqual(await visit(site(() => pack, trial), { local: { pinned: { ...pointer, trial: 1 } } }), { given: trial, asked: 0 })
   assert.deepEqual(await visit(site(() => pack, seen), { local }), { given: seen, asked: 0 })
   await assert.rejects(visit(site(() => pack), { local }), without, 'a landing with the rules of the whole city')
+  // A kept tile holds what these rules and these houses leave of it: the same are one name however they came, and any other is another.
+  const named = names.splice(0), cityName = sha(place).slice(0, 12) + sha(pack).slice(0, 12)
+  assert.deepEqual(named.slice(0, 4), Array(4).fill(cityName))
+  assert.deepEqual(named.slice(4), [sha(trial).slice(0, 12), sha(place).slice(0, 12) + sha(few).slice(0, 12)])
+  await visit(site(() => pack, Uint8Array.of(9, 8)))
+  assert.notEqual(names[0], cityName, 'other rules before the same houses')
   globalThis.setTimeout = timer
 } else {
   delete globalThis.document

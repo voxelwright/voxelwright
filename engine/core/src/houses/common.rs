@@ -1030,6 +1030,9 @@ pub fn dig_level(site: &Site, lowest_floor: i16) -> i16 {
     lowest_floor.min(min_site_q).min(0).clamp(-56, 0)
 }
 
+/// The most that `finish_house` lets one of the row houses pave round its lot, on the left, front, right and back.
+pub(super) const MOST_CLEARED: [i16; 4] = [72, 100, 72, 48];
+
 /// Digs the lot footprint and finalises the [`House`].
 pub fn finish_house(mut b: Builder, site: &Site, plan: &Plan, right: bool, lowest_floor: i16, front_clear: i16, side_clear: i16) -> House {
     let (w, d) = (plan.w, plan.d);

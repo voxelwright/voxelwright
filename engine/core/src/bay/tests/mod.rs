@@ -1,3 +1,4 @@
+mod fit_cache;
 mod lot_ground;
 mod door_trim;
 mod occupied;
