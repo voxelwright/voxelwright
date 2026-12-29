@@ -80,6 +80,5 @@ export const GARAGE_SITES: readonly GarageSite[] = [
   { id: "pacific-auto-works", name: "Pacific Auto Works", street: "Bryant Street", x: 53058.6, z: 68399.7, nx: 0.705, nz: 0.71, widthM: 14 },
   { id: "pro-speed-auto-body", name: "Pro Speed Auto Body", street: "Bryant Street", x: 53067.3, z: 68391, nx: 0.704, nz: 0.71, widthM: 8.2 },
   { id: "smog-queen", name: "Smog Queen", street: "17th Street", x: 53102.1, z: 70084.8, nx: -0.081, nz: -0.997, widthM: 9.7 },
-  { id: "pat-s-garage", name: "Pat's Garage", street: "26th Street", x: 53701.9, z: 71581.9, nx: 0.082, nz: 0.997, widthM: 14 },
   { id: "golden-gate-auto-body", name: "Golden Gate Auto Body", street: "Tennessee Street", x: 53730, z: 70183.8, nx: 0.996, nz: -0.091, widthM: 14 },
 ]
