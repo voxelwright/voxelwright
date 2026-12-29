@@ -141,9 +141,9 @@ test('a room that everything round it was arranged for stays at its pin, through
 })
 
 test('a half floor is found at any height and any angle, and no more of it goes than a stair would take', () => {
-  // The floor is 0.5 to 2.2 m over the shop's and starts 6 m behind the front, over the whole back of the house. A house's
+  // The floor is 0.2 to 2.2 m over the shop's and starts 6 m behind the front, over the whole back of the house. A house's
   // own floors are boards on a plaster ceiling (`floors` in engine/core/src/houses/common.rs).
-  for (const y of [GROUND + 6, GROUND + 16, GROUND + 18, GROUND + 20, GROUND + 22]) for (const boards of [9, 10]) for (const turn of [0, 0.4, 0.75, -0.75]) {
+  for (const y of [GROUND + 3, GROUND + 6, GROUND + 16, GROUND + 18, GROUND + 20, GROUND + 22]) for (const boards of [9, 10]) for (const turn of [0, 0.4, 0.75, -0.75]) {
     const c = city()
     writeWorldEdit(c, { words: Int32Array.of(5, 2, 104, 256, y, y + 1, 260, 396, 9, 104, 256, y + 1, y + 3, 260, 396, boards), box: [104, y, 260, 256, y + 3, 396] })
     const fit = fitWalkInFootprint(place(18, { nx: Math.sin(turn), nz: -Math.cos(turn) }), landOf(c)), slab = () => block(c, 104, 256, 260, 396, y, y + 3).filter(Boolean).length, before = slab()
@@ -155,12 +155,15 @@ test('a half floor is found at any height and any angle, and no more of it goes 
 })
 
 test('a shop finds no room under a half floor in front, and takes none next door instead', () => {
-  const c = city(), half = { words: Int32Array.of(5, 1, 104, 256, GROUND + 18, GROUND + 21, 230, 396, 9), box: [104, GROUND + 18, 230, 256, GROUND + 21, 396] }
-  assert.deepEqual(lotOf(c, fitWalkInFootprint(place(19), landOf(c))), [houseAt(c, 180, 300)])
-  writeWorldEdit(c, half)
-  const beside = fitWalkInFootprint(place(19), landOf(c)), next = block(c, 260, 420, 200, 400)
-  if (beside) open(c, beside)
-  same(block(c, 260, 420, 200, 400), next, 'the building next door')
+  // (A slanted front looks across the party wall a few metres in: its pin is still on the west house.)
+  for (const [x, turn] of [[19, 0], [25, -0.2]]) {
+    const c = city(), pin = place(x, { nx: Math.sin(turn), nz: -Math.cos(turn) })
+    assert.deepEqual(lotOf(c, fitWalkInFootprint(pin, landOf(c))).filter((lot) => lot >= 0), [houseAt(c, 180, 300)])
+    writeWorldEdit(c, { words: Int32Array.of(5, 1, 104, 256, GROUND + 18, GROUND + 21, 230, 396, 9), box: [104, GROUND + 18, 230, 256, GROUND + 21, 396] })
+    const beside = fitWalkInFootprint(pin, landOf(c)), next = block(c, 260, 420, 200, 400)
+    if (beside) open(c, beside)
+    same(block(c, 260, 420, 200, 400), next, `the building next door, at ${x} m`)
+  }
   // Neither does it stand back from the front, where clearing the way in would take the floor over it.
   const d = city(), porch = () => block(d, 104, 256, 204, 216, GROUND + 18, GROUND + 21).filter(Boolean).length
   writeWorldEdit(d, { words: Int32Array.of(5, 1, 104, 256, GROUND + 18, GROUND + 21, 204, 216, 9), box: [104, GROUND + 18, 204, 256, GROUND + 21, 216] })

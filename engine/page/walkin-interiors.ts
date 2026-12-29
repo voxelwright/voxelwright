@@ -307,8 +307,16 @@ function fitFrontage(place: StorePlaceMeta, land: WalkInLand, neighbors: readonl
     })
   const inLot = (x: number, z: number) => boundaries.every(b => (x - place.x) * b.dx + (z - place.z) * b.dz <= b.limit)
   const lotAt = houseLotsNear(land, place.x * M, place.z * M, HOUSE_REACH), ceilingOver = ceilings(land)
-  // The houses the pin is on. No room moves from them into the one next door. (A pin out in the street is on none.)
-  const pinnedTo = new Set([0, 0.6, 1.5, 3, 6].map((inward) => lotAt(Math.round((place.x - nx * inward) * M), Math.round((place.z - nz * inward) * M))).filter((lot) => lot >= 0))
+  // The house the pin is on, or both where it is at their party wall. No room moves from it into the one next door. (A pin
+  // stands up to a few metres before its front. The first house behind it is its own. One out in the street has none.)
+  const pinnedTo = new Set<number>()
+  for (const inward of [0, 0.6, 1.5, 3, 6]) {
+    for (const side of [-0.6, 0, 0.6]) {
+      const lot = lotAt(Math.round((place.x - actualX * inward - actualZ * side) * M), Math.round((place.z - actualZ * inward + actualX * side) * M))
+      if (lot >= 0) pinnedTo.add(lot)
+    }
+    if (pinnedTo.size) break
+  }
   const along = (recess: number, shift: number): WalkInPlacement | 'none' | null => {
     const x = place.x - actualZ * shift, z = place.z + actualX * shift
     const square = measureRoom(place, land, inLot, lotAt, pinnedTo, ceilingOver, x, z, nx, nz, recess, guard)
@@ -404,14 +412,14 @@ function storeyOver(land: WalkInLand, cx: number, floorY: number, cz: number): n
   return dy - SLAB
 }
 /**
- * Whether a floor of the house hangs over a column lower than a room is high, from knee height over the shop's floor up: a
+ * Whether a floor of the house hangs over a column lower than a room is high, with any air at all under it: a
  * slab, or boards on a plaster ceiling. (Steps of a slab's thickness miss none.) Ground raised over a street that falls away
  * is solid to its top and is no such thing. Neither are a stair, which is wood to its underside, and the top of a desk or a
  * shelf, which is thinner. A wall goes through all of that, and it is its slab that is asked for.
  */
 function lowOver(land: WalkInLand, cx: number, cz: number, floorY: number): boolean {
   const at = (dy: number) => { const kind = land.world_kind!(cx, floorY + dy, cz) & 15; return kind === 12 || kind === 15 ? 0 : kind }
-  let air = false
+  let air = !at(1)
   for (let dy = 2; dy < LEAST_UNDER; dy += SLAB) {
     if (!at(dy)) { air = true; continue }
     if (!air) continue
@@ -479,7 +487,7 @@ function measureRoom(place: StorePlaceMeta, land: WalkInLand, inLot: (x: number,
     wallOut = out
     floorYCells = sidewalkFloor(land, sx, sz, g)
     own = lotAt(Math.round((frontX + nx * out) * M), Math.round((frontZ + nz * out) * M))
-    if (own >= 0 && pinnedTo.size && !pinnedTo.has(own)) return null
+    if (pinnedTo.size && !pinnedTo.has(own)) return null
     break
   }
   if (wallOut === null) return null
