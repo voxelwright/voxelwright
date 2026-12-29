@@ -17,14 +17,15 @@
 //
 // What it costs. On the thread: two property writes an encoder, and a pass's begin wrapped (three number writes and
 // one property set and unset on the caller's descriptor, no object made); a `resolveQuerySet` and a
-// `copyBufferToBuffer` on the frame's encoder; one `mapAsync` whose answer is read in its own turn (192 words at
+// `copyBufferToBuffer` on the frame's encoder; one `mapAsync` whose answer is read in its own turn (384 words at
 // most), never waited for. On the GPU: two stamps a pass and Dawn's resolve of them. engine/test/res-governor.mjs
 // times the wrapper on stand-in encoders; guide/engine-page.md has the measured figures.
 
 import { readMappedTimestampBuffer } from '../probe/gpu.ts'
 
-/** Passes a frame may have stamped (the chase has about 41; the rest are counted in `missed`). */
-const PASSES = 96
+/** Allow a full city frame including debris, smoke and the separate UI submit. */
+export const FRAME_COST_PASSES = 192
+const PASSES = FRAME_COST_PASSES
 /** Readback buffers in flight at once: a reading comes back two or three frames late, so four time every frame. */
 const RING = 4
 /** Frames of readings kept for the percentiles, and of the trace (`trace`). */
@@ -187,6 +188,8 @@ export function classifyGpuPassLabel(label: string | undefined): number {
       ) return B_OVERLAYS
       return B_OTHER
     case 100: // 'd'
+      if (label === 'dynamic-sbv-sun-overlay') return B_DYN_SHADOWS
+      if (label.startsWith('dynamic-sbv-') || label.startsWith('debris-shards-')) return B_OVERLAYS
       if (label.startsWith('driving-anamorphic-') || label.startsWith('driving-optics-')) return B_OPTICS
       if (label.startsWith('dynamic-shadows-') || label.startsWith('dyn-shadow')) return B_DYN_SHADOWS
       return B_OTHER
@@ -225,6 +228,8 @@ export function classifyGpuPassLabel(label: string | undefined): number {
       if (label.startsWith('overlay-')) return B_OVERLAYS
       return B_OTHER
     case 112: // 'p'
+      if (label.startsWith('paged-predict-')) return B_BRICK_SURFACE
+      if (label.startsWith('phase6-')) return B_GI
       if (label === 'post-froxel-fog') return B_FROXEL_FOG
       if (label === 'post-shallow-water') return B_WATER
       if (label.startsWith('podium-refl')) return B_HERO_MESH
@@ -242,6 +247,7 @@ export function classifyGpuPassLabel(label: string | undefined): number {
       if (label.startsWith('road-runoff') || label.startsWith('racing-') || label.startsWith('rewind')) return B_OVERLAYS
       return B_OTHER
     case 115: // 's'
+      if (label.startsWith('span-fog') || label.startsWith('street-trees-')) return B_OVERLAYS
       if (label.startsWith('shallow-water-')) return B_WATER
       if (label.startsWith('sky-')) return B_SKY_LUT
       if (label.startsWith('sun-')) return B_SUN
@@ -264,6 +270,7 @@ export function classifyGpuPassLabel(label: string | undefined): number {
       if (label.startsWith('vol-clouds-')) return B_VOL_CLOUDS
       return B_OTHER
     case 119: // 'w'
+      if (label.startsWith('warmup-')) return B_OVERLAYS
       if (label.startsWith('water-')) return B_WATER
       if (label.startsWith('wind-field-')) return B_WIND_FIELD
       if (label.startsWith('world-decals')) return B_MARCH_SHADE
@@ -292,6 +299,15 @@ export interface FrameCostState {
   /** Passes stamped in the last frame read; passes of all frames so far that got no stamp (own stamps, over the cap, begun after the window). */
   readonly passes: number
   readonly missed: number
+  /** Pass counts refer to instrumented windows only. A busy reader skips an entire frame. */
+  readonly misses: { overflow: number; owned: number; immutable: number; outside: number }
+  readonly capacity: number
+  readonly peakPasses: number
+  readonly overflowFrames: number
+  readonly busyFrames: number
+  readonly skippedFrames: number
+  /** Query pairs read back empty, stale, backwards or outside the valid duration range. */
+  readonly invalidStamps: number
   /** Readings whose passes added up to more than their span (they overlapped: not a GPU that draws in order). */
   readonly overlapped: number
 }
@@ -356,7 +372,9 @@ export function createFrameCost(opts: {
   const words = new BigUint64Array(PASSES * 2), u32 = new Uint32Array(words.buffer)
   const ring: Entry[] = []
   let open: Entry | null = null, sent: Entry | null = null
-  let frame = 0, read = 0, missed = 0, overlapped = 0, lastSpan = 0, lastSum = 0, smoothSumMs = 0, lastPasses = 0
+  const misses = { overflow: 0, owned: 0, immutable: 0, outside: 0 }
+  let offered = 0, peakPasses = 0, overflow = false, overflowFrames = 0, busyFrames = 0, skippedFrames = 0, invalidStamps = 0
+  let frame = 0, read = 0, overlapped = 0, lastSpan = 0, lastSum = 0, smoothSumMs = 0, lastPasses = 0
   /** The latest end stamp read, ns (as a double: good to the microsecond for a century): an older start is a stale slot. */
   let latestEnd = 0, staleRun = 0
   const sums = new Float32Array(KEPT)
@@ -389,6 +407,7 @@ export function createFrameCost(opts: {
       passNs[e.buckets[i]] += took
       got++
     }
+    invalidStamps += e.n - got
     latestEnd = newest
     // Every stamp older than the latest end read, eight frames running: it is the mark that is wrong (one wild stamp
     // read far ahead, or the GPU's clock begun again), not the frames. It is let go and the next frame sets it.
@@ -436,7 +455,10 @@ export function createFrameCost(opts: {
   const bare: GPUComputePassDescriptor = {}
   const beginRender = GPUCommandEncoder.prototype.beginRenderPass, beginCompute = GPUCommandEncoder.prototype.beginComputePass
   const lend = (e: Entry, d: { label?: string; timestampWrites?: unknown }): boolean => {
-    if (d.timestampWrites || e.n >= PASSES || !Object.isExtensible(d)) { missed++; return false }
+    offered++
+    if (d.timestampWrites) { misses.owned++; return false }
+    if (!Object.isExtensible(d)) { misses.immutable++; return false }
+    if (e.n >= PASSES) { misses.overflow++; overflow = true; return false }
     const slot = e.n
     stamp.querySet = e.set
     stamp.beginningOfPassWriteIndex = slot * 2
@@ -448,13 +470,13 @@ export function createFrameCost(opts: {
   }
   function stampedRenderPass(this: GPUCommandEncoder, d: GPURenderPassDescriptor): GPURenderPassEncoder {
     const e = open
-    if (!e) { if (on) missed++; return beginRender.call(this, d) }
+    if (!e) { if (on) misses.outside++; return beginRender.call(this, d) }
     if (!lend(e, d)) return beginRender.call(this, d)
     try { return beginRender.call(this, d) } finally { d.timestampWrites = undefined }
   }
   function stampedComputePass(this: GPUCommandEncoder, given?: GPUComputePassDescriptor): GPUComputePassEncoder {
     const e = open
-    if (!e) { if (on) missed++; return beginCompute.call(this, given) }
+    if (!e) { if (on) misses.outside++; return beginCompute.call(this, given) }
     const d = given ?? bare
     if (!lend(e, d)) return beginCompute.call(this, given)
     try { return beginCompute.call(this, d) } finally { d.timestampWrites = undefined }
@@ -482,7 +504,9 @@ export function createFrameCost(opts: {
       frame++
       tSum[frame % TRACE] = -1
       open = null
-      if (!on || skip || destroyed) return false
+      if (!on || destroyed) return false
+      if (skip) { skippedFrames++; return false }
+      offered = 0; overflow = false
       for (let i = 0; i < RING; i++) {
         const e = ring[i]
         if (e.busy) continue
@@ -490,13 +514,18 @@ export function createFrameCost(opts: {
         open = e
         return true
       }
+      busyFrames++
       return false
     },
     resolve(encoder: GPUCommandEncoder, scale: number): void {
       const e = open
       open = null
       sent = null
-      if (!e || e.n === 0) return
+      if (!e) return
+      peakPasses = Math.max(peakPasses, offered)
+      // Never steer on a prefix that omits the end of a busy frame.
+      if (overflow) { overflowFrames++; return }
+      if (e.n === 0) return
       e.scale = scale
       encoder.resolveQuerySet(e.set, 0, e.n * 2, e.resolved, 0)
       encoder.copyBufferToBuffer(e.resolved, 0, e.read, 0, e.n * 16)
@@ -522,7 +551,9 @@ export function createFrameCost(opts: {
       return {
         on, off: offWhy, frames: read, spanMs: r(lastSpan), sumMs: r(lastSum),
         p50: n ? r(kept[n >> 1]) : 0, p95: n ? r(kept[Math.min(n - 1, Math.floor(n * 0.95))]) : 0,
-        overShare: n ? r(over / n) : 0, budgetMs: r(budgetMs), passes: lastPasses, missed, overlapped,
+        overShare: n ? r(over / n) : 0, budgetMs: r(budgetMs), passes: lastPasses, overlapped,
+        missed: misses.overflow + misses.owned + misses.immutable + misses.outside, misses: { ...misses },
+        capacity: PASSES, peakPasses, overflowFrames, busyFrames, skippedFrames, invalidStamps,
       }
     },
     passBreakdown(out: GpuPassBreakdown = createGpuPassBreakdown(true, on ? 'full' : 'none')): GpuPassBreakdown {
