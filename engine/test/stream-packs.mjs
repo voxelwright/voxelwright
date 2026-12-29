@@ -332,15 +332,36 @@ if (loose) {
   assert.notEqual(names[0], cityName, 'other rules before the same houses')
   globalThis.setTimeout = timer
 } else {
+  // A real page and its worker, whose `postMessage` copies as a browser's does.
+  const page = await import('../page/bay.ts?worker-swap-page')
+  page.setRulesPack(rules.slice().buffer)
   delete globalThis.document
-  globalThis.self = new EventTarget()
+  const hand = globalThis.self = new EventTarget(), given = []
   const worker = await import('../page/bay.ts?worker-swap')
-  self.dispatchEvent(new MessageEvent('message', { data: { tiles: {}, heroes: [], squares: null,
-    landmarks: null, tunnels: null, bridges: null, kerbs: null, rules: rules.buffer } }))
-  await worker.prepare(core())
-  await worker.prepare(core())
+  const seat = page.share({ terminate() {}, postMessage(message, transfer) {
+    const data = structuredClone(message, { transfer })
+    if (data.rules) given.push(data.rules)
+    hand.dispatchEvent(new MessageEvent('message', { data }))
+  } })
+  // A core replaced while the first one opened reads the same buffer, and either may be done first.
+  await Promise.all([worker.prepare(core()), worker.prepare(core())])
   assert.deepEqual(loaded, [42, 42])
+  // A generated city's rules are 28 MB, which the core now holds: the worker keeps no copy beside it (#2844).
+  // One that takes the place of the first asks its page, which has the rules of today and not a file by their name.
+  await worker.prepare(core())
+  assert.equal(given.length, 1)
+  assert.equal(given[0].byteLength, 1, 'read by two at once, it is left to be collected')
+  page.setRulesPack(Uint8Array.of(43).buffer)
+  await worker.prepare(core())
+  assert.deepEqual(loaded, [42, 42, 42, 43])
   assert.deepEqual(requests, [])
+  seat.terminate()
+  globalThis.self = new EventTarget()
+  const alone = await import('../page/bay.ts?worker-alone'), own = rules.slice().buffer
+  self.dispatchEvent(new MessageEvent('message', { data: { tiles: {}, heroes: [], squares: null,
+    landmarks: null, tunnels: null, bridges: null, kerbs: null, rules: own } }))
+  await alone.prepare(core())
+  assert.equal(own.byteLength, 0, 'once a core has them, the worker lets its copy of the rules go')
   globalThis.self = new EventTarget()
   const bad = await import('../page/bay.ts?bad-swap')
   self.dispatchEvent(new MessageEvent('message', { data: { tiles: {}, heroes: [], squares: null,

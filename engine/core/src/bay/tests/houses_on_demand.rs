@@ -504,6 +504,40 @@ fn a_column_is_answered_by_its_tile_as_by_the_index() {
     crate::fittings::clear();
 }
 
+/// Whoever walks by a sloping roof meets the cells it is drawn and hit with. Asked for the one cell, the hip of this one
+/// ends 0.004 quarter cells past the middle of row 27 of its sector or before it, by the rounding of the way there (#2844).
+#[test]
+fn a_walked_column_is_the_drawn_one_on_a_sloping_roof() {
+    reset();
+    crate::fittings::clear();
+    let mut site = Site::level([10_030, 10_010], -6118, 128);
+    (site.style, site.seed, site.eave_2dm, site.key) = (8, 5, 103, 7);
+    STATE.with(|s| s.room.borrow_mut().clone_from(&encode_city_rules(&[site])));
+    assert_eq!(load_rules(), 0);
+    let mut drawn = Scratch::new();
+    let (mut solid, mut apart) = (0, 0);
+    for sy in 2..7 {
+        drawn.start(15, sy, 16, 0);
+        make(&mut drawn);
+        STATE.with(|st| state_with_ref(&st.packs, |packs| {
+            let mut layers = Vec::new();
+            for (dx, dz) in (0..64).flat_map(|dz| (0..64).map(move |dx| (dx, dz))) {
+                let (x, z) = (15 * 64 + dx, 16 * 64 + dz);
+                let (c, mut heroes) = (column(packs, x, z, 1), HeroSlab::NONE);
+                for y in sy * 64..sy * 64 + 64 {
+                    let cell = drawn.cells[(dx + 64 * (dz + 64 * (y - sy * 64))) as usize];
+                    assert_eq!(heroes.kind(&c, [x, y, z], &mut layers), cell, "({x}, {y}, {z})");
+                    solid += usize::from(cell != 0);
+                    apart += usize::from(kind_at(&c, x, y, z, 1) != cell);
+                }
+            }
+        }));
+    }
+    assert!(solid > 1000 && apart > 0, "{solid} solid cells, {apart} that one question alone rounds the other way");
+    reset();
+    crate::fittings::clear();
+}
+
 /// The ways of the people on foot ask a column cell by cell, from the knee to the head and from the ground up. A house
 /// answers 64 cells at once for it, the same ones (#2844).
 #[test]

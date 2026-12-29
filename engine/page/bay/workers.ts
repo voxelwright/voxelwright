@@ -61,7 +61,7 @@ export function createWorkers(
         () => { if (!terminated) worker.postMessage({ wasm: null }) },
       )
     }
-    port1.onmessage = async (m: MessageEvent<{ id: number; level: number; key: string; consumer?: string } | { id: number; landmark: number; minStep: number } | { build: string } | { memory: number } | { pong: number } | { packsApplied: true }>) => {
+    port1.onmessage = async (m: MessageEvent<{ id: number; level: number; key: string; consumer?: string } | { id: number; landmark: number; minStep: number } | { id: number; rules: true } | { build: string } | { memory: number } | { pong: number } | { packsApplied: true }>) => {
       entry.owed = false; entry.missed = 0
       if ('packsApplied' in m.data) { resolvePacks(); return }
       if ('build' in m.data) { entry.build = m.data.build; workersChanged(); return }
@@ -73,6 +73,12 @@ export function createWorkers(
           const body = await getLandmarkPack(landmark, minStep)
           port1.postMessage({ id, body } satisfies Said, body ? [body] : [])
         } catch (e) { port1.postMessage({ id, error: String((e as Error).message ?? e) } satisfies Said) }
+        return
+      }
+      if ('rules' in m.data) {
+        const { id } = m.data
+        try { port1.postMessage({ id, body: await streamedRules() } satisfies Said) }
+        catch (e) { port1.postMessage({ id, error: String((e as Error).message ?? e) } satisfies Said) }
         return
       }
       const { id, level, key } = m.data

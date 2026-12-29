@@ -141,14 +141,19 @@ export function createPreparation(
     const core = instance as Core
     opts?.signal?.throwIfAborted()
     opened.push(core)
+    underWay++
     try {
       await prepareRegistered(core, opts)
       return instance as T
     } catch (err) {
       dropped(core)
       throw err
+    } finally {
+      underWay--
     }
   }
+  /** How many cores are being prepared now: two of one worker (a core replaced while it opened) may read the same packs. */
+  let underWay = 0
 
   async function prepareRegistered(core: Core, opts?: PrepareOptions) {
     let prepareTracked = false
@@ -244,7 +249,7 @@ export function createPreparation(
         if (env.owns) {
           prepareApplied = true
         } else {
-          packs.releaseWorkerPacks(lndBytes, workerKerbs, workerBridges, lines, tunBytes, rulBytes)
+          packs.releaseWorkerPacks(lndBytes, workerKerbs, workerBridges, lines, tunBytes, rulBytes, underWay > 1)
         }
       }
       for (const name of SQUARES) await take(core, await untilCancelled(whole(`${BASE}${name}.bay`), opts?.signal))

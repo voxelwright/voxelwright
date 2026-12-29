@@ -2991,7 +2991,8 @@ pub(crate) struct ColumnQuery<'a, 'b> {
 }
 
 /// What the landmarks and houses over one column make of the 64 cells last asked about: a question about a cell of them
-/// costs near as much as one about all (`heroes_column`).
+/// costs near as much as one about all (`heroes_column`). They are the cells the sector there is made of. `kind_at` works
+/// each out from its own middle, and once in many thousand on a sloping roof its rounding falls the other way.
 pub(super) struct HeroSlab {
     y0: i32,
     made: [Kind; 64],

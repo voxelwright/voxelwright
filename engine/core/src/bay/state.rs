@@ -153,7 +153,11 @@ impl BayState {
     #[inline]
     pub(super) fn bump_hero_epoch(&self) {
         let next = self.hero_epoch.get().wrapping_add(1);
-        self.hero_epoch.set(if next == 0 { 1 } else { next });
+        if next == 0 {
+            // A tile kept in the first round would pass for one of the second.
+            self.near_tiles.borrow_mut().clear();
+        }
+        self.hero_epoch.set(next.max(1));
     }
 
     /// Lets every loaded pack and overlay go, returning the world to the procedural town.

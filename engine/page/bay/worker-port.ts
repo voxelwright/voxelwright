@@ -85,6 +85,14 @@ export function createWorkerPort({ HOLD }: StreamContext, opened: Core[], clampW
     return s.body instanceof ArrayBuffer ? s.body : null
   }
 
+  /** The rules the page holds now, in a worker that let its own copy go (packs.ts `releaseWorkerPacks`, #2844). */
+  async function rulesFromPage(): Promise<TileBuffer | null> {
+    const p = await portReady, id = ++asks
+    const s = await new Promise<Said>((r) => { waiting.set(id, r); p.postMessage({ id, rules: true }) })
+    if (s.error) throw new Error(s.error)
+    return s.body ?? null
+  }
+
   function acknowledgePacks() {
     if (!packs.ackPacks) return
     packs.ackPacks = false
@@ -92,7 +100,7 @@ export function createWorkerPort({ HOLD }: StreamContext, opened: Core[], clampW
   }
 
   return {
-    fromPage, landmarkFromPage, portReady, wasmReady, levels, packs, acknowledgePacks,
+    fromPage, landmarkFromPage, rulesFromPage, portReady, wasmReady, levels, packs, acknowledgePacks,
     get initialBuild() { return initialBuild },
     get toldKeep() { return toldKeep },
     setKeep(keep: readonly number[]) { toldKeep = clampWorkerKeep(keep) },

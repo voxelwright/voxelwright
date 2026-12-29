@@ -281,14 +281,17 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
     return checkedRules(bytes, required)
   }
   let rulesPack: Promise<TileBuffer | null> | null = null
+  /** A worker's own copy went once its core had it: another core of this worker asks the page for the rules (`releaseWorkerPacks`). */
+  let rulesLetGo = false
   const streamedRules = () => {
     if (rulesPack) return rulesPack
     const pending = !(env.ON && FRAME === '10n4250') ? Promise.resolve(null)
-      : !env.owns ? portReady.then(() => {
+      : !env.owns ? portReady.then(async () => {
           required = packs.buildingRules
           generated = !!packs.generated
-          if ((required || generated) && !packs.rules) throw new Error('worker missing required building rules')
-          return packs.rules !== undefined ? packs.rules : fetchRules()
+          const rules = rulesLetGo ? await worker.rulesFromPage() : packs.rules
+          if ((required || generated) && !rules) throw new Error('worker missing required building rules')
+          return rules !== undefined ? rules : fetchRules()
         })
         : fetchRules()
     rulesPack = pending
@@ -417,21 +420,24 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
   }
 
   function releaseWorkerPacks(lndBytes: TileBuffer | null, workerKerbs: TileBuffer | null, workerBridges: TileBuffer | null,
-    lines: TileBuffer | null, tunBytes: TileBuffer | null, rulBytes: TileBuffer | null) {
+    lines: TileBuffer | null, tunBytes: TileBuffer | null, rulBytes: TileBuffer | null, alsoRead: boolean) {
     // Workers do not need their structured-cloned 26 MB static pack ArrayBuffers after ingest (#1659):
     // detach and release them immediately (clearing worker caches so any later recore() re-fetches cleanly)
     // and notify the page so the next phone worker can begin its serialized handoff.
+    // (`alsoRead`: another core of this worker is taking in the same buffers, so they go when it is done with them.)
     const dropWorkerBuf = (buf: TileBuffer | null | undefined) => {
-      if (buf instanceof ArrayBuffer) releaseBuffer(buf)
+      if (!alsoRead && buf instanceof ArrayBuffer) releaseBuffer(buf)
     }
     if (lndBytes === packs.landmarks) { packs.landmarks = undefined; landmarksPack = null; dropWorkerBuf(lndBytes) }
     if (workerKerbs === packs.kerbs) { packs.kerbs = undefined; kerbing = null; dropWorkerBuf(workerKerbs) }
     if (workerBridges === packs.bridges) { packs.bridges = undefined; bridging = null; dropWorkerBuf(workerBridges) }
     if (lines === packs.squares) { packs.squares = undefined; squaring = null; dropWorkerBuf(lines) }
     if (tunBytes === packs.tunnels) { packs.tunnels = undefined; tunnelsPack = null; dropWorkerBuf(tunBytes) }
-    // Keep the rules pack for replacement cores. Workers have no shell
-    // digest, and refetching rules.bin would restore the legacy geometry.
-    if (!rulBytes) { packs.rules = undefined; rulesPack = null }
+    // The rules end in a generated city's buildings, 28 MB that the core now holds itself (#2844). A replacement core
+    // asks the page for them again: a worker has no shell digest, and refetching rules.bin would restore the legacy
+    // geometry.
+    packs.rules = undefined; rulesPack = null
+    if (rulBytes) { rulesLetGo = true; dropWorkerBuf(rulBytes) }
     worker.acknowledgePacks()
   }
 

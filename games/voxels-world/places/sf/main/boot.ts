@@ -274,15 +274,20 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
     'acoustics_room_begin', 'acoustics_room_step', 'acoustics_path_begin', 'acoustics_path_step',
     'whole_house_count', 'whole_house_lot_sig', 'houses_near', 'houses_near_ptr',
   ])
+  // A rollback to a core from before `roof_at` (#2844): that city's roofs are its survey's, which `feet_at` stands on.
+  const exported = (k: string): unknown => {
+    const has = inner as unknown as Record<string, unknown>
+    return has[k] ?? (k === 'roof_at' ? has.feet_at : undefined)
+  }
   const core = Object.defineProperties(
     {},
     Object.fromEntries(
-      [...new Set([...Object.keys(inner), ...optionalQueries])].map((k) => {
-        const raw = (inner as unknown as Record<string, unknown>)[k]
+      [...new Set([...Object.keys(inner), ...optionalQueries, 'roof_at'])].map((k) => {
+        const raw = exported(k)
         if (typeof raw !== 'function' && !optionalQueries.has(k)) return [k, { get: () => (inner as unknown as Record<string, unknown>)[k] }]
         let fn = raw as (...a: number[]) => number
         rebindCore.push(() => {
-          fn = (inner as unknown as Record<string, (...a: number[]) => number>)[k]
+          fn = exported(k) as (...a: number[]) => number
         })
         const arity = CORE_ARITY[k]
         const value =

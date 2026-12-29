@@ -81,6 +81,17 @@ ok('live core rollback disables road queries and the next upgrade restores them'
   }
 })
 
+ok('a rollback to a core that knows no roofs stands things on the ground of its own city', () => {
+  const old = { feet_at: (x, z) => x + z }, current = { feet_at: (x, z) => x + z, roof_at: (x, z) => x * z }
+  for (const first of [current, old]) {
+    const { core, swapInner } = createCoreHandle(first), { roof_at } = core
+    swapInner(old)
+    assert.deepEqual([core.roof_at(3, 5), roof_at(3, 5)], [8, 8])
+    swapInner(current)
+    assert.deepEqual([core.roof_at(3, 5), roof_at(3, 5)], [15, 15])
+  }
+})
+
 /** A simulated page at 165 Hz with configurable hardware auto-detect tier. */
 const page = (first = 'high', hwTier = 'high', defaultRate) => {
   const blur = []

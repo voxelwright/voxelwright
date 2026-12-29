@@ -475,6 +475,7 @@ const pinned = JSON.parse(readFileSync(join(root, 'sf', 'pilot', 'current.json')
 if (staged === STAGED && pointer.release !== pinned.release) fail(`${STAGED} names release ${pointer.release}, not the pinned ${pinned.release} (sf/pilot/current.json)`)
 const manifest = JSON.parse(readFileSync(join(out, 'sf', pointer.manifest), 'utf8'))
 if (manifest.buildings || pointer.buildings) fail('build a building release from the original survey and its selection')
+if (selected !== null && manifest.houses) fail(`release ${pointer.release.slice(0, 12)} brings its own buildings: a selection is for a surveyed one`)
 const surveyManifest = pointer.manifest
 // The release's generated buildings (#2844, release.py `--houses`) are an object of its own, which a page and its server put
 // behind these rules. `--houses <records>` stands others in the places of outlines instead, for a trial that never ships:
@@ -492,7 +493,7 @@ if (housesAt >= 0 || traitsFile) pointer.trial = 1
 const housedRules = manifest.houses && housesAt < 0 ? releaseRules(manifest, (path) => readFileSync(join(out, 'sf', dirname(pointer.manifest), path))) : null
 if (housedRules) {
   // The core this page ships takes them, or there is no build.
-  const core = openCore(pageCorePath)
+  const core = openCore(coreWasmBytes)
   give(core, housedRules, core.world_rules_load, 'the release and its generated buildings')
   console.log(`  generated buildings: ${manifest.houses.houses} houses for ${manifest.houses.buildings} buildings, ${manifest.houses.bytes} bytes, baked from ${manifest.houses.survey.slice(0, 12)}`)
 }
@@ -553,7 +554,7 @@ if (selected !== null) {
   const stood = await checkPlacedThings(surveyDir, manifest.levels[0], placeRules, rulesPack, offlineCore, site, placedThings)
   console.log(`  ${saidOfPlaced(stood)}${placeRules.length > baseRules.length ? '; what --houses and --traits change is not judged' : ''}`)
 } else if (housedRules && placedThings) {
-  const { asked, skipped } = await checkPlacedInRelease(surveyDir, manifest.levels[0], housedRules, pageCorePath, site, placedThings)
+  const { asked, skipped } = await checkPlacedInRelease(surveyDir, manifest.levels[0], housedRules, coreWasmBytes, site, placedThings)
   console.log(`  placed things: ${asked} asked, each stands in the release's city${skipped.length ? `; ${skipped.length} have no tile: ${skipped.join(', ')}` : ''}`)
 }
 writeFileSync(join(out, 'bay/kerbs.bin'), kerbs)
