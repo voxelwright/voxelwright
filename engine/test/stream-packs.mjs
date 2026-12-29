@@ -132,6 +132,7 @@ const requests = []
 globalThis.fetch = async url => {
   const file = new URL(url).pathname.split('/').pop()
   if (file.startsWith('rules') && file.endsWith('.bin')) requests.push(file)
+  if (file === 'manifest.json') return new Response(json)
   return file === 'rules.bin' ? new Response(Uint8Array.of(7)) : new Response(null, { status: 404 })
 }
 const loaded = []
@@ -267,6 +268,37 @@ if (loose) {
   }
   offline.objects[0].sha256 = sha('stale')
   assert.throws(download, /building rules/)
+
+  // A release with generated buildings (#2844): its rules end in them, or there is no city. Without them a core would
+  // raise the survey's old buildings under the new far model, and nothing would say so.
+  const pack = Buffer.from('HSE1 a house for every building'), other = Buffer.from('HSE1 a house for other building'), few = Buffer.from('HSE1 three houses')
+  const city = JSON.stringify({ ...manifest, houses: { path: 'houses/city.hse', bytes: pack.length, sha256: sha(pack), whole: true, houses: 9, buildings: 8, survey: sha(json) } })
+  let turn = 0
+  /** What `answer` (a file's bytes by name) loads into a core on a page that has `local`. */
+  const visit = async (answer, local = {}) => {
+    const pointer = { version: 1, release: sha(city), manifest: 'manifest.json' }
+    LOCAL.pinned = { ...pointer, rulesSha256: sha('named') }; LOCAL.bay = undefined
+    Object.assign(LOCAL, local)
+    globalThis.fetch = async url => {
+      const file = new URL(url).pathname.split('/').pop()
+      const body = file === 'manifest.json' ? city : answer(file)
+      return body ? new Response(body) : new Response(null, { status: 404 })
+    }
+    const before = loaded.length
+    await (await import(`../page/bay.ts?city-${turn++}`)).applyPlacePacks(core())
+    return loaded.slice(before)
+  }
+  const place = Uint8Array.of(9, 9), named = bytes => file => file === `rules-${sha('named')}.bin` ? Buffer.concat([place, bytes]) : null
+  const without = /buildings of this city's release/
+  assert.deepEqual(await visit(named(pack)), [9])
+  await assert.rejects(visit(named(other)), without, 'other houses of the same length')
+  await assert.rejects(visit(named(Buffer.alloc(0))), without, 'none at all')
+  await assert.rejects(visit(file => file === 'rules.bin' ? Uint8Array.of(7) : null), without, 'a site that has only the old palette')
+  // A trial holds others on purpose (sf/build.mjs --houses), and the landing the few its view can show (sf/landing.mjs).
+  assert.deepEqual(await visit(named(other), { pinned: { version: 1, release: sha(city), manifest: 'manifest.json', rulesSha256: sha('named'), trial: 1 } }), [9])
+  const cut = { bay: { houses: { bytes: few.length, sha256: sha(few) } } }
+  assert.deepEqual(await visit(named(few), cut), [9])
+  await assert.rejects(visit(named(pack), cut), without)
 } else {
   delete globalThis.document
   globalThis.self = new EventTarget()

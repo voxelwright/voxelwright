@@ -46,9 +46,9 @@ export const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex'
 /** True when `id` is a safe single path segment for a release hash/pin under `releases/<id>/`. */
 export const isSafeReleaseId = (id) => typeof id === 'string' && SAFE_SEGMENT.test(id) && id !== '.' && id !== '..'
 
-/** True when `relPath` is a safe relative file path under `releases/<id>/` (never `..`, `graph/`, or `carry.json`). */
+/** True when `relPath` is a safe relative file path under `releases/<id>/` (never `..`, `graph/`, `houses/`, or `carry.json`). */
 export function isSafeReleasePath(relPath) {
-  if (typeof relPath !== 'string' || !relPath || relPath === 'carry.json' || relPath.startsWith('graph/')) return false
+  if (typeof relPath !== 'string' || !relPath || relPath === 'carry.json' || relPath.startsWith('graph/') || relPath.startsWith('houses/')) return false
   const parts = relPath.split('/')
   return parts.length > 0 && parts.every((part) => isSafeReleaseId(part))
 }

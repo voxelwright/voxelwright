@@ -1,6 +1,6 @@
 import { LOCAL } from '../local.ts'
 import { MAX_MARK_BYTES, releaseBuffer } from '../wasm.ts'
-import { inputsWhole, isBoundFile, type BuildingInputs } from '../building-inputs.ts'
+import { housesIn, inputsWhole, isBoundFile, type BuildingInputs } from '../building-inputs.ts'
 import type { Source } from './manifest.ts'
 import { canShareBuffer, digest, toShared, type Landmark, type StreamContext, type TileBuffer } from './context.ts'
 import { computeLandmarkBoxes, createLandmarkDemandStore, type LandmarkBox, type LandmarkDemandStore } from './landmark-demand.ts'
@@ -185,7 +185,21 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
     }
   }
   /** `theOne` for the rules. What is wrong with others `checkedRules` says. */
-  const ownPalette = (bytes: ArrayBuffer | null) => (required ? theOne(`rules-${required}.bin`, bytes, required).catch(() => bytes) : bytes)
+  const ownPalette = async (bytes: ArrayBuffer | null) => (required ? theOne(`rules-${required}.bin`, bytes, required).catch(() => bytes) : ownHouses(bytes))
+  /**
+   * The rules of a release that holds generated buildings, with those very buildings behind them (#2844), whoever sent
+   * them: this site, a download or a world's host. Without them, or with others, a core would raise the survey's old
+   * buildings under this release's far model. So that is an error, and never a city.
+   */
+  const ownHouses = async (bytes: ArrayBuffer | null): Promise<ArrayBuffer | null> => {
+    if (!env.owns || !(WORLD?.pointer || LOCAL?.release)) return bytes
+    // (The landing holds only the houses its one view can show: sf/landing.mjs.)
+    const houses = LOCAL?.bay?.houses ?? (await where()).houses
+    if (!houses) return bytes
+    const behind = bytes && housesIn(new Uint8Array(bytes), houses), sum = behind && await digest(behind)
+    if (!behind || (sum !== null && sum !== houses.sha256)) throw new Error("the buildings of this city's release did not come with its rules")
+    return bytes
+  }
   let landmarksPack: Promise<TileBuffer | null> | null = null
   let landmarkStore: LandmarkDemandStore | null = null
   let landmarkBoxesCache: Promise<LandmarkBox[] | null> | null = null

@@ -4,13 +4,16 @@
 //   node engine/sf/far/houses.mjs --houses <file.hse|records.json> --release <dir> --out <dir> \
 //     [--step 8] [--workers 2] [--whole-city | --partial] [--brotli [5|11]]
 //
+// Without a mode, the note beside the pack says whether it is the whole city (`city.json`, bay/bake_city.py). A
+// whole-city `far.json` names its pack (`houses`), and `sf/release.py --restock` asks for the same one.
+//
 // `--release` may point to a built SF dist folder (`sf/current.json`), a release folder (`manifest.json`), or a far
 // folder (`far.json`).
 //
 // Modes:
-//   - Partial (default for < 50,000 houses or `--partial`): replaces only the selected lots, preserves untouched tiles
+//   - Partial (default, or `--partial`): replaces only the selected lots, preserves untouched tiles
 //     byte-identically, and bakes every selected building at full `step` detail.
-//   - Whole-city (default for >= 50,000 houses or `--whole-city`): streams tile by tile with bounded memory (< 6 GB)
+//   - Whole-city (a pack noted as whole, or `--whole-city`): streams tile by tile with bounded memory (< 6 GB)
 //     across 1 or 2 deterministic worker processes. Removes every surveyed building face except authored landmarks and
 //     unreplaced tile-drawn landmarks (Coit Tower, Transamerica Pyramid, unreplaced `special` outlines), while keeping
 //     ground, streets, trees, piers, and unclassified non-tree `bid=0` structures. Buildings >= 24 m keep full `step=8`
@@ -34,8 +37,10 @@ import {
   TILE_MARGIN,
   auditWholeCityBid0,
   bakeTallHouse,
+  isCity,
   loadAuthoredLandmarkBoxes,
   mergeHouseFaces2D,
+  packNote,
   parseHousePack,
   processWholeCityTile,
   scanSpecialOutlines,
@@ -50,8 +55,6 @@ const DEFAULT_WASM = resolve(HERE, '../../page/core.wasm')
 const DEFAULT_HEROES = resolve(HERE, '../heroes.json')
 const WORKER_SCRIPT = resolve(HERE, 'houses-worker.mjs')
 
-/** Threshold at which `--whole-city` activates automatically unless `--partial` is specified. */
-const AUTO_WHOLE_CITY_COUNT = 50_000
 /** City-wide building counts for partial-bake whole-city extrapolation. */
 const CITY_TALL = 2_060
 const CITY_ALL = 184_000
@@ -446,7 +449,7 @@ function bakePartial({ hseBytes, releaseDir, far, tiles0, out, step, wasmPath, q
 
 /** Tile-by-tile, bounded-memory whole-city baker across 1 or 2 deterministic worker processes. */
 async function bakeWholeCity({
-  housesPathOnDisk, pack, releaseDir, far, tiles0, out, step, wasmPath, quiet, workers, brotliQuality,
+  housesPathOnDisk, packSha, pack, releaseDir, far, tiles0, out, step, wasmPath, quiet, workers, brotliQuality,
   extraSpecials, heroesJsonPath, onlyTiles = null, tStart,
 }) {
   const outDir = out ? expandHome(out) : null
@@ -661,6 +664,7 @@ async function bakeWholeCity({
   // A full whole-city bake replaces the city's tiles; drop the stale landing cut so the arrival view renders real bands
   // instead of skipping every replaced tile (`exact && !t.listed[C]` in `page/far.ts`) until `landing.mjs` cuts a new one.
   if (listing.landing && changedTiles.length > 0 && !onlySet) delete listing.landing
+  if (!onlySet) listing.houses = packSha
 
   const sortedKeptReasons = Object.fromEntries(Object.entries(keptReasons).sort((a, b) => b[1] - a[1]))
   const leftoverBid0 = auditWholeCityBid0({
@@ -759,7 +763,7 @@ export async function bakeHouseFar({
   onlyTiles = null,
 }) {
   const tStart = performance.now()
-  const { releaseDir, far, tiles0 } = resolveRelease(release)
+  const { releaseDir, manifestPath, far, tiles0 } = resolveRelease(release)
   const resolvedPath = typeof houses === 'string' ? expandHome(houses) : null
 
   // Peek raw HSE1 vs JSON without running `core.world_rules_load` on a 192K whole-city file up front.
@@ -776,8 +780,8 @@ export async function bakeHouseFar({
     if (b.length >= 8 && b.subarray(0, 4).toString('latin1') === 'HSE1') rawHse = b
   }
 
-  const preliminaryCount = rawHse ? rawHse.readUInt32LE(4) : null
-  const isWholeCity = wholeCity !== null ? Boolean(wholeCity) : (preliminaryCount !== null && preliminaryCount >= AUTO_WHOLE_CITY_COUNT)
+  const note = isBinaryHseOnDisk ? packNote(resolvedPath, rawHse) : null
+  const isWholeCity = isCity({ asked: wholeCity, note, count: rawHse?.readUInt32LE(4) ?? 0, manifestPath })
   const clampedWorkers = Math.max(1, Math.min(2, workers ?? (isWholeCity ? 2 : 1)))
 
   if (isWholeCity) {
@@ -786,6 +790,7 @@ export async function bakeHouseFar({
     if (!pack.count) throw new Error('houses file contains 0 records')
     return await bakeWholeCity({
       housesPathOnDisk: isBinaryHseOnDisk ? resolvedPath : null,
+      packSha: sha(hseBytes),
       pack,
       releaseDir,
       far,

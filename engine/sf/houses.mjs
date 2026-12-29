@@ -10,8 +10,8 @@
 // runs from `corner` to `toward`, and the lot lies on its right hand. test/house-lamps.mjs has one written out. The lots are
 // the city's own (DataSF, "Parcels - Active and Retired", public domain).
 //
-// There is no such list in the repository, and no release has a building of this kind: which real building gets which rules is
-// to come from photographs and the city's records of that very building.
+// There is no such list in the repository. The whole city's is baked (bay/bake_city.py) and ships in the release as
+// houses/city.hse (#2844); `--houses` puts others in its place for a trial.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'

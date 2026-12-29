@@ -17,6 +17,7 @@ flowchart LR
   Manifest --> Tiles["tiles/&lt;level&gt;/&lt;x&gt;_&lt;z&gt;.bay<br/>BAY1"]
   Manifest --> Names["names/&lt;square&gt;.json"]
   Manifest --> Graph["graph/&lt;square&gt;.json<br/>street graph"]
+  Manifest --> Houses["houses/city.hse<br/>the generated buildings"]
   Manifest --> Life["life/ and cars/<br/>index.json + objects"]
   Manifest --> Far["far/&lt;band&gt;/&lt;x&gt;_&lt;z&gt;.far<br/>far/landing/&lt;x&gt;_&lt;z&gt;.far<br/>FAR1"]
 ```
@@ -27,6 +28,7 @@ releases/<sha256>/manifest.json              the manifest; its SHA-256 is the re
 releases/<sha256>/tiles/<level>/<x>_<z>.bay  ground, buildings and trees (BAY1)
 releases/<sha256>/names/<square>.json        street names and addresses for one square
 releases/<sha256>/graph/<square>.json        the street graph for one square
+releases/<sha256>/houses/city.hse            every ordinary building of the city, generated (HSE1)
 releases/<sha256>/life/, cars/               street life and vehicles, each with its index.json
 releases/<sha256>/far/<band>/<x>_<z>.far     the far model's faces (FAR1)
 releases/<sha256>/far/landing/<x>_<z>.far    the faces seen from the first view's eye (FAR1)
@@ -63,6 +65,7 @@ The committed pin is what ships. Beside it, `engine/sf/pilot/releases/<sha256>/m
 | `levels` | Three levels of tiles, finest first. |
 | `names` | Square name to object record for `names/<square>.json`. |
 | `graph` | Optional. Square name to object record for `graph/<square>.json` ([street graph](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/streets.md)). |
+| `houses` | Optional. The [generated city](#the-generated-city): an object record with `whole`, `houses`, `buildings` and `survey`. |
 | `life`, `cars` | Optional. Each is `{index, objects}`: a record for `index.json` and a record per object. |
 | `far` | Optional. The far model's listing. |
 
@@ -282,6 +285,24 @@ Verify with `npm --prefix engine run check -- --only building-release,building-d
 Check real routes in the built world before promoting a selection. A successful build proves that each
 tile accepts its plans. It cannot prove the player can climb the stair or reach the front from across the street.
 
+### The generated city
+
+Every ordinary building of the city is generated (#2580, #2844). The release holds them as one object, `houses/city.hse`, and the manifest's `houses` names it:
+
+```json
+{ "path": "houses/city.hse", "bytes": 28336732, "sha256": "<64 hex>", "whole": true, "houses": 189733, "buildings": 183456, "survey": "<release it was baked from>" }
+```
+
+`whole` says that no surveyed building is left standing beside them. A building of several wings is several `houses`.
+
+- **No page asks for that path.** `engine/sf/build.mjs` puts the object behind the place's rules, so `bay/rules-<sha256>.bin` ends in exactly its bytes. A core takes the rules and the buildings in one call, before the first tile.
+- **Everyone checks that end against the manifest** (`housesIn` in `engine/page/building-inputs.ts`): the page, an installed copy, a guest whose rules come from a world's host, the server (`engine/ground.mjs`) and the deploy (`services/deploy/buildings.mjs`). The manifest is named by its own digest, so none of them can end up with old buildings near and new ones far off. A page without them stops with an error.
+- **The landing has a cut.** It holds only the buildings its one view can show (`rulesSeen` in `engine/sf/landing.mjs`), and its page record says which bytes those are.
+- **A trial is marked.** `build.mjs --houses` and `--traits`, and the live tools, put other buildings in on purpose. Their pointer says `trial`, the page then skips the check, and nothing with that mark can be deployed.
+- **The survey stays.** `survey` names the release the city was baked from. Its level-0 tiles are in the new release unchanged, and the next bake [starts from it again](/city-pipeline#generating-every-building-of-the-city).
+
+Saved edits belong to the release as before: a new city keeps them at the same cells, whatever stands there now.
+
 ### Whole buildings
 
 Whole buildings are generated inside and out from a single rule plan (rooms, stairs, shopfront, sides, roof) so what the street shows is what a player walks or crashes into. A `HSE1` section appended to `bay/rules-<sha256>.bin` lists whole-building records (112 bytes each; layout in `engine/core/src/houses/record.rs`, written by `engine/sf/houses.mjs`, tested with `node engine/sf/build.mjs --houses <records>` or `cargo run --release --example house` in `engine/core/`).
@@ -423,7 +444,7 @@ Machines without `~/.village` (CI and fresh clones running `./world`) fetch the 
 
 <Steps>
 <Step title="Stage">
-Run `release.py ROOT OUT` on a finished `full_run.py` output, or `release.py --restock` to replace only street life, vehicles, far tiles, or the landing cut (`--landing`). See the [operator procedure](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/release.md).
+Run `release.py ROOT OUT` on a finished `full_run.py` output, or `release.py --restock` to replace only street life, vehicles, far tiles, the landing cut (`--landing`) or the generated buildings (`--houses`). See the [operator procedure](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/release.md).
 </Step>
 <Step title="Check geometry and spots">
 For testing an external car record without touching staging, pass `--fast --extra-car <record.json>` to `engine/sf/build.mjs` and open with `?streetModel=<id>`.

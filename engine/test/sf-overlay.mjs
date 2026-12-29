@@ -30,7 +30,8 @@ const RULES_PATH = /^bay\/rules(?:-[0-9a-f]{64})?\.bin$/
 // What a build makes from the checkout's sources: one of these served from `dist` may be older than the checkout.
 const CODE = /\.(m?js|ts|wasm|css|html)$/
 
-function loadDistTiles(distDir) {
+/** The release a build stands on: its manifest, and `read` for an object of it by its path there. Undefined where the build names none. */
+function loadDistRelease(distDir) {
   try {
     const pointerPath = join(distDir, 'sf', 'current.json')
     if (!existsSync(pointerPath)) return undefined
@@ -39,7 +40,7 @@ function loadDistTiles(distDir) {
     const manifestPath = join(distDir, 'sf', pointer.manifest)
     if (!existsSync(manifestPath)) return undefined
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
-    return manifest?.levels?.[0]?.tiles
+    return manifest && { manifest, read: (path) => readFileSync(join(dirname(manifestPath), path)) }
   } catch {
     return undefined
   }
@@ -345,12 +346,14 @@ export async function overlay(dist, code, opts = {}) {
       }
     }
   }
-  const distTiles = loadDistTiles(distDir)
+  const distRelease = loadDistRelease(distDir)
   // Lazily load SF rules packers only when live rules/reload is requested so frozen snapshots without `engine/sf/` still load cleanly.
   const rulesTools = (housesPath || traitsPath || liveReloadOn)
     ? { ...(await import('../sf/houses.mjs')), ...(await import('../sf/place-rules.mjs')) }
     : null
-  const wrl1Base = rulesTools ? rulesTools.placeRulesBin(distTiles) : null
+  const wrl1Base = rulesTools ? rulesTools.placeRulesBin(distRelease?.manifest.levels?.[0]?.tiles) : null
+  // Without other houses, the ones the release holds stay where they are (#2844).
+  const ownRules = rulesTools && distRelease ? rulesTools.releaseRules(distRelease.manifest, distRelease.read) : wrl1Base
   let rulesCache = null
   const statKey = (p) => {
     if (!p) return 'none'
@@ -367,7 +370,7 @@ export async function overlay(dist, code, opts = {}) {
       if (rulesCache?.ordered && houses === housesPath && !ordered) {
         throw new Error('missing HSU1 on re-bake, switch house files to remove the order')
       }
-      const bytes = Buffer.concat([wrl1Base, section, traits && rulesTools.readBuildingTraits(traits)].filter(Boolean))
+      const bytes = Buffer.concat([...(section ? [wrl1Base, section] : [ownRules]), traits && rulesTools.readBuildingTraits(traits)].filter(Boolean))
       rulesCache = { key, bytes, ordered, houses: section?.readUInt32LE(4) ?? 0, ms: Math.round(performance.now() - t0) }
       return rulesCache
     } catch (err) {
@@ -474,7 +477,9 @@ export async function overlay(dist, code, opts = {}) {
   /** Where the last page served got each of its parts. */
   let index = null
   const sfIndex = () => {
-    const built = readFileSync(indexHtml, 'utf8')
+    // Other rules than the release's are a trial, and the page is told so: it refuses them otherwise (page/bay/packs.ts).
+    const trial = (html) => (housesPath || traitsPath ? html.replace('"pinned":{', '"pinned":{"trial":1,') : html)
+    const built = trial(readFileSync(indexHtml, 'utf8'))
     const manifest = checkoutPlace()
     if (!assembly) {
       index = { template: 'dist', realm: 'dist', loader: 'dist', placeManifest: built.includes('id="place-manifest"') || !manifest ? 'dist' : 'code' }

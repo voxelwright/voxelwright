@@ -59,6 +59,35 @@ const stuff = materials()
 const byte = (linear) => Math.max(0, Math.min(255, Math.round(255 * Math.max(0, linear) ** (1 / 2.2))))
 export const sha = (bytes) => createHash('sha256').update(bytes).digest('hex')
 
+/**
+ * What `bay/bake_city.py` wrote beside a house pack (`city.json` beside `city.hse`): `whole` where the pack holds every
+ * building of the `survey` release, and its digest. Null where nothing of the kind is there.
+ */
+export function packNote(file, bytes) {
+  const at = file?.replace(/\.[^./]+$/, '.json')
+  if (!at || at === file || !existsSync(at)) return null
+  const note = JSON.parse(readFileSync(at, 'utf8'))
+  if (typeof note?.sha256 !== 'string') return null
+  if (note.sha256 !== sha(bytes)) throw new Error(`${at} tells of another pack than ${file}: bake the city again`)
+  return note
+}
+
+/**
+ * Whether a bake is of the whole city, as asked or as the pack's note says (#2844). The old faces and tiles come from
+ * the survey, so a release that has generated buildings already is no base for one, nor is another survey than the
+ * pack was made from.
+ */
+export function isCity({ asked, note, count, manifestPath }) {
+  const body = manifestPath ? readFileSync(manifestPath) : null
+  const has = body && JSON.parse(body).houses
+  if (has) throw new Error(`${manifestPath} has generated buildings already: bake from the survey it was made of, release ${has.survey}`)
+  if (asked === null && !note && count >= 50_000) throw new Error(`${count} houses, and nothing says whether they are the whole city: pass --whole-city or --partial`)
+  const whole = asked ?? note?.whole ?? false
+  if (whole && note && !note.whole) throw new Error('the pack holds a part of the city: --whole-city would clear the rest')
+  if (whole && note && body && sha(body) !== note.survey) throw new Error(`the pack was made from survey ${note.survey}, not from ${manifestPath}`)
+  return whole
+}
+
 export function kindRgb(kind) {
   const mat = kind & 15
   const c = landmarkPaint(kind)

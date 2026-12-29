@@ -48,11 +48,11 @@ import { bridgesBin, said as bridgesSaid } from './bridges.mjs'
 import { landmarksBin } from './landmarks.mjs'
 import { ownFar } from './far/own.mjs'
 import { tunnelsBin } from './tunnels.mjs'
-import { placeRulesBin, readBuildingTraits, reviewedLots, rulesFile } from './place-rules.mjs'
+import { placeRulesBin, readBuildingTraits, releaseRules, reviewedLots, rulesFile } from './place-rules.mjs'
 import { bindBuildings, buildingRules, checkBuildingTiles, fullCore, shelveInputs, shippedCore, writtenInputs } from './building-release.mjs'
 import { checkPlacedThings, loadPlacedThings, saidOfPlaced } from './placed-things.mjs'
 import { readFarDelta } from './far/delta.mjs'
-import { readHouseSection } from './houses.mjs'
+import { give, openCore, readHouseSection } from './houses.mjs'
 import { said as wiresSaid } from './wires.mjs'
 import { buildPlaces } from './places.mjs'
 import { releaseCredits } from '../page/release-credits.ts'
@@ -476,17 +476,24 @@ if (staged === STAGED && pointer.release !== pinned.release) fail(`${STAGED} nam
 const manifest = JSON.parse(readFileSync(join(out, 'sf', pointer.manifest), 'utf8'))
 if (manifest.buildings || pointer.buildings) fail('build a building release from the original survey and its selection')
 const surveyManifest = pointer.manifest
-// `--houses <records>` stands buildings made whole from rules (#2580) in the places of outlines, for a trial: they ride behind
-// the rules, so every core of a page and its server has the same.
+// The release's generated buildings (#2844, release.py `--houses`) ride behind the rules, so every core of a page and its
+// server has the same. `--houses <records>` stands others in the places of outlines instead, for a trial that never ships.
 // `--traits <json-or-bin>` appends optional `ARC1` per-building compositional facade overrides (#2580); omitted emits zero bytes.
 const housesAt = process.argv.indexOf('--houses')
 const traitsFile = arg('traits', null)
 const baseRules = placeRulesBin(manifest.levels[0].tiles)
 const placeRules = Buffer.concat([
-  baseRules,
-  housesAt < 0 ? Buffer.alloc(0) : readHouseSection(process.argv[housesAt + 1], pageCorePath, baseRules),
+  housesAt < 0 ? releaseRules(manifest, (path) => readFileSync(join(out, 'sf', dirname(pointer.manifest), path)))
+    : Buffer.concat([baseRules, readHouseSection(process.argv[housesAt + 1], pageCorePath, baseRules)]),
   traitsFile ? readBuildingTraits(resolve(traitsFile)) : Buffer.alloc(0),
 ])
+if (housesAt >= 0 || traitsFile) pointer.trial = 1
+if (manifest.houses && housesAt < 0) {
+  // The core this page ships takes them, or there is no build.
+  const core = openCore(pageCorePath)
+  give(core, placeRules, core.world_rules_load, 'the release and its generated buildings')
+  console.log(`  generated buildings: ${manifest.houses.houses} houses for ${manifest.houses.buildings} buildings, ${manifest.houses.bytes} bytes, baked from ${manifest.houses.survey.slice(0, 12)}`)
+}
 const heroesRaw = readFileSync(join(root, 'sf/heroes.json'), 'utf8')
 const landmarksPack = landmarksBin()
 const tunnelsPack = tunnelsBin()
@@ -708,7 +715,7 @@ const loader = loaderPage({ root, name: realm.name, release: pointer.release, pu
 // Keep <head> fetch preloads minimal and low-priority so the loader's first picture (fetchPriority="high" in <body>)
 // always arrives within 1 s of first paint without being queued behind 25+ chunk/binary preloads.
 realm.core = createHash('sha256').update(coreWasmBytes).digest('hex')
-realm.pinned = { version: pointer.version, release: pointer.release, manifest: pointer.manifest, rulesSha256: pointer.rulesSha256, buildings: pointer.buildings }
+realm.pinned = { version: pointer.version, release: pointer.release, manifest: pointer.manifest, rulesSha256: pointer.rulesSha256, buildings: pointer.buildings, trial: pointer.trial }
 const preloads = [
   `<link rel="preload" href="${coreAssetHref}" as="fetch" crossorigin fetchpriority="low">`,
   `<link rel="preload" href="${pointer.manifest}.br" as="fetch" crossorigin fetchpriority="low">`,

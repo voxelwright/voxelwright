@@ -738,8 +738,7 @@ def find_far_sites(
 
 
 def build(dist, least=TALL, near=None):
-    pin, live = json.loads(hc.PIN.read_bytes()), json.loads((dist / "sf/current.json").read_bytes())
-    bs.need(pin["release"] == live.get("release"), "not the pinned release")
+    pin = json.loads(hc.survey_pin(dist).read_bytes())
     manifest = dist / "sf" / pin["manifest"]
     man = json.loads(bs.read_pinned(manifest, pin["release"]))
     [tiles] = [v["tiles"] for v in man["levels"] if v["level"] == 0]

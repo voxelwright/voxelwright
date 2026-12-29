@@ -84,6 +84,21 @@ $PY engine/sf/release.py --restock --landing LANDING_DIR --base DIGEST - OUT
 
 Restock `--far` first, then cut the first view (`landing.mjs`) from that release and restock `--landing` with `--base` set to it, because a cut holds faces of the tiles it was made from.
 
+### A generated city
+
+A new bake of [every building](../../guide/city-pipeline.md#generating-every-building-of-the-city) goes in as one step, because the pack, the far tiles and the coarse tiles must show the same city:
+
+```sh
+$PY engine/sf/release.py --restock --houses city.hse --far city-far/far.json --coarse city-coarse --base DIGEST - OUT
+node engine/sf/far/landing.mjs OUT/releases/NEW --out city-landing
+$PY engine/sf/release.py --restock --landing city-landing --base NEW - OUT
+```
+
+- `--houses` reads the note beside the pack and refuses a part of a city, a changed file, or a pack made from another survey than the base stands on. The object and its digest go into the manifest as `houses` ([format](../../guide/sf-release.md#the-generated-city)), and the credits of the photographs behind the designs go with it.
+- `--far` and `--coarse` take only listings that name this very pack. That holds for every later restock too: a far tile packed from the survey would put old buildings back, so change the survey release, bake the city again and restock all three.
+- The old landing cut is dropped with the tiles it was cut from, until `--landing` brings the new one.
+- `DIGEST` is the survey for the first city. For the next one it is the pinned release, so newer cars and street life stay.
+
 To restock the cars with mesh or 5-tier sculpted VLOD1 cars, `engine/sf/ship-cars.mjs` does the whole of this section and the next for them: it starts from the pinned release's cars folder (running `node services/deploy/data.mjs fetch` automatically if the pinned release is not yet staged locally and `deploy/data.json` names it; pass `--no-fetch` to fail instead), drops the retired voxel cars (its `RETIRED` list, the one place they are named), imports each reviewed `--add` 5-tier sculpted VLOD1 package (`<id>_base.vlod` + `<id>_hi.glb`, plus optional `<id>_understructure.glb` and fitted core JSON, from `--sculpted-dir DIR` or `--garage DIR`) or HSK1 pack from `--garage DIR`, restocks, updates Valet (`valet-fleet.mjs`) and photographs newly added or missing mesh/sculpted cars on the podium (`valet-podium.mjs`, unless `--skip-portraits` / `--no-valet`), and with `--pin` verifies `node engine/test/valet-portraits.mjs`, pins, writes the opening's road again, builds and bundles. One car is one command:
 
 ```sh

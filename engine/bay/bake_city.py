@@ -9,9 +9,13 @@ sheds, halls. Only an authored landmark keeps its ground. It refuses to write a 
     $PY engine/bay/bake_city.py --dist <built sf> --sites <that folder> --out city.hse \\
         [--priors learned.json] [--study photo-study.json] [--reads reads.json] [--near x,z,cells]
 
+Beside `city.hse` comes its note `city.json`: whether it is the whole city, of which survey release, and its digest.
+The far and coarse bakes and `sf/release.py --restock --houses` go by it.
+
 The open records of every building (use, year, storeys, streets) are joined once and kept beside the sites (records.json).
 """
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -37,14 +41,14 @@ KEPT = ("id", "bounds", "saturated", "special", "neighbourhood", "corner", "parc
 WORKERS = 2
 
 
-def records_of(folder, release):
+def records_of(folder, pin, release):
     """What the open records say of every building with a key of its own, joined once for a release."""
     at = folder / "records.json"
     if at.exists():
         got = json.loads(at.read_bytes())
         if got["release"] == release:
             return got["buildings"]
-    raw, ground = hc.read_tiles(ct.DEFAULT_RELEASE, hc.PIN)
+    raw, ground = hc.read_tiles(ct.DEFAULT_RELEASE, pin)
     parcels, _, segments, osm, _ = hc.read_records(ct.DEFAULT_INPUTS)
     rows, _, _ = ct.join_city_outlines(raw, parcels, segments, ct.load_neighbourhoods(ct.DEFAULT_NHOODS), ground, shops=hc.read_shops(hc.PLACES), osm=osm)
     rows = [{k: o[k] for k in KEPT} for o in rows]
@@ -198,6 +202,10 @@ def left_over(sites, authored, keys):
     return [s for s in sites if s["id"] not in authored and s["id"] not in made and tower_sites.polygon(s["verts"]).area >= bf.LEAST]
 
 
+def told_of(data, keys, survey, whole):
+    return dict(version=1, whole=whole, survey=survey, sha256=hashlib.sha256(data).hexdigest(), houses=len(keys), buildings=len(set(keys)))
+
+
 # The game's own reader, which takes a file whole or refuses it.
 READ = "import {readHouses} from '../sf/houses.mjs'; readHouses(process.argv[1])"
 
@@ -215,10 +223,12 @@ def main():
     out, began = hc.outside_git(args.out), time.monotonic()
     say = lambda *a: print(f"{time.monotonic() - began:6.0f} s", *a, flush=True)
     read = lambda at: json.loads(at.expanduser().read_text()) if at else {}
+    dist = args.dist.expanduser()
+    pin = hc.survey_pin(dist)
     sites = json.loads((args.sites / "sites.json").read_bytes())
     release, every = sites["release"], sites["rows"]
     authored = json.loads(subprocess.run(["node", Path(__file__).with_name("landmark_lots.mjs"), args.sites / "sites.json"], check=True, capture_output=True, text=True).stdout)
-    records = {b["id"]: b for b in records_of(args.sites, release)}
+    records = {b["id"]: b for b in records_of(args.sites, pin, release)}
     say(len(every), "buildings,", len(records), "with records,", len(authored), "under landmarks")
 
     near = [float(v) for v in args.near.split(",")] if args.near else None
@@ -230,8 +240,7 @@ def main():
     count = Counter(s["id"] for s in every)
     twice = {k for k, n in count.items() if n > 1}
 
-    dist = args.dist.expanduser()
-    rows, ground, _ = bh.read_tile_outlines(dist / "sf", hc.PIN, target_bounds=[s["bounds"] for s in chosen] if near else None, expected_release=release)
+    rows, ground, _ = bh.read_tile_outlines(dist / "sf", pin, target_bounds=[s["bounds"] for s in chosen] if near else None, expected_release=release)
     plain = [s for s in chosen if is_plain(s, records.get(s["id"]), seen, twice)]
     say(len(chosen), "to build,", len(plain), "of them plain lots at first sight")
     told, why = lots(plain, records, rows, ground, release, bt.load_priors_model(args.priors) if args.priors else None)
@@ -264,7 +273,7 @@ def main():
     raw.write_bytes(data)
     subprocess.run(["node", "--input-type=module", "-e", READ, str(raw)], check=True, cwd=Path(__file__).parent)
     raw.replace(out)
-    out.with_suffix(".json").write_text(json.dumps(keys))
+    out.with_suffix(".json").write_text(json.dumps(told_of(data, keys, release, whole=near is None)))
     say(len(keys), "houses for", len(set(keys)), "buildings,", len(data) >> 10, "KB. Forms by style:", dict(looks.most_common()))
 
 

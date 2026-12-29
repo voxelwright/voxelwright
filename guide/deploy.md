@@ -122,7 +122,7 @@ To go back before step 7, roll the Worker back: the earlier version reads the po
   - writes `/robots.txt`, a dark `/404.html` in the realm's `#10141a`, `_headers` (below), and `_redirects`, which serves the game at a friend's link ([deploy README](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/README.md#friends-links-and-the-master));
   - keeps `.br` copies only under `releases/` and `bay/`, where the Worker sends them;
   - drops the plain copy of a `.bay`, `.far`, `.bin` or `.pack` file under those folders when its `.br` copy exists;
-  - leaves out the release's street graphs (`releases/<pin>/graph/`), which no page code reads.
+  - leaves out the release's street graphs (`releases/<pin>/graph/`) and its generated buildings (`releases/<pin>/houses/`), which no page code asks for by that path. The buildings reach the page at the end of `bay/rules-<sha256>.bin`, and the assembly checks them there against the [release's manifest](/sf-release#the-generated-city).
 
 [world-launch.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/deploy/world-launch.mjs) adds the inline browser check. A supported browser preloads the engine and loader assets in the document head; if a transient module fetch error (`TypeError`) hits while online, it automatically reloads once (guarded via `sessionStorage` for 30 s) before showing the retry fallback card. Visitors in a recognized social app browser or a browser without WebGPU get instructions and a copyable link. The fallback and metadata are part of the static HTML.
 

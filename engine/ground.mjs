@@ -14,8 +14,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { landmarksBin } from './sf/landmarks.mjs'
 import { tunnelsBin } from './sf/tunnels.mjs'
 import { createHash } from 'node:crypto'
-import { placeRulesBin, rulesFile } from './sf/place-rules.mjs'
-import { BUILDING_INPUTS, boundFiles, checkBuildings } from './page/building-inputs.ts'
+import { releaseRules, rulesFile } from './sf/place-rules.mjs'
+import { BUILDING_INPUTS, boundFiles, checkBuildings, housesIn } from './page/building-inputs.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 /** Where an address's objects are kept once checked: one folder a host. */
@@ -119,16 +119,22 @@ export async function ground(where, { cache = CACHE, arrive = null, core = null 
   const heroes = heroesKept ?? readFileSync(join(here, 'sf', 'heroes.json'))
   const landmarks = landmarksKept ?? Buffer.from(landmarksBin())
   const tunnels = tunnelsKept ?? Buffer.from(tunnelsBin())
+  const object = async (path) => { const answer = await read(new URL(path, new URL(said.manifest ?? '', pointer))); return answer.ok ? Buffer.from(await answer.arrayBuffer()) : null }
+  const inventory = await object(''), index = inventory && JSON.parse(inventory.toString('utf8'))
   // A staged release may have no built rules. Use the same fine-tile
   // digests as the static build, reading only under this pinned release.
   const fallbackRules = async () => {
-    const response = await read(new URL(said.manifest ?? '', pointer))
-    const index = response.ok ? await response.json() : null
-    return Buffer.from(placeRulesBin(index?.levels?.[0]?.tiles))
+    const pack = index?.houses && await object(index.houses.path)
+    return releaseRules(index ?? {}, () => pack)
   }
   const rules = rulesKept ?? await fallbackRules()
   if (said.rulesSha256 && createHash('sha256').update(rules).digest('hex') !== said.rulesSha256) {
     throw Error(`place rules do not match release ${release}`)
+  }
+  // Its generated buildings (#2844) are the ones its pages see, or a world would be walked in another city.
+  if (index?.houses && !said.trial) {
+    const behind = housesIn(rules, index.houses)
+    if (!behind || createHash('sha256').update(behind).digest('hex') !== index.houses.sha256) throw Error(`the rules of release ${release} are without its generated buildings`)
   }
   // A pointer that says nothing of buildings is of an ordinary release, or does not agree with its manifest.
   if (!bound) await rebuilt({ said, release, pointer, read })

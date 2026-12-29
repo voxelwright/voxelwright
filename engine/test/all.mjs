@@ -389,6 +389,9 @@ let checks = [
   ['far-ground', 'node', ['test/far-ground.mjs'], false],
   ['far-houses', 'node', ['test/far-houses.mjs'], false],
   ['far-coarse', 'node', ['test/far-coarse.mjs'], false],
+  // The whole generated city in a release: one house pack, near, far, in a server and on the landing (#2844).
+  ['city-release', 'node', ['test/city-release.mjs'], false],
+  ['release-restock', 'python3', ['-c', "import sys, unittest; sys.path.insert(0, 'bay'); unittest.main(None, argv=['', 'test_panel_gate.PanelPromotion'])"], false, here, { noCore: true }],
   ['far-trees', 'node', ['test/far-trees.mjs'], false],
   ['far-ground-own', 'node', ['test/far-ground-own.mjs'], false],
   ['shop-glass', 'node', ['test/shop-glass.mjs'], false, here, { noCore: true }],
