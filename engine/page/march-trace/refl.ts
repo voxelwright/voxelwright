@@ -738,7 +738,7 @@ fn encodeHalfGbuf(fpx: vec2u, v0: vec4u, v1: vec4f) -> HalfGbufEncoded {
     let ci = (kind >> 8u) & 255u;
     var n = surfaceNormal(v0.w, v1.z);
     if (dot(n, n) < 0.5) { n = -rd; }
-    if (abs(n.y) < 0.5) {
+    if (!refinedWall(v0.w, v1.z) && abs(n.y) < 0.5) {
       let kerbLip = stuff == 7u && v1.z <= -5.0;
       if (stuff == 1u || stuff == 3u || stuff == 4u || stuff == 6u || kerbLip) {
         n = vec3f(0.0, 1.0, 0.0);

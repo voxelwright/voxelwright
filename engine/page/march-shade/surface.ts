@@ -66,7 +66,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   // Analytic bridge deck paint/barriers (#2839) override kind in Pass 1: use paintKind's exact palette
   // colour instead of the underlying voxel cell's AttrPool albedo or directional brick mip.
   let bridgeDeck = ${world.options.surveyedWalls ? 'refinedRoad(v0Center.w, roadMeta) && stuff == 7u && (paintKind & 0xff1fu) != 0x0607u && (v0Center.w & GROUND_BIT) == 0u' : 'false'};
-  let bridgeWall = ${world.options.surveyedWalls ? 'onWall && wallPlain(roadMeta) && stuff == 7u' : 'false'};
+  let bridgeWall = ${world.options.surveyedWalls ? 'onWall && (wallPlain(roadMeta) || wallDown(roadMeta)) && stuff == 7u' : 'false'};
   var pagedSurf = PagedSurface(vec3f(0.0), m.rough, m.metallic, m.glow, stuff, false, false, false);
   var panePaint = 0u;
   if ((hit.kind & 64u) == 0u && !seawallWater && !bridgeDeck && !bridgeWall) {
@@ -125,7 +125,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
     albedo = select(select(m.colour, looks.palette[tint].rgb, tint != 0u), select(pagedSurf.albedo, albedo, dirMipUsed), pagedSurf.valid);
   } else if (HAS_ROAD && stuff == 7u && !bridgeDeck && n.y > 0.5 && (paintKind & 0xb0u) == 0u && !FAST_SHADE && refinedRoad(v0Center.w, roadMeta)) {
     albedo = groundPour(paintBase(paintKind), ro, rd, hit.t);
-  } else if (bridgeDeck) {
+  } else if (bridgeDeck || bridgeWall) {
     albedo = paintBase(paintKind);
   } else if (pagedSurf.valid) {
     let richBase = select(pagedSurf.albedo, albedo, dirMipUsed);
@@ -237,7 +237,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
   bwEmit = bw.emit;
   // The Broadway Tunnel's sign legend is sheeting; its own glow (bw.emit) is only the night floor under the lobe.
   if (stuff == 12u && bwSmooth && bwEmit > 0.0) { retro = 1.0; }
-  if (HAS_ROAD && (paintKind & 0xff1fu) == 0x0607u && !bw.skipMarks && n.y > -0.1 &&
+  if (HAS_ROAD && !onWall && (paintKind & 0xff1fu) == 0x0607u && !bw.skipMarks && n.y > -0.1 &&
       (refinedRoad(v0Center.w, roadMeta) || roadMeta <= -5.0 || kerbFace || (roadMeta == 0.0 && tread && hit.level <= 1u))) {
     let walk = sidewalkLook(albedo, ro, rd, hit.t, n, roadMeta, FAST_SHADE);
     albedo = walk.colour;
@@ -476,7 +476,7 @@ fn surfaceOf(ro: vec3f, rd: vec3f, hit: Hit, p: vec3f, v0Center: vec4u, roadMeta
     let seen = select(0.0, bitcast<f32>(brickPacked.y), brickPacked.x != 0u);
     let streak = f32((brickPacked.x >> 20u) & 15u) / 15.0 * seen * mix(0.82, 1.0, qc.y);
     let damp = f32((brickPacked.x >> 24u) & 15u) / 15.0 * seen;
-    let kerb = kerbFace || (stuff == 7u && roadMeta <= -5.0);
+    let kerb = kerbFace || (!onWall && stuff == 7u && roadMeta <= -5.0);
     let height = select(wallHeightFromDamp(damp, qc.y), 0.0, kerb);
     var runoff = 0.0;
     if (max(streak, damp) > 0.0) {

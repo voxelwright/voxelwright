@@ -20,12 +20,16 @@ pub const BRIDGE_REACH: i32 = 5120;
 pub const BRIDGE_BIN: i32 = 160;
 /// Grid side in bins (64 x 16 m = 1024 m across).
 pub const BRIDGE_SIDE: usize = 64;
+/// Header floats at the start of one packed bridge field.
+pub const BRIDGE_HEAD: usize = 8;
 /// Floats per packed bridge segment record.
 pub const BRIDGE_SEG: usize = 16;
-/// Bin list stride (at most 63 segments per 16 m bin).
+/// Floats per packed bridge pier record (#2842).
+pub const BRIDGE_PIER: usize = 8;
+/// Bin list stride (at most 63 segments + piers per 16 m bin).
 pub const BRIDGE_SLOTS: usize = 64;
-/// Maximum float words in one packed bridge deck field (128 KiB).
-pub const BRIDGE_CAPACITY: usize = 32768;
+/// Maximum float words in one packed bridge deck & pier field (192 KiB).
+pub const BRIDGE_CAPACITY: usize = 49152;
 const MAX_SPANS: usize = (1 << 16) - 1;
 const MAX_VERTS_PER_SPAN: usize = 4096;
 const MAX_TOTAL_VERTS: usize = 500_000;
@@ -965,12 +969,12 @@ impl Bridges {
         self.eval_point(x as f32 + 0.5, z as f32 + 0.5, 1).deck_for_layer(layer_hint)
     }
 
-    /// Pack all bridge segments within `BRIDGE_REACH` (512 m) of `(x, z)` into a flat `f32` storage buffer
+    /// Pack all bridge segments and piers within `BRIDGE_REACH` (512 m) of `(x, z)` into a flat `f32` storage buffer
     /// with a `BRIDGE_SIDE x BRIDGE_SIDE` coarse spatial grid (2 words/bin: list descriptor + packed Y bounds)
-    /// so the GPU visibility pass draws straight lane lines, edge lines, and Jersey barriers at any bearing (#2839).
+    /// so the GPU visibility pass draws straight lane lines, barriers, wing soffits, and piers at any bearing (#2839, #2842).
     pub fn pack_field(&self, x: i32, z: i32, out: &mut Vec<f32>) {
         out.clear();
-        if self.bw <= 0 || self.bh <= 0 || self.spans.is_empty() {
+        if self.bw <= 0 || self.bh <= 0 || (self.spans.is_empty() && self.piers.is_empty()) {
             out.resize(4, 0.0);
             return;
         }
@@ -988,6 +992,7 @@ impl Bridges {
             return;
         }
         let mut s_ids = Vec::new();
+        let mut p_ids = Vec::new();
         for bz in bz0..=bz1 {
             let row = ((bz - self.bz0) * self.bw) as usize;
             for bx in bx0..=bx1 {
@@ -997,16 +1002,23 @@ impl Bridges {
                 if slo < shi {
                     s_ids.extend_from_slice(&self.seg_ids[slo..shi]);
                 }
+                let plo = self.pier_offsets[idx] as usize;
+                let phi = self.pier_offsets[idx + 1] as usize;
+                if plo < phi {
+                    p_ids.extend_from_slice(&self.pier_ids[plo..phi]);
+                }
             }
         }
-        if s_ids.is_empty() {
+        if s_ids.is_empty() && p_ids.is_empty() {
             out.resize(4, 0.0);
             return;
         }
         s_ids.sort_unstable();
         s_ids.dedup();
+        p_ids.sort_unstable();
+        p_ids.dedup();
 
-        const HEAD: usize = 4;
+        const HEAD: usize = BRIDGE_HEAD;
         const CELLS: usize = BRIDGE_SIDE * BRIDGE_SIDE;
         const GRID_WORDS: usize = CELLS * 2;
         let max_bin = (BRIDGE_SLOTS - 1) as u16;
@@ -1015,11 +1027,15 @@ impl Bridges {
         let mut max_ys = vec![i32::MIN; CELLS];
         let mut pairs: Vec<(u16, u16)> = Vec::new();
         let mut kept: Vec<[f32; BRIDGE_SEG]> = Vec::new();
+        let mut kept_piers: Vec<[f32; BRIDGE_PIER]> = Vec::new();
         let mut words = HEAD + GRID_WORDS;
         let fcx = cx as f32;
         let fcz = cz as f32;
         let fspan = span_w as f32;
         let inv_bin = 1.0 / (BRIDGE_BIN as f32);
+        // Reserve room for piers so dense viaduct interchanges never starve pier records.
+        let pier_reserve = p_ids.len().min(600) * (BRIDGE_PIER + 4);
+        let seg_cap = BRIDGE_CAPACITY.saturating_sub(pier_reserve);
 
         let ext_code = |ext: f32| -> u32 {
             if ext > 1.0 { 2 } else if ext > 0.01 { 1 } else { 0 }
@@ -1072,7 +1088,7 @@ impl Bridges {
             if uses == 0 {
                 continue;
             }
-            if words + uses + BRIDGE_SEG > BRIDGE_CAPACITY || kept.len() >= u16::MAX as usize {
+            if words + uses + BRIDGE_SEG > seg_cap || kept.len() >= u16::MAX as usize {
                 break;
             }
             let ya = e.y4_a * 0.25 + 1.0;
@@ -1120,16 +1136,92 @@ impl Bridges {
             words += BRIDGE_SEG;
         }
 
-        if kept.is_empty() {
+        // Pack piers strictly after segments so every bin list holds all segment IDs (< seg_count) before pier IDs (>= seg_count).
+        let seg_count = kept.len();
+        for pid in p_ids {
+            let p = self.piers[pid as usize];
+            let px = p.x as f32 - fcx;
+            let pz = p.z as f32 - fcz;
+            let reach = f32::from(p.rad).max(f32::from(p.cap_l.max(p.cap_r))) + 16.0;
+            let min_x = px - reach;
+            let max_x = px + reach;
+            let min_z = pz - reach;
+            let max_z = pz + reach;
+            if max_x < 0.0 || min_x >= fspan || max_z < 0.0 || min_z >= fspan {
+                continue;
+            }
+            let gx0 = (min_x * inv_bin).floor().max(0.0) as usize;
+            let gx1 = (max_x * inv_bin).floor().min((BRIDGE_SIDE - 1) as f32) as usize;
+            let gz0 = (min_z * inv_bin).floor().max(0.0) as usize;
+            let gz1 = (max_z * inv_bin).floor().min((BRIDGE_SIDE - 1) as f32) as usize;
+            let mut uses = 0usize;
+            for gz in gz0..=gz1 {
+                let row = gz * BRIDGE_SIDE;
+                for gx in gx0..=gx1 {
+                    if counts[row + gx] < max_bin {
+                        uses += 1;
+                    }
+                }
+            }
+            if uses == 0 {
+                continue;
+            }
+            if words + uses + BRIDGE_PIER > BRIDGE_CAPACITY || seg_count + kept_piers.len() >= u16::MAX as usize {
+                break;
+            }
+            let pier_min_y = i32::from(p.y_bot) - 2;
+            let pier_max_y = i32::from(p.y_top) + 2;
+            let id = (seg_count + kept_piers.len()) as u16;
+            for gz in gz0..=gz1 {
+                let row = gz * BRIDGE_SIDE;
+                for gx in gx0..=gx1 {
+                    let k = row + gx;
+                    if counts[k] < max_bin {
+                        counts[k] += 1;
+                        if pier_min_y < min_ys[k] {
+                            min_ys[k] = pier_min_y;
+                        }
+                        if pier_max_y > max_ys[k] {
+                            max_ys[k] = pier_max_y;
+                        }
+                        pairs.push((k as u16, id));
+                        words += 1;
+                    }
+                }
+            }
+            let rnx = f32::from(p.nx);
+            let rnz = f32::from(p.nz);
+            let nlen = (rnx * rnx + rnz * rnz).sqrt();
+            let (cnx, cnz) = if nlen > 1e-4 { (rnx / nlen, rnz / nlen) } else { (1.0, 0.0) };
+            let cap_lr = (u32::from(p.cap_l) | (u32::from(p.cap_r) << 8)) as f32;
+            kept_piers.push([
+                px,
+                pz,
+                f32::from(p.y_top),
+                f32::from(p.y_bot),
+                f32::from(p.rad),
+                cnx,
+                cnz,
+                cap_lr,
+            ]);
+            words += BRIDGE_PIER;
+        }
+
+        if kept.is_empty() && kept_piers.is_empty() {
             out.resize(4, 0.0);
             return;
         }
-        let first_seg = words - kept.len() * BRIDGE_SEG;
+        let first_seg = words - kept.len() * BRIDGE_SEG - kept_piers.len() * BRIDGE_PIER;
+        let first_pier = first_seg + kept.len() * BRIDGE_SEG;
         out.resize(words, 0.0);
         out[0] = fcx;
         out[1] = fcz;
         out[2] = BRIDGE_SIDE as f32;
         out[3] = first_seg as f32;
+        out[4] = first_pier as f32;
+        out[5] = kept.len() as f32;
+        out[6] = kept_piers.len() as f32;
+        out[7] = 0.0;
 
         let mut offsets = vec![0u32; CELLS];
         let mut at = HEAD + GRID_WORDS;
@@ -1153,6 +1245,10 @@ impl Bridges {
         for rec in &kept {
             out[sw..sw + BRIDGE_SEG].copy_from_slice(rec);
             sw += BRIDGE_SEG;
+        }
+        for rec in &kept_piers {
+            out[sw..sw + BRIDGE_PIER].copy_from_slice(rec);
+            sw += BRIDGE_PIER;
         }
     }
 }
@@ -2407,28 +2503,48 @@ mod tests {
                 (f_lo, 14, &[(1000, 1000, 560, 62, 58, VFLAG_LEFT_OPEN), (1500, 1288, 600, 62, 58, 0)]),
                 (f_hi, 16, &[(1000, 1000, 960, 70, 70, 0), (1500, 1288, 960, 70, 70, VFLAG_RAMP_IN)]),
             ],
-            &[],
+            &[(1250, 1144, 125, 20, 10, -64, 110, 38, 42)],
         );
         let br = Bridges::parse(&bin).unwrap();
         br.pack_field(1250, 1144, &mut out);
-        assert!(out.len() <= BRIDGE_CAPACITY && out.len() > 4 + BRIDGE_SIDE * BRIDGE_SIDE * 2);
+        assert!(out.len() <= BRIDGE_CAPACITY && out.len() > BRIDGE_HEAD + BRIDGE_SIDE * BRIDGE_SIDE * 2);
         assert_eq!(out[2], BRIDGE_SIDE as f32);
         let cx = out[0];
         let cz = out[1];
         let first_seg = out[3] as usize;
-        assert_eq!((out.len() - first_seg) / BRIDGE_SEG, 2, "both stacked segments packed");
+        let first_pier = out[4] as usize;
+        let seg_n = out[5] as usize;
+        let pier_n = out[6] as usize;
+        assert_eq!(seg_n, 2, "both stacked segments packed");
+        assert_eq!(pier_n, 1, "pier packed after segments");
+        assert_eq!(first_pier - first_seg, 2 * BRIDGE_SEG);
+        assert_eq!(out.len() - first_pier, BRIDGE_PIER);
 
-        // Midpoint bin must list both segments and span both heights.
+        // Midpoint bin must list both segments first, then the pier, and span pier foot through upper barrier.
         let gx = ((1250.0 - cx) / BRIDGE_BIN as f32).floor() as usize;
         let gz = ((1144.0 - cz) / BRIDGE_BIN as f32).floor() as usize;
         let bin_idx = gz * BRIDGE_SIDE + gx;
-        let list = out[4 + bin_idx * 2] as usize;
+        let list = out[BRIDGE_HEAD + bin_idx * 2] as usize;
         let count = list % BRIDGE_SLOTS;
-        assert_eq!(count, 2, "midpoint bin lists both stacked decks");
-        let yr = out[4 + bin_idx * 2 + 1] as u32;
+        let list_at = list / BRIDGE_SLOTS;
+        assert_eq!(count, 3, "midpoint bin lists both stacked decks plus pier");
+        assert!((out[list_at] as usize) < seg_n && (out[list_at + 1] as usize) < seg_n, "segments precede piers");
+        assert_eq!(out[list_at + 2] as usize, seg_n, "pier id follows segments");
+        let yr = out[BRIDGE_HEAD + bin_idx * 2 + 1] as u32;
         let lo_y = ((yr & 4095) as i32 - 512) * 2;
         let hi_y = ((yr >> 12) as i32 - 512) * 2;
-        assert!(lo_y <= 141 - 14 && hi_y >= 241 + 9, "bin Y range [{lo_y}, {hi_y}] covers lower soffit through upper barrier");
+        assert!(lo_y <= 20 && hi_y >= 241 + 9, "bin Y range [{lo_y}, {hi_y}] covers pier foot through upper barrier");
+
+        // Verify packed pier record round-trip.
+        assert!((out[first_pier] - (1250.0 - cx)).abs() < 1e-3);
+        assert!((out[first_pier + 1] - (1144.0 - cz)).abs() < 1e-3);
+        assert_eq!(out[first_pier + 2], 125.0);
+        assert_eq!(out[first_pier + 3], 20.0);
+        assert_eq!(out[first_pier + 4], 10.0);
+        let nlen = (out[first_pier + 5].powi(2) + out[first_pier + 6].powi(2)).sqrt();
+        assert!((nlen - 1.0).abs() < 1e-4, "cap direction normalized");
+        let cap_lr = out[first_pier + 7] as u32;
+        assert_eq!((cap_lr & 255, (cap_lr >> 8) & 255), (38, 42));
 
         // Verify exact 24-bit packed flags round-trip for both records.
         let p0 = out[first_seg + 15] as u32;
@@ -2444,5 +2560,10 @@ mod tests {
         assert_eq!((p1 >> 9) & 7, 4, "4 lanes");
         assert_eq!((p1 >> 15) & 7, u32::from(VFLAG_RAMP_IN), "vf_b");
         assert_eq!((p1 >> 18) & 63, 16, "thick 16");
+
+        // Pier-only bridges still pack cleanly.
+        let pier_only = Bridges::parse(&make_test_bin(&[], &[(1250, 1144, 125, 20, 10, 0, 127, 30, 30)])).unwrap();
+        pier_only.pack_field(1250, 1144, &mut out);
+        assert_eq!((out[5] as usize, out[6] as usize), (0, 1));
     }
 }
