@@ -1,7 +1,7 @@
 // A sector can leave while its maker's snapshot is waiting for upload.
 // A write can pass independent debris, but never a read of its pre-image.
 import type { Edit } from './edits.ts'
-import type { Floor, ReactionRequest } from './paged-effects.ts'
+import { rubbleFloorOf, type Floor, type ReactionRequest } from './paged-effects.ts'
 import type { Command, Drop, Seed, Write } from './paged-runtime.ts'
 import { columnKey } from './world-types.ts'
 
@@ -32,11 +32,16 @@ export function surveyBounds(box: Box, request?: ReactionRequest): Box {
     x1 = Math.max(x1, x + size); z1 = Math.max(z1, z + size)
   }
   if (request.impact) {
-    const { at, radius, region, rubble } = request.impact
-    if (region) cover(region.origin[0], region.origin[2], region.side * region.step)
-    if (rubble && radius >= 10) cover(Math.round(at[0]) - 128, Math.round(at[2]) - 128, 256)
+    const { at, radius, region, rubble, deferFloor, deferSmoke } = request.impact
+    if (region && !deferSmoke) cover(region.origin[0], region.origin[2], region.side * region.step)
+    if (rubble && radius >= 10 && !deferFloor) {
+      const floor = rubbleFloorOf(at)
+      cover(floor.x, floor.z, 256)
+    }
   }
-  if (request.floors) for (const f of request.floors) if (touchesFloor(box, f)) cover(f.x, f.z, 256)
+  if (request.floors && !request.impact?.deferFloor) {
+    for (const f of request.floors) if (touchesFloor(box, f)) cover(f.x, f.z, 256)
+  }
   return [x0, box[1], z0, x1, box[4], z1]
 }
 
@@ -52,8 +57,10 @@ export function footprint(cmd: Op): Box {
   // Include the room behind a breached window (up to 96 cells deep),
   // canopy probes, smoke above/below the crater and vertical floor scans.
   const pad = r.upper || r.breach ? 128 : r.impact ? 64 : 0
-  const region = r.impact?.region
-  const floor = r.floors?.some(f => b[3] > f.x && b[0] < f.x + 256 && b[5] > f.z && b[2] < f.z + 256) || (r.impact?.rubble && r.impact.radius >= 10)
+  const region = r.impact?.deferSmoke ? undefined : r.impact?.region
+  const floor = r.impact?.deferFloor
+    ? false
+    : r.floors?.some(f => b[3] > f.x && b[0] < f.x + 256 && b[5] > f.z && b[2] < f.z + 256) || (r.impact?.rubble && r.impact.radius >= 10)
   return [b[0] - pad, floor ? -Infinity : Math.min(b[1] - pad, region?.origin[1] ?? Infinity), b[2] - pad,
     b[3] + pad, floor ? Infinity : Math.max(b[4] + pad, region ? region.origin[1] + region.step * region.side : -Infinity), b[5] + pad]
 }
@@ -120,9 +127,17 @@ export function evict(queue: Command[], release: (drop: Drop) => void) {
 // the front of the turn, jumping past all independent debris. Bring any earlier L0 inputs
 // they read with them. A later seed must never supply an op's pre-image.
 export function promote(queue: Command[]) {
-  const at = queue.findIndex(c => c.type === 'edit' && !bulk(c))
-  const cmd = queue[at]
-  if (at <= 0 || cmd.type !== 'edit' || !cmd.request || cmd.request.retire) return
+  let at = queue.findIndex(c => c.type === 'edit' && !bulk(c))
+  let cmd = queue[at]
+  if (at <= 0 || cmd.type !== 'edit' || !cmd.request || cmd.request.retire) {
+    // Even if an earlier non-bulk edit (e.g. a retire or already-at-0 edit) sits ahead,
+    // still pull a later impact up behind it past unrelated seeds/smoke/debris (#2855).
+    const imp = queue.findIndex((c, idx) => idx > Math.max(0, at) && c.type === 'edit' && !!c.request?.impact)
+    if (imp <= 0) return
+    at = imp
+    cmd = queue[at]
+    if (cmd.type !== 'edit' || !cmd.request || cmd.request.retire) return
+  }
   const depBoxes: Box[] = [conflictBox(cmd)]
   const readBoxes: Box[] = [footprint(cmd)]
   const pulled = new Set<number>([at])
@@ -138,6 +153,13 @@ export function promote(queue: Command[]) {
       if (readBoxes.some(b => touches(prev, b))) break
       start = i
       continue
+    }
+    if (prev.type === 'smoke') {
+      if (cmd.request.impact || !depBoxes.some(b => overlaps(b, footprint(prev)))) {
+        start = i
+        continue
+      }
+      break
     }
     if (prev.type !== 'edit' && prev.type !== 'rubbleStamp') break
     if (!bulk(prev)) break
@@ -168,7 +190,7 @@ export function promote(queue: Command[]) {
 // How far one commit may grow: sectors of its joint box, words of its edits, and commands looked at to find them.
 // BMD2 limits a mutation to 256 distinct level-zero sectors (paged/mod.rs).
 const MAX_EDIT_SECTORS = 256
-const FOLD_SECTORS = 8, FOLD_WORDS = 1 << 18, FOLD_REACH = 1024
+const FOLD_SECTORS = 4, FOLD_WORDS = 1 << 18, FOLD_REACH = 1024
 
 const sectorBox = (b: Box): Box => [b[0] >> 6, b[1] >> 6, b[2] >> 6, (b[3] + 63) >> 6, (b[4] + 63) >> 6, (b[5] + 63) >> 6]
 const volume = (b: Box) => (b[3] - b[0]) * (b[4] - b[1]) * (b[5] - b[2])

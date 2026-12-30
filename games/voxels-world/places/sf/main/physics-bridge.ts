@@ -832,7 +832,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         if (blastLatencyEntry && !impact?.shown) blastLatency.enqueue(blastLatencyEntry)
         mover.postMessage(blastAsk)
       } else if (ackedPredict && !far && age === moverAge) mover.postMessage({ ackPredict: ackedPredict })
-      if (impact?.shown && reply.impact?.floor) rubble?.applyFloor({ ...impactFloor(hit!.at), heights: reply.impact.floor })
+      if (impact?.shown && reply.impact?.floor) rubble?.applyFloor({ ...impactFloor(hit!.at, Boolean(reply.impact.deferFloor)), heights: reply.impact.floor })
       if (reply.impact) impact?.show(reply.impact.kind, reply.impact)
       else if (blastLatencyEntry) blastLatency.drop(blastLatencyEntry)
       if (edit.transient) world.pruneTransientEdits()
@@ -1379,7 +1379,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     if (world.paged && !recoveringEdits && !adopted) {
       // Shared worlds reach here only on the authoritative echo. Never
       // post another blast or materialize a private room for an echo.
-      const impact = seen ? { at, radius, region: smoke.blastRegion(at), rubble: !!getRubble() } : undefined
+      const impact = seen ? { at, radius, region: smoke.blastRegion(at), rubble: !!getRubble(), deferFloor: true, deferSmoke: true } : undefined
       submit(ball(at[0], at[1], at[2], radius, 0), true, { impact })
       noteBusy('edit', 'impact intent', start, performance.now())
       return
@@ -1395,12 +1395,26 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     if (seen) presentImpact(at, radius, struckKind)
   }
 
+  let smokeSampleAt = 0
+  let smokeSamplePages: typeof world.paged = undefined
   const presentImpact = (at: readonly [number, number, number], radius: number, struckKind: number, prepared?: PreparedImpact, latency?: PendingBlastLatency) => {
     const changed = performance.now()
     blastLatency.onPresentImpact(changed, latency)
     const blastCol = struckKind ? hue(struckKind) : null
     // A glass chip scatters shards. A fireball would obscure the hole.
-    if (radius !== 1 || (struckKind & 15) !== 11) smoke.blast(at, radius, prepared)
+    if (radius !== 1 || (struckKind & 15) !== 11) {
+      smoke.blast(at, radius, prepared)
+      if (prepared?.deferSmoke && prepared.region && world.paged
+        && (smokeSamplePages !== world.paged || changed - smokeSampleAt >= 350)) {
+        const pages = world.paged, region = prepared.region, point: V3 = [at[0], at[1], at[2]], age = moverAge
+        smokeSamplePages = pages
+        smokeSampleAt = changed
+        pages.smoke(region, mask => {
+          if (smokeSamplePages === pages) smokeSamplePages = undefined
+          if (pages === world.paged && age === moverAge) smoke.blastGrid?.(point, radius, { region, smoke: mask })
+        })
+      }
+    }
     noteBusy('edit', 'smoke burst', changed, performance.now())
     shocks.push({ at, radius, t: folkClock.now() })
     getEars()?.blast(at, radius)
@@ -1420,7 +1434,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       const start = performance.now()
       put()
       const crater = ball(at[0], at[1], at[2], radius, 0)
-      submit(crater, true, { upper: true, impact: { at, radius, region: smoke.blastRegion(at), rubble: !!getRubble() } },
+      submit(crater, true, { upper: true, impact: { at, radius, region: smoke.blastRegion(at), rubble: !!getRubble(), deferFloor: true, deferSmoke: true } },
         { blast: [...at], radius, after: -1, spark }, latency)
       noteBusy('edit', 'impact intent', start, performance.now())
       return

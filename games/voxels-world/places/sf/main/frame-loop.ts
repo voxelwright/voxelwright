@@ -842,7 +842,13 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         world.takeBudgetMs = loaderUp ? (isPhone ? 8 : Infinity) : worldTakeBudgetMs(eyeSpeed, world.stats.wanted, isPhone)
         world.urgentTakeBudgetMs = loaderUp ? (isPhone ? 8 : Infinity) : (isPhone ? 2.0 : 5.0)
       }
-      world.update(worldEye)
+      // Defer starting a new background paged-worker turn inside `world.update()` when this frame
+      // will immediately run `stepFight` + `drawMarch` (`flushFrame`), so arriving rocket impacts
+      // find the worker free and post at `t ≈ 0` instead of waiting on a turn sent 0.8 ms earlier (#2855).
+      const deferPagedSend = Boolean(
+        world.paged && seen.near > 0 && !loaderUp && !podiumActive && !off.has('march') && pose.y <= spaceY,
+      )
+      world.update(worldEye, deferPagedSend)
       if (!podiumActive && seen.near > 0 && now - seen.near >= 3000 && !resetInProgress && getResetWarmFrames() === 0) {
         const newlyLate = world.auditFrustumLateness(worldEye)
         if (newlyLate > 0) telemetry?.recordLateSectorInFrustum(newlyLate, worldEye)
@@ -1009,6 +1015,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         (flags !== taaPrevFlags ? MOTION_CUT.flags : 0) | (march.maps !== taaPrevMaps ? MOTION_CUT['march.maps'] : 0) | (march.under !== taaPrevUnder ? MOTION_CUT['march.under'] : 0) |
         (sceneRenderer.taaNeedsReset ? MOTION_CUT.requested : 0) | (sceneRenderer.taaWasActive ? 0 : MOTION_CUT['was-inactive'])
       const sceneOut = sceneRenderer.renderScenePass(sceneInputScratch)
+      world.paged?.pump()
       if (motionOn()) motionSample({
         now, simDt: ticks.simDt, drawDt: dt, worldRate, paused: isMenuPaused(), eye: v.eye, forward: v.forward, right: v.right, up: v.up, tanHalf: v.tanHalf, aspect: sceneOut.aspect,
         indoors: !!getWalkInSys()?.inside, taaReset: sceneOut.taaReset, cutBits, held: (code) => controls.held(code), alive: ph?.alive ?? null, husk: huskStreet() ?? null,

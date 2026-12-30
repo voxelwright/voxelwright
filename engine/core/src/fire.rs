@@ -10,7 +10,7 @@
 use crate::bodies::{Bodies, Body, DUST, FIRE, Map, Tier};
 use crate::city;
 use crate::hash::hash3;
-use crate::kinds::{EARTH, GRASS, ROCK, WOOD, burns, grey, kind, material};
+use crate::kinds::{EARTH, GRASS, LEAVES, ROCK, WOOD, burns, gives_way, grey, kind, material};
 use crate::scratch::Run;
 use crate::tree::Kind;
 use crate::water::Water;
@@ -205,9 +205,10 @@ pub struct Fire {
     /// The fire of the one body `rest` is laying down, kept apart from every other body's until its own cells are
     /// laid (`keep_burning_at_rest`, `carry_settled_fire`, `fire_laid`): shared, the rubble of one moved another's (#334).
     pub(crate) laying: Vec<[i32; 3]>,
-    /// Cells burnt away since what they held was last asked about, and where the last of them was.
-    burnt: usize,
-    last: [i32; 3],
+    /// Structural non-leaf cells burnt away with solid load above since last check,
+    /// bucketed per 128^3 (12.8 m) region so scattered specks across distant buildings
+    /// cannot sum into a fake city-wide support check (#2855).
+    burnt_buckets: Map<[i32; 3], (usize, [i32; 3], [i32; 3])>,
     since: f32,
     /// Reused per-tick snapshot of `(cell, turns_left)` sorted by `Ground` sector key (#541).
     burn_cells: Vec<([i32; 3], u16)>,
@@ -957,16 +958,47 @@ impl Bodies {
     }
 
     // Repeated burns can invalidate a shop's gather faster than it can
-    // finish. Keep one pending check in the existing burnt/last counters
-    // instead of forcing an entire queued solve into this tick.
+    // finish. Keep pending structural burnouts bucketed by 64^3 (6.4 m)
+    // region instead of forcing an entire queued solve into this tick,
+    // require a 2-D horizontal undercut (>88 cells spanning >=4x4 cells),
+    // and clear sub-threshold trickles after 1.5 s so scattered specks
+    // across distant buildings never accumulate into delayed jobs (#2855).
     fn release_burnt_support(&mut self) {
-        if self.fire.burnt > 40 && self.fire.since > 1.0
-            && self.support_jobs.len() < self.support_job_limit()
-            && !self.support_jobs.iter().any(|job| matches!(job.shove(), Some((_, 0))))
-        {
-            self.fire.burnt = 0;
+        let ready_key = if self.fire.since > 1.0 {
+            self.fire
+                .burnt_buckets
+                .iter()
+                .filter(|(_, v)| {
+                    v.0 > 88
+                        && v.2[0].saturating_sub(v.1[0]) >= 3
+                        && v.2[2].saturating_sub(v.1[2]) >= 3
+                })
+                .max_by(|(ka, va), (kb, vb)| va.0.cmp(&vb.0).then_with(|| kb.cmp(ka)))
+                .map(|(&k, _)| k)
+        } else {
+            None
+        };
+        if let Some(key) = ready_key {
+            if self.support_jobs.len() < self.support_job_limit()
+                && !self.support_jobs.iter().any(|job| matches!(job.shove(), Some((_, 0))))
+            {
+                let Some((_, lo, hi)) = self.fire.burnt_buckets.remove(&key) else {
+                    return;
+                };
+                self.fire.since = 0.0;
+                let span_x = hi[0].saturating_sub(lo[0]).max(0) as usize;
+                let span_z = hi[2].saturating_sub(lo[2]).max(0) as usize;
+                let side = (span_x.max(span_z) + 48).clamp(64, crate::SETTLE[0]);
+                let center = [
+                    lo[0] + hi[0].saturating_sub(lo[0]) / 2,
+                    lo[1] + hi[1].saturating_sub(lo[1]) / 2,
+                    lo[2] + hi[2].saturating_sub(lo[2]) / 2,
+                ];
+                self.release_in(center, 0, side);
+            }
+        } else if self.fire.since > 1.5 {
+            self.fire.burnt_buckets.clear();
             self.fire.since = 0.0;
-            self.release_in(self.fire.last, 0, crate::SETTLE[0]);
         }
     }
 
@@ -1042,7 +1074,7 @@ impl Bodies {
                         // Emit burnt-out cells per 64^3 sector so distant fire sites never merge into one
                         // city-spanning `Edit::Runs` AABB that wakes distant sleepers or bloats `World.touch` (#541).
                         if !sector_gone.is_empty() {
-                            self.change(std::mem::take(&mut sector_gone));
+                            self.change_burnout(std::mem::take(&mut sector_gone));
                         }
                         cur_sector = sec;
                     }
@@ -1093,7 +1125,8 @@ impl Bodies {
                     self.fire.alight.remove(&c);
                     self.fire.order_gen.remove(&c);
                     // Burnt out: leaves and roofing are gone, grass is bare earth, wood is gone or (two times in five) char that still stands.
-                    let now = match self.ground.fuel_stuff(c[0], c[1], c[2]) {
+                    let burnt_stuff = self.ground.fuel_stuff(c[0], c[1], c[2]);
+                    let now = match burnt_stuff {
                         GRASS => kind(EARTH, grey(3)),
                         WOOD if hash3(c[0], c[1], c[2], 33) % 5 < 2 => kind(ROCK, grey(2)),
                         _ => 0,
@@ -1108,13 +1141,51 @@ impl Bodies {
                     } else {
                         sector_gone.push(Run { x0: c[0], x1: c[0] + 1, y: c[1], z: c[2], kind: now });
                     }
-                    if now == 0 {
-                        self.fire.burnt += 1;
-                        self.fire.last = c;
+                    // Leaves cannot carry non-leaf masonry, wood's own 40% char specks (`CHAR`)
+                    // and window `GLASS` panes are not structural masonry load, and vertical
+                    // walls or trim strips with solid cells underneath (`y - 1` or horizontal
+                    // 4-neighbors at `y - 1`) or non-fuel masonry backing within 2 cells
+                    // horizontally stay supported; only count spanning horizontal fuel over
+                    // open air/foliage whose burnout truly undercuts non-fuel load (#2855).
+                    if now == 0 && burnt_stuff != LEAVES {
+                        const CHAR: Kind = kind(ROCK, grey(2));
+                        let is_non_fuel_solid = |k: Kind| {
+                            let m = material(k);
+                            k != 0 && gives_way(m) == 0.0 && burns(m).0 == 0
+                        };
+                        let above = self.ground.kind_unpredicted_no_alloc(c[0], c[1] + 1, c[2]);
+                        let above_mat = material(above);
+                        if is_non_fuel_solid(above) && above != CHAR && above_mat != crate::kinds::GLASS {
+                            let below_clear = [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)]
+                                .into_iter()
+                                .all(|(dx, dz)| {
+                                    let bk = self.ground.kind_unpredicted_no_alloc(c[0] + dx, c[1] - 1, c[2] + dz);
+                                    bk == 0 || gives_way(material(bk)) > 0.0
+                                });
+                            if below_clear {
+                                let backed = [(1, 0), (-1, 0), (0, 1), (0, -1), (2, 0), (-2, 0), (0, 2), (0, -2)]
+                                    .into_iter()
+                                    .any(|(dx, dz)| {
+                                        is_non_fuel_solid(self.ground.kind_unpredicted_no_alloc(c[0] + dx, c[1], c[2] + dz))
+                                    });
+                                if !backed {
+                                    let bkey = [c[0] >> 6, c[1] >> 6, c[2] >> 6];
+                                    if let Some(entry) = self.fire.burnt_buckets.get_mut(&bkey) {
+                                        entry.0 += 1;
+                                        for a in 0..3 {
+                                            entry.1[a] = entry.1[a].min(c[a]);
+                                            entry.2[a] = entry.2[a].max(c[a]);
+                                        }
+                                    } else if self.fire.burnt_buckets.len() < 32 {
+                                        self.fire.burnt_buckets.insert(bkey, (1, c, c));
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 if !sector_gone.is_empty() {
-                    self.change(sector_gone);
+                    self.change_burnout(sector_gone);
                 }
                 if !cross.is_empty() && self.fire.alight.len() < cap {
                     // Process deferred cross-sector probes grouped by target sector, starting from the end of Pass 1
@@ -1925,5 +1996,120 @@ mod tests {
         assert_eq!(steam.len(), 6, "each water-quenched cell must record a structured SteamEvent");
         assert!(vol_after < vol_before, "water-fire quench must evaporate coupled shallow water");
         assert!(steam.iter().all(|s| s.water_evaporated > 0.0 && s.intensity > 0.5));
+    }
+
+    /// Regression (#2855): burning out non-structural fuel (leaves, wood under char/glass, vertical walls
+    /// standing on solid cells below, or scattered sub-threshold specks across distant 64^3 buckets) must not
+    /// schedule spurious delayed `SupportJob`s, while a localized 2-D horizontal roof/floor burnout over air
+    /// beneath masonry still schedules its sliced support check.
+    #[test]
+    fn burnt_non_structural_and_scattered_specks_do_not_schedule_support_jobs() {
+        use crate::Edit;
+        use crate::bodies::Bodies;
+        use crate::kinds::{BRICK, GLASS, LEAVES, OWN, PLASTER, ROCK, ROOFING, WOOD, grey, kind};
+        use crate::scratch::Run;
+
+        let burn_out = |bodies: &mut Bodies| {
+            for _ in 0..15 {
+                bodies.burn(0.1);
+            }
+        };
+
+        // 1. Leaves beneath brick: 100 cells burn out -> 0 support jobs.
+        {
+            let mut bodies = Bodies::new();
+            let y = city::ground(700, 4_070) + 140;
+            let mut runs = Vec::new();
+            for z in 4_070..4_080 {
+                runs.push(Run { x0: 700, x1: 710, y, z, kind: kind(LEAVES, OWN) });
+                runs.push(Run { x0: 700, x1: 710, y: y + 1, z, kind: kind(BRICK, OWN) });
+                for x in 700..710 {
+                    bodies.fire.alight.insert([x, y, z], 11);
+                }
+            }
+            bodies.ground.push(Edit::Runs(runs), false, None);
+            burn_out(&mut bodies);
+            assert!(bodies.support_jobs.is_empty(), "burning leaves must not schedule support jobs");
+        }
+
+        // 2. Roofing beneath GLASS or wood's own CHAR (`kind(ROCK, grey(2))`): 0 support jobs.
+        for above_kind in [kind(GLASS, OWN), kind(ROCK, grey(2))] {
+            let mut bodies = Bodies::new();
+            let y = city::ground(700, 4_070) + 140;
+            let mut runs = Vec::new();
+            for z in 4_070..4_080 {
+                runs.push(Run { x0: 700, x1: 710, y, z, kind: kind(ROOFING, OWN) });
+                runs.push(Run { x0: 700, x1: 710, y: y + 1, z, kind: above_kind });
+                for x in 700..710 {
+                    bodies.fire.alight.insert([x, y, z], 11);
+                }
+            }
+            bodies.ground.push(Edit::Runs(runs), false, None);
+            burn_out(&mut bodies);
+            assert!(bodies.support_jobs.is_empty(), "glass/char above burning fuel must not schedule support jobs");
+        }
+
+        // 3. Vertical wood wall standing on solid wood below under plaster trim: 0 support jobs.
+        {
+            let mut bodies = Bodies::new();
+            let y = city::ground(700, 4_070) + 140;
+            let mut runs = Vec::new();
+            for z in 4_070..4_080 {
+                runs.push(Run { x0: 700, x1: 710, y: y - 1, z, kind: kind(WOOD, OWN) });
+                runs.push(Run { x0: 700, x1: 710, y, z, kind: kind(ROOFING, OWN) });
+                runs.push(Run { x0: 700, x1: 710, y: y + 1, z, kind: kind(PLASTER, OWN) });
+                for x in 700..710 {
+                    bodies.fire.alight.insert([x, y, z], 11);
+                }
+            }
+            bodies.ground.push(Edit::Runs(runs), false, None);
+            // Also ignite some WOOD cells so WOOD->CHAR (`kind(ROCK, grey(2))`) burn-outs are tested.
+            for x in 700..710 {
+                bodies.fire.alight.insert([x, y - 1, 4_070], 11);
+            }
+            let before_gen = bodies.ground.edit_gen;
+            burn_out(&mut bodies);
+            assert!(bodies.support_jobs.is_empty(), "solid-supported layer must not schedule support jobs");
+            assert!(
+                bodies.ground.recent_mutations.iter().filter(|m| m.0 > before_gen).all(|&(_, is_fill, _, _)| !is_fill),
+                "fire burn-outs (including WOOD->CHAR) must never mark is_fill=true and restart Far jobs"
+            );
+        }
+
+        // 4. Two distant sub-threshold 6x6 (36-cell) patches in separate 64^3 buckets (> 64 combined): 0 support jobs.
+        {
+            let mut bodies = Bodies::new();
+            let y = city::ground(700, 4_070) + 140;
+            let mut runs = Vec::new();
+            for base_x in [704, 960] {
+                for z in 4_096..4_102 {
+                    runs.push(Run { x0: base_x, x1: base_x + 6, y, z, kind: kind(ROOFING, OWN) });
+                    runs.push(Run { x0: base_x, x1: base_x + 6, y: y + 1, z, kind: kind(BRICK, OWN) });
+                    for x in base_x..base_x + 6 {
+                        bodies.fire.alight.insert([x, y, z], 11);
+                    }
+                }
+            }
+            bodies.ground.push(Edit::Runs(runs), false, None);
+            burn_out(&mut bodies);
+            assert!(bodies.support_jobs.is_empty(), "scattered sub-threshold buckets must not combine into a support job");
+        }
+
+        // 5. Positive control: localized 10x10 (100-cell) roofing span over open air beneath brick schedules 1 job.
+        {
+            let mut bodies = Bodies::new();
+            let y = city::ground(704, 4_096) + 140;
+            let mut runs = Vec::new();
+            for z in 4_096..4_106 {
+                runs.push(Run { x0: 704, x1: 714, y, z, kind: kind(ROOFING, OWN) });
+                runs.push(Run { x0: 704, x1: 714, y: y + 1, z, kind: kind(BRICK, OWN) });
+                for x in 704..714 {
+                    bodies.fire.alight.insert([x, y, z], 11);
+                }
+            }
+            bodies.ground.push(Edit::Runs(runs), false, None);
+            burn_out(&mut bodies);
+            assert_eq!(bodies.support_jobs.len(), 1, "localized 10x10 undercut over air must schedule a support job");
+        }
     }
 }

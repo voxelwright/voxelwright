@@ -3012,3 +3012,58 @@ fn wake_propagation_stays_linear_and_preserves_invariants() {
         assert!(st.body_visits <= 200, "single parked wake must stay <= 200 visits, got {st:?}");
     }
 }
+
+/// Regression (#2855):
+/// 1) A speculative `predict_blast` crater beneath a sleeping body must not trigger `asleep_unsupported`
+///    (confirmed geometry still holds the sleeper until the authoritative edit lands).
+/// 2) `settle()` must verify every newly-sleeping member against exact geometric support (`under != Hangs`)
+///    so a stale `hold.on` pointer to a distant/non-supporting body can never put an unsupported body to sleep.
+#[test]
+fn predicted_blast_and_unverified_island_hold_never_leave_asleep_unsupported() {
+    // Part 1: speculative `predict_blast` directly under a sleeping crate on the road.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let crate_ = body(&mut bodies, [6, 6, 6], STEEL, [X, ROAD, Z]);
+        of(&mut bodies, crate_).persist_sleep = true;
+        steps(&mut bodies, 300);
+        assert!(the(&bodies, crate_).asleep, "crate must sleep on confirmed road");
+        assert_eq!(bodies.asleep_unsupported(), 0);
+
+        // Speculative prediction carves the cells beneath the crate without committing confirmed edits.
+        assert!(bodies.predict_blast(1, [X + 3, ROAD - 1, Z + 3], 12));
+        assert_eq!(
+            bodies.asleep_unsupported(),
+            0,
+            "speculative predict_blast must not flag a sleeper standing on confirmed ground"
+        );
+    }
+
+    // Part 2: quiet body hovering 10 cells above another sleeper with a stale `hold.on` link must not sleep.
+    {
+        let mut bodies = Bodies::new();
+        level(&mut bodies);
+        let lower = body(&mut bodies, [6, 6, 6], STEEL, [X, ROAD, Z]);
+        of(&mut bodies, lower).persist_sleep = true;
+        steps(&mut bodies, 300);
+        assert!(the(&bodies, lower).asleep, "lower crate sleeps on the road");
+
+        let upper = body(&mut bodies, [6, 6, 6], STEEL, [X, ROAD + 18, Z]);
+        {
+            let b = of(&mut bodies, upper);
+            b.persist_sleep = true;
+            b.vel = [0.0; 3];
+            b.spin = [0.0; 3];
+            b.still = STILL_FOR + 1.0;
+            b.hold.rest_on_for_test(lower);
+        }
+        bodies.broadphase_stale = true;
+        let mut budget = 8;
+        bodies.settle(&mut budget);
+        assert!(
+            !the(&bodies, upper).asleep,
+            "settle() must reject putting an unsupported quiet body to sleep even with a stale hold.on"
+        );
+        assert_eq!(bodies.asleep_unsupported(), 0);
+    }
+}
