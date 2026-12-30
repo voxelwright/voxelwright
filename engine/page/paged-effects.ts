@@ -15,16 +15,32 @@ export interface Floor {
   from: number
 }
 export interface FloorImage extends Floor { heights: Float32Array<ArrayBuffer> }
+/** 256×256 rubble floor tile around an impact (`at` in cells). When `snap` is true (deferred
+ *  SF floors), snaps `(x, z)` to 64 cells and `from` to 32 cells — preserving >= 9.6 m horizontal
+ *  and [-8.8 m, +5.6 m] vertical coverage while giving `rubble_floor_cached` high hit rates
+ *  across consecutive blasts along a street (#2855). */
+export function rubbleFloorOf(at: Point, snap = false): Floor {
+  if (!snap) return { x: Math.round(at[0]) - 128, z: Math.round(at[2]) - 128, from: Math.round(at[1]) + 8 }
+  return {
+    x: Math.round(at[0] / 64) * 64 - 128,
+    z: Math.round(at[2] / 64) * 64 - 128,
+    from: Math.round((at[1] + 8) / 32) * 32,
+  }
+}
 export interface SmokeRegion { origin: Point; side: number; step: number }
 export interface PreparedSmoke {
   smoke?: Uint8Array<ArrayBuffer>
   region?: SmokeRegion
+  /** True when the worker deferred the 32³ obstacle mask to a follow-up `smoke` op (#2855). */
+  deferSmoke?: boolean
 }
 export interface PreparedImpact extends PreparedSmoke {
   kind: number
   leaves: number
   ground: number
   floor?: Float32Array<ArrayBuffer>
+  /** True when the worker deferred the 64×64 rubble floor tile to `staleFloors` / `onFloor` (#2855). */
+  deferFloor?: boolean
 }
 export interface ReactionRequest {
   retire?: number
@@ -32,7 +48,7 @@ export interface ReactionRequest {
   breach?: { at: Point; radius: number }
   farSize?: number
   farSeed?: readonly (readonly number[])[]
-  impact?: { at: Point; radius: number; region?: SmokeRegion; rubble: boolean }
+  impact?: { at: Point; radius: number; region?: SmokeRegion; rubble: boolean; deferFloor?: boolean; deferSmoke?: boolean }
   floors?: Floor[]
 }
 interface Room { key: string; edit: Edit }
@@ -110,6 +126,18 @@ export class PagedEffects {
     return wasmView(Float32Array, c.memory, ptr, 64 * 64).slice()
   }
 
+  private queueFloorFront(floor: Floor) {
+    const key = `${floor.x}/${floor.z}/${floor.from}`
+    if (!this.staleFloors.size) {
+      this.staleFloors.set(key, floor)
+      return
+    }
+    const existing = [...this.staleFloors.entries()]
+    this.staleFloors.clear()
+    this.staleFloors.set(key, floor)
+    for (const [k, v] of existing) if (k !== key) this.staleFloors.set(k, v)
+  }
+
   get floorsDue() { return this.staleFloors.size > 0 }
 
   /** Samples the stale floors for about `ms`, at least one. The rest wait for the next turn. */
@@ -161,13 +189,22 @@ export class PagedEffects {
       }
     }
     if (request?.impact) {
-      const { at, radius, region, rubble } = request.impact
+      const { at, radius, region, rubble, deferFloor, deferSmoke } = request.impact
       const x = Math.round(at[0]), z = Math.round(at[2])
       const impact: PreparedImpact = { kind, leaves: canopyHits(c.paged_kind, at, radius), ground: c.ground_at(x, z), region }
       if (rubble && radius >= 10) {
-        impact.floor = this.tile({ x: x - 128, z: z - 128, from: Math.round(at[1]) + 8 })
+        const floor = rubbleFloorOf(at, Boolean(deferFloor))
+        if (deferFloor) {
+          this.queueFloorFront(floor)
+          impact.deferFloor = true
+        } else {
+          impact.floor = this.tile(floor)
+        }
       }
-      if (region) impact.smoke = this.smoke(region)
+      if (region) {
+        if (deferSmoke) impact.deferSmoke = true
+        else impact.smoke = this.smoke(region)
+      }
       reply.impact = impact
     }
     return reply

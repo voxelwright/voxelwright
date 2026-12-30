@@ -384,7 +384,7 @@ impl Bodies {
                 // or a deeply-buried radial `unit(-r)` wedge pinch (#364).
                 // A lamp or a sign that a car sweeps off its foot too (#1450): on a street of 10% its foot caught on the
                 // next riser, spun it round as it stood and kept it on the bonnet for a second.
-                if (rides || self.list[i].felled.is_some())
+                if (rides || self.list[i].felled.is_some_and(|f| f.fitting.is_none()))
                     && let Some((n, deep)) = ride_slope_contact(p, cell, r, rides, origin, &mut self.ground)
                 {
                     // (Its foot, that is: what lies rolls on its sides.)

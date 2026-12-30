@@ -606,6 +606,8 @@ const LUMPS_TEXELS = (() => {
 export interface Puffs {
   /** A blast `radius` cells across at `at` (the world's finest cells): a flash, a ball of fire, the smoke it leaves. */
   blast(at: readonly [number, number, number], radius: number, prepared?: PreparedSmoke): void
+  /** Feeds only the 32³ Eulerian smoke grid for a blast whose obstacle mask arrived asynchronously (#2855). */
+  blastGrid?(at: readonly [number, number, number], radius: number, prepared: PreparedSmoke): void
   blastRegion(at: readonly [number, number, number]): SmokeRegion | undefined
   /** Dust thrown up where something came down: `count` puffs of a colour (as the screen shows it) round `at`, spreading `radius` cells. */
   dust(at: readonly [number, number, number], radius: number, count: number, colour: readonly [number, number, number]): void
@@ -1323,8 +1325,11 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
         const pale = rnd(0.36, 0.48)
         puff(at, r * 1.2, rnd(4, 14), rnd(4, 10), { size: r * rnd(2.2, 3.0), grow: r * 0.12, life: rnd(70, 110), heat: 0, cool: 0, rise: 4, drag: 6, colour: [pale * 0.96, pale * 0.97, pale], cover: 0.16 })
       }
-      feedGrid(at, Math.min(2.4, 0.75 + r * 0.08), 2.2, 18, true, prepared)
+      if (!prepared?.deferSmoke) feedGrid(at, Math.min(2.4, 0.75 + r * 0.08), 2.2, 18, true, prepared)
       billowsInst.spawnBlast(at, r)
+    },
+    blastGrid(at, r, prepared) {
+      feedGrid(at, Math.min(2.4, 0.75 + r * 0.08), 2.2, 18, true, prepared)
     },
     dust(at, radius, count, colour) {
       // Thrown out along the ground more than up, and slow to clear: it hangs over where a thing came down for

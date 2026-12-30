@@ -1662,3 +1662,47 @@ fn impact_slip_loss_arms_on_off_center_car_hit_and_ignores_light_wall_graze() {
         assert!(final_loss < 0.05, "impact_slip_loss must decay cleanly after ~0.35 s (got {final_loss:.3})");
     }
 }
+
+/// Regression (#2855): a heavy intact slab resting motionless on an intact masonry deck (so its static
+/// weight impulse `mg * h` exceeds `HARD` while `t.closing ~ 0`) must not chew through the deck every
+/// `crush_gap` without an actual impact blow, while the same slab dropped with impact velocity still crushes.
+#[test]
+fn heavy_resting_slab_does_not_crush_intact_wall_without_impact_velocity() {
+    let make_scene = |drop_height: i32| {
+        let mut bodies = Bodies::new();
+        let low = living::tests::level(&mut bodies);
+        // Intact 24x4x24 brick deck resting on the road so brick cells are intact built structure.
+        let deck_y = low[1];
+        let deck: Vec<Run> = (deck_y..deck_y + 4)
+            .flat_map(|y| (low[2] - 4..low[2] + 28).map(move |z| Run { x0: low[0] - 4, x1: low[0] + 28, y, z, kind: kind(BRICK, OWN) }))
+            .collect();
+        bodies.ground.push(Edit::Runs(deck), false, None);
+        // Heavy 20x12x20 steel slab (~4,800 cells, static `mg * h > 30,000 >> HARD`).
+        let size = [20, 12, 20];
+        let mut slab = Body::new(bodies.next, block(size, kind(crate::kinds::STEEL, OWN)), size, [low[0], deck_y + 4 + drop_height, low[2]]).seat(bodies.origin);
+        bodies.next += 1;
+        slab.persist_sleep = true;
+        bodies.list.push(slab);
+        bodies.broadphase_stale = true;
+        bodies
+    };
+
+    // Part A: Resting gently at contact (`drop_height = 0`, `vel = 0`) -> zero crushes over 1 s.
+    let mut resting = make_scene(0);
+    for _ in 0..120 {
+        resting.out.clear();
+        resting.advance(STEP);
+    }
+    assert_eq!(resting.crushes, 0, "static resting weight alone must not crush intact masonry");
+
+    // Part B: Dropped from 15 cells up (`v ~ 54 cells/s`, `t.closing < -15`) -> crushes on impact.
+    let mut dropped = make_scene(15);
+    for _ in 0..120 {
+        dropped.out.clear();
+        dropped.advance(STEP);
+        if dropped.crushes > 0 {
+            break;
+        }
+    }
+    assert!(dropped.crushes > 0, "heavy slab falling onto brick deck must still crush on impact");
+}

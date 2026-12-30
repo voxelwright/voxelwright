@@ -114,10 +114,12 @@ impl Bodies {
         // A thing of the street that something heavy falls on goes down whole.
         self.fell_round(at, radius, self.ground.edits.len());
         let hit_mat = material(self.ground.kind(at[0], at[1], at[2]));
-        // Detect street/park trees (leaves at impact, or wood trunk at/adjacent to impact with a canopy up to 32 m
+        // Detect street/park trees (wood trunk at/adjacent to impact with a canopy up to 32 m
         // above — real SF palms at 488 Folsom reach 29 m with canopies starting >22 m up, #930) so a severed trunk
         // uses a canopy-sized upward support box and does not leave its crown hovering in mid-air.
-        let tree = self.tree_over(at).or_else(|| (hit_mat == LEAVES).then_some((at[1] + 128, i32::MAX)));
+        // Grazing loose `LEAVES` with no trunk nearby uses a bounded `[48,64,48]` foliage box instead of
+        // queuing a 1 M-cell `release_tree` + city-wide `Far` job (#2855).
+        let tree = self.tree_over(at);
         // Falling intact structures still need the wider support query and solid rubble to topple correctly.
         // Vehicles and already loose fragments use a bounded, cheap impact path; for trees reserve at least 1
         // body slot for the newly severed upper trunk + canopy so burst() cannot starve release_box.
@@ -129,7 +131,11 @@ impl Bodies {
                 self.release_tree(at, radius, top, crown, before, budget);
                 return;
             }
-            let size = match radius { 0..=3 if fragments => [20, 32, 20], 4..=5 if fragments => [28, 48, 28], _ => [48, 96, 48] };
+            let size = if hit_mat == LEAVES {
+                [48, 64, 48]
+            } else {
+                match radius { 0..=3 if fragments => [20, 32, 20], 4..=5 if fragments => [28, 48, 28], _ => [48, 96, 48] }
+            };
             let remaining = if fragments { budget.saturating_sub((self.next - before) as usize) } else { budget };
             self.release_box_below_tagged(at, radius, size, 48.min(size[1] as i32 / 2), remaining, 0);
         }
@@ -174,7 +180,13 @@ impl Bodies {
         } else {
             0
         };
-        self.release_box_below_tagged(at, radius, size, 14, remaining, crush_tag);
+        // On Desktop/Tablet Bay when the support queue is idle, settle normal street-tree crushes
+        // (`<= 20 m`) synchronously (~2-4 ms) instead of reopening `support_jobs` seconds after a barrage (#2855).
+        if self.tier != Tier::Phone && crate::bay::on() && self.support_jobs.is_empty() && size[1] <= 200 {
+            self.release_box_below_sync_tagged(at, radius, size, 14, remaining, crush_tag);
+        } else {
+            self.release_box_below_tagged(at, radius, size, 14, remaining, crush_tag);
+        }
         if canopy_pass {
             // On Phone, the volume-capped trunk box crops horizontal width when tall (e.g. 35x312x35); queue
             // a wide 64x96x64 pass at canopy height once the narrow pass has dropped the trunk (#930).

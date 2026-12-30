@@ -15,6 +15,20 @@ impl Bodies {
         self.out.extend_from_slice(words);
     }
 
+    /// Like `change`, for fire burn-out runs (`WOOD -> CHAR`, `GRASS -> EARTH`, or `-> 0`):
+    /// burn-outs never turn air into solid support, so they must not mark `is_fill = true`
+    /// and restart in-flight `Far` jobs via `refilled_near` (#2855).
+    pub(crate) fn change_burnout(&mut self, runs: Vec<Run>) {
+        let before = self.ground.edit_gen;
+        self.change(runs);
+        if self.ground.edit_gen != before
+            && let Some(last) = self.ground.recent_mutations.back_mut()
+            && last.0 == self.ground.edit_gen
+        {
+            last.1 = false;
+        }
+    }
+
     /// An edit of the solver's own: into its world, and told.
     pub(crate) fn change(&mut self, mut runs: Vec<Run>) {
         if runs.is_empty() {
@@ -1058,7 +1072,13 @@ impl Bodies {
                 && low[1] < jh[1] && jl[1] < hi[1]
                 && low[2] < jh[2] && jl[2] < hi[2]
         });
-        let at_once = vol <= AT_ONCE_CELLS || (vol <= CRUSH_CELLS && self.support_jobs.len() + 2 >= self.support_job_limit().min(5));
+        // On Desktop/Tablet Bay when the support queue is already idle, settle a stray `[48,96,48]`
+        // falling-wall crush synchronously (~2 ms) instead of reopening `support_jobs` seconds after
+        // a barrage finishes; while blasts are queued or on Phone, keep queueing it normally (#2855).
+        let at_once = vol <= AT_ONCE_CELLS
+            || (vol <= CRUSH_CELLS
+                && (self.support_jobs.len() + 2 >= self.support_job_limit().min(5)
+                    || (self.tier != Tier::Phone && crate::bay::on() && self.support_jobs.is_empty())));
         if at_once && !overlaps_queued {
             return self.release_box_below_sync_tagged(at, radius, size, below, max_bodies, crush_tag);
         }
