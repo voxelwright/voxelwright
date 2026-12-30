@@ -1,6 +1,25 @@
-// @ts-nocheck
 // Shared Cloudflare Zero Trust Access JWT verification & request safety helpers.
 // Used by both `audio-worker.ts` (`voxels.world/studio/audio`) and `worker.ts` (`voxels.world`).
+
+import type { webcrypto } from 'node:crypto'
+import type { AccessEnv, Fetch } from './bindings.ts'
+
+/** Who a checked token names: the owner, by their own sign-in or by a service token let in for them. */
+export interface AccessUser { ok: true; email: string; /** Seconds since 1970, as the token says. */ exp: number; kind: 'user' | 'service-token' }
+/** Why a token was refused. */
+export interface AccessRefusal {
+  ok: false
+  reason: 'access-not-configured' | 'missing-token' | 'malformed-jwt' | 'invalid-json' | 'unsupported-alg' | 'issuer-mismatch' | 'aud-mismatch'
+    | 'expired' | 'not-yet-valid' | 'jwks-fetch-failed' | 'unknown-kid' | 'invalid-signature' | 'unauthorized-principal'
+}
+export type AccessVerdict = AccessUser | AccessRefusal
+export interface AccessOptions { fetchImpl?: Fetch; nowSec?: number; /** Let in the service tokens that ACCESS_SERVICE_TOKEN_CN names. */ allowServiceToken?: boolean }
+
+/** A token's two JSON parts, as anyone can write them: each field is asked what kind it is before it is used. */
+interface JwtHeader { alg?: unknown; kid?: unknown }
+interface JwtClaims { iss?: unknown; aud?: unknown; exp?: unknown; nbf?: unknown; email?: unknown; common_name?: unknown }
+/** A team's public keys by their `kid`, as last fetched. */
+interface Jwks { fetchedAt: number; lastForceRefreshAt: number; keys: Map<string, CryptoKey> }
 
 const JWKS_TTL_MS = 10 * 60 * 1000
 const JWKS_FORCE_COOLDOWN_MS = 60 * 1000
@@ -8,10 +27,10 @@ const JWKS_FORCE_COOLDOWN_MS = 60 * 1000
 const te = new TextEncoder()
 const td = new TextDecoder()
 
-const jwksCache = new Map() // teamDomain -> { fetchedAt, lastForceRefreshAt, keys: Map<kid, CryptoKey> }
+const jwksCache = new Map<string, Jwks>() // by team domain
 
 /** Rejects dot-segments, encoded slashes/backslashes, double slashes, and null bytes before routing or proxying. */
-export function hasUnsafePath(rawPathname: string) {
+export function hasUnsafePath(rawPathname: string): boolean {
   if (typeof rawPathname !== 'string' || !rawPathname.startsWith('/')) return true
   if (rawPathname.includes('//') || rawPathname.includes('\\') || /%(?:2f|5c|00|2e)/i.test(rawPathname)) return true
   let decoded: string
@@ -34,7 +53,7 @@ export function b64urlToBytes(str: string) {
   return out
 }
 
-export function bytesToB64url(bytes: Uint8Array<ArrayBuffer>) {
+export function bytesToB64url(bytes: Uint8Array) {
   let bin = ''
   for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i])
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
@@ -50,7 +69,7 @@ export function timingSafeStringEqual(a: string | undefined, b: string) {
   return diff === 0
 }
 
-export function parseCookies(header: string) {
+export function parseCookies(header: string | null) {
   const out: Record<string, string> = {}
   if (!header) return out
   for (const part of header.split(';')) {
@@ -63,13 +82,13 @@ export function parseCookies(header: string) {
   return out
 }
 
-function normalizeTeamDomain(raw) {
+function normalizeTeamDomain(raw: unknown) {
   const trimmed = String(raw || '').trim().replace(/\/+$/, '')
   if (!trimmed) return ''
   return /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`
 }
 
-async function loadJwks(teamDomain: string, { fetchImpl = fetch, forceRefresh = false } = {}) {
+async function loadJwks(teamDomain: string, { fetchImpl = fetch, forceRefresh = false }: { fetchImpl?: Fetch; forceRefresh?: boolean } = {}): Promise<Map<string, CryptoKey>> {
   const now = Date.now()
   const cached = jwksCache.get(teamDomain)
   if (!forceRefresh && cached && now - cached.fetchedAt < JWKS_TTL_MS) {
@@ -82,8 +101,9 @@ async function loadJwks(teamDomain: string, { fetchImpl = fetch, forceRefresh = 
     headers: { Accept: 'application/json' },
   })
   if (!res.ok) throw new Error(`Access certs HTTP ${res.status}`)
-  const body = await res.json()
-  const keys = new Map()
+  // The team's own list. A key in it that is not what this says fails importKey, and is skipped.
+  const body = await res.json() as { keys?: (webcrypto.JsonWebKey & { kid?: string } | null)[] } | null
+  const keys = new Map<string, CryptoKey>()
   for (const jwk of body?.keys ?? []) {
     if (!jwk?.kid || jwk.kty !== 'RSA') continue
     try {
@@ -115,7 +135,7 @@ export function clearJwksCache() {
  * Cryptographically verifies a Cloudflare Access JWT (`Cf-Access-Jwt-Assertion` or `CF_Authorization`).
  * Fails closed when any Access config (`ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, `OWNER_EMAIL`) is missing.
  */
-export async function verifyAccessJwt(token: string, env, { fetchImpl = fetch, nowSec = Math.floor(Date.now() / 1000), allowServiceToken = false } = {}) {
+export async function verifyAccessJwt(token: string | null | undefined, env: AccessEnv | undefined, { fetchImpl = fetch, nowSec = Math.floor(Date.now() / 1000), allowServiceToken = false }: AccessOptions = {}): Promise<AccessVerdict> {
   const teamDomain = normalizeTeamDomain(env?.ACCESS_TEAM_DOMAIN)
   const expectedAud = String(env?.ACCESS_AUD || '').trim()
   const ownerEmail = String(env?.OWNER_EMAIL || '').trim().toLowerCase()
@@ -128,8 +148,8 @@ export async function verifyAccessJwt(token: string, env, { fetchImpl = fetch, n
   const parts = token.trim().split('.')
   if (parts.length !== 3) return { ok: false, reason: 'malformed-jwt' }
 
-  let header
-  let payload
+  let header: JwtHeader | null
+  let payload: JwtClaims | null
   try {
     header = JSON.parse(td.decode(b64urlToBytes(parts[0])))
     payload = JSON.parse(td.decode(b64urlToBytes(parts[1])))
@@ -154,7 +174,7 @@ export async function verifyAccessJwt(token: string, env, { fetchImpl = fetch, n
     return { ok: false, reason: 'not-yet-valid' }
   }
 
-  let keys
+  let keys: Map<string, CryptoKey>
   try {
     keys = await loadJwks(teamDomain, { fetchImpl })
     if (!keys.has(header.kid)) {

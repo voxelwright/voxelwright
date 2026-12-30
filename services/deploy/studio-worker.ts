@@ -1,9 +1,9 @@
-// @ts-nocheck
 import audio from './audio-worker.ts'
+import type { StudioEnv } from './bindings.ts'
 import { AUDIO_PREFIX, STUDIO_PREFIX } from './public-routes.ts'
 
 export default {
-  fetch(request: string | URL | Request, env) {
+  fetch(request: Request, env: StudioEnv): Response | Promise<Response> {
     const url = new URL(request.url)
     if (url.pathname === STUDIO_PREFIX) {
       return new Response(null, { status: 307, headers: { Location: `${STUDIO_PREFIX}/${url.search}` } })

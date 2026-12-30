@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The voxelwright Worker's code (voxels.world, through world-worker.ts; #450). Everything else is a static asset;
 // this runs only for the paths cloudflare.config.ts sends it first (the city's release, the engine's binary files and
 // /weather) and for a request no file matches (not-found.ts), and answers each release or bay file with the quality-11 Brotli copy
@@ -15,12 +14,13 @@
 //
 // The site's security headers (#81) live here once: assemble.ts writes them into dist-world/_headers for the static
 // assets, with the page's inline scripts' hashes in the CSP, and every answer below carries them too.
-import { hasUnsafePath, parseCookies, verifyAccessJwt } from './access.ts'
-import { ingestFeedback, isUrgentWebhookConfigured, queryAdminHotspots, updateHotspotStatus } from './feedback-store.ts'
+import { hasUnsafePath, parseCookies, verifyAccessJwt, type AccessVerdict } from './access.ts'
+import type { Fetch, RunContext, WorldEnv } from './bindings.ts'
+import { ingestFeedback, isUrgentWebhookConfigured, queryAdminHotspots, updateHotspotStatus, type HotspotUpdate } from './feedback-store.ts'
 import { takesBrotli } from './encoding.ts'
 import { orNotFoundPage } from './not-found.ts'
 
-const TYPES = { '.json': 'application/json', '.bin': 'application/octet-stream', '.hse': 'application/octet-stream', '.bay': 'application/octet-stream', '.far': 'application/octet-stream', '.pack': 'application/octet-stream', '.vlod': 'application/octet-stream', '.glb': 'model/gltf-binary', '.txt': 'text/plain; charset=utf-8' }
+const TYPES: Record<string, string> = { '.json': 'application/json', '.bin': 'application/octet-stream', '.hse': 'application/octet-stream', '.bay': 'application/octet-stream', '.far': 'application/octet-stream', '.pack': 'application/octet-stream', '.vlod': 'application/octet-stream', '.glb': 'model/gltf-binary', '.txt': 'text/plain; charset=utf-8' }
 const extension = (path: string) => (path.includes('.') ? path.slice(path.lastIndexOf('.')) : '')
 
 export const WEATHER = 'https://api.weather.gov/stations/KSFO/observations?limit=8'
@@ -31,7 +31,7 @@ export const WEATHER = 'https://api.weather.gov/stations/KSFO/observations?limit
  * WebAssembly needs 'wasm-unsafe-eval'; the car radio needs YouTube's player script, frame and thumbnails; a player's
  * own AI provider is reached from the page, and the lobbies over wss:.
  */
-export function worldCsp(hashes: unknown[] = []) {
+export function worldCsp(hashes: string[] = []) {
   return [
     `script-src 'self' 'wasm-unsafe-eval'${hashes.map((h) => ` ${h}`).join('')} https://www.youtube.com https://s.ytimg.com`,
     "style-src 'self' 'unsafe-inline'",
@@ -49,7 +49,7 @@ export function worldCsp(hashes: unknown[] = []) {
 }
 
 /** The headers every voxels.world answer carries, static or from this Worker. */
-export function securityHeaders(hashes: unknown[] = []) {
+export function securityHeaders(hashes: string[] = []) {
   return {
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'strict-origin-when-cross-origin',
@@ -59,8 +59,8 @@ export function securityHeaders(hashes: unknown[] = []) {
   }
 }
 
-/** The answer with the security headers set, in a new Response whose headers can change. */
-function secured(answer: Response, init = {}) {
+/** The answer with the security headers set, in a new Response whose headers can change. `encodeBody` is Cloudflare's: `manual` sends the bytes as they are. */
+function secured(answer: Response, init: { body?: ReadableStream | null; encodeBody?: 'manual' } = {}) {
   const headers = new Headers(answer.headers)
   for (const [name, value] of Object.entries(securityHeaders())) headers.set(name, value)
   return new Response(init.body === undefined ? answer.body : init.body, { status: answer.status, statusText: answer.statusText, headers, ...(init.encodeBody ? { encodeBody: init.encodeBody } : {}) })
@@ -77,15 +77,27 @@ function brotliCopy(url: URL) {
 export const BAY_CACHE = 'public, max-age=86400, stale-while-revalidate=604800'
 export const RELEASE_CACHE = 'public, max-age=31536000, immutable'
 
-async function weather(fetchImpl = globalThis.fetch) {
+/** One of the station's reports, the part read here (GeoJSON from api.weather.gov). */
+interface SkyReport {
+  timestamp?: unknown
+  cloudLayers?: { /** `CLR`, `BKN` and the like. */ amount: string; /** Metres above the ground. */ base?: { value?: number | null } | null }[] | null
+  presentWeather?: { rawString?: string | null }[] | null
+  /** Metres. */ visibility?: { value?: number | null } | null
+}
+type CloudLayer = NonNullable<SkyReport['cloudLayers']>[number]
+/** A report that says when it was made and what was in the sky. */
+type SeenSky = SkyReport & { timestamp: string; cloudLayers: CloudLayer[] }
+
+async function weather(fetchImpl: Fetch = globalThis.fetch) {
   try {
     const answer = await fetchImpl(WEATHER, { headers: { 'User-Agent': 'voxels.world (https://voxels.world)', Accept: 'application/geo+json' }, cf: { cacheEverything: true, cacheTtlByStatus: { '200-299': 600, '400-599': 60 } } })
     if (!answer.ok) throw Error(`${answer.status}`)
     // The latest report that saw the sky: an hour's main report sometimes comes with its layers unread (none at all,
     // not even CLR), and the specials between say what it left out. Newest first.
-    const seen = ((await answer.json())?.features ?? []).map((f) => f?.properties).find((p) => typeof p?.timestamp === 'string' && p.cloudLayers?.length)
+    // The service's own words for it are taken as SkyReport says; one of another shape throws, and is answered 502.
+    const seen = ((await answer.json() as { features?: ({ properties?: SkyReport | null } | null)[] } | null)?.features ?? []).map((f) => f?.properties).find((p) => typeof p?.timestamp === 'string' && p.cloudLayers?.length) as SeenSky | undefined
     if (!seen) throw Error('no report of the sky')
-    const covered = seen.cloudLayers.filter((c) => ['BKN', 'OVC', 'VV'].includes(c.amount) && typeof c.base?.value === 'number')
+    const covered = seen.cloudLayers.filter((c): c is CloudLayer & { base: { value: number } } => ['BKN', 'OVC', 'VV'].includes(c.amount) && typeof c.base?.value === 'number')
     const observed = {
       time: seen.timestamp,
       present: (seen.presentWeather ?? []).map((w) => w.rawString).filter((w) => typeof w === 'string'),
@@ -95,11 +107,11 @@ async function weather(fetchImpl = globalThis.fetch) {
     }
     return Response.json({ observed }, { headers: { 'Cache-Control': 'public, max-age=300' } })
   } catch (e) {
-    return Response.json({ error: `the weather service did not answer (${e.message})` }, { status: 502, headers: { 'Cache-Control': 'no-store' } })
+    return Response.json({ error: `the weather service did not answer (${(e as Error).message})` }, { status: 502, headers: { 'Cache-Control': 'no-store' } })
   }
 }
 
-function jsonAnswer(data, status = 200, extraHeaders = {}) {
+function jsonAnswer(data: object, status = 200, extraHeaders: Record<string, string> = {}) {
   return secured(
     new Response(JSON.stringify(data), {
       status,
@@ -112,7 +124,7 @@ function jsonAnswer(data, status = 200, extraHeaders = {}) {
   )
 }
 
-function isSameOriginFeedbackPost(request: { url: string | URL }, url: URL) {
+function isSameOriginFeedbackPost(request: Request, url: URL) {
   const fetchSite = (request.headers.get('Sec-Fetch-Site') || '').toLowerCase()
   if (fetchSite === 'cross-site') return false
   const origin = request.headers.get('Origin')
@@ -120,9 +132,9 @@ function isSameOriginFeedbackPost(request: { url: string | URL }, url: URL) {
   return origin.toLowerCase() === url.origin.toLowerCase()
 }
 
-export function createWorldWorker({ fetchImpl = null, nowSec = () => Math.floor(Date.now() / 1000) } = {}) {
-  const fetcher = (...args) => (fetchImpl ?? globalThis.fetch)(...args)
-  async function handleRequest(request: { url: string | URL }, env, ctx, url: URL) {
+export function createWorldWorker({ fetchImpl = null, nowSec = () => Math.floor(Date.now() / 1000) }: { fetchImpl?: Fetch | null; nowSec?: () => number } = {}) {
+  const fetcher: Fetch = (...args) => (fetchImpl ?? globalThis.fetch)(...args)
+  async function handleRequest(request: Request, env: WorldEnv, ctx: RunContext | undefined, url: URL): Promise<Response> {
     const method = request.method.toUpperCase()
     const readable = method === 'GET' || method === 'HEAD'
 
@@ -135,7 +147,7 @@ export function createWorldWorker({ fetchImpl = null, nowSec = () => Math.floor(
             return jsonAnswer({ error: 'Method not allowed' }, 405, { Allow: 'GET, HEAD', 'X-Robots-Tag': 'noindex' })
           }
           const token = request.headers.get('Cf-Access-Jwt-Assertion') || parseCookies(request.headers.get('Cookie')).CF_Authorization || ''
-          const verified = token
+          const verified: AccessVerdict | { ok: false } = token
             ? await verifyAccessJwt(token, env, { fetchImpl: fetcher, nowSec: nowSec(), allowServiceToken: false })
             : { ok: false }
           const owner = Boolean(verified.ok && verified.kind === 'user')
@@ -174,9 +186,9 @@ export function createWorldWorker({ fetchImpl = null, nowSec = () => Math.floor(
             if (!isSameOriginFeedbackPost(request, url)) {
               return jsonAnswer({ error: 'Cross-origin hotspot update rejected' }, 403, { 'X-Robots-Tag': 'noindex' })
             }
-            let body
+            let body: HotspotUpdate | null // or any other JSON value: updateHotspotStatus refuses what is not an object, and checks each field
             try {
-              body = await request.json()
+              body = await request.json() as HotspotUpdate | null
             } catch {
               return jsonAnswer({ error: 'Body must be JSON' }, 400, { 'X-Robots-Tag': 'noindex' })
             }
@@ -230,7 +242,7 @@ export function createWorldWorker({ fetchImpl = null, nowSec = () => Math.floor(
       return answer
   }
   return {
-    async fetch(request: { url: string | URL }, env, ctx) {
+    async fetch(request: Request, env: WorldEnv, ctx?: RunContext): Promise<Response> {
       const url = new URL(request.url)
       const response = await handleRequest(request, env, ctx, url)
       if (url.hostname === 'dev.voxels.world' && !response.headers.has('X-Robots-Tag')) {

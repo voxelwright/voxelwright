@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Audio Studio on voxels.world/studio/audio/. The Worker strips the mount only
 // when forwarding to the VPS, whose API and media routes match the local workbench.
 // Public reads can fall back to the assembled catalog and audio. The Worker
@@ -12,10 +11,27 @@ import {
   parseCookies,
   timingSafeStringEqual,
   verifyAccessJwt,
+  type AccessOptions,
 } from './access.ts'
+import type { Fetch, StudioEnv } from './bindings.ts'
 import { AUDIO_PREFIX } from './public-routes.ts'
 
 export { clearJwksCache, hasUnsafePath, verifyAccessJwt }
+
+/** Whom a session cookie names, or why it is refused. */
+export type SessionVerdict = { ok: true; email: string; /** Seconds since 1970. */ exp: number; kind: 'session' } | { ok: false; reason: string }
+/** Whether a request is the owner's, and how that is known. */
+type Owner = { ok: true; email: string; exp?: number; kind: 'session' | 'user' | 'service-token' | 'mcp-bearer' } | { ok: false; email: null }
+/** What this Worker's own cookie holds once its signature is checked. */
+interface SessionClaims { v?: unknown; sub?: unknown; exp?: unknown }
+/**
+ * `_static/catalog.json`, which assemble-audio.ts writes from the workbench's `exportPublicSnapshot`
+ * (engine/sound/workbench/library.ts): the parts of it read here.
+ */
+interface AudioCatalog {
+  status: object; stations?: object[]; /** Each item in full, by its id. */ details?: Record<string, object>
+  items?: { id: string; kind: string; cue?: string; title?: string; category?: string; provider?: string; stationId?: string | null; prompt?: string | null }[]
+}
 
 const SESSION_COOKIE = '__Host-vw_audio_session'
 const SESSION_MAX_AGE_SEC = 24 * 60 * 60
@@ -25,7 +41,7 @@ const ORIGIN_WRITE_TIMEOUT_MS = 180_000
 const te = new TextEncoder()
 const td = new TextDecoder()
 
-export function audioCsp(hashes = [], studioPage = false) {
+export function audioCsp(hashes: string[] = [], studioPage = false) {
   return [
     "default-src 'self'",
     `script-src 'self'${hashes.map((h) => ` ${h}`).join('')}`,
@@ -41,7 +57,7 @@ export function audioCsp(hashes = [], studioPage = false) {
   ].join('; ')
 }
 
-export function audioSecurityHeaders(hashes = []) {
+export function audioSecurityHeaders(hashes: string[] = []) {
   return {
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'strict-origin-when-cross-origin',
@@ -51,14 +67,14 @@ export function audioSecurityHeaders(hashes = []) {
   }
 }
 
-function withSecurity(res: Response, extraHeaders: { 'Cache-Control'?: string; 'X-VW-Audio-Origin'?: string } = {}) {
+function withSecurity(res: Response, extraHeaders: Record<string, string> = {}) {
   const headers = new Headers(res.headers)
   for (const [k, v] of Object.entries(audioSecurityHeaders())) headers.set(k, v)
   for (const [k, v] of Object.entries(extraHeaders)) headers.set(k, v)
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
 }
 
-function jsonResponse(data, status = 200, extraHeaders: { Allow?: string } = {}) {
+function jsonResponse(data: object, status = 200, extraHeaders: Record<string, string> = {}) {
   return withSecurity(
     new Response(JSON.stringify(data), {
       status,
@@ -71,12 +87,12 @@ function jsonResponse(data, status = 200, extraHeaders: { Allow?: string } = {})
   )
 }
 
-async function importSessionKey(secret) {
+async function importSessionKey(secret: string | undefined) {
   if (typeof secret !== 'string' || secret.length < 32) return null
   return crypto.subtle.importKey('raw', te.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify'])
 }
 
-export async function signSessionToken({ email, exp }, secret) {
+export async function signSessionToken({ email, exp }: { email: string; exp: number }, secret: string | undefined) {
   const key = await importSessionKey(secret)
   if (!key) throw new Error('SESSION_SECRET must be at least 32 characters')
   const payload = bytesToB64url(te.encode(JSON.stringify({ v: 1, sub: email.toLowerCase(), exp })))
@@ -84,7 +100,7 @@ export async function signSessionToken({ email, exp }, secret) {
   return `${payload}.${bytesToB64url(sig)}`
 }
 
-export async function verifySessionToken(token: string | string[], env, { nowSec = Math.floor(Date.now() / 1000) }: { nowSec?: number } = {}) {
+export async function verifySessionToken(token: string | null | undefined, env: Pick<StudioEnv, 'OWNER_EMAIL' | 'SESSION_SECRET'> | undefined, { nowSec = Math.floor(Date.now() / 1000) }: { nowSec?: number } = {}): Promise<SessionVerdict> {
   const ownerEmail = String(env?.OWNER_EMAIL || '').trim().toLowerCase()
   const key = await importSessionKey(env?.SESSION_SECRET)
   if (!key || !ownerEmail || typeof token !== 'string') return { ok: false, reason: 'no-session' }
@@ -100,7 +116,7 @@ export async function verifySessionToken(token: string | string[], env, { nowSec
   }
   if (!validSig) return { ok: false, reason: 'bad-session-sig' }
 
-  let parsed
+  let parsed: SessionClaims | null
   try {
     parsed = JSON.parse(td.decode(b64urlToBytes(payloadB64)))
   } catch {
@@ -115,7 +131,7 @@ export async function verifySessionToken(token: string | string[], env, { nowSec
   return { ok: true, email: ownerEmail, exp: parsed.exp, kind: 'session' }
 }
 
-async function resolveBrowserOwner(request: { headers: { get: (arg0: string) => string } }, env, opts = {}) {
+async function resolveBrowserOwner(request: Request, env: StudioEnv, opts: AccessOptions = {}): Promise<Owner> {
   const cookies = parseCookies(request.headers.get('Cookie'))
   if (cookies[SESSION_COOKIE]) {
     const sess = await verifySessionToken(cookies[SESSION_COOKIE], env, opts)
@@ -133,7 +149,7 @@ async function resolveBrowserOwner(request: { headers: { get: (arg0: string) => 
   return { ok: false, email: null }
 }
 
-async function resolveMcpOwner(request: { headers: { get: (arg0: string) => string } }, env, opts = {}) {
+async function resolveMcpOwner(request: Request, env: StudioEnv, opts: AccessOptions = {}): Promise<Owner> {
   const ownerEmail = String(env?.OWNER_EMAIL || '').trim().toLowerCase()
   const authz = request.headers.get('Authorization') || ''
   if (authz.startsWith('Bearer ') && env?.AUDIO_MCP_TOKEN && ownerEmail) {
@@ -167,7 +183,7 @@ function isPublicReadPath(method: string, pathname: string) {
   return false
 }
 
-function buildAuthPayload(owner) {
+function buildAuthPayload(owner: Owner) {
   const ok = Boolean(owner?.ok)
   return {
     mode: 'access',
@@ -179,7 +195,7 @@ function buildAuthPayload(owner) {
   }
 }
 
-async function serveStaticFallback(request: Request, env, url: URL, path: string, owner) {
+async function serveStaticFallback(request: Request, env: StudioEnv, url: URL, path: string, owner: Owner) {
   if (path.startsWith('/audio/')) {
     const res = await env.ASSETS.fetch(request)
     return withSecurity(res)
@@ -188,7 +204,7 @@ async function serveStaticFallback(request: Request, env, url: URL, path: string
   if (!snapRes.ok) {
     return jsonResponse({ error: 'Audio catalog snapshot unavailable' }, 503)
   }
-  const snap = await snapRes.json()
+  const snap = await snapRes.json() as AudioCatalog // the build's own file
   const auth = buildAuthPayload(owner)
 
   if (path === '/api/status') {
@@ -227,7 +243,7 @@ async function serveStaticFallback(request: Request, env, url: URL, path: string
   return jsonResponse({ error: 'Not found' }, 404)
 }
 
-async function proxyToOrigin(request: Request, env, pathAndQuery: string, owner, { fetchImpl = fetch, timeoutMs = ORIGIN_API_TIMEOUT_MS } = {}) {
+async function proxyToOrigin(request: Request, env: StudioEnv, pathAndQuery: string, owner: Owner, { fetchImpl = fetch, timeoutMs = ORIGIN_API_TIMEOUT_MS }: { fetchImpl?: Fetch; timeoutMs?: number } = {}): Promise<Response | null> {
   const originBase = String(env?.AUDIO_ORIGIN_URL || '').trim().replace(/\/+$/, '')
   const originSecret = String(env?.AUDIO_ORIGIN_SECRET || '').trim()
   if (!originBase || !originSecret) return null
@@ -246,7 +262,7 @@ async function proxyToOrigin(request: Request, env, pathAndQuery: string, owner,
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
-    const init = {
+    const init: RequestInit = {
       method: request.method,
       headers,
       redirect: 'manual',
@@ -262,9 +278,9 @@ async function proxyToOrigin(request: Request, env, pathAndQuery: string, owner,
   }
 }
 
-export function createAudioWorker({ fetchImpl = fetch, nowSec = () => Math.floor(Date.now() / 1000) } = {}) {
+export function createAudioWorker({ fetchImpl = fetch, nowSec = () => Math.floor(Date.now() / 1000) }: { fetchImpl?: Fetch; nowSec?: () => number } = {}) {
   return {
-    async fetch(request: Request, env) {
+    async fetch(request: Request, env: StudioEnv): Promise<Response> {
       const url = new URL(request.url)
       if (!url.pathname.startsWith(`${AUDIO_PREFIX}/`)) return env.ASSETS.fetch(request)
       const method = request.method.toUpperCase()
@@ -368,7 +384,7 @@ export function createAudioWorker({ fetchImpl = fetch, nowSec = () => Math.floor
         try {
           const upstream = await proxyToOrigin(request, env, pathAndQuery, owner, { fetchImpl, timeoutMs: ORIGIN_API_TIMEOUT_MS })
           if (upstream && (upstream.ok || upstream.status === 206 || upstream.status === 304 || upstream.status === 404)) {
-            const extra = path.startsWith('/audio/') ? {} : { 'Cache-Control': 'no-store', 'X-VW-Audio-Origin': 'live' }
+            const extra: Record<string, string> = path.startsWith('/audio/') ? {} : { 'Cache-Control': 'no-store', 'X-VW-Audio-Origin': 'live' }
             return withSecurity(upstream, extra)
           }
         } catch {

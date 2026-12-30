@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Async Jev JSON classifier for community pin-reports (#815 / community-pin-reporting).
 //
 // SECURITY INVARIANT:
@@ -6,14 +5,40 @@
 //   STRICTLY UNTRUSTED DATA and must NEVER be fed to coding agents or prompt templates.
 //   Outputs are validated against closed allowlists and sanitized to bounded plain text.
 
-export const JEV_BUCKETS = /** @type {const} */ ([
+import type { ClassifierEnv, Fetch } from './bindings.ts'
+
+export type JevBucket = 'spot_wrong' | 'bug_glitch' | 'feature_request' | 'other'
+export type JevPipelineSystem = 'bay_geometry' | 'march_rendering' | 'vehicle_physics' | 'npc_traffic' | 'player_movement' | 'hud_ux' | 'audio' | 'world_places' | 'streaming' | 'other'
+export type JevSeverity = 'low' | 'medium' | 'high' | 'critical'
+/** The words a field may hold. `includes` is the array's own, said to tell the type of what it finds. */
+export interface AllowedWords<Word extends string> extends ReadonlyArray<Word> { includes(said: unknown): said is Word }
+
+/** What the classifier says of a report. */
+export interface JevClassification { bucket: JevBucket; pipeline_system: JevPipelineSystem; canonical_issue: string; severity: JevSeverity }
+/** One thing the player's page noticed by itself, as that page sent it: nothing in it has been checked. */
+export type SentAnomaly = { id?: unknown; t?: unknown; at?: unknown; kind?: unknown; severity?: unknown; summary?: unknown; behindLoader?: unknown; where?: { cell?: unknown; tile?: unknown; street?: unknown } | null; detail?: unknown } | null
+/** What the classifier is told of a report. The words in it are the player's. */
+export interface ClassifierReport {
+  city_id?: string; grid_cell?: string; category?: string; message?: string; street?: string | null; tile?: string | null
+  /** What was looked at, and from how far. */ material?: number | null; distance_m?: number | null; near_vehicle?: string | null
+  anomalies?: SentAnomaly[]
+}
+/** Who made a classification: the model, or the rules below when it is not there or its answer is no use. */
+export interface JevResult { classification: JevClassification; classifier: 'jev' | 'fallback' }
+
+/** The JSON a model was asked for. Nothing makes it answer in these words, so each is checked. */
+interface ModelAnswer { bucket?: unknown; pipeline_system?: unknown; severity?: unknown; canonical_issue?: unknown }
+/** Where the model services put that answer: `content` and `response` hold it, as text or parsed, or nothing does. */
+interface ModelReply { choices?: ({ message?: { content?: unknown } | null } | null)[] | null; result?: { response?: unknown } | null; response?: unknown }
+
+export const JEV_BUCKETS = [
   'spot_wrong',
   'bug_glitch',
   'feature_request',
   'other',
-])
+] as readonly JevBucket[] as AllowedWords<JevBucket>
 
-export const JEV_PIPELINE_SYSTEMS = /** @type {const} */ ([
+export const JEV_PIPELINE_SYSTEMS = [
   'bay_geometry',
   'march_rendering',
   'vehicle_physics',
@@ -24,14 +49,14 @@ export const JEV_PIPELINE_SYSTEMS = /** @type {const} */ ([
   'world_places',
   'streaming',
   'other',
-])
+] as readonly JevPipelineSystem[] as AllowedWords<JevPipelineSystem>
 
-export const JEV_SEVERITIES = /** @type {const} */ ([
+export const JEV_SEVERITIES = [
   'low',
   'medium',
   'high',
   'critical',
-])
+] as readonly JevSeverity[] as AllowedWords<JevSeverity>
 
 export const SEVERITY_RANK = Object.freeze({
   critical: 4,
@@ -63,13 +88,13 @@ const HUD_EXPLICIT_RE = /\b(hud|menu|button|ui|settings?|dialog|modal|minimap|cr
 const TRAFFIC_OR_VEHICLE_RE = /\b(pedestrian|walker|npc|crowd|traffic|robotaxi|car|truck|bus|van|vehicle|wheel|tire|tyre)\b/i
 const JEV_ANOMALY_BLEED_RE = /\b(pedestrian|vehicle|hud|ui)\s+glitch/i
 
-function isDefaultSpotReport(category: string, message: string) {
+function isDefaultSpotReport(category: string | undefined, message: string) {
   if (mapCategoryToBucket(category) !== 'spot_wrong') return false
   return DEFAULT_SPOT_MESSAGES.has(sanitizeUntrustedText(message || '', 80).toLowerCase())
 }
 
 /** Strips control characters, prompt-injection delimiters, and excess whitespace from untrusted text. */
-export function sanitizeUntrustedText(raw: string, maxLen = 200) {
+export function sanitizeUntrustedText(raw: unknown, maxLen = 200): string {
   if (typeof raw !== 'string') return ''
   return raw
     .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ')
@@ -79,7 +104,7 @@ export function sanitizeUntrustedText(raw: string, maxLen = 200) {
     .slice(0, maxLen)
 }
 
-function mapCategoryToBucket(category: string) {
+function mapCategoryToBucket(category: string | undefined): JevBucket {
   const c = String(category || '').trim().toLowerCase()
   if (c === 'spot' || c === 'spot_wrong' || c === 'building') return 'spot_wrong'
   if (c === 'bug' || c === 'bug_glitch' || c === 'stuck' || c === 'vehicle' || c === 'perf') return 'bug_glitch'
@@ -88,7 +113,7 @@ function mapCategoryToBucket(category: string) {
 }
 
 /** Deterministic fallback classifier used when Jev LLM/Workers AI is unconfigured or unavailable. */
-export function classifyFeedbackHeuristic(report = {}) {
+export function classifyFeedbackHeuristic(report: ClassifierReport = {}): JevClassification {
   const msg = sanitizeUntrustedText(report.message || '', 800).toLowerCase()
   const category = String(report.category || '').trim().toLowerCase()
   const anomalies = Array.isArray(report.anomalies) ? report.anomalies : []
@@ -100,7 +125,7 @@ export function classifyFeedbackHeuristic(report = {}) {
     else if (/\b(spot|building|wall|roof|facade|road|bridge|curb|tree|sign|looks? off|looks? wrong|floating|gap|hole|missing)\b/.test(msg)) bucket = 'spot_wrong'
   }
 
-  let pipeline_system = 'other'
+  let pipeline_system: JevPipelineSystem = 'other'
   if (bucket === 'feature_request' && /\b(place|building|landmark|park|store|shop|bridge|street|neighborhood|city)\b/.test(msg)) {
     pipeline_system = 'world_places'
   } else if (/\b(car|truck|bus|van|wheel|driv|steer|drift|brake|vehicle|tire|tyre|crash)\b/.test(msg) || category === 'vehicle') {
@@ -122,9 +147,9 @@ export function classifyFeedbackHeuristic(report = {}) {
   }
 
   const useBackgroundAnomalies = bucket !== 'spot_wrong' && bucket !== 'feature_request'
-  const hasCriticalAnomaly = useBackgroundAnomalies && anomalies.some((a: { severity: string }) => a?.severity === 'critical')
-  const hasHighAnomaly = useBackgroundAnomalies && anomalies.some((a: { severity: string }) => a?.severity === 'high')
-  let severity = 'low'
+  const hasCriticalAnomaly = useBackgroundAnomalies && anomalies.some((a) => a?.severity === 'critical')
+  const hasHighAnomaly = useBackgroundAnomalies && anomalies.some((a) => a?.severity === 'high')
+  let severity: JevSeverity = 'low'
   if (hasCriticalAnomaly || /\b(crash|oom|freeze|blank screen|black screen|unplayable|device lost)\b/.test(msg)) {
     severity = 'critical'
   } else if (hasHighAnomaly || /\b(stuck|fell through|under ?ground|flicker|broken|cannot|can't)\b/.test(msg)) {
@@ -153,7 +178,7 @@ export function classifyFeedbackHeuristic(report = {}) {
   return { bucket, pipeline_system, canonical_issue, severity }
 }
 
-function extractJsonObject(raw: string) {
+function extractJsonObject(raw: unknown): ModelAnswer | null {
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw
   if (typeof raw !== 'string') return null
   let text = raw.trim()
@@ -171,12 +196,12 @@ function extractJsonObject(raw: string) {
 }
 
 /** Validates and normalizes Jev JSON output to strict allowlisted enums and sanitized strings. */
-export function normalizeJevClassification(raw: string, fallbackReport = {}) {
+export function normalizeJevClassification(raw: unknown, fallbackReport: ClassifierReport = {}): JevClassification | null {
   const obj = extractJsonObject(raw)
   const fallback = classifyFeedbackHeuristic(fallbackReport)
   if (!obj) return null
 
-  const normEnum = (v) => String(v ?? '').trim().toLowerCase()
+  const normEnum = (v: unknown) => String(v ?? '').trim().toLowerCase()
   const rawBucket = normEnum(obj.bucket)
   const rawSys = normEnum(obj.pipeline_system)
   const rawSev = normEnum(obj.severity)
@@ -214,7 +239,7 @@ export function normalizeJevClassification(raw: string, fallbackReport = {}) {
   return { bucket, pipeline_system, canonical_issue, severity }
 }
 
-function buildUserPrompt(report: {} | undefined) {
+function buildUserPrompt(report: ClassifierReport) {
   const category = sanitizeUntrustedText(report.category || '', 32)
   const message = sanitizeUntrustedText(report.message || '', 800)
   const bucketHint = mapCategoryToBucket(category)
@@ -243,7 +268,7 @@ function buildUserPrompt(report: {} | undefined) {
  * Classifies a report asynchronously using Jev (`env.JEV_URL` or Cloudflare Workers AI `env.AI`),
  * falling back deterministically if neither is configured or the model response is invalid.
  */
-export async function classifyFeedbackWithJev(report: {} | undefined, env, { fetchImpl = fetch }: { fetchImpl?: { (input: RequestInfo | URL, init?: RequestInit): Promise<Response>; (input: string | URL | Request, init?: RequestInit): Promise<Response>; } } = {}) {
+export async function classifyFeedbackWithJev(report: ClassifierReport, env: ClassifierEnv | undefined, { fetchImpl = fetch }: { fetchImpl?: Fetch } = {}): Promise<JevResult> {
   const userPrompt = buildUserPrompt(report)
   const model = String(env?.JEV_MODEL || DEFAULT_JEV_MODEL).trim()
 
@@ -251,7 +276,7 @@ export async function classifyFeedbackWithJev(report: {} | undefined, env, { fet
     const ac = new AbortController()
     const timer = setTimeout(() => ac.abort(), JEV_TIMEOUT_MS)
     try {
-      const headers = { 'Content-Type': 'application/json' }
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' }
       if (env.JEV_API_KEY) headers.Authorization = `Bearer ${String(env.JEV_API_KEY).trim()}`
       const res = await fetchImpl(String(env.JEV_URL), {
         method: 'POST',
@@ -269,7 +294,7 @@ export async function classifyFeedbackWithJev(report: {} | undefined, env, { fet
         }),
       })
       if (res.ok) {
-        const data = await res.json()
+        const data = await res.json() as ModelReply | null // normalizeJevClassification checks what is found in it
         const rawCandidate =
           data?.choices?.[0]?.message?.content ??
           data?.result?.response ??
@@ -297,10 +322,10 @@ export async function classifyFeedbackWithJev(report: {} | undefined, env, { fet
           max_tokens: 180,
           temperature: 0,
         }),
-        new Promise((_, rej) => {
+        new Promise<never>((_, rej) => {
           aiTimer = setTimeout(() => rej(new Error('jev-ai-timeout')), JEV_TIMEOUT_MS)
         }),
-      ])
+      ]) as ModelReply | null // the same
       const rawCandidate = result?.response ?? result?.choices?.[0]?.message?.content ?? result
       const normalized = normalizeJevClassification(rawCandidate, report)
       if (normalized) return { classification: normalized, classifier: 'jev' }

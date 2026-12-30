@@ -19,7 +19,7 @@ export interface Database {
 
 /** A stored file's record, and with `body` the file. */
 export interface StoredHead { key?: string; size: number; httpEtag: string; httpMetadata?: { contentType?: string; cacheControl?: string }; range?: { offset?: number; length?: number } }
-export interface StoredFile extends StoredHead { body: ReadableStream | null; arrayBuffer(): Promise<ArrayBuffer> }
+export interface StoredFile extends StoredHead { body: ReadableStream; arrayBuffer(): Promise<ArrayBuffer> }
 /** An R2 bucket. */
 export interface Bucket {
   head(key: string): Promise<StoredHead | null>
@@ -27,8 +27,15 @@ export interface Bucket {
   put(key: string, body: ArrayBuffer | Uint8Array | ReadableStream | string, options?: { sha256?: string; httpMetadata?: { contentType?: string; cacheControl?: string; contentEncoding?: string }; customMetadata?: Record<string, string> }): Promise<unknown>
 }
 
+/** What `fetch` takes in a Worker beyond the standard: how the edge keeps the answer. */
+export interface EdgeInit extends RequestInit { cf?: { cacheEverything?: boolean; cacheTtlByStatus?: Record<string, number> } }
+/** `fetch`, or what a test gives in its place. */
+export type Fetch = (input: string | URL | Request, init?: EdgeInit) => Promise<Response>
+/** The edge location's cache, `caches.default`: there in a Worker, and not in Node. */
+export interface EdgeCache { match(key: Request): Promise<Response | undefined>; put(key: Request, answer: Response): Promise<void> }
+
 /** The files a Worker is deployed with. */
-export interface Assets { fetch(request: Request | URL | string, init?: RequestInit): Promise<Response> }
+export interface Assets { fetch(request: Request): Promise<Response> }
 /** Counts requests by a key. */
 export interface RateLimit { limit(options: { key: string }): Promise<{ success: boolean }> }
 /** Workers AI. What a model answers is its own: nothing is known of it until it is checked. */
