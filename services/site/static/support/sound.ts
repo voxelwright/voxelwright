@@ -1,10 +1,35 @@
-// @ts-nocheck
 // The button's sounds, all synthesized here with Web Audio: no samples, nothing recorded.
 // Fetched by support-button.ts after the visitor first presses the button, and given the
 // audio context that press created. Everything is short, a little different each time, and
 // quieter than speech.
 
-export function createSound(ctx) {
+/** A sound that lasts until it is stopped. */
+export interface HeldSound { stop(): void }
+/** The bulldozer's engine, which can also be made to push. */
+export interface EngineSound extends HeldSound { strain(): void }
+/** The sounds that give back a handle. The rest are short and give back nothing. */
+interface SoundHandles { rumble: HeldSound; engine: EngineSound }
+export type SoundName =
+  | "whoosh" | "press" | "hey" | "mumble" | "pant" | "zero" | "sting" | "thud" | "rumble" | "threat" | "punch"
+  | "muda" | "engine" | "crash" | "sputter" | "clank" | "grief" | "zip";
+export type SoundResult<N extends SoundName> = N extends keyof SoundHandles ? SoundHandles[N] : void;
+
+/** The button's synth, on one audio context. */
+export interface Sound {
+  names: string[];
+  /** Plays a sound `delay` seconds from now. `rest` is the sound's own setting: a count, a length or an index. */
+  play<N extends SoundName>(name: N, delay?: number, ...rest: number[]): SoundResult<N> | null;
+  stopAll(): void;
+}
+
+/** Frequencies in Hz, times in seconds. */
+interface ToneOptions { type?: OscillatorType; f0: number; f1?: number; dur?: number; gain?: number; attack?: number; out?: AudioNode }
+interface NoiseOptions { type?: BiquadFilterType; f0: number; f1?: number; q?: number; dur?: number; gain?: number; attack?: number; out?: AudioNode }
+type Vowel = "a" | "u" | "e" | "o" | "i";
+/** `bend` is how far the pitch goes by the end, as a factor. */
+interface SyllableOptions { pitch: number; bend?: number; dur?: number; gain?: number; vowel?: Vowel }
+
+export function createSound(ctx: AudioContext): Sound {
   const master = ctx.createGain();
   master.gain.value = 0.42;
   const squash = ctx.createDynamicsCompressor();
@@ -14,12 +39,12 @@ export function createSound(ctx) {
   const noiseBuffer = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
   { const d = noiseBuffer.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; }
 
-  const live = new Set();
-  const keep = (node) => { live.add(node); node.onended = () => live.delete(node); return node; };
+  const live = new Set<AudioScheduledSourceNode>();
+  const keep = <T extends AudioScheduledSourceNode>(node: T) => { live.add(node); node.onended = () => live.delete(node); return node; };
   const jitter = (v: number, amount = 0.06) => v * (1 + (Math.random() * 2 - 1) * amount);
 
   /** A pitched blip: f0 gliding to f1 over dur, with a quick attack and an exponential tail. */
-  function tone(t: number, { type = "sine", f0, f1 = f0, dur = 0.1, gain = 0.3, attack = 0.004, out = master }) {
+  function tone(t: number, { type = "sine", f0, f1 = f0, dur = 0.1, gain = 0.3, attack = 0.004, out = master }: ToneOptions) {
     const o = keep(ctx.createOscillator()), g = ctx.createGain();
     o.type = type;
     o.frequency.setValueAtTime(f0, t);
@@ -32,7 +57,7 @@ export function createSound(ctx) {
     return o;
   }
   /** Filtered noise: a burst whose filter sweeps from f0 to f1. */
-  function noise(t: number, { type = "bandpass", f0, f1 = f0, q = 1, dur = 0.1, gain = 0.3, attack = 0.003, out = master }: { f0: number; f1?: number; q?: number; dur: number; gain: number; attack?: number; type?: string }) {
+  function noise(t: number, { type = "bandpass", f0, f1 = f0, q = 1, dur = 0.1, gain = 0.3, attack = 0.003, out = master }: NoiseOptions) {
     const s = keep(ctx.createBufferSource()), f = ctx.createBiquadFilter(), g = ctx.createGain();
     s.buffer = noiseBuffer; s.loop = true;
     f.type = type; f.Q.value = q;
@@ -46,7 +71,7 @@ export function createSound(ctx) {
     return s;
   }
   /** One syllable of a voice that isn't one: a buzz through two vowel formants. */
-  function syllable(t: number, { pitch, bend = 1, dur = 0.08, gain = 0.2, vowel = "a" }: { pitch: number | string; bend?: number | string; dur?: number; vowel?: string | number; gain?: number }) {
+  function syllable(t: number, { pitch, bend = 1, dur = 0.08, gain = 0.2, vowel = "a" }: SyllableOptions) {
     const formants = { a: [760, 1250], u: [330, 880], e: [480, 1900], o: [470, 900], i: [300, 2300] }[vowel];
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.0001, t);
@@ -68,13 +93,13 @@ export function createSound(ctx) {
   }
 
   let lastPunch = 0;
-  const sounds = {
+  const sounds: { [N in SoundName]: (t: number, ...rest: number[]) => SoundResult<N> } = {
     whoosh(t: number) { noise(t, { f0: jitter(700, 0.2), f1: jitter(2600, 0.2), q: 1.4, dur: 0.16, gain: 0.16, attack: 0.03 }); },
     press(t: number) { tone(t, { f0: 190, f1: 70, dur: 0.09, gain: 0.5 }); noise(t, { type: "highpass", f0: 2500, dur: 0.025, gain: 0.12 }); },
     hey(t: number) { syllable(t, { pitch: jitter(430), bend: 1.25, dur: 0.09, vowel: "e", gain: 0.2 }); syllable(t + 0.1, { pitch: jitter(520), bend: 0.8, dur: 0.15, vowel: "a", gain: 0.22 }); },
     mumble(t: number, count = 4) {
-      const vowels = "aeuoi";
-      for (let i = 0; i < count; i++) syllable(t + i * 0.074, { pitch: jitter(360 + (i % 3) * 30, 0.12), bend: jitter(1, 0.12), dur: 0.062, vowel: vowels[Math.floor(Math.random() * 5)], gain: 0.1 });
+      const vowels = "aeuoi"; // each letter is a Vowel
+      for (let i = 0; i < count; i++) syllable(t + i * 0.074, { pitch: jitter(360 + (i % 3) * 30, 0.12), bend: jitter(1, 0.12), dur: 0.062, vowel: vowels[Math.floor(Math.random() * 5)] as Vowel, gain: 0.1 });
     },
     pant(t: number) { for (let i = 0; i < 3; i++) noise(t + i * 0.32, { f0: 900, f1: 500, q: 0.8, dur: 0.2, gain: 0.07, attack: 0.06 }); },
     zero(t: number) { tone(t, { type: "triangle", f0: jitter(1560, 0.03), dur: 0.12, gain: 0.07 }); },
@@ -98,7 +123,7 @@ export function createSound(ctx) {
     },
     threat(t: number) {
       // Six syllables, low, ending on a rise: a question that isn't one.
-      const shape = [["a", 150, 1], ["u", 160, 1], ["e", 176, 1.05], ["e", 168, 0.96], ["i", 188, 1.1], ["i", 240, 1.42]];
+      const shape: [vowel: Vowel, pitch: number, bend: number][] = [["a", 150, 1], ["u", 160, 1], ["e", 176, 1.05], ["e", 168, 0.96], ["i", 188, 1.1], ["i", 240, 1.42]];
       shape.forEach(([vowel, pitch, bend], i) => syllable(t + i * 0.135, { pitch, bend, dur: i === 5 ? 0.3 : 0.11, vowel, gain: 0.26 }));
     },
     punch(t: number) {
@@ -108,7 +133,7 @@ export function createSound(ctx) {
       noise(t, { type: "lowpass", f0: jitter(1500, 0.3), f1: 300, dur: 0.05, gain: 0.2 });
     },
     /** The barrage's bark: mu-da, mu-da, faster and higher as it goes. */
-    muda(t, count = 12) {
+    muda(t: number, count = 12) {
       let at = t;
       for (let i = 0; i < count; i++) {
         const k = i / count, step = 0.2 - 0.075 * k, pitch = jitter(205 + 70 * k, 0.04);
@@ -155,7 +180,7 @@ export function createSound(ctx) {
 
   return {
     names: Object.keys(sounds),
-    play(name: string | number, delay = 0, ...rest) { return sounds[name]?.(ctx.currentTime + 0.012 + delay, ...rest) ?? null; },
+    play<N extends SoundName>(name: N, delay = 0, ...rest: number[]) { return sounds[name]?.(ctx.currentTime + 0.012 + delay, ...rest) ?? null; },
     stopAll() { for (const n of live) { try { n.stop(); } catch { /* already over */ } } live.clear(); },
   };
 }
