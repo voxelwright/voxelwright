@@ -86,6 +86,32 @@ node scripts/antigravity-mcp.mjs --check    # verify either form is registered (
 
 Without `--guarded` (or `--force`), the script refuses when T3 has other projects besides Voxelwright. It merges into existing JSON, saves a `.before` copy of any non-empty file, and never reads other files in the provider folder. `scripts/antigravity-mcp.test.mjs` proves the script against temp directories and runs in `npm run check` as `antigravity-mcp`.
 
+## Convert JavaScript to TypeScript
+
+The repository is moving to strict TypeScript one folder at a time. New files are `.ts`.
+
+```sh
+node scripts/typescript/convert.ts engine/mind --dry-run   # what would be renamed and rewritten, and what is left to you
+node scripts/typescript/convert.ts engine/mind             # rename, rewrite references, add the types a program can find
+node scripts/typescript/js-count.ts --write                # record the lower count of JavaScript files
+node scripts/typescript/same-code.ts                       # the converted files still run the same code
+node scripts/typescript/check.ts                           # every TypeScript file, each with its own config
+```
+
+The converter prints four lists to work through: references it could not settle, code that tests a file's extension, places where inference gave only `any`, and types too long to write in place. `--suffix` also rewrites a path such as `mind/door.mjs` when it matches the end of exactly one tracked file. `--with <file>` reads a caller for its argument types. For checks that use the page's `engine`, pass `--with scripts/typescript/page-globals.ts`.
+
+| Config | Globals | Files |
+| --- | --- | --- |
+| `engine/tsconfig.json` | Browser | The page, the kits and the games |
+| `tsconfig.browser.json` | Browser | The site, the interface kit and the sound workbench |
+| `tsconfig.node.json` | Node | Servers, builds, tools and rules |
+| `tsconfig.page-scripts.json` | Both, and the page's own | Benches, shots and probes that drive a page |
+| `tsconfig.tests.json` | Both, and the page's own | Tests: `test/`, `tests/`, `fixtures/`, `*.test.*` and the plugins' `check` files |
+
+A file belongs to exactly one config, and `check.ts` fails when it belongs to none or to two. Each config reports errors only in its own files. A test may leave out a parameter's type; every other strict rule holds there too. If a Node file needs `document`, move it to `tsconfig.page-scripts.json` and exclude it from `tsconfig.node.json`.
+
+`same-code.ts` prints the type escapes each file gained (`any`, `as unknown as`, `!`, `@ts-expect-error`) and refuses a new `@ts-ignore` or `@ts-nocheck`. A change to code in a converted file needs an entry with a reason in `scripts/typescript/same-code-exceptions.json`. Files that stay JavaScript are listed with their reasons in `scripts/typescript/js-files.json`.
+
 ## Check a change to this process
 
 ```sh

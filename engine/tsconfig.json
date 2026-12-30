@@ -1,10 +1,12 @@
 {
+  // The page: what a browser runs. It has no Node globals, so a page file that uses one is an error. Files that Node
+  // runs are in ../tsconfig.page-scripts.json (they also drive a page) or ../tsconfig.node.json.
   "compilerOptions": {
     "target": "ES2023",
     "module": "ESNext",
     "moduleResolution": "bundler",
     "lib": ["ES2023", "DOM", "DOM.Iterable"],
-    "types": ["@webgpu/types", "node"],
+    "types": ["@webgpu/types"],
     "strict": true,
     "noFallthroughCasesInSwitch": true,
     "noImplicitOverride": true,
@@ -15,5 +17,16 @@
     "verbatimModuleSyntax": true,
     "skipLibCheck": true
   },
-  "include": ["runtime", "render", "build", "probe", "page", "player", "landing", "blocks", "plugins", "shader", "test", "serve.mjs", "../kits", "../games"]
+  "include": [
+    "runtime/**/*.ts", "render/**/*.ts", "probe/**/*.ts", "page/**/*.ts", "player/**/*.ts", "landing/**/*.ts", "blocks/**/*.ts",
+    "plugins/*/page.ts", "shader/**/*.ts", "../kits/**/*.ts", "../games/**/*.ts"
+  ],
+  "exclude": [
+    "node_modules", "**/test", "**/tests", "**/fixtures", "**/*.test.ts", "../**/test", "../**/tests", "../**/fixtures", "../**/*.test.ts",
+    "blocks/serve.ts", "blocks/proof/cost.ts", "blocks/proof/look.ts", "blocks/proof/run.ts",
+    "landing/ina/heroes.ts", "landing/ina/queue.ts", "player/build.ts", "player/serve.ts", "shader/examples", "shader/*/build.ts",
+    "../games/sandbox/build.ts", "../games/voxels-world/places/sf/ad-boards/check-pictures.ts", "../games/voxels-world/places/sf/ad-boards/place.ts",
+    "../games/voxels-world/places/sf/placed-things.ts", "../games/voxels-world/sound/intro-audio.ts",
+    "../kits/characters/check.ts", "../kits/characters/face-portraits.ts", "../kits/weather/publish.ts"
+  ]
 }

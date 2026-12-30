@@ -28,7 +28,8 @@ How `serve.mjs` strips types for the browser is in `raw-webgpu`; allocation-free
   properties and import aliases "will error"; file extensions "are mandatory in import statements"; a type
   imported without `type` is "a value import, which will result in a runtime error". `erasableSyntaxOnly` and
   `verbatimModuleSyntax` in our tsconfig make `tsc` refuse what the stripper would choke on.
-- So the type checker sees the page only in CI (`engine-types`) and `engine/test/all.mjs`. A `.ts` file that
+- So the type checker sees `.ts` files only when something runs it: CI (`engine-types`) and
+  `node scripts/typescript/check.ts` for every config, `engine/test/all.mjs` for the page. A `.ts` file that
   type-errors still runs in the browser; a `.mjs` file is never checked at all, inside `include` or not, because `checkJs` is off.
 
 ## Unions and exhaustiveness

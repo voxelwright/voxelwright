@@ -1,0 +1,29 @@
+{
+  // What every TypeScript config here shares. engine/tsconfig.json has the same rules for the page, the kits and the games.
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ES2023"],
+    "types": [],
+    "typeRoots": ["./engine/node_modules/@types", "./engine/node_modules"],
+    // The only installed copies are the engine's; tools load them with createRequire or by path.
+    "paths": {
+      "typescript": ["./engine/node_modules/typescript"],
+      "esbuild": ["./engine/node_modules/esbuild"],
+      "playwright": ["./engine/node_modules/playwright"]
+    },
+    "strict": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitOverride": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    // JavaScript not yet converted is read for its types when something imports it, and is not checked.
+    "allowJs": true,
+    "checkJs": false,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": true
+  },
+  "files": []
+}

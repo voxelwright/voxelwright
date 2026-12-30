@@ -1,0 +1,177 @@
+// Writes the types a program can find into converted files: JSDoc's, then TypeScript's "infer from usage" fixes, until a
+// round adds nothing. A type that would hold `any` is not written: it is returned, for a person to look at.
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { lineAt } from './references.ts'
+import { isTestFile, ROOT, ts } from './repo.ts'
+
+export interface Place { file: string; line: number; text: string }
+/** Error code to how many. */
+export type ErrorCounts = ReadonlyMap<number, number>
+export interface Typed {
+  written: number
+  rounds: number
+  before: ErrorCounts
+  after: ErrorCounts
+  /** Where inference gave only `any`: nothing was written. A test's parameters are left out: they need no type. */
+  onlyAny: Place[]
+  /** Where the type found is too long to read in place: not written. */
+  needsName: Place[]
+  /** JSDoc types that name nothing TypeScript can find, such as `@returns {close}`: not written either. */
+  unknownNames: Place[]
+}
+
+/** TypeScript's own names for the fixes, in the order they are asked for: what an author wrote comes before what is inferred. */
+const FIXES = ['convertTypedefToType', 'annotateWithTypeFromJSDoc', 'inferFromUsage']
+/** Inference settles in three or four rounds; a file still changing after this many is left as it is. */
+const ROUNDS_MOST = 8
+/** A longer type is one call's literal arguments spelled out. It needs a name, which only a person can give. */
+const TYPE_MOST = 160
+/** "Cannot find name", "refers to a value", "cannot find namespace", "is not generic", "module has no exported member". */
+const NO_SUCH_TYPE = new Set([2304, 2552, 2749, 2503, 2315, 2694, 2307])
+
+function compilerOptions(): import('typescript').CompilerOptions {
+  const path = join(ROOT, 'tsconfig.base.json'), read = ts.readConfigFile(path, ts.sys.readFile)
+  if (read.error) throw new Error(ts.flattenDiagnosticMessageText(read.error.messageText, '\n'))
+  // Both kinds of globals: a test holds functions that run in the page. The file's own config decides what it may use.
+  Object.assign(read.config.compilerOptions, { lib: ['ES2023', 'DOM', 'DOM.Iterable'], types: ['node', '@webgpu/types'] })
+  return ts.parseJsonConfigFileContent(read.config, ts.sys, ROOT, undefined, path).options
+}
+
+/** Whether a fix's text holds the type `any`: read as code, so that a field or a comment called "any" does not count. */
+function holdsAny(text: string): boolean {
+  if (!/\bany\b/.test(text)) return false
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, text)
+  for (let token = scanner.scan(); token !== ts.SyntaxKind.EndOfFileToken; token = scanner.scan()) {
+    if (token !== ts.SyntaxKind.AnyKeyword) continue
+    const next = scanner.lookAhead(() => scanner.scan())
+    if (next !== ts.SyntaxKind.ColonToken && next !== ts.SyntaxKind.QuestionToken) return true
+  }
+  return false
+}
+
+/** Where each parameter's name ends, which is where its type would go. */
+function parameterEnds(tree: import('typescript').SourceFile | undefined): Set<number> {
+  const ends = new Set<number>()
+  const visit = (node: import('typescript').Node): void => {
+    if (ts.isParameter(node)) ends.add((node.questionToken ?? node.name).end)
+    ts.forEachChild(node, visit)
+  }
+  if (tree) visit(tree)
+  return ends
+}
+
+const IMPORTED_TYPES = /^(?:,?\s*type [\w$]+)+,?\s*$/
+
+/** The fixes add an import once for each place that needs it: one is enough, and none for a name in `not`. */
+function importOnce<C extends { at: number; length: number; add: string }>(changes: C[], not: ReadonlySet<string>): C[] {
+  const seen = new Set<string>()
+  return changes.map((c) => {
+    if (IMPORTED_TYPES.test(c.add)) {
+      const names = [...c.add.matchAll(/type ([\w$]+)/g)].map((m) => m[1]!)
+      const kept = names.filter((name) => !not.has(name) && !seen.has(`${c.at} ${name}`) && seen.add(`${c.at} ${name}`))
+      if (kept.length === names.length) return c
+      const list = kept.map((name) => `type ${name}`).join(', ')
+      return { ...c, add: list && (/^,/.test(c.add) ? `, ${list}` : `${list}${/,\s*$/.test(c.add) ? ', ' : ''}`) }
+    }
+    const whole = /^(\s*)import type \{ ([\w$, ]+) \} from (.*)$/s.exec(c.add)
+    if (!whole) return c
+    const kept = whole[2]!.split(/,\s*/).filter((name) => !not.has(name))
+    return { ...c, add: kept.length ? `${whole[1]}import type { ${kept.join(', ')} } from ${whole[3]}` : '' }
+  }).filter((c) => c.add !== '' || c.length > 0)
+}
+
+export function addTypes(root: string, files: string[], alsoRead: string[]): Typed {
+  const paths = files.map((file) => join(root, file)), texts = new Map(paths.map((path) => [path, { text: readFileSync(path, 'utf8'), version: 0 }]))
+  const strict = compilerOptions(), loose = { ...strict, noImplicitAny: false }
+  let options = strict
+  const snapshots = new Map<string, import('typescript').IScriptSnapshot>()
+  const service = ts.createLanguageService({
+    getCompilationSettings: () => options,
+    getCurrentDirectory: () => root,
+    getDefaultLibFileName: (o) => ts.getDefaultLibFilePath(o),
+    getScriptFileNames: () => [...paths, ...alsoRead.map((file) => join(root, file))],
+    getScriptVersion: (path) => String(texts.get(path)?.version ?? 0),
+    getScriptSnapshot: (path) => {
+      const own = texts.get(path)
+      if (own) return ts.ScriptSnapshot.fromString(own.text)
+      let kept = snapshots.get(path)
+      if (!kept && existsSync(path)) snapshots.set(path, kept = ts.ScriptSnapshot.fromString(readFileSync(path, 'utf8')))
+      return kept
+    },
+    fileExists: ts.sys.fileExists, readFile: ts.sys.readFile, readDirectory: ts.sys.readDirectory,
+    directoryExists: ts.sys.directoryExists, getDirectories: ts.sys.getDirectories, ...(ts.sys.realpath ? { realpath: ts.sys.realpath } : {}),
+  })
+  const errors = (): ErrorCounts => {
+    const counts = new Map<number, number>()
+    for (const rules of [strict, loose]) {
+      options = rules
+      const mine = paths.filter((_, i) => isTestFile(files[i]!) === (rules === loose))
+      for (const path of mine) for (const d of [...service.getSyntacticDiagnostics(path), ...service.getSemanticDiagnostics(path)]) counts.set(d.code, (counts.get(d.code) ?? 0) + 1)
+    }
+    options = strict
+    return counts
+  }
+  const format = { ...ts.getDefaultFormatCodeSettings('\n'), indentSize: 2, semicolons: ts.SemicolonPreference.Remove }
+  const preferences: import('typescript').UserPreferences = { quotePreference: 'single', importModuleSpecifierEnding: 'js', importModuleSpecifierPreference: 'relative', preferTypeOnlyAutoImports: true }
+
+  const before = errors()
+  let written = 0, rounds = 0, onlyAny: Place[] = [], needsName: Place[] = []
+  const unknownNames: Place[] = [], refused = new Set<string>()
+  const place = (path: string, source: string, at: number, type: string): Place => {
+    const name = /[\w$.]*[?)]?$/.exec(source.slice(0, at))?.[0] || source.slice(source.lastIndexOf('\n', at - 1) + 1).split('\n', 1)[0]!.trim().slice(0, 60)
+    return { file: files[paths.indexOf(path)]!, line: lineAt(source, at), text: `${name}${type.trim().replace(/\s+/g, ' ').slice(0, 120)}` }
+  }
+  for (let more = true; more && rounds < ROUNDS_MOST;) {
+    more = false; rounds++; onlyAny = []; needsName = []
+    for (const path of paths) for (const fix of FIXES) {
+      const own = texts.get(path)!, source = own.text
+      const { changes } = service.getCombinedCodeFix({ type: 'file', fileName: path }, fix, format, preferences)
+      // A fix may ask to change a file that is not being converted. That is not this tool's to do.
+      const asked = changes.filter((c) => c.fileName === path).flatMap((c) => c.textChanges)
+        // JSDoc exports every @typedef; TypeScript exports only what says so.
+        .map((c) => ({ at: c.span.start, length: c.span.length, add: fix === 'convertTypedefToType' ? c.newText.replace(/^(\s*)(interface|type)\b/, '$1export $2') : c.newText }))
+        .filter((c) => !refused.has(`${path}\0${c.add}`))
+        .sort((x, y) => x.at - y.at)
+      let known: typeof asked = []
+      const test = isTestFile(files[paths.indexOf(path)]!), parameters = test ? parameterEnds(service.getProgram()?.getSourceFile(path)) : null
+      for (const c of asked) {
+        if (holdsAny(c.add) && fix === 'inferFromUsage' && parameters?.has(c.at)) continue
+        if (holdsAny(c.add)) onlyAny.push(place(path, source, c.at, c.add))
+        else if (fix === 'inferFromUsage' && c.add.length > TYPE_MOST) needsName.push(place(path, source, c.at, c.add))
+        else known.push(c)
+      }
+      known = importOnce(known, new Set())
+      const apply = () => {
+        let text = '', from = 0
+        const spans: { from: number; to: number; change: (typeof asked)[number] }[] = []
+        for (const c of known) {
+          text += source.slice(from, c.at)
+          spans.push({ from: text.length, to: text.length + c.add.length, change: c })
+          text += c.add; from = c.at + c.length
+        }
+        own.text = text + source.slice(from)
+        own.version++ // even when back to the source: the service has seen the text between
+        return spans
+      }
+      let spans = apply()
+      if (own.text === source) continue
+      // `import { type URL }` hides the global URL that the code constructs. The type is the same without the import.
+      const hidden = new Set(service.getSemanticDiagnostics(path).filter((d) => d.code === 1361)
+        .map((d) => /'([\w$]+)'/.exec(ts.flattenDiagnosticMessageText(d.messageText, ' '))?.[1]).filter((name) => name !== undefined))
+      if (hidden.size) { known = importOnce(known, hidden); spans = apply() }
+      const lost = service.getSemanticDiagnostics(path).filter((d) => NO_SUCH_TYPE.has(d.code))
+        .flatMap((d) => spans.filter((s) => d.start !== undefined && d.start >= s.from && d.start < s.to).map((s) => s.change))
+      if (lost.length) {
+        for (const c of new Set(lost)) { refused.add(`${path}\0${c.add}`); unknownNames.push(place(path, source, c.at, c.add)) }
+        known = known.filter((c) => !lost.includes(c))
+        apply()
+      }
+      if (own.text === source) continue
+      written += known.filter((c) => /\w/.test(c.add)).length
+      more = true
+    }
+  }
+  for (const [path, { text, version }] of texts) if (version && text !== readFileSync(path, 'utf8')) writeFileSync(path, text)
+  return { written, rounds, before, after: errors(), onlyAny, needsName, unknownNames }
+}
