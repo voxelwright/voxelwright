@@ -2,11 +2,11 @@
 // Without this script the page is whole: the sign's links work and the fog stands still in CSS.
 // Reduced motion and forced colours keep that still fog; the fog stops if either turns on later.
 
-const host = document.querySelector(".lost");
-const canvas = host?.querySelector(".lost-fog");
+const host = document.querySelector<HTMLElement>(".lost");
+const canvas = host?.querySelector<HTMLCanvasElement>(".lost-fog");
 
 /** The asked-for address as people typed it: decoded where it can be, shortened in the middle. */
-export function shown(pathname: string, search = "") {
+export function shown(pathname: string, search = ""): string {
   let p = pathname + search;
   try {
     p = decodeURI(p);
@@ -32,7 +32,8 @@ async function settle() {
   } else if (!still && !stop && canvas) {
     const { startFog } = await import("./fog.ts");
     // a query may have changed while the module loaded
-    if (!stop && !calm.some((m) => m.matches)) stop = startFog(canvas, host);
+    // (the canvas was found in the host)
+    if (!stop && !calm.some((m) => m.matches)) stop = startFog(canvas, host!);
   }
 }
 if (host) {
