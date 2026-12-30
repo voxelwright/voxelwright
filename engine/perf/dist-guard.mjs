@@ -34,23 +34,26 @@ export function devCoreProblem(distDir, core = inspectDistCore(distDir)) {
   return core.release ? null : `${distDir} has a core.wasm of profile "${core.profile}", not "release" (${core.file ?? 'no core*.wasm in assets/ or page/'}): its timings are not the game's. Build one: ${RELEASE_BUILD}`
 }
 
+/** What sf/build.mjs bundles a city from. The kits' and the game's own tests are not in it. */
+const BUILT_FROM = ['engine/page', 'engine/core', 'engine/sf', 'engine/kit', 'engine/runtime', 'kits', 'games/voxels-world', ':(exclude)kits/test', ':(exclude)games/voxels-world/test']
+
 /**
  * Why a linked `dist` cannot show this checkout's code, or null: the folder is a symlink (scripts/worktree-link.mjs
- * makes one) and engine/page or engine/core has edits not committed, or a commit newer than the build.
+ * makes one) and what a city is built from has edits not committed, or a commit newer than the build.
  */
 export function staleLinkedDist(dist, repo) {
   const folder = resolve(dist), index = join(folder, 'sf', 'index.html')
   if (!lstatSync(folder, { throwIfNoEntry: false })?.isSymbolicLink() || !existsSync(index)) return null
   const git = (...args) => spawnSync('git', args, { cwd: repo, encoding: 'utf8' })
-  const paths = ['--', 'engine/page', 'engine/core']
-  const status = git('status', '--porcelain', ...paths), log = git('log', '-1', '--format=%ct %h', ...paths)
+  const paths = ['--', ...BUILT_FROM]
+  const status = git('status', '--porcelain', '-uall', ...paths), log = git('log', '-1', '--format=%ct %h', ...paths)
   const built = statSync(index).mtime
   const edited = status.stdout?.split('\n').filter(Boolean) ?? []
   const [at, commit] = (log.stdout ?? '').trim().split(' ')
   let why
-  if (status.status !== 0 || log.status !== 0) why = 'git could not say whether engine/page or engine/core changed since'
-  else if (edited.length) why = `this checkout has ${edited.length} uncommitted change${edited.length === 1 ? '' : 's'} under engine/page or engine/core (${edited[0].slice(3)})`
-  else if (Number(at) * 1000 > built.getTime()) why = `commit ${commit} changed engine/page or engine/core after it was built`
+  if (status.status !== 0 || log.status !== 0) why = 'git could not say whether the city\'s sources changed since'
+  else if (edited.length) why = `this checkout has ${edited.length} uncommitted change${edited.length === 1 ? '' : 's'} to the city's sources (${edited[0].slice(3)})`
+  else if (Number(at) * 1000 > built.getTime()) why = `commit ${commit} changed the city's sources after it was built`
   else return null
   return `${folder} is a link to ${realpathSync(folder)}, built ${built.toISOString()}, and ${why}: this run may not measure this checkout. Build a fresh folder and pass it: ${RELEASE_BUILD}, then --dist <dir>`
 }

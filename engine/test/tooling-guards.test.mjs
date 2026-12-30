@@ -98,12 +98,19 @@ test('a linked build older than the code beside it is said, and only then', (t) 
   at(Date.now() + 60_000)
   assert.equal(staleLinkedDist(link, repo), null)
   at(Date.now() - 3_600_000)
-  assert.match(staleLinkedDist(link, repo), /is a link to .*commit [0-9a-f]+ changed engine\/page or engine\/core after it was built.*--dist <dir>/)
+  assert.match(staleLinkedDist(link, repo), /is a link to .*commit [0-9a-f]+ changed the city's sources after it was built.*--dist <dir>/)
   assert.ok(staleLinkedDist(`${link}/`, repo), 'a trailing slash is the same link')
   assert.equal(staleLinkedDist(built, repo), null, 'a folder of its own is not a linked one')
   at(Date.now() + 60_000)
   writeFileSync(join(repo, 'engine', 'core', 'b.rs'), '2')
-  assert.match(staleLinkedDist(link, repo), /1 uncommitted change under engine\/page or engine\/core/)
+  assert.match(staleLinkedDist(link, repo), /1 uncommitted change to the city's sources \(engine\/core\/b\.rs\)/)
+  rmSync(join(repo, 'engine', 'core', 'b.rs'))
+  for (const [path, stale] of [['games/voxels-world/places/sf/physics-bridge.ts', true], ['kits/open-world/a.ts', true], ['engine/sf/a.mjs', true], ['engine/kit/a.ts', true], ['engine/runtime/a.ts', true], ['games/voxels-world/test/a.mjs', false], ['guide/a.md', false]]) {
+    mkdirSync(dirname(join(repo, path)), { recursive: true })
+    writeFileSync(join(repo, path), '3')
+    assert.equal(Boolean(staleLinkedDist(link, repo)), stale, path)
+    rmSync(join(repo, path))
+  }
   for (const tool of ['play-gate', 'demolition-memory']) assert.match(read(`engine/test/${tool}.mjs`), /if \(staleDistWarning\) console\.error/, tool)
 })
 
@@ -122,7 +129,7 @@ test('one file of the core runs its own checks; what the core is built on runs e
     ['acoustics.rs', ['acoustics', 'sound']], ['ffi/acoustics.rs', ['acoustics']],
     ['nav/rvo.rs', ['nav-rvo', 'crowd-wiring', 'eqs-perception']], ['ffi/nav.rs', ['nav-rvo']],
     ['bodies/carve.rs', ['blast', 'blast-core', 'building-damage', 'perf-tape']], ['bodies/living/vehicle/tyres.rs', ['drive-lab', 'fleet-handling']],
-    ['bodies/mod.rs', ['blast', 'even-car', 'wire-compat', 'frame-worker-fixes']], ['ffi/living.rs', ['living']],
+    ['bodies/mod.rs', ['blast', 'even-car', 'wire-compat', 'frame-worker-fixes', 'paged-turns', 'paged-watchdog', 'world-fold']], ['bodies/living/flyer/rotorcraft.rs', ['flight', 'rotorcraft-worker']], ['ffi/living.rs', ['living']],
   ]) {
     const { names } = covering([src + file])
     assert.ok(!names.has(EVERY), file)
@@ -134,17 +141,24 @@ test('one file of the core runs its own checks; what the core is built on runs e
   for (const file of ['acoustics.rs', 'nav/mod.rs', 'bodies/mod.rs']) assert.deepEqual([...covering([src + file]).names].filter((name) => !checks.has(name)), [], file)
 })
 
-test('the root check ends by saying it ran no engine code, passed or failed', (t) => {
+test('the root check ends by saying it ran no engine code, passed or failed, unless it did', (t) => {
   // The real script over checks of its own: the repository's would clear the .check logs of a run in progress.
   const dir = scratch(t)
   mkdirSync(join(dir, 'scripts'))
   copyFileSync(join(ROOT, 'scripts/check.mjs'), join(dir, 'scripts/check.mjs'))
   writeFileSync(join(dir, 'scripts/json-merge.mjs'), 'export const installMergeDriver = () => {}')
   writeFileSync(join(dir, 'scripts/worktree-link.mjs'), 'export const linkNodeModules = () => []')
-  writeFileSync(join(dir, 'scripts/checks.mjs'), `export const CHECKS = [{ name: 'good', cwd: '.', run: ['node', '-e', ''] }, { name: 'bad', cwd: '.', run: ['node', '-e', 'process.exit(1)'] }]
-export const ENGINE_PROFILES = {}, PROFILES = {}, engineCheckNames = () => [], profileProblems = () => [], failureExcerpt = () => ''`)
-  for (const [name, status] of [['good', 0], ['bad', 1]]) {
-    const r = node([join(dir, 'scripts/check.mjs'), '--only', name], { cwd: dir })
+  writeFileSync(join(dir, 'scripts/checks.mjs'), `export const CHECKS = [{ name: 'good', cwd: '.', run: ['node', '-e', ''] }, { name: 'bad', cwd: '.', run: ['node', '-e', 'process.exit(1)'] }, { name: 'engine-car', cwd: '.', profiles: ['car'], profileOnly: true, run: ['node', 'test/all.mjs'] }, { name: 'quick', cwd: '.', profiles: ['fast'], run: ['node', '-e', ''] }]
+export const ENGINE_PROFILES = {}, PROFILES = { fast: {}, car: {} }, engineCheckNames = () => [], profileProblems = () => [], failureExcerpt = () => ''`)
+  mkdirSync(join(dir, 'test'))
+  writeFileSync(join(dir, 'test/all.mjs'), '')
+  for (const slice of [['--profile=car'], ['--only', 'engine-car']]) {
+    const r = node([join(dir, 'scripts/check.mjs'), ...slice], { cwd: dir })
+    assert.equal(r.status, 0, r.stdout + r.stderr)
+    assert.doesNotMatch(r.stdout, /no engine code/, slice.join(' '))
+  }
+  for (const [args, status] of [[['--only', 'good'], 0], [['--only', 'bad'], 1], [['--profile=fast'], 0]]) {
+    const r = node([join(dir, 'scripts/check.mjs'), ...args], { cwd: dir })
     assert.equal(r.status, status, r.stdout + r.stderr)
     assert.equal(r.stdout.trimEnd().split('\n').at(-1), 'note: root check covers docs, skills, hygiene and lints only (no engine code). For engine changes run: npm --prefix engine run check -- --changed')
   }
