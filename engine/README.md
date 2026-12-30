@@ -21,6 +21,7 @@ npm run character -- --latest  # import & optimize newest Just Add Z .glb into ~
 npm run studio   # standalone Studio Bridge + Game-Use MCP on http://127.0.0.1:5764
 npm run postcards  # take the loading screen's postcards again after a car, the light or the city changed (services/deploy/README.md)
 npm run pre-push:shaders  # fast GPU pre-push check: 3-camera GPU pass diff vs perf-baseline.json + First-5-Min zero-late-compile burst
+npm run perf -- --help    # unified Perf & QA Lab CLI (isa, frame, autopsy, symbols, mem, tape, ab, ceilings)
 ```
 
 Install `uv` (`https://docs.astral.sh/uv/`) for the sound judge (`test/judged.mjs`) and the drawn-sheet builder (`make/drawn.mjs`).
