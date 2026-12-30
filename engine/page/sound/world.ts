@@ -822,15 +822,19 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
         const yawDiff = Math.abs(yaw - roomYaw)
         const sinceRoom = clock - roomLooked
         const moved = movedSq > 36 || yawDiff > 0.35
-        if (roomDirty || !Number.isFinite(movedSq) || (moved && sinceRoom >= 0.2) || sinceRoom >= 0.5) {
+        if (!roomState || !Number.isFinite(movedSq)) {
           roomLooked = clock; roomDirty = false
           roomEye[0] = eye[0]; roomEye[1] = eye[1]; roomEye[2] = eye[2]; roomYaw = yaw
-          // The first room is wanted at once; after it, a look is cast over the next frames (acoustics.ts `lookRoom`).
-          if (roomState && scene.acoustics.lookRoom) roomLook = scene.acoustics.lookRoom(eye, yaw)
-          else { roomState = scene.acoustics.probeRoom(eye, yaw); applyRoomAcoustics(voice.set, roomState, { under, cabin }) }
+          roomState = scene.acoustics.probeRoom(eye, yaw)
+          applyRoomAcoustics(voice.set, roomState, { under, cabin })
         } else if (roomLook) {
           const seen = roomLook()
           if (seen) { roomLook = null; roomState = seen; applyRoomAcoustics(voice.set, seen, { under, cabin }) }
+        } else if (roomDirty || (moved && sinceRoom >= 0.2) || sinceRoom >= 0.5) {
+          roomLooked = clock; roomDirty = false
+          roomEye[0] = eye[0]; roomEye[1] = eye[1]; roomEye[2] = eye[2]; roomYaw = yaw
+          if (scene.acoustics.lookRoom) roomLook = scene.acoustics.lookRoom(eye, yaw)
+          else { roomState = scene.acoustics.probeRoom(eye, yaw); applyRoomAcoustics(voice.set, roomState, { under, cabin }) }
         }
       }
       // The racing mix: fast and in a tunnel are read from what is so here (the speed of the driven car, and the room the

@@ -96,6 +96,15 @@ pub trait VoxelQuery {
     fn is_solid_fast(&mut self, x: i32, y: i32, z: i32) -> bool {
         self.voxel_kind(x, y, z) != 0
     }
+    /// Returns the full `Kind` of fine cell `(x, y, z)` (`0` for air) in a single query.
+    #[inline]
+    fn voxel_kind_fast(&mut self, x: i32, y: i32, z: i32) -> Kind {
+        if self.is_solid_fast(x, y, z) {
+            self.voxel_kind(x, y, z)
+        } else {
+            0
+        }
+    }
     /// Returns the full `Kind` of fine cell `(x, y, z)` (`0` for air).
     fn voxel_kind(&mut self, x: i32, y: i32, z: i32) -> Kind;
     /// Transient occupied cell of a landed body, for cover probes against live rubble.
@@ -113,6 +122,11 @@ impl VoxelQuery for Ground {
     #[inline]
     fn is_solid_fast(&mut self, x: i32, y: i32, z: i32) -> bool {
         Ground::solid_no_alloc(self, x, y, z)
+    }
+
+    #[inline]
+    fn voxel_kind_fast(&mut self, x: i32, y: i32, z: i32) -> Kind {
+        Ground::kind_no_alloc(self, x, y, z)
     }
 
     #[inline]

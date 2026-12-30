@@ -28,6 +28,7 @@ export function createPedFlow(o: StreetOptions, graph: StreetWorldGraph, getCras
   let due = false, laying = false
   /** Whose step it is while both wait: a man who fires on and on has a field to lay every step, and the ground ahead of him would stay unread. */
   let readNext = false
+  let lastDidNavWork = false
   const hasWasmFlow = (): boolean => !!(o.land.memory && o.land.nav_flow_clear && o.land.nav_flow_add_threat && o.land.nav_flow_anew && o.land.nav_flow_step && o.land.nav_flow_sample && o.land.nav_flow_vec_ptr)
 
   const hasAwningAt = (cx: number, cz: number, baseY: number): number | null => {
@@ -68,6 +69,7 @@ export function createPedFlow(o: StreetOptions, graph: StreetWorldGraph, getCras
   }
 
   const syncPanicFlow = (eye: readonly number[], t: number): ActiveThreat[] => {
+    lastDidNavWork = false
     const active: ActiveThreat[] = []
     const crashShocks = getCrashShocks()
     for (let i = o.shocks.length - 1; i >= 0; i--) {
@@ -109,7 +111,7 @@ export function createPedFlow(o: StreetOptions, graph: StreetWorldGraph, getCras
     // (One of the two a step: the ground is read, or the field laid; by turns while both wait.)
     readNext = !readNext || !(laying || due)
     while (unread.length && readNext) {
-      if (o.land.nav_fill!(unread[0].x, unread[0].z, FILL_TILES, UPKEEP_CELLS)) { late = true; return active }
+      if (o.land.nav_fill!(unread[0].x, unread[0].z, FILL_TILES, UPKEEP_CELLS)) { late = true; lastDidNavWork = true; return active }
       unread.shift()
     }
     // (The ways out are laid over what is read by now, and once more when the rest of it is.)
@@ -121,6 +123,7 @@ export function createPedFlow(o: StreetOptions, graph: StreetWorldGraph, getCras
       for (const th of active) o.land.nav_flow_add_threat!(th.x, th.y, th.z, th.radius)
     }
     if (laying) {
+      lastDidNavWork = true
       const spans = o.land.nav_flow_step!(FLOW_SLICE)
       if (spans >= 0) { laying = false; flowSpansActive = spans }
     }
@@ -159,6 +162,7 @@ export function createPedFlow(o: StreetOptions, graph: StreetWorldGraph, getCras
     updateAwnings, hasAwningAt, findAwningNear, syncPanicFlow, sampleFlow, reset,
     clearAwnings: () => awningCache.clear(),
     get flowSpansActive() { return flowSpansActive },
+    get didNavWork() { return lastDidNavWork },
   }
 }
 

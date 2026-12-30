@@ -52,6 +52,11 @@ struct FarScratch {
     kept: Vec<(FarPlane, u32)>,
     /// The lines of the fronts kept, a building's once.
     lines: Vec<[f32; LINES]>,
+    /// Active time-sliced far-wall build state (`bay_far_wall_begin` / `bay_far_wall_step`).
+    job_x: i32,
+    job_z: i32,
+    job_cursor: usize,
+    job_active: bool,
 }
 
 /// One wall. `x` and `z` are its middle from the field's corner, `n` faces out.
@@ -338,24 +343,32 @@ fn bins_far(p: &FarPlane, mut visit: impl FnMut(usize)) {
     }
 }
 
-fn gather_far(x: i32, z: i32, ids: &mut Vec<u32>, planes: &mut Vec<FarPlane>) {
-    let corner = [x - FAR_REACH, z - FAR_REACH];
-    let span = (FAR_BIN * FAR_SIDE) as f32;
+fn gather_far_ids(x: i32, z: i32, ids: &mut Vec<u32>, planes: &mut Vec<FarPlane>) {
     planes.clear();
     with_hero_index(|all, idx| {
         idx.collect_house_ids_in_box_fast(all, x - FAR_REACH, z - FAR_REACH, x + FAR_REACH, z + FAR_REACH, ids);
     });
+}
+
+fn gather_far_slice(x: i32, z: i32, ids: &[u32], planes: &mut Vec<FarPlane>) {
+    let corner = [x - FAR_REACH, z - FAR_REACH];
+    let span = (FAR_BIN * FAR_SIDE) as f32;
+    let reach = FAR_REACH as f32;
     crate::landmarks::for_each_house_far_walls(ids, corner, FAR_MIN_LEN, |p| {
         let pad = p.half + slope_run(&p) + 18.0;
         if p.x + pad < 0.0 || p.z + pad < 0.0 || p.x - pad > span || p.z - pad > span {
             return;
         }
-        let reach = FAR_REACH as f32;
         if p.head.is_some_and(|h| h.sort == HeadSort::Machine) && (p.x - reach).hypot(p.z - reach) > MACHINE_REACH {
             return;
         }
         planes.push(p);
     });
+}
+
+fn gather_far(x: i32, z: i32, ids: &mut Vec<u32>, planes: &mut Vec<FarPlane>) {
+    gather_far_ids(x, z, ids, planes);
+    gather_far_slice(x, z, ids, planes);
 }
 
 fn pack_far(x: i32, z: i32, scratch: &mut FarScratch, out: &mut Vec<f32>) {
@@ -467,12 +480,60 @@ fn pack_far(x: i32, z: i32, scratch: &mut FarScratch, out: &mut Vec<f32>) {
 pub extern "C" fn bay_far_wall_field(x: i32, z: i32) -> *const f32 {
     FAR_FIELD.with_borrow_mut(|out| {
         FAR_SCRATCH.with_borrow_mut(|scratch| {
+            scratch.job_active = false;
             gather_far(x, z, &mut scratch.ids, &mut scratch.planes);
             pack_far(x, z, scratch, out);
         });
         out.as_ptr()
     })
 }
+
+/// Begins a time-sliced far-wall field build for `(x, z)` so live driving never stalls between frames (#2855).
+/// Call [`bay_far_wall_step`] until it returns `1`, then read [`bay_far_wall_field_ptr`] / [`bay_far_wall_field_words`].
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_far_wall_begin(x: i32, z: i32) -> i32 {
+    FAR_SCRATCH.with_borrow_mut(|scratch| {
+        gather_far_ids(x, z, &mut scratch.ids, &mut scratch.planes);
+        scratch.job_x = x;
+        scratch.job_z = z;
+        scratch.job_cursor = 0;
+        scratch.job_active = true;
+        scratch.ids.len().min(i32::MAX as usize) as i32
+    })
+}
+
+/// Advances an active far-wall field build by up to `budget` houses, or packs the final field once all houses are
+/// gathered. Returns `1` when `FAR_FIELD` is complete and ready to read, `0` while more slices remain.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_far_wall_step(budget: u32) -> i32 {
+    FAR_SCRATCH.with_borrow_mut(|scratch| {
+        if !scratch.job_active {
+            return 1;
+        }
+        let total = scratch.ids.len();
+        if scratch.job_cursor < total {
+            let take = (budget.max(1) as usize).min(total - scratch.job_cursor);
+            let start = scratch.job_cursor;
+            let end = start + take;
+            let (x, z) = (scratch.job_x, scratch.job_z);
+            let ids = &scratch.ids[start..end];
+            gather_far_slice(x, z, ids, &mut scratch.planes);
+            scratch.job_cursor = end;
+            // Always yield between the last gather slice and `pack_far` when work was done so sorting/binning
+            // runs in its own clean post-frame slice.
+            if total > 0 {
+                return 0;
+            }
+        }
+        let (x, z) = (scratch.job_x, scratch.job_z);
+        FAR_FIELD.with_borrow_mut(|out| pack_far(x, z, scratch, out));
+        scratch.job_active = false;
+        1
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_far_wall_field_ptr() -> *const f32 { FAR_FIELD.with_borrow(Vec::as_ptr) }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_far_wall_field_words() -> usize { FAR_FIELD.with_borrow(Vec::len) }
@@ -720,6 +781,23 @@ mod tests {
         store.for_each_far_walls(&ids, field_corner, FAR_MIN_LEN, |p| count += usize::from(!p.head.is_some_and(|h| h.sort == HeadSort::Machine)));
         assert_eq!(count, raw_planes.len());
         assert_eq!(store.total_builds(), 0, "far wall extraction must never build any house");
+
+        // Verify time-sliced `gather_far_slice` + `pack_far` is bit-exact with single-shot `pack_far` (#2855).
+        let (fx, fz) = (field_corner[0] + FAR_REACH, field_corner[1] + FAR_REACH);
+        let mut whole_scratch = FarScratch::default();
+        whole_scratch.ids = ids.clone();
+        store.for_each_far_walls(&whole_scratch.ids, field_corner, FAR_MIN_LEN, |p| whole_scratch.planes.push(p));
+        let mut whole_out = Vec::new();
+        pack_far(fx, fz, &mut whole_scratch, &mut whole_out);
+
+        let mut sliced_scratch = FarScratch::default();
+        sliced_scratch.ids = ids;
+        for chunk in sliced_scratch.ids.chunks(3) {
+            store.for_each_far_walls(chunk, field_corner, FAR_MIN_LEN, |p| sliced_scratch.planes.push(p));
+        }
+        let mut sliced_out = Vec::new();
+        pack_far(fx, fz, &mut sliced_scratch, &mut sliced_out);
+        assert_eq!(sliced_out, whole_out, "sliced far-wall build must match whole build word-for-word");
     }
 
     #[test]

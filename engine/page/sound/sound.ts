@@ -10,7 +10,7 @@ import { ACOUSTIC, DUCK, NOTE, SET, BUS, TIER } from './dsp.ts'
 import { mixer, OPEN_HZ, type Mixer } from './mixer.ts'
 import { compile, type Patch } from './patch.ts'
 import { createAiAudio, cueOf, makeCeilingCurve, type AiAudio } from './ai.ts'
-import { applyPathToHear, type AcousticProbe, type RoomAcoustics } from './acoustics.ts'
+import { applyPathToHear, type AcousticProbe, type PathAcoustics, type RoomAcoustics } from './acoustics.ts'
 import { createKeptPaths } from './kept-paths.ts'
 import { loadAudioPrefs, saveAudioPrefs, sanitizeAudioPrefs, type AudioPrefs, type AudioPrefsPatch } from './audio-prefs.ts'
 
@@ -253,9 +253,26 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
   const ear = { at: [0, 0, 0] as [number, number, number], right: [1, 0] as [number, number], ahead: [0, -1] as [number, number] }
   let probe: AcousticProbe | null = opts.acoustics ?? null
   let roomEnclosure = 0
-  let lastPathX = NaN, lastPathY = NaN, lastPathZ = NaN
-  let lastPathTrans = 1, lastPathOccl = 0, lastPathDiff = 0, lastPathCut = 20000
-  const lastPathDir: [number, number, number] = [0, 0, -1]
+  // Multi-entry 2.4 m spatial cache for one-shot acoustic paths so demolition rubble/impact bursts share a single
+  // diffraction probe per crater instead of running synchronous 40-opening probes for every bounce (#2855).
+  const PATH_CELL = 24
+  const PATH_CACHE_MAX = 64
+  const PATH_CACHE_TTL_S = 0.30
+  const PATH_EAR_MOVE_CELLS = 16
+  const MAX_FULL_ONESHOT_PROBES_PER_FRAME = 1
+  const MAX_EXTRA_ONESHOT_PROBES_PER_FRAME = 1
+  interface OneShotPath {
+    qx: number; qy: number; qz: number
+    atSec: number
+    transmission: number; occlusion: number; diffraction: number; cutoffHz: number; directTransmission: number
+    dirX: number; dirY: number; dirZ: number
+    full: boolean
+  }
+  const pathCache = new Map<string, OneShotPath>()
+  let pathCacheEarX = NaN, pathCacheEarY = NaN, pathCacheEarZ = NaN
+  let oneShotProbesThisFrame = 0
+  let oneShotExtraProbesThisFrame = 0
+  const oneShotDir: [number, number, number] = [0, 0, -1]
   let notes: number[] = [], sets: number[] = [], spent = 0, held = 1
   /** Held notes that are recordings, by name: each with what lets it go. */
   const sampled = new Map<number, () => void>()
@@ -308,7 +325,12 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
     }
   }
 
-  const clearPathCache = () => { lastPathX = NaN }
+  const clearPathCache = () => {
+    pathCache.clear()
+    pathCacheEarX = NaN
+    oneShotProbesThisFrame = 0
+    oneShotExtraProbesThisFrame = 0
+  }
   const kept = createKeptPaths()
   const hear = (at: readonly [number, number, number], reach = 4, goesOn = '') => {
     const dx = (at[0] - ear.at[0]) / M, dy = (at[1] - ear.at[1]) / M, dz = (at[2] - ear.at[2]) / M, far = Math.hypot(dx, dy, dz), flat = Math.hypot(dx, dz) || 1
@@ -320,21 +342,85 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
     const base = { gain, pan: side, lp: (400 + 19600 * Math.exp(-far / 90)) * (front < 0 ? 0.75 + 0.25 * (1 + front) : 1), late: far / SPEED, far }
     if (probe && base.gain >= 0.002 && far > 0.35) {
       const through = probe
-      if (goesOn) return applyPathToHear(base, kept.path(goesOn, at, performance.now() / 1000, () => through.searchPath?.(at, ear.at, Math.min(most * M, 1200)) ?? { path: through.probePath(at, ear.at, Math.min(most * M, 1200)), done: true, step() {} }), ear.right)
-      const qx = Math.floor(at[0]), qy = Math.floor(at[1]), qz = Math.floor(at[2])
-      if (qx !== lastPathX || qy !== lastPathY || qz !== lastPathZ) {
-        const p = through.probePath(at, ear.at, Math.min(most * M, 1200))
-        lastPathX = qx; lastPathY = qy; lastPathZ = qz
-        lastPathTrans = p.transmission; lastPathOccl = p.occlusion; lastPathDiff = p.diffraction; lastPathCut = p.cutoffHz
-        lastPathDir[0] = p.apparentDir[0]; lastPathDir[1] = p.apparentDir[1]; lastPathDir[2] = p.apparentDir[2]
+      const nowSec = performance.now() / 1000
+      if (goesOn) return applyPathToHear(base, kept.path(goesOn, at, nowSec, () => through.searchPath?.(at, ear.at, Math.min(most * M, 1200)) ?? { path: through.probePath(at, ear.at, Math.min(most * M, 1200)), done: true, step() {} }), ear.right)
+      if (!Number.isFinite(pathCacheEarX)
+        || Math.abs(ear.at[0] - pathCacheEarX) + Math.abs(ear.at[1] - pathCacheEarY) + Math.abs(ear.at[2] - pathCacheEarZ) > PATH_EAR_MOVE_CELLS) {
+        pathCache.clear()
+        pathCacheEarX = ear.at[0]; pathCacheEarY = ear.at[1]; pathCacheEarZ = ear.at[2]
       }
+      const qx = Math.floor(at[0] / PATH_CELL), qy = Math.floor(at[1] / PATH_CELL), qz = Math.floor(at[2] / PATH_CELL)
+      const key = `${qx},${qy},${qz}`
+      let entry = pathCache.get(key)
+      if (entry && nowSec - entry.atSec > PATH_CACHE_TTL_S) {
+        pathCache.delete(key)
+        entry = undefined
+      }
+      if (!entry) {
+        // Under heavy burst load, first check if a fresh neighboring cell (within ~4.8 m) already resolved diffraction.
+        if (oneShotProbesThisFrame >= MAX_FULL_ONESHOT_PROBES_PER_FRAME) {
+          let best: OneShotPath | undefined
+          let bestD2 = 10 // <= 3 quantized cells (~4.8 m)
+          for (const e of pathCache.values()) {
+            if (!e.full || nowSec - e.atSec > PATH_CACHE_TTL_S) continue
+            const d2 = (e.qx - qx) ** 2 + (e.qy - qy) ** 2 + (e.qz - qz) ** 2
+            if (d2 < bestD2) { bestD2 = d2; best = e }
+          }
+          if (best) entry = best
+        }
+        if (!entry) {
+          const maxDist = Math.min(most * M, 1200)
+          let p: PathAcoustics
+          let full = true
+          if (oneShotProbesThisFrame >= MAX_FULL_ONESHOT_PROBES_PER_FRAME && through.searchPath) {
+            // Fast direct-line trace only (~0.04 ms); escalate to full diffraction at most once extra per frame
+            // when occlusion pushes gain near/below the 0.002 audibility gate so bursts never stall mover.onmessage.
+            const direct = through.searchPath(at, ear.at, maxDist)
+            p = direct.path
+            full = direct.done
+            if (!full && base.gain * p.transmission < 0.003 && oneShotExtraProbesThisFrame < MAX_EXTRA_ONESHOT_PROBES_PER_FRAME) {
+              p = through.probePath(at, ear.at, maxDist)
+              oneShotExtraProbesThisFrame++
+              full = true
+            }
+          } else {
+            p = through.probePath(at, ear.at, maxDist)
+            oneShotProbesThisFrame++
+          }
+          if (full) {
+            if (pathCache.size >= PATH_CACHE_MAX) {
+              const oldest = pathCache.keys().next().value
+              if (oldest !== undefined) pathCache.delete(oldest)
+            }
+            entry = {
+              qx, qy, qz, atSec: nowSec,
+              transmission: p.transmission, occlusion: p.occlusion, diffraction: p.diffraction,
+              cutoffHz: p.cutoffHz, directTransmission: p.directTransmission,
+              dirX: p.apparentDir[0], dirY: p.apparentDir[1], dirZ: p.apparentDir[2],
+              full: true,
+            }
+            pathCache.set(key, entry)
+          } else {
+            oneShotDir[0] = p.apparentDir[0]; oneShotDir[1] = p.apparentDir[1]; oneShotDir[2] = p.apparentDir[2]
+            return applyPathToHear(base, {
+              transmission: p.transmission,
+              occlusion: p.occlusion,
+              diffraction: p.diffraction,
+              cutoffHz: p.cutoffHz,
+              directTransmission: p.directTransmission,
+              apparentDir: oneShotDir,
+            }, ear.right)
+          }
+        }
+      }
+      oneShotDir[0] = entry.dirX; oneShotDir[1] = entry.dirY; oneShotDir[2] = entry.dirZ
       return applyPathToHear(base, {
-        transmission: lastPathTrans,
-        occlusion: lastPathOccl,
-        diffraction: lastPathDiff,
-        cutoffHz: lastPathCut,
-        directTransmission: lastPathTrans,
-        apparentDir: lastPathDir,
+        transmission: entry.transmission,
+        occlusion: entry.occlusion,
+        diffraction: entry.diffraction,
+        cutoffHz: entry.cutoffHz,
+        directTransmission: entry.directTransmission,
+        apparentDir: oneShotDir,
       }, ear.right)
     }
     return base
@@ -437,7 +523,13 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
       ear.at = [eye[0], eye[1], eye[2]]
       ear.right = [Math.cos(yaw), Math.sin(yaw)]
       ear.ahead = [Math.sin(yaw), -Math.cos(yaw)]
-      clearPathCache()
+      oneShotProbesThisFrame = 0
+      oneShotExtraProbesThisFrame = 0
+      if (Number.isFinite(pathCacheEarX)
+        && Math.abs(eye[0] - pathCacheEarX) + Math.abs(eye[1] - pathCacheEarY) + Math.abs(eye[2] - pathCacheEarZ) > PATH_EAR_MOVE_CELLS) {
+        pathCache.clear()
+        pathCacheEarX = NaN
+      }
       kept.frame(performance.now() / 1000)
       mixStep()
       flush()

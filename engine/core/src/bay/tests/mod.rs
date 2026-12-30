@@ -8180,8 +8180,7 @@ fn bridge_column_solid_cache_matches_column_across_all_heights() {
         }
         // Verify solid_cache populated this bridge column with air_above >= deck/barrier top and ceil == i32::MIN.
         let epoch = STATE.with(|st| st.pack_gen.get());
-        let idx = ((x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663)) as usize) & 2047;
-        let entry = STATE.with(|st| st.solid_cache.borrow()[idx]);
+        let entry = STATE.with(|st| st.solid_get(x, z, epoch)).expect("bridge column must populate solid_cache");
         assert_eq!(entry.epoch, epoch, "bridge column ({x},{z}) must populate solid_cache");
         assert_eq!((entry.x, entry.z), (x, z));
         assert_eq!(entry.ceil, i32::MIN, "bridge column solid_cache must keep ceil=i32::MIN");
@@ -8577,5 +8576,78 @@ fn coated_landmark_glass_carries_coat_and_bearing_across_lods_and_uncoated_does_
             }
         }
     }
+    reset();
+}
+
+/// #2855: `ground_cache`, `under_cache`, and `solid_cache` (for both `skipped_kerbs` and hero columns with
+/// carved basements) must match uncached `column()` across every queried height.
+#[test]
+fn ground_under_and_skipped_kerb_solid_cache_match_column() {
+    clear();
+    begin();
+    landmarks(true);
+    let (gw, tw) = (41i32, 41i32);
+    let mut b = Vec::new();
+    for w in [0x3159_4142i32, 0, 0, 400, 10, gw, 0, 0, 10, tw, 0, 0, 0, 0, 0, 0] {
+        b.extend(w.to_le_bytes());
+    }
+    b.extend((0..gw * gw).flat_map(|i| (30i16 + (i % gw) as i16).to_le_bytes()));
+    b.extend((0..tw * tw).flat_map(|i| (30i16 + (i % tw) as i16).to_le_bytes()));
+    b.extend((0..tw * tw).map(|i| if (i % tw) % 3 == 0 { PAVEMENT } else { ROAD }));
+    b.resize(b.len() + (tw * tw) as usize, 0);
+    let to = room(b.len());
+    unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), to, b.len()) };
+    assert_eq!(load(), 1);
+
+    // Place a house with a carved basement (`dug`) so hero `solid_cache` must not report `y <= g` as solid.
+    let mut site = crate::houses::record::Site::level([200, 200], 0, 50);
+    site.key = 9091;
+    site.eave_2dm = 36;
+    let raised = landmarks::raise(&[site]);
+    assert_eq!(raised.len(), 1);
+    let (hid, [hx, hz], hfoot, hturn) = raised[0];
+    assert_eq!(hero(hid, hx, hz, hfoot, hturn), 1);
+
+    // Query high air first (triggers `skipped_kerbs = true` in `kind_single_miss`), then verify low/ground/basement heights.
+    for &(x, z) in &[(100, 100), (120, 150), (200, 200), (210, 210)] {
+        let g1 = ground(x, z);
+        let g2 = ground(x, z);
+        assert_eq!(g1, g2, "ground cache must be repeatable at ({x},{z})");
+
+        let _ = kind_single(x, g1 + 400, z);
+        let air_bound = cached_air_above(x, z);
+        for y in (g1 - 20)..=(g1 + 120) {
+            let ks = kind_single(x, y, z);
+            let ss = solid_single(x, y, z);
+            let col_k = STATE.with(|st| {
+                state_with_ref(&st.packs, |packs| {
+                    let c = column(packs, x, z, 1);
+                    kind_at(&c, x, y, z, 1)
+                })
+            });
+            assert_eq!(ks, col_k, "kind_single mismatch after skipped_kerbs/hero cache at ({x},{y},{z})");
+            assert_eq!(ss, col_k != 0, "solid_single mismatch at ({x},{y},{z})");
+            if let Some(ab) = air_bound {
+                if y > ab {
+                    assert_eq!(col_k, 0, "cached_air_above={ab} violated by solid cell at ({x},{y},{z})");
+                }
+            }
+        }
+        for top_y in [g1 + 15, g1 + 5, g1 - 5] {
+            let u1 = under(x, top_y, z, 40);
+            let u2 = under(x, top_y, z, 40);
+            assert_eq!(u1, u2, "under_cache mismatch at ({x},{top_y},{z})");
+            let expected = STATE.with(|st| {
+                state_with_ref(&st.packs, |packs| {
+                    let c = column(packs, x, z, 1);
+                    ((top_y - 39)..=top_y).rev().find(|&yy| kind_at(&c, x, yy, z, 1) != 0).map_or(i32::MIN, |yy| yy + 1)
+                })
+            });
+            assert_eq!(u1, expected, "under() must match full column at ({x},{top_y},{z})");
+        }
+    }
+
+    STATE.with(|st| state_with_mut(&st.heroes, |h| h.clear()));
+    landmarks::raise(&[]);
     reset();
 }

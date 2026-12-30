@@ -1367,6 +1367,25 @@ impl Pack {
         false
     }
 
+    #[inline]
+    pub(super) fn max_stem_top_near(&self, x: i32, z: i32) -> i32 {
+        if self.stems.is_empty() {
+            return i32::MIN;
+        }
+        let patch = self.patch_at(x, z);
+        let mut best = i32::MIN;
+        for &i in self.stems.get(patch) {
+            let t = self.trunks[i as usize];
+            let dx = x - t[0];
+            let dz = z - t[1];
+            let reach = if t[3] & TRUNK_PALM != 0 { REACH } else { (t[3] & 255) + 1 };
+            if dx * dx + dz * dz <= reach * reach {
+                best = best.max(t[2] + 8);
+            }
+        }
+        best
+    }
+
     /// Unified tree/bush/palm column classifier shared between `owned_column` and `column_for_min_y`.
     pub(super) fn tree_what(
         &self,
@@ -2661,31 +2680,71 @@ pub fn kind_single(x: i32, y: i32, z: i32) -> Kind {
 }
 
 /// Evaluates a cache-missed single-cell kind query after `in_tunnel`, `solid_cache`, and `fast_solid_check`
-/// have already been checked, and caches the resulting column bounds when safe (#73, #1595).
-fn kind_single_miss(x: i32, y: i32, z: i32, in_tunnel: bool, epoch: u32, idx: usize) -> Kind {
+/// have already been checked, and caches the resulting column bounds when safe (#73, #1595, #2855).
+fn kind_single_miss(x: i32, y: i32, z: i32, in_tunnel: bool, epoch: u32) -> Kind {
     STATE.with(|st| state_with_ref(&st.packs, |packs| {
         with_kept_column(packs, x, z, Some(y), epoch, |c, skipped_kerbs| {
-            if !skipped_kerbs && !in_tunnel && c.hero_n == 0 {
+            if !in_tunnel {
                 let max_fix = c.fixtures.iter().map(|f| f.high).max().unwrap_or(i32::MIN);
+                let kerb_top = if skipped_kerbs { c.g + 1 } else { c.g + c.kerb };
                 let (base_ceil, col_top) = match c.what {
-                    What::Open => (c.fixtures.iter().map(|f| f.low).min().unwrap_or(i32::MAX), c.g + c.kerb),
-                    What::By(_, _, roof, _, Some(t)) => (i32::MIN, t.top().max(roof + 4).max(c.g + c.kerb)),
-                    What::In(_, _, RoofColumn { roof, .. }, _) | What::By(_, _, roof, ..) | What::Mass(roof, ..) => (i32::MIN, (roof + 4).max(c.g + c.kerb)),
-                    What::Crown { top, trunk, .. } => (i32::MIN, crown_top(top, trunk).max(c.g + c.kerb)),
-                    What::Palm(PalmColumn { top, .. }) => (i32::MIN, top.max(c.g + c.kerb)),
+                    What::Open => (c.fixtures.iter().map(|f| f.low).min().unwrap_or(i32::MAX), kerb_top),
+                    What::By(_, _, roof, _, Some(t)) => (i32::MIN, t.top().max(roof + 4).max(kerb_top)),
+                    What::In(_, _, RoofColumn { roof, .. }, _) | What::By(_, _, roof, ..) | What::Mass(roof, ..) => (i32::MIN, (roof + 4).max(kerb_top)),
+                    What::Crown { top, trunk, .. } => (i32::MIN, crown_top(top, trunk).max(kerb_top)),
+                    What::Palm(PalmColumn { top, .. }) => (i32::MIN, top.max(kerb_top)),
                 };
-                let (ceil, air_above) = if c.bridges.is_empty() {
-                    (base_ceil, col_top.max(max_fix))
+                let stem_top = if skipped_kerbs {
+                    pick(packs, x, z, 1).map_or(i32::MIN, |p| p.max_stem_top_near(x, z))
                 } else {
-                    (i32::MIN, col_top.max(max_fix).max(c.bridges.max_y(c.g)))
+                    i32::MIN
                 };
-                STATE.with(|st| state_with_mut(&st.solid_cache, |cache| {
-                    cache[idx] = SolidEntry { x, z, epoch, top: c.g + c.kerb, g: c.g, ground: c.ground, ceil, air_above };
-                }));
+                let raw_air = col_top.max(max_fix).max(stem_top);
+                let (ceil, air_above) = if skipped_kerbs {
+                    (i32::MIN, if c.bridges.is_empty() { raw_air } else { raw_air.max(c.bridges.max_y(c.g)) })
+                } else if c.bridges.is_empty() {
+                    (base_ceil, raw_air)
+                } else {
+                    (i32::MIN, raw_air.max(c.bridges.max_y(c.g)))
+                };
+                if c.hero_n == 0 {
+                    STATE.with(|st| st.solid_put(SolidEntry { x, z, epoch, top: kerb_top, g: c.g, ground: c.ground, ceil, air_above }));
+                } else {
+                    let mut hero_top = i32::MIN;
+                    let mut bounded = true;
+                    for slot in &c.heroes[..c.hero_n as usize] {
+                        if let Some((h, _, _)) = slot {
+                            if let Some(r) = landmarks::reach(h.sort) {
+                                hero_top = hero_top.max(h.at[1] + (r[4] * 10.0).ceil() as i32 + 2);
+                            } else {
+                                bounded = false;
+                                break;
+                            }
+                        }
+                    }
+                    if bounded {
+                        // Heroes may carve below `c.g` (e.g. dug rooms), so keep `g`/`top`/`ceil` at `i32::MIN`
+                        // and only expose the guaranteed upper-air ceiling `air_above`.
+                        STATE.with(|st| st.solid_put(SolidEntry { x, z, epoch, top: i32::MIN, g: i32::MIN, ground: c.ground, ceil: i32::MIN, air_above: air_above.max(hero_top) }));
+                    }
+                }
             }
             kind_at(c, x, y, z, 1)
         })
     }))
+}
+
+/// Reads the cached conservative `air_above` bound (in local Y cells) for `(x, z)` if resident in `solid_cache`.
+#[inline]
+pub(crate) fn cached_air_above(x: i32, z: i32) -> Option<i32> {
+    let origin = crate::world_source::origin();
+    let oy = origin.origin_cells[1];
+    let [px, _, pz] = origin.local_to_pack(x, 0, z);
+    if STATE.with(|st| st.tunnels.borrow().near(px, pz)) {
+        return None;
+    }
+    let epoch = STATE.with(|st| st.pack_gen.get());
+    STATE.with(|st| st.solid_get(px, pz, epoch).filter(|e| e.air_above < i32::MAX).map(|e| e.air_above.saturating_sub(oy)))
 }
 
 /// Paged-worker single-cell kind query backed by `PARTIAL_COLS` so vertical sweeps (`onBeforeBlast`, `canopyHits`)
@@ -2700,13 +2759,8 @@ pub(crate) fn kind_single_paged(x: i32, y: i32, z: i32) -> Kind {
         }
     }
     let epoch = STATE.with(|st| st.pack_gen.get());
-    let idx = ((px.wrapping_mul(73856093) ^ pz.wrapping_mul(19349663)) as usize) & 2047;
     if !in_tunnel {
-        let cached = STATE.with(|st| state_with_ref(&st.solid_cache, |cache| {
-            let e = cache[idx];
-            (e.epoch == epoch && e.x == px && e.z == pz).then_some(e)
-        }));
-        if let Some(e) = cached {
+        if let Some(e) = STATE.with(|st| st.solid_get(px, pz, epoch)) {
             if py > e.air_above {
                 return 0;
             }
@@ -2734,9 +2788,7 @@ pub(crate) fn kind_single_paged(x: i32, y: i32, z: i32) -> Kind {
         let kind = STATE.with(|st| state_with_ref(&st.packs, |packs| {
             let (k, solid) = super::boundary::cached_l0_column_kind(packs, px, py, pz, epoch);
             if let Some(entry) = solid {
-                STATE.with(|st| state_with_mut(&st.solid_cache, |cache| {
-                    cache[idx] = entry;
-                }));
+                STATE.with(|st| st.solid_put(entry));
             }
             k
         }));
@@ -2755,12 +2807,12 @@ pub(crate) fn kind_single_paged(x: i32, y: i32, z: i32) -> Kind {
 /// `kind_single_miss` for a cell out of a tunnel, kept in `cell_cache` for the pack generation (#1924). A building's
 /// column, and the band over a kerb, are never in `solid_cache`: a car held against a wall asked the same cells of
 /// them every substep, and worked out each one's whole column every time (about 1,200 columns a substep).
-fn kind_single_kept(x: i32, y: i32, z: i32, in_tunnel: bool, epoch: u32, idx: usize) -> Kind {
+fn kind_single_kept(x: i32, y: i32, z: i32, in_tunnel: bool, epoch: u32) -> Kind {
     let Ok(y16) = i16::try_from(y) else {
-        return kind_single_miss(x, y, z, in_tunnel, epoch, idx);
+        return kind_single_miss(x, y, z, in_tunnel, epoch);
     };
     if in_tunnel {
-        return kind_single_miss(x, y, z, in_tunnel, epoch, idx);
+        return kind_single_miss(x, y, z, in_tunnel, epoch);
     }
     let mut h = x.wrapping_mul(73856093) ^ y.wrapping_mul(19349663) ^ z.wrapping_mul(83492791);
     h ^= h >> 15;
@@ -2771,7 +2823,7 @@ fn kind_single_kept(x: i32, y: i32, z: i32, in_tunnel: bool, epoch: u32, idx: us
     if let Some(kind) = kept {
         return kind;
     }
-    let kind = kind_single_miss(x, y, z, in_tunnel, epoch, idx);
+    let kind = kind_single_miss(x, y, z, in_tunnel, epoch);
     // The newest first: the oldest of the set makes room.
     STATE.with(|st| state_with_mut(&st.cell_cache, |cache| {
         let ways = &mut cache[set..set + CELL_WAYS];
@@ -2791,15 +2843,7 @@ fn kind_single_pack(x: i32, y: i32, z: i32) -> Kind {
         }
     }
     let epoch = STATE.with(|st| st.pack_gen.get());
-    let idx = ((x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663)) as usize) & 2047;
-    let cached = if in_tunnel {
-        None
-    } else {
-        STATE.with(|st| state_with_ref(&st.solid_cache, |cache| {
-            let e = cache[idx];
-            (e.epoch == epoch && e.x == x && e.z == z).then_some(e)
-        }))
-    };
+    let cached = if in_tunnel { None } else { STATE.with(|st| st.solid_get(x, z, epoch)) };
     if let Some(e) = cached {
         if y > e.air_above {
             return 0;
@@ -2817,7 +2861,7 @@ fn kind_single_pack(x: i32, y: i32, z: i32) -> Kind {
     if matches!(STATE.with(|st| state_with_ref(&st.packs, |packs| fast_solid_check(packs, x, y, z))), Some(false)) {
         return 0;
     }
-    kind_single_kept(x, y, z, in_tunnel, epoch, idx)
+    kind_single_kept(x, y, z, in_tunnel, epoch)
 }
 
 /// Column-batched Bay cell sampler built once per `(x, z)` so vertical sweeps (`paged_solid_box`, `patch_floor`)
@@ -2981,12 +3025,8 @@ impl BayRegion<'_> {
         let px = x.saturating_add(self.ox);
         let pz = z.saturating_add(self.oz);
         let in_tunnel = self.region_tunnel && STATE.with(|st| st.tunnels.borrow().near(px, pz));
-        let idx = ((px.wrapping_mul(73856093) ^ pz.wrapping_mul(19349663)) as usize) & 2047;
         if !in_tunnel {
-            let cached = STATE.with(|st| state_with_ref(&st.solid_cache, |cache| {
-                let e = cache[idx];
-                (e.epoch == self.epoch && e.x == px && e.z == pz && e.ceil == i32::MAX).then_some(e)
-            }));
+            let cached = STATE.with(|st| st.solid_get(px, pz, self.epoch).filter(|e| e.ceil == i32::MAX));
             if let Some(e) = cached {
                 let mut q = ColumnQuery {
                     px, pz, oy: self.oy, in_tunnel: false, tunnel_g: None,
@@ -3019,9 +3059,7 @@ impl BayRegion<'_> {
                 } else {
                     (i32::MIN, col_top.max(max_fix).max(c.bridges.max_y(c.g)))
                 };
-                STATE.with(|st| state_with_mut(&st.solid_cache, |cache| {
-                    cache[idx] = SolidEntry { x: px, z: pz, epoch: self.epoch, top: c.g + c.kerb, g: c.g, ground: c.ground, ceil, air_above };
-                }));
+                STATE.with(|st| st.solid_put(SolidEntry { x: px, z: pz, epoch: self.epoch, top: c.g + c.kerb, g: c.g, ground: c.ground, ceil, air_above }));
             }
             let mut q = ColumnQuery {
                 px, pz, oy: self.oy, in_tunnel, tunnel_g,
@@ -3071,16 +3109,8 @@ pub(crate) fn nav_barrier_column(x: i32, z: i32, y_hi: i32) -> u8 {
     let [x, y_hi, z] = crate::world_source::origin().local_to_pack(x, y_hi, z);
     let y_head = y_hi + AGENT_TALL - 1;
     let epoch = STATE.with(|st| st.pack_gen.get());
-    let idx = ((x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663)) as usize) & 2047;
     let in_tunnel = STATE.with(|st| st.tunnels.borrow().near(x, z));
-    let cached = if in_tunnel {
-        None
-    } else {
-        STATE.with(|st| state_with_ref(&st.solid_cache, |cache| {
-            let e = cache[idx];
-            (e.epoch == epoch && e.x == x && e.z == z && y_head < e.ceil).then_some(e)
-        }))
-    };
+    let cached = if in_tunnel { None } else { STATE.with(|st| st.solid_get(x, z, epoch).filter(|e| y_head < e.ceil)) };
     if let Some(e) = cached {
         return if y_hi + 11 <= e.top {
             3
@@ -3100,9 +3130,7 @@ pub(crate) fn nav_barrier_column(x: i32, z: i32, y_hi: i32) -> u8 {
                 let top = c.g + c.kerb;
                 let air_above = top.max(max_fix);
                 if !skipped_kerbs {
-                    STATE.with(|st| state_with_mut(&st.solid_cache, |cache| {
-                        cache[idx] = SolidEntry { x, z, epoch, top, g: c.g, ground: c.ground, ceil, air_above };
-                    }));
+                    STATE.with(|st| st.solid_put(SolidEntry { x, z, epoch, top, g: c.g, ground: c.ground, ceil, air_above }));
                 }
                 if y_head < ceil {
                     return if y_hi + 11 <= top {
@@ -3137,15 +3165,7 @@ pub fn solid_single(x: i32, y: i32, z: i32) -> bool {
         }
     }
     let epoch = STATE.with(|st| st.pack_gen.get());
-    let idx = ((x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663)) as usize) & 2047;
-    let cached = if in_tunnel {
-        None
-    } else {
-        STATE.with(|st| state_with_ref(&st.solid_cache, |cache| {
-            let e = cache[idx];
-            (e.epoch == epoch && e.x == x && e.z == z).then_some(e)
-        }))
-    };
+    let cached = if in_tunnel { None } else { STATE.with(|st| st.solid_get(x, z, epoch)) };
     if let Some(e) = cached {
         if y > e.air_above {
             return false;
@@ -3160,7 +3180,7 @@ pub fn solid_single(x: i32, y: i32, z: i32) -> bool {
     if let Some(hit) = STATE.with(|st| state_with_ref(&st.packs, |packs| fast_solid_check(packs, x, y, z))) {
         return hit;
     }
-    kind_single_kept(x, y, z, in_tunnel, epoch, idx) != 0
+    kind_single_kept(x, y, z, in_tunnel, epoch) != 0
 }
 
 /// Evaluates whether any height in `y_min..=y_max` (or `trio` when `Some`) is solid on an unedited Bay column,
@@ -3178,11 +3198,7 @@ fn solid_column_check(x: i32, z: i32, y_min: i32, y_max: i32, trio: Option<[i32;
         };
     }
     let epoch = STATE.with(|st| st.pack_gen.get());
-    let idx = ((x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663)) as usize) & 2047;
-    let cached = STATE.with(|st| state_with_ref(&st.solid_cache, |cache| {
-        let e = cache[idx];
-        (e.epoch == epoch && e.x == x && e.z == z).then_some(e)
-    }));
+    let cached = STATE.with(|st| st.solid_get(x, z, epoch));
     if let Some(e) = cached {
         if y_min > e.air_above {
             return false;
@@ -3226,9 +3242,7 @@ fn solid_column_check(x: i32, z: i32, y_min: i32, y_max: i32, trio: Option<[i32;
                 } else {
                     (i32::MIN, col_top.max(max_fix).max(c.bridges.max_y(c.g)))
                 };
-                STATE.with(|st| state_with_mut(&st.solid_cache, |cache| {
-                    cache[idx] = SolidEntry { x, z, epoch, top: c.g + c.kerb, g: c.g, ground: c.ground, ceil, air_above };
-                }));
+                STATE.with(|st| st.solid_put(SolidEntry { x, z, epoch, top: c.g + c.kerb, g: c.g, ground: c.ground, ceil, air_above }));
             }
             let hit_kind = match trio {
                 Some([y0, y1, y2]) => {
@@ -3300,12 +3314,7 @@ pub fn yields_single(x: i32, y: i32, z: i32) -> f32 {
     let [x, y, z] = crate::world_source::origin().local_to_pack(x, y, z);
     if !STATE.with(|st| st.tunnels.borrow().near(x, z)) {
         let epoch = STATE.with(|st| st.pack_gen.get());
-        let idx = ((x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663)) as usize) & 2047;
-        let cached = STATE.with(|st| state_with_ref(&st.solid_cache, |cache| {
-            let e = cache[idx];
-            (e.epoch == epoch && e.x == x && e.z == z).then_some(e)
-        }));
-        if let Some(e) = cached {
+        if let Some(e) = STATE.with(|st| st.solid_get(x, z, epoch)) {
             if y > e.air_above || y <= e.g || y < e.ceil {
                 return 0.0;
             }
@@ -3321,16 +3330,8 @@ pub fn under(x: i32, y: i32, z: i32, depth: i32) -> i32 {
     let [x, y, z] = origin.local_to_pack(x, y, z);
     let to_local = |py: i32| if py == i32::MIN { i32::MIN } else { py.saturating_sub(oy) };
     let epoch = STATE.with(|st| st.pack_gen.get());
-    let idx = ((x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663)) as usize) & 2047;
     let in_tunnel = STATE.with(|st| st.tunnels.borrow().near(x, z));
-    let cached = if in_tunnel {
-        None
-    } else {
-        STATE.with(|st| state_with_ref(&st.solid_cache, |cache| {
-            let e = cache[idx];
-            (e.epoch == epoch && e.x == x && e.z == z && y < e.ceil).then_some(e)
-        }))
-    };
+    let cached = if in_tunnel { None } else { STATE.with(|st| st.solid_get(x, z, epoch).filter(|e| y < e.ceil)) };
     if let Some(e) = cached {
         return to_local(if y <= e.top {
             y + 1
@@ -3340,6 +3341,9 @@ pub fn under(x: i32, y: i32, z: i32, depth: i32) -> i32 {
             i32::MIN
         });
     }
+    if let Some(hit) = STATE.with(|st| st.under_get(x, y, z, depth, epoch)) {
+        return to_local(hit);
+    }
     let found = STATE.with(|st| state_with_ref(&st.packs, |packs| {
         with_kept_column(packs, x, z, None, epoch, |c, _| {
             if !in_tunnel && c.hero_n == 0 && c.bridges.is_empty() {
@@ -3348,9 +3352,7 @@ pub fn under(x: i32, y: i32, z: i32, depth: i32) -> i32 {
                     let top = c.g + c.kerb;
                     let ceil = c.fixtures.iter().map(|f| f.low).min().unwrap_or(i32::MAX);
                     let air_above = top.max(max_fix);
-                    STATE.with(|st| state_with_mut(&st.solid_cache, |cache| {
-                        cache[idx] = SolidEntry { x, z, epoch, top, g: c.g, ground: c.ground, ceil, air_above };
-                    }));
+                    STATE.with(|st| st.solid_put(SolidEntry { x, z, epoch, top, g: c.g, ground: c.ground, ceil, air_above }));
                     if y < ceil {
                         return if y <= top { y + 1 } else if top > y - depth { top + 1 } else { i32::MIN };
                     }
@@ -3363,9 +3365,7 @@ pub fn under(x: i32, y: i32, z: i32, depth: i32) -> i32 {
                         What::Open => unreachable!(),
                     };
                     let air_above = col_top.max(max_fix);
-                    STATE.with(|st| state_with_mut(&st.solid_cache, |cache| {
-                        cache[idx] = SolidEntry { x, z, epoch, top: c.g + c.kerb, g: c.g, ground: c.ground, ceil: i32::MIN, air_above };
-                    }));
+                    STATE.with(|st| st.solid_put(SolidEntry { x, z, epoch, top: c.g + c.kerb, g: c.g, ground: c.ground, ceil: i32::MIN, air_above }));
                 }
             }
             let end = y - depth;
@@ -3379,6 +3379,7 @@ pub fn under(x: i32, y: i32, z: i32, depth: i32) -> i32 {
             i32::MIN
         })
     }));
+    STATE.with(|st| st.under_put(UnderEntry { x, y, z, depth, epoch, hit: found }));
     to_local(found)
 }
 
@@ -4158,9 +4159,13 @@ pub(super) fn tree_cell(tree: &TreeWhat, c: &Column, x: i32, z: i32, mid: i32, s
     }
 }
 
-/// How high the ground is at a column: its top cell.
+/// How high the ground is at a column: its top cell (cached per `(x, z, pack_gen)` like `footing`).
 pub fn ground(x: i32, z: i32) -> i32 {
-    STATE.with(|st| state_with_ref(&st.packs, |packs| packs.iter().find(|p| p.holds(x, z)).map_or(BED, |p| {
+    let epoch = STATE.with(|st| st.pack_gen.get());
+    if let Some(y) = STATE.with(|st| st.ground_get(x, z, epoch)) {
+        return y;
+    }
+    let y = STATE.with(|st| state_with_ref(&st.packs, |packs| packs.iter().find(|p| p.holds(x, z)).map_or(BED, |p| {
         let (places, n) = heroes_at(x, z, 1);
         tread_ground(&places[..n as usize]).map_or_else(
             || {
@@ -4170,26 +4175,21 @@ pub fn ground(x: i32, z: i32) -> i32 {
             },
             |height| height.round() as i32,
         )
-    })))
+    })));
+    STATE.with(|st| st.ground_put(GroundEntry { x, z, epoch, y }));
+    y
 }
 
 /// Where someone on foot stands at a column, whether it is paved, and the sort of place (always 0: the town's
-/// blocks are not the Bay's). On a roof where a building stands. Fast direct path with 1024-entry cache (avoids
+/// blocks are not the Bay's). On a roof where a building stands. Fast direct path with 2048/1024-entry cache (avoids
 /// `fixture_spans` Vec allocations, `trunk`, `nearby_asphalt`, and `What::By` work done by full `column()`).
 pub fn footing(x: i32, z: i32) -> (i32, bool, i32) {
     let epoch = STATE.with(|st| st.pack_gen.get());
-    let idx = ((x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663)) as usize) & 1023;
-    let cached = STATE.with(|st| state_with_ref(&st.footing_cache, |cache| {
-        let e = cache[idx];
-        (e.epoch == epoch && e.x == x && e.z == z).then_some((e.y, e.paved))
-    }));
-    if let Some((y, paved)) = cached {
+    if let Some((y, paved)) = STATE.with(|st| st.footing_get(x, z, epoch)) {
         return (y, paved, 0);
     }
     let (y, paved) = STATE.with(|st| state_with_ref(&st.packs, |packs| footing_uncached(packs, x, z)));
-    STATE.with(|st| state_with_mut(&st.footing_cache, |cache| {
-        cache[idx] = FootingEntry { x, z, epoch, y, paved };
-    }));
+    STATE.with(|st| st.footing_put(FootingEntry { x, z, epoch, y, paved }));
     (y, paved, 0)
 }
 

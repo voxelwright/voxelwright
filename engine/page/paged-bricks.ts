@@ -554,6 +554,12 @@ export class BrickPages {
     this.debris.clear()
     this.samples.length = 0
     this.stagedEdits = 0
+    for (const cmd of this.commands) {
+      if (cmd.type === 'seed' && cmd.data.length) releaseBuffer(cmd.data.buffer)
+      else if (cmd.type === 'edit') releaseBuffer(cmd.edit.words.buffer)
+      else if (cmd.type === 'rubbleStamp') releaseBuffer(cmd.words.buffer)
+      else if (cmd.type === 'rules' && cmd.bytes.byteLength) releaseBuffer(cmd.bytes.buffer)
+    }
     this.commands = []
     this.rooms.clear()
     if (this.reply) {
@@ -573,12 +579,27 @@ export class BrickPages {
     this.commands = []
     this.queuedBytes = 0
     const transfer: Transferable[] = []
+    let seenSeedBufs: Set<ArrayBuffer> | undefined
+    let lastSeedBuf: ArrayBuffer | undefined
     for (const cmd of commands) {
       if (cmd.type === 'edit' || cmd.type === 'rubbleStamp') {
         const lane = bulk(cmd) ? this.debris : this.edits
         lane.add(cmd.intent)
       }
-      if (cmd.type === 'seed' && cmd.data.length) transfer.push(cmd.data.buffer)
+      if (cmd.type === 'seed' && cmd.data.length) {
+        const buf = cmd.data.buffer
+        if (buf !== lastSeedBuf) {
+          if (seenSeedBufs) {
+            if (!seenSeedBufs.has(buf)) { seenSeedBufs.add(buf); transfer.push(buf) }
+          } else if (lastSeedBuf !== undefined) {
+            seenSeedBufs = new Set([lastSeedBuf, buf])
+            transfer.push(buf)
+          } else {
+            transfer.push(buf)
+          }
+          lastSeedBuf = buf
+        }
+      }
       if (cmd.type === 'edit') transfer.push(cmd.edit.words.buffer)
       if (cmd.type === 'rubbleStamp') transfer.push(cmd.words.buffer)
       if (cmd.type === 'rules' && cmd.bytes.byteLength) transfer.push(cmd.bytes.buffer)

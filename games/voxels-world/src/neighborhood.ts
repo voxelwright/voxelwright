@@ -426,7 +426,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
    * Streams shop-front tenancies for let-out buildings near `(eyeXM, eyeZM)` so boot builds zero houses,
    * expanding each touched bipartite `(shop, front)` component completely so assignments are independent of eye position.
    */
-  const refreshLodgersAround = (eyeXM: number, eyeZM: number) => {
+  function* refreshLodgersAround(eyeXM: number, eyeZM: number): Generator<void, void, void> {
     if (!houseCore || !lettingShops.size) {
       if (lodgers.size) lodgers.clear()
       tenantBoards.clear()
@@ -464,6 +464,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
           const id = ids[k]
           let fronts = houseFrontsCache.get(id)
           if (!fronts) {
+            yield
             fronts = letFrontsOf(houseCore, id)
             houseFrontsCache.set(id, fronts)
           }
@@ -1011,7 +1012,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   }
 
   /** Build civic architecture, real OSM benches/bookcases/fountains, market stalls & gathering crowd for one plaza/square. */
-  const buildPlaza = (p: RawPlaza, marketOpen: boolean): BuiltPlaza | null => {
+  function* buildPlaza(p: RawPlaza, marketOpen: boolean): Generator<void, BuiltPlaza | null, void> {
     const sig = plazaSig(p)
     if (sig === null) return null
     const gCenter = groundCells(p.x, p.z)
@@ -1090,6 +1091,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     }
 
     // 2. Plaza Entrance Archway Portal + Crisp Front & Back Title Plaques (`NOE VALLEY TOWN SQUARE`, etc.)
+    yield
     if (cfg.arch) {
       const archCandidates: [number, number][] = [
         [0, 1.8], [-2.8, 2.0], [2.8, 2.0], [0, 3.8], [-3.8, 3.6], [3.8, 3.6],
@@ -1233,6 +1235,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     }
 
     // 6. Real OSM Benches (exact real-world coordinates from OpenStreetMap!) + fallback courtyard benches
+    yield
     const benchCoords: [number, number][] = [...(p.bn ?? [])]
     if (benchCoords.length < 4) {
       // Arrange welcoming courtyard benches facing inward along plaza sides
@@ -1312,6 +1315,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     }
 
     // 9. Farmers Market Canopy Stalls (active daytime 07:00–18:30!)
+    yield
     if (marketOpen && cfg.stalls > 0 && p.a >= 350) {
       let placedStalls = 0
       const side = hash01(seed, 55) < 0.5 ? -1 : 1
@@ -1596,6 +1600,9 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     const streetMemory = !o.world?.coreReverted && !o.world?.corePending ? o.land.memory : undefined
     const replaced = streetMemory !== lastStreetMemory
     if (!replaced && !shocked && moved < 8.0 && marketOpen === lastMarketOn && now - lastRefreshMs < 450) return null
+    const newShocks = shocked
+      ? (o.shocks.length > lastShockCount ? o.shocks.slice(lastShockCount) : o.shocks.slice(-4))
+      : null
     lastShockCount = o.shocks.length
     lastRefreshMs = now
     lastCenter = { x: eyeXM, z: eyeZM }
@@ -1603,10 +1610,10 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       lastSyncX = eyeXM
       lastSyncZ = eyeZM
     }
-    return refresh(eyeXM, eyeZM, marketOpen, shocked, streetMemory, replaced || moved >= 8.0)
+    return refresh(eyeXM, eyeZM, marketOpen, newShocks, streetMemory, replaced || moved >= 8.0)
   }
-  function* refresh(eyeXM: number, eyeZM: number, marketOpen: boolean, shocked: boolean, streetMemory: WebAssembly.Memory | undefined, dirty: boolean): Generator<void, void, void> {
-    refreshLodgersAround(eyeXM, eyeZM)
+  function* refresh(eyeXM: number, eyeZM: number, marketOpen: boolean, newShocks: readonly Shock[] | null, streetMemory: WebAssembly.Memory | undefined, dirty: boolean): Generator<void, void, void> {
+    yield* refreshLodgersAround(eyeXM, eyeZM)
 
     // If market stalls toggled open/closed, rebuild active plazas once.
     if (marketOpen !== lastMarketOn) {
@@ -1636,7 +1643,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
             if (buildBudget <= 0) { morePending = true; continue }
             yield
             if (existing) destroyPlaza(existing)
-            const built = buildPlaza(p, marketOpen)
+            const built = yield* buildPlaza(p, marketOpen)
             buildBudget -= 2
             if (built) {
               activePlazas.set(p.id, built)
@@ -1694,10 +1701,19 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       }
       const placed = lodgers.get(s) ?? s
       const lodgerChanged = !samePlacement(existing.placed, placed)
-      // Re-check already-built shops on shocks, lodger assignment changes, or in a small rotating batch so L0 tile refinement
-      // re-seats signage without running `shopSig` on all 56 storefronts every refresh while driving.
+      // Re-check already-built shops near new shocks, on lodger assignment changes, or in a small rotating batch so
+      // distant storefronts never all run `shopSig` synchronously on every rocket blast (#2855).
       const offset = (i - revalidateStart + topLen) % topLen
-      if (!shocked && !lodgerChanged && offset >= REVALIDATE_SHOPS_PER_REFRESH) continue
+      let nearShock = false
+      if (newShocks) {
+        for (let si = 0; si < newShocks.length; si++) {
+          const sh = newShocks[si]
+          if (!sh?.at) { nearShock = true; break }
+          const reachM = (sh.radius ?? 0) / M + 18
+          if (Math.hypot(placed.x - sh.at[0] / M, placed.z - sh.at[2] / M) <= reachM) { nearShock = true; break }
+        }
+      }
+      if (!nearShock && !lodgerChanged && offset >= REVALIDATE_SHOPS_PER_REFRESH) continue
       revalidated++
       yield
       const curSig = shopSig(s)
@@ -1712,7 +1728,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
         dirty = true
       }
     }
-    if (topLen > 0 && !shocked) {
+    if (topLen > 0 && !newShocks) {
       shopRevalidateCursor = (revalidateStart + Math.max(revalidated, REVALIDATE_SHOPS_PER_REFRESH)) % topLen
     }
     for (const [k, b] of activeShops) {
