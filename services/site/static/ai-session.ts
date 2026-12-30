@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The ai-session block reads fine without this. It adds three things:
 //   "Expand all" opens every fold in the block, and closes them again (a latching key: down
 //   while everything is open).
@@ -21,17 +20,18 @@ function remember(value: string) {
   }
 }
 
-function setup(block: Element) {
+function setup(block: HTMLElement) {
   if (block.dataset.aisReady) return;
   block.dataset.aisReady = "1";
-  const controls = block.querySelector(".ais-controls");
+  const controls = block.querySelector<HTMLElement>(".ais-controls");
   if (!controls) return;
   controls.hidden = false;
-  const expand = controls.querySelector("[data-ais-expand]");
-  const tools = controls.querySelector("[data-ais-tools]");
+  // the controls always hold both keys (lib/session/render.ts)
+  const expand = controls.querySelector<HTMLButtonElement>("[data-ais-expand]")!;
+  const tools = controls.querySelector<HTMLButtonElement>("[data-ais-tools]")!;
   const folds = () => block.querySelectorAll("details");
 
-  const press = (key: Element | null) => {
+  const press = (key: HTMLButtonElement) => {
     const on = key.getAttribute("aria-pressed") !== "true";
     key.setAttribute("aria-pressed", String(on));
     return on;
@@ -62,18 +62,18 @@ function reveal() {
   const id = decodeURIComponent(location.hash.slice(1));
   if (!id) return;
   const target = document.getElementById(id);
-  const block = target?.closest(".ais");
-  if (!block) return;
+  const block = target?.closest<HTMLElement>(".ais");
+  if (!block) return; // and with a block there is a target, hence each `!` below
   for (const el of block.querySelectorAll(".ais-here")) el.classList.remove("ais-here");
-  if (target.classList.contains("ais-act") && block.dataset.tools === "off") block.dataset.tools = "on";
-  for (let d = target.closest("details"); d; d = d.parentElement?.closest("details")) d.open = true;
-  if (target.matches("details")) target.open = true;
+  if (target!.classList.contains("ais-act") && block.dataset.tools === "off") block.dataset.tools = "on";
+  for (let d: HTMLDetailsElement | null | undefined = target!.closest("details"); d; d = d.parentElement?.closest("details")) d.open = true;
+  if (target!.matches("details")) (target as HTMLDetailsElement).open = true;
   // A link to an exchange opens what came back, too.
-  target.querySelector(":scope > .ais-ex-body > .ais-answer")?.setAttribute("open", "");
-  target.classList.add("ais-here");
-  target.scrollIntoView({ block: "start" });
+  target!.querySelector(":scope > .ais-ex-body > .ais-answer")?.setAttribute("open", "");
+  target!.classList.add("ais-here");
+  target!.scrollIntoView({ block: "start" });
 }
 
-for (const block of document.querySelectorAll(".ais")) setup(block);
+for (const block of document.querySelectorAll<HTMLElement>(".ais")) setup(block);
 window.addEventListener("hashchange", reveal);
 if (location.hash) reveal();

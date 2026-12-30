@@ -1,12 +1,14 @@
-// @ts-nocheck
 // The page's words for machines, in a window: its Markdown, the site's llms.txt and the Atom feed.
 // Each tab shows the published file itself, so what is copied is what an agent or a reader fetches.
 import { copy } from "../rack.ts";
 
-const KINDS = { markdown: ["Markdown", "Copy Markdown"], llms: ["llms.txt", "Copy llms.txt"], atom: ["Atom XML", "Copy Atom XML"] };
+/** Each file by the `data-export` of its link in the foot: the name of its tab, and what the Copy key says. */
+const KINDS: Readonly<Record<string, readonly [name: string, copies: string]>> = { markdown: ["Markdown", "Copy Markdown"], llms: ["llms.txt", "Copy llms.txt"], atom: ["Atom XML", "Copy Atom XML"] };
 const files = new Map<string, string>();
+// both are set by the first `open`
 let dialog: HTMLDialogElement, kind: string;
-const get = (selector: string) => dialog.querySelector(selector);
+/** A part of the window. `build` writes every one that is asked for. */
+const get = <E extends HTMLElement = HTMLElement>(selector: string) => dialog.querySelector<E>(selector)!;
 const cap = (label: string, corner = "") => `<span class="vx-craft-cap">${corner ? `<span class="vx-craft-corner" aria-hidden="true">${corner}</span>` : ""}<span class="vx-craft-legend">${label}</span></span>`;
 
 function build() {
@@ -21,18 +23,19 @@ function build() {
 <pre class="vx-craft-well vx-code" id="export-text" role="tabpanel" tabindex="0"></pre>
 <div class="export-foot"><span class="vx-craft-label" role="status"></span>
 <button class="vx-craft-key" data-vx-kind="main" type="button" data-copy></button></div>`;
-  dialog.addEventListener("click", (e) => { if (e.target === dialog || e.target.closest("[data-close]")) dialog.close(); });
-  const tabs = [...dialog.querySelectorAll('[role="tab"]')];
+  // a press in the window is on one of its elements
+  dialog.addEventListener("click", (e) => { if (e.target === dialog || (e.target as Element).closest("[data-close]")) dialog.close(); });
+  const tabs = [...dialog.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
   for (const tab of tabs) tab.addEventListener("click", () => show(tab.value));
   get('[role="tablist"]').addEventListener("keydown", (e) => {
-    const step = { ArrowRight: 1, ArrowLeft: tabs.length - 1 }[e.key];
+    const step = ({ ArrowRight: 1, ArrowLeft: tabs.length - 1 } as Record<string, number | undefined>)[e.key];
     if (!step) return;
     e.preventDefault();
     const next = tabs[(tabs.findIndex((t) => t.value === kind) + step) % tabs.length];
     show(next.value);
     next.focus();
   });
-  get("[data-copy]").addEventListener("click", () => { if (files.has(kind)) copy(files.get(kind)); });
+  get("[data-copy]").addEventListener("click", () => { if (files.has(kind)) copy(files.get(kind)!); });
   dialog.addEventListener("keydown", (e) => {
     if (e.key.toLowerCase() !== "c" || e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
     e.preventDefault();
@@ -44,15 +47,16 @@ function build() {
 async function show(next: string) {
   kind = next;
   const [name, label] = KINDS[kind];
-  for (const tab of dialog.querySelectorAll('[role="tab"]')) {
+  for (const tab of dialog.querySelectorAll<HTMLButtonElement>('[role="tab"]')) {
     const on = tab.value === kind;
     tab.setAttribute("aria-selected", String(on));
     tab.tabIndex = on ? 0 : -1;
   }
-  const pre = get("pre"), size = get(".export-foot [role='status']"), button = get("[data-copy]");
+  const pre = get("pre"), size = get(".export-foot [role='status']"), button = get<HTMLButtonElement>("[data-copy]");
   pre.setAttribute("aria-labelledby", `export-${kind}`);
   button.innerHTML = cap(label, "C");
-  const link = document.querySelector(`a[data-export="${kind}"]`);
+  // a kind has a tab only where the foot has its link, and llms.txt is in every foot
+  const link = document.querySelector<HTMLAnchorElement>(`a[data-export="${kind}"]`)!;
   if (!files.has(kind)) {
     pre.textContent = "";
     size.textContent = "Loading…";
@@ -67,9 +71,9 @@ async function show(next: string) {
     }
     if (kind !== next) return;
   }
-  const text = files.get(kind);
+  const text = files.get(kind)!; // kept above, now or by an earlier look
   // headings stand out; everything else is the file as it is
-  pre.replaceChildren(...(kind === "atom" ? [text] : text.split(/(?<=\n)/).map((line: string | null) => {
+  pre.replaceChildren(...(kind === "atom" ? [text] : text.split(/(?<=\n)/).map((line) => {
     if (!/^#{1,6} /.test(line)) return line;
     const heading = document.createElement("b");
     heading.textContent = line;
