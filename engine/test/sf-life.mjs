@@ -20,7 +20,7 @@ import { spawnSync } from 'node:child_process'
 import { brotliCompressSync, constants } from 'node:zlib'
 import { chromium } from 'playwright'
 import { arg, CHROME, has, here, quiet } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 
 const dist = resolve(here, arg('dist', 'dist-sf')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'life')), seconds = Number(arg('seconds', '6')), hour = Number(arg('hour', '12.5'))
 const PY = join(homedir(), '.village', 'engine', 'bay', 'venv', 'bin', 'python')

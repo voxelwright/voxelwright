@@ -1,4 +1,4 @@
-// Offline unit and contract tests for engine/factory/sculpt/sf-verify.mjs (#2213).
+// Offline unit and contract tests for engine/factory/sculpt/sf-verify.ts (#2213).
 // Run with: node --test engine/factory/sculpt/test_sf_verify.mjs
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -29,10 +29,10 @@ import {
   shouldRouteThroughHeavyQueue,
   steeringGripPoints,
   validateRigSpec,
-} from './sf-verify.mjs'
+} from './sf-verify.ts'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-const CLI = join(HERE, 'sf-verify.mjs')
+const CLI = join(HERE, 'sf-verify.ts')
 
 // ── Synthetic GLB Builder for Positive & Negative Controls ────────────────────
 

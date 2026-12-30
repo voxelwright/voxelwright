@@ -11,10 +11,10 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:f
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chrome, here, serve } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 import { createInboxRoutes, extractUncleanExit, formatCrashLine, listInbox } from '../inbox.mjs'
 import { anomalySignature, briefForCluster, scanInbox } from '../scan.mjs'
-import { formatUncleanExit, readUncleanExit } from '../replay.mjs'
+import { formatUncleanExit, readUncleanExit } from '../replay.ts'
 import { attachGpuLedger, estimateTextureBytes } from '../probe/gpu.ts'
 import { CRASH_STORAGE_KEY, createRecorder } from '../page/recorder.ts'
 
@@ -302,7 +302,7 @@ try {
   check(brief.includes('crash breadcrumb:') && brief.includes(preCrash.sessionId), 'scan.mjs briefForCluster includes sanitized crash breadcrumb')
   const replayInfo = readUncleanExit(crashBundle)
   const replayLines = formatUncleanExit(replayInfo)
-  check(replayLines.some((l) => l.includes('unclean_exit:')) && replayLines.some((l) => l.includes('memory:')), 'replay.mjs readUncleanExit/formatUncleanExit surfaces crash breadcrumb')
+  check(replayLines.some((l) => l.includes('unclean_exit:')) && replayLines.some((l) => l.includes('memory:')), 'replay.ts readUncleanExit/formatUncleanExit surfaces crash breadcrumb')
 
   const crashSessionsBeforeClean = listInbox(inboxDir, { limit: 50 }).sessions.filter((s) => s.uncleanExit).length
 

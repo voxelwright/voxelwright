@@ -34,7 +34,7 @@ import { mechanicalOwnership } from '../../engine/page/hero-vehicle.ts'
 import { things as makeThings } from '../../engine/page/things.ts'
 import { read as readTold } from '../../engine/page/told.ts'
 import { ECHO, LIVING, LOG, NOW, STATE } from '../../engine/page/frames.ts'
-import { HERO_ALL_PARTS } from '../../engine/page/hero-limits.mjs'
+import { HERO_ALL_PARTS } from '../../engine/page/hero-limits.ts'
 import {
   accumulateGlassCrack,
   coarsePlaneFromSkinClip,

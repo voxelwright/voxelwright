@@ -16,7 +16,7 @@ import {
   replayUncleanExit,
   splitReplayEdits,
   trafficWaitMsForBundle,
-} from '../replay.mjs'
+} from '../replay.ts'
 import { pushGpuFault } from '../probe/gpu.ts'
 import { fineCoreStatus, useFineCore } from '../page/fine-core.ts'
 import { ground as bayGround, hold as bayHold, tally as bayTally, tile as bayTile } from '../page/bay.ts'
@@ -538,7 +538,7 @@ try {
     sessions: 1,
     sampleFile: '/tmp/sample.json',
     sampleId: 's1',
-    replayCmd: 'node engine/replay.mjs /tmp/sample.json',
+    replayCmd: 'node engine/replay.ts /tmp/sample.json',
     messages: [],
     samples: [],
   })
@@ -876,7 +876,7 @@ try {
   afterHiddenJetsam.clear()
   const afterClearSnap = await afterHiddenJetsam.snapshot({ reason: 'clear-check' })
   check(!afterClearSnap.anomalies.some((a) => a.kind === 'unclean_exit'), 'clear() removes recoveredCrashAnomaly from subsequent snapshots')
-  // Synchronous enabled false -> true toggle (as in replay.mjs) must re-acquire and hold the tab Web Lock (#395)
+  // Synchronous enabled false -> true toggle (as in replay.ts) must re-acquire and hold the tab Web Lock (#395)
   let lockRequests = 0
   let lockHeld = 0
   let lockChain = Promise.resolve()

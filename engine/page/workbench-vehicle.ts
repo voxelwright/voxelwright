@@ -4,7 +4,7 @@ import { heroAppearance, type VehicleHero } from './hero-vehicle.ts'
 // Uses strictly erasable TypeScript syntax (Node stripTypeScriptTypes).
 import { SEAT_FOV } from './workbench-camera.ts'
 import { LIGHT_CAR, type LocalLightSink } from './lights.ts'
-import { HERO_ALL_PARTS, HERO_SUBROLES } from './hero-limits.mjs'
+import { HERO_ALL_PARTS, HERO_SUBROLES } from './hero-limits.ts'
 import { decodeSurface } from './fine.ts'
 import type { Living, Making, Motor, Thing } from './living.ts'
 import { wornLooks } from './living.ts'

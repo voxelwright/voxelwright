@@ -17,11 +17,11 @@ From `engine/`:
 
 ```sh
 npm run player            # the core, then dist/: the player's page, its modules as .js, the core, the scenes
-node player/serve.mjs     # a host of plain files on http://127.0.0.1:5760/player/index.html (host.html: two in a page)
+node player/serve.ts     # a host of plain files on http://127.0.0.1:5760/player/index.html (host.html: two in a page)
 node test/player.mjs      # measures it in Chrome and WebKit; pictures in ~/.village/engine/player
 ```
 
-- **The build** (`build.mjs`) strips the types from every module the pages reach, once, with Node's own stripper,
+- **The build** (`build.ts`) strips the types from every module the pages reach, once, with Node's own stripper,
   and writes each `.ts` address as `.js`. Nothing is bundled or minified. `dist/` keeps the engine's layout
   (`player/`, `page/`, `probe/`, `blocks/`, `kit/`), so it can sit under any folder of a site. It also
   carries the kit's renderer, modules, stylesheet and the fonts the stylesheet names. The build copies Valet’s

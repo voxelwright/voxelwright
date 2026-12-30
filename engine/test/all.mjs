@@ -25,7 +25,7 @@ const CORE_INPUTS = [
   'core/engine-sound/src',
   'core/engine-sound/Cargo.toml',
   'core/engine-sound/Cargo.lock',
-  'core/build.mjs',
+  'core/build.ts',
   'page/core-meta.ts',
 ]
 
@@ -835,7 +835,7 @@ const ALL_CHECKS = [
   ['sound', 'node', ['test/sound.mjs'], false],
   ['sound-combat', 'node', ['../kits/test/sound-combat.mjs'], false],
   ['sound-audit', 'node', ['../games/voxels-world/test/sound-audit.mjs'], false, here, { noCore: true }],
-  ['race-mix', 'node', ['ears/race-mix.mjs'], false],
+  ['race-mix', 'node', ['ears/race-mix.ts'], false],
   ['ai-audio', 'node', ['test/ai-audio.mjs'], true],
   ['engine-live', 'node', ['test/engine-live.mjs'], false],
   ['audio-workbench', 'node', ['test/audio-workbench.mjs'], true],

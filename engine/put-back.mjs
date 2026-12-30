@@ -7,7 +7,7 @@
 // asked again before every step: people build, drive and walk while a place is being put back. What people built and
 // cars that stand there keep the sectors they are in as they are, and no more than that (spared.mjs).
 
-import { grow, meets, near, none, wider, without } from './cell-boxes.mjs'
+import { grow, meets, near, none, wider, without } from './cell-boxes.ts'
 import { sparing } from './spared.mjs'
 
 /** How long is spent reading at a time, and putting cells back at a time (ms, by the clock); and the least pause between two. */

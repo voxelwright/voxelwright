@@ -55,7 +55,7 @@ flowchart LR
 | World process | `engine/world.mjs` | A Node worker thread started by `engine/serve.mjs` with `--world`. It runs the core for everyone in a shared world (loading San Francisco packs and the sidecars every core holds: `kerbs.bin`, `bridges.bin`, `landmarks.bin`, `tunnels.bin` and the release's place rules, via `engine/ground.mjs`; `engine/serve/world-host.ts` names each one it hands over, checked by `engine/test/world-packs.mjs`) and decides the order of every change. |
 | Rules | `engine/rules` | Run each rule in a thread and a QuickJS interpreter of its own. |
 | Plugins | `engine/plugins` | Folders of trusted engine code that a running world loads while it runs. |
-| Sculpt tools | `engine/factory/sculpt` | Runs offline on a workstation, not in the game. Prepares private reference workbooks (`refs.mjs`), Blender scenes, perspective camera alignment, topology/clearance checks, and GLB export checks (`node engine/factory/sculpt/inspect.mjs`) for the direct 3-artist Blender vehicle sculpt workflow. Its [README](https://github.com/voxelwright/voxelwright/blob/main/engine/factory/sculpt/README.md) documents the check modules and offline exercises. |
+| Sculpt tools | `engine/factory/sculpt` | Runs offline on a workstation, not in the game. Prepares private reference workbooks (`refs.mjs`), Blender scenes, perspective camera alignment, topology/clearance checks, and GLB export checks (`node engine/factory/sculpt/inspect.ts`) for the direct 3-artist Blender vehicle sculpt workflow. Its [README](https://github.com/voxelwright/voxelwright/blob/main/engine/factory/sculpt/README.md) documents the check modules and offline exercises. |
 
 A shared page boots with its realm’s version of `page/core.wasm`. The server supplies the build hash so a newer file on disk can wait for [a live update](/engine-plugins#loading-while-the-world-runs). The page compiles it once with no imports (`compileCore` / `open` in `engine/page/bay.ts`) and shares the compiled `WebAssembly.Module` to its workers (`share` / `shareCore`), so each worker can instantiate it without fetching or compiling it again. If the terrain or on-foot workers repeatedly fail on that build, they can load the stock file separately. The server tracks their reported builds independently of the page installation.
 
@@ -101,7 +101,7 @@ node serve.mjs --world /tmp/world.log --anchor-regen-ttl 600
 | `--anchor-regen-cells` | 256 | The most cells one step, once a second, puts back in each world |
 | `--anchor-compact-interval` | 60 | The fewest seconds between compactions of a world's file |
 
-A zone is a sphere of 10 cm cells with an id, a name, an owner, a `center` and a `radius`. `engine/anchor-zones.mjs` holds the rules, `engine/world.mjs` applies them and `engine/serve.mjs` keeps what they remember.
+A zone is a sphere of 10 cm cells with an id, a name, an owner, a `center` and a `radius`. `engine/anchor-zones.ts` holds the rules, `engine/world.mjs` applies them and `engine/serve.mjs` keeps what they remember.
 
 - A cell changed inside a zone stays. A cell changed outside every zone is remembered with what it was before its first change. Each later change restarts its wait.
 - Healing puts back the lowest cells first, as an ordinary edit by `the world` that every page receives. No cell becomes solid where someone stands or a living thing is. It waits.

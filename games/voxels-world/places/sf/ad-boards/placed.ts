@@ -1,4 +1,4 @@
-// Where the AI billboards stand (#2450). Written by place.mjs from sightings.json; board.ts says what each field is. An id
+// Where the AI billboards stand (#2450). Written by place.ts from sightings.json; board.ts says what each field is. An id
 // is kept in players' saves: never rename one, and never give a gone board's id to another.
 import type { BoardRecord } from './board.ts'
 

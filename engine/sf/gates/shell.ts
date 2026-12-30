@@ -1,5 +1,5 @@
 // The body shell of a decoded baked car and points sampled over it, for the geometry gates (#584).
-import { HERO_FLAG_DOUBLE_SIDED, MODULAR_PART_START } from '../../page/hero-limits.mjs'
+import { HERO_FLAG_DOUBLE_SIDED, MODULAR_PART_START } from '../../page/hero-limits.ts'
 import type { Bytes, Floats, HmsMesh, Mask, Vec3 } from '../shapes.ts'
 
 /** Layer names by HMS1 layer byte. */

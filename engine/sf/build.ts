@@ -22,10 +22,10 @@
 // pinned in sf/pilot/current.json. `--staged` takes another staged folder, so the page follows whichever release its
 // pointer names. `--from` (with `--far`) makes one with sf/release.py, the data lane's one owner of its layout, from
 // the verified output of bay/full_run.py, and points this build at it even before a panel has promoted it. Every file a host sends is also written Brotli-compressed beside itself
-// (`<file>.br`), for a host to send with `Content-Encoding: br` (player/serve.mjs does, as R2 objects stored with that
+// (`<file>.br`), for a host to send with `Content-Encoding: br` (player/serve.ts does, as R2 objects stored with that
 // encoding would). A host that does not send the plain file, which is the same release: nothing is lost but bytes.
 //
-// Modules are written as player/build.mjs writes them: Node's own stripper over each module the page reaches, with
+// Modules are written as player/build.ts writes them: Node's own stripper over each module the page reaches, with
 // `.ts` addresses written `.js`, nothing bundled. The tiles, the car and this folder never go in git.
 import { stripTypeScriptTypes } from 'node:module'
 import { copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -53,11 +53,11 @@ import { releaseCredits } from '../page/release-credits.ts'
 import { bundleHorizon, makePack, streamPacks } from './stream-packs.ts'
 import { streamGroups } from '../page/stream-packs.ts'
 import { SF_PLAYER_SKIN, sfPackedRoster, sfResidentRosterComplete } from '../page/sf-resident-roster.ts'
-import { wornLooks } from '../page/hero-limits.mjs'
+import { wornLooks } from '../page/hero-limits.ts'
 import { seated } from './boards.ts'
 import { loaderPage } from './loading-page.ts'
 import { assembleSfPage, placeManifestTag, scriptJson } from './page-html.ts'
-import { pageImports } from '../build/page-paths.mjs'
+import { pageImports } from '../build/page-paths.ts'
 import { bundlePage } from './bundle.ts'
 import { assembleGameCss } from '../kit/tools/css.mjs'
 import { createFreshSfOutput } from './build-output.ts'
@@ -312,10 +312,10 @@ if (browserCore) {
   if (process.env.CI && existsSync(prebuiltBrowserCorePath)) {
     copyFileSync(prebuiltBrowserCorePath, slimPath)
   } else {
-    const built = spawnSync(process.execPath, [join(root, 'core/build.mjs'), '--release', '--browser', '--out', slimPath], { cwd: root, stdio: 'inherit' })
+    const built = spawnSync(process.execPath, [join(root, 'core/build.ts'), '--release', '--browser', '--out', slimPath], { cwd: root, stdio: 'inherit' })
     if (built.status !== 0 || !existsSync(slimPath)) {
       rmSync(slimPath, { force: true })
-      fail('core/build.mjs --release --browser failed')
+      fail('core/build.ts --release --browser failed')
     }
   }
   coreWasmBytes = readFileSync(slimPath)
@@ -345,7 +345,7 @@ if (!existsSync(join(root, 'page/engine-sound.wasm'))) fail('page/engine-sound.w
 if (!browserCore) {
   const core = inspectCore(pageCorePath)
   if (!core.release) {
-    console.error(`WARN sf/build: bundling non-release page/core.wasm (profile="${core.profile}") into ${out} — ab.mjs will refuse it; build release first: node engine/core/build.mjs --release`)
+    console.error(`WARN sf/build: bundling non-release page/core.wasm (profile="${core.profile}") into ${out} — ab.mjs will refuse it; build release first: node engine/core/build.ts --release`)
   }
 }
 coreWasmBytes ??= readFileSync(pageCorePath)
@@ -971,7 +971,7 @@ if (fast) {
   walk(out)
   console.log(`${relative(process.cwd(), out)} (--fast, not for release): ${esbuild ? `${bundleCount} bundled chunks (from ${moduleCount} modules)` : `${moduleCount} modules`}, ${own} files written (${(ownBytes / 1048576).toFixed(1)} MB), ${linked} release folders linked, no Brotli`)
   console.log(`  release ${pointer.release.slice(0, 12)}${pointer.release === pinned.release ? ' (the pin)' : ''}: ${tiles} tiles, ${sea} sea keys, ${Object.keys(manifest.names).length} names`)
-  console.log(`  open sf/index.html from any host of plain files (node player/serve.mjs --dir ${relative(root, out)})`)
+  console.log(`  open sf/index.html from any host of plain files (node player/serve.ts --dir ${relative(root, out)})`)
   stage('offline list')
   console.log(saidStages())
   process.exit(0)
@@ -1098,7 +1098,7 @@ const mb = (n: number) => `${(n / 1048576).toFixed(1)} MB`
 console.log(`${relative(process.cwd(), out)}: ${esbuild ? `${bundleCount} bundled chunks (from ${moduleCount} modules)` : `${moduleCount} modules`}, ${mb(raw)} in all, ${mb(br)} as Brotli (${compressed} compressed now)`)
 console.log(`  page, code and kept things: ${mb(code)} (${mb(codeBr)} brotli)`)
 console.log(`  release ${pointer.release.slice(0, 12)}${pointer.release === pinned.release ? ' (the pin)' : ''}: ${tiles} tiles, ${sea} sea keys, ${Object.keys(manifest.names).length} names, ${Object.keys(manifest.graph ?? {}).length} graphs, ${Object.keys(manifest.far?.tiles ?? {}).length} far keys; ${mb(raw - code)} (${mb(br - codeBr)} brotli)`)
-console.log(`  open sf/index.html from any host of plain files (node player/serve.mjs --dir ${relative(root, out)})`)
+console.log(`  open sf/index.html from any host of plain files (node player/serve.ts --dir ${relative(root, out)})`)
 const spoiled = placed.changed()
 if (spoiled.length) fail(`${spoiled.length} hard-linked original(s) were written during the build: ${spoiled.slice(0, 5).join(', ')}. Restore them (services/deploy/data.ts fetch --force) and write that output with writeApart (sf/release-files.ts)`)
 stage('sizes')

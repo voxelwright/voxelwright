@@ -1,4 +1,4 @@
-"""Re-form the approved Marconi 3 game meshes. Run via tiers.mjs."""
+"""Re-form the approved Marconi 3 game meshes. Run via tiers.ts."""
 import json
 import sys
 from pathlib import Path

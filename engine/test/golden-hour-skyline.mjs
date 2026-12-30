@@ -11,7 +11,7 @@ import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { CHROME, has, here, loadPlaywright, shotBuffer, still, turn } from './kit.mjs'
 import { mirrorPage } from './lib/mirror.ts'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 import { decodePng } from './sf-towers.mjs'
 
 const { chromium } = await loadPlaywright()

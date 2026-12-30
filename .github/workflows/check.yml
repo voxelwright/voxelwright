@@ -314,7 +314,7 @@ jobs:
       - run: rustup toolchain install "$RUST" --profile minimal --target wasm32-unknown-unknown && rustup default "$RUST"
       - run: cargo test --release --locked --manifest-path engine/sf/landmark-baker/Cargo.toml
       - run: node engine/test/landmark-pack.mjs
-      - run: node engine/core/build.mjs --fast && node engine/test/far-own.mjs && node engine/test/span-deck.mjs && node engine/test/span-light.mjs && node engine/test/span-fog.mjs
+      - run: node engine/core/build.ts --fast && node engine/test/far-own.mjs && node engine/test/span-deck.mjs && node engine/test/span-light.mjs && node engine/test/span-fog.mjs
 
   # Who can hurt whom in a shared city, against a real server (#2447): the rule, the wire and an actual blast, car and fight.
   shared-city:
@@ -333,7 +333,7 @@ jobs:
           cache-dependency-path: engine/package-lock.json
       - run: npm --prefix engine ci --ignore-scripts
       - run: rustup toolchain install "$RUST" --profile minimal --target wasm32-unknown-unknown && rustup default "$RUST"
-      - run: node engine/core/build.mjs --fast
+      - run: node engine/core/build.ts --fast
       - run: node engine/test/passive.mjs
       # What else a change to the shared world can break without a page: the valet, blows, seats, places, the fold, mending, older pages (3 min).
       - run: npm --prefix engine run check -- --only shared-valet,valet-hill,shoves,honest-place,car-seats,blows-swap,world-fold,world-file,server-mends,fold-mends,blast-reach,wire-compat
@@ -358,7 +358,7 @@ jobs:
           cache-dependency-path: engine/package-lock.json
       - run: npm --prefix engine ci --ignore-scripts
       - run: rustup toolchain install "$RUST" --profile minimal --target wasm32-unknown-unknown && rustup default "$RUST"
-      - run: node engine/core/build.mjs --fast
+      - run: node engine/core/build.ts --fast
       - run: npm --prefix engine run check -- --only crowd-wiring,ped-stuck-sunk,ped-yield-car,combat-bone-panic,neighborhood,specialist-npcs,street-goods,street-slices,prop-breakage,planter-breakage,street-furniture,stunts-delivery-regressions,traffic-ai,traffic-impact,parked-kerb,traffic-drivers,drawn-cars,traffic-dead-end,traffic-turning,traffic-ahead,traffic-crossing,traffic-junctions,street-macro,street-soa,street-road-ask,street-car-detail,cable-overlap,placed-things
 
   # TypeScript only: no install scripts and no Playwright browser download.
@@ -383,7 +383,7 @@ jobs:
       # The site's files import its own packages, and have no types without them.
       - run: npm ci --ignore-scripts
         working-directory: services/site
-      - run: node core/gen-abi.mjs --check
+      - run: node core/gen-abi.ts --check
       # Every TypeScript file, each with its own config's globals (#2877).
       - run: node ../scripts/typescript/check.ts
       - run: node --test "../scripts/typescript/*.test.ts"

@@ -7,7 +7,7 @@
 // (serve/mended.ts) says what near it people have built, and once it is mended takes the hole and its mending out of
 // the world's file.
 
-import { boxesOfEdit, grow, meets, near, none, sectorsOf, wider } from './cell-boxes.mjs'
+import { boxesOfEdit, grow, meets, near, none, sectorsOf, wider } from './cell-boxes.ts'
 
 /** Nobody is within this of a place that is mended (cells across the ground: from above it is seen as well). */
 export const NEAR = 2000

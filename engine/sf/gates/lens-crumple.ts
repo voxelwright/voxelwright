@@ -12,7 +12,7 @@
 // to 89 degrees, 3 to 6 passes: 16.5-21.6), while the lens fairing took the crumpled lens from 49 to 17. Reached over
 // triangles, a crease-split wall is its own neighbourhood and the walls do not mix.
 import { readBake } from './hms-read.ts'
-import { HERO_SUBROLES } from '../../page/hero-limits.mjs'
+import { HERO_SUBROLES } from '../../page/hero-limits.ts'
 import { gateOutPath, plotSamples } from './shell.ts'
 import type { HmsMesh } from '../shapes.ts'
 import type { Gate } from './run.ts'

@@ -1,5 +1,5 @@
 // voxels.world/studio: the hub and the latest podium build,
-// each the engine's page from its own commit with that commit's car bake (engine/podium/build.mjs).
+// each the engine's page from its own commit with that commit's car bake (engine/podium/build.ts).
 //
 //   node deploy/studio.ts publish --cars <release>/cars | --car <baked car json> [--allow-dirty] [--allow-unpushed] [--replace] [--no-deploy] [--dry-run]
 //   node deploy/studio.ts assemble [--out deploy/dist-studio] [--cache <dir>] [--local <builds> | --release <tag> --sha256 <digest>] [--no-waveforms]
@@ -16,7 +16,7 @@ import { homedir, tmpdir } from 'node:os'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { carsFrom, copyRadioIcons } from '../../engine/podium/build.mjs'
+import { carsFrom, copyRadioIcons } from '../../engine/podium/build.ts'
 import { finishHtml } from './finish-page.ts'
 import { UI_KIT_PATH, uiKitHtml } from './ui-kit-page.ts'
 import { paintBayCss, paintPickerCss } from '../../engine/page/paint.ts'
@@ -796,7 +796,7 @@ export const tagOf = (commit: string): string => {
 }
 export const isStudioTag = (tag: string | null): boolean => /^studio-[0-9a-f]{12}$/.test(tag as string) // null is read as "null", which does not match
 
-/** A build's build.json, as engine/podium/build.mjs writes it: what is read of it here. */
+/** A build's build.json, as engine/podium/build.ts writes it: what is read of it here. */
 export interface BuildRecord { commit: string; /** publishedTime refuses one that is missing or wrong. */ builtAt: string }
 /** An unpacked, checked build that may be served. */
 export interface PodiumBuild { dir: string; time: number; commit: string }
@@ -975,7 +975,7 @@ async function publish() {
     const out = join(work, 'build')
     type Step = [command: string, args: string[]]
     const steps: Step[] = [
-      ['node', [join('engine', 'podium', 'build.mjs'), ...cars.flatMap((file) => ['--car', file]), '--out', out, '--commit', commit, '--branch', branch]],
+      ['node', [join('engine', 'podium', 'build.ts'), ...cars.flatMap((file) => ['--car', file]), '--out', out, '--commit', commit, '--branch', branch]],
       ['tar', ['-czf', join(work, PACK), '-C', out, '.']],
       ...(exists ? [['gh', ['release', 'delete', tag, '--yes', '--cleanup-tag']] satisfies Step] : []),
       ['gh', ['release', 'create', tag, join(work, PACK), join(out, 'build.json'), '--target', commit, '--prerelease', '--latest=false',

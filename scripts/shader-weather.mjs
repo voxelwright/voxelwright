@@ -9,7 +9,7 @@ import asset from '../kits/weather/rain.json' with { type: 'json' }
 import { rainMaterial } from '../kits/weather/material.ts'
 import { roadMaterial } from '../games/voxels-world/src/road-material.ts'
 
-const publish = fileURLToPath(new URL('../kits/weather/publish.mjs', import.meta.url))
+const publish = fileURLToPath(new URL('../kits/weather/publish.ts', import.meta.url))
 const next = JSON.parse(execFileSync(process.execPath, [publish]))
 assert.deepEqual({ ...next, revision: asset.revision }, asset)
 assert.ok(roadMaterial.startsWith(rainMaterial('dense')))

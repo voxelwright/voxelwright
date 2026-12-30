@@ -228,7 +228,7 @@ async function main() {
   if (!site.address) {
     const dist = resolve(arg('dist', process.env.ENGINE_SF_DIST ?? join(here, 'dist-sf')))
     const served = has('built')
-      ? await (await import('../player/serve.mjs')).plain(dist, '127.0.0.1', 0)
+      ? await (await import('../player/serve.ts')).plain(dist, '127.0.0.1', 0)
       : await (await import('./sf-overlay.mjs')).overlay(dist, resolve(arg('code', here)))
     site = { ...served, address: `${served.url}/sf/index.html` }
   }

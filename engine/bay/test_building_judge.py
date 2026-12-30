@@ -32,7 +32,7 @@ class PairedCapture(unittest.TestCase):
         engine = self.engine = root/"repo/engine"
         self.enterContext(patch("building_judge.ENGINE", engine))
         for path in ("page/style.ts", "kit/src/index.ts", "make/maker.ts", "blocks/renderer.ts", "probe/index.ts",
-                     "package.json", "bay/building_faces.mjs", "player/serve.mjs", "test/style-c-anchors.mjs",
+                     "package.json", "bay/building_faces.ts", "player/serve.ts", "test/style-c-anchors.mjs",
                      "test/kit.mjs", "test/sf-overlay.mjs", "test/sf-towers.mjs"):
             (engine/path).parent.mkdir(parents=True, exist_ok=True)
             (engine/path).write_text("committed")

@@ -8,14 +8,14 @@ import {
   EFFORT_TIERS,
   renderCarPrompts,
   writeRenderedPrompts,
-} from './render-prompts.mjs'
+} from './render-prompts.ts'
 import {
   buildManifest,
   collectWorkableFiles,
   remoteCarPath,
   resolveRemote,
   validateCarId,
-} from './drive-sync.mjs'
+} from './drive-sync.ts'
 
 function makeTmpRun(t) {
   const dir = mkdtempSync(join(tmpdir(), 'vw-sculpt-prompts-'))
@@ -27,7 +27,7 @@ function makeTmpRun(t) {
   return dir
 }
 
-test('renders static 3-artist prompts from refs.mjs book.json schema and locked efforts', t => {
+test('renders static 3-artist prompts from refs.ts book.json schema and locked efforts', t => {
   const run = makeTmpRun(t)
   writeFileSync(
     join(run, 'book.json'),
@@ -75,7 +75,7 @@ test('renders static 3-artist prompts from refs.mjs book.json schema and locked 
   assert.equal(readFileSync(join(run, 'prompts', 'exterior.prompt.txt'), 'utf8'), res.prompts.exterior)
 })
 
-test('reads refs.mjs handoff brief.json, filters to approved studies only, and ignores raw markdown prose', t => {
+test('reads refs.ts handoff brief.json, filters to approved studies only, and ignores raw markdown prose', t => {
   const run = makeTmpRun(t)
   // Unapproved stray file and arbitrary markdown should NOT leak into prompts
   writeFileSync(join(run, 'refs', 'rejected_take.png'), 'bad-stub')

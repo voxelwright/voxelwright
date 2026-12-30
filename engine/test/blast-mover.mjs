@@ -1,4 +1,4 @@
-// #1924. Run on a quiet desktop after node engine/core/build.mjs --release.
+// #1924. Run on a quiet desktop after node engine/core/build.ts --release.
 // Use the actual Action Slice impact sites, with a fresh world per replay.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'

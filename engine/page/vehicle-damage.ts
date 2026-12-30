@@ -2,7 +2,7 @@
 // Zero DOM/WebGPU dependencies so Node (`world.mjs`, `serve.mjs`, tests) and browser (`living.ts`, `hero-vehicle.ts`)
 // share the exact same wire layout, validation rules, and coordinate transforms.
 import { SCULPTED_PANE_ID } from './sculpted-car-decode.ts'
-import { HERO_ALL_PARTS, HERO_PART_ID, MAX_HERO_PART_ID, MAX_HMS_BYTES } from './hero-limits.mjs'
+import { HERO_ALL_PARTS, HERO_PART_ID, MAX_HERO_PART_ID, MAX_HMS_BYTES } from './hero-limits.ts'
 
 /** Map breakaway `panelIdx` (0..5 in `skin-clip.ts`) to `HERO_PART_ID` bitmasks. */
 export const PANEL_PART_MASKS = [

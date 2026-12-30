@@ -53,7 +53,7 @@ export function buildPlan(opts: ShipOptions, sha: string): ShipStep[] {
   if (opts.site) steps.push({ label: 'check that the post store is there', cmd: process.execPath, args: ['blog-db.ts'], cwd: here })
   if (!opts.skipBuild) {
     steps.push({ label: 'build core wasm', cmd: 'npm', args: ['--prefix', 'engine', 'run', 'core', '--', '--release'], cwd: repo })
-    steps.push({ label: 'build SF realm', cmd: process.execPath, args: ['engine/sf/build.ts', '--placed-things', 'games/voxels-world/places/sf/placed-things.mjs'], cwd: repo })
+    steps.push({ label: 'build SF realm', cmd: process.execPath, args: ['engine/sf/build.ts', '--placed-things', 'games/voxels-world/places/sf/placed-things.ts'], cwd: repo })
     steps.push({ label: 'build personal site & blog', cmd: 'npm', args: ['--prefix', 'services/site', 'run', 'build'], cwd: repo })
     steps.push({
       label: 'assemble deploy folders',

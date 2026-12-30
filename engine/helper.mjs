@@ -13,7 +13,7 @@
 //   --voice sonnet     which of your models answers for the people of the world when a rule asks one to think (#264, mind/voice.ts);
 //                      --no-voice and nobody is voiced from this machine (nor with --reply: no model is run then); --voice-most 40 is the most answers a minute;
 //                      --voice-warm 2 is how many of its processes wait started, so that an answer does not wait for one to start
-//   --workshop-project dir --t3 file    the workshop (workshop/route.mjs): which T3 Code project a development session is started in, and T3 Code's command
+//   --workshop-project dir --t3 file    the workshop (workshop/route.ts): which T3 Code project a development session is started in, and T3 Code's command
 //   --workshop-provider id --workshop-model slug    which model a development session runs on (needed when the project in T3 Code has no default)
 //   --workshop-checkout dir    the checkout the game's server runs from: when a session's pull request is merged its plugins are brought to main there (as node plug.mjs --at does)
 //   --no-draw          draw nothing (#245): by default a wish nothing kept answers is drawn by fal when this machine has a fal key
@@ -70,7 +70,7 @@ import { ID as DIRECTOR, direct } from './make/director.ts'
 import { PLACE, plan as planPlace } from './make/plan.ts'
 import { imagine, realm as makeRealm } from './make/realm.ts'
 import { GROWING, write as writeRule } from './make/rules.ts'
-import { workshop } from './workshop/route.mjs'
+import { workshop } from './workshop/route.ts'
 import { towards } from './make/place.ts'
 import { voices as voicing } from './mind/voice.ts'
 
@@ -194,7 +194,7 @@ export async function helper({ world, port = 5762, origins = [], hosts = [], pag
   const inTurn = (at, work) => { const mine = (turns.get(at) ?? Promise.resolve()).then(work, work); const last = mine.catch(() => {}); turns.set(at, last); void last.then(() => { if (turns.get(at) === last) turns.delete(at) }); return mine }
   /** Places being planned for realms that were imagined and not yet asked for, by a number the page carries back: {at (when), plan (a promise)}. */
   const plans = new Map()
-  /** The workshop's door (workshop/route.mjs): reads the same list of what could not be done that the rules' maker writes. */
+  /** The workshop's door (workshop/route.ts): reads the same list of what could not be done that the rules' maker writes. */
   const shop = workshop({
     journal: cannot, world, say,
     // A rule that ran into something the engine lacked, asked for again in the same words once the plugin is in
@@ -270,7 +270,7 @@ export async function helper({ world, port = 5762, origins = [], hosts = [], pag
         res.end(f.bytes)
       })().catch((err) => { say(`  the kept thing could not be shown: ${err.message}`); if (!res.headersSent) end(500, { why: 'it could not be shown' }) })
     }
-    // The workshop (#264, workshop/route.mjs): what the engine could not do, sent to a development session. This machine's own door only.
+    // The workshop (#264, workshop/route.ts): what the engine could not do, sent to a development session. This machine's own door only.
     if (url.pathname.startsWith('/workshop/')) return void shop(door, req, url, end).catch((e) => { say(`  the workshop failed: ${e.message}`); if (!res.headersSent) end(500, { why: 'the workshop failed' }) })
     if (req.method !== 'POST' || !['/ask', '/put', '/rule', '/imagine', '/realm', '/kept', '/drivable'].includes(url.pathname)) return end(404, { why: 'not here' })
     void (async () => {

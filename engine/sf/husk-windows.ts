@@ -3,7 +3,7 @@
 // on the paint doesn't smooth their reflections. Clip against the actual mask
 // after LOD and door cutting, keeping every fragment on its parent's hinge.
 import { PACK_VERTEX_FLOATS as F } from './oracle-diff.ts'
-import { HERO_PART_ID } from '../page/hero-limits.mjs'
+import { HERO_PART_ID } from '../page/hero-limits.ts'
 import { MM_PER_FINE } from './husk-read.ts'
 import type { Floats, HuskFrame, Picture, Vec3 } from './shapes.ts'
 

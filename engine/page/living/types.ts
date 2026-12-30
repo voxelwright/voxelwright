@@ -1,5 +1,5 @@
 // Living vehicle types, schemes, motor packing, controls validation, drive tuning, and constants (#1500).
-import { isWornLook } from "../hero-limits.mjs"
+import { isWornLook } from "../hero-limits.ts"
 import { damageOf, heroControlsOf, huskControlsOf, type CoreHurt, type SharedHuskRef, type VehicleDamageSnapshot } from "../vehicle-damage.ts"
 import type { VehicleHero } from "../hero-vehicle.ts"
 import { withCurb } from "./motor.ts"
@@ -211,7 +211,7 @@ export const FINE_PARTS = 8, FINE_PART_CELLS = 5_000_000, FINE_CELLS = 12_000_00
 const KEPT = /^[0-9a-f]{64}$/
 const cellsOf = (f: { size: readonly number[] }) => f.size[0] * f.size[1] * f.size[2]
 /** Which looks a page wears is hero-limits.mjs's (`wornLooks`); the bake counts those against `lookWithin`. */
-export { FINE_LOOK_PER, isWornLook, wornLooks } from "../hero-limits.mjs"
+export { FINE_LOOK_PER, isWornLook, wornLooks } from "../hero-limits.ts"
 /** Which of a look's limits its parts break by their sizes alone (null for none), in words for a warning or an error. */
 export function fineOver(parts: readonly { size: readonly number[]; per: number }[]): string | null {
   if (parts.length > FINE_PARTS) return `${parts.length} parts (most ${FINE_PARTS})`

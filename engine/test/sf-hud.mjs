@@ -33,7 +33,7 @@ import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { arg, CHROME, has, here, launchChrome, quiet, realmShot, shotBuffer, IGPU } from './kit.mjs'
 import { mirrorPage } from './lib/mirror.ts'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 import { watch } from './gpu-watch.mjs'
 
 const ALPHA_JS = stripTypeScriptTypes(readFileSync(join(here, '..', 'services', 'deploy', 'alpha.ts'), 'utf8'))

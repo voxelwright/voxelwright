@@ -1,7 +1,7 @@
 // A hero vehicle's livery (#584): what `record.heroLivery` may say, how it is validated, and how it packs into the
 // hero instance's `parts` words that hero-mesh.ts's shader reads. No GPU code, so the page's vehicle parsing and Node
 // tests import it on their own.
-import { MAX_HERO_PART_ID } from './hero-limits.mjs'
+import { MAX_HERO_PART_ID } from './hero-limits.ts'
 
 type V4 = readonly [number, number, number, number]
 

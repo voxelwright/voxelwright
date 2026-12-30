@@ -2,7 +2,7 @@
 
     uv run python judge.py measure <folder> [--kind music] [--out measures.json]
 
-A folder made by bench.mjs has a manifest (names, kinds, event times, stems). Any other folder is measured file by
+A folder made by bench.ts has a manifest (names, kinds, event times, stems). Any other folder is measured file by
 file, the kind taken from --kind or from the name of the folder a file is in (music, sfx, beds, instruments).
 """
 import argparse, json, os, sys, time

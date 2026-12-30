@@ -29,7 +29,7 @@ Key hardware mechanisms:
 
 ## SIMD (`wasm32` `simd128`)
 
-- `engine/core/.cargo/config.toml` enables `-C target-feature=+simd128,+bulk-memory`. `engine/core/build.mjs` appends `--remap-path-prefix` via `cargo --config`, never `RUSTFLAGS` (which overrides `.cargo/config.toml` and silently strips SIMD).
+- `engine/core/.cargo/config.toml` enables `-C target-feature=+simd128,+bulk-memory`. `engine/core/build.ts` appends `--remap-path-prefix` via `cargo --config`, never `RUSTFLAGS` (which overrides `.cargo/config.toml` and silently strips SIMD).
 - Process 4 items in parallel (`f32x4` / `i32x4` over SoA lanes) rather than packing `[x, y, z, 0]` into one vector, which wastes 25% of lanes and forces horizontal shuffles (Fabian `node9.html`: ~4× speedup on 4-wide particle updates).
 - Reference implementations in our core:
   - `engine/core/src/fine.rs`: `u16x8_eq` + `i32x4_add` for 3D prefix sums.
@@ -45,6 +45,6 @@ Key hardware mechanisms:
 - **Release profile & `.wasm` size (Nethercote `build-configuration.html`, Rust Wasm Book `code-size.html`).**
   - Our `engine/core/Cargo.toml`: `opt-level = 3`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true` (local dev default is `[profile.fast-wasm]` with `opt-level = 2`, no LTO, 16 codegen units, incremental). LTO alone yields **10–20%+** speedups and shrinks code size.
   - `opt-level = "s"` / `"z"` target size and can hurt hot-loop speed (`"z"` disables loop vectorization and can even be larger than `"s"`). Keep `opt-level = 3` for our compute-heavy core.
-  - Gzip typically cuts `.wasm` wire transfer by **> 50%**. `engine/core/build.mjs` runs `wasm-opt -O3 --one-caller-inline-max-function-size=2000` (plus the Wasm feature flags) post-link on `--release` when Binaryen is installed (`VW_REQUIRE_WASM_OPT=1` enforces it on deploy), and fails if any function exceeds `MAX_FUNCTION = 200 * 1024` (200 KB) so single-caller inlining never bloats `bodies_advance` into a 360 KB function that stalls V8 Liftoff compilation (`#1924`).
+  - Gzip typically cuts `.wasm` wire transfer by **> 50%**. `engine/core/build.ts` runs `wasm-opt -O3 --one-caller-inline-max-function-size=2000` (plus the Wasm feature flags) post-link on `--release` when Binaryen is installed (`VW_REQUIRE_WASM_OPT=1` enforces it on deploy), and fails if any function exceeds `MAX_FUNCTION = 200 * 1024` (200 KB) so single-caller inlining never bloats `bodies_advance` into a 360 KB function that stalls V8 Liftoff compilation (`#1924`).
   - Avoid `format!`, `Debug` formatting, and verbose panic paths in `engine/core`; panics trap in `wasm32` anyway.
 - **Fast hashing & no `libm`.** `std::collections::HashMap` defaults to SipHash; for internal integer keys in hot loops, use a deterministic mixer like `FastMix` (`engine/core/src/solver.rs`). Never call `powf`/`exp`/`sin`/`hypot` per voxel in `wasm32`: software `libm` was slower than V8 (10× speedup from 1D/2D LUTs in `engine/core/src/fine.rs`, `rust-wasm-core`).

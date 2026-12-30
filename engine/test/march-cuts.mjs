@@ -29,7 +29,7 @@ import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { chromium } from 'playwright'
 import { arg, CHROME, has, here, turn } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 
 const dist = resolve(here, arg('dist', 'dist-sf'))
 const rail = JSON.parse(readFileSync(join(here, '..', 'scripts', 'frame-ledger-rail.json'), 'utf8'))

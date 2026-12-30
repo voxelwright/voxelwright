@@ -370,7 +370,7 @@ async function runGpuGate() {
   const browser = await launchChrome({ ...CHROME })
   const isBuilt = has('built')
   const site = isBuilt
-    ? await (await import('../player/serve.mjs')).plain(dist, '127.0.0.1')
+    ? await (await import('../player/serve.ts')).plain(dist, '127.0.0.1')
     : await (await import('./sf-overlay.mjs')).overlay(dist, resolve(arg('code', here)))
 
   const baseQuery = `at=${CLAY_START[0]},120,${CLAY_START[1]}&look=${CLAY_YAW_DEG},0&walk=1&first=0&arrival=0&intro=0&hour=13.5&rain=0&cars=0&people=0&scale=1`

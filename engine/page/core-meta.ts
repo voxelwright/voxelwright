@@ -1,4 +1,4 @@
-// Which core a report came from (#1924). core/build.mjs writes the compiler and optimiser into a custom section of
+// Which core a report came from (#1924). core/build.ts writes the compiler and optimiser into a custom section of
 // core.wasm, so the record travels inside the bytes through the build cache, the deploy cache, the content-hashed
 // rename (sf/bundle.ts) and every server, and cannot be left behind or describe another file. The page reads it
 // from the file it loads, with that file's size and hash. The one owner of the section's format.
@@ -12,7 +12,7 @@ export interface CoreStamp {
   wasmOpt: string | null
   /** The optimising arguments it ran with, or null when it did not run. */
   optFlags: string | null
-  /** The Cargo profile core/build.mjs built with. Absent in a core stamped before #2872. */
+  /** The Cargo profile core/build.ts built with. Absent in a core stamped before #2872. */
   profile?: string
 }
 
@@ -92,7 +92,7 @@ export function readStamp(wasm: Uint8Array): CoreStamp | null {
 }
 
 /** The bytes of the module's largest function body, or 0 where it has none. V8 compiles a function whole at its first
- * call, so core/build.mjs bounds this (#1924). */
+ * call, so core/build.ts bounds this (#1924). */
 export function largestFunction(wasm: Uint8Array): number {
   const code = sections(wasm)?.find((s) => s.id === 10)
   if (!code) return 0

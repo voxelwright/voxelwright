@@ -16,7 +16,7 @@ for part in exterior wheels interior car; do
   blender -b -t 2 --disable-autoexec "${SOURCE:?Set SOURCE}/$part.blend" --python-exit-code 1 \
     -P marconi_3/master.py -- "${OUT:?Set OUT}/masters" || exit 1
 done
-node marconi_3/tiers.mjs "${TIERS:?Set TIERS}" "$OUT/tiers"
+node marconi_3/tiers.ts "${TIERS:?Set TIERS}" "$OUT/tiers"
 ```
 
 The editable and game meshes use the same wheel centres and panel sections. The game pass rebuilds the wheel lips from the surviving edge of each fender, cuts support rows across long triangles and seats the emblems on each level's paint. Inspect the arches with a long strip light from both sides. A second crease above the rolled edge means the panel has turned back out.
@@ -103,4 +103,4 @@ Review each run's `.py` scripts **separately after the run finishes**:
 1. Separate what is bespoke to that car from small utilities that genuinely help other cars.
 2. Put bespoke scripts in `tools/sculpted-cars/<car_id>/`.
 3. Promote only lean, self-contained, multi-car helpers into `tools/sculpted-cars/shared/`. Do not turn `shared/` into a framework or dump car-specific panel math into it.
-4. Keep large binary `.blend` / `.glb` masters and private reference photos out of git — sync latest workable versions to the project's Google Drive with `node engine/factory/sculpt/drive-sync.mjs push <car_id> <run>`.
+4. Keep large binary `.blend` / `.glb` masters and private reference photos out of git — sync latest workable versions to the project's Google Drive with `node engine/factory/sculpt/drive-sync.ts push <car_id> <run>`.

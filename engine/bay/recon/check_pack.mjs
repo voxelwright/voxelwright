@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { plain } from '../../player/serve.mjs'
+import { plain } from '../../player/serve.ts'
 import { launchChrome, still, turn } from '../../test/kit.mjs'
 
 const json = file => JSON.parse(readFileSync(file, 'utf8'))

@@ -40,7 +40,7 @@ import {
 import { writePng } from '../sf/detail.ts'
 import { gate as coarseCoreGate } from '../sf/gates/coarse-core.ts'
 import { GATES } from '../sf/gates/index.ts'
-import { HERO_LAYER_BYTE, HERO_PART_ID } from '../page/hero-limits.mjs'
+import { HERO_LAYER_BYTE, HERO_PART_ID } from '../page/hero-limits.ts'
 import { packHeroMesh } from '../sf/hero-mesh.ts'
 
 /** Appends a subdivided axis-aligned outward-wound box `[x0..x1, y0..y1, z0..z1]` into `{ pos, idx, uvs }`. */

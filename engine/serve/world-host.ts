@@ -11,7 +11,7 @@ import { radioOf, SEATS } from "../rules/car-seats.ts"
 import { type Hit, seenShots, type Shot } from "../rules/shots.ts"
 import { door } from "../mind/door.ts"
 import { text } from "../text.mjs"
-import { zoneOf } from "../anchor-zones.mjs"
+import { zoneOf } from "../anchor-zones.ts"
 import { type CheckedValetAsk, valetAsk, VALET_ID, VALET_MOST, type ValetSent } from "./valet.ts"
 import { Reader } from "./newest.ts"
 import { skyKeeper } from "./sky.ts"
@@ -23,7 +23,7 @@ import {
 import { lives, reachesBuilt, unharming } from "./blast-reach.ts"
 import { FOLD_APART, FOLD_LEAST, foldNext, folded, install, sweep } from "./fold.ts"
 import { type Bad, framesIn, rewrite, setAside } from "./world-file.ts"
-import { grow, none, shapeOf } from "../cell-boxes.mjs"
+import { grow, none, shapeOf } from "../cell-boxes.ts"
 import { mendable, mended, nearTo, type Stood, theirs } from "./mended.ts"
 import type { ServerResponse, IncomingMessage, OutgoingHttpHeaders } from 'node:http'
 import type { Posted as Voiced } from '../mind/door.ts'
@@ -59,7 +59,7 @@ export interface ServerGround {
 }
 /** What a page is told of the ground: all null in the generated town. */
 export interface GroundWord { release: string | null; pointer: string | null; arrive: Arrival | null }
-/** How a world with anchor zones heals (anchor-zones.mjs `policyOf`), and what its zones remembered, as text. */
+/** How a world with anchor zones heals (anchor-zones.ts `policyOf`), and what its zones remembered, as text. */
 export interface AnchorsKept { policy: { enabled: boolean; regenTtlMs: number; maxCellsPerTick: number; compactIntervalMs: number }; kept: string | null }
 /** A part of a look that a visitor sent and no thing has yet: it is thrown away at `until`, ms. */
 export interface Staged { path: string; bytes: number; until: number }
@@ -104,7 +104,7 @@ type DriveTold = { id: string; by?: string } & (
   | { on: boolean; seat?: string }
   | { radio: NonNullable<ReturnType<typeof radioOf>> }
   | { go: number; turn: number; rise: number; roll: boolean; jump: boolean; boost?: boolean; wetness?: number })
-/** An anchor zone (anchor-zones.mjs `zoneOf`). */
+/** An anchor zone (anchor-zones.ts `zoneOf`). */
 interface AnchorZone { id: string; name: string; owner: string; center: number[]; radius: number; createdAt: number }
 type AnchorsAsk = { op: 'stats' } | { op: 'remove'; remove: string | undefined } | { op: 'add'; zone: AnchorZone }
 

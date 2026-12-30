@@ -5,7 +5,7 @@
 // rear bumper facing rearward.
 import { readBake } from './hms-read.ts'
 import { gateOutPath, plotSamples, sampleSurface } from './shell.ts'
-import { HERO_PART_ID } from '../../page/hero-limits.mjs'
+import { HERO_PART_ID } from '../../page/hero-limits.ts'
 import type { HmsMesh, Vec3 } from '../shapes.ts'
 import type { Gate } from './run.ts'
 

@@ -30,7 +30,7 @@ import { readPng } from './detail.ts'
 import { PACK_VERTEX_FLOATS } from './oracle-diff.ts'
 import { PANEL_NAMES, PANEL_ZONES } from './chassis.ts'
 import { HUSK_ANIM_ID } from '../page/husk-car.ts'
-import { HERO_PART_ID } from '../page/hero-limits.mjs'
+import { HERO_PART_ID } from '../page/hero-limits.ts'
 import { isLampPart, lampCover, MM_PER_FINE, type PART_KINDS } from './husk-read.ts'
 import type { Bytes, Floats, Picture, Vec3 } from './shapes.ts'
 

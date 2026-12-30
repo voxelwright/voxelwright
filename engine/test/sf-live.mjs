@@ -6,7 +6,7 @@
 //
 // It checks the default arrival, transfer budget, credits and public release cutline. A local folder can be
 // measured the same way: --url http://127.0.0.1:<port>/sf/index.html
-// beside `node player/serve.mjs --dir dist-sf --port <port>`.
+// beside `node player/serve.ts --dir dist-sf --port <port>`.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'

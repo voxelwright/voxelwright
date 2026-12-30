@@ -15,7 +15,7 @@ import { join, resolve } from 'node:path'
 import { CHROME, here, holders, launchChrome, shotBuffer, turn } from './kit.mjs'
 import { DEFAULT_INBOX, saveSession } from '../inbox.mjs'
 import { anomalySignature } from '../scan.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 import { overlay } from './sf-overlay.mjs'
 
 export const MB = 1 << 20

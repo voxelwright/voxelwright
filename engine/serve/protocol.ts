@@ -9,7 +9,7 @@ import { hitsTold, inHand, shotsTold, type Shot } from "../rules/shots.ts"
 import { text } from "../text.mjs"
 import { isBulletGlassEvent } from "../page/vehicle-damage.ts"
 import { controlsOf } from "../page/living.ts"
-import { ballCovers, blocksOf, compactLogEntries, worldRows } from "../anchor-zones.mjs"
+import { ballCovers, blocksOf, compactLogEntries, worldRows } from "../anchor-zones.ts"
 import type { Vec3 } from "../rules/records.ts"
 import type { Controls, Motor } from "../page/living/types.ts"
 import type { Ask, Box, Frame, RealmKept, RuleKept, ThingAsked, ThingKept } from "./asks.ts"
@@ -23,7 +23,7 @@ export type AskSent = Record<string, unknown> & { ball?: Sent; thing?: Sent; rul
 
 /** A row of cells: x1 is not filled. */
 export type Row = [x0: number, x1: number, y: number, z: number, kind: number]
-/** A part of an edit (anchor-zones.mjs `blocksOf`): a ball, or rows of cells of which `per` lie along one of the world's. */
+/** A part of an edit (anchor-zones.ts `blocksOf`): a ball, or rows of cells of which `per` lie along one of the world's. */
 export type Block =
   | { words: number[]; ball: [x: number, y: number, z: number, radius: number, kind: number]; runs?: undefined; per?: undefined }
   | { words: number[]; ball?: undefined; runs: Row[]; per: number }
@@ -304,7 +304,7 @@ export function recorded(r: RealmSent | null | undefined): Partial<RealmKept> | 
   return Object.keys(out).length ? out : 'a realm is any of name, about, arrive, look, director, rule'
 }
 export const changed = (record: RealmKept, change: Partial<RealmKept>): RealmKept => ({ ...record, ...change, ...(change.look ? { look: { ...record.look, ...change.look } } : {}) })
-/** One thing a kept frame did to the world's cells, as anchor-zones.mjs `compactLogEntries` reads it: `frameAt` is its frame's place in the log. */
+/** One thing a kept frame did to the world's cells, as anchor-zones.ts `compactLogEntries` reads it: `frameAt` is its frame's place in the log. */
 export interface LogEntry {
   frameAt: number
   /** What it did is told again after it. */ restated?: boolean

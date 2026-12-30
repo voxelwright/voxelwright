@@ -104,7 +104,7 @@ export const DEVICE_PRESETS: Record<string, DevicePreset> = {
  */
 export const STUDIO_MODULE_PREFIX = '/__vw-studio/'
 
-/** An `extra` handler for player/serve.mjs `plain()`: Studio's modules from `engineDir`, nothing else of it. */
+/** An `extra` handler for player/serve.ts `plain()`: Studio's modules from `engineDir`, nothing else of it. */
 export function studioModuleHandler(engineDir = ENGINE_ROOT) {
   return (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => {
     const path = decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname)
@@ -1823,7 +1823,7 @@ export class GameSessionHub {
     }
     let coreBuilt = false
     if (rebuildCore || isCoreWasmStale(engineDir)) {
-      await execAsync('node', ['core/build.mjs'], { cwd: engineDir })
+      await execAsync('node', ['core/build.ts'], { cwd: engineDir })
       coreBuilt = true
     }
     const existing = this.#worktreeServers.get(abs)
@@ -1861,7 +1861,7 @@ export class GameSessionHub {
     const pluginsOnly = !forceServer && changed.length > 0 && changed.every((f) => f.startsWith('engine/plugins/'))
 
     if (coreOnly) {
-      await execAsync('node', ['core/build.mjs'], { cwd: engineDir })
+      await execAsync('node', ['core/build.ts'], { cwd: engineDir })
       const tok = this.#issueWasmToken ? this.#issueWasmToken(abs) : null
       const wasmUrl = `${this.#bridgeUrl}/studio/api/worktree/core.wasm?worktree=${encodeURIComponent(abs)}${tok ? `&token=${encodeURIComponent(tok)}` : ''}&t=${Date.now()}`
       let recoreMs: number | null = null

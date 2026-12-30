@@ -7,7 +7,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync 
 import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ballBox, meets, sectorsOf, shapeOf } from '../cell-boxes.mjs'
+import { ballBox, meets, sectorsOf, shapeOf } from '../cell-boxes.ts'
 import { Mends, NEAR, Touched, mending } from '../mends.mjs'
 import { puttingBack } from '../put-back.mjs'
 import { ECHO, LOG, NOW, frame, kept, words as told } from '../serve/protocol.ts'

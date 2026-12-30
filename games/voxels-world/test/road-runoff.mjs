@@ -1,6 +1,6 @@
 // #1563. Exercise the actual survey, tree, sun map, parked canopy,
 // compute dispatch and shader readback at a distant SF anchor.
-import { roadWgsl } from '../../../engine/shader/road/build.mjs'
+import { roadWgsl } from '../../../engine/shader/road/build.ts'
 import { ASPHALT_MATERIAL } from '../../../engine/page/asphalt-material.ts'
 import { wetAlbedo, wetRoughness } from '../../../engine/page/material/wetness.ts'
 import { start } from '../../../engine/test/kit.mjs'

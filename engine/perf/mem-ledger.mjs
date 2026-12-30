@@ -16,7 +16,7 @@ import { parseArgs } from 'node:util'
 import { CHROME, here, launchChrome, loadPlaywright, serve, turn } from '../test/kit.mjs'
 import { BUDGET, PHONE_CONTEXT, PHONE_SAFE_INSETS } from '../test/phone-memory.mjs'
 import { overlay } from '../test/sf-overlay.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 import { ROUTES, routeQuery } from '../test/play-route.mjs'
 import { demolitionShots, prepareDemolition } from '../test/demolition-sites.mjs'
 import {

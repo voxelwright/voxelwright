@@ -4,7 +4,7 @@ Local reference preparation and Blender inspection tools for direct 3-artist veh
 
 For a new Blender sculpt, start with the [adaptive vehicle shot list](../reference-views.md) and [private workbook](refs.md). Choose a seating and door layout, establish measurements and add studies for details the starting views miss. Supply the exact emblem and model lettering separately.
 
-The reference team uses [vehicle-reference-preparation](../../../.agents/skills/vehicle-reference-preparation/SKILL.md). Generate the static sculptor prompts deterministically with `node engine/factory/sculpt/render-prompts.mjs <run>` (never let an agent rewrite or bloat them), and sync latest workable masters and private references to Google Drive with `node engine/factory/sculpt/drive-sync.mjs push|pull <car_id> <dir>`.
+The reference team uses [vehicle-reference-preparation](../../../.agents/skills/vehicle-reference-preparation/SKILL.md). Generate the static sculptor prompts deterministically with `node engine/factory/sculpt/render-prompts.ts <run>` (never let an agent rewrite or bloat them), and sync latest workable masters and private references to Google Drive with `node engine/factory/sculpt/drive-sync.ts push|pull <car_id> <dir>`.
 
 For a complete car, the lead follows [vehicle-sculpt-workflow](../../../.agents/skills/vehicle-sculpt-workflow/SKILL.md), which runs `persistent` exterior and `high` wheels in parallel followed by `xhigh` interior + merge with no visual reviewers or fix passes. Keep that skill and the prep team's notes out of the artists' prompts. [Blender troubleshooting](../../../.agents/skills/blender-troubleshooting/SKILL.md) is a lookup for a specific observed problem.
 
@@ -14,11 +14,11 @@ These local tools are optional utilities for inspection, LOD generation, and SF 
 
 | Tool | Notes | What it does |
 | --- | --- | --- |
-| `render-prompts.mjs` | [Static templates](templates/) | Deterministically renders `exterior`, `wheels`, `interior`, and additive `variant` prompts plus a dispatch manifest. |
-| `drive-sync.mjs` | Google Drive sync | Pushes/pulls latest workable `.blend`/`.glb` masters and private references under `assets/vehicles/<car_id>/latest/`. |
-| `fairness.py` | [Panel ripple](fairness.md) | Numeric reflection ripple check across painted panels (`inspect.mjs` plan). |
-| `sf-verify.mjs` | [SF verification](sf-verify.md) | `--gate1` draws the bare exterior in San Francisco. `--full` checks the finished car and driver fit. |
-| `contract.py` | [Assembled car](contract.md) | Checks part selectors, pivots, UVs, sheen, cabin light leaks and door and tire sweeps (`inspect.mjs` plan). |
+| `render-prompts.ts` | [Static templates](templates/) | Deterministically renders `exterior`, `wheels`, `interior`, and additive `variant` prompts plus a dispatch manifest. |
+| `drive-sync.ts` | Google Drive sync | Pushes/pulls latest workable `.blend`/`.glb` masters and private references under `assets/vehicles/<car_id>/latest/`. |
+| `fairness.py` | [Panel ripple](fairness.md) | Numeric reflection ripple check across painted panels (`inspect.ts` plan). |
+| `sf-verify.ts` | [SF verification](sf-verify.md) | `--gate1` draws the bare exterior in San Francisco. `--full` checks the finished car and driver fit. |
+| `contract.py` | [Assembled car](contract.md) | Checks part selectors, pivots, UVs, sheen, cabin light leaks and door and tire sweeps (`inspect.ts` plan). |
 | `wheel_lod.py` | [Wheel levels of detail](wheel_lod.md) | Makes the wheel levels of detail and a reusable library entry from the master wheel. |
 
 ## Running inspections
@@ -26,7 +26,7 @@ These local tools are optional utilities for inspection, LOD generation, and SF 
 Use Node 25+ and Blender 4.2 (`VW_BLENDER` or `blender` on PATH) with trusted local files outside git. Paths in the plan are relative to the JSON file. The scene uses metres, +X forward, +Y left and +Z up. Convert workbook millimetres to metres.
 
 ```sh
-inspect=engine/factory/sculpt/inspect.mjs
+inspect=engine/factory/sculpt/inspect.ts
 node "$inspect" /private/sculpt.blend
 node "$inspect" /private/checks.json
 node "$inspect" --watch /private/checks.json

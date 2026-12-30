@@ -1,4 +1,4 @@
-// The camera, the plan and the adding up of `house_render_judge.mjs`, on the CPU (#2580). No browser.
+// The camera, the plan and the adding up of `house_render_judge.ts`, on the CPU (#2580). No browser.
 //   node --test engine/bay/test_house_render_judge.mjs
 // Two tests need what this machine may not have and say so when they skip: the private views, and Python with numpy.
 import assert from 'node:assert/strict'
@@ -10,9 +10,9 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { camera } from '../probe/gpu.ts'
 import { cappedVerticalFovDeg } from '../page/fov.ts'
-import { cameraProblem, drawView, drawnOff, engineCamera, facing, frontMiddle, options, privateFolder, projectCells, renderPlan, scorecard, scorecardMarkdown, sunReady } from './house_render_judge.mjs'
+import { cameraProblem, drawView, drawnOff, engineCamera, facing, frontMiddle, options, privateFolder, projectCells, renderPlan, scorecard, scorecardMarkdown, sunReady } from './house_render_judge.ts'
 
-const JUDGE = fileURLToPath(new URL('./house_render_judge.mjs', import.meta.url))
+const JUDGE = fileURLToPath(new URL('./house_render_judge.ts', import.meta.url))
 const CLAY = join(homedir(), '.village/ws4/views/clay_powell/views-manifest.json')
 const VENV = join(homedir(), '.village/engine/bay/venv/bin/python')
 const near = (got, want, by, what) => got.forEach((v, i) => assert.ok(Math.abs(v - want[i]) <= by, `${what}: ${got} is not ${want}`))

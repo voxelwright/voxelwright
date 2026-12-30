@@ -80,7 +80,7 @@ assert.ok(shownWgsl(FAR_WGSL).includes('fn vsNeonShown'))
 
 if (has('gpu')) {
   const { start } = await import('./kit.mjs')
-  const { plain } = await import('../player/serve.mjs')
+  const { plain } = await import('../player/serve.ts')
   const dist = arg('dist', null)
   assert.ok(dist && existsSync(join(dist, 'sf', 'index.html')), '--gpu needs --dist, a built SF realm')
   const { page: open, check, finish } = await start()

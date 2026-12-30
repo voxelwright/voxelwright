@@ -1,5 +1,5 @@
 // Drive through a resident and read the pose the renderer draws. Use --sf after building dist-sf for a Taylor Street drive.
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 import { join } from 'node:path'
 import { start, still, has, here } from './kit.mjs'
 import { RAGDOLL_MODE } from '../page/ragdoll-bridge.ts'

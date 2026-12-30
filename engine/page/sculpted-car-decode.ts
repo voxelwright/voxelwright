@@ -72,7 +72,7 @@ export const SCULPTED_BONE = Object.freeze({
 
 /**
  * Semantic vehicle `partId` constants written into vertex `ids.w` (byte 43) and `batch.partRanges`.
- * IDs `0..23` match `HERO_PART_ID` (`hero-limits.mjs`); `24..31` hold per-corner tires & wheel hubs
+ * IDs `0..23` match `HERO_PART_ID` (`hero-limits.ts`); `24..31` hold per-corner tires & wheel hubs
  * so detached panels and shredded tires skip cleanly with zero fragment `discard`.
  */
 export const SCULPTED_PART_ID = Object.freeze({

@@ -231,7 +231,7 @@ def stage_renderer_assets(dist):
 def snapshot(code, dist, pointer, *, revision=None, expected=None):
     # Match sf-overlay.mjs and run both Node readers from this private copy.
     roots = ("page", "kit/src", "make", "probe", "blocks")
-    files = ("package.json", "bay/building_faces.mjs", "player/serve.mjs", "test/style-c-anchors.mjs",
+    files = ("package.json", "bay/building_faces.ts", "player/serve.ts", "test/style-c-anchors.mjs",
              "test/kit.mjs", "test/sf-overlay.mjs", "test/sf-towers.mjs")
     extensions = (".ts", ".mjs", ".js", ".json", ".wasm")
     if revision is None:
@@ -464,7 +464,7 @@ def main():
         manifest = dist / "sf" / pointer["manifest"]
         if sha256(manifest.read_bytes()).hexdigest() != pointer["release"]:
             raise ValueError("SF manifest differs from the pinned release")
-        data = json.loads(subprocess.check_output(["node", code / "bay/building_faces.mjs", dist, poses, manifest]))
+        data = json.loads(subprocess.check_output(["node", code / "bay/building_faces.ts", dist, poses, manifest]))
         (out / "faces.json").write_text(json.dumps(data, allow_nan=False))
         capture(out, dist, poses, rows, code, source, args.shop_windows)
         report = report_run(out, dist, pointer, args.refs, rows, data, missing)

@@ -11,7 +11,7 @@ pictures ─ views.py ─ scan.py ─┬─ head:    wrap.py ─ head.py ─┐
 ## Make him again
 
 ```
-node engine/factory/people/make.mjs engine/factory/people/player-one/person.json ~/.village/engine/player-2498/build --only none
+node engine/factory/people/make.ts engine/factory/people/player-one/person.json ~/.village/engine/player-2498/build --only none
 ```
 
 `--only head,hair,jacket` builds those parts again first. `--ship` writes the pack into `engine/sf/characters/` with its manifest line. A head takes about 90 seconds, a garment 80, hair 50, putting them together 20.
@@ -45,7 +45,7 @@ A part that is `like` another in `person.json` says only what differs. The scan 
 ```
 
 ```
-node engine/factory/people/make.mjs …/person.json WORK --only jacket-night,trousers-sand,shoe-night \
+node engine/factory/people/make.ts …/person.json WORK --only jacket-night,trousers-sand,shoe-night \
   --wear top=jacket-night,bottom=trousers-sand,shoes=shoe-night --name player-one-night
 ```
 

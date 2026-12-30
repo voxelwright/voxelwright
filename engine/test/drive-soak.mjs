@@ -120,7 +120,7 @@ JSON report and four keyframe PNGs. A shot that cannot be captured is named in t
                                  driven still varies with frame timing (see route.distM and route.crashes in the report), so compare
                                  those before comparing frame times between two runs
   --rams                         Let the driver steer into traffic to cause crashes, as the long soak does (default: it does not)
-  --replay <bundle.json>         Drive a recorded session bundle (engine/replay.mjs keyframes) instead of the seeded route: the closer
+  --replay <bundle.json>         Drive a recorded session bundle (engine/replay.ts keyframes) instead of the seeded route: the closer
                                  to repeatable (two replays ended about 9 m apart; compare route.endAt), still not bit-identical
   --dist <dir>                   The SF release to serve (default: engine/dist-sf, else the main checkout's)
   --out <dir>                    Where telemetry.json and key-1..4.png go (default: a new folder under the temp dir)
@@ -1246,7 +1246,7 @@ export async function runDriveTelemetry(args, log = console.error) {
 
     await page.evaluate(() => globalThis.__vwTelemetry.start())
     if (bundle) {
-      const { replayKeyframes } = await import('../replay.mjs')
+      const { replayKeyframes } = await import('../replay.ts')
       const out = await replayKeyframes(page, bundle, { speed: 1 })
       // The replay measures no distance, so record where the player ends: two replays of one file compare by this.
       const endAt = await page.evaluate(() => { const p = globalThis.engine.pose; return [p.x, p.y, p.z].map((v) => Math.round(v * 100) / 100) }).catch(() => null)

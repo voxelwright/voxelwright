@@ -3,7 +3,7 @@
 // so they were drawn as the bare 10 cm cells they collide with, in clean paint. Here the hulk and the
 // panels are the car's own mesh again, burnt and crumpled from the side the blast was on, and the rest are dark scraps.
 // The bodies stay the core's: nothing here moves one, and the maps are empty when there is no wreck.
-import { HERO_ALL_PARTS } from "../../../engine/page/hero-limits.mjs"
+import { HERO_ALL_PARTS } from "../../../engine/page/hero-limits.ts"
 import { huskStreet, type HuskCarPose } from "../../../engine/page/husk-car.ts"
 import type { HuskPaintOverride } from "../../../engine/page/husk-materials.ts"
 import { pushCrashImpact, type DeformState } from "../../../engine/page/crash-field.ts"

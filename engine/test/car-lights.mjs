@@ -11,7 +11,7 @@ import { arg, CHROME, has, here, IGPU, launchChrome, shotBuffer, turn } from './
 import { mirrorPage } from './lib/mirror.ts'
 import { createLocalLights, localLightsEval } from '../page/lights.ts'
 import { NIGHT_SURFACE_WGSL, localPbrGgxWgsl } from '../page/march-shade-wgsl.ts'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 
 const failures = [], errors = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }

@@ -16,7 +16,7 @@ import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { chromium } from 'playwright'
 import { arg, CHROME, has, here, quiet, turn } from '../../test/kit.mjs'
-import { plain } from '../../player/serve.mjs'
+import { plain } from '../../player/serve.ts'
 import type { Far } from '../../page/far.ts'
 import type { ReleasePointer } from '../place-rules.ts'
 

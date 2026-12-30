@@ -431,7 +431,7 @@ test('the lamp, contour and scan each change the sampled field scope', () => {
   }
 })
 
-/** A build folder as engine/podium/build.mjs writes it, small. */
+/** A build folder as engine/podium/build.ts writes it, small. */
 const fakeBuild = (dir, commit, extra = {}) => {
   mkdirSync(join(dir, 'kit'), { recursive: true })
   mkdirSync(join(dir, 'car'), { recursive: true })

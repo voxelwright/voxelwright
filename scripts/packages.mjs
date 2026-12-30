@@ -295,7 +295,7 @@ if (import.meta.main) {
   const made = []
   if (args.only !== 'server') for (const p of platforms) made.push(master(p, version, epoch))
   if (args.only !== 'master') {
-    if (!args['built-core']) run('node', ['core/build.mjs', '--release'], { cwd: ENGINE, stdio: ['ignore', 'inherit', 'inherit'] })
+    if (!args['built-core']) run('node', ['core/build.ts', '--release'], { cwd: ENGINE, stdio: ['ignore', 'inherit', 'inherit'] })
     const files = serverFiles()
     console.log(`the server's engine files: ${files.length}`)
     for (const p of platforms) {

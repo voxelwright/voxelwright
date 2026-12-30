@@ -1,5 +1,5 @@
 // Who may ask a server on this machine for anything, and who may act on it: one place for the page server
-// (serve.mjs) and the servers beside it (blocks/serve.mjs).
+// (serve.mjs) and the servers beside it (blocks/serve.ts).
 
 /** Whether a request names this server as this machine or as a machine of a tailnet (`tailscale serve`): a name someone else points at 127.0.0.1 is neither. */
 export const tailnet = (name) => /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.ts\.net$/i.test(name)

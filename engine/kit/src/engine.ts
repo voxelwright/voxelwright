@@ -6,5 +6,5 @@
 //   adopt();
 //
 // It is the engine's own source (engine/blocks), by its .ts name. Every engine server strips the types from a .ts as it
-// is asked for (blocks/serve.mjs, the kit's tools/serve.mjs), and the built folder (player/build.mjs) writes it as .js.
+// is asked for (blocks/serve.ts, the kit's tools/serve.mjs), and the built folder (player/build.ts) writes it as .js.
 export { renderer } from '../../blocks/renderer.ts';

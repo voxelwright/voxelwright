@@ -8,7 +8,7 @@ import { mkdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { arg, has, here, launchChrome, turn } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 import { streetSculptIds } from '../page/sculpted-car-release.ts'
 import { meshFleet } from '../page/valet-models.ts'
 

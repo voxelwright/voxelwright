@@ -8,7 +8,7 @@
 //
 // Run with: node engine/test/shader-gpu-parity.mjs
 
-import { vehicleFunctions } from '../shader/vehicle/build.mjs'
+import { vehicleFunctions } from '../shader/vehicle/build.ts'
 import { VEHICLE_FINISHES } from '../page/vehicle-finishes.ts'
 import { start } from './kit.mjs'
 import { available as webkitAvailable, open as openWebKit } from './webkit.mjs'
@@ -17,7 +17,7 @@ import { loadExampleShader } from '../shader/examples/index.ts'
 import { WGSL_VALIDATION_PROBES } from '../shader/examples/regressions.ts'
 import { HUSK_PBR_WGSL } from '../page/husk-materials.ts'
 
-if (vehicleFunctions !== VEHICLE_FINISHES.trim()) throw new Error('Rebuild vehicle finishes with node engine/shader/vehicle/build.mjs')
+if (vehicleFunctions !== VEHICLE_FINISHES.trim()) throw new Error('Rebuild vehicle finishes with node engine/shader/vehicle/build.ts')
 const finishProbe = /* wgsl */ `
 ${HUSK_PBR_WGSL}
 @group(0) @binding(0) var<uniform> params: vec4f;

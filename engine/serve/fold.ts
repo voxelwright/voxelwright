@@ -19,7 +19,7 @@ import { closeSync, fsyncSync, openSync, readSync, readdirSync, rmSync } from 'n
 import { basename, dirname, join } from 'node:path'
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads'
 import { deflateRawSync } from 'node:zlib'
-import { blocksOf, reach, worldRows } from '../anchor-zones.mjs'
+import { blocksOf, reach, worldRows } from '../anchor-zones.ts'
 import type { CoreExports } from '../page/core-abi.d.ts'
 import type { Ask, Box, Frame } from './asks.ts'
 import type { Mended } from './mended.ts'

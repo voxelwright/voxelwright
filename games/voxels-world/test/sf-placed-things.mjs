@@ -1,11 +1,11 @@
-// What San Francisco says is placed in it (places/sf/placed-things.mjs, #2580): all of its records, each by the page's
+// What San Francisco says is placed in it (places/sf/placed-things.ts, #2580): all of its records, each by the page's
 // own rule, against made-up ground. The check itself is in engine/test/placed-things.mjs.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { things as listed } from '../../../engine/page/eggs-things.ts'
 import { PLACED } from '../places/sf/ad-boards/placed.ts'
 import { HELIPADS } from '../places/sf/flight/pads.ts'
-import { billboard, placedThings } from '../places/sf/placed-things.mjs'
+import { billboard, placedThings } from '../places/sf/placed-things.ts'
 
 /** Ground whose highest solid cell is right under `y`. */
 const flat = y => ({ roof_at: () => y, world_solid: (x, at) => Number(at < y), world_under: () => y, world_kind: (x, at) => at < y ? 7 : 0 })

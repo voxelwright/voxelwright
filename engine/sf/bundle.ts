@@ -1,5 +1,5 @@
 // The engine's page as content-hashed bundles (#82), shared by the realm's static folder (sf/build.ts) and the hosted
-// Car Podium (podium/build.mjs): page/main.ts and the modules it starts by address (its workers, the AudioWorklet, the
+// Car Podium (podium/build.ts): page/main.ts and the modules it starts by address (its workers, the AudioWorklet, the
 // kit's fonts), each `new URL('<relative>', import.meta.url)` rewritten to its bundled file, under `<out>/assets/`.
 // `extra` adds entries of the caller's own (the podium's page, which the realm never ships), split against the same
 // chunks as main. `landing` adds zahynailo.dev's live view (#2288, places/sf/landing/view.ts), bundled apart from the

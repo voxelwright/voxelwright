@@ -7,7 +7,7 @@ import { named } from '../guard.mjs'
 import { budgetOf, passwordAsked, passwordTries, seatConflict, selectedAddress, shotCost } from '../door.mjs'
 import askPlugin from '../plugins/ask/world.ts'
 import { rowsOf } from '../plugins/build/world.ts'
-import { placement } from '../workshop/route.mjs'
+import { placement } from '../workshop/route.ts'
 import { serve } from './kit.mjs'
 
 // The WebRTC library has its own OpenSSL linked in, and whoever can send this machine a packet reaches it. 1.1.1 came in

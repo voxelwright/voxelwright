@@ -80,7 +80,7 @@ import { text } from './text.mjs'
 import { reading } from './ground.mjs'
 import { mending } from './mends.mjs'
 import { puttingBack } from './put-back.mjs'
-import { AnchorZoneManager, ballRows, blocksOf, healable, rowsOf as cellRows, worldRows } from './anchor-zones.mjs'
+import { AnchorZoneManager, ballRows, blocksOf, healable, rowsOf as cellRows, worldRows } from './anchor-zones.ts'
 import { dropped, forget, ground as groundOf, preloadGround, hold, holding as tilesHeld, holds, levels, owned, owning, prepare, shares, unpin } from './page/bay.ts'
 
 // ── The ground (#526) ──────────────────────────────────────────────────────
@@ -229,7 +229,7 @@ let swapping = null
 let fireSeen = null
 // ── Anchor zones (#226) ──────────────────────────────────────────────────
 // Where the server turns it on (serve.mjs --anchor-regen-ttl), what is done outside every anchor zone is healed back
-// once it has been left alone for a while (anchor-zones.mjs has the rules). Without it all of this does nothing.
+// once it has been left alone for a while (anchor-zones.ts has the rules). Without it all of this does nothing.
 // The core says only what cells have become, so two more cores are kept: `mirror`, which is done everything the
 // world's own is, each change after it has been asked what its cells were; and `bare`, to which nothing is done, which
 // says whether what a cell is put back to is the ground's own.
@@ -2397,7 +2397,7 @@ function handle(said) {
   // A living thing taken out, awake or asleep: its body goes, wherever it has gone, and nothing of where it was made is
   // emptied (its cells left the world when it first lived).
   if (ask.gone && !ask.thing && alive.has(ask.gone)) unplace(ask)
-  // Whether what this ask does may be healed back (anchor-zones.mjs): not what a made thing is put, taken or held by.
+  // Whether what this ask does may be healed back (anchor-zones.ts): not what a made thing is put, taken or held by.
   // Nor an edit too big to be healed (`healable`).
   const loose = !ask.thing && ask.gone === undefined && ask.put === undefined && ask.hold === undefined && !(zones && ask.edit && !healable(ask.edit)) ? 'loose' : 'kept'
   // A blast or a ball of cells is told again as the rows it changed, so that a heal can take their place in the world's
@@ -2768,7 +2768,7 @@ function clear(lives, x, y, z) {
 /**
  * Puts back what has waited its time: an ask of the world's own, told to every page and kept like any edit, and
  * nothing is let fall by it. What goes back to the ground's own cells and what goes back to something made there are
- * said apart (`heal`), since a world's file need keep only the second (anchor-zones.mjs `compactLogEntries`).
+ * said apart (`heal`), since a world's file need keep only the second (anchor-zones.ts `compactLogEntries`).
  */
 function heal(now) {
   const lives = livesNow()

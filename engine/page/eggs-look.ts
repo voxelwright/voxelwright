@@ -5,7 +5,7 @@
 //
 // They come up on pages that load the kit's stylesheet (the game) and on one that loads none (zahynailo.dev's front
 // page), so they bring what they need of it: eggs-look-css.ts is the kit's rules that the markup here uses, and
-// eggs-look.css, which says where each part stands. It is made by engine/eggs-look.mjs from this file; run that after a
+// eggs-look.css, which says where each part stands. It is made by engine/eggs-look.ts from this file; run that after a
 // change to the markup, to eggs-look.css or to the kit's hardware sheets (test/eggs-look.mjs fails until then).
 import { HARDWARE_BUILD_EVENT, HARDWARE_BUILD_KEY, applyHardwareBuild, resolveHardwareBuild } from '../kit/src/core/hardware-theme.js'
 import { CSS } from './eggs-look-css.ts'
@@ -65,7 +65,7 @@ export const YOUTUBE = `<p class="yt-desc">Paste any YouTube video link to proje
   </div>`
 export const recent = `${ICONS.play}<span></span>`
 
-/** Everything above in the elements that hold it: what eggs-look.mjs keeps the kit's rules for. */
+/** Everything above in the elements that hold it: what eggs-look.ts keeps the kit's rules for. */
 export const MARKUP = `<div class="egg-hw vx-craft-cheeks egg-player" data-vx-surface="hardware">${PLAYER}</div><div class="egg-hw vx-craft-cheeks egg-line" data-vx-surface="hardware">${LINE}<button class="vx-craft-key egg-idea">${wordKey('A')}</button></div>
 <div class="egg-hw vx-craft-display" id="egg-tip" data-vx-surface="hardware">${TIP}</div><span class="egg-hw" data-vx-surface="hardware"><button class="vx-craft-key egg-count" aria-expanded="false">${COUNT}</button></span>
 <div class="egg-hw vx-craft-cheeks" id="egg-windows" data-vx-surface="hardware">${CARD}<button class="vx-craft-key">${cell('new')}</button></div><div class="egg-hw" id="yt-form" data-vx-surface="hardware">${YOUTUBE}<button class="yt-recent-btn">${recent}</button></div>`

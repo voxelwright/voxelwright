@@ -111,7 +111,7 @@ async function gpu() {
   const dist = resolve(here, arg('dist', 'dist-sf'))
   const shots = resolve(arg('shots', join(homedir(), '.village', 'engine', 'sf', 'bay-horizon')))
   assert.ok(existsSync(join(dist, 'sf/index.html')), `Build this revision of SF and pass its folder with --dist (looked at ${dist})`)
-  const { plain } = await import('../player/serve.mjs')
+  const { plain } = await import('../player/serve.ts')
   const { pixelsIn } = await import('./sf-towers.mjs')
   mkdirSync(shots, { recursive: true })
   const give = await turn()

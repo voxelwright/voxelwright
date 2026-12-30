@@ -7,7 +7,7 @@
 
 import { rmSync } from 'node:fs'
 import { open } from 'node:fs/promises'
-import { boxesOfEdit, contains, grow, meets, none, sectorsOf, wider, within, without } from '../cell-boxes.mjs'
+import { boxesOfEdit, contains, grow, meets, none, sectorsOf, wider, within, without } from '../cell-boxes.ts'
 import type { Ask, Box, Frame } from './asks.ts'
 import { SEEN, OF_BODY, abouts, shorterOf, type Own } from './fold.ts'
 import { ECHO, frame } from './protocol.ts'
@@ -20,7 +20,7 @@ const SLICE = 3, SOON = 2000, APART = 60_000, ROUNDS = 8
 
 /** A place that was mended: a box in one 64³ sector, and how many frames of the log were before that. */
 export interface Mended { box: Box; upto: number }
-/** What cell-boxes.mjs `sectorsOf` gives: each sector by its key, and what of the box is in it. */
+/** What cell-boxes.ts `sectorsOf` gives: each sector by its key, and what of the box is in it. */
 type Sectors = Iterable<[key: string, sub: Box]>
 /** Something people have done: the box round it, and its shape. */
 export interface Stood { box: Box; boxes: Box[] }

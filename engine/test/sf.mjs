@@ -1,5 +1,5 @@
 // The San Francisco realm from static files, measured (#450): the folder `node sf/build.ts` writes, served as a host
-// of plain files set up for a release would serve it (player/serve.mjs: Brotli where the browser takes it, a year's
+// of plain files set up for a release would serve it (player/serve.ts: Brotli where the browser takes it, a year's
 // keep for what a release holds, the pointer asked every time; no COOP, COEP or CSP), opened in Chrome with WebGPU.
 //
 //   node test/sf.mjs [--no-build] [--dist dist-sf] [--far <far.json>] [--seconds 10] [--shots ~/.village/engine/sf/runtime] [--headed] [--plainly] [--mbit 25]
@@ -24,7 +24,7 @@ import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { chromium } from 'playwright'
 import { arg, REALM_CHROME, has, here, quiet, realmShot, timed, turn } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 import { unpack } from '../page/pack.ts'
 
 const dist = resolve(here, arg('dist', 'dist-sf')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'runtime')), seconds = Number(arg('seconds', '10')), mbit = Number(arg('mbit', '25'))

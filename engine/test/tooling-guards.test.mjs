@@ -43,7 +43,7 @@ test('a core names its Cargo profile, and one stamped before that still reads as
   assert.deepEqual(readStamp(stampCore(EMPTY, OPTIMISED)), OPTIMISED)
   assert.ok(!('profile' in await coreBuildOf(stampCore(EMPTY, OPTIMISED))))
   assert.equal(readStamp(stampCore(EMPTY, { ...LEGACY, profile: 7 })), null)
-  assert.match(read('engine/core/build.mjs'), /const stamp = \{[^}]*\bprofile \}/)
+  assert.match(read('engine/core/build.ts'), /const stamp = \{[^}]*\bprofile \}/)
 })
 
 test('a built folder is told a release build or not, from the core it serves', (t) => {
@@ -69,7 +69,7 @@ test('ab.mjs refuses a folder whose core is not a release build, before it queue
     const r = run(base, cand)
     assert.equal(r.status, 64, r.stderr)
     assert.ok(r.stderr.includes(`${flag} ${bad} has a core.wasm of profile "fast-wasm"`), r.stderr)
-    assert.match(r.stderr, /node engine\/core\/build\.mjs --release && node engine\/sf\/build\.ts --fast --out <dir>/)
+    assert.match(r.stderr, /node engine\/core\/build\.ts --release && node engine\/sf\/build\.ts --fast --out <dir>/)
   }
   const allowed = run(good, bad, '--allow-dev-wasm')
   assert.match(allowed.stderr, /ab: warning: --cand .* "fast-wasm"/)
@@ -140,7 +140,7 @@ test('one file of the core runs its own checks; what the core is built on runs e
     assert.ok(!names.has(EVERY), file)
     for (const name of ['core', 'types', 'ffi-abi', ...wanted]) assert.ok(names.has(name), `${file} runs ${name}`)
   }
-  for (const file of [...['lib', 'abi_check', 'ffi/mod', 'ffi/world', 'kinds', 'simd', 'perception', 'paged/mod', 'support/mod'].map((f) => `${src}${f}.rs`), 'engine/core/Cargo.toml', 'engine/core/build.mjs', 'engine/core/.cargo/config.toml']) assert.ok(covering([file]).names.has(EVERY), file)
+  for (const file of [...['lib', 'abi_check', 'ffi/mod', 'ffi/world', 'kinds', 'simd', 'perception', 'paged/mod', 'support/mod'].map((f) => `${src}${f}.rs`), 'engine/core/Cargo.toml', 'engine/core/build.ts', 'engine/core/.cargo/config.toml']) assert.ok(covering([file]).names.has(EVERY), file)
   // Every name is a check that exists: a misspelt one would be run by nobody.
   const checks = new Set([...read('engine/test/all.mjs').matchAll(/^\s*\['([\w-]+)', '/gm)].map((m) => m[1]))
   for (const file of ['acoustics.rs', 'nav/mod.rs', 'bodies/mod.rs']) assert.deepEqual([...covering([src + file]).names].filter((name) => !checks.has(name)), [], file)
@@ -261,7 +261,7 @@ test('the static player strips a module of the kit renamed to .ts (#2877)', (t) 
   // main today: build-skew.ts quotes an import in a comment, which the player's walk follows to a file there is not.
   put(dir, 'engine/page/build-skew.ts', read('engine/page/build-skew.ts').replace("`import('../gtao.ts')`", 'a chunk asked for late'))
   put(dir, 'engine/kit/src/typed.ts', 'export const typed: number = 1\n')
-  const r = node(['player/build.mjs', '--out', 'out'], { cwd: join(dir, 'engine') })
+  const r = node(['player/build.ts', '--out', 'out'], { cwd: join(dir, 'engine') })
   assert.equal(r.status, 0, r.stderr)
   assert.ok(existsSync(join(dir, 'engine/out/kit/src/typed.js')) && !existsSync(join(dir, 'engine/out/kit/src/typed.ts')))
   assert.doesNotMatch(readFileSync(join(dir, 'engine/out/kit/src/typed.js'), 'utf8'), /number/)
@@ -325,7 +325,7 @@ test('canReuseReleaseCore keeps a fresh full release core.wasm and refuses slim,
       'core/brotli/src',
       'core/engine-sound/src/lib.rs',
       'core/engine-sound/src',
-      'core/build.mjs',
+      'core/build.ts',
       'page/core-meta.ts',
     ]) {
       if (existsSync(join(engineDir, rel))) setMtime(rel, ms)
@@ -345,7 +345,7 @@ test('canReuseReleaseCore keeps a fresh full release core.wasm and refuses slim,
     'core/.cargo/config.toml',
     'core/brotli/src/lib.rs',
     'core/engine-sound/src/lib.rs',
-    'core/build.mjs',
+    'core/build.ts',
     'page/core-meta.ts',
   ]) {
     write(rel, '// input\n')
@@ -454,7 +454,7 @@ test('sf/build.ts --fast warns on stderr when bundling a non-release page/core.w
   // Non-release core emits WARN sf/build on stderr and continues past the core check (only stops at missing --staged).
   const fastRun = runFast({ ...LEGACY, profile: 'fast-wasm' })
   assert.match(fastRun.stderr, /WARN sf\/build: bundling non-release page\/core\.wasm \(profile="fast-wasm"\)/)
-  assert.match(fastRun.stderr, /node engine\/core\/build\.mjs --release/)
+  assert.match(fastRun.stderr, /node engine\/core\/build\.ts --release/)
   assert.match(fastRun.stderr, /missing-staged.*is missing/)
 
   // Release core emits no non-release warning.

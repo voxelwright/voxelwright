@@ -8,7 +8,7 @@ import { spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { AnchorZoneManager, CELLS_MOST, POLICY, compactLogEntries, healable, policyOf } from '../anchor-zones.mjs'
+import { AnchorZoneManager, CELLS_MOST, POLICY, compactLogEntries, healable, policyOf } from '../anchor-zones.ts'
 import { here } from './kit.mjs'
 
 const failures = []

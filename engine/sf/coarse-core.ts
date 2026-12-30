@@ -10,7 +10,7 @@
 //     (`looks: []`, no `detail` atlas).
 import { readFileSync } from 'node:fs'
 import { wasmBakeCoarseCore, describeCoreFailure, type CoarseCoreResult } from '../page/fine-core.ts'
-import { HERO_LAYER_BYTE } from '../page/hero-limits.mjs'
+import { HERO_LAYER_BYTE } from '../page/hero-limits.ts'
 import { eyeToWindscreenFoot } from '../page/carplay.ts'
 import { SUSPENSION_SAG } from '../page/wheel-spec.ts'
 import { readPng } from './detail.ts'

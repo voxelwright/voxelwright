@@ -213,7 +213,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     const built = spawnSync(process.execPath, [join(root, 'sf', 'build.ts'), '--out', dist], { cwd: root, encoding: 'utf8' })
     if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
   }
-  const { plain } = await import('../player/serve.mjs')
+  const { plain } = await import('../player/serve.ts')
   if (what === 'edit') {
     // The page's save: PUT /sf/boards.json.
     const extra = (req: IncomingMessage, res: ServerResponse) => {
@@ -233,7 +233,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       })
       return true
     }
-    // @ts-expect-error -- player/serve.mjs is JavaScript, and its default (`extra = null`) reads as the only thing it takes
+    // @ts-expect-error -- player/serve.ts is JavaScript, and its default (`extra = null`) reads as the only thing it takes
     const site = await plain(dist, '127.0.0.1', Number(arg('port', '5935')), { extra })
     console.log(`edit the billboards at ${site.url}/sf/index.html?boards=edit   (^C to stop)`)
   } else {

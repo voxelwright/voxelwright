@@ -23,7 +23,7 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { arg, CHROME, has, here, launchChrome, quiet } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 
 const dist = resolve(here, arg('dist', 'dist-sf')), shots = has('shots') ? arg('shots', join(homedir(), '.village', 'engine', 'sf', 'race-hud')) : null
 const failures = []

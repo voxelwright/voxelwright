@@ -1,5 +1,5 @@
 /* Where the parts of the eggs' hardware stand (eggs-look.ts). How they look is the kit's (kit/css/hardware-*.css);
-   engine/eggs-look.mjs puts the kit's rules they use and this sheet together in eggs-look-css.ts.
+   engine/eggs-look.ts puts the kit's rules they use and this sheet together in eggs-look-css.ts.
    Every selector here names .egg-hw or an id as well, so it weighs more than a kit rule whichever sheet came first. */
 .egg-hw {
   --gap: 6px;

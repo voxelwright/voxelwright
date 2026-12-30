@@ -35,8 +35,8 @@ in `npm run check`.
 ## See the kit drawn by it
 
 ```sh
-node blocks/serve.mjs                 # http://127.0.0.1:5990/kit/showcase/
-node blocks/serve.mjs --port 5991
+node blocks/serve.ts                 # http://127.0.0.1:5990/kit/showcase/
+node blocks/serve.ts --port 5991
 ```
 
 | Flag | Default | What it does |
@@ -54,6 +54,6 @@ kit's tools expect. Use this one when you work on the renderer itself.
 ## Proof scripts
 
 The pages and scripts in `proof/` (`index.html`, `proof.js`, `check.html`, `run.mjs`, `look.mjs`,
-`cost.mjs`) run against `node blocks/serve.mjs` (default port `5990`).
+`cost.mjs`) run against `node blocks/serve.ts` (default port `5990`).
 They were the measurements behind choosing one canvas per part. The findings are in the guide page and in the `raw-webgpu` skill
 (`../../.agents/skills/raw-webgpu/SKILL.md`).

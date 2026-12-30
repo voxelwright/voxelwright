@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url'
 import { lintSource } from '../../scripts/pipeline-registry-lint.mjs'
 import { buildCrashField, VehicleDeformation } from '../page/crash-field.ts'
 import { useFineCore } from '../page/fine-core.ts'
-import { FINE_LOOK_PER, HERO_ALL_PARTS } from '../page/hero-limits.mjs'
+import { FINE_LOOK_PER, HERO_ALL_PARTS } from '../page/hero-limits.ts'
 import { createHuskStreet } from '../page/husk-street.ts'
 import {
   decodeSculptedGlb,

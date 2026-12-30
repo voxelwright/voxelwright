@@ -19,7 +19,7 @@
 import { readFileSync } from 'node:fs'
 import { start } from './kit.mjs'
 import { packParams } from '../shader/index.ts'
-import { DEFERRED_SURFACE_TIER_PRESETS, deferredSurfaceWgsl, program } from '../shader/surface/build.mjs'
+import { DEFERRED_SURFACE_TIER_PRESETS, deferredSurfaceWgsl, program } from '../shader/surface/build.ts'
 import {
   DEFERRED_SURFACE_MATERIAL,
   DEFERRED_SURFACE_TIER_WORDS,

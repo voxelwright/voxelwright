@@ -18,7 +18,7 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { arg, here, realmShot, start, still } from './kit.mjs'
 import { lookFrom, strikeAt } from './rows.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 
 const only = new Set(arg('only', 'fog-uniform,water').split(','))
 const out = arg('out', join(here, 'test/out/fog-water-rooms'))

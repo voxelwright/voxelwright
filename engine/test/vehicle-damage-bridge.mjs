@@ -41,7 +41,7 @@ import {
   VehicleDeformation,
 } from '../page/crash-field.ts'
 import { useFineCore } from '../page/fine-core.ts'
-import { FINE_LOOK_PER } from '../page/hero-limits.mjs'
+import { FINE_LOOK_PER } from '../page/hero-limits.ts'
 import { createHuskStreet } from '../page/husk-street.ts'
 import { SCULPTED_PANE_ID, SCULPTED_PART_ID } from '../page/sculpted-car-decode.ts'
 import {

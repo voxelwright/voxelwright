@@ -47,7 +47,7 @@ throttled watchers, never a soak.
   critical anomaly ensure ring eviction (`ANOMALIES_MAX = 120`) never hides criticals from `summary()` or
   `game_assert`.
 
-## Clustering and replay (`engine/scan.mjs`, `engine/replay.mjs`)
+## Clustering and replay (`engine/scan.mjs`, `engine/replay.ts`)
 
 - `scan.mjs` reads the inbox (`--since 24h` by file mtime, `--json`, `--brief <clusterId>`), signs each anomaly by
   kind (messages with digits replaced by `#`; places bucketed to 100 to 200 cells), hashes the signature to a

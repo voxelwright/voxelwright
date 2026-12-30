@@ -6,7 +6,7 @@ import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSyn
 import { join, resolve } from 'node:path'
 import { readStamp } from '../page/core-meta.ts'
 
-export const RELEASE_BUILD = 'node engine/core/build.mjs --release && node engine/sf/build.ts --fast --out <dir>'
+export const RELEASE_BUILD = 'node engine/core/build.ts --release && node engine/sf/build.ts --fast --out <dir>'
 
 /**
  * One core.wasm: `profile` is what its stamp says. A stamp from before #2872 names no profile: only a release build
