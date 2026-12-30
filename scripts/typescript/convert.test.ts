@@ -100,6 +100,122 @@ test('an import of a type does not hide the global the code constructs', () => {
   assert.doesNotMatch(repo.read('a/one.ts'), /type URL/)
 })
 
+test('types what starts empty from what the code puts into it', () => {
+  using repo = fixture({
+    'a/one.mjs': [
+      'const names = [], ages = new Map(), seen = new Set(), counts = {}',
+      'let last = null',
+      'export const state = { rows: [], at: null }',
+      'export function add(/** @type {string} */ name, /** @type {number} */ age) {',
+      '  names.push(name); ages.set(name, age); seen.add(age); counts[name] = age; last = name',
+      '  state.rows.push([age, age]); state.at = age',
+      '  return [names, last]', '}',
+      "export const later = () => new Promise((resolve) => setTimeout(() => resolve('done'), 1))",
+      'export const wait = () => new Promise((resolve) => setTimeout(() => resolve(), 1))', '',
+    ].join('\n'),
+  })
+  const { status, out } = repo.tool('convert.ts', 'a')
+  assert.equal(status, 0, out)
+  const text = repo.read('a/one.ts')
+  assert.match(text, /names: string\[\] = \[\], ages = new Map<string, number>\(\), seen = new Set<number>\(\), counts: Record<string, number> = \{\}/)
+  assert.match(text, /let last: string \| null = null/)
+  assert.match(text, /rows: \[\] as number\[\]\[\], at: null as number \| null/)
+  assert.match(text, /new Promise<string>\(/)
+  assert.match(text, /new Promise<void>\(/)
+  assert.match(out, /after automatic typing: 0 /)
+})
+
+test('leaves what starts empty alone when something the program does not know goes in, and lists it', () => {
+  using repo = fixture({
+    'a/one.mjs': [
+      "const known = new Map(), nothing = new Set(), told = JSON.parse('{}')",
+      "known.set('a', 1); known.set('b', told)",
+      'export const state = { rows: [], at: null }',
+      'state.rows.push(told); state.at = null',
+      'export const passed = () => new Promise((resolve) => setTimeout(resolve, 1))',
+      'export const all = [known, nothing]', '',
+    ].join('\n'),
+  })
+  const { status, out } = repo.tool('convert.ts', 'a')
+  assert.equal(status, 0, out)
+  const text = repo.read('a/one.ts')
+  assert.match(text, /known = new Map\(\), nothing = new Set\(\)/)
+  assert.match(text, /\{ rows: \[\], at: null \}/)
+  assert.match(text, /new Promise\(\(resolve\)/)
+  assert.match(out, /5 places that start empty[^\n]*\n(?: +a\/one\.ts:\d+ .*\n){5}/)
+})
+
+test('types a parameter from its defaults and from callers it was not given', () => {
+  using repo = fixture({
+    'a/one.mjs': [
+      'export function draw({ size, name = "", far = false }) { return far ? size : name.length }',
+      'export function options(o = {}) { return o.deep }',
+      'export function late(first, second) { return second ?? first }',
+      'export const twice = n => n * 2', '',
+    ].join('\n'),
+    'b/caller.mjs': "import { draw, late, options, twice } from '../a/one.mjs'\ndraw({ size: 1 }); draw({ size: 2, name: 'x' }); options(); options({ deep: true }); late('a'); late('b', 'c'); twice(2)\n",
+  })
+  const { status, out } = repo.tool('convert.ts', 'a')
+  assert.equal(status, 0, out)
+  const text = repo.read('a/one.ts')
+  assert.match(text, /\}: \{ size: number; name\?: string; far\?: boolean \}\)/)
+  assert.match(text, /options\(o: \{ deep\?: boolean \} = \{\}\)/)
+  assert.match(text, /late\(first: string, second\?: string\)/)
+  assert.match(text, /\(n: number\) =>/)
+  assert.match(out, /1 other files that import them/)
+  assert.match(out, /after automatic typing: 0 /)
+  assert.match(repo.read('b/caller.mjs'), /from '\.\.\/a\/one\.ts'/)
+})
+
+test('a caller that passes any, only null or a test\'s stand-in decides nothing', () => {
+  using repo = fixture({
+    'a/one.mjs': 'export function draw({ size, name }) { return [size, name] }\nexport const who = (it) => it\nexport const none = (it) => it\n/** @param {object[]} list */\nexport const all = (list) => list\n',
+    'b/caller.mjs': "import { draw, none } from '../a/one.mjs'\ndraw({ size: 1, name: JSON.parse('1') }); none({ id: null })\n",
+    'b/test/caller.mjs': "import { who } from '../../a/one.mjs'\nwho({ id: 'ada' })\n",
+  })
+  const { status, out } = repo.tool('convert.ts', 'a')
+  assert.equal(status, 0, out)
+  assert.equal(repo.read('a/one.ts'), 'export function draw({ size, name }) { return [size, name] }\nexport const who = (it) => it\nexport const none = (it) => it\n/** @param {object[]} list */\nexport const all = (list) => list\n')
+})
+
+test('gives an instance of core.wasm the types of the core, and no other module', () => {
+  const load = (name: string) => `import { readFileSync } from 'node:fs'\nconst wasm = readFileSync(new URL('./${name}', import.meta.url))\nconst made = await WebAssembly.instantiate(wasm, {})\nexport const core = made.instance.exports\nexport const size = made.instance.exports.memory\n`
+  const given = 'export const open = (wasm) => new WebAssembly.Instance(wasm, {}).exports // core.wasm\n'
+  using repo = fixture({
+    'engine/page/core-abi.d.ts': 'export interface CoreExports { readonly memory: WebAssembly.Memory }\n',
+    'engine/page/core.mjs': load('core.wasm'), 'engine/page/other.mjs': load('brotli.wasm'), 'engine/page/given.mjs': given,
+    'engine/page/both.mjs': `${load('core.wasm')}export const second = './brotli.wasm'\n`,
+  })
+  const { status, out } = repo.tool('convert.ts', 'engine/page')
+  assert.equal(status, 0, out)
+  assert.match(repo.read('engine/page/core.ts'), /core = made\.instance\.exports as unknown as import\('\.\/core-abi\.d\.ts'\)\.CoreExports \/\* .*core\.wasm.* \*\//)
+  assert.match(repo.read('engine/page/core.ts'), /size = \(made\.instance\.exports as .*\)\.memory/)
+  for (const file of ['other', 'both', 'given']) assert.doesNotMatch(repo.read(`engine/page/${file}.ts`), /CoreExports/)
+})
+
+test('--unchecked turns the checker off only where errors are left, after a #! line', () => {
+  using repo = fixture({
+    'a/good.mjs': 'export const one = 1\n', 'a/bad.mjs': 'export const lost = (thing) => thing\n',
+    'a/tool.mjs': '#!/usr/bin/env node\n// A tool.\nexport const lost = (thing) => thing\n',
+  })
+  repo.commit()
+  const { status, out } = repo.tool('convert.ts', 'a', '--unchecked')
+  assert.equal(status, 0, out)
+  assert.equal(repo.read('a/good.ts'), 'export const one = 1\n')
+  assert.match(repo.read('a/bad.ts'), /^\/\/ @ts-nocheck\nexport const lost/)
+  assert.match(repo.read('a/tool.ts'), /^#!\/usr\/bin\/env node\n\/\/ @ts-nocheck\n\/\/ A tool\.\n/)
+  assert.match(out, /2 converted files still have errors[^\n]*\n {2}a\/(?:bad|tool)\.ts 1\n {2}a\/(?:bad|tool)\.ts 1\n/)
+  assert.equal(repo.tool('convert.ts', 'a', '--unchecked', '--no-types').status, 2)
+})
+
+test('a @typedef inside a function is not exported', () => {
+  using repo = fixture({ 'a/one.mjs': '/** @typedef {{ at: number }} Out */\nexport function f() {\n  /** @typedef {{ at: number }} In */\n  /** @type {In} */\n  const kept = { at: 1 }\n  return kept\n}\n' })
+  const { status, out } = repo.tool('convert.ts', 'a')
+  assert.equal(status, 0, out)
+  assert.match(repo.read('a/one.ts'), /export type Out/)
+  assert.doesNotMatch(repo.read('a/one.ts'), /export type In/)
+})
+
 test('an import resolves from its own folder only', () => {
   const finder = new ReferenceFinder(new Set(['package.json', 'lib/a.mjs', 'x/user.mjs']), new Map([['lib/a.mjs', 'lib/a.ts']]))
   assert.equal(finder.rewrite('x/user.mjs', "import './lib/a.mjs'").rewritten, 0)

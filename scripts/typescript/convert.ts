@@ -1,20 +1,23 @@
 // Turns JavaScript files into TypeScript (#2877), one folder at a time.
 //
-//   node scripts/typescript/convert.ts <paths...> [--dry-run] [--with <file>]... [--suffix] [--no-types]
+//   node scripts/typescript/convert.ts <paths...> [--dry-run] [--with <file>]... [--suffix] [--no-types | --unchecked]
 //
 // 1. Renames each .mjs, .js, .cjs or .jsx file with `git mv`, and refuses, before touching anything, when a TypeScript
 //    name is taken. Files that js-files.json says stay JavaScript are left out.
 // 2. Rewrites every reference to them in every tracked text file, and lists the ones it could not settle (references.ts).
-// 3. Adds the types a program can find: JSDoc's, and TypeScript's own "infer from usage" fixes. A type that would hold
-//    `any` is never written; its place is listed instead. Only the given files, and what they import, are loaded.
+// 3. Adds the types a program can find: JSDoc's, what the callers pass and the code puts in (from-use.ts), and
+//    TypeScript's own "infer from usage" fixes. A type that would hold `any` is never written; its place is listed
+//    instead. The given files, what they import and the files that import them are loaded; a test that imports them is not.
 //
 //   --with <file>   also reads this file for how the converted functions are called (repeatable); it is not changed
 //   --suffix        also rewrites a reference with a folder in it that matches the end of exactly one tracked path
 //   --no-types      stops after step 2
+//   --unchecked     puts `// @ts-nocheck` into each converted file that still has type errors, and lists those files
 import { existsSync, lstatSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join, posix, relative, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
-import { addTypes } from './add-types.ts'
+import { addTypes, uncheck } from './add-types.ts'
+import { callersOf } from './callers.ts'
 import { isJavaScript, readJsFiles, staysBecause } from './js-count.ts'
 import { lineAt, ReferenceFinder } from './references.ts'
 import { git, packageRoot, Refusal, ROOT, run, trackedFiles } from './repo.ts'
@@ -90,10 +93,11 @@ function main(): number {
     allowPositionals: true,
     options: {
       root: { type: 'string', default: ROOT }, 'dry-run': { type: 'boolean', default: false }, with: { type: 'string', multiple: true, default: [] },
-      suffix: { type: 'boolean', default: false }, 'no-types': { type: 'boolean', default: false },
+      suffix: { type: 'boolean', default: false }, 'no-types': { type: 'boolean', default: false }, unchecked: { type: 'boolean', default: false },
     },
   })
-  if (!positionals.length) throw new Refusal('usage: node scripts/typescript/convert.ts <paths...> [--dry-run] [--with <file>]... [--suffix] [--no-types]')
+  if (!positionals.length) throw new Refusal('usage: node scripts/typescript/convert.ts <paths...> [--dry-run] [--with <file>]... [--suffix] [--no-types | --unchecked]')
+  if (values['no-types'] && values.unchecked) throw new Refusal('--unchecked needs the types: leave out --no-types')
   const root = resolve(values.root), files = trackedFiles(root), started = performance.now()
   for (const file of values.with) if (!existsSync(join(root, file)) || !statSync(join(root, file)).isFile()) throw new Refusal(`--with ${file}: no such file`)
   const { renames, kept } = planRenames(root, positionals, files)
@@ -113,16 +117,25 @@ function main(): number {
   for (const u of extensionTests) console.log(`  ${u.file}:${u.line} ${u.text}: ${u.why}`)
 
   if (!values['dry-run'] && !values['no-types']) {
-    const typed = addTypes(root, [...renames.values()], values.with.map((file) => renames.get(file) ?? file))
+    const converted = new Set(renames.values()), callers = callersOf(root, trackedFiles(root), converted)
+    const typed = addTypes(root, [...converted], [...new Set([...values.with.map((file) => renames.get(file) ?? file), ...callers])])
+    console.log(`\n${callers.length} other files that import them were read for how they are called`)
     console.log(`\n${typed.written} types added in ${typed.rounds} rounds. TypeScript errors in the converted files:`)
     console.log(`  after renaming:         ${total(typed.before)} (${tally(typed.before)})`)
     console.log(`  after automatic typing: ${total(typed.after)} (${tally(typed.after)})`)
-    console.log(`\n${typed.onlyAny.length} places where inference gave only \`any\`, so nothing was written${typed.onlyAny.length ? ':' : ''}`)
+    console.log(`\n${typed.onlyAny.length} places where inference gave only \`any\`, or a type that fits no use (\`object\`, \`null\`), so nothing was written${typed.onlyAny.length ? ':' : ''}`)
     for (const place of typed.onlyAny) console.log(`  ${place.file}:${place.line} ${place.text}`)
+    if (typed.undecided.length) console.log(`\n${typed.undecided.length} places that start empty, filled with something the program does not decide:`)
+    for (const place of typed.undecided) console.log(`  ${place.file}:${place.line} ${place.text}`)
     if (typed.needsName.length) console.log(`\n${typed.needsName.length} places whose type is too long to write in place, and needs a name:`)
     for (const place of typed.needsName) console.log(`  ${place.file}:${place.line} ${place.text}`)
     if (typed.unknownNames.length) console.log(`\n${typed.unknownNames.length} JSDoc types that name nothing TypeScript can find, so nothing was written:`)
     for (const place of typed.unknownNames) console.log(`  ${place.file}:${place.line} ${place.text}`)
+    if (values.unchecked) {
+      for (const file of typed.left.keys()) uncheck(root, file)
+      console.log(`\n${typed.left.size} converted files still have errors and are not checked (// @ts-nocheck):`)
+      for (const [file, n] of [...typed.left].sort((a, b) => b[1] - a[1])) console.log(`  ${file} ${n}`)
+    }
   }
   console.log(`\n${((performance.now() - started) / 1000).toFixed(1)} s, ${Math.round(process.resourceUsage().maxRSS / 1024)} MB at most`)
   return 0
