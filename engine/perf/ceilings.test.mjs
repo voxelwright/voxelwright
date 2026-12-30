@@ -2,7 +2,7 @@
 // Unit tests + regression tests for PR #2869 review findings (#1-#16) + CLI dispatch tests +
 // live RTX 4090 ISA smoke test for Unified Perf CLI (`cli.mjs`) & Pareto Ceiling Scanner (`ceilings*.mjs`) (#2862).
 //
-// Run: node engine/perf/ceilings.test.mjs
+// Run: node engine/perf/ceilings.test.mjs [--unit]   (--unit: skips the live Vulkan --isa scan)
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -839,7 +839,7 @@ await test('ceilings.mjs unknown command exits 2 and empty fuse exits non-zero',
 console.log('=== Live RTX 4090 Smoke Test: scanCeilings({ isa: true }) ===')
 
 let hasVulkanIsa = false
-try {
+if (!process.argv.includes('--unit')) try {
   const { findNaga, listDevices } = await import('./shader-isa.mjs')
   findNaga()
   const devs = listDevices()

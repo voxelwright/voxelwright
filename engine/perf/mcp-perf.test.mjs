@@ -1,7 +1,7 @@
 // node engine/perf/mcp-perf.test.mjs — offline fixtures plus marchVis when Vulkan and naga are available.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
@@ -37,11 +37,11 @@ async function call(tool, args, error) {
   return result.structuredContent
 }
 
-test('tools/list advertises six distinct Perf Lab tools with closed object schemas', async () => {
+test('tools/list advertises seven distinct Perf Lab tools with closed object schemas', async () => {
   const tools = await mcp.listTools()
   assert.equal(new Set(tools.map(t => t.name)).size, tools.length)
   const lab = tools.filter(t => t.name.startsWith('game_perf_'))
-  assert.deepEqual(lab.map(t => t.name).sort(), ['ab', 'autopsy', 'frame_bench', 'isa', 'mem_ledger', 'tape'].map(n => 'game_perf_' + n))
+  assert.deepEqual(lab.map(t => t.name).sort(), ['ab', 'autopsy', 'ceilings', 'frame_bench', 'isa', 'mem_ledger', 'tape'].map(n => 'game_perf_' + n))
   const { iters } = lab.find(t => t.name === 'game_perf_frame_bench').inputSchema.properties
   assert.equal(iters.minimum, 2)
   assert.equal(iters.multipleOf, 2)
@@ -218,6 +218,45 @@ test('memory ledger attributes a transient spike and judges the phone budget', a
   assert.equal(result.transientAttribution[0].transientMiB, 1300)
   assert.equal(result.budget.phoneBudget.pass, false)
   assert.equal(result.budget.campaignTarget.pass, true)
+})
+
+test('ceilings fuses saved reports and scans an offline source, with targets and an out folder', async () => {
+  const stats = { count: 8, totalMs: 95, meanMs: 11.8, p50Ms: 10.2, p95Ms: 11, p99Ms: 18.3, maxMs: 18.3 }
+  const tape = json('tape-report.json', { ok: true, wasm: { ok: true, mismatches: 0, perExport: { bodies_blast: stats } } })
+  const out = join(dir, 'ceilings')
+  const fused = await call('ceilings', { action: 'fuse', tape, out })
+  assert.deepEqual(fused.domainsAnalyzed, ['worker-tape'])
+  assert.equal(fused.leaderboards.workerTape[0].target, 'bodies_blast')
+  assert.deepEqual(JSON.parse(readFileSync(join(out, 'ceilings.json'), 'utf8')), fused)
+  const samples = [100, 1900, 100].map((mib, tS) => {
+    const liveBytes = mib * 1024 ** 2
+    return { tS, totalBytes: liveBytes, ledger: { totalLiveBytes: liveBytes, categories: {},
+      tags: [{ tag: 'wasm:linear', category: 'wasm', liveBytes, peakBytes: liveBytes, cumulativeBytes: liveBytes, activeCount: 1 }] } }
+  })
+  const mem = json('ceilings-timeline.json', { samples })
+  for (const targets of [{ phoneCampaignMiB: 1500 }, '{"phoneCampaignMiB":1500}']) {
+    const scanned = await call('ceilings', { action: 'scan', mem, targets })
+    assert.deepEqual(scanned.domainsAnalyzed, ['memory'])
+    assert.equal(scanned.targets.phoneCampaignMiB, 1500)
+  }
+})
+
+test('ceilings rejects options that do not apply and reports bad inputs', async () => {
+  const refuse = (args, error) => call('ceilings', args, error)
+  await refuse({ action: 'run' }, /action.*fuse.*scan/)
+  await refuse({ action: 'fuse' }, /at least one domain input/)
+  await refuse({ action: 'fuse', isa: true }, /saved report path/)
+  await refuse({ action: 'fuse', mem: 'a.json', frameVis: true }, /fuse does not accept frameVis/)
+  await refuse({ action: 'fuse', frame: [] }, /frame needs a list/)
+  await refuse({ action: 'fuse', mem: join(dir, 'missing.json') }, /--mem file not found/)
+  await refuse({ action: 'fuse', mem: 'a.json', targets: [1] }, /targets must be a nonempty string/)
+  await refuse({ action: 'fuse', symbols: false }, /symbols must be a nonempty string/)
+  await refuse({ action: 'scan' }, /at least one source/)
+  await refuse({ action: 'scan', frame: ['a.json'] }, /scan does not accept frame/)
+  await refuse({ action: 'scan', isa: 'isa.json' }, /isa: true/)
+  await refuse({ action: 'scan', frameVis: 'yes' }, /frameVis must be true or false/)
+  await refuse({ action: 'scan', mem: 'a.json', view: 'tower' }, /view needs frameVis or frameShade/)
+  await refuse({ action: 'scan', mem: 'a.json', wasm: 'core.wasm' }, /wasm needs tape/)
 })
 
 test('invalid arguments return actionable MCP errors and leave the server usable', async () => {

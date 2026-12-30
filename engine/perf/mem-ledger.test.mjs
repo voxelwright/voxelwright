@@ -3,7 +3,7 @@
 //
 // Usage:
 //   node engine/perf/mem-ledger.test.mjs                 # unit + browser worker test + live SF smoke
-//   node engine/perf/mem-ledger.test.mjs --unit-only     # pure unit tests only (no browser/GPU)
+//   node engine/perf/mem-ledger.test.mjs --unit          # pure unit tests only (no browser/GPU); also --unit-only
 //   node engine/perf/mem-ledger.test.mjs --profile phone # run live SF smoke on phone profile
 
 import assert from 'node:assert/strict'
@@ -39,7 +39,7 @@ import {
 } from './mem-ledger.mjs'
 
 const hereDir = resolve(fileURLToPath(new URL('.', import.meta.url)))
-const unitOnly = process.argv.includes('--unit-only')
+const unitOnly = process.argv.some((a) => a === '--unit' || a === '--unit-only')
 const profileIdx = process.argv.indexOf('--profile')
 const smokeProfile = profileIdx > 0 && process.argv[profileIdx + 1] ? process.argv[profileIdx + 1] : 'desktop'
 

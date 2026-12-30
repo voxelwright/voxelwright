@@ -316,6 +316,22 @@ export async function scanCeilings(options = {}) {
   return result
 }
 
+/**
+ * Offline fusion of saved Perf Lab reports, given by path (`frame` is a list of paths); shared by the CLI and the
+ * `game_perf_ceilings` MCP tool. Writes `ceilings.json` + `ceilings.md` if `out` is provided.
+ */
+export function fuseFiles({ isa, frame = [], autopsy, mem, tape, targets, out } = {}) {
+  const input = { targets: parseTargetsArg(targets) }
+  if (isa) input.isa = readJsonFile(isa, '--isa')
+  if (frame.length) input.frameAblations = frame.map((f, i) => readJsonFile(f, `--frame[${i}]`))
+  if (autopsy) input.autopsy = readJsonFile(autopsy, '--autopsy')
+  if (mem) input.memLedger = readJsonFile(mem, '--mem')
+  if (tape) input.tape = readJsonFile(tape, '--tape')
+  const report = fuseCeilings(input)
+  if (out) writeOutDir(out, report)
+  return report
+}
+
 /** Parses CLI arguments for `ceilings.mjs`. */
 export function parseCliArgs(argv) {
   const [cmd, ...rest] = argv
@@ -396,16 +412,7 @@ async function main() {
 
   let report
   if (command === 'fuse') {
-    const input = {
-      targets: parseTargetsArg(opts.targets),
-    }
-    if (opts.isa) input.isa = readJsonFile(opts.isa, '--isa')
-    if (opts.frame.length) input.frameAblations = opts.frame.map((f, i) => readJsonFile(f, `--frame[${i}]`))
-    if (opts.autopsy) input.autopsy = readJsonFile(opts.autopsy, '--autopsy')
-    if (opts.mem) input.memLedger = readJsonFile(opts.mem, '--mem')
-    if (opts.tape) input.tape = readJsonFile(opts.tape, '--tape')
-    report = fuseCeilings(input)
-    if (opts.out) writeOutDir(opts.out, report)
+    report = fuseFiles(opts)
   } else {
     report = await scanCeilings({
       isa: opts.isa,

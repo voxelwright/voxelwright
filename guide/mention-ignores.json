@@ -202,6 +202,21 @@
     "page/brotli.wasm": "Cargo build output copied by engine/core/build.mjs (the page's Brotli decoder, #1113).",
     "page/core.wasm": "Cargo build output copied by engine/core/build.mjs."
   },
+  "guide/perf-lab.md": {
+    "--symbols": "Real flag of engine/perf/autopsy.mjs, read by its own parser, which the gate cannot read.",
+    "--json": "Real flag of engine/perf/autopsy.mjs, read by its own parser, which the gate cannot read.",
+    "--out": "Real flag of the Perf Lab symbols, tape and ab scripts, read by its own parser, which the gate cannot read.",
+    "--verify": "Real flag of engine/perf/wasm-symbols.mjs, read by its own parser, which the gate cannot read.",
+    "--route": "Real flag of engine/perf/tape.mjs, read by its own parser, which the gate cannot read.",
+    "--seconds": "Real flag of engine/perf/tape.mjs, read by its own parser, which the gate cannot read.",
+    "--dist": "Real flag of engine/perf/tape.mjs, read by its own parser, which the gate cannot read.",
+    "--wasm": "Real flag of engine/perf/tape.mjs, read by its own parser, which the gate cannot read.",
+    "--base": "Real flag of engine/perf/tape.mjs and ab.mjs, read by its own parser, which the gate cannot read.",
+    "--cand": "Real flag of engine/perf/tape.mjs and ab.mjs, read by its own parser, which the gate cannot read.",
+    "--preset": "Real flag of engine/perf/ab.mjs, read by its own parser, which the gate cannot read.",
+    "engine/page/core.symbols.json": "Written by engine/core/build.mjs --symbols.",
+    "core.symbols.json": "Written by engine/core/build.mjs --symbols."
+  },
   "guide/sf-release.md": {
     "engine/page/brotli.wasm": "Cargo build output copied by engine/core/build.mjs (the page's Brotli decoder, #1113)."
   },
