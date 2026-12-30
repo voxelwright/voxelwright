@@ -34,13 +34,24 @@ export function worldStorage() {
   }
 }
 
+/** Through the end of drawing. The separate present measurement is nested in draw. */
+export function frameLapTotals(names, laps) {
+  const out = []
+  for (let at = 0; at < laps.length; at += names.length) {
+    let total = 0
+    for (let i = 0; i < names.length; i++) if (names[i] !== 'present') total += laps[at + i]
+    out.push(total)
+  }
+  return out
+}
+
 /**
  * Runs in the page before its own code (`context.addInitScript`). Counts while the gate's window is open (`__play.on`);
  * with `{ count: false }` it only holds the probes, so a pass keeps the descriptor the page gave it (no timestamps).
  */
 export function censusScript(options) {
   const g = globalThis
-  const C = (g.__census = { passes: {}, writes: {}, made: {}, submits: 0, copies: 0 })
+  const C = (g.__census = { passes: {}, writes: {}, made: {}, submits: 0, copies: 0, frameNs: 0, framesTimed: 0, incomplete: 0, overlapped: 0 })
   const counting = options?.count !== false
   const on = () => counting && g.__play?.on === true
   const fold = (label) => String(label || '(no label)').replace(/\d+/g, '#').slice(0, 64)
@@ -103,7 +114,7 @@ export function censusScript(options) {
     if (self.features?.has('timestamp-query') && !features.includes('timestamp-query')) features.push('timestamp-query')
     return made.call(self, { ...asked, requiredFeatures: features })
   })
-  const PASSES = 96, deviceOf = new WeakMap(), pools = new WeakMap(), timedOf = new WeakMap()
+  const PASSES = options?.capacity ?? 192, deviceOf = new WeakMap(), pools = new WeakMap(), timedOf = new WeakMap()
   wrap(g.GPUDevice?.prototype, 'createCommandEncoder', (self, args, made) => {
     const encoder = made.apply(self, args)
     if (self.features?.has('timestamp-query')) deviceOf.set(encoder, self)
@@ -126,6 +137,53 @@ export function censusScript(options) {
     timedOf.set(encoder, t)
     return t
   }
+  // The page has already spent queries on whole frames. Follow its slots through the
+  // separate resolve encoder to the mapped buffer. Other clocks may span nested passes,
+  // so never use their pairs here. No extra readback or waiting on the page thread.
+  const frameRows = new WeakMap()
+  const recordTimes = (rows, buffer, whole = false) => {
+    const ns = new BigUint64Array(buffer)
+    let last = 0n, sum = 0, valid = 0, overlap = false
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i], start = ns[i * 2], end = ns[i * 2 + 1]
+      if (!row || !start || !end) continue
+      const took = Number(end - start)
+      // Rounding can give short passes identical start and end. Discarding them biases the mean.
+      if (took >= 0 && took < 1e9) {
+        row.gpuNs += took; row.timed++
+        if (start < last) overlap = true
+        last = end; sum += took; valid++
+      }
+    }
+    if (!whole) return
+    if (valid !== rows.length) C.incomplete++
+    else if (overlap) C.overlapped++
+    else { C.frameNs += sum; C.framesTimed++ }
+  }
+  wrap(g.GPUCommandEncoder?.prototype, 'resolveQuerySet', (self, args, made) => {
+    const rows = frameRows.get(args[0])
+    if (rows) {
+      frameRows.delete(args[0])
+      frameRows.set(args[3], rows)
+    }
+    return made.apply(self, args)
+  })
+  wrap(g.GPUCommandEncoder?.prototype, 'copyBufferToBuffer', (self, args, made) => {
+    const rows = frameRows.get(args[0])
+    if (rows) {
+      frameRows.delete(args[0])
+      frameRows.set(args[2], rows)
+    }
+    return made.apply(self, args)
+  })
+  wrap(g.GPUBuffer?.prototype, 'getMappedRange', (self, args, made) => {
+    const bytes = made.apply(self, args), rows = frameRows.get(self)
+    if (rows) {
+      frameRows.delete(self)
+      recordTimes(rows, bytes, true)
+    }
+    return bytes
+  })
   for (const [kind, name] of [['render', 'beginRenderPass'], ['compute', 'beginComputePass']]) {
     wrap(g.GPUCommandEncoder?.prototype, name, (self, args, made) => {
       const off = g.engine?.off
@@ -158,10 +216,17 @@ export function censusScript(options) {
           if (targets && targets === lastTargets) row.follows++
           lastTargets = targets
         } else lastTargets = ''
-        if (descriptor?.timestampWrites) row.own++
+        const stamps = descriptor?.timestampWrites
+        if (stamps?.querySet?.label === 'frame-cost') {
+          const slot = stamps.beginningOfPassWriteIndex / 2
+          let rows = frameRows.get(stamps.querySet)
+          if (!rows || slot === 0) frameRows.set(stamps.querySet, (rows = []))
+          rows[slot] = row
+        } else if (stamps) row.own++
         else {
           const t = timerOf(self)
-          if (t && t.rows.length < PASSES) {
+          if (t && t.rows.length >= PASSES) row.overflow = (row.overflow ?? 0) + 1
+          else if (t) {
             const i = t.rows.length
             t.rows.push(row)
             descriptor = { ...descriptor, timestampWrites: { querySet: t.set, beginningOfPassWriteIndex: i * 2, endOfPassWriteIndex: i * 2 + 1 } }
@@ -201,12 +266,7 @@ export function censusScript(options) {
   const readTimes = (t) => {
     const rows = t.rows.slice()
     t.read.mapAsync(GPUMapMode.READ, 0, rows.length * 16).then(() => {
-      const ns = new BigInt64Array(t.read.getMappedRange(0, rows.length * 16))
-      for (let i = 0; i < rows.length; i++) {
-        const took = Number(ns[i * 2 + 1] - ns[i * 2])
-        // (A pass the GPU ran nothing in reads zero or backwards: left out.)
-        if (took > 0 && took < 1e9) { rows[i].gpuNs += took; rows[i].timed++ }
-      }
+      recordTimes(rows, t.read.getMappedRange(0, rows.length * 16))
       t.read.unmap()
       t.pool.push(t)
     }).catch(() => {})
@@ -226,7 +286,7 @@ export function censusScript(options) {
   counted(R, ['draw', 'drawIndexed'], 'draws', (row, args) => { row.verts += (args[0] ?? 0) * (args[1] ?? 1) }, muted)
   counted(R, ['drawIndirect', 'drawIndexedIndirect'], 'draws', (row) => { row.indirect++ }, muted)
   counted(K, ['dispatchWorkgroups'], 'draws', (row, args) => { row.groups += (args[0] ?? 0) * (args[1] ?? 1) * (args[2] ?? 1) }, muted)
-  counted(K, ['dispatchWorkgroupsIndirect'], 'draws', undefined, muted)
+  counted(K, ['dispatchWorkgroupsIndirect'], 'draws', (row) => { row.indirect++ }, muted)
   for (const proto of [R, K]) {
     counted(proto, ['setBindGroup'], 'binds')
     counted(proto, ['setPipeline'], 'pipelines')
@@ -282,6 +342,7 @@ export function summarizeCensus(census, frames) {
     commands: r1((p.n * 2 + p.draws + p.binds + p.pipelines + p.buffers + p.other) / f),
     // The GPU's time in it a frame: its mean where timed, times how often it runs a frame. null: the page times it itself, or nothing does.
     gpuMs: p.timed ? Math.round((p.gpuNs / p.timed / 1e6) * (p.n / f) * 100) / 100 : null, own: (p.own ?? 0) > 0,
+    samples: p.timed, attempts: p.n, owned: p.own, overflow: p.overflow ?? 0,
     // Its targets (a render pass): the largest one's size, how many attachments a frame it loads, clears and stores and
     // how many megapixels each of those is, the viewport it sets (megapixels, a pass's mean; null: none set, so all of
     // the target), and how often a frame it follows a pass that drew into the very same attachments.
@@ -299,14 +360,23 @@ export function summarizeCensus(census, frames) {
     writes: r1(sum(writes, 'aFrame')), writeBytes: Math.round(sum(writes, 'bytes')), made: r1(sum(made, 'aFrame')),
     submits: r1((census?.submits ?? 0) / f), copies: r1((census?.copies ?? 0) / f),
   }
-  totals.gpuMs = Math.round(passes.reduce((n, p) => n + (p.gpuMs ?? 0), 0) * 100) / 100
+  totals.samples = sum(passes, 'samples')
+  totals.attempts = sum(passes, 'attempts')
+  totals.owned = sum(passes, 'owned')
+  totals.overflow = sum(passes, 'overflow')
+  // Only the page's complete, ordered query sets supply a total. Per-label means may have different denominators.
+  totals.framesTimed = census?.framesTimed ?? 0
+  totals.incomplete = census?.incomplete ?? 0
+  totals.overlapped = census?.overlapped ?? 0
+  totals.gpuMs = totals.framesTimed ? r2(census.frameNs / totals.framesTimed / 1e6) : null
   // What the frame's render passes load, clear and store: attachments, and megapixels of them. On a tile-based GPU
   // (Apple's, a phone's) each is a copy between memory and the tiles, paid whatever is drawn.
   totals.loads = r1(sum(passes, 'loads')); totals.clears = r1(sum(passes, 'clears')); totals.stores = r1(sum(passes, 'stores'))
   totals.loadMp = r2(sum(passes, 'loadMp')); totals.clearMp = r2(sum(passes, 'clearMp')); totals.storeMp = r2(sum(passes, 'storeMp'))
   totals.follows = r1(sum(passes, 'follows'))
   totals.commands = Math.round(sum(passes, 'commands') + totals.writes + totals.made + totals.submits + totals.copies)
-  return { frames, totals, passes, writes, made }
+  const variants = Object.entries(census?.variants ?? {}).map(([json, count]) => ({ count, ...JSON.parse(json) }))
+  return { frames, totals, passes, writes, made, variants }
 }
 
 /** The census in lines: the totals, then the passes and the writes that are most of them. */
@@ -315,7 +385,7 @@ export function sayCensus(s, { top = 14 } = {}) {
   const lines = [`  what a frame asks of the GPU (over ${s.frames} frames): ${t.commands} commands · ${t.passes} passes · ${t.draws} draws · ${t.verts.toLocaleString('en-US')} vertices · ${t.binds} bind-group sets · ${t.writes} buffer and texture writes (${t.writeBytes.toLocaleString('en-US')} bytes) · ${t.made} things made · ${t.submits} submits`]
   const timed = s.passes.filter((p) => p.gpuMs !== null).sort((a, b) => b.gpuMs - a.gpuMs)
   if (timed.length) {
-    lines.push(`    the GPU's time in the passes the page does not time itself, ms a frame (${t.gpuMs} in all; passes may overlap on a tile-based GPU):`)
+    lines.push(`    pass timings in ms per frame (${t.samples}/${t.attempts} samples, ${t.owned} other clock, ${t.overflow} overflow, spans may overlap):`)
     lines.push(`      ${timed.slice(0, 24).map((p) => `${p.name} ${p.gpuMs}`).join(' · ')}`)
     const own = s.passes.filter((p) => p.own).map((p) => p.name)
     if (own.length) lines.push(`      timed by the page itself (its GPU clock): ${own.join(', ')}`)
@@ -342,6 +412,8 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
   let failed = 0
   const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed++ }
   const g = globalThis
+  check(frameLapTotals(['street', 'draw', 'present'], [2, 7, 1, 3, 10, 4]).join() === '9,13',
+    'owner CPU totals count the present interval inside drawing just once')
   const dataset = { failed: '1', failReason: 'boot shaders incomplete (6/32)' }
   const doc = { documentElement: { dataset }, body: { innerText: 'Map labels' } }
   check(bootFailure(doc) === dataset.failReason, 'the boot failure takes precedence over map labels')
@@ -366,7 +438,8 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
   class Pass { constructor(d) { this.d = d; this.drawn = 0; this.scissors = []; begun.push(this) } draw() { this.drawn++ } drawIndexed() { this.drawn++ } drawIndirect() { this.drawn++ } setBindGroup() {} setPipeline() {} setVertexBuffer() {} setIndexBuffer() {} setViewport() {} setScissorRect(...r) { this.scissors.push(r) } end() {} }
   class Compute { dispatchWorkgroups() {} setBindGroup() {} setPipeline() {} end() {} }
   g.GPURenderPassEncoder = Pass; g.GPUComputePassEncoder = Compute
-  g.GPUCommandEncoder = class { beginRenderPass(d) { return new Pass(d) } beginComputePass() { return new Compute() } copyTextureToTexture() {} }
+  g.GPUCommandEncoder = class { beginRenderPass(d) { return new Pass(d) } beginComputePass() { return new Compute() } copyTextureToTexture() {} resolveQuerySet() {} copyBufferToBuffer() {} }
+  g.GPUBuffer = class { getMappedRange() { return this.bytes } }
   g.GPUTexture = class { constructor(width, height) { this.width = width; this.height = height } createView() { return {} } }
   g.GPUQueue = class { writeBuffer() {} writeTexture() {} submit() {} }
   g.GPUDevice = class { createBindGroup() { return {} } createBuffer() { return {} } createTexture() { return {} } }
@@ -404,6 +477,36 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
   check(s.made[0]?.name === 'createBindGroup tile #' && s.made[0].aFrame === 1, 'a thing made a frame is said')
   check(s.totals.commands === 14 + 5 + 3 + 1 + 1 + 1 && s.totals.submits === 1 && s.totals.copies === 1, `the frame's commands are all of them (${s.totals.commands})`)
   check(/2 frames/.test(sayCensus(s)) && /render far: 14 commands/.test(sayCensus(s)), 'and it is said in words')
+  // Whole-frame queries span more than one encoder. A 0 ns interval between two
+  // valid, rounded timestamps counts, unlike an unwritten pair of zeros.
+  const set = { label: 'frame-cost' }, resolved = {}, read = new g.GPUBuffer()
+  const readback = new g.GPUCommandEncoder()
+  g.__play.on = true
+  for (let i = 0; i < 130; i++) enc.beginComputePass({ label: 'smoke', timestampWrites: { querySet: set, beginningOfPassWriteIndex: i * 2, endOfPassWriteIndex: i * 2 + 1 } }).end()
+  readback.resolveQuerySet(set, 0, 260, resolved, 0)
+  readback.copyBufferToBuffer(resolved, 0, read, 0, 2080)
+  g.__play.on = false
+  const words = BigUint64Array.from({ length: 260 }, (_, i) => 100000n * BigInt(i + 1))
+  words[1] = words[0]
+  words[2] = words[3] = 0n
+  read.bytes = words.buffer
+  read.getMappedRange()
+  read.getMappedRange()
+  const smoke = summarizeCensus(g.__census, 1).passes.find((p) => p.name === 'compute smoke')
+  check(smoke?.samples === 129 && smoke.attempts === 130 && smoke.gpuMs === 12.9,
+    'the census reads complete frame-cost slots once across encoders, including valid zero durations')
+  check(g.__census.incomplete === 1 && !g.__census.framesTimed, 'no frame total from missing pairs')
+  for (const overlap of [true, false]) {
+    g.__play.on = true
+    for (let i = 0; i < 2; i++) enc.beginComputePass({ label: 'march', timestampWrites: { querySet: set, beginningOfPassWriteIndex: i * 2, endOfPassWriteIndex: i * 2 + 1 } }).end()
+    readback.resolveQuerySet(set, 0, 4, resolved, 0)
+    readback.copyBufferToBuffer(resolved, 0, read, 0, 32)
+    read.bytes = new BigUint64Array([1n, 1000001n, overlap ? 5n : 1000001n, 2000001n]).buffer
+    read.getMappedRange()
+    g.__play.on = false
+  }
+  const whole = summarizeCensus(g.__census, 3).totals
+  check(whole.framesTimed === 1 && whole.overlapped === 1 && whole.gpuMs === 2, 'only disjoint complete frames contribute a total')
   // A render pass's targets: what it loads, clears and stores, in attachments and megapixels of the whole attachment,
   // the viewport it sets, and whether it follows a pass on the very same attachments.
   const colour = new g.GPUTexture(1280, 720).createView(), velocity = new g.GPUTexture(1280, 720).createView(), depth = new g.GPUTexture(1280, 720).createView()
