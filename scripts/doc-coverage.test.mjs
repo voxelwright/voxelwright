@@ -9,7 +9,7 @@ import { promisify } from 'node:util'
 import { component, uncovered } from './doc-coverage.mjs'
 import { navigation, pageProblems, site } from './doc-site.mjs'
 import { mentions } from './doc-mentions.mjs'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const execFileAsync = promisify(execFile)
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url))
@@ -236,6 +236,39 @@ test('pull_request honors Docs-unchanged in a commit message and in the PR body'
     })
     assert.equal(shallowRes.status, 0, `expected shallow PR checkout to deepen and pass\nstdout: ${shallowRes.stdout}\nstderr: ${shallowRes.stderr}`)
     assert.match(shallowRes.stdout, /Docs-unchanged \(covers engine\/page\): internal helper not documented/)
+
+    // At depth 2 the merge base is there at once, but the branch's earlier commits are not:
+    // the excuse in the first of two commits must still be found.
+    git(repo, 'checkout', '-b', 'feature/two-commits', headSha)
+    writeFile(repo, 'engine/page/sky.ts', 'export const sky = 3\n')
+    git(repo, 'add', 'engine/page/sky.ts')
+    git(repo, 'commit', '-m', '[#2877] a later commit with no excuse')
+    const headSha3 = git(repo, 'rev-parse', 'HEAD')
+    git(repo, 'checkout', '--detach', baseSha)
+    git(repo, 'merge', '--no-ff', headSha3, '-m', `Merge ${headSha3} into ${baseSha}`)
+    git(repo, 'push', 'origin', 'HEAD:refs/pull/2/merge')
+    const depthTwo = join(scratch, 'depth-two')
+    mkdirSync(depthTwo, { recursive: true })
+    git(depthTwo, 'init')
+    git(depthTwo, 'remote', 'add', 'origin', pathToFileURL(join(scratch, 'origin.git')).href)
+    git(depthTwo, 'fetch', '--no-tags', '--depth=2', 'origin', '+refs/pull/2/merge:refs/remotes/pull/2/merge')
+    git(depthTwo, 'checkout', '--detach', 'FETCH_HEAD')
+    assert.equal(git(depthTwo, 'log', '--format=%s', 'HEAD^2'), '[#2877] a later commit with no excuse', 'the checkout must not hold the first commit yet')
+    writeFileSync(eventPath, JSON.stringify({
+      pull_request: { number: 2, body: '', base: { sha: baseSha }, head: { sha: headSha3 } },
+    }))
+    const depthTwoRes = runCoverage(depthTwo, {
+      env: {
+        CI: 'true',
+        GITHUB_ACTIONS: 'true',
+        GITHUB_EVENT_NAME: 'pull_request',
+        GITHUB_BASE_REF: 'main',
+        GITHUB_REF: 'refs/pull/2/merge',
+        GITHUB_EVENT_PATH: eventPath,
+      },
+    })
+    assert.equal(depthTwoRes.status, 0, `expected a depth-2 checkout to deepen past its first commit\nstdout: ${depthTwoRes.stdout}\nstderr: ${depthTwoRes.stderr}`)
+    assert.match(depthTwoRes.stdout, /Docs-unchanged \(covers engine\/page\): internal helper not documented/)
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }

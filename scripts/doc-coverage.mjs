@@ -94,6 +94,14 @@ function deepenRef(ref, ready) {
   return ready()
 }
 
+// Whether a shallow checkout ends inside base..HEAD. The commits past the end are missing,
+// and a Docs-unchanged line in one of them would not be seen.
+function historyCut(base) {
+  if (!isShallow()) return false
+  const ends = new Set(lines(readFileSync(git('rev-parse', '--git-path', 'shallow'), 'utf8')))
+  return lines(git('rev-list', `${base}..HEAD`)).some(sha => ends.has(sha))
+}
+
 function readEvent(eventPath) {
   if (!eventPath) return {error: 'GITHUB_EVENT_PATH is not set'}
   if (!existsSync(eventPath)) return {error: `GITHUB_EVENT_PATH does not exist: ${eventPath}`}
@@ -232,6 +240,10 @@ function resolveBaseAndCommits() {
     }
     if (!base) {
       return fail(`cannot find merge-base between ${targetRef} and HEAD (checkout may be shallow; set fetch-depth: 0 in the workflow)`)
+    }
+    if (historyCut(base)) {
+      deepenRef(prRef, () => !historyCut(findMergeBase()))
+      base = findMergeBase()
     }
     return {base, commitMessages: git('log', '--format=%B', `${base}..HEAD`), eventName, event}
   }
