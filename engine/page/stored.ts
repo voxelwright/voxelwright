@@ -8,6 +8,7 @@
 // release built without copies), will not decode, or the decoder will not load, it asks the plain address as before.
 import { sha256, tileStore } from './tile-store.ts'
 import { decodeBrotli, NOT_BROTLI } from './brotli.ts'
+import { releaseBuffer } from './wasm.ts'
 
 const FORMAT = 'brotli' as CompressionFormat
 
@@ -54,8 +55,13 @@ export async function fetchStored(url: string | URL, init?: RequestInit, hash?: 
     const response = await fetchWire(url, init, bytes => { wire = bytes.byteLength ? bytes : undefined }, undefined, came)
     if (!response.ok) return response
     const body = await response.arrayBuffer()
-    if (await sha256(body) !== hash) throw new Error('release object sha256 mismatch')
+    if (await sha256(body) !== hash) {
+      releaseBuffer(body)
+      if (wire) releaseBuffer(wire)
+      throw new Error('release object sha256 mismatch')
+    }
     void saveStored(hash, body, wire)
+    if (wire) releaseBuffer(wire)
     return new Response(body, { headers: response.headers })
   }
   return fetchWire(url, init, undefined, undefined, came)
@@ -74,17 +80,34 @@ export async function readStoredFile({ url, priority, hash }: StoredFile): Promi
 export async function readStored(hash: string): Promise<ArrayBuffer | null> {
   const data = await tileStore.read(hash, 'wire')
   if (!data) return null
+  let decoded: ArrayBuffer | null = null
   try {
-    const bytes = data.slice(1)
-    const decoded = new Uint8Array(data)[0] === 0 ? bytes : decoder === 'stream'
-      ? await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream(FORMAT))).arrayBuffer()
-      : await decodeBrotli(bytes)
-    return await sha256(decoded) === hash ? decoded : null
+    const plain = new Uint8Array(data)[0] === 0
+    if (plain) {
+      decoded = data.slice(1)
+    } else if (decoder === 'stream') {
+      decoded = await new Response(new Blob([new Uint8Array(data, 1)]).stream().pipeThrough(new DecompressionStream(FORMAT))).arrayBuffer()
+    } else {
+      const sliced = data.slice(1)
+      try { decoded = await decodeBrotli(sliced) } finally { releaseBuffer(sliced) }
+    }
+    if (await sha256(decoded) === hash) {
+      const ok = decoded
+      decoded = null
+      return ok
+    }
+    return null
   } catch { return null }
+  finally {
+    if (decoded) releaseBuffer(decoded)
+    releaseBuffer(data)
+  }
 }
 
 const wireCopy = (body: ArrayBuffer, wire?: ArrayBuffer) => new Blob([new Uint8Array([wire ? 1 : 0]), wire ?? body])
 export function saveStored(hash: string, body: ArrayBuffer, wire?: ArrayBuffer) {
+  const bytes = 1 + (wire ?? body).byteLength
+  if (!tileStore.canQueue(bytes)) return Promise.resolve(false)
   return tileStore.put(hash, 'wire', wireCopy(body, wire))
 }
 

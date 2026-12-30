@@ -527,7 +527,7 @@ let checks = [
   ['heavy-queue', 'node', ['test/heavy-queue.mjs'], false],
   ['oracle-diff', 'node', ['test/oracle-diff.mjs'], false],
   ['oracle-level-wheels', 'node', ['test/oracle-level-wheels.mjs'], false],
-  ['source-fair', 'node', ['test/lib/source-fair.mjs'], false],
+  ['source-fair', 'node', ['test/lib/source-fair.ts'], false],
   ['sculpt-refs', 'node', ['--test', 'factory/sculpt/test_refs.mjs'], false, here, { noCore: true }],
   ['sculpt-prompts', 'node', ['--test', 'factory/sculpt/test_prompts.mjs'], false, here, { noCore: true }],
   ['husk-car', 'node', ['test/husk-car.mjs'], false],

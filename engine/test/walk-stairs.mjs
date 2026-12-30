@@ -1,4 +1,4 @@
-// Whether the building walker (test/lib/walker.mjs, #2580) tells a stair that can be walked from one that cannot. A made-up
+// Whether the building walker (test/lib/walker.ts, #2580) tells a stair that can be walked from one that cannot. A made-up
 // building of boxes with a street door, a hall and two flights a floor; the page's own person over the real core walks in, up to
 // the top landing and back out. Then the same building with something wrong with it.
 //
@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createLab, openCore } from './lib/drive-lab.ts'
-import { explain, openPlans, visit, wayUp } from './lib/walker.mjs'
+import { explain, openPlans, visit, wayUp } from './lib/walker.ts'
 
 const module = openCore(process.env.CORE_WASM || undefined)
 const X = 1000, Z = 4000, Y = 2400, PITCH = 32, RUN = 32, STOREYS = 3, WALL = 7

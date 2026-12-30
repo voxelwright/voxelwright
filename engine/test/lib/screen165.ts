@@ -5,11 +5,12 @@
 // Two things make the output's refresh real to Chrome. `screen165-present.c` is preloaded: it says the interval a
 // headless output leaves at 0, and keeps the output's frame timer on a fixed 164.9 Hz grid. And sway is run from a copy: /usr/bin/sway has the file capability cap_sys_nice, and
 // the dynamic loader ignores LD_PRELOAD for a binary with capabilities.
-import { spawn, spawnSync } from 'node:child_process'
+import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import type { Browser } from 'playwright'
 
 export const SCREEN = Object.freeze({ width: 3384, height: 1289, hz: 164.9, periodMs: 6.064281 })
 
@@ -42,15 +43,16 @@ export async function startScreen165() {
   if (missing) throw new Error(missing)
   mkdirSync(join(homedir(), '.cache'), { recursive: true })
   const dir = mkdtempSync(join(homedir(), '.cache', 'vw-165-'))
-  let child = null, stopped = false
-  const signals = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 }, handlers = {}
+  let child: ChildProcess | null = null, stopped = false
+  const signals = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 }, handlers: Record<string, () => void> = {}
   const stop = () => {
     if (stopped) return
     stopped = true
     process.off('exit', stop)
     for (const [name, handler] of Object.entries(handlers)) process.off(name, handler)
     if (child?.pid) {
-      const kill = (sig) => { try { process.kill(-child.pid, sig); return true } catch { return false } }
+      // `child` is guarded above and `kill` runs synchronously here before `child` can change.
+      const kill = (sig: NodeJS.Signals) => { try { process.kill(-child!.pid!, sig); return true } catch { return false } }
       kill('SIGTERM')
       // (Waited for here, without the event loop: this also runs as the process exits.)
       const nap = new Int32Array(new SharedArrayBuffer(4))
@@ -66,7 +68,8 @@ export async function startScreen165() {
     const source = join(dirname(fileURLToPath(import.meta.url)), 'screen165-present.c')
     const built = spawnSync('gcc', ['-shared', '-fPIC', '-O2', `-DREFRESH_NS=${Math.round(SCREEN.periodMs * 1e6)}u`, '-o', shim, source, '-ldl'], { encoding: 'utf8' })
     if (built.status !== 0) throw new Error(`gcc could not build ${source}: ${built.stderr || built.error}`)
-    copyFileSync(found('sway'), sway)
+    // screen165Missing() already threw if `sway` or a DRM render node was missing.
+    copyFileSync(found('sway')!, sway)
     chmodSync(sway, 0o755)
     const said = join(dir, 'socket'), config = join(dir, 'config'), log = join(dir, 'sway.log')
     writeFileSync(config, [
@@ -76,7 +79,7 @@ export async function startScreen165() {
       // sway says its own socket's name itself, so no other compositor that starts meanwhile is mistaken for it.
       `exec printf %s "$WAYLAND_DISPLAY" > ${said}`, '',
     ].join('\n'))
-    const node = renderNode()
+    const node = renderNode()!
     const env = { ...process.env, DISPLAY: '', WAYLAND_DISPLAY: '', SWAYSOCK: join(dir, 'ipc'), HYPRLAND_INSTANCE_SIGNATURE: '' }
     const out = openSync(log, 'w')
     child = spawn('setpriv', ['--pdeathsig', 'KILL', '--', 'env', `LD_PRELOAD=${shim}`, sway, '--unsupported-gpu', '-c', config], {
@@ -108,15 +111,15 @@ export async function startScreen165() {
  * The display's refresh as a page sees it: a blank page's animation frames for `ms` after `settleMs`, their median gap
  * and its window. A browser just started can read slow for a moment: the gate asks a few times before it gives up.
  */
-export async function measureRefresh(browser, { ms = 2500, settleMs = 1500 } = {}) {
+export async function measureRefresh(browser: Browser, { ms = 2500, settleMs = 1500 } = {}) {
   const context = await browser.newContext({ viewport: null })
   try {
     const page = await context.newPage()
     await page.waitForTimeout(settleMs)
     return await page.evaluate((ms) => new Promise((done) => {
-      const gaps = [], began = performance.now()
+      const gaps: number[] = [], began = performance.now()
       let last = 0
-      const tick = (t) => {
+      const tick = (t: number) => {
         if (last) gaps.push(t - last)
         last = t
         document.body.style.background = gaps.length % 2 ? '#111' : '#222'

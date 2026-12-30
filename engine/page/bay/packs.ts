@@ -175,13 +175,16 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
       return { ok: false, buf: null }
     }
   }
-  const placePackFile = async (name: string, without: string, onTransientFail: () => void, onMissing?: string): Promise<TileBuffer | null> => {
+  const placePackFile = async (name: string, without: string, onTransientFail: () => void, onMissing?: string, keepArrayBuffer = false): Promise<TileBuffer | null> => {
     for (let tries = 3; ; tries--) {
       const res = await placePackFileOnce(name, tries > 1 ? 'retrying' : without)
-      if (res.missing && onMissing) return placePackFile(onMissing, without, onTransientFail)
+      if (res.missing && onMissing) return placePackFile(onMissing, without, onTransientFail, undefined, keepArrayBuffer)
       const gaveUp = tries <= 1 && !res.ok
       if (gaveUp) onTransientFail()
-      if (res.ok || gaveUp || !(env.ON && FRAME === '10n4250')) return toShared(name.startsWith('rules') ? await ownPalette(res.buf) : await ours(name, res.buf))
+      if (res.ok || gaveUp || !(env.ON && FRAME === '10n4250')) {
+        const resolved = name.startsWith('rules') ? await ownPalette(res.buf) : await ours(name, res.buf)
+        return keepArrayBuffer ? resolved : toShared(resolved)
+      }
       await new Promise((r) => setTimeout(r, 1000))
     }
   }
@@ -208,8 +211,12 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
       const pack = await readSteady(at.url, (r) => (r.ok ? r.arrayBuffer() : null), { hash }).catch((e: Error) => { console.error(`${at.url}: ${e.message}`); return null })
       if (pack && await is(new Uint8Array(pack))) {
         requests.passed(at.url, pack)
-        return withHouses(new Uint8Array(bytes!), new Uint8Array(pack)).buffer
+        const combined = withHouses(new Uint8Array(bytes!), new Uint8Array(pack)).buffer
+        releaseBuffer(bytes)
+        if (requests.usesStore) releaseBuffer(pack)
+        return combined
       }
+      if (pack) releaseBuffer(pack)
       if (tries > 1) await new Promise((r) => setTimeout(r, requests.wait))
     }
     throw new Error("the buildings of this city's release did not come with its rules")
@@ -224,10 +231,12 @@ export function createStaticPacks(env: StreamContext, requests: Requests, worker
   const streamedLandmarks = () => (landmarksPack ??= keeping(
     !(env.ON && FRAME === '10n4250') ? Promise.resolve(null)
       : !env.owns ? portReady.then(() => (packs.landmarks !== undefined ? packs.landmarks : placePackFile('landmarks.bin', 'streamed landmarks are unavailable', () => { landmarksPack = null })))
-        : placePackFile('landmarks.bin', 'streamed landmarks are unavailable', () => { landmarksPack = null }).then((out) => {
+        : placePackFile('landmarks.bin', 'streamed landmarks are unavailable', () => { landmarksPack = null }, undefined, env.DEVICE === 'phone').then((out) => {
           // On phones, split the 36 MB landmarks bundle into a ~0.2 MB metadata stub bundle plus
           // gzip-compressed per-ID packs loaded spatially on demand so all 5 Wasm cores avoid
-          // holding ~217 MB of distant landmark bricks permanently (#2509).
+          // holding ~217 MB of distant landmark bricks permanently (#2509). Keep `out` as an
+          // ArrayBuffer on phones so `createLandmarkDemandStore` detaches it instead of leaving
+          // a 36 MB SharedArrayBuffer in `jsBacking` (#2855).
           if (out && env.DEVICE === 'phone') {
             const store = createLandmarkDemandStore(out)
             if (store) {

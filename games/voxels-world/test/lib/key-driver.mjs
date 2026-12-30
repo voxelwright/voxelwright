@@ -398,7 +398,7 @@ export async function takeTheWheel(page, { way, spans, bay, late = 0.6, cruise =
   }
 }
 
-/** `drive` of engine/test/lib/drive.mjs with the keys: along `route` (metres) at a crawl, out of a bay or into one, until `until` says so. */
+/** `drive` of engine/test/lib/drive.ts with the keys: along `route` (metres) at a crawl, out of a bay or into one, until `until` says so. */
 export async function driveByKeys(page, route, until, ms = 45_000) {
   await page.evaluate(({ route, until }) => {
     const stop = new Function('e', `return (${until})(e)`)

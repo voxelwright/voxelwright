@@ -12,7 +12,7 @@ import { plain } from '../../../engine/player/serve.mjs'
 import { OPENING_M, TORO, downtownRoute } from '../places/sf/intro/act-zero.ts'
 import { FACES, isStarter } from '../../../engine/page/driver.ts'
 import { finishIntro, REPLAY_PURCHASE } from './lib/mack.mjs'
-import { drive, BAY_ROUTE } from '../../../engine/test/lib/drive.mjs'
+import { drive, BAY_ROUTE } from '../../../engine/test/lib/drive.ts'
 
 const dist = resolve(here, arg('dist', 'dist-sf')), out = resolve(arg('out', join(here, '..', '.check', 'act-zero')))
 const route = downtownRoute()
