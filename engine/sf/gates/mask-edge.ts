@@ -1,4 +1,3 @@
-// @ts-nocheck
 // M3 / M1, sawtooth on the paint/trim mask (#584): the rocker's trim strip seen from each side, read from the baked
 // per-pixel surface mask (`heroSurfaceMask`) through the shell's UVs. A clean sill or rocker border is a smooth curve;
 // a torn strip or a sawtooth leaves teeth, small pieces of the border that a 0.75 cell opening and closing removes
@@ -7,9 +6,13 @@
 import { writeFileSync } from 'node:fs'
 import { writePng } from '../detail.ts'
 import { deviationPieces, maskDeviation } from './edge-roughness.ts'
+import type { MaskDeviation } from './edge-roughness.ts'
+import type { Bytes, HmsMesh, Mask } from '../shapes.ts'
 import { readBake } from './hms-read.ts'
 import { gateOutPath } from './shell.ts'
 import { paintSideView, readSurfaceMask } from './paint-view.ts'
+import type { CarSide, SideView, SurfaceMask } from './paint-view.ts'
+import type { Gate } from './run.ts'
 
 /** Raster pixels per cell, the smoothing radius (cells) and the smallest tooth (square cells). */
 const PX = 8, SMOOTH = 0.75, MIN_TOOTH = 0.12
@@ -22,9 +25,15 @@ const BAND = Object.freeze({ from: 0.32, to: 0.62, up: 12 })
  */
 export const MAX_TEETH = 2
 
-export function measureRocker(mesh, mask: { side: number; data: Uint8Array<ArrayBuffer> }) {
-  const sides = {}
-  for (const side of ['right', 'left']) {
+/** The teeth of a rocker's border: how many, and where each is along and up. Cells. */
+export interface RockerTeeth { teeth: number; at: number[][] }
+/** One side's rocker as it was read. `known` is where the shell is drawn and `trim` where it is trim; `x0` to `x1` is the band. Cells. */
+export interface RockerSide extends RockerTeeth { view: SideView; known: Mask; trim: Mask; m: MaskDeviation; x0: number; x1: number }
+
+export function measureRocker(mesh: HmsMesh, mask: SurfaceMask): Record<CarSide, RockerSide> {
+  // The loop fills in both sides.
+  const sides = {} as Record<CarSide, RockerSide>
+  for (const side of ['right', 'left'] as const) {
     const v = paintSideView(mesh, mask, { side, scale: PX })
     const known = Uint8Array.from(v.owner, (o, p) => (o >= 0 && v.A[p] > 128 ? 1 : 0)), trim = Uint8Array.from(v.R, (r) => (r > 128 ? 1 : 0))
     const m = maskDeviation(trim, known, v.W, v.H, Math.round(SMOOTH * PX))
@@ -35,8 +44,8 @@ export function measureRocker(mesh, mask: { side: number; data: Uint8Array<Array
   return sides
 }
 
-async function overlay(file: string, sides: { [s: string]: unknown } | ArrayLike<unknown>) {
-  const pieces: { W: number; H: number; img: Uint8Array<ArrayBuffer>; name: string }[] = []
+async function overlay(file: string, sides: Record<CarSide, RockerSide>) {
+  const pieces: { W: number; H: number; img: Bytes; name: string }[] = []
   for (const [name, s] of Object.entries(sides)) {
     const v = s.view, W = Math.round((s.x1 - s.x0) * PX), H = BAND.up * PX, img = new Uint8Array(W * H * 4)
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
@@ -54,7 +63,7 @@ async function overlay(file: string, sides: { [s: string]: unknown } | ArrayLike
   return file
 }
 
-export const gate = {
+export const gate: Gate<'bake', Record<string, RockerTeeth>> = {
   id: 'mask-edge',
   defects: ['M3', 'M1'],
   reads: 'bake',

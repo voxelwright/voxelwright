@@ -1,11 +1,12 @@
-// @ts-nocheck
 // How ragged the borders of a binary mask are, for the paint/trim mask gate (#584). A clean border is a smooth curve; a
 // sawtooth or a torn strip has parts narrower than a few cells that an opening (erode then dilate) removes and notches
 // that a closing fills. The deviation is the area those two change, over the length of the border, so it is the mean
 // distance of the border from its smoothed self in cells, whatever the mask's shape.
 
+import type { Floats, Mask } from '../shapes.ts'
+
 /** Two-pass 3-4 chamfer distance (in pixels) from each pixel to the nearest pixel where `seed` is 1. */
-export function distanceTo(seed: Uint8Array<ArrayBuffer>, W: number, H: number) {
+export function distanceTo(seed: ArrayLike<number>, W: number, H: number): Floats {
   const INF = 1e9, d = new Float32Array(W * H)
   for (let p = 0; p < W * H; p++) d[p] = seed[p] ? 0 : INF
   const a = 1, b = Math.SQRT2
@@ -34,13 +35,16 @@ export function distanceTo(seed: Uint8Array<ArrayBuffer>, W: number, H: number) 
   return d
 }
 
+/** A mask's border against its smoothed self (`maskDeviation`). */
+export interface MaskDeviation { smooth: Mask; dev: Mask; border: Mask }
+
 /**
  * Roughness of the border of `mask` (1 = inside) over the pixels `known` (1 = measured). An unknown pixel never makes
  * a border: it counts as inside for the erosion and as outside for the dilation, so a strip that runs into the edge
  * of the drawn surface keeps its length. `r` is the smoothing radius in pixels. Returns `smooth` (opened, then
  * closed), the deviation `dev` (1 where a known pixel differs from `smooth`) and `border`, the mask's border pixels.
  */
-export function maskDeviation(mask: Uint8Array<ArrayBuffer>, known: Uint8Array<ArrayBuffer>, W: number, H: number, r: number) {
+export function maskDeviation(mask: ArrayLike<number>, known: ArrayLike<number>, W: number, H: number, r: number): MaskDeviation {
   const N = W * H
   const t = new Uint8Array(N), seedOut = new Uint8Array(N)
   for (let p = 0; p < N; p++) { t[p] = known[p] ? mask[p] : 0; seedOut[p] = known[p] && !mask[p] ? 1 : 0 }
@@ -67,13 +71,16 @@ export function maskDeviation(mask: Uint8Array<ArrayBuffer>, known: Uint8Array<A
   return { smooth, dev, border }
 }
 
+/** How far a border strays within a window along x. Cells. */
+export interface DeviationWindow { x: number; borderCells: number; deviationCells: number }
+
 /**
  * Windows along x (`windowCells` wide, stepping half a window): per window the border length in cells (pixels of the
  * border over `px`) and the mean deviation = deviating area / border length, in cells. Windows with a border shorter
  * than `minBorderCells` are dropped: a few specks are not an edge.
  */
-export function windowedDeviation({ dev, border }, W: number, H: number, px: number, { windowCells = 24, minBorderCells = 10 } = {}) {
-  const w = Math.round(windowCells * px), out: { x: number; borderCells: number; deviationCells: number }[] = []
+export function windowedDeviation({ dev, border }: Pick<MaskDeviation, 'dev' | 'border'>, W: number, H: number, px: number, { windowCells = 24, minBorderCells = 10 }: { windowCells?: number; minBorderCells?: number } = {}): DeviationWindow[] {
+  const w = Math.round(windowCells * px), out: DeviationWindow[] = []
   for (let x0 = 0; x0 < W; x0 += w / 2) {
     let devN = 0, borderN = 0
     const x1 = Math.min(W, Math.round(x0 + w))
@@ -85,19 +92,22 @@ export function windowedDeviation({ dev, border }, W: number, H: number, px: num
   return out
 }
 
+/** A tooth or a notch: its middle, and its area in square cells. */
+export interface DeviationPiece { x: number; y: number; cells: number }
+
 /**
  * Teeth: the connected pieces of the deviation `dev` whose area is at least `minCells` square cells. A sawtooth or a
  * torn strip leaves a row of small ones (one per tooth and notch); a tapering tip or an arch's end leaves one.
  * Returns `[{ x, y, cells }]` (centroid and area, in cells).
  */
-export function deviationPieces(dev: Uint8Array<ArrayBuffer>, W: number, H: number, px: number, { minCells = 0.12 }: { minCells?: number } = {}) {
-  const seen = new Uint8Array(W * H), out: { x: number; y: number; cells: number }[] = [], stack = []
+export function deviationPieces(dev: ArrayLike<number>, W: number, H: number, px: number, { minCells = 0.12 }: { minCells?: number } = {}): DeviationPiece[] {
+  const seen = new Uint8Array(W * H), out: DeviationPiece[] = [], stack: number[] = []
   for (let s = 0; s < W * H; s++) {
     if (!dev[s] || seen[s]) continue
     let n = 0, sx = 0, sy = 0
     stack.push(s); seen[s] = 1
     while (stack.length) {
-      const p = stack.pop(), x = p % W, y = (p / W) | 0
+      const p = stack.pop()!, x = p % W, y = (p / W) | 0
       n++; sx += x; sy += y
       for (const q of [x > 0 ? p - 1 : -1, x < W - 1 ? p + 1 : -1, y > 0 ? p - W : -1, y < H - 1 ? p + W : -1]) if (q >= 0 && dev[q] && !seen[q]) { seen[q] = 1; stack.push(q) }
     }

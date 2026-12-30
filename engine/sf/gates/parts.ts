@@ -1,4 +1,3 @@
-// @ts-nocheck
 // m9 the side marker and m10 the sill, part presence (#584): each part the car's registry entry lists (`parts`, see
 // `HERO_PART_LAYERS` in sf/hero-vehicles.ts) must exist in the bake: at least `minArea` square cells of its layer seen
 // from the side, inside its zone, on each side (or the one it names). The reference's own size sets `minArea` (half of
@@ -12,28 +11,45 @@ import { heroVehicle } from '../hero-vehicles.ts'
 import { readBake } from './hms-read.ts'
 import { LAYER_NAME, boundsOf, gateOutPath, plotSamples, sampleSurface, shellTriangles } from './shell.ts'
 import { paintSideView, readSurfaceMask } from './paint-view.ts'
+import type { CarSide, SideView, SurfaceMask } from './paint-view.ts'
+import type { HeroPart, HeroVehicle, HmsMesh } from '../shapes.ts'
+import type { Gate } from './run.ts'
 
 /** Raster pixels per cell for the trim view. */
 const PX = 8
 /** The outer wall of the car: from this share of the half width out, unless a part's zone says otherwise. */
-const DEFAULT_Z = Object.freeze([0.6, 1])
+const DEFAULT_Z = Object.freeze([0.6, 1] as const)
+
+/** From and to, as shares of the car's length, height or half width. */
+type Span = readonly [from: number, to: number]
+/** One listed part on one side. Areas are square cells, and `area` is null where no mask says. */
+export interface PartArea {
+  name: string
+  side: CarSide
+  area: number | null
+  minArea: number
+  zone: { x: Span; y: Span; z: Span }
+  /** The zone in cells. Across is from the car's middle. */
+  box: { x0: number; x1: number; y0: number; y1: number; z0: number; z1: number }
+}
 
 /**
  * The area of each listed part on each side, in square cells: `[{ name, side, area, minArea, zone }]`. `mesh` is a
  * decoded bake, `mask` its surface mask or null, `parts` a registry list.
  */
-export function measureParts(mesh, mask: { side: number; data: Uint8Array<ArrayBuffer> } | null, parts) {
+export function measureParts(mesh: HmsMesh, mask: SurfaceMask | null, parts: readonly HeroPart[]): PartArea[] {
   const { min, max } = boundsOf(mesh, shellTriangles(mesh)), mid = (min[2] + max[2]) / 2, half = (max[2] - min[2]) / 2
   const L = max[0] - min[0], H = max[1] - min[1]
-  const lo = (range: number[], base: number, span: number) => base + range[0] * span, hi = (range: number[], base: number, span: number) => base + range[1] * span
-  const out = [], views = {}
-  const sideView = (side: string | number) => views[side] ?? (views[side] = paintSideView(mesh, mask, { side, scale: PX }))
+  const lo = (range: Span, base: number, span: number) => base + range[0] * span, hi = (range: Span, base: number, span: number) => base + range[1] * span
+  const out: PartArea[] = [], views: Partial<Record<CarSide, SideView>> = {}
+  // Only a trim part asks for a view, once it has seen that there is a mask.
+  const sideView = (side: CarSide) => views[side] ?? (views[side] = paintSideView(mesh, mask!, { side, scale: PX }))
   const bolted = shellTriangles(mesh, { bolts: true })
   for (const part of parts) {
-    const zone = { x: part.zone?.x ?? [0, 1], y: part.zone?.y ?? [0, 1], z: part.zone?.z ?? DEFAULT_Z }
+    const zone: PartArea['zone'] = { x: part.zone?.x ?? [0, 1], y: part.zone?.y ?? [0, 1], z: part.zone?.z ?? DEFAULT_Z }
     const box = { x0: lo(zone.x, min[0], L), x1: hi(zone.x, min[0], L), y0: lo(zone.y, min[1], H), y1: hi(zone.y, min[1], H), z0: lo(zone.z, 0, half), z1: hi(zone.z, 0, half) }
     const layer = LAYER_NAME.indexOf(part.layer)
-    for (const side of part.side ? [part.side] : ['right', 'left']) {
+    for (const side of part.side ? [part.side] : ['right', 'left'] as const) {
       let area = 0
       if (part.layer === 'trim') {
         if (!mask) { out.push({ name: part.name, side, area: null, minArea: part.minArea, zone, box }); continue }
@@ -62,14 +78,14 @@ export function measureParts(mesh, mask: { side: number; data: Uint8Array<ArrayB
   return out
 }
 
-export const gate = {
+export const gate: Gate<'bake', Record<string, number | null>> = {
   id: 'parts',
   defects: ['m9', 'm10'],
   reads: 'bake',
   // Blocking: the Richter sill (mask view seen) and the patrol side marker (per reference) are real; cars without a `parts` field stay unmeasured.
   blocking: true,
   async run({ id, bakeDir }) {
-    const hero = heroVehicle(id)
+    const hero: HeroVehicle | null = heroVehicle(id)
     const bake = readBake(bakeDir, id)
     if (!bake) return { status: 'unmeasured', measure: null, limit: null, where: null, note: `no baked hero mesh for ${id} in ${bakeDir}` }
     if (!hero?.parts) return { status: 'unmeasured', measure: null, limit: null, where: null, note: `${id}'s registry entry lists no parts` }
@@ -79,7 +95,8 @@ export const gate = {
     const measure = Object.fromEntries(found.map((f) => [`${f.name} ${f.side}`, f.area]))
     const unread = found.filter((f) => f.area === null)
     if (unread.length) return { status: 'unmeasured', measure, limit, where: null, note: `${id} has no surface mask (heroSurfaceMask) for ${[...new Set(unread.map((f) => f.name))].join(', ')}` }
-    const missing = found.filter((f) => f.area < f.minArea)
+    // None of them is null here.
+    const missing = found.filter((f) => f.area! < f.minArea)
     if (!missing.length) return { status: 'pass', measure, limit, where: null, note: '' }
     // The side view of the shell's samples with the zones of the missing parts boxed.
     const keep = shellTriangles(bake.mesh), s = sampleSurface(bake.mesh, keep, 0.8), { min, max } = boundsOf(bake.mesh, keep)

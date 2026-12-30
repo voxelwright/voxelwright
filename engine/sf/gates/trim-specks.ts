@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Gate (#584, defect m2): no light specks on the dark grille and intake trim. The patrol's upper grille bars showed
 // 1 px wide, 4-5 px tall white ticks (gt.json m2: (493-550,402-422), (730-783,405-412) on its podium front); a blob
 // filter tuned to the grille's slats never sees them. Reads the full-resolution front frames the capture already has
@@ -10,6 +9,9 @@ import { join } from 'node:path'
 import { writePng } from '../detail.ts'
 import { resolveShotRoiCrops } from '../workbench-suites.ts'
 import { lumaAt, readShot } from './lamp-frames.ts'
+import type { Frame, PixelBox } from './lamp-frames.ts'
+import type { Picture } from '../shapes.ts'
+import type { Gate } from './run.ts'
 
 /** Most specks the trim may show per 1000 trim pixels. Source: the clean steiner and Richter grilles read 0 and the patrol's ticks 0.03-0.06 (one tick in 64,000 trim pixels is 0.016), so any tick fails. */
 export const MAX_SPECKS_PER_K = 0.01
@@ -28,7 +30,7 @@ export const NEIGHBOUR_RADIUS = 3
  * Richter and the steiner; a car whose trim is dark and fine-grained may need them re-read.
  */
 export const SPECK_MAX_WIDTH = 2
-export const SPECK_HEIGHT = Object.freeze([3, 6])
+export const SPECK_HEIGHT = Object.freeze([3, 6] as const)
 export const SPECK_RING_MAX = 40
 
 /** The frames read, with the shot whose crop boxes frame them and the crop's name. */
@@ -39,18 +41,27 @@ export const TRIM_FRAMES = Object.freeze([
 ])
 
 /** The median of the `(2r + 1)` square round (x, y) of the luma plane `lum`. */
-function medianAt(lum: Float32Array<ArrayBuffer>, width: number, x: number, y: number, r: number) {
+function medianAt(lum: ArrayLike<number>, width: number, x: number, y: number, r: number) {
   const a: number[] = []
   for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) a.push(lum[(y + dy) * width + x + dx])
   a.sort((p, q) => p - q)
   return a[a.length >> 1]
 }
 
+/** A speck's box: its first pixel, and how many it is wide and tall. */
+export interface Speck { x: number; y: number; w: number; h: number }
+/** `trim` is how many pixels of dark trim were read, and `perK` the specks for each thousand of them. */
+export interface SpeckCount { trim: number; specks: Speck[]; perK: number }
+/** What is used here of a crop box (workbench-suites.ts `resolveShotRoiCrops`). Pixels of the shot. */
+interface ShotCrop { roi: string; x: number; y: number; w: number; h: number }
+/** One of `TRIM_FRAMES`, read. */
+interface TrimRead extends SpeckCount { shot: string; img: Frame; box: PixelBox }
+
 /**
  * The isolated light specks on the dark trim inside `box` (`[x0, y0, x1, y1]`) of an RGBA frame:
  * `{ trim, specks: [{ x, y, w, h }], perK }`. The box is read one median radius inside its edge.
  */
-export function trimSpecks(img: { width: number; height: number; data: Uint8Array<ArrayBuffer>; file: string }, box) {
+export function trimSpecks(img: Picture, box: PixelBox): SpeckCount {
   const { width, height } = img
   const lum = new Float32Array(width * height)
   for (let i = 0; i < width * height; i++) lum[i] = lumaAt(img.data, i * 4)
@@ -68,15 +79,16 @@ export function trimSpecks(img: { width: number; height: number; data: Uint8Arra
   }
   const lit = (x: number, y: number, margin: number) => x >= x0 && x < x1 && y >= y0 && y < y1 && over[y * width + x] >= margin
   const seen = new Uint8Array(width * height)
-  const specks: { x: number; y: number; w: number; h: number }[] = []
+  const specks: Speck[] = []
   for (let y = y0; y < y1; y++) {
     for (let x = x0; x < x1; x++) {
       if (seen[y * width + x] || !lit(x, y, SPECK_MARGIN)) continue
+      // Two numbers for each pixel, so while there is one there is the other.
       const stack = [x, y]
       seen[y * width + x] = 1
       let bx0 = x, bx1 = x, by0 = y, by1 = y
       while (stack.length) {
-        const cy = stack.pop(), cx = stack.pop()
+        const cy = stack.pop()!, cx = stack.pop()!
         bx0 = Math.min(bx0, cx); bx1 = Math.max(bx1, cx); by0 = Math.min(by0, cy); by1 = Math.max(by1, cy)
         for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
           const nx = cx + dx, ny = cy + dy
@@ -103,7 +115,7 @@ export function trimSpecks(img: { width: number; height: number; data: Uint8Arra
   return { trim, specks, perK: trim ? (specks.length / trim) * 1000 : 0 }
 }
 
-function overlay(img: { width: number; height: number; data: Uint8Array<ArrayBuffer>; file: string }, box, specks: { x: number; y: number; w: number; h: number; }[], file: string) {
+function overlay(img: Picture, box: PixelBox, specks: readonly Speck[], file: string) {
   const S = 3, [x0, y0, x1, y1] = box, w = (x1 - x0) * S, h = (y1 - y0) * S
   const out = new Uint8Array(w * h * 4)
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = ((y0 + (y / S | 0)) * img.width + x0 + (x / S | 0)) * 4, o = (y * w + x) * 4; out[o] = img.data[i]; out[o + 1] = img.data[i + 1]; out[o + 2] = img.data[i + 2]; out[o + 3] = 255 }
@@ -119,18 +131,18 @@ function overlay(img: { width: number; height: number; data: Uint8Array<ArrayBuf
   return file
 }
 
-export const gate = {
+export const gate: Gate<'capture', number> = {
   id: 'trim-specks',
   defects: ['m2'],
   reads: 'capture',
   // Blocking: old real frames fail and the current patrol's 1 speck is real.
   blocking: true,
   async run({ id, captureDir }) {
-    const reads = []
+    const reads: TrimRead[] = []
     for (const f of TRIM_FRAMES) {
       const img = readShot(captureDir, f.shot)
       if (!img) continue
-      const crop = resolveShotRoiCrops(id, f.cropShot, img.width, img.height).find((c: { roi: string }) => c.roi === f.roi)
+      const crop = resolveShotRoiCrops(id, f.cropShot, img.width, img.height).find((c: ShotCrop) => c.roi === f.roi)
       if (!crop) continue
       reads.push({ ...f, img, box: [crop.x, crop.y, crop.x + crop.w, crop.y + crop.h], ...trimSpecks(img, [crop.x, crop.y, crop.x + crop.w, crop.y + crop.h]) })
     }

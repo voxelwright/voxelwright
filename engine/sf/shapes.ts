@@ -296,7 +296,7 @@ export type EraseBox = [x0: number, x1: number, y0: number, y1: number, z0: numb
 export type Axis = 'x' | 'y' | 'z'
 /** A part to thicken about its own middle plane (source-fair.ts `thickenBoxes`). */
 export interface ThickenSpec { box: [number, number, number, number, number, number]; mirror?: boolean; axis?: Axis; factor: number; fade?: { axis: Axis; full: number; none: number } }
-/** One picture the workbench takes. */
+/** One picture the workbench takes. `strobe` is the phase a livery's strobes are pinned in (page/workbench-camera.ts `strobePhase`). */
 export interface WorkbenchShot { name: string; env: string; light?: string; hour?: number; scenario?: string; preset?: string; variant?: string; strobe?: string }
 /** A box of a shot to look at closely, in pixels of a 1280 x 720 picture. */
 export interface ShotCrop { roi: string; x: number; y: number; w: number; h: number; scale?: number }

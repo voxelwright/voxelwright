@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The baked paint's own paint/trim split seen from the side, for the mask gates (#584): the exterior's per-pixel
 // surface mask (`heroSurfaceMask`, 2048 x 2048 over the shared charts; R trim 0 paint .. 255 trim, G shut-line
 // darkness, B piano-black, A inside a chart) read through the shell's UVs onto an orthographic side view.
@@ -6,9 +5,31 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { readPng } from '../detail.ts'
 import { boundsOf, shellTriangles } from './shell.ts'
+import type { BakedCarRecord, Bytes, Floats, HmsMesh, Mask, Vec3 } from '../shapes.ts'
+
+/** A side of the car. The bake's z is larger on the right. */
+export type CarSide = 'right' | 'left'
+/** The surface mask's RGBA pixels: a square of `side` by `side`. */
+export interface SurfaceMask { side: number; data: Bytes }
+/** The shell seen from a side (`paintSideView`): each list has a value for every pixel. */
+export interface SideView {
+  W: number
+  H: number
+  /** Pixels a cell. */
+  scale: number
+  /** The shell's lowest corner, where the picture starts. Cells. */
+  min: Vec3
+  side: CarSide
+  R: Bytes
+  G: Bytes
+  A: Bytes
+  /** The triangle that is drawn there, -1 where there is none. */
+  owner: Int32Array<ArrayBuffer>
+  depth: Floats
+}
 
 /** The decoded surface mask of a bake record, or null when the bake has none. */
-export function readSurfaceMask(bakeDir: string, record) {
+export function readSurfaceMask(bakeDir: string, record: Pick<BakedCarRecord, 'heroSurfaceMask'>): SurfaceMask | null {
   const d = record.heroSurfaceMask
   if (!d?.url || !existsSync(join(bakeDir, d.url))) return null
   const png = readPng(new Uint8Array(readFileSync(join(bakeDir, d.url))))
@@ -20,7 +41,7 @@ export function readSurfaceMask(bakeDir: string, record) {
  * triangle that owns it, its part and layer. `side` 'right' looks from +z (towards -z), 'left' from -z; x runs along the
  * car and y is up, both as in the bake. Only surface triangles (paint layer 0 and trim layer 2) draw, as the mask covers them.
  */
-export function paintSideView(mesh, mask: { side: number; data: Uint8Array<ArrayBuffer> } | null, { side = 'right', scale = 4, keep = shellTriangles(mesh) }: { side?: string; scale?: number; keep?: Uint8Array<ArrayBufferLike> } = {}) {
+export function paintSideView(mesh: HmsMesh, mask: SurfaceMask, { side = 'right', scale = 4, keep = shellTriangles(mesh) }: { side?: CarSide; scale?: number; keep?: Mask } = {}): SideView {
   const { min, max } = boundsOf(mesh, keep), mid = (min[2] + max[2]) / 2
   const sgn = side === 'right' ? 1 : -1
   const W = Math.ceil((max[0] - min[0]) * scale) + 3, H = Math.ceil((max[1] - min[1]) * scale) + 3

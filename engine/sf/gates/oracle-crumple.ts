@@ -1,11 +1,12 @@
-// @ts-nocheck
 // The diff oracle's crumple gate (#584, `surfaceSmoothness` in sf/oracle-diff.ts) in the scorecard: the fine crumpled
 // share of the paint on every oracle shot, the bake's and its source's (B2 was in the source, whose normals the bake
 // carries), the larger. Read from defects.json, or from the capture when the run predates it.
 import { SMOOTHNESS_DEFAULTS } from '../oracle-diff.ts'
 import { oracleReport, oracleShot } from './oracle-shots.ts'
+import type { CaptureSide, OracleShotReport } from '../oracle-diff.ts'
+import type { Gate } from './run.ts'
 
-export const gate = {
+export const gate: Gate<'oracle', number> = {
   id: 'oracle-crumple',
   defects: ['B2'],
   reads: 'oracle',
@@ -14,11 +15,11 @@ export const gate = {
   async run({ oracleDir }) {
     const report = oracleReport(oracleDir)
     if (!report?.shots?.length) return { status: 'unmeasured', limit: SMOOTHNESS_DEFAULTS.maxCrumple, note: `no defects.json in ${oracleDir}` }
-    let measure = -1, worst = null
+    let measure = -1, worst: { shot: OracleShotReport; side: CaptureSide } | null = null
     for (const s of report.shots) {
       const sm = s.smoothness ?? oracleShot(oracleDir, s.shot)?.analysis.smoothness
       if (!sm?.baked || !sm?.raw) return { status: 'unmeasured', limit: SMOOTHNESS_DEFAULTS.maxCrumple, note: `${s.shot}: no smoothness and no capture` }
-      for (const side of ['baked', 'raw']) {
+      for (const side of ['baked', 'raw'] as const) {
         const fine = sm[side].fine
         if (fine !== null && fine > measure) { measure = fine; worst = { shot: s, side } }
       }

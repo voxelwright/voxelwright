@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The scorecard (#584): runs every output gate in `index.ts` on one car and writes `scorecard.json` and a short text
 // table beside it.
 //
@@ -16,49 +15,106 @@
 // The runner itself marks a gate unmeasured when its `reads` directory was not given, when it throws, or when it returns
 // a status outside these four.
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, writeFileSync, type PathLike } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-export const STATUSES = Object.freeze(['pass', 'fail', 'unmeasured', 'n/a'])
-const DIR_OF = { bake: 'bakeDir', capture: 'captureDir', oracle: 'oracleDir' }
+export const STATUSES = Object.freeze(['pass', 'fail', 'unmeasured', 'n/a'] as const)
+export type GateStatus = typeof STATUSES[number]
+const DIR_OF = { bake: 'bakeDir', capture: 'captureDir', oracle: 'oracleDir' } as const
+
+/** The kind of output a gate reads. */
+export type GateReads = keyof typeof DIR_OF
+/** What a gate is given: the car, and the directory that its `reads` names. */
+export type GateInput<Reads extends GateReads = GateReads> = { id: string } & Record<typeof DIR_OF[Reads], string>
+/** What a gate says. The runner fills in what it leaves out. `limit` is a number or a table of them, for a person to read. */
+export interface GateResult<Measure = unknown> {
+  status: GateStatus
+  measure?: Measure | null
+  limit?: unknown
+  /** The picture that shows a fault. */
+  where?: string | null
+  note?: string
+}
+/** An output gate. `Measure` is what its result holds when it could read the output. */
+export interface Gate<Reads extends GateReads = GateReads, Measure = unknown> {
+  id: string
+  /** The defects of #584 (or the issues) it looks for. */
+  defects: readonly string[]
+  reads: Reads
+  /** Left out: report-only. */
+  blocking?: boolean
+  run(input: GateInput<Reads>): Promise<GateResult<Measure>>
+}
+
+/** The car and the directories of a run. Null: not given. */
+export type GateContext = { id: string } & Record<typeof DIR_OF[GateReads], string | null>
+/** One gate's line in a scorecard. */
+export interface ScorecardRow extends Required<GateResult>, Required<Pick<Gate, 'id' | 'defects' | 'reads' | 'blocking'>> { ms: number }
+/** What scorecard.json holds. */
+export interface Scorecard {
+  id: string
+  at: string
+  strict: boolean
+  /** Null outside a git checkout. */
+  git: { sha: string | null; dirty: boolean | null }
+  inputs: GateContext
+  counts: Record<GateStatus, number>
+  exit: number
+  gates: ScorecardRow[]
+  /** Where it was written: not in the file itself. */
+  paths?: ScorecardPaths
+}
+export interface ScorecardPaths { json: string; text: string }
 
 /** One gate's result, never throwing: a missing input, an exception or a malformed result is `unmeasured`. */
-export async function runGate(gate, ctx) {
+export async function runGate(gate: Gate, ctx: GateContext): Promise<ScorecardRow> {
   const t0 = performance.now()
   const base = { id: gate.id, defects: gate.defects ?? [], reads: gate.reads, blocking: gate.blocking === true }
   const dirKey = DIR_OF[gate.reads]
-  let result
+  let result: GateResult
   if (!dirKey) result = { status: 'unmeasured', note: `unknown reads "${gate.reads}"` }
   else if (!ctx[dirKey]) result = { status: 'unmeasured', note: `no --${gate.reads} directory given` }
   else {
     try {
-      result = await gate.run(ctx)
+      // The one directory that the gate's `reads` names is there, and a gate can read no other.
+      result = await gate.run(ctx as GateInput)
       if (!result || !STATUSES.includes(result.status)) result = { status: 'unmeasured', note: `gate returned status ${JSON.stringify(result?.status)}` }
       else if (result.status === 'n/a' && !result.note) result = { status: 'unmeasured', note: 'n/a without a reason' }
     } catch (err) {
-      result = { status: 'unmeasured', note: `threw: ${err?.message ?? err}` }
+      result = { status: 'unmeasured', note: `threw: ${(err as Partial<Error> | null)?.message ?? err}` }
     }
   }
   return { ...base, measure: null, limit: null, where: null, note: '', ...result, ms: Math.round(performance.now() - t0) }
 }
 
 /** The exit code a scorecard's results give: 1 when a blocking gate fails (any gate with `strict`), else 0. */
-export function scorecardExit(results, { strict = false }: { strict?: boolean } = {}) {
+export function scorecardExit(results: readonly Pick<ScorecardRow, 'status' | 'blocking'>[], { strict = false }: { strict?: boolean } = {}): 0 | 1 {
   return results.some((r) => r.status === 'fail' && (strict || r.blocking)) ? 1 : 0
 }
 
+export interface RunGatesOptions extends Partial<GateContext> {
+  id: string
+  /** Null: every gate of index.ts. */
+  gates?: readonly Gate[] | null
+  /** The ids to run. Null: all of them. */
+  only?: readonly string[] | null
+  /** Every fail counts, not only a blocking gate's. */
+  strict?: boolean
+}
+
 /** Runs `gates` (default: every one in index.ts) in order on car `id`. */
-export async function runGates({ id, bakeDir = null, captureDir = null, oracleDir = null, gates = null, only = null, strict = false }) {
+export async function runGates({ id, bakeDir = null, captureDir = null, oracleDir = null, gates = null, only = null, strict = false }: RunGatesOptions): Promise<Scorecard> {
   const list = (gates ?? (await import('./index.ts')).GATES).filter((g) => !only || only.includes(g.id))
   const ctx = { id, bakeDir: bakeDir && resolve(bakeDir), captureDir: captureDir && resolve(captureDir), oracleDir: oracleDir && resolve(oracleDir) }
-  const results = []
+  const results: ScorecardRow[] = []
   for (const gate of list) results.push(await runGate(gate, ctx))
-  const counts = Object.fromEntries(STATUSES.map((s) => [s, results.filter((r) => r.status === s).length]))
+  // One entry for each status.
+  const counts = Object.fromEntries(STATUSES.map((s) => [s, results.filter((r) => r.status === s).length])) as Record<GateStatus, number>
   return { id, at: new Date().toISOString(), strict, git: gitStamp(), inputs: ctx, counts, exit: scorecardExit(results, { strict }), gates: results }
 }
 
-function gitStamp() {
+function gitStamp(): Scorecard['git'] {
   const cwd = dirname(fileURLToPath(import.meta.url))
   const git = (...args: string[]) => spawnSync('git', args, { cwd, encoding: 'utf8' })
   const head = git('rev-parse', 'HEAD')
@@ -67,10 +123,10 @@ function gitStamp() {
   return { sha: head.stdout.trim(), dirty: status.status === 0 ? status.stdout.trim().length > 0 : null }
 }
 
-const fmt = (v: number | null | undefined) => (v === null || v === undefined ? '-' : typeof v === 'number' ? String(+v.toPrecision(4)) : String(v))
+const fmt = (v: unknown) => (v === null || v === undefined ? '-' : typeof v === 'number' ? String(+v.toPrecision(4)) : String(v))
 
 /** The short text table: one line per gate, then the counts. */
-export function scorecardText(card) {
+export function scorecardText(card: Scorecard): string {
   const rows = card.gates.map((g) => [g.status === 'fail' && !g.blocking && !card.strict ? 'fail (report)' : g.status.toUpperCase(), g.id, g.defects.join(','), fmt(g.measure), fmt(g.limit), g.note || '', g.status === 'fail' && g.where ? `-> ${g.where}` : ''])
   const widths = [0, 1, 2, 3, 4].map((i) => Math.max(...rows.map((r) => r[i].length), ['status', 'gate', 'defects', 'measure', 'limit'][i].length))
   const line = (r: string[]) => [0, 1, 2, 3, 4].map((i) => r[i].padEnd(widths[i])).join('  ') + `  ${r[5]}${r[6] ? ` ${r[6]}` : ''}`.trimEnd()
@@ -81,7 +137,7 @@ export function scorecardText(card) {
 }
 
 /** Writes `scorecard.json` and `scorecard.txt` into `outDir`; returns their paths. */
-export function writeScorecard(outDir: PathLike, card) {
+export function writeScorecard(outDir: string, card: Scorecard): ScorecardPaths {
   mkdirSync(outDir, { recursive: true })
   const json = join(outDir, 'scorecard.json'), text = join(outDir, 'scorecard.txt')
   writeFileSync(json, JSON.stringify(card, null, 2))
