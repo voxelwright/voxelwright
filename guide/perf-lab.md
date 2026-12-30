@@ -36,7 +36,7 @@ Relative paths are read from the folder you ran the command in. Each subcommand 
 | `audio-track` | `audio-track.mjs` | Whether a change moved, added or dropped a sound | built SF release and the GPU for `record`; two saved tracks for `compare` |
 | `readiness` | `readiness.mjs` | Whether weather or camera changes compile pipelines or meet cold draws | built SF release and the GPU for `run`; a saved report for `judge` |
 
-Build the SF release with `node engine/sf/build.mjs --fast --out <dir>`. A linked worktree's shared `engine/dist-sf` may be older than your change: `engine/sf/build.mjs` refuses to build into that link. These warn about it and still run, so read the warnings:
+Build the SF release with `node engine/sf/build.mjs --fast --out <dir>`. A linked worktree's shared `engine/dist-sf` may be older than your change: `engine/sf/build.mjs` refuses to build into that link, and warns on stderr when `--fast` bundles a non-release `engine/page/core.wasm` (which `ab` refuses). These warn about it and still run, so read the warnings:
 
 - `frame` warns when the linked `engine/dist-sf` lags `engine/sf/` or `engine/bay/` (only when neither `--dist` nor `ENGINE_SF_DIST` names a folder), and when `engine/page/core.wasm` lags `engine/core/`.
 - `damage`, `audio-track` and `readiness` warn when the folder they use is a link built before the last commit to `engine/sf/` or `engine/bay/`.
@@ -50,7 +50,7 @@ Build the SF release with `node engine/sf/build.mjs --fast --out <dir>`. A linke
 | --- | --- | --- | --- |
 | `isa` | `--out <file>` | `<file>`, the `--json` payload | Offline: this checkout's shaders, or the file you name |
 | `frame` | none; `bench --diff-png <file>` | stdout only; the picture in `<file>` | Live overlay |
-| `autopsy` | none | stdout only | Offline: a saved trace |
+| `autopsy` | none | stdout only | Offline: a saved trace (`--dist <dir>` adds minified JS bundle snippets) |
 | `symbols` | `extract --out <file>` | `<file>` | Offline: wasm files |
 | `mem` | `run --out <dir>` | `<dir>/report.json`, `<dir>/report.txt`, `<dir>/timeline.json` | Live overlay; static with `--built`, or when `engine/page/core.wasm` is missing |
 | `tape` | `record --out <stem>` | `<stem>.vwtape.json`, `<stem>.vwtape.bin`; the other actions print to stdout only | Live overlay for `record`; offline for the rest |
@@ -104,12 +104,12 @@ It captures one frame of the running city, then replays the chosen pass with bas
 ```sh
 node engine/core/build.mjs --release --symbols   # engine/page/core.wasm and core.symbols.json
 node engine/test/play-gate.mjs ... --trace <dir> --json capture.json
-node engine/perf/autopsy.mjs <dir> --symbols engine/page/core.symbols.json --json
+node engine/perf/autopsy.mjs <dir> --symbols engine/page/core.symbols.json --dist <distDir> --json
 ```
 
 It compares what ran before each late frame (the onset) with what ran in a smooth stretch nearby (the control), and blames the difference. The diagnosis is one of `cpu-on-frame`, `cpu-prev-carryover`, `off-tick-async`, `gc-stall`, `gpu-bound`, `unattributed` or `no-misses`.
 
-Shipped wasm carries no names. `--symbols` keeps them in a sidecar file, and names from a different build are refused. Pass `--release` with it for a timed profile: `--symbols` alone builds the local `fast-wasm` profile. For an unstripped module you already have, use `node engine/perf/wasm-symbols.mjs extract <unstripped.wasm> --out <file> --verify engine/page/core.wasm`.
+Shipped wasm carries no names. `--symbols` keeps them in a sidecar file, and names from a different build are refused. Pass `--release` with it for a timed profile: `--symbols` alone builds the local `fast-wasm` profile. For an unstripped module you already have, use `node engine/perf/wasm-symbols.mjs extract <unstripped.wasm> --out <file> --verify engine/page/core.wasm`. Pass `--dist <dir>` when profiling a built bundle so minified JS culprits carry a compact snippet around the offending line and column (and sourcemap location when a `.map` sidecar exists beside the chunk).
 
 ## Memory: `mem`
 
@@ -170,7 +170,7 @@ node engine/perf/damage-latency.mjs analyze raw.json --json
 
 `run` fires 50 rockets and follows each hit to the first frame that shows it, predicted or confirmed. `--scene` is `drive` (the default, along Clay St), `tower` or `shops`. `--recovery` is the least time watched after the last hit, 30 seconds by default. A frame counts as shown at the first animation frame after it is submitted, which is an estimate and not the screen's own scanout.
 
-`--out` keeps the raw events, which `analyze` can judge again, and `--report` keeps the judged report. Without `--json` the terminal shows a short summary.
+`--out` keeps the raw events, which `analyze` can judge again, and `--report` keeps the judged report. The report includes `recoveryBreakdown` (`dominantChannel`, `supportDrainMs`, `owedSimDrainMs`, post-impact peaks, `forcedFlushesPostImpact`, `supportReopenings`, `supportTransitionCount`, `supportTransitionsDropped` and `supportTransitions` — keeping the first 12 and last 12 when more than 24 occur) so you can see whether `supportDepth` or `owedSimMs` kept recovery open. Without `--json` the terminal shows a short summary, including a one-line breakdown (with `reopenings` when non-zero) whenever recovery debt occurred.
 
 A run passes when both the first and the confirmed picture have p95 at most 50 ms and worst at most 100 ms, and the support and simulation backlog drains within 2000 ms and stays empty. Exit 0 is `PASS`, 1 `FAIL`, and 2 `INCOMPLETE` (missing evidence, a short volley, a page or GPU error) or bad usage.
 

@@ -7,43 +7,66 @@
 //
 //   node test/all.mjs [--only falls,blast] [--changed [--base <ref>] [--list]] [--no-draw] [--ci] [--jobs 2] [--timeout 600]
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { inspectCore } from '../perf/dist-guard.mjs'
 import { arg, CHROME, chromeLaunchEnv, coreRerunPassed, coreTimingFailures, has, hasEveryTurn, here, killProcessTree, launchChromeServer, parseOnly, performanceCpuList, serve, turn } from './kit.mjs'
 import { pick } from './changed.mjs'
 
-const VALUE_FLAGS = new Set(['--only', '--base', '--jobs', '--cpu-jobs', '--timeout'])
-const BOOL_FLAGS = new Set(['--changed', '--list', '--headed', '--no-draw', '--ci'])
-const USAGE = 'Usage: node test/all.mjs [--only falls,blast] [--changed [--base <ref>]] [--no-draw] [--ci] [--list] [--jobs 2] [--cpu-jobs 4] [--timeout 600] [--headed]'
-for (let i = 2; i < process.argv.length; i++) {
-  const a = process.argv[i]
-  if (a === '--help' || a === '-h') { console.log(USAGE); process.exit(0) }
-  const eq = a.indexOf('=')
-  const flag = eq > 0 ? a.slice(0, eq) : a
-  if (BOOL_FLAGS.has(a)) continue
-  if (VALUE_FLAGS.has(flag)) {
-    if (eq < 0 && process.argv[i + 1] !== undefined && !process.argv[i + 1].startsWith('--')) i++
-    continue
+const CORE_INPUTS = [
+  'core/src',
+  'core/Cargo.toml',
+  'core/Cargo.lock',
+  'core/.cargo/config.toml',
+  'core/brotli/src',
+  'core/brotli/Cargo.toml',
+  'core/brotli/Cargo.lock',
+  'core/engine-sound/src',
+  'core/engine-sound/Cargo.toml',
+  'core/engine-sound/Cargo.lock',
+  'core/build.mjs',
+  'page/core-meta.ts',
+]
+
+function anyNewer(path, cutoffMs) {
+  if (!existsSync(path)) return false
+  const st = statSync(path)
+  if (st.mtimeMs > cutoffMs) return true
+  if (!st.isDirectory()) return false
+  for (const entry of readdirSync(path, { withFileTypes: true })) {
+    if (entry.isDirectory() && entry.name === 'target') continue
+    if (anyNewer(join(path, entry.name), cutoffMs)) return true
   }
-  console.error(`unknown option: ${a}\n${USAGE}`)
-  process.exit(2)
+  return false
 }
 
-// Run under a process that holds every turn on the GPU (a wrapper's `quiet`), checks that draw go one at a time: two
-// side by side would each take the GPU for its own.
-const jobs = hasEveryTurn() ? 1 : Number(arg('jobs', '2'))
-const timeoutRaw = has('timeout') ? arg('timeout', null) : null
-const cliTimeoutSec = timeoutRaw === null ? null : Number(timeoutRaw)
-if (has('timeout') && (!Number.isInteger(cliTimeoutSec) || cliTimeoutSec < 1)) {
-  console.error('--timeout takes a whole number of seconds, 1 or more (e.g. --timeout 600)')
-  process.exit(2)
+/**
+ * True only when `page/core.wasm` (alongside brotli and engine-sound) is an up-to-date full release build
+ * (exporting `abi_layout_json_ptr`, not a slim `--browser` core), so `all.mjs` does not silently downgrade
+ * a fresh `--release` core to `fast-wasm` (and wipe `core.symbols.json`).
+ */
+export function canReuseReleaseCore(engineDir) {
+  const coreWasm = join(engineDir, 'page', 'core.wasm')
+  const brotliWasm = join(engineDir, 'page', 'brotli.wasm')
+  const soundWasm = join(engineDir, 'page', 'engine-sound.wasm')
+  if (!existsSync(coreWasm) || !existsSync(brotliWasm) || !existsSync(soundWasm)) return false
+  if (!inspectCore(coreWasm).release) return false
+  try {
+    const mod = new WebAssembly.Module(readFileSync(coreWasm))
+    if (!WebAssembly.Module.exports(mod).some((e) => e.name === 'abi_layout_json_ptr')) return false
+  } catch {
+    return false
+  }
+  const cutoff = Math.min(statSync(coreWasm).mtimeMs, statSync(brotliWasm).mtimeMs, statSync(soundWasm).mtimeMs)
+  for (const rel of CORE_INPUTS) {
+    if (anyNewer(join(engineDir, rel), cutoff)) return false
+  }
+  return true
 }
-const DEFAULT_TIMEOUT_SEC = 600
-if (hasEveryTurn()) console.log('every turn on the GPU is held for this run: checks that draw go one at a time')
-const t0 = Date.now()
+
 /** [name, command, arguments, whether it draws, cwd?, opts?]. */
-let checks = [
+const ALL_CHECKS = [
   ['core', 'cargo', ['test', '--release', '--quiet'], false, `${here}core`, { noCore: true, ciSkip: 'covered by CI engine-core job' }],
   ['types', 'npx', ['tsc', '--noEmit'], false, here, { noCore: true, ciSkip: 'covered by CI engine-types job' }],
   ['runners', 'node', ['--test', 'test/runners.test.mjs'], false, here, { noCore: true }],
@@ -862,6 +885,38 @@ let checks = [
   ['grass-sun-shadow', 'node', ['test/grass-sun-shadow.mjs'], true],
   ['anchor-patterns', 'node', ['test/anchor-patterns.mjs'], true],
 ]
+
+async function main() {
+const VALUE_FLAGS = new Set(['--only', '--base', '--jobs', '--cpu-jobs', '--timeout'])
+const BOOL_FLAGS = new Set(['--changed', '--list', '--headed', '--no-draw', '--ci'])
+const USAGE = 'Usage: node test/all.mjs [--only falls,blast] [--changed [--base <ref>]] [--no-draw] [--ci] [--list] [--jobs 2] [--cpu-jobs 4] [--timeout 600] [--headed]'
+for (let i = 2; i < process.argv.length; i++) {
+  const a = process.argv[i]
+  if (a === '--help' || a === '-h') { console.log(USAGE); process.exit(0) }
+  const eq = a.indexOf('=')
+  const flag = eq > 0 ? a.slice(0, eq) : a
+  if (BOOL_FLAGS.has(a)) continue
+  if (VALUE_FLAGS.has(flag)) {
+    if (eq < 0 && process.argv[i + 1] !== undefined && !process.argv[i + 1].startsWith('--')) i++
+    continue
+  }
+  console.error(`unknown option: ${a}\n${USAGE}`)
+  process.exit(2)
+}
+
+// Run under a process that holds every turn on the GPU (a wrapper's `quiet`), checks that draw go one at a time: two
+// side by side would each take the GPU for its own.
+const jobs = hasEveryTurn() ? 1 : Number(arg('jobs', '2'))
+const timeoutRaw = has('timeout') ? arg('timeout', null) : null
+const cliTimeoutSec = timeoutRaw === null ? null : Number(timeoutRaw)
+if (has('timeout') && (!Number.isInteger(cliTimeoutSec) || cliTimeoutSec < 1)) {
+  console.error('--timeout takes a whole number of seconds, 1 or more (e.g. --timeout 600)')
+  process.exit(2)
+}
+const DEFAULT_TIMEOUT_SEC = 600
+if (hasEveryTurn()) console.log('every turn on the GPU is held for this run: checks that draw go one at a time')
+const t0 = Date.now()
+let checks = [...ALL_CHECKS]
 const only = parseOnly(checks.map((c) => c[0]), has('only'), arg('only', null))
 if (only) checks = checks.filter((c) => only.includes(c[0]))
 
@@ -916,8 +971,12 @@ if (!checks.length) {
 const nonDrawing = checks.filter((c) => !c[3]), drawing = checks.filter((c) => c[3])
 const needsCore = checks.some((c) => !c[5]?.noCore)
 if (needsCore) {
-  const built = spawnSync('npm', ['run', '-s', 'core'], { cwd: here, encoding: 'utf8' })
-  if (built.status !== 0) { console.error(built.stdout + built.stderr); console.error('FAILED: the core did not build'); process.exit(1) }
+  if (canReuseReleaseCore(here)) {
+    console.log('core: keeping up-to-date release page/core.wasm')
+  } else {
+    const built = spawnSync('npm', ['run', '-s', 'core'], { cwd: here, encoding: 'utf8' })
+    if (built.status !== 0) { console.error(built.stdout + built.stderr); console.error('FAILED: the core did not build'); process.exit(1) }
+  }
 }
 const chromeEnv = chromeLaunchEnv(process.env)
 const activeChildren = new Set()
@@ -1046,3 +1105,6 @@ try {
 const flakeNote = flaked.length ? ` (${flaked.length} flaked beside others, passed alone: ${flaked.join(', ')})` : ''
 console.log(`${failed ? `FAILED: ${failed} of ${total}` : `all ${total} ok`}${flakeNote} in ${((Date.now() - t0) / 1000).toFixed(0)} s`)
 process.exit(failed ? 1 : 0)
+}
+
+if (import.meta.main) await main()

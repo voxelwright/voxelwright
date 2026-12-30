@@ -2,14 +2,14 @@
 //   node engine/perf/autopsy.test.mjs
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { MARK_NAME } from '../test/play-trace.mjs'
 import { loadCapture, parseArgs, runAutopsy } from './autopsy.mjs'
-import { alignClocks, assertReport, autopsy, sayAutopsy } from './autopsy-lib.mjs'
+import { alignClocks, assertReport, autopsy, resolveBundleSnippet, sayAutopsy } from './autopsy-lib.mjs'
 import { demangle, extractSymbols, leb128, parseWasm, shortName, verifyAgainstProfile, verifySymbols } from './wasm-symbols.mjs'
 
 const dir = mkdtempSync(join(tmpdir(), 'vw-autopsy-'))
@@ -361,4 +361,128 @@ test('the commands: a trace folder, a capture with its profile, names made and r
     const r = run('autopsy.mjs', ...args)
     assert.equal(r.status, 1); assert.match(r.stderr, why)
   }
+})
+
+test('resolveBundleSnippet extracts minified JS context, refuses traversal, and handles missing/non-JS cleanly', () => {
+  const distDir = join(dir, 'dist-fixture')
+  const assetsDir = join(distDir, 'assets')
+  mkdirSync(assetsDir, { recursive: true })
+  const secretFile = join(dir, 'outside-secret.js')
+  writeFileSync(secretFile, 'const SECRET_TOKEN = "do-not-leak";\n')
+
+  const prefix = 'a'.repeat(120)
+  const targetExpr = 'function Ve(e,t){for(let r=0;r<e.length;r++)t[r]=e[r]*2;return t}'
+  const suffix = 'b'.repeat(120)
+  const minifiedLine = `${prefix};${targetExpr};${suffix}`
+  const colOfVe = prefix.length + 1 + 'function '.length
+  const chunkFile = join(assetsDir, 'c-chunk-869f9fc7.js')
+  writeFileSync(chunkFile, `${minifiedLine}\n\tconst\tsecond = 42;\n`)
+  writeFileSync(join(assetsDir, 'core-a1b2c3d4.wasm'), Buffer.from([0, 0x61, 0x73, 0x6d]))
+  symlinkSync(secretFile, join(assetsDir, 'escape-link.js'))
+
+  // Exact extraction across full URL, leading-slash URL, and relative path (0-based V8 line/col).
+  for (const url of [
+    'http://127.0.0.1:4173/assets/c-chunk-869f9fc7.js?v=1',
+    '/assets/c-chunk-869f9fc7.js',
+    'assets/c-chunk-869f9fc7.js',
+  ]) {
+    const snip = resolveBundleSnippet(distDir, url, 0, colOfVe)
+    assert.ok(snip, `expected snippet for ${url}`)
+    assert.ok(snip.includes('function ▸Ve(e,t)'), `marker at exact site: ${snip}`)
+    assert.ok(snip.startsWith('…') && snip.endsWith('…'), `windowed with ellipses: ${snip}`)
+    assert.ok(snip.length <= 150, `compact length: ${snip.length}`)
+  }
+
+  // Second line collapses tabs to single spaces.
+  const line2 = resolveBundleSnippet(distDir, '/assets/c-chunk-869f9fc7.js', 1, 7)
+  assert.equal(line2, 'const ▸second = 42;')
+
+  // Optional .map sidecar annotates mapped source when present.
+  const mappedFile = join(assetsDir, 'mapped-12345678.js')
+  writeFileSync(mappedFile, 'function He(){return 1}\n')
+  writeFileSync(`${mappedFile}.map`, JSON.stringify({ version: 3, sources: ['engine/page/mover.ts'], mappings: 'AAAA' }))
+  assert.match(resolveBundleSnippet(distDir, 'assets/mapped-12345678.js', 0, 9), /function ▸He\(\)\{return 1\} \[engine\/page\/mover\.ts:1\]/)
+
+  // Path traversal & symlink escape are refused cleanly (never throw, always null).
+  for (const bad of [
+    '../outside-secret.js',
+    '/assets/../../outside-secret.js',
+    'http://127.0.0.1:4173/assets/../../outside-secret.js',
+    'http://127.0.0.1:4173/assets/%2e%2e/%2e%2e/outside-secret.js',
+    'file:///etc/passwd.js',
+    'assets/escape-link.js',
+  ]) {
+    assert.equal(resolveBundleSnippet(distDir, bad, 0, 0), null, `must refuse ${bad}`)
+  }
+
+  // Non-JS, Wasm, missing files, and out-of-range coordinates return null cleanly.
+  assert.equal(resolveBundleSnippet(distDir, 'http://127.0.0.1/assets/core-a1b2c3d4.wasm', 0, 0), null)
+  assert.equal(resolveBundleSnippet(distDir, 'wasm://wasm/core.wasm', 0, 0), null)
+  assert.equal(resolveBundleSnippet(distDir, 'http://127.0.0.1/assets/missing-00000000.js', 0, 0), null)
+  assert.equal(resolveBundleSnippet(distDir, 'assets/c-chunk-869f9fc7.js', 99, 0), null)
+  assert.equal(resolveBundleSnippet(distDir, 'assets/c-chunk-869f9fc7.js', -1, 0), null)
+  assert.equal(resolveBundleSnippet(join(dir, 'no-such-dist'), 'assets/c-chunk-869f9fc7.js', 0, 0), null)
+})
+
+test('autopsy --dist attributes minified JS culprits and renders snippets in sayAutopsy', () => {
+  const distDir = join(dir, 'dist-run')
+  mkdirSync(join(distDir, 'assets'), { recursive: true })
+  const bundleCode = 'function Wr(){return Ve()}function Ve(){for(let i=0;i<9;i++);return 1}'
+  const colWr = bundleCode.indexOf('Wr')
+  const colVe = bundleCode.indexOf('Ve(){')
+  writeFileSync(join(distDir, 'assets', 'c-chunk-869f9fc7.js'), bundleCode)
+
+  const made = makeRun({ extra: (n) => (SPIKES.has(n) ? { after: [[['Wr', 'Ve'], 18]] } : {}) })
+  for (const node of made.profile.nodes) {
+    if (node.callFrame.functionName === 'Wr') {
+      node.callFrame.url = 'http://127.0.0.1:4173/assets/c-chunk-869f9fc7.js'
+      node.callFrame.lineNumber = 0
+      node.callFrame.columnNumber = colWr
+    } else if (node.callFrame.functionName === 'Ve') {
+      node.callFrame.url = 'http://127.0.0.1:4173/assets/c-chunk-869f9fc7.js'
+      node.callFrame.lineNumber = 0
+      node.callFrame.columnNumber = colVe
+    }
+  }
+
+  // Without --dist: no snippet fields emitted (backward-compatible schema).
+  const withoutDist = assertReport(autopsy(made))
+  assert.equal('snippet' in withoutDist.diagnosis.culprits[0], false)
+  assert.equal('snippet' in withoutDist.diagnosis.culprits[0].hotspot, false)
+
+  // With dist: snippet attached to JS culprit & hotspot and rendered by sayAutopsy.
+  const withDist = assertReport(autopsy({ ...made, dist: distDir }))
+  const [culprit] = withDist.diagnosis.culprits
+  assert.equal(culprit.name, 'Wr')
+  assert.equal(culprit.fileLine, `assets/c-chunk-869f9fc7.js:1:${colWr + 1}`)
+  assert.ok(culprit.snippet.includes('function ▸Wr(){return Ve()}'), culprit.snippet)
+  assert.ok(culprit.hotspot.snippet.includes('function ▸Ve(){for(let i=0'), culprit.hotspot.snippet)
+  const text = sayAutopsy(withDist)
+  assert.match(text, /1\. Wr\s+assets\/c-chunk-869f9fc7\.js:1:10/)
+  assert.match(text, /function ▸Wr\(\)\{return Ve\(\)\}/)
+  assert.match(text, /hotspot \(Ve\): .*function ▸Ve\(\)/)
+
+  // CLI accepts both `--dist dir` and `--dist=dir`.
+  assert.deepEqual(parseArgs(['x', '--dist', distDir]), { json: false, dist: distDir, input: 'x' })
+  assert.deepEqual(parseArgs(['x', `--dist=${distDir}`]), { json: false, dist: distDir, input: 'x' })
+  const trace = join(dir, 'dist-run.trace')
+  mkdirSync(trace)
+  writeFileSync(join(trace, 'play.cpuprofile'), JSON.stringify(made.profile))
+  writeFileSync(join(trace, 'frames.json'), JSON.stringify({ ticks: made.ticks, marks: made.marks }))
+  const cliJson = run('autopsy.mjs', trace, `--dist=${distDir}`, '--json')
+  assert.equal(cliJson.status, 0, cliJson.stderr)
+  const parsed = assertReport(JSON.parse(cliJson.stdout))
+  assert.ok(parsed.diagnosis.culprits[0].snippet.includes('▸Wr'))
+  const cliText = run('autopsy.mjs', trace, '--dist', distDir)
+  assert.equal(cliText.status, 0, cliText.stderr)
+  assert.equal(cliText.stderr, '')
+  assert.match(cliText.stdout, /function ▸Wr\(\)/)
+
+  // Passing the wrong subdirectory (e.g. dist/assets instead of dist) warns on stderr and in report.warnings.
+  const wrongSubdir = join(distDir, 'assets')
+  const missedJson = run('autopsy.mjs', trace, '--dist', wrongSubdir, '--json')
+  assert.equal(missedJson.status, 0)
+  assert.match(missedJson.stderr, /autopsy: warning: --dist .* resolved 0 JS culprit snippets/)
+  const missedReport = assertReport(JSON.parse(missedJson.stdout))
+  assert.ok(missedReport.warnings.some((w) => /resolved 0 JS culprit snippets/.test(w)), missedReport.warnings.join('; '))
 })

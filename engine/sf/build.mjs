@@ -73,6 +73,7 @@ import { carColors, carModels } from '../page/summon.ts'
 import { meshFleet } from '../page/valet-models.ts'
 import { PROTO } from '../page/wire.ts'
 import { adPictures } from './ad-pictures.mjs'
+import { inspectCore } from '../perf/dist-guard.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
@@ -302,6 +303,12 @@ try {
 if (!existsSync(pageCorePath)) fail('page/core.wasm is not built: npm run core')
 if (!existsSync(join(root, 'page/brotli.wasm'))) fail('page/brotli.wasm is not built: npm run core')
 if (!existsSync(join(root, 'page/engine-sound.wasm'))) fail('page/engine-sound.wasm is not built: npm run core')
+if (!browserCore) {
+  const core = inspectCore(pageCorePath)
+  if (!core.release) {
+    console.error(`WARN sf/build: bundling non-release page/core.wasm (profile="${core.profile}") into ${out} — ab.mjs will refuse it; build release first: node engine/core/build.mjs --release`)
+  }
+}
 coreWasmBytes ??= readFileSync(pageCorePath)
 if (esbuild) {
   // Content-hashed immutable bundles under assets/ (#82, sf/bundle.mjs): cuts ~240 module fetches and repeat-visit

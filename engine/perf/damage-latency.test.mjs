@@ -244,3 +244,197 @@ test('zero recovery is rejected before opening SF', () => {
   assert.equal(result.status, 2)
   assert.match(JSON.parse(result.stdout).error, /recovery/)
 })
+
+test('recoveryBreakdown attributes support-dominated, owedSim-dominated, undrained, and zero-debt runs', () => {
+  // 1. Support-dominated recovery (includes pre-impact sample excluded by postedMs).
+  const supportRun = analyzeDamageRun(run([impact(500)], [
+    sample(300, 9, 50, 4),
+    { ...sample(520, 8, 20, 2), postedMs: 490 },
+    sample(550, 0, 6.2345, 0),
+    sample(600, 0, 0, 0),
+    { action: 'blast', atMs: 610, supportDepth: 7, forcedFlushes: 2 },
+    sample(900, 3, 0, 1),
+    sample(1500, 0, 0, 0),
+    sample(1800, 0, 0, 0),
+  ]))
+  assert.deepEqual(supportRun.recoveryBreakdown, {
+    lastImpactMs: 500,
+    postImpactSamples: 6,
+    postImpactNonZeroSamples: 3,
+    supportDrainMs: 1000,
+    owedSimDrainMs: 100,
+    supportPeakPostImpact: 7,
+    owedSimPeakPostImpact: 6.235,
+    forcedFlushesPostImpact: 3,
+    dominantChannel: 'supportDepth',
+    supportTransitionCount: 3,
+    supportTransitionsDropped: 0,
+    supportReopenings: 1,
+    supportTransitions: [
+      { dtMs: 110, supportDepth: 7, owedSimMs: null, forcedFlushes: 2, action: 'blast' },
+      { dtMs: 400, supportDepth: 3, owedSimMs: 0, forcedFlushes: 1, action: null },
+      { dtMs: 1000, supportDepth: 0, owedSimMs: 0, forcedFlushes: 0, action: null },
+    ],
+  })
+  const formattedSupport = formatDamageReport(supportRun)
+  assert.match(formattedSupport, /breakdown\s+dominant supportDepth, support 1000 ms \(peak 7\), owedSim 100 ms \(peak 6\.2 ms\), forcedFlushes 3, reopenings 1/)
+
+  // 2. owedSim-dominated recovery.
+  const owedRun = analyzeDamageRun(run([impact(100)], [
+    sample(200, 3, 18.5, 0),
+    sample(250, 0, 12.1, 0),
+    sample(450, 0, 0, 0),
+  ]))
+  assert.equal(owedRun.recoveryBreakdown.dominantChannel, 'owedSimMs')
+  assert.equal(owedRun.recoveryBreakdown.supportDrainMs, 150)
+  assert.equal(owedRun.recoveryBreakdown.owedSimDrainMs, 350)
+  assert.equal(owedRun.recoveryBreakdown.supportPeakPostImpact, 3)
+  assert.equal(owedRun.recoveryBreakdown.owedSimPeakPostImpact, 18.5)
+  assert.equal(owedRun.recoveryBreakdown.forcedFlushesPostImpact, 0)
+  assert.equal(owedRun.recoveryBreakdown.supportReopenings, 0)
+  assert.match(formatDamageReport(owedRun), /dominant owedSimMs, support 150 ms \(peak 3\), owedSim 350 ms \(peak 18\.5 ms\), forcedFlushes 0$/)
+
+  // 3. Undrained recovery (support still > 0 at end, and both undrained).
+  const undrainedSupport = analyzeDamageRun(run([impact(100)], [
+    sample(200, 5, 0, 1),
+    sample(400, 5, 0, 0),
+  ]))
+  assert.equal(undrainedSupport.recoveryBreakdown.supportDrainMs, null)
+  assert.equal(undrainedSupport.recoveryBreakdown.owedSimDrainMs, 0)
+  assert.equal(undrainedSupport.recoveryBreakdown.dominantChannel, 'supportDepth')
+  assert.equal(undrainedSupport.recoveryBreakdown.supportTransitionCount, 2)
+  assert.equal(undrainedSupport.recoveryBreakdown.supportTransitionsDropped, 0)
+  assert.equal(undrainedSupport.recoveryBreakdown.supportReopenings, 0)
+  assert.equal(undrainedSupport.recoveryBreakdown.supportTransitions.length, 2)
+  assert.equal(undrainedSupport.recoveryBreakdown.supportTransitions[1].dtMs, 300)
+  assert.match(formatDamageReport(undrainedSupport), /support not drained \(peak 5\)/)
+
+  const undrainedBoth = analyzeDamageRun(run([impact(100)], [
+    sample(200, 2, 14, 0),
+  ]))
+  assert.equal(undrainedBoth.recoveryBreakdown.supportDrainMs, null)
+  assert.equal(undrainedBoth.recoveryBreakdown.owedSimDrainMs, null)
+  assert.equal(undrainedBoth.recoveryBreakdown.dominantChannel, 'both')
+
+  // 4. Clean 0-debt recovery omits the breakdown line in human report.
+  const clean = analyzeDamageRun(run([impact(100)], [sample(200, 0, 0, 0), sample(300, 0, 0, 0)]))
+  assert.deepEqual(clean.recoveryBreakdown, {
+    lastImpactMs: 100,
+    postImpactSamples: 2,
+    postImpactNonZeroSamples: 0,
+    supportDrainMs: 0,
+    owedSimDrainMs: 0,
+    supportPeakPostImpact: 0,
+    owedSimPeakPostImpact: 0,
+    forcedFlushesPostImpact: 0,
+    dominantChannel: 'none',
+    supportTransitionCount: 0,
+    supportTransitionsDropped: 0,
+    supportReopenings: 0,
+    supportTransitions: [],
+  })
+  assert.doesNotMatch(formatDamageReport(clean), /breakdown/)
+
+  // 5. No impacts / no post-impact samples.
+  const noImpacts = analyzeDamageRun(run([], []))
+  assert.equal(noImpacts.recoveryBreakdown.lastImpactMs, null)
+  assert.equal(noImpacts.recoveryBreakdown.supportDrainMs, null)
+  assert.equal(noImpacts.recoveryBreakdown.owedSimDrainMs, null)
+  assert.equal(noImpacts.recoveryBreakdown.dominantChannel, 'none')
+  assert.equal(noImpacts.recoveryBreakdown.supportTransitionCount, 0)
+  assert.equal(noImpacts.recoveryBreakdown.supportTransitionsDropped, 0)
+  assert.equal(noImpacts.recoveryBreakdown.supportReopenings, 0)
+
+  // 6. > 24 transitions keep first 12 and last 12, count total/dropped/reopenings accurately.
+  const reopenSamples = [
+    sample(150, 4, 0, 0),
+    sample(160, 0, 0, 0),
+    ...Array.from({ length: 18 }, (_, k) => [
+      sample(200 + k * 40, 1, 0, 0),
+      sample(220 + k * 40, 0, 0, 0),
+    ]).flat(),
+  ]
+  const capped = analyzeDamageRun(run([impact(100)], reopenSamples))
+  assert.equal(capped.recoveryBreakdown.supportTransitionCount, 38)
+  assert.equal(capped.recoveryBreakdown.supportTransitions.length, 24)
+  assert.equal(capped.recoveryBreakdown.supportTransitionsDropped, 14)
+  assert.equal(capped.recoveryBreakdown.supportReopenings, 18)
+  // First 12 preserve the initial burst; last 12 preserve the tail reopenings.
+  assert.equal(capped.recoveryBreakdown.supportTransitions[0].dtMs, 50)
+  assert.equal(capped.recoveryBreakdown.supportTransitions[0].supportDepth, 4)
+  assert.equal(capped.recoveryBreakdown.supportTransitions[11].dtMs, 280)
+  assert.equal(capped.recoveryBreakdown.supportTransitions[12].dtMs, 580)
+  assert.equal(capped.recoveryBreakdown.supportTransitions[23].dtMs, 800)
+  assert.equal(capped.recoveryBreakdown.supportTransitions[23].supportDepth, 0)
+  assert.match(formatDamageReport(capped), /reopenings 18/)
+})
+
+test('recoveryBreakdown never contradicts recoveryMs across action samples, pre-appliedMs steps, and randomized traces', () => {
+  const assertInvariant = (res, label) => {
+    const rb = res.recoveryBreakdown
+    if (rb.postImpactNonZeroSamples > 0) {
+      if (res.recoveryMs === null) {
+        assert.ok(rb.supportDrainMs === null || rb.owedSimDrainMs === null, `${label}: recoveryMs is null but both drains finite`)
+      } else {
+        assert.ok(rb.supportDrainMs !== null && rb.owedSimDrainMs !== null, `${label}: recoveryMs is finite (${res.recoveryMs}) but a drain is null`)
+        assert.equal(Math.max(rb.supportDrainMs, rb.owedSimDrainMs), res.recoveryMs, `${label}: max(drains) must equal recoveryMs`)
+      }
+    }
+  }
+
+  // Case A: zero-depth action at end cannot clear support drain when recoveryMs is null.
+  const zeroActionEnd = analyzeDamageRun(run([impact(100)], [
+    sample(200, 3, 0, 0),
+    { action: 'blast', atMs: 250, supportDepth: 0, forcedFlushes: 1 },
+  ]))
+  assert.equal(zeroActionEnd.recoveryMs, null)
+  assert.equal(zeroActionEnd.recoveryBreakdown.supportDrainMs, null)
+  assert.equal(zeroActionEnd.recoveryBreakdown.forcedFlushesPostImpact, 1)
+  assertInvariant(zeroActionEnd, 'zero-depth action at end')
+
+  // Case B: zero-depth action followed by later clean step must drain at the clean step, not the action.
+  const zeroActionMid = analyzeDamageRun(run([impact(100)], [
+    sample(200, 3, 0, 0),
+    { action: 'blast', atMs: 250, supportDepth: 0, forcedFlushes: 0 },
+    sample(320, 0, 0, 0),
+  ]))
+  assert.equal(zeroActionMid.recoveryMs, 220)
+  assert.equal(zeroActionMid.recoveryBreakdown.supportDrainMs, 220)
+  assertInvariant(zeroActionMid, 'zero-depth action before clean step')
+
+  // Case C: debt posted between impactMs (100) and appliedMs (111) is excluded from both recoveryMs and breakdown.
+  const preApplied = analyzeDamageRun(run([impact(100)], [
+    { ...sample(150, 9, 25, 2), postedMs: 105 },
+    sample(200, 0, 0, 0),
+  ]))
+  assert.equal(preApplied.recoveryMs, 100)
+  assert.equal(preApplied.recoveryBreakdown.postImpactNonZeroSamples, 0)
+  assert.equal(preApplied.recoveryBreakdown.supportDrainMs, 0)
+  assert.equal(preApplied.recoveryBreakdown.owedSimDrainMs, 0)
+  assert.equal(preApplied.recoveryBreakdown.dominantChannel, 'none')
+  assertInvariant(preApplied, 'pre-appliedMs debt')
+
+  // Seeded randomized fuzz over 2,000 traces mixing actions, zero-depth actions, pre-appliedMs steps, and both debt channels.
+  let seed = 0x2883c0de
+  const rand = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 0x100000000)
+  for (let trial = 0; trial < 2000; trial++) {
+    const samples = []
+    let t = 95
+    const n = 1 + Math.floor(rand() * 14)
+    for (let i = 0; i < n; i++) {
+      t += 1 + Math.floor(rand() * 25) + (rand() < 0.3 ? 0.1234 : 0)
+      const isAction = rand() < 0.25
+      const depth = rand() < 0.45 ? 0 : 1 + Math.floor(rand() * 5)
+      const flushes = rand() < 0.2 ? 1 : 0
+      if (isAction) {
+        samples.push({ action: 'blast', atMs: t, supportDepth: depth, forcedFlushes: flushes })
+      } else {
+        const owed = rand() < 0.45 ? 0 : Number((rand() * 20).toFixed(3))
+        const postedMs = rand() < 0.25 ? Math.max(90, t - Math.floor(rand() * 20)) : undefined
+        samples.push(postedMs != null ? { atMs: t, postedMs, supportDepth: depth, owedSimMs: owed, forcedFlushes: flushes } : sample(t, depth, owed, flushes))
+      }
+    }
+    const res = analyzeDamageRun(run([impact(100)], samples))
+    assertInvariant(res, `fuzz#${trial}`)
+  }
+})
