@@ -236,6 +236,21 @@ test('the kit sends a module renamed to .ts as .js, and writes the plain file it
   assert.doesNotMatch(readFileSync(join(out, 'kit/src/engine.js'), 'utf8'), /\.ts['"]/)
 })
 
+test('a bundler keeps the looks and fonts the kit imports only for what they register (#2877)', async (t) => {
+  // package.json `sideEffects` names them by extension: with the wrong one esbuild leaves them out and only warns.
+  const { build } = await import('esbuild'), dir = scratch(t)
+  for (const path of ['engine/kit/browser.mjs', 'engine/kit/package.json', 'engine/kit/src', 'engine/blocks', 'engine/probe', 'engine/page']) copy(path, dir)
+  const kit = join(dir, 'engine/kit')
+  const { copyModules } = await import(pathToFileURL(join(kit, 'browser.mjs')).href)
+  copyModules(join(kit, 'browser'))
+  for (const entry of ['src/index.ts', 'browser/kit/src/index.js']) {
+    const { warnings, metafile } = await build({ entryPoints: [join(kit, entry)], absWorkingDir: kit, bundle: true, format: 'esm', write: false, metafile: true, logLevel: 'silent' })
+    assert.deepEqual(warnings.map((w) => w.text), [], entry)
+    const kept = Object.values(metafile.outputs).flatMap(({ inputs }) => Object.keys(inputs)).join('\n')
+    for (const name of ['fonts/sign', 'fonts/sentence', 'fonts/block', 'looks/slim', 'looks/lit']) assert.match(kept, new RegExp(`${name}\\.[jt]s$`, 'm'), `${entry} keeps ${name}`)
+  }
+})
+
 test('the static player strips a module of the kit renamed to .ts (#2877)', (t) => {
   const dir = scratch(t)
   // Copies of what is written to; the rest of engine/ as it is, by link.
