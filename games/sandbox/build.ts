@@ -32,7 +32,7 @@ export async function buildSandbox({ outDir = join(here, 'dist') }: { outDir?: s
     outDir,
     forbiddenPrefixes: ['games/voxels-world', 'kits/open-world'],
     esbuild,
-  } as Parameters<typeof bundleStandaloneGame>[0])
+  })
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
