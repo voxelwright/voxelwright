@@ -21,7 +21,7 @@ import { SHOWROOM_PRESET, showroomLight } from '../../../engine/page/showroom-li
 import { carModels, createCarSummon } from '../../../engine/page/summon.ts'
 import { skies } from '../../../engine/page/weather.ts'
 import { STUDIO_LIGHT_PRESETS, buildPresetState } from '../../../engine/page/workbench-lights.ts'
-import { compileBrandRules, loadRawPlaces } from '../../../engine/sf/places.mjs'
+import { compileBrandRules, loadRawPlaces } from '../../../engine/sf/places.ts'
 import { here } from '../../../engine/test/kit.mjs'
 
 const failures = []

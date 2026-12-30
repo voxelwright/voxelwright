@@ -1,8 +1,8 @@
-// The source gate (engine/sf/source-gate.mjs, #584) on synthetic cars: a symmetric box car with round arches, one
+// The source gate (engine/sf/source-gate.ts, #584) on synthetic cars: a symmetric box car with round arches, one
 // handle per door and four round wheels passes; a doubled handle, a lobed wheel, a small wheel ahead of its arch, a
 // crumpled panel and a dented side each fail the check that owns them. Needs engine/page/core.wasm (`npm --prefix engine run core`).
 import assert from 'node:assert/strict'
-import { judgeSource, measureWheel, fitCircle } from '../sf/source-gate.mjs'
+import { judgeSource, measureWheel, fitCircle } from '../sf/source-gate.ts'
 
 // A 4.6 m car: body from y .3 to 1.3, 1.8 wide; wheels of radius .33 at x .9 and 3.7 under arches of radius .4.
 const CAR = { L: 4.6, y0: 0.3, y1: 1.3, half: 0.9, step: 0.02, wheelR: 0.33, archR: 0.4, axles: [0.9, 3.7] }

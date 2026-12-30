@@ -9,7 +9,7 @@
 //                               [--out <dir>] [--json]
 //   node engine/perf/ab.mjs presets [name...] [--verbose|-v] [--json]
 //
-// A dist is a built SF folder (node engine/sf/build.mjs --fast --out <dir>), judged as it was built. Its core must be a
+// A dist is a built SF folder (node engine/sf/build.ts --fast --out <dir>), judged as it was built. Its core must be a
 // release build (dist-guard.mjs): `run` refuses any other unless `--allow-dev-wasm` is given. Exit of run and judge:
 // 0 SHIP, 1 REJECT, 2 INCONCLUSIVE, 64 bad usage.
 import { spawnSync } from 'node:child_process'
@@ -31,10 +31,10 @@ const USAGE = `usage:
   node engine/perf/ab.mjs presets [name...] [--verbose|-v] [--json]
 presets: ${Object.keys(PRESETS).join(', ')}
 metrics: ${Object.keys(METRICS).join(', ')}
-A --base or --cand is an http(s) URL or a built SF folder: node engine/sf/build.mjs --fast --out <dir>
+A --base or --cand is an http(s) URL or a built SF folder: node engine/sf/build.ts --fast --out <dir>
 A folder's core.wasm must be a release build: ${RELEASE_BUILD}
 --allow-dev-wasm measures another build anyway; its timings are not the game's.`
-const BUILD = 'node engine/sf/build.mjs --fast --out <dir>'
+const BUILD = 'node engine/sf/build.ts --fast --out <dir>'
 
 class UsageError extends Error {}
 

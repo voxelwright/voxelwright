@@ -9,7 +9,7 @@
 //             before the last exit into the city.
 //   exit      from there it takes the Bayshore Boulevard exit; the police must lose it and the delivery must start.
 //
-//   node test/sf-intro-chase.mjs --dist <an sf/build.mjs folder> [--out DIR] [--size 640x360] [--from 4600] [--handover 6125]
+//   node test/sf-intro-chase.mjs --dist <an sf/build.ts folder> [--out DIR] [--size 640x360] [--from 4600] [--handover 6125]
 //                                [--police <model>] [--shots] [--watch N] [--only pack,roadblock,exit] [--hour 16]
 //                                [--plant a,b] [--look M,…]
 //

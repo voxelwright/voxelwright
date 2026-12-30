@@ -145,7 +145,7 @@ export async function resolveSfDist(distDir: string | null | undefined, engineDi
   }
   const found = candidates.find((dir) => existsSync(join(dir, 'sf', 'index.html')))
   if (!found) {
-    throw new Error(`No SF build (sf/index.html) at ${candidates.join(' or ')}. Build one in engine/ with \`node sf/build.mjs\` (for dist-sf) or \`node sf/build.mjs --fast --out /tmp/sf-qa\` and pass distDir.`)
+    throw new Error(`No SF build (sf/index.html) at ${candidates.join(' or ')}. Build one in engine/ with \`node sf/build.ts\` (for dist-sf) or \`node sf/build.ts --fast --out /tmp/sf-qa\` and pass distDir.`)
   }
   return found
 }

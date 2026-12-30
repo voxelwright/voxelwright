@@ -2,7 +2,7 @@
 
 Turns DataSF/lidar open-data priors (`house_priors.py`) and — in `calibrated` mode only — verified non-doubtful
 vision-model observations (`house_observe.py`) plus rectified crop colours (`house_views.py`) into `ARC1`
-`BuildingTrait` packs consumed directly by `engine/sf/build.mjs --traits`.
+`BuildingTrait` packs consumed directly by `engine/sf/build.ts --traits`.
 
 Two strict modes:
 
@@ -477,7 +477,7 @@ def map_sockets(socket_words, ground, floors, building, base_kind, authoritative
 
 
 def building_key_int(building):
-    """Exact u64 key matching `houses::record::key(low, high)` and `place-rules.mjs` `buildingKey`."""
+    """Exact u64 key matching `houses::record::key(low, high)` and `place-rules.ts` `buildingKey`."""
     if "bounds" in building and building["bounds"] is not None:
         packed = hc.pack_key(building["bounds"])
         if "id" in building and building["id"] is not None:
@@ -626,7 +626,7 @@ def bake_building_trait(building, *, priors_model=None, obs_row=None, view_files
     return record, meta
 
 
-# ── Binary ARC1 codec matching `engine/sf/place-rules.mjs` & `engine/core/src/place_rules.rs` ──
+# ── Binary ARC1 codec matching `engine/sf/place-rules.ts` & `engine/core/src/place_rules.rs` ──
 def is_noop_trait(record):
     """True when an ARC1 trait record leaves every axis at inherit/0 and sets no wall/trim/base/sockets overrides."""
     if int(record.get("wall", 0)) != 0:

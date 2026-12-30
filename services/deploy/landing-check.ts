@@ -22,7 +22,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { extname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-/** Emitted assets as the bundles name them (sf/bundle.mjs: `[name]-[hash]` and the hashed stylesheets). */
+/** Emitted assets as the bundles name them (sf/bundle.ts: `[name]-[hash]` and the hashed stylesheets). */
 const ASSET = /["'`(]\.\/([A-Za-z0-9_.-]+-[0-9a-f]{8}\.(?:js|wasm|css))(?![A-Za-z0-9_.-])/g
 /** What page/stored.ts asks for as a copy first, and what must come only as one. */
 const STORED = /^(?:releases|bay)\//
@@ -34,7 +34,7 @@ export interface Answer { status: number; type: string; text(): Promise<string> 
 export interface Host { name: string; get(path: string, read?: boolean): Promise<Answer> }
 /** What one `fetch` gave, or that it failed: status 0, with no body. */
 type Reply = Pick<Response, 'status' | 'headers'> & Partial<Pick<Response, 'text' | 'body'>>
-/** The live view's record, as far as it is asked of here (engine/sf/landing.mjs writes it). */
+/** The live view's record, as far as it is asked of here (engine/sf/landing.ts writes it). */
 interface ViewRecord { script?: string; extras?: string; realm?: { packs?: { landing?: string } } }
 /** The parts of a release's pointer and manifest that name what is asked for. */
 interface Pointer { manifest?: string }

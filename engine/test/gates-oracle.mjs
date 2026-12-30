@@ -5,15 +5,15 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { writePng } from '../sf/detail.mjs'
-import { GATES } from '../sf/gates/index.mjs'
-import { runGate, runGates, scorecardExit, scorecardText, writeScorecard } from '../sf/gates/run.mjs'
-import { clearOracleShots } from '../sf/gates/oracle-shots.mjs'
-import { gate as lampAmber } from '../sf/gates/lamp-amber.mjs'
-import { gate as oracleCrumple } from '../sf/gates/oracle-crumple.mjs'
-import { gate as oracleGrillePaint, MAX_GRILLE_PAINT_PX } from '../sf/gates/oracle-grille-paint.mjs'
-import { MAX_AMBER_SHARE } from '../sf/lamp-look.mjs'
-import { encodeCapture, GRILLE_INTAKE_SUBROLE, LAYER, SMOOTHNESS_DEFAULTS } from '../sf/oracle-diff.mjs'
+import { writePng } from '../sf/detail.ts'
+import { GATES } from '../sf/gates/index.ts'
+import { runGate, runGates, scorecardExit, scorecardText, writeScorecard } from '../sf/gates/run.ts'
+import { clearOracleShots } from '../sf/gates/oracle-shots.ts'
+import { gate as lampAmber } from '../sf/gates/lamp-amber.ts'
+import { gate as oracleCrumple } from '../sf/gates/oracle-crumple.ts'
+import { gate as oracleGrillePaint, MAX_GRILLE_PAINT_PX } from '../sf/gates/oracle-grille-paint.ts'
+import { MAX_AMBER_SHARE } from '../sf/lamp-look.ts'
+import { encodeCapture, GRILLE_INTAKE_SUBROLE, LAYER, SMOOTHNESS_DEFAULTS } from '../sf/oracle-diff.ts'
 
 const ok = (name) => console.log(`  ok   ${name}`)
 const tmp = mkdtempSync(join(tmpdir(), 'gates-oracle-'))
@@ -86,9 +86,9 @@ process.on('exit', () => rmSync(tmp, { recursive: true, force: true }))
   // The real command: an amber headlamp crop fails the blocking lamp-amber gate (exit 1); with no crop it is unmeasured (exit 0).
   const { spawnSync } = await import('node:child_process')
   const { mkdirSync, writeFileSync } = await import('node:fs')
-  const { writePng } = await import('../sf/detail.mjs')
+  const { writePng } = await import('../sf/detail.ts')
   const dir = join(tmp, 'cli'); mkdirSync(join(dir, 'crops'), { recursive: true })
-  const cli = (...a) => spawnSync(process.execPath, [new URL('../sf/gates/run.mjs', import.meta.url).pathname, 'patrol', '--only', 'lamp-amber', '--capture', dir, '--out', join(tmp, 'cli-out'), ...a], { encoding: 'utf8' })
+  const cli = (...a) => spawnSync(process.execPath, [new URL('../sf/gates/run.ts', import.meta.url).pathname, 'patrol', '--only', 'lamp-amber', '--capture', dir, '--out', join(tmp, 'cli-out'), ...a], { encoding: 'utf8' })
   assert.equal(cli().status, 0, `no crop: unmeasured, exit 0 (${cli().stderr})`)
   const amber = new Uint8Array(40 * 40 * 4); for (let i = 0; i < 1600; i++) amber.set(i < 40 ? [240, 150, 20, 255] : [30, 30, 34, 255], i * 4)
   writeFileSync(join(dir, 'crops', 'headlight-l.png'), writePng(40, 40, amber))
@@ -97,7 +97,7 @@ process.on('exit', () => rmSync(tmp, { recursive: true, force: true }))
   ok('blocking: a failing report-only gate exits 0, a failing blocking gate exits 1, --strict counts every fail, unmeasured never fails; the CLI agrees')
 }
 
-// ── Lamp amber (folded in from sf/lamp-look.mjs) ──
+// ── Lamp amber (folded in from sf/lamp-look.ts) ──
 {
   const crop = (amberPx, total = 100 * 100) => {
     const data = new Uint8Array(total * 4)

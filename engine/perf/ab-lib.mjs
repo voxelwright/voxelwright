@@ -82,7 +82,7 @@ export const isUrl = (s) => /^https?:\/\//i.test(s)
 /** The harness's arguments for one capture of `source` (a built dist folder, or a deployed URL). */
 export function captureArgs(p, source, jsonFile) {
   if (p.script === MEMORY) {
-    if (isUrl(source)) throw new Error(`${p.name} reads a built dist folder, not the URL ${source}: build one with node engine/sf/build.mjs --fast --out <dir>`)
+    if (isUrl(source)) throw new Error(`${p.name} reads a built dist folder, not the URL ${source}: build one with node engine/sf/build.ts --fast --out <dir>`)
     return [p.script, ...p.args, '--dist', source, '--json', jsonFile]
   }
   return [p.script, ...p.args, ...(isUrl(source) ? ['--url', source] : ['--built', '--dist', source]), '--json', jsonFile]

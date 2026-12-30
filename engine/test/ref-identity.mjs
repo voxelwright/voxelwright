@@ -1,8 +1,8 @@
-// CPU checks for the reference-identity check (#584, sf/ref-identity.mjs): the metadata half on the titles of the old
+// CPU checks for the reference-identity check (#584, sf/ref-identity.ts): the metadata half on the titles of the old
 // patrol photos (six Ford Mustang GTs for a Chevrolet Camaro: the fault), on the new ones and on a title that names no
 // car; and the image half's verdict on synthetic SigLIP rows. No model, no files. The scorer itself runs when refs change.
 import assert from 'node:assert/strict'
-import { CANDIDATES, consensus, imageVerdict, metadataFaults, namedCars, REAL_CARS, titleVerdict } from '../sf/ref-identity.mjs'
+import { CANDIDATES, consensus, imageVerdict, metadataFaults, namedCars, REAL_CARS, titleVerdict } from '../sf/ref-identity.ts'
 
 const ok = (name) => console.log(`  ok   ${name}`)
 

@@ -40,7 +40,7 @@ import { answerPings } from '../ping.mjs'
 import { plain } from '../player/serve.mjs'
 import { mirrorPage } from './lib/mirror.ts'
 import { arg, chrome, here, loadPlaywright, serve, shotBuffer } from './kit.mjs'
-import { loaderMarkup } from '../sf/loading-page.mjs'
+import { loaderMarkup } from '../sf/loading-page.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -502,7 +502,7 @@ if (!['join', 'game'].includes(only)) {
   }
 }
 
-/** The built game (sf/build.mjs) on a plain host, with `master` for its own as the public site has. */
+/** The built game (sf/build.ts) on a plain host, with `master` for its own as the public site has. */
 async function builtGame(master) {
   const dir = resolve(here, release), index = readFileSync(join(dir, 'sf', 'index.html'), 'utf8').replace(/(<script type="application\/json" id="realm">)([^<]*)/, (_, tag, realm) => { const r = JSON.parse(realm); r.rules.lobbies = { master }; return tag + JSON.stringify(r) })
   const built = await plain(dir, '127.0.0.1', port(10), { extra: (req, res) => { if (new URL(req.url, 'http://x').pathname !== '/sf/') return false; const br = brotliCompressSync(index, { params: { [constants.BROTLI_PARAM_QUALITY]: 5 } }); res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Encoding': 'br', 'Content-Length': br.length }); res.end(br); return true } })

@@ -1,6 +1,6 @@
 // The city's windows as lockers (#450, eggs.ts): in the first view some of the windows hold an egg, as the coin
 // lockers of a station hold what was left in them. Which windows, and what each holds, is sf/lockers.json (placed by
-// sf/lockers.mjs where the landing's eye sees them, on a desk and on a phone held either way); the far model lights
+// sf/lockers.ts where the landing's eye sees them, on a desk and on a phone held either way); the far model lights
 // them (lockers.ts says how each looks), and this file says which is which, answers the pointer and keeps what this
 // visitor has opened.
 //

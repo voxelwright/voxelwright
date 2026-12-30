@@ -142,7 +142,7 @@ const ok = (msg) => console.log(`  ok   ${msg}`)
     assert.equal(detachedWheelsPartMask(1 << c), ((1 << w.tirePartId) | (1 << w.wheelPartId)) >>> 0)
     assert.ok(w.hubPartId >= 32)
   }
-  // Foot-index -> canonical sculpted corner mapping works for BOTH front-first and rear-first (`car()`/`fleet.mjs`) layouts.
+  // Foot-index -> canonical sculpted corner mapping works for BOTH front-first and rear-first (`car()`/`fleet.ts`) layouts.
   const frontFirstFeet = [
     { at: [35, 3, 1] }, { at: [35, 3, 17] },
     { at: [7, 3, 1] }, { at: [7, 3, 17] },

@@ -576,7 +576,7 @@ if (png) {
 }
 
 const given = arg('dist', process.env.ENGINE_SF_DIST ?? 'dist-sf'), dist = isAbsolute(given) ? given : resolve(here, given)
-if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`nothing was read: ${join(dist, 'sf', 'index.html')} is missing (build SF: node sf/build.mjs --fast --out <dir>, and pass --dist <dir>)`); process.exit(1) }
+if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`nothing was read: ${join(dist, 'sf', 'index.html')} is missing (build SF: node sf/build.ts --fast --out <dir>, and pass --dist <dir>)`); process.exit(1) }
 
 const back = await turn()
 let site = null, browser = null

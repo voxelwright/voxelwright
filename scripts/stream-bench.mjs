@@ -6,7 +6,7 @@
 //
 //   node scripts/stream-bench.mjs [--course bay-to-broadway] [--speeds 0,20,40,80] [--mode quality|performance]
 //                                 [--dist DIR] [--out DIR] [--from 0] [--to M] [--dwell 45] [--repeat 1] [--label TEXT]
-//       Serves an SF release build (engine/dist-sf, or --dist: `node engine/sf/build.mjs --fast --out DIR`), opens it in
+//       Serves an SF release build (engine/dist-sf, or --dist: `node engine/sf/build.ts --fast --out DIR`), opens it in
 //       a headed Chrome with both probes on (`?pace=1&stream=1`, after taking a GPU turn, engine/test/kit.mjs), steps
 //       into the realm, and for each speed in metres a second: puts the eye at the start, waits for the world round it,
 //       empties both rings, runs the rail to the course's end (or --to metres), and reads the rings back. Speed 0
@@ -296,7 +296,7 @@ try {
   })
   // Both probes must be in what the build serves: a dist made before the stream probe has no `stream` extension.
   const probes = await page.waitForFunction(() => { const ids = globalThis.engine?.studio?.registry?.list?.().map((x) => x.id) ?? []; return ids.includes('pace') && ids.includes('stream') }, null, { timeout: 60_000 }).then(() => true, () => false)
-  if (!probes) throw new Error(`${dist} serves no stream probe (Studio extensions pace and stream): build it from this checkout (node engine/sf/build.mjs --fast --out DIR)`)
+  if (!probes) throw new Error(`${dist} serves no stream probe (Studio extensions pace and stream): build it from this checkout (node engine/sf/build.ts --fast --out DIR)`)
   // In the realm, as a player is: street life and people are only there.
   await page.waitForFunction(() => document.documentElement?.dataset?.failed === '1' || (globalThis.engine?.seen?.whole > 0 && globalThis.engine.explore), null, { timeout: 300_000 })
   if (await page.evaluate(() => globalThis.engine.explore.state !== 'in')) await page.evaluate(() => globalThis.engine.explore.go())

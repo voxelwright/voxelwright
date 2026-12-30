@@ -1,4 +1,4 @@
-// The San Francisco realm from static files, measured (#450): the folder `node sf/build.mjs` writes, served as a host
+// The San Francisco realm from static files, measured (#450): the folder `node sf/build.ts` writes, served as a host
 // of plain files set up for a release would serve it (player/serve.mjs: Brotli where the browser takes it, a year's
 // keep for what a release holds, the pointer asked every time; no COOP, COEP or CSP), opened in Chrome with WebGPU.
 //
@@ -17,7 +17,7 @@
 //     sent while a blast's answer is on its way;
 //   - whether each stage-1 feature works from plain files, and that no model's helper is reached however one is offered.
 // `--plainly` serves every file as it is, as a host with no Brotli copies would: the page must work the same.
-import { rulesFile } from '../sf/place-rules.mjs'
+import { rulesFile } from '../sf/place-rules.ts'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -34,7 +34,7 @@ const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 
 if (!has('no-build')) {
-  const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--out', dist, ...(has('dist') ? ['--fresh-out'] : []), ...(arg('far', null) ? ['--far', arg('far')] : [])], { cwd: here, encoding: 'utf8' })
+  const built = spawnSync(process.execPath, [join(here, 'sf/build.ts'), '--out', dist, ...(has('dist') ? ['--fresh-out'] : []), ...(arg('far', null) ? ['--far', arg('far')] : [])], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
   console.log(built.stdout.trim())
 }

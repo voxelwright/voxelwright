@@ -236,7 +236,7 @@ export const JUNCTIONS_WAIT_MS = 15_000
 const junctionLoads = new Map<string, Promise<JunctionGraph>>()
 
 /**
- * The junction graph at `url` (the release's `bay/junctions.bin`, sf/build.mjs), fetched and read once: every later
+ * The junction graph at `url` (the release's `bay/junctions.bin`, sf/build.ts), fetched and read once: every later
  * call has the same graph. It rejects, saying why, when the file is missing, cannot be read or takes longer than
  * `waitMs`; a failure is not kept, so the next race asks again. Nothing calls this until a race starts, so free roam
  * never fetches the graph (guide/macro-routing.md).

@@ -1,4 +1,4 @@
-"""The parts of a person -> one GLB on the game's rig, ready for engine/sf/character-dress.mjs (#2498).
+"""The parts of a person -> one GLB on the game's rig, ready for engine/sf/character-dress.ts (#2498).
 
     python assemble.py PERSON.json PARTS_DIR OUT.glb [SLOT=NAME ...]
 

@@ -18,7 +18,7 @@ const BASE = personalHomeOn(process.env, true) ? "/" : normalizeBase(site.base);
 const RELOAD_PORT = PORT + 1; // the dev pages listen here (see generator/pages.ts)
 const WATCH = ["posts", "static", "generator", "lib", "src", "site.config.mjs"];
 
-// The live city behind "/" (#708, deploy/landing.ts), where the engine's build has made it (node engine/sf/build.mjs, or
+// The live city behind "/" (#708, deploy/landing.ts), where the engine's build has made it (node engine/sf/build.ts, or
 // SITE_LANDING=<its landing/ folder>); SITE_LANDING=0 leaves the page its still.
 const LANDING = process.env.SITE_LANDING === "0" ? null : path.resolve(ROOT, process.env.SITE_LANDING ?? "../../engine/dist-sf/landing");
 const landed = BASE === "/" && LANDING && viewIn(LANDING);

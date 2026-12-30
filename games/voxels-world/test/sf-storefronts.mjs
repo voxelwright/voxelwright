@@ -18,8 +18,8 @@ import { isBurst, isPiece, pieceEdges } from '../../../engine/page/joinery-damag
 import { withHouses } from '../../../engine/page/building-inputs.ts'
 import { arg, here } from '../../../engine/test/kit.mjs'
 import { loadLandmarksInto } from '../../../engine/sf/landmarks.mjs'
-import { insideHero, loadHeroExclusions } from '../../../engine/sf/places.mjs'
-import { noShops, placeRulesBin, rulesFile } from '../../../engine/sf/place-rules.mjs'
+import { insideHero, loadHeroExclusions } from '../../../engine/sf/places.ts'
+import { noShops, placeRulesBin, rulesFile } from '../../../engine/sf/place-rules.ts'
 
 const styleC = process.argv.includes('--style-c')
 /** Whether a panel, or the piece of one, is drawn before a place in the wall (joinery-damage.ts). */
@@ -39,7 +39,7 @@ const isPin = release.release === pin
 const rulesPath = join(dist, 'bay', rulesFile(release))
 const hasRules = existsSync(rulesPath)
 const releaseRules = hasRules ? readFileSync(rulesPath) : null
-const releaseNote = isPin ? `release ${pin.slice(0, 12)} (the pin)` : `release ${release.release.slice(0, 12)}, but the pin is ${pin.slice(0, 12)}: rebuild ${dist} (node sf/build.mjs --fast --out <dir>) before trusting a failure`
+const releaseNote = isPin ? `release ${pin.slice(0, 12)} (the pin)` : `release ${release.release.slice(0, 12)}, but the pin is ${pin.slice(0, 12)}: rebuild ${dist} (node sf/build.ts --fast --out <dir>) before trusting a failure`
 console.log(releaseNote)
 // Coordinate wall overrides (Vallejo's upper setback) moved from the core into the streamed WRL1 rules pack (#1524).
 // The pinned release must ship the listed rules pack; older builds before that pack fall back to the repository's rules.

@@ -329,7 +329,7 @@ function clamp(v: number, lo: number, hi: number): number {
 }
 
 function resolveDefaultManifestUrl(): string {
-  // Rewritten by sf/build.mjs when bundled into assets/, and works directly under serve.mjs.
+  // Rewritten by sf/build.ts when bundled into assets/, and works directly under serve.mjs.
   return new URL('./ai/manifest.json', import.meta.url).href
 }
 

@@ -78,7 +78,7 @@ export function detectStaleLinkedDist({
   const reasons = []
   if (res.hasUncommitted) reasons.push('uncommitted edits in engine/sf/ or engine/bay/')
   if (res.hasNewerCommits) reasons.push(`commits in engine/sf/ or engine/bay/ newer than ${new Date(distMtimeMs).toISOString().slice(0, 10)}`)
-  return `Linked engine/dist-sf is stale (${reasons.join(' and ')}). Build your own dist with \`node engine/sf/build.mjs --fast --out <dir>\` and pass \`--dist <dir>\`.`
+  return `Linked engine/dist-sf is stale (${reasons.join(' and ')}). Build your own dist with \`node engine/sf/build.ts --fast --out <dir>\` and pass \`--dist <dir>\`.`
 }
 
 /**

@@ -200,11 +200,11 @@ test('detectStaleLinkedDist checks engine/sf and engine/bay (never engine/page) 
 
     const dirtySfSpawn = (_cmd, args) => ({
       status: 0,
-      stdout: args.includes('status') ? ' M sf/build.mjs\n' : `${oldSec - 60}\n`,
+      stdout: args.includes('status') ? ' M sf/build.ts\n' : `${oldSec - 60}\n`,
     })
     const dirtyWarn = detectStaleLinkedDist({ engineDir, envDist: '', spawn: dirtySfSpawn })
     assert.match(dirtyWarn, /uncommitted edits in engine\/sf\/ or engine\/bay\//)
-    assert.match(dirtyWarn, /node engine\/sf\/build\.mjs --fast --out <dir>/)
+    assert.match(dirtyWarn, /node engine\/sf\/build\.ts --fast --out <dir>/)
     assert.match(dirtyWarn, /--dist <dir>/)
 
     const newerCommitSpawn = (_cmd, args) => ({

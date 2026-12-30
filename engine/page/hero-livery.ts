@@ -86,7 +86,7 @@ export function parseHeroLivery(raw: unknown, url: string): HeroLivery | undefin
 
 /**
  * The lamp signature hero-mesh.ts draws in a car's lenses (#584, `record.heroLamps`, its registry entry's `lamps`,
- * sf/hero-vehicles.mjs `HERO_LAMP_STYLES`). Packed into `parts.y` bits 18-23 so that all zero is the look every hero
+ * sf/hero-vehicles.ts `HERO_LAMP_STYLES`). Packed into `parts.y` bits 18-23 so that all zero is the look every hero
  * drew before cars carried one (blade headlamps, amber brow, amber side lenses, pincer tail lamps): a record baked
  * before `heroLamps` keeps it.
  */

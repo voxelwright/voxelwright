@@ -1,7 +1,7 @@
 // Regression checks for missing-release ergonomics across SF tooling (#1214):
 // - ship-cars.mjs automatically fetches the pinned release when services/deploy/data.json matches it,
 //   and otherwise gives an actionable error pointing at `node services/deploy/data.ts fetch`.
-// - sf/build.mjs and sf/intro/route.mjs also point to `node services/deploy/data.ts fetch` when the
+// - sf/build.ts and sf/intro/route.ts also point to `node services/deploy/data.ts fetch` when the
 //   pinned release is not yet staged under ~/.village.
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -15,9 +15,9 @@ import { deflateSync } from 'node:zlib'
 import {
   addFactoryCar, addSculptedCar, factoryAssets, isPureSculptedOnly, localSculptedAssets, prepareSculptedAssets,
   resolveSculptedPackage, sculptedAssets,
-} from '../sf/factory-car.mjs'
-import { ensureStagedRelease, retire, sidecarsOf } from '../sf/ship-cars.mjs'
-import { inspectSculptedGlbFile, inspectVlodFile } from '../sf/vlod-read.mjs'
+} from '../sf/factory-car.ts'
+import { ensureStagedRelease, retire, sidecarsOf } from '../sf/ship-cars.ts'
+import { inspectSculptedGlbFile, inspectVlodFile } from '../sf/vlod-read.ts'
 import { planPlace } from '../page/offline.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -147,16 +147,16 @@ test('ensureStagedRelease refuses auto-fetch when disabled or pin differs, and t
   assert.equal(fetched, 0)
 })
 
-test('sf/build.mjs and sf/intro/route.mjs tell callers to run node services/deploy/data.ts fetch when the pinned release is missing', () => {
+test('sf/build.ts and sf/intro/route.ts tell callers to run node services/deploy/data.ts fetch when the pinned release is missing', () => {
   const fakeHome = mkdtempSync(join(tmpdir(), 'vw-missing-release-'))
   const outDir = join(fakeHome, 'dist-out')
   try {
     const env = { ...process.env, HOME: fakeHome }
-    const build = spawnSync(process.execPath, [join(repo, 'engine/sf/build.mjs'), '--fast', '--out', outDir], { cwd: repo, env, encoding: 'utf8' })
+    const build = spawnSync(process.execPath, [join(repo, 'engine/sf/build.ts'), '--fast', '--out', outDir], { cwd: repo, env, encoding: 'utf8' })
     assert.notEqual(build.status, 0)
     assert.match(build.stderr, /node services\/deploy\/data\.ts fetch/)
 
-    const route = spawnSync(process.execPath, [join(repo, 'engine/sf/intro/route.mjs'), '--check'], { cwd: repo, env, encoding: 'utf8' })
+    const route = spawnSync(process.execPath, [join(repo, 'engine/sf/intro/route.ts'), '--check'], { cwd: repo, env, encoding: 'utf8' })
     assert.notEqual(route.status, 0)
     assert.match(route.stderr, /node services\/deploy\/data\.ts fetch/)
   } finally {
@@ -386,7 +386,7 @@ test('traffic and coarse GLBs ship together in level order and survive restockin
   assert.deepEqual(readdirSync(lib), ['index.json'])
 })
 
-test('offline planPlace accepts sculpted/ assets alongside all other sf/build.mjs offline folders', () => {
+test('offline planPlace accepts sculpted/ assets alongside all other sf/build.ts offline folders', () => {
   const release = 'a'.repeat(64)
   const manifest = {
     version: 1,

@@ -3,7 +3,7 @@ use super::super::{CRUSH_FROM, DetachedPart, Foot, VehicleImpact};
 use super::*;
 
 /// Deterministic coarse 10 cm bounding box `(lo, hi)` (inclusive-exclusive) for breakaway panel `panel_idx` (`0..6`)
-/// on a chassis of `size` cells facing `front` (`0=+x, 1=-x, 2=+z, 3=-z`). Matches `engine/sf/chassis.mjs` (#584).
+/// on a chassis of `size` cells facing `front` (`0=+x, 1=-x, 2=+z, 3=-z`). Matches `engine/sf/chassis.ts` (#584).
 pub fn panel_local_box(size: [usize; 3], front: u8, panel_idx: usize) -> ([usize; 3], [usize; 3]) {
     let zone = PANEL_ZONES[panel_idx.min(5)];
     let span = |n: usize, f0: f32, f1: f32| -> (usize, usize) {

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Grows the far model as the city's run finishes squares (#450): bakes every square whose archive is new or changed
-# (bake.py skips the rest), then packs again only the tiles those squares touch (pack.mjs). Safe to run as often as
+# (bake.py skips the rest), then packs again only the tiles those squares touch (pack.ts). Safe to run as often as
 # wanted, by hand or after each square; `--watch 300` runs it every five minutes until stopped.
 #
 #   sh engine/sf/far/grow.sh [--watch seconds]

@@ -123,9 +123,9 @@ let server = null
 let targetUrl = ''
 
 if (useSf) {
-  const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--fast', '--out', distDir], { cwd: here, encoding: 'utf8' })
+  const built = spawnSync(process.execPath, [join(here, 'sf/build.ts'), '--fast', '--out', distDir], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) {
-    console.warn(`  sf/build.mjs --fast unavailable (${built.stderr.slice(0, 200)}), falling back to /city`)
+    console.warn(`  sf/build.ts --fast unavailable (${built.stderr.slice(0, 200)}), falling back to /city`)
     useSf = false
   }
 }

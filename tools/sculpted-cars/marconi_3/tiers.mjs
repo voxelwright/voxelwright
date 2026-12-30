@@ -3,7 +3,7 @@
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { parseGlb, writeGlb } from '../../../engine/sf/source-fair.mjs'
+import { parseGlb, writeGlb } from '../../../engine/sf/source-fair.ts'
 
 const [input, output, ...levels] = process.argv.slice(2)
 if (!input || !output || resolve(input) === resolve(output)) throw new Error('pass original tier folder and a new output folder')

@@ -26,12 +26,12 @@ const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 
 if (!has('no-build')) {
-  const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs')], { cwd: here, encoding: 'utf8' })
+  const built = spawnSync(process.execPath, [join(here, 'sf/build.ts')], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
 }
 mkdirSync(shots, { recursive: true })
 const LIST = JSON.parse(readFileSync(join(here, 'dist-sf/sf/eggs/lockers.json'), 'utf8'))
-if (LIST.length < 2) { console.error('sf/lockers.json has no lockers: node sf/lockers.mjs'); process.exit(1) }
+if (LIST.length < 2) { console.error('sf/lockers.json has no lockers: node sf/lockers.ts'); process.exit(1) }
 // Locked for the check: one on small public builds (< 6 lockers), two on full overlay builds (6+ lockers).
 const LOCKS = LIST.length < 6 ? { 1: 'payphone' } : { 2: 'payphone', 3: 'jukebox' }
 const served = LIST.map((l, i) => (LOCKS[i] ? { ...l, find: LOCKS[i], hint: 'by a ringing payphone' } : l))

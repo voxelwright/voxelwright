@@ -83,7 +83,7 @@ def stage():
             ],
             check=True,
         )
-        subprocess.run(["node", sf / "cars.mjs", tmp / "cars"], check=True)
+        subprocess.run(["node", sf / "cars.ts", tmp / "cars"], check=True)
         sys.path.insert(0, str(sf))
         from release import generate
 

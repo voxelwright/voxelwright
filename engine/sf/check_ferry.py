@@ -1,4 +1,4 @@
-"""Check the default 14:00 Ferry Building PNGs from landmark-shots.mjs.
+"""Check the default 14:00 Ferry Building PNGs from landmark-shots.ts.
 
     python engine/sf/check_ferry.py /path/to/landmark-shots
 """

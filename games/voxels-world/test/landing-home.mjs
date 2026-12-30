@@ -17,8 +17,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { faceDetail, lensFor, WIDEST } from '../../../engine/page/landing-view.ts'
 import { place } from '../../../engine/runtime/utm.ts'
-import { bundlePage } from '../../../engine/sf/bundle.mjs'
-import { landmarkShown } from '../../../engine/sf/landing.mjs'
+import { bundlePage } from '../../../engine/sf/bundle.ts'
+import { landmarkShown } from '../../../engine/sf/landing.ts'
 import { here } from '../../../engine/test/kit.mjs'
 
 const site = join(here, '../services/site')

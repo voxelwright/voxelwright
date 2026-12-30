@@ -37,7 +37,7 @@ import {
 } from './serve/protocol.ts'
 import { createWorldHost } from './serve/world-host.ts'
 import { apartFrom, bindRelease, releaseOf } from './serve/world-file.ts'
-import { loaderMarkup } from './sf/loading-page.mjs'
+import { loaderMarkup } from './sf/loading-page.ts'
 
 const root = dirname(fileURLToPath(import.meta.url))
 const recordedSound = process.argv.includes('--recorded-sound')
@@ -105,14 +105,14 @@ let activeBuild
 /** The release every world here stands on, read once (ground.mjs), or null: the generated town. */
 const ground = arg('release', '') ? await groundOf(arg('release', ''), { cache: arg('release-cache', undefined), arrive: arrival(arg('arrive', '')), core: () => (activeBuild = coreOnDisk()).core }).catch((e) => { console.error(e.message); process.exit(1) }) : null
 if (ground && !ground.squares && !ground.remote) {
-  const k = await import('./sf/kerbs.mjs')
+  const k = await import('./sf/kerbs.ts')
   const releaseDir = join(dirname(fileURLToPath(ground.pointer)), 'releases', ground.release)
   const graphs = process.env.VILLAGE_BAY_GRAPHS ?? k.cityGraphs(releaseDir, join(homedir(), '.village', 'engine', 'bay', 'sf-450-city', 'packs', 'graph'))
   if (!ground.bridges) {
-    try { const b = await import('./sf/bridges.mjs'); ground.bridges = b.bridgesBin() } catch (e) { console.error(`no surveyed bridges: ${e.message}: highways keep the bare-earth DEM`) }
+    try { const b = await import('./sf/bridges.ts'); ground.bridges = b.bridgesBin() } catch (e) { console.error(`no surveyed bridges: ${e.message}: highways keep the bare-earth DEM`) }
   }
   try {
-    const m = await import('./sf/marks.mjs')
+    const m = await import('./sf/marks.ts')
     let made = m.marksIn(graphs)
     try { made = m.underDecks(made, await m.coreDecks({ wasm: readFileSync(join(root, 'page', 'core.wasm')), bridges: ground.bridges ?? new Uint8Array(0), heroes: JSON.parse(readFileSync(join(root, 'sf', 'heroes.json'), 'utf8')) })) } catch (e) { console.error(`road marks with no decks over them: ${e.message}: streets under a bridge paint its deck`) }
     ground.marks = m.marksBytes(made); ground.squares = m.squaresBytes(made)

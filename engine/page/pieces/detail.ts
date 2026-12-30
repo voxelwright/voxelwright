@@ -1,7 +1,7 @@
 import { getTextureCompressor } from '../tex-compress.ts'
 
 /**
- * A detail atlas's picture from its PNG as a kept car's library has it (base64, sf/detail.mjs): as it is stored, not
+ * A detail atlas's picture from its PNG as a kept car's library has it (base64, sf/detail.ts): as it is stored, not
  * made ready for a screen, and premultiplied, as `Pieces.detail` takes it.
  */
 export async function detailImage(png: string): Promise<ImageBitmap> {

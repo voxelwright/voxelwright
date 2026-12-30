@@ -144,7 +144,7 @@ function drawTextZ(g: VoxelGrid, text: string, x0: number, x1: number, yTop: num
   }
 }
 
-// ── RLE Packing (exact match with sf/cars.mjs & page/runs.ts) ──
+// ── RLE Packing (exact match with sf/cars.ts & page/runs.ts) ──
 // ── 2. Spinning 360° Roof LiDAR Dome (cached per service: brand-accent normal vs bright amber stuck beacon) ──
 const domeCache = new Map<string, { normal: Born; stuck: Born }>()
 

@@ -76,7 +76,7 @@ Words that mean something made before are made again from the shelf at once, wit
 | --- | --- | --- |
 | The asker's own | `~/.village/engine/library/` | The helper and `make.mjs`, after each wish of words alone |
 | What comes with the engine | [engine/make/kept](https://github.com/voxelwright/voxelwright/tree/main/engine/make/kept): nine things (a car, two swords, a pistol, a chair, a tree, a market stall, a house front, a street lamp) | By hand, each made once by the best model. Read, never written. |
-| A static realm's | A `shelf` folder beside the page, built by `engine/sf/build.mjs` from `engine/make/kept` | The build |
+| A static realm's | A `shelf` folder beside the page, built by `engine/sf/build.ts` from `engine/make/kept` | The build |
 
 One rule, `meant` in `engine/make/meant.ts`, says what typed words mean of what is kept. The ghost uses it as words are typed (`engine/page/kept.ts`, through the helper's `POST /kept`), and Enter uses it too, so what a ghost shows is what Enter makes. A wish to change a thing ("paint it red", `asksAChange`) is never answered from the shelf. A picture or a link is never a key and never kept. Shift with Enter (or `--fresh`) asks the model anew.
 

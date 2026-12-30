@@ -841,7 +841,7 @@ class WireParityTests(unittest.TestCase):
         data = bh.encode_hse1_bytes([row])
         self.assertEqual(data, legacy + b"HSX2" + bytes([1, 0, 0, 0]) + bytes(15) + b"\1")
         self.assertTrue(bh.decode_hse1_bytes(data)[0]["singleHome"])
-        script = "import {encodeHouses} from './engine/sf/houses.mjs'; process.stdout.write(encodeHouses(JSON.parse(process.argv[1])))"
+        script = "import {encodeHouses} from './engine/sf/houses.ts'; process.stdout.write(encodeHouses(JSON.parse(process.argv[1])))"
         self.assertEqual(subprocess.check_output(["node", "--input-type=module", "-e", script, json.dumps([row])], cwd=REPO), data)
         for invalid in [1, "true", None]:
             with self.assertRaises(ValueError):
@@ -861,7 +861,7 @@ class WireParityTests(unittest.TestCase):
         legacy = bh.encode_hse1_bytes([house])
         self.assertEqual(legacy[-2:], b"\0\0")
         script = """
-          import { encodeHouses } from './engine/sf/houses.mjs'
+          import { encodeHouses } from './engine/sf/houses.ts'
           const rows = JSON.parse(process.argv[1])
           process.stdout.write(JSON.stringify(rows.map(r => {
             try { return encodeHouses([r]).toString('hex') }
@@ -1010,9 +1010,9 @@ class WireParityTests(unittest.TestCase):
             json_path.write_text(json.dumps(records))
             hse_path.write_bytes(py_bytes)
 
-            # Verify Node `houses.mjs` matches Python byte-for-byte from BOTH `.json` and pre-encoded `.hse1`.
+            # Verify Node `houses.ts` matches Python byte-for-byte from BOTH `.json` and pre-encoded `.hse1`.
             script = (
-                "import { encodeHouses, readHouses, STYLES, TRADES } from './engine/sf/houses.mjs';"
+                "import { encodeHouses, readHouses, STYLES, TRADES } from './engine/sf/houses.ts';"
                 f"const fromJson = encodeHouses(readHouses({json.dumps(str(json_path))}));"
                 f"const fromBin = encodeHouses(readHouses({json.dumps(str(hse_path))}));"
                 "if (!fromJson.equals(fromBin)) throw new Error('json vs bin mismatch');"
@@ -1022,15 +1022,15 @@ class WireParityTests(unittest.TestCase):
             res = subprocess.run(["node", "--input-type=module", "-e", script], cwd=REPO, check=True, capture_output=True, text=True)
             self.assertEqual(bytes.fromhex(res.stdout), py_bytes)
 
-            # Also verify CLI `node engine/sf/houses.mjs write <out> <in>` works on both JSON and binary inputs.
-            subprocess.run(["node", "engine/sf/houses.mjs", "write", str(cli_out), str(json_path)], cwd=REPO, check=True)
+            # Also verify CLI `node engine/sf/houses.ts write <out> <in>` works on both JSON and binary inputs.
+            subprocess.run(["node", "engine/sf/houses.ts", "write", str(cli_out), str(json_path)], cwd=REPO, check=True)
             self.assertEqual(cli_out.read_bytes(), py_bytes)
-            subprocess.run(["node", "engine/sf/houses.mjs", "write", str(cli_out), str(hse_path)], cwd=REPO, check=True)
+            subprocess.run(["node", "engine/sf/houses.ts", "write", str(cli_out), str(hse_path)], cwd=REPO, check=True)
             self.assertEqual(cli_out.read_bytes(), py_bytes)
 
-            # Verify houses.mjs rejects invalid wallCi > 247, floors > 10, unknown style/trade, and missing front.
+            # Verify houses.ts rejects invalid wallCi > 247, floors > 10, unknown style/trade, and missing front.
             bad_script = (
-                "import { encodeHouses } from './engine/sf/houses.mjs';"
+                "import { encodeHouses } from './engine/sf/houses.ts';"
                 f"const base = {json.dumps(records[1])};"
                 "const bads = ["
                 "  { ...base, style: 'Gothic' },"
@@ -1070,7 +1070,7 @@ class WireParityTests(unittest.TestCase):
         o_t = make_outline_row(tri_verts)
         self.assertIsNone(bh.fit_lot_wings(make_building_from_outline(100, o_t), o_t)[0])
 
-        # 3. HSX1 trailing section + secondary wing (streets=[]) matches Node `houses.mjs` byte-for-byte.
+        # 3. HSX1 trailing section + secondary wing (streets=[]) matches Node `houses.ts` byte-for-byte.
         records = [
             {
                 "id": "primary_wing",
@@ -1168,7 +1168,7 @@ class WireParityTests(unittest.TestCase):
             jp = Path(folder) / "wings.json"
             jp.write_text(json.dumps(records))
             script = (
-                "import { encodeHouses, readHouses } from './engine/sf/houses.mjs';"
+                "import { encodeHouses, readHouses } from './engine/sf/houses.ts';"
                 f"process.stdout.write(encodeHouses(readHouses({json.dumps(str(jp))})).toString('hex'));"
             )
             res = subprocess.run(["node", "--input-type=module", "-e", script], cwd=REPO, check=True, capture_output=True, text=True)
@@ -1324,7 +1324,7 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
         self.assertEqual(hp.estimate_floors(b_mix55), 3)
 
     def test_step3_side_ground_balconies_roofs_entries_tripartite_and_wire_parity(self):
-        # Verify Step 3 blind no-photo rules fire cleanly across SF building archetypes AND match Node houses.mjs byte-for-byte.
+        # Verify Step 3 blind no-photo rules fire cleanly across SF building archetypes AND match Node houses.ts byte-for-byte.
         with tempfile.TemporaryDirectory() as folder:
             # 1. Corner 1925 Mediterranean stucco apartment lobby -> sideGround="windows" + arched_portal/tripartite/tile_eave or shaped_parapet.
             v_med = make_rect_verts(518400, 668800, 140, 160, street_sides=("front", "left"), eave_abs=610)
@@ -1378,14 +1378,14 @@ class Step2CarriedTraitsAndBlindRulesTests(unittest.TestCase):
             self.assertEqual(by_id[b_ind["id"]].get("sideGround"), "plain")
             self.assertEqual(by_id[b_gar["id"]].get("entryStyle"), "recessed_alcove")
 
-            # Verify exact Python <-> Node houses.mjs byte-for-byte HSX2 parity across all 6 Step 3 records.
+            # Verify exact Python <-> Node houses.ts byte-for-byte HSX2 parity across all 6 Step 3 records.
             js_path = Path(folder) / "s3.json"
             js_path.write_text(json.dumps(recs))
             node_out = subprocess.check_output(
                 [
                     "node",
                     "-e",
-                    f"import {{ readFileSync }} from 'node:fs'; import {{ encodeHouses }} from './engine/sf/houses.mjs'; "
+                    f"import {{ readFileSync }} from 'node:fs'; import {{ encodeHouses }} from './engine/sf/houses.ts'; "
                     f"const b = encodeHouses(JSON.parse(readFileSync({json.dumps(str(js_path))}, 'utf8'))); "
                     f"process.stdout.write(b);",
                 ],

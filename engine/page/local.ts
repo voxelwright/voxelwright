@@ -1,5 +1,5 @@
 // A realm this page runs alone (#450): no page server, no world's process. Its record is in the page itself, a
-// `<script type="application/json" id="realm">` that the static folder's build writes (sf/build.mjs, from
+// `<script type="application/json" id="realm">` that the static folder's build writes (sf/build.ts, from
 // sf/realm.json), so that a host of plain files serves it and nothing is asked for before the page knows where it is.
 // A realm the server keeps (realms.ts, link.ts) says the same things of itself: a name, where one arrives, how it
 // looks. A local realm adds which world it is (`world`) and what its visitors may do (`rules`).
@@ -40,12 +40,12 @@ export interface Local extends Realm {
   rules: Rules
   /** Where people who join a server stand when its host names no place (#526, arrival.ts): a column (cells) and a facing (radians). */
   meet?: { at: [number, number]; yaw: number }
-  /** Living things from a kept library, set down where the realm begins: each an address beside the page (sf/kept.mjs writes them). */
+  /** Living things from a kept library, set down where the realm begins: each an address beside the page (sf/kept.ts writes them). */
   kept?: { file: string; at: [number, number, number]; yaw?: number; /** Set down at the kerb of a street near `at`, not at it (main.ts `kerbside`). */ kerb?: boolean }[]
   /** Where the world's tiles come from: a release pointer beside the page (sf/release.md), read once a page load. */
   release?: string
-  /** Build-inlined release pointer (sf/build.mjs), eliminating the cold-boot current.json RTT before manifest fetch. */
-  pinned?: { version: number; release: string; manifest: string; rulesSha256?: string; buildings?: 1; /** A trial (sf/build.mjs `--houses`, `--traits`): its rules hold other houses than the release's, on purpose. Nothing with it ships. */ trial?: 1 }
+  /** Build-inlined release pointer (sf/build.ts), eliminating the cold-boot current.json RTT before manifest fetch. */
+  pinned?: { version: number; release: string; manifest: string; rulesSha256?: string; buildings?: 1; /** A trial (sf/build.ts `--houses`, `--traits`): its rules hold other houses than the release's, on purpose. Nothing with it ships. */ trial?: 1 }
   /** The eye's angle from top to bottom, degrees, where the address does not say. */
   fov?: number
   /**
@@ -68,17 +68,17 @@ export interface Local extends Realm {
   /** The SHA-256 of the core this page's build came with, by which it knows whether a downloaded city can be played on it (offline.ts `openInstalledCity`). */
   core?: string
   /** Street life (street.ts): where its graphs of each square (`life/index.json`) and its kept vehicles (`cars/index.json`) are, beside the page. Its people take the place of the town's residents.
-   * `junctions` names the city's junction graph among the bay's files (bay.ts `bayFile`; sf/build.mjs writes it), which a race asks for. */
+   * `junctions` names the city's junction graph among the bay's files (bay.ts `bayFile`; sf/build.ts writes it), which a race asks for. */
   street?: { life: string; cars: string; junctions?: string }
   /** The release includes a complete packed San Francisco resident roster. */
   residentSkins?: boolean
   /** The packed character the player wears by default (#1059), when the release ships it: `sf-resident-roster.ts` `SF_PLAYER_SKIN`. */
   playerAvatar?: string
-  /** Embedded Bay metadata (sf/build.mjs): landmarks and road-mark square table, avoiding extra Worker requests on load. */
-  bay?: { heroes?: unknown[]; marksSquares?: string; /** Landmarks' far tiles that ship with the page (far-own.ts). */ far?: unknown[]; /** The landing alone (sf/landing.mjs), whose files are cut to what it shows of a rebuilt city: the digest of each, in place of the release's. */ cut?: Record<string, string>; /** The landing's as well: the few of the release's generated buildings its view can show, which its own rules end in. */ houses?: { bytes: number; sha256: string } }
-  /** Release packs (sf/build.mjs, pack.ts): bundled small files under the release's packs/ folder. */
+  /** Embedded Bay metadata (sf/build.ts): landmarks and road-mark square table, avoiding extra Worker requests on load. */
+  bay?: { heroes?: unknown[]; marksSquares?: string; /** Landmarks' far tiles that ship with the page (far-own.ts). */ far?: unknown[]; /** The landing alone (sf/landing.ts), whose files are cut to what it shows of a rebuilt city: the digest of each, in place of the release's. */ cut?: Record<string, string>; /** The landing's as well: the few of the release's generated buildings its view can show, which its own rules end in. */ houses?: { bytes: number; sha256: string } }
+  /** Release packs (sf/build.ts, pack.ts): bundled small files under the release's packs/ folder. */
   packs?: PackConfig
-  /** Shipped 5-tier sculpted VLOD1 vehicle packages under `sculpted/` (sf/build.mjs --sculpted-dir, #2161). */
+  /** Shipped 5-tier sculpted VLOD1 vehicle packages under `sculpted/` (sf/build.ts --sculpted-dir, #2161). */
   sculpted?: readonly {
     readonly id: string
     readonly format: 'vlod1'
@@ -88,7 +88,7 @@ export interface Local extends Realm {
     readonly understructure?: { readonly url: string; readonly sha256: string; readonly bytes: number }
     readonly fit?: number
   }[]
-  /** Git commit SHA of this realm build (sf/build.mjs), for tying telemetry & feedback to a deployed commit. */
+  /** Git commit SHA of this realm build (sf/build.ts), for tying telemetry & feedback to a deployed commit. */
   commit?: string
 }
 

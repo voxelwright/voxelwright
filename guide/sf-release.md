@@ -7,7 +7,7 @@ A release is San Francisco as a folder of static files that any HTTPS host can s
 
 [The city pipeline](/city-pipeline) describes how the files are built. [Worlds as cells](/cells) describes how the core turns a tile into cells.
 
-San Francisco's Place #1 manifest lives at `games/voxels-world/places/sf/place.json` (`PlaceManifest` schema v1, anchored at local `[0, 0, 0]`). It declares the geo origin, timezone, `/weather` observation adapter, `drivingSide: "right"`, `speedUnit: "mph"`, `activityProfile`, spawns, intro config, and place-agnostic capability extensions (`arrival`, `atmosphere`, `routes`), alongside pointers to streamed voxel tiles, far faces, road graph, and sidecar packs (`/bay/landmarks.bin`, `/bay/tunnels.bin`, `/bay/rules.bin`, `/bay/kerbs.bin`, `/bay/bridges.bin`). `engine/sf/build.mjs` validates and copies `place.json` into the built realm, inlines `<script type="application/json" id="place-manifest">` into `index.html`, and `engine/serve.mjs` serves `/places/<slug>/place.json`.
+San Francisco's Place #1 manifest lives at `games/voxels-world/places/sf/place.json` (`PlaceManifest` schema v1, anchored at local `[0, 0, 0]`). It declares the geo origin, timezone, `/weather` observation adapter, `drivingSide: "right"`, `speedUnit: "mph"`, `activityProfile`, spawns, intro config, and place-agnostic capability extensions (`arrival`, `atmosphere`, `routes`), alongside pointers to streamed voxel tiles, far faces, road graph, and sidecar packs (`/bay/landmarks.bin`, `/bay/tunnels.bin`, `/bay/rules.bin`, `/bay/kerbs.bin`, `/bay/bridges.bin`). `engine/sf/build.ts` validates and copies `place.json` into the built realm, inlines `<script type="application/json" id="place-manifest">` into `index.html`, and `engine/serve.mjs` serves `/places/<slug>/place.json`.
 
 ## The shape of a release
 
@@ -48,12 +48,12 @@ There are two pointers:
 
 | Pointer | Who moves it | What reads it |
 | --- | --- | --- |
-| `<out>/current.json` in a staging folder | `release.py --panel`, after the visual panel passes (also carries `panelSha256`) | `release.py`, `build.mjs --staged` |
-| [engine/sf/pilot/current.json](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/pilot/current.json), committed | A person, in a commit | `engine/sf/build.mjs`, `services/deploy/data.ts` |
+| `<out>/current.json` in a staging folder | `release.py --panel`, after the visual panel passes (also carries `panelSha256`) | `release.py`, `build.ts --staged` |
+| [engine/sf/pilot/current.json](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/pilot/current.json), committed | A person, in a commit | `engine/sf/build.ts`, `services/deploy/data.ts` |
 
 The committed pin is what ships. Beside it, `engine/sf/pilot/releases/<sha256>/manifest.json` keeps the active manifest and manifests referenced by tests or config. Tiles are never committed to git.
 
-`engine/sf/build.mjs` and `services/deploy/data.ts pack` read the pinned release from `~/.village/engine/bay/450-city-paint/sf/releases/<sha256>/`, so a release must be staged or restored there via `node services/deploy/data.ts fetch` before building or shipping. Non-`--fast` `build.mjs` runs default to bundling the slim `--no-default-features` browser core Wasm without overwriting a local full-feature build (pass `--full-core` to opt out, or `--browser-core` to enable it with `--fast`). If `engine/page/sound/ai/manifest.json` exists, `build.mjs` copies `engine/page/sound/ai/` into the build and rewrites the manifest URL.
+`engine/sf/build.ts` and `services/deploy/data.ts pack` read the pinned release from `~/.village/engine/bay/450-city-paint/sf/releases/<sha256>/`, so a release must be staged or restored there via `node services/deploy/data.ts fetch` before building or shipping. Non-`--fast` `build.ts` runs default to bundling the slim `--no-default-features` browser core Wasm without overwriting a local full-feature build (pass `--full-core` to opt out, or `--browser-core` to enable it with `--fast`). If `engine/page/sound/ai/manifest.json` exists, `build.ts` copies `engine/page/sound/ai/` into the build and rewrites the manifest URL.
 
 ## The manifest
 
@@ -88,7 +88,7 @@ Both core and page select a level with `least_step` in [bay/mod.rs](https://gith
 
 ### The far model
 
-`far` is the listing written by [pack.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/far/pack.mjs) and read by [far.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/far.ts) as `Listing`:
+`far` is the listing written by [pack.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/far/pack.ts) and read by [far.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/far.ts) as `Listing`:
 
 | Field | Meaning |
 | --- | --- |
@@ -112,7 +112,7 @@ Both core and page select a level with `least_step` in [bay/mod.rs](https://gith
 
 `released` in [bay/manifest.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/bay/manifest.ts) validates a release in four steps:
 
-1. Use the build-inlined `pinned` pointer in `#realm` when present (`engine/sf/build.mjs` embeds `{ version, release, manifest }` and the 12-hex `commit` wired into telemetry as `city-4@<commit>` alongside `<head>` preloads for Wasm and `manifest.json`), and revalidate `current.json` in the background so the service worker prunes old caches. Otherwise fetch the pointer with `cache: 'no-cache'` and reject non-v1 or malformed hashes.
+1. Use the build-inlined `pinned` pointer in `#realm` when present (`engine/sf/build.ts` embeds `{ version, release, manifest }` and the 12-hex `commit` wired into telemetry as `city-4@<commit>` alongside `<head>` preloads for Wasm and `manifest.json`), and revalidate `current.json` in the background so the service worker prunes old caches. Otherwise fetch the pointer with `cache: 'no-cache'` and reject non-v1 or malformed hashes.
 2. Fetch the manifest once, check its SHA-256 against `release`, verify `version === 1` and `frame === "10n4250"`, and hand its parsed `far` listing (`Source.farListing`) to [far.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/far.ts) so it is never parsed twice.
 3. Request only what the manifest lists. A key in `sea` or absent from a level is open water and costs no request.
 4. For every listed tile, verify exact byte length and SHA-256 (in secure contexts; non-HTTPS/localhost checks length only with `Source.checked = false`). Retry on failure, then raise a load error — a missing listed tile is never treated as water.
@@ -180,9 +180,9 @@ The building `style` word packs cells per storey (bits 0–7), cells per bay (8�
 **Plaster & Chrome facades, repairs, and place rules:**
 - Under the **Plaster & Chrome** contract, ordinary walls use quiet, truthful SF tones without artificial chroma boosting. Shop displays and canopies step along sloped streets in level sections keyed to each section's ground height and surveyed eaves; fitted walk-in entrances always take precedence over decorative displays, reserving door approaches and glazing widths.
 - On fine-tile load, the core repairs edge lidar dropouts, smooths isolated roof spikes, reconstructs missing street eaves inward (0.6 m / 1.2 m) without smearing `> 2.0 m` vertical setbacks, and leaves cleared lots open (`>= 80%` of `>= 16` interior 0.5 m samples within 50 cm of ground with no roof `>= 2.2 m`, keeping row indices intact with eave `-32768`).
-- The streamed `WRL1` place rules pack (`engine/sf/place-rules.mjs`, content-hashed at `bay/rules-<sha256>.bin`) loads before any tile and applies reviewed facade colour/material overrides, cross-seam Mission Bay cleared-lot decisions (bound to covering tile SHA-256 digests), buildings stripped of unevidenced shop fronts (`engine/bay/shop_evidence.py` → `engine/sf/no-shops.bin`), and optional trailing `HSE1` / `ARC1` sections parsed in an order-independent trailer loop. When `engine/sf/build.mjs` receives `--traits <json-or-bin>` (baked offline by `engine/bay/bake_traits.py` in `priors-only` or `calibrated` mode), it appends sorted 20-byte `ARC1` compositional building-trait records (emitting zero bytes when omitted so default builds stay unchanged), applied on both raw `BAY1` and cooked `BAYC` v3 tile ingest.
+- The streamed `WRL1` place rules pack (`engine/sf/place-rules.ts`, content-hashed at `bay/rules-<sha256>.bin`) loads before any tile and applies reviewed facade colour/material overrides, cross-seam Mission Bay cleared-lot decisions (bound to covering tile SHA-256 digests), buildings stripped of unevidenced shop fronts (`engine/bay/shop_evidence.py` → `engine/sf/no-shops.bin`), and optional trailing `HSE1` / `ARC1` sections parsed in an order-independent trailer loop. When `engine/sf/build.ts` receives `--traits <json-or-bin>` (baked offline by `engine/bay/bake_traits.py` in `priors-only` or `calibrated` mode), it appends sorted 20-byte `ARC1` compositional building-trait records (emitting zero bytes when omitted so default builds stay unchanged), applied on both raw `BAY1` and cooked `BAYC` v3 tile ingest.
 - Compare the generated sectors with individual cell queries on stepped roofs and ground-floor plinths. Run `cargo test --locked --manifest-path engine/core/Cargo.toml --lib -- a_setback_has_the_same_windows deep_wall_columns_keep`. This covers three levels of detail and a partial column rebuild after an edit.
-- Verify walk-in entrances, storefront trims, and landmark exclusion with `npm --prefix engine run sf -- --only sf-storefronts --dist dist-sf`, and Mission Bay seam lots with `npm run check -- --only sf-mission-bay` (or `node engine/sf/check-mission-bay.mjs --dist DIR`).
+- Verify walk-in entrances, storefront trims, and landmark exclusion with `npm --prefix engine run sf -- --only sf-storefronts --dist dist-sf`, and Mission Bay seam lots with `npm run check -- --only sf-mission-bay` (or `node engine/sf/check-mission-bay.ts --dist DIR`).
 
 **Optional trailers (after `trunks`, strictly ordered; unknown trailing bytes are rejected):**
 
@@ -199,7 +199,7 @@ The showroom check drives the gold car at the middle pane five times, each in a 
 
 ### Things placed at a height of their own
 
-The build asks whether everything placed by hand at a height of its own still stands (`engine/sf/placed-things.mjs`): the billboards made of cells, the things a player can use and the helicopter pads.
+The build asks whether everything placed by hand at a height of its own still stands (`engine/sf/placed-things.ts`): the billboards made of cells, the things a player can use and the helicopter pads.
 The place lists them in `games/voxels-world/places/sf/placed-things.mjs`. Add to it whatever else is put in the city at a fixed height. Whoever starts the build names that file with `--placed-things`: it is code that runs, so a release cannot name one.
 Each thing has to stand on something, and no building may fill a quarter of its room. The deploy passes the flag; pass it when you build a new release, before you pin it.
 Move what it names: a thing's height is in `engine/page/eggs-things.ts`, a pad's in `flight/pads.ts`, and `ad-boards/place.mjs --settle` places the billboards again.
@@ -255,8 +255,8 @@ Every ordinary building of the city is generated (#2580, #2844). The release hol
 - **The buildings stay an object of their own.** `bay/rules-<sha256>.bin` holds only the place's rules, some 70 KB that change with the engine. The page, the server (`engine/ground.mjs`) and the build each put the two together (`withHouses` in `engine/page/building-inputs.ts`), and a core takes them in one call, before the first tile. So a new build of the engine, a rollback or a visit to a shared world finds the 12.6 MB in the browser's store, and only a new city downloads them again.
 - **Everyone checks them against the manifest.** That covers the page, an installed copy, a guest whose rules come from a world's host, the server and the deploy (`services/deploy/buildings.ts`). The manifest is named by its own digest, so none of them can end up with old buildings near and new ones far off. The page gives a slow download as long as it keeps coming, asks up to three times, and stops with an error if it still has no whole copy.
 - **Every core holds all of them**, 36 MB of its memory with their index: the page's, the mover's, the paged picture's, the cook's and each sector worker's. That is why a phone keeps few of the buildings built (`houses/store.rs`). A worker lets go of the bytes once its core has them (`releaseWorkerPacks` in `engine/page/bay/packs.ts`), and a core that takes that one's place asks the page for them again.
-- **The landing has a cut.** Its rules file ends in the buildings that its one view can show (`rulesSeen` in `engine/sf/landing.mjs`). Its page record says which bytes those are and which city they were cut from (`of`).
-- **A trial is marked.** `build.mjs --houses` and `--traits`, and the live tools, put other buildings in on purpose, all of them in the rules file. Their pointer says `trial`, the page then skips the check, and nothing with that mark can be deployed.
+- **The landing has a cut.** Its rules file ends in the buildings that its one view can show (`rulesSeen` in `engine/sf/landing.ts`). Its page record says which bytes those are and which city they were cut from (`of`).
+- **A trial is marked.** `build.ts --houses` and `--traits`, and the live tools, put other buildings in on purpose, all of them in the rules file. Their pointer says `trial`, the page then skips the check, and nothing with that mark can be deployed.
 - **The coarse tiles are made from them too**, and say so (bit 1 of the [flags](#bay1-a-tile)). Up to 1.6 m a cell a building stands from its own rules, and the samples it covers are taken off as a tile loads. In bigger cells those samples are the building.
 - **Where a landmark and a building meet, the landmark answers**, in whatever order the two were loaded.
 - **The survey stays.** `survey` names the release the city was baked from. Its level-0 tiles are in the new release unchanged, and the next bake [starts from it again](/city-pipeline#generating-every-building-of-the-city).
@@ -265,10 +265,10 @@ Saved edits belong to the release as before: a new city keeps them at the same c
 
 ### Whole buildings
 
-Whole buildings are generated inside and out from a single rule plan (rooms, stairs, shopfront, sides, roof) so what the street shows is what a player walks or crashes into. A `HSE1` section appended to `bay/rules-<sha256>.bin` lists whole-building records (112 bytes each; layout in `engine/core/src/houses/record.rs`, written by `engine/sf/houses.mjs`, tested with `node engine/sf/build.mjs --houses <records>` or `cargo run --release --example house` in `engine/core/`).
+Whole buildings are generated inside and out from a single rule plan (rooms, stairs, shopfront, sides, roof) so what the street shows is what a player walks or crashes into. A `HSE1` section appended to `bay/rules-<sha256>.bin` lists whole-building records (112 bytes each; layout in `engine/core/src/houses/record.rs`, written by `engine/sf/houses.ts`, tested with `node engine/sf/build.ts --houses <records>` or `cargo run --release --example house` in `engine/core/`).
 
 - The core builds each house on rules load (~1 ms, 100–260 KB), keeping rooms open in the two finest cell levels and solid at coarser levels.
-- In a private residential trial, append `--measured-gables` to `node engine/sf/select-homes.mjs <built city> <census.json> <records.json> <summary.json> <new folder> [core.wasm]`. The run needs a core built with offline tools. It keeps the same properties and directory checks. It uses only single-unit modern homes with a garage, one upper flat and one street front. The midpoint tile must have one matching outline and a centered front gable supported by the scan at the front, middle and both ends. A missing or disputed fit leaves the existing roof choice in place. A bad tile digest stops the run.
+- In a private residential trial, append `--measured-gables` to `node engine/sf/select-homes.ts <built city> <census.json> <records.json> <summary.json> <new folder> [core.wasm]`. The run needs a core built with offline tools. It keeps the same properties and directory checks. It uses only single-unit modern homes with a garage, one upper flat and one street front. The midpoint tile must have one matching outline and a centered front gable supported by the scan at the front, middle and both ends. A missing or disputed fit leaves the existing roof choice in place. A bad tile digest stops the run.
 - For these roofs `HSE1.eave2dm` gives the surveyed eave above the foundation. `HSX2` byte 0 is `GablePeak` (1) and byte 14 is `gableRiseDm`, 10–30 decimetres above that eave. The single-home bit of byte 15 stays zero on a measured gable. A zero rise retains the old roof rules. Earlier clients reject a nonzero rise. Do not mix a new trial file with an older core. Rust keeps the usual garage height where it fits and allows at least 2.4 m of clear structural height under the slab. It can adjust the eave by one 20 cm increment while keeping the ridge at its packed height. The stair ends in the dwelling. The light court stays open through the hollow roof and through the solid roof used at coarser resolutions. Both JSON and binary house packs with a measured rise must load in the core before the build accepts them. An incompatible explicit request also fails before a live rules change.
 - Append `--single-homes` to the same command to try one private household over a garage or stoop. This option can run with `--measured-gables` on different houses. Start with a fresh bake and census. A single building on an unambiguous parcel needs positive agreement from both unit sources. The selector keeps all existing exclusions. It requests the layout only on a single wing with one upper floor. The supported Edwardian and stucco plans need a straight central stair, enough room on both sides and daylight in the bedrooms. The selector reports the number fitted in `inputs.singleHomes.fitted`. A missing count or unsuitable plan keeps the previous layout.
 - In JSON, `singleHome: true` requests this layout. In `HSX2`, the lowest bit of byte 15 is 1 for one household or 0 for the original plan. Older readers reject 1. The loader checks geometry and wing ownership with the incoming tuning before publishing any explicit plan. A malformed request leaves the active city and its fittings intact. The wire carries a layout request only. Keep the census and selection report with the trial so the source evidence can be verified.
@@ -282,7 +282,7 @@ Whole buildings are generated inside and out from a single rule plan (rooms, sta
 - Blasts, bullets, and vehicles carve cells like the rest of the city; orphaned thin trim (`> 2` cells from solid support) drops automatically on sector edit (`Scratch::drop_thin`).
 - Awnings and shop signs emit `Fitting` records rendered as meshes by default (`?fittings=0` disables for A/B), collapsing when half their backing rail breaks. Evening room lights match city window warmth (`engine/page/landmark-lamps.ts`).
 
-Buildings that are more than a plain lot add an `HSV1` section after `HSX2` (`engine/core/src/houses/form.rs`). Each entry names its house and gives the true outline with its courts, the ground at every corner, how high a neighbour stands against each wall, which walls are on a street, and up to 24 upright masses with their tops. Storey heights, bay width, glass, frame and accent colours are optional, and 0 leaves them to the style. The loader checks every form with its house before it accepts the pack. `engine/sf/houses.mjs` passes a pack with forms on unread, because only the core reads them.
+Buildings that are more than a plain lot add an `HSV1` section after `HSX2` (`engine/core/src/houses/form.rs`). Each entry names its house and gives the true outline with its courts, the ground at every corner, how high a neighbour stands against each wall, which walls are on a street, and up to 24 upright masses with their tops. Storey heights, bay width, glass, frame and accent colours are optional, and 0 leaves them to the style. The loader checks every form with its house before it accepts the pack. `engine/sf/houses.ts` passes a pack with forms on unread, because only the core reads them.
 
 In `HSX2`, the upper four bits of byte 4 mark the sides of a lot that look on a yard, which get windows although no street is there. Byte 15 holds the single-home request in its lowest bit and how light the roof is seen from above in the other seven.
 
@@ -304,11 +304,11 @@ On an exposed side street, the corner room and the staff room get separate windo
 
 A caller can supply one anonymous three-shop order in a complete `WRL1` blob to `world_rules_load` or live `engine.reloadRules(bytes)`. Use Rust `houses::record::encode_shop_uses` with the original 112-byte house record, its extras and three uses in increasing order along the original front. The optional 136-byte `HSU1` section contains the magic, one count byte (`3`), three category bytes (`1` salon, `2` boutique), then the exact `HSE1` and `HSX2` record bodies without their headers. The ordinary baker does not infer or add an order.
 
-For both `engine/sf/build.mjs` and `engine/sf/live-dev.mjs`, pass one binary `--houses shops.hse1` containing `HSE1`, its matching `HSX2` and exactly one final `HSU1`. Build the core with `npm --prefix engine run core`. Assemble and check the file offline before replacing the watched copy atomically.
+For both `engine/sf/build.ts` and `engine/sf/live-dev.ts`, pass one binary `--houses shops.hse1` containing `HSE1`, its matching `HSX2` and exactly one final `HSU1`. Build the core with `npm --prefix engine run core`. Assemble and check the file offline before replacing the watched copy atomically.
 
 ```sh
 cat lots.hse1 order.hsu1 > candidate.hse1 &&
-node engine/sf/houses.mjs write shops.hse1.tmp candidate.hse1 && mv shops.hse1.tmp shops.hse1
+node engine/sf/houses.ts write shops.hse1.tmp candidate.hse1 && mv shops.hse1.tmp shops.hse1
 ```
 
 The reader asks the Rust rules loader to accept the order at default proportions. The live server uses the checkout's own core. Cold startup fails on malformed or missing inputs. Bake any requested `--houses` and `--traits` files before starting the watcher. A rejected watched update or manual `POST /__vw-live/reload-rules` leaves the last accepted bytes available without announcing a reload. This includes replacing an ordered file with ordinary houses at the same path. To remove the order deliberately, restart with a plain house file. For manual testing, `POST /__vw-live/set-files` can switch to a different file. Only the original command-line paths are watched, so use `reload-rules` for further edits to the new file.
@@ -323,7 +323,7 @@ Private level-0 tiles can append an `SFF1` trailer after `SFST`/`SFPT` (copied b
 
 ## FAR1: far faces
 
-A `.far` file holds one band of one far tile or one first-view landing tile. [pack.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/far/pack.mjs) and [landing.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/far/landing.mjs) write it; `readFar` in [far-fetch.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/far-fetch.ts) decodes it inside the `far-unpack.ts` worker for [far.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/far.ts).
+A `.far` file holds one band of one far tile or one first-view landing tile. [pack.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/far/pack.ts) and [landing.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/far/landing.ts) write it; `readFar` in [far-fetch.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/far-fetch.ts) decodes it inside the `far-unpack.ts` worker for [far.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/far.ts).
 
 | Offset | Type | Meaning |
 | --- | --- | --- |
@@ -348,28 +348,28 @@ Each section specifies its frame (`pos`, `cell`, `c0`, `c2`), `start`, `count`, 
 
 ## Beside the release
 
-`engine/sf/build.mjs` writes runtime assets alongside the page into `<out>` (`engine/dist-sf` by default), outside the release hash:
+`engine/sf/build.ts` writes runtime assets alongside the page into `<out>` (`engine/dist-sf` by default), outside the release hash:
 
-- **Bundles & packs:** Content-hashed modules, workers, AudioWorklet, Voxelmorphism kit, the compiled Wasm core, and `engine/page/brotli.wasm` (`engine/page/brotli-worker.ts`) under `<out>/assets/` (`--no-bundle` disables bundling); `VXPK` packs (`landing.pack`, `far0-*`, `horizon-*`, `far1-*`, `bay0-*`, `cars.pack`, `life-meta.pack`, `life-*`, `names-*`) under `<out>/sf/releases/<pin>/packs/` (`--no-packs` disables); `heroes.json` and `marks-squares.bin` inlined into `#realm`. Bundles replace `Math.hypot` with a non-boxing helper (`engine/sf/lengths.mjs`, excluding AudioWorklet).
-- **Wasm & tile cooking (`engine/page/bay.ts`):** The main thread compiles the Wasm core once (`WebAssembly.compileStreaming`) and shares the `WebAssembly.Module` across sector, mover, tile-cook (`engine/page/bay-cook.ts`), and fine-core workers. Each `BAY1` tile cooks once off-thread into a flat `BAYC` pack (stripping wires and folding `SFPT` paint; `L2` omits `lows`/`highs`) for `< 0.6 ms` ingestion via `bay_load()`. Under `crossOriginIsolated`, immutable packs share zero-copy via `SharedArrayBuffer`; non-isolated phones serialize worker handoffs, cap raw fetches/cooks to 2 L0-first, and detach static buffers once idle. Non-core workers (`far-unpack.ts`, `sign-words.ts`) must be listed as `engine/sf/bundle.mjs` entries or the build fails.
-- **Survey-derived graphs & Frame-1 shaders:** Complete cities (`transportVersion: 1` or `ground: 1`, 155 squares) take kerbs and marks from release graphs (check viaducts with `node engine/sf/check-highway-grades.mjs --dist <build>`, add `--require-footbridge` for layer-1 footbridges). Startup awaits only Frame-1 pipelines (`march-vis`, `march-shade`, `march-sun-compute`, `glow` core, `far` depth/opaque/seed) and warms secondary passes asynchronously after first picture.
+- **Bundles & packs:** Content-hashed modules, workers, AudioWorklet, Voxelmorphism kit, the compiled Wasm core, and `engine/page/brotli.wasm` (`engine/page/brotli-worker.ts`) under `<out>/assets/` (`--no-bundle` disables bundling); `VXPK` packs (`landing.pack`, `far0-*`, `horizon-*`, `far1-*`, `bay0-*`, `cars.pack`, `life-meta.pack`, `life-*`, `names-*`) under `<out>/sf/releases/<pin>/packs/` (`--no-packs` disables); `heroes.json` and `marks-squares.bin` inlined into `#realm`. Bundles replace `Math.hypot` with a non-boxing helper (`engine/sf/lengths.ts`, excluding AudioWorklet).
+- **Wasm & tile cooking (`engine/page/bay.ts`):** The main thread compiles the Wasm core once (`WebAssembly.compileStreaming`) and shares the `WebAssembly.Module` across sector, mover, tile-cook (`engine/page/bay-cook.ts`), and fine-core workers. Each `BAY1` tile cooks once off-thread into a flat `BAYC` pack (stripping wires and folding `SFPT` paint; `L2` omits `lows`/`highs`) for `< 0.6 ms` ingestion via `bay_load()`. Under `crossOriginIsolated`, immutable packs share zero-copy via `SharedArrayBuffer`; non-isolated phones serialize worker handoffs, cap raw fetches/cooks to 2 L0-first, and detach static buffers once idle. Non-core workers (`far-unpack.ts`, `sign-words.ts`) must be listed as `engine/sf/bundle.ts` entries or the build fails.
+- **Survey-derived graphs & Frame-1 shaders:** Complete cities (`transportVersion: 1` or `ground: 1`, 155 squares) take kerbs and marks from release graphs (check viaducts with `node engine/sf/check-highway-grades.ts --dist <build>`, add `--require-footbridge` for layer-1 footbridges). Startup awaits only Frame-1 pipelines (`march-vis`, `march-shade`, `march-sun-compute`, `glow` core, `far` depth/opaque/seed) and warms secondary passes asynchronously after first picture.
 
 | File | Format | Read by |
 | --- | --- | --- |
-| `<out>/page/valet/*.json` | Drivable vehicle specs from the pinned sculpted fleet plus `scooter` (excludes `onlyPolice`). Generated by `engine/sf/valet-fleet.mjs` (`--portraits`, `--strict`) and `engine/sf/ship-cars.mjs`. | Valet on-demand vehicle spawning |
-| `<out>/page/valet/*.webp` | 600 × 273 three-quarter podium portraits per model and colour swatch (`node engine/sf/valet-podium.mjs`, verified by `node engine/test/valet-portraits.mjs` against `engine/test/fixtures/valet-roles/`). `build.mjs` fails if any portrait or role fixture is missing. | BayOS Valet app (transit keeps authored liveries) |
+| `<out>/page/valet/*.json` | Drivable vehicle specs from the pinned sculpted fleet plus `scooter` (excludes `onlyPolice`). Generated by `engine/sf/valet-fleet.ts` (`--portraits`, `--strict`) and `engine/sf/ship-cars.ts`. | Valet on-demand vehicle spawning |
+| `<out>/page/valet/*.webp` | 600 × 273 three-quarter podium portraits per model and colour swatch (`node engine/sf/valet-podium.ts`, verified by `node engine/test/valet-portraits.mjs` against `engine/test/fixtures/valet-roles/`). `build.ts` fails if any portrait or role fixture is missing. | BayOS Valet app (transit keeps authored liveries) |
 | `<out>/bay/marks.bin` | `MARK` (`0x4b52414d`) squares and style-encoded road/crossing/rail/wear segments | `bay/mod.rs` and `engine/page/marks.ts` |
 | `<out>/bay/marks-squares.bin` | Same header with no segments | Every core before building sectors |
 | `<out>/bay/junctions.bin` | `VJG1` junction graph folded from street graphs (`engine/bay/junction_graph.py`) | `junction-graph.ts` / `junction-maker.ts` ([macro routing](/macro-routing)) |
-| `<out>/bay/kerbs.bin` | `KERB` (`0x4252454b`) oriented quarter-cell polylines. Optional sections in order are crossing ends and driveways (`CW01`), gutter elevations at tile seams (`SG01`) and sidewalk widths (`SW01`). Rebuild with the current terrain and core when the grade estimator changes. | `engine/sf/kerbs.mjs` → `bay_kerbs` |
-| `<out>/bay/bridges.bin` | `BRDG` (`0x47445242`) elevated highway viaducts, ramps, barriers, and piers (`engine/sf/bridges.mjs` from `bridges-survey.json.br`) | `bay/mod.rs` / `bridges.rs` (`bay_bridges`, `bay_bridge_y`) |
-| `<out>/bay/wires.bin` | `SFWR` (`0x52574653`) pole-to-pole catenary wire spans exported from `SFST` (`engine/sf/wires.mjs`) | `engine/page/catenary-wires.ts` / `engine/page/bay.ts` |
-| `<out>/bay/map.bin` | `MAP1` (`0x3150414d`) v1/v2 street map (`engine/sf/map.mjs`) | `parseMap` in `engine/page/nav-data.ts` (minimap & GPS) |
-| `<out>/bay/places.json` | Brotli-served street-snapped storefronts (`sf/brands.json`) and plazas (`sf/plazas.json`) written by `engine/sf/places.mjs` | `games/voxels-world/src/neighborhood.ts` |
+| `<out>/bay/kerbs.bin` | `KERB` (`0x4252454b`) oriented quarter-cell polylines. Optional sections in order are crossing ends and driveways (`CW01`), gutter elevations at tile seams (`SG01`) and sidewalk widths (`SW01`). Rebuild with the current terrain and core when the grade estimator changes. | `engine/sf/kerbs.ts` → `bay_kerbs` |
+| `<out>/bay/bridges.bin` | `BRDG` (`0x47445242`) elevated highway viaducts, ramps, barriers, and piers (`engine/sf/bridges.ts` from `bridges-survey.json.br`) | `bay/mod.rs` / `bridges.rs` (`bay_bridges`, `bay_bridge_y`) |
+| `<out>/bay/wires.bin` | `SFWR` (`0x52574653`) pole-to-pole catenary wire spans exported from `SFST` (`engine/sf/wires.ts`) | `engine/page/catenary-wires.ts` / `engine/page/bay.ts` |
+| `<out>/bay/map.bin` | `MAP1` (`0x3150414d`) v1/v2 street map (`engine/sf/map.ts`) | `parseMap` in `engine/page/nav-data.ts` (minimap & GPS) |
+| `<out>/bay/places.json` | Brotli-served street-snapped storefronts (`sf/brands.json`) and plazas (`sf/plazas.json`) written by `engine/sf/places.ts` | `games/voxels-world/src/neighborhood.ts` |
 | `<out>/bay/heroes.json` | Landmark placements paired with `/bay/landmarks.bin` (`LNDB` baked by `engine/sf/landmark-baker/src/heroes.rs`, loaded by `engine/core/src/landmarks.rs`) | Landmark & facade rendering |
-| `<out>/bay/far-<sort>-<hash>.far` | `FAR1` bespoke far tile for landmarks with `far: "own"` (`engine/sf/far/own.mjs`, listed in `realm.bay.far`) | `engine/page/far-own.ts` (yields to voxel cells past 8 edits) |
-| `<out>/sf/sculpted/<id>_base.vlod`, `<id>_hi.glb` | 5-tier sculpted vehicle packages (`VLOD1` L1–L4 base + glTF 2.0 L0 hero + optional `<id>_understructure.glb`, `engine/sf/vlod-read.mjs`, `engine/sf/factory-car.mjs`) | `engine/sf/build.mjs` (`LOCAL.sculpted`, 25 MiB static cap); served Brotli-only via `services/deploy/assemble.ts` and `services/deploy/worker.ts` |
-| `<out>/sf/wheels/<id>.bin` | `WHL1` 3-LOD reusable wheel packs (`engine/sf/wheel-pack.mjs`, `engine/page/wheel-pack.ts`) | `engine/sf/build.mjs` (`realm.wheels`) |
+| `<out>/bay/far-<sort>-<hash>.far` | `FAR1` bespoke far tile for landmarks with `far: "own"` (`engine/sf/far/own.ts`, listed in `realm.bay.far`) | `engine/page/far-own.ts` (yields to voxel cells past 8 edits) |
+| `<out>/sf/sculpted/<id>_base.vlod`, `<id>_hi.glb` | 5-tier sculpted vehicle packages (`VLOD1` L1–L4 base + glTF 2.0 L0 hero + optional `<id>_understructure.glb`, `engine/sf/vlod-read.ts`, `engine/sf/factory-car.ts`) | `engine/sf/build.ts` (`LOCAL.sculpted`, 25 MiB static cap); served Brotli-only via `services/deploy/assemble.ts` and `services/deploy/worker.ts` |
+| `<out>/sf/wheels/<id>.bin` | `WHL1` 3-LOD reusable wheel packs (`engine/sf/wheel-pack.ts`, `engine/page/wheel-pack.ts`) | `engine/sf/build.ts` (`realm.wheels`) |
 
 ### Checking a replacement car
 
@@ -391,7 +391,7 @@ Never edit a staged release. Always stage a new release, which receives a new SH
 - A release's name is the SHA-256 of its manifest, and every object is verified against its record when staged.
 - `release.py --restock` refuses to overwrite an existing digest and never edits the pinned release or `current.json`.
 - `release.py --panel` advances a staging pointer only with a receipt matching candidate, predecessor, tested Wasm, and panel spec, with no score below the previous pin or `engine/bay/panel-floors.json`.
-- `engine/sf/build.mjs` builds only the release pinned in `engine/sf/pilot/current.json` by default and fails if it is missing from staging.
+- `engine/sf/build.ts` builds only the release pinned in `engine/sf/pilot/current.json` by default and fails if it is missing from staging.
 - `services/deploy/data.ts pack` refuses a staged manifest whose SHA-256 does not match the pin.
 - `services/deploy/data.ts fetch` verifies the pin, index digest, and every restored file's length and SHA-256 (pass `--force` to redownload or pass a local `data.tar`).
 </Warning>
@@ -407,15 +407,15 @@ Machines without `~/.village` (CI and fresh clones running `./world`) fetch the 
 Run `release.py ROOT OUT` on a finished `full_run.py` output, or `release.py --restock` to replace only street life, vehicles, far tiles, the landing cut (`--landing`) or the generated buildings (`--houses`). See the [operator procedure](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/release.md).
 </Step>
 <Step title="Check geometry and spots">
-For testing an external car record without touching staging, pass `--fast --extra-car <record.json>` to `engine/sf/build.mjs` and open with `?streetModel=<id>`.
+For testing an external car record without touching staging, pass `--fast --extra-car <record.json>` to `engine/sf/build.ts` and open with `?streetModel=<id>`.
 
-For new tiles, build the candidate (`node engine/sf/build.mjs --from ROOT --fast --out DIR`) and run:
-- `node engine/sf/check-carriageway.mjs --dist DIR` (`--strict-lanes` fails on pavement over OSM through lanes)
-- `node engine/sf/check-steps.mjs --dist DIR` (verifies stair continuity, e.g. Greenwich St)
-- `node engine/sf/check-streets.mjs --dist DIR` (kerbs, asphalt, slopes, markings; `--only e` checks risers and diagonal kerbs)
-- `node engine/sf/check-street-mounds.mjs --dist DIR` (`--strict` fails on `>= 30 cm` road/pavement lumps)
-- `node engine/sf/roof-profile-check.mjs --dist DIR --check` (flat facets, parapets, crane booms/pillars; add `--far --check` for distant faces or `--roofs` alone)
-- `node engine/sf/check-spots.mjs --dist DIR` (sinkholes, disconnected foliage, `> 2.0 m` setback curtains, sloped awnings, missing sidewalks)
+For new tiles, build the candidate (`node engine/sf/build.ts --from ROOT --fast --out DIR`) and run:
+- `node engine/sf/check-carriageway.ts --dist DIR` (`--strict-lanes` fails on pavement over OSM through lanes)
+- `node engine/sf/check-steps.ts --dist DIR` (verifies stair continuity, e.g. Greenwich St)
+- `node engine/sf/check-streets.ts --dist DIR` (kerbs, asphalt, slopes, markings; `--only e` checks risers and diagonal kerbs)
+- `node engine/sf/check-street-mounds.ts --dist DIR` (`--strict` fails on `>= 30 cm` road/pavement lumps)
+- `node engine/sf/roof-profile-check.ts --dist DIR --check` (flat facets, parapets, crane booms/pillars; add `--far --check` for distant faces or `--roofs` alone)
+- `node engine/sf/check-spots.ts --dist DIR` (sinkholes, disconnected foliage, `> 2.0 m` setback curtains, sloped awnings, missing sidewalks)
 - `node games/voxels-world/places/sf/ad-boards/place.mjs --dist DIR --check` (every AI billboard stands cleanly; `--settle` re-grounds shifted boards)
 </Step>
 <Step title="Promote">
@@ -425,7 +425,7 @@ For new tiles, score the 16 panel places at street level and 100 m, then rerun w
 Ensure the release exists under `~/.village/engine/bay/450-city-paint/sf/releases/<digest>/`. Copy its manifest to `engine/sf/pilot/releases/<digest>/manifest.json` and update `engine/sf/pilot/current.json`.
 </Step>
 <Step title="Build and bundle">
-Run `node engine/sf/build.mjs` (fills the quality-11 Brotli cache), then `node services/deploy/data.ts pack`.
+Run `node engine/sf/build.ts` (fills the quality-11 Brotli cache), then `node services/deploy/data.ts pack`.
 </Step>
 <Step title="Commit">
 Commit the pin, its manifest copy, and `services/deploy/data.json` together.
@@ -453,6 +453,6 @@ Check with `npm --prefix engine run check -- --only building-inputs,snapshot-bui
 
 ## What breaks if a format changes
 
-- **Manifest field:** Update `release.py`, `released` in `bay/manifest.ts`, and counts in `build.mjs`. Existing releases keep their bytes, so the pin moves.
-- **BAY1 field or array:** Update `read` in `bay/mod.rs`, writers (`bake.py`, `earth.py`, `tiles.py`), and parsers (`appearance.py`, `body_length` in `full_run.py`, trailer code in `street_furniture.py`, `paint_tile.py`, `compact_store.py`, and `sf/map.mjs`), then restage all tiles.
-- **FAR1 face words:** Update writers (`landing/ina/matte.py`, `sf/far/bake.py`, `sf/far/heroes.mjs`), readers (`pack.mjs`, `landing.mjs`, `strike.mjs`, vertex shader in `far.ts`), and bump `PACKED` in `pack.mjs` so every far tile repacks.
+- **Manifest field:** Update `release.py`, `released` in `bay/manifest.ts`, and counts in `build.ts`. Existing releases keep their bytes, so the pin moves.
+- **BAY1 field or array:** Update `read` in `bay/mod.rs`, writers (`bake.py`, `earth.py`, `tiles.py`), and parsers (`appearance.py`, `body_length` in `full_run.py`, trailer code in `street_furniture.py`, `paint_tile.py`, `compact_store.py`, and `sf/map.ts`), then restage all tiles.
+- **FAR1 face words:** Update writers (`landing/ina/matte.py`, `sf/far/bake.py`, `sf/far/heroes.ts`), readers (`pack.ts`, `landing.ts`, `strike.ts`, vertex shader in `far.ts`), and bump `PACKED` in `pack.ts` so every far tile repacks.

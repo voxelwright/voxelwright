@@ -22,7 +22,7 @@ import { createToldScratch, readInto } from '../../../engine/page/told.ts'
 import { save } from '../../../engine/page/save.ts'
 import { joinNames, onUnlock, readNames, unlock, unlocked, UNLOCKS_KEY } from '../../../engine/page/unlocks.ts'
 import { GOLDEN_RPG, offered } from '../../../engine/page/weapon-roster.ts'
-import { adPictures, webpSize } from '../../../engine/sf/ad-pictures.mjs'
+import { adPictures, webpSize } from '../../../engine/sf/ad-pictures.ts'
 import { makeBayPack } from '../../../engine/test/bay-pack.mjs'
 
 const coreBytes = await readFile(new URL('../../../engine/page/core.wasm', import.meta.url))

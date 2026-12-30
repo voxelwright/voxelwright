@@ -48,7 +48,7 @@ import { parseArgs } from 'node:util'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const engine = join(root, 'engine')
 const { analysePace, CPU_BUCKETS, GPU_BUCKETS, EVENT_NAMES, PACE_SCHEMA, PACE_REPORT_SCHEMA, percentile } = await import(join(engine, 'page', 'pace-probe.ts'))
-const { encodePng, canvas, rect, text } = await import(join(engine, 'sf', 'corridor-shots.mjs'))
+const { encodePng, canvas, rect, text } = await import(join(engine, 'sf', 'corridor-shots.ts'))
 const { installRacePilot, courseDistanceM } = await import(join(root, 'scripts', 'race-pilot.mjs'))
 
 const { values: opt, positionals } = parseArgs({

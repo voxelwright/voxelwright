@@ -2,7 +2,7 @@
 // (page/intro/chase-route.ts), looked at and driven in the San Francisco realm from static files, in Chrome with WebGPU.
 // The owner fixed the route, so what is wrong on it is fixed in the city: this lists what is wrong.
 //
-//   node test/sf-intro-route.mjs --dist <an sf/build.mjs folder> [--out DIR] [--survey] [--drive] [--shots [--shots-every 2]]
+//   node test/sf-intro-route.mjs --dist <an sf/build.ts folder> [--out DIR] [--survey] [--drive] [--shots [--shots-every 2]]
 //                                [--kmh 160] [--from 0] [--to <metres>] [--lane-offset 0] [--hold] [--scale 0.5] [--size 1280x720] [--settle-ms 20000] [--traffic] [--guard]
 //
 // Two passes, both by default:
@@ -64,7 +64,7 @@ export const IMPACT_DROP = 6, IMPACT_WINDOW_S = 0.25
 export const AIR_M = 0.6, AIR_BASE_M = 4
 /** FELL: this far (m) under the surveyed road. STALL: under STALL_MS (m/s) for STALL_S after having been at speed. */
 export const FELL_M = 3, STALL_MS = 5, STALL_S = 1.5
-/** The drive's car is the page's own with the fleet's coupe's motor (sf/fleet.mjs `coupe`: top 590 cells a second, 212 km/h), so that 160 km/h is under its top. The Richter K3 is an SUV there (top 420, 151 km/h; 187 on boost). */
+/** The drive's car is the page's own with the fleet's coupe's motor (sf/fleet.ts `coupe`: top 590 cells a second, 212 km/h), so that 160 km/h is under its top. The Richter K3 is an SUV there (top 420, 151 km/h; 187 on boost). */
 export const DRIVE_MOTOR = { power: 142, top: 590, grip: 1.24, steer: 0.62 }
 /** Where a car that stopped, fell or left the road is set down again (m on). */
 export const RESPAWN_AHEAD_M = 40
@@ -272,7 +272,7 @@ export function driveFaults(log, events = []) {
  * and how many fault stretches begin within its STATION_M (red where there are any): `sheet-<n>.png`. Returns the files.
  */
 export async function contactSheets(dir, found = []) {
-  const { COLOURS, blit, canvas, decodePng, encodePng, shrink, text } = await import('../../../engine/sf/corridor-shots.mjs')
+  const { COLOURS, blit, canvas, decodePng, encodePng, shrink, text } = await import('../../../engine/sf/corridor-shots.ts')
   const files = readdirSync(dir).filter((f) => /^station-\d+\.png$/.test(f)).sort(), W = 480, H = 270, COLS = 4, ROWS = 3, PAD = 6, LABEL = 18
   const out = []
   for (let page = 0; page * COLS * ROWS < files.length; page++) {
@@ -299,7 +299,7 @@ if (isMain) {
   const kmh = Number(arg('kmh', '160')), scale = arg('scale', '0.5'), route = routeOf(), shotsEvery = Math.max(1, Number(arg('shots-every', '1'))), settleMs = Number(arg('settle-ms', '20000'))
   const [width, height] = arg('size', '1280x720').split('x').map(Number)
   const from = Number(arg('from', '0')), to = Math.min(route.metres, Number(arg('to', String(route.metres)))), laneOffset = Number(arg('lane-offset', '0')), hold = process.argv.includes('--hold')
-  if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`missing ${join(dist, 'sf', 'index.html')}: build SF (node sf/build.mjs --fast --out <dir>) and pass --dist`); process.exit(1) }
+  if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`missing ${join(dist, 'sf', 'index.html')}: build SF (node sf/build.ts --fast --out <dir>) and pass --dist`); process.exit(1) }
   mkdirSync(out, { recursive: true })
   const { launchChrome, turn, realmShot } = await import('../../../engine/test/kit.mjs')
   const { plain } = await import('../../../engine/player/serve.mjs')
@@ -460,7 +460,7 @@ if (isMain) {
         const lane = (p) => { const most = Math.max(0, ((p.lanes - 1) * LANE) / 2), o = Math.max(-most, Math.min(most, OFFSET)); return o ? { ...p, x: p.x - p.dz * o, z: p.z + p.dx * o } : p }
         const setDown = async (s, why) => {
           const p = lane(spot(Math.min(to, s))), heading = Math.atan2(p.dz, p.dx)
-          // (The page's own car tops out at 72 km/h: it is given the fleet's coupe's motor, sf/fleet.mjs, which reaches 212.)
+          // (The page's own car tops out at 72 km/h: it is given the fleet's coupe's motor, sf/fleet.ts, which reaches 212.)
           if (!car || !car.alive) { const making = e.fineCar([Math.round(p.x * 10), roadTop(p), Math.round(p.z * 10)]); making.motor = { ...making.motor, ...MOTOR }; car = await e.alive.spawn(making) }
           const own = [0, Math.PI, -Math.PI / 2, Math.PI / 2][car.motor.front] ?? 0
           e.alive.place(car, [Math.round(p.x * 10), roadTop(p) + 4, Math.round(p.z * 10)], [0, Math.sin((own - heading) / 2), 0, Math.cos((own - heading) / 2)])

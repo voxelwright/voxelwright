@@ -1,6 +1,6 @@
 // Which core a report came from (#1924). core/build.mjs writes the compiler and optimiser into a custom section of
 // core.wasm, so the record travels inside the bytes through the build cache, the deploy cache, the content-hashed
-// rename (sf/bundle.mjs) and every server, and cannot be left behind or describe another file. The page reads it
+// rename (sf/bundle.ts) and every server, and cannot be left behind or describe another file. The page reads it
 // from the file it loads, with that file's size and hash. The one owner of the section's format.
 
 export const CORE_SECTION = 'vw.build'

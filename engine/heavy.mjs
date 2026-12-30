@@ -34,8 +34,8 @@
 // `--exclusive` keeps the job's own class (GPU or CPU) to itself, `--alone` the whole queue: for what is timed, or
 // breaks beside another job for a reason that is not memory. A job that only needs memory says how much instead.
 //
-// Kinds: bake (workbench.mjs bake --offline), capture (workbench.mjs run), cut (sf/hero-mask-draft.mjs), fair
-// (sf/source-fair.mjs) take that script's arguments; split, cpu, gpu and ml take a whole command.
+// Kinds: bake (workbench.ts bake --offline), capture (workbench.ts run), cut (sf/hero-mask-draft.mjs), fair
+// (sf/source-fair.ts) take that script's arguments; split, cpu, gpu and ml take a whole command.
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -139,9 +139,9 @@ const VRAM_STARVE_MS = 120_000
  * main memory it is taken to need until a run of its label has been measured (one page with the city in it: 5 GB).
  */
 export const KINDS = {
-  bake: { cls: 'cpu', vramMb: 0, ramMb: 3072, argv: (args) => [...script('engine/sf/workbench.mjs')(['bake', ...args]), '--offline'] },
-  capture: { cls: 'gpu', vramMb: 1536, ramMb: 5120, argv: (args) => script('engine/sf/workbench.mjs')(['run', ...args]) },
-  fair: { cls: 'cpu', vramMb: 0, ramMb: 3072, argv: script('engine/sf/source-fair.mjs') },
+  bake: { cls: 'cpu', vramMb: 0, ramMb: 3072, argv: (args) => [...script('engine/sf/workbench.ts')(['bake', ...args]), '--offline'] },
+  capture: { cls: 'gpu', vramMb: 1536, ramMb: 5120, argv: (args) => script('engine/sf/workbench.ts')(['run', ...args]) },
+  fair: { cls: 'cpu', vramMb: 0, ramMb: 3072, argv: script('engine/sf/source-fair.ts') },
   split: { cls: 'cpu', vramMb: 0, ramMb: 3072, argv: (args) => args },
   cpu: { cls: 'cpu', vramMb: 0, ramMb: 3072, argv: (args) => args },
   gpu: { cls: 'gpu', vramMb: 1536, ramMb: 5120, argv: (args) => args },
@@ -803,7 +803,7 @@ async function main() {
   let assetId = null
   if (kind === 'capture' && rest[0]) {
     try {
-      const { resolveWorkbenchSuite } = await import(pathToFileURL(join(WORKTREE, 'engine', 'sf', 'workbench-suites.mjs')).href)
+      const { resolveWorkbenchSuite } = await import(pathToFileURL(join(WORKTREE, 'engine', 'sf', 'workbench-suites.ts')).href)
       assetId = resolveWorkbenchSuite(rest[0], valueOf(rest, 'shots')).assetId
     } catch { /* a suite it cannot read: the folder alone */ }
   }

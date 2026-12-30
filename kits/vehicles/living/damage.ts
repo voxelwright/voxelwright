@@ -56,7 +56,7 @@ export function createLivingDamage(ls: LivingShared) {
     let fromKit = 0
     ls.looks.set(thing, wornParts.map((f, i) => {
       // High-resolution interior cabin parts (i > 0 && per > 4, the kept cars' 1.25 cm seats and dash) need no wheel-well
-      // carving; they are drawn smooth as the outside is (sf/cabin.mjs makes them solids for it, #257), but not pictured.
+      // carving; they are drawn smooth as the outside is (sf/cabin.ts makes them solids for it, #257), but not pictured.
       const interior = i > 0 && f.per > 4
       const carving = carveWheels && !interior
       const preCarved = carving && f.wheelProfile !== undefined

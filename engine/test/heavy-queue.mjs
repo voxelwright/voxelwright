@@ -118,7 +118,7 @@ try {
     check(places.length === 0, 'and the turn was given back')
   }
 
-  // ── Orphans: a daemon a job leaves (detached, as workbench.mjs starts one) is stopped by its recorded number ──
+  // ── Orphans: a daemon a job leaves (detached, as workbench.ts starts one) is stopped by its recorded number ──
   {
     const { home, env } = fresh(); homes.push(home)
     const pidFile = join(home, 'daemon.pid')
@@ -256,13 +256,13 @@ try {
       const wt = join(home, `wt-${n}`)
       mkdirSync(join(wt, 'engine', 'sf'), { recursive: true })
       cpSync(HEAVY, join(wt, 'engine', 'heavy.mjs'))
-      writeFileSync(join(wt, 'engine', 'sf', 'workbench.mjs'), `import { appendFileSync } from 'node:fs'\nappendFileSync(${JSON.stringify(join(home, 'ran.txt'))}, '${n} ' + process.argv.slice(2).join(' ') + '\\n')\n`)
+      writeFileSync(join(wt, 'engine', 'sf', 'workbench.ts'), `import { appendFileSync } from 'node:fs'\nappendFileSync(${JSON.stringify(join(home, 'ran.txt'))}, '${n} ' + process.argv.slice(2).join(' ') + '\\n')\n`)
       return wt
     })
     for (const wt of wts) submit(env, ['bake', 'car.glb', '--id', 'x'], join(wt, 'engine', 'heavy.mjs'))
     await logged(home, 2)
     const ran = readFileSync(join(home, 'ran.txt'), 'utf8').trim().split('\n').sort()
-    check(ran[0] === 'one bake car.glb --id x --offline' && ran[1] === 'two bake car.glb --id x --offline', `each bake ran its own worktree's workbench.mjs (${ran.join('; ')})`)
+    check(ran[0] === 'one bake car.glb --id x --offline' && ran[1] === 'two bake car.glb --id x --offline', `each bake ran its own worktree's workbench.ts (${ran.join('; ')})`)
   }
 
   // ── Default multi-slot GPU concurrency (3 GPU slots, 4 turns): 3 GPU jobs run at once, 4th waits ──

@@ -1,4 +1,4 @@
-// Written by engine/sf/intro/route.mjs from release 081c45d36d9b: do not edit by hand.
+// Written by engine/sf/intro/route.ts from release 081c45d36d9b: do not edit by hand.
 /**
  * The intro chase's road (#712): the middle of the carriageway in the order it is driven, from the Bay Bridge's west
  * span (upper deck, westbound) down I-80 and onto US-101 South to the county line.

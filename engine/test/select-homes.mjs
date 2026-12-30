@@ -5,11 +5,11 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
-import { encodeHouses, give, openCore, readHouseSection, STYLES } from '../sf/houses.mjs'
-import { placeRulesBin, rulesFile } from '../sf/place-rules.mjs'
+import { encodeHouses, give, openCore, readHouseSection, STYLES } from '../sf/houses.ts'
+import { placeRulesBin, rulesFile } from '../sf/place-rules.ts'
 import { letFronts, onHouseLot, tenancies } from '../page/whole-houses.ts'
-import { surveyGables } from '../sf/survey-gables.mjs'
-import { privateOutput, selectHomes } from '../sf/select-homes.mjs'
+import { surveyGables } from '../sf/survey-gables.ts'
+import { privateOutput, selectHomes } from '../sf/select-homes.ts'
 
 const dist = mkdtempSync(join(tmpdir(), 'sf-homes-'))
 after(() => rmSync(dist, { recursive: true, force: true }))

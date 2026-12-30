@@ -318,7 +318,7 @@ function readRss(pids) {
 export async function launchPhoneSession(options = {}) {
   const distDir = options.dist ? resolve(here, options.dist) : resolve(here, 'dist-sf')
   if (!options.url && !existsSync(join(distDir, 'sf', 'index.html'))) {
-    throw new Error(`missing ${join(distDir, 'sf', 'index.html')}: build SF (node sf/build.mjs --fast --out <dir>) and pass --dist <dir>`)
+    throw new Error(`missing ${join(distDir, 'sf', 'index.html')}: build SF (node sf/build.ts --fast --out <dir>) and pass --dist <dir>`)
   }
   const outDir = options.out ? resolve(options.out) : null
   if (outDir) mkdirSync(outDir, { recursive: true })

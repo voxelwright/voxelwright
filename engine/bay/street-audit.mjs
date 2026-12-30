@@ -3,9 +3,9 @@
 import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { kerbsBytes, kerbsOf, cityGraphs } from '../sf/kerbs.mjs'
-import { bridgesBin } from '../sf/bridges.mjs'
-import { placeRulesBin } from '../sf/place-rules.mjs'
+import { kerbsBytes, kerbsOf, cityGraphs } from '../sf/kerbs.ts'
+import { bridgesBin } from '../sf/bridges.ts'
+import { placeRulesBin } from '../sf/place-rules.ts'
 
 // Use the kerb-adjusted class from bay_street_probe. Road paint and rails
 // change the material without changing which side of the kerb is road.

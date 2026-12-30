@@ -134,7 +134,7 @@ def beside_tile(name, near):
 
 
 def is_surveyed_tree_face(rgb, style):
-    """True for surveyed tree bark (`0x544230`) or green foliage faces with `bid == 0` (matching `houses-tile.mjs`)."""
+    """True for surveyed tree bark (`0x544230`) or green foliage faces with `bid == 0` (matching `houses-tile.ts`)."""
     rgb = np.asarray(rgb, dtype=np.uint32)
     style = np.asarray(style, dtype=np.uint32)
     r = (rgb >> 16) & 255

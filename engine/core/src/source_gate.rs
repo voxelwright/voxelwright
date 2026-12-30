@@ -1,7 +1,7 @@
 //! The source gate's raster (#584): a generated car's body drawn into the five orthographic views the bake uses
 //! (`bake::view_layout`, `right, left, top, front, rear`), keeping per pixel what the gate reads and the bake's own
 //! raster throws away: the depth, the vertex normals interpolated across the triangle (the field a renderer shades,
-//! where a generator's crumple lives) in f32, and the texture coordinate. `engine/sf/source-gate.mjs` judges the
+//! where a generator's crumple lives) in f32, and the texture coordinate. `engine/sf/source-gate.ts` judges the
 //! views; this module only draws them, over meshes of 3-4M triangles.
 
 use crate::bake::{sample_triangle_views, view_layout};

@@ -5,7 +5,7 @@
 //      from a car mesh (no 2.5 cm fine voxel skin), pruning detached dust and tagging glass/paint/interior.
 //   2. `buildCoarseCoreRecordFromAssembled` emits a playable, fine-skin-free `car-core.json` from a `car.glb` +
 //      `car.json` that passes every gate row.
-//   3. `core-gate.mjs` (`gateHeroCar`, `gateAssembledCar`, `gates/coarse-core.mjs`) rejects:
+//   3. `core-gate.ts` (`gateHeroCar`, `gateAssembledCar`, `gates/coarse-core.ts`) rejects:
 //        - any pre-#1141 car carrying fine `looks` (`per >= 2`), `detail` atlas, or `mechanical` bitset
 //        - a disconnected coarse core (multiple 6-connected components)
 //        - wheels embedded in solid coarse core cells or off the ground plane
@@ -27,7 +27,7 @@ import {
   encodeCoarseRuns,
   repaintCoarse,
   triKindsFromHeroLabels,
-} from '../sf/coarse-core.mjs'
+} from '../sf/coarse-core.ts'
 import {
   checkMeshAgreement,
   checkNoFineSkin,
@@ -36,12 +36,12 @@ import {
   countSixConnected,
   gateAssembledCar,
   gateHeroCar,
-} from '../sf/core-gate.mjs'
-import { writePng } from '../sf/detail.mjs'
-import { gate as coarseCoreGate } from '../sf/gates/coarse-core.mjs'
-import { GATES } from '../sf/gates/index.mjs'
+} from '../sf/core-gate.ts'
+import { writePng } from '../sf/detail.ts'
+import { gate as coarseCoreGate } from '../sf/gates/coarse-core.ts'
+import { GATES } from '../sf/gates/index.ts'
 import { HERO_LAYER_BYTE, HERO_PART_ID } from '../page/hero-limits.mjs'
-import { packHeroMesh } from '../sf/hero-mesh.mjs'
+import { packHeroMesh } from '../sf/hero-mesh.ts'
 
 /** Appends a subdivided axis-aligned outward-wound box `[x0..x1, y0..y1, z0..z1]` into `{ pos, idx, uvs }`. */
 function pushBox(out, x0, x1, y0, y1, z0, z1, step = 0) {
@@ -418,7 +418,7 @@ test('core-gate rejects pre-#1141 fine skins, disconnected cores, embedded wheel
     const clean = { ...record, heroMesh: { version: 1, url: `${sha}.hms`, sha256: sha, byteLength: hmsBytes.length } }
     writeFileSync(join(tmp, 'clean.json'), JSON.stringify(clean))
 
-    // 1. Clean coarse-only car passes both `gateHeroCar` and the `gates/coarse-core.mjs` module.
+    // 1. Clean coarse-only car passes both `gateHeroCar` and the `gates/coarse-core.ts` module.
     const ok = gateHeroCar({ bakeDir: tmp, id: 'clean' })
     assert.equal(ok.pass, true, `clean synthetic hero must pass: ${ok.why} ${JSON.stringify(ok.rows)}`)
     const modOk = await coarseCoreGate.run({ id: 'clean', bakeDir: tmp })

@@ -135,8 +135,8 @@ Plaster & Chrome is a 5-tier material, geometry, and colour contract that stays 
 
 ### Planar skeletal characters and street simulation
 
-- **Zero voxel characters & `CHR1` binary packs (`character-format.ts`, `characters.ts`, `character-materials.ts`, `engine/sf/character-pack.mjs`, `character-dress.mjs`).** Every player and NPC renders as a planar matte-satin skeletal mesh (never voxel fallback; only unarmed/unrostered fallback paths use `figure()`).
-  - `player-one.chr` (`SF_PLAYER_SKIN`) is dressed on the 34-joint donor rig (`style-c.chr`) with 18-byte vertices, per-vertex surface IDs (`SURFACES`: translucent skin, anisotropic hair, wet eyes, nylon, jersey, rib, leather — with matte rain-beading skin), baked bind-pose vertex AO (`character-ao.mjs`), finger follower joints (`character-followers.ts`), wardrobe `SLOTS`, and 13 limb rods (`character-limbs.ts`) that exempt self-lit clothes above the ankle from screen-space contact shadows. Phones cap character textures at 512 px, LRU-evict idle non-pinned GPU models past 8 (`PHONE_MAX_CHAR_MODELS`), and release CPU buffers after upload.
+- **Zero voxel characters & `CHR1` binary packs (`character-format.ts`, `characters.ts`, `character-materials.ts`, `engine/sf/character-pack.ts`, `character-dress.ts`).** Every player and NPC renders as a planar matte-satin skeletal mesh (never voxel fallback; only unarmed/unrostered fallback paths use `figure()`).
+  - `player-one.chr` (`SF_PLAYER_SKIN`) is dressed on the 34-joint donor rig (`style-c.chr`) with 18-byte vertices, per-vertex surface IDs (`SURFACES`: translucent skin, anisotropic hair, wet eyes, nylon, jersey, rib, leather — with matte rain-beading skin), baked bind-pose vertex AO (`character-ao.ts`), finger follower joints (`character-followers.ts`), wardrobe `SLOTS`, and 13 limb rods (`character-limbs.ts`) that exempt self-lit clothes above the ankle from screen-space contact shadows. Phones cap character textures at 512 px, LRU-evict idle non-pinned GPU models past 8 (`PHONE_MAX_CHAR_MODELS`), and release CPU buffers after upload.
 - **Crowd budget, skeletal LODs, and world lighting (`people.ts`, `characters.ts`).** Up to 96 concurrent GPU-skinned instances draw in `overlay-tbdr` (nearest `NPC_DRAW_BUDGET = 86` NPCs within a smoothly adapting radius `<= 120 m`, dithering out over the outer 15%). Three skeletal LOD tiers with 3 m hysteresis step pose updates and geometry (`LOD 0 < 24 m` 60 Hz + full IK; `LOD 1 24–50 m` staggered 30 Hz + 60 Hz root; `LOD 2 > 50 m` staggered 15 Hz, reduced-triangle index buffer, no dynamic shadow casting). Characters cast skinned dynamic sun shadows (`shadowCascadeMask`), sample a 6-face waist-height GI probe (`recordGiProbe`) on High/Ultra, take local lights and behind-glass attenuation, and emit per-vertex skeletal TAA velocity.
 - **Real clips, motion matching, IK, and ragdolls (`character-graph.ts`, `character-anim.ts`, `character-borrow.ts`, `character-ik.ts`, `motion-match.ts`, `foot-ground.ts`, `character-ragdoll.ts`, `character-rise.ts`, `traverse.ts`, `decks.ts`, `weapon-hold.ts`).**
   - *Locomotion & motion matching:* The player's on-foot locomotion runs `motion-match.ts` over 181 recorded takes (`player.mot`, fitted one take per frame via `motion-wear.ts`), while NPCs and fallback states use the declarative `character-graph.ts` blend tree + `PoseInertializer` (hemisphere-safe `so(3)` C1 Hermite inertialization) over 28 canonical clips + 13 Kimodo open-world/crowd clips (`Fall Loop`, `Soft Landing`, `Crouch`, `Unarmed Hit`, `Startle`, `Cower`, `Film Phone`, `Yell`, `Melee`, `Idle Fidgets`). Missing clips borrow and retarget lazily (`character-borrow.ts`, 1 bake/frame).
@@ -476,7 +476,7 @@ Key memory and smoothness verification scripts:
 
 ## Loading time
 
-`loading.html` shares the hardware progress strip (`load-strip.ts`) with the app shell, inlining ~5 KB of kit CSS (`sf/loading-page.mjs`, reading `vw.hwBuild`) so postcards and progress chrome render before stylesheets arrive. Elapsed digits step on the browser compositor (with a screen-reader text clock). Each stage estimates remaining time from timed launch ranges weighted by live progress, persisting the last three uninterrupted launches in `voxelwright.loadingTimes.v1`.
+`loading.html` shares the hardware progress strip (`load-strip.ts`) with the app shell, inlining ~5 KB of kit CSS (`sf/loading-page.ts`, reading `vw.hwBuild`) so postcards and progress chrome render before stylesheets arrive. Elapsed digits step on the browser compositor (with a screen-reader text clock). Each stage estimates remaining time from timed launch ranges weighted by live progress, persisting the last three uninterrupted launches in `voxelwright.loadingTimes.v1`.
 
 ## When it cannot open, or the GPU is lost
 
@@ -523,7 +523,7 @@ python3 -I scripts/blown-pixels.py frame.png
 `scripts/frame-ledger.mjs` attributes per-pass frame milliseconds in running SF (`ledger.json` and `ledger.md`) using `engine.burst(n)` (back-to-back unthrottled GPU frames), the page's frame clock, and `engine.off` ablations along the recorded chase rail (`scripts/frame-ledger-rail.json`):
 
 ```sh
-node engine/sf/build.mjs --fast --reuse <an earlier dist> --out DIR
+node engine/sf/build.ts --fast --reuse <an earlier dist> --out DIR
 node scripts/frame-ledger.mjs --dist DIR --out out/ledger
 node scripts/frame-ledger.mjs --dist DIR --only sweep --stations start
 node scripts/frame-ledger.mjs --report out/ledger/ledger.json
@@ -549,7 +549,7 @@ Experiments (`--only`): `sweep`, `sizes`, `ablate`, `speed`, `cars`, `race`, `ma
 [scripts/stream-bench.mjs](https://github.com/voxelwright/voxelwright/blob/main/scripts/stream-bench.mjs) flies the eye along a course's racing line at fixed speeds so two runs request identical sectors at identical timestamps (writing `stream.json`, `stream-report.json`, and `stream-bench.json`):
 
 ```sh
-node engine/sf/build.mjs --fast --out /tmp/sf-qa
+node engine/sf/build.ts --fast --out /tmp/sf-qa
 node scripts/stream-bench.mjs --dist /tmp/sf-qa --speeds 0,20,40,80 --mode quality --out out/stream
 node scripts/stream-bench.mjs --dist /tmp/sf-qa --speeds 40,80 --query "" --query "nearlead=1&asknow=1" --out out/ab
 node scripts/stream-bench.mjs --dist /tmp/sf-qa --race --out out/race-stream

@@ -16,7 +16,7 @@ if (!process.argv.includes("--no-build") || !viewIn(LANDING)) {
   const media = resolveEggMedia({ publicOnly: false });
   console.log(`Building the live city into ${OUT} (a minute or two)${media ? "" : ", without the eggs' videos: this computer has none"} …`);
   const env = { ...process.env, ...(media ? { VOXELWRIGHT_EGG_MEDIA: media } : {}) };
-  const { status } = spawnSync(process.execPath, [path.resolve(ROOT, "../../engine/sf/build.mjs"), "--fast", "--browser-core", "--out", OUT], { cwd: path.resolve(ROOT, "../../engine"), env, stdio: ["ignore", "ignore", "inherit"] });
+  const { status } = spawnSync(process.execPath, [path.resolve(ROOT, "../../engine/sf/build.ts"), "--fast", "--browser-core", "--out", OUT], { cwd: path.resolve(ROOT, "../../engine"), env, stdio: ["ignore", "ignore", "inherit"] });
   if (status !== 0) process.exit(status ?? 1);
 }
 fs.accessSync(LANDING);

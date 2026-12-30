@@ -32,7 +32,7 @@ export function createWorkbenchHandler({ root, workbenchDir, studioOn, workbench
       importCharacterGlb,
       listJustAddZExports,
       listPackedCharacters,
-    } = await import('../sf/character-pack.mjs')
+    } = await import('../sf/character-pack.ts')
     if (req.method === 'GET' && url.pathname === '/workbench/characters') {
       const characters = listPackedCharacters().map(({ path: _p, ...pub }) => pub)
       const justAddZExports = listJustAddZExports().map(({ path: _p, ...pub }) => pub)
@@ -58,7 +58,7 @@ export function createWorkbenchHandler({ root, workbenchDir, studioOn, workbench
             const n = Number(raw)
             return Number.isFinite(n) ? n : fallback
           }
-          // character-pack.mjs is JavaScript, so every name it takes without a default reads as required.
+          // character-pack.ts is JavaScript, so every name it takes without a default reads as required.
           resObj = await importCharacterGlb({
             glbBytes,
             name: url.searchParams.get('name') ?? undefined,
@@ -201,7 +201,7 @@ export function createWorkbenchHandler({ root, workbenchDir, studioOn, workbench
           send(res, 410, JSON.stringify({ ok: false, error: RETIRED_GEN2_MSG }), MIME_TYPES['.json'])
           return true
         }
-        const { patchSemanticMask } = await import('../sf/asset-masks.mjs')
+        const { patchSemanticMask } = await import('../sf/asset-masks.ts')
         const patchRes = patchSemanticMask(resolvedMaskDir, {
           view: String(body.view ?? ''),
           op: String(body.op ?? ''),

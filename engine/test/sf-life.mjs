@@ -1,4 +1,4 @@
-// Street life in the San Francisco realm (#450), measured from the static folder (sf/build.mjs) in Chrome with
+// Street life in the San Francisco realm (#450), measured from the static folder (sf/build.ts) in Chrome with
 // WebGPU, as test/sf.mjs measures the rest of it.
 //
 //   node test/sf-life.mjs [--no-build] [--seconds 6] [--hour 12.5] [--shots ~/.village/engine/sf/life] [--no-pairs] [--headed]
@@ -29,7 +29,7 @@ const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 
 if (!has('no-build')) {
-  const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs')], { cwd: here, encoding: 'utf8' })
+  const built = spawnSync(process.execPath, [join(here, 'sf/build.ts')], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
 }
 mkdirSync(shots, { recursive: true })

@@ -5,8 +5,8 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { packFaces, readFaces } from '../../sf/far/codec.mjs'
-import { bundleHorizon, makePack, streamPacks } from '../../sf/stream-packs.mjs'
+import { packFaces, readFaces } from '../../sf/far/codec.ts'
+import { bundleHorizon, makePack, streamPacks } from '../../sf/stream-packs.ts'
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex')
 const json = path => JSON.parse(readFileSync(path, 'utf8'))
@@ -86,7 +86,7 @@ export function skyline(out, realm, pointer, lots) {
   const src = join(out, 'hero-src'), dest = join(out, 'hero-far'), list = join(out, 'list.json')
   writeFileSync(list, JSON.stringify(realm.bay.heroes.slice(-lots.length)))
   const run = (name, ...args) => execFileSync(process.execPath, [join(import.meta.dirname, '../../sf/far', name), ...args], { stdio: 'inherit' })
-  run('heroes.mjs', '--out', src, '--list', list, '--bundle', join(out, 'landmarks.bin'))
+  run('heroes.ts', '--out', src, '--list', list, '--bundle', join(out, 'landmarks.bin'))
   run('pack.mjs', '--heroes', src, '--squares', join(out, 'empty'), '--place', join(out, 'empty'), '--out', dest)
   const additions = json(join(dest, 'far.json'))
   assert.equal(additions.size, far.size)

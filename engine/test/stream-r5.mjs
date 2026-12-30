@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { existsSync, readFileSync, statSync } from 'node:fs'
-import { junctionsFor } from '../sf/junctions.mjs'
+import { junctionsFor } from '../sf/junctions.ts'
 import { fileURLToPath } from 'node:url'
 import { JunctionRouter, readJunctionGraph } from '../page/junction-graph.ts'
 import { resetLine } from '../page/features/racing.ts'

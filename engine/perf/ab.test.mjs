@@ -339,7 +339,7 @@ test('bad input says what was given, what was expected and what to run', () => {
     for (const w of want) assert.match(r.stderr, w, args.join(' '))
   }
   const run = (...more) => ['run', '--base', '/no/base', '--cand', '/no/cand', '--preset', 'clay-calm', '--out', out, ...more]
-  no(run(), /--base "\/no\/base"/, /\/no\/base\/sf\/index\.html/, /node engine\/sf\/build\.mjs --fast --out <dir>/)
+  no(run(), /--base "\/no\/base"/, /\/no\/base\/sf\/index\.html/, /node engine\/sf\/build\.ts --fast --out <dir>/)
   no(['run', '--base', 'http://', '--cand', '/b', '--preset', 'clay-calm'], /"http:\/\/" is not a URL/)
   no(['run', '--base', 'https://voxels.world/', '--cand', '/b', '--preset', 'phone-tower'], /reads a built folder/)
   no(run('--pairs', '2'), /needs --pairs 3 or more/)

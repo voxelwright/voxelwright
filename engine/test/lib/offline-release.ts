@@ -1,4 +1,4 @@
-// Opt-in full-size proof. Two local sf/build.mjs outputs, previous pin then current.
+// Opt-in full-size proof. Two local sf/build.ts outputs, previous pin then current.
 // node engine/test/lib/offline-release.ts <previous> <current>
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'

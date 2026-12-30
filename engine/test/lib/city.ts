@@ -33,7 +33,7 @@ export const columnOf = (p: PlacedLandmark, u: number, w: number): CellPair => [
 export async function openCity(dist: string) {
   const at = resolve(ENGINE, dist)
   if (!existsSync(join(at, 'sf', 'current.json'))) {
-    console.error(`No built realm at ${at}.\n  Build one: node sf/build.mjs (dist-sf), or pass --dist <dir>.`)
+    console.error(`No built realm at ${at}.\n  Build one: node sf/build.ts (dist-sf), or pass --dist <dir>.`)
     process.exit(1)
   }
   const pointer = JSON.parse(readFileSync(join(at, 'sf', 'current.json'), 'utf8')) as ReleasePointer

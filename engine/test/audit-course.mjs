@@ -18,8 +18,8 @@ import {
   courseNodes, detectBreakerClip, detectDeadEnds, detectDisconnected, detectFloatingBuildings, detectKerbSeams, fakeClient, imagePass,
   blackShare, judgeMarks, makeStations, marksNearRoute, measureMarks, netOf, paintExpected, project, readPack, renderStationSheet, stationCamera, stationOf, unproject,
 } from '../../scripts/audit-course.mjs'
-import { STYLE, marksOf, paintPlan } from '../sf/marks.mjs'
-import { COLOURS, decodePng, encodePng } from '../sf/corridor-shots.mjs'
+import { STYLE, marksOf, paintPlan } from '../sf/marks.ts'
+import { COLOURS, decodePng, encodePng } from '../sf/corridor-shots.ts'
 
 const failures = []
 let passed = 0

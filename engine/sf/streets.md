@@ -49,15 +49,15 @@ The inputs never hold business names or mailing addresses: only the DataSF regis
 ## Highway grade separation and surveyed kerbs
 
 - `bay/bake.py`, `bay/street_graph.py` and `bay/street_detail.py` ignore vacated DataSF `PAPER_FWYS` and `PAPER_WATER` centrelines while keeping `PAPER`, `UPROW` and `STREETS_PEDESTRI` stairways intact.
-- `bay/street_graph.py` clips obsolete kerbs within 15 m of a ground motorway or ramp. It keeps nearer local streets and protects mapped sidewalks outside the travel lanes. Both the raster and `sf/kerbs.mjs` use the retained pieces. For a split kerb the first piece carries the original `survey` line and the number of consecutive `parts`. The packer orients that original line before trimming it to the pieces so a cut cannot reverse the far side of an island.
+- `bay/street_graph.py` clips obsolete kerbs within 15 m of a ground motorway or ramp. It keeps nearer local streets and protects mapped sidewalks outside the travel lanes. Both the raster and `sf/kerbs.ts` use the retained pieces. For a split kerb the first piece carries the original `survey` line and the number of consecutive `parts`. The packer orients that original line before trimming it to the pieces so a cut cannot reverse the far side of an island.
 - `bay/street_detail.py` limits the extra grade test to 30 m around ground motorways. The test compares the bank with the road at the same station and keeps the 2 m centreline exemption for steep streets. Elevated motorways cannot restore lanes on the ground below.
 
 ## Sidewalks and curb grades
 
 The fine tile owns the ground. A sidewalk is a destructible concrete course on that ground. Street detail, walking contact and the first visible hit all use the same 10 cm column, including its live material and height. The drawing code cannot add pavement to an empty column.
 
-- Each square in the ground survey includes 4.9 m of its neighbours. [kerb-joins.mjs](kerb-joins.mjs) clips those overlaps to the shared edge before widths and driveway mouths are fitted. Matching cuts have to face the same way and meet within 25 cm. A continuous line then has one origin for joint spacing and utility covers. Keep the outer collar where there is no adjoining survey.
-- [kerbs.mjs](kerbs.mjs) orients the survey so positive transverse distance points onto the walk. It carries the width of each segment from [sidewalk-widths.mjs](sidewalk-widths.mjs) in `SW01` and crossing and driveway mouths in `CW01`. Width includes planting space. Zero means unknown. [kerb-levels.mjs](kerb-levels.mjs) streams the metre grids through the same Wasm build to add `SG01` gutter samples at tile seams. Rebuild the street pack after changing the grade estimator.
+- Each square in the ground survey includes 4.9 m of its neighbours. [kerb-joins.ts](kerb-joins.ts) clips those overlaps to the shared edge before widths and driveway mouths are fitted. Matching cuts have to face the same way and meet within 25 cm. A continuous line then has one origin for joint spacing and utility covers. Keep the outer collar where there is no adjoining survey.
+- [kerbs.ts](kerbs.ts) orients the survey so positive transverse distance points onto the walk. It carries the width of each segment from [sidewalk-widths.ts](sidewalk-widths.ts) in `SW01` and crossing and driveway mouths in `CW01`. Width includes planting space. Zero means unknown. [kerb-levels.ts](kerb-levels.ts) streams the metre grids through the same Wasm build to add `SG01` gutter samples at tile seams. Rebuild the street pack after changing the grade estimator.
 - [walk_widths.rs](../core/src/bay/walk_widths.rs) repairs the half-metre land cover against evidence of the road, walk and foundation. Width bounds a search. Steps, trees, soil, tracks, medians and genuine openings can shorten the clear course. [walk_banks.rs](../core/src/bay/walk_banks.rs) describes the back of a cut or planted verge in each affected cell. [query.rs](../core/src/bay/query.rs) resolves it, vector curb cuts and apron coverage in the live world. [boundary.rs](../core/src/bay/boundary.rs) rasterises the actual cut through a 10 cm voxel.
 - [walk_grade.rs](../core/src/bay/walk_grade.rs) fits a symmetric longitudinal profile from the gutter, using the road interior where the survey includes a bank. It weights adjacent tangents by length and proximity. It fits a 1.4% fall towards the curb, with one 100 mm reveal above the road. These are targets on a clear straight section. A steep street keeps its longitudinal rise. At returns the lip follows both approaches. [landings.rs](../core/src/bay/landings.rs) sets a lowered toe and wings. [driveways.rs](../core/src/bay/driveways.rs) follows an actual garage sill. The tile worker keeps the original elevations and [caches the reversible fit](../core/src/bay/fit_cache.rs) with its survey identity. Replacing the survey or a lot reconsiders the affected work.
 - [walk_dividers.rs](../core/src/bay/walk_dividers.rs) keeps the two grades of a narrow split-level median separate. Beyond 3.2 m, the two curb lines can enclose a pair of footways up to 2 m each. Probe both approaches for at least three half-metre samples of pavement between them. A planting pocket can interrupt one walk without dragging the opposite edge uphill. A bank with two narrow lips or a flight of steps keeps its own profile. The coping continues down to 25 mm of relief at a taper. A signed distance selects the carriageway. Only windows containing such a cut upload a second pair of height fields and a distance grid. A retained footway on a steep bank needs a paved approach and usable asphalt below it. Its upper edge follows the local curb normal through short survey spans only while the bank continues. The editable 1.25 cm masks also cut these vertical faces. Treads keep their own level tops.
@@ -78,24 +78,24 @@ Inside bends meet on the angle bisector. The shader corrects the longitudinal co
 Use two complete builds of the same city. Set `BEFORE` and `AFTER` to their respective deployment directories and `OUT` to an empty evidence directory. Run in `engine/`. Keep the baseline read-only. The scripts check the release, rules, Wasm and sampled tile hashes and record the street pack hashes. The camera also checks the assets it actually fetched, resolution, pose and pixel hash.
 
 ```sh
-node sf/sidewalk-sweep.mjs --select "$BEFORE" --dist "$BEFORE" --layout "$AFTER" --out "$OUT/set.json"
+node sf/sidewalk-sweep.ts --select "$BEFORE" --dist "$BEFORE" --layout "$AFTER" --out "$OUT/set.json"
 for stage in before after
 do
   dist="$BEFORE"
   if [ "$stage" = after ]; then dist="$AFTER"; fi
-  node sf/sidewalk-audit.mjs --dist "$dist" --layout "$AFTER" --out "$OUT/audit-$stage.json"
-  node sf/sidewalk-sweep.mjs --set "$OUT/set.json" --dist "$dist" --layout "$AFTER" --out "$OUT/sweep-$stage.json"
-  node sf/sidewalk-crossings.mjs --reference "$BEFORE" --dist "$dist" --out "$OUT/ends-$stage.json"
-  node sf/sidewalk-cost.mjs --reference "$BEFORE" --dist "$dist" --out "$OUT/cost-$stage.json"
-  node sf/sidewalk-views.mjs --dist "$dist" --out "$OUT/$stage"
-  node sf/sidewalk-views.mjs --dist "$dist" --additional --out "$OUT/$stage-extra"
-  node sf/sidewalk-views.mjs --dist "$dist" --dividers --out "$OUT/$stage-dividers"
-  node sf/sidewalk-contact.mjs --dist "$dist" --frames "$OUT/$stage" --out "$OUT/contact-$stage.json"
-  node sf/sidewalk-views.mjs --dist "$dist" --measure --only '^(clay|columbus|filbert|grant|peaks|glen|potrero|dogpatch)-(eye|corner)$' --out "$OUT/time-$stage"
+  node sf/sidewalk-audit.ts --dist "$dist" --layout "$AFTER" --out "$OUT/audit-$stage.json"
+  node sf/sidewalk-sweep.ts --set "$OUT/set.json" --dist "$dist" --layout "$AFTER" --out "$OUT/sweep-$stage.json"
+  node sf/sidewalk-crossings.ts --reference "$BEFORE" --dist "$dist" --out "$OUT/ends-$stage.json"
+  node sf/sidewalk-cost.ts --reference "$BEFORE" --dist "$dist" --out "$OUT/cost-$stage.json"
+  node sf/sidewalk-views.ts --dist "$dist" --out "$OUT/$stage"
+  node sf/sidewalk-views.ts --dist "$dist" --additional --out "$OUT/$stage-extra"
+  node sf/sidewalk-views.ts --dist "$dist" --dividers --out "$OUT/$stage-dividers"
+  node sf/sidewalk-contact.ts --dist "$dist" --frames "$OUT/$stage" --out "$OUT/contact-$stage.json"
+  node sf/sidewalk-views.ts --dist "$dist" --measure --only '^(clay|columbus|filbert|grant|peaks|glen|potrero|dogpatch)-(eye|corner)$' --out "$OUT/time-$stage"
 done
-node sf/sidewalk-network.mjs --reference "$BEFORE" --dist "$AFTER" --set "$OUT/set.json" --out "$OUT/network.json"
-node sf/sidewalk-motion.mjs --dist "$AFTER" --out "$OUT/motion.json"
-node sf/sidewalk-contact.mjs --guard --dist "$AFTER" --frames "$OUT/after" --out "$OUT/contact-after.json"
+node sf/sidewalk-network.ts --reference "$BEFORE" --dist "$AFTER" --set "$OUT/set.json" --out "$OUT/network.json"
+node sf/sidewalk-motion.ts --dist "$AFTER" --out "$OUT/motion.json"
+node sf/sidewalk-contact.ts --guard --dist "$AFTER" --frames "$OUT/after" --out "$OUT/contact-after.json"
 ```
 
 The fixed sections in [sidewalk-sites.json](sidewalk-sites.json) exercise ordinary streets, crossings and difficult frontages at 10 cm intervals. The sweep selects additional blocks at survey square centres before looking at the grades. Keep the same selection, including failures. The neighbourhood scan visits short arcs and both edges of islands too. It counts raw breaks even where two real walks face one another across planting or a lane. Use the footprint and gap tests on a traced walk to distinguish a through route from that broader diagnostic.
@@ -110,14 +110,14 @@ The street contrast check also draws the same camera with cast shadows off (`@su
 
 ## Check the streets
 
-`test/street.mjs` checks the street paint, repainted cars and street shots (`street-shots.mjs` declares a 75 min GPU turn lease ceiling), `sf/check-highway-grades.mjs` checks generated tiles and `kerbs.bin` through the compiled Wasm core for cross-lane motorway concrete, steep off-grade embankment paving/asphalt and legitimate hill/stair controls, and `test/sf-life.mjs` counts people and vehicles and times frames with street life on and off. From the repository root:
+`test/street.mjs` checks the street paint, repainted cars and street shots (`street-shots.ts` declares a 75 min GPU turn lease ceiling), `sf/check-highway-grades.ts` checks generated tiles and `kerbs.bin` through the compiled Wasm core for cross-lane motorway concrete, steep off-grade embankment paving/asphalt and legitimate hill/stair controls, and `test/sf-life.mjs` counts people and vehicles and times frames with street life on and off. From the repository root:
 
 ```sh
 cd engine
 node test/street.mjs [--parts cars,marks,walks,shots] [--no-build] [--places "Powell,Castro"]
 node test/sf-life.mjs [--no-build]
-node sf/check-highway-grades.mjs [--dist dist-sf] [--require-footbridge] [--tiles DIR --graphs DIR --kerbs FILE --bridges FILE] [--box x0,z0,x1,z1]
-node sf/street-shots.mjs --out ~/.village/engine/sf/street-2/new [--only city|realm]
+node sf/check-highway-grades.ts [--dist dist-sf] [--require-footbridge] [--tiles DIR --graphs DIR --kerbs FILE --bridges FILE] [--box x0,z0,x1,z1]
+node sf/street-shots.ts --out ~/.village/engine/sf/street-2/new [--only city|realm]
 ~/.village/engine/bay/venv/bin/python -I sf/street_checks.py ~/.village/engine/sf/street-2/new
 ~/.village/engine/bay/venv/bin/python -I sf/street_sheet.py photos ~/.village/engine/sf/street-2/new
 ~/.village/engine/bay/venv/bin/python -I sf/street_sheet.py sheet OLD NEW OUT

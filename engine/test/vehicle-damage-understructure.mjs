@@ -372,7 +372,7 @@ if (existsSync(ON_DISK_UNDERSTRUCTURE_GLB)) {
     )
   }
 
-  // Rear-first `motor.feet` remapping (matches fleet.mjs / car-preset.ts / buildSculptedStageCore)
+  // Rear-first `motor.feet` remapping (matches fleet.ts / car-preset.ts / buildSculptedStageCore)
   const rearFirstFeet = [
     { at: [8, 0, 2] },  // foot 0 = RL (-X, -Z)
     { at: [8, 0, 18] }, // foot 1 = RR (-X, +Z)

@@ -1,9 +1,9 @@
 // What stands in San Francisco at a height of its own, for the check a building selection has to pass
-// (engine/sf/placed-things.mjs, #2580). Name this file to the build: `--placed-things`. Whatever is put in the city at a
+// (engine/sf/placed-things.ts, #2580). Name this file to the build: `--placed-things`. Whatever is put in the city at a
 // fixed height belongs in the list.
 import { readFileSync } from 'node:fs'
-import { seated } from '../../../../engine/sf/boards.mjs'
-import { ofCells, settling } from '../../../../engine/sf/placed-things.mjs'
+import { seated } from '../../../../engine/sf/boards.ts'
+import { ofCells, settling } from '../../../../engine/sf/placed-things.ts'
 import { things } from '../../../../engine/page/eggs-things.ts'
 import { boardEdit } from './ad-boards/board.ts'
 import { PLACED } from './ad-boards/placed.ts'

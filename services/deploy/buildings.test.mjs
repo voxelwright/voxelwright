@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { brotliCompressSync } from 'node:zlib'
-import { placeRulesBin } from '../../engine/sf/place-rules.mjs'
+import { placeRulesBin } from '../../engine/sf/place-rules.ts'
 
 const here = import.meta.dirname, repo = join(here, '..', '..')
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex')
@@ -29,7 +29,7 @@ function checkout(t, city = null) {
   const pin = sha(JSON.stringify(manifest))
   put('checkout/engine/sf/pilot/current.json', JSON.stringify({ version: 1, release: pin, manifest: `releases/${pin}/manifest.json` }))
   /**
-   * A build of the city as sf/build.mjs leaves it. `rules` and `seen` are other rules and the few buildings of its landing,
+   * A build of the city as sf/build.ts leaves it. `rules` and `seen` are other rules and the few buildings of its landing,
    * `view` and `mark` change its landing's view and its pointer, and `rebuilt` makes it a city of an older build, with a
    * selection of rebuilt buildings bound to its manifest.
    */
@@ -41,7 +41,7 @@ function checkout(t, city = null) {
     put(`${name}/bay/rules-${sha(pack)}.bin`, pack)
     put(`${name}/sf/current.json`, JSON.stringify(pointer))
     put(`${name}/sf/index.html`, '<html></html>')
-    // Of a generated city the landing has the few buildings it can see (sf/landing.mjs `rulesSeen`).
+    // Of a generated city the landing has the few buildings it can see (sf/landing.ts `rulesSeen`).
     const own = seen ? Buffer.concat([placeRulesBin({}), seen]) : pack
     put(`${name}/landing/view-0a.json`, JSON.stringify({ realm: { pinned: { ...pointer, rulesSha256: sha(own), ...view }, bay: seen ? { houses: { bytes: seen.length, sha256: sha(seen), of: sha(city) } } : {} } }))
     put(`${name}/landing/bay/rules-${sha(own)}.bin.br`, brotliCompressSync(own))
@@ -115,7 +115,7 @@ test('the deploy job covers the engine files used to check cities', () => {
   const workflow = readFileSync(join(repo, '.github/workflows/check.yml'), 'utf8')
   const filter = workflow.match(/emit deploy "\$\(match '([^']+)'/)
   assert.ok(filter, 'missing deploy job path filter')
-  const paths = new Set(['engine/sf/build.mjs', 'engine/sf/landing.mjs', 'engine/sf/heroes.json', 'engine/sf/landmarks/landmarks.bin.br'])
+  const paths = new Set(['engine/sf/build.ts', 'engine/sf/landing.ts', 'engine/sf/heroes.json', 'engine/sf/landmarks/landmarks.bin.br'])
   for (const name of ['buildings.ts', 'buildings.test.mjs']) {
     const text = readFileSync(join(here, name), 'utf8')
     for (const [, file] of text.matchAll(/(?:from |import\()'\.\.\/\.\.\/(engine\/[^']+)'/g)) paths.add(file)

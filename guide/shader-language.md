@@ -458,7 +458,7 @@ For a local SF build, supply the trusted game binding at build time. This requir
 
 ```sh
 node --input-type=module -e "import {roadMaterial} from './games/voxels-world/src/road-material.ts'; console.log(roadMaterial)" > /tmp/road.wgsl
-node engine/sf/build.mjs --fast --out /tmp/rain-city --road-material /tmp/road.wgsl
+node engine/sf/build.ts --fast --out /tmp/rain-city --road-material /tmp/road.wgsl
 SHADER_FRAMES=/tmp/rain npm run test:road-material -- /tmp/rain-city
 ```
 

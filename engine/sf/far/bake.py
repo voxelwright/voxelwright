@@ -8,7 +8,7 @@ building, a row of footprints.geojson counted from 1) and ground.npy (1 m, NAVD8
 square's arrays reach PAD metres past it, so a wall at its edge knows its neighbour.
 
 Writes ~/.village/engine/sf/far/squares/<square>/: index.json and a block of faces for each 500 m tile of the frame's
-grid the square touches (sf/far/pack.mjs packs them into the release's far tiles). Layers:
+grid the square touches (sf/far/pack.ts packs them into the release's far tiles). Layers:
   far      what stands (buildings, trees), cells of 1 m (`--cell`), heights in steps of a cell. Half a metre is #423's
            far layer, for a 25 degree lens over 1 to 3 km; at the 70 degrees a visitor roams with a pixel is a metre and
            more past 600 m, and downtown 1 m is 3.8 MiB a square kilometre at Brotli 5 against 9.6
@@ -41,7 +41,7 @@ def archive(square):
     return next(f'{d}/{square}.zip' for d in INPUTS if os.path.exists(f'{d}/{square}.zip'))
 OUT = os.path.expanduser('~/.village/engine/sf/far/squares')
 E0, N0, SEA = 500_000.0, 4_250_000.0, 1.0
-TILE = 500.0  # metres: the far model's tiles (pack.mjs SIZE)
+TILE = 500.0  # metres: the far model's tiles (pack.ts SIZE)
 VERSION = 4  # Merge rectangles within each block and survey square, keeping neighbour heights at the seam.
 NAMES = os.path.join(HERE, '..', '..', 'landing', 'ina', 'names.json')
 

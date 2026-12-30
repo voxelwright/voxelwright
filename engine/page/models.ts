@@ -12,7 +12,7 @@
 //     as data (make/form.ts): nothing in it is run, and it is given no tools.
 //   - Nothing is asked unless the visitor asked: whoever calls `reply` passes on only what a person typed.
 //
-// The requests are written by hand: the page is plain modules with nothing bundled (sf/build.mjs), so no provider's
+// The requests are written by hand: the page is plain modules with nothing bundled (sf/build.ts), so no provider's
 // SDK can be loaded, and four small requests of one shape are less to carry than four libraries.
 // A subscription (through the provider's own program on the visitor's machine) is another route, not this file's.
 

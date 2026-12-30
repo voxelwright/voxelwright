@@ -1,10 +1,10 @@
-// The lamp mirror check (#584, m21): sf/lamp-mirror.mjs on synthetic masks, on the committed masks of every car, and on the
+// The lamp mirror check (#584, m21): sf/lamp-mirror.ts on synthetic masks, on the committed masks of every car, and on the
 // masks the pious and the furia had before the cut learned to apply a side trace to both sides (fixtures: the old front,
 // rear and top of each, which the check must refuse). Also hero-mask-draft's `tracedViews`. No GPU, no wasm.
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
-import { MASK_ID } from '../sf/asset-masks.mjs'
-import { MIN_LAMP_MIRROR, lampMirror, lampMirrorFault, lampMirrorLimit, lampSides, readMasksDir } from '../sf/lamp-mirror.mjs'
+import { MASK_ID } from '../sf/asset-masks.ts'
+import { MIN_LAMP_MIRROR, lampMirror, lampMirrorFault, lampMirrorLimit, lampSides, readMasksDir } from '../sf/lamp-mirror.ts'
 
 let passed = 0
 const test = (name, fn) => { fn(); passed++; console.log(`ok - ${name}`) }

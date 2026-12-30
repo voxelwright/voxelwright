@@ -8,8 +8,8 @@
 import { createLandmarkLamps } from '../page/landmark-lamps.ts'
 import { WINDOW_AMBER } from '../page/style.ts'
 import { houseStands } from '../page/whole-houses.ts'
-import { encodeHouses, give, openCore } from '../sf/houses.mjs'
-import { placeRulesBin } from '../sf/place-rules.mjs'
+import { encodeHouses, give, openCore } from '../sf/houses.ts'
+import { placeRulesBin } from '../sf/place-rules.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }

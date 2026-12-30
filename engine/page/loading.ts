@@ -1,4 +1,4 @@
-// The loader a realm's page shows until the visitor can use it (#450, loading.html, put in by sf/build.mjs): told
+// The loader a realm's page shows until the visitor can use it (#450, loading.html, put in by sf/build.ts): told
 // each stage as it ends, how far the active stage is, and when the place is ready or the page has failed. A page without
 // it (the engine's own, a world the server keeps) is told nothing.
 

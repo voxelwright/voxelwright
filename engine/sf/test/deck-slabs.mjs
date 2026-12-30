@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
-import { LANE, SLAB_MIN, countSlabs, groundSegments, laneOffsets, segmentKey } from '../check-deck-slabs.mjs'
+import { LANE, SLAB_MIN, countSlabs, groundSegments, laneOffsets, segmentKey } from '../check-deck-slabs.ts'
 
 // A five-lane ground motorway 300 m long along +x at z = 1000 (cells), listed by two squares' graphs, once each way round.
 const road = (id, line) => ({ id, highway: 'motorway', bridge: 'no', tunnel: 'no', layer: 0, lanes: 5, name: 'test', line })
@@ -89,7 +89,7 @@ function runDetector(t, tiles, roads = [shortRoad]) {
     memory: { buffer: new ArrayBuffer(64) }, bay_room: () => 0, bay_begin() {},
     bay_kerbs: () => 1, bay_bridges: () => 1, bay_load: () => 1, surface4_at: () => 0, bay_bridge_y: () => -1e9,
   } } })`)
-  const script = fileURLToPath(new URL('../check-deck-slabs.mjs', import.meta.url))
+  const script = fileURLToPath(new URL('../check-deck-slabs.ts', import.meta.url))
   return spawnSync(process.execPath, [
     '--import', core, script, '--dist', dist, '--core', join(dist, 'core.wasm'),
     ...[tiles].flat().filter((value) => value !== undefined).flatMap((value) => ['--tiles', value]),

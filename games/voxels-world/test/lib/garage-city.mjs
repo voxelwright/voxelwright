@@ -3,7 +3,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { withHouses } from '../../../../engine/page/building-inputs.ts'
-import { rulesFile } from '../../../../engine/sf/place-rules.mjs'
+import { rulesFile } from '../../../../engine/sf/place-rules.ts'
 import { here } from '../../../../engine/test/kit.mjs'
 
 /** Fresh core per drive, with the selected release's fine tiles and overlays. */
@@ -17,7 +17,7 @@ export function garageCity(dist) {
   const rulesPath = join(dist, 'bay', rulesFile(release))
   const hasRules = existsSync(rulesPath)
   const releaseRules = hasRules ? readFileSync(rulesPath) : null
-  const releaseNote = release.release === pin ? `release ${pin.slice(0, 12)} (the pin)` : `release ${release.release.slice(0, 12)}, but the pin is ${pin.slice(0, 12)}: rebuild ${dist} (node sf/build.mjs --fast --out <dir>) before trusting a failure`
+  const releaseNote = release.release === pin ? `release ${pin.slice(0, 12)} (the pin)` : `release ${release.release.slice(0, 12)}, but the pin is ${pin.slice(0, 12)}: rebuild ${dist} (node sf/build.ts --fast --out <dir>) before trusting a failure`
   console.log(releaseNote)
   const manifest = json(manifestPath), level = manifest.levels.find((l) => l.level === 0)
   // What the page's core takes: the place's rules, and behind them the release's generated buildings (#2844).

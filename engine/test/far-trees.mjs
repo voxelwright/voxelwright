@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Automated checks for core-baked far trees in the far model (#2836, sf/far/trees-tile.mjs & page/far.ts).
+// Automated checks for core-baked far trees in the far model (#2836, sf/far/trees-tile.ts & page/far.ts).
 //
 //   node engine/test/far-trees.mjs
 //
@@ -22,10 +22,10 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { farWhole } from '../page/far.ts'
-import { BANDS, SIZE, extent, measure, packFaces, readFaces, sizeOf, wayOf } from '../sf/far/codec.mjs'
-import { NUMBER } from '../sf/far/codec.mjs'
-import { bakeHouseFar } from '../sf/far/houses.mjs'
-import { isSurveyedTreeFace, kindRgb } from '../sf/far/houses-tile.mjs'
+import { BANDS, SIZE, extent, measure, packFaces, readFaces, sizeOf, wayOf } from '../sf/far/codec.ts'
+import { NUMBER } from '../sf/far/codec.ts'
+import { bakeHouseFar } from '../sf/far/houses.ts'
+import { isSurveyedTreeFace, kindRgb } from '../sf/far/houses-tile.ts'
 import {
   TREE_CELL,
   TREE_LAYER,
@@ -34,9 +34,9 @@ import {
   dropTileL0Packs,
   loadTileL0Packs,
   queryTileTrees,
-} from '../sf/far/trees-tile.mjs'
-import { encodeHouses, give, openCore } from '../sf/houses.mjs'
-import { placeRulesBin } from '../sf/place-rules.mjs'
+} from '../sf/far/trees-tile.ts'
+import { encodeHouses, give, openCore } from '../sf/houses.ts'
+import { placeRulesBin } from '../sf/place-rules.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }

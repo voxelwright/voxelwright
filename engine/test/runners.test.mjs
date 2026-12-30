@@ -164,7 +164,7 @@ test('a failed SF build can retry the same fresh output directory', () => {
     const dist = join(dir, 'output')
     const missing = join(dir, 'missing-street-manifest.json')
     for (let attempt = 0; attempt < 2; attempt++) {
-      const result = runNode('sf/build.mjs', ['--out', dist, '--fresh-out', '--street-manifest', missing])
+      const result = runNode('sf/build.ts', ['--out', dist, '--fresh-out', '--street-manifest', missing])
       assert.equal(result.status, 1)
       assert.match(result.stderr, /ENOENT.*missing-street-manifest\.json/)
       assert.equal(existsSync(dist), false)
@@ -177,7 +177,7 @@ test('a failed SF build can retry the same fresh output directory', () => {
 test('interrupting a fresh SF build leaves its output path available for retry', { timeout: 8000, skip: process.platform === 'win32' }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'sf-signal-dist-'))
   const out = join(dir, 'output')
-  const builder = pathToFileURL(join(here, 'sf/build-output.mjs')).href
+  const builder = pathToFileURL(join(here, 'sf/build-output.ts')).href
   const script = `
     import { createFreshSfOutput } from ${JSON.stringify(builder)}
     if (!createFreshSfOutput(process.argv[1])) process.exit(2)
@@ -214,7 +214,7 @@ test('standalone SF recovery builds a fresh distribution and reuses one with --n
       const child = createRequire(import.meta.url)('node:child_process')
       child.spawnSync = (_bin, args) => {
         console.log(JSON.stringify(args))
-        if (args[0] === 'sf/build.mjs') mkdirSync(args[2])
+        if (args[0] === 'sf/build.ts') mkdirSync(args[2])
         return { status: 0 }
       }
       syncBuiltinESMExports()
@@ -228,7 +228,7 @@ test('standalone SF recovery builds a fresh distribution and reuses one with --n
     }
     const check = ['../games/voxels-world/test/sf-recovery.mjs', '--dist', dist]
     assert.deepEqual(run('--no-build'), [check])
-    assert.deepEqual(run(), [['sf/build.mjs', '--out', dist, '--fresh-out'], check])
+    assert.deepEqual(run(), [['sf/build.ts', '--out', dist, '--fresh-out'], check])
     assert.deepEqual(run('--no-build'), [check])
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -272,7 +272,7 @@ const isScript = (f) => /(?<!\.d)\.(mjs|ts)$/.test(f) && !f.startsWith('fixtures
 test('a check renamed to TypeScript is still found, mapped and listed as it was (#2877)', () => {
   for (const f of ['falls.ts', 'unit/a.ts', 'feature-cuts/compatibility.test.ts']) assert.ok(isScript(f), f)
   for (const f of ['fixtures/a.ts', 'kit.d.ts', 'lib/a.ts']) assert.ok(!isScript(f), f)
-  for (const file of ['engine/sf/landing.mjs', 'engine/test/falls.mjs', 'engine/test/player.mjs', 'games/voxels-world/test/unit/play-gate-crash.mjs', 'games/voxels-world/test/lib/garage-city.mjs', 'kits/test/lane-grid.mjs', 'engine/plugins.mjs']) {
+  for (const file of ['engine/sf/landing.ts', 'engine/test/falls.mjs', 'engine/test/player.mjs', 'games/voxels-world/test/unit/play-gate-crash.mjs', 'games/voxels-world/test/lib/garage-city.mjs', 'kits/test/lane-grid.mjs', 'engine/plugins.mjs']) {
     assert.deepEqual([...covering([file.replace(/mjs$/, 'ts')]).names], [...covering([file]).names], file)
   }
   const player = runNode('test/all.mjs', ['--changed'], { ENGINE_CHANGED_FILES: 'engine/test/player.ts' })
@@ -340,13 +340,13 @@ test('lighting edits select the CPU regression and leave Phase 6 GPU available b
 test('whatever puts a thing in the city at a height of its own asks what stands under it (#2580)', () => {
   const sf = 'games/voxels-world/places/sf/'
   for (const file of [sf + 'placed-things.mjs', sf + 'ad-boards/placed.ts', sf + 'ad-boards/board.ts', sf + 'flight/pads.ts', 'engine/page/boards.ts', 'engine/page/eggs-things.ts',
-    'engine/sf/boards.mjs', 'engine/sf/boards.json', 'engine/sf/build.mjs', 'engine/sf/placed-things.mjs', 'games/voxels-world/test/sf-placed-things.mjs']) {
+    'engine/sf/boards.ts', 'engine/sf/boards.json', 'engine/sf/build.ts', 'engine/sf/placed-things.ts', 'games/voxels-world/test/sf-placed-things.mjs']) {
     const { names } = covering([file])
     assert.ok(names.has('sf-placed-things') || names.has(EVERY), file)
   }
   // A thing's own module is any module of the page: it keeps every check.
   assert.ok(covering(['engine/page/eggs-things.ts']).names.has(EVERY))
-  for (const file of ['engine/sf/build.mjs', 'engine/sf/placed-things.mjs', 'engine/test/placed-things.mjs']) assert.ok(covering([file]).names.has('placed-things'), file)
+  for (const file of ['engine/sf/build.ts', 'engine/sf/placed-things.ts', 'engine/test/placed-things.mjs']) assert.ok(covering([file]).names.has('placed-things'), file)
 })
 
 test('nested test edits select just their registered check', () => {
@@ -373,10 +373,10 @@ test('compiler edits select GPU replay of authoring trials', () => {
   assert.ok(covering(['engine/shader/compile.ts']).names.has('shader-trials'))
 })
 
-test('changed.mjs narrows server/rules/make files and covers car checks on engine/sf/cars.mjs', () => {
-  const cars = covering(['engine/sf/cars.mjs'])
+test('changed.mjs narrows server/rules/make files and covers car checks on engine/sf/cars.ts', () => {
+  const cars = covering(['engine/sf/cars.ts'])
   for (const want of ['sculpt-cars', 'smooth-cars', 'made-cars', 'sf-life', 'street']) {
-    assert.ok(cars.names.has(want), `engine/sf/cars.mjs should cover ${want}`)
+    assert.ok(cars.names.has(want), `engine/sf/cars.ts should cover ${want}`)
   }
 
   for (const narrow of ['engine/world.mjs', 'engine/serve.mjs', 'engine/plugins.mjs', 'engine/rules/blows.ts', 'engine/make/rules.ts']) {
@@ -826,11 +826,11 @@ error: test failed, to rerun pass \`--lib\`
 })
 
 test('a mesh car registry change runs every gate test that reads it (#798 changed the patrol wheel; only gates-geometry-2 pinned it)', () => {
-  for (const file of ['engine/sf/hero-vehicles.mjs']) {
+  for (const file of ['engine/sf/hero-vehicles.ts']) {
     const { names } = covering([file])
     for (const check of ['gates-geometry', 'gates-geometry-2', 'gates-lights', 'gates-oracle']) assert.ok(names.has(check), `${file} runs ${check}`)
   }
-  for (const check of ['gates-geometry', 'gates-geometry-2', 'gates-lights']) assert.ok(covering(['engine/sf/gates/tyres.mjs']).names.has(check))
+  for (const check of ['gates-geometry', 'gates-geometry-2', 'gates-lights']) assert.ok(covering(['engine/sf/gates/tyres.ts']).names.has(check))
 })
 
 /**

@@ -15,7 +15,7 @@ interface CityPointer { release: string; manifest: string; rulesSha256: string; 
 interface CityManifest { houses?: { path: string; sha256: string }; buildings?: unknown }
 /** The landing's view record: the city it shows, and the few buildings it can see. */
 interface LandingView { realm?: { pinned?: CityPointer; bay?: { houses?: { of?: string } } } }
-type AreReleaseRules = typeof import('../../engine/sf/place-rules.mjs')['areReleaseRules']
+type AreReleaseRules = typeof import('../../engine/sf/place-rules.ts')['areReleaseRules']
 
 const repo = dirname(dirname(dirname(fileURLToPath(import.meta.url)))), PILOT = join(repo, 'engine', 'sf', 'pilot')
 const DIGEST = /^[0-9a-f]{64}$/
@@ -65,7 +65,7 @@ async function cityIn(folder: string): Promise<{ release: string; manifest: stri
   must(sha(bytes) === pointer.release, `${folder}'s manifest is not the release it names`)
   must(pointer.buildings === undefined && manifest.buildings === undefined, `${folder} was built with a selection of rebuilt buildings, which nothing ships: build the city again`)
   must(pointer.release === pin, `${folder} holds release ${pointer.release.slice(0, 12)}, not the pinned ${pin.slice(0, 12)}`)
-  const { areReleaseRules } = await import('../../engine/sf/place-rules.mjs')
+  const { areReleaseRules } = await import('../../engine/sf/place-rules.ts')
   checkRules(folder, at, pointer, manifest, areReleaseRules)
   return { release: pin, manifest: pointer.manifest }
 }

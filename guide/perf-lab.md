@@ -36,7 +36,7 @@ Relative paths (such as `--symbols engine/page/core.symbols.json`, `--dist`, or 
 | `audio-track` | `audio-track.mjs` | Whether a change moved, added or dropped a sound | built SF release and the GPU for `record`; two saved tracks for `compare` |
 | `readiness` | `readiness.mjs` | Whether weather or camera changes compile pipelines or meet cold draws | built SF release and the GPU for `run`; a saved report for `judge` |
 
-Build the SF release with `node engine/sf/build.mjs --fast --out <dir>`. A linked worktree's shared `engine/dist-sf` may be older than your change: `engine/sf/build.mjs` refuses to build into that link, and warns on stderr when `--fast` bundles a non-release `engine/page/core.wasm` (which `ab` refuses). These warn about it and still run, so read the warnings:
+Build the SF release with `node engine/sf/build.ts --fast --out <dir>`. A linked worktree's shared `engine/dist-sf` may be older than your change: `engine/sf/build.ts` refuses to build into that link, and warns on stderr when `--fast` bundles a non-release `engine/page/core.wasm` (which `ab` refuses). These warn about it and still run, so read the warnings:
 
 - `frame` warns when the linked `engine/dist-sf` lags `engine/sf/` or `engine/bay/` (only when neither `--dist` nor `ENGINE_SF_DIST` names a folder), and when `engine/page/core.wasm` lags `engine/core/`.
 - `damage`, `audio-track` and `readiness` warn when the folder they use is a link built before the last commit to `engine/sf/` or `engine/bay/`.

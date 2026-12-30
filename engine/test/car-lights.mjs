@@ -379,7 +379,7 @@ const dist = resolve(here, arg('dist', 'dist-sf'))
 const shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'car-lights-check'))
 
 if (!has('no-build')) {
-  const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--out', dist], { cwd: here, encoding: 'utf8' })
+  const built = spawnSync(process.execPath, [join(here, 'sf/build.ts'), '--out', dist], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
 }
 mkdirSync(shots, { recursive: true })

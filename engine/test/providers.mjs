@@ -1,6 +1,6 @@
 // The four providers of page/models.ts, answered by a check itself (Playwright routes their hosts): a list of models
 // for a made-up key, then a stream that spells a small thing in the maker's form. Nothing here reaches a provider.
-// For test/sf-connect.mjs and sf/connect-shots.mjs.
+// For test/sf-connect.mjs and sf/connect-shots.ts.
 
 /** A made-up key for each, and only that key is taken. */
 export const KEYS = { anthropic: 'sk-ant-madeup-0001-Q7b2Lx', openai: 'sk-proj-madeup-0002-Z4k9Rv', gemini: 'AIzaMadeUp0003xP8wTt', openrouter: 'sk-or-v1-madeup-0004-M3n6Ds' }

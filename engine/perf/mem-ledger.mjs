@@ -371,7 +371,7 @@ export function resolveDistDir(dist, { cwd = process.cwd(), engineDir = here } =
     const indexFile = join(dir, 'sf', 'index.html')
     if (!existsSync(indexFile)) {
       throw new Error(
-        `--dist "${dist}" is not a built SF folder (expected ${indexFile}): build one with \`node engine/sf/build.mjs --fast --out <dir>\``,
+        `--dist "${dist}" is not a built SF folder (expected ${indexFile}): build one with \`node engine/sf/build.ts --fast --out <dir>\``,
       )
     }
     return dir

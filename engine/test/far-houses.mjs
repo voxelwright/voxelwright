@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Automated checks for generated buildings in the far model (#2580, sf/far/houses.mjs).
+// Automated checks for generated buildings in the far model (#2580, sf/far/houses.ts).
 //
 //   node engine/test/far-houses.mjs
 //   node engine/test/far-houses.mjs --houses <file.hse> --release <dir>
@@ -15,13 +15,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { BANDS, SIZE, extent, measure, packFaces, readFaces, sizeOf, wayOf } from '../sf/far/codec.mjs'
-import { NUMBER } from '../sf/far/codec.mjs'
-import { HOUSE_FACE_ID, HOUSES_SORT, bakeHouseFar, resolveRelease } from '../sf/far/houses.mjs'
-import { LOW_CELL, auditWholeCityBid0 } from '../sf/far/houses-tile.mjs'
+import { BANDS, SIZE, extent, measure, packFaces, readFaces, sizeOf, wayOf } from '../sf/far/codec.ts'
+import { NUMBER } from '../sf/far/codec.ts'
+import { HOUSE_FACE_ID, HOUSES_SORT, bakeHouseFar, resolveRelease } from '../sf/far/houses.ts'
+import { LOW_CELL, auditWholeCityBid0 } from '../sf/far/houses-tile.ts'
 import { farWhole } from '../page/far.ts'
-import { HOUSE_BYTES, encodeHouses, give, openCore, readHouseSection } from '../sf/houses.mjs'
-import { placeRulesBin } from '../sf/place-rules.mjs'
+import { HOUSE_BYTES, encodeHouses, give, openCore, readHouseSection } from '../sf/houses.ts'
+import { placeRulesBin } from '../sf/place-rules.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -34,7 +34,7 @@ const arg = (name, fallback = null) => {
 // the corrections the photographed city's faces take. A city's roofs all went dark along one line, 500 m out.
 {
   const page = readFileSync(new URL('../page/far.ts', import.meta.url), 'utf8')
-  const layers = [...new Set([...readFileSync(new URL('../sf/far/houses-tile.mjs', import.meta.url), 'utf8').matchAll(/'(house[a-z-]*)'/g)].map((m) => m[1]))]
+  const layers = [...new Set([...readFileSync(new URL('../sf/far/houses-tile.ts', import.meta.url), 'utf8').matchAll(/'(house[a-z-]*)'/g)].map((m) => m[1]))]
   const paints = [...page.matchAll(/select\(farPaint\([^;]*;/g)].map((m) => m[0])
   check(layers.includes('house') && layers.includes('house-far') && layers.every((l) => farWhole(l) >= 3) && ['far', 'near', 'solid'].every((l) => farWhole(l) === 0)
     && paints.length === 2 && /generated\);/.test(paints[0]) && /b\.whole >= 3u\);/.test(paints[1]) && page.includes('let generated = b.whole >= 3u;'),

@@ -1,8 +1,8 @@
 // Headless unit & contract checks for the systemic Valet portrait pipeline (#1260):
-//   - sf/valet-podium.mjs: CLI parsing, HMS1 + HSK1 target resolution, portrait completeness check, crop/tint math
-//   - sf/valet-fleet.mjs: CLI parsing and HSK1/HMS1 fleet wiring
-//   - sf/ship-cars.mjs: Valet portrait planning (`planShipValet`) across --add / --pin / --portraits / --skip-portraits
-//   - sf/workbench.mjs: `parseLamps`, refusing retired HSK1 packs (#2239)
+//   - sf/valet-podium.ts: CLI parsing, HMS1 + HSK1 target resolution, portrait completeness check, crop/tint math
+//   - sf/valet-fleet.ts: CLI parsing and HSK1/HMS1 fleet wiring
+//   - sf/ship-cars.ts: Valet portrait planning (`planShipValet`) across --add / --pin / --portraits / --skip-portraits
+//   - sf/workbench.ts: `parseLamps`, refusing retired HSK1 packs (#2239)
 //   - page/oracle-glb.ts & page/husk-view.ts & page/main/frame-overlays.ts: ROLE_DEBUG + debug forwarding wired
 //   - Repo completeness: every (model, colour) in carModels x carColors and every meshFleet role fixture is present
 import assert from 'node:assert/strict'
@@ -19,11 +19,11 @@ import {
   portraitCrop,
   resolvePortraitTarget,
   valetTint,
-} from '../sf/valet-podium.mjs'
-import { parseValetFleetArgs } from '../sf/valet-fleet.mjs'
-import { planShipValet } from '../sf/ship-cars.mjs'
+} from '../sf/valet-podium.ts'
+import { parseValetFleetArgs } from '../sf/valet-fleet.ts'
+import { planShipValet } from '../sf/ship-cars.ts'
 import { portraitFaults, roleOf } from './valet-portraits.mjs'
-import { buildSculptedStageCore, parseLamps } from '../sf/workbench.mjs'
+import { buildSculptedStageCore, parseLamps } from '../sf/workbench.ts'
 import { covering } from './changed.mjs'
 import { carColors, carModels } from '../page/summon.ts'
 import { meshFleet } from '../page/valet-models.ts'
@@ -205,10 +205,10 @@ try {
   const oracleSrc = readFileSync(join(engineRoot, 'page/oracle-glb.ts'), 'utf8')
   const huskViewSrc = readFileSync(join(engineRoot, 'page/husk-view.ts'), 'utf8')
   const overlaysSrc = readFileSync(join(engineRoot, '../games/voxels-world/places/sf/main/frame-overlays.ts'), 'utf8')
-  const podiumSrc = readFileSync(join(engineRoot, 'sf/valet-podium.mjs'), 'utf8')
-  const wbSrc = readFileSync(join(engineRoot, 'sf/workbench.mjs'), 'utf8')
-  const shipSrc = readFileSync(join(engineRoot, 'sf/ship-cars.mjs'), 'utf8')
-  const fleetSrc = readFileSync(join(engineRoot, 'sf/valet-fleet.mjs'), 'utf8')
+  const podiumSrc = readFileSync(join(engineRoot, 'sf/valet-podium.ts'), 'utf8')
+  const wbSrc = readFileSync(join(engineRoot, 'sf/workbench.ts'), 'utf8')
+  const shipSrc = readFileSync(join(engineRoot, 'sf/ship-cars.ts'), 'utf8')
+  const fleetSrc = readFileSync(join(engineRoot, 'sf/valet-fleet.ts'), 'utf8')
   const portraitsCheckSrc = readFileSync(join(engineRoot, 'test/valet-portraits.mjs'), 'utf8')
   assert.ok(oracleSrc.includes('override ROLE_DEBUG: bool = false;'), 'oracle-glb declares ROLE_DEBUG override')
   assert.ok(huskViewSrc.includes('if (ROLE_DEBUG)'), 'husk-view handles ROLE_DEBUG in glass shader')
@@ -222,16 +222,16 @@ try {
   const wbExtSrc = readFileSync(join(engineRoot, 'page/studio/workbench-ext.ts'), 'utf8')
   assert.ok(wbExtSrc.includes("if (act === 'setSculptedDisplay')"), 'workbench-ext forwards setSculptedDisplay')
   assert.ok(wbSrc.includes("renderer === 'sculpted'"), 'workbench resets the sculpted display before loading another asset')
-  assert.ok(shipSrc.includes("'engine/sf/build.mjs'") && !shipSrc.includes('huskDirs') && shipSrc.includes('sculptedDirs'), 'ship-cars forwards --sculpted-dir (not the retired --husk-dir) to sf/build.mjs')
+  assert.ok(shipSrc.includes("'engine/sf/build.ts'") && !shipSrc.includes('huskDirs') && shipSrc.includes('sculptedDirs'), 'ship-cars forwards --sculpted-dir (not the retired --husk-dir) to sf/build.ts')
   assert.ok(fleetSrc.includes('if (heroMesh || husk || sculpted || hasSculptedPack(id, opts.sculptedDirs))') && !fleetSrc.includes('hasHuskPack'), 'valet-fleet lists mesh cars by their record, with no loose HSK1 pack lookup (#2239)')
   assert.ok(fleetSrc.includes('existsSync(join(opts.cars, `${DELIVERY_SCOOTER_ID}.json`))'), 'valet-fleet requires <cars>/scooter.json before promoting fallback scooter to meshFleet')
   assert.ok(fleetSrc.includes('opts.assets ?? opts.cars'), 'valet-fleet passes --assets to valet-podium')
   assert.ok(portraitsCheckSrc.includes("indexOf('--ids')"), 'valet-portraits accepts --ids for standalone Factory vehicle verification')
-  const shipChecks = covering(['engine/sf/ship-cars.mjs']).names
+  const shipChecks = covering(['engine/sf/ship-cars.ts']).names
   assert.ok(shipChecks.has('ship-cars') && shipChecks.has('valet-pipeline'), 'changed.mjs runs both ship-cars and valet-pipeline when ship-cars.mjs changes')
 
   // 8. CLI negative checks: invalid --portraits mode and empty --ids.
-  const badPortraits = spawnSync(process.execPath, [join(engineRoot, 'sf/ship-cars.mjs'), '--portraits=missng'], { encoding: 'utf8' })
+  const badPortraits = spawnSync(process.execPath, [join(engineRoot, 'sf/ship-cars.ts'), '--portraits=missng'], { encoding: 'utf8' })
   assert.notEqual(badPortraits.status, 0, 'ship-cars rejects invalid --portraits value')
   assert.match(badPortraits.stderr, /must be "all" or "missing"/)
   const emptyIds = spawnSync(process.execPath, [join(engineRoot, 'test/valet-portraits.mjs'), '--ids', ','], { encoding: 'utf8' })

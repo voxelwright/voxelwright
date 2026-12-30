@@ -1,7 +1,7 @@
 // End-to-end verification for Voxelwright's Native In-Game T3 Studio, Game-Use MCP, & IDE (#98).
 // Tests:
 //   1. Protocol & security units: RFC 9449 ES256 DPoP signing/thumbprint, SessionControl human/agent
-//      takeover & epoch invalidation, UnknownContextRecord (`game-*`) builder, static `sf/build.mjs`
+//      takeover & epoch invalidation, UnknownContextRecord (`game-*`) builder, static `sf/build.ts`
 //      zero-byte leakage proof, Studio Bridge origin & secret enforcement.
 //   2. Full wire-protocol Mock T3 Code Server: descriptor, DPoP /oauth/token exchange, wsTicket,
 //      Effect RPC JSON over /ws (including `\u001e` multi-part frame reassembly & Ack), attachment
@@ -102,7 +102,7 @@ mkdirSync(workDir, { recursive: true })
   check(built.text.includes('t3-context://v1/game-frame/') && built.text.includes('t3-context://v1/game-pick/'), 'buildGameMessageContext embeds t3-context://v1 links')
   check(built.context?.records?.[2]?.payload?.truncated === true, 'buildGameMessageContext truncates payloads >62 KB')
 
-  // Public static bundle isolation check (`sf/build.mjs` regex MUST match zero studio modules after stripTypeScriptTypes!)
+  // Public static bundle isolation check (`sf/build.ts` regex MUST match zero studio modules after stripTypeScriptTypes!)
   const NAMED = /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s*|new URL\(\s*)(['"`])(\.{1,2}\/[^'"`?$]+?)\.(ts|mjs)\b/g
   const mainFiles = [
     new URL('../places/sf/main.ts', import.meta.url),
@@ -117,7 +117,7 @@ mkdirSync(workDir, { recursive: true })
       .filter((m) => m[3].includes('studio'))
       .map((m) => `${url.pathname.split('/page/')[1]} -> ${m[3]}.${m[4]}`)
   })
-  check(studioMatches.length === 0, `sf/build.mjs NAMED import walker reaches 0 Studio files from page/main.ts and page/main/*.ts${studioMatches.length ? ` (${studioMatches.join('; ')})` : ''}`)
+  check(studioMatches.length === 0, `sf/build.ts NAMED import walker reaches 0 Studio files from page/main.ts and page/main/*.ts${studioMatches.length ? ` (${studioMatches.join('; ')})` : ''}`)
 
 
   // ── Release QA units (#255) ──
@@ -185,7 +185,7 @@ mkdirSync(workDir, { recursive: true })
 
     let sfDistErr = ''
     try { await resolveSfDist(join(workDir, 'nonexistent-dist-sf')) } catch (e) { sfDistErr = e.message }
-    check(sfDistErr.includes('--out') && !sfDistErr.includes('`node sf/build.mjs --fast`'), `resolveSfDist error gives runnable --out command (${sfDistErr})`)
+    check(sfDistErr.includes('--out') && !sfDistErr.includes('`node sf/build.ts --fast`'), `resolveSfDist error gives runnable --out command (${sfDistErr})`)
 
     // Tool descriptions match actual capabilities (#391, #1676): derive passive anomaly count from recorder.ts.
     const recorderSrc = readFileSync(new URL('../../../engine/page/recorder.ts', import.meta.url), 'utf8')

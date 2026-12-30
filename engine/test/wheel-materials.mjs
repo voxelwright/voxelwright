@@ -16,7 +16,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { start } from './kit.mjs'
-import { writePng } from '../sf/detail.mjs'
+import { writePng } from '../sf/detail.ts'
 
 const saveIdx = process.argv.indexOf('--save-dir')
 const saveDir = saveIdx > 0 ? process.argv[saveIdx + 1] : null

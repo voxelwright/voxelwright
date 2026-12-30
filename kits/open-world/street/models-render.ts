@@ -1170,7 +1170,7 @@ export function createModelsRender(
   }
   /**
    * Holds the street to these mesh models, whatever the hour and however the fleet has grown, or with null lets it turn
-   * again: a picture taken again has the same cars at its kerbs (sf/loading-postcards.mjs). Cars already out stay out.
+   * again: a picture taken again has the same cars at its kerbs (sf/loading-postcards.ts). Cars already out stay out.
    */
   const pinCast = (ids: readonly string[] | null) => { castPinned = ids && [...ids]; castAt = -Infinity }
   /** Each model's nearest need in cells, for the pack residency (husk-residency.ts): cars on the street, then the cast. */

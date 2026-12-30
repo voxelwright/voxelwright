@@ -212,7 +212,7 @@ def told_of(data, keys, survey, whole):
 
 
 # The game's own reader, which takes a file whole or refuses it.
-READ = "import {readHouses} from '../sf/houses.mjs'; readHouses(process.argv[1])"
+READ = "import {readHouses} from '../sf/houses.ts'; readHouses(process.argv[1])"
 
 
 def main():

@@ -6,7 +6,7 @@ import { setImmediate } from 'node:timers/promises'
 import { PlayerHealth, PLAYER_MAX_HEALTH, playerImpactSpeed } from '../../../kits/combat/player-health.ts'
 import { emptyFrame } from '../../../engine/page/feature-registry.ts'
 import { derivePoliceHud } from '../src/police-ui.ts'
-import { POLICE_STATIONS } from '../../../engine/sf/map.mjs'
+import { POLICE_STATIONS } from '../../../engine/sf/map.ts'
 
 // A small, resident Bay tile enables water detection without the streaming server.
 globalThis.location = new URL('http://localhost/?bay=1_1')

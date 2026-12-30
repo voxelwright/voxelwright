@@ -28,7 +28,7 @@
 // off (boards.ts `dark`): BLOG, EXPLORE and the logos are not lit over the picture.
 //
 // Nothing here is fetched until an egg starts: the pictures (eggs-pictures.ts), the videos and the Matrix's music
-// (sf/eggs/, put there by sf/build.mjs, never in git). Their sound plays because the visitor started it; a browser that
+// (sf/eggs/, put there by sf/build.ts, never in git). Their sound plays because the visitor started it; a browser that
 // holds the sound back gets it muted and an Unmute key, which is that tap. The Matrix without its music is the Matrix.
 import { actions } from './actions.ts'
 import type { Input } from './input.ts'
@@ -159,7 +159,7 @@ const LOOKS: Record<Egg, Look> = {
   // User-supplied YouTube video projected on the skyscrapers.
   youtube: EVENING,
 }
-/** The videos (made for the site by scripts/landing/encode-eggs.ts: 160 x 120, -16 LUFS, HE-AAC; the memes by sf/add-egg.mjs, added once sf/memes.json has come). `outside` is what the panes beyond the picture show. */
+/** The videos (made for the site by scripts/landing/encode-eggs.ts: 160 x 120, -16 LUFS, HE-AAC; the memes by sf/add-egg.ts, added once sf/memes.json has come). `outside` is what the panes beyond the picture show. */
 const VIDEOS: Record<Egg, Video> = {
   rickroll: { file: 'eggs/rick.mp4', title: 'Never Gonna Give You Up', outside: [14, 8, 22, 190], contrast: 1.25,
     start: 'Never gonna give you up. Rick Astley is on every window in the city.', end: 'Never gonna let you down: that was the whole song.' },
@@ -168,7 +168,7 @@ const VIDEOS: Record<Egg, Video> = {
 }
 /** Where each came from, on YouTube (the player's link to it; the memes' added from sf/memes.json). */
 const SOURCES: Record<Egg, string> = { matrix: '8mAZNNrPH0w', rickroll: 'dQw4w9WgXcQ', apple: 'FtutLA63Cp8' }
-/** The Matrix's music (from the film's soundtrack, made by sf/build.mjs's note: HE-AAC, -16 LUFS as the videos), played round while it is up. */
+/** The Matrix's music (from the film's soundtrack, made by sf/build.ts's note: HE-AAC, -16 LUFS as the videos), played round while it is up. */
 const MUSIC = { file: 'eggs/matrix.m4a', title: 'The Matrix' }
 /** What the player says is playing. */
 const TITLES = (egg: Egg) => (egg === 'matrix' ? MUSIC.title : VIDEOS[egg]?.title ?? egg)

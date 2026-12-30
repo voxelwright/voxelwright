@@ -201,7 +201,7 @@ pub extern "C" fn make_sector(sx: i32, sy: i32, sz: i32, lod: u32) -> usize {
 /// one of that column's 8 x 8 sub-columns (`sub` = sx + 8 sz): the top of the highest solid cell or finer cell, in
 /// eighths of the sector's cells from its floor, plus one, in the high 16 bits, and that cell's kind in the low 16, or
 /// 0 where the column is all air. Only cells under `below` (in the sector's cells) are read, so what hangs over a road
-/// (a crown, a wire) is not its top. For checks that read what each level of detail draws (sf/check-streets.mjs, #1114).
+/// (a crown, a wire) is not its top. For checks that read what each level of detail draws (sf/check-streets.ts, #1114).
 #[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn sector_top8(cx: u32, cz: u32, sub: u32, below: u32) -> u32 {

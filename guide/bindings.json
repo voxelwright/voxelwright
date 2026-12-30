@@ -33,8 +33,8 @@
     "kits/characters/character-borrow.ts": "lines:^const BAKE_FPS|^export const BORROWED_CLIPS|^export function (retargetClip|borrowClips|lendClip|askClip)",
     "kits/characters/characters.ts": "lines:^function (donorSlugs|stepBorrow)\\(|^const out: string\\[\\] = \\[SF_PLAYER_SKIN\\]|^if \\(.*\\) out\\.push\\(|failedDonors|m\\.id === SF_PLAYER_SKIN|m\\.borrow(For|Keys)|borrowClips\\(",
     "engine/page/character-format.ts": "lines:^export const DEFAULT_CHARACTER_HEIGHT_CELLS|^export type CanonicalClipKey|^export function resolveClipAliases",
-    "engine/sf/character-pack.mjs": "lines:^export const (SHIPPED_CHARACTERS_DIR|JUST_ADD_Z_EXPORTS_DIR)|^export async function importCharacterGlb|--name|--ship|--latest",
-    "engine/sf/character-graft.mjs": "lines:^export (async )?function|--clip|--into",
+    "engine/sf/character-pack.ts": "lines:^export const (SHIPPED_CHARACTERS_DIR|JUST_ADD_Z_EXPORTS_DIR)|^export async function importCharacterGlb|--name|--ship|--latest",
+    "engine/sf/character-graft.ts": "lines:^export (async )?function|--clip|--into",
     "tools/animation-colab/generate_motion.mjs": "options"
   },
   ".agents/skills/code-craft/SKILL.md": {
@@ -315,8 +315,8 @@
     "engine/factory/sculpt/README.md": "lines:^## Running inspections|^\\| `(render-prompts|drive-sync|studio|alignment|geometry|fit|delivery)`",
     "engine/factory/sculpt/render-prompts.mjs": "lines:^export (const|function) ",
     "engine/factory/sculpt/drive-sync.mjs": "lines:^export (const|function) ",
-    "engine/sf/vlod-read.mjs": "lines:^export (const|function) ",
-    "engine/sf/factory-car.mjs": "lines:^export function (addFactoryCar|addSculptedCar|resolveSculptedPackage|sculptedAssets)"
+    "engine/sf/vlod-read.ts": "lines:^export (const|function) ",
+    "engine/sf/factory-car.ts": "lines:^export function (addFactoryCar|addSculptedCar|resolveSculptedPackage|sculptedAssets)"
   },
   ".agents/skills/visual-effects/SKILL.md": {
     "engine/page/crumbs.ts": "lines:^const (MOST|CARRIED_MOST) =|return vec4f\\(clamp\\(tone, vec3f\\(0\\.0\\), vec3f\\(1\\.0\\)\\), 1\\.0\\);|let gravity = select\\(",
@@ -554,18 +554,18 @@
     "engine/podium/build.mjs": "lines:^export function|^//   node podium/build\\.mjs"
   },
   "engine/sf/far/README.md": {
-    "engine/sf/far/check.mjs": "lines:arg\\('only'",
+    "engine/sf/far/check.ts": "lines:arg\\('only'",
     "engine/page/far.ts": "lines:query.get\\('far|^const NARROW",
-    "engine/sf/far/pack.mjs": "lines:^let \\[we, wn, wfrom, wto, wfar\\]|^export const (SIZE|BANDS)",
+    "engine/sf/far/pack.ts": "lines:^let \\[we, wn, wfrom, wto, wfar\\]|^export const (SIZE|BANDS)",
     "engine/sf/far/grow.sh": "lines:^(node|\"\\$PY\") ",
     "engine/sf/far/bake.py": "lines:^VERSION =",
     "engine/landing/ina/matte.py": "lines:^DETAILED ="
   },
   "engine/sf/release.md": {
     "engine/sf/release.py": "lines:cli.add_argument|receipt\\[\"release\"\\] != digest|\\(\"coreSha256\", core\\)|panel-floors.json|already exists",
-    "engine/sf/build.mjs": "lines:^const STAGED =|pointer.release !== pinned.release|holds no release",
-    "engine/sf/ship-cars.mjs": "lines:^export function ensureStagedRelease|--no-fetch|--sculpted-dir",
-    "engine/sf/vlod-read.mjs": "lines:^export const (VLOD_MAGIC|SCULPTED_RELEASE_MAX_FILE_BYTES)|^export function inspect",
+    "engine/sf/build.ts": "lines:^const STAGED =|pointer.release !== pinned.release|holds no release",
+    "engine/sf/ship-cars.ts": "lines:^export function ensureStagedRelease|--no-fetch|--sculpted-dir",
+    "engine/sf/vlod-read.ts": "lines:^export const (VLOD_MAGIC|SCULPTED_RELEASE_MAX_FILE_BYTES)|^export function inspect",
     "engine/bay/run-city.sh": "lines:release.py",
     "engine/bay/compact_store.py": "lines:parser.add_argument"
   },
@@ -676,15 +676,15 @@
     "scripts/checks.mjs": "checks"
   },
   "guide/city-pipeline.md": {
-    "engine/sf/road-marks-test.mjs": "lines:^test\\(",
+    "engine/sf/road-marks-test.ts": "lines:^test\\(",
     "engine/test/street.mjs": "lines:arg\\('dist'|arg\\('parts'|has\\('no-build'|parts.includes\\('marks'|^check\\(",
-    "engine/sf/marks.mjs": "file",
-    "engine/sf/road-surface-fetch.mjs": "file",
+    "engine/sf/marks.ts": "file",
+    "engine/sf/road-surface-fetch.ts": "file",
     "engine/sf/road-surface-data.json": "file",
     "engine/sf/sidewalk-widths.json": "file",
-    "engine/sf/sidewalk-widths.mjs": "file",
-    "engine/sf/kerbs.mjs": "file",
-    "engine/sf/road-surface.mjs": "file",
+    "engine/sf/sidewalk-widths.ts": "file",
+    "engine/sf/kerbs.ts": "file",
+    "engine/sf/road-surface.ts": "file",
     "engine/sf/landmark-baker/src/heroes.rs": "lines:^(pub(\\(crate\\))? )?const (GG|GT)_",
     "engine/test/golden-gate.mjs": "lines:^\\s*check\\(",
     "engine/bay/fetch.py": "lines:^(EPT|DEM|NAIP|SF|LAYERS|WITHIN_BOX) =|^def keep|if not os\\.path\\.exists\\(path\\)",
@@ -706,13 +706,13 @@
     "engine/bay/bake_traits.py": "lines:^(ARC1_MAGIC|ARC1_RECORD_BYTES|SKIN_MATERIAL|BAY_FORMS|GROUND_STYLES|ROOF_EDGES|WINDOW_STYLES|TRAIT_SOCKETS)\\b|^def (nearest_palette_index|bake_building_trait|bake_traits|is_noop_trait|decode_arc1_bytes|encode_arc1_bytes|outside_git)|add_argument\\(",
     "engine/bay/city_traits.py": "lines:^(DEFAULT_RELEASE|DEFAULT_INPUTS|DEFAULT_NHOODS)\\b|^def (load_neighbourhoods|join_city_outlines|bake_city_traits|write_atomic)|add_argument\\(",
     "engine/bay/bake_houses.py": "lines:^(HSE1_MAGIC|HOUSE_BYTES|STYLES|TRADES|SIDES|MAX_WALL_CI|MAX_FLOORS|DEFAULT_MIN_RECTANGULARITY)\\b|^def (read_tile_outlines|fit_lot_rect|sample_lot_ground|classify_house_style|classify_house_trade|pack_detail_flags|map_house_record|encode_hse1_bytes|decode_hse1_bytes|bake_houses)|add_argument\\(",
-    "engine/sf/houses.mjs": "lines:^export (const (STYLES|TRADES|SIDES|MAX_WALL_CI|MAX_FLOORS|HOUSE_BYTES)|function (encodeHouses|readHouses|measure))\\b",
+    "engine/sf/houses.ts": "lines:^export (const (STYLES|TRADES|SIDES|MAX_WALL_CI|MAX_FLOORS|HOUSE_BYTES)|function (encodeHouses|readHouses|measure))\\b",
     "engine/bay/street_surface.py": "lines:^[A-Z][A-Z, ]+ = |^class |^def |^    def ",
     "engine/bay/street_width.py": "lines:^[A-Z]+ = |^def |raw/city",
     "engine/sf/release.py": "lines:cli.add_argument|from panel_gate import check|panel-floors.json",
-    "engine/sf/build.mjs": "lines:^//   node sf/build.mjs|^const STAGED =|pointer.release !== pinned.release|--fresh-out|Output already exists",
-    "engine/sf/build-output.mjs": "file",
-    "engine/sf/map.mjs": "lines:^export const POLICE_STATIONS|^\\['[A-Za-z ]+ Station', |'police', false",
+    "engine/sf/build.ts": "lines:^//   node sf/build.ts|^const STAGED =|pointer.release !== pinned.release|--fresh-out|Output already exists",
+    "engine/sf/build-output.ts": "file",
+    "engine/sf/map.ts": "lines:^export const POLICE_STATIONS|^\\['[A-Za-z ]+ Station', |'police', false",
     "engine/page/nav-data.ts": "lines:kind: 'landmark' \\|",
     "games/voxels-world/test/map-search.mjs": "lines:police station in the map must not be indexed",
     "services/deploy/data.ts": "lines:^//   node deploy/data.ts|^const INPUTS =|record.pin !== pin|sha\\(listing\\) !== record.digest|sha\\(body\\) !== f.sha256",
@@ -728,8 +728,8 @@
     "engine/sf/pilot/current.json": [
       "release"
     ],
-    "engine/sf/badges.mjs": "lines:^export const BRANDS|^  '[a-z]+',$",
-    "engine/sf/import-brand-assets.mjs": "lines:^  buildSquareAsset\\(|badgeOutDir =|uiOutDir ="
+    "engine/sf/badges.ts": "lines:^export const BRANDS|^  '[a-z]+',$",
+    "engine/sf/import-brand-assets.ts": "lines:^  buildSquareAsset\\(|badgeOutDir =|uiOutDir ="
   },
   "guide/deploy.md": {
     "services/deploy/public-routes.ts": "file",
@@ -747,7 +747,7 @@
     "services/deploy/buildings.ts": "lines:^//   node deploy/buildings.ts|must\\(pointer|was built with other building rules",
     "services/deploy/data.ts": "lines:^const INPUTS|const tag = |VOXELWRIGHT_DATA_URL requires",
     "services/deploy/publish.sh": "lines:pages=|rollback|grep -qi|api/feedback|\\$status\" == 400",
-    "engine/sf/build.mjs": "lines:pointer\\.manifest",
+    "engine/sf/build.ts": "lines:pointer\\.manifest",
     "engine/page/stored.ts": "lines:GIVE_UP|let decoder|decoder = 'none'|\\.br`|new Response\\(body|releaseBuffer|transfer\\(",
     "engine/page/pack.ts": "lines:^export function (carsPackUrlFor|createPackFetch|carsPackFetch)|evictedPacks\\.has\\(packUrl\\)|return new Response\\(bytes|releaseBuffer\\(bytes|transfer\\(",
     "engine/test/sf-live.mjs": "lines:duplicatePackMembers|refetchedSingletonPacks",
@@ -944,7 +944,7 @@
     "games/voxels-world/places/sf/main/compat-global.ts": "lines:^export (interface|function) ",
     "games/voxels-world/places/sf/main/tier2.ts": "lines:remembering[.]hold[(].pickup|^export async function bootTier2\\(|personShadow[.](setRecoreState|shadowCoreReverted|shadowAge)|^loadHeroRenderer: pipelines[.]loadHeroRenderer",
     "games/voxels-world/places/sf/main/recovery.ts": "file",
-    "engine/sf/map.mjs": "lines:^export const POLICE_STATIONS|^\\['[A-Za-z ]+ Station', |'police', false",
+    "engine/sf/map.ts": "lines:^export const POLICE_STATIONS|^\\['[A-Za-z ]+ Station', |'police', false",
     "engine/page/player-recovery.ts": "file",
     "kits/combat/player-health.ts": "file",
     "engine/rules/blows.ts": "lines:pageHit",
@@ -1150,7 +1150,7 @@
     "engine/page/ray-hit.ts": "lines:^export function traceFirearmImpact|^const solid = traceWorldRay\\(from, dir, reach|^const npc = raycastFolkBones\\(|^if \\(!npc\\) return solid|^material: npc\\.bone|^npc(Seed|Bone|AlreadyRagdoll): npc\\.",
     "engine/page/actions.ts": "lines:id: 'unstuck'|^if \\(id !== 'unstuck'\\)|allocated",
     "games/voxels-world/places/sf/main/recovery.ts": "file",
-    "engine/sf/map.mjs": "lines:^export const POLICE_STATIONS|^\\['[A-Za-z ]+ Station', |'police', false",
+    "engine/sf/map.ts": "lines:^export const POLICE_STATIONS|^\\['[A-Za-z ]+ Station', |'police', false",
     "engine/page/player-recovery.ts": "file",
     "kits/combat/player-health.ts": "file",
     "engine/rules/blows.ts": "lines:pageHit",
@@ -1231,8 +1231,8 @@
     "engine/sf/realm.json": [
       "rules"
     ],
-    "engine/sf/fleet.mjs": "lines:^(coupe|saloon|hatch|suv|van|truck|bus): +\\{ power",
-    "engine/sf/cars.mjs": "lines:^kept\\('|^return \\{ \\.\\.\\.motor, power",
+    "engine/sf/fleet.ts": "lines:^(coupe|saloon|hatch|suv|van|truck|bus): +\\{ power",
+    "engine/sf/cars.ts": "lines:^kept\\('|^return \\{ \\.\\.\\.motor, power",
     "engine/core/src/bodies/living/vehicle/steering.rs": "lines:^let (assisted|corner|corner_g|slip_response|engagement|catch|slew) =|^veh\\.drift =|power_slide| - rear_slip\\.abs\\(\\)|const SLIDE_CUT:",
     "engine/core/src/bodies/living/vehicle/drivetrain.rs": "lines:^let boost_(thrust|top) =|^let (in_burnout|min_fuel|bonus|mult) = |^veh\\.launch_timer = 0\\.8;|^veh\\.(boost_fuel|burnout_charge) = \\(veh\\.(boost_fuel|burnout_charge) [-+] |^if rolls > live\\.top \\* 0\\.45|^if veh\\.air_time >= ",
     "engine/core/src/bodies/living/vehicle/tyres.rs": "lines:power_slide|SLIDE_CUT|^- \\(0\\.18|^\\* \\(go -|^\\* veh\\.steer_now",
@@ -1244,7 +1244,7 @@
     "engine/page/wheels.ts": "lines:^const MAX_WHEELS =|^export const WHEEL_LOD_SEGS|^export function wheelsFirst|primitive: \\{ topology: 'triangle-list', frontFace:",
     "engine/page/sound/radio.ts": "lines:^\\{ id: '|^let remembered =|^if \\(raw === |^const TOAST_MS =",
     "games/voxels-world/places/sf/intro/chase-route.ts": "lines:^(name|release|metres|marks): |^\\{ at: ",
-    "engine/sf/intro/route.mjs": "lines:^const (VIA|END|SKIP_M|MARKS) =",
+    "engine/sf/intro/route.ts": "lines:^const (VIA|END|SKIP_M|MARKS) =",
     "games/voxels-world/test/sf-intro-route.mjs": "lines:^export const [A-Z_, ]+ =|^if \\(has\\('|arg\\('",
     "engine/page/living/types.ts": "lines:^export const DRIVE_CAM_MODES|^const (LEAVE|GO|TURN|DRIFT|RISE): Binding|^(drive|fly|hover|ride): \\{ name",
     "kits/vehicles/living/controller.ts": "lines:^const headlightLevel|^const cycleLights|^const extraRows|^const boostAsk",
@@ -1421,7 +1421,7 @@
     "engine/perf/damage-latency.mjs": "lines:^(firstPresented|confirmedPresented): \\{|^recoveryMs: [0-9]|^run \\[--scene",
     "engine/perf/audio-track.mjs": "lines:^(record --out FILE|compare --base FILE)",
     "engine/perf/readiness.mjs": "lines:^export const READINESS_(PHASES|CAMERAS) =|^if \\(\\+\\+frames < ",
-    "engine/sf/build.mjs": "lines:WARN sf/build: bundling non-release"
+    "engine/sf/build.ts": "lines:WARN sf/build: bundling non-release"
   },
   "guide/plugin-types.md": {
     "engine/page/plugins.ts": "types"
@@ -1463,7 +1463,7 @@
     "engine/page/keys.ts": "lines:KeyR:",
     "engine/test/all.mjs": "lines:'racing-core'|'audit-course'",
     "scripts/audit-course.mjs": "lines:^export const (STATION_EVERY_M|CORRIDOR_M|BREAKER_ON_COURSE_M|FLOAT_M|FLOAT_LOOK_M|FLOAT_AIR_M|CLOSED_M|OFF_DATA_REACH_M|CLIP_DEPTH_M|KERB_TOL_M|KERB_SEAM_REACH_M|MARK_CHROMA|MARK_COVERAGE_MIN|MARK_CONTRAST_MIN|MARK_CONTRAST_WCAG|MARK_ROUTE_M|MARK_ALIGN|GROUND_SEARCH_M|EYE_M|BURIED_M) =",
-    "engine/sf/corridor-shots.mjs": "lines:^export (async )?function (mcpClient|decodePng|encodePng)"
+    "engine/sf/corridor-shots.ts": "lines:^export (async )?function (mcpClient|decodePng|encodePng)"
   },
   "guide/render-passes.md": {
     "engine/page/plugins.ts": "types:Pass,Passes",
@@ -1485,23 +1485,23 @@
     "engine/core/src/bay/marks.rs": "lines:SFST|SFPT",
     "games/voxels-world/places/sf/place.json": "file",
     "engine/page/far.ts": "lines:^let (x|z|lu|y0|y1|lw|axis|side) = |^out\\.(rgb|shade|id|style) = |getUint32\\(4, true\\)|head.grouped",
-    "engine/sf/far/pack.mjs": "lines:^export const (SIZE|BANDS|LODS)|^const PACKED|^const listing = |band === 1",
-    "engine/sf/far/codec.mjs": "lines:prefix.write|delta: 1|far_sort",
+    "engine/sf/far/pack.ts": "lines:^export const (SIZE|BANDS|LODS)|^const PACKED|^const listing = |band === 1",
+    "engine/sf/far/codec.ts": "lines:prefix.write|delta: 1|far_sort",
     "engine/page/far-faces.ts": "lines:head.delta|const step = |far_delta",
     "engine/core/brotli/src/far.rs": "lines:const POSITION|sort_by_key|wrapping_(add|sub)",
     "services/deploy/data.ts": "lines:^//   node deploy/data.ts|^const INPUTS =|^const tag = |record.pin !== pin|sha\\(listing\\) !== record.digest|sha\\(body\\) !== f.sha256|sha\\(readFileSync\\(join\\(VILLAGE, RELEASE",
-    "engine/sf/build.mjs": "lines:pointer.release !== pinned.release|^writeFileSync\\(join\\(out, 'bay/|^copyFileSync\\(join\\(root, 'sf/heroes.json'\\)|holds no release|^const GRAPHS =|findMissingValetPortraits|fail\\(`valet portraits missing",
-    "engine/sf/marks.mjs": "lines:w.set\\(\\[0x4b52414d",
+    "engine/sf/build.ts": "lines:pointer.release !== pinned.release|^writeFileSync\\(join\\(out, 'bay/|^copyFileSync\\(join\\(root, 'sf/heroes.json'\\)|holds no release|^const GRAPHS =|findMissingValetPortraits|fail\\(`valet portraits missing",
+    "engine/sf/marks.ts": "lines:w.set\\(\\[0x4b52414d",
     "engine/page/nav-data.ts": "lines:^export const MAP_MAGIC|ver !== 1 && ver !== 2",
     "engine/bay/earth.py": "lines:^LEVELS =",
     "scripts/world.mjs": "lines:^const home =|^step\\(",
-    "engine/sf/valet-podium.mjs": "lines:^export (const PORTRAIT|function valetTint)|^const (valetDir|rolesDir|view) =|palette\\(\\), i = carColors|return \\[rgb\\[i \\* 4\\]|--paint', valetTint|resolvePortraitTarget|findMissingValetPortraits|daemonRunning|withPodiumLock",
-    "engine/sf/valet-fleet.mjs": "lines:findMissingValetPortraits|--portraits|--strict|hasHuskPack|hasSculptedPack|--sculpted-dir",
-    "engine/sf/ship-cars.mjs": "lines:planShipValet|valet-fleet\\.mjs|valet-podium\\.mjs|valet-portraits\\.mjs|--sculpted-dir",
+    "engine/sf/valet-podium.ts": "lines:^export (const PORTRAIT|function valetTint)|^const (valetDir|rolesDir|view) =|palette\\(\\), i = carColors|return \\[rgb\\[i \\* 4\\]|--paint', valetTint|resolvePortraitTarget|findMissingValetPortraits|daemonRunning|withPodiumLock",
+    "engine/sf/valet-fleet.ts": "lines:findMissingValetPortraits|--portraits|--strict|hasHuskPack|hasSculptedPack|--sculpted-dir",
+    "engine/sf/ship-cars.ts": "lines:planShipValet|valet-fleet\\.ts|valet-podium\\.ts|valet-portraits\\.ts|--sculpted-dir",
     "engine/test/valet-portraits.mjs": "lines:^const \\[W, H\\] =|createImageBitmap|^const (dir|rolesDir) =|lit < 0.04|glassLuma > paintLuma",
-    "engine/sf/valet-portraits.mjs": "lines:meshFleet|function encoderKind",
-    "engine/sf/roof-profile-steps.mjs": "lines:^export const (ROOFS|MOST_BROKEN|MOST_LOST)",
-    "engine/sf/roof-profile-check.mjs": "lines:^(dense|roofs|compare|raw|check): \\{ type|^tileKeys = \\[|^if \\(values.compare && values.check\\)|^sum.flatChecked > 0|^sum.flatMultiHeight === 0|^sum.parapet\\w+Fail === 0"
+    "engine/sf/valet-portraits.ts": "lines:meshFleet|function encoderKind",
+    "engine/sf/roof-profile-steps.ts": "lines:^export const (ROOFS|MOST_BROKEN|MOST_LOST)",
+    "engine/sf/roof-profile-check.ts": "lines:^(dense|roofs|compare|raw|check): \\{ type|^tileKeys = \\[|^if \\(values.compare && values.check\\)|^sum.flatChecked > 0|^sum.flatMultiHeight === 0|^sum.parapet\\w+Fail === 0"
   },
   "guide/shader-language.md": {
     "kits/weather/rain.vxshader": "file",
@@ -1594,7 +1594,7 @@
     "services/deploy/studio-render.ts": "file",
     "services/deploy/studio-optics.ts": "file",
     "services/deploy/finish-page.ts": "lines:^\\['(podium|audio|finish)'|STUDIO HUB \u00b7 VW-00|SIGNAL DESK \u00b7 SD-01|^const (colors|mats) =|HARDWARE FINISH",
-    "engine/sf/workbench.mjs": "lines:^export function parsePaint|--paint r,g,b|action: 'setPaint'|const parts = Array.isArray\\(raw\\)|const rgb = parts.map|const renderer = paint|rgb.length !== 3|if \\(paint \\|\\| renderer|hasFlag\\('paint'\\) && flag|parseLamps|buildSculptedStageCore|setSculptedDisplay"
+    "engine/sf/workbench.ts": "lines:^export function parsePaint|--paint r,g,b|action: 'setPaint'|const parts = Array.isArray\\(raw\\)|const rgb = parts.map|const renderer = paint|rgb.length !== 3|if \\(paint \\|\\| renderer|hasFlag\\('paint'\\) && flag|parseLamps|buildSculptedStageCore|setSculptedDisplay"
   },
   "guide/village.md": {
     "guide/project.md": "lines:^\\| "

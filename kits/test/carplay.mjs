@@ -1,5 +1,5 @@
 // Live 3D CarPlay in-car infotainment check (#571):
-// Verifies CarPlay profile detection, exact cabin.mjs placement math and UV orientation (right-side up, unmirrored,
+// Verifies CarPlay profile detection, exact cabin.ts placement math and UV orientation (right-side up, unmirrored,
 // driver-facing normal), live WebGPU minimap canvas blitting, radio + GPS banner rendering, automatic `#minimap`
 // HUD handoff in first-person seat view (hidden while docked, restored in chase cam & fullscreen M map), pixel-level
 // WebGPU rendering inside the dashboard bezel for saloon and SUV, and zero page/WebGPU errors.
@@ -38,8 +38,8 @@ const keptCars = []
 const made = mkdtempSync(join(tmpdir(), 'engine-carplay-'))
 const shelf = arg('shelf', join(homedir(), '.village/engine/kept-cars/shelf'))
 try {
-  const fleet = spawnSync(process.execPath, [join(here, 'sf/cars.mjs'), made, '--shelf', shelf], { encoding: 'utf8' })
-  if (fleet.status !== 0) throw new Error(`sf/cars.mjs: ${fleet.stderr}`)
+  const fleet = spawnSync(process.execPath, [join(here, 'sf/cars.ts'), made, '--shelf', shelf], { encoding: 'utf8' })
+  if (fleet.status !== 0) throw new Error(`sf/cars.ts: ${fleet.stderr}`)
   const idx = JSON.parse(readFileSync(join(made, 'index.json'), 'utf8'))
   for (const id of ['saloon', 'suv']) {
     const entry = idx.cars.find((c) => c.id === id)

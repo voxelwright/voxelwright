@@ -2,9 +2,9 @@
 
     ~/.village/engine/bay/venv/bin/python -I engine/sf/street_checks.py ~/.village/engine/sf/street-2/new [--marks dist-sf/bay/marks.bin] [--json out.json]
 
-Reads the <view>.png, <view>@2x.png, <view>@sun.png and <view>.json sf/street-shots.mjs writes. The json's grid says what the march hit
+Reads the <view>.png, <view>@2x.png, <view>@sun.png and <view>.json sf/street-shots.ts writes. The json's grid says what the march hit
 under a grid of pixels (material, colour, distance and place in 10 cm cells); the road's marks are read from marks.bin
-(sf/marks.mjs), the same the page draws. Every measure reads the png's own pixels at those places, so a builder's score
+(sf/marks.ts), the same the page draws. Every measure reads the png's own pixels at those places, so a builder's score
 file decides nothing.
 
 asphalt    the road's brightness: the median luminance of sunlit asphalt pixels within 40 m against that of sunlit
@@ -57,7 +57,7 @@ ASPHALT, CONCRETE, STEEL = 6, 7, 12
 CLIMBS = {"Powell", "California", "Filbert", "Telegraph Hill", "Nob Hill", "Russian Hill"}
 CLIMBS |= {f"realm-{c}" for c in CLIMBS}
 MARKS = HERE.parent / "dist-sf/bay/marks.bin"
-# sf/marks.mjs STYLE, and how far each reaches from its line (cells).
+# sf/marks.ts STYLE, and how far each reaches from its line (cells).
 WHITE_LINE, WHITE_DASH, YELLOW_DOUBLE, CROSS_BARS, CROSS_LINES, RAILS_CABLE, RAILS = 1, 2, 3, 4, 5, 6, 7
 REACH = {1: 0.5, 2: 0.5, 3: 1.5, 4: 15, 5: 15, 6: 6.0, 7: 7.8,
          8: 16, 9: 8.5, 10: 8.5, 11: 2.5, 12: 11.5, 14: 20, 15: 3.5}

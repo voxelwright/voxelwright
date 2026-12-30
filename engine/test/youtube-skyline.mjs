@@ -111,7 +111,7 @@ const mockPlayer = () => {
 // ── 2. Live WebGPU browser E2E test on the San Francisco main page ──
 if (!has('no-build') || !existsSync(join(here, 'dist-sf/sf/index.html'))) {
   console.log('Building dist-sf...')
-  const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--no-packs', '--quality', '1'], { cwd: here, encoding: 'utf8' })
+  const built = spawnSync(process.execPath, [join(here, 'sf/build.ts'), '--no-packs', '--quality', '1'], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) {
     console.error(built.stdout + built.stderr)
     process.exit(1)

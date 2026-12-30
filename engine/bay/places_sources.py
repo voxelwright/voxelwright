@@ -9,7 +9,7 @@ Sources (see DATA-LICENSES.md and .agents/skills/bay-sources/SKILL.md):
     interior keep-out footprints inside plazas.
 
 Outputs a compact Brotli-compressed raw catalog (`engine/sf/places-raw.json.br`) that
-`engine/sf/places.mjs` compiles with user-editable `engine/sf/brands.json` and
+`engine/sf/places.ts` compiles with user-editable `engine/sf/brands.json` and
 `engine/sf/plazas.json` during every build and deploy.
 
 Usage:

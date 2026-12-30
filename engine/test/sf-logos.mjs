@@ -1,5 +1,5 @@
 // The SF realm's logos read at every detail the realm draws them at (#450): the X keeps its two strokes, Twitch its
-// eyes, LinkedIn's "in" its letters, GitHub's cat its head (#305). The folder `node sf/build.mjs` writes, served as plain files, in Chrome with WebGPU.
+// eyes, LinkedIn's "in" its letters, GitHub's cat its head (#305). The folder `node sf/build.ts` writes, served as plain files, in Chrome with WebGPU.
 //
 //   node test/sf-logos.mjs [--no-build] [--dist dist-sf [--built | --code <engine folder>]] [--shots ~/.village/engine/sf/logos/after]
 //                          [--only desktop,phone,night] [--query arrival=0]
@@ -60,10 +60,10 @@ const SMALLEST = [9, 8]
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 if (!has('no-build')) {
-  const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--out', dist], { cwd: here, encoding: 'utf8' })
+  const built = spawnSync(process.execPath, [join(here, 'sf/build.ts'), '--out', dist], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
 }
-if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`nothing was read: ${join(dist, 'sf', 'index.html')} is missing (build SF: node sf/build.mjs --fast --out <dir>, and pass --dist <dir>)`); process.exit(1) }
+if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`nothing was read: ${join(dist, 'sf', 'index.html')} is missing (build SF: node sf/build.ts --fast --out <dir>, and pass --dist <dir>)`); process.exit(1) }
 mkdirSync(shots, { recursive: true })
 const PARK = { x: 51646.7, y: 85.98, z: 66402.3, yaw: 2.09798, pitch: -0.00916 }
 

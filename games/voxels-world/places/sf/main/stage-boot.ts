@@ -1,5 +1,5 @@
 // Local-dev T3 Studio & Asset Workbench bootstrap extracted from `engine/page/main.ts` (#98, #630).
-// Computed dynamic import URLs keep workbench, oracle, and studio modules unreachable from static `sf/build.mjs` deploys.
+// Computed dynamic import URLs keep workbench, oracle, and studio modules unreachable from static `sf/build.ts` deploys.
 import { STREAM, underfoot } from '../../../../../engine/page/bay.ts'
 import { LOCAL } from '../../../../../engine/page/local.ts'
 import type { AvbdRubble } from '../../../../../engine/page/avbd-rubble.ts'

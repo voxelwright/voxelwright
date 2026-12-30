@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { brotliCompressSync } from 'node:zlib'
-import { fromQuat, loadRig, pose, skin, treads } from '../../engine/sf/motion/rig.mjs'
+import { fromQuat, loadRig, pose, skin, treads } from '../../engine/sf/motion/rig.ts'
 import { parseMotionSet, rotationInto } from '../characters/motion-set.ts'
 
 const STAND_CM = 2        // a carrying sole, off the ground either way

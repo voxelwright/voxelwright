@@ -2,7 +2,7 @@
 // with no helper and no world's server. The maker is the engine's own (make/maker.ts, as make.mjs and the helper run
 // it); what it asks of a world is answered here from this page's own, and what it sends is laid as the page lays its
 // own edits (main.ts `lay`: the picture, the sectors and the mover all told). Fetched only once the visitor is in the
-// realm and first uses the bar (ask.ts `later`); the shelf beside the page (sf/build.mjs `shelf/`) only then too.
+// realm and first uses the bar (ask.ts `later`); the shelf beside the page (sf/build.ts `shelf/`) only then too.
 //
 // What is answered here, and how:
 //   at, look, tops   this page's own core (main.ts `core`): every edit the page has made is in it. `tops` counts a
@@ -62,7 +62,7 @@ export interface Seam {
   eye(): { eye: V3; toward: V3; feet?: V3 }
   by(): string
   hud: Hud
-  /** The shelf's folder beside the page (sf/build.mjs writes it). */
+  /** The shelf's folder beside the page (sf/build.ts writes it). */
   shelf: string
   /** The page's core, for the fresh one `stands` asks. */
   core_url: string

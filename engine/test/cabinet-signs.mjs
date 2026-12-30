@@ -5,7 +5,7 @@
 //   node test/cabinet-signs.mjs
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { buildPlaces } from '../sf/places.mjs'
+import { buildPlaces } from '../sf/places.ts'
 import { bladePlace, bladeSpec, plainWall, settleSlots, shopSeed } from '../page/sign-slots.ts'
 import { CABINET_FACE, CABINET_GLOW, CABINET_PAINT, CABINET_PARTS, cabinetHeights, cabinetParts, cabinetWidth, inChinatown, linearOf, tradeOf } from '../page/cabinet-signs.ts'
 import { neonPick } from '../page/shop-joinery.ts'

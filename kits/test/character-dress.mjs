@@ -12,7 +12,7 @@ import { followerRig, poseFollowers } from '../../engine/page/character-follower
 import { SELF_LIT_FLOATS, SELF_LIT_LIMBS } from '../../engine/page/character-renderer.ts'
 import { limbFormOf, writeLimbs } from '../characters/character-limbs.ts'
 import { lighterMesh, neededImages } from '../characters/characters.ts'
-import { reclip } from '../../engine/sf/character-dress.mjs'
+import { reclip } from '../../engine/sf/character-dress.ts'
 
 const DIR = new URL('../../engine/sf/characters/', import.meta.url).pathname
 let passed = 0
@@ -33,7 +33,7 @@ const jointName = (a, j) => a.nodes[a.jointNodes[j]].name
   assert.deepEqual(body.nodes.slice(0, rig.nodes.length), rig.nodes, 'every node of the rig is there, in its place')
   for (const key of ['rootNorm', 'bindMeshMatrix', 'bones', 'bounds', 'clipAliases']) assert.deepEqual(body[key], rig[key], `${key} is the rig's`)
   ok('player-one stands on style-c\'s 34 joints: same names, parents, rest pose, inverse binds and size')
-  const again = 'run: node engine/sf/character-dress.mjs --reclip engine/sf/characters/player-one.chr --rig engine/sf/characters/style-c.chr'
+  const again = 'run: node engine/sf/character-dress.ts --reclip engine/sf/characters/player-one.chr --rig engine/sf/characters/style-c.chr'
   assert.deepEqual(body.clips.map((c) => c.name), rig.clips.map((c) => c.name), `player-one has style-c's clips (${again})`)
   for (const [i, c] of rig.clips.entries()) assert.deepEqual(body.clips[i], c, `clip "${c.name}" is style-c's of today (${again})`)
   ok(`and plays its ${rig.clips.length} clips, key for key`)

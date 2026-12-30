@@ -392,7 +392,7 @@ class BakingAndSafety(unittest.TestCase):
             js_check = r"""
             import assert from 'node:assert/strict'
             import { readFileSync } from 'node:fs'
-            import { buildingKey, decodeBuildingTraits, readBuildingTraits } from './engine/sf/place-rules.mjs'
+            import { buildingKey, decodeBuildingTraits, readBuildingTraits } from './engine/sf/place-rules.ts'
 
             const [censusPath, jsonPath, binPath] = process.argv.slice(1)
             const census = JSON.parse(readFileSync(censusPath, 'utf8'))

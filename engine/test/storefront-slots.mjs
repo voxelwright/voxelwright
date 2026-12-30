@@ -1,11 +1,11 @@
-// No two storefront signs share a slot on a wall (#255): every shop of San Francisco's places (sf/places.mjs) is laid
+// No two storefront signs share a slot on a wall (#255): every shop of San Francisco's places (sf/places.ts) is laid
 // out as the page lays it out (page/sign-slots.ts) against a plain wall where it stands, with no awning, and every
 // sign of the city is checked against the signs beside it (`signConflicts`). The Caffe Trieste Annex's blade sign
 // hung 13 cm past the end of its own fascia at the fascia's height, so from along Vallejo Street it covered "ANNEX".
 // The page checks the signs it has really placed in the QA sweep (#05, `neighborhood.signConflicts()`).
 //
 //   node test/storefront-slots.mjs
-import { buildPlaces } from '../sf/places.mjs'
+import { buildPlaces } from '../sf/places.ts'
 import { bladePlace, bladeSpec, fasciaSize, fasciaSpec, signFits, signConflicts } from '../page/sign-slots.ts'
 
 const failures = []

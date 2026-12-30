@@ -1,7 +1,7 @@
 // The far model (#450): the city past the cell tiles' reach, as faces. Past a kilometre the world's cells are boxes
 // of 6.4 m and more, and a tower is a plain mass; so the city is also baked outside the page as the outside faces
 // of the lidar's columns, half a metre a cell (sf/far/bake.py, and #423's place matte.py for the Ina wedge), packed
-// into tiles of 500 m on the frame's grid (sf/far/pack.mjs). This draws them past `reach` from the eye, where the
+// into tiles of 500 m on the frame's grid (sf/far/pack.ts). This draws them past `reach` from the eye, where the
 // march leaves what its cells met in a tile this holds (march.ts `farCover`): cells near, faces far, never both.
 //
 // A tile comes in three bands by the size of its faces (4 m and over, 1 to 4 m, under 1 m): a far tile needs only
@@ -9,14 +9,14 @@
 // each frame draws a prefix of them: those at least `detail` pixels across at that distance. A face that looks away
 // from the eye is dropped in the vertex shader. Faces are #423's (page/matte.ts on PR 433): 20 bytes each.
 //
-// A listing may also have the landing's own cut (`landing`, sf/far/landing.mjs): of every band, only the faces seen
+// A listing may also have the landing's own cut (`landing`, sf/far/landing.ts): of every band, only the faces seen
 // from the landing's eye, one object a tile, about a hundredth of them. From that eye they draw the same skyline as
 // every band together. While the eye is there and until `shown` (the page says it once the visitor leaves the first
 // view: main.ts, #523), only they are fetched for the tiles in the view, the biggest on the screen first, and a tile
 // they cover is whole; a tile draws them until every band it needs is here, and then lets them go. Away from that eye
 // they are not used.
 //
-// In #423's wedge (`wedge`, sf/far/pack.mjs) the faces are a quarter of a metre (half a metre past 700 m from its apex)
+// In #423's wedge (`wedge`, sf/far/pack.ts) the faces are a quarter of a metre (half a metre past 700 m from its apex)
 // and laid out with the streets, finer than the cells of 40 cm and more past 100 m: there they begin at `farnear`
 // through a lens narrower than 50 degrees (NARROW). A cell of the march's boxes is a 512th to a 256th of its distance
 // (world.ts: 16 sectors of 64 cells across, each box twice the last), so through the landing's 25 degree lens every
@@ -27,7 +27,7 @@
 //   ?farnear=100         metres from the eye where they begin in the wedge, from its apex
 //   ?farlight=3.44,1.23  the faces' light, fill and gain (the listing's `light`: #423's, which their colours were fitted under)
 //   ?fardetail=0.75      how many pixels across a face must be to be drawn
-//   ?farlanding=<url>    a landing cut's landing.json (sf/far/landing.mjs), for a release that does not list one
+//   ?farlanding=<url>    a landing cut's landing.json (sf/far/landing.ts), for a release that does not list one
 //   ?farcutfit=1.6       how many times taller than the cut's tallest picture it is still trusted as the whole of the landing's
 import { DEPTH, FAR, NEAR, withShader, type Target } from '../probe/gpu.ts'
 import { AIR, EDITED, EDITS, FOG, GLOBALS, HANDOVER, LANDMARK_LIGHT, LEAF_NIGHT, LIGHT, NEON_LIGHT, NEON_LIGHTS, NIGHT_WALL, NOISE, PANE_LIGHT, SCREEN, SHADE_EXTRA_BYTES, bounded, materials, type Marcher, type View } from './march.ts'
@@ -238,13 +238,13 @@ export const FAR_GUESS_LOW: readonly (readonly [number, number, number])[] = [[2
 export const FAR_WALL_BYTES: readonly number[] = [46, 46, 146, 36, 146, 46, 136, 156, 106, 246, 26, 246]
 /** The far's house window style (looks.py STYLES). */
 const FAR_HOUSE = 1
-/** Clear street-hall glass of a generated building (sf/far/houses.mjs): dark mirror by day, warm hall glow by night. */
+/** Clear street-hall glass of a generated building (sf/far/houses.ts): dark mirror by day, warm hall glow by night. */
 export const FAR_HALL = 12
-/** Unlit coated/spandrel glass of a generated building (sf/far/houses.mjs): mirrors the sky in its coat colour, dark by night. */
+/** Unlit coated/spandrel glass of a generated building (sf/far/houses.ts): mirrors the sky in its coat colour, dark by night. */
 export const FAR_SPANDREL = 13
-/** The style of a landmark's lamp (sf/far/landmark-faces.mjs): its paint gives off its own light by night. */
+/** The style of a landmark's lamp (sf/far/landmark-faces.ts): its paint gives off its own light by night. */
 export const FAR_LAMP = 14
-/** Ground surface shading tags carried in `w3 >>> 24` for `layer: 'ground-own'` (`b.whole == 6`, sf/far/ground-tile.mjs). */
+/** Ground surface shading tags carried in `w3 >>> 24` for `layer: 'ground-own'` (`b.whole == 6`, sf/far/ground-tile.ts). */
 const FAR_GROUND_ASPHALT = 1
 const FAR_GROUND_GRASS = 2
 const FAR_GROUND_WATER = 3
@@ -453,7 +453,7 @@ struct V {
 // run on from one to the next); its turn, a column at a time.
 // A landmark's section (whole 1) has every face drawn, each at least a pixel across. A tree's crown (whole 2) is
 // leaf: by night it takes the city's glow and the street's lamps (LEAF_NIGHT). A generated building (3 a tower, 4 a low
-// one, sf/far/houses.mjs) is painted as its cells are; a low one's windows by night are the surveyed city's.
+// one, sf/far/houses.ts) is painted as its cells are; a low one's windows by night are the surveyed city's.
 struct B { pos: vec3f, cell: f32, nth: u32, u0: f32, w0: f32, whole: u32, c0: vec3f, born: f32, c2: vec3f, pad4: f32 }
 struct Style { size: vec4f, glass: vec4f }
 struct Styles { s: array<Style, 16> }
@@ -1229,7 +1229,7 @@ const MERGE = /* wgsl */ `
 }
 `
 
-/** The far model's listing (pack.mjs `far.json`, the release manifest's `far` asked for on #450). */
+/** The far model's listing (pack.ts `far.json`, the release manifest's `far` asked for on #450). */
 export interface Listing {
   size: number
   bands: number[]
@@ -1242,7 +1242,7 @@ export interface Listing {
   wedge?: { at: [number, number]; from: number; to: number; far: number }
   /** The light the faces' colours were fitted under (#423's light.json): the sky's and the ground's light `fill` times the engine's, the whole `gain` times brighter. */
   light?: { fill: number; gain: number }
-  /** Tiles that hold only landmarks' faces (pack.mjs owner `hero`): drawn over the cells, which keep their ground. */
+  /** Tiles that hold only landmarks' faces (pack.ts owner `hero`): drawn over the cells, which keep their ground. */
   landmarks?: string[]
   /** Listed tiles completely inside the packed survey. Older packs carry no footprint. */
   ground?: string[]
@@ -2160,7 +2160,7 @@ export async function far(
   // is received on the page's thread. The planner below still says what to ask for and when.
   const fetcher = farFetcher<Head>(() => HELD)
 
-  // Release packs (#82): landing cut in one pack and band 0 in 2 km square packs (sf/build.mjs), or an explicit
+  // Release packs (#82): landing cut in one pack and band 0 in 2 km square packs (sf/build.ts), or an explicit
   // `?farpacks=<index.json>` override. Falls back cleanly to fetching individual .far objects if a pack is absent.
   const packs = PACKS_ENABLED && !query.has('far') ? LOCAL?.packs ?? null : null
   const packsAt = PACKS_ENABLED ? samePath(query.get('farpacks')) : null
@@ -2373,7 +2373,7 @@ export async function far(
   const cutTan = landing?.fov && landing.size ? { y: Math.tan((landing.fov * Math.PI) / 360) * 1.001, x: Math.tan((landing.fov * Math.PI) / 360) * (landing.size[0] / landing.size[1]) * 1.001 } : { y: Infinity, x: Infinity }
   /** Which way the eye the cut was made for looks, if it says. */
   const cutLook = landing?.yaw !== undefined && landing.pitch !== undefined ? [Math.sin(landing.yaw) * Math.cos(landing.pitch), Math.sin(landing.pitch), -Math.cos(landing.yaw) * Math.cos(landing.pitch)] : null
-  /** The tallest picture the cut is trusted for, pixels: its own tallest (sf/far/landing.mjs `--heights`) and some, `?farcutfit` times (a 1350 px picture of the cut was the bands' but for slivers at the edges, #523); a taller one draws finer faces than it kept. */
+  /** The tallest picture the cut is trusted for, pixels: its own tallest (sf/far/landing.ts `--heights`) and some, `?farcutfit` times (a 1350 px picture of the cut was the bands' but for slivers at the edges, #523); a taller one draws finer faces than it kept. */
   const cutTall = landing?.heights?.length ? Math.max(...landing.heights) * Number(query.get('farcutfit') ?? 1.6) : 0
   /** Connection & tier hint (#82, #544): trim far radius to 6 km on Data Saver/slow links and 8 km on phones (covers every SF landmark including Golden Gate Bridge while cutting pack fetches 4x); keep 16 km skyline on desktop/tablet. */
   const conn = (globalThis.navigator as (Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }) | undefined)?.connection

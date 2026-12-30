@@ -88,7 +88,7 @@ export interface Pieces {
   add(born: Born, share?: boolean): Piece
   /** Read-only snapshot of live Piece handles currently managed by this renderer (#630). */
   list(): readonly Piece[]
-  /** Takes a look's detail atlas (#257, sf/detail.mjs: 1416 x 1040, premultiplied), once a key (or replacing an existing layer when `replace` is true), and answers what a piece's `detail` is to be before the texels a cell are added. */
+  /** Takes a look's detail atlas (#257, sf/detail.ts: 1416 x 1040, premultiplied), once a key (or replacing an existing layer when `replace` is true), and answers what a piece's `detail` is to be before the texels a cell are added. */
   detail(key: string, image: ImageBitmap, replace?: boolean): number
   /**
    * Gives a piece made unshared new faces (and smooth words) for the same look: its square faces once its smooth ones

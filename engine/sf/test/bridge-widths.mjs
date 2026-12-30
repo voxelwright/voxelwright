@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { bridgesSurvey, clippedSpans } from '../bridges.mjs'
+import { bridgesSurvey, clippedSpans } from '../bridges.ts'
 
 const PINNED_GRAPHS = join(
   homedir(),

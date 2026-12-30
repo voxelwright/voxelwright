@@ -4706,7 +4706,7 @@ pub fn top(x: i32, z: i32) -> Kind {
 }
 
 /// Where the ground's surface is at a column, in quarter cells (2.5 cm): its graded top (`road_top4`, what a wheel or
-/// a foot meets) where it is graded, else the top of its top cell. What sf/check-carriageway.mjs reads a road's grade
+/// a foot meets) where it is graded, else the top of its top cell. What sf/check-carriageway.ts reads a road's grade
 /// from (#364).
 pub fn surface4(x: i32, z: i32) -> i32 {
     STATE.with(|st| state_with_ref(&st.packs, |packs| {
@@ -4715,7 +4715,7 @@ pub fn surface4(x: i32, z: i32) -> i32 {
     }))
 }
 
-/// What a street check (sf/check-street-mounds.mjs, #1115) needs of one column: the bake's class there before kerbs,
+/// What a street check (sf/check-street-mounds.ts, #1115) needs of one column: the bake's class there before kerbs,
 /// the drawn class (after the surveyed kerbs), the ground's top cell, what stands on it (0 open, 1 in a building, 2 by one, 3 a crown, 4 a palm,
 /// 5 a mass with no outline) and how high that reaches (its roof or crown top; the ground where open), and whether a
 /// trunk stands in this column (6th), whether a surveyed tree's trunk is within a crown's reach (7th), and the kind

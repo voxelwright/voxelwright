@@ -469,7 +469,7 @@ async function main() {
   if (url) site = { url: url.replace(/\/+$/, ''), address: url, stop: () => {}, commit: 'deployed' }
   else {
     const dist = resolve(arg('dist', process.env.ENGINE_SF_DIST ?? join(here, 'dist-sf')))
-    if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`FAILED: nothing was judged\n  ${join(dist, 'sf', 'index.html')} is missing: build SF (node sf/build.mjs --fast --out <dir>) and pass --dist <dir>`); process.exit(3) }
+    if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`FAILED: nothing was judged\n  ${join(dist, 'sf', 'index.html')} is missing: build SF (node sf/build.ts --fast --out <dir>) and pass --dist <dir>`); process.exit(3) }
     core = has('built') ? inspectDistCore(dist) : inspectCore(join(resolve(arg('code', here)), 'page', 'core.wasm'))
     if (!core.release) console.error(`WARNING: this run uses a core.wasm of profile "${core.profile}", not "release" (${core.file ?? dist}): its timings are not the game's. Build one: ${RELEASE_BUILD}`)
     if (has('built')) {
@@ -481,7 +481,7 @@ async function main() {
       let which = 'the built folder'
       try {
         const release = JSON.parse(readFileSync(join(dist, 'sf', 'current.json'), 'utf8')).release
-        // (The commit the build stamped in its page, sf/build.mjs `realm.commit`: the head the run can be claimed for.)
+        // (The commit the build stamped in its page, sf/build.ts `realm.commit`: the head the run can be claimed for.)
         const commit = /"commit":"([0-9a-f]{7,40})"/.exec(readFileSync(join(dist, 'sf', 'index.html'), 'utf8'))?.[1]
         which = `the built folder, commit ${commit ?? 'unstamped'}, release ${String(release).slice(0, 8)}, built ${statSync(join(dist, 'sf', 'index.html')).mtime.toISOString().slice(0, 10)}`
       } catch { /* said as the folder alone */ }

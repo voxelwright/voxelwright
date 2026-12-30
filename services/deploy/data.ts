@@ -1,6 +1,6 @@
 // What the realm's build reads from ~/.village and git does not hold (#450), carried to CI as one GitHub Release asset:
 // the pinned release (engine/sf/pilot/current.json), the street graphs the road's marks come from, and the kept car.
-// Every file is stored as Brotli: the release's as the quality-11 copies sf/build.mjs keeps in
+// Every file is stored as Brotli: the release's as the quality-11 copies sf/build.ts keeps in
 // ~/.village/engine/sf/br (so CI links them from sf/br-release and compresses nothing again), the rest at quality 9.
 //
 //   node deploy/data.ts pack    on the machine that has ~/.village, after the pin moves: bundles, uploads the bundle
@@ -21,7 +21,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSy
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { bundleHorizon, streamPacks } from '../../engine/sf/stream-packs.mjs'
+import { bundleHorizon, streamPacks } from '../../engine/sf/stream-packs.ts'
 import type { ReleaseAsset } from './release.ts'
 
 /** engine/sf/pilot/current.json: the release the realm is built from, and where its manifest is. */
@@ -34,7 +34,7 @@ export interface BundledFile { path: string; bytes: number; sha256: string; q11:
 export interface BundleIndex { pin: string; files: BundledFile[] }
 /** sf-data.stamp.json: which bundle is restored, and the size of each file it gave. */
 export interface RestoreStamp extends BundleRecord { files: [path: string, bytes: number][] }
-/** The parts of a release's manifest that name what sf/build.mjs packs. */
+/** The parts of a release's manifest that name what sf/build.ts packs. */
 interface PackedManifest {
   far?: { landing?: { tiles?: Record<string, { path: string }> } }
   cars?: { index?: { path: string }; objects?: Record<string, { path: string }> }
@@ -56,9 +56,9 @@ export const BR_MANIFEST = '.manifest.json'
 /** Cap on non-pack (bay/*) generated Brotli files retained in sf/br during CI pruning. */
 export const BAY_BUDGET_BYTES = 64 * 1024 * 1024
 const sha = (b: NonSharedBuffer | string) => createHash('sha256').update(b).digest('hex')
-/** sf/build.mjs's filename for a file's quality-11 copy in its cache. */
+/** sf/build.ts's filename for a file's quality-11 copy in its cache. */
 export const brCacheName = (body: NonSharedBuffer) => `${createHash('sha256').update(body).update('q11').digest('hex')}.br`
-/** sf/build.mjs's path for a file's quality-11 copy in its cache. */
+/** sf/build.ts's path for a file's quality-11 copy in its cache. */
 const cached = (body: NonSharedBuffer) => join(CACHE, brCacheName(body))
 const fail: (why: string) => never = (why) => { console.error(`data: ${why}`); process.exit(1) }
 // Links are followed: a staged release shares library folders between generations by linking them (sf/release.md).
@@ -84,7 +84,7 @@ export function parseFetchArgs(argv: string[]): { force: boolean; prune: boolean
 /**
  * Store a release file's q11 Brotli copy outside `sf/br` (`sf/br-release/`) and place a relative symlink inside
  * `sf/br`. GNU tar (used by actions/cache) preserves symlinks without dereferencing, so the small `sf/br` cache
- * carries only build-generated copies while sf/build.mjs and sf/landing.mjs still find every release copy in `sf/br`.
+ * carries only build-generated copies while sf/build.ts and sf/landing.ts still find every release copy in `sf/br`.
  */
 export function linkReleaseBrotli(cacheDir: string, releaseCacheDir: string, name: string, brotli: NonSharedBuffer) {
   const target = join(releaseCacheDir, name)
@@ -133,7 +133,7 @@ function packBrName(relDir: string, paths: string[]) {
 }
 
 /**
- * Exact set of quality-11 `.br` filenames in `sf/br` for every VXPK release pack `sf/build.mjs` generates from
+ * Exact set of quality-11 `.br` filenames in `sf/br` for every VXPK release pack `sf/build.ts` generates from
  * `relDir/manifest.json` (landing, streamPacks + bundleHorizon, cars, life, names).
  */
 export function expectedPackBrNames(relDir: string) {
@@ -188,7 +188,7 @@ export function expectedPackBrNames(relDir: string) {
 export function packConfigKey(pinValue: BinaryLike, repoRoot = repo) {
   return createHash('sha256')
     .update(pinValue)
-    .update(readFileSync(join(repoRoot, 'engine/sf/stream-packs.mjs')))
+    .update(readFileSync(join(repoRoot, 'engine/sf/stream-packs.ts')))
     .update(readFileSync(join(repoRoot, 'engine/page/stream-packs.ts')))
     .digest('hex')
 }
@@ -297,7 +297,7 @@ function progress(total: number) {
 /** A member path from the index, as a safe relative path: no absolute path, backslash, or empty, `.` or `..` part. */
 export const safePath = (path: string) => typeof path === 'string' && !path.startsWith('/') && !path.includes('\\') && path.split('/').every((part) => part !== '' && part !== '.' && part !== '..')
 
-// What the build reads, under ~/.village/engine (sf/build.mjs: STAGED, GRAPHS and SHELF).
+// What the build reads, under ~/.village/engine (sf/build.ts: STAGED, GRAPHS and SHELF).
 const releasePath = (pinValue: string) => `bay/450-city-paint/sf/releases/${pinValue}`
 const inputsFor = (pinValue: string) => [releasePath(pinValue), 'bay/sf-450-city/packs/graph', 'kept-cars/shelf/1cb43f52cfc96e74e974e0a7.json']
 
@@ -403,7 +403,7 @@ if (isMain) {
           const path = relative(rootBase, file).split(sep).join('/'), body = readFileSync(file)
           // The release's own quality-11 copy, which the build made; the rest made here, at quality 9. Without the build's
           // copies CI would compress the whole release again at quality 11, for longer than its run may take.
-          if (path.startsWith(RELEASE) && !existsSync(cached(body))) fail(`${path} has no quality-11 copy in ${CACHE}: run node engine/sf/build.mjs first`)
+          if (path.startsWith(RELEASE) && !existsSync(cached(body))) fail(`${path} has no quality-11 copy in ${CACHE}: run node engine/sf/build.ts first`)
           const brotli = path.startsWith(RELEASE) ? readFileSync(cached(body)) : brotliCompressSync(body, { params: { [constants.BROTLI_PARAM_QUALITY]: 9, [constants.BROTLI_PARAM_SIZE_HINT]: body.length } })
           mkdirSync(dirname(join(work, 'files', path)), { recursive: true })
           writeFileSync(join(work, 'files', `${path}.br`), brotli)

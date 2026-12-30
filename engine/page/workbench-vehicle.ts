@@ -527,7 +527,7 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
         { name: 'night-front', offset: off(len * 0.5 + 38, 10.5, -20), lookOffset: off(len * 0.35, -4.0, 0), fov: 50, hour: 22.5 },
         { name: 'night-braking', offset: off(-(len * 0.5 + 38), 10.5, -16), lookOffset: off(-len * 0.35, -4.0, 0), fov: 50, hour: 22.5 },
         // On the car's axis (#584): the same framings with no sideways offset, so the left and right lamps are the same
-        // distance from the camera and the output gates (sf/gates/night-lamps.mjs) can compare their blooms.
+        // distance from the camera and the output gates (sf/gates/night-lamps.ts) can compare their blooms.
         { name: 'night-front-axis', offset: off(len * 0.5 + 38, 10.5, 0), lookOffset: off(len * 0.35, -4.0, 0), fov: 50, hour: 22.5 },
         { name: 'night-rear-axis', offset: off(-(len * 0.5 + 38), 10.5, 0), lookOffset: off(-len * 0.35, -4.0, 0), fov: 50, hour: 22.5 },
       ]

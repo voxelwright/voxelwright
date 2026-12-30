@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { brotliCompressSync, constants } from 'node:zlib'
-import { makePack } from '../../engine/sf/stream-packs.mjs'
+import { makePack } from '../../engine/sf/stream-packs.ts'
 import {
   BR_MANIFEST,
   brCacheName,
@@ -160,7 +160,7 @@ test('linkReleaseBrotli writes to br-release, replaces regular files with relati
     assert.equal(statSync(linkPath).size, releaseBlob.length)
     assert.equal(readFileSync(linkPath).equals(releaseBlob), true)
 
-    // copyFileSync (as sf/build.mjs cloneFile uses) dereferences the symlink and writes the real bytes.
+    // copyFileSync (as sf/build.ts cloneFile uses) dereferences the symlink and writes the real bytes.
     const copied = join(dir, 'copied.br')
     copyFileSync(linkPath, copied)
     assert.equal(lstatSync(copied).isFile(), true)
@@ -289,7 +289,7 @@ test('restoreBundle end-to-end links release q11 files, computes exact pack hash
     const computedA = expectedPackBrNames(relDirA)
     assert.deepEqual([...computedA].sort(), Object.values(bundleA.expectedPacks).sort())
 
-    // Simulate sf/build.mjs having written every pack for pin A + one bay/ file into sf/br.
+    // Simulate sf/build.ts having written every pack for pin A + one bay/ file into sf/br.
     const brDir = join(village, 'sf/br')
     for (const packName of computedA) writeFileSync(join(brDir, packName), Buffer.from(`pack-${packName}`))
     const bayFile = 'bbbbbbbb.br'

@@ -1,9 +1,9 @@
 // Project the exported Hoshi hood and its two trim strips onto the ground in millimetres.
 // A vertex check misses a long edge that cuts through the body between its endpoints.
 import assert from 'node:assert/strict'
-import { MM_PER_FINE } from '../../sf/husk-read.mjs'
-import { readPng } from '../../sf/detail.mjs'
-import { PACK_VERTEX_FLOATS as F } from '../../sf/oracle-diff.mjs'
+import { MM_PER_FINE } from '../../sf/husk-read.ts'
+import { readPng } from '../../sf/detail.ts'
+import { PACK_VERTEX_FLOATS as F } from '../../sf/oracle-diff.ts'
 
 const start = 1065, end = 1886, samples = 4
 const stride = (800 - 745) * samples

@@ -20,7 +20,7 @@ const dist = hasDistArg
     ? resolve(process.env.ENGINE_SF_DIST)
     : resolve(here, 'dist-sf')
 if (hasDistArg && !existsSync(join(dist, 'sf', 'index.html'))) {
-  console.error(`demolition-memory: --dist "${distArg}" is not a built SF folder (expected ${join(dist, 'sf', 'index.html')}): build one with \`node engine/sf/build.mjs --fast --out <dir>\``)
+  console.error(`demolition-memory: --dist "${distArg}" is not a built SF folder (expected ${join(dist, 'sf', 'index.html')}): build one with \`node engine/sf/build.ts --fast --out <dir>\``)
   process.exit(2)
 }
 const staleDistWarning = staleLinkedDist(dist, join(here, '..'))

@@ -1539,7 +1539,7 @@ check(() => {
 
 // #1968: what the wheel offers is what the pack holds.
 check(() => {
-  // The pack grows by grafts (engine/sf/character-graft.mjs): the wave is first, every grafted emote (a clip that does not
+  // The pack grows by grafts (engine/sf/character-graft.ts): the wave is first, every grafted emote (a clip that does not
   // claim a non-emote gameplay slot) is on the wheel once, and grafted gameplay clips stay off the wheel.
   const SAID = new Set(['wave', 'cheer', 'clap', 'dance'])
   const held = learnEmotes(donors[0].clips), grafted = JSON.parse(readFileSync(new URL('../../engine/sf/characters/clip-sources.json', import.meta.url), 'utf8')).clips.filter((c) => c.pack === 'style-c.chr')

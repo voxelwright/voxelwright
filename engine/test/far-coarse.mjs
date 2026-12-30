@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Automated checks for generated buildings in coarse BAY1 tiles (`tiles/1` at 2 m, `tiles/2` at 16 m, #2580,
-// `sf/far/coarse.mjs`).
+// `sf/far/coarse.ts`).
 //
 //   node engine/test/far-coarse.mjs
 //
@@ -21,11 +21,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { BUILT, CANOPY, GENERATED, MAGIC_BAY1, NONE, readBay1Coarse, writeBay1Coarse } from '../sf/far/coarse-tile.mjs'
-import { bakeCoarseTiles } from '../sf/far/coarse.mjs'
-import { extractHouseCoarse, parseHousePack } from '../sf/far/houses-tile.mjs'
-import { HOUSE_BYTES, encodeHouses, give, openCore } from '../sf/houses.mjs'
-import { placeRulesBin } from '../sf/place-rules.mjs'
+import { BUILT, CANOPY, GENERATED, MAGIC_BAY1, NONE, readBay1Coarse, writeBay1Coarse } from '../sf/far/coarse-tile.ts'
+import { bakeCoarseTiles } from '../sf/far/coarse.ts'
+import { extractHouseCoarse, parseHousePack } from '../sf/far/houses-tile.ts'
+import { HOUSE_BYTES, encodeHouses, give, openCore } from '../sf/houses.ts'
+import { placeRulesBin } from '../sf/place-rules.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }

@@ -194,7 +194,7 @@ def stage_build(dist, dest, private, *, physical=False):
         visit(dist, set())
         return entries
 
-    # Check directories too. sf/build.mjs removes and recreates its output
+    # Check directories too. sf/build.ts removes and recreates its output
     # even when the release pin and the sizes of generated files stay equal.
     before = inventory()
     if physical and sys.platform == "darwin":

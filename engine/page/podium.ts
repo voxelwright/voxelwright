@@ -3,7 +3,7 @@
 //
 // This module runs before page/main.ts. It reads the build's record (`<script type="application/json" id="podium">`)
 // and names the workbench's modules by literal imports, so the podium's bundle reaches them; the realm's build
-// (sf/build.mjs) never starts here, so they stay out of voxelwright.world. main.ts asks `globalThis.vwPodium` for
+// (sf/build.ts) never starts here, so they stay out of voxelwright.world. main.ts asks `globalThis.vwPodium` for
 // them, loads `asset`, and calls `ready` once the workbench exists.
 // Uses strictly erasable TypeScript syntax (Node stripTypeScriptTypes).
 import type { RealmPage } from './realm-ui.ts'

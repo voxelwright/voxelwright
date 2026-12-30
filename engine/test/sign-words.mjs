@@ -316,7 +316,7 @@ console.log('the worker as it is built')
     const paint = readFileSync(new URL(`../page/${file}`, import.meta.url), 'utf8')
     check(![...paint.matchAll(/^import (?!type )/gm)].length, `${file} imports nothing at run time (no Wasm, no GPU, no DOM)`)
   }
-  check(/'sign-words': 'page\/sign-words\.ts'/.test(readFileSync(new URL('../sf/bundle.mjs', import.meta.url), 'utf8')), 'the release bundle builds the worker (sf/bundle.mjs)')
+  check(/'sign-words': 'page\/sign-words\.ts'/.test(readFileSync(new URL('../sf/bundle.ts', import.meta.url), 'utf8')), 'the release bundle builds the worker (sf/bundle.ts)')
   for (const [file, name] of [['screens.ts', 'words'], ['storefront-signs.ts', 'paintSign'], ['people.ts', 'plates'], ['boards.ts', 'logos']]) {
     const s = readFileSync(new URL(`../page/${file}`, import.meta.url), 'utf8')
     check(!/\.(measureText|fillText)\(/.test(s), `${file} lays out no words itself (its ${name} are the worker's)`)

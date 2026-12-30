@@ -12,7 +12,7 @@
 //   6. A step in flight while the page's thread stalls 3 s: the mover is not taken for stalled on the next frame (D6).
 //   4. Last, a watcher that throws on 120 frames: the frame loop goes on, and the error is noted once (D17, F2).
 //
-// The street (street.ts) runs only in San Francisco, so the phone cases open a fast build of it (sf/build.mjs --fast).
+// The street (street.ts) runs only in San Francisco, so the phone cases open a fast build of it (sf/build.ts --fast).
 //
 //   node test/frame-worker-page.mjs [--dist <a built San Francisco folder>] [--desk-only]
 import { spawnSync } from 'node:child_process'
@@ -24,7 +24,7 @@ import { arg, here, start } from './kit.mjs'
 
 const dist = arg('dist', '') || join(tmpdir(), 'vw-frame-worker-page-dist')
 if (!arg('dist', '') || !existsSync(join(dist, 'sf', 'index.html'))) {
-  const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--fast', '--out', dist], { cwd: here, encoding: 'utf8' })
+  const built = spawnSync(process.execPath, [join(here, 'sf/build.ts'), '--fast', '--out', dist], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
 }
 const { url, page, check, finish } = await start()
