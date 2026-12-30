@@ -47,9 +47,9 @@ export function parseArgs(argv) {
   const opts = {}, args = []
   for (let i = 0; i < rest.length; i++) {
     if (rest[i] === '-h') { opts.help = true; continue }
-    if (rest[i].startsWith('-v=')) throw new UsageError(`-v takes no value, not "${rest[i].slice(3)}"`)
-    if (rest[i] === '-v') {
+    if (rest[i] === '-v' || rest[i].startsWith('-v=')) {
       if (!FLAGS[command].includes('verbose')) throw new UsageError(`${command} has no flag -v`)
+      if (rest[i] !== '-v') throw new UsageError(`-v takes no value, not "${rest[i].slice(3)}"`)
       opts.verbose = true
       continue
     }

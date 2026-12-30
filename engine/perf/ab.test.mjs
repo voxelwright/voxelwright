@@ -461,6 +461,26 @@ test('an alert name cannot reach a prototype, and one named like a method still 
   assert.equal({}.late, undefined)
 })
 
+test('extractDiagnostics takes a long recording, trims names and refuses negative readings (#2883)', () => {
+  // More samples than a call takes arguments: a spread into Math.max throws here.
+  const samples = Array.from({ length: 300_000 }, (_, i) => ({ js: i === 150_000 ? 900 * MIB : 800 * MIB }))
+  assert.equal(extractDiagnostics({ demolition: { samples } }).jsPeakMiB, 900)
+  const read = (demolition) => extractDiagnostics({ demolition })
+  assert.deepEqual(read({ alerts: [' late ', 'late', 'late\r\n', '  ', '\t\n', ' __proto__ ', 'a'] }).alerts, { a: 1, late: 3 })
+  assert.equal(read({ alerts: ['   '], samples: [{ js: -1 }, null], paged: { impacts: { wall: -0.01, masks: -1 } } }), null)
+  assert.deepEqual(read({ samples: [{ js: -5 * MIB }, { js: 0 }, { js: Infinity }], paged: { impacts: { wall: 0, masks: 0 } } }), { alerts: null, impactWallMs: 0, impactMasks: 0, jsPeakMiB: 0 })
+})
+
+test('a verbose table survives malformed stored runs and carriage returns (#2883)', () => {
+  const pairs = buildPairs(rowsOf(three({ over: 100 }), three({ over: 60 })), FIRE), judgement = judgePairedSeries(pairs, FIRE)
+  const rowWith = (cand) => captureTable(buildScoreboard({ preset: FIRE, pairs: [{ ...pairs[0], cand: { ...pairs[0].cand, ...cand } }], judgement, verbose: true }).md).at(-1)
+  for (const alerts of [['late', 'late'], 'late', 7, true, null, {}]) {
+    assert.equal(rowWith({ diagnostics: { ...LOUD_DIAGNOSTICS, alerts } }), '| 1 | AB | cand | yes | 60 | 50 | 0 | — | 23 | 36.1 | 844.5 | — | — |', JSON.stringify(alerts))
+  }
+  assert.equal(rowWith({ work: undefined }), '| 1 | AB | cand | yes | 60 | 50 | 0 | — | — | — | — | — | — |')
+  assert.equal(rowWith({ exclusionReasons: ['a\r\nb\rc\nd|e'] }), '| 1 | AB | cand | yes | 60 | 50 | 0 | — | 23 | — | — | — | a b c d\\|e |')
+})
+
 test('diagnostics follow a run into the pairs and scoreboard.json, and judge nothing (#2883)', () => {
   const rows = (demolition) => rowsOf(three({ over: 100 }), three({ over: 60 })).map((row) => ({ ...row, cand: { capture: diagnosed(demolition, { over: 60 }) } }))
   const pairs = buildPairs(rows(LOUD), FIRE), judgement = judgePairedSeries(pairs, FIRE)

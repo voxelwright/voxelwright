@@ -137,6 +137,8 @@ export function extractMetrics(capture) {
   }
 }
 
+/** A finite reading of zero or more: a negative time, count or size is no reading. */
+const reading = (v) => (num(v) !== null && v >= 0 ? v : null)
 const UNSAFE_KEYS = ['__proto__', 'constructor', 'prototype']
 
 /** What a capture says about why it was slow; shown beside the verdict and never judged. Null when it says none of it. */
@@ -144,15 +146,20 @@ export function extractDiagnostics(capture) {
   const d = capture?.demolition, impacts = d?.paged?.impacts
   const counts = new Map()
   for (const name of Array.isArray(d?.alerts) ? d.alerts : []) {
-    if (typeof name === 'string' && name && !UNSAFE_KEYS.includes(name)) counts.set(name, (counts.get(name) ?? 0) + 1)
+    const key = typeof name === 'string' ? name.trim() : ''
+    if (key && !UNSAFE_KEYS.includes(key)) counts.set(key, (counts.get(key) ?? 0) + 1)
   }
-  const js = (Array.isArray(d?.samples) ? d.samples : []).map((x) => num(x?.js)).filter((v) => v !== null)
-  const wall = num(impacts?.wall)
+  let peak = null
+  for (const s of Array.isArray(d?.samples) ? d.samples : []) {
+    const js = reading(s?.js)
+    if (js !== null && (peak === null || js > peak)) peak = js
+  }
+  const wall = reading(impacts?.wall)
   const out = {
-    alerts: counts.size ? Object.fromEntries([...counts].sort(([a], [b]) => (a < b ? -1 : 1))) : null,
+    alerts: counts.size ? Object.fromEntries([...counts].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : null,
     impactWallMs: wall === null ? null : round(wall, 1),
-    impactMasks: num(impacts?.masks),
-    jsPeakMiB: js.length ? round(Math.max(...js) / 1048576, 1) : null,
+    impactMasks: reading(impacts?.masks),
+    jsPeakMiB: peak === null ? null : round(peak / 1048576, 1),
   }
   return Object.values(out).some((v) => v !== null) ? out : null
 }
@@ -328,7 +335,9 @@ export function judgePairedSeries(pairs, p, { metric = p.metric, minPairs = p.mi
 const dash = '—'
 const fmt = (v) => (v === null || v === undefined ? dash : String(round(v, 2)))
 const cell = (spread, n) => (spread ? (n < 2 ? `${fmt(spread.median)}†` : `${fmt(spread.median)} (${fmt(spread.min)}–${fmt(spread.max)})`) : dash)
-const alertList = (alerts) => Object.entries(alerts ?? {}).map(([name, n]) => (n > 1 ? `${name}×${n}` : name)).join(', ') || dash
+/** A matched.json may hold anything under `alerts`: only a plain record of counts is listed. */
+const alertList = (alerts) => (alerts && typeof alerts === 'object' && !Array.isArray(alerts)
+  ? Object.entries(alerts).map(([name, n]) => (n > 1 ? `${name}×${n}` : name)).join(', ') : '') || dash
 
 /**
  * `scoreboard.json` and `scoreboard.md`. `original` is an earlier scoreboard.json: its "Original baseline" column (or,
@@ -367,10 +376,10 @@ export function buildScoreboard({ preset: p, pairs, judgement, base = '', cand =
   const excluded = pairs.filter((x) => !x.valid).map((x) => ({ pair: x.pair, order: x.order, exclusionReasons: x.exclusionReasons }))
   const json = { preset: p.name, base, cand, verdict: judgement.verdict, reasons: judgement.reasons, recommendedNextAction: judgement.recommendedNextAction, validPairs: n, excludedPairs: excluded, rows, captures, judgement }
 
-  const line = (cells) => `| ${cells.map((c) => String(c).replaceAll('|', '\\|').replaceAll('\n', ' ')).join(' | ')} |`
+  const line = (cells) => `| ${cells.map((c) => String(c).replaceAll('|', '\\|').replace(/\r?\n|\r/g, ' ')).join(' | ')} |`
   const s = judgement.stats[judgement.metric]
   const extraHeads = verbose ? ['Duration s', 'Impact wall ms', 'JS peak MiB', 'Alerts'] : []
-  const extraCells = ({ work, diagnostics: d }) => (verbose ? [fmt(work.durationS), fmt(d?.impactWallMs), fmt(d?.jsPeakMiB), alertList(d?.alerts)] : [])
+  const extraCells = ({ work, diagnostics: d }) => (verbose ? [fmt(work?.durationS), fmt(d?.impactWallMs), fmt(d?.jsPeakMiB), alertList(d?.alerts)] : [])
   const md = [
     `# A/B gate · ${p.name}: ${judgement.verdict}`,
     '',
