@@ -1,10 +1,10 @@
-// @ts-nocheck
 // Used by bay/roof_samples.py to measure the upward faces emitted by a compiled landmark.
 import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
+import type { FacesCore } from './far/landmark-faces.ts'
 
 /** Highest upward face at one surveyed point, in metres above the landmark datum. */
-export function roofAt(core: import('../page/core-abi').CoreExports | WebAssembly.Exports, sort, step: number, u: number, w: number) {
+export function roofAt(core: FacesCore, sort: number, step: number, u: number, w: number): number | null {
   const cell = step / 10
   const bottom = Math.floor(core.hero_reach(sort, 1) / cell)
   const end = Math.ceil(core.hero_reach(sort, 4) / cell)
@@ -27,7 +27,8 @@ export function roofAt(core: import('../page/core-abi').CoreExports | WebAssembl
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const { wasm, sort, step, us, ws } = JSON.parse(readFileSync(0, 'utf8'))
-  const core = (await WebAssembly.instantiate(readFileSync(wasm))).instance.exports
-  console.log(JSON.stringify(ws.map((w: number) => us.map((u: number) => roofAt(core, sort, step, u, w)))))
+  // (roof_samples.py writes this. The core it names is this repository's, built with `offline-tools`.)
+  const { wasm, sort, step, us, ws }: { wasm: string; sort: number; step: number; us: number[]; ws: number[] } = JSON.parse(readFileSync(0, 'utf8'))
+  const core = (await WebAssembly.instantiate(readFileSync(wasm))).instance.exports as FacesCore
+  console.log(JSON.stringify(ws.map((w) => us.map((u) => roofAt(core, sort, step, u, w)))))
 }

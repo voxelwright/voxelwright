@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The far model as the landing's eye sees it (#450): of every face in a release's far tiles, only those that are
 // seen from the park's camera (sf/realm.json `arrive`, `fov`, `roll`), one object a tile, for the page to fetch
 // before the park is first shown (page/far.ts `landing`). From that eye they draw the same skyline as every band
@@ -26,15 +25,22 @@ import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { packFaces, readFaces } from './codec.ts'
+import { packFaces, readFaces, type FaceRun, type FarFaces, type FarHead, type FarListing, type FarSection } from './codec.ts'
+import type { ParkCamera } from './strike.ts'
+
+/** What is written: the listing's `landing`, and how it was made. `of` is a digest of the tiles it was cut from. */
+type LandingCut = NonNullable<FarListing['landing']> & { version: number; of: string; roll: number; over: number; detail: number }
+/** One band of a tile in the view. */
+interface LandingObject extends FarFaces { key: string; band: number }
 
 const arg = (name: string, fallback: string) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
 const release = process.argv[2]
 const out = arg('out', join(homedir(), '.village', 'engine', 'sf', 'far', 'landing'))
 const [W0, H0] = arg('size', '2018x864').split('x').map(Number), over = Number(arg('over', '2')), reach = Number(arg('reach', '500')) * 10
 const heights = arg('heights', '864,720,576,432').split(',').map(Number), detail = Number(arg('detail', '0.75'))
-const realm = JSON.parse(readFileSync(new URL('../realm.json', import.meta.url), 'utf8'))
-const far = JSON.parse(readFileSync(join(release, 'manifest.json'), 'utf8')).far
+// (Both are the city build's own files.)
+const realm: ParkCamera = JSON.parse(readFileSync(new URL('../realm.json', import.meta.url), 'utf8'))
+const far: FarListing = JSON.parse(readFileSync(join(release, 'manifest.json'), 'utf8')).far
 const LODS = far.lods
 
 // ── The eye, as page/main.ts `view` makes it ──
@@ -58,7 +64,7 @@ const inView = (lo: number[], hi: number[]) => {
 }
 
 // ── The objects of the tiles in the view, every band ──
-const objects = []
+const objects: LandingObject[] = []
 for (const [key, recs] of Object.entries(far.tiles)) {
   const [x, z] = key.split('_').map(Number)
   if (!inView([x * far.size, -2000, z * far.size], [(x + 1) * far.size, 6000, (z + 1) * far.size])) continue
@@ -71,7 +77,7 @@ for (const [key, recs] of Object.entries(far.tiles)) {
 // ── Every face into the depth buffer: one over the distance along the look, nearest greatest (far.ts `vs`) ──
 /** How far a box is from the eye, cells (far.ts `away`). */
 const away = (lo: number[], hi: number[]) => Math.hypot(...[0, 1, 2].map((a) => Math.max(lo[a] - eye[a], 0, eye[a] - hi[a])))
-const tileBox = new Map()
+const tileBox = new Map<string, { lo: number[]; hi: number[] }>()
 for (const o of objects) for (const s of o.head.sections) {
   let b = tileBox.get(o.key)
   if (!b) tileBox.set(o.key, (b = { lo: [...s.lo], hi: [...s.hi] }))
@@ -84,7 +90,8 @@ const base: number[] = []
 let total = 0
 for (const o of objects) { base.push(total); total += o.n }
 const corner = new Float64Array(12), sx = new Float64Array(4), sy = new Float64Array(4), iz = new Float64Array(4)
-const triangle = (a: number, b: number, c: number, face: string | number) => {
+/** (Called only once `depth` is made, below.) */
+const triangle = (a: number, b: number, c: number, face: number) => {
   const area = (sx[b] - sx[a]) * (sy[c] - sy[a]) - (sx[c] - sx[a]) * (sy[b] - sy[a])
   if (Math.abs(area) < 1e-12) return
   const x0 = Math.max(0, Math.ceil(Math.min(sx[a], sx[b], sx[c]) - 0.5)), x1 = Math.min(W - 1, Math.floor(Math.max(sx[a], sx[b], sx[c]) - 0.5))
@@ -98,8 +105,8 @@ const triangle = (a: number, b: number, c: number, face: string | number) => {
       const wc = 1 - wa - wb
       if (wa < 0 || wb < 0 || wc < 0) continue
       const d = wa * iz[a] + wb * iz[b] + wc * iz[c], at = py * W + px
-      if (marking) { if (d >= depth[at] * (1 - TIE)) kept[face] = 1 }
-      else if (d > depth[at]) depth[at] = d
+      if (marking) { if (d >= depth![at] * (1 - TIE)) kept[face] = 1 }
+      else if (d > depth![at]) depth![at] = d
     }
   }
 }
@@ -113,21 +120,22 @@ for (const h of heights) {
   for (const [oi, o] of objects.entries()) {
     const w = o.words
     // The bands the page fetches for this tile at its distance (far.ts `needs`).
-    const tb = tileBox.get(o.key), dt = away(tb.lo, tb.hi)
+    const tb = tileBox.get(o.key)!, dt = away(tb.lo, tb.hi)
     if (o.band > 0 && !((dt / 10) * detail < far.bands[o.band - 1] * focal)) continue
     for (const s of o.head.sections) {
       const { pos, cell, c0, c2 } = s
       // Each run's prefix the page draws at this section's distance: faces at least `detail` pixels across. A
       // landmark's every face (far.ts `draw`), grown to a pixel (far.ts `vs`): left out, the sky showed through it.
       const hero = s.layer === 'hero'
-      const least = (detail * away(s.lo, s.hi)) / 10 / focal, k = hero ? -1 : LODS.findIndex((l: number) => l <= least)
-      const drawn = new Set()
+      const least = (detail * away(s.lo, s.hi)) / 10 / focal, k = hero ? -1 : LODS.findIndex((l) => l <= least)
+      const drawn = new Set<number>()
       for (const run of s.runs) { const c = k < 0 ? run.count : run.lods[k]; for (let i = run.start; i < run.start + c; i++) drawn.add(i) }
       for (let i = s.start; i < s.start + s.count; i++) {
         if (!drawn.has(i)) continue
         const w0 = w[i * 5], w1 = w[i * 5 + 1], w2 = w[i * 5 + 2]
         const x = w0 & 0x7ff, z = (w0 >>> 11) & 0x7ff, lu = w0 >>> 22, y0 = w1 & 0xffff, y1 = w1 >>> 16, lw = w2 & 0x3ff, axis = (w2 >>> 10) & 3, side = (w2 >>> 12) & 1
-        let n, gu = 0, gv = 0
+        // (Each of the four corners below sets `n`.)
+        let n!: number[], gu = 0, gv = 0
         if (hero) {
           const mid = [0, 1, 2].map((a) => pos[a] + c0[a] * (x + lu * 0.5) * cell + (a === 1 ? (y0 + y1) * 0.5 : 0) + c2[a] * (z + lw * 0.5) * cell - eye[a])
           const most = Math.max(dot(mid, f), 1) * pixel
@@ -138,8 +146,8 @@ for (const h of heights) {
           const cu = v & 1, cv = v >> 1, eu = gu * (cu - 0.5), ev = gv * (cv - 0.5)
           let px: number, py: number, pz: number
           if (axis === 0) { px = x + cu * lu + eu / cell; py = y1; pz = z + cv * lw + ev / cell; n = [0, 1, 0] }
-          else if (axis === 1) { px = x + side; py = y0 + (y1 - y0) * cv + ev; pz = z + cu * lw + eu / cell; n = c0.map((c: number) => c * (side * 2 - 1)) }
-          else { px = x + cu * lu + eu / cell; py = y0 + (y1 - y0) * cv + ev; pz = z + side; n = c2.map((c: number) => c * (side * 2 - 1)) }
+          else if (axis === 1) { px = x + side; py = y0 + (y1 - y0) * cv + ev; pz = z + cu * lw + eu / cell; n = c0.map((c) => c * (side * 2 - 1)) }
+          else { px = x + cu * lu + eu / cell; py = y0 + (y1 - y0) * cv + ev; pz = z + side; n = c2.map((c) => c * (side * 2 - 1)) }
           for (let a = 0; a < 3; a++) corner[v * 3 + a] = pos[a] + c0[a] * px * cell + (a === 1 ? py : 0) + c2[a] * pz * cell - eye[a]
         }
         // Looking away from the eye, or any of it nearer than the reach (the cells' there): not drawn, hides nothing.
@@ -176,22 +184,22 @@ for (const h of heights) {
 // ── A tile's kept faces, in their sections and runs as they were ──
 rmSync(join(out, 'far', 'landing'), { recursive: true, force: true })
 mkdirSync(join(out, 'far', 'landing'), { recursive: true })
-const byTile = new Map()
+const byTile = new Map<string, number[]>()
 for (const [oi, o] of objects.entries()) { let l = byTile.get(o.key); if (!l) byTile.set(o.key, (l = [])); l.push(oi) }
 /** The tiles these faces are of (sf/release.py `shown`): a release takes the cut only with them. */
 const of = createHash('sha256').update(Object.keys(far.tiles).sort().map((key) => `${[key, ...far.tiles[key].map((rec) => rec?.sha256 ?? '-')].join(' ')}\n`).join('')).digest('hex')
-const listing = { version: 1, of, eye, yaw, pitch, fov: realm.fov, roll: realm.roll ?? 0, size: [W0, H0], heights, over, detail, reach: reach / 10, tiles: {} }
+const listing: LandingCut = { version: 1, of, eye, yaw, pitch, fov: realm.fov, roll: realm.roll ?? 0, size: [W0, H0], heights, over, detail, reach: reach / 10, tiles: {} }
 let faces = 0, bytes = 0
 for (const [key, list] of [...byTile].sort()) {
-  const sections = [], chunks: Uint32Array<ArrayBuffer>[] = []
-  let start = 0, styles = null, sun = null
+  const sections: FarSection[] = [], chunks: Uint32Array<ArrayBuffer>[] = []
+  let start = 0, styles: FarHead['styles'] | null = null, sun: FarHead['sun'] = null
   for (const oi of list) {
     const o = objects[oi], b = base[oi]
     styles ??= o.head.styles; sun ??= o.head.sun
     for (const s of o.head.sections) {
-      const runs = [], from = start
+      const runs: FaceRun[] = [], from = start
       for (const run of s.runs) {
-        const picked = []
+        const picked: number[] = []
         for (let i = run.start; i < run.start + run.count; i++) if (kept[b + i]) picked.push(i)
         if (!picked.length) continue
         const lods = run.lods.map((n) => picked.filter((i) => i < run.start + n).length)
@@ -205,7 +213,8 @@ for (const [key, list] of [...byTile].sort()) {
   if (!start) continue
   const all = new Uint8Array(start * 20)
   for (const [k, c] of chunks.entries()) all.set(new Uint8Array(c.buffer, c.byteOffset, 20), k * 20)
-  const body = packFaces({ version: 1, sections, styles, sun, grouped: true }, all, false)
+  // (A tile with a face has an object, and that has styles.)
+  const body = packFaces({ version: 1, sections, styles: styles!, sun, grouped: true }, all, false)
   const path = `far/landing/${key}.far`
   writeFileSync(join(out, path), body)
   listing.tiles[key] = { path, bytes: body.length, sha256: createHash('sha256').update(body).digest('hex') }
