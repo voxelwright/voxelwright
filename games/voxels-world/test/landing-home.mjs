@@ -41,7 +41,7 @@ console.log('one sky')
   })
   await check('for everyone: no switch for the sky, and nothing kept from before that would choose another', () => {
     assert.doesNotMatch(html, /data-sky|SF now/)
-    for (const file of ['home.js', 'controls.js', 'sky.js']) assert.doesNotMatch(readFileSync(join(site, 'static/home', file), 'utf8'), /vx-sky|vx-theme|prefers-color-scheme/, file)
+    for (const file of ['home.ts', 'controls.ts', 'sky.ts']) assert.doesNotMatch(readFileSync(join(site, 'static/home', file), 'utf8'), /vx-sky|vx-theme|prefers-color-scheme/, file)
     assert.doesNotMatch(html, /vx-sky|vx-theme/)
     assert.doesNotMatch(readFileSync(join(here, '../games/voxels-world/places/sf/landing/sky.ts'), 'utf8'), /modes\.ts|localStorage/)
   })
