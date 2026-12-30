@@ -917,10 +917,10 @@ export function createWalkGraph() {
 
   const SHOCK_SCRATCH = {}
   const SHOCK_CLIP = [0, 0, 0]
-  // A barrage is normally append-only, with expired shocks falling off the front. Share that order
+  // A barrage normally grows at the end, with expired shocks falling off the front. Share that order
   // across all residents. A rewind, reorder or edit of a horizontal footprint breaks the sequence.
-  const blasts = { rows: [], first: 0, revision: 0 }
-  const crashes = { rows: [], first: 0, revision: 0 }
+  const blasts = { rows: [], first: 0, revision: 0, footprints: new WeakMap() }
+  const crashes = { rows: [], first: 0, revision: 0, footprints: new WeakMap() }
   function syncShocks(list, input, t, crash) {
     const rows = list.rows
     let n = 0
@@ -931,12 +931,17 @@ export function createWalkGraph() {
         const expired = rows.findIndex((s) => s.shock === shock)
         if (expired > 0) { rows.splice(0, expired); list.first += expired }
       }
-      const old = rows[n], x = shock.at[0], z = shock.at[2], radius = shock.radius
-      if (!old || old.shock !== shock || old.t !== shock.t || old.x !== x || old.z !== z || old.radius !== radius) {
-        if (old) { rows.length = n; list.revision++ }
+      const x = shock.at[0], z = shock.at[2], radius = shock.radius
+      let row = list.footprints.get(shock)
+      if (!row || row.t !== shock.t || row.x !== x || row.z !== z || row.radius !== radius) {
         const reach = crash ? radius * 4 + 50 : radius * 6 + 60
         const close = crash ? 28 : radius * 2.5 + 10
-        rows.push({ shock, t: shock.t, x, z, radius, reach, close, maxR: Math.max(reach, close) })
+        row = { shock, t: shock.t, x, z, radius, reach, close, maxR: Math.max(reach, close), places: new WeakMap() }
+        list.footprints.set(shock, row)
+      }
+      if (rows[n] !== row) {
+        if (n < rows.length) { rows.length = n; list.revision++ }
+        rows.push(row)
       }
       n++
     }
@@ -944,26 +949,40 @@ export function createWalkGraph() {
   }
 
   // A resident's horizontal position at the instant of an explosion is fixed for this routine and
-  // route. Remember only possible hits, as indices and coordinates, never the shocks themselves.
+  // route. Keep just the possible hits on the resident, as indices and coordinates.
   // Terrain and impact height can change every frame, so always test those live below.
   function encounters(list, seen, wi, seed, hour, rain) {
     const w = walks[wi], rows = list.rows, end = list.first + rows.length
-    if (!seen || seen.wi !== wi || seen.revision !== list.revision) {
-      seen = { wi, revision: list.revision, next: list.first, near: [] }
+    if (!seen || seen.wi !== wi) seen = { wi, revision: list.revision, next: list.first, near: [] }
+    if (seen.revision !== list.revision) {
+      seen.next = list.first
+      seen.near.length = 0
+      seen.revision = list.revision
     }
     const near = seen.near
     if (seen.next < end) {
       const maxWalkReach = w.len * 0.5 + WALK_MOST + 25
       // Keep placeOf's newest-first order (a route may be cut to fit a crossing).
-      const insert = near.length
+      const addedAt = near.length
       for (let k = rows.length - 1; k >= 0 && list.first + k >= seen.next; k--) {
-        work.shockProbes++
-        const { x, z, t, maxR } = rows[k]
+        const { x, z, t, maxR, places } = rows[k]
         if (Math.abs(w.mx - x) > maxWalkReach + maxR || Math.abs(w.mz - z) > maxWalkReach + maxR) continue
-        SHOCK_CLIP[0] = x; SHOCK_CLIP[1] = z; SHOCK_CLIP[2] = maxR
-        const was = placeOf(wi, seed, t, hour, rain, SHOCK_SCRATCH, SHOCK_CLIP)
-        if (!was || Math.abs(was.x - x) >= maxR || Math.abs(was.z - z) >= maxR) continue
-        near.splice(insert, 0, { index: list.first + k, x: was.x, z: was.z })
+        // Reordering active hits, e.g. on a rewind, must not rebuild the same route for every shock.
+        let point = places.get(seen)
+        if (point === undefined) {
+          work.shockProbes++
+          SHOCK_CLIP[0] = x; SHOCK_CLIP[1] = z; SHOCK_CLIP[2] = maxR
+          const was = placeOf(wi, seed, t, hour, rain, SHOCK_SCRATCH, SHOCK_CLIP)
+          point = was && Math.abs(was.x - x) < maxR && Math.abs(was.z - z) < maxR ? { x: was.x, z: was.z } : null
+          places.set(seen, point)
+        }
+        if (point) near.push({ index: list.first + k, x: point.x, z: point.z })
+      }
+      // Store hits in list order, even when a resident first arrives mid-barrage.
+      for (let lo = addedAt, hi = near.length - 1; lo < hi; lo++, hi--) {
+        const swap = near[lo]
+        near[lo] = near[hi]
+        near[hi] = swap
       }
       seen.next = end
     }

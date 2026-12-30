@@ -118,6 +118,14 @@ console.log('2b. A 50-blast barrage checks new encounters once, while the ground
   const q = ask(10.25).find((q) => q.seed === p.seed)
   check(g.work.shockProbes > full && g.work.shockProbes - full < full / 10, 'appending one blast only checks the new event')
   check(q.frozen && q.towards > 1, 'the newest blast sets the turn')
+  const probed = g.work.shockProbes
+  shocks.reverse()
+  const reversed = ask(10.25).find((r) => r.seed === p.seed)
+  check(reversed.frozen && reversed.towards !== q.towards, 'reordering changes which shock leads')
+  g.whereabouts(p.seed, p.home, 10.25, 13, 0, { shocks: shocks.slice(-2), feetAt })
+  shocks.reverse()
+  check(ask(10.25).find((r) => r.seed === p.seed).towards === q.towards && g.work.shockProbes === probed,
+    'a reordered or partial history reuses positions, including misses')
   for (const s of shocks) s.at[1] += 1000
   check(!frozen(), 'the shock height stays live too')
   crashShocks.push(hit(p.x, p.z, 10))
