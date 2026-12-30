@@ -1858,8 +1858,18 @@ export async function createVolumetricClouds(
       { binding: 1, resource: { buffer: disoccIndirectBuf } },
     ],
   })
+  const macroBgl = device.createBindGroupLayout({
+    label: 'vol-clouds-occupancy-bgl',
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+    ],
+  })
   const macroPipe = await createComputePipelineAsync(device, {
-    layout: 'auto', compute: { module: macroMod, entryPoint: 'cs_cloud_occupancy' },
+    label: 'vol-clouds-occupancy',
+    layout: device.createPipelineLayout({ label: 'vol-clouds-occupancy-pl', bindGroupLayouts: [macroBgl] }),
+    compute: { module: macroMod, entryPoint: 'cs_cloud_occupancy' },
   }, { warmPhase: 'first5m', minTier: 'med' })
   const cloudShadowBgl = device.createBindGroupLayout({
     label: 'vol-clouds-shadow-bgl',
@@ -1887,7 +1897,7 @@ export async function createVolumetricClouds(
   })
 
   const macroBind = device.createBindGroup({
-    layout: macroPipe.getBindGroupLayout(0),
+    layout: macroBgl,
     entries: [
       { binding: 0, resource: { buffer: uniformBuffer } }, { binding: 1, resource: weatherView },
       { binding: 2, resource: { buffer: macroBuffer } },

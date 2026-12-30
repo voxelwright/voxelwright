@@ -397,17 +397,42 @@ export function packBank(f: Float32Array, size: readonly [number, number], view:
 export async function spanFog(device: GPUDevice, format: GPUTextureFormat): Promise<SpanFog> {
   const [noiseModule, traceModule, layModule] = await Promise.all([shader(device, 'span-fog-noise', NOISE_CODE), shader(device, 'span-fog', TRACE_CODE), shader(device, 'span-fog-lay', LAY_CODE)])
   const half: GPUTextureFormat = 'rgba16float', full: GPUPrimitiveState = { topology: 'triangle-list' }
+  const C = GPUShaderStage.COMPUTE, F = GPUShaderStage.FRAGMENT
+  const noiseBgl = device.createBindGroupLayout({
+    label: 'span-fog-noise-bgl',
+    entries: [{ binding: 0, visibility: C, storageTexture: { access: 'write-only', format: 'rgba8unorm', viewDimension: '3d' } }],
+  })
+  const traceBgl = device.createBindGroupLayout({
+    label: 'span-fog-bgl',
+    entries: [
+      { binding: 0, visibility: F, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: F, texture: { sampleType: 'float', viewDimension: '3d' } },
+      { binding: 2, visibility: F, sampler: { type: 'filtering' } },
+      { binding: 3, visibility: F, texture: { sampleType: 'depth', viewDimension: '2d' } },
+    ],
+  })
+  const layBgl = device.createBindGroupLayout({
+    label: 'span-fog-lay-bgl',
+    entries: [
+      { binding: 0, visibility: F, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: F, texture: { sampleType: 'float', viewDimension: '2d' } },
+      { binding: 2, visibility: F, texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
+      { binding: 3, visibility: F, texture: { sampleType: 'depth', viewDimension: '2d' } },
+      { binding: 4, visibility: F, texture: { sampleType: 'float', viewDimension: '3d' } },
+      { binding: 5, visibility: F, sampler: { type: 'filtering' } },
+    ],
+  })
   const [make, trace, lay] = await Promise.all([
-    createComputePipelineAsync(device, { label: 'span-fog-noise', layout: 'auto', compute: { module: noiseModule, entryPoint: 'cs' } }, { warmPhase: 'first5m' }),
-    createRenderPipelineAsync(device, { label: 'span-fog', layout: 'auto', vertex: { module: traceModule, entryPoint: 'vs' }, fragment: { module: traceModule, entryPoint: 'fs', targets: [{ format: half }, { format: 'r32float' }] }, primitive: full }, { warmPhase: 'first5m' }),
+    createComputePipelineAsync(device, { label: 'span-fog-noise', layout: device.createPipelineLayout({ label: 'span-fog-noise-pl', bindGroupLayouts: [noiseBgl] }), compute: { module: noiseModule, entryPoint: 'cs' } }, { warmPhase: 'first5m' }),
+    createRenderPipelineAsync(device, { label: 'span-fog', layout: device.createPipelineLayout({ label: 'span-fog-pl', bindGroupLayouts: [traceBgl] }), vertex: { module: traceModule, entryPoint: 'vs' }, fragment: { module: traceModule, entryPoint: 'fs', targets: [{ format: half }, { format: 'r32float' }] }, primitive: full }, { warmPhase: 'first5m' }),
     // Over the picture; the march's glow in alpha (glow.ts) is kept as it was.
-    createRenderPipelineAsync(device, { label: 'span-fog-lay', layout: 'auto', vertex: { module: layModule, entryPoint: 'vs' }, fragment: { module: layModule, entryPoint: 'fs', targets: [{ format, blend: { color: { srcFactor: 'one', dstFactor: 'src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } }, { format: 'r8unorm' }] }, primitive: full }, { warmPhase: 'first5m' }),
+    createRenderPipelineAsync(device, { label: 'span-fog-lay', layout: device.createPipelineLayout({ label: 'span-fog-lay-pl', bindGroupLayouts: [layBgl] }), vertex: { module: layModule, entryPoint: 'vs' }, fragment: { module: layModule, entryPoint: 'fs', targets: [{ format, blend: { color: { srcFactor: 'one', dstFactor: 'src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } }, { format: 'r8unorm' }] }, primitive: full }, { warmPhase: 'first5m' }),
   ])
   const noise = device.createTexture({ label: 'span-fog-noise', size: [NOISE_SIZE, NOISE_SIZE, NOISE_SIZE], dimension: '3d', format: 'rgba8unorm', usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING })
   const wrapped = device.createSampler({ label: 'span-fog', addressModeU: 'repeat', addressModeV: 'repeat', addressModeW: 'repeat', magFilter: 'linear', minFilter: 'linear' })
   const once = device.createCommandEncoder({ label: 'span-fog-noise' }), pass = once.beginComputePass({ label: 'span-fog-noise' })
   pass.setPipeline(make)
-  pass.setBindGroup(0, device.createBindGroup({ layout: make.getBindGroupLayout(0), entries: [{ binding: 0, resource: noise.createView() }] }))
+  pass.setBindGroup(0, device.createBindGroup({ layout: noiseBgl, entries: [{ binding: 0, resource: noise.createView() }] }))
   pass.dispatchWorkgroups(NOISE_SIZE / 4, NOISE_SIZE / 4, NOISE_SIZE / 4)
   pass.end()
   device.queue.submit([once.finish()])
@@ -451,8 +476,8 @@ export async function spanFog(device: GPUDevice, format: GPUTextureFormat): Prom
       if (!bound || bound.depth !== to.depth || bound.room !== room) {
         bound = {
           depth: to.depth, room,
-          trace: device.createBindGroup({ layout: trace.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: bank } }, { binding: 1, resource: field.noise }, { binding: 2, resource: wrapped }, { binding: 3, resource: to.depth }] }),
-          lay: device.createBindGroup({ layout: lay.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: bank } }, { binding: 1, resource: room.lightView }, { binding: 2, resource: room.farView }, { binding: 3, resource: to.depth }, { binding: 4, resource: field.noise }, { binding: 5, resource: wrapped }] }),
+          trace: device.createBindGroup({ layout: traceBgl, entries: [{ binding: 0, resource: { buffer: bank } }, { binding: 1, resource: field.noise }, { binding: 2, resource: wrapped }, { binding: 3, resource: to.depth }] }),
+          lay: device.createBindGroup({ layout: layBgl, entries: [{ binding: 0, resource: { buffer: bank } }, { binding: 1, resource: room.lightView }, { binding: 2, resource: room.farView }, { binding: 3, resource: to.depth }, { binding: 4, resource: field.noise }, { binding: 5, resource: wrapped }] }),
         }
       }
       const walk = encoder.beginRenderPass({ label: 'span-fog', colorAttachments: [{ view: room.lightView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }, { view: room.farView, loadOp: 'clear', storeOp: 'store', clearValue: [1e5, 0, 0, 0] }], ...(writes ? { timestampWrites: writes } : {}) })

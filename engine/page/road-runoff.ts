@@ -169,13 +169,31 @@ fn roadGround(cell: vec2i) -> vec4f {
 export async function createRoadRunoff(device: GPUDevice, world: World, globals: GPUBuffer,
   survey: GPUBuffer, sun: GPUTextureView, common: string) {
   const module = device.createShaderModule({ label: 'road-runoff', code: common + ground + FLOW_KERNEL })
-  const pipeline = await createComputePipelineAsync(device, { layout: 'auto', compute: { module, entryPoint: 'runoff' } }, { warmPhase: 'lazy' })
+  const C = GPUShaderStage.COMPUTE
+  const bindGroupLayout = device.createBindGroupLayout({
+    label: 'road-runoff-bgl',
+    entries: [
+      { binding: 0, visibility: C, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: C, buffer: { type: 'read-only-storage' } },
+      { binding: 2, visibility: C, buffer: { type: 'read-only-storage' } },
+      { binding: 3, visibility: C, texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' } },
+      { binding: 4, visibility: C, buffer: { type: 'read-only-storage' } },
+      { binding: 5, visibility: C, buffer: { type: 'storage' } },
+      { binding: 6, visibility: C, buffer: { type: 'uniform' } },
+      { binding: 10, visibility: C, buffer: { type: 'uniform' } },
+    ],
+  })
+  const pipeline = await createComputePipelineAsync(device, {
+    label: 'road-runoff',
+    layout: device.createPipelineLayout({ label: 'road-runoff-pl', bindGroupLayouts: [bindGroupLayout] }),
+    compute: { module, entryPoint: 'runoff' },
+  }, { warmPhase: 'lazy' })
   const map = device.createBuffer({ label: 'road-water', size: ROAD_WATER_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const output = device.createBuffer({ size: ROAD_WATER_BYTES - HEADER, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
   const params = device.createBuffer({ size: HEADER, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC })
   const data = new Int32Array(HEADER / 4)
   const floats = new Float32Array(data.buffer)
-  const bind = () => device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [
+  const bind = () => device.createBindGroup({ layout: bindGroupLayout, entries: [
     { binding: 0, resource: { buffer: globals } }, { binding: 1, resource: { buffer: world.poolBuffer } },
     { binding: 2, resource: { buffer: world.topBuffer } }, { binding: 3, resource: sun },
     { binding: 4, resource: { buffer: survey } }, { binding: 5, resource: { buffer: output } },

@@ -808,6 +808,7 @@ let checks = [
   ['client-security', 'node', ['test/client-security.mjs'], false],
   ['said', 'node', ['test/said.mjs'], true],
   ['rulewrite', 'node', ['test/rulewrite.mjs'], false, here, { ciSkip: 'takes ~5 min wall time (multi-trial QuickJS worlds)' }],
+  ['rule-check', 'node', ['--test', 'test/rule-check.mjs'], false, here, { noCore: true }],
   ['sound', 'node', ['test/sound.mjs'], false],
   ['sound-combat', 'node', ['../kits/test/sound-combat.mjs'], false],
   ['sound-audit', 'node', ['../games/voxels-world/test/sound-audit.mjs'], false, here, { noCore: true }],
