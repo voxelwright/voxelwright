@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Menu. An engraved plate rises beside its trigger. The item under the pointer or the
 // focus gets an enamel tile; the tile moves at once, because moving through a menu is frequent.
 // Markup: <button class="vx-button" popovertarget="m">More</button>
@@ -7,6 +6,25 @@
 import { listeners, wrapLabel } from './util.ts';
 import { nativeRelease } from './popover.ts';
 import { menuAnchor, menuEnabled, menuTarget, watchDirection } from '../plain.ts';
+import type { PartDefinition } from '../core/stage.ts';
+import type { ReleaseMotion } from './popover.ts';
+
+/** What a menu keeps, for its own drawing and a look's. A look's build sets items and ys too. */
+export interface MenuState {
+  items: HTMLElement[];
+  /** Each item's top, in voxels. */
+  ys: number[];
+  /** The item under the pointer or the focus, or -1. */
+  active: number;
+  /** How far the rows are scrolled, in voxels, where they do not all fit. */
+  scrollY?: number;
+}
+
+/** How a model wants its menu built and taken apart. */
+interface MenuMotion extends ReleaseMotion {
+  /** Seconds it takes to open. */
+  openDuration?: number;
+}
 
 export const menu = {
   name: 'menu',
@@ -17,7 +35,7 @@ export const menu = {
     const { W, H, el, vx } = live;
     const d = live.look.float;
     m.part('panel').slab(0, 0, 0, W, H, d, 'chalk', live.look.round);
-    const items = live.state.items = [...el.querySelectorAll('[role^="menuitem"]')];
+    const items = live.state.items = [...el.querySelectorAll<HTMLElement>('[role^="menuitem"]')];
     const first = items[0];
     const h = first ? Math.max(2, Math.round(first.offsetHeight / vx)) : 2;
     const pick = m.part('pick');
@@ -47,20 +65,20 @@ export const menu = {
       live.invalidate();
     };
     const { invoker, put } = menuAnchor(el, on, () => live.vx * 3);
-    const motion = () => live.model.menuMotion ?? { parts: ['panel'], surface: 'rim' };
+    const motion = (): MenuMotion => live.model.menuMotion ?? { parts: ['panel'], surface: 'rim' };
     nativeRelease(live, on, motion);
-    let initialFocus: { removeAttribute: (arg0: string) => void; setAttribute: (arg0: string, arg1: string) => void } | null;
-    on(el, 'beforetoggle', (e: { newState: string }) => {
+    let initialFocus: HTMLElement | null | undefined;
+    on(el, 'beforetoggle', (e) => {
       initialFocus?.removeAttribute('autofocus');
       initialFocus = null;
       if (e.newState !== 'open') { setActive(-1); return; }
       el.setAttribute('data-vx-cover-legends', '');
       if (invoker()?.matches(':focus-visible') && !el.querySelector('[autofocus]')) {
-        initialFocus = [...el.querySelectorAll('[role^="menuitem"]')].find(menuEnabled);
+        initialFocus = [...el.querySelectorAll<HTMLElement>('[role^="menuitem"]')].find(menuEnabled);
         initialFocus?.setAttribute('autofocus', '');
       }
     });
-    on(el, 'toggle', (e: { newState: string }) => {
+    on(el, 'toggle', (e) => {
       initialFocus?.removeAttribute('autofocus');
       initialFocus = null;
       invoker()?.setAttribute('aria-expanded', String(e.newState === 'open'));
@@ -79,28 +97,29 @@ export const menu = {
       el.removeAttribute('data-vx-cover-legends');
     });
     on(el, 'scroll', (e) => {
-      if (!e.target.classList?.contains('vx-menu-rows')) return;
-      live.state.scrollY = e.target.scrollTop / live.vx;
+      // what scrolls in it is an element
+      if (!(e.target as Element).classList?.contains('vx-menu-rows')) return;
+      live.state.scrollY = (e.target as Element).scrollTop / live.vx;
       live.invalidate();
     }, true);
-    on(el, 'pointermove', (e) => { const it = e.target.closest('[role^="menuitem"]'); setActive(menuEnabled(it) ? live.state.items.indexOf(it) : -1); });
+    on(el, 'pointermove', (e) => { const it = (e.target as Element).closest<HTMLElement>('[role^="menuitem"]'); setActive(menuEnabled(it) ? live.state.items.indexOf(it!) : -1); }); // menuEnabled refuses null
     on(el, 'pointerleave', () => setActive(-1));
-    on(el, 'focusin', (e) => { const i = live.state.items.indexOf(e.target); if (i >= 0) setActive(i); });
-    on(el, 'keydown', (e: { key: string; preventDefault: () => void }) => {
-      const items = [...el.querySelectorAll('[role^="menuitem"]')];
+    on(el, 'focusin', (e) => { const i = live.state.items.indexOf(e.target as HTMLElement); if (i >= 0) setActive(i); });
+    on(el, 'keydown', (e) => {
+      const items = [...el.querySelectorAll<HTMLElement>('[role^="menuitem"]')];
       // from the item that has focus; the pointer may be resting somewhere else
-      const from = items.includes(document.activeElement) ? document.activeElement : items[live.state.active];
+      const from = items.includes(document.activeElement as HTMLElement) ? document.activeElement : items[live.state.active];
       const to = menuTarget(e.key, items, from);
       if (!to) return;
       e.preventDefault();
       to.focus();
     });
     on(el, 'click', (e) => {
-      if (!menuEnabled(e.target.closest('[role^="menuitem"]'))) return;
+      if (!menuEnabled((e.target as Element).closest('[role^="menuitem"]'))) return;
       const t = invoker();
       el.hidePopover();
       t?.focus();
     });
     return on.done;
   },
-};
+} satisfies PartDefinition<HTMLElement, MenuState>;

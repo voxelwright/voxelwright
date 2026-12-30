@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Context menu. The kit's menu (menu.ts), opened where the hand is: at the pointer by a right
 // press, at the thing in focus by the menu key or Shift+F10, and at the finger by a long press.
 // It closes on Escape, a press outside it, a scroll, a change of the window's size, a choice, or
@@ -19,36 +18,44 @@
 //         Say somewhere near the region that it has a menu (the hint above): nothing else shows it.
 
 import { listeners, clamp } from './util.ts';
+import type { Binding, PartDefinition } from '../core/stage.ts';
+import type { On } from './util.ts';
 
 const EDGE = 12;   // px kept clear between the menu and the window's edge, as every float keeps
 const HOLD = 500;  // ms a finger is held still for its menu
 const SLOP = 10;   // px a finger may wander and still be held still
 
 /** A text field, which keeps the browser's own menu. */
-const editable = (n: Node | null) => !!n?.closest?.('input:not([type="checkbox"], [type="radio"], [type="range"], [type="button"], [type="submit"], [type="reset"]), textarea, select, [contenteditable]:not([contenteditable="false"])');
+const editable = (n: EventTarget | null) => !!(n as Element | null)?.closest?.('input:not([type="checkbox"], [type="radio"], [type="range"], [type="button"], [type="submit"], [type="reset"]), textarea, select, [contenteditable]:not([contenteditable="false"])');
 
 // which region opened each menu that is open now, so that one menu can serve many regions
-const owner = new WeakMap();
+const owner = new WeakMap<HTMLElement, HTMLElement>();
 
-function wire(area, on, live) {
+/** This part has no `build`, so it is given a Binding, which has no `vx`: the size of a voxel is then read from the menu. */
+type Region = Binding & { vx?: number };
+
+/** A finger held down: where, which, and the timer of its menu. */
+type Hold = [x: number, y: number, id: number, timer: number];
+
+function wire(area: HTMLElement, on: On, live: Region | null) {
   const menuOf = () => document.getElementById(area.dataset.vxContextmenu || '');
-  let back = null;      // what had the focus
+  let back: HTMLElement | null = null;      // what had the focus
   let lastKey = -1e9;   // when a key opened it: the browser may then say the same in a contextmenu event
   let swallow = 0;      // until when the click after a long press is not a click
-  let hold = null;      // a finger held down: [x, y, id, timer]
+  let hold: Hold | null = null;      // a finger held down: [x, y, id, timer]
   let off: (() => void) | null = null;       // the listeners that live while it is open
 
   const close = () => { const m = menuOf(); if (m?.matches(':popover-open') && owner.get(m) === area) m.hidePopover(); };
 
-  function openAt(x: number, y: number, from: Element | null, { viaKey = false }: { viaKey?: boolean } = {}) {
+  function openAt(x: number, y: number, from: Element, { viaKey = false }: { viaKey?: boolean } = {}) {
     const m = menuOf();
     if (!m?.showPopover) return false;
     if (m.popover !== 'manual') m.popover = 'manual';
     const asked = new CustomEvent('vx-contextmenu', { bubbles: true, cancelable: true, detail: { menu: m, x, y } });
     if (!from.dispatchEvent(asked)) return false;
     if (m.matches(':popover-open')) m.hidePopover();
-    const a = document.activeElement;
-    back = a && a !== document.body && !m.contains(a) ? a : from.closest('[tabindex], a[href], button') ?? area;
+    const a = document.activeElement as HTMLElement | null; // what has the focus on these pages is HTML
+    back = a && a !== document.body && !m.contains(a) ? a : from.closest<HTMLElement>('[tabindex], a[href], button') ?? area;
     owner.set(m, area);
     if (viaKey) lastKey = performance.now();
     m.setAttribute('data-vx-at', '');
@@ -72,7 +79,7 @@ function wire(area, on, live) {
     m.dataset.vxFrom = `${Math.round(clamp(x - left, 0, w) / vx)} ${Math.round(clamp(y - top, 0, h) / vx)}`;
     // from the keys, the first row has the focus; from a hand, the menu does, and the arrows go
     // to its rows from there
-    const first = m.querySelector('[role^="menuitem"]:not(:disabled, [aria-disabled="true"])');
+    const first = m.querySelector<HTMLElement>('[role^="menuitem"]:not(:disabled, [aria-disabled="true"])');
     if (viaKey && first) first.focus({ preventScroll: true }); else m.focus({ preventScroll: true });
     heed(m);
     return true;
@@ -84,13 +91,13 @@ function wire(area, on, live) {
     off?.();
     const o = listeners();
     off = o.done;
-    o(document, 'pointerdown', (e: { target: Node | null }) => { if (!m.contains(e.target)) close(); }, { capture: true });
-    o(document, 'keydown', (e: { key: string; preventDefault: () => void; stopPropagation: () => void }) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } }, { capture: true });
-    o(window, 'scroll', (e: { target: Node | null }) => { if (!(e.target instanceof Node && m.contains(e.target))) close(); }, { capture: true, passive: true });
+    o(document, 'pointerdown', (e) => { if (!m.contains(e.target as Node)) close(); }, { capture: true });
+    o(document, 'keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } }, { capture: true });
+    o(window, 'scroll', (e) => { if (!(e.target instanceof Node && m.contains(e.target))) close(); }, { capture: true, passive: true });
     o(window, 'resize', close);
     o(window, 'blur', close);
-    o(m, 'focusout', (e) => { const to = e.relatedTarget; if (to && !m.contains(to)) close(); });
-    o(m, 'toggle', (e: { newState: string }) => {
+    o(m, 'focusout', (e) => { const to = e.relatedTarget as Node | null; if (to && !m.contains(to)) close(); });
+    o(m, 'toggle', (e) => {
       if (e.newState === 'open') return;
       off?.(); off = null;
       m.removeAttribute('data-vx-at');
@@ -104,15 +111,15 @@ function wire(area, on, live) {
   }
 
   // a right press, or the browser's own word for the menu key
-  on(area, 'contextmenu', (e: { target: Node | null; preventDefault: () => void; pointerType: string; clientX: number; clientY: number }) => {
+  on(area, 'contextmenu', (e) => {
     const m = menuOf();
-    if (!m || m.contains(e.target) || editable(e.target)) return;
+    if (!m || m.contains(e.target as Node) || editable(e.target)) return;
     e.preventDefault();
     if (performance.now() < swallow) return; // a long press has opened it already
     const kb = e.pointerType === '' || (e.clientX === 0 && e.clientY === 0);
     if (kb && performance.now() - lastKey < 400) return; // the key that opened it, said again by the browser
-    if (kb) { const at = pointOf(document.activeElement); openAt(at[0], at[1], document.activeElement, { viaKey: true }); }
-    else openAt(e.clientX, e.clientY, e.target);
+    if (kb) { const at = pointOf(document.activeElement); openAt(at[0], at[1], document.activeElement!, { viaKey: true }); } // a key was pressed in the page: something has the focus, if only the body
+    else openAt(e.clientX, e.clientY, e.target as Element);
   });
   // the menu key, and Shift+F10, on the thing in focus
   on(area, 'keydown', (e) => {
@@ -126,19 +133,19 @@ function wire(area, on, live) {
   on(area, 'pointerdown', (e) => {
     drop();
     if (e.pointerType !== 'touch' || !e.isPrimary || editable(e.target)) return;
-    const { clientX: x, clientY: y, target } = e;
+    const { clientX: x, clientY: y, target } = e as PointerEvent & { target: Element }; // a finger goes down on an element
     hold = [x, y, e.pointerId, setTimeout(() => {
       hold = null;
       if (openAt(x, y, target)) { swallow = performance.now() + 900; navigator.vibrate?.(8); }
     }, HOLD)];
   });
   on(area, 'pointermove', (e) => { if (hold && e.pointerId === hold[2] && Math.hypot(e.clientX - hold[0], e.clientY - hold[1]) > SLOP) drop(); });
-  for (const t of ['pointerup', 'pointercancel']) on(area, t, (e) => { if (hold && e.pointerId === hold[2]) drop(); });
+  for (const t of ['pointerup', 'pointercancel'] as const) on(area, t, (e) => { if (hold && e.pointerId === hold[2]) drop(); });
   // The finger let go after a long press is not a tap on what is under it: no mouse events, no
   // focus taken from the menu, no click (a browser that sends them anyway is stopped too).
-  const after = (e: { preventDefault: () => void; type: string; stopPropagation: () => void }) => { if (performance.now() < swallow) { e.preventDefault(); if (e.type === 'click') e.stopPropagation(); } };
+  const after = (e: Event) => { if (performance.now() < swallow) { e.preventDefault(); if (e.type === 'click') e.stopPropagation(); } };
   on(area, 'touchend', after, { passive: false });
-  for (const t of ['mousedown', 'click']) on(area, t, after, { capture: true });
+  for (const t of ['mousedown', 'click'] as const) on(area, t, after, { capture: true });
   return () => { drop(); off?.(); };
 }
 
@@ -161,4 +168,4 @@ export const contextMenu = {
   },
 
   plain(el, on) { return wire(el, on, null); },
-};
+} satisfies PartDefinition;

@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Navbar. The bar across the top of a site or an app: a name, links, and one key at the end at
 // most. Where the bar is narrow its links fold away behind one key, and come back under the bar
 // when that key is pressed.
@@ -25,10 +24,12 @@
 // the key; so does following a link.
 // With no script the key is not shown and the links wrap under the name: they are never lost.
 
+import type { PartDefinition } from '../core/stage.ts';
+import type { On } from './util.ts';
 
-function wire(el, on) {
-  const key = el.querySelector('.vx-navbar-key');
-  const fold = (key?.getAttribute('aria-controls') && document.getElementById(key.getAttribute('aria-controls'))) || el.querySelector('.vx-navbar-fold');
+function wire(el: HTMLElement, on: On) {
+  const key = el.querySelector<HTMLElement>('.vx-navbar-key');
+  const fold = (key?.getAttribute('aria-controls') && document.getElementById(key.getAttribute('aria-controls')!)) || el.querySelector<HTMLElement>('.vx-navbar-fold'); // it has one: just read
   if (!key || !fold) return;
   if (!key.hasAttribute('aria-expanded')) key.setAttribute('aria-expanded', 'false');
   const out = () => key.getAttribute('aria-expanded') === 'true';
@@ -38,20 +39,20 @@ function wire(el, on) {
   on(el, 'keydown', (e) => {
     if (e.key !== 'Escape' || !out() || !folded() || e.defaultPrevented) return;
     // a float that is open inside the bar takes Escape first
-    if (e.target.closest?.(':popover-open')) return;
+    if ((e.target as Element).closest?.(':popover-open')) return;
     e.preventDefault();
     set(false);
     key.focus();
   });
   // a link that is followed puts them away: on a page that stays (a link to a place in it, an
   // app's router) they would otherwise lie over where it led
-  on(fold, 'click', (e) => { if (folded() && out() && e.target.closest?.('a[href]')) set(false); });
+  on(fold, 'click', (e) => { if (folded() && out() && (e.target as Element).closest?.('a[href]')) set(false); });
   el.setAttribute('data-vx-on', '');
-  on({ addEventListener() {}, removeEventListener() { el.removeAttribute('data-vx-on'); } }, 'end', set);
+  on({ addEventListener() {}, removeEventListener() { el.removeAttribute('data-vx-on'); } }, 'end', set as () => void); // never called: nothing is listened to here
 }
 
 export const navbar = {
   name: 'navbar',
   selector: '.vx-navbar',
   plain: wire,
-};
+} satisfies PartDefinition;

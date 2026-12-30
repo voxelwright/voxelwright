@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Accordion. Rows of words with a chevron, parted by grooves; what opens is on the same surface.
 // Tool: none. The rows are the browser's own <details>, the grooves are .vx-groove, and there is
 // nothing here to draw: this file only adds what <details> does not do by itself.
@@ -13,12 +12,14 @@
 //         Leave `name` out and any number of rows can be open.
 
 import { keyTarget } from '../plain.ts';
+import type { PartDefinition } from '../core/stage.ts';
+import type { On } from './util.ts';
 
-function wire(el, on) {
-  const rows = () => [...el.querySelectorAll(':scope > details > summary')];
+function wire(el: HTMLElement, on: On) {
+  const rows = () => [...el.querySelectorAll<HTMLElement>(':scope > details > summary')];
   on(el, 'keydown', (e) => {
     if (e.altKey || e.ctrlKey || e.metaKey) return;
-    const all = rows(), at = all.indexOf(e.target);
+    const all = rows(), at = all.indexOf(e.target as HTMLElement);
     if (at < 0) return;
     const to = keyTarget(e.key, at, all.length, ['ArrowDown', 'ArrowUp']);
     if (to < 0) return;
@@ -28,9 +29,9 @@ function wire(el, on) {
   if (!('name' in HTMLDetailsElement.prototype)) {
     // toggle does not bubble: it is heard on its way down
     on(el, 'toggle', (e) => {
-      const d = e.target, name = d.getAttribute?.('name');
+      const d = e.target as HTMLDetailsElement, name = d.getAttribute?.('name'); // or a popover, which has no `open`
       if (!name || !d.open) return;
-      for (const other of el.querySelectorAll(':scope > details[open]')) if (other !== d && other.getAttribute('name') === name) other.open = false;
+      for (const other of el.querySelectorAll<HTMLDetailsElement>(':scope > details[open]')) if (other !== d && other.getAttribute('name') === name) other.open = false;
     }, true);
   }
 }
@@ -39,4 +40,4 @@ export const accordion = {
   name: 'accordion',
   selector: '.vx-accordion',
   plain: wire,
-};
+} satisfies PartDefinition;

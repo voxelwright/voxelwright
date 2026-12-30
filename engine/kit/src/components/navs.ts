@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Navs. A row or a column of links to places. Three ways to say which is the current one:
 //   plain    the current link is heavier and darker, and nothing is drawn
 //   groove   an accent groove lies under the current link (in a row) or stands at its start (in a column)
@@ -24,16 +23,44 @@ import { hole, ring, halo, byTheme, cap as capOf } from '../core/light.ts';
 import { SLIDE, reducedMotion } from '../core/motion.ts';
 import { cue } from '../core/sound.ts';
 import { listeners } from './util.ts';
+import type { Model } from '../core/model.ts';
+import type { Live, PartDefinition } from '../core/stage.ts';
+
+/** A place in voxels from the corner of a part's box: its corner and its size. */
+export type Box = [x: number, y: number, w: number, h: number];
+
+/** How mark() draws: it says there what each one is. */
+export interface MarkOptions {
+  way?: 'under' | 'beside';
+  /** The material of the groove's walls and floor. */
+  light?: string;
+  clip?: readonly number[];
+}
+
+type NavMark = 'index' | 'seats' | 'groove' | 'plain';
+
+interface NavsState {
+  kind: NavMark;
+  /** It has the key of a trench of seats. */
+  has: boolean;
+  /** Where the links lay when it was built: see layoutSignature. */
+  sig: string | undefined;
+  /** The next build slides the key to its place. */
+  glide?: boolean;
+  /** The key's last size and place, 'w,h' and 'x,y'. */
+  shape?: string;
+  was?: string;
+}
 
 const isOn = (n: Element, attr: string) => n.hasAttribute(attr) && n.getAttribute(attr) !== 'false';
 
 /** The current link under el: the first with aria-current that is not "false". */
-export function currentOf(el: HTMLElement, selector = 'a') {
-  return [...el.querySelectorAll(selector)].find((a) => isOn(a, 'aria-current')) ?? null;
+export function currentOf(el: Element, selector = 'a'): HTMLElement | null {
+  return [...el.querySelectorAll<HTMLElement>(selector)].find((a) => isOn(a, 'aria-current')) ?? null;
 }
 
 /** A node's box in voxels from the corner of the part's own box: [x, y, w, h], whole voxels. */
-export function boxOf(live, node: Element, inset = false) {
+export function boxOf(live: Live, node: Element, inset = false): Box | null {
   const { el, vx } = live;
   const b = el.getBoundingClientRect(), r = node.getBoundingClientRect();
   if (!r.width || !r.height) return null;
@@ -52,7 +79,7 @@ export function boxOf(live, node: Element, inset = false) {
  * what is outside it is not drawn. Returns true if it drew one. One mark a part: the stage knows
  * one hole a part.
  */
-export function mark(live, m, node: Element, { way = 'under', light = 'light', clip } = {}) {
+export function mark(live: Live, m: Model, node: Element | null | undefined, { way = 'under', light = 'light', clip }: MarkOptions = {}): boolean {
   const b = node && boxOf(live, node, way === 'under');
   if (!b) return false;
   let [x, y, w, h] = b;
@@ -69,8 +96,8 @@ export function mark(live, m, node: Element, { way = 'under', light = 'light', c
 
 // A shallow index rail sits under each line of project destinations. Every
 // window is fitted at rest. Routing changes only which lens receives power.
-function indexRail(live, model, current: Element | null) {
-  const rail = model.part('rail'), rows = new Map();
+function indexRail(live: Live, model: Model, current: Element | null) {
+  const rail = model.part('rail'), rows = new Map<number, { x: number; w: number; on: boolean }[]>(); // by lower edge
   for (const a of live.el.querySelectorAll('a')) {
     const box = boxOf(live, a);
     if (!box) continue;
@@ -96,8 +123,8 @@ function indexRail(live, model, current: Element | null) {
 }
 
 const MARK_GLOW = 0.05, SEAT_GLOW = 0.07;
-const kindOf = (el: { dataset: { vxMark: string } }) => ['index', 'seats', 'groove'].includes(el.dataset.vxMark) ? el.dataset.vxMark : 'plain';
-function layoutSignature(live, cur: Element) {
+const kindOf = (el: HTMLElement): NavMark => ['index', 'seats', 'groove'].includes(el.dataset.vxMark!) ? el.dataset.vxMark as NavMark : 'plain'; // no mark is none of them
+function layoutSignature(live: Live, cur: Element | null) {
   if (live.el.dataset.vxMark === 'index') return [...live.el.querySelectorAll('a')].map(a => boxOf(live, a)?.join()).join('|');
   return cur ? boxOf(live, cur)?.join() : '';
 }
@@ -156,7 +183,7 @@ export const navs = {
       if (!real.length) return;
       if (!live.canvas.isConnected) el.prepend(live.canvas); // an app that writes the links again takes the canvas out with them
       // only which link is current changed: the key slides to it. Anything else: it is put there.
-      live.state.glide = real.every((r: { type: string; attributeName: string }) => r.type === 'attributes' && r.attributeName === 'aria-current');
+      live.state.glide = real.every((r) => r.type === 'attributes' && r.attributeName === 'aria-current');
       live.rebuild();
     });
     // A link can move with the part's own box staying as it is (a font arrives, a neighbour's
@@ -170,4 +197,4 @@ export const navs = {
     on({ addEventListener() {}, removeEventListener() { sizes.disconnect(); } }, 'end', again);
     return on.done;
   },
-};
+} satisfies PartDefinition<HTMLElement, NavsState>;

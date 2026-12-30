@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Tooltip. A few words about a control, on a small low plate with no light (a plate: its top has
 // no step): it says something, it
 // does nothing. It comes when the pointer rests on its trigger or the keyboard's focus lands on
@@ -13,6 +12,9 @@
 
 import { listeners } from './util.ts';
 import { anchored } from './popover.ts';
+import type { Live, PartDefinition } from '../core/stage.ts';
+import type { FloatState } from './popover.ts';
+import type { On } from './util.ts';
 
 const WAIT = 500;  // ms the pointer rests before the first one
 const WARM = 300;  // ms after one has gone in which the next comes at once
@@ -21,24 +23,24 @@ const GRACE = 100; // ms to cross from the trigger onto the words (they can be p
 let shown: { el: Element; hide: () => void } | null = null;          // the one the hand opened: { el, hide }
 let lastGone = -Infinity;  // when it went
 const up = new Set<() => void>();      // every tooltip that is open, for Escape: each one's dismiss()
-const escape = (e: { key: string }) => { if (e.key === 'Escape') for (const dismiss of [...up]) dismiss(); };
+const escape = (e: KeyboardEvent) => { if (e.key === 'Escape') for (const dismiss of [...up]) dismiss(); };
 
 let made = 0;
-function triggerOf(el: Element) {
+function triggerOf(el: HTMLElement) {
   if (el.id) {
     const id = CSS.escape(el.id);
-    const t = document.querySelector(`[aria-describedby~="${id}"], [aria-labelledby~="${id}"]`);
+    const t = document.querySelector<HTMLElement>(`[aria-describedby~="${id}"], [aria-labelledby~="${id}"]`);
     if (t) return t;
   }
   // not tied to anything: it belongs to what it follows, and says so from here on
-  const t = el.previousElementSibling;
+  const t = el.previousElementSibling as HTMLElement | null; // a control, which is HTML
   if (!t) return null;
   if (!el.id) el.id = `vx-tooltip-${++made}`;
   t.setAttribute('aria-describedby', [t.getAttribute('aria-describedby'), el.id].filter(Boolean).join(' '));
   return t;
 }
 
-function wire(el: Element, on, live: { state: { at: number | null; rowCenter: number }; invalidate: () => void; vx: number; rebuild: () => void } | null) {
+function wire(el: HTMLElement, on: On, live: Live<HTMLElement, FloatState> | null) {
   const t = triggerOf(el);
   if (!t || !el.showPopover) return;
   if (!el.hasAttribute('popover')) el.setAttribute('popover', 'manual');
@@ -67,17 +69,17 @@ function wire(el: Element, on, live: { state: { at: number | null; rowCenter: nu
     else timer = setTimeout(() => show(false), WAIT);
   };
   anchored(el, on, live, { trigger: () => t, side: 'top', align: 'center', gap: 1.5, duration: 0.14, still: () => atOnce });
-  on(el, 'toggle', (e: { newState: string }) => {
+  on(el, 'toggle', (e) => {
     if (e.newState === 'open') { if (!up.size) document.addEventListener('keydown', escape, true); up.add(dismiss); return; }
     up.delete(dismiss);
     if (!up.size) document.removeEventListener('keydown', escape, true);
     if (shown?.el === el) { shown = null; lastGone = performance.now(); }
   });
-  const mouse = (e: { pointerType: string }) => e.pointerType !== 'touch'; // a finger has no hover: the press is the answer
-  on(t, 'pointerenter', (e: { pointerType: string }) => { if (mouse(e)) { hover = true; sync(); } });
-  on(t, 'pointerleave', (e: { pointerType: string }) => { if (mouse(e)) { hover = false; sync(); } });
-  on(el, 'pointerenter', (e: { pointerType: string }) => { if (mouse(e) && shown?.el === el) { hover = true; sync(); } });
-  on(el, 'pointerleave', (e: { pointerType: string }) => { if (mouse(e)) { hover = false; sync(); } });
+  const mouse = (e: PointerEvent) => e.pointerType !== 'touch'; // a finger has no hover: the press is the answer
+  on(t, 'pointerenter', (e) => { if (mouse(e)) { hover = true; sync(); } });
+  on(t, 'pointerleave', (e) => { if (mouse(e)) { hover = false; sync(); } });
+  on(el, 'pointerenter', (e) => { if (mouse(e) && shown?.el === el) { hover = true; sync(); } });
+  on(el, 'pointerleave', (e) => { if (mouse(e)) { hover = false; sync(); } });
   on(t, 'focus', () => { if (t.matches(':focus-visible')) { focus = true; sync(); } });
   on(t, 'blur', () => { focus = false; hide(); });
   // pressing it is the answer: the words go
@@ -107,11 +109,11 @@ export const tooltip = {
     live.faceZ = d;
   },
 
-  bind(live: { state: { at: number | null; rowCenter: number }; invalidate: () => void; vx: number; rebuild: () => void } | null) {
+  bind(live) {
     const on = listeners();
     wire(live.el, on, live);
     return on.done;
   },
 
-  plain(el: Element, on) { wire(el, on, null); },
-};
+  plain(el, on) { wire(el, on, null); },
+} satisfies PartDefinition<HTMLElement, FloatState>;
