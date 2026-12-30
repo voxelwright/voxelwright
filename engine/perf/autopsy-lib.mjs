@@ -97,7 +97,7 @@ const fileOf = (f) => f.fileLine.replace(/(:\d+)+$/, '')
 function findGlue(profile, decoded) {
   const entries = new Map(), only = new Map(), byId = new Map(profile.nodes.map((n) => [n.id, n]))
   // What a node calls, past the wrappers V8 puts at the border.
-  const calls = (n) => (n.children ?? []).flatMap((c) => (decoded.get(c) ? [decoded.get(c)] : calls(byId.get(c))))
+  const calls = (n) => (n?.children ?? []).flatMap((c) => (decoded.get(c) ? [decoded.get(c)] : calls(byId.get(c))))
   for (const n of profile.nodes) {
     const f = decoded.get(n.id)
     if (f?.kind !== 'js') continue
@@ -118,6 +118,11 @@ const passSum = (o) => (typeof o === 'number' ? o : typeof o?.totalGpuMs === 'nu
 
 // ── The analysis ──
 
+/** Throws when `profile` is not a `.cpuprofile`. */
+export function assertProfile(profile) {
+  if (!Array.isArray(profile?.nodes) || !profile.nodes.every((n) => typeof n?.callFrame?.functionName === 'string') || !Array.isArray(profile.samples) || profile.samples.length !== profile.timeDeltas?.length) throw new Error('the profile is not a .cpuprofile (it needs `nodes` with a `callFrame` each, and `samples` and `timeDeltas` of one length)')
+}
+
 /**
  *   profile   Chrome's `.cpuprofile`
  *   marks     `[[t0, t1], ...]`: the clock marks on the page's clock (ms)
@@ -130,8 +135,10 @@ const passSum = (o) => (typeof o === 'number' ? o : typeof o?.totalGpuMs === 'nu
  */
 export function autopsy({ profile, marks, ticks, gaps = null, gpuFrames = null, gpuSamples = null, budgetMs = null, symbols = null, options = {} }) {
   const opt = { ...DEFAULTS, ...options }
-  if (!Array.isArray(profile?.nodes) || !Array.isArray(profile.samples) || profile.samples.length !== profile.timeDeltas?.length) throw new Error('the profile is not a .cpuprofile (it needs `nodes`, and `samples` and `timeDeltas` of one length)')
-  if (!Array.isArray(ticks) || ticks.length < 3) throw new Error(`the capture holds ${ticks?.length ?? 'no'} frame ticks: at least 3 are needed`)
+  assertProfile(profile)
+  // The first frame that can be judged has K gaps before it, and the last frame of all is not judged.
+  const K = opt.onTimeFrames
+  if (!Array.isArray(ticks) || ticks.length < K + 3) throw new Error(`the capture holds ${ticks?.length ?? 'no'} frame ticks: at least ${K + 3} are needed to find a late frame after ${K} on time. Record a longer run, or lower --on-time-frames`)
   for (let i = 1; i < ticks.length; i++) if (!(ticks[i] >= ticks[i - 1])) throw new Error(`the frame ticks go back in time at frame ${i} (${ticks[i - 1]}, then ${ticks[i]})`)
   if (!Array.isArray(marks) || !marks.length) throw new Error('the capture has no clock marks (`marks`): record it with `play-gate.mjs --trace <dir>`')
   for (const [what, list] of [['gaps', gaps], ['gpuFrames', gpuFrames]]) if (list && list.length !== ticks.length) throw new Error(`the capture has ${list.length} \`${what}\` for ${ticks.length} frames: they must be one a frame`)
@@ -184,7 +191,8 @@ export function autopsy({ profile, marks, ticks, gaps = null, gpuFrames = null, 
   }
   let frameRoots
   if (opt.frameRoot) {
-    const wanted = new RegExp(opt.frameRoot)
+    let wanted
+    try { wanted = new RegExp(opt.frameRoot) } catch (e) { throw new Error(`--frame-root ${opt.frameRoot} is not a regular expression (${e.message})`) }
     frameRoots = [...roots].filter(([, r]) => wanted.test(`${r.root.name} ${r.root.fileLine}`)).map(([k]) => k)
     if (!frameRoots.length) throw new Error(`no outermost function matches --frame-root ${opt.frameRoot}. The longest are: ${[...roots.values()].sort((a, b) => b.ms - a.ms).slice(0, 5).map((r) => `${r.root.name} ${r.root.fileLine}`).join('; ')}`)
   } else {
@@ -222,19 +230,25 @@ export function autopsy({ profile, marks, ticks, gaps = null, gpuFrames = null, 
   const single = bursts.filter((b) => b.stamps.length === 1)
   if (single.length < count * 0.3) warnings.push(`only ${single.length} of ${count} frames have a callback of their own in the profile: frame edges are rough`)
   const lead = median(single.map((b) => Math.max(0, ticks[b.stamps[0]] - from(b))))
+  const trail = median(single.map((b) => Math.max(0, to(b) - ticks[b.stamps[0]])))
   const phase = median(single.map((b) => Math.min(1, Math.max(0, (ticks[b.stamps[0]] - from(b)) / Math.max(step, to(b) - from(b))))))
   const stampPhase = phase < 0.1 ? 0 : phase > 0.9 ? 1 : phase
 
-  // Where each frame's own work begins and ends. Frames back to back share a burst, cut `lead` before each stamp; the
-  // first of them ends with its last sample, and what follows that is between the two.
+  // Where each frame's own work begins and ends. Frames back to back share a burst. It is cut on the side of the
+  // stamps where no work is: before the later stamp when they are read as work starts, after the earlier when as it
+  // ends (cut before the later there, and its own work would be the earlier frame's). Each frame then keeps to its
+  // callback's own samples, so the browser's and the collector's between the two stay between.
   const begins = new Float64Array(count).fill(NaN), ends = new Float64Array(count).fill(NaN)
   for (const b of bursts) for (let k = 0; k < b.stamps.length; k++) {
-    begins[b.stamps[k]] = k ? ticks[b.stamps[k]] - lead : from(b)
-    if (k + 1 === b.stamps.length) { ends[b.stamps[k]] = to(b); continue }
-    const cut = ticks[b.stamps[k + 1]] - lead
-    let last = b.last
+    const f = b.stamps[k], next = b.stamps[k + 1]
+    if (k === 0) begins[f] = from(b)
+    if (next === undefined) { ends[f] = Math.max(begins[f], to(b)); continue }
+    const cut = stampPhase < 0.5 ? ticks[next] - lead : ticks[f] + trail
+    let last = b.last, first = b.first
     while (last > b.first && (at[last] >= cut || !onFrame.get(ids[last]))) last--
-    ends[b.stamps[k]] = Math.max(begins[b.stamps[k]], Math.min(cut, at[last] + spans[last]))
+    while (first < b.last && (at[first] < cut || !onFrame.get(ids[first]))) first++
+    ends[f] = Math.max(begins[f], Math.min(cut, at[last] + spans[last]))
+    begins[next] = Math.max(ends[f], at[first])
   }
   for (let f = 0; f < count; f++) if (Number.isNaN(begins[f])) begins[f] = ends[f] = ticks[f]
 
@@ -256,18 +270,18 @@ export function autopsy({ profile, marks, ticks, gaps = null, gpuFrames = null, 
     if (!plain && onFrame.get(id)) owner = stack.find((f) => !trunk.has(keyOf(f))) ?? leaf
     const line = (i) => { for (let k = i; k >= 0; k--) if (stack[k].fileLine) return stack[k].fileLine; return '' }
     // A browser function has no line of its own: it is said at the line of the function that called it.
-    const said = (f) => (f.fileLine || plain ? f : { ...f, fileLine: line(stack.indexOf(f)) })
+    const said = (f, i) => (f.fileLine || plain ? f : { ...f, fileLine: line(i) })
     const w = stack.findIndex((f) => f.kind === 'wasm')
     if (w >= 0) {
       let c = w - 1
       while (c > 0 && glue.has(keyOf(stack[c]))) c--
       entry = { kind: 'wasm', name: `${c >= 0 ? stack[c].name : '(task)'} → ${stack[w].name}`, fileLine: c >= 0 ? line(c) : stack[w].fileLine }
     }
-    labels.set(id, { kind: leaf.kind, owner: said(owner), self: said(leaf), caller: entry })
+    labels.set(id, { kind: leaf.kind, owner: said(owner, stack.indexOf(owner)), self: said(leaf, stack.length - 1), caller: entry })
   }
 
   // Every sample's time to a frame and a side of it. A task belongs to the frame it comes before.
-  const frames = Array.from({ length: count }, () => ({ onFrameMs: 0, betweenMs: 0, gcMs: 0, wasmMs: 0, idleMs: 0, unknownMs: 0 }))
+  const frames = Array.from({ length: count }, () => ({ onFrameMs: 0, betweenMs: 0, gcOnMs: 0, gcBetweenMs: 0, wasmMs: 0, idleMs: 0, unknownOnMs: 0, unknownBetweenMs: 0 }))
   const tables = { byOwner: new Map(), byCaller: new Map(), bySelf: new Map(), pairs: new Map() }
   const put = (table, frame, side, ms, extra) => {
     if (!frame) return
@@ -287,8 +301,8 @@ export function autopsy({ profile, marks, ticks, gaps = null, gpuFrames = null, 
     const row = frames[firstFrame]
     const l = ms > blindOver && labels.get(id).kind !== 'idle' && labels.get(id).kind !== 'gc' ? { kind: 'unknown', owner: blind, self: blind, caller: null } : labels.get(id)
     if (l.kind === 'idle') { row.idleMs += ms; continue }
-    if (l.kind === 'gc') row.gcMs += ms
-    else if (l.kind === 'unknown') row.unknownMs += ms
+    if (l.kind === 'gc') row[inside ? 'gcOnMs' : 'gcBetweenMs'] += ms
+    else if (l.kind === 'unknown') row[inside ? 'unknownOnMs' : 'unknownBetweenMs'] += ms
     else row[inside ? 'onFrameMs' : 'betweenMs'] += ms
     if (l.kind === 'wasm') row.wasmMs += ms
     put(tables.byOwner, l.owner, side, ms)
@@ -300,7 +314,7 @@ export function autopsy({ profile, marks, ticks, gaps = null, gpuFrames = null, 
   // Late frames, the first of each run of them (an onset), and smooth frames near each to hold it against.
   const gap = (n) => (gaps ? gaps[n] : ticks[n] - ticks[n - 1])
   // (The first frames after the profiler starts and the last before it stops are its own doing.)
-  const K = opt.onTimeFrames, lo = K + 1, hi = count - 2
+  const lo = K + 1, hi = count - 2
   const smoothBefore = (n) => { for (let k = 1; k <= K; k++) if (gap(n - k) > opt.thresholdMs) return false; return true }
   const isLate = (n) => gap(n) > opt.thresholdMs
   const late = [], onsets = []
@@ -310,11 +324,12 @@ export function autopsy({ profile, marks, ticks, gaps = null, gpuFrames = null, 
     if (smoothBefore(n)) onsets.push(n)
   }
   const pairs = []
+  // (A frame on time whose next is late is no control: its own callback is what made that one late.)
   for (const n of onsets) {
     const controls = []
     for (const dir of [-1, 1]) for (let d = 2; d <= opt.controlWindow; d++) {
       const c = n + dir * d
-      if (c >= lo && c <= hi && !isLate(c) && smoothBefore(c)) { controls.push(c); break }
+      if (c >= lo && c <= hi && !isLate(c) && !isLate(c + 1) && smoothBefore(c)) { controls.push(c); break }
     }
     if (controls.length) pairs.push({ n, controls })
   }
@@ -338,12 +353,14 @@ export function autopsy({ profile, marks, ticks, gaps = null, gpuFrames = null, 
   const all = { byOwner: rank(tables.byOwner), byCaller: rank(tables.byCaller), bySelf: rank(tables.bySelf) }
 
   // ── The diagnosis: which part of the frame grew ──
+  // What a kind of time can have added to frame n's gap: the same three places, weighed as in `score`.
+  const before = (n, on, between) => stampPhase * frames[n][on] + frames[n - 1][on] + frames[n][between]
   const parts = {
     'cpu-on-frame': (n) => stampPhase * frames[n].onFrameMs,
     'cpu-prev-carryover': (n) => frames[n - 1].onFrameMs,
     'off-tick-async': (n) => frames[n].betweenMs,
-    // The collector stops the page wherever it is, so inside the callback before it counts too.
-    'gc-stall': (n) => frames[n].gcMs + frames[n - 1].gcMs,
+    // The collector stops the page wherever it is, in a callback or between two.
+    'gc-stall': (n) => before(n, 'gcOnMs', 'gcBetweenMs'),
     ...(gpuFrames ? { 'gpu-bound': (n) => Math.max(passSum(gpuFrames[n]), passSum(gpuFrames[n - 1])) } : {}),
   }
   const largest = (deltas) => { const [name, ms] = Object.entries(deltas).sort((a, b) => b[1] - a[1])[0]; return ms >= CAUSE_MS ? name : 'unattributed' }
@@ -375,7 +392,7 @@ export function autopsy({ profile, marks, ticks, gaps = null, gpuFrames = null, 
     const where = Object.entries({ 'on-frame': stampPhase * r.onsetDeltaMs, 'prev-frame': r.prevFrameDeltaMs, between: r.betweenDeltaMs }).sort((a, b) => b[1] - a[1])[0][0]
     return { name: r.name, fileLine: r.fileLine, combinedCausalScore: r.combinedCausalScore, where, hotspot: spot && keyOf(spot) !== keyOf(r) ? { name: spot.name, fileLine: spot.fileLine, combinedCausalScore: spot.combinedCausalScore } : null }
   })
-  const idleDelta = round(against((n) => frames[n].idleMs)), unknownDelta = round(against((n) => frames[n].unknownMs + frames[n - 1].unknownMs))
+  const idleDelta = round(against((n) => frames[n].idleMs)), unknownDelta = round(against((n) => before(n, 'unknownOnMs', 'unknownBetweenMs')))
   if (unknownDelta >= CAUSE_MS) warnings.push(`${unknownDelta} ms more of each onset went unsampled than of its controls: the profiler was held too, and what ran then is not known`)
   const said = (k) => `${deltas[k] >= 0 ? '+' : ''}${deltas[k]} ms`
   const summary = {
@@ -388,14 +405,17 @@ export function autopsy({ profile, marks, ticks, gaps = null, gpuFrames = null, 
     'gpu-bound': deltas['gpu-bound'] >= CAUSE_MS ? `the GPU's passes took longer (${said('gpu-bound')})` : `the GPU's passes take ${gpu?.meanMs} ms of a ${round(budgetMs ?? 0)} ms frame, and the page's thread did nothing unusual`,
   }[classification]
 
-  const column = (k) => { const xs = frames.slice(1, -1).map((f) => f[k]).sort((a, b) => a - b); return { meanMs: round(mean(xs)), p95Ms: round(xs[Math.floor(0.95 * (xs.length - 1))] ?? 0), worstMs: round(xs.at(-1) ?? 0) } }
+  const column = (of) => { const xs = frames.slice(1, -1).map(of).sort((a, b) => a - b); return { meanMs: round(mean(xs)), p95Ms: round(xs[Math.floor(0.95 * (xs.length - 1))] ?? 0), worstMs: round(xs.at(-1) ?? 0) } }
   return {
     format: REPORT_FORMAT, version: REPORT_VERSION,
     options: { thresholdMs: opt.thresholdMs, onTimeFrames: K, controlWindow: opt.controlWindow, top: opt.top, frameRoot: opt.frameRoot },
     clock: { syncMs: round(clocks.syncMs), stampPhase: round(stampPhase), sampleMs: round(step) },
     frameRoot: frameRoots.map((k) => k.replace('\u0000', ' ').trim()),
     frames: { count, late: late.length, onsets: onsets.length, compared: pairs.length },
-    work: Object.fromEntries(['onFrameMs', 'betweenMs', 'gcMs', 'wasmMs', 'idleMs', 'unknownMs'].map((k) => [k, column(k)])),
+    work: {
+      onFrameMs: column((f) => f.onFrameMs), betweenMs: column((f) => f.betweenMs), gcMs: column((f) => f.gcOnMs + f.gcBetweenMs),
+      wasmMs: column((f) => f.wasmMs), idleMs: column((f) => f.idleMs), unknownMs: column((f) => f.unknownOnMs + f.unknownBetweenMs),
+    },
     diagnosis: { class: classification, summary, deltas, idleDeltaMs: idleDelta, classCounts, culprits },
     byOwner: all.byOwner.slice(0, opt.top), byCaller: all.byCaller.slice(0, opt.top), bySelf: all.bySelf.slice(0, opt.top),
     gpu, onsets: perOnset, warnings,

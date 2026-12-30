@@ -15,8 +15,8 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { assertReport, autopsy, sayAutopsy } from './autopsy-lib.mjs'
-import { loadSymbols, verifyAgainstProfile, verifySymbols, WASM_FRAME } from './wasm-symbols.mjs'
+import { assertProfile, assertReport, autopsy, sayAutopsy } from './autopsy-lib.mjs'
+import { loadSymbols, readFlags, verifyAgainstProfile, verifySymbols, WASM_FRAME, withVerified } from './wasm-symbols.mjs'
 
 export { assertReport, autopsy, sayAutopsy }
 
@@ -25,7 +25,10 @@ const RECORD = 'Record one: node engine/test/play-gate.mjs ... --trace <dir> --j
 function readJson(path, what) {
   let text
   try { text = readFileSync(path, 'utf8') } catch (e) { throw new Error(`${what} ${path} cannot be read (${e.code ?? e.message})`) }
-  try { return JSON.parse(text) } catch (e) { throw new Error(`${what} ${path} is not JSON (${e.message}). Was the recording cut short?`) }
+  let value
+  try { value = JSON.parse(text) } catch (e) { throw new Error(`${what} ${path} is not JSON (${e.message}). Was the recording cut short?`) }
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${what} ${path} should hold an object, not ${value === null ? 'null' : Array.isArray(value) ? 'a list' : `a ${typeof value}`}. ${RECORD}`)
+  return value
 }
 
 /** Finds and reads a run: `{ profile, marks, ticks, gaps, gpuFrames, gpuSamples, budgetMs, files }`. */
@@ -57,7 +60,7 @@ export function loadCapture(input, { profile: profileGiven = null, capture: capt
   return {
     profile: readJson(profileFile, 'the profile'), marks: frames.marks, ticks: frames.ticks,
     gaps: frames.gaps ?? null, gpuFrames: frames.gpuFrames ?? null,
-    gpuSamples: Array.isArray(capture.samples) ? capture.samples.map((s) => s.passes).filter(Boolean) : null,
+    gpuSamples: Array.isArray(capture.samples) ? capture.samples.map((s) => s?.passes).filter(Boolean) : null,
     budgetMs: frames.budgetMs ?? (targetFps > 0 ? 1000 / targetFps : null),
     files: { profile: profileFile, frames: framesFile, capture: captureFile ?? null },
   }
@@ -65,18 +68,20 @@ export function loadCapture(input, { profile: profileGiven = null, capture: capt
 
 /** Reads the names and proves they are this profile's; throws when they are not. */
 export function symbolsFor(profile, symbolsFile, wasmFile = null) {
+  assertProfile(profile)
   const urls = [...new Set(profile.nodes.filter((n) => WASM_FRAME.test(n.callFrame.functionName)).map((n) => n.callFrame.url))]
   if (!urls.length) return { table: null, proof: null }
   if (urls.length > 1) throw new Error(`the profile holds ${urls.length} wasm modules (${urls.map((u) => basename(u)).join(', ')}) and --symbols names one: leave --symbols out`)
-  const table = loadSymbols(symbolsFile)
+  let table = loadSymbols(symbolsFile)
   const redo = `Make the names from the build that ran: node engine/perf/wasm-symbols.mjs extract <unstripped.wasm> --out <symbols.json> --verify <the shipped ${basename(urls[0])}>`
+  if (wasmFile) {
+    const v = verifySymbols(table, readFileSync(wasmFile))
+    if (!v.ok) throw new Error(`${symbolsFile} does not name ${wasmFile}: ${v.why}. ${redo}`)
+    table = withVerified(table, v, wasmFile)
+  }
   const seen = verifyAgainstProfile(table, profile)
   if (!seen.ok) throw new Error(`${symbolsFile} does not name ${basename(urls[0])}: ${seen.why}. ${redo}`)
-  let bodies = table.verified ? { matched: table.verified.matched, total: table.verified.total, sha256: table.verified.sha256 } : null
-  if (wasmFile) {
-    bodies = verifySymbols(table, readFileSync(wasmFile))
-    if (!bodies.ok) throw new Error(`${symbolsFile} does not name ${wasmFile}: ${bodies.why}. ${redo}`)
-  }
+  const bodies = table.verified
   // The build puts the first of the module's hash in its name (`core-a0ca2341.wasm`): the module checked is the one that ran.
   const inName = /-([0-9a-f]{8,})\.wasm$/.exec(urls[0])?.[1]
   if (bodies && inName && !bodies.sha256.startsWith(inName)) throw new Error(`the names were verified against another module (sha256 ${bodies.sha256.slice(0, 8)}…) than the profile's ${basename(urls[0])}. ${redo}`)
@@ -100,31 +105,29 @@ const TEXT = { '--symbols': 'symbols', '--profile': 'profile', '--capture': 'cap
 const NUMBER = { '--threshold-ms': ['thresholdMs', 0.1], '--top': ['top', 1], '--on-time-frames': ['onTimeFrames', 1], '--control-window': ['controlWindow', 2] }
 
 export function parseArgs(argv) {
-  const out = { json: false }
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i], v = argv[i + 1]
-    if (a === '--json') out.json = true
-    else if (TEXT[a] || NUMBER[a]) {
-      if (v === undefined || v.startsWith('--')) throw new Error(`${a} needs a value\n${USAGE}`)
-      i++
-      if (TEXT[a]) { out[TEXT[a]] = v; continue }
-      const [key, least] = NUMBER[a], n = Number(v)
-      if (!(n >= least) || (key !== 'thresholdMs' && !Number.isInteger(n))) throw new Error(`${a} should be ${key === 'thresholdMs' ? 'a number' : 'a whole number'} of at least ${least}, not ${v}`)
-      out[key] = n
-    } else if (a.startsWith('--')) throw new Error(`${a} is not an option\n${USAGE}`)
-    else if (out.input) throw new Error(`one run at a time: ${out.input}, then ${a}\n${USAGE}`)
-    else out.input = a
+  const { files, flags, help } = readFlags(argv, { takes: [...Object.keys(TEXT), ...Object.keys(NUMBER)], bare: ['--json'], usage: USAGE })
+  if (help) return { help }
+  const out = { json: flags['--json'] ?? false }
+  for (const [flag, key] of Object.entries(TEXT)) if (flags[flag] !== undefined) out[key] = flags[flag]
+  for (const [flag, [key, least]] of Object.entries(NUMBER)) {
+    if (flags[flag] === undefined) continue
+    const n = Number(flags[flag])
+    if (!(n >= least && n < Infinity) || (key !== 'thresholdMs' && !Number.isInteger(n))) throw new Error(`${flag} should be ${key === 'thresholdMs' ? 'a number' : 'a whole number'} of at least ${least}, not ${flags[flag]}`)
+    out[key] = n
   }
-  if (!out.input) throw new Error(USAGE)
+  if (!files.length) throw new Error(USAGE)
+  if (files.length > 1) throw new Error(`one run at a time, not ${files.join(' and ')}\n${USAGE}`)
+  out.input = files[0]
   if (out.wasm && !out.symbols) throw new Error('--wasm checks the names of --symbols: pass both')
   return out
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   try {
-    const { json, ...options } = parseArgs(process.argv.slice(2))
-    const report = runAutopsy(options)
-    if (json) console.log(JSON.stringify(report, null, 2))
+    const { help, json, ...options } = parseArgs(process.argv.slice(2))
+    const report = help ? null : runAutopsy(options)
+    if (help) console.log(USAGE)
+    else if (json) console.log(JSON.stringify(report, null, 2))
     else {
       console.log(sayAutopsy(report))
       if (report.symbols) console.log(`\nnames: ${report.symbols.profiled} profiled wasm functions fit${report.symbols.bodies ? `, ${report.symbols.bodies} bodies match the shipped module` : ''}`)

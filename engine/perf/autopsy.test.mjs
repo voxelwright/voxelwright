@@ -28,11 +28,11 @@ const IMPORTS = [
   [...str('env'), ...str('now'), 0, 0], [...str('env'), ...str('table'), 1, 0x70, 1, 1, 9],
   [...str('env'), ...str('memory'), 2, 3, ...leb(17), ...leb(16384)], [...str('env'), ...str('base'), 3, 0x7f, 0], [...str('env'), ...str('log'), 0, 1],
 ]
-function makeWasm(bodies, { names = null, imports = IMPORTS } = {}) {
+function makeWasm(bodies, { names = null, imports = IMPORTS, note = 3 } = {}) {
   const imported = imports.filter((i) => i.at(-2) === 0 && i.at(-1) < 2 && i.length === 2 + 4 + i[4] + 1).length
   const code = vec(bodies.map((b) => [...leb(b.length), ...b]))
   const named = names ? section(0, [...str('name'), 0, ...leb(5), ...str('core'), 1, ...(() => { const m = vec(names.map((n, i) => [...leb(i + imported), ...str(n)])); return [...leb(m.length), ...m] })()]) : []
-  return Uint8Array.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, ...section(0, [...str('vw.build'), 1, 2, 3]), ...(imports.length ? section(2, vec(imports)) : []), ...section(10, code), ...named])
+  return Uint8Array.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, ...section(0, [...str('vw.build'), ...Array(note).fill(7)]), ...(imports.length ? section(2, vec(imports)) : []), ...section(10, code), ...named])
 }
 const RUST = ['_RNvNtNtCs6qV7sHVCzdK_12village_core3bay5query9heroes_at', '_RNCNvMNtNtCs6qV7sHVCzdK_12village_core7ragdoll3simNtB4_7Ragdoll4steps_0Ba_', 'world_los']
 const BODIES = [body(1, 40), body(2, 300), body(3, 20000)]
@@ -82,12 +82,13 @@ test('Rust symbols are said in words', () => {
     _RNCINvCs6qV7sHVCzdK_12village_core7fill_ofINtNtNtCszmZzrkA6DC_4core5slice4iter4IterNtB4_4EditEE0B4_: 'village_core::fill_of::<core::slice::iter::Iter<village_core::Edit>>::{closure#0}',
     _RINvMNtNtCsdbbrUESbhuj_3std4sync9once_lockINtB3_8OnceLockAAfj3_j40_E10initializeNCINvB2_11get_or_initNCNvNtCs6qV7sHVCzdK_12village_core10ballistics19fibonacci_sphere_640E0zEB1H_: '<std::sync::once_lock::OnceLock<[[f32; 3]; 64]>>::initialize::<<std::sync::once_lock::OnceLock<[[f32; 3]; 64]>>::get_or_init<village_core::ballistics::fibonacci_sphere_64::{closure#0}>::{closure#0}, !>',
     _RNvXsZ_NtCsjGPLWqvjYkG_5alloc6stringNtB5_6StringNtNtCszmZzrkA6DC_4core3fmt5Write10write_char_3636: '<alloc::string::String as core::fmt::Write>::write_char',
+    _RNCNvMNtNtCs6qV7sHVCzdK_12village_core7ragdoll3simNtB4_7Ragdoll4step0_3636: '<village_core::ragdoll::sim::Ragdoll>::step::{closure#0}',
     _ZN12village_core3bay5query9heroes_at17h0123456789abcdefE: 'village_core::bay::query::heroes_at',
     '_ZN69_$LT$village_core..Kept$LT$T$GT$$u20$as$u20$core..ops..drop..Drop$GT$4drop17h0123456789abcdefE': '<village_core::Kept<T> as core::ops::drop::Drop>::drop',
   }
   for (const [symbol, words] of Object.entries(full)) assert.equal(demangle(symbol), words)
   const short = Object.keys(full).map(shortName)
-  assert.deepEqual(short, ['village_core::fill_of', 'std::sync::once_lock::OnceLock::initialize', '<alloc::string::String as core::fmt::Write>::write_char', 'village_core::bay::query::heroes_at', '<village_core::Kept as core::ops::drop::Drop>::drop'])
+  assert.deepEqual(short, ['village_core::fill_of', 'std::sync::once_lock::OnceLock::initialize', '<alloc::string::String as core::fmt::Write>::write_char', 'village_core::ragdoll::sim::Ragdoll::step', 'village_core::bay::query::heroes_at', '<village_core::Kept as core::ops::drop::Drop>::drop'])
   for (const plain of ['world_los', '_RNvC', '_ZN3', '_Rubbish', '_RNvB_3foo', '']) assert.equal(demangle(plain), plain)
 })
 
@@ -186,13 +187,42 @@ test('a stamp read as the work ends puts the spike on the late frame itself', ()
   assert.deepEqual(r.onsets.map((o) => o.frame), [...SPIKES])
 })
 
+test('back to back, a frame stamped at its end keeps its own spike', () => {
+  // The browser fills the frame before up to the refresh, so the two callbacks have no gap between their samples.
+  const fill = (n) => REFRESH - 6 - (n % 5) * 0.1
+  for (const between of ['(program)', '(garbage collector)']) {
+    const r = autopsy(makeRun({ stamp: 'end', extra: (n) => (SPIKES.has(n) ? { on: [[['frame', 'compile'], 20]] } : SPIKES.has(n + 1) ? { after: [[[between], fill(n)]] } : {}) }))
+    assert.equal(r.diagnosis.class, 'cpu-on-frame', between)
+    const spike = r.bySelf.find((x) => x.name === 'compile'), gap = r.bySelf.find((x) => x.name === between)
+    assert.ok(Math.abs(spike.onsetDeltaMs - 20) < 0.5 && Math.abs(spike.prevFrameDeltaMs) < 0.1, `compile: ${spike.onsetDeltaMs} on, ${spike.prevFrameDeltaMs} before`)
+    assert.ok(gap.betweenDeltaMs > 9 && Math.abs(gap.prevFrameDeltaMs) < 0.1 && Math.abs(gap.onsetDeltaMs) < 0.1, `${between}: ${gap.betweenDeltaMs} between, ${gap.prevFrameDeltaMs} before`)
+  }
+})
+
+test('a frame that made the next one late is no control', () => {
+  // Two onsets near each other: the second's cause (frame 46) is itself on time, after four on time.
+  const near = new Set([40, 46, 120, 126])
+  const r = autopsy(makeRun({ extra: (n) => (near.has(n) ? { on: [[['frame', 'compile'], 20]] } : {}) }))
+  assert.deepEqual(r.onsets.map((o) => o.frame), [41, 47, 121, 127])
+  for (const o of r.onsets) for (const c of o.controls) assert.ok(!near.has(c), `frame ${c} is a control of ${o.frame} and made ${c + 1} late`)
+  assert.equal(r.bySelf[0].name, 'compile'); assert.ok(Math.abs(r.bySelf[0].prevFrameDeltaMs - 20) < 0.5 && Math.abs(r.bySelf[0].onsetDeltaMs) < 0.1)
+})
+
 test('the collector is a class of its own, in the callback or out of it', () => {
   for (const where of ['on', 'after']) {
     const r = autopsy(makeRun({ extra: (n) => (SPIKES.has(n) ? { [where]: [[['(garbage collector)'], 20]] } : {}) }))
     assert.equal(r.diagnosis.class, 'gc-stall', where)
     assert.equal(r.bySelf[0].name, '(garbage collector)')
     assert.equal(r.diagnosis.culprits[0].where, where === 'on' ? 'prev-frame' : 'between')
+    // The diagnosis and the tables count one collection the same.
+    assert.ok(Math.abs(r.diagnosis.deltas['gc-stall'] - r.bySelf[0].combinedCausalScore) < 0.01)
   }
+  // A collection inside the late frame's own callback came after its gap, when stamps are read at the start.
+  const late = autopsy(makeRun({ extra: (n) => (SPIKES.has(n) ? { on: [[['frame', 'compile'], 20]] } : SPIKES.has(n - 1) ? { on: [[['(garbage collector)'], 6]] } : {}) }))
+  assert.equal(late.diagnosis.deltas['gc-stall'], 0); assert.ok(late.bySelf.find((x) => x.name === '(garbage collector)').onsetDeltaMs > 5.5)
+  // And one between two earlier frames is not this one's.
+  const early = autopsy(makeRun({ extra: (n) => (SPIKES.has(n) ? { on: [[['frame', 'compile'], 20]] } : SPIKES.has(n + 1) ? { after: [[['(garbage collector)'], 6]] } : {}) }))
+  assert.equal(early.diagnosis.deltas['gc-stall'], 0)
 })
 
 test('late frames with an idle page are the GPU\'s when its passes say so, and nobody\'s when nothing does', () => {
@@ -247,10 +277,20 @@ test('the report keeps its shape through JSON, and a broken one is refused', () 
 test('inputs that cannot be trusted are refused with a reason', () => {
   const made = makeRun()
   assert.throws(() => autopsy({ ...made, profile: { nodes: [] } }), /not a \.cpuprofile/)
-  assert.throws(() => autopsy({ ...made, ticks: [1, 2] }), /2 frame ticks: at least 3/)
+  assert.throws(() => autopsy({ ...made, ticks: [1, 2] }), /2 frame ticks: at least 7 .*after 4 on time/)
   assert.throws(() => autopsy({ ...made, marks: null }), /no clock marks/)
   assert.throws(() => autopsy({ ...made, gpuFrames: [1] }), /1 `gpuFrames` for 200 frames/)
   assert.throws(() => autopsy({ ...made, options: { frameRoot: 'nothing' } }), /no outermost function matches --frame-root nothing.*frame engine\/page\/loop\.ts:10/)
+  // One frame short of a frame to judge: not a run without misses.
+  const short = makeRun({ frames: 6 })
+  assert.throws(() => autopsy(short), /6 frame ticks: at least 7/); assert.equal(autopsy({ ...short, options: { onTimeFrames: 3 } }).diagnosis.class, 'no-misses')
+  // A child the file does not hold is passed over.
+  const dangling = makeRun(); dangling.profile.nodes[1].children.push(9999)
+  assert.equal(autopsy(dangling).diagnosis.class, 'no-misses')
+  assert.throws(() => autopsy({ ...made, options: { frameRoot: '(' } }), /--frame-root \( is not a regular expression/)
+  assert.deepEqual(parseArgs(['x', '--top=3', '--frame-root=a=b', '--json']), { json: true, top: 3, frameRoot: 'a=b', input: 'x' })
+  assert.throws(() => parseArgs(['x', '--json=yes']), /--json takes no value/)
+  assert.throws(() => parseArgs(['x', '--symbols=']), /--symbols needs a value/)
   assert.throws(() => parseArgs(['x', '--top', 'many']), /--top should be a whole number of at least 1, not many/)
   assert.throws(() => parseArgs(['x', '--fast']), /--fast is not an option/)
 })
@@ -292,6 +332,30 @@ test('the commands: a trace folder, a capture with its profile, names made and r
   const twin = BODIES.map((b) => [...b]); twin[0][3] ^= 1
   writeFileSync(stale, makeWasm(twin, { names: RUST }))
   assert.match(run('autopsy.mjs', trace, '--symbols', stale, '--wasm', shipped).stderr, /only 2 \/ 3 function bodies match/)
+
+  // Stripping took a section from ahead of the code too: the bodies are the same and stand elsewhere.
+  const moved = join(dir, 'moved.wasm')
+  writeFileSync(moved, makeWasm(BODIES, { names: RUST, note: 90 }))
+  assert.match(run('autopsy.mjs', trace, `--symbols=${moved}`).stderr, /another build/)
+  assert.equal(run('wasm-symbols.mjs', 'extract', moved, `--out=${out}`, `--verify=${shipped}`).status, 0)
+  for (const args of [[`--symbols=${out}`], ['--symbols', moved, '--wasm', shipped]]) {
+    const r = run('autopsy.mjs', trace, ...args)
+    assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /heroes_at/)
+  }
+
+  for (const script of ['autopsy.mjs', 'wasm-symbols.mjs']) for (const flag of ['-h', '--help']) {
+    const r = run(script, flag)
+    assert.equal(r.status, 0); assert.match(r.stdout, /^usage: /); assert.equal(r.stderr, '')
+  }
+  const broken = (name, frames, profile = made.profile) => { writeFileSync(join(dir, `${name}.json`), JSON.stringify(frames)); writeFileSync(join(dir, `${name}.cpuprofile`), JSON.stringify(profile)); return join(dir, `${name}.json`) }
+  const good = { ticks: made.ticks, marks: made.marks }
+  for (const [args, why] of [
+    [[broken('null', null)], /should hold an object, not null/], [[broken('list', [1])], /should hold an object, not a list/],
+    [[broken('empty', good, {}), '--symbols', symbols], /not a \.cpuprofile/], [[broken('nodes', good, { nodes: [null], samples: [], timeDeltas: [] }), '--symbols', symbols], /not a \.cpuprofile/],
+  ]) {
+    const r = run('autopsy.mjs', ...args)
+    assert.equal(r.status, 1); assert.match(r.stderr, why); assert.doesNotMatch(r.stderr, /Cannot read/)
+  }
 
   for (const [args, why] of [[[join(dir, 'none')], /does not exist.*--trace/], [[dir], /no frames\.json/], [[named], /neither a trace folder nor a capture/], [[], /usage:/]]) {
     const r = run('autopsy.mjs', ...args)

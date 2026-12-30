@@ -108,8 +108,10 @@ function demangleV0(symbol, brief) {
     const puny = eat('u'), m = /^(0|[1-9]\d*)/.exec(s.slice(at, at + 9))
     if (!m) fail()
     at += m[0].length
-    eat('_')
-    const n = Number(m[0]), id = s.slice(at, at + n)
+    const n = Number(m[0])
+    // The separator belongs to a name that has bytes: after an empty one (a closure's) it begins a tool's suffix.
+    if (n) eat('_')
+    const id = s.slice(at, at + n)
     if (id.length < n) fail()
     at += n
     return puny ? `punycode{${id}}` : id
@@ -316,7 +318,16 @@ export function verifySymbols(table, bytes) {
   if (wasm.importedFunctions !== table.importedFunctions) wrong.push(`${wasm.importedFunctions} imported functions, the table has ${table.importedFunctions}`)
   if (total !== table.functions.length) wrong.push(`${total} functions, the table has ${table.functions.length}`)
   if (matched !== total) wrong.push(`only ${matched} / ${total} function bodies match (first that differ: ${mismatched.map((i) => `wasm-function[${i}]`).join(', ')})`)
-  return { ok: !wrong.length, matched, total, sha256: wasm.sha256, mismatched, why: wrong.length ? `the names are from another build: ${wrong.join('; ')}` : null }
+  return { ok: !wrong.length, matched, total, sha256: wasm.sha256, mismatched, offsets: wasm.functions.map((f) => f.offset), why: wrong.length ? `the names are from another build: ${wrong.join('; ')}` : null }
+}
+
+/**
+ * The table once `verifySymbols` said yes: marked so, with its bodies where the shipped module has them. (A section that
+ * stripping removes from ahead of the code moves them all, and a profile gives the shipped module's offsets.)
+ */
+export function withVerified(table, v, file) {
+  if (!v.ok) throw new Error(`the names were not verified: ${v.why}`)
+  return { ...table, verified: { file: basename(file), sha256: v.sha256, matched: v.matched, total: v.total }, functions: table.functions.map((f, i) => ({ ...f, offset: v.offsets[i] })) }
 }
 
 export const WASM_FRAME = /^wasm-function\[(\d+)\]$/
@@ -346,29 +357,45 @@ export function verifyAgainstProfile(table, profile, url = null) {
 
 // ── The command ──
 
+/**
+ * Reads a command line: `{ files, flags, help }`. `takes` are the flags with a value (`--flag value` or `--flag=value`),
+ * `bare` those without. Throws, with `usage`, on anything else.
+ */
+export function readFlags(argv, { takes, bare = [], usage }) {
+  const files = [], flags = {}
+  if (argv.some((a) => a === '-h' || a === '--help')) return { files, flags, help: true }
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]
+    if (!a.startsWith('-')) { files.push(a); continue }
+    const eq = a.indexOf('='), name = eq < 0 ? a : a.slice(0, eq)
+    if (bare.includes(name)) {
+      if (eq >= 0) throw new Error(`${name} takes no value\n${usage}`)
+      flags[name] = true
+    } else if (takes.includes(name)) {
+      const value = eq < 0 ? argv[++i] : a.slice(eq + 1)
+      if (!value || (eq < 0 && value.startsWith('--'))) throw new Error(`${name} needs a value\n${usage}`)
+      flags[name] = value
+    } else throw new Error(`${name} is not an option\n${usage}`)
+  }
+  return { files, flags, help: false }
+}
+
 const USAGE = 'usage: node engine/perf/wasm-symbols.mjs extract <unstripped.wasm> --out <symbols.json> [--verify <stripped.wasm>]'
 
 export function main(argv) {
-  const [command, ...rest] = argv
-  const files = [], opts = {}
-  for (let i = 0; i < rest.length; i++) {
-    if (rest[i] === '--out' || rest[i] === '--verify') {
-      const value = rest[i + 1]
-      if (!value || value.startsWith('--')) throw new Error(`${rest[i]} needs a file\n${USAGE}`)
-      opts[rest[i++].slice(2)] = value
-    } else if (rest[i].startsWith('--')) throw new Error(`${rest[i]} is not an option\n${USAGE}`)
-    else files.push(rest[i])
-  }
-  if (command !== 'extract' || files.length !== 1 || !opts.out) throw new Error(USAGE)
-  const table = extractSymbols(readFileSync(files[0]), { source: files[0] })
-  if (opts.verify) {
-    const v = verifySymbols(table, readFileSync(opts.verify))
-    if (!v.ok) throw new Error(`${files[0]} does not name ${opts.verify}: ${v.why}. Nothing was written. Build both from one commit with the same flags (wasm-opt too, with \`-g\` for the named one)`)
-    table.verified = { file: basename(opts.verify), sha256: v.sha256, matched: v.matched, total: v.total }
-    console.log(`verified: ${v.matched} / ${v.total} function bodies match ${opts.verify}`)
+  const { files, flags, help } = readFlags(argv, { takes: ['--out', '--verify'], usage: USAGE })
+  if (help) { console.log(USAGE); return }
+  const [command, source] = files, out = flags['--out'], shipped = flags['--verify']
+  if (command !== 'extract' || files.length !== 2 || !out) throw new Error(USAGE)
+  let table = extractSymbols(readFileSync(source), { source })
+  if (shipped) {
+    const v = verifySymbols(table, readFileSync(shipped))
+    if (!v.ok) throw new Error(`${source} does not name ${shipped}: ${v.why}. Nothing was written. Build both from one commit with the same flags (wasm-opt too, with \`-g\` for the named one)`)
+    table = withVerified(table, v, shipped)
+    console.log(`verified: ${v.matched} / ${v.total} function bodies match ${shipped}`)
   } else console.log('not verified against a shipped module (pass --verify <stripped.wasm>)')
-  writeFileSync(opts.out, JSON.stringify(table))
-  console.log(`${table.named} of ${table.total} functions named -> ${opts.out}`)
+  writeFileSync(out, JSON.stringify(table))
+  console.log(`${table.named} of ${table.total} functions named -> ${out}`)
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
