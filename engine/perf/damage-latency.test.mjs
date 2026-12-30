@@ -1,0 +1,202 @@
+// node engine/perf/damage-latency.test.mjs --unit
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { runInNewContext } from 'node:vm'
+import { analyzeDamageRun, damageInitScript } from './damage-latency.mjs'
+
+const impact = (t, confirmed = 40, first) => ({
+  impactMs: t, workerPostMs: t + 2, workerStartMs: t + 3, workerDoneMs: t + 8, replyMs: t + 10,
+  appliedMs: t + 11, predictedPresentedMs: first == null ? undefined : t + first, confirmedPresentedMs: t + confirmed,
+})
+const sample = (atMs, supportDepth = 0, owedSimMs = 0, forcedFlushes = 0) => ({ atMs, supportDepth, owedSimMs, forcedFlushes })
+const run = (impacts = [impact(100)], samples = [sample(200)]) => ({ impacts, samples, presentationSource: 'post-submit-rAF' })
+
+test('nearest-rank stages include prediction and use confirmation when there is no prediction', () => {
+  const rows = Array.from({ length: 20 }, (_, i) => impact(i, i === 19 ? 100 : 32 + i, i === 19 ? undefined : i + 1))
+  const result = analyzeDamageRun(run(rows))
+  assert.equal(result.verdict, 'PASS')
+  assert.deepEqual(result.reasons, [])
+  assert.deepEqual(result.impactToFirstPresentedMs, { count: 20, p50Ms: 10, p95Ms: 19, maxMs: 100 })
+  assert.deepEqual(result.impactToConfirmedPresentedMs, { count: 20, p50Ms: 41, p95Ms: 50, maxMs: 100 })
+  for (const [field, ms] of [['impactToWorkerPostMs', 2], ['workerTurnMs', 5], ['returnToPageMs', 2]]) {
+    assert.deepEqual(result[field], { count: 20, p50Ms: ms, p95Ms: ms, maxMs: ms })
+  }
+})
+
+test('cross-thread clock rounding does not erase valid fast deliveries or relax same-clock budgets', () => {
+  const rounded = { ...impact(100), workerStartMs: 101.9, replyMs: 107.9 }
+  const result = analyzeDamageRun(run([rounded]))
+  assert.equal(result.verdict, 'PASS')
+  assert.equal(result.returnToPageMs.maxMs, 0)
+  assert.equal(analyzeDamageRun(run([{ ...rounded, workerStartMs: 101 }])).verdict, 'INCOMPLETE')
+  assert.equal(analyzeDamageRun(run([impact(100, 50.01)])).verdict, 'FAIL')
+})
+
+test('p95 and max are independent gates, and a fast prediction cannot hide a slow confirmation', () => {
+  const slow = analyzeDamageRun(run([impact(0, 51)]))
+  assert.equal(slow.verdict, 'FAIL')
+  assert.deepEqual(slow.reasons, ['firstPresented p95Ms exceeds 50 ms', 'confirmedPresented p95Ms exceeds 50 ms'])
+  const rows = Array.from({ length: 20 }, (_, i) => impact(i, i === 0 ? 101 : 40, 10))
+  assert.deepEqual(analyzeDamageRun(run(rows)).reasons, ['confirmedPresented maxMs exceeds 100 ms'])
+  assert.equal(analyzeDamageRun(run(rows), { confirmedPresented: { maxMs: 101 } }).verdict, 'PASS')
+  assert.throws(() => analyzeDamageRun(run(), { recoveryMs: -1 }), /budget/)
+})
+
+test('recovery measures sustained joint drain from last impact and excludes stale in-flight steps', () => {
+  const data = run([impact(500), impact(10)], [
+    sample(300, 4, 0, 2), { ...sample(530), postedMs: 480 }, sample(550, 0, 6),
+    sample(600), { action: 'blast', atMs: 610, supportDepth: 7, forcedFlushes: 1 },
+    sample(900, 2), sample(2500), sample(2700),
+  ])
+  const result = analyzeDamageRun(data)
+  assert.equal(result.verdict, 'PASS')
+  assert.equal(result.firstDrainMs, 100)
+  assert.equal(result.recoveryMs, 2000)
+  assert.equal(result.peakSupportDepth, 7)
+  assert.equal(result.forcedFlushes, 3)
+  assert.equal(result.unresolvedAtEnd, false)
+  assert.equal(analyzeDamageRun(data, { recoveryMs: 1999 }).verdict, 'FAIL')
+  data.samples[6].atMs++
+  assert.equal(analyzeDamageRun(data).verdict, 'FAIL')
+})
+
+test('residual support or time debt is unresolved, even after a transient empty sample', () => {
+  for (const tail of [sample(3000, 1), sample(3000, 0, .01)]) {
+    const result = analyzeDamageRun(run(undefined, [sample(200), tail]))
+    assert.equal(result.verdict, 'FAIL')
+    assert.equal(result.unresolvedAtEnd, true)
+    assert.equal(result.recoveryMs, null)
+  }
+})
+
+test('missing, out-of-order or invalid evidence cannot pass', () => {
+  for (const data of [run([]), run(undefined, []), run(undefined, [sample(99)]), run(undefined, [sample(200, -1)]),
+    run(undefined, [sample(200), sample(199)]), run([{ ...impact(100), workerStartMs: 98 }]),
+    run([{ ...impact(100), workerDoneMs: NaN }]), run([{ ...impact(100, 40, 5), confirmedPresentedMs: null }]),
+    { ...run(), demolition: { fired: 49, blasts: 1, inFlight: 0 } }, { ...run(), errors: ['page crash'] }]) {
+    const result = analyzeDamageRun(data)
+    assert.equal(result.verdict, 'INCOMPLETE')
+    assert.ok(result.reasons.length > 0)
+  }
+})
+
+test('page hook associates worker and frame clocks with the right intent, ignores uploads', () => {
+  let time = 0, hooks
+  const frames = []
+  class Worker {
+    addEventListener(_, listener) { this.receive = data => listener({ data }) }
+    postMessage() {}
+  }
+  class GPUQueue { submit() {} }
+  class GPUCanvasContext { getCurrentTexture() { return {} } }
+  const prediction = { gpuApplied: false, ring: [{ seq: 17 }] }
+  const world = { paged: { prediction }, edit(_, h) { hooks = h; hooks.onPredicted(17, true, false) } }
+  const me = { asked() {} }
+  const page = { Worker, GPUQueue, GPUCanvasContext, Blob, URL: class extends URL { static createObjectURL() { return 'blob:test' } },
+    location: { href: 'https://localhost/' }, engine: { me, world }, performance: { now: () => time, timeOrigin: 1000 },
+    requestAnimationFrame: cb => frames.push(cb) }
+  runInNewContext(damageInitScript(), page)
+  const worker = new page.Worker('/paged-worker.js'), queue = new GPUQueue(), canvas = new GPUCanvasContext()
+  page.__damage.begin()
+  worker.postMessage({ combat: { op: 'shockwave' } })
+  time = 1
+  world.edit({}, { request: { impact: {} }, receive() {} })
+  time = 2
+  worker.postMessage({ type: 'paged', commands: [{ intent: 17, request: { impact: {} } }] })
+  queue.submit()
+  canvas.getCurrentTexture()
+  queue.submit()
+  assert.equal(frames.length, 0)
+  prediction.gpuApplied = true
+  prediction.dirty = true
+  canvas.getCurrentTexture()
+  queue.submit()
+  assert.equal(frames.length, 0, 'old GPU prediction must not present the dirty ring')
+  prediction.dirty = false
+  time = 5
+  canvas.getCurrentTexture()
+  queue.submit()
+  time = 9
+  frames.shift()()
+  time = 12
+  worker.receive({ reactions: [{ intent: 17, perfTurn: [1001, 2, 9] }] })
+  hooks.receive({ intent: 17 })
+  prediction.gpuApplied = false
+  time = 15
+  canvas.getCurrentTexture()
+  queue.submit()
+  time = 20
+  frames.shift()()
+  me.asked(0)
+  worker.postMessage({ tick: .01 })
+  time = 25
+  worker.receive({ step: true, perfStep: [0, 1] })
+  const result = analyzeDamageRun(page.__damage)
+  assert.equal(result.verdict, 'PASS')
+  assert.equal(result.impactToFirstPresentedMs.maxMs, 9)
+  assert.equal(result.impactToConfirmedPresentedMs.maxMs, 20)
+  assert.equal(result.workerTurnMs.maxMs, 7)
+  assert.equal(result.returnToPageMs.maxMs, 2)
+  assert.equal(result.recoveryMs, 25)
+  assert.equal(result.forcedFlushes, 1)
+})
+
+test('CLI analyze round-trips raw JSON and returns distinct verdict codes', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'damage-latency-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const file = join(dir, 'raw.json')
+  for (const [status, data] of [run(), run([impact(0, 120)]), run([])].entries()) {
+    await writeFile(file, JSON.stringify(data))
+    const result = spawnSync(process.execPath, [join(import.meta.dirname, 'damage-latency.mjs'), 'analyze', file, '--json'], { encoding: 'utf8' })
+    assert.equal(result.status, status, result.stderr)
+    assert.deepEqual(JSON.parse(result.stdout), analyzeDamageRun(data))
+  }
+})
+
+test('worker keeps the arrival time of each impact through deferred survey turns', async () => {
+  const blobs = []
+  class Worker { addEventListener() {} }
+  const page = { Worker, Blob, URL: class extends URL { static createObjectURL(blob) { blobs.push(blob); return 'blob:test' } },
+    location: { href: 'https://localhost/' }, GPUQueue: class {}, GPUCanvasContext: class {} }
+  runInNewContext(damageInitScript(), page)
+  new page.Worker('/paged-worker.js')
+  let now = 1, receive, reply
+  const self = { addEventListener(_, fn) { receive = fn }, postMessage(data) { reply = data } }
+  runInNewContext(await blobs[0].text(), { self, URL, performance: { timeOrigin: 1000, now: () => now } })
+  const turn = (...ids) => receive({ data: { type: 'paged', commands: ids.map(intent => ({ intent, request: { impact: {} } })) } })
+  turn(7)
+  self.postMessage({ reactions: [] })
+  now = 8
+  turn(8)
+  now = 15
+  turn()
+  now = 19
+  self.postMessage({ reactions: [{ intent: 7 }, { intent: 8 }] })
+  assert.deepEqual(structuredClone(reply.reactions.map(r => r.perfTurn)), [[1000, 1, 19], [1000, 8, 19]])
+  now = 30
+  turn()
+  self.postMessage({ reactions: [{ intent: 7 }] })
+  assert.deepEqual(structuredClone(reply.reactions[0].perfTurn), [1000, 30, 30])
+})
+
+test('device faults invalidate even over-budget evidence, and demolition alerts prevent a pass', () => {
+  const fault = analyzeDamageRun({ ...run([impact(0, 150)]), errors: ['GPU device lost'] })
+  assert.equal(fault.verdict, 'INCOMPLETE')
+  assert.ok(fault.reasons.includes('GPU device lost'))
+  const data = run(Array.from({ length: 50 }, (_, i) => impact(i)))
+  for (const alert of ['worker_lost', 'paged_stall', 'asleep_unsupported']) {
+    const result = analyzeDamageRun({ ...data, demolition: { fired: 50, blasts: 50, inFlight: 0, alerts: [alert] } })
+    assert.notEqual(result.verdict, 'PASS')
+    assert.ok(result.reasons.some(reason => reason.includes(alert)))
+  }
+})
+
+test('zero recovery is rejected before opening SF', () => {
+  const result = spawnSync(process.execPath, [join(import.meta.dirname, 'damage-latency.mjs'), 'run', '--recovery', '0', '--dist', '/missing', '--json'], { encoding: 'utf8' })
+  assert.equal(result.status, 2)
+  assert.match(JSON.parse(result.stdout).error, /recovery/)
+})
