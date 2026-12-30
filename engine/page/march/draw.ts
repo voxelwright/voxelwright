@@ -937,7 +937,7 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
               { view: to.color, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] },
               { view: aux.velocityView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] },
               { view: aux.visNormalView, loadOp: 'clear', storeOp: 'store', clearValue: [1, 1, 1, 0] },
-              ...(mirrors ? [{ view: aux.panesView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] } as const] : []),
+              ...(mirrors ? [{ view: aux.panesView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] } satisfies GPURenderPassColorAttachment] : []),
             ]
         if (!isReadback) paceRan(PACE_GPU_SHADE)
         const passTiming: GPURenderPassTimestampWrites | undefined = timing
@@ -1118,7 +1118,7 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
       ? [{ view: to.color, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }]
       : [
           { view: to.color, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] },
-          ...(mirrors ? [{ view: aux.panesView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] } as const] : []),
+          ...(mirrors ? [{ view: aux.panesView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] } satisfies GPURenderPassColorAttachment] : []),
         ]
     if (!isReadback) paceRan(PACE_GPU_SHADE)
     const pass = encoder.beginRenderPass({
