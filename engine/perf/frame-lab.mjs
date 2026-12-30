@@ -1,0 +1,169 @@
+// Run from a linked worktree with the usual engine core build and SF release.
+import { readFile, writeFile } from 'node:fs/promises'
+import { resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { parseArgs } from 'node:util'
+import { here, launchChrome, quiet, turn } from '../test/kit.mjs'
+import { overlay } from '../test/sf-overlay.mjs'
+import { abba, encodePNG, initScript, matrixFor, pairedStats, runMatrix, validateMatrix } from './frame-lab-lib.mjs'
+
+const views = {
+  'clay-calm': { at: [51992.5, null, 66891], look: [80.6, -3], above: 3 },
+  'clay-wide': { at: [51992.5, null, 66891], look: [80.6, -12], above: 15 },
+  tower: { at: [52008, 190, 67056], look: [100, -10] },
+}
+function tuple(value, n) {
+  const list = Array.isArray(value) ? value : value.split(/[,x]/).map(Number)
+  if (list.length !== n || !list.every(Number.isFinite)) throw Error('Expected ' + n + ' coordinates')
+  return list
+}
+
+export async function withFrame({ pass, view = 'clay-calm', at, look, size = '1280x720', scale = 1,
+  dist = process.env.ENGINE_SF_DIST ?? resolve(here, 'dist-sf') }, run) {
+  const preset = views[view]
+  if (!preset) throw Error('Unknown view ' + view)
+  const [width, height] = tuple(size, 2)
+  const [x, y, z] = at ? tuple(at, 3) : preset.at
+  const [yaw, pitch] = look ? tuple(look, 2) : preset.look
+  if (![width, height].every(v => Number.isInteger(v) && v > 0) || !(scale > 0 && scale <= 1)) throw Error('Expected positive size and scale in (0,1]')
+  const query = new URLSearchParams({ at: [x, y ?? 120, z], look: [yaw, pitch], walk: 0, first: 0, arrival: 0,
+    intro: 0, cars: 0, people: 0, hour: 13, rain: 0, scale, sound: 0 })
+  const back = await turn()
+  let site, browser, unlock
+  try {
+    site = await overlay(resolve(dist), here)
+    browser = await launchChrome()
+    const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 1 })
+    const errors = []
+    page.on('pageerror', err => errors.push(err.message))
+    page.on('console', msg => { if (msg.type() === 'error' && !msg.text().startsWith('Failed to load resource')) errors.push(msg.text().slice(0, 400)) })
+    await page.addInitScript({ content: initScript })
+    await page.addInitScript(() => localStorage.setItem('village.resolution', JSON.stringify({ v: 4, setup: 'ultra', autoDetect: false })))
+    await page.goto(site.url + '/sf/index.html?' + query, { waitUntil: 'domcontentloaded', timeout: 120000 })
+    try {
+      await page.waitForFunction(() => document.documentElement.dataset.failed === '1' || globalThis.engine?.seen?.whole > 0, null, { timeout: 120000 })
+      await page.evaluate(({ x, y, z, yaw, pitch, above, scale }) => {
+        const e = globalThis.engine
+        if (!e || !window.frameLab) throw Error('SF or WebGPU failed to start')
+        e.realmControls?.fold?.(true)
+        e.me.walk(false)
+        Object.assign(e.pose, { x, z, y: y ?? e.ground(x, z) + above, yaw: yaw * Math.PI / 180, pitch: pitch * Math.PI / 180 })
+        e.scale = scale
+      }, { x, y, z, yaw, pitch, above: preset.above, scale: Number(scale) })
+      await page.waitForFunction(() => {
+        const e = globalThis.engine, s = e.world.stats
+        return s.ready > 0 && !s.wanted && !s.stale && e.far?.whole && e.march.glassReady
+      }, null, { timeout: 120000 })
+      const frame = await page.evaluate(async label => {
+        const e = globalThis.engine, info = e.gpu.device.adapterInfo
+        const passes = await window.frameLab.capture(label)
+        return { pose: { ...e.pose }, scale: e.scale, adapter: [info.vendor, info.architecture, info.description].join(' ').trim(), passes }
+      }, pass)
+      if (pass) {
+        // heavy lends a turn with a five-second startup wait. Give other SF
+        // checks time to finish after capture, before taking the timestamps.
+        unlock = await quiet(process.env.VW_HEAVY_JOB ? { within: 120000 } : {})
+        if (!unlock) throw Error('GPU still shared after two minutes, no timings collected')
+      }
+      const measure = async (variant, iters = 32, diffPNG) => {
+        const { ms, timings, diffs, image } = await page.evaluate(args => window.frameLab.bench(args), { variant, order: abba(iters), preview: !!diffPNG })
+        if (image) await writeFile(diffPNG, encodePNG(image.width, image.height, Buffer.from(image.data, 'base64')))
+        const targets = diffs.filter(d => !d.scratch)
+        if (!targets.length) throw Error('No comparable output')
+        const sum = key => targets.reduce((n, d) => n + d[key], 0)
+        const passTimings = timings.map(({ label, samples }) => ({ label, ...pairedStats(samples) }))
+        return { name: variant.name, ...pairedStats(ms), passTimings,
+          allOutputsBitExact: diffs.every(d => d.bitExact), bitExact: targets.every(d => d.bitExact), differingPixels: sum('differingPixels'),
+          totalPixels: sum('totalPixels'), outputs: diffs }
+      }
+      return await run({ ...frame, view, width, height }, measure)
+    } catch (err) {
+      throw Error([err.message, ...errors.slice(-4)].join('\n'), { cause: err })
+    }
+  } finally {
+    unlock?.()
+    try { await browser?.close() } finally { site?.stop(); back() }
+  }
+}
+
+const usage = `node engine/perf/frame-lab.mjs list | bench | ablate [options]
+  --view clay-calm|clay-wide|tower   --at x,y,z (metres) --look yaw,pitch (degrees)
+  --size 1280x720 --scale 1 --dist engine/dist-sf --json
+  --pass march-vis|march-shade|LABEL|PREFIX* --iters 32 (even ABBA pair count)
+bench
+  --wgsl source.wgsl | --replace 'old=new' (repeatable) | --patch edits.json
+  --const KEY=NUMBER (repeatable) --diff-png triptych.png
+ablate
+  --preset vis-lobes|shade-flags | --matrix variants.json
+A patch is {"replace":[["old","new"]],"constants":{"KEY":0}}. A matrix is an
+array of named patches, e.g. [{"name":"base"},{"name":"off","constants":{"MIRRORS":0}}].
+Both also accept .mjs default exports. WGSL replacements are literal and global.
+The PNG shows base, candidate and amplified changes in red (full visibility or first texture).
+bitExact excludes unordered visibility queues. allOutputsBitExact includes them.
+Positive saved ms means faster. JSON includes raw ABBA samples and per-target diffs.`
+
+function assignment(arg) {
+  const index = arg.indexOf('=')
+  if (index < 1) throw Error('Expected KEY=VALUE')
+  return [arg.slice(0, index), arg.slice(index + 1)]
+}
+async function load(file) {
+  return file.endsWith('.mjs') ? (await import(pathToFileURL(resolve(file)))).default : JSON.parse(await readFile(file, 'utf8'))
+}
+export function markdown(rows) {
+  return ['| Variant | Base ms | Candidate ms | Median saved ms | Min saved | Max saved | Differing / total |',
+    '| --- | ---: | ---: | ---: | ---: | ---: | ---: |',
+    ...rows.map(r => '| ' + [r.name.replaceAll('|', '\\|'), ...[r.baseMs, r.candMs, r.medianSavedMs, r.minSavedMs, r.maxSavedMs].map(n => n.toFixed(4)),
+      r.differingPixels + ' / ' + r.totalPixels].join(' | ') + ' |')].join('\n')
+}
+export async function main(args) {
+  const string = { type: 'string' }, repeated = { ...string, multiple: true, default: [] }
+  const { values: opts, positionals } = parseArgs({ args, allowPositionals: true, options: {
+    view: string, at: string, look: string, size: string, scale: string, dist: string, pass: string, iters: string,
+    matrix: string, preset: string, patch: string, wgsl: string, replace: repeated, const: repeated, 'diff-png': string,
+    help: { type: 'boolean' }, json: { type: 'boolean' },
+  } })
+  if (opts.help) return usage
+  const [command] = positionals
+  if (positionals.length !== 1 || !['list', 'bench', 'ablate'].includes(command)) throw Error(usage)
+  if (command !== 'list' && !opts.pass) throw Error('Provide --pass (try list)')
+  if (command === 'list' && (opts.pass || opts.iters)) throw Error('list takes view options only')
+  if (command !== 'bench' && (opts.patch || opts.wgsl || opts.replace.length || opts.const.length || opts['diff-png'])) throw Error('Shader edits and --diff-png require bench')
+  if (command !== 'ablate' && (opts.preset || opts.matrix)) throw Error('Presets and matrices require ablate')
+  const iters = Number(opts.iters ?? 32)
+  abba(iters)
+  let variants
+  if (command === 'bench') {
+    const patch = opts.patch ? await load(opts.patch) : {}
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw Error('Expected a patch object')
+    const variant = { ...patch }
+    if (opts.wgsl) variant.wgsl = await readFile(opts.wgsl, 'utf8')
+    if (opts.replace.length) variant.replace = [...(variant.replace ?? []), ...opts.replace.map(assignment)]
+    if (opts.const.length) variant.constants = { ...variant.constants, ...Object.fromEntries(opts.const.map(arg => {
+      const [k, v] = assignment(arg)
+      return [k, v.trim() ? Number(v) : NaN]
+    })) }
+    variants = validateMatrix([{ name: Object.keys(variant).length ? 'candidate' : 'unchanged', ...variant }])
+  }
+  if (command === 'ablate') {
+    if (!!opts.preset === !!opts.matrix) throw Error('Choose --preset or --matrix')
+    if (opts.matrix) variants = validateMatrix(await load(opts.matrix))
+  }
+  return withFrame(opts, async (frame, measure) => {
+    const present = data => JSON.stringify(data, null, 2)
+    if (command === 'list') return opts.json ? present(frame) : frame.passes.map(p =>
+      [p.label || '(unlabelled)', p.pipelines.flatMap(v => v.shaders).join(', '), p.dispatches + ' dispatches', p.draws + ' draws', p.outputs.map(t => t.format).join(', ')].join(' | ')).join('\n')
+    const rows = await runMatrix(variants ?? matrixFor(opts.preset, frame.passes),
+      variant => measure(variant, iters, opts['diff-png']))
+    const table = markdown(rows)
+    if (opts.json) return present(command === 'bench' ? { frame, ...rows[0] } : { frame, rows, markdown: table })
+    return command === 'bench' ? table + '\n' + present(rows[0].outputs) : table
+  })
+}
+
+if (import.meta.main) {
+  // The shared kit sends lock-wait notices to console.log. Keep stdout machine readable.
+  if (process.argv.includes('--json')) console.log = console.error
+  try { process.stdout.write(await main(process.argv.slice(2)) + '\n') }
+  catch (err) { console.error(err.message); process.exitCode = 1 }
+}
