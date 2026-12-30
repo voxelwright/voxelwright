@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Starts Voxelmorphism on a page, and keeps the three choices a visitor makes once for the whole
 // site: plain or voxels, day or night, sound or silence. The page is whole without this: the
 // kit's stylesheet is its plain version, and its links, lists and article are HTML.
@@ -51,18 +50,18 @@ export function choosePlain(plain: boolean) {
 
 /** Resolves when the page is shown: at once, or when a page prepared ahead (prerendered) is
  *  opened. Nothing that opens a GPU device or plays a sound starts before then. */
-export const shown = () =>
+export const shown = (): Promise<unknown> =>
   document.prerendering
     ? new Promise((resolve) => document.addEventListener("prerenderingchange", resolve, { once: true }))
     : Promise.resolve();
 
-let booted = null;
+let booted: Promise<Awaited<ReturnType<typeof ready>>> | null = null;
 /**
  * Run the page's own setup (before), then make the page live: voxels where it may have them,
  * plain otherwise (plain: true keeps it plain whatever, as the city does while it draws the
  * page itself). Once per page, and only once the page is shown; resolves to the stage or null.
  */
-export function boot({ before, plain = false } = {}) {
+export function boot({ before, plain = false }: { before?: () => void | Promise<void>; plain?: boolean } = {}) {
   return (booted ??= (async () => {
     // (only a prerendered page waits: on an ordinary load the bar's keys are set at once, as before)
     if (document.prerendering) await shown();
@@ -81,18 +80,18 @@ export function boot({ before, plain = false } = {}) {
 // The Night key in the bar. It is the kit's toggle button: a press flips aria-pressed and sends
 // vx-change; setting aria-pressed from here moves the key.
 function lights() {
-  const key = document.querySelector(".site-lights");
+  const key = document.querySelector<HTMLButtonElement>(".site-lights");
   if (!key) return;
   const show = () => key.setAttribute("aria-pressed", String(isNight()));
   key.hidden = false;
   show();
-  key.addEventListener("vx-change", (event) => setNight(event.detail.pressed));
+  key.addEventListener("vx-change", (event) => setNight((event as CustomEvent<{ pressed: boolean }>).detail.pressed));
   document.addEventListener("vx-night", show);
 }
 
 // The foot's view link: from the voxel page to the plain one and back, remembered.
 function viewLink() {
-  const link = document.querySelector(".site-view");
+  const link = document.querySelector<HTMLAnchorElement>(".site-view");
   // the home page has its own: City view on the plain page, Plain page in the city
   if (!link || document.body.dataset.page === "home") return;
   const plain = root.hasAttribute("data-vx-plain");

@@ -99,6 +99,9 @@ node scripts/landing/prepare.ts "$VILLAGE_REPO" "$INA_CACHE"
 git diff --exit-code -- static/landing
 ```
 
+It writes `shaders.ts`, `sky.ts`, `glow.ts` and `smooth.ts` without types, so the diff shows the types that were added
+by hand. Keep those lines.
+
 The cache must hold `home/.village/engine/place/ina/index.json`, its binary blocks and the model capture under
 `shots/`. The script checks the capture's digest, the block lengths and the face count before it writes.
 
