@@ -21,6 +21,8 @@ import {
 } from './ceilings-lib.mjs'
 import { buildFrameLabAblateArgs, parseCliArgs, scanCeilings } from './ceilings.mjs'
 import { formatHelp, resolveChildCwd, runCli, SUBCOMMANDS } from './cli.mjs'
+import { SYMBOLS_FORMAT, SYMBOLS_VERSION } from './wasm-symbols.mjs'
+import { MARK_NAME } from '../test/play-trace.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = dirname(dirname(HERE))
@@ -733,32 +735,136 @@ await test('cli.mjs unknown subcommand exits 2 with actual value, valid list, an
   assert.match(res.stderr, /--help/)
 })
 
-await test('[Blocker #6] cli.mjs resolves relative paths against INIT_CWD when run via npm run perf', async () => {
-  assert.equal(
-    resolveChildCwd({ npm_lifecycle_event: 'perf', INIT_CWD: '/tmp/caller-dir' }, '/repo/engine'),
-    '/tmp/caller-dir',
-  )
-  assert.equal(resolveChildCwd({}, '/repo/engine'), '/repo/engine')
-
-  // End-to-end test: invoke cli.mjs from engine/ cwd with npm_lifecycle_event=perf & INIT_CWD=tmpDir,
-  // passing a relative --isa path that exists ONLY under tmpDir!
+await test('[Blocker #6 & #2883] cli.mjs gates INIT_CWD on npm perf + absolute existing directory and resolves repo-relative autopsy/symbols paths under npm --prefix engine run -s perf', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'vw-init-cwd-'))
   try {
+    const fileInDir = join(dir, 'not-a-dir.txt')
+    writeFileSync(fileInDir, 'hi')
+
+    // Unit checks for resolveChildCwd: only npm_lifecycle_event === 'perf' + absolute existing directory
+    // overrides fallbackCwd; direct calls (no lifecycle event), foreign lifecycle events, relative paths,
+    // missing/empty/file paths all preserve fallbackCwd.
+    assert.equal(resolveChildCwd({ npm_lifecycle_event: 'perf', INIT_CWD: dir }, '/repo/engine'), dir)
+    assert.equal(resolveChildCwd({ INIT_CWD: dir }, '/repo/engine'), '/repo/engine')
+    assert.equal(resolveChildCwd({ npm_lifecycle_event: 'check', INIT_CWD: dir }, '/repo/engine'), '/repo/engine')
+    assert.equal(resolveChildCwd({ npm_lifecycle_event: 'perf', INIT_CWD: '.' }, '/repo/engine'), '/repo/engine')
+    assert.equal(resolveChildCwd({ npm_lifecycle_event: 'perf', INIT_CWD: 'engine' }, '/repo/engine'), '/repo/engine')
+    assert.equal(resolveChildCwd({ npm_lifecycle_event: 'perf', INIT_CWD: join(dir, 'does-not-exist') }, '/repo/engine'), '/repo/engine')
+    assert.equal(resolveChildCwd({ npm_lifecycle_event: 'perf', INIT_CWD: fileInDir }, '/repo/engine'), '/repo/engine')
+    assert.equal(resolveChildCwd({ npm_lifecycle_event: 'perf', INIT_CWD: '   ' }, '/repo/engine'), '/repo/engine')
+    assert.equal(resolveChildCwd({}, '/repo/engine'), '/repo/engine')
+
+    // End-to-end 1: direct cli.mjs call with leftover INIT_CWD (no npm_lifecycle_event) keeps its own cwd,
+    // while npm_lifecycle_event=perf + absolute existing INIT_CWD overrides engine/ cwd.
     mkdirSync(join(dir, 'sub'), { recursive: true })
     writeFileSync(join(dir, 'sub', 'isa.json'), JSON.stringify(makeIsaFixture()))
-    const res = spawnSync(
+    const cleanEnv = { ...process.env }
+    delete cleanEnv.npm_lifecycle_event
+    const directRes = spawnSync(
+      process.execPath,
+      [CLI, 'ceilings', 'fuse', '--isa', 'sub/isa.json', '--json'],
+      {
+        cwd: dir,
+        env: { ...cleanEnv, INIT_CWD: join(REPO_ROOT, 'engine') },
+        encoding: 'utf8',
+      },
+    )
+    assert.equal(directRes.status, 0, directRes.stderr)
+    const parsedDirect = JSON.parse(directRes.stdout)
+    assert.equal(parsedDirect.schema, CEILINGS_SCHEMA)
+    assert.deepEqual(parsedDirect.domainsAnalyzed, ['gpu-isa'])
+
+    const perfEnvRes = spawnSync(
       process.execPath,
       [CLI, 'ceilings', 'fuse', '--isa', 'sub/isa.json', '--json'],
       {
         cwd: join(REPO_ROOT, 'engine'),
-        env: { ...process.env, npm_lifecycle_event: 'perf', INIT_CWD: dir },
+        env: { ...cleanEnv, npm_lifecycle_event: 'perf', INIT_CWD: dir },
         encoding: 'utf8',
       },
     )
-    assert.equal(res.status, 0, res.stderr)
-    const parsed = JSON.parse(res.stdout)
-    assert.equal(parsed.schema, CEILINGS_SCHEMA)
-    assert.deepEqual(parsed.domainsAnalyzed, ['gpu-isa'])
+    assert.equal(perfEnvRes.status, 0, perfEnvRes.stderr)
+    const parsedIsa = JSON.parse(perfEnvRes.stdout)
+    assert.equal(parsedIsa.schema, CEILINGS_SCHEMA)
+    assert.deepEqual(parsedIsa.domainsAnalyzed, ['gpu-isa'])
+
+    // End-to-end 2: real `npm --prefix <engine> run -s perf -- autopsy <rel-trace> --symbols engine/page/core.symbols.json --json`
+    // run from `dir`, proving repo-root-relative paths resolve cleanly without needing $PWD/.
+    const traceDir = join(dir, 'traces', 'run.trace')
+    const symDir = join(dir, 'engine', 'page')
+    mkdirSync(traceDir, { recursive: true })
+    mkdirSync(symDir, { recursive: true })
+
+    // Build a minimal 10-frame trace with clock marks and one wasm-function[2] frame.
+    const nodes = [
+      { id: 1, callFrame: { functionName: '(root)', url: '', lineNumber: -1, columnNumber: -1 }, children: [2, 3, 4] },
+      { id: 2, callFrame: { functionName: '(idle)', url: '', lineNumber: -1, columnNumber: -1 }, children: [] },
+      { id: 3, callFrame: { functionName: MARK_NAME, url: '', lineNumber: 0, columnNumber: 0 }, children: [] },
+      { id: 4, callFrame: { functionName: 'frame', url: 'http://127.0.0.1/engine/page/loop.ts', lineNumber: 9, columnNumber: 0 }, children: [5] },
+      { id: 5, callFrame: { functionName: 'wasm-function[2]', url: 'http://127.0.0.1/core.wasm', lineNumber: 0, columnNumber: 64 }, children: [] },
+    ]
+    const STEP = 0.5
+    const REFRESH = 1000 / 60
+    const ticks = []
+    const work = [[3, 20, 44]]
+    let t = 100
+    for (let i = 0; i < 10; i++) {
+      ticks.push(t)
+      work.push([5, t, t + 4])
+      t += REFRESH
+    }
+    const last = t + 40
+    work.push([3, last, last + 24])
+    const samples = []
+    const timeDeltas = []
+    for (let now = 0, w = 0; now < last + 30; now += STEP) {
+      while (w < work.length && work[w][2] <= now) w++
+      const id = w < work.length && now >= work[w][1] ? work[w][0] : 2
+      samples.push(id)
+      timeDeltas.push(STEP * 1000)
+    }
+    writeFileSync(join(traceDir, 'play.cpuprofile'), JSON.stringify({ nodes, samples, timeDeltas, startTime: (5000 - STEP) * 1000, endTime: 0 }))
+    writeFileSync(join(traceDir, 'frames.json'), JSON.stringify({ ticks, marks: [[20, 44], [last, last + 24]] }))
+    writeFileSync(
+      join(symDir, 'core.symbols.json'),
+      JSON.stringify({
+        format: SYMBOLS_FORMAT,
+        version: SYMBOLS_VERSION,
+        source: 'core.wasm',
+        sha256: '0'.repeat(64),
+        importedFunctions: 2,
+        total: 1,
+        named: 1,
+        verified: null,
+        functions: [
+          {
+            index: 2,
+            offset: 64,
+            size: 40,
+            hash: 'a'.repeat(64),
+            name: 'village_core::bay::query::heroes_at',
+            full: 'village_core::bay::query::heroes_at',
+            raw: 'heroes_at',
+          },
+        ],
+      }),
+    )
+
+    const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm'
+    const npmRes = spawnSync(
+      npmCmd,
+      ['--prefix', join(REPO_ROOT, 'engine'), 'run', '-s', 'perf', '--', 'autopsy', 'traces/run.trace', '--symbols', 'engine/page/core.symbols.json', '--inclusive', '--json'],
+      { cwd: dir, encoding: 'utf8' },
+    )
+    assert.equal(npmRes.status, 0, `npm run -s perf autopsy failed:\nstdout: ${npmRes.stdout}\nstderr: ${npmRes.stderr}`)
+    const autopsyReport = JSON.parse(npmRes.stdout)
+    assert.equal(autopsyReport.format, 'voxelwright-autopsy')
+    assert.equal(autopsyReport.symbols.file, 'engine/page/core.symbols.json')
+    assert.equal(autopsyReport.symbols.profiled, '1 / 1')
+    assert.ok(
+      autopsyReport.profileSummary.topSelf.some((r) => r.name === 'village_core::bay::query::heroes_at'),
+      'expected symbolized wasm function name from caller-relative --symbols path',
+    )
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

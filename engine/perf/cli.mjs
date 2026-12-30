@@ -6,8 +6,9 @@
 //   node engine/perf/cli.mjs <subcommand> [args...]
 
 import { spawn as nodeSpawn } from 'node:child_process'
+import { existsSync, statSync } from 'node:fs'
 import { constants as osConstants } from 'node:os'
-import { resolve } from 'node:path'
+import { isAbsolute, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const SUBCOMMANDS = Object.freeze([
@@ -107,13 +108,25 @@ export function formatHelp() {
   return lines.join('\n')
 }
 
+function isExistingDirectory(dir) {
+  if (typeof dir !== 'string' || !dir.trim()) return false
+  try {
+    return existsSync(dir) && statSync(dir).isDirectory()
+  } catch {
+    return false
+  }
+}
+
 /**
  * Resolves the child working directory so `npm --prefix engine run perf -- ...` preserves
  * the caller's original CWD (`INIT_CWD`) when resolving relative file arguments.
+ * Only honors `env.INIT_CWD` under `npm_lifecycle_event === 'perf'` when it is an
+ * absolute, existing directory; direct `node engine/perf/cli.mjs` calls always keep `fallbackCwd`.
  */
 export function resolveChildCwd(env = process.env, fallbackCwd = process.cwd()) {
-  if (env?.npm_lifecycle_event === 'perf' && env?.INIT_CWD) {
-    return env.INIT_CWD
+  const initCwd = typeof env?.INIT_CWD === 'string' ? env.INIT_CWD : ''
+  if (env?.npm_lifecycle_event === 'perf' && isAbsolute(initCwd) && isExistingDirectory(initCwd)) {
+    return initCwd
   }
   return fallbackCwd
 }

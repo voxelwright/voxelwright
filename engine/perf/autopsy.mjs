@@ -13,7 +13,8 @@
 //   --dist          built SF folder (e.g. `dist-sf`) to attribute minified JS bundle culprits with source snippets
 //   --inclusive     also rank the whole run's functions by time, with what they called and alone (steady cost, not spikes)
 //   --drill         also show the callers and direct children of the functions a pattern finds: a regular expression, any
-//                   case, looked for in names, files and (with --dist) snippets. The largest 5, or --top
+//                   case, looked for in names, files and (with --dist) snippets. Repeatable; multiple --drill flags combine
+//                   with |. The largest 5, or --top
 //
 // The model, the columns and the classes are in autopsy-lib.mjs. As a library: `runAutopsy(options)` returns the report.
 import { existsSync, readFileSync, statSync } from 'node:fs'
@@ -119,16 +120,32 @@ export function runAutopsy({ input, symbols = null, wasm = null, dist = null, pr
   return assertReport(report)
 }
 
-const USAGE = 'usage: node engine/perf/autopsy.mjs <traceDirOrCaptureJson> [--symbols <symbols.json|unstripped.wasm>] [--dist <dir>] [--threshold-ms 25] [--top 15] [--json]\n       [--profile <file.cpuprofile>] [--capture <capture.json>] [--wasm <stripped.wasm>] [--on-time-frames 4] [--control-window 40] [--frame-root <regexp>]\n       [--inclusive] [--drill <name, file or snippet, a regexp>]'
+const USAGE = 'usage: node engine/perf/autopsy.mjs <traceDirOrCaptureJson> [--symbols <symbols.json|unstripped.wasm>] [--dist <dir>] [--threshold-ms 25] [--top 15] [--json]\n       [--profile <file.cpuprofile>] [--capture <capture.json>] [--wasm <stripped.wasm>] [--on-time-frames 4] [--control-window 40] [--frame-root <regexp>]\n       [--inclusive] [--drill <name, file or snippet, a regexp> (repeatable; multiple combine with |)]'
 const TEXT = { '--symbols': 'symbols', '--dist': 'dist', '--profile': 'profile', '--capture': 'capture', '--wasm': 'wasm', '--frame-root': 'frameRoot', '--drill': 'drill' }
 const NUMBER = { '--threshold-ms': ['thresholdMs', 0.1], '--top': ['top', 1], '--on-time-frames': ['onTimeFrames', 1], '--control-window': ['controlWindow', 2] }
+const ALL_TAKES = [...Object.keys(TEXT), ...Object.keys(NUMBER)]
 
 export function parseArgs(argv) {
-  const { files, flags, help } = readFlags(argv, { takes: [...Object.keys(TEXT), ...Object.keys(NUMBER)], bare: ['--json', '--inclusive'], usage: USAGE })
+  const { files, flags, help } = readFlags(argv, { takes: ALL_TAKES, bare: ['--json', '--inclusive'], usage: USAGE })
   if (help) return { help }
-  if (argv.filter((a) => /^--drill(=|$)/.test(a)).length > 1) throw new Error('--drill is given once: join patterns with |, as in --drill "c-street|c-recorder"')
+  const drillPatterns = []
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]
+    if (!a.startsWith('-')) continue
+    const eq = a.indexOf('='), name = eq < 0 ? a : a.slice(0, eq)
+    if (!ALL_TAKES.includes(name)) continue
+    const value = eq < 0 ? argv[++i] : a.slice(eq + 1)
+    if (name === '--drill') drillPatterns.push(value)
+  }
+  for (const pat of drillPatterns) {
+    try { new RegExp(pat, 'i') } catch (e) {
+      throw new Error(`--drill ${pat} is not a regular expression (${e.message}). Escape what should be read as it is, like \\( or \\$`)
+    }
+  }
   const out = { json: flags['--json'] ?? false, ...(flags['--inclusive'] ? { inclusive: true } : {}) }
   for (const [flag, key] of Object.entries(TEXT)) if (flags[flag] !== undefined) out[key] = flags[flag]
+  if (drillPatterns.length === 1) out.drill = drillPatterns[0]
+  else if (drillPatterns.length > 1) out.drill = drillPatterns.map((p) => `(?:${p})`).join('|')
   for (const [flag, [key, least]] of Object.entries(NUMBER)) {
     if (flags[flag] === undefined) continue
     const n = Number(flags[flag])

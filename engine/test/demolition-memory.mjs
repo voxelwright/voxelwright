@@ -1,14 +1,28 @@
 // Companion to the play gate. The phone harness samples CDP worker heaps and
 // Wasm memories. Run separately from the page timing and screenshot passes.
-import { writeFileSync } from 'node:fs'
+import { existsSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { staleLinkedDist } from '../perf/dist-guard.mjs'
-import { arg, here } from './kit.mjs'
+import { arg, has, here } from './kit.mjs'
 import { demolitionShots, prepareDemolition, startDemolition } from './demolition-sites.mjs'
 import { evaluatePhoneBudget, launchPhoneSession, printSummaryTable, sleep, summarizeSamples } from './phone-memory.mjs'
 
 const scene = arg('scene', 'tower'), shots = demolitionShots(scene)
-const dist = resolve(here, arg('dist', process.env.ENGINE_SF_DIST) || 'dist-sf')
+const hasDistArg = has('dist')
+const distArg = arg('dist', '')
+if (hasDistArg && !distArg.trim()) {
+  console.error('demolition-memory: --dist requires a built SF folder path (e.g. --dist engine/dist-sf)')
+  process.exit(2)
+}
+const dist = hasDistArg
+  ? resolve(distArg)
+  : process.env.ENGINE_SF_DIST
+    ? resolve(process.env.ENGINE_SF_DIST)
+    : resolve(here, 'dist-sf')
+if (hasDistArg && !existsSync(join(dist, 'sf', 'index.html'))) {
+  console.error(`demolition-memory: --dist "${distArg}" is not a built SF folder (expected ${join(dist, 'sf', 'index.html')}): build one with \`node engine/sf/build.mjs --fast --out <dir>\``)
+  process.exit(2)
+}
 const staleDistWarning = staleLinkedDist(dist, join(here, '..'))
 if (staleDistWarning) console.error(`WARNING: ${staleDistWarning}`)
 const session = await launchPhoneSession({ dist, captureAnomalies: false })

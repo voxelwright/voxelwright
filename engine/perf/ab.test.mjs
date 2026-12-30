@@ -366,3 +366,67 @@ test('--flag=value and <command> --help work', () => {
     assert.match(help.stdout, /usage:/)
   }
 })
+
+test('presets --verbose / -v prints full runner flags and validity, plain presets stays concise, and run --pairs 1 still exits 64 (#2883)', () => {
+  const plain = ab('presets')
+  assert.equal(plain.status, 0, plain.stderr)
+  assert.doesNotMatch(plain.stdout, /runner:/)
+  assert.doesNotMatch(plain.stdout, /validity:/)
+  assert.doesNotMatch(plain.stdout, /--built --dist <dist>/)
+
+  const verbose = ab('presets', '--verbose')
+  assert.equal(verbose.status, 0, verbose.stderr)
+  const shortVerbose = ab('presets', '-v')
+  assert.equal(shortVerbose.status, 0, shortVerbose.stderr)
+  assert.equal(shortVerbose.stdout, verbose.stdout)
+  assert.ok(verbose.stdout.trim().split('\n').length > plain.stdout.trim().split('\n').length)
+  assert.match(verbose.stdout, /runner:\s+node engine\/test\/play-gate\.mjs --profile desktop --prefs ultra --route clay --hour 13 --seconds 45 --seed 1 --demolition drive --built --dist <dist> --json <out\.json>/)
+  assert.match(verbose.stdout, /runner:\s+node engine\/test\/demolition-memory\.mjs --scene tower --dist <dist> --json <out\.json>/)
+  assert.match(verbose.stdout, /validity:\s+minPairs 3/)
+
+  // Optional preset name filter works with --verbose, -v, plain, and --json.
+  const oneVerbose = ab('presets', '--verbose', 'clay-fire')
+  assert.equal(oneVerbose.status, 0, oneVerbose.stderr)
+  assert.match(oneVerbose.stdout, /^clay-fire\s+Clay St drive with 50 rockets/m)
+  assert.match(oneVerbose.stdout, /engine\/test\/play-gate\.mjs .*--demolition drive --built --dist <dist> --json <out\.json>/)
+  assert.doesNotMatch(oneVerbose.stdout, /phone-tower/)
+
+  const oneJson = ab('presets', '--json', 'phone-shops')
+  assert.equal(oneJson.status, 0, oneJson.stderr)
+  assert.deepEqual(JSON.parse(oneJson.stdout).map((p) => p.name), ['phone-shops'])
+
+  // Parity across ALL 10 presets: `presets --verbose` runner line must match the exact command
+  // after `--` in `ab.mjs run --dry-run --json` (normalizing execPath, --dist, and --json).
+  for (const p of Object.values(PRESETS)) {
+    const vRes = ab('presets', '--verbose', p.name)
+    assert.equal(vRes.status, 0, `${p.name}: ${vRes.stderr}`)
+    const runnerLine = vRes.stdout.split('\n').find((line) => /^\s*runner:\s+/.test(line))
+    assert.ok(runnerLine, `missing runner line for ${p.name}:\n${vRes.stdout}`)
+    const runnerCmd = runnerLine.replace(/^\s*runner:\s+/, '').trim()
+
+    const dryRes = ab('run', '--base', '/tmp/a', '--cand', '/tmp/b', '--preset', p.name, '--pairs', '3', '--out', join(tmp, `parity-${p.name}`), '--dry-run', '--json')
+    assert.equal(dryRes.status, 0, `${p.name}: ${dryRes.stderr}`)
+    const dryRun = JSON.parse(dryRes.stdout).attempts[0].runs[0]
+    const sep = dryRun.command.indexOf('--')
+    assert.ok(sep >= 0, `expected -- separator in heavyCommand for ${p.name}`)
+    const afterSep = dryRun.command.slice(sep + 1).map((tok, i) => {
+      if (i === 0 && tok === process.execPath) return 'node'
+      if (tok === '/tmp/a') return '<dist>'
+      if (tok === dryRun.file) return '<out.json>'
+      return tok
+    })
+    assert.equal(runnerCmd, afterSep.join(' '), `runner parity mismatch for ${p.name}`)
+  }
+
+  // Bad preset name, unknown short flag, --verbose value, -v on run/judge, and run --pairs 1 all exit 64.
+  assert.equal(ab('presets', 'nope').status, 64)
+  const badShort = ab('presets', '-x')
+  assert.equal(badShort.status, 64)
+  assert.match(badShort.stderr, /unknown flag "-x"/)
+  assert.equal(ab('presets', '--verbose=yes').status, 64)
+  assert.equal(ab('run', '-v').status, 64)
+  assert.equal(ab('judge', '-v').status, 64)
+  const pairsOne = ab('run', '--base', '/tmp/a', '--cand', '/tmp/b', '--preset', 'clay-fire', '--pairs', '1', '--dry-run')
+  assert.equal(pairsOne.status, 64)
+  assert.match(pairsOne.stderr, /--pairs 1 can never give a verdict: clay-fire needs --pairs 3 or more/)
+})
