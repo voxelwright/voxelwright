@@ -162,7 +162,7 @@ export interface Link {
   radio(id: string, radio: CarRadio): void
   /** An ask in the world's own words (`GET /world/` says which): a thing with its cells, a change to a thing's fields. Resolves to whether it was taken. */
   ask(body: Record<string, unknown>): Promise<boolean>
-  /** Asks the valet for a car (serve/valet.mjs `valetAsk`), or to mend or right the one this page's person drives. Null once it is done, else why not, in words for them. */
+  /** Asks the valet for a car (serve/valet.ts `valetAsk`), or to mend or right the one this page's person drives. Null once it is done, else why not, in words for them. */
   valet(ask: Record<string, unknown>): Promise<string | null>
   /** Goes passive or leaves it, or says this page's person is back from the hospital (rules/passive.ts). Null: the server did not answer, or is too old to know. */
   passive(what: 'on' | 'off' | 'back'): Promise<PassiveAnswer | null>
@@ -426,7 +426,7 @@ export function link(base = '/world', via: Via | null = null): Link {
   /** Reads a world's stream from its start: each frame is said to the page, or held while the page is in another world. `whole` is called when all that was kept has come. */
   const open = (at: string, whole?: (l: Line) => void): Line => {
     const l: Line = { base: at, stop: new AbortController(), held: whole ? [] : null, realm: { name: '', about: '' }, whole: false }
-    // What has come of it, by the frames' own numbers (world-host.mjs `stream`, `keep`): what the world stands on first,
+    // What has come of it, by the frames' own numbers (world-host.ts `stream`, `keep`): what the world stands on first,
     // then all that was kept, from 0 with none missing, then one "now" with the count of it. A stream that is not that
     // is not whole, and a page is never left in half a world (#2387).
     let stands = false, now = false, count = 0, echoed = false, still = 0

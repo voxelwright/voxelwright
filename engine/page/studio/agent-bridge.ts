@@ -13,7 +13,7 @@ import type { GameBookmark, StudioControlState, StudioCtx, StudioEngineHandle } 
 const HEAT_FLAG = 4 // march.ts HEAT bit
 const SHADOWS_FLAG = 1
 const MIRRORS_FLAG = 2
-const MAX_BRIDGE_FRAME_BYTES = 16 << 20 // engine/studio/ws-server.mjs
+const MAX_BRIDGE_FRAME_BYTES = 16 << 20 // engine/studio/ws-server.ts
 
 function serializeBufferFrame({ width, height, samples, vis0 }: BufferFrame) {
   return {

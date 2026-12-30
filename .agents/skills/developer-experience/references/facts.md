@@ -73,7 +73,7 @@ and tests for `master/`.
 | Command | What it starts |
 |---|---|
 | `npm run dev` (root) | `npm --prefix engine run dev`: `serve.mjs --studio`, the page server with the Studio Bridge and the Game-Use MCP |
-| `npm --prefix engine run studio` | `studio/bridge.mjs` alone |
+| `npm --prefix engine run studio` | `studio/bridge.ts` alone |
 | `npm run audio` (root) | The audio workbench and its MCP |
 
 - `.mcp.json` registers two MCP servers: `voxelwright-game` (`engine/studio/mcp.mjs`, 19 `game_*` tools on this date)

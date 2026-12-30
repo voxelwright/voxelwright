@@ -29,7 +29,7 @@ import { createInterface } from 'node:readline'
 import { parseArgs } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { crc32, deflateSync, inflateSync } from 'node:zlib'
-import { diffBufferCaptures } from '../studio/buffer-qa.mjs'
+import { diffBufferCaptures } from '../studio/buffer-qa.ts'
 import { latLonToWorldM } from './places.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))

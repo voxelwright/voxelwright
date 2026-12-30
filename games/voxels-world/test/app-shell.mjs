@@ -986,7 +986,7 @@ await check('main.ts wires default-on app shell, cold Studio skip, real SF relea
   assert.match(launch, /slow: shellMod\.appShellSlow\(location\.search\),/)
   assert.match(serve, /isStudioSpaRoute/)
   assert.match(serve, /\/studio\/bootstrap/)
-  const studio = readFileSync(new URL('../../../engine/serve/studio.mjs', import.meta.url), 'utf8')
+  const studio = readFileSync(new URL('../../../engine/serve/studio.ts', import.meta.url), 'utf8')
   const assets = studio.slice(studio.indexOf('async function studioAsset('))
   const invalid = assets.indexOf('return send(res, 404')
   assert.ok(invalid >= 0 && assets.indexOf('studioUi') > invalid, 'reject invalid assets before starting a shared Studio build')

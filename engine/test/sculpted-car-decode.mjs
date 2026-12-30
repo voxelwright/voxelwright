@@ -10,7 +10,7 @@ import { readSource } from './lib/page-source.ts'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { deflateSync } from 'node:zlib'
-import { createWorkbenchHandler } from '../serve/workbench.mjs'
+import { createWorkbenchHandler } from '../serve/workbench.ts'
 import {
   getSculptedCarManifest,
   hasSculptedCarManifest,

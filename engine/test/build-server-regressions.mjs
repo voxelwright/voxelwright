@@ -20,7 +20,7 @@ import { Worker } from 'node:worker_threads'
 import { bundlePage, createAssetPlugin } from '../sf/bundle.mjs'
 import { LENGTHS } from '../sf/lengths.mjs'
 import { assembleGameCss, GAME_CSS_FILES } from '../kit/tools/css.mjs'
-import { createStudioBridge } from '../studio/bridge.mjs'
+import { createStudioBridge } from '../studio/bridge.ts'
 import { serve } from './kit.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -142,7 +142,7 @@ test('SF loads all four kits after the initial client imports', async t => {
   const writer = result.entryFiles['paged-worker']
   assert.ok(writer && existsSync(join(out, 'assets', writer)), 'the paged world worker is an addressable entry')
   for (const path of Object.keys(graph.inputs)) {
-    assert.doesNotMatch(path, /(?:kits\/test\/motion\/|motion-lab\.mjs|studio\/motion\.mjs|sf\/character-render\.mjs)/, 'Motion Lab stays offline')
+    assert.doesNotMatch(path, /(?:kits\/test\/motion\/|motion-lab\.mjs|studio\/motion\.ts|sf\/character-render\.mjs)/, 'Motion Lab stays offline')
   }
   const outputs = graph.outputs
   const main = Object.keys(outputs).find(file => outputs[file].entryPoint === '../games/voxels-world/places/sf/client.ts')
@@ -228,7 +228,7 @@ test('serve.mjs serves kit CSS/fonts and omits hardcoded personal VPS hostname f
   }
 })
 
-// 3. engine/studio/bridge.mjs: multi-byte UTF-8 X-Studio-Secret must return 401, not 500 RangeError
+// 3. engine/studio/bridge.ts: multi-byte UTF-8 X-Studio-Secret must return 401, not 500 RangeError
 test('studio bridge rejects multi-byte X-Studio-Secret of equal UTF-16 length with 401 instead of 500', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'vw-bridge-auth-'))
   const bridge = await createStudioBridge({ port: 0, statePath: join(dir, 'state.json'), capturesDir: join(dir, 'captures') })

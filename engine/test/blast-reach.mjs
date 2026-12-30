@@ -1,11 +1,11 @@
 // What a visitor's blast, fire or ball may break in a shared world (#2447): any car, wherever it stands and whoever's it
 // is; never what someone else has built, as far as the blast, its fire or the ball reaches. First the rule by itself
-// (serve/blast-reach.mjs), then as a real server answers it.
+// (serve/blast-reach.ts), then as a real server answers it.
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { blastReaches, FIRE_RUNS, reachesBuilt } from '../serve/blast-reach.mjs'
+import { blastReaches, FIRE_RUNS, reachesBuilt } from '../serve/blast-reach.ts'
 import { serve } from './kit.mjs'
 
 const at = [0, 200, 0], cube = (x) => [x, 200, 0, x + 1, 201, 1]

@@ -298,7 +298,7 @@ export function blows({ core: coreOpt, clock, folk, tell, post, told, happen, he
      * Someone throws what they hold themselves, with no rule asking (#246): the way their eyes look, a little up, at
      * a throw's pace. Every rule hears thrown, and landed (there is no rule that threw it). Says why not, or nothing.
      */
-    // (`way` is taken for three numbers: the server's word (serve/protocol.mjs).)
+    // (`way` is taken for three numbers: the server's word (serve/protocol.ts).)
     toss(by: string, way: readonly number[], now = Date.now()) {
       const thrower = folk.get(by), long = Array.isArray(way) ? Math.hypot(...way) : 0
       if (!thrower || thrower.rule) return 'nobody of that name has a body here'

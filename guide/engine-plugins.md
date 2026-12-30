@@ -28,7 +28,7 @@ flowchart LR
   Proc -- "event and a copy of the world, as a string" --> RuleThread
   RuleThread -- "wants, as a string" --> Obey
   Obey --> Does
-  Plugin["plugins/&lt;name&gt;/world.mjs"] -- "adds entries" --> Does
+  Plugin["plugins/&lt;name&gt;/world.ts"] -- "adds entries" --> Does
   Proc -- "stream frame PLUGGED" --> Page["page: plugins/&lt;name&gt;/page.ts"]
 ```
 
@@ -156,22 +156,22 @@ A static page also has a realm of its own, with no server: a `realm.json` that t
 
 | File | Contract |
 | --- | --- |
-| `world.mjs` | `export default (world) => ({ does, dropped, state, close, recored })`. Each entry of `does` is `name(rule, want, now, wrong)`, and a rule calls it as `world.<name>({...})`. Treat every field of `want` as a stranger's. The return value is ignored. To refuse, call `wrong(why)`: the rule hears `refused` and `GET /world/rules` shows the reason. A throw is caught and reported the same way. `recored` is called after the core is swapped. One file: it may import engine modules, but no file from its own folder. `world.ts` and `check.ts` work too, never beside their `.mjs`. |
+| `world.ts` | `export default (world) => ({ does, dropped, state, close, recored })`. Each entry of `does` is `name(rule, want, now, wrong)`, and a rule calls it as `world.<name>({...})`. Treat every field of `want` as a stranger's. The return value is ignored. To refuse, call `wrong(why)`: the rule hears `refused` and `GET /world/rules` shows the reason. A throw is caught and reported the same way. `recored` is called after the core is swapped. One file: it may import engine modules, but no file from its own folder. `world.ts` and `check.ts` work too, never beside their `.mjs`. |
 | `page.ts` | Optional. `export default ({ engine, link }) => ({ state, once, close })`, typed as `PagePlugin` in [page plugin types](/plugin-types). To draw, add a pass to `engine.draws` and remove it in `close` ([drawing from a page plugin](/render-passes)). |
 | `guide.txt` | The plugin's lines of the guide. No blank lines, no lines in capitals only, and no lines that start with `GET` or `POST`. At most `GUIDE_MOST` characters. |
-| `check.mjs` | Its check against a real server, built on `engine/test/plugkit.mjs`. |
+| `check.ts` | Its check against a real server, built on `engine/test/plugkit.mjs`. |
 
 The `world` argument holds the doors a plugin may use: `builds`, `core()` (call it each time, because the core can be swapped), `folk`, `living`, `hasRule`, `during`, `duringMeta`, `lookRange`, `text`, `tell`, `release`, `look`, `stand`, `tall`, `happen`, `hear`, `pages.state`, `pages.once` and `was`. `pages.state(v)` reaches the page side's `state` on every page, including pages that join later. `pages.once(v)` reaches only pages there now. A plugin that needs another door adds it to `doors` in `engine/world.mjs`.
 
 A folder name must match `NAME`: a lower-case letter or digit, then up to 23 more of those or dashes. Each entry of `does` must match `DOES`: a lower-case letter, then up to 23 letters or digits. A plugin may not take a name that the engine or another plugin already has. When a new version fails to load, the old one stays and `GET /plugins` says why.
 
-`engine/plugins/gone` is the smallest complete example: a 13-line `world.mjs`, a one-line `guide.txt` and a check. `engine/plugins/look` is the example the workshop's sessions follow.
+`engine/plugins/gone` is the smallest complete example: a small `world.ts`, a one-line `guide.txt` and a check. `engine/plugins/look` is the example the workshop's sessions follow.
 
 ## Loading while the world runs
 
 1. Change a folder under `engine/plugins`.
 2. `node plug.mjs --port PORT` (in `engine/`) sends `POST /plugins/look`. The request carries nothing; the server reads its own folder again. With `--at <checkout>` it first brings that checkout to `origin/main`, or only its plugins folder when main changed more than plugins.
-3. Each world process imports each changed `world.mjs` by the hash of its text, passes the old version's `state()` to the new one as `was`, and swaps the entries of `does`.
+3. Each world process imports each changed `world.ts` by the hash of its text, passes the old version's `state()` to the new one as `was`, and swaps the entries of `does`.
 4. Pages get a `PLUGGED` frame on the stream and import `/plugins/<name>/page.ts?v=<hash>`.
 
 No request, rule, model reply or typed text can become a plugin. Plugin code comes only from the checkout the server runs.
@@ -196,7 +196,7 @@ For [paged brick storage](/cells#paged-sf-bricks) (now universal across SF, gene
 
 ```sh
 cd engine
-node plugins/gone/check.mjs     # one plugin's check
+node plugins/gone/check.ts     # one plugin's check
 node test/plugged.mjs           # every plugin's check; a world side with no check fails
 node test/rules.mjs             # rules run, change while running, survive a restart, stay in their box
 node test/rulewrite.mjs         # a rule written from words, with kept replies and no model

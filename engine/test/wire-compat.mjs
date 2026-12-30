@@ -7,7 +7,7 @@
 // writes its records as the page reads them, in one build, is test/ffi-abi.mjs.)
 //
 // What it cannot see, and you must: a value that means something else while its shape stays (cells become metres, a
-// flag's bit another flag), how the server reads what a page asks (serve/protocol.mjs, serve/world-host.mjs, and the
+// flag's bit another flag), how the server reads what a page asks (serve/protocol.ts, serve/world-host.ts, and the
 // door's own reading of a request), what the server puts in a frame where the page's declaration was not changed with
 // it, and what only the city's features read of a thing's `parts`, `controls` and the like, which are `unknown` here.
 //
@@ -25,7 +25,7 @@ import { PILLAR, link } from '../page/link.ts'
 import { createWheels, readWheels } from '../page/living/tyres.ts'
 import { fits, read } from '../page/told.ts'
 import { CHUNK, CHUNK_LEAST, PROTO, signed, unlike } from '../page/wire.ts'
-import * as protocol from '../serve/protocol.mjs'
+import * as protocol from '../serve/protocol.ts'
 
 const STAMP = new URL('./wire-compat.json', import.meta.url), source = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
 /** What crosses, by part: anything JSON can hold. */
@@ -60,7 +60,7 @@ parts['record WHEELS, its words'] = fillings.map((fill) => { const out = createW
 // (What else that file says, such as what a slow reader is not sent, is the server's own affair.)
 const kinds = Object.fromEntries(Object.entries(frames).filter(([, v]) => Number.isInteger(v) && v < 256))
 assert.ok(kinds.LOG === 1 && Object.keys(kinds).length >= 13)
-for (const [name, kind] of Object.entries(kinds)) if (name in protocol) assert.equal(protocol[name], kind, `frame ${name} is one number to the page (page/frames.ts) and another to the server (serve/protocol.mjs)`)
+for (const [name, kind] of Object.entries(kinds)) if (name in protocol) assert.equal(protocol[name], kind, `frame ${name} is one number to the page (page/frames.ts) and another to the server (serve/protocol.ts)`)
 parts['frame kinds'] = { ...kinds, PILLAR }
 parts['a frame\'s head'] = protocol.frame(1, 2, Buffer.from('abc')).toString('hex')
 parts['message sizes and signed words'] = { CHUNK, CHUNK_LEAST, signed: signed('ab:cd') }

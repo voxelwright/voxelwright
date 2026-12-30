@@ -11,8 +11,8 @@
 // are (plugins/build `rowsOf`), and the rule that builds them is written here, with the parts in it as JSON.
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { CELLS_MOST, PARTS_MOST, rowsOf } from '../plugins/build/world.mjs'
-import { LANDS, ROOM } from '../plugins/ground/world.mjs'
+import { CELLS_MOST, PARTS_MOST, rowsOf } from '../plugins/build/world.ts'
+import { LANDS, ROOM } from '../plugins/ground/world.ts'
 import { reply as ask } from './model.ts'
 import type { Answer, Ask } from './model.ts'
 import type { CoreExports } from '../page/core-abi.d.ts'

@@ -1122,7 +1122,7 @@ async function cmdServe() {
     })
   })
 
-  const { createStudioBridge } = await import(join(ENGINE_ROOT, 'studio', 'bridge.mjs'))
+  const { createStudioBridge } = await import(join(ENGINE_ROOT, 'studio', 'bridge.ts'))
   const bridge = await createStudioBridge({
     port: 0,
     gameUrl: srv.url,

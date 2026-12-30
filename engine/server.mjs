@@ -18,7 +18,7 @@
 // shows how far the server is; it also shows the server's address. What one person who is not an admin may make: things a minute, changes
 // to things a minute, things standing and their cells all told, and how far from where their page says they are (cells
 // of 10 cm); admins are held to none of it. Passwords are read from their files, never from the command line.
-// Everyone here is under one sky (serve/sky.mjs): a day of --day-minutes (0: the hour stands still) from --hour, and a
+// Everyone here is under one sky (serve/sky.ts): a day of --day-minutes (0: the hour stands still) from --hour, and a
 // --weather of its own (auto), or one that stays: clear, overcast, fog, rain. What is not given is as it was last, and
 // an admin may change it from the game.
 // A hole closes --mends minutes after it was made, once nobody is near (0: never; mends.mjs).
@@ -38,7 +38,7 @@ import { door } from './door.mjs'
 import { onlyRelease } from './ground.mjs'
 import { answerPings } from './ping.mjs'
 import { readSkyAsk } from './page/world-sky.ts'
-import { partingWords } from './serve/world-file.mjs'
+import { partingWords } from './serve/world-file.ts'
 
 const string = { type: 'string' }
 const { values: a } = parseArgs({ options: {

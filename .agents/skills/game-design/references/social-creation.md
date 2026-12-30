@@ -72,7 +72,7 @@ Schell's Lens of Griefing: "What systems in my game are easy to grief?", "How ca
   their page says they are (`LIMITS`).
 - Another person's thing is theirs and an admin's to change, take out or pick up (`stranger` in `serve.mjs`).
 - A stranger's blast, fire or ball that would reach what another person has built is refused ("that could damage
-  someone else's thing", `engine/serve/blast-reach.mjs`): a blast by its box, sparks and fire with 3 m to run on, a
+  someone else's thing", `engine/serve/blast-reach.ts`): a blast by its box, sparks and fire with 3 m to run on, a
   ball along its way through the air. Living things (cars, whoever's) stop none of them and can be destroyed (#2447).
 - What a rule built comes back out only where the cell is still what it made and nobody stands in or on it
   (`engine/rules/built.ts`); a made thing is undone whole (`undo` in `engine/make/maker.ts`).

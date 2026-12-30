@@ -1,7 +1,7 @@
 // Static rule type-checking tests (#2877):
 //   - 1-to-1 parity between `engine/make/rule-world.d.ts` (`WorldRequests`) and the world's `does`
 //     table (built-ins in `world.mjs`, mini-game commands in `rules/run.ts`, and every bundled
-//     plugin in `engine/plugins/*/world.mjs`).
+//     plugin in `engine/plugins/*/world.ts`).
 //   - Every working rule in the repo passes with zero refusals.
 //   - Clear mistakes (syntax, unknown names, unknown `world` members, misspelled known fields,
 //     missing required arguments) are refused together with line numbers; possible nulls and other
@@ -237,7 +237,7 @@ test('every working rule in the repo passes with zero refusals', () => {
   }
   assert.equal(keptRulesChecked, 0, 'kept/*.json currently holds maker programs; update expectation if rules are added')
 
-  // 3. Working rules in engine/plugins/*/check.mjs
+  // 3. Working rules in engine/plugins/*/check.ts
   const pluginRules = extractPluginCheckRules()
   const working = pluginRules.filter((r) => !r.intentionalUnknownField)
   const negative = pluginRules.filter((r) => r.intentionalUnknownField)

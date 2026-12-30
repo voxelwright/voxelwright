@@ -7,7 +7,7 @@
 //   node engine/test/governor-upscaler-gpu.mjs
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { pilotDirectory } from '../serve/studio.mjs'
+import { pilotDirectory } from '../serve/studio.ts'
 import { chrome, here, serve } from './kit.mjs'
 
 const failures = []

@@ -394,7 +394,7 @@ try {
   heldSince = Date.now()
   ledger.quiet = opt.shared ? 'not asked for (--shared): one ordinary turn, beside whoever else drew; only paired differences mean anything' : quietBack ? `every GPU turn was held while measuring, in stretches of at most ${opt['hold-min']} min with ${opt['rest-min']} min between` : `not had${within > 0 ? ` in ${opt['quiet-within']} s` : ' (not asked for)'}`
   say(`quiet: ${ledger.quiet}`)
-  const { resolveSfDist } = await import(join(engine, 'studio', 'game-hub.mjs'))
+  const { resolveSfDist } = await import(join(engine, 'studio', 'game-hub.ts'))
   const dist = await resolveSfDist(opt.dist, engine)
   const site = opt.overlay
     ? await (await import(join(engine, 'test', 'sf-overlay.mjs'))).overlay(dist, engine)

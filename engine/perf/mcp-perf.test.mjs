@@ -80,8 +80,8 @@ test('A/B provider diagnostics stay off stdout and cannot hide a child signal', 
   const root = mkdtempSync(join(dir, 'diagnostics-'))
   mkdirSync(join(root, 'studio'))
   mkdirSync(join(root, 'perf'))
-  const provider = join(root, 'studio', 'perf.mjs')
-  copyFileSync(new URL('../studio/perf.mjs', import.meta.url), provider)
+  const provider = join(root, 'studio', 'perf.ts')
+  copyFileSync(new URL('../studio/perf.ts', import.meta.url), provider)
   writeFileSync(join(root, 'perf', 'ab.mjs'), `
     console.log('module loaded')
     export function main(args) {
@@ -192,8 +192,8 @@ test('default Wasm and symbols come from the provider checkout, independent of t
   mkdirSync(join(root, 'page'))
   mkdirSync(join(root, 'studio'))
   symlinkSync(fileURLToPath(new URL('.', import.meta.url)), join(root, 'perf'), 'dir')
-  const provider = join(root, 'studio', 'perf.mjs')
-  copyFileSync(new URL('../studio/perf.mjs', import.meta.url), provider)
+  const provider = join(root, 'studio', 'perf.ts')
+  copyFileSync(new URL('../studio/perf.ts', import.meta.url), provider)
   const { callPerf } = await import(pathToFileURL(provider))
   const { table, wasm } = splitSymbols(named, 'core.wasm')
   writeFileSync(join(root, 'page', 'core.wasm'), wasm)
@@ -258,7 +258,7 @@ test('worktreePath validates the target checkout and executes tools against that
   const olderWt = mkdtempSync(join(dir, 'older-worktree-'))
   mkdirSync(join(olderWt, 'engine', 'studio'), { recursive: true })
   symlinkSync(fileURLToPath(new URL('.', import.meta.url)), join(olderWt, 'engine', 'perf'), 'dir')
-  writeFileSync(join(olderWt, 'engine', 'studio', 'perf.mjs'), `
+  writeFileSync(join(olderWt, 'engine', 'studio', 'perf.ts'), `
     export const perfTools = [{
       name: 'game_perf_ceilings',
       inputSchema: {

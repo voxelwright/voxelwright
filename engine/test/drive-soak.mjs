@@ -1167,7 +1167,7 @@ export async function runDriveTelemetry(args, log = console.error) {
   const replayMs = bundle ? Math.max(5000, (bundle.keyframes.at(-1).t - bundle.keyframes[0].t)) : 0
   const seconds = bundle ? Math.round(replayMs / 1000) : args.seconds
 
-  const { createStudioBridge } = await import('../studio/bridge.mjs')
+  const { createStudioBridge } = await import('../studio/bridge.ts')
   const capturesDir = join(outDir, '.captures') // the hub's default is ~/.village: a run leaves nothing there
   const bridge = await createStudioBridge({ port: 0, writeRuntimeState: false, autoConnectT3: false, capturesDir })
   const call = async (name, a) => {

@@ -14,9 +14,9 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
-import { callMotion, motionTools } from './motion.mjs'
-import { callPerf, perfTools } from './perf.mjs'
-import { shaderTools } from './shader.mjs'
+import { callMotion, motionTools } from './motion.ts'
+import { callPerf, perfTools } from './perf.ts'
+import { shaderTools } from './shader.ts'
 
 const localTools = [...motionTools, ...perfTools]
 const MCP_REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -606,7 +606,7 @@ async function runStdio() {
       const running = discoverRunningBridge()
       if (running) return running
       embeddedBridgePromise = (async () => {
-        const { createStudioBridge } = await import('./bridge.mjs')
+        const { createStudioBridge } = await import('./bridge.ts')
         const b = await createStudioBridge({ port: 0, writeRuntimeState: false, autoConnectT3: false })
         embeddedBridge = b
         return b

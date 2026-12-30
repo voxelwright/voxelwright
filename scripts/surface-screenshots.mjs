@@ -86,9 +86,9 @@ if (values.only === 'studio' || values.only === 'all') {
 const { overlay } = await import(join(ENGINE, 'test/sf-overlay.mjs'))
 const { launchChrome, quiet, serve, shotBuffer } = await import(join(ENGINE, 'test/kit.mjs'))
 const { plain } = await import(join(ENGINE, 'player/serve.mjs'))
-const { createStudioBridge } = await import(join(ENGINE, 'studio/bridge.mjs'))
-const { studioModuleHandler, STUDIO_MODULE_PREFIX } = await import(join(ENGINE, 'studio/game-hub.mjs'))
-const { acceptWebSocket } = await import(join(ENGINE, 'studio/ws-server.mjs'))
+const { createStudioBridge } = await import(join(ENGINE, 'studio/bridge.ts'))
+const { studioModuleHandler, STUDIO_MODULE_PREFIX } = await import(join(ENGINE, 'studio/game-hub.ts'))
+const { acceptWebSocket } = await import(join(ENGINE, 'studio/ws-server.ts'))
 const { createAudioWorkbenchServer } = await import(join(ENGINE, 'sound/workbench/server.mjs'))
 
 const SIZES = {

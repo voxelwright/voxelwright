@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const kit = new URL('./kit.mjs', import.meta.url).href
-const hubMod = new URL('../studio/game-hub.mjs', import.meta.url).href
+const hubMod = new URL('../studio/game-hub.ts', import.meta.url).href
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 /**

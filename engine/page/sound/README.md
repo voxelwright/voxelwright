@@ -94,4 +94,4 @@ node test/ai-audio.mjs  # Google AI Lyria 3 generator/importer + browser Web Aud
 node test/audio-workbench.mjs # Audio Workbench library, HTTP API, stdio & HTTP MCP, radio CRUD, and Chrome UI
 ```
 
-`npm run check` in `engine/` runs all of these. A rule's sounds are checked by `node test/sounded.mjs` and `node plugins/sound/check.mjs`. No check can say whether a sound is good to hear: use the lab.
+`npm run check` in `engine/` runs all of these. A rule's sounds are checked by `node test/sounded.mjs` and `node plugins/sound/check.ts`. No check can say whether a sound is good to hear: use the lab.

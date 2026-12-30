@@ -11,7 +11,7 @@ import { test } from 'node:test'
 import { EVERY, OUTSIDE_RUNNERS, covering, pick } from './changed.mjs'
 import * as kit from './kit.mjs'
 import { servePagedSectors } from './lib/paged-sectors.ts'
-import { DEFAULT_RESUME_WAIT_MS, DEFAULT_TURN_IDLE_MS, GameSessionHub } from '../studio/game-hub.mjs'
+import { DEFAULT_RESUME_WAIT_MS, DEFAULT_TURN_IDLE_MS, GameSessionHub } from '../studio/game-hub.ts'
 import { createMcpHandler } from '../studio/mcp.mjs'
 // Its tests run with these: what the runners, the builds and the measuring tools refuse (#2872).
 import './tooling-guards.test.mjs'
@@ -100,7 +100,7 @@ test('all.mjs --changed keeps a Perf Lab change to the Perf Lab checks (#2862)',
   }
   assert.deepEqual(listed('engine/perf/ab-lib.mjs'),
     ['ab', 'audio-unit', 'autopsy', 'ceilings-unit', 'damage-unit', 'frame-unit', 'isa-unit', 'mcp', 'mem-unit', 'readiness-unit', 'tape'].map((n) => 'perf-' + n).sort())
-  assert.deepEqual(listed('engine/studio/perf.mjs'), ['perf-mcp', 'types'])
+  assert.deepEqual(listed('engine/studio/perf.ts'), ['perf-mcp', 'types'])
 })
 
 test('all.mjs validates --timeout and kills a hanging check after --timeout seconds', () => {

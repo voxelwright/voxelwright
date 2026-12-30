@@ -7,9 +7,9 @@ import test from 'node:test'
 import { compileShader } from '../shader/index.ts'
 import { loadExampleShader } from '../shader/examples/index.ts'
 import { materialLibrary } from '../shader/material.ts'
-import { createStudioBridge } from '../studio/bridge.mjs'
-import { SessionControl } from '../studio/session-control.mjs'
-import { shaderRequests } from '../studio/shader.mjs'
+import { createStudioBridge } from '../studio/bridge.ts'
+import { SessionControl } from '../studio/session-control.ts'
+import { shaderRequests } from '../studio/shader.ts'
 import turns from './fixtures/shader/astra.json' with { type: 'json' }
 
 const [creation, refinement] = turns

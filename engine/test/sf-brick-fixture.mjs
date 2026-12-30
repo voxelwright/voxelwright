@@ -1,7 +1,7 @@
 // The same surveyed street, streamed from the pinned SF release, for the GPU parity and hit checks.
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { pilotDirectory } from '../serve/studio.mjs'
+import { pilotDirectory } from '../serve/studio.ts'
 import { here } from './kit.mjs'
 
 const dir = pilotDirectory(here, 'tiles')

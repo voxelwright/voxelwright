@@ -15,7 +15,7 @@ import { COASTS, ENDS, FIGHT, FRESH, FRESH_AGAIN, passives } from '../rules/pass
 import { shooting } from '../rules/shooting.ts'
 import { BLADE, DENT, FIRE, LASER, PANE, ROUND, TYRE, WAVE } from '../rules/shots.ts'
 import { things } from '../rules/things.ts'
-import { BLOW, HERE } from '../serve/protocol.mjs'
+import { BLOW, HERE } from '../serve/protocol.ts'
 import { serve } from './kit.mjs'
 
 // ── The rules, by a table ──

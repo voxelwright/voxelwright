@@ -6,7 +6,7 @@
 // is run.
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
-import { find, LANDS, ROOM } from '../plugins/ground/world.mjs'
+import { find, LANDS, ROOM } from '../plugins/ground/world.ts'
 import { reply as ask } from './model.ts'
 import { fitted, PLACE, source, standing, type Fit, type Plan } from './plan.ts'
 import { scratch, WISH_MOST, write, type Model, type RuleState, type Say, type Scratch, type Step, type Written } from './rules.ts'

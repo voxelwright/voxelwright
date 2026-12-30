@@ -88,12 +88,12 @@ in the house style of `engine/rules/*.ts` headers. It names:
 
 - **Deterministic scenarios.** A rule that is "no game" in a real world process, driven by posted asks, checked by
   what the world reports: `engine/test/blows.mjs`, `hold.mjs`, `tough.mjs`, `brings.mjs`, `course.mjs`,
-  `powers.mjs`, `sees.mjs`, `rules.ts`, `engine/plugins/build/check.mjs`. In the core, Rust tests by sentence
+  `powers.mjs`, `sees.mjs`, `rules.ts`, `engine/plugins/build/check.ts`. In the core, Rust tests by sentence
   (`fire.rs`, `support.rs`, `bodies.rs`). Fire and support are integer and hashed, so the same spark gives the same
   fire; bodies are not bit-equal across machines (`rigid-bodies`).
 - **Invariants and properties.** Assert what must hold over many states, not one outcome: every want in the guide
   (`engine/test/whole.mjs`, `HEARS` and `DOES`); a rule taken out leaves nothing (`powers.mjs`, `brings.mjs`); a build
-  taken away restores the world except what was blasted (`plugins/build/check.mjs`); the fire cap holds under spread
+  taken away restores the world except what was blasted (`plugins/build/check.ts`); the fire cap holds under spread
   (`phone_fire_cap_holds_under_spread`).
 - **Page mechanics in a real browser.** `engine/test/spells.mjs`, `wand.mjs`, `tools.mjs`, `stunts.mjs`,
   `delivery.mjs`, `combat-tools.mjs`, `sports-rollback.mjs`, `blast.mjs`, `falls.mjs`, `chain.mjs`. The

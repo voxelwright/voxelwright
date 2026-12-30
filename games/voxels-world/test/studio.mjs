@@ -29,16 +29,16 @@ import { tmpdir } from 'node:os'
 import { posix, join, resolve } from 'node:path'
 import { arg, chrome, serve } from '../../../engine/test/kit.mjs'
 import * as kit from '../../../engine/test/kit.mjs'
-import { buildRegressionTestSource, createStudioBridge } from '../../../engine/studio/bridge.mjs'
-import { DEVICE_PRESETS, GameSessionHub, resolveSfDist, STUDIO_MODULE_PREFIX, studioModuleHandler } from '../../../engine/studio/game-hub.mjs'
+import { buildRegressionTestSource, createStudioBridge } from '../../../engine/studio/bridge.ts'
+import { DEVICE_PRESETS, GameSessionHub, resolveSfDist, STUDIO_MODULE_PREFIX, studioModuleHandler } from '../../../engine/studio/game-hub.ts'
 import { CORE_GAME_TOOLS, createMcpHandler } from '../../../engine/studio/mcp.mjs'
 import { applyWeather, applyWorldEdit, isWorldSettled, resolveToolIndex, vehiclesNear } from '../../../engine/page/studio/agent-bridge.ts'
 import { StudioExtensionRegistry } from '../../../engine/page/studio/ext.ts'
 import { inspectVoxelColumn, SF_LANDMARKS } from '../../../engine/page/studio/extensions.ts'
-import { createDpopProof, dpopThumbprint, generateDpopKeyPair, importDpopKeyPair, normalizeDpopHtu } from '../../../engine/studio/dpop.mjs'
-import { GameControlInterruptedError, SessionControl } from '../../../engine/studio/session-control.mjs'
-import { buildGameMessageContext, SOCKET_FRAME_PART_PREFIX } from '../../../engine/studio/t3-client.mjs'
-import { acceptWebSocket } from '../../../engine/studio/ws-server.mjs'
+import { createDpopProof, dpopThumbprint, generateDpopKeyPair, importDpopKeyPair, normalizeDpopHtu } from '../../../engine/studio/dpop.ts'
+import { GameControlInterruptedError, SessionControl } from '../../../engine/studio/session-control.ts'
+import { buildGameMessageContext, SOCKET_FRAME_PART_PREFIX } from '../../../engine/studio/t3-client.ts'
+import { acceptWebSocket } from '../../../engine/studio/ws-server.ts'
 
 const failures = []
 const check = (ok, what) => {
@@ -1212,7 +1212,7 @@ try {
   {
     const idleHome = join(workDir, 'idle-turn-home')
     mkdirSync(idleHome, { recursive: true })
-    const bridgeModUrl = new URL('../../../engine/studio/bridge.mjs', import.meta.url).href
+    const bridgeModUrl = new URL('../../../engine/studio/bridge.ts', import.meta.url).href
     const kitModUrl = new URL('../../../engine/test/kit.mjs', import.meta.url).href
     const script = `
       import { readdirSync } from 'node:fs'

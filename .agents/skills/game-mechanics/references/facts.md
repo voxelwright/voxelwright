@@ -165,9 +165,9 @@ Each is the page's alone unless the Authority section says otherwise. Paths are 
 | Polish × anything | `POLISHED` bit | a look only, by design | `spells.mjs` | world when `far` |
 | Holding × edits | `placed` in `holding.ts` cuts the put-down rows where cells now are | handled at put; today `lay` in `world.mjs` returns without trace when the put is refused | `engine/test/hold.mjs` (put down); a put with no room: not checked | world |
 | Holding × leaving, restart | `grasp.left` on leave and away; `grasp.settle` on restart | handled | `engine/test/hold.mjs` | world |
-| Rule build × blast | `take` in `built.ts`: a cell goes back only if still what the build made | handled | `engine/plugins/build/check.mjs` | world |
-| Rule build × people | `ROUND`, `UNDER`, `OVER`, `LIVING` in `built.ts` | handled | `plugins/build/check.mjs` | world |
-| Rule build × another rule's build | `put` in `built.ts` refuses cells another rule's build holds | handled | `plugins/build/check.mjs` | world |
+| Rule build × blast | `take` in `built.ts`: a cell goes back only if still what the build made | handled | `engine/plugins/build/check.ts` | world |
+| Rule build × people | `ROUND`, `UNDER`, `OVER`, `LIVING` in `built.ts` | handled | `plugins/build/check.ts` | world |
+| Rule build × another rule's build | `put` in `built.ts` refuses cells another rule's build holds | handled | `plugins/build/check.ts` | world |
 | Rule's tuning × things it did not bring | `made.get(id) === rule.id` in `things.ts` | refused by design | none found (`engine/test/tough.mjs` covers ranges and timing) | world |
 | Rule taken out × what it set | `drop` in `world.mjs` calls `.dropped` on hands, plugins, about, bodies, things and builds, and `minds.drop` | partly: `blows.ts` has no `dropped`, so a `world.down` it set runs its time; `bodies.ts` keeps one rule id per person (`can`), so with two rules on one person dropping either is wrong; the matter plugin has no `dropped`, so weights outlive the rule (#410) | `engine/test/powers.mjs`, `brings.mjs` | world |
 | Carving (Cleave) × support | `cleave` ask to the mover; `cleft` returns when `far` | page only | `games/voxels-world/test/cleave-clock.mjs` (gesture only) | page |
