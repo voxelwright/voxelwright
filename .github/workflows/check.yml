@@ -64,6 +64,9 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        # The commit before this one, for js-count to compare with.
+        with:
+          fetch-depth: 2
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 25
@@ -74,8 +77,10 @@ jobs:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
         run: npm ci --ignore-scripts
         working-directory: engine
+      # No new JavaScript, only conversions (#2877). Here because this job is the one a merge waits for.
+      - run: node scripts/typescript/js-count.ts --base HEAD^1
       - if: needs.changes.outputs.docs_site == 'true'
-        run: npm run check -- --ci --only skills docs docs-mentions docs-coverage docs-site hygiene arch-lint pipeline-registry-lint typescript-tools js-count antigravity-mcp --timeout 240
+        run: npm run check -- --ci --only skills docs docs-mentions docs-coverage docs-site hygiene arch-lint pipeline-registry-lint typescript-tools antigravity-mcp --timeout 240
       - if: needs.changes.outputs.docs_site != 'true'
         run: npm run check -- --ci --profile=fast --timeout 240
       - if: failure()
@@ -365,7 +370,7 @@ jobs:
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        # The commit before this one, for the two checks below that compare with it.
+        # The commit before this one, for same-code to compare with.
         with:
           fetch-depth: 2
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -377,8 +382,7 @@ jobs:
       - run: node core/gen-abi.mjs --check
       # Every TypeScript file, each with its own config's globals (#2877).
       - run: node ../scripts/typescript/check.ts
-      # JavaScript may only be converted: no new files, and a converted file runs the code it did (#2877).
-      - run: node ../scripts/typescript/js-count.ts --base HEAD^1
+      # A converted file runs the code it did (#2877).
       - run: node ../scripts/typescript/same-code.ts --base HEAD^1
       - run: node --test "../scripts/typescript/*.test.ts"
       # Enforce 3-layer one-way architectural imports (with negative tests) and both decoupling canaries (#1508, #1509).

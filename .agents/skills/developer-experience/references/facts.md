@@ -42,14 +42,14 @@ Checked against `main` at `f6c6b401`. The code wins over this page; when they di
 | Job | Runs |
 |---|---|
 | `changes` | Path filter on `pull_request` (`git diff --name-only HEAD^1 HEAD` with `fetch-depth: 2`); `push` to `main` sets all outputs to `true` |
-| `check` | Required check (always runs). On `push` to `main` or PRs touching `home/`/`host/`, runs `npm ci` in `home` and `host` then `npm run check -- --ci --webgl --timeout 240`; otherwise runs only the active root gates (`--profile=fast`, plus `docs-site` when `guide/` changes) |
+| `check` | Required check (always runs). On `push` to `main` or PRs touching `home/`/`host/`, runs `npm ci` in `home` and `host` then `npm run check -- --ci --webgl --timeout 240`; otherwise runs only the active root gates (`--profile=fast`, plus `docs-site` when `guide/` changes). Always refuses new JavaScript files (`scripts/typescript/js-count.ts`) |
 | `deploy`, `site` | `npm test` in each (path-filtered on PRs to their own and imported files; always runs on `push` to `main`) |
 | `engine-core-build` | Compiles `engine/core`'s lib test binary once (`cargo test --locked --lib --no-run`) with Cargo target caching (restored on PRs, saved on `main`), runs `scripts/core-tests.test.mjs` and `engine/core/brotli` tests, and uploads the binary artifact (path-filtered on PRs, skipped when `engine-core-passed` matches) |
 | `engine-core (1/12)`…`(12/12)` | Downloads the pre-built binary and runs `node scripts/core-tests.mjs --bin ... --shard i/12`: every lib test as is and under `PROBE_SHIFT=37,-23`, each pair in one shard, `CORE_TIMING_TESTS` alone, one at a time |
 | `engine-core-clippy` | Runs `cargo clippy --locked --all-targets -- -D warnings` and `--no-default-features --lib -- -D warnings` with cached target artifacts (path-filtered on PRs, skipped when `engine-core-passed` matches) |
 | `shared-city` | Who can hurt whom in a shared city, without a page: `passive`, `shared-valet`, `valet-hill`, `player-hits`, `driver-hits`, `knocked-out`, `car-ways-in` and the others named there (path-filtered on PRs) |
 | `streets` | Traffic, walkers and shop goods in plain node: the `traffic-*`, `street-*` and `ped-*` checks named there, `crowd-wiring`, `neighborhood`, `prop-breakage` and others (path-filtered on PRs) |
-| `engine-types` | `node core/gen-abi.mjs --check`, every TypeScript config (`scripts/typescript/check.ts`), no new JavaScript (`js-count.ts`), converted files run the same code (`same-code.ts`), `test/runners.test.mjs` and `test/shader-isa-parse.mjs` (the Intel shader-statistics reader, on real driver lines; its capture, `shader-isa`, needs an Intel GPU and is `ciSkip`) in `engine` |
+| `engine-types` | `node core/gen-abi.mjs --check`, every TypeScript config (`scripts/typescript/check.ts`), converted files run the same code (`same-code.ts`), `test/runners.test.mjs` and `test/shader-isa-parse.mjs` (the Intel shader-statistics reader, on real driver lines; its capture, `shader-isa`, needs an Intel GPU and is `ciSkip`) in `engine` |
 
 Besides these and the few of `landmark-baker`, no script of `engine/test/all.mjs` runs in CI, nor `npm run sf` or `npm run lobby`. `master.yml` runs `cargo fmt --check`, clippy with `-D warnings`
 and tests for `master/`.
