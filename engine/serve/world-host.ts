@@ -119,7 +119,7 @@ export type ToWorld = Asking
   | { thought: Thought } | { voiced: boolean }
   /** An object of the release's host that it asked for (`wants`). */
   | { got: { n: number; status: number; body: Uint8Array | null } }
-  | { mends: { n: number | undefined; built: Box[] } } | { mends: { on: unknown }; id: number }
+  | { mends: { n: number | undefined; built: Box[] } } | { mends: { /** How far its clock is moved on first, ms. */ on: number }; id: number }
   | { hits: { by: string; list: Hit[] } } | { nudge: true } | { drive: DriveTold; id?: number } | { here: HereTold; id: number | undefined }
   | { plugins: { name: string; v: string }[]; id: number } | { swap: Buffer; id: number } | { swapped: true; id: number } | { flushDamage: true; id: number }
   | { at: Vec3; id: number } | { look: { from: Vec3; to: Vec3 }; id: number } | { tops: { box: number[]; from: number }; id: number }
