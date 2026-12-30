@@ -166,7 +166,7 @@ function wire(el: HTMLElement, on: On, live: Live<HTMLElement, ComboboxState> | 
     el.style.inlineSize = Math.max(1, Math.round(well.offsetWidth / vx)) * vx + 'px';
   };
   on(el, 'beforetoggle', (e) => { if (e.newState === 'open') sizeToField(); });
-  // two casts for popover.ts, whose types are not written yet: they can go with its `@ts-nocheck`
+  // two casts for popover.ts, which has no types of its own yet: they can go when it has
   put = anchored(el, on, live as Live<HTMLElement, Required<ComboboxState>> | null, { trigger: () => well, gap: 2, duration: 0.16 } as Parameters<typeof anchored>[3]);
   on(el, 'toggle', (e) => {
     const yes = e.newState === 'open';
