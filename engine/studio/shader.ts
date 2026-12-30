@@ -1,10 +1,74 @@
-// @ts-nocheck
+/// <reference lib="es2024.promise" />
 // The host selects the asset and holds the document. The connected Studio
 // agent can read one request and return source, never choose a slot or save.
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import { compileShader, openShaderEditor, type ShaderIr } from '../shader/index.ts'
+import { compileShader, openShaderEditor, type CompileResult, type Diagnostic, type ShaderEditor, type ShaderIr, type ShaderTarget, type Span } from '../shader/index.ts'
 import { tokenize } from '../shader/lexer.ts'
+import type { MaterialChange, materialLibrary } from '../shader/material.ts'
+import type { SessionControl } from './session-control.ts'
+
+type MaterialLibrary = ReturnType<typeof materialLibrary>
+/** One open material: its source, history and drafts. */
+export type MaterialDocument = ReturnType<MaterialLibrary['create']>
+
+/** What the host selected: a new material (`library`, `template`), or a `target` in a `document` at `revision`. */
+export interface ShaderBrief {
+  asset: string
+  brief: string
+  document?: MaterialDocument | null
+  revision?: string
+  library?: Pick<MaterialLibrary, 'create'>
+  template?: string
+  target?: ShaderTarget
+  guard?: string
+  resources?: Record<string, string>
+}
+
+export interface ShaderRequestOptions extends ShaderBrief {
+  control: SessionControl
+  timeoutMs?: number
+  /** Ask for two variations to choose between. They can not be applied from here. */
+  compare?: boolean
+}
+
+/** What one proposed source came to. A diagnostic of a broken host constraint has no place in the source. */
+export interface ShaderReport {
+  diagnostics: readonly (Omit<Diagnostic, 'span'> & { span?: Span })[]
+  source?: string
+  diff?: { line: number; removed: string[]; added: string[] }
+  variations?: { answers: string[]; explanation: string }
+}
+
+export interface ShaderAttempt extends ShaderReport {
+  answer: string
+  alternative?: unknown
+  explanation?: unknown
+  elapsedMs: number
+}
+
+/** Why a request is over without a proposal. */
+export type ShaderEnd = 'stale' | 'timeout' | 'invalid' | 'superseded' | 'cancelled' | 'approved' | 'closed'
+
+export interface ShaderResult extends Partial<ShaderReport> {
+  status: ShaderEnd | 'proposed'
+  attempts: ShaderAttempt[]
+}
+
+/** One outstanding request, as the host holds it. */
+export interface ShaderRequest {
+  requestId: string
+  result: Promise<ShaderResult>
+  /** Throws when the request is over, out of time or out of date. */
+  check(): void
+  prompt: string
+  cancel(): void
+  approve(): MaterialDocument
+}
+
+type Proposal = ShaderReport & { apply?: () => MaterialDocument }
+type Edited = Extract<ReturnType<ShaderEditor['apply']>, { ok: true }>
+type Compiled = Extract<CompileResult, { ok: true }>
 
 const maxBytes = 8192
 const tools = {
@@ -21,13 +85,13 @@ export const shaderTools = Object.entries(tools).map(([name, { description, prop
   name, description, inputSchema: { type: 'object', properties, required: Object.keys(properties).filter(k => !['alternative', 'explanation'].includes(k)), additionalProperties: false },
 }))
 
-function bounded(text: string | ArrayBufferLike | NodeJS.ArrayBufferView<ArrayBufferLike>, limit: number) {
+function bounded(text: unknown, limit: number): asserts text is string {
   if (typeof text !== 'string' || !text.trim() || Buffer.byteLength(text) > limit) {
     throw new Error(`Expected nonempty text within ${limit} bytes`)
   }
 }
 
-function checkSize(source: string) {
+function checkSize(source: unknown): asserts source is string {
   bounded(source, maxBytes)
   const { tokens } = tokenize(source)
   if (tokens.length > 1024) throw new Error('Shader exceeds token budget')
@@ -59,7 +123,7 @@ function diff(before: string, after: string) {
   return { line: start + 1, removed: a.slice(start), added: b.slice(start) }
 }
 
-function prepare({ asset, brief, document, revision, library, template, target, guard, resources = {} }) {
+function prepare({ asset, brief, document, revision, library, template, target, guard, resources = {} }: ShaderBrief) {
   bounded(asset, 128)
   bounded(brief, 2048)
   if (guard !== undefined) bounded(guard, 1024)
@@ -68,7 +132,7 @@ function prepare({ asset, brief, document, revision, library, template, target, 
     throw new Error('Expected a new material or a target at the selected revision')
   }
   const current = document?.current
-  const base = editing ? current.source : template
+  const base = editing ? current!.source : template
   checkSize(base)
   const editor = openShaderEditor(base, current?.protectedTargets)
   if (!editor.ok) throw new Error(editor.diagnostics[0].message)
@@ -76,7 +140,7 @@ function prepare({ asset, brief, document, revision, library, template, target, 
   const scope = structuredClone(target)
   const seed = { instances: { default: {} }, resources: structuredClone(resources), protectedTargets: [] }
   // Validate package paths locally. Never send a missing asset's path to the agent.
-  if (!editing) library.create(asset, { ...seed, source: template })
+  if (!editing) library!.create(asset, { ...seed, source: template! })
   const context = {
     asset, brief, surface: contract, guard, source: current?.source ?? '', revision,
     protectedTargets: current?.protectedTargets ?? [], target: scope,
@@ -89,16 +153,18 @@ function prepare({ asset, brief, document, revision, library, template, target, 
     ],
   }
 
-  function propose(answer: string) {
+  function propose(answer: string): Proposal {
     checkSize(answer)
-    const change = { scope: 'shared', target: scope, replacement: answer }
-    const result = editing ? editor.apply({ ...change, base: editor.current }) : compileShader(answer)
+    // Only an edit reads this, and an edit was refused above without a target.
+    const change: Extract<MaterialChange, { scope: 'shared' }> = { scope: 'shared', target: scope!, replacement: answer }
+    // A function declaration does not keep the narrowing of `editor`, and `editing` says which result this is.
+    const result = editing ? (editor as ShaderEditor).apply({ ...change, base: (editor as ShaderEditor).current }) : compileShader(answer)
     if (!result.ok) return { diagnostics: result.diagnostics.slice(0, 8) }
-    const { ir } = editing ? result.revision : result
-    const source = editing ? result.revision.source : answer
+    const { ir } = editing ? (result as Edited).revision : result as Compiled
+    const source = editing ? (result as Edited).revision.source : answer
     // A repair always starts at the original selection, even after a
     // well-typed candidate failed a host constraint.
-    if (editing) editor.undo(result.revision)
+    if (editing) (editor as ShaderEditor).undo((result as Edited).revision)
     checkSize(source)
     if (source === context.source) throw new Error('No source change')
     if (!isDeepStrictEqual(surface(ir), contract)) throw new Error('Changed surface or texture contract')
@@ -109,8 +175,8 @@ function prepare({ asset, brief, document, revision, library, template, target, 
       source.slice(layer.guard.span.start.offset, layer.guard.span.end.offset) !== guard)) {
       throw new Error('Changed protected surface guard')
     }
-    const draft = editing ? document.draft(revision, change) : null
-    const candidate = editing ? document : library.create(asset, {
+    const draft = editing ? document!.draft(revision!, change) : null
+    const candidate = editing ? document! : library!.create(asset, {
       ...seed, source,
       protectedTargets: guard ? ir.layers.map((layer) => ({ kind: 'guard', layer: layer.name })) : [],
     })
@@ -128,9 +194,14 @@ function prepare({ asset, brief, document, revision, library, template, target, 
 // One outstanding selection per control lease. Keep review and persistence
 // outside the MCP surface, including after the answer has arrived.
 export function shaderRequests() {
-  const active = new Map()
+  interface Turn {
+    control: SessionControl
+    handle(name: string, args: Record<string, unknown>): unknown
+    cancel(reason: ShaderEnd): void
+  }
+  const active = new Map<string, Turn>()
   let closed = false
-  function request(options) {
+  function request(options: ShaderRequestOptions): ShaderRequest {
     const { control, document, revision, timeoutMs = 120_000 } = options
     if (closed || !control.agentCanActNow('mcp')) throw new Error('Shader session unavailable')
     if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 300_000) throw new Error('Invalid timeout')
@@ -142,11 +213,11 @@ export function shaderRequests() {
     const requestId = randomUUID()
     const started = performance.now()
     const deadline = started + timeoutMs
-    const attempts = []
-    const { promise, resolve } = Promise.withResolvers()
-    let apply
+    const attempts: ShaderAttempt[] = []
+    const { promise, resolve } = Promise.withResolvers<ShaderResult>()
+    let apply: (() => MaterialDocument) | undefined
     const timer = setTimeout(() => cancel('timeout'), timeoutMs)
-    function cancel(reason: string) {
+    function cancel(reason: ShaderEnd) {
       if (!active.delete(requestId)) return
       clearTimeout(timer)
       lease.removeEventListener('abort', revoke)
@@ -158,7 +229,7 @@ export function shaderRequests() {
       if (lease.aborted || document?.revision !== revision) cancel('stale')
       if (!active.has(requestId)) throw new Error('Stale or expired shader request')
     }
-    function handle(name: string, args) {
+    function handle(name: string, args: Record<string, unknown>) {
       check()
       const attempt = attempts.length + 1
       if (apply) throw new Error('Proposal already received')
@@ -172,7 +243,7 @@ export function shaderRequests() {
         cancel('invalid')
         throw error
       }
-      let candidate
+      let candidate: Proposal
       try {
         if (options.compare) {
           bounded(alternative, maxBytes)
@@ -180,13 +251,14 @@ export function shaderRequests() {
         }
         candidate = propose(answer)
         if (options.compare && candidate.apply) {
-          const second = propose(alternative)
+          const second = propose(alternative as string)
           if (!second.apply) candidate = second
           else if (second.source === candidate.source) throw Error('Provide two distinct variations')
-          else candidate.variations = { answers: [answer, alternative], explanation }
+          else candidate.variations = { answers: [answer, alternative as string], explanation: explanation as string }
         }
       } catch (err) {
-        candidate = { diagnostics: [{ severity: 'error', code: 'scope', message: err.message }] }
+        // Everything `propose` and its checks throw is an Error.
+        candidate = { diagnostics: [{ severity: 'error', code: 'scope', message: (err as Error).message }] }
       }
       check()
       const { apply: accept, ...report } = candidate
@@ -216,10 +288,11 @@ export function shaderRequests() {
 
   return {
     request,
-    call(name: PropertyKey, args, agentId: string) {
-      const turn = active.get(args?.requestId)
+    // What an MCP call sends is taken for an object here. Without a known request id it goes no further.
+    call(name: string, args: Record<string, unknown>, agentId: string) {
+      const turn = active.get(args?.requestId as string)
       if (!turn || !Object.hasOwn(tools, name)) throw new Error('Unknown shader request')
-      if (agentId !== 'mcp' || Object.keys(args).some(k => !Object.hasOwn(tools[name].properties, k))) {
+      if (agentId !== 'mcp' || Object.keys(args).some(k => !Object.hasOwn(tools[name as keyof typeof tools].properties, k))) {
         throw new Error('Unexpected shader tool arguments or agent')
       }
       return turn.control.agent(agentId, () => turn.handle(name, args))

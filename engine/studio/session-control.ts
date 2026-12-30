@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Shared human / AI agent control lease for a game session (#98).
 // Modeled directly on T3 Code's apps/server/src/preview/SessionControl.ts:
 // - `observe()` runs without queueing or ownership so agents can inspect while a human plays.
@@ -6,28 +5,39 @@
 // - The instant the human takes control (clicking Take Control or touching WASD/mouse/gamepad),
 //   `epoch` increments so queued/stale agent mutations fail cleanly with `humanControl` instead of fighting input.
 
+import type { StudioControlState } from '../page/studio/types.ts'
+
+/** Why an agent's action was refused. */
+export type InterruptReason = 'interrupted' | 'closed' | 'humanControl' | 'agentMismatch' | 'timeout'
+
 export class GameControlInterruptedError extends Error {
-  constructor(message: string, reason = 'interrupted') {
+  declare reason: InterruptReason
+
+  constructor(message: string, reason: InterruptReason = 'interrupted') {
     super(message)
     this.name = 'GameControlInterruptedError'
     this.reason = reason
   }
 }
 
-const settle = (p) => Promise.resolve(p).then(() => undefined, () => undefined)
+const settle = (p: unknown) => Promise.resolve(p).then(() => undefined, () => undefined)
 
 export class SessionControl {
-  #agentId
-  #onChange: () => void
-  #tail = Promise.resolve()
-  #pending = Promise.resolve()
+  #agentId: string | null
+  #onChange: (status: StudioControlState) => void
+  #tail: Promise<void> = Promise.resolve()
+  #pending: Promise<void> = Promise.resolve()
   #owner: string | null = null // null (unclaimed/agent-ready) | 'human' | string (human viewer id)
   #epoch = 0
   #lease: AbortController | undefined
   #closed = false
   #lastHumanActivityAt = 0
 
-  constructor({ agentId = null, humanControlled = false, onChange = () => {} } = {}) {
+  constructor({ agentId = null, humanControlled = false, onChange = () => {} }: {
+    agentId?: string | null
+    humanControlled?: boolean
+    onChange?: (status: StudioControlState) => void
+  } = {}) {
     this.#agentId = agentId
     this.#owner = humanControlled ? 'human' : null
     this.#onChange = onChange
@@ -39,7 +49,7 @@ export class SessionControl {
   get closed() { return this.#closed }
   get lastHumanActivityAt() { return this.#lastHumanActivityAt }
 
-  status() {
+  status(): StudioControlState {
     return {
       owner: this.#owner,
       agentId: this.#agentId,
@@ -74,18 +84,18 @@ export class SessionControl {
     this.#advance()
   }
 
-  #enqueue(run: ((value: void) => void | PromiseLike<void>) | null | undefined) {
+  #enqueue<T>(run: () => T | PromiseLike<T>) {
     const result = this.#tail.then(run)
     this.#tail = result.then(() => this.#pending, () => this.#pending)
     return result
   }
 
-  track(work) {
+  track(work: unknown) {
     this.#pending = Promise.all([this.#pending, settle(work)]).then(() => undefined)
   }
 
   /** Claims the session for an agent if currently unclaimed and not human-controlled. */
-  claimAgent(agentId) {
+  claimAgent(agentId: string) {
     this.#assertOpen()
     if (this.#owner !== null) {
       throw new GameControlInterruptedError('A human currently controls this game session.', 'humanControl')
@@ -108,22 +118,22 @@ export class SessionControl {
     return this.status()
   }
 
-  agentMayAct(agentId) {
+  agentMayAct(agentId: string) {
     return this.#agentId === null || this.#agentId === agentId
   }
 
-  agentCanActNow(agentId) {
+  agentCanActNow(agentId: string) {
     return !this.#closed && this.#owner === null && this.agentMayAct(agentId)
   }
 
   /** Non-blocking read: works even while a human is driving. */
-  observe(run: ((value: void) => void | PromiseLike<void>) | null | undefined) {
+  observe<T>(run: () => T | PromiseLike<T>) {
     this.#assertOpen()
     return Promise.resolve().then(run)
   }
 
   /** Serialized mutating action on behalf of an agent. */
-  agent(agentId, run: () => void | PromiseLike<void>, deadlineMs: number | undefined) {
+  agent<T>(agentId: string, run: () => T | PromiseLike<T>, deadlineMs?: number): Promise<T> {
     this.#assertOpen()
     if (!this.agentMayAct(agentId)) {
       return Promise.reject(new GameControlInterruptedError('This game session belongs to another agent.', 'agentMismatch'))

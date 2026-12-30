@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Native T3 Code protocol client & multi-environment connection manager (#98).
 // Implements T3 Code's actual wire contracts from pingdotgg/t3code:
 // - Discovery of local running T3 Code server (~/.t3/userdata/server-runtime.json)
@@ -16,7 +15,190 @@ import { existsSync } from 'node:fs'
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { createDpopProof, generateDpopKeyPair, importDpopKeyPair } from './dpop.ts'
+import { createDpopProof, generateDpopKeyPair, importDpopKeyPair, type DpopKeyPair } from './dpop.ts'
+import type { T3EnvironmentSummary, ThreadLaunchDraft } from '../page/studio/types.ts'
+
+// What a T3 server answers is not ours. Each type below holds only the fields this file reads, and says what an
+// answer is taken for.
+
+/** `GET /.well-known/t3/environment`. */
+export interface EnvironmentDescriptor {
+  environmentId?: string
+  label?: string
+  serverVersion?: string
+  capabilities?: Record<string, unknown>
+  auth?: { sessionMethods?: unknown }
+}
+
+/** The server's configuration, as its `subscribeServerConfig` snapshot sends it. */
+export interface ServerConfig {
+  environment?: EnvironmentDescriptor
+}
+
+/** `POST /oauth/token`. */
+interface TokenResponse {
+  access_token?: string
+  token_type?: string
+  expires_in?: number | string
+  scope?: unknown
+}
+
+/** One item of a subscription. `_streamError` is this client's own, when the stream fails. */
+export interface StreamItem {
+  type?: unknown
+  config?: ServerConfig
+  _streamError?: string
+}
+
+/** One Effect RPC frame. */
+interface RpcFrame {
+  _tag?: unknown
+  requestId?: unknown
+  id?: unknown
+  values?: unknown
+  exit?: { _tag?: unknown; value?: unknown; cause?: unknown }
+  defect?: unknown
+}
+
+/** Why an RPC failed. */
+interface RpcCause {
+  message?: unknown
+  reasons?: { error?: { message?: string }; defect?: { message?: string } }[]
+  error?: { message?: string }
+}
+
+interface PendingRequest {
+  wireId: string
+  stream: boolean
+  method: string
+  payload: unknown
+  onChunk?: (item: StreamItem) => void
+  onEnd?: (err: Error | null) => void
+  resolve?: (value: unknown) => void
+  reject?: (err: Error) => void
+}
+
+interface Subscription {
+  key: string
+  method: string
+  payload: object
+  listeners: Set<(item: StreamItem) => void>
+  reqId: string | null
+}
+
+/** What a refused HTTP call throws. */
+export type HttpError = Error & { status?: number; body?: unknown }
+
+/** An event of a client or of the manager. A client's carry its `environmentId`. */
+export interface T3Event {
+  type: string
+  [field: string]: unknown
+}
+
+export type ClientSummary = T3EnvironmentSummary & { inboundFrames: number }
+
+/** One environment as it is kept on disk. It holds the access token and the private key. */
+export interface SavedEnvironment {
+  environmentId: string
+  label: string
+  httpBaseUrl: string
+  wsBaseUrl: string
+  tokenType: T3EnvironmentSummary['tokenType']
+  accessToken: string | undefined
+  expiresAtMs: number
+  scopes: string[]
+  dpopPrivateJwk: JsonWebKey | null
+  descriptor: EnvironmentDescriptor | null
+}
+
+export interface T3ClientOptions {
+  environmentId: string
+  label?: string
+  httpBaseUrl: string
+  wsBaseUrl?: string
+  tokenType?: T3EnvironmentSummary['tokenType']
+  accessToken?: string
+  expiresAtMs?: number
+  scopes?: readonly string[]
+  dpopKeyPair?: DpopKeyPair | null
+  descriptor?: EnvironmentDescriptor | null
+  onCredentialUpdate?: (saved: SavedEnvironment) => void
+}
+
+export interface HttpOptions {
+  /** Sent as it is when it is form data or bytes, and as JSON otherwise. */
+  body?: unknown
+  headers?: Record<string, string>
+  timeoutMs?: number
+  /** Adds the orchestration protocol header. */
+  orchestration?: boolean
+}
+
+export interface PairingInput {
+  pairingUrl?: string
+  host?: string
+  pairingCode?: string
+}
+
+export interface MessageContextInput {
+  text?: unknown
+  /** Records as a page or a tool sent them: anything that is not an object with a plain `kind` is dropped. */
+  records?: readonly unknown[]
+}
+
+/** One record of a message's context. A known kind keeps the fields it came with. */
+export interface ContextRecord {
+  version: unknown
+  contextId: unknown
+  label: unknown
+  kind: string
+  [field: string]: unknown
+}
+
+export interface MessageContext {
+  text: string
+  context: { version: number; records: ContextRecord[] } | undefined
+}
+
+/** A running T3 Code server on this machine. */
+export interface LocalT3Server {
+  origin: string
+  pid: number
+  port: unknown
+  serverVersion: string | null
+  descriptor: EnvironmentDescriptor
+}
+
+export interface MintedPairing {
+  pairingCode: string | undefined
+  pairingUrl: string | null
+  raw: unknown
+}
+
+export interface UploadedAttachment {
+  attachmentId: string | undefined
+  name: string
+  mimeType: string
+  sizeBytes: number
+  type: string
+}
+
+/** What both kinds of message carry. */
+interface MessageBody {
+  text?: string
+  contextRecords?: readonly unknown[]
+  attachments?: readonly unknown[]
+  modelSelection?: ThreadLaunchDraft['modelSelection']
+}
+
+export interface LaunchThreadInput extends MessageBody, Pick<ThreadLaunchDraft, 'projectId' | 'title' | 'runtimeMode' | 'interactionMode' | 'workspaceStrategy'> {}
+
+export interface DispatchMessageInput extends MessageBody {
+  threadId: string
+  dispatchMode?: Record<string, unknown>
+  deliveryIntent?: 'auto' | 'steer' | 'restart'
+  freshContext?: boolean
+}
 
 export const ORCHESTRATION_PROTOCOL_VERSION = '2'
 export const ORCHESTRATION_PROTOCOL_HEADER = 'x-t3-orchestration-protocol'
@@ -61,7 +243,7 @@ function deriveWsBase(httpBase: string) {
 }
 
 /** Parses a T3 pairing URL (`https://host/pair?host=...#token=...` or `http://127.0.0.1:3773#token=...`) or host + code. */
-export function parsePairingInput({ pairingUrl, host, pairingCode }) {
+export function parsePairingInput({ pairingUrl, host, pairingCode }: PairingInput) {
   if (pairingUrl) {
     const u = new URL(pairingUrl.trim())
     const hashParams = new URLSearchParams(u.hash.startsWith('#') ? u.hash.slice(1) : u.hash)
@@ -81,12 +263,13 @@ export function parsePairingInput({ pairingUrl, host, pairingCode }) {
 }
 
 /** Builds a T3 Code `OrchestrationMessageContext` with custom `game-*` UnknownContextRecords + image/file chips. */
-export function buildGameMessageContext({ text, records = [] }) {
-  const cleanRecords = []
+export function buildGameMessageContext({ text, records = [] }: MessageContextInput): MessageContext {
+  const cleanRecords: ContextRecord[] = []
   const refs: string[] = []
   const seenIds = new Set<string>()
   for (let i = 0; i < records.length && cleanRecords.length < 200; i++) {
-    const r = records[i]
+    // Taken for a record here. The next line drops what is not an object.
+    const r = records[i] as Record<string, unknown> | null | undefined
     if (!r || typeof r !== 'object') continue
     const kind = String(r.kind ?? '').toLowerCase().replace(/[^a-z0-9-]/g, '-').slice(0, 40)
     if (!/^[a-z][a-z0-9-]{0,39}$/.test(kind)) continue
@@ -119,22 +302,23 @@ export function buildGameMessageContext({ text, records = [] }) {
 }
 
 /** Inspects ~/.t3/userdata/server-runtime.json to find a locally running T3 Code server. */
-export async function discoverLocalT3Server(stateDir = DEFAULT_T3_STATE_DIR) {
+export async function discoverLocalT3Server(stateDir = DEFAULT_T3_STATE_DIR): Promise<LocalT3Server | null> {
   const runtimePath = join(stateDir, 'server-runtime.json')
   if (!existsSync(runtimePath)) return null
-  let raw
+  let raw: { origin?: unknown; pid?: unknown; port?: unknown; serverVersion?: string } | null
   try { raw = JSON.parse(await readFile(runtimePath, 'utf8')) } catch { return null }
   if (!raw || typeof raw.origin !== 'string' || !Number.isInteger(raw.pid)) return null
-  try { process.kill(raw.pid, 0) } catch (e) { if (e?.code !== 'EPERM') return null }
+  // `Number.isInteger` above says `pid` is a number.
+  try { process.kill(raw.pid as number, 0) } catch (e) { if ((e as NodeJS.ErrnoException)?.code !== 'EPERM') return null }
   try {
     const res = await fetch(`${raw.origin.replace(/\/$/, '')}/.well-known/t3/environment`, {
       signal: AbortSignal.timeout(3000),
     })
     if (!res.ok) return null
-    const descriptor = await res.json()
+    const descriptor: EnvironmentDescriptor = await res.json()
     return {
       origin: raw.origin.replace(/\/$/, ''),
-      pid: raw.pid,
+      pid: raw.pid as number,
       port: raw.port,
       serverVersion: raw.serverVersion ?? descriptor.serverVersion ?? null,
       descriptor,
@@ -146,7 +330,7 @@ export async function discoverLocalT3Server(stateDir = DEFAULT_T3_STATE_DIR) {
 
 /** Uses the local owner's installed `t3` CLI to mint a one-time pairing credential for local Studio auto-connect. */
 export function mintLocalPairingViaCli({ t3Bin = join(homedir(), '.t3', 'bin', 't3'), label = 'Voxelwright Studio' }: { t3Bin?: string; label?: string } = {}) {
-  return new Promise((resolve, reject) => {
+  return new Promise<MintedPairing>((resolve, reject) => {
     execFile(
       t3Bin,
       ['auth', 'pairing', 'create', '--json', '--label', label],
@@ -154,7 +338,7 @@ export function mintLocalPairingViaCli({ t3Bin = join(homedir(), '.t3', 'bin', '
       (err, stdout, stderr) => {
         if (err) return reject(new Error(String(stderr || err.message).slice(0, 300)))
         try {
-          const parsed = JSON.parse(stdout)
+          const parsed: { credential?: string; token?: string; pairingCode?: string; code?: string; url?: string; pairingUrl?: string } = JSON.parse(stdout)
           const code = parsed.credential ?? parsed.token ?? parsed.pairingCode ?? parsed.code
           const url = parsed.url ?? parsed.pairingUrl ?? null
           if (!code && !url) return reject(new Error('t3 auth pairing create returned no credential'))
@@ -175,24 +359,24 @@ export function mintLocalPairingViaCli({ t3Bin = join(homedir(), '.t3', 'bin', '
  * backpressure Acks, heartbeats, and jittered exponential-backoff reconnection.
  */
 export class T3EnvironmentClient {
-  #envId
-  #label
+  #envId: string
+  #label: string
   #httpBaseUrl: string
-  #wsBaseUrl
-  #tokenType: string // 'DPoP' | 'Bearer'
-  #accessToken
+  #wsBaseUrl: string
+  #tokenType: T3EnvironmentSummary['tokenType']
+  #accessToken: string | undefined
   #expiresAtMs: number
-  #scopes
-  #dpopKeyPair = null
-  #descriptor = null
-  #serverConfig = null
+  #scopes: string[]
+  #dpopKeyPair: DpopKeyPair | null = null
+  #descriptor: EnvironmentDescriptor | null = null
+  #serverConfig: ServerConfig | null = null
   #ws: WebSocket | null = null
-  #state = 'disconnected' // disconnected | connecting | connected | blocked | error
-  #lastError = null
+  #state: T3EnvironmentSummary['state'] = 'disconnected'
+  #lastError: string | null = null
   #nextReqId = 1
-  #pending = new Map() // reqId -> { resolve, reject, onChunk, onEnd, stream, method, payload }
-  #activeSubs = new Map() // subKey -> { method, payload, listeners: Set<fn>, reqId }
-  #listeners = new Set()
+  #pending = new Map<string, PendingRequest>() // by request id
+  #activeSubs = new Map<string, Subscription>() // by method and payload
+  #listeners = new Set<(event: T3Event) => void>()
   #reconnectTimer: NodeJS.Timeout | null = null
   #pingTimer: NodeJS.Timeout | null = null
   #renewTimer: NodeJS.Timeout | null = null
@@ -200,7 +384,7 @@ export class T3EnvironmentClient {
   #disposed = false
   #framePartBuf = ''
   #inboundFrames = 0
-  #onCredentialUpdate: () => void
+  #onCredentialUpdate: (saved: SavedEnvironment) => void
 
   constructor({
     environmentId,
@@ -214,7 +398,7 @@ export class T3EnvironmentClient {
     dpopKeyPair = null,
     descriptor = null,
     onCredentialUpdate = () => {},
-  }) {
+  }: T3ClientOptions) {
     this.#envId = environmentId
     this.#label = label || httpBaseUrl
     this.#httpBaseUrl = normalizeHttpBase(httpBaseUrl)
@@ -235,7 +419,7 @@ export class T3EnvironmentClient {
   get serverConfig() { return this.#serverConfig }
   get descriptor() { return this.#descriptor }
 
-  summary() {
+  summary(): ClientSummary {
     return {
       environmentId: this.#envId,
       label: this.#label,
@@ -251,7 +435,7 @@ export class T3EnvironmentClient {
     }
   }
 
-  serialize() {
+  serialize(): SavedEnvironment {
     return {
       environmentId: this.#envId,
       label: this.#label,
@@ -266,24 +450,24 @@ export class T3EnvironmentClient {
     }
   }
 
-  onEvent(fn) {
+  onEvent(fn: (event: T3Event) => void) {
     this.#listeners.add(fn)
     return () => this.#listeners.delete(fn)
   }
 
-  #emit(event) {
+  #emit(event: T3Event) {
     for (const fn of this.#listeners) {
       try { fn({ environmentId: this.#envId, ...event }) } catch { /* listener error isolated */ }
     }
   }
 
-  #setState(state: string, lastError = null) {
+  #setState(state: T3EnvironmentSummary['state'], lastError: string | null = null) {
     this.#state = state
     this.#lastError = lastError
     this.#emit({ type: 'connection.state', state, lastError, summary: this.summary() })
   }
 
-  async #authHeaders(method, url: string, extra = {}) {
+  async #authHeaders(method: string, url: string, extra: Record<string, string> = {}) {
     const headers = { ...extra }
     if (this.#accessToken) {
       if (this.#tokenType === 'DPoP' && this.#dpopKeyPair) {
@@ -300,17 +484,19 @@ export class T3EnvironmentClient {
     return headers
   }
 
-  async httpJson(method: string, path: string, { body, headers = {}, timeoutMs = 15_000, orchestration = false } = {}) {
+  /** The parsed answer, or its text when it is not JSON, or null when it is empty. A refusal throws an `HttpError`. */
+  async httpJson(method: string, path: string, { body, headers = {}, timeoutMs = 15_000, orchestration = false }: HttpOptions = {}): Promise<unknown> {
     const url = path.startsWith('http://') || path.startsWith('https://') ? path : `${this.#httpBaseUrl}${path}`
     const extra = { ...headers }
     if (orchestration) extra[ORCHESTRATION_PROTOCOL_HEADER] = ORCHESTRATION_PROTOCOL_VERSION
-    let reqBody: string | Uint8Array<ArrayBufferLike> | Buffer<ArrayBufferLike>
+    let reqBody: string | Uint8Array<ArrayBuffer> | undefined
     if (body !== undefined) {
       if (body instanceof URLSearchParams) {
         extra['content-type'] = 'application/x-www-form-urlencoded'
         reqBody = body.toString()
       } else if (body instanceof Uint8Array || Buffer.isBuffer(body)) {
-        reqBody = body
+        // A request body's bytes are never in shared memory.
+        reqBody = body as Uint8Array<ArrayBuffer>
       } else {
         extra['content-type'] = 'application/json'
         reqBody = JSON.stringify(body)
@@ -324,7 +510,7 @@ export class T3EnvironmentClient {
       signal: AbortSignal.timeout(timeoutMs),
     })
     const text = await res.text()
-    let parsed = null
+    let parsed: { message?: string } | string | null = null
     if (text) {
       try { parsed = JSON.parse(text) } catch { parsed = text }
     }
@@ -335,7 +521,7 @@ export class T3EnvironmentClient {
     return parsed
   }
 
-  async httpRaw(method, path: string, { body, headers = {}, timeoutMs = 30_000 } = {}) {
+  async httpRaw(method: string, path: string, { body, headers = {}, timeoutMs = 30_000 }: { body?: RequestInit['body']; headers?: Record<string, string>; timeoutMs?: number } = {}) {
     const url = path.startsWith('http://') || path.startsWith('https://') ? path : `${this.#httpBaseUrl}${path}`
     const authHeaders = await this.#authHeaders(method, url, headers)
     return fetch(url, {
@@ -364,7 +550,7 @@ export class T3EnvironmentClient {
       signal: AbortSignal.timeout(10_000),
     })
     if (!res.ok) return false
-    const tok = await res.json()
+    const tok: TokenResponse | null = await res.json()
     if (tok?.access_token) {
       this.#accessToken = tok.access_token
       this.#expiresAtMs = Date.now() + Number(tok.expires_in ?? 3600) * 1000
@@ -385,12 +571,14 @@ export class T3EnvironmentClient {
 
   /** Mints a short-lived WS ticket and constructs the full /ws upgrade URL. */
   async #resolveWebSocketUrl() {
-    let ticketRes
+    // Either path answers with the ticket itself or with `{ ticket }`.
+    type TicketAnswer = string | { ticket?: string } | null
+    let ticketRes: TicketAnswer
     try {
-      ticketRes = await this.httpJson('POST', '/api/auth/websocket-ticket/rpc')
+      ticketRes = await this.httpJson('POST', '/api/auth/websocket-ticket/rpc') as TicketAnswer
     } catch (e) {
-      if (e?.status === 404) {
-        ticketRes = await this.httpJson('POST', '/api/auth/websocket-ticket')
+      if ((e as HttpError)?.status === 404) {
+        ticketRes = await this.httpJson('POST', '/api/auth/websocket-ticket') as TicketAnswer
       } else {
         throw e
       }
@@ -423,7 +611,7 @@ export class T3EnvironmentClient {
     try {
       // Refresh descriptor before opening WS so capability flags are current.
       try {
-        this.#descriptor = await this.httpJson('GET', '/.well-known/t3/environment', { timeoutMs: 6000 })
+        this.#descriptor = await this.httpJson('GET', '/.well-known/t3/environment', { timeoutMs: 6000 }) as EnvironmentDescriptor | null
         if (this.#descriptor?.environmentId && !this.#envId) this.#envId = this.#descriptor.environmentId
         if (this.#descriptor?.label && this.#label === this.#httpBaseUrl) this.#label = this.#descriptor.label
       } catch { /* older/mock servers may omit descriptor */ }
@@ -486,8 +674,8 @@ export class T3EnvironmentClient {
         }
       })
     } catch (err) {
-      const authBlocked = err?.status === 401 || err?.status === 403
-      this.#setState(authBlocked ? 'blocked' : 'error', err?.message ?? String(err))
+      const authBlocked = (err as HttpError)?.status === 401 || (err as HttpError)?.status === 403
+      this.#setState(authBlocked ? 'blocked' : 'error', (err as HttpError)?.message ?? String(err))
       if (!authBlocked && !this.#disposed) this.#scheduleReconnect()
       throw err
     }
@@ -519,7 +707,7 @@ export class T3EnvironmentClient {
     this.#reconnectTimer.unref?.()
   }
 
-  #sendRaw(msg) {
+  #sendRaw(msg: object) {
     if (this.#ws?.readyState !== WebSocket.OPEN) return false
     this.#ws.send(JSON.stringify(msg))
     return true
@@ -538,7 +726,7 @@ export class T3EnvironmentClient {
     for (const frame of frames) this.#dispatchRpcFrame(frame)
   }
 
-  #dispatchRpcFrame(frame) {
+  #dispatchRpcFrame(frame: RpcFrame | null) {
     if (!frame || typeof frame !== 'object') return
     if (frame._tag === 'Pong' || frame._tag === 'Ping') {
       if (frame._tag === 'Ping') this.#sendRaw({ _tag: 'Pong' })
@@ -565,7 +753,7 @@ export class T3EnvironmentClient {
         entry.resolve?.(exit.value)
         entry.onEnd?.(null)
       } else {
-        const errMsg = extractRpcFailureMessage(exit?.cause ?? exit)
+        const errMsg = extractRpcFailureMessage((exit?.cause ?? exit) as RpcCause | string | undefined)
         const err = Object.assign(new Error(errMsg), { cause: exit?.cause ?? exit })
         entry.reject?.(err)
         entry.onEnd?.(err)
@@ -575,7 +763,7 @@ export class T3EnvironmentClient {
 
     if (frame._tag === 'Defect') {
       this.#pending.delete(id)
-      const err = new Error(extractRpcFailureMessage(frame.defect))
+      const err = new Error(extractRpcFailureMessage(frame.defect as RpcCause | string | undefined))
       entry.reject?.(err)
       entry.onEnd?.(err)
     }
@@ -598,7 +786,7 @@ export class T3EnvironmentClient {
     }
   }
 
-  #openStream(sub) {
+  #openStream(sub: Subscription) {
     if (this.#ws?.readyState !== WebSocket.OPEN) return
     const wireId = String(this.#nextReqId++)
     sub.reqId = wireId
@@ -607,12 +795,12 @@ export class T3EnvironmentClient {
       stream: true,
       method: sub.method,
       payload: sub.payload,
-      onChunk: (val) => {
+      onChunk: (val: StreamItem) => {
         for (const fn of sub.listeners) {
           try { fn(val) } catch { /* isolate */ }
         }
       },
-      onEnd: (err) => {
+      onEnd: (err: Error | null) => {
         if (sub.reqId === wireId) sub.reqId = null
         if (err) {
           for (const fn of sub.listeners) {
@@ -631,7 +819,7 @@ export class T3EnvironmentClient {
   }
 
   /** Executes any unary Effect RPC method on WsRpcGroup. */
-  call(method: string, payload = {}, { timeoutMs = 30_000 } = {}) {
+  call(method: string, payload: object = {}, { timeoutMs = 30_000 } = {}): Promise<unknown> {
     if (this.#ws?.readyState !== WebSocket.OPEN) {
       return Promise.reject(new Error(`T3 environment "${this.#label}" is not connected (${this.#state}).`))
     }
@@ -649,8 +837,8 @@ export class T3EnvironmentClient {
         stream: false,
         method,
         payload,
-        resolve: (v) => { clearTimeout(timer); resolve(v) },
-        reject: (e) => { clearTimeout(timer); reject(e) },
+        resolve: (v: unknown) => { clearTimeout(timer); resolve(v) },
+        reject: (e: Error) => { clearTimeout(timer); reject(e) },
       })
       this.#sendRaw({
         _tag: 'Request',
@@ -663,7 +851,7 @@ export class T3EnvironmentClient {
   }
 
   /** Opens a durable subscription on any streaming Effect RPC method (auto-resubscribes on reconnect). */
-  subscribe(method: string, payload: { workspaceSnapshotsOnDemand?: boolean } = {}, onEvent) {
+  subscribe(method: string, payload: object = {}, onEvent: (item: StreamItem) => void) {
     const key = `${method}:${JSON.stringify(payload ?? {})}`
     let sub = this.#activeSubs.get(key)
     if (!sub) {
@@ -688,7 +876,7 @@ export class T3EnvironmentClient {
   }
 
   /** Uploads a binary attachment (PNG/WebM/JSON) through T3's signed upload URL flow. */
-  async uploadAttachment({ name, mimeType, bytes, type }) {
+  async uploadAttachment({ name, mimeType, bytes, type }: { name: string; mimeType: string; bytes: Uint8Array; type?: string }): Promise<UploadedAttachment> {
     const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes)
     const kind = type ?? (mimeType.startsWith('image/') ? 'image' : 'file')
     const prepared = await this.call('attachments.createUploadUrl', {
@@ -696,7 +884,7 @@ export class T3EnvironmentClient {
       name,
       mimeType,
       sizeBytes: buf.byteLength,
-    })
+    }) as { uploadUrl?: string; relativeUrl?: string; attachmentId?: string; id?: string }
     const uploadUrl = prepared.uploadUrl
       ? prepared.uploadUrl
       : prepared.relativeUrl
@@ -706,7 +894,8 @@ export class T3EnvironmentClient {
     const res = await fetch(uploadUrl, {
       method: 'POST',
       headers: { 'content-type': mimeType, 'content-length': String(buf.byteLength) },
-      body: buf,
+      // A request body's bytes are never in shared memory.
+      body: buf as Buffer<ArrayBuffer>,
       signal: AbortSignal.timeout(60_000),
     })
     if (!res.ok) throw new Error(`Attachment upload failed (${res.status})`)
@@ -730,7 +919,7 @@ export class T3EnvironmentClient {
     runtimeMode = 'auto',
     interactionMode = 'default',
     workspaceStrategy,
-  }) {
+  }: LaunchThreadInput) {
     const built = buildGameMessageContext({ text, records: contextRecords })
     const threadId = randomUUID()
     const commandId = randomUUID()
@@ -765,7 +954,7 @@ export class T3EnvironmentClient {
     dispatchMode = { type: 'start_immediately' },
     deliveryIntent = 'auto',
     freshContext = false,
-  }) {
+  }: DispatchMessageInput) {
     const built = buildGameMessageContext({ text, records: contextRecords })
     return this.call('orchestration.dispatchCommand', {
       type: 'message.dispatch',
@@ -785,7 +974,7 @@ export class T3EnvironmentClient {
   }
 
   /** Transcribes audio bytes using T3 Code's built-in voice API (/api/voice/transcribe). */
-  async transcribeVoice(audioBytes, { contentType = 'audio/webm', cloudProvider, model } = {}) {
+  async transcribeVoice(audioBytes: Uint8Array, { contentType = 'audio/webm', cloudProvider, model }: { contentType?: string; cloudProvider?: string; model?: string } = {}) {
     const path = cloudProvider
       ? `/api/voice/cloud/${encodeURIComponent(cloudProvider)}/transcribe${model ? `?model=${encodeURIComponent(model)}` : ''}`
       : '/api/voice/transcribe'
@@ -809,7 +998,7 @@ export class T3EnvironmentClient {
   }
 }
 
-function extractRpcFailureMessage(cause) {
+function extractRpcFailureMessage(cause: RpcCause | string | null | undefined): string {
   if (!cause) return 'RPC failed'
   if (typeof cause === 'string') return cause
   if (typeof cause.message === 'string') return cause.message
@@ -829,9 +1018,9 @@ function extractRpcFailureMessage(cause) {
  */
 export class T3ConnectionManager {
   #storePath: string
-  #clients = new Map() // environmentId -> T3EnvironmentClient
-  #listeners = new Set()
-  #activeEnvId = null
+  #clients = new Map<string, T3EnvironmentClient>() // by environmentId
+  #listeners = new Set<(event: T3Event) => void>()
+  #activeEnvId: string | null = null
 
   constructor({ storePath = join(DEFAULT_STUDIO_DIR, 'environments.json') }: { storePath?: string } = {}) {
     this.#storePath = storePath
@@ -846,24 +1035,24 @@ export class T3ConnectionManager {
     }))
   }
 
-  get(environmentId: string | null) {
+  get(environmentId: string | null | undefined) {
     const id = environmentId || this.#activeEnvId
     if (!id) return [...this.#clients.values()][0] ?? null
     return this.#clients.get(id) ?? null
   }
 
-  setActive(environmentId) {
+  setActive(environmentId: string) {
     if (!this.#clients.has(environmentId)) throw new Error(`Unknown environment: ${environmentId}`)
     this.#activeEnvId = environmentId
     this.#broadcast({ type: 'environments.changed', environments: this.list() })
   }
 
-  onEvent(fn) {
+  onEvent(fn: (event: T3Event) => void) {
     this.#listeners.add(fn)
     return () => this.#listeners.delete(fn)
   }
 
-  #broadcast(ev) {
+  #broadcast(ev: T3Event) {
     for (const fn of this.#listeners) {
       try { fn(ev) } catch { /* isolate */ }
     }
@@ -871,7 +1060,8 @@ export class T3ConnectionManager {
 
   async load() {
     if (!existsSync(this.#storePath)) return
-    let saved
+    // The file `save` writes.
+    let saved: { activeEnvironmentId?: string; environments?: SavedEnvironment[] } | null
     try { saved = JSON.parse(await readFile(this.#storePath, 'utf8')) } catch { return }
     const entries = Array.isArray(saved?.environments) ? saved.environments : []
     for (const entry of entries) {
@@ -882,7 +1072,7 @@ export class T3ConnectionManager {
           dpopKeyPair,
           onCredentialUpdate: () => void this.save(),
         }))
-        if (!this.#activeEnvId || saved.activeEnvironmentId === client.environmentId) {
+        if (!this.#activeEnvId || saved!.activeEnvironmentId === client.environmentId) {
           this.#activeEnvId = client.environmentId
         }
         void client.connect().catch(() => {})
@@ -915,13 +1105,13 @@ export class T3ConnectionManager {
    * Pairs a new T3 Code environment via pairingUrl or host + pairingCode.
    * Prefers DPoP-bound tokens when advertised by the server's descriptor; falls back cleanly to Bearer.
    */
-  async pair({ pairingUrl, host, pairingCode, label, scopes = STUDIO_DEFAULT_SCOPES, useDpop = true }) {
+  async pair({ pairingUrl, host, pairingCode, label, scopes = STUDIO_DEFAULT_SCOPES, useDpop = true }: PairingInput & { label?: string; scopes?: readonly string[]; useDpop?: boolean }) {
     const target = parsePairingInput({ pairingUrl, host, pairingCode })
     const descriptorRes = await fetch(`${target.httpBaseUrl}/.well-known/t3/environment`, {
       signal: AbortSignal.timeout(8000),
     })
     if (!descriptorRes.ok) throw new Error(`Could not read T3 environment descriptor (${descriptorRes.status})`)
-    const descriptor = await descriptorRes.json()
+    const descriptor: EnvironmentDescriptor = await descriptorRes.json()
     const envId = descriptor.environmentId ?? `env:${new URL(target.httpBaseUrl).host}`
     const supportsDpop =
       useDpop &&
@@ -939,7 +1129,7 @@ export class T3ConnectionManager {
       client_device_type: 'desktop',
       client_os: process.platform === 'darwin' ? 'macOS' : process.platform,
     })
-    const headers = { 'content-type': 'application/x-www-form-urlencoded' }
+    const headers: Record<string, string> = { 'content-type': 'application/x-www-form-urlencoded' }
     if (dpopKeyPair) {
       headers.dpop = await createDpopProof(dpopKeyPair, { method: 'POST', url: tokenUrl })
     }
@@ -953,7 +1143,7 @@ export class T3ConnectionManager {
       const body = await tokenRes.text().catch(() => '')
       throw new Error(`T3 token exchange failed (${tokenRes.status}): ${body.slice(0, 200)}`)
     }
-    const tok = await tokenRes.json()
+    const tok: TokenResponse = await tokenRes.json()
     const client = new T3EnvironmentClient({
       environmentId: envId,
       label: label || target.label || descriptor.label || new URL(target.httpBaseUrl).host,
@@ -974,9 +1164,9 @@ export class T3ConnectionManager {
   }
 
   /** Connects directly using an already-minted Bearer token (useful for local CLI / test fixtures). */
-  async connectDirect({ httpBaseUrl, accessToken, label, environmentId, scopes = STUDIO_DEFAULT_SCOPES }) {
+  async connectDirect({ httpBaseUrl, accessToken, label, environmentId, scopes = STUDIO_DEFAULT_SCOPES }: { httpBaseUrl: string; accessToken: string; label?: string; environmentId?: string; scopes?: readonly string[] }) {
     const base = normalizeHttpBase(httpBaseUrl)
-    let descriptor = null
+    let descriptor: EnvironmentDescriptor | null = null
     try {
       const r = await fetch(`${base}/.well-known/t3/environment`, { signal: AbortSignal.timeout(5000) })
       if (r.ok) descriptor = await r.json()
@@ -1000,10 +1190,11 @@ export class T3ConnectionManager {
   }
 
   /** Discovers a running local T3 Code server and auto-pairs via `t3 auth pairing create`. */
-  async autoConnectLocal({ stateDir = DEFAULT_T3_STATE_DIR, t3Bin } = {}) {
+  async autoConnectLocal({ stateDir = DEFAULT_T3_STATE_DIR, t3Bin }: { stateDir?: string; t3Bin?: string } = {}) {
     const local = await discoverLocalT3Server(stateDir)
     if (!local) throw new Error('No running local T3 Code server found in ~/.t3/userdata/server-runtime.json')
-    const existing = this.#clients.get(local.descriptor?.environmentId)
+    // A server that names no environment finds none here.
+    const existing = this.#clients.get(local.descriptor?.environmentId as string)
     if (existing && existing.state === 'connected') return existing.summary()
     const minted = await mintLocalPairingViaCli({ t3Bin })
     return this.pair({
@@ -1015,10 +1206,11 @@ export class T3ConnectionManager {
   }
 
   async remove(environmentId: string | null) {
-    const client = this.#clients.get(environmentId)
+    // A missing id finds no client.
+    const client = this.#clients.get(environmentId as string)
     if (!client) return false
     client.dispose()
-    this.#clients.delete(environmentId)
+    this.#clients.delete(environmentId!)
     if (this.#activeEnvId === environmentId) {
       this.#activeEnvId = this.#clients.keys().next().value ?? null
     }
