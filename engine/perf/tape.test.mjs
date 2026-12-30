@@ -1,6 +1,7 @@
 // node engine/perf/tape.test.mjs — no browser, GPU or city assets.
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -19,12 +20,17 @@ after(() => rm(dir, { recursive: true, force: true }))
 const events = [0, 1, 2].map(id => ({ id, kind: 'impact', scheduledMs: id * 100, travelMs: 12, pos: [id, 0, 0] }))
 
 // Run the exact worker hook in a separate realm so WebAssembly stays untouched
-// in the test runner. The living body consumes the upload and emits real poses.
+// in the test runner.
+async function instrument(bytes) {
+  const worker = { bytes, crypto, performance }
+  const { instance } = await runInNewContext(recorderInitScript() + 'WebAssembly.instantiate(bytes)', worker)
+  return { core: instance.exports, recorder: worker.__vwTape }
+}
+
+// The living body consumes the upload and emits real poses.
 async function capture() {
   const bytes = await readFile(wasm)
-  const worker = { bytes, crypto, performance }
-  const instance = await runInNewContext(recorderInitScript() + 'WebAssembly.instantiate(bytes)', worker)
-  const core = instance.instance.exports
+  const { core, recorder } = await instrument(bytes)
   core.world_set_focus(720, 4070)
   const ptr = core.edits_room(8)
   new Int32Array(core.memory.buffer, ptr, 8).fill(3)
@@ -38,10 +44,10 @@ async function capture() {
   core.bodies_release(720, 500, 4070, 0)
   core.bodies_flush()
   for (let i = 0; i < 10; i++) core.bodies_advance(1 / 60)
-  const { calls, written } = await worker.__vwTape.finish()
+  const { calls, written } = await recorder.finish()
   assert.ok(supportsDisplayCuts(core), 'recorder must preserve the arity checked at mover boot')
   assert.equal(written, 32)
-  return { calls: structuredClone(calls), bytes: Buffer.concat(worker.__vwTape.chunks), coreBuild: await coreBuildOf(bytes), audio: events }
+  return { calls: structuredClone(calls), bytes: Buffer.concat(recorder.chunks), coreBuild: await coreBuildOf(bytes), audio: events }
 }
 const fixture = await capture()
 const stem = await writeTape(join(dir, 'body'), fixture)
@@ -117,7 +123,7 @@ test('first differing output and return identify the exact call and field', asyn
   const advance = tape.calls[4]
   assert.equal(advance.name, 'bodies_advance')
   advance.outputChecks[0].sha256 = '0'.repeat(64)
-  tape.calls[5].expectedReturn = -1
+  tape.calls[5].expectedReturn = 0
   const { wasm: bad } = await runTape(tape, { wasm })
   assert.equal(bad.mismatches, 2)
   const { index, name, field } = bad.firstDivergence
@@ -142,18 +148,28 @@ test('changed memory input and missing exports fail at the first consumer', asyn
 
 function cli(status, ...args) {
   const script = fileURLToPath(new URL('./tape.mjs', import.meta.url))
-  const result = spawnSync(process.execPath, [script, ...args, '--json'], { encoding: 'utf8' })
+  const result = spawnSync(process.execPath, [script, ...args, ...(args.includes('--json') ? [] : ['--json'])], { encoding: 'utf8' })
   assert.equal(result.status, status, result.stderr || result.stdout)
   return JSON.parse(result.stdout)
 }
 
 test('CLI compares fresh instances in AB/BA order and reports single-core timings', () => {
-  const diff = cli(0, 'diff', stem, '--base', wasm, '--cand', wasm, '--reps', '2')
+  const diff = cli(0, 'diff', stem, '--base', wasm, '--cand', wasm)
+  assert.equal(diff.warmup, 1)
   assert.deepEqual(diff.order, ['base', 'cand', 'cand', 'base'])
   assert.equal(diff.paired.deltaMs.length, 2)
   assert.equal(diff.cand.perCall[4].count, 2)
-  assert.equal(cli(0, 'bench', stem, '--compare', wasm, wasm).ok, true)
-  assert.equal(cli(0, 'bench', stem, '--wasm', wasm).wasm.calls.count, fixture.calls.length)
+  const compared = cli(0, '--json', 'bench', stem, '--compare', wasm, wasm)
+  assert.deepEqual(compared.order, diff.order)
+  assert.equal(compared.warmup, 1)
+  const single = cli(0, 'bench', stem, '--wasm', wasm)
+  assert.equal(single.warmup, 1)
+  assert.equal(single.wasm.calls.count, fixture.calls.length)
+  assert.equal(cli(0, 'verify', stem, '--wasm', wasm).warmup, 0)
+  const cold = cli(0, 'bench', stem, '--compare', wasm, wasm, '--warmup', '0', '--reps', '1')
+  assert.equal(cold.warmup, 0)
+  assert.deepEqual(cold.order, ['base', 'cand'])
+  assert.match(cli(1, 'bench', stem, '--wasm', wasm, '--warmup=-1').error, /warmup/)
   assert.equal(cli(1, 'bench', stem, '--wasm', wasm, '--reps', '0').ok, false)
 })
 
@@ -188,4 +204,133 @@ test('CLI rejects a wrong output hash with a precise diagnostic even when return
     index: 4, name: 'bodies_advance', field: 'output[bodies_words].sha256',
     expected: check.sha256, actual: fixture.calls[4].outputChecks[0].sha256,
   })
+})
+
+// Tiny independent cores with one memory, constant i32 exports and identity
+// functions for i64 and f64. No compiler or platform-specific tools required.
+function tinyCore(constants) {
+  const names = Object.keys(constants)
+  const section = (id, bytes) => [id, ...(bytes.length < 128 ? [bytes.length] : [bytes.length % 128 + 128, bytes.length >> 7]), ...bytes]
+  const entry = (name, i) => [name.length, ...Buffer.from(name), 0, i]
+  const identity = [4, 0, 0x20, 0, 0x0b] // local.get 0
+  return Buffer.from([
+    0, 97, 115, 109, 1, 0, 0, 0,
+    ...section(1, [3, 0x60, 0, 1, 0x7f, 0x60, 1, 0x7e, 1, 0x7e, 0x60, 1, 0x7c, 1, 0x7c]),
+    ...section(3, [names.length + 2, ...names.map(() => 0), 1, 2]),
+    ...section(5, [1, 0, 1]),
+    ...section(7, [names.length + 3, 6, ...Buffer.from('memory'), 2, 0, ...[...names, 'echo64', 'echoF'].flatMap(entry)]),
+    ...section(10, [names.length + 2, ...Object.values(constants).flatMap(n => {
+      assert.ok(n >= 0 && n < 64) // single-byte signed LEB128 for i32.const
+      return [4, 0, 0x41, n, 0x0b]
+    }), ...identity, ...identity]),
+  ])
+}
+
+const hash = bytes => createHash('sha256').update(bytes).digest('hex')
+const call = (index, name, expectedReturn) => ({ index, name, expectedReturn, args: [], recordedMs: 0, simTimeMs: 0 })
+
+test('distinct binaries may relocate rooms and outputs while preserving their bytes and nullity', async () => {
+  const base = join(dir, 'base.wasm'), cand = join(dir, 'candidate.wasm')
+  const module = at => tinyCore({ edits_room: at, output_ptr: at, bodies_words: at })
+  const bytes = Buffer.from([1, 2, 3, 4])
+  const calls = [
+    { ...call(0, 'edits_room', 8), uploadRange: [0, bytes.length] },
+    { ...call(1, 'output_ptr', 8), outputChecks: [{ ptrExportOrAddr: 'output_ptr', len: bytes.length, sha256: hash(bytes) }] },
+    call(2, 'bodies_words', 8),
+  ]
+  await writeFile(base, module(8))
+  await writeFile(cand, module(12))
+  const path = await writeTape(join(dir, 'shifted'), { calls, bytes, coreBuild: await coreBuildOf(module(8)) })
+  const tape = await readTape(path)
+  const diff = await runTape(tape, { compare: [base, cand] })
+  assert.equal(diff.ok, true, JSON.stringify(diff.cand.firstDivergence))
+  assert.notEqual(diff.base.build.sha256, diff.cand.build.sha256)
+  assert.ok(diff.paired)
+  assert.equal(cli(0, 'verify', path, '--wasm', cand).ok, true)
+  assert.ok(cli(0, 'bench', path, '--compare', base, cand).paired)
+  await writeFile(cand, tinyCore({ edits_room: 12, output_ptr: 16, bodies_words: 12 }))
+  const corrupt = await runTape(tape, { compare: [base, cand] })
+  assert.equal(corrupt.cand.firstDivergence.field, 'output[output_ptr].sha256')
+  await writeFile(cand, module(0))
+  const bad = await runTape(tape, { compare: [base, cand] })
+  assert.equal(bad.ok, false)
+  assert.equal(bad.paired, null)
+  assert.deepEqual(bad.cand.firstDivergence, { index: 0, name: 'edits_room', field: 'return', expected: 'non-zero ptr', actual: 0 })
+})
+
+test('a null pointer cannot satisfy an all-zero output digest but literal address zero can', async () => {
+  const path = join(dir, 'null.wasm')
+  await writeFile(path, tinyCore({ step: 1, output_ptr: 0 }))
+  const check = { ptrExportOrAddr: 'output_ptr', len: 4, sha256: hash(Buffer.alloc(4)) }
+  const tape = { calls: [{ ...call(0, 'step', 1), outputChecks: [check] }] }
+  const bad = await runTape(tape, { wasm: path })
+  assert.equal(bad.ok, false)
+  assert.equal(bad.wasm.firstDivergence.field, 'output[output_ptr].sha256')
+  assert.match(bad.wasm.firstDivergence.actual, /invalid output pointer/)
+  check.ptrExportOrAddr = 0
+  assert.equal((await runTape(tape, { wasm: path })).ok, true)
+})
+
+test('recorder preserves i64 and special float arguments and returns through JSON and Wasm', async () => {
+  const bytes = tinyCore({ bodies_advance: 0 })
+  const { core, recorder } = await instrument(bytes)
+  core.echo64(-9223372036854775808n)
+  for (const value of [-0, NaN, Infinity, -Infinity]) core.echoF(value)
+  const { calls } = await recorder.finish()
+  const path = join(dir, 'scalars.wasm')
+  await writeFile(path, bytes)
+  const tape = await readTape(await writeTape(join(dir, 'scalars'), { calls, bytes: Buffer.alloc(0), coreBuild: await coreBuildOf(bytes) }))
+  const expected = ['-9223372036854775808n', '-0', 'NaN', 'Infinity', '-Infinity']
+  assert.deepEqual(tape.calls.map(c => c.expectedReturn), expected)
+  assert.deepEqual(tape.calls.map(c => c.args[0]), expected)
+  assert.ok((await runTape(tape, { wasm: path })).ok)
+  tape.calls[1].expectedReturn = 0
+  assert.equal((await runTape(tape, { wasm: path })).wasm.firstDivergence.actual, '-0')
+})
+
+test('recorder hashes furniture, rotorcraft telemetry and wrecker anchors at mover widths', async () => {
+  const bytes = tinyCore({
+    bodies_advance: 0, bay_furniture: 2, bay_furniture_told: 8, rotorcraft_telemetry: 16,
+    wrecker_rope_anchors_world: 1, wrecker_rope_anchors_ptr: 32,
+  })
+  const { core, recorder } = await instrument(bytes)
+  const memory = new Uint8Array(core.memory.buffer, 0, 72)
+  memory.set(Array.from(memory.keys()))
+  core.bay_furniture()
+  core.bay_furniture_told()
+  core.rotorcraft_telemetry()
+  core.wrecker_rope_anchors_world()
+  core.wrecker_rope_anchors_ptr()
+  const { calls } = await recorder.finish()
+  assert.deepEqual(structuredClone(calls).flatMap(c => c.outputChecks ?? []), [
+    { ptrExportOrAddr: 'bay_furniture_told', len: 64, sha256: hash(memory.subarray(8, 72)) },
+    { ptrExportOrAddr: 'rotorcraft_telemetry', len: 20, sha256: hash(memory.subarray(16, 36)) },
+    { ptrExportOrAddr: 'wrecker_rope_anchors_ptr', len: 24, sha256: hash(memory.subarray(32, 56)) },
+  ])
+})
+
+test('malformed call, output and audio entries fail validation with context', async () => {
+  const path = join(dir, 'invalid')
+  await assert.rejects(writeTape(path, { ...fixture, calls: [call(0, 'edits_room', null)] }), /invalid pointer return at call #0/)
+  for (const invalid of [null, 1, 'str', []]) {
+    await assert.rejects(writeTape(path, { ...fixture, calls: [invalid] }), /invalid call #0/)
+    const calls = [{ ...fixture.calls[0], outputChecks: [invalid] }]
+    await assert.rejects(writeTape(path, { ...fixture, calls }), /invalid output check at call #0/)
+    assert.throws(() => compareAudio(events, [invalid]), /invalid audio event/)
+  }
+  for (const invalid of [{ id: '' }, { id: ' ' }, { scheduledMs: NaN }, { travelMs: -1 }]) {
+    assert.throws(() => compareAudio(events, [{ ...events[0], ...invalid }]), /invalid audio event/)
+  }
+  const changed = compareAudio([events[0]], [{ ...events[0], kind: 'other' }])
+  assert.equal(changed.ok, false)
+  assert.deepEqual(changed.dropped, [0])
+  assert.deepEqual(changed.added, [0])
+})
+
+test('CLI rejects empty numeric options and audio paths before applying defaults', () => {
+  for (const key of ['warmup', 'reps', 'max-audio-shift-ms', 'max-audio-p99-ms', 'audio-base', 'audio-cand']) {
+    const result = cli(1, 'verify', stem, '--wasm', wasm, '--' + key, key === 'audio-base' ? '' : '  ')
+    assert.equal(result.error, 'empty value for --' + key)
+  }
+  assert.match(cli(1, 'record', '--out', stem, '--seconds=').error, /empty value for --seconds/)
 })

@@ -7,10 +7,10 @@ import { readTape, recorderInitScript, runTape, writeTape } from './tape-lib.mjs
 
 const usage = `node engine/perf/tape.mjs <command> [--json]
   record --out <stem> [--route clay|columbus] [--demolition drive] [--seconds 30] [--dist <dir>] [--audio-base a.json]
-  bench <tape> --wasm <core.wasm> [--reps N]
-  bench <tape> --compare <base.wasm> <cand.wasm> [--reps N]
-  diff <tape> --base <base.wasm> --cand <cand.wasm> [--reps N]
-  verify <tape> --wasm <core.wasm>
+  bench <tape> --wasm <core.wasm> [--reps 1] [--warmup 1]
+  bench <tape> --compare <base.wasm> <cand.wasm> [--reps 2] [--warmup 1]
+  diff <tape> --base <base.wasm> --cand <cand.wasm> [--reps 2] [--warmup 1]
+  verify <tape> --wasm <core.wasm> [--reps 1] [--warmup 0]
   verify/diff also accept [--audio-base a.json] --audio-cand b.json
     [--max-audio-shift-ms 10] [--max-audio-p99-ms 10]
 Audio files are arrays of {id,kind,scheduledMs,travelMs,pos:[x,y,z]} on one simulation clock.
@@ -82,7 +82,7 @@ async function record(opts) {
     }
     const worker = page.workers().find(w => mover.test(w.url()))
     if (!worker || !await worker.evaluate(() => Boolean(globalThis.__vwTape))) throw Error('missing instrumented mover worker')
-    if (!await page.evaluate(() => engine.carSummon.models.length)) throw Error('no drivable cars in this build, pass --dist <current SF build>')
+    if (!await page.evaluate(() => engine.carSummon?.models?.length)) throw Error('no drivable cars in this build, pass --dist <current SF build>')
     const { car } = await setupRoute(page, route, weather)
     if (opts.demolition) await page.evaluate(startDemolition, null)
     const drive = await driveRoute(page, route, { seconds })
@@ -96,8 +96,7 @@ async function record(opts) {
     return { ok: true, stem, coreBuild, scene, calls: tape.calls.length, bytes: tape.bytes.length }
   } finally {
     try { await browser?.close() } finally {
-      giveBack()
-      await site?.stop()
+      try { giveBack() } finally { await site?.stop() }
     }
   }
 }
@@ -124,15 +123,18 @@ async function main() {
   const audio = ['audio-base', 'audio-cand', 'max-audio-shift-ms', 'max-audio-p99-ms']
   const strings = {
     record: ['out', 'route', 'demolition', 'seconds', 'dist', 'audio-base'],
-    bench: ['wasm', 'compare', 'reps'],
-    verify: ['wasm', 'reps', ...audio],
-    diff: ['base', 'cand', 'compare', 'reps', ...audio],
-  }[args[0]] ?? []
+    bench: ['wasm', 'compare', 'reps', 'warmup'],
+    verify: ['wasm', 'reps', 'warmup', ...audio],
+    diff: ['base', 'cand', 'compare', 'reps', 'warmup', ...audio],
+  }[args.find(arg => !arg.startsWith('-'))] ?? []
   const { values: opts, positionals } = parseArgs({ args, allowPositionals: true, options: {
     ...Object.fromEntries(strings.map(key => [key, { type: 'string' }])),
     json: { type: 'boolean' }, help: { type: 'boolean' },
   } })
   if (opts.help) return console.log(usage)
+  for (const key of strings) {
+    if (key in opts && !opts[key].trim()) throw Error('empty value for --' + key)
+  }
   const [command, path, second] = positionals
   if (command === 'record' && positionals.length === 1) {
     const result = await record(opts)
@@ -146,7 +148,9 @@ async function main() {
   if (audio.some(key => key in opts) && audioCand === undefined) throw Error('missing --audio-cand')
   if (audioCand !== undefined && !opts['audio-base'] && !tape.audio) throw Error('no recorded audio, supply --audio-base')
   const result = await runTape(tape, {
-    wasm: opts.wasm, compare, reps: Number(opts.reps ?? 1), audioCand, audioBase: await audioFile(opts['audio-base']),
+    wasm: opts.wasm, compare, reps: opts.reps === undefined ? undefined : Number(opts.reps),
+    warmup: Number(opts.warmup ?? (command === 'verify' ? 0 : 1)),
+    audioCand, audioBase: await audioFile(opts['audio-base']),
     bounds: { maxShiftMs: Number(opts['max-audio-shift-ms'] ?? 10), maxP99Ms: Number(opts['max-audio-p99-ms'] ?? 10) },
   })
   if (opts.json) console.log(JSON.stringify(result))
