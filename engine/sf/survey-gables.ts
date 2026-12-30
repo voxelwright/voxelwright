@@ -1,4 +1,4 @@
-// @ts-nocheck
+/// <reference lib="es2024.collection" />
 // Offline survey only (#2580). Pass the complete selection (including every wing)
 // and its release. Results parallel the records, with absolute, unrounded game Y
 // in 10 cm cells. A null leaves the roof undecided. No rules or homes are installed.
@@ -8,8 +8,25 @@
 import { createHash } from 'node:crypto'
 import { readFileSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { give, openCore, ORN_SECONDARY_WING } from './houses.ts'
-import { buildingKey } from './place-rules.ts'
+import { give, openCore, ORN_SECONDARY_WING, type HouseRecord, type OfflineCore } from './houses.ts'
+import { buildingKey, type ReleaseFile, type ReleaseLevel, type ReleasePointer } from './place-rules.ts'
+
+/** What the survey reads of a home's record. */
+export type SurveyedHome = Pick<HouseRecord, 'id' | 'replaces' | 'corner' | 'toward' | 'depth' | 'ornament'>
+/** A measured gable's two heights: cells over the datum, not rounded. */
+export interface GableRoof { eave: number; ridge: number }
+/** A loaded BAY1 tile: its corner (`x`, `z`), and its roof heights, `tw` samples of 50 cm each way from (`tx`, `tz`), at byte `top`. */
+interface SurveyTile {
+  bytes: Buffer
+  x: number
+  z: number
+  /** The building with these bounds, null where two have them. */
+  index: Map<string, number | null>
+  tw: number
+  tx: number
+  tz: number
+  top: number
+}
 
 function checked(file: string, digest: string) {
   const bytes = readFileSync(file)
@@ -20,7 +37,7 @@ function checked(file: string, digest: string) {
 // A robust fit can bridge a flattened end or a gap. Require the raw 50 cm
 // samples to agree with both slopes down the front and back of the plan.
 // These checks can veto a fit. Only roofs.rs supplies the two heights.
-function supported(tile: { bytes: NonSharedBuffer; x: number; z: number; index: Map<string, number | null>; tw: number; tx: number; tz: number; top: number }, home, c: number, s: number, width: number, ridge: number, slope: number) {
+function supported(tile: SurveyTile, home: SurveyedHome, c: number, s: number, width: number, ridge: number, slope: number) {
   const [x, z] = home.corner, [x0, z0, x1, z1] = home.replaces
   const { bytes, tx, tz, tw, top } = tile
   if (x0 < tx || z0 < tz || x1 > tx + 5 * tw || z1 > tz + 5 * tw) return false
@@ -28,8 +45,8 @@ function supported(tile: { bytes: NonSharedBuffer; x: number; z: number; index: 
   if ((Math.ceil((x1 - x0) / 5) + 1) * (Math.ceil((z1 - z0) / 5) + 1) > 40000) return false
   // u runs across the facade, v from the street to the back, each in [0,1].
   // Use the same 5.5-cell residual tolerance as the Rust fitter.
-  const front: boolean[] = [], middle: boolean[] = [], ends = [[], []]
-  const bands = Array.from({ length: 10 }, () => ({ heights: [], inliers: 0 }))
+  const front: boolean[] = [], middle: boolean[] = [], ends: number[][] = [[], []]
+  const bands = Array.from({ length: 10 }, () => ({ heights: [] as number[], inliers: 0 }))
   for (let j = Math.floor((z0 - tz) / 5); j < (z1 - tz) / 5; j++) {
     for (let i = Math.floor((x0 - tx) / 5); i < (x1 - tx) / 5; i++) {
       const dx = tx + 5 * (i + .5) - x, dz = tz + 5 * (j + .5) - z
@@ -81,7 +98,7 @@ function supported(tile: { bytes: NonSharedBuffer; x: number; z: number; index: 
   return true
 }
 
-function section(core: WebAssembly.Exports, tile: { bytes: NonSharedBuffer; x: number; z: number; index: Map<string, number | null>; tw: number; tx: number; tz: number; top: number }, bi: number, home) {
+function section(core: OfflineCore, tile: SurveyTile, bi: number, home: SurveyedHome): GableRoof | null {
   const [eave, ridge, cx, cz, nx, nz, slope, offset, depth] =
     Array.from({ length: 9 }, (_, k) => core.bay_roof_section(0, bi, k + 4))
   if (![eave, ridge, cx, cz, nx, nz, slope, offset, depth].every(Number.isFinite) || ridge <= eave || slope <= 0) return null
@@ -101,7 +118,7 @@ function section(core: WebAssembly.Exports, tile: { bytes: NonSharedBuffer; x: n
   return supported(tile, home, c, s, width, ridge, slope) ? { eave, ridge } : null
 }
 
-function load(core: WebAssembly.Exports, file: string, meta: { bytes: number; sha256: string }, id: string, size: number) {
+function load(core: OfflineCore, file: string, meta: ReleaseFile, id: string, size: number): SurveyTile {
   // Match the core's BAY1 cap before allocating the staging buffer.
   if (meta.bytes < 64 || meta.bytes > (256 << 20) || statSync(file).size !== meta.bytes) {
     throw new Error('wrong survey size or digest')
@@ -126,33 +143,37 @@ function load(core: WebAssembly.Exports, file: string, meta: { bytes: number; sh
   return { bytes, x, z, index, tw: h(9), tx: h(10), tz: h(11), top: 64 + 2 * h(5) ** 2 }
 }
 
-export function surveyGables({ dist, release, homes, wasm = new URL('../page/core.wasm', import.meta.url) }) {
-  const pin = JSON.parse(readFileSync(join(dist, 'sf/current.json')))
+export interface GableSurvey { /** A built city. */ dist: string; /** The one it has to hold. */ release: string; homes: readonly SurveyedHome[]; wasm?: string | URL }
+
+/** A roof for each home, in their order. */
+export function surveyGables({ dist, release, homes, wasm = new URL('../page/core.wasm', import.meta.url) }: GableSurvey): (GableRoof | null)[] {
+  // (JSON.parse reads the bytes as text by itself, here and below.)
+  const pin: ReleasePointer = JSON.parse(readFileSync(join(dist, 'sf/current.json')) as Buffer & string)
   if (!release || pin.release !== release) throw new Error('survey release mismatch')
   const manifest = join(dist, 'sf', pin.manifest)
-  const levels = JSON.parse(checked(manifest, release)).levels.filter((l: { level: number }) => l.level === 0)
+  const levels: ReleaseLevel[] = JSON.parse(checked(manifest, release) as Buffer & string).levels.filter((l: ReleaseLevel) => l.level === 0)
   const { size, tiles } = levels[0] ?? {}
   if (levels.length !== 1 || !tiles || !Number.isInteger(size) || size <= 0) throw new Error('invalid survey level')
-  const result = homes.map(() => null)
-  const owners = new Map()
-  const lots = Map.groupBy(homes.keys(), (i: string | number) => homes[i].replaces.join())
+  const result: (GableRoof | null)[] = homes.map(() => null)
+  const owners = new Map<string, number[]>()
+  const lots = Map.groupBy(homes.keys(), (i) => homes[i].replaces.join())
   for (const indices of lots.values()) {
     if (indices.length !== 1) continue
     const [i] = indices, h = homes[i]
     const [x0, z0, x1, z1] = h.replaces
     // Census keys saturate at both corner limits and the 11-bit size limit.
     const limit = 1 << 20
-    if ((h.ornament & ORN_SECONDARY_WING) || h.replaces.length !== 4 || !h.replaces.every(Number.isInteger) ||
+    if ((h.ornament! & ORN_SECONDARY_WING) || h.replaces.length !== 4 || !h.replaces.every(Number.isInteger) ||
       x0 <= -limit || z0 <= -limit || x0 >= limit - 1 || z0 >= limit - 1 ||
       x1 <= x0 || z1 <= z0 || x1 - x0 >= 2047 || z1 - z0 >= 2047 ||
       buildingKey(h.replaces).toString(16).padStart(16, '0') !== h.id) continue
     const id = [Math.floor((x0 + x1) / (2 * size)), Math.floor((z0 + z1) / (2 * size))].join('_')
     if (!tiles[id]) continue
     if (!owners.has(id)) owners.set(id, [])
-    owners.get(id).push(i)
+    owners.get(id)!.push(i)
   }
   if (!owners.size) return result
-  const core = openCore(wasm)
+  const core = openCore(wasm) as OfflineCore // the next line refuses another
   if (!core.bay_roof_section) throw new Error('survey requires a core built with offline-tools')
   core.bay_roofs(1)
   for (const [id, indices] of owners) {

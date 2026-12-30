@@ -1,4 +1,3 @@
-// @ts-nocheck
 // #1826. Exercise the pinned survey through both the direct reader and the page's tile cook.
 // Run after building the release core and a private SF build, passing --dist <build>.
 import assert from 'node:assert/strict'
@@ -9,27 +8,31 @@ import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { ground } from '../ground.mjs'
 import { withHouses } from '../page/building-inputs.ts'
-import { placeRulesBin, rulesFile } from './place-rules.ts'
+import type { CoreFullExports } from '../page/core-abi.d.ts'
+import { placeRulesBin, rulesFile, type ReleaseManifest, type ReleasePointer } from './place-rules.ts'
+import type { StreetGraph } from './road-surface.ts'
+import type { CoreFile } from './shapes.ts'
 
 const { values: { dist } } = parseArgs({ options: { dist: { type: 'string' } } })
 assert.ok(dist, 'supply --dist <current SF build>')
-const pin = JSON.parse(readFileSync(new URL('./pilot/current.json', import.meta.url)))
-const pointer = JSON.parse(readFileSync(join(dist, 'sf/current.json')))
+// (JSON.parse reads the bytes as text by itself, here and below.)
+const pin: ReleasePointer = JSON.parse(readFileSync(new URL('./pilot/current.json', import.meta.url)) as Buffer & string)
+const pointer: ReleasePointer = JSON.parse(readFileSync(join(dist, 'sf/current.json')) as Buffer & string)
 const { release, rulesSha256 } = pointer
 assert.equal(release, pin.release, 'use a fresh build of the pinned release')
 const core = await WebAssembly.compile(readFileSync(new URL('../page/core.wasm', import.meta.url)))
 const root = join(dist, 'sf/releases', release)
-const graph = JSON.parse(readFileSync(join(root, 'graph/552.7_4179.5.json')))
+const graph: StreetGraph = JSON.parse(readFileSync(join(root, 'graph/552.7_4179.5.json')) as Buffer & string)
 const tiles = ['211_278', '214_279', '212_277', '213_277', '212_278', '213_278']
 const rules = readFileSync(join(dist, 'bay', rulesFile(pointer)))
 assert.equal(createHash('sha256').update(rules).digest('hex'), rulesSha256)
-assert.ok(readFileSync(join(dist, 'sf/index.html'), 'utf8').includes(rulesSha256), 'shell pins the pack')
+assert.ok(readFileSync(join(dist, 'sf/index.html'), 'utf8').includes(rulesSha256!), 'shell pins the pack')
 const legacy = readFileSync(join(dist, 'bay/rules.bin'))
 assert.deepEqual(legacy, Buffer.from(placeRulesBin()), 'a previously cached shell can read the original rules')
-const inventory = JSON.parse(readFileSync(join(root, 'manifest.json'))), listed = inventory.levels[0].tiles
+const inventory: ReleaseManifest = JSON.parse(readFileSync(join(root, 'manifest.json')) as Buffer & string), listed = inventory.levels[0].tiles
 // A server holds the release's generated buildings behind the place's rules (#2844).
 const houses = inventory.houses && readFileSync(join(root, inventory.houses.path))
-const held = (rules: NonSharedBuffer) => (houses ? Buffer.from(withHouses(rules, houses).buffer) : rules)
+const held = (rules: Buffer) => (houses ? Buffer.from(withHouses(rules, houses).buffer) : rules)
 // A staged release names no rules: the server makes them, and they are the build's.
 const staged = mkdtempSync(join(tmpdir(), 'mission-bay-staged-'))
 try {
@@ -45,9 +48,9 @@ const originalFetch = globalThis.fetch
 try {
   const url = 'https://city.example.invalid/sf/current.json'
   // The host serves the build, but for what is set here (`null`: it lacks that file).
-  const assets = new Map([['/sf/current.json', JSON.stringify(pin)], ['/bay/rules.bin', legacy]])
+  const assets = new Map<string, string | NonSharedBuffer | null>([['/sf/current.json', JSON.stringify(pin)], ['/bay/rules.bin', legacy]])
   globalThis.fetch = async input => {
-    const at = new URL(input).pathname, file = join(dist, at)
+    const at = new URL(input as string | URL /* ground.mjs asks by address, never with a Request */).pathname, file = join(dist, at)
     const bytes = assets.has(at) ? assets.get(at) : existsSync(file) ? readFileSync(file) : null
     return bytes ? new Response(bytes) : new Response(null, { status: 404 })
   }
@@ -71,17 +74,21 @@ for (const key of ['212_277', '213_277']) {
 }
 assert.deepEqual(placeRulesBin({ '213_278': {} }), placeRulesBin({}), 'missing survey for the small outlines')
 const ROAD = 0, PAVEMENT = 1, GRASS = 2, YARD = 6
-const errors = []
+/** What the core says of a column (`bay_street_probe`), or of the asphalt across a way, where it is not as surveyed. */
+interface Fault { cooked: boolean; x: number; z: number; label?: string; drawn?: number; ground?: number; tag?: number; high?: number; trunk?: number; way?: string; span?: number }
+/** Whether a column is right: its surface, its tag, how far it rises over the ground, and a tree's trunk where it has one. */
+type ColumnTest = (surface: number, tag: number, rise: number, trunk: number) => unknown
+const errors: Fault[] = []
 let probes = 0
 for (const cooked of [false, true]) {
-  const api = (await WebAssembly.instantiate(core)).exports as unknown as import('../page/core-abi.d.ts').CoreExports /* what core.wasm exports, from the generated core-abi.d.ts */
-  const give = (bytes: NonSharedBuffer | Uint8Array<ArrayBuffer> | undefined) => {
+  const api = (await WebAssembly.instantiate(core)).exports as unknown as CoreFullExports /* what core.wasm exports when it is built with every feature, as `npm run core` does */
+  const give = (bytes: Uint8Array) => {
     const ptr = api.bay_room(bytes.length)
     new Uint8Array(api.memory.buffer, ptr, bytes.length).set(bytes)
   }
   api.bay_begin()
   api.bay_roofs(1)
-  for (const [file, load] of [['kerbs', api.bay_kerbs], ['bridges', api.bay_bridges]]) {
+  for (const [file, load] of [['kerbs', api.bay_kerbs], ['bridges', api.bay_bridges]] satisfies CoreFile[]) {
     give(readFileSync(join(dist, 'bay', file + '.bin')))
     assert.ok(load() >= 0, file)
   }
@@ -100,14 +107,14 @@ for (const cooked of [false, true]) {
   assert.ok(api.world_rules_load() >= 0)
   let count = 0
   function load(key: string) {
-    give(packs.get(key))
+    give(packs.get(key)!)
     assert.equal(api.bay_load(), ++count, key)
   }
   function probe(x: number, z: number) {
     const ptr = api.bay_street_probe(x, z)
     return new Int32Array(api.memory.buffer, ptr, 8)
   }
-  function check(x: number, z: number, label: string, test) {
+  function check(x: number, z: number, label: string, test: ColumnTest) {
     probes++
     const [, drawn, ground, tag, high, trunk] = probe(x, z)
     if (drawn < 0 || !test(drawn & 7, tag, high - ground, trunk)) {
@@ -116,7 +123,7 @@ for (const cooked of [false, true]) {
   }
   function open(x: number, z: number) {
     const solid = api.world_kind(x, api.ground_at(x, z) + 25, z)
-    check(x, z, 'cleared footprint', (_, tag: number, rise: number) => tag === 0 && rise === 0 && solid === 0)
+    check(x, z, 'cleared footprint', (_, tag, rise) => tag === 0 && rise === 0 && solid === 0)
   }
   // Check the whole rotated outline at the half-metre survey centres.
   const ring = [[532330, 694288], [532754, 693860], [533029, 694127], [532605, 694556]]
@@ -137,8 +144,8 @@ for (const cooked of [false, true]) {
   }
   function side(west: boolean) {
     for (const x of west ? [532450, 532499] : [532500, 532700]) open(x, 694200)
-    check(west ? 532490 : 532510, 692512, 'low roof across seam', (_, tag: number, rise: number) => tag === 1 && rise === 76)
-    check(west ? 532499 : 532500, 696760, 'high roof across seam', (_, tag: number, rise: number) => tag === 1 && rise === (west ? 274 : 273))
+    check(west ? 532490 : 532510, 692512, 'low roof across seam', (_, tag, rise) => tag === 1 && rise === 76)
+    check(west ? 532499 : 532500, 696760, 'high roof across seam', (_, tag, rise) => tag === 1 && rise === (west ? 274 : 273))
   }
   // Hold each side alone and together. Reuse the same cooked bytes on reload.
   for (const [first, second] of [[212, 213], [213, 212]]) {
@@ -164,26 +171,26 @@ for (const cooked of [false, true]) {
     [533584, 696698], [533745, 696662], [533976, 696707], [534146, 696800],
     [534019, 696666], [534033, 696665], [533933, 696798], [533952, 696814], [533967, 696822],
   ]) open(x, z)
-  check(533977, 696862, 'tree beside the small outline', (_, tag: number, rise: number, trunk) => tag === 4 && trunk && rise === 99)
+  check(533977, 696862, 'tree beside the small outline', (_, tag, rise, trunk) => tag === 4 && trunk && rise === 99)
   // The low building behind the Channel pair and the larger one beyond it
   // have continuous roof returns at 4.2 and 8 m respectively.
   for (const [x, z, height] of [[527700, 696274, 42], [527866, 695994, 80]]) {
-    check(x, z, 'measured roof', (_, tag: number, rise: number) => tag === 1 && Math.abs(rise - height) <= 5)
+    check(x, z, 'measured roof', (_, tag, rise) => tag === 1 && Math.abs(rise - height) <= 5)
   }
   for (const [x, z] of [[527709, 696382], [533605, 694602], [532617, 695449], [536397, 698936], [536774, 699906]]) {
-    check(x, z, 'open parcel or walk', (surface: number, tag: number) => (surface === YARD || surface === PAVEMENT) && tag === 0)
+    check(x, z, 'open parcel or walk', (surface, tag) => (surface === YARD || surface === PAVEMENT) && tag === 0)
   }
   // Two mapped parking aisles and Nelson Rising Lane.
   for (const [x, z] of [[533700, 695035], [533001, 696190], [533001, 695917]]) {
-    check(x, z, 'asphalt', (surface: number, tag: number) => surface === ROAD && tag === 0)
+    check(x, z, 'asphalt', (surface, tag) => surface === ROAD && tag === 0)
   }
-  check(536582, 699667, 'tree beyond the loop', (surface: number, _, __, trunk) => surface === GRASS && trunk)
+  check(536582, 699667, 'tree beyond the loop', (surface, _, __, trunk) => surface === GRASS && trunk)
   // Follow 4th and 16th through the junction and around the service loop.
   // The mapped axis may be off-centre. Require a continuous 3 m of asphalt
   // across it every half metre, stopping where the drivable way ends.
   const road = (x: number, z: number) => (probe(x, z)[1] & 7) === ROAD
   for (const way of ['620728097', '396960685', '352690314']) {
-    const edges = graph.roads.filter((r: { id: string }) => r.id.startsWith(way + '/'))
+    const edges = graph.roads.filter((r) => r.id.startsWith(way + '/'))
     assert.ok(edges.length, 'missing street ' + way)
     for (const { line: [[x0, z0], [x1, z1]] } of edges) {
       const dx = x1 - x0, dz = z1 - z0

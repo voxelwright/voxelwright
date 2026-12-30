@@ -1,4 +1,3 @@
-// @ts-nocheck
 // A paper street's steps rise straight across it, not in a stagger of short treads (#425).
 //
 //   node sf/check-steps.ts [--dist dist-sf] [--box x0,z0,x1,z1] [--limit 0.02]
@@ -11,6 +10,9 @@
 // Release b029a3e5 has 279 of 1416 such pairs (19.7%); release 2c29463d has 2 of 1223. Exit 1 on failure.
 import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import type { CoreExports } from '../page/core-abi.d.ts'
+import type { ReleaseManifest, ReleasePointer } from './place-rules.ts'
+import type { ClassGrid, CoreFile } from './shapes.ts'
 
 const here = new URL('..', import.meta.url).pathname
 const arg = (name: string, fallback: string) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
@@ -19,24 +21,24 @@ const [x0, z0, x1, z1] = (arg('box', '511780,660740,512530,660900')).split(',').
 const LIMIT = Number(arg('limit', '0.02'))
 const STEPS = 64, PAVEMENT = 1, RISER = 2 * 4 // one riser, 20 cm (surface4_at is in quarter cells)
 
-const pointer = JSON.parse(readFileSync(join(dist, 'sf', 'current.json'), 'utf8'))
+const pointer: ReleasePointer = JSON.parse(readFileSync(join(dist, 'sf', 'current.json'), 'utf8'))
 const release = join(dist, 'sf', 'releases', pointer.release)
-const manifest = JSON.parse(readFileSync(join(release, 'manifest.json'), 'utf8'))
-const level0 = manifest.levels.find((l: { level: number }) => l.level === 0)
+const manifest: ReleaseManifest = JSON.parse(readFileSync(join(release, 'manifest.json'), 'utf8'))
+const level0 = manifest.levels.find((l) => l.level === 0)!
 const size = level0.size
 
-const api = (await WebAssembly.instantiate(await WebAssembly.compile(readFileSync(join(here, 'page', 'core.wasm'))))).exports as unknown as import('../page/core-abi.d.ts').CoreExports /* what core.wasm exports, from the generated core-abi.d.ts */
+const api = (await WebAssembly.instantiate(await WebAssembly.compile(readFileSync(join(here, 'page', 'core.wasm'))))).exports as unknown as CoreExports /* what core.wasm exports, from the generated core-abi.d.ts */
 if (!api.surface4_at) throw Error('page/core.wasm has no surface4_at: npm run core')
-const give = (bytes: NonSharedBuffer, call: string | (() => number), what: string | (() => number)) => {
+const give = (bytes: Uint8Array, call: () => number, what: string) => {
   const at = api.bay_room(bytes.length)
   new Uint8Array(api.memory.buffer, at, bytes.length).set(bytes)
   if (call() < 0) throw Error(`${what} this core does not read`)
 }
 api.bay_begin()
 const bay = join(dist, 'bay')
-for (const [file, call] of [['marks-squares.bin', api.bay_marks], ['kerbs.bin', api.bay_kerbs], ['bridges.bin', api.bay_bridges]])
+for (const [file, call] of [['marks-squares.bin', api.bay_marks], ['kerbs.bin', api.bay_kerbs], ['bridges.bin', api.bay_bridges]] satisfies CoreFile[])
   if (existsSync(join(bay, file))) give(readFileSync(join(bay, file)), call, file)
-const tiles = new Map<string, { tw: number; tx0: number; tz0: number; tstep: number; cls: Uint8Array<ArrayBuffer> }>()
+const tiles = new Map<string, ClassGrid>()
 for (let i = Math.floor(x0 / size); i * size < x1; i++)
   for (let j = Math.floor(z0 / size); j * size < z1; j++) {
     const key = `${i}_${j}`
@@ -55,7 +57,7 @@ const cls = (x: number, z: number) => {
 const step = (x: number, z: number) => { const c = cls(x, z); return (c & 7) === PAVEMENT && (c & STEPS) !== 0 }
 
 let pairs = 0, staggered = 0
-const where = new Map()
+const where = new Map<string, number>()
 for (let z = z0 + 2; z + 5 < z1; z += 5)
   for (let x = x0 + 2; x < x1; x += 5) {
     if (!step(x, z) || !step(x, z + 5)) continue

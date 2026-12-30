@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Highway grade-separation, cross-lane sidewalk, and embankment surface check (#1824).
 //
 //   node engine/sf/check-highway-grades.ts --tiles <tilesDir> --graphs <graphDir> --kerbs <kerbs.bin> --bridges <bridges.bin> [--core engine/page/core.wasm] [--box x0,z0,x1,z1] [--json out.json]
@@ -13,6 +12,10 @@
 import { parseArgs } from 'node:util'
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import type { CoreFullExports } from '../page/core-abi.d.ts'
+import type { ReleasePointer } from './place-rules.ts'
+import type { Line, Point } from './road-surface.ts'
+import type { ClassGrid, LoadedTile } from './shapes.ts'
 
 const here = new URL('..', import.meta.url).pathname
 const { values: options } = parseArgs({
@@ -28,13 +31,18 @@ const { values: options } = parseArgs({
     'require-footbridge': { type: 'boolean' },
   },
 })
-const arg = (name: string, fallback = null) => options[name] ?? fallback
+const arg = <T extends string | null = null>(name: Exclude<keyof typeof options, 'require-footbridge'>, fallback = null as T): string | T => options[name] ?? fallback
 
 const ASPHALT = 6
 const CONCRETE = 7
 const TILE_SIZE = 2500
-const MOTORWAY_HW = new Set(['motorway', 'motorway_link'])
-const isGroundWay = (r) =>
+/** A way of a street graph with how it lies, in OSM's words. Reading a graph below refuses one that leaves any of these out. */
+interface LevelledWay { id: string; bridge: string; tunnel: string; layer: string; /** Of a road. */ highway?: string; line?: Point[] }
+interface LevelledRoad extends LevelledWay { nodes?: [from: number, to: number]; lanes?: number; name?: string }
+/** One square's graph from a transport survey (bay/street_graph.py `check_transport`). */
+interface TransportGraph { transportVersion?: number; roads: LevelledRoad[]; closed: LevelledRoad[]; pavements: (LevelledWay & { kind: string })[]; crossings: LevelledWay[] }
+const MOTORWAY_HW = new Set<string | undefined>(['motorway', 'motorway_link'])
+const isGroundWay = (r: LevelledWay) =>
   r.bridge === 'no' && r.tunnel === 'no' &&
   !(Number(r.layer) > 0 && MOTORWAY_HW.has(r.highway))
 
@@ -51,7 +59,7 @@ if ([tilesDir, graphDir, kerbsPath, bridgesPath].some(v => v !== null)) {
   label = resolve(tilesDir)
 } else {
   const dist = resolve(arg('dist', join(here, 'dist-sf')))
-  const pointer = JSON.parse(readFileSync(join(dist, 'sf', 'current.json'), 'utf8'))
+  const pointer: ReleasePointer = JSON.parse(readFileSync(join(dist, 'sf', 'current.json'), 'utf8'))
   const release = join(dist, 'sf', 'releases', pointer.release)
   tilesDir = join(release, 'tiles')
   graphDir = join(release, 'graph')
@@ -63,7 +71,7 @@ if ([tilesDir, graphDir, kerbsPath, bridgesPath].some(v => v !== null)) {
 const corridor = [523000, 701500, 526500, 711000]
 const box = arg('box')?.split(',').map(Number) ?? corridor
 if (box.length !== 4 || !box.every(Number.isSafeInteger) || box[0] > corridor[0] || box[1] > corridor[1] ||
-    box[2] < corridor[2] || box[3] < corridor[3] || arg('box')?.split(',').some((v: string) => !v.trim()))
+    box[2] < corridor[2] || box[3] < corridor[3] || arg('box')?.split(',').some((v) => !v.trim()))
   throw Error('--box must cover the full Hwy 101 corridor (523000,701500,526500,711000)')
 const inBox = (x: number, z: number) => x >= box[0] && z >= box[1] && x < box[2] && z < box[3]
 
@@ -90,13 +98,15 @@ for (const square of ['551.7_4178.5', '551.7_4179.5']) {
   if (!graphFiles.includes(square + '.json')) throw Error(`missing corridor graph ${square}`)
 }
 let viaduct = false, footbridge = false
-const segs = new Map()
-const walkSegs = []
-const seenWalk = new Set()
+/** A ground road between two OSM nodes, with the lanes of both ways. */
+interface Road { way: string; a: Point; b: Point; lanes: number; highway: string; name: string; isMw: boolean; seen: Set<string> }
+const segs = new Map<string, Road>()
+const walkSegs: [...ends: Line, kind: string][] = []
+const seenWalk = new Set<string>()
 
 for (const f of graphFiles) {
-  const g = JSON.parse(readFileSync(join(graphDir, f), 'utf8'))
-  for (const field of ['roads', 'closed', 'pavements', 'crossings']) {
+  const g: TransportGraph = JSON.parse(readFileSync(join(graphDir, f), 'utf8'))
+  for (const field of ['roads', 'closed', 'pavements', 'crossings'] satisfies (keyof TransportGraph)[]) {
     if (!Array.isArray(g[field])) throw Error(`${f}: missing ${field}`)
     for (const edge of g[field]) {
       if (!edge.bridge || !edge.tunnel || !/^-?\d+$/.test(edge.layer) ||
@@ -106,8 +116,8 @@ for (const f of graphFiles) {
   }
   if (g.transportVersion !== 1) throw Error(f + ': unverified transport survey')
   // Known surveyed bridges catch stale graphs that wrote 'no' on every way.
-  viaduct ||= g.roads.some((r: { id: string; bridge: string }) => r.id.startsWith('8915254/') && r.bridge === 'yes')
-  footbridge ||= g.pavements.some((p: { id: string; bridge: string }) => p.id.startsWith('402330361/') && p.bridge === 'yes')
+  viaduct ||= g.roads.some((r) => r.id.startsWith('8915254/') && r.bridge === 'yes')
+  footbridge ||= g.pavements.some((p) => p.id.startsWith('402330361/') && p.bridge === 'yes')
   for (const r of [...g.roads, ...g.closed]) {
     if (!isGroundWay(r) || !r.line || r.line.length < 2) continue
     const way = String(r.id).split('/')[0]
@@ -148,11 +158,11 @@ if (!viaduct || !footbridge) throw Error('missing surveyed motorway viaduct or 2
 // Load core.wasm
 const corePath = resolve(arg('core', join(here, 'page/core.wasm')))
 const { instance } = await WebAssembly.instantiate(readFileSync(corePath), {})
-const api = instance.exports
+const api = instance.exports as unknown as CoreFullExports /* what core.wasm exports when it is built with every feature, as `npm run core` does; the next line refuses one without its probes */
 if (!api.surface4_at || !api.top_at || !api.bay_bridge_y || !api.bay_street_probe || !api.feet_at || !api.world_kind || !api.ground_at)
   throw Error(`${corePath} missing street or bridge probes (run npm --prefix engine run core)`)
 
-const give = (bytes: NonSharedBuffer, fn: WebAssembly.ExportValue, what: string) => {
+const give = (bytes: Uint8Array, fn: () => number, what: string) => {
   const at = api.bay_room(bytes.length)
   new Uint8Array(api.memory.buffer, at, bytes.length).set(bytes)
   if (!(fn() > 0)) throw Error(`${what}: empty or rejected by the core`)
@@ -162,7 +172,7 @@ give(readFileSync(kerbsPath), api.bay_kerbs, 'kerbs.bin')
 give(readFileSync(bridgesPath), api.bay_bridges, 'bridges.bin')
 if (api.bay_bridge_y(524030, 700000, 1) < 0) throw Error('bridges.bin is missing the Central Freeway viaduct')
 
-const tileMeta = new Map<string, { tx0: number; tz0: number; tw: number; tstep: number; cls: Uint8Array<ArrayBuffer> }>()
+const tileMeta = new Map<string, ClassGrid>()
 const tileClassAt = (x: number, z: number) => {
   const key = tileKey(x, z)
   const m = tileMeta.get(key)
@@ -173,18 +183,18 @@ const tileClassAt = (x: number, z: number) => {
   return m.cls[tj * m.tw + ti]
 }
 
-const held = new Map()
+const held = new Map<string, LoadedTile>()
 const loadTile = (x: number, z: number) => {
   const key = tileKey(x, z)
   if (!tileKeys.has(key)) throw Error(`missing L0 tile ${key} at [${x}, ${z}]`)
   if (held.has(key)) {
-    const v = held.get(key)
+    const v = held.get(key)!
     held.delete(key)
     held.set(key, v)
     return
   }
   if (held.size >= 40) {
-    const [oldKey, oldArgs] = held.entries().next().value
+    const [oldKey, oldArgs] = held.entries().next().value!
     api.bay_drop(...oldArgs)
     held.delete(oldKey)
     tileMeta.delete(oldKey)
@@ -223,8 +233,10 @@ const mwRoads = allRoads.filter((r) => r.isMw)
 const localRoads = allRoads.filter((r) => !r.isMw)
 
 const BUCKET = 250
-const makeGrid = (list, getAB) => {
-  const map = new Map()
+/** The two ends of an item of a grid. */
+type EndsOf<T> = (item: T) => Line
+const makeGrid = <T>(list: readonly T[], getAB: EndsOf<T>) => {
+  const map = new Map<number, T[]>()
   for (const item of list) {
     const [a, b] = getAB(item)
     const x0 = Math.floor((Math.min(a[0], b[0]) - 200) / BUCKET)
@@ -252,10 +264,10 @@ const proj = (px: number, pz: number, a: number[], b: number[]) => {
   return { d: Math.hypot(px - cx, pz - cz), cx, cz }
 }
 
-const nearestInGrid = (grid, px: number, pz: number, getAB) => {
+const nearestInGrid = <T>(grid: ReadonlyMap<number, T[]>, px: number, pz: number, getAB: EndsOf<T>) => {
   const list = grid.get(Math.floor(px / BUCKET) * 100003 + Math.floor(pz / BUCKET))
   if (!list) return null
-  let best = null
+  let best: (ReturnType<typeof proj> & { item: T }) | null = null
   for (const item of list) {
     const [a, b] = getAB(item)
     const p = proj(px, pz, a, b)
@@ -288,7 +300,10 @@ const axisGaps: number[][] = []
 let axisSamples = 0
 let laneSamples = 0
 let laneConcrete = 0
-const laneClusters = new Map()
+/** A 40 m square with bad samples: how many, and where the first is. */
+interface Cluster { n: number; x: number; z: number }
+interface BankCluster extends Cluster { maxSlope: number; maxDy: number }
+const laneClusters = new Map<string, Cluster & { name: string }>()
 
 for (const r of mwRoads) {
   const dx = r.b[0] - r.a[0], dz = r.b[1] - r.a[1], len = Math.hypot(dx, dz)
@@ -333,9 +348,9 @@ let bankSamples = 0
 let bankConcrete = 0
 let bankSheerConcrete = 0
 let bankAsphalt = 0
-const yardClusters = new Map()
-const bankConcreteClusters = new Map()
-const bankAsphaltClusters = new Map()
+const yardClusters = new Map<string, BankCluster & { sheer: number }>()
+const bankConcreteClusters = new Map<string, BankCluster & { sheer: number }>()
+const bankAsphaltClusters = new Map<string, BankCluster>()
 const visited = new Set<string>()
 
 for (const r of mwRoads) {
@@ -425,7 +440,9 @@ const drawnAt = (x: number, z: number) => {
   if (drawn < 0) throw Error(`no surface at [${x}, ${z}]`)
   return drawn & 7
 }
-const CONTROLS = [
+/** A line that has to stay as it is: walked cell by cell (`walk` lists the surfaces it may have), or read for the tile's own class (`raw`) or the drawn material. */
+interface Control { name: string; line: number[]; walk?: number[]; raw?: number; wantMat?: number; minShare: number }
+const CONTROLS: Control[] = [
   { name: '22nd St west approach', line: [525191, 709951, 525122, 709981], walk: [0, 1], minShare: 1 },
   { name: '22nd St east approach', line: [525711, 709810, 525928, 709787], walk: [1], minShare: 1 },
   { name: '16th St signal crossing', line: [536388, 698830, 536401, 698960], walk: [0, 1, 6], minShare: 1 },
@@ -447,7 +464,7 @@ for (const ctrl of CONTROLS) {
   const [ax, az, bx, bz] = ctrl.line
   const len = Math.hypot(bx - ax, bz - az)
   let total = 0, ok = 0
-  let lastY: number
+  let lastY: number | undefined
   for (let s = 0; s <= len; s += ctrl.walk ? 1 : ctrl.raw != null ? 5 : 15) {
     const x = Math.round(ax + ((bx - ax) * s) / len)
     const z = Math.round(az + ((bz - az) * s) / len)
@@ -472,7 +489,7 @@ for (const ctrl of CONTROLS) {
 for (const [name, x, z, dx, dz] of [
   ['Boutwell St', 523799, 733995, 1, 0], ['Powell St', 520553, 673398, 1, 0],
   ['Underpass', 524005, 699973, 0, 1],
-]) {
+] satisfies [name: string, x: number, z: number, dx: number, dz: number][]) {
   const pass = drawnAt(x - dx, z - dz) === 0 && drawnAt(x + dx, z + dz) === 1
   if (!pass) failedControls++
   controlResults.push({ name: name + ' kerb', ok: +pass, total: 1, share: +pass, pass })
@@ -482,7 +499,7 @@ for (const [name, x, z, dx, dz] of [
 // Require room for an 80 cm wide, 1.8 m high walk on at least one side.
 let openWidth = 0, widest = 0
 for (let x = 536391; x <= 536409; x++) {
-  let clear = true, lastFeet
+  let clear = true, lastFeet: number | undefined
   for (let z = 698935; z <= 698961 && clear; z++) {
     loadTile(x, z)
     const ground = api.ground_at(x, z), feet = api.feet_at(x, z)
@@ -502,7 +519,7 @@ controlResults.push({ name: '16th St clear width past post (10 cm strips)', ok: 
 // The approach paths and the graph tag can both pass with no bridge in the
 // pack. Follow way 402330361 across both carriageways, clear of the ramps.
 const span = { samples: 0, missing: 0, steps: 0 }
-let previousDeck
+let previousDeck: number | undefined
 const [westX, westZ, eastX, eastZ] = [525290, 710002, 525540, 709887]
 const intervals = Math.ceil(Math.hypot(eastX - westX, eastZ - westZ))
 for (let i = 0; i <= intervals; i++) {

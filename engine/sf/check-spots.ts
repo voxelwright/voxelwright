@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Programmatic detector for recurring SF city-geometry regressions caught in playtesting:
 //   1. Enclosed road/sidewalk/plaza DEM sinkholes (while leaving open road tunnels untouched)
 //   2. Floating 6-disconnected WOOD/LEAVES components (e.g. clipped palm fronds or severed trunks)
@@ -9,9 +8,13 @@
 //   node sf/check-spots.ts [--dist dist-sf] [--wasm page/core.wasm] [--tiles k1,k2,...] [--all]
 import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import type { CoreExports } from '../page/core-abi.d.ts'
+import type { ReleaseManifest, ReleasePointer } from './place-rules.ts'
+import type { Ends, Point } from './road-surface.ts'
+import type { ClassGrid, CoreFile } from './shapes.ts'
 
 const here = new URL('..', import.meta.url).pathname
-const arg = (name: string, fallback: string | null) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
+const arg = <T extends string | null>(name: string, fallback: T): string | T => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
 const dist = resolve(here, arg('dist', 'dist-sf'))
 const wasmPath = resolve(here, arg('wasm', 'page/core.wasm'))
 const scanAll = process.argv.includes('--all')
@@ -21,29 +24,31 @@ const ASPHALT = 6, CONCRETE = 7, WOOD = 10, GLASS = 11, LEAVES = 13, ROOFING = 1
 const DEFAULT_TILES = ['207_273', '208_271', '209_271', '210_269', '209_266', '207_265', '209_265', '213_267']
 const TILE_ARG = arg('tiles', null)?.split(',').filter(Boolean) ?? null
 
-const pointer = JSON.parse(readFileSync(join(dist, 'sf', 'current.json'), 'utf8'))
+const pointer: ReleasePointer = JSON.parse(readFileSync(join(dist, 'sf', 'current.json'), 'utf8'))
 const release = join(dist, 'sf', 'releases', pointer.release)
-const manifest = JSON.parse(readFileSync(join(release, 'manifest.json'), 'utf8'))
-const level0 = manifest.levels.find((l: { level: number }) => l.level === 0)
+const manifest: ReleaseManifest = JSON.parse(readFileSync(join(release, 'manifest.json'), 'utf8'))
+const level0 = manifest.levels.find((l) => l.level === 0)!
 const size = level0.size
 
-const api = (await WebAssembly.instantiate(await WebAssembly.compile(readFileSync(wasmPath)))).exports
-for (const fn of ['bay_begin', 'bay_room', 'bay_load', 'ground_at', 'world_kind']) {
+const api = (await WebAssembly.instantiate(await WebAssembly.compile(readFileSync(wasmPath)))).exports as unknown as CoreExports /* what core.wasm exports, from the generated core-abi.d.ts */
+for (const fn of ['bay_begin', 'bay_room', 'bay_load', 'ground_at', 'world_kind'] satisfies (keyof CoreExports)[]) {
   if (!api[fn]) throw Error(`${wasmPath} missing ${fn}: npm --prefix engine run core`)
 }
-const give = (bytes: NonSharedBuffer, call: string | Function | WebAssembly.Memory | WebAssembly.Global<keyof WebAssembly.ValueTypeMap> | WebAssembly.Table | WebAssembly.ExportValue, what: string | Function | WebAssembly.Global<keyof WebAssembly.ValueTypeMap> | WebAssembly.Memory | WebAssembly.Table) => {
+const give = (bytes: Uint8Array, call: () => number, what: string) => {
   const at = api.bay_room(bytes.length)
   new Uint8Array(api.memory.buffer, at, bytes.length).set(bytes)
   if (call() < 0) throw Error(`${what} failed to load into core`)
 }
 api.bay_begin()
 const bay = join(dist, 'bay')
-for (const [file, call] of [['marks-squares.bin', api.bay_marks], ['kerbs.bin', api.bay_kerbs], ['bridges.bin', api.bay_bridges]]) {
+for (const [file, call] of [['marks-squares.bin', api.bay_marks], ['kerbs.bin', api.bay_kerbs], ['bridges.bin', api.bay_bridges]] satisfies CoreFile[]) {
   if (existsSync(join(bay, file))) give(readFileSync(join(bay, file)), call, file)
 }
 
 const tileKeys = TILE_ARG ?? (scanAll ? Object.keys(level0.tiles).sort() : DEFAULT_TILES.filter((k) => level0.tiles[k]))
-const tiles = new Map()
+/** A loaded tile. `buildings` are the first vertex and the count of each, `verts` are x, z and the flags of the edge from there. */
+interface Tile extends ClassGrid { key: string; gstep: number; gw: number; gx0: number; gz0: number; buildings: number[][]; verts: number[][] }
+const tiles = new Map<string, Tile>()
 for (const key of tileKeys) {
   if (!level0.tiles[key]) continue
   const bytes = readFileSync(join(release, level0.tiles[key].path))
@@ -108,7 +113,7 @@ const t0 = Date.now()
         let bn = 0, streetAxes = 0, maxRim = 0
         const targets: number[] = []
         for (const [dx, dy] of AXES) {
-          const scan = (sx: number, sy: number) => {
+          const scan = (sx: number, sy: number): [height: number, steps: number, rim: number, street: boolean] | null => {
             let bestH = -32768, bestD = 1, street = false, rim = 0, prev = cur
             for (let d = 1; d <= 14; d++) {
               const nk = (gj + sy * d) * nGrid + (gi + sx * d)
@@ -228,7 +233,7 @@ if (tiles.has('209_271')) {
 
 // 3. Sheer > 2.0 m vertical ROOFING curtains on stepped building setbacks (800 Kearny St bldg 114 corridor)
 if (tiles.has('209_266')) {
-  let maxCurtain = 0, curtainAt = null, thickCols = 0
+  let maxCurtain = 0, curtainAt: number[] | null = null, thickCols = 0
   for (let z = 667200; z <= 667400; z += 4) {
     for (let x = 524100; x <= 524650; x += 4) {
       const g = api.ground_at(x, z)
@@ -251,7 +256,7 @@ if (tiles.has('209_266')) {
 
 // 4. Sloped-street awnings dragging diagonally across floor levels or climbing > 4.4 m above ground (721 Green St)
 if (tiles.has('207_265')) {
-  let highAwnings = 0, maxRelY = 0, maxAt = null
+  let highAwnings = 0, maxRelY = 0, maxAt: number[] | null = null
   let minBeltY = 9999, maxBeltY = -1
   for (let x = 518536; x <= 518566; x++) {
     const z = 662817
@@ -304,7 +309,7 @@ if (tiles.has('213_267')) {
 
 // 6. Missing sidewalks along unkerbed wide streets (e.g. west side of 7th St at 30 7th St, #901)
 {
-  const kgrid = new Map()
+  const kgrid = new Map<string, Ends[]>()
   const BUCKET = 200
   const kerbsPath = join(bay, 'kerbs.bin')
   if (existsSync(kerbsPath)) {
@@ -317,7 +322,7 @@ if (tiles.has('213_267')) {
         const fl = dv.getUint32(off, true); off += 4
         const closed = (fl >>> 31) !== 0, m = fl & 0x7fffffff
         let x = dv.getInt32(off, true), z = dv.getInt32(off + 4, true); off += 8
-        const pts = [[x * 0.25, z * 0.25]]
+        const pts: Point[] = [[x * 0.25, z * 0.25]]
         for (let i = 1; i < m; i++) {
           x += dv.getInt16(off, true); z += dv.getInt16(off + 2, true); off += 4
           pts.push([x * 0.25, z * 0.25])
@@ -349,7 +354,7 @@ if (tiles.has('213_267')) {
     }
     return false
   }
-  const surfaceAt = (x: number, z: number | string) => {
+  const surfaceAt = (x: number, z: number): [material: number, open: boolean] => {
     const g = api.ground_at(x, z)
     return [api.world_kind(x, g, z) & 15, api.world_kind(x, g + 5, z) === 0]
   }
@@ -397,7 +402,7 @@ if (tiles.has('213_267')) {
     }
   }
   if (tiles.has('207_273')) {
-    for (const [label, xWall, z] of [['6-26 7th St', 517655, 684266], ['30 7th St', 517687, 684315]]) {
+    for (const [label, xWall, z] of [['6-26 7th St', 517655, 684266], ['30 7th St', 517687, 684315]] satisfies [label: string, xWall: number, z: number][]) {
       let clearConcr = 0
       for (let d = 6; d <= 28; d++) {
         const [mat, open] = surfaceAt(xWall + d, z)
