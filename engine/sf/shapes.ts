@@ -363,7 +363,7 @@ export interface HeroVehicle {
 // ── A built city, as its checks read it (check-*.ts, intro/route.ts). build.ts and bay/street_graph.py write it. ──
 
 /** A release's manifest, which names a street graph for each square by its south-west corner ('550.7_4179.5'). */
-export interface CityManifest extends ReleaseManifest { graph: TileList }
+export interface CityManifest extends WholeManifest { graph: TileList }
 /** A file beside the tiles and the call of the core that reads it. */
 export type CoreFile = [file: string, call: () => number]
 /** What the core drops a loaded tile by. */
