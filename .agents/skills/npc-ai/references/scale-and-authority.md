@@ -37,7 +37,7 @@
   instead of 1 500; AI and pathing took about 30 % of the CPU and made turns vary by up to 200 ms; commands ran
   two turns ahead; desyncs grew from a deer slightly misplaced to a villager missing with his spear, and finding
   them took checksums per subsystem and 50 MB traces.
-- **Ours.** The world process (`world.mjs`) is the authority for rule actors, taken residents, rule vehicles,
+- **Ours.** The world process (`world.ts`) is the authority for rule actors, taken residents, rule vehicles,
   edits and minds; pages show what it sends. Ambient walkers are neither sent nor locked: every machine computes
   the same rule from place and time with integer hashes, which is lockstep's idea without its inputs. That holds
   only while nothing stateful touches them (SKILL.md rule 4). Traffic is page-only and off when joined.

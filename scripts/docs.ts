@@ -65,7 +65,7 @@ function cli(title: string, description: string, command: string, fields: string
 }
 /** What prints each generated page from what its one source's selector gives. */
 const generators: Record<string, ((value: never) => string[]) | undefined> = {
-  'guide/check-cli.md': cli('Check runner', 'Every option of the root check runner, generated from scripts/check.mjs.',
+  'guide/check-cli.md': cli('Check runner', 'Every option of the root check runner, generated from scripts/check.ts.',
     'npm run check --', ['Type', 'Default', 'Purpose'], (purpose, type, value) => [type, literal(value), purpose]),
   'guide/checks.md': (rows: string[][]) => [
     ...front('Repository checks', 'Every check the root runner knows, whether CI runs it, and what it needs.'),

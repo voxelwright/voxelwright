@@ -1,6 +1,7 @@
+// @ts-nocheck
 // The ground a shared world stands on (#526): the generated town, or San Francisco from a pinned release
-// (sf/release.md) that `serve.mjs --release <where>` names. One pin for the server's whole life: the pointer is read
-// once here, and every world's process (world.mjs, one a realm) and every page it serves gets those same bytes, so a
+// (sf/release.md) that `serve.ts --release <where>` names. One pin for the server's whole life: the pointer is read
+// once here, and every world's process (world.ts, one a realm) and every page it serves gets those same bytes, so a
 // pointer moved on disk or on the host meanwhile changes nothing until the server is started again.
 //
 // <where> is a folder on disk (a built static realm, `node sf/build.ts`'s dist-sf, or a staged sf folder with its
@@ -22,9 +23,9 @@ const here = dirname(fileURLToPath(import.meta.url))
 export const CACHE = join(homedir(), '.village', 'engine', 'world', 'releases')
 
 /** The file an address's object is kept in. */
-const keptAt = (cache, url) => { const u = new URL(url), path = normalize(join(cache, u.host.replace(/[^a-z0-9.-]/gi, '_'), decodeURIComponent(u.pathname))); return path.startsWith(cache + sep) ? path : null }
+const keptAt = (cache: string, url: string | URL) => { const u = new URL(url), path = normalize(join(cache, u.host.replace(/[^a-z0-9.-]/gi, '_'), decodeURIComponent(u.pathname))); return path.startsWith(cache + sep) ? path : null }
 /** Written beside and moved into place, so a reader never meets half a file (two worlds' processes may keep the same one). */
-const keep = (path, bytes) => { mkdirSync(dirname(path), { recursive: true }); const part = `${path}.${process.pid}.${Math.random().toString(36).slice(2)}.part`; writeFileSync(part, bytes); renameSync(part, path) }
+const keep = (path: string | null, bytes) => { mkdirSync(dirname(path), { recursive: true }); const part = `${path}.${process.pid}.${Math.random().toString(36).slice(2)}.part`; writeFileSync(part, bytes); renameSync(part, path) }
 
 /**
  * What `--release` names, read once: the pointer's bytes and address, the release's digest, the landmarks and the road's
@@ -32,10 +33,10 @@ const keep = (path, bytes) => { mkdirSync(dirname(path), { recursive: true }); c
  * On rebuilt buildings (page/building-inputs.ts) it throws as well where `core`, asked then for the digest of the core
  * this server runs, says another than the release names, and where a file its cells are made of is missing or another one.
  */
-export async function ground(where, { cache = CACHE, arrive = null, core = null } = {}) {
+export async function ground(where: string | undefined, { cache = CACHE, arrive = null, core = null }: { cache?: string; arrive?: { at: number[]; yaw: number; pitch: number } | null; core?: () => string } = {}) {
   cache = resolve(cache)
   const remote = /^https?:\/\//.test(where)
-  let pointer, bytes, bay
+  let pointer: string, bytes: Buffer<ArrayBuffer> | NonSharedBuffer, bay: string
   if (remote) {
     pointer = new URL(where).href
     const answer = await fetch(pointer, { cache: 'no-cache', signal: AbortSignal.timeout(FETCH_MOST) }).catch((e) => { throw new Error(`no release at ${pointer}: ${e.name === 'TimeoutError' ? `nothing came in ${FETCH_MOST / 1000} s` : e.message}`) })
@@ -64,17 +65,17 @@ export async function ground(where, { cache = CACHE, arrive = null, core = null 
    * something its pages have would be another world, so the start fails and the next one asks again. One that rebuilt
    * buildings are `bound` to is there and is the one their release names, on this disk as well.
    */
-  const beside = async (name, sha256 = listed.get(`bay/${name}`), bound = false, dir = bay) => {
+  const beside = async (name: string | URL, sha256 = listed.get(`bay/${name}`), bound = false, dir = bay) => {
     const url = new URL(name, dir).href
     if (!remote) {
-      let body = null
+      let body: NonSharedBuffer | null = null
       try { body = readFileSync(fileURLToPath(url)) } catch { /* not there */ }
       if (bound && !body) throw new Error(`${name} is missing beside release ${release}, whose buildings are bound to it`)
       if (bound && createHash('sha256').update(body).digest('hex') !== sha256) throw new Error(`${name} is not the one release ${release} names`)
       return body
     }
     const path = keptAt(cache, url)
-    const matches = body => !sha256 || createHash('sha256').update(body).digest('hex') === sha256
+    const matches = (body: NonSharedBuffer | Buffer<ArrayBuffer>) => !sha256 || createHash('sha256').update(body).digest('hex') === sha256
     if (path && existsSync(path)) {
       const kept = readFileSync(path)
       if (matches(kept)) return kept
@@ -104,8 +105,8 @@ export async function ground(where, { cache = CACHE, arrive = null, core = null 
   }
   // Theirs are kept under the release itself too: `/bay/` may be the next city's by now, and a page may ask for one late.
   const shelf = `releases/${release}/bay/`, named = bound ? boundFiles(bound) : {}
-  const own = (name) => beside(name, named[name], true, new URL(shelf, pointer).href).catch(() => beside(name, named[name], true))
-  const input = (name) => (bound ? own(name) : beside(name))
+  const own = (name: string) => beside(name, named[name], true, new URL(shelf, pointer).href).catch(() => beside(name, named[name], true))
+  const input = (name: string | URL) => (bound ? own(name) : beside(name))
   // The landmarks and the squares the marks cover are what every core holds before it makes anything (bay.ts `prepare`).
   // A staged release has none beside it: the engine's own landmarks then, and marks the server makes from the city's graphs.
   // The manifest too, from an address: a host that does not give it fails the start here, plainly and in bounded time,
@@ -119,7 +120,7 @@ export async function ground(where, { cache = CACHE, arrive = null, core = null 
   const heroes = heroesKept ?? readFileSync(join(here, 'sf', 'heroes.json'))
   const landmarks = landmarksKept ?? Buffer.from(landmarksBin())
   const tunnels = tunnelsKept ?? Buffer.from(tunnelsBin())
-  const object = async (path) => { const answer = await read(new URL(path, new URL(said.manifest ?? '', pointer))); return answer.ok ? Buffer.from(await answer.arrayBuffer()) : null }
+  const object = async (path: string | URL) => { const answer = await read(new URL(path, new URL(said.manifest ?? '', pointer))); return answer.ok ? Buffer.from(await answer.arrayBuffer()) : null }
   const inventory = await object(''), index = inventory && JSON.parse(inventory.toString('utf8'))
   // A staged release may have no built rules. Use the same fine-tile
   // digests as the static build, reading only under this pinned release.
@@ -131,7 +132,7 @@ export async function ground(where, { cache = CACHE, arrive = null, core = null 
   // trial's rules hold others already.)
   let rules = pageRules
   if (index?.houses && !said.trial) {
-    const { path, bytes: size, sha256 } = index.houses, url = new URL(path, new URL(said.manifest, pointer)).href, is = (body) => body?.length === size && createHash('sha256').update(body).digest('hex') === sha256
+    const { path, bytes: size, sha256 } = index.houses, url = new URL(path, new URL(said.manifest, pointer)).href, is = (body: Buffer<ArrayBuffer> | null) => body?.length === size && createHash('sha256').update(body).digest('hex') === sha256
     const kept = remote && !existsSync(keptAt(cache, url) ?? '') ? null : await object(path), pack = is(kept) || !remote ? kept : await steadily(url)
     if (!is(pack)) throw Error(`the generated buildings of release ${release} did not come: ${path}`)
     if (remote && pack !== kept) keep(keptAt(cache, url), pack)
@@ -148,16 +149,16 @@ export async function ground(where, { cache = CACHE, arrive = null, core = null 
     /** `rules` as its pages ask for them (`/bay/rules.bin`): they add the release's generated buildings themselves. */
     pageRules,
     /** An object the release lists, by its path in the manifest, checked (page/bay.ts `listed`), where this process reads an address's release itself: null till then. */
-    listed: null,
+    listed: null as ((path: string) => Promise<ArrayBuffer | null>) | null,
     /** The shops and plazas (`bay/places.json`) of rebuilt buildings, read and checked as a page asks for them, since no world does. Null on any other release: the page server makes its own. */
     places: bound && (() => own('places.json')),
     /** Where one arrives: `--arrive x,y,z,yaw`, else the SF realm's own record (sf/realm.json). */
     arrive: arrive ?? realm.arrive,
     /** An object a page asks for under `/release/`: the pointer, or one of the pinned release's own. Null for anything else. */
-    async object(rest) {
+    async object(rest: string | URL) {
       if (rest === 'current.json') return bytes
       // Plain names under the pinned release only: no step up, no escapes, no backslash (`read` is bounded as well).
-      if (!rest.startsWith(`releases/${release}/`) || !/^[A-Za-z0-9._/-]+$/.test(rest) || rest.split('/').some((part) => part === '..' || part === '.' || part === '')) return null
+      if (!rest.startsWith(`releases/${release}/`) || !/^[A-Za-z0-9._/-]+$/.test(rest) || rest.split('/').some((part: string) => part === '..' || part === '.' || part === '')) return null
       // What rebuilt buildings are bound to, by its name alone: the bytes this server checked and holds, or reads now.
       if (bound && rest.startsWith(shelf)) {
         const name = rest.slice(shelf.length)
@@ -165,7 +166,7 @@ export async function ground(where, { cache = CACHE, arrive = null, core = null 
         return Object.hasOwn(named, name) ? held[name] : null
       }
       // From an address: the manifest (kept on disk once checked), or only what it lists, through bay.ts (`listed`, set by
-      // serve.mjs), checked as tiles are and so kept on disk once. Nothing else is asked of the host.
+      // serve.ts), checked as tiles are and so kept on disk once. Nothing else is asked of the host.
       if (remote) {
         if (rest === said.manifest) { const answer = await read(new URL(rest, pointer)).catch(() => null); return answer?.ok ? Buffer.from(await answer.arrayBuffer()) : null }
         const dir = said.manifest.replace(/[^/]*$/, '')
@@ -195,7 +196,7 @@ async function rebuilt({ said, release, pointer, read }) {
 }
 
 /** Lets go of an address's other releases kept in `cache`: for a server that has the folder to itself (server.mjs) and follows a site from one to the next. */
-export function onlyRelease(cache, release) {
+export function onlyRelease(cache: string | boolean | (string | boolean)[], release: string) {
   let gone = 0
   for (const host of readdirSync(cache, { withFileTypes: true })) {
     const at = join(cache, host.name, 'releases')
@@ -214,7 +215,7 @@ export function reading({ pointer, bytes, cache = CACHE, remote, fetcher = once(
   cache = resolve(cache)
   // Nothing is read but the pointer and what lies under its pinned release's folder, however a name was spelled.
   const root = new URL(`releases/${JSON.parse(Buffer.from(bytes).toString('utf8')).release}/`, pointer).href
-  const read = async (url, init) => {
+  const read = async (url: URL, init) => {
     const u = new URL(url)
     if (u.href === pointer) return new Response(bytes)
     if (!u.href.startsWith(root) || u.search || u.hash) return new Response('not of the pinned release', { status: 404 })
@@ -224,27 +225,27 @@ export function reading({ pointer, bytes, cache = CACHE, remote, fetcher = once(
     const got = await fetcher(u.href)
     return new Response(got.body, { status: got.status })
   }
-  const passed = (url, body) => { if (!remote) return; const path = keptAt(cache, url); if (path && !existsSync(path)) keep(path, Buffer.from(body)) }
+  const passed = (url: string | URL, body) => { if (!remote) return; const path = keptAt(cache, url); if (path && !existsSync(path)) keep(path, Buffer.from(body)) }
   return { read, passed }
 }
 
 /**
  * An address's object fetched once however many ask for it at the same time, and its answer held a minute (till
  * whoever checks it has kept it on disk): {status, body}. The server's own thread holds the one of these its worlds'
- * processes ask through (world.mjs), so the host is asked for an object once.
+ * processes ask through (world.ts), so the host is asked for an object once.
  */
 export function once() {
   const coming = new Map()
   /** Bytes held for whoever checks them: no more than HELD_MOST, past which what comes is not held after it is handed on. */
   let holding = 0
-  return (url) => {
+  return (url: string) => {
     let got = coming.get(url)
     if (!got) {
       // Never longer than this: everyone in the world waits behind a tile on its way. A body cut short is a failure too.
       got = fetch(url, { signal: AbortSignal.timeout(FETCH_MOST) }).then(async (r) => ({ status: r.status, body: r.ok ? new Uint8Array(await r.arrayBuffer()) : null })).catch(() => ({ status: 503, body: null }))
       coming.set(url, got)
       // What came is held a minute for whoever checks and keeps it; what did not is asked for again next time.
-      void got.then((g) => {
+      void got.then((g: { body: { byteLength: number } }) => {
         if (!g.body || holding + g.body.byteLength > HELD_MOST) return void coming.delete(url)
         holding += g.body.byteLength
         setTimeout(() => { coming.delete(url); holding -= g.body.byteLength }, 60_000).unref()
@@ -256,9 +257,9 @@ export function once() {
 /** How long an object of an address's release is waited for, ms. */
 const FETCH_MOST = 15_000
 /** A big object's bytes, or null: waited for as long as another piece of it comes within that time, on however slow a link. */
-async function steadily(url) {
-  const ac = new AbortController(), parts = []
-  let timer
+async function steadily(url: string) {
+  const ac = new AbortController(), parts: Uint8Array<ArrayBuffer>[] = []
+  let timer: NodeJS.Timeout
   const came = () => { clearTimeout(timer); timer = setTimeout(() => ac.abort(), FETCH_MOST) }
   came()
   try {
@@ -272,7 +273,7 @@ async function steadily(url) {
 const HELD_MOST = 64 << 20
 
 /** `--arrive x,y,z,yaw` (cells, radians) as a realm's arrival, or null; throws where it is not four numbers. */
-export function arrival(said) {
+export function arrival(said: string | undefined) {
   if (!said) return null
   const n = said.split(',').map(Number)
   if (n.length !== 4 || !n.every(Number.isFinite)) throw new Error('--arrive is x,y,z,yaw: cells and radians')

@@ -373,7 +373,7 @@ One `localStorage` entry (`voxelwright.save`, owned by `engine/page/save.ts`) st
 
 ## Query parameters
 
-Common URL flags for the San Francisco realm (`./world`) and local page server (`engine/serve.mjs`, `/city`). Out-of-range numbers clamp; invalid values are ignored ([what the page refuses](/engine-page#what-the-page-refuses)).
+Common URL flags for the San Francisco realm (`./world`) and local page server (`engine/serve.ts`, `/city`). Out-of-range numbers clamp; invalid values are ignored ([what the page refuses](/engine-page#what-the-page-refuses)).
 
 | Parameter | Scope | Effect |
 | --- | --- | --- |

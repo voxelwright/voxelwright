@@ -10,7 +10,7 @@
 //      or returning in the reported car/outfit.
 //   4. Tactical Dispatch: units move to last-known sighting vectors and compute ring/flank search waypoints
 //      (never magically chasing live coordinates when out of LOS).
-import { text } from '../text.mjs'
+import { text } from '../text.ts'
 import { createMemory, descriptorOf, descriptorsMatch } from './memory.ts'
 import type { Descriptor, Match, Memory, Place } from './memory.ts'
 import type { Ground } from './records.ts'

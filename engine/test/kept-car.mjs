@@ -2,7 +2,7 @@
 // car and whose look is its car of 2.5 cm (page/living.ts `fineCar`), written as a build from the bench would be,
 // put on a shelf by the importer (make/import.ts), and then typed on the ask bar of the real page a key at a time.
 // Its ghost shows (its look, not its body); Enter stands it, alive and wearing its look; F gets on, the card says
-// its figures, W drives it, V puts the eye in the seat; `make.mjs --undo` takes it out while it is ridden, and its
+// its figures, W drives it, V puts the eye in the seat; `make.ts --undo` takes it out while it is ridden, and its
 // rider is set down. Timed: a key to its ghost, Enter to the frame in which it stands in its look. NO MODEL IS RUN:
 // the helper is given none.
 //
@@ -10,8 +10,8 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { helper } from '../helper.mjs'
-import { undo } from '../make.mjs'
+import { helper } from '../helper.ts'
+import { undo } from '../make.ts'
 import { importTo } from '../make/import.ts'
 import { SHIPPED } from '../make/library.ts'
 import { fineCar } from '../page/living.ts'

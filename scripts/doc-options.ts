@@ -29,7 +29,7 @@ try {
   ts = createRequire(new URL('../engine/package.json', import.meta.url))('typescript')
 } catch (error) {
   if ((error as NodeJS.ErrnoException).code !== 'MODULE_NOT_FOUND') throw error
-  console.error('Install the docs parser with node scripts/worktree-link.mjs')
+  console.error('Install the docs parser with node scripts/worktree-link.ts')
   process.exit(1)
 }
 export { ts }

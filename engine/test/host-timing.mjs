@@ -2,7 +2,7 @@
 // Verifies that:
 //   1. A slow host (0.5s elapsed in one step) moves an actor by the full elapsed time (5x a 0.1s tick), not hardcoded 0.1s.
 //   2. `p.down` and `p.climbs` obey `world.clock` (`rate: 0.2`) instead of wall-clock `Date.now()`.
-//   3. Live `world.mjs` keeps a downed actor down for scaled simulation time under `world.clock({ rate: 0.2 })`
+//   3. Live `world.ts` keeps a downed actor down for scaled simulation time under `world.clock({ rate: 0.2 })`
 //      and passes measured, rate-scaled `dt` to rule `tick` events.
 //
 //   node engine/test/host-timing.mjs
@@ -12,14 +12,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Worker } from 'node:worker_threads'
-import { about } from '../about.mjs'
+import { about } from '../about.ts'
 import { PASSING } from '../page/told.ts'
 import { blows } from '../rules/blows.ts'
 import { hands } from '../rules/hands.ts'
 import { things as livingThings } from '../rules/things.ts'
 
 const corePath = fileURLToPath(new URL('../page/core.wasm', import.meta.url))
-const worldUrl = new URL('../world.mjs', import.meta.url)
+const worldUrl = new URL('../world.ts', import.meta.url)
 
 const failures = []
 const check = (ok, what) => {
@@ -28,7 +28,7 @@ const check = (ok, what) => {
 }
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 
-// ── 1. Unit check on `about.mjs`: slow host moves actor by actual elapsed dt ──
+// ── 1. Unit check on `about.ts`: slow host moves actor by actual elapsed dt ──
 {
   const folk = new Map()
   let simMs = 1000
@@ -78,7 +78,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms))
   )
 }
 
-// ── 2. Live `world.mjs` check: world.clock scales `world.down` and rule `tick` dt ──
+// ── 2. Live `world.ts` check: world.clock scales `world.down` and rule `tick` dt ──
 const w = new Worker(worldUrl, { workerData: { core: corePath } })
 const pending = new Map()
 const said = []
@@ -430,7 +430,7 @@ on('tick', (world, e) => {
   check(landedHit === 1, `blows.sweep keeps thrown body on sim clock even when wall clock jumped 30s (landed=${landedHit})`)
 }
 
-// ── 8. #400 item 1, #410 items 13, 16 & 24, #378 item 1: live world.mjs checks ──
+// ── 8. #400 item 1, #410 items 13, 16 & 24, #378 item 1: live world.ts checks ──
 {
   const w4 = new Worker(worldUrl, { workerData: { core: corePath } })
   const pending4 = new Map()
@@ -557,7 +557,7 @@ on('tick', (world, e) => {
     for (let r = 0; r < 5; r++) w4.postMessage({ ask: { by: 'test', unrule: `crowd${r}` } })
     await wait(200)
 
-    // 8e. #410 item 16: live world.mjs rise() re-applies rule tuning after a core hot swap (top:0, power:0 stays applied instead of reverting to stock 140),
+    // 8e. #410 item 16: live world.ts rise() re-applies rule tuning after a core hot swap (top:0, power:0 stays applied instead of reverting to stock 140),
     // paired with an untuned stock kart on the same open street as a positive control.
     const TUNE_RULE = `
     on('start', (world) => {
@@ -588,7 +588,7 @@ on('tick', (world, e) => {
       if (!stockEcho || !tuneEcho) await wait(100)
     }
     check(!!stockEcho && !!tuneEcho, 'tunecheck spawned both stockkart and tunekart before core swap')
-    // Perform real core swap + revive (same sequence as serve.mjs).
+    // Perform real core swap + revive (same sequence as serve.ts).
     const swReady = await ask4({ swap: corePath })
     check(!swReady.ready?.error, `core swap ready for tuning persistence check (${swReady.ready?.error || 'ok'})`)
     w4.postMessage({ revive: { id: stockEcho.thing.id, name: stockEcho.thing.name, controls: stockEcho.thing.controls, rows: stockEcho.edit.slice(2) } })
@@ -610,7 +610,7 @@ on('tick', (world, e) => {
     )
     check(
       Number.isFinite(tunedSpeed) && Math.abs(tunedSpeed) < 5 && tunedTop === 0 && tunedPower === 0,
-      `live world.mjs rise() preserves top:0/power:0 tuning after core swap (${tunedLine})`,
+      `live world.ts rise() preserves top:0/power:0 tuning after core swap (${tunedLine})`,
     )
     const kept = [...logged4.keys()].filter((tag) => PASSING.has(tag))
     check((passed4.get(21) ?? 0) > 10 && kept.length === 0, `a driven kart's tyres are sent on and never logged (${passed4.get(21) ?? 0} sent, ${kept.map((t) => `${logged4.get(t)} of kind ${t}`).join(', ') || 'none'} logged)`)
@@ -618,7 +618,7 @@ on('tick', (world, e) => {
     await w4.terminate()
   }
 
-  // 8b part 2: Restart a fresh world.mjs Worker with savedKeepActors (`kept`) and verify actorsBack restores seat, reach, goalY, aimAt and follow!
+  // 8b part 2: Restart a fresh world.ts Worker with savedKeepActors (`kept`) and verify actorsBack restores seat, reach, goalY, aimAt and follow!
   if (!keepKartEcho || !savedKeepActors) {
     check(false, `actorsBack restart check skipped because prerequisite state was missing (keepKartEcho=${!!keepKartEcho}, savedKeepActors=${!!savedKeepActors})`)
   } else {

@@ -531,7 +531,7 @@ export async function arrive(o: { master: string; lobby: string; name: string | 
         return await enter({
           master: o.master, lobby: o.lobby, get name() { return name }, signal: stop.signal,
           password: async ({ why, wait: soon }) => {
-            // A server takes a breath of a few seconds after a wrong one (door.mjs): waited out here, not by the player.
+            // A server takes a breath of a few seconds after a wrong one (door.ts): waited out here, not by the player.
             if (why === 'tries' && soon <= 8 && pwIn.value) { await on(wait(soon * 1000 + 100)); return pwIn.value }
             // The password typed on the card, the first time it is asked for; after that, the card again.
             if (!(why === 'password' && once && pwIn.value)) {

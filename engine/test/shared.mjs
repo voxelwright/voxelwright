@@ -1,4 +1,4 @@
-// A shared world (#140): one world process behind the page server (world.mjs) that everyone who
+// A shared world (#140): one world process behind the page server (world.ts) that everyone who
 // opens the page with ?shared=1 is in. What any of them breaks, all of them see, in one order;
 // a plain request from outside the browser does the same; it is kept across a reload and across
 // a restart of the server; and an ask too big to do is refused without stopping it.

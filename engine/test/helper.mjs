@@ -10,7 +10,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { helper, shaped } from '../helper.mjs'
+import { helper, shaped } from '../helper.ts'
 import { fetched, isPublic, words } from '../make/link.ts'
 import { chrome, serve } from './kit.mjs'
 

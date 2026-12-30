@@ -6,7 +6,7 @@
 // rule told, and only that rule, as something heard: on('thought', (world, e) => ...).
 //
 // Nothing here knows what a note means, or what any world is about.
-import { text } from '../text.mjs'
+import { text } from '../text.ts'
 import { BEFORE_MOST, HEARD_MOST, LATELY_MOST, LISTENING_MOST, REALM_MOST, SAY_MOST, WHERE_MOST, WHO_MOST, lines, noted, sanitizeContext, wanted } from './form.ts'
 import type { Before, Notes, RawContext, RawNotes, ReadAsk, ThinkAsk, Want } from './form.ts'
 

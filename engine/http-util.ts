@@ -1,3 +1,4 @@
+// @ts-nocheck
 // Shared HTTP server utilities for Voxelwright's Node dev/tool servers (#1500, #1494):
 // canonical MIME table, safe root-contained path guard, constant-time secret comparison,
 // bounded request body/JSON readers, cached TypeScript type stripping, and async file streaming.
@@ -47,7 +48,7 @@ export const MIME_TYPES = {
  * @param {string | undefined} [fallback]
  * @returns {string | undefined}
  */
-export function mimeOf(filePath, fallback = undefined) {
+export function mimeOf(filePath: string, fallback: string | undefined = undefined): string | undefined {
   return MIME_TYPES[extname(filePath).toLowerCase()] ?? fallback
 }
 
@@ -58,7 +59,7 @@ export function mimeOf(filePath, fallback = undefined) {
  * @param {string} targetPath
  * @param {boolean} [allowEqual=false]
  */
-export function isInsideDir(rootDir, targetPath, allowEqual = false) {
+export function isInsideDir(rootDir: string, targetPath: string, allowEqual: boolean = false) {
   if (typeof targetPath !== 'string' || targetPath.includes('\0')) return false
   const r = relative(resolve(rootDir), resolve(targetPath))
   if (r === '') return allowEqual
@@ -72,7 +73,7 @@ export function isInsideDir(rootDir, targetPath, allowEqual = false) {
  * @param {boolean} [allowEqual=false]
  * @returns {string | null}
  */
-export function safePathUnder(rootDir, relPath, allowEqual = false) {
+export function safePathUnder(rootDir: string, relPath: string, allowEqual: boolean = false): string | null {
   if (typeof relPath !== 'string' || relPath.includes('\0')) return null
   const candidate = resolve(rootDir, relPath)
   return isInsideDir(rootDir, candidate, allowEqual) ? candidate : null
@@ -83,7 +84,7 @@ export function safePathUnder(rootDir, relPath, allowEqual = false) {
  * @param {string | Uint8Array | null | undefined} a
  * @param {string | Uint8Array | null | undefined} b
  */
-export function safeEqual(a, b) {
+export function safeEqual(a: string | Uint8Array | null | undefined, b: string | Uint8Array | null | undefined) {
   if (a == null || b == null) return false
   const ba = typeof a === 'string' ? Buffer.from(a) : Buffer.from(a)
   const bb = typeof b === 'string' ? Buffer.from(b) : Buffer.from(b)
@@ -98,7 +99,7 @@ export function safeEqual(a, b) {
  * @param {number} [limit]
  * @returns {Promise<Buffer>}
  */
-export async function readBody(req, limit = 2 << 20) {
+export async function readBody(req: import('node:http').IncomingMessage, limit: number = 2 << 20): Promise<Buffer> {
   const parts = []
   let size = 0
   for await (const chunk of req) {
@@ -117,7 +118,7 @@ export async function readBody(req, limit = 2 << 20) {
  * @param {import('node:http').IncomingMessage} req
  * @param {{ limit?: number, requireObject?: boolean, emptyAsObject?: boolean }} [opts]
  */
-export async function readJson(req, { limit = 2 << 20, requireObject = false, emptyAsObject = false } = {}) {
+export async function readJson(req: import('node:http').IncomingMessage, { limit = 2 << 20, requireObject = false, emptyAsObject = false }: { limit?: number; requireObject?: boolean; emptyAsObject?: boolean } = {}) {
   const buf = await readBody(req, limit)
   if (!buf.length && emptyAsObject) return {}
   let body
@@ -136,11 +137,11 @@ export async function readJson(req, { limit = 2 << 20, requireObject = false, em
  * Create a bounded LRU cache of `stripTypeScriptTypes` output keyed by absolute path and invalidated by `(mtimeMs, size)`.
  * @param {number} [maxEntries=1024]
  */
-export function createTsStripCache(maxEntries = 1024) {
+export function createTsStripCache(maxEntries: number = 1024) {
   const cache = new Map()
   return {
     /** @param {string} fullPath */
-    async read(fullPath) {
+    async read(fullPath: string) {
       const st = await stat(fullPath)
       const hit = cache.get(fullPath)
       if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
@@ -167,7 +168,7 @@ const defaultTsStripCache = createTsStripCache(1024)
  * Read and strip TypeScript types from `fullPath` using the shared bounded `(mtimeMs, size)` cache.
  * @param {string} fullPath
  */
-export function readStrippedTs(fullPath) {
+export function readStrippedTs(fullPath: string) {
   return defaultTsStripCache.read(fullPath)
 }
 
@@ -179,13 +180,13 @@ export function readStrippedTs(fullPath) {
  * @param {string} contentType
  * @param {{ headers?: Record<string, string>, empty204?: boolean, send?: (res: any, code: number, body: any, type?: string) => void, onMissing?: (err: any) => void }} [opts]
  */
-export async function streamFile(res, fullPath, contentType, { headers = {}, empty204 = false, send, onMissing } = {}) {
+export async function streamFile(res: import('node:http').ServerResponse, fullPath: string, contentType: string, { headers = {}, empty204 = false, send, onMissing } = {}) {
   const reply = send ?? ((r, code, body, type = 'text/plain; charset=utf-8') => {
     r.writeHead(code, { ...headers, 'Content-Type': type })
     r.end(body)
   })
   if (res.destroyed || res.writableEnded) return
-  let st
+  let st: import('node:fs').Stats
   try { st = await stat(fullPath) } catch (err) {
     if (res.destroyed || res.writableEnded) return
     return onMissing ? onMissing(err) : reply(res, 404, 'not here')
@@ -193,7 +194,7 @@ export async function streamFile(res, fullPath, contentType, { headers = {}, emp
   if (res.destroyed || res.writableEnded) return
   if (empty204 && st.size === 0) return reply(res, 204, '')
   res.writeHead(200, { ...headers, 'Content-Type': contentType, 'Content-Length': String(st.size) })
-  await new Promise((resolveDone) => {
+  await new Promise<void>((resolveDone) => {
     const stream = createReadStream(fullPath)
     const finish = () => resolveDone()
     stream.on('error', (err) => {

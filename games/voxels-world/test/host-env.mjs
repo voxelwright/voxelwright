@@ -1,6 +1,6 @@
-// Issue #334 item 1: multiplayer host (`world.mjs`) and on-foot `shadow` worker set sea/rain via `bodies_set_env`.
+// Issue #334 item 1: multiplayer host (`world.ts`) and on-foot `shadow` worker set sea/rain via `bodies_set_env`.
 // Verifies that a wood body dropped into the Bay floats in a shared world (at startup and after a core hot swap),
-// and that `world.mjs` / `serve.mjs` / `main.ts` propagate `env` to the host core and `shadow` worker.
+// and that `world.ts` / `serve.ts` / `main.ts` propagate `env` to the host core and `shadow` worker.
 //
 //   node games/voxels-world/test/host-env.mjs
 import { readFileSync } from 'node:fs'
@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { Worker } from 'node:worker_threads'
 
 const corePath = fileURLToPath(new URL('../../../engine/page/core.wasm', import.meta.url))
-const worldUrl = new URL('../../../engine/world.mjs', import.meta.url)
+const worldUrl = new URL('../../../engine/world.ts', import.meta.url)
 
 const failures = []
 const check = (ok, what) => {

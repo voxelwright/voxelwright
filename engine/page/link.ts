@@ -1,5 +1,5 @@
 // A page's line to a shared world (#140): in place of the worker that moves what is loose, the
-// world process behind the page server (world.mjs), which does that for everyone in it. Asks go
+// world process behind the page server (world.ts), which does that for everyone in it. Asks go
 // up as they would to the worker; what comes down is the world's stream, in the world's order:
 // echoes of what anyone asked, at the moment it was done, and the core's words for what came of
 // it. Nothing here is decided by the page.
@@ -30,7 +30,7 @@ export interface Echo { by: string; blast?: [number, number, number]; radius?: n
   gone?: string
   /** What the realm says of itself, or a change to that (#264): only what is given. */
   realm?: Partial<Realm> }
-/** What a realm is (serve.mjs `recorded`): its name, what it is about in the words of whoever asked for it, where one arrives and how it looks. All of it is data someone sent. */
+/** What a realm is (serve.ts `recorded`): its name, what it is about in the words of whoever asked for it, where one arrives and how it looks. All of it is data someone sent. */
 export interface Realm {
   name: string
   about: string
@@ -71,7 +71,7 @@ export interface Someone { by: string; name: string; at: [number, number, number
 export interface Offer { rule: string; id: string; word: string; hold: boolean; aim: boolean; key: string; to: string[] | null }
 /** Something a rule shows people (rules/hands.ts): a line, meters (how full, 0 to 1), a score, picks to choose from, and who it is for (null: everyone). All of it is text a rule wrote: to be put as text. */
 export interface Shown { rule: string; id: string; line: string; meters: { label: string; full: number; colour: string }[]; score: { label: string; value: string } | null; choice: { id: string; word: string }[] | null; to: string[] | null }
-/** What the world says of the engine's plugins (serve.mjs, frame 11): the page sides there are, or something for one of them. */
+/** What the world says of the engine's plugins (serve.ts, frame 11): the page sides there are, or something for one of them. */
 export type Plugged = { list: { name: string; v: string }[] } | { plugin: string; state: unknown } | { plugin: string; once: unknown } | { plugin: string; gone: true } | { core: string; receipt?: string }
 /** Something a world made ready has said: an ask as it was done, the core's words, or where someone there is. */
 export interface Held { echo?: Echo; words?: Uint32Array<ArrayBuffer>; here?: Someone }

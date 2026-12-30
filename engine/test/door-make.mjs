@@ -1,4 +1,4 @@
-// Making in a lobby (#526): strangers' pages that joined a dedicated server (server.mjs, door.mjs) make things there
+// Making in a lobby (#526): strangers' pages that joined a dedicated server (server.mjs, door.ts) make things there
 // with the page's own maker (page/maker.ts, handed the world over the door), and a made thing is its maker's. The real
 // master (master/), server.mjs on the built static realm (`node sf/build.ts`), two pages from a plain host, and
 // clients on the wire (test/lobby.mjs) for what needs no picture: one an admin, one a hostile page.

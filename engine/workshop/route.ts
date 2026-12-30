@@ -1,5 +1,5 @@
 // The workshop's door on the helper (#264): from the game, the owner of this machine sends something the engine
-// could not do to a development session, which builds the missing engine plugin (plugins.mjs) and opens a PR.
+// could not do to a development session, which builds the missing engine plugin (plugins.ts) and opens a PR.
 //
 //   GET  /workshop/gaps            what models writing rules said they could not do, newest first:
 //                                  {gaps: [{id, line, count, by, wish, rule, askers: [{by, wish, name, rule, realm, at}], sent}]}
@@ -14,11 +14,11 @@
 //
 // After it is sent (`follow`, every half minute while anything is under way): the session's pull request is looked
 // for by its branch (`gh`), and when it is merged the game is told to look at its plugins again (with `--workshop-
-// checkout`, that checkout's plugins are first brought to main, as `node plug.mjs --at` does). When the plugin is in,
+// checkout`, that checkout's plugins are first brought to main, as `node plug.ts --at` does). When the plugin is in,
 // and the owner said yes when sending, each rule that wanted it is asked for again in the same words, by this
 // helper's own model, and put again under its id. Once: what comes of it is written down and shown.
 //
-// Who may. The helper's own door (helper.mjs): this machine's name, the world's own page, the secret. And only the
+// Who may. The helper's own door (helper.ts): this machine's name, the world's own page, the secret. And only the
 // door of this machine itself: by the tailnet's door all three are refused, whoever asks. So a session is started
 // by the person at this machine, who has read the brief, and by nobody and nothing else.
 //
@@ -28,7 +28,7 @@
 // argument of a command, never a branch: the session is started with a fixed command and the brief on its input.
 //
 // What comes of it. A session works in a checkout of its own and opens a PR. Nothing it writes is loaded by any
-// game until that PR is merged to main and the game is told to look (`node plug.mjs`).
+// game until that PR is merged to main and the game is told to look (`node plug.ts`).
 import { execFile } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { appendFile, mkdir, readFile } from 'node:fs/promises'
@@ -112,11 +112,11 @@ Give rules the one capability that the last line says is missing, as an engine p
 1. Read guide/engine-plugins.md, and engine/plugins/look/ as the example to follow (world.ts, guide.txt, check.ts).
 2. Find out whether the engine already offers it: start a server (below) and read its guide (curl -s http://127.0.0.1:<port>/world/). If it does, change nothing: say so in your final message and stop.
 3. Write engine/plugins/<name>/: world.ts (one file; what a rule may do goes under does, what it hears is said with hear or happen; check every field as a stranger's and refuse in words), page.ts only if a page must show or play something, guide.txt (the lines a model will write rules from: say every field and every limit), check.ts (the real server, a rule that is no game, what is wrong refused in words).
-4. If the plugin needs a door into the world that plugins are not given (guide/engine-plugins.md lists them), add it to doors in engine/world.mjs in one line and to guide/engine-plugins.md.
+4. If the plugin needs a door into the world that plugins are not given (guide/engine-plugins.md lists them), add it to doors in engine/world.ts in one line and to guide/engine-plugins.md.
 5. Add what a rule can now do and hear to the lists at the top of engine/test/whole.mjs (DOES, HEARS): that check is how a later merge is caught taking it away. Change nothing else outside your plugin's folder.
 
 CHECKS, in the foreground, each under ten minutes
-node scripts/worktree-link.mjs && npm --prefix engine run core
+node scripts/worktree-link.ts && npm --prefix engine run core
 node engine/plugins/<name>/check.ts
 npm --prefix engine run check -- --only types,plugged,plugins,whole
 
@@ -124,7 +124,7 @@ RULES OF THE ROAD
 Ports 5810 to 5819 and files under ~/.village/engine/workshop/. Never port 5740 or 5750, the engine-live checkout or ~/.village/engine/world/. Never run codex or gcloud. Synthetic data. Loopback only. No design documents.
 
 DELIVER
-Your branch is ${branch}, made from origin/main. One commit, subject "[#264] <what a rule can now do>". Before you push, read git diff --stat origin/main...HEAD: it must list only your plugin's folder and test/whole.mjs (and world.mjs and guide/engine-plugins.md if you added a door). Open a PR to main with gh. Do not merge it. Your final message: the PR's address, what a rule can now do and hear, what you ran and what it said.
+Your branch is ${branch}, made from origin/main. One commit, subject "[#264] <what a rule can now do>". Before you push, read git diff --stat origin/main...HEAD: it must list only your plugin's folder and test/whole.mjs (and world.ts and guide/engine-plugins.md if you added a door). Open a PR to main with gh. Do not merge it. Your final message: the PR's address, what a rule can now do and hear, what you ran and what it said.
 `
 
 /**
@@ -218,8 +218,8 @@ export function workshop({ journal = CANNOT, world, kept = KEPT, project, provid
           if (s.state === 'merged' && world) {
             // Merged: the game takes it. Its checkout's plugins are brought to main first, if this helper was told which checkout that is.
             const port = new URL(world).port
-            if (checkout) await run('node', [join(here, '..', 'plug.mjs'), '--port', port, '--at', checkout]).catch((e: Error) => say(`gap ${gap}: the game's checkout was not moved: ${e.message}`))
-            const now = await fetch(`${world}/plugins${checkout ? '' : '/look'}`, checkout ? undefined : { method: 'POST' }).then((r) => r.json()) as { plugins: Pick<PluginFound, 'name' | 'error'>[] } // (this engine's own server, plugins.mjs)
+            if (checkout) await run('node', [join(here, '..', 'plug.ts'), '--port', port, '--at', checkout]).catch((e: Error) => say(`gap ${gap}: the game's checkout was not moved: ${e.message}`))
+            const now = await fetch(`${world}/plugins${checkout ? '' : '/look'}`, checkout ? undefined : { method: 'POST' }).then((r) => r.json()) as { plugins: Pick<PluginFound, 'name' | 'error'>[] } // (this engine's own server, plugins.ts)
             if (!(s.plugins ?? []).length || !s.plugins!.every((n) => now.plugins.some((p) => p.name === n && !p.error))) continue
             await note({ gap, state: 'in' }); say(`gap ${gap}: ${s.plugins!.join(', ')} is in the game`)
             s.state = 'in'

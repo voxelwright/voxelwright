@@ -819,7 +819,7 @@ export function heroBakeOptions(id: string): HeroBakeOptions | null {
   }
 }
 
-/** Bake presets for cars baked in a style that is no hero's (serve.mjs's workbench bake). */
+/** Bake presets for cars baked in a style that is no hero's (serve.ts's workbench bake). */
 const STYLE_PRESETS: Readonly<Record<string, Readonly<Partial<Omit<HeroBakeOptions, 'colours'>> & { colours: readonly string[] }>>> = Object.freeze({
   saloon: Object.freeze({ long: 184, fitTall: 0.307, fitWide: 0.3945, cabin: 'saloon', bilateralIters: 3, panoramicRoof: true, colours: Object.freeze(['white', 'black', 'red', 'navy', 'silver']) }),
 })

@@ -39,7 +39,7 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = '') 
 
 const getWb = (ctx: StudioCtx): AssetWorkbench => {
   const wb = ctx.engine.workbench
-  if (!wb) throw new Error('Asset Workbench not active on this page (open ?stage=workbench or ?studio=1 on local serve.mjs)')
+  if (!wb) throw new Error('Asset Workbench not active on this page (open ?stage=workbench or ?studio=1 on local serve.ts)')
   return wb
 }
 

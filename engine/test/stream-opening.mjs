@@ -38,7 +38,7 @@ function hosted() {
   doors.push(door)
   return h
 }
-/** As the door sends a stream: each frame a message, one longer than a piece in pieces (door.mjs `flush`). */
+/** As the door sends a stream: each frame a message, one longer than a piece in pieces (door.ts `flush`). */
 const pieces = (frames) => frames.flatMap((f) => Array.from({ length: Math.ceil(f.length / (CHUNK - 4)) }, (_, i) => f.subarray(i * (CHUNK - 4), (i + 1) * (CHUNK - 4))))
 /** A page's line, and what it was told. */
 function line(via = null) {

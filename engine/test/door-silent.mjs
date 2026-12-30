@@ -23,7 +23,7 @@ const PORTS = Number(arg('ports', '6070')), port = (n) => PORTS + n
 const ROUNDS = Number(arg('rounds', '3')), TRICKLE = Number(arg('trickle', '30')) * 1000, SERVER = arg('server', 'server.mjs')
 /**
  * How long a join that says hello may take from its offer to its welcome, whatever is waiting at the door: a place
- * within 3 s (door.mjs PLACE_WAIT; joins answered under 2 s ago are not let go), its answer gathered, its channels open.
+ * within 3 s (door.ts PLACE_WAIT; joins answered under 2 s ago are not let go), its answer gathered, its channels open.
  * Measured here: 34 ms to 2.4 s.
  */
 const BOUND = 4000

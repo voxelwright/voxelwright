@@ -220,7 +220,7 @@ function isTileCore(c: object): c is TileCore {
 /**
  * A Bay tile taken by this core after the solver was asked about its place (#398 box 4): what it kept there (air, or a
  * coarser pack's ground) is made again from the tile, past its edge as far as a sector reaches, as the world's process
- * does (world.mjs `taken`), and what sleeps over it wakes to stand on it.
+ * does (world.ts `taken`), and what sleeps over it wakes to stand on it.
  */
 setTaken((core, x0, z0, size) => {
   if (!isTileCore(core)) return
@@ -650,7 +650,7 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
     if (action.kind === 'forget') { clearDisplayChecks(); rubbleStampInflightId = 0; branchTargets = []; bayAt = null; here = Promise.resolve(); joints.clear(); wreckers.clear(); tireTracked.clear(); rotorcraftIds.clear(); core.world_forget(); applyPagedConfig(core); return }
     if (ask.drive) {
       core.living_drive(ask.drive.id, ask.drive.go, ask.drive.turn, ask.drive.rise, ask.drive.roll ? 1 : 0, ask.drive.jump ? 1 : 0)
-      // Every drive says whether boost is held (a drive without it means off, as in world.mjs); rain wetness is owned
+      // Every drive says whether boost is held (a drive without it means off, as in world.ts); rain wetness is owned
       // by `bodies_set_env` (`rain_intensity`), while an omitted wetness or surface grip override goes as NaN (`drive_aux`, #307).
       core.living_drive_aux?.(ask.drive.id, ask.drive.boost ? 1 : 0, ask.drive.wetness ?? NaN, ask.drive.surfaceGrip ?? NaN)
     }

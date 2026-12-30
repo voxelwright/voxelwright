@@ -28,7 +28,7 @@ Keep routing aligned with `release/lanes.json`:
 
 - **Fresh thread per unit:** launch each task via `delegate_task` (`isolation: "worktree"` for separate checkout/PR). Never create a child's checkout in the shell, never queue a second unit into a running turn, and never reuse a long finished thread. Completed delegates wake the lead automatically — never poll.
 - **`run-agent` is paused:** do not add `run-agent` or `queued` labels; launch threads directly (`delegate_task` or `t3_thread_launch` off `origin/main`).
-- **Dispatch log:** record dispatches in `~/.village/dispatch-log.jsonl` (Claude Code logs automatically via `.claude/hooks/dispatch-log.mjs`).
+- **Dispatch log:** record dispatches in `~/.village/dispatch-log.jsonl` (Claude Code logs automatically via `.claude/hooks/dispatch-log.ts`).
 - **Split by file, not topic:** parallel delegates own disjoint files; each brief explicitly lists off-limit files. Serialize changes touching the same hot file (`march.ts`, `bay/mod.rs`). Stack dependent work on the pushed prerequisite branch rather than waiting for merge.
 - **Review shapes:** skip review on small test-covered fixes; run one cross-provider review on non-trivial systems/rendering/math PRs (no automatic second round unless rejecting a blocker or changing ABI/architecture); run an adversarial reviewer+critic pass only on high-risk untestable changes, shared formats, or user-data handling.
 - **Route open questions quickly:** ask delegates to surface cross-lane blockers and answer or route them promptly instead of letting them sit in issue comments.
@@ -39,7 +39,7 @@ Never brief 4–5 deliverables into one pillar-scoped thread. Split into three c
 
 - **Planner (30–45 min, Neon `xhigh` / Opus `high`–`xhigh` / Astra `high`):** 1 fault or 1 rubric subcheck per thread; posts concrete slices on the issue (exact files, exact change, `<= 2` skills, failing-before/passing-after CPU check).
 - **Implementer (`<= 20 min` target / `30 min` hard stop, Neon `high` / Sonnet `high` / Hydrogen `high` / Astra):** 1 slice = 1 PR (~100–250 LOC), fast CPU checks only, zero GPU/CI/review waiting; opens PR + 5-line issue relay and exits.
-- **Verifier (`15 min` cap, Neon `high` / Astra `medium`):** launch only when `node engine/heavy.mjs status` shows a free GPU slot; batches GPU checks and cold visual review on ready PR head(s), merges or files fix slices, updates proven `release/rubric.json` subchecks, and runs `node scripts/release-status.mjs --snapshot`.
+- **Verifier (`15 min` cap, Neon `high` / Astra `medium`):** launch only when `node engine/heavy.ts status` shows a free GPU slot; batches GPU checks and cold visual review on ready PR head(s), merges or files fix slices, updates proven `release/rubric.json` subchecks, and runs `node scripts/release-status.mjs --snapshot`.
 - **Tripwires:** `10` commits warn / `15` stop; implementer `> 20 min` (hard stop `30 min`) or idling on queue; `3` same-check failures; `3` waves with `0` rubric subchecks moved -> ask a fresh un-anchored Neon `high`–`xhigh` advisor *"do you agree with the direction and implementation?"*. Rotate coordinator after a wave lands or 6 hours.
 
 ## What every brief must contain
@@ -50,7 +50,7 @@ A delegate starts with zero parent history. Include:
 3. For a builder, at most 2 relevant skills named explicitly (`0` is fine). Sweep reviewers load **no** skills; judges get the area's facts.
 4. Numbered scope and exact proving commands (`--changed` while iterating; full targeted suite once on reported head).
 5. Visual/size proof when applicable: same-camera before/after crops next to reference + `npm --prefix engine run sf` byte delta; run a fresh eyes-on defect check before reporting.
-6. Execution rules: `node scripts/worktree-link.mjs` (never `npm ci`), commit format `[#<issue>] <change>` (no co-author lines), background long checks without polling, keep private photos/credentials out of git, and a short reply format.
+6. Execution rules: `node scripts/worktree-link.ts` (never `npm ci`), commit format `[#<issue>] <change>` (no co-author lines), background long checks without polling, keep private photos/credentials out of git, and a short reply format.
 
 ## Looking closely & landing
 
@@ -63,7 +63,7 @@ A delegate starts with zero parent history. Include:
 ## The machine (`knz-omarchy`)
 
 - **GPU turns (`engine/test/kit.mjs` `ENGINE_TURNS`):** single RTX 4090 (24 GB VRAM) + 31 GiB RAM. Never wrap checks in private locks. Rerun a transient red page check once and keep its log before calling a regression.
-- **Shared heavy queue (`engine/heavy.mjs`):** submit heavy jobs with `node engine/heavy.mjs submit cpu|gpu|ml [--ram <mb>] [--vram <mb>] [--exclusive|--alone] [--] <cmd...>` and wait via `node engine/heavy.mjs wait <id> --max 540` (exit `124` = still running). Check live slots/VRAM with `node engine/heavy.mjs status`. Keep CPU slots at **2** (31 GiB RAM ceiling; `release/lanes.json` `headless: 2`, `gpu: 3`). Use `--exclusive` / `--alone` only for timed gates or proven non-memory contention.
+- **Shared heavy queue (`engine/heavy.ts`):** submit heavy jobs with `node engine/heavy.ts submit cpu|gpu|ml [--ram <mb>] [--vram <mb>] [--exclusive|--alone] [--] <cmd...>` and wait via `node engine/heavy.ts wait <id> --max 540` (exit `124` = still running). Check live slots/VRAM with `node engine/heavy.ts status`. Keep CPU slots at **2** (31 GiB RAM ceiling; `release/lanes.json` `headless: 2`, `gpu: 3`). Use `--exclusive` / `--alone` only for timed gates or proven non-memory contention.
 - **Disk & long jobs:** run `scripts/hygiene.sh` on demand to prune clean merged worktrees and watch the 60 GiB free-space alarm. Long data jobs (city bake, facade paint) run from pinned copies under `~/.village/engine/bay` and hand off cleanly at checkpoint boundaries.
 
 ## Generalizing fixes & reporting

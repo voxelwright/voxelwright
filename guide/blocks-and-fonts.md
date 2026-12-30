@@ -21,7 +21,7 @@ flowchart LR
 | [`stage.ts`](https://github.com/voxelwright/voxelwright/blob/main/engine/blocks/stage.ts) | The page stage. One GPU device and the block pass, and nothing of the world: no sky, no ground, no frame loop. |
 | [`renderer.ts`](https://github.com/voxelwright/voxelwright/blob/main/engine/blocks/renderer.ts) | The kit's renderer on the page stage: `renderer()` resolves to an object with `draw(frame, canvas)` and `ownsCanvas: true`, or to `null` where there is no WebGPU or no adapter. |
 | [`world.ts`](https://github.com/voxelwright/voxelwright/blob/main/engine/blocks/world.ts) | `stand(stage, kit, where)` stands a panel of kit parts inside a 3D world, drawn with the world's camera, depth and sun. |
-| [`serve.mjs`](https://github.com/voxelwright/voxelwright/blob/main/engine/blocks/serve.ts) | A local server for the kit's showcase on this renderer and for the renderer's own check page. |
+| [`serve.ts`](https://github.com/voxelwright/voxelwright/blob/main/engine/blocks/serve.ts) | A local server for the kit's showcase on this renderer and for the renderer's own check page. |
 
 ## How a part reaches the screen
 

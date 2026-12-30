@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Warm Asset Workbench CLI daemon & client (#584, #630):
-// Keeps one headless WebGPU Chrome `?stage=workbench` session + Studio Bridge + `serve.mjs` warm
+// Keeps one headless WebGPU Chrome `?stage=workbench` session + Studio Bridge + `serve.ts` warm
 // using worktree-scoped state/assets (`<worktree>/.voxelwright/workbench/`), with:
 //   - Rich Pixel-to-Cause single-pixel & box shader inspector (`pick`)
 //   - Live hot-swappable shader uniform knobs (`knobs`) & fast cropped sweeps (`sweep`)
@@ -354,7 +354,7 @@ export function parseWorkbenchArgs(argv = process.argv.slice(2)) {
     return i >= 0 && args[i + 1] !== undefined && !args[i + 1].startsWith('--') ? args[i + 1] : fallback
   }
   const hasFlag = (name: string) => args.includes(`--${name}`)
-  // VW_WORKBENCH_STATE: the heavy queue (engine/heavy.mjs) gives every job a state file of its own, so a job never
+  // VW_WORKBENCH_STATE: the heavy queue (engine/heavy.ts) gives every job a state file of its own, so a job never
   // reuses a daemon another job or lane started, from other code.
   const statePath = resolve(flag('state', process.env.VW_WORKBENCH_STATE || DEFAULT_STATE))
   const positionals: string[] = []
@@ -900,7 +900,7 @@ export function latestPageSourceMtimeMs(pageDir = join(ENGINE_ROOT, 'page')) {
   return Math.floor(newest)
 }
 
-/** Returns newest mtime (ms) of the daemon's own code: `engine/serve.mjs`, every module of `engine/sf` (the workbench
+/** Returns newest mtime (ms) of the daemon's own code: `engine/serve.ts`, every module of `engine/sf` (the workbench
  * and the bake it runs in-process: hero-atlas, bake-mesh and the rest) and every car's cut spec in `engine/sf/cars`. A daemon started before the newest of these
  * holds stale handlers or bakes with stale code and must restart; a page reload cannot refresh it. */
 export function latestDaemonSourceMtimeMs(engineDir = ENGINE_ROOT) {
@@ -1088,7 +1088,7 @@ const clearStarting = (pid: number | undefined, path = statePath) => {
 }
 /**
  * Stops a daemon that `startDetachedDaemon` spawned and that never came up: its whole process group (it was spawned
- * detached, so it leads one, and its serve.mjs is in it), by that process number, TERM then KILL.
+ * detached, so it leads one, and its serve.ts is in it), by that process number, TERM then KILL.
  */
 export async function stopStartedDaemon(pid: number | undefined, path = statePath, { graceMs = 3000 } = {}) {
   const signal = (sig: NodeJS.Signals) => { try { process.kill(-pid!, sig) } catch { try { process.kill(pid!, sig) } catch { /* gone */ } } }
@@ -1253,7 +1253,7 @@ async function startDetachedDaemon({ workbenchDir = DEFAULT_ASSETS_DIR, viewport
   await stopStartedDaemon(child.pid, targetStatePath)
   const tail = existsSync(logPath) ? readFileSync(logPath, 'utf8').slice(-800) : ''
   throw new Error(`${ended ? 'The detached workbench daemon ended before it came up' : `Timed out after ${Math.round(waitMs / 1000)} s waiting for the detached workbench daemon (pid ${child.pid}, stopped)`}; check ${logPath}. ` +
-    `A daemon waits for one of the machine's GPU turns: capture through the heavy queue (node engine/heavy.mjs capture ...), which takes the turn first.\n${tail}`)
+    `A daemon waits for one of the machine's GPU turns: capture through the heavy queue (node engine/heavy.ts capture ...), which takes the turn first.\n${tail}`)
 }
 
 /**
@@ -1266,7 +1266,7 @@ export const daemonBakeStale = (st: Pick<DaemonState, 'startedMs' | 'daemonSourc
   daemonCodeStale(st, engineDir) || latestPageSourceMtimeMs(join(engineDir, 'page')) > Number(st?.startedMs ?? 0)
 
 /**
- * Whether daemon `st` started before its own bake code last changed (serve.mjs, and the modules of sf/ and sf/cars/): it bakes
+ * Whether daemon `st` started before its own bake code last changed (serve.ts, and the modules of sf/ and sf/cars/): it bakes
  * in-process with the modules it loaded, so it would bake the old code, a cut spec edit included.
  */
 export const daemonCodeStale = (st: Pick<DaemonState, 'daemonSourceMtime'> | null | undefined, engineDir = ENGINE_ROOT) => latestDaemonSourceMtimeMs(engineDir) > Number(st?.daemonSourceMtime ?? 0)
@@ -1283,7 +1283,7 @@ async function ensureDaemonHealthy({ noReload = false, restoreOnReload = false }
     if (!starting) return
     throw new Error(`A workbench daemon (pid ${starting.pid}) for ${statePath} has been starting for ${Math.round((Date.now() - starting.startedMs) / 1000)} s ` +
       '(it waits for a GPU turn, then its page); a second one would only wait behind it. Wait for its state file, stop it ' +
-      `(node engine/sf/workbench.ts stop${statePath === DEFAULT_STATE ? '' : ` --state ${statePath}`}), or capture through the heavy queue (node engine/heavy.mjs capture ...).`)
+      `(node engine/sf/workbench.ts stop${statePath === DEFAULT_STATE ? '' : ` --state ${statePath}`}), or capture through the heavy queue (node engine/heavy.ts capture ...).`)
   }
   if (!existsSync(statePath)) refuseIfStarting()
 
@@ -1322,7 +1322,7 @@ async function ensureDaemonHealthy({ noReload = false, restoreOnReload = false }
   }
 
   if (!autoStarted && !noReload && daemonCodeStale(st)) {
-    // The daemon's own code (serve.mjs, workbench*.ts) changed since it started: a page reload cannot
+    // The daemon's own code (serve.ts, workbench*.ts) changed since it started: a page reload cannot
     // refresh its handlers, so restart it cleanly.
     await stopDaemonProcess(st)
     st = await startDetachedDaemon({
@@ -1383,14 +1383,14 @@ async function cmdServe(): Promise<DaemonState | undefined> {
   mkdirSync(workbenchDir, { recursive: true })
 
   const srv = await new Promise<{ url: string; process: import('node:child_process').ChildProcessByStdio<null, import('node:stream').Readable, import('node:stream').Readable> }>((resolveStart, rejectStart) => {
-    const child = spawn(process.execPath, ['serve.mjs', '--port', String(port), '--workbench', '--workbench-dir', workbenchDir], {
+    const child = spawn(process.execPath, ['serve.ts', '--port', String(port), '--workbench', '--workbench-dir', workbenchDir], {
       cwd: ENGINE_ROOT,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     let out = ''
     let done = false
     const timer = setTimeout(() => {
-      if (!done) { done = true; child.kill('SIGTERM'); rejectStart(new Error(`serve.mjs timed out: ${out.slice(0, 250)}`)) }
+      if (!done) { done = true; child.kill('SIGTERM'); rejectStart(new Error(`serve.ts timed out: ${out.slice(0, 250)}`)) }
     }, 15_000)
     const onData = (chunk: Buffer) => {
       out += chunk.toString('utf8')
@@ -1404,7 +1404,7 @@ async function cmdServe(): Promise<DaemonState | undefined> {
     child.stdout.on('data', onData)
     child.stderr.on('data', onData)
     child.once('exit', (code) => {
-      if (!done) { done = true; clearTimeout(timer); rejectStart(new Error(`serve.mjs exited ${code}: ${out.slice(0, 300)}`)) }
+      if (!done) { done = true; clearTimeout(timer); rejectStart(new Error(`serve.ts exited ${code}: ${out.slice(0, 300)}`)) }
     })
   })
 

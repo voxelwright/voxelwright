@@ -13,7 +13,7 @@ PY=~/.village/engine/bay/venv/bin/python
 $PY engine/bay/fetch.py 551.7_4183.5      # raw data into ~/.village/engine/bay/raw/<square>/
 $PY engine/bay/bake.py 551.7_4183.5       # the pack and names in ~/.village/engine/bay/packs/
 $PY engine/bay/tiles.py                   # cut every baked square into tiles
-cd engine && node serve.mjs --port 5920   # then open http://127.0.0.1:5920/city?bay=1
+cd engine && node serve.ts --port 5920   # then open http://127.0.0.1:5920/city?bay=1
 ```
 
 `VILLAGE_BAY_ROOT` points these scripts and the page server at another root than `~/.village/engine/bay`.
@@ -45,7 +45,7 @@ Active everyday San Francisco building fidelity runs through the `#2580` Option 
 | `house_observe.py` | Queries a local image-text model (`unsloth/gemma-4-31B-it-unsloth-bnb-4bit` by default via `--model`, with `vllm`/`transformers`, or `--backend mock` for plumbing tests) against rectified crops into strict schema forms with multi-view agreement and content-addressed caching. |
 | `house_priors.py` | Fits and evaluates building priors from parcel/assessor records and photo observations (`--min-views 1|2`, `--exclude-split`, `--holdout-neighbourhood`), enforcing holdout isolation (`noe_holdout`) and `>= +10` percentage point accuracy lift before promotion. |
 | `bake_traits.py` | Deterministic `ARC1` building-trait baker (`--mode priors-only|calibrated`) mapping open-data priors and non-doubtful VLM observations + rectified crop Lab colours into engine palette `Kind`s for `engine/sf/build.ts --traits`, refusing holdout leaks and in-repo outputs. |
-| `house_render_judge.ts` | Renders the live game from each photograph's exact camera (via `engine/heavy.mjs gpu`), unrolls onto each wall, and ranks fronts in **scorecard.md** / **scorecard.json** for side-by-side human inspection. |
+| `house_render_judge.ts` | Renders the live game from each photograph's exact camera (via `engine/heavy.ts gpu`), unrolls onto each wall, and ranks fronts in **scorecard.md** / **scorecard.json** for side-by-side human inspection. |
 
 ```sh
 PY=~/.village/engine/bay/venv/bin/python

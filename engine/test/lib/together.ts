@@ -17,7 +17,7 @@
 // `--world FILE` starts from a copy of a world much was done to (a server's `world.log`): how a page joins that one is
 // not how it joins an empty one.
 //
-// Pages take a GPU turn (kit.mjs): run it through `node heavy.mjs submit gpu --label … -- node test/….mjs`.
+// Pages take a GPU turn (kit.mjs): run it through `node heavy.ts submit gpu --label … -- node test/….mjs`.
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'

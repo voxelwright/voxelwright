@@ -1,4 +1,4 @@
-// `world.gone(id)`: an actor of the rule's leaves (#264). It was a line of world.mjs; it is here as the proof that
+// `world.gone(id)`: an actor of the rule's leaves (#264). It was a line of world.ts; it is here as the proof that
 // the plugin form carries what the engine already had. One that was a resident of the town is let go and walks
 // back to its round (#218); any other is simply no longer there.
 import type { World, WorldPlugin } from '../doors.ts'

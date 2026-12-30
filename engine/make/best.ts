@@ -3,14 +3,14 @@
 // Behind it the best model writes its own, which takes minutes, and that one takes the first one's place where it
 // stands, if the first is still as it was put (nobody holds it, it has not been moved or taken out). Either way the
 // better one is kept, so the next asker of that wish gets it with no model and no wait.
-import { make, undo } from '../make.mjs'
+import { make, undo } from '../make.ts'
 import { fieldKeys } from './form.ts'
 import { recalled } from './library.ts'
 import type { Entry, Library } from './library.ts'
 import type { Ask, Picture } from './model.ts'
 import type { Fetched } from './link.ts'
 
-/** What came of one making (make.mjs `make`; maker.ts names it too), as far as it is read here. */
+/** What came of one making (make.ts `make`; maker.ts names it too), as far as it is read here. */
 export interface Outcome {
   state: string; why?: string; left?: unknown; reply?: string; name?: string; model?: string
   id?: string; origin?: number[]; facing?: string; swapped?: boolean; toCells?: () => string

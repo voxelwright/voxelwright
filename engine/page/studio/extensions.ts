@@ -565,7 +565,7 @@ function makeWorkshopPlusExtension(): StudioExtension {
             if (ctx.engine.workshop) {
               ctx.engine.workshop.show(!ctx.engine.workshop.open)
             } else {
-              ctx.notice('Classic Workshop requires local helper (engine/helper.mjs)', 2500)
+              ctx.notice('Classic Workshop requires local helper (engine/helper.ts)', 2500)
             }
           }
           const newPlugin = el('button', 'st-btn primary', 'Build New Engine Plugin in T3')

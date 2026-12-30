@@ -177,7 +177,7 @@ def snapshot(dist, output, *, renderer_engine=None):
         raise ValueError("build the selected renderer core before staging")
     sources = [dist / folder for folder in folders + optional + modules]
     renderer_sources = {folder: engine / folder for folder in roots}
-    for folder in ("runtime", "render", "sf-walks.mjs", "text.mjs"):
+    for folder in ("runtime", "render", "sf-walks.mjs", "text.ts"):
         if (engine / folder).exists():
             renderer_sources[folder] = engine / folder
     for folder in ("games/voxels-world/src", "games/voxels-world/places/sf", "kits/characters", "kits/combat", "kits/vehicles", "kits/open-world"):

@@ -1,20 +1,21 @@
+// @ts-nocheck
 // Stands a kept instrument in a shared world (#247): a few cells for its body and a record whose `sounds` hold its
 // voice and the surface it is played by (page/sound/instruments.ts). Walk up to it in the page and press E.
 // No model is run: until the making lane's ask returns `sounds` with a thing, this is how one gets there.
 //
-//   node instrument.mjs piano --world http://127.0.0.1:5764 [--at x,z] [--sounds file.json]   (guitar, ocarina, piano)
-//   node instrument.mjs --gone piano-1 --world http://127.0.0.1:5764
+//   node instrument.ts piano --world http://127.0.0.1:5764 [--at x,z] [--sounds file.json]   (guitar, ocarina, piano)
+//   node instrument.ts --gone piano-1 --world http://127.0.0.1:5764
 import { readFileSync } from 'node:fs'
 import { INSTRUMENTS } from './page/sound/instruments.ts'
 import { sounds } from './page/sound/patch.ts'
 
-const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
+const arg = (name: string, fallback?: string) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
 const world = arg('world', 'http://127.0.0.1:5764'), which = process.argv[2]
 const post = async (body) => { const r = await fetch(`${world}/world/ask`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ by: 'sound', ...body }) }); return { status: r.status, text: await r.text() } }
 if (which === '--gone') { console.log(await post({ gone: process.argv[3] })); process.exit(0) }
 
 const kept = INSTRUMENTS.find((i) => i.name === which)
-// A file of sounds, or a kept reply of voice.mjs ({wish, tries, sounds}).
+// A file of sounds, or a kept reply of voice.ts ({wish, tries, sounds}).
 const file = arg('sounds', '') ? JSON.parse(readFileSync(arg('sounds'), 'utf8')) : null
 const given = file ? ('wish' in file && 'sounds' in file ? file.sounds : file) : kept?.sounds
 const read = sounds(given)

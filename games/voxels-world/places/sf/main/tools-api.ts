@@ -394,7 +394,7 @@ export function createRecore(deps: Pick<ToolsApiDeps,
     // Manual reloads and recovery from a failed worker still replace the core.
     if (realm && url === installed && !startWorld.coreReverted && !deps.getShadowCoreReverted()) return 0
     if (startWorld.options.pagedCore) throw new Error('Reload the page to replace the paged world core')
-    // In a shared world the server owns the edits, and swaps no core under a bound release itself (serve.mjs). The page
+    // In a shared world the server owns the edits, and swaps no core under a bound release itself (serve.ts). The page
     // follows it, and then names no release for a snapshot (bay.ts `buildingRelease`).
     const kept = realm ? undefined : keepsCore()
     if (kept) { await untilCancelled(kept, signal); checkCurrent() }

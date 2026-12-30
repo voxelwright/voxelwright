@@ -20,7 +20,7 @@ import {
   saveState,
   syncReportBlobs,
   withStateLock,
-} from './report-triage.mjs'
+} from './report-triage.ts'
 
 const SHA_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 const SHA_B = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'

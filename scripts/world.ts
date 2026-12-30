@@ -1,3 +1,4 @@
+// @ts-nocheck
 // A local realm uses only its pinned inputs, even on the machine that packed them.
 import { spawnSync } from 'node:child_process'
 import { createServer } from 'node:net'
@@ -19,7 +20,7 @@ await new Promise((done) => {
   const probe = createServer().once('error', (error) => { console.error(busy(error)); process.exit(1) })
   probe.listen(port, '127.0.0.1', () => probe.close(done))
 })
-function step(label, script, args, env) {
+function step(label: string, script: string, args: string[], env: NodeJS.ProcessEnv | { HOME: string; VOXELWRIGHT_EGG_MEDIA: string; TZ?: string }) {
   const start = performance.now()
   const child = spawnSync(process.execPath, [script, ...args], { stdio: 'inherit', env })
   if (child.status !== 0) process.exit(child.status ?? 1)

@@ -36,7 +36,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { brotliCompressSync, constants } from 'node:zlib'
-import { answerPings } from '../ping.mjs'
+import { answerPings } from '../ping.ts'
 import { plain } from '../player/serve.ts'
 import { mirrorPage } from './lib/mirror.ts'
 import { arg, chrome, here, loadPlaywright, serve, shotBuffer } from './kit.mjs'
@@ -138,7 +138,7 @@ if (!['join', 'game'].includes(only)) {
   await new Promise((done) => mute.bind(0, '127.0.0.1', done))
   const near = `127.0.0.1:${pings.port}`, away = `127.0.0.1:${await farOff()}`, silent = `127.0.0.1:${mute.address().port}`
 
-  // (A server answers one address so many times a second, ping.mjs `EACH`: a crowd of them is not all one.)
+  // (A server answers one address so many times a second, ping.ts `EACH`: a crowd of them is not all one.)
   const crowd = []
   for (let i = 0; i < 6; i++) crowd.push(`127.0.0.1:${await farOff()}`)
 

@@ -1,3 +1,4 @@
+// @ts-nocheck
 // The D1/R2 store and its auth, as one Worker. Local only: `cf dev --local` in this folder.
 //
 //   GET  /edit                  a bare page to set up a passkey, sign in and publish a test post
@@ -12,8 +13,8 @@
 // Posts live in D1 (index.md, the file list, every revision); files live in R2 under their
 // SHA-256, so a revision is just a list of hashes and old revisions cost nothing extra.
 import { checkSubmission } from "../../core.ts";
-import * as auth from "./auth.mjs";
-import { EDIT_HTML, EDIT_JS } from "./edit-page.mjs";
+import * as auth from "./auth.ts";
+import { EDIT_HTML, EDIT_JS } from "./edit-page.ts";
 
 const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS posts (slug TEXT PRIMARY KEY, index_md TEXT NOT NULL, files TEXT NOT NULL, revision INTEGER NOT NULL, updated_at TEXT NOT NULL, updated_by TEXT NOT NULL)",
@@ -32,7 +33,7 @@ const SECURITY = {
   "cache-control": "no-store",
 };
 
-function json(status, body, headers = {}) {
+function json(status: number, body, headers = {}) {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json; charset=utf-8", ...SECURITY, ...headers } });
 }
 
@@ -45,11 +46,11 @@ async function readJson(req, max = 40 * 1024 * 1024) {
   return JSON.parse(text);
 }
 
-async function hashHex(bytes) {
+async function hashHex(bytes: Uint8Array<ArrayBufferLike>) {
   return [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-async function publish(env, writer, body) {
+async function publish(env, writer: string, body) {
   const files = {};
   for (const [name, f] of Object.entries(body?.files ?? {})) {
     if (typeof f?.text === "string") files[name] = f.text;
@@ -64,7 +65,7 @@ async function publish(env, writer, body) {
   const base = body.baseRevision ?? 0;
   if ((current?.revision ?? 0) !== base) return [409, { error: "the post changed since you opened it", revision: current?.revision ?? 0 }];
 
-  const list = {};
+  const list: Record<string, { sha256: string; size: number }> = {};
   for (const [name, bytes] of Object.entries(checked.post.files)) {
     if (name === "index.md") continue;
     const sha = await hashHex(bytes);
@@ -107,7 +108,7 @@ export default {
       if (!(await auth.same(bearer, env.BUILD_TOKEN ?? ""))) return json(401, { error: "build token required" });
       if (path === "/api/export") {
         const { results } = await env.DB.prepare("SELECT slug, index_md, files, revision, updated_at FROM posts ORDER BY slug").all();
-        return json(200, { posts: results.map((r) => ({ ...r, files: JSON.parse(r.files) })) });
+        return json(200, { posts: results.map((r: { files: string }) => ({ ...r, files: JSON.parse(r.files) })) });
       }
       const sha = path.slice("/api/blob/".length);
       if (!/^[a-f0-9]{64}$/.test(sha)) return json(400, { error: "bad hash" });

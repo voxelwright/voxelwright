@@ -169,7 +169,7 @@ check(same(policyOf(), POLICY) && !POLICY.enabled && POLICY.regenTtlMs === 600_0
 if (!process.argv.includes('--rules')) {
   const dir = mkdtempSync(join(tmpdir(), 'engine-anchors-')), wait = (ms) => new Promise((r) => setTimeout(r, ms))
   const serve = async (file, more = []) => {
-    const child = spawn('node', ['serve.mjs', '--port', '0', '--reports', '/dev/null', '--world', file, ...more], { cwd: here, stdio: ['ignore', 'pipe', 'inherit'] })
+    const child = spawn('node', ['serve.ts', '--port', '0', '--reports', '/dev/null', '--world', file, ...more], { cwd: here, stdio: ['ignore', 'pipe', 'inherit'] })
     let said = ''
     const url = await new Promise((resolve, reject) => {
       child.stdout.on('data', (chunk) => { said += chunk; const m = /engine page on (http:\/\/127\.0\.0\.1:\d+)/.exec(said); if (m) resolve(m[1]) })

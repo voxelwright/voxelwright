@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// @ts-nocheck
 // One queue per machine for heavy jobs (#584): bakes, captures, mask cuts, splits, fairs.
 //
 // Lanes used to wrap each heavy step in `flock ~/.village/heavy.lock`, and every workbench daemon held one of the
@@ -20,12 +21,12 @@
 //   - is one command with its host (this machine today) and the files it reads and writes named in its record
 //     (`--input`/`--output`, and a bake's or a capture's own from its arguments), so it can be moved to another host.
 //
-//   node engine/heavy.mjs submit <kind> [--prio high|normal|low] [--label <text>] [--vram <mb>] [--ram <mb>] [--exclusive | --alone] [--input <path>]... [--output <path>]... [--] <args...>
-//   node engine/heavy.mjs wait <id> [--max <seconds>]     # exit 124: still queued or running, wait again
-//   node engine/heavy.mjs <kind> [...] [--] <args...>      # submit and wait to the end
-//   node engine/heavy.mjs status [--last <n>] [--json]
-//   node engine/heavy.mjs cancel <id>
-//   node engine/heavy.mjs config [overlap on|off | gpu-slots <n> | cpu-slots <n> | vram-headroom <mb> | ram-headroom <mb>]
+//   node engine/heavy.ts submit <kind> [--prio high|normal|low] [--label <text>] [--vram <mb>] [--ram <mb>] [--exclusive | --alone] [--input <path>]... [--output <path>]... [--] <args...>
+//   node engine/heavy.ts wait <id> [--max <seconds>]     # exit 124: still queued or running, wait again
+//   node engine/heavy.ts <kind> [...] [--] <args...>      # submit and wait to the end
+//   node engine/heavy.ts status [--last <n>] [--json]
+//   node engine/heavy.ts cancel <id>
+//   node engine/heavy.ts config [overlap on|off | gpu-slots <n> | cpu-slots <n> | vram-headroom <mb> | ram-headroom <mb>]
 //
 // A job starts beside others only while the machine has the main memory for it: what `--ram` says, else the most it
 // took in its last three runs under the same label, else its kind's guess. Three browsers each with a city in them
@@ -38,10 +39,10 @@
 // (sf/source-fair.ts) take that script's arguments; split, cpu, gpu and ml take a whole command.
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync, type PathOrFileDescriptor, type PathLike } from 'node:fs'
 import { homedir, hostname } from 'node:os'
 import { basename, dirname, join, relative, resolve } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL, type URL } from 'node:url'
 
 const SELF = fileURLToPath(import.meta.url)
 const WORKTREE = resolve(dirname(SELF), '..')
@@ -69,7 +70,7 @@ const PRIO = { high: 1, normal: 0, low: -1 }
 /** Where jobs run. Only this machine today; the field is there so another host can be named later. */
 export const LOCAL_HOST = hostname()
 /** The value a script's `--name` flag has in `args`, or undefined. */
-const valueOf = (args, name) => { const i = args.indexOf(`--${name}`); if (i >= 0 && args[i + 1] !== undefined && !args[i + 1].startsWith('--')) return args[i + 1]; return args.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3) }
+const valueOf = (args: string[], name: string) => { const i = args.indexOf(`--${name}`); if (i >= 0 && args[i + 1] !== undefined && !args[i + 1].startsWith('--')) return args[i + 1]; return args.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3) }
 /**
  * The files a job reads and writes: those named on submit (`--input`, `--output`) and, for the kinds the queue knows,
  * those in their own arguments. Each is `{ path, equal, asset? }`: an absolute path, how a copy made elsewhere counts as
@@ -78,8 +79,8 @@ const valueOf = (args, name) => { const i = args.indexOf(`--${name}`); if (i >= 
  * job starts (inputs) and ends (outputs). A job record names them so it never depends on a shared working folder or
  * on what an earlier job left without saying so: a capture's inputs are the bake's record, sidecars and provenance.
  */
-export function jobFiles(kind, args, { inputs = [], outputs = [], assetId = null } = {}, cwd = process.cwd()) {
-  const at = (path, equal, asset) => (path ? { path: resolve(cwd, path), equal, ...(asset ? { asset } : {}) } : null)
+export function jobFiles(kind: string, args: string[], { inputs = [], outputs = [], assetId = null } = {}, cwd = process.cwd()) {
+  const at = (path: string | undefined, equal: string, asset?: string | undefined | null) => (path ? { path: resolve(cwd, path), equal, ...(asset ? { asset } : {}) } : null)
   const ins = inputs.map((p) => at(p, 'byte')), outs = outputs.map((p) => at(p, 'byte'))
   const assets = join(WORKTREE, '.voxelwright', 'workbench', 'assets')
   if (kind === 'bake') {
@@ -91,19 +92,19 @@ export function jobFiles(kind, args, { inputs = [], outputs = [], assetId = null
     ins.push(at(valueOf(args, 'workbench-dir') ?? assets, 'content', assetId), at(valueOf(args, 'refs'), 'byte'), at(valueOf(args, 'glb'), 'byte'))
     outs.push(at(valueOf(args, 'out'), 'pixels'))
   }
-  const seen = new Set()
-  const uniq = (list) => list.filter((e) => e && !seen.has(`${e.path}|${e.asset ?? ''}`) && seen.add(`${e.path}|${e.asset ?? ''}`))
+  const seen = new Set<string>()
+  const uniq = (list: ({ asset?: string | undefined; path: string; equal: string; } | null)[]) => list.filter((e) => e && !seen.has(`${e.path}|${e.asset ?? ''}`) && seen.add(`${e.path}|${e.asset ?? ''}`))
   return { inputs: uniq(ins), outputs: uniq(outs) }
 }
 
 /** A baked asset's own files in `dir`: its record, provenance and every sidecar the record names. */
-export function assetFiles(dir, id) {
+export function assetFiles(dir: string, id) {
   const files = [`${id}.json`, `${id}.prov.json`, `${id}.prov.bin`]
   const record = readJson(join(dir, `${id}.json`))
   for (const d of [record?.heroMesh, record?.heroLod1, record?.heroSurfaceMask, ...(record?.heroSubMeshes ?? []).map((s) => s?.descriptor)]) if (d?.url) files.push(d.url)
   return files.map((f) => join(dir, f)).filter((f) => existsSync(f))
 }
-const sha256 = (file) => createHash('sha256').update(readFileSync(file)).digest('hex')
+const sha256 = (file: PathOrFileDescriptor) => createHash('sha256').update(readFileSync(file)).digest('hex')
 /** Fills in an entry's sha256: a file's own, or for a folder each file's (`files`) and one over their list; null if missing. */
 export function hashEntry(entry) {
   const out = { ...entry, sha256: null }
@@ -112,7 +113,7 @@ export function hashEntry(entry) {
     if (!statSync(entry.path).isDirectory()) return { ...out, sha256: sha256(entry.path) }
     const list = entry.asset ? assetFiles(entry.path, entry.asset) : []
     if (!entry.asset) {
-      const walk = (d) => { for (const e of readdirSync(d, { withFileTypes: true })) { const p = join(d, e.name); if (e.isDirectory()) walk(p); else if (e.isFile() && list.length < 5000) list.push(p) } }
+      const walk = (d: PathLike) => { for (const e of readdirSync(d, { withFileTypes: true })) { const p = join(d, e.name); if (e.isDirectory()) walk(p); else if (e.isFile() && list.length < 5000) list.push(p) } }
       walk(entry.path)
     }
     const files = list.sort().map((p) => ({ path: relative(entry.path, p), sha256: sha256(p) }))
@@ -120,13 +121,13 @@ export function hashEntry(entry) {
   } catch { return out }
 }
 /** What a job needs of a host: Node 24 or newer, hardware WebGPU for a GPU job, and the memory its kind last took here. */
-const requirements = (kind, label, cls) => {
+const requirements = (kind: string, label: string, cls: string) => {
   const like = readLog().filter((e) => e.kind === kind && e.peakRssMb && e.code === 0)
   const same = like.filter((e) => e.label === label)
   return { node: '>=24', webgpu: cls === 'gpu', peakRamMb: (same.at(-1) ?? like.at(-1))?.peakRssMb ?? null }
 }
 const node = process.execPath
-const script = (rel) => (args) => [node, join(WORKTREE, rel), ...args]
+const script = (rel: string) => (args) => [node, join(WORKTREE, rel), ...args]
 /** Default concurrency and memory safety settings. The slots are a ceiling: free memory decides how many of them fill. */
 export const DEFAULT_CONFIG = { overlap: true, gpuSlots: 3, cpuSlots: 2, vramHeadroomMb: 2048, ramHeadroomMb: 2048 }
 /** Grace window after a GPU job starts during which its declared vramMb is reserved on top of nvidia-smi free VRAM. */
@@ -148,30 +149,30 @@ export const KINDS = {
   ml: { cls: 'gpu', vramMb: 6144, ramMb: 8192, argv: (args) => args },
 }
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-const pidAlive = (pid) => {
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+const pidAlive = (pid: number | undefined) => {
   if (!Number.isInteger(pid) || pid <= 0) return false
   try { process.kill(pid, 0); return true } catch (e) { return e.code === 'EPERM' }
 }
 /** A process's start time (clock ticks since boot, Linux), so a number reused by another process is not taken for it. */
-const procStart = (pid) => { try { return readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ').pop().split(' ')[19] ?? null } catch { return null } }
-const alive = (who) => !!who && pidAlive(who.pid) && (!who.start || procStart(who.pid) === who.start)
+const procStart = (pid: number) => { try { return readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ').pop().split(' ')[19] ?? null } catch { return null } }
+const alive = (who: { pid: number; start: string | null }) => !!who && pidAlive(who.pid) && (!who.start || procStart(who.pid) === who.start)
 const me = () => ({ pid: process.pid, start: procStart(process.pid) })
-const commandOf = (pid) => { try { return readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').join(' ').trim() } catch { return '' } }
+const commandOf = (pid: number) => { try { return readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').join(' ').trim() } catch { return '' } }
 const secs = (ms) => (ms === undefined || ms === null || !Number.isFinite(ms) ? '-' : ms < 120_000 ? `${Math.round(ms / 1000)} s` : `${(ms / 60_000).toFixed(1)} min`)
 
-const readJson = (file) => { try { return JSON.parse(readFileSync(file, 'utf8')) } catch { return null } }
-const writeJson = (file, value) => {
+const readJson = (file: string) => { try { return JSON.parse(readFileSync(file, 'utf8')) } catch { return null } }
+const writeJson = (file: string, value) => {
   mkdirSync(dirname(file), { recursive: true })
   const tmp = `${file}.${process.pid}.new`
   writeFileSync(tmp, JSON.stringify(value))
   renameSync(tmp, file)
 }
-const ticketFile = (id) => join(TICKETS, `${id}.json`)
-export const jobDir = (id) => join(JOBS_ROOT, id)
-const readTicket = (id) => readJson(ticketFile(id))
+const ticketFile = (id: string) => join(TICKETS, `${id}.json`)
+export const jobDir = (id: string) => join(JOBS_ROOT, id)
+const readTicket = (id: string) => readJson(ticketFile(id))
 /** Changes a ticket in place (read, change, write whole). Each ticket is written by its own runner and exec only. */
-const updateTicket = (id, change) => {
+const updateTicket = (id: string, change) => {
   const t = readTicket(id)
   if (!t) return null
   Object.assign(t, change)
@@ -195,7 +196,7 @@ const normalizeConfig = (cfgOrOverlap) => (typeof cfgOrOverlap === 'boolean'
   ? { overlap: cfgOrOverlap, gpuSlots: 1, cpuSlots: 1, vramHeadroomMb: DEFAULT_CONFIG.vramHeadroomMb }
   : { ...DEFAULT_CONFIG, ...cfgOrOverlap })
 const isConcurrent = (cfg) => cfg.overlap || cfg.gpuSlots > 1 || cfg.cpuSlots > 1
-const order = (a, b) => (b.prio - a.prio) || (a.submitted - b.submitted) || (a.id < b.id ? -1 : 1)
+const order = (a: { prio: number; submitted: number; id: number }, b) => (b.prio - a.prio) || (a.submitted - b.submitted) || (a.id < b.id ? -1 : 1)
 /** Which jobs exclude each other: everything, or (overlap on) only jobs of the same class. */
 const sameLine = (a, b, overlap) => !overlap || a.cls === b.cls
 
@@ -223,24 +224,24 @@ export function probeRam() {
   if (said) return { freeMb: Number(said) }
   try { return { freeMb: Math.round(Number(/^MemAvailable:\s+(\d+)/m.exec(readFileSync('/proc/meminfo', 'utf8'))[1]) / 1024) } } catch { return null }
 }
-const ramFile = (id) => join(jobDir(id), 'ram.json')
+const ramFile = (id: string) => join(jobDir(id), 'ram.json')
 const ramNeed = (t) => t.ramMb ?? KINDS[t.kind]?.ramMb ?? 0
-/** How long a job nobody has measured (an older heavy.mjs runs it) is taken to be still filling its memory. */
+/** How long a job nobody has measured (an older heavy.ts runs it) is taken to be still filling its memory. */
 const RAM_GRACE_MS = 60_000
 /** What a running job is still to take: what it needs less what it was last seen to hold. */
-const ramToCome = (t, now) => {
+const ramToCome = (t: { id: string; started: number }, now: number) => {
   const held = readJson(ramFile(t.id))?.nowMb
   if (held === undefined && t.started && now - t.started > RAM_GRACE_MS) return 0
   return Math.max(0, ramNeed(t) - (held ?? 0))
 }
 /** The most a job of this label took in its last three measured runs, or null. */
-const ramBefore = (kind, label) => {
+const ramBefore = (kind: string, label: string) => {
   const seen = label ? readLog().filter((e) => e.kind === kind && e.label === label && e.peakRamMb).slice(-3).map((e) => e.peakRamMb) : []
   return seen.length ? Math.max(...seen) : null
 }
 
 /** Appends one finished job to the log, with its times. */
-const logJob = (t, code, how) => {
+const logJob = (t, code: number | null, how: string) => {
   const ranFrom = t.turnAt ?? t.started, ended = Date.now()
   const entry = {
     id: t.id, kind: t.kind, cls: t.cls, label: t.label, prio: t.prio, host: t.host ?? LOCAL_HOST, dataRoot: t.dataRoot ?? DATA_ROOT, requires: t.requires ?? null,
@@ -266,7 +267,7 @@ export const readLog = () => {
  * whose runner has not said itself yet is given 30 s.
  */
 export function liveTickets() {
-  let names = []
+  let names: string[] = []
   try { names = readdirSync(TICKETS).filter((n) => n.endsWith('.json')) } catch { return [] }
   const live = []
   for (const name of names) {
@@ -296,10 +297,10 @@ export function mayStart(t, live, cfgOrOverlap, gpuFree = true, vram = null, now
  * before it in line that can start now go first. One that has waited too long for memory lets nobody past, and the
  * first job with none running always starts.
  */
-function ramFor(t, live, cfgOrOverlap, gpuFree, vram, now, ram) {
+function ramFor(t, live, cfgOrOverlap, gpuFree: boolean, vram: { freeMb: number; totalMb: number; usedMb: number } | null, now: number, ram: { freeMb: number } | null) {
   if (!ram) return true
   const cfg = normalizeConfig(cfgOrOverlap), running = live.filter((o) => o.id !== t.id && o.state === 'running')
-  let left = ram.freeMb - cfg.ramHeadroomMb - running.reduce((s, o) => s + ramToCome(o, now), 0), first = running.length === 0
+  let left = ram.freeMb - cfg.ramHeadroomMb - running.reduce((s: number, o: { id: string; started: number }) => s + ramToCome(o, now), 0), first = running.length === 0
   for (const o of live) {
     if (o.id === t.id) return first || left >= ramNeed(t)
     if (o.state === 'running' || !slotFor(o, live, cfgOrOverlap, gpuFree, vram, now)) continue
@@ -309,11 +310,11 @@ function ramFor(t, live, cfgOrOverlap, gpuFree, vram, now, ram) {
   return false
 }
 
-function slotFor(t, live, cfgOrOverlap, gpuFree, vram, now) {
+function slotFor(t, live, cfgOrOverlap, gpuFree: boolean, vram: { freeMb: number; totalMb: number; usedMb: number } | null, now: number) {
   const cfg = normalizeConfig(cfgOrOverlap)
   if (!cfg.overlap) {
     if (live.some((o) => o.id !== t.id && o.state === 'running')) return false
-    return live.find((o) => o.state !== 'running' && (o.cls !== 'gpu' || gpuFree))?.id === t.id
+    return live.find((o: { state: string; cls: string }) => o.state !== 'running' && (o.cls !== 'gpu' || gpuFree))?.id === t.id
   }
   if (live.some((o) => o.id !== t.id && o.state === 'running' && (t.alone || o.alone))) return false
   // Those before it in line start before it, unless they wait for a GPU turn: then they hold nobody up.
@@ -329,10 +330,10 @@ function slotFor(t, live, cfgOrOverlap, gpuFree, vram, now) {
 
   let slotsLeft = maxSlots - running.length
   const reserved = t.cls === 'gpu' && vram
-    ? running.filter((o) => !o.started || now - o.started < VRAM_GRACE_MS).reduce((s, o) => s + (o.vramMb ?? 0), 0)
+    ? running.filter((o: { started: number }) => !o.started || now - o.started < VRAM_GRACE_MS).reduce((s, o) => s + (o.vramMb ?? 0), 0)
     : 0
   let availVram = t.cls === 'gpu' && vram ? vram.freeMb - reserved : Infinity
-  const waiting = line.filter((o) => o.state !== 'running')
+  const waiting = line.filter((o: { state: string }) => o.state !== 'running')
 
   for (const o of waiting) {
     if (o.id === t.id) {
@@ -363,7 +364,7 @@ function slotFor(t, live, cfgOrOverlap, gpuFree, vram, now) {
 
 /** Legacy (`flock`) holders and waiters of heavy.lock other than the queue's own, from /proc/locks. */
 export function legacyLock() {
-  let ino = null
+  let ino: number | null = null
   try { ino = statSync(LEGACY_LOCK).ino } catch { return { held: [], waiting: [] } }
   let text = ''
   try { text = readFileSync('/proc/locks', 'utf8') } catch { return { held: [], waiting: [] } }
@@ -372,12 +373,12 @@ export function legacyLock() {
     const m = /^\d+:\s+(->\s+)?FLOCK\s+\S+\s+(READ|WRITE)\s+(\d+)\s+[\da-f]+:[\da-f]+:(\d+)\s/.exec(line)
     if (!m || Number(m[4]) !== ino) continue
     const pid = Number(m[3]), what = commandOf(pid)
-    ;(m[1] ? waiting : held).push({ pid, mode: m[2] === 'READ' ? 'shared' : 'exclusive', what, queue: what.includes('heavy.mjs _exec') })
+    ;(m[1] ? waiting : held).push({ pid, mode: m[2] === 'READ' ? 'shared' : 'exclusive', what, queue: what.includes('heavy.ts _exec') })
   }
   return { held, waiting }
 }
 
-function submit(kind, args, { prio = 'normal', label = '', vramMb = null, ramMb = null, exclusive = false, alone = false, cwd = process.cwd(), inputs = [], outputs = [], assetId = null } = {}) {
+function submit(kind: string, args: string[], { prio = 'normal', label = '', vramMb = null, ramMb = null, exclusive = false, alone = false, cwd = process.cwd(), inputs = [], outputs = [], assetId = null } = {}) {
   const k = KINDS[kind]
   if (!k) throw new Error(`unknown kind "${kind}": one of ${Object.keys(KINDS).join(', ')}`)
   if (!(prio in PRIO)) throw new Error(`--prio is high, normal or low, not "${prio}"`)
@@ -405,15 +406,15 @@ function submit(kind, args, { prio = 'normal', label = '', vramMb = null, ramMb 
 }
 
 /** Up to `bytes` of `file` from `at`, as text. */
-const readPart = (file, at, bytes) => {
+const readPart = (file: string, at: number, bytes: number) => {
   const fd = openSync(file, 'r')
   try { const buf = Buffer.alloc(bytes); return buf.subarray(0, readSync(fd, buf, 0, bytes, at)).toString('utf8') } finally { closeSync(fd) }
 }
 /** The end of a job's output (never the whole file: a bake prints its whole result, about 160 MB). */
-const tailOf = (file, bytes = 64 * 1024) => { const size = statSync(file).size; return readPart(file, Math.max(0, size - bytes), bytes) }
+const tailOf = (file: string, bytes = 64 * 1024) => { const size = statSync(file).size; return readPart(file, Math.max(0, size - bytes), bytes) }
 const KEEP_LOG = 2 * 1024 * 1024
 /** Cuts a finished job's output to its first and last 2 MB, so the job folders stay small. */
-export function trimLog(file) {
+export function trimLog(file: string) {
   let size = 0
   try { size = statSync(file).size } catch { return }
   if (size <= 4 * KEEP_LOG) return
@@ -423,7 +424,7 @@ export function trimLog(file) {
 
 /** Removes job folders (their output logs) older than three days. */
 function pruneJobs() {
-  let names = []
+  let names: string[] = []
   try { names = readdirSync(JOBS_ROOT) } catch { return }
   for (const n of names) {
     const at = Number(n.split('-')[0])
@@ -436,7 +437,7 @@ function pruneJobs() {
  * few seconds. Taken before heavy.lock: daemons outside the queue take turns without the lock, and a capture that
  * asked for its turn only once it had the lock lost every free turn to them (#584: one waited over an hour).
  */
-async function takeTurn(t) {
+async function takeTurn(t: { worktree: string }) {
   for (const k of ['ENGINE_TURN', 'ENGINE_TURN_LEASE_REF', 'ENGINE_QUIET', 'ENGINE_QUIET_REF']) delete process.env[k]
   process.env.ENGINE_TURN_WAIT ??= '5'
   const { turn } = await import(pathToFileURL(join(t.worktree, 'engine', 'test', 'kit.mjs')).href)
@@ -444,11 +445,11 @@ async function takeTurn(t) {
 }
 
 /** The runner: waits its place, runs the job under the lock (a GPU job with its turn already), logs it. */
-async function runner(id) {
+async function runner(id: string) {
   const t0 = updateTicket(id, { runner: me() })
   if (!t0) process.exit(1)
-  let child = null, stopping = false
-  const stop = (sig) => {
+  let child: import('node:child_process').ChildProcess | null = null, stopping = false
+  const stop = (sig: string) => {
     if (stopping) return
     stopping = true
     console.log(`heavy: ${id} cancelled (${sig})`)
@@ -480,12 +481,12 @@ async function runner(id) {
       } else console.log(`heavy: ${id} (${t.kind}${t.label ? ` ${t.label}` : ''}) taking ${LEGACY_LOCK}`)
       const wait = lent ? ['-w', String(LOCK_WAIT_WITH_TURN), '-E', String(RETRY)] : []
       updateTicket(id, { lockAsked: Date.now() })
-      // A job for itself holds the lock for itself: who decided on an older look at the line, or runs a heavy.mjs from
+      // A job for itself holds the lock for itself: who decided on an older look at the line, or runs a heavy.ts from
       // before `--alone`, still cannot start beside it.
       child = spawn('flock', [...wait, concurrent && !t.alone ? '-s' : '-x', LEGACY_LOCK, node, SELF, '_exec', id], {
         cwd: t.cwd, detached: true, stdio: 'inherit', env: { ...process.env, ...(lent ? { ...lent.env, VW_HEAVY_TURN_LENT: '1' } : {}) },
       })
-      const code = await new Promise((done) => {
+      const code = await new Promise<number>((done) => {
         child.once('error', (e) => { console.log(`heavy: could not start flock: ${e.message}`); done(127) })
         child.once('exit', (c, sig) => done(c ?? 128 + (sig === 'SIGKILL' ? 9 : 15)))
       })
@@ -520,10 +521,10 @@ async function runner(id) {
 }
 
 /** Kills `pid` (and its group, when it leads one) with TERM, then KILL after `graceMs`; never another process. */
-async function stopPid(pid, graceMs = 4000) {
+async function stopPid(pid: number | undefined, graceMs = 4000) {
   if (!pidAlive(pid)) return
   const leads = (() => { try { return readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ').pop().split(' ')[2] === String(pid) } catch { return false } })()
-  const signal = (sig) => { try { process.kill(leads ? -pid : pid, sig) } catch { /* gone */ } }
+  const signal = (sig: string) => { try { process.kill(leads ? -pid : pid, sig) } catch { /* gone */ } }
   signal('SIGTERM')
   const until = Date.now() + graceMs
   while (Date.now() < until && pidAlive(pid)) await sleep(100)
@@ -572,7 +573,7 @@ export function treeRamMb(roots) {
 }
 
 /** Every workbench daemon this job's state file names, started or starting: its process and its page server. */
-export function jobDaemons(id) {
+export function jobDaemons(id: string) {
   const state = join(jobDir(id), 'daemon.json')
   const pids = []
   const st = readJson(state)
@@ -583,7 +584,7 @@ export function jobDaemons(id) {
 }
 
 /** Inside the lock: a GPU turn for a GPU job, the job itself, and everything it started stopped after. */
-async function exec(id) {
+async function exec(id: string) {
   const t0 = updateTicket(id, { exec: me(), started: Date.now(), turnAt: null })
   if (!t0) process.exit(1)
   // What the job reads, as it is now (the bake it captures may have finished after it was submitted).
@@ -622,9 +623,9 @@ async function exec(id) {
       writeJson(ramFile(id), { nowMb })
     } catch { /* no /proc */ }
   }, 2000)
-  let signalled = null
+  let signalled: string | null = null
   for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => { signalled = sig; try { process.kill(-job.pid, 'SIGTERM') } catch { /* gone */ } })
-  const code = await new Promise((done) => {
+  const code = await new Promise<number>((done) => {
     job.once('error', (e) => { console.log(`heavy: could not start ${t.argv[0]}: ${e.message}`); done(127) })
     job.once('exit', (c, sig) => done(c ?? (sig === 'SIGKILL' ? 137 : sig === 'SIGINT' ? 130 : 143)))
   })
@@ -644,7 +645,7 @@ async function exec(id) {
 }
 
 /** Waits for job `id` to end (its exit code) or for `maxMs` (STILL_GOING), saying where it is now and then. */
-async function waitFor(id, maxMs = Infinity) {
+async function waitFor(id: string, maxMs = Infinity) {
   const began = Date.now()
   let said = 0
   for (;;) {
@@ -665,7 +666,7 @@ async function waitFor(id, maxMs = Infinity) {
       continue
     }
     if (Date.now() - began > maxMs) {
-      console.log(`heavy: ${id} still ${t?.state ?? 'going'}; wait again: node engine/heavy.mjs wait ${id}`)
+      console.log(`heavy: ${id} still ${t?.state ?? 'going'}; wait again: node engine/heavy.ts wait ${id}`)
       return STILL_GOING
     }
     if (t && Date.now() - said > 60_000) {
@@ -680,7 +681,7 @@ async function waitFor(id, maxMs = Infinity) {
 
 /** Who holds the machine's GPU turns (engine/test/kit.mjs places), read from disk. */
 function gpuTurns() {
-  let names = []
+  let names: string[] = []
   try { names = readdirSync(TURNS_DIR) } catch { return [] }
   return names.filter((n) => /^\d+$/.test(n)).map((n) => {
     const lease = readJson(join(TURNS_DIR, n, 'lease'))
@@ -701,13 +702,13 @@ export function gpuTurnFree() {
   return held.length < turns
 }
 
-function status({ last = 10, json = false } = {}) {
+function status({ last = 10, json = false }: { last?: number; json?: boolean } = {}) {
   const live = liveTickets(), cfg = readConfig(), vram = probeGpuVram(), ram = probeRam()
   const legacy = legacyLock(), turns = gpuTurns(), done = readLog().slice(-last)
   const maxTurns = Number(process.env.ENGINE_TURNS ?? 4)
   if (json) { console.log(JSON.stringify({ ...cfg, maxTurns, vram, ram, running: live.filter((t) => t.state === 'running'), waiting: live.filter((t) => t.state !== 'running'), legacy, turns, last: done }, null, 2)); return }
   const now = Date.now()
-  const where = (t) => (t.worktree === t.cwd ? basename(t.worktree) : `${basename(t.worktree)}/${relative(t.worktree, t.cwd)}`)
+  const where = (t: { worktree: string; cwd: string }) => (t.worktree === t.cwd ? basename(t.worktree) : `${basename(t.worktree)}/${relative(t.worktree, t.cwd)}`)
   const name = (t) => `${t.kind}${t.label ? ` ${t.label}` : ''}${t.alone ? ' [alone]' : t.exclusive ? ' [exclusive]' : ''}`
   const mode = cfg.overlap ? `up to ${cfg.gpuSlots} gpu + ${cfg.cpuSlots} cpu jobs (VRAM headroom ${cfg.vramHeadroomMb} MB)` : 'one heavy job at a time'
   const vramLine = vram ? `  VRAM: ${vram.usedMb}/${vram.totalMb} MB used (${vram.freeMb} MB free)` : ''
@@ -731,7 +732,7 @@ function status({ last = 10, json = false } = {}) {
   console.log(out.join('\n'))
 }
 
-function cancel(id) {
+function cancel(id: string) {
   const t = readTicket(id)
   if (!t) { console.log(`heavy: no live job ${id}`); return 1 }
   const who = alive(t.runner) ? t.runner : alive(t.exec) ? t.exec : null
@@ -742,8 +743,8 @@ function cancel(id) {
 }
 
 /** Parses `[--prio p] [--label l] [--vram mb] [--ram mb] [--exclusive] [--alone] [--max s] [--last n] [--json] [--] rest`. */
-export function parseHeavyArgs(argv) {
-  const opts = {}, rest = []
+export function parseHeavyArgs(argv: string[]) {
+  const opts = {}, rest: string[] = []
   let i = 0
   for (; i < argv.length; i++) {
     const a = argv[i]
@@ -761,12 +762,12 @@ export function parseHeavyArgs(argv) {
 }
 
 const USAGE = `usage:
-  node engine/heavy.mjs submit <kind> [--prio high|normal|low] [--label <text>] [--vram <mb>] [--ram <mb>] [--exclusive | --alone] [--input <path>]... [--output <path>]... [--] <args...>
-  node engine/heavy.mjs wait <id> [--max <seconds>]   (exit ${STILL_GOING}: still queued or running)
-  node engine/heavy.mjs <kind> [--prio ...] [--label ...] [--vram <mb>] [--ram <mb>] [--exclusive | --alone] [--] <args...>   (submit and wait)
-  node engine/heavy.mjs status [--last <n>] [--json]
-  node engine/heavy.mjs cancel <id>
-  node engine/heavy.mjs config [overlap on|off | gpu-slots <n> | cpu-slots <n> | vram-headroom <mb> | ram-headroom <mb>]
+  node engine/heavy.ts submit <kind> [--prio high|normal|low] [--label <text>] [--vram <mb>] [--ram <mb>] [--exclusive | --alone] [--input <path>]... [--output <path>]... [--] <args...>
+  node engine/heavy.ts wait <id> [--max <seconds>]   (exit ${STILL_GOING}: still queued or running)
+  node engine/heavy.ts <kind> [--prio ...] [--label ...] [--vram <mb>] [--ram <mb>] [--exclusive | --alone] [--] <args...>   (submit and wait)
+  node engine/heavy.ts status [--last <n>] [--json]
+  node engine/heavy.ts cancel <id>
+  node engine/heavy.ts config [overlap on|off | gpu-slots <n> | cpu-slots <n> | vram-headroom <mb> | ram-headroom <mb>]
 kinds: ${Object.entries(KINDS).map(([k, v]) => `${k} (${v.cls}${v.vramMb ? `, ${v.vramMb} MB` : ''}, ram ${v.ramMb} MB)`).join(', ')}`
 
 async function main() {

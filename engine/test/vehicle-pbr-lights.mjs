@@ -18,7 +18,7 @@
 //      t = 200 s, zero-pop wrap at t = 32 s, upward glass vs backward paint drift), beading `fw` AA
 //      fade, interior cabin exclusion, and physically-based wet clearcoat darkening & roughness monotonicity.
 //
-// Real Dawn WebGPU mode (`node engine/heavy.mjs gpu -- node engine/test/vehicle-pbr-lights.mjs --gpu`,
+// Real Dawn WebGPU mode (`node engine/heavy.ts gpu -- node engine/test/vehicle-pbr-lights.mjs --gpu`,
 // manual/GPU lane check — `engine/test/all.mjs` runs default CPU mode):
 //   Compiles and executes unmodified `VEHICLE_PBR_LIGHTS_WGSL` directly in two WebGPU fragment render
 //   passes (Rainy Night + Bright Daylight) with real hardware `dpdx`/`dpdy` footprints across 20 cases

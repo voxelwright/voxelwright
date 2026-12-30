@@ -5,13 +5,13 @@
 //   3. Worktree preview servers & live `core.wasm` / plugin hot-reload for 1-click "Verify Fix Here"
 //   4. CORP-safe T3 media/asset proxy + voice transcription + binary attachment upload + regression test export
 //
-// Security (matches engine/helper.mjs & engine/workshop/route.ts):
+// Security (matches engine/helper.ts & engine/workshop/route.ts):
 //   - Listens on 127.0.0.1 only
 //   - Rejects foreign Host / Origin headers
 //   - Requires per-launch secret (X-Studio-Secret header or WS ?secret= query param)
 //   - Never bundled into public voxels.world deploys
 import { randomBytes } from 'node:crypto'
-import { readBody as readHttpBody, safeEqual } from '../http-util.mjs'
+import { readBody as readHttpBody, safeEqual } from '../http-util.ts'
 export { safeEqual }
 import { existsSync, realpathSync } from 'node:fs'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'

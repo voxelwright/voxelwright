@@ -150,7 +150,7 @@ export async function resolveSfDist(distDir: string | null | undefined, engineDi
   return found
 }
 
-// Every serve.mjs this process started, killed as the process ends however it ends (a signal handler that exits,
+// Every serve.ts this process started, killed as the process ends however it ends (a signal handler that exits,
 // or the last await). Browsers Playwright launched are its own to kill on exit.
 const ownedChildren = new Set<import('node:child_process').ChildProcessByStdio<null, import('node:stream').Readable, import('node:stream').Readable>>()
 process.once('exit', () => { for (const child of ownedChildren) { try { child.kill('SIGTERM') } catch { /* gone */ } } })
@@ -255,7 +255,10 @@ const execAsync = (cmd: string, args: string[], opts: { cwd?: string } = {}) =>
     })
   })
 
-/** A `serve.mjs` this hub started. */
+/** The page server of a checkout: `serve.ts`, or `serve.ts` in one from before 2026-12-31 (#2877). */
+const serverOf = (engineDir: string) => ['serve.ts', 'serve.mjs'].find((name) => existsSync(join(engineDir, name)))
+
+/** A page server (`serve.ts`) this hub started. */
 export interface EngineServer {
   url: string
   process: import('node:child_process').ChildProcess
@@ -264,10 +267,10 @@ export interface EngineServer {
 
 export type WorktreeServer = EngineServer & { worktreePath: string; engineDir: string; startedAt: number }
 
-/** Finds a free ephemeral port for a worktree preview server by starting `serve.mjs --port 0`. */
+/** Finds a free ephemeral port for a worktree preview server by starting `serve.ts --port 0`. */
 function startEngineServer({ engineDir = ENGINE_ROOT, port = 0, extraArgs = [] }: { engineDir?: string; port?: number; extraArgs?: string[] } = {}) {
   return new Promise<EngineServer>((resolveStart, rejectStart) => {
-    const child = spawn(process.execPath, ['serve.mjs', '--port', String(port), ...extraArgs], {
+    const child = spawn(process.execPath, [serverOf(engineDir) ?? 'serve.ts', '--port', String(port), ...extraArgs], {
       cwd: engineDir,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
@@ -276,7 +279,7 @@ function startEngineServer({ engineDir = ENGINE_ROOT, port = 0, extraArgs = [] }
     let out = ''
     let done = false
     const timer = setTimeout(() => {
-      if (!done) { done = true; child.kill('SIGTERM'); rejectStart(new Error(`serve.mjs timed out: ${out.slice(0, 200)}`)) }
+      if (!done) { done = true; child.kill('SIGTERM'); rejectStart(new Error(`serve.ts timed out: ${out.slice(0, 200)}`)) }
     }, 15_000)
     const onChunk = (chunk: { toString: (arg0: string) => string }) => {
       out += chunk.toString('utf8')
@@ -299,7 +302,7 @@ function startEngineServer({ engineDir = ENGINE_ROOT, port = 0, extraArgs = [] }
     child.stdout.on('data', onChunk)
     child.stderr.on('data', onChunk)
     child.once('exit', (code) => {
-      if (!done) { done = true; clearTimeout(timer); rejectStart(new Error(`serve.mjs exited ${code}: ${out.slice(0, 300)}`)) }
+      if (!done) { done = true; clearTimeout(timer); rejectStart(new Error(`serve.ts exited ${code}: ${out.slice(0, 300)}`)) }
     })
   })
 }
@@ -1444,7 +1447,7 @@ export class GameSessionHub {
    *
    * - `realm: 'city'` (default) opens the page server's `/city`; `realm: 'sf'` serves an SF release build
    *   (`distDir`, else engine/dist-sf, else the main checkout's) at `/sf/index.html` and boots Studio into it.
-   *   `realm: 'sf'` with `url` opens that address as it is (an SF page served by `serve.mjs --release`, which
+   *   `realm: 'sf'` with `url` opens that address as it is (an SF page served by `serve.ts --release`, which
    *   loads Studio itself). Any other realm is passed to the page as `?realm=<id>` (#264).
    * - `url` keeps its own path and query unless `path` is given; `path` may carry a query too.
    * - `device` sizes the page as a desktop or an iPhone held upright or on its side (DEVICE_PRESETS).
@@ -1522,7 +1525,7 @@ export class GameSessionHub {
           baseUrl = wt.url
           servedFrom = absWt
         } else {
-          // Reuse defaultGameUrl if reachable; otherwise spin up a private serve.mjs from this checkout.
+          // Reuse defaultGameUrl if reachable; otherwise spin up a private serve.ts from this checkout.
           let reachable = false
           try {
             const probe = await fetch(this.#defaultGameUrl, { signal: AbortSignal.timeout(1500) })
@@ -1814,12 +1817,12 @@ export class GameSessionHub {
     }))
   }
 
-  /** Ensures a worktree has a running `serve.mjs` preview server on an ephemeral loopback port. */
+  /** Ensures a worktree has a running `serve.ts` preview server on an ephemeral loopback port. */
   async ensureWorktreeServer(worktreePath: string, { rebuildCore = false, extraArgs = [] }: { extraArgs?: string[]; rebuildCore?: boolean } = {}) {
     const abs = resolve(worktreePath)
     const engineDir = join(abs, 'engine')
-    if (!existsSync(join(engineDir, 'serve.mjs'))) {
-      throw new Error(`Worktree does not contain engine/serve.mjs: ${abs}`)
+    if (!serverOf(engineDir)) {
+      throw new Error(`Worktree does not contain engine/serve.ts: ${abs}`)
     }
     let coreBuilt = false
     if (rebuildCore || isCoreWasmStale(engineDir)) {

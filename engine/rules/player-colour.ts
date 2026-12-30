@@ -1,5 +1,5 @@
 // A player's own colour (#2447): on the map, on the name over their head and in the list of who is here, the same on every
-// page. It is worked out from what the world knows them by, by the pages (presence.ts) and by the door (door.mjs), which
+// page. It is worked out from what the world knows them by, by the pages (presence.ts) and by the door (door.ts), which
 // tells it with the list of names so that no one's id is in that list. Pure, and small enough for either.
 
 /** Colours that stand apart from each other on the map, by night and by day, and from the orange-red of the player's own arrow. */

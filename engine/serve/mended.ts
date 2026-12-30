@@ -1,4 +1,4 @@
-// What a world's host does for mending (#2447, ../mends.mjs): it says what people have built near a place, and once a
+// What a world's host does for mending (#2447, ../mends.ts): it says what people have built near a place, and once a
 // place is mended takes the hole and its mending out of the world's file, and out of what a page that joins is sent.
 //
 // A mended place is as its ground was made, but for what people built there. So nothing that was done to its cells

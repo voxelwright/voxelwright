@@ -1,5 +1,5 @@
 // Surveyed kerb polylines for San Francisco's streets, from the city run's street graphs (packs/graph/*.json):
-// sf/build.ts writes them as `bay/kerbs.bin` beside the tiles, and serve.mjs serves the same for its own.
+// sf/build.ts writes them as `bay/kerbs.bin` beside the tiles, and serve.ts serves the same for its own.
 // Every core loads them once (page/bay.ts -> bay.rs `kerbs`) so sidewalks follow straight surveyed block faces
 // and smooth rounded corners at sub-cell precision instead of the bake's 50 cm binary raster.
 //

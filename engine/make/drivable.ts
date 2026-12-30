@@ -9,7 +9,7 @@
 //                 steer, every wheel drives. A leg or a post is no wheel. Nothing that rolls: four feet under its
 //                 corners, and it is said so
 //   its front     as the model said it; else what its own cells say plainly: its lamps (white ahead, red behind);
-//                 else, made alive where it stands (make.mjs `enliven`), the way it was made to face if that lies
+//                 else, made alive where it stands (make.ts `enliven`), the way it was made to face if that lies
 //                 along it. When nothing says, the end its high parts are not over, and it is said that nobody knows
 //   its length    along its front when that was said; else the way it rolls on its wheels, else its longer side: so
 //                 its wheels are found before its front is looked for

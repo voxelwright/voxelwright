@@ -112,7 +112,7 @@ const dist = resolve(here, arg('dist', OWN_DIST)), peek: string | null = arg('pe
 if (!has('no-build')) {
   // (The quick build, in a folder of its own: dist-sf is the one that ships.)
   console.log('  building the city from this checkout')
-  const built = spawnSync(process.execPath, [join(here, 'heavy.mjs'), 'cpu', '--label', 'postcards build', '--', process.execPath, join(here, 'sf/build.ts'), '--fast', '--out', dist], { cwd: here, encoding: 'utf8' })
+  const built = spawnSync(process.execPath, [join(here, 'heavy.ts'), 'cpu', '--label', 'postcards build', '--', process.execPath, join(here, 'sf/build.ts'), '--fast', '--out', dist], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
 }
 const ffmpeg = (args: string[]) => { const r = spawnSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...args], { encoding: 'utf8' }); if (r.status !== 0) throw new Error(`ffmpeg ${args.join(' ')}\n${r.stderr}`) }

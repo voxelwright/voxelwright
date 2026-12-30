@@ -1,7 +1,7 @@
 // A scene (#419): what the player is given to show. The world itself is not in it: the core makes the same land and
 // town from its rules wherever it runs, so a scene is a place in that world, where the eye starts, and what was done
 // to the world there, in the words the engine already keeps such things in (page/edits.ts; a shared world's log
-// keeps each as an echo's `edit` and `box`, serve.mjs). It is numbers and a name, and is read as data: nothing in
+// keeps each as an echo's `edit` and `box`, serve.ts). It is numbers and a name, and is read as data: nothing in
 // it is run, and nothing in it says where anything else is to be fetched from.
 
 export interface Scene {

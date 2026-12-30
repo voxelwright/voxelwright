@@ -46,7 +46,7 @@ export const CHECKS = [
 // `engine/test/all.mjs --only <names>`, so its core build, GPU turn lease and job limits stay its own: this file only
 // names which of its checks belong to an area. The lists are data; `profileProblems` fails a name that all.mjs no longer
 // has, and any of HEAVY_WORLD_GPU, so a rename or a creeping list is caught at once instead of after a 600 s timeout.
-// Not covered here: the SF realm (`npm --prefix engine run sf`), which needs dist-sf (scripts/worktree-link.mjs).
+// Not covered here: the SF realm (`npm --prefix engine run sf`), which needs dist-sf (scripts/worktree-link.ts).
 /** The world-GPU checks no profile may include: each streams or breaks a whole city and is what times out on an iGPU. */
 export const HEAVY_WORLD_GPU = ['city', 'blast', 'falls']
 

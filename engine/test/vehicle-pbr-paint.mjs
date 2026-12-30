@@ -10,7 +10,7 @@
 //      lock, Nyquist flake/peel/swirl AA fade monotonicity, energy conservation, Beer-Lambert depth,
 //      and `writeSculptedPaintOverride` packing / masking / AO ratio preservation including `m.extra0.y`).
 //
-// Real Dawn WebGPU mode (`node engine/heavy.mjs gpu -- node engine/test/vehicle-pbr-paint.mjs --gpu`):
+// Real Dawn WebGPU mode (`node engine/heavy.ts gpu -- node engine/test/vehicle-pbr-paint.mjs --gpu`):
 //   Compiles and executes the unmodified `VEHICLE_PBR_PAINT_WGSL` hooks directly in a WebGPU fragment
 //   render pass with real `dpdx`/`dpdy` footprints and verifies GPU readback outputs across all cases.
 import assert from 'node:assert/strict'

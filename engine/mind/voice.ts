@@ -1,5 +1,5 @@
 // The voice of a world's people (#264): the helper's side of thinking. It runs on a person's own machine beside
-// the helper (helper.mjs starts it), asks the world what its people have been asked to think (door.ts), has that
+// the helper (helper.ts starts it), asks the world what its people have been asked to think (door.ts), has that
 // person's own Claude Code answer each (model.ts), and sends the answers back: the first sentence as soon as it
 // is whole, the rest and the notes at the end.
 //

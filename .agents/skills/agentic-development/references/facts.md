@@ -49,7 +49,7 @@ Checked against `main` at `f6c6b401`, issue #304 and this machine. The code wins
 
 ## Dispatch and its record
 
-- `.claude/hooks/dispatch-log.mjs`, a PostToolUse hook in `.claude/settings.json`, appends one row per
+- `.claude/hooks/dispatch-log.ts`, a PostToolUse hook in `.claude/settings.json`, appends one row per
   `delegate_task` or `t3_thread_launch` to `.agents/dispatch-log.jsonl` in the project directory (`gitignore`d).
 - It is per checkout. On knz-omarchy at 19:35 UTC on this date the rows were spread over nine worktrees' logs (73
   rows), and nothing gathers them.

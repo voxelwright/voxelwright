@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// @ts-nocheck
 // PostToolUse hook (old-tracker #465, #377): appends one row to the shared
 // dispatch log (~/.village/dispatch-log.jsonl, or VOXELWRIGHT_DISPATCH_LOG) for
 // every delegate_task, t3_thread_launch, and native Agent call.
@@ -10,12 +11,12 @@ import { dirname, join } from "node:path";
 
 // The MCP result may arrive as a JSON string, a content-block array, or an
 // object with `content`; return the parsed object in every case.
-function parseResponse(r) {
+function parseResponse(r: string) {
   if (typeof r === "string") {
     try { return JSON.parse(r); } catch { return {}; }
   }
   const blocks = Array.isArray(r) ? r : Array.isArray(r?.content) ? r.content : null;
-  if (blocks) return parseResponse(blocks.filter((b) => b?.type === "text").map((b) => b.text).join(""));
+  if (blocks) return parseResponse(blocks.filter((b: { type: string }) => b?.type === "text").map((b) => b.text).join(""));
   return r ?? {};
 }
 
@@ -27,7 +28,7 @@ function effortOf(options) {
   return list.find((o) => /effort|thought[_-]?level/i.test(o.id))?.value ?? null;
 }
 
-const firstLine = (text) => {
+const firstLine = (text: string) => {
   if (typeof text !== "string") return null;
   const line = text.split(/\r?\n/).map((l) => l.trim()).find(Boolean);
   return line ? line.slice(0, 120) : null;

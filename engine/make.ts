@@ -1,9 +1,10 @@
+// @ts-nocheck
 // Making (#220): say what you want and where, and a model makes it in a shared world, out of the world's own cells.
 //
-//   node make.mjs "a market stall with a striped awning" --world http://127.0.0.1:5741 --at 700,3990
-//   node make.mjs "a red phone box" --world URL --from 700,172,4060 --toward 0,-0.2,-1    where an eye there looks
-//   node make.mjs "a fountain" --world URL --me              in front of you, if you alone have that world open in a page (--me name if not: the name over your head)
-//   node make.mjs --undo --world URL                         takes the last one out again
+//   node make.ts "a market stall with a striped awning" --world http://127.0.0.1:5741 --at 700,3990
+//   node make.ts "a red phone box" --world URL --from 700,172,4060 --toward 0,-0.2,-1    where an eye there looks
+//   node make.ts "a fountain" --world URL --me              in front of you, if you alone have that world open in a page (--me name if not: the name over your head)
+//   node make.ts --undo --world URL                         takes the last one out again
 //
 //   --fill 100,120,100 --grow cap|scale   a space to fill, in cells (wide, high, deep), and how a thing past 6.4 m is come by
 //   --facing south|north|east|west   which way its front faces (default: towards --from, or south)
@@ -19,43 +20,46 @@
 // The model is your own Claude Code, run on this machine with no tools, and its reply is data: a list of boxes
 // (make/form.ts), checked, turned into cells here, and sent to the world as one ordinary edit that the world
 // takes whole or not at all. The world's server never runs a model.
-import { appendFile, mkdir, readFile } from 'node:fs/promises'
+import { appendFile, mkdir, readFile, type FileHandle } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { fieldKeys } from './make/form.ts'
 import { LIBRARY, library, recalled } from './make/library.ts'
 import { made as programmed, refused as stopped } from './make/program.ts'
-import { reply as ask } from './make/model.ts'
+import { reply as ask, type Asking } from './make/model.ts'
 import * as maker from './make/maker.ts'
 import { gaze, people, served } from './make/served.ts'
+import type { PathLike } from 'node:fs'
+import type { Fetched } from './make/link.ts'
+import type { Stage } from './make/drawn.ts'
 
 // What the maker is handed here (make/maker.ts): a world's server by its address, a journal that is a file on this
 // machine, the model that is the asker's own binary, and the box a reply that is a program runs in.
 maker.useProgram({ made: programmed, refused: stopped })
 export const JOURNAL = join(homedir(), '.village', 'engine', 'made.jsonl')
 /** A journal file of lines of JSON, one for each time something made is written down. */
-const journalAt = (file) => ({
+const journalAt = (file: PathLike | FileHandle) => ({
   async note(line) { await mkdir(dirname(file), { recursive: true }); await appendFile(file, JSON.stringify({ at: new Date().toISOString(), ...line }) + '\n') },
   async lines() { try { return (await readFile(file, 'utf8')).split('\n').filter(Boolean).map((l) => JSON.parse(l)) } catch { return [] } },
 })
 /** A world as an address is the server there; one handed in whole (make/maker.ts `World`) is taken as it is. */
-const worldOf = (world) => (typeof world === 'string' ? served(world) : world)
+const worldOf = (world: string) => (typeof world === 'string' ? served(world) : world)
 const handed = (o) => ({ ...o, world: worldOf(o.world), journal: typeof o.journal === 'object' ? o.journal : journalAt(o.journal ?? JOURNAL) })
 
-export const ground = (world, where) => maker.ground(worldOf(world), where)
+export const ground = (world: string, where: maker.Where) => maker.ground(worldOf(world), where)
 export const placing = (o) => maker.placing({ ...o, world: worldOf(o.world) })
 export const kept = maker.kept
 export const make = (o) => maker.make({ ...handed(o), model: o.model ?? ((q) => ask(q)) })
 export const put = (o) => maker.put(handed(o))
-export const undo = (o) => maker.undo(handed(o))
+export const undo = (o: { world: string; id: string | undefined; by: string; journal: string }) => maker.undo(handed(o))
 export const enliven = (o) => maker.enliven(handed(o))
 export const aimed = (o) => maker.aimed({ ...o, world: worldOf(o.world) })
-export const cellsOf = (world, id) => maker.cellsOf(worldOf(world), id)
+export const cellsOf = (world: string, id: string) => maker.cellsOf(worldOf(world), id)
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const args = process.argv.slice(2), flag = (name) => { const i = args.indexOf(`--${name}`); return i < 0 ? undefined : args[i + 1] }, has = (name) => args.includes(`--${name}`)
-  const numbers = (name, n) => { const v = flag(name)?.split(',').map(Number); if (v && (v.length !== n || !v.every(Number.isFinite))) { console.error(`--${name} is ${n} numbers with commas between`); process.exit(2) } return v }
+  const args = process.argv.slice(2), flag = (name: string) => { const i = args.indexOf(`--${name}`); return i < 0 ? undefined : args[i + 1] }, has = (name: string) => args.includes(`--${name}`)
+  const numbers = (name: string, n: number) => { const v = flag(name)?.split(',').map(Number); if (v && (v.length !== n || !v.every(Number.isFinite))) { console.error(`--${name} is ${n} numbers with commas between`); process.exit(2) } return v }
   const world = flag('world')?.replace(/\/$/, ''), journal = flag('journal') ?? JOURNAL, by = flag('by') ?? 'maker'
   if (!world) { console.error('say which world: --world http://127.0.0.1:port (a server started with --world file)'); process.exit(2) }
   if (has('undo')) {
@@ -72,9 +76,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     if (!who) { console.error(there.length ? `${there.length} have that world open: say which with --me name (${there.map((p) => p.name ?? p.by).join(', ')})` : 'nobody has that world open in a page: open /city?shared=1 there, or say where with --at or --from'); process.exit(2) }
     where = gaze(who)
   }
-  if (!wish || !where) { console.error('node make.mjs "what to make" --world URL (--me | --at x,z | --from x,y,z --toward dx,dy,dz)'); process.exit(2) }
+  if (!wish || !where) { console.error('node make.ts "what to make" --world URL (--me | --at x,z | --from x,y,z --toward dx,dy,dz)'); process.exit(2) }
   const canned = flag('reply')
-  const model = canned ? async () => ({ text: await readFile(canned, 'utf8'), model: `a reply kept in ${canned} (no model was run)`, ms: 0, cost: 0 }) : (q) => ask({ ...q, model: flag('model') ?? 'opus', effort: flag('effort'), binary: flag('claude') ?? 'claude', limit: has('program') ? 1_200_000 : undefined })
+  const model = canned ? async () => ({ text: await readFile(canned, 'utf8'), model: `a reply kept in ${canned} (no model was run)`, ms: 0, cost: 0 }) : (q: Asking) => ask({ ...q, model: flag('model') ?? 'opus', effort: flag('effort'), binary: flag('claude') ?? 'claude', limit: has('program') ? 1_200_000 : undefined })
   // Made before (make/library.ts): a wish kept on this machine or with the engine is made from what was kept, with no model.
   const known = !canned && !fill && !has('fresh') ? await library(flag('library') ?? LIBRARY).find(wish, '', fieldKeys()) : null
   if (known) console.log(`  made before as ${known.name}: no model is asked`)

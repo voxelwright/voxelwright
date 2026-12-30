@@ -7,7 +7,7 @@
 //     and pass through `skyShare` so sunlit asphalt beside the tire is never double-darkened;
 //   - steep SF hill crests (up-slope and cross-slope) render continuously with zero holes/specks on the 5×4 grid.
 //
-//   node engine/heavy.mjs gpu -- node engine/test/under-shade-gpu.mjs   (needs a GPU turn; about 10 s)
+//   node engine/heavy.ts gpu -- node engine/test/under-shade-gpu.mjs   (needs a GPU turn; about 10 s)
 import { start } from './kit.mjs'
 
 const { url, page: open, check, finish } = await start()

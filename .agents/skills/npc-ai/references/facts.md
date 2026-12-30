@@ -1,12 +1,12 @@
 # Facts about this engine (npc-ai skill, checked against the code, 2026-12-01)
 
-Every line names a file and a symbol. Hot files (`street.ts`, `main.ts`, `world.mjs`) are cited by symbol only;
+Every line names a file and a symbol. Hot files (`street.ts`, `main.ts`, `world.ts`) are cited by symbol only;
 their line numbers move daily. When a fact here and the code disagree, the code wins: fix this file.
 
 ## Units and clocks
 
 - A cell is 10 cm. Speeds are cells/s (10 cells/s = 1 m/s = 3.6 km/h), accelerations cells/s². `G = 98.0`
-  cells/s² and the body solver's `STEP = 1/120` s are in `engine/core/src/bodies.rs`; `about.mjs` repeats
+  cells/s² and the body solver's `STEP = 1/120` s are in `engine/core/src/bodies.rs`; `about.ts` repeats
   gravity as `PULL = 98`. San Francisco sits around x 516 000, z 664 000 cells (`engine/sf/realm.json`
   arrival), where an `f32` holds about 6 mm (see `simulation-numerics`).
 - **Metre boundary.** `engine/page/nav-data.ts` (`MapData`: road nodes, buildings, places) is in metres;
@@ -17,13 +17,13 @@ their line numbers move daily. When a fact here and the code disagree, the code 
   (`living-city.ts` converts with `toSec`). The page passes seconds.
 - **Clocks.** Page: variable frame `dt`, clamped to at most 0.1 s by `stepFrameClock` (`engine/page/steer.ts`);
   `folkClock.now()` is `Date.now()/1000` alone or the world's clock when joined. `street.ts` additionally keeps
-  `simTime += dt` and reads `performance.now()/1000` for robotaxi, horn and spawn timers. World: `world.mjs`
+  `simTime += dt` and reads `performance.now()/1000` for robotaxi, horn and spawn timers. World: `world.ts`
   moves actors on a `setInterval(…, 100)` (10 Hz) with a wall-clock `dt`, runs rule `tick` at 2 Hz, steps the
   living city every third actor tick (about 3.3 Hz), and has its own `simNow()` scaled by `world.clock`.
 
 ## What runs where
 
-| Module | Runs in a solo page | Runs in `world.mjs` | Notes |
+| Module | Runs in a solo page | Runs in `world.ts` | Notes |
 |---|---|---|---|
 | `kits/open-world/street/index.ts` (traffic, SF pedestrians, robotaxis) | SF solo only (`LOCAL?.street && lively && !far` in `main.ts`; zahynailo.dev's front page is a module of its own with no street life) | No | Shared and realm pages have no ambient traffic or SF walkers |
 | `engine/page/traffic-ai.ts` | Through `street.ts` | No | Driver profiles, lane-clear checks, detours, siren yield, crosswalk buffer |
@@ -31,18 +31,18 @@ their line numbers move daily. When a fact here and the code disagree, the code 
 | `engine/page/residents.ts` (procedural town) | Yes, when `!LOCAL?.street && !WORLD?.release` | Yes, without `GROUND` | Pure function of place and time |
 | `engine/page/people.ts` | Draws every figure | No | Rendering and animation only |
 | `engine/page/social.ts` | Inline 0 ms barks on local walkers | Calls `POST /world/social`, `GET /world/city` when joined | Re-implements `barks.ts` for the page |
-| `engine/about.mjs` | No | Yes, every 100 ms | Moves rule actors and seats: straight line, `nav_find_path`, JS A* fallback `way()`, ORCA |
+| `engine/about.ts` | No | Yes, every 100 ms | Moves rule actors and seats: straight line, `nav_find_path`, JS A* fallback `way()`, ORCA |
 | `engine/rules/sight.ts` | No | Yes (`eyes`, player against actor) | `living-city.ts` runs a second instance, actor against actor |
 | `engine/rules/living-city.ts` and its `statetree`, `smart-objects`, `stimulus`, `memory`, `dispatch`, `barks` | No | Yes, created lazily on the first stimulus, made thing with affordances, `world.smartObject`, social call or `/world/city` read | Observes `folk`; social calls can make an actor speak (`utter`), but its intents never move anyone |
 | `engine/rules/things.ts` (`world.drive`) | No | Yes | Rule-driven living vehicles, 10 Hz waypoints |
 | `engine/mind/think.ts`, `form.ts`, `door.ts` | No | Yes / server | A model never runs here |
 | `engine/mind/voice.ts`, `model.ts` | No | No: the helper process | Runs the model |
-| `engine/core/src/nav/` heightfield, tiles, `rvo.rs` | Through `street.ts` | Through `about.mjs` | |
-| `engine/core/src/nav/flow.rs` (panic field) | Through `street.ts` | No: `about.mjs` wraps it in `setThreats`/`fleeVector`, which only a test calls | |
-| `engine/core/src/nav/astar.rs` (`nav_find_path`) | No (`street.ts` never asks for a path) | Through `about.mjs` | |
+| `engine/core/src/nav/` heightfield, tiles, `rvo.rs` | Through `street.ts` | Through `about.ts` | |
+| `engine/core/src/nav/flow.rs` (panic field) | Through `street.ts` | No: `about.ts` wraps it in `setThreats`/`fleeVector`, which only a test calls | |
+| `engine/core/src/nav/astar.rs` (`nav_find_path`) | No (`street.ts` never asks for a path) | Through `about.ts` | |
 | `engine/core/src/perception.rs`, `eqs.rs` | No | No | Exported from `lib.rs`; only `engine/test/eqs-perception.mjs` calls them |
 
-`about.mjs` returns `setThreats` and `fleeVector` (panic flow field); nothing in `world.mjs` calls them.
+`about.ts` returns `setThreats` and `fleeVector` (panic flow field); nothing in `world.ts` calls them.
 
 ## Pedestrians
 
@@ -65,7 +65,7 @@ their line numbers move daily. When a fact here and the code disagree, the code 
 - **ORCA.** `rvo.rs`: `MAX_AGENTS = 512`, `MAX_NEIGHBORS = 14`, `GRID_BUCKETS = 1024`, 2D half-planes with
   `linear_program2`/`linear_program3`, walls from cached nav tiles, then `resolve_overlaps` and
   `clamp_to_nav_tile`. The time horizon is the third argument of `crowd_step`: 1.4 s from `street.ts`, 1.8 s
-  from `about.mjs`. Both write absolute world positions into the `f32` buffer from `crowd_agents_ptr`
+  from `about.ts`. Both write absolute world positions into the `f32` buffer from `crowd_agents_ptr`
   (`soa[CROWD_POS_X * cap + i]`, `soa[FIELD_POS_X * cap + i]`); `nav_find_path` and `nav_flow_*` take absolute
   `f32` coordinates too. `street.ts` steps it every frame with the frame `dt`; parked and nearby cars enter as
   wall segments and static circles (player-driven cars stay in ORCA up to `ROLL_YIELD_MAX_SPEED = 42` cells/s,
@@ -78,7 +78,7 @@ their line numbers move daily. When a fact here and the code disagree, the code 
   alignment, and strict post-RVO swept collision clamping (`isPedStepClear`) with tangential sliding and post-clamp
   pair separation (#1133, #1134, #1177); player static radius is 6 cells (10 in panic). Only overlap inside 6.35 cells is resolved
   at once; the push out to the 7-cell comfort distance (9.5 in panic) is bounded per frame (#1132).
-- **Rule actors** (`about.mjs`): `PACE = 13` cells/s; up to `WASM_SEARCHES_PER_TICK = 12` `nav_find_path`
+- **Rule actors** (`about.ts`): `PACE = 13` cells/s; up to `WASM_SEARCHES_PER_TICK = 12` `nav_find_path`
   calls a tick, else the JS grid A* `way()` (`GRID = 4`, `LOOKED_MOST = 900`, greedy weight 1.3). ORCA only
   when two or more moving actors are within 140 cells.
 
@@ -124,7 +124,7 @@ their line numbers move daily. When a fact here and the code disagree, the code 
   `11.5`, `42` s), and robotaxis freeze on purpose (`rtStuck`, 22 to 38 s): satire, not a bug.
 - `driverProfile(seed, …)` gives six archetypes from the car's seed. Randomness is a seeded xorshift
   (`random`, seed `0x2545f491`), but spawning depends on the eye, the frustum and frame `dt`, so two pages
-  never see the same traffic, and none of it runs in `world.mjs`.
+  never see the same traffic, and none of it runs in `world.ts`.
 
 ## Perception
 
@@ -132,14 +132,14 @@ their line numbers move daily. When a fact here and the code disagree, the code 
   `NOTICED = 25` cells in any direction, results kept `KEPT = 400` ms. Line of sight marches the world one cell
   a step from eyes (16 cells up) to head and chest; air, water and glass (`kind & 15` 0, 5, 11) are clear.
   `sight.ts` has optional LOD rings (400 and 1200 cells, checked every 400 and 1200 ms), but neither caller
-  turns them on: `world.mjs` passes no `lod`, and `living-city.ts` pins every NPC's `lod` to 1.
+  turns them on: `world.ts` passes no `lod`, and `living-city.ts` pins every NPC's `lod` to 1.
 - `stimulus.ts`: a ring buffer of events (`maxEvents = 256`) in 128-cell tiles. `STIMULUS_SPECS` gives each
   kind a radius, loudness, linear decay and threat (blast 900 cells, 8 s, 0.95; horn 340, 2.5 s, 0.22).
   Salience is loudness x `(1 − d/r)^1.5` x `exp(−Σ absorption)` along a one-cell march through
   `MATERIAL_ATTENUATION` x age decay; under 0.02 is not heard, at most 8 results.
 - `perception.rs` repeats both in Rust with an exact DDA and a batch of 256 observers, and `eqs.rs` finds
   cover, shelter and vantage points; neither is called outside its test.
-- Speech carries `EARSHOT = 300` cells in `world.mjs`, through walls.
+- Speech carries `EARSHOT = 300` cells in `world.ts`, through walls.
 
 ## Decisions
 

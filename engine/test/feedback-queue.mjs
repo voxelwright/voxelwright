@@ -3,7 +3,7 @@
 //   - gzip + multipart/form-data encoding (no screenshot base64 bloat in meta/trace)
 //   - offline queue eviction & flush semantics
 //   - createRecorder feedbackEndpoint decoupled from telemetry endpointBase + synchronous snapshotSync
-//   - local inbox.mjs multipart/form-data + gzip ingestion + 1-click pin+chip submit
+//   - local inbox.ts multipart/form-data + gzip ingestion + 1-click pin+chip submit
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import http from 'node:http'
@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { gunzipSync } from 'node:zlib'
-import { createInboxRoutes } from '../inbox.mjs'
+import { createInboxRoutes } from '../inbox.ts'
 import {
   buildFeedbackFormData,
   createFeedbackQueue,
@@ -219,7 +219,7 @@ test('createRecorder allows prod feedbackEndpoint while keeping endpointBase nul
   }
 })
 
-test('inbox.mjs accepts multipart/form-data + gzipped trace and 1-click pin+chip reports', async (t) => {
+test('inbox.ts accepts multipart/form-data + gzipped trace and 1-click pin+chip reports', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'vw-inbox-mp-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const routes = createInboxRoutes(dir, {

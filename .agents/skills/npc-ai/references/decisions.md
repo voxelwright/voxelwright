@@ -1,7 +1,7 @@
 # Decisions and perception
 
 Our decision code is `engine/rules/statetree.ts`, `smart-objects.ts`, `dispatch.ts`, `memory.ts` and
-`barks.ts`, gathered by `living-city.ts`. In `world.mjs` it observes the actors and answers `/world/city`;
+`barks.ts`, gathered by `living-city.ts`. In `world.ts` it observes the actors and answers `/world/city`;
 its intents do not move anyone (see [facts.md](facts.md)). The walkers people see are rules of place and time.
 
 ## Choosing an architecture

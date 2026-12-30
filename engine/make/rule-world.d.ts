@@ -1,10 +1,10 @@
 // Type description of what a sandboxed rule can see (#2877).
 // Grounded in:
 //   - engine/rules/box.ts (GUEST wrapper, `on`, `world` properties & helpers)
-//   - engine/world.mjs (`people`, `residents`, `city`, `does` built-ins)
+//   - engine/world.ts (`people`, `residents`, `city`, `does` built-ins)
 //   - engine/rules/{run,things,bodies,blows,hands,holding,living-city}.mjs
 //   - engine/mind/{think,form}.mjs
-//   - engine/about.mjs (`mark`, `near`)
+//   - engine/about.ts (`mark`, `near`)
 //   - engine/page/{wear,moves,realms}.ts, engine/page/sound/{likes,patch,music/compose}.ts
 //   - engine/plugins/*/world.ts
 //
@@ -915,7 +915,7 @@ interface WorldRequests {
   timedScore(fields: TimedScoreFields): void
   extraction(fields: ExtractionFields): void
 
-  // Built-in world requests (engine/world.mjs)
+  // Built-in world requests (engine/world.ts)
   actor(id: string, fields: ActorFields): void
   actor(fields: WithId<ActorFields>): void
   think(id: string, fields: ThinkFields): void

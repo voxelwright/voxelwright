@@ -631,7 +631,7 @@ with staging_directory(Path(sys.argv[1])) as tmp:
             (engine/"page/brotli.wasm").write_bytes(b"decoder")
             (engine/"kit").mkdir()
             (engine/"kit/voxelmorphism.css").write_text("sheet")
-            for name in ("sf-walks.mjs", "text.mjs"):
+            for name in ("sf-walks.mjs", "text.ts"):
                 shutil.copyfile(HERE.parent/name, engine/name)
             for mode in ("bundled", "unbundled"):
                 dist = p/mode

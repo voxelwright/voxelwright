@@ -1,3 +1,4 @@
+// @ts-nocheck
 // Getting about (#218, for #264): how a body the world's process moves gets from where it is to where it is
 // going. A walk is a straight line while that is open. Stopped by something, the body looks for a way round
 // over the world's own cells, edits and all (a search over a grid of standing places, each step one a person
@@ -11,7 +12,7 @@
 // leaps, and with its pace and `fall` how wide a gap; `fly` how fast it goes through the air. One that can jump,
 // climb or fly comes down from any height. With none of them it is as it was: it walks.
 //
-// For world.mjs, which owns the bodies (`folk`) and says what a cell is.
+// For world.ts, which owns the bodies (`folk`) and says what a cell is.
 
 /** How far apart the standing places a way is searched over are (cells), and how many may be looked at in one search: about a tenth of a second of the world's one thread at the very most. */
 const GRID = 4, LOOKED_MOST = 900
@@ -57,20 +58,20 @@ const WASM_CLIMB_MAX = 64
 export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, core: coreOpt, memory: memoryOpt, clock }) {
   const getCore = () => (typeof coreOpt === 'function' ? coreOpt() : coreOpt) ?? null
   const getMemory = (c) => memoryOpt ?? c?.memory ?? null
-  const simTime = (now) => (typeof clock === 'function' ? clock() : now)
+  const simTime = (now: number) => (typeof clock === 'function' ? clock() : now)
   // ── Bodies do not pass through each other ──
   // A body the world moves does not step to within a body's width of anyone else with a body: a person, a seat,
   // another actor. Going away from someone is always allowed (two put on one spot can part). Whoever is near the
   // one being moved is gathered once a step (`crowd`); a way round treats them as it treats a lamp, and keeps a
   // cell further off than a step must, so that a way found is a way that can be walked.
   let crowd = []
-  const gather = (p, within) => { crowd = []; for (const o of folk.values()) if (o !== p && !o.gone && Math.abs(o.at[1] - p.at[1]) < tall && Math.hypot(o.at[0] - p.at[0], o.at[2] - p.at[2]) < within) crowd.push(o) }
+  const gather = (p: { at: number[] }, within: number) => { crowd = []; for (const o of folk.values()) if (o !== p && !o.gone && Math.abs(o.at[1] - p.at[1]) < tall && Math.hypot(o.at[0] - p.at[0], o.at[2] - p.at[2]) < within) crowd.push(o) }
   /** Who a step from one place to another would press into: someone within a body's width of where it ends, and nearer than where it began. */
-  const pressed = (fx, fz, x, z, by = APART) => { for (const o of crowd) { const d = Math.hypot(o.at[0] - x, o.at[2] - z); if (d < by && d < Math.hypot(o.at[0] - fx, o.at[2] - fz) - 1e-6) return o } return null }
+  const pressed = (fx: number, fz: number, x: number, z: number, by = APART) => { for (const o of crowd) { const d = Math.hypot(o.at[0] - x, o.at[2] - z); if (d < by && d < Math.hypot(o.at[0] - fx, o.at[2] - fz) - 1e-6) return o } return null }
   /** Whether a place is clear of everyone but one body (its own): for whoever puts a body somewhere. */
-  const blocked = (x, z, but, y) => { for (const o of folk.values()) if (o !== but && !o.gone && (y === undefined || Math.abs(o.at[1] - y) < tall) && Math.hypot(o.at[0] - x, o.at[2] - z) < APART) return o; return null }
+  const blocked = (x: number, z: number, but, y: number | undefined) => { for (const o of folk.values()) if (o !== but && !o.gone && (y === undefined || Math.abs(o.at[1] - y) < tall) && Math.hypot(o.at[0] - x, o.at[2] - z) < APART) return o; return null }
   /** The place nearest a place where a body would stand in nobody, and can stand (`can`): itself, or as few steps to one side as there is room. */
-  const room = (x, z, but, can = () => true) => {
+  const room = (x: number, z: number, but, can = () => true) => {
     if (!blocked(x, z, but)) return [x, z]
     for (let ring = 1; ring <= 6; ring++) {
       const r = APART * ring + 1, n = Math.floor(2 * Math.PI * r / (APART + 1))
@@ -83,13 +84,13 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
   let able = NOTHING, going = PACE, mover = null
   const mind = (p) => { able = p.can ?? NOTHING; going = p.pace ?? PACE; mover = p }
   /** Whether a body has room at a place: nothing solid from its feet to its head. */
-  const clear = (x, y, z) => { x = Math.round(x); y = Math.round(y); z = Math.round(z); for (let k = 0; k < tall; k++) if (kind(x, y + k, z)) return false; return true }
+  const clear = (x: number, y: number | undefined, z: number | undefined) => { x = Math.round(x); y = Math.round(y); z = Math.round(z); for (let k = 0; k < tall; k++) if (kind(x, y + k, z)) return false; return true }
   /**
    * Where feet come to rest in a column, as `footing` says; or, with the hands, on top of something up to
    * waist-high there; or, for one that climbs, up a wall as high as it climbs; or, for one that jumps, climbs or
    * flies, down a drop of any height. `[feet, climbed]` or null.
    */
-  const stand = (x, y, z) => {
+  const stand = (x: number, y: number, z: number) => {
     const feet = footing(x, y, z)
     if (feet !== null) return [feet, false]
     x = Math.round(x); y = Math.round(y); z = Math.round(z)
@@ -107,7 +108,7 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
   /** How far a body leaps along the ground: its pace for as long as its jump keeps it in the air. */
   const span = () => going * 2 * Math.sqrt(2 * (able.jump ?? 0) / (PULL * Math.max(0.05, able.fall ?? 1)))
   /** Whether a body can go straight from a place to another, a cell at a time, without its hands; and the height it arrives at. */
-  const straight = (from, to, most = 60) => {
+  const straight = (from: number[], to: number[], most = 60) => {
     const dx = to[0] - from[0], dz = to[1] - from[2], far = Math.hypot(dx, dz)
     if (far > most) return null
     let y = from[1]
@@ -119,15 +120,15 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
    * as near the end as could be got; or null if nothing nearer than the start was found. `spent` says how many
    * places were looked at.
    */
-  function way(from, to) {
-    const x0 = Math.round(from[0]), z0 = Math.round(from[2]), key = (i, j) => (i + 512) * 1024 + (j + 512)
-    const h = (i, j) => Math.hypot(to[0] - (x0 + i * GRID), to[1] - (z0 + j * GRID))
+  function way(from: number[], to) {
+    const x0 = Math.round(from[0]), z0 = Math.round(from[2]), key = (i: number, j: number) => (i + 512) * 1024 + (j + 512)
+    const h = (i: number, j: number) => Math.hypot(to[0] - (x0 + i * GRID), to[1] - (z0 + j * GRID))
     // By place on the grid: how high one stands there, how far it has been to get there, where from.
     const seen = new Map([[key(0, 0), { i: 0, j: 0, y: Math.round(from[1]), g: 0, f: h(0, 0), back: null, shut: false }]])
     const open = [seen.get(key(0, 0))]
     let best = open[0], looked = 0
     // One cell at a time along an edge, with the hands where the feet alone are stopped.
-    const edge = (n, di, dj) => {
+    const edge = (n, di: number, dj: number) => {
       let y = n.y, cost = 0
       const steps = di && dj ? Math.round(GRID * 1.414) : GRID
       for (let s = 1; s <= steps; s++) { const x = x0 + (n.i + di * s / steps) * GRID, z = z0 + (n.j + dj * s / steps) * GRID, at = stand(x, y, z); if (!at || pressed(x0 + (n.i + di * (s - 1) / steps) * GRID, z0 + (n.j + dj * (s - 1) / steps) * GRID, x, z, APART + 1)) return null; y = at[0]; cost += at[1] ? 30 : 0 }
@@ -135,7 +136,7 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
       return { y, cost: cost + (di && dj ? GRID * 1.414 : GRID) + Math.abs(y - n.y) }
     }
     // A leap from a place, straight on: the nearest place further that way it can land on (no higher than it jumps), with nothing in the air between.
-    const leap = (n, di, dj) => {
+    const leap = (n, di: number, dj: number) => {
       const each = di && dj ? GRID * 1.414 : GRID, most = Math.min(60, Math.floor(span() / each))
       let low = null
       for (let by = 2; by <= most; by++) {
@@ -206,7 +207,7 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
    * Returns `[x, z]` waypoints compatible with `step()`, or `null` to fall back to JS `way()`
    * (e.g. when `core` lacks WASM exports, for horizontal jump arcs, high climbs > 64 cells, or partial approach to unreachable goals).
    */
-  function wasmWay(from, to, c) {
+  function wasmWay(from: number[], to, c) {
     const mem = getMemory(c)
     if (!c || !mem || typeof c.nav_find_path !== 'function' || typeof c.nav_path_ptr !== 'function' || typeof c.nav_path_len !== 'function') return null
     if (able.jump || (able.climb ?? 0) > WASM_CLIMB_MAX) return null
@@ -266,7 +267,7 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
   const rvoPlan = new Map()
   const rvoVel = new WeakMap()
 
-  function prepareTick(now, tick, dt) {
+  function prepareTick(now: number, tick: number, dt: number) {
     if (tick === rvoTick) return
     rvoTick = tick
     rvoPlan.clear()
@@ -439,12 +440,12 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
   }
 
   /** A body that follows someone, or keeps away from them, is given where to go this tick. */
-  function towards(p, now) {
+  function towards(p, now: number) {
     const f = p.follow, them = folk.get(f.by), sim = simTime(now)
     if (!them) { p.follow = undefined; p.goal = null; p.path = undefined; p.stopped = 'whoever it followed is gone'; return }
     // One that flies follows through the air: how far off they are is measured with the height.
     const flies = !!p.can?.fly, dx = them.at[0] - p.at[0], dy = flies ? them.at[1] - p.at[1] : 0, dz = them.at[2] - p.at[2], far = Math.hypot(dx, dy, dz) || 1
-    let goal = null
+    let goal: number[] | null = null
     // Following: up to `keep` cells of them, and no nearer. Keeping away: off along the line from them until `keep` cells lie between.
     // (Never nearer than two bodies can stand.)
     const keep = Math.max(f.keep, APART + 2)
@@ -460,7 +461,7 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
    * Advances a body's going by `stepDt` wall seconds (scaled by `rate`): along its way if it has one, else straight;
    * stopped, it looks for a way round. Says whether it moved or changed (so that everyone is told).
    */
-  function step(p, now, tick, stepDt = 0.1) {
+  function step(p, now: number, tick: number, stepDt = 0.1) {
     if (p.riding) return false
     const sim = simTime(now)
     if (p.follow) towards(p, now)
@@ -659,12 +660,12 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
   }
 
   /** A turn (x, y, z, w) that leans a body forward by so much, the way it faces. */
-  const lean = (yaw, by) => [-Math.cos(yaw) * Math.sin(by / 2), 0, -Math.sin(yaw) * Math.sin(by / 2), Math.cos(by / 2)]
+  const lean = (yaw: number, by: number) => [-Math.cos(yaw) * Math.sin(by / 2), 0, -Math.sin(yaw) * Math.sin(by / 2), Math.cos(by / 2)]
   /**
    * A tenth of a second of flying: straight through the air to where it is going (a place with a height, or over
    * a place on the ground and then down onto it); over what is in the way, by rising. Still, it stays where it is.
    */
-  function flight(p, dt) {
+  function flight(p, dt: number) {
     const under = () => kind(Math.round(p.at[0]), Math.round(p.at[1]) - 1, Math.round(p.at[2])) !== 0
     p.aloft = !under()
     if (!p.goal) { if (p.frame) { p.frame = undefined; return true } return false }
@@ -701,7 +702,7 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
 
   // ── Near ──
   /** By rule: the places it marked. And who is inside what, so that coming in and going out are each said once. */
-  const marks = new Map(), inside = new Set()
+  const marks = new Map(), inside = new Set<string>()
   /** A rule marks a place, or takes a mark away: `world.mark(id, {at: [x, z], within})`, `world.mark(id, {at: null})`. */
   function mark(rule, w, _now, wrong) {
     if (typeof w.id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,23}$/.test(w.id)) return wrong('a marked place has a name of its rule\'s own: lower-case letters, digits and dashes, up to 24')
@@ -714,9 +715,9 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
   }
   /** Who has come within an actor's reach or into a marked place since last asked, and who has gone: each rule is told (`near`). */
   function nearness() {
-    const now = new Set()
+    const now = new Set<string>()
     const people = [...folk.values()].filter((p) => !p.rule)
-    const test = (rule, what, id, x, y, z, within) => {
+    const test = (rule, what: string, id, x: number, y: number | null, z: number, within: number) => {
       for (const who of people) {
         const far = y === null ? Math.hypot(who.at[0] - x, who.at[2] - z) : Math.hypot(who.at[0] - x, who.at[1] - y, who.at[2] - z), k = `${rule}|${what}|${id}|${who.by}`, was = inside.has(k)
         // A little further to go out than to come in, or someone on the edge is told of ten times a second.
@@ -731,12 +732,12 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
     for (const k of now) inside.add(k)
   }
   /** A rule's marked places, to be kept over a restart; and put back as they were kept (read as anything from outside is). */
-  const kept = (id) => { const mine = marks.get(id); return mine?.size ? Object.fromEntries(mine) : undefined }
-  const back = (id, from) => {
+  const kept = (id: string) => { const mine = marks.get(id); return mine?.size ? Object.fromEntries(mine) : undefined }
+  const back = (id, from: { [s: string]: unknown } | ArrayLike<unknown>) => {
     if (!from || typeof from !== 'object') return
     const mine = new Map()
     for (const [name, m] of Object.entries(from).slice(0, MARKS_MOST)) if (/^[a-z0-9][a-z0-9-]{0,23}$/.test(name) && Array.isArray(m?.at) && m.at.length === 2 && m.at.every((v) => Number.isFinite(v) && Math.abs(v) < 2 ** 30) && Number.isFinite(m.within) && m.within > 0) mine.set(name, { at: [m.at[0], m.at[1]], within: Math.min(MARK_WITHIN_MOST, m.within) })
     if (mine.size) marks.set(id, mine)
   }
-  return { blocked, room, step, mark, nearness, dropped: (id) => { marks.delete(id) }, stats, way, kept, back, setThreats, fleeVector }
+  return { blocked, room, step, mark, nearness, dropped: (id: string) => { marks.delete(id) }, stats, way, kept, back, setThreats, fleeVector }
 }

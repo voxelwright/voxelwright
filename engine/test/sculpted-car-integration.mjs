@@ -5,7 +5,7 @@
 // and `cockpit.ts` — both in CI-safe CPU/Wasm mode and real Dawn WebGPU mode (`--gpu`).
 //
 //   node engine/test/sculpted-car-integration.mjs
-//   node engine/heavy.mjs gpu -- node engine/test/sculpted-car-integration.mjs --gpu
+//   node engine/heavy.ts gpu -- node engine/test/sculpted-car-integration.mjs --gpu
 
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'

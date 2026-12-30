@@ -98,7 +98,7 @@ export interface Folded { was: number; frame: Frame }
 /**
  * The frames of a world's log, folded: each {was, frame}, where `was` is which frame of the log it is, untouched, or
  * -1 for one that is made here. `own(i)`: whether a frame belongs to something that will be taken out of the log whole.
- * `heals`: cells that mending put back (put-back.mjs) are folded too, and else they stay an ask as they were.
+ * `heals`: cells that mending put back (put-back.ts) are folded too, and else they stay an ask as they were.
  */
 export function fold(core: FoldCore, log: readonly Frame[], own: Own = () => false, heals = false): Folded[] {
   const out: Folded[] = [], still = about(log, own)

@@ -1,49 +1,52 @@
-// What of a place stays as it is while the rest of it is put back (#2447, put-back.mjs). A place may be hundreds of
+// @ts-nocheck
+// What of a place stays as it is while the rest of it is put back (#2447, put-back.ts). A place may be hundreds of
 // sectors, a street burnt from end to end, and one car or one crate in it is no reason to leave all of it: only the 64³
 // sectors that are in the way stay, and with them what would hang in the air without them. They are tried again later.
 //
 // A part is one sector's: `rows`, what would put it back, each [x0, x1, y, z, kind]; `why` it stays, or nothing.
 
 import { near } from './cell-boxes.ts'
+import type { Box } from './serve/asks.ts'
+import type { Box } from './serve/asks.ts'
 
 /** How far a car has to get to be out (cells), in what strides that is looked for, and how many of them are enough to say so wherever it is. */
 const OUT = 240, STRIDE = 6, MANY = 4000
 /** What a car gets over and up in a stride, how far down it is still ground, and how far under its middle its own is (cells). */
 const OVER = 5, UP = 4, DOWN = 24, UNDER = 60
 const LEAVES = 13
-const keyOf = (x, y, z) => `${x >> 6},${y >> 6},${z >> 6}`
+const keyOf = (x: number, y: number | undefined, z: number | undefined) => `${x >> 6},${y >> 6},${z >> 6}`
 
 const NONE = []
 /** The cells of some rows, by the line they lie in. */
 class Cells {
-  #lines = new Map()
-  constructor(rows) { for (const r of rows) { const key = r[2] * 4_194_304 + r[3], has = this.#lines.get(key); if (has) has.push(r); else this.#lines.set(key, [r]) } }
+  #lines = new Map<number, number[][]>()
+  constructor(rows: number[][]) { for (const r of rows) { const key = r[2] * 4_194_304 + r[3], has = this.#lines.get(key); if (has) has.push(r); else this.#lines.set(key, [r]) } }
   /** The kind a cell would be, or undefined if no row says. */
-  kind(x, y, z) { for (const r of this.line(y, z)) if (x >= r[0] && x < r[1]) return r[4] }
-  line(y, z) { return this.#lines.get(y * 4_194_304 + z) ?? NONE }
+  kind(x: number, y: number, z: number) { for (const r of this.line(y, z)) if (x >= r[0] && x < r[1]) return r[4] }
+  line(y: number, z: number) { return this.#lines.get(y * 4_194_304 + z) ?? NONE }
 }
 
 /** `kind(x, y, z)`: a cell of the world as it is now. `breathe()`: waits if this has taken a while. */
-export function sparing(parts, { kind, breathe }) {
+export function sparing(parts: { b: Box; box: Box; rows: number[][]; open: boolean; why: string }[], { kind, breathe }) {
   const by = new Map(parts.map((p) => [keyOf(...p.box), p]))
-  const cellsOf = (p) => p.cells ??= new Cells(p.rows)
+  const cellsOf = (p: { b: Box; box: Box; rows: number[][]; open: boolean; why: string }) => p.cells ??= new Cells(p.rows)
 
   /**
    * Whether a car gets away from where it stands, over ground and through gaps as wide and high as it is. `back`: once all
    * that does not stay is put back, and then `shut` is given the parts that are in its way.
    */
-  async function getsOut({ at, wide, tall }, back, shut = new Set()) {
-    let last = null
-    const solid = (x, y, z) => {
+  async function getsOut({ at, wide, tall }, back: boolean, shut = new Set()) {
+    let last: boolean | { b: Box; box: Box; rows: number[][]; open: boolean; why: string } | undefined | null = null
+    const solid = (x: number, y: number, z: number | undefined) => {
       const p = back && by.get(keyOf(x, y, z)), to = p && !p.why ? cellsOf(p).kind(x, y, z) : undefined, k = to ?? kind(x, y, z)
       if (!k || (k & 15) === LEAVES) return false
       last = to === undefined ? null : p
       return true
     }
     /** The lowest free cell on the ground of a column, near a height: null if there is a wall, undefined if there is no ground. */
-    const floor = (x, z, y, up, down) => { for (let k = up; k >= -down; k--) if (solid(x, y + k, z)) return k === up ? null : y + k + 1 }
+    const floor = (x: number, z: number | undefined, y: number, up: number, down: number) => { for (let k = up; k >= -down; k--) if (solid(x, y + k, z)) return k === up ? null : y + k + 1 }
     // (A cross as wide as it is: from stride to stride its arms leave no wall out.)
-    const free = (x, y, z) => { for (let h = OVER; h < tall; h += 2) for (let k = -wide; k <= wide; k++) if (solid(x + k, y + h, z) || solid(x, y + h, z + k)) return false; return true }
+    const free = (x: number, y: number, z: number) => { for (let h = OVER; h < tall; h += 2) for (let k = -wide; k <= wide; k++) if (solid(x + k, y + h, z) || solid(x, y + h, z + k)) return false; return true }
     const [x0, y0, z0] = at.map(Math.floor), first = floor(x0, z0, y0, 0, UNDER)
     if (first == null) return true
     // Whatever is farthest is gone on from first: in the open that is a straight line.
@@ -89,9 +92,9 @@ export function sparing(parts, { kind, breathe }) {
    * stands there and stays.
    */
   function* touching([x0, x1, y, z]) {
-    const beside = (a, b, y, z) => {
-      const q = by.get(keyOf(a, y, z)), runs = q && !q.why ? cellsOf(q).line(y, z).filter((r) => r[0] < b && r[1] > a) : NONE
-      for (let x = a; x < b; x++) if (!runs.some((r) => x >= r[0] && x < r[1]) && kind(x, y, z)) return null
+    const beside = (a: number, b: number, y: number, z: number) => {
+      const q = by.get(keyOf(a, y, z)), runs = q && !q.why ? cellsOf(q).line(y, z).filter((r: number[]) => r[0] < b && r[1] > a) : NONE
+      for (let x = a; x < b; x++) if (!runs.some((r: number[]) => x >= r[0] && x < r[1]) && kind(x, y, z)) return null
       return [q, runs]
     }
     yield beside(x0, x1, y - 1, z)

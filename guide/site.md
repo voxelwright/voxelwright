@@ -181,7 +181,7 @@ On zahynailo.dev, `/` is San Francisco from Ina Coolbrith Park, with the site's 
 **Taking the stills again.** Do this after any change to the city, the signs, the sky or the framing that shows in the view:
 
 1. Build the landing: `node engine/sf/build.ts --out <folder>` (a relative folder is counted from where you run it).
-2. Take the pictures and the places of their signs: `node engine/heavy.mjs gpu --label stills -- node services/site/scripts/stills.ts <folder>/landing`.
+2. Take the pictures and the places of their signs: `node engine/heavy.ts gpu --label stills -- node services/site/scripts/stills.ts <folder>/landing`.
 3. Look at them, then commit `services/site/static/home/stills/`. The upright ones are taken as a phone sees the city, whose BLOG sign has bigger letters.
 
 **Checks.**

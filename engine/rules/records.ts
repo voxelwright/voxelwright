@@ -1,5 +1,5 @@
 // The records the world's process shares with its rules modules (#2877): the people, the living things, and the words
-// between them. Types only: world.mjs makes the records, and nothing here is in the running world.
+// between them. Types only: world.ts makes the records, and nothing here is in the running world.
 import type { CoreExports } from '../page/core-abi.d.ts'
 import type { Someone } from '../page/link.ts'
 import type { Controls } from '../page/living/types.ts'

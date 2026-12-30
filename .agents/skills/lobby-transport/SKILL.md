@@ -5,13 +5,13 @@ description: "Player-hosted multiplayer from HTTPS: WebRTC data channels, master
 
 # Lobby transport
 
-Transport architecture for internet multiplayer: master signaling (`services/master/`), Node host peer (`engine/door.mjs` using `node-datachannel/polyfill`), and browser client (`engine/page/wire.ts`).
+Transport architecture for internet multiplayer: master signaling (`services/master/`), Node host peer (`engine/door.ts` using `node-datachannel/polyfill`), and browser client (`engine/page/wire.ts`).
 
 ## Architecture & decision
 
 - **WebRTC data channels signalled by the master** (not raw WebTransport, which requires reachable host UDP ports and cannot NAT hole-punch from browsers).
 - **Master (`services/master/`):** Holds one WebSocket (`GET /host`) per host. Accepts a client's complete SDP offer, forwards it to the host, and returns the host's complete SDP answer (whole-offer signaling, no trickle). Never relays game traffic.
-- **Host (`engine/door.mjs`):** Answers offers via `node-datachannel` (`node-datachannel/polyfill` exposes the W3C API in Node, sharing logic with `engine/page/wire.ts`) over three reliable data channels: `ctl`, `down` (world stream), and `up` (player requests). Any other channel is closed immediately.
+- **Host (`engine/door.ts`):** Answers offers via `node-datachannel` (`node-datachannel/polyfill` exposes the W3C API in Node, sharing logic with `engine/page/wire.ts`) over three reliable data channels: `ctl`, `down` (world stream), and `up` (player requests). Any other channel is closed immediately.
 
 ## Verified WebRTC, ICE, and SCTP rules
 

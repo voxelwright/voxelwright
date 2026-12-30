@@ -8,7 +8,7 @@ import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { coreBuildOf, readStamp, stampCore } from '../page/core-meta.ts'
-import { found, moduleOf, plugger } from '../plugins.mjs'
+import { found, moduleOf, plugger } from '../plugins.ts'
 import { openTo } from '../serve/open.ts'
 import { createAssetPlugin } from '../sf/bundle.ts'
 import { devCoreProblem, inspectDistCore, staleLinkedDist } from '../perf/dist-guard.mjs'
@@ -150,20 +150,20 @@ test('the root check ends by saying it ran no engine code, passed or failed, unl
   // The real script over checks of its own: the repository's would clear the .check logs of a run in progress.
   const dir = scratch(t)
   mkdirSync(join(dir, 'scripts'))
-  copyFileSync(join(ROOT, 'scripts/check.mjs'), join(dir, 'scripts/check.mjs'))
+  copyFileSync(join(ROOT, 'scripts/check.ts'), join(dir, 'scripts/check.ts'))
   writeFileSync(join(dir, 'scripts/json-merge.mjs'), 'export const installMergeDriver = () => {}')
-  writeFileSync(join(dir, 'scripts/worktree-link.mjs'), 'export const linkNodeModules = () => []')
+  writeFileSync(join(dir, 'scripts/worktree-link.ts'), 'export const linkNodeModules = () => []')
   writeFileSync(join(dir, 'scripts/checks.mjs'), `export const CHECKS = [{ name: 'good', cwd: '.', run: ['node', '-e', ''] }, { name: 'bad', cwd: '.', run: ['node', '-e', 'process.exit(1)'] }, { name: 'engine-car', cwd: '.', profiles: ['car'], profileOnly: true, run: ['node', 'test/all.mjs'] }, { name: 'quick', cwd: '.', profiles: ['fast'], run: ['node', '-e', ''] }]
 export const ENGINE_PROFILES = {}, PROFILES = { fast: {}, car: {} }, engineCheckNames = () => [], profileProblems = () => [], failureExcerpt = () => ''`)
   mkdirSync(join(dir, 'test'))
   writeFileSync(join(dir, 'test/all.mjs'), '')
   for (const slice of [['--profile=car'], ['--only', 'engine-car']]) {
-    const r = node([join(dir, 'scripts/check.mjs'), ...slice], { cwd: dir })
+    const r = node([join(dir, 'scripts/check.ts'), ...slice], { cwd: dir })
     assert.equal(r.status, 0, r.stdout + r.stderr)
     assert.doesNotMatch(r.stdout, /no engine code/, slice.join(' '))
   }
   for (const [args, status] of [[['--only', 'good'], 0], [['--only', 'bad'], 1], [['--profile=fast'], 0]]) {
-    const r = node([join(dir, 'scripts/check.mjs'), ...args], { cwd: dir })
+    const r = node([join(dir, 'scripts/check.ts'), ...args], { cwd: dir })
     assert.equal(r.status, status, r.stdout + r.stderr)
     assert.equal(r.stdout.trimEnd().split('\n').at(-1), 'note: root check covers docs, skills, hygiene and lints only (no engine code). For engine changes run: npm --prefix engine run check -- --changed')
   }

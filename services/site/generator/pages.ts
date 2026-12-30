@@ -190,7 +190,7 @@ const OWN_CARDS: Record<string, string> = { home: HOME_CARD, blog: "/og/blog.png
 
 /**
  * The page's own card, or null when it shows its hero, or the home card (tags, 404, features, draft posts,
- * and a post published live before its card was painted: `noCard`, live.mjs).
+ * and a post published live before its card was painted: `noCard`, live.ts).
  * A path in the site's own tree (static/og/), the same wherever the site is mounted.
  */
 export function shareCard(page: LayoutPage): string | null {

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Reproducible Blender mechanical under-structure builder for Valor Duelist (#2165).
 
-Run via heavy.mjs (never raw Blender outside heavy.mjs):
-  node engine/heavy.mjs cpu --label valor-understructure-build -- \\
+Run via heavy.ts (never raw Blender outside heavy.ts):
+  node engine/heavy.ts cpu --label valor-understructure-build -- \\
     blender -b --factory-startup --python-exit-code 1 \\
     -P tools/sculpted-cars/build_valor_understructure.py
 

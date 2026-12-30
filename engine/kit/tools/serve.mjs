@@ -9,7 +9,7 @@ import { createServer } from 'node:http';
 import { appendFile, readFile, rename, stat } from 'node:fs/promises';
 import { extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { mimeOf, readStrippedTs } from '../../http-util.mjs';
+import { mimeOf, readStrippedTs } from '../../http-util.ts';
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const kit = join(root, 'kit');

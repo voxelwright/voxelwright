@@ -1,6 +1,6 @@
 // Static rule type-checking tests (#2877):
 //   - 1-to-1 parity between `engine/make/rule-world.d.ts` (`WorldRequests`) and the world's `does`
-//     table (built-ins in `world.mjs`, mini-game commands in `rules/run.ts`, and every bundled
+//     table (built-ins in `world.ts`, mini-game commands in `rules/run.ts`, and every bundled
 //     plugin in `engine/plugins/*/world.ts`).
 //   - Every working rule in the repo passes with zero refusals.
 //   - Clear mistakes (syntax, unknown names, unknown `world` members, misspelled known fields,
@@ -20,7 +20,7 @@ import test, { after, before } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { openRuleChecker, ruleWorldDts } from '../make/rule-check.ts'
 import { write } from '../make/rules.ts'
-import { found, moduleOf } from '../plugins.mjs'
+import { found, moduleOf } from '../plugins.ts'
 import { open } from '../rules/box.ts'
 import { miniGameCommands } from '../rules/run.ts'
 
@@ -47,9 +47,9 @@ function interfaceMembers(dtsSource, interfaceName) {
   return names
 }
 
-/** Extracts every built-in `does.set('name', ...)` call from `engine/world.mjs` via AST. */
+/** Extracts every built-in `does.set('name', ...)` call from `engine/world.ts` via AST. */
 function builtinDoesNames() {
-  const worldPath = join(engineDir, 'world.mjs')
+  const worldPath = join(engineDir, 'world.ts')
   const sf = ts.createSourceFile(worldPath, readFileSync(worldPath, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
   const names = new Set(miniGameCommands(() => {}).keys())
   const visit = (node) => {
@@ -196,7 +196,7 @@ after(() => {
   checker?.close()
 })
 
-test('rule-world.d.ts WorldRequests matches world.mjs does + mini-game commands + plugins 1-to-1', async () => {
+test('rule-world.d.ts WorldRequests matches world.ts does + mini-game commands + plugins 1-to-1', async () => {
   const actual = new Set([...builtinDoesNames(), ...(await pluginDoesNames())])
   const described = interfaceMembers(ruleWorldDts(), 'WorldRequests')
 

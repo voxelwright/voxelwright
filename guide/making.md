@@ -20,8 +20,8 @@ Making turns a typed wish ("a market stall with a striped awning") into a thing 
 flowchart LR
   Bar["Ask bar<br/>page/making.ts, page/ask.ts"]
   subgraph Machine["The asker's machine"]
-    Helper["engine/helper.mjs<br/>localhost, secret"]
-    CLI["engine/make.mjs"]
+    Helper["engine/helper.ts<br/>localhost, secret"]
+    CLI["engine/make.ts"]
     Maker1["make/maker.ts"]
     Claude["make/model.ts<br/>Claude Code, no tools"]
     Program["make/program.ts<br/>QuickJS sandbox"]
@@ -47,8 +47,8 @@ flowchart LR
 
 | Path | Model | Who runs the reply | Where the thing lands |
 | --- | --- | --- | --- |
-| Helper: `node helper.mjs --world URL` (in `engine/`) | The asker's Claude Code, started by `engine/make/model.ts` | Node on the asker's machine. Program replies run here. | The world server, as one edit |
-| Command line: `node make.mjs "WISH" --world URL --at X,Z` (in `engine/`) | Same as the helper | Same as the helper | The world server |
+| Helper: `node helper.ts --world URL` (in `engine/`) | The asker's Claude Code, started by `engine/make/model.ts` | Node on the asker's machine. Program replies run here. | The world server, as one edit |
+| Command line: `node make.ts "WISH" --world URL --at X,Z` (in `engine/`) | Same as the helper | Same as the helper | The world server |
 | Static realm (**Your AI…** in the realm settings) | The visitor's provider, called from the browser by `engine/page/models.ts` with their key | The page. Parts and cells only; a program reply is not run in a page. | The page's own world, laid as its own edit |
 | A lobby joined from a static realm | Same as the static realm | The page, then the host's dedicated server checks it again | The host's world, through its door |
 
@@ -66,7 +66,7 @@ The helper refuses a request whose `Host` is not this machine's own name, a brow
 
 ### Making in a lobby
 
-A visitor who joins a lobby from a realm that allows making makes things with the page's maker, but the world it asks and sends to is the host's (`Seam.lobby` in `engine/page/maker.ts`). Before any model is asked, the page asks the host whether it may make now. The host counts what each person who is not an admin makes (`LIMITS` in `engine/door.mjs`). By default that is 6 things a minute, 40 standing, 4,000,000 cells in all, within 120 m of where their page says they are; `engine/server.mjs` sets other values with `--things-minute`, `--things`, `--cells` and `--reach`. A host can let only admins build. The world server inside the host's dedicated server checks a stranger's thing again whatever the page checked (`stranger` in `engine/serve.mjs`). See [multiplayer](/multiplayer).
+A visitor who joins a lobby from a realm that allows making makes things with the page's maker, but the world it asks and sends to is the host's (`Seam.lobby` in `engine/page/maker.ts`). Before any model is asked, the page asks the host whether it may make now. The host counts what each person who is not an admin makes (`LIMITS` in `engine/door.ts`). By default that is 6 things a minute, 40 standing, 4,000,000 cells in all, within 120 m of where their page says they are; `engine/server.mjs` sets other values with `--things-minute`, `--things`, `--cells` and `--reach`. A host can let only admins build. The world server inside the host's dedicated server checks a stranger's thing again whatever the page checked (`stranger` in `engine/serve.ts`). See [multiplayer](/multiplayer).
 
 ## The shelf
 
@@ -74,7 +74,7 @@ Words that mean something made before are made again from the shelf at once, wit
 
 | Shelf | Where | Written by |
 | --- | --- | --- |
-| The asker's own | `~/.village/engine/library/` | The helper and `make.mjs`, after each wish of words alone |
+| The asker's own | `~/.village/engine/library/` | The helper and `make.ts`, after each wish of words alone |
 | What comes with the engine | [engine/make/kept](https://github.com/voxelwright/voxelwright/tree/main/engine/make/kept): nine things (a car, two swords, a pistol, a chair, a tree, a market stall, a house front, a street lamp) | By hand, each made once by the best model. Read, never written. |
 | A static realm's | A `shelf` folder beside the page, built by `engine/sf/build.ts` from `engine/make/kept` | The build |
 
@@ -105,7 +105,7 @@ A drawing is made only by the helper. A page that makes things itself does not d
 
 ## Programs and finer cells
 
-A program reply lays the thing cell by cell in a grid of up to 256 cells a side, in cells of 10, 2.5 or 1.25 cm (`GRAINS` in `program.ts`). A list of parts spends 20 to 35 cells across a thing whatever a cell is; a program's loops give spokes, curved hulls and tiles. `make.mjs --program` asks for one.
+A program reply lays the thing cell by cell in a grid of up to 256 cells a side, in cells of 10, 2.5 or 1.25 cm (`GRAINS` in `program.ts`). A list of parts spends 20 to 35 cells across a thing whatever a cell is; a program's loops give spokes, curved hulls and tiles. `make.ts --program` asks for one.
 
 The world's cells are 10 cm, and one of them may hold 4 or 8 finer cells along each way, so a fine thing has a grain of 4 or 8 (`grained` in `engine/make/fine.ts`). Everything that asks where a thing may stand works in the world's cells, on a stand-in: the thing in 10 cm cells, each filled where any of its finer cells is. The stand-in is placed and tried; the fine rows are what is sent.
 
@@ -199,7 +199,7 @@ export interface Ask {
 
 ```sh
 cd engine
-node make.mjs "a red phone box" --world http://127.0.0.1:5741 --at 700,3990 --dry   # make and check, send nothing
+node make.ts "a red phone box" --world http://127.0.0.1:5741 --at 700,3990 --dry   # make and check, send nothing
 node test/make.mjs           # the maker with replies kept in files, no model run
 node test/models.mjs         # the browser's provider requests and model ranking
 node test/words.mjs          # what typed words mean of the shelf
@@ -208,4 +208,4 @@ node test/fine.mjs           # programs and finer cells, with kept programs
 node test/living-city-hybrid.mjs  # maker affordances, living-city coordinator, mind bridge and director telemetry
 ```
 
-`--reply FILE` stands in a saved reply for the model, on `make.mjs` and on the helper. A check that passes with a saved reply proves the pipeline, not a model. Say which one you ran.
+`--reply FILE` stands in a saved reply for the model, on `make.ts` and on the helper. A check that passes with a saved reply proves the pipeline, not a model. Say which one you ran.

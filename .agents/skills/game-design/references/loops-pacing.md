@@ -20,7 +20,7 @@ on.
 |---|---|---|---|---|
 | Walk, run, jump, fly, chute | `engine/page/person.ts` (`AS_IT_IS`: pace 45 cells/s, jump 7.4 cells); a rule sets the numbers (`world.person`) | the body | the page moves its own body; the world judges blows | the EXPLORE map and the city; a rule's lines (`crossed`) and places (`near`). No goal of its own. |
 | Drive | `engine/page/living.ts`, `engine/core/src/bodies/living.rs`; G summons a coupe (`summon.ts`, not in a shared world) | living things | the world moves them; `world.drive` for rules | stunts (`stunts.ts`: combo, multiplier up to `MAX_MULTIPLIER` = 5, banks after `GRACE_SECONDS` = 2.8 s, records in the browser) and delivery (`delivery.ts`: pay, then `selectOrBuyVehicle`, `buyUpgrade`). Both page-local; a shared world has no street life, so no near misses there. A rule's `crossed`, `arrived`, `broke`. |
-| Blast | tools Hammer, Charge, Big charge (`blast` in `main.ts`, radius 5, 12, 32), Cannon, the Rocket's crater, fireballs | any cell; support decides what falls | yes, through `link.ts` (`blast`) | support, fire (with a spark) and debris. A rule hears `struck` when loose things meet a body, and `look` finds what changed. No event tells a rule that someone blasted; a page's blast shows only as a `blast` entry in `world.city`'s recent events (`shock` → `emitWorldStimulus` in `world.mjs`). |
+| Blast | tools Hammer, Charge, Big charge (`blast` in `main.ts`, radius 5, 12, 32), Cannon, the Rocket's crater, fireballs | any cell; support decides what falls | yes, through `link.ts` (`blast`) | support, fire (with a spark) and debris. A rule hears `struck` when loose things meet a body, and `look` finds what changed. No event tells a rule that someone blasted; a page's blast shows only as a `blast` entry in `world.city`'s recent events (`shock` → `emitWorldStimulus` in `world.ts`). |
 | Burn | Torch (`ignite(4)`), fireball | cells whose material `burns` (`kinds.rs`) | yes (`ignite`) | fire spreads by the material table; what burns away is an edit, so what it held falls. No rule event. |
 | Cleave | `engine/page/cleave.ts`; `CLEAVE_REACH` = 450 cells in `main.ts` | everything within 45 m along a cut | page only today (`cleft` in `main.ts` returns on `far`) | support: what is above the cut slides. |
 | Build | Brick (`place` in `main.ts`), a rule's `world.build`; `build-tools.ts` has no caller yet | cells | yes (`edit`) | support; a rule's own builds answer `built`. |
@@ -124,7 +124,7 @@ Our faucets and their drains or caps today:
 
 | Faucet | Cap or drain |
 |---|---|
-| Things made by a stranger | 6 a minute, 40 standing, 4,000,000 cells, within 1200 cells (`LIMITS`, `door.mjs`) |
+| Things made by a stranger | 6 a minute, 40 standing, 4,000,000 cells, within 1200 cells (`LIMITS`, `door.ts`) |
 | Rules | `RULES_MOST` = 16 a world (`run.ts`); admins only in a lobby |
 | Debris and bodies | the core's budgets (`rigid-bodies` skill) |
 | Delivery money | spent on vehicles, upgrades, paint, lights (`delivery-ui.ts`); page-local |

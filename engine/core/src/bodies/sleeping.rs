@@ -704,7 +704,7 @@ fn a_plank_leaning_on_a_cars_side_is_not_put_down_there() {
 }
 
 /// How many numbers of records the world's own process would send while a ghost is put at each of `places`, asked
-/// as it asks (world.mjs): after each it steps, and tells everyone what the step said, only if `bodies_count` is not
+/// as it asks (world.ts): after each it steps, and tells everyone what the step said, only if `bodies_count` is not
 /// nothing.
 fn sent_while_a_ghost_goes(ghost: u32, places: impl Iterator<Item = V>) -> usize {
     let mut sent = 0;

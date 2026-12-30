@@ -1,3 +1,4 @@
+// @ts-nocheck
 // The door of a dedicated server (#526): strangers' pages reach the world through it, and nothing else does.
 //
 // It holds the host's socket to a master server (protocol v1, issue #526 and guide/master.md), answers each page's
@@ -29,13 +30,15 @@ import { isIP } from 'node:net'
 import { promisify } from 'node:util'
 import { setSctpSettings } from 'node-datachannel'
 import { RTCPeerConnection } from 'node-datachannel/polyfill'
-import { text } from './text.mjs'
+import { text } from './text.ts'
 import { CHUNK, CHUNK_LEAST, PROTO, fingerprintOf, gathered, signed, unlike } from './page/wire.ts'
 import { BODIES, ECHO, REPLACED, STATE } from './page/frames.ts'
 import { Line, Newest } from './serve/newest.ts'
 import { PAGE_STAYS, SEATS } from './rules/car-seats.ts'
 import { shotsCost } from './rules/shots.ts'
 import { colourOf } from './rules/player-colour.ts'
+import type { WithImplicitCoercion } from 'node:buffer'
+import type { WithImplicitCoercion } from 'node:buffer'
 
 const scrypt = promisify(scryptCb)
 /** A down channel's bytes in flight before the door waits for it to drain, and where it starts sending again. */
@@ -135,18 +138,18 @@ const LIMITS = { asks: 30, upMinute: 24 << 20, columns: 65536, backlog: 32 << 20
   // What one person who is not an admin may make (#526), kept by who they are, not by their connection: things made a
   // minute, changes to things' records a minute (each is kept for good), shots a second (blasts, fires and balls, by
   // `shotCost`: ten seconds' worth may go at once), things standing and their cells all told
-  // (the world's server counts those: serve.mjs `stranger`), and how far from where their page says they are (cells).
+  // (the world's server counts those: serve.ts `stranger`), and how far from where their page says they are (cells).
   thingsMinute: 6, changesMinute: 30, shots: 4, things: 40, cells: 4_000_000, reach: 1200,
   // Joins that have not said hello from one address at once (known once their connection is: the offer's own
   // addresses are whatever its sender wrote). Past it, that address's oldest is let go.
   waitingPerAddress: 2 }
 
 /** A pool that fills again over `per` ms: `take(n)` is false when it would go under. */
-const pool = (most, per = 1000) => { let left = most, since = Date.now(); const fill = () => { const now = Date.now(); left = Math.min(most, left + ((now - since) / per) * most); since = now }; return { take(n = 1) { fill(); if (left < n) return false; left -= n; return true }, give(n = 1) { fill(); left = Math.min(most, left + n) }, left() { fill(); return left } } }
+const pool = (most: number, per = 1000) => { let left = most, since = Date.now(); const fill = () => { const now = Date.now(); left = Math.min(most, left + ((now - since) / per) * most); since = now }; return { take(n = 1) { fill(); if (left < n) return false; left -= n; return true }, give(n = 1) { fill(); left = Math.min(most, left + n) }, left() { fill(); return left } } }
 
 /** A password as it is kept: a slow hash and its salt. */
-const sealed = async (password, salt) => (await scrypt(String(password).normalize('NFC'), Buffer.from(salt, 'hex'), 32, { N: 1 << 14 })).toString('hex')
-const seal = async (password) => { const salt = randomBytes(16).toString('hex'); return { salt, hash: await sealed(password, salt) } }
+const sealed = async (password: string, salt: WithImplicitCoercion<string>) => (await scrypt(String(password).normalize('NFC'), Buffer.from(salt, 'hex'), 32, { N: 1 << 14 })).toString('hex')
+const seal = async (password: string) => { const salt = randomBytes(16).toString('hex'); return { salt, hash: await sealed(password, salt) } }
 /** Whether a password matches the kept hash: compared in constant time, never logged. */
 const same = async (password, kept) => { if (!kept || typeof password !== 'string' || password.length > 256) return false; const a = Buffer.from(await sealed(password, kept.salt), 'hex'), b = Buffer.from(kept.hash, 'hex'); return a.length === b.length && timingSafeEqual(a, b) }
 
@@ -159,7 +162,7 @@ export function passwordTries(perMinute = 24) {
   const by = new Map(), budget = pool(perMinute, 60_000)
   const wait = (key) => { const t = by.get(key); return t ? Math.max(0, t.until - Date.now()) : 0 }
   return {
-    reserve(keys) {
+    reserve(keys: string[]) {
       const delay = Math.max(0, ...keys.map(wait))
       if (delay) return delay
       if (!budget.take()) return Math.ceil(60_000 / perMinute)
@@ -172,7 +175,7 @@ export function passwordTries(perMinute = 24) {
       }
       return 0
     },
-    passed(keys) { budget.give(); for (const key of keys) by.delete(key) },
+    passed(keys: string[]) { budget.give(); for (const key of keys) by.delete(key) },
     // Forgotten a quarter of an hour after the last try.
     sweep() { for (const [key, t] of by) if (Date.now() - t.last > 15 * 60_000) by.delete(key) },
   }
@@ -183,9 +186,9 @@ export function passwordTries(perMinute = 24) {
  * try counts against its address until it proves right, so friends who joined together from one home were told they had
  * guessed wrong. An admin may change the password while a try is checked: only the one that holds now lets anyone in.
  */
-export function passwordAsked(tries, held, matches = same) {
+export function passwordAsked(tries: { reserve: (keys: string[]) => number; passed: (keys: string[]) => void; sweep: () => void }, held: () => null, matches = same) {
   const last = new Map()
-  const ask = async (given, keys) => {
+  const ask = async (given, keys: string[]) => {
     const wait = tries.reserve(keys)
     if (wait) return `too many wrong passwords: wait ${Math.ceil(wait / 1000)} s`
     const then = held()
@@ -193,7 +196,7 @@ export function passwordAsked(tries, held, matches = same) {
     tries.passed(keys)
     return held() === then ? null : 'the password has just changed: join again'
   }
-  return (given, keys, home) => {
+  return (given, keys: string[], home: string) => {
     const mine = (last.get(home) ?? Promise.resolve()).then(() => ask(given, keys))
     const over = mine.catch(() => {}).then(() => { if (last.get(home) === over) last.delete(home) })
     last.set(home, over)
@@ -203,7 +206,7 @@ export function passwordAsked(tries, held, matches = same) {
 
 /** STUN servers as IPv4 literals: libdatachannel with a hostname and no IPv6 route never finishes gathering (the skill). */
 async function literal(servers) {
-  const out = []
+  const out: { urls: string }[] = []
   for (const s of servers ?? []) for (const url of [].concat(s.urls ?? [])) {
     const m = /^(stuns?):([^:?]+)(?::(\d+))?/.exec(url)
     if (!m) continue
@@ -217,7 +220,7 @@ async function literal(servers) {
  * another address goes; every other line that has one (`c=` names whichever interface came first, `a=rtcp`, `o=`, the
  * `raddr` a public candidate was seen from) says 0.0.0.0 in its place, which is what a browser writes there itself.
  */
-export function onlyAddresses(sdp, addresses) {
+export function onlyAddresses(sdp: string, addresses: string | string[]) {
   const kept = String(sdp).split('\r\n').filter((l) => !l.startsWith('a=candidate:') || addresses.includes(l.split(' ')[4]))
   if (!kept.some((l) => l.startsWith('a=candidate:'))) return null
   return kept.map((l) => (/^(?:[co]=|a=(?:candidate|rtcp|remote-candidates|alt)\b)/.test(l) ? l.split(' ').map((w, i, all) => (!isIP(w) || addresses.includes(w) ? w : all[i - 1] === 'IP6' ? '::' : '0.0.0.0')).join(' ') : l)).join('\r\n')
@@ -229,7 +232,7 @@ const addressesIn = (sdp) => [...String(sdp).matchAll(/a=candidate:\S+ \d+ \S+ \
  * seat (`sits`: the driver's unless it says another, #2447), what it is asking for (`boarding`, `boards`), and what a rule
  * has put it on (`seat`). A seat is one connection's; only the one at the wheel says what the thing does.
  */
-export function seatConflict(c, { id, on, seat = 'driver' }, peers) {
+export function seatConflict(c, { id, on, seat = 'driver' }, peers: unknown[]) {
   const now = Date.now(), quiet = (w) => now - (w.hereAt ?? w.last) > PAGE_STAYS * 1000
   const claims = (w) => (!quiet(w) && w.riding === id && (w.sits ?? 'driver') === seat) || (w.boarding === id && (w.boards ?? 'driver') === seat) || (w.seat === id && w.riding !== id && seat === 'driver')
   if (quiet(c) && on === undefined) return 'you are not at the wheel'
@@ -244,10 +247,10 @@ export function seatConflict(c, { id, on, seat = 'driver' }, peers) {
  * Which of a stranger's budgets an ask is counted against: `made` a new thing, `shot` a blast, a fire or a ball (a
  * weapon goes off once or twice a second, and thirty changes a minute was fifteen seconds of it, #2447), `changed`
  * anything else the world keeps for good. Picking up, putting down and throwing are changes too: each writes all of the
- * thing's cells to the world's file, which has a most (serve.mjs `LOG_MOST`) and takes no more asks from anyone past it (#81).
+ * thing's cells to the world's file, which has a most (serve.ts `LOG_MOST`) and takes no more asks from anyone past it (#81).
  */
 export function budgetOf(ask) {
-  // In the order the world's server reads an ask (serve.mjs `allowed`): an ask that also says it makes a thing is still
+  // In the order the world's server reads an ask (serve.ts `allowed`): an ask that also says it makes a thing is still
   // done as the blast or the throw it names, and is counted as that.
   if (ask.blast || ask.shots !== undefined || ask.hits !== undefined) return 'shot'
   if (ask.throw !== undefined || ask.hold !== undefined || ask.put !== undefined) return 'changed'
@@ -274,7 +277,7 @@ export function selectedAddress(pc) {
  * Who an address is for per-address limits, eviction rank and bans: an IPv4 address unchanged, an IPv4-mapped IPv6
  * address as its IPv4, and any other IPv6 address as its /56 (preserving the scope of saved door bans).
  */
-export function addressKey(address) {
+export function addressKey(address: string) {
   if (typeof address !== 'string') return null
   const raw = address.trim().replace(/^\[|\]$/g, '').split('%')[0]
   if (!raw) return null
@@ -311,7 +314,7 @@ const looksLikeOffer = (sdp) =>
   /^a=ice-ufrag:\S+\r?$/m.test(sdp) &&
   /^a=ice-pwd:\S+\r?$/m.test(sdp)
 /** Whether a hello's key signed this connection's fingerprint. */
-function proves(h, fingerprint) {
+function proves(h, fingerprint: string) {
   if (!fingerprint || typeof h.key !== 'string' || typeof h.sig !== 'string' || h.key.length > 200 || h.sig.length > 200) return false
   try { return verify('sha256', Buffer.from(signed(fingerprint)), { key: createPublicKey({ key: Buffer.from(h.key, 'base64'), format: 'der', type: 'spki' }), dsaEncoding: 'ieee-p1363' }, Buffer.from(h.sig, 'base64')) } catch { return false }
 }
@@ -320,7 +323,7 @@ const nameOf = (v) => text(v, 24).normalize('NFKC').replace(/[\p{Cf}\p{Zs}]+/gu,
 
 /**
  * Opens the door. `o`: {world (the world's server, http://127.0.0.1:port), master (address, or null), name, about,
- * most, listed, ping ({port, ip?}, where pings are answered: ping.mjs), pin, keep (the file beside the world's that holds bans and settings), password and admin (as read
+ * most, listed, ping ({port, ip?}, where pings are answered: ping.ts), pin, keep (the file beside the world's that holds bans and settings), password and admin (as read
  * from their files, or null), ports ([first, last] for ICE), addresses (the only ones an answer names, or null), limits}. Answers {lobby: Promise<{id, code, phrase?}>, close()}.
  * A file of settings that is there and cannot be read stops it: written again, its bans and key would be lost.
  */
@@ -334,13 +337,13 @@ export function door(o) {
     try { kept = { ...fresh, ...JSON.parse(readFileSync(o.keep, 'utf8')) } } catch (e) { throw new Error(`the door's settings in ${o.keep} cannot be read (${e.message}): mend or move that file; it holds the bans and the key every player's id is made with`) }
   }
   const save = () => { writeFileSync(`${o.keep}.part`, JSON.stringify(kept, null, 1), { mode: 0o600 }); renameSync(`${o.keep}.part`, o.keep) }
-  const keyed = (what, v) => createHmac('sha256', kept.secret).update(`${what}:${v}`).digest('hex')
+  const keyed = (what: string, v: string) => createHmac('sha256', kept.secret).update(`${what}:${v}`).digest('hex')
   /** Who a page's key is here: the same every time it comes, and nothing another server can work out from it. */
-  const youOf = (key) => `v${keyed('key', key).slice(0, 9)}`
+  const youOf = (key: string) => `v${keyed('key', key).slice(0, 9)}`
   /** The same, whole: `you` is short to be read and typed, and this is what lets someone in without the password. */
-  const wholeOf = (key) => keyed('key', key)
+  const wholeOf = (key: string) => keyed('key', key)
   /** An address as it is kept: keyed by its IPv4 or IPv6 /56, so the file does not hold it plainly (the key is beside it: see the README). */
-  const placeOf = (address) => { const k = addressKey(address); return k ? keyed('address', k).slice(0, 24) : null }
+  const placeOf = (address: string) => { const k = addressKey(address); return k ? keyed('address', k).slice(0, 24) : null }
   // What the command line says wins at start; what an admin changes is kept until the next start with a flag that says otherwise.
   if (o.name) kept.name = text(o.name, 48)
   if (o.about !== undefined && o.about !== null) kept.about = text(o.about, 200)
@@ -351,13 +354,13 @@ export function door(o) {
     save()
   })()
   /** Who has given the password that holds now, by who they are (their page proves its key on every join): let in again without it. */
-  const knows = (whole) => kept.known.includes(whole)
+  const knows = (whole: string) => kept.known.includes(whole)
   const forget = (you) => { kept.known = kept.known.filter((k) => !k.startsWith(you.slice(1))) }
-  const remember = (whole) => { if (kept.known.at(-1) === whole) return; kept.known = [...kept.known.filter((k) => k !== whole), whole].slice(-KNOWN_MOST); save() }
+  const remember = (whole: string) => { if (kept.known.at(-1) === whole) return; kept.known = [...kept.known.filter((k) => k !== whole), whole].slice(-KNOWN_MOST); save() }
   const adminSealed = o.admin ? seal(o.admin) : null
   const failing = passwordTries()
   /** What this door does now and then, until it closes. */
-  const ticks = [], every = (ms, f) => ticks.push(setInterval(f, ms).unref())
+  const ticks: NodeJS.Timeout[] = [], every = (ms: number, f: () => void) => ticks.push(setInterval(f, ms).unref())
   every(60_000, () => failing.sweep())
   const asked = passwordAsked(failing, () => kept.password)
 
@@ -385,7 +388,7 @@ export function door(o) {
    * FRESH ago. Before then a page could not have said hello, and one let go would hold an answer for a connection
    * already closed. (Channels that open late still get their HELLO_GRACE: the hello is a round trip behind them.)
    */
-  const settled = (c, at) => !!c.sent && (c.ready ? at - c.ready > HELLO_GRACE : at - c.sent > FRESH)
+  const settled = (c, at: number) => !!c.sent && (c.ready ? at - c.ready > HELLO_GRACE : at - c.sent > FRESH)
   /** Joins waiting from an address key (IPv4 or IPv6 /56), whether or not they have had their chance. */
   const waitingFrom = (key) => pending().filter((d) => d.addressKey === key && !d.greeting).length
   /**
@@ -418,8 +421,8 @@ export function door(o) {
    * Offers waiting for a place, served strictly in arrival order (first come, first served). Each place claimed here
    * increments `held` and `placing` synchronously before the waiter resumes, so nothing arriving later can jump ahead.
    */
-  const waiters = []
-  let poll = null, serving = false
+  const waiters: { done: boolean; resolve: (value: boolean | PromiseLike<boolean>) => void; timer: NodeJS.Timeout | null }[] = []
+  let poll: NodeJS.Timeout | null = null, serving = false
   const stopPoll = () => { if (poll) { clearInterval(poll); poll = null } }
   const startPoll = () => { if (!poll) poll = setInterval(serve, 25).unref() }
   function claim() {
@@ -454,13 +457,13 @@ export function door(o) {
       serving = false
     }
   }
-  function takePlace(until) {
+  function takePlace(until: number) {
     if (stopped) return false
     if (!waiters.length && claim()) return true
     const left = until - Date.now()
     if (left <= 0) return false
-    return new Promise((resolve) => {
-      const w = { done: false, resolve, timer: null }
+    return new Promise<boolean>((resolve) => {
+      const w = { done: false, resolve, timer: null as NodeJS.Timeout | null }
       w.timer = setTimeout(() => {
         if (w.done) return
         w.done = true
@@ -477,9 +480,9 @@ export function door(o) {
   }
 
   // ── The master ──
-  let master = null, stopped = false
+  let master: WebSocket | null = null, stopped = false
   const { promise: lobby, resolve: tellLobby } = Promise.withResolvers()
-  let iceServers = []
+  let iceServers: { urls: string }[] = []
   const hello = () => ({ proto: MASTER_PROTO, name: kept.name || 'A Village server', about: kept.about, pin: o.pin, most: kept.most, locked: !!kept.password, listed: o.listed !== false, ...(o.ping ? { ping: o.ping } : {}),
     // This server to that master and to no other: its phrase is made from it, and a master could use one it was told at another.
     key: keyed('master', new URL(o.master).origin) })
@@ -490,7 +493,7 @@ export function door(o) {
    * no offer could take (it is not `settled` until its answer has left).
    */
   let outbox = [], sent = []
-  function toMaster(m, then, join) {
+  function toMaster(m, then: () => void | undefined, join) {
     if (master?.readyState !== 1) { if (join) close(join); return }
     outbox.push({ text: JSON.stringify(m), then, join })
     if (outbox.length === 1) drain()
@@ -507,13 +510,13 @@ export function door(o) {
       then?.()
     }
   }
-  const now = (more = {}) => toMaster({ now: { players: welcomed().length, ...more } })
+  const now = (more: { locked?: boolean; most?: number; name?: string; about?: string } = {}) => toMaster({ now: { players: welcomed().length, ...more } })
   async function hold(wait = 1000) {
     if (stopped || !o.master) return
     try { iceServers = await literal((await (await fetch(`${o.master}/ice`, { signal: AbortSignal.timeout(10_000) })).json()).iceServers) } catch { iceServers = [] }
     const ws = new WebSocket(`${o.master.replace(/^http/, 'ws')}/host`)
     master = ws
-    let beat = null
+    let beat: NodeJS.Timeout | null = null
     ws.onopen = async () => { await ready; if (master !== ws) return; unsent(); toMaster({ hello: hello() }); beat = setInterval(() => now(), 15_000) }
     ws.onmessage = (e) => {
       let m
@@ -545,7 +548,7 @@ export function door(o) {
     // player's, or hellos being checked), the offer waits its turn in order, a while.
     const until = Date.now() + PLACE_WAIT
     if (!(await takePlace(until))) return [{ refuse: { n, why: 'the server is busy: try again in a moment' } }]
-    let pc, c, placed = true
+    let pc: RTCPeerConnection | null, c, placed = true
     const unplace = () => { if (placed) { placed = false; placing-- } }
     try {
       if (stopped) { unplace(); held--; serve(); return [{ refuse: { n, why: 'the server is busy: try again in a moment' } }] }
@@ -567,7 +570,7 @@ export function door(o) {
       // The place is the join's now: its port is given back when it closes. A peer connection closed while it is being
       // answered never settles what it was doing (libdatachannel), so each step is raced against its closing.
       c.gone = Promise.withResolvers()
-      const unless = (step) => Promise.race([step, c.gone.promise])
+      const unless = (step: Promise<void>) => Promise.race([step, c.gone.promise])
       conns.add(c); unplace()
       // However it stalls (channels never open, open and silent, a hello never finished), it is gone by then.
       // (One whose hello is being checked is left to that: it is welcomed or refused in a moment, with the true reason.)
@@ -610,8 +613,8 @@ export function door(o) {
   }
 
   const tell = (c, m) => { try { if (c.ch.ctl?.readyState === 'open') c.ch.ctl.send(JSON.stringify(m)) } catch { /* closing */ } }
-  const refuse = (c, why, more = {}) => { c.refused = true; tell(c, { refuse: { why, ...more } }); setTimeout(() => close(c), 200); serve() }
-  function close(c, why) {
+  const refuse = (c: { refused: boolean }, why: string, more: { proto?: number } = {}) => { c.refused = true; tell(c, { refuse: { why, ...more } }); setTimeout(() => close(c), 200); serve() }
+  function close(c, why?: string) {
     if (c.closed) return
     if (why && c.you) tell(c, { gone: { why } })
     c.closed = true
@@ -790,7 +793,7 @@ export function door(o) {
     if (!c.parts.over) c.parts.got.push(part)
     if (--c.parts.left === 0) { const { h, got, over, size } = c.parts; c.parts = null; if (over) return reply(c, h.n, size > FINE_MOST ? 413 : 429, size > FINE_MOST ? 'too much' : 'too much sent this minute'); void request(c, h, Buffer.concat(got)) }
   }
-  function reply(c, n, s, body, type = 'text/plain; charset=utf-8') {
+  function reply(c, n: number, s: number, body: string | Buffer<ArrayBuffer>, type = 'text/plain; charset=utf-8') {
     if (c.closed || c.ch.up?.readyState !== 'open') return
     // A page that asks and does not read its replies is let go before what waits for it grows without bound.
     if (c.ch.up.bufferedAmount > limits.backlog) return close(c, 'this page does not read what it asked for')
@@ -802,18 +805,18 @@ export function door(o) {
     } catch { /* closing */ }
   }
   /** Which route a request is, by its method, its path (matched whole), its body and its query; undefined when it does not pass. */
-  function routeOf(m, path, json, query) {
+  function routeOf(m: string, path: string, json, query: URLSearchParams) {
     const candidates = ROUTES.filter((r) => r.m === m && (typeof r.p === 'string' ? r.p === path : r.p.test(path)))
     // One path, two sides: an ask about rules or the realm is the admins'; a rule's source too.
     if (path === '/world/ask') return candidates.find((r) => (json && (json.rule !== undefined || json.unrule !== undefined || json.realm !== undefined) ? r.rules : r.ask))
     if (path === '/world/rules') return candidates.find((r) => r.q.includes('id') === query.has('id'))
     return candidates[0]
   }
-  async function request(c, h, raw) {
+  async function request(c, h: { n: number; p: string | URL; m: string }, raw: Buffer<ArrayBuffer>) {
     if (c.closed) return
     if (!c.pools.asks.take()) return reply(c, h.n, 429, 'too many requests: wait a second')
     // A path is read as a path and nothing else: no host, no "..", no doubled slashes, only letters of a route.
-    let url
+    let url: URL
     try { url = new URL(h.p, 'http://door') } catch { return reply(c, h.n, 400, 'not a path') }
     if (url.host !== 'door' || !h.p.startsWith('/') || h.p.startsWith('//') || !/^\/[a-z0-9/-]*$/.test(url.pathname) || url.pathname.includes('//')) return reply(c, h.n, 404, 'not through this door')
     let json = null
@@ -869,7 +872,7 @@ export function door(o) {
     try {
       const r = await fetch(`${o.world}${path}`, { method: h.m, headers: route.rate === 'fine' && !c.admin ? { 'x-world-stranger': c.you } : {}, signal: AbortSignal.any([abort.signal, AbortSignal.timeout(30_000)]), ...(h.m === 'POST' ? { body: json ? JSON.stringify(json) : raw } : {}) })
       let bytes = Buffer.from(await r.arrayBuffer())
-      // Where this page's person is: a thing it makes is made near there (serve.mjs `stranger`). It is where the world has
+      // Where this page's person is: a thing it makes is made near there (serve.ts `stranger`). It is where the world has
       // them, not what the page wrote (rules/honest-place.ts); an admin's word is taken. The page is told only if it is held.
       if (route.by === 'here' && r.ok) {
         const has = c.admin ? json : JSON.parse(bytes.toString('utf8'))
@@ -895,7 +898,7 @@ export function door(o) {
   }
 
   // ── down: the stream ──
-  async function stream(c, n, path) {
+  async function stream(c, n: number, path: string) {
     if (c.streams.size >= STREAMS_MOST) return reply(c, n, 429, 'one stream at a time')
     const abort = new AbortController()
     c.streams.set(n, abort)
@@ -903,7 +906,7 @@ export function door(o) {
     let why = 'the world hung up'
     // Where things are waits here, outside the queue, for room on the line: the newest alone (serve/newest.ts).
     const newest = new Newest()
-    const put = (f) => { const all = Buffer.concat([Buffer.from(Uint32Array.of(n).buffer), f]); c.queue.push(all); c.queued += all.length }
+    const put = (f: import('./serve/asks.ts').Frame | Buffer<ArrayBuffer>) => { const all = Buffer.concat([Buffer.from(Uint32Array.of(n).buffer), f]); c.queue.push(all); c.queued += all.length }
     c.newest = { of: newest, put }
     try {
       const r = await fetch(`${o.world}${path}`, { signal: abort.signal })
@@ -987,7 +990,7 @@ export function door(o) {
     lobby,
     /** How many are playing, and a word to all of them, for who runs the server (server.mjs). */
     people: () => welcomed().length,
-    say(words) { for (const w of welcomed()) tell(w, { told: { text: words } }) },
+    say(words: string) { for (const w of welcomed()) tell(w, { told: { text: words } }) },
     close(why = 'the server is stopping') {
       stopped = true
       for (const t of ticks) clearInterval(t)

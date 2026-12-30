@@ -120,7 +120,7 @@ export function presence(far: Link, folk: People, hud: Hud, eye: () => { at: [nu
   // What was said lately is listed in a corner, and the ask bar is the line to say something on (hud.ts).
   hud.line.placeholder = `Say something as ${name}`
   far.onsaid = (v) => {
-    // A voice carries thirty metres (world.mjs EARSHOT): further off it is not heard here, whoever said it.
+    // A voice carries thirty metres (world.ts EARSHOT): further off it is not heard here, whoever said it.
     const e = eye().at
     if (Math.hypot(v.at[0] - e[0], v.at[1] - e[1], v.at[2] - e[2]) > 300 + 20) return
     const o = others.get(v.by)

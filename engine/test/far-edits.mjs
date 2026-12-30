@@ -11,7 +11,7 @@ import { arg, chrome, here, still } from './kit.mjs'
 const port = Number(arg('port', '5821')), name = arg('name', 'look'), out = arg('out', join(homedir(), '.village', 'engine', 'far'))
 mkdirSync(out, { recursive: true })
 const file = join(tmpdir(), `engine-far-edits-${process.pid}.log`)
-const server = spawn('node', ['serve.mjs', '--port', String(port), '--reports', '/dev/null', '--world', file], { cwd: here, stdio: ['ignore', 'pipe', 'inherit'] })
+const server = spawn('node', ['serve.ts', '--port', String(port), '--reports', '/dev/null', '--world', file], { cwd: here, stdio: ['ignore', 'pipe', 'inherit'] })
 await new Promise((resolve, reject) => { server.stdout.on('data', (c) => { if (/engine page on/.test(String(c))) resolve() }); server.on('exit', (code) => reject(new Error(`the server ended (${code})`))) })
 const url = `http://127.0.0.1:${port}`
 const { instance } = await WebAssembly.instantiate(readFileSync(here + 'page/core.wasm'), {})

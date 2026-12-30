@@ -21,7 +21,7 @@ Applied here, an error from a check, a script, a hook or a world call says:
 
 1. what was wrong, with the value it got (`aim: nobody called "<name>" has a body here`);
 2. the form it expects (`where to go is to: [x, z] ... or null to stop`);
-3. where to look or what to run next (`world.people says who has`; `node scripts/worktree-link.mjs`);
+3. where to look or what to run next (`world.people says who has`; `node scripts/worktree-link.ts`);
 4. once, not once per downstream symptom.
 
 For agents, a fifth part: say something on success. SWE-agent (Yang et al. 2024) prints "Your command ran successfully and did not
@@ -30,10 +30,10 @@ produce any output" when a command prints nothing, "to enhance clarity" (see `ag
 ## Our rules API as an API
 
 - **Who writes against it.** People in the Workshop, and their models, from the guide text the world serves
-  (`RULES` in `engine/serve.mjs`, filtered by `guideFor` in `engine/make/rules.ts`). A model learns only what the
+  (`RULES` in `engine/serve.ts`, filtered by `guideFor` in `engine/make/rules.ts`). A model learns only what the
   guide says and what errors tell it.
 - **What holds it.** Each rule runs in QuickJS in a thread of its own (`engine/rules/box.ts`); what comes out is
-  data that `obey` in `engine/world.mjs` checks field by field. Errors go to the rule's `error`, the last 8 under
+  data that `obey` in `engine/world.ts` checks field by field. Errors go to the rule's `error`, the last 8 under
   `errors` in `GET /world/rules`.
 - **Depth.** Ousterhout: "one of the best ways to produce a deep API is to make it general-purpose", and "Push
   complexity down into modules: Let a few module developers suffer, rather than thousands of users". The rules
@@ -44,14 +44,14 @@ produce any output" when a command prints nothing, "to enhance clarity" (see `ag
 
 ## Plugins
 
-- `engine/plugins.mjs` documents the contract at the top: `world.mjs` (one file, `export default (world) => ({does,
-  dropped, state, close, recored})`), optional `page.ts`, `guide.txt`, `check.mjs`.
+- `engine/plugins.ts` documents the contract at the top: `world.ts` (one file, `export default (world) => ({does,
+  dropped, state, close, recored})`), optional `page.ts`, `guide.txt`, `check.ts`.
 - A plugin that fails to load keeps the version that was there and says why under `GET /plugins`. That is the
   right failure: no half-loaded state, a reason where the author will look.
-- `plugins.mjs` validates `guide.txt` for the guide reader's own rules (no blank line, no capitals heading, no line
+- `plugins.ts` validates `guide.txt` for the guide reader's own rules (no blank line, no capitals heading, no line
   starting `POST` or `GET`) and says why: "a model writing rules would not be shown it". This is rule 5 (a gate
   reads what its consumer reads) applied well.
-- Every `does` entry checks its fields "as if it came from a stranger". A plugin's `check.mjs` runs with `node
+- Every `does` entry checks its fields "as if it came from a stranger". A plugin's `check.ts` runs with `node
   test/all.mjs --only plugins` in `engine/`.
 
 ## The kit

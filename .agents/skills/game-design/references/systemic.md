@@ -102,10 +102,10 @@ Before building:
    can reach. A verb that acts on one kind of object is a special case unless that object is a class.
 3. **Find every reader.** For a new property: who reads it today, who should (the solver, fire, support, sight, the
    renderer, sound, the page's tools)? For a new event: which rules could hear it, and does the director see it?
-4. **Wire it into rules.** If it is not in the guide (`GUIDE` in `serve.mjs` or a plugin's `guide.txt`), models
+4. **Wire it into rules.** If it is not in the guide (`GUIDE` in `serve.ts` or a plugin's `guide.txt`), models
    writing rules will never use it. If it is in the guide, it needs a line in `HEARS` or `DOES`
    (`engine/test/whole.mjs`).
-5. **Decide who decides.** In a shared world, does `world.mjs` decide it, or one page? (`social-creation.md`.)
+5. **Decide who decides.** In a shared world, does `world.ts` decide it, or one page? (`social-creation.md`.)
 6. **Look for the exploit.** Lambert's law, on Koster's page: "Players will eventually find the shortest path to the
    cheese." What does it do beside a rule that sets `climb` to 100000 (`CAN` in `bodies.ts`), or one that sets off
    40-cell blasts four times a second (`BLAST_MOST`, `BLASTS_A_SECOND` in `blows.ts`)?

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// @ts-nocheck
 // Automated ingest, clustering, blob sync, and triage state machine for voxels.world (prod + dev) reports (#2556).
 //
 // SECURITY INVARIANT:
@@ -11,14 +12,14 @@
 //   verifies live GitHub PR state, 40-char head SHA, and green CI directly via `gh pr view`.
 //
 // Usage:
-//   node scripts/report-triage.mjs ingest [--target both|prod|dev] [--since-date 2026-12-22] [--stale-before 2026-12-22] [--no-blobs] [--no-reconcile] [--json]
-//   node scripts/report-triage.mjs brief <cluster_id> [--json]
-//   node scripts/report-triage.mjs promote <cluster_id> --title "..." [--summary "..."] [--priority P0|P1|P2|P3] [--labels "bug,v1:perf"] [--dry-run]
-//   node scripts/report-triage.mjs mark <cluster_id> [--status <status>] [--priority P0|P1|P2|P3] [--reproduced --repro-cmd "..." --confirm-class <crash|perf|softlock>] [--issue N] [--pr N] [--pr-url URL] [--branch NAME] [--commit SHA] [--note "..."]
-//   node scripts/report-triage.mjs can-merge <cluster_id> --head-sha <40-hex> --reviewed-sha <40-hex> --reviewer-verdict <verdict> [--json]
-//   node scripts/report-triage.mjs resolve <cluster_id> [--release SHA] [--status resolved|ignored] [--close-issue] [--comment "..."]
-//   node scripts/report-triage.mjs stale-summary [--target both|prod|dev] [--stale-before 2026-12-22] [--resolve-stale --release SHA] [--json]
-//   node scripts/report-triage.mjs status [--json]
+//   node scripts/report-triage.ts ingest [--target both|prod|dev] [--since-date 2026-12-22] [--stale-before 2026-12-22] [--no-blobs] [--no-reconcile] [--json]
+//   node scripts/report-triage.ts brief <cluster_id> [--json]
+//   node scripts/report-triage.ts promote <cluster_id> --title "..." [--summary "..."] [--priority P0|P1|P2|P3] [--labels "bug,v1:perf"] [--dry-run]
+//   node scripts/report-triage.ts mark <cluster_id> [--status <status>] [--priority P0|P1|P2|P3] [--reproduced --repro-cmd "..." --confirm-class <crash|perf|softlock>] [--issue N] [--pr N] [--pr-url URL] [--branch NAME] [--commit SHA] [--note "..."]
+//   node scripts/report-triage.ts can-merge <cluster_id> --head-sha <40-hex> --reviewed-sha <40-hex> --reviewer-verdict <verdict> [--json]
+//   node scripts/report-triage.ts resolve <cluster_id> [--release SHA] [--status resolved|ignored] [--close-issue] [--comment "..."]
+//   node scripts/report-triage.ts stale-summary [--target both|prod|dev] [--stale-before 2026-12-22] [--resolve-stale --release SHA] [--json]
+//   node scripts/report-triage.ts status [--json]
 
 import { execFileSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
@@ -179,7 +180,7 @@ const CLI_OPTIONS = {
   'resolve-stale': { type: 'boolean' },
 }
 
-export function parseTriageArgs(argv) {
+export function parseTriageArgs(argv: string[]) {
   const { values, positionals } = parseArgs({
     args: argv,
     options: CLI_OPTIONS,
@@ -189,7 +190,7 @@ export function parseTriageArgs(argv) {
   return { command: positionals[0] || 'status', positionals: positionals.slice(1), flags: values }
 }
 
-function normalizeIsoDate(raw, fallback = DEFAULT_ACTIVE_SINCE) {
+function normalizeIsoDate(raw: string, fallback = DEFAULT_ACTIVE_SINCE) {
   if (!raw || typeof raw !== 'string') return fallback
   const trimmed = raw.trim()
   if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return `${trimmed}T00:00:00.000Z`
@@ -202,11 +203,11 @@ function escapeFence(text) {
   return String(text ?? '').replace(/```/g, '\\`\\`\\`').replace(/<<<|>>>/g, ' ')
 }
 
-function stableHash(input, len = 10) {
+function stableHash(input: string, len = 10) {
   return createHash('sha256').update(String(input)).digest('hex').slice(0, len)
 }
 
-function allowlistKind(raw) {
+function allowlistKind(raw: string) {
   const k = String(raw ?? '').trim().toLowerCase()
   return KNOWN_ANOMALY_KINDS.has(k) ? k : 'unknown'
 }
@@ -227,17 +228,17 @@ function allowlistTile(raw) {
 }
 
 /** Scans untrusted player/classifier/anomaly text (including raw kind/severity/tile/graphics) for prompt-injection markers. */
-export function detectPromptInjection(rawText) {
+export function detectPromptInjection(rawText: string) {
   const text = String(rawText ?? '')
   if (!text) return { flagged: false, reasons: [] }
-  const reasons = []
+  const reasons: (string | RegExp)[] = []
   for (const [re, tag] of INJECTION_PATTERNS) {
     if (re.test(text)) reasons.push(tag)
   }
   return { flagged: reasons.length > 0, reasons }
 }
 
-function collectRawUntrustedStrings(row, context) {
+function collectRawUntrustedStrings(row: Record<string, unknown>, context) {
   const parts = [
     row?.message,
     row?.canonical_issue,
@@ -266,7 +267,7 @@ function collectRawUntrustedStrings(row, context) {
 }
 
 /** Parses `context_json` safely, scans raw fields for injection BEFORE allowlisting, and normalizes a D1 report row. */
-export function parseReportRow(row, target = 'prod') {
+export function parseReportRow(row: Record<string, unknown>, target = 'prod') {
   let context = null
   if (typeof row?.context_json === 'string' && row.context_json) {
     try {
@@ -356,7 +357,7 @@ export function parseReportRow(row, target = 'prod') {
  * escalate visual, spot, feature, or cosmetic reports (N1/B2).
  */
 function classifySingleReport(r) {
-  const signals = []
+  const signals: string[] = []
   if (r.bucket === 'feature_request' || r.category === 'feature') {
     return { priority: 'P3', defectClass: 'feature', qualifying: false, signals }
   }
@@ -453,7 +454,7 @@ export function classifyPriorityAndAutoMerge(
   let bestPriority = 'P3'
   let bestDefectClass = 'other'
   let hasAnyQualifying = false
-  const signals = []
+  const signals: string[] = []
 
   for (const r of reports) {
     const res = classifySingleReport(r)
@@ -564,7 +565,7 @@ function specificFaultSignature(report) {
  * Groups active reports by specific fault signature or localized `(target, city_id, grid_cell, category, system)`
  * without merging unrelated session defects across cells or splitting repeated reports of the same cell across 10-min walls.
  */
-export function clusterActiveReports(reports, existingStateClusters = {}) {
+export function clusterActiveReports(reports: unknown[], existingStateClusters = {}) {
   const sorted = [...reports].sort((a, b) => a.created_at.localeCompare(b.created_at))
   const bySignature = new Map()
   const sessionBurstGroups = new Map()
@@ -725,7 +726,7 @@ function procStartTicks(pid) {
   }
 }
 
-function isSameLiveProcess(pid, expectedStartTicks) {
+function isSameLiveProcess(pid, expectedStartTicks: string) {
   if (!isPidAlive(pid)) return false
   if (!expectedStartTicks) return true
   const live = procStartTicks(pid)
@@ -736,12 +737,12 @@ function isSameLiveProcess(pid, expectedStartTicks) {
  * Acquires an exclusive state lockfile with live-PID + process-start-time checking,
  * strict non-null fd assertion, and token-verified release.
  */
-export function withStateLock(stateDir, fn) {
+export function withStateLock(stateDir: string, fn) {
   mkdirSync(stateDir, { recursive: true })
   const lockPath = join(stateDir, 'state.lock')
   const token = `${process.pid}-${randomBytes(6).toString('hex')}`
   const startTicks = procStartTicks(process.pid)
-  let fd = null
+  let fd: number | null = null
 
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
@@ -841,7 +842,7 @@ export function saveState(state, stateDir = DEFAULT_STATE_DIR) {
   return out
 }
 
-function targetList(raw) {
+function targetList(raw: string | boolean | (string | boolean)[] | undefined) {
   const v = String(raw || 'both').trim().toLowerCase()
   if (v === 'prod' || v === 'production') return ['prod']
   if (v === 'dev' || v === 'staging') return ['dev']
@@ -853,7 +854,7 @@ function targetList(raw) {
 export function buildSanitizedTraceSummary(trace) {
   if (!trace || typeof trace !== 'object') return null
   const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? Math.round(v * 1000) / 1000 : undefined)
-  const nums = (arr, max) => (Array.isArray(arr) ? arr.slice(0, max).map(num).filter((v) => v !== undefined) : undefined)
+  const nums = (arr, max: number) => (Array.isArray(arr) ? arr.slice(0, max).map(num).filter((v) => v !== undefined) : undefined)
   const kfs = Array.isArray(trace.keyframes) ? trace.keyframes : []
   const lastKf = kfs.length ? kfs[kfs.length - 1] : null
   const VALID_MODES = new Set(['foot', 'riding', 'driving', 'fly', 'spectate', 'menu'])
@@ -893,7 +894,7 @@ export function buildSanitizedTraceSummary(trace) {
 }
 
 /** Downloads D1 blobs one kind at a time with bounded gzip expansion, per-report error isolation, and bounded retries (N8). */
-export function syncReportBlobs(target, dbId, report, stateDir, { exec = execFileSync, prevAttempts = 0 } = {}) {
+export function syncReportBlobs(target: string, dbId: string, report, stateDir: string, { exec = execFileSync, prevAttempts = 0 } = {}) {
   const dir = join(stateDir, 'blobs', target, report.id)
   mkdirSync(dir, { recursive: true })
   const metaPath = join(dir, 'report.json')
@@ -902,11 +903,11 @@ export function syncReportBlobs(target, dbId, report, stateDir, { exec = execFil
   const result = {
     dir,
     reportPath: metaPath,
-    screenshotPath: null,
-    tracePath: null,
-    traceGzPath: null,
-    traceSummaryPath: null,
-    blobErrors: [],
+    screenshotPath: null as string | null,
+    tracePath: null as string | null,
+    traceGzPath: null as string | null,
+    traceSummaryPath: null as string | null,
+    blobErrors: [] as string[],
     blobAttempts: prevAttempts,
   }
 
@@ -921,7 +922,7 @@ export function syncReportBlobs(target, dbId, report, stateDir, { exec = execFil
   if (existsSync(cachedTraceGz)) result.traceGzPath = cachedTraceGz
   if (existsSync(cachedSummary)) result.traceSummaryPath = cachedSummary
 
-  const kindsToFetch = []
+  const kindsToFetch: string[] = []
   if (typeof report.r2_shot_key === 'string' && report.r2_shot_key.startsWith('d1:') && !result.screenshotPath) {
     kindsToFetch.push('shot')
   }
@@ -980,7 +981,7 @@ export function syncReportBlobs(target, dbId, report, stateDir, { exec = execFil
  * (`cursor - 15 min`, or explicit `sinceIso` if earlier) so late commits and async Jev classification updates
  * are never missed or frozen (N5).
  */
-function queryPagedReportsForTarget(target, dbId, sinceIso, cursor, { explicitSince = false, pageSize = INGEST_PAGE_SIZE, exec = execFileSync } = {}) {
+function queryPagedReportsForTarget(target: string, dbId: string, sinceIso: string, cursor: { created_at: string }, { explicitSince = false, pageSize = INGEST_PAGE_SIZE, exec = execFileSync } = {}) {
   const collected = []
   let startIso = sinceIso
   if (cursor?.created_at) {
@@ -1042,7 +1043,7 @@ function queryPagedReportsForTarget(target, dbId, sinceIso, cursor, { explicitSi
   return { reports: collected, nextCursor }
 }
 
-function queryStaleOpenHotspots(target, dbId, staleBeforeIso, { limit = 200, exec = execFileSync } = {}) {
+function queryStaleOpenHotspots(target: string, dbId: string, staleBeforeIso: string, { limit = 200, exec = execFileSync } = {}) {
   const rows = runCfD1Query(
     dbId,
     `SELECT city_id, grid_cell, report_count, max_severity, top_bucket AS bucket,
@@ -1059,7 +1060,7 @@ function queryStaleOpenHotspots(target, dbId, staleBeforeIso, { limit = 200, exe
 }
 
 function patchD1HotspotStatus(
-  dbId,
+  dbId: string,
   { city_id, grid_cell, status, github_issue_number = null, resolved_release = null, maxReportAt = null },
   { exec = execFileSync } = {},
 ) {
@@ -1106,7 +1107,7 @@ function recordResolvedReports(state, reports) {
   }
 }
 
-function resolveD1HotspotsIfNoOtherOpenCluster(state, cluster, release, { exec = execFileSync } = {}) {
+function resolveD1HotspotsIfNoOtherOpenCluster(state, cluster, release: string | null, { exec = execFileSync } = {}) {
   for (const h of cluster.hotspots || []) {
     const stillActiveElsewhere = Object.values(state.activeReports).some(
       (r) => r && r.target === h.target && r.city_id === h.city_id && r.grid_cell === h.grid_cell,
@@ -1145,9 +1146,9 @@ export function reconcileTrackedClusters(state, { exec = execFileSync } = {}) {
     if (!c || !['issue_opened', 'fixing', 'pr_open'].includes(c.status)) continue
     if (!c.githubIssue && !c.prNumber) continue
     try {
-      let closedAt = null
+      let closedAt: string | null = null
       let sha = null
-      let kind = null
+      let kind: string | null = null
 
       if (c.prNumber) {
         const out = exec('gh', ['pr', 'view', String(c.prNumber), '--json', 'state,mergedAt,mergeCommit'], {
@@ -1181,8 +1182,8 @@ export function reconcileTrackedClusters(state, { exec = execFileSync } = {}) {
       const currentReports = (c.reports || []).filter((r) => Boolean(state.activeReports[`${r.target}:${r.id}`]))
       if (!currentReports.length) continue
 
-      const beforeClose = currentReports.filter((r) => (Date.parse(r.created_at) || 0) <= closedMs)
-      const afterClose = currentReports.filter((r) => (Date.parse(r.created_at) || 0) > closedMs)
+      const beforeClose = currentReports.filter((r: { created_at: string }) => (Date.parse(r.created_at) || 0) <= closedMs)
+      const afterClose = currentReports.filter((r: { created_at: string }) => (Date.parse(r.created_at) || 0) > closedMs)
       if (!beforeClose.length) continue // Stale closure predating every report in this cluster.
 
       recordResolvedReports(state, beforeClose)
@@ -1239,7 +1240,7 @@ export function fetchPrVerification(prNumber, { exec = execFileSync } = {}) {
  *   with required `check` job completed as `SUCCESS`, at least one `SUCCESS` check overall, and zero pending/failed checks.
  */
 export function evaluateCanMerge(cluster, { headSha = '', reviewedSha = '', reviewerVerdict = '', prInfo = null } = {}) {
-  const reasons = []
+  const reasons: string[] = []
   if (!cluster) return { allowed: false, reasons: ['cluster-not-found'] }
   if (cluster.status !== 'pr_open') reasons.push(`status-must-be-pr_open(${cluster.status})`)
   if (!Number.isInteger(cluster.prNumber) || cluster.prNumber <= 0) reasons.push('missing-bound-pr-number')
@@ -1381,7 +1382,7 @@ export function formatHardenedClusterBrief(cluster) {
     telemetryLines.push(`- **SECURITY WARNING — Suspected prompt injection detected (auto-merge locked OFF):** ${JSON.stringify(cluster.injectionWarnings)}`)
   }
 
-  const artifactLines = []
+  const artifactLines: string[] = []
   for (const r of reports) {
     const b = r.blobs || {}
     if (b.screenshotPath) artifactLines.push(`- Screenshot (${r.id}): ${b.screenshotPath}`)
@@ -1438,7 +1439,7 @@ export function formatPromotedClusterIssue(cluster, { title, summary = '', prior
   const cleanSummary = String(summary || '').trim()
   const reportIndex = (cluster.reports || []).slice(0, 12).map((r) => {
     const rel = r.commit || r.release_sha?.slice(0, 12) || 'n/a'
-    const kinds = (r.anomalies || []).map((a) => allowlistKind(a.kind)).filter(Boolean).slice(0, 4).join(',') || 'none'
+    const kinds = (r.anomalies || []).map((a: { kind: string }) => allowlistKind(a.kind)).filter(Boolean).slice(0, 4).join(',') || 'none'
     return `- \`${r.target}:${r.id}\` (${r.created_at}, commit \`${rel}\`, cat=\`${r.category}\`, anomalies=\`${kinds}\`)`
   })
   const safeKinds = {}
@@ -1467,7 +1468,7 @@ export function formatPromotedClusterIssue(cluster, { title, summary = '', prior
     '',
     '## Resolution',
     '```bash',
-    `node scripts/report-triage.mjs resolve ${cluster.clusterId} --release <commit-sha> --close-issue`,
+    `node scripts/report-triage.ts resolve ${cluster.clusterId} --release <commit-sha> --close-issue`,
     '```',
   ].join('\n')
 
@@ -1495,9 +1496,9 @@ export function runIngest({
     const state = loadState(stateDir)
     state.activeSince = sinceIso
 
-    const staleBacklog = []
-    const perTargetCounts = {}
-    const targetErrors = {}
+    const staleBacklog: { target: string }[] = []
+    const perTargetCounts: Record<string, { fetchedRows: number; newOpenReports: number; totalActiveReports: number; staleOpenHotspots: number; error?: string }> = {}
+    const targetErrors: Record<string, string> = {}
 
     // 1. FETCH FIRST (before reconciling) so post-merge reports are never skipped by a newly-resolved cell (N3).
     for (const target of targets) {
@@ -1646,17 +1647,17 @@ export function runIngest({
   })
 }
 
-function findClusterOrThrow(state, idPrefix) {
+function findClusterOrThrow(state, idPrefix: string) {
   const clean = String(idPrefix || '').trim()
   if (!clean) throw new Error('Cluster ID is required')
   if (state.clusters[clean]) return state.clusters[clean]
   const matches = Object.values(state.clusters).filter((c) => c.clusterId.startsWith(clean))
   if (matches.length === 1) return matches[0]
   if (matches.length > 1) throw new Error(`Ambiguous cluster prefix "${clean}": ${matches.map((m) => m.clusterId).join(', ')}`)
-  throw new Error(`Cluster "${clean}" not found in state. Run "node scripts/report-triage.mjs ingest" first.`)
+  throw new Error(`Cluster "${clean}" not found in state. Run "node scripts/report-triage.ts ingest" first.`)
 }
 
-function parseIssueNumber(urlText) {
+function parseIssueNumber(urlText: string) {
   const m = /\/issues\/(\d+)\s*$/.exec(String(urlText ?? '').trim())
   return m ? Number(m[1]) : null
 }
@@ -1664,14 +1665,14 @@ function parseIssueNumber(urlText) {
 function printUsage() {
   console.log([
     'Usage:',
-    '  node scripts/report-triage.mjs ingest [--target both|prod|dev] [--since-date 2026-12-22] [--stale-before 2026-12-22] [--no-blobs] [--no-reconcile] [--json]',
-    '  node scripts/report-triage.mjs brief <cluster_id> [--json]',
-    '  node scripts/report-triage.mjs promote <cluster_id> --title "..." [--summary "..."] [--priority P0|P1|P2|P3] [--labels "bug,v1:perf"] [--dry-run]',
-    '  node scripts/report-triage.mjs mark <cluster_id> [--status <status>] [--priority P0|P1|P2|P3] [--reproduced --repro-cmd "..." --confirm-class <crash|perf|softlock>] [--issue N] [--pr N] [--pr-url URL] [--branch NAME] [--commit SHA] [--note "..."]',
-    '  node scripts/report-triage.mjs can-merge <cluster_id> --head-sha <40-hex> --reviewed-sha <40-hex> --reviewer-verdict <verdict> [--json]',
-    '  node scripts/report-triage.mjs resolve <cluster_id> [--release SHA] [--status resolved|ignored] [--close-issue] [--comment "..."]',
-    '  node scripts/report-triage.mjs stale-summary [--target both|prod|dev] [--stale-before 2026-12-22] [--resolve-stale --release SHA] [--json]',
-    '  node scripts/report-triage.mjs status [--json]',
+    '  node scripts/report-triage.ts ingest [--target both|prod|dev] [--since-date 2026-12-22] [--stale-before 2026-12-22] [--no-blobs] [--no-reconcile] [--json]',
+    '  node scripts/report-triage.ts brief <cluster_id> [--json]',
+    '  node scripts/report-triage.ts promote <cluster_id> --title "..." [--summary "..."] [--priority P0|P1|P2|P3] [--labels "bug,v1:perf"] [--dry-run]',
+    '  node scripts/report-triage.ts mark <cluster_id> [--status <status>] [--priority P0|P1|P2|P3] [--reproduced --repro-cmd "..." --confirm-class <crash|perf|softlock>] [--issue N] [--pr N] [--pr-url URL] [--branch NAME] [--commit SHA] [--note "..."]',
+    '  node scripts/report-triage.ts can-merge <cluster_id> --head-sha <40-hex> --reviewed-sha <40-hex> --reviewer-verdict <verdict> [--json]',
+    '  node scripts/report-triage.ts resolve <cluster_id> [--release SHA] [--status resolved|ignored] [--close-issue] [--comment "..."]',
+    '  node scripts/report-triage.ts stale-summary [--target both|prod|dev] [--stale-before 2026-12-22] [--resolve-stale --release SHA] [--json]',
+    '  node scripts/report-triage.ts status [--json]',
   ].join('\n'))
 }
 
@@ -1924,7 +1925,7 @@ async function main() {
   if (command === 'stale-summary') {
     const targets = targetList(flags.target)
     const staleIso = normalizeIsoDate(typeof flags['stale-before'] === 'string' ? flags['stale-before'] : DEFAULT_ACTIVE_SINCE)
-    const stale = []
+    const stale: { target: string }[] = []
     let truncated = false
     for (const t of targets) {
       const batch = queryStaleOpenHotspots(t, TARGET_DBS[t].id, staleIso)

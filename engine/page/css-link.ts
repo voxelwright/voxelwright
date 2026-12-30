@@ -1,5 +1,5 @@
 // Shared idempotent `<link rel="stylesheet">` helper for extracted page CSS (#1500).
-// Works identically in unbundled dev (`serve.mjs`) and bundled builds (`sf/bundle.ts` rewrites `new URL('*.css', import.meta.url)`).
+// Works identically in unbundled dev (`serve.ts`) and bundled builds (`sf/bundle.ts` rewrites `new URL('*.css', import.meta.url)`).
 
 /**
  * Ensures a `<link rel="stylesheet">` for `href` is attached to `doc.head` once per `id`.

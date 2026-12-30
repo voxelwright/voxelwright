@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BRIEF, guideFor, read, scratch, write } from '../make/rules.ts'
-import { found } from '../plugins.mjs'
+import { found } from '../plugins.ts'
 import { serve } from './kit.mjs'
 
 const failures = []

@@ -1,3 +1,4 @@
+// @ts-nocheck
 // Who may write. Two modes, picked by AUTH_MODE:
 //   "passkey": WebAuthn. The first passkey needs SETUP_TOKEN and registration closes once one
 //              exists. Signing in sets a 12-hour session cookie (HttpOnly, Secure, SameSite=Strict,
@@ -23,24 +24,24 @@ const CHALLENGE_SECONDS = 5 * 60;
 export const MAX_PENDING_CHALLENGES = 32;
 
 export const b64url = {
-  encode(bytes) {
+  encode(bytes: Uint8Array<ArrayBuffer>) {
     let s = "";
     for (const b of bytes) s += String.fromCharCode(b);
     return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   },
-  decode(text) {
+  decode(text: string) {
     const s = atob(text.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((text.length + 3) % 4));
     return Uint8Array.from(s, (c) => c.charCodeAt(0));
   },
 };
 
 const random = (n = 32) => b64url.encode(crypto.getRandomValues(new Uint8Array(n)));
-async function sha256(text) {
+async function sha256(text: string | undefined) {
   return b64url.encode(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))));
 }
 
 /** Constant-time comparison of two strings, via their hashes. */
-export async function same(a, b) {
+export async function same(a: string | undefined, b: string | undefined) {
   if (typeof a !== "string" || typeof b !== "string" || !a || !b) return false;
   const [x, y] = await Promise.all([sha256(a), sha256(b)]);
   let diff = 0;
@@ -48,14 +49,14 @@ export async function same(a, b) {
   return diff === 0 && x.length === y.length;
 }
 
-export function cookie(req, name) {
+export function cookie(req, name: string) {
   for (const part of (req.headers.get("cookie") ?? "").split(";")) {
     const [k, ...v] = part.trim().split("=");
     if (k === name) return v.join("=");
   }
   return null;
 }
-const setCookie = (name, value, maxAge) => `${name}=${value}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${maxAge}`;
+const setCookie = (name: string, value: string, maxAge: number) => `${name}=${value}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${maxAge}`;
 
 /** State-changing requests must come from the editor's own origin. */
 export function originOk(req, env) {
@@ -64,7 +65,7 @@ export function originOk(req, env) {
 
 // ---- challenges: single use, five minutes ------------------------------------
 
-async function newChallenge(env, kind, challenge) {
+async function newChallenge(env, kind: string, challenge) {
   const id = random(16);
   // Expired challenges are swept on every new one, so unauthenticated calls cannot grow the table.
   await env.DB.batch([
@@ -74,7 +75,7 @@ async function newChallenge(env, kind, challenge) {
   return setCookie(CHALLENGE_COOKIE, id, CHALLENGE_SECONDS);
 }
 
-async function takeChallenge(req, env, kind) {
+async function takeChallenge(req, env, kind: string) {
   const id = cookie(req, CHALLENGE_COOKIE);
   if (!id) return null;
   const row = await env.DB.prepare("DELETE FROM challenges WHERE id = ? AND kind = ? RETURNING challenge, expires_at").bind(id, kind).first();

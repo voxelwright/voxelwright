@@ -22,7 +22,7 @@ const SITE = { ...(await import("../site.config.mjs")).default, title: "Bench", 
 const session = fs.readFileSync(path.join(ROOT, "posts/ai-sessions-as-blocks/decision-sample.session.json"), "utf8");
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
 
-/** A post as the Worker's /api/export tells it (worker/src/index.mjs), as far as it is read here. */
+/** A post as the Worker's /api/export tells it (worker/src/index.ts), as far as it is read here. */
 interface ExportedPost { slug: string; index_md: string; files: Record<string, { sha256: string }> }
 
 const post = (slug: string, n: number) => ({

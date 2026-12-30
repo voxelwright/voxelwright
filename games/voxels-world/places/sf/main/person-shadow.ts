@@ -309,7 +309,7 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
     const [{ LENS, STAND_REACH, said, stand }, within] = await Promise.all([import('../../../../../engine/page/arrival.ts'), lists()])
     const host = said(told), own = said(LOCAL?.meet ?? LOCAL?.arrive)
     if (!own) return arrived('eye')
-    // A host that names no place sends the realm's own arrival (serve.mjs `groundWord`): the first view's eye, no place to stand.
+    // A host that names no place sends the realm's own arrival (serve.ts `groundWord`): the first view's eye, no place to stand.
     const landing = LOCAL?.arrive ? said(LOCAL.arrive) : null
     const named = host && within(host.x, host.z) && !(landing && Math.hypot(host.x - landing.x, host.z - landing.z) < 1) ? host : null
     const middles = named ? [named, own] : [own]

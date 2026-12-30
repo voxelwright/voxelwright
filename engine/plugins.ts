@@ -1,3 +1,4 @@
+// @ts-nocheck
 // Engine plugins (#264, the WORKSHOP lane): something new a rule can hear or do, as a folder that a running game
 // picks up. A rule is text from anyone and runs in a box; a plugin is the engine's own code, from this checkout's
 // `plugins/` folder and from nowhere else: no request carries one, and no model's or person's text becomes one.
@@ -15,7 +16,7 @@
 //   dropped   (ruleId) => {}   a rule was taken out: forget what was its
 //   state     () => any        what to hand the next version of this plugin when it is picked up again (`world.was`)
 //   close     () => {}         it is being replaced or taken away: stop timers
-//   recored   () => {}         the core was swapped for another build (serve.mjs `coreLook`): set again what was set in it
+//   recored   () => {}         the core was swapped for another build (serve.ts `coreLook`): set again what was set in it
 // The doors (`world`): builds (rules/built.ts), core() (the core's exports, as they are now: ask each time, never keep it), folk (everyone with a body, by name), living(id) (a living thing's current position, or null), text (cleans what someone wrote), tell (says where a
 // body is to pages), release (lets a taken resident go), look and stand (the world's cells), tall, happen(event, e)
 // (every rule that listens hears it), hear(ruleId, event, e) (one rule hears it), pages.state(any) (this plugin's
@@ -34,24 +35,24 @@ import { pathToFileURL } from 'node:url'
 const NAME = /^[a-z0-9][a-z0-9-]{0,23}$/, DOES = /^[a-z][a-zA-Z0-9]{0,23}$/
 /** The most plugins a server looks at, and the most guide text one may add (characters). */
 const PLUGINS_MOST = 64, GUIDE_MOST = 6000
-const hash = (text) => createHash('sha256').update(text).digest('hex').slice(0, 12)
+const hash = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 12)
 
 /** A plugin folder's module by its stem, `.mjs` or `.ts`; null without one. Both at once is a mistake: throws. */
-export function moduleOf(folder, stem) {
+export function moduleOf(folder: string, stem: string) {
   const there = [`${stem}.mjs`, `${stem}.ts`].filter((file) => existsSync(join(folder, file)))
   if (there.length > 1) throw new Error(`it has both ${there.join(' and ')}: delete one`)
   return there[0] ?? null
 }
 
 /** For the server: the plugins in a folder as they are on disk now: [{name, world, page, guide}], world and page the hash of each side's text ('' if it has none). */
-export function found(dir) {
-  const out = []
+export function found(dir: string | undefined) {
+  const out: { name: string; world: string; page: string; guide: string; error: string }[] = []
   if (!existsSync(dir)) return out
   let active = 0
   for (const name of readdirSync(dir).sort()) {
     if (name.startsWith('.') || !statSync(join(dir, name)).isDirectory()) continue
-    const read = (file) => { try { return readFileSync(join(dir, name, file), 'utf8') } catch { return null } }
-    let module = null, both = ''
+    const read = (file: string) => { try { return readFileSync(join(dir, name, file), 'utf8') } catch { return null } }
+    let module: string | null = null, both = ''
     try { module = moduleOf(join(dir, name), 'world') } catch (e) { both = e.message }
     const world = read(module ?? 'world.mjs'), page = read('page.ts'), guide = (read('guide.txt') ?? '').replace(/\s+$/, '')
     if (world === null && page === null) continue
@@ -78,7 +79,7 @@ export function found(dir) {
 
 /**
  * For a world's process: what loads plugins into it and swaps them while it runs.
- * @param does   the table of what a rule may ask for (world.mjs): plugins add to it, and may not take a name that is there
+ * @param does   the table of what a rule may ask for (world.ts): plugins add to it, and may not take a name that is there
  * @param dir    the plugins folder
  * @param doors  what a plugin is given of the world (above), but for `pages` and `was`
  * @param post   says something to the server
@@ -123,13 +124,13 @@ export function plugger({ does, dir, doors, post }) {
     /** The core was swapped for another build: each plugin that set something in the old one sets it in the new. */
     recored() { for (const l of loaded.values()) try { l.api.recored?.() } catch { /* its own trouble */ } },
     /** A rule was taken out: each plugin forgets what was its. */
-    dropped(ruleId) { for (const l of loaded.values()) try { l.api.dropped?.(ruleId) } catch { /* its own trouble */ } },
+    dropped(ruleId: string) { for (const l of loaded.values()) try { l.api.dropped?.(ruleId) } catch { /* its own trouble */ } },
   }
 }
 
 // Swapping drops moving bodies. On retry or rollback, leave each realm
 // already running these bytes alone, including its pending page receipts.
-export async function swapChangedRealms(realms, build) {
+export async function swapChangedRealms(realms, build: { core: string; bytes: NonSharedBuffer }) {
   const worlds = []
   for (const r of realms.values()) if (r.world && r.world.coreVersion !== build.core) {
     const world = r.world, went = await world.swap(build.bytes)

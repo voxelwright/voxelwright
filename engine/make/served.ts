@@ -1,7 +1,7 @@
 // A world's server, by its address (#220): how the maker (make/maker.ts) asks it what is where (`/world/at`,
 // `/world/look`, `/world/tops`), what is made in it (`/world/things`), has it keep a living thing's look
 // (`/world/fine`), and sends it a thing as one edit (`POST /world/ask`), which the world takes whole or refuses whole.
-// The one place where a world is an address: make.mjs, helper.mjs, the checks and a page in a lobby (page/maker.ts,
+// The one place where a world is an address: make.ts, helper.ts, the checks and a page in a lobby (page/maker.ts,
 // over the door's `fetch`) hand the maker `served(address)`. Nothing here is on the server, and nothing here is Node's.
 import { beside, edit, samples } from './place.ts'
 import type { Someone } from '../page/link.ts'
@@ -35,7 +35,7 @@ export interface LookPart { size: [number, number, number]; per: number; low: [n
 const no: (why: string) => never = (why: string) => { throw new Error(why) }
 const json = async (res: Response) => { if (!res.ok) throw new Error(`the world said ${res.status}: ${(await res.text()).slice(0, 120)}`); return res.json() }
 /**
- * A question of the world, asked again while it says to wait (429): a world, or a door in front of it (door.mjs),
+ * A question of the world, asked again while it says to wait (429): a world, or a door in front of it (door.ts),
  * gives each asker so many a second. A question that is refused is never taken for an answer.
  */
 async function asked(url: string, f = fetch): Promise<unknown> {
@@ -50,7 +50,7 @@ export const at = (world: string, [x, y, z]: At, f = fetch) => asked(`${world}/w
 export const tops = (world: string, [x0, z0, x1, z1]: readonly number[], y: number, f = fetch) => asked(`${world}/world/tops?x0=${x0}&z0=${z0}&x1=${x1}&z1=${z1}&y=${y}`, f) as Promise<Tops>
 export const look = (world: string, [x, y, z]: At, [dx, dy, dz]: At, f = fetch) => asked(`${world}/world/look?x=${x}&y=${y}&z=${z}&dx=${dx}&dy=${dy}&dz=${dz}`, f) as Promise<Looked>
 
-/** Many questions, a few at a time (fewer than a door lets one asker have under way: door.mjs `INFLIGHT_MOST`). */
+/** Many questions, a few at a time (fewer than a door lets one asker have under way: door.ts `INFLIGHT_MOST`). */
 async function all<T, R>(items: readonly T[], ask: (item: T) => Promise<R>, together = 6) {
   const out = new Array<R>(items.length)
   let next = 0

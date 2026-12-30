@@ -1,5 +1,5 @@
 // Boxes of the world's cells, [x0, y0, z0, x1, y1, z1], the high corner not included: what mending the shared city
-// (#2447: mends.mjs, put-back.mjs, serve/mended.ts) works out by them.
+// (#2447: mends.ts, put-back.ts, serve/mended.ts) works out by them.
 
 import type { Box } from './serve/asks.ts'
 

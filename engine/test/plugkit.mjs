@@ -1,4 +1,4 @@
-// What a plugin's check needs (#264, plugins.mjs): the real server keeping one world in a file of its own, asked
+// What a plugin's check needs (#264, plugins.ts): the real server keeping one world in a file of its own, asked
 // as anyone asks it, and the world's stream read as a page reads it. No browser: what a plugin's world side says
 // to pages is frame 11 of the stream.
 import { mkdtempSync } from 'node:fs'

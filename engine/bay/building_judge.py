@@ -221,7 +221,7 @@ def stage_renderer_assets(dist):
     # The overlay rewrites street.ts and maker.ts imports to root .js URLs.
     # A bundled build has only chunks and hashed assets. Provide the same
     # standalone files in both layouts, including uncompressed replacements.
-    for path in ("sf-walks.mjs", "text.mjs", "page/brotli.wasm", "kit/voxelmorphism.css"):
+    for path in ("sf-walks.mjs", "text.ts", "page/brotli.wasm", "kit/voxelmorphism.css"):
         dest = dist / path.replace(".mjs", ".js")
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.with_name(dest.name + ".br").unlink(missing_ok=True)

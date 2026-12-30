@@ -70,8 +70,8 @@ export const CORE_GAME_TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        url: { type: 'string', description: 'Optional explicit game page or server URL (e.g. http://127.0.0.1:5760/city?fly=0); its path and query are kept unless path is given. With realm "sf", an SF page served by serve.mjs --release.' },
-        worktreePath: { type: 'string', description: 'Optional absolute git worktree path to serve and test (its serve.mjs, or with realm "sf" its engine/dist-sf and Studio modules).' },
+        url: { type: 'string', description: 'Optional explicit game page or server URL (e.g. http://127.0.0.1:5760/city?fly=0); its path and query are kept unless path is given. With realm "sf", an SF page served by serve.ts --release.' },
+        worktreePath: { type: 'string', description: 'Optional absolute git worktree path to serve and test (its serve.ts, or with realm "sf" its engine/dist-sf and Studio modules).' },
         path: { type: 'string', description: 'Page path (may include a query); default "/city", or "/sf/index.html" for realm "sf".' },
         realm: { type: 'string', description: '"city" (default), "workbench" (bare Asset Workbench stage without traffic/HUD), "sf" (an SF release build), or a server realm id passed as ?realm=<id>.' },
         distDir: { type: 'string', description: 'With realm "sf": the assembled release folder to serve (holds sf/index.html), e.g. engine/dist-sf or a sf/build.ts --fast --out folder.' },
@@ -712,7 +712,7 @@ async function runStdio() {
   })
 
   // However the host ends this server (stdin closed, or a signal), the embedded bridge closes its headless Chrome
-  // sessions, serve.mjs children and GPU turns first, so nothing is left behind running under launchd.
+  // sessions, serve.ts children and GPU turns first, so nothing is left behind running under launchd.
   let stopping = null
   const stop = (code) => {
     stopping ??= (async () => {

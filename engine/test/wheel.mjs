@@ -15,7 +15,7 @@ const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); 
 const dir = join(tmpdir(), `engine-wheel-${process.pid}`), out = arg('out', '')
 rmSync(dir, { recursive: true, force: true }); mkdirSync(dir, { recursive: true })
 if (out) mkdirSync(out, { recursive: true })
-const server = spawn('node', ['serve.mjs', '--port', '0', '--reports', '/dev/null', '--world', join(dir, 'home.log'), '--realms', join(dir, 'realms')], { cwd: here, stdio: ['ignore', 'pipe', 'inherit'] })
+const server = spawn('node', ['serve.ts', '--port', '0', '--reports', '/dev/null', '--world', join(dir, 'home.log'), '--realms', join(dir, 'realms')], { cwd: here, stdio: ['ignore', 'pipe', 'inherit'] })
 const url = await new Promise((resolve, reject) => {
   server.stdout.on('data', (chunk) => { const m = /engine page on (http:\/\/127\.0\.0\.1:\d+)/.exec(String(chunk)); if (m) resolve(m[1]) })
   server.on('exit', (code) => reject(new Error(`the server ended (${code})`)))

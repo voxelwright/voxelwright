@@ -473,7 +473,7 @@ for (const [answer, stays, words] of [['full', false, /Someone else is driving/]
   check(riding === stays && (words ? words.test(said) : said === '') && (world ? asked.some(([ref, on]) => ref === thing.ref && on) : true), `${answer === null ? 'no world' : `the world says ${answer}`}: ${stays ? 'still riding' : 'set down'} (${riding ? 'riding' : 'on foot'})${said ? `, told "${said}"` : ', nothing said'}`)
 }
 
-// 10. Real shared server path (#410): world.mjs -> serve.mjs -> link.ts -> living.ts on the two-seat coupe (`car()`).
+// 10. Real shared server path (#410): world.ts -> serve.ts -> link.ts -> living.ts on the two-seat coupe (`car()`).
 // When one page is driving it, a second page cannot also take it (pages have no passenger mode): the world refuses
 // with 409, link.ts reads 'full', living.ts sets the second page down and shows the reason. Once the first gets off,
 // the second can drive it.

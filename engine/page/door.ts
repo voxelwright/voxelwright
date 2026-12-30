@@ -1,6 +1,6 @@
 // A page's way into a world it was not served by (#526): a dedicated server on someone's own machine, found through a
 // master server (`?master=<address>&lobby=<id or code>`) and reached straight over WebRTC data channels. The door on
-// the other end (engine/door.mjs, which says what goes over each channel) carries the world's HTTP over them; here it
+// the other end (engine/door.ts, which says what goes over each channel) carries the world's HTTP over them; here it
 // is a `fetch` that link.ts uses in place of the browser's.
 //
 // The host is a stranger. What comes through this door is data: replies and the world's stream, bounded in size,
@@ -22,7 +22,7 @@ export interface Door {
   readonly name: string
   /** The release this page draws (the world must stand on it), or null for the generated town. */
   readonly pin: string | null
-  /** Its place among those here, as the door numbers them (door.mjs `spot`): where it stands is dealt by it (arrival.ts). 0 where the server said none. */
+  /** Its place among those here, as the door numbers them (door.ts `spot`): where it stands is dealt by it (arrival.ts). 0 where the server said none. */
   readonly spot: number
   /** What the server said of itself as it let this page in. Text someone typed: to be shown as text. */
   readonly server: { name: string; about: string; most: number; build: string; admins: boolean; /** Its phrase (guide/multiplayer.md), where it has one. */ phrase: string | null }
@@ -94,7 +94,7 @@ export class Refused extends Error {
   readonly wait: number
   constructor(message: string, why: Why, wait = 0) { super(message); this.why = why; this.wait = wait }
 }
-/** The word for what a server's door said (door.mjs `greet`, `answer`): its own words, read by what they begin with. */
+/** The word for what a server's door said (door.ts `greet`, `answer`): its own words, read by what they begin with. */
 const doorWhy = (said: string): { why: Why; wait: number } => {
   const wait = Number(/wait (\d+) s/.exec(said)?.[1] ?? 0)
   if (said === 'the server is full') return { why: 'full', wait }
@@ -121,7 +121,7 @@ const PINGS_OUT = 8
 /** The least time between two words of how much of the world's stream has come, ms. */
 const GOT_EVERY = 100
 
-/** Whether what the door said (door.mjs, server.mjs) as it let go of this page is something to come back from: it is stopping or starting again, or the line was too slow or silent. */
+/** Whether what the door said (door.ts, server.mjs) as it let go of this page is something to come back from: it is stopping or starting again, or the line was too slow or silent. */
 export const comesBack = (said: string): boolean => /^(the server is stopping|it is starting again|nothing heard from this page|this page fell too far behind|this page does not read what it asked for)/.test(said)
 
 /** The key this browser keeps for servers (IndexedDB; its private half cannot be read out): who it is to them, across reloads and tabs. Where nothing can be kept, a new one each time. */

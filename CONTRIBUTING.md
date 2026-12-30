@@ -10,7 +10,7 @@ Track work in a GitHub issue. Use a branch named `feature/<issue>-<name>` and co
 
 Each part has its own tests. The root runner does not run them.
 
-Run each command from the repository root. Skip the engine install steps below if you linked packages. Never run `npm ci` in a linked worktree. To change a package, update the manifest and lockfile, then rerun `node scripts/worktree-link.mjs` from the repository root.
+Run each command from the repository root. Skip the engine install steps below if you linked packages. Never run `npm ci` in a linked worktree. To change a package, update the manifest and lockfile, then rerun `node scripts/worktree-link.ts` from the repository root.
 
 | Part | Command | What it runs |
 | --- | --- | --- |

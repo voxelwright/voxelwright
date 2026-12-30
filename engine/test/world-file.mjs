@@ -71,7 +71,7 @@ syncBuiltinESMExports()
 `)
 /** Starts a server on the file: once it is up {url, said, stop}, or, if it ended before that, {said}. `how`: what stops it. */
 const serve = (how) => new Promise((resolve) => {
-  const child = spawn('node', [...(how ? ['--import', pathToFileURL(stop).href] : []), 'serve.mjs', '--port', '0', '--reports', '/dev/null', '--world', file], { cwd: here, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, STOP: how ?? '' } })
+  const child = spawn('node', [...(how ? ['--import', pathToFileURL(stop).href] : []), 'serve.ts', '--port', '0', '--reports', '/dev/null', '--world', file], { cwd: here, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, STOP: how ?? '' } })
   let said = ''
   const heard = (chunk) => { said += chunk; const m = /engine page on (http:\/\/127\.0\.0\.1:\d+)/.exec(said); if (m) resolve({ url: m[1], get said() { return said }, stop: () => new Promise((r) => { child.on('exit', r); child.kill() }) }) }
   child.stdout.on('data', heard); child.stderr.on('data', heard)

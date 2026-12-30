@@ -2,7 +2,7 @@
 // Bram gets in at the front beside Ada and in the back, and gets out again. On the page of the one who looks, the door
 // swings, the figure's hand is on it, and nobody is in the seat before they have climbed in or away from it in one frame.
 //
-//   node heavy.mjs submit gpu --ram 9500 --label doors-2p -- node test/together-doors.mjs [--out <dir>] [--built] [--car saloon]
+//   node heavy.ts submit gpu --ram 9500 --label doors-2p -- node test/together-doors.mjs [--out <dir>] [--built] [--car saloon]
 import { together } from './lib/together.ts'
 
 const car = process.argv.includes('--car') ? process.argv[process.argv.indexOf('--car') + 1] : 'saloon'

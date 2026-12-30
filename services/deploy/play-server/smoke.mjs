@@ -20,7 +20,7 @@ import { tmpdir } from 'node:os'
 import { extname, join, resolve, sep } from 'node:path'
 import { arg, chrome, has, shotBuffer } from '../../../engine/test/kit.mjs'
 import { mirrorPage } from '../../../engine/test/lib/mirror.ts'
-import { MIME_TYPES } from '../../../engine/http-util.mjs'
+import { MIME_TYPES } from '../../../engine/http-util.ts'
 
 const failures = [], stops = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }

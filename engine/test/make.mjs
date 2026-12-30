@@ -10,7 +10,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { homedir, tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { make, put, undo } from '../make.mjs'
+import { make, put, undo } from '../make.ts'
 import { ran as runsOf, read as readCells, written } from '../make/cells.ts'
 import { turned } from '../make/alive.ts'
 import { importTo } from '../make/import.ts'
@@ -184,8 +184,8 @@ try {
   // From the command line, a file of cells stands in for a model.
   const file = join(dir, 'bench.json')
   writeFileSync(file, BENCH)
-  const cli = execFileSync(process.execPath, [join(import.meta.dirname, '..', 'make.mjs'), 'a bench', '--world', world, '--at', '1200,4070', '--cells', '--reply', file, '--journal', journal], { encoding: 'utf8' })
-  check(/^made a bench/m.test(cli), `make.mjs --reply file --cells makes it (${cli.trim().split('\n').at(-2)?.trim().slice(0, 80)})`)
+  const cli = execFileSync(process.execPath, [join(import.meta.dirname, '..', 'make.ts'), 'a bench', '--world', world, '--at', '1200,4070', '--cells', '--reply', file, '--journal', journal], { encoding: 'utf8' })
+  check(/^made a bench/m.test(cli), `make.ts --reply file --cells makes it (${cli.trim().split('\n').at(-2)?.trim().slice(0, 80)})`)
 
   // ── Made before, made at once (make/library.ts) ──
   const shelfDir = join(dir, 'library'), shelf = library(shelfDir, [])

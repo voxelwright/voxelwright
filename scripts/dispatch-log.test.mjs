@@ -1,4 +1,4 @@
-// Unit tests for .claude/hooks/dispatch-log.mjs (#377).
+// Unit tests for .claude/hooks/dispatch-log.ts (#377).
 // Run with: node --test scripts/dispatch-log.test.mjs
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-const HOOK = fileURLToPath(new URL('../.claude/hooks/dispatch-log.mjs', import.meta.url))
+const HOOK = fileURLToPath(new URL('../.claude/hooks/dispatch-log.ts', import.meta.url))
 
 function runHook(payload, extraEnv = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'dispatch-log-test-'))

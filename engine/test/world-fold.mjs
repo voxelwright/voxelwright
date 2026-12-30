@@ -144,7 +144,7 @@ const dir = mkdtempSync(join(tmpdir(), 'engine-fold-')), file = join(dir, 'world
 // ── The server ──
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 const serve = async () => {
-  const child = spawn('node', ['serve.mjs', '--port', '0', '--reports', '/dev/null', '--world', file], { cwd: here, stdio: ['ignore', 'pipe', 'inherit'] })
+  const child = spawn('node', ['serve.ts', '--port', '0', '--reports', '/dev/null', '--world', file], { cwd: here, stdio: ['ignore', 'pipe', 'inherit'] })
   let said = ''
   const url = await new Promise((resolve, reject) => {
     child.stdout.on('data', (chunk) => { said += chunk; const m = /engine page on (http:\/\/127\.0\.0\.1:\d+)/.exec(said); if (m) resolve(m[1]) })

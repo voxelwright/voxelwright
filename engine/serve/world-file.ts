@@ -82,7 +82,7 @@ export const partingWords = (apart: boolean | undefined): { soon: string; end: s
 /**
  * Binds worlds' files to the release this server stands on (#2580), before anything reads, tidies or writes them. What is
  * in a file was done to one city: replayed on other buildings, its holes and walls are in the wrong places. `stands` is
- * null for an ordinary city or the town, else {release, core}: the release whose buildings were rebuilt (ground.mjs
+ * null for an ordinary city or the town, else {release, core}: the release whose buildings were rebuilt (ground.ts
  * `buildings`), and the core this server runs its worlds on. That is the server's own build and seldom the one the
  * release pins for its pages, and it may stand the same rules differently too. A new or empty world is bound to both; one
  * bound to another of either, or one with something in it that names none, throws. All are looked at before any is bound,

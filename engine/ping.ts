@@ -12,14 +12,14 @@ const COOKIE = 0x2112a442
 const EACH = 20, ALL = 200
 
 /** Eight groups of an IPv6 address as its 16 bytes. */
-function bytes6(address) {
-  const [a, b] = address.split('%')[0].split('::'), part = (s) => (s ? s.split(':').map((h) => parseInt(h, 16)) : [])
+function bytes6(address: string) {
+  const [a, b] = address.split('%')[0].split('::'), part = (s: string) => (s ? s.split(':').map((h) => parseInt(h, 16)) : [])
   const left = part(a), right = part(b), all = b === undefined ? left : [...left, ...Array(8 - left.length - right.length).fill(0), ...right]
   return Uint8Array.from(all.flatMap((g) => [g >> 8, g & 255]))
 }
 
 /** The answer to one datagram from `address`:`port`, or null where it is not a Binding request. */
-export function pong(asked, address, port) {
+export function pong(asked: NonSharedBuffer, address: string, port: number) {
   if (asked.length < 20 || asked.readUInt16BE(0) !== 1 || asked.readUInt32BE(4) !== COOKIE || asked.readUInt16BE(2) !== asked.length - 20 || asked.length % 4) return null
   const v4 = isIPv4(address) ? address : /^::ffff:([\d.]+)$/i.exec(address)?.[1]
   if (!v4 && !isIPv6(address)) return null
@@ -38,7 +38,7 @@ export function pong(asked, address, port) {
 }
 
 /** Answers on `port` (of `address`, or of every IPv4 one the machine has). Resolves once it listens; rejects if it cannot. */
-export async function answerPings(port, address) {
+export async function answerPings(port: number, address: string | undefined) {
   const socket = createSocket(address && !isIPv4(address) ? 'udp6' : 'udp4')
   let second = 0, all = 0
   const each = new Map()
@@ -54,7 +54,7 @@ export async function answerPings(port, address) {
     each.set(from.address, n + 1)
     socket.send(said, from.port, from.address, () => { /* one that could not go is a ping lost */ })
   })
-  await new Promise((done, no) => { socket.once('error', no); socket.bind(port, address, () => { socket.off('error', no); done() }) })
+  await new Promise<void>((done, no) => { socket.once('error', no); socket.bind(port, address, () => { socket.off('error', no); done() }) })
   socket.on('error', (e) => console.log(`the ping port: ${e.message}`))
   return { port: socket.address().port, close: () => socket.close() }
 }

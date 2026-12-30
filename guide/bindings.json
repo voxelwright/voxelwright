@@ -1,6 +1,6 @@
 {
   ".agents/skills/agentic-development/SKILL.md": {
-    ".claude/hooks/dispatch-log.mjs": "lines:^function effortOf|/effort/i",
+    ".claude/hooks/dispatch-log.ts": "lines:^function effortOf|/effort/i",
     ".claude/settings.json": [
       "hooks.PostToolUse"
     ],
@@ -11,7 +11,7 @@
     "engine/bay/fetch.py": "lines:^(EPT|DEM|NAIP|SF|LAYERS) ="
   },
   ".agents/skills/report-triage/SKILL.md": {
-    "scripts/report-triage.mjs": "lines:^export const (DEFAULT_ACTIVE_SINCE|CURSOR_OVERLAP_MS|INGEST_PAGE_SIZE|MAX_TRACE_UNZIP_BYTES|MAX_BLOB_ATTEMPTS|KNOWN_ANOMALY_KINDS|KNOWN_MEMORY_REASONS)|^export function (detectPromptInjection|classifyPriorityAndAutoMerge|clusterActiveReports|evaluateCanMerge|projectClusterForCli|withStateLock|runIngest)",
+    "scripts/report-triage.ts": "lines:^export const (DEFAULT_ACTIVE_SINCE|CURSOR_OVERLAP_MS|INGEST_PAGE_SIZE|MAX_TRACE_UNZIP_BYTES|MAX_BLOB_ATTEMPTS|KNOWN_ANOMALY_KINDS|KNOWN_MEMORY_REASONS)|^export function (detectPromptInjection|classifyPriorityAndAutoMerge|clusterActiveReports|evaluateCanMerge|projectClusterForCli|withStateLock|runIngest)",
     "services/deploy/feedback-store.ts": "lines:^export const (FEEDBACK_WEBHOOK_|CLAIM_WEBHOOK_WINDOW_SQL|RELEASE_WEBHOOK_WINDOW_SQL|BUMP_WEBHOOK_BURST_SQL)|^export (async )?function (isUrgentWebhookConfigured|signWebhookPayload|dispatchUrgentWebhook)",
     "services/deploy/worker.ts": "lines:/api/feedback/capabilities|verifyOwner"
   },
@@ -64,19 +64,19 @@
       "scripts.check",
       "scripts.dev"
     ],
-    "scripts/check.mjs": "lines:^const status = |is not a pass",
+    "scripts/check.ts": "lines:^const status = |is not a pass",
     "scripts/checks.mjs": "checks",
     "engine/test/changed.mjs": "lines:^export const (EVERY|RULES)|'words'",
     ".github/workflows/check.yml": "lines:^- run: ",
-    "engine/world.mjs": "lines:^const wrong = ",
-    "engine/plugins.mjs": "lines:^const (NAME|PLUGINS_MOST)"
+    "engine/world.ts": "lines:^const wrong = ",
+    "engine/plugins.ts": "lines:^const (NAME|PLUGINS_MOST)"
   },
   ".agents/skills/game-design/SKILL.md": {
     "engine/rules/hands.ts": "lines:Nothing here knows what an action is for",
     "engine/rules/bodies.ts": "lines:^export const CAN\\b",
     "engine/make/director.ts": "lines:^export const WISH ",
     "engine/make/rules.ts": "lines:^export const FIRST ",
-    "engine/door.mjs": "lines:^const LIMITS = ",
+    "engine/door.ts": "lines:^const LIMITS = ",
     "engine/core/src/kinds.rs": "lines:fn (weighs_own|breaks_at|burns)\\("
   },
   ".agents/skills/game-hud/SKILL.md": {
@@ -135,7 +135,7 @@
     "engine/package.json": [
       "dependencies.node-datachannel"
     ],
-    "engine/door.mjs": "lines:^//"
+    "engine/door.ts": "lines:^//"
   },
   ".agents/skills/npc-ai/SKILL.md": {
     "engine/core/src/nav/heightfield.rs": "lines:^pub const (TILE_CELLS|NAV_STEP|AGENT_TALL|STEP_MAX|VAULT_MAX|DROP_MAX|CLIMB_MAX):",
@@ -174,7 +174,7 @@
     "engine/probe/gpu.ts": "lines:^export async function (openGpu|pace|passTime)|^export function (attachGpuLedger|offscreen)",
     "engine/test/bench.mjs": "lines:^const SLOWER =",
     "engine/test/webkit-footprint.mjs": "lines:^export const (LIMIT_MB|BUDGET_MB) =",
-    "engine/serve.mjs": "lines:^const HEADERS =",
+    "engine/serve.ts": "lines:^const HEADERS =",
     "engine/perf/ab.mjs": "lines:^const SWITCHES =",
     "engine/test/phone-memory.mjs": "lines:^(iphoneHardLimit|total): [0-9]{4},"
   },
@@ -230,7 +230,7 @@
     "engine/core/src/bodies/living/vehicle/brakes.rs": "lines:let j_(rr|offroad|aero|over|eng) = ",
     "engine/page/avbd-rubble.ts": "lines:^export const MAX_RUBBLE_BODIES|^const AVBD_ITERATIONS|stepF32\\[(2|6|7)\\] = |const clampedDt",
     "games/voxels-world/places/sf/main/frame-scene.ts": "lines:rubble\\.step\\(encoder",
-    "engine/world.mjs": "lines:Nobody else decides anything"
+    "engine/world.ts": "lines:Nobody else decides anything"
   },
   ".agents/skills/rust-wasm-core/SKILL.md": {
     "engine/core/.cargo/config.toml": "file",
@@ -279,7 +279,7 @@
     "games/voxels-world/places/sf/main/frame-loop.ts": "lines:stepFrameClock\\(frameClock,",
     "games/voxels-world/places/sf/main/physics-bridge.ts": "lines:^const drawAhead =|^const fallOn =",
     "engine/page/mover.ts": "lines:bodies_advance\\(",
-    "engine/world.mjs": "lines:core\\.bodies_advance\\(askDt\\)|const now = performance\\.now\\(\\), wallDt = Math\\.min\\(0\\.1,|bodies_last_dt",
+    "engine/world.ts": "lines:core\\.bodies_advance\\(askDt\\)|const now = performance\\.now\\(\\), wallDt = Math\\.min\\(0\\.1,|bodies_last_dt",
     "engine/sf/realm.json": [
       "arrive.at"
     ]
@@ -390,7 +390,7 @@
     "engine/package.json": [
       "scripts"
     ],
-    "engine/serve.mjs": "lines:arg\\('"
+    "engine/serve.ts": "lines:arg\\('"
   },
   "engine/bay/README.md": {
     "engine/bay/run-city.sh": "lines:^(case |start[^)]*\\)|status\\)|\\*\\) echo \"usage:)",
@@ -529,16 +529,16 @@
     "engine/mind/door.ts": "lines:^const QUIET_MOST|^//   (GET|POST) ",
     "engine/mind/form.ts": "lines:^export (const|function) (SYSTEM|READING|asked|reading|read|readNotes|worldly|noted)\\b",
     "engine/mind/talk.rule.js": "lines:^const NEAR",
-    "engine/helper.mjs": "lines:^//\\s+--(voice|no-voice|reply) "
+    "engine/helper.ts": "lines:^//\\s+--(voice|no-voice|reply) "
   },
   "engine/page/sound/README.md": {
     "engine/page/sound/lab.html": "lines:<script type=\"module\"",
-    "engine/serve.mjs": "lines:^const OPEN =|^const port =",
+    "engine/serve.ts": "lines:^const OPEN =|^const port =",
     "engine/page/sound/dsp.ts": "lines:^export const CEILING|^registerProcessor",
     "engine/page/sound/patch.ts": "lines:^export function (patch|sounds|compile)\\(",
     "engine/test/all.mjs": "lines:^\\['(sound|music|heard|played|judged|sounded|radio)',",
-    "engine/voice.mjs": "lines:^//   node voice\\.mjs",
-    "engine/instrument.mjs": "lines:^//   node instrument\\.mjs",
+    "engine/voice.ts": "lines:^//   node voice\\.mjs",
+    "engine/instrument.ts": "lines:^//   node instrument\\.mjs",
     "engine/page/sound/radio.ts": "lines:^export (const|function) "
   },
   "engine/player/README.md": {
@@ -596,7 +596,7 @@
   "engine/workshop/README.md": {
     "engine/workshop/route.ts": "lines:^//   (GET|POST) |^export const briefFor|const branch = `feature/264-plugin-|execFile\\(t3, \\['thread', 'start'|if \\(door !== 'near'\\)|^const timer = setInterval",
     "engine/page/workshop.ts": "lines:^interface Sent",
-    "engine/helper.mjs": "lines:^//\\s+--(workshop-project|workshop-provider|workshop-checkout) "
+    "engine/helper.ts": "lines:^//\\s+--(workshop-project|workshop-provider|workshop-checkout) "
   },
   "guide/blocks-and-fonts.md": {
     "engine/blocks/pass.ts": "lines:^export interface Frame|^(pos|col|ao|surfaceBytes|normals|groundSoft)\\??:|SLOTS = 64|label: 'blocks:|^hold\\(16384\\)|^const DENSE",
@@ -614,8 +614,8 @@
   },
   "guide/building.md": {
     "AGENTS.md": "lines:^- Track work in GitHub issues|^`\\[#<issue>\\] <change>`|^- GitHub's check workflows|^- Reviews are a tool|^- Record every dispatch|^- When work enters a new",
-    "scripts/check.mjs": "lines:^const \\{ values, positionals \\} = parseArgs|^ci: \\{|^webgl: \\{|^jobs: \\{|^const logDir",
-    ".claude/hooks/dispatch-log.mjs": "lines:^// PostToolUse hook|^// every mcp__",
+    "scripts/check.ts": "lines:^const \\{ values, positionals \\} = parseArgs|^ci: \\{|^webgl: \\{|^jobs: \\{|^const logDir",
+    ".claude/hooks/dispatch-log.ts": "lines:^// PostToolUse hook|^// every mcp__",
     "engine/package.json": [
       "scripts.check"
     ],
@@ -670,7 +670,7 @@
     "engine/serve/world-host.ts": "lines:keep\\((ECHO|LOG),"
   },
   "guide/check-cli.md": {
-    "scripts/check.mjs": "options"
+    "scripts/check.ts": "options"
   },
   "guide/checks.md": {
     "scripts/checks.mjs": "checks"
@@ -716,7 +716,7 @@
     "engine/page/nav-data.ts": "lines:kind: 'landmark' \\|",
     "games/voxels-world/test/map-search.mjs": "lines:police station in the map must not be indexed",
     "services/deploy/data.ts": "lines:^//   node deploy/data.ts|^const INPUTS =|record.pin !== pin|sha\\(listing\\) !== record.digest|sha\\(body\\) !== f.sha256",
-    "scripts/world.mjs": "lines:^step\\(",
+    "scripts/world.ts": "lines:^step\\(",
     "DATA-LICENSES.md": "lines:^\\| [A-Z]",
     "engine/bay/panel-floors.json": "file",
     "engine/bay/sf-squares.json": [
@@ -774,7 +774,7 @@
   },
   "guide/engine-core.md": {
     "engine/core/src/paged/ffi.rs": "lines:fn paged_(open|edit|retire|damage|confirm|room|levels|advance|install|apply_bmd2)",
-    "engine/plugins.mjs": "lines:swapChangedRealms|r[.]world|world[.]swap|world[.]notifyCore|worlds[.]push|return worlds",
+    "engine/plugins.ts": "lines:swapChangedRealms|r[.]world|world[.]swap|world[.]notifyCore|worlds[.]push|return worlds",
     "engine/page/shop-joinery.ts": "lines:edited & 2|edited & 1|form === 17|height \\+ 2\\.55|bay_street_blade_edited|edited & 2|pier|RUN_FLOATS",
     "games/voxels-world/test/sf-storefronts.mjs": "lines:portico|portal cap|const cap =|head \\+ 2|head \\+ 3|writeCoreEdits\\(homes|blade|brackets|fittings|fasciaBelow|bay_street_revision|nearby.*room|distant|empty space between cuts|downhill shop|g-3|canopy|canopies|columbus|sash returns|bands|successful moves",
     "engine/test/tile-sharing.mjs": "lines:await bay\\.memory\\(|marks this core does not read|rejected survey",
@@ -790,8 +790,8 @@
     "engine/core/src/bay/vegetation.rs": "file",
     "engine/core/src/bay/street_faces.rs": "file",
     "engine/core/src/bay/wall_planes.rs": "file",
-    "engine/serve.mjs": "lines:MAX_MARK_BYTES|ground[?]?.marks|ground.marks =|coreOnDisk|build\\.bytes|swap: bytes|announcedBuild|createHash.*update\\(bytes\\)|coreBytes|const version = url|test\\(version\\)|core build retired|if \\(bytes\\) return send|activeBuild|announcedBuild|announceCore|coreVersion|coreLooking|const waking|pageWith|url\\.searchParams\\.get\\('realm'\\)|worlds\\.some|pages\\.every|coreOnDisk|coreBytes|core build retired|if \\(bytes\\) return send|swapChangedRealms|coreVersion|notifyCore",
-    "engine/world.mjs": "lines:fireSeen|was[?][.]fire|preloadGround|dropped\\(next\\)|roadMarks: GROUND.marks|const held = swapping.held|for \\(const m of held\\)|typeof swap|witnesses\\(|WebAssembly.instantiate\\(bytes|startupBytes",
+    "engine/serve.ts": "lines:MAX_MARK_BYTES|ground[?]?.marks|ground.marks =|coreOnDisk|build\\.bytes|swap: bytes|announcedBuild|createHash.*update\\(bytes\\)|coreBytes|const version = url|test\\(version\\)|core build retired|if \\(bytes\\) return send|activeBuild|announcedBuild|announceCore|coreVersion|coreLooking|const waking|pageWith|url\\.searchParams\\.get\\('realm'\\)|worlds\\.some|pages\\.every|coreOnDisk|coreBytes|core build retired|if \\(bytes\\) return send|swapChangedRealms|coreVersion|notifyCore",
+    "engine/world.ts": "lines:fireSeen|was[?][.]fire|preloadGround|dropped\\(next\\)|roadMarks: GROUND.marks|const held = swapping.held|for \\(const m of held\\)|typeof swap|witnesses\\(|WebAssembly.instantiate\\(bytes|startupBytes",
     "engine/page/wasm.ts": "lines:DISPLAY_CUT|bodies_display_status|bodies_display_progress|world_display_hit_limit|bodies_replay_display|supportsDisplayCuts|world_edit_walk_in|writeCoreEdits|writeWorldEdit|MAX_MARK_BYTES|bay_marks|installMarks|coverage|if \\(!ptr\\)",
     "engine/page/bay/packs.ts": "lines:MAX_MARK_BYTES",
     "engine/page/bay/prepare.ts": "lines:installMarks|marks this core does not read|opened[.]push[(]core[)]|prepareRegistered|dropped[(]core[)]|applySurvey[(]core",
@@ -948,7 +948,7 @@
     "engine/page/player-recovery.ts": "file",
     "kits/combat/player-health.ts": "file",
     "engine/rules/blows.ts": "lines:pageHit",
-    "engine/world.mjs": "lines:blastReach|kind: 'explosion'|blow\\.cannon",
+    "engine/world.ts": "lines:blastReach|kind: 'explosion'|blow\\.cannon",
     "engine/page/mover.ts": "lines:landingPins|^async function prepareLanding|await ground\\(core, lowX|'finishLanding' in",
     "games/voxels-world/src/police.ts": "lines:outcomeOrigin|^private enterBusted",
     "engine/page/people.ts": "lines:^fn weapon(Glb)?Light|^@(vertex|fragment) fn weapon|^var col = shade(Pbr)?\\(albedo, n,|^col \\+= evalLocalLights\\(at, n,|lamplight\\(at, n,|^export function packWeaponFrame|weaponPipeline\\(|syncWeaponMuzzle\\(|^pass\\.draw(Indexed)?\\(",
@@ -1081,14 +1081,14 @@
     "engine/page/world.ts": "lines:sameCore|this[.]coreModule|other[.]coreModule|invalidateCoreSectors|level[.]previousCore|old[.]includes|state >= READY|^if .level[.]state.*READY|^trade[(]|world[.]moved|rejectedCore|bootCore|workerBuild|sectorBuild|peer[.]lose|coreFails|dropPendingTakes|this[.]hire|this[.]rehires|firstCoreAsk|staleCore|msg[.]failed|holdColumn|lose[(][)]",
     "engine/rules/run.ts": "lines:^export const (RULES_MOST|SOURCE_MOST)|^const (START_MOST|STRIKES|WAITING_MOST)",
     "engine/rules/box.ts": "lines:^const (PAGES|STACK|ASKS)|^export const ANSWER_MOST",
-    "engine/world.mjs": "lines:fireSeen|was[?][.]fire|^const ACTORS_MOST|^const plug = plugger\\(|^function obey\\(|try \\{ fn\\(rule, w, now, wrong\\) \\}|typeof swap|witnesses\\(|WebAssembly.instantiate\\(bytes|startupBytes",
-    "engine/plugins.mjs": "lines:^const (NAME|PLUGINS_MOST)|^export function (found|plugger)|^//   plugins/<name>/|^//   (does|dropped|state|close|recored) |swapChangedRealms|r[.]world|world[.]swap|world[.]notifyCore|worlds[.]push|return worlds",
+    "engine/world.ts": "lines:fireSeen|was[?][.]fire|^const ACTORS_MOST|^const plug = plugger\\(|^function obey\\(|try \\{ fn\\(rule, w, now, wrong\\) \\}|typeof swap|witnesses\\(|WebAssembly.instantiate\\(bytes|startupBytes",
+    "engine/plugins.ts": "lines:^const (NAME|PLUGINS_MOST)|^export function (found|plugger)|^//   plugins/<name>/|^//   (does|dropped|state|close|recored) |swapChangedRealms|r[.]world|world[.]swap|world[.]notifyCore|worlds[.]push|return worlds",
     "engine/page/plugins.ts": "file",
     "engine/page/frames.ts": "lines:^export const LOG",
     "engine/plugins/gone/world.ts": "file",
-    "engine/plug.mjs": "lines:^const port =|/plugins/look",
+    "engine/plug.ts": "lines:^const port =|/plugins/look",
     "engine/test/whole.mjs": "lines:^const (DOES|HEARS) =",
-    "engine/serve.mjs": "lines:^const (REALMS_MOST|IDLE|realmsDir) =|if \\(foreign\\(req\\)\\) return send|coreLookNow|world\\.swap|coreReports|notifyCore|coreStatus|pageUpdates|reportCore|reply\\.(state|receipt)|report\\.state|core notification|changed: (true|false), worlds|coreOnDisk|build\\.bytes|swap: bytes|announcedBuild|createHash.*update\\(bytes\\)|coreBytes|const version = url|test\\(version\\)|core build retired|if \\(bytes\\) return send|const receipt =|core, receipt|worlds\\.some|went\\.error|pages\\.every|for \\(const reader of readers\\)|activeBuild|announceCore|coreVersion|coreLooking|const waking|pageWith|url\\.searchParams\\.get\\('realm'\\)|swapChangedRealms|coreVersion|notifyCore|reportCore|sequence|reply[.]|counts[.]workers|valid = value|workers: \\{ sectors|report\\[name\\]|report[.]sectors|report[.]shadow|workerUpdate",
+    "engine/serve.ts": "lines:^const (REALMS_MOST|IDLE|realmsDir) =|if \\(foreign\\(req\\)\\) return send|coreLookNow|world\\.swap|coreReports|notifyCore|coreStatus|pageUpdates|reportCore|reply\\.(state|receipt)|report\\.state|core notification|changed: (true|false), worlds|coreOnDisk|build\\.bytes|swap: bytes|announcedBuild|createHash.*update\\(bytes\\)|coreBytes|const version = url|test\\(version\\)|core build retired|if \\(bytes\\) return send|const receipt =|core, receipt|worlds\\.some|went\\.error|pages\\.every|for \\(const reader of readers\\)|activeBuild|announceCore|coreVersion|coreLooking|const waking|pageWith|url\\.searchParams\\.get\\('realm'\\)|swapChangedRealms|coreVersion|notifyCore|reportCore|sequence|reply[.]|counts[.]workers|valid = value|workers: \\{ sectors|report\\[name\\]|report[.]sectors|report[.]shadow|workerUpdate",
     "engine/make/rules.ts": "lines:^export const CANNOT|^const TRIES",
     "engine/page/local.ts": "types:Rules",
     "engine/page/link.ts": "lines:pendingCore|type Plugged|via && kind === PLUGGED|streamSignal|stop\\.(abort|signal)|l\\.core =|to\\.core|stop[.]signal|nextIs|expectedBase|self[.]go|destination|closed|next[.]whole",
@@ -1125,15 +1125,15 @@
     "engine/page/bay/compile.ts": "lines:instantiateStreaming|stockURL|recoveryModule|modPromise",
     "engine/page/bay/workers.ts": "lines:recoveryModule|rejected|activeURL|modPromise|workerBuild|wasm, build",
     "engine/page/frames.ts": "lines:^export const LOG",
-    "engine/serve.mjs": "lines:^// With --world it also keeps one shared world \\(world.mjs\\)|^const regenTtl|^const ANCHORS|'/world/anchors'|^const anchor = |activeBuild|announcedBuild|announceCore|coreVersion|coreLooking|const waking|pageWith|url\\.searchParams\\.get\\('realm'\\)|worlds\\.some|pages\\.every|coreOnDisk|coreBytes|core build retired|if \\(bytes\\) return send|workers: |workerUpdate|counts[.]workers|report[.]sectors|report[.]shadow",
+    "engine/serve.ts": "lines:^// With --world it also keeps one shared world \\(world.mjs\\)|^const regenTtl|^const ANCHORS|'/world/anchors'|^const anchor = |activeBuild|announcedBuild|announceCore|coreVersion|coreLooking|const waking|pageWith|url\\.searchParams\\.get\\('realm'\\)|worlds\\.some|pages\\.every|coreOnDisk|coreBytes|core build retired|if \\(bytes\\) return send|workers: |workerUpdate|counts[.]workers|report[.]sectors|report[.]shadow",
     "engine/package.json": [
       "scripts.core",
       "scripts.check"
     ],
     "engine/page/march/config.ts": "lines:^export const (PANES|THROUGH) =|^fn litWindow",
     "engine/anchor-zones.ts": "lines:^export const (POLICY|ZONES_MOST)",
-    "engine/world.mjs": "lines:startupBytes",
-    "engine/http-util.mjs": "lines:^export (const MIME_TYPES|function safeEqual|function createTsStripCache)",
+    "engine/world.ts": "lines:startupBytes",
+    "engine/http-util.ts": "lines:^export (const MIME_TYPES|function safeEqual|function createTsStripCache)",
     "engine/serve/world-host.ts": "lines:^export function createWorldHost",
     "engine/page/glow/tonemap.ts": "lines:^override (RCAS|RAIN):"
   },
@@ -1154,7 +1154,7 @@
     "engine/page/player-recovery.ts": "file",
     "kits/combat/player-health.ts": "file",
     "engine/rules/blows.ts": "lines:pageHit",
-    "engine/world.mjs": "lines:blastReach|kind: 'explosion'|blow\\.cannon",
+    "engine/world.ts": "lines:blastReach|kind: 'explosion'|blow\\.cannon",
     "engine/page/keys.ts": "lines:^Key[A-Z]: '|^export const (OWN|YIELDED|FREE)",
     "engine/page/drive-touch.ts": "lines:^export const (DEFAULTS|TILT_LOCK|WHEEL_LOCK)|^export type (Steer|Gas)|^const KEY =",
     "games/voxels-world/places/sf/intro/act-zero.ts": "lines:^export const (OPENING_M|OPENING_SPEED|BARRIER_M|CLEAR_S|TORO)|^export type Scene",
@@ -1264,10 +1264,10 @@
   "guide/hosting.md": {
     "engine/server.mjs": "lines:^const \\{ values: a \\}|^world: string|^master: string|^'ice-ports'|^'things-minute'|^a\\['release-cache'\\]|^a\\.reports|console\\.log\\(`(a dedicated|lobby)",
     "scripts/packages.ts": "lines:^const NODE =|^'(darwin-arm64|linux-x64)':|^const NATIVE =|^'page/core.wasm'|^'#!/bin/sh'|^const page =",
-    "engine/ground.mjs": "lines:^export async function ground|^const FETCH_MOST|--arrive is",
+    "engine/ground.ts": "lines:^export async function ground|^const FETCH_MOST|--arrive is",
     "services/master/src/config.rs": "lines:^#\\[arg|^pub \\w+:",
-    "engine/door.mjs": "lines:^const fresh =|kept\\.most = Math|^log\\(`\\$\\{name\\}",
-    "engine/serve.mjs": "lines:^const (LOG_MOST|GROUND_WAIT) |^const realmsDir|^const fineDir|^const peopleFile",
+    "engine/door.ts": "lines:^const fresh =|kept\\.most = Math|^log\\(`\\$\\{name\\}",
+    "engine/serve.ts": "lines:^const (LOG_MOST|GROUND_WAIT) |^const realmsDir|^const fineDir|^const peopleFile",
     "services/master/src/main.rs": "lines:village-master \\{\\} on"
   },
   "guide/index.md": {
@@ -1338,7 +1338,7 @@
     "kits/open-world/street/ped-poses.ts": "lines:^export function carYieldFlinch|cy\\.sideGap|cy\\.speed|yieldFlinch",
     "engine/rules/bodies.ts": "lines:^export const CAN",
     "engine/rules/kept.ts": "lines:^(kart|car|broom|craft)\\(",
-    "engine/helper.mjs": "lines:^//\\s+--(voice|no-voice) ",
+    "engine/helper.ts": "lines:^//\\s+--(voice|no-voice) ",
     "engine/page/living/types.ts": "types:Controls"
   },
   "guide/macro-routing.md": {
@@ -1366,8 +1366,8 @@
     "engine/make/model.ts": "lines:^const ENV|^const args =|CLAUDE_CODE_DISABLE|init.tools\\?\\.length|mkdtemp\\(",
     "engine/page/models.ts": "lines:^export const AT|^(anthropic|openai|gemini|openrouter): 'https|^const (SMALL|PREVIEW|SPECIALIZED|FALLS_BACK) =|^export function preferred|^const tier = /opus/i",
     "engine/make/maker.ts": "lines:^export async function (make|undo)\\(|^export const useProgram|^//   (world|journal|model|core|program) |read\\(got.text, \\{ lenient: true|^const (FINE_REACH_MOST|FINE_NEAR_MOST|TRIES) =",
-    "engine/make.mjs": "lines:maker.useProgram",
-    "engine/helper.mjs": "lines:^//   POST /ask|if \\(!names.includes\\(req.headers.host\\)\\)|if \\(origin !== undefined && !allowed.has\\(origin\\)\\)|if \\(!same\\(req.headers\\['x-village-secret'\\]|^const mayDraw|if \\(draw && ask\\.typed|^//\\s+--(first|no-draw|reply) ",
+    "engine/make.ts": "lines:maker.useProgram",
+    "engine/helper.ts": "lines:^//   POST /ask|if \\(!names.includes\\(req.headers.host\\)\\)|if \\(origin !== undefined && !allowed.has\\(origin\\)\\)|if \\(!same\\(req.headers\\['x-village-secret'\\]|^const mayDraw|if \\(draw && ask\\.typed|^//\\s+--(first|no-draw|reply) ",
     "engine/page/maker.ts": "lines:^// What is answered here|^//   (at, look, tops|stands|send|things) |if \\(!ask.typed\\) return refused",
     "engine/make/served.ts": "lines:/world/ask`, \\{ method: 'POST'",
     "engine/make/place.ts": "lines:^export async function stands",
@@ -1376,7 +1376,7 @@
       "rules.models",
       "rules.making"
     ],
-    "engine/door.mjs": "lines:^thingsMinute:",
+    "engine/door.ts": "lines:^thingsMinute:",
     "engine/make/drawn.ts": "lines:^export const ENDPOINT|^const (cmFor|UNLIKE)|'X-Fal-Store-IO'|^if \\(process\\.env\\.FAL_KEY\\)",
     "engine/make/library.ts": "lines:^export const (LIBRARY|SHIPPED)",
     "engine/make/fine.ts": "lines:^export const grained",
@@ -1394,8 +1394,8 @@
     "services/master/src/phrase.rs": "lines:^pub fn"
   },
   "guide/multiplayer.md": {
-    "engine/world.mjs": "lines:emotes[.]has",
-    "engine/door.mjs": "lines:^const (JOIN_WAIT|FRESH|HELLO_GRACE|MASTER_RATE|BODY_MOST|CTL_MOST|HIGH) |^const LIMITS|^thingsMinute|^waitingPerAddress|^\\{ m: '|^case '|^const youOf|^return `\\$\\{s\\[0\\]",
+    "engine/world.ts": "lines:emotes[.]has",
+    "engine/door.ts": "lines:^const (JOIN_WAIT|FRESH|HELLO_GRACE|MASTER_RATE|BODY_MOST|CTL_MOST|HIGH) |^const LIMITS|^thingsMinute|^waitingPerAddress|^\\{ m: '|^case '|^const youOf|^return `\\$\\{s\\[0\\]",
     "engine/page/wire.ts": "lines:^export const|setTimeout\\(end",
     "engine/page/door.ts": "lines:namedCurve|indexedDB\\.open|createDataChannel\\('|^const (OPEN_WAIT|SILENT)",
     "engine/page/local.ts": "lines:^lobbies\\?:",
@@ -1443,7 +1443,7 @@
   },
   "guide/quickstart.md": {
     "world": "file",
-    "scripts/world.mjs": "lines:^step|const site =|console.log\\(`Open",
+    "scripts/world.ts": "lines:^step|const site =|console.log\\(`Open",
     "services/deploy/data.ts": "lines:^throw new Error\\('VOXELWRIGHT_DATA_URL requires",
     ".devcontainer/devcontainer.json": [
       "forwardPorts"
@@ -1494,7 +1494,7 @@
     "engine/sf/marks.ts": "lines:w.set\\(\\[0x4b52414d",
     "engine/page/nav-data.ts": "lines:^export const MAP_MAGIC|ver !== 1 && ver !== 2",
     "engine/bay/earth.py": "lines:^LEVELS =",
-    "scripts/world.mjs": "lines:^const home =|^step\\(",
+    "scripts/world.ts": "lines:^const home =|^step\\(",
     "engine/sf/valet-podium.ts": "lines:^export (const PORTRAIT|function valetTint)|^const (valetDir|rolesDir|view) =|palette\\(\\), i = carColors|return \\[rgb\\[i \\* 4\\]|--paint', valetTint|resolvePortraitTarget|findMissingValetPortraits|daemonRunning|withPodiumLock",
     "engine/sf/valet-fleet.ts": "lines:findMissingValetPortraits|--portraits|--strict|hasHuskPack|hasSculptedPack|--sculpted-dir",
     "engine/sf/ship-cars.ts": "lines:planShipValet|valet-fleet\\.ts|valet-podium\\.ts|valet-portraits\\.ts|--sculpted-dir",

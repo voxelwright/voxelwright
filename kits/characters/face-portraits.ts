@@ -5,7 +5,7 @@
 //
 //   node kits/characters/face-portraits.ts [slug ...] [--out <dir>] [--sheet <file.png>]     # needs a GPU and `magick`
 //
-// On a machine that shares its GPU: node engine/heavy.mjs submit gpu --label faces -- node kits/characters/face-portraits.ts
+// On a machine that shares its GPU: node engine/heavy.ts submit gpu --label faces -- node kits/characters/face-portraits.ts
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'

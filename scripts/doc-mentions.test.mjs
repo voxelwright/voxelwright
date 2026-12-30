@@ -14,12 +14,12 @@ test('renaming only leaves a diagnostic at the documented command, even with a s
     ...workingTree,
     read(path) {
       const source = workingTree.read(path)
-      return path === 'scripts/check.mjs' ? source.replace('    only:', '    // --only\n    selected:') : source
+      return path === 'scripts/check.ts' ? source.replace('    only:', '    // --only\n    selected:') : source
     },
   }
   const ignores = JSON.parse(workingTree.read('guide/mention-ignores.json'))
   assert.deepEqual(mentions(page, content, fs, ignores[page]), [
-    `${page}:${line}: unknown --only in scripts/check.mjs`,
+    `${page}:${line}: unknown --only in scripts/check.ts`,
   ])
 })
 

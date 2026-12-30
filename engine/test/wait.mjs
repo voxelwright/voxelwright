@@ -5,7 +5,7 @@
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { helper } from '../helper.mjs'
+import { helper } from '../helper.ts'
 import { arg, chrome, has, serve } from './kit.mjs'
 
 const out = arg('out', 'wait'), seconds = Number(arg('seconds', '14')), refuse = has('refuse'), held = has('held')

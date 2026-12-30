@@ -1,4 +1,4 @@
-// The heavy queue (engine/heavy.mjs, #584), with no GPU and none of this machine's real queue, lock or turns: each
+// The heavy queue (engine/heavy.ts, #584), with no GPU and none of this machine's real queue, lock or turns: each
 // case runs with a home of its own (HOME is a fresh folder), so its tickets, heavy.lock and GPU turns are its own.
 //
 //   node test/heavy-queue.mjs
@@ -8,10 +8,10 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { mayStart, treeRamMb } from '../heavy.mjs'
+import { mayStart, treeRamMb } from '../heavy.ts'
 
 const ENGINE = join(dirname(fileURLToPath(import.meta.url)), '..')
-const HEAVY = join(ENGINE, 'heavy.mjs')
+const HEAVY = join(ENGINE, 'heavy.ts')
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -255,11 +255,11 @@ try {
     const wts = ['one', 'two'].map((n) => {
       const wt = join(home, `wt-${n}`)
       mkdirSync(join(wt, 'engine', 'sf'), { recursive: true })
-      cpSync(HEAVY, join(wt, 'engine', 'heavy.mjs'))
+      cpSync(HEAVY, join(wt, 'engine', 'heavy.ts'))
       writeFileSync(join(wt, 'engine', 'sf', 'workbench.ts'), `import { appendFileSync } from 'node:fs'\nappendFileSync(${JSON.stringify(join(home, 'ran.txt'))}, '${n} ' + process.argv.slice(2).join(' ') + '\\n')\n`)
       return wt
     })
-    for (const wt of wts) submit(env, ['bake', 'car.glb', '--id', 'x'], join(wt, 'engine', 'heavy.mjs'))
+    for (const wt of wts) submit(env, ['bake', 'car.glb', '--id', 'x'], join(wt, 'engine', 'heavy.ts'))
     await logged(home, 2)
     const ran = readFileSync(join(home, 'ran.txt'), 'utf8').trim().split('\n').sort()
     check(ran[0] === 'one bake car.glb --id x --offline' && ran[1] === 'two bake car.glb --id x --offline', `each bake ran its own worktree's workbench.ts (${ran.join('; ')})`)

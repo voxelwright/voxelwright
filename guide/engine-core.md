@@ -214,7 +214,7 @@ Use the generated release with hash `081c45d36d9ba1825f3441c328c628b2dcd9bda529e
 
 ```sh
 run_demolition() {
-  node engine/heavy.mjs gpu --alone -- "$@"
+  node engine/heavy.ts gpu --alone -- "$@"
 }
 run_demolition node engine/test/demolition-core.mjs --scene tower --runs 3
 run_demolition node engine/test/play-gate.mjs --built --demolition tower --profile desktop --prefs ultra --hour 13 --seconds 25 --json /tmp/tower.json

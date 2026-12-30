@@ -10,7 +10,7 @@ import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { helper } from '../helper.mjs'
+import { helper } from '../helper.ts'
 import { arg, chrome, serve } from './kit.mjs'
 
 const dir = mkdtempSync(join(tmpdir(), 'engine-workshop-')), journal = join(dir, 'cannot.jsonl')

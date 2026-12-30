@@ -3,7 +3,7 @@
 //
 //   node player/build.ts [--out dist]
 //
-// The page server strips the types from each .ts as it is asked for (serve.mjs). A host of plain files cannot, and
+// The page server strips the types from each .ts as it is asked for (serve.ts). A host of plain files cannot, and
 // would send .ts as a video: so the same stripper (Node's own) is run here once, over every module the player
 // reaches, and each address that ends in .ts is written with .js. Nothing is bundled or made smaller: what runs is
 // what is in page/, file for file. The folder keeps the engine's own layout (player/, page/, probe/), so that the

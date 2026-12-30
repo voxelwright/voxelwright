@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { budgetOf, INFLIGHT_MOST, shotCost } from '../../../engine/door.mjs'
+import { budgetOf, INFLIGHT_MOST, shotCost } from '../../../engine/door.ts'
 import { actTold, DOWN, OUT } from '../../../engine/page/act.ts'
 import { actOf } from '../../../engine/page/figure-told.ts'
 import { HIT_FOLD, HIT_UNANSWERED, shotQueue } from '../../../engine/page/fired.ts'
@@ -351,7 +351,7 @@ says.push(`600 ms ${(100 * slow.landed / slow.fired).toFixed(1)}%`)
 assert.equal(actOf({ out: true, down: true }, null).f, DOWN | OUT, 'a page from before this sees one who is down')
 assert.deepEqual(actTold({ f: DOWN | OUT }), { f: DOWN | OUT })
 {
-  // The world's own judge, places and hits, as world.mjs has them together: Ada at 0 and Bram at 200, who say where they are ten times a second.
+  // The world's own judge, places and hits, as world.ts has them together: Ada at 0 and Bram at 200, who say where they are ten times a second.
   let t = NOW
   const folk = new Map(), alive = new Map(), places = honestPlaces()
   const harm = harms({ core: () => ({}), folk, alive, driver: () => null, ghostOf: () => 0, tell: () => {}, home: (by) => places.excused(by, t) })

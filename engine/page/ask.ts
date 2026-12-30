@@ -2,7 +2,7 @@
 // ask bar, the wand and anything else that wants a thing made call `ask` here; none of them talks to the helper
 // itself.
 //
-// The helper (engine/helper.mjs) runs on the asker's own machine and starts their own model. The page is told
+// The helper (engine/helper.ts) runs on the asker's own machine and starts their own model. The page is told
 // where it is and its secret once, in the part of the address after # (`#helper=http://127.0.0.1:5762&secret=…`),
 // which is taken out of the address at once and kept by this page (localStorage). The world's server never sees it.
 import { RULES } from './local.ts'
@@ -89,7 +89,7 @@ export interface Asker {
   stop?(): boolean
   /** What is kept that the words typed so far mean, and where it would stand now; null for nothing, or no helper. */
   guess(words: string): Promise<Guess | null>
-  /** Whether words that point at a thing ("make it drivable") would bring what the eye or the wand aims at to life: the asker's own made thing, not alive (the helper says: make.mjs `aimed`). False with no helper. */
+  /** Whether words that point at a thing ("make it drivable") would bring what the eye or the wand aims at to life: the asker's own made thing, not alive (the helper says: make.ts `aimed`). False with no helper. */
   drivable(): Promise<boolean>
   /** The outside faces of a kept thing facing a way (page/fine.ts `faces`), made by the helper ahead of time. */
   faces(id: string, facing: string): Promise<Uint32Array<ArrayBuffer> | null>
@@ -283,7 +283,7 @@ export function asker(eye: () => { eye: [number, number, number]; toward: [numbe
                 : stage.stage === 'sending' ? `Placing ${stage.name}…`
                   : null
   const send = async (path: string, body: string, each: (stage: Stage) => void, end: (done: Done) => Done, from: { eye: [number, number, number]; toward: [number, number, number] }, externalSignal?: AbortSignal): Promise<Done> => {
-    if (!helper) return end(failed('no helper is known to this page: run node helper.mjs on your machine and open the address it prints'))
+    if (!helper) return end(failed('no helper is known to this page: run node helper.ts on your machine and open the address it prints'))
     if (externalSignal?.aborted) return end(failed('stopped'))
     const stop = new AbortController()
     active.add(stop)
@@ -305,7 +305,7 @@ export function asker(eye: () => { eye: [number, number, number]; toward: [numbe
       if (timedOut) { if (!active.size) ui?.hide(); return end(failed('the helper took too long to answer: check if it is stuck and try again')) }
       if (stop.signal.aborted) { if (!active.size) ui?.show('Stopped.', undefined, true, 'bad', 5000); return end(failed('stopped')) }
       if (!active.size) ui?.hide()
-      return end(failed('the helper is not answering: is node helper.mjs running on your machine?'))
+      return end(failed('the helper is not answering: is node helper.ts running on your machine?'))
     }
     clearTimeout(headerTimer)
     if (!res.ok || !res.body) {

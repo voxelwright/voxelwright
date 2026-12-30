@@ -1,7 +1,7 @@
 # TypeScript craft for the page and the servers
 
 Read with [../SKILL.md](../SKILL.md) rules 12 to 15. Quotes are from pages listed in [../sources.md](../sources.md).
-How `serve.mjs` strips types for the browser is in `raw-webgpu`; allocation-free hot paths are `performance`.
+How `serve.ts` strips types for the browser is in `raw-webgpu`; allocation-free hot paths are `performance`.
 
 ## What the compiler checks, and what it does not
 
@@ -109,7 +109,7 @@ How `serve.mjs` strips types for the browser is in `raw-webgpu`; allocation-free
 
 - One module owns each message type and each view of the wasm exports, and both sides import it
   ([edges.md](edges.md)). With `verbatimModuleSyntax`, a type-only import must say `import type`.
-- Logic shared by the page and `world.mjs` lives in `.ts` that both import (Node runs `.ts` by stripping), not
+- Logic shared by the page and `world.ts` lives in `.ts` that both import (Node runs `.ts` by stripping), not
   in `.mjs` copies that `tsc` never reads.
 
 ## Tests

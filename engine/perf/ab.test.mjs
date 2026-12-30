@@ -228,7 +228,7 @@ test('--dry-run prints the exact queue and gate commands as clean JSON', () => {
   assert.deepEqual(dry.attempts.slice(0, 3).map((a) => a.runs.map((x) => x.side).join()), ['base,cand', 'cand,base', 'base,cand'])
   const file = join(tmp, 'dry', '01-base.json')
   assert.deepEqual(dry.attempts[0].runs[0].command, [
-    process.execPath, 'engine/heavy.mjs', 'gpu', '--alone', '--label', 'ab-clay-fire', '--',
+    process.execPath, 'engine/heavy.ts', 'gpu', '--alone', '--label', 'ab-clay-fire', '--',
     process.execPath, 'engine/test/play-gate.mjs', '--profile', 'desktop', '--prefs', 'ultra', '--route', 'clay', '--hour', '13', '--seconds', '45', '--seed', '1', '--demolition', 'drive',
     '--built', '--dist', '/tmp/a', '--json', file,
   ])
@@ -236,7 +236,7 @@ test('--dry-run prints the exact queue and gate commands as clean JSON', () => {
   assert.equal(rShops.status, 0, rShops.stderr)
   const dryShops = JSON.parse(rShops.stdout)
   assert.deepEqual(dryShops.attempts[0].runs[0].command, [
-    process.execPath, 'engine/heavy.mjs', 'gpu', '--alone', '--label', 'ab-phone-shops', '--',
+    process.execPath, 'engine/heavy.ts', 'gpu', '--alone', '--label', 'ab-phone-shops', '--',
     process.execPath, 'engine/test/demolition-memory.mjs', '--scene', 'shops', '--dist', '/tmp/a', '--json', join(tmp, 'dry-shops', '01-base.json'),
   ])
 })

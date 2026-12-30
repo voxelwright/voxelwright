@@ -2617,7 +2617,7 @@ await check('D16: paged dev reload keeps the live worker and asks for a page rel
 })
 
 await check('D16: retries and rollback leave realms already on the target core running', async () => {
-  const { swapChangedRealms } = await import('../../../engine/plugins.mjs')
+  const { swapChangedRealms } = await import('../../../engine/plugins.ts')
   const calls = []
   const realms = ['west', 'east'].map(id => ({ id, world: {
     coreVersion: 'A',
@@ -3020,7 +3020,7 @@ await check('#332: a car the core tells as carved lets its look go for good, eve
     alive.frame(1 / 60)
     assert.deepEqual(pieces.get(7).lamps, [0, 0, 0, cut.motor.front + 1], 'the cut car\'s piece made again has its lamps off')
 
-    // A page that joins later hears the world's births before it is told which body is which thing (serve.mjs).
+    // A page that joins later hears the world's births before it is told which body is which thing (serve.ts).
     let lookFetches = 0
     const controls = { scheme: 'drive', motor: { front: 0, grip: 1.3, power: 60, top: 200, steer: 0.55, hover: 0, lift: 0, upright: 0, turns: 0, jump: 0, tough: 120, feet: [] }, seats: [[19.5, -2.2, 5.5]], size: [42, 10, 18], eye: [19, 10, 5.5], bare: { seats: [[19.5, -5.2, 5.5]], eye: [19, 7, 5.5] }, fine: [{ size: [2, 2, 2], per: 4, low: [0, 0, 0], kept: 'a'.repeat(64) }] }
     let onliving = null

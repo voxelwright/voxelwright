@@ -193,8 +193,8 @@ test('the entry asks for the join first at a friend\'s link, and never where the
   assert.deepEqual(await asked('/sf/', on), ['main'])
 })
 
-// 2. engine/serve.mjs: serve /kit/*.css and /kit/*.woff2 with 200 and remove hardcoded personal VPS hostname from CSP
-test('serve.mjs serves kit CSS/fonts and omits hardcoded personal VPS hostname from CSP', async () => {
+// 2. engine/serve.ts: serve /kit/*.css and /kit/*.woff2 with 200 and remove hardcoded personal VPS hostname from CSP
+test('serve.ts serves kit CSS/fonts and omits hardcoded personal VPS hostname from CSP', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'vw-serve-mime-'))
   const server = await serve('/dev/null', ['--world', join(dir, 'world.log')])
   try {
@@ -247,12 +247,12 @@ test('studio bridge rejects multi-byte X-Studio-Secret of equal UTF-16 length wi
   }
 })
 
-// 6. engine/world.mjs: look(from, [0,0,0]) guard, ground-fetch .catch(), and no double { id, done: true }
-test('world.mjs guards zero-length look(), catches ground-fetch rejections, and avoids double { id, done: true }', async () => {
+// 6. engine/world.ts: look(from, [0,0,0]) guard, ground-fetch .catch(), and no double { id, done: true }
+test('world.ts guards zero-length look(), catches ground-fetch rejections, and avoids double { id, done: true }', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'vw-world-fixes-'))
   try {
     // 6a. look(from, [0, 0, 0]) via Worker directly
-    const worker = new Worker(join(engineRoot, 'world.mjs'), {
+    const worker = new Worker(join(engineRoot, 'world.ts'), {
       workerData: { core: join(engineRoot, 'page', 'core.wasm') },
     })
     try {
@@ -271,14 +271,14 @@ test('world.mjs guards zero-length look(), catches ground-fetch rejections, and 
 
     // 6b & 6c. Released-world (GROUND) worker: no double { id, done: true } on blast/edit/gone asks,
     // and ground-fetch interval has .catch()
-    const worldSrc = readFileSync(join(engineRoot, 'world.mjs'), 'utf8')
+    const worldSrc = readFileSync(join(engineRoot, 'world.ts'), 'utf8')
     const worldLines = worldSrc.split('\n')
     const idx = worldLines.findIndex((l) => l.includes('owners(now).map((b) => groundOf('))
-    assert.ok(idx >= 0, 'could not locate ground refresh Promise.all in world.mjs')
+    assert.ok(idx >= 0, 'could not locate ground refresh Promise.all in world.ts')
     const stmt = worldLines.slice(idx, idx + 4).join('\n')
     assert.ok(
       /\.catch\s*\(/.test(stmt) || /\.then\s*\(\s*fresh\s*,/.test(stmt),
-      `ground refresh Promise.all in world.mjs lacks rejection handler:\n${stmt}`,
+      `ground refresh Promise.all in world.ts lacks rejection handler:\n${stmt}`,
     )
 
     // Test double-post in a real GROUND worker using a minimal synthetic release pointer + manifest
@@ -301,7 +301,7 @@ test('world.mjs guards zero-length look(), catches ground-fetch rejections, and 
       manifest: `releases/${releaseHash}/manifest.json`,
     }))
     writeFileSync(join(relDir, 'current.json'), pointerBytes)
-    const groundWorker = new Worker(join(engineRoot, 'world.mjs'), {
+    const groundWorker = new Worker(join(engineRoot, 'world.ts'), {
       workerData: {
         core: join(engineRoot, 'page', 'core.wasm'),
         ground: {
@@ -430,8 +430,8 @@ test('assembleGameCss is much smaller than full voxelmorphism.css and keeps hard
   assert.deepEqual(missing, [], `kit/css files used by game UI missing from GAME_CSS_FILES: ${missing.join('; ')}`)
 })
 
-// 10. #1494: serve.mjs streams /bay/*.bay asynchronously with Content-Length and serves cached TS cleanly
-test('serve.mjs streams /bay/*.bay tiles asynchronously and caches stripped TS', async () => {
+// 10. #1494: serve.ts streams /bay/*.bay asynchronously with Content-Length and serves cached TS cleanly
+test('serve.ts streams /bay/*.bay tiles asynchronously and caches stripped TS', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'vw-serve-bay-'))
   const bayRoot = join(dir, 'bay')
   mkdirSync(join(bayRoot, 'packs', 'tiles', '0'), { recursive: true })

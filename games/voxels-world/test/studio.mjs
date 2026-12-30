@@ -418,7 +418,7 @@ mkdirSync(workDir, { recursive: true })
         mkdirSync(join(dir, 'engine', 'core', 'src'), { recursive: true })
         mkdirSync(join(dir, 'engine', 'page'), { recursive: true })
         mkdirSync(join(dir, 'engine', 'plugins', 'demo'), { recursive: true })
-        writeFileSync(join(dir, 'engine', 'serve.mjs'), `
+        writeFileSync(join(dir, 'engine', 'serve.ts'), `
 import { createServer } from 'node:http'
 const srv = createServer((_req, res) => { res.writeHead(200); res.end('ok') })
 srv.listen(0, '127.0.0.1', () => { console.log('http://127.0.0.1:' + srv.address().port) })
@@ -436,7 +436,7 @@ writeFileSync(join(import.meta.dirname, '..', 'page', 'core.wasm'), 'FRESH_CORE_
         writeFileSync(join(dir, 'engine', 'plugins', 'demo', 'page.ts'), 'export const v = 1\n')
         writeFileSync(join(dir, 'engine', 'page', 'core.wasm'), 'STALE_CORE')
         gitIn(dir, ['init', '-b', 'main'])
-        gitIn(dir, ['add', '.gitignore', 'engine/serve.mjs', 'engine/core/build.ts', 'engine/core/src/bodies.rs', 'engine/core/src/world.rs', 'engine/plugins/demo/page.ts'])
+        gitIn(dir, ['add', '.gitignore', 'engine/serve.ts', 'engine/core/build.ts', 'engine/core/src/bodies.rs', 'engine/core/src/world.rs', 'engine/plugins/demo/page.ts'])
         gitIn(dir, ['commit', '-m', 'init'])
         return dir
       }
@@ -590,18 +590,18 @@ writeFileSync(join(import.meta.dirname, '..', 'page', 'core.wasm'), 'FRESH_CORE_
     `node engine/studio/mcp.mjs stdio handshake, tools/list (${stdioTools?.length ?? 0}), and game_session_list work cleanly${stdioResult.stderr ? ` (stderr: ${stdioResult.stderr.slice(0, 120)})` : ''}`,
   )
 
-  // Verify `serve.mjs --studio` injects meta tag, boots loopback Studio Bridge, and protects /studio/bootstrap
+  // Verify `serve.ts --studio` injects meta tag, boots loopback Studio Bridge, and protects /studio/bootstrap
   const studioSrv = await serve('/dev/null', ['--studio', '--studio-port', '0'])
   try {
     const html = await fetch(`${studioSrv.url}/city`).then((r) => r.text())
-    check(html.includes('<meta name="vw-studio" content="1">'), 'serve.mjs --studio injects vw-studio bootstrap meta tag on /city')
+    check(html.includes('<meta name="vw-studio" content="1">'), 'serve.ts --studio injects vw-studio bootstrap meta tag on /city')
     // Wait briefly for in-process Studio Bridge startup
     let boot = { active: false }
     for (let i = 0; i < 20 && !boot.active; i++) {
       boot = await fetch(`${studioSrv.url}/studio/bootstrap`).then((r) => r.json())
       if (!boot.active) await sleep(100)
     }
-    check(boot.active === true && typeof boot.url === 'string' && typeof boot.secret === 'string', 'serve.mjs --studio exposes loopback /studio/bootstrap with live bridge URL & secret')
+    check(boot.active === true && typeof boot.url === 'string' && typeof boot.secret === 'string', 'serve.ts --studio exposes loopback /studio/bootstrap with live bridge URL & secret')
     const badBoot = await fetch(`${studioSrv.url}/studio/bootstrap`, { headers: { Origin: 'https://evil.example' } })
     check(badBoot.status === 403, `GET /studio/bootstrap rejects foreign Origin (${badBoot.status})`)
   } finally {
@@ -850,7 +850,7 @@ await new Promise((r) => mockT3.listen(0, '127.0.0.1', r))
 const mockT3Port = mockT3.address().port
 const mockT3Url = `http://127.0.0.1:${mockT3Port}`
 
-// Start real engine serve.mjs, Studio Bridge, and shared WebGPU Chrome
+// Start real engine serve.ts, Studio Bridge, and shared WebGPU Chrome
 const gameServer = await serve('/dev/null')
 const bridge = await createStudioBridge({
   port: 0,

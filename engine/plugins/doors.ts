@@ -1,5 +1,5 @@
-// What a plugin's world side (`world.ts`) is given and may answer with (#2877). plugins.mjs says what each is for.
-// Types only: world.mjs makes the doors, and nothing here is in the running world.
+// What a plugin's world side (`world.ts`) is given and may answer with (#2877). plugins.ts says what each is for.
+// Types only: world.ts makes the doors, and nothing here is in the running world.
 import type { built } from '../rules/built.ts'
 import type { CoreNow, Folk, Happen, Person, RuleRef, Stand, TellPerson, Vec3, Want, Wrong } from '../rules/records.ts'
 

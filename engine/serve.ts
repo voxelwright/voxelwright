@@ -1,8 +1,9 @@
+// @ts-nocheck
 // The engine's page server (#140, decomposed in #1500). It serves the page's TypeScript with the types taken out
-// (Node's own stripper via http-util.mjs's bounded cache, so there is no bundler and a visit always runs what is on
+// (Node's own stripper via http-util.ts's bounded cache, so there is no bundler and a visit always runs what is on
 // disk), and delegates Studio, Workbench, Bay/Release, and shared-world routes to engine/serve/*.ts.
 //
-//   node serve.mjs [--port 5740] [--reports ~/.village/engine/reports.jsonl] [--inbox ~/.village/engine/inbox] [--world file] [--realms dir] [--idle 300]
+//   node serve.ts [--port 5740] [--reports ~/.village/engine/reports.jsonl] [--inbox ~/.village/engine/inbox] [--world file] [--realms dir] [--idle 300]
 //                  [--release <folder or address of a current.json>] [--release-cache dir] [--arrive x,y,z,yaw]
 //                  [--mends minutes] [--anchor-regen-ttl seconds] [--anchor-regen-cells 256] [--anchor-compact-interval 60]
 //
@@ -12,22 +13,22 @@ import { MAX_MARK_BYTES } from './page/wasm.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { gzip } from 'node:zlib'
 import { promisify } from 'node:util'
-import { createServer } from 'node:http'
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { spawn } from 'node:child_process'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, statSync, writeFileSync, type PathLike } from 'node:fs'
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, extname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { found as pluginsFound, swapChangedRealms } from './plugins.mjs'
-import { foreign, named, tailnet } from './guard.mjs'
-import { text } from './text.mjs'
-import { arrival, ground as groundOf } from './ground.mjs'
-import { createInboxRoutes, DEFAULT_INBOX } from './inbox.mjs'
+import { found as pluginsFound, swapChangedRealms } from './plugins.ts'
+import { foreign, named, tailnet } from './guard.ts'
+import { text } from './text.ts'
+import { arrival, ground as groundOf } from './ground.ts'
+import { createInboxRoutes, DEFAULT_INBOX } from './inbox.ts'
 import { AnchorZoneManager, policyOf } from './anchor-zones.ts'
 import { overlayClip, overlayDir, withRecordedOverlay } from './sound/packs/overlay.ts'
 import { openTo } from './serve/open.ts'
-import { MIME_TYPES, readJson, readStrippedTs, streamFile as streamFileWithHeaders } from './http-util.mjs'
+import { MIME_TYPES, readJson, readStrippedTs, streamFile as streamFileWithHeaders } from './http-util.ts'
 import { createStudioHandler } from './serve/studio.ts'
 import { createWorkbenchHandler } from './serve/workbench.ts'
 import { createBayAssetsHandler } from './serve/bay-assets.ts'
@@ -35,13 +36,13 @@ import {
   ECHO, PLUGGED, TOPS_MOST, GUIDE, FACINGS, ID, RULE_ID,
   frame, recorded, changed,
 } from './serve/protocol.ts'
-import { createWorldHost } from './serve/world-host.ts'
+import { createWorldHost, type RealmOpened } from './serve/world-host.ts'
 import { apartFrom, bindRelease, releaseOf } from './serve/world-file.ts'
 import { loaderMarkup } from './sf/loading-page.ts'
 
 const root = dirname(fileURLToPath(import.meta.url))
 const recordedSound = process.argv.includes('--recorded-sound')
-const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
+const arg = (name: string, fallback: string | undefined) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
 const port = Number(arg('port', '5740'))
 const studioOn = process.argv.includes('--studio')
 const workbenchOn = process.argv.includes('--workbench')
@@ -56,11 +57,11 @@ const TYPES = MIME_TYPES
 const HEADERS = { 'Cache-Control': 'no-store', 'Pragma': 'no-cache', 'Expires': '0', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'credentialless' }
 const BODY_MOST = 2 << 20
 
-const send = (res, code, body, type = 'text/plain; charset=utf-8', extra = null) => { res.writeHead(code, extra ? { ...HEADERS, ...extra, 'Content-Type': type } : { ...HEADERS, 'Content-Type': type }); res.end(body) }
-const streamFile = (res, fullPath, contentType, opts = {}) => streamFileWithHeaders(res, fullPath, contentType, { ...opts, headers: HEADERS, send })
-const handleInbox = createInboxRoutes(inboxDir, { send: (res, code, body, type) => send(res, code, body, type), foreign })
+const send = (res: ServerResponse<IncomingMessage> & { req: import("node:http").IncomingMessage }, code: number, body: string | NonSharedBuffer, type = 'text/plain; charset=utf-8', extra = null) => { res.writeHead(code, extra ? { ...HEADERS, ...extra, 'Content-Type': type } : { ...HEADERS, 'Content-Type': type }); res.end(body) }
+const streamFile = (res: ServerResponse<IncomingMessage>, fullPath: string, contentType: string, opts = {}) => streamFileWithHeaders(res, fullPath, contentType, { ...opts, headers: HEADERS, send })
+const handleInbox = createInboxRoutes(inboxDir, { send: (res: ServerResponse<IncomingMessage> & { req: import("node:http").IncomingMessage }, code: number, body: string | NonSharedBuffer, type: string | undefined) => send(res, code, body, type), foreign })
 
-const isLoopbackReq = (req) => {
+const isLoopbackReq = (req: import('node:http').IncomingMessage) => {
   const reqHost = String(req.headers.host ?? '').replace(/:\d+$/, '').toLowerCase()
   const remote = req.socket?.remoteAddress
   const remoteOk = !remote || remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1'
@@ -68,7 +69,7 @@ const isLoopbackReq = (req) => {
 }
 
 /** Reads a bounded JSON object body from an HTTP request, returning null if already answered. */
-async function readJsonBody(req, res) {
+async function readJsonBody(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse<import('node:http').IncomingMessage> & { req: import('node:http').IncomingMessage; }) {
   try {
     return await readJson(req, { limit: BODY_MOST, requireObject: true })
   } catch (e) {
@@ -79,7 +80,7 @@ async function readJsonBody(req, res) {
 }
 
 /** Keeps one report. The page sends JSON; the line kept adds when it came. */
-async function report(req, res) {
+async function report(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse<import('node:http').IncomingMessage> & { req: import('node:http').IncomingMessage; }) {
   const body = await readJsonBody(req, res)
   if (!body) return
   await mkdir(dirname(reports), { recursive: true })
@@ -101,8 +102,8 @@ function coreOnDisk() {
   return { core: createHash('sha256').update(bytes).digest('hex'), bytes }
 }
 /** The core this server runs. On rebuilt buildings it is read as the release is, and is the one the release names or there is no server. */
-let activeBuild
-/** The release every world here stands on, read once (ground.mjs), or null: the generated town. */
+let activeBuild: { core: string; bytes: NonSharedBuffer }
+/** The release every world here stands on, read once (ground.ts), or null: the generated town. */
 const ground = arg('release', '') ? await groundOf(arg('release', ''), { cache: arg('release-cache', undefined), arrive: arrival(arg('arrive', '')), core: () => (activeBuild = coreOnDisk()).core }).catch((e) => { console.error(e.message); process.exit(1) }) : null
 if (ground && !ground.squares && !ground.remote) {
   const k = await import('./sf/kerbs.ts')
@@ -136,15 +137,15 @@ if (ground) console.log(`the ground is San Francisco, release ${ground.release.s
 
 const GROUND_WAIT = Number(arg('ground-wait', '3000')), TILES_MOST = Number(arg('tiles-most', '16')), MOST = Number(arg('most', '8'))
 const groundWord = () => ({ release: ground?.release ?? null, pointer: ground ? '/release/current.json' : null, arrive: ground ? { at: ground.arrive.at, yaw: ground.arrive.yaw, pitch: ground.arrive.pitch ?? 0 } : null })
-const pageWith = (body, core) => Buffer.from(body.toString('utf8').replace('</head>', `<script type="application/json" id="ground">${JSON.stringify({ ...groundWord(), core }).replace(/</g, '\\u003c')}</script>\n</head>`))
+const pageWith = (body: string | NonSharedBuffer, core) => Buffer.from(body.toString('utf8').replace('</head>', `<script type="application/json" id="ground">${JSON.stringify({ ...groundWord(), core }).replace(/</g, '\\u003c')}</script>\n</head>`))
 
-// ── Engine plugins (#264, plugins.mjs) ───────────────────────────────────
+// ── Engine plugins (#264, plugins.ts) ───────────────────────────────────
 const pluginsDir = arg('plugins', join(root, 'plugins'))
 let plugins = pluginsFound(pluginsDir)
 const plugged = new Map()
 const guide = () => grounded(GUIDE).replace('%PLUGINS%', plugins.filter((p) => p.guide && !p.error && (p.world ? plugged.has(p.name) && !plugged.get(p.name).error : true)).map((p) => `${p.guide}\n`).join(''))
 
-function grounded(words) {
+function grounded(words: string) {
   if (!ground) return words
   const [x, y, z] = ground.arrive.at.map(Math.round)
   return words.split('\n').map((line) => {
@@ -157,9 +158,9 @@ function grounded(words) {
 const pluggedList = () => frame(PLUGGED, 0, Buffer.from(JSON.stringify({ list: plugins.filter((p) => p.page && !p.error).map((p) => ({ name: p.name, v: p.page })) })))
 const pluginsNow = () => plugins.map((p) => ({ name: p.name, world: p.world, page: p.page, does: plugged.get(p.name)?.does ?? [], error: p.error || plugged.get(p.name)?.error || '' }))
 
-let earthMaker = null
+let earthMaker: import('node:child_process').ChildProcessByStdio<import('node:stream').Writable, import('node:stream').Readable, null> | null = null
 const earthAsks = new Map()
-function earth(ask) {
+function earth(ask: string) {
   if (!earthMaker) {
     earthMaker = spawn(join(homedir(), '.village', 'engine', 'bay', 'venv', 'bin', 'python'), [join(root, 'bay', 'earth.py'), 'serve'], { stdio: ['pipe', 'pipe', 'ignore'] })
     let rest = ''
@@ -228,15 +229,15 @@ const regenTtl = Number(arg('anchor-regen-ttl', ''))
 const ANCHORS = !process.argv.includes('--anchor-regen-ttl') ? null : policyOf({ enabled: true, regenTtlMs: regenTtl * 1000, maxCellsPerTick: Number(arg('anchor-regen-cells', '256')), compactIntervalMs: Number(arg('anchor-compact-interval', '60')) * 1000 })
 if (ANCHORS && !(regenTtl > 0)) { console.error('--anchor-regen-ttl is how many seconds what is done outside an anchor zone is left before it is healed: a number over 0'); process.exit(1) }
 if (ANCHORS && ground) { console.error('--anchor-regen-ttl does not work on a released ground (--release) yet'); process.exit(1) }
-// Mending (#2447, mends.mjs): how many minutes after it was made a hole in a shared world closes. On unless the server says 0, or heals by anchor zones.
+// Mending (#2447, mends.ts): how many minutes after it was made a hole in a shared world closes. On unless the server says 0, or heals by anchor zones.
 const MENDS_AFTER = 12
 const mendsAfter = Number(arg('mends', ANCHORS ? '0' : String(MENDS_AFTER)))
 if (!(mendsAfter >= 0)) { console.error('--mends is how many minutes after it was made a hole closes, once nobody is near it: 0 for never'); process.exit(1) }
 if (ANCHORS && mendsAfter) { console.error('--mends and --anchor-regen-ttl are two ways to heal a world: say one'); process.exit(1) }
-const anchorsFile = (wf) => `${wf}.anchors.json`
-const replace = (f, bytes) => { writeFileSync(`${f}.part`, bytes); renameSync(`${f}.part`, f) }
-function anchorsFor(wf) {
-  let kept = null
+const anchorsFile = (wf: string) => `${wf}.anchors.json`
+const replace = (f: string, bytes: string) => { writeFileSync(`${f}.part`, bytes); renameSync(`${f}.part`, f) }
+function anchorsFor(wf: string) {
+  let kept: AnchorZoneManager | null = null
   try {
     if (existsSync(anchorsFile(wf))) kept = AnchorZoneManager.deserialize(readFileSync(anchorsFile(wf), 'utf8'))
     if (!ANCHORS && kept?.ephemeralCells) replace(anchorsFile(wf), JSON.stringify({ ...JSON.parse(kept.serialize()), cells: [] }))
@@ -245,7 +246,7 @@ function anchorsFor(wf) {
 }
 
 // ── Static page & kit serving ────────────────────────────────────────────
-async function file(res, path, host = '', allowRecorded = false, realmId = null) {
+async function file(res: import('node:http').ServerResponse<import('node:http').IncomingMessage> & { req: import('node:http').IncomingMessage; }, path: string, host = '', allowRecorded = false, realmId = null) {
   const rel = normalize(path).replace(/^[/\\]+/, '')
   const { ok, enginePrefixed: isEnginePrefixed, repo: isRepoLayer } = openTo(rel)
   if (!ok) return send(res, 404, 'not here')
@@ -264,7 +265,7 @@ async function file(res, path, host = '', allowRecorded = false, realmId = null)
     }
     return send(res, 200, isRepoLayer ? pageImports(code) : code, TYPES['.ts'])
   }
-  let body
+  let body: NonSharedBuffer | string | Buffer<ArrayBuffer>
   // On rebuilt buildings every page has the core the server started with, whatever is on the disk since.
   if (ground?.buildings && fullPath === CORE) body = activeBuild.bytes
   else try { body = await readFile(fullPath) } catch { return send(res, 404, 'not here') }
@@ -317,7 +318,7 @@ const SKY = arg('sky', '') ? JSON.parse(arg('sky', '')) : null
 const REALMS_MOST = 64, AWAKE_MOST = 16
 const realms = new Map()
 /** The files this server opens, by realm: home's, then what its folder has. */
-const kept = new Map()
+const kept = new Map<string, string>()
 if (worldFile || realmsDir) {
   kept.set(HOME, worldFile || join(realmsDir, `${HOME}.log`))
   if (existsSync(realmsDir)) for (const name of readdirSync(realmsDir).sort()) {
@@ -329,13 +330,13 @@ if (worldFile || realmsDir) {
  * Throws where a world's file was made on other buildings than these, or with another core of this server's
  * (serve/world-file.ts): asked of all of them before any is read, and of each as it is made or woken.
  */
-const bind = (...files) => bindRelease(files, ground?.buildings ? { release: ground.buildings, core: activeBuild.core } : null)
+const bind = (...files: string[]) => bindRelease(files, ground?.buildings ? { release: ground.buildings, core: activeBuild.core } : null)
 try {
   // (The core is the very bytes the release was checked with and the worlds are run on below, not what is on the disk by
   // then. With no file kept there is nothing to bind, and its pages still have that one core: `file`, `coreLookNow`.)
   bind(...kept.values())
 } catch (e) { console.error(e.message); process.exit(1) }
-function recordOf(f) {
+function recordOf(f: string) {
   let rec = { name: '', about: '' }
   if (!existsSync(f)) return rec
   const all = readFileSync(f)
@@ -351,9 +352,9 @@ function recordOf(f) {
 const fineDir = worldFile ? join(dirname(worldFile), `${basename(worldFile).replace(/\.log$/, '')}.fine`) : realmsDir ? join(realmsDir, 'fine') : ''
 const FINE_MOST = 16 << 20, FINE_A_MINUTE = 24, FINE_ALL = 512 << 20
 const squeeze = promisify(gzip)
-const staged = new Map(), STAGE_BYTES = 64 << 20, STAGE_COUNT = 256, STAGE_TTL = 600_000
+const staged = new Map<string, { path: string; bytes: number; until: number }>(), STAGE_BYTES = 64 << 20, STAGE_COUNT = 256, STAGE_TTL = 600_000
 let stageBytes = 0
-function forgetStage(key, commit) {
+function forgetStage(key: string, commit: boolean) {
   const part = staged.get(key)
   if (!part) return
   if (commit && !existsSync(part.path)) {
@@ -372,7 +373,7 @@ setInterval(() => {
 
 let fineTold = 0, fineSince = Date.now(), fineHeld = -1
 const fineSize = () => { if (fineHeld < 0) { fineHeld = 0; try { for (const name of readdirSync(fineDir)) if (name.endsWith('.gz')) fineHeld += statSync(join(fineDir, name)).size } catch { /* no folder yet */ } } return fineHeld }
-async function fineKeep(req, res) {
+async function fineKeep(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse<import('node:http').IncomingMessage> & { req: import('node:http').IncomingMessage; }) {
   const now = Date.now()
   if (now - fineSince > 60_000) { fineSince = now; fineTold = 0 }
   if (++fineTold > FINE_A_MINUTE) return send(res, 429, 'too many: a look\'s cells are kept a few parts a minute')
@@ -404,10 +405,10 @@ async function fineKeep(req, res) {
   if (!isStranger) forgetStage(keptHash, true)
   send(res, 200, JSON.stringify({ kept: keptHash }), TYPES['.json'])
 }
-function fineSend(keptHash, res, head = false) {
+function fineSend(keptHash: string, res: import('node:http').ServerResponse<import('node:http').IncomingMessage> & { req: import('node:http').IncomingMessage; }, head = false) {
   const path = staged.has(keptHash) ? staged.get(keptHash).path + '.stage' : join(fineDir, `${keptHash}.gz`)
   if (head) { res.writeHead(existsSync(path) ? 200 : 404, HEADERS); return res.end() }
-  let bytes
+  let bytes: NonSharedBuffer
   try { bytes = readFileSync(path) } catch { return send(res, 404, 'no look of that is kept here') }
   res.writeHead(200, { ...HEADERS, 'Content-Type': 'application/octet-stream', 'Content-Encoding': 'gzip', 'Cache-Control': 'max-age=31536000, immutable' })
   res.end(bytes)
@@ -430,7 +431,7 @@ if (worldFile || realmsDir) {
   realms.get(HOME).world = open(realms.get(HOME))
   setInterval(() => { for (const r of realms.values()) if (r.world?.idle && Date.now() - r.used > IDLE * 1000) rest(r) }, Math.min(10_000, IDLE * 250)).unref()
 }
-const rest = (r) => {
+const rest = (r: RealmOpened) => {
   const was = r.world
   r.world = null
   console.log(`the realm ${r.id} rests`)
@@ -439,7 +440,7 @@ const rest = (r) => {
   r.closing = p
   return p
 }
-async function awake(r) {
+async function awake(r: RealmOpened) {
   r.used = Date.now()
   if (r.world && !r.world.dead) return r.world
   if (r.world) await rest(r)
@@ -462,9 +463,9 @@ async function awake(r) {
   coreLooking = waking.then(() => {}, () => {})
   return waking
 }
-const madeAt = (r) => { if (r.made === undefined) { try { r.made = Math.round(statSync(r.file).birthtimeMs) } catch { r.made = 0 } } return r.made }
+const madeAt = (r: { made: number | undefined; file: PathLike }) => { if (r.made === undefined) { try { r.made = Math.round(statSync(r.file).birthtimeMs) } catch { r.made = 0 } } return r.made }
 const listed = (r) => ({ id: r.id, ...r.record, home: r.id === HOME, awake: !!r.world, pages: r.world?.readers ?? 0, made: madeAt(r) })
-async function found(req, res) {
+async function found(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse<import('node:http').IncomingMessage> & { req: import('node:http').IncomingMessage; }) {
   let b
   try { b = await readJson(req, { limit: 1 << 16, requireObject: false }) } catch (e) {
     return send(res, e?.status === 413 ? 413 : 400, e?.status === 413 ? 'too much' : 'not JSON')
@@ -486,7 +487,7 @@ async function found(req, res) {
   console.log(`the realm ${id} was made`)
   send(res, 201, JSON.stringify(listed(realms.get(id))), TYPES['.json'])
 }
-async function remove(r, res) {
+async function remove(r: { id: string; file: PathLike }, res: import('node:http').ServerResponse<import('node:http').IncomingMessage> & { req: import('node:http').IncomingMessage; }) {
   if (r.id === HOME) return send(res, 409, 'home is not taken out')
   realms.delete(r.id)
   await rest(r)
@@ -504,7 +505,7 @@ async function remove(r, res) {
 const GAPS_KEPT = 400, GAPS_A_MINUTE = 12
 let gapsTold = 0, gapsSince = Date.now()
 const gapsFile = (r) => `${r.file}.gaps.jsonl`
-async function gapKeep(realm, req, res) {
+async function gapKeep(realm, req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse<import('node:http').IncomingMessage> & { req: import('node:http').IncomingMessage; }) {
   const now = Date.now()
   if (now - gapsSince > 60_000) { gapsSince = now; gapsTold = 0 }
   if (++gapsTold > GAPS_A_MINUTE) return send(res, 429, 'too many: what could not be done is told a few times a minute')
@@ -516,7 +517,7 @@ async function gapKeep(realm, req, res) {
   if (!cannot.length) return send(res, 400, 'what could not be done is cannot: a list of lines')
   const at = b.where?.at, where = Array.isArray(at) && at.length === 3 && at.every((v) => Number.isFinite(v) && Math.abs(v) < 2 ** 30) ? { at: at.map(Math.round), facing: FACINGS.includes(b.where.facing) ? b.where.facing : 'north' } : undefined
   const line = { at: new Date().toISOString(), by: text(b.by, 24) || 'someone', wish: text(b.wish, 4000), name: text(b.name, 60), rule: typeof b.rule === 'string' && RULE_ID.test(b.rule) ? b.rule : '', where, cannot }
-  let keptLines = []
+  let keptLines: string[] = []
   try { keptLines = readFileSync(gapsFile(realm), 'utf8').split('\n').filter(Boolean) } catch { /* none yet */ }
   if (keptLines.length >= GAPS_KEPT * 2) writeFileSync(gapsFile(realm), keptLines.slice(-GAPS_KEPT).join('\n') + '\n')
   appendFileSync(gapsFile(realm), JSON.stringify(line) + '\n')
@@ -525,7 +526,7 @@ async function gapKeep(realm, req, res) {
 function gapsAll() {
   const out = []
   for (const r of realms.values()) {
-    let lines = []
+    let lines: string[] = []
     try { lines = readFileSync(gapsFile(r), 'utf8').split('\n').filter(Boolean).slice(-GAPS_KEPT) } catch { continue }
     for (const l of lines) { try { out.push({ realm: r.id, ...JSON.parse(l) }) } catch { /* truncated line */ } }
   }

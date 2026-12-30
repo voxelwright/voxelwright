@@ -1,6 +1,6 @@
 // When a driver's axes go to a world on a server (#2387): never more than its door takes, letting go at once and again
 // until it is taken, a roll or a jump once, and nothing of a car that was left. In Node, on a clock of its own, against
-// a door that counts as engine/door.mjs does, with its answers 150 ms away.
+// a door that counts as engine/door.ts does, with its answers 150 ms away.
 //
 //   node ../kits/test/drive-pace.mjs
 import { readFileSync } from 'node:fs'
@@ -9,8 +9,8 @@ import { createDrivePace } from '../vehicles/living/drive-pace.ts'
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 
-const LIMITS = /const LIMITS = \{ asks: (\d+),.*? here: \d+, act: \d+, drive: (\d+),/.exec(readFileSync(new URL('../../engine/door.mjs', import.meta.url), 'utf8'))
-check(LIMITS !== null, "the door's own limits are read from engine/door.mjs")
+const LIMITS = /const LIMITS = \{ asks: (\d+),.*? here: \d+, act: \d+, drive: (\d+),/.exec(readFileSync(new URL('../../engine/door.ts', import.meta.url), 'utf8'))
+check(LIMITS !== null, "the door's own limits are read from engine/door.ts")
 const ASKS = Number(LIMITS?.[1]), DRIVES = Number(LIMITS?.[2]), RTT = 150, FRAME = 1000 / 60
 
 /** A page that drives and says where it is ten times a second, and the door it goes through. `refuse(told, count)` answers some itself (a status, or null for never). */

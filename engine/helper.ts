@@ -1,8 +1,9 @@
+// @ts-nocheck
 // The helper (#243, #244): what the page talks to, on the asker's own machine, to have a thing made. A browser
 // cannot run a model; this can. It takes one ask from the page, runs the asker's own Claude Code once for it
-// (make.mjs), and sends what came of it to the world as any client would. The world's server never runs a model.
+// (make.ts), and sends what came of it to the world as any client would. The world's server never runs a model.
 //
-//   node helper.mjs --world http://127.0.0.1:5761            then open the address it prints
+//   node helper.ts --world http://127.0.0.1:5761            then open the address it prints
 //
 //   --port 5762        where it listens, on this machine only
 //   --model opus       which of your models makes things and writes rules; --quick sonnet which fleshes an idea out (a short reply, wanted soon)
@@ -15,7 +16,7 @@
 //                      --voice-warm 2 is how many of its processes wait started, so that an answer does not wait for one to start
 //   --workshop-project dir --t3 file    the workshop (workshop/route.ts): which T3 Code project a development session is started in, and T3 Code's command
 //   --workshop-provider id --workshop-model slug    which model a development session runs on (needed when the project in T3 Code has no default)
-//   --workshop-checkout dir    the checkout the game's server runs from: when a session's pull request is merged its plugins are brought to main there (as node plug.mjs --at does)
+//   --workshop-checkout dir    the checkout the game's server runs from: when a session's pull request is merged its plugins are brought to main there (as node plug.ts --at does)
 //   --no-draw          draw nothing (#245): by default a wish nothing kept answers is drawn by fal when this machine has a fal key
 //                      (make/drawn.ts); --facts sonnet is which of your models says its size and how it goes; --sheets dir keeps each sheet drawn;
 //                      --draw-most 40 is how many drawings a day it will pay for (about 8 cents each)
@@ -50,22 +51,22 @@
 //                                           now: {id, name, sure, facing, at, grain, size}, or {} for nothing
 //   GET  /kept/faces?id=&facing=            its outside faces facing that way, made ahead of time: bytes (page/fine.ts `faces`)
 //   POST /drivable {from, target, by, realm} whether words that point at a thing would bring what is aimed at to life
-//                                           (the asker's own made thing, not alive: make.mjs `aimed`): {mine}
+//                                           (the asker's own made thing, not alive: make.ts `aimed`): {mine}
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import { createServer } from 'node:http'
+import { createServer, type IncomingMessage } from 'node:http'
 import { fileURLToPath } from 'node:url'
-import { JOURNAL, aimed as aimedAt, enliven, ground, kept as keptThing, make, placing, put } from './make.mjs'
+import { JOURNAL, aimed as aimedAt, enliven, ground, kept as keptThing, make, placing, put } from './make.ts'
 import { asksToDrive } from './page/living.ts'
 import { turned } from './make/alive.ts'
 import { keepLook } from './make/served.ts'
-import { shown } from './make/shown.ts'
+import { shown, type Shown } from './make/shown.ts'
 import { fieldKeys } from './make/form.ts'
 import { LIBRARY, asksAChange, library } from './make/library.ts'
-import { drawn, falDrawer } from './make/drawn.ts'
+import { drawn, falDrawer, type MadeDrawn, type Stage } from './make/drawn.ts'
 import { wished } from './make/best.ts'
 import { fetched, notFetched } from './make/link.ts'
-import { reply } from './make/model.ts'
+import { reply, type Asking } from './make/model.ts'
 import { ID as DIRECTOR, direct } from './make/director.ts'
 import { PLACE, plan as planPlace } from './make/plan.ts'
 import { imagine, realm as makeRealm } from './make/realm.ts'
@@ -82,8 +83,8 @@ const PICTURES = ['image/png', 'image/jpeg', 'image/webp']
 /** A realm's id, as the world's server gives them. */
 const REALM = /^[a-z0-9][a-z0-9-]{0,39}$/
 const three = (a, most = 2 ** 30) => Array.isArray(a) && a.length === 3 && a.every((v) => Number.isFinite(v) && Math.abs(v) <= most)
-const cells = (a, n) => Array.isArray(a) && a.length === n && a.every((v) => Number.isInteger(v) && Math.abs(v) <= 2 ** 30)
-const text = (v, most) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ').trim().slice(0, most) : '')
+const cells = (a, n: number) => Array.isArray(a) && a.length === n && a.every((v) => Number.isInteger(v) && Math.abs(v) <= 2 ** 30)
+const text = (v: string, most: number) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ').trim().slice(0, most) : '')
 
 /** An ask with nothing in it but what one may hold, or (a string) why it is not one. */
 export function shaped(body) {
@@ -127,11 +128,11 @@ function aimed(target, from) {
     const b = target.box, facing = towards([(b[0] + b[3]) / 2, b[1], (b[2] + b[5]) / 2], from.eye), across = facing === 'east' || facing === 'west'
     return { where: { box: b, from: from.eye }, facing, fill: [across ? b[5] - b[2] : b[3] - b[0], b[4] - b[1], across ? b[3] - b[0] : b[5] - b[2]] }
   }
-  const toward = target?.point ? target.point.map((v, a) => v - from.eye[a]) : from.toward
+  const toward = target?.point ? target.point.map((v: number, a: string | number) => v - from.eye[a]) : from.toward
   return { where: { from: from.eye, toward: Math.hypot(...toward) > 0 ? toward : from.toward } }
 }
 
-/** The kinds of what a world's stream sends that are read here (serve.mjs): something asked of the world and kept, and the line under what is kept. */
+/** The kinds of what a world's stream sends that are read here (serve.ts): something asked of the world and kept, and the line under what is kept. */
 const ECHO = 3, NOW = 4
 /**
  * Every version of a rule that a world has had, oldest first, as {name, source, by}: read out of the world's own
@@ -159,17 +160,17 @@ export async function versions(world, id) {
 }
 
 /** Whether two secrets are the same, in a time that does not say how much of one was right. */
-const same = (a, b) => timingSafeEqual(createHash('sha256').update(String(a)).digest(), createHash('sha256').update(String(b)).digest())
+const same = (a, b: string) => timingSafeEqual(createHash('sha256').update(String(a)).digest(), createHash('sha256').update(String(b)).digest())
 
 /**
  * Starts the helper. `world` is the one world it makes things in, fixed here: no request can name another.
  * `origins` are further pages that may ask (the world's own always may). Resolves to { url, secret, link, close }.
  */
-export async function helper({ world, port = 5762, origins = [], hosts = [], page, reach, reachPort = 0, only, secret = randomBytes(24).toString('base64url'), model = (q) => reply(q), journal = JOURNAL, say = () => {}, resolve, grow = 'cap', kept = LIBRARY, quick = model, first, best, cannot, voice = null , shop: shopWith = {}, draw = null, know = quick, sheets, drawMost = 40 }) {
+export async function helper({ world, port = 5762, origins = [], hosts = [], page, reach, reachPort = 0, only, secret = randomBytes(24).toString('base64url'), model = (q: Asking) => reply(q), journal = JOURNAL, say = () => {}, resolve, grow = 'cap', kept = LIBRARY, quick = model, first, best, cannot, voice = null , shop: shopWith = {}, draw = null, know = quick, sheets, drawMost = 40 }) {
   /** What was made before, kept on this machine: a wish made before is made again with no model. `kept: null` keeps none. */
   const shelf = kept ? library(kept) : null
   /** Drawing (#245) is paid for: the words whose drawing did not stand, and how many were drawn today. */
-  const undrawn = new Set(), day = { on: '', n: 0 }
+  const undrawn = new Set<string>(), day = { on: '', n: 0 }
   const mayDraw = () => { const on = new Date().toDateString(); if (day.on !== on) { day.on = on; day.n = 0 } if (day.n < drawMost) return true; say(`  not drawn: ${drawMost} drawings today already (--draw-most)`); return false }
   world = world.replace(/\/$/, '')
   const at = new URL(world), loopback = ['127.0.0.1', 'localhost'].includes(at.hostname)
@@ -191,7 +192,7 @@ export async function helper({ world, port = 5762, origins = [], hosts = [], pag
   const turns = new Map()
   /** What whoever plays asked to have changed in a world's game, by world: told to the steps that still make it fuller. */
   const changes = new Map()
-  const inTurn = (at, work) => { const mine = (turns.get(at) ?? Promise.resolve()).then(work, work); const last = mine.catch(() => {}); turns.set(at, last); void last.then(() => { if (turns.get(at) === last) turns.delete(at) }); return mine }
+  const inTurn = (at, work: () => Promise<import('./make/rules.ts').Written>) => { const mine = (turns.get(at) ?? Promise.resolve()).then(work, work); const last = mine.catch(() => {}); turns.set(at, last); void last.then(() => { if (turns.get(at) === last) turns.delete(at) }); return mine }
   /** Places being planned for realms that were imagined and not yet asked for, by a number the page carries back: {at (when), plan (a promise)}. */
   const plans = new Map()
   /** The workshop's door (workshop/route.ts): reads the same list of what could not be done that the rules' maker writes. */
@@ -214,8 +215,8 @@ export async function helper({ world, port = 5762, origins = [], hosts = [], pag
    * each way it may face, made ahead of time (`warm`) and again when an entry changes. By id and when it was kept.
    */
   const ready = new Map(), places = new Map()
-  const thingOf = (e) => { const key = `${e.id} ${e.kept}`; if (!ready.has(key)) ready.set(key, { thing: keptThing(e), faces: new Map() }); return ready.get(key) }
-  const facesOf = async (e, facing) => { const r = thingOf(e); if (!r.faces.has(facing)) r.faces.set(facing, r.thing.then((t) => { const s = shown(t, facing); return { ...s, bytes: Buffer.from(s.faces.buffer, s.faces.byteOffset, s.faces.byteLength) } })); return r.faces.get(facing) }
+  const thingOf = (e: import('./make/library.ts').Entry) => { const key = `${e.id} ${e.kept}`; if (!ready.has(key)) ready.set(key, { thing: keptThing(e), faces: new Map() }); return ready.get(key) }
+  const facesOf = async (e: import('./make/library.ts').Entry, facing: string | null) => { const r = thingOf(e); if (!r.faces.has(facing)) r.faces.set(facing, r.thing.then((t: Shown) => { const s = shown(t, facing); return { ...s, bytes: Buffer.from(s.faces.buffer, s.faces.byteOffset, s.faces.byteLength) } })); return r.faces.get(facing) }
   const warm = shelf ? (async () => {
     for (const e of await shelf.all()) {
       if (e.apart !== '') continue
@@ -223,17 +224,17 @@ export async function helper({ world, port = 5762, origins = [], hosts = [], pag
     }
   })() : Promise.resolve()
   /** Where a kept thing would stand for an eye: asked of the world once for each thing, eye and look, and remembered a while. */
-  const placed = (at, e, thing, from) => {
-    const key = `${at} ${e.id} ${from.eye.join()} ${from.toward.map((v) => v.toFixed(2)).join()}`
+  const placed = (at, e: import('./make/library.ts').Entry, thing, from) => {
+    const key = `${at} ${e.id} ${from.eye.join()} ${from.toward.map((v: number) => v.toFixed(2)).join()}`
     if (!places.has(key)) { places.set(key, placing({ world: at, where: aimed(undefined, from).where, thing }).catch((err) => ({ why: err.message }))); if (places.size > 64) places.delete(places.keys().next().value) }
     return places.get(key)
   }
   /** Things made that no place would take, kept a while for the asker to say where: by a token only this helper and that page know. */
   const holds = new Map()
   /** Says how an ask ended. What the model said is not passed on: the page gets what was made of it, and the world its cells. */
-  const ended = (r, line) => {
+  const ended = (r: MadeDrawn | { state: "refused"; why: string }, line) => {
     say(`  ${r.state}${r.why ? `: ${r.why}` : ''}`)
-    let held
+    let held: string
     if (r.state === 'held') {
       held = randomBytes(9).toString('base64url')
       holds.set(held, { hold: r.hold, since: Date.now() })
@@ -241,10 +242,10 @@ export async function helper({ world, port = 5762, origins = [], hosts = [], pag
     }
     line({ stage: 'done', state: r.state, why: r.why, id: r.id, name: r.name, at: r.origin, size: r.size, ms: r.ms, tries: r.tries, moved: r.moved, left: r.left, held, said: r.said })
   }
-  const answer = (door) => (req, res) => {
+  const answer = (door: string) => (req: AsyncIterable<Buffer<ArrayBufferLike>> & Pick<IncomingMessage, "method">, res) => {
     const server = door === 'far' ? farServer : nearServer
     const origin = req.headers.origin, cors = origin && allowed.has(origin) ? { 'Access-Control-Allow-Origin': origin, Vary: 'Origin', 'Cross-Origin-Resource-Policy': 'cross-origin' } : {}
-    const end = (code, body) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...cors }); res.end(JSON.stringify(body)) }
+    const end = (code: number, body) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...cors }); res.end(JSON.stringify(body)) }
     // Asked by this machine's own name, or not at all: a name someone else points here is not it.
     // Asked by this machine's own name, or not at all: a name someone else points here is not it. By the tailnet's
     // door the name is the tailnet one, and the tailnet's word for who asks must be the one person this is for.
@@ -274,7 +275,7 @@ export async function helper({ world, port = 5762, origins = [], hosts = [], pag
     if (url.pathname.startsWith('/workshop/')) return void shop(door, req, url, end).catch((e) => { say(`  the workshop failed: ${e.message}`); if (!res.headersSent) end(500, { why: 'the workshop failed' }) })
     if (req.method !== 'POST' || !['/ask', '/put', '/rule', '/imagine', '/realm', '/kept', '/drivable'].includes(url.pathname)) return end(404, { why: 'not here' })
     void (async () => {
-      const parts = []
+      const parts: Buffer<ArrayBufferLike>[] = []
       let size = 0
       for await (const chunk of req) { size += chunk.length; if (size > BODY_MOST) return end(413, { why: 'too much' }); parts.push(chunk) }
       let body
@@ -286,16 +287,16 @@ export async function helper({ world, port = 5762, origins = [], hosts = [], pag
         if (writing) return end(429, { why: 'one at a time: something is being written' })
         writing = true
         res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no', ...cors })
-        const line = (o) => res.write(JSON.stringify(o) + '\n')
-        try { await work(line, (words, stage) => { say(`  ${words}`); if (stage) line(stage) }) } catch (e) { say(`  failed: ${e.message}`); line({ stage: 'done', state: 'refused', why: 'the helper could not do it' }) } finally { writing = false; res.end() }
+        const line = (o: { stage: string; state: string; why: string }) => res.write(JSON.stringify(o) + '\n')
+        try { await work(line, (words, stage: { stage: string; state: string; why: string }) => { say(`  ${words}`); if (stage) line(stage) }) } catch (e) { say(`  failed: ${e.message}`); line({ stage: 'done', state: 'refused', why: 'the helper could not do it' }) } finally { writing = false; res.end() }
       }
       if (url.pathname === '/drivable') {
         // Whether words that point at a thing ("make it drivable") would bring the thing aimed at to life: the asker's own,
-        // not alive (make.mjs `aimed`). The page's bar reads this before it says what Enter will do. Nothing is done.
+        // not alive (make.ts `aimed`). The page's bar reads this before it says what Enter will do. Nothing is done.
         const f = body?.from, by = text(body?.by, 24), id = typeof body?.target?.thing === 'string' ? body.target.thing : undefined
         if (!f || !three(f.eye) || !three(f.toward, 1e6) || !(Math.hypot(...f.toward) > 0)) return end(400, { why: 'from is {eye: [x, y, z], toward: [dx, dy, dz]}' })
         const point = Array.isArray(body?.target?.point) && three(body.target.point) ? body.target.point : null
-        try { return end(200, { mine: (await aimedAt({ world: here, from: { eye: f.eye, toward: point ? point.map((v, a) => v - f.eye[a]) : f.toward }, id, by })).mine }) } catch { return end(200, { mine: false }) }
+        try { return end(200, { mine: (await aimedAt({ world: here, from: { eye: f.eye, toward: point ? point.map((v: number, a: string | number) => v - f.eye[a]) : f.toward }, id, by })).mine }) } catch { return end(200, { mine: false }) }
       }
       if (url.pathname === '/kept') {
         // Words being typed: what of the kept library they mean, and where it would stand now. Nothing is made or sent.
@@ -314,17 +315,17 @@ export async function helper({ world, port = 5762, origins = [], hosts = [], pag
           // A living thing's look (make/alive.ts) is sent to the world now, while the asker is still typing, unless it
           // has it already: Enter then sends the body and its record alone.
           if (thing.living) void keepLook(here, turned(thing.living, at.facing).look).catch(() => {})
-          return end(200, { id: e.id, name: e.name, sure: guess.sure, facing: at.facing, at: at.origin.map((v, a) => v + look.low[a] / g), grain: g, size: look.size })
+          return end(200, { id: e.id, name: e.name, sure: guess.sure, facing: at.facing, at: at.origin.map((v: number, a: string | number) => v + look.low[a] / g), grain: g, size: look.size })
         } catch (err) { say(`  what is kept for "${words}" could not be shown: ${err.message}`); return end(200, {}) }
       }
-      const place = (f) => (f && three(f.eye) && three(f.toward, 1e6) ? { at: [Math.round(f.eye[0]), Math.round(f.eye[1]) - 16, Math.round(f.eye[2])], facing: Math.abs(f.toward[0]) > Math.abs(f.toward[2]) ? (f.toward[0] > 0 ? 'east' : 'west') : f.toward[2] > 0 ? 'south' : 'north' } : null)
+      const place = (f: { eye: number[]; toward: number[] }) => (f && three(f.eye) && three(f.toward, 1e6) ? { at: [Math.round(f.eye[0]), Math.round(f.eye[1]) - 16, Math.round(f.eye[2])], facing: Math.abs(f.toward[0]) > Math.abs(f.toward[2]) ? (f.toward[0] > 0 ? 'east' : 'west') : f.toward[2] > 0 ? 'south' : 'north' } : null)
       if (url.pathname === '/rule') {
         // A rule for the world the asker is in: what its people do, a game, a power. {wish, from, by, change, realm}
         const wish = text(body?.wish, 20_000), where = place(body?.from), change = body?.change
         const directs = body?.director === true, undo = body?.undo === true
         if ((!wish && !directs && !undo) || !where) return end(400, { why: 'a rule is asked for with a wish and where the asker stands: {wish, from: {eye, toward}}' })
         if (change !== undefined && (typeof change !== 'string' || !/^[a-z0-9][a-z0-9-]{0,23}$/.test(change))) return end(400, { why: 'the rule to change is named by its id' })
-        return stream(async (line, tell) => {
+        return stream(async (line, tell: (arg0: string, arg1: { stage: string; why: string }) => void) => {
           // The realm's director (make/director.ts): written with the realm's own rules in front of the model if there is none, changed as the wish says if there is, and turned on. A quick one first, the fuller behind it.
           if (directs) {
             say(`asked by ${text(body.by, 24) || 'someone'} for a director${wish ? `: ${wish}` : ''}`)
@@ -387,7 +388,7 @@ export async function helper({ world, port = 5762, origins = [], hosts = [], pag
       }
       if (url.pathname === '/realm') {
         // A realm made on the world's server and its rules written into it. {name, about, look, place, answers, by}
-        const answers = Array.isArray(body?.answers) ? body.answers.slice(0, 3).map((a) => ({ ask: text(a?.ask, 80), answer: text(a?.answer, 60) })).filter((a) => a.ask && a.answer) : []
+        const answers = Array.isArray(body?.answers) ? body.answers.slice(0, 3).map((a: { ask: string; answer: string }) => ({ ask: text(a?.ask, 80), answer: text(a?.answer, 60) })).filter((a) => a.ask && a.answer) : []
         if (!text(body?.name, 40)) return end(400, { why: 'a realm has a name: {name, about}' })
         if (body.into !== undefined && (typeof body.into !== 'string' || !REALM.test(body.into))) return end(400, { why: 'the realm to go on with is named by its id' })
         return stream(async (line, tell) => {
@@ -412,30 +413,30 @@ export async function helper({ world, port = 5762, origins = [], hosts = [], pag
         busy = true
         holds.delete(body.held)
         res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no', ...cors })
-        const line = (o) => res.write(JSON.stringify(o) + '\n')
+        const line = (o: { stage: string; state: string; why: string }) => res.write(JSON.stringify(o) + '\n')
         try {
           // Where it goes now: what the asker aims at (a point or a box, as in an ask), else what is ahead of the eye.
           const t = body.target, to = t && cells(t.point, 3) ? { point: t.point } : t && cells(t.box, 6) && [0, 1, 2].every((a) => t.box[a] < t.box[a + 3]) ? { box: t.box } : undefined
-          const r = await put({ hold: h.hold, world: here, where: aimed(to, { eye: f.eye.map(Math.round), toward: f.toward }).where, clear: body.clear === true, by: text(body.by, 24) || 'someone', journal, say: (words, stage) => { say(`  ${words}`); if (stage) line(stage) } })
+          const r = await put({ hold: h.hold, world: here, where: aimed(to, { eye: f.eye.map(Math.round), toward: f.toward }).where, clear: body.clear === true, by: text(body.by, 24) || 'someone', journal, say: (words, stage: { stage: string; state: string; why: string }) => { say(`  ${words}`); if (stage) line(stage) } })
           ended(r, line)
         } catch (e) { say(`  failed: ${e.message}`); line({ stage: 'done', state: 'refused', why: 'the helper could not place it' }) } finally { busy = false; res.end() }
         return
       }
       const ask = shaped(body)
       if (typeof ask === 'string') return end(400, { why: ask })
-      // A made thing to be driven ("make it drivable", aimed at the asker's own made thing that is not alive: make.mjs
-      // `aimed`): brought to life where it stands, from its own cells, with no model (make.mjs `enliven`); what was
+      // A made thing to be driven ("make it drivable", aimed at the asker's own made thing that is not alive: make.ts
+      // `aimed`): brought to life where it stands, from its own cells, with no model (make.ts `enliven`); what was
       // done is said at the place. It is an act on that thing: what is kept for its words is not changed. Aimed at
       // anything else (a realm's thing, another's, a living one, nothing) the words go where any words go.
-      const toward = ask.from && (ask.target?.point ? ask.target.point.map((v, a) => v - ask.from.eye[a]) : ask.from.toward)
+      const toward = ask.from && (ask.target?.point ? ask.target.point.map((v: number, a: string | number) => v - ask.from.eye[a]) : ask.from.toward)
       if (ask.wish && !ask.picture && !ask.link && asksToDrive(ask.wish) && (await aimedAt({ world: here, from: { eye: ask.from.eye, toward }, id: ask.target?.thing, by: ask.by }).catch(() => ({}))).mine) {
         if (busy) return end(429, { why: 'one thing at a time: something is being made' })
         busy = true
         res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no', ...cors })
-        const line = (o) => res.write(JSON.stringify(o) + '\n')
+        const line = (o: { stage: string; why: string; state?: string }) => res.write(JSON.stringify(o) + '\n')
         try {
           say(`asked by ${ask.by}: ${ask.wish}`)
-          const r = await enliven({ world: here, from: { eye: ask.from.eye, toward }, id: ask.target?.thing, by: ask.by, journal, say: (words, stage) => { say(`  ${words}`); if (stage) line(stage) } })
+          const r = await enliven({ world: here, from: { eye: ask.from.eye, toward }, id: ask.target?.thing, by: ask.by, journal, say: (words, stage: { stage: string; why: string; state?: string }) => { say(`  ${words}`); if (stage) line(stage) } })
           if (r.note) line({ stage: 'note', why: r.note })
           ended(r, line)
         } catch (e) { say(`  failed: ${e.message}`); line({ stage: 'done', state: 'refused', why: 'the helper could not bring it to life' }) } finally { busy = false; res.end() }
@@ -446,13 +447,13 @@ export async function helper({ world, port = 5762, origins = [], hosts = [], pag
       if (busy) return end(429, { why: 'one thing at a time: something is being made' })
       busy = true
       res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no', ...cors })
-      const line = (o) => res.write(JSON.stringify(o) + '\n')
+      const line = (o: Stage) => res.write(JSON.stringify(o) + '\n')
       try {
         const { where, fill, facing } = aimed(ask.target, ask.from)
         say(`asked by ${ask.by}: ${ask.wish || '(no words)'}${ask.picture ? ' with a picture' : ''}${ask.link ? ' with a link' : ''}`)
         // A link is fetched here, by this program, from public hosts only (make/link.ts). What it holds is looked
         // at by the model and kept nowhere. A picture the asker gave comes before one the page named.
-        let page, picture = ask.picture
+        let page: { from: string; text: string } | undefined, picture = ask.picture
         if (ask.link) {
           line({ stage: 'reading' })
           try { const got = await fetched(ask.link, { resolve }); page = got.text ? { from: got.from, text: got.text } : undefined; picture ??= got.picture } catch (e) {
@@ -488,7 +489,7 @@ export async function helper({ world, port = 5762, origins = [], hosts = [], pag
         // (The words as they were typed, but for case and spaces: "a dog chasing a cat" is not "a cat chasing a dog".)
         const said = (ask.wish ?? '').toLowerCase().replace(/\s+/g, ' ').trim()
         if (draw && ask.typed && ask.wish && !picture && !page && !ask.hand && !fill && !chosen && !asksAChange(ask.wish) && (ask.fresh || (!undrawn.has(said) && !(await shelf?.find(ask.wish, '', fieldKeys())))) && mayDraw()) {
-          let paid = false, d = null
+          let paid = false, d: import('./make/drawn.ts').Drawn | null = null
           // Remembered however it ended, a throw too: only a thing that stands or is held is on the shelf to answer the words next time.
           try { d = await drawn({ wish: ask.wish, world: here, where, facing, by: ask.by, journal, draw: (w, signal) => { paid = true; day.n++; return draw(w, signal) }, know, make, ground, shelf, sheets, say: (words, stage) => { say(`  ${words}`); if (stage) line(stage) } }) } finally { if (paid && !['there', 'held'].includes(d?.made?.state)) undrawn.add(said) }
           if (d.made) { say(`  drawn: the picture at ${(d.times.picture / 1000).toFixed(1)} s, the facts at ${(d.times.model / 1000).toFixed(1)} s, built at ${(d.times.build / 1000).toFixed(1)} s, standing at ${(d.times.made / 1000).toFixed(1)} s`); return ended(d.made, line) }
@@ -496,7 +497,7 @@ export async function helper({ world, port = 5762, origins = [], hosts = [], pag
         }
         if ((first || chosen) && !fill) {
           if (chosen) line({ stage: 'chosen', id: chosen.id, name: chosen.name })
-          const w = await wished({ wish: asked, picture, page, fresh: ask.fresh, world: here, where, facing, by: ask.by, journal, first, best, shelf, known: chosen ?? undefined, say: (words, stage) => { say(`  ${words}`); if (stage) line(stage) }, told: line })
+          const w = await wished({ wish: asked, picture, page, fresh: ask.fresh, world: here, where, facing, by: ask.by, journal, first, best, shelf, known: chosen ?? undefined, say: (words, stage: Stage) => { say(`  ${words}`); if (stage) line(stage) }, told: line })
           void w.better?.then((b) => say(`  the better ${b.name ?? ask.wish}: ${b.state}${b.why ? ` (${b.why})` : ''}${b.ms ? ` in ${(b.ms / 1000).toFixed(0)} s` : ''}`), (e) => say(`  the better one failed: ${e.message}`))
           return ended(w.first, line)
         }
@@ -504,12 +505,12 @@ export async function helper({ world, port = 5762, origins = [], hosts = [], pag
         const found = plain && !ask.fresh ? await shelf.find(ask.wish, apart, fieldKeys()) : null, known = found && (found.form ?? 'parts') === 'parts' ? found : null
         // A kept thing that is a program or cells, with no model here to write programs: made from what was kept, as above.
         if (found && !known && !fill) {
-          const w = await wished({ wish: asked, world: here, where, facing, by: ask.by, journal, shelf, known: found, say: (words, stage) => { say(`  ${words}`); if (stage) line(stage) }, told: line })
+          const w = await wished({ wish: asked, world: here, where, facing, by: ask.by, journal, shelf, known: found, say: (words, stage: Stage) => { say(`  ${words}`); if (stage) line(stage) }, told: line })
           return ended(w.first, line)
         }
         if (known) { say(`  made before as ${known.name}: no model is asked`); line({ stage: 'known', name: known.name }) }
         const from = known ? async () => ({ text: known.reply, model: `kept (${known.model})`, ms: 0, cost: 0 }) : model
-        const run = (how) => make({ wish: asked, picture, page, world: here, where, fill, facing, grow, by: ask.by, journal, model: how, say: (words, stage) => { say(`  ${words}`); if (stage) line(stage) } })
+        const run = (how) => make({ wish: asked, picture, page, world: here, where, fill, facing, grow, by: ask.by, journal, model: how, say: (words, stage: Stage) => { say(`  ${words}`); if (stage) line(stage) } })
         let r = await run(from)
         // What was kept could not be used after all (the form has moved on since): the model is asked, as if nothing had been kept.
         if (known && r.state === 'refused') { say('  what was kept could not be used: asking the model'); r = await run(model) }
@@ -525,7 +526,7 @@ export async function helper({ world, port = 5762, origins = [], hosts = [], pag
     })()
   }
   const nearServer = createServer(answer('near')), farServer = reach ? createServer(answer('far')) : null
-  const listen = (server, at) => new Promise((resolve, reject) => { server.once('error', reject); server.listen(at, '127.0.0.1', resolve) })
+  const listen = (server: import('node:http').Server<typeof import('node:http').IncomingMessage, typeof import('node:http').ServerResponse>, at: number) => new Promise((resolve, reject) => { server.once('error', reject); server.listen(at, '127.0.0.1', resolve) })
   await listen(nearServer, port)
   if (farServer) await listen(farServer, reachPort)
   const server = nearServer
@@ -536,15 +537,15 @@ export async function helper({ world, port = 5762, origins = [], hosts = [], pag
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const args = process.argv.slice(2), flag = (name) => { const i = args.indexOf(`--${name}`); return i < 0 ? undefined : args[i + 1] }
+  const args = process.argv.slice(2), flag = (name: string) => { const i = args.indexOf(`--${name}`); return i < 0 ? undefined : args[i + 1] }
   const world = flag('world')
-  if (!world) { console.error('say which world: node helper.mjs --world http://127.0.0.1:port (a server started with --world file)'); process.exit(2) }
+  if (!world) { console.error('say which world: node helper.ts --world http://127.0.0.1:port (a server started with --world file)'); process.exit(2) }
   const canned = flag('reply')
-  const model = canned ? async () => (await new Promise((r) => setTimeout(r, Number(flag('wait') ?? 0) * 1000)), { text: await readFile(canned, 'utf8'), model: `a reply kept in ${canned} (no model was run)`, ms: 0, cost: 0 }) : (q) => reply({ ...q, model: flag('model') ?? 'opus', binary: flag('claude') ?? 'claude' })
+  const model = canned ? async () => (await new Promise((r) => setTimeout(r, Number(flag('wait') ?? 0) * 1000)), { text: await readFile(canned, 'utf8'), model: `a reply kept in ${canned} (no model was run)`, ms: 0, cost: 0 }) : (q: Asking) => reply({ ...q, model: flag('model') ?? 'opus', binary: flag('claude') ?? 'claude' })
   // The drawer (#245, make/drawn.ts): fal, when this machine has its key (FAL_KEY, or the login Keychain's village-fal), and not with --reply or --no-draw.
   // --facts sonnet is which of your models says what the picture cannot (size, material, how it goes); --sheets dir keeps each sheet drawn, to look at.
   const drawer = canned || args.includes('--no-draw') ? null : await falDrawer()
-  const h = await helper({ world, port: Number(flag('port') ?? 5762), draw: drawer, drawMost: Number(flag('draw-most') ?? 40), know: (q) => reply({ ...q, model: flag('facts') ?? 'sonnet', binary: flag('claude') ?? 'claude', limit: 45_000 }), sheets: flag('sheets'), quick: canned ? undefined : (q) => reply({ ...q, model: flag('quick') ?? 'sonnet', binary: flag('claude') ?? 'claude' }), first: canned ? undefined : (q) => reply({ ...q, model: flag('first') ?? 'sonnet', binary: flag('claude') ?? 'claude' }), best: canned || flag('best') === 'none' ? undefined : (q) => reply({ ...q, model: flag('best') ?? 'claude-fable-5-2', binary: flag('claude') ?? 'claude', limit: 1_200_000 }), cannot: flag('cannot'), shop: { ...(flag('workshop-project') ? { project: flag('workshop-project') } : {}), ...(flag('t3') ? { t3: flag('t3') } : {}), provider: flag('workshop-provider'), model: flag('workshop-model'), checkout: flag('workshop-checkout') }, journal: flag('journal') ?? JOURNAL, kept: flag('library') ?? LIBRARY, grow: flag('grow') ?? 'cap', page: flag('page'), reach: flag('reach'), reachPort: Number(flag('reach-port') ?? 5763), only: flag('only'), model, voice: args.includes('--no-voice') || canned ? null : { name: flag('voice') ?? 'sonnet', binary: flag('claude') ?? 'claude', most: Number(flag('voice-most') ?? 40), warm: Number(flag('voice-warm') ?? 2) }, say: (s) => console.log(`${new Date().toTimeString().slice(0, 8)} ${s}`) })
+  const h = await helper({ world, port: Number(flag('port') ?? 5762), draw: drawer, drawMost: Number(flag('draw-most') ?? 40), know: (q: Asking) => reply({ ...q, model: flag('facts') ?? 'sonnet', binary: flag('claude') ?? 'claude', limit: 45_000 }), sheets: flag('sheets'), quick: canned ? undefined : (q: Asking) => reply({ ...q, model: flag('quick') ?? 'sonnet', binary: flag('claude') ?? 'claude' }), first: canned ? undefined : (q: Asking) => reply({ ...q, model: flag('first') ?? 'sonnet', binary: flag('claude') ?? 'claude' }), best: canned || flag('best') === 'none' ? undefined : (q: Asking) => reply({ ...q, model: flag('best') ?? 'claude-fable-5-2', binary: flag('claude') ?? 'claude', limit: 1_200_000 }), cannot: flag('cannot'), shop: { ...(flag('workshop-project') ? { project: flag('workshop-project') } : {}), ...(flag('t3') ? { t3: flag('t3') } : {}), provider: flag('workshop-provider'), model: flag('workshop-model'), checkout: flag('workshop-checkout') }, journal: flag('journal') ?? JOURNAL, kept: flag('library') ?? LIBRARY, grow: flag('grow') ?? 'cap', page: flag('page'), reach: flag('reach'), reachPort: Number(flag('reach-port') ?? 5763), only: flag('only'), model, voice: args.includes('--no-voice') || canned ? null : { name: flag('voice') ?? 'sonnet', binary: flag('claude') ?? 'claude', most: Number(flag('voice-most') ?? 40), warm: Number(flag('voice-warm') ?? 2) }, say: (s) => console.log(`${new Date().toTimeString().slice(0, 8)} ${s}`) })
   console.log(`the helper listens on ${h.url}, on this machine only, and makes things in ${world}${canned ? ' from a kept reply (no model is run)' : ' with your own Claude Code'}`)
   console.log(drawer ? 'what nothing kept answers is drawn first, by fal (typed words only), and carved into cells' : 'nothing is drawn: no fal key here (FAL_KEY, or the Keychain\'s village-fal), or --no-draw or --reply')
   if (h.voiced) console.log(`it also answers for the people of that world when a rule asks one to think, with your own Claude Code (${flag('voice') ?? 'sonnet'}), at most ${Number(flag('voice-most') ?? 40)} answers a minute: --no-voice turns that off`)

@@ -2,7 +2,7 @@
 // and Three-Ring Multi-Tier AI LOD evaluator (#164).
 //
 // Pure ESM with zero Node-only or browser-only imports so both the authoritative world process
-// (engine/world.mjs) and the browser page (kits/open-world/street/index.ts) compute bit-for-bit identical
+// (engine/world.ts) and the browser page (kits/open-world/street/index.ts) compute bit-for-bit identical
 // pedestrian positions, headings, speeds, strides, routines, and LOD tiers for any
 // (squares, t, hour, rain).
 //
@@ -57,7 +57,7 @@ export const mix = (a, b) => (Math.imul(a | 0, 73856093) ^ Math.imul(b | 0, 1934
 /** Deterministic 32-bit seed from an OSM node or way id (up to 2^53). */
 export const idSeed = (n) => mix(n % 2147483647, Math.floor(n / 2147483647))
 
-/** Canonical resident string id from signed 32-bit seed (matches world.mjs residentId). */
+/** Canonical resident string id from signed 32-bit seed (matches world.ts residentId). */
 export const residentId = (seed) => `r${(seed >>> 0).toString(36)}`
 
 /** Smoothstep ease clamped to [0, 1]. */
@@ -317,7 +317,7 @@ export function lightFor(j, dx, dz, t) {
 
 /**
  * Creates a deterministic SF pedestrian walk-graph evaluator.
- * Both `engine/world.mjs` (Node) and `kits/open-world/street/index.ts` (browser) instantiate this
+ * Both `engine/world.ts` (Node) and `kits/open-world/street/index.ts` (browser) instantiate this
  * and feed it the same `life/*.json` squares via `addSquare(name, data)`.
  */
 export function createWalkGraph() {
@@ -1065,7 +1065,7 @@ export function createWalkGraph() {
 
   /**
    * Instantaneous whereabouts of a single SF resident by `seed` and `home` (`[mx, mz, h]`) at `(t, hour, rain)`.
-   * Used by `world.mjs` for zero-teleport `take()` and smooth `goingBack()` return.
+   * Used by `world.ts` for zero-teleport `take()` and smooth `goingBack()` return.
    */
   function whereabouts(seed, home, t, hour = 11, rain = 0, opts = {}) {
     const found = findResident(seed, home)

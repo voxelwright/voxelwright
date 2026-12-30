@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
-import { ground } from '../ground.mjs'
+import { ground } from '../ground.ts'
 import { withHouses } from '../page/building-inputs.ts'
 import type { CoreFullExports } from '../page/core-abi.d.ts'
 import { placeRulesBin, rulesFile, type ReleaseManifest, type ReleasePointer } from './place-rules.ts'
@@ -50,7 +50,7 @@ try {
   // The host serves the build, but for what is set here (`null`: it lacks that file).
   const assets = new Map<string, string | NonSharedBuffer | null>([['/sf/current.json', JSON.stringify(pin)], ['/bay/rules.bin', legacy]])
   globalThis.fetch = async input => {
-    const at = new URL(input as string | URL /* ground.mjs asks by address, never with a Request */).pathname, file = join(dist, at)
+    const at = new URL(input as string | URL /* ground.ts asks by address, never with a Request */).pathname, file = join(dist, at)
     const bytes = assets.has(at) ? assets.get(at) : existsSync(file) ? readFileSync(file) : null
     return bytes ? new Response(bytes) : new Response(null, { status: 404 })
   }

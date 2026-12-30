@@ -1,19 +1,20 @@
 #!/usr/bin/env node
+// @ts-nocheck
 // Scans recent play sessions and user/playtest feedback in the local inbox (#64),
 // clusters anomalies and reports by root signature, ranks them by priority, and can emit
 // a prompt-injection-hardened agent brief (following workshop/route.ts conventions).
 //
-//   node scan.mjs [--inbox ~/.village/engine/inbox] [--since 24h] [--include-fault-injection] [--json] [--brief <clusterId>]
+//   node scan.ts [--inbox ~/.village/engine/inbox] [--since 24h] [--include-fault-injection] [--json] [--brief <clusterId>]
 import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { DEFAULT_INBOX } from './inbox.mjs'
+import { DEFAULT_INBOX } from './inbox.ts'
 
 const SEVERITY_RANK = { critical: 4, high: 3, medium: 2, low: 1 }
 
 /** Text sanitized for one-line quoting inside an untrusted data block (matches workshop/route.ts). */
-const quoted = (v, most = 400) =>
+const quoted = (v: string, most = 400) =>
   (typeof v === 'string' ? v : '')
     .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ')
     .replace(/<{3,}|>{3,}/g, ' ')
@@ -21,7 +22,7 @@ const quoted = (v, most = 400) =>
     .slice(0, most)
 
 /** Parses durations like "30m", "24h", "7d", or "all". Returns ms or Infinity; throws on invalid units (#395). */
-export function parseSince(raw) {
+export function parseSince(raw: string) {
   if (raw === undefined || raw === null || raw === '' || raw === 'all') return Infinity
   const text = String(raw).trim()
   if (!text || text === 'all') return Infinity
@@ -44,7 +45,7 @@ export function classifyFeedback(message = '', explicit = '') {
 }
 
 /** Stable 10-char cluster id for an anomaly or feedback signature. */
-const clusterId = (sig) => createHash('sha256').update(sig).digest('hex').slice(0, 10)
+const clusterId = (sig: string) => createHash('sha256').update(sig).digest('hex').slice(0, 10)
 
 const bucketCell = (cell, step = 100) =>
   Array.isArray(cell) && cell.length >= 3 ? `${Math.floor(cell[0] / step)}_${Math.floor(cell[2] / step)}` : 'unknown'
@@ -134,13 +135,13 @@ export function feedbackSignature(bundle) {
   return `feedback:${cat}:${tile}`
 }
 
-function loadJsonDir(dir, sinceCutoff) {
+function loadJsonDir(dir: string, sinceCutoff: number) {
   if (!existsSync(dir)) return []
   const out = []
   for (const name of readdirSync(dir)) {
     if (!name.endsWith('.json')) continue
     const file = join(dir, name)
-    let st
+    let st: import('node:fs').Stats
     try { st = statSync(file) } catch { continue }
     if (st.mtimeMs < sinceCutoff) continue
     try {
@@ -163,7 +164,7 @@ export function isFaultInjectionSession(data) {
 }
 
 /** Scans `<inboxDir>` and returns structured session stats + prioritized issue clusters. */
-export function scanInbox(inboxDir = DEFAULT_INBOX, { since = '24h', includeFaultInjection = false } = {}) {
+export function scanInbox(inboxDir = DEFAULT_INBOX, { since = '24h', includeFaultInjection = false }: { since?: string; includeFaultInjection?: boolean } = {}) {
   const windowMs = parseSince(since)
   const cutoff = Number.isFinite(windowMs) ? Date.now() - windowMs : 0
   const allFeedbacks = loadJsonDir(join(inboxDir, 'feedback'), cutoff)
@@ -174,7 +175,7 @@ export function scanInbox(inboxDir = DEFAULT_INBOX, { since = '24h', includeFaul
   const skippedFaultInjectionSessions = allSessions.length - sessions.length
 
   const clusters = new Map()
-  const addCluster = (sig, entry) => {
+  const addCluster = (sig: string, entry) => {
     const id = clusterId(sig)
     let c = clusters.get(id)
     if (!c) {
@@ -212,7 +213,7 @@ export function scanInbox(inboxDir = DEFAULT_INBOX, { since = '24h', includeFaul
   }
 
   // Deduplicate cumulative anomaly rings & recovered crashes across repeated flushes and feedback bundles (#395).
-  const seenAnomalyKeys = new Set()
+  const seenAnomalyKeys = new Set<string>()
   const anomalyDedupeKey = (sessionId, a) => {
     if (a.kind === 'unclean_exit') {
       const prevId = a.detail?.previousSessionId || a.detail?.breadcrumb?.sessionId
@@ -363,11 +364,11 @@ export function briefForCluster(cluster) {
   const where = cluster.where
     ? `cell=${JSON.stringify(cluster.where.cell)}${cluster.where.tile ? ` tile=${quoted(cluster.where.tile, 40)}` : ''}${cluster.where.latLon ? ` latLon=${JSON.stringify(cluster.where.latLon)}` : ''}${cluster.where.street ? ` street=${quoted(cluster.where.street, 80)}` : ''}`
     : 'none'
-  const notes = cluster.messages.length ? cluster.messages.map((m) => `  - ${quoted(m, 300)}`).join('\n') : '  (automatic anomaly — no user text)'
+  const notes = cluster.messages.length ? cluster.messages.map((m: string) => `  - ${quoted(m, 300)}`).join('\n') : '  (automatic anomaly — no user text)'
   let crashBlock = ''
   if (cluster.kind === 'unclean_exit' && cluster.detail?.breadcrumb) {
     const b = cluster.detail.breadcrumb
-    const mb = (n) => (typeof n === 'number' && n > 0 ? `${Math.round(n / 1048576)} MB` : '0 MB')
+    const mb = (n: number) => (typeof n === 'number' && n > 0 ? `${Math.round(n / 1048576)} MB` : '0 MB')
     const evs = Array.isArray(b.events) ? b.events.slice(-8).map((e) => `${e.t}ms:${quoted(String(e.kind || ''), 40)}`).join(', ') : 'none'
     crashBlock = `\ncrash breadcrumb: prev=${quoted(String(b.sessionId || ''), 64)} uptime=${Number(b.uptimeS || 0)}s mode=${quoted(String(b.mode || ''), 20)} settings=${b.ui?.settings ? 'open' : 'closed'} gfx=${quoted(String(b.perf?.graphics || ''), 20)} scale=${Number(b.perf?.scale || 0)} gpu=${mb(b.memory?.gpu?.totalBytes)} (peak ${mb(b.memory?.gpu?.peakBytes)}) wasm=${mb(b.memory?.totalWasm)} events=[${evs}]`
   }
@@ -399,8 +400,8 @@ ${cluster.screenshot ? `2. Open the captured canvas frame at full size: ${cluste
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
-  const has = (name) => process.argv.includes(`--${name}`)
+  const arg = (name: string, fallback: string) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
+  const has = (name: string) => process.argv.includes(`--${name}`)
   const inboxDir = resolve(arg('inbox', DEFAULT_INBOX))
   const since = arg('since', '24h')
   const includeFaultInjection = has('include-fault-injection')

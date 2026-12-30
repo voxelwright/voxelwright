@@ -24,7 +24,7 @@ node engine/sound/packs/build-world.ts --verify
 node engine/sound/packs/build-world.ts --local
 node engine/sound/packs/build-world.ts --local --verify
 node engine/test/ai-audio.mjs --local-packs
-node engine/serve.mjs --recorded-sound
+node engine/serve.ts --recorded-sound
 ```
 
 Archives default to `~/Downloads` and both build commands accept `--downloads <folder>`. Pass cue names or bed names such as `world_step_wood` or `bed:rain` to rebuild or verify a subset. The local server uses the overlay at `http://127.0.0.1:5740`. The realm build reads the processed overlay from the local build folder or the directory in `VOXELWRIGHT_RECORDED_SOUND`. Public shipping checks for all of the Sonniss takes inside the assembled game.

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// One command that runs every root check once: node scripts/check.mjs (npm run check).
+// @ts-nocheck
+// One command that runs every root check once: node scripts/check.ts (npm run check).
 // Ports: the runner picks free ports for every check, so nothing depends on a fixed port. Full logs: .check/<name>.log.
 import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -10,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { CHECKS, ENGINE_PROFILES, engineCheckNames, failureExcerpt, PROFILES, profileProblems } from './checks.mjs'
 import { installMergeDriver } from './json-merge.mjs'
-import { linkNodeModules } from './worktree-link.mjs'
+import { linkNodeModules } from './worktree-link.ts'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const { values, positionals } = parseArgs({
@@ -69,7 +70,7 @@ const checked = profile !== null ? (profile in ENGINE_PROFILES ? { [profile]: EN
 const problems = allSource && (profile !== null || values.list) ? profileProblems(engineCheckNames(allSource), checked) : []
 if (problems.length) { console.error(`check profiles are out of date (scripts/checks.mjs):\n  ${problems.join('\n  ')}`); process.exit(2) }
 
-const status = (c) => (c.needsFile && !existsSync(join(root, c.needsFile)) ? `skip (${c.needsFile} is not in the repo)` : wanted?.includes(c.name) ? null : c.skip ? `skip (${c.skip})` : values.ci && c.local && !c.profileOnly ? `skip (local only: ${c.local})` : null)
+const status = (c: { name: string; cwd: string; run: string[]; profiles?: string[]; seconds: number; needsFile?: string; local?: string; profileOnly?: boolean }) => (c.needsFile && !existsSync(join(root, c.needsFile)) ? `skip (${c.needsFile} is not in the repo)` : wanted?.includes(c.name) ? null : c.skip ? `skip (${c.skip})` : values.ci && c.local && !c.profileOnly ? `skip (local only: ${c.local})` : null)
 
 if (values.list) {
   const w = Math.max(...CHECKS.map((c) => c.name.length))
@@ -103,19 +104,19 @@ const logDir = join(root, '.check')
 rmSync(logDir, { recursive: true, force: true })
 mkdirSync(logDir, { recursive: true })
 
-const children = new Set()
+const children = new Set<import('node:child_process').ChildProcessByStdio<null, import('node:stream').Readable, import('node:stream').Readable>>()
 // Everything below a process, found while it is still alive: a check may start its own dev server
 // or stub host in a new process group, which a signal to the check's own group never reaches.
-const below = (pid) => {
-  let rows
+const below = (pid: number | undefined) => {
+  let rows: number[][]
   try { rows = execFileSync('ps', ['-axo', 'pid=,ppid='], { encoding: 'utf8' }).trim().split('\n').map((l) => l.trim().split(/\s+/).map(Number)) } catch { return [] }
   const found = new Set([pid])
   for (let grew = true; grew; ) { grew = false; for (const [p, parent] of rows) if (found.has(parent) && !found.has(p)) { found.add(p); grew = true } }
   found.delete(pid)
   return [...found]
 }
-const signal = (pid, sig) => { try { process.kill(pid, sig) } catch { /* gone */ } }
-const killTree = (child, sig = 'SIGTERM') => {
+const signal = (pid: number | undefined, sig: string) => { try { process.kill(pid, sig) } catch { /* gone */ } }
+const killTree = (child: import('node:child_process').ChildProcessByStdio<null, import('node:stream').Readable, import('node:stream').Readable>, sig = 'SIGTERM') => {
   const rest = below(child.pid)
   signal(-child.pid, sig)
   for (const pid of rest) { signal(-pid, sig); signal(pid, sig) }
@@ -124,24 +125,24 @@ const stopAll = () => { for (const c of children) killTree(c, 'SIGKILL') }
 process.on('exit', stopAll)
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => { console.error(`check: got ${sig}, stopping`); stopAll(); process.exit(130) })
 
-function start(argv, cwd, env = {}) {
+function start(argv: string[], cwd: string, env: { VILLAGE_SCRATCH?: string; VILLAGER_PORT?: string } = {}) {
   const childEnv = { ...process.env, NO_COLOR: '1', ...env }
   delete childEnv.FORCE_COLOR // colour codes break the checks' "Local:" match on the dev server's line
   if (values.webgl) childEnv.NODE_OPTIONS = `${process.env.NODE_OPTIONS ?? ''} --import ${join(root, 'scripts/chrome-webgl.ts')}`.trim()
   const child = spawn(argv[0], argv.slice(1), { cwd, env: childEnv, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
   children.add(child)
   let out = ''
-  const take = (d) => { out += d; if (out.length > 4_000_000) out = out.slice(-2_000_000) }
+  const take = (d: string) => { out += d; if (out.length > 4_000_000) out = out.slice(-2_000_000) }
   child.stdout.on('data', take)
   child.stderr.on('data', take)
-  const done = new Promise((resolve) => {
+  const done = new Promise<number>((resolve) => {
     child.on('error', (e) => { out += `\n${e.message}`; children.delete(child); resolve(127) })
     child.on('close', (code, signal) => { children.delete(child); resolve(signal ? 128 : code ?? 1) })
   })
   return { child, done, output: () => out }
 }
 
-const whole = (name, least) => { const n = Number(values[name]); if (!Number.isInteger(n) || n < least) { console.error(`--${name} takes a whole number, ${least} or more`); process.exit(2) } return n }
+const whole = (name: string, least: number) => { const n = Number(values[name]); if (!Number.isInteger(n) || n < least) { console.error(`--${name} takes a whole number, ${least} or more`); process.exit(2) } return n }
 const jobs = whole('jobs', 1)
 const timeout = whole('timeout', 1)
 
@@ -151,11 +152,11 @@ const results = new Map()
 for (const c of todo) { const s = status(c); if (s) results.set(c.name, { c, state: 'skip', note: s.slice(6, -1), seconds: 0 }) }
 const toRun = todo.filter((c) => !results.has(c.name))
 
-async function runOne(c) {
+async function runOne(c: { name: string; cwd: string; run: string[]; profiles?: string[]; seconds: number; needsFile?: string; local?: string; profileOnly?: boolean }) {
   const scratch = mkdtempSync(join(tmpdir(), `check-${c.name}-`))
   // Any {name} but {scratch} is a free port: the same port for the same name within one check.
   const ports = { away: await freePort() }
-  const fill = async (a) => {
+  const fill = async (a: string) => {
     let out = a.replace('{scratch}', scratch)
     for (const [, name] of out.matchAll(/\{(\w+)\}/g)) {
       ports[name] ??= await freePort()
@@ -163,7 +164,7 @@ async function runOne(c) {
     }
     return out
   }
-  const argv = []
+  const argv: string[] = []
   for (const a of c.run) argv.push(await fill(a))
   const t0 = Date.now()
   // VILLAGER_PORT: a port with no host behind it. A check that starts its own stub host sets its own; one that does not would otherwise reach 5190.
@@ -202,7 +203,7 @@ const w = Math.max(...rows.map((r) => r.c.name.length))
 for (const r of rows) console.log(`${r.c.name.padEnd(w)}  ${r.state.padEnd(4)}  ${String(r.seconds.toFixed(1)).padStart(6)}s${r.note ? '  ' + r.note : ''}`)
 const failed = rows.filter((r) => r.state === 'fail')
 for (const r of failed) console.log(`\n--- ${r.c.name} (${r.note}), full log .check/${r.c.name}.log\n${r.tail}`)
-const n = (s) => rows.filter((r) => r.state === s).length
+const n = (s: string) => rows.filter((r) => r.state === s).length
 console.log(`\n${n('pass')} passed, ${failed.length} failed, ${n('skip')} skipped in ${((Date.now() - t0) / 1000).toFixed(0)}s`)
 // A check asked for by name and skipped, or a run in which nothing ran, is not a pass.
 const unrun = wanted ? rows.filter((r) => r.state === 'skip').map((r) => r.c.name) : []

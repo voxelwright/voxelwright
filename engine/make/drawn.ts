@@ -2,7 +2,7 @@
 // thing from five sides (left, right, front, rear, top, no perspective), and the builder carves and paints cells from
 // those views (draw/sheet.py). What a picture cannot say (how big it is, what it is made of, whether it is driven
 // and how fast such a thing goes, and whether it is a thing to draw at all) a model says beside it, at the same
-// time (`FACTS`). The cells go into the world as any reply of cells goes (make.mjs), a driven one alive
+// time (`FACTS`). The cells go into the world as any reply of cells goes (make.ts), a driven one alive
 // (make/drivable.ts), and are kept on the asker's shelf, so the same words stand at once the next time.
 //
 //   the drawer   fal.ai's nano-banana-2, words only, through its sync API (.agents/skills/fal-model-api): `falDrawer`
@@ -36,7 +36,7 @@ export interface Builder { build(sheet: string, long: number, to: string): Promi
 /** How far a drawing has come, for the one who waits. */
 export interface Stage { stage: string; name?: string; at?: number[]; facing?: Facing; size?: number[]; why?: string }
 export type Say = (words: string, stage?: Stage) => unknown
-/** What came of making the drawn thing (make.mjs `make`), as far as it is read here. */
+/** What came of making the drawn thing (make.ts `make`), as far as it is read here. */
 export interface MadeDrawn { state: string; why?: string; left?: unknown }
 /** What a drawn thing is made with: `world`, `where` and `journal` are handed on as they are. */
 export interface Drawing<World, Where, Journal> {
@@ -233,9 +233,9 @@ export function unlike([W, H, L]: number[], [wm, hm, lm]: number[]) {
 const within = <T>(p: Promise<T>, ms: number, why: string) => Promise.race([p, new Promise<never>((_, no) => setTimeout(() => no(new Error(why)), ms).unref())])
 
 /**
- * Draws a wish and makes it (make.mjs `make`, as a reply of cells). `draw` is the drawer ((words, signal) to { png,
+ * Draws a wish and makes it (make.ts `make`, as a reply of cells). `draw` is the drawer ((words, signal) to { png,
  * ms, model }), `know` how the model beside it is asked ({ system, prompt } to { text, ms }), `make` and `ground` are
- * make.mjs's (passed in: make.mjs imports this). `sheets`: a folder where each sheet drawn is kept, with what was
+ * make.ts's (passed in: make.ts imports this). `sheets`: a folder where each sheet drawn is kept, with what was
  * asked and found (for looking at by hand). Resolves to { made, text, entry, times } when it was sent (whatever the
  * world said), or null with `why` when nothing was sent and the wish should go the way it went before.
  * `say(words, stage)` hears how it goes: { stage: 'place' }, { stage: 'drawing' }, { stage: 'shaped' }, then make's.

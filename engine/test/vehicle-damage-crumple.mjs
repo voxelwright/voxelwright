@@ -17,7 +17,7 @@
 //      cabin/glass/wheel exclusions, clearcoat stripping, primer darkening, bare-steel exposure, and half-pixel
 //      jitter stability at `fw = 0.50`.
 //
-// Real Dawn WebGPU mode (`node engine/heavy.mjs gpu -- node engine/test/vehicle-damage-crumple.mjs --gpu`):
+// Real Dawn WebGPU mode (`node engine/heavy.ts gpu -- node engine/test/vehicle-damage-crumple.mjs --gpu`):
 //   Compiles `SCULPTED_CAR_COLOR_WGSL` & `SCULPTED_CAR_SHADOW_WGSL` on Dawn, executes real WebGPU compute +
 //   fragment readbacks of unmodified `VEHICLE_DAMAGE_WGSL` (including non-frontal hood zero, groove normal tilt,
 //   and half-pixel jitter stability), AND executes a real composed `vs_sculpted` + `fs_sculpted_vel` render pass

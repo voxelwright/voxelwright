@@ -11,7 +11,7 @@ import { dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { arg, chrome, here, serve, still } from './test/kit.mjs'
 import { plain } from './player/serve.ts'
-import { classifyFeedback } from './scan.mjs'
+import { classifyFeedback } from './scan.ts'
 import type { Browser, Page } from 'playwright'
 import type { Anomaly, AnomalyKind, CrashBreadcrumb, CrashEvent, FeedbackPayload, GeoRef, Keyframe, ReplayEdit, SessionTrace } from './page/recorder.ts'
 

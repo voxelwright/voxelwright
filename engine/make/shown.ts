@@ -13,7 +13,7 @@ export interface Shown extends Pick<Cells, 'size' | 'cells'> { fine?: (Pick<Cell
 export interface Ghost { grain: number; low: number[]; size: [number, number, number]; faces: ReturnType<typeof faces> }
 
 /**
- * A thing as `kept` (make.mjs) gives it, facing a way, as cells in the world's frame: { grain, low, size, faces }.
+ * A thing as `kept` (make.ts) gives it, facing a way, as cells in the world's frame: { grain, low, size, faces }.
  * `low` is where its lowest corner lies from the place it stands (`origin`, in the world's cells) in its own cells,
  * `grain` how many of those make one of the world's. Drawn at `origin + low / grain` with no turn, it is where its
  * cells will be.

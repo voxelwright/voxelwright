@@ -1,13 +1,13 @@
-// Bay packs, release tiles, characters, weapons, and static asset routes extracted from engine/serve.mjs (#1500).
+// Bay packs, release tiles, characters, weapons, and static asset routes extracted from engine/serve.ts (#1500).
 import { existsSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { foreign } from '../guard.mjs'
-import { MIME_TYPES, isInsideDir } from '../http-util.mjs'
+import { foreign } from '../guard.ts'
+import { MIME_TYPES, isInsideDir } from '../http-util.ts'
 import { pilotDirectory, type Send } from './studio.ts'
 
-/** What these routes serve of the release the worlds stand on (ground.mjs). */
+/** What these routes serve of the release the worlds stand on (ground.ts). */
 export interface ServedGround {
   object(path: string): Promise<Uint8Array | null>
   heroes?: Uint8Array | null
@@ -22,7 +22,7 @@ export interface ServedGround {
   places?: (() => Promise<Uint8Array>) | false | null
 }
 
-/** What these routes take from serve.mjs. */
+/** What these routes take from serve.ts. */
 export interface BayAssetsContext {
   root: string
   /** Null: the generated town. */
