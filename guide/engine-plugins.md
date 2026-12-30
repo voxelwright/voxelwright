@@ -101,7 +101,8 @@ node make/rules.mjs "a busker who plays when someone stops to listen" --world ht
 
 1. The model is given the guide, fetched from the server each time, so it writes against what this build can really do.
 2. It answers with the rule and with a list of what it could not do with what the engine offers. That list goes to `~/.village/engine/cannot.jsonl` and to the server (`POST /world/gap`). It is the input of [the workshop](https://github.com/voxelwright/voxelwright/tree/main/engine/workshop).
-3. The rule is tried in a world of its own, with someone standing beside it who talks and walks. One that does not start, goes wrong or is slow is sent back with why, up to three times. After that the best one that kept running is put in, marked rough (one the engine stopped is refused).
+3. Before starting a trial world, `engine/make/rule-check.mjs` runs an in-memory TypeScript 7 (`@typescript/native`) check against `engine/make/rule-world.d.ts` (the type description of `on`, `world`, people, things and every request in `does`, including bundled plugins). Clear mistakes — syntax errors, unknown names, unknown `world` members, misspelled known fields and missing required arguments — are all reported together with line numbers on the existing retry path in milliseconds, without waiting for a trial. Possible nulls and other type mismatches never refuse on their own (they are appended as short hints only when a rule is already refused), and neither does a global or a `world` member the rule makes itself or asks about first, since the sandbox runs both. The third and last try goes to its trial whatever the check says. When `@typescript/native` is not installed (such as in the packaged dedicated server), will not start or fails, the check logs one line and skips straight to the trial.
+4. The rule is tried in a world of its own, with someone standing beside it who talks and walks. One that does not start, goes wrong or is slow is sent back with why, up to three times. After that the best one that kept running is put in, marked rough (one the engine stopped is refused).
 
 `--change id` changes a rule that is there. The ask bar reaches the same writer through the helper's `/rule`, `/imagine` and `/realm`. A realm may also keep a rule under the id `director` (`engine/make/director.mjs`), which watches how people play and stirs things up. The world lets it run only while the realm's record says `director: true` and someone's model answers for the world.
 
@@ -199,6 +200,7 @@ node plugins/gone/check.mjs     # one plugin's check
 node test/plugged.mjs           # every plugin's check; a world side with no check fails
 node test/rules.mjs             # rules run, change while running, survive a restart, stay in their box
 node test/rulewrite.mjs         # a rule written from words, with kept replies and no model
+node test/rule-check.mjs        # static rule type check, world.d.ts parity with does, and missing-package fallback
 node test/realms.mjs            # realms start, rest, survive a restart and stay apart
 node ../games/voxels-world/test/frame-worker-fixes.mjs # retry missing tiles and supersede a pending reload
 node test/whole.mjs             # every event and want is still in the guide
