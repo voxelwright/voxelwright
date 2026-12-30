@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Minimal, zero-dependency RFC 6455 WebSocket server over node:http upgrades (#98).
 // Supports text and binary frames, fragmented messages, 16-bit and 64-bit payload lengths,
 // ping/pong heartbeats, clean close handshakes, and bounded frame size.
@@ -29,18 +28,38 @@ function encodeFrame(opcode: number, payload: string | Buffer<ArrayBuffer>) {
   return Buffer.concat([header, data])
 }
 
+/** How a socket ended, as its close listeners are told. */
+export interface SocketClosed {
+  code: number
+  reason: string
+}
+
+/** What a socket's owner can listen for. A text message arrives as a string, a binary one as bytes. */
+export interface SocketEvents {
+  message: (data: string | Buffer<ArrayBuffer>, binary: boolean) => void
+  close: (closed: SocketClosed) => void
+  error: (err: Error) => void
+  pong: (payload: Buffer<ArrayBuffer>) => void
+}
+
+export interface SocketOptions {
+  /** How often to ping, in milliseconds. 0 turns the heartbeat off. */
+  pingMs?: number
+}
+
 export class StudioWebSocket {
   #socket: import('node:stream').Duplex
   #buf = Buffer.alloc(0)
   #fragOpcode: number | null = null
   #fragChunks: Buffer<ArrayBuffer>[] = []
   #closed = false
-  #listeners = { message: new Set(), close: new Set(), error: new Set(), pong: new Set() }
+  #listeners: { [E in keyof SocketEvents]: Set<SocketEvents[E]> } = { message: new Set(), close: new Set(), error: new Set(), pong: new Set() }
   #pingTimer: NodeJS.Timeout | null = null
 
-  constructor(socket: import('node:stream').Duplex, head = Buffer.alloc(0), { pingMs = 20_000 }: { pingMs?: number } = {}) {
+  constructor(socket: import('node:stream').Duplex, head = Buffer.alloc(0), { pingMs = 20_000 }: SocketOptions = {}) {
     this.#socket = socket
-    socket.setNoDelay(true)
+    // An HTTP upgrade hands over the connection's own net.Socket, which Node's types call a Duplex.
+    ;(socket as import('node:net').Socket).setNoDelay(true)
     if (head.length) this.#onData(head)
     socket.on('data', (chunk) => this.#onData(chunk))
     socket.on('close', () => this.#finish(1006, ''))
@@ -58,19 +77,19 @@ export class StudioWebSocket {
 
   get open() { return !this.#closed && !this.#socket.destroyed }
 
-  on(event: string, fn: { (raw: string): void; (): void; (raw: string): Promise<void>; (): void }) {
+  on<E extends keyof SocketEvents>(event: E, fn: SocketEvents[E]) {
     this.#listeners[event]?.add(fn)
     return () => this.#listeners[event]?.delete(fn)
   }
 
-  send(data: string) {
+  send(data: string | Buffer<ArrayBuffer>) {
     if (!this.open) return false
     const opcode = typeof data === 'string' ? 0x1 : 0x2
     this.#socket.write(encodeFrame(opcode, data))
     return true
   }
 
-  sendJson(value) {
+  sendJson(value: unknown) {
     return this.send(JSON.stringify(value))
   }
 
@@ -97,7 +116,7 @@ export class StudioWebSocket {
     for (const fn of this.#listeners.close) fn({ code, reason })
   }
 
-  #onData(chunk: Buffer<ArrayBuffer> | Uint8Array<ArrayBufferLike>) {
+  #onData(chunk: Buffer<ArrayBuffer>) {
     this.#buf = this.#buf.length ? Buffer.concat([this.#buf, chunk]) : chunk
     while (this.#buf.length >= 2 && !this.#closed) {
       const b0 = this.#buf[0], b1 = this.#buf[1]
@@ -177,7 +196,7 @@ export class StudioWebSocket {
 }
 
 /** Completes an HTTP->WebSocket upgrade handshake and returns a StudioWebSocket, or null if invalid. */
-export function acceptWebSocket(req: import('node:http').IncomingMessage, socket: import('node:stream').Duplex, head: NonSharedBuffer, options = {}) {
+export function acceptWebSocket(req: import('node:http').IncomingMessage, socket: import('node:stream').Duplex, head: NonSharedBuffer, options: SocketOptions = {}) {
   const key = req.headers['sec-websocket-key']
   const upgrade = String(req.headers.upgrade ?? '').toLowerCase()
   if (upgrade !== 'websocket' || typeof key !== 'string' || !key.trim()) {

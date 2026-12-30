@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Perf Lab runs on this checkout. Keep Playwright, Vulkan and the replay core out of Studio's startup path.
 import { execFile } from 'node:child_process'
 import { existsSync, readFileSync, statSync } from 'node:fs'
@@ -6,11 +5,38 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 
+/** One argument in a tool's JSON schema, as far as `validate` reads it. */
+export interface ArgumentSpec {
+  type?: string
+  description?: string
+  enum?: readonly unknown[]
+  const?: boolean
+  anyOf?: readonly ArgumentSpec[]
+  items?: ArgumentSpec
+  minLength?: number
+  minItems?: number
+  maxItems?: number
+  minimum?: number
+  maximum?: number
+  exclusiveMinimum?: number
+  multipleOf?: number
+}
+
+/** One Perf Lab tool, as MCP lists it. */
+export interface PerfTool {
+  name: string
+  description: string
+  inputSchema: { type: string; properties: Record<string, ArgumentSpec>; required: string[]; additionalProperties: boolean }
+}
+
+/** What a failed child process is rejected with. */
+type ChildFailure = import('node:child_process').ExecFileException & { stderr?: string }
+
 const text = { type: 'string', minLength: 1 }
 const choice = (...values: string[]) => ({ type: 'string', enum: values })
 const count = { type: 'integer', minimum: 1 }
 const worktreePath = { type: 'string', minLength: 1, description: 'Optional worktree root path (defaults to MCP server checkout). Relative paths in arguments resolve inside this directory.' }
-const tool = (name: string, description: string, properties, required = ['action']) => ({
+const tool = (name: string, description: string, properties: Record<string, ArgumentSpec>, required = ['action']): PerfTool => ({
   name: 'game_perf_' + name, description,
   inputSchema: { type: 'object', properties: { ...properties, worktreePath }, required, additionalProperties: false },
 })
@@ -56,12 +82,12 @@ export const perfTools = [
 ]
 
 // The bridge and direct JSON-RPC clients can bypass client-side schema validation.
-function validate(name: string, args, tools = perfTools) {
+function validate(name: string, args: unknown, tools = perfTools) {
   const schema = tools.find(t => t.name === name)?.inputSchema
   if (!schema) throw Error('Unknown Perf Lab tool ' + name)
   if (!args || typeof args !== 'object' || Array.isArray(args)) throw Error('Expected an arguments object')
   for (const key of schema.required) if (!Object.hasOwn(args, key)) throw Error(name + ' requires ' + key)
-  for (const [key, value] of Object.entries(args)) {
+  for (const [key, value] of Object.entries(args as Record<string, unknown>)) {
     if (!Object.hasOwn(schema.properties, key)) throw Error(name + ' has no argument ' + key)
     const spec = schema.properties[key]
     if (spec.enum && !spec.enum.includes(value)) throw Error(key + ' must be one of ' + spec.enum.join(', '))
@@ -69,20 +95,21 @@ function validate(name: string, args, tools = perfTools) {
     const other = spec.anyOf?.[1]
     if (other && value !== null && !Array.isArray(value) && typeof value === other.type && (!('const' in other) || value === other.const)) continue
     if (spec.type === 'array') {
-      if (!Array.isArray(value) || value.length < spec.minItems || value.length > (spec.maxItems ?? Infinity) || !value.every(s => typeof s === 'string' && s.trim())) {
+      if (!Array.isArray(value) || value.length < spec.minItems! || value.length > (spec.maxItems ?? Infinity) || !value.every((s: unknown) => typeof s === 'string' && s.trim())) {
         throw Error(key === 'diff' ? 'diff needs two WGSL paths' : key + ' needs a list of nonempty paths')
       }
     } else if (spec.type === 'boolean') {
       if (typeof value !== 'boolean') throw Error(key + ' must be true or false')
     } else if (spec.type === 'number' || spec.type === 'integer') {
+      // `value` is a number once it is finite. A bound the schema leaves out is undefined, and compares as false.
       if (!Number.isFinite(value) || (spec.type === 'integer' && !Number.isSafeInteger(value)) ||
-          value < spec.minimum || value <= spec.exclusiveMinimum || value > spec.maximum) throw Error('Invalid ' + key + ' value: ' + value)
-      if (spec.multipleOf && value % spec.multipleOf) throw Error(key + ' must be a multiple of ' + spec.multipleOf)
+          (value as number) < (spec.minimum as number) || (value as number) <= (spec.exclusiveMinimum as number) || (value as number) > (spec.maximum as number)) throw Error('Invalid ' + key + ' value: ' + (value as number))
+      if (spec.multipleOf && (value as number) % spec.multipleOf) throw Error(key + ' must be a multiple of ' + spec.multipleOf)
     } else if (typeof value !== 'string' || !value.trim()) throw Error(key + ' must be a nonempty string')
   }
 }
 
-function resolveWorktreeRoot(wtPath: string | undefined) {
+function resolveWorktreeRoot(wtPath: unknown) {
   if (wtPath === undefined) return null
   if (typeof wtPath !== 'string' || !wtPath.trim()) throw Error('worktreePath must be a nonempty string')
   const root = resolve(wtPath)
@@ -102,9 +129,9 @@ function resolveWorktreeRoot(wtPath: string | undefined) {
 
 // The kit owns a process-wide GPU lease and logs waits on stdout. Isolate it and CPU-heavy replays
 // from the bridge and its JSON-RPC stream. Only the requested provider loads in the child.
-export async function callPerf(name: string, args) {
+export async function callPerf(name: string, args: unknown): Promise<unknown> {
   if (!args || typeof args !== 'object' || Array.isArray(args)) throw Error('Expected an arguments object')
-  const wtRoot = resolveWorktreeRoot(args.worktreePath)
+  const wtRoot = resolveWorktreeRoot((args as Record<string, unknown>).worktreePath)
   if (!wtRoot) validate(name, args)
   // Pass the already-resolved absolute worktreePath so a relative path is never resolved twice inside cwd=wtRoot.
   const childArgs = wtRoot ? { ...args, worktreePath: wtRoot } : args
@@ -113,25 +140,25 @@ export async function callPerf(name: string, args) {
       { timeout: 660_000, maxBuffer: 32 * 1024 * 1024, ...(wtRoot ? { cwd: wtRoot } : {}) })
     return JSON.parse(stdout)
   } catch (err) {
-    const interrupted = err.killed || err.signal || err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
-    const stderr = err.stderr?.trim()
-    if (!interrupted) throw Error(stderr || err.message)
-    const reason = err.signal ? `${err.signal} ${err.message}` : err.message
+    const interrupted = (err as ChildFailure).killed || (err as ChildFailure).signal || (err as ChildFailure).code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
+    const stderr = (err as ChildFailure).stderr?.trim()
+    if (!interrupted) throw Error(stderr || (err as ChildFailure).message)
+    const reason = (err as ChildFailure).signal ? `${(err as ChildFailure).signal} ${(err as ChildFailure).message}` : (err as ChildFailure).message
     throw Error(stderr && !reason.includes(stderr) ? reason + '\n' + stderr : reason)
   }
 }
 
-const flags = (options: { [s: string]: unknown } | ArrayLike<unknown>) => Object.entries(options).map(([key, value]) => '--' + key + '=' + value)
+const flags = (options: Record<string, unknown>) => Object.entries(options).map(([key, value]) => '--' + key + '=' + value)
 
 // The A/B CLI prints its JSON report synchronously. Forward unrelated messages to stderr
 // and restore logging even when argument or capture validation throws.
 function abReport(main: (arg0: string[]) => void, argv: string[]) {
   const log = console.log
-  let report
+  let report: unknown
   console.log = (...values) => {
     const [message] = values
     if (values.length !== 1 || typeof message !== 'string') return log(...values)
-    let parsed
+    let parsed: { dryRun?: unknown; verdict?: unknown } | null
     try { parsed = JSON.parse(message) } catch { return log(message) }
     if (parsed?.dryRun || parsed?.verdict) report = parsed
     else log(message)
@@ -141,8 +168,9 @@ function abReport(main: (arg0: string[]) => void, argv: string[]) {
   return report
 }
 
-async function run(name: string, args, engineRoot: string) {
-  const perfMod = (file: string) => import(pathToFileURL(join(engineRoot, 'perf', file)))
+async function run(name: string, args: Record<string, unknown>, engineRoot: string): Promise<unknown> {
+  // `import()` takes a URL object, which its type does not say.
+  const perfMod = (file: string) => import(pathToFileURL(join(engineRoot, 'perf', file)) as URL & string)
   const pageFile = (file: string) => join(engineRoot, 'page', file)
   const { action, ...options } = args
   switch (name) {
@@ -152,12 +180,12 @@ async function run(name: string, args, engineRoot: string) {
       const isa = await perfMod('shader-isa.mjs')
       if (pass) return isa.inspectEnginePass(pass, opts)
       if (vxshader) return isa.inspectVxShader(vxshader, opts)
-      const inspect = (path) => isa.inspectWgsl(path, { ...opts, isFile: true })
-      return diff ? isa.diffIsa(inspect(diff[0]), inspect(diff[1])) : inspect(wgsl)
+      const inspect = (path: unknown) => isa.inspectWgsl(path, { ...opts, isFile: true })
+      return diff ? isa.diffIsa(inspect((diff as string[])[0]), inspect((diff as string[])[1])) : inspect(wgsl)
     }
     case 'game_perf_frame_bench': {
       // The CLI also accepts executable modules. Only JSON edits travel through MCP.
-      for (const path of [args.patch, args.matrix]) if (path && !path.endsWith('.json')) throw Error('Use a .json patch or matrix')
+      for (const path of [args.patch, args.matrix]) if (path && !(path as string).endsWith('.json')) throw Error('Use a .json patch or matrix')
       const { main } = await perfMod('frame-lab.mjs')
       return JSON.parse(await main([action, '--json', ...flags(options)]))
     }
@@ -167,9 +195,9 @@ async function run(name: string, args, engineRoot: string) {
       const symbols = args.symbols ?? (existsSync(local) ? local : null)
       if (args.wasm && !symbols) throw Error('Provide symbols to verify against wasm')
       try { return runAutopsy({ ...args, symbols }) } catch (err) {
-        const symbolError = err.message.includes(local) || /--symbols|names were verified/.test(err.message)
+        const symbolError = (err as Error).message.includes(local) || /--symbols|names were verified/.test((err as Error).message)
         if (args.symbols === undefined && symbols === local && symbolError) {
-          throw Error(err.message + ' (pass symbols: false to keep numeric Wasm frames)')
+          throw Error((err as Error).message + ' (pass symbols: false to keep numeric Wasm frames)')
         }
         throw err
       }
@@ -180,7 +208,7 @@ async function run(name: string, args, engineRoot: string) {
         const extra = Object.keys(options).filter(key => key !== 'timeline')
         if (extra.length) throw Error('analyze does not accept ' + extra.join(', '))
         if (!args.timeline) throw Error('analyze requires a timeline JSON path')
-        return analyzeTimeline(JSON.parse(readFileSync(args.timeline, 'utf8')))
+        return analyzeTimeline(JSON.parse(readFileSync(args.timeline as string, 'utf8')))
       }
       if (args.timeline) throw Error('Use analyze with a saved timeline')
       const { analysis, errors, consoleErrors, cdpErrors } = await runLedgerCapture(options)
@@ -206,7 +234,7 @@ async function run(name: string, args, engineRoot: string) {
       if (action === 'judge' && !matched) throw Error('judge requires a matched.json path in matched')
       if (action === 'plan' && matched) throw Error('Use judge with matched')
       if (maxAttempts) rest['max-attempts'] = maxAttempts
-      const command = action === 'judge' ? ['judge', resolve(matched)] : ['run', '--dry-run']
+      const command = action === 'judge' ? ['judge', resolve(matched as string)] : ['run', '--dry-run']
       return abReport(main, [...command, '--json', ...flags(rest)])
     }
     case 'game_perf_ceilings': {
@@ -221,7 +249,7 @@ async function run(name: string, args, engineRoot: string) {
       if (typeof args.isa === 'string') throw Error('scan takes isa: true; use fuse for a saved ISA report')
       for (const [key, ok, needs] of [['isaPass', args.isa, 'isa: true'], ['view', args.frameVis || args.frameShade, 'frameVis or frameShade'],
         ['size', args.frameVis || args.frameShade, 'frameVis or frameShade'], ['dist', args.frameVis || args.frameShade, 'frameVis or frameShade'],
-        ['iters', args.frameVis || args.frameShade, 'frameVis or frameShade'], ['symbols', args.autopsy, 'autopsy'], ['wasm', args.tape, 'tape']]) {
+        ['iters', args.frameVis || args.frameShade, 'frameVis or frameShade'], ['symbols', args.autopsy, 'autopsy'], ['wasm', args.tape, 'tape']] as [string, unknown, string][]) {
         if (args[key] !== undefined && !ok) throw Error(key + ' needs ' + needs)
       }
       const { scanCeilings } = await perfMod('ceilings.mjs')
@@ -235,7 +263,8 @@ if (import.meta.main) {
   const [, , name, json] = process.argv
   console.log = console.error
   try {
-    const parsed = JSON.parse(json)
+    // `callPerf` checked that this is an object.
+    const parsed: Record<string, unknown> = JSON.parse(json)
     const wtRoot = resolveWorktreeRoot(parsed.worktreePath)
     const { worktreePath: _wt, ...toolArgs } = parsed
     const engineRoot = wtRoot ? join(wtRoot, 'engine') : fileURLToPath(new URL('..', import.meta.url))
@@ -243,12 +272,12 @@ if (import.meta.main) {
       let targetTools = perfTools
       const targetPerf = join(engineRoot, 'studio', 'perf.ts')
       if (existsSync(targetPerf) && resolve(targetPerf) !== resolve(fileURLToPath(import.meta.url))) {
-        const mod = await import(pathToFileURL(targetPerf))
+        const mod = await import(pathToFileURL(targetPerf) as URL & string)
         if (Array.isArray(mod.perfTools)) targetTools = mod.perfTools
       }
       validate(name, toolArgs, targetTools)
     }
     const result = await run(name, toolArgs, engineRoot)
     process.stdout.write(JSON.stringify(result))
-  } catch (err) { console.error(err.message); process.exitCode = 1 }
+  } catch (err) { console.error((err as Error).message); process.exitCode = 1 }
 }

@@ -1,11 +1,27 @@
-// @ts-nocheck
 // RFC 9449 DPoP (Demonstrating Proof-of-Possession) ES256 client proofs compatible with T3 Code's
 // server verifier (packages/shared/src/dpop.ts & apps/server/src/auth/dpop.ts) (#98).
 // Uses WebCrypto (crypto.subtle) available identically in Node 25 and modern browsers.
 import { createHash, randomUUID } from 'node:crypto'
 
 const b64url = (bytes: Buffer<ArrayBuffer> | Uint8Array<ArrayBuffer>) => Buffer.from(bytes).toString('base64url')
-const b64urlJson = (obj) => b64url(Buffer.from(JSON.stringify(obj), 'utf8'))
+const b64urlJson = (obj: object) => b64url(Buffer.from(JSON.stringify(obj), 'utf8'))
+
+/** The public half of a proof key, as a proof's header carries it. */
+export interface DpopPublicJwk {
+  kty: string
+  crv: string
+  x: string | undefined
+  y: string | undefined
+}
+
+/** A proof keypair: the live keys, and the JWKs they are saved as. */
+export interface DpopKeyPair {
+  privateKey: CryptoKey
+  publicKey: CryptoKey
+  privateJwk: JsonWebKey
+  publicJwk: DpopPublicJwk
+  thumbprint: string
+}
 
 /** Strips query & fragment from a URL per RFC 9449 §4.2 `htu` rules. */
 export function normalizeDpopHtu(rawUrl: string | URL) {
@@ -20,7 +36,7 @@ export function dpopAccessTokenHash(token: string) {
 }
 
 /** RFC 7638 JWK thumbprint matching T3 Code's computeDpopJwkThumbprint. */
-export function dpopThumbprint(publicJwk: { kty: string; crv: string; x: string | undefined; y: string | undefined }) {
+export function dpopThumbprint(publicJwk: DpopPublicJwk) {
   const canonical = JSON.stringify({
     crv: publicJwk.crv,
     kty: publicJwk.kty,
@@ -31,7 +47,7 @@ export function dpopThumbprint(publicJwk: { kty: string; crv: string; x: string 
 }
 
 /** Generates a fresh P-256 ES256 DPoP keypair and returns serializable JWK + live CryptoKeys. */
-export async function generateDpopKeyPair() {
+export async function generateDpopKeyPair(): Promise<DpopKeyPair> {
   const pair = await globalThis.crypto.subtle.generateKey(
     { name: 'ECDSA', namedCurve: 'P-256' },
     true,
@@ -50,7 +66,7 @@ export async function generateDpopKeyPair() {
 }
 
 /** Rehydrates a persisted DPoP keypair from its private JWK. */
-export async function importDpopKeyPair(privateJwk: JsonWebKey) {
+export async function importDpopKeyPair(privateJwk: JsonWebKey): Promise<DpopKeyPair> {
   const privateKey = await globalThis.crypto.subtle.importKey(
     'jwk',
     privateJwk,
@@ -76,7 +92,10 @@ export async function importDpopKeyPair(privateJwk: JsonWebKey) {
 }
 
 /** Signs one `dpop+jwt` ES256 proof (IEEE P1363 r||s format, which WebCrypto ECDSA emits natively). */
-export async function createDpopProof(keyPair, { method, url, accessToken }) {
+export async function createDpopProof(
+  keyPair: DpopKeyPair,
+  { method, url, accessToken }: { method: string; url: string | URL; accessToken?: string },
+) {
   const header = {
     typ: 'dpop+jwt',
     alg: 'ES256',

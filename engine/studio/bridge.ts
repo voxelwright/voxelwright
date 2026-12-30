@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// @ts-nocheck
 // Voxelwright Studio Bridge (#98): local loopback owner-only daemon connecting:
 //   1. The in-game native T3 Code IDE (`engine/page/studio/`) <-> T3 Code server(s) via native Effect RPC / HTTP / DPoP
 //   2. Live user browser tabs AND headless Playwright+WebGPU Chrome instances <-> `voxelwright-game` MCP server
@@ -14,7 +13,7 @@
 import { randomBytes } from 'node:crypto'
 import { readBody as readHttpBody, safeEqual } from '../http-util.mjs'
 export { safeEqual }
-import { existsSync, realpathSync, type PathLike } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { dirname, join, resolve } from 'node:path'
@@ -26,7 +25,11 @@ import {
   DEFAULT_STUDIO_DIR,
   discoverLocalT3Server,
   T3ConnectionManager,
+  type DispatchMessageInput,
+  type HttpError,
+  type LaunchThreadInput,
 } from './t3-client.ts'
+import type { GameBookmark } from '../page/studio/types.ts'
 import { materialLibrary } from '../shader/material.ts'
 import { shaderRequests } from './shader.ts'
 import { acceptWebSocket, rejectUpgrade } from './ws-server.ts'
@@ -34,7 +37,109 @@ import { acceptWebSocket, rejectUpgrade } from './ws-server.ts'
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]'])
 const MAX_BODY_BYTES = 24 << 20 // 24 MiB (WebM clips / screenshots)
 
-const canonicalPath = (p: PathLike | undefined) => {
+/**
+ * A route's JSON body. The routes pass its fields on as they came, so they are taken for this here: a field a route
+ * needs and does not get fails where it is used. Each route reads its own few.
+ */
+interface RequestBody {
+  // T3: pairing, RPC and HTTP passthroughs.
+  accessToken: string
+  httpBaseUrl: string
+  pairingUrl?: string
+  host?: string
+  pairingCode?: string
+  label?: string
+  environmentId: string
+  method: string
+  payload?: object
+  timeoutMs?: number
+  path: string
+  body?: unknown
+  orchestration?: unknown
+  // T3: threads and messages.
+  projectId?: string
+  threadId: string
+  title?: string
+  text?: string
+  files?: unknown
+  contextRecords?: unknown
+  modelSelection?: LaunchThreadInput['modelSelection']
+  runtimeMode?: LaunchThreadInput['runtimeMode']
+  interactionMode?: LaunchThreadInput['interactionMode']
+  workspaceStrategy?: LaunchThreadInput['workspaceStrategy']
+  dispatchMode?: DispatchMessageInput['dispatchMode']
+  deliveryIntent?: DispatchMessageInput['deliveryIntent']
+  freshContext?: boolean
+  // Shader comparison.
+  source?: unknown
+  budget?: unknown
+  layer: string
+  brief: string
+  // Game sessions and worktrees.
+  sessionId: string
+  agentId?: string
+  op: string
+  action?: unknown
+  viewerId?: string
+  worktreePath: string
+  slug?: unknown
+  bookmark?: GameBookmark | null
+  assert?: RegressionTestInput['assert']
+}
+
+/** A file a page attaches to a message. */
+interface AttachedFile {
+  name: string
+  mimeType: string
+  dataBase64: unknown
+  type?: string
+  label?: string
+}
+
+/** What the Studio UI sends over its socket (engine/page/studio/transport.ts). Each field is taken for this. */
+interface UiMessage {
+  type?: unknown
+  id?: unknown
+  subId?: unknown
+  environmentId?: string
+  method: string
+  payload?: object
+  timeoutMs?: number
+}
+
+/** The parts of a captured bookmark that a regression check is written from. A request sends them, so all are checked. */
+export interface RegressionBookmark {
+  at?: unknown
+  look?: unknown
+  hour?: unknown
+  weather?: unknown
+  reproUrl?: unknown
+  realm?: unknown
+}
+
+export interface RegressionTestInput {
+  slug: string
+  title?: unknown
+  bookmark?: RegressionBookmark | null
+  assert?: { maxFrameMs?: unknown }
+}
+
+export interface StudioBridgeOptions {
+  port?: number
+  gameUrl?: string
+  secret?: string
+  studioDir?: string
+  capturesDir?: string
+  turnIdleMs?: number
+  idleMs?: number
+  writeRuntimeState?: boolean
+  autoConnectT3?: boolean
+  t3Bin?: string
+  t3StateDir?: string
+  say?: (message: string) => void
+}
+
+const canonicalPath = (p: string) => {
   try { return realpathSync.native(p) } catch { return resolve(p) }
 }
 
@@ -56,9 +161,9 @@ function isLocalHost(host: string | undefined) {
 
 const readBody = (req: import('node:http').IncomingMessage, limit = MAX_BODY_BYTES) => readHttpBody(req, limit)
 
-async function readJson(req: import('node:http').IncomingMessage, limit = MAX_BODY_BYTES) {
+async function readJson(req: import('node:http').IncomingMessage, limit = MAX_BODY_BYTES): Promise<RequestBody> {
   const buf = await readBody(req, limit)
-  if (!buf.length) return {}
+  if (!buf.length) return {} as RequestBody
   try { return JSON.parse(buf.toString('utf8')) } catch { throw Object.assign(new Error('Invalid JSON body'), { status: 400 }) }
 }
 
@@ -70,11 +175,11 @@ async function readJson(req: import('node:http').IncomingMessage, limit = MAX_BO
  * view (`realmShot`) kept as evidence. It must fail before the fix and pass on the fix branch:
  *   cd engine && node test/<slug>.mjs [--shots <dir>]
  */
-export function buildRegressionTestSource({ slug, title, bookmark, assert: assertSpec = {} }) {
-  const nums = (v, n: number, fallback: number[]) => (Array.isArray(v) && v.length === n && v.every((x) => Number.isFinite(Number(x))) ? v.map((x) => Number(Number(x).toFixed(2))) : fallback)
+export function buildRegressionTestSource({ slug, title, bookmark, assert: assertSpec = {} }: RegressionTestInput) {
+  const nums = (v: unknown, n: number, fallback: number[]) => (Array.isArray(v) && v.length === n && v.every((x) => Number.isFinite(Number(x))) ? v.map((x) => Number(Number(x).toFixed(2))) : fallback)
   const at = nums(bookmark?.at, 3, [0, 40, 0])
   const look = nums(bookmark?.look, 2, [0, -10])
-  const hour = Number.isFinite(Number(bookmark?.hour)) && bookmark?.hour !== null ? Number(bookmark.hour) : null
+  const hour = Number.isFinite(Number(bookmark?.hour)) && bookmark?.hour !== null ? Number(bookmark!.hour) : null
   const weather = typeof bookmark?.weather === 'string' && /^[a-z]+$/.test(bookmark.weather) ? bookmark.weather : null
   const maxFrameMs = Number.isFinite(Number(assertSpec.maxFrameMs)) ? Number(assertSpec.maxFrameMs) : 33
   // Derive route pathname and safe realm/bay params from the bookmark's own reproUrl / realm (#391).
@@ -166,7 +271,7 @@ export async function createStudioBridge({
   t3Bin,
   t3StateDir,
   say = () => {},
-} = {}) {
+}: StudioBridgeOptions = {}) {
   const t3 = new T3ConnectionManager({ storePath: join(studioDir, 'environments.json') })
   const hub = new GameSessionHub({
     capturesDir,
@@ -175,11 +280,12 @@ export async function createStudioBridge({
     ...(idleMs !== undefined ? { idleMs } : {}),
   })
   const shaders = shaderRequests()
-  const mcp = createMcpHandler(hub, { shaders })
+  // mcp.mjs is still JavaScript, and its `= {}` default leaves `shaders` out of the type read from it.
+  const mcp = createMcpHandler(hub, { shaders } as object)
   const uiSockets = new Set<import('./ws-server.ts').StudioWebSocket>() // StudioWebSocket instances from in-game Studio UI (/studio/ws/t3)
-  const uiSubs = new Map() // ws -> Map<clientSubId, unsubscribeFn>
+  const uiSubs = new Map<import('./ws-server.ts').StudioWebSocket, Map<unknown, () => void>>() // each socket's subscriptions
 
-  const broadcastToUi = (msg) => {
+  const broadcastToUi = (msg: object) => {
     const frame = JSON.stringify(msg)
     for (const ws of uiSockets) {
       if (ws.open) ws.send(frame)
@@ -189,7 +295,7 @@ export async function createStudioBridge({
   t3.onEvent((ev) => broadcastToUi({ channel: 't3', ...ev }))
   hub.onEvent((ev) => broadcastToUi({ channel: 'game', ...ev }))
 
-  const corsHeaders = (req: import('node:http').IncomingMessage) => {
+  const corsHeaders = (req: import('node:http').IncomingMessage): Record<string, string> => {
     const origin = req.headers.origin
     return {
       ...(origin && isLocalOrigin(origin) ? { 'Access-Control-Allow-Origin': origin, Vary: 'Origin' } : {}),
@@ -200,7 +306,7 @@ export async function createStudioBridge({
     }
   }
 
-  const sendJson = (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse<import('node:http').IncomingMessage> & { req: import('node:http').IncomingMessage; }, status: number, data) => {
+  const sendJson = (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse<import('node:http').IncomingMessage> & { req: import('node:http').IncomingMessage; }, status: number, data: unknown) => {
     res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...corsHeaders(req) })
     res.end(JSON.stringify(data))
   }
@@ -209,8 +315,8 @@ export async function createStudioBridge({
   // (page, sector makers, shadow worker, and any worker re-hired later in the session) can fetch the built wasm
   // without putting X-Studio-Secret in URLs and without 401 expiry causing silent core reverts (#391).
   const WASM_TOKENS_MAX = 32
-  const wasmTokens = new Map() // token -> worktree (resolved path)
-  const issueWasmToken = (worktreePath: PathLike | undefined) => {
+  const wasmTokens = new Map<string, string>() // token -> worktree (resolved path)
+  const issueWasmToken = (worktreePath: string) => {
     const abs = canonicalPath(worktreePath)
     for (const [tok, wt] of wasmTokens) {
       if (wt === abs) {
@@ -283,7 +389,7 @@ export async function createStudioBridge({
         const localT3 = await discoverLocalT3Server(t3StateDir).catch(() => null)
         return sendJson(req, res, 200, {
           ok: true,
-          bridgeUrl: `http://127.0.0.1:${server.address().port}`,
+          bridgeUrl: `http://127.0.0.1:${(server.address() as import('node:net').AddressInfo).port}`,
           gameUrl,
           environments: t3.list(),
           activeEnvironmentId: t3.activeEnvironmentId,
@@ -349,7 +455,7 @@ export async function createStudioBridge({
         if (!client) return sendJson(req, res, 404, { error: 'No T3 environment connected' })
         const uploaded = []
         const contextRecords = [...(Array.isArray(body.contextRecords) ? body.contextRecords : [])]
-        for (const file of Array.isArray(body.files) ? body.files : []) {
+        for (const file of (Array.isArray(body.files) ? body.files : []) as AttachedFile[]) {
           const rawBytes = Buffer.from(String(file.dataBase64).replace(/^data:[^;]+;base64,/, ''), 'base64')
           const att = await client.uploadAttachment({
             name: file.name,
@@ -394,10 +500,12 @@ export async function createStudioBridge({
         if (!client) return sendJson(req, res, 404, { error: 'No T3 environment connected' })
         let turn
         if (compare) {
-          const session = body.sessionId && hub.getSession(body.sessionId)
+          // An empty id gives '' here, which `?.` does not stop at: it then throws on `agentCanActNow`, not the text below.
+          const session = (body.sessionId && hub.getSession(body.sessionId)) as ReturnType<typeof hub.getSession> | undefined
           if (!session?.control.agentCanActNow('mcp')) throw Error('Choose Let Agent Drive in Tools before requesting variations.')
           if (typeof body.source !== 'string' || Buffer.byteLength(body.source) > 8192) throw Error('Shader exceeds size limit')
-          const document = materialLibrary(null).create('panel', { source: body.source, instances: { body: {} }, protectedTargets: [], resources: {} })
+          // `create` never reads the storage: only `has`, `reopen` and `save` do.
+          const document = materialLibrary(null!).create('panel', { source: body.source, instances: { body: {} }, protectedTargets: [], resources: {} })
           const blur = body.budget === 'blur'
           turn = shaders.request({ control: session.control, document, revision: document.revision,
             compare: !blur && body.budget !== 'paint', asset: blur ? 'two-pass blur' : 'body paint',
@@ -407,7 +515,7 @@ export async function createStudioBridge({
         }
         const uploaded = []
         const contextRecords = [...(Array.isArray(body.contextRecords) ? body.contextRecords : [])]
-        for (const file of Array.isArray(body.files) ? body.files : []) {
+        for (const file of (Array.isArray(body.files) ? body.files : []) as AttachedFile[]) {
           const rawBytes = Buffer.from(String(file.dataBase64).replace(/^data:[^;]+;base64,/, ''), 'base64')
           const att = await client.uploadAttachment({ name: file.name, mimeType: file.mimeType, bytes: rawBytes, type: file.type })
           uploaded.push({ id: att.attachmentId, type: att.type, name: att.name, mimeType: att.mimeType, sizeBytes: att.sizeBytes })
@@ -430,7 +538,7 @@ export async function createStudioBridge({
           const proposal = await turn.result
           if (res.destroyed) return
           if (proposal.status === 'proposed' && !proposal.variations) {
-            return sendJson(req, res, 200, { answer: proposal.attempts.at(-1).answer })
+            return sendJson(req, res, 200, { answer: proposal.attempts.at(-1)!.answer })
           }
           if (!proposal.variations) throw Error(proposal.attempts.at(-1)?.diagnostics[0]?.message ?? proposal.status)
           return sendJson(req, res, 200, proposal.variations)
@@ -537,7 +645,7 @@ export async function createStudioBridge({
         if (!wt) return sendJson(req, res, 400, { error: 'worktree query parameter required' })
         const known = await hub.listWorktrees()
         const abs = canonicalPath(wt)
-        if (!known.some((w) => canonicalPath(w.path) === abs)) {
+        if (!known.some((w) => canonicalPath(w.path!) === abs)) {
           return sendJson(req, res, 403, { error: 'Not a registered git worktree of this repo' })
         }
         const wasmPath = join(abs, 'engine', 'page', 'core.wasm')
@@ -555,8 +663,8 @@ export async function createStudioBridge({
 
       sendJson(req, res, 404, { error: `Not found: ${url.pathname}` })
     } catch (err) {
-      const status = typeof err?.status === 'number' ? err.status : 500
-      if (!res.headersSent) sendJson(req, res, status, { error: err?.message ?? String(err) })
+      const status = typeof (err as HttpError)?.status === 'number' ? (err as HttpError).status! : 500
+      if (!res.headersSent) sendJson(req, res, status, { error: (err as HttpError)?.message ?? String(err) })
     }
   })
 
@@ -579,7 +687,7 @@ export async function createStudioBridge({
       const ws = acceptWebSocket(req, socket, head)
       if (!ws) return
       uiSockets.add(ws)
-      const subs = new Map()
+      const subs = new Map<unknown, () => void>()
       uiSubs.set(ws, subs)
       ws.sendJson({
         type: 'init',
@@ -588,8 +696,8 @@ export async function createStudioBridge({
         sessions: hub.listSessions(),
       })
 
-      ws.on('message', async (raw: string) => {
-        let msg
+      ws.on('message', async (raw) => {
+        let msg: UiMessage | null
         try { msg = JSON.parse(typeof raw === 'string' ? raw : raw.toString('utf8')) } catch { return }
         if (!msg || typeof msg !== 'object') return
 
@@ -603,7 +711,7 @@ export async function createStudioBridge({
             const result = await client.call(msg.method, msg.payload ?? {}, { timeoutMs: msg.timeoutMs ?? 30_000 })
             ws.sendJson({ type: 'rpc.result', id: msg.id, ok: true, result })
           } catch (err) {
-            ws.sendJson({ type: 'rpc.result', id: msg.id, ok: false, error: err?.message ?? String(err) })
+            ws.sendJson({ type: 'rpc.result', id: msg.id, ok: false, error: (err as Error)?.message ?? String(err) })
           }
           return
         }
@@ -639,12 +747,13 @@ export async function createStudioBridge({
     rejectUpgrade(socket, 404, 'Not Found')
   })
 
-  await new Promise((res, rej) => {
+  await new Promise<void>((res, rej) => {
     server.once('error', rej)
     server.listen(port, '127.0.0.1', res)
   })
 
-  const actualPort = server.address().port
+  // A server that listens on TCP has an address with a port.
+  const actualPort = (server.address() as import('node:net').AddressInfo).port
   const url = `http://127.0.0.1:${actualPort}`
   hub.setBridgeInfo({ bridgeUrl: url, secret, issueWasmToken })
 

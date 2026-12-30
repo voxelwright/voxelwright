@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Studio instrument asset builder & router extracted from engine/serve.mjs (#1500).
 import { spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
@@ -7,13 +6,20 @@ import { homedir, tmpdir } from 'node:os'
 import { dirname, extname, join } from 'node:path'
 import { MIME_TYPES } from '../http-util.mjs'
 
+/** serve.mjs's `send`: answers a request whole, with the server's own headers and then `extra`. */
+export type Send = (res: import('node:http').ServerResponse, code: number, body: string | Uint8Array, type?: string, extra?: Record<string, string>) => void
+
+/** What the `/studio/*` handler takes from serve.mjs. */
+export interface StudioContext {
+  root: string
+  send: Send
+}
+
 /**
  * Resolve the active SF pilot release directory containing `component`, falling back to `dist-sf`.
- * @param {string} root
- * @param {string} component
  */
 export function pilotDirectory(root: string, component: string) {
-  const pin = JSON.parse(readFileSync(join(root, 'sf', 'pilot', 'current.json'), 'utf8'))
+  const pin: { manifest: string } = JSON.parse(readFileSync(join(root, 'sf', 'pilot', 'current.json'), 'utf8'))
   const release = dirname(pin.manifest)
   const staged = join(homedir(), '.village', 'engine', 'bay', '450-city-paint', 'sf', release)
   return existsSync(join(staged, component)) ? staged : join(root, 'dist-sf', 'sf', release)
@@ -61,9 +67,8 @@ async function buildStudioUi() {
 
 /**
  * Create the `/studio/*` dev asset handler.
- * @param {{ root: string, send: (res: any, code: number, body: any, type?: string) => void }} opts
  */
-export function createStudioHandler({ root, send }) {
+export function createStudioHandler({ root, send }: StudioContext) {
   let studioUi: Promise<string> | undefined, studioAudio: Promise<void> | undefined, studioPodium: Promise<void> | undefined
 
   // Keep the dev inspector on the current checkout, even when a previous packaged showroom is still on disk.
@@ -76,19 +81,20 @@ export function createStudioHandler({ root, send }) {
     const path = url.pathname.slice('/studio/'.length)
     const file = path === 'ui-kit' ? 'ui-kit.html' : !path || path.endsWith('/') ? path + 'index.html' : path
     const api = path.startsWith('audio/api/')
-    const type = MIME_TYPES[extname(file)]
+    // An extension the table does not have finds nothing.
+    const type = (MIME_TYPES as Record<string, string>)[extname(file)]
     if ((!type && !api) || file.includes('..') || !/^[a-zA-Z0-9_./-]+$/.test(file)) return send(res, 404, 'not here')
     let dir: string
     try { dir = await (studioUi ??= buildStudioUi()) } catch (error) {
       studioUi = undefined
-      console.warn('Studio asset build failed. Check the deploy dependencies.', error.message)
+      console.warn('Studio asset build failed. Check the deploy dependencies.', (error as Error).message)
       return send(res, 503, 'Studio assets unavailable')
     }
     if (path.startsWith('podium/')) {
       try { await (studioPodium ??= buildShowroom(dir)) }
       catch (error) {
         studioPodium = undefined
-        console.warn(error.message)
+        console.warn((error as Error).message)
         return send(res, 503, 'Showroom unavailable')
       }
     }
@@ -99,7 +105,7 @@ export function createStudioHandler({ root, send }) {
         await studioAudio
       } catch (error) {
         studioAudio = undefined
-        console.warn('Studio audio build failed.', error.message)
+        console.warn('Studio audio build failed.', (error as Error).message)
         return send(res, 503, 'Audio unavailable')
       }
       if (api) {
