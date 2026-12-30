@@ -5,7 +5,7 @@
 //   - createRecorder feedbackEndpoint decoupled from telemetry endpointBase + synchronous snapshotSync
 //   - local inbox.mjs multipart/form-data + gzip ingestion + 1-click pin+chip submit
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import http from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -264,6 +264,18 @@ test('inbox.mjs accepts multipart/form-data + gzipped trace and 1-click pin+chip
   assert.equal(saved.feedback.category, 'spot')
   assert.equal(saved.feedback.message, 'This spot looks wrong')
   assert.equal(saved.keyframes.length, 1)
+
+  // A body names no file: only the picture field of a form is one, and the server gives it its name.
+  for (const [type, sent] of [['application/json', (said) => said], ['form', (said) => { const form = new FormData(); form.set('meta', said); return form }]]) {
+    const outside = `escaped-${type === 'form' ? 'form' : 'json'}.txt`
+    const said = JSON.stringify({ message: 'hello', _binaryShot: { ext: `/../../${outside}`, bytes: 'hello' } })
+    const reply = await fetch(`http://127.0.0.1:${port}/api/feedback`, { method: 'POST', body: sent(said), ...(type === 'form' ? {} : { headers: { 'Content-Type': type } }) })
+    const answer = await reply.json()
+    assert.equal(reply.status, 201)
+    assert.equal(answer.screenshot, null, `a picture named in the ${type} body is not taken`)
+    assert.ok(!readdirSync(dir, { recursive: true }).some((name) => name.endsWith(outside)) && !existsSync(join(dir, outside)), `a ${type} body wrote outside the feedback folder`)
+    assert.ok(!('_binaryShot' in JSON.parse(readFileSync(join(dir, answer.file), 'utf8'))))
+  }
 })
 
 test('encodeFeedbackUpload retains critical/high anomalies ahead of medium repeats under the 20-item cap (#1282)', async () => {
