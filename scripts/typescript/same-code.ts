@@ -7,8 +7,13 @@
 // byte. Only the extension in the path of a renamed file may differ, and a path that surely names a renamed file must
 // carry the new one. The base is where the branch left origin/main unless --base names another.
 //
-// It also prints how many type escapes each TypeScript file gained since the base (escapes.ts), and fails on a new
-// `@ts-ignore` or `@ts-nocheck`. A converted file starts from none.
+// `@ts-nocheck` marks a file that was renamed and is not typed yet. Only a file converted in this same change may gain it,
+// so with js-count.ts the files nobody checks can only become fewer. A file that loses it goes through the comparison above
+// too: typing it must leave its code alone.
+//
+// It also prints how many type escapes each TypeScript file gained since the base (escapes.ts). A converted file starts
+// from none. It fails on a new `@ts-ignore`; when a change leaves more `any` in code that is not a test than it found (moving
+// one between files is fine); and when a file typed in this change has an `as unknown as` or `@ts-expect-error` with no reason.
 //
 // A file whose code had to change goes into same-code-exceptions.json with a reason and the hash this tool prints. The
 // hash covers both versions, so a later change to either is a difference again.
@@ -16,10 +21,10 @@ import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { join, posix } from 'node:path'
 import { parseArgs } from 'node:util'
-import { countEscapes, ESCAPES, FORBIDDEN } from './escapes.ts'
+import { countEscapes, ESCAPES, type Escape, unexplained } from './escapes.ts'
 import { isJavaScript } from './js-count.ts'
 import { type PathToken, pathTokens, ReferenceFinder } from './references.ts'
-import { baseCommit, esbuild, git, Refusal, ROOT, run, trackedFiles } from './repo.ts'
+import { baseCommit, esbuild, git, isTestFile, Refusal, ROOT, run, trackedFiles } from './repo.ts'
 
 export const EXCEPTIONS = 'scripts/typescript/same-code-exceptions.json'
 const TYPESCRIPT = ['.ts', '.mts', '.cts', '.tsx']
@@ -92,20 +97,50 @@ function readExceptions(root: string): Map<string, Exception> {
   }))
 }
 
-/** What each changed TypeScript file gained, as lines to print, and how many of those files may not. */
-function escapesAdded(root: string, base: string, before: ReadonlySet<string>, now: ReadonlySet<string>): { lines: string[]; forbidden: number } {
-  const lines: string[] = []
-  let forbidden = 0
-  const changed = git(root, 'diff', '--name-only', '--no-renames', '-z', base).split('\0')
-  for (const path of changed.filter((file) => now.has(file) && TYPESCRIPT.includes(posix.extname(file)))) {
-    const has = countEscapes(path, readFileSync(join(root, path), 'utf8')), had = before.has(path) ? countEscapes(path, git(root, 'show', `${base}:${path}`)) : null
-    const added = ESCAPES.map((name) => ({ name, n: has[name] - (had?.[name] ?? 0) })).filter(({ n }) => n > 0)
-    if (!added.length) continue
-    const refused = added.filter(({ name }) => FORBIDDEN.includes(name))
-    if (refused.length) forbidden++
-    lines.push(`${refused.length ? 'FAIL ' : ''}${path}: ${added.map(({ name, n }) => `${name} ${n}`).join(', ')}${refused.length ? ` (${refused.map(({ name }) => name).join(' and ')} not allowed: fix the type, or use @ts-expect-error with a reason)` : ''}`)
+const isTypeScript = (path: string) => TYPESCRIPT.includes(posix.extname(path))
+
+interface Change { from: string; path: string; before: string | null; now: string | null; had: Record<Escape, number>; has: Record<Escape, number> }
+
+/** Every TypeScript file that differs from the base, with the base's text of the same file, also when git sees that it moved. */
+function changedFiles(root: string, base: string): Change[] {
+  const fields = git(root, 'diff', '--name-status', '--find-renames', '-z', base).split('\0'), changes: Change[] = []
+  const none = countEscapes('none.ts', '')
+  for (let i = 0; i < fields.length - 1;) {
+    const status = fields[i++], from = fields[i++], path = /^[RC]/.test(status) ? fields[i++] : from
+    if (!isTypeScript(path) && !isTypeScript(from)) continue
+    const before = status !== 'A' && !status.startsWith('C') && isTypeScript(from) ? git(root, 'show', `${base}:${from}`) : null
+    const now = status !== 'D' && isTypeScript(path) && existsSync(join(root, path)) ? readFileSync(join(root, path), 'utf8') : null
+    changes.push({ from, path, before, now, had: before === null ? none : countEscapes(from, before), has: now === null ? none : countEscapes(path, now) })
   }
-  return { lines, forbidden }
+  return changes
+}
+
+/** How many tracked files the compiler skips. The words alone, as in this comment, do not count: "@ts-nocheck". */
+function uncheckedFiles(root: string): number {
+  let named: string[] = []
+  try { named = git(root, 'grep', '-l', '-z', '--fixed-strings', '@ts-nocheck', '--', ...TYPESCRIPT.map((ext) => `*${ext}`)).split('\0').filter(Boolean) } catch { /* git grep exits with 1 when nothing matches */ }
+  return named.filter((path) => existsSync(join(root, path)) && countEscapes(path, readFileSync(join(root, path), 'utf8'))['@ts-nocheck']).length
+}
+
+/** What each changed file gained, as lines to print, and what may not be there. `converted` were JavaScript at the base. */
+function escapesAdded(changes: readonly Change[], converted: ReadonlySet<string>): { lines: string[]; refused: string[] } {
+  const lines: string[] = [], refused: string[] = []
+  for (const { path, now, had, has } of changes) {
+    if (now === null) continue
+    const added = ESCAPES.map((name) => ({ name, n: has[name] - had[name] })).filter(({ n }) => n > 0)
+    if (added.length) lines.push(`${path}: ${added.map(({ name, n }) => `${name} ${n}`).join(', ')}`)
+    if (has['@ts-ignore'] > had['@ts-ignore']) refused.push(`${path}: @ts-ignore is not allowed: fix the type, or use @ts-expect-error with a reason`)
+    if (has['@ts-nocheck'] > had['@ts-nocheck'] && !converted.has(path)) refused.push(`${path}: @ts-nocheck is not allowed: only a file renamed from JavaScript in the same change may wait for its types`)
+    if (!isTestFile(path) && !has['@ts-nocheck'] && (converted.has(path) || had['@ts-nocheck'])) {
+      for (const { line, what } of unexplained(path, now)) refused.push(`${path}:${line}: this ${what} needs a comment that says why it is right`)
+    }
+  }
+  const shipped = changes.filter(({ path }) => !isTestFile(path)), more = shipped.reduce((sum, { had, has }) => sum + has.any - had.any, 0)
+  if (more > 0) {
+    const where = shipped.filter(({ had, has }) => has.any > had.any).map(({ path, had, has }) => `${path} (${has.any - had.any})`)
+    refused.push(`${more} more \`any\` than before outside tests: use the type, or \`unknown\` with a check. In ${where.join(', ')}`)
+  }
+  return { lines, refused }
 }
 
 function main(): number {
@@ -113,20 +148,31 @@ function main(): number {
   const root = values.root, base = baseCommit(root, values.base)
   const before = trackedFiles(root, base), now = new Set([...trackedFiles(root)].filter((f) => existsSync(join(root, f)))), renames = convertedFiles(before, now)
   const finder = new ReferenceFinder(before, renames), exceptions = readExceptions(root)
-  let failed = 0, excused = 0
-  for (const [from, to] of renames) {
-    const found = difference(from, git(root, 'show', `${base}:${from}`), to, readFileSync(join(root, to), 'utf8'), finder)
-    if (!found) continue
+  const changes = changedFiles(root, base), typed = changes.filter(({ now, had, has }) => now !== null && had['@ts-nocheck'] && !has['@ts-nocheck'])
+  /** Whether two versions run the same code, or an exception covers exactly this difference. */
+  const compare = (from: string, was: string, to: string, is: string): 'same' | 'excepted' | 'differs' => {
+    const found = difference(from, was, to, is, finder)
+    if (!found) return 'same'
     const exception = exceptions.get(to)
-    if (exception?.code === found.hash) { excused++; console.log(`excepted ${to}: ${exception.reason}`); continue }
-    failed++
+    if (exception?.code === found.hash) { console.log(`excepted ${to}: ${exception.reason}`); return 'excepted' }
     console.error(`FAIL ${to} does not run the same code as ${from} at ${base.slice(0, 9)}\n    ${found.why}\n    code ${found.hash}${exception ? ` (${EXCEPTIONS} covers ${exception.code})` : ''}`)
+    return 'differs'
   }
-  console.log(`${renames.size} converted files: ${renames.size - failed - excused} run the same code, ${excused} excepted, ${failed} differ`)
-  const escapes = escapesAdded(root, base, before, now)
-  console.log(`type escapes added: ${escapes.lines.length ? '' : 'none'}`)
-  for (const line of escapes.lines) (line.startsWith('FAIL') ? console.error : console.log)(`  ${line}`)
-  return failed || escapes.forbidden ? 1 : 0
+  const report = (what: string, results: ReturnType<typeof compare>[]) => {
+    const n = (result: (typeof results)[number]) => results.filter((r) => r === result).length
+    console.log(`${results.length} ${what}: ${n('same')} run the same code, ${n('excepted')} excepted, ${n('differs')} differ`)
+    return n('differs')
+  }
+  let failed = report('converted files', [...renames].map(([from, to]) => compare(from, git(root, 'show', `${base}:${from}`), to, readFileSync(join(root, to), 'utf8'))))
+  if (typed.length) failed += report('files that lost @ts-nocheck', typed.map(({ from, before: was, path, now: is }) => compare(from, was!, path, is!)))
+
+  const { lines, refused } = escapesAdded(changes, new Set(renames.values()))
+  console.log(`type escapes added: ${lines.length ? '' : 'none'}`)
+  for (const line of lines) console.log(`  ${line}`)
+  for (const line of refused) console.error(`FAIL ${line}`)
+  const waiting = uncheckedFiles(root)
+  if (waiting) console.log(`${waiting} TypeScript files wait for their types (@ts-nocheck)`)
+  return failed || refused.length ? 1 : 0
 }
 
 if (import.meta.main) await run(main)

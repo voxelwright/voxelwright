@@ -110,7 +110,14 @@ The converter prints four lists to work through: references it could not settle,
 
 A file belongs to exactly one config, and `check.ts` fails when it belongs to none or to two. Each config reports errors only in its own files. A test may leave out a parameter's type; every other strict rule holds there too. If a Node file needs `document`, move it to `tsconfig.page-scripts.json` and exclude it from `tsconfig.node.json`.
 
-`same-code.ts` prints the type escapes each file gained (`any`, `as unknown as`, `!`, `@ts-expect-error`) and refuses a new `@ts-ignore` or `@ts-nocheck`. A change to code in a converted file needs an entry with a reason in `scripts/typescript/same-code-exceptions.json`. Files that stay JavaScript are listed with their reasons in `scripts/typescript/js-files.json`.
+`same-code.ts` runs in the `check` job and fails when:
+
+- a converted file, or a file that loses `// @ts-nocheck`, runs other code than before. A change that has to be there needs an entry with a reason in `scripts/typescript/same-code-exceptions.json`;
+- a file gains `// @ts-nocheck`, unless the same change renamed it from JavaScript. The mark lets one pull request rename a folder and later ones type its files;
+- a change leaves more `any` in code that is not a test. Use the type, or `unknown` with a check. This holds for every pull request, not only conversions;
+- a file gains `@ts-ignore`, or a file typed in this change has an `as unknown as` or `@ts-expect-error` without a comment that says why.
+
+It also prints how many of each escape a file gained: `any`, `as unknown as`, `!`, `@ts-expect-error` and plain `as`. Files that stay JavaScript are listed with their reasons in `scripts/typescript/js-files.json`.
 
 ## Check a change to this process
 
