@@ -1,4 +1,3 @@
-// @ts-nocheck
 // zahynailo.dev's front page at "/" (#708, #2288): San Francisco from Ina Coolbrith Park, its signs the page's links.
 //
 // The page is whole as it leaves here: a still of the city, the links laid over the signs in it, the words a reader or
@@ -16,16 +15,36 @@ import { homeControls, homeControlsCss } from "./home-controls.ts";
 import { escapeHtml as e } from "../lib/html.ts";
 import { CLEAR_REALM_KEY } from "./pages.ts";
 import { blogPath, frontTwin, HOME, sitePath } from "../lib/paths.ts";
+import type { Link, Site } from "./build.ts";
+import type { Page } from "./pages.ts";
+
+/** A still's shape, "wide" or "tall", and its width in pixels. */
+export type StillSize = [shape: string, width: number];
+
+/** Where the signs stand in one shape of the still, and the size of the picture they were measured in. */
+interface Placement {
+  size: number[];
+  /** By the sign's id: left, top, width, height. */
+  signs: Record<string, number[]>;
+}
+
+/** A sign's link, as a reader is told it. */
+interface SignLink {
+  href: string;
+  label: string;
+  attrs: string;
+}
 
 const STATIC = path.resolve(import.meta.dirname, "../static/home");
 /** Each still by its file: the first two for a window wider than high, the last for an upright one. */
-export const STILLS = ["night", "evening", "day", "morning"];
-export const SIZES = [["wide", 1700], ["wide", 2500], ["tall", 1200]];
-export const stillFile = (still: string, [shape, width]) => `${still}-${shape}-${width}.avif`;
-const placed = JSON.parse(fs.readFileSync(path.join(STATIC, "stills/signs.json"), "utf8"));
+export const STILLS: string[] = ["night", "evening", "day", "morning"];
+export const SIZES: StillSize[] = [["wide", 1700], ["wide", 2500], ["tall", 1200]];
+export const stillFile = (still: string, [shape, width]: StillSize): string => `${still}-${shape}-${width}.avif`;
+// scripts/stills.ts writes the file; it is taken for what that writes
+const placed: { wide: Placement; tall: Placement } = JSON.parse(fs.readFileSync(path.join(STATIC, "stills/signs.json"), "utf8"));
 
 /** The stills' address: named by all their bytes together, so a browser keeps them for good and still sees new ones. */
-const stillAt = (base: string, still: string, size: (string | number)[]) => {
+const stillAt = (base: string, still: string, size: StillSize) => {
   stamp ??= STILLS.flatMap((name) => SIZES.map((of) => fs.readFileSync(path.join(STATIC, "stills", stillFile(name, of))))).reduce((h, bytes) => h.update(bytes), crypto.createHash("sha256")).digest("hex").slice(0, 8);
   return `${sitePath(base, `/home/stills/${stillFile(still, size)}`)}?v=${stamp}`;
 };
@@ -35,11 +54,12 @@ let stamp: string;
  * Where each link goes, by its sign's id (the realm's `signs.boards`), as a reader is told it. The social ones are
  * site.config.mjs's own; one with no address there keeps its sign and has no link.
  */
-function signLinks(site: { base: string; language: string; title: string; origin: string }) {
-  const social = new Map(frontSocials(site).map((l: { name: string }) => [l.name.toLowerCase(), l]));
-  const to = {
+function signLinks(site: Site) {
+  const social = new Map(frontSocials(site).map((l): [string, Link] => [l.name.toLowerCase(), l]));
+  const to: Record<string, SignLink> = {
     explore: { href: WORLD_URL + "/", label: "Play: free roam San Francisco", attrs: ' target="_blank" rel="noopener"' },
-    blog: { href: blogPath(site.base), label: "Blog", attrs: "" },
+    // a base given is a path given
+    blog: { href: blogPath(site.base)!, label: "Blog", attrs: "" },
   };
   for (const id of ["x", "github", "linkedin", "twitch"]) {
     const l = social.get(id);
@@ -49,7 +69,7 @@ function signLinks(site: { base: string; language: string; title: string; origin
 }
 
 const share = (n: number) => String(Math.round(n * 100) / 100);
-function signs(site: { base: string; language: string; title: string; origin: string }) {
+function signs(site: Site) {
   const to = signLinks(site);
   return Object.entries(to).map(([id, l]) => {
     const wide = placed.wide.signs[id], tall = placed.tall.signs[id];
@@ -75,12 +95,12 @@ function fogCss() {
 }
 
 /** Everything the page is drawn with, inlined: the page, its fog, and the kit's rules its controls use. */
-export function homeCss(site: { base: string | undefined }) {
+export function homeCss(site: Site): string {
   return `${fs.readFileSync(path.join(STATIC, "home.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\n\s*\n/g, "\n")}\n${fogCss()}\n${homeControlsCss(site.base)}`;
 }
 
-function picture(site: { base: string; language: string; title: string; origin: string }) {
-  const at = (still: string, size: (string | number)[]) => stillAt(site.base, still, size);
+function picture(site: Site) {
+  const at = (still: string, size: StillSize) => stillAt(site.base, still, size);
   const set = (still: string) => SIZES.filter(([shape]) => shape === "wide").map((s) => `${at(still, s)} ${s[1]}w`).join(", ");
   const [w, h] = placed.wide.size;
   return `<picture id="still">
@@ -89,7 +109,7 @@ function picture(site: { base: string; language: string; title: string; origin: 
 </picture>`;
 }
 
-export function homePage(site: { base: string; language: string; title: string; origin: string }, { dev = false }: { dev?: boolean } = {}) {
+export function homePage(site: Site, { dev = false }: { dev?: boolean } = {}): Page {
   const at = (p: string) => sitePath(site.base, p);
   const credits = SOURCES.map((s) => ({ name: `${s.name} (${s.licence})`, url: s.href }));
   const script = ["home/home.js", "home/controls.js", "home/fog.js", "home/sky.js"].map((f) => at(`/${f}`));

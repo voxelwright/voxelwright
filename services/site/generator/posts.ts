@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Reads posts/<slug>/index.md, parses front matter and checks it.
 import fs from "node:fs";
 import path from "node:path";
@@ -6,20 +5,52 @@ import YAML from "yaml";
 import { slugify } from "../lib/paths.ts";
 import { heroPicture, openingPicture } from "../lib/picture.ts";
 
+/** The picture a post opens with, when it suits a link (lib/picture.ts `heroPicture`). */
+export type Hero = NonNullable<ReturnType<typeof heroPicture>>;
+
+/** A post as the pages and lists read it, whether it came from disk or from the post store. */
+export interface Post {
+  slug: string;
+  title: string;
+  /** YYYY-MM-DD */
+  date: string;
+  summary: string;
+  tags: string[];
+  draft: boolean;
+  hero: Hero | null;
+  /** The Markdown below the front matter. */
+  body: string;
+}
+
+/** A post read from its folder, posts/<slug>/. */
+export interface FilePost extends Post {
+  dir: string;
+  /** index.md, relative to the working directory: what errors name. */
+  file: string;
+  /** How many lines of the file come before the body. */
+  bodyLine: number;
+}
+
+/** A post's file in two parts. `data` is null when there is no front matter. */
+export interface FrontMatter {
+  data: Record<string, unknown> | null;
+  body: string;
+  bodyLine: number;
+}
+
 const FIELDS = new Set(["title", "date", "summary", "tags", "draft"]);
 
 /** Splits "---\n<yaml>\n---\n<body>". Returns the body's starting line so errors point at the file. */
-export function splitFrontMatter(text: string) {
+export function splitFrontMatter(text: string): FrontMatter {
   const m = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text);
   if (!m) return { data: null, body: text, bodyLine: 0 };
+  // The YAML is taken for a mapping of field names; loadPosts checks each field's value.
   return { data: YAML.parse(m[1]) ?? {}, body: text.slice(m[0].length), bodyLine: m[0].split("\n").length - 1 };
 }
 
-/**
- * @returns {{ posts: object[], errors: string[] }} posts newest first; drafts only when includeDrafts.
- */
-export function loadPosts(postsDir: string, { includeDrafts }: { includeDrafts: boolean }) {
-  const posts = [];
+/** Posts newest first; drafts only when includeDrafts. */
+export function loadPosts(postsDir: string, { includeDrafts }: { includeDrafts: boolean }): { posts: FilePost[]; errors: string[] } {
+  const posts: FilePost[] = [];
   const errors: string[] = [];
   if (!fs.existsSync(postsDir)) return { posts, errors };
 
@@ -42,7 +73,7 @@ export function loadPosts(postsDir: string, { includeDrafts }: { includeDrafts: 
     try {
       parsed = splitFrontMatter(fs.readFileSync(file, "utf8"));
     } catch (e) {
-      errors.push(`${rel}: front matter is not valid YAML: ${e.message}`);
+      errors.push(`${rel}: front matter is not valid YAML: ${(e as Error).message}`);
       continue;
     }
     const { data, body, bodyLine } = parsed;
@@ -74,11 +105,12 @@ export function loadPosts(postsDir: string, { includeDrafts }: { includeDrafts: 
       slug,
       dir,
       file: rel,
-      title: data.title.trim(),
-      date,
-      summary: summary.trim(),
-      tags: [...new Set(tags.map((t: string) => t.trim()))],
-      draft,
+      // `problems` is empty here, so each field passed its check above.
+      title: (data.title as string).trim(),
+      date: date!,
+      summary: (summary as string).trim(),
+      tags: [...new Set((tags as string[]).map((t) => t.trim()))],
+      draft: draft as boolean,
       hero: draft ? null : heroOf(dir, body),
       body,
       bodyLine,
@@ -94,7 +126,7 @@ function heroOf(dir: string, body: string) {
   return heroPicture(opening, file && fs.existsSync(file) ? fs.readFileSync(file) : null);
 }
 
-function normalizeDate(value: string) {
+function normalizeDate(value: unknown) {
   if (value instanceof Date && !Number.isNaN(value.valueOf())) return value.toISOString().slice(0, 10);
   if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value))) return value;
   return null;

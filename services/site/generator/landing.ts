@@ -1,14 +1,16 @@
-// @ts-nocheck
 import { escapeHtml as e } from "../lib/html.ts";
 import { markdownTwin, postPath } from "../lib/paths.ts";
 import { postListHtml } from "./pages.ts";
+import type { Site } from "./build.ts";
+import type { Page } from "./pages.ts";
+import type { Post } from "./posts.ts";
 
 const destinations = [
   { href: "/blog/", label: "Blog", sign: "blog", lettering: '<i class="breakable-b">B</i><i class="log-tail">log</i>' },
 ];
 
 // Built only when the site owns its origin (base "/"), so its addresses are the origin's own.
-export function homePage(site, posts, eggMedia: boolean) {
+export function homePage(site: Site, posts: Post[], eggMedia: boolean): Page {
   const latest = posts.filter((p) => !p.draft).slice(0, 3);
   const links = (local = false) => destinations
     .map(({ href, label, sign, lettering = label }) => {

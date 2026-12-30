@@ -1,4 +1,3 @@
-// @ts-nocheck
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -13,7 +12,7 @@ const root = path.dirname(fileURLToPath(import.meta.resolve("voxelmorphism/voxel
 // no script of its own), its stylesheet in css/ (null when it lives in the core sheet)], keyed
 // by the name its definition is exported as. test/kit.test.mjs checks each is named in the
 // site's source, so a part nobody uses does not ride along.
-export const PARTS = {
+export const PARTS: Record<string, [script: string | null, sheet: string | null]> = {
   // controls (the bar's keys, settings, the park's controls)
   button: ["button", null], toggle: ["toggle", null], toggleButton: ["toggle-button", "toggle-button"],
   // surfaces, grooves, wells and lamps (lit.js and the core sheet)
@@ -34,7 +33,7 @@ const HARDWARE = `export { applyHardwareBuild, loadHardwareBuild, saveHardwareBu
 export { benchShortcut, keyIsTaken, mountBench } from './kit/src/core/hardware-bench.js';
 export { sound, cue } from './kit/src/core/sound.js';`;
 
-export async function buildKit(out: string) {
+export async function buildKit(out: string): Promise<void> {
   // The flag proof prepares this exact module's output before entering its no-fork sandbox.
   if (process.env.FLAG_PROOF_KIT) {
     fs.cpSync(process.env.FLAG_PROOF_KIT, out, { recursive: true });
@@ -71,7 +70,8 @@ export async function buildKit(out: string) {
     const sheet = (name: string) => fs.readFileSync(path.join(root, "css", name + ".css"), "utf8");
     const base = sheet("_kit").replace(/@font-face\s*\{[^}]+\}/g, (face) =>
       /ibm-plex-(?:sans|mono)-latin-|vox-text-|data:font/.test(face) ? face : "");
-    const sheets = new Set([...SHEETS, ...Object.values(PARTS).map(([, css]) => css).filter(Boolean)]);
+    // Boolean drops the parts with no sheet of their own
+    const sheets = new Set([...SHEETS, ...Object.values(PARTS).map(([, css]) => css).filter(Boolean) as string[]]);
     const css = [base, ...[...sheets].sort().map(sheet)].join("\n");
     const { code } = await transform(css, { loader: "css", minifyWhitespace: true });
     fs.writeFileSync(path.join(kit, "voxelmorphism.css"), code);

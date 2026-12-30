@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The front page as one unit of hardware, links and words, at "/lite/" (#708): for quick loads and for agents. "/" is
 // home.ts's, which shares this file's words, share card and Markdown twin.
 // Built when the site is mounted below "/" (site.base !== "/") and personalHome is enabled:
@@ -11,25 +10,28 @@ import { CARD, CLEAR_REALM_KEY } from "./pages.ts";
 import { BUILD_ATTRS, key } from "./rack.ts";
 import { trimmedHardwareCss } from "./trim-css.ts";
 import { blogPath, frontTwin, HOME, LITE, sitePath } from "../lib/paths.ts";
+import type { Link, Site } from "./build.ts";
+import type { Page } from "./pages.ts";
+import type { KeyOptions } from "./rack.ts";
 
 export const WORLD_URL = "https://voxels.world";
 export const BIO = "Building Voxelwright in San Francisco: worlds people make by talking, with AI agents.";
 
 /** True when the personal front page should be built; explicit SITE_PERSONAL_HOME=1/0 overrides fallback. */
-export function personalHomeOn(env = process.env, fallback = false) {
+export function personalHomeOn(env: NodeJS.ProcessEnv = process.env, fallback = false): boolean {
   if (env?.SITE_PERSONAL_HOME === "1") return true;
   if (env?.SITE_PERSONAL_HOME === "0") return false;
   return fallback;
 }
 
 /** Social links read directly from site.config.mjs `links`. */
-export function frontSocials(site: { base: string; language?: string; title?: string; origin?: string }) {
+export function frontSocials(site: Site): Link[] {
   return (site.links ?? []).map((l) => ({ name: l.name, url: l.url }));
 }
 
 /** The page itself: one unit of hardware, all of it links and words. */
-function unit(site: { base: string; language?: string; title?: string; origin?: string }) {
-  const links = [["Voxelwright World", { href: WORLD_URL, main: true }], ["Blog", { href: blogPath(site.base) }]];
+function unit(site: Site) {
+  const links: [label: string, to: KeyOptions][] = [["Voxelwright World", { href: WORLD_URL, main: true }], ["Blog", { href: blogPath(site.base) }]];
   return `<main class="vx-rack front-column" data-vx-surface="hardware"${BUILD_ATTRS}>
 <div class="vx-craft-mat front-mat">
 <div class="vx-craft-cheeks front-unit">
@@ -53,7 +55,7 @@ ${frontSocials(site).map((l) => `<li>${key(e(l.name), { href: l.url, attrs: 'rel
 }
 
 /** The page's one sheet, to be inlined: front.css and the kit's rules the page uses. */
-export function frontCss(site: { base: string }) {
+export function frontCss(site: Site): string {
   const own = fs.readFileSync(path.resolve(import.meta.dirname, "../static/front/front.css"), "utf8");
   return trimmedHardwareCss(`<html><body class="front-page">${unit(site)}</body></html>`, own.replaceAll("url(../", `url(${sitePath(site.base, "/")}`));
 }
@@ -63,11 +65,11 @@ const es = new EventSource("http://localhost:" + (Number(location.port) + 1) + "
 es.onmessage = () => location.reload();
 </script>`;
 
-export function shareMetaFront(site: { base: string; language: string; title: string; origin: string }, description: string, at: string) {
+export function shareMetaFront(site: Site, description: string, at: string): string {
   const image = site.origin + sitePath(site.base, "/og/front.png");
   const url = site.origin + at;
   const alt = `${site.title} — ${description}`;
-  const tags = [
+  const tags: [string, string | number][] = [
     ["og:type", "website"],
     ["og:site_name", site.title],
     ["og:title", site.title],
@@ -90,7 +92,7 @@ export function shareMetaFront(site: { base: string; language: string; title: st
 }
 
 /** The Markdown twin of both front pages: who, what, and every link. */
-export function frontTwinText(site: { base: string; language: string; title: string; origin: string }) {
+export function frontTwinText(site: Site): string {
   return [
     `# ${site.title}`,
     "",
@@ -107,7 +109,7 @@ export function frontTwinText(site: { base: string; language: string; title: str
 }
 
 /** The page at /lite/ (lib/paths.ts `LITE`) with its Markdown twin. */
-export function litePage(site: { base: string; language: string; title: string; origin: string }, { dev = false }: { dev?: boolean } = {}) {
+export function litePage(site: Site, { dev = false }: { dev?: boolean } = {}): Page {
   const where = LITE;
   const at = (p: string) => sitePath(site.base, p);
   const description = BIO;
