@@ -104,7 +104,7 @@ function formatFrameViewFlags(frame = {}) {
   } else {
     parts.push('--view clay-wide')
   }
-  if (Number.isInteger(frame.width) && Number.isInteger(frame.height) && (frame.width !== 1280 || frame.height !== 720)) {
+  if (Number.isInteger(frame.width) && Number.isInteger(frame.height) && frame.width > 0 && frame.height > 0) {
     parts.push(`--size ${frame.width}x${frame.height}`)
   }
   if (finite(frame.scale) && frame.scale > 0 && frame.scale <= 1 && frame.scale !== 1) {
@@ -121,8 +121,14 @@ function formatFrameViewFlags(frame = {}) {
 export function framePassNextCommand(passName, { frame = {}, iters = 32 } = {}) {
   const viewFlags = formatFrameViewFlags(frame)
   const raw = String(passName ?? '').trim()
-  if (raw === 'marchVis' || raw === 'march-vis' || raw.startsWith('march-vis-')) {
+  if (raw === 'marchVis' || raw === 'march-vis') {
     return `node engine/perf/cli.mjs frame ablate --pass march-vis --preset vis-lobes ${viewFlags} --iters ${iters} --json`
+  }
+  if (raw.startsWith('march-vis-')) {
+    if (raw === 'march-vis-walls') {
+      return `node engine/perf/cli.mjs frame bench --pass ${raw} ${viewFlags} --iters ${iters} --json`
+    }
+    return `node engine/perf/cli.mjs frame ablate --pass ${raw} --preset vis-lobes ${viewFlags} --iters ${iters} --json`
   }
   if (raw === 'marchShade' || raw === 'march-shade') {
     return `node engine/perf/cli.mjs frame ablate --pass march-shade --preset shade-flags ${viewFlags} --iters ${iters} --json`
@@ -173,6 +179,8 @@ function normalizeFrameReports(frameAblations) {
       baseMs,
       controlNoiseMs,
       clockDriftWarning: rep.clockDriftWarning ?? null,
+      staleDistWarning: rep.staleDistWarning ?? frameMeta.staleDistWarning ?? null,
+      staleCoreWarning: rep.staleCoreWarning ?? frameMeta.staleCoreWarning ?? null,
       rows,
     }
   })
@@ -196,6 +204,12 @@ function extractFrameAblations({ reports, autopsyGpuMeanMs, targets, thresholds 
     passBaselines.set(rep.passLabel, Math.max(passBaselines.get(rep.passLabel) ?? 0, rep.baseMs))
     if (Number.isInteger(rep.frame.width) && Number.isInteger(rep.frame.height)) {
       frameResolutions.add(`${rep.frame.width}x${rep.frame.height}@${rep.frame.scale ?? 1}`)
+    }
+    if (rep.staleDistWarning) {
+      warnings.push(`frame-lab (${rep.passLabel} @ ${rep.view}): ${rep.staleDistWarning}`)
+    }
+    if (rep.staleCoreWarning) {
+      warnings.push(`frame-lab (${rep.passLabel} @ ${rep.view}): ${rep.staleCoreWarning}`)
     }
     if (rep.clockDriftWarning) {
       warnings.push(`frame-lab (${rep.passLabel} @ ${rep.view}): ${rep.clockDriftWarning}`)
@@ -386,6 +400,7 @@ function flattenIsaReports(isa) {
     out.push({
       pass: node.pass ?? passHint ?? (typeof node.source === 'string' && node.source.includes('/') ? node.source.split('/')[0] : 'shader'),
       label: node.label ?? node.source ?? `${passHint ?? 'shader'}:${node.entryPoint ?? exec.name ?? 'main'}`,
+      role: node.role ?? null,
       source: node.source ?? node.label ?? 'unknown',
       stage: node.stage ?? exec.stages ?? 'unknown',
       entryPoint: node.entryPoint ?? exec.name ?? 'unknown',
@@ -398,8 +413,23 @@ function flattenIsaReports(isa) {
   return out
 }
 
+function marchVisPassLabel(entry) {
+  const label = String(entry.label ?? '')
+  if (label.endsWith(':panes')) return 'march-vis-panes'
+  switch (entry.entryPoint) {
+    case 'cs_vis_coarse': return 'march-vis-coarse'
+    case 'cs_vis_edges': return 'march-vis-edges'
+    case 'cs_vis_flat': return 'march-vis-flat'
+    case 'cs_vis_walls': return 'march-vis-walls'
+    default: return 'march-vis'
+  }
+}
+
 function isaNextCommand(entry) {
-  if (entry.pass === 'marchVis' || entry.pass === 'marchShade') {
+  if (entry.pass === 'marchVis') {
+    return framePassNextCommand(marchVisPassLabel(entry))
+  }
+  if (entry.pass === 'marchShade') {
     return framePassNextCommand(entry.pass)
   }
   if (entry.pass === 'taa' || entry.pass === 'puffs') {
@@ -410,6 +440,7 @@ function isaNextCommand(entry) {
 
 function extractIsa({ isa, thresholds }) {
   const entries = flattenIsaReports(isa)
+  const livePasses = new Set(entries.filter((e) => e.role === 'live').map((e) => e.pass))
   const opportunities = []
   const skippedOrLowValue = []
   let device = 'unknown'
@@ -431,6 +462,20 @@ function extractIsa({ isa, thresholds }) {
     const instructionCount = finite(e.instructionCount) ? e.instructionCount : null
     const binarySizeBytes = finite(e.binarySizeBytes) ? e.binarySizeBytes : null
 
+    const isFallback = entry.role === 'fallback' || (entry.pass === 'marchVis' && entry.entryPoint === 'cs_vis' && entry.role !== 'live' && livePasses.has('marchVis'))
+    if (isFallback && livePasses.has(entry.pass)) {
+      skippedOrLowValue.push({
+        id: `isa:${entry.label}`,
+        domain: 'gpu-isa',
+        target: entry.label,
+        value: registers ?? 0,
+        unit: 'regs',
+        role: 'fallback',
+        reason: `fallback entry (${registers ?? 'n/a'} regs, ${localMemoryBytes} B lmem, ${occPct !== null ? `<=${occPct}% occ` : 'occ n/a'}) — superseded by live ${entry.pass} entries`,
+      })
+      continue
+    }
+
     const lowOcc = occPct !== null && occPct <= thresholds.isaMaxOccupancyPct
     const highRegs = registers !== null && registers >= thresholds.isaMinRegisters
     const hasSpills = spillCount > 0
@@ -447,6 +492,7 @@ function extractIsa({ isa, thresholds }) {
         target: entry.label,
         value: registers ?? 0,
         unit: 'regs',
+        ...(entry.role ? { role: entry.role } : {}),
         reason: `healthy shader ISA (${registers ?? 'n/a'} regs, ${localMemoryBytes} B lmem, ${occPct !== null ? `<=${occPct}% occ` : 'occ n/a'})`,
       })
       continue
@@ -485,13 +531,15 @@ function extractIsa({ isa, thresholds }) {
     const lmemNote = usesLocalMemory && !hasSpills
       ? ' (localMem includes indexed private arrays as well as possible spills)'
       : ''
+    const rolePrefix = entry.role === 'fallback' ? '[fallback] ' : ''
     const caveat =
-      `static Vulkan ISA (${reasons.join(', ')})${lmemNote} — register-only upper bound; verify actual ms savings with frame-lab before shipping`
+      `${rolePrefix}static Vulkan ISA (${reasons.join(', ')})${lmemNote} — register-only upper bound; verify actual ms savings with frame-lab before shipping`
 
     opportunities.push({
       id: `isa:${entry.label}`,
       domain: 'gpu-isa',
       target: entry.label,
+      ...(entry.role ? { role: entry.role } : {}),
       ceilingValue,
       unit,
       pctOfGap: null,
@@ -505,6 +553,7 @@ function extractIsa({ isa, thresholds }) {
       details: {
         pass: entry.pass,
         label: entry.label,
+        role: entry.role,
         stage: entry.stage,
         entryPoint: entry.entryPoint,
         device: entry.device,

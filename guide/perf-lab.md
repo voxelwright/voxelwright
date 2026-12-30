@@ -119,7 +119,7 @@ node engine/perf/ceilings.mjs fuse --autopsy autopsy.json --mem report.json --ta
 
 ## MCP tools
 
-The `voxelwright-game` server offers the same work without a game session. Calls run in the server's checkout, in a child process of their own.
+The `voxelwright-game` server offers the same work without a game session. Calls run in the server's checkout by default, or in an optional `worktreePath` checkout, in a child process of their own.
 
 | Tool | Actions and limits |
 | --- | --- |

@@ -1,16 +1,17 @@
 // Perf Lab runs on this checkout. Keep Playwright, Vulkan and the replay core out of Studio's startup path.
 import { execFile } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 
 const text = { type: 'string', minLength: 1 }
 const choice = (...values) => ({ type: 'string', enum: values })
 const count = { type: 'integer', minimum: 1 }
+const worktreePath = { type: 'string', minLength: 1, description: 'Optional worktree root path (defaults to MCP server checkout). Relative paths in arguments resolve inside this directory.' }
 const tool = (name, description, properties, required = ['action']) => ({
   name: 'game_perf_' + name, description,
-  inputSchema: { type: 'object', properties, required, additionalProperties: false },
+  inputSchema: { type: 'object', properties: { ...properties, worktreePath }, required, additionalProperties: false },
 })
 
 export const perfTools = [
@@ -21,7 +22,7 @@ export const perfTools = [
   }, []),
   tool('frame_bench', 'List frozen frame passes, bench a pass against a WGSL file or JSON patch, or ablate with a preset or JSON matrix. Uses the GPU turn queue.', {
     action: choice('list', 'bench', 'ablate'), pass: { ...text, description: 'Required for bench and ablate. Use a pass label or prefix* from list.' },
-    view: choice('clay-calm', 'clay-wide', 'tower'), size: { ...text, description: 'Width x height, e.g. 1280x720' },
+    view: choice('clay-calm', 'clay-wide', 'tower'), size: { ...text, description: 'Width x height override (defaults by view: 3384x1289 for clay-wide, 1920x1080 for clay-calm/tower)' },
     scale: { type: 'number', exclusiveMinimum: 0, maximum: 1 }, iters: { type: 'integer', minimum: 2, multipleOf: 2, description: 'Even ABBA pair count, default 32.' },
     wgsl: text, patch: text, matrix: text, preset: choice('vis-lobes', 'shade-flags'), dist: text,
   }),
@@ -31,7 +32,7 @@ export const perfTools = [
   }, ['input']),
   tool('mem_ledger', 'Analyze a saved timeline JSON or run a live allocation capture. Returns peak attribution and budget verdicts. Supply out to save a capture directory.', {
     action: choice('analyze', 'run'), timeline: text, profile: choice('desktop', 'phone'), route: choice('clay', 'tower', 'shops'),
-    seconds: { type: 'number', minimum: 1 }, recovery: { type: 'number', minimum: 0 }, out: text,
+    seconds: { type: 'number', minimum: 1 }, recovery: { type: 'number', minimum: 0 }, rockets: { type: 'integer', minimum: 0 }, out: text,
   }),
   tool('tape', 'Bench or verify a mover tape against wasm (default engine/page/core.wasm), or diff two binaries with base and cand. Pass the tape stem or .vwtape.json path.', {
     action: choice('bench', 'verify', 'diff'), tape: text, wasm: text, base: text, cand: text, reps: count, warmup: { type: 'integer', minimum: 0 },
@@ -45,6 +46,8 @@ export const perfTools = [
     isaPass: choice('all', 'marchVis', 'marchShade', 'taa', 'puffs'),
     frame: { type: 'array', items: text, minItems: 1, description: 'fuse only: saved frame ablation report paths.' },
     frameVis: { type: 'boolean' }, frameShade: { type: 'boolean' }, view: choice('clay-calm', 'clay-wide', 'tower'),
+    size: { ...text, description: 'scan with frameVis/frameShade: viewport WxH override (defaults by view: 3384x1289 for clay-wide, 1920x1080 for clay-calm/tower)' },
+    dist: { ...text, description: 'scan with frameVis/frameShade: built SF dist directory passed to frame-lab' },
     iters: { type: 'integer', minimum: 2, multipleOf: 2 }, autopsy: text, symbols: text, mem: text, tape: text,
     wasm: { ...text, description: 'scan with tape; default engine/page/core.wasm' },
     targets: { anyOf: [text, { type: 'object' }], description: 'Target overrides as an object, JSON text or a .json path.' }, out: text,
@@ -52,8 +55,8 @@ export const perfTools = [
 ]
 
 // The bridge and direct JSON-RPC clients can bypass client-side schema validation.
-function validate(name, args) {
-  const schema = perfTools.find(t => t.name === name)?.inputSchema
+function validate(name, args, tools = perfTools) {
+  const schema = tools.find(t => t.name === name)?.inputSchema
   if (!schema) throw Error('Unknown Perf Lab tool ' + name)
   if (!args || typeof args !== 'object' || Array.isArray(args)) throw Error('Expected an arguments object')
   for (const key of schema.required) if (!Object.hasOwn(args, key)) throw Error(name + ' requires ' + key)
@@ -78,13 +81,35 @@ function validate(name, args) {
   }
 }
 
+function resolveWorktreeRoot(wtPath) {
+  if (wtPath === undefined) return null
+  if (typeof wtPath !== 'string' || !wtPath.trim()) throw Error('worktreePath must be a nonempty string')
+  const root = resolve(wtPath)
+  let st
+  try { st = statSync(root) } catch {
+    throw Error(`worktreePath "${wtPath}" does not exist (resolved: ${root}). Pass the root directory of a Voxelwright checkout containing engine/perf/cli.mjs.`)
+  }
+  if (!st.isDirectory()) {
+    throw Error(`worktreePath "${wtPath}" is not a directory (resolved: ${root}). Pass the root directory of a Voxelwright checkout containing engine/perf/cli.mjs.`)
+  }
+  const cli = join(root, 'engine', 'perf', 'cli.mjs')
+  if (!existsSync(cli)) {
+    throw Error(`worktreePath "${wtPath}" is not a Voxelwright checkout (missing ${cli}). Pass the repo or worktree root directory.`)
+  }
+  return root
+}
+
 // The kit owns a process-wide GPU lease and logs waits on stdout. Isolate it and CPU-heavy replays
 // from the bridge and its JSON-RPC stream. Only the requested provider loads in the child.
 export async function callPerf(name, args) {
-  validate(name, args)
+  if (!args || typeof args !== 'object' || Array.isArray(args)) throw Error('Expected an arguments object')
+  const wtRoot = resolveWorktreeRoot(args.worktreePath)
+  if (!wtRoot) validate(name, args)
+  // Pass the already-resolved absolute worktreePath so a relative path is never resolved twice inside cwd=wtRoot.
+  const childArgs = wtRoot ? { ...args, worktreePath: wtRoot } : args
   try {
-    const { stdout } = await promisify(execFile)(process.execPath, [fileURLToPath(import.meta.url), name, JSON.stringify(args)],
-      { timeout: 660_000, maxBuffer: 32 * 1024 * 1024 })
+    const { stdout } = await promisify(execFile)(process.execPath, [fileURLToPath(import.meta.url), name, JSON.stringify(childArgs)],
+      { timeout: 660_000, maxBuffer: 32 * 1024 * 1024, ...(wtRoot ? { cwd: wtRoot } : {}) })
     return JSON.parse(stdout)
   } catch (err) {
     const interrupted = err.killed || err.signal || err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
@@ -95,7 +120,6 @@ export async function callPerf(name, args) {
   }
 }
 
-const pageFile = file => fileURLToPath(new URL('../page/' + file, import.meta.url))
 const flags = options => Object.entries(options).map(([key, value]) => '--' + key + '=' + value)
 
 // The A/B CLI prints its JSON report synchronously. Forward unrelated messages to stderr
@@ -116,13 +140,15 @@ function abReport(main, argv) {
   return report
 }
 
-async function run(name, args) {
+async function run(name, args, engineRoot) {
+  const perfMod = file => import(pathToFileURL(join(engineRoot, 'perf', file)))
+  const pageFile = file => join(engineRoot, 'page', file)
   const { action, ...options } = args
   switch (name) {
     case 'game_perf_isa': {
       const { wgsl, vxshader, pass, diff, ...opts } = args
       if ([wgsl, vxshader, pass, diff].filter(Boolean).length !== 1) throw Error('Provide exactly one of wgsl, vxshader, pass or diff')
-      const isa = await import('../perf/shader-isa.mjs')
+      const isa = await perfMod('shader-isa.mjs')
       if (pass) return isa.inspectEnginePass(pass, opts)
       if (vxshader) return isa.inspectVxShader(vxshader, opts)
       const inspect = path => isa.inspectWgsl(path, { ...opts, isFile: true })
@@ -131,11 +157,11 @@ async function run(name, args) {
     case 'game_perf_frame_bench': {
       // The CLI also accepts executable modules. Only JSON edits travel through MCP.
       for (const path of [args.patch, args.matrix]) if (path && !path.endsWith('.json')) throw Error('Use a .json patch or matrix')
-      const { main } = await import('../perf/frame-lab.mjs')
+      const { main } = await perfMod('frame-lab.mjs')
       return JSON.parse(await main([action, '--json', ...flags(options)]))
     }
     case 'game_perf_autopsy': {
-      const { runAutopsy } = await import('../perf/autopsy.mjs')
+      const { runAutopsy } = await perfMod('autopsy.mjs')
       const local = pageFile('core.symbols.json')
       const symbols = args.symbols ?? (existsSync(local) ? local : null)
       if (args.wasm && !symbols) throw Error('Provide symbols to verify against wasm')
@@ -148,7 +174,7 @@ async function run(name, args) {
       }
     }
     case 'game_perf_mem_ledger': {
-      const { analyzeTimeline, runLedgerCapture } = await import('../perf/mem-ledger.mjs')
+      const { analyzeTimeline, runLedgerCapture } = await perfMod('mem-ledger.mjs')
       if (action === 'analyze') {
         const extra = Object.keys(options).filter(key => key !== 'timeline')
         if (extra.length) throw Error('analyze does not accept ' + extra.join(', '))
@@ -162,7 +188,7 @@ async function run(name, args) {
     case 'game_perf_tape': {
       const { tape, wasm, base, cand, reps, warmup } = args
       if (action === 'diff' ? !base || !cand || wasm : base || cand) throw Error('Use base and cand for diff, wasm for bench or verify')
-      const { readTape, runTape } = await import('../perf/tape-lib.mjs')
+      const { readTape, runTape } = await perfMod('tape-lib.mjs')
       const target = action === 'diff' ? { compare: [base, cand] } : { wasm: wasm ?? pageFile('core.wasm') }
       return runTape(await readTape(tape), { ...target, reps, warmup: warmup ?? (action === 'verify' ? 0 : 1) })
     }
@@ -170,11 +196,11 @@ async function run(name, args) {
       if (action === 'presets') {
         const extra = Object.keys(options)
         if (extra.length) throw Error('presets does not accept ' + extra.join(', '))
-        const { PRESETS } = await import('../perf/ab-lib.mjs')
+        const { PRESETS } = await perfMod('ab-lib.mjs')
         return { presets: Object.values(PRESETS) }
       }
       // Reuse the CLI's capture reloading and preset checks. All three verdicts are valid reports.
-      const { main } = await import('../perf/ab.mjs')
+      const { main } = await perfMod('ab.mjs')
       const { matched, maxAttempts, ...rest } = options
       if (action === 'judge' && !matched) throw Error('judge requires a matched.json path in matched')
       if (action === 'plan' && matched) throw Error('Use judge with matched')
@@ -187,16 +213,17 @@ async function run(name, args) {
         const extra = Object.keys(options).filter(key => !['isa', 'frame', 'autopsy', 'mem', 'tape', 'targets', 'out'].includes(key))
         if (extra.length) throw Error('fuse does not accept ' + extra.join(', '))
         if (typeof args.isa === 'boolean') throw Error('fuse takes isa as a saved report path; use scan to inspect')
-        const { fuseFiles } = await import('../perf/ceilings.mjs')
+        const { fuseFiles } = await perfMod('ceilings.mjs')
         return fuseFiles(options)
       }
       if (args.frame) throw Error('scan does not accept frame; set frameVis or frameShade, or use fuse with saved reports')
       if (typeof args.isa === 'string') throw Error('scan takes isa: true; use fuse for a saved ISA report')
       for (const [key, ok, needs] of [['isaPass', args.isa, 'isa: true'], ['view', args.frameVis || args.frameShade, 'frameVis or frameShade'],
+        ['size', args.frameVis || args.frameShade, 'frameVis or frameShade'], ['dist', args.frameVis || args.frameShade, 'frameVis or frameShade'],
         ['iters', args.frameVis || args.frameShade, 'frameVis or frameShade'], ['symbols', args.autopsy, 'autopsy'], ['wasm', args.tape, 'tape']]) {
         if (args[key] !== undefined && !ok) throw Error(key + ' needs ' + needs)
       }
-      const { scanCeilings } = await import('../perf/ceilings.mjs')
+      const { scanCeilings } = await perfMod('ceilings.mjs')
       return scanCeilings(args.tape ? { ...options, wasm: args.wasm ?? pageFile('core.wasm') } : options)
     }
     default: throw Error('Unknown Perf Lab tool ' + name)
@@ -207,7 +234,20 @@ if (import.meta.main) {
   const [, , name, json] = process.argv
   console.log = console.error
   try {
-    const result = await run(name, JSON.parse(json))
+    const parsed = JSON.parse(json)
+    const wtRoot = resolveWorktreeRoot(parsed.worktreePath)
+    const { worktreePath: _wt, ...toolArgs } = parsed
+    const engineRoot = wtRoot ? join(wtRoot, 'engine') : fileURLToPath(new URL('..', import.meta.url))
+    if (wtRoot) {
+      let targetTools = perfTools
+      const targetPerf = join(engineRoot, 'studio', 'perf.mjs')
+      if (existsSync(targetPerf) && resolve(targetPerf) !== resolve(fileURLToPath(import.meta.url))) {
+        const mod = await import(pathToFileURL(targetPerf))
+        if (Array.isArray(mod.perfTools)) targetTools = mod.perfTools
+      }
+      validate(name, toolArgs, targetTools)
+    }
+    const result = await run(name, toolArgs, engineRoot)
     process.stdout.write(JSON.stringify(result))
   } catch (err) { console.error(err.message); process.exitCode = 1 }
 }

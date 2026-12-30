@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { after, test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { splitSymbols } from '../core/build.mjs'
@@ -43,12 +43,19 @@ test('tools/list advertises seven distinct Perf Lab tools with closed object sch
   assert.equal(new Set(tools.map(t => t.name)).size, tools.length)
   const lab = tools.filter(t => t.name.startsWith('game_perf_'))
   assert.deepEqual(lab.map(t => t.name).sort(), ['ab', 'autopsy', 'ceilings', 'frame_bench', 'isa', 'mem_ledger', 'tape'].map(n => 'game_perf_' + n))
-  const { iters } = lab.find(t => t.name === 'game_perf_frame_bench').inputSchema.properties
+  const { iters, size: frameSize } = lab.find(t => t.name === 'game_perf_frame_bench').inputSchema.properties
   assert.equal(iters.minimum, 2)
   assert.equal(iters.multipleOf, 2)
+  assert.match(frameSize.description, /3384x1289.*1920x1080/)
+  const ceilProps = lab.find(t => t.name === 'game_perf_ceilings').inputSchema.properties
+  assert.match(ceilProps.size.description, /3384x1289/)
+  assert.match(ceilProps.dist.description, /frame-lab/)
   for (const { inputSchema: schema } of lab) {
     assert.equal(schema.type, 'object')
     assert.equal(schema.additionalProperties, false)
+    assert.equal(schema.properties.worktreePath?.type, 'string')
+    assert.match(schema.properties.worktreePath.description, /Relative paths/)
+    assert.equal(schema.required.includes('worktreePath'), false)
     for (const key of schema.required) assert.ok(Object.hasOwn(schema.properties, key))
     for (const spec of Object.values(schema.properties)) {
       assert.ok(spec.type || spec.anyOf)
@@ -59,7 +66,7 @@ test('tools/list advertises seven distinct Perf Lab tools with closed object sch
 
 test('A/B exposes all presets, a dry plan and an inconclusive judgement without launching captures', async () => {
   const { presets } = await call('ab', { action: 'presets' })
-  assert.equal(new Set(presets.map(p => p.name)).size, 9)
+  assert.equal(new Set(presets.map(p => p.name)).size, 10)
   const preset = 'clay-calm'
   const plan = await call('ab', { action: 'plan', preset, base: 'before', cand: 'after', maxAttempts: 3 })
   assert.equal(plan.dryRun, true)
@@ -96,7 +103,7 @@ test('stdio serves local Perf Lab calls even without a bridge', () => {
   const input = JSON.stringify(request('ab', { action: 'presets' })) + '\n'
   const p = spawnSync(process.execPath, [server, '--bridge', 'http://127.0.0.1:1'], { input, encoding: 'utf8', timeout: 10000 })
   assert.equal(p.status, 0, p.stderr)
-  assert.equal(JSON.parse(p.stdout).result.structuredContent.presets.length, 9)
+  assert.equal(JSON.parse(p.stdout).result.structuredContent.presets.length, 10)
 })
 
 // One exported function answer() -> i32 and a memory. Keep sections small enough for one-byte lengths.
@@ -214,6 +221,57 @@ test('default Wasm and symbols come from the provider checkout, independent of t
   assert.equal(replay.wasm.build.bytes, wasm.length)
 })
 
+test('worktreePath validates the target checkout and executes tools against that worktree', async () => {
+  // Invalid worktreePath values fail loudly with clear errors.
+  await call('ab', { action: 'presets', worktreePath: join(dir, 'does-not-exist') }, /does not exist/)
+  const notDir = join(dir, 'plain-file.txt')
+  writeFileSync(notDir, 'hi')
+  await call('ab', { action: 'presets', worktreePath: notDir }, /not a directory/)
+  const notCheckout = mkdtempSync(join(dir, 'empty-dir-'))
+  await call('ab', { action: 'presets', worktreePath: notCheckout }, /not a Voxelwright checkout.*engine\/perf\/cli\.mjs/)
+
+  // Valid worktree executes with cwd = worktreePath and resolves perf scripts + page/core.wasm & core.symbols.json inside it.
+  const wt = mkdtempSync(join(dir, 'worktree-'))
+  mkdirSync(join(wt, 'engine', 'page'), { recursive: true })
+  symlinkSync(fileURLToPath(new URL('.', import.meta.url)), join(wt, 'engine', 'perf'), 'dir')
+  const { table, wasm } = splitSymbols(named, 'core.wasm')
+  writeFileSync(join(wt, 'engine', 'page', 'core.wasm'), wasm)
+  writeFileSync(join(wt, 'engine', 'page', 'core.symbols.json'), JSON.stringify(table))
+
+  const presetsRes = await call('ab', { action: 'presets', worktreePath: wt })
+  assert.equal(presetsRes.presets.length, 10)
+
+  // Relative worktreePath must resolve once in parent (never double-resolved inside cwd=wt).
+  const relWt = relative(process.cwd(), wt)
+  const relPresetsRes = await call('ab', { action: 'presets', worktreePath: relWt })
+  assert.equal(relPresetsRes.presets.length, 10)
+
+  const verified = await call('tape', { action: 'verify', tape: await makeTape(), worktreePath: wt })
+  assert.equal(verified.ok, true)
+  assert.equal(verified.wasm.build.bytes, wasm.length)
+
+  const autopsyRes = await call('autopsy', { input: makeTrace().frames, worktreePath: wt })
+  assert.equal(autopsyRes.symbols.file, join(wt, 'engine', 'page', 'core.symbols.json'))
+  assert.equal(autopsyRes.symbols.profiled, '1 / 1')
+
+  // Older worktree schema compatibility: when target worktree defines its own perfTools schema without a newer arg, reject it loudly.
+  const olderWt = mkdtempSync(join(dir, 'older-worktree-'))
+  mkdirSync(join(olderWt, 'engine', 'studio'), { recursive: true })
+  symlinkSync(fileURLToPath(new URL('.', import.meta.url)), join(olderWt, 'engine', 'perf'), 'dir')
+  writeFileSync(join(olderWt, 'engine', 'studio', 'perf.mjs'), `
+    export const perfTools = [{
+      name: 'game_perf_ceilings',
+      inputSchema: {
+        type: 'object',
+        properties: { action: { type: 'string', enum: ['fuse', 'scan'] }, mem: { type: 'string', minLength: 1 } },
+        required: ['action'],
+        additionalProperties: false,
+      },
+    }]
+  `)
+  await call('ceilings', { action: 'scan', mem: 'a.json', size: '1920x1080', worktreePath: olderWt }, /game_perf_ceilings has no argument size/)
+})
+
 test('memory ledger attributes a transient spike and judges the phone budget', async () => {
   const samples = [100, 1400, 100].map((mib, tS) => {
     const liveBytes = mib * 1024 ** 2
@@ -286,7 +344,7 @@ test('invalid arguments return actionable MCP errors and leave the server usable
   await call('ab', { action: 'launch' }, /action.*presets.*judge.*plan/)
   await call('mem_ledger', { action: 'run', seconds: -1 }, /seconds/)
   await call('tape', { action: 'diff', tape: 'example' }, /base and cand/)
-  assert.equal((await call('ab', { action: 'presets' })).presets.length, 9)
+  assert.equal((await call('ab', { action: 'presets' })).presets.length, 10)
 })
 
 test('live ISA inspects marchVis, a material and WGSL files including a diff when supported', { skip: process.argv.includes('--unit') && '--unit' }, async t => {
@@ -297,8 +355,14 @@ test('live ISA inspects marchVis, a material and WGSL files including a diff whe
   } catch (err) { return t.skip(err.message) }
   const result = await call('isa', { pass: 'marchVis' })
   assert.equal(result.pass, 'marchVis')
-  assert.equal(result.entryPoint, 'cs_vis')
-  assert.ok(result.executables.length > 0)
+  assert.equal(result.pipelines.length, 6)
+  assert.ok(result.pipelines.some(p => p.label === 'marchVis:cs_vis_edges' && p.role === 'live'))
+  assert.ok(result.pipelines.some(p => p.label === 'marchVis:cs_vis_edges:panes' && p.role === 'live'))
+  assert.ok(result.pipelines.some(p => p.label === 'marchVis:cs_vis' && p.role === 'fallback'))
+  const single = await call('isa', { pass: 'marchVis', entryPoint: 'cs_vis' })
+  assert.equal(single.entryPoint, 'cs_vis')
+  assert.equal(single.role, 'fallback')
+  assert.ok(single.executables.length > 0)
   const vxshader = fileURLToPath(new URL('../shader/examples/blur.vxshader', import.meta.url))
   assert.equal((await call('isa', { vxshader })).vxShader.name, 'blur')
   const wgsl = join(dir, 'before.wgsl'), after = join(dir, 'after.wgsl')

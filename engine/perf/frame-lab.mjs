@@ -1,37 +1,135 @@
 // Run from a linked worktree with the usual engine core build and SF release.
+import { spawnSync } from 'node:child_process'
+import { lstatSync, statSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 import { here, launchChrome, quiet, turn } from '../test/kit.mjs'
 import { overlay } from '../test/sf-overlay.mjs'
 import { abba, clockDriftWarning, encodePNG, initScript, matrixFor, pairedStats, runMatrix, validateMatrix } from './frame-lab-lib.mjs'
 
-const views = {
-  'clay-calm': { at: [51992.5, null, 66891], look: [80.6, -3], above: 3 },
-  'clay-wide': { at: [51992.5, null, 66891], look: [80.6, -12], above: 15 },
-  tower: { at: [52008, 190, 67056], look: [100, -10] },
+export const VIEWS = Object.freeze({
+  'clay-calm': Object.freeze({ at: [51992.5, null, 66891], look: [80.6, -3], above: 3, size: '1920x1080' }),
+  'clay-wide': Object.freeze({ at: [51992.5, null, 66891], look: [80.6, -12], above: 15, size: '3384x1289' }),
+  tower: Object.freeze({ at: [52008, 190, 67056], look: [100, -10], size: '1920x1080' }),
+})
+
+export function defaultSizeForView(view = 'clay-calm') {
+  const preset = VIEWS[view]
+  if (!preset) throw Error('Unknown view ' + view)
+  return preset.size
 }
+
+function checkGitStaleness({ engineDir, paths, targetMtimeMs, spawn }) {
+  let hasUncommitted = false
+  let hasNewerCommits = false
+  try {
+    const statusRes = spawn('git', ['-C', engineDir, 'status', '--porcelain', '--', ...paths], {
+      encoding: 'utf8',
+      timeout: 5_000,
+    })
+    if (statusRes?.status === 0 && typeof statusRes.stdout === 'string' && statusRes.stdout.trim().length > 0) {
+      hasUncommitted = true
+    }
+    const logRes = spawn('git', ['-C', engineDir, 'log', '-1', '--format=%ct', '--', ...paths], {
+      encoding: 'utf8',
+      timeout: 5_000,
+    })
+    if (logRes?.status === 0 && typeof logRes.stdout === 'string') {
+      const sec = Number(logRes.stdout.trim())
+      if (Number.isFinite(sec) && sec > 0 && sec * 1000 > targetMtimeMs) {
+        hasNewerCommits = true
+      }
+    }
+  } catch {
+    return null
+  }
+  return { hasUncommitted, hasNewerCommits }
+}
+
+/**
+ * Checks whether an implicitly used symlinked `engine/dist-sf` is older than uncommitted edits
+ * or commits in `engine/sf/` or `engine/bay/` (the data/assets served from `dist-sf`, since
+ * `overlay()` already serves `engine/page/` live from the checkout). Fast and never throws on non-git dirs.
+ */
+export function detectStaleLinkedDist({
+  distArg,
+  envDist = process.env.ENGINE_SF_DIST,
+  engineDir = here,
+  spawn = spawnSync,
+} = {}) {
+  if (distArg || envDist) return null
+  const distPath = resolve(engineDir, 'dist-sf')
+  try {
+    if (!lstatSync(distPath).isSymbolicLink()) return null
+  } catch {
+    return null
+  }
+  let distMtimeMs
+  try {
+    distMtimeMs = statSync(join(distPath, 'sf', 'index.html')).mtimeMs
+  } catch {
+    return null
+  }
+
+  const res = checkGitStaleness({ engineDir, paths: ['sf', 'bay'], targetMtimeMs: distMtimeMs, spawn })
+  if (!res || (!res.hasUncommitted && !res.hasNewerCommits)) return null
+  const reasons = []
+  if (res.hasUncommitted) reasons.push('uncommitted edits in engine/sf/ or engine/bay/')
+  if (res.hasNewerCommits) reasons.push(`commits in engine/sf/ or engine/bay/ newer than ${new Date(distMtimeMs).toISOString().slice(0, 10)}`)
+  return `Linked engine/dist-sf is stale (${reasons.join(' and ')}). Build your own dist with \`node engine/sf/build.mjs --fast --out <dir>\` and pass \`--dist <dir>\`.`
+}
+
+/**
+ * Checks whether `engine/core/` has uncommitted edits or commits newer than `engine/page/core.wasm`,
+ * which `overlay()` always serves from the checkout even when `--dist` or `ENGINE_SF_DIST` is set.
+ * Fast and never throws on non-git directories.
+ */
+export function detectStaleCoreWasm({
+  engineDir = here,
+  spawn = spawnSync,
+} = {}) {
+  const wasmPath = resolve(engineDir, 'page', 'core.wasm')
+  let wasmMtimeMs
+  try {
+    wasmMtimeMs = statSync(wasmPath).mtimeMs
+  } catch {
+    return null
+  }
+
+  const res = checkGitStaleness({ engineDir, paths: ['core'], targetMtimeMs: wasmMtimeMs, spawn })
+  if (!res || (!res.hasUncommitted && !res.hasNewerCommits)) return null
+  const reasons = []
+  if (res.hasUncommitted) reasons.push('uncommitted edits in engine/core/')
+  if (res.hasNewerCommits) reasons.push(`commits in engine/core/ newer than ${new Date(wasmMtimeMs).toISOString().slice(0, 10)}`)
+  return `engine/page/core.wasm is stale (${reasons.join(' and ')}). Rebuild with \`npm --prefix engine run core -- --release\`.`
+}
+
 function tuple(value, n) {
   const list = Array.isArray(value) ? value : value.split(/[,x]/).map(token => token.trim() ? Number(token) : NaN)
   if (list.length !== n || !list.every(Number.isFinite)) throw Error('Expected ' + n + ' coordinates')
   return list
 }
 
-export async function withFrame({ pass, view = 'clay-calm', at, look, size = '1280x720', scale = 1,
-  dist = process.env.ENGINE_SF_DIST ?? resolve(here, 'dist-sf') }, run) {
-  const preset = views[view]
+export async function withFrame({ pass, view = 'clay-calm', at, look, size, scale = 1, dist }, run) {
+  const preset = VIEWS[view]
   if (!preset) throw Error('Unknown view ' + view)
-  const [width, height] = tuple(size, 2)
+  const [width, height] = tuple(size ?? preset.size, 2)
   const [x, y, z] = at ? tuple(at, 3) : preset.at
   const [yaw, pitch] = look ? tuple(look, 2) : preset.look
   if (![width, height].every(v => Number.isInteger(v) && v > 0) || !(scale > 0 && scale <= 1)) throw Error('Expected positive size and scale in (0,1]')
+  const staleDistWarning = detectStaleLinkedDist({ distArg: dist })
+  if (staleDistWarning) console.error('warn: ' + staleDistWarning)
+  const staleCoreWarning = detectStaleCoreWasm()
+  if (staleCoreWarning) console.error('warn: ' + staleCoreWarning)
+  const resolvedDist = dist ?? process.env.ENGINE_SF_DIST ?? resolve(here, 'dist-sf')
   const query = new URLSearchParams({ at: [x, y ?? 120, z], look: [yaw, pitch], walk: 0, first: 0, arrival: 0,
     intro: 0, cars: 0, people: 0, hour: 13, rain: 0, scale, sound: 0 })
   const back = await turn()
   let site, browser, unlock
   try {
-    site = await overlay(resolve(dist), here)
+    site = await overlay(resolve(resolvedDist), here)
     browser = await launchChrome()
     const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 1 })
     const errors = []
@@ -78,7 +176,7 @@ export async function withFrame({ pass, view = 'clay-calm', at, look, size = '12
           allOutputsBitExact: diffs.every(d => d.bitExact), bitExact: targets.every(d => d.bitExact), differingPixels: sum('differingPixels'),
           totalPixels: sum('totalPixels'), outputs: diffs }
       }
-      return await run({ ...frame, view, width, height }, measure)
+      return await run({ ...frame, view, width, height, staleDistWarning, staleCoreWarning }, measure)
     } catch (err) {
       throw Error([err.message, ...errors.slice(-4)].join('\n'), { cause: err })
     }
@@ -90,7 +188,7 @@ export async function withFrame({ pass, view = 'clay-calm', at, look, size = '12
 
 const usage = `node engine/perf/frame-lab.mjs list | bench | ablate [options]
   --view clay-calm|clay-wide|tower   --at x,y,z (metres) --look yaw,pitch (degrees)
-  --size 1280x720 --scale 1 --dist engine/dist-sf --json
+  --size WxH (defaults: clay-wide 3384x1289, clay-calm/tower 1920x1080) --scale 1 --dist engine/dist-sf --json
   --pass march-vis|march-shade|LABEL|PREFIX* --iters 32 (even ABBA pair count)
 bench
   --wgsl source.wgsl | --replace 'old=new' (repeatable) | --patch edits.json
@@ -162,7 +260,7 @@ export async function main(args) {
     const rows = await runMatrix(variants ?? matrixFor(opts.preset, frame.passes),
       variant => measure(variant, iters, opts['diff-png']))
     const table = markdown(rows)
-    if (opts.json) return present({ frame, clockDriftWarning: clockDriftWarning(rows),
+    if (opts.json) return present({ frame, clockDriftWarning: clockDriftWarning(rows), staleDistWarning: frame.staleDistWarning ?? null, staleCoreWarning: frame.staleCoreWarning ?? null,
       ...(command === 'bench' ? rows[0] : { rows, markdown: table }) })
     return command === 'bench' ? table + '\n' + present(rows[0].outputs) : table
   })

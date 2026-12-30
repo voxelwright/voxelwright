@@ -34,6 +34,7 @@ import {
   analyzeTimeline,
   combineSampleBytes,
   formatReport,
+  resolveCaptureOptions,
   runLedgerCapture,
   sanitizeUrlForMeta,
 } from './mem-ledger.mjs'
@@ -63,6 +64,58 @@ await test('budget constants match single-owner BUDGET in phone-memory.mjs', () 
   assert.equal(PHONE_BUDGET_MIB, BUDGET.total)
   assert.equal(IOS_HARD_LIMIT_MIB, BUDGET.iphoneHardLimit)
   assert.equal(CAMPAIGN_TARGET_MIB, 1640)
+})
+
+await test('demolition routes (tower/shops) default to 50 rockets and 30s recovery while remaining overridable', () => {
+  const tower = resolveCaptureOptions({ profile: 'phone', route: 'tower' })
+  assert.equal(tower.rockets, 50)
+  assert.equal(tower.recovery, 30)
+  assert.equal(tower.seconds, 25)
+
+  const shops = resolveCaptureOptions({ profile: 'phone', route: 'shops' })
+  assert.equal(shops.rockets, 50)
+  assert.equal(shops.recovery, 30)
+
+  const clay = resolveCaptureOptions({ profile: 'phone', route: 'clay' })
+  assert.equal(clay.rockets, 0)
+  assert.equal(clay.recovery, 15)
+
+  const def = resolveCaptureOptions({})
+  assert.equal(def.rockets, 0)
+  assert.equal(def.recovery, 15)
+
+  const overridden = resolveCaptureOptions({ route: 'tower', seconds: 8, recovery: 2, rockets: 5 })
+  assert.equal(overridden.seconds, 8)
+  assert.equal(overridden.recovery, 2)
+  assert.equal(overridden.rockets, 5)
+
+  assert.throws(() => resolveCaptureOptions({ route: 'tower', rockets: -1 }), /invalid rockets/)
+  assert.throws(() => resolveCaptureOptions({ route: 'tower', rockets: 1.5 }), /invalid rockets/)
+
+  const badCli = spawnSync(process.execPath, [join(hereDir, 'mem-ledger.mjs'), 'run', '--route', 'tower', '--rockets=-1'], { encoding: 'utf8' })
+  assert.equal(badCli.status, 2)
+  assert.match(badCli.stderr, /invalid rockets/)
+
+  const reportText = formatReport(analyzeTimeline({
+    meta: { profile: 'phone', route: 'tower', rockets: 50, rocketsFired: 50, blasts: 48, recoverySeconds: 30 },
+    samples: [{ tS: 0, totalBytes: 500 * MB, ledger: { totalLiveBytes: 500 * MB, categories: {}, tags: [] } }],
+  }))
+  assert.match(reportText, /rockets=50\/50/)
+  assert.match(reportText, /blasts=48/)
+  assert.match(reportText, /recovery=30s/)
+
+  // Short-volley demolition runs (e.g. 4/50 fired) MUST be marked INCOMPLETE and NEVER PASS.
+  const shortVolley = analyzeTimeline({
+    meta: { profile: 'phone', route: 'tower', rockets: 50, rocketsFired: 4, blasts: 4, recoverySeconds: 30 },
+    samples: [{ tS: 0, totalBytes: 500 * MB, ledger: { totalLiveBytes: 500 * MB, categories: {}, tags: [] } }],
+  })
+  assert.equal(shortVolley.budget.incompleteTotals, true)
+  assert.equal(shortVolley.budget.phoneBudget.pass, null)
+  assert.equal(shortVolley.budget.campaignTarget.pass, null)
+  const shortText = formatReport(shortVolley)
+  assert.match(shortText, /\[INCOMPLETE\]/)
+  assert.match(shortText, /fired 4\/50 rockets/)
+  assert.doesNotMatch(shortText, /\[PASS\]/)
 })
 
 await test('tag normalization maps semantic SF owners cleanly', () => {
@@ -639,6 +692,9 @@ if (!unitOnly) {
     assert.equal(cdpErrors.length, 0, `expected zero CDP errors, got ${cdpErrors.length}: ${cdpErrors.join(' | ')}`)
     assert.ok(timeline.samples.length >= 6, `expected >= 6 samples, got ${timeline.samples.length}`)
     assert.ok(timeline.meta.code === 'source' || timeline.meta.code === 'built', `unexpected meta.code=${timeline.meta.code}`)
+    assert.equal(timeline.meta.recoverySeconds, 3)
+    assert.equal(timeline.meta.rocketsFired, 0)
+    assert.equal(timeline.meta.blasts, 0)
 
     const maxWorkerCount = Math.max(0, ...timeline.samples.map((s) => s.cdp?.workerCount ?? 0))
     const maxWorkerWasm = Math.max(0, ...timeline.samples.map((s) => s.cdp?.workerWasmBytes ?? 0))
@@ -657,6 +713,27 @@ if (!unitOnly) {
       assert.doesNotMatch(row.tag, forbidden, `tag leaked local path: ${row.tag}`)
     }
     console.log(`       live SF CDP workers: maxCount=${maxWorkerCount}, maxWorkerWasm=${(maxWorkerWasm / MB).toFixed(1)} MiB, code=${timeline.meta.code}`)
+  })
+
+  console.log(`\n=== Live SF Demolition Smoke Test (profile=${smokeProfile}, route=tower, 3 rockets + 2s recovery) ===`)
+  await test('live SF tower route enters city cleanly and fires exact engine-counted rockets', async () => {
+    const { timeline, analysis, errors, cdpErrors } = await runLedgerCapture({
+      profile: smokeProfile,
+      route: 'tower',
+      seconds: 4,
+      rockets: 3,
+      recovery: 2,
+      thresholdBytes: DEFAULT_THRESHOLD_BYTES,
+    })
+    assert.equal(errors.length, 0, `expected zero page errors, got ${errors.length}: ${errors.join(' | ')}`)
+    assert.equal(cdpErrors.length, 0, `expected zero CDP errors, got ${cdpErrors.length}: ${cdpErrors.join(' | ')}`)
+    assert.equal(timeline.meta.rockets, 3)
+    assert.equal(timeline.meta.rocketsFired, 3, `expected 3 engine-counted rockets, got ${timeline.meta.rocketsFired}`)
+    assert.ok(timeline.meta.blasts >= 1, `expected >= 1 rocket blast, got ${timeline.meta.blasts}`)
+    assert.equal(timeline.meta.recoverySeconds, 2)
+    assert.equal(timeline.meta.incompleteReason, undefined, `unexpected incompleteReason: ${timeline.meta.incompleteReason}`)
+    assert.ok(timeline.samples.some((s) => s.phase === 'active' && !s.incomplete), 'expected complete active samples')
+    console.log(`       tower smoke: fired=${timeline.meta.rocketsFired}/${timeline.meta.rockets}, blasts=${timeline.meta.blasts}, peak=${analysis.peak.totalMiB.toFixed(1)} MiB`)
   })
 }
 

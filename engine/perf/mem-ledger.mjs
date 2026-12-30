@@ -3,7 +3,7 @@
 //
 // Usage:
 //   node engine/perf/mem-ledger.mjs run --profile phone|desktop [--route clay|tower|shops]
-//                                       [--seconds 25] [--recovery 15] [--threshold 65536]
+//                                       [--seconds 25] [--rockets 50] [--recovery 15|30] [--threshold 65536]
 //                                       [--dist <dir>] [--url <url>] [--built] [--headed]
 //                                       [--out <dir>] [--json]
 //   node engine/perf/mem-ledger.mjs analyze <timeline.json> [--json]
@@ -135,9 +135,19 @@ async function connectCdp(port) {
  */
 export function analyzeTimeline(input, options = {}) {
   const isObj = input && !Array.isArray(input) && typeof input === 'object'
-  const meta = isObj && input.meta && typeof input.meta === 'object' ? input.meta : {}
+  const rawMeta = isObj && input.meta && typeof input.meta === 'object' ? input.meta : {}
+  const shortVolley = typeof rawMeta.rockets === 'number' && rawMeta.rockets > 0 &&
+    typeof rawMeta.rocketsFired === 'number' && rawMeta.rocketsFired < rawMeta.rockets
+  const meta = shortVolley
+    ? {
+        ...rawMeta,
+        incompleteTotals: true,
+        incompleteReason: rawMeta.incompleteReason ?? `fired ${rawMeta.rocketsFired}/${rawMeta.rockets} rockets`,
+      }
+    : rawMeta
+  const effectiveInput = isObj && shortVolley ? { ...input, meta } : input
 
-  const summary = summarizeTimeline(input, {
+  const summary = summarizeTimeline(effectiveInput, {
     campaignTargetMiB: options.campaignTargetMiB ?? CAMPAIGN_TARGET_MIB,
     phoneBudgetMiB: options.phoneBudgetMiB ?? PHONE_BUDGET_MIB,
     iosHardLimitMiB: options.iosHardLimitMiB ?? IOS_HARD_LIMIT_MIB,
@@ -165,6 +175,13 @@ export function formatReport(analysis) {
   if (meta.profile) headerParts.push(`profile=${meta.profile}`)
   if (meta.route) headerParts.push(`route=${meta.route}`)
   if (meta.code) headerParts.push(`code=${meta.code}`)
+  if (meta.rocketsFired !== undefined && (meta.rocketsFired > 0 || (meta.rockets ?? 0) > 0)) {
+    headerParts.push(meta.rockets ? `rockets=${meta.rocketsFired}/${meta.rockets}` : `rockets=${meta.rocketsFired}`)
+  }
+  if (meta.blasts !== undefined && (meta.blasts > 0 || (meta.rockets ?? 0) > 0)) {
+    headerParts.push(`blasts=${meta.blasts}`)
+  }
+  if (meta.recoverySeconds !== undefined) headerParts.push(`recovery=${meta.recoverySeconds}s`)
   if (meta.thresholdBytes !== undefined) headerParts.push(`threshold=${Math.round(meta.thresholdBytes / 1024)}KiB`)
   lines.push(`=== Unified Memory Ledger Report${headerParts.length ? ` (${headerParts.join(', ')})` : ''} ===`)
   lines.push(
@@ -182,7 +199,10 @@ export function formatReport(analysis) {
     lines.push(`WARNING: ${meta.codeFallbackWarning}`)
   }
   if (analysis.budget?.incompleteTotals) {
-    lines.push('WARNING: Worker CDP coverage was incomplete on one or more samples; totals marked INCOMPLETE.')
+    const why = meta.incompleteReason
+      ? `Capture incomplete (${meta.incompleteReason})`
+      : 'Worker CDP coverage was incomplete on one or more samples'
+    lines.push(`WARNING: ${why}; totals marked INCOMPLETE.`)
   }
 
   const b = analysis.budget
@@ -308,11 +328,10 @@ export function combineSampleBytes(ledger, cdp) {
 }
 
 /**
- * Runs a live Playwright capture with the injected tagged allocation ledger probe and a raw
- * flattened WebSocket CDP client (capturing both main-thread and Web Worker JS/Wasm memory),
- * sampling at 1 Hz from before `goto` (`boot`) through `active`, `recovery`, and `settled`.
+ * Resolves capture defaults and validates options. Demolition routes (`tower`, `shops`) default to
+ * the full 50-rocket volley and 30 s recovery window matching the phone acceptance workload.
  */
-export async function runLedgerCapture(options = {}) {
+export function resolveCaptureOptions(options = {}) {
   const profile = options.profile ?? 'desktop'
   if (!VALID_PROFILES.has(profile)) {
     throw new Error(`invalid profile "${profile}": expected "phone" or "desktop"`)
@@ -321,15 +340,30 @@ export async function runLedgerCapture(options = {}) {
   if (route && !VALID_ROUTES.has(route)) {
     throw new Error(`invalid route "${route}": expected one of clay, tower, shops`)
   }
+  const isDemolition = route === 'tower' || route === 'shops'
   const seconds = Number(options.seconds ?? 25)
   if (!Number.isFinite(seconds) || seconds < 1) {
     throw new RangeError(`invalid seconds ${String(options.seconds)}: expected a finite number >= 1`)
   }
-  const recovery = Number(options.recovery ?? 15)
+  const recovery = Number(options.recovery ?? (isDemolition ? 30 : 15))
   if (!Number.isFinite(recovery) || recovery < 0) {
     throw new RangeError(`invalid recovery ${String(options.recovery)}: expected a finite number >= 0`)
   }
+  const rockets = Number(options.rockets ?? (isDemolition ? 50 : 0))
+  if (!Number.isInteger(rockets) || rockets < 0) {
+    throw new RangeError(`invalid rockets ${String(options.rockets)}: expected a non-negative integer`)
+  }
   const thresholdBytes = parseThresholdBytes(options.thresholdBytes, DEFAULT_THRESHOLD_BYTES)
+  return { profile, route, seconds, recovery, rockets, thresholdBytes }
+}
+
+/**
+ * Runs a live Playwright capture with the injected tagged allocation ledger probe and a raw
+ * flattened WebSocket CDP client (capturing both main-thread and Web Worker JS/Wasm memory),
+ * sampling at 1 Hz from before `goto` (`boot`) through `active`, `recovery`, and `settled`.
+ */
+export async function runLedgerCapture(options = {}) {
+  const { profile, route, seconds, recovery, rockets, thresholdBytes } = resolveCaptureOptions(options)
   const sampleIntervalMs = Math.max(200, Number(options.sampleIntervalMs ?? 1000))
   const distDir = options.dist ? resolve(here, options.dist) : resolve(here, 'dist-sf')
   const outDir = options.out ? resolve(options.out) : null
@@ -379,15 +413,8 @@ export async function runLedgerCapture(options = {}) {
       if (route === 'clay') {
         qs = `?${routeQuery(ROUTES.clay, { hour: 15, rain: 0, query: profile === 'desktop' ? 'tier=desktop' : '' })}`
       } else if (route === 'tower' || route === 'shops') {
-        const shots = demolitionShots(route)
-        const [ex, ey, ez] = shots[0].eye
-        const params = new URLSearchParams({
-          at: `${(ex / 10).toFixed(1)},${(ey / 10).toFixed(1)},${(ez / 10).toFixed(1)}`,
-          first: '0',
-          arrival: '0',
-        })
-        if (profile === 'desktop') params.set('tier', 'desktop')
-        qs = `?${params.toString()}`
+        // Match demolition-memory.mjs / openSf({ enterCity: true }): boot cleanly, enter city via explore.go(), then prepareDemolition.
+        qs = profile === 'desktop' ? '?tier=desktop' : ''
       } else if (profile === 'desktop') {
         qs = '?tier=desktop'
       }
@@ -601,15 +628,17 @@ export async function runLedgerCapture(options = {}) {
 
     // Wait for engine (unless custom non-engine page URL opted out via `waitForEngine: false`).
     const waitForEngine = options.waitForEngine ?? !options.url
+    const isDemolitionRoute = waitForEngine && (route === 'tower' || route === 'shops')
     if (waitForEngine) {
-      const booted = await page.waitForFunction(() => {
+      const booted = await page.waitForFunction((needPlayHud) => {
         if (document.documentElement?.dataset?.failed === '1') return true
         const e = globalThis.engine
         if (!e) return false
+        if (needPlayHud) return Boolean(e.seen?.whole > 0 && e.explore && e.playHud)
         if (e.world?.stats?.ready > 0) return true
         if (e.seen?.whole > 0 && e.explore) return true
         return false
-      }, null, { timeout: 180_000 }).then(() => true, () => false)
+      }, isDemolitionRoute, { timeout: 180_000 }).then(() => true, () => false)
 
       if (!booted) {
         throw new Error(`engine did not boot within 180s at ${safeTargetUrl}`)
@@ -620,7 +649,19 @@ export async function runLedgerCapture(options = {}) {
       }
 
       // Route setup fails loudly so a broken scenario never masquerades as a valid run.
-      if (route === 'tower' || route === 'shops') {
+      if (isDemolitionRoute) {
+        await page.evaluate(() => {
+          const e = globalThis.engine
+          if (e?.explore?.go && e.explore.state !== 'in') void e.explore.go()
+        })
+        const entered = await page.waitForFunction(() => {
+          const e = globalThis.engine
+          return Boolean(e && e.explore?.state === 'in' && e.me?.feet && e.combat)
+        }, null, { timeout: 90_000 }).then(() => true, () => false)
+        if (!entered) {
+          throw new Error(`engine did not enter city with combat ready within 90s for route "${route}"`)
+        }
+        await sleep(1500)
         const shots = demolitionShots(route)
         await prepareDemolition(page, shots)
       } else if (!route) {
@@ -647,7 +688,11 @@ export async function runLedgerCapture(options = {}) {
     const activeStart = Date.now()
     const activeEnd = activeStart + seconds * 1000
     let routeStep = 0
-    const shots = (waitForEngine && (route === 'tower' || route === 'shops')) ? demolitionShots(route) : null
+    let rocketsFired = 0
+    let blasts = 0
+    let incompleteReason = null
+    const shots = isDemolitionRoute ? demolitionShots(route) : null
+    const targetRockets = shots ? rockets : 0
 
     if (waitForEngine && route === 'clay') {
       await page.evaluate(() => {
@@ -657,27 +702,78 @@ export async function runLedgerCapture(options = {}) {
       })
     }
 
-    await takeSample('active', true)
-    while (Date.now() < activeEnd) {
-      const tickStart = Date.now()
-      if (shots && routeStep < Math.min(shots.length, 15)) {
-        const shot = shots[routeStep]
-        await page.evaluate((s) => {
-          const e = globalThis.engine
-          if (!e?.combat || !e?.pose) throw new Error('demolition route requires engine.combat and engine.pose')
-          e.combat.select?.('rocket')
-          const [ex, ey, ez] = s.eye
-          const [tx, ty, tz] = s.target
-          e.pose.x = ex / 10
-          e.pose.y = ey / 10
-          e.pose.z = ez / 10
-          const dx = tx - ex, dz = tz - ez
-          e.pose.yaw = Math.atan2(dx, -dz)
-          e.pose.pitch = Math.atan2(ty - ey, Math.hypot(dx, dz))
+    // Match demolition-sites.mjs `startDemolition`: rAF-paced >= 350 ms firing advancing ONLY when
+    // `engine.combat.state().rocket.fired` actually increments so cooldown drops never fake shots.
+    if (shots && targetRockets > 0) {
+      const volleyShots = Array.from({ length: targetRockets }, (_, i) => shots[i % shots.length])
+      await page.evaluate(({ volleyShots: vs, count }) => {
+        const e = globalThis.engine, combat = e?.combat
+        if (!combat || !e?.pose) throw new Error('demolition route requires engine.combat and engine.pose')
+        combat.select('rocket')
+        const initial = combat.state().rocket
+        const initialFired = initial.fired
+        const initialBlasts = initial.blasts
+        let fired = 0
+        let last = -Infinity
+        let id = 0
+        function tick(now) {
+          id = requestAnimationFrame(tick)
+          const curFired = combat.state().rocket.fired - initialFired
+          if (curFired > fired) { fired = curFired; last = now }
+          if (fired >= count) return
+          const shot = vs[fired]
+          if (shot) {
+            const a = vs[Math.max(0, fired - 1)].eye
+            const b = shot.eye
+            const t = Number.isFinite(last) ? Math.min(1, (now - last) / 350) : 1
+            const x = a[0] + t * (b[0] - a[0])
+            const z = a[2] + t * (b[2] - a[2])
+            const dx = shot.target[0] - x, dz = shot.target[2] - z
+            const pose = e.pose
+            pose.x = x / 10
+            pose.y = b[1] / 10
+            pose.z = z / 10
+            pose.yaw = Math.atan2(dx, -dz)
+            pose.pitch = Math.atan2(shot.target[1] - b[1], Math.hypot(dx, dz))
+          }
+          if (now - last < 350) return
           const v = e.view?.()
-          if (v) e.combat.fireRocket?.(v.eye, v.forward)
-        }, shot)
-      } else if (waitForEngine && !route) {
+          if (v) combat.fireRocket(v.eye, v.forward)
+          const afterFired = combat.state().rocket.fired - initialFired
+          if (afterFired > fired) { fired = afterFired; last = now }
+        }
+        globalThis.__ledgerDemolitionStatus = () => {
+          const st = combat.state().rocket
+          return {
+            fired: st.fired - initialFired,
+            blasts: st.blasts - initialBlasts,
+            inFlight: st.inFlight,
+          }
+        }
+        globalThis.__stopLedgerDemolition = () => {
+          cancelAnimationFrame(id)
+          return globalThis.__ledgerDemolitionStatus()
+        }
+        id = requestAnimationFrame(tick)
+      }, { volleyShots, count: targetRockets })
+    }
+
+    const activeHardEnd = activeStart + Math.max(seconds * 1000, targetRockets * 1500) + 45_000
+    await takeSample('active', true)
+    while (Date.now() < activeHardEnd) {
+      if (shots && targetRockets > 0) {
+        const st = await page.evaluate(() => globalThis.__ledgerDemolitionStatus?.() ?? null).catch(() => null)
+        if (st) {
+          rocketsFired = st.fired
+          blasts = st.blasts
+        }
+        if (Date.now() >= activeEnd && rocketsFired >= targetRockets) break
+      } else if (Date.now() >= activeEnd) {
+        break
+      }
+
+      const tickStart = Date.now()
+      if (waitForEngine && !route) {
         await page.evaluate((step) => {
           const e = globalThis.engine
           if (e?.pose) e.pose.yaw = (e.pose.yaw ?? 0) + (step % 2 === 0 ? 0.08 : -0.05)
@@ -687,6 +783,14 @@ export async function runLedgerCapture(options = {}) {
       const waitMs = Math.max(50, sampleIntervalMs - (Date.now() - tickStart))
       await sleep(waitMs)
       await takeSample('active', false)
+    }
+
+    if (shots && targetRockets > 0) {
+      const stopped = await page.evaluate(() => globalThis.__stopLedgerDemolition?.() ?? null).catch(() => null)
+      if (stopped) {
+        rocketsFired = stopped.fired
+        blasts = stopped.blasts
+      }
     }
 
     if (waitForEngine && route === 'clay') {
@@ -706,6 +810,18 @@ export async function runLedgerCapture(options = {}) {
       await takeSample('settled', true)
     }
 
+    if (shots && targetRockets > 0) {
+      const finalSt = await page.evaluate(() => globalThis.__ledgerDemolitionStatus?.() ?? null).catch(() => null)
+      if (finalSt) {
+        rocketsFired = finalSt.fired
+        blasts = finalSt.blasts
+      }
+      if (rocketsFired < targetRockets) {
+        incompleteTotals = true
+        incompleteReason = `fired ${rocketsFired}/${targetRockets} rockets`
+      }
+    }
+
     const meta = {
       profile,
       route: route ?? 'default',
@@ -713,6 +829,10 @@ export async function runLedgerCapture(options = {}) {
       ...(codeFallbackWarning ? { codeFallbackWarning } : {}),
       seconds,
       recovery,
+      recoverySeconds: recovery,
+      rockets: targetRockets,
+      rocketsFired,
+      blasts,
       thresholdBytes,
       targetUrl: safeTargetUrl,
       capturedAt: new Date().toISOString(),
@@ -721,6 +841,7 @@ export async function runLedgerCapture(options = {}) {
       cdpErrorsCount: cdpErrors.length,
       ...(cdpErrors.length ? { cdpErrors: cdpErrors.slice(0, 20) } : {}),
       incompleteTotals,
+      ...(incompleteReason ? { incompleteReason } : {}),
     }
     const timeline = { schema: 'vw-mem-ledger-timeline/v1', meta, samples }
     const analysis = analyzeTimeline(timeline, {
@@ -754,10 +875,11 @@ function printUsage(stream = console.log) {
   stream([
     'Usage:',
     '  node engine/perf/mem-ledger.mjs run --profile phone|desktop [--route clay|tower|shops]',
-    '                                      [--seconds 25] [--recovery 15] [--threshold 65536]',
+    '                                      [--seconds 25] [--rockets 50] [--recovery 15|30] [--threshold 65536]',
     '                                      [--dist <dir>] [--url <url>] [--built] [--headed]',
     '                                      [--out <dir>] [--json]',
     '  node engine/perf/mem-ledger.mjs analyze <timeline.json> [--json]',
+    '  (tower/shops default to --rockets 50 --recovery 30; other routes default to --recovery 15)',
   ].join('\n'))
 }
 
@@ -830,7 +952,8 @@ async function main() {
           profile: { type: 'string', default: 'desktop' },
           route: { type: 'string' },
           seconds: { type: 'string', default: '25' },
-          recovery: { type: 'string', default: '15' },
+          recovery: { type: 'string' },
+          rockets: { type: 'string' },
           threshold: { type: 'string', default: String(DEFAULT_THRESHOLD_BYTES) },
           dist: { type: 'string' },
           url: { type: 'string' },
@@ -851,34 +974,28 @@ async function main() {
       printUsage(console.log)
       process.exit(0)
     }
-    if (!VALID_PROFILES.has(v.profile)) {
-      console.error(`invalid --profile "${v.profile}": expected "phone" or "desktop".`)
-      process.exit(2)
-    }
-    if (v.route && !VALID_ROUTES.has(v.route)) {
-      console.error(`invalid --route "${v.route}": expected one of clay, tower, shops.`)
-      process.exit(2)
-    }
-    const seconds = Number(v.seconds)
-    const recovery = Number(v.recovery)
-    if (!Number.isFinite(seconds) || seconds < 1 || !Number.isFinite(recovery) || recovery < 0) {
-      console.error(`invalid duration: --seconds=${v.seconds}, --recovery=${v.recovery} (expected seconds >= 1, recovery >= 0).`)
-      process.exit(2)
-    }
-    let thresholdBytes
+    let resolved
     try {
-      thresholdBytes = parseThresholdBytes(v.threshold)
+      resolved = resolveCaptureOptions({
+        profile: v.profile,
+        route: v.route ?? null,
+        seconds: Number(v.seconds),
+        ...(v.recovery !== undefined ? { recovery: Number(v.recovery) } : {}),
+        ...(v.rockets !== undefined ? { rockets: Number(v.rockets) } : {}),
+        thresholdBytes: v.threshold,
+      })
     } catch (err) {
       console.error(err.message)
       process.exit(2)
     }
 
     const result = await runLedgerCapture({
-      profile: v.profile,
-      route: v.route ?? null,
-      seconds,
-      recovery,
-      thresholdBytes,
+      profile: resolved.profile,
+      route: resolved.route,
+      seconds: resolved.seconds,
+      recovery: resolved.recovery,
+      rockets: resolved.rockets,
+      thresholdBytes: resolved.thresholdBytes,
       dist: v.dist,
       url: v.url,
       built: v.built,

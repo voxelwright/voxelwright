@@ -36,7 +36,19 @@ import { ensureBinary } from './vk-shader-isa/build.mjs'
 export { ensureBinary }
 
 export const ENGINE_PASSES = ['marchVis', 'marchShade', 'taa', 'puffs']
-export const MARCH_VIS_ENTRIES = ['cs_vis', 'cs_vis_coarse', 'cs_vis_walls', 'cs_vis_flat', 'cs_vis_edges']
+export const MARCH_VIS_LIVE_ENTRIES = ['cs_vis_coarse', 'cs_vis_edges', 'cs_vis_flat', 'cs_vis_walls']
+export const MARCH_VIS_ENTRIES = [...MARCH_VIS_LIVE_ENTRIES, 'cs_vis']
+export const MARCH_VIS_LIVE_SPECS = Object.freeze([
+  Object.freeze({ label: 'marchVis:cs_vis_coarse', entryPoint: 'cs_vis_coarse', role: 'live', kind: 'coarse' }),
+  Object.freeze({ label: 'marchVis:cs_vis_edges', entryPoint: 'cs_vis_edges', role: 'live', kind: 'edges' }),
+  Object.freeze({ label: 'marchVis:cs_vis_edges:panes', entryPoint: 'cs_vis_edges', role: 'live', kind: 'panes' }),
+  Object.freeze({ label: 'marchVis:cs_vis_flat', entryPoint: 'cs_vis_flat', role: 'live', kind: 'flat' }),
+  Object.freeze({ label: 'marchVis:cs_vis_walls', entryPoint: 'cs_vis_walls', role: 'live', kind: 'walls' }),
+])
+export const MARCH_VIS_SPECS = Object.freeze([
+  ...MARCH_VIS_LIVE_SPECS,
+  Object.freeze({ label: 'marchVis:cs_vis', entryPoint: 'cs_vis', role: 'fallback', kind: 'fallback' }),
+])
 export const MARCH_SHADE_VARIANTS = ['day', 'night', 'live-sun']
 export const MARCH_SHADE_ENTRIES = ['fs', 'vs', 'vsTile']
 
@@ -775,27 +787,49 @@ export async function extractEnginePassShaders(passName, opts = {}) {
         `Use --entry <name> instead (${MARCH_VIS_ENTRIES.join(', ')}).`,
       )
     }
-    const entry = opts.entryPoint || 'cs_vis'
-    if (!MARCH_VIS_ENTRIES.includes(entry)) {
-      throw new Error(`Unknown marchVis entry '${entry}'. Valid entries: ${MARCH_VIS_ENTRIES.join(', ')}.`)
+    let selectedSpecs
+    if (opts.entryPoint) {
+      if (!MARCH_VIS_ENTRIES.includes(opts.entryPoint)) {
+        throw new Error(`Unknown marchVis entry '${opts.entryPoint}'. Valid entries: ${MARCH_VIS_ENTRIES.join(', ')}.`)
+      }
+      selectedSpecs = [MARCH_VIS_SPECS.find((s) => s.entryPoint === opts.entryPoint)]
+    } else {
+      selectedSpecs = MARCH_VIS_SPECS
     }
-    const [{ visCode }, { GLOBALS, HANDOVER, EDITED, GLASS }, { LIT_LETTERS, EDITS, TRIES, THROUGH, PANES }] = await Promise.all([
+    const [
+      { visCode },
+      { visCoarseDesc, visDesc, visEdgeDesc, visFlatDesc },
+      { GLOBALS, HANDOVER, EDITED, GLASS },
+      { LIT_LETTERS, EDITS, TRIES, THROUGH, PANES },
+    ] = await Promise.all([
       import('../page/march-trace.ts'),
+      import('../page/march/pipelines.ts'),
       import('../page/march/wgsl-lib.ts'),
       import('../page/march/config.ts'),
     ])
     const traceDeps = { GLOBALS, HANDOVER, EDITED, GLASS, LIT_LETTERS, EDITS, TRIES, THROUGH, PANES }
     const wgsl = visCode(DEFAULT_CITY_WORLD, traceDeps, false)
-    const defaults = entry === 'cs_vis_walls'
-      ? { MIRRORS: 0, FAR_MODEL: 0, UNDERWATER: 0, USE_FOLIAGE_WARP: 0, FAR_PASS: 1 }
-      : { MIRRORS: 1, FAR_MODEL: 0, UNDERWATER: 0, USE_FOLIAGE_WARP: 1 }
-    return [{
-      label: `marchVis:${entry}`,
+    // Match live desktop SF pipelines in engine/page/march/pipelines.ts (mirrors=true, far=true, isUnder=false, foliageWarp=true).
+    const stubSt = { farWallsEnabled: true, panesLaterEnabled: true, visExtraConstants: {} }
+    const stubMod = {}
+    const defaultsForSpec = (spec) => {
+      switch (spec.kind) {
+        case 'coarse': return { ...visCoarseDesc(stubSt, stubMod, true, true, false, true).compute.constants }
+        case 'edges': return { ...visEdgeDesc(stubSt, stubMod, true, true, false, true, false).compute.constants }
+        case 'panes': return { ...visEdgeDesc(stubSt, stubMod, true, true, false, true, true).compute.constants }
+        case 'flat': return { ...visFlatDesc(stubSt, stubMod, true, true, false, true).compute.constants }
+        case 'walls': return { MIRRORS: 0, FAR_MODEL: 0, UNDERWATER: 0, USE_FOLIAGE_WARP: 0, FAR_PASS: 1 }
+        default: return { ...visDesc(stubSt, stubMod, true, true, false, true).compute.constants }
+      }
+    }
+    return selectedSpecs.map((spec) => ({
+      label: spec.label,
+      role: spec.role,
       stage: 'compute',
-      entryPoint: entry,
-      overrides: { ...defaults, ...(opts.overrides ?? {}) },
+      entryPoint: spec.entryPoint,
+      overrides: { ...defaultsForSpec(spec), ...(opts.overrides ?? {}) },
       wgsl,
-    }]
+    }))
   }
 
   if (passName === 'marchShade') {
@@ -803,7 +837,7 @@ export async function extractEnginePassShaders(passName, opts = {}) {
     if (!MARCH_SHADE_ENTRIES.includes(entry)) {
       throw new Error(`Unknown marchShade entry '${entry}'. Valid entries: ${MARCH_SHADE_ENTRIES.join(', ')}.`)
     }
-    const variantSel = opts.pipeline || 'day'
+    const variantSel = opts.pipeline || 'all'
     const variants = variantSel === 'all'
       ? MARCH_SHADE_VARIANTS
       : MARCH_SHADE_VARIANTS.includes(variantSel)
@@ -991,7 +1025,7 @@ function inspectExtractedPassSpecs(passName, specs, opts) {
     })
     totalNagaMs += r.timingMs.nagaMs
     totalVulkanMs += r.timingMs.vulkanMs
-    results.push({ label: spec.label, overrides: spec.overrides, ...r })
+    results.push({ label: spec.label, ...(spec.role ? { role: spec.role } : {}), overrides: spec.overrides, ...r })
   }
 
   const first = results[0]
@@ -1043,7 +1077,8 @@ export function formatReport(report) {
       const e = p.primary ?? {}
       const spillPart = e.spillCount !== null ? `spills=${e.spillCount}` : `lmem=${fmtNum(e.localMemoryBytes, 'B')}`
       const occPart = e.occupancyPct !== null ? `occ=${e.occupancyPct}%` : `occ<=${fmtNum(e.estimatedOccupancyPct, '%')}`
-      return `  ${p.label.padEnd(22)} ${p.stage.padEnd(8)} regs=${fmtNum(e.registers).padEnd(4)} ${spillPart.padEnd(10)} instr=${fmtInstr(e.instructionCount, e.instructionCountSource).padEnd(12)} ${occPart.padEnd(11)} (${p.timingMs.totalMs} ms)`
+      const rolePart = p.role ? ` [${p.role}]` : ''
+      return `  ${(p.label + rolePart).padEnd(32)} ${p.stage.padEnd(8)} regs=${fmtNum(e.registers).padEnd(4)} ${spillPart.padEnd(10)} instr=${fmtInstr(e.instructionCount, e.instructionCountSource).padEnd(12)} ${occPart.padEnd(11)} (${p.timingMs.totalMs} ms)`
     })
     return [head, ...rows].join('\n')
   }
@@ -1052,8 +1087,9 @@ export function formatReport(report) {
     ? `${e.occupancyPct}%`
     : `<=${fmtNum(e.estimatedOccupancyPct, '%')} (reg-only est)`
   const spillLine = e.spillCount !== null ? `  spills=${e.spillCount}` : ''
+  const roleTag = report.role ? ` (${report.role})` : ''
   const lines = [
-    `${report.source} [${report.stage}:${report.entryPoint}] on ${report.device} (${report.driver})`,
+    `${report.source}${roleTag} [${report.stage}:${report.entryPoint}] on ${report.device} (${report.driver})`,
     `  registers=${fmtNum(e.registers)}  localMem=${fmtNum(e.localMemoryBytes, 'B')}${spillLine}  stack=${fmtNum(e.stackBytes, 'B')}  shared=${fmtNum(e.sharedMemoryBytes, 'B')}`,
     `  instructions=${fmtInstr(e.instructionCount, e.instructionCountSource)}  binarySize=${fmtNum(e.binarySizeBytes, 'B')}  subgroup=${fmtNum(e.subgroupSize)}  occupancy=${occText}`,
     `  bindings=${report.reflectedBindings}  time=${report.timingMs?.totalMs ?? 0} ms (naga ${report.timingMs?.nagaMs ?? 0} ms, vk ${report.timingMs?.vulkanMs ?? 0} ms)`,

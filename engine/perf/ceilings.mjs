@@ -8,7 +8,7 @@
 //
 // Active live scan mode:
 //   node engine/perf/ceilings.mjs scan [--isa] [--isa-pass all|marchVis|marchShade|taa|puffs]
-//                                      [--frame-vis] [--frame-shade] [--view clay-wide] [--iters 32]
+//                                      [--frame-vis] [--frame-shade] [--view clay-wide] [--size <WxH>] [--dist <dir>] [--iters 32]
 //                                      [--autopsy <traceDir>] [--symbols <file>]
 //                                      [--mem <timelineJson>] [--tape <tape> --wasm <wasm>]
 //                                      [--targets jsonOrFile] [--out dir] [--json]
@@ -31,7 +31,7 @@ const USAGE = `Usage:
                                      [--out <dir>] [--json]
 
   node engine/perf/ceilings.mjs scan [--isa] [--isa-pass <all|marchVis|marchShade|taa|puffs>]
-                                     [--frame-vis] [--frame-shade] [--view <clay-wide|clay-calm|tower>] [--iters <32>]
+                                     [--frame-vis] [--frame-shade] [--view <clay-wide|clay-calm|tower>] [--size <WxH>] [--dist <dir>] [--iters <32>]
                                      [--autopsy <traceDirOrCaptureJson>] [--symbols <file>]
                                      [--mem <timelineOrReportJson>]
                                      [--tape <tape> --wasm <core.wasm>]
@@ -87,9 +87,17 @@ function writeOutDir(outDir, report) {
   return absOut
 }
 
-function runFrameLabAblate({ pass, preset, view = 'clay-wide', iters = 32, spawn = nodeSpawn }) {
+export function buildFrameLabAblateArgs({ pass, preset, view = 'clay-wide', iters = 32, size, dist }) {
   const script = fileURLToPath(new URL('./frame-lab.mjs', import.meta.url))
-  const args = [script, 'ablate', '--pass', pass, '--preset', preset, '--view', view, '--iters', String(iters), '--json']
+  const args = [script, 'ablate', '--pass', pass, '--preset', preset, '--view', view, '--iters', String(iters)]
+  if (size) args.push('--size', String(size))
+  if (dist) args.push('--dist', resolve(dist))
+  args.push('--json')
+  return args
+}
+
+function runFrameLabAblate({ pass, preset, view = 'clay-wide', iters = 32, size, dist, spawn = nodeSpawn }) {
+  const args = buildFrameLabAblateArgs({ pass, preset, view, iters, size, dist })
 
   return new Promise((resolveOut, rejectOut) => {
     const child = spawn(process.execPath, args, {
@@ -178,6 +186,15 @@ function validateScanInputsUpfront(options) {
   if (!Number.isInteger(iters) || iters < 2 || iters % 2 !== 0) {
     throw new Error(`--iters must be an even integer >= 2, got ${JSON.stringify(options.iters)}`)
   }
+  if (options.size !== undefined) {
+    const m = /^(\d+)x(\d+)$/.exec(String(options.size).trim())
+    if (!m || Number(m[1]) <= 0 || Number(m[2]) <= 0) {
+      throw new Error(`--size must be WxH with positive integers (e.g. 3384x1289), got ${JSON.stringify(options.size)}`)
+    }
+  }
+  if (options.dist !== undefined && !existsSync(resolve(options.dist))) {
+    throw new Error(`--dist path not found: ${resolve(options.dist)}`)
+  }
 
   // Validate all referenced file/dir paths before running any GPU probe.
   if (options.autopsy && !existsSync(resolve(options.autopsy))) {
@@ -250,13 +267,29 @@ export async function scanCeilings(options = {}) {
 
     const frameAblations = []
     if (options.frameVis) {
-      const vis = await runFrameLabAblate({ pass: 'march-vis', preset: 'vis-lobes', view, iters })
+      const vis = await runFrameLabAblate({
+        pass: 'march-vis',
+        preset: 'vis-lobes',
+        view,
+        iters,
+        size: options.size,
+        dist: options.dist,
+        ...(options._spawn ? { spawn: options._spawn } : {}),
+      })
       frameAblations.push(vis)
       saveRaw('raw-frame-vis.json', vis, 'frame')
       sources.push(`frame:march-vis(${view})`)
     }
     if (options.frameShade) {
-      const shade = await runFrameLabAblate({ pass: 'march-shade', preset: 'shade-flags', view, iters })
+      const shade = await runFrameLabAblate({
+        pass: 'march-shade',
+        preset: 'shade-flags',
+        view,
+        iters,
+        size: options.size,
+        dist: options.dist,
+        ...(options._spawn ? { spawn: options._spawn } : {}),
+      })
       frameAblations.push(shade)
       saveRaw('raw-frame-shade.json', shade, 'frame')
       sources.push(`frame:march-shade(${view})`)
@@ -383,6 +416,8 @@ export function parseCliArgs(argv) {
         'frame-vis': { type: 'boolean', default: false },
         'frame-shade': { type: 'boolean', default: false },
         view: { type: 'string' },
+        size: { type: 'string' },
+        dist: { type: 'string' },
         iters: { type: 'string' },
         autopsy: { type: 'string' },
         symbols: { type: 'string' },
@@ -420,6 +455,8 @@ async function main() {
       frameVis: opts['frame-vis'],
       frameShade: opts['frame-shade'],
       view: opts.view,
+      size: opts.size,
+      dist: opts.dist,
       iters: opts.iters !== undefined ? Number(opts.iters) : undefined,
       autopsy: opts.autopsy,
       symbols: opts.symbols,
