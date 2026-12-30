@@ -1,0 +1,131 @@
+// Turns JavaScript files into TypeScript (#2877), one folder at a time.
+//
+//   node scripts/typescript/convert.ts <paths...> [--dry-run] [--with <file>]... [--suffix] [--no-types]
+//
+// 1. Renames each .mjs, .js, .cjs or .jsx file with `git mv`, and refuses, before touching anything, when a TypeScript
+//    name is taken. Files that js-files.json says stay JavaScript are left out.
+// 2. Rewrites every reference to them in every tracked text file, and lists the ones it could not settle (references.ts).
+// 3. Adds the types a program can find: JSDoc's, and TypeScript's own "infer from usage" fixes. A type that would hold
+//    `any` is never written; its place is listed instead. Only the given files, and what they import, are loaded.
+//
+//   --with <file>   also reads this file for how the converted functions are called (repeatable); it is not changed
+//   --suffix        also rewrites a reference with a folder in it that matches the end of exactly one tracked path
+//   --no-types      stops after step 2
+import { existsSync, lstatSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { join, posix, relative, resolve } from 'node:path'
+import { parseArgs } from 'node:util'
+import { addTypes } from './add-types.ts'
+import { isJavaScript, readJsFiles, staysBecause } from './js-count.ts'
+import { lineAt, ReferenceFinder } from './references.ts'
+import { git, packageRoot, Refusal, ROOT, run, trackedFiles } from './repo.ts'
+
+const NEW_EXTENSION: Record<string, string> = { '.mjs': '.ts', '.js': '.ts', '.cjs': '.cts', '.jsx': '.tsx' }
+
+/** Old path to new path for the JavaScript under `paths`, or a Refusal that names everything in the way. */
+export function planRenames(root: string, paths: string[], files: ReadonlySet<string>): { renames: Map<string, string>; kept: string[] } {
+  const record = readJsFiles(root), renames = new Map<string, string>(), kept: string[] = [], problems: string[] = []
+  for (const asked of paths) {
+    const path = relative(root, resolve(root, asked)).replaceAll('\\', '/')
+    const found = path === '' ? [...files] : files.has(path) ? [path] : [...files].filter((f) => f.startsWith(`${path}/`))
+    const scripts = found.filter(isJavaScript)
+    if (!scripts.length) problems.push(`${asked}: no tracked JavaScript there`)
+    for (const script of scripts) {
+      const why = staysBecause(record, script)
+      if (why && files.has(path)) problems.push(`${script} stays JavaScript: ${why}`)
+      else if (why) kept.push(`${script}: ${why}`)
+      else renames.set(script, script.slice(0, -posix.extname(script).length) + NEW_EXTENSION[posix.extname(script)]!)
+    }
+  }
+  const taken = new Map<string, string>()
+  for (const [from, to] of renames) {
+    const other = taken.get(to)
+    if (other) problems.push(`${from} and ${other} would both become ${to}`)
+    else if (files.has(to) || existsSync(join(root, to))) problems.push(`${from}: ${to} is taken`)
+    taken.set(to, from)
+    const declaration = from.replace(/\.(m|c)?jsx?$/, '.d.$1ts')
+    if (files.has(declaration)) problems.push(`${from}: move the types of ${declaration} into it and delete that file first`)
+    const home = packageRoot(files, from), manifest = home ? `${home}/package.json` : 'package.json'
+    if (from.endsWith('js') && !from.endsWith('.cjs') && files.has(manifest) && JSON.parse(readFileSync(join(root, manifest), 'utf8')).type !== 'module') {
+      problems.push(`${from}: ${manifest} does not say "type": "module", so Node would read ${to} as CommonJS`)
+    }
+  }
+  if (problems.length) throw new Refusal(problems.join('\n'))
+  return { renames, kept }
+}
+
+/** A tracked file's text; null for what no reference is kept in: a link, a binary, a lockfile, a file missing from disk. */
+function textOf(root: string, path: string): string | null {
+  const full = join(root, path)
+  if (/(?:^|\/)package-lock\.json$|\.lock$/.test(path) || !existsSync(full) || !lstatSync(full).isFile()) return null
+  const bytes = readFileSync(full)
+  return bytes.includes(0) ? null : bytes.toString('utf8')
+}
+
+export interface Unsettled { file: string; line: number; text: string; why: string }
+
+/** Every tracked file whose text changes, by its old path, and what a person has to settle. */
+export function planReferences(root: string, files: ReadonlySet<string>, renames: ReadonlyMap<string, string>, suffix: boolean) {
+  const finder = new ReferenceFinder(files, renames), texts = new Map<string, string>(), unsettled: Unsettled[] = [], extensionTests: Unsettled[] = []
+  let rewritten = 0
+  for (const file of files) {
+    // These tools' own comments and tests name files as examples.
+    if (file.startsWith('scripts/typescript/')) continue
+    const source = textOf(root, file)
+    if (source === null || !/\.(?:mjs|cjs|jsx?)/.test(source)) continue
+    const done = finder.rewrite(file, source, suffix)
+    rewritten += done.rewritten
+    if (done.text !== source) texts.set(file, done.text)
+    const at = renames.get(file) ?? file
+    for (const r of done.unsure) unsettled.push({ file: at, line: lineAt(source, r.at), text: r.text, why: r.why })
+    for (const r of finder.extensionTests(file, done.text)) extensionTests.push({ file: at, line: lineAt(done.text, r.at), text: r.text, why: r.why })
+  }
+  return { texts, unsettled, extensionTests, rewritten }
+}
+
+const tally = (counts: ReadonlyMap<number, number>) => [...counts].sort((a, b) => b[1] - a[1]).map(([code, n]) => `TS${code} ${n}`).join(', ') || 'none'
+const total = (counts: ReadonlyMap<number, number>) => [...counts.values()].reduce((sum, n) => sum + n, 0)
+
+function main(): number {
+  const { values, positionals } = parseArgs({
+    allowPositionals: true,
+    options: {
+      root: { type: 'string', default: ROOT }, 'dry-run': { type: 'boolean', default: false }, with: { type: 'string', multiple: true, default: [] },
+      suffix: { type: 'boolean', default: false }, 'no-types': { type: 'boolean', default: false },
+    },
+  })
+  if (!positionals.length) throw new Refusal('usage: node scripts/typescript/convert.ts <paths...> [--dry-run] [--with <file>]... [--suffix] [--no-types]')
+  const root = resolve(values.root), files = trackedFiles(root), started = performance.now()
+  for (const file of values.with) if (!existsSync(join(root, file)) || !statSync(join(root, file)).isFile()) throw new Refusal(`--with ${file}: no such file`)
+  const { renames, kept } = planRenames(root, positionals, files)
+  const { texts, unsettled, extensionTests, rewritten } = planReferences(root, files, renames, values.suffix)
+
+  for (const line of kept) console.log(`stays JavaScript: ${line}`)
+  for (const [from, to] of renames) console.log(`${values['dry-run'] ? 'would rename' : 'renamed'} ${from} -> ${to}`)
+  if (!values['dry-run']) {
+    for (const [from, to] of renames) git(root, 'mv', '--', from, to)
+    for (const [file, text] of texts) writeFileSync(join(root, renames.get(file) ?? file), text)
+  }
+  console.log(`\n${rewritten} references ${values['dry-run'] ? 'to rewrite' : 'rewritten'} in ${texts.size} files`)
+  for (const file of texts.keys()) console.log(`  ${renames.get(file) ?? file}`)
+  console.log(`\n${unsettled.length} places to settle by hand${unsettled.length ? ':' : ''}`)
+  for (const u of unsettled) console.log(`  ${u.file}:${u.line} ${u.text}: ${u.why}`)
+  console.log(`\n${extensionTests.length} places that test a file's extension and may now pass a renamed file by${extensionTests.length ? ':' : ''}`)
+  for (const u of extensionTests) console.log(`  ${u.file}:${u.line} ${u.text}: ${u.why}`)
+
+  if (!values['dry-run'] && !values['no-types']) {
+    const typed = addTypes(root, [...renames.values()], values.with.map((file) => renames.get(file) ?? file))
+    console.log(`\n${typed.written} types added in ${typed.rounds} rounds. TypeScript errors in the converted files:`)
+    console.log(`  after renaming:         ${total(typed.before)} (${tally(typed.before)})`)
+    console.log(`  after automatic typing: ${total(typed.after)} (${tally(typed.after)})`)
+    console.log(`\n${typed.onlyAny.length} places where inference gave only \`any\`, so nothing was written${typed.onlyAny.length ? ':' : ''}`)
+    for (const place of typed.onlyAny) console.log(`  ${place.file}:${place.line} ${place.text}`)
+    if (typed.needsName.length) console.log(`\n${typed.needsName.length} places whose type is too long to write in place, and needs a name:`)
+    for (const place of typed.needsName) console.log(`  ${place.file}:${place.line} ${place.text}`)
+    if (typed.unknownNames.length) console.log(`\n${typed.unknownNames.length} JSDoc types that name nothing TypeScript can find, so nothing was written:`)
+    for (const place of typed.unknownNames) console.log(`  ${place.file}:${place.line} ${place.text}`)
+  }
+  console.log(`\n${((performance.now() - started) / 1000).toFixed(1)} s, ${Math.round(process.resourceUsage().maxRSS / 1024)} MB at most`)
+  return 0
+}
+
+if (import.meta.main) await run(main)

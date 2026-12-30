@@ -14,6 +14,7 @@ Voxelwright is a systemic, multiplayer 3D voxel world people make by talking, wh
 
 - Track work in GitHub issues; branch `feature/<slug>` off `origin/main`; commit `[#<issue>] <change>`.
 - Never run `npm ci` in a linked worktree — start every worktree with `node scripts/worktree-link.mjs` (to update packages, edit manifest/lockfile and rerun from repo root).
+- New code files are TypeScript (`.ts`): the `check` job refuses a new `.js` or `.mjs` file (#2877, `guide/building.md`).
 - Update docs in the same PR (`docs-coverage` enforces this; add `Docs-unchanged: <reason>` when no page changes).
 - Capture new owner product vision or cutline decisions in `release/v1-vision.md` in-place as present-tense truth (no append-only log) before settling a thread.
 - Include a short plain-English `## Release notes` section in PRs touching `engine/` or `services/` (`none` for internal/tooling PRs).

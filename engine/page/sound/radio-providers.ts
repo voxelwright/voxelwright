@@ -281,6 +281,9 @@ export function scrubSecret(text: string, secrets: readonly (string | undefined 
     .replace(/\b(BQ[A-Za-z0-9_-]{16,}|AQ[A-Za-z0-9_-]{16,})\b/g, '…')
 }
 
+/** Only where there is no btoa: a check that runs this file in Node. The page has no such global. */
+declare const Buffer: { from(bytes: Uint8Array): { toString(encoding: 'base64'): string } }
+
 const base64Url = (bytes: Uint8Array): string => {
   let bin = ''
   for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i])
