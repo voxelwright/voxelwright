@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The personal front page as built (#578, #2288): "/", the still with its links over the signs, before any live city; and
 // /lite/, the same page as words. The live city over the still is engine/test/landing-front.mjs's.
 //
@@ -19,9 +18,11 @@ import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
+import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
+import type { Browser } from "playwright";
 import { build } from "../generator/build.ts";
 import { WORLD_URL, BIO } from "../generator/front.ts";
 import { shareProblems } from "./check.ts";
@@ -32,12 +33,12 @@ const ROOT = path.resolve(import.meta.dirname, "..");
 const REPO_ROOT = path.resolve(ROOT, "../..");
 const require = createRequire(import.meta.url);
 
-function loadPlaywright() {
+function loadPlaywright(): typeof import("playwright") {
   const candidates = [
     process.env.PLAYWRIGHT,
     path.join(REPO_ROOT, "engine/node_modules/playwright"),
     "playwright",
-  ].filter(Boolean);
+  ].filter(Boolean) as string[];
   for (const c of candidates) {
     try {
       return require(c);
@@ -57,7 +58,7 @@ function parseArgs(argv: string[]) {
   return { shotsDir, bench };
 }
 
-function manifest(dir: string, rel = "", out = new Map()) {
+function manifest(dir: string, rel = "", out = new Map<string, string>()): Map<string, string> {
   for (const entry of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
     const next = path.join(rel, entry.name);
     if (entry.isDirectory()) manifest(dir, next, out);
@@ -69,7 +70,7 @@ function manifest(dir: string, rel = "", out = new Map()) {
   return out;
 }
 
-function manifestDigest(map) {
+function manifestDigest(map: Map<string, string>) {
   const h = crypto.createHash("sha256");
   for (const [k, v] of [...map.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     h.update(`${k}\0${v}\n`);
@@ -77,7 +78,7 @@ function manifestDigest(map) {
   return h.digest("hex");
 }
 
-function compareManifests(a, b) {
+function compareManifests(a: Map<string, string>, b: Map<string, string>) {
   const diffs: string[] = [];
   for (const [k, v] of a) {
     if (!b.has(k)) diffs.push(`missing: ${k}`);
@@ -87,12 +88,12 @@ function compareManifests(a, b) {
   return diffs;
 }
 
-function parseRgb(str: string) {
+function parseRgb(str: string): [number, number, number] | null {
   const m = str.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
   return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
 }
 
-function luminance([r, g, b]) {
+function luminance([r, g, b]: [number, number, number]) {
   const f = (c: number) => {
     const v = c / 255;
     return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
@@ -100,9 +101,9 @@ function luminance([r, g, b]) {
   return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
 }
 
-function contrastRatio(fg: number[] | null, bg: number[] | null) {
-  const l1 = luminance(fg);
-  const l2 = luminance(bg);
+function contrastRatio(fg: [number, number, number] | null, bg: [number, number, number] | null) {
+  const l1 = luminance(fg!);
+  const l2 = luminance(bg!);
   return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
 }
 
@@ -219,8 +220,8 @@ try {
   // 3. Browser checks (and optional screenshots + performance benchmark) via Playwright.
   const { chromium } = loadPlaywright();
   const server = await startServer({ root: onDir, port: 0, host: "127.0.0.1" });
-  const origin = `http://127.0.0.1:${server.address().port}`;
-  let browser;
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  let browser: Browser;
   try {
     browser = await chromium.launch({ channel: "chrome" });
   } catch {
@@ -231,12 +232,12 @@ try {
     if (shotsDir) fs.mkdirSync(shotsDir, { recursive: true });
 
     // 3a. JavaScript disabled: desktop & phone, light & dark.
-    for (const scheme of ["light", "dark"]) {
-      for (const [label, viewport] of [["desktop", { width: 1280, height: 800 }], ["phone", { width: 390, height: 844 }]]) {
+    for (const scheme of ["light", "dark"] as const) {
+      for (const [label, viewport] of [["desktop", { width: 1280, height: 800 }], ["phone", { width: 390, height: 844 }]] as const) {
         const ctx = await browser.newContext({ viewport, colorScheme: scheme, javaScriptEnabled: false });
         const page = await ctx.newPage();
         await page.goto(origin + "/lite/", { waitUntil: "load" });
-        const check = await page.evaluate((expected) => {
+        const check = await page.evaluate((expected: string[]) => {
           const h1 = document.querySelector("h1.front-name");
           const bio = document.querySelector(".front-bio");
           const links = [...document.querySelectorAll("main a[href]")];
@@ -247,19 +248,19 @@ try {
             return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && Number(s.opacity) > 0;
           };
           // the words stand on the window's own dark, under its picture
-          const bg = getComputedStyle(document.querySelector(".front-window")).backgroundColor;
-          const ink = getComputedStyle(h1).color;
-          const quiet = getComputedStyle(bio).color;
+          const bg = getComputedStyle(document.querySelector(".front-window")!).backgroundColor;
+          const ink = getComputedStyle(h1!).color;
+          const quiet = getComputedStyle(bio!).color;
           const world = document.querySelector(".front-links .vx-craft-cap");
           // the palest of the cap's own colours: the legend has to read on all of it
-          const worldBg = getComputedStyle(world).backgroundImage.match(/rgb\([^)]*\)/)[0];
-          const worldFg = getComputedStyle(world).color;
+          const worldBg = getComputedStyle(world!).backgroundImage.match(/rgb\([^)]*\)/)![0];
+          const worldFg = getComputedStyle(world!).color;
           const overflow = document.documentElement.scrollWidth > window.innerWidth + 1;
           return {
             name: h1?.textContent.trim(),
             nameVisible: visible(h1),
             bioVisible: visible(bio),
-            hrefs: links.map((a) => a.getAttribute("href")),
+            hrefs: links.map((a) => a.getAttribute("href")!),
             allVisible: links.every(visible),
             targetsOk: links.every((a) => a.getBoundingClientRect().height >= 43.5),
             overflow,
@@ -298,16 +299,16 @@ try {
     console.log("no-JS checks (desktop & phone, light & dark, contrast, 44px targets, no overflow): passed");
 
     // 3a'. "/" with no script: the night's still over the whole window, every link on its sign, big enough to press.
-    for (const [label, viewport] of [["desktop", { width: 1280, height: 800 }], ["phone", { width: 390, height: 844 }], ["wide", { width: 2560, height: 1080 }]]) {
+    for (const [label, viewport] of [["desktop", { width: 1280, height: 800 }], ["phone", { width: 390, height: 844 }], ["wide", { width: 2560, height: 1080 }]] as const) {
       const ctx = await browser.newContext({ viewport, javaScriptEnabled: false });
       const page = await ctx.newPage();
       await page.goto(origin + "/", { waitUntil: "load" });
       const seen = await page.evaluate(() => {
-        const img = document.querySelector("#still img"), r = img.getBoundingClientRect();
+        const img = document.querySelector<HTMLImageElement>("#still img")!, r = img.getBoundingClientRect();
         return {
           still: img.currentSrc, box: [r.left, r.top, r.right, r.bottom], whole: img.complete && img.naturalWidth > 0 && r.left <= 0 && r.top <= 0 && r.right >= innerWidth - 1 && r.bottom >= innerHeight - 1,
-          links: [...document.querySelectorAll("a.sign")].map((a) => { const b = a.getBoundingClientRect(); return { href: a.getAttribute("href"), on: b.left >= -1 && b.right <= innerWidth + 1 && b.top >= 0 && b.bottom <= innerHeight, wide: b.width, high: b.height }; }),
-          fog: getComputedStyle(document.getElementById("fog")).display, overflow: document.documentElement.scrollWidth > innerWidth,
+          links: [...document.querySelectorAll("a.sign")].map((a) => { const b = a.getBoundingClientRect(); return { href: a.getAttribute("href")!, on: b.left >= -1 && b.right <= innerWidth + 1 && b.top >= 0 && b.bottom <= innerHeight, wide: b.width, high: b.height }; }),
+          fog: getComputedStyle(document.getElementById("fog")!).display, overflow: document.documentElement.scrollWidth > innerWidth,
         };
       });
       assert.ok(seen.whole && /\/night-/.test(seen.still), `no-JS / ${label}: the night's still fills the window (${JSON.stringify(seen.box)} ${seen.still})`);
@@ -322,26 +323,26 @@ try {
     // 3b. With scripts, at both addresses: no error, no failed or outside request, and every link reached in order by
     // Tab with a ring that shows. The page never asks for WebGPU, so the machine's graphics do not matter.
     for (const route of ["/", "/lite/"]) {
-      for (const [label, viewport] of [["desktop", { width: 1280, height: 800 }], ["phone", { width: 390, height: 844 }], ["landscape", { width: 844, height: 390 }]]) {
+      for (const [label, viewport] of [["desktop", { width: 1280, height: 800 }], ["phone", { width: 390, height: 844 }], ["landscape", { width: 844, height: 390 }]] as const) {
         const ctx = await browser.newContext({ viewport });
         const page = await ctx.newPage();
-        const wrong = [];
+        const wrong: string[] = [];
         page.on("pageerror", (e) => wrong.push(e.message));
-        page.on("request", (req: { url: () => string }) => { if (!req.url().startsWith(origin) && !req.url().startsWith("data:")) wrong.push(`outside: ${req.url()}`); });
+        page.on("request", (req) => { if (!req.url().startsWith(origin) && !req.url().startsWith("data:")) wrong.push(`outside: ${req.url()}`); });
         page.on("response", (res) => { if (res.status() >= 400) wrong.push(`${res.status()} ${res.url()}`); });
         await page.goto(origin + route, { waitUntil: "networkidle" });
         await page.evaluate(() => document.fonts.ready);
         assert.deepEqual(wrong, [], `${route} ${label}`);
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `${route} ${label}: no horizontal overflow`);
         if (shotsDir && route === "/lite/") await page.screenshot({ path: path.join(shotsDir, `lite-${label}.png`), fullPage: true });
-        const wanted = await page.evaluate(() => [...document.querySelectorAll("main a[href]")].filter((a) => a.checkVisibility()).map((a) => a.getAttribute("href")));
+        const wanted = await page.evaluate(() => [...document.querySelectorAll("main a[href]")].filter((a) => a.checkVisibility()).map((a) => a.getAttribute("href")!));
         assert.deepEqual(sorted(wanted), sorted(EXPECTED_LINKS), `${route} ${label}: every link is there`);
-        const tabbed = [];
+        const tabbed: string[] = [];
         for (let i = 0; i < EXPECTED_LINKS.length; i++) {
           await page.keyboard.press("Tab");
           const { href, ring } = await page.evaluate(() => {
-            const el = document.activeElement, s = getComputedStyle(el);
-            return { href: el.getAttribute("href"), ring: s.outlineStyle !== "none" && parseFloat(s.outlineWidth) >= 1 };
+            const el = document.activeElement!, s = getComputedStyle(el);
+            return { href: el.getAttribute("href")!, ring: s.outlineStyle !== "none" && parseFloat(s.outlineWidth) >= 1 };
           });
           assert.ok(ring, `${route} ${label}: the focus ring shows on ${href}`);
           tabbed.push(href);
@@ -382,19 +383,26 @@ try {
     // 4. Performance benchmark: "/" vs "/blog/" on desktop and phone (cold load, median of 3 runs).
     if (bench) {
       async function measure(route: string, viewport: { width: number; height: number }) {
-        const runs = [];
+        interface BenchRun {
+          bytes: number;
+          requests: number;
+          fp: number | null;
+          fcp: number | null;
+          dcl: number | null;
+        }
+        const runs: BenchRun[] = [];
         for (let r = 0; r < 3; r++) {
           const ctx = await browser.newContext({ viewport, colorScheme: "light" });
           const page = await ctx.newPage();
           const cdp = await ctx.newCDPSession(page);
           await cdp.send("Network.enable");
-          const httpIds = new Set();
+          const httpIds = new Set<string>();
           let bytes = 0;
           let requests = 0;
-          cdp.on("Network.requestWillBeSent", (e: { request: { url: string }; requestId: unknown }) => {
+          cdp.on("Network.requestWillBeSent", (e) => {
             if (/^https?:/.test(e.request.url)) httpIds.add(e.requestId);
           });
-          cdp.on("Network.loadingFinished", (e: { requestId: unknown; encodedDataLength: number }) => {
+          cdp.on("Network.loadingFinished", (e) => {
             if (!httpIds.has(e.requestId)) return;
             bytes += e.encodedDataLength;
             requests++;
@@ -405,21 +413,21 @@ try {
           const timing = await page.evaluate(() => {
             const fp = performance.getEntriesByName("first-paint")[0]?.startTime ?? null;
             const fcp = performance.getEntriesByName("first-contentful-paint")[0]?.startTime ?? null;
-            const dcl = performance.getEntriesByType("navigation")[0]?.domContentLoadedEventEnd ?? null;
+            const dcl = (performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined)?.domContentLoadedEventEnd ?? null;
             return { fp, fcp, dcl };
           });
           runs.push({ bytes, requests, ...timing });
           await ctx.close();
         }
-        const med = (k: string) => {
-          const vals = runs.map((x) => x[k]).filter((v) => v != null).sort((a, b) => a - b);
+        const med = (k: keyof BenchRun) => {
+          const vals = runs.map((x) => x[k]).filter((v): v is number => v != null).sort((a, b) => a - b);
           return vals.length ? vals[Math.floor(vals.length / 2)] : null;
         };
         return {
-          bytes: Math.round(med("bytes")),
+          bytes: Math.round(med("bytes")!),
           requests: med("requests"),
-          fpMs: med("fp") != null ? Number(med("fp").toFixed(1)) : null,
-          fcpMs: med("fcp") != null ? Number(med("fcp").toFixed(1)) : null,
+          fpMs: med("fp") != null ? Number(med("fp")!.toFixed(1)) : null,
+          fcpMs: med("fcp") != null ? Number(med("fcp")!.toFixed(1)) : null,
         };
       }
 

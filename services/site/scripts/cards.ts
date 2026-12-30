@@ -1,4 +1,3 @@
-// @ts-nocheck
 // npm run cards: paints the share cards, the pictures a link to this site shows on X, LinkedIn,
 // iMessage, Slack and Discord. Each is a photograph of the game's own city at night from Ina Coolbrith
 // Park (cards/city.webp) with the page's title on the park sign, drawn by the landing's real sign
@@ -11,15 +10,60 @@
 // One card to look at, not committed:
 //   npm run cards -- --title "A title to try" --out /tmp/card.png
 import fs from "node:fs";
+import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 import { createRequire } from "node:module";
+import type { Route } from "playwright";
 import { build } from "../generator/build.ts";
 import { BIO, WORLD_URL } from "../generator/front.ts";
 import { shareCard, CARD } from "../generator/pages.ts";
 import { startServer } from "./serve.ts";
 import siteConfig from "../site.config.mjs";
+
+export interface CardPage {
+  kind: string;
+  title: string;
+  hero?: unknown;
+  noCard?: boolean;
+  path: string;
+  markdown: string;
+}
+
+export interface CardSite {
+  origin: string;
+  title: string;
+  author: string;
+}
+
+export interface CardJob {
+  file: string;
+  title: string;
+  plates?: string[];
+  front?: boolean;
+  bio?: string;
+  host?: string;
+  worldHost?: string;
+}
+
+export interface CardFrame {
+  scale: number;
+  x: number;
+  y: number;
+}
+
+export interface CardRenderResult extends CardJob {
+  rgba: Buffer<ArrayBuffer>;
+}
+
+declare global {
+  interface Window {
+    cardReady?: boolean;
+    paintFrontCard(args: CardJob & { frame: CardFrame }): string;
+    paintCard(args: CardJob & { frame: CardFrame }): string;
+  }
+}
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const OG = path.join(ROOT, "static", "og");
@@ -31,9 +75,9 @@ const BUDGET = 300 * 1024;
 const CITY = path.join(import.meta.dirname, "cards", "city.webp");
 
 /** The cards the site links, from a production build: [{ file, title, plates }]. Drafts never get one. */
-export function cardJobs(pages, site) {
+export function cardJobs(pages: CardPage[], site: CardSite): CardJob[] {
   const host = new URL(site.origin).host;
-  const jobs = new Map();
+  const jobs = new Map<string, CardJob>();
   for (const page of pages) {
     const card = shareCard(page);
     if (!card || jobs.has(card)) continue;
@@ -259,11 +303,11 @@ window.cardReady = true;
 
 // Distance between colours, weighted for the eye (green most, blue next).
 const W8 = [2, 4, 3];
-const near = (a: number[] | (number | undefined)[], b: number[]) => W8[0] * (a[0] - b[0]) ** 2 + W8[1] * (a[1] - b[1]) ** 2 + W8[2] * (a[2] - b[2]) ** 2;
+const near = (a: number[], b: number[]) => W8[0] * (a[0] - b[0]) ** 2 + W8[1] * (a[1] - b[1]) ** 2 + W8[2] * (a[2] - b[2]) ** 2;
 
 /** Up to `count` [r, g, b] colours for a picture: variance median cut, then a few k-means rounds. */
-export function palette(rgba: number[], count = 256) {
-  const hist = new Map();
+export function palette(rgba: Uint8Array | readonly number[], count = 256): number[][] {
+  const hist = new Map<number, number>();
   for (let i = 0; i < rgba.length; i += 4) {
     const key = (rgba[i] << 16) | (rgba[i + 1] << 8) | rgba[i + 2];
     hist.set(key, (hist.get(key) ?? 0) + 1);
@@ -310,7 +354,7 @@ export function palette(rgba: number[], count = 256) {
     return sum.map((v) => v / n);
   }
   for (let round = 0; round < 4; round++) {
-    const groups = centres.map(() => []);
+    const groups: number[][] = centres.map(() => []);
     for (const [i, c] of colours.entries()) {
       let best = 0, d = Infinity;
       for (const [j, centre] of centres.entries()) {
@@ -325,10 +369,10 @@ export function palette(rgba: number[], count = 256) {
 }
 
 /** Indices into `colours` for every pixel, nearest for the eye, with optional error diffusion. */
-export function remap(rgba: number[], width: number, height: number, colours: number[][], dither = 0) {
+export function remap(rgba: Uint8Array | readonly number[], width: number, height: number, colours: number[][], dither = 0): Uint8Array<ArrayBuffer> {
   const out = new Uint8Array(width * height);
-  const cache = new Map();
-  const nearest = (r: number, g: number | undefined, b: number | undefined) => {
+  const cache = new Map<number, number>();
+  const nearest = (r: number, g: number, b: number) => {
     const key = (r << 16) | (g << 8) | b;
     let best = cache.get(key);
     if (best !== undefined) return best;
@@ -337,8 +381,8 @@ export function remap(rgba: number[], width: number, height: number, colours: nu
       const e = near([r, g, b], colour);
       if (e < d) [d, best] = [e, i];
     }
-    cache.set(key, best);
-    return best;
+    cache.set(key, best!);
+    return best!;
   };
   const err = new Float32Array((width + 2) * 2 * 3);
   for (let y = 0; y < height; y++) {
@@ -348,7 +392,7 @@ export function remap(rgba: number[], width: number, height: number, colours: nu
     for (let x = 0; x < width; x++) {
       const i = (y * width + x) * 4,
         e = row + (x + 1) * 3;
-      const want = [0, 1, 2].map((k) => Math.max(0, Math.min(255, Math.round(rgba[i + k] + err[e + k]))));
+      const want = [0, 1, 2].map((k) => Math.max(0, Math.min(255, Math.round(rgba[i + k] + err[e + k])))) as [number, number, number];
       const index = nearest(...want);
       out[y * width + x] = index;
       for (let k = 0; k < 3; k++) {
@@ -399,8 +443,8 @@ export function indexedPng(indices: Uint8Array<ArrayBuffer>, width: number, heig
 }
 
 /** An indexed PNG of an opaque RGBA picture: as many colours as the budget allows, no dither. */
-export function encodeCard(rgba: number[], width: number, height: number) {
-  let png: Buffer<ArrayBuffer>;
+export function encodeCard(rgba: Uint8Array | readonly number[], width: number, height: number): Buffer<ArrayBuffer> {
+  let png!: Buffer<ArrayBuffer>;
   for (const count of [256, 240, 224, 208, 192]) {
     const colours = palette(rgba, count);
     png = indexedPng(remap(rgba, width, height, colours, 0), width, height, colours);
@@ -414,20 +458,20 @@ export function encodeCard(rgba: number[], width: number, height: number) {
 // The framing: the city at 0.77× its own pixels, which keeps the whole skyline and the BLOG marquee
 // in view while the park sign is large enough to read in a feed; the
 // sign's centre at 30% across, as low as the picture allows. Try others with --scale, --x and --y.
-export const FRAME = { scale: 0.77, x: 0.3, y: 0.95 };
+export const FRAME: CardFrame = { scale: 0.77, x: 0.3, y: 0.95 };
 
-export async function renderCards(jobs, { root, frame = FRAME }: { root: string; frame?: { scale: number; x: number; y: number } }) {
+export async function renderCards(jobs: CardJob[], { root, frame = FRAME }: { root: string; frame?: CardFrame }): Promise<CardRenderResult[]> {
   const require = createRequire(import.meta.url);
-  const { chromium } = require(process.env.PLAYWRIGHT ?? "playwright");
+  const { chromium } = require(process.env.PLAYWRIGHT ?? "playwright") as typeof import("playwright");
   const server = await startServer({ root, port: 0, host: "127.0.0.1" });
-  const base = `http://127.0.0.1:${server.address().port}`;
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   // software canvas, so the same inputs give the same bytes on every run
   const browser = await chromium.launch({ channel: "chrome", args: ["--disable-gpu"] });
   try {
     const page = await browser.newPage({ viewport: { width: CARD.width, height: CARD.height }, deviceScaleFactor: 2 });
-    const errors = [];
-    page.on("pageerror", (error) => errors.push(error.message));
-    await page.route(`${base}/__cards/**`, (route) => {
+    const errors: string[] = [];
+    page.on("pageerror", (error: Error) => errors.push(error.message));
+    await page.route(`${base}/__cards/**`, (route: Route) => {
       if (route.request().url().endsWith("/city.webp")) return route.fulfill({ contentType: "image/webp", body: fs.readFileSync(CITY) });
       const script = route.request().url().endsWith(".js");
       route.fulfill({ contentType: script ? "text/javascript" : "text/html", body: script ? SCRIPT : PAGE });
@@ -436,7 +480,7 @@ export async function renderCards(jobs, { root, frame = FRAME }: { root: string;
     await page.waitForFunction(() => window.cardReady || null, null, { timeout: 30000 }).catch(() => {
       throw Error(`The card page did not start: ${errors.join("; ") || "no error reported"}`);
     });
-    const results = [];
+    const results: CardRenderResult[] = [];
     for (const job of jobs) {
       const rgba = Buffer.from(
         await page.evaluate((args) => (args.front ? window.paintFrontCard(args) : window.paintCard(args)), { ...job, frame }),
@@ -488,7 +532,7 @@ async function main(args: string[]) {
   }
 }
 
-function walk(dir: string) {
+function walk(dir: string): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]));
 }
 

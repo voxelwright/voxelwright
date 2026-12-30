@@ -1,4 +1,3 @@
-// @ts-nocheck
 // npm run build: what a deploy takes, into dist/: the front page at /, the blog's styles, scripts and renderer, and no
 // posts. The deployed Worker makes the blog's pages from the post store (generator/store.ts).
 // With --posts: the whole blog as static files instead, from the published posts in posts/, for the browser checks.
@@ -15,6 +14,7 @@ const outDir = path.resolve(import.meta.dirname, "..", outName);
 const personalHome = personalHomeOn(process.env, true);
 const started = performance.now();
 try {
+  // @ts-expect-error generator/build.ts omits `= undefined` on `site` (defaults it with `??=` on line 39)
   const { posts, pages } = await build({ outDir, drafts: dev, dev, personalHome, shell });
   const made = shell ? "Built the blog's shell" : `Built ${pages.length} pages`;
   const counted = shell ? "posts come from the store" : `${posts.length} posts${dev ? ", drafts included" : ""}`;

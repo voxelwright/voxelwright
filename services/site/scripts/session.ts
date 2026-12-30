@@ -1,4 +1,3 @@
-// @ts-nocheck
 // npm run session -- <command>
 //
 //   find "text the session starts with"         newest Claude Code sessions whose prompts contain it
@@ -28,9 +27,30 @@ import { validateSession } from "../lib/session/format.ts";
 import { findLeaks } from "../lib/session/redact.ts";
 import { readJsonl } from "../lib/session/claude-code.ts";
 
+interface ClaudeRow {
+  type?: string;
+  isSidechain?: boolean;
+  isMeta?: boolean;
+  message?: { content?: unknown };
+  customTitle?: string;
+}
+
+interface SessionHit {
+  file: string;
+  mtime: number;
+  title: string;
+  prompts: number;
+  at: number;
+}
+
+interface SessionData {
+  turns: unknown[];
+  [key: string]: unknown;
+}
+
 const ROOT = path.resolve(import.meta.dirname, "..");
 const [cmd, ...rest] = process.argv.slice(2);
-const flags = {};
+const flags: Record<string, (string | boolean)[]> = {};
 const args: string[] = [];
 for (let i = 0; i < rest.length; i++) {
   if (rest[i].startsWith("--")) {
@@ -39,9 +59,9 @@ for (let i = 0; i < rest.length; i++) {
     (flags[key] ??= []).push(value);
   } else args.push(rest[i]);
 }
-const flag = (k: string) => flags[k]?.at(-1);
+const flag = (k: string) => flags[k]?.at(-1) as string | undefined;
 
-const die = (msg: string) => {
+const die: (msg: string) => never = (msg) => {
   console.error(msg);
   process.exit(1);
 };
@@ -49,14 +69,15 @@ const die = (msg: string) => {
 if (cmd === "find") {
   const needle = args.join(" ").toLowerCase().replace(/\s+/g, " ").trim();
   const base = path.join(process.env.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), ".claude"), "projects");
-  const hits = [];
+  const hits: SessionHit[] = [];
   for (const project of fs.readdirSync(base)) {
     const dir = path.join(base, project);
     if (!fs.statSync(dir).isDirectory()) continue;
     for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".jsonl"))) {
       const file = path.join(dir, f);
-      const rows = readJsonl(file);
-      const prompts = rows.filter((r) => r.type === "user" && !r.isSidechain && !r.isMeta && typeof r.message?.content === "string").map((r) => r.message.content);
+      // Taken as Claude Code JSONL transcript rows (message.content checked below).
+      const rows = readJsonl(file) as ClaudeRow[];
+      const prompts = rows.filter((r): r is ClaudeRow & { message: { content: string } } => r.type === "user" && !r.isSidechain && !r.isMeta && typeof r.message?.content === "string").map((r) => r.message.content);
       const i = prompts.findIndex((p) => p.toLowerCase().replace(/\s+/g, " ").includes(needle));
       if (needle && i < 0) continue;
       const title = [...rows].reverse().find((r) => r.customTitle)?.customTitle ?? "";
@@ -74,16 +95,17 @@ if (cmd === "find") {
   if (!slug || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) die("--post <slug> is required: the post folder under posts/");
   const name = (flag("name") ?? "session").replace(/\.session\.json$/, "");
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) die("--name must be a lowercase slug");
-  const site = (await import(path.join(ROOT, "site.config.mjs"))).default;
+  const site: { author?: string } = (await import(path.join(ROOT, "site.config.mjs"))).default;
   const as = flag("as") ?? (site.author && !site.author.startsWith("TODO") ? site.author : "Author");
-  const names = Object.fromEntries((flags.rename ?? []).map((r: string) => r.split("=")).filter((p) => p.length === 2));
-  const literals = flag("private") ? fs.readFileSync(flag("private"), "utf8").split("\n") : [];
-  if (flag("private") && path.resolve(flag("private")).startsWith(ROOT)) die("--private must point outside the repo, so the list is never published");
-  let result;
+  const names = Object.fromEntries(((flags.rename as string[] | undefined) ?? []).map((r: string) => r.split("=")).filter((p) => p.length === 2));
+  const literals = flag("private") ? fs.readFileSync(flag("private")!, "utf8").split("\n") : [];
+  if (flag("private") && path.resolve(flag("private")!).startsWith(ROOT)) die("--private must point outside the repo, so the list is never published");
+  let result: { session: SessionData; report: { source: string; counts: Record<string, number>; turns: number } };
   try {
+    // @ts-expect-error lib/session/pipeline.ts omits summary and pick from importSession's parameter type (read on lines 64 and 69)
     result = importSession({ file, source: flag("source"), as, names, literals, prompts: flag("prompts"), cut: flag("cut"), title: flag("title"), summary: flag("summary"), pick: flag("pick") });
   } catch (e) {
-    die(e.message);
+    die((e as Error).message);
   }
   const dir = path.join(ROOT, "posts", slug);
   fs.mkdirSync(dir, { recursive: true });
@@ -96,7 +118,8 @@ if (cmd === "find") {
 } else if (cmd === "review" || cmd === "cut") {
   const file = args[0];
   if (!file || !fs.existsSync(file)) die(`usage: npm run session -- ${cmd} <session.json>${cmd === "cut" ? " t4,t9-t12" : ""}`);
-  let session = JSON.parse(fs.readFileSync(file, "utf8"));
+  // Taken as an ai-session/1 JSON file (validated below when cutting).
+  let session: SessionData = JSON.parse(fs.readFileSync(file, "utf8"));
   if (cmd === "cut") {
     if (!args[1]) die("which turns? e.g. t4,t9-t12");
     session = trim(session, { cut: args[1] });

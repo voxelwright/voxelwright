@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Browser check for the drafts editor's quote, agent quote and ramble buttons.
 //   npm run build && PLAYWRIGHT=/path/to/node_modules/playwright npm run check-editor
 // Serves dist/ with a post of its own in a temporary folder, presses the buttons as a writer would, reads what is
@@ -6,12 +5,14 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createRequire } from "node:module";
+import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import type { BrowserContextOptions, Page } from "playwright";
 import { startServer } from "./serve.ts";
 
 const require = createRequire(import.meta.url);
-const { chromium } = require(process.env.PLAYWRIGHT ?? "playwright");
+const { chromium } = require(process.env.PLAYWRIGHT ?? "playwright") as typeof import("playwright");
 const out = path.resolve(process.env.OUT ?? ".shots/editor");
 fs.mkdirSync(out, { recursive: true });
 const postsDir = fs.mkdtempSync(path.join(os.tmpdir(), "check-editor-"));
@@ -27,23 +28,31 @@ const server = await startServer({ root: path.resolve(import.meta.dirname, "../d
 const browser = await chromium.launch({ channel: process.env.CHROMIUM ? undefined : "chromium", executablePath: process.env.CHROMIUM });
 const errors: string[] = [];
 
+interface EditorHelpers {
+  page: Page;
+  press(cmd: string): Promise<void>;
+  caret(text: string): Promise<void>;
+  select(from: string, to: string, offset?: number): Promise<void>;
+  saved(expected: string): Promise<void>;
+}
+
 /** Runs one case in a fresh editor on `body`; `saved()` is the body as index.md has it once the editor has saved. */
-async function check(name: string, body: string, run, options = {}) {
+async function check(name: string, body: string, run: (helpers: EditorHelpers) => Promise<void>, options: BrowserContextOptions = {}) {
   fs.writeFileSync(file, FRONT + body);
   const page = await browser.newPage({ viewport: { width: 1100, height: 900 }, ...options });
   page.on("pageerror", (e) => errors.push(`${name}: ${e.message}`));
   page.on("console", (m) => m.type() === "error" && !m.location().url.endsWith("/favicon.ico") && errors.push(`${name}: ${m.text()} ${m.location().url}`));
-  await page.goto(`http://127.0.0.1:${server.address().port}/blog/edit/fixture/`);
-  const press = (cmd) => page.click(`[data-cmd="${cmd}"]`);
-  const caret = (text) => page.getByText(text, { exact: false }).first().click();
+  await page.goto(`http://127.0.0.1:${(server.address() as AddressInfo).port}/blog/edit/fixture/`);
+  const press = (cmd: string) => page.click(`[data-cmd="${cmd}"]`);
+  const caret = (text: string) => page.getByText(text, { exact: false }).first().click();
   /** Selects from the start of one paragraph to an offset in another, as a drag does. */
-  const select = (from, to, offset) =>
+  const select = (from: string, to: string, offset?: number) =>
     page.evaluate(([from, to, offset]) => {
       const ps = [...document.querySelectorAll("#story p")];
-      const [a, b] = [from, to].map((t) => ps.find((p) => p.textContent.startsWith(t)));
-      a.closest("[data-edit]").focus();
-      getSelection().setBaseAndExtent(a.firstChild, 0, offset === 0 ? b : b.lastChild, offset ?? b.lastChild.data.length);
-    }, [from, to, offset]);
+      const [a, b] = [from, to].map((t) => ps.find((p) => p.textContent!.startsWith(t))!);
+      (a.closest("[data-edit]") as HTMLElement).focus();
+      getSelection()!.setBaseAndExtent(a.firstChild!, 0, offset === 0 ? b : b.lastChild!, offset ?? (b.lastChild as Text).data.length);
+    }, [from, to, offset] as const);
   const saved = async (expected: string) => {
     const read = () => fs.readFileSync(file, "utf8").slice(FRONT.length);
     for (let i = 0; i < 40 && read() !== expected; i++) await page.waitForTimeout(100);
@@ -55,7 +64,7 @@ async function check(name: string, body: string, run, options = {}) {
   console.log("ok  " + name);
 }
 
-const agent = (page, name: string) => page.click(`#agent-list button:has-text("${name}")`);
+const agent = (page: Page, name: string) => page.click(`#agent-list button:has-text("${name}")`);
 const [ONE, TWO, THREE, FOUR] = TEXT.trim().split("\n\n");
 const story = (...blocks: string[]) => blocks.join("\n\n") + "\n";
 const ramble = (text: string) => `<ramble>\n${text}\n</ramble>`;
@@ -135,11 +144,11 @@ try {
   });
   await check("no caret, no change", TEXT, async ({ page, press, saved }) => {
     await press("quote");
-    assert.match(await page.textContent("#status"), /Click into a paragraph/);
+    assert.match((await page.textContent("#status"))!, /Click into a paragraph/);
     await saved(TEXT);
   });
   const all = story(ONE, "> A person's words.", note("GPT-6.3 Astra", "OpenAI", "Short."), ramble(`${TWO}\n\n${THREE}`), FOUR);
-  for (const [name, options] of [["light", { colorScheme: "light" }], ["dark", { colorScheme: "dark" }], ["phone", { viewport: { width: 390, height: 844 } }]]) {
+  for (const [name, options] of [["light", { colorScheme: "light" }], ["dark", { colorScheme: "dark" }], ["phone", { viewport: { width: 390, height: 844 } }]] as [string, BrowserContextOptions][]) {
     await check(`picture ${name}`, all, async ({ caret }) => caret(THREE), options);
   }
   await check("picture dialog", all, async ({ caret, press }) => {

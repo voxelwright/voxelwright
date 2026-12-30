@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Browser check for video on the window screen (static/landing/video.js) and its two
 // eggs, the Rickroll and Bad Apple!!, on the production build. Like check-matrix it
 // counts passes by pipeline label and compares pixels only under Pause. It also
@@ -12,21 +11,61 @@ import assert from "node:assert/strict";
 import { mkdir, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
+import type { Page } from "playwright";
 import { pixels } from "./png-pixels.ts";
-import { serveLanding } from "./serve-landing.ts";
+import { serveLanding, type LandingServer } from "./serve-landing.ts";
 
-const same = (a: number[], b: number[]) => pixels(a).equals(pixels(b));
+interface VideoStats {
+  map: number;
+  screen: number;
+  grade: number;
+  frames: number;
+  uploads: number;
+  [key: string]: number;
+}
+
+interface EggVideoElement extends HTMLVideoElement {
+  webkitAudioDecodedByteCount?: number;
+}
+
+interface MediaState {
+  time: number;
+  paused: boolean;
+  muted: boolean;
+  ready: number;
+  src: boolean;
+  duration: number;
+  audio: number;
+}
+
+interface LandingWorld {
+  beacons: [number, number, number][];
+  frame: unknown;
+  cloth: { from: [number, number, number]; to: [number, number, number] };
+}
+
+type SurveyProject = (p: [number, number, number], frame: unknown, w: number, h: number) => [number, number, number];
+
+declare global {
+  interface Window {
+    __video?: VideoStats;
+    __world?: () => LandingWorld;
+    __project?: SurveyProject;
+  }
+}
+
+const same = (a: Buffer, b: Buffer) => pixels(a).equals(pixels(b));
 
 if (!eggOverlay) {
   console.log("SKIP landing video playback: set VOXELWRIGHT_EGG_MEDIA to check the private overlay");
   process.exit(0);
 }
 const require = createRequire(import.meta.url);
-const { chromium } = require(process.env.PLAYWRIGHT ?? "playwright");
+const { chromium } = require(process.env.PLAYWRIGHT ?? "playwright") as typeof import("playwright");
 const out = process.env.OUT ?? ".shots/video";
 await mkdir(out, { recursive: true });
 
-const LABELS = { "Window map": "map", "Window screen": "screen", "Mood grade": "grade" };
+const LABELS: Record<string, "map" | "screen" | "grade"> = { "Window map": "map", "Window screen": "screen", "Mood grade": "grade" };
 function count() {
   const n = (window.__video = { map: 0, screen: 0, grade: 0, frames: 0, uploads: 0 });
   const pass = GPURenderPassEncoder.prototype;
@@ -42,19 +81,19 @@ function count() {
   };
   GPUQueue.prototype.writeTexture = function (target, ...rest) {
     if (target.texture.label === "Window screen picture") n.uploads++;
-    return writeTexture.call(this, target, ...rest);
+    return writeTexture.call(this, target, ...(rest as [GPUAllowSharedBufferSource, GPUImageDataLayout, GPUExtent3DStrict]));
   };
 }
 const counter = `const LABELS = ${JSON.stringify(LABELS)};\n(${count})();`;
 
 const browser = await chromium.launch({ channel: "chrome", args: ["--enable-unsafe-webgpu"] });
-const errors = [];
-let server;
+const errors: string[] = [];
+let server: LandingServer | undefined;
 try {
   server = await serveLanding();
   const base = server.base;
   const home = (await readFile(join(server.root, "landing/home.js"), "utf8")) + "\nwindow.__world = () => world;";
-  async function open({ width = 1440, height = 900, scale = 1, scheme = "dark", preset = "high", motion = "no-preference", mobile = false, path = "", init = "" }: { scheme?: string; preset?: string; width?: number; height?: number; scale?: number; mobile?: boolean; motion?: string; path?: string; init?: string }) {
+  async function open({ width = 1440, height = 900, scale = 1, scheme = "dark", preset = "high", motion = "no-preference", mobile = false, path = "", init = "" }: { scheme?: "light" | "dark"; preset?: string; width?: number; height?: number; scale?: number; mobile?: boolean; motion?: "no-preference" | "reduce"; path?: string; init?: string }) {
     const context = await browser.newContext({
       viewport: { width, height },
       deviceScaleFactor: scale,
@@ -77,42 +116,45 @@ try {
     await context.route("**/landing/home.js", (route) => route.fulfill({ body: home, contentType: "text/javascript" }));
     const page = await context.newPage();
     const fetched: string[] = [];
-    page.on("request", (r: { url: () => string | string[] | URL }) => r.url().includes("/landing/eggs/") && fetched.push(new URL(r.url()).pathname));
+    page.on("request", (r) => r.url().includes("/landing/eggs/") && fetched.push(new URL(r.url()).pathname));
     page.on("pageerror", (error) => errors.push(error.message));
     page.on("console", (message) => ["error", "warning"].includes(message.type()) && errors.push(message.text()));
-    assert.ok((await page.goto(base + path)).ok(), "home responds");
+    assert.ok((await page.goto(base + path))!.ok(), "home responds");
     return { context, page, fetched };
   }
-  const live = (page) => page.locator(".overlook[data-live]").waitFor({ timeout: 20000 });
-  const reset = (page) => page.evaluate(() => Object.keys(window.__video).forEach((k) => (window.__video[k] = 0)));
-  const read = (page) => page.evaluate(() => ({ ...window.__video }));
-  const status = (page) => page.locator(".egg-status").innerText();
-  const playing = (page) => page.locator(".overlook").evaluate((el) => el.dataset.video ?? "");
-  const media = (page) =>
+  const live = (page: Page) => page.locator(".overlook[data-live]").waitFor({ timeout: 20000 });
+  const reset = (page: Page) => page.evaluate(() => Object.keys(window.__video!).forEach((k) => (window.__video![k] = 0)));
+  const read = (page: Page) => page.evaluate(() => ({ ...window.__video! }));
+  const status = (page: Page) => page.locator(".egg-status").innerText();
+  const playing = (page: Page) => page.locator(".overlook").evaluate((el: HTMLElement) => el.dataset.video ?? "");
+  const media = (page: Page): Promise<MediaState | null> =>
     page.evaluate(() => {
-      const v = document.querySelector(".egg-media");
+      const v = document.querySelector<EggVideoElement>(".egg-media");
       return v && { time: v.currentTime, paused: v.paused, muted: v.muted, ready: v.readyState, src: !!v.getAttribute("src"), duration: v.duration, audio: v.webkitAudioDecodedByteCount ?? -1 };
     });
-  const until = (page, test: (() => boolean | null) | (() => boolean), what: string, timeout = 15000) =>
+  const until = (page: Page, test: () => boolean | null | undefined, what: string, timeout = 15000) =>
     page.waitForFunction(test, null, { timeout }).catch(() => assert.fail(`timed out waiting for ${what}`));
-  const started = (page) => until(page, () => { const v = document.querySelector(".egg-media"); return v && !v.paused && v.currentTime > 0.3; }, "the video to play");
+  const started = (page: Page) => until(page, () => { const v = document.querySelector<HTMLMediaElement>(".egg-media"); return v && !v.paused && v.currentTime > 0.3; }, "the video to play");
   // The middle of the tow banner's visible part, in CSS pixels, once at least 40 px of
   // it is in view (on a phone the plane spends a while beyond the edges).
-  const banner = async (page) => {
-    await page.evaluate(async () => { window.__project ??= (await import("/landing/survey.js")).project; });
+  const banner = async (page: Page) => {
+    await page.evaluate(async () => {
+      // @ts-expect-error /landing/survey.js is a browser runtime URL served from static/landing/survey.js
+      window.__project ??= ((await import("/landing/survey.js")) as { project: SurveyProject }).project;
+    });
     return page.waitForFunction(() => {
-      const project = window.__project;
-      const world = window.__world();
-      const box = document.querySelector(".park-canvas").getBoundingClientRect();
+      const project = window.__project!;
+      const world = window.__world!();
+      const box = document.querySelector(".park-canvas")!.getBoundingClientRect();
       const [a, b] = [world.cloth.from, world.cloth.to].map((p) => project(p, world.frame, box.width, box.height));
       if (a[2] <= 0 || b[2] <= 0) return false;
       const left = Math.max(8, Math.min(a[0], b[0])), right = Math.min(box.width - 8, Math.max(a[0], b[0]));
       if (right - left < 40) return false;
       const x = (left + right) / 2, y = a[1] + ((b[1] - a[1]) * (x - a[0])) / (b[0] - a[0] || 1);
       return { x: box.x + x, y: box.y + y, seen: true };
-    }, null, { timeout: 40000, polling: 200 }).then((h) => h.jsonValue());
+    }, null, { timeout: 40000, polling: 200 }).then((h) => h.jsonValue() as Promise<{ x: number; y: number; seen: boolean }>);
   };
-  const plate = (page, id: string) => page.locator(`[data-sign="${id}"][data-hit]`);
+  const plate = (page: Page, id: string) => page.locator(`[data-sign="${id}"][data-hit]`);
 
   // Desktop at night, High: the Rickroll grows out of the tow banner.
   {
@@ -143,9 +185,9 @@ try {
     assert.equal(await playing(page), "rickroll", "a second tap on the tuned banner plays it");
     assert.deepEqual(fetched, ["/landing/eggs/rick.mp4"], "the file loads on the trigger");
     // Under Pause the windows hold a frame and the sound waits for Play.
-    await until(page, () => document.querySelector(".egg-media")?.readyState >= 2, "the held frame");
+    await until(page, () => (document.querySelector<HTMLMediaElement>(".egg-media")?.readyState)! >= 2, "the held frame");
     await page.waitForTimeout(3500);
-    let m = await media(page);
+    let m = (await media(page))!;
     assert.ok(m.paused && Math.abs(m.time - 20) < 0.5, `Pause holds the video on its still: ${JSON.stringify(m)}`);
     assert.equal(await plate(page, "video-stop").isVisible(), true);
     assert.equal(await plate(page, "video-mute").isVisible(), true);
@@ -163,7 +205,7 @@ try {
     await plate(page, "video-stop").click();
     assert.equal(await playing(page), "", "Stop ends the egg");
     assert.match(await status(page), /stopped/);
-    m = await media(page);
+    m = (await media(page))!;
     assert.ok(m.paused && !m.src, "the media is let go");
     await page.waitForTimeout(2700);
     // Off the directory, so no plate is lit by the pointer (Pause holds the lean).
@@ -181,22 +223,22 @@ try {
     await page.locator("#main").focus();
     await page.keyboard.type("rickroll");
     assert.equal(await playing(page), "rickroll", "typing rickroll plays it");
-    await until(page, () => document.querySelector(".egg-media")?.readyState >= 2, "the held frame");
+    await until(page, () => (document.querySelector<HTMLMediaElement>(".egg-media")?.readyState)! >= 2, "the held frame");
     assert.deepEqual(fetched, ["/landing/eggs/rick.mp4"], "a replay reuses the file");
 
     // Play: the song starts from the top with sound, and the windows follow it.
     await plate(page, "pause").click();
     await started(page);
-    m = await media(page);
+    m = (await media(page))!;
     assert.ok(m.time < 3 && !m.muted, `Play starts the song from the top, with sound: ${JSON.stringify(m)}`);
     assert.match(await status(page), /Stop it on the directory/, "the status follows Play");
     await page.waitForTimeout(4000);
     await reset(page);
-    const t0 = (await media(page)).time;
+    const t0 = (await media(page))!.time;
     await page.waitForTimeout(4000);
     const n = await read(page);
-    const t1 = (await media(page)).time;
-    assert.ok((await media(page)).audio > 0, "the sound is being decoded, not only unmuted");
+    const t1 = (await media(page))!.time;
+    assert.ok((await media(page))!.audio > 0, "the sound is being decoded, not only unmuted");
     console.log("rickroll 4 s:", JSON.stringify(n), "media advanced", (t1 - t0).toFixed(2), "s");
     assert.ok(Math.abs(t1 - t0 - 4) < 0.6, "the media clock runs in real time");
     assert.equal(n.screen, n.frames, "one screen draw a frame");
@@ -208,11 +250,11 @@ try {
     await plate(page, "pause").click();
     // The pointer's move to the plate leans the view; let the lean settle.
     await page.waitForTimeout(2500);
-    m = await media(page);
+    m = (await media(page))!;
     assert.ok(m.paused, "Pause pauses the media");
     const frozen = await page.screenshot({ clip });
     await page.waitForTimeout(700);
-    assert.equal((await media(page)).time, m.time, "the media clock holds");
+    assert.equal((await media(page))!.time, m.time, "the media clock holds");
     const frozen2 = await page.screenshot({ clip });
     assert.ok(same(frozen, frozen2), "the windows hold");
     await plate(page, "pause").click();
@@ -221,22 +263,22 @@ try {
     // Mute only silences the video; the site's saved Sound choice is untouched.
     const soundBefore = await page.evaluate(() => JSON.stringify(localStorage));
     await plate(page, "video-mute").click();
-    assert.equal((await media(page)).muted, true, "Mute mutes");
+    assert.equal((await media(page))!.muted, true, "Mute mutes");
     assert.equal(await page.locator('[data-sign="video-mute"]').getAttribute("aria-pressed"), "true");
     await plate(page, "video-mute").click();
-    assert.equal((await media(page)).muted, false, "Unmute brings the sound back");
+    assert.equal((await media(page))!.muted, false, "Unmute brings the sound back");
     assert.equal(await page.evaluate(() => JSON.stringify(localStorage)), soundBefore, "nothing is saved");
 
     await plate(page, "video-stop").click();
     assert.equal(await playing(page), "");
-    assert.equal((await media(page)).paused, true, "Stop stops the sound");
+    assert.equal((await media(page))!.paused, true, "Stop stops the sound");
 
     // The end of the song ends the egg by itself.
     await page.locator("#main").focus();
     await page.keyboard.type("rickroll");
     await started(page);
-    await page.evaluate(() => { const v = document.querySelector(".egg-media"); v.currentTime = v.duration - 1.2; });
-    await until(page, () => !document.querySelector(".overlook").dataset.video, "the song to end");
+    await page.evaluate(() => { const v = document.querySelector<HTMLMediaElement>(".egg-media")!; v.currentTime = v.duration - 1.2; });
+    await until(page, () => !document.querySelector<HTMLElement>(".overlook")!.dataset.video, "the song to end");
     assert.match(await status(page), /whole song/);
 
     // A video gives way to the Matrix, and the Matrix to a video.
@@ -245,7 +287,7 @@ try {
     assert.equal(await playing(page), "apple");
     await page.keyboard.type("neo");
     assert.equal(await playing(page), "", "the Matrix stops the video");
-    assert.equal((await media(page)).paused, true);
+    assert.equal((await media(page))!.paused, true);
     await page.keyboard.type("bad apple");
     assert.equal(await playing(page), "apple", "a video leaves the Matrix");
     assert.equal(await page.locator(".overlook").evaluate((el) => el.hasAttribute("data-matrix")), false);
@@ -256,7 +298,7 @@ try {
   }
 
   // Bad Apple!! by flipping Night four times, in black and white; by day too.
-  for (const scheme of ["dark", "light"]) {
+  for (const scheme of ["dark", "light"] as const) {
     const { context, page, fetched } = await open({ scheme });
     await live(page);
     await page.waitForTimeout(3000);
@@ -266,7 +308,7 @@ try {
     assert.equal(await playing(page), "apple", "the fourth flip plays Bad Apple!!");
     assert.deepEqual(fetched, ["/landing/eggs/bad-apple.mp4"]);
     await started(page);
-    await page.evaluate(() => { document.querySelector(".egg-media").currentTime = 94; });
+    await page.evaluate(() => { document.querySelector<HTMLMediaElement>(".egg-media")!.currentTime = 94; });
     await page.waitForTimeout(4000);
     await page.screenshot({ path: join(out, `apple-${scheme === "dark" ? "night" : "day"}.png`) });
     await page.locator('[data-egg="apple"]').evaluate((b) => b.getAttribute("aria-pressed")).then((v) => assert.equal(v, "true"));
@@ -298,7 +340,7 @@ try {
   }
 
   // Phone, by touch: two taps on the banner, and four on Night.
-  for (const scheme of ["dark", "light"]) {
+  for (const scheme of ["dark", "light"] as const) {
     const { context, page } = await open({ width: 390, height: 844, scale: 3, mobile: true, scheme, preset: "medium" });
     await live(page);
     await page.waitForTimeout(3000);
@@ -311,9 +353,9 @@ try {
     await page.touchscreen.tap(at.x, at.y);
     assert.equal(await playing(page), "rickroll", "a second tap plays it on a phone");
     await started(page);
-    assert.equal((await media(page)).muted, false, "a tap is enough for sound");
+    assert.equal((await media(page))!.muted, false, "a tap is enough for sound");
     for (const id of ["pause", "video-mute", "video-stop"]) {
-      const box = await plate(page, id).boundingBox();
+      const box = (await plate(page, id).boundingBox())!;
       assert.ok(box.width >= 44 && box.height >= 44, `${id} is a full touch target`);
     }
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
@@ -324,7 +366,7 @@ try {
     for (let i = 0; i < 4; i++) await plate(page, "time").tap();
     assert.equal(await playing(page), "apple", "four taps on Night play Bad Apple!! on a phone");
     await started(page);
-    await page.evaluate(() => { document.querySelector(".egg-media").currentTime = 62; });
+    await page.evaluate(() => { document.querySelector<HTMLMediaElement>(".egg-media")!.currentTime = 62; });
     await page.waitForTimeout(4000);
     await page.screenshot({ path: join(out, `phone-apple-${scheme === "dark" ? "night" : "day"}.png`) });
     await plate(page, "video-stop").tap();
@@ -345,7 +387,7 @@ try {
     assert.match(await status(page), /Sound only/);
     await page.screenshot({ path: join(out, "still-rick.png") });
     await plate(page, "video-mute").click();
-    assert.equal((await media(page)).muted, true);
+    assert.equal((await media(page))!.muted, true);
     await plate(page, "video-stop").click();
     assert.equal(await playing(page), "", "Stop on the still's directory stops it");
     await plate(page, "about-still").waitFor({ state: "attached", timeout: 3000 }).catch(() => assert.fail("the still's own plates come back"));
@@ -365,11 +407,11 @@ try {
     await page.locator(".park-secrets summary").click();
     await page.locator('[data-egg="apple"]').click();
     await started(page);
-    assert.equal((await media(page)).muted, true, "a refused egg plays muted");
+    assert.equal((await media(page))!.muted, true, "a refused egg plays muted");
     {
       assert.match(await status(page), /Playing muted\. Press Bad Apple!! again for sound/);
       await page.locator('[data-egg="apple"]').click();
-      const m = await media(page);
+      const m = (await media(page))!;
       assert.ok(!m.muted && !m.paused, "the next press brings the sound and keeps playing");
       assert.equal(await playing(page), "apple");
       await page.locator('[data-egg="apple"]').click();
@@ -389,9 +431,9 @@ try {
     await started(page);
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.locator(".park-still").waitFor({ state: "visible", timeout: 8000 });
-    const t = (await media(page)).time;
+    const t = (await media(page))!.time;
     await page.waitForTimeout(1500);
-    const m = await media(page);
+    const m = (await media(page))!;
     assert.ok(!m.paused && m.time > t + 1, "the song carries on");
     assert.equal(await playing(page), "rickroll");
     assert.match(await status(page), /sound only now/);
@@ -408,11 +450,11 @@ try {
     await plate(page, "pause").click();
     await page.locator("#main").focus();
     await page.keyboard.type("rickroll");
-    await until(page, () => document.querySelector(".egg-media")?.readyState >= 2, "the held frame");
+    await until(page, () => (document.querySelector<HTMLMediaElement>(".egg-media")?.readyState)! >= 2, "the held frame");
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.locator(".park-still").waitFor({ state: "visible", timeout: 8000 });
     assert.equal(await playing(page), "", "a paused song stops with the city");
-    assert.equal((await media(page)).paused, true);
+    assert.equal((await media(page))!.paused, true);
     await context.close();
   }
 

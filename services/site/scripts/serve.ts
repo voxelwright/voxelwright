@@ -1,4 +1,3 @@
-// @ts-nocheck
 // A small local server that behaves like Workers static assets plus the Worker:
 // trailing-slash redirects, 404.html, Markdown negotiation on page routes, and the platform's
 // caching: an ETag on every file, "public, max-age=0, must-revalidate" unless the site's _headers
@@ -12,7 +11,7 @@ import worker from "../src/worker.mjs";
 import { matchesRunWorkerFirst } from "../lib/paths.ts";
 import { handleLocalEditorRequest, isLocalEditorPath } from "../lib/editor/local-store.ts";
 
-const TYPES = {
+const TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".md": "text/markdown; charset=utf-8",
   ".txt": "text/plain; charset=utf-8",
@@ -41,7 +40,13 @@ const TYPES = {
 };
 
 /** env.ASSETS for a directory, following htmlHandling "auto-trailing-slash" and notFoundHandling "404-page". */
-export function directoryAssets(root: string) {
+export interface HeaderRule {
+  pattern: RegExp;
+  set: [string, string][];
+  drop: string[];
+}
+
+export function directoryAssets(root: string): { fetch(input: Request): Promise<Response> } {
   const rules = headerRules(root);
   const serve = (file: string, request: Request) => {
     const body = fs.readFileSync(file);
@@ -89,28 +94,28 @@ const DEFAULT_CACHE = "public, max-age=0, must-revalidate";
  * lines, or "! Name" to drop a header an earlier rule set. Rules apply in order; a header two
  * rules set is joined with ", ".
  */
-export function headerRules(root: string) {
+export function headerRules(root: string): HeaderRule[] {
   const file = path.join(root, "_headers");
   if (!fs.existsSync(file)) return [];
-  const rules: { pattern: RegExp; set: string[][]; drop: string[] }[] = [];
+  const rules: HeaderRule[] = [];
   for (const line of fs.readFileSync(file, "utf8").split("\n")) {
     if (!line.trim() || line.trim().startsWith("#")) continue;
     if (!/^\s/.test(line)) {
       const source = line.trim().replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/, ".*").replace(/:[A-Za-z]\w*/g, "[^/]+");
-      rules.push({ pattern: new RegExp("^" + source + "$"), set: [] as string[][], drop: [] as string[] });
+      rules.push({ pattern: new RegExp("^" + source + "$"), set: [], drop: [] });
     } else if (rules.length) {
       const drop = line.trim().match(/^!\s*(\S+)$/);
-      if (drop) rules.at(-1).drop.push(drop[1]);
+      if (drop) rules.at(-1)!.drop.push(drop[1]);
       else {
         const at = line.indexOf(":");
-        rules.at(-1).set.push([line.slice(0, at).trim(), line.slice(at + 1).trim()]);
+        rules.at(-1)!.set.push([line.slice(0, at).trim(), line.slice(at + 1).trim()]);
       }
     }
   }
   return rules;
 }
 
-function applyRules(rules: { pattern: RegExp; set: string[][]; drop: string[]; }[], pathname: string, headers: Headers) {
+function applyRules(rules: HeaderRule[], pathname: string, headers: Headers) {
   const added = new Set<string>();
   for (const rule of rules) {
     if (!rule.pattern.test(pathname)) continue;
@@ -123,13 +128,13 @@ function applyRules(rules: { pattern: RegExp; set: string[][]; drop: string[]; }
   }
 }
 
-export function startServer({ root, port, host, postsDir }: { root: string; port: number; host?: string; postsDir?: string }) {
+export function startServer({ root, port, host, postsDir }: { root: string; port: number; host?: string; postsDir?: string }): Promise<http.Server<typeof http.IncomingMessage, typeof http.ServerResponse>> {
   const ASSETS = directoryAssets(path.resolve(root));
   const resolvedPosts = postsDir ? path.resolve(postsDir) : null;
   const server = http.createServer(async (req, res) => {
-    const url = new URL(req.url, `http://${req.headers.host || `localhost:${port}`}`);
+    const url = new URL(req.url!, `http://${req.headers.host || `localhost:${port}`}`);
     const body = req.method === "GET" || req.method === "HEAD" ? undefined : await readReqBody(req);
-    const request = new Request(url, { method: req.method, headers: req.headers, body });
+    const request = new Request(url, { method: req.method, headers: req.headers as HeadersInit, body });
     const response =
       resolvedPosts && isLocalEditorPath(url.pathname)
         ? await handleLocalEditorRequest(request, { postsDir: resolvedPosts })
@@ -142,9 +147,9 @@ export function startServer({ root, port, host, postsDir }: { root: string; port
   return new Promise<http.Server<typeof http.IncomingMessage, typeof http.ServerResponse>>((resolve) => server.listen(port, host, () => resolve(server)));
 }
 
-function readReqBody(req: http.IncomingMessage) {
+function readReqBody(req: http.IncomingMessage): Promise<Buffer<ArrayBuffer>> {
   return new Promise<Buffer<ArrayBuffer>>((resolve, reject) => {
-    const chunks = [];
+    const chunks: Uint8Array[] = [];
     req.on("data", (c) => chunks.push(c));
     req.on("end", () => resolve(Buffer.concat(chunks)));
     req.on("error", reject);
