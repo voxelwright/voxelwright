@@ -59,7 +59,7 @@ function signLinks(site: Site) {
   const to: Record<string, SignLink> = {
     explore: { href: WORLD_URL + "/", label: "Play: free roam San Francisco", attrs: ' target="_blank" rel="noopener"' },
     // a base given is a path given
-    blog: { href: blogPath(site.base)!, label: "Blog", attrs: "" },
+    blog: { href: blogPath(site.base), label: "Blog", attrs: "" },
   };
   for (const id of ["x", "github", "linkedin", "twitch"]) {
     const l = social.get(id);

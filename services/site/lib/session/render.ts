@@ -1,4 +1,3 @@
-// @ts-nocheck
 // ai-session/1 → HTML for pages, simpler HTML for the feed, and Markdown for the twins.
 //
 // The page version reads like a code block: a gutter of exchange numbers that are links (as line
@@ -11,9 +10,15 @@
 // in the post's outline), and only http(s) links, since a session's links point at someone
 // else's machine as often as not.
 import MarkdownIt from "markdown-it";
+import type { MarkdownItOptions } from "markdown-it";
 import { exchanges, sessionStats } from "./format.ts";
+import type { Agent, Session, SessionStats, ToolCall, Turn } from "./format.ts";
 
-const esc = (s: string) =>
+/** markdown-it's code highlighter: the code and its language in, HTML out. */
+export type Highlight = NonNullable<MarkdownItOptions["highlight"]>;
+export type SessionHtmlOptions = { id: string; src?: string; open?: Set<number> | "all"; caption?: string; highlight?: Highlight };
+
+const esc = (s: string | undefined) =>
   String(s ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -23,7 +28,7 @@ const esc = (s: string) =>
 const SAFE_LINK = /^https?:\/\//i;
 
 /** A Markdown parser for turn text. `highlight` is the site's code highlighter, if given. */
-function turnMarkdown(highlight: Function | undefined) {
+function turnMarkdown(highlight: Highlight | undefined) {
   const md = new MarkdownIt({ html: false, linkify: false, typographer: true, ...(highlight ? { highlight } : {}) });
   md.validateLink = (url) => SAFE_LINK.test(url.trim());
   md.renderer.rules.heading_open = () => `<p class="ais-h"><strong>`;
@@ -43,7 +48,7 @@ function turnMarkdown(highlight: Function | undefined) {
 }
 
 /** Plain text of a Markdown string's first sentence, for a folded exchange's summary line. */
-export function gist(text, max = 150) {
+export function gist(text: string | undefined, max = 150) {
   const plain = String(text ?? "")
     .replace(/```[\s\S]*?```/g, " ")
     .replace(/^\s*(#+|[-*+]|\d+\.|>|\|)\s*/gm, "")
@@ -55,7 +60,7 @@ export function gist(text, max = 150) {
   return sentence.length > max ? sentence.slice(0, max - 1).trimEnd() + "…" : sentence;
 }
 
-function clock(iso: string | number | Date, tz) {
+function clock(iso: string, tz: string | undefined) {
   if (!iso) return "";
   try {
     return new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: tz || "UTC" }).format(new Date(iso));
@@ -63,7 +68,7 @@ function clock(iso: string | number | Date, tz) {
     return new Date(iso).toISOString().slice(11, 16);
   }
 }
-function day(iso: string | number | Date, tz) {
+function day(iso: string, tz: string | undefined) {
   if (!iso) return "";
   try {
     return new Intl.DateTimeFormat("en", { year: "numeric", month: "long", day: "numeric", timeZone: tz || "UTC" }).format(new Date(iso));
@@ -71,7 +76,7 @@ function day(iso: string | number | Date, tz) {
     return esc(iso.slice(0, 10));
   }
 }
-function minutes(a: string, b: string) {
+function minutes(a: string | null, b: string | null) {
   if (!a || !b) return null;
   const m = Math.round((Date.parse(b) - Date.parse(a)) / 60000);
   if (m < 1) return null;
@@ -82,19 +87,19 @@ const latch = (label: string, attr: string, on: boolean) => `<button type="butto
 const plural = (n: number, one: string, many = one + "s") => `${n} ${n === 1 ? one : many}`;
 
 /** "Shell 4, Read 2, Web search" */
-function toolCounts(tools) {
-  const counts = new Map();
+function toolCounts(tools: ToolCall[]) {
+  const counts = new Map<string, number>();
   for (const t of tools) counts.set(t.tool, (counts.get(t.tool) ?? 0) + 1);
   return [...counts].sort((a, b) => b[1] - a[1]).map(([name, n]) => (n > 1 ? `${name} ${n}` : name)).join(", ");
 }
 
 /** "Opus 5.5 (Anthropic) and Sonnet 5.5 (Anthropic) in 2 subagents" */
-function whoLine(session: { people: { name: string }[]; source: { app: string } }, stats) {
+function whoLine(session: Session, stats: SessionStats) {
   const person = session.people[0]?.name ?? "Someone";
-  const main = stats.agents.filter((a: { role: string }) => a.role !== "subagent");
-  const subs = stats.agents.filter((a: { role: string }) => a.role === "subagent");
-  const label = (a: { model: string; maker: string }) => `<strong>${esc(a.model)}</strong> (${esc(a.maker)})`;
-  const subModels = [...new Map(subs.map((a) => [a.modelId, a])).values()];
+  const main = stats.agents.filter((a) => a.role !== "subagent");
+  const subs = stats.agents.filter((a) => a.role === "subagent");
+  const label = (a: Agent) => `<strong>${esc(a.model)}</strong> (${esc(a.maker)})`;
+  const subModels = [...new Map(subs.map((a): [string | undefined, Agent] => [a.modelId, a])).values()];
   let s = `${esc(person)} with ${main.map(label).join(" and ") || "an agent"}`;
   if (subModels.length) s += `, helped by ${subModels.map(label).join(" and ")} in ${plural(subs.length, "subagent")}`;
   const app = session.source?.app ? ` in ${esc(session.source.app)}` : "";
@@ -110,14 +115,14 @@ function whoLine(session: { people: { name: string }[]; source: { app: string } 
  * @param {string} [opts.caption] replaces the session's title
  * @param {Function} [opts.highlight]  code highlighter for fences in turn text
  */
-export function sessionHtml(session, opts: { id: string; src?: string; open?: Set<number> | "all"; caption?: string; highlight?: Function }) {
+export function sessionHtml(session: Session, opts: SessionHtmlOptions) {
   const { md, prompt } = turnMarkdown(opts.highlight);
   const stats = sessionStats(session);
   const tz = session.timezone;
   const agents = Object.fromEntries(session.agents.map((a) => [a.id, a]));
   const people = Object.fromEntries(session.people.map((p) => [p.id, p]));
   const id = opts.id;
-  const anchor = (t) => `${id}-${t.id}`;
+  const anchor = (t: Turn) => `${id}-${t.id}`;
   const groups = exchanges(session);
   const open = opts.open ?? new Set([1]);
   const title = opts.caption || session.title;
@@ -131,11 +136,11 @@ export function sessionHtml(session, opts: { id: string; src?: string; open?: Se
     minutes(stats.start, stats.end),
   ].filter(Boolean);
 
-  const modelBy = (a: { model: string; maker: string }, extra = "") =>
+  const modelBy = (a: Agent, extra = "") =>
     `<p class="ais-by ais-by-model"><span class="ais-model">${esc(a.model)}</span><span class="ais-maker">${esc(a.maker === "unknown" ? "maker unknown" : a.maker)}</span>${extra}</p>`;
-  const permalink = (t, label: string) => `<a class="ais-perma" href="#${anchor(t)}" aria-label="${esc(label)}">#</a>`;
+  const permalink = (t: Turn, label: string) => `<a class="ais-perma" href="#${anchor(t)}" aria-label="${esc(label)}">#</a>`;
 
-  const turnHtml = (t) => {
+  const turnHtml = (t: Turn): string => {
     const time = t.at ? `<time datetime="${esc(t.at)}">${clock(t.at, tz)}</time>` : "";
     switch (t.type) {
       case "reply": {
@@ -158,7 +163,7 @@ export function sessionHtml(session, opts: { id: string; src?: string; open?: Se
         const qs = t.questions
           .map((q) => {
             const opts = q.options
-              .map((o: { label: string; description: string }) => {
+              .map((o) => {
                 const on = q.picked.includes(o.label);
                 return `<li${on ? ` class="ais-picked"` : ""}><i class="vx-craft-led" aria-hidden="true"${on ? " data-on" : ""}></i><span class="ais-opt">${esc(o.label)}${on ? `<span class="ais-chosen"> (chosen)</span>` : ""}</span>${o.description ? `<span class="ais-opt-d">${esc(o.description)}</span>` : ""}</li>`;
               })
@@ -187,7 +192,7 @@ export function sessionHtml(session, opts: { id: string; src?: string; open?: Se
     const person = p ? people[p.by] : null;
     const replies = g.rest.filter((t) => t.type === "reply");
     const lead = replies.at(-1) ?? g.rest.find((t) => t.type === "decision" || t.type === "subagent");
-    const leadAgent = lead ? agents[lead.by] : null;
+    const leadAgent = lead ? agents[lead.by!] : null;
     const speakers = [...new Set(g.rest.filter((t) => t.type === "reply" || t.type === "decision").map((t) => agents[t.by].model))];
     const tools = g.rest.reduce((k, t) => k + (t.type === "activity" ? t.tools.length : 0), 0);
     const subs = g.rest.filter((t) => t.type === "subagent").length;
@@ -220,7 +225,7 @@ export function sessionHtml(session, opts: { id: string; src?: string; open?: Se
  * The feed's version: no folds, no controls, no classes a reader would need CSS for. Prompts
  * and replies in full; tool activity as one line each.
  */
-export function sessionFeedHtml(session, { src, caption, highlight }) {
+export function sessionFeedHtml(session: Session, { src, caption, highlight }: { src?: string; caption?: string; highlight?: Highlight }) {
   const { md, prompt } = turnMarkdown(highlight);
   const stats = sessionStats(session);
   const agents = Object.fromEntries(session.agents.map((a) => [a.id, a]));
@@ -240,7 +245,7 @@ export function sessionFeedHtml(session, { src, caption, highlight }) {
 }
 
 /** Markdown for the twin and llms: every prompt and reply, labelled, with tool activity as one line. */
-export function sessionMarkdown(session, { src, caption }) {
+export function sessionMarkdown(session: Session, { src, caption }: { src?: string; caption?: string }) {
   const stats = sessionStats(session);
   const agents = Object.fromEntries(session.agents.map((a) => [a.id, a]));
   const person = session.people[0]?.name ?? "Person";

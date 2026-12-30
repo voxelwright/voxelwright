@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The write path's one gate. Every way of publishing (the editor, the MCP server, the CLI)
 // sends a post as { slug, files } and gets back either a normalised post or a list of reasons.
 // No node: imports, so the same code runs in the Worker and in Node.
@@ -8,6 +7,7 @@
 // would reject, and session files that are malformed or still hold secret-shaped strings.
 import YAML from "yaml";
 import { validateSession } from "../lib/session/format.ts";
+import type { ClaimedSession } from "../lib/session/format.ts";
 import { findLeaks } from "../lib/session/redact.ts";
 
 export const LIMITS = {
@@ -23,7 +23,7 @@ const NAME = /^[a-z0-9]+(?:[-_.][a-z0-9]+)*\.[a-z0-9]+$/;
 const FIELDS = new Set(["title", "date", "summary", "tags", "draft"]);
 
 /** Allowed asset types, by extension, with the bytes each must start with. */
-const ASSETS = {
+const ASSETS: Record<string, number[][] | null> = {
   png: [[0x89, 0x50, 0x4e, 0x47]],
   jpg: [[0xff, 0xd8, 0xff]],
   jpeg: [[0xff, 0xd8, 0xff]],
@@ -36,11 +36,16 @@ const ASSETS = {
 
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 
+export type Submission = { slug: string; files: Record<string, Uint8Array | string> };
+/** What a post's front matter holds once it has passed. */
+export type FrontMatter = { title: string; date: string; draft: boolean };
+export type CheckedPost = { slug: string; files: Record<string, Uint8Array>; front: FrontMatter };
+
 /**
  * @param {{ slug: string, files: Record<string, Uint8Array|string> }} input
  * @returns {{ ok: true, post: { slug, files: Record<string, Uint8Array>, front } } | { ok: false, errors: string[] }}
  */
-export function checkSubmission(input: { slug: string; files: Record<string, Uint8Array | string> }): { ok: true; post: { slug: string; files: Record<string, Uint8Array>; front } } | { ok: false; errors: string[] } {
+export function checkSubmission(input: Submission): { ok: true; post: CheckedPost } | { ok: false; errors: string[] } {
   const errors: string[] = [];
   const slug = input?.slug;
   if (typeof slug !== "string" || !SLUG.test(slug) || slug.length > 80) errors.push("slug must be lowercase words joined by hyphens, at most 80 characters");
@@ -49,9 +54,9 @@ export function checkSubmission(input: { slug: string; files: Record<string, Uin
   if (entries.length > LIMITS.files) errors.push(`at most ${LIMITS.files} files per post`);
   if (errors.length) return { ok: false, errors };
 
-  const files: Record<string, Uint8Array<ArrayBufferLike>> = {};
+  const files: Record<string, Uint8Array> = {};
   let total = 0;
-  let front = null;
+  let front: ReturnType<typeof checkMarkdown> = null;
   for (const [name, raw] of entries) {
     const bytes = typeof raw === "string" ? new TextEncoder().encode(raw) : raw;
     if (!(bytes instanceof Uint8Array)) {
@@ -71,7 +76,7 @@ export function checkSubmission(input: { slug: string; files: Record<string, Uin
       const text = decode(bytes, name, errors);
       if (text != null) checkSessionFile(name, text, errors);
     } else {
-      const ext = name.split(".").pop();
+      const ext = name.split(".").pop()!;
       if (!(ext in ASSETS)) {
         errors.push(`${name}: .${ext} is not accepted (images, mp4, glb and .session.json only; SVG and HTML would run on the site's origin)`);
         continue;
@@ -83,10 +88,10 @@ export function checkSubmission(input: { slug: string; files: Record<string, Uin
   }
   if (!("index.md" in files)) errors.push("index.md is required");
   if (total > LIMITS.total) errors.push(`the post is over ${LIMITS.total / 1024 / 1024} MB in total`);
-  return errors.length ? { ok: false, errors } : { ok: true, post: { slug, files, front } };
+  return errors.length ? { ok: false, errors } : { ok: true, post: { slug, files, front: front as FrontMatter } }; // no errors, so index.md gave them
 }
 
-function decode(bytes: Uint8Array<ArrayBufferLike>, name: string, errors: string[]) {
+function decode(bytes: Uint8Array, name: string, errors: string[]) {
   try {
     return utf8.decode(bytes);
   } catch {
@@ -102,11 +107,12 @@ function checkMarkdown(text: string, errors: string[]) {
     errors.push("index.md needs front matter (--- title, date, summary, tags, draft ---)");
     return null;
   }
-  let data;
+  // what the YAML is taken for; each field is checked below
+  let data: { title?: string; date?: string | Date; summary?: unknown; tags?: unknown; draft?: boolean };
   try {
     data = YAML.parse(m[1], { maxAliasCount: 0 }) ?? {};
   } catch (e) {
-    errors.push(`front matter is not valid YAML: ${e.message.split("\n")[0]}`);
+    errors.push(`front matter is not valid YAML: ${(e as Error).message.split("\n")[0]}`);
     return null;
   }
   if (typeof data !== "object" || Array.isArray(data)) {
@@ -124,7 +130,7 @@ function checkMarkdown(text: string, errors: string[]) {
 }
 
 function checkSessionFile(name: string, text: string, errors: string[]) {
-  let session;
+  let session: ClaimedSession; // what validateSession takes it for while it checks
   try {
     session = JSON.parse(text);
   } catch {
@@ -137,7 +143,7 @@ function checkSessionFile(name: string, text: string, errors: string[]) {
   if (leaks.length) errors.push(`${name} still contains ${leaks.join(", ")}`);
 }
 
-function magicMatches(ext: string | undefined, bytes: Uint8Array<ArrayBufferLike>) {
+function magicMatches(ext: string, bytes: Uint8Array) {
   if (ext === "avif" || ext === "mp4") return bytes.length > 12 && String.fromCharCode(...bytes.slice(4, 8)) === "ftyp";
-  return ASSETS[ext].some((sig) => sig.every((b: number, i: string | number) => bytes[i] === b));
+  return ASSETS[ext]!.some((sig) => sig.every((b, i) => bytes[i] === b));
 }

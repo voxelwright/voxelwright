@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Renders a post in the owner's browser when they publish it, with the build's own renderer
 // (generator/render.ts), so it can go live without a build. The Worker cannot: colouring code takes
 // far longer than the CPU time a request gets on the Workers Free plan.
@@ -12,6 +11,8 @@ import { validatePostSource } from "./markdown.ts";
 export const RENDERER_PATH = sitePath(normalizeBase(siteConfig.base), "/vendor/publish/version.json");
 const HAS_CODE = /^[ \t>*+-]*(?:```|~~~)/m;
 
+export type PublishRender = { errors: string[]; rendered?: { html: string; feedHtml: string; markdown: string }; hero?: ReturnType<typeof heroPicture> };
+
 /**
  * @param {string} source  the post's index.md
  * @param {object} o
@@ -20,13 +21,13 @@ const HAS_CODE = /^[ \t>*+-]*(?:```|~~~)/m;
  * @param {(file: string) => Promise<Uint8Array>} o.read
  * @returns {Promise<{ errors: string[], rendered?: { html: string, feedHtml: string, markdown: string }, hero?: object | null }>}
  */
-export async function renderForPublish(source: string, { slug, files, read }: { slug: string; files: string[]; read: (file: string) => Promise<Uint8Array> }) {
+export async function renderForPublish(source: string, { slug, files, read }: { slug: string; files: string[]; read: (file: string) => Promise<Uint8Array> }): Promise<PublishRender> {
   const checked = validatePostSource(source, { requirePublishable: true });
   if (!checked.ok) return { errors: checked.errors };
   const { body } = checked;
   // coloured code in a session or a model's note counts too
   const sessions = files.filter((f) => f.endsWith(".json") && body.includes(f));
-  const texts = new Map(await Promise.all(sessions.map(async (f) => [f, new TextDecoder().decode(await read(f))])));
+  const texts = new Map(await Promise.all(sessions.map(async (f): Promise<[string, string]> => [f, new TextDecoder().decode(await read(f))])));
   if (HAS_CODE.test(body) || [...texts.values()].some((t) => /```|~~~|"code"/.test(t))) useHighlighter(await (await import("./publish-shiki.ts")).load());
 
   const have = new Set(files.flatMap((f) => [f, ...f.split("/").slice(0, -1).map((_, i, all) => all.slice(0, i + 1).join("/"))]));

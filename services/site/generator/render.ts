@@ -7,7 +7,7 @@
 import type { Env, StateBlock, Token } from "markdown-it";
 import MarkdownIt from "markdown-it";
 import type { ShikiTransformer } from "shiki";
-import { validateSession } from "../lib/session/format.ts";
+import { type ClaimedSession, type Session, validateSession } from "../lib/session/format.ts";
 import { findLeaks } from "../lib/session/redact.ts";
 import { sessionHtml, sessionFeedHtml, sessionMarkdown } from "../lib/session/render.ts";
 import { sitePath } from "../lib/paths.ts";
@@ -75,9 +75,6 @@ interface RenderEnv extends Env, LinkEnv {
   /** True once the session stylesheet and script are on the page. */
   sessionAssets?: boolean;
 }
-
-/** An ai-session/1 as lib/session/render.ts takes it. */
-type Session = Parameters<typeof sessionHtml>[0];
 
 /** What the embed block rule leaves on its token. A type, not an interface, so that it fits `Token.meta`. */
 type EmbedMeta = {
@@ -353,7 +350,7 @@ function loadSession(meta: EmbedMeta, ctx: RenderContext, errors: string[], wher
     return;
   }
   if (!ctx.folder.has(src)) return; // reported above
-  let session: unknown;
+  let session: ClaimedSession | null; // what the file says it is, until validateSession has looked
   try {
     session = JSON.parse(ctx.folder.text(src));
   } catch (e) {

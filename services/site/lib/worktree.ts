@@ -1,4 +1,3 @@
-// @ts-nocheck
 // git, for scripts that look at a worktree an agent wrote in.
 //
 // Such a folder is not trusted, and git reads a good deal from the folder it works on. Two rules
@@ -23,8 +22,8 @@ export const GIT_ENV = { ...clean, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NO
 export const GIT_SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"];
 
 /** Runs git and returns what it printed. Nothing it prints is passed through: on a failure it is in the error's message. */
-export const git = (cwd: string, ...args: (string | null)[]) => execFileSync("git", [...GIT_SAFE, ...args], { cwd, env: GIT_ENV, encoding: "utf8", maxBuffer: 1 << 28, stdio: ["pipe", "pipe", "pipe"] }).replace(/\n$/, "");
-export const tryGit = (cwd: string, ...args: (string | null)[]) => { try { return git(cwd, ...args); } catch { return null; } };
+export const git = (cwd: string, ...args: string[]) => execFileSync("git", [...GIT_SAFE, ...args], { cwd, env: GIT_ENV, encoding: "utf8", maxBuffer: 1 << 28, stdio: ["pipe", "pipe", "pipe"] }).replace(/\n$/, "");
+export const tryGit = (cwd: string, ...args: string[]) => { try { return git(cwd, ...args); } catch { return null; } };
 
 /** The folder all of this repository's worktrees share (its .git). */
 export const commonDir = (root: string) => git(root, "rev-parse", "--path-format=absolute", "--git-common-dir");
@@ -46,12 +45,12 @@ export function recordOf(root: string, dir: string) {
 
 /** Is the folder's own .git still the plain link this repository made for it? Read as a file, never through git. */
 export function linkIntact(root: string, dir: string, record: string | null) {
-  const real = (p: string | null) => fs.realpathSync(p);
+  const real = (p: string | null) => fs.realpathSync(p as string); // null throws here, and the catch answers false
   try {
     const own = path.join(dir, ".git");
     const common = commonDir(root);
     if (record === common) return fs.lstatSync(own).isDirectory() && real(own) === real(common);
     const named = fs.lstatSync(own).isFile() && fs.readFileSync(own, "utf8").match(/^gitdir: ([^\n]+)\n?$/);
-    return Boolean(named) && real(path.resolve(dir, named[1])) === real(record);
+    return Boolean(named) && real(path.resolve(dir, (named as RegExpMatchArray)[1])) === real(record);
   } catch { return false; }
 }

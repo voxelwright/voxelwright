@@ -153,7 +153,7 @@ function rail(page: LayoutPage, site: Site, all: Listing) {
   const inNotes = ["post", "tag", "tags"].includes(page.kind) ? "true" : "";
   return `<nav class="rack-rail" aria-label="Blog">
 <ul>
-${link(blogPath(base)!, "All Notes", all.posts.length, here(blogPath(base)!) || inNotes)}
+${link(blogPath(base), "All Notes", all.posts.length, here(blogPath(base)) || inNotes)}
 ${all.sections.map((s) => link(sectionPath(base, s.slug), s.name, s.posts.length, here(sectionPath(base, s.slug)))).join("\n")}
 </ul>
 <ul class="rack-rail-more">

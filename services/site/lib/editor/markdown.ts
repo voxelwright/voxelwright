@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Pure-JS front matter, validation, and Markdown <-> WYSIWYG editor conversion.
 // Zero node: or npm imports so the same module runs in Cloudflare Workers, Node, and tests.
 
@@ -34,7 +33,23 @@ export function escapeHtml(s: string) {
     .replace(/"/g, "&quot;");
 }
 
-function parseYamlScalar(raw: string, key: string) {
+/** Front matter as read: a known field of the wrong kind stays as it was written, for the check to name. */
+export type FrontMatterData = {
+  title?: string;
+  date?: string;
+  summary?: string;
+  tags?: string[] | string;
+  draft?: boolean | string;
+  [field: string]: string | string[] | boolean | undefined;
+};
+export type ParsedSource = { data: FrontMatterData | null; rawFront: string; body: string; error: string | null | undefined };
+export type PostFields = { title: string; date: string; summary: string; tags: string[]; draft: boolean };
+export type SourceCheck = { ok: true; errors: string[]; data: PostFields; body: string } | { ok: false; errors: string[]; data: PostFields | null; body: string };
+export type DraftChange = { ok: true; errors: string[]; source: string; data: PostFields } | { ok: false; errors: string[]; source: null };
+export type EditorBlock = { type: string; html: string };
+export type EditorBody = { html: string; scripts: string[] };
+
+function parseYamlScalar(raw: string, key: string): { ok: true; value: string; error?: undefined } | { ok: false; error: string; value?: undefined } {
   const s = raw.trim();
   if (!s) return { ok: true, value: "" };
   if (s.startsWith('"')) {
@@ -102,16 +117,16 @@ function parseInlineList(raw: string) {
  * Parses YAML front matter for a site post without external YAML dependencies.
  * Handles the site's 5 fields (title, date, summary, tags, draft) and reports syntax/unknown-field errors.
  */
-export function parseFrontMatter(source: string) {
+export function parseFrontMatter(source: string): ParsedSource {
   const text = String(source ?? "").replace(/\r\n/g, "\n");
   const match = /^---\n([\s\S]*?)\n---[ \t]*(?:\n|$)/.exec(text);
   if (!match) return { data: null, rawFront: "", body: text, error: "missing front matter (--- title, date, summary, tags, draft ---)" };
 
   const rawFront = match[1];
   const body = text.slice(match[0].length);
-  const data = {};
+  const data: FrontMatterData = {};
   const lines = rawFront.split("\n");
-  let listKey: string | null = null;
+  let listKey: "tags" | null = null;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -119,7 +134,7 @@ export function parseFrontMatter(source: string) {
     if (!trimmed || trimmed.startsWith("#")) continue;
 
     if (listKey && /^\s*-\s+/.test(line)) {
-      data[listKey].push(unquoteYaml(line.replace(/^\s*-\s+/, "")));
+      (data[listKey] as string[]).push(unquoteYaml(line.replace(/^\s*-\s+/, "")));
       continue;
     }
     listKey = null;
@@ -151,7 +166,7 @@ export function parseFrontMatter(source: string) {
   return { data, rawFront, body, error: null };
 }
 
-export function formatFrontMatter({ title, date, summary = "", tags = [], draft = true }) {
+export function formatFrontMatter({ title, date, summary = "", tags = [], draft = true }: Partial<PostFields>) {
   const cleanTags = [...new Set((Array.isArray(tags) ? tags : []).map((t) => String(t).trim()).filter(Boolean))];
   const tagItems = cleanTags.map((t) => (/^[a-z0-9-]+$/i.test(t) ? t : JSON.stringify(t))).join(", ");
   return [
@@ -165,7 +180,7 @@ export function formatFrontMatter({ title, date, summary = "", tags = [], draft 
   ].join("\n");
 }
 
-function isValidIsoDate(value: string) {
+function isValidIsoDate(value: unknown) {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const parsed = new Date(`${value}T00:00:00Z`);
   return !Number.isNaN(parsed.valueOf()) && parsed.toISOString().slice(0, 10) === value;
@@ -174,7 +189,7 @@ function isValidIsoDate(value: string) {
 /**
  * Validates post Markdown against the exact rules of services/site/generator/posts.ts.
  */
-export function validatePostSource(source: string | null | undefined, { requirePublishable = false }: { requirePublishable?: boolean } = {}) {
+export function validatePostSource(source: string | null | undefined, { requirePublishable = false }: { requirePublishable?: boolean } = {}): SourceCheck {
   const errors: string[] = [];
   if (typeof source !== "string") return { ok: false, errors: ["post source must be text"], data: null, body: "" };
   const byteLen = new TextEncoder().encode(source).length;
@@ -224,7 +239,7 @@ export function validatePostSource(source: string | null | undefined, { requireP
 /**
  * Returns updated source with `draft` flipped, preserving the Markdown body byte-for-byte.
  */
-export function setDraftFlag(source: string, draft: boolean) {
+export function setDraftFlag(source: string, draft: boolean): DraftChange {
   const checked = validatePostSource(source, { requirePublishable: !draft });
   if (!checked.ok) return { ok: false, errors: checked.errors, source: null };
   const cleanBody = checked.body.replace(/^\n+/, "");
@@ -258,7 +273,7 @@ function resolveAsset(src: string, assetBase: string) {
   return assetBase + s.replace(/^\.\//, "");
 }
 
-function safeHref(url, assetBase: string) {
+function safeHref(url: string, assetBase: string) {
   const u = String(url ?? "").trim();
   if (/^(?:javascript|vbscript|data):/i.test(u)) return "#";
   if (/^https?:\/\/|^mailto:|^#|^\/(?!\/)/i.test(u)) return u;
@@ -337,7 +352,7 @@ function parseScriptModuleSrc(line: string) {
 const isFlow = (html: string) => !/<(?!\/?(?:p|h2|h3|ul|ol|li|strong|em|code|a|br)\b)/.test(html);
 
 /** Markdown inside a quote or a ramble as HTML, with none of it a block of its own. */
-function renderInside(markdown: string, assetBase: string) {
+function renderInside(markdown: string, assetBase: string): string {
   return renderEditorBody(markdown, { assetBase }).html
     .replace(/<div class="ed-prose"[^>]*>([\s\S]*?)<\/div>/g, "$1")
     .replace(/ (?:class="ed-list"|(?:data-(?:block|edit|raw)|contenteditable)="[^"]*")/g, "");
@@ -348,10 +363,10 @@ function renderInside(markdown: string, assetBase: string) {
  * text (code, a picture): then only in the Markdown view. Until it is changed it is saved from `data-raw`, as it was
  * written. Null when the tag is unfinished, so that its source shows instead.
  */
-function renderNote(name: string, raw: string, assetBase: string) {
+function renderNote(name: string, raw: string, assetBase: string): string | null {
   const parts = new RegExp(`^<${name}\\b([^>]*)>([\\s\\S]*)</${name}>\\s*$`).exec(raw.trim());
   if (!parts || !parts[2].trim()) return null;
-  const { model, maker } = Object.fromEntries(Array.from(parts[1].matchAll(/([a-z]+)="([^"]*)"/g), (m) => [m[1], m[2]]));
+  const { model, maker } = Object.fromEntries(Array.from(parts[1].matchAll(/([a-z]+)="([^"]*)"/g), (m): [string, string] => [m[1], m[2]]));
   if (name === "model-note" && (!model || !maker)) return null;
   const body = renderInside(parts[2], assetBase);
   const flow = isFlow(body);
@@ -368,9 +383,9 @@ function renderNote(name: string, raw: string, assetBase: string) {
  * Converts a post's Markdown body into structured, WYSIWYG-editable HTML blocks plus a list
  * of post-local module scripts (like `./compare.js`) to run after mount.
  */
-export function renderEditorBody(body: string, { assetBase = "./" }: { assetBase?: string } = {}) {
+export function renderEditorBody(body: string, { assetBase = "./" }: { assetBase?: string } = {}): EditorBody {
   const lines = String(body ?? "").replace(/\r\n/g, "\n").split("\n");
-  const blocks = [];
+  const blocks: EditorBlock[] = [];
   const scripts: string[] = [];
   let i = 0;
 
@@ -588,8 +603,8 @@ export function renderEditorBody(body: string, { assetBase = "./" }: { assetBase
   }
 
   // Group adjacent prose items (p, h2, h3) into `.ed-prose` regions for native paragraph editing/undo.
-  const out = [];
-  let proseBuf = [];
+  const out: string[] = [];
+  let proseBuf: string[] = [];
   const flushProse = () => {
     if (!proseBuf.length) return;
     out.push(`<div class="ed-prose" data-block="prose" data-edit="rich">${proseBuf.join("")}</div>`);

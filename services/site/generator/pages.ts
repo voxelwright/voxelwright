@@ -339,7 +339,7 @@ export function blogPage(site: Site, posts: Post[]): Page {
   const feed = sitePath(site.base, "/feed.xml");
   return {
     // a base given is a path given
-    path: blogPath(site.base)!, kind: "blog", title: "Blog", description: `All posts on ${site.title}.`,
+    path: blogPath(site.base), kind: "blog", title: "Blog", description: `All posts on ${site.title}.`,
     html: `${hero(site)}
 ${posts.length ? noteCards(posts, site.base) : nothingYet(site, "The first post is on its way. Follow the feed to hear when it lands.")}`,
     markdown: posts.length

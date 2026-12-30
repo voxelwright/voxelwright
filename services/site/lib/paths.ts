@@ -1,4 +1,3 @@
-// @ts-nocheck
 // URL rules shared by the build, the Worker, the checks and the dev server.
 // Keep the page ↔ Markdown mapping and the base path rule here and nowhere else.
 //
@@ -43,7 +42,7 @@ export function frontTwin(pathname: string) {
 }
 
 /** The posts list: "/blog/" on its own origin, the base itself when mounted. */
-export const blogPath = (base: string | undefined) => (isMounted(base) ? base : "/blog/");
+export const blogPath = (base: string) => (isMounted(base) ? base : "/blog/");
 
 /** Page routes are "/" and paths ending in "/". Everything else is a file. */
 export function isPageRoute(pathname: string) {
