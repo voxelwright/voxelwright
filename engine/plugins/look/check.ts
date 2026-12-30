@@ -1,11 +1,14 @@
-// @ts-nocheck
 // The look plugin's check: a rule that is no game (a watchman who says whether he can see whoever speaks, and what
 // is round him) looks at the world, and hears what its cells put in the way. The real server; no page.
 //
 //   node plugins/look/check.ts
-import { guideFor } from '../../make/rules.ts'
+import { guideFor, type RuleState } from '../../make/rules.ts'
 import { until, wait, world } from '../../test/plugkit.mjs'
 
+/** A rule as `GET /world/rules` tells it. */
+type How = Required<RuleState>
+/** `GET /world/around`, as far as it is read here. */
+interface Around { people: { name: string; at: number[] }[]; heard: { text: string }[] }
 const w = await world(), { check } = w
 try {
   const guide = guideFor(await (await fetch(`${w.url}/world/`)).text())
@@ -30,9 +33,9 @@ on('seen', (world, e) => {
 })`)
   await until('the rule runs', async () => (await w.how('watch'))?.actors === 1)
   // What the rule heard, it says: the check reads it as anyone standing there would.
-  const told = (word: string) => until(`the watchman says ${word}`, async () => { const h = (await w.get('around?by=wren')).heard.find((h: { text: string }) => h.text.startsWith(`${word} `)); return h && JSON.parse(h.text.slice(word.length + 1)) })
+  const told = (word: string) => until(`the watchman says ${word}`, async () => { const h = ((await w.get('around?by=wren')) as Around).heard.find((h: { text: string }) => h.text.startsWith(`${word} `)); return h && JSON.parse(h.text.slice(word.length + 1)) })
   await w.post('say', { by: 'wren', text: 'can you see me?' })
-  const said = await until('the watchman answers', async () => (await w.get('around?by=wren')).heard.find((h: { text: string }) => /I see you/.test(h.text)))
+  const said = await until('the watchman answers', async () => ((await w.get('around?by=wren')) as Around).heard.find((h: { text: string }) => /I see you/.test(h.text)))
   check(/I see you, (4\d|5\d) cells off/.test(said.text), `across an open street the look is clear, and the rule hears how far: "${said.text}"`)
   await w.post('say', { by: 'wren', text: 'what is behind you' })
   const [clear, material, far, z] = await told('wall')
@@ -43,11 +46,11 @@ on('seen', (world, e) => {
   await w.post('say', { by: 'wren', text: 'look round' })
   const round = await told('round')
   check(round.length === 8 && round[0][0] === 'n' && round[1][0] === 'ne' && round[0][1] < 30 && round[4][1] > round[0][1], `a look round says the eight ways: north ${round[0][2]} at ${round[0][1]}, south ${round[4][2] ?? 'nothing'} at ${round[4][1]}`)
-  for (const [say, why] of [['nobody', /is from: \[x, y, z\]/], ['flood', /at most 32 times a second/]]) {
+  for (const [say, why] of [['nobody', /is from: \[x, y, z\]/], ['flood', /at most 32 times a second/]] satisfies [string, RegExp][]) {
     if (say === 'flood') await wait(1100)
     await w.post('say', { by: 'wren', text: say })
-    const how = await until(`refused: ${say}`, async () => { const r = await w.how('watch'); return why.test(r.error) && r })
+    const how: How = await until(`refused: ${say}`, async () => { const r: How = await w.how('watch'); return why.test(r.error) && r })
     check(how.running, `"${say}" is refused in words and the rule goes on: ${how.error.slice(0, 70)}`)
   }
-} catch (e) { w.failures.push(String(e?.stack ?? e)) }
+} catch (e) { w.failures.push(String((e as Error | undefined)?.stack ?? e)) }
 w.finish('plugin look')

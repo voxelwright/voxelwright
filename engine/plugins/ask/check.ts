@@ -1,11 +1,14 @@
-// @ts-nocheck
 // The ask plugin's check: one rule is a library for another (a clerk who keeps a tally for whoever asks), both in
 // their boxes. How long an ask and its answer take is measured by the asker's own clock.
 //
 //   node plugins/ask/check.ts
-import { guideFor } from '../../make/rules.ts'
+import { guideFor, type RuleState } from '../../make/rules.ts'
 import { until, wait, world } from '../../test/plugkit.mjs'
 
+/** A rule as `GET /world/rules` tells it. */
+type How = Required<RuleState>
+/** `GET /world/around`, as far as it is read here. */
+interface Around { people: { name: string; at: number[] }[]; heard: { text: string }[] }
 const w = await world(), { check } = w
 try {
   const guide = guideFor(await (await fetch(`${w.url}/world/`)).text())
@@ -69,7 +72,7 @@ on('said', (world, e) => {
 })
 on('answered', (world, e) => { if (e.ask === 'o6') world.keep.freed = e.total })`)
   await until('both run', async () => (await w.how('game'))?.actors === 1 && (await w.how('clerk'))?.actors === 1 && (await w.how('broker'))?.running && (await w.how('loop1'))?.running && (await w.how('loop2'))?.running && (await w.how('mute'))?.running && (await w.how('noisy'))?.running)
-  const heard = (re: RegExp) => until(`heard ${re}`, async () => (await w.get('around?by=wren')).heard.find((h: { text: string }) => re.test(h.text)))
+  const heard = (re: RegExp) => until(`heard ${re}`, async () => ((await w.get('around?by=wren')) as Around).heard.find((h: { text: string }) => re.test(h.text)))
   await w.post('say', { by: 'wren', text: 'a point for me' })
   await heard(/wren has 1 /)
   await w.post('say', { by: 'wren', text: 'another point' })
@@ -88,13 +91,13 @@ on('answered', (world, e) => { if (e.ask === 'o6') world.keep.freed = e.total })
   // Nested ask-to-ask recursion stops at depth 4.
   await w.post('say', { by: 'wren', text: 'deep' })
   const deepErr = await until('depth refused', async () => {
-    const r1 = await w.how('loop1'), r2 = await w.how('loop2')
+    const r1: How = await w.how('loop1'), r2: How = await w.how('loop2')
     return /ask chain is deeper than 4/.test(r1.error) ? r1 : /ask chain is deeper than 4/.test(r2.error) ? r2 : null
   })
   check(!!deepErr && deepErr.running, `recursive ask-to-ask chain stops at depth 4 (${deepErr?.error})`)
   // Per-asker open-ask cap (4): 5th open ask from noisy is refused, game still gets answered, and answering frees a slot.
   await w.post('say', { by: 'wren', text: 'open-cap' })
-  const capErr = await until('open-ask cap refused', async () => { const r = await w.how('noisy'); return /at most 4 open asks/.test(r.error) && r })
+  const capErr: How = await until('open-ask cap refused', async () => { const r: How = await w.how('noisy'); return /at most 4 open asks/.test(r.error) && r })
   check(capErr.running, `a rule is capped at 4 open asks at once (${capErr.error})`)
   await w.post('say', { by: 'wren', text: 'point while noisy is capped' })
   check(!!(await heard(/wren has 6 /)), 'another rule still gets answered while noisy is at its open-ask cap')
@@ -103,15 +106,15 @@ on('answered', (world, e) => { if (e.ask === 'o6') world.keep.freed = e.total })
   await wait(250)
   await w.post('say', { by: 'wren', text: 'after-release' })
   await until('freed slot answered', async () => (await w.how('clerk'))?.calls > clerkBefore)
-  const noisyAfter = await w.how('noisy')
+  const noisyAfter: How = await w.how('noisy')
   check(noisyAfter.running, `answering an open ask frees a slot for the asker (clerk calls ${clerkBefore} -> ${(await w.how('clerk')).calls})`)
-  for (const [say, why] of [['myself', /another rule of this world/], ['ghost', /no rule called "no-such-rule"/], ['pong', /no open ask "pong" from "clerk"/], ['flood', /at most 32 times a second/]]) {
+  for (const [say, why] of [['myself', /another rule of this world/], ['ghost', /no rule called "no-such-rule"/], ['pong', /no open ask "pong" from "clerk"/], ['flood', /at most 32 times a second/]] satisfies [string, RegExp][]) {
     if (say === 'flood') await wait(1100)
     await w.post('say', { by: 'wren', text: say })
-    const how = await until(`refused: ${say}`, async () => { const r = await w.how('game'); return why.test(r.error) && r })
+    const how: How = await until(`refused: ${say}`, async () => { const r: How = await w.how('game'); return why.test(r.error) && r })
     check(how.running, `"${say}" is refused in words and the rule goes on: ${how.error.slice(0, 60)}`)
   }
-  const clerk = await w.how('clerk')
+  const clerk: How = await w.how('clerk')
   check(clerk.running && clerk.ms < 5, `the library ran ${clerk.calls} calls at ${clerk.ms} ms each, inside a rule's budget`)
-} catch (e) { w.failures.push(String(e?.stack ?? e)) }
+} catch (e) { w.failures.push(String((e as Error | undefined)?.stack ?? e)) }
 w.finish('plugin ask')

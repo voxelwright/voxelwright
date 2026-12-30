@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The build plugin's check: two rules that are not alike and neither a game. A road mender lays a path over open
 // country, fences it, and takes it up again; a carpenter puts up a platform in the street with rails and a gate.
 // What they build is in the world's cells for everyone (someone who joins later reads it from the world's stream),
@@ -7,14 +6,22 @@
 //
 //   node plugins/build/check.ts
 import { existsSync, readFileSync } from 'node:fs'
-import { guideFor } from '../../make/rules.ts'
+import { guideFor, type RuleState } from '../../make/rules.ts'
+import type { BuiltEcho } from '../../rules/built.ts'
 import { until, wait, world } from '../../test/plugkit.mjs'
+import type { World } from '../doors.ts'
 import buildPlugin, { BUILDS_A_RULE } from './world.ts'
 
+/** A rule as `GET /world/rules` tells it. */
+type How = Required<RuleState>
+/** What a rule heard of one of its builds (`built`). */
+interface Heard { build: string; cells: number; at: number[]; low: number[]; high: number[]; failed?: string; waits?: string; cleared?: boolean; back: number; left: number }
+/** `GET /world/around`, as far as it is read here. */
+interface Around { people: { name: string; at: number[] }[]; heard: { text: string }[] }
 const w = await world(), { check } = w
 // Unit checks (#410 item 19): waiting builds count against BUILDS_A_RULE cap; clear during core swap reports failure.
 {
-  const events = [], wrongs: string[] = []
+  const events: object[] = [], wrongs: string[] = []
   let isBusy = false
   const owned = new Map()
   const fakeBuilds = {
@@ -28,19 +35,20 @@ const w = await world(), { check } = w
     clear: (ruleId, id) => (isBusy ? null : owned.delete(`${ruleId}/${id}`) ? { put: 8, left: 0 } : null),
   }
   const fakeCore = { feet_at: () => 10 }
-  const bp = buildPlugin({ builds: fakeBuilds, core: () => fakeCore, hear: (_r, _ev, e) => events.push(e) })
+  // `as unknown as`: stand-ins with only the doors, and the parts of them, that this unit check reaches.
+  const bp = buildPlugin({ builds: fakeBuilds, core: () => fakeCore, hear: (_r, _ev, e) => events.push(e) } as unknown as World)
   const rule = { id: 'capr', error: '' }
   const parts = [['box', 'wood', 'own', 0, 0, 0, 2, 2, 2]]
   for (let i = 0; i < BUILDS_A_RULE; i++) bp.does.build(rule, { id: `wait-${i}`, at: [i * 10, 0], parts }, 1000, (m: string) => wrongs.push(m))
   const beforeCap = wrongs.length
   bp.does.build(rule, { id: 'over-cap', at: [500, 0], parts }, 1000, (m: string) => wrongs.push(m))
-  check(wrongs.length === beforeCap + 1 && /at most/.test(wrongs.at(-1)), `waiting builds count toward BUILDS_A_RULE cap (${wrongs.at(-1)})`)
+  check(wrongs.length === beforeCap + 1 && /at most/.test(wrongs.at(-1)!), `waiting builds count toward BUILDS_A_RULE cap (${wrongs.at(-1)})`)
   bp.does.build(rule, { id: 'wait-0', clear: true }, 1000, (m: string) => wrongs.push(m))
   bp.does.build(rule, { id: 'live-1', at: [600, 0], parts }, 1000, (m: string) => wrongs.push(m))
   isBusy = true
   const beforeClear = wrongs.length
   bp.does.build(rule, { id: 'live-1', clear: true }, 1000, (m: string) => wrongs.push(m))
-  check(wrongs.length === beforeClear + 1 && /rebuilt/.test(wrongs.at(-1)), `clear during core swap calls fail instead of silent no-op (${wrongs.at(-1)})`)
+  check(wrongs.length === beforeClear + 1 && /rebuilt/.test(wrongs.at(-1)!), `clear during core swap calls fail instead of silent no-op (${wrongs.at(-1)})`)
   bp.close()
 }
 /** The plain east of the town (rolling ground), and the street by the yard. */
@@ -84,14 +92,14 @@ on('built', (world, e) => { say(world, e); if (!e.failed && !e.cleared) world.ac
 on('said', (world, e) => { if (/strike the stage/.test(e.text)) world.build('stage', { clear: true }) })`
 
 /** What a rule heard of its builds, as it keeps it (the server writes what rules keep beside the world's file within two seconds). */
-const heard = (rule: string) => { try { return JSON.parse(readFileSync(`${w.file}.people.json`, 'utf8'))[rule]?.keep?.heard ?? [] } catch { return [] } }
-const told = (rule: string, what: string, ok) => until(`${rule} hears ${what}`, async () => heard(rule).find(ok), 12_000)
+const heard = (rule: string): Heard[] => { try { return JSON.parse(readFileSync(`${w.file}.people.json`, 'utf8'))[rule]?.keep?.heard ?? [] } catch { return [] } }
+const told = (rule: string, what: string, ok: (e: Heard) => unknown): Promise<Heard> => until(`${rule} hears ${what}`, async () => heard(rule).find(ok), 12_000)
 /** The first thing down every column of a rectangle: what the world looks like there, to compare. */
-const tops = async ([x0, z0, x1, z1]) => JSON.stringify(await w.get(`tops?x0=${x0}&z0=${z0}&x1=${x1}&z1=${z1}&y=420`))
-const at = (x: number, y: number, z: number) => w.get(`at?x=${x}&y=${y}&z=${z}`)
+const tops = async ([x0, z0, x1, z1]: number[]) => JSON.stringify(await w.get(`tops?x0=${x0}&z0=${z0}&x1=${x1}&z1=${z1}&y=420`))
+const at = (x: number, y: number, z: number): Promise<{ ground: number; material: number }> => w.get(`at?x=${x}&y=${y}&z=${z}`)
 /** The world's kept history as someone who joins now is sent it: every echo that is an edit. */
 async function edits() {
-  const reader = (await fetch(`${w.url}/world/stream?from=0`)).body.getReader(), out = []
+  const reader = (await fetch(`${w.url}/world/stream?from=0`)).body!.getReader(), out: BuiltEcho[] = []
   let held = Buffer.alloc(0), quiet = false
   while (!quiet) {
     const got = await Promise.race([reader.read(), wait(400).then(() => null)])
@@ -99,7 +107,7 @@ async function edits() {
     held = Buffer.concat([held, got.value])
     while (held.length >= 12 && held.length >= 12 + held.readUInt32LE(8)) {
       const size = held.readUInt32LE(8)
-      if (held.readUInt32LE(0) === 3) { const echo = JSON.parse(held.subarray(12, 12 + size).toString('utf8')); if (echo.edit) out.push(echo) }
+      if (held.readUInt32LE(0) === 3) { const echo: BuiltEcho = JSON.parse(held.subarray(12, 12 + size).toString('utf8')); if (echo.edit) out.push(echo) }
       held = held.subarray(12 + size)
     }
   }
@@ -143,9 +151,9 @@ try {
   const rival = await told('rival', 'of its build', (e: { build: string }) => e.build === 'mine')
   check(/another rule's/.test(rival.failed ?? ''), `another rule may not: "${(rival.failed ?? '').slice(0, 70)}"`)
   await w.post('ask', { by: 'wren', unrule: 'rival' })
-  for (const [word, why] of [['wrong material', /"cheese" is not a material/], ['wrong colour', /"puce" is not a colour/], ['wrong shape', /"dome" is not a shape/], ['wrong far', /within 3000 of at/], ['wrong cells', /cells and may be|too much to lay at once/], ['wrong rows', /rows of cells and may be/], ['wrong kind', /is not a material/], ['wrong door', /a room ends with the side its doorway is in/], ['wrong small', /a room is at least/], ['wrong points', /two points or more/], ['no parts', /parts is a list/], ['nowhere', /needs at/]]) {
+  for (const [word, why] of [['wrong material', /"cheese" is not a material/], ['wrong colour', /"puce" is not a colour/], ['wrong shape', /"dome" is not a shape/], ['wrong far', /within 3000 of at/], ['wrong cells', /cells and may be|too much to lay at once/], ['wrong rows', /rows of cells and may be/], ['wrong kind', /is not a material/], ['wrong door', /a room ends with the side its doorway is in/], ['wrong small', /a room is at least/], ['wrong points', /two points or more/], ['no parts', /parts is a list/], ['nowhere', /needs at/]] satisfies [string, RegExp][]) {
     await say(word)
-    const how = await until(`refused: ${word}`, async () => { const r = await w.how('mender'); return why.test(r.error) && r })
+    const how: How = await until(`refused: ${word}`, async () => { const r: How = await w.how('mender'); return why.test(r.error) && r })
     check(how.running, `"${word}" is refused in words and the rule goes on: ${how.error.slice(0, 80)}`)
   }
   const slabbed = (await edits()).filter((e) => e.built.id !== 'slab' && e.built.id !== 'hut').length
@@ -166,7 +174,7 @@ try {
   check(lodge.cells > 5000 && await cell(0, 26, 0) === 10 && await cell(12, 26, -10) === 10 && await cell(0, 8, 0) === 0 && await cell(10, 20, 8) === 0 && await cell(0, -1, 0) === 10 && await cell(-24, 5, 0) === 10, `a room is hollow: a roof that has not fallen, air inside, a floor under it, walls round it (${lodge.cells} cells)`)
   check(await cell(0, 5, 19) === 0 && await cell(0, 20, 19) === 0 && await cell(0, 22, 19) === 10 && await cell(9, 5, 19) === 10 && await cell(-24, 14, 0) === 0, 'its doorway is open in the side asked for, 21 cells high, with the wall over and beside it; a window cut after it is open')
   await say('go in')
-  const inside = await until('the lodger walks in', async () => { const p = (await w.get('around?by=wren&within=400')).people.find((x: { name: string }) => x.name === 'Lodger'); return p && Math.hypot(p.at[0] - lx, p.at[2] - lz) < 8 && p }, 20_000)
+  const inside = await until('the lodger walks in', async () => { const p = ((await w.get('around?by=wren&within=400')) as Around).people.find((x: { name: string }) => x.name === 'Lodger'); return p && Math.hypot(p.at[0] - lx, p.at[2] - lz) < 8 && p }, 20_000)
   check(inside.at[1] === lb, `someone walks in through the doorway and stands on its floor (feet at ${inside.at[1]}, the floor's top at ${lb})`)
   await w.post('join', { by: 'wren', at: [P[0], P[1] - 60] })
 
@@ -174,7 +182,7 @@ try {
   await w.post('join', { by: 'ada', at: [S[0] - 60, S[1]] })
   await w.rule('carpenter', stage(false))
   const up = await told('carpenter', 'of its stage', (e: { build: string }) => e.build === 'stage')
-  const base = up.at[1], odo = await until('the carpenter stands', async () => (await w.get('around?by=ada&within=400')).people.find((p: { name: string }) => p.name === 'Odo'), 12_000)
+  const base = up.at[1], odo = await until('the carpenter stands', async () => ((await w.get('around?by=ada&within=400')) as Around).people.find((p: { name: string }) => p.name === 'Odo'), 12_000)
   check(odo.at[1] === base + 6, `an actor placed after the build stands on top of it: feet at ${odo.at[1]}, the floor's top at ${base + 6}`)
   check((await at(S[0], base + 16, S[1] - 19)).material === 12 && (await at(S[0], base + 16, S[1] + 18)).material === 12, 'its rails hang between their posts')
   const n = (await edits()).length
@@ -208,8 +216,8 @@ try {
   check(plain === before.plain, 'with the path taken up and the rule taken out, the plain is cell for cell what it was before anything was built')
   const street = await tops(STREET)
   check(street !== before.street, 'the street is not: a corner of it was blasted, and that is nobody\'s to undo')
-  const odoNow = (await w.get('around?by=ada&within=400')).people.find((p: { name: string }) => p.name === 'Odo')
+  const odoNow = ((await w.get('around?by=ada&within=400')) as Around).people.find((p: { name: string }) => p.name === 'Odo')
   check(odoNow && odoNow.at[1] < base + 3, `the carpenter was stood again on the ground when the floor went from under him (feet at ${odoNow?.at[1]}, the ground at ${base})`)
   check(existsSync(w.file), 'the world kept all of it in its one file')
-} catch (e) { w.failures.push(String(e?.stack ?? e)) }
+} catch (e) { w.failures.push(String((e as Error | undefined)?.stack ?? e)) }
 w.finish('plugin build')

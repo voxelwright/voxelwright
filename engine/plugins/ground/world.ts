@@ -1,4 +1,3 @@
-// @ts-nocheck
 // A rule knows the ground (#264, the BUILD lane; asked for by a model that surveyed a slope with 325 looks before it
 // could build on it: "a rule cannot ask how high the ground is", and by two that built a ring round a chimney they
 // could not know was there). `world.ground(id, {at, within})` asks for the lie of the land over an area: how high
@@ -12,14 +11,15 @@
 // shows). The sea is not cells: it lies wherever the ground is under the sea's level.
 //
 // `survey` and `find` are plain functions of a core's exports: whoever has a core may use them (the maker, to say
-
-import type { CoreExports } from '../../page/core-abi'
-
 // where a realm should be before any rule runs).
+import type { CoreExports } from '../../page/core-abi.d.ts'
+import type { CoreNow, RuleRef, Vec3, Wrong } from '../../rules/records.ts'
+import type { World, WorldPlugin } from '../doors.ts'
+
 const ID = /^[a-z0-9][a-z0-9-]{0,23}$/
 const MATERIALS = ['air', 'earth', 'rock', 'grass', 'sand', 'water', 'asphalt', 'concrete', 'brick', 'plaster', 'wood', 'glass', 'steel', 'leaves', 'roofing', 'lamp']
 /** One letter a column in a survey's grid: what the ground's top is made of; w is water, x anything else (something built). */
-const LETTER = { earth: 'e', rock: 'r', grass: 'g', sand: 's', asphalt: 'a', concrete: 'c', water: 'w' }
+const LETTER: Record<string, string> = { earth: 'e', rock: 'r', grass: 'g', sand: 's', asphalt: 'a', concrete: 'c', water: 'w' }
 const TOWN = [null, 'shore', 'park', 'homes', 'towers', 'yard']
 const COMPASS = ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west']
 /** The sea's top cell (core/src/city.rs `SEA`): ground under it is under water. */
@@ -34,8 +34,8 @@ export const WITHIN_MOST = 4000, GRID = [3, 17], ROOM = [20, 3000], FAR_MOST = 4
 const SURVEYS_A_SECOND = 4, FINDS_A_SECOND = 1
 /** How long the world's process works on these before it does its other work again (ms), and how many answers a rule may have waiting. */
 const SLICE = 4, WAITING = 8
-const num = (v, lo: number, hi: number) => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi
-const spot = (p) => Array.isArray(p) && (p.length === 2 || p.length === 3) && p.every((v) => num(v, -(2 ** 28), 2 ** 28))
+const num = (v: unknown, lo: number, hi: number): v is number => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi
+const spot = (p: unknown): p is number[] => Array.isArray(p) && (p.length === 2 || p.length === 3) && p.every((v) => num(v, -(2 ** 28), 2 ** 28))
 
 /** One column of the ground: how high someone stands there (h; under the sea, the bed), what its top is made of, and how high what stands on it reaches over that (up: 0 is clear, 40 is that or more). */
 export function column(c: CoreExports, x: number, z: number) {
@@ -53,17 +53,26 @@ export function column(c: CoreExports, x: number, z: number) {
   return { h: feet, of: MATERIALS[c.world_kind(x, feet - 1, z) & 15], up }
 }
 /** What the ground's top is made of at a column by the land's own rule (quick: no sector is made); with a core that cannot say, by its cells. */
-const topOf = (c: { ground_at: (arg0: number, arg1: number) => number; paving_at: (arg0: number, arg1: number) => number }, x: number, z: number) => MATERIALS[(c.top_at ? c.top_at(x, z) : c.world_kind(x, c.feet_at(x, z) - 1, z)) & 15]
+const topOf = (c: CoreExports, x: number, z: number) => MATERIALS[(c.top_at ? c.top_at(x, z) : c.world_kind(x, c.feet_at(x, z) - 1, z)) & 15]
+
+/** The lie of the land over a square, as it was found. `h`, `of` and `up` go row by row. */
+export interface Survey { at: Vec3; within: number; step: number; low: number; high: number; water: number; clear: number; town: string | null; most: string; h: number[][]; of: string[]; up: number[][] }
+/** Which way the sea lies from a shore, and how far. */
+export interface Shore { to: string; far: number }
+/** A place that was found. */
+export interface Found { at: Vec3; far: number; room: number; rise: number; of: string; town: string | null; water?: Shore }
+/** What is looked for: a kind of `LANDS`, from where, and how much room. */
+export interface Wanted { land: string; near: number[]; room?: number; of?: string; flat?: number; within?: number }
 
 /** The lie of the land over a square round a place: a grid of `n` by `n` columns (north row first, each row west to east), and what it comes to. */
-export function survey(c, at, within: number, n = 9) {
+export function survey(c: CoreExports, at: readonly number[], within: number, n = 9) {
   const work = surveying(c, at, within, n)
   for (;;) { const step = work.next(); if (step.done) return step.value }
 }
 /** `survey`, a row at a time (a column costs up to a millisecond: what stands on it is read from the world's cells, a sector each). */
-export function* surveying(coreOrGetter, [x, z], within: number, n = 9) {
+export function* surveying(coreOrGetter: CoreExports | CoreNow, [x, z]: readonly number[], within: number, n = 9): Generator<undefined, Survey, unknown> {
   const getCore = typeof coreOrGetter === 'function' ? coreOrGetter : () => coreOrGetter
-  const h: number[][] = [], of: string[] = [], up: number[][] = [], made = {}, step = (within * 2) / (n - 1)
+  const h: number[][] = [], of: string[] = [], up: number[][] = [], made: Record<string, number> = {}, step = (within * 2) / (n - 1)
   let low = Infinity, high = -Infinity, water = 0, clear = 0
   for (let j = 0; j < n; j++) {
     const c = getCore()
@@ -86,7 +95,7 @@ export function* surveying(coreOrGetter, [x, z], within: number, n = 9) {
 }
 
 /** Whether a place is the kind of ground asked for, by its own column alone (quick: asked of tens of thousands). For a shore, which way the water lies. */
-function is(c: { ground_at: (arg0: number, arg1: number) => number; paving_at: (arg0: number, arg1: number) => number }, land: string, x: number, z: number, of: string) {
+function is(c: CoreExports, land: string, x: number, z: number, of: string | undefined): boolean | Shore {
   const g = c.ground_at(x, z), wet = g < SEA
   if (land === 'water') return wet
   if (wet) return false
@@ -96,7 +105,7 @@ function is(c: { ground_at: (arg0: number, arg1: number) => number; paving_at: (
     if (g > 80 || c.paving_at(x, z) % 8 !== 0 || (of && topOf(c, x, z) !== of)) return false
     // Open water, not a river: under the sea's level all the way out for 300 m one way, with land behind.
     const wet = (k: number, far: number) => { const a = k * Math.PI / 4; return c.ground_at(Math.round(x + Math.sin(a) * far), Math.round(z - Math.cos(a) * far)) < SEA - 10 }
-    let best = false, most = 0
+    let best: false | Shore = false, most = 0
     for (let k = 0; k < 8; k++) for (const far of [200, 400, 600]) {
       if (!(wet(k, far) && wet(k, far + 800) && wet(k, far + 1800) && wet(k, far + 3000)) || wet(k + 4, 400)) continue
       // Of the ways the water lies, the one that looks most squarely out to sea: wet to both sides of it too.
@@ -118,16 +127,16 @@ function is(c: { ground_at: (arg0: number, arg1: number) => number; paving_at: (
  * cells of it (a shore has water on one side), and the ground rising no more than `flat` cells across it.
  * Looked for ring by ring outwards. `of` asks for a shore whose ground is of one material ("sand": a beach). Answers {at: [x, y, z], far, room, rise, of, town, water: {to, far}} or null.
  */
-export function find(c: import('../../page/core-abi').CoreExports, want: { land: string; near: number[]; room: number; of?: string; flat?: number }) {
+export function find(c: CoreExports, want: Wanted) {
   const search = finding(c, want)
   for (;;) { const step = search.next(); if (step.done) return step.value }
 }
 /** `find`, a little at a time: it yields between places looked at closely, so whoever runs it may do other work between (the world's process does). */
-export function* finding(coreOrGetter: CoreExports, { land, near, room = 300, flat, within = 200_000, of }) {
+export function* finding(coreOrGetter: CoreExports | CoreNow, { land, near, room = 300, flat, within = 200_000, of }: Wanted): Generator<undefined, Found | null, unknown> {
   const getCore = typeof coreOrGetter === 'function' ? coreOrGetter : () => coreOrGetter
   const base = Math.max(300, Math.min(1500, room)), most = flat ?? Math.max(10, Math.round(room / (land === 'high' || land === 'rock' ? 1 : land === 'shore' ? 3 : 6)))
   let tries = 0, looks = 0
-  const close = function* (x: number, z: number, shore) {
+  const close = function* (x: number, z: number, shore: Shore | null): Generator<undefined, Found | null, unknown> {
     let low = Infinity, high = -Infinity
     const round = [[x, z]]
     for (const [r, n] of [[room / 2, 8], [room, 12]]) for (let k = 0; k < n; k++) { const a = (k / n) * Math.PI * 2; round.push([Math.round(x + Math.sin(a) * r), Math.round(z - Math.cos(a) * r)]) }
@@ -167,51 +176,61 @@ export function* finding(coreOrGetter: CoreExports, { land, near, room = 300, fl
   return null
 }
 
-export default ({ core, hear }) => {
+/** A question that is being worked out, and what its rule is told when it is. */
+interface Question {
+  work: Generator<undefined, Survey | Found | null, unknown>
+  // A method, so that one list holds both kinds of question: each `told` is given what its own `work` returns.
+  told(value: Survey | Found | null | undefined, failed?: string): object
+}
+interface Job extends Question { rule: string }
+
+export default ({ core, hear }: World): WorldPlugin => {
   /** By rule: when its second began and how many surveys and finds it has had in it. */
-  const asked = new Map()
+  const asked = new Map<string, { since: number; surveys: number; finds: number }>()
   /** What is being worked out, first asked first: each a little at a time between the world's other work, so a far search holds nobody up. */
-  const jobs = []
+  const jobs: Job[] = []
   let clock: NodeJS.Timeout | null = null
   const work = () => {
     clock = null
     const until = performance.now() + SLICE
     while (jobs.length && performance.now() < until) {
       const job = jobs[0]
-      let step
-      try { step = job.work.next() } catch (e) { step = { done: true, value: undefined, failed: String(e?.message ?? e).slice(0, 120) } }
+      let step: { done?: boolean; value: Survey | Found | null | undefined; failed?: string }
+      try { step = job.work.next() } catch (e) { step = { done: true, value: undefined, failed: String((e as { message?: unknown } | null | undefined)?.message ?? e).slice(0, 120) } }
       if (!step.done) continue
       jobs.shift()
       hear(job.rule, 'ground', job.told(step.value, step.failed))
     }
     if (jobs.length) clock = setTimeout(work, 1)
   }
-  const queue = (rule, wrong, job) => {
+  const queue = (rule: RuleRef, wrong: Wrong, job: Question) => {
     if (jobs.filter((j) => j.rule === rule.id).length >= WAITING) return wrong(`a rule has at most ${WAITING} questions about the ground waiting for their answers`)
     jobs.push({ rule: rule.id, ...job })
     if (!clock) clock = setTimeout(work, 0)
   }
   return {
     does: {
-      ground(rule, w, now: number, wrong) {
+      ground(rule, w, now, wrong) {
         if (typeof w.id !== 'string' || !ID.test(w.id)) return wrong('a question about the ground has an id of the rule\'s own, to know its answer by: lower-case letters, digits and dashes, up to 24')
         let count = asked.get(rule.id)
         if (!count || now - count.since > 1000) asked.set(rule.id, count = { since: now, surveys: 0, finds: 0 })
         if (w.find !== undefined) {
-          if (!LANDS.includes(w.find)) return wrong(`ground "${w.id}": find is one of ${LANDS.join(', ')}`)
+          // What is not a kind of ground is in no list of them.
+          if (!LANDS.includes(w.find as string)) return wrong(`ground "${w.id}": find is one of ${LANDS.join(', ')}`)
           if (!spot(w.near)) return wrong(`ground "${w.id}": near is [x, z], where to look from`)
           if (w.room !== undefined && !num(w.room, ROOM[0], ROOM[1])) return wrong(`room is how far the ground must be clear round the place: ${ROOM[0]} to ${ROOM[1]} cells`)
           if (w.flat !== undefined && !num(w.flat, 0, 2000)) return wrong('flat is the most the ground may rise across the room, in cells: 0 to 2000')
           if (w.within !== undefined && !num(w.within, 100, FAR_MOST)) return wrong(`within is how far to look: 100 to ${FAR_MOST} cells`)
           if (++count.finds > FINDS_A_SECOND) return wrong(`a rule looks for ground at most ${FINDS_A_SECOND === 1 ? 'once' : `${FINDS_A_SECOND} times`} a second: ask once and keep the answer in world.keep`)
           const near = [Math.round(w.near[0]), Math.round(w.near[w.near.length - 1])], room = Math.round(w.room ?? 300)
-          return queue(rule, wrong, { work: finding(core, { land: w.find, near, room, flat: w.flat, within: w.within }), told: (found) => found ? { ground: w.id, find: w.find, found: true, ...found } : { ground: w.id, find: w.find, found: false, why: `no ${w.find} with ${room} cells of clear ground${w.flat !== undefined ? ` rising ${w.flat} or less` : ''} was found within ${Math.round(w.within ?? 200_000)} cells of ${near}: ask for less room, more rise (flat), or another kind of ground` } })
+          return queue(rule, wrong, { work: finding(core, { land: w.find as string, near, room, flat: w.flat, within: w.within }), told: (found: Found | null | undefined) => found ? { ground: w.id, find: w.find, found: true, ...found } : { ground: w.id, find: w.find, found: false, why: `no ${w.find} with ${room} cells of clear ground${w.flat !== undefined ? ` rising ${w.flat} or less` : ''} was found within ${Math.round((w.within as number | undefined) ?? 200_000)} cells of ${near}: ask for less room, more rise (flat), or another kind of ground` } })
         }
         if (!spot(w.at)) return wrong(`ground "${w.id}": at is [x, z], the middle of the area to be told of (or find: a kind of ground, with near: [x, z])`)
         if (w.within !== undefined && !num(w.within, 10, WITHIN_MOST)) return wrong(`within is how far from at the area reaches: 10 to ${WITHIN_MOST} cells`)
-        if (w.grid !== undefined && !(Number.isInteger(w.grid) && w.grid >= GRID[0] && w.grid <= GRID[1])) return wrong(`grid is how many columns a side are told: ${GRID[0]} to ${GRID[1]} (9 unless said)`)
+        // A whole number once `isInteger` has passed it, and only then compared.
+        if (w.grid !== undefined && !(Number.isInteger(w.grid) && (w.grid as number) >= GRID[0] && (w.grid as number) <= GRID[1])) return wrong(`grid is how many columns a side are told: ${GRID[0]} to ${GRID[1]} (9 unless said)`)
         if (++count.surveys > SURVEYS_A_SECOND) return wrong(`a rule asks about the ground at most ${SURVEYS_A_SECOND} times a second: the land does not change, keep the answer`)
-        queue(rule, wrong, { work: surveying(core, [w.at[0], w.at[w.at.length - 1]], Math.round(w.within ?? 300), w.grid ?? 9), told: (land, failed) => land ? { ground: w.id, ...land } : { ground: w.id, failed: failed ?? 'the ground could not be read' } })
+        queue(rule, wrong, { work: surveying(core, [w.at[0], w.at[w.at.length - 1]], Math.round(w.within ?? 300), (w.grid as number | undefined) ?? 9), told: (land: Survey | null | undefined, failed?: string) => land ? { ground: w.id, ...land } : { ground: w.id, failed: failed ?? 'the ground could not be read' } })
       },
     },
     dropped: (ruleId) => { asked.delete(ruleId); for (let i = jobs.length - 1; i >= 0; i--) if (jobs[i].rule === ruleId) jobs.splice(i, 1) },

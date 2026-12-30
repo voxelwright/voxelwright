@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Marks on the ground (#264; asked for by a game of tag: "a rule can neither place cones or chalk nor paint lines on
 // cells, so the area is told in words on screen"). `world.paint(id, {...})`: a rule draws a ring or a line on the
 // ground, in a colour, as chalk is drawn: everyone there sees it, lying on the road and the pavement, hidden by
@@ -8,6 +7,8 @@
 //
 // Every field is a stranger's: what is wrong is said to the rule and left. The marks of every rule of the world are
 // told to pages whenever one changes (`pages.state`): a page that joins later is given them.
+import type { World, WorldPlugin } from '../doors.ts'
+
 const ID = /^[a-z0-9][a-z0-9-]{0,23}$/
 const COLOUR = /^#[0-9a-fA-F]{6}$/
 /** The most marks a rule may have, and a world; the most points in a line; how far a mark may reach (cells, from its middle); the most changes a rule may make a second. */
@@ -15,29 +16,33 @@ export const MARKS_A_RULE = 16, MARKS_A_WORLD = 64, POINTS_MOST = 32, REACH_MOST
 /** How wide a line is (cells), and how much of the inside is tinted, unless the rule says. */
 const WIDE = [1, 40], FILL_MOST = 0.8, CHALK = '#f4f1e8'
 const FIELDS = ['do', 'id', 'at', 'within', 'line', 'closed', 'colour', 'wide', 'fill', 'hide']
-const num = (v, lo: number, hi: number) => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi
-const spot = (p) => Array.isArray(p) && p.length === 2 && p.every((v) => num(v, -(2 ** 30), 2 ** 30))
+const num = (v: unknown, lo: number, hi: number): v is number => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi
+const spot = (p: unknown): p is [number, number] => Array.isArray(p) && p.length === 2 && p.every((v) => num(v, -(2 ** 30), 2 ** 30))
+
+/** A mark as it is told to pages: a ring (`at`, `within`) or a line. */
+export interface Mark { rule: string; id: string; colour: string; wide: number; fill: number; at?: [number, number]; within?: number; line?: [number, number][]; closed?: boolean }
 
 /** A mark as it is told to pages, read again as a stranger's (a version before this one hands them on): or null. */
-export function markOf(m) {
-  if (!m || typeof m !== 'object' || typeof m.rule !== 'string' || !ID.test(m.id ?? '') || !COLOUR.test(m.colour ?? '') || !num(m.wide, WIDE[0], WIDE[1]) || !num(m.fill, 0, FILL_MOST)) return null
-  const base = { rule: m.rule.slice(0, 64), id: m.id, colour: m.colour.toLowerCase(), wide: m.wide, fill: m.fill }
+export function markOf(m: Partial<Record<keyof Mark, unknown>> | null | undefined): Mark | null {
+  if (!m || typeof m !== 'object' || typeof m.rule !== 'string' || !ID.test((m.id ?? '') as string) || !COLOUR.test((m.colour ?? '') as string) || !num(m.wide, WIDE[0], WIDE[1]) || !num(m.fill, 0, FILL_MOST)) return null
+  // The two patterns above read what they are given as words.
+  const base = { rule: m.rule.slice(0, 64), id: m.id as string, colour: (m.colour as string).toLowerCase(), wide: m.wide, fill: m.fill }
   if (spot(m.at) && num(m.within, 1, REACH_MOST)) return { ...base, at: m.at, within: m.within }
   if (Array.isArray(m.line) && m.line.length >= 2 && m.line.length <= POINTS_MOST && m.line.every(spot)) return { ...base, line: m.line, closed: m.closed === true }
   return null
 }
 
-export default ({ pages, was }) => {
+export default ({ pages, was }: World): WorldPlugin => {
   /** Every rule's marks, by `rule/id`, in the order they were first drawn. */
-  const marks = new Map()
+  const marks = new Map<string, Mark>()
   for (const m of Array.isArray(was) ? was : []) { const ok = markOf(m); if (ok && marks.size < MARKS_A_WORLD) marks.set(`${ok.rule}/${ok.id}`, ok) }
   const tell = () => pages.state([...marks.values()])
   if (marks.size) tell()
   /** By rule: when its second began and how many changes it has made in it. */
-  const changed = new Map()
+  const changed = new Map<string, { since: number; n: number }>()
   return {
     does: {
-      paint(rule, w, now: number, wrong: (arg0: string) => void) {
+      paint(rule, w, now, wrong) {
         const odd = Object.keys(w).find((k) => !FIELDS.includes(k))
         if (odd) return wrong(`paint has no "${String(odd).slice(0, 24)}": ${FIELDS.slice(2).join(', ')}`)
         if (typeof w.id !== 'string' || !ID.test(w.id)) return wrong('a mark has an id of the rule\'s own: lower-case letters, digits and dashes, up to 24')
@@ -47,14 +52,14 @@ export default ({ pages, was }) => {
         const count = changed.get(rule.id)
         if (!count || now - count.since > 1000) changed.set(rule.id, { since: now, n: 1 })
         else if (++count.n > CHANGES_A_SECOND) return wrong(`a rule changes its marks at most ${CHANGES_A_SECOND} times a second`)
-        const next = old ? { ...old } : { rule: rule.id, id: w.id, colour: CHALK, wide: 3, fill: 0 }
+        const next: Mark = old ? { ...old } : { rule: rule.id, id: w.id, colour: CHALK, wide: 3, fill: 0 }
         // The shape: a ring round a place, or a line through points. Given, it takes the place of the other.
         if (w.line !== undefined) {
           if (w.at !== undefined || w.within !== undefined) return wrong(`mark "${w.id}" is a ring (at and within) or a line: one of the two`)
           if (!Array.isArray(w.line) || w.line.length < 2 || w.line.length > POINTS_MOST || !w.line.every(spot)) return wrong(`a line is 2 to ${POINTS_MOST} points, each [x, z]`)
           const xs = w.line.map((p) => p[0]), zs = w.line.map((p) => p[1])
           if (Math.max(...xs) - Math.min(...xs) > REACH_MOST * 2 || Math.max(...zs) - Math.min(...zs) > REACH_MOST * 2) return wrong(`a line reaches at most ${REACH_MOST * 2} cells from end to end, each way`)
-          next.line = w.line.map((p: number[]) => [Math.round(p[0] * 10) / 10, Math.round(p[1] * 10) / 10]); delete next.at; delete next.within
+          next.line = w.line.map((p) => [Math.round(p[0] * 10) / 10, Math.round(p[1] * 10) / 10]); delete next.at; delete next.within
           if (next.closed === undefined) next.closed = false
         } else if (w.at !== undefined || w.within !== undefined) {
           const at = w.at ?? next.at, within = w.within ?? next.within

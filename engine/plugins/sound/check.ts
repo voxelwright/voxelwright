@@ -1,20 +1,21 @@
-// @ts-nocheck
 // The sound plugin's check: what rules sound reaches pages as it should, and what no rule should send is left.
 // The real server; no page (test/sounded.mjs plays it in one and measures what is heard, test/inrealm.mjs does so
 // in a realm that is not home). Two rules that are not alike and are no game: a gatehouse bell and a tinker.
 //
 //   node plugins/sound/check.ts
 import { readFileSync } from 'node:fs'
-import { guideFor } from '../../make/rules.ts'
+import { guideFor, type RuleState } from '../../make/rules.ts'
 import { LIKES } from '../../page/sound/likes.ts'
 import { until, wait, world } from '../../test/plugkit.mjs'
-import { EVERY, FOLLOW_ALL, FOLLOW_MOST, HELD_MOST, NOTES_MOST, SOUNDS_A_SECOND } from './world.ts'
+import { EVERY, FOLLOW_ALL, FOLLOW_MOST, HELD_MOST, NOTES_MOST, SOUNDS_A_SECOND, type Follow, type Sound } from './world.ts'
 
+/** A rule as `GET /world/rules` tells it. */
+type How = Required<RuleState>
 const w = await world(), { check } = w
 /** Every sound pages have been told of. */
-const sounds = () => w.said.filter((m) => m.plugin === 'sound' && m.once).map((m) => m.once)
+const sounds = (): Sound[] => w.said.filter((m) => m.plugin === 'sound' && m.once).map((m) => m.once)
 /** The sounds that follow someone, as pages were last told. */
-const follows = () => w.said.filter((m) => m.plugin === 'sound' && m.state).at(-1)?.state.follows ?? []
+const follows = (): Omit<Follow, 'rule'>[] => w.said.filter((m) => m.plugin === 'sound' && m.state).at(-1)?.state.follows ?? []
 try {
   const guide = guideFor(await (await fetch(`${w.url}/world/`)).text()), own = readFileSync(new URL('./guide.txt', import.meta.url), 'utf8')
   check(guide.includes('world.sound({like, at, on,') && guide.includes('patch: a sound of your own'), 'the guide a model writes rules from has world.sound and the form of a patch')
@@ -111,10 +112,10 @@ on('start', (world) => {
   world.sound({ on: '${longThing}', like: 'bell' })
 })`)
   const motor = await until('the kart motor sound', () => follows().find((f: { key: string }) => f.key === `${longRule}/motor`))
-  const kartBell = await until('the kart bell', () => sounds().find((s) => s.like === 'bell' && Math.abs(s.at[0] - 730) < 30))
+  const kartBell = await until('the kart bell', () => sounds().find((s) => s.like === 'bell' && Math.abs(s.at![0] - 730) < 30))
   check(motor.on === wantId && !!kartBell && (await w.how(longRule)).error === '', `world.sound resolves 40-char sliced rule living thing id on start (${motor.on}, bell=${JSON.stringify(kartBell?.at)})`)
   await w.post('ask', { by: 'tester', unrule: longRule })
   await until('none', () => follows().length === 0)
   check(true, 'the rule taken out, its sounds go with it')
-} catch (e) { check(false, `the check itself failed: ${e.stack ?? e}`) }
+} catch (e) { check(false, `the check itself failed: ${(e as Error).stack ?? e}`) }
 w.finish('sound plugin')
