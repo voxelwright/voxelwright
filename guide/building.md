@@ -114,7 +114,7 @@ It then lists the places left to you: references it could not settle, code that 
 | `tsconfig.page-scripts.json` | Both, and the page's own | Benches, shots and probes that drive a page |
 | `tsconfig.tests.json` | Both, and the page's own | Tests: `test/`, `tests/`, `fixtures/`, `*.test.*` and the plugins' `check` files |
 
-A file belongs to exactly one config, and `check.ts` fails when it belongs to none or to two. Each config reports errors only in its own files. A test may leave out a parameter's type; every other strict rule holds there too. If a Node file needs `document`, move it to `tsconfig.page-scripts.json` and exclude it from `tsconfig.node.json`.
+A file belongs to exactly one config, and `check.ts` fails when it belongs to none or to two. Each config reports errors only in its own files. The site has packages of its own: until you run `npm ci --prefix services/site`, `check.ts` leaves the site's files out and says so. That command is safe in a linked worktree, because the linker does not touch `services/site`. In CI a missing package folder fails the check. A test may leave out a parameter's type; every other strict rule holds there too. If a Node file needs `document`, move it to `tsconfig.page-scripts.json` and exclude it from `tsconfig.node.json`.
 
 `same-code.ts` runs in the `check` job and fails when:
 

@@ -5,8 +5,10 @@
 // Run with no names, it also fails when a tracked TypeScript file belongs to no config (nothing would check it) or to
 // two (it would be checked with globals it does not have), or when a file that is not a test is in tsconfig.tests.json.
 // JavaScript is read for its types and not checked. A config answers for its own files only: a page module that a server
-// imports is judged with the page's globals, by the page's config, and not again without them.
+// imports is judged with the page's globals, by the page's config, and not again without them. Files of a folder whose
+// own packages are not installed have no types to be checked with: they are left out and counted here, and fail in CI.
 import { spawnSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { join, posix, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { isTestFile, Refusal, ROOT, run, trackedFiles } from './repo.ts'
@@ -21,6 +23,9 @@ const UNCHECKED: Record<string, string> = Object.fromEntries([
   'services/deploy/cloudflare.config.ts', 'services/deploy/wrangler.config.ts',
   'services/site/cloudflare.config.ts', 'services/site/wrangler.config.ts', 'services/site/writing/worker/cloudflare.config.ts',
 ].map((path) => [path, "imports the deploy tools `cf` or `wrangler`, which are not among the engine's packages"]))
+
+/** Folders whose files import packages of their own, which worktree-link.mjs does not link. */
+const OWN_PACKAGES = ['services/site']
 
 const TSC = join(ROOT, 'engine', 'node_modules', '@typescript', 'native', 'bin', 'tsc')
 
@@ -57,6 +62,16 @@ export function ownershipProblems(tracked: Iterable<string>, owned: ReadonlyMap<
   return problems
 }
 
+/** The files that can be checked here, and a line for each folder whose files cannot, because its packages are missing. */
+export function installed(files: readonly string[], folders: readonly string[], has: (folder: string) => boolean): { files: string[]; missing: string[] } {
+  const without = folders.filter((folder) => !has(folder)), missing: string[] = []
+  for (const folder of without) {
+    const count = files.filter((file) => file.startsWith(`${folder}/`)).length
+    if (count) missing.push(`${count} files in ${folder} were not checked: its packages are not installed. Run npm ci --prefix ${folder}`)
+  }
+  return { files: files.filter((file) => !without.some((folder) => file.startsWith(`${folder}/`))), missing }
+}
+
 export interface Checked { own: string[]; elsewhere: number }
 
 /** tsc's output as the errors a config answers for, and how many were in files that another config checks. */
@@ -86,11 +101,14 @@ function main(): number {
     owned.set(config, files)
     if (!files.length) { console.log(`${config}: no TypeScript yet`); continue }
     const { status, output } = tsc(root, ['-p', config, '--noEmit', '--checkers', '2', '--pretty', 'false'])
-    const { own, elsewhere } = ownErrors(output, config, files), errors = own.filter((line) => /error TS\d+/.test(line)).length
+    const judged = installed(files, OWN_PACKAGES, (folder) => existsSync(join(root, folder, 'node_modules')))
+    const { own, elsewhere } = ownErrors(output, config, judged.files), errors = own.filter((line) => /error TS\d+/.test(line)).length
     // A crash prints no error of ours, and is not a pass.
     const passed = status === 0 || (elsewhere > 0 && !own.length)
     if (!passed) { failed++; console.error(own.join('\n') || `${config}: tsc ended with ${status}\n${output}`) }
-    console.log(`${config}: ${files.length} files, ${passed ? 'no errors' : `${errors} errors`}${elsewhere ? ` (${elsewhere} more in imported files, which their own config judges)` : ''}`)
+    if (judged.missing.length && process.env.CI) failed++
+    for (const line of judged.missing) console.error(`${config}: ${line}`)
+    console.log(`${config}: ${judged.files.length} files, ${passed ? 'no errors' : `${errors} errors`}${elsewhere ? ` (${elsewhere} more in imported files, checked by their own config or not here)` : ''}`)
   }
   if (!positionals.length) {
     const problems = ownershipProblems(trackedFiles(root), owned, UNCHECKED)

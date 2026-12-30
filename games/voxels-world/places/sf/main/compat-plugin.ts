@@ -12,7 +12,7 @@ type StreetTrees = NonNullable<Pipelines['streetTrees']>
 type Fittings = NonNullable<Pipelines['fittings']>
 type GraphStats = ReturnType<NonNullable<Pipelines['march']['renderGraphStats']>> | null
 
-/** The plugin's reports on `globalThis.engine`: `satisfies` below holds the values to it, and
+/** The plugin's reports on the page's `engine`: `satisfies` below holds the values to it, and
  *  scripts/typescript/page-globals.ts gives it to the scripts that run in the page. */
 export interface PluginSurface {
   readonly renderGraphStats: () => { march: GraphStats; overlay: GraphStats }
