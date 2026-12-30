@@ -11,8 +11,7 @@
 // whole thread (what the handler does not see: a native fill, a regex).
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads'
 import { fileURLToPath } from 'node:url'
-import { FONT, MATERIALS, colour, drivesOf } from './form.ts'
-import type { Drives } from './drivable.ts'
+import { FONT, MATERIALS, colour, drivesOf, type Drives } from './form.ts'
 import type { Cells } from './fine.ts'
 import type { QuickJSHandle } from 'quickjs-emscripten-core'
 
@@ -21,7 +20,7 @@ interface Said { text?: string; error?: string }
 /** A thing a program laid, in cells of `cm`. */
 export interface Programmed extends Cells { cm: number; left: string[]; kept: number; crumbs: number; drives?: Drives }
 /** What the program's answer is taken for. It may have replaced any of the guest, so `shaped` checks each before use. */
-interface Answered { name?: unknown; size: number[]; cm: number; palette: unknown[]; runs: number[]; drives?: Parameters<typeof drivesOf>[0] }
+interface Answered { name?: unknown; size: number[]; cm: number; palette: unknown[]; runs: number[]; drives?: unknown }
 
 /** The most a thing may be along a side, in its own cells, and the cells a thing may be made of, in cm. */
 export const SIDE_MOST = 256, GRAINS = [10, 2.5, 1.25]

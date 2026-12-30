@@ -197,6 +197,6 @@ export function served(address: string, f = fetch, name: string | null = null) {
     async thing(id: string) { const r = await f(`${world}/world/things?id=${encodeURIComponent(id)}`); return r.ok ? r.json() : null },
     send: (made: number[][], by: string, how?: SendHow) => send(world, made, by, { post: f, get: f, ...how }),
     keepLook: (parts: LookPart[]) => keepLook(world, parts, { post: f }),
-    async empty(rows: number[][][], by: string) { for (const part of rows) await f(`${world}/world/ask`, { method: 'POST', body: JSON.stringify({ by, edit: (edit as (made: number[][], kind?: number) => number[])(part), release: beside(part) }) }) }, // `edit` keeps the kind of each row when none is given, which its own parameters do not yet say (place.ts)
+    async empty(rows: number[][][], by: string) { for (const part of rows) await f(`${world}/world/ask`, { method: 'POST', body: JSON.stringify({ by, edit: edit(part), release: beside(part) }) }) }, // `edit` keeps the kind of each row when none is given, which its own parameters do not yet say (place.ts)
   }
 }

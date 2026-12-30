@@ -4,12 +4,14 @@
 
 /** Where the core is beside this folder: a file in Node, an address beside the page in a browser. */
 export const CORE = new URL('../page/core.wasm', import.meta.url)
+/** What the core is compiled from. */
+export type CoreSource = WebAssembly.Module | ArrayBuffer | ArrayBufferView<ArrayBuffer> | URL | string
 const made = new Map<string, Promise<WebAssembly.Module>>()
 /**
  * The core compiled, from a module, its bytes, or where it is (a path or a URL: read from disk in Node each time, fetched
  * in a page and compiled once for each address).
  */
-export function compiled(core: WebAssembly.Module | ArrayBuffer | ArrayBufferView<ArrayBuffer> | URL | string = CORE): Promise<WebAssembly.Module> {
+export function compiled(core: CoreSource = CORE): Promise<WebAssembly.Module> {
   if (core instanceof WebAssembly.Module) return Promise.resolve(core)
   if (core instanceof ArrayBuffer || ArrayBuffer.isView(core)) return WebAssembly.compile(core)
   const key = String(core)

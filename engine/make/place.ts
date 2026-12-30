@@ -1,19 +1,15 @@
 // Where a made thing goes (#220): where it can stand near a place, and its rows there. The world is handed in (a
 // world's server by its address, make/served.ts; or a page's own world, page/maker.ts): what is under a footprint is
 // asked of it (`world.tops`). Nothing here talks to anything.
-import { FACINGS, ROWS_MOST, footprint, rows } from './form.ts'
+import { FACINGS, ROWS_MOST, footprint, rows, type Rows } from './form.ts'
 import { bounds } from './qa-probes.ts'
 export { bounds, probeMadeRows as probePlacement } from './qa-probes.ts'
-import { compiled } from './core.ts'
+import { compiled, type CoreSource } from './core.ts'
 import type { Cells, Facing } from './fine.ts'
 import type { CoreExports } from '../page/core-abi.d.ts'
 
 /** What is asked of the world a thing is placed in: under a rectangle [x0, z0, x1, z1], from height y down, a row of x for each z. */
 export interface World { tops(rect: number[], y: number): Promise<{ high: (number | null)[]; material: number[] }> }
-/** A run of one kind of cell in the world: [x0, x1, y, z, kind], x1 not filled (form.ts names it too). */
-export type Row = [number, number, number, number, number]
-/** A thing's rows, with which part each row's first cell came of. */
-export type Rows = Row[] & { from: number[] }
 /** Where a thing stands, and its runs there. */
 export interface Site { origin: number[]; rows: Rows; moved: number; flat?: boolean }
 
@@ -29,7 +25,7 @@ const STEEP = 8, CLEAR = 6
 export async function site(world: World, thing: Pick<Cells, 'size' | 'cells'> & { by: Uint16Array }, spot: number[], facing: Facing, back = [0, 0], { clear = false, most = ROWS_MOST, level = false }: { clear?: boolean; most?: number; level?: boolean } = {}): Promise<Site> {
   // Asked to clear the place: it stands where it was put, level, whatever is there now (the caller empties its box first).
   if (clear) {
-    const made = rows(thing, [spot[0], spot[1] + 1, spot[2]], facing) as Rows
+    const made = rows(thing, [spot[0], spot[1] + 1, spot[2]], facing)
     if (made.length > most) throw Object.assign(new Error(`it comes to ${made.length} runs and the most is ${most}: fewer separate pieces, wider bands, or smaller`), { form: true })
     return { origin: [spot[0], spot[1] + 1, spot[2]], rows: made, moved: 0 }
   }
@@ -59,7 +55,7 @@ export async function site(world: World, thing: Pick<Cells, 'size' | 'cells'> & 
     const base = (level ? [...stood].sort((p, q) => p - q)[stood.length >> 1] : Math.max(...stood)) + 1
     if (level && Math.max(...stood) > base + 1) { why = 'something already stands there'; continue }
     if (base - 1 - Math.min(...stood) > steep * 2) { why = 'the ground is too steep there'; continue }
-    const made = rows(thing, [x, base, z], facing, level ? undefined : (cx?: number, cz?: number) => feet.get(`${cx},${cz}`) ?? base - 1) as Rows
+    const made = rows(thing, [x, base, z], facing, level ? undefined : (cx?: number, cz?: number) => feet.get(`${cx},${cz}`) ?? base - 1)
     if (made.length > most) throw Object.assign(new Error(`it comes to ${made.length} runs and the most is ${most}: fewer separate pieces, wider bands, or smaller`), { form: true })
     // `moved`: how far from the place asked for it stands, in cells. `flat`: every foot is on ground one cell under it, nothing carried down, nothing over a hollow.
     return { origin: [x, base, z], rows: made, moved: Math.round(Math.hypot(ox, oz) * 4), flat: stood.every((v) => v === base - 1) }
@@ -101,7 +97,7 @@ export const beside = (made: number[][]) => { const [lo, hi] = bounds(made); ret
  * (core.ts `compiled` takes it), or a function that gives a fresh core ready for the rows (a page's own,
  * page/maker.ts: one holding the city's tiles round them, as the page's world is made from them).
  */
-export async function stands(core: Parameters<typeof compiled>[0] | ((made: number[][]) => CoreExports | Promise<CoreExports>), made: number[][]) {
+export async function stands(core: CoreSource | ((made: number[][]) => CoreExports | Promise<CoreExports>), made: number[][]) {
   const c = typeof core === 'function' ? await core(made) : new WebAssembly.Instance(await compiled(core), {}).exports as unknown as CoreExports /* what core.wasm exports, from the generated core-abi.d.ts */, words = edit(made), mid = beside(made)
   const room = c.edits_room(words.length)
   new Int32Array(c.memory.buffer, room, words.length).set(words)

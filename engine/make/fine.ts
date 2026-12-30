@@ -5,10 +5,10 @@
 // Everything that asks where a thing may stand, what is under it and whether it would fall works in the world's
 // cells. So a fine thing has a stand-in: the thing in 10 cm cells, a cell filled wherever any of its finer cells
 // is. The stand-in is placed and tried; the fine rows are what is sent.
-import { FACINGS } from './form.ts'
+import { FACINGS, type Facing } from './form.ts'
 
 /** Which way a thing's front may face (form.ts names it too). */
-export type Facing = 'south' | 'north' | 'east' | 'west'
+export type { Facing }
 /** A thing's cells as form.ts, cells.ts and program.ts read one, as far as it is read here: `size` is [wide, high, deep], and a cell is at (y * d + z) * w + x, 0 for air. */
 export interface Cells { name: string; size: number[]; cells: Uint16Array<ArrayBuffer>; filled: number; left?: string[]; kept?: number; crumbs?: number }
 /** The thing in cells of 10 cm, in the form the placing takes. */

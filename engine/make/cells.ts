@@ -18,7 +18,7 @@
 // any reply. A thing of 5 cm cells stands in cells of 10 cm: the world's finer cells are 2.5 and 1.25 cm (#259),
 // and 256 of 2.5 cm is 6.4 m, short of a bus.
 import { FIELDS, MATERIALS, RECORD_FIELDS, colour, drivesOf, type Drives, type ThingRecord } from './form.ts'
-import { alive } from './alive.ts'
+import { alive, type SaidLiving } from './alive.ts'
 
 /** What makes a thing live, read and checked (make/alive.ts `alive`). */
 export type Life = ReturnType<typeof alive>
@@ -40,7 +40,7 @@ export interface Laid extends Grid {
 /** A thing as `read` gives it from a reply of cells. */
 export interface CellsThing extends Laid { record: ThingRecord; extra: Record<string, unknown> }
 /** A reply of cells as it comes, taken for this: each key is checked before it is used. */
-interface Reply { [key: string]: unknown; form?: unknown; name?: unknown; cm: number; size: number[] }
+interface Reply { [key: string]: unknown; form?: unknown; name?: unknown; cm: number; size: number[]; living?: SaidLiving }
 
 /** The cells a thing may be made of, in cm; the most along a side and the most text of runs. */
 export const CMS = [10, 5, 2.5, 1.25], SIDE_MOST = 256, RUNS_MOST = 8 << 20

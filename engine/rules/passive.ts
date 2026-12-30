@@ -23,7 +23,7 @@ export function passives() {
   const fought = new Map<string, number>()
   /** By person: when their safety as someone new began, and whether it holds yet. */
   const fresh = new Map<string, { at: number; holds: boolean }>()
-  const isPassive = (by: string, now: number) => now < (on.get(by) ?? -Infinity)
+  const isPassive = (by: string | null, now: number) => now < (on.get(by!) ?? -Infinity) // (null, somebody nobody can name, is never in it)
   const isFresh = (by: string, now: number) => { const f = fresh.get(by); return !!f?.holds && now - f.at < FRESH }
   const safe = (by: string, now: number) => isPassive(by, now) || isFresh(by, now)
   const waits = (by: string, now: number) => FIGHT - (now - (fought.get(by) ?? -Infinity))

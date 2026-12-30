@@ -372,7 +372,7 @@ export async function tried(trial: string, source: string, { wish, at, seconds =
  * model to read with the ask, which is not the asker's words and is not cut as they are (the realm's other rules). `seconds`: how long it is tried.
  * `asks`: a new rule that does not ask the trial's voice for a thought or a reading while it is tried is sent back (a director).
  */
-export async function write({ wish, world, where, change, unless, by = 'maker', model = (q) => ask(q as Parameters<typeof ask>[0]), first, trial, cannot = CANNOT, say = () => {}, id, beside, seconds, turn = (work) => work(), grew = () => {}, steps = STEPS, since = () => [], asks, checker }: WriteHow): Promise<Written> { // (`reply`'s own parameters do not yet say which of them may be left out: model.ts)
+export async function write({ wish, world, where, change, unless, by = 'maker', model = (q) => ask(q), first, trial, cannot = CANNOT, say = () => {}, id, beside, seconds, turn = (work) => work(), grew = () => {}, steps = STEPS, since = () => [], asks, checker }: WriteHow): Promise<Written> { // (`reply`'s own parameters do not yet say which of them may be left out: model.ts)
   // A quick model first, if one is given: its rule is put in and can be played while the fuller one is written
   // (a long rule took the full model 200 s and the quick one 54 s, November 13). The fuller one is asked for as a
   // change of the quick one, so it keeps its actors and what it kept, and is put under the same id when it has been

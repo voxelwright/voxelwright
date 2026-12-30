@@ -23,17 +23,16 @@
 // the next asker of the same words gets the living thing with nothing worked out again.
 import { BODY_MOST } from './alive.ts'
 import { ran, written } from './cells.ts'
-import { CORE, compiled } from './core.ts'
+import { CORE, compiled, type CoreSource } from './core.ts'
 export { drivesOf } from './form.ts'
 import type { Cells } from './fine.ts'
+import type { Drives } from './form.ts'
 import type { Facts } from './alive.ts'
 import type { CoreExports } from '../page/core-abi.d.ts'
 import type { Foot, Motor } from '../page/living/types.ts'
 
-/** What is said of a thing meant to be driven (form.ts `drivesOf`). */
-export interface Drives { front?: '-z' | '+z' | '-x' | '+x'; top_kmh?: number; zero_to_100_s?: number }
 /** A thing to bring to life: see `driven`. */
-export interface Driving { name: string; size: number[]; cm: number; cells: Uint16Array<ArrayBuffer>; front?: number | undefined; faced?: number; asked?: Drives; open?: boolean; core?: URL }
+export interface Driving { name: string; size: number[]; cm: number; cells: Uint16Array<ArrayBuffer>; front?: number | undefined; faced?: number; asked?: Drives; open?: boolean; core?: CoreSource }
 /** What the solver measured of one run flat out. */
 export interface Run { broke: boolean; to100: number | null; fastest: number }
 /** A thing brought to life. */
@@ -284,7 +283,7 @@ export async function driven({ name, size, cm, cells, front, faced, asked = {}, 
 const H = 1 / 60, TOP_Y = 2400, X0 = 2000, Z0 = 2000
 let wasm: WebAssembly.Module | undefined | null = null
 /** A solver of the engine's own, with a level strip of asphalt laid high over its town, on which a body is driven flat out from standing. */
-async function solver(file: URL): Promise<Solver> {
+async function solver(file: CoreSource): Promise<Solver> {
   wasm ??= await compiled(file)
   return {
     /** How long it takes to reach 100 km/h from standing (null: not in 12 s). `all`: also whether it broke, and the fastest it went. */

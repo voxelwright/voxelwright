@@ -8,7 +8,7 @@ import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { find, LANDS, ROOM } from '../plugins/ground/world.mjs'
 import { reply as ask } from './model.ts'
-import { fitted, PLACE, source, standing } from './plan.ts'
+import { fitted, PLACE, source, standing, type Fit, type Plan } from './plan.ts'
 import { scratch, WISH_MOST, write, type Model, type RuleState, type Say, type Scratch, type Step, type Written } from './rules.ts'
 import type { CoreExports } from '../page/core-abi.d.ts'
 
@@ -37,10 +37,8 @@ export type Imagined = (Idea & { ms: number; model?: string; why?: undefined }) 
 /** A place found on the planet (plugins/ground `find`), and where one arrives at it. */
 export interface Found { at: [number, number, number]; far: number; room: number; rise: number; of: string; town: string | null; water: { to: string; far: number } | null }
 export type Site = Found & { arrive: { at: number[]; yaw: number } }
-/** A realm's place as data (plan.ts), as far as it is read here: what a model said, checked there as it is fitted. */
-export interface Design { land?: unknown; room?: unknown; stands?: string; builds?: unknown[] }
-/** A place as it stands on its ground (plan.ts `fitted`). */
-interface Fit { builds: { id: string; parts: unknown[] }[]; cells: number; left: number }
+/** A realm's place as data, as far as it is read here (plan.ts `plan`: a design, or why there is none). */
+export type Design = Partial<Pick<Plan, 'land' | 'room' | 'stands' | 'builds' | 'left'>>
 /** What `realm` is asked with. `name`, `about` and `answers` are the asker's own words, cleaned and cut to size here. */
 export interface RealmHow {
   server: string; name: string; about: string; look?: Arriving; /** As it was said: `placeOf` checks it. */ place?: Place | null
@@ -130,7 +128,7 @@ export function read(reply: unknown): Idea {
 }
 
 /** Fleshes an idea out. Resolves to { name, about, look?, questions } or { why } if no reply could be read (asked twice). */
-export async function imagine({ idea, model = (q) => ask(q as Parameters<typeof ask>[0]) }: { idea: string; model?: Model }): Promise<Imagined> { // (`reply`'s own parameters do not yet say which of them may be left out: model.ts)
+export async function imagine({ idea, model = (q) => ask(q) }: { idea: string; model?: Model }): Promise<Imagined> {
   idea = words(idea, WISH_MOST)
   if (!idea) return { why: 'say what the realm is' }
   let why = ''
@@ -176,7 +174,7 @@ export async function realm({ server, name, about, look, place, plan, into, answ
   // The place first (plan.ts): its parts turned to lie as the ground does, checked, and put in as a rule of its own that builds them. The realm can be stepped into as soon as it stands.
   let fit: Fit | null = null, own: Scratch | null = null
   if (planned && ground) {
-    fit = fitted(design, ground, await core())
+    fit = fitted(design as Plan, ground, await core())
     const put = fit.builds.length ? await fetch(`${world}/world/ask`, { method: 'POST', body: JSON.stringify({ by, rule: { id: PLACE, name: 'The place', source: source(fit.builds, ground.at) } }) }).catch(() => null) : null
     if (put?.ok) {
       // Built when its rule has heard of every build (a start and a `built` each), or after three seconds whatever it has heard.
@@ -187,7 +185,7 @@ export async function realm({ server, name, about, look, place, plan, into, answ
     } else fit = null
   }
   const wish = `The whole of a realm called "${name}": ${about}${chosen ? ` ${chosen}` : ''}${fit ? '' : ground ? `\n\n${placed(ground)}` : ''}`
-  const r = await write({ wish, world, where: { at, facing: 'north' }, by, model, first, trial: trial ?? own?.url, cannot, say, ...(fit ? { beside: standing(ground, fit, design!.stands) } : {}), ...(turn ? { turn: <T>(work: () => Promise<T>) => turn(world, work) } : {}), ...(grew ? { grew: (step: Step) => grew(step, record.id) } : {}), ...(since ? { since: () => since(world) } : {}) })
+  const r = await write({ wish, world, where: { at, facing: 'north' }, by, model, first, trial: trial ?? own?.url, cannot, say, ...(fit ? { beside: standing(ground!, fit, (design as Plan).stands) } : {}), ...(turn ? { turn: <T>(work: () => Promise<T>) => turn(world, work) } : {}), ...(grew ? { grew: (step: Step) => grew(step, record.id) } : {}), ...(since ? { since: () => since(world) } : {}) })
   // The world the rules were tried in is kept until the fuller rule has been tried in it too.
   if (own) void Promise.resolve(r.better).finally(() => own.stop())
   if (r.state !== 'there') return { ...r, state: 'there', realm: record.id, name, ...(ground ? { site: ground } : {}), rough: `its rules could not be written: ${r.why}`, cannot: r.cannot ?? [] }

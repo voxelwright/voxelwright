@@ -22,19 +22,6 @@ import type { Line, Shot } from './shots.ts'
 
 /** Whose doing something is: a name, null for a player nobody can name, false for no player's (a rule's, the world's). */
 export type Doer = string | null | false
-/** The part of the judge (rules/passive.ts `passives`) used here. */
-export interface Judge {
-  isPassive(by: Doer, now: number): boolean
-  safe(by: string, now: number): boolean
-  mayHurt(a: string | null, b: string, now: number): boolean
-  hurt(a: string | null, b: string, now: number): void
-  stands(by: string, now: number): PassiveAnswer
-  ask(by: string, want: unknown, now: number): PassiveAnswer
-  anew(by: string, now: number): boolean
-  arrived(by: string, now: number, back?: boolean, downed?: boolean): boolean
-  left(by: string, now: number): void
-  sweep(now: number): string[]
-}
 /** A shot that may yet hurt a car: whose, until when, and which cars burn, along which line, or near which place. */
 type Flight = { by: string | null; until: number } & ({ on: Set<string>; line?: undefined } | { on?: undefined; line: Line } | { on?: undefined; line?: undefined; at: number[]; reach: number })
 /** What the world's process gives `harm`. */
@@ -74,9 +61,7 @@ const reachOf = (radius: number) => 250 + radius * 25, SHOT_REACH = 150
  * @param home    someone is taken to the hospital after a fall the world knows of: (by)
  */
 export function harm({ core, folk, alive, driver, ghostOf, tell, ruled = () => false, home = () => {} }: HarmOptions) {
-  // (rules/passive.ts is typed apart from this file and its types are still a program's guess, which names and nulls do
-  // not fit: `Judge` is what is asked of it here, as that file's code takes it.)
-  const judge = passives() as unknown as Judge
+  const judge = passives()
   /** Who drove each thing last, and when; `at` and `moved`, where it was and when it last got anywhere, for as long as it has not stopped since. */
   const drove = new Map<string, { by: string; t: number; at?: Vec3 | undefined; moved?: number }>()
   /** When each player last fell, by a blow or by themselves, if they have not been to the hospital for it. */

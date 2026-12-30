@@ -27,8 +27,8 @@ import { ROWS_MOST, SIZE_MOST, THING_ROWS_MOST, fieldsBrief, read, refused, scal
 import { recalled } from './meant.ts'
 import { read as readCells, refused as unread, written, type Laid } from './cells.ts'
 import { turned } from './alive.ts'
-import { OWN_FRONT, bodyOf, driven } from './drivable.ts'
-import { CORE } from './core.ts'
+import { OWN_FRONT, bodyOf, driven, type Driven } from './drivable.ts'
+import { CORE, type CoreSource } from './core.ts'
 import { emptied, middle, outOf, probePlacement, site, stands, towards } from './place.ts'
 import { inferAffordances, validateAffordances } from './affordances.ts'
 import { text } from '../text.mjs'
@@ -131,12 +131,6 @@ export type Outcome = Making & { state: Sent['state'] | 'held' | 'refused' | 'dr
 interface Sited { origin: number[]; rows: Rows; moved: number; flat?: boolean; turned?: Turned }
 /** A thing that stands at its place, less what would fall (`settle`). */
 interface Settled { origin: number[]; rows: Rows; fine?: { grain: number; rows: number[][] }; turned?: Turned; coarse: boolean; moved: number; share: number; fell: string[] }
-/** `driven` and `bodyOf` (make/drivable.ts) as the maker calls them. */
-type BodyOf = (thing: Pick<Made, 'size' | 'cells'>) => Uint16Array<ArrayBuffer>
-type Driven = (ask: {
-  name: string; size: number[]; cm: number; cells: Uint16Array<ArrayBuffer>
-  front?: number; faced?: number; asked?: Drives; core?: CoreFor
-}) => Promise<{ text: string; rolls: boolean; said: string[]; front: number; unsure: string }>
 type Lap = (name: string) => void
 /** An error with the marks the maker and the placing put on one. */
 type Failure = Error & { aborted?: boolean; place?: boolean; form?: boolean }
@@ -467,7 +461,7 @@ async function enlivened(thing: Thing, say: Say): Promise<Thing> {
   const own = thing.made ?? thing
   if (thing.living || !own.drives) return thing
   try {
-    const r = await (driven as Driven)({ name: thing.name, size: own.size, cm: own.cm ?? 10, cells: (bodyOf as BodyOf)(own), // With no front said, none is found, and the cells are asked.
+    const r = await driven({ name: thing.name, size: own.size, cm: own.cm ?? 10, cells: bodyOf(own), // With no front said, none is found, and the cells are asked.
       front: OWN_FRONT[own.drives.front as keyof typeof OWN_FRONT], asked: own.drives })
     if (!r.rolls) say(r.said[0], { stage: 'note', why: r.said[0] })
     return { ...(await built(r.text, 'cells', false)), left: thing.left, kept: thing.kept, crumbs: thing.crumbs }
@@ -715,7 +709,7 @@ export async function aimed({ world, from, id, by, things }: { world: World; fro
  * for its words changes. Resolves as `make` does, with `note`: what was done, in a few words for the place to say,
  * and `said`: what was worked out.
  */
-export async function enliven({ world, from, id, by = 'maker', journal = NOWHERE, core = CORE, say = () => {} }: { world: World; from?: { eye: number[]; toward: number[] }; id?: string; by?: string; journal?: Journal; core?: CoreFor; say?: Say }): Promise<Outcome & { note?: string; said?: string[] }> {
+export async function enliven({ world, from, id, by = 'maker', journal = NOWHERE, core = CORE, say = () => {} }: { world: World; from?: { eye: number[]; toward: number[] }; id?: string; by?: string; journal?: Journal; core?: CoreSource; say?: Say }): Promise<Outcome & { note?: string; said?: string[] }> {
   const { thing } = await aimed({ world, from, id, by })
   if (!thing) return { state: 'refused', why: 'nothing made is where the eye looks: look at what you made and ask again', note: 'Look at what you made, then ask again' }
   // Another's: nothing is done to it (the nearest thing met is the one meant, so none further off is looked for).
@@ -732,8 +726,8 @@ export async function enliven({ world, from, id, by = 'maker', journal = NOWHERE
   const size = hi.map((v, a) => v - lo[a]), cells = new Uint16Array(size[0] * size[1] * size[2])
   for (const [x0, x1, y, z, k] of got.rows) cells.fill(k, ((y - lo[1]) * size[2] + z - lo[2]) * size[0] + x0 - lo[0], ((y - lo[1]) * size[2] + z - lo[2]) * size[0] + x1 - lo[0])
   const faced = FACED.indexOf(thing.facing)
-  let r: Awaited<ReturnType<Driven>>
-  try { r = await (driven as Driven)({ name: thing.name, size, cm: 10 / g, cells, faced: faced >= 0 ? faced : undefined, core }) } catch (e) { return { state: 'refused', why: (e as Error).message, note: `Your ${thing.name} stays as it is: ${(e as Error).message}` } }
+  let r: Driven
+  try { r = await driven({ name: thing.name, size, cm: 10 / g, cells, faced: faced >= 0 ? faced : undefined, core }) } catch (e) { return { state: 'refused', why: (e as Error).message, note: `Your ${thing.name} stays as it is: ${(e as Error).message}` } }
   // Stood where the old one stands, as it stands (`clear`: its own cells are not in the way of it), facing its front.
   const facing = FACED[r.front], wish = thing.wish || thing.name
   const living = await built(r.text, 'cells', false)

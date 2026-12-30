@@ -65,7 +65,7 @@ export function imported(entry: BenchEntry, twin: Twin | null | undefined) {
   const name = String(entry.name ?? 'a car').slice(0, 60)
   const text = written({ name, size, cm: 10, cells }, { living })
   // Read as any reply is: what the maker would refuse is refused here.
-  const thing = read(text) as ReturnType<typeof read> & { living?: Brought }
+  const thing = read(text)
   return { text, name, thing, cabin: !!(cabin && twin?.cabin) }
 }
 
