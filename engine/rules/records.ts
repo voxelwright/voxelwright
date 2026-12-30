@@ -68,6 +68,7 @@ export interface Living {
   /** Its cells as it was made: x0, x1, y, z, kind. */ rows: number[]
   origLow: Vec3; bornLow: Vec3; bornCom: Vec3
   speed?: number; ridden?: number | null
+  /** How hard its rider last asked it to go, forward or back. */ asked?: number
   damage: Damage | null; lastDamageSig: string | null; lastDamageCommit: number; damagePending: boolean; lastPhysBits: number
 }
 /** A car's damage while the world works on it: what `Controls.damage` keeps, and may be changed. */

@@ -1,4 +1,3 @@
-// @ts-nocheck
 // What a realm puts in a person's hands (#264, the HANDS lane): for the world's process. A rule offers people
 // things to do (`world.offer`), each a word to show and how it is done (tapped or held, aimed or not). Pages turn
 // them into keys and buttons without knowing what any of them means, and when someone does one the rule that
@@ -12,6 +11,26 @@
 // none of them words the engine has. Every word is cleaned and cut as a name is, and pages put it as text.
 
 import { OWN } from '../page/keys.ts'
+import type { Offer, Shown } from '../page/link.ts'
+import type { Folk, Hear, Person, Post, RuleRef, Want, Wrong } from './records.ts'
+
+/** What a look met first: a cell of the world, or someone's body. `far`: cells from the eye, or from whoever did it. */
+export type Met =
+  | { kind: 'cells'; at: number[]; far: number; material: number }
+  | { kind: 'actor' | 'seat' | 'page'; id: string | undefined; name: string; mine: boolean; at: number[]; far: number; up: number }
+/** What a rule hears of something done that it offered. */
+interface Acted { by: string; name: string; action: string; phase: 'up' | 'down' | 'tap'; at: number[]; from: number[]; to: number[]; met?: Met | null; using?: { thing: string; name: string } }
+/** What the world's process gives `hands`. */
+export interface HandsOptions {
+  folk: Folk
+  tall: number
+  look: (from: number[], to: number[]) => { at: number[] | null; kind: number; far: number }
+  text: (written: unknown, most: number) => string
+  tell: Post
+  hear: Hear
+  using?: (by: string) => { thing: string; name: string } | undefined
+  clock?: () => number
+}
 
 const ID = /^[a-z0-9][a-z0-9-]{0,23}$/, KEY = /^Key[A-Z]$/
 /** Keys that move the body or belong to the page whatever a realm offers (page/keys.ts). */
@@ -36,47 +55,48 @@ const COLOUR = /^#[0-9a-f]{6}$/
  * @param using   what someone holds (rules/holding.ts): {thing, name}, or nothing
  * @param clock   the world's clock, ms, that `p.down` is written on (world.mjs `simNow`)
  */
-export function hands({ folk, tall, look, text, tell, hear, using = () => undefined, clock = () => Date.now() }) {
+export function hands({ folk, tall, look, text, tell, hear, using = () => undefined, clock = () => Date.now() }: HandsOptions) {
   /** By rule and id: what is offered. */
-  const offers = new Map()
-  const acted = new Map()
+  const offers = new Map<string, Offer>()
+  const acted = new Map<string, { since: number; n: number }>()
   const said = () => tell({ offers: [...offers.values()] })
   /** By rule and id: what is shown. */
-  const shows = new Map()
+  const shows = new Map<string, Shown>()
   const shown = () => tell({ shown: [...shows.values()] })
   /** Who something is for, as a rule says it: null for everyone, a list of ids, or undefined if it is not said rightly. */
-  const forWhom = (to) => { if (to === null) return null; const who = (Array.isArray(to) ? to : [to]).filter((v) => typeof v === 'string' && v.length <= 24).slice(0, FOR_MOST); return who.length ? who : undefined }
+  const forWhom = (to: unknown) => { if (to === null) return null; const who = (Array.isArray(to) ? to as unknown[] : [to]).filter((v): v is string => typeof v === 'string' && v.length <= 24).slice(0, FOR_MOST); return who.length ? who : undefined }
   /**
    * `world.show(id, {line, meters, score, choice, to})`: shows something, or changes it (only the fields given change;
    * a field given as null is taken away); `hide: true` takes all of it away.
    */
-  const show = (rule, w, _now, wrong: (arg0: string) => void) => {
+  const show = (rule: RuleRef, w: Want, _now: number, wrong: Wrong) => {
     const id = w.id
     if (typeof id !== 'string' || !ID.test(id)) return wrong('what is shown has an id of its rule\'s own: lower-case letters, digits and dashes, up to 24')
     const at = `${rule.id}/${id}`, old = shows.get(at)
     if (w.hide === true) { if (shows.delete(at)) shown(); return }
     if (!old) { let mine = 0; for (const o of shows.values()) if (o.rule === rule.id) mine++; if (mine >= SHOWS_MOST) return wrong(`a rule may show ${SHOWS_MOST} things at once`) }
-    const next = { rule: rule.id, id, line: old?.line ?? '', meters: old?.meters ?? [], score: old?.score ?? null, choice: old?.choice ?? null, to: old?.to ?? null }
+    const next: Shown = { rule: rule.id, id, line: old?.line ?? '', meters: old?.meters ?? [], score: old?.score ?? null, choice: old?.choice ?? null, to: old?.to ?? null }
     if (w.line !== undefined) next.line = w.line === null ? '' : text(w.line, LINE_MOST)
     if (w.meters !== undefined) {
       // A meter is how full, of how much: {label, value, of (1 unless said), colour}.
       next.meters = []
-      for (const m of Array.isArray(w.meters) ? w.meters.slice(0, METERS_MOST) : []) {
+      for (const m of Array.isArray(w.meters) ? w.meters.slice(0, METERS_MOST) as (Want | null)[] : []) {
         if (!m || typeof m !== 'object' || !Number.isFinite(m.value)) { wrong(`a meter of "${id}" is {label, value, of, colour}: value a number`); continue }
-        const of = Number.isFinite(m.of) && m.of > 0 ? m.of : 1
-        next.meters.push({ label: text(m.label, LABEL_MOST), full: Number(Math.max(0, Math.min(1, m.value / of)).toFixed(3)), colour: typeof m.colour === 'string' && COLOUR.test(m.colour.toLowerCase()) ? m.colour.toLowerCase() : '' })
+        // (`Number.isFinite` says what is a number.)
+        const of = Number.isFinite(m.of) && (m.of as number) > 0 ? m.of as number : 1
+        next.meters.push({ label: text(m.label, LABEL_MOST), full: Number(Math.max(0, Math.min(1, (m.value as number) / of)).toFixed(3)), colour: typeof m.colour === 'string' && COLOUR.test(m.colour.toLowerCase()) ? m.colour.toLowerCase() : '' })
       }
     }
     if (w.score !== undefined) {
       // A score is a number or a few characters, with a label: a count, a place, a clock.
-      const v = w.score && typeof w.score === 'object' ? w.score.value : w.score
-      next.score = w.score === null ? null : { label: text(w.score?.label, LABEL_MOST), value: Number.isFinite(v) ? String(Math.round(v * 100) / 100) : text(v, 12) }
+      const v = w.score && typeof w.score === 'object' ? (w.score as Want).value : w.score
+      next.score = w.score === null ? null : { label: text((w.score as Want | undefined)?.label, LABEL_MOST), value: Number.isFinite(v) ? String(Math.round((v as number) * 100) / 100) : text(v, 12) }
       if (next.score && !next.score.value) { next.score = null; wrong(`the score of "${id}" is a number, a few characters, or {label, value}`) }
     }
     if (w.choice !== undefined) {
       // A choice is words to pick from: the rule hears which was picked, and by whom.
-      const picks = []
-      for (const c of Array.isArray(w.choice) ? w.choice.slice(0, PICKS_MOST) : []) {
+      const picks: { id: string; word: string }[] = []
+      for (const c of Array.isArray(w.choice) ? w.choice.slice(0, PICKS_MOST) as (string | Want | null)[] : []) {
         const pick = typeof c === 'string' ? { id: c, word: c } : c
         if (!pick || typeof pick.id !== 'string' || !ID.test(pick.id) || !text(pick.word, LABEL_MOST)) { wrong(`a pick of "${id}" is {id, word}: the id lower-case letters, digits and dashes`); continue }
         picks.push({ id: pick.id, word: text(pick.word, LABEL_MOST) })
@@ -89,7 +109,7 @@ export function hands({ folk, tall, look, text, tell, hear, using = () => undefi
     shown()
   }
   /** `world.offer(id, {word, hold, aim, key, to})`: offers something to do, changes it, or (word: null) takes it back. */
-  const offer = (rule, w, _now, wrong: (arg0: string) => void) => {
+  const offer = (rule: RuleRef, w: Want, _now: number, wrong: Wrong) => {
     const id = w.id
     if (typeof id !== 'string' || !ID.test(id)) return wrong('what is offered has an id of its rule\'s own: lower-case letters, digits and dashes, up to 24')
     const at = `${rule.id}/${id}`
@@ -97,25 +117,25 @@ export function hands({ folk, tall, look, text, tell, hear, using = () => undefi
     const old = offers.get(at), word = w.word === undefined ? old?.word : text(w.word, 24)
     if (!word) return wrong(`offer "${id}" needs a word to show: word, up to 24 characters`)
     if (!old) { let mine = 0; for (const o of offers.values()) if (o.rule === rule.id) mine++; if (mine >= OFFERS_MOST) return wrong(`a rule may offer ${OFFERS_MOST} things to do`) }
-    const next = { rule: rule.id, id, word, hold: old?.hold ?? false, aim: old?.aim ?? false, key: old?.key ?? '', to: old?.to ?? null }
+    const next: Offer = { rule: rule.id, id, word, hold: old?.hold ?? false, aim: old?.aim ?? false, key: old?.key ?? '', to: old?.to ?? null }
     if (w.hold !== undefined) next.hold = w.hold === true
     if (w.aim !== undefined) next.aim = w.aim === true
     if (w.key !== undefined) { if (typeof w.key === 'string' && KEY.test(w.key) && !KEPT.has(w.key)) next.key = w.key; else { next.key = ''; if (w.key) wrong(`a key is "KeyE" to "KeyZ" and not one the page keeps (${[...KEPT].map((k) => k.slice(3)).join(', ')}): the page picks one`) } }
     // Who it is for: one person, several, or (null) everyone. They are named as world.people names them.
     if (w.to !== undefined) {
-      const who = w.to === null ? null : (Array.isArray(w.to) ? w.to : [w.to]).filter((v) => typeof v === 'string' && v.length <= 24).slice(0, FOR_MOST)
-      if (w.to !== null && !who.length) wrong('who an offer is for is to: an id of world.people, a list of them, or null for everyone')
+      const who = w.to === null ? null : (Array.isArray(w.to) ? w.to as unknown[] : [w.to]).filter((v): v is string => typeof v === 'string' && v.length <= 24).slice(0, FOR_MOST)
+      if (w.to !== null && !who!.length) wrong('who an offer is for is to: an id of world.people, a list of them, or null for everyone')
       else next.to = who
     }
     offers.set(at, next)
     said()
   }
   /** What a look from a place along a way meets first: someone's body, or a cell. Null for the sky. `skip` is whoever is looking. */
-  const meets = (from: number[], to: number[], skip, ruleId) => {
+  const meets = (from: number[], to: number[], skip: Person | null, ruleId: string): Met | null => {
     const long = Math.hypot(...to)
     if (!(long > 0)) return null
-    const d = to.map((v: number) => v / long), cell = look(from, d)
-    let best = cell.at ? { kind: 'cells', at: cell.at, far: cell.far, material: cell.kind & 15 } : null
+    const d = to.map((v) => v / long), cell = look(from, d)
+    let best: Met | null = cell.at ? { kind: 'cells', at: cell.at, far: cell.far, material: cell.kind & 15 } : null
     const flat = d[0] * d[0] + d[2] * d[2]
     for (const p of folk.values()) {
       if (p === skip) continue
@@ -131,11 +151,11 @@ export function hands({ folk, tall, look, text, tell, hear, using = () => undefi
     return best
   }
   /** How far a place is from someone, chest to chest, cells. */
-  const near = (p: { at: number[] }, at: number[]) => Math.hypot(at[0] - p.at[0], at[1] - p.at[1], at[2] - p.at[2])
+  const near = (p: Person, at: number[]) => Math.hypot(at[0] - p.at[0], at[1] - p.at[1], at[2] - p.at[2])
   return {
     offer,
     /** A rule is gone: so is what it offered. */
-    dropped(ruleId) {
+    dropped(ruleId: string) {
       let any = false
       for (const [at, o] of offers) if (o.rule === ruleId) { offers.delete(at); any = true }
       if (any) said()
@@ -145,7 +165,7 @@ export function hands({ folk, tall, look, text, tell, hear, using = () => undefi
     },
     show,
     /** Someone picked from a choice a rule shows them: {by, rule, id, pick}. Says why not, or nothing. */
-    pick(m) {
+    pick(m: { by: string; rule: string; id: string; pick: unknown }) {
       const o = shows.get(`${m.rule}/${m.id}`), p = folk.get(m.by), now = Date.now()
       if (!o?.choice) return 'no choice of that name is shown'
       if (!p || p.rule) return 'nobody of that name has a body here'
@@ -159,7 +179,8 @@ export function hands({ folk, tall, look, text, tell, hear, using = () => undefi
     },
     meets,
     /** Someone did something that was offered: {by, rule, id, phase, from, to}. Says why not, or nothing. */
-    act(m) {
+    // (`from` and `to` are taken for three numbers each: the server's word.)
+    act(m: { by: string; rule: string; id: string; phase?: unknown; from: number[]; to: number[] }) {
       const o = offers.get(`${m.rule}/${m.id}`), p = folk.get(m.by), now = Date.now()
       if (!o) return 'nothing of that name is offered'
       if (!p || p.rule) return 'nobody of that name has a body here'
@@ -169,7 +190,7 @@ export function hands({ folk, tall, look, text, tell, hear, using = () => undefi
       else if (++count.n > ACTS_A_SECOND) return 'too many things done in a second'
       if (acted.size > 4096) acted.clear()
       const phase = o.hold ? (m.phase === 'up' ? 'up' : 'down') : 'tap'
-      const e = { by: m.by, name: p.name, action: o.id, phase, at: p.at.map(Math.round), from: m.from.map((v: number) => Number(v.toFixed(1))), to: m.to.map((v: number) => Number(v.toFixed(3))) }
+      const e: Acted = { by: m.by, name: p.name, action: o.id, phase, at: p.at.map(Math.round), from: m.from.map((v) => Number(v.toFixed(1))), to: m.to.map((v) => Number(v.toFixed(3))) }
       // Aimed or not, the rule is told what was ahead: a wave has someone it was at.
       e.met = meets(m.from, m.to, p, o.rule)
       // The eye may be behind its person's shoulder, and its line passes beside whoever stands right in front of them:
@@ -178,7 +199,7 @@ export function hands({ folk, tall, look, text, tell, hear, using = () => undefi
       // Not for a look steeply up or down, which is at the sky or the ground; nor through a wall.
       const flat = Math.hypot(m.to[0], m.to[2])
       if (flat > 0.7 * Math.hypot(...m.to) && !(e.met && e.met.kind !== 'cells')) {
-        let best = null, least = ARM
+        let best = null as Person | null, least = ARM
         for (const q of folk.values()) {
           if (q === p || q.gone) continue
           const dx = q.at[0] - p.at[0], dy = q.at[1] - p.at[1], dz = q.at[2] - p.at[2], far = Math.hypot(dx, dz), dist3 = Math.hypot(dx, dy, dz)
