@@ -7,7 +7,6 @@ import type { WheelSpec } from '../page/wheel-spec.ts'
 import type { StrobePhase } from '../page/workbench-camera.ts'
 import type { FairFilter } from './fair-native.ts'
 import type { ReleaseManifest, TileList } from './place-rules.ts'
-import type { GraphRoad, Point, StreetGraph } from './road-surface.ts'
 
 /** Along, up and across. */
 export type Vec3 = [number, number, number]
@@ -346,12 +345,6 @@ export interface HeroVehicle {
 
 /** A release's manifest, which names a street graph for each square by its south-west corner ('550.7_4179.5'). */
 export interface CityManifest extends ReleaseManifest { graph: TileList }
-/** A road of a square's graph, with OSM's `layer`: '0' on the ground. The oldest graphs leave it out. */
-export interface SurveyedRoad extends GraphRoad { layer?: string }
-/** A walk of a square's graph. `kind` is OSM's word for it: 'sidewalk', 'steps', 'pedestrian' and others. */
-export interface SurveyedWalk { id: string; line: Point[]; kind: string; bridge?: string | null; tunnel?: string | null; layer?: string }
-/** One square's streets, with those that are closed to cars, which the oldest graphs do not list. */
-export interface SurveyedGraph extends Omit<StreetGraph, 'roads' | 'pavements'> { roads: SurveyedRoad[]; closed?: SurveyedRoad[]; pavements?: SurveyedWalk[] }
 /** A file beside the tiles and the call of the core that reads it. */
 export type CoreFile = [file: string, call: () => number]
 /** What the core drops a loaded tile by. */

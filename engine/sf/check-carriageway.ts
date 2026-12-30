@@ -44,8 +44,8 @@ import { join, resolve } from 'node:path'
 import { place } from '../page/bay.ts'
 import type { CoreExports } from '../page/core-abi.d.ts'
 import type { PlacedLandmark } from './marks.ts'
-import type { Point } from './road-surface.ts'
-import type { CityManifest, ClassGrid, CoreFile, LoadedTile, SurveyedGraph } from './shapes.ts'
+import type { Point, StreetGraph } from './road-surface.ts'
+import type { CityManifest, ClassGrid, CoreFile, LoadedTile } from './shapes.ts'
 
 const here = new URL('..', import.meta.url).pathname
 const arg = <T extends string | null>(name: string, fallback: T): string | T => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
@@ -90,7 +90,7 @@ interface Cluster { n: number; x: number; z: number }
 interface NamedWay { name: string; way: string; highway: string }
 const segments = new Map<string, Segment>()
 for (const name of Object.keys(manifest.graph)) {
-  const graph: SurveyedGraph = JSON.parse(readFileSync(join(release, manifest.graph[name].path), 'utf8'))
+  const graph: StreetGraph = JSON.parse(readFileSync(join(release, manifest.graph[name].path), 'utf8'))
   // Carriageways closed to cars (`closed`, #580: busways, car-free Market Street) are roads here too; older releases have none.
   for (const r of [...graph.roads, ...(graph.closed ?? [])]) {
     const way = r.id.split('/')[0], ends = r.nodes[0] < r.nodes[1] ? [0, 1] : [1, 0]

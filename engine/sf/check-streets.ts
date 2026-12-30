@@ -41,8 +41,8 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import type { CoreFullExports } from '../page/core-abi.d.ts'
 import type { ReleasePointer } from './place-rules.ts'
-import type { Line, Point } from './road-surface.ts'
-import type { CityManifest, CoreFile, LoadedTile, SurveyedGraph } from './shapes.ts'
+import type { Line, Point, StreetGraph } from './road-surface.ts'
+import type { CityManifest, CoreFile, LoadedTile } from './shapes.ts'
 
 const here = new URL('..', import.meta.url).pathname
 const arg = <T extends string | null>(name: string, fallback: T): string | T => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
@@ -66,7 +66,7 @@ const tileKey = (x: number, z: number) => `${Math.floor(x / size)}_${Math.floor(
 interface Street { a: Point; b: Point; lanes: number; seen: Set<string>; name: string; highway: string }
 const segments = new Map<string, Street>()
 for (const name of Object.keys(manifest.graph)) {
-  const graph: SurveyedGraph = JSON.parse(readFileSync(join(release, manifest.graph[name].path), 'utf8'))
+  const graph: StreetGraph = JSON.parse(readFileSync(join(release, manifest.graph[name].path), 'utf8'))
   for (const r of graph.roads) {
     if (!THROUGH.test(r.highway) || ![r.tunnel, r.bridge].every((v) => v == null || v === 'no')) continue
     const way = r.id.split('/')[0], ends = r.nodes[0] < r.nodes[1] ? [0, 1] : [1, 0]

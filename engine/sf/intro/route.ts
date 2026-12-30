@@ -15,8 +15,7 @@ import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import type { ReleasePointer } from '../place-rules.ts'
-import type { Point } from '../road-surface.ts'
-import type { SurveyedGraph, SurveyedRoad } from '../shapes.ts'
+import type { GraphRoad, Point, StreetGraph } from '../road-surface.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const arg = (name: string, fallback: string) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
@@ -42,26 +41,26 @@ const MARKS: [key: string, way: string][] = [['anchorage', 'Route 80'], ['interc
 if (!existsSync(join(release, 'graph'))) { console.error(`${release} holds no graph/: run 'node services/deploy/data.ts fetch' to restore the pinned release, stage it (sf/release.md), or pass --release`); process.exit(1) }
 const fail: (why: string) => never = (why) => { console.error(why); process.exit(1) }
 /** A road that is still the freeway's own: a motorway, a link, or a way the city's street list names as a ramp. */
-const isRamp = (r: SurveyedRoad) => /^motorway|_link$/.test(r.highway) || /\b(RAMP|HWY 101|I-\d+)\b/.test(r.name ?? '')
-const ways = new Map<string, SurveyedRoad>(), ramps = new Map<number, SurveyedRoad[]>(), streets = new Map<number, string>()
+const isRamp = (r: GraphRoad) => /^motorway|_link$/.test(r.highway) || /\b(RAMP|HWY 101|I-\d+)\b/.test(r.name ?? '')
+const ways = new Map<string, GraphRoad>(), ramps = new Map<number, GraphRoad[]>(), streets = new Map<number, string>()
 for (const file of readdirSync(join(release, 'graph'))) {
   if (!file.endsWith('.json')) continue
-  for (const r of (JSON.parse(readFileSync(join(release, 'graph', file), 'utf8')) as SurveyedGraph).roads) {
+  for (const r of (JSON.parse(readFileSync(join(release, 'graph', file), 'utf8')) as StreetGraph).roads) {
     if (r.highway === 'motorway' || r.highway === 'motorway_link') ways.set(r.id, r)
     if (isRamp(r)) { const k = r.nodes[0]; if (!ramps.has(k)) ramps.set(k, []); ramps.get(k)!.push(r) }
     else for (const n of r.nodes) if (!streets.has(n)) streets.set(n, r.name || r.highway)
   }
 }
 const metresOf = (line: readonly Point[]) => { let m = 0; for (let i = 1; i < line.length; i++) m += Math.hypot(line[i][0] - line[i - 1][0], line[i][1] - line[i - 1][1]) / 10; return m }
-const out = new Map<number, SurveyedRoad[]>()
+const out = new Map<number, GraphRoad[]>()
 for (const r of ways.values()) { const k = r.nodes[0]; if (!out.has(k)) out.set(k, []); out.get(k)!.push(r) }
 const same = (p: Point, q: Point) => p[0] === q[0] && p[1] === q[1]
 const startsAt = (p: Point) => [...ways.values()].find((r) => same(r.line[0], p)) ?? fail(`the release has no motorway way that begins at ${p}`)
 const endsAt = (p: Point) => [...ways.values()].find((r) => same(r.line.at(-1)!, p)) ?? fail(`the release has no motorway way that ends at ${p}`)
 
 /** The shortest head-to-tail walk from way `a` to way `b` (both included). */
-function walk(a: SurveyedRoad, b: SurveyedRoad) {
-  const dist = new Map([[a.id, 0]]), prev = new Map<string, SurveyedRoad>(), done = new Set<string>(), open = [a]
+function walk(a: GraphRoad, b: GraphRoad) {
+  const dist = new Map([[a.id, 0]]), prev = new Map<string, GraphRoad>(), done = new Set<string>(), open = [a]
   while (open.length) {
     let at = 0
     for (let i = 1; i < open.length; i++) if (dist.get(open[i].id)! < dist.get(open[at].id)!) at = i
@@ -73,12 +72,12 @@ function walk(a: SurveyedRoad, b: SurveyedRoad) {
     for (const n of out.get(cur.nodes.at(-1)!) ?? []) if (!dist.has(n.id) || d < dist.get(n.id)!) { dist.set(n.id, d); prev.set(n.id, cur); open.push(n) }
   }
   if (!dist.has(b.id)) fail(`the release's motorways do not join ${a.line[0]} to ${b.line[0]}: the chase's road is broken in the graph`)
-  const chain: SurveyedRoad[] = []
-  for (let c: SurveyedRoad | undefined = b; c; c = prev.get(c.id)) chain.unshift(c)
+  const chain: GraphRoad[] = []
+  for (let c: GraphRoad | undefined = b; c; c = prev.get(c.id)) chain.unshift(c)
   return chain
 }
 const stops = [...VIA.map(startsAt), endsAt(END)]
-const chain: SurveyedRoad[] = []
+const chain: GraphRoad[] = []
 for (let i = 0; i + 1 < stops.length; i++) chain.push(...walk(stops[i], stops[i + 1]).slice(i ? 1 : 0))
 
 // One polyline, begun SKIP_M along the first way; each way's lanes and layer hold from its first point. `at[i]` is

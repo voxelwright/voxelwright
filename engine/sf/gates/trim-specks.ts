@@ -52,8 +52,6 @@ function medianAt(lum: ArrayLike<number>, width: number, x: number, y: number, r
 export interface Speck { x: number; y: number; w: number; h: number }
 /** `trim` is how many pixels of dark trim were read, and `perK` the specks for each thousand of them. */
 export interface SpeckCount { trim: number; specks: Speck[]; perK: number }
-/** What is used here of a crop box (workbench-suites.ts `resolveShotRoiCrops`). Pixels of the shot. */
-interface ShotCrop { roi: string; x: number; y: number; w: number; h: number }
 /** One of `TRIM_FRAMES`, read. */
 interface TrimRead extends SpeckCount { shot: string; img: Frame; box: PixelBox }
 
@@ -142,7 +140,7 @@ export const gate: Gate<'capture', number> = {
     for (const f of TRIM_FRAMES) {
       const img = readShot(captureDir, f.shot)
       if (!img) continue
-      const crop = resolveShotRoiCrops(id, f.cropShot, img.width, img.height).find((c: ShotCrop) => c.roi === f.roi)
+      const crop = resolveShotRoiCrops(id, f.cropShot, img.width, img.height).find((c) => c.roi === f.roi)
       if (!crop) continue
       reads.push({ ...f, img, box: [crop.x, crop.y, crop.x + crop.w, crop.y + crop.h], ...trimSpecks(img, [crop.x, crop.y, crop.x + crop.w, crop.y + crop.h]) })
     }

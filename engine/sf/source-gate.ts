@@ -28,7 +28,7 @@
 import { readFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { blurNormals, boxSum, erode, reflectionStraightness, surfaceSmoothness } from './oracle-diff.ts'
+import { blurNormals, boxSum, erode, reflectionStraightness, surfaceSmoothness, type SmoothnessScores } from './oracle-diff.ts'
 import { otsu, parseGlb, readAccessor, texel, type SourceGltf } from './source-fair.ts'
 import type { GltfNode, GltfPrimitive } from './glb-read.ts'
 import type { Bytes, Floats, Indices, Mask, Picture, PosedCar, SourceView, SourceViews, SplitCar, Vec3 } from './shapes.ts'
@@ -69,14 +69,12 @@ export interface GateCheck {
   /** What to do about a failure (`REMEDIES`). */
   remedy?: string
 }
-/** `surfaceSmoothness`'s scores: shares of the paint, null where there is none. */
-interface Crumple { paintPx: number; fine: number | null; mid: number | null; lines: number | null }
 export interface SmoothnessCheck extends GateCheck {
   fine?: number
   shadeWobbleDeg?: number
   shapeWobbleDeg?: number
   /** By view. */
-  per: Record<string, Crumple & { shadeWobbleDeg: number | null; shapeWobbleDeg: number | null }>
+  per: Record<string, SmoothnessScores & { shadeWobbleDeg: number | null; shapeWobbleDeg: number | null }>
 }
 export interface SymmetryCheck extends GateCheck {
   midPlaneOffsetCells: number
@@ -365,7 +363,7 @@ export function checkSmoothness(views: PaintedViews, { scale = GATE.scale, ss = 
   let wFine = 0, wShape = 0, wShade = 0, total = 0
   for (const name of ['right', 'left', 'top']) {
     const v = views[name], { W, H } = v
-    const { map: _map, ...crumple } = surfaceSmoothness(v.normal, v.paint, W, H, ss) as Crumple & { map: Mask }
+    const { map: _map, ...crumple } = surfaceSmoothness(v.normal, v.paint, W, H, ss)
     const shade = reflectionStraightness(v.normal, v.paint, W, H, ss)
     const inner = erode(v.paint, W, H, scale)
     const shape = reflectionStraightness(depthNormals(v.depth, v.paint, W, H, scale), inner, W, H, ss)

@@ -58,7 +58,6 @@ export function createWorkbenchHandler({ root, workbenchDir, studioOn, workbench
             const n = Number(raw)
             return Number.isFinite(n) ? n : fallback
           }
-          // character-pack.ts is JavaScript, so every name it takes without a default reads as required.
           resObj = await importCharacterGlb({
             glbBytes,
             name: url.searchParams.get('name') ?? undefined,
@@ -66,11 +65,11 @@ export function createWorkbenchHandler({ root, workbenchDir, studioOn, workbench
             heightM: finiteParam(url.searchParams.get('heightM'), 1.76),
             maxTexSize: finiteParam(url.searchParams.get('tex'), 1024),
             faceOffsetDeg: finiteParam(url.searchParams.get('face'), 0),
-          } as Parameters<typeof importCharacterGlb>[0])
+          })
         } else {
           const body = await readJsonBody(req, res)
           if (!body) return true
-          let glbPath: string | null = null
+          let glbPath: string
           if (typeof body.file === 'string' && body.file.trim()) {
             const fn = body.file.trim()
             if (fn.includes('/') || fn.includes('\\') || fn.includes('..') || !fn.toLowerCase().endsWith('.glb')) {
@@ -104,7 +103,7 @@ export function createWorkbenchHandler({ root, workbenchDir, studioOn, workbench
             maxTexSize: finiteBody(body.tex, 1024),
             faceOffsetDeg: finiteBody(body.face, 0),
             keepRootMotion: body.keepRootMotion === true,
-          } as Parameters<typeof importCharacterGlb>[0])
+          })
         }
         const { outPath: _p, ...character } = resObj
         send(res, 200, JSON.stringify({ ok: true, character }), MIME_TYPES['.json'])

@@ -57,7 +57,12 @@ export interface GraphRoad {
   /** The city's number for the street segment, null where none matched. */
   cnn?: string | null
   name: string
+  /** OSM's `layer`: '0' on the ground. The oldest graphs leave it out. */
+  layer?: string
 }
+
+/** A footway beside a road, or a way over one. `kind` is OSM's word for it: 'sidewalk', 'steps', 'pedestrian' and others. */
+export interface GraphWalk { id: string; line: Point[]; kind: string; bridge?: string | null; tunnel?: string | null; layer?: string }
 
 /** One piece of a mapped crossing between two OSM nodes. */
 export interface GraphCrossing {
@@ -88,7 +93,9 @@ export interface StreetGraph {
   roads: GraphRoad[]
   crossings?: GraphCrossing[]
   kerbs?: GraphKerb[]
-  pavements?: { id: string; line: Point[] }[]
+  pavements?: GraphWalk[]
+  /** The roads that are closed to cars, which the oldest graphs do not list. */
+  closed?: GraphRoad[]
   tracks?: GraphTrack[]
   /** 1 where the kerbs were cut with the ground in the tiles (bay/ground_stage.py). */
   ground?: number

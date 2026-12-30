@@ -25,8 +25,8 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import type { CoreFullExports } from '../page/core-abi.d.ts'
 import type { ReleasePointer } from './place-rules.ts'
-import type { Point } from './road-surface.ts'
-import type { CityManifest, CoreFile, LoadedTile, SurveyedGraph, SurveyedWalk, Vec3 } from './shapes.ts'
+import type { GraphWalk, Point, StreetGraph } from './road-surface.ts'
+import type { CityManifest, CoreFile, LoadedTile, Vec3 } from './shapes.ts'
 
 const here = new URL('..', import.meta.url).pathname
 /** An option's value; an option given with no value after it (the end, or another `--option`) is an error. */
@@ -193,8 +193,8 @@ interface RoadSeg extends Piece { way: string; nodes: [number, number]; lanes: n
 interface GroundRoad extends RoadSeg { half: number }
 const roadSegMap = new Map<string, RoadSeg>()
 const bridgeSegs: Piece[] = []
-const stepSegs: SurveyedWalk[] = []
-const sidewalkSegs: SurveyedWalk[] = []
+const stepSegs: GraphWalk[] = []
+const sidewalkSegs: GraphWalk[] = []
 const seenPave = new Set<string>()
 const surveyedBoxes: number[][] = []
 for (const [sqKey, ginfo] of Object.entries(manifest.graph || {})) {
@@ -204,7 +204,7 @@ for (const [sqKey, ginfo] of Object.entries(manifest.graph || {})) {
     const sz0 = Math.round((4250 - parts[1] - 1) * 10000)
     surveyedBoxes.push([sx0, sz0, sx0 + 10000, sz0 + 10000])
   }
-  const graph: SurveyedGraph = JSON.parse(readFileSync(join(release, ginfo.path), 'utf8'))
+  const graph: StreetGraph = JSON.parse(readFileSync(join(release, ginfo.path), 'utf8'))
   for (const r of [...(graph.roads || []), ...(graph.closed || [])]) {
     const way = r.id.split('/')[0]
     const ends = r.nodes[0] < r.nodes[1] ? [0, 1] : [1, 0]

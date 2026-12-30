@@ -20,9 +20,8 @@ export interface LightsSpec { name: string; assetId: string; shots: WorkbenchSho
 /** The workbench spec (`{ name, assetId, shots }`) that captures car `id` for the lamp gates. */
 export function lightsSpec(id: string): LightsSpec {
   if (!Object.hasOwn(HERO_VEHICLES, id)) throw new Error(`"${id}" is not a hero vehicle (${Object.keys(HERO_VEHICLES).join(', ')})`)
-  // workbench-shots.ts freezes its shots one by one, which loses their type: they are `WorkbenchShot`s. Both of
-  // `DAY_SHOT_NAMES` are podium shots.
-  return { name: `${id}-lights`, assetId: id, shots: [...nightShots(NIGHT_VARIANT[id]), ...DAY_SHOT_NAMES.map((n) => (PODIUM_SHOTS as readonly WorkbenchShot[]).find((s) => s.name === n)!)] as WorkbenchShot[] }
+  // Both of `DAY_SHOT_NAMES` are podium shots.
+  return { name: `${id}-lights`, assetId: id, shots: [...nightShots(NIGHT_VARIANT[id]), ...DAY_SHOT_NAMES.map((n) => PODIUM_SHOTS.find((s) => s.name === n)!)] }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

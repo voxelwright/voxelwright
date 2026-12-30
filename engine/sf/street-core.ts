@@ -10,6 +10,7 @@ import type { CoreSubset } from '../page/core-abi.d.ts'
 import { grid } from '../page/marks.ts'
 import { installMarks } from '../page/wasm.ts'
 import { place } from '../runtime/utm.ts'
+import type { GraphCrossing, GraphKerb, GraphRoad as SurveyRoad, GraphTrack, GraphWalk as SurveyWalk, Point, StreetGraph as SurveyGraph } from './road-surface.ts'
 import type { Vec3 } from './shapes.ts'
 
 // Everything on the ground here is in cells of 10 cm, east then south in the city's frame.
@@ -46,36 +47,21 @@ export interface StreetIdentity {
   bundle?: string
 }
 
-/** A line on the ground, in whole cells. */
-type GroundLine = [x: number, z: number][]
-/** A stretch of street between two junctions. Tags are OpenStreetMap's, as text; `cnn` is the city's own number for it. */
-export interface GraphRoad {
-  id: string
-  nodes: number[]
-  line: GroundLine
-  lanes: number
-  lanesInferred: boolean
-  cnn: string | null
-  name: string
-  highway: string
-  tunnel: string
-  bridge: string
-  layer: string
-}
+/** A stretch of street between two junctions, as every graph made today says it. */
+export interface GraphRoad extends SurveyRoad { lanesInferred: boolean; cnn: string | null; tunnel: string; bridge: string; layer: string }
 /** A footway beside a road, or a way over one. */
-export interface GraphWalk { id: string; nodes: number[]; line: GroundLine; kind: string; markings: string | null }
+export interface GraphWalk extends SurveyWalk { nodes: number[]; markings: string | null }
 /** The streets of one survey square (sf/pilot-graph and a release's graph/, written by bay/street_graph.py). */
-export interface StreetGraph {
+export interface StreetGraph extends SurveyGraph {
   version: number
-  square: string
   roads: GraphRoad[]
   /** Pairs of roads one may turn between. */
   turns: string[][]
   pavements: GraphWalk[]
-  crossings: GraphWalk[]
-  kerbs: { id: string; line: GroundLine }[]
-  tracks: { id: string; nodes: number[]; line: GroundLine }[]
-  parking: { id: string; line: GroundLine; side: string; kind: string }[]
+  crossings: (GraphWalk & GraphCrossing)[]
+  kerbs: GraphKerb[]
+  tracks: (GraphTrack & { nodes: number[] })[]
+  parking: { id: string; line: Point[]; side: string; kind: string }[]
 }
 
 /** One object a release's manifest names. */

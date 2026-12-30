@@ -12,7 +12,7 @@ import { readBake } from './hms-read.ts'
 import { LAYER_NAME, boundsOf, gateOutPath, plotSamples, sampleSurface, shellTriangles } from './shell.ts'
 import { paintSideView, readSurfaceMask } from './paint-view.ts'
 import type { CarSide, SideView, SurfaceMask } from './paint-view.ts'
-import type { HeroPart, HeroVehicle, HmsMesh } from '../shapes.ts'
+import type { HeroPart, HmsMesh } from '../shapes.ts'
 import type { Gate } from './run.ts'
 
 /** Raster pixels per cell for the trim view. */
@@ -85,7 +85,7 @@ export const gate: Gate<'bake', Record<string, number | null>> = {
   // Blocking: the Richter sill (mask view seen) and the patrol side marker (per reference) are real; cars without a `parts` field stay unmeasured.
   blocking: true,
   async run({ id, bakeDir }) {
-    const hero: HeroVehicle | null = heroVehicle(id)
+    const hero = heroVehicle(id)
     const bake = readBake(bakeDir, id)
     if (!bake) return { status: 'unmeasured', measure: null, limit: null, where: null, note: `no baked hero mesh for ${id} in ${bakeDir}` }
     if (!hero?.parts) return { status: 'unmeasured', measure: null, limit: null, where: null, note: `${id}'s registry entry lists no parts` }

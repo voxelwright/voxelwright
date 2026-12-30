@@ -2289,15 +2289,6 @@ async function cmdRun() {
   }
 }
 
-/** A car's scorecard, as much as is read here. */
-interface Scorecard { counts: Record<string, number>; exit: number }
-/** What is used of sf/gates/run.ts: a directory it is not given leaves the gates that read it unmeasured. */
-interface GateRunner {
-  runGates(asked: { id: string; bakeDir?: string | null; captureDir?: string | null; oracleDir?: string | null; strict?: boolean }): Promise<Scorecard>
-  writeScorecard(outDir: string, card: Scorecard): { json: string; text: string }
-  scorecardText(card: Scorecard): string
-}
-
 /** What `cmdRun` read off the command line, and the daemon it found. */
 interface RunSetup {
   t0: number
@@ -2442,7 +2433,7 @@ async function runWith(st: DaemonState, { t0, resolved, outDir, wantAutoCrops, r
   // retired with the Gen 2 bake (#1601), so those gates read `--oracle <dir>` or stay unmeasured; `--no-gates` skips all.
   if (/-all$/.test(resolved.suite) && !hasFlag('no-gates')) {
     const oracleDir = flag('oracle') ? resolve(flag('oracle')!) : null
-    const { runGates, writeScorecard, scorecardText } = await import('./gates/run.ts') as GateRunner
+    const { runGates, writeScorecard, scorecardText } = await import('./gates/run.ts')
     const card = await runGates({ id: resolved.assetId, bakeDir: assetDir, captureDir: outDir, oracleDir, strict: hasFlag('strict') })
     scorecardInfo = { ...writeScorecard(outDir, card), counts: card.counts, exit: card.exit }
     console.error(scorecardText(card))

@@ -21,11 +21,11 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { CoreExports } from '../page/core-abi.d.ts'
 import type { ReleasePointer } from './place-rules.ts'
-import type { Point } from './road-surface.ts'
-import type { LoadedTile, SurveyedRoad } from './shapes.ts'
+import type { GraphRoad, Point } from './road-surface.ts'
+import type { LoadedTile } from './shapes.ts'
 
 /** What is read of a road in a street graph. The lanes and the line are read as if a graph could leave them out. */
-export type GradedRoad = Pick<SurveyedRoad, 'id' | 'highway' | 'bridge' | 'tunnel'> & { layer?: string | number; lanes?: number; name?: string; line?: Point[] }
+export type GradedRoad = Pick<GraphRoad, 'id' | 'highway' | 'bridge' | 'tunnel'> & { layer?: string | number; lanes?: number; name?: string; line?: Point[] }
 /** A piece of a ground motorway between the OSM nodes `a` and `b`. */
 export interface GroundSegment { way: string; a: string; b: string; name: string; lanes: number; hw: string; line: Point[] }
 /** Where a bridge comes down on each ground way, by the way's id. */
