@@ -1,4 +1,5 @@
 // Tier 2 GPU device-loss rebinding and player recovery wiring extracted from `tier2.ts` (#1883).
+import type { PacingFeature } from '../../../../../engine/page/features/pacing.ts'
 import type { AvatarController } from '../../../../../engine/page/avatar-api.ts'
 import { STREAM } from '../../../../../engine/page/bay.ts'
 import type { PlayerHealth } from '../../../../../engine/page/damage-events.ts'
@@ -275,6 +276,13 @@ export function loadTier2DeferredModules() {
   ])
 }
 
+/** `engine.perf`: the pacing feature's numbers, as checks read and set them. */
+export type PerfSurface = Pick<PacingFeature, 'tier' | 'profile' | 'lockedFps' | 'climbedFps' | 'refreshHz' | 'interval'> & {
+  mode: PacingFeature['mode']
+  rate: PacingFeature['rate']
+  motionBlur: PacingFeature['motionBlur']
+}
+
 /** Boots racing features, PWA play/launch sync, and `compat` perf/rubber/avatar surface (#840, #1883). */
 export async function wireTier2RacingAndShell(deps: {
   readonly marine: RacingBootDeps['marine']
@@ -374,7 +382,7 @@ export async function wireTier2RacingAndShell(deps: {
       get profile() { return pacing.profile }, get rate() { return pacing.rate }, set rate(fps: number) { graphics.graphics.resolution.set({ target: fps }) },
       get lockedFps() { return pacing.lockedFps }, get climbedFps() { return pacing.climbedFps }, get refreshHz() { return pacing.refreshHz }, get interval() { return pacing.interval },
       get motionBlur() { return pacing.motionBlur }, set motionBlur(strength: number) { pacing.setMotionBlur(strength) },
-    },
+    } satisfies PerfSurface,
     rubber: { get stamped() { return tireRubber.stamped } },
   })
   return racingBoot
