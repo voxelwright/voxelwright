@@ -1,6 +1,6 @@
 // A rule brings living things into the world (#245, for #264). No page: the real server and world process, and a
 // rule that is no game (a marshal who sets out what is asked for, puts people in the seats, sends them off and
-// clears up). The kept set (rules/kept.mjs) stands, drives, hovers; seats are for as many as a thing has room for;
+// clears up). The kept set (rules/kept.ts) stands, drives, hovers; seats are for as many as a thing has room for;
 // what the rule brought it takes away, and all of it goes when the rule does.
 //
 //   node test/brings.mjs

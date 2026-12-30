@@ -7,7 +7,7 @@ import type { CombatSound } from '../../../../../engine/page/sound/combat.ts'
 import type { Link } from '../../../../../engine/page/link.ts'
 import type { Hit, Shot } from '../../../../../engine/page/fired.ts'
 import type { CombatTools, RayHit } from '../../../../../engine/page/combat-api.ts'
-import { BLADE, CUT, CUT_MOST, DENT, FIRE, LASER, LASER_FAR, PANE, ROUND, ROUND_FAR, TYRE, WAVE } from '../../../../../engine/rules/shots.mjs'
+import { BLADE, CUT, CUT_MOST, DENT, FIRE, LASER, LASER_FAR, PANE, ROUND, ROUND_FAR, TYRE, WAVE } from '../../../../../engine/rules/shots.ts'
 
 type P3 = readonly [number, number, number]
 /** How heavy a round of each calibre lands. */

@@ -265,7 +265,7 @@ export interface Person {
   /** How far they are gone into passive mode, 0 to 1 (ghost-look.ts): they and what is in their hand are drawn see-through. */
   ghost?: number
   ragdollPose?: RagdollRenderPose
-  /** A player's own colour, which their name is written in (rules/player-colour.mjs). */
+  /** A player's own colour, which their name is written in (rules/player-colour.ts). */
   colour?: string
   /** Where the feet are. */
   at: readonly [number, number, number]

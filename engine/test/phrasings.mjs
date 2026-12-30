@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 
 /**
- * The made-up shelf, as the asker's own: the owner's two cars as make/import.mjs keeps them, a water ball, a Formula 1
+ * The made-up shelf, as the asker's own: the owner's two cars as make/import.ts keeps them, a water ball, a Formula 1
  * car, two entries once kept under wishes to change a thing (with the words they were kept under then), and two
  * more. Only what matching reads: the words written literally as they were kept, so that how words are read now does
  * not change the shelf.
@@ -30,7 +30,7 @@ export const called = (entry) => (entry ? `${entry.wish} / ${entry.name}` : null
 
 /** Words in no kept thing, beginning none and a letter off none: checked against both shelves below. */
 export const FOREIGN = ['zorbly', 'quimpet']
-/** Words the base read as words and now say nothing (make/library.mjs EMPTY): what typed text means without them. */
+/** Words the base read as words and now say nothing (make/library.ts EMPTY): what typed text means without them. */
 export const SAY_NOTHING = ['with', 'and', 'this', 'that', 'these', 'those', 'it', 'them']
 export const without = (text) => {
   const left = text.split(/(\s+)/).filter((w) => !SAY_NOTHING.includes(w.toLowerCase())).join('').replace(/\s+/g, ' ').replace(/^ /, '')

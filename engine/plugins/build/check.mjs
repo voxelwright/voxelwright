@@ -6,7 +6,7 @@
 //
 //   node plugins/build/check.mjs
 import { existsSync, readFileSync } from 'node:fs'
-import { guideFor } from '../../make/rules.mjs'
+import { guideFor } from '../../make/rules.ts'
 import { until, wait, world } from '../../test/plugkit.mjs'
 import buildPlugin, { BUILDS_A_RULE } from './world.mjs'
 
@@ -110,7 +110,7 @@ const PLAIN = [P[0] - 125, P[1] - 150, P[0] + 125, P[1] + 60], STREET = [S[0] - 
 
 try {
   const guide = guideFor(await (await fetch(`${w.url}/world/`)).text())
-  check(guide.includes('world.build(id, {at, parts})') && guide.includes("on('built'") && guide.includes('stands on top of it'), 'a model writing rules is shown world.build, every line of it, and what it hears (the guide, as make/rules.mjs cuts it)')
+  check(guide.includes('world.build(id, {at, parts})') && guide.includes("on('built'") && guide.includes('stands on top of it'), 'a model writing rules is shown world.build, every line of it, and what it hears (the guide, as make/rules.ts cuts it)')
   await w.post('join', { by: 'wren', at: [P[0], P[1] - 60] })
   const before = { plain: await tops(PLAIN), street: await tops(STREET) }
 

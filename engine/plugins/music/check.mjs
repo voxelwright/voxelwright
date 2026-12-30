@@ -3,7 +3,7 @@
 // what is heard). Two rules that are not alike and are no game: a lighthouse and a dancing class.
 //
 //   node plugins/music/check.mjs
-import { guideFor } from '../../make/rules.mjs'
+import { guideFor } from '../../make/rules.ts'
 import { MODES, MOODS, PACE } from '../../page/sound/music/compose.ts'
 import { until, wait, world } from '../../test/plugkit.mjs'
 

@@ -16,7 +16,7 @@
 //   state     () => any        what to hand the next version of this plugin when it is picked up again (`world.was`)
 //   close     () => {}         it is being replaced or taken away: stop timers
 //   recored   () => {}         the core was swapped for another build (serve.mjs `coreLook`): set again what was set in it
-// The doors (`world`): builds (rules/built.mjs), core() (the core's exports, as they are now: ask each time, never keep it), folk (everyone with a body, by name), living(id) (a living thing's current position, or null), text (cleans what someone wrote), tell (says where a
+// The doors (`world`): builds (rules/built.ts), core() (the core's exports, as they are now: ask each time, never keep it), folk (everyone with a body, by name), living(id) (a living thing's current position, or null), text (cleans what someone wrote), tell (says where a
 // body is to pages), release (lets a taken resident go), look and stand (the world's cells), tall, happen(event, e)
 // (every rule that listens hears it), hear(ruleId, event, e) (one rule hears it), pages.state(any) (this plugin's
 // page side on every page is given it, late joiners too: latest wins) and pages.once(any) (given to pages there now,
@@ -69,7 +69,7 @@ export function found(dir) {
     if (both) p.error = both
     else if (world !== null && /(from|import)\s*\(?\s*['"]\.\//.test(world)) p.error = `${module} imports a file from its own folder: a plugin\'s world side is one file (it may import from the engine: ../../)`
     else if (guide.length > GUIDE_MOST) p.error = `guide.txt is ${guide.length} characters and may be at most ${GUIDE_MOST}`
-    // The guide's reader (make/rules.mjs) drops lines that begin POST or GET, and ends RULES at a line of capitals.
+    // The guide's reader (make/rules.ts) drops lines that begin POST or GET, and ends RULES at a line of capitals.
     else if (guide && guide.split('\n').some((l) => /^\s*(POST|GET) /.test(l) || /^[A-Z][A-Z ]*[A-Z]$/.test(l) || !l.trim())) p.error = 'guide.txt has a blank line, a heading in capitals or a line that begins POST or GET: a model writing rules would not be shown it'
     out.push(p)
   }

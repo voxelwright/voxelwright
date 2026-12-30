@@ -413,7 +413,7 @@ function fineSend(keptHash, res, head = false) {
   res.end(bytes)
 }
 
-/** How long the cars people had brought stay, and how many each may have a minute (--valet-left, --valet-idle: seconds; --valet-minute): rules/valet.mjs has what they are if not said. */
+/** How long the cars people had brought stay, and how many each may have a minute (--valet-left, --valet-idle: seconds; --valet-minute): rules/valet.ts has what they are if not said. */
 const VALET = Object.fromEntries(['left', 'idle', 'minute'].map((k) => [k, Number(arg(`valet-${k}`, 'NaN'))]).filter(([, v]) => v > 0))
 const { open } = createWorldHost({
   HOME,

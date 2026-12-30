@@ -34,7 +34,7 @@ export default ({ folk, text, stand, pages }) => {
         const times = (asked.get(p.by) ?? []).filter((t) => now - t < 60_000)
         if (times.length >= A_MINUTE) return wrong(`at most ${A_MINUTE} things a minute are asked for one person`)
         asked.set(p.by, [...times, now])
-        // Into the hand (#246): the page of the one it is for picks it up as soon as it stands, as if they had (rules/holding.mjs).
+        // Into the hand (#246): the page of the one it is for picks it up as soon as it stands, as if they had (rules/holding.ts).
         // The rule hears `held`, with the thing's id, as it does of anything picked up.
         if (w.hold !== undefined && typeof w.hold !== 'boolean') return wrong('hold is true to have the thing put in their hand when it is made')
         pages.once({ for: p.by, wish, at, rule: rule.id, ...(w.hold === true ? { hold: true } : {}) })

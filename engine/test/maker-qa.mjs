@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { probePlacedObjects, probeMadeRows } from '../make/qa-probes.mjs'
-import { make } from '../make/maker.mjs'
-import { probePlacement } from '../make/place.mjs'
+import { probePlacedObjects, probeMadeRows } from '../make/qa-probes.ts'
+import { make } from '../make/maker.ts'
+import { probePlacement } from '../make/place.ts'
 
 const floor = (_x, y) => y < 0 ? 1 : 0
 const box = { id: 'bench', center: [0, 2, 0], halfExtents: [3, 2, 2] }

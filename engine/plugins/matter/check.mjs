@@ -2,7 +2,7 @@
 // wrong is refused in words. (What a weight does to a fall is the core's own test: kinds.rs, bodies.rs.)
 //
 //   node plugins/matter/check.mjs
-import { guideFor } from '../../make/rules.mjs'
+import { guideFor } from '../../make/rules.ts'
 import { until, world } from '../../test/plugkit.mjs'
 import matterPlugin from './world.mjs'
 

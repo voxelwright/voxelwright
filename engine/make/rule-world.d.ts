@@ -1,6 +1,6 @@
 // Type description of what a sandboxed rule can see (#2877).
 // Grounded in:
-//   - engine/rules/box.mjs (GUEST wrapper, `on`, `world` properties & helpers)
+//   - engine/rules/box.ts (GUEST wrapper, `on`, `world` properties & helpers)
 //   - engine/world.mjs (`people`, `residents`, `city`, `does` built-ins)
 //   - engine/rules/{run,things,bodies,blows,hands,holding,living-city}.mjs
 //   - engine/mind/{think,form}.mjs
@@ -907,7 +907,7 @@ type WithId<T> = T & { id: string }
  * Kept in 1-to-1 sync by `engine/test/rule-check.mjs`.
  */
 interface WorldRequests {
-  // Mini-game commands (engine/rules/run.mjs)
+  // Mini-game commands (engine/rules/run.ts)
   risingLava(fields: RisingHazardFields): void
   risingFlood(fields: RisingHazardFields): void
   crumblingTrail(fields: CrumblingTrailFields): void

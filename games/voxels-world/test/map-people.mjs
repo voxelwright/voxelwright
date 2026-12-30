@@ -6,7 +6,7 @@
 import { cornerSpot, mapName, markTurn, placeNames } from '../../../engine/page/minimap/people.ts'
 import { cameraMatrices, projectMapPoint } from '../../../engine/page/map-gpu.ts'
 import { beside, createMapPeople } from '../places/sf/main/map-people.ts'
-import { colourOf, COLOURS } from '../../../engine/rules/player-colour.mjs'
+import { colourOf, COLOURS } from '../../../engine/rules/player-colour.ts'
 import * as presence from '../../../engine/page/presence.ts'
 
 let failed = 0, checked = 0

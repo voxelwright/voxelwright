@@ -8,7 +8,7 @@
 //   20..25: 6 breakaway/articulated body panels (FRONT_BUMPER, REAR_BUMPER, HOOD, TAILGATE, GRILLE_FRONT, AUX)
 //   26..27: optional Door_RL, Door_RR
 // Zero hardcoded float offsets live here: every pose slot reads from `SCULPTED_POSE_LAYOUT`.
-import { seatsOf } from '../rules/car-seats.mjs'
+import { seatsOf } from '../rules/car-seats.ts'
 import { huskModelMatrix, type HuskCarPose } from './husk-car.ts'
 import { HUSK_MIN_ROUGHNESS, type HuskPaintOverride } from './husk-materials.ts'
 import { STREET_WHEEL_ID, writeVehicleSurface } from './vehicle-surface.ts'

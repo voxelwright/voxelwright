@@ -19,7 +19,7 @@ import { runningAt, strideAt } from './people.ts'
 import { personTrack, type PersonTrack } from './person-track.ts'
 import { moveOf, NAMED, type Move } from './moves.ts'
 import { save } from './save.ts'
-import { colourOf, seedOf } from '../rules/player-colour.mjs'
+import { colourOf, seedOf } from '../rules/player-colour.ts'
 export { colourOf, seedOf }
 import { towardGhost } from './ghost-look.ts'
 
@@ -39,7 +39,7 @@ export interface Here {
   readonly riding?: string
   /** Whether they are at the wheel of it, not in another seat. */
   readonly drives: boolean
-  /** Passive (rules/passive.mjs): players cannot hurt them, nor they players. And how much of a ghost they are drawn as, 0 to 1. */
+  /** Passive (rules/passive.ts): players cannot hurt them, nor they players. And how much of a ghost they are drawn as, 0 to 1. */
   readonly passive: boolean; readonly ghost: number
   /** Passive still, and about to be no more. */
   readonly ends: boolean
@@ -73,7 +73,7 @@ const DOTS = ['.', '..', '...']
 /** No move at all: what a body comes to rest in. */
 const REST: Move = { keys: [{ t: 0 }], hold: true }
 
-export function presence(far: Link, folk: People, hud: Hud, eye: () => { at: [number, number, number]; yaw: number; frame?: readonly [number, number, number, number]; emote?: { readonly n: number; readonly name: string; readonly over?: number }; act?: Act }, taken: Set<number>): { /** A shot, a swing or a reload of someone else, at the moment they are drawn doing it, and the number their figure goes by: for its flash, its round and its sound. */ ondeed: ((deed: Deed, seed: number) => void) | null; /** Draws whoever is on their way into a car or out of one (car-told.ts). */ cars: CarDoorsTold | null; readonly count: number; readonly name: string; say(text: string): void; standing(): readonly (readonly [number, number, number])[]; where(by: string): readonly [number, number, number] | null; ghosts(out: Ghostly[]): void; driven(ref: string): boolean; everyone(): readonly Here[]; /** Every player among them, for a shot at one (rules/hits.mjs). This page's own list: read it, do not keep it. */ aimed(): readonly Aimed[] } {
+export function presence(far: Link, folk: People, hud: Hud, eye: () => { at: [number, number, number]; yaw: number; frame?: readonly [number, number, number, number]; emote?: { readonly n: number; readonly name: string; readonly over?: number }; act?: Act }, taken: Set<number>): { /** A shot, a swing or a reload of someone else, at the moment they are drawn doing it, and the number their figure goes by: for its flash, its round and its sound. */ ondeed: ((deed: Deed, seed: number) => void) | null; /** Draws whoever is on their way into a car or out of one (car-told.ts). */ cars: CarDoorsTold | null; readonly count: number; readonly name: string; say(text: string): void; standing(): readonly (readonly [number, number, number])[]; where(by: string): readonly [number, number, number] | null; ghosts(out: Ghostly[]): void; driven(ref: string): boolean; everyone(): readonly Here[]; /** Every player among them, for a shot at one (rules/hits.ts). This page's own list: read it, do not keep it. */ aimed(): readonly Aimed[] } {
   const asked = new URLSearchParams(location.search).get('name')
   let kept = ''
   try { kept = save.prefs.getItem('village.name') ?? '' } catch { /* a page that may keep nothing */ }

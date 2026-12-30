@@ -1,4 +1,4 @@
-// How far a stranger's word of where they are is taken (#2460, rules/honest-place.mjs). Somebody walks, sprints, falls,
+// How far a stranger's word of where they are is taken (#2460, rules/honest-place.ts). Somebody walks, sprints, falls,
 // flies, is thrown and gets out of a car at speed, and their page tells of it ten times a second over lines that hold
 // tellings up, stand still for two seconds and lose some: never refused. A page that says what nobody can do is, by the
 // rule, by the page's own line (page/link.ts) and by a real world behind a real door. The lines are played by hand from
@@ -15,7 +15,7 @@ import { serve } from './kit.mjs'
 import { AS_IT_IS, CANOPY, jumpSpeedOf } from '../page/person.ts'
 import { link } from '../page/link.ts'
 import { PROTO, signed } from '../page/wire.ts'
-import { honestPlaces, leapt, SETTLES, TRAVEL_EVERY, WAYS } from '../rules/honest-place.mjs'
+import { honestPlaces, leapt, SETTLES, TRAVEL_EVERY, WAYS } from '../rules/honest-place.ts'
 
 const random = (seed) => () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -234,7 +234,7 @@ mock.module('node-datachannel/polyfill', { namedExports: { RTCPeerConnection: Pe
 mock.module('node-datachannel', { namedExports: { setSctpSettings() {} } })
 globalThis.WebSocket = class { static last; readyState = 1; constructor() { globalThis.WebSocket.last = this; setTimeout(() => this.onopen?.()) } send() {} close() { this.onclose?.() } }
 const { door } = await import('../door.mjs')
-const { KEPT, rowsOf } = await import('../rules/kept.mjs')
+const { KEPT, rowsOf } = await import('../rules/kept.ts')
 
 test('a real world behind its door holds a stranger where they were, and the door goes by the same place', async (t0) => {
   const folder = mkdtempSync(join(tmpdir(), 'honest-')), ADMIN = 'cedar-kettle-17'

@@ -1,13 +1,13 @@
 // A ghost keeps up with its person (#264, the bodies lane): no page, no server, under a second.
 // Someone at a page says where they are ten times a second. A ghost put only where they were last said to be is up
-// to 45 cm behind a runner, and a shot that would have hit them passes behind. `rules/blows.mjs` carries each ghost
+// to 45 cm behind a runner, and a shot that would have hit them passes behind. `rules/blows.ts` carries each ghost
 // on between tellings as its person was going; this measures how far the ghost is from where the person really is,
 // with a core that only writes down where it is told to put things.
 //
 //   node test/ghost.mjs
-import { blows } from '../rules/blows.mjs'
-import { holding } from '../rules/holding.mjs'
-import { rules as ruling } from '../rules/run.mjs'
+import { blows } from '../rules/blows.ts'
+import { holding } from '../rules/holding.ts'
+import { rules as ruling } from '../rules/run.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }

@@ -1,5 +1,5 @@
 // Where a car's middle of mass is, and how it is turned, when it stands parked at a place: the one sum behind a car
-// brought out for someone alone (summon.ts) and one the shared world brings out (rules/valet.mjs). On a hill it lies
+// brought out for someone alone (summon.ts) and one the shared world brings out (rules/valet.ts). On a hill it lies
 // along the road, all its wheels down (#2496).
 import type { Motor } from './types.ts'
 

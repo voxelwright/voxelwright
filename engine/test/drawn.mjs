@@ -1,4 +1,4 @@
-// A thing drawn and carved (#245, make/drawn.mjs). The real page in Chrome, a shared world of its own, and the
+// A thing drawn and carved (#245, make/drawn.ts). The real page in Chrome, a shared world of its own, and the
 // helper with stand-ins: a drawer that serves a sheet kept on disk (test/drawn/racer.png, test/drawn/hydrant.png:
 // two sheets drawn by make-sheets.py) and a model that says the facts a picture cannot. The
 // builder is the real one (draw/build.py through uv). A wish that nothing kept answers is drawn, built and stands;
@@ -17,7 +17,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { helper } from '../helper.mjs'
 import { undo } from '../make.mjs'
-import { falsOwn } from '../make/drawn.mjs'
+import { falsOwn } from '../make/drawn.ts'
 import { arg, chrome, here, serve } from './kit.mjs'
 
 const failures = []

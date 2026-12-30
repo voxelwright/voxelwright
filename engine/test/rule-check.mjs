@@ -1,6 +1,6 @@
 // Static rule type-checking tests (#2877):
 //   - 1-to-1 parity between `engine/make/rule-world.d.ts` (`WorldRequests`) and the world's `does`
-//     table (built-ins in `world.mjs`, mini-game commands in `rules/run.mjs`, and every bundled
+//     table (built-ins in `world.mjs`, mini-game commands in `rules/run.ts`, and every bundled
 //     plugin in `engine/plugins/*/world.mjs`).
 //   - Every working rule in the repo passes with zero refusals.
 //   - Clear mistakes (syntax, unknown names, unknown `world` members, misspelled known fields,
@@ -8,7 +8,7 @@
 //     type mismatches never refuse on their own.
 //   - What the rule sandbox runs is not refused: each such rule is run in the real sandbox here too.
 //   - A checker that is missing, will not start or fails logs one line and skips cleanly.
-//   - `engine/make/rules.mjs` (`write`) refuses via the existing retry path before starting a trial,
+//   - `engine/make/rules.ts` (`write`) refuses via the existing retry path before starting a trial,
 //     and puts the last try to its trial whatever the check says.
 //
 //   node --test engine/test/rule-check.mjs
@@ -18,11 +18,11 @@ import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import test, { after, before } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { openRuleChecker, ruleWorldDts } from '../make/rule-check.mjs'
-import { write } from '../make/rules.mjs'
+import { openRuleChecker, ruleWorldDts } from '../make/rule-check.ts'
+import { write } from '../make/rules.ts'
 import { found } from '../plugins.mjs'
-import { open } from '../rules/box.mjs'
-import { miniGameCommands } from '../rules/run.mjs'
+import { open } from '../rules/box.ts'
+import { miniGameCommands } from '../rules/run.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const engineDir = dirname(here)
@@ -449,7 +449,7 @@ test('missing @typescript/native package logs one line and skips check cleanly',
   missing.close()
 })
 
-test('write() in engine/make/rules.mjs asks again before any trial, and puts only the last try to one', async () => {
+test('write() in engine/make/rules.ts asks again before any trial, and puts only the last try to one', async () => {
   const origFetch = globalThis.fetch
   const fetched = []
   globalThis.fetch = async (url) => {

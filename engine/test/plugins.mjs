@@ -7,7 +7,7 @@
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { guideFor } from '../make/rules.mjs'
+import { guideFor } from '../make/rules.ts'
 import { arg, chrome, here } from './kit.mjs'
 import { until, wait, world } from './plugkit.mjs'
 

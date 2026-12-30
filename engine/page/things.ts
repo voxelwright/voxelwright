@@ -32,14 +32,14 @@ export interface Thing {
   grain?: 4 | 8
   /** The box that holds its cells: [x0, y0, z0, x1, y1, z1], the high corner not filled. */
   box: [number, number, number, number, number, number]
-  /** Who holds it, while someone does (rules/holding.mjs): its cells are then in nobody's world, and it is not found by a place. */
+  /** Who holds it, while someone does (rules/holding.ts): its cells are then in nobody's world, and it is not found by a place. */
   held?: string | null
   /** A car the valet brought (#2447): `by` is whose. Its cells were never the world's: it is a body from the start. */
   valet?: true
   parts?: unknown
   behaviour?: unknown
   controls?: unknown
-  /** What it was asked to do and measured doing ({asked, measured}: names of numbers; make/alive.mjs): data, checked where it is shown. */
+  /** What it was asked to do and measured doing ({asked, measured}: names of numbers; make/alive.ts): data, checked where it is shown. */
   facts?: unknown
   seats?: unknown
   sounds?: unknown
@@ -79,7 +79,7 @@ export function things(): Things {
       const known = all.get(echo.thing.id)
       if (known) {
         Object.assign(known, echo.thing)
-        // Put down, its cells are the rows it was put down as (rules/holding.mjs).
+        // Put down, its cells are the rows it was put down as (rules/holding.ts).
         if ((echo as { put?: unknown }).put !== undefined && echo.edit && echo.box && [1, 3, 4].includes(echo.edit[0])) { known.cells = Int32Array.from(echo.edit.slice(2)); known.box = echo.box; if (echo.edit[0] === 1) delete known.grain; else known.grain = echo.edit[0] === 3 ? 4 : 8 }
         tell('changed', known, live)
         return

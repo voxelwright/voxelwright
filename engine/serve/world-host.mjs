@@ -5,10 +5,10 @@ import { Worker } from "node:worker_threads"
 import { dirname, join } from "node:path"
 import { MIME_TYPES } from "../http-util.mjs"
 import { PILLAR } from "../page/link.ts"
-import { RULES_MOST } from "../rules/run.mjs"
-import { actTold, skinTold } from "../rules/figure.mjs"
-import { radioOf, SEATS } from "../rules/car-seats.mjs"
-import { seenShots } from "../rules/shots.mjs"
+import { RULES_MOST } from "../rules/run.ts"
+import { actTold, skinTold } from "../rules/figure.ts"
+import { radioOf, SEATS } from "../rules/car-seats.ts"
+import { seenShots } from "../rules/shots.ts"
 import { door } from "../mind/door.ts"
 import { text } from "../text.mjs"
 import { zoneOf } from "../anchor-zones.mjs"
@@ -111,7 +111,7 @@ function open(of) {
     }
     return { edit, box }
   }
-  // A car of the valet (#2447, rules/valet.mjs) lasts as long as someone plays with it: what the file holds of it alone
+  // A car of the valet (#2447, rules/valet.ts) lasts as long as someone plays with it: what the file holds of it alone
   // (its record with its cells, its coming and going) leaves the file soon after it goes, and a world that starts
   // again starts without them. `of`: which car a frame of the log is of.
   const PRUNE_AFTER = 60_000, frameOf = new WeakMap(), cleared = new Set()
@@ -360,8 +360,8 @@ function open(of) {
     // What a plugin says to its page side: for whoever reads now, and its state kept here for whoever joins.
     if (m.page) { const f = tell(PLUGGED, json(m.page)); if (m.page.state !== undefined) pluginStates.set(m.page.plugin, f); else if (m.page.gone) pluginStates.delete(m.page.plugin); return }
     // What rules offer people to do: for whoever reads now, and kept here for whoever joins.
-    // What bodies can do and how fast the world goes (rules/bodies.mjs): for whoever reads now, and kept for whoever joins.
-    // A blow on someone at a page (rules/blows.mjs): for whoever reads now; their own page acts on it, and keeps the health it costs. Never kept, and never passed over: nothing says it again.
+    // What bodies can do and how fast the world goes (rules/bodies.ts): for whoever reads now, and kept for whoever joins.
+    // A blow on someone at a page (rules/blows.ts): for whoever reads now; their own page acts on it, and keeps the health it costs. Never kept, and never passed over: nothing says it again.
     if (m.blow) { tell(BLOW, json(m.blow)); return }
     if (m.bodies) { bodied = tell(BODIES, json(m.bodies)); return }
     if (m.offers) { offered = tell(OFFERS, json(m.offers)); return }
@@ -547,14 +547,14 @@ function open(of) {
       // What their figure is doing, with every telling for as long as it does it.
       const act = actTold(b.act)
       // A stranger's (the door says which) is held to how fast anybody can go, and answered with where the world has them
-      // (rules/honest-place.mjs): `at`, their eyes, and `held` if that is not where they say. A world too busy to say does not keep them waiting.
+      // (rules/honest-place.ts): `at`, their eyes, and `held` if that is not where they say. A world too busy to say does not keep them waiting.
       const judged = b.stranger === true, id = judged ? questions++ : undefined
       const answered = judged ? new Promise((resolve) => { const timer = setTimeout(() => { waiting.delete(id); resolve(null) }, HERE_WAITS); waiting.set(id, (m) => { clearTimeout(timer); resolve(m) }) }) : null
       thread.postMessage({ id, here: { by, ...(judged ? { judged, ...(Number.isSafeInteger(b.travel) && b.travel >= 0 ? { travel: b.travel } : {}) } : {}), name: text(b.name, 24) || by, at: b.at, yaw: b.yaw ?? 0, ...(skin ? { skin } : {}), ...(act && b.seq !== undefined ? { act } : {}), ...(b.seq !== undefined ? { seq: b.seq } : {}), ...(emote && b.seq !== undefined ? { emote } : {}), ...(long > 1e-6 ? { frame: q.map((v) => Number((v / long).toFixed(4))) } : {}) } })
       const has = await answered
       send(res, 202, has?.at ? JSON.stringify({ at: has.at, ...(has.held ? { held: true } : {}) }) : '{}', MIME_TYPES['.json'])
     },
-    /** Someone does something a rule offers (rules/hands.mjs): the rule hears it, with what the aim met. */
+    /** Someone does something a rule offers (rules/hands.ts): the rule hears it, with what the aim met. */
     async act(req, res) {
       if (down) return send(res, 503, 'the world has stopped')
       const b = await body(req, 1024), by = text(b?.by, 24), three = (a, most) => Array.isArray(a) && a.length === 3 && a.every((v) => Number.isFinite(v) && Math.abs(v) <= most)
@@ -566,7 +566,7 @@ function open(of) {
       if (error) return send(res, status || 409, error)
       send(res, 202, '{"done":true}', MIME_TYPES['.json'])
     },
-    /** Passive mode (#2447, rules/passive.mjs): someone goes passive, leaves it, or is back from the hospital. */
+    /** Passive mode (#2447, rules/passive.ts): someone goes passive, leaves it, or is back from the hospital. */
     async passive(req, res) {
       if (down) return send(res, 503, 'the world has stopped')
       const b = await body(req, 256), by = text(b?.by, 24)
@@ -577,7 +577,7 @@ function open(of) {
       if (error) return send(res, status || 409, error)
       send(res, 200, JSON.stringify({ passive: m.passive, ...(m.ends ? { ends: m.ends } : {}), ...(m.wait ? { wait: m.wait } : {}) }), MIME_TYPES['.json'])
     },
-    /** Someone picks from a choice a rule shows them (rules/hands.mjs): the rule hears which. */
+    /** Someone picks from a choice a rule shows them (rules/hands.ts): the rule hears which. */
     async pick(req, res) {
       if (down) return send(res, 503, 'the world has stopped')
       const b = await body(req, 1024), by = text(b?.by, 24)
@@ -890,7 +890,7 @@ function open(of) {
       // Getting on or off (`on`), said once; or what the thing is to do.
       if (typeof b.on === 'boolean') {
         if (typeof b.by !== 'string' || b.by.length > 64) return send(res, 400, 'who gets on or off is {by, id, on, seat}')
-        // Which seat (#2447, rules/car-seats.mjs): the driver's when none is said. The answer names the one that was taken, so a page knows this server has passenger seats.
+        // Which seat (#2447, rules/car-seats.ts): the driver's when none is said. The answer names the one that was taken, so a page knows this server has passenger seats.
         if (b.seat !== undefined && !SEATS.includes(b.seat)) return send(res, 400, `a seat is one of ${SEATS.join(', ')}`)
         const id = questions++
         const { error, status } = await new Promise((resolve) => { waiting.set(id, resolve); thread.postMessage({ drive: { id: b.id, by: b.by, on: b.on, ...(b.on && b.seat ? { seat: b.seat } : {}) }, id }) })

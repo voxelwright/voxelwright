@@ -4,12 +4,12 @@ import { towardGhost } from '../../../../../engine/page/ghost-look.ts'
 import type { Link } from '../../../../../engine/page/link.ts'
 import type { Living, Thing } from '../../../../../engine/page/living/types.ts'
 import { passiveMode, passiveSwitch, setPassiveMode } from '../../../../../engine/page/passive.ts'
-import { COASTS } from '../../../../../engine/rules/passive.mjs'
+import { COASTS } from '../../../../../engine/rules/passive.ts'
 import type { People } from '../../../../../engine/page/people.ts'
 import type { Ghostly } from '../../../../../engine/page/presence.ts'
 import { save } from '../../../../../engine/page/save.ts'
 
-/** A car nobody drives any more is its last driver's while it goes faster than this (cells a second), and until it has not for so long (ms): rules/harm.mjs `cover`. */
+/** A car nobody drives any more is its last driver's while it goes faster than this (cells a second), and until it has not for so long (ms): rules/harm.ts `cover`. */
 const ROLLS = 2, STOPS = 500
 /** What this adds to the people of a frame: nobody. */
 const NOBODY: ReturnType<People['from'][number]> = []

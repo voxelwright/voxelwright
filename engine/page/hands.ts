@@ -1,5 +1,5 @@
 // What a realm puts in a person's hands (#264, the HANDS lane): the page's side. The world's rules offer things to
-// do (rules/hands.mjs); here each becomes a key and a button, a phone's to touch, and an aimed one an entry the
+// do (rules/hands.ts); here each becomes a key and a button, a phone's to touch, and an aimed one an entry the
 // wand's wheel turns to. Nothing here knows what any of them means: an offer is an id, a word to show and how it
 // is done (tapped or held), and doing one tells the world who did it and which way their eyes looked. What the
 // aim met is the world's to find, not the page's: it knows where everyone stands.

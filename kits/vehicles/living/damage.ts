@@ -1,5 +1,5 @@
 // Vehicle fine-look wear/unwear, window pane slicing, window shatter, and crash denting.
-import { PANE } from '../../../engine/rules/shots.mjs'
+import { PANE } from '../../../engine/rules/shots.ts'
 import type { PanelCrumbHeat } from "../../../engine/page/crumbs.ts"
 import { isWornLook } from "../../../engine/page/hero-limits.mjs"
 import { releaseWornHero, updateHeroOccupancy } from "../../../engine/page/hero-vehicle.ts"

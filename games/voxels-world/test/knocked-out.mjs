@@ -15,7 +15,7 @@ const { actions } = await import('../../../engine/page/actions.ts')
 const { person } = await import('../../../engine/page/person.ts')
 const { createToldScratch } = await import('../../../engine/page/told.ts')
 const { PlayerHealth } = await import('../../../kits/combat/player-health.ts')
-const { HURTS, speedFor } = await import('../../../engine/rules/shots.mjs')
+const { HURTS, speedFor } = await import('../../../engine/rules/shots.ts')
 const { knockedOut, OUT_FOR, STEADY, takesBlows } = await import('../places/sf/main/knocked-out.ts')
 
 const FLOOR = 200

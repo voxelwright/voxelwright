@@ -48,7 +48,7 @@ import { SCULPTED_CAR_COLOR_WGSL, SCULPTED_CAR_SHADOW_WGSL } from '../page/sculp
 import { answerDecodeAsk } from '../page/sculpted-car-worker.ts'
 import { huskStreetModels } from '../page/husk-car.ts'
 import { createHuskStreet } from '../page/husk-street.ts'
-import { seatsOf } from '../rules/car-seats.mjs'
+import { seatsOf } from '../rules/car-seats.ts'
 import { fetchCarsAhead } from '../page/sculpted-car-runtime/fetch-ahead.ts'
 
 const ok = (name) => console.log(`  ok   ${name}`)

@@ -4,7 +4,7 @@
 //
 //   node plugins/sound/check.mjs
 import { readFileSync } from 'node:fs'
-import { guideFor } from '../../make/rules.mjs'
+import { guideFor } from '../../make/rules.ts'
 import { LIKES } from '../../page/sound/likes.ts'
 import { until, wait, world } from '../../test/plugkit.mjs'
 import { EVERY, FOLLOW_ALL, FOLLOW_MOST, HELD_MOST, NOTES_MOST, SOUNDS_A_SECOND } from './world.mjs'
@@ -99,7 +99,7 @@ on('tick', (world) => world.sound({ as: 'reed', patch: P, note: 60 }))`)
   check(follows().length === FOLLOW_MOST - 2, 'stopped by the rule it is gone; and when whoever it is on leaves, it goes with them')
   await w.post('ask', { by: 'tester', unrule: 'ferry' })
   // #410 item 26: a rule can put a following or one-shot sound on a living thing by its short id immediately on start (before pose arrives),
-  // including a 24-char rule id + 16-char thing id whose stored id is sliced to 40 chars (matching rules/things.mjs).
+  // including a 24-char rule id + 16-char thing id whose stored id is sliced to 40 chars (matching rules/things.ts).
   const longRule = 'abcdefghijklmnopqrstuvwx' // 24 chars
   const longThing = 'kart123456789012' // 16 chars -> `${longRule}-${longThing}` = 41 chars -> sliced to 40
   const wantId = `${longRule}-${longThing}`.slice(0, 40)

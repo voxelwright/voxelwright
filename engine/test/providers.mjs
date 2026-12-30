@@ -44,7 +44,7 @@ const LISTS = {
     { id: 'anthropic/claude-opus-5.5', name: 'Anthropic: Claude Opus 5.5' },
   ] },
 }
-/** A small thing in the maker's form (make/form.mjs), as test/sf-make.mjs has it. */
+/** A small thing in the maker's form (make/form.ts), as test/sf-make.mjs has it. */
 export const STALL = JSON.stringify({ name: 'fruit stall', size: [34, 25, 18], parts: [
   ['box', 'wood', '2:6', 2, 0, 2, 4, 24, 4], ['box', 'wood', '2:6', 30, 0, 2, 32, 24, 4], ['box', 'wood', '2:6', 2, 0, 14, 4, 24, 16], ['box', 'wood', '2:6', 30, 0, 14, 32, 24, 16],
   ['box', 'wood', 'own', 2, 8, 2, 32, 9, 16], ['box', 'wood', '2:5', 4, 0, 3, 30, 8, 4],

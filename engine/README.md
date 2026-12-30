@@ -24,7 +24,7 @@ npm run pre-push:shaders  # fast GPU pre-push check: 3-camera GPU pass diff vs p
 npm run perf -- --help    # unified Perf & QA Lab CLI (isa, frame, autopsy, symbols, mem, tape, ab, ceilings)
 ```
 
-Install `uv` (`https://docs.astral.sh/uv/`) for the sound judge (`test/judged.mjs`) and the drawn-sheet builder (`make/drawn.mjs`).
+Install `uv` (`https://docs.astral.sh/uv/`) for the sound judge (`test/judged.mjs`) and the drawn-sheet builder (`make/drawn.ts`).
 
 To play San Francisco, run `./world` from the repository root instead. It builds the core, fetches the pinned city, builds the realm into `engine/dist-sf` and serves it on port 5760 ([quickstart](../guide/quickstart.md)).
 

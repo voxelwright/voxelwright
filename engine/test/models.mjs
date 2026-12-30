@@ -5,7 +5,7 @@
 //   node test/models.mjs
 import assert from 'node:assert/strict'
 import { ABOUT, AT, Unanswered, keep, kept, models, preferred, remembered, reply } from '../page/models.ts'
-import { make, put } from '../make/maker.mjs'
+import { make, put } from '../make/maker.ts'
 import { making } from '../page/making.ts'
 import { connect } from '../page/connect.ts'
 import { asker } from '../page/ask.ts'
@@ -284,7 +284,7 @@ await step('#386 task 1: refusal after partial text throws declined across all p
       ])),
     }), 'declined')
   }
-  // End-to-end with maker.mjs `make`: partial text followed by refusal must NOT be retried (only 1 fetch).
+  // End-to-end with maker.ts `make`: partial text followed by refusal must NOT be retried (only 1 fetch).
   const f = stand(() => sse([
     { type: 'content_block_delta', delta: { type: 'text_delta', text: 'I cannot build this.' } },
     { type: 'message_delta', delta: { stop_reason: 'refusal' }, usage: { output_tokens: 6 } },
@@ -844,7 +844,7 @@ await step('#386 task 4: ask.ts supports AbortController Stop and header timeout
   }
 })
 
-await step('#386 task 5: maker.mjs honours AbortSignal and AbortError without falling back to an earlier best', async () => {
+await step('#386 task 5: maker.ts honours AbortSignal and AbortError without falling back to an earlier best', async () => {
   // Partial valid reply: one solid grounded box plus a disconnected floating box of equal volume so `thing.kept < 0.85`
   // (triggers a retry while still recording a valid `best` from try 1).
   const partialReply = JSON.stringify({
@@ -1094,7 +1094,7 @@ await step('#386 task 5: maker.mjs honours AbortSignal and AbortError without fa
   }
 })
 
-await step('#386 task 6: connect.ts Stop reaches maker.mjs as AbortError (nothing placed, bar says so; provider failure still places best)', async () => {
+await step('#386 task 6: connect.ts Stop reaches maker.ts as AbortError (nothing placed, bar says so; provider failure still places best)', async () => {
   const dom = makeDom()
   dom.install()
   const standStore = () => { const held = new Map(); return { held, getItem: (k) => held.get(k) ?? null, setItem: (k, v) => held.set(k, v), removeItem: (k) => held.delete(k) } }

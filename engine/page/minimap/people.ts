@@ -6,7 +6,7 @@
 import { rayOnRoundedRect, wrapAngle } from './helpers.ts'
 
 /** Another player as the maps show them: where they are (metres), which way they face (0 north, a quarter turn east). */
-export interface MapPerson { by: string; name: string; colour: string; x: number; z: number; yaw: number; riding: boolean; /** In passive mode (rules/passive.mjs): their mark is half see-through, as they are. */ passive?: boolean }
+export interface MapPerson { by: string; name: string; colour: string; x: number; z: number; yaw: number; riding: boolean; /** In passive mode (rules/passive.ts): their mark is half see-through, as they are. */ passive?: boolean }
 /** The player's own car where it stands (metres). */
 export interface MapCar { x: number; z: number; yaw: number }
 /** A place on the corner map that a mark is kept off: the compass pip, another mark. */

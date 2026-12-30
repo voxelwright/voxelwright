@@ -8,7 +8,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { BRIEF, guideFor, read, scratch, write } from '../make/rules.mjs'
+import { BRIEF, guideFor, read, scratch, write } from '../make/rules.ts'
 import { found } from '../plugins.mjs'
 import { serve } from './kit.mjs'
 

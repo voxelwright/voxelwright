@@ -79,7 +79,7 @@ try {
   // What is asked for at home names no realm.
   await page.evaluate(() => globalThis.engine.ask({ wish: 'a bench' }))
   // The step, taken while riding a living thing.
-  // Beside it first: since #2454 the world gives a seat only to someone within reach of the car (rules/car-seats.mjs `canBoard`).
+  // Beside it first: since #2454 the world gives a seat only to someone within reach of the car (rules/car-seats.ts `canBoard`).
   const beside = await page.evaluate(() => {
     const e = globalThis.engine, at = e.alive.where(e.alive.things[0]).at, was = [e.pose.x * 10, e.pose.y * 10, e.pose.z * 10]
     e.me.walk(false); e.pose.x = at[0] / 10; e.pose.z = (at[2] + 25) / 10; e.pose.y = at[1] / 10 + 1.65; e.me.walk(true)

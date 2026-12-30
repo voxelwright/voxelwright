@@ -25,7 +25,7 @@ When the player takes an occupied car, the controller and the street share the e
 
 A figure is lit as the world is lit: the sun through its maps, the sky, the town's street lamps and San Francisco's local lights. By night it also has a light of its own, as a film lights its people in the dark (#255). A soft fill from the eye's side shows the clothes in their own colour, and brighter colours get less of it, so a face or a red bag is not lit up. A cool light falls where the body turns away, and hair has a sheen. All three are `PEOPLE_NIGHT_FILL`, `PEOPLE_NIGHT_EDGE` and `PEOPLE_NIGHT_SHEEN` in `engine/page/people.ts`. This light belongs to people alone, because a car by night is lit by the street and not by itself. It also belongs to the dark alone, so a figure by day is unchanged, and rain by day does not turn it on. `engine/test/people-night.mjs` puts the one you play mid-block in the town at night and measures its body from the chase camera. The mean linear luminance must be at least 0.0075, where eb16f00d gave 0.0048 and this gives 0.0096. The body must also stay under 0.45 of its brightness by day, and its brightest pixels (skin, an edge) under 0.16 in linear terms.
 
-A person's page moves its own body because a body moved by the world process would be seen late: the world is a network hop away, and every step would wait for it. The world process still judges what strikes that body. Each body has a ghost in the world's core, a box put where the person stands, which meets what is thrown, falls or drives (`engine/rules/blows.mjs`).
+A person's page moves its own body because a body moved by the world process would be seen late: the world is a network hop away, and every step would wait for it. The world process still judges what strikes that body. Each body has a ghost in the world's core, a box put where the person stands, which meets what is thrown, falls or drives (`engine/rules/blows.ts`).
 
 ## Living things
 
@@ -53,13 +53,13 @@ There are five ways a thing comes alive:
 
 | Way | How | Source |
 | --- | --- | --- |
-| Made from words or a picture | The maker works out wheels, front, seat and motor from the thing's own cells. A car's 0 to 100 km/h is tried in the solver until it matches what was asked. | `engine/make/drivable.mjs` |
-| A reply of living cells | A reply of cells with `living`: scheme, motor, seats, eye, look and figures | `engine/make/alive.mjs` |
-| "make it drivable" | Words that point at the asker's own made thing bring it to life in place, on one ask that takes the old thing out | `asksToDrive` in `living.ts`, `aimed` in `engine/make/maker.mjs` |
-| A rule brings one | `world.thing(id, {like, at, yaw, colour})` sets down a kart, a car, a broom or a craft at once, with no model; `car` and `kart` are coarse voxel bodies (their procedural 2.5 cm looks were retired in #2239) | `engine/rules/kept.mjs` |
-| Imported | `node make/import.mjs <build.json> --twin <twin.json>` (in `engine/`) turns a living car from the fast-voxels bench into a reply of living cells on the asker's own shelf (never `engine/make/kept/`), so typing its name makes it at once | `engine/make/import.mjs` |
+| Made from words or a picture | The maker works out wheels, front, seat and motor from the thing's own cells. A car's 0 to 100 km/h is tried in the solver until it matches what was asked. | `engine/make/drivable.ts` |
+| A reply of living cells | A reply of cells with `living`: scheme, motor, seats, eye, look and figures | `engine/make/alive.ts` |
+| "make it drivable" | Words that point at the asker's own made thing bring it to life in place, on one ask that takes the old thing out | `asksToDrive` in `living.ts`, `aimed` in `engine/make/maker.ts` |
+| A rule brings one | `world.thing(id, {like, at, yaw, colour})` sets down a kart, a car, a broom or a craft at once, with no model; `car` and `kart` are coarse voxel bodies (their procedural 2.5 cm looks were retired in #2239) | `engine/rules/kept.ts` |
+| Imported | `node make/import.ts <build.json> --twin <twin.json>` (in `engine/`) turns a living car from the fast-voxels bench into a reply of living cells on the asker's own shelf (never `engine/make/kept/`), so typing its name makes it at once | `engine/make/import.ts` |
 
-A rule drives a living thing as a rider does (`world.drive`), gives it a course to follow, seats people on it (`world.seat`) and tunes its motor for a while (`world.thing(id, {tough, top, power, ...})`). The world process steers a course and sets back on its wheels a thing that is wedged (`engine/rules/things.mjs`). Anything that can send a request drives one through `POST /world/drive`.
+A rule drives a living thing as a rider does (`world.drive`), gives it a course to follow, seats people on it (`world.seat`) and tunes its motor for a while (`world.thing(id, {tough, top, power, ...})`). The world process steers a course and sets back on its wheels a thing that is wedged (`engine/rules/things.ts`). Anything that can send a request drives one through `POST /world/drive`.
 
 ## What a body can do is numbers
 
@@ -67,16 +67,16 @@ Neither the core nor the page knows the words "fly" or "walk up walls". A rule s
 
 | Rule call | What it sets | Source |
 | --- | --- | --- |
-| `world.person(id, {pace, jump, climb, fly, fall})` | How fast someone runs, how high they jump, how high a wall they climb, how fast they fly, how much pull they feel | `CAN` in `engine/rules/bodies.mjs` |
-| `world.person(id, {down, cling})` | Which way is down for them, or down onto whatever face they walk onto | `engine/rules/bodies.mjs` |
-| `world.clock({rate, spare})` | How fast the world goes, for everyone but those spared | `engine/rules/bodies.mjs` |
+| `world.person(id, {pace, jump, climb, fly, fall})` | How fast someone runs, how high they jump, how high a wall they climb, how fast they fly, how much pull they feel | `CAN` in `engine/rules/bodies.ts` |
+| `world.person(id, {down, cling})` | Which way is down for them, or down onto whatever face they walk onto | `engine/rules/bodies.ts` |
+| `world.clock({rate, spare})` | How fast the world goes, for everyone but those spared | `engine/rules/bodies.ts` |
 | `world.actor(id, {jump, climb, fly, fall})` | The same numbers for an actor | `engine/world.mjs` |
 | `move`, `aim` on a person or an actor | What the figure does with its limbs | `engine/page/moves.ts` |
 | `look` on a person or an actor | What the figure wears and carries | `engine/page/wear.ts` |
 
 A move is data. A pose is a number for each of 21 joints (`CHANNELS` in `moves.ts`), and a move is poses over time that name only the joints they set, laid over standing, walking or running. Named moves (`NAMED`) include wave, strike, kick, block, aim, fire, throw, fall and get-up. A clip of a donor pack is a named move too, by its own name in any case (`world.actor('mime', { move: 'Vault Low Cover' })`, #1968): a skinned body plays it, on its own rig or lent to it, and the fallback figure of cells, which has no clips, stands still. `moveOf` in `moves.ts` is what says which names there are. A rule may also send keys of its own. A look names things worn (`WORN`: a suit, a tie, glasses, a helmet, a coat and more), something carried (`CARRIED`), and boxes of the rule's own on any part of the body. A move is how a body looks: it strikes nobody.
 
-Holding works the same way. A made thing picked up leaves the world in one edit and rides in the holder's right hand as a few boxes cut from its cells (`engine/rules/holding.mjs`, `engine/page/held.ts`). A rule hears `held` and `put`, and may `world.give` and `world.take`.
+Holding works the same way. A made thing picked up leaves the world in one edit and rides in the holder's right hand as a few boxes cut from its cells (`engine/rules/holding.ts`, `engine/page/held.ts`). A rule hears `held` and `put`, and may `world.give` and `world.take`.
 
 ## People who answer
 

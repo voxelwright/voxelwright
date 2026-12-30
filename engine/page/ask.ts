@@ -42,7 +42,7 @@ export type Stage =
   /** Waiting for the visitor to connect their own AI before anything is sent to a model (#526). */
   | { stage: 'connect' }
   | { stage: 'asking'; try: number }
-  /** A wish nothing kept answers is being drawn from five sides (#245, make/drawn.mjs), and then carved from the drawing. */
+  /** A wish nothing kept answers is being drawn from five sides (#245, make/drawn.ts), and then carved from the drawing. */
   | { stage: 'drawing' }
   | { stage: 'carving'; name: string }
   | { stage: 'shaped'; name: string; size: [number, number, number]; facing: string }
@@ -80,7 +80,7 @@ export interface Asker {
    * it, it is tried in a world of its own, and put into this one. `change` is the id of a rule that is here, to be
    * changed as asked: it keeps its actors and what it kept. Resolves as `ask` does, with `rule`, `cannot`, `rough`.
    */
-  rule(wish: string, how?: { change?: string; /** The last change to this world's game is taken back: the rule as it was before, from the world's own record. No model is asked. */ undo?: boolean; /** It is the realm's director that is asked for (make/director.mjs): written if there is none, changed as `wish` says if there is, and turned on. */ director?: boolean; signal?: AbortSignal }, each?: (stage: Stage) => void): Promise<Done>
+  rule(wish: string, how?: { change?: string; /** The last change to this world's game is taken back: the rule as it was before, from the world's own record. No model is asked. */ undo?: boolean; /** It is the realm's director that is asked for (make/director.ts): written if there is none, changed as `wish` says if there is, and turned on. */ director?: boolean; signal?: AbortSignal }, each?: (stage: Stage) => void): Promise<Done>
   /** An idea for a realm, fleshed out by the asker's own model before anything is built: what it is about, how it looks, and a few questions where the idea leaves a choice open. Null if it could not be. */
   imagine(idea: string): Promise<{ name: string; about: string; look?: unknown; place?: unknown; questions: { ask: string; options: string[] }[] } | null>
   /** Makes a realm on the world's server and has its rules written into it. Resolves as `ask` does, with `realm` (its id). */

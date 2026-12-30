@@ -3,10 +3,10 @@
 // {at, parts})`: shapes as data, in the engine's materials and colours, put into the world's cells where the rule
 // says; `world.build(id, {clear: true})` takes them out again and puts back what they replaced, and so does taking
 // the rule out. What is built is the world's like any edit: everyone sees it, it breaks, burns and falls, and it is
-// kept with the world. The memory of what each build replaced is the world's own (rules/built.mjs), not this
+// kept with the world. The memory of what each build replaced is the world's own (rules/built.ts), not this
 // file's: this is the shapes and the checks, and may be changed while a game runs.
 //
-// A part is a list, as a made thing's parts are (make/form.mjs, whose materials and colours these are):
+// A part is a list, as a made thing's parts are (make/form.ts, whose materials and colours these are):
 //   ["box",   material, colour, x0, y0, z0, x1, y1, z1]                 level; the high corner is not filled
 //   ["room",  material, colour, x0, y0, z0, x1, y1, z1, door, wall?]    hollow: walls, a roof that holds, a level floor, a doorway in one side
 //   ["wedge", material, colour, x0, y0, z0, x1, y1, z1, falls, thick?]  a slope down towards "+x" "-x" "+z" "-z"
@@ -23,7 +23,7 @@
 //
 // Every field is a stranger's. A build is whole or not at all: what is wrong is said to the rule (and heard as
 // `built` with `failed`), and nothing is changed.
-import { MATERIALS, colour } from '../../make/form.mjs'
+import { MATERIALS, colour } from '../../make/form.ts'
 
 const ID = /^[a-z0-9][a-z0-9-]{0,23}$/
 const FIELDS = ['do', 'id', 'at', 'parts', 'clear']
@@ -45,7 +45,7 @@ const DOOR = [12, 21]
 /** How far a roof of each material holds out from what bears it, in cells (core/src/kinds.rs `spans`, a little under): past it a room is given posts inside. */
 const REACHES = { steel: 120, concrete: 70, wood: 40, roofing: 40, rock: 30, lamp: 30, brick: 24, plaster: 24, glass: 16 }
 const whole = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi
-/** What models write for materials that are not the engine's, and the nearest that is (make/brief.mjs says the same to whoever makes a thing). */
+/** What models write for materials that are not the engine's, and the nearest that is (make/brief.ts says the same to whoever makes a thing). */
 const NEAREST = { metal: 'steel', iron: 'steel', rubber: 'steel', plastic: 'plaster', canvas: 'plaster', cloth: 'plaster', paper: 'plaster', stone: 'rock', gravel: 'rock', dirt: 'earth', soil: 'earth', mud: 'earth', tarmac: 'asphalt', road: 'asphalt', cement: 'concrete', timber: 'wood', planks: 'wood', light: 'lamp', tile: 'roofing', tiles: 'roofing', foliage: 'leaves', turf: 'grass', water: 'glass' }
 /** A colour as models write it when told "hue:tone": "hue:16:6" and "hue:4" were a third of one plan's parts (November 14). Read as "16:6" and "4:4". */
 const shade = (tint) => (typeof tint !== 'string' ? tint : tint.replace(/^hue:/, '').replace(/^(\d{1,2})$/, '$1:4'))

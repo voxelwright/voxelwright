@@ -1,5 +1,5 @@
 // What a page asks of the valet of a shared world (#2447), checked: a car to be brought out, or the one it drives to be
-// mended or put back on its wheels. Everything in it comes from a stranger. What comes of it is rules/valet.mjs's.
+// mended or put back on its wheels. Everything in it comes from a stranger. What comes of it is rules/valet.ts's.
 import { controlsOf } from '../page/living.ts'
 import { text } from '../text.mjs'
 import { ID, strangerControls, whole } from './protocol.mjs'

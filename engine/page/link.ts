@@ -11,11 +11,11 @@ import { readMiniGameRule, type MiniGameRule } from './realms.ts'
 import type { Thing } from './things.ts'
 import { WORLD } from './bay.ts'
 import { sane } from './door-clock.ts'
-import { radioOf } from '../rules/car-seats.mjs'
-import { leapt } from '../rules/honest-place.mjs'
+import { radioOf } from '../rules/car-seats.ts'
+import { leapt } from '../rules/honest-place.ts'
 import { BLOW, BODIES, ECHO, GROUND, HERE, LIVING, LOG, NOW, OFFERS, PACKED, PACKED_MOST, PLUGGED, SAID, SHOTS, SHOWN, STATE } from './frames.ts'
 import { shotQueue, type Shot, type Shots } from './fired.ts'
-import { shotsTold } from '../rules/shots.mjs'
+import { shotsTold } from '../rules/shots.ts'
 
 /** An ask as the world did it: who asked, and what. An edit comes with the box of cells it can change, worked out by the server. */
 /** What a rule gave someone's figure: a look (wear.ts), and a move by its name or its keys, the `n`th it was given, with what it is aimed at. */
@@ -55,7 +55,7 @@ export interface CarRadio { station: string; track: number; from: number }
 export interface Aboard { by: string; name: string; seat: Seat; radio?: CarRadio }
 export type Rode = 'ok' | 'full' | 'far' | 'fast' | 'gone' | 'down' | 'unheard'
 const isSeat = (s: unknown): s is Seat => s === 'driver' || s === 'front' || s === 'rearLeft' || s === 'rearRight'
-/** What the world answers someone who asks about passive mode (rules/passive.mjs): how they stand, the seconds until it is over, and the seconds until it may be asked again. */
+/** What the world answers someone who asks about passive mode (rules/passive.ts): how they stand, the seconds until it is over, and the seconds until it may be asked again. */
 export interface PassiveAnswer { readonly passive: boolean; readonly ends?: number; readonly wait?: number }
 /** The same as a server sent it: whatever is not of that shape is left out. */
 export function passiveAnswer(v: unknown): PassiveAnswer | null {
@@ -66,10 +66,10 @@ export function passiveAnswer(v: unknown): PassiveAnswer | null {
   return { passive: o.passive, ...(ends ? { ends } : {}), ...(wait ? { wait } : {}) }
 }
 /** Someone in the world as the world tells of them: where their feet are, how they face, what they are doing. `seat` is a body the world moves for someone outside a page. */
-export interface Someone { by: string; name: string; at: [number, number, number]; yaw: number; /** The body someone at a page wears, by the name of its file (player-look.ts): said once a second and when it changes, so none here is no word of it. Text a page sent: `isSkin` before anything is loaded by it. */ skin?: string; /** Passive (rules/passive.mjs): 1, players cannot hurt them nor they players; 2, the same, and about to end. None: not, or a server that knows nothing of it. */ passive?: number; /** What their figure is doing: a weapon and its aim, counts of shots, swings and reloads, flags (figure-told.ts). None is standing or walking with empty hands. */ act?: Act; /** When they were there, on the server's clock (ms), and the number of that place, which only goes up: one no newer than the last says nothing new of where they are (rules/sampled.mjs, person-track.ts). A server from before this says neither. */ t?: number; n?: number; /** The living thing that carries them there, by its id. */ riding?: string; /** A seat taken while this page was silent. */ lostRide?: string; /** Which of its seats, when it is not the driver's (#2447, rules/car-seats.mjs). */ sits?: string; /** What the radio of the car they drive plays, while someone rides along. */ radio?: CarRadio; walking: number; down: boolean; flinch: boolean; seat: boolean; gone?: boolean; /** In the air: leaping, falling or flying. It does not walk. */ aloft?: boolean; /** The turn from their own upright to the world's (x, y, z, w), about the feet, when their down is not the world's. */ frame?: [number, number, number, number]; /** What a rule chose of how its actor looks (#264): colours as #rrggbb, build against the usual. The world's process has checked it. */ look?: Look; /** Which of the town's residents this body was until a rule took it (#218): the rule's own number for them, and the step they were in. Pages leave that resident out of the town's rule meanwhile. */ was?: number; stride?: number; /** What it is doing with its limbs (moves.ts): which setting of it this is, when it began on the world's clock (ms), a name or keys, and what it is aimed at. The world's process has checked it. */ move?: { n: number; since: number; name?: string; keys?: Move; aim?: [number, number, number] }; /** An actor that was asked to think and has not answered yet (#264). */ thinking?: boolean; /** Struck within the last second and a half (#366, rules/blows.mjs): when on the world's clock (ms) and which way it pushed them, a unit way in the world's axes. For whoever draws them to reel by. */ struck?: { t: number; way: [number, number, number]; force?: number } }
-/** Something a rule offers people to do (rules/hands.mjs): a word to show, held or tapped, aimed or not, the key it would like, and who it is for (null: everyone). */
+export interface Someone { by: string; name: string; at: [number, number, number]; yaw: number; /** The body someone at a page wears, by the name of its file (player-look.ts): said once a second and when it changes, so none here is no word of it. Text a page sent: `isSkin` before anything is loaded by it. */ skin?: string; /** Passive (rules/passive.ts): 1, players cannot hurt them nor they players; 2, the same, and about to end. None: not, or a server that knows nothing of it. */ passive?: number; /** What their figure is doing: a weapon and its aim, counts of shots, swings and reloads, flags (figure-told.ts). None is standing or walking with empty hands. */ act?: Act; /** When they were there, on the server's clock (ms), and the number of that place, which only goes up: one no newer than the last says nothing new of where they are (rules/sampled.ts, person-track.ts). A server from before this says neither. */ t?: number; n?: number; /** The living thing that carries them there, by its id. */ riding?: string; /** A seat taken while this page was silent. */ lostRide?: string; /** Which of its seats, when it is not the driver's (#2447, rules/car-seats.ts). */ sits?: string; /** What the radio of the car they drive plays, while someone rides along. */ radio?: CarRadio; walking: number; down: boolean; flinch: boolean; seat: boolean; gone?: boolean; /** In the air: leaping, falling or flying. It does not walk. */ aloft?: boolean; /** The turn from their own upright to the world's (x, y, z, w), about the feet, when their down is not the world's. */ frame?: [number, number, number, number]; /** What a rule chose of how its actor looks (#264): colours as #rrggbb, build against the usual. The world's process has checked it. */ look?: Look; /** Which of the town's residents this body was until a rule took it (#218): the rule's own number for them, and the step they were in. Pages leave that resident out of the town's rule meanwhile. */ was?: number; stride?: number; /** What it is doing with its limbs (moves.ts): which setting of it this is, when it began on the world's clock (ms), a name or keys, and what it is aimed at. The world's process has checked it. */ move?: { n: number; since: number; name?: string; keys?: Move; aim?: [number, number, number] }; /** An actor that was asked to think and has not answered yet (#264). */ thinking?: boolean; /** Struck within the last second and a half (#366, rules/blows.ts): when on the world's clock (ms) and which way it pushed them, a unit way in the world's axes. For whoever draws them to reel by. */ struck?: { t: number; way: [number, number, number]; force?: number } }
+/** Something a rule offers people to do (rules/hands.ts): a word to show, held or tapped, aimed or not, the key it would like, and who it is for (null: everyone). */
 export interface Offer { rule: string; id: string; word: string; hold: boolean; aim: boolean; key: string; to: string[] | null }
-/** Something a rule shows people (rules/hands.mjs): a line, meters (how full, 0 to 1), a score, picks to choose from, and who it is for (null: everyone). All of it is text a rule wrote: to be put as text. */
+/** Something a rule shows people (rules/hands.ts): a line, meters (how full, 0 to 1), a score, picks to choose from, and who it is for (null: everyone). All of it is text a rule wrote: to be put as text. */
 export interface Shown { rule: string; id: string; line: string; meters: { label: string; full: number; colour: string }[]; score: { label: string; value: string } | null; choice: { id: string; word: string }[] | null; to: string[] | null }
 /** What the world says of the engine's plugins (serve.mjs, frame 11): the page sides there are, or something for one of them. */
 export type Plugged = { list: { name: string; v: string }[] } | { plugin: string; state: unknown } | { plugin: string; once: unknown } | { plugin: string; gone: true } | { core: string; receipt?: string }
@@ -83,7 +83,7 @@ type ExtractionAsk =
 type PillarAsk = { director?: DirectorCommand; extraction?: ExtractionAsk; minigame?: { rules: MiniGameRule[] } }
 type Bulletin = { eventId: string; district: string; origin: string; hops: number; headline: string; cue: string }
 type ExtractionState = { phase: string; deadline: number | null; remaining: string[] }
-type MiniUpdate = { owner: string; rules?: MiniGameRule[]; effects: import('../rules/run.mjs').MiniGameEffect[] }
+type MiniUpdate = { owner: string; rules?: MiniGameRule[]; effects: import('../rules/run.ts').MiniGameEffect[] }
 type PillarMessage = { bulletin: Bulletin } | { extraction: ExtractionState } | { minigame: MiniUpdate } | { director: DirectorCommand }
 
 /** Canonicalize the bounded command before it crosses the worker boundary. */
@@ -125,16 +125,16 @@ export interface Link {
   onliving: ((living: { thing: string; body: number }) => void) | null
   /** What a car was whose wreck lies about, told to a page that joins after it broke (#2590). */
   onwreck?: (wreck: unknown) => void
-  /** A blow on this page's own person (#264, rules/blows.mjs): the speed it gives them (cells a second), or how long they are put on the ground (seconds). */
+  /** A blow on this page's own person (#264, rules/blows.ts): the speed it gives them (cells a second), or how long they are put on the ground (seconds). */
   onblow: ((blow: { by: string; push?: [number, number, number]; down?: number; hit?: {
     damage: Exclude<PlayerDamage, { kind: 'police' }>
     from: DamageOrigin
   } }) => void) | null
-  /** What someone else's weapon fired, just now (rules/shots.mjs): to be drawn and heard. Checked here again: it began as a stranger's words. */
+  /** What someone else's weapon fired, just now (rules/shots.ts): to be drawn and heard. Checked here again: it began as a stranger's words. */
   onshots: ((shots: { by: string; shots: Shot[] }) => void) | null
   /** This page's own weapons, told to the world a few times a second. A refusal is quiet: a trigger held down would say it over and over. */
   readonly shots: Shots
-  /** What people's bodies can do, by whom (their name in the world), and how fast the world goes and who is spared that (#264, rules/bodies.mjs). Said as it changes and to each page as it joins. */
+  /** What people's bodies can do, by whom (their name in the world), and how fast the world goes and who is spared that (#264, rules/bodies.ts). Said as it changes and to each page as it joins. */
   onbodies: ((bodies: { clock: { rate: number; spare: string[] }; can: Record<string, Partial<Record<'pace' | 'jump' | 'climb' | 'fly' | 'fall', number>> & { down?: [number, number, number]; cling?: boolean }>; /** By person: the look and the move a rule gave their figure (people.ts, moves.ts). */ figure?: Record<string, Limbs>; /** By person: the living thing a rule has seated them on (its record's id). */ seat?: Record<string, string> }) => void) | null
   /** What the world's rules offer people to do, all of it, whenever it changes (and as it stands, when this is set). */
   onoffers: ((offers: Offer[]) => void) | null
@@ -164,11 +164,11 @@ export interface Link {
   ask(body: Record<string, unknown>): Promise<boolean>
   /** Asks the valet for a car (serve/valet.mjs `valetAsk`), or to mend or right the one this page's person drives. Null once it is done, else why not, in words for them. */
   valet(ask: Record<string, unknown>): Promise<string | null>
-  /** Goes passive or leaves it, or says this page's person is back from the hospital (rules/passive.mjs). Null: the server did not answer, or is too old to know. */
+  /** Goes passive or leaves it, or says this page's person is back from the hospital (rules/passive.ts). Null: the server did not answer, or is too old to know. */
   passive(what: 'on' | 'off' | 'back'): Promise<PassiveAnswer | null>
   /** Says where this page's eye is (the world's finest cells) and which way it faces, under a name others see, the emote its body is doing for as long as it does it, the body it wears, now and then, and what its figure is doing, if anything. */
   here(at: readonly [number, number, number], yaw: number, name?: string, frame?: readonly [number, number, number, number], emote?: { readonly n: number; readonly name: string; readonly over?: number }, skin?: string, act?: Act): void
-  /** How often the world did not take the place this page said, for no one goes that fast (rules/honest-place.mjs), and where it has this page's person meanwhile (their eyes; null once it takes what is said again). */
+  /** How often the world did not take the place this page said, for no one goes that fast (rules/honest-place.ts), and where it has this page's person meanwhile (their eyes; null once it takes what is said again). */
   readonly refused: { times: number; at: readonly number[] | null }
   /** Where someone else in the world is, when the world says. */
   onhere: ((who: Someone) => void) | null
@@ -330,7 +330,7 @@ export function link(base = '/world', via: Via | null = null): Link {
     refused: { times: 0, at: null },
     here(at, yaw, name, frame, emote, skin, act) {
       // (Numbered by the clock, so that a page loaded again does not say a number it has said before.)
-      // (And in ms that a clock set meanwhile does not bend: the world goes by how far apart two are, rules/sampled.mjs.)
+      // (And in ms that a clock set meanwhile does not bend: the world goes by how far apart two are, rules/sampled.ts.)
       numbered = Math.max(Math.round(performance.timeOrigin + performance.now()), numbered + 1)
       // Set down elsewhere, by whatever it was (a trip by the map, a recovery, an arrival): that is said, or it would not be believed.
       const now = performance.now()

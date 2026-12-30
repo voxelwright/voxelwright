@@ -566,7 +566,7 @@ impl Bodies {
     /// What is no longer held round a point comes loose and is a body. `radius` is how big the blast there was:
     /// what it loosened is thrown from it, small pieces harder than big. Returns how many bodies were made.
     ///
-    /// Runs synchronously for explicit `bodies_release` callers (`make/place.mjs` stand checks and world edit checks).
+    /// Runs synchronously for explicit `bodies_release` callers (`make/place.ts` stand checks and world edit checks).
     /// Blasts, secondary fuses, and impact crushes go through the time-sliced `release_box_below` path (#259).
     pub fn release(&mut self, at: [i32; 3], radius: i32) -> usize {
         self.release_box_below_sync(

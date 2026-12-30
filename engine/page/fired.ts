@@ -1,11 +1,11 @@
 // What this page's person fires in a shared world (#2447), told to the world a few times a second and not once a round:
 // the first shot goes at once, and what is fired meanwhile goes with the next. No trigger waits for an answer. What an
-// ask holds and how it is checked: rules/shots.mjs.
-import { HITS_MOST, LASER, LASER_HIT, LASER_MOST, ROUND, SHOTS_MOST } from '../rules/shots.mjs'
+// ask holds and how it is checked: rules/shots.ts.
+import { HITS_MOST, LASER, LASER_HIT, LASER_MOST, ROUND, SHOTS_MOST } from '../rules/shots.ts'
 
-/** One shot as it goes over the wire: its kind, then its numbers (rules/shots.mjs). */
+/** One shot as it goes over the wire: its kind, then its numbers (rules/shots.ts). */
 export type Shot = readonly (number | string | readonly number[])[]
-/** Whom a shot hit, as this page saw it (rules/shots.mjs `hitsTold`): whom, with what, where on them, when, as of when they were drawn, from where, which way, and the laser's seconds. */
+/** Whom a shot hit, as this page saw it (rules/shots.ts `hitsTold`): whom, with what, where on them, when, as of when they were drawn, from where, which way, and the laser's seconds. */
 export type Hit = readonly [whom: string, weapon: number, part: number, fired: number, seen: number, x: number, y: number, z: number, dx: number, dy: number, dz: number, much: number]
 export interface Shots {
   /** Fired now. A round is stamped with how long after the ask's first it was, and one line of laser held on is one shot. */
@@ -20,7 +20,7 @@ export interface Shots {
 export const FOLD = 250, UNANSWERED = 2, FORGOTTEN = 2000
 /**
  * With somebody hit it goes sooner, and over more that is unanswered: the world looks for them where they were, and does
- * not remember that for long (rules/hits.mjs). No more of them than leave room at the door beside where a page says it is
+ * not remember that for long (rules/hits.ts). No more of them than leave room at the door beside where a page says it is
  * (door.mjs INFLIGHT_MOST), should a line that stood still bring them all at once. The laser, which goes on, is told of
  * half as often: each ask of it has its lines too, and they cost the most.
  */
