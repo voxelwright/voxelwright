@@ -15,7 +15,7 @@
     "kits/characters/check.ts", "kits/characters/face-portraits.ts", "scripts/frame-ledger.ts", "scripts/frame-pace.ts",
     "scripts/shader-weather.ts", "scripts/stream-bench.ts", "scripts/surface-screenshots.ts", "scripts/ui-compare.ts",
     "scripts/ui-gpu-budget.ts", "services/deploy/parts-bench.ts", "services/deploy/play-server/smoke.ts", "services/deploy/studio-optics.ts",
-    "services/deploy/studio-render.ts", "services/site/designs/support-button/site-check.ts",
+    "services/deploy/studio-render.ts", "services/deploy/world-launch.ts", "services/site/designs/support-button/site-check.ts",
     "services/site/writing/bench.ts", "services/site/writing/e2e-passkey.ts"
   ],
   "exclude": ["**/node_modules", "**/test", "**/tests", "**/fixtures", "**/*.test.ts", "engine/plugins/*/check.ts"]

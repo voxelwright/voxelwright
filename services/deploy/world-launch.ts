@@ -1,24 +1,5 @@
-// startRealm and loadRealm never run in Node: their text is put into the realm's page. This module is checked with
-// Node's globals, so what they use of the browser is named here. CARD below holds each element they ask for.
-interface LaunchElement {
-  value: string
-  textContent: string
-  focus(): void
-  select(): void
-  addEventListener(type: 'click', listener: () => void): void
-  querySelector(selector: string): LaunchElement
-}
-declare const document: {
-  documentElement: { getAttribute(name: string): string | null; setAttribute(name: string, value: string): void }
-  head: { insertAdjacentHTML(position: 'beforeend', html: string): void }
-  createElement(tag: 'script'): object
-  addEventListener(type: 'DOMContentLoaded', listener: () => void): void
-  getElementById(id: string): LaunchElement
-}
-declare const navigator: { userAgent: string; onLine?: boolean; gpu?: { requestAdapter?: unknown }; clipboard: { writeText(text: string): Promise<void> } }
-declare const location: { href: string; reload(): void }
-declare const window: { villageLoading?: { fail(): void } }
-
+// startRealm and loadRealm never run in Node: their text is put into the realm's page. The elements they ask for are
+// in CARD below, so none is missing.
 // Run as a classic inline script so even browsers that cannot load the game can read the card.
 function startRealm(preloads: string) {
   var root = document.documentElement
@@ -29,10 +10,10 @@ function startRealm(preloads: string) {
   if (supported) document.head.insertAdjacentHTML('beforeend', preloads)
 
   document.addEventListener('DOMContentLoaded', function () {
-    var card = document.getElementById('public-fallback')
-    var address = card.querySelector('input')
-    var copy = card.querySelector('.copy')
-    var status = card.querySelector('[role="status"]')
+    var card = document.getElementById('public-fallback')!
+    var address = card.querySelector('input')!
+    var copy = card.querySelector('.copy')!
+    var status = card.querySelector('[role="status"]')!
     address.value = location.href
     copy.addEventListener('click', function () {
       function manual() {
@@ -46,7 +27,7 @@ function startRealm(preloads: string) {
         }, manual)
       } catch (_) { manual() }
     })
-    card.querySelector('.retry').addEventListener('click', function () { location.reload() })
+    card.querySelector('.retry')!.addEventListener('click', function () { location.reload() })
   })
 }
 
@@ -75,7 +56,7 @@ async function loadRealm(entry: string) {
     }
     window.villageLoading?.fail()
     root.setAttribute('data-launch', 'load-error')
-    document.getElementById('public-fallback-title').focus()
+    document.getElementById('public-fallback-title')!.focus()
   }
 }
 
