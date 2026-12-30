@@ -18,7 +18,8 @@
 //                   case, looked for in names, files and (with --dist) snippets. Repeatable; multiple --drill flags combine
 //                   with |. The largest 5, or --top
 //   --drill-only    print the drill and the warnings and leave out the rest (--json still holds the whole report)
-//   --onsets        also print each compared late-frame onset (frame, atMs, gapMs, class, and per-bucket deltas; up to --top)
+//   --onsets        also print each compared late-frame onset (frame, atMs, gapMs, class, and onset-less-control ms deltas;
+//                   worst --top in frame order when truncated; onFrame is weighted by stampPhase)
 //
 // The model, the columns and the classes are in autopsy-lib.mjs. As a library: `runAutopsy(options)` returns the report.
 import { existsSync, readFileSync, statSync } from 'node:fs'

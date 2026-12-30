@@ -810,11 +810,13 @@ function sayOnsets(r) {
   const list = r.onsets ?? []
   if (!list.length) return ['onsets: none (0 late-frame onsets compared)']
   const limit = r.options?.top ?? DEFAULTS.top
-  const shown = list.slice(0, limit)
+  const shown = list.length > limit
+    ? [...list].sort((a, b) => b.gapMs - a.gapMs || a.frame - b.frame).slice(0, limit).sort((a, b) => a.frame - b.frame)
+    : list
   const hasGpu = shown.some((o) => typeof o.deltas?.['gpu-bound'] === 'number')
   const title = list.length > shown.length
-    ? `onsets (showing ${shown.length} of ${list.length}; raise --top for more):`
-    : `onsets (${list.length}):`
+    ? `onsets (worst ${shown.length} of ${list.length}, in frame order; ms, onset less control; raise --top for more):`
+    : `onsets (${list.length}; ms, onset less control):`
   const signed = (x, w = 8) => {
     const v = Math.abs(x) < 0.005 ? 0 : x
     return `${v >= 0 ? '+' : ''}${v.toFixed(2)}`.padStart(w)
@@ -825,8 +827,9 @@ function sayOnsets(r) {
   ]
   for (const o of shown) {
     const d = o.deltas ?? {}
+    const gpuCell = hasGpu ? ` ${typeof d['gpu-bound'] === 'number' ? signed(d['gpu-bound']) : '-'.padStart(8)}` : ''
     lines.push(
-      `  ${String(o.frame).padStart(6)} ${n(o.atMs, 9)} ${n(o.gapMs, 7)}  ${o.class.padEnd(18)} | ${signed(d['cpu-prev-carryover'] ?? 0)} ${signed(d['off-tick-async'] ?? 0)} ${signed(d['gc-stall'] ?? 0)} ${signed(d['cpu-on-frame'] ?? 0)}${hasGpu ? ` ${signed(d['gpu-bound'] ?? 0)}` : ''}`,
+      `  ${String(o.frame).padStart(6)} ${n(o.atMs, 9)} ${n(o.gapMs, 7)}  ${o.class.padEnd(18)} | ${signed(d['cpu-prev-carryover'] ?? 0)} ${signed(d['off-tick-async'] ?? 0)} ${signed(d['gc-stall'] ?? 0)} ${signed(d['cpu-on-frame'] ?? 0)}${gpuCell}`,
     )
   }
   return lines
