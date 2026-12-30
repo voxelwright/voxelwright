@@ -449,7 +449,7 @@ From the repository root, republish after changing the source or shared curve. E
 
 ```sh
 node kits/weather/publish.ts > kits/weather/rain.json
-SHADER_FRAMES=/tmp/rain node scripts/shader-weather.mjs
+SHADER_FRAMES=/tmp/rain node scripts/shader-weather.ts
 ```
 
 Run `npm run dev` and open `/games/sandbox/?rain=1` on the local server with WebGPU. Drive across the courtyard. A sixteen-second shower wets and dries the clay under a moving light. The camera follows the car. The porous instance uses a rougher film than the road. Without the switch the original fixed Canvas 2D view stays in use.

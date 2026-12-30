@@ -127,7 +127,7 @@ for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => { conso
 function start(argv, cwd, env = {}) {
   const childEnv = { ...process.env, NO_COLOR: '1', ...env }
   delete childEnv.FORCE_COLOR // colour codes break the checks' "Local:" match on the dev server's line
-  if (values.webgl) childEnv.NODE_OPTIONS = `${process.env.NODE_OPTIONS ?? ''} --import ${join(root, 'scripts/chrome-webgl.mjs')}`.trim()
+  if (values.webgl) childEnv.NODE_OPTIONS = `${process.env.NODE_OPTIONS ?? ''} --import ${join(root, 'scripts/chrome-webgl.ts')}`.trim()
   const child = spawn(argv[0], argv.slice(1), { cwd, env: childEnv, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
   children.add(child)
   let out = ''

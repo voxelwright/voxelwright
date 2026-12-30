@@ -25,7 +25,7 @@ On the landing, "Plain page" stays the first Tab stop. Tab again to reach Suppor
 | `static/support/standoff.ts` | The second-press scene, fetched after the first press. Lettering, fists and bulldozer are our own paths. |
 | `static/support/sound.ts` | Every sound, synthesized with Web Audio. Fetched after the first press. |
 | `static/support/fonts/` | Fraunces (`unbiased`) and Overpass Mono, both OFL. |
-| `designs/support-button/site-check.mjs` | Browser check against a served build. |
+| `designs/support-button/site-check.ts` | Browser check against a served build. |
 
 ## Attributes
 
@@ -69,7 +69,7 @@ than 520 px it sits one row lower, because the top right usually holds the page'
 Serve a build that has the landing (`base: "/"`), then:
 
 ```sh
-BASE=http://127.0.0.1:5971 PLAYWRIGHT=/path/to/playwright/index.mjs node designs/support-button/site-check.mjs
+BASE=http://127.0.0.1:5971 PLAYWRIGHT=/path/to/playwright/index.mjs node designs/support-button/site-check.ts
 ```
 
 It checks placement, pointer tracking, mouse and touch catches, sound unlock, the reduced-motion comic, and keyboard

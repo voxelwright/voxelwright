@@ -10,8 +10,8 @@ created, nothing was pushed. Code: `writing/` (its own `package.json`, outside t
 | One write gate for every client (editor, MCP, CLI): slug, file names, types by magic bytes, sizes, front matter, session shape and leak scan | `writing/core.ts` | `writing/spike.test.mjs`, and through the Worker |
 | Git store: one commit per publish on `main`, refuses a stale edit (409) | `writing/store-git.ts` | against a local bare repo seeded from this checkout |
 | D1/R2 store: posts and every revision in D1, files in R2 under their SHA-256, optimistic revision check | `writing/worker/src/index.mjs` | `cf dev` (local simulation) on 5977 |
-| Builder for D1/R2: export → `posts/` folder → the generator | `writing/bench.mjs` | same run |
-| Passkeys (WebAuthn): gated first registration, single-use challenges, `__Host-` session cookie, Origin check | `writing/worker/src/auth.mjs` | `writing/e2e-passkey.mjs`: Chrome with a CDP virtual authenticator, 12 checks pass |
+| Builder for D1/R2: export → `posts/` folder → the generator | `writing/bench.ts` | same run |
+| Passkeys (WebAuthn): gated first registration, single-use challenges, `__Host-` session cookie, Origin check | `writing/worker/src/auth.mjs` | `writing/e2e-passkey.ts`: Chrome with a CDP virtual authenticator, 12 checks pass |
 | Cloudflare Access: the Worker verifies `Cf-Access-Jwt-Assertion` itself | `verifyAccessJwt` in `auth.mjs` | `writing/spike.test.mjs` with a locally generated key: signature, `aud`, `iss`, `exp`, `nbf`, email, `alg` |
 
 `@simplewebauthn/server` 14.0.3 runs under workerd (checked in `cf dev`); the browser side uses the

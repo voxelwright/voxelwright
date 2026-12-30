@@ -146,7 +146,7 @@ test('the units, the installer and the updater mean the same folders', () => {
 })
 
 test('a deploy publishes its server where the updater looks for it', () => {
-  const flow = readFileSync(new URL('../../.github/workflows/deploy.yml', import.meta.url), 'utf8'), packages = readFileSync(new URL('../../scripts/packages.mjs', import.meta.url), 'utf8')
+  const flow = readFileSync(new URL('../../.github/workflows/deploy.yml', import.meta.url), 'utf8'), packages = readFileSync(new URL('../../scripts/packages.ts', import.meta.url), 'utf8')
   const tag = HERE.offers.split('/').at(-1)
   assert.ok(flow.includes(`gh release upload ${tag} server/*.json --clobber`))
   assert.ok(flow.indexOf(`gh release upload ${tag} server/*.tar.gz`) < flow.indexOf(`gh release upload ${tag} server/*.json`), 'the archive before the file that names it')
@@ -155,7 +155,7 @@ test('a deploy publishes its server where the updater looks for it', () => {
 })
 
 test('the packaged server holds the same files once its modules are renamed to TypeScript (#2877)', async (t) => {
-  const { serverFiles } = await import('../../scripts/packages.mjs')
+  const { serverFiles } = await import('../../scripts/packages.ts')
   const engine = fileURLToPath(new URL('../../engine', import.meta.url)), was = serverFiles()
   const dir = mkdtempSync(join(tmpdir(), 'vw-packages-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))

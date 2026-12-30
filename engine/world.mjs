@@ -951,7 +951,7 @@ let worldClockMs = 0
 function simNow() {
   return worldClockMs
 }
-// The donor packs (sfDonorSkins), each named in full: the server's packaging (scripts/packages.mjs) ships what it can read here.
+// The donor packs (sfDonorSkins), each named in full: the server's packaging (scripts/packages.ts) ships what it can read here.
 const DONOR_PACKS = {
   'player-one': new URL('./sf/characters/player-one.chr', import.meta.url),
   'npc-s03-doorsmash-rider': new URL('./sf/characters/npc-s03-doorsmash-rider.chr', import.meta.url),

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { compareReplacement, fleetInventory } from './fleet-factory.mjs'
+import { compareReplacement, fleetInventory } from './fleet-factory.ts'
 
 test('distinct targets include non-Valet transit, and the police car is not the Caliber Hawk', () => {
   const records = { bus: { kind: 'bus' }, rove: { heroMesh: {} }, patrol: { heroMesh: {} }, caliber_hawk: {}, saloon: {}, furia: {} }

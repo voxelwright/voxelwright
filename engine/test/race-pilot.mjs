@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
-import { installRacePilot } from '../../scripts/race-pilot.mjs'
+import { installRacePilot } from '../../scripts/race-pilot.ts'
 
 const car = (ahead, side, speed = 0) => ({
   x: 1000 + ahead * 10, y: 10, z: side * 10, v: speed * 10, heading: 0, long: 42, wide: 18,

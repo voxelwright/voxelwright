@@ -20,7 +20,7 @@ import { fileURLToPath } from 'node:url'
 export const DRIVER = 'node scripts/json-merge.mjs %O %A %B'
 
 const ABSENT = Symbol('absent')
-// `lines` is what `docs.mjs` writes to stamps.json: one compact line per key. `pretty` is plain 2-space JSON.
+// `lines` is what `docs.ts` writes to stamps.json: one compact line per key. `pretty` is plain 2-space JSON.
 const STYLES = ['lines', 'pretty']
 
 /** The lines of one entry, without the separating comma. */

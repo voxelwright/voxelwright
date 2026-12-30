@@ -1,11 +1,12 @@
 // The trailer rig without a browser or ffmpeg: the plan's arithmetic, what it refuses, and the check on the picture's motion.
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
+import { stripTypeScriptTypes } from 'node:module'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { Script } from 'node:vm'
-import { graph, motion, pieces, problems, spans } from './edit.mjs'
+import { graph, motion, pieces, problems, spans } from './edit.ts'
 
 const HERE = fileURLToPath(new URL('.', import.meta.url))
 const example = JSON.parse(readFileSync(join(HERE, 'example/film.json'), 'utf8'))
@@ -46,7 +47,7 @@ test('a frozen frame and a leap inside a shot are found; a cut and a declared le
 })
 
 test('the helpers and every example shot parse, and the shots name files that are there', () => {
-  for (const f of ['director.js', 'cast.js']) new Script(readFileSync(join(HERE, f), 'utf8'))
+  for (const f of ['director.ts', 'cast.ts']) new Script(stripTypeScriptTypes(readFileSync(join(HERE, f), 'utf8')))
   const shots = readdirSync(join(HERE, 'example/shots'))
   for (const s of example.shots) assert.ok(shots.includes(`${s.take}.js`), s.take)
   for (const f of shots) {

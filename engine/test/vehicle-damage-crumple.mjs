@@ -24,7 +24,7 @@
 //   reading back the `rg16float` TAA velocity attachment on steady vs impact frames.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { lintSource } from '../../scripts/pipeline-registry-lint.mjs'
+import { lintSource } from '../../scripts/pipeline-registry-lint.ts'
 import { SCULPTED_BONE, SCULPTED_PART_ID, SCULPTED_VERTEX_STRIDE } from '../page/sculpted-car-decode.ts'
 import { SCULPTED_CAR_COLOR_WGSL, SCULPTED_CAR_SHADOW_WGSL } from '../page/sculpted-car-shader.ts'
 import { VEHICLE_DAMAGE_SPEC, VEHICLE_DAMAGE_VERTEX_WGSL, VEHICLE_DAMAGE_WGSL } from '../page/vehicle-damage-wgsl.ts'

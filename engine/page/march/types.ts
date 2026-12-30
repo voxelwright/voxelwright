@@ -498,7 +498,7 @@ export interface Marcher {
   under: boolean
   /** How far the eye is in a room, 0 to 1. */
   roofed: number
-  /** Debug only (#704, scripts/frame-ledger.mjs): parts of the march left out by name, for costing them by ablation.
+  /** Debug only (#704, scripts/frame-ledger.ts): parts of the march left out by name, for costing them by ablation.
    *  `shade`: Pass 2 draws nothing (its targets are still cleared); `refl`: no split reflection passes. The rest
    *  freeze a pass: it is not run and what it last wrote stays bound, so every later pass does the work it did (a
    *  still view only): `beam`, `visCoarse`, `visFlat`, `visEdges`, `vis` (all three, or the one full-size trace),

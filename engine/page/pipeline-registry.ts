@@ -18,7 +18,7 @@ export const WARM_PHASES: readonly WarmPhase[] = ['boot', 'first5m', 'upgrade', 
 const WARM_PHASE_SET: ReadonlySet<string> = new Set(WARM_PHASES)
 
 export interface PipelineRegistrationMeta {
-  /** Mandatory warmup lifecycle phase enforced statically by `scripts/pipeline-registry-lint.mjs`. */
+  /** Mandatory warmup lifecycle phase enforced statically by `scripts/pipeline-registry-lint.ts`. */
   readonly warmPhase: WarmPhase
   /** Logical shader/module identifier for telemetry (defaults to descriptor.label, then the shader module and entry points). */
   readonly shaderId?: string

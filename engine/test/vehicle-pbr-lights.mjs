@@ -25,7 +25,7 @@
 //   (headlights, taillights, reverse, side markers, cluster display, switches, wet paint, and streaks).
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { lintSource } from '../../scripts/pipeline-registry-lint.mjs'
+import { lintSource } from '../../scripts/pipeline-registry-lint.ts'
 import {
   SCULPTED_MODEL_PARAMS_WORDS,
   SCULPTED_POSE_LAYOUT,

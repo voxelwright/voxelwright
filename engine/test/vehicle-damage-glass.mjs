@@ -37,7 +37,7 @@
 //   render pass comparing intact vs cracked windshield RGBA16F output!
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { lintSource } from '../../scripts/pipeline-registry-lint.mjs'
+import { lintSource } from '../../scripts/pipeline-registry-lint.ts'
 import { cockpit } from '../page/cockpit.ts'
 import {
   decodeSculptedGlb,

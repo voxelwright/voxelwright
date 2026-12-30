@@ -270,7 +270,7 @@ export const NON_SPLIT_KINDS = new Set<number>([
   ROAD_STYLE.iron,
 ])
 
-/** Default compact derived dataset shipped beside this module (tracked automatically by scripts/packages.mjs). */
+/** Default compact derived dataset shipped beside this module (tracked automatically by scripts/packages.ts). */
 export const DEFAULT_ROAD_SURFACE_URL = new URL('./road-surface-data.json', import.meta.url)
 
 /** Extract the unsigned 8-bit payload from a MARK style word. */

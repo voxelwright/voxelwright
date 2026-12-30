@@ -59,6 +59,6 @@ node services/master/test/load.mjs 1000 100 30       # 1,000 lobbies, 100 joins 
 
 - **CI**: [`.github/workflows/master.yml`](../../.github/workflows/master.yml) runs fmt, clippy and the tests on every push that touches `master/`. Run by hand (Actions, master, Run workflow), it also builds release binaries for Linux x64 and arm64 (static musl), macOS arm64 and x64, and Windows x64, and the Docker image. Binaries are kept as workflow artifacts for 30 days. Nothing is released or pushed to a registry.
 - **Docker**: `docker build -t village-master master` makes a `FROM scratch` image holding only the static binary, listening on `0.0.0.0:8790`.
-- **Archives**: `node scripts/packages.mjs` (from the repository root) builds it for macOS on Apple silicon and static Linux x64, with each crate's licence beside it.
+- **Archives**: `node scripts/packages.ts` (from the repository root) builds it for macOS on Apple silicon and static Linux x64, with each crate's licence beside it.
 
 Each server socket holds a file descriptor apart from the TCP connections, so `ulimit -n` must be above `--max-lobbies` plus `--max-connections` (6,096 with the defaults), and twice `--max-page-games` more with `--page-origin`.

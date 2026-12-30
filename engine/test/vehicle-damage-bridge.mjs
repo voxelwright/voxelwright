@@ -34,7 +34,7 @@ import { readSource } from './lib/page-source.ts'
 import { readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { lintSource } from '../../scripts/pipeline-registry-lint.mjs'
+import { lintSource } from '../../scripts/pipeline-registry-lint.ts'
 import {
   crashGridShown,
   setCrashTier,

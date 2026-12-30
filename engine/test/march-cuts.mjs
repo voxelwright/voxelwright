@@ -15,7 +15,7 @@
 // And each cut's work is counted with it on and off, a pixel (the SHADE_CUT tallies, shown by a step-count picture):
 // walks down the tree from its top, texels of the sun's maps read, road-mark segments walked.
 //
-// No timing: a shared GPU makes a millisecond bound flake. scripts/frame-ledger.mjs --only march measures the time.
+// No timing: a shared GPU makes a millisecond bound flake. scripts/frame-ledger.ts --only march measures the time.
 //
 //   node sf/build.ts --fast --reuse dist-sf --out /tmp/sf-cuts && node test/march-cuts.mjs --dist /tmp/sf-cuts
 //   node test/march-cuts.mjs [--dist dist-sf] [--headed] [--soft]
@@ -37,7 +37,7 @@ const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 /** The fewest steps the octant skip must save a plain ray, and the most of the picture it may change. */
 const FEWER = 0.04, MAY_DIFFER = 0.004
-/** The rail's eye `s` metres along (scripts/frame-ledger.mjs `railAt`). */
+/** The rail's eye `s` metres along (scripts/frame-ledger.ts `railAt`). */
 const railAt = (s) => {
   const P = rail.points, n = rail.atMs.length, f = Math.max(0, Math.min(n - 1.001, s / rail.stepM)), i = Math.floor(f), u = f - i
   const a = Math.max(0, i - 2), b = Math.min(n - 1, i + 3)

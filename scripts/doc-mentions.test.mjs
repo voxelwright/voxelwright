@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { mentions, workingTree } from './doc-mentions.mjs'
+import { mentions, workingTree } from './doc-mentions.ts'
 
 process.chdir(fileURLToPath(new URL('..', import.meta.url)))
 

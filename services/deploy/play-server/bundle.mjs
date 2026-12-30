@@ -1,8 +1,8 @@
 // Everything the shared server's machine runs, in one folder to copy to the VPS (#2353, #2386): the dedicated server and
-// the master (scripts/packages.mjs), what runs the server and keeps it on voxels.world's version from then on, the
+// the master (scripts/packages.ts), what runs the server and keeps it on voxels.world's version from then on, the
 // units, the walls between them and the rest of that machine, the master's public route and install.sh. The game's page is voxels.world's own: nothing of it is here.
 //
-//   node scripts/packages.mjs --platforms linux-x64
+//   node scripts/packages.ts --platforms linux-x64
 //   node services/deploy/play-server/bundle.mjs [--out dist-play]
 import { execFileSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
@@ -15,7 +15,7 @@ const commit = execFileSync('git', ['rev-parse', '--short=12', 'HEAD'], { cwd: r
 rmSync(out, { recursive: true, force: true }); mkdirSync(out, { recursive: true })
 for (const kind of ['server', 'master']) {
   const name = `voxelwright-${kind}-${commit}-linux-x64`
-  if (!existsSync(join(packages, `${name}.tar.gz`))) throw new Error(`no ${name}.tar.gz: commit, then node scripts/packages.mjs --platforms linux-x64`)
+  if (!existsSync(join(packages, `${name}.tar.gz`))) throw new Error(`no ${name}.tar.gz: commit, then node scripts/packages.ts --platforms linux-x64`)
   execFileSync('tar', ['-xzf', join(packages, `${name}.tar.gz`), '-C', out])
   renameSync(join(out, name), join(out, kind))
 }

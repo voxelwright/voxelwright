@@ -42,7 +42,7 @@ San Francisco, the generated town, and the standalone player run exclusively on 
 The marcher (`march.ts`, `march-trace.ts`, `march-shade.ts`) splits traversal, lighting, and shading into decoupled passes to keep shader compilation fast and register pressure low.
 
 - **Pipeline chokepoint, registry, and honest boot gate** (`engine/probe/gpu.ts`, `engine/page/pipeline-registry.ts`, `games/voxels-world/places/sf/main/{boot-gate,pipelines}.ts`).
-  - `installPipelineChokepoint` wraps `GPUDevice` pipeline creation once (`gpu.pipelines`), routing all render and compute pipelines through `pipeline-registry.ts` with mandatory `warmPhase` (`boot` | `first5m` | `upgrade` | `idle` | `lazy` | `studio`) and deterministic WGSL (enforced by `scripts/pipeline-registry-lint.mjs`).
+  - `installPipelineChokepoint` wraps `GPUDevice` pipeline creation once (`gpu.pipelines`), routing all render and compute pipelines through `pipeline-registry.ts` with mandatory `warmPhase` (`boot` | `first5m` | `upgrade` | `idle` | `lazy` | `studio`) and deterministic WGSL (enforced by `scripts/pipeline-registry-lint.ts`).
   - Critical boot passes launch `create*PipelineAsync` concurrently with `getCompilationInfo()` (`withShader`). `compileSlotsFor` bounds concurrent compiles (4–8 total / 2–3 heavy march shaders on desktop; 2 / 1 on phones and Safari) so lightweight passes never starve behind `march-shade`.
   - `createBootGate` holds the loading cover through **World & collision**, **Fleet meshes**, and **Shaders & warmup**, running two hidden warmup frames behind the cover (exercising `boost`, `tracers`, `explosions`, `glass`, `rain`, `tracks`, `puffs`, `pieces`, `husk`, `debrisShards`, `gpuParticles`, and `-vel` pipelines plus the underwater dive pair), draining `onSubmittedWorkDone()`, and sealing the chokepoint (`markShadersReadyFinal()`) before handoff. Post-dismiss non-studio compiles emit structured `latePipelineCompile` telemetry.
   - Pipelines with a compatible stand-in compile asynchronously as `'upgrade'` passes behind play (`?shader_upgrades=0` disables; disabled on Safari). Night openings pass `lightOpening` at boot so the active lamplight shader warms behind the loader. During gameplay, `sculpted-car-worker.ts`, `mip-pictures.ts`, and `stored-bytes.ts` offload car GLB fetch/measurement, character mip scaling, and pack verification onto idle-reclaimed workers (`idle-worker.ts`, 3 s idle stop).
@@ -59,7 +59,7 @@ The marcher (`march.ts`, `march-trace.ts`, `march-shade.ts`) splits traversal, l
   - *Phase 6 GI (quarantined post-v1, `?gi_phase6=1`, desktop High/Ultra only):* Adds 256-bin wavefront secondary-ray sorting (`secondary-rays.ts`), 6-axis NAADF coarse brick acceleration (`secondary-accel.ts`), and 32-bit WebGPU SHaRC + Split Radiance Cascades (`sharc-gi.ts`) with zero default-path VRAM or compile coupling.
 - **Pass 1.6 — Compacted material-split reflections (`march-trace.ts`, `march.ts`, desktop/tablet `med`+, `?split_refl=0`).** `cs_refl_classify` scans half-res 2×2 Bayer tiles in phase order, pre-filtering `vis0.w` via `maybeReflectivePacked` so `vis1` (`rgba32float`) loads are deferred strictly to potentially reflective subpixels, mirror-pane hits (`tileMirrors` + bit 24), and solid subpixel `0` hits when writing the half-res G-buffer (skipping `vis1` on sky/matte subpixels and skipping duplicate clamped out-of-bounds edge subpixels), and compacts only reflective/glass/water/wet-puddle/rough-GGX tiles into `reflListRW` + indirect `reflArgsRW` (0 workgroups on matte scenes); `cs_refl_trace` traces mirror or R2-rotated rough GGX rays against the paged SBV pool and Hillaire Sky LUTs; `cs_refl_denoise` runs a 3×3 `visSurfTag` bilateral spatial filter + virtual-depth (`hit.t + reflT`) temporal accumulation (also gating secondary Bayer `vis1` loads on `maybeReflectivePacked`).
 - **16×16 disjoint shade-class tile spans (`march-shade/shade-class.ts`, `tile-lists.ts`, slices S5/S7b).** When `cs_refl_classify` runs, each 8×8 half-res workgroup classifies its 16×16 full-res pixel tile via `shadeClassOf`, reduces a 5-bit mask with workgroup `atomicOr`, and writes its disjoint bucket (`0` mixed/clear fallback; `1..4` pure `sky`, `ground`, `wall`, `soft`) into linear `tileGridBuf` with zero global atomics; `cs_shade_tile_spans` (`workgroup_size(256)`, dispatched `(1, 1, 1)` in the same compute pass for viewports up to `16,384 × 4,096`) then coalesces contiguous same-bucket horizontal runs in a single flat scan per row, caching packed `(tx0, spanLen, bucket)` runs in `wgRowSpans` (`15,360 B <= 16 KiB` total workgroup memory with `wgSpanRows`, odd per-row stride, flat-rescan fallback on high-run rows) to emit strict top-to-bottom, left-to-right spans (`tx0 | ((spanLen - 1) << 10) | (ty << 20)`) and 80-byte `DrawIndirectParameters` in `tileArgsBuf` (`?tile_lists=0` or `tileListsOff` skips emission for paired costing).
-- **Tiled class shading (`march-shade/finish.ts`, `march/pipelines.ts`, `march/draw.ts`, slices S7a/S7b).** `@vertex fn vsTile` sits beside full-screen `vs`, reads `@group(0) @binding(11) var<storage, read> shadeTileLists` (4-byte dummy when inactive so monolith and tiled passes share `shadeLayout` with zero new fragment bindings), and expands each packed horizontal span to exact clipped NDC bounds. Five disjoint class pipelines (`0` fallback/mixed+clear; `1..4` pure `sky`/`ground`/`wall`/`soft` with `CLASS_EXACT = true`, `CLASS_CHECK_DISCARD = false`) warm strictly as `warmPhase: 'upgrade'` behind `takesUpgrades(device)` (`+0` boot/loader pipelines; capped to `<= 2` active/neighbour variants = `<= 10` pipelines). Once all 5 pipelines for the active shade variant are ready and `cs_shade_tile_spans` emitted this frame's spans, `march-shade` binds groups 0–3 once inside the same single render pass and runs 5× `drawIndirect(tileArgsBuf, b * 16)` (reporting `march.shadeDrawn.tiled = true`), falling back cleanly to monolith `draw(3)` otherwise or under `classShade` in `engine.off` (for `shade-class-parity.mjs` and `scripts/frame-ledger.mjs --paired classShade`). Governor shed steps `giOff`/`restirOff` preserve the active shade key via zero fallback views and `shadeExtra.moonshotInfo.zw` (`shade-class-pipelines.mjs`).
+- **Tiled class shading (`march-shade/finish.ts`, `march/pipelines.ts`, `march/draw.ts`, slices S7a/S7b).** `@vertex fn vsTile` sits beside full-screen `vs`, reads `@group(0) @binding(11) var<storage, read> shadeTileLists` (4-byte dummy when inactive so monolith and tiled passes share `shadeLayout` with zero new fragment bindings), and expands each packed horizontal span to exact clipped NDC bounds. Five disjoint class pipelines (`0` fallback/mixed+clear; `1..4` pure `sky`/`ground`/`wall`/`soft` with `CLASS_EXACT = true`, `CLASS_CHECK_DISCARD = false`) warm strictly as `warmPhase: 'upgrade'` behind `takesUpgrades(device)` (`+0` boot/loader pipelines; capped to `<= 2` active/neighbour variants = `<= 10` pipelines). Once all 5 pipelines for the active shade variant are ready and `cs_shade_tile_spans` emitted this frame's spans, `march-shade` binds groups 0–3 once inside the same single render pass and runs 5× `drawIndirect(tileArgsBuf, b * 16)` (reporting `march.shadeDrawn.tiled = true`), falling back cleanly to monolith `draw(3)` otherwise or under `classShade` in `engine.off` (for `shade-class-parity.mjs` and `scripts/frame-ledger.ts --paired classShade`). Governor shed steps `giOff`/`restirOff` preserve the active shade key via zero fallback views and `shadeExtra.moonshotInfo.zw` (`shade-class-pipelines.mjs`).
 - **Pass 2 — Deferred PBR shading (`march-shade.ts`, `fs`).** Fullscreen pass (strictly `@group(0)..@group(3)`) consuming `vis0`/`vis1`, `gtaoTex`, `giTex`, `restirTex`, and `reflTex`, solving shared half-res bilateral weights once per pixel (`computeHalfBilateral`, `--paired wgsl:SHARED_UPSAMPLE=false` for A/B) and separate Bayer bilateral weights for split reflections.
   - Compile-time `override` flags specialize pipelines cleanly (`MIRRORS`, `SPLIT_REFL`, `INLINE_REFL`, `SUN_SHADOW_TRACE`, `USE_STUDIO_PODIUM`, `USE_GTAO`, `USE_CLUSTER_LIGHTS`, `USE_GI`, `USE_RESTIR`, `USE_VOL_CLOUDS`, `AUTOTILE`, `TERRACE_SUN`, `FAST_SHADE`, `UNDERWATER`, `FAR_MODEL`, `FOGGY`, `NIGHT`, `LOCAL_OCCLUDE`) and use `vec3<f16>` intermediates when `gpu.canF16` is enabled.
   - Evaluates 32-bit `SurfaceAttr` and `.vxshader` deferred surface micro-detail (`deferred-surface-material.ts`), directional 6-face SGGX cascade mips (`paged-cascade-mips.ts`), `sunlitSoft` variable-penumbra sun shadows + wind-synced `canopyLeafDapple` leaf-shadow flecks on foliage-shaded ground (`<= 80 m`, gated under `HAS_TREADS` before dynamic trunk/vehicle shadows) + 2-cascade dynamic shadows, foliage/awning backlit SSS, Lagarde wetness & puddles, clustered/ReSTIR night lights, and Hillaire Sky/Aerial LUTs. Outputs linear HDR (`rg11b10ufloat` or `rgba16float`), unified infinite reversed-Z `depth32float` (`NEAR / d`, clear `0.0`, `greater`), jitter-compensated `rg16float` motion vectors, `rgba16float` `surfaceAux` (matte demodulation albedo + reactive weight), and `rgba16float` glass `panes` MRT into grow-only targets.
@@ -494,21 +494,21 @@ Phones cap submitted in-flight GPU frames at two (`?gpuCap=0|2|3` overrides); sk
 - **GPU buckets:** `visTrace`, `shade`, `gi`, `restir`, `froxel`, `envProbe`, `piecesHero`, `postFx`. `main.ts`'s frame clock is the sole `timestamp-query` owner (adding `PACE_CLOCK_PHASE` every other timed frame when `?pace=1` is active); buckets that ran unstamped report `untimed` (never `0`) — `shade`, `piecesHero`, `visTrace`, `restir`, and `envProbe` stay `untimed` where render-pass/indirect timestamps are unreliable or cause driver device loss on tile-based backends.
 - **Event bits (`mark`):** `TILE_SWAP`, `FAR_UPLOAD`, `BOX_SHIFT`, `POOL_EVICT`, `BODY_SPAWN`, `SHADER_COMPILE`, `ENV_PROBE_WARMUP`, `BREAKER_SMASH`, `CHECKPOINT_BURST`, `HUD_REFLOW`.
 
-Read the ring via Studio extension `pace` (`game_ext_pace_status`/`dump`/`reset`) or drive headed Chrome with `scripts/frame-pace.mjs` (writing `pace-report.json` schema `voxelwright.pace-report/3` and `pace-strip.png`):
+Read the ring via Studio extension `pace` (`game_ext_pace_status`/`dump`/`reset`) or drive headed Chrome with `scripts/frame-pace.ts` (writing `pace-report.json` schema `voxelwright.pace-report/3` and `pace-strip.png`):
 
 ```sh
-node scripts/frame-pace.mjs --mode quality --seconds 60 --out out/q30
-node scripts/frame-pace.mjs --sf --dist engine/dist-sf --fps 60 --eval "..."
-node scripts/frame-pace.mjs --dump out/ring.json --target-ms 33.333
-node scripts/frame-pace.mjs --compare out/before.json out/after.json
-node scripts/frame-pace.mjs --race bay-to-broadway --mode quality --dist DIR --out out/race
-node scripts/frame-pace.mjs --race bay-to-broadway --mode performance --stall 5 --dist DIR --out out/race
-node scripts/frame-pace.mjs --bench --scale 0.7 --sf --dist DIR --eval "..." --seconds 30 --out out/bench
+node scripts/frame-pace.ts --mode quality --seconds 60 --out out/q30
+node scripts/frame-pace.ts --sf --dist engine/dist-sf --fps 60 --eval "..."
+node scripts/frame-pace.ts --dump out/ring.json --target-ms 33.333
+node scripts/frame-pace.ts --compare out/before.json out/after.json
+node scripts/frame-pace.ts --race bay-to-broadway --mode quality --dist DIR --out out/race
+node scripts/frame-pace.ts --race bay-to-broadway --mode performance --stall 5 --dist DIR --out out/race
+node scripts/frame-pace.ts --bench --scale 0.7 --sf --dist DIR --eval "..." --seconds 30 --out out/bench
 python3 -I scripts/blown-pixels.py frame.png
 ```
 
 - `--bench` measures raw frame cost (fixed 1920×1080 `--size`, pinned `--scale`, governor/pacer off, `--disable-gpu-vsync --disable-frame-rate-limit`).
-- `--race <course-id>` drives the Quick Race course end-to-end using [scripts/race-pilot.mjs](https://github.com/voxelwright/voxelwright/blob/main/scripts/race-pilot.mjs) (corridor wall clearance, traffic passing/braking, stuck-reverse recovery) and logs race hitches with course metres and SF coordinates (`--stall N` saves screenshots and ring excerpts on stalls).
+- `--race <course-id>` drives the Quick Race course end-to-end using [scripts/race-pilot.ts](https://github.com/voxelwright/voxelwright/blob/main/scripts/race-pilot.ts) (corridor wall clearance, traffic passing/braking, stuck-reverse recovery) and logs race hitches with course metres and SF coordinates (`--stall N` saves screenshots and ring excerpts on stalls).
 - `analysePace` (`pace-probe.ts`) evaluates whole-vsync metrics (`periodMs`, `vsyncs`, `targetVsyncs`, `lockPct`, `sawtoothP95`, `alternatingPct`, `hitchesMissed`, `hitches25x`, `longestFreezeMs`, plus `raw` pre-vsync fields), blaming each late frame on the largest CPU/GPU bucket excess over median. Target pacing bar: `lockPct >= 95`, `sawtoothP95 <= 2.5 ms`, and `0` `hitches25x`.
 
 ## The motion probe and gameplay-slice playtests
@@ -520,15 +520,15 @@ python3 -I scripts/blown-pixels.py frame.png
 
 ## The frame-cost ledger
 
-`scripts/frame-ledger.mjs` attributes per-pass frame milliseconds in running SF (`ledger.json` and `ledger.md`) using `engine.burst(n)` (back-to-back unthrottled GPU frames), the page's frame clock, and `engine.off` ablations along the recorded chase rail (`scripts/frame-ledger-rail.json`):
+`scripts/frame-ledger.ts` attributes per-pass frame milliseconds in running SF (`ledger.json` and `ledger.md`) using `engine.burst(n)` (back-to-back unthrottled GPU frames), the page's frame clock, and `engine.off` ablations along the recorded chase rail (`scripts/frame-ledger-rail.json`):
 
 ```sh
 node engine/sf/build.ts --fast --reuse <an earlier dist> --out DIR
-node scripts/frame-ledger.mjs --dist DIR --out out/ledger
-node scripts/frame-ledger.mjs --dist DIR --only sweep --stations start
-node scripts/frame-ledger.mjs --report out/ledger/ledger.json
-ENGINE_TURNS=4 node scripts/frame-ledger.mjs --dist DIR --shared --paired wgsl:NEAR_PROBES=false,wgsl:OCTANT_SKIP=false
-ENGINE_TURNS=4 node scripts/frame-ledger.mjs --dist DIR --shared --only census
+node scripts/frame-ledger.ts --dist DIR --out out/ledger
+node scripts/frame-ledger.ts --dist DIR --only sweep --stations start
+node scripts/frame-ledger.ts --report out/ledger/ledger.json
+ENGINE_TURNS=4 node scripts/frame-ledger.ts --dist DIR --shared --paired wgsl:NEAR_PROBES=false,wgsl:OCTANT_SKIP=false
+ENGINE_TURNS=4 node scripts/frame-ledger.ts --dist DIR --shared --only census
 ```
 
 Experiments (`--only`): `sweep`, `sizes`, `ablate`, `speed`, `cars`, `race`, `march` (freezes individual march passes via `march.ablate` or compiles out `SHADE_CUT` / `wgsl:` switches via `march.reshade`, with `--overlay` and `--budget-vis-per-mp` / `--budget-shade-per-mp` guardrails), and `census` (`engine.stepsBy()` step histograms, clock-free). On a busy machine, always use `--shared --paired <part>` to interleave A/B bursts under identical contention rather than trusting raw wall times.
@@ -546,17 +546,17 @@ Experiments (`--only`): `sweep`, `sizes`, `ablate`, `speed`, `cars`, `race`, `ma
 
 ### The streaming bench
 
-[scripts/stream-bench.mjs](https://github.com/voxelwright/voxelwright/blob/main/scripts/stream-bench.mjs) flies the eye along a course's racing line at fixed speeds so two runs request identical sectors at identical timestamps (writing `stream.json`, `stream-report.json`, and `stream-bench.json`):
+[scripts/stream-bench.ts](https://github.com/voxelwright/voxelwright/blob/main/scripts/stream-bench.ts) flies the eye along a course's racing line at fixed speeds so two runs request identical sectors at identical timestamps (writing `stream.json`, `stream-report.json`, and `stream-bench.json`):
 
 ```sh
 node engine/sf/build.ts --fast --out /tmp/sf-qa
-node scripts/stream-bench.mjs --dist /tmp/sf-qa --speeds 0,20,40,80 --mode quality --out out/stream
-node scripts/stream-bench.mjs --dist /tmp/sf-qa --speeds 40,80 --query "" --query "nearlead=1&asknow=1" --out out/ab
-node scripts/stream-bench.mjs --dist /tmp/sf-qa --race --out out/race-stream
-node scripts/stream-bench.mjs --compare out/before/stream-bench.json out/after/stream-bench.json
-node scripts/stream-bench.mjs --judge out/stream/v40
-node scripts/stream-bench.mjs --dist /tmp/sf-qa --speeds 0,67 --from 100 --to 2000 --profile --out out/prof
-node scripts/frame-pace.mjs --compare out/before/v40/pace-report.json out/after/v40/pace-report.json
+node scripts/stream-bench.ts --dist /tmp/sf-qa --speeds 0,20,40,80 --mode quality --out out/stream
+node scripts/stream-bench.ts --dist /tmp/sf-qa --speeds 40,80 --query "" --query "nearlead=1&asknow=1" --out out/ab
+node scripts/stream-bench.ts --dist /tmp/sf-qa --race --out out/race-stream
+node scripts/stream-bench.ts --compare out/before/stream-bench.json out/after/stream-bench.json
+node scripts/stream-bench.ts --judge out/stream/v40
+node scripts/stream-bench.ts --dist /tmp/sf-qa --speeds 0,67 --from 100 --to 2000 --profile --out out/prof
+node scripts/frame-pace.ts --compare out/before/v40/pace-report.json out/after/v40/pace-report.json
 ```
 
 Use `--shared --paired tidy` for busy-machine A/B diffs and `--stall-budget 8` to fail on any main-thread hold over 8 ms.

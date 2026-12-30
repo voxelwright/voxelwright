@@ -27,7 +27,7 @@ export const RULES = [
   [/^engine\/page\/landing-view\.ts$|^games\/voxels-world\/places\/sf\/landing\/|^services\/site\/static\/home\/(?:sky\.ts|stills\/signs\.json)$/, "zahynailo.dev's live view and the still it has to match (#2288)", ['types', 'landing-folder', 'landing-home', 'landing-front']],
   [/^engine\/sf\/(?:release-files|build-aside)\.ts$/, "how the realm's build places the city's files and shares its work (#2423)", ['types', 'sf-release-files', 'landing-folder']],
   [/^(?:engine\/(?:sf\/placed-things\.ts|test\/placed-things\.mjs)|games\/voxels-world\/places\/sf\/placed-things\.ts)$/, 'what stands in the city at a height of its own (#2580)', ['placed-things', 'sf-placed-things']],
-  [/^(?:kits\/test\/motion\/|scripts\/motion-lab\.mjs$)/, 'offline street harness and motion diagnostics', ['motion-lab', 'traverse', 'weapon-clearance', 'character-street', 'character-turns', 'character-motion']],
+  [/^(?:kits\/test\/motion\/|scripts\/motion-lab\.ts$)/, 'offline street harness and motion diagnostics', ['motion-lab', 'traverse', 'weapon-clearance', 'character-street', 'character-turns', 'character-motion']],
   [/^(?:kits\/test\/weapon-clearance\.mjs|engine\/page\/weapon-(?:pose|mesh|roster)\.ts|engine\/sf\/weapons\/)/, 'how a weapon is held: how deep it goes into its bearer, the palms on it, where it points (#2590)', ['weapon-clearance']],
   [/(^|\/)[^/]+\.mdx?$|^docs\/|^\.agents\/|^\.claude\/|^CREDITS|^DESIGN/, 'words', []],
   [/^(?:engine|kits|games\/voxels-world)\/test\/(unit\/[\w./-]+|[\w./-]+\/[\w.-]+\.test)\.mjs$/, 'nested test script', (m) => m[1]],

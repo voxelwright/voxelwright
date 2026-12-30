@@ -6,9 +6,9 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { promisify } from 'node:util'
-import { component, uncovered } from './doc-coverage.mjs'
-import { navigation, pageProblems, site } from './doc-site.mjs'
-import { mentions } from './doc-mentions.mjs'
+import { component, uncovered } from './doc-coverage.ts'
+import { navigation, pageProblems, site } from './doc-site.ts'
+import { mentions } from './doc-mentions.ts'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const execFileAsync = promisify(execFile)
@@ -112,7 +112,7 @@ function makeCoverageRepo({ withRemote = true } = {}) {
   mkdirSync(repo, { recursive: true })
   git(repo, 'init', '-b', 'main')
   mkdirSync(join(repo, 'scripts'), { recursive: true })
-  copyFileSync(join(REPO_ROOT, 'scripts/doc-coverage.mjs'), join(repo, 'scripts/doc-coverage.mjs'))
+  copyFileSync(join(REPO_ROOT, 'scripts/doc-coverage.ts'), join(repo, 'scripts/doc-coverage.ts'))
   writeFile(repo, 'guide/bindings.json', JSON.stringify(bindings, null, 2) + '\n')
   writeFile(repo, 'guide/stamps.json', '{}\n')
   writeFile(repo, 'guide/engine-page.md', '# Engine page\n')
@@ -138,7 +138,7 @@ function cleanCoverageEnv(env = {}) {
   return { ...cleanEnv, ...env }
 }
 
-function runCoverage(repo, { args = [], env = {}, scriptPath = join(repo, 'scripts/doc-coverage.mjs') } = {}) {
+function runCoverage(repo, { args = [], env = {}, scriptPath = join(repo, 'scripts/doc-coverage.ts') } = {}) {
   return spawnSync(process.execPath, [scriptPath, ...args], {
     cwd: repo,
     encoding: 'utf8',
@@ -148,7 +148,7 @@ function runCoverage(repo, { args = [], env = {}, scriptPath = join(repo, 'scrip
 
 async function runCoverageAsync(repo, { args = [], env = {} } = {}) {
   try {
-    const { stdout, stderr } = await execFileAsync(process.execPath, [join(repo, 'scripts/doc-coverage.mjs'), ...args], {
+    const { stdout, stderr } = await execFileAsync(process.execPath, [join(repo, 'scripts/doc-coverage.ts'), ...args], {
       cwd: repo,
       encoding: 'utf8',
       env: cleanCoverageEnv(env),
@@ -354,40 +354,40 @@ test('Docs-unchanged output names every component the excuse covered', () => {
   }
 })
 
-test('docs.mjs prints clean help and actionable errors without stack traces', () => {
-  const runDocs = (...args) => spawnSync(process.execPath, [join(REPO_ROOT, 'scripts/docs.mjs'), ...args], {
+test('docs.ts prints clean help and actionable errors without stack traces', () => {
+  const runDocs = (...args) => spawnSync(process.execPath, [join(REPO_ROOT, 'scripts/docs.ts'), ...args], {
     cwd: REPO_ROOT,
     encoding: 'utf8',
   })
 
   const help = runDocs('--help')
   assert.equal(help.status, 0, `expected --help exit 0, got ${help.status}\nstderr: ${help.stderr}`)
-  assert.match(help.stdout, /node scripts\/docs\.mjs/)
+  assert.match(help.stdout, /node scripts\/docs\.ts/)
   assert.doesNotMatch(help.stderr, /\n\s+at /)
 
   const wrongAction = runDocs('verify', 'guide/checks.md')
   assert.notEqual(wrongAction.status, 0)
   assert.doesNotMatch(wrongAction.stderr, /\n\s+at /)
   assert.match(wrongAction.stderr, /generated/i)
-  assert.match(wrongAction.stderr, /node scripts\/docs\.mjs generate guide\/checks\.md/)
+  assert.match(wrongAction.stderr, /node scripts\/docs\.ts generate guide\/checks\.md/)
 
   const wrongGen = runDocs('generate', 'guide/documentation.md')
   assert.notEqual(wrongGen.status, 0)
   assert.doesNotMatch(wrongGen.stderr, /\n\s+at /)
-  assert.match(wrongGen.stderr, /node scripts\/docs\.mjs verify guide\/documentation\.md/)
+  assert.match(wrongGen.stderr, /node scripts\/docs\.ts verify guide\/documentation\.md/)
 
   const unknown = runDocs('bogus')
   assert.notEqual(unknown.status, 0)
   assert.doesNotMatch(unknown.stderr, /\n\s+at /)
-  assert.match(unknown.stderr, /node scripts\/docs\.mjs/)
+  assert.match(unknown.stderr, /node scripts\/docs\.ts/)
 })
 
-test('docs.mjs inventory includes guide/*.mdx pages', () => {
+test('docs.ts inventory includes guide/*.mdx pages', () => {
   const scratch = mkdtempSync(join(tmpdir(), 'vw-docs-mdx-'))
   try {
     git(scratch, 'init', '-b', 'main')
     mkdirSync(join(scratch, 'scripts'), { recursive: true })
-    for (const file of ['docs.mjs', 'doc-options.mjs', 'doc-mentions.mjs', 'doc-site.mjs', 'json-merge.mjs']) {
+    for (const file of ['docs.ts', 'doc-options.ts', 'doc-mentions.ts', 'doc-site.ts', 'json-merge.mjs']) {
       copyFileSync(join(REPO_ROOT, 'scripts', file), join(scratch, 'scripts', file))
     }
     writeFile(scratch, 'engine/package.json', '{}\n')
@@ -397,7 +397,7 @@ test('docs.mjs inventory includes guide/*.mdx pages', () => {
     writeFile(scratch, 'guide/docs.json', JSON.stringify({ navigation: { groups: [{ group: 'G', pages: [] }] } }) + '\n')
     writeFile(scratch, 'guide/sample.mdx', '---\ntitle: Sample\ndescription: A sample mdx page.\n---\n\nText.\n')
 
-    const res = spawnSync(process.execPath, [join(scratch, 'scripts/docs.mjs'), 'mentions'], {
+    const res = spawnSync(process.execPath, [join(scratch, 'scripts/docs.ts'), 'mentions'], {
       cwd: scratch,
       encoding: 'utf8',
       env: { ...process.env, NODE_PATH: join(REPO_ROOT, 'engine', 'node_modules') },
@@ -427,7 +427,7 @@ test('setup docs include Playwright Chromium on Linux and uv', () => {
 })
 
 test('the bay README runs mapped_water.py by its path from the repository root', () => {
-  // The sound README's command is checked by the docs gate (node scripts/docs.mjs: missing command file).
+  // The sound README's command is checked by the docs gate (node scripts/docs.ts: missing command file).
   const bayReadme = readFileSync(join(REPO_ROOT, 'engine/bay/README.md'), 'utf8')
   assert.doesNotMatch(bayReadme, /`python mapped_water\.py\b/)
   assert.match(bayReadme, /engine\/bay\/mapped_water\.py/)
@@ -443,7 +443,7 @@ test('doc-coverage runs when invoked through a symlinked path (macOS tmpdir)', (
 
     const linkedRepo = join(scratch, 'linked-repo')
     symlinkSync(repo, linkedRepo)
-    const res = runCoverage(linkedRepo, { scriptPath: join(linkedRepo, 'scripts/doc-coverage.mjs') })
+    const res = runCoverage(linkedRepo, { scriptPath: join(linkedRepo, 'scripts/doc-coverage.ts') })
     assert.equal(res.status, 1, `expected symlinked invocation to run and fail\nstdout: ${res.stdout}\nstderr: ${res.stderr}`)
     assert.match(res.stderr, /engine\/page/)
   } finally {

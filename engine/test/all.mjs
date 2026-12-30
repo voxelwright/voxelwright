@@ -244,7 +244,7 @@ const ALL_CHECKS = [
   ['shader-gpu-parity', 'node', ['test/shader-gpu-parity.mjs'], true, here, { noCore: true }],
   ['sun-walls', 'node', ['test/sun-walls.mjs'], true, here, { noCore: true }],
   ['shader-effect', 'node', ['test/shader-effect.mjs'], true, here, { noCore: true }],
-  ['shader-weather', 'node', ['../scripts/shader-weather.mjs'], true, here, { noCore: true }],
+  ['shader-weather', 'node', ['../scripts/shader-weather.ts'], true, here, { noCore: true }],
   ['shader-fragment', 'node', ['test/shader-fragment.mjs'], true, here, { noCore: true }],
   ['shader-trials', 'node', ['test/shader-trials.mjs'], true, here, { noCore: true }],
   ['brickmap-bmd2', 'node', ['--test', 'test/brickmap-bmd2.mjs'], false],

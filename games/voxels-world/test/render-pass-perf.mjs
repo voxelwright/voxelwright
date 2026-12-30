@@ -913,7 +913,7 @@ console.log('\n8. per-pass GPU timestamp profiling, fallback & overhead (#1596)'
   const recSrc = readFileSync(new URL('../../../engine/page/recorder.ts', import.meta.url), 'utf8')
   const bridgeSrc = readFileSync(new URL('../../../engine/page/studio/agent-bridge.ts', import.meta.url), 'utf8')
   const fbSrc = readFileSync(new URL('../../../services/deploy/feedback-store.ts', import.meta.url), 'utf8')
-  const ledgerSrc = readFileSync(new URL('../../../scripts/frame-ledger.mjs', import.meta.url), 'utf8')
+  const ledgerSrc = readFileSync(new URL('../../../scripts/frame-ledger.ts', import.meta.url), 'utf8')
   check(
     /const clock: FrameTimestampClock \| null = gpu\.canTime[\s\S]*?:\s*null/.test(loopSrc)
     && /get totalGpuMs\(\)/.test(loopSrc)

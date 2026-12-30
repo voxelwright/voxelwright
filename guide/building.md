@@ -10,7 +10,7 @@ AI agents write most of this repository. One lead agent decides what to build, s
 - **Lead.** The agent that routes work. It follows the playbook in `.agents/skills/lead-orchestration/SKILL.md`: take stock, split work by file, write a brief, land, look closely at the output.
 - **Builder.** An agent given one unit of work, in its own git worktree and its own feature branch, with a stop condition and a time box.
 - **Brief.** The builder's only context: repository, branch, current state with numbers, numbered tasks, the commands that prove the work, files that are off limits and a reply format.
-- **Skill.** A versioned `SKILL.md` under `.agents/skills/<name>/` that holds what was learned about one technology, practice or discipline, from primary sources and short experiments. A discipline skill, such as `.agents/skills/vehicle-dynamics`, holds the engineering behind an area rather than one library: its rules say what breaking each one costs, and its ground truth is what a sweep's judge checks findings against. Reviewers in a sweep load no skill: in the #304 test, every reviewer given skill material up front found fewer defects than reviewers given none. Codex and Antigravity discover `.agents/skills/` natively; `node scripts/skills.mjs link` maintains relative symlinks in `.claude/skills/` for Claude Code, verified by the `skills` check. An agent loads the skill for the area it changes before changing it.
+- **Skill.** A versioned `SKILL.md` under `.agents/skills/<name>/` that holds what was learned about one technology, practice or discipline, from primary sources and short experiments. A discipline skill, such as `.agents/skills/vehicle-dynamics`, holds the engineering behind an area rather than one library: its rules say what breaking each one costs, and its ground truth is what a sweep's judge checks findings against. Reviewers in a sweep load no skill: in the #304 test, every reviewer given skill material up front found fewer defects than reviewers given none. Codex and Antigravity discover `.agents/skills/` natively; `node scripts/skills.ts link` maintains relative symlinks in `.claude/skills/` for Claude Code, verified by the `skills` check. An agent loads the skill for the area it changes before changing it.
 - **Dispatch log.** The shared local file `~/.village/dispatch-log.jsonl` (outside worktrees so `hygiene.sh` never deletes it, overridable via `VOXELWRIGHT_DISPATCH_LOG`), one JSON line per agent started, with its role, issue, task, provider, model, effort/`thought_level`, and worktree `cwd`. `.claude/hooks/dispatch-log.mjs` appends a row for each T3 delegation and native `Agent` call. It is the first dataset for routing work to models.
 - **Gate.** What must pass before a change lands: the changed flow run by hand, its own tests, and `npm run check -- --ci --webgl --timeout 240` on the branch merged with main.
 
@@ -39,7 +39,7 @@ A mocked provider or a saved model reply proves the pipeline, never a model inte
 
 ## The documentation gate
 
-Every guide page, README and skill is bound in `guide/bindings.json` to the source surfaces that would make it false. `node scripts/docs.mjs` (the `docs` check) hashes each surface and compares it with the page's stamp in `guide/stamps.json`. A changed surface turns the page red until someone reads the change and re-verifies the page in the same pull request. The gate also checks that every path, link, command and flag a page mentions exists. The `docs-coverage` check fails a branch that changes a component's source without touching any of its pages, unless a `Docs-unchanged:` line says why. The `docs-site` check builds `guide/` with the Mintlify CLI. See [Keeping a page current](/documentation).
+Every guide page, README and skill is bound in `guide/bindings.json` to the source surfaces that would make it false. `node scripts/docs.ts` (the `docs` check) hashes each surface and compares it with the page's stamp in `guide/stamps.json`. A changed surface turns the page red until someone reads the change and re-verifies the page in the same pull request. The gate also checks that every path, link, command and flag a page mentions exists. The `docs-coverage` check fails a branch that changes a component's source without touching any of its pages, unless a `Docs-unchanged:` line says why. The `docs-site` check builds `guide/` with the Mintlify CLI. See [Keeping a page current](/documentation).
 
 The gate proves agreement with the bound surface. It does not prove that a sentence explains the code well. For behaviour a reader relies on, a page can carry a runnable example, as [Drawing from a page plugin](/render-passes) does.
 
@@ -56,7 +56,7 @@ For an agent, before changing code:
 1. Read [AGENTS.md](https://github.com/voxelwright/voxelwright/blob/main/AGENTS.md). Read [DESIGN.md](https://github.com/voxelwright/voxelwright/blob/main/DESIGN.md) before UI work.
 2. Read the guide page for the part and its bound sources. The bindings in `guide/bindings.json` show which files the page's claims rest on.
 3. Load only the skills directly relevant to the area you touch, and check their facts against the code. A skill records what was true when it was verified.
-4. Make the change with its docs in the same pull request. Run `node scripts/docs.mjs`. If a page you did not expect turns red, the change made a claim false: fix the page or the change.
+4. Make the change with its docs in the same pull request. Run `node scripts/docs.ts`. If a page you did not expect turns red, the change made a claim false: fix the page or the change.
 
 ## Machine hygiene
 
@@ -130,14 +130,14 @@ It also prints how many of each escape a file gained: `any`, `as unknown as`, `!
 ## Check a change to this process
 
 ```sh
-node scripts/skills.mjs check               # skill frontmatter and .claude/skills symlinks
-node scripts/docs.mjs                       # every page against its sources
-node scripts/docs.mjs mentions              # paths, links and commands only
-node scripts/doc-coverage.mjs               # every changed component has a reviewed page
+node scripts/skills.ts check               # skill frontmatter and .claude/skills symlinks
+node scripts/docs.ts                       # every page against its sources
+node scripts/docs.ts mentions              # paths, links and commands only
+node scripts/doc-coverage.ts               # every changed component has a reviewed page
 npm run check -- --list                     # every check and whether CI runs it
 npm run check -- --profile=fast             # only the root's static checks, about 3 s (also car, render, ai, audio: slices of the engine's checks, none of them city, blast or falls)
 node scripts/worktree-link.mjs              # share the main SF build and link read-only packages
-node scripts/pipeline-registry-lint.mjs     # static <1 s CI lint enforcing central pipeline-registry.ts, warmPhase, and deterministic WGSL (#1610)
+node scripts/pipeline-registry-lint.ts     # static <1 s CI lint enforcing central pipeline-registry.ts, warmPhase, and deterministic WGSL (#1610)
 node scripts/report-triage.mjs ingest       # ingest active prod+dev F8 reports + D1 blobs, cluster bursts, and track triage state (#2556)
 npm --prefix engine run pre-push:shaders    # fast (~10-15 s) local GPU pre-push check (3-camera GPU pass diff vs engine/perf-baseline.json + First-5-Min smoke burst asserting latePipelineCompiles === 0); wired into .githooks/pre-push (which also checks vw-review-receipt.json when VW_REQUIRE_REVIEW=1 / VW_REQUIRE_DUAL_REVIEW=1 or the worktree sentinel is present)
 ```

@@ -1,6 +1,6 @@
 // CPU only. WS1 Slice S3 (#2646): in the primary shade, GI, ReSTIR and GTAO read their half-size textures with one set of
 // weights. Reads the shader as built: where the weights are solved, what may use them, that `SHARED_UPSAMPLE = false` is the
-// separate read again (what scripts/frame-ledger.mjs times it against), and that naga accepts every variant both ways.
+// separate read again (what scripts/frame-ledger.ts times it against), and that naga accepts every variant both ways.
 // What it cannot see is the picture: the shared read weighs AO by GI's depth and normal, so its edges move a little.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -53,7 +53,7 @@ const swap = (wgsl, name, value) => {
 const raw = shade(), built = plain(raw), lit = body(built, 'litPrimary')
 
 test('the switch is one const line, on as shipped, that the frame ledger can turn off', () => {
-  const ledger = readFileSync(new URL('../../scripts/frame-ledger.mjs', import.meta.url), 'utf8')
+  const ledger = readFileSync(new URL('../../scripts/frame-ledger.ts', import.meta.url), 'utf8')
   assert.ok(ledger.includes('new RegExp(`(const|override) ${name}: (\\\\w+) = [^;]+;`)'), 'the ledger still swaps a const line this way')
   assert.equal(count(raw, 'const SHARED_UPSAMPLE: bool = true;'), 1)
   assert.equal(swap(raw, 'SHARED_UPSAMPLE', 'false'), raw.replace('const SHARED_UPSAMPLE: bool = true;', 'const SHARED_UPSAMPLE: bool = false;'))

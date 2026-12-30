@@ -49,7 +49,7 @@ On ordinary cities, what people built is there again after all of this. On rebui
 From a clean commit of main:
 
 ```sh
-node scripts/packages.mjs --platforms linux-x64
+node scripts/packages.ts --platforms linux-x64
 node services/deploy/play-server/bundle.mjs
 rsync -a --delete dist-play/ <user>@<vps>:voxelwright-play/
 ssh <user>@<vps> "cd voxelwright-play && sudo ./install.sh --master-host <master's name> --address <public IPv4>"

@@ -22,7 +22,7 @@ Run each command from the repository root. Skip the engine install steps below i
 | Master | `cd services/master && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test` | Formatting, lints and tests. `node services/master/test/e2e.mjs` runs real WebRTC joins against the release build (`cargo build --release`) after `npm ci --prefix engine`. |
 | Site | `cd services/site && npm ci && npm run check` | Builds the site, checks the output and runs the tests. |
 | Deploy | `cd services/deploy && npm ci && npm test` | The assembly, notice, ship, release and Worker tests. |
-| Docs | `node scripts/docs.mjs` | Every page against its sources, and every path, link, command and flag it mentions. |
+| Docs | `node scripts/docs.ts` | Every page against its sources, and every path, link, command and flag it mentions. |
 
 ## The root gate
 

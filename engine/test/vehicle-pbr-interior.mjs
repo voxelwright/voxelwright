@@ -438,7 +438,7 @@ assert.ok(SCULPTED_CAR_SHADOW_WGSL.includes('vs_sculpted_shadow'))
 const customCompose = composeSculptedCarShaders({ interior: VEHICLE_PBR_INTERIOR_WGSL })
 assert.equal(customCompose.color, SCULPTED_CAR_COLOR_WGSL)
 
-const lintRun = spawnSync(process.execPath, [join(REPO_ROOT, 'scripts', 'pipeline-registry-lint.mjs')], {
+const lintRun = spawnSync(process.execPath, [join(REPO_ROOT, 'scripts', 'pipeline-registry-lint.ts')], {
   cwd: REPO_ROOT,
   encoding: 'utf8',
 })
