@@ -3,10 +3,11 @@
 // Zero-engine-edit injectable browser probe tracking allocations >= threshold (default 64 KiB)
 // across ArrayBuffer / SharedArrayBuffer / TypedArrays, Blobs, Response.arrayBuffer,
 // Worker/MessagePort postMessage transfers & clones, WebAssembly.Memory (initial + grow),
-// and WebGPU GPUBuffer / GPUTexture (size, usage, destroy reclamation, GC drops).
+// and WebGPU GPUBuffer / GPUTexture (size, usage, destroy reclamation, GC drops, plus an
+// untagged sub-threshold GPU bucket for exact VRAM accounting).
 //
-// Also exports pure Node analysis functions (`normalizeOwnerTag`, `computePeakDropAttribution`,
-// `summarizeTimeline`) consumed by `engine/perf/mem-ledger.mjs` and unit tests.
+// Sanitizer, stack parser, and texture byte helpers are defined once and serialized into the
+// browser init script via `Function.prototype.toString()` so Node and browser behavior never drift.
 
 export const MB = 1 << 20
 export const DEFAULT_THRESHOLD_BYTES = 64 * 1024
@@ -25,14 +26,39 @@ export const CATEGORIES = Object.freeze([
 
 const TEXTURE_BPP = Object.freeze({
   r8unorm: 1, r8snorm: 1, r8uint: 1, r8sint: 1,
-  r16uint: 2, r16sint: 2, r16float: 2, rg8unorm: 2, rg8snorm: 2, rg8uint: 2, rg8sint: 2,
-  r32uint: 4, r32sint: 4, r32float: 4, rg16uint: 4, rg16sint: 4, rg16float: 4,
+  r16unorm: 2, r16snorm: 2, r16uint: 2, r16sint: 2, r16float: 2,
+  rg8unorm: 2, rg8snorm: 2, rg8uint: 2, rg8sint: 2,
+  r32uint: 4, r32sint: 4, r32float: 4,
+  rg16unorm: 4, rg16snorm: 4, rg16uint: 4, rg16sint: 4, rg16float: 4,
   rgba8unorm: 4, 'rgba8unorm-srgb': 4, rgba8snorm: 4, rgba8uint: 4, rgba8sint: 4,
   bgra8unorm: 4, 'bgra8unorm-srgb': 4, rgb9e5ufloat: 4, rgb10a2uint: 4, rgb10a2unorm: 4, rg11b10ufloat: 4,
-  rg32uint: 8, rg32sint: 8, rg32float: 8, rgba16uint: 8, rgba16sint: 8, rgba16float: 8,
+  rg32uint: 8, rg32sint: 8, rg32float: 8,
+  rgba16unorm: 8, rgba16snorm: 8, rgba16uint: 8, rgba16sint: 8, rgba16float: 8,
   rgba32uint: 16, rgba32sint: 16, rgba32float: 16,
   stencil8: 1, depth16unorm: 2, depth24plus: 4, 'depth24plus-stencil8': 4, depth32float: 4, 'depth32float-stencil8': 8,
 })
+
+/** Validates a byte threshold strictly; rejects NaN, negative, Infinity, and malformed strings like "64k". */
+export function parseThresholdBytes(raw, fallback = DEFAULT_THRESHOLD_BYTES) {
+  if (raw === undefined || raw === null) return fallback
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    if (!/^\d+$/.test(trimmed)) {
+      throw new RangeError(`invalid thresholdBytes "${raw}": expected a non-negative integer byte count (e.g. 65536)`)
+    }
+    const n = Number(trimmed)
+    if (!Number.isSafeInteger(n) || n < 0) {
+      throw new RangeError(`invalid thresholdBytes "${raw}": out of safe integer range`)
+    }
+    return n
+  }
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0 || !Number.isInteger(raw)) {
+    throw new RangeError(`invalid thresholdBytes ${String(raw)}: expected a finite non-negative integer`)
+  }
+  return raw
+}
+
+// ── Shared pure helpers (used directly in Node AND serialized into browser init script) ─────────────────────
 
 /**
  * Exact byte-size estimate for a `GPUTextureDescriptor` including compressed blocks, mip chains,
@@ -71,43 +97,43 @@ export function estimateTextureBytes(desc) {
 }
 
 /**
- * Strips origins, credentials, query strings, fragments, and absolute local filesystem prefixes
- * so no username, host, token, or absolute path ever appears in an owner tag.
+ * Strips origins, credentials, query strings, fragments, `blob:` URLs, and absolute local
+ * filesystem paths so no username, host, token, or absolute path ever appears in an owner tag.
+ * When no repo-relative anchor is present, keeps only the basename.
  */
 export function sanitizePathSegment(raw) {
   if (!raw || typeof raw !== 'string') return ''
   let s = raw.trim()
-  // Remove query string and hash first so tokens/keys never survive.
   s = s.replace(/[?#].*$/, '')
-  // Strip protocol + optional credentials + host (http://, https://, file://, blob:, etc.).
+  if (/^blob:/i.test(s)) return 'blob'
+  // Strip protocol + optional credentials + host (http://, https://, file://, etc.).
   s = s.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/]*\/?/, '')
-  s = s.replace(/^blob:[^/]*\/?/i, '')
   // Normalize backslashes (Windows paths) to forward slashes.
   s = s.replace(/\\/g, '/')
-  // Strip Windows drive letters and Unix local home/temp/system prefixes.
+  // Strip Windows drive letters and leading slashes.
   s = s.replace(/^[a-zA-Z]:\/+/, '')
   s = s.replace(/^\/+/, '')
-  // Anchor on known repo-relative roots if present so absolute checkout paths never leak.
-  const anchor = /(?:^|\/)((?:engine|games|kits|sf|page|bay|render|runtime|probe|sound|perf)\/.+)$/i.exec(s)
+  // Anchor on known repo-relative roots so absolute checkout paths never leak.
+  const anchor = /(?:^|\/)((?:engine|games|kits|sf|page|bay|render|runtime|probe|sound|perf|assets)\/.+)$/i.exec(s)
   if (anchor) {
     s = anchor[1]
   } else {
-    // Strip common local user directories even if no repo root matched.
-    s = s.replace(/^(?:home|Users|var|tmp|private|opt|srv|mnt|Volumes)\/[^/]+\//i, '')
+    // No known repo anchor: keep only basename so parent dirs (/var/home/<user>, /run/media/<user>, etc.) never leak.
     const parts = s.split('/').filter(Boolean)
-    s = parts.length > 2 ? parts.slice(-2).join('/') : parts.join('/')
+    s = parts.length ? parts[parts.length - 1] : ''
   }
-  // Remove any remaining unsafe whitespace or credential-looking substrings.
-  s = s.replace(/[^a-zA-Z0-9_./:-]/g, '_')
-  return s
+  return s.replace(/[^a-zA-Z0-9_./:-]/g, '_')
 }
 
 function sanitizeLabel(raw, maxLen = 48) {
   if (!raw || typeof raw !== 'string') return ''
   let s = raw.trim()
   s = s.replace(/[?#].*$/, '')
+  s = s.replace(/blob:[^\s)]+/gi, 'blob')
   s = s.replace(/[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s)]+/g, (m) => sanitizePathSegment(m))
-  s = s.replace(/(?:\/(?:home|Users)\/[^/\s)]+|[a-zA-Z]:\\[^\s)]+)/gi, (m) => sanitizePathSegment(m))
+  // Match full Windows paths and any multi-segment Unix path (/home/user/x, /var/home/alice/foo.js, /run/media/alice/x.js).
+  s = s.replace(/[a-zA-Z]:\\[^\s)]+/g, (m) => sanitizePathSegment(m))
+  s = s.replace(/(?:\/[^\s)/]+){2,}/g, (m) => sanitizePathSegment(m))
   s = s.replace(/\s+/g, '_').replace(/[^a-zA-Z0-9_./:-]/g, '_').replace(/_+/g, '_')
   s = s.replace(/^_+|_+$/g, '')
   return s.slice(0, maxLen)
@@ -119,10 +145,8 @@ function parseStackFrames(stack) {
   for (const rawLine of stack.split('\n')) {
     const line = rawLine.trim()
     if (!line || line === 'Error' || line.startsWith('Error:')) continue
-    // Skip internal probe frames.
     if (line.includes('__vwMemLedger') || line.includes('vwMemLedgerProbe') || line.includes('mem-ledger-probe')) continue
 
-    // V8 format: "at fnName (url:line:col)" or "at url:line:col"
     let fn = ''
     let loc = ''
     let m = /^at\s+(?:async\s+)?(?:new\s+)?([^\s(]+)\s+\((.+)\)$/.exec(line)
@@ -134,7 +158,6 @@ function parseStackFrames(stack) {
       if (m) {
         loc = m[1]
       } else {
-        // Firefox/WebKit format: "fnName@url:line:col"
         m = /^([^@]*)@(.+)$/.exec(line)
         if (!m) continue
         fn = m[1]
@@ -142,13 +165,11 @@ function parseStackFrames(stack) {
       }
     }
     if (!loc || loc.startsWith('native') || loc.startsWith('<anonymous>') || loc.startsWith('node:internal')) continue
-    // Extract :line:col from end of loc (after stripping query/hash inside loc).
     const locMatch = /^(.*?):(\d+)(?::(\d+))?$/.exec(loc)
     const rawFile = locMatch ? locMatch[1] : loc
     const lineNum = locMatch ? locMatch[2] : ''
     const file = sanitizePathSegment(rawFile)
     if (!file) continue
-    // Clean function name (drop Object./Proxy./bound prefixes).
     const cleanFn = fn
       .replace(/^(?:Object|Proxy|Function|Reflect|Module)\./, '')
       .replace(/^bound\s+/, '')
@@ -156,6 +177,7 @@ function parseStackFrames(stack) {
       .split('.')
       .pop() || ''
     frames.push({ file, line: lineNum, fn: cleanFn })
+    if (frames.length >= 8) break
   }
   return frames
 }
@@ -164,6 +186,7 @@ function classifyUrlTag(url) {
   if (!url || typeof url !== 'string') return ''
   const clean = sanitizePathSegment(url)
   if (!clean) return ''
+  if (clean === 'blob') return 'fetch:blob'
   if (/\.pack$/i.test(clean) || /(?:^|\/)packs?\//i.test(clean)) return 'fetch:packs'
   if (/\.bay$/i.test(clean) || /(?:^|\/)tiles?\//i.test(clean)) return 'fetch:tiles'
   if (/\.far$/i.test(clean) || /(?:^|\/)far\//i.test(clean)) return 'fetch:far'
@@ -171,8 +194,9 @@ function classifyUrlTag(url) {
   if (/(?:^|\/)life\//i.test(clean)) return 'fetch:life'
   if (/(?:^|\/)names\//i.test(clean)) return 'fetch:names'
   if (/(?:^|\/)sound\//i.test(clean) || /\.(?:mp3|wav|ogg)$/i.test(clean)) return 'fetch:sound'
-  const tail = clean.split('/').slice(-2).join('/').replace(/\d+/g, '#')
-  return `fetch:${tail.slice(0, 40)}`
+  const parts = clean.split('/').filter(Boolean)
+  const tail = (parts.length > 1 ? parts.slice(-2).join('/') : clean).replace(/\d+/g, '#')
+  return 'fetch:' + tail.slice(0, 40)
 }
 
 function semanticTagFromFrames(frames) {
@@ -180,22 +204,23 @@ function semanticTagFromFrames(frames) {
     const file = f.file
     const fn = f.fn
     if (/(?:^|\/)bay\/storage\.(?:ts|js|mjs)$/i.test(file)) {
-      if (fn === 'readCooked' || fn === 'saveCooked') return `bay:${fn}`
-      return `bay:${fn || 'storage'}`
+      if (fn === 'readCooked' || fn === 'saveCooked') return 'bay:' + fn
+      return 'bay:' + (fn || 'storage')
     }
     if (/(?:^|\/)bay\/(?:fetch|tiles)\.(?:ts|js|mjs)$/i.test(file)) {
       if (/fetch(?:Local)?Tile/i.test(fn)) return 'bay:fetchTile'
       if (fn === 'readCooked') return 'bay:readCooked'
-      return `bay:${fn || 'tiles'}`
+      return 'bay:' + (fn || 'tiles')
     }
     if (/(?:^|\/)(?:bay\/packs|building-inputs)\.(?:ts|js|mjs)$/i.test(file)) {
-      if (fn === 'withHouses' || fn === 'housesIn' || fn === 'inputsWhole') return `packs:${fn}`
-      return `packs:${fn || 'load'}`
+      if (fn === 'withHouses' || fn === 'housesIn' || fn === 'inputsWhole') return 'packs:' + fn
+      return 'packs:' + (fn || 'load')
     }
-    if (/(?:^|\/)bay\/([a-z0-9_-]+)\.(?:ts|js|mjs)$/i.test(file)) {
-      const mod = /(?:^|\/)bay\/([a-z0-9_-]+)\.(?:ts|js|mjs)$/i.exec(file)[1]
-      if (mod === 'tile-cache') return `bay:${fn || 'tileCache'}`
-      return `bay:${fn || mod}`
+    const bm = /(?:^|\/)bay\/([a-z0-9_-]+)\.(?:ts|js|mjs)$/i.exec(file)
+    if (bm) {
+      const mod = bm[1]
+      if (mod === 'tile-cache') return 'bay:' + (fn || 'tileCache')
+      return 'bay:' + (fn || mod)
     }
   }
   return ''
@@ -203,12 +228,14 @@ function semanticTagFromFrames(frames) {
 
 function fallbackTagFromFrames(frames, prefix = '') {
   const f = frames[0]
-  if (!f) return prefix ? `${prefix}:unknown` : 'unknown'
-  const shortFile = f.file.split('/').slice(-2).join('/')
+  if (!f) return prefix ? prefix + ':unknown' : 'unknown'
+  const isAnchored = /^(?:engine|games|kits|sf|page|bay|render|runtime|probe|sound|perf|assets)\//i.test(f.file)
+  const parts = f.file.split('/').filter(Boolean)
+  const shortFile = isAnchored ? parts.slice(-2).join('/') : (parts[parts.length - 1] || f.file)
   const base = f.fn
-    ? `${shortFile}:${f.line || '0'}:${f.fn}`
-    : `${shortFile}:${f.line || '0'}`
-  return prefix ? `${prefix}:${base}` : base
+    ? shortFile + ':' + (f.line || '0') + ':' + f.fn
+    : shortFile + ':' + (f.line || '0')
+  return prefix ? prefix + ':' + base : base
 }
 
 /**
@@ -223,28 +250,28 @@ export function normalizeOwnerTag(stack, opts = {}) {
   const frames = parseStackFrames(stack)
 
   if (category === 'gpuBuffer') {
-    if (label) return `gpu:buffer:${label}`
+    if (label) return 'gpu:buffer:' + label
     const sem = semanticTagFromFrames(frames)
-    if (sem) return `gpu:buffer:${sem}`
+    if (sem) return 'gpu:buffer:' + sem
     return fallbackTagFromFrames(frames, 'gpu:buffer')
   }
   if (category === 'gpuTexture') {
-    if (label) return `gpu:texture:${label}`
+    if (label) return 'gpu:texture:' + label
     const sem = semanticTagFromFrames(frames)
-    if (sem) return `gpu:texture:${sem}`
+    if (sem) return 'gpu:texture:' + sem
     return fallbackTagFromFrames(frames, 'gpu:texture')
   }
   if (category === 'wasm') {
-    if (label && label !== 'linear') return `wasm:${label}`
+    if (label && label !== 'linear') return 'wasm:' + label
     return 'wasm:linear'
   }
   if (category === 'workerTransfer') {
     const mode = opts.transferMode === 'clone' ? 'clone' : 'transfer'
     const workerName = sanitizeLabel(opts.workerName || '', 28)
-    if (workerName) return `worker:${mode}:${workerName}`
+    if (workerName) return 'worker:' + mode + ':' + workerName
     const sem = semanticTagFromFrames(frames)
-    if (sem) return `worker:${mode}:${sem}`
-    return fallbackTagFromFrames(frames, `worker:${mode}`)
+    if (sem) return 'worker:' + mode + ':' + sem
+    return fallbackTagFromFrames(frames, 'worker:' + mode)
   }
 
   const sem = semanticTagFromFrames(frames)
@@ -260,18 +287,30 @@ export function normalizeOwnerTag(stack, opts = {}) {
   }
   if (opts.workerName) {
     const workerName = sanitizeLabel(opts.workerName, 28)
-    if (workerName) return `worker:recv:${workerName}`
+    if (workerName) return 'worker:recv:' + workerName
   }
 
   return fallbackTagFromFrames(frames)
 }
+
+const SHARED_BROWSER_HELPERS = [
+  `const TEXTURE_BPP = ${JSON.stringify(TEXTURE_BPP)};`,
+  estimateTextureBytes.toString().replace(/^export\s+/, ''),
+  sanitizePathSegment.toString().replace(/^export\s+/, ''),
+  sanitizeLabel.toString(),
+  parseStackFrames.toString(),
+  classifyUrlTag.toString(),
+  semanticTagFromFrames.toString(),
+  fallbackTagFromFrames.toString(),
+  normalizeOwnerTag.toString().replace(/^export\s+/, ''),
+].join('\n\n')
 
 /**
  * Generates a self-contained browser init script string for Playwright `context.addInitScript(...)`.
  * Zero engine source edits required; exposes `globalThis.__vwMemLedger.snapshot()`.
  */
 export function probeInitScript(options = {}) {
-  const thresholdBytes = Math.max(0, Math.floor(Number(options.thresholdBytes ?? DEFAULT_THRESHOLD_BYTES)))
+  const thresholdBytes = parseThresholdBytes(options.thresholdBytes, DEFAULT_THRESHOLD_BYTES)
   const emulatePhone = Boolean(options.emulatePhone)
 
   return `(() => {
@@ -285,194 +324,7 @@ export function probeInitScript(options = {}) {
     try { Object.defineProperty(Navigator.prototype, 'hardwareConcurrency', { get: () => 4, configurable: true }); } catch {}
   }
 
-  const TEXTURE_BPP = {
-    r8unorm: 1, r8snorm: 1, r8uint: 1, r8sint: 1,
-    r16uint: 2, r16sint: 2, r16float: 2, rg8unorm: 2, rg8snorm: 2, rg8uint: 2, rg8sint: 2,
-    r32uint: 4, r32sint: 4, r32float: 4, rg16uint: 4, rg16sint: 4, rg16float: 4,
-    rgba8unorm: 4, 'rgba8unorm-srgb': 4, rgba8snorm: 4, rgba8uint: 4, rgba8sint: 4,
-    bgra8unorm: 4, 'bgra8unorm-srgb': 4, rgb9e5ufloat: 4, rgb10a2uint: 4, rgb10a2unorm: 4, rg11b10ufloat: 4,
-    rg32uint: 8, rg32sint: 8, rg32float: 8, rgba16uint: 8, rgba16sint: 8, rgba16float: 8,
-    rgba32uint: 16, rgba32sint: 16, rgba32float: 16,
-    stencil8: 1, depth16unorm: 2, depth24plus: 4, 'depth24plus-stencil8': 4, depth32float: 4, 'depth32float-stencil8': 8,
-  };
-
-  function estimateTextureBytes(desc) {
-    if (!desc || !desc.size) return 0;
-    const s = desc.size;
-    const w = Math.max(1, Number(Array.isArray(s) ? s[0] : s.width) || 1);
-    const h = Math.max(1, Number((Array.isArray(s) ? s[1] : s.height) ?? 1) || 1);
-    const depth = Math.max(1, Number((Array.isArray(s) ? s[2] : s.depthOrArrayLayers) ?? 1) || 1);
-    const is3d = desc.dimension === '3d';
-    const mips = Math.max(1, Number(desc.mipLevelCount ?? 1) || 1);
-    const samples = Math.max(1, Number(desc.sampleCount ?? 1) || 1);
-    const fmt = String(desc.format ?? 'rgba8unorm').toLowerCase();
-    const astc = /^astc-(\\d+)x(\\d+)-/.exec(fmt);
-    const block = astc
-      ? [Number(astc[1]), Number(astc[2]), 16]
-      : (/^bc[23567]|^etc2-rgba|^eac-rg/.test(fmt)
-          ? [4, 4, 16]
-          : (/^bc[14]|^etc2-rgb|^eac-r/.test(fmt) ? [4, 4, 8] : null));
-    let total = 0;
-    for (let m = 0; m < mips; m++) {
-      const mw = Math.max(1, w >> m);
-      const mh = Math.max(1, h >> m);
-      const md = is3d ? Math.max(1, depth >> m) : depth;
-      if (block) total += Math.ceil(mw / block[0]) * Math.ceil(mh / block[1]) * md * block[2];
-      else total += mw * mh * md * (TEXTURE_BPP[fmt] ?? 4);
-    }
-    return total * samples;
-  }
-
-  function sanitizePathSegment(raw) {
-    if (!raw || typeof raw !== 'string') return '';
-    let s = raw.trim();
-    s = s.replace(/[?#].*$/, '');
-    s = s.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\\/\\/[^/]*\\/?/, '');
-    s = s.replace(/^blob:[^/]*\\/?/i, '');
-    s = s.replace(/\\\\/g, '/');
-    s = s.replace(/^[a-zA-Z]:\\/+/, '');
-    s = s.replace(/^\\/+/, '');
-    const anchor = /(?:^|\\/)((?:engine|games|kits|sf|page|bay|render|runtime|probe|sound|perf)\\/.+)$/i.exec(s);
-    if (anchor) {
-      s = anchor[1];
-    } else {
-      s = s.replace(/^(?:home|Users|var|tmp|private|opt|srv|mnt|Volumes)\\/[^/]+\\//i, '');
-      const parts = s.split('/').filter(Boolean);
-      s = parts.length > 2 ? parts.slice(-2).join('/') : parts.join('/');
-    }
-    return s.replace(/[^a-zA-Z0-9_./:-]/g, '_');
-  }
-
-  function sanitizeLabel(raw, maxLen = 48) {
-    if (!raw || typeof raw !== 'string') return '';
-    let s = raw.trim();
-    s = s.replace(/[?#].*$/, '');
-    s = s.replace(/[a-zA-Z][a-zA-Z0-9+.-]*:\\/\\/[^\\s)]+/g, (m) => sanitizePathSegment(m));
-    s = s.replace(/(?:\\/(?:home|Users)\\/[^/\\s)]+|[a-zA-Z]:\\\\[^\\s)]+)/gi, (m) => sanitizePathSegment(m));
-    s = s.replace(/\\s+/g, '_').replace(/[^a-zA-Z0-9_./:-]/g, '_').replace(/_+/g, '_').replace(/^_+|_+$/g, '');
-    return s.slice(0, maxLen);
-  }
-
-  function parseStackFrames(stack) {
-    if (!stack || typeof stack !== 'string') return [];
-    const frames = [];
-    for (const rawLine of stack.split('\\n')) {
-      const line = rawLine.trim();
-      if (!line || line === 'Error' || line.startsWith('Error:')) continue;
-      if (line.includes('__vwMemLedger') || line.includes('vwMemLedgerProbe') || line.includes('mem-ledger-probe')) continue;
-      let fn = '', loc = '';
-      let m = /^at\\s+(?:async\\s+)?(?:new\\s+)?([^\\s(]+)\\s+\\((.+)\\)$/.exec(line);
-      if (m) { fn = m[1]; loc = m[2]; }
-      else {
-        m = /^at\\s+(?:async\\s+)?(.+)$/.exec(line);
-        if (m) { loc = m[1]; }
-        else {
-          m = /^([^@]*)@(.+)$/.exec(line);
-          if (!m) continue;
-          fn = m[1]; loc = m[2];
-        }
-      }
-      if (!loc || loc.startsWith('native') || loc.startsWith('<anonymous>') || loc.startsWith('node:internal')) continue;
-      const locMatch = /^(.*?):(\\d+)(?::(\\d+))?$/.exec(loc);
-      const rawFile = locMatch ? locMatch[1] : loc;
-      const lineNum = locMatch ? locMatch[2] : '';
-      const file = sanitizePathSegment(rawFile);
-      if (!file) continue;
-      const cleanFn = fn.replace(/^(?:Object|Proxy|Function|Reflect|Module)\\./, '').replace(/^bound\\s+/, '').replace(/[^a-zA-Z0-9_.$]/g, '').split('.').pop() || '';
-      frames.push({ file, line: lineNum, fn: cleanFn });
-      if (frames.length >= 8) break;
-    }
-    return frames;
-  }
-
-  function classifyUrlTag(url) {
-    if (!url || typeof url !== 'string') return '';
-    const clean = sanitizePathSegment(url);
-    if (!clean) return '';
-    if (/\\.pack$/i.test(clean) || /(?:^|\\/)packs?\\//i.test(clean)) return 'fetch:packs';
-    if (/\\.bay$/i.test(clean) || /(?:^|\\/)tiles?\\//i.test(clean)) return 'fetch:tiles';
-    if (/\\.far$/i.test(clean) || /(?:^|\\/)far\\//i.test(clean)) return 'fetch:far';
-    if (/\\.wasm$/i.test(clean)) return 'fetch:wasm';
-    if (/(?:^|\\/)life\\//i.test(clean)) return 'fetch:life';
-    if (/(?:^|\\/)names\\//i.test(clean)) return 'fetch:names';
-    if (/(?:^|\\/)sound\\//i.test(clean) || /\\.(?:mp3|wav|ogg)$/i.test(clean)) return 'fetch:sound';
-    const tail = clean.split('/').slice(-2).join('/').replace(/\\d+/g, '#');
-    return 'fetch:' + tail.slice(0, 40);
-  }
-
-  function semanticTagFromFrames(frames) {
-    for (const f of frames) {
-      const file = f.file, fn = f.fn;
-      if (/(?:^|\\/)bay\\/storage\\.(?:ts|js|mjs)$/i.test(file)) {
-        if (fn === 'readCooked' || fn === 'saveCooked') return 'bay:' + fn;
-        return 'bay:' + (fn || 'storage');
-      }
-      if (/(?:^|\\/)bay\\/(?:fetch|tiles)\\.(?:ts|js|mjs)$/i.test(file)) {
-        if (/fetch(?:Local)?Tile/i.test(fn)) return 'bay:fetchTile';
-        if (fn === 'readCooked') return 'bay:readCooked';
-        return 'bay:' + (fn || 'tiles');
-      }
-      if (/(?:^|\\/)(?:bay\\/packs|building-inputs)\\.(?:ts|js|mjs)$/i.test(file)) {
-        if (fn === 'withHouses' || fn === 'housesIn' || fn === 'inputsWhole') return 'packs:' + fn;
-        return 'packs:' + (fn || 'load');
-      }
-      const bm = /(?:^|\\/)bay\\/([a-z0-9_-]+)\\.(?:ts|js|mjs)$/i.exec(file);
-      if (bm) {
-        const mod = bm[1];
-        if (mod === 'tile-cache') return 'bay:' + (fn || 'tileCache');
-        return 'bay:' + (fn || mod);
-      }
-    }
-    return '';
-  }
-
-  function fallbackTagFromFrames(frames, prefix) {
-    const f = frames[0];
-    if (!f) return prefix ? prefix + ':unknown' : 'unknown';
-    const shortFile = f.file.split('/').slice(-2).join('/');
-    const base = f.fn ? (shortFile + ':' + (f.line || '0') + ':' + f.fn) : (shortFile + ':' + (f.line || '0'));
-    return prefix ? (prefix + ':' + base) : base;
-  }
-
-  function normalizeOwnerTag(stack, opts) {
-    const category = opts.category || '';
-    const label = sanitizeLabel(opts.label || '');
-    const url = opts.url || '';
-    const frames = parseStackFrames(stack);
-    if (category === 'gpuBuffer') {
-      if (label) return 'gpu:buffer:' + label;
-      const sem = semanticTagFromFrames(frames);
-      return sem ? ('gpu:buffer:' + sem) : fallbackTagFromFrames(frames, 'gpu:buffer');
-    }
-    if (category === 'gpuTexture') {
-      if (label) return 'gpu:texture:' + label;
-      const sem = semanticTagFromFrames(frames);
-      return sem ? ('gpu:texture:' + sem) : fallbackTagFromFrames(frames, 'gpu:texture');
-    }
-    if (category === 'wasm') {
-      if (label && label !== 'linear') return 'wasm:' + label;
-      return 'wasm:linear';
-    }
-    if (category === 'workerTransfer') {
-      const mode = opts.transferMode === 'clone' ? 'clone' : 'transfer';
-      const workerName = sanitizeLabel(opts.workerName || '', 28);
-      if (workerName) return 'worker:' + mode + ':' + workerName;
-      const sem = semanticTagFromFrames(frames);
-      return sem ? ('worker:' + mode + ':' + sem) : fallbackTagFromFrames(frames, 'worker:' + mode);
-    }
-    const sem = semanticTagFromFrames(frames);
-    if (sem) return sem;
-    if (url) {
-      const urlTag = classifyUrlTag(url);
-      if (urlTag) return urlTag;
-    }
-    if (category === 'blob') return fallbackTagFromFrames(frames, 'blob');
-    if (opts.workerName) {
-      const workerName = sanitizeLabel(opts.workerName, 28);
-      if (workerName) return 'worker:recv:' + workerName;
-    }
-    return fallbackTagFromFrames(frames);
-  }
+${SHARED_BROWSER_HELPERS}
 
   function vwMemLedgerProbeStack() {
     try { return String(new Error().stack || ''); } catch { return ''; }
@@ -484,13 +336,14 @@ export function probeInitScript(options = {}) {
     blob: makeCat(),
     workerTransfer: makeCat({ transferBytes: 0, cloneBytes: 0 }),
     wasm: makeCat(),
-    gpuBuffer: makeCat({ destroyedCount: 0, droppedCount: 0, droppedBytes: 0 }),
-    gpuTexture: makeCat({ destroyedCount: 0, droppedCount: 0, droppedBytes: 0 }),
+    gpuBuffer: makeCat({ destroyedCount: 0, droppedCount: 0, droppedBytes: 0, subThresholdBytes: 0 }),
+    gpuTexture: makeCat({ destroyedCount: 0, droppedCount: 0, droppedBytes: 0, subThresholdBytes: 0 }),
   };
 
   const tagMap = new Map();
   const liveWeak = new Map(); // id -> { id, category, tagRec, bytes, ref, kind }
-  const liveGpu = new Map();  // id -> { id, category, tagRec, bytes, usage }
+  const weakObjToId = new WeakMap(); // ArrayBuffer | SharedArrayBuffer | Blob -> id
+  const liveGpu = new Map();  // id -> { id, category, tagRec, bytes, usage, subThreshold }
   const gpuObjToId = new WeakMap();
   const seenObjects = new WeakSet();
   const wasmMemories = new WeakMap(); // WebAssembly.Memory -> id
@@ -521,13 +374,26 @@ export function probeInitScript(options = {}) {
     return rec;
   }
 
+  function currentCanvasBytes() {
+    if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return 0;
+    let bytes = 0;
+    try {
+      for (const c of document.querySelectorAll('canvas')) {
+        bytes += (Number(c.width) || 0) * (Number(c.height) || 0) * 4;
+      }
+    } catch {}
+    return bytes;
+  }
+
+  // Matches phone-memory.mjs BUDGET.total composition (wasm + jsBacking + gpuBytes + canvasBytes);
+  // Blob bytes are reported separately under categories.blob.
   function currentTotalLiveBytes() {
     return (
       categories.jsBacking.liveBytes +
-      categories.blob.liveBytes +
       categories.wasm.liveBytes +
       categories.gpuBuffer.liveBytes +
-      categories.gpuTexture.liveBytes
+      categories.gpuTexture.liveBytes +
+      currentCanvasBytes()
     );
   }
 
@@ -549,6 +415,23 @@ export function probeInitScript(options = {}) {
     e.tagRec.activeCount = Math.max(0, e.tagRec.activeCount - 1);
   }
 
+  function releaseWeakObject(obj) {
+    if (!obj || typeof obj !== 'object') return;
+    const id = weakObjToId.get(obj);
+    if (!id) return;
+    weakObjToId.delete(obj);
+    try { weakFinalizer?.unregister(obj); } catch {}
+    releaseWeakEntry(id);
+  }
+
+  function releaseTransferList(list) {
+    if (!list || !list.length) return;
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      if (item && typeof item === 'object') releaseWeakObject(item);
+    }
+  }
+
   const weakFinalizer = typeof FinalizationRegistry === 'function'
     ? new FinalizationRegistry((id) => {
         if (liveWeak.has(id)) releaseWeakEntry(id);
@@ -558,6 +441,7 @@ export function probeInitScript(options = {}) {
           const catRec = categories[e.category];
           catRec.liveBytes = Math.max(0, catRec.liveBytes - e.bytes);
           catRec.activeCount = Math.max(0, catRec.activeCount - 1);
+          if (e.subThreshold) catRec.subThresholdBytes = Math.max(0, catRec.subThresholdBytes - e.bytes);
           catRec.droppedCount++;
           catRec.droppedBytes += e.bytes;
           e.tagRec.liveBytes = Math.max(0, e.tagRec.liveBytes - e.bytes);
@@ -588,6 +472,7 @@ export function probeInitScript(options = {}) {
       tagRec.totalCount++;
       if (bytes > tagRec.maxSingleBytes) tagRec.maxSingleBytes = bytes;
       bumpPeaks(catRec, tagRec);
+      weakObjToId.set(obj, id);
       if (typeof WeakRef === 'function') {
         liveWeak.set(id, { id, category, tagRec, bytes, ref: new WeakRef(obj), kind: category });
         weakFinalizer?.register(obj, id, obj);
@@ -661,19 +546,23 @@ export function probeInitScript(options = {}) {
 
   function trackGpuResource(obj, category, bytes, label, usage, stack) {
     if (inProbe || !obj || typeof obj !== 'object') return;
-    if (!(bytes >= THRESHOLD)) return;
+    if (!(bytes > 0)) return;
     inProbe = true;
     try {
-      const tag = normalizeOwnerTag(stack ?? vwMemLedgerProbeStack(), { category, label });
+      const subThreshold = bytes < THRESHOLD;
+      const tag = subThreshold
+        ? (category === 'gpuBuffer' ? 'gpu:buffer:<sub-threshold>' : 'gpu:texture:<sub-threshold>')
+        : normalizeOwnerTag(stack ?? vwMemLedgerProbeStack(), { category, label });
       const tagRec = getTag(tag, category);
       const catRec = categories[category];
       const id = ++nextId;
       gpuObjToId.set(obj, id);
-      liveGpu.set(id, { id, category, tagRec, bytes, usage: Number(usage) || 0 });
+      liveGpu.set(id, { id, category, tagRec, bytes, usage: Number(usage) || 0, subThreshold });
       catRec.liveBytes += bytes;
       catRec.cumulativeBytes += bytes;
       catRec.activeCount++;
       catRec.totalCount++;
+      if (subThreshold) catRec.subThresholdBytes += bytes;
       tagRec.liveBytes += bytes;
       tagRec.cumulativeBytes += bytes;
       tagRec.activeCount++;
@@ -701,6 +590,7 @@ export function probeInitScript(options = {}) {
       const catRec = categories[e.category];
       catRec.liveBytes = Math.max(0, catRec.liveBytes - e.bytes);
       catRec.activeCount = Math.max(0, catRec.activeCount - 1);
+      if (e.subThreshold) catRec.subThresholdBytes = Math.max(0, catRec.subThresholdBytes - e.bytes);
       catRec.destroyedCount++;
       e.tagRec.liveBytes = Math.max(0, e.tagRec.liveBytes - e.bytes);
       e.tagRec.activeCount = Math.max(0, e.tagRec.activeCount - 1);
@@ -712,6 +602,14 @@ export function probeInitScript(options = {}) {
   const OrigArrayBuffer = globalThis.ArrayBuffer;
   const OrigSharedArrayBuffer = typeof globalThis.SharedArrayBuffer === 'function' ? globalThis.SharedArrayBuffer : null;
 
+  function extractTransferList(transferOrOpts) {
+    if (Array.isArray(transferOrOpts)) return transferOrOpts;
+    if (transferOrOpts && typeof transferOrOpts === 'object' && Array.isArray(transferOrOpts.transfer)) {
+      return transferOrOpts.transfer;
+    }
+    return null;
+  }
+
   function estimateClonedBytes(val, transferredSet, budget) {
     if (!val || budget.left <= 0) return 0;
     const t = typeof val;
@@ -720,11 +618,18 @@ export function probeInitScript(options = {}) {
     if (budget.seen.has(val)) return 0;
     budget.seen.add(val);
     budget.left--;
-    if (val instanceof OrigArrayBuffer || (OrigSharedArrayBuffer && val instanceof OrigSharedArrayBuffer)) {
-      return transferredSet.has(val) ? 0 : (val.byteLength || 0);
+    if (OrigSharedArrayBuffer && val instanceof OrigSharedArrayBuffer) return 0;
+    if (val instanceof OrigArrayBuffer) {
+      if (transferredSet.has(val) || budget.seenBuffers.has(val)) return 0;
+      budget.seenBuffers.add(val);
+      return val.byteLength || 0;
     }
     if (OrigArrayBuffer.isView(val)) {
-      return transferredSet.has(val.buffer) ? 0 : (val.byteLength || 0);
+      const buf = val.buffer;
+      if (!buf || (OrigSharedArrayBuffer && buf instanceof OrigSharedArrayBuffer)) return 0;
+      if (transferredSet.has(buf) || budget.seenBuffers.has(buf)) return 0;
+      budget.seenBuffers.add(buf);
+      return buf.byteLength || 0;
     }
     if (typeof Blob === 'function' && val instanceof Blob) {
       return val.size || 0;
@@ -743,40 +648,48 @@ export function probeInitScript(options = {}) {
     return sum;
   }
 
-  function trackWorkerPostMessage(target, message, transferOrOpts) {
-    if (inProbe) return;
+  function prepareWorkerPostMessage(target, message, transferOrOpts) {
+    if (inProbe) return null;
     inProbe = true;
     try {
-      const transferList = Array.isArray(transferOrOpts)
-        ? transferOrOpts
-        : (transferOrOpts && Array.isArray(transferOrOpts.transfer) ? transferOrOpts.transfer : null);
+      const transferList = extractTransferList(transferOrOpts);
       let transferBytes = 0;
       const transferredSet = new Set();
+      const transferredBufs = [];
       if (transferList) {
         for (const item of transferList) {
-          if (item && (item instanceof OrigArrayBuffer || (OrigSharedArrayBuffer && item instanceof OrigSharedArrayBuffer))) {
-            transferredSet.add(item);
-            transferBytes += Number(item.byteLength) || 0;
+          if (item && item instanceof OrigArrayBuffer) {
+            if (!transferredSet.has(item)) {
+              transferredSet.add(item);
+              transferredBufs.push(item);
+              transferBytes += Number(item.byteLength) || 0;
+            }
           }
         }
       }
-      const cloneBytes = estimateClonedBytes(message, transferredSet, { left: 256, seen: new Set() });
+      const cloneBytes = estimateClonedBytes(message, transferredSet, {
+        left: 256,
+        seen: new Set(),
+        seenBuffers: new Set(),
+      });
       const totalMsgBytes = transferBytes + cloneBytes;
-      if (totalMsgBytes < THRESHOLD) return;
-      const workerName = workerNames.get(target) || '';
-      const mode = transferBytes >= cloneBytes ? 'transfer' : 'clone';
-      const tag = normalizeOwnerTag(vwMemLedgerProbeStack(), { category: 'workerTransfer', workerName, transferMode: mode });
-      const tagRec = getTag(tag, 'workerTransfer');
-      const catRec = categories.workerTransfer;
-      catRec.cumulativeBytes += totalMsgBytes;
-      catRec.transferBytes += transferBytes;
-      catRec.cloneBytes += cloneBytes;
-      catRec.totalCount++;
-      if (totalMsgBytes > catRec.peakBytes) catRec.peakBytes = totalMsgBytes;
-      tagRec.cumulativeBytes += totalMsgBytes;
-      tagRec.totalCount++;
-      if (totalMsgBytes > tagRec.peakBytes) tagRec.peakBytes = totalMsgBytes;
-      if (totalMsgBytes > tagRec.maxSingleBytes) tagRec.maxSingleBytes = totalMsgBytes;
+      if (totalMsgBytes >= THRESHOLD) {
+        const workerName = workerNames.get(target) || '';
+        const mode = transferBytes >= cloneBytes ? 'transfer' : 'clone';
+        const tag = normalizeOwnerTag(vwMemLedgerProbeStack(), { category: 'workerTransfer', workerName, transferMode: mode });
+        const tagRec = getTag(tag, 'workerTransfer');
+        const catRec = categories.workerTransfer;
+        catRec.cumulativeBytes += totalMsgBytes;
+        catRec.transferBytes += transferBytes;
+        catRec.cloneBytes += cloneBytes;
+        catRec.totalCount++;
+        if (totalMsgBytes > catRec.peakBytes) catRec.peakBytes = totalMsgBytes;
+        tagRec.cumulativeBytes += totalMsgBytes;
+        tagRec.totalCount++;
+        if (totalMsgBytes > tagRec.peakBytes) tagRec.peakBytes = totalMsgBytes;
+        if (totalMsgBytes > tagRec.maxSingleBytes) tagRec.maxSingleBytes = totalMsgBytes;
+      }
+      return transferredBufs;
     } finally {
       inProbe = false;
     }
@@ -824,13 +737,25 @@ export function probeInitScript(options = {}) {
     });
   }
 
-  // ArrayBuffer.prototype.slice / transfer
-  for (const method of ['slice', 'transfer', 'transferToFixedLength']) {
+  // ArrayBuffer.prototype.slice
+  if (typeof OrigArrayBuffer.prototype.slice === 'function') {
+    const origSlice = OrigArrayBuffer.prototype.slice;
+    OrigArrayBuffer.prototype.slice = function (...args) {
+      const out = origSlice.apply(this, args);
+      try {
+        if (out && out.byteLength >= THRESHOLD) trackWeakObject(out, out.byteLength, 'jsBacking', null, {});
+      } catch {}
+      return out;
+    };
+  }
+  // ArrayBuffer.prototype.transfer / transferToFixedLength: release source BEFORE tracking destination so peaks never double-count.
+  for (const method of ['transfer', 'transferToFixedLength']) {
     const orig = OrigArrayBuffer.prototype[method];
     if (typeof orig === 'function') {
       OrigArrayBuffer.prototype[method] = function (...args) {
         const out = orig.apply(this, args);
         try {
+          releaseWeakObject(this);
           if (out && out.byteLength >= THRESHOLD) trackWeakObject(out, out.byteLength, 'jsBacking', null, {});
         } catch {}
         return out;
@@ -843,6 +768,19 @@ export function probeInitScript(options = {}) {
       const out = origSabSlice.apply(this, args);
       try {
         if (out && out.byteLength >= THRESHOLD) trackWeakObject(out, out.byteLength, 'jsBacking', null, {});
+      } catch {}
+      return out;
+    };
+  }
+
+  // structuredClone with transfer list: release detached buffers immediately after native clone succeeds.
+  if (typeof globalThis.structuredClone === 'function') {
+    const origClone = globalThis.structuredClone;
+    globalThis.structuredClone = function (value, options) {
+      const transferList = extractTransferList(options);
+      const out = origClone.apply(this, arguments);
+      try {
+        if (transferList && transferList.length) releaseTransferList(transferList);
       } catch {}
       return out;
     };
@@ -900,8 +838,11 @@ export function probeInitScript(options = {}) {
     const origPost = Worker.prototype.postMessage;
     if (typeof origPost === 'function') {
       Worker.prototype.postMessage = function (message, transferOrOpts) {
-        try { trackWorkerPostMessage(this, message, transferOrOpts); } catch {}
-        return origPost.apply(this, arguments);
+        let transferredBufs = null;
+        try { transferredBufs = prepareWorkerPostMessage(this, message, transferOrOpts); } catch {}
+        const ret = origPost.apply(this, arguments);
+        try { if (transferredBufs && transferredBufs.length) releaseTransferList(transferredBufs); } catch {}
+        return ret;
       };
     }
     wrapCtor('Worker', (w, args) => {
@@ -932,8 +873,11 @@ export function probeInitScript(options = {}) {
   if (typeof globalThis.MessagePort === 'function' && typeof MessagePort.prototype.postMessage === 'function') {
     const origPortPost = MessagePort.prototype.postMessage;
     MessagePort.prototype.postMessage = function (message, transferOrOpts) {
-      try { trackWorkerPostMessage(this, message, transferOrOpts); } catch {}
-      return origPortPost.apply(this, arguments);
+      let transferredBufs = null;
+      try { transferredBufs = prepareWorkerPostMessage(this, message, transferOrOpts); } catch {}
+      const ret = origPortPost.apply(this, arguments);
+      try { if (transferredBufs && transferredBufs.length) releaseTransferList(transferredBufs); } catch {}
+      return ret;
     };
   }
 
@@ -1009,7 +953,7 @@ export function probeInitScript(options = {}) {
     }
   }
 
-  // ── 5. WebGPU GPUBuffer & GPUTexture (size, usage, destroy reclamation) ──
+  // ── 5. WebGPU GPUBuffer & GPUTexture (exact VRAM including sub-threshold bucket, usage, destroy reclamation) ──
   if (typeof globalThis.GPUDevice === 'function') {
     const P = GPUDevice.prototype;
     const origBuf = P.createBuffer;
@@ -1019,7 +963,7 @@ export function probeInitScript(options = {}) {
         const buf = origBuf.call(this, desc);
         try {
           const size = Number(desc?.size) || 0;
-          if (size >= THRESHOLD) {
+          if (size > 0) {
             trackGpuResource(buf, 'gpuBuffer', size, desc?.label || '', desc?.usage || 0, null);
           }
         } catch {}
@@ -1031,7 +975,7 @@ export function probeInitScript(options = {}) {
         const tex = origTex.call(this, desc);
         try {
           const bytes = estimateTextureBytes(desc);
-          if (bytes >= THRESHOLD) {
+          if (bytes > 0) {
             const s = desc?.size;
             const dims = Array.isArray(s)
               ? s.join('x')
@@ -1070,8 +1014,11 @@ export function probeInitScript(options = {}) {
           continue;
         }
         if (entry.kind === 'jsBacking') {
-          // Transferred/detached ArrayBuffers have byteLength === 0 immediately.
-          if ((obj.byteLength || 0) === 0) releaseWeakEntry(id);
+          if ((obj.byteLength || 0) === 0) {
+            weakObjToId.delete(obj);
+            try { weakFinalizer?.unregister(obj); } catch {}
+            releaseWeakEntry(id);
+          }
         } else if (entry.kind === 'wasm') {
           const buf = obj.buffer;
           if (buf && typeof buf === 'object') wasmBackingBuffers.add(buf);
@@ -1113,7 +1060,13 @@ export function probeInitScript(options = {}) {
       });
     }
     tags.sort((a, b) => (b.liveBytes - a.liveBytes) || (b.peakBytes - a.peakBytes) || (b.cumulativeBytes - a.cumulativeBytes));
-    const totalLiveBytes = currentTotalLiveBytes();
+    const canvasBytes = currentCanvasBytes();
+    const totalLiveBytes =
+      categories.jsBacking.liveBytes +
+      categories.wasm.liveBytes +
+      categories.gpuBuffer.liveBytes +
+      categories.gpuTexture.liveBytes +
+      canvasBytes;
     if (totalLiveBytes > totalPeakBytes) totalPeakBytes = totalLiveBytes;
     const totalCumulativeBytes =
       categories.jsBacking.cumulativeBytes +
@@ -1127,6 +1080,8 @@ export function probeInitScript(options = {}) {
       tMs: typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now(),
       ts: Date.now(),
       thresholdBytes: THRESHOLD,
+      canvasBytes,
+      blobLiveBytes: categories.blob.liveBytes,
       totalLiveBytes,
       totalCumulativeBytes,
       totalPeakBytes,
@@ -1161,11 +1116,36 @@ export function probeInitScript(options = {}) {
 const round2 = (n) => Math.round(n * 100) / 100
 const toMiB = (bytes) => round2((Number(bytes) || 0) / MB)
 
+function finiteTotalBytesOrNull(s) {
+  if (!s || typeof s !== 'object') return null
+  if (typeof s.totalBytes === 'number' && Number.isFinite(s.totalBytes)) return s.totalBytes
+  if (typeof s.ledger?.totalLiveBytes === 'number' && Number.isFinite(s.ledger.totalLiveBytes)) return s.ledger.totalLiveBytes
+  if (typeof s.totalLiveBytes === 'number' && Number.isFinite(s.totalLiveBytes)) return s.totalLiveBytes
+  return null
+}
+
+function extractValidatedSamples(timeline) {
+  if (!timeline || (typeof timeline !== 'object')) {
+    throw new Error('invalid timeline: expected a sample array or an object with a non-empty "samples" array')
+  }
+  const samples = Array.isArray(timeline)
+    ? timeline
+    : (Array.isArray(timeline.samples) ? timeline.samples : null)
+  if (!samples) {
+    throw new Error('invalid timeline: missing "samples" array')
+  }
+  if (!samples.length) {
+    throw new Error('invalid timeline: "samples" array is empty (no data to analyze)')
+  }
+  const hasFinite = samples.some((s) => finiteTotalBytesOrNull(s) !== null)
+  if (!hasFinite) {
+    throw new Error('invalid timeline: no sample contains a finite memory total ("totalBytes" or "ledger.totalLiveBytes")')
+  }
+  return samples
+}
+
 function sampleTotalBytes(s) {
-  if (typeof s?.totalBytes === 'number' && Number.isFinite(s.totalBytes)) return s.totalBytes
-  if (typeof s?.ledger?.totalLiveBytes === 'number' && Number.isFinite(s.ledger.totalLiveBytes)) return s.ledger.totalLiveBytes
-  if (typeof s?.totalLiveBytes === 'number' && Number.isFinite(s.totalLiveBytes)) return s.totalLiveBytes
-  return 0
+  return finiteTotalBytesOrNull(s) ?? 0
 }
 
 function sampleTimeS(s, idx) {
@@ -1184,7 +1164,6 @@ function tagMapOfSample(s) {
   const map = new Map()
   for (const t of led?.tags ?? []) {
     if (!t || !t.tag) continue
-    // Merge by tag name (preserving primary category) in case a tag ever appears in two buckets.
     const prev = map.get(t.tag)
     if (!prev) {
       map.set(t.tag, {
@@ -1207,20 +1186,11 @@ function tagMapOfSample(s) {
 
 /**
  * Given a timeline of 1 Hz samples, locates the global peak total MiB and the following trough MiB,
- * then attributes the transient drop (`peakBytes - troughBytes`) to exact owner tags with
- * retention duration and cumulative allocations.
+ * then attributes the transient drop (`peakBytes - troughBytes`) to exact owner tags plus an
+ * explicit `unattributed` residual equal to `dropBytes` minus the net change across all tags.
  */
 export function computePeakDropAttribution(timeline, { topN = 20 } = {}) {
-  const samples = Array.isArray(timeline) ? timeline : (timeline?.samples ?? [])
-  if (!samples.length) {
-    return {
-      peak: { index: -1, tS: 0, totalBytes: 0, totalMiB: 0 },
-      trough: { index: -1, tS: 0, totalBytes: 0, totalMiB: 0 },
-      dropBytes: 0,
-      dropMiB: 0,
-      attributions: [],
-    }
-  }
+  const samples = extractValidatedSamples(timeline)
 
   let peakIdx = 0
   let peakVal = sampleTotalBytes(samples[0])
@@ -1251,19 +1221,25 @@ export function computePeakDropAttribution(timeline, { topN = 20 } = {}) {
   const allTags = new Set()
   for (const m of perSampleMaps) for (const k of m.keys()) allTags.add(k)
 
+  // Compute net change across ALL tags (excluding blob/workerTransfer which are excluded from totalBytes)
+  // so `unattributedBytes = dropBytes - netTotalTagDelta`.
+  let netTagDeltaBytes = 0
   const attributions = []
   for (const tag of allTags) {
     const atPeak = peakMap.get(tag)
     const atTrough = troughMap.get(tag)
     const atLast = lastMap.get(tag)
+    const category = atPeak?.category || atTrough?.category || atLast?.category || 'unknown'
     const peakBytes = atPeak?.liveBytes ?? 0
     const troughBytes = atTrough?.liveBytes ?? 0
-    const transientBytes = peakBytes - troughBytes
-    if (transientBytes <= 0) continue
+    const deltaBytes = peakBytes - troughBytes
 
-    // Retention duration: contiguous / cumulative seconds where this tag stayed >= 50% of its
-    // transient spike above its trough level.
-    const halfThreshold = troughBytes + transientBytes * 0.5
+    if (category !== 'blob' && category !== 'workerTransfer') {
+      netTagDeltaBytes += deltaBytes
+    }
+    if (deltaBytes <= 0) continue
+
+    const halfThreshold = troughBytes + deltaBytes * 0.5
     let retentionDurationS = 0
     for (let i = 0; i < samples.length; i++) {
       const live = perSampleMaps[i].get(tag)?.liveBytes ?? 0
@@ -1276,12 +1252,9 @@ export function computePeakDropAttribution(timeline, { topN = 20 } = {}) {
     }
 
     let maxCumulative = atLast?.cumulativeBytes ?? 0
-    let category = atPeak?.category || atTrough?.category || atLast?.category || 'unknown'
     for (const m of perSampleMaps) {
       const rec = m.get(tag)
-      if (!rec) continue
-      if (rec.cumulativeBytes > maxCumulative) maxCumulative = rec.cumulativeBytes
-      if (category === 'unknown' && rec.category) category = rec.category
+      if (rec && rec.cumulativeBytes > maxCumulative) maxCumulative = rec.cumulativeBytes
     }
 
     attributions.push({
@@ -1289,18 +1262,37 @@ export function computePeakDropAttribution(timeline, { topN = 20 } = {}) {
       category,
       peakBytes,
       troughBytes,
-      transientBytes,
+      transientBytes: deltaBytes,
       peakMiB: toMiB(peakBytes),
       troughMiB: toMiB(troughBytes),
-      transientMiB: toMiB(transientBytes),
+      transientMiB: toMiB(deltaBytes),
       retentionDurationS: round2(retentionDurationS),
       cumulativeAllocBytes: maxCumulative,
       cumulativeAllocMiB: toMiB(maxCumulative),
     })
   }
 
-  attributions.sort((a, b) => (b.transientBytes - a.transientBytes) || (b.peakBytes - a.peakBytes))
   const dropBytes = Math.max(0, peakVal - troughVal)
+  const unattributedBytes = dropBytes - netTagDeltaBytes
+  const unattributedMiB = toMiB(unattributedBytes)
+
+  attributions.sort((a, b) => (b.transientBytes - a.transientBytes) || (b.peakBytes - a.peakBytes))
+  const topAttributions = attributions.slice(0, topN)
+  if (dropBytes > 0 && Math.abs(unattributedBytes) >= 0.05 * MB) {
+    topAttributions.push({
+      tag: 'unattributed',
+      category: 'unattributed',
+      peakBytes: Math.max(0, unattributedBytes),
+      troughBytes: 0,
+      transientBytes: unattributedBytes,
+      peakMiB: toMiB(Math.max(0, unattributedBytes)),
+      troughMiB: 0,
+      transientMiB: unattributedMiB,
+      retentionDurationS: 0,
+      cumulativeAllocBytes: 0,
+      cumulativeAllocMiB: 0,
+    })
+  }
 
   return {
     peak: {
@@ -1317,19 +1309,56 @@ export function computePeakDropAttribution(timeline, { topN = 20 } = {}) {
     },
     dropBytes,
     dropMiB: toMiB(dropBytes),
-    attributions: attributions.slice(0, topN),
+    unattributedBytes,
+    unattributedMiB,
+    attributions: topAttributions,
+  }
+}
+
+/**
+ * Selects a single-phase fitting window and drops warm-up samples so boot ramps and phase
+ * transitions do not masquerade as steady-state leaks.
+ */
+function selectLeakFitWindow(samples, times, perSampleMaps) {
+  // Group indices by contiguous phase.
+  const runs = []
+  for (let i = 0; i < samples.length; i++) {
+    const phase = samples[i]?.phase ?? 'all'
+    const last = runs.at(-1)
+    if (last && last.phase === phase) last.indices.push(i)
+    else runs.push({ phase, indices: [i] })
+  }
+  // Prefer 'active' (steady gameplay), then 'recovery', then longest non-boot run, then longest overall.
+  let chosen = runs.find((r) => r.phase === 'active' && r.indices.length >= 4)
+    ?? runs.find((r) => r.phase === 'recovery' && r.indices.length >= 4)
+    ?? runs.filter((r) => r.phase !== 'boot').sort((a, b) => b.indices.length - a.indices.length)[0]
+    ?? runs.sort((a, b) => b.indices.length - a.indices.length)[0]
+
+  if (!chosen || chosen.indices.length < 3) {
+    return { phase: chosen?.phase ?? 'none', indices: [], warmupDropped: 0 }
+  }
+  const warmupDropped = chosen.indices.length >= 6 ? Math.max(1, Math.floor(chosen.indices.length * 0.2)) : 0
+  return {
+    phase: chosen.phase,
+    indices: chosen.indices.slice(warmupDropped),
+    warmupDropped,
   }
 }
 
 /**
  * Full timeline summary:
- * - Peak total MiB & timestamp, following trough MiB & timestamp, transient drop attribution
- * - Steady-state leak detection (OLS `slopeMiBPerMin`, R², monotonic step share)
- * - Top owner tags by peak and final live MiB, plus per-category summary
+ * - Peak total MiB & timestamp, following trough MiB & timestamp, in-page high-water mark,
+ *   and peak-vs-trough transient drop attribution (including explicit `unattributed` residual)
+ * - Steady-state leak detection within a single phase after warm-up drop, distinguishing true
+ *   monotonic leaks from one-off step growth
+ * - Top owner tags by peak and final live MiB, per-category summary, plus separate Blob & Canvas summaries
  * - Transparent dual budget verdict (`1640 MiB` campaign target + `1200 MiB` phone-memory budget + `2048 MiB` iOS jetsam limit)
  */
 export function summarizeTimeline(timeline, options = {}) {
-  const samples = Array.isArray(timeline) ? timeline : (timeline?.samples ?? [])
+  const samples = extractValidatedSamples(timeline)
+  const meta = !Array.isArray(timeline) && timeline?.meta && typeof timeline.meta === 'object' ? timeline.meta : {}
+  const incompleteTotals = Boolean(meta.incompleteTotals || samples.some((s) => s?.incomplete))
+
   const campaignTargetMiB = Number(options.campaignTargetMiB ?? CAMPAIGN_TARGET_MIB)
   const phoneBudgetMiB = Number(options.phoneBudgetMiB ?? PHONE_BUDGET_MIB)
   const iosHardLimitMiB = Number(options.iosHardLimitMiB ?? IOS_HARD_LIMIT_MIB)
@@ -1337,32 +1366,26 @@ export function summarizeTimeline(timeline, options = {}) {
   const topN = Number(options.topN ?? 20)
 
   const drop = computePeakDropAttribution(samples, { topN })
-  if (!samples.length) {
-    return {
-      sampleCount: 0,
-      durationS: 0,
-      peak: drop.peak,
-      trough: drop.trough,
-      dropBytes: 0,
-      dropMiB: 0,
-      transientAttribution: [],
-      steadyStateLeaks: [],
-      topTagsByPeak: [],
-      topTagsByLive: [],
-      categories: {},
-      budget: {
-        campaignTarget: { limitMiB: campaignTargetMiB, peakMiB: 0, headroomMiB: campaignTargetMiB, pass: true },
-        phoneBudget: { limitMiB: phoneBudgetMiB, peakMiB: 0, headroomMiB: phoneBudgetMiB, pass: true },
-        iosHardLimit: { limitMiB: iosHardLimitMiB, peakMiB: 0, headroomMiB: iosHardLimitMiB, pass: true },
-      },
-    }
-  }
-
   const times = samples.map((s, i) => sampleTimeS(s, i))
   const durationS = Math.max(0, times.at(-1) - times[0])
   const perSampleMaps = samples.map(tagMapOfSample)
 
-  const allTags = new Map() // tag -> { category, maxLive, maxPeak, maxCumulative, lastLive, lastActive }
+  let inPagePeakBytes = 0
+  let canvasPeakBytes = 0
+  let blobPeakBytes = 0
+  let blobEndBytes = 0
+  for (let i = 0; i < samples.length; i++) {
+    const led = sampleLedger(samples[i])
+    const ip = Number(led?.totalPeakBytes) || 0
+    if (ip > inPagePeakBytes) inPagePeakBytes = ip
+    const cb = Number(led?.canvasBytes) || 0
+    if (cb > canvasPeakBytes) canvasPeakBytes = cb
+    const bb = Number(led?.blobLiveBytes ?? led?.categories?.blob?.liveBytes) || 0
+    if (bb > blobPeakBytes) blobPeakBytes = bb
+    if (i === samples.length - 1) blobEndBytes = bb
+  }
+
+  const allTags = new Map()
   for (let i = 0; i < perSampleMaps.length; i++) {
     for (const rec of perSampleMaps[i].values()) {
       let agg = allTags.get(rec.tag)
@@ -1388,58 +1411,78 @@ export function summarizeTimeline(timeline, options = {}) {
     }
   }
 
-  // Steady-state leak regression across the timeline (OLS slope in MiB/min).
+  // Steady-state leak regression within a single phase after warm-up drop.
+  const fitWindow = selectLeakFitWindow(samples, times, perSampleMaps)
   const steadyStateLeaks = []
-  if (samples.length >= 3 && durationS > 0) {
-    const xsMin = times.map((t) => (t - times[0]) / 60)
-    const meanX = xsMin.reduce((a, b) => a + b, 0) / xsMin.length
-    let varX = 0
-    for (const x of xsMin) varX += (x - meanX) ** 2
+  const stepGrowthTags = []
+  if (fitWindow.indices.length >= 3) {
+    const wTimes = fitWindow.indices.map((i) => times[i])
+    const wDurationS = wTimes.at(-1) - wTimes[0]
+    if (wDurationS > 0) {
+      const xsMin = wTimes.map((t) => (t - wTimes[0]) / 60)
+      const meanX = xsMin.reduce((a, b) => a + b, 0) / xsMin.length
+      let varX = 0
+      for (const x of xsMin) varX += (x - meanX) ** 2
 
-    if (varX > 1e-9) {
-      for (const [tag, meta] of allTags) {
-        const ysMiB = perSampleMaps.map((m) => (m.get(tag)?.liveBytes ?? 0) / MB)
-        const startMiB = ysMiB[0]
-        const endMiB = ysMiB.at(-1)
-        const deltaMiB = endMiB - startMiB
-        if (deltaMiB <= 0) continue
+      if (varX > 1e-9) {
+        for (const [tag, metaRec] of allTags) {
+          const ysMiB = fitWindow.indices.map((i) => (perSampleMaps[i].get(tag)?.liveBytes ?? 0) / MB)
+          const startMiB = ysMiB[0]
+          const endMiB = ysMiB.at(-1)
+          const deltaMiB = endMiB - startMiB
+          if (deltaMiB <= 0.05) continue
 
-        const meanY = ysMiB.reduce((a, b) => a + b, 0) / ysMiB.length
-        let cov = 0
-        let varY = 0
-        let nonDecreasingSteps = 0
-        let positiveSteps = 0
-        for (let i = 0; i < ysMiB.length; i++) {
-          const dx = xsMin[i] - meanX
-          const dy = ysMiB[i] - meanY
-          cov += dx * dy
-          varY += dy * dy
-          if (i > 0) {
-            const step = ysMiB[i] - ysMiB[i - 1]
-            if (step >= -1e-6) nonDecreasingSteps++
-            if (step > 1e-6) positiveSteps++
+          const meanY = ysMiB.reduce((a, b) => a + b, 0) / ysMiB.length
+          let cov = 0
+          let varY = 0
+          let nonDecreasingSteps = 0
+          let positiveSteps = 0
+          let maxPosStep = 0
+          for (let i = 0; i < ysMiB.length; i++) {
+            const dx = xsMin[i] - meanX
+            const dy = ysMiB[i] - meanY
+            cov += dx * dy
+            varY += dy * dy
+            if (i > 0) {
+              const step = ysMiB[i] - ysMiB[i - 1]
+              if (step >= -1e-6) nonDecreasingSteps++
+              if (step > 1e-6) {
+                positiveSteps++
+                if (step > maxPosStep) maxPosStep = step
+              }
+            }
+          }
+          const slopeMiBPerMin = cov / varX
+          const r2 = varY > 1e-12 ? (cov * cov) / (varX * varY) : 0
+          const monotonicRatio = ysMiB.length > 1 ? nonDecreasingSteps / (ysMiB.length - 1) : 0
+          const maxSingleStepShare = maxPosStep / Math.max(1e-9, deltaMiB)
+          const minPosSteps = ysMiB.length >= 5 ? 3 : 2
+          const isStepGrowth = positiveSteps <= 2 && maxSingleStepShare >= 0.75
+          const monotonic = !isStepGrowth && slopeMiBPerMin >= minLeakSlopeMiBPerMin && monotonicRatio >= 0.8 && positiveSteps >= minPosSteps && r2 >= 0.6
+
+          if (slopeMiBPerMin >= minLeakSlopeMiBPerMin) {
+            const row = {
+              tag,
+              category: metaRec.category,
+              phase: fitWindow.phase,
+              startMiB: round2(startMiB),
+              endMiB: round2(endMiB),
+              deltaMiB: round2(deltaMiB),
+              slopeMiBPerMin: round2(slopeMiBPerMin),
+              r2: Math.round(r2 * 1000) / 1000,
+              monotonicRatio: round2(monotonicRatio),
+              positiveSteps,
+              maxSingleStepShare: round2(maxSingleStepShare),
+              growthKind: monotonic ? 'monotonic' : (isStepGrowth ? 'step' : 'noisy'),
+              monotonic,
+            }
+            if (isStepGrowth) stepGrowthTags.push(row)
+            else steadyStateLeaks.push(row)
           }
         }
-        const slopeMiBPerMin = cov / varX
-        const r2 = varY > 1e-12 ? (cov * cov) / (varX * varY) : 0
-        const monotonicRatio = (ysMiB.length > 1) ? nonDecreasingSteps / (ysMiB.length - 1) : 0
-        const monotonic = slopeMiBPerMin >= minLeakSlopeMiBPerMin && monotonicRatio >= 0.8 && positiveSteps >= 2 && r2 >= 0.6
-
-        if (slopeMiBPerMin >= minLeakSlopeMiBPerMin && deltaMiB > 0.05) {
-          steadyStateLeaks.push({
-            tag,
-            category: meta.category,
-            startMiB: round2(startMiB),
-            endMiB: round2(endMiB),
-            deltaMiB: round2(deltaMiB),
-            slopeMiBPerMin: round2(slopeMiBPerMin),
-            r2: Math.round(r2 * 1000) / 1000,
-            monotonicRatio: round2(monotonicRatio),
-            monotonic,
-          })
-        }
+        steadyStateLeaks.sort((a, b) => (Number(b.monotonic) - Number(a.monotonic)) || (b.slopeMiBPerMin - a.slopeMiBPerMin))
+        stepGrowthTags.sort((a, b) => b.deltaMiB - a.deltaMiB)
       }
-      steadyStateLeaks.sort((a, b) => (Number(b.monotonic) - Number(a.monotonic)) || (b.slopeMiBPerMin - a.slopeMiBPerMin))
     }
   }
 
@@ -1491,25 +1534,18 @@ export function summarizeTimeline(timeline, options = {}) {
   }
 
   const peakMiB = drop.peak.totalMiB
+  const makeVerdict = (limitMiB) => ({
+    limitMiB,
+    peakMiB,
+    headroomMiB: round2(limitMiB - peakMiB),
+    pass: incompleteTotals ? null : peakMiB <= limitMiB,
+    ...(incompleteTotals ? { incomplete: true } : {}),
+  })
   const budget = {
-    campaignTarget: {
-      limitMiB: campaignTargetMiB,
-      peakMiB,
-      headroomMiB: round2(campaignTargetMiB - peakMiB),
-      pass: peakMiB <= campaignTargetMiB,
-    },
-    phoneBudget: {
-      limitMiB: phoneBudgetMiB,
-      peakMiB,
-      headroomMiB: round2(phoneBudgetMiB - peakMiB),
-      pass: peakMiB <= phoneBudgetMiB,
-    },
-    iosHardLimit: {
-      limitMiB: iosHardLimitMiB,
-      peakMiB,
-      headroomMiB: round2(iosHardLimitMiB - peakMiB),
-      pass: peakMiB <= iosHardLimitMiB,
-    },
+    incompleteTotals,
+    campaignTarget: makeVerdict(campaignTargetMiB),
+    phoneBudget: makeVerdict(phoneBudgetMiB),
+    iosHardLimit: makeVerdict(iosHardLimitMiB),
   }
 
   return {
@@ -1517,10 +1553,25 @@ export function summarizeTimeline(timeline, options = {}) {
     durationS: round2(durationS),
     peak: drop.peak,
     trough: drop.trough,
+    inPagePeakBytes,
+    inPagePeakMiB: toMiB(inPagePeakBytes),
+    canvasPeakMiB: toMiB(canvasPeakBytes),
+    blobSeparate: {
+      peakMiB: toMiB(blobPeakBytes),
+      endMiB: toMiB(blobEndBytes),
+    },
     dropBytes: drop.dropBytes,
     dropMiB: drop.dropMiB,
+    unattributedDropBytes: drop.unattributedBytes,
+    unattributedDropMiB: drop.unattributedMiB,
     transientAttribution: drop.attributions,
+    leakFitWindow: {
+      phase: fitWindow.phase,
+      sampleCount: fitWindow.indices.length,
+      warmupDropped: fitWindow.warmupDropped,
+    },
     steadyStateLeaks: steadyStateLeaks.slice(0, topN),
+    stepGrowthTags: stepGrowthTags.slice(0, topN),
     topTagsByPeak,
     topTagsByLive,
     categories: categoriesSummary,

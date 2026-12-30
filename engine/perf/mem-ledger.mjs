@@ -9,8 +9,10 @@
 //   node engine/perf/mem-ledger.mjs analyze <timeline.json> [--json]
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parseArgs } from 'node:util'
 import { CHROME, here, launchChrome, loadPlaywright, serve, turn } from '../test/kit.mjs'
 import { BUDGET, PHONE_CONTEXT, PHONE_SAFE_INSETS } from '../test/phone-memory.mjs'
 import { overlay } from '../test/sf-overlay.mjs'
@@ -23,13 +25,22 @@ import {
   DEFAULT_THRESHOLD_BYTES,
   MB,
   computePeakDropAttribution,
+  parseThresholdBytes,
   probeInitScript,
   summarizeTimeline,
 } from './mem-ledger-probe.mjs'
 
 export const PHONE_BUDGET_MIB = BUDGET.total
 export const IOS_HARD_LIMIT_MIB = BUDGET.iphoneHardLimit
-export { CAMPAIGN_TARGET_MIB, CATEGORIES, DEFAULT_THRESHOLD_BYTES, computePeakDropAttribution, probeInitScript, summarizeTimeline }
+export {
+  CAMPAIGN_TARGET_MIB,
+  CATEGORIES,
+  DEFAULT_THRESHOLD_BYTES,
+  computePeakDropAttribution,
+  parseThresholdBytes,
+  probeInitScript,
+  summarizeTimeline,
+}
 
 const DESKTOP_CONTEXT = Object.freeze({
   viewport: { width: 1280, height: 720 },
@@ -42,16 +53,91 @@ const VALID_ROUTES = new Set(['clay', 'tower', 'shops'])
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const fmtMiB = (v) => (typeof v === 'number' && Number.isFinite(v) ? `${v.toFixed(1)} MiB` : '-')
 
+/** Strips credentials, query string, and hash from a URL (`origin + pathname`) for logs/metadata. */
+export function sanitizeUrlForMeta(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return ''
+  try {
+    const u = new URL(rawUrl)
+    return `${u.origin}${u.pathname}`
+  } catch {
+    return rawUrl.replace(/[?#].*$/, '').replace(/\/\/[^/@]+@/, '//')
+  }
+}
+
+const freePort = () => new Promise((done, fail) => {
+  const s = createServer()
+  s.once('error', fail)
+  s.listen(0, '127.0.0.1', () => {
+    const { port } = s.address()
+    s.close(() => done(port))
+  })
+})
+
 /**
- * Pure analyzer over a recorded 1 Hz timeline (either a raw array of samples or a saved
- * `{ meta, samples }` ledger timeline JSON object).
+ * Raw flattened WebSocket CDP client (matching `engine/test/phone-memory.mjs`) so `sessionId`
+ * routes reliably to individual worker targets instead of being dropped by Playwright's CDPSession.
+ */
+async function connectCdp(port) {
+  let version = null
+  for (let i = 0; i < 100 && !version; i++) {
+    version = await fetch(`http://127.0.0.1:${port}/json/version`).then((r) => r.json(), () => null) ?? (await sleep(100), null)
+  }
+  if (!version?.webSocketDebuggerUrl) {
+    throw new Error(`Chrome did not expose CDP debugging port ${port}`)
+  }
+  const ws = new WebSocket(version.webSocketDebuggerUrl)
+  await new Promise((ok, fail) => {
+    ws.onopen = ok
+    ws.onerror = () => fail(new Error('could not reach Chrome over CDP WebSocket'))
+  })
+  let seq = 0
+  const waiting = new Map()
+  const listeners = new Set()
+  ws.onmessage = (ev) => {
+    const msg = JSON.parse(String(ev.data))
+    if (msg.id) {
+      const w = waiting.get(msg.id)
+      waiting.delete(msg.id)
+      if (w) {
+        if (msg.error) w.fail(new Error(`${w.method}: ${msg.error.message}`))
+        else w.ok(msg.result)
+      }
+    } else {
+      for (const fn of listeners) fn(msg)
+    }
+  }
+  ws.onclose = () => {
+    for (const [id, w] of waiting) {
+      waiting.delete(id)
+      w.fail(new Error(`${w.method}: CDP WebSocket closed`))
+    }
+  }
+  const send = (method, params = {}, sessionId, within = 10_000) => new Promise((ok, fail) => {
+    const id = ++seq
+    waiting.set(id, { ok, fail, method })
+    ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }))
+    const timer = setTimeout(() => {
+      if (waiting.delete(id)) fail(new Error(`${method}: timed out after ${within / 1000}s`))
+    }, within)
+    timer.unref?.()
+  })
+  return {
+    send,
+    on: (fn) => listeners.add(fn),
+    off: (fn) => listeners.delete(fn),
+    close: () => { try { ws.close() } catch {} },
+  }
+}
+
+/**
+ * Pure analyzer over a recorded 1 Hz timeline (either a non-empty array of samples or a saved
+ * `{ meta, samples }` ledger timeline JSON object). Throws if timeline is missing/empty/invalid.
  */
 export function analyzeTimeline(input, options = {}) {
   const isObj = input && !Array.isArray(input) && typeof input === 'object'
-  const samples = Array.isArray(input) ? input : (Array.isArray(input?.samples) ? input.samples : [])
   const meta = isObj && input.meta && typeof input.meta === 'object' ? input.meta : {}
 
-  const summary = summarizeTimeline(samples, {
+  const summary = summarizeTimeline(input, {
     campaignTargetMiB: options.campaignTargetMiB ?? CAMPAIGN_TARGET_MIB,
     phoneBudgetMiB: options.phoneBudgetMiB ?? PHONE_BUDGET_MIB,
     iosHardLimitMiB: options.iosHardLimitMiB ?? IOS_HARD_LIMIT_MIB,
@@ -66,6 +152,11 @@ export function analyzeTimeline(input, options = {}) {
   }
 }
 
+function verdictBadge(v) {
+  if (v.incomplete || v.pass === null) return 'INCOMPLETE'
+  return v.pass ? 'PASS' : 'FAIL'
+}
+
 /** Formats an analysis object into a concise human-readable report. */
 export function formatReport(analysis) {
   const lines = []
@@ -73,28 +164,40 @@ export function formatReport(analysis) {
   const headerParts = []
   if (meta.profile) headerParts.push(`profile=${meta.profile}`)
   if (meta.route) headerParts.push(`route=${meta.route}`)
-  if (meta.thresholdBytes) headerParts.push(`threshold=${Math.round(meta.thresholdBytes / 1024)}KiB`)
+  if (meta.code) headerParts.push(`code=${meta.code}`)
+  if (meta.thresholdBytes !== undefined) headerParts.push(`threshold=${Math.round(meta.thresholdBytes / 1024)}KiB`)
   lines.push(`=== Unified Memory Ledger Report${headerParts.length ? ` (${headerParts.join(', ')})` : ''} ===`)
   lines.push(
     `Samples: ${analysis.sampleCount} (${analysis.durationS}s) | ` +
     `Peak: ${fmtMiB(analysis.peak.totalMiB)} @ ${analysis.peak.tS}s | ` +
+    `In-Page HWM: ${fmtMiB(analysis.inPagePeakMiB)} | ` +
     `Following Trough: ${fmtMiB(analysis.trough.totalMiB)} @ ${analysis.trough.tS}s | ` +
     `Transient Drop: ${fmtMiB(analysis.dropMiB)}`
   )
+  lines.push(
+    `Canvas Peak: ${fmtMiB(analysis.canvasPeakMiB)} | ` +
+    `Blob (separate from BUDGET.total): peak ${fmtMiB(analysis.blobSeparate?.peakMiB)}, end ${fmtMiB(analysis.blobSeparate?.endMiB)}`
+  )
+  if (meta.codeFallbackWarning) {
+    lines.push(`WARNING: ${meta.codeFallbackWarning}`)
+  }
+  if (analysis.budget?.incompleteTotals) {
+    lines.push('WARNING: Worker CDP coverage was incomplete on one or more samples; totals marked INCOMPLETE.')
+  }
 
   const b = analysis.budget
   lines.push('')
-  lines.push('Budget Verdict:')
+  lines.push('Budget Verdict (wasm + js + gpuBytes + canvasBytes):')
   lines.push(
-    `  [${b.campaignTarget.pass ? 'PASS' : 'FAIL'}] Campaign target (${b.campaignTarget.limitMiB} MiB): ` +
+    `  [${verdictBadge(b.campaignTarget)}] Campaign target (${b.campaignTarget.limitMiB} MiB): ` +
     `peak ${fmtMiB(b.campaignTarget.peakMiB)} (${b.campaignTarget.headroomMiB >= 0 ? '+' : ''}${b.campaignTarget.headroomMiB.toFixed(1)} MiB headroom)`
   )
   lines.push(
-    `  [${b.phoneBudget.pass ? 'PASS' : 'FAIL'}] Phone-memory budget (${b.phoneBudget.limitMiB} MiB, phone-memory.mjs BUDGET.total): ` +
+    `  [${verdictBadge(b.phoneBudget)}] Phone-memory budget (${b.phoneBudget.limitMiB} MiB, phone-memory.mjs BUDGET.total): ` +
     `peak ${fmtMiB(b.phoneBudget.peakMiB)} (${b.phoneBudget.headroomMiB >= 0 ? '+' : ''}${b.phoneBudget.headroomMiB.toFixed(1)} MiB headroom)`
   )
   lines.push(
-    `  [${b.iosHardLimit.pass ? 'PASS' : 'FAIL'}] iOS WebContent jetsam ceiling (${b.iosHardLimit.limitMiB} MiB): ` +
+    `  [${verdictBadge(b.iosHardLimit)}] iOS WebContent jetsam ceiling (${b.iosHardLimit.limitMiB} MiB): ` +
     `peak ${fmtMiB(b.iosHardLimit.peakMiB)} (${b.iosHardLimit.headroomMiB >= 0 ? '+' : ''}${b.iosHardLimit.headroomMiB.toFixed(1)} MiB headroom)`
   )
 
@@ -111,14 +214,14 @@ export function formatReport(analysis) {
   }
 
   lines.push('')
-  lines.push('Peak-vs-Trough Transient Drop Attribution (Top 10):')
+  lines.push('Peak-vs-Trough Transient Drop Attribution (Top 10 + unattributed):')
   if (!analysis.transientAttribution?.length) {
     lines.push('  (no transient drop detected after peak)')
   } else {
-    lines.push(`  ${'tag'.padEnd(36)} ${'cat'.padEnd(11)} ${'peak'.padStart(8)} ${'trough'.padStart(8)} ${'drop'.padStart(8)} ${'hold(s)'.padStart(8)} ${'cumul'.padStart(9)}`)
-    for (const row of analysis.transientAttribution.slice(0, 10)) {
+    lines.push(`  ${'tag'.padEnd(36)} ${'cat'.padEnd(12)} ${'peak'.padStart(8)} ${'trough'.padStart(8)} ${'drop'.padStart(8)} ${'hold(s)'.padStart(8)} ${'cumul'.padStart(9)}`)
+    for (const row of analysis.transientAttribution.slice(0, 11)) {
       lines.push(
-        `  ${row.tag.slice(0, 36).padEnd(36)} ${row.category.slice(0, 11).padEnd(11)} ` +
+        `  ${row.tag.slice(0, 36).padEnd(36)} ${row.category.slice(0, 12).padEnd(12)} ` +
         `${row.peakMiB.toFixed(1).padStart(8)} ${row.troughMiB.toFixed(1).padStart(8)} ` +
         `${row.transientMiB.toFixed(1).padStart(8)} ${row.retentionDurationS.toFixed(1).padStart(8)} ` +
         `${row.cumulativeAllocMiB.toFixed(1).padStart(9)}`
@@ -127,17 +230,31 @@ export function formatReport(analysis) {
   }
 
   lines.push('')
-  lines.push('Steady-State Leak Candidates (Top 10):')
+  const lfw = analysis.leakFitWindow
+  lines.push(`Steady-State Leak Candidates (phase=${lfw?.phase ?? 'none'}, samples=${lfw?.sampleCount ?? 0}, warmupDropped=${lfw?.warmupDropped ?? 0}):`)
   if (!analysis.steadyStateLeaks?.length) {
     lines.push('  (none above slope threshold)')
   } else {
-    lines.push(`  ${'tag'.padEnd(36)} ${'cat'.padEnd(11)} ${'start'.padStart(8)} ${'end'.padStart(8)} ${'slope/m'.padStart(9)} ${'R2'.padStart(6)} ${'mono'.padStart(5)}`)
+    lines.push(`  ${'tag'.padEnd(36)} ${'cat'.padEnd(11)} ${'start'.padStart(8)} ${'end'.padStart(8)} ${'slope/m'.padStart(9)} ${'R2'.padStart(6)} ${'kind'.padStart(9)}`)
     for (const row of analysis.steadyStateLeaks.slice(0, 10)) {
       lines.push(
         `  ${row.tag.slice(0, 36).padEnd(36)} ${row.category.slice(0, 11).padEnd(11)} ` +
         `${row.startMiB.toFixed(1).padStart(8)} ${row.endMiB.toFixed(1).padStart(8)} ` +
         `${('+' + row.slopeMiBPerMin.toFixed(1)).padStart(9)} ${row.r2.toFixed(2).padStart(6)} ` +
-        `${(row.monotonic ? 'yes' : 'no').padStart(5)}`
+        `${String(row.growthKind || (row.monotonic ? 'monotonic' : 'noisy')).padStart(9)}`
+      )
+    }
+  }
+
+  if (analysis.stepGrowthTags?.length) {
+    lines.push('')
+    lines.push('One-Off Step Growth (separated from steady-state leaks):')
+    lines.push(`  ${'tag'.padEnd(36)} ${'cat'.padEnd(11)} ${'start'.padStart(8)} ${'end'.padStart(8)} ${'delta'.padStart(9)} ${'steps'.padStart(6)}`)
+    for (const row of analysis.stepGrowthTags.slice(0, 5)) {
+      lines.push(
+        `  ${row.tag.slice(0, 36).padEnd(36)} ${row.category.slice(0, 11).padEnd(11)} ` +
+        `${row.startMiB.toFixed(1).padStart(8)} ${row.endMiB.toFixed(1).padStart(8)} ` +
+        `${('+' + row.deltaMiB.toFixed(1)).padStart(9)} ${String(row.positiveSteps).padStart(6)}`
       )
     }
   }
@@ -160,30 +277,40 @@ export function formatReport(analysis) {
   return lines.join('\n')
 }
 
-function combineSampleBytes(ledger, cdp) {
+/**
+ * Combines in-page ledger and raw CDP page/worker counters to match `phone-memory.mjs` `BUDGET.total`:
+ * `wasm + js + gpuBytes + canvasBytes` (with Blobs kept separate).
+ * Avoids double-counting main-thread backing buffers while always adding worker backing bytes.
+ */
+export function combineSampleBytes(ledger, cdp) {
   const cats = ledger?.categories ?? {}
   const ledgerWasm = Number(cats.wasm?.liveBytes) || 0
   const ledgerJsBacking = Number(cats.jsBacking?.liveBytes) || 0
-  const ledgerBlob = Number(cats.blob?.liveBytes) || 0
   const ledgerGpu = (Number(cats.gpuBuffer?.liveBytes) || 0) + (Number(cats.gpuTexture?.liveBytes) || 0)
-  const ledgerTotalBytes = Number(ledger?.totalLiveBytes) || (ledgerWasm + ledgerJsBacking + ledgerBlob + ledgerGpu)
+  const canvasBytes = Number(ledger?.canvasBytes) || 0
+  const blobBytes = Number(ledger?.blobLiveBytes ?? cats.blob?.liveBytes) || 0
+  const ledgerTotalBytes = Number(ledger?.totalLiveBytes) || (ledgerWasm + ledgerJsBacking + ledgerGpu + canvasBytes)
 
   if (!cdp) {
-    return { totalBytes: ledgerTotalBytes, ledgerTotalBytes }
+    return { totalBytes: ledgerTotalBytes, ledgerTotalBytes, blobBytes, canvasBytes }
   }
   const cdpJsUsed = (Number(cdp.jsUsedBytes) || 0) + (Number(cdp.workerJsUsedBytes) || 0)
-  const cdpJsBacking = (Number(cdp.jsBackingBytes) || 0) + (Number(cdp.workerJsBackingBytes) || 0)
+  const cdpPageBacking = Number(cdp.jsBackingBytes) || 0
+  const cdpWorkerBacking = Number(cdp.workerJsBackingBytes) || 0
   const cdpWorkerWasm = Number(cdp.workerWasmBytes) || 0
-  // Avoid double counting main-thread ArrayBuffer backing between V8 backingStorageSize and ledger jsBacking.
-  const effectiveJsBacking = Math.max(ledgerJsBacking, cdpJsBacking)
+
+  // Main-thread backing: max(pageLedger, pageCdp) avoids double-counting V8 backingStorageSize;
+  // worker backing is strictly disjoint from main-thread ledger and always added.
+  const effectiveJsBacking = Math.max(ledgerJsBacking, cdpPageBacking) + cdpWorkerBacking
   const effectiveWasm = ledgerWasm + cdpWorkerWasm
-  const totalBytes = effectiveWasm + cdpJsUsed + effectiveJsBacking + ledgerBlob + ledgerGpu
-  return { totalBytes, ledgerTotalBytes }
+  const totalBytes = effectiveWasm + cdpJsUsed + effectiveJsBacking + ledgerGpu + canvasBytes
+  return { totalBytes, ledgerTotalBytes, blobBytes, canvasBytes }
 }
 
 /**
- * Runs a live Playwright capture with the injected tagged allocation ledger probe,
- * sampling at 1 Hz during active + recovery phases and returning `{ timeline, analysis, errors, consoleErrors }`.
+ * Runs a live Playwright capture with the injected tagged allocation ledger probe and a raw
+ * flattened WebSocket CDP client (capturing both main-thread and Web Worker JS/Wasm memory),
+ * sampling at 1 Hz from before `goto` (`boot`) through `active`, `recovery`, and `settled`.
  */
 export async function runLedgerCapture(options = {}) {
   const profile = options.profile ?? 'desktop'
@@ -194,64 +321,93 @@ export async function runLedgerCapture(options = {}) {
   if (route && !VALID_ROUTES.has(route)) {
     throw new Error(`invalid route "${route}": expected one of clay, tower, shops`)
   }
-  const seconds = Math.max(1, Number(options.seconds ?? 25))
-  const recovery = Math.max(0, Number(options.recovery ?? 15))
-  const thresholdBytes = Math.max(0, Math.floor(Number(options.thresholdBytes ?? DEFAULT_THRESHOLD_BYTES)))
-  const sampleIntervalMs = Math.max(250, Number(options.sampleIntervalMs ?? 1000))
+  const seconds = Number(options.seconds ?? 25)
+  if (!Number.isFinite(seconds) || seconds < 1) {
+    throw new RangeError(`invalid seconds ${String(options.seconds)}: expected a finite number >= 1`)
+  }
+  const recovery = Number(options.recovery ?? 15)
+  if (!Number.isFinite(recovery) || recovery < 0) {
+    throw new RangeError(`invalid recovery ${String(options.recovery)}: expected a finite number >= 0`)
+  }
+  const thresholdBytes = parseThresholdBytes(options.thresholdBytes, DEFAULT_THRESHOLD_BYTES)
+  const sampleIntervalMs = Math.max(200, Number(options.sampleIntervalMs ?? 1000))
   const distDir = options.dist ? resolve(here, options.dist) : resolve(here, 'dist-sf')
   const outDir = options.out ? resolve(options.out) : null
   if (outDir) mkdirSync(outDir, { recursive: true })
 
-  // Ensure Playwright is importable before taking a GPU turn.
+  // Ensure Playwright is importable before allocating any server or GPU turn.
   await loadPlaywright()
 
   let site = null
-  let targetUrl = ''
-  if (options.url) {
-    site = { url: options.url, stop: () => {} }
-    targetUrl = options.url
-  } else if (existsSync(join(distDir, 'sf', 'index.html'))) {
-    const codeDir = resolve(options.code ?? here)
-    const canOverlay = !options.built && existsSync(join(codeDir, 'page', 'core.wasm'))
-    site = canOverlay
-      ? await overlay(distDir, codeDir)
-      : await plain(distDir, '127.0.0.1', 0)
-    let qs = ''
-    if (route === 'clay') {
-      qs = `?${routeQuery(ROUTES.clay, { hour: 15, rain: 0, query: profile === 'desktop' ? 'tier=desktop' : '' })}`
-    } else if (route === 'tower' || route === 'shops') {
-      const shots = demolitionShots(route)
-      const [ex, ey, ez] = shots[0].eye
-      const params = new URLSearchParams({
-        at: `${(ex / 10).toFixed(1)},${(ey / 10).toFixed(1)},${(ez / 10).toFixed(1)}`,
-        first: '0',
-        arrival: '0',
-      })
-      if (profile === 'desktop') params.set('tier', 'desktop')
-      qs = `?${params.toString()}`
-    } else if (profile === 'desktop') {
-      qs = '?tier=desktop'
-    }
-    targetUrl = `${site.url}/sf/index.html${qs}`
-  } else {
-    site = await serve('/dev/null')
-    targetUrl = `${site.url}/city?fly=0${profile === 'desktop' ? '&tier=desktop' : ''}`
-  }
-
-  const releaseTurn = await turn({ maxMs: options.maxTurnMs ?? 600_000 })
+  let releaseTurn = null
   let browser = null
   let context = null
-  let browserCdp = null
   let pageCdp = null
+  let chromeCdp = null
+  let samplerRunning = false
+  let samplerPromise = null
+
   const errors = []
   const consoleErrors = []
+  const cdpErrors = []
   const samples = []
 
   try {
+    let targetUrl = ''
+    let codeMode = 'source'
+    let codeFallbackWarning = null
+
+    if (options.url) {
+      site = { url: options.url, stop: () => {} }
+      targetUrl = options.url
+      codeMode = 'remote'
+    } else if (existsSync(join(distDir, 'sf', 'index.html'))) {
+      const codeDir = resolve(options.code ?? here)
+      const hasCoreWasm = existsSync(join(codeDir, 'page', 'core.wasm'))
+      if (!options.built && hasCoreWasm) {
+        site = await overlay(distDir, codeDir)
+        codeMode = 'source'
+      } else {
+        site = await plain(distDir, '127.0.0.1', 0)
+        codeMode = 'built'
+        if (!options.built && !hasCoreWasm) {
+          codeFallbackWarning = 'falling back to minified dist-sf (missing engine/page/core.wasm); build core.wasm for source-mapped owner tags'
+          if (!options.quiet) console.warn(`warn: ${codeFallbackWarning}`)
+        }
+      }
+      let qs = ''
+      if (route === 'clay') {
+        qs = `?${routeQuery(ROUTES.clay, { hour: 15, rain: 0, query: profile === 'desktop' ? 'tier=desktop' : '' })}`
+      } else if (route === 'tower' || route === 'shops') {
+        const shots = demolitionShots(route)
+        const [ex, ey, ez] = shots[0].eye
+        const params = new URLSearchParams({
+          at: `${(ex / 10).toFixed(1)},${(ey / 10).toFixed(1)},${(ez / 10).toFixed(1)}`,
+          first: '0',
+          arrival: '0',
+        })
+        if (profile === 'desktop') params.set('tier', 'desktop')
+        qs = `?${params.toString()}`
+      } else if (profile === 'desktop') {
+        qs = '?tier=desktop'
+      }
+      targetUrl = `${site.url}/sf/index.html${qs}`
+    } else {
+      site = await serve('/dev/null')
+      codeMode = 'source'
+      targetUrl = `${site.url}/city?fly=0${profile === 'desktop' ? '&tier=desktop' : ''}`
+    }
+
+    const safeTargetUrl = sanitizeUrlForMeta(targetUrl)
+
+    releaseTurn = await turn({ maxMs: options.maxTurnMs ?? 600_000 })
+    const cdpPort = await freePort()
     browser = await launchChrome({
       ...CHROME,
       ...(options.headed ? { headless: false } : {}),
+      args: [...CHROME.args, `--remote-debugging-port=${cdpPort}`],
     })
+
     const ctxOpts = profile === 'phone' ? PHONE_CONTEXT : DESKTOP_CONTEXT
     context = await browser.newContext(ctxOpts)
     await context.addInitScript(probeInitScript({ thresholdBytes, emulatePhone: profile === 'phone' }))
@@ -267,127 +423,111 @@ export async function runLedgerCapture(options = {}) {
       errors.push('the page crashed')
     })
 
-    pageCdp = await context.newCDPSession(page)
     if (profile === 'phone') {
-      await pageCdp.send('Emulation.setSafeAreaInsetsOverride', { insets: PHONE_SAFE_INSETS }).catch(() => {})
+      pageCdp = await context.newCDPSession(page)
+      await pageCdp.send('Emulation.setSafeAreaInsetsOverride', { insets: PHONE_SAFE_INSETS }).catch((err) => {
+        cdpErrors.push(`Emulation.setSafeAreaInsetsOverride: ${err.message}`)
+      })
     }
-    await pageCdp.send('Runtime.enable').catch(() => {})
 
-    // Track worker sessions over browser-level CDP when supported so worker JS/Wasm are visible too.
+    // Connect raw flattened WebSocket CDP client (identical pattern to phone-memory.mjs)
+    // so every worker target's Runtime.getHeapUsage + WebAssembly.Memory is queried accurately.
+    chromeCdp = await connectCdp(cdpPort)
+    const { targetInfos } = await chromeCdp.send('Target.getTargets')
+    const pageTarget = targetInfos.filter((t) => t.type === 'page').at(-1)
+    if (!pageTarget) throw new Error('CDP could not find the Playwright page target')
+    const { sessionId: pageSession } = await chromeCdp.send('Target.attachToTarget', {
+      targetId: pageTarget.targetId,
+      flatten: true,
+    })
+
     const workerSessions = new Map()
-    try {
-      browserCdp = await browser.newBrowserCDPSession()
-      const { targetInfos } = await browserCdp.send('Target.getTargets')
-      const pageTarget = targetInfos.filter((t) => t.type === 'page').at(-1)
-      if (pageTarget) {
-        const { sessionId: pageTargetSession } = await browserCdp.send('Target.attachToTarget', {
-          targetId: pageTarget.targetId,
-          flatten: true,
+    chromeCdp.on((msg) => {
+      if (msg.method === 'Target.attachedToTarget' && msg.params?.targetInfo?.type === 'worker' && msg.params.sessionId) {
+        workerSessions.set(msg.params.sessionId, {
+          url: sanitizeUrlForMeta(msg.params.targetInfo.url || '').split('/').pop() || 'worker',
+          queriedAt: 0,
+          foundMemories: 0,
         })
-        browserCdp.on('Target.attachedToTarget', (params) => {
-          if (params?.targetInfo?.type === 'worker' && params.sessionId) {
-            workerSessions.set(params.sessionId, {
-              url: String(params.targetInfo.url || '').split('/').pop().split('?')[0] || 'worker',
-              queriedAt: 0,
-            })
-          }
-        })
-        browserCdp.on('Target.detachedFromTarget', (params) => {
-          if (params?.sessionId) workerSessions.delete(params.sessionId)
-        })
-        await browserCdp.send('Target.setAutoAttach', {
-          autoAttach: true,
-          waitForDebuggerOnStart: false,
-          flatten: true,
-        }, pageTargetSession).catch(() => {})
       }
-    } catch {
-      browserCdp = null
-    }
+      if (msg.method === 'Target.detachedFromTarget' && msg.params?.sessionId) {
+        workerSessions.delete(msg.params.sessionId)
+      }
+    })
+    await chromeCdp.send('Target.setAutoAttach', {
+      autoAttach: true,
+      waitForDebuggerOnStart: false,
+      flatten: true,
+    }, pageSession)
+    await chromeCdp.send('Runtime.enable', {}, pageSession)
 
-    const t0 = Date.now()
-    await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 120_000 })
-
-    // Wait for SF or city engine to come up cleanly.
-    const booted = await page.waitForFunction(() => {
-      if (document.documentElement?.dataset?.failed === '1') return true
-      const e = globalThis.engine
-      if (!e) return false
-      if (e.world?.stats?.ready > 0) return true
-      if (e.seen?.whole > 0 && e.explore) return true
-      return false
-    }, null, { timeout: 180_000 }).then(() => true, () => false)
-
-    if (!booted) {
-      throw new Error(`engine did not boot within 180s at ${targetUrl}`)
-    }
-    if (await page.evaluate(() => document.documentElement?.dataset?.failed === '1')) {
-      const msg = await page.evaluate(() => document.body?.innerText?.trim().replace(/\s+/g, ' ').slice(0, 300) ?? '')
-      throw new Error(`engine failed during boot: ${msg}`)
-    }
-
-    // Enter city / prepare route before active window.
-    if (route === 'tower' || route === 'shops') {
-      const shots = demolitionShots(route)
-      await prepareDemolition(page, shots).catch(() => {})
-    } else if (!route) {
-      await page.evaluate(() => {
-        const e = globalThis.engine
-        if (e?.explore?.go && e.explore.state !== 'in') void e.explore.go()
-      }).catch(() => {})
-      await page.waitForFunction(() => {
-        const e = globalThis.engine
-        return !e?.explore || e.explore.state === 'in' || e.world?.stats?.ready > 0
-      }, null, { timeout: 60_000 }).catch(() => {})
-    } else if (route === 'clay') {
-      await page.evaluate(() => {
-        globalThis.engine?.realmControls?.fold?.(true)
-      }).catch(() => {})
+    const lookWorkerWasm = async (sid, w) => {
+      const cooldown = w.foundMemories > 0 ? 15_000 : 1_000
+      if (Date.now() - w.queriedAt < cooldown) return
+      w.queriedAt = Date.now()
+      const proto = await chromeCdp.send('Runtime.evaluate', { expression: 'WebAssembly.Memory.prototype' }, sid)
+      if (!proto?.result?.objectId) return
+      const all = await chromeCdp.send('Runtime.queryObjects', { prototypeObjectId: proto.result.objectId }, sid)
+      if (!all?.objects?.objectId) return
+      const countRes = await chromeCdp.send('Runtime.callFunctionOn', {
+        objectId: all.objects.objectId,
+        functionDeclaration: 'function () { globalThis.__vwWorkerMemories = [...this]; return globalThis.__vwWorkerMemories.length; }',
+        returnByValue: true,
+      }, sid)
+      w.foundMemories = Number(countRes?.result?.value) || 0
+      await chromeCdp.send('Runtime.releaseObject', { objectId: all.objects.objectId }, sid).catch(() => {})
     }
 
     const sampleCdp = async () => {
-      const heap = await pageCdp.send('Runtime.getHeapUsage').catch(() => null)
+      let heap = null
+      try {
+        heap = await chromeCdp.send('Runtime.getHeapUsage', {}, pageSession)
+      } catch (err) {
+        cdpErrors.push(`page Runtime.getHeapUsage: ${err.message}`)
+      }
       let workerJsUsedBytes = 0
       let workerJsBackingBytes = 0
       let workerWasmBytes = 0
       let workerCount = 0
-      if (browserCdp && workerSessions.size) {
-        for (const [sid, w] of [...workerSessions]) {
-          try {
-            const h = await browserCdp.send('Runtime.getHeapUsage', {}, sid)
-            workerJsUsedBytes += Number(h?.usedSize) || 0
-            workerJsBackingBytes += Number(h?.backingStorageSize) || 0
-            workerCount++
-            if (Date.now() - w.queriedAt > 15_000) {
-              w.queriedAt = Date.now()
-              const proto = await browserCdp.send('Runtime.evaluate', { expression: 'WebAssembly.Memory.prototype' }, sid)
-              if (proto?.result?.objectId) {
-                const all = await browserCdp.send('Runtime.queryObjects', { prototypeObjectId: proto.result.objectId }, sid)
-                await browserCdp.send('Runtime.callFunctionOn', {
-                  objectId: all.objects.objectId,
-                  functionDeclaration: 'function () { globalThis.__vwWorkerMemories = [...this] }',
-                }, sid)
-                await browserCdp.send('Runtime.releaseObject', { objectId: all.objects.objectId }, sid).catch(() => {})
-              }
-            }
-            const memRes = await browserCdp.send('Runtime.evaluate', {
-              expression: '(globalThis.__vwWorkerMemories ?? []).reduce((a, m) => a + (m?.buffer?.byteLength || 0), 0)',
-              returnByValue: true,
-            }, sid)
-            workerWasmBytes += Number(memRes?.result?.value) || 0
-          } catch {
-            // Worker exited mid-sample.
+      const perWorker = []
+
+      for (const [sid, w] of [...workerSessions]) {
+        try {
+          await lookWorkerWasm(sid, w)
+          const h = await chromeCdp.send('Runtime.getHeapUsage', {}, sid)
+          const m = await chromeCdp.send('Runtime.evaluate', {
+            expression: '(globalThis.__vwWorkerMemories ?? []).reduce((a, m) => a + (m?.buffer?.byteLength || 0), 0)',
+            returnByValue: true,
+          }, sid)
+          const jsUsed = Number(h?.usedSize) || 0
+          const jsBacking = Number(h?.backingStorageSize) || 0
+          const wasmB = Number(m?.result?.value) || 0
+          workerJsUsedBytes += jsUsed
+          workerJsBackingBytes += jsBacking
+          workerWasmBytes += wasmB
+          workerCount++
+          perWorker.push({ url: w.url, jsUsedBytes: jsUsed, jsBackingBytes: jsBacking, wasmBytes: wasmB })
+        } catch (err) {
+          // Only silently drop if the worker target detached concurrently; record all other CDP failures.
+          if (workerSessions.has(sid) && !/Session with given id not found|Target closed/i.test(err.message)) {
+            cdpErrors.push(`worker(${w.url}) CDP sample: ${err.message}`)
           }
         }
       }
+
+      const pageWorkerCount = page.workers().length
+      const incomplete = pageWorkerCount > workerCount
       return {
         jsUsedBytes: Number(heap?.usedSize) || 0,
         jsTotalBytes: Number(heap?.totalSize) || 0,
         jsBackingBytes: Number(heap?.backingStorageSize) || 0,
         workerCount,
+        pageWorkerCount,
+        incomplete,
         workerJsUsedBytes,
         workerJsBackingBytes,
         workerWasmBytes,
+        perWorker,
       }
     }
 
@@ -408,18 +548,26 @@ export async function runLedgerCapture(options = {}) {
       }).catch(() => null)
     }
 
-    const takeSample = async (phase, withUa = false) => {
+    const t0 = Date.now()
+    let currentPhase = 'boot'
+    let incompleteTotals = false
+
+    const takeSample = async (phase = currentPhase, withUa = false) => {
       const tS = Math.round(((Date.now() - t0) / 1000) * 100) / 100
       const ledger = await page.evaluate(() => globalThis.__vwMemLedger?.snapshot?.() ?? null).catch(() => null)
       if (!ledger) return null
       const cdp = await sampleCdp()
+      if (cdp.incomplete) incompleteTotals = true
       const uaMemory = withUa ? await sampleUaMemory() : null
-      const { totalBytes, ledgerTotalBytes } = combineSampleBytes(ledger, cdp)
+      const { totalBytes, ledgerTotalBytes, blobBytes, canvasBytes } = combineSampleBytes(ledger, cdp)
       const s = {
         tS,
         phase,
         totalBytes,
         ledgerTotalBytes,
+        blobBytes,
+        canvasBytes,
+        ...(cdp.incomplete ? { incomplete: true } : {}),
         cdp,
         ...(uaMemory ? { uaMemory } : {}),
         ledger,
@@ -428,14 +576,85 @@ export async function runLedgerCapture(options = {}) {
       return s
     }
 
-    // Active window: gentle route activity so real streaming/gpu/wasm/js allocations occur.
+    // Start 1 Hz sampling BEFORE `goto` so boot ramp spikes are captured (`phase: 'boot'`).
+    const startBootSampler = () => {
+      if (samplerRunning) return
+      samplerRunning = true
+      samplerPromise = (async () => {
+        while (samplerRunning) {
+          const began = Date.now()
+          await takeSample(currentPhase, false).catch(() => {})
+          await sleep(Math.max(100, sampleIntervalMs - (Date.now() - began)))
+        }
+      })()
+    }
+    const stopBootSampler = async () => {
+      samplerRunning = false
+      if (samplerPromise) {
+        await samplerPromise
+        samplerPromise = null
+      }
+    }
+
+    startBootSampler()
+    await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 120_000 })
+
+    // Wait for engine (unless custom non-engine page URL opted out via `waitForEngine: false`).
+    const waitForEngine = options.waitForEngine ?? !options.url
+    if (waitForEngine) {
+      const booted = await page.waitForFunction(() => {
+        if (document.documentElement?.dataset?.failed === '1') return true
+        const e = globalThis.engine
+        if (!e) return false
+        if (e.world?.stats?.ready > 0) return true
+        if (e.seen?.whole > 0 && e.explore) return true
+        return false
+      }, null, { timeout: 180_000 }).then(() => true, () => false)
+
+      if (!booted) {
+        throw new Error(`engine did not boot within 180s at ${safeTargetUrl}`)
+      }
+      if (await page.evaluate(() => document.documentElement?.dataset?.failed === '1')) {
+        const msg = await page.evaluate(() => document.body?.innerText?.trim().replace(/\s+/g, ' ').slice(0, 300) ?? '')
+        throw new Error(`engine failed during boot at ${safeTargetUrl}: ${msg}`)
+      }
+
+      // Route setup fails loudly so a broken scenario never masquerades as a valid run.
+      if (route === 'tower' || route === 'shops') {
+        const shots = demolitionShots(route)
+        await prepareDemolition(page, shots)
+      } else if (!route) {
+        await page.evaluate(() => {
+          const e = globalThis.engine
+          if (e?.explore?.go && e.explore.state !== 'in') void e.explore.go()
+        })
+        const entered = await page.waitForFunction(() => {
+          const e = globalThis.engine
+          return !e?.explore || e.explore.state === 'in' || e.world?.stats?.ready > 0
+        }, null, { timeout: 60_000 }).then(() => true, () => false)
+        if (!entered) throw new Error('engine did not enter city within 60s')
+      } else if (route === 'clay') {
+        await page.evaluate(() => {
+          globalThis.engine?.realmControls?.fold?.(true)
+        })
+      }
+    }
+
+    await stopBootSampler()
+
+    // Active window.
+    currentPhase = 'active'
     const activeStart = Date.now()
     const activeEnd = activeStart + seconds * 1000
     let routeStep = 0
-    const shots = (route === 'tower' || route === 'shops') ? demolitionShots(route) : null
+    const shots = (waitForEngine && (route === 'tower' || route === 'shops')) ? demolitionShots(route) : null
 
-    if (route === 'clay') {
-      await page.evaluate(() => globalThis.engine?.input?.hold?.('KeyW', true)).catch(() => {})
+    if (waitForEngine && route === 'clay') {
+      await page.evaluate(() => {
+        const hold = globalThis.engine?.input?.hold
+        if (typeof hold !== 'function') throw new Error('clay route requires engine.input.hold')
+        hold('KeyW', true)
+      })
     }
 
     await takeSample('active', true)
@@ -445,7 +664,7 @@ export async function runLedgerCapture(options = {}) {
         const shot = shots[routeStep]
         await page.evaluate((s) => {
           const e = globalThis.engine
-          if (!e?.combat || !e?.pose) return
+          if (!e?.combat || !e?.pose) throw new Error('demolition route requires engine.combat and engine.pose')
           e.combat.select?.('rocket')
           const [ex, ey, ez] = s.eye
           const [tx, ty, tz] = s.target
@@ -457,12 +676,12 @@ export async function runLedgerCapture(options = {}) {
           e.pose.pitch = Math.atan2(ty - ey, Math.hypot(dx, dz))
           const v = e.view?.()
           if (v) e.combat.fireRocket?.(v.eye, v.forward)
-        }, shot).catch(() => {})
-      } else if (!route) {
+        }, shot)
+      } else if (waitForEngine && !route) {
         await page.evaluate((step) => {
           const e = globalThis.engine
           if (e?.pose) e.pose.yaw = (e.pose.yaw ?? 0) + (step % 2 === 0 ? 0.08 : -0.05)
-        }, routeStep).catch(() => {})
+        }, routeStep)
       }
       routeStep++
       const waitMs = Math.max(50, sampleIntervalMs - (Date.now() - tickStart))
@@ -470,11 +689,12 @@ export async function runLedgerCapture(options = {}) {
       await takeSample('active', false)
     }
 
-    if (route === 'clay') {
-      await page.evaluate(() => globalThis.engine?.input?.hold?.('KeyW', false)).catch(() => {})
+    if (waitForEngine && route === 'clay') {
+      await page.evaluate(() => globalThis.engine?.input?.hold?.('KeyW', false))
     }
 
     // Recovery window: let transient buffers drain and GC settle.
+    currentPhase = 'recovery'
     const recoveryEnd = Date.now() + recovery * 1000
     while (Date.now() < recoveryEnd) {
       const tickStart = Date.now()
@@ -489,13 +709,18 @@ export async function runLedgerCapture(options = {}) {
     const meta = {
       profile,
       route: route ?? 'default',
+      code: codeMode,
+      ...(codeFallbackWarning ? { codeFallbackWarning } : {}),
       seconds,
       recovery,
       thresholdBytes,
-      targetUrl: targetUrl.replace(/\?.*$/, ''),
+      targetUrl: safeTargetUrl,
       capturedAt: new Date().toISOString(),
       errorsCount: errors.length,
       consoleErrorsCount: consoleErrors.length,
+      cdpErrorsCount: cdpErrors.length,
+      ...(cdpErrors.length ? { cdpErrors: cdpErrors.slice(0, 20) } : {}),
+      incompleteTotals,
     }
     const timeline = { schema: 'vw-mem-ledger-timeline/v1', meta, samples }
     const analysis = analyzeTimeline(timeline, {
@@ -510,14 +735,16 @@ export async function runLedgerCapture(options = {}) {
       writeFileSync(join(outDir, 'report.txt'), formatReport(analysis) + '\n')
     }
 
-    return { timeline, analysis, errors, consoleErrors }
+    return { timeline, analysis, errors, consoleErrors, cdpErrors }
   } finally {
+    samplerRunning = false
+    if (samplerPromise) await samplerPromise.catch(() => {})
     await pageCdp?.detach().catch(() => {})
-    await browserCdp?.detach().catch(() => {})
+    chromeCdp?.close()
     await context?.close().catch(() => {})
     await browser?.close().catch(() => {})
     site?.stop?.()
-    releaseTurn()
+    releaseTurn?.()
   }
 }
 
@@ -534,41 +761,38 @@ function printUsage(stream = console.log) {
   ].join('\n'))
 }
 
-function parseCliArgs(argv) {
-  const cmd = argv[0]
-  const flags = {}
-  const positionals = []
-  for (let i = 1; i < argv.length; i++) {
-    const a = argv[i]
-    if (a === '--help' || a === '-h') { flags.help = true; continue }
-    if (a.startsWith('--')) {
-      const eq = a.indexOf('=')
-      if (eq > 0) {
-        flags[a.slice(2, eq)] = a.slice(eq + 1)
-      } else {
-        const key = a.slice(2)
-        const next = argv[i + 1]
-        if (next === undefined || next.startsWith('--')) flags[key] = true
-        else { flags[key] = next; i++ }
-      }
-    } else {
-      positionals.push(a)
-    }
-  }
-  return { cmd, flags, positionals }
-}
-
 async function main() {
-  const { cmd, flags, positionals } = parseCliArgs(process.argv.slice(2))
-  if (!cmd || cmd === '--help' || cmd === '-h' || flags.help) {
+  const argv = process.argv.slice(2)
+  const cmd = argv[0]
+  if (!cmd || cmd === '--help' || cmd === '-h') {
     printUsage(console.log)
     process.exit(cmd ? 0 : 2)
   }
 
   if (cmd === 'analyze') {
-    const file = positionals[0]
-    if (!file) {
-      console.error('analyze requires a <timeline.json> path. Example: node engine/perf/mem-ledger.mjs analyze timeline.json --json')
+    let parsedArgs
+    try {
+      parsedArgs = parseArgs({
+        args: argv.slice(1),
+        strict: true,
+        allowPositionals: true,
+        options: {
+          json: { type: 'boolean', default: false },
+          help: { type: 'boolean', short: 'h', default: false },
+        },
+      })
+    } catch (err) {
+      console.error(`invalid analyze arguments: ${err.message}`)
+      printUsage(console.error)
+      process.exit(2)
+    }
+    if (parsedArgs.values.help) {
+      printUsage(console.log)
+      process.exit(0)
+    }
+    const file = parsedArgs.positionals[0]
+    if (!file || parsedArgs.positionals.length > 1) {
+      console.error('analyze requires exactly one <timeline.json> path. Example: node engine/perf/mem-ledger.mjs analyze timeline.json --json')
       process.exit(2)
     }
     const abs = resolve(file)
@@ -583,46 +807,88 @@ async function main() {
       console.error(`failed to parse JSON from ${abs}: ${err.message}`)
       process.exit(2)
     }
-    const analysis = analyzeTimeline(parsed)
-    if (flags.json) console.log(JSON.stringify(analysis, null, 2))
+    let analysis
+    try {
+      analysis = analyzeTimeline(parsed)
+    } catch (err) {
+      console.error(`cannot analyze ${abs}: ${err.message}`)
+      process.exit(2)
+    }
+    if (parsedArgs.values.json) console.log(JSON.stringify(analysis, null, 2))
     else console.log(formatReport(analysis))
     return
   }
 
   if (cmd === 'run') {
-    const profile = typeof flags.profile === 'string' ? flags.profile : 'desktop'
-    if (!VALID_PROFILES.has(profile)) {
-      console.error(`invalid --profile "${profile}": expected "phone" or "desktop".`)
+    let parsedArgs
+    try {
+      parsedArgs = parseArgs({
+        args: argv.slice(1),
+        strict: true,
+        allowPositionals: false,
+        options: {
+          profile: { type: 'string', default: 'desktop' },
+          route: { type: 'string' },
+          seconds: { type: 'string', default: '25' },
+          recovery: { type: 'string', default: '15' },
+          threshold: { type: 'string', default: String(DEFAULT_THRESHOLD_BYTES) },
+          dist: { type: 'string' },
+          url: { type: 'string' },
+          out: { type: 'string' },
+          built: { type: 'boolean', default: false },
+          headed: { type: 'boolean', default: false },
+          json: { type: 'boolean', default: false },
+          help: { type: 'boolean', short: 'h', default: false },
+        },
+      })
+    } catch (err) {
+      console.error(`invalid run arguments: ${err.message}`)
+      printUsage(console.error)
       process.exit(2)
     }
-    const route = typeof flags.route === 'string' ? flags.route : null
-    if (route && !VALID_ROUTES.has(route)) {
-      console.error(`invalid --route "${route}": expected one of clay, tower, shops.`)
+    const v = parsedArgs.values
+    if (v.help) {
+      printUsage(console.log)
+      process.exit(0)
+    }
+    if (!VALID_PROFILES.has(v.profile)) {
+      console.error(`invalid --profile "${v.profile}": expected "phone" or "desktop".`)
       process.exit(2)
     }
-    const seconds = flags.seconds !== undefined ? Number(flags.seconds) : 25
-    const recovery = flags.recovery !== undefined ? Number(flags.recovery) : 15
-    const thresholdBytes = flags.threshold !== undefined ? Number(flags.threshold) : DEFAULT_THRESHOLD_BYTES
+    if (v.route && !VALID_ROUTES.has(v.route)) {
+      console.error(`invalid --route "${v.route}": expected one of clay, tower, shops.`)
+      process.exit(2)
+    }
+    const seconds = Number(v.seconds)
+    const recovery = Number(v.recovery)
     if (!Number.isFinite(seconds) || seconds < 1 || !Number.isFinite(recovery) || recovery < 0) {
-      console.error(`invalid duration: --seconds=${flags.seconds}, --recovery=${flags.recovery} (expected seconds >= 1, recovery >= 0).`)
+      console.error(`invalid duration: --seconds=${v.seconds}, --recovery=${v.recovery} (expected seconds >= 1, recovery >= 0).`)
+      process.exit(2)
+    }
+    let thresholdBytes
+    try {
+      thresholdBytes = parseThresholdBytes(v.threshold)
+    } catch (err) {
+      console.error(err.message)
       process.exit(2)
     }
 
     const result = await runLedgerCapture({
-      profile,
-      route,
+      profile: v.profile,
+      route: v.route ?? null,
       seconds,
       recovery,
       thresholdBytes,
-      dist: typeof flags.dist === 'string' ? flags.dist : undefined,
-      url: typeof flags.url === 'string' ? flags.url : undefined,
-      built: Boolean(flags.built),
-      headed: Boolean(flags.headed),
-      out: typeof flags.out === 'string' ? flags.out : undefined,
+      dist: v.dist,
+      url: v.url,
+      built: v.built,
+      headed: v.headed,
+      out: v.out,
+      quiet: v.json,
     })
 
-    if (flags.json) {
-      console.log(JSON.stringify({ analysis: result.analysis, errors: result.errors, consoleErrors: result.consoleErrors }, null, 2))
+    if (v.json) {
+      console.log(JSON.stringify({ analysis: result.analysis, errors: result.errors, consoleErrors: result.consoleErrors, cdpErrors: result.cdpErrors }, null, 2))
     } else {
       console.log(formatReport(result.analysis))
       if (result.errors.length) {
