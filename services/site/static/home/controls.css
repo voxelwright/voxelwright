@@ -1,4 +1,4 @@
-/* The front page's controls (controls.js, generator/home-controls.ts): where the kit's parts stand over the city.
+/* The front page's controls (controls.ts, generator/home-controls.ts): where the kit's parts stand over the city.
    How they look is the kit's (engine/kit/css/hardware-*.css); generator/home-controls.ts puts the rules they use and
    this sheet in the page. */
 @font-face {

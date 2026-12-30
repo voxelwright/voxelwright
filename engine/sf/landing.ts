@@ -273,7 +273,7 @@ export function writeLanding({ out, realm, scripts, pointer, manifest, graphs, b
   copy(join(out, 'sf/CREDITS.txt'), 'CREDITS.txt')
   if (existsSync(join(out, 'sf/eggs'))) cpSync(join(out, 'sf/eggs'), join(dest, 'eggs'), { recursive: true })
 
-  // ── The radio: its stations' tracks and their list, played by the page itself (services/site/static/home/home.js) ──
+  // ── The radio: its stations' tracks and their list, played by the page itself (services/site/static/home/home.ts) ──
   const sounds = join(out, 'page/sound/ai')
   if (existsSync(join(sounds, 'manifest.json'))) {
     const { stations }: SoundManifest = JSON.parse(readFileSync(join(sounds, 'manifest.json'), 'utf8'))

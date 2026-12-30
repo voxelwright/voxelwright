@@ -27,7 +27,7 @@ export const PARTS: Record<string, [script: string | null, sheet: string | null]
 // Sheets every page needs whatever its parts: the instrument's fittings and its lit look, and the
 // hardware rack the blog's pages are built as (generator/rack.ts).
 const SHEETS = ["fittings", "instrument", "instrument-library", "existing", "hardware-page", ...HARDWARE_CSS_FILES.filter((f) => f !== "hardware-gpu.css").map((f) => f.replace(".css", ""))];
-// What the rack's scripts use (static/rack.js, static/fittings.js): the build and its presets, the
+// What the rack's scripts use (static/rack.ts, static/fittings.ts): the build and its presets, the
 // bench and the switch sound. No stage and no renderer.
 const HARDWARE = `export { applyHardwareBuild, loadHardwareBuild, saveHardwareBuild, resolveHardwareBuild, linkWithFinish, takeFinish, HARDWARE_BUILD_KEY, HARDWARE_PRESETS } from './kit/src/core/hardware-theme.js';
 export { benchShortcut, keyIsTaken, mountBench } from './kit/src/core/hardware-bench.js';

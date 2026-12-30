@@ -1,5 +1,5 @@
 /* The windows over a page: the search palette and the page's words for machines. Fetched with their
-   scripts, the first time one is asked for (static/rack.js). */
+   scripts, the first time one is asked for (static/rack.ts). */
 @scope (.vx-rack) {
   .rack-dialog { inset: 0; margin: min(18dvh, 150px) auto auto; padding: 0; inline-size: min(100% - 24px, 706px); max-inline-size: none; max-block-size: min(76dvh, 40rem); overflow: hidden; }
   .rack-dialog[open] { display: flex; flex-direction: column; }

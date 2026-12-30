@@ -7,7 +7,7 @@ import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import type { Page } from "playwright";
 import { serveLanding, type LandingServer } from "./serve-landing.ts";
-import { cardLayout } from "../../static/landing/postcard.js";
+import { cardLayout } from "../../static/landing/postcard.ts";
 
 declare global {
   interface Window {
@@ -75,7 +75,7 @@ async function take(page: Page, trigger: () => Promise<unknown>, name: string, e
   const file = join(out, name + ".png");
   await download.saveAs(file);
   const png = await readFile(file);
-  const layout = cardLayout(...(expect.portrait ? [1, 2] : [2, 1]));
+  const layout = expect.portrait ? cardLayout(1, 2) : cardLayout(2, 1);
   const stats = await picture(page, png, layout.photo);
   assert.equal(stats.w, layout.width, name + " card width");
   assert.equal(stats.h, layout.height, name + " card height");

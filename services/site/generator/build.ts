@@ -120,7 +120,7 @@ export async function build({ outDir, drafts = false, dev = false, personalHome 
   }
   // Mounted, posts and the site's own folders (static/) share one folder: a post named like one would
   // merge its files into it, or replace them.
-  const own = new Set(fs.readdirSync(path.join(ROOT, "static")));
+  const own = new Set(fs.readdirSync(path.join(ROOT, "static"), "utf8").map((name) => name.replace(/\.ts$/, ".js")));
   // folders the build makes itself: the kit, and the blog's own pages
   for (const made of ["vendor", "topics", "tags", "fittings", "about"]) own.add(made);
   if (mounted) {

@@ -47,7 +47,7 @@ html:not([data-live]) .sign:hover::before { opacity: 1; }
 
 .words { position: absolute; inline-size: 1px; block-size: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
-/* The fog: a haze that never moves, and three banks (fog.js). Each bank is twice the window with one hole in its
+/* The fog: a haze that never moves, and three banks (fog.ts). Each bank is twice the window with one hole in its
    middle, cut once; .fog-held inside it stands still in the window; <i> is the bank's own drift. */
 .fog { position: fixed; inset: 0; z-index: 2; overflow: hidden; pointer-events: none; will-change: opacity, transform; contain: strict; }
 .fog-bank {

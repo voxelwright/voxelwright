@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { cardLayout, cover, dateLabel, fileName, altText } from "../static/landing/postcard.js";
+import { cardLayout, cover, dateLabel, fileName, altText } from "../static/landing/postcard.ts";
 
 test("the card turns with the view and keeps a wider printed margin at the foot", () => {
   const wide = cardLayout(1280, 860);
@@ -55,7 +55,7 @@ test("every postcard control has an HTML twin and a labelled dialog", async () =
   // The dialog sits outside the view, so a pointer over it never leans the camera.
   const view = html.slice(html.indexOf('<div class="park-view">'), html.indexOf("</figure>"));
   assert.ok(!view.includes("<dialog"));
-  const signs = readFileSync(new URL("../static/landing/signs.js", import.meta.url), "utf8");
+  const signs = readFileSync(new URL("../static/landing/signs.ts", import.meta.url), "utf8");
   assert.match(signs, /\["time", "pause", "sound", "postcard", "view"\]/);
   assert.match(signs, /"plain-still", "postcard"\]/);
 });

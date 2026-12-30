@@ -20,10 +20,10 @@ On the landing, "Plain page" stays the first Tab stop. Tab again to reach Suppor
 
 | File | What it holds |
 | --- | --- |
-| `static/support/support-button.js` | The element: idle, eyes, dodging, lines, presses, keyboard, live region, sound unlock. |
+| `static/support/support-button.ts` | The element: idle, eyes, dodging, lines, presses, keyboard, live region, sound unlock. |
 | `static/support/support-button.css` | Three finishes, light and dark, loaded into the shadow root. |
-| `static/support/standoff.js` | The second-press scene, fetched after the first press. Lettering, fists and bulldozer are our own paths. |
-| `static/support/sound.js` | Every sound, synthesized with Web Audio. Fetched after the first press. |
+| `static/support/standoff.ts` | The second-press scene, fetched after the first press. Lettering, fists and bulldozer are our own paths. |
+| `static/support/sound.ts` | Every sound, synthesized with Web Audio. Fetched after the first press. |
 | `static/support/fonts/` | Fraunces (`unbiased`) and Overpass Mono, both OFL. |
 | `designs/support-button/site-check.mjs` | Browser check against a served build. |
 

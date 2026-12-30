@@ -1,4 +1,4 @@
-// Browser check for the city's ambient life (static/landing/life.js) on the
+// Browser check for the city's ambient life (static/landing/life.ts) on the
 // production build. It counts the life pass's own draws and the city rebakes by
 // wrapping WebGPU's encoder, so it does not depend on pixel noise from fog or the plane.
 import assert from "node:assert/strict";

@@ -1,6 +1,6 @@
 // What the window screen shows for an egg (eggs.ts, march.ts SCREEN): drawn into its small picture (SCREEN_SIZE),
 // whose rgb is light and whose alpha is how much of a pane's own lamp it puts out. Fetched only when an egg starts.
-// From the site's landing (static/landing/matrix.js and video.js, November 19), where the same eggs played on the
+// From the site's landing (static/landing/matrix.ts and video.ts, November 19), where the same eggs played on the
 // park's view of the city: the code rain is that rain, the video is fitted into the same band of the view.
 import { SCREEN_SIZE } from './march.ts'
 

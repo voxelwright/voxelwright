@@ -2,7 +2,7 @@
 // and 125 m, so that the towers rise out of it. After the march and the far model (far.ts), each pixel's look is
 // walked through the bank as far as the nearest thing either drew, and the fog met on the way is laid over it. By
 // day the bank's top catches the light; at night the city's lights glow up into it from below. The owner's site's
-// landing has the same bank (static/landing/fog.js on the site); this is it in the engine's frame and light.
+// landing has the same bank (static/landing/fog.ts on the site); this is it in the engine's frame and light.
 //
 //   ?fog=0.8      how thick, 0 (none, the default) to 1; `engine.fog` sets it while the page runs
 import { shader, type Target } from '../probe/gpu.ts'

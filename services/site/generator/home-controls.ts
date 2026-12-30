@@ -1,7 +1,7 @@
-// The front page's controls as markup (static/home/controls.js makes them work, controls.css places them), and the one
+// The front page's controls as markup (static/home/controls.ts makes them work, controls.css places them), and the one
 // sheet they need. Two pieces of hardware in the blog's default finish: a settings unit behind a gear, top right, and
 // a small radio, bottom left. Every `data-home`, `data-picture`, `data-glow`, `data-live` and `data-needs` is what
-// controls.js looks for.
+// controls.ts looks for.
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -70,7 +70,7 @@ ${key(ICONS.next, 'data-home="radio-next" data-needs="radio-on" aria-label="Next
  */
 export function homeControlsCss(base: string = "/"): string {
   const own = fs.readFileSync(path.resolve(import.meta.dirname, "../static/home/controls.css"), "utf8");
-  // (With what controls.js puts on the meter as it fills.)
+  // (With what controls.ts puts on the meter as it fills.)
   const states = '<div class="home-wait" data-ready><i data-next></i><span class="vx-craft-meter"><i data-next></i></span></div>';
   return trimmedHardwareCss(homeControls([{ name: "a", url: "https://a" }]) + states, own.replaceAll("url(../fonts/", `url(${sitePath(base, "/fonts/")}`));
 }

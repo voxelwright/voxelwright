@@ -110,7 +110,7 @@ city = clean(
     ),
 );
 write(
-  "shaders.js",
+  "shaders.ts",
   Object.entries({ globals, light, air, cloud, hash, city })
     .map(([k, v]) => "export const " + k + "=" + JSON.stringify(v) + ";")
     .join("\n"),
@@ -134,9 +134,9 @@ plane = plane.replace(
 const skyClock = source(sky, "landing/sky.ts").replace(/^import .*$/gm, "");
 const graphics = source(sky, "player/graphics.ts");
 write(
-  "sky.js",
+  "sky.ts",
   transformSync(
-    "import {globals as GLOBALS,light as LIGHT} from './shaders.js';\n" +
+    "import {globals as GLOBALS,light as LIGHT} from './shaders.ts';\n" +
       plane +
       "\n" +
       skyClock +
@@ -155,11 +155,11 @@ let glow = source(ina, "page/glow.ts")
   .replace(/const wet = device.createBindGroupLayout[\s\S]*?(?=const block =)/, "")
   .replace(/    if \(rain > 0\) \{[\s\S]*?\n    \}/, "");
 glow = glow.replace(/const CODE = [^\x60]*\x60([\s\S]*?)\x60/, (_, code) => "const CODE = `" + clean(code) + "`");
-write("glow.js", transformSync(glow, { loader: "ts", format: "esm", legalComments: "none" }).code);
+write("glow.ts", transformSync(glow, { loader: "ts", format: "esm", legalComments: "none" }).code);
 
 // The pinned player FXAA pass smooths the cached city before its final grade.
 const smooth = source(sky, "player/smooth.ts")
   .replace(/^import .*$/gm, "")
   .replace("await shader(device, 'smooth', CODE)", "device.createShaderModule({code: CODE})")
   .replace(/const CODE = [^\x60]*\x60([\s\S]*?)\x60/, (_, code) => "const CODE = `" + clean(code) + "`");
-write("smooth.js", transformSync(smooth, { loader: "ts", format: "esm", legalComments: "none" }).code);
+write("smooth.ts", transformSync(smooth, { loader: "ts", format: "esm", legalComments: "none" }).code);

@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { build, rackPictures } from "../generator/build.ts";
 import { HARDWARE_BUILD_KEY, HARDWARE_PICKED_KEY, HARDWARE_PRESETS, linkWithFinish, saveHardwareBuild, takeFinish } from "voxelmorphism/hardware-theme";
 import { hero, sections, WEAR } from "../generator/rack.ts";
-import { search } from "../static/rack/search.js";
+import { search } from "../static/rack/search.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const SITE = (await import("../site.config.mjs")).default;
@@ -36,7 +36,7 @@ test("a key has one cap: its shortcut is etched on it, answers once, and is neve
   }
 });
 
-// The page's own small script (WEAR) dresses it before the first paint; static/rack.js then keeps the finish with the
+// The page's own small script (WEAR) dresses it before the first paint; static/rack.ts then keeps the finish with the
 // kit's takeFinish. Both read the same address, so they must come to the same finish (#2436).
 test("a finish picked in the game is worn here from the first paint, and kept", () => {
   const memory = () => { const kept = new Map(); return { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v) }; };
@@ -77,7 +77,7 @@ test("a part with a lamp has a state that lights it", () => {
       assert.match(holder, /aria-pressed=|type="checkbox"|class="ais-opts"/, `${file}: a lamp with no state to show`);
     }
   }
-  const { rack, segments } = { rack: fs.readFileSync(path.join(ROOT, "static/rack.js"), "utf8"), segments: fs.readFileSync(path.join(ROOT, "static/rack/export.js"), "utf8") };
+  const { rack, segments } = { rack: fs.readFileSync(path.join(ROOT, "static/rack.ts"), "utf8"), segments: fs.readFileSync(path.join(ROOT, "static/rack/export.ts"), "utf8") };
   assert.doesNotMatch(rack, /className = "vx-craft-seg/, "a script's plain key is a cap, not a segment");
   assert.match(segments, /setAttribute\("aria-selected"/);
 });

@@ -328,7 +328,7 @@ body:has(:is(.overlook[data-starting], :root[data-city] .overlook:not([data-scen
 }
 :root:not([data-city]) .overlook:not([data-scene], [data-starting]) .park-view > .park-sign a { color: #fff1ce; }
 
-/* Postcards (static/landing/postcard.js). The shutter is a white flash over the view that
+/* Postcards (static/landing/postcard.ts). The shutter is a white flash over the view that
    lands with the press and fades as the print comes out. It is rare, so it may be felt; under
    reduced motion it is left out and the preview only fades in. */
 .postcard-flash {

@@ -1,6 +1,6 @@
 // zahynailo.dev's front page and the live city behind it agree, and the city brings nothing of the game (#2288), checked
 // without a GPU:
-//   (a) the still and the city open in one sky: static/home/sky.js (the page's) against places/sf/landing/sky.ts (the
+//   (a) the still and the city open in one sky: static/home/sky.ts (the page's) against places/sf/landing/sky.ts (the
 //       city's); it is night for everyone, whatever they chose here before or the blog's theme says;
 //   (b) one frame: the city's widest window is the wide still's shape, a wider one keeps the top of the picture, and the
 //       skyline's smallest face goes by its angle (a phone's towers stood torn when it went by the pixels);
@@ -29,7 +29,7 @@ const check = async (name, fn) => { try { await fn(); passed++; console.log(`  o
 
 console.log('one sky')
 {
-  const page = await import('../../../services/site/static/home/sky.js')
+  const page = await import('../../../services/site/static/home/sky.ts')
   const city = await import('../places/sf/landing/sky.ts')
   const { homePage } = await import('../../../services/site/generator/home.ts')
   const { default: config } = await import('../../../services/site/site.config.mjs')
@@ -41,7 +41,7 @@ console.log('one sky')
   })
   await check('for everyone: no switch for the sky, and nothing kept from before that would choose another', () => {
     assert.doesNotMatch(html, /data-sky|SF now/)
-    for (const file of ['home.js', 'controls.js', 'sky.js']) assert.doesNotMatch(readFileSync(join(site, 'static/home', file), 'utf8'), /vx-sky|vx-theme|prefers-color-scheme/, file)
+    for (const file of ['home.ts', 'controls.ts', 'sky.ts']) assert.doesNotMatch(readFileSync(join(site, 'static/home', file), 'utf8'), /vx-sky|vx-theme|prefers-color-scheme/, file)
     assert.doesNotMatch(html, /vx-sky|vx-theme/)
     assert.doesNotMatch(readFileSync(join(here, '../games/voxels-world/places/sf/landing/sky.ts'), 'utf8'), /modes\.ts|localStorage/)
   })
