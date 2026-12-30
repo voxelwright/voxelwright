@@ -9,7 +9,7 @@ import { after, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { MARK_NAME } from '../test/play-trace.mjs'
 import { loadCapture, parseArgs, runAutopsy } from './autopsy.mjs'
-import { alignClocks, assertReport, autopsy, resolveBundleSnippet, sayAutopsy } from './autopsy-lib.mjs'
+import { alignClocks, assertReport, autopsy, drillProfile, resolveBundleSnippet, sayAutopsy, summarizeProfile } from './autopsy-lib.mjs'
 import { demangle, extractSymbols, leb128, parseWasm, shortName, verifyAgainstProfile, verifySymbols } from './wasm-symbols.mjs'
 
 const dir = mkdtempSync(join(tmpdir(), 'vw-autopsy-'))
@@ -485,4 +485,145 @@ test('autopsy --dist attributes minified JS culprits and renders snippets in say
   assert.match(missedJson.stderr, /autopsy: warning: --dist .* resolved 0 JS culprit snippets/)
   const missedReport = assertReport(JSON.parse(missedJson.stdout))
   assert.ok(missedReport.warnings.some((w) => /resolved 0 JS culprit snippets/.test(w)), missedReport.warnings.join('; '))
+})
+
+// ── The whole run (#2883) ──
+
+/** A profile of `[[stack, ms], ...]`, one after another: a sample a millisecond, the last lasting until the end. */
+function stackProfile(work, files = {}) {
+  const nodes = [{ id: 1, callFrame: { functionName: '(root)', url: '', lineNumber: -1, columnNumber: -1 }, children: [] }], samples = []
+  for (const [stack, ms] of work) {
+    let at = nodes[0]
+    for (const name of stack) {
+      let next = at.children.map((c) => nodes[c - 1]).find((n) => n.callFrame.functionName === name)
+      if (!next) {
+        next = { id: nodes.length + 1, children: [], callFrame: { functionName: name, url: '', lineNumber: -1, columnNumber: -1, ...files[name] } }
+        nodes.push(next); at.children.push(next.id)
+      }
+      at = next
+    }
+    for (let i = 0; i < ms; i++) samples.push(at.id)
+  }
+  return { nodes, samples, timeDeltas: samples.map((_, i) => (i ? 1000 : 0)), startTime: 5000, endTime: 5000 + samples.length * 1000 }
+}
+const times = (rows) => Object.fromEntries(rows.map((r) => [r.name, r.selfMs === undefined ? r.inclusiveMs : [r.inclusiveMs, r.selfMs]]))
+const drilled = (profile, pattern, options) => drillProfile(profile, pattern, options).targets
+
+test('a function that calls itself is counted once a sample, and so are its callers and children', () => {
+  const p = stackProfile([[['main', 'A', 'A', 'B'], 10], [['main', 'A'], 3], [['main', 'C', 'A', 'X', 'A', 'B'], 4], [['(idle)'], 20], [['(program)'], 1], [[MARK_NAME], 7]])
+  const s = summarizeProfile(p)
+  assert.deepEqual([s.totalMs, s.activeMs, s.idleMs], [38, 18, 20])
+  assert.deepEqual(times(s.topInclusive), { main: [17, 0], A: [17, 3], B: [14, 14], C: [4, 0], X: [4, 0], '(program)': [1, 1] })
+  assert.deepEqual(s.topSelf.map((r) => r.name), ['B', 'A', '(program)'])
+  assert.equal(s.topSelf.reduce((a, r) => a + r.selfMs, 0), s.activeMs)
+  assert.equal(s.topInclusive[0].pctActive, 94.444); assert.equal(summarizeProfile(p, { top: 2 }).topInclusive.length, 2)
+
+  const [a] = drilled(p, '^A$')
+  assert.deepEqual([a.inclusiveMs, a.selfMs, a.pctActive], [17, 3, 94.444])
+  // Its calls to itself are neither, and the mutual recursion through X is one sample's time to each edge.
+  assert.deepEqual(times(a.callers), { main: 13, C: 4, X: 4 })
+  assert.deepEqual(times(a.children), { B: [14, 14], X: [4, 0] })
+  for (const t of drilled(p, '.', { top: 99 })) for (const r of [...t.callers, ...t.children]) assert.ok(r.inclusiveMs <= t.inclusiveMs, `${r.name} ${r.inclusiveMs} of ${t.name} ${t.inclusiveMs}`)
+  // The browser's entry is said, and a child's own recursion is all below the one call.
+  assert.deepEqual(times(drilled(p, 'main')[0].callers), { '(root)': 17 })
+  assert.deepEqual(times(drilled(stackProfile([[['T', 'K', 'K'], 5]]), 'T')[0].children), { K: [5, 5] })
+})
+
+test('what a clock mark calls is the recorder\'s too', () => {
+  const p = stackProfile([[['main', 'A'], 5], [['(anonymous)', MARK_NAME, 'now'], 7], [['(anonymous)', MARK_NAME], 4], [['(idle)'], 2]])
+  const s = summarizeProfile(p)
+  assert.deepEqual([s.totalMs, s.activeMs, s.idleMs], [7, 5, 2])
+  assert.deepEqual(times(s.topInclusive), { main: [5, 0], A: [5, 5] }); assert.deepEqual(times(s.topSelf), { A: [5, 5] })
+  for (const name of [MARK_NAME, '^now$']) assert.equal(drillProfile(p, name).matched, 0, name)
+})
+
+test('a run with no active time has no shares, and a profile without a start time is read', () => {
+  const idle = summarizeProfile(stackProfile([[['(idle)'], 5]]))
+  assert.deepEqual(idle, { totalMs: 5, activeMs: 0, idleMs: 5, topInclusive: [], topSelf: [] })
+  // One sample that lasted no time still makes a row.
+  const instant = { ...stackProfile([[['A', 'B'], 1]]), endTime: 0 }, s = summarizeProfile(instant), { targets } = drillProfile(instant, 'A')
+  assert.equal(s.activeMs, 0); assert.equal(s.topInclusive.length, 2)
+  for (const r of s.topInclusive) assert.deepEqual([r.pctActive, r.pctSelf], [0, 0])
+  assert.equal(targets[0].pctActive, 0)
+  const { startTime, ...bare } = stackProfile([[['A'], 3]])
+  assert.equal(summarizeProfile({ ...bare, endTime: bare.endTime - startTime }).totalMs, 3)
+})
+
+test('the same function in two branches is one row, and the lists are cut to the largest', () => {
+  const at = (columnNumber) => ({ url: 'http://127.0.0.1/engine/page/loop.ts', lineNumber: 4, columnNumber })
+  const p = stackProfile([[['main', 'L', 'D'], 6], [['main', 'R', 'D'], 2]])
+  assert.deepEqual(times(drilled(p, '^D$')[0].callers), { L: 6, R: 2 })
+  // One line, one name, two columns: two functions.
+  const twins = stackProfile([[['a', 'b'], 3]], { a: at(3), b: at(30) })
+  for (const n of twins.nodes.slice(1)) n.callFrame.functionName = ''
+  assert.deepEqual(summarizeProfile(twins).topInclusive.map((r) => [r.fileLine, r.col, r.inclusiveMs, r.selfMs]), [['engine/page/loop.ts:5', 4, 3, 0], ['engine/page/loop.ts:5', 31, 3, 3]])
+  const many = stackProfile(Array.from({ length: 20 }, (_, i) => [[`from${i}`, 'hub', `to${i}`], i + 1]))
+  const [hub] = drilled(many, 'hub')
+  assert.deepEqual([hub.callers.length, hub.callerCount, hub.children.length, hub.childCount], [8, 20, 12, 20]); assert.equal(hub.children[0].name, 'to19')
+  assert.equal(drilled(many, 'to').length, 5); assert.equal(drilled(many, 'to', { top: 7 }).length, 7); assert.equal(drillProfile(many, 'to').matched, 20)
+  assert.throws(() => summarizeProfile({ nodes: [] }), /not a \.cpuprofile/)
+})
+
+test('--inclusive and --drill add to the report and change nothing else in it', () => {
+  const made = wasmSpikes(), symbols = extractSymbols(unstripped), plain = autopsy({ ...made, symbols })
+  assert.ok(!('profileSummary' in plain) && !('drill' in plain)); assert.doesNotMatch(sayAutopsy(plain), /whole run:|Top |drill/)
+  const r = assertReport(JSON.parse(JSON.stringify(autopsy({ ...made, symbols, options: { inclusive: true, drill: 'HEROES_at|people\\.ts' } }))))
+  const { profileSummary, drill, ...rest } = r
+  assert.deepEqual(rest, JSON.parse(JSON.stringify(plain)))
+  const text = sayAutopsy(r)
+  assert.ok(text.startsWith(sayAutopsy({ ...plain, warnings: [] })))
+
+  // Wasm by its names, wrappers left out, idle and the clock marks in no table.
+  const rows = [...profileSummary.topInclusive, ...profileSummary.topSelf]
+  assert.ok(!rows.some((x) => /idle|js-to-wasm|wasm-function/.test(x.name) || x.name === MARK_NAME))
+  assert.ok(profileSummary.idleMs > 1000 && Math.abs(profileSummary.totalMs - profileSummary.activeMs - profileSummary.idleMs) < 0.01)
+  assert.ok(profileSummary.topSelf.some((x) => x.name === 'village_core::bay::query::heroes_at' && x.file === 'core.wasm' && x.fileLine === 'core.wasm#2' && x.col === null))
+  // By file, then by name.
+  assert.deepEqual(drill.targets.map((t) => [t.name, t.matchedBy]), [['walkers', 'file'], ['village_core::bay::query::heroes_at', 'name']])
+  assert.deepEqual(drill.targets[0].callers.map((c) => c.name), ['frame']); assert.deepEqual(drill.targets[0].children.map((c) => c.name), ['world_los'])
+  assert.deepEqual(drill.targets[1].callers.map((c) => c.name), ['world_los'])
+  assert.match(text, /Top Inclusive[^]*Top Self[^]*drill HEROES_at[^]*\nwalkers  engine\/page\/people\.ts:10\n  inclusive [^]*Callers, ms:\n +[\d.]+  frame [^]*Direct Children, ms \(inclusive, self\):\n +[\d.]+ +[\d.]+  world_los[^]*Direct Children: none/)
+  // A name and a file together.
+  assert.equal(drillProfile(made.profile, '^walkers .*people').matched, 1)
+  assert.throws(() => assertReport({ ...r, drill: { ...drill, targets: [{ ...drill.targets[0], inclusiveMs: null }] } }), /drill\.targets\[0\]\.inclusiveMs should be a number/)
+
+  for (const col of ['3', undefined, NaN]) assert.throws(() => assertReport({ ...r, profileSummary: { ...profileSummary, topSelf: [{ ...profileSummary.topSelf[0], col }] } }), /topSelf\[0\]\.col should be a number or null/)
+
+  const none = autopsy({ ...made, options: { drill: 'nosuch' } })
+  assert.deepEqual([none.drill.matched, none.drill.targets], [0, []])
+  assert.match(none.warnings.join(), /--drill nosuch matches no function that ran.*pass --dist/); assert.match(sayAutopsy(none), /drill nosuch: no function matches/)
+  assert.throws(() => autopsy({ ...made, options: { drill: '(' } }), /--drill \( is not a regular expression/)
+  assert.deepEqual(parseArgs(['x', '--inclusive', '--drill=a=b']), { json: false, inclusive: true, drill: 'a=b', input: 'x' })
+  assert.throws(() => parseArgs(['x', '--drill', 'a', '--drill=b']), /--drill is given once.*\|/)
+  assert.throws(() => parseArgs(['x', '--drill']), /--drill needs a value/)
+})
+
+test('--dist gives snippets to the whole-run tables, finds functions by them, and warns only when none resolved', () => {
+  const distDir = join(dir, 'dist-whole'), trace = join(dir, 'dist-whole.trace')
+  mkdirSync(join(distDir, 'assets'), { recursive: true }); mkdirSync(trace)
+  const code = 'function Wr(){return Ve()}function Ve(){return "crowdNeedle"}'
+  writeFileSync(join(distDir, 'assets', 'c-street-869f9fc7.js'), code)
+  // No late frame, so no culprit could carry a snippet.
+  const made = makeRun({ extra: () => ({ on: [[['frame', 'Wr', 'Ve'], 2]] }) })
+  for (const { callFrame: cf } of made.profile.nodes) if (/^(Wr|Ve)$/.test(cf.functionName)) Object.assign(cf, { url: 'http://127.0.0.1/assets/c-street-869f9fc7.js', lineNumber: 0, columnNumber: code.indexOf(`${cf.functionName}(){`) })
+  writeFileSync(join(trace, 'play.cpuprofile'), JSON.stringify(made.profile))
+  writeFileSync(join(trace, 'frames.json'), JSON.stringify({ ticks: made.ticks, marks: made.marks }))
+
+  const good = run('autopsy.mjs', trace, '--dist', distDir, '--inclusive', '--drill', 'c-street', '--json')
+  assert.equal(good.status, 0, good.stderr); assert.equal(good.stderr, '')
+  const r = assertReport(JSON.parse(good.stdout))
+  assert.equal(r.diagnosis.culprits.length, 0); assert.ok(!r.warnings.some((w) => /--dist/.test(w)), r.warnings.join())
+  assert.match(r.profileSummary.topInclusive.find((x) => x.name === 'Wr').snippet, /▸Wr/); assert.match(r.profileSummary.topSelf.find((x) => x.name === 'Ve').snippet, /▸Ve/)
+  const [wr, ve] = r.drill.targets
+  assert.deepEqual([wr.name, wr.matchedBy, wr.file, wr.col], ['Wr', 'file', 'assets/c-street-869f9fc7.js', 10])
+  assert.match(wr.snippet, /▸Wr/); assert.match(wr.children[0].snippet, /▸Ve/); assert.match(ve.callers[0].snippet, /▸Wr/)
+  const said = run('autopsy.mjs', trace, `--dist=${distDir}`, '--drill=crowdneedle')
+  assert.match(said.stdout, /matched in its snippet[^]*▸Ve/); assert.equal(said.stderr, '')
+
+  for (const flags of [['--inclusive'], ['--drill', 'c-street']]) assert.match(run('autopsy.mjs', trace, '--dist', join(distDir, 'assets'), ...flags).stderr, /warning: --dist .* resolved 0 JS snippets/)
+  assert.equal(run('autopsy.mjs', trace, '--dist', join(distDir, 'assets')).stderr, '')
+  const none = run('autopsy.mjs', trace, '--drill', 'nosuch', '--json')
+  assert.equal(none.status, 0); assert.match(none.stderr, /warning: --drill nosuch matches no function/); assert.equal(JSON.parse(none.stdout).drill.matched, 0)
+  const bad = run('autopsy.mjs', trace, '--drill', '(')
+  assert.equal(bad.status, 1); assert.equal(bad.stdout, ''); assert.match(bad.stderr, /^autopsy: --drill \( is not a regular expression/)
 })

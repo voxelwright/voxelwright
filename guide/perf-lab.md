@@ -50,7 +50,7 @@ Build the SF release with `node engine/sf/build.mjs --fast --out <dir>`. A linke
 | --- | --- | --- | --- |
 | `isa` | `--out <file>` | `<file>`, the `--json` payload | Offline: this checkout's shaders, or the file you name |
 | `frame` | none; `bench --diff-png <file>` | stdout only; the picture in `<file>` | Live overlay |
-| `autopsy` | none | stdout only | Offline: a saved trace (`--dist <dir>` adds minified JS bundle snippets) |
+| `autopsy` | none | stdout only | Offline: a saved trace (`--dist <dir>` adds minified JS bundle snippets, `--inclusive` and `--drill` the whole run's cost) |
 | `symbols` | `extract --out <file>` | `<file>` | Offline: wasm files |
 | `mem` | `run --out <dir>` | `<dir>/report.json`, `<dir>/report.txt`, `<dir>/timeline.json` | Live overlay; static with `--built`, or when `engine/page/core.wasm` is missing |
 | `tape` | `record --out <stem>` | `<stem>.vwtape.json`, `<stem>.vwtape.bin`; the other actions print to stdout only | Live overlay for `record`; offline for the rest |
@@ -110,6 +110,17 @@ node engine/perf/autopsy.mjs <dir> --symbols engine/page/core.symbols.json --dis
 It compares what ran before each late frame (the onset) with what ran in a smooth stretch nearby (the control), and blames the difference. The diagnosis is one of `cpu-on-frame`, `cpu-prev-carryover`, `off-tick-async`, `gc-stall`, `gpu-bound`, `unattributed` or `no-misses`.
 
 Shipped wasm carries no names. `--symbols` keeps them in a sidecar file, and names from a different build are refused. Pass `--release` with it for a timed profile: `--symbols` alone builds the local `fast-wasm` profile. For an unstripped module you already have, use `node engine/perf/wasm-symbols.mjs extract <unstripped.wasm> --out <file> --verify engine/page/core.wasm`. Pass `--dist <dir>` when profiling a built bundle so minified JS culprits carry a compact snippet around the offending line and column (and sourcemap location when a `.map` sidecar exists beside the chunk).
+
+The diagnosis compares late frames with smooth ones, so work that every frame does cancels out. For a steady cost, look at the whole run:
+
+```sh
+node engine/perf/autopsy.mjs <dir> --symbols engine/page/core.symbols.json --dist <distDir> --inclusive --drill "c-street|c-recorder"
+```
+
+- `--inclusive` adds the `Top Inclusive` and `Top Self` tables (`profileSummary` in the JSON). Inclusive time is all the time a function was on the stack, counted once even when it calls itself; self time is when it was the innermost. Idle time is reported apart, and percentages are of active time.
+- `--drill <pattern>` adds the callers and direct children of each function it finds (`drill` in the JSON). The pattern is a regular expression, in any case, tried on the name, the file and line, and the `--dist` snippet. It shows the 5 largest matches, or as many as `--top` says. Join several patterns with `|`, and name one minified function in one file as `"^m .*c-recorder"`.
+
+Both count the whole profile, less the recorder's clock marks. A sample lasts until the next one, so a stretch where the profiler was held goes to the function sampled before it.
 
 ## Memory: `mem`
 
