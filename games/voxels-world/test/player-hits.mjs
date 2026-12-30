@@ -25,7 +25,7 @@ import { weaponPose } from '../../../engine/page/weapon-pose.ts'
 import { traceFirearmImpact, traceWorldRay } from '../../../engine/page/ray-hit.ts'
 import { serve } from '../../../engine/test/kit.mjs'
 import { car } from '../../../engine/test/lib/fleet-record.ts'
-import { BLOW, HERE } from '../../../engine/serve/protocol.mjs'
+import { BLOW, HERE } from '../../../engine/serve/protocol.ts'
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 const unit = (v) => { const l = Math.hypot(...v); return v.map((x) => x / l) }

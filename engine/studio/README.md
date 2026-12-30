@@ -19,7 +19,7 @@ npm run studio   # Studio Bridge + MCP HTTP endpoint on http://127.0.0.1:5764
 
 `npm run studio` also prints a ready-to-open link containing a per-launch secret in the hash (`#studio=...&secret=...`). On boot, `engine/page/studio/index.ts` stores the session secret in `sessionStorage` and immediately strips it from `location.hash`, or discovers a live local bridge via loopback-only `GET /studio/bootstrap`.
 
-`node studio/bridge.mjs` accepts:
+`node studio/bridge.ts` accepts:
 
 | Flag | Default | What it sets |
 | --- | --- | --- |
@@ -39,10 +39,10 @@ npm run studio   # Studio Bridge + MCP HTTP endpoint on http://127.0.0.1:5764
 
 ## Native T3 Code protocol
 
-`studio/t3-client.mjs` and `page/studio/transport.ts` speak T3 Code's wire protocol directly (both via the local Bridge and directly from standalone browsers via WebCrypto ES256 DPoP):
+`studio/t3-client.ts` and `page/studio/transport.ts` speak T3 Code's wire protocol directly (both via the local Bridge and directly from standalone browsers via WebCrypto ES256 DPoP):
 
 - Local server discovery (`~/.t3/userdata/server-runtime.json`) and one-click local CLI pairing (`t3 auth pairing create --json`), plus multi-environment pairing by URL or code persisted in `~/.village/engine/studio/environments.json`.
-- RFC 9449 ES256 DPoP keypair & proof signing (`studio/dpop.mjs`) across `/oauth/token`, `/api/auth/websocket-ticket/rpc`, HTTP APIs, and WebSocket upgrade.
+- RFC 9449 ES256 DPoP keypair & proof signing (`studio/dpop.ts`) across `/oauth/token`, `/api/auth/websocket-ticket/rpc`, HTTP APIs, and WebSocket upgrade.
 - Effect RPC JSON over `/ws?orchestrationProtocol=2&frameParts=1` with `\u001e` multi-part frame reassembly, stream `Ack`, heartbeat `Ping`/`Pong`, and automatic reconnect.
 - Structured `UnknownContextRecord` attachments (`game-frame`, `game-pick`, `game-timeline`, `game-perf`, plus custom extension collectors) alongside uploaded PNG/WebM attachments and CORP-safe `/studio/api/t3/asset` proxying under COEP.
 
@@ -58,7 +58,7 @@ Core tools exposed to AI agents:
 - Act & debug: `game_camera`, `game_act`, `game_world`, `game_debug` (pause/step/flags/`recoreUrl` with `coreReverted` & `moverRecored`), `game_wait_for`, `game_record_start`, `game_record_stop`, `game_eval`, `game_worktree_verify` (uses bridge-lifetime worktree-scoped wasm tokens, requires `act` access to hot-swap a live tab — if a human holds control, ask them to click **Let Agent Drive** or spawn a headless session via `game_session_spawn`; routes `bodies*` and non-root plugin worktrees through a worktree preview server and rebuilds the core wasm binary whenever `engine/core/` changed; waits for workers after `recore` to report `coreReverted`)
 - Dynamic extension tools: any `gameTools` registered on `engine.studio.registerExtension(...)` are advertised live as `game_ext_<ext>_<tool>` with an optional `sessionId` parameter.
 
-`studio/session-control.mjs` enforces shared human/agent control on live tabs: agents may always `observe` while a person plays, while mutating actions require the human to release control (`Let Agent Drive`). Any live keyboard/pointer input or `Esc` immediately returns control to the human and invalidates in-flight agent epochs.
+`studio/session-control.ts` enforces shared human/agent control on live tabs: agents may always `observe` while a person plays, while mutating actions require the human to release control (`Let Agent Drive`). Any live keyboard/pointer input or `Esc` immediately returns control to the human and invalidates in-flight agent epochs.
 
 ## Extending Studio (`StudioExtension`)
 

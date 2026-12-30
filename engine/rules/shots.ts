@@ -1,6 +1,6 @@
 // What the hands' weapons do in a shared world (#2447), as it goes over the wire: `{"by", "shots": [...]}`, a few of
 // these a second from whoever holds a trigger down, each with all they fired since the last. One place for its shape,
-// read by the page that sends it (page/fired.ts), the server that checks it (serve/protocol.mjs), the world's process
+// read by the page that sends it (page/fired.ts), the server that checks it (serve/protocol.ts), the world's process
 // that does it (rules/shooting.ts), the door that counts it (door.mjs) and the pages that draw it for everyone else.
 //
 // Every shot is a list, its kind first. Places are the world's finest cells.

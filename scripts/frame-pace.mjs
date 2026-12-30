@@ -419,7 +419,7 @@ try {
   let address
   if (opt.url) address = `${opt.url}${opt.url.includes('?') ? '&' : '?'}${query}`
   else if (opt.sf) {
-    const { resolveSfDist, studioModuleHandler } = await import(join(engine, 'studio', 'game-hub.mjs'))
+    const { resolveSfDist, studioModuleHandler } = await import(join(engine, 'studio', 'game-hub.ts'))
     const { plain } = await import(join(engine, 'player', 'serve.mjs'))
     const dist = await resolveSfDist(opt.dist, engine)
     const site = await plain(dist, '127.0.0.1', 0, { extra: studioModuleHandler(engine) })

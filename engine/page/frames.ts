@@ -7,7 +7,7 @@ export const PACKED = 17
 export const PACKED_MOST = 8 << 20
 /**
  * How things are now: for a reader that is behind, a newer one takes the place of one that waits, thing by thing and
- * person by person (serve/newest.mjs). Every other kind is said once and is never passed over, a blow least of all:
+ * person by person (serve/newest.ts). Every other kind is said once and is never passed over, a blow least of all:
  * health is kept by the page it hits, and nothing says it again.
  */
 export const REPLACED: ReadonlySet<number> = new Set([STATE, HERE, SHOWN])

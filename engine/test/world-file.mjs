@@ -1,4 +1,4 @@
-// The file a shared world is kept in is never lost, whatever happens to its server (#2447, serve/world-file.mjs).
+// The file a shared world is kept in is never lost, whatever happens to its server (#2447, serve/world-file.ts).
 //
 //  - A server that is killed while it starts, or finds the disk full then, leaves the file as it was: every start writes
 //    all of it anew. What it had begun to write is swept away by the next.
@@ -13,8 +13,8 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { ECHO, LOG, frame, words } from '../serve/protocol.mjs'
-import { framesIn, partingWords } from '../serve/world-file.mjs'
+import { ECHO, LOG, frame, words } from '../serve/protocol.ts'
+import { framesIn, partingWords } from '../serve/world-file.ts'
 import { here } from './kit.mjs'
 import { comesBack } from '../page/door.ts'
 

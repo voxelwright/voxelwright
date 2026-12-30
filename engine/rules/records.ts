@@ -77,7 +77,7 @@ export type Damage = { -readonly [K in keyof NonNullable<Controls['damage']>]: N
 export type Alive = Map<string, Living>
 
 /** The rule something is asked by or told to. */
-export interface RuleRef { id: string; by?: string; name?: string }
+export interface RuleRef { id: string; by?: string; name?: string; /** What it last got wrong, shown with the rule. */ error?: string }
 /** What a rule asked for, as it came out of its thread: nothing in it is checked yet. */
 export type Want = Record<string, unknown>
 /** Tells a rule what it got wrong. */

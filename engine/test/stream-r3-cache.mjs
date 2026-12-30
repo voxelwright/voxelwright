@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { brotliCompressSync, constants } from 'node:zlib'
 import { bundlePage } from '../sf/bundle.mjs'
 import { junctionsFor } from '../sf/junctions.mjs'
-import { pilotDirectory } from '../serve/studio.mjs'
+import { pilotDirectory } from '../serve/studio.ts'
 import { here, start } from './kit.mjs'
 
 const dir = pilotDirectory(here, 'tiles')

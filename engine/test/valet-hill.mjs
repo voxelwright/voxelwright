@@ -12,7 +12,7 @@ import { serve } from './kit.mjs'
 import { createLab, loadCar, openCore, rotate } from './lib/drive-lab.ts'
 import { setHuskStreet } from '../page/husk-car.ts'
 import { createCarSummon } from '../page/summon.ts'
-import { LIVING, LOG, STATE } from '../serve/protocol.mjs'
+import { LIVING, LOG, STATE } from '../serve/protocol.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what); return !!ok }

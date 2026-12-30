@@ -32,7 +32,7 @@ import { RTCPeerConnection } from 'node-datachannel/polyfill'
 import { text } from './text.mjs'
 import { CHUNK, CHUNK_LEAST, PROTO, fingerprintOf, gathered, signed, unlike } from './page/wire.ts'
 import { BODIES, ECHO, REPLACED, STATE } from './page/frames.ts'
-import { Line, Newest } from './serve/newest.mjs'
+import { Line, Newest } from './serve/newest.ts'
 import { PAGE_STAYS, SEATS } from './rules/car-seats.ts'
 import { shotsCost } from './rules/shots.ts'
 import { colourOf } from './rules/player-colour.ts'
@@ -753,7 +753,7 @@ export function door(o) {
       case 'build': { if (!['everyone', 'admins'].includes(l.who)) return { why: 'who may build is "everyone" or "admins"' }; kept.build = l.who; save(); return { ok: true, build: kept.build } }
       case 'say': { const words = text(l.text, 200); if (!words) return { why: 'say something' }; for (const w of welcomed()) tell(w, { told: { text: words } }); return { ok: true } }
       case 'rename': { const name = text(l.name, 48); if (!name) return { why: 'a server has a name' }; kept.name = name; if (l.about !== undefined) kept.about = text(l.about, 200); save(); now({ name, about: kept.about }); return { ok: true, name } }
-      // The sky everyone here is under (serve/sky.mjs), as it is now; with an hour, a day's minutes or a weather, changed first.
+      // The sky everyone here is under (serve/sky.ts), as it is now; with an hour, a day's minutes or a weather, changed first.
       case 'sky': {
         const { hour, day, weather } = l, asks = hour !== undefined || day !== undefined || weather !== undefined
         try {
@@ -901,7 +901,7 @@ export function door(o) {
     c.streams.set(n, abort)
     c.aborts.add(abort)
     let why = 'the world hung up'
-    // Where things are waits here, outside the queue, for room on the line: the newest alone (serve/newest.mjs).
+    // Where things are waits here, outside the queue, for room on the line: the newest alone (serve/newest.ts).
     const newest = new Newest()
     const put = (f) => { const all = Buffer.concat([Buffer.from(Uint32Array.of(n).buffer), f]); c.queue.push(all); c.queued += all.length }
     c.newest = { of: newest, put }
@@ -947,7 +947,7 @@ export function door(o) {
       }
     } catch {
       if (abort.signal.aborted) why = ''
-      // The world's server let go of a stream this page was not reading (newest.mjs `Reader`).
+      // The world's server let go of a stream this page was not reading (newest.ts `Reader`).
       else if (c.queued > LOW) close(c, 'this page fell too far behind the world')
     } finally {
       if (c.newest?.of === newest) { c.newest = null; clearTimeout(c.again); c.again = null }

@@ -15,7 +15,7 @@ import { STUDIO_LIGHT_PRESETS } from '../page/workbench-lights.ts'
 import { podiumFrame } from '../page/podium-frame.ts'
 import { shotTransition } from '../page/podium-camera.ts'
 import { attachOrbitControls } from '../page/workbench.ts'
-import { showroomCars } from '../serve/studio.mjs'
+import { showroomCars } from '../serve/studio.ts'
 import { here } from './kit.mjs'
 
 const failures = []

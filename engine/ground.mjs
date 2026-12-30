@@ -142,7 +142,7 @@ export async function ground(where, { cache = CACHE, arrive = null, core = null 
   const realm = JSON.parse(readFileSync(join(here, 'sf', 'realm.json'), 'utf8'))
   const held = { 'heroes.json': heroes, 'marks-squares.bin': squares, 'marks.bin': marks, 'kerbs.bin': kerbs, 'bridges.bin': bridges, 'landmarks.bin': landmarks, 'tunnels.bin': tunnels, [rulesFile(said)]: pageRules }
   return {
-    /** The release again if its buildings were rebuilt, checked, else null: a world made on it is replayed on no other (serve/world-file.mjs `bindRelease`). */
+    /** The release again if its buildings were rebuilt, checked, else null: a world made on it is replayed on no other (serve/world-file.ts `bindRelease`). */
     buildings: bound && release,
     release, pointer, bytes, read, passed, heroes, squares, marks, kerbs, bridges, landmarks, tunnels, rules, map: mapBin, remote, cache, fetchOnce,
     /** `rules` as its pages ask for them (`/bay/rules.bin`): they add the release's generated buildings themselves. */

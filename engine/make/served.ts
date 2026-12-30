@@ -45,7 +45,7 @@ async function asked(url: string, f = fetch): Promise<unknown> {
     await new Promise((r) => setTimeout(r, 300))
   }
 }
-export const at = (world: string, [x, y, z]: At, f = fetch) => asked(`${world}/world/at?x=${x}&y=${y}&z=${z}`, f) as Promise<CellAt> // the world's server's own answer, taken as it says it (serve/world-host.mjs), as `tops` and `look` are
+export const at = (world: string, [x, y, z]: At, f = fetch) => asked(`${world}/world/at?x=${x}&y=${y}&z=${z}`, f) as Promise<CellAt> // the world's server's own answer, taken as it says it (serve/world-host.ts), as `tops` and `look` are
 /** The first thing down every column of a rectangle, looked for from height `y`: { high, material }, a row of x for each z. */
 export const tops = (world: string, [x0, z0, x1, z1]: readonly number[], y: number, f = fetch) => asked(`${world}/world/tops?x0=${x0}&z0=${z0}&x1=${x1}&z1=${z1}&y=${y}`, f) as Promise<Tops>
 export const look = (world: string, [x, y, z]: At, [dx, dy, dz]: At, f = fetch) => asked(`${world}/world/look?x=${x}&y=${y}&z=${z}&dx=${dx}&dy=${dy}&dz=${dz}`, f) as Promise<Looked>

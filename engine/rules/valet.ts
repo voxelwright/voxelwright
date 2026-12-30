@@ -8,7 +8,7 @@ import { roadUnder, type Spot } from '../page/living/parked.ts'
 import type { Controls } from '../page/living/types.ts'
 import type { Alive, Folk, Quat, Solid, Vec3 } from './records.ts'
 
-/** A car asked for, as serve/valet.mjs has checked it: whose it is to be, its cells as rows in its own box, and where it may stand, best first. */
+/** A car asked for, as serve/valet.ts has checked it: whose it is to be, its cells as rows in its own box, and where it may stand, best first. */
 export interface ValetAsk { by: string; id: string; name: string; size: Vec3; cells: number[]; controls: Controls; spots: Spot[] }
 /** A box as it is turned, seen from above (`flat`). */
 export interface Flat { at: readonly number[]; ways: [number, number][]; half: [number, number]; tall: number }

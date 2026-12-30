@@ -1,6 +1,6 @@
 // The engine's page server (#140, decomposed in #1500). It serves the page's TypeScript with the types taken out
 // (Node's own stripper via http-util.mjs's bounded cache, so there is no bundler and a visit always runs what is on
-// disk), and delegates Studio, Workbench, Bay/Release, and shared-world routes to engine/serve/*.mjs.
+// disk), and delegates Studio, Workbench, Bay/Release, and shared-world routes to engine/serve/*.ts.
 //
 //   node serve.mjs [--port 5740] [--reports ~/.village/engine/reports.jsonl] [--inbox ~/.village/engine/inbox] [--world file] [--realms dir] [--idle 300]
 //                  [--release <folder or address of a current.json>] [--release-cache dir] [--arrive x,y,z,yaw]
@@ -26,17 +26,17 @@ import { arrival, ground as groundOf } from './ground.mjs'
 import { createInboxRoutes, DEFAULT_INBOX } from './inbox.mjs'
 import { AnchorZoneManager, policyOf } from './anchor-zones.mjs'
 import { overlayClip, overlayDir, withRecordedOverlay } from './sound/packs/overlay.mjs'
-import { openTo } from './serve/open.mjs'
+import { openTo } from './serve/open.ts'
 import { MIME_TYPES, readJson, readStrippedTs, streamFile as streamFileWithHeaders } from './http-util.mjs'
-import { createStudioHandler } from './serve/studio.mjs'
-import { createWorkbenchHandler } from './serve/workbench.mjs'
-import { createBayAssetsHandler } from './serve/bay-assets.mjs'
+import { createStudioHandler } from './serve/studio.ts'
+import { createWorkbenchHandler } from './serve/workbench.ts'
+import { createBayAssetsHandler } from './serve/bay-assets.ts'
 import {
   ECHO, PLUGGED, TOPS_MOST, GUIDE, FACINGS, ID, RULE_ID,
   frame, recorded, changed,
-} from './serve/protocol.mjs'
-import { createWorldHost } from './serve/world-host.mjs'
-import { apartFrom, bindRelease, releaseOf } from './serve/world-file.mjs'
+} from './serve/protocol.ts'
+import { createWorldHost } from './serve/world-host.ts'
+import { apartFrom, bindRelease, releaseOf } from './serve/world-file.ts'
 import { loaderMarkup } from './sf/loading-page.mjs'
 
 const root = dirname(fileURLToPath(import.meta.url))
@@ -312,7 +312,7 @@ if (process.argv.includes('--separate-building-worlds')) {
 }
 const realmsDir = arg('realms', worldFile ? `${worldFile.replace(/\.log$/, '')}.realms` : '')
 const IDLE = Number(arg('idle', '300'))
-/** The sky of home (serve/sky.mjs): none, unless a dedicated server says it has one (server.mjs `--sky`): '1', or what was asked of it. */
+/** The sky of home (serve/sky.ts): none, unless a dedicated server says it has one (server.mjs `--sky`): '1', or what was asked of it. */
 const SKY = arg('sky', '') ? JSON.parse(arg('sky', '')) : null
 const REALMS_MOST = 64, AWAKE_MOST = 16
 const realms = new Map()
@@ -327,7 +327,7 @@ if (worldFile || realmsDir) {
 }
 /**
  * Throws where a world's file was made on other buildings than these, or with another core of this server's
- * (serve/world-file.mjs): asked of all of them before any is read, and of each as it is made or woken.
+ * (serve/world-file.ts): asked of all of them before any is read, and of each as it is made or woken.
  */
 const bind = (...files) => bindRelease(files, ground?.buildings ? { release: ground.buildings, core: activeBuild.core } : null)
 try {
@@ -703,7 +703,7 @@ server.listen(port, '127.0.0.1', () => {
   process.once('SIGINT', shutdown)
   process.once('SIGTERM', shutdown)
   if (studioOn) {
-    void import('./studio/bridge.mjs').then(({ createStudioBridge }) =>
+    void import('./studio/bridge.ts').then(({ createStudioBridge }) =>
       createStudioBridge({
         port: studioPort,
         gameUrl: pageUrl,

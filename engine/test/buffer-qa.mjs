@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { measureBufferDelta } from '../page/buffer-qa.ts'
-import { diffBufferCaptures } from '../studio/buffer-qa.mjs'
-import { GameSessionHub } from '../studio/game-hub.mjs'
+import { diffBufferCaptures } from '../studio/buffer-qa.ts'
+import { GameSessionHub } from '../studio/game-hub.ts'
 import { createMcpHandler } from '../studio/mcp.mjs'
 
 function frame({ rgb = [0.25], albedo = 0.5, velocity = 0 } = {}) {

@@ -1,10 +1,10 @@
 // A shared world stands on the whole of its release (#2580): the landmarks, tunnels and place rules that ground.mjs read
-// reach the core in the world's process, by the way a server really takes: serve.mjs, serve/world-host.mjs, the
+// reach the core in the world's process, by the way a server really takes: serve.mjs, serve/world-host.ts, the
 // worker's workerData, world.mjs, bay.ts `hold` and `prepare`. Two small made-up releases of one tile: one has a
 // tunnel, a landmark and a rules pack that repaints its building, the other has none of them. The world is asked what its cells
 // are; no page and no GPU. The core must be built (npm run core).
 // And a world on a release with rebuilt buildings is replayed on that release only: its file, and each realm's, is bound
-// to it before anything reads or writes them (serve/world-file.mjs `bindRelease`). Such a release is served only by the
+// to it before anything reads or writes them (serve/world-file.ts `bindRelease`). Such a release is served only by the
 // core and with the files it names (page/building-inputs.ts), from a folder or an address, new world or old or none.
 // A dedicated server with --separate-building-worlds keeps each rebuilt city in its own folder.
 //
@@ -20,8 +20,8 @@ import { AnchorZoneManager } from '../anchor-zones.mjs'
 import { ground } from '../ground.mjs'
 import { BUILDING_INPUTS } from '../page/building-inputs.ts'
 import { place } from '../runtime/utm.ts'
-import { ECHO, frame } from '../serve/protocol.mjs'
-import { groundHanded } from '../serve/world-host.mjs'
+import { ECHO, frame } from '../serve/protocol.ts'
+import { groundHanded } from '../serve/world-host.ts'
 import { bridgesBytes } from '../sf/bridges.mjs'
 import { kerbsBytes } from '../sf/kerbs.mjs'
 import { landmarksOf } from '../sf/landing.mjs'

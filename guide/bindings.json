@@ -103,7 +103,7 @@
     "engine/page/sound/sound.ts": "lines:^export async function sound|^export interface Sound",
     "engine/page/sound/dsp.ts": "lines:^export const (CEILING|NOTE|SET)|^const MV|^if \\(m\\.(define|notes|set|hush|release|glide|place)",
     "engine/page/sound/world.ts": "lines:^(drive|carEvent|horn)\\(|^for \\(const s of told\\.struck\\)|^voice\\.set\\(SET\\.(muffle|cover|wind),|radio\\.duck\\(",
-    "engine/plugins/sound/check.mjs": "lines:includes\\(\\`\\$\\{k\\} \\(",
+    "engine/plugins/sound/check.ts": "lines:includes\\(\\`\\$\\{k\\} \\(",
     "engine/page/sound/radio.ts": "lines:^\\{ id: '|^(whoosh|whooshTail): \\{ how|^const MIN_WHOOSH_KMH =|^const (targetGain|amt) =|^for \\(const lateral of|^if \\(absSide > "
   },
   ".agents/skills/game-studio/SKILL.md": {
@@ -238,9 +238,9 @@
     "engine/core/build.mjs": "lines:execFileSync\\('cargo'|^const built =|out = join"
   },
   ".agents/skills/shader-language/SKILL.md": {
-    "engine/studio/shader.mjs": "lines:^export |^const maxBytes|^game_shader_|^function prepare|^function request|^approve[(]|^'Limit |^const .*timeoutMs",
+    "engine/studio/shader.ts": "lines:^export |^const maxBytes|^game_shader_|^function prepare|^function request|^approve[(]|^'Limit |^const .*timeoutMs",
     "engine/shader/budget.ts": "file",
-    "engine/studio/bridge.mjs": "lines:body[.]budget|proposal[.]variations",
+    "engine/studio/bridge.ts": "lines:body[.]budget|proposal[.]variations",
     "engine/shader/preview.ts": "file",
     "engine/shader/effect.ts": "file",
     "engine/shader/examples/blur.vxshader": "file",
@@ -583,10 +583,10 @@
     "engine/sound/ai-catalog.mjs": "lines:^export const (PACK_SFX_CUES|PACK_SFX_ITEMS)"
   },
   "engine/studio/README.md": {
-    "engine/studio/bridge.mjs": "lines:^export async function createStudioBridge|flag\\('(port|game|secret)'|--no-auto-t3",
+    "engine/studio/bridge.ts": "lines:^export async function createStudioBridge|flag\\('(port|game|secret)'|--no-auto-t3",
     "engine/studio/mcp.mjs": "lines:name: 'game_",
-    "engine/studio/motion.mjs": "file",
-    "engine/studio/t3-client.mjs": "lines:^export const (ORCHESTRATION_PROTOCOL_VERSION|SOCKET_FRAME_PART_PREFIX|STUDIO_DEFAULT_SCOPES)",
+    "engine/studio/motion.ts": "file",
+    "engine/studio/t3-client.ts": "lines:^export const (ORCHESTRATION_PROTOCOL_VERSION|SOCKET_FRAME_PART_PREFIX|STUDIO_DEFAULT_SCOPES)",
     "engine/page/studio/index.ts": "lines:^export async function bootStudio",
     "engine/package.json": [
       "scripts.dev",
@@ -666,8 +666,8 @@
     "engine/page/bay.ts": "lines:^export const FRAME",
     "games/voxels-world/places/sf/main/boot.ts": "lines:sfBrickmapMode|if \\(PUBLIC_RELEASE\\)|mode === .legacy.|const pagedCore =|levels: bounded\\(query\\.get\\('levels'\\)",
     "engine/page/frames.ts": "lines:^export const LOG",
-    "engine/serve/protocol.mjs": "lines:^export const frame = \\(kind, seq, payload\\)",
-    "engine/serve/world-host.mjs": "lines:keep\\((ECHO|LOG),"
+    "engine/serve/protocol.ts": "lines:^export const frame = \\(kind",
+    "engine/serve/world-host.ts": "lines:keep\\((ECHO|LOG),"
   },
   "guide/check-cli.md": {
     "scripts/check.mjs": "options"
@@ -1085,7 +1085,7 @@
     "engine/plugins.mjs": "lines:^const (NAME|PLUGINS_MOST)|^export function (found|plugger)|^//   plugins/<name>/|^//   (does|dropped|state|close|recored) |swapChangedRealms|r[.]world|world[.]swap|world[.]notifyCore|worlds[.]push|return worlds",
     "engine/page/plugins.ts": "file",
     "engine/page/frames.ts": "lines:^export const LOG",
-    "engine/plugins/gone/world.mjs": "file",
+    "engine/plugins/gone/world.ts": "file",
     "engine/plug.mjs": "lines:^const port =|/plugins/look",
     "engine/test/whole.mjs": "lines:^const (DOES|HEARS) =",
     "engine/serve.mjs": "lines:^const (REALMS_MOST|IDLE|realmsDir) =|if \\(foreign\\(req\\)\\) return send|coreLookNow|world\\.swap|coreReports|notifyCore|coreStatus|pageUpdates|reportCore|reply\\.(state|receipt)|report\\.state|core notification|changed: (true|false), worlds|coreOnDisk|build\\.bytes|swap: bytes|announcedBuild|createHash.*update\\(bytes\\)|coreBytes|const version = url|test\\(version\\)|core build retired|if \\(bytes\\) return send|const receipt =|core, receipt|worlds\\.some|went\\.error|pages\\.every|for \\(const reader of readers\\)|activeBuild|announceCore|coreVersion|coreLooking|const waking|pageWith|url\\.searchParams\\.get\\('realm'\\)|swapChangedRealms|coreVersion|notifyCore|reportCore|sequence|reply[.]|counts[.]workers|valid = value|workers: \\{ sectors|report\\[name\\]|report[.]sectors|report[.]shadow|workerUpdate",
@@ -1134,7 +1134,7 @@
     "engine/anchor-zones.mjs": "lines:^export const (POLICY|ZONES_MOST)",
     "engine/world.mjs": "lines:startupBytes",
     "engine/http-util.mjs": "lines:^export (const MIME_TYPES|function safeEqual|function createTsStripCache)",
-    "engine/serve/world-host.mjs": "lines:^export function createWorldHost",
+    "engine/serve/world-host.ts": "lines:^export function createWorldHost",
     "engine/page/glow/tonemap.ts": "lines:^override (RCAS|RAIN):"
   },
   "guide/gameplay.md": {
@@ -1406,11 +1406,11 @@
     "engine/package.json": [
       "scripts.lobby"
     ],
-    "engine/serve/protocol.mjs": "lines:^export const (LOG_MOST|FIELD_MOST|CONTROLS_MOST|FACTS_MOST)|^const (SIDE_MOST|STRANGER_RECORD_MOST) "
+    "engine/serve/protocol.ts": "lines:^export const (LOG_MOST|FIELD_MOST|CONTROLS_MOST|FACTS_MOST)|^const (SIDE_MOST|STRANGER_RECORD_MOST) "
   },
   "guide/perf-lab.md": {
     "engine/perf/cli.mjs": "lines:^(name|script): '",
-    "engine/studio/perf.mjs": "lines:^tool\\('|timeout: ",
+    "engine/studio/perf.ts": "lines:^tool\\('|timeout: ",
     "engine/perf/ab.mjs": "lines:^const (EXIT|USAGE_EXIT) =",
     "engine/perf/ab-lib.mjs": "lines:^(lateGaps|excessMs|gpuMedianMs|peakMiB): \\{ label:|^export const (GUARDRAILS|SIGN_P_MAX) =|^preset\\('",
     "engine/perf/autopsy-lib.mjs": "lines:^export const DIAGNOSES =",
@@ -1509,9 +1509,9 @@
     "kits/weather/publish.mjs": "file",
     "games/voxels-world/src/road-material.ts": "file",
     "games/sandbox/paving.ts": "file",
-    "engine/studio/shader.mjs": "lines:^export |^const maxBytes|^game_shader_|^function prepare|^function request|^approve[(]|^'Limit |^const .*timeoutMs",
+    "engine/studio/shader.ts": "lines:^export |^const maxBytes|^game_shader_|^function prepare|^function request|^approve[(]|^'Limit |^const .*timeoutMs",
     "engine/shader/budget.ts": "file",
-    "engine/studio/bridge.mjs": "lines:body[.]budget|proposal[.]variations",
+    "engine/studio/bridge.ts": "lines:body[.]budget|proposal[.]variations",
     "engine/shader/preview.ts": "file",
     "engine/shader/effect.ts": "file",
     "engine/shader/examples/blur.vxshader": "file",
@@ -1583,9 +1583,9 @@
     "engine/kit/src/core/hardware-theme.js": "lines:^export (const HARDWARE|function (load|save)HardwareBuild)|^'[a-z-]+': preset\\(|localStorage|storage\\.(get|set)Item|^const defaultBuild",
     "engine/page/paint.ts": "lines:^export const (FINISHES|MATTE_FINISH|PAINT_FAMILIES)|^  \\[(\\d|MATTE_FINISH), '[A-Za-z]+'\\],|RECOMMENDED|paint-reset",
     "engine/page/valet/suv-Red.webp": "file",
-    "engine/studio/bridge.mjs": "lines:^export async function createStudioBridge|url\\.pathname === '/(mcp|studio/)",
+    "engine/studio/bridge.ts": "lines:^export async function createStudioBridge|url\\.pathname === '/(mcp|studio/)",
     "engine/studio/mcp.mjs": "lines:name: 'game_",
-    "engine/studio/session-control.mjs": "lines:^export class SessionControl",
+    "engine/studio/session-control.ts": "lines:^export class SessionControl",
     "engine/page/studio/index.ts": "lines:^export async function bootStudio",
     "engine/page/studio/ext.ts": "lines:^export class StudioExtensionRegistry",
     "engine/podium/build.mjs": "lines:^export function|^  const record =",

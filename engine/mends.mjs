@@ -4,7 +4,7 @@
 //
 // All that is kept meanwhile is where something was changed: for each 64³ sector the box of what was touched there.
 // Sectors whose boxes lie close together are one place, and it is mended together. The world's host
-// (serve/mended.mjs) says what near it people have built, and once it is mended takes the hole and its mending out of
+// (serve/mended.ts) says what near it people have built, and once it is mended takes the hole and its mending out of
 // the world's file.
 
 import { boxesOfEdit, grow, meets, near, none, sectorsOf, wider } from './cell-boxes.mjs'

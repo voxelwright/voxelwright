@@ -1,4 +1,4 @@
-// A reader that falls behind is sent the newest of where things are and all of what is said once (#2387): serve/newest.mjs,
+// A reader that falls behind is sent the newest of where things are and all of what is said once (#2387): serve/newest.ts,
 // through the real door (door.mjs `flush`) and as a world's own reader. The line is played by hand: channels that hold
 // what SCTP would (`room` bytes nobody sees, then `bufferedAmount`) and deliver at the speed the test says. No network.
 //
@@ -17,7 +17,7 @@ import { createTyres, hearTyres } from '../page/living/tyres.ts'
 import { read } from '../page/told.ts'
 import { PROTO, signed } from '../page/wire.ts'
 import { admitted } from '../page/door.ts'
-import { Line, Newest, Reader } from '../serve/newest.mjs'
+import { Line, Newest, Reader } from '../serve/newest.ts'
 import { arg } from './kit.mjs'
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))

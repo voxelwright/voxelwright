@@ -60,15 +60,15 @@ what it could not do: ${quoted(gap.line, 300)}
 
 YOUR TASK
 Give rules the one capability that the last line says is missing, as an engine plugin: the smallest thing that closes that gap for any realm, not for this wish alone. Nothing in engine/ names a game: health, score, laps are a rule's own numbers.
-1. Read guide/engine-plugins.md, and engine/plugins/look/ as the example to follow (world.mjs, guide.txt, check.mjs).
+1. Read guide/engine-plugins.md, and engine/plugins/look/ as the example to follow (world.ts, guide.txt, check.ts).
 2. Find out whether the engine already offers it: start a server (below) and read its guide (curl -s http://127.0.0.1:<port>/world/). If it does, change nothing: say so in your final message and stop.
-3. Write engine/plugins/<name>/: world.mjs (one file; what a rule may do goes under does, what it hears is said with hear or happen; check every field as a stranger's and refuse in words), page.ts only if a page must show or play something, guide.txt (the lines a model will write rules from: say every field and every limit), check.mjs (the real server, a rule that is no game, what is wrong refused in words).
+3. Write engine/plugins/<name>/: world.ts (one file; what a rule may do goes under does, what it hears is said with hear or happen; check every field as a stranger's and refuse in words), page.ts only if a page must show or play something, guide.txt (the lines a model will write rules from: say every field and every limit), check.ts (the real server, a rule that is no game, what is wrong refused in words).
 4. If the plugin needs a door into the world that plugins are not given (guide/engine-plugins.md lists them), add it to doors in engine/world.mjs in one line and to guide/engine-plugins.md.
 5. Add what a rule can now do and hear to the lists at the top of engine/test/whole.mjs (DOES, HEARS): that check is how a later merge is caught taking it away. Change nothing else outside your plugin's folder.
 
 CHECKS, in the foreground, each under ten minutes
 node scripts/worktree-link.mjs && npm --prefix engine run core
-node engine/plugins/<name>/check.mjs
+node engine/plugins/<name>/check.ts
 npm --prefix engine run check -- --only types,plugged,plugins,whole
 
 RULES OF THE ROAD

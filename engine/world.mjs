@@ -339,7 +339,7 @@ function told(n, released, how = 'loose', also = [], of = undefined) {
 // body the core keeps (bodies/living.rs). This process is the only one that moves it: a page says what its rider
 // asks (`drive`), and sees where it is in the stream as it sees every body. Where each last slept is written into
 // its record, so that a world started again (whose bodies are lost) stands it up there.
-/** The id of a car the valet brought, or undefined: what is said of its coming and going alone is marked with it, and leaves the world's file with it (serve/world-host.mjs `prune`). */
+/** The id of a car the valet brought, or undefined: what is said of its coming and going alone is marked with it, and leaves the world's file with it (serve/world-host.ts `prune`). */
 const valeted = (id) => (id.startsWith('valet-') ? id : undefined)
 /** The living things, by their thing's id: the core's body, the controls, where it is, and whether it was awake when last told. */
 const alive = new Map()
@@ -1745,7 +1745,7 @@ const valets = valet({ alive, folk, riders: (id) => driven.ridden(id), seatOf: (
     nudged = true
     return true
   } })
-/** What someone asks of the valet (serve/valet.mjs): a car, or the one they drive mended or put back on its wheels. */
+/** What someone asks of the valet (serve/valet.ts): a car, or the one they drive mended or put back on its wheels. */
 function valetDoes(ask) {
   if (ask.op === 'bring') return valets.bring(ask)
   const a = alive.get(ask.id)
@@ -1822,7 +1822,7 @@ const utter = (p, words, now = Date.now()) => { const v = { n: ++spoken, by: p.b
 let realmIs = null
 /** The hour of the day and rain here (#264, #164): the realm's own if set, else 11h and dry. Pages go by the same clock and schedule. */
 const HOUR = 11
-/** The hour and the rain of the sky everyone is under (serve/sky.mjs), where this world has one; else what its record says. */
+/** The hour and the rain of the sky everyone is under (serve/sky.ts), where this world has one; else what its record says. */
 const hourNow = () => (realmIs?.sky ? skyAt(realmIs.sky, Date.now()).hour : typeof realmIs?.hour === 'number' ? realmIs.hour : typeof realmIs?.look?.hour === 'number' ? realmIs.look.hour : HOUR)
 const rainNow = () => (realmIs?.sky ? skyAt(realmIs.sky, Date.now()).rain : typeof realmIs?.look?.rain === 'number' ? realmIs.look.rain : typeof realmIs?.rain === 'number' ? realmIs.rain : 0)
 let rainTold = -1

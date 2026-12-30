@@ -6,7 +6,7 @@
 //   - engine/mind/{think,form}.mjs
 //   - engine/about.mjs (`mark`, `near`)
 //   - engine/page/{wear,moves,realms}.ts, engine/page/sound/{likes,patch,music/compose}.ts
-//   - engine/plugins/*/world.mjs
+//   - engine/plugins/*/world.ts
 //
 // `WorldRequests` lists every entry of the world's `does` table (including bundled plugins)
 // and nothing else; `engine/test/rule-check.mjs` verifies 1-to-1 parity.
@@ -958,7 +958,7 @@ interface WorldRequests {
   smartObject(id: string, fields: SmartObjectFields): void
   smartObject(fields: WithId<SmartObjectFields>): void
 
-  // Bundled plugin requests (engine/plugins/*/world.mjs)
+  // Bundled plugin requests (engine/plugins/*/world.ts)
   ask(id: string, fields: AskFields): void
   ask(fields: WithId<AskFields>): void
   answer(id: string, fields: AnswerFields): void

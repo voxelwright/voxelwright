@@ -1,7 +1,7 @@
 // Static rule type-checking tests (#2877):
 //   - 1-to-1 parity between `engine/make/rule-world.d.ts` (`WorldRequests`) and the world's `does`
 //     table (built-ins in `world.mjs`, mini-game commands in `rules/run.ts`, and every bundled
-//     plugin in `engine/plugins/*/world.mjs`).
+//     plugin in `engine/plugins/*/world.ts`).
 //   - Every working rule in the repo passes with zero refusals.
 //   - Clear mistakes (syntax, unknown names, unknown `world` members, misspelled known fields,
 //     missing required arguments) are refused together with line numbers; possible nulls and other
@@ -13,14 +13,14 @@
 //
 //   node --test engine/test/rule-check.mjs
 import assert from 'node:assert/strict'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import test, { after, before } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { openRuleChecker, ruleWorldDts } from '../make/rule-check.ts'
 import { write } from '../make/rules.ts'
-import { found } from '../plugins.mjs'
+import { found, moduleOf } from '../plugins.mjs'
 import { open } from '../rules/box.ts'
 import { miniGameCommands } from '../rules/run.ts'
 
@@ -70,7 +70,7 @@ function builtinDoesNames() {
   return names
 }
 
-/** Loads every bundled plugin's `world.mjs` with stub doors and returns all `does` names they register. */
+/** Loads every bundled plugin's `world.ts` with stub doors and returns all `does` names they register. */
 async function pluginDoesNames() {
   const pluginsDir = join(engineDir, 'plugins')
   const names = new Set()
@@ -96,7 +96,7 @@ async function pluginDoesNames() {
   }
   for (const p of found(pluginsDir)) {
     if (!p.world || p.error) continue
-    const mod = await import(pathToFileURL(join(pluginsDir, p.name, 'world.mjs')).href)
+    const mod = await import(pathToFileURL(join(pluginsDir, p.name, moduleOf(join(pluginsDir, p.name), 'world'))).href)
     const api = mod.default(stubDoors) ?? {}
     try {
       for (const n of Object.keys(api.does ?? {})) names.add(n)
@@ -108,7 +108,7 @@ async function pluginDoesNames() {
 }
 
 /**
- * Extracts rule source texts passed to `w.rule(id, source)` in `engine/plugins/<name>/check.mjs`.
+ * Extracts rule source texts passed to `w.rule(id, source)` in `engine/plugins/<name>/check.ts`.
  * Returns `{ plugin, id, source, intentionalUnknownField }` for each rule.
  */
 function extractPluginCheckRules() {
@@ -139,9 +139,10 @@ function extractPluginCheckRules() {
   }
 
   for (const name of readdirSync(pluginsDir).sort()) {
-    const checkFile = join(pluginsDir, name, 'check.mjs')
-    if (!existsSync(checkFile)) continue
-    const sf = ts.createSourceFile(checkFile, readFileSync(checkFile, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
+    const check = moduleOf(join(pluginsDir, name), 'check')
+    if (!check) continue
+    const checkFile = join(pluginsDir, name, check)
+    const sf = ts.createSourceFile(checkFile, readFileSync(checkFile, 'utf8'), ts.ScriptTarget.Latest, true)
     const consts = new Map()
     const visit = (node) => {
       if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
@@ -237,7 +238,7 @@ test('every working rule in the repo passes with zero refusals', () => {
   }
   assert.equal(keptRulesChecked, 0, 'kept/*.json currently holds maker programs; update expectation if rules are added')
 
-  // 3. Working rules in engine/plugins/*/check.mjs
+  // 3. Working rules in engine/plugins/*/check.ts
   const pluginRules = extractPluginCheckRules()
   const working = pluginRules.filter((r) => !r.intentionalUnknownField)
   const negative = pluginRules.filter((r) => r.intentionalUnknownField)

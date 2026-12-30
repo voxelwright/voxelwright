@@ -2,14 +2,14 @@
 // picks up. A rule is text from anyone and runs in a box; a plugin is the engine's own code, from this checkout's
 // `plugins/` folder and from nowhere else: no request carries one, and no model's or person's text becomes one.
 //
-//   plugins/<name>/world.mjs   what the world's process needs: one file, `export default (world) => ({does, ...})`
+//   plugins/<name>/world.ts    what the world's process needs: one file, `export default (world) => ({does, ...})`
 //   plugins/<name>/page.ts     what a page needs, if anything: `export default (page) => ({state, once, close})`
 //   plugins/<name>/guide.txt   its lines of the guide (the RULES part): what a model writes rules from
-//   plugins/<name>/check.mjs   its check: `node plugins/<name>/check.mjs`, run by `node test/all.mjs --only plugins`
+//   plugins/<name>/check.ts    its check: `node plugins/<name>/check.ts`, run by `node test/all.mjs --only plugins`
 //
-// world.mjs and check.mjs may each be TypeScript instead (world.ts, check.ts, #2877), never both.
+// world.ts and check.ts may each be JavaScript instead (world.mjs, check.mjs), never both.
 //
-// The world's side (`world.mjs`). The function is given the world's doors and answers with any of:
+// The world's side (`world.ts`). The function is given the world's doors and answers with any of:
 //   does      {name: (rule, want, now, wrong) => {}}   what a rule may ask for: `world.<name>({fields})` in a rule
 //             comes here as `want`. Check every field as if it came from a stranger: it did.
 //   dropped   (ruleId) => {}   a rule was taken out: forget what was its

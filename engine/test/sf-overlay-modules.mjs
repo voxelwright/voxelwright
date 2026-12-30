@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, normalize } from 'node:path'
 import test from 'node:test'
 import { loaderPage } from '../sf/loading-page.mjs'
-import { openTo } from '../serve/open.mjs'
+import { openTo } from '../serve/open.ts'
 import { overlay } from './sf-overlay.mjs'
 
 test('every module the page imports is served', async (t) => {
@@ -49,7 +49,7 @@ test('every module the page imports is served', async (t) => {
     if (ext && !openTo(normalize(path.replace(/\.js$/, ext))).ok) refused.push(path)
   }
   assert.ok(asked.size > 200, `only ${asked.size} modules were asked for`)
-  assert.deepEqual(refused, [], 'the page imports these and serve/open.mjs keeps them in')
+  assert.deepEqual(refused, [], 'the page imports these and serve/open.ts keeps them in')
   for (const kit of ['vehicles', 'characters', 'combat', 'open-world']) {
     assert.ok([...seen].some(url => new URL(url).pathname.startsWith(`/kits/${kit}/`)), kit)
   }

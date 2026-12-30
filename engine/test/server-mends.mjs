@@ -10,9 +10,9 @@ import { join } from 'node:path'
 import { ballBox, meets, sectorsOf, shapeOf } from '../cell-boxes.mjs'
 import { Mends, NEAR, Touched, mending } from '../mends.mjs'
 import { puttingBack } from '../put-back.mjs'
-import { ECHO, LOG, NOW, frame, kept, words as told } from '../serve/protocol.mjs'
-import { folded } from '../serve/fold.mjs'
-import { mended, shorter } from '../serve/mended.mjs'
+import { ECHO, LOG, NOW, frame, kept, words as told } from '../serve/protocol.ts'
+import { folded } from '../serve/fold.ts'
+import { mended, shorter } from '../serve/mended.ts'
 import { ROUND, WAVE } from '../rules/shots.ts'
 import { serve } from './kit.mjs'
 
@@ -232,7 +232,7 @@ const differ = (a, b) => { let n = 0; for (let k = 0; k < a.length; k++) if (a[k
     const d = await fresh()
     for (const f of r.value) if (f) { const k = kept(f.readUInt32LE(0), f.subarray(12)); if (k?.edit) put(d, k.edit) }
     if (differ(cells(c, all), cells(d, all))) wrong++
-    // The same by a fold that takes out what waits (serve/fold.mjs), on its own thread.
+    // The same by a fold that takes out what waits (serve/fold.ts), on its own thread.
     if (round < 12) {
       writeFileSync(kept_, Buffer.concat(log))
       const made = await folded({ core: bytes, file: kept_, bytes: statSync(kept_).size, count: log.length, own: [], mended }).done, e = await fresh()
