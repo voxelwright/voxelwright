@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Slider. A thumb riding a channel; the channel is lit behind it.
 // Markup: <span class="vx-slider"><input type="range" min="0" max="100" value="40"></span>
 
@@ -6,6 +5,16 @@ import { inlineX, watchDirection } from '../plain.ts';
 import { PRESS, RELEASE, reducedMotion } from '../core/motion.ts';
 import { cue } from '../core/sound.ts';
 import { watchFieldsets, listeners, clamp } from './util.ts';
+import type { SpringShape } from '../core/motion.ts';
+import type { PartDefinition } from '../core/stage.ts';
+
+/** What a slider keeps in `live.state`; its `build` sets it. */
+export interface SliderState {
+  /** A distance from the inline start as a place in the model (plain.ts inlineX). */
+  inlineX: (start: number, width?: number) => number;
+  /** How far the thumb goes, in voxels. */
+  travel: number;
+}
 
 const THUMB = 5;
 
@@ -33,31 +42,31 @@ export const slider = {
   },
 
   pose(live) {
-    const input = live.el.querySelector('input');
+    const input = live.el.querySelector('input')!; // a slider is drawn round its input
     const { thumb, lit } = live.model.byName;
     const min = Number(input.min || 0), max = Number(input.max || 100);
     const t = max > min ? clamp((Number(input.value) - min) / (max - min), 0, 1) : 0;
     const x = t * live.state.travel;
     thumb.tx = live.state.inlineX(x, THUMB);
     thumb.tz = live.spring('press').x;
-    const edge = x + THUMB / 2;
-    for (let i = 0; i < lit.count; i++) lit.scales[i] = Math.max(0, Math.min(1, edge - live.state.inlineX(lit.rest[i * 3], 0) + 0.5));
+    const edge = x + THUMB / 2; // lit is masked, so it has scales
+    for (let i = 0; i < lit.count; i++) lit.scales![i] = Math.max(0, Math.min(1, edge - live.state.inlineX(lit.rest[i * 3], 0) + 0.5));
   },
 
   bind(live) {
     const on = listeners();
     watchDirection(live, on);
-    const input = live.el.querySelector('input');
+    const input = live.el.querySelector('input')!; // as above
     const press = live.spring('press');
     // while the pointer is down the thumb follows the value exactly: no easing
     on(input, 'input', () => { cue('tick'); live.invalidate(); });
     on(input, 'change', () => live.invalidate());
     on.heed(input, 'value', () => live.invalidate()); // set from code
-    const move = (to: number, spring: { k: number; c: number }) => {
+    const move = (to: number, spring: SpringShape) => {
       if (reducedMotion()) press.snap(to); else press.to(to, spring.k, spring.c);
       live.invalidate();
     };
-    on(input, 'pointerdown', (e: { button: number }) => { if (e.button === 0 && !input.matches(':disabled')) move(-1.5, PRESS); });
+    on(input, 'pointerdown', (e) => { if (e.button === 0 && !input.matches(':disabled')) move(-1.5, PRESS); });
     const release = () => {
       if (press.target === 0) return;
       move(0, RELEASE);
@@ -72,4 +81,4 @@ export const slider = {
     on.watch(input, { attributes: true, attributeFilter: ['disabled', 'min', 'max', 'value'] }, retool);
     return on.done;
   },
-};
+} satisfies PartDefinition<HTMLElement, SliderState>;

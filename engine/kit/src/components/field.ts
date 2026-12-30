@@ -1,10 +1,10 @@
-// @ts-nocheck
 // Text field. A well cut into the page: you type on the floor of it, two voxels down. The page's
 // own edge throws a shadow onto the floor along the top and left, which is what says "sunk".
 // The walls change material when the field has focus (enamel) or holds something invalid (brick).
 // Markup: <label class="vx-field"><span class="vx-field-label">Idea</span><span class="vx-well"><input></span></label>
 
 import { watchFieldsets, listeners } from './util.ts';
+import type { PartDefinition } from '../core/stage.ts';
 
 
 export const field = {
@@ -15,7 +15,7 @@ export const field = {
   build(live, m) {
     const { W, H, el } = live;
     const DEPTH = live.look.well;
-    const input = el.querySelector('input, textarea');
+    const input = el.querySelector<HTMLInputElement | HTMLTextAreaElement>('input, textarea');
     const wall = input?.matches(':focus') ? 'enamel' : input?.getAttribute('aria-invalid') === 'true' ? 'brick' : 'slate';
     // walls stand around the hole, below the page; only their inner faces can be seen through it
     const walls = m.part('walls');
@@ -30,7 +30,7 @@ export const field = {
 
   bind(live) {
     const on = listeners();
-    const input = live.el.querySelector('input, textarea');
+    const input = live.el.querySelector<HTMLInputElement | HTMLTextAreaElement>('input, textarea')!; // a well is cut for what is typed in it
     // focus changes many times a minute while tabbing through a form: it swaps, it does not animate
     on(input, 'focus', () => live.rebuild());
     on(input, 'blur', () => live.rebuild());
@@ -38,4 +38,4 @@ export const field = {
     on.watch(input, { attributes: true, attributeFilter: ['disabled', 'aria-invalid'] }, () => live.rebuild());
     return on.done;
   },
-};
+} satisfies PartDefinition;

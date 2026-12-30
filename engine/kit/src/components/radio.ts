@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Radio group. Each choice is a latching push-button with its lamp in its cap, standing in a
 // steel collar: the checkbox's button with its corners stepped. The chosen one is latched down,
 // level with its collar, and its lamp is on; choosing another lets it up again, as the buttons of
@@ -19,14 +18,30 @@ import { watchFieldsets, listeners } from './util.ts';
 import { latch, latchPose, latchTo, latchHold } from './checkbox.ts';
 
 import { pilotRadio, posePilot } from './pilot-radio.ts';
+import type { Live, PartDefinition } from '../core/stage.ts';
+import type { LatchState } from './checkbox.ts';
+
+/** What a radio keeps in `live.state`. */
+export interface RadioState extends LatchState {
+  input: HTMLInputElement | null;
+  /** It has been drawn once. */
+  built?: boolean;
+  /** Lights the pilot in its cap, or not: only the kind with a pilot (pilot-radio.ts) has it. */
+  tintPilot?: ((on: boolean) => void) | null;
+  /** Go where the input says, without a sound. Missing where there is no input. */
+  sync?: () => void;
+}
+
+/** A `change` from anywhere in the page: what sent it need not be an input. */
+type ChangeEvent = Event & { target: (EventTarget & Partial<Pick<HTMLInputElement, 'type' | 'name' | 'form'>>) | null };
 
 const GLOW = 0.06, REACH = 3; // the checkbox's own light
 
-const level = (input) => (input?.checked ? 1 : 0);
-const inputOf = (el) => el.parentElement.querySelector('input[type="radio"]');
+const level = (input: HTMLInputElement | null) => (input?.checked ? 1 : 0);
+const inputOf = (el: HTMLElement) => el.parentElement!.querySelector<HTMLInputElement>('input[type="radio"]'); // it stands in its label
 /** The radios an input is one of: the same name, in the same form (or in none). */
-const group = (input) => (input.name
-  ? [...input.getRootNode().querySelectorAll('input[type="radio"]')].filter((r) => r.name === input.name && r.form === input.form)
+const group = (input: HTMLInputElement) => (input.name
+  ? [...(input.getRootNode() as Document | ShadowRoot).querySelectorAll<HTMLInputElement>('input[type="radio"]')].filter((r) => r.name === input.name && r.form === input.form)
   : [input]);
 
 export const radio = {
@@ -62,8 +77,8 @@ export const radio = {
     live.state.sync = set;
     // Choosing one radio empties another, and the one that is emptied is told nothing: no event,
     // no property set. So each listens for a choice anywhere in its group.
-    const mine = (e) => e.target?.type === 'radio' && e.target.name === input.name && e.target.form === input.form;
-    on(input.getRootNode(), 'change', (e) => {
+    const mine = (e: ChangeEvent): e is ChangeEvent & { target: HTMLInputElement } => e.target?.type === 'radio' && e.target.name === input.name && e.target.form === input.form;
+    on(input.getRootNode(), 'change', (e: ChangeEvent) => {
       if (!mine(e)) return;
       const pilot = live.el.hasAttribute('data-vx-pilot-radio');
       if (e.target === input) cue('tick');
@@ -74,11 +89,11 @@ export const radio = {
       } else set();
     });
     // set from code: the whole group follows, without a sound
-    on.heed(input, 'checked', () => { for (const r of group(input)) live.stage.lives.get(r.parentElement?.querySelector('.vx-dot'))?.state.sync?.(); });
+    on.heed(input, 'checked', () => { for (const r of group(input)) (live.stage.lives.get(r.parentElement?.querySelector('.vx-dot')!) as Live<HTMLElement, RadioState> | undefined)?.state.sync?.(); }); // a dot is this part's; no dot has no Live
     // a form put back to how it began: the inputs change after the event, so look a moment later
     if (input.form) on(input.form, 'reset', () => setTimeout(set));
     on.watch(input, { attributes: true, attributeFilter: ['disabled'] }, () => live.rebuild());
     watchFieldsets(input, on, () => live.rebuild());
     return on.done;
   },
-};
+} satisfies PartDefinition<HTMLElement, RadioState>;

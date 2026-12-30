@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Select, the native one. A key with a chevron: a cap standing on a ring of light, which goes down
 // when it is pressed and opens the browser's own picker. The words on it are the select's own.
 // Tool: key.
@@ -12,13 +11,33 @@ import { PRESS, RELEASE, CALM, reducedMotion } from '../core/motion.ts';
 import { cue } from '../core/sound.ts';
 import { ICONS } from '../core/icons.ts';
 import { watchFieldsets, listeners, wrapLabel } from './util.ts';
+import type { SeatedKeyState } from '../core/light.ts';
+import type { SpringShape } from '../core/motion.ts';
+import type { PartDefinition } from '../core/stage.ts';
+
+/** What a select's key keeps in `live.state`. */
+export interface SelectState extends SeatedKeyState {
+  off?: boolean;
+  top: number;
+  /** The flare of a press, 0 to 1. */
+  flare?: number;
+  /** The key is down. The rest is there from the first press on. */
+  held?: boolean;
+  /** For how many seconds it has been down. */
+  t: number;
+  /** Something that counts as a release was heard. */
+  heard: boolean;
+  control: HTMLSelectElement;
+  /** Let the key come up. */
+  up: () => void;
+}
 
 const GLOW = 0.075, REACH = 4.2; // a key's light, as the look's other keys have it
 const EDGE = 5;                  // voxels from the chevron to the end of the cap: four on its top, which is a voxel smaller all round, as the words have before them
 const OPENS = [' ', 'Enter', 'ArrowDown', 'ArrowUp']; // the keys that open a picker, on one system or another
 const SHOWN = 0.14;              // seconds a press is shown for, however soon it is let go
 /** Is the select's picker open? null where the browser has no way to say (no select:open). */
-function isOpen(control) {
+function isOpen(control: HTMLSelectElement): boolean | null {
   try { return control.matches(':open'); } catch { return null; }
 }
 
@@ -65,7 +84,7 @@ export const select = {
     live.el.style.setProperty('--lit', f.toFixed(3));
   },
 
-  step(live, dt: number) {
+  step(live, dt) {
     const s = live.state;
     if (s.off) return false;
     // The key stays down for as long as the picker is open, and at least long enough to be seen.
@@ -94,11 +113,12 @@ export const select = {
     s.control = control;
     const press = live.spring('press'), hover = live.spring('hover');
     // with less motion asked for the cap does not travel: it is down, or it is up
-    const move = (to: number, { k, c }: { k: number; c: number }) => (reducedMotion() ? press.snap(to) : press.to(to, k, c));
-    const down = () => { if (s.off || s.held) return; s.held = true; s.t = 0; s.heard = false; move(-live.model.keyTravel, PRESS); cue('press'); live.invalidate(); };
+    const move = (to: number, { k, c }: SpringShape) => (reducedMotion() ? press.snap(to) : press.to(to, k, c));
+    // (seatedKey drew the key, and says how far it goes: keyTravel)
+    const down = () => { if (s.off || s.held) return; s.held = true; s.t = 0; s.heard = false; move(-live.model.keyTravel!, PRESS); cue('press'); live.invalidate(); };
     s.up = () => { if (!s.held) return; s.held = false; move(0, RELEASE); cue('release'); live.invalidate(); };
     const hear = () => { if (s.held) { s.heard = true; live.invalidate(); } };
-    on(control, 'pointerdown', (e: { button: number }) => { if (e.button === 0) down(); });
+    on(control, 'pointerdown', (e) => { if (e.button === 0) down(); });
     on(control, 'keydown', (e) => { if (OPENS.includes(e.key) && !e.repeat) down(); });
     // The picker is the browser's, and while it is open the page may hear nothing: the pointer's
     // release and the key's may never come, or come at once. What counts as a release, for a
@@ -108,11 +128,11 @@ export const select = {
     for (const type of ['pointerup', 'pointercancel', 'keyup', 'blur', 'change']) on(control, type, hear);
     for (const type of ['pointerup', 'pointermove', 'pointerdown', 'keydown', 'wheel']) on(window, type, (e) => { if (e.target !== control) hear(); }, { passive: true, capture: true });
     on(control, 'change', () => cue('tick'));
-    on(el, 'pointerenter', (e: { pointerType: string }) => { if (e.pointerType === 'mouse' && !s.off && !reducedMotion()) { hover.to(0.5, CALM.k * 2, CALM.c * 1.4); live.invalidate(); } });
+    on(el, 'pointerenter', (e) => { if (e.pointerType === 'mouse' && !s.off && !reducedMotion()) { hover.to(0.5, CALM.k * 2, CALM.c * 1.4); live.invalidate(); } });
     on(el, 'pointerleave', () => { hover.to(0, CALM.k * 2, CALM.c * 1.4); live.invalidate(); });
     // switched off or on, or its choices changed (the key is as wide as its longest one)
     on.watch(control, { attributes: true, attributeFilter: ['disabled'], childList: true, subtree: true, characterData: true }, () => live.rebuild());
     watchFieldsets(control, on, () => live.rebuild());
     return on.done;
   },
-};
+} satisfies PartDefinition<HTMLElement, SelectState>;

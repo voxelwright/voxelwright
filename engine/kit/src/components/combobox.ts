@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Combobox. A field you type in, and under it a float of rows that holds what matches what you
 // have typed. The focus never leaves the field: the arrow keys move a mark down the rows, Enter
 // takes the marked one into the field.
@@ -32,17 +31,32 @@
 import { halo, byTheme } from '../core/light.ts';
 import { listeners } from './util.ts';
 import { anchored, slabOnLight } from './popover.ts';
+import type { Live, PartDefinition } from '../core/stage.ts';
+import type { On } from './util.ts';
+
+/** What `vx-choose` says of the row that was taken: the combobox's field and the command palette's list send it. */
+export interface OptionChoice { option: HTMLElement; value: string }
+
+/** What the float of rows keeps in `live.state`. */
+export interface ComboboxState {
+  /** Where the marked row begins, in voxels from the float's top. null: no mark shows. */
+  at?: number | null;
+  /** Where its middle is. Missing until a row is marked. */
+  rowCenter?: number;
+  /** The float stands over its field, not under it. anchored() keeps it (popover.ts). */
+  above?: boolean;
+}
 
 let made = 0;
 /** Every option under a listbox, in order. */
-export const optionsOf = (list: Element) => [...list.querySelectorAll('[role="option"]')];
+export const optionsOf = (list: Element): HTMLElement[] => [...list.querySelectorAll<HTMLElement>('[role="option"]')];
 /** The options that can be marked now: not filtered out, not in a hidden group, not off. */
-export const shownOf = (list: Element) => optionsOf(list).filter((o) => !o.closest('[hidden]') && o.getAttribute('aria-disabled') !== 'true');
+export const shownOf = (list: Element): HTMLElement[] => optionsOf(list).filter((o) => !o.closest('[hidden]') && o.getAttribute('aria-disabled') !== 'true');
 /** What an option puts into the field: data-vx-value, or its own words without its trailing note. */
-export function valueOf(o: HTMLElement) {
+export function valueOf(o: HTMLElement): string {
   if (o.dataset.vxValue) return o.dataset.vxValue;
   let s = '';
-  for (const n of o.childNodes) if (n.nodeType === 3 || (n.nodeType === 1 && !n.matches('.vx-option-trail, kbd, .vx-keys'))) s += n.textContent;
+  for (const n of o.childNodes) if (n.nodeType === 3 || (n.nodeType === 1 && !(n as Element).matches('.vx-option-trail, kbd, .vx-keys'))) s += n.textContent;
   return s.replace(/\s+/g, ' ').trim();
 }
 const fold = (s: string) => s.toLocaleLowerCase().normalize('NFKD').replace(/\p{M}/gu, '');
@@ -52,7 +66,7 @@ const fold = (s: string) => s.toLocaleLowerCase().normalize('NFKD').replace(/\p{
  * into the field and data-vx-keywords, not a trailing note. Hide a group that has none left.
  * Returns how many are left.
  */
-export function sift(list: Element, q: string) {
+export function sift(list: Element, q: string): number {
   const k = fold(q.trim());
   let n = 0;
   for (const o of optionsOf(list)) {
@@ -60,17 +74,17 @@ export function sift(list: Element, q: string) {
     o.hidden = !hit;
     if (hit) n++;
   }
-  for (const g of list.querySelectorAll('[role="group"]')) g.hidden = !g.querySelector('[role="option"]:not([hidden])');
+  for (const g of list.querySelectorAll<HTMLElement>('[role="group"]')) g.hidden = !g.querySelector('[role="option"]:not([hidden])');
   return n;
 }
 
 /** Give every option an id, so the field can point at it. */
-export function nameOptions(list: Element) {
+export function nameOptions(list: Element): void {
   for (const o of optionsOf(list)) if (!o.id) o.id = `vx-option-${++made}`;
 }
 
 /** The empty result in words: the element's template ({q} is what was typed), kept the first time. */
-export function sayEmpty(node: Element | null, q: string, n: number) {
+export function sayEmpty(node: HTMLElement | null, q: string, n: number): void {
   if (!node) return;
   node.dataset.vxSay ??= node.textContent;
   node.textContent = node.dataset.vxSay.replace('{q}', q.trim());
@@ -79,13 +93,14 @@ export function sayEmpty(node: Element | null, q: string, n: number) {
 
 const MARK_X = 2;
 
-function wire(el: Element, on, live: { state: { at: number | null; rowCenter: number }; invalidate: () => void; vx: number; rebuild: () => void } | null) {
+// live: null where the page has no voxels.
+function wire(el: HTMLElement, on: On, live: Live<HTMLElement, ComboboxState> | null): (() => void) | undefined {
   const list = el.querySelector('[role="listbox"]') ?? el;
   if (!list.id || !el.showPopover) return;
-  const input = document.querySelector(`[aria-controls~="${CSS.escape(list.id)}"]`);
+  const input = document.querySelector<HTMLInputElement>(`[aria-controls~="${CSS.escape(list.id)}"]`);
   if (!input) return;
-  const well = input.closest('.vx-well') ?? input;
-  const empty = el.querySelector('.vx-combobox-empty');
+  const well = input.closest<HTMLElement>('.vx-well') ?? input;
+  const empty = el.querySelector<HTMLElement>('.vx-combobox-empty');
   nameOptions(list);
   const isOpen = () => el.matches(':popover-open');
   const active = () => { const id = input.getAttribute('aria-activedescendant'); return (id && document.getElementById(id)) || null; };
@@ -113,7 +128,7 @@ function wire(el: Element, on, live: { state: { at: number | null; rowCenter: nu
     }
     measure();
   };
-  const mark = (o: { id: string; scrollIntoView: (arg0: { block: string }) => void } | null, scroll = true) => {
+  const mark = (o: HTMLElement | null | undefined, scroll = true) => {
     if (o) input.setAttribute('aria-activedescendant', o.id); else input.removeAttribute('aria-activedescendant');
     if (o && scroll) o.scrollIntoView({ block: 'nearest' });
     sync();
@@ -121,7 +136,7 @@ function wire(el: Element, on, live: { state: { at: number | null; rowCenter: nu
   const open = () => { if (input.getAttribute('aria-expanded') !== 'true') input.setAttribute('aria-expanded', 'true'); sync(); };
   const close = () => { input.setAttribute('aria-expanded', 'false'); mark(null, false); };
   // the rows hold what matches; the float is placed again, as its height has changed
-  let put = () => {};
+  let put: () => unknown = () => {};
   const filter = () => {
     const n = sift(list, input.value);
     sayEmpty(empty, input.value, n);
@@ -136,12 +151,12 @@ function wire(el: Element, on, live: { state: { at: number | null; rowCenter: nu
     close();
     filter();
     input.dispatchEvent(new Event('change', { bubbles: true }));
-    input.dispatchEvent(new CustomEvent('vx-choose', { bubbles: true, detail: { option: o, value } }));
+    input.dispatchEvent(new CustomEvent<OptionChoice>('vx-choose', { bubbles: true, detail: { option: o, value } }));
   };
   const step = (by: number) => {
     const all = shownOf(list);
     if (!all.length) return;
-    const i = all.indexOf(active());
+    const i = all.indexOf(active()!); // -1 for no row, and for one that is not shown
     mark(all[i < 0 ? (by > 0 ? 0 : all.length - 1) : (i + by + all.length) % all.length]);
   };
 
@@ -150,9 +165,10 @@ function wire(el: Element, on, live: { state: { at: number | null; rowCenter: nu
     const vx = live?.vx ?? (parseFloat(getComputedStyle(el).getPropertyValue('--vx')) || 4);
     el.style.inlineSize = Math.max(1, Math.round(well.offsetWidth / vx)) * vx + 'px';
   };
-  on(el, 'beforetoggle', (e: { newState: string }) => { if (e.newState === 'open') sizeToField(); });
-  put = anchored(el, on, live, { trigger: () => well, gap: 2, duration: 0.16 });
-  on(el, 'toggle', (e: { newState: string }) => {
+  on(el, 'beforetoggle', (e) => { if (e.newState === 'open') sizeToField(); });
+  // two casts for popover.ts, which has no types of its own yet: they can go when it has
+  put = anchored(el, on, live as Live<HTMLElement, Required<ComboboxState>> | null, { trigger: () => well, gap: 2, duration: 0.16 } as Parameters<typeof anchored>[3]);
+  on(el, 'toggle', (e) => {
     const yes = e.newState === 'open';
     if ((input.getAttribute('aria-expanded') === 'true') !== yes) input.setAttribute('aria-expanded', String(yes));
     if (!yes && input.hasAttribute('aria-activedescendant')) input.removeAttribute('aria-activedescendant');
@@ -190,15 +206,15 @@ function wire(el: Element, on, live: { state: { at: number | null; rowCenter: nu
     } else if (e.key === 'Tab') { if (out) close(); }
   });
   // a press in the field opens the rows; a focus by Tab does not
-  on(input, 'pointerdown', (e: { button: number }) => { if (e.button === 0 && !isOpen() && !input.disabled && !input.readOnly) { filter(); open(); } });
+  on(input, 'pointerdown', (e) => { if (e.button === 0 && !isOpen() && !input.disabled && !input.readOnly) { filter(); open(); } });
   // a press on a row must not take the focus from the field
   on(el, 'pointerdown', (e) => e.preventDefault());
-  on(list, 'pointermove', (e) => { const o = e.target.closest?.('[role="option"]'); if (o && o !== active() && o.getAttribute('aria-disabled') !== 'true') mark(o, false); });
-  on(list, 'click', (e) => { const o = e.target.closest?.('[role="option"]'); if (o) choose(o); });
+  on(list, 'pointermove', (e) => { const o = (e.target as Element).closest?.<HTMLElement>('[role="option"]'); if (o && o !== active() && o.getAttribute('aria-disabled') !== 'true') mark(o, false); });
+  on(list, 'click', (e) => { const o = (e.target as Element).closest?.<HTMLElement>('[role="option"]'); if (o) choose(o); });
   on(list, 'scroll', measure, { passive: true });
-  on(input, 'focusout', (e: { relatedTarget: Node | null }) => { if (isOpen() && !el.contains(e.relatedTarget)) close(); });
+  on(input, 'focusout', (e) => { if (isOpen() && !el.contains(e.relatedTarget as Node | null)) close(); });
   // a press anywhere else closes them (a manual popover is not closed by the browser)
-  on(document, 'pointerdown', (e: { target: Node | null }) => { if (isOpen() && !el.contains(e.target) && !well.contains(e.target)) close(); }, true);
+  on(document, 'pointerdown', (e) => { if (isOpen() && !el.contains(e.target as Node | null) && !well.contains(e.target as Node | null)) close(); }, true);
   on.watch(input, { attributes: true, attributeFilter: ['aria-expanded', 'aria-activedescendant'] }, sync);
   on.watch(list, { childList: true, subtree: true }, () => { nameOptions(list); if (isOpen()) { filter(); sync(); } });
   sift(list, input.value);
@@ -222,7 +238,7 @@ export const combobox = {
   build(live, m) {
     slabOnLight(live, m);
     const { W, el, vx } = live, d = live.look.float, G = live.look.groove;
-    const first = el.querySelector('[role="option"]:not([hidden])') ?? el.querySelector('[role="option"]');
+    const first = el.querySelector<HTMLElement>('[role="option"]:not([hidden])') ?? el.querySelector<HTMLElement>('[role="option"]');
     const h = first ? Math.max(3, Math.round(first.offsetHeight / vx)) : 11;
     // the mark: light in the plate's top layer where a groove would be cut, moved from row to row
     const pick = m.part('pick');
@@ -239,11 +255,11 @@ export const combobox = {
     live.glowStrength = halo(live.theme === 'day' ? 0.04 : 0.025);
   },
 
-  bind(live: { state: { at: number | null; rowCenter: number }; invalidate: () => void; vx: number; rebuild: () => void } | null) {
+  bind(live) {
     const on = listeners();
     const stopResize = wire(live.el, on, live);
     return () => { stopResize?.(); on.done(); };
   },
 
-  plain(el: Element, on) { return wire(el, on, null); },
-};
+  plain(el, on) { return wire(el, on, null); },
+} satisfies PartDefinition<HTMLElement, ComboboxState>;

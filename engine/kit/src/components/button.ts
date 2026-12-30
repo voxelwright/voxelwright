@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Button. A cap standing on the page. Height is the affordance: it stands proud because it can
 // be pressed, and it goes down into the page when you press it. A disabled button sits low.
 
@@ -7,11 +6,23 @@ import { PRESS, RELEASE, CALM, reducedMotion } from '../core/motion.ts';
 import { cue } from '../core/sound.ts';
 import { ICONS } from '../core/icons.ts';
 import { watchFieldsets, listeners, wrapLabel } from './util.ts';
+import type { SpringShape } from '../core/motion.ts';
+import type { Part } from '../core/model.ts';
+import type { Live, PartDefinition } from '../core/stage.ts';
+import type { On } from './util.ts';
+
+/** What a key keeps in `live.state`. A look's key keeps the same. */
+export interface ButtonState {
+  /** Switched off: it does not answer. */
+  off?: boolean;
+  /** How high the top of its cap stands, in voxels. Missing until the first build. */
+  top?: number;
+}
 
 /** Draw a key's glyph in the space reserved by padding-inline-end, or in its middle on a key that is its glyph alone (`data-vx-icon-only`). */
-export function capIcon(live, cap, z: number, mat: string) {
+export function capIcon(live: Pick<Live, 'W' | 'H' | 'el' | 'look'>, cap: Part, z: number, mat: string): void {
   const { W, H, el, look } = live;
-  const glyph = (look.icons ?? ICONS)[el.dataset.vxIcon];
+  const glyph = (look.icons ?? ICONS)[el.dataset.vxIcon!]; // no name finds no glyph
   if (!glyph) return;
   const x = inlineX(live);
   const alone = el.hasAttribute('data-vx-icon-only');
@@ -21,19 +32,35 @@ export function capIcon(live, cap, z: number, mat: string) {
   }
 }
 
-const latched = (el: { getAttribute: (arg0: string) => string }) => el.getAttribute('aria-expanded') === 'true' || el.getAttribute('aria-pressed') === 'true';
+const latched = (el: Element) => el.getAttribute('aria-expanded') === 'true' || el.getAttribute('aria-pressed') === 'true';
+
+/** What holds a key down: a pointer's id, or the name of a key of the keyboard. */
+export type StrokeSource = number | string;
+
+/** What a stroke does besides its sound. */
+export interface StrokeOptions {
+  /** The key goes down, and comes up again. Only a key with voxels moves. */
+  push?: () => void;
+  lift?: () => void;
+  /** It comes up after each stroke, whatever its ARIA state says. */
+  momentary?: boolean;
+  /** What sounds the stroke, in place of cue(). */
+  play?: (name: 'press' | 'release') => void;
+  /** The keys of the keyboard that press it: `KeyboardEvent.key`. */
+  keys?: readonly string[];
+}
 
 // A stroke belongs to the finger or key that began it. CSS supplies the plain
 // pressed pose; a rendered key also moves its spring at contact and release.
-function wireStroke(el, on, { push, lift, momentary, play = cue, keys = [' ', 'Enter'] } = {}) {
-  let held = null;
-  const down = (source) => {
+function wireStroke(el: HTMLElement, on: On, { push, lift, momentary, play = cue, keys = [' ', 'Enter'] }: StrokeOptions = {}): () => void {
+  let held: StrokeSource | null = null;
+  const down = (source: StrokeSource) => {
     if (held !== null || el.matches(':disabled, [aria-disabled="true"]')) return;
     held = source;
     push?.();
     play('press');
   };
-  const up = (source, returned: boolean) => {
+  const up = (source: StrokeSource | null, returned: boolean) => {
     if (held === null || held !== source) return;
     held = null;
     if (!momentary && latched(el)) return;
@@ -76,7 +103,7 @@ export const button = {
     live.state.off = off;
     live.state.top = depth;
     live.faceZ = depth;
-    live.label(el.querySelector(':scope > .vx-label'), () => live.state.top + cap.tz);
+    live.label(el.querySelector(':scope > .vx-label'), () => live.state.top! + cap.tz); // set above
   },
 
   pose(live) {
@@ -91,7 +118,7 @@ export const button = {
     wrapLabel(el);
     const press = live.spring('press'), hover = live.spring('hover');
     const travel = () => live.model.keyTravel ?? Math.min(live.look.travel, Math.max(0, (live.state.top ?? live.look.rise) - 1));
-    const move = (target: number, spring: { k: number; c: number }) => {
+    const move = (target: number, spring: SpringShape) => {
       if (reducedMotion()) press.snap(target);
       else press.to(target, spring.k, spring.c);
       live.invalidate();
@@ -111,7 +138,7 @@ export const button = {
       if (el.matches(':disabled')) { reset(); press.snap(0); hover.snap(0); }
       live.rebuild();
     });
-    on(el, 'pointerenter', (e: { pointerType: string }) => {
+    on(el, 'pointerenter', (e) => {
       if (!momentary && e.pointerType === 'mouse' && !live.state.off && !reducedMotion()) {
         hover.to(0.5, CALM.k * 2, CALM.c * 1.4);
         live.invalidate();
@@ -122,7 +149,7 @@ export const button = {
       live.invalidate();
     });
     on.watch(el, { attributes: true, attributeFilter: ['disabled', 'aria-disabled', 'data-vx-material', 'data-vx-kind', 'data-vx-light', 'data-vx-icon', 'aria-expanded', 'aria-pressed'] }, (list) => {
-      if (list.some((r: { attributeName: string }) => r.attributeName !== 'aria-expanded' && r.attributeName !== 'aria-pressed')) {
+      if (list.some((r) => r.attributeName !== 'aria-expanded' && r.attributeName !== 'aria-pressed')) {
         if (el.matches(':disabled, [aria-disabled="true"]')) {
           reset();
           press.snap(0);
@@ -140,4 +167,4 @@ export const button = {
   },
 
   plain: wireStroke,
-};
+} satisfies PartDefinition<HTMLElement, ButtonState>;

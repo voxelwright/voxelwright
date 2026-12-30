@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Number stepper. A well for the number, and two small keys beside it: fewer, and more.
 // Tool: the kit's well (.vx-well) and the kit's key (.vx-button). This part draws nothing of its
 // own; it is what the keys do.
@@ -14,12 +13,14 @@
 
 
 import { watchFieldsets } from './util.ts';
+import type { PartDefinition } from '../core/stage.ts';
+import type { On } from './util.ts';
 
 const WAIT = 420, EVERY = 70; // ms: how long a key is held before it repeats, and how often then
 
-function wire(el, on) {
+function wire(el: HTMLElement, on: On): void {
   const input = el.querySelector('input');
-  const keys = [...el.querySelectorAll('[data-vx-step]')];
+  const keys = [...el.querySelectorAll<HTMLElement>('[data-vx-step]')];
   if (!input) return;
   const num = (name: string) => { const v = input.getAttribute(name); return v === null || v === '' || isNaN(Number(v)) ? null : Number(v); };
   const locked = () => input.matches(':disabled') || input.readOnly;
@@ -56,10 +57,10 @@ function wire(el, on) {
     return true;
   };
 
-  let timer = 0, repeating = null;
-  const presses = new Map();
+  let timer = 0, repeating: number | null = null; // the pointer that holds a key
+  const presses = new Map<number, { key: HTMLElement }>(); // by pointer
   const stop = () => { clearTimeout(timer); clearInterval(timer); timer = 0; repeating = null; };
-  const hold = (dir: number, id) => {
+  const hold = (dir: number, id: number) => {
     stop();
     repeating = id;
     timer = setTimeout(() => { timer = setInterval(() => { if (!step(dir)) stop(); }, EVERY); }, WAIT);
@@ -78,7 +79,7 @@ function wire(el, on) {
     // a click with no press before it is a key from the keyboard, or a screen reader
     on(key, 'click', (e) => {
       if (e.detail > 0) {
-        const id = e.pointerId ?? [...presses].find(([, stroke]) => stroke.key === key)?.[0];
+        const id = e.pointerId ?? [...presses].find(([, stroke]) => stroke.key === key)?.[0]!; // where there is neither, the next line finds no press
         if (presses.get(id)?.key === key) {
           presses.delete(id);
           return;
@@ -116,4 +117,4 @@ export const stepper = {
   name: 'stepper',
   selector: '.vx-stepper',
   plain: wire,
-};
+} satisfies PartDefinition;
