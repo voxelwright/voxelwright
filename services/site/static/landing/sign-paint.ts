@@ -1,5 +1,6 @@
 // The sign painter supplies enamel and lettering to the mesh's front faces.
-import type { PlateRow, SignLook, SignSettings } from "./signs.ts";
+import type { PlateRow, SignLook } from "./signs.ts";
+import type { Settings } from "./sky.ts";
 
 /** The two painted boards of the park directory. */
 export type BoardName = "station" | "settings";
@@ -242,7 +243,7 @@ export function paintBoards(atlas: HTMLCanvasElement, state: SignLook): void {
       target: "Frame target",
     };
     // The settings open only in the live city, which has given its own by then (home.ts).
-    const options = (state.settings ?? {}) as SignSettings;
+    const options = (state.settings ?? {}) as Settings;
     const quality = options.preset || "";
     const values: Record<string, string> = {
       preset: quality.charAt(0).toUpperCase() + quality.slice(1) + "  ▾",

@@ -2,21 +2,7 @@
 // that fall down the facades: a pale head, a green tail that fades behind it, and
 // cells that flicker as their glyph changes. Windows are pixels here, so a glyph
 // reads as a flicker in one pane. Original to this site; no font, sprite or footage.
-/** A moving or still picture for the city's windows. screen.ts paints it. */
-export interface WindowProgram {
-  /** False for a picture that is drawn once. */
-  moving: boolean;
-  /** The picture's height in pixels. Its width follows the view. */
-  rows?: number;
-  /** How much brighter than the picture its light is. */
-  gain?: number;
-  /** The second it holds when it is shown under Pause. */
-  still?: number;
-  /** For a program with its own clock: changes when there is a new picture to draw. */
-  key?(): number;
-  /** Fills the picture's RGBA bytes for a time in seconds. */
-  draw(px: Uint8ClampedArray, w: number, h: number, t: number): void;
-}
+import type { WindowProgram } from "./screen.ts";
 
 const hash = (n: number) => {
   const x = Math.sin(n * 127.1 + 311.7) * 43758.5453;

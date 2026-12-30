@@ -12,6 +12,7 @@ import type { SectionConfig, Site } from "./build.ts";
 import type { Listing } from "./compose.ts";
 import type { LayoutPage, Page } from "./pages.ts";
 import type { Post } from "./posts.ts";
+import type { Note } from "../static/rack/search.ts";
 
 /** A rail section with the notes in it. */
 export interface Section extends SectionConfig {
@@ -378,7 +379,7 @@ export function notesJson(site: Site, posts: Post[]): string {
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/[`*_#>|]+|^\s*[-:]+\s*$/gm, " ")
     .replace(/\s+/g, " ").trim();
-  return JSON.stringify(posts.map((p) => ({ title: p.title, url: postPath(site.base, p.slug), summary: p.summary, tags: p.tags, date: cardDate(p.date), minutes: minutesOf(p), text: words(p.body) })));
+  return JSON.stringify(posts.map((p): Note => ({ title: p.title, url: postPath(site.base, p.slug), summary: p.summary, tags: p.tags, date: cardDate(p.date), minutes: minutesOf(p), text: words(p.body) })));
 }
 
 export const tagLinks = (site: Site, post: Post): string => post.tags.map((t) => `<a href="${tagPath(site.base, t)}">${e(t)}</a>`).join(", ");

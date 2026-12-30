@@ -20,7 +20,8 @@ const radii = [0.017, 0.028, 0.044];
 
 import { codeRain } from "./matrix.ts";
 import { videoProgram } from "./video.ts";
-import type { WindowProgram } from "./matrix.ts";
+import type { WindowProgram } from "./screen.ts";
+import type { PaletteName } from "./mood.ts";
 import type { PaneColour, VideoProgram } from "./video.ts";
 import type { SignShown } from "./signs.ts";
 import type { Camera, Vec3 } from "./survey.ts";
@@ -29,13 +30,11 @@ import type { Camera, Vec3 } from "./survey.ts";
 type EggAction = "break" | "god" | "moon" | "rain" | "rickroll" | "apple" | "unplug" | "roll" | "rick" | "lives";
 /** The videos for the windows. */
 export type VideoName = "rickroll" | "apple";
-/** The weather an egg asks for: a name in `PALETTES` (mood.ts). */
-export type EggPalette = "matrix" | "apple" | "rick";
 
 interface EggVideo {
   src: string;
   title: string;
-  palette: EggPalette;
+  palette: PaletteName;
   /** The second shown when it starts under Pause. */
   still: number;
   outside: PaneColour | null;
@@ -52,7 +51,7 @@ export interface EggWorld {
   /** Shows a program on the city's windows, or fades it out for null. */
   show(program: WindowProgram | null): void;
   /** Rolls the weather toward a palette, from 0 (ordinary) to 1. */
-  mood(value: number, to?: EggPalette): void;
+  mood(value: number, to?: PaletteName): void;
   /** The moon's radius as a share of the view's height. */
   resizeMoon(radius: number): void;
   /** Turns the tow plane once around. */

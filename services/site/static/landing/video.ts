@@ -7,7 +7,7 @@
 // A program repaints only when the element shows a new frame ('key'), so a paused or
 // still-loading video costs no upload.
 
-import type { WindowProgram } from "./matrix.ts";
+import type { WindowProgram } from "./screen.ts";
 
 /** A colour from 0 to 255, then how much of a pane's own look it covers, also from 0 to 255. */
 export type PaneColour = [red: number, green: number, blue: number, cover: number];

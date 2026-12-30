@@ -74,6 +74,7 @@ export interface WindowProgram {
   /** The second of its clock that it shows when it starts under Pause. */
   still?: number;
   key?(): number;
+  /** Fills the picture's RGBA bytes for a time in seconds. */
   draw(px: Uint8ClampedArray<ArrayBuffer>, w: number, h: number, time: number): void;
 }
 export const ROWS = 90;

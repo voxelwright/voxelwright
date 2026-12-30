@@ -4,6 +4,7 @@ import { cellsPerMetre, surveyPoint, project, surveyCamera, cropCamera, framing,
 import { paintBoards, atlasSize } from "./sign-paint.ts";
 import type { Bounds, Camera, Crop, CroppedCamera, PlaceIndex, Vec3 } from "./survey.ts";
 import type { BoardName } from "./sign-paint.ts";
+import type { Settings } from "./sky.ts";
 
 /** One flat, four-sided piece of a sign. */
 export interface SignFace {
@@ -51,16 +52,6 @@ export interface Cabinet {
   menu: Board | null;
 }
 
-/** The graphics settings as the directory letters them. */
-export interface SignSettings {
-  preset: string;
-  /** From 0.3 to 1. */
-  scale: number;
-  dynamic: boolean;
-  /** Frames a second. */
-  target: number;
-}
-
 /** What the signs show. The page sends the fields that changed to `update`. */
 export interface SignShown {
   /** The name on the directory. */
@@ -88,7 +79,7 @@ export interface SignShown {
   paused?: boolean;
   /** The city's sound is on. */
   sound?: boolean;
-  settings?: SignSettings;
+  settings?: Settings;
 }
 
 /** What `rebuild` works out from the view's size. */
