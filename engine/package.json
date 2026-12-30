@@ -18,6 +18,7 @@
     "studio": "node studio/bridge.mjs",
     "player": "npm run -s core && node player/build.mjs",
     "check": "node test/all.mjs",
+    "perf": "node perf/cli.mjs",
     "pre-push:shaders": "node test/pre-push-shader-gate.mjs",
     "typecheck": "tsc --noEmit",
     "sf": "node test/sf-suite.mjs",
