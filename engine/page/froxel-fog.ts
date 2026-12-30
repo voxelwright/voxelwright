@@ -1411,8 +1411,21 @@ export async function createFroxelFog(
     shader(device, 'froxel-fog-composite', COMPOSITE_WGSL),
   ])
 
+  const edgeLayout = device.createBindGroupLayout({
+    label: 'froxel-discontinuity-bgl',
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: '3d' } },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'depth', viewDimension: '2d' } },
+      { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+      { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+      { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+    ],
+  })
   const edgePipeline = await createComputePipelineAsync(device, {
-    layout: 'auto', compute: { module: compositeModule, entryPoint: 'cs_discontinuity' },
+    label: 'froxel-discontinuity',
+    layout: device.createPipelineLayout({ label: 'froxel-discontinuity-pl', bindGroupLayouts: [edgeLayout] }),
+    compute: { module: compositeModule, entryPoint: 'cs_discontinuity' },
   }, { warmPhase: 'first5m', minTier: 'med' })
   const edgeMask = device.createBuffer({
     label: 'froxel-discontinuity', size: maskBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
@@ -1779,7 +1792,7 @@ export async function createFroxelFog(
       edgeViewport = viewport
       edgeDepth = depth
       edgeBind = device.createBindGroup({
-        layout: edgePipeline.getBindGroupLayout(0),
+        layout: edgeLayout,
         entries: [
           { binding: 0, resource: integratedView },
           { binding: 2, resource: { buffer: samplingUniforms } },
