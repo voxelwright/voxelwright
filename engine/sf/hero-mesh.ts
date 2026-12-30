@@ -1,20 +1,50 @@
-// @ts-nocheck
 import { deflateRawSync } from 'node:zlib'
-import { getFineCore } from '../page/fine-core.ts'
+import { getFineCore, type FineCore } from '../page/fine-core.ts'
 import { HMS1_ATLAS_SIDES, MAX_HERO_SUBROLE, MAX_HMS_BYTES, MAX_HMS_TRIANGLES } from '../page/hero-limits.mjs'
 export { MAX_HMS_BYTES, MAX_HMS_TRIANGLES } from '../page/hero-limits.mjs'
+import type { CoreSubset } from '../page/core-abi.d.ts'
+import type { Bytes, Floats, Vec3 } from './shapes.ts'
 
-export function stageHeroGeometry(positions, indices) {
+/** The core with the exports this file calls (`hero_topology.rs`, `hero_format.rs`). */
+type HeroCore = FineCore & CoreSubset<
+  | 'hero_topology_room' | 'hero_topology_indices' | 'hero_topology_inspect' | 'hero_topology_summary' | 'hero_topology_membership'
+  | 'hero_seeds_ptr' | 'hero_parts_ptr' | 'hero_reduce' | 'hero_reduced_vertices' | 'hero_reduced_positions'
+  | 'hero_reduced_indices' | 'hero_reduced_labels' | 'hero_source_build' | 'hero_query_room' | 'hero_query_surface' | 'hero_quantize'
+  | 'hms_input_room' | 'hms_validate' | 'hms_pack' | 'hms_output_ptr'
+  | 'hero_mechanical_room' | 'hero_mechanical_pack' | 'hero_mechanical_bounds' | 'hero_mechanical_ptr',
+  'hero_reduced_parts'
+>
+
+/** A piece of a surface that hangs together by its edges. */
+export interface HeroComponent { triangles: number; vertices: number; edges: number; invalidEdges: number; firstTriangle: number; euler: number }
+export interface HeroTopology { components: HeroComponent[]; /** A component for each triangle. */ membership: Uint32Array<ArrayBuffer> }
+export interface ReducedExterior { positions: Floats; indices: Uint32Array<ArrayBuffer>; /** One for each triangle, as given. */ labels: Bytes; parts?: Bytes }
+
+/** What `packHeroMesh` packs. */
+export interface HmsInput {
+  /** Eight a vertex: position, normal, uv. */
+  vertices: Float32Array
+  /** Four a vertex: layer, flags, sub-role, part. */
+  tags: Uint8Array
+  /** Four a range: first index, how many, layer, sub-role. */
+  ranges: Uint32Array
+  indices: Uint16Array
+  /** RGBA, square. */
+  atlas: Uint8Array
+}
+
+export function stageHeroGeometry(positions: ArrayLike<number>, indices: ArrayLike<number>): HeroCore {
   if (positions.length % 3 || indices.length % 3) {
     throw new Error('invalid hero topology input lengths')
   }
-  const core = getFineCore()
+  // `getFineCore` gives every export and names only the fine ones. An old core without these is refused below.
+  const core = getFineCore() as HeroCore | null
   if (!core?.hero_topology_room) throw new Error('hero topology requires a fresh npm --prefix engine run core')
   const positionPtr = core.hero_topology_room(positions.length / 3, indices.length / 3)
   if (!positionPtr) {
     const v = positions.length / 3, t = indices.length / 3
     if (v < 3 || t < 1) throw new Error(`hero topology input is empty (${v} vertices, ${t} triangles)`)
-    const limit = core.source_max_vertices ? ` of ${core.source_max_vertices()} vertices and ${core.source_max_triangles()} triangles` : ''
+    const limit = core.source_max_vertices ? ` of ${core.source_max_vertices()} vertices and ${core.source_max_triangles!()} triangles` : ''
     throw new Error(`hero topology input is too large: ${v} vertices and ${t} triangles, over the core's limit${limit}`)
   }
   new Float32Array(core.memory.buffer, positionPtr, positions.length).set(positions)
@@ -26,12 +56,12 @@ export function stageHeroGeometry(positions, indices) {
  * Inspect positions in the actual stage-one fine-grid pose. The returned
  * membership has one sorted component ID per original triangle.
  */
-export function inspectHeroTopology(positions: Float32Array<ArrayBuffer>, indices) {
+export function inspectHeroTopology(positions: ArrayLike<number>, indices: ArrayLike<number>): HeroTopology {
   const core = stageHeroGeometry(positions, indices)
   const words = core.hero_topology_inspect()
   if (!words) throw new Error('hero topology contains invalid vertices or degenerate triangles')
   const summary = new Uint32Array(core.memory.buffer, core.hero_topology_summary(), words)
-  const components: { triangles: number; vertices: number; edges: number; invalidEdges: number; firstTriangle: number; euler: number }[] = []
+  const components: HeroComponent[] = []
   for (let i = 0; i < words; i += 5) {
     const [triangles, vertices, edges, invalidEdges, firstTriangle] = summary.subarray(i, i + 5)
     components.push({ triangles, vertices, edges, invalidEdges, firstTriangle, euler: vertices - edges + triangles })
@@ -46,7 +76,7 @@ export { HERO_SUBROLES } from '../page/hero-limits.mjs'
 const ATLAS_LENGTHS = HMS1_ATLAS_SIDES.map((side) => side * side * 4)
 
 function hmsInput(length: number) {
-  const core = getFineCore()
+  const core = getFineCore() as HeroCore | null // as in stageHeroGeometry
   if (!core?.hms_input_room) throw new Error('HMS1 requires a fresh npm --prefix engine run core')
   const ptr = core.hms_input_room(length)
   if (!ptr) throw new Error('HMS1 input length exceeds the core limits')
@@ -54,7 +84,7 @@ function hmsInput(length: number) {
 }
 
 /** Check the complete packed payload before it can be published. */
-export function validateHeroMesh(data: ArrayLike<number>) {
+export function validateHeroMesh(data: Uint8Array) {
   if (!(data instanceof Uint8Array)) throw new Error('HMS1 input must be bytes')
   const { core, bytes } = hmsInput(data.byteLength)
   bytes.set(data)
@@ -63,7 +93,7 @@ export function validateHeroMesh(data: ArrayLike<number>) {
 
 /** Pack eight float attributes (xyz, normal, uv) plus four byte tags per vertex, and one square RGBA8 atlas whose
  * side is one of HMS1_ATLAS_SIDES (128 x 128 unless a sub-mesh's albedo blocks need 256 x 256). */
-export function packHeroMesh({ vertices, tags, ranges, indices, atlas }) {
+export function packHeroMesh({ vertices, tags, ranges, indices, atlas }: HmsInput) {
   const vertexCount = vertices.length / 8
   const rangeCount = ranges.length / 4
   if (!Number.isInteger(vertexCount) || tags.length !== vertexCount * 4
@@ -102,7 +132,7 @@ export function packHeroMesh({ vertices, tags, ranges, indices, atlas }) {
   return new Uint8Array(core.memory.buffer, core.hms_output_ptr(), length).slice()
 }
 
-function diagnoseHmsRejection({ vertices, tags, ranges, indices, vertexCount, rangeCount, estBytes }) {
+function diagnoseHmsRejection({ vertices, tags, ranges, indices, vertexCount, rangeCount, estBytes }: Omit<HmsInput, 'atlas'> & { vertexCount: number; rangeCount: number; estBytes: number }) {
   if (estBytes > MAX_HMS_BYTES) return `estBytes>${MAX_HMS_BYTES}`
   if (indices.length / 3 > MAX_HMS_TRIANGLES) return `tris>${MAX_HMS_TRIANGLES}`
   for (let v = 0; v < vertexCount; v++) {
@@ -146,7 +176,7 @@ function diagnoseHmsRejection({ vertices, tags, ranges, indices, vertexCount, ra
 }
 
 /** Simplify welded exterior geometry in the core's shared fine-grid pose. */
-export function reduceHeroExterior(positions: Float32Array<ArrayBuffer>, indices: Uint32Array<ArrayBuffer>, labels: Uint8Array<ArrayBuffer>, target: number, parts = null) {
+export function reduceHeroExterior(positions: ArrayLike<number>, indices: ArrayLike<number>, labels: ArrayLike<number>, target: number, parts: ArrayLike<number> | null = null): ReducedExterior {
   if (labels.length * 3 !== indices.length || !Number.isInteger(target) || target < 4) {
     throw new Error('invalid hero reduction input')
   }
@@ -174,12 +204,12 @@ export function reduceHeroExterior(positions: Float32Array<ArrayBuffer>, indices
 }
 
 /** Stage a labelled surface, then transfer closest source face and barycentrics in one batch. */
-export function heroSurface(positions, indices: Uint32Array<ArrayBuffer>, labels: Uint8Array<ArrayBuffer>) {
+export function heroSurface(positions: ArrayLike<number>, indices: ArrayLike<number>, labels: ArrayLike<number>) {
   if (labels.length * 3 !== indices.length) throw new Error('invalid hero surface input')
   const core = stageHeroGeometry(positions, indices)
   new Uint8Array(core.memory.buffer, core.hero_seeds_ptr(), labels.length).set(labels)
   if (!core.hero_source_build()) throw new Error('invalid hero source surface')
-  return (queries: Float32Array<ArrayBuffer>, cosine = -1) => {
+  return (queries: ArrayLike<number>, cosine = -1) => {
     if (!queries.length) return new Float32Array()
     if (queries.length % 7) throw new Error('invalid hero surface query')
     const ptr = core.hero_query_room(queries.length / 7)
@@ -191,17 +221,17 @@ export function heroSurface(positions, indices: Uint32Array<ArrayBuffer>, labels
   }
 }
 
-export const difference = (a: number[], b: { [x: string]: number }) => a.map((x: number, i: string | number) => x - b[i])
+export const difference = (a: number[], b: ArrayLike<number>) => a.map((x, i) => x - b[i])
 export const cross = (a: number[], b: number[]) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 export const dot = (a: number[], b: number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 export const unit = (p: number[]) => {
   const norm = Math.hypot(...p)
-  return norm > 0 ? p.map((x: number) => x / norm) : [0, 0, 0]
+  return norm > 0 ? p.map((x) => x / norm) : [0, 0, 0]
 }
-export const pointAt = (positions: { subarray: (arg0: number, arg1: number) => Iterable<unknown> | ArrayLike<unknown> }, i: number) => Array.from(positions.subarray(i * 3, i * 3 + 3))
-export const blend = (values, weights: { [x: string]: number }) => Array.from(values[0], (_, i) => values.reduce((v: number, p: number[], j: string | number) => v + p[i] * weights[j], 0))
+export const pointAt = (positions: Float32Array, i: number) => Array.from(positions.subarray(i * 3, i * 3 + 3))
+export const blend = (values: ArrayLike<number>[], weights: ArrayLike<number>) => Array.from(values[0], (_, i) => values.reduce((v: number, p, j) => v + p[i] * weights[j], 0))
 
-export function quantizeHeroExterior(exterior) {
+export function quantizeHeroExterior<T extends { positions: ArrayLike<number>; indices: ArrayLike<number> }>(exterior: T) {
   const core = stageHeroGeometry(exterior.positions, exterior.indices)
   const ptr = core.hero_quantize()
   if (!ptr) throw new Error('hero exterior cannot map to float16 without a degenerate or reversed triangle')
@@ -211,9 +241,9 @@ export function quantizeHeroExterior(exterior) {
 
 /** Compact mechanical ownership in primary-grid coordinates. Within the box
  * each (x,y) row stores z in consecutive bits, least significant bit first. */
-export function packHeroMechanical(authored, size) {
-  const core = getFineCore()
-  if (!(authored instanceof Uint8Array) || authored.length !== size.reduce((a: number,b: number) => a*b,1)) {
+export function packHeroMechanical(authored: Uint8Array, size: Vec3) {
+  const core = getFineCore() as HeroCore // as in stageHeroGeometry, but unchecked: with no core built the first call throws
+  if (!(authored instanceof Uint8Array) || authored.length !== size.reduce((a,b) => a*b,1)) {
     throw new Error('invalid hero mechanical grid')
   }
   const ptr = core.hero_mechanical_room(...size)

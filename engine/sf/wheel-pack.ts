@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Reusable bespoke wheel pack builder & inspector (`WHL1`, #1094).
 //
 // Builds validated 3-LOD indexed `WHL1` wheel packs from:
@@ -17,20 +16,45 @@ import { fileURLToPath } from 'node:url'
 import {
   assertValidWheelId, decodeWheelPack, encodeWheelPack, isValidWheelId,
   WHEEL_LOD_COUNT, WHEEL_PACK_MAGIC, WHEEL_VERT_FLOATS,
+  type DecodedWheelPack, type WheelPackHeader, type WheelPackLodData,
 } from '../page/wheel-pack.ts'
-import { buildWheelMeshIndexed, decodeRimMesh } from '../page/wheels.ts'
-import { bakeHeroRimCenter } from './wheel-rim.ts'
+import { buildWheelMeshIndexed, decodeRimMesh, type WheelIndexedMesh } from '../page/wheels.ts'
+import { bakeHeroRimCenter, type RimStats } from './wheel-rim.ts'
+import type { WheelLook } from '../page/living/types.ts'
+import type { Bytes, Vec3 } from './shapes.ts'
+
+/** One level of detail, counted. */
+export interface WheelLodAudit { lod: number; vertices: number; triangles: number; inward: number; degenerate: number; mixedKind: number }
+export interface WheelAudit extends Pick<WheelPackHeader, 'id' | 'source' | 'rimShare' | 'style'> { lods: WheelLodAudit[] }
+export interface WheelPackInfo { id: string; fileName: string; bytes: number; header: WheelPackHeader; audit: WheelAudit }
+
+/** A wheel to make from a rim's GLB. Colours are sRGB, 0 to 1. */
+export interface RimWheelOptions {
+  /** In-game name, never a brand's. */
+  id: string
+  /** The rim's radius as a share of the wheel's. */
+  rimShare?: number
+  tread?: WheelPackHeader['tread']
+  /** 0 a square shoulder to 1 a round one. */
+  shoulder?: number
+  lettering?: boolean
+  rim?: Vec3
+  caliper?: Vec3
+  cap?: Vec3
+  targetTris?: number
+  cacheDir?: string | null
+}
 
 /** Hard disk ceiling for one reusable wheel pack (2 MiB uncompressed; typical pack is ~100–250 KiB). */
 export const WHEEL_PACK_MAX_BYTES = 2 * 1024 * 1024
 const WHEEL_FILE_RE = /^([a-z0-9][a-z0-9_-]{0,63})\.bin$/
 
 /** Verifies outward CCW winding, zero degenerate triangles, and LOD reduction budgets on a decoded WHL1 pack. */
-export function auditWheelPack(pack: import('../page/wheel-pack.ts').DecodedWheelPack) {
+export function auditWheelPack(pack: DecodedWheelPack): WheelAudit {
   const { header, lods } = pack
   assertValidWheelId(header.id)
   if (lods.length !== WHEEL_LOD_COUNT) throw new Error(`${header.id}: expected ${WHEEL_LOD_COUNT} LODs`)
-  const stats: { lod: number; vertices: number; triangles: number; inward: number; degenerate: number; mixedKind: number }[] = []
+  const stats: WheelLodAudit[] = []
   for (const lod of lods) {
     const v = lod.vertices
     const idx = lod.indices
@@ -78,7 +102,7 @@ export function auditWheelPack(pack: import('../page/wheel-pack.ts').DecodedWhee
 }
 
 /** Validates a `<wheelId>.bin` file on disk or in memory for build/shipping gates. */
-export function inspectWheelPackFile(fileName: string, rawBytes: NonSharedBuffer) {
+export function inspectWheelPackFile(fileName: string, rawBytes: Uint8Array<ArrayBuffer> | ArrayBuffer): WheelPackInfo {
   const m = WHEEL_FILE_RE.exec(fileName)
   if (!m) throw new Error(`${fileName} is not named <wheel_id>.bin`)
   const id = m[1]
@@ -97,7 +121,7 @@ export function inspectWheelPackFile(fileName: string, rawBytes: NonSharedBuffer
 }
 
 /** Ensures every triangle in an indexed mesh has outward CCW winding agreeing with its vertex normals, dropping degenerates. */
-function enforceOutwardWinding(mesh: import('../page/wheels.ts').WheelIndexedMesh) {
+function enforceOutwardWinding(mesh: WheelIndexedMesh): WheelPackLodData {
   const v = mesh.vertices
   const srcIdx = mesh.indices
   const kept: number[] = []
@@ -136,7 +160,8 @@ export function packWheelFromGlb(glbPath: string, {
   cap = [0.08, 0.09, 0.11],
   targetTris = 1600,
   cacheDir = null,
-} = {}) {
+}: RimWheelOptions = {} as RimWheelOptions): // a call without an id is refused by its first line
+  { bytes: Bytes; audit: WheelAudit; rimStats: RimStats } {
   assertValidWheelId(id)
   const bakedRim = bakeHeroRimCenter(glbPath, {
     targetTris,
@@ -147,7 +172,7 @@ export function packWheelFromGlb(glbPath: string, {
   })
   // Validate decoded soup finiteness
   decodeRimMesh({ count: bakedRim.count, dataB64: bakedRim.dataB64 })
-  const look = {
+  const look: WheelLook = {
     size: rimShare,
     tread,
     shoulder,
@@ -176,7 +201,7 @@ export function packWheelFromGlb(glbPath: string, {
   return { bytes, audit, rimStats: bakedRim.stats }
 }
 
-export function writeWheelPackAtomic(outPath: string, bytes: Uint8Array<ArrayBuffer>) {
+export function writeWheelPackAtomic(outPath: string, bytes: Uint8Array) {
   mkdirSync(dirname(outPath), { recursive: true })
   const tmp = `${outPath}.${process.pid}.part`
   writeFileSync(tmp, bytes)
@@ -193,7 +218,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     const flag = (k: string, def: string) => { const i = rest.indexOf(`--${k}`); return i >= 0 ? rest[i + 1] : def }
     const id = flag('id', basename(outPath, '.bin'))
     const rimShare = Number(flag('rim-share', '0.68'))
-    const tread = flag('tread', 'rib')
+    const tread = flag('tread', 'rib') as WheelPackHeader['tread'] // taken as typed: an unknown word is not refused here
     const res = packWheelFromGlb(glbPath, { id, rimShare, tread })
     writeWheelPackAtomic(outPath, res.bytes)
     console.log(`wheel ${id}: ${res.bytes.byteLength} B  L0=${res.audit.lods[0].triangles}t L1=${res.audit.lods[1].triangles}t L2=${res.audit.lods[2].triangles}t`)

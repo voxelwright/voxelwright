@@ -1,11 +1,32 @@
-// @ts-nocheck
 // Keep the native tool private to the offline pipeline. Cargo checks freshness
 // (also across worktrees and concurrent runs) and never needs the network.
 import { spawn } from 'node:child_process'
 import { availableParallelism, endianness } from 'node:os'
 import { fileURLToPath } from 'node:url'
 
-export async function filterSource({ positions, normals, indices, classes, fair, midZ = 0, workers = availableParallelism() }) {
+import type { Floats } from './shapes.ts'
+
+/** The two filters' settings (source-fair.ts says what each does). Lengths are cells. */
+export interface FairFilter {
+  readonly graph: { readonly iterations: number; readonly sigmaDeg: number }
+  readonly ball: { readonly cell: number; readonly radius: number; readonly sigmaDeg: number; readonly passes: number; readonly tangentShare: number }
+}
+export interface FilterInput {
+  positions: Float32Array
+  normals: Float32Array
+  indices: ArrayLike<number>
+  /** One for each vertex. A vertex reads only its own class. */
+  classes: Uint8Array
+  fair: FairFilter
+  /** The car's middle plane. Positions are moved only with one: left out or 0, they come back as null. */
+  midZ?: number
+  workers?: number
+}
+export interface FilteredSource { normals: Floats; positions: Floats | null; log: string }
+
+export function filterSource(input: FilterInput & { midZ: number }): Promise<FilteredSource & { positions: Floats }>
+export function filterSource(input: FilterInput): Promise<FilteredSource>
+export async function filterSource({ positions, normals, indices, classes, fair, midZ = 0, workers = availableParallelism() }: FilterInput): Promise<FilteredSource> {
   const n = classes.length
   if (endianness() !== 'LE' || !(positions instanceof Float32Array) || !(normals instanceof Float32Array) ||
       !(classes instanceof Uint8Array) || positions.length !== n * 3 || normals.length !== n * 3) throw new Error('invalid source-fair buffers')
@@ -15,7 +36,7 @@ export async function filterSource({ positions, normals, indices, classes, fair,
   const proc = spawn('cargo', ['run', '--quiet', '--release', '--locked', '--offline', '--manifest-path', 'car-fair/Cargo.toml',
     '--target-dir', 'target/car-fair', '--', ...params.map(String)], { cwd: fileURLToPath(new URL('../core', import.meta.url)) })
   const output = new Float32Array(n * (midZ ? 6 : 3)), bytes = Buffer.from(output.buffer)
-  let count = 0, stderr = '', pipeError: Error
+  let count = 0, stderr = '', pipeError: Error | undefined
   proc.stderr.setEncoding('utf8').on('data', (s) => { stderr += s })
   proc.stdin.on('error', (e) => { pipeError = e })
   proc.stdout.on('data', (chunk) => { chunk.copy(bytes, count); count += chunk.length })

@@ -1,13 +1,42 @@
-// @ts-nocheck
 // Standalone alloy rim centre baker (`bakeHeroRimCenter`) and shared triangle-soup reduction/cache
 // helpers extracted from `sf/hero-modules.mjs` so `sf/wheel-pack.ts` (used by `sf/build.ts` and
 // WHL1 packing) does not transitively pull in the Gen 2 HMS1 hero-module pipeline.
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync, type PathLike } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { readGlb } from './glb-read.ts'
+import { readGlb, type SceneMesh } from './glb-read.ts'
 import { heroSurface, inspectHeroTopology, reduceHeroExterior } from './hero-mesh.ts'
+import type { Bytes, Floats, Picture } from './shapes.ts'
+
+type U32 = Uint32Array<ArrayBuffer>
+/** A GLB: the path of its file, or its bytes. */
+export type GlbSource = string | Uint8Array<ArrayBuffer>
+/** What a bake tells about itself. `cachedBake` adds `cache` for a file's path. */
+export interface BakeStats { cache?: 'hit' | 'miss' }
+/** How `cachedBake` keeps a bake: `Meta` as JSON, and bytes after it. */
+export interface BakeCodec<Baked, Meta> {
+  encode: (baked: Baked) => { meta: Meta; bytes: Uint8Array | null }
+  decode: (entry: { meta: Meta; bytes: Bytes }) => Baked
+  /** The module whose source is part of the key. */
+  moduleUrl?: string
+}
+/** Radius and axle depths of the unit wheel. A null `cacheDir` bakes afresh. */
+export interface RimOptions { targetTris?: number; rimRadius?: number; faceZ0?: number; faceZ1?: number; cacheDir?: string | null }
+export interface RimStats extends BakeStats { sourceTriangles: number; triangles: number; method: ReducedSoup['method']; fallback?: string; axle: string; faceSign: number }
+/** `WheelLook.rimMesh` and how it was made. */
+export interface RimCentre { count: number; dataB64: string; stats: RimStats }
+/** `labels` has one for each triangle. */
+export interface ReducedSoup {
+  positions: Floats
+  indices: U32
+  labels: Bytes
+  method: 'none' | 'qem' | 'cluster'
+  /** With `cluster`: the input triangle that each came from, the grid's cells along the longest side, and why QEM did not run. */
+  source?: number[]
+  resolution?: number
+  fallback?: string
+}
 
 export const LAYER = Object.freeze({ PAINT: 0, GLASS: 1, TRIM_MATTE: 2, CHROME_METAL: 3, LAMP: 4 })
 // wheels.ts finish kinds.
@@ -17,16 +46,16 @@ const WHEEL_VERT_FLOATS = 15
 export const DEFAULT_MODULE_CACHE = join(homedir(), '.village', 'engine', 'bake-cache')
 // Bumped by hand for changes outside this file that alter a bake; this file's own source is hashed in too.
 const CACHE_VERSION = 'hero-modules:4'
-const selfDigests = new Map()
-const digests = new Map()
+const selfDigests = new Map<string, string>()
+const digests = new Map<string, string>()
 
 /** SHA-256 of a GLB: bytes are hashed directly; a path is memoised by (path, size, mtime) in memory and on disk. */
-function glbDigest(src: string, cacheDir: PathLike) {
+function glbDigest(src: GlbSource, cacheDir: string) {
   if (typeof src !== 'string') return createHash('sha256').update(src).digest('hex')
   const abs = resolve(src), st = statSync(abs), memo = `${abs}|${st.size}|${st.mtimeMs}`
   if (digests.has(memo)) return digests.get(memo)
   const file = join(cacheDir, 'glb-digests.json')
-  let known = {}
+  let known: Record<string, string | undefined> = {} // from disk: a value counts only when it reads as a digest
   try { known = JSON.parse(readFileSync(file, 'utf8')) } catch { /* first use or unreadable: rebuild it */ }
   let digest = known[memo]
   if (typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) {
@@ -46,7 +75,7 @@ function glbDigest(src: string, cacheDir: PathLike) {
  * paths are cached (`cacheDir: null` turns it off); in-memory GLB bytes always bake fresh. A cache file is
  * `[u32 meta length][meta JSON][payload bytes]`; an unreadable one is rebaked and replaced.
  */
-export function cachedBake(kind: string, src: string, opts, fresh, { encode, decode, moduleUrl = import.meta.url }) {
+export function cachedBake<Baked extends { stats: BakeStats }, Meta>(kind: string, src: GlbSource, opts: { cacheDir?: string | null }, fresh: () => Baked, { encode, decode, moduleUrl = import.meta.url }: BakeCodec<Baked, Meta>): Baked {
   const { cacheDir = DEFAULT_MODULE_CACHE, ...rest } = opts
   if (typeof src !== 'string' || !cacheDir) return fresh()
   let selfDigest = selfDigests.get(moduleUrl)
@@ -61,7 +90,7 @@ export function cachedBake(kind: string, src: string, opts, fresh, { encode, dec
     try {
       const buf = readFileSync(path)
       const metaLength = buf.readUInt32LE(0)
-      const meta = JSON.parse(buf.toString('utf8', 4, 4 + metaLength))
+      const meta: Meta = JSON.parse(buf.toString('utf8', 4, 4 + metaLength)) // written below, under a key that covers this module's source
       const value = decode({ meta, bytes: new Uint8Array(buf.subarray(4 + metaLength)) })
       return { ...value, stats: { ...value.stats, cache: 'hit' } }
     } catch { /* corrupt entry: rebake below */ }
@@ -79,12 +108,12 @@ export function cachedBake(kind: string, src: string, opts, fresh, { encode, dec
   return { ...value, stats: { ...value.stats, cache: 'miss' } }
 }
 
-export const glbOf = (src: string) => readGlb(typeof src === 'string' ? readFileSync(src) : src, { hero: true })
+export const glbOf = (src: GlbSource) => readGlb(typeof src === 'string' ? readFileSync(src) : src, { hero: true })
 export const clamp01 = (x: number) => Math.max(0, Math.min(1, x))
 const linear = (v: number) => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4
 
 /** Bilinear-free nearest sample of an RGBA texture (`readPng` shape) at a wrapped UV, as 0..1 floats. */
-function sampleTex(tex: { width: number; height: number; data: number[] }, u: number, v: number) {
+function sampleTex(tex: Picture | null, u: number, v: number) {
   if (!tex) return null
   const x = Math.min(tex.width - 1, Math.max(0, Math.floor((u - Math.floor(u)) * tex.width)))
   const y = Math.min(tex.height - 1, Math.max(0, Math.floor((v - Math.floor(v)) * tex.height)))
@@ -93,7 +122,7 @@ function sampleTex(tex: { width: number; height: number; data: number[] }, u: nu
 }
 
 /** Surface look at one source UV: linear colour, albedo, alpha, metallic and roughness (glTF B and G). */
-export function lookAt(glb: { baseTex: { width: number; height: number; data: number[] }; mrTex: { width: number; height: number; data: number[] } }, u: number, v: number) {
+export function lookAt(glb: Pick<SceneMesh, 'baseTex' | 'mrTex'>, u: number, v: number) {
   const base = sampleTex(glb.baseTex, u, v) ?? [0.8, 0.8, 0.8, 1]
   const mr = sampleTex(glb.mrTex, u, v)
   const colour = base.slice(0, 3).map(linear)
@@ -104,7 +133,7 @@ export function lookAt(glb: { baseTex: { width: number; height: number; data: nu
   }
 }
 
-export function bounds(positions) {
+export function bounds(positions: ArrayLike<number>) {
   const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity]
   for (let i = 0; i < positions.length; i += 3) for (let k = 0; k < 3; k++) {
     min[k] = Math.min(min[k], positions[i + k])
@@ -117,7 +146,7 @@ export function bounds(positions) {
 export const ZERO_AREA = 1e-30
 
 /** Drop triangles with a repeated corner or a squared cross product at or below `minCross2`; `kept` maps back. */
-export function dropDegenerate(positions, indices: number[] | Uint32Array<ArrayBuffer>, keep = null, minCross2 = 1e-14) {
+export function dropDegenerate(positions: ArrayLike<number>, indices: ArrayLike<number>, keep: ArrayLike<number> | null = null, minCross2 = 1e-14): { indices: U32; kept: number[] } {
   const out: number[] = [], kept: number[] = []
   for (let f = 0; f < indices.length / 3; f++) {
     const [a, b, c] = [0, 1, 2].map((k) => indices[f * 3 + k])
@@ -138,12 +167,12 @@ export function dropDegenerate(positions, indices: number[] | Uint32Array<ArrayB
  * shells): snap vertices to a uniform grid, average each cell in vertex order, drop collapsed and duplicate
  * triangles, and shrink the grid until at most `target` triangles remain. `labels` ride with their triangles.
  */
-export function clusterDecimate(positions, indices: Uint32Array<ArrayBuffer>, labels: Uint8Array<ArrayBuffer>, target: number) {
+export function clusterDecimate(positions: ArrayLike<number>, indices: ArrayLike<number>, labels: ArrayLike<number>, target: number) {
   const { min, max } = bounds(positions)
   const extent = Math.max(1e-6, ...max.map((x, i) => x - min[i]))
   const run = (res: number) => {
     const cell = extent / res
-    const key = new Map(), sums: number[][] = [], remap = new Uint32Array(positions.length / 3)
+    const key = new Map<number, number>(), sums: number[][] = [], remap = new Uint32Array(positions.length / 3)
     for (let v = 0; v < positions.length / 3; v++) {
       const ix = Math.floor((positions[v * 3] - min[0]) / cell), iy = Math.floor((positions[v * 3 + 1] - min[1]) / cell)
       const iz = Math.floor((positions[v * 3 + 2] - min[2]) / cell)
@@ -176,7 +205,7 @@ export function clusterDecimate(positions, indices: Uint32Array<ArrayBuffer>, la
   best.sums.forEach(([x, y, z, n], i) => pos.set([x / n, y / n, z / n], i * 3))
   const clean = dropDegenerate(pos, best.tris, best.kept)
   const labelOf = new Map(best.kept.map((f, i) => [f, best.triLabels[i]]))
-  return { positions: pos, indices: clean.indices, labels: Uint8Array.from(clean.kept, (f) => labelOf.get(f)), source: clean.kept, resolution: best.res }
+  return { positions: pos, indices: clean.indices, labels: Uint8Array.from(clean.kept, (f) => labelOf.get(f)!), source: clean.kept, resolution: best.res }
 }
 
 // Rust's topology and QEM weld corners on a 0.001-unit grid. A 14-cell steering wheel or the 0.72-radius unit rim
@@ -184,20 +213,20 @@ export function clusterDecimate(positions, indices: Uint32Array<ArrayBuffer>, la
 // Reduction runs in a uniform frame where the soup's largest extent is QEM_SPAN units.
 const QEM_SPAN = 100
 
-function qemFrame(positions: Iterable<unknown>) {
+function qemFrame(positions: ArrayLike<number>) {
   const { min, max } = bounds(positions)
   const centre = min.map((x, i) => (x + max[i]) / 2)
   return { centre, scale: QEM_SPAN / Math.max(1e-9, ...max.map((x, i) => x - min[i])) }
 }
-const intoFrame = (positions: Iterable<unknown>, { centre, scale }: { centre: number[]; scale: number }) => Float32Array.from(positions, (x, i) => (x - centre[i % 3]) * scale)
-const outOfFrame = (positions: Float32Array<ArrayBuffer>, { centre, scale }: { centre: number[]; scale: number }) => Float32Array.from(positions, (x, i) => x / scale + centre[i % 3])
+const intoFrame = (positions: Floats, { centre, scale }: { centre: number[]; scale: number }) => Float32Array.from(positions, (x, i) => (x - centre[i % 3]) * scale)
+const outOfFrame = (positions: Floats, { centre, scale }: { centre: number[]; scale: number }) => Float32Array.from(positions, (x, i) => x / scale + centre[i % 3])
 
 /**
  * Reduce to at most `target` triangles: QEM in the QEM_SPAN frame when the soup is closed and manifold there, else
  * deterministic cluster decimation of its non-degenerate triangles. `source` (cluster only) and `fallback` (why QEM
  * did not run) are in terms of the input triangles.
  */
-export function reduceSoup(positions: Iterable<unknown>, indices: Uint32Array<ArrayBuffer>, labels: Uint8Array<ArrayBuffer>, target: number) {
+export function reduceSoup(positions: Floats, indices: U32, labels: Bytes, target: number): ReducedSoup {
   if (indices.length / 3 <= target) return { positions, indices, labels, method: 'none' }
   const frame = qemFrame(positions)
   let fallback: string
@@ -228,14 +257,14 @@ export function reduceSoup(positions: Iterable<unknown>, indices: Uint32Array<Ar
  * `{ count, dataB64 }` in the wheels.ts layout: pos, normal, colour, [spins = 1, glow, metallic, rough],
  * [finish = MACHINED or PLAIN, along = 0].
  */
-export function bakeHeroRimCenter(glbPath: string, opts = {}) {
-  return cachedBake('rim', glbPath, opts, () => bakeHeroRimCenterFresh(glbOf(glbPath), opts), {
+export function bakeHeroRimCenter(glbPath: GlbSource, opts: RimOptions = {}): RimCentre {
+  return cachedBake<RimCentre, RimCentre>('rim', glbPath, opts, () => bakeHeroRimCenterFresh(glbOf(glbPath), opts), {
     encode: (rim) => ({ meta: rim, bytes: null }),
     decode: ({ meta }) => meta,
   })
 }
 
-function bakeHeroRimCenterFresh(glb, { targetTris = 1800, rimRadius = 0.72, faceZ0 = -0.18, faceZ1 = 0.44 }: { targetTris?: number; rimRadius?: number; faceZ0?: number; faceZ1?: number } = {}) {
+function bakeHeroRimCenterFresh(glb: SceneMesh, { targetTris = 1800, rimRadius = 0.72, faceZ0 = -0.18, faceZ1 = 0.44 }: RimOptions = {}): RimCentre {
   if (!(rimRadius > 0 && faceZ1 > faceZ0)) throw new Error('bakeHeroRimCenter needs rimRadius > 0 and faceZ1 > faceZ0')
   const triangles = glb.indices.length / 3
   if (!triangles) throw new Error('rim GLB has no triangles')
@@ -291,7 +320,7 @@ function bakeHeroRimCenterFresh(glb, { targetTris = 1800, rimRadius = 0.72, face
 
   const faceCount = reduced.indices.length / 3
   const faceNormals = new Float64Array(faceCount * 3)
-  const facesOf = Array.from({ length: reduced.positions.length / 3 }, () => [])
+  const facesOf = Array.from({ length: reduced.positions.length / 3 }, (): number[] => [])
   for (let f = 0; f < faceCount; f++) {
     const [a, b, c] = [0, 1, 2].map((k) => reduced.indices[f * 3 + k])
     const e = [0, 1, 2].map((k) => reduced.positions[b * 3 + k] - reduced.positions[a * 3 + k])
