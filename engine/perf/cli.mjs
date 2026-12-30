@@ -2,10 +2,11 @@
 // Unified CLI entry point for Voxelwright Perf & QA Lab (#2862).
 //
 // Usage:
-//   npm --prefix engine run perf -- <subcommand> [args...]
+//   npm --prefix engine run -s perf -- <subcommand> [args...]
 //   node engine/perf/cli.mjs <subcommand> [args...]
 
-import { spawnSync } from 'node:child_process'
+import { spawn as nodeSpawn } from 'node:child_process'
+import { constants as osConstants } from 'node:os'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -13,7 +14,7 @@ export const SUBCOMMANDS = Object.freeze([
   {
     name: 'isa',
     script: 'shader-isa.mjs',
-    summary: 'Inspect native Vulkan shader registers, local-memory spills, and SM occupancy (no browser)',
+    summary: 'Inspect native Vulkan shader registers, local-memory usage, and SM occupancy (no browser)',
     example: 'node engine/perf/cli.mjs isa --pass all --json',
   },
   {
@@ -68,6 +69,7 @@ export function formatHelp() {
     'Voxelwright Perf & QA Lab — unified CLI (#2862)',
     '',
     'Usage:',
+    '  npm --prefix engine run -s perf -- <subcommand> [args...]   # -s omits npm banner for clean --json piping',
     '  npm --prefix engine run perf -- <subcommand> [args...]',
     '  node engine/perf/cli.mjs <subcommand> [args...]',
     '',
@@ -88,10 +90,36 @@ export function formatHelp() {
 }
 
 /**
- * Dispatches a subcommand to its underlying Perf Lab script, preserving stdout/stderr and exit code.
- * Returns the exit code (0 on help, 2 on unknown subcommand, or the child process's exit code).
+ * Resolves the child working directory so `npm --prefix engine run perf -- ...` preserves
+ * the caller's original CWD (`INIT_CWD`) when resolving relative file arguments.
  */
-export function runCli(argv, { spawn = spawnSync, stdout = process.stdout, stderr = process.stderr } = {}) {
+export function resolveChildCwd(env = process.env, fallbackCwd = process.cwd()) {
+  if (env?.npm_lifecycle_event === 'perf' && env?.INIT_CWD) {
+    return env.INIT_CWD
+  }
+  return fallbackCwd
+}
+
+function signalExitCode(signal) {
+  const num = signal && osConstants.signals?.[signal]
+  return typeof num === 'number' ? 128 + num : 1
+}
+
+/**
+ * Dispatches a subcommand to its underlying Perf Lab script, preserving stdout/stderr,
+ * forwarding SIGINT/SIGTERM to the child, and returning the child's exit code faithfully
+ * (0 on help, 2 on unknown subcommand, 128 + signalCode on signal termination).
+ */
+export async function runCli(
+  argv,
+  {
+    spawn = nodeSpawn,
+    stdout = process.stdout,
+    stderr = process.stderr,
+    env = process.env,
+    cwd = process.cwd(),
+  } = {},
+) {
   const [cmd, ...rest] = argv
   if (!cmd || cmd === 'help' || cmd === '--help' || cmd === '-h') {
     stdout.write(formatHelp() + '\n')
@@ -108,19 +136,78 @@ export function runCli(argv, { spawn = spawnSync, stdout = process.stdout, stder
     return 2
   }
   const scriptPath = fileURLToPath(new URL(`./${spec.script}`, import.meta.url))
-  const res = spawn(process.execPath, [scriptPath, ...rest], { stdio: 'inherit' })
-  if (res.error) {
-    stderr.write(`perf: failed to launch ${spec.script}: ${res.error.message}\n`)
-    return 1
-  }
-  if (typeof res.status === 'number') return res.status
-  if (res.signal) {
-    stderr.write(`perf: ${spec.script} terminated by signal ${res.signal}\n`)
-    return 1
-  }
-  return 1
+  const childCwd = resolveChildCwd(env, cwd)
+
+  return new Promise((resolveExit) => {
+    let child
+    try {
+      child = spawn(process.execPath, [scriptPath, ...rest], {
+        stdio: 'inherit',
+        cwd: childCwd,
+        env,
+      })
+    } catch (err) {
+      stderr.write(`perf: failed to launch ${spec.script}: ${err.message}\n`)
+      resolveExit(1)
+      return
+    }
+
+    // Support synchronous mock objects in tests if a custom spawn returns a plain result.
+    if (!child || typeof child.on !== 'function') {
+      if (child?.error) {
+        stderr.write(`perf: failed to launch ${spec.script}: ${child.error.message}\n`)
+        resolveExit(1)
+        return
+      }
+      if (typeof child?.status === 'number') {
+        resolveExit(child.status)
+        return
+      }
+      if (child?.signal) {
+        stderr.write(`perf: ${spec.script} terminated by signal ${child.signal}\n`)
+        resolveExit(signalExitCode(child.signal))
+        return
+      }
+      resolveExit(1)
+      return
+    }
+
+    let settled = false
+    const onSigInt = () => { try { child.kill('SIGINT') } catch {} }
+    const onSigTerm = () => { try { child.kill('SIGTERM') } catch {} }
+    const cleanup = () => {
+      process.off('SIGINT', onSigInt)
+      process.off('SIGTERM', onSigTerm)
+    }
+    process.on('SIGINT', onSigInt)
+    process.on('SIGTERM', onSigTerm)
+
+    child.on('error', (err) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      stderr.write(`perf: failed to launch ${spec.script}: ${err.message}\n`)
+      resolveExit(1)
+    })
+
+    child.on('exit', (code, signal) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      if (typeof code === 'number') {
+        resolveExit(code)
+        return
+      }
+      if (signal) {
+        stderr.write(`perf: ${spec.script} terminated by signal ${signal}\n`)
+        resolveExit(signalExitCode(signal))
+        return
+      }
+      resolveExit(1)
+    })
+  })
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  process.exitCode = runCli(process.argv.slice(2))
+  process.exitCode = await runCli(process.argv.slice(2))
 }

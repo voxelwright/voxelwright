@@ -13,14 +13,17 @@
 //                                      [--mem <timelineJson>] [--tape <tape> --wasm <wasm>]
 //                                      [--targets jsonOrFile] [--out dir] [--json]
 
-import { spawnSync } from 'node:child_process'
+import { spawn as nodeSpawn } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { DEFAULT_TARGETS, formatCeilings, fuseCeilings } from './ceilings-lib.mjs'
+import { DEFAULT_TARGETS, formatCeilings, fuseCeilings, mergeTargets, mergeThresholds } from './ceilings-lib.mjs'
 
 export { DEFAULT_TARGETS, formatCeilings, fuseCeilings }
+
+const VALID_VIEWS = new Set(['clay-calm', 'clay-wide', 'tower'])
+const VALID_ISA_PASSES = new Set(['all', 'marchVis', 'marchShade', 'taa', 'puffs'])
 
 const USAGE = `Usage:
   node engine/perf/ceilings.mjs fuse [--isa <file>] [--frame <file> ...] [--autopsy <file>]
@@ -72,38 +75,76 @@ function parseTargetsArg(raw) {
   return readJsonFile(trimmed, '--targets')
 }
 
+function writeJsonAtomic(filePath, data) {
+  writeFileSync(filePath, JSON.stringify(data, null, 2) + '\n')
+}
+
 function writeOutDir(outDir, report) {
   const absOut = resolve(outDir)
   mkdirSync(absOut, { recursive: true })
-  writeFileSync(join(absOut, 'ceilings.json'), JSON.stringify(report, null, 2) + '\n')
+  writeJsonAtomic(join(absOut, 'ceilings.json'), report)
   writeFileSync(join(absOut, 'ceilings.md'), formatCeilings(report) + '\n')
   return absOut
 }
 
-function runFrameLabAblate({ pass, preset, view = 'clay-wide', iters = 32 }) {
+function runFrameLabAblate({ pass, preset, view = 'clay-wide', iters = 32, spawn = nodeSpawn }) {
   const script = fileURLToPath(new URL('./frame-lab.mjs', import.meta.url))
   const args = [script, 'ablate', '--pass', pass, '--preset', preset, '--view', view, '--iters', String(iters), '--json']
-  const res = spawnSync(process.execPath, args, {
-    encoding: 'utf8',
-    maxBuffer: 32 * 1024 * 1024,
-    stdio: ['ignore', 'pipe', 'inherit'],
+
+  return new Promise((resolveOut, rejectOut) => {
+    const child = spawn(process.execPath, args, {
+      stdio: ['ignore', 'pipe', 'inherit'],
+    })
+
+    const chunks = []
+    let bytes = 0
+    const MAX_BYTES = 32 * 1024 * 1024
+    let settled = false
+
+    const onSigInt = () => { try { child.kill('SIGINT') } catch {} }
+    const onSigTerm = () => { try { child.kill('SIGTERM') } catch {} }
+    const cleanup = () => {
+      process.off('SIGINT', onSigInt)
+      process.off('SIGTERM', onSigTerm)
+    }
+    process.on('SIGINT', onSigInt)
+    process.on('SIGTERM', onSigTerm)
+
+    child.stdout?.on('data', (chunk) => {
+      bytes += chunk.length
+      if (bytes <= MAX_BYTES) chunks.push(chunk)
+    })
+
+    child.on('error', (err) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      rejectOut(new Error(`failed to run frame-lab.mjs for ${pass}: ${err.message}`))
+    })
+
+    child.on('close', (code, signal) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      if (signal) {
+        rejectOut(new Error(`frame-lab.mjs ablate --pass ${pass} terminated by signal ${signal}`))
+        return
+      }
+      if (code !== 0) {
+        rejectOut(new Error(`frame-lab.mjs ablate --pass ${pass} failed (exit ${code})`))
+        return
+      }
+      const stdoutText = Buffer.concat(chunks).toString('utf8')
+      try {
+        resolveOut(JSON.parse(stdoutText))
+      } catch (err) {
+        rejectOut(new Error(`frame-lab.mjs --pass ${pass} returned non-JSON stdout: ${err.message}`))
+      }
+    })
   })
-  if (res.error) throw new Error(`failed to run frame-lab.mjs for ${pass}: ${res.error.message}`)
-  if (res.status !== 0) {
-    throw new Error(`frame-lab.mjs ablate --pass ${pass} failed (exit ${res.status ?? 'signal'})`)
-  }
-  try {
-    return JSON.parse(res.stdout)
-  } catch (err) {
-    throw new Error(`frame-lab.mjs --pass ${pass} returned non-JSON stdout: ${err.message}`)
-  }
 }
 
-/**
- * Active scan runner: executes selected Wave 1 Perf Lab tools, fuses their artifacts into
- * a unified counterfactual Pareto frontier, and optionally writes `ceilings.json` + `ceilings.md`.
- */
-export async function scanCeilings(options = {}) {
+function validateScanInputsUpfront(options) {
   const hasAny = Boolean(
     options.isa ||
     options.frameVis ||
@@ -121,70 +162,152 @@ export async function scanCeilings(options = {}) {
     throw new Error('scanCeilings --tape requires --wasm <core.wasm>')
   }
 
-  const t0 = performance.now()
-  const targets = parseTargetsArg(options.targets)
+  // Validate --targets and thresholds before launching any expensive GPU/ISA work.
+  const targets = mergeTargets(parseTargetsArg(options.targets))
+  const thresholds = mergeThresholds(options.thresholds)
+
   const view = options.view ?? 'clay-wide'
+  if ((options.frameVis || options.frameShade) && !VALID_VIEWS.has(view)) {
+    throw new Error(`unknown --view ${JSON.stringify(view)}; expected one of: ${[...VALID_VIEWS].join(', ')}`)
+  }
+  const isaPass = options.isaPass ?? 'all'
+  if (options.isa && !VALID_ISA_PASSES.has(isaPass)) {
+    throw new Error(`unknown --isa-pass ${JSON.stringify(isaPass)}; expected one of: ${[...VALID_ISA_PASSES].join(', ')}`)
+  }
   const iters = options.iters !== undefined ? Number(options.iters) : 32
   if (!Number.isInteger(iters) || iters < 2 || iters % 2 !== 0) {
     throw new Error(`--iters must be an even integer >= 2, got ${JSON.stringify(options.iters)}`)
   }
 
+  // Validate all referenced file/dir paths before running any GPU probe.
+  if (options.autopsy && !existsSync(resolve(options.autopsy))) {
+    throw new Error(`--autopsy path not found: ${resolve(options.autopsy)}`)
+  }
+  if (options.symbols && !existsSync(resolve(options.symbols))) {
+    throw new Error(`--symbols file not found: ${resolve(options.symbols)}`)
+  }
+  if (options.autopsyWasm && !existsSync(resolve(options.autopsyWasm))) {
+    throw new Error(`--autopsy-wasm file not found: ${resolve(options.autopsyWasm)}`)
+  }
+  if (options.mem) {
+    // Also check JSON validity upfront.
+    readJsonFile(options.mem, '--mem')
+  }
+  if (options.tape) {
+    const stem = resolve(options.tape).replace(/\.vwtape(?:\.(?:json|bin))?$/, '') + '.vwtape'
+    if (!existsSync(stem + '.json') || !existsSync(stem + '.bin')) {
+      throw new Error(`--tape files not found: expected ${stem}.json and ${stem}.bin`)
+    }
+    if (!existsSync(resolve(options.wasm))) {
+      throw new Error(`--wasm file not found: ${resolve(options.wasm)}`)
+    }
+  }
+
+  return { targets, thresholds, view, isaPass, iters }
+}
+
+function buildResumeFuseCommand(savedFiles, outDir) {
+  const parts = ['node engine/perf/cli.mjs ceilings fuse']
+  if (savedFiles.isa) parts.push(`--isa ${savedFiles.isa}`)
+  for (const f of savedFiles.frame) parts.push(`--frame ${f}`)
+  if (savedFiles.autopsy) parts.push(`--autopsy ${savedFiles.autopsy}`)
+  if (savedFiles.mem) parts.push(`--mem ${savedFiles.mem}`)
+  if (savedFiles.tape) parts.push(`--tape ${savedFiles.tape}`)
+  if (outDir) parts.push(`--out ${outDir}`)
+  return parts.join(' ')
+}
+
+/**
+ * Active scan runner: validates all inputs upfront, executes selected Wave 1 Perf Lab tools,
+ * persists each raw JSON incrementally to `--out` as it completes (so a later failure preserves
+ * earlier GPU work), fuses artifacts into a unified counterfactual Pareto frontier, and writes
+ * `ceilings.json` + `ceilings.md` if `--out` is provided.
+ */
+export async function scanCeilings(options = {}) {
+  const { targets, thresholds, view, isaPass, iters } = validateScanInputsUpfront(options)
+  const t0 = performance.now()
+  const absOut = options.out ? resolve(options.out) : null
+  if (absOut) mkdirSync(absOut, { recursive: true })
+
   const collected = {}
   const sources = []
-
-  if (options.isa) {
-    const passName = options.isaPass ?? 'all'
-    const { inspectEnginePass } = await import('./shader-isa.mjs')
-    collected.isa = await inspectEnginePass(passName)
-    sources.push(`isa:${passName}`)
+  const savedFiles = { isa: null, frame: [], autopsy: null, mem: null, tape: null }
+  const saveRaw = (name, data, bucket) => {
+    if (!absOut) return
+    const file = join(absOut, name)
+    writeJsonAtomic(file, data)
+    if (bucket === 'frame') savedFiles.frame.push(file)
+    else savedFiles[bucket] = file
   }
 
-  const frameAblations = []
-  if (options.frameVis) {
-    frameAblations.push(runFrameLabAblate({ pass: 'march-vis', preset: 'vis-lobes', view, iters }))
-    sources.push(`frame:march-vis(${view})`)
-  }
-  if (options.frameShade) {
-    frameAblations.push(runFrameLabAblate({ pass: 'march-shade', preset: 'shade-flags', view, iters }))
-    sources.push(`frame:march-shade(${view})`)
-  }
-  if (frameAblations.length) collected.frameAblations = frameAblations
-
-  if (options.autopsy) {
-    const { runAutopsy } = await import('./autopsy.mjs')
-    collected.autopsy = runAutopsy({
-      input: options.autopsy,
-      symbols: options.symbols ?? null,
-      wasm: options.autopsyWasm ?? null,
-    })
-    sources.push(`autopsy:${options.autopsy}`)
-  }
-
-  if (options.mem) {
-    const parsed = readJsonFile(options.mem, '--mem')
-    if (parsed?.schema === 'vw-mem-ledger/v1' || parsed?.analysis?.schema === 'vw-mem-ledger/v1') {
-      collected.memLedger = parsed
-    } else {
-      const { analyzeTimeline } = await import('./mem-ledger.mjs')
-      collected.memLedger = analyzeTimeline(parsed)
+  try {
+    if (options.isa) {
+      const { inspectEnginePass } = await import('./shader-isa.mjs')
+      collected.isa = await inspectEnginePass(isaPass)
+      saveRaw('raw-isa.json', collected.isa, 'isa')
+      sources.push(`isa:${isaPass}`)
     }
-    sources.push(`mem:${options.mem}`)
+
+    const frameAblations = []
+    if (options.frameVis) {
+      const vis = await runFrameLabAblate({ pass: 'march-vis', preset: 'vis-lobes', view, iters })
+      frameAblations.push(vis)
+      saveRaw('raw-frame-vis.json', vis, 'frame')
+      sources.push(`frame:march-vis(${view})`)
+    }
+    if (options.frameShade) {
+      const shade = await runFrameLabAblate({ pass: 'march-shade', preset: 'shade-flags', view, iters })
+      frameAblations.push(shade)
+      saveRaw('raw-frame-shade.json', shade, 'frame')
+      sources.push(`frame:march-shade(${view})`)
+    }
+    if (frameAblations.length) collected.frameAblations = frameAblations
+
+    if (options.autopsy) {
+      const { runAutopsy } = await import('./autopsy.mjs')
+      collected.autopsy = runAutopsy({
+        input: options.autopsy,
+        symbols: options.symbols ?? null,
+        wasm: options.autopsyWasm ?? null,
+      })
+      saveRaw('raw-autopsy.json', collected.autopsy, 'autopsy')
+      sources.push(`autopsy:${options.autopsy}`)
+    }
+
+    if (options.mem) {
+      const parsed = readJsonFile(options.mem, '--mem')
+      if (parsed?.schema === 'vw-mem-ledger/v1' || parsed?.analysis?.schema === 'vw-mem-ledger/v1') {
+        collected.memLedger = parsed
+      } else {
+        const { analyzeTimeline } = await import('./mem-ledger.mjs')
+        collected.memLedger = analyzeTimeline(parsed)
+      }
+      saveRaw('raw-mem.json', collected.memLedger, 'mem')
+      sources.push(`mem:${options.mem}`)
+    }
+
+    if (options.tape) {
+      const { readTape, runTape } = await import('./tape-lib.mjs')
+      const tape = await readTape(options.tape)
+      collected.tape = await runTape(tape, {
+        wasm: resolve(options.wasm),
+        reps: options.reps ?? 1,
+        warmup: options.warmup ?? 1,
+      })
+      saveRaw('raw-tape.json', collected.tape, 'tape')
+      sources.push(`tape:${options.tape}`)
+    }
+  } catch (err) {
+    const hasSaved = Boolean(savedFiles.isa || savedFiles.frame.length || savedFiles.autopsy || savedFiles.mem || savedFiles.tape)
+    if (hasSaved) {
+      const resumeCmd = buildResumeFuseCommand(savedFiles, absOut)
+      throw new Error(`${err.message}\nEarlier artifacts were preserved in ${absOut}. Resume fusion with:\n  ${resumeCmd}`, { cause: err })
+    }
+    throw err
   }
 
-  if (options.tape) {
-    const { readTape, runTape } = await import('./tape-lib.mjs')
-    const tape = await readTape(options.tape)
-    collected.tape = await runTape(tape, {
-      wasm: resolve(options.wasm),
-      reps: options.reps ?? 1,
-      warmup: options.warmup ?? 1,
-    })
-    sources.push(`tape:${options.tape}`)
-  }
-
-  const report = fuseCeilings({ ...collected, targets, thresholds: options.thresholds })
+  const report = fuseCeilings({ ...collected, targets, thresholds })
   const durationMs = Math.round((performance.now() - t0) * 10) / 10
-  const absOut = options.out ? resolve(options.out) : null
   const result = {
     ...report,
     scanMeta: { durationMs, sources, outDir: absOut },

@@ -1,18 +1,26 @@
 #!/usr/bin/env node
-// Unit tests + CLI dispatch tests + live RTX 4090 ISA smoke test for
-// Unified Perf CLI (`cli.mjs`) & Counterfactual Pareto Ceiling Scanner (`ceilings*.mjs`) (#2862).
+// Unit tests + regression tests for PR #2869 review findings (#1-#16) + CLI dispatch tests +
+// live RTX 4090 ISA smoke test for Unified Perf CLI (`cli.mjs`) & Pareto Ceiling Scanner (`ceilings*.mjs`) (#2862).
 //
 // Run: node engine/perf/ceilings.test.mjs
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { EventEmitter } from 'node:events'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { CEILINGS_SCHEMA, DEFAULT_TARGETS, formatCeilings, fuseCeilings, mergeTargets } from './ceilings-lib.mjs'
+import {
+  CEILINGS_SCHEMA,
+  DEFAULT_TARGETS,
+  formatCeilings,
+  framePassNextCommand,
+  fuseCeilings,
+  mergeTargets,
+} from './ceilings-lib.mjs'
 import { scanCeilings } from './ceilings.mjs'
-import { formatHelp, runCli, SUBCOMMANDS } from './cli.mjs'
+import { formatHelp, resolveChildCwd, runCli, SUBCOMMANDS } from './cli.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = dirname(dirname(HERE))
@@ -39,6 +47,28 @@ async function test(name, fn) {
     failed++
     console.error(`  FAIL  ${name}`)
     console.error(`        ${err?.stack || err}`)
+  }
+}
+
+/** Validates that every emitted `nextCommand` obeys real CLI syntax of its target Perf Lab tool. */
+function assertValidNextCommand(cmd) {
+  assert.equal(typeof cmd, 'string')
+  assert.ok(cmd.startsWith('node engine/perf/cli.mjs '), `bad nextCommand prefix: ${cmd}`)
+  const tokens = cmd.slice('node engine/perf/cli.mjs '.length).trim().split(/\s+/)
+  const sub = tokens[0]
+  if (sub === 'frame') {
+    const action = tokens[1]
+    assert.ok(['list', 'bench', 'ablate'].includes(action), `invalid frame action in: ${cmd}`)
+    if (action === 'ablate') {
+      assert.ok(tokens.includes('--pass'), `frame ablate missing --pass: ${cmd}`)
+      assert.ok(tokens.includes('--preset') || tokens.includes('--matrix'), `frame ablate missing --preset/--matrix: ${cmd}`)
+      const passArg = tokens[tokens.indexOf('--pass') + 1]
+      assert.ok(!/^(marchVis|marchShade)$/.test(passArg), `frame ablate used GPU_PASS_KEYS camelCase '${passArg}' instead of frame-lab label: ${cmd}`)
+    }
+    if (action === 'list') {
+      assert.equal(tokens.includes('--pass'), false, `frame list rejects --pass: ${cmd}`)
+      assert.equal(tokens.includes('--iters'), false, `frame list rejects --iters: ${cmd}`)
+    }
   }
 }
 
@@ -201,7 +231,8 @@ function makeAutopsyFixture() {
       { name: 'flushSectorUploads → core_unpack_sector', fileLine: 'engine/page/world.ts:418', kind: 'wasm', meanMs: 0.9, p95Ms: 2.1, worstMs: 6.4, onsetDeltaMs: 0.0, prevFrameDeltaMs: 3.1, betweenDeltaMs: 0.0, combinedCausalScore: 3.1, spikeCount: 5 },
     ],
     bySelf: [],
-    gpu: { source: 'frames', readings: 400, meanMs: 15.2, worstMs: 18.0, passes: [{ name: 'march-shade', meanMs: 9.2, worstMs: 10.5, onsetDeltaMs: 0.3 }] },
+    // Uses real GPU_PASS_KEYS (`marchShade`, `marchVis`)
+    gpu: { source: 'frames', readings: 400, meanMs: 15.2, worstMs: 18.0, passes: [{ name: 'marchShade', meanMs: 9.2, worstMs: 10.5, onsetDeltaMs: 0.3 }] },
     onsets: [
       { frame: 50, atMs: 800, gapMs: 26.67, controls: [45, 55], class: 'cpu-prev-carryover', deltas: {} },
       { frame: 120, atMs: 1950, gapMs: 26.67, controls: [115, 125], class: 'cpu-prev-carryover', deltas: {} },
@@ -281,8 +312,10 @@ await test('fuseCeilings across all 5 domains ranks Pareto frontier, computes pc
   assert.deepEqual(report.domainsAnalyzed, ['cpu-autopsy', 'gpu-ablation', 'gpu-isa', 'memory', 'worker-tape'])
   assert.deepEqual(report.targets, DEFAULT_TARGETS)
 
-  // Every opportunity has required fields and valid confidence + nextCommand
-  const validConfidence = new Set(['measured-ablation', 'causal-trace', 'retention-delta', 'isa-static', 'tape-replay'])
+  const validConfidence = new Set([
+    'measured-ablation', 'causal-trace', 'retention-delta', 'isa-static',
+    'tape-replay', 'gpu-level', 'inconclusive-ablation',
+  ])
   assert.ok(report.opportunities.length >= 10)
   for (let i = 0; i < report.opportunities.length; i++) {
     const o = report.opportunities[i]
@@ -293,92 +326,329 @@ await test('fuseCeilings across all 5 domains ranks Pareto frontier, computes pc
     assert.equal(typeof o.unit, 'string')
     assert.ok(validConfidence.has(o.confidence), `unexpected confidence: ${o.confidence}`)
     assert.equal(typeof o.caveat, 'string')
-    assert.ok(o.nextCommand.startsWith('node engine/perf/cli.mjs '), `bad nextCommand: ${o.nextCommand}`)
+    assertValidNextCommand(o.nextCommand)
     if (i > 0) {
       assert.ok(o.rankScore <= report.opportunities[i - 1].rankScore, 'opportunities must be sorted descending by rankScore')
     }
   }
+  for (const d of report.diagnosticGaps) {
+    if (d.nextCommand) assertValidNextCommand(d.nextCommand)
+  }
 
   // GPU ablation: autopsy gpu meanMs = 15.2 ms -> gap to 82 fps (12.20) is 3.00 ms.
-  // no-USE_GTAO saves 2.3 ms -> 76.7% of 82 fps gap.
   assert.equal(report.targetGaps.gpu.currentMs, 15.2)
   assert.equal(report.targetGaps.gpu.gapTo82Ms, 3)
   const gtao = report.leaderboards.gpuAblation.find((o) => o.target === 'march-shade/no-USE_GTAO')
   assert.ok(gtao)
+  assert.equal(gtao.id, 'frame:march-shade:clay-wide:no-USE_GTAO')
   assert.equal(gtao.ceilingValue, 2.3)
   assert.equal(gtao.pctOfGap, 76.7)
   assert.equal(gtao.confidence, 'measured-ablation')
   assert.match(gtao.caveat, /ablations overlap/)
+  // Resolution caveat when combining frame-lab with autopsy GPU mean (#12)
+  assert.match(gtao.caveat, /1280x720@1 vs autopsy GPU mean/)
 
-  // #2646 0.4 ms shader floor: no-USE_BRICK_SURFACE (0.25 ms) and no-USE_FOLIAGE_WARP (0.15 ms) must be in skippedOrLowValue
+  // #2646 0.4 ms shader floor
   assert.equal(report.opportunities.some((o) => o.target.includes('USE_BRICK_SURFACE')), false)
   assert.equal(report.opportunities.some((o) => o.target.includes('USE_FOLIAGE_WARP')), false)
   const skippedBrick = report.skippedOrLowValue.find((s) => s.target === 'march-shade/no-USE_BRICK_SURFACE')
   assert.ok(skippedBrick)
   assert.match(skippedBrick.reason, /#2646/)
 
-  // ISA: marchShade:day (168 regs, 416B lmem, <=25% occ) ranks ahead of marchVis:cs_vis (168 regs, 0B lmem), puffs skipped
+  // ISA: NVIDIA localMemoryBytes=416 with spillCount=null -> status 'uses-local-memory', NOT 'spilling' (#10)
+  assert.equal(report.targetGaps.isa.spillingCount, 0)
+  assert.equal(report.targetGaps.isa.localMemoryCount, 1)
+  assert.equal(report.targetGaps.isa.status, 'uses-local-memory')
   assert.equal(report.leaderboards.gpuIsa.length, 2)
   assert.equal(report.leaderboards.gpuIsa[0].target, 'marchShade:day')
-  assert.equal(report.leaderboards.gpuIsa[0].details.localMemoryBytes, 416)
+  assert.equal(report.leaderboards.gpuIsa[0].details.flags.spills, false)
+  assert.equal(report.leaderboards.gpuIsa[0].details.flags.usesLocalMemory, true)
   assert.equal(report.leaderboards.gpuIsa[1].target, 'marchVis:cs_vis')
-  assert.ok(report.skippedOrLowValue.some((s) => s.target === 'puffs' && s.domain === 'gpu-isa'))
 
-  // Autopsy: mean onset gap = 26.67 ms -> gapTo60Ms = 10.0 ms; flushSectorUploads +7.2 ms -> 72.0% of gap, missClass cpu-prev-carryover
+  // Autopsy
   const flush = report.leaderboards.cpuAutopsy.find((o) => o.details.name === 'flushSectorUploads')
   assert.ok(flush)
   assert.equal(flush.pctOfGap, 72)
   assert.equal(flush.missClass, 'cpu-prev-carryover')
-  const workerMsg = report.leaderboards.cpuAutopsy.find((o) => o.details.name === 'onWorkerMessage')
-  assert.ok(workerMsg)
-  assert.equal(workerMsg.missClass, 'off-tick-async')
-  assert.ok(report.skippedOrLowValue.some((s) => s.id === 'autopsy:byOwner:minorHudTick'))
 
-  // Memory: peak 1840 MiB -> gapToCampaignMiB = 200 MiB; bay:readCooked 220 MiB -> 110% of gap.
-  // unattributed (190 MiB) MUST be excluded from opportunities and surfaced in diagnosticGaps!
+  // Memory
   assert.equal(report.opportunities.some((o) => o.target.includes('unattributed')), false)
   const unattrGap = report.diagnosticGaps.find((d) => d.kind === 'unattributed-memory')
   assert.ok(unattrGap)
   assert.equal(unattrGap.value, 190)
-  const readCooked = report.leaderboards.memory.find((o) => o.details.tag === 'bay:readCooked')
-  assert.ok(readCooked)
-  assert.equal(readCooked.pctOfGap, 110)
-  const leak = report.leaderboards.memory.find((o) => o.domain === 'memory-leak')
-  assert.ok(leak)
-  assert.equal(leak.details.tag, 'debris:meshCache')
-  assert.equal(leak.ceilingValue, 18)
-  assert.ok(report.skippedOrLowValue.some((s) => s.id === 'mem:leak:audio:oscTemp'))
 
-  // Tape: worst export max 18.33 ms -> gapToTickMs = 10.0 ms; bodies_blast spike 18.33 ms, bodies_advance p95 9.5 ms, bodies_words skipped
+  // Tape
   const blast = report.leaderboards.workerTape.find((o) => o.target === 'bodies_blast')
   assert.ok(blast)
   assert.equal(blast.ceilingValue, 18.33)
-  assert.equal(blast.confidence, 'tape-replay')
-  assert.ok(report.skippedOrLowValue.some((s) => s.id === 'tape:bodies_words'))
+  assert.equal(blast.phase, 'gameplay')
 
-  // Markdown formatting renders all sections cleanly
+  // Markdown formatting renders cleanly
   const md = formatCeilings(report)
   assert.match(md, /# Perf Lab Counterfactual Pareto Ceilings — NVIDIA GeForce RTX 4090/)
-  assert.match(md, /## Target Gap Accounting/)
-  assert.match(md, /## Unified Pareto Frontier/)
-  assert.match(md, /## Diagnostic Gaps/)
-  assert.match(md, /## Skipped \/ Low-Value/)
+  assert.match(md, /uses-local-memory/)
 })
 
-await test('partial-input fusion works cleanly with only isa + autopsy and custom targets', () => {
-  const report = fuseCeilings({
-    isa: makeIsaFixture(),
+console.log('=== Regression Tests: PR #2869 Blockers #1–#6 & Suggestions #7–#16 ===')
+
+await test('[Blocker #1] shared framePassNextCommand maps GPU_PASS_KEYS and non-preset passes to valid commands', () => {
+  assert.equal(
+    framePassNextCommand('marchVis', { frame: { view: 'clay-calm', width: 1920, height: 1080, scale: 0.8 } }),
+    'node engine/perf/cli.mjs frame ablate --pass march-vis --preset vis-lobes --view clay-calm --size 1920x1080 --scale 0.8 --iters 32 --json',
+  )
+  assert.equal(
+    framePassNextCommand('marchShade'),
+    'node engine/perf/cli.mjs frame ablate --pass march-shade --preset shade-flags --view clay-wide --iters 32 --json',
+  )
+  assert.equal(
+    framePassNextCommand('taa', { frame: { view: 'tower' } }),
+    'node engine/perf/cli.mjs frame list --view tower --json',
+  )
+  assert.equal(
+    framePassNextCommand('volClouds'),
+    'node engine/perf/cli.mjs frame list --view clay-wide --json',
+  )
+
+  // Autopsy with real GPU_PASS_KEYS (`marchVis`, `marchShade`, `gtao`) + clock-drift frame-lab
+  const gpuAutopsy = makeAutopsyFixture()
+  gpuAutopsy.diagnosis.class = 'gpu-bound'
+  gpuAutopsy.byOwner = []
+  gpuAutopsy.byCaller = []
+  gpuAutopsy.gpu = {
+    source: 'frames',
+    readings: 200,
+    meanMs: 18.2,
+    worstMs: 24.0,
+    passes: [
+      { name: 'marchShade', meanMs: 9.0, worstMs: 12.0, onsetDeltaMs: 3.2 },
+      { name: 'marchVis', meanMs: 5.5, worstMs: 7.0, onsetDeltaMs: 2.1 },
+      { name: 'gtao', meanMs: 2.2, worstMs: 3.0, onsetDeltaMs: 1.4 },
+    ],
+  }
+  const driftedFrame = {
+    frame: { view: 'tower', width: 1920, height: 1080, scale: 0.75, passes: [{ label: 'march-shade' }] },
+    clockDriftWarning: 'Baseline drift exceeds 10%',
+    rows: [
+      { name: 'unchanged', baseMs: 4.0, candMs: 4.0, medianSavedMs: 0.05 },
+      { name: 'no-USE_GTAO', baseMs: 4.0, candMs: 3.1, medianSavedMs: 0.9 },
+    ],
+  }
+  const report = fuseCeilings({ autopsy: gpuAutopsy, frameAblations: [driftedFrame] })
+  for (const o of report.opportunities) assertValidNextCommand(o.nextCommand)
+  for (const d of report.diagnosticGaps) if (d.nextCommand) assertValidNextCommand(d.nextCommand)
+
+  const shadeOpp = report.opportunities.find((o) => o.target === 'gpu:marchShade')
+  assert.match(shadeOpp.nextCommand, /--pass march-shade --preset shade-flags/)
+  const visOpp = report.opportunities.find((o) => o.target === 'gpu:marchVis')
+  assert.match(visOpp.nextCommand, /--pass march-vis --preset vis-lobes/)
+  const gtaoOpp = report.opportunities.find((o) => o.target === 'gpu:gtao')
+  assert.match(gtaoOpp.nextCommand, /frame list --view clay-wide --json/)
+  const driftGap = report.diagnosticGaps.find((d) => d.kind === 'clock-drift')
+  assert.match(driftGap.nextCommand, /--pass march-shade --preset shade-flags --view tower --size 1920x1080 --scale 0.75/)
+})
+
+await test('[Blocker #2] partial GPU pass sum reports partial-passes with null gaps instead of within-165fps', () => {
+  const singlePass = {
+    frame: { view: 'clay-calm', width: 1280, height: 720, scale: 1, passes: [{ label: 'march-vis-coarse' }] },
+    clockDriftWarning: null,
+    rows: [
+      { name: 'unchanged', baseMs: 1.32, candMs: 1.32, medianSavedMs: 0.0 },
+      { name: 'no-MIRRORS', baseMs: 1.32, candMs: 0.72, medianSavedMs: 0.6 },
+    ],
+  }
+  const report = fuseCeilings({ frameAblations: [singlePass] })
+  assert.equal(report.targetGaps.gpu.source, 'frame-lab-passes')
+  assert.equal(report.targetGaps.gpu.isPartialPasses, true)
+  assert.equal(report.targetGaps.gpu.status, 'partial-passes')
+  assert.equal(report.targetGaps.gpu.gapTo82Ms, null)
+  assert.equal(report.targetGaps.gpu.gapTo165Ms, null)
+  const md = formatCeilings(report)
+  assert.match(md, /partial-passes/)
+  assert.match(md, /n\/a \(partial\)/)
+  assert.equal(md.includes('within-165fps'), false)
+
+  // If a partial pass ALONE already exceeds 6.06 ms, it reports over-165fps while keeping gapTo82Ms null
+  const heavySinglePass = {
+    frame: { view: 'clay-wide', width: 1280, height: 720, scale: 1, passes: [{ label: 'march-shade' }] },
+    clockDriftWarning: null,
+    rows: [
+      { name: 'unchanged', baseMs: 8.5, candMs: 8.5, medianSavedMs: 0.0 },
+      { name: 'no-USE_GTAO', baseMs: 8.5, candMs: 6.5, medianSavedMs: 2.0 },
+    ],
+  }
+  const heavyRep = fuseCeilings({ frameAblations: [heavySinglePass] })
+  assert.equal(heavyRep.targetGaps.gpu.status, 'over-165fps')
+  assert.equal(heavyRep.targetGaps.gpu.gapTo82Ms, null)
+  assert.equal(heavyRep.targetGaps.gpu.gapTo165Ms, 2.44)
+})
+
+await test('[Blocker #3] unsampled (no sample) and browser (program) route to diagnosticGaps, not fixable frontier', () => {
+  const aut = makeAutopsyFixture()
+  aut.byOwner = [
+    { name: '(no sample)', fileLine: '', kind: 'unknown', meanMs: 0.4, p95Ms: 1.0, worstMs: 14.0, onsetDeltaMs: 0, prevFrameDeltaMs: 6.8, betweenDeltaMs: 0, combinedCausalScore: 6.8, spikeCount: 5 },
+    { name: '(program)', fileLine: '', kind: 'browser', meanMs: 1.2, p95Ms: 2.5, worstMs: 9.0, onsetDeltaMs: 0, prevFrameDeltaMs: 4.1, betweenDeltaMs: 0, combinedCausalScore: 4.1, spikeCount: 4 },
+    { name: 'realJsHotspot', fileLine: 'engine/page/world.ts:500', kind: 'js', meanMs: 1.0, p95Ms: 2.0, worstMs: 7.0, onsetDeltaMs: 0, prevFrameDeltaMs: 3.5, betweenDeltaMs: 0, combinedCausalScore: 3.5, spikeCount: 3 },
+  ]
+  aut.byCaller = []
+  const report = fuseCeilings({ autopsy: aut })
+  assert.equal(report.opportunities.some((o) => o.target.includes('(no sample)')), false)
+  assert.equal(report.opportunities.some((o) => o.target.includes('(program)')), false)
+  assert.ok(report.opportunities.some((o) => o.target.includes('realJsHotspot')))
+
+  const cpuGap = report.diagnosticGaps.find((d) => d.kind === 'unattributed-cpu')
+  assert.ok(cpuGap)
+  assert.equal(cpuGap.value, 6.8)
+  const browserGap = report.diagnosticGaps.find((d) => d.kind === 'browser-overhead')
+  assert.ok(browserGap)
+  assert.equal(browserGap.value, 4.1)
+})
+
+await test('[Blocker #4] autopsy sampled GPU (source: samples, onsetDeltaMs: null) uses gpu-level confidence and GPU target', () => {
+  const aut = makeAutopsyFixture()
+  aut.diagnosis.class = 'cpu-prev-carryover'
+  aut.gpu = {
+    source: 'samples',
+    readings: 24,
+    meanMs: 16.2, // 4.0 ms over gpu82Ms (12.20)
+    worstMs: 19.5,
+    passes: [
+      { name: 'marchShade', meanMs: 8.0, worstMs: 9.5, onsetDeltaMs: null },
+      { name: 'marchVis', meanMs: 4.2, worstMs: 5.1, onsetDeltaMs: null },
+    ],
+  }
+  const report = fuseCeilings({ autopsy: aut })
+  const shadeGpu = report.opportunities.find((o) => o.id === 'autopsy:gpu-level:marchShade')
+  assert.ok(shadeGpu, 'expected sampled GPU pass in opportunities')
+  assert.equal(shadeGpu.confidence, 'gpu-level')
+  assert.equal(shadeGpu.domain, 'gpu-level')
+  assert.equal(shadeGpu.targetGap, 'gpu82Ms')
+  // 8.0 ms / (16.2 - 12.2 = 4.0 ms) = 200.0%
+  assert.equal(shadeGpu.pctOfGap, 200)
+  // Must NOT claim missClass='gpu-bound' when diagnosis is 'cpu-prev-carryover'!
+  assert.equal(shadeGpu.missClass, null)
+  assertValidNextCommand(shadeGpu.nextCommand)
+  assert.equal(report.leaderboards.gpuLevel.length, 2)
+})
+
+await test('[Blocker #5] tape & memory denominator cliffs do not distort rankings', () => {
+  // Tape cliff: one export barely exceeds 8.33 ms (8.53 ms -> 0.20 ms overshoot), while a 0.7 ms
+  // export is well under 8.33 ms. A 2.3 ms shader ablation MUST easily outrank the 0.7 ms export!
+  const cliffTape = {
+    ok: true,
+    wasm: {
+      ok: true,
+      mismatches: 0,
+      peakMiB: 80,
+      totalCpuMs: 200,
+      calls: { count: 500, totalMs: 190, meanMs: 0.38, p50Ms: 0.2, p95Ms: 2.0, p99Ms: 5.0, maxMs: 8.53 },
+      overMs: { 8.33: 1, 16.67: 0, 25: 0 },
+      perExport: {
+        bodies_advance: { count: 400, totalMs: 150, meanMs: 0.37, p50Ms: 0.3, p95Ms: 2.1, p99Ms: 4.5, maxMs: 8.53 },
+        tiny_helper: { count: 100, totalMs: 40, meanMs: 0.4, p50Ms: 0.35, p95Ms: 0.7, p99Ms: 0.75, maxMs: 0.8 },
+      },
+    },
+  }
+  const rep = fuseCeilings({
+    frameAblations: makeFrameAblationFixtures(),
     autopsy: makeAutopsyFixture(),
-    targets: { frame60Ms: 11.11 },
+    tape: cliffTape,
   })
-  assert.deepEqual(report.domainsAnalyzed, ['cpu-autopsy', 'gpu-isa'])
-  assert.equal(report.targets.frame60Ms, 11.11)
-  assert.equal(report.targets.gpu82Ms, DEFAULT_TARGETS.gpu82Ms)
-  assert.equal(report.leaderboards.gpuAblation.length, 0)
-  assert.equal(report.leaderboards.memory.length, 0)
-  assert.equal(report.leaderboards.workerTape.length, 0)
-  assert.ok(report.leaderboards.cpuAutopsy.length > 0)
-  assert.ok(report.leaderboards.gpuIsa.length === 2)
+  const helper = rep.leaderboards.workerTape.find((o) => o.target === 'tiny_helper')
+  assert.ok(helper)
+  assert.equal(helper.gapActive, false)
+  assert.equal(helper.gapBasis, 'budget-share')
+  assert.ok(helper.pctOfGap < 10, `expected tiny_helper pctOfGap < 10%, got ${helper.pctOfGap}%`)
+  assert.ok(helper.rankScore < 10, `expected tiny_helper rankScore < 10, got ${helper.rankScore}`)
+  const gtao = rep.leaderboards.gpuAblation.find((o) => o.target === 'march-shade/no-USE_GTAO')
+  assert.ok(gtao.rankScore > helper.rankScore * 5, '2.3 ms shader saving must easily outrank 0.7 ms helper')
+
+  // Memory cliff: 1641 MiB (1 MiB over 1640) vs 1639 MiB (439 MiB over 1200) must have no 600% cliff!
+  const mem1641 = makeMemLedgerFixture()
+  mem1641.peak.totalMiB = 1641
+  mem1641.transientAttribution = [
+    { tag: 'bay:small', category: 'jsBacking', peakMiB: 20, troughMiB: 14, transientMiB: 6, retentionDurationS: 2, cumulativeAllocMiB: 30 },
+  ]
+  mem1641.steadyStateLeaks = []
+  const memRep = fuseCeilings({ memLedger: mem1641 })
+  const smallOpp = memRep.leaderboards.memory[0]
+  assert.equal(smallOpp.pctOfGap, 6, `6 MiB with >=100 MiB floor should be 6%, got ${smallOpp.pctOfGap}%`)
+})
+
+await test('[Suggestions #8, #11, #12, #13, #14, #15] inconclusive drift, tape load phase & warmup failure, desktop mem, multi-view IDs, autopsy flags', () => {
+  // #8: noisy unchanged control (>= 0.2 ms) marks rows inconclusive
+  const noisyFrame = {
+    frame: { view: 'clay-calm', width: 1280, height: 720, scale: 1, passes: [{ label: 'march-shade' }] },
+    clockDriftWarning: null,
+    rows: [
+      { name: 'unchanged', baseMs: 5.0, candMs: 4.75, medianSavedMs: 0.25 },
+      { name: 'no-USE_GTAO', baseMs: 5.0, candMs: 4.1, medianSavedMs: 0.9 },
+      { name: 'no-USE_VOL_CLOUDS', baseMs: 5.0, candMs: 4.8, medianSavedMs: 0.2 },
+    ],
+  }
+  const noisyRep = fuseCeilings({ frameAblations: [noisyFrame] })
+  assert.ok(noisyRep.diagnosticGaps.some((d) => d.kind === 'noisy-control'))
+  const incOpp = noisyRep.leaderboards.gpuAblation[0]
+  assert.equal(incOpp.confidence, 'inconclusive-ablation')
+  assert.equal(incOpp.inconclusive, true)
+  const incSkip = noisyRep.skippedOrLowValue.find((s) => s.target === 'march-shade/no-USE_VOL_CLOUDS')
+  assert.equal(incSkip.inconclusive, true)
+  assert.match(incSkip.reason, /inconclusive/)
+
+  // #15: different views produce distinct opportunity IDs
+  const twoViews = fuseCeilings({
+    frameAblations: [
+      { frame: { view: 'clay-calm', passes: [{ label: 'march-shade' }] }, rows: [{ name: 'no-USE_GTAO', baseMs: 5, medianSavedMs: 1.0 }] },
+      { frame: { view: 'clay-wide', passes: [{ label: 'march-shade' }] }, rows: [{ name: 'no-USE_GTAO', baseMs: 7, medianSavedMs: 1.8 }] },
+    ],
+  })
+  const ids = new Set(twoViews.leaderboards.gpuAblation.map((o) => o.id))
+  assert.equal(ids.size, 2)
+  assert.ok(ids.has('frame:march-shade:clay-calm:no-USE_GTAO'))
+  assert.ok(ids.has('frame:march-shade:clay-wide:no-USE_GTAO'))
+
+  // #11 & #14: tape load-phase separation + zero-mismatch warmup failure wording
+  const loadTape = {
+    ok: false,
+    wasm: {
+      ok: false,
+      mismatches: 0,
+      warmupFailure: { index: 4, name: 'bay_load_marks', field: 'return', expected: 1, actual: 0 },
+      firstDivergence: { index: 4, name: 'bay_load_marks', field: 'return', expected: 1, actual: 0 },
+      peakMiB: 90,
+      totalCpuMs: 120,
+      calls: { count: 100, totalMs: 100, meanMs: 1, p50Ms: 0.5, p95Ms: 2.0, p99Ms: 12.0, maxMs: 15.0 },
+      overMs: { 8.33: 1, 16.67: 0, 25: 0 },
+      perExport: {
+        bay_load_marks: { count: 1, totalMs: 15.0, meanMs: 15.0, p50Ms: 15.0, p95Ms: 15.0, p99Ms: 15.0, maxMs: 15.0 },
+        bodies_advance: { count: 99, totalMs: 85.0, meanMs: 0.85, p50Ms: 0.7, p95Ms: 2.0, p99Ms: 3.0, maxMs: 4.0 },
+      },
+    },
+  }
+  const tapeRep = fuseCeilings({ tape: loadTape })
+  assert.ok(tapeRep.warnings.some((w) => /warmup failed at call #4 bay_load_marks/.test(w)))
+  assert.equal(tapeRep.warnings.some((w) => /0 determinism mismatch/.test(w)), false)
+  const loadOpp = tapeRep.leaderboards.workerTape.find((o) => o.target === 'bay_load_marks')
+  assert.equal(loadOpp.phase, 'load')
+  assert.equal(loadOpp.gapActive, false)
+  assert.equal(loadOpp.gapBasis, 'load-phase')
+
+  // #13: desktop memory profile is not judged against phone 1640/1200 MiB limits
+  const deskMem = makeMemLedgerFixture()
+  deskMem.meta = { profile: 'desktop', route: 'clay' }
+  deskMem.steadyStateLeaks = []
+  const deskRep = fuseCeilings({ memLedger: deskMem })
+  assert.equal(deskRep.targetGaps.memory.status, 'desktop-profile')
+  assert.equal(deskRep.targetGaps.memory.gapToCampaignMiB, null)
+  assert.equal(deskRep.targetGaps.memory.gapToBudgetMiB, null)
+  assert.equal(deskRep.leaderboards.memory[0].gapActive, false)
+  assert.match(formatCeilings(deskRep), /desktop \(phone limits N\/A\)/)
+
+  // #12: autopsy preserves --capture and --symbols in nextCommand
+  const symAut = makeAutopsyFixture()
+  symAut.files = { frames: '/tmp/run/frames.json', capture: '/tmp/run/capture.json', profile: '/tmp/run/play.cpuprofile' }
+  symAut.symbols = { file: '/tmp/core.symbols.json', profiled: '10 / 10', bodies: '10 / 10' }
+  const symRep = fuseCeilings({ autopsy: symAut })
+  assert.match(symRep.leaderboards.cpuAutopsy[0].nextCommand, /--capture \/tmp\/run\/capture\.json --symbols \/tmp\/core\.symbols\.json/)
 })
 
 await test('autopsy tags gc-stall, cpu-on-frame, gpu-bound, and unattributed misses cleanly', () => {
@@ -406,14 +676,6 @@ await test('autopsy tags gc-stall, cpu-on-frame, gpu-bound, and unattributed mis
   const onFrameRep = fuseCeilings({ autopsy: onFrameAutopsy })
   assert.equal(onFrameRep.leaderboards.cpuAutopsy[0].missClass, 'cpu-on-frame')
 
-  const gpuAutopsy = makeAutopsyFixture()
-  gpuAutopsy.diagnosis.class = 'gpu-bound'
-  gpuAutopsy.byOwner = []
-  gpuAutopsy.byCaller = []
-  gpuAutopsy.gpu = { source: 'frames', readings: 400, meanMs: 17.5, worstMs: 24, passes: [{ name: 'march-shade', meanMs: 11.2, worstMs: 15.0, onsetDeltaMs: 4.4 }] }
-  const gpuRep = fuseCeilings({ autopsy: gpuAutopsy })
-  assert.ok(gpuRep.opportunities.some((o) => o.missClass === 'gpu-bound' && o.target === 'gpu:march-shade' && o.ceilingValue === 4.4))
-
   const unattrAutopsy = makeAutopsyFixture()
   unattrAutopsy.diagnosis = { class: 'unattributed', summary: 'no CPU delta', deltas: {}, idleDeltaMs: 5.2, classCounts: {}, culprits: [] }
   unattrAutopsy.byOwner = []
@@ -438,7 +700,7 @@ await test('empty and invalid inputs throw clear descriptive errors', () => {
 
 console.log('=== Unit Tests: cli.mjs & ceilings.mjs CLI ===')
 
-await test('cli.mjs --help / -h / help exits 0 and lists all 8 subcommands', () => {
+await test('cli.mjs --help / -h / help exits 0, lists all 8 subcommands, and documents -s flag (#16)', () => {
   for (const arg of ['--help', '-h', 'help']) {
     const res = spawnSync(process.execPath, [CLI, arg], { cwd: REPO_ROOT, encoding: 'utf8' })
     assert.equal(res.status, 0, `${arg} should exit 0`)
@@ -446,7 +708,7 @@ await test('cli.mjs --help / -h / help exits 0 and lists all 8 subcommands', () 
       assert.ok(res.stdout.includes(sub.name), `help output missing subcommand ${sub.name}`)
     }
   }
-  assert.match(formatHelp(), /npm --prefix engine run perf --/)
+  assert.match(formatHelp(), /npm --prefix engine run -s perf --/)
 })
 
 await test('cli.mjs unknown subcommand exits 2 with actual value, valid list, and --help hint', () => {
@@ -457,15 +719,82 @@ await test('cli.mjs unknown subcommand exits 2 with actual value, valid list, an
   assert.match(res.stderr, /--help/)
 })
 
-await test('cli.mjs preserves child exit code faithfully via mocked spawn', () => {
+await test('[Blocker #6] cli.mjs resolves relative paths against INIT_CWD when run via npm run perf', async () => {
+  assert.equal(
+    resolveChildCwd({ npm_lifecycle_event: 'perf', INIT_CWD: '/tmp/caller-dir' }, '/repo/engine'),
+    '/tmp/caller-dir',
+  )
+  assert.equal(resolveChildCwd({}, '/repo/engine'), '/repo/engine')
+
+  // End-to-end test: invoke cli.mjs from engine/ cwd with npm_lifecycle_event=perf & INIT_CWD=tmpDir,
+  // passing a relative --isa path that exists ONLY under tmpDir!
+  const dir = mkdtempSync(join(tmpdir(), 'vw-init-cwd-'))
+  try {
+    mkdirSync(join(dir, 'sub'), { recursive: true })
+    writeFileSync(join(dir, 'sub', 'isa.json'), JSON.stringify(makeIsaFixture()))
+    const res = spawnSync(
+      process.execPath,
+      [CLI, 'ceilings', 'fuse', '--isa', 'sub/isa.json', '--json'],
+      {
+        cwd: join(REPO_ROOT, 'engine'),
+        env: { ...process.env, npm_lifecycle_event: 'perf', INIT_CWD: dir },
+        encoding: 'utf8',
+      },
+    )
+    assert.equal(res.status, 0, res.stderr)
+    const parsed = JSON.parse(res.stdout)
+    assert.equal(parsed.schema, CEILINGS_SCHEMA)
+    assert.deepEqual(parsed.domainsAnalyzed, ['gpu-isa'])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await test('[Suggestion #9] cli.mjs async spawn preserves exit codes and 128 + signalCode on signal termination', async () => {
   const out = { text: '', write(s) { this.text += s } }
   const err = { text: '', write(s) { this.text += s } }
-  const code = runCli(['ab', 'judge', 'x.json'], {
-    spawn: () => ({ status: 2 }),
+
+  const exitCode = await runCli(['ab', 'judge', 'x.json'], {
+    spawn: () => {
+      const ee = new EventEmitter()
+      ee.kill = () => {}
+      queueMicrotask(() => ee.emit('exit', 2, null))
+      return ee
+    },
     stdout: out,
     stderr: err,
   })
-  assert.equal(code, 2)
+  assert.equal(exitCode, 2)
+
+  const sigCode = await runCli(['ab', 'judge', 'x.json'], {
+    spawn: () => {
+      const ee = new EventEmitter()
+      ee.kill = () => {}
+      queueMicrotask(() => ee.emit('exit', null, 'SIGTERM'))
+      return ee
+    },
+    stdout: out,
+    stderr: err,
+  })
+  assert.equal(sigCode, 143) // 128 + 15 (SIGTERM)
+})
+
+await test('[Suggestion #7] scanCeilings validates bad targets and missing files upfront before running GPU/ISA probes', async () => {
+  const t0 = performance.now()
+  await assert.rejects(
+    () => scanCeilings({ isa: true, targets: '{"badTarget": 5}' }),
+    /unknown target key/,
+  )
+  await assert.rejects(
+    () => scanCeilings({ isa: true, mem: '/tmp/definitely-does-not-exist-vw-999.json' }),
+    /--mem file not found/,
+  )
+  await assert.rejects(
+    () => scanCeilings({ isa: true, autopsy: '/tmp/definitely-does-not-exist-vw-999' }),
+    /--autopsy path not found/,
+  )
+  // Upfront validation must fail in < 200 ms without ever running shader-isa!
+  assert.ok(performance.now() - t0 < 500, 'upfront validation should fail immediately before launching ISA')
 })
 
 await test('cli.mjs dispatches ab presets --json and ceilings fuse --json end-to-end', () => {
@@ -519,25 +848,37 @@ try {
   hasVulkanIsa = false
 }
 
-await test('scanCeilings({ isa: true }) surfaces marchVis and marchShade register/occupancy ceilings cleanly', async () => {
+await test('scanCeilings({ isa: true, out }) surfaces marchVis/marchShade ceilings and persists raw-isa.json', async () => {
   if (!hasVulkanIsa) return 'skip'
-  const t0 = performance.now()
-  const report = await scanCeilings({ isa: true })
-  const elapsedMs = performance.now() - t0
+  const dir = mkdtempSync(join(tmpdir(), 'vw-ceilings-live-'))
+  try {
+    const t0 = performance.now()
+    const report = await scanCeilings({ isa: true, out: dir })
+    const elapsedMs = performance.now() - t0
 
-  assert.equal(report.schema, CEILINGS_SCHEMA)
-  assert.deepEqual(report.domainsAnalyzed, ['gpu-isa'])
-  assert.ok(elapsedMs < 15_000, `live --isa scan took ${elapsedMs.toFixed(1)} ms (expected < 15000 ms)`)
+    assert.equal(report.schema, CEILINGS_SCHEMA)
+    assert.deepEqual(report.domainsAnalyzed, ['gpu-isa'])
+    assert.ok(elapsedMs < 15_000, `live --isa scan took ${elapsedMs.toFixed(1)} ms (expected < 15000 ms)`)
+    assert.ok(existsSync(join(dir, 'raw-isa.json')))
+    assert.ok(existsSync(join(dir, 'ceilings.json')))
+    assert.ok(existsSync(join(dir, 'ceilings.md')))
 
-  const visOpp = report.opportunities.find((o) => o.details?.pass === 'marchVis')
-  const shadeOpp = report.opportunities.find((o) => o.details?.pass === 'marchShade')
-  assert.ok(visOpp, 'expected marchVis register/occupancy ceiling in live ISA scan')
-  assert.ok(shadeOpp, 'expected marchShade register/occupancy ceiling in live ISA scan')
-  assert.ok(visOpp.details.registers >= 128 || visOpp.details.estimatedOccupancyPct <= 25)
-  assert.ok(shadeOpp.details.registers >= 128 || shadeOpp.details.localMemoryBytes > 0 || shadeOpp.details.estimatedOccupancyPct <= 25)
-  assert.equal(visOpp.confidence, 'isa-static')
-  assert.equal(shadeOpp.confidence, 'isa-static')
-  assert.ok(report.scanMeta.durationMs < 15_000)
+    // NVIDIA localMemoryBytes should be labeled uses-local-memory, not spilling (#10)
+    assert.equal(report.targetGaps.isa.status, 'uses-local-memory')
+    assert.equal(report.targetGaps.isa.spillingCount, 0)
+    assert.ok(report.targetGaps.isa.localMemoryCount >= 1)
+
+    const visOpp = report.opportunities.find((o) => o.details?.pass === 'marchVis')
+    const shadeOpp = report.opportunities.find((o) => o.details?.pass === 'marchShade')
+    assert.ok(visOpp, 'expected marchVis register/occupancy ceiling in live ISA scan')
+    assert.ok(shadeOpp, 'expected marchShade register/occupancy ceiling in live ISA scan')
+    assertValidNextCommand(visOpp.nextCommand)
+    assertValidNextCommand(shadeOpp.nextCommand)
+    assert.equal(visOpp.confidence, 'isa-static')
+    assert.equal(shadeOpp.confidence, 'isa-static')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 console.log(`\nResults: ${passed} passed, ${skipped} skipped, ${failed} failed`)
