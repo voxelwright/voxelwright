@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Navigation menu. A site's top links, some of which open a float of more links under them (a
 // product's pages, the docs), each with a line saying where it leads. It is navigation, not a
 // menu of commands: real links in a <nav>, and words that open and close what is under them
@@ -34,14 +33,17 @@ import { halo, byTheme } from '../core/light.ts';
 import { listeners } from './util.ts';
 import { anchored, slabOnLight } from './popover.ts';
 import { mark, currentOf } from './navs.ts';
+import type { Live, PartDefinition } from '../core/stage.ts';
+import type { FloatState } from './popover.ts';
+import type { On } from './util.ts';
 
 const OPEN = 120;  // ms the pointer rests on a word before its float opens
 const CLOSE = 260; // ms after it leaves: time to travel from the word into the float
 
-const floatOf = (b: { getAttribute: (arg0: string) => string }) => (b?.getAttribute('popovertarget') && document.getElementById(b.getAttribute('popovertarget'))) || null;
+const floatOf = (b: Element) => (b?.getAttribute('popovertarget') && document.getElementById(b.getAttribute('popovertarget')!)) || null; // it has one: just read
 /** The words of the bar: its links and its buttons, not what is in a float. */
-const topOf = (el: Element) => [...el.querySelectorAll('a[href], button[popovertarget], a[aria-disabled]')].filter((n) => !n.closest('.vx-navigation-menu-float'));
-const linksOf = (f: HTMLElement | null) => [...f.querySelectorAll('a[href]')];
+const topOf = (el: Element) => [...el.querySelectorAll<HTMLElement>('a[href], button[popovertarget], a[aria-disabled]')].filter((n) => !n.closest('.vx-navigation-menu-float'));
+const linksOf = (f: HTMLElement) => [...f.querySelectorAll<HTMLElement>('a[href]')];
 /** The word of the bar that is current: a link with aria-current, or the word whose float holds one. */
 function currentWord(el: Element) {
   for (const n of topOf(el)) {
@@ -52,29 +54,42 @@ function currentWord(el: Element) {
   return null;
 }
 
-function wire(el: Element, on) {
+/** What the bar keeps for a word that opens a float. */
+interface WordState {
+  /** The wait before it opens or closes. */
+  timer: number;
+  /** The pointer is on the word or its float. */
+  hover: boolean;
+  /** The pointer's rest opened it, and no press has kept it open since. */
+  byHover: boolean;
+  /** When it opened last, in ms. */
+  at: number;
+}
+
+function wire(el: HTMLElement, on: On) {
   const words = () => topOf(el);
   const buttons = () => words().filter((n) => n.matches('button[popovertarget]'));
+  // where it says yes, there is a float: the `!` after it below
   const isOpen = (f: HTMLElement | null) => !!f && f.matches(':popover-open');
   const rtl = () => getComputedStyle(el).direction === 'rtl';
-  const state = new Map<{ focus: (arg0: { preventScroll: boolean; }) => void }, { timer: number; hover: boolean; byHover: boolean; at: number }>(); // button -> { timer, hover, byHover, at }
-  const of = (b: { focus: (arg0: { preventScroll: boolean }) => void }) => { let s = state.get(b); if (!s) state.set(b, (s = { timer: 0, hover: false, byHover: false, at: 0 })); return s; };
-  const open = (b: { getAttribute: (arg0: string) => string }, how: string) => {
+  const state = new Map<HTMLElement, WordState>(); // by button
+  const of = (b: HTMLElement) => { let s = state.get(b); if (!s) state.set(b, (s = { timer: 0, hover: false, byHover: false, at: 0 })); return s; };
+  const open = (b: HTMLElement, how: 'hover' | 'press' | 'key') => {
     const f = floatOf(b);
     if (!f) return;
-    for (const o of buttons()) if (o !== b && isOpen(floatOf(o))) floatOf(o).hidePopover();
+    for (const o of buttons()) if (o !== b && isOpen(floatOf(o))) floatOf(o)!.hidePopover();
     const s = of(b);
     clearTimeout(s.timer);
     if (isOpen(f)) return; // already out: how it came out stays as it was
     s.byHover = how === 'hover'; s.at = performance.now();
     f.showPopover();
   };
-  const close = (b: { focus: (arg0: { preventScroll: boolean }) => void }, back?: boolean) => {
+  const close = (b: HTMLElement, back?: boolean) => {
     const f = floatOf(b);
     clearTimeout(of(b).timer);
     if (!isOpen(f)) return;
-    const inside = f.contains(document.activeElement);
-    f.hidePopover();
+    const inside = f!.contains(document.activeElement);
+    f!.hidePopover();
     if (back || inside) b.focus({ preventScroll: true });
   };
 
@@ -82,18 +97,18 @@ function wire(el: Element, on) {
     const f = floatOf(b);
     if (!f) continue;
     if (!b.hasAttribute('aria-expanded')) b.setAttribute('aria-expanded', String(isOpen(f)));
-    on(f, 'toggle', (e: { newState: string }) => {
+    on(f, 'toggle', (e) => {
       const yes = e.newState === 'open';
       b.setAttribute('aria-expanded', String(yes));
       if (!yes) of(b).byHover = false;
     });
     // a press just after it opened under the pointer keeps it open (it would toggle it shut)
-    on(b, 'click', (e: { preventDefault: () => void }) => {
+    on(b, 'click', (e) => {
       const s = of(b);
       clearTimeout(s.timer); // a press is the answer: the pointer's wait is over
       if (isOpen(f) && s.byHover) { e.preventDefault(); s.byHover = false; return; }
       if (f.popover === 'manual' || !b.hasAttribute('popovertarget')) { e.preventDefault(); if (isOpen(f)) close(b); else open(b, 'press'); }
-      else if (!isOpen(f)) { of(b).byHover = false; for (const o of buttons()) if (o !== b && isOpen(floatOf(o))) floatOf(o).hidePopover(); }
+      else if (!isOpen(f)) { of(b).byHover = false; for (const o of buttons()) if (o !== b && isOpen(floatOf(o))) floatOf(o)!.hidePopover(); }
     });
     // the pointer: rest on the word to open; leave the word and the float to close (only one
     // that opened this way: one that was pressed open stays until it is sent away)
@@ -104,36 +119,36 @@ function wire(el: Element, on) {
       else if (!s.hover && isOpen(f) && s.byHover) s.timer = setTimeout(() => { if (!of(b).hover) close(b); }, CLOSE);
     };
     for (const n of [b, f]) {
-      on(n, 'pointerenter', (e: { pointerType: string }) => { if (e.pointerType === 'touch') return; of(b).hover = true; sync(); });
-      on(n, 'pointerleave', (e: { pointerType: string }) => { if (e.pointerType === 'touch') return; of(b).hover = false; sync(); });
+      on(n, 'pointerenter', (e) => { if (e.pointerType === 'touch') return; of(b).hover = true; sync(); });
+      on(n, 'pointerleave', (e) => { if (e.pointerType === 'touch') return; of(b).hover = false; sync(); });
     }
     // keys in the float
-    on(f, 'keydown', (e: { key: string; preventDefault: () => void }) => {
-      const links = linksOf(f), i = links.indexOf(document.activeElement);
+    on(f, 'keydown', (e) => {
+      const links = linksOf(f), i = links.indexOf(document.activeElement as HTMLElement);
       if (e.key === 'Escape') { e.preventDefault(); close(b, true); }
       else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && links.length) {
         e.preventDefault();
         links[i < 0 ? 0 : (i + (e.key === 'ArrowDown' ? 1 : -1) + links.length) % links.length].focus();
-      } else if ((e.key === 'Home' || e.key === 'End') && links.length) { e.preventDefault(); (e.key === 'Home' ? links[0] : links.at(-1)).focus(); }
+      } else if ((e.key === 'Home' || e.key === 'End') && links.length) { e.preventDefault(); (e.key === 'Home' ? links[0] : links.at(-1)!).focus(); }
     });
     // the focus gone out of the word and the float: it closes
-    for (const n of [b, f]) on(n, 'focusout', (e) => { const to = e.relatedTarget; if (to && to !== b && !f.contains(to) && isOpen(f)) close(b); });
+    for (const n of [b, f]) on(n, 'focusout', (e) => { const to = e.relatedTarget as Node | null; if (to && to !== b && !f.contains(to) && isOpen(f)) close(b); });
     // a link followed: it closes (on a page that stays, it would lie over where the link led)
-    on(f, 'click', (e) => { if (e.target.closest?.('a[href]')) close(b); });
+    on(f, 'click', (e) => { if ((e.target as Element).closest?.('a[href]')) close(b); });
   }
 
   // keys on the bar
   on(el, 'keydown', (e) => {
-    const n = e.target;
+    const n = e.target as HTMLElement; // or an element of another kind, which is none of the words
     const all = words(), i = all.indexOf(n);
     if (i < 0) return;
     const fwd = rtl() ? 'ArrowLeft' : 'ArrowRight', back = rtl() ? 'ArrowRight' : 'ArrowLeft';
     if (e.key === fwd || e.key === back) { e.preventDefault(); all[Math.max(0, Math.min(all.length - 1, i + (e.key === fwd ? 1 : -1)))].focus(); }
-    else if (e.key === 'Home' || e.key === 'End') { e.preventDefault(); (e.key === 'Home' ? all[0] : all.at(-1)).focus(); }
+    else if (e.key === 'Home' || e.key === 'End') { e.preventDefault(); (e.key === 'Home' ? all[0] : all.at(-1)!).focus(); } // n is among them, so there is a last
     else if (e.key === 'ArrowDown' && n.matches('button[popovertarget]')) {
       e.preventDefault();
       open(n, 'key');
-      linksOf(floatOf(n))[0]?.focus();
+      linksOf(floatOf(n)!)[0]?.focus(); // the word names a float that is in the page
     } else if (e.key === 'Escape' && n.matches('button[popovertarget]') && isOpen(floatOf(n))) { e.preventDefault(); close(n, true); }
   });
   // the word whose float holds the current page says so, for the plain version's painted groove
@@ -145,7 +160,7 @@ function wire(el: Element, on) {
 }
 
 // the float: placed by its word, built out of the corner nearest it
-function wireFloat(el: Element, on, live: { state: { at: number | null; rowCenter: number }; invalidate: () => void; vx: number; rebuild: () => void } | null) {
+function wireFloat(el: HTMLElement, on: On, live: Live<HTMLElement, FloatState> | null) {
   if (!el.showPopover || !el.id) return;
   const word = () => document.querySelector(`[popovertarget="${CSS.escape(el.id)}"]`);
   anchored(el, on, live, { trigger: word, gap: 2 });
@@ -159,12 +174,12 @@ export const navigationMenu = {
   glowStrength: halo(0.05),
 
   // the groove under the current word of the bar
-  build(live: { el: Element }, m) {
+  build(live, m) {
     const w = currentWord(live.el);
     if (w) mark(live, m, w, { way: 'under' });
   },
 
-  pose(live: { glowStrength: number }) { live.glowStrength = halo(0.05) * byTheme(live); },
+  pose(live) { live.glowStrength = halo(0.05) * byTheme(live); },
 
   bind(live) {
     const on = listeners(), el = live.el;
@@ -175,8 +190,8 @@ export const navigationMenu = {
     return on.done;
   },
 
-  plain(el: Element, on) { wire(el, on); },
-};
+  plain(el, on) { wire(el, on); },
+} satisfies PartDefinition;
 
 const MARK_X = 2;
 
@@ -205,14 +220,14 @@ export const navigationMenuFloat = {
     part.tz = 0.03;
   },
 
-  pose(live: { glowStrength: number; theme: string }) { live.glowStrength = halo(live.theme === 'day' ? 0.04 : 0.025); },
+  pose(live) { live.glowStrength = halo(live.theme === 'day' ? 0.04 : 0.025); },
 
-  bind(live: { el: Node; rebuild: () => void }) {
+  bind(live) {
     const on = listeners();
     wireFloat(live.el, on, live);
     on.watch(live.el, { subtree: true, attributes: true, attributeFilter: ['aria-current'] }, () => live.rebuild());
     return on.done;
   },
 
-  plain(el: Element, on) { wireFloat(el, on, null); },
-};
+  plain(el, on) { wireFloat(el, on, null); },
+} satisfies PartDefinition<HTMLElement, FloatState>;

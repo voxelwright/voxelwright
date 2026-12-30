@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Toast. A small slab that is set down when something has happened and crumbles away after.
 // The stripe says what kind of news it is: leaf for done, brick for failed, signal for a notice.
 // Use toast('Watered.', { kind: 'done' }) from index.ts, or mark up a .vx-toast yourself.
@@ -6,18 +5,35 @@
 import { inlineX, watchDirection } from '../plain.ts';
 import { cue } from '../core/sound.ts';
 import { listeners } from './util.ts';
-import type { Stage } from '../core/stage.ts'
+import type { Live, PartDefinition, Stage } from '../core/stage.ts';
+import type { Root } from '../plain.ts';
 
-const STRIPE = { done: 'leaf', failed: 'brick', note: 'signal' };
+/** What toast() may be told about its notice. */
+export interface ToastOptions {
+  /** What kind of news it is. Left out: 'note'. */
+  kind?: 'done' | 'failed' | 'note';
+  /** ms until it goes by itself; Infinity to stay. 4200 if left out. */
+  duration?: number;
+  /** The one of a deployment is a larger plate, built and broken more slowly. */
+  specimen?: 'deploy';
+}
+
+/** Where a notice was clicked, in CSS px of the window. */
+type Click = Pick<MouseEvent, 'clientX' | 'clientY'>;
+
+/** Shows a notice. What it returns dismisses it, from the point of a click if it is given one, and is done when it has gone. */
+export type ShowToast = (message: string, opts?: ToastOptions) => (e?: Click) => Promise<void>;
+
+const STRIPE: Record<string, string> = { done: 'leaf', failed: 'brick', note: 'signal' };
 
 // A click dismisses a notice, and it shatters under the click: the break starts at the point
 // that was clicked. When nothing of it is left it says `vx-dismiss` (the event bubbles).
 // A notice made by toast() is then taken out of the page. One written in the page is the page's
 // own: it stays where it is, with nothing drawn and data-vx-leaving set, until the page shows it
 // again (take data-vx-leaving off and play 'assemble') or removes it.
-const owned = new WeakSet<HTMLDivElement>(); // notices made by toast(), which dismisses them itself
+const owned = new WeakSet<HTMLElement>(); // notices made by toast(), which dismisses them itself
 
-async function shatter(el: HTMLDivElement, live, e: { clientX: number; clientY: number }) {
+async function shatter(el: HTMLElement, live: Live | null, e?: Click) {
   el.setAttribute('data-vx-leaving', '');
   if (!live) return;
   const r = el.getBoundingClientRect();
@@ -40,7 +56,7 @@ export const toastDef = {
     const s = m.part('stripe');
     s.grounded = false;
     const x = inlineX(live);
-    s.box(x(0, r), r, d, r, H - r * 2, 1, STRIPE[el.dataset.vxKind] || 'signal');
+    s.box(x(0, r), r, d, r, H - r * 2, 1, STRIPE[el.dataset.vxKind!] || 'signal'); // no kind finds no stripe
     live.faceZ = d;
   },
 
@@ -49,20 +65,20 @@ export const toastDef = {
     watchDirection(live, on);
     const el = live.el;
     on.watch(el, { attributes: true, attributeFilter: ['data-vx-kind'] }, () => live.rebuild());
-    on(el, 'click', async (e: { clientX: number; clientY: number }) => {
+    on(el, 'click', async (e) => {
       if (owned.has(el) || el.hasAttribute('data-vx-leaving')) return;
       await shatter(el, live, e);
       el.dispatchEvent(new CustomEvent('vx-dismiss', { bubbles: true }));
     });
     return on.done;
   },
-};
+} satisfies PartDefinition;
 
 let region: HTMLDivElement | null = null;
 
 /** Show a toast. Returns a function that dismisses it early. Needs adopt and live from index.ts. */
-export function makeToast(adopt: (el: Document | undefined) => Stage | null, liveOf) {
-  return function toast(message: string | null, opts = {}) {
+export function makeToast(adopt: (el?: Root) => Stage | null, liveOf: (el: Element) => Live | null): ShowToast {
+  return function toast(message, opts = {}) {
     if (!region || !region.isConnected) {
       region = document.createElement('div');
       region.className = 'vx-toasts';
@@ -88,7 +104,7 @@ export function makeToast(adopt: (el: Document | undefined) => Stage | null, liv
 
     let left = opts.duration ?? 4200, since = performance.now(), timer = 0, gone = false;
     // called with the click, it shatters from the point clicked; called with nothing, from its top
-    const dismiss = async (e: { clientX: number; clientY: number }) => {
+    const dismiss = async (e?: Click) => {
       if (gone) return;
       gone = true;
       clearTimeout(timer);

@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Resizable panels. Regions of one surface, parted by a groove that can be dragged. At rest the
 // groove holds the room's own warm light, as any groove does; while it is held, by a pointer or
 // by an arrow key, it turns to the accent.
@@ -31,30 +30,67 @@ import { hole, halo, byTheme, warmth } from '../core/light.ts';
 import { cue } from '../core/sound.ts';
 import { CALM, PRESS, RELEASE, reducedMotion } from '../core/motion.ts';
 import { listeners, clamp } from './util.ts';
+import type { Part } from '../core/model.ts';
+import type { PartDefinition } from '../core/stage.ts';
+import type { On } from './util.ts';
 
 const LEAST = 12;          // voxels: a pane's least size where it names none
 const STEP = 2, LEAP = 10; // voxels an arrow key moves the groove, and with Shift
 const GLOW = 0.05, REACH = 2.6;
 
-const sum = (a) => a.reduce((x, y) => x + y, 0);
-const set = (el: { getAttribute: (arg0: string) => string; setAttribute: (arg0: string, arg1: string) => void }, name: string, v: string) => { if (el.getAttribute(name) !== v) el.setAttribute(name, v); };
+const sum = (a: number[]) => a.reduce((x, y) => x + y, 0);
+const set = (el: Element, name: string, v: string) => { if (el.getAttribute(name) !== v) el.setAttribute(name, v); };
 let ids = 0;
+
+/** What the grooves of one container share. Sizes and places are in px. */
+interface Split {
+  /** Each pane but the last: its size, the share of the room that stands for, and the share the page gave it. */
+  sizes: number[];
+  shares: number[];
+  start: number[];
+  /** The page's own split has been read. */
+  ready: boolean;
+  /** How many grooves use it now. */
+  users: number;
+  /** The panes are stacked. */
+  down: () => boolean;
+  /** The panes go from right to left. */
+  flip: () => boolean;
+  /** A voxel. */
+  k: () => number;
+  room: () => number;
+  at: (g: Element) => number;
+  limits: (i: number) => [least: number, most: number];
+  refit: () => void;
+  move: (i: number, to: number) => boolean;
+  /** A groove begins to use it, and is done with it. */
+  use: () => void;
+  drop: () => void;
+}
+
+/** What a groove keeps true about itself while it is wired. */
+interface GrooveUse { aimed: boolean; focus: boolean }
+
+interface ResizableState {
+  /** It was built as one that a hand or a key holds. */
+  held: boolean;
+}
 
 /**
  * One container's split, shared by its grooves: the size of each pane but the last, in px on
  * whole voxels, and the share of the room each stands for. The shares are what is kept when the
  * container changes size; the least sizes win over them.
  */
-function makeSplit(root: Node) {
-  const s = { sizes: [] as number[], shares: [] as number[], start: [] as number[], ready: false, users: 0 };
-  const kids = (cls: string) => [...root.children].filter((n) => n.classList.contains(cls));
+function makeSplit(root: HTMLElement): Split {
+  const s = { sizes: [], shares: [], start: [], ready: false, users: 0 } as unknown as Split; // the functions follow, all of them before it is returned
+  const kids = (cls: string) => ([...root.children] as HTMLElement[]).filter((n) => n.classList.contains(cls));
   const panes = () => kids('vx-resizable-pane'), grooves = () => kids('vx-resizable-groove');
   s.down = () => root.dataset.vxWay === 'down';
   s.flip = () => !s.down() && getComputedStyle(root).direction === 'rtl';
   s.k = () => parseFloat(getComputedStyle(root).getPropertyValue('--vx')) || 4;
-  const len = (n) => n.getBoundingClientRect()[s.down() ? 'height' : 'width'];
+  const len = (n: Element) => n.getBoundingClientRect()[s.down() ? 'height' : 'width'];
   const snap = (px: number) => { const k = s.k(); return Math.round(px / k) * k; };
-  const least = (p: { dataset: { vxMin: string } }) => { const v = parseFloat(p.dataset.vxMin); return (v >= 0 ? v : LEAST) * s.k(); };
+  const least = (p: HTMLElement) => { const v = parseFloat(p.dataset.vxMin!); /* none reads as NaN */ return (v >= 0 ? v : LEAST) * s.k(); };
   /** The room the panes share: the container's inside, less its grooves and any gaps. */
   s.room = () => {
     const cs = getComputedStyle(root), down = s.down();
@@ -66,7 +102,7 @@ function makeSplit(root: Node) {
   s.at = (g) => {
     let p = g.previousElementSibling;
     while (p && !p.classList.contains('vx-resizable-pane')) p = p.previousElementSibling;
-    const i = panes().indexOf(p);
+    const i = panes().indexOf(p as HTMLElement); // -1 for null too
     return i >= 0 && i < s.sizes.length ? i : -1;
   };
 
@@ -144,8 +180,8 @@ function makeSplit(root: Node) {
   return s;
 }
 
-const splits = new WeakMap<WeakKey, { sizes: number[]; shares: number[]; start: number[]; ready: boolean; users: number }>();
-function splitOf(root: WeakKey) {
+const splits = new WeakMap<HTMLElement, Split>();
+function splitOf(root: HTMLElement) {
   let s = splits.get(root);
   if (!s) splits.set(root, s = makeSplit(root));
   return s;
@@ -155,9 +191,9 @@ function splitOf(root: WeakKey) {
  * A groove's behaviour, with voxels or without. Keeps `st` (aimed: a mouse is over it; focus) and
  * the data-vx-held attribute true, and calls changed() after each change of either.
  */
-function wire(el, on, changed = () => {}) {
+function wire(el: HTMLElement, on: On, changed: () => void = () => {}): GrooveUse {
   const st = { aimed: false, focus: false };
-  const root = el.closest('.vx-resizable');
+  const root = el.closest<HTMLElement>('.vx-resizable');
   if (!root) return st;
   const split = splitOf(root);
   const off = () => el.getAttribute('aria-disabled') === 'true';
@@ -174,12 +210,12 @@ function wire(el, on, changed = () => {}) {
     changed();
     if (guide) cue(held ? 'press' : 'release');
   };
-  const tell = (i: string | number) => el.dispatchEvent(new CustomEvent('vx-resize', { bubbles: true, detail: { value: Number(el.getAttribute('aria-valuenow')), size: split.sizes[i] } }));
-  const go = (i: string | number, to: number) => { if (split.move(i, to)) tell(i); };
+  const tell = (i: number) => el.dispatchEvent(new CustomEvent('vx-resize', { bubbles: true, detail: { value: Number(el.getAttribute('aria-valuenow')), size: split.sizes[i] } }));
+  const go = (i: number, to: number) => { if (split.move(i, to)) tell(i); };
 
   // a pointer takes the groove: the pane before it follows, a voxel at a time
-  let grab = null;
-  const along = (e) => (split.down() ? e.clientY : e.clientX);
+  let grab: { id: number; i: number; at: number; size: number } | null = null;
+  const along = (e: PointerEvent) => (split.down() ? e.clientY : e.clientX);
   on(el, 'pointerdown', (e) => {
     const i = split.at(el);
     if (e.button !== 0 || off() || i < 0 || (guide && grab)) return;
@@ -189,11 +225,11 @@ function wire(el, on, changed = () => {}) {
     try { el.setPointerCapture(e.pointerId); } catch { /* a pointer that cannot be captured still drags while it is over the groove */ }
     hold(true);
   });
-  const ownsGrab = (e) => grab && (!guide || grab.id === e.pointerId);
+  const ownsGrab = (e: PointerEvent) => grab && (!guide || grab.id === e.pointerId);
   on(el, 'pointermove', (e) => {
-    if (ownsGrab(e)) go(grab.i, grab.size + (along(e) - grab.at) * (split.flip() ? -1 : 1));
+    if (ownsGrab(e)) go(grab!.i, grab!.size + (along(e) - grab!.at) * (split.flip() ? -1 : 1)); // ownsGrab has looked
   });
-  const drop = (e) => {
+  const drop = (e?: PointerEvent) => {
     if (e && !ownsGrab(e)) return;
     grab = null;
     hold(false);
@@ -205,14 +241,14 @@ function wire(el, on, changed = () => {}) {
   on(el, 'dblclick', () => { const i = split.at(el); if (i >= 0 && !off()) go(i, split.start[i] * split.room()); });
 
   // the keys of a window splitter
-  let before: number; // the share it had when Enter took it to its least
+  let before: number | undefined; // the share it had when Enter took it to its least
   on(el, 'keydown', (e) => {
     const i = split.at(el);
     if (off() || i < 0 || e.altKey || e.ctrlKey || e.metaKey) return;
     const down = split.down(), flip = split.flip();
     const more = down ? 'ArrowDown' : flip ? 'ArrowLeft' : 'ArrowRight', less = down ? 'ArrowUp' : flip ? 'ArrowRight' : 'ArrowLeft';
     const [lo, hi] = split.limits(i);
-    let to;
+    let to: number;
     if (e.key === more || e.key === less) { to = split.sizes[i] + (e.key === more ? 1 : -1) * (e.shiftKey ? LEAP : STEP) * split.k(); hold(true); }
     else if (e.key === 'Home') to = lo;
     else if (e.key === 'End') to = hi;
@@ -222,16 +258,16 @@ function wire(el, on, changed = () => {}) {
     e.preventDefault();
     go(i, to);
   });
-  on(el, 'keyup', (e: { key: string }) => { if (e.key.startsWith('Arrow') && !grab) hold(false); });
+  on(el, 'keyup', (e) => { if (e.key.startsWith('Arrow') && !grab) hold(false); });
 
-  on(el, 'pointerenter', (e: { pointerType: string }) => { if (e.pointerType === 'mouse' && !off()) { st.aimed = true; changed(); } });
+  on(el, 'pointerenter', (e) => { if (e.pointerType === 'mouse' && !off()) { st.aimed = true; changed(); } });
   on(el, 'pointerleave', () => { if (st.aimed) { st.aimed = false; changed(); } });
   on(el, 'focus', () => { st.focus = true; changed(); });
   on(el, 'blur', () => { st.focus = false; if (!grab) hold(false); changed(); });
   on.watch(el, { attributes: true, attributeFilter: ['aria-disabled'] }, () => { stop(); if (off()) { drop(); hold(false); } changed(); });
 
   // when these listeners go, so does what they added: it is a still divider again
-  on({ addEventListener() {}, removeEventListener() { grab = null; el.removeAttribute('data-vx-held'); if (mine) el.removeAttribute('tabindex'); split.drop(); } }, 'end', drop);
+  on({ addEventListener() {}, removeEventListener() { grab = null; el.removeAttribute('data-vx-held'); if (mine) el.removeAttribute('tabindex'); split.drop(); } }, 'end', drop as () => void); // never called: nothing is listened to here
   return st;
 }
 
@@ -261,7 +297,7 @@ export const resizable = {
       m.part('window').box(mid + 3, 5, 3, 1, 3, 1, live.state.held ? 'light' : 'lens');
       return;
     }
-    const lying = el.closest('.vx-resizable')?.dataset.vxWay === 'down';
+    const lying = el.closest<HTMLElement>('.vx-resizable')?.dataset.vxWay === 'down';
     // the channel is the middle voxel of the groove's box; the rest of the box is clear surface
     // to take hold of. Held, its light is the accent's; at rest, the room's own.
     const mat = el.hasAttribute('data-vx-held') ? 'light' : 'light-warm';
@@ -273,7 +309,8 @@ export const resizable = {
 
   pose(live) {
     const held = live.state.held;
-    const { runner, grip, window: lens } = live.model.byName;
+    // runner.tintRevision is this part's own: the tint that its reflection was last laid over
+    const { runner, grip, window: lens } = live.model.byName as Record<string, Part & { tintRevision?: number }>;
     if (grip) {
       grip.tz = live.spring('pressure').x;
       // The three-cell window reflects in its steel shoulder. The opaque grip stays matte.
@@ -316,4 +353,4 @@ export const resizable = {
   },
 
   plain(el, on) { wire(el, on); },
-};
+} satisfies PartDefinition<HTMLElement, ResizableState>;

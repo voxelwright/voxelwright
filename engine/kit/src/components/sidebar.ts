@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Sidebar. A column of links and groups beside the content. It is part of the window's surface,
 // parted from the rest by a standing groove. A key folds it away and brings it back. On a phone
 // it is not beside anything: the same key brings it in over the page from the edge, as a surface
@@ -25,11 +24,13 @@
 
 import { listeners } from './util.ts';
 import { rouse } from './popover.ts';
+import type { Live, PartDefinition } from '../core/stage.ts';
+import type { On } from './util.ts';
 
-function wire(el: Element, on, live: { canvas: { hidden: boolean }; el: Element } | null) {
-  const keys = () => (el.id ? [...document.querySelectorAll(`[aria-controls~="${CSS.escape(el.id)}"]`)] : []);
+function wire(el: HTMLElement, on: On, live: Live | null) {
+  const keys = () => (el.id ? [...document.querySelectorAll<HTMLElement>(`[aria-controls~="${CSS.escape(el.id)}"]`)] : []);
   const over = () => getComputedStyle(el).getPropertyValue('--vx-sidebar-over').trim() === '1' && !!el.showPopover;
-  let mode: string | null = null; // 'beside' the content, or 'over' the page
+  let mode: 'beside' | 'over' | null = null; // 'beside' the content, or 'over' the page
   const shown = () => (mode === 'over' ? el.matches(':popover-open') : !el.hidden);
   const tell = (yes: boolean) => { for (const k of keys()) if (k.getAttribute('aria-expanded') !== String(yes)) k.setAttribute('aria-expanded', String(yes)); };
   const set = (yes: boolean) => {
@@ -46,7 +47,7 @@ function wire(el: Element, on, live: { canvas: { hidden: boolean }; el: Element 
     if (next === mode) return;
     if (next === 'over') {
       // what it was beside the content is kept in the markup; over the page it starts away
-      const folded = mode === 'beside' ? el.hidden : keys().some((k) => k.getAttribute('aria-expanded') === 'false');
+      const folded = mode === 'beside' ? el.hidden as boolean /* 'until-found' is hidden too */ : keys().some((k) => k.getAttribute('aria-expanded') === 'false');
       el.toggleAttribute('data-vx-folded', folded);
       mode = 'over';
       el.hidden = false;
@@ -71,41 +72,41 @@ function wire(el: Element, on, live: { canvas: { hidden: boolean }; el: Element 
   };
 
   on(document, 'click', (e) => {
-    const k = e.target.closest?.('[aria-controls]');
+    const k = (e.target as Element).closest?.<HTMLElement>('[aria-controls]');
     if (!k || !keys().includes(k)) return;
     if (mode === 'over' && k.hasAttribute('popovertarget')) return; // the browser does it
     set(!shown());
   });
   // set from code: it follows
   on.watch(document.documentElement, { subtree: true, attributes: true, attributeFilter: ['aria-expanded'] }, (list) => {
-    for (const r of list) {
+    for (const r of list as (MutationRecord & { target: HTMLElement })[]) { // it hears attributes, which only elements have
       if (!keys().includes(r.target)) continue;
       const want = r.target.getAttribute('aria-expanded') === 'true';
       if (want !== shown()) set(want);
     }
   });
   // over the page: it has no box until it is open, and by then it has been seen (see popover.ts)
-  on(el, 'beforetoggle', (e: { newState: string }) => {
+  on(el, 'beforetoggle', (e) => {
     if (e.newState !== 'open' || !live) return;
     el.setAttribute('data-vx-measure', '');
     rouse(live);
     el.removeAttribute('data-vx-measure');
   });
-  on(el, 'toggle', (e: { newState: string }) => {
+  on(el, 'toggle', (e) => {
     if (mode !== 'over') return;
     const open = e.newState === 'open';
     tell(open);
     // the focus goes into it: to the current link, or the first thing in it
     if (open) {
-      const current = el.querySelector('a[aria-current]:not([aria-current="false"])') ?? el.querySelector('a[href], button:not(:disabled)');
+      const current = el.querySelector<HTMLElement>('a[aria-current]:not([aria-current="false"])') ?? el.querySelector<HTMLElement>('a[href], button:not(:disabled)');
       current?.focus({ preventScroll: true });
       current?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
     }
   });
   // it has come to rest: its voxels are put on whole pixels where it now lies
-  on(el, 'transitionend', (e: { target: Element }) => { if (e.target === el) live?.stage.resnapSoon(); });
+  on(el, 'transitionend', (e) => { if (e.target === el) live?.stage.resnapSoon(); });
   // a link that is followed sends it away: it must not lie over where the link led
-  on(el, 'click', (e) => { if (mode === 'over' && e.target.closest?.('a[href]') && el.matches(':popover-open')) el.hidePopover(); });
+  on(el, 'click', (e) => { if (mode === 'over' && (e.target as Element).closest?.('a[href]') && el.matches(':popover-open')) el.hidePopover(); });
   on(window, 'resize', sync);
 
   el.setAttribute('data-vx-on', '');
@@ -138,12 +139,12 @@ export const sidebar = {
     live.faceZ = d;
   },
 
-  bind(live: { canvas: { hidden: boolean }; el: Element }) {
+  bind(live) {
     live.canvas.hidden = true;
     const on = listeners();
     wire(live.el, on, live);
     return on.done;
   },
 
-  plain(el: Element, on) { wire(el, on, null); },
-};
+  plain(el, on) { wire(el, on, null); },
+} satisfies PartDefinition;

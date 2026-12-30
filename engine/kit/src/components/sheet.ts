@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Sheet. A panel that comes in from an edge of the window and lies a level above the page, over
 // a scrim. It is the browser's own <dialog>, shown with showModal(): focus stays inside it,
 // Escape closes it, focus goes back to what opened it, and the page behind does not scroll.
@@ -24,26 +23,37 @@
 import { halo, warmth, UNDER } from '../core/light.ts';
 import { listeners } from './util.ts';
 import { rouse, nativeRelease } from './popover.ts';
+import type { Model } from '../core/model.ts';
+import type { SurfaceKind } from '../core/motion.ts';
+import type { Live, PartDefinition } from '../core/stage.ts';
+import type { On } from './util.ts';
 
 const OVER = 4;  // voxels the panel reaches past the window on the sides it does not show
 const INSET = 4; // voxels the groove stops short of the panel's edges
 
+export type Edge = 'left' | 'right' | 'top' | 'bottom';
+
+export interface SheetState {
+  /** The edge it was built for. */
+  edge: Edge;
+}
+
 /** The edge of the window it is on: 'left', 'right', 'top' or 'bottom'. CSS decides (--_side). */
-export function edgeOf(el: Element) {
+export function edgeOf(el: Element): Edge {
   const cs = getComputedStyle(el), side = cs.getPropertyValue('--_side').trim() || 'end';
   if (side === 'top' || side === 'bottom') return side;
   return (side === 'end') !== (cs.direction === 'rtl') ? 'right' : 'left';
 }
 
 /** The panel: a slab on the page, with a groove under its header. */
-export function panel(live, m) {
+export function panel(live: Live<HTMLDialogElement, SheetState>, m: Model): void {
   const { W, H, el, vx } = live, d = live.look.slab, g = live.look.groove ?? 1;
   const edge = live.state.edge = edgeOf(el);
   const x0 = edge === 'right' ? 0 : -OVER, x1 = edge === 'left' ? W : W + OVER;
   const y0 = edge === 'bottom' ? 0 : -OVER, y1 = edge === 'top' ? H : H + OVER;
   const body = m.part('panel');
   body.box(x0, y0, 0, x1 - x0, y1 - y0, d, live.look.readingPlate ?? 'chalk');
-  const head = el.querySelector(':scope > header');
+  const head = el.querySelector<HTMLElement>(':scope > header');
   const y = head ? Math.round((head.offsetTop + head.offsetHeight) / vx) - 1 : 0;
   if (y > 1 && y < H - 2 && W > INSET * 2 + 2 && d > g + 1) {
     // The groove: the last row of the header, cut into the face. Its floor is light, and so is
@@ -61,17 +71,18 @@ export function panel(live, m) {
 
 /**
  * What a sheet does, with voxels or without: its keys close it, a press on the scrim closes it,
- * the page keeps still behind it, and its voxels are there on the first frame.
+ * the page keeps still behind it, and its voxels are there on the first frame. parts: the names of those that come in
+ * and go, as that surface.
  */
-export function wire(el: Element, on, live: { state: { held: boolean }; invalidate: () => void } | null, { parts = ['panel', 'groove'], surface = 'rim' }: { surface?: string; parts?: string[] } = {}) {
+export function wire(el: HTMLDialogElement, on: On, live: Live<HTMLDialogElement, SheetState> | null, { parts = ['panel', 'groove'], surface = 'rim' }: { surface?: SurfaceKind; parts?: string[] } = {}): void {
   const root = document.documentElement;
   nativeRelease(live, on, parts, 0.16, surface);
-  let opener: Element | null = null, bar = 0;
+  let opener: HTMLElement | null = null, bar = 0;
   // A key that names it opens it: <button commandfor="id" command="show-modal">. Where the
   // browser does not know these yet, the part does what they say.
   if (!('command' in HTMLButtonElement.prototype)) {
     on(document, 'click', (e) => {
-      const b = e.target.closest?.('button[commandfor]');
+      const b = (e.target as Element).closest?.<HTMLButtonElement>('button[commandfor]');
       if (!b || !el.id || b.getAttribute('commandfor') !== el.id || b.disabled) return;
       const c = b.getAttribute('command');
       if (c === 'show-modal' && !el.open) el.showModal();
@@ -79,9 +90,9 @@ export function wire(el: Element, on, live: { state: { held: boolean }; invalida
     });
   }
   // before it opens: what has the focus, and whether the page has a scrollbar to keep room for
-  on(el, 'beforetoggle', (e: { newState: string }) => {
+  on(el, 'beforetoggle', (e) => {
     if (e.newState !== 'open') return;
-    opener = document.activeElement;
+    opener = document.activeElement as HTMLElement | null; // what has the focus on these pages is HTML
     bar = window.innerWidth - root.clientWidth;
   });
   const opened = () => {
@@ -108,18 +119,18 @@ export function wire(el: Element, on, live: { state: { held: boolean }; invalida
   // A press on the scrim. A click on the dialog itself is either that or a click on its own
   // padding, so the point is what tells; and it must have gone down on the scrim too, so that a
   // drag out of a field does not close anything.
-  const out = (e: { clientX: number; clientY: number }) => { const r = el.getBoundingClientRect(); return e.clientX < r.left || e.clientX >= r.right || e.clientY < r.top || e.clientY >= r.bottom; };
+  const out = (e: MouseEvent) => { const r = el.getBoundingClientRect(); return e.clientX < r.left || e.clientX >= r.right || e.clientY < r.top || e.clientY >= r.bottom; };
   let downOut = false;
   on(el, 'pointerdown', (e) => { downOut = e.target === el && out(e); });
   on(el, 'click', (e) => {
-    const b = e.target.closest?.('[data-vx-close]');
+    const b = (e.target as Element).closest?.<HTMLButtonElement>('[data-vx-close]');
     if (b && el.contains(b)) { e.preventDefault(); el.close(b.value || b.dataset.vxClose || ''); return; }
     const stays = el.getAttribute('closedby') === 'none' || el.getAttribute('closedby') === 'closerequest';
     if (e.target === el && downOut && out(e) && el.open && el.matches(':modal') && !stays) el.close('cancel');
     downOut = false;
   });
   // it has stopped: its canvas and its words go onto whole pixels where it now is
-  on(el, 'transitionend', (e: { target: Element; propertyName: string }) => { if (e.target === el && e.propertyName === 'translate') live?.stage.resnapSoon(); });
+  on(el, 'transitionend', (e) => { if (e.target === el && e.propertyName === 'translate') live?.stage.resnapSoon(); });
   if (el.open) queueMicrotask(opened);
 }
 
@@ -133,13 +144,13 @@ export const sheet = {
   build(live, m) { panel(live, m); },
 
   // the only light in it is the groove's, which is the room's own
-  pose(live: { glowStrength: number }) { live.glowStrength = halo(0.05) * warmth(live); },
+  pose(live) { live.glowStrength = halo(0.05) * warmth(live); },
 
-  bind(live: { state: { held: boolean }; invalidate: () => void } | null) {
+  bind(live) {
     const on = listeners();
     wire(live.el, on, live);
     return on.done;
   },
 
-  plain(el: Element, on) { wire(el, on, null); },
-};
+  plain(el, on) { wire(el, on, null); },
+} satisfies PartDefinition<HTMLDialogElement, SheetState>;

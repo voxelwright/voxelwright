@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Menubar. The row of words across the top of an app (File, Edit, View) that each open a menu of
 // commands. Words on the surface; what opens is the kit's menu, a float. The word whose menu is
 // out has the accent groove under it.
@@ -22,44 +21,47 @@
 import { halo, byTheme } from '../core/light.ts';
 import { listeners } from './util.ts';
 import { mark } from './navs.ts';
+import type { Live, PartDefinition } from '../core/stage.ts';
+import type { On } from './util.ts';
 
-const wordsOf = (el: Element) => [...el.querySelectorAll('[role="menuitem"][popovertarget], :scope > li > [role="menuitem"], :scope > [role="menuitem"]')].filter((b, i, all) => all.indexOf(b) === i && !b.closest('[role="menu"]'));
-const menuOf = (b: { getAttribute: (arg0: string) => string }) => (b?.getAttribute('popovertarget') && document.getElementById(b.getAttribute('popovertarget'))) || null;
-const itemsOf = (menu: HTMLElement) => [...menu.querySelectorAll('[role^="menuitem"]')].filter((i) => !i.disabled && i.getAttribute('aria-disabled') !== 'true');
+const wordsOf = (el: Element) => [...el.querySelectorAll<HTMLElement>('[role="menuitem"][popovertarget], :scope > li > [role="menuitem"], :scope > [role="menuitem"]')].filter((b, i, all) => all.indexOf(b) === i && !b.closest('[role="menu"]'));
+const menuOf = (b: Element | null | undefined) => (b?.getAttribute('popovertarget') && document.getElementById(b.getAttribute('popovertarget')!)) || null; // it has one: just read
+const itemsOf = (menu: HTMLElement) => [...menu.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]')].filter((i) => !i.disabled && i.getAttribute('aria-disabled') !== 'true'); // a command that is a link has no `disabled`, which reads as not
 
-function wire(el: Element, on, live: { el: Element } | null) {
+function wire(el: HTMLElement, on: On, live: Live | null) {
   const words = () => wordsOf(el);
+  // where it says yes, there is a menu: the `!` after it below
   const isOut = (m: HTMLElement | null) => !!m && m.matches(':popover-open');
   const outWord = () => words().find((b) => isOut(menuOf(b))) ?? null;
   const rtl = () => getComputedStyle(el).direction === 'rtl';
   // one word is the tab stop: the one last in focus, or the first
-  const rove = (b: { focus: () => void }) => { for (const w of words()) w.tabIndex = w === b ? 0 : -1; };
+  const rove = (b: HTMLElement) => { for (const w of words()) w.tabIndex = w === b ? 0 : -1; };
   rove(words().find((w) => w.tabIndex === 0 && w.hasAttribute('tabindex')) ?? words()[0]);
 
   // after the menu's own toggle has run (it puts the focus on its first command when it is opened
   // from the keyboard), the focus goes where it was asked for
   const later = (fn: () => void) => setTimeout(fn, 0);
-  const show = (b: { focus: () => void }, focus: string) => {
+  const show = (b: HTMLElement, focus: 'first' | 'last' | 'word') => {
     const m = menuOf(b);
     if (!m) return;
-    for (const w of words()) if (w !== b && isOut(menuOf(w))) menuOf(w).hidePopover();
+    for (const w of words()) if (w !== b && isOut(menuOf(w))) menuOf(w)!.hidePopover();
     rove(b);
     if (!isOut(m)) m.showPopover();
     if (focus === 'first' || focus === 'last') later(() => { const it = itemsOf(m); (focus === 'first' ? it[0] : it.at(-1))?.focus(); });
     else if (focus === 'word') b.focus();
   };
-  const hide = (b: { getAttribute: (arg0: string) => string }) => { const m = menuOf(b); if (isOut(m)) m.hidePopover(); };
-  const next = (b: Element, by: number) => { const all = words(), i = all.indexOf(b); return all[(i + by + all.length) % all.length]; };
+  const hide = (b: HTMLElement) => { const m = menuOf(b); if (isOut(m)) m!.hidePopover(); };
+  const next = (b: HTMLElement, by: number) => { const all = words(), i = all.indexOf(b); return all[(i + by + all.length) % all.length]; };
 
   // keys on the words
   on(el, 'keydown', (e) => {
-    const b = e.target.closest?.('[role="menuitem"]');
+    const b = (e.target as Element).closest?.<HTMLElement>('[role="menuitem"]');
     if (!b || !words().includes(b)) return;
     const back = rtl() ? 'ArrowRight' : 'ArrowLeft', fwd = rtl() ? 'ArrowLeft' : 'ArrowRight';
     if (e.key === fwd || e.key === back || e.key === 'Home' || e.key === 'End') {
       e.preventDefault();
       const all = words();
-      const to = e.key === 'Home' ? all[0] : e.key === 'End' ? all.at(-1) : next(b, e.key === fwd ? 1 : -1);
+      const to = e.key === 'Home' ? all[0] : e.key === 'End' ? all.at(-1)! : next(b, e.key === fwd ? 1 : -1); // b is among them, so there is a last
       const was = isOut(menuOf(b));
       if (was) { hide(b); show(to, 'first'); }
       rove(to); to.focus();
@@ -72,12 +74,12 @@ function wire(el: Element, on, live: { el: Element } | null) {
       if (isOut(menuOf(b))) { hide(b); b.focus(); } else show(b, 'first');
     }
   });
-  on(el, 'focusin', (e) => { const b = e.target.closest?.('[role="menuitem"]'); if (b && words().includes(b)) rove(b); });
+  on(el, 'focusin', (e) => { const b = (e.target as Element).closest?.<HTMLElement>('[role="menuitem"]'); if (b && words().includes(b)) rove(b); });
 
   // with a menu out, the pointer over another word brings that one out instead
   on(el, 'pointerover', (e) => {
     if (e.pointerType === 'touch') return;
-    const b = e.target.closest?.('[role="menuitem"]');
+    const b = (e.target as Element).closest?.<HTMLElement>('[role="menuitem"]');
     if (!b || !words().includes(b)) return;
     const out = outWord();
     if (out && out !== b) show(b, 'word');
@@ -88,7 +90,7 @@ function wire(el: Element, on, live: { el: Element } | null) {
     const m = menuOf(b);
     if (!m) continue;
     on(m, 'keydown', (e) => {
-      if (!e.target.closest?.('[role^="menuitem"]')) return;
+      if (!(e.target as Element).closest?.('[role^="menuitem"]')) return;
       const back = rtl() ? 'ArrowRight' : 'ArrowLeft', fwd = rtl() ? 'ArrowLeft' : 'ArrowRight';
       if (e.key === fwd || e.key === back) {
         e.preventDefault();
@@ -100,9 +102,9 @@ function wire(el: Element, on, live: { el: Element } | null) {
       } else if (e.key === 'Tab') hide(b);
     });
     // Tab or a press elsewhere takes the focus out of it: it goes
-    on(m, 'focusout', (e) => { const to = e.relatedTarget; if (to && !m.contains(to) && to !== b && isOut(m) && !words().includes(to)) hide(b); });
+    on(m, 'focusout', (e) => { const to = e.relatedTarget as HTMLElement | null; if (to && !m.contains(to) && to !== b && isOut(m) && !words().includes(to)) hide(b); });
     // a menu put away with the focus in it gives the focus back to its word
-    on(m, 'toggle', (e: { newState: string }) => {
+    on(m, 'toggle', (e) => {
       b.setAttribute('aria-expanded', String(e.newState === 'open'));
       if (e.newState === 'closed' && (m.contains(document.activeElement) || document.activeElement === document.body)) {
         if (!words().some((w) => w !== b && isOut(menuOf(w)))) b.focus({ preventScroll: true });
@@ -127,18 +129,18 @@ export const menubar = {
   glowRadius: 2.6,
   glowStrength: halo(0.05),
 
-  build(live: { el: Element }, m) {
+  build(live, m) {
     const b = wordsOf(live.el).find((w) => w.getAttribute('aria-expanded') === 'true');
     if (b) mark(live, m, b, { way: 'under' });
   },
 
-  pose(live: { glowStrength: number }) { live.glowStrength = halo(0.05) * byTheme(live); },
+  pose(live) { live.glowStrength = halo(0.05) * byTheme(live); },
 
-  bind(live: { el: Element }) {
+  bind(live) {
     const on = listeners();
     wire(live.el, on, live);
     return on.done;
   },
 
-  plain(el: Element, on) { wire(el, on, null); },
-};
+  plain(el, on) { wire(el, on, null); },
+} satisfies PartDefinition;

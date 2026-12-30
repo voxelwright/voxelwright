@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Dialog. The face assembles in courses and breaks back into them when dismissed.
 // Markup: <dialog class="vx-dialog"><header>Title</header><div class="vx-dialog-body">…</div>
 //           <footer><button class="vx-button" data-vx-close>Done</button></footer></dialog>
@@ -7,18 +6,26 @@ import { cue } from '../core/sound.ts';
 import { reducedMotion } from '../core/motion.ts';
 import { nativeRelease, rouse } from './popover.ts';
 import { listeners } from './util.ts';
+import type { SurfaceEffect } from '../core/motion.ts';
+import type { PartDefinition } from '../core/stage.ts';
+import type { On } from './util.ts';
+
+export interface DialogState {
+  /** Close it the way its own keys do, with that word as its returnValue (index.ts closeDialog). */
+  leave(value?: string): void;
+}
 
 // Let the browser decide whether cancel succeeds. beforetoggle runs only when
 // closing proceeds, before requestClose(value) writes an explicit value.
-export function wireDialog(el, on) {
-  let cancel, escape: { key: string } | null, normalizeEscape = false;
-  on(el, 'keydown', (e: { key: string }) => { escape = e.key === 'Escape' ? e : null; });
+export function wireDialog(el: HTMLDialogElement, on: On): void {
+  let cancel: Event | null | undefined, escape: KeyboardEvent | null | undefined, normalizeEscape = false;
+  on(el, 'keydown', (e) => { escape = e.key === 'Escape' ? e : null; });
   on(el, 'keyup', () => { escape = null; });
   on(el, 'cancel', (e) => {
     cancel = e;
     setTimeout(() => { if (cancel === e) { cancel = null; escape = null; } }, 0);
   });
-  on(el, 'beforetoggle', (e: { newState: string }) => {
+  on(el, 'beforetoggle', (e) => {
     const accepted = e.newState === 'closed' && cancel?.eventPhase === Event.NONE && !cancel.defaultPrevented;
     // The key's native default runs after dispatch. requestClose() inside a
     // key listener is an explicit application request, even when its value is ''.
@@ -34,7 +41,7 @@ export function wireDialog(el, on) {
   });
   on(el, 'click', (e) => {
     if (e.defaultPrevented) return;
-    const b = e.target.closest('[data-vx-close]');
+    const b = (e.target as Element).closest<HTMLButtonElement>('[data-vx-close]');
     if (b) { e.preventDefault(); el.close(b.value || b.dataset.vxClose || ''); }
     else if (e.target === el && el.hasAttribute('data-vx-light-dismiss')) el.close('cancel');
   });
@@ -47,7 +54,7 @@ export const dialog = {
 
   build(live, m) {
     const { W, H, el, vx } = live;
-    const head = el.querySelector(':scope > header');
+    const head = el.querySelector<HTMLElement>(':scope > header');
     const hh = head ? Math.round((head.offsetTop + head.offsetHeight) / vx) : 0;
     const panel = m.part('panel');
     const d = live.look.dialog;
@@ -66,7 +73,7 @@ export const dialog = {
     const parts = () => deck && live.model.byName.keepers ? ['keepers'] : null;
     nativeRelease(live, on, () => ({ parts: parts(), surface }), palette ? 0.1 : 0.23);
     const duration = palette ? 0.16 : 0.32;
-    const assemble = (resume) => live.play('assemble', parts(), { duration, surface, resume });
+    const assemble = (resume: SurfaceEffect | null | undefined) => live.play('assemble', parts(), { duration, surface, resume });
     const opened = () => {
       if (!el.open) return;
       live.visible = true;
@@ -78,7 +85,7 @@ export const dialog = {
     };
     live.state.leave = (value) => el.close(value);
     wireDialog(el, on);
-    on(el, 'beforetoggle', (e: { newState: string }) => { if (e.newState === 'closed') cue('release'); });
+    on(el, 'beforetoggle', (e) => { if (e.newState === 'closed') cue('release'); });
     // Filter and mark the rows before measuring their carrier and mounted fittings.
     on.watch(el, { attributes: true, attributeFilter: ['open'] }, () => {
       if (!el.open) return;
@@ -96,4 +103,4 @@ export const dialog = {
     }
     return on.done;
   },
-};
+} satisfies PartDefinition<HTMLDialogElement, DialogState>;

@@ -6,7 +6,9 @@
 //         Words that change with it:
 //         <summary><span data-vx-when="closed">Show older deploys</span><span data-vx-when="open">Hide them</span></summary>
 
+import type { PartDefinition } from '../core/stage.ts';
+
 export const collapsible = {
   name: 'collapsible',
   selector: '.vx-collapsible',
-};
+} satisfies PartDefinition;
