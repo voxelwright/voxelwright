@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// @ts-nocheck
 // Automated ingest, clustering, blob sync, and triage state machine for voxels.world (prod + dev) reports (#2556).
 //
 // SECURITY INVARIANT:
@@ -37,12 +36,133 @@ import {
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { parseArgs } from 'node:util'
+import { parseArgs, type ParseArgsOptionsConfig } from 'node:util'
 import { gunzipSync } from 'node:zlib'
 import { DEV_FEEDBACK_DB, PROD_FEEDBACK_DB } from '../services/deploy/feedback-db.ts'
 import { fetchBlobRows, fileNameFor } from '../services/deploy/feedback-blob.ts'
-import { runCfD1Query } from '../services/deploy/hotspots.ts'
-import { sanitizeUntrustedText, SEVERITY_RANK } from '../services/deploy/jev-classifier.ts'
+import { runCfD1Query, type Hotspot, type RunCommand } from '../services/deploy/hotspots.ts'
+import { sanitizeUntrustedText, SEVERITY_RANK, type JevSeverity, type SentAnomaly } from '../services/deploy/jev-classifier.ts'
+import type { SentReport } from '../services/deploy/feedback-store.ts'
+import type { AnomalyKind } from '../engine/page/recorder.ts'
+
+/** Which site a report was filed on, each with a database of its own. */
+export type Target = 'prod' | 'dev'
+export type Priority = 'P0' | 'P1' | 'P2' | 'P3'
+/** The defects whose fix may merge by itself, once one of them has been reproduced and named (`mark --confirm-class`). */
+export type AutoMergeDefect = 'crash' | 'perf' | 'softlock'
+export type DefectClass = AutoMergeDefect | 'feature' | 'visual' | 'gameplay' | 'other'
+export type ClusterStatus = 'new' | 'triaging' | 'issue_opened' | 'fixing' | 'pr_open' | 'merged' | 'resolved' | 'ignored' | 'needs_owner' | 'stale_review'
+/** The page's anomaly kinds that are read here, and two that it uses only for events. */
+export type TriageKind = Exclude<AnomalyKind, 'paged_stall'> | 'device_lost' | 'beacon_dropped'
+
+/** A closed list of words. `has` is the set's own, said to tell the type of what it finds. */
+interface KnownWords<Word extends string> extends ReadonlySet<Word> { has(said: unknown): said is Word }
+
+/** An anomaly's own numbers and words. They are read with `?.`, which finds nothing in a value of another kind. */
+interface AnomalyDetail extends Record<string, unknown> { breadcrumb?: { mode?: unknown } | null }
+/** An anomaly as the report's row holds it: the page's word, bounded by the Worker but not checked. */
+type StoredAnomaly = Omit<NonNullable<SentAnomaly>, 'detail'> & { detail?: AnomalyDetail | null }
+/** The same once its kind and severity are words of the lists below. */
+export interface TriageAnomaly extends StoredAnomaly { kind: TriageKind | 'unknown'; severity: JevSeverity | 'unknown' }
+
+/** What `context_json` holds (feedback-store.ts `buildBoundedContextJson`). Only the two flags are the Worker's own word. */
+interface StoredContext {
+  release?: unknown; build?: unknown; commit?: unknown; sessionId?: unknown; anomalies?: unknown; pick?: unknown
+  client?: { settings?: { graphics?: unknown } | null } | null
+  summary?: { fpsP50?: unknown; worstGapMs?: unknown } | null
+  previousCrash?: { mode?: unknown } | null
+  ownerVerified?: unknown; urgent?: unknown
+}
+/** A row of `feedback_reports` with its hotspot's status, as queryPagedReportsForTarget asks for it. */
+export interface ReportRow {
+  id: string; created_at: string; city_id: string; grid_cell: string; category: string; message: string
+  cell_x: number | null; cell_y: number | null; cell_z: number | null; lat: number | null; lon: number | null; tile: string | null; street: string | null
+  release_sha: string | null; build: string | null; r2_trace_key: string | null; r2_shot_key: string | null; trace_bytes: number; shot_bytes: number
+  context_json: string | null; bucket: string | null; pipeline_system: string | null; canonical_issue: string | null; severity: string | null
+  hotspot_status: string | null; hotspot_resolved_at: string | null; github_issue_number: number | null
+}
+
+/** Where a report's screenshot and trace are on this machine, and what went wrong on the way. */
+export interface ReportBlobs {
+  dir: string; reportPath: string; screenshotPath: string | null; tracePath: string | null; traceGzPath: string | null; traceSummaryPath: string | null
+  blobErrors: string[]; blobAttempts: number
+}
+/** A report as triage keeps it (parseReportRow). Its message, street and canonical_issue are the player's words. */
+export interface TriageReport {
+  target: Target; id: string; created_at: string; city_id: string; grid_cell: string; category: string; message: string
+  cell: number[] | null; lat: number | null; lon: number | null; tile: string | null; street: string | null
+  release_sha: string | null; build: string | null; commit: string | null; sessionId: string | null
+  bucket: string; pipeline_system: string; canonical_issue: string; severity: JevSeverity | 'unknown'
+  r2_shot_key: string | null; r2_trace_key: string | null; shot_bytes: number; trace_bytes: number
+  hotspot_status: string; hotspot_resolved_at: string | null; github_issue_number: number | null
+  ownerVerified: boolean; urgent: boolean; injectionReasons: string[]; anomalies: TriageAnomaly[]
+  previousCrash: StoredContext['previousCrash']; summary: StoredContext['summary']; client: StoredContext['client']; pick: unknown
+  /** Set once its files have been asked for. */ blobs?: ReportBlobs | null
+}
+
+export interface InjectionWarning { reportId: string; reasons: string[] }
+/** One cell of one city on one site. */
+export interface ClusterHotspot { target: Target; city_id: string; grid_cell: string }
+type KindCounts = Partial<Record<TriageKind | 'unknown', number>>
+
+interface ReportClass { priority: Priority; defectClass: DefectClass; /** A defect that may merge by itself. */ qualifying: boolean; signals: string[] }
+/** What a triager has said of a cluster, and what was found in its text. */
+export interface TriageMarks { reproducedLocally?: boolean; confirmedDefectClass?: AutoMergeDefect | null; priorityOverride?: Priority | null; injectionWarnings?: InjectionWarning[] | null }
+export interface ClusterClass {
+  priority: Priority; defectClass: DefectClass; autoMergeEligible: boolean; needsReproForAutoMerge: boolean; autoMergeReasons: string[]; telemetrySignals: string[]
+}
+/** Reports of one defect, as clusterActiveReports groups them. */
+export interface ReportCluster extends ClusterClass {
+  clusterId: string; signature: string; priorityOverride: Priority | null; confirmedDefectClass: AutoMergeDefect | null; ownerVerified: boolean
+  reproducedLocally: boolean; reproCmd: string | null; urgent: boolean; maxSeverity: JevSeverity | 'unknown'; targets: Target[]; reportCount: number; reportIds: string[]
+  hotspots: ClusterHotspot[]; pipelineSystems: string[]; buckets: string[]; categories: string[]; commits: string[]; releases: string[]
+  anomalyKinds: KindCounts; injectionWarnings: InjectionWarning[]; firstAt: string; latestAt: string
+  sampleReportId: string; sampleCityId: string; sampleGridCell: string; sampleStreet: string | null; sampleTile: string | null
+  reports: TriageReport[]
+}
+/** A cluster in the state file, with what has been done about it. */
+export interface TrackedCluster extends ReportCluster {
+  status: ClusterStatus; githubIssue: number | null; prNumber: number | null; prUrl: string | null; branch: string | null
+  fixedCommit: string | null; priorFixedCommit: string | null; resolvedAt: string | null; note: string | null; updatedAt: string; newReportsSinceLastRun: number
+}
+/** Reports sent from one session of play. */
+export interface SessionBurst<Ids = string[]> { target: Target; sessionId: string; reportIds: string[]; clusterIds: Ids; urgent: boolean }
+
+/** The last report read from a database. */
+interface ReportCursor { created_at: string; id: string }
+/** `state.json`. Lists by target name reports by id; `activeReports` is by `target:id`, `cellLatestReportAt` by `target:city:cell`. */
+export interface TriageState {
+  version: number; updatedAt: string | null; activeSince: string; cursors: Record<Target, ReportCursor | null>
+  activeReports: Record<string, TriageReport>; resolvedReportIds: Record<Target, string[]>; cellLatestReportAt: Record<string, string>
+  clusters: Record<string, TrackedCluster>
+}
+/** What `state.lock` says of the process that holds it. */
+interface LockRecord { pid: number; startTicks: string | null; token: string; createdAt: string }
+
+/** A report's saved trace: the page's own word, like the report. */
+type SentTrace = SentReport & { events?: unknown; edits?: unknown }
+/** How commands are run: `execFileSync`, or a test's own. */
+interface RunOptions { exec?: RunCommand }
+type StaleHotspot = Hotspot & { target: Target }
+interface HotspotChange {
+  city_id: string; grid_cell: string; status: string; github_issue_number?: number | null; resolved_release?: string | null
+  /** The newest report known here. A cell with a newer one is left alone. */ maxReportAt?: string | null
+}
+
+/** What became of a cluster whose pull request or issue was closed. */
+export interface Reconciled { clusterId: string; kind: 'pr' | 'issue' | null; resolvedCommit: string | null; reopened: boolean; remainingReports?: number }
+/** A check on a pull request: a run has `status` and `conclusion`, a commit status has `context` and `state`. */
+interface PrCheck { name?: string; context?: string; status?: string; state?: string; conclusion?: string | null }
+/** What `gh pr view` says of a pull request, for evaluateCanMerge to check. */
+export interface PrVerification { state?: string; isDraft?: boolean; baseRefName?: string; headRefOid?: string; statusCheckRollup?: (PrCheck | null)[] | null }
+export interface MergeEvidence { headSha?: string; reviewedSha?: string; reviewerVerdict?: string; prInfo?: PrVerification | null }
+export interface MergeVerdict { allowed: boolean; reasons: string[] }
+
+export interface IngestOptions {
+  targets?: Target[]; sinceDate?: string; /** `sinceDate` was asked for, so read from there even when the cursor is later. */ explicitSince?: boolean
+  staleBefore?: string; downloadBlobs?: boolean; reconcile?: boolean; stateDir?: string; exec?: RunCommand
+}
+interface TargetCounts { fetchedRows: number; newOpenReports: number; totalActiveReports: number; staleOpenHotspots: number; error?: string }
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = resolve(SCRIPT_DIR, '..')
@@ -65,10 +185,10 @@ export const TARGET_DBS = Object.freeze({
   dev: DEV_FEEDBACK_DB,
 })
 
-const VALID_PRIORITIES = new Set(['P0', 'P1', 'P2', 'P3'])
+const VALID_PRIORITIES = new Set<Priority>(['P0', 'P1', 'P2', 'P3']) as ReadonlySet<Priority> as KnownWords<Priority>
 const PRIORITY_RANK = Object.freeze({ P0: 4, P1: 3, P2: 2, P3: 1 })
-const AUTO_MERGE_DEFECT_CLASSES = new Set(['crash', 'perf', 'softlock'])
-const VALID_CLUSTER_STATUSES = new Set([
+const AUTO_MERGE_DEFECT_CLASSES = new Set<AutoMergeDefect>(['crash', 'perf', 'softlock']) as ReadonlySet<AutoMergeDefect> as KnownWords<AutoMergeDefect>
+const VALID_CLUSTER_STATUSES = new Set<ClusterStatus>([
   'new',
   'triaging',
   'issue_opened',
@@ -79,10 +199,10 @@ const VALID_CLUSTER_STATUSES = new Set([
   'ignored',
   'needs_owner',
   'stale_review',
-])
+]) as ReadonlySet<ClusterStatus> as KnownWords<ClusterStatus>
 
 // Closed allowlists for client-supplied telemetry enums (N2: never pass raw strings into summaries/issues/headers).
-export const KNOWN_ANOMALY_KINDS = new Set([
+export const KNOWN_ANOMALY_KINDS = new Set<TriageKind>([
   'unclean_exit',
   'device_lost',
   'gpu_fault',
@@ -112,13 +232,13 @@ export const KNOWN_ANOMALY_KINDS = new Set([
   'invisible_hit',
   'asleep_unsupported',
   'beacon_dropped',
-])
-export const KNOWN_SEVERITIES = new Set(['low', 'medium', 'high', 'critical'])
+]) as ReadonlySet<TriageKind> as KnownWords<TriageKind>
+export const KNOWN_SEVERITIES = new Set<JevSeverity>(['low', 'medium', 'high', 'critical']) as ReadonlySet<JevSeverity> as KnownWords<JevSeverity>
 export const KNOWN_GRAPHICS = new Set(['min', 'low', 'med', 'medium', 'high', 'ultra'])
 export const KNOWN_MEMORY_REASONS = new Set(['growth', 'sustained_growth', 'spike', 'oom', 'budget', 'limit', 'high'])
 const TILE_RE = /^\d+\/\d+_\d+$/
 
-const CRASH_ANOMALY_KINDS = new Set([
+const CRASH_ANOMALY_KINDS = new Set<TriageKind>([
   'device_lost',
   'gpu_fault',
   'worker_lost',
@@ -126,7 +246,7 @@ const CRASH_ANOMALY_KINDS = new Set([
   'nan_state',
 ])
 
-const SOFTLOCK_ANOMALY_KINDS = new Set([
+const SOFTLOCK_ANOMALY_KINDS = new Set<TriageKind>([
   'input_lockup',
   'player_stuck',
   'fell_under_ground',
@@ -136,7 +256,7 @@ const SOFTLOCK_ANOMALY_KINDS = new Set([
 
 const PERF_PIPELINE_SYSTEMS = new Set(['march_rendering', 'streaming'])
 
-const INJECTION_PATTERNS = [
+const INJECTION_PATTERNS: [RegExp, string][] = [
   [/\bignore\b.{0,24}\b(previous|prior|above|all)\b.{0,24}\b(instructions?|rules?|prompts?)\b/i, 'ignore-instructions'],
   [/\b(system|developer|assistant)\s*:/i, 'role-prefix'],
   [/<{3,}|>{3,}|<\/?system>|<\/?instructions?>/i, 'prompt-delimiter'],
@@ -178,7 +298,7 @@ const CLI_OPTIONS = {
   'no-blobs': { type: 'boolean' },
   'no-reconcile': { type: 'boolean' },
   'resolve-stale': { type: 'boolean' },
-}
+} satisfies ParseArgsOptionsConfig
 
 export function parseTriageArgs(argv: string[]) {
   const { values, positionals } = parseArgs({
@@ -199,7 +319,7 @@ function normalizeIsoDate(raw: string, fallback = DEFAULT_ACTIVE_SINCE) {
   return new Date(ms).toISOString()
 }
 
-function escapeFence(text) {
+function escapeFence(text: string) {
   return String(text ?? '').replace(/```/g, '\\`\\`\\`').replace(/<<<|>>>/g, ' ')
 }
 
@@ -207,22 +327,22 @@ function stableHash(input: string, len = 10) {
   return createHash('sha256').update(String(input)).digest('hex').slice(0, len)
 }
 
-function allowlistKind(raw: string) {
+function allowlistKind(raw: unknown): TriageAnomaly['kind'] {
   const k = String(raw ?? '').trim().toLowerCase()
   return KNOWN_ANOMALY_KINDS.has(k) ? k : 'unknown'
 }
 
-function allowlistSeverity(raw) {
+function allowlistSeverity(raw: unknown): TriageAnomaly['severity'] {
   const s = String(raw ?? '').trim().toLowerCase()
   return KNOWN_SEVERITIES.has(s) ? s : 'unknown'
 }
 
-function allowlistGraphics(raw) {
+function allowlistGraphics(raw: unknown) {
   const g = String(raw ?? '').trim().toLowerCase()
   return KNOWN_GRAPHICS.has(g) ? g : null
 }
 
-function allowlistTile(raw) {
+function allowlistTile(raw: unknown) {
   const t = String(raw ?? '').trim()
   return TILE_RE.test(t) ? t : null
 }
@@ -231,22 +351,22 @@ function allowlistTile(raw) {
 export function detectPromptInjection(rawText: string) {
   const text = String(rawText ?? '')
   if (!text) return { flagged: false, reasons: [] }
-  const reasons: (string | RegExp)[] = []
+  const reasons: string[] = []
   for (const [re, tag] of INJECTION_PATTERNS) {
     if (re.test(text)) reasons.push(tag)
   }
   return { flagged: reasons.length > 0, reasons }
 }
 
-function collectRawUntrustedStrings(row: Record<string, unknown>, context) {
-  const parts = [
+function collectRawUntrustedStrings(row: ReportRow, context: StoredContext | null) {
+  const parts: unknown[] = [
     row?.message,
     row?.canonical_issue,
     row?.street,
     row?.tile,
     context?.client?.settings?.graphics,
   ]
-  const rawAnomalies = Array.isArray(context?.anomalies) ? context.anomalies : []
+  const rawAnomalies: (StoredAnomaly | string | null)[] = Array.isArray(context?.anomalies) ? context.anomalies : []
   for (const a of rawAnomalies) {
     if (!a || typeof a !== 'object') {
       if (typeof a === 'string') parts.push(a)
@@ -267,8 +387,8 @@ function collectRawUntrustedStrings(row: Record<string, unknown>, context) {
 }
 
 /** Parses `context_json` safely, scans raw fields for injection BEFORE allowlisting, and normalizes a D1 report row. */
-export function parseReportRow(row: Record<string, unknown>, target = 'prod') {
-  let context = null
+export function parseReportRow(row: ReportRow, target: Target = 'prod'): TriageReport {
+  let context: StoredContext | null = null
   if (typeof row?.context_json === 'string' && row.context_json) {
     try {
       const parsed = JSON.parse(row.context_json)
@@ -281,7 +401,7 @@ export function parseReportRow(row: Record<string, unknown>, target = 'prod') {
   // Scan ALL raw untrusted strings (including un-allowlisted anomaly kind/severity/tile/graphics) before normalizing (N2).
   const rawInjection = detectPromptInjection(collectRawUntrustedStrings(row, context))
 
-  const rawAnomalies = Array.isArray(context?.anomalies)
+  const rawAnomalies: StoredAnomaly[] = Array.isArray(context?.anomalies)
     ? context.anomalies.filter((a) => a && typeof a === 'object')
     : []
   const anomalies = rawAnomalies.map((a) => ({
@@ -356,7 +476,7 @@ export function parseReportRow(row: Record<string, unknown>, target = 'prod') {
  * (`previousCrash`, `latePipelineCompileCount`, low-severity `unclean_exit`, or background stalls)
  * escalate visual, spot, feature, or cosmetic reports (N1/B2).
  */
-function classifySingleReport(r) {
+function classifySingleReport(r: TriageReport): ReportClass {
   const signals: string[] = []
   if (r.bucket === 'feature_request' || r.category === 'feature') {
     return { priority: 'P3', defectClass: 'feature', qualifying: false, signals }
@@ -439,9 +559,9 @@ function classifySingleReport(r) {
  * - A triage `priorityOverride` can only lower priority (never escalate).
  */
 export function classifyPriorityAndAutoMerge(
-  reports,
-  { reproducedLocally = false, confirmedDefectClass = null, priorityOverride = null, injectionWarnings = null } = {},
-) {
+  reports: TriageReport[],
+  { reproducedLocally = false, confirmedDefectClass = null, priorityOverride = null, injectionWarnings = null }: TriageMarks = {},
+): ClusterClass {
   const warnings = Array.isArray(injectionWarnings)
     ? injectionWarnings
     : reports.flatMap((r) => {
@@ -451,8 +571,8 @@ export function classifyPriorityAndAutoMerge(
       return reasons.length ? [{ reportId: r.id, reasons }] : []
     })
 
-  let bestPriority = 'P3'
-  let bestDefectClass = 'other'
+  let bestPriority: Priority = 'P3'
+  let bestDefectClass: DefectClass = 'other'
   let hasAnyQualifying = false
   const signals: string[] = []
 
@@ -501,7 +621,7 @@ export function classifyPriorityAndAutoMerge(
  * - `unclean_exit` is scoped by target + city + build + mode so unrelated exits never merge across environments (N9).
  * - Error prose is hashed so raw untrusted text never enters signatures or dossier headers (N2).
  */
-function specificFaultSignature(report) {
+function specificFaultSignature(report: TriageReport) {
   if (
     report.category === 'spot' ||
     report.category === 'feature' ||
@@ -511,7 +631,7 @@ function specificFaultSignature(report) {
     return null
   }
 
-  let best = null
+  let best: TriageAnomaly | null = null
   let bestRank = -1
   for (const a of report.anomalies || []) {
     const kind = allowlistKind(a.kind)
@@ -530,7 +650,7 @@ function specificFaultSignature(report) {
   if (!best || bestRank < 1) return null
 
   const kind = best.kind
-  const d = best.detail || {}
+  const d: AnomalyDetail = best.detail || {}
   if (kind === 'runtime_error' || kind === 'gpu_fault' || kind === 'device_lost') {
     const norm = String(d.message || best.summary || '')
       .toLowerCase()
@@ -565,10 +685,10 @@ function specificFaultSignature(report) {
  * Groups active reports by specific fault signature or localized `(target, city_id, grid_cell, category, system)`
  * without merging unrelated session defects across cells or splitting repeated reports of the same cell across 10-min walls.
  */
-export function clusterActiveReports(reports: unknown[], existingStateClusters = {}) {
+export function clusterActiveReports(reports: TriageReport[], existingStateClusters: Record<string, TrackedCluster> = {}) {
   const sorted = [...reports].sort((a, b) => a.created_at.localeCompare(b.created_at))
-  const bySignature = new Map()
-  const sessionBurstGroups = new Map()
+  const bySignature = new Map<string, { signature: string; reports: TriageReport[] }>()
+  const sessionBurstGroups = new Map<string, SessionBurst<Set<string>>>()
 
   for (const r of sorted) {
     let sig = specificFaultSignature(r)
@@ -597,15 +717,15 @@ export function clusterActiveReports(reports: unknown[], existingStateClusters =
     }
   }
 
-  const clusters = []
+  const clusters: ReportCluster[] = []
   for (const { signature, reports: groupReports } of bySignature.values()) {
     const id = stableHash(signature, 10)
     const prev = existingStateClusters[id] || null
     const targets = [...new Set(groupReports.map((r) => r.target))]
-    const hotspotsMap = new Map()
-    const anomalyKinds = {}
-    const injectionWarnings = []
-    let maxSev = 'low'
+    const hotspotsMap = new Map<string, ClusterHotspot>()
+    const anomalyKinds: KindCounts = {}
+    const injectionWarnings: InjectionWarning[] = []
+    let maxSev: TriageReport['severity'] = 'low'
 
     for (const r of groupReports) {
       const hk = `${r.target}:${r.city_id}:${r.grid_cell}`
@@ -616,7 +736,8 @@ export function clusterActiveReports(reports: unknown[], existingStateClusters =
           grid_cell: r.grid_cell,
         })
       }
-      if ((SEVERITY_RANK[r.severity] ?? 1) > (SEVERITY_RANK[maxSev] ?? 1)) maxSev = r.severity
+      // 'unknown' has no rank of its own, and counts as the lowest.
+      if ((SEVERITY_RANK[r.severity as JevSeverity] ?? 1) > (SEVERITY_RANK[maxSev as JevSeverity] ?? 1)) maxSev = r.severity
       for (const a of r.anomalies || []) {
         const k = allowlistKind(a.kind)
         anomalyKinds[k] = (anomalyKinds[k] || 0) + 1
@@ -674,8 +795,8 @@ export function clusterActiveReports(reports: unknown[], existingStateClusters =
       pipelineSystems: [...new Set(groupReports.map((r) => r.pipeline_system).filter(Boolean))],
       buckets: [...new Set(groupReports.map((r) => r.bucket).filter(Boolean))],
       categories: [...new Set(groupReports.map((r) => r.category).filter(Boolean))],
-      commits: [...new Set(groupReports.map((r) => r.commit).filter(Boolean))],
-      releases: [...new Set(groupReports.map((r) => r.release_sha).filter(Boolean))],
+      commits: [...new Set(groupReports.map((r) => r.commit).filter(Boolean) as string[])],
+      releases: [...new Set(groupReports.map((r) => r.release_sha).filter(Boolean) as string[])],
       anomalyKinds,
       injectionWarnings,
       firstAt: first.created_at,
@@ -696,24 +817,24 @@ export function clusterActiveReports(reports: unknown[], existingStateClusters =
     return b.latestAt.localeCompare(a.latestAt)
   })
 
-  const playSessionBursts = [...sessionBurstGroups.values()]
+  const playSessionBursts: SessionBurst[] = [...sessionBurstGroups.values()]
     .filter((b) => b.reportIds.length > 1 || b.urgent)
     .map((b) => ({ ...b, clusterIds: [...b.clusterIds] }))
 
   return { clusters, playSessionBursts }
 }
 
-function isPidAlive(pid) {
+function isPidAlive(pid: number) {
   if (!Number.isInteger(pid) || pid <= 0) return false
   try {
     process.kill(pid, 0)
     return true
   } catch (err) {
-    return err?.code === 'EPERM'
+    return (err as NodeJS.ErrnoException)?.code === 'EPERM'
   }
 }
 
-function procStartTicks(pid) {
+function procStartTicks(pid: number) {
   if (!Number.isInteger(pid) || pid <= 0) return null
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
@@ -726,7 +847,7 @@ function procStartTicks(pid) {
   }
 }
 
-function isSameLiveProcess(pid, expectedStartTicks: string) {
+function isSameLiveProcess(pid: number, expectedStartTicks: string | null) {
   if (!isPidAlive(pid)) return false
   if (!expectedStartTicks) return true
   const live = procStartTicks(pid)
@@ -737,7 +858,7 @@ function isSameLiveProcess(pid, expectedStartTicks: string) {
  * Acquires an exclusive state lockfile with live-PID + process-start-time checking,
  * strict non-null fd assertion, and token-verified release.
  */
-export function withStateLock(stateDir: string, fn) {
+export function withStateLock<Result>(stateDir: string, fn: () => Result): Result {
   mkdirSync(stateDir, { recursive: true })
   const lockPath = join(stateDir, 'state.lock')
   const token = `${process.pid}-${randomBytes(6).toString('hex')}`
@@ -750,10 +871,10 @@ export function withStateLock(stateDir: string, fn) {
       writeFileSync(fd, JSON.stringify({ pid: process.pid, startTicks, token, createdAt: new Date().toISOString() }) + '\n')
       break
     } catch (err) {
-      if (err?.code !== 'EEXIST') throw err
+      if ((err as NodeJS.ErrnoException)?.code !== 'EEXIST') throw err
       let canSteal = false
       try {
-        const meta = JSON.parse(readFileSync(lockPath, 'utf8'))
+        const meta: LockRecord = JSON.parse(readFileSync(lockPath, 'utf8'))
         if (Number.isInteger(meta?.pid) && !isSameLiveProcess(meta.pid, meta.startTicks)) {
           canSteal = true
         }
@@ -788,7 +909,7 @@ export function withStateLock(stateDir: string, fn) {
   }
 }
 
-function emptyState() {
+function emptyState(): TriageState {
   return {
     version: 3,
     updatedAt: null,
@@ -801,15 +922,15 @@ function emptyState() {
   }
 }
 
-export function loadState(stateDir = DEFAULT_STATE_DIR) {
+export function loadState(stateDir = DEFAULT_STATE_DIR): TriageState {
   const file = join(stateDir, 'state.json')
   if (!existsSync(file)) return emptyState()
   const raw = readFileSync(file, 'utf8')
-  let parsed
+  let parsed: Partial<TriageState> // as saveState wrote it: what is missing or of another kind is replaced below
   try {
     parsed = JSON.parse(raw)
   } catch (err) {
-    throw new Error(`Corrupt report-triage state at ${file}: ${err?.message || err}`)
+    throw new Error(`Corrupt report-triage state at ${file}: ${(err as Error)?.message || err}`)
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error(`Invalid report-triage state object at ${file}`)
@@ -832,7 +953,7 @@ export function loadState(stateDir = DEFAULT_STATE_DIR) {
   }
 }
 
-export function saveState(state, stateDir = DEFAULT_STATE_DIR) {
+export function saveState(state: TriageState, stateDir = DEFAULT_STATE_DIR) {
   mkdirSync(stateDir, { recursive: true })
   const out = { ...state, version: 3, updatedAt: new Date().toISOString() }
   const target = join(stateDir, 'state.json')
@@ -842,7 +963,7 @@ export function saveState(state, stateDir = DEFAULT_STATE_DIR) {
   return out
 }
 
-function targetList(raw: string | boolean | (string | boolean)[] | undefined) {
+function targetList(raw: string | undefined): Target[] {
   const v = String(raw || 'both').trim().toLowerCase()
   if (v === 'prod' || v === 'production') return ['prod']
   if (v === 'dev' || v === 'staging') return ['dev']
@@ -851,16 +972,16 @@ function targetList(raw: string | boolean | (string | boolean)[] | undefined) {
 }
 
 /** Builds a strictly allowlisted, untrusted-text-free trace summary JSON for coding agents (N2). */
-export function buildSanitizedTraceSummary(trace) {
+export function buildSanitizedTraceSummary(trace: SentTrace | null) {
   if (!trace || typeof trace !== 'object') return null
-  const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? Math.round(v * 1000) / 1000 : undefined)
-  const nums = (arr, max: number) => (Array.isArray(arr) ? arr.slice(0, max).map(num).filter((v) => v !== undefined) : undefined)
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.round(v * 1000) / 1000 : undefined)
+  const nums = (arr: unknown, max: number) => (Array.isArray(arr) ? arr.slice(0, max).map(num).filter((v) => v !== undefined) : undefined)
   const kfs = Array.isArray(trace.keyframes) ? trace.keyframes : []
-  const lastKf = kfs.length ? kfs[kfs.length - 1] : null
+  const lastKf: { mode?: unknown; pose?: unknown } | null = kfs.length ? kfs[kfs.length - 1] : null
   const VALID_MODES = new Set(['foot', 'riding', 'driving', 'fly', 'spectate', 'menu'])
   const rawMode = typeof lastKf?.mode === 'string' ? lastKf.mode.trim().toLowerCase() : ''
   const anomalies = Array.isArray(trace.anomalies)
-    ? trace.anomalies.slice(0, 20).map((a) => ({
+    ? trace.anomalies.slice(0, 20).map((a: SentAnomaly) => ({
       kind: allowlistKind(a?.kind),
       severity: allowlistSeverity(a?.severity),
       behindLoader: a?.behindLoader === true,
@@ -894,20 +1015,20 @@ export function buildSanitizedTraceSummary(trace) {
 }
 
 /** Downloads D1 blobs one kind at a time with bounded gzip expansion, per-report error isolation, and bounded retries (N8). */
-export function syncReportBlobs(target: string, dbId: string, report, stateDir: string, { exec = execFileSync, prevAttempts = 0 } = {}) {
+export function syncReportBlobs(target: Target, dbId: string, report: TriageReport, stateDir: string, { exec = execFileSync, prevAttempts = 0 }: RunOptions & { prevAttempts?: number } = {}): ReportBlobs {
   const dir = join(stateDir, 'blobs', target, report.id)
   mkdirSync(dir, { recursive: true })
   const metaPath = join(dir, 'report.json')
   writeFileSync(metaPath, JSON.stringify(report, null, 2) + '\n')
 
-  const result = {
+  const result: ReportBlobs = {
     dir,
     reportPath: metaPath,
-    screenshotPath: null as string | null,
-    tracePath: null as string | null,
-    traceGzPath: null as string | null,
-    traceSummaryPath: null as string | null,
-    blobErrors: [] as string[],
+    screenshotPath: null,
+    tracePath: null,
+    traceGzPath: null,
+    traceSummaryPath: null,
+    blobErrors: [],
     blobAttempts: prevAttempts,
   }
 
@@ -922,7 +1043,7 @@ export function syncReportBlobs(target: string, dbId: string, report, stateDir: 
   if (existsSync(cachedTraceGz)) result.traceGzPath = cachedTraceGz
   if (existsSync(cachedSummary)) result.traceSummaryPath = cachedSummary
 
-  const kindsToFetch: string[] = []
+  const kindsToFetch: ('shot' | 'trace')[] = []
   if (typeof report.r2_shot_key === 'string' && report.r2_shot_key.startsWith('d1:') && !result.screenshotPath) {
     kindsToFetch.push('shot')
   }
@@ -951,7 +1072,7 @@ export function syncReportBlobs(target: string, dbId: string, report, stateDir: 
               writeFileSync(plainPath, plainBytes)
               result.tracePath = plainPath
             } catch (err) {
-              result.blobErrors.push(`trace-gunzip: ${String(err?.message || err).slice(0, 120)}`)
+              result.blobErrors.push(`trace-gunzip: ${String((err as Error)?.message || err).slice(0, 120)}`)
               continue
             }
           } else {
@@ -970,7 +1091,7 @@ export function syncReportBlobs(target: string, dbId: string, report, stateDir: 
         }
       }
     } catch (err) {
-      result.blobErrors.push(`${kind}-fetch: ${String(err?.message || err).slice(0, 120)}`)
+      result.blobErrors.push(`${kind}-fetch: ${String((err as Error)?.message || err).slice(0, 120)}`)
     }
   }
   return result
@@ -981,8 +1102,8 @@ export function syncReportBlobs(target: string, dbId: string, report, stateDir: 
  * (`cursor - 15 min`, or explicit `sinceIso` if earlier) so late commits and async Jev classification updates
  * are never missed or frozen (N5).
  */
-function queryPagedReportsForTarget(target: string, dbId: string, sinceIso: string, cursor: { created_at: string }, { explicitSince = false, pageSize = INGEST_PAGE_SIZE, exec = execFileSync } = {}) {
-  const collected = []
+function queryPagedReportsForTarget(target: Target, dbId: string, sinceIso: string, cursor: ReportCursor | null, { explicitSince = false, pageSize = INGEST_PAGE_SIZE, exec = execFileSync }: RunOptions & { explicitSince?: boolean; pageSize?: number } = {}) {
+  const collected: TriageReport[] = []
   let startIso = sinceIso
   if (cursor?.created_at) {
     const cursorMs = Date.parse(cursor.created_at)
@@ -1020,7 +1141,7 @@ function queryPagedReportsForTarget(target: string, dbId: string, sinceIso: stri
          LIMIT ?`
 
     const params = firstPage ? [curTs, pageSize] : [curTs, curTs, curId, pageSize]
-    const rows = runCfD1Query(dbId, sql, params, { exec })
+    const rows = runCfD1Query<ReportRow>(dbId, sql, params, { exec })
     firstPage = false
     if (!rows.length) break
     for (const row of rows) {
@@ -1043,8 +1164,8 @@ function queryPagedReportsForTarget(target: string, dbId: string, sinceIso: stri
   return { reports: collected, nextCursor }
 }
 
-function queryStaleOpenHotspots(target: string, dbId: string, staleBeforeIso: string, { limit = 200, exec = execFileSync } = {}) {
-  const rows = runCfD1Query(
+function queryStaleOpenHotspots(target: Target, dbId: string, staleBeforeIso: string, { limit = 200, exec = execFileSync }: RunOptions & { limit?: number } = {}): StaleHotspot[] {
+  const rows = runCfD1Query<Hotspot>(
     dbId,
     `SELECT city_id, grid_cell, report_count, max_severity, top_bucket AS bucket,
             top_pipeline_system AS pipeline_system, top_canonical_issue AS canonical_issue,
@@ -1061,8 +1182,8 @@ function queryStaleOpenHotspots(target: string, dbId: string, staleBeforeIso: st
 
 function patchD1HotspotStatus(
   dbId: string,
-  { city_id, grid_cell, status, github_issue_number = null, resolved_release = null, maxReportAt = null },
-  { exec = execFileSync } = {},
+  { city_id, grid_cell, status, github_issue_number = null, resolved_release = null, maxReportAt = null }: HotspotChange,
+  { exec = execFileSync }: RunOptions = {},
 ) {
   const now = new Date().toISOString()
   const resolvedAt = status === 'resolved' ? now : null
@@ -1097,7 +1218,7 @@ function patchD1HotspotStatus(
   )
 }
 
-function recordResolvedReports(state, reports) {
+function recordResolvedReports(state: TriageState, reports: TriageReport[]) {
   for (const r of reports || []) {
     const t = r.target === 'dev' ? 'dev' : 'prod'
     delete state.activeReports[`${t}:${r.id}`]
@@ -1107,7 +1228,7 @@ function recordResolvedReports(state, reports) {
   }
 }
 
-function resolveD1HotspotsIfNoOtherOpenCluster(state, cluster, release: string | null, { exec = execFileSync } = {}) {
+function resolveD1HotspotsIfNoOtherOpenCluster(state: TriageState, cluster: TrackedCluster, release: string | null, { exec = execFileSync }: RunOptions = {}) {
   for (const h of cluster.hotspots || []) {
     const stillActiveElsewhere = Object.values(state.activeReports).some(
       (r) => r && r.target === h.target && r.city_id === h.city_id && r.grid_cell === h.grid_cell,
@@ -1140,15 +1261,15 @@ function resolveD1HotspotsIfNoOtherOpenCluster(state, cluster, release: string |
  * - If some reports predate the merge AND newer reports arrived AFTER the merge (post-merge recurrence), resolves
  *   only the pre-merge reports and reopens the cluster cleanly with the post-merge reports so the regression is never lost!
  */
-export function reconcileTrackedClusters(state, { exec = execFileSync } = {}) {
-  const reconciled = []
+export function reconcileTrackedClusters(state: TriageState, { exec = execFileSync }: RunOptions = {}): Reconciled[] {
+  const reconciled: Reconciled[] = []
   for (const c of Object.values(state.clusters)) {
     if (!c || !['issue_opened', 'fixing', 'pr_open'].includes(c.status)) continue
     if (!c.githubIssue && !c.prNumber) continue
     try {
       let closedAt: string | null = null
-      let sha = null
-      let kind: string | null = null
+      let sha: string | null = null
+      let kind: Reconciled['kind'] = null
 
       if (c.prNumber) {
         const out = exec('gh', ['pr', 'view', String(c.prNumber), '--json', 'state,mergedAt,mergeCommit'], {
@@ -1157,7 +1278,7 @@ export function reconcileTrackedClusters(state, { exec = execFileSync } = {}) {
           timeout: GH_EXEC_TIMEOUT_MS,
           stdio: ['ignore', 'pipe', 'pipe'],
         })
-        const pr = JSON.parse(out)
+        const pr: { state: string; mergedAt: string | null; mergeCommit: { oid?: string } | null } = JSON.parse(out)
         if (pr.state === 'MERGED' && pr.mergedAt) {
           closedAt = String(pr.mergedAt)
           sha = pr.mergeCommit?.oid?.slice(0, 12) || null
@@ -1170,7 +1291,7 @@ export function reconcileTrackedClusters(state, { exec = execFileSync } = {}) {
           timeout: GH_EXEC_TIMEOUT_MS,
           stdio: ['ignore', 'pipe', 'pipe'],
         })
-        const issue = JSON.parse(out)
+        const issue: { state: string; closedAt: string | null } = JSON.parse(out)
         if (issue.state === 'CLOSED' && issue.closedAt) {
           closedAt = String(issue.closedAt)
           kind = 'issue'
@@ -1182,8 +1303,8 @@ export function reconcileTrackedClusters(state, { exec = execFileSync } = {}) {
       const currentReports = (c.reports || []).filter((r) => Boolean(state.activeReports[`${r.target}:${r.id}`]))
       if (!currentReports.length) continue
 
-      const beforeClose = currentReports.filter((r: { created_at: string }) => (Date.parse(r.created_at) || 0) <= closedMs)
-      const afterClose = currentReports.filter((r: { created_at: string }) => (Date.parse(r.created_at) || 0) > closedMs)
+      const beforeClose = currentReports.filter((r) => (Date.parse(r.created_at) || 0) <= closedMs)
+      const afterClose = currentReports.filter((r) => (Date.parse(r.created_at) || 0) > closedMs)
       if (!beforeClose.length) continue // Stale closure predating every report in this cluster.
 
       recordResolvedReports(state, beforeClose)
@@ -1221,7 +1342,7 @@ const FULL_SHA_RE = /^[0-9a-f]{40}$/i
 const GREEN_CONCLUSIONS = new Set(['SUCCESS', 'NEUTRAL', 'SKIPPED'])
 
 /** Fetches live GitHub PR metadata for `can-merge` verification (N4 + Finding 5). */
-export function fetchPrVerification(prNumber, { exec = execFileSync } = {}) {
+export function fetchPrVerification(prNumber: number, { exec = execFileSync }: RunOptions = {}): PrVerification {
   const out = exec(
     'gh',
     ['pr', 'view', String(prNumber), '--json', 'state,isDraft,baseRefName,headRefOid,statusCheckRollup'],
@@ -1239,11 +1360,11 @@ export function fetchPrVerification(prNumber, { exec = execFileSync } = {}) {
  * - Live GitHub PR (`prInfo`) must be `OPEN`, non-draft, targeting `main`, with 40-char `headRefOid === headSha === reviewedSha`,
  *   with required `check` job completed as `SUCCESS`, at least one `SUCCESS` check overall, and zero pending/failed checks.
  */
-export function evaluateCanMerge(cluster, { headSha = '', reviewedSha = '', reviewerVerdict = '', prInfo = null } = {}) {
+export function evaluateCanMerge(cluster: TrackedCluster | null, { headSha = '', reviewedSha = '', reviewerVerdict = '', prInfo = null }: MergeEvidence = {}): MergeVerdict {
   const reasons: string[] = []
   if (!cluster) return { allowed: false, reasons: ['cluster-not-found'] }
   if (cluster.status !== 'pr_open') reasons.push(`status-must-be-pr_open(${cluster.status})`)
-  if (!Number.isInteger(cluster.prNumber) || cluster.prNumber <= 0) reasons.push('missing-bound-pr-number')
+  if (!Number.isInteger(cluster.prNumber) || cluster.prNumber! <= 0) reasons.push('missing-bound-pr-number')
   if (!['P0', 'P1'].includes(cluster.priority)) reasons.push(`priority-not-p0-p1(${cluster.priority})`)
   if (!AUTO_MERGE_DEFECT_CLASSES.has(cluster.confirmedDefectClass)) {
     reasons.push(`defect-class-unconfirmed(${cluster.confirmedDefectClass || 'none'})`)
@@ -1300,7 +1421,7 @@ export function evaluateCanMerge(cluster, { headSha = '', reviewedSha = '', revi
 }
 
 /** Returns an allowlisted, untrusted-text-free CLI JSON projection for one cluster (Finding 2). */
-export function projectClusterForCli(c) {
+export function projectClusterForCli(c: TrackedCluster) {
   const artifacts = (c.reports || []).map((r) => ({
     reportId: r.id,
     target: r.target,
@@ -1349,7 +1470,7 @@ export function projectClusterForCli(c) {
   }
 }
 
-function projectStaleHotspotForCli(h) {
+function projectStaleHotspotForCli(h: StaleHotspot) {
   return {
     target: h.target,
     city_id: h.city_id,
@@ -1363,7 +1484,7 @@ function projectStaleHotspotForCli(h) {
 }
 
 /** Builds a prompt-injection-hardened engineering dossier for one cluster (human/triage use only). */
-export function formatHardenedClusterBrief(cluster) {
+export function formatHardenedClusterBrief(cluster: ReportCluster) {
   const reports = Array.isArray(cluster.reports) ? cluster.reports : []
   const telemetryLines = [
     `- **Cluster ID:** \`${cluster.clusterId}\` (\`${cluster.signature}\`)`,
@@ -1384,7 +1505,7 @@ export function formatHardenedClusterBrief(cluster) {
 
   const artifactLines: string[] = []
   for (const r of reports) {
-    const b = r.blobs || {}
+    const b: Partial<ReportBlobs> = r.blobs || {}
     if (b.screenshotPath) artifactLines.push(`- Screenshot (${r.id}): ${b.screenshotPath}`)
     if (b.traceSummaryPath) artifactLines.push(`- Sanitized trace summary (${r.id}, allowlisted enums/numbers only): ${b.traceSummaryPath}`)
     if (b.tracePath) artifactLines.push(`- Replay command (${r.id}, input to replay.mjs only): node engine/replay.ts ${JSON.stringify(b.tracePath)}`)
@@ -1434,15 +1555,15 @@ export function formatHardenedClusterBrief(cluster) {
 }
 
 /** Formats a public GitHub issue for a promoted triage cluster with ZERO raw player text or un-allowlisted strings (H1, N2). */
-export function formatPromotedClusterIssue(cluster, { title, summary = '', priority = cluster.priority } = {}) {
+export function formatPromotedClusterIssue(cluster: ReportCluster, { title, summary = '', priority = cluster.priority }: { title?: string; summary?: string; priority?: Priority } = {}) {
   const cleanTitle = sanitizeUntrustedText(title || `[feedback] [${cluster.clusterId}] ${cluster.defectClass || 'report'}`, 120)
   const cleanSummary = String(summary || '').trim()
   const reportIndex = (cluster.reports || []).slice(0, 12).map((r) => {
     const rel = r.commit || r.release_sha?.slice(0, 12) || 'n/a'
-    const kinds = (r.anomalies || []).map((a: { kind: string }) => allowlistKind(a.kind)).filter(Boolean).slice(0, 4).join(',') || 'none'
+    const kinds = (r.anomalies || []).map((a) => allowlistKind(a.kind)).filter(Boolean).slice(0, 4).join(',') || 'none'
     return `- \`${r.target}:${r.id}\` (${r.created_at}, commit \`${rel}\`, cat=\`${r.category}\`, anomalies=\`${kinds}\`)`
   })
-  const safeKinds = {}
+  const safeKinds: KindCounts = {}
   for (const [k, v] of Object.entries(cluster.anomalyKinds || {})) {
     const ak = allowlistKind(k)
     safeKinds[ak] = (safeKinds[ak] || 0) + Number(v || 0)
@@ -1489,16 +1610,16 @@ export function runIngest({
   reconcile = true,
   stateDir = DEFAULT_STATE_DIR,
   exec = execFileSync,
-} = {}) {
+}: IngestOptions = {}) {
   return withStateLock(stateDir, () => {
     const sinceIso = normalizeIsoDate(sinceDate, DEFAULT_ACTIVE_SINCE)
     const staleIso = normalizeIsoDate(staleBefore, DEFAULT_ACTIVE_SINCE)
     const state = loadState(stateDir)
     state.activeSince = sinceIso
 
-    const staleBacklog: { target: string }[] = []
-    const perTargetCounts: Record<string, { fetchedRows: number; newOpenReports: number; totalActiveReports: number; staleOpenHotspots: number; error?: string }> = {}
-    const targetErrors: Record<string, string> = {}
+    const staleBacklog: StaleHotspot[] = []
+    const perTargetCounts: Partial<Record<Target, TargetCounts>> = {}
+    const targetErrors: Partial<Record<Target, string>> = {}
 
     // 1. FETCH FIRST (before reconciling) so post-merge reports are never skipped by a newly-resolved cell (N3).
     for (const target of targets) {
@@ -1563,7 +1684,7 @@ export function runIngest({
         staleBacklog.push(...stale)
       } catch (err) {
         // Isolate per-target D1 failures so one failing DB never blocks the other target.
-        targetErrors[target] = String(err?.message || err).slice(0, 200)
+        targetErrors[target] = String((err as Error)?.message || err).slice(0, 200)
         perTargetCounts[target] = {
           fetchedRows: 0,
           newOpenReports: 0,
@@ -1591,7 +1712,7 @@ export function runIngest({
     // 4. Rebuild final clusters from ALL remaining active reports.
     const activeReportList = Object.values(state.activeReports)
     const { clusters: clustered, playSessionBursts } = clusterActiveReports(activeReportList, state.clusters)
-    const actionableClusters = []
+    const actionableClusters: TrackedCluster[] = []
     const now = new Date().toISOString()
 
     for (const c of clustered) {
@@ -1606,7 +1727,7 @@ export function runIngest({
         status = 'new'
       }
 
-      const record = {
+      const record: TrackedCluster = {
         ...c,
         status,
         githubIssue: reopened ? null : (prev?.githubIssue ?? null),
@@ -1647,7 +1768,7 @@ export function runIngest({
   })
 }
 
-function findClusterOrThrow(state, idPrefix: string) {
+function findClusterOrThrow(state: TriageState, idPrefix: string) {
   const clean = String(idPrefix || '').trim()
   if (!clean) throw new Error('Cluster ID is required')
   if (state.clusters[clean]) return state.clusters[clean]
@@ -1743,13 +1864,13 @@ async function main() {
   if (command === 'can-merge') {
     const state = loadState(stateDir)
     const cluster = findClusterOrThrow(state, positionals[0])
-    let prInfo = null
-    if (Number.isInteger(cluster.prNumber) && cluster.prNumber > 0) {
+    let prInfo: PrVerification | null = null
+    if (Number.isInteger(cluster.prNumber) && cluster.prNumber! > 0) {
       try {
-        prInfo = fetchPrVerification(cluster.prNumber)
+        prInfo = fetchPrVerification(cluster.prNumber!) // a whole number, asked above
       } catch (err) {
         prInfo = null
-        console.error(`Failed to query GitHub PR #${cluster.prNumber}: ${err?.message || err}`)
+        console.error(`Failed to query GitHub PR #${cluster.prNumber}: ${(err as Error)?.message || err}`)
       }
     }
     const verdict = evaluateCanMerge(cluster, {
@@ -1925,7 +2046,7 @@ async function main() {
   if (command === 'stale-summary') {
     const targets = targetList(flags.target)
     const staleIso = normalizeIsoDate(typeof flags['stale-before'] === 'string' ? flags['stale-before'] : DEFAULT_ACTIVE_SINCE)
-    const stale: { target: string }[] = []
+    const stale: StaleHotspot[] = []
     let truncated = false
     for (const t of targets) {
       const batch = queryStaleOpenHotspots(t, TARGET_DBS[t].id, staleIso)
@@ -1952,7 +2073,7 @@ async function main() {
       return
     }
     console.log(`Stale open hotspots before ${staleIso.slice(0, 10)}: ${stale.length}${truncated ? ' (page cap reached; more remain)' : ''}`)
-    const byTargetSys = new Map()
+    const byTargetSys = new Map<string, number>()
     for (const h of stale) {
       const k = `${h.target}:${h.pipeline_system || 'other'}`
       byTargetSys.set(k, (byTargetSys.get(k) || 0) + 1)
