@@ -119,4 +119,4 @@ try {
   assert.equal((await fetch(server.url + '/world/fine/' + unused.kept, { method: 'HEAD' })).status, 404)
   assert.equal((await fetch(server.url + '/world/fine/' + kept, { method: 'HEAD' })).status, 200)
   console.log('server security checks passed')
-} finally { server.stop(); rmSync(dir, { recursive: true, force: true }) }
+} finally { server.stop(); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) }

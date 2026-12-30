@@ -476,5 +476,5 @@ try {
     // A page from before this asks nothing and is told one word more; a server from before this knows no such ask.
     assert.equal(Object.keys(seen.get('ada')).includes('passive'), false, 'nobody who never asked is told of as anything new')
   } finally { clearInterval(saying); void reader.cancel().catch(() => {}) }
-} finally { server.stop(); rmSync(dir, { recursive: true, force: true }) }
+} finally { server.stop(); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) }
 console.log('passive: ok')

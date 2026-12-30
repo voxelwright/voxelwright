@@ -65,7 +65,7 @@ try {
   const told = await page.evaluate(() => globalThis.engine.ears.voice.told)
   check(told && told.reset === 0 && told.peak <= 0.891, 'nothing went over the ceiling')
 } catch (e) { failures.push(String(e?.stack ?? e)); console.log(`  FAIL ${e?.message ?? e}`) } finally {
-  await browser?.close(); server.stop(); rmSync(dir, { recursive: true, force: true })
+  await browser?.close(); server.stop(); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 }
 if (failures.length) { console.log(`FAILED: ${failures.length}`); process.exit(1) }
 console.log('ok')
