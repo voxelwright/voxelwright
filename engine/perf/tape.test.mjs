@@ -334,3 +334,45 @@ test('CLI rejects empty numeric options and audio paths before applying defaults
   }
   assert.match(cli(1, 'record', '--out', stem, '--seconds=').error, /empty value for --seconds/)
 })
+
+test('CLI --quiet and -q print a concise 1-line PASS summary, keep failure diagnostics and preserve --json', async () => {
+  const script = fileURLToPath(new URL('./tape.mjs', import.meta.url))
+  const runRaw = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' })
+
+  const verbose = runRaw('verify', stem, '--wasm', wasm)
+  assert.equal(verbose.status, 0, verbose.stderr)
+  const quietLong = runRaw('verify', stem, '--wasm', wasm, '--quiet')
+  assert.equal(quietLong.status, 0, quietLong.stderr)
+  const quietShort = runRaw('verify', stem, '--wasm', wasm, '-q')
+  assert.equal(quietShort.status, 0, quietShort.stderr)
+
+  for (const out of [quietLong.stdout, quietShort.stdout]) {
+    const lines = out.trim().split('\n')
+    assert.equal(lines.length, 1, out)
+    assert.match(lines[0], /^tape verify: PASS \(\d+ calls, \d+ hashes, [\d.]+ ms\)$/)
+    assert.ok(out.length < verbose.stdout.length, 'quiet output should be shorter than default table output')
+  }
+
+  const quietDiff = runRaw('diff', stem, '--base', wasm, '--cand', wasm, '--quiet', '--warmup', '0', '--reps', '2')
+  assert.equal(quietDiff.status, 0, quietDiff.stderr)
+  const diffLines = quietDiff.stdout.trim().split('\n')
+  assert.equal(diffLines.length, 1, quietDiff.stdout)
+  assert.match(diffLines[0], new RegExp(`^tape diff: PASS \\(${fixture.calls.length} calls, \\d+ hashes x2 reps, paired delta mean=[+-]?\\d+\\.\\d{2} ms, \\d+/2 faster\\)$`))
+  assert.equal(diffLines[0].includes('-0.00'), false)
+
+  // Failure under --quiet still prints full divergence diagnostics.
+  const badTape = await readTape(stem)
+  badTape.calls[4].outputChecks[0].sha256 = 'e'.repeat(64)
+  const badPath = await writeTape(join(dir, 'quiet-fail'), badTape)
+  const failedQuiet = runRaw('verify', badPath, '--wasm', wasm, '--quiet')
+  assert.equal(failedQuiet.status, 1)
+  assert.match(failedQuiet.stdout, /first divergence at call #4 bodies_advance/)
+  assert.match(failedQuiet.stdout, /\bFAIL\b/)
+
+  // --quiet + --json still outputs valid full JSON.
+  const quietJson = runRaw('verify', stem, '--wasm', wasm, '--quiet', '--json')
+  assert.equal(quietJson.status, 0, quietJson.stderr)
+  const parsed = JSON.parse(quietJson.stdout)
+  assert.equal(parsed.ok, true)
+  assert.equal(parsed.wasm.calls.count, fixture.calls.length)
+})

@@ -139,10 +139,11 @@ node engine/perf/mem-ledger.mjs analyze <dir>/timeline.json --json
 ```sh
 node engine/perf/tape.mjs record --out <stem> --route clay --seconds 30 --dist <dir>
 node engine/perf/tape.mjs verify <stem> --wasm engine/page/core.wasm
+node engine/perf/tape.mjs verify <stem> --wasm engine/page/core.wasm --quiet
 node engine/perf/tape.mjs diff <stem> --base old.wasm --cand new.wasm --json
 ```
 
-A tape is the mover's calls into the core, recorded in the city and replayed in Node with no browser. `verify` fails on the first call whose return value or output differs. `bench` and `diff` report times per export, with the two builds in alternating order. With `--audio-cand`, sound events are matched by id: an added or dropped event fails, and so does an onset that moves past `--max-audio-shift-ms` or `--max-audio-p99-ms`.
+A tape is the mover's calls into the core, recorded in the city and replayed in Node with no browser. `verify` fails on the first call whose return value or output differs. `bench` and `diff` report times per export, with the two builds in alternating order. Pass `--quiet` (`-q`) for a single-line summary on `record` or `PASS` while still printing full diagnostics on failure (`--json` always emits full JSON). With `--audio-cand`, sound events are matched by id: an added or dropped event fails, and so does an onset that moves past `--max-audio-shift-ms` or `--max-audio-p99-ms`.
 
 ## The gate: `ab`
 
@@ -194,9 +195,9 @@ node engine/perf/audio-track.mjs record --out base.json --demolition drive --dis
 node engine/perf/audio-track.mjs compare --base base.json --cand cand.json
 ```
 
-`record` drives a route (`--route clay|columbus`) for 30 seconds (`--seconds`) and writes every sound the page schedules, on the audio clock. `--demolition drive` fires while it drives. It also writes the bare list of events beside the track, under the same name with `.events.json` added, for `tape verify --audio-base` or `--audio-cand`.
+`record` drives a route (`--route clay|columbus`) for 30 seconds (`--seconds`) and writes every sound the page schedules, on the audio clock, along with a `meta` provenance object (`route`, `demolition`, `seconds`, `fired`, `reachedM`, `recordedAt`). `--demolition drive` fires while it drives. It also writes the bare list of events beside the track, under the same name with `.events.json` added, for `tape verify --audio-base` or `--audio-cand`.
 
-`compare` fails on any added or dropped sound, and when a shift passes `--max-shift-ms` or the p99 shift passes `--max-p99-ms` (10 ms each by default). A missing sound shifts the numbering of later ones of its kind, so read the shifts only when nothing was added or dropped. Exit 0 is a match, 1 a mismatch, 2 an error.
+`compare` fails on any added or dropped sound, and when a shift passes `--max-shift-ms` or the p99 shift passes `--max-p99-ms` (10 ms each by default). It computes a per-kind count breakdown (`byKind`, sorted by largest delta) and prints a compact summary with the top differing kinds and capped ID previews (full JSON with `--json`). A missing sound shifts the numbering of later ones of its kind, so read the shifts only when nothing was added or dropped. Live wall-clock SF demolition runs can drift in chaotic debris `hit_*` counts when frame pacing changes: inspect `byKind` to separate debris churn from missing weapon/engine cues, and use `tape verify` (return values and output hashes) for deterministic core parity; its `--audio-base` / `--audio-cand` flags apply this same comparison to the recorded tracks. Exit 0 is a match, 1 a mismatch, 2 an error.
 
 ## Ready before play: `readiness`
 

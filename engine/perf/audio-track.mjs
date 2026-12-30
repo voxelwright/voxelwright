@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util'
 import { compareAudio } from './tape-lib.mjs'
 import { withSF } from './readiness.mjs'
 
-export function normalizeAudioTrack(rawEvents) {
+export function normalizeAudioTrack(rawEvents, meta) {
   if (!Array.isArray(rawEvents)) throw Error('expected audio events')
   // One missing cue shifts later ordinals of that kind. Interpret timing
   // shifts only when droppedEvents === 0 && added.length === 0.
@@ -18,7 +18,8 @@ export function normalizeAudioTrack(rawEvents) {
   })
   // Use the tape reader's validation, including duplicate IDs and positions.
   compareAudio(events, events)
-  return { version: 1, events }
+  const cleanMeta = meta && typeof meta === 'object' && !Array.isArray(meta) ? { ...meta } : undefined
+  return cleanMeta ? { version: 1, meta: cleanMeta, events } : { version: 1, events }
 }
 
 function eventsOf(track) {
@@ -27,11 +28,131 @@ function eventsOf(track) {
   return track.events
 }
 
+function metaOf(track) {
+  return !Array.isArray(track) && track?.meta && typeof track.meta === 'object' && !Array.isArray(track.meta)
+    ? track.meta : undefined
+}
+
+function countByKind(baseEvents, candEvents) {
+  const counts = new Map()
+  for (const { kind } of baseEvents) {
+    const entry = counts.get(kind) ?? { kind, base: 0, cand: 0 }
+    entry.base++
+    counts.set(kind, entry)
+  }
+  for (const { kind } of candEvents) {
+    const entry = counts.get(kind) ?? { kind, base: 0, cand: 0 }
+    entry.cand++
+    counts.set(kind, entry)
+  }
+  return [...counts.values()]
+    .map(entry => ({ ...entry, delta: entry.cand - entry.base }))
+    .sort((a, b) =>
+      Math.abs(b.delta) - Math.abs(a.delta) ||
+      Math.max(b.base, b.cand) - Math.max(a.base, a.cand) ||
+      (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0))
+}
+
 export function compareAudioTracks(base, cand, bounds) {
   const a = eventsOf(base), b = eventsOf(cand)
   if (!a.length) throw Error('empty reference audio track')
   const result = compareAudio(a, b, bounds)
-  return { ...result, verdict: result.ok ? 'PASS' : 'FAIL' }
+  const baseMeta = metaOf(base), candMeta = metaOf(cand)
+  return {
+    ...result,
+    verdict: result.ok ? 'PASS' : 'FAIL',
+    baseCount: a.length,
+    candCount: b.length,
+    byKind: countByKind(a, b),
+    ...(baseMeta ? { baseMeta } : {}),
+    ...(candMeta ? { candMeta } : {}),
+  }
+}
+
+function formatMetaValue(key, value) {
+  if (value === undefined) return null
+  if (value === null) return key === 'demolition' ? 'none' : null
+  if (typeof value === 'object') return JSON.stringify(value)
+  return String(value)
+}
+
+function formatMeta(label, meta) {
+  const known = ['route', 'seconds', 'demolition', 'fired', 'reachedM', 'recordedAt']
+  const parts = []
+  for (const key of known) {
+    const formatted = formatMetaValue(key, meta[key])
+    if (formatted !== null) parts.push(`${key}=${formatted}`)
+  }
+  for (const [key, value] of Object.entries(meta)) {
+    if (known.includes(key)) continue
+    const formatted = formatMetaValue(key, value)
+    if (formatted !== null) parts.push(`${key}=${formatted}`)
+  }
+  return parts.length ? `${label} meta: ${parts.join(' ')}` : null
+}
+
+function metaMismatchWarning(baseMeta, candMeta) {
+  if (!baseMeta || !candMeta) return null
+  const diffs = []
+  for (const key of ['route', 'demolition', 'seconds']) {
+    const a = baseMeta[key], b = candMeta[key]
+    if (a === undefined && b === undefined) continue
+    const av = a ?? (key === 'demolition' ? 'none' : 'unset')
+    const bv = b ?? (key === 'demolition' ? 'none' : 'unset')
+    if (av !== bv) diffs.push(`${key}: ${av} vs ${bv}`)
+  }
+  return diffs.length ? `warning: metadata mismatch (${diffs.join(', ')})` : null
+}
+
+function formatIds(label, ids, limit = 10) {
+  if (!ids?.length) return null
+  const head = ids.slice(0, limit).join(', ')
+  return ids.length > limit
+    ? `${label} (first ${limit} of ${ids.length}): ${head}`
+    : `${label} (${ids.length}): ${head}`
+}
+
+export function formatAudioCompare(result) {
+  const droppedCount = result.droppedEvents ?? result.dropped?.length ?? 0
+  const addedCount = result.added?.length ?? 0
+  const invalidTiming = droppedCount > 0 || addedCount > 0
+  const fmtMs = v => Number.isFinite(v) ? v.toFixed(2) : 'n/a'
+  const maxLimit = Number.isFinite(result.bounds?.maxShiftMs) ? ` (limit ${result.bounds.maxShiftMs})` : ''
+  const p99Limit = Number.isFinite(result.bounds?.maxP99Ms) ? ` (limit ${result.bounds.maxP99Ms})` : ''
+  const overParts = []
+  if (Number.isFinite(result.shiftedOver10ms)) overParts.push(`>10ms=${result.shiftedOver10ms}`)
+  if (Number.isFinite(result.shiftedOver25ms)) overParts.push(`>25ms=${result.shiftedOver25ms}`)
+  const overText = overParts.length ? `, ${overParts.join(', ')}` : ''
+  const lines = [
+    `audio-track compare: ${result.verdict}  base=${result.baseCount} cand=${result.candCount} matched=${result.matched} dropped=${droppedCount} added=${addedCount}`,
+    `timing: maxShift=${fmtMs(result.maxShiftMs)} ms${maxLimit}, p99Shift=${fmtMs(result.p99Ms)} ms${p99Limit}${overText}${invalidTiming ? ' (timing shifts invalid while dropped/added > 0)' : ''}`,
+  ]
+  const baseLine = result.baseMeta ? formatMeta('base', result.baseMeta) : null
+  const candLine = result.candMeta ? formatMeta('cand', result.candMeta) : null
+  if (baseLine) lines.push(baseLine)
+  if (candLine) lines.push(candLine)
+  const mismatch = metaMismatchWarning(result.baseMeta, result.candMeta)
+  if (mismatch) lines.push(mismatch)
+  const diffs = (result.byKind ?? []).filter(row => row.delta !== 0)
+  if (diffs.length) {
+    lines.push('By kind (top deltas):')
+    const shown = diffs.slice(0, 15)
+    const kw = Math.max(4, ...shown.map(r => r.kind.length))
+    const bw = Math.max(4, ...shown.map(r => String(r.base).length))
+    const cw = Math.max(4, ...shown.map(r => String(r.cand).length))
+    const fmtDelta = d => d > 0 ? '+' + d : String(d)
+    const dw = Math.max(5, ...shown.map(r => fmtDelta(r.delta).length))
+    lines.push(`  ${'kind'.padEnd(kw)}  ${'base'.padStart(bw)}  ${'cand'.padStart(cw)}  ${'delta'.padStart(dw)}`)
+    for (const row of shown) {
+      lines.push(`  ${row.kind.padEnd(kw)}  ${String(row.base).padStart(bw)}  ${String(row.cand).padStart(cw)}  ${fmtDelta(row.delta).padStart(dw)}`)
+    }
+    if (diffs.length > 15) lines.push(`  ... and ${diffs.length - 15} more kinds`)
+  }
+  const droppedLine = formatIds('dropped', result.dropped, 10)
+  const addedLine = formatIds('added', result.added, 10)
+  if (droppedLine) lines.push(droppedLine)
+  if (addedLine) lines.push(addedLine)
+  return lines.join('\n')
 }
 
 // Runs on the page. Keep the audio clock relative to window open, including
@@ -150,14 +271,22 @@ async function record(opts) {
     }))
     if (errors.length) throw Error(errors.join('\n'))
     if (!events.length || (opts.demolition && !fired)) throw Error('missing scheduled audio or demolition shots')
-    return { ...await writeAudioTrack(opts.out, normalizeAudioTrack(events)), fired, reachedM: route.reachedM }
+    const meta = {
+      route: opts.route ?? 'clay',
+      demolition: opts.demolition ?? null,
+      seconds,
+      fired: fired ?? 0,
+      reachedM: route.reachedM ?? null,
+      recordedAt: new Date().toISOString(),
+    }
+    return { ...await writeAudioTrack(opts.out, normalizeAudioTrack(events, meta)), meta, fired, reachedM: route.reachedM }
   })
 }
 
 const usage = `node engine/perf/audio-track.mjs <command> [--json]
   record --out FILE [--route clay|columbus] [--demolition drive] [--dist DIR] [--seconds 30]
   compare --base FILE --cand FILE [--max-shift-ms 10] [--max-p99-ms 10]
-FILE contains {version:1, events:[{id,kind,scheduledMs,travelMs,pos}]}.
+FILE contains {version:1, meta?, events:[{id,kind,scheduledMs,travelMs,pos}]}.
 Use FILE.events.json with tape verify --audio-base or --audio-cand.
 Times are relative to recording start on the page audio clock. Compare
 matching scenes and durations. Added or dropped events always fail and can
@@ -187,7 +316,7 @@ async function main() {
   } else throw Error(usage)
   if (opts.json) console.log(JSON.stringify(result))
   else if (result.path) console.log('Recorded', result.count, 'events in', result.path, '\nUse with tape verify:', result.tapePath)
-  else console.log(result.verdict, result)
+  else console.log(formatAudioCompare(result))
 }
 
 if (import.meta.main) main().catch(error => {
