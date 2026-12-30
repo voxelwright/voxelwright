@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it, beforeEach } from 'node:test'
 import { readFileSync } from 'node:fs'
-import { rewriteAudioIndex } from './audio-index.mjs'
+import { rewriteAudioIndex } from './audio-index.ts'
 import {
   audioSecurityHeaders,
   clearJwksCache,
@@ -10,7 +10,7 @@ import {
   signSessionToken,
   verifyAccessJwt,
   verifySessionToken,
-} from './audio-worker.mjs'
+} from './audio-worker.ts'
 
 const studio = 'https://voxels.world'
 const audio = `${studio}/studio/audio`

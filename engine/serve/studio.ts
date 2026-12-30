@@ -51,7 +51,7 @@ function buildInstrument(script: string, out: string, args: string[] = []) {
 }
 
 async function buildStudioUi() {
-  const { writeStudioUi } = await import('../../services/deploy/studio.mjs')
+  const { writeStudioUi } = await import('../../services/deploy/studio.ts')
   const dir = mkdtempSync(join(tmpdir(), 'vw-studio-'))
   const cleanup = () => rmSync(dir, { recursive: true, force: true })
   process.once('exit', cleanup)
@@ -101,7 +101,7 @@ export function createStudioHandler({ root, send }: StudioContext) {
     if (path.startsWith('audio/')) {
       // Only the public snapshot, with no credentials, draft storage or upstream origin.
       try {
-        studioAudio ??= buildInstrument(join(root, '../services/deploy/assemble-audio.mjs'), join(dir, 'audio'))
+        studioAudio ??= buildInstrument(join(root, '../services/deploy/assemble-audio.ts'), join(dir, 'audio'))
         await studioAudio
       } catch (error) {
         studioAudio = undefined
@@ -109,7 +109,7 @@ export function createStudioHandler({ root, send }: StudioContext) {
         return send(res, 503, 'Audio unavailable')
       }
       if (api) {
-        const { default: worker } = await import('../../services/deploy/audio-worker.mjs')
+        const { default: worker } = await import('../../services/deploy/audio-worker.ts')
         const request = new Request('https://voxels.world' + url.pathname + url.search)
         const assets = {
           fetch: async (req: { url: string | URL }) => new URL(req.url).pathname === '/studio/audio/_static/catalog.json'

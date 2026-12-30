@@ -1,7 +1,7 @@
 // zahynailo.dev's front page (#2288, #708). The page is whole without this file: a still of San Francisco from Ina
 // Coolbrith Park with its signs as links (generator/home.ts). This makes the controls work and, where the browser can,
 // brings the live city in behind the still: the engine's view (games/voxels-world/places/sf/landing/view.ts), named by
-// `<html data-view>` where the deploy found one built (services/deploy/landing.mjs).
+// `<html data-view>` where the deploy found one built (services/deploy/landing.ts).
 //
 // The order is the point: the still paints first, nothing of the engine is asked for before it has, the fog says how
 // far the city has come, and the canvas is shown only once it holds the same picture as the still, lit signs and all.

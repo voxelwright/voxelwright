@@ -16,7 +16,7 @@ Set `cars` to the `cars/` folder of the pinned SF release (`engine/sf/pilot/curr
 
 The loading screen and configurator header show the selected car's metallic badge. The corner nameplate uses its flat icon. The build copies both sets of emblems beside its car files.
 
-`dist-podium/` is a folder any host of plain files serves. `services/deploy/studio.mjs publish` builds and uploads one for the
+`dist-podium/` is a folder any host of plain files serves. `services/deploy/studio.ts publish` builds and uploads one for the
 current commit; [the Studio guide](../../guide/studio.md#the-hosted-car-podium) says how the
 pieces fit, and `node test/podium.mjs` checks the build.
 

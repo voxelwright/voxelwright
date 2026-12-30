@@ -1,5 +1,5 @@
 // The landing's folder (#708, #2288): what zahynailo.dev's live view (places/sf/landing/view.ts) needs to draw the
-// realm's first view, and nothing else, laid out as at that site's root, where deploy/landing.mjs puts it beside the
+// realm's first view, and nothing else, laid out as at that site's root, where deploy/landing.ts puts it beside the
 // site's own page. The page is the site's (services/site/generator/home.ts) and whole without any of this.
 //
 // - `view-<hash>.json`: the view's module and the realm's record without what only the game reads (kept things, street
@@ -46,7 +46,7 @@ const LANDMARK_REACH = { near: 12000, far: 20000 }
 export const landmarkShown = (hero, away) => away < (hero.landing === 'far' ? LANDMARK_REACH.far : LANDMARK_REACH.near)
 /** The folders whose files page/stored.ts asks for as their stored Brotli copy first (its `STORED`). */
 const STORED = /^(?:releases|bay)\//
-/** The binary files kept only as their Brotli copy when they have one (deploy/assemble.mjs `BROTLI_ONLY_BINARY`). */
+/** The binary files kept only as their Brotli copy when they have one (deploy/assemble.ts `BROTLI_ONLY_BINARY`). */
 const BINARY = /\.(bay|far|bin|pack)$/
 /** What of the realm's record the view reads (local.ts, bay.ts, view.ts): anything new in it stays the game's until it is named here. */
 const VIEW_READS = new Set(['id', 'name', 'world', 'release', 'pinned', 'arrive', 'upright', 'fov', 'roll', 'air', 'far', 'signs', 'bay', 'packs', 'rules', 'commit', 'proto'])

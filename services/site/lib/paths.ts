@@ -26,7 +26,7 @@ export function sitePath(base: string, p: string) {
 export const HOME = "/";
 
 /**
- * The light front page (#708): the personal front page as it was before the realm's first view took "/" (deploy/landing.mjs),
+ * The light front page (#708): the personal front page as it was before the realm's first view took "/" (deploy/landing.ts),
  * the same page for quick loads and for agents. Built beside "/" whenever the personal front page is.
  */
 export const LITE = "/lite/";

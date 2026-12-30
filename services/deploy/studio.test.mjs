@@ -1,20 +1,21 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createRequire, stripTypeScriptTypes } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import { matchRoutes, Miniflare, parseRoutes } from 'miniflare'
-import { AUDIO_WORKER_ROUTES, DEV_WORLD_ORIGIN, EDGE_ROUTES, WORLD_ORIGIN } from './public-routes.mjs'
-import studioWorker from './studio-worker.mjs'
-import legacyWorker from './legacy-worker.mjs'
-import { UI_KIT_PATH, uiKitHtml } from './ui-kit-page.mjs'
-import { matchesComponent, mountWorkbench } from './ui-kit-controls.mjs'
-import { mountStudioNavigation } from './studio-navigation.mjs'
-import world from './world-worker.mjs'
-import { finishHtml } from './finish-page.mjs'
-import { studioStyle } from './finish-style.mjs'
-import { capFamily, hardwareWorkspace, renderSwatches, scopePaths, studioShortcut } from './finish-controls.mjs'
+import { AUDIO_WORKER_ROUTES, DEV_WORLD_ORIGIN, EDGE_ROUTES, WORLD_ORIGIN } from './public-routes.ts'
+import studioWorker from './studio-worker.ts'
+import legacyWorker from './legacy-worker.ts'
+import { UI_KIT_PATH, uiKitHtml } from './ui-kit-page.ts'
+import { matchesComponent, mountWorkbench } from './ui-kit-controls.ts'
+import { mountStudioNavigation } from './studio-navigation.ts'
+import world from './world-worker.ts'
+import { finishHtml } from './finish-page.ts'
+import { studioStyle } from './finish-style.ts'
+import { capFamily, hardwareWorkspace, renderSwatches, scopePaths, studioShortcut } from './finish-controls.ts'
 import * as hardwareTheme from '../../engine/kit/src/core/hardware-theme.js'
 import { hardwareCss } from '../../engine/kit/tools/css.mjs'
 import { latLon, place } from '../../engine/runtime/utm.ts'
@@ -22,7 +23,7 @@ import { cssColorToLinear } from '../../engine/page/hw-ui/dom.ts'
 import { parseMap } from '../../engine/page/nav-data.ts'
 import { hexToPaint, PAINT_FAMILIES } from '../../engine/page/paint.ts'
 import { parseSave, SAVE_KEY } from '../../engine/page/save.ts'
-import { checkBuild, hubStyle, isStudioTag, landingHtml, mountHubControls, mountHubMap, studioCsp, studioHeaders, studioMapLocation, tagOf, writeSite } from './studio.mjs'
+import { checkBuild, hubStyle, isStudioTag, landingHtml, mountHubControls, mountHubMap, studioCsp, studioHeaders, studioMapLocation, tagOf, writeSite } from './studio.ts'
 
 const { applyHardwareBuild, HARDWARE_OPTIONS, HARDWARE_PRESETS, loadHardwareBuild } = hardwareTheme
 
@@ -495,6 +496,11 @@ test('the assembled site serves the hub, latest showroom, hardware route and Aud
     assert.match(readFileSync(join(out, '_redirects'), 'utf8'), /^\/studio\/b\/:commit\/ \/studio\/podium\/ 302$/m)
     assert.match(readFileSync(join(out, '_headers'), 'utf8'), /Content-Security-Policy/)
     assert.throws(() => readFileSync(join(studio, 'landing.js')), /ENOENT/)
+    // Every script of the site is JavaScript: a TypeScript file copied as it is would stop its page (#2877).
+    const { transform } = createRequire(import.meta.url)('esbuild')
+    const scripts = readdirSync(studio, { recursive: true }).filter((f) => /\.m?js$/.test(f) && !f.startsWith('podium/'))
+    assert.ok(scripts.includes('navigation.js') && scripts.includes('hardware.js'), scripts.join(', '))
+    for (const f of scripts) await transform(readFileSync(join(studio, f), 'utf8'), { loader: 'js' }).catch((e) => assert.fail(`${f} is not JavaScript: ${e.message}`))
 
     const here = dirname(fileURLToPath(import.meta.url))
     const config = (await import('./cloudflare.config.ts')).default
@@ -506,8 +512,8 @@ test('the assembled site serves the hub, latest showroom, hardware route and Aud
     assert.notEqual(worker.name, staging.name)
     assert.deepEqual(worker.assets.runWorkerFirst, ['/studio', ...AUDIO_WORKER_ROUTES])
     const mainModule = worker.entrypoint.slice(2)
-    const modules = Object.fromEntries([mainModule, 'audio-worker.mjs', 'access.mjs', 'public-routes.mjs'].map((name) =>
-      [name, { type: 'esm', contents: readFileSync(join(here, name), 'utf8') }],
+    const modules = Object.fromEntries([mainModule, 'audio-worker.ts', 'access.ts', 'public-routes.ts'].map((name) =>
+      [name, { type: 'esm', contents: stripTypeScriptTypes(readFileSync(join(here, name), 'utf8')) }],
     ))
     mf = new Miniflare({
       enableDevRegistry: false,

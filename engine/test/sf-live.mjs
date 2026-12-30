@@ -56,7 +56,7 @@ const indexPackBytes = (pin, path, buf) => {
 context.on('response', (res) => {
   const to = new URL(res.url())
   if (res.fromServiceWorker() || !hosts.has(to.host)) return
-  // The Worker sends `Vary: Accept-Encoding` with what it answers under releases/ (deploy/worker.mjs); a static asset
+  // The Worker sends `Vary: Accept-Encoding` with what it answers under releases/ (deploy/worker.ts); a static asset
   // does not. A copy that carries it ran the Worker: runWorkerFirst's `!` rules did not hold on this host.
   if (storedCopy(to.pathname) && !/accept-encoding/i.test(res.headers().vary ?? '')) copies.push(Date.now())
   else if (/^\/(?:releases|bay|api)\/|^\/weather$/.test(to.pathname)) ranWorker.push({ at: Date.now(), path: to.pathname })

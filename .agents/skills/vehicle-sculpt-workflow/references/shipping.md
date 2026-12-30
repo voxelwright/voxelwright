@@ -54,9 +54,9 @@ What each step does:
 2. `engine/sf/release.py --restock --cars` records every `.vlod` and `.glb` sidecar in `manifest.json` (`hero_sidecars`) and prints the new release digest.
 3. `engine/sf/valet-fleet.mjs` updates `engine/page/valet/<id>.json` and `engine/page/valet-models.ts` (including `<id>` in `meshFleet`).
 4. `engine/sf/valet-podium.mjs` photographs all palette portraits and the role fixture, then `engine/test/valet-portraits.mjs` verifies them.
-5. With `--pin`: `engine/sf/pilot/current.json` and `engine/sf/pilot/releases/<digest>/manifest.json` are written, `engine/sf/intro/route.mjs` refreshes `chase-route.ts`, `engine/sf/build.mjs` builds `engine/dist-sf` (including `sculpted/` in offline inventory, accepted by `engine/page/offline.ts` `planPlace`), and `services/deploy/data.mjs pack` uploads the data bundle and writes `services/deploy/data.json`.
+5. With `--pin`: `engine/sf/pilot/current.json` and `engine/sf/pilot/releases/<digest>/manifest.json` are written, `engine/sf/intro/route.mjs` refreshes `chase-route.ts`, `engine/sf/build.mjs` builds `engine/dist-sf` (including `sculpted/` in offline inventory, accepted by `engine/page/offline.ts` `planPlace`), and `services/deploy/data.ts pack` uploads the data bundle and writes `services/deploy/data.json`.
 
-`services/deploy/assemble.mjs` and `services/deploy/worker.mjs` serve `releases/<pin>/cars/*.vlod` and `*.glb` as Brotli-compressed release objects (`application/octet-stream` and `model/gltf-binary`) and `/sculpted/*` as static assets under `BAY_CACHE`.
+`services/deploy/assemble.ts` and `services/deploy/worker.ts` serve `releases/<pin>/cars/*.vlod` and `*.glb` as Brotli-compressed release objects (`application/octet-stream` and `model/gltf-binary`) and `/sculpted/*` as static assets under `BAY_CACHE`.
 
 ## 4. Surface 2 — Hosted Car Podium (`voxels.world/studio/podium`)
 
@@ -74,7 +74,7 @@ node engine/podium/build.mjs --cars "$cars" --out engine/dist-podium
 - Publish to `voxels.world/studio/podium` once verified:
 
 ```sh
-node services/deploy/studio.mjs publish --cars "$cars"
+node services/deploy/studio.ts publish --cars "$cars"
 ```
 
 ## 5. Surface 3 — Valet fleet & portraits

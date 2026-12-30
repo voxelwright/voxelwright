@@ -56,10 +56,10 @@ To generate or import AI audio assets into `engine/page/sound/ai/` (Google AI Ly
 
 ```sh
 cd ../..
-node sound/generate-ai-audio.mjs --provider fal --dry-run
-node sound/generate-ai-audio.mjs --provider fal
-GEMINI_API_KEY=... node sound/generate-ai-audio.mjs --provider gemini --only music,radio
-node sound/generate-ai-audio.mjs --import /path/to/flow-music-exports
+node sound/generate-ai-audio.ts --provider fal --dry-run
+node sound/generate-ai-audio.ts --provider fal
+GEMINI_API_KEY=... node sound/generate-ai-audio.ts --provider gemini --only music,radio
+node sound/generate-ai-audio.ts --import /path/to/flow-music-exports
 ```
 
 To browse every sound, bed, place music track, and FM radio station interactively — inspect prompts/configs, quickly regenerate with same or tweaked settings, upload local audio files or import from links, audition A/B drafts before saving, and add/remove radio tracks or create new FM stations — launch the local Audio Workbench:

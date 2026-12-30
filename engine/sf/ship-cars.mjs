@@ -4,7 +4,7 @@
 //
 // 1. The library starts as the pinned release's own `cars/` (engine/sf/pilot/current.json, read from the paint folder).
 //    When the pinned release is not yet staged locally and `services/deploy/data.json` names the same pin, `ship-cars.mjs`
-//    automatically runs `node services/deploy/data.mjs fetch` to restore it (pass `--no-fetch` to fail instead).
+//    automatically runs `node services/deploy/data.ts fetch` to restore it (pass `--no-fetch` to fail instead).
 // 2. The retired voxel cars (`RETIRED`) leave it, with any sidecar no remaining car names.
 // 3. Each `--add` id imports its reviewed 5-tier sculpted VLOD1 package (`<id>_base.vlod` + `<id>_hi.glb` + fitted core
 //    from `--sculpted-dir` or `--garage`) or legacy HSK1 pack from `--garage`.
@@ -13,7 +13,7 @@
 //    `--skip-portraits`, photographs newly added or missing mesh/sculpted cars on the podium via `sf/valet-podium.mjs`.
 // 6. `--pin` verifies Valet portraits (`test/valet-portraits.mjs`), copies the manifest to
 //    engine/sf/pilot/releases/<digest>/, points current.json at it, writes the opening's road from it again
-//    (`engine/sf/intro/route.mjs`), and runs `node engine/sf/build.mjs` and `node services/deploy/data.mjs pack`
+//    (`engine/sf/intro/route.mjs`), and runs `node engine/sf/build.mjs` and `node services/deploy/data.ts pack`
 //    (release.md §4). Commit the pin, manifest, data.json, chase-route.ts, and updated valet files together.
 //
 // Without `--add` it restocks the pinned library minus the retired cars. `--lib` keeps the library somewhere you name
@@ -74,7 +74,7 @@ const run = (cmd, args, opts = {}) => {
 
 /**
  * Ensures the pinned release is staged under `paintDir` before restocking. When missing locally and `services/deploy/data.json`
- * names the same pin, automatically restores it via `node services/deploy/data.mjs fetch` (unless `autoFetch` is false).
+ * names the same pin, automatically restores it via `node services/deploy/data.ts fetch` (unless `autoFetch` is false).
  */
 export function ensureStagedRelease(
   pin,
@@ -84,7 +84,7 @@ export function ensureStagedRelease(
     autoFetch = true,
     exists = existsSync,
     readFile = readFileSync,
-    fetchFn = () => run(process.execPath, ['services/deploy/data.mjs', 'fetch'], { stdio: 'inherit' }),
+    fetchFn = () => run(process.execPath, ['services/deploy/data.ts', 'fetch'], { stdio: 'inherit' }),
   } = {},
 ) {
   const from = join(paintDir, 'releases', pin, 'cars')
@@ -94,13 +94,13 @@ export function ensureStagedRelease(
     let recordPin = null
     try { recordPin = JSON.parse(readFile(dataRecordPath, 'utf8')).pin } catch { recordPin = null }
     if (recordPin === pin) {
-      console.log(`pinned release ${pin.slice(0, 12)} is not in ${paintDir}; restoring it with 'node services/deploy/data.mjs fetch'`)
+      console.log(`pinned release ${pin.slice(0, 12)} is not in ${paintDir}; restoring it with 'node services/deploy/data.ts fetch'`)
       fetchFn()
       if (exists(from)) return from
     }
   }
   throw new Error(
-    `the pinned release ${pin} is not in ${paintDir}: run 'node services/deploy/data.mjs fetch' to restore the pinned release bundle, or stage it per engine/sf/release.md`,
+    `the pinned release ${pin} is not in ${paintDir}: run 'node services/deploy/data.ts fetch' to restore the pinned release bundle, or stage it per engine/sf/release.md`,
   )
 }
 
@@ -210,7 +210,7 @@ async function main(argv) {
     'engine/sf/build.mjs',
     ...sculptedDirs.flatMap((d) => ['--sculpted-dir', d]),
   ], { stdio: 'inherit' })
-  run(process.execPath, ['services/deploy/data.mjs', 'pack'], { stdio: 'inherit' })
+  run(process.execPath, ['services/deploy/data.ts', 'pack'], { stdio: 'inherit' })
   console.log(`pinned ${digest}: commit engine/sf/pilot/current.json, engine/sf/pilot/releases/${digest}/manifest.json, services/deploy/data.json, games/voxels-world/places/sf/intro/chase-route.ts, and engine/page/valet/ together`)
 }
 

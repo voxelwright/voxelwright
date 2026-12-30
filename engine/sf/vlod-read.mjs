@@ -13,7 +13,7 @@ export const GLB_MAGIC = 0x46546c67
 export const GLB_VERSION = 2
 export const GLB_CHUNK_JSON = 0x4e4f534a
 export const GLB_CHUNK_BIN = 0x004e4942
-/** Workers Static Assets single-file limit (25 MiB, matching deploy/assemble.mjs and deploy/studio.mjs). */
+/** Workers Static Assets single-file limit (25 MiB, matching deploy/assemble.ts and deploy/studio.ts). */
 export const SCULPTED_RELEASE_MAX_FILE_BYTES = 25 * 1048576
 export const REQUIRED_VLOD_TIERS = Object.freeze([1, 2, 3, 4])
 

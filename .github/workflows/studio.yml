@@ -54,9 +54,9 @@ jobs:
               echo "Production requires the staged Podium release tag and archive SHA-256."
               exit 1
             }
-            node studio.mjs assemble --release "$PODIUM_RELEASE" --sha256 "$PODIUM_SHA256"
+            node studio.ts assemble --release "$PODIUM_RELEASE" --sha256 "$PODIUM_SHA256"
           else
-            node studio.mjs assemble
+            node studio.ts assemble
           fi
         working-directory: services/deploy
         env:
@@ -96,7 +96,7 @@ jobs:
             fi
           }
           trap finish EXIT
-          node studio-edge.mjs "$mode" --message "$GITHUB_SHA"
+          node studio-edge.ts "$mode" --message "$GITHUB_SHA"
           deployed=true
           latest=$(node -p "'/studio/b/' + require('./dist-studio/studio/index.json').latest.slice(0, 12) + '/'")
           for page in / /studio/ /studio/index.json /studio/podium/ /studio/finish/ /studio/ui-kit /studio/audio/ /studio/audio/api/library "$latest" "${latest}build.json"; do
@@ -109,6 +109,6 @@ jobs:
             test "$status" = 200
           done
           if [[ "$TARGET" == production ]]; then
-            node studio-smoke.mjs
+            node studio-smoke.ts
           fi
           echo "- $worker deployed and passed the live check ($latest)." >> "$GITHUB_STEP_SUMMARY"

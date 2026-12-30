@@ -12,7 +12,7 @@
 // street life) are linked from the staged release rather than cloned (the city's 12k files and 6.6 GB), or with
 // `--reuse <dist>` from an earlier build of the same release (its manifest the same bytes), and nothing is
 // Brotli-compressed (a host sends the plain files). Only `packs/` is written, since it is the build's own. It needs
-// an `--out` of its own: never dist-sf, which deploy/assemble.mjs ships. `--extra-car <record.json>` (with `--fast`
+// an `--out` of its own: never dist-sf, which deploy/assemble.ts ships. `--extra-car <record.json>` (with `--fast`
 // only; repeatable) adds one baked car record kept outside the repository (sf/bake-mesh.mjs) to the build's street
 // cars beside the release's own, so a local run can show it (`?streetModel=<its id>`): the release's cars folder is
 // then a folder of links to its own files, with the record copied in and an index that lists both (#961).
@@ -65,7 +65,7 @@ import { aside } from './build-aside.mjs'
 import { WAYS, releaseFiles, sumFiles, writeApart } from './release-files.mjs'
 import { JUNCTIONS_FILE, junctionsFor } from './junctions.mjs'
 import { writeLanding } from './landing.mjs'
-import { copyGameAudioBank } from '../sound/packs/game-bank.mjs'
+import { copyGameAudioBank } from '../sound/packs/game-bank.ts'
 import { factoryAssets, localSculptedAssets, prepareSculptedAssets, resolveSculptedPackage, sculptedAssets } from './factory-car.mjs'
 import { inspectWheelPackFile } from './wheel-pack.mjs'
 import { findMissingValetPortraits } from './valet-podium.mjs'
@@ -124,8 +124,8 @@ for (const dir of [...(existsSync(defaultWheelsDir) ? [defaultWheelsDir] : []), 
 }
 // An old command for a city with rebuilt buildings (#2844) must not clear the ordinary one.
 if (process.argv.includes('--buildings') || process.env.SF_BUILDINGS) { console.error('--buildings and SF_BUILDINGS are gone: a release brings its own buildings (guide/sf-release.md)'); process.exit(1) }
-// deploy/assemble.mjs ships engine/dist-sf as it finds it: a linked, uncompressed build must never land there.
-if (fast && (!arg('out', null) || out === resolve(root, 'dist-sf'))) { console.error('--fast needs an --out of its own (not dist-sf, which deploy/assemble.mjs ships)'); process.exit(1) }
+// deploy/assemble.ts ships engine/dist-sf as it finds it: a linked, uncompressed build must never land there.
+if (fast && (!arg('out', null) || out === resolve(root, 'dist-sf'))) { console.error('--fast needs an --out of its own (not dist-sf, which deploy/assemble.ts ships)'); process.exit(1) }
 if (reuse && (reuse === out || reuse.startsWith(out + sep))) { console.error(`--reuse ${reuse} is inside --out ${out}, which the build clears first`); process.exit(1) }
 const realm = JSON.parse(readFileSync(join(root, 'sf', 'realm.json'), 'utf8'))
 const roadMaterial = arg('road-material', null)
@@ -425,7 +425,7 @@ if (staged) {
   if (!existsSync(pointerAt)) fail(`${pointerAt} is missing`)
   const named = JSON.parse(readFileSync(pointerAt, 'utf8'))
   const relManifest = join(staged, named.manifest)
-  if (!existsSync(relManifest)) fail(`${staged} holds no release ${named.release}: run 'node services/deploy/data.mjs fetch' to restore the pinned release, or stage it (sf/release.md)`)
+  if (!existsSync(relManifest)) fail(`${staged} holds no release ${named.release}: run 'node services/deploy/data.ts fetch' to restore the pinned release, or stage it (sf/release.md)`)
   const relSrc = dirname(relManifest), relDst = join(out, 'sf', dirname(named.manifest))
   mkdirSync(dirname(join(out, 'sf', 'current.json')), { recursive: true })
   copyFileSync(pointerAt, join(out, 'sf', 'current.json'))
@@ -882,7 +882,7 @@ put('sf/CREDITS.txt', [
 stage('cars and page record')
 
 // ── The landing (#708, sf/landing.mjs): zahynailo.dev's front page, the first view alone, in landing/ ──
-// Its own folder, never part of the realm's: deploy/assemble.mjs puts it under the site. sf/landing.mjs writes its
+// Its own folder, never part of the realm's: deploy/assemble.ts puts it under the site. sf/landing.mjs writes its
 // releases/ and bay/ files with their stored Brotli copies itself (from the same cache as the realm's below, #2288), so
 // the Brotli pass below leaves landing/ alone, and a --fast build's landing has them too.
 if (landingScript) {
@@ -942,7 +942,7 @@ if (fast) {
 const CACHE = join(VILLAGE, 'sf', 'br')
 mkdirSync(CACHE, { recursive: true })
 // --br-only releases/,bay/ writes Brotli only for files under those folders (paths as the host serves them, sf/ dropped):
-// a deploy keeps no other .br (deploy/assemble.mjs drops them), so compressing the rest is wasted work.
+// a deploy keeps no other .br (deploy/assemble.ts drops them), so compressing the rest is wasted work.
 const brOnly = arg('br-only', null)?.split(',').filter(Boolean)
 const wantsBr = (f) => !brOnly || brOnly.some((prefix) => relative(out, f).split(sep).join('/').replace(/^sf\//, '').startsWith(prefix))
 const allFiles = files(out).filter((f) => f !== join(out, 'sf/current.json') && !f.endsWith('.br') && wantsBr(f) && !relative(out, f).startsWith(`landing${sep}`))
@@ -1059,6 +1059,6 @@ console.log(`  page, code and kept things: ${mb(code)} (${mb(codeBr)} brotli)`)
 console.log(`  release ${pointer.release.slice(0, 12)}${pointer.release === pinned.release ? ' (the pin)' : ''}: ${tiles} tiles, ${sea} sea keys, ${Object.keys(manifest.names).length} names, ${Object.keys(manifest.graph ?? {}).length} graphs, ${Object.keys(manifest.far?.tiles ?? {}).length} far keys; ${mb(raw - code)} (${mb(br - codeBr)} brotli)`)
 console.log(`  open sf/index.html from any host of plain files (node player/serve.mjs --dir ${relative(root, out)})`)
 const spoiled = placed.changed()
-if (spoiled.length) fail(`${spoiled.length} hard-linked original(s) were written during the build: ${spoiled.slice(0, 5).join(', ')}. Restore them (services/deploy/data.mjs fetch --force) and write that output with writeApart (sf/release-files.mjs)`)
+if (spoiled.length) fail(`${spoiled.length} hard-linked original(s) were written during the build: ${spoiled.slice(0, 5).join(', ')}. Restore them (services/deploy/data.ts fetch --force) and write that output with writeApart (sf/release-files.mjs)`)
 stage('sizes')
 console.log(saidStages())

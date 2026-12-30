@@ -2,5 +2,17 @@
   "engine/test/lib/paged-sectors.ts": {
     "code": "26c9f15f69e0dfc1",
     "reason": "The test route sends its own source to the browser. Strip TypeScript types before serving it at /paged-sectors.js."
+  },
+  "services/deploy/assemble.ts": {
+    "code": "cd61e93a5d965715",
+    "reason": "Pages load the service worker at /sw.js, so the assembly writes that name and asks `browserScript` for it, which finds sw.ts and strips its types."
+  },
+  "services/deploy/studio.ts": {
+    "code": "de86f13bdd77aea4",
+    "reason": "It copies studio-navigation.ts into the site as navigation.js, which a browser runs. Strip the types first."
+  },
+  "services/deploy/sw-fixture.ts": {
+    "code": "fc03126fcedd8f17",
+    "reason": "It runs the service worker's source in a node:vm context, which takes JavaScript. Strip the types of sw.ts first."
   }
 }

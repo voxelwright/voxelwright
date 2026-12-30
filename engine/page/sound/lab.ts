@@ -52,7 +52,7 @@ const syncSourceBtns = () => {
   aiInfo.textContent = s
     ? (s.ready
       ? `manifest loaded: ${s.tracksAvailable} tracks, ${s.bedsAvailable} beds, ${s.sfxAvailable} SFX (${s.decodedBuffers} decoded)`
-      : 'no AI manifest yet — using procedural fallback (run node engine/sound/generate-ai-audio.mjs)')
+      : 'no AI manifest yet — using procedural fallback (run node engine/sound/generate-ai-audio.ts)')
     : 'synth only'
 }
 void voice.ai?.ready.then(syncSourceBtns)

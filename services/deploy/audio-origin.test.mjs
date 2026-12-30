@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { describe, it } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { assertSafeRemoteUrl, isPrivateOrReservedIp } from '../../engine/sound/workbench/library.mjs'
+import { assertSafeRemoteUrl, isPrivateOrReservedIp } from '../../engine/sound/workbench/library.ts'
 import { createAudioWorkbenchServer } from '../../engine/sound/workbench/server.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))

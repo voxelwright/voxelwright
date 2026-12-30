@@ -2,7 +2,7 @@
 // up in one world. Every step is a click or a key; the page's state is only read.
 //
 //   # what is about to ship, all of it here on ports 6700+: a page built for this master, the bundle's master and server
-//   WORLD_MASTER=https://localhost:6701 node services/deploy/assemble.mjs --world-only --realm engine/dist-sf
+//   WORLD_MASTER=https://localhost:6701 node services/deploy/assemble.ts --world-only --realm engine/dist-sf
 //   node services/deploy/play-server/smoke.mjs --bundle dist-play --page services/deploy/dist-world
 //   # the one that is live
 //   node services/deploy/play-server/smoke.mjs --url https://voxels.world/<phrase> --master https://<master> --password-file f
@@ -29,7 +29,7 @@ for (const ev of ['unhandledRejection', 'uncaughtException']) process.on(ev, (e)
 const shots = arg('shots', '')
 if (shots) mkdirSync(shots, { recursive: true })
 
-/** The page's own headers (assemble.mjs `_headers`): its policy decides whether it may reach the master at all. */
+/** The page's own headers (assemble.ts `_headers`): its policy decides whether it may reach the master at all. */
 function pageHeaders(page) {
   const rules = []
   for (const raw of existsSync(join(page, '_headers')) ? readFileSync(join(page, '_headers'), 'utf8').split('\n') : []) {

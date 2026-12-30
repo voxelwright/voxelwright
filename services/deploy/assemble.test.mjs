@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import cloudflareConfig from './cloudflare.config.ts'
-import { landingFront } from './landing.mjs'
-import { DEV_WORLD_MASTER, masterOf, phraseRedirects, WORLD_MASTER } from './public-routes.mjs'
-import { securityHeaders } from './worker.mjs'
-import { importSave } from './save-transfer/transfer.mjs'
+import { landingFront } from './landing.ts'
+import { DEV_WORLD_MASTER, masterOf, phraseRedirects, WORLD_MASTER } from './public-routes.ts'
+import { securityHeaders } from './worker.ts'
+import { importSave } from './save-transfer/transfer.ts'
 
-const DEPLOY_FILES = ['assemble.mjs', 'carry.mjs', 'landing.mjs', 'world-launch.mjs', 'worker.mjs', 'access.mjs', 'feedback-store.mjs', 'jev-classifier.mjs', 'encoding.mjs', 'not-found.mjs', 'og-world.png', 'logo-world.png', 'manifest.webmanifest', 'public-routes.mjs', 'sw.js', 'icons', 'save-transfer']
+const DEPLOY_FILES = ['assemble.ts', 'carry.ts', 'landing.ts', 'world-launch.ts', 'worker.ts', 'access.ts', 'feedback-store.ts', 'jev-classifier.ts', 'encoding.ts', 'not-found.ts', 'og-world.png', 'logo-world.png', 'manifest.webmanifest', 'public-routes.ts', 'sw.ts', 'icons', 'save-transfer']
 
 test('save transfer copies a versioned save to an empty browser store only', () => {
   const values = new Map()
@@ -74,12 +74,9 @@ test('assemble separates the personal site from the public realm', (t) => {
   put('site/robots.txt', 'personal robots')
   put('site/_headers', '/blog/*\n  Example: personal\n')
   for (const file of DEPLOY_FILES) cpSync(new URL(file, import.meta.url), join(root, file), { recursive: true })
-  // Its two browser scripts as TypeScript (#2877): published under the same addresses, types stripped.
-  for (const [file, typed] of [['sw.js', 'sw.ts'], ['save-transfer/transfer.mjs', 'save-transfer/transfer.ts']]) {
-    renameSync(join(root, file), join(root, typed))
-    appendFileSync(join(root, typed), '\nconst typedOnly: number = 1\n')
-  }
-  execFileSync(process.execPath, [join(root, 'assemble.mjs'), '--realm', join(root, 'realm'), '--site', join(root, 'site')])
+  // Its two browser scripts are TypeScript (#2877): published as JavaScript under the addresses pages load, types stripped.
+  for (const typed of ['sw.ts', 'save-transfer/transfer.ts']) appendFileSync(join(root, typed), '\nconst typedOnly: number = 1\n')
+  execFileSync(process.execPath, [join(root, 'assemble.ts'), '--realm', join(root, 'realm'), '--site', join(root, 'site')])
   assert.match(read('dist-world/save-transfer/index.html'), /Move your saved game/)
   for (const script of ['dist-world/sw.js', 'dist-world/save-transfer/transfer.mjs']) assert.doesNotMatch(read(script), /typedOnly: number/, script)
   assert.match(read('dist-world/save-transfer/transfer.mjs'), /voxelwright\.save/)
@@ -232,7 +229,7 @@ test('assemble separates the personal site from the public realm', (t) => {
   assert.ok(sw.includes('"/manifest.webmanifest"'), 'sw precaches manifest')
   assert.ok(sw.includes('"/icons/favicon.png"'), 'sw precaches the favicon')
   assert.ok(sw.includes('"/logo.png"'), 'sw precaches the wordmark')
-  assert.doesNotMatch(sw, /alpha-sign|alpha\.js/, 'sw excludes the early-alpha notice')
+  assert.doesNotMatch(sw, /alpha-sign|alpha\.ts/, 'sw excludes the early-alpha notice')
   assert.doesNotMatch(sw, /clip\.mp4/, 'sw never precaches egg video clips')
 })
 
@@ -247,13 +244,13 @@ test('assemble refuses a site build missing its personal page at /', (t) => {
   put('site/blog/vendor/shell.json', '{}')
   for (const file of DEPLOY_FILES) cpSync(new URL(file, import.meta.url), join(root, file), { recursive: true })
   assert.throws(
-    () => execFileSync(process.execPath, [join(root, 'assemble.mjs'), '--realm', join(root, 'realm'), '--site', join(root, 'site')], { stdio: 'pipe' }),
+    () => execFileSync(process.execPath, [join(root, 'assemble.ts'), '--realm', join(root, 'realm'), '--site', join(root, 'site')], { stdio: 'pipe' }),
     /holds no personal page at \//,
   )
   put('site/index.html', '<html></html>')
   put('site/blog/index.html', '<html></html>')
   assert.throws(
-    () => execFileSync(process.execPath, [join(root, 'assemble.mjs'), '--realm', join(root, 'realm'), '--site', join(root, 'site')], { stdio: 'pipe' }),
+    () => execFileSync(process.execPath, [join(root, 'assemble.ts'), '--realm', join(root, 'realm'), '--site', join(root, 'site')], { stdio: 'pipe' }),
     /built with posts in it/,
   )
 })
@@ -267,7 +264,7 @@ test('cloudflare.config.ts deploys zahynailo with Worker routes for the blog and
     const personal = (await cloudflareConfig({ mode: undefined, isPreview: false })).worker
     const world = (await cloudflareConfig({ mode: 'world', isPreview: false })).worker
     assert.equal(personal.name, 'zahynailo')
-    assert.equal(personal.entrypoint, './zahynailo-entry.mjs')
+    assert.equal(personal.entrypoint, './zahynailo-entry.ts')
     assert.equal(personal.env.ASSETS.type, 'assets')
     assert.deepEqual(personal.assets.runWorkerFirst, ['/blog/drafts', '/blog/drafts/*', '/blog/edit', '/blog/edit/*', '/blog/api/*'])
     assert.deepEqual([personal.env.BLOG_DB.name, personal.env.BLOG_MEDIA.name], ['zahynailo-blog', 'zahynailo-blog-media'])
@@ -275,7 +272,7 @@ test('cloudflare.config.ts deploys zahynailo with Worker routes for the blog and
     assert.equal(personal.assets.notFoundHandling, 'none')
     assert.equal(world.name, 'voxelwright')
     assert.deepEqual(world.domains, ['voxels.world', 'www.voxels.world', 'voxelwright.world', 'www.voxelwright.world'])
-    assert.equal(world.entrypoint, './world-worker.mjs')
+    assert.equal(world.entrypoint, './world-worker.ts')
     assert.deepEqual(world.assets.runWorkerFirst, ['/releases/*', '/bay/*', '!/releases/*.br', '!/bay/*.br', '/weather', '/api/feedback', '/api/feedback/*', '/api/admin/*'])
     assert.equal(world.env.ASSETS.type, 'assets')
     assert.equal(world.env.FEEDBACK_DB.type, 'd1')
@@ -319,7 +316,7 @@ test('cloudflare.config.ts world-dev binds its own feedback D1, never prod D1/R2
     assert.equal(devWorker.name, 'voxelwright-dev')
     assert.deepEqual(devWorker.domains, ['dev.voxels.world'])
     assert.equal(devWorker.workersDev, false)
-    assert.equal(devWorker.entrypoint, './world-worker.mjs')
+    assert.equal(devWorker.entrypoint, './world-worker.ts')
     // Dev takes bug reports with nothing configured (#1187), into a database that is not production's.
     const prodWorker = (await cloudflareConfig({ mode: 'world', isPreview: false })).worker
     assert.equal(devWorker.env.FEEDBACK_DB.type, 'd1')
@@ -350,7 +347,7 @@ test('cloudflare.config.ts world-dev binds its own feedback D1, never prod D1/R2
     const workflowSrc = readFileSync(new URL('../../.github/workflows/deploy.yml', import.meta.url), 'utf8')
     // A recording the pinned bank lacks must stop the dev deploy, before it can stop a production one (#2359).
     assert.match(workflowSrc, /fetch private game recordings\n\s+if: inputs\.target != 'site' &&/)
-    for (const out of ['dist-world', 'dist-world-dev']) assert.ok(workflowSrc.includes(`game-bank.mjs ${out}/page/sound/ai`), `${out} is checked for its recordings`)
+    for (const out of ['dist-world', 'dist-world-dev']) assert.ok(workflowSrc.includes(`game-bank.ts ${out}/page/sound/ai`), `${out} is checked for its recordings`)
     assert.match(workflowSrc, /workflow_dispatch:\s*\n\s+inputs:/)
     assert.match(workflowSrc, /environment: \$\{\{ github\.event_name == 'workflow_dispatch' && \(inputs\.target \|\| 'production'\) != 'dev' && 'production' \|\| 'staging' \}\}/)
     assert.match(workflowSrc, /release:\s*\n\s+needs: deploy\s*\n\s+if: >-\s*\n\s+github\.ref == 'refs\/heads\/main' &&\s*\n\s+github\.event_name == 'workflow_dispatch' &&\s*\n\s+\(inputs\.target \|\| 'production'\) == 'production'/)
@@ -401,7 +398,7 @@ test('the assembled game names one master, or none, and refuses an address that 
   put('realm/sf/current.json', '{"release":"p"}')
   for (const file of DEPLOY_FILES) cpSync(new URL(file, import.meta.url), join(root, file), { recursive: true })
   const built = (master) => {
-    execFileSync(process.execPath, [join(root, 'assemble.mjs'), '--realm', join(root, 'realm'), '--world-only'], { env: { ...process.env, WORLD_MASTER: master } })
+    execFileSync(process.execPath, [join(root, 'assemble.ts'), '--realm', join(root, 'realm'), '--world-only'], { env: { ...process.env, WORLD_MASTER: master } })
     const html = readFileSync(join(root, 'dist-world/index.html'), 'utf8')
     const json = /<script type="application\/json" id="realm">([\s\S]*?)<\/script>/.exec(html)[1]
     const hash = createHash('sha256').update(json, 'utf8').digest('base64')
@@ -432,7 +429,7 @@ test('assemble --dev --world-only builds dist-world-dev with dev origin and noin
   put('site/blog/vendor/shell.json', '{}')
   put('site/blog/favicon.svg', '<svg/>')
   for (const file of DEPLOY_FILES) cpSync(new URL(file, import.meta.url), join(root, file), { recursive: true })
-  execFileSync(process.execPath, [join(root, 'assemble.mjs'), '--realm', join(root, 'realm'), '--site', join(root, 'site'), '--dev', '--world-only'])
+  execFileSync(process.execPath, [join(root, 'assemble.ts'), '--realm', join(root, 'realm'), '--site', join(root, 'site'), '--dev', '--world-only'])
 
   assert.equal(existsSync(join(root, 'dist')), false, '--world-only skips dist/')
   assert.equal(existsSync(join(root, 'dist-world')), false, '--dev writes dist-world-dev instead of dist-world')
@@ -536,7 +533,7 @@ test('assemble puts the live city behind zahynailo.dev\'s front page, and voxels
   put('site/blog/favicon.svg', '<svg/>')
   put('site/_headers', '/blog/*\n  Example: personal\n')
   for (const file of DEPLOY_FILES) cpSync(new URL(file, import.meta.url), join(root, file), { recursive: true })
-  execFileSync(process.execPath, [join(root, 'assemble.mjs'), '--realm', join(root, 'realm'), '--site', join(root, 'site')])
+  execFileSync(process.execPath, [join(root, 'assemble.ts'), '--realm', join(root, 'realm'), '--site', join(root, 'site')])
 
   // zahynailo.dev: "/" is the site's own page, told where the live view's record is, and nothing else of it touched
   assert.equal(read('dist/index.html'), home.replace('<html', '<html data-view="/view-0badf00d0bad.json"'))
@@ -589,7 +586,7 @@ test('assemble carries the earlier builds\' /assets/ chunks forward so an open p
     put(`realm/assets/core-${commit}.wasm`, `wasm ${commit}`)
     put(`realm/assets/${chunk}`, `export const gtao = '${commit}'`)
     put('realm/sf/current.json', JSON.stringify({ release: 'p' }))
-    const args = [join(root, 'assemble.mjs'), '--realm', join(root, 'realm'), '--site', join(root, 'site'), '--dev', '--world-only']
+    const args = [join(root, 'assemble.ts'), '--realm', join(root, 'realm'), '--site', join(root, 'site'), '--dev', '--world-only']
     if (from) args.push('--carry', from)
     execFileSync(process.execPath, args, { stdio: 'pipe' })
     const kept = join(root, `out-${commit}`)
@@ -626,7 +623,7 @@ test('assemble carries the earlier builds\' /assets/ chunks forward so an open p
 })
 
 test('carry keeps earlier builds for a day after they stopped being live, within a file cap (#1732)', async () => {
-  const { planCarry, CARRY_FOR_MS } = await import('./carry.mjs')
+  const { planCarry, CARRY_FOR_MS } = await import('./carry.ts')
   const sha = 'a'.repeat(64), hour = 3600_000, now = Date.parse('2026-12-14T12:00:00Z')
   const at = (h) => new Date(now - h * hour).toISOString()
   const previous = {
@@ -648,7 +645,7 @@ test('carry keeps earlier builds for a day after they stopped being live, within
 })
 
 test('fetchCarry names why nothing was carried and never keeps bytes that do not match (#1732)', async (t) => {
-  const { fetchCarry, readCarry, sha256 } = await import('./carry.mjs')
+  const { fetchCarry, readCarry, sha256 } = await import('./carry.ts')
   const dir = mkdtempSync(join(tmpdir(), 'carry-fetch-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const reply = (status, body = '') => ({ status, text: async () => body, arrayBuffer: async () => new TextEncoder().encode(body).buffer })
@@ -675,7 +672,7 @@ const hex = (c) => c.repeat(64)
 const iso = (ms) => new Date(ms).toISOString()
 
 test('carry never prints an Access secret, and refuses one with a line break before use (#1732 review 1)', async (t) => {
-  const { fetchCarry } = await import('./carry.mjs')
+  const { fetchCarry } = await import('./carry.ts')
   const dir = mkdtempSync(join(tmpdir(), 'carry-secret-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   let called = 0
@@ -690,7 +687,7 @@ test('carry never prints an Access secret, and refuses one with a line break bef
 })
 
 test('carry counts each distinct chunk once against the file cap (#1732 review 2)', async () => {
-  const { planCarry } = await import('./carry.mjs')
+  const { planCarry } = await import('./carry.ts')
   const now = Date.parse('2026-12-14T12:00:00Z')
   const shared = Object.fromEntries(Array.from({ length: 49 }, (_, i) => [`assets/c-shared-${i}.js`, hex('a')]))
   const builds = Array.from({ length: 81 }, (_, i) => ({ id: `b${i}`, commit: `b${i}`, live: iso(now - (i + 1) * 60_000), files: { ...shared, [`assets/c-own-${i}.js`]: hex('b') } }))
@@ -710,7 +707,7 @@ test('a redeploy of the same commit with other chunks still carries the earlier 
     put(`realm/assets/${main}`, `import('./${chunk}')`)
     put(`realm/assets/${chunk}`, `export const v = '${chunk}'`)
     put('realm/sf/current.json', JSON.stringify({ release: 'p' }))
-    const args = [join(root, 'assemble.mjs'), '--realm', join(root, 'realm'), '--site', join(root, 'site'), '--dev', '--world-only']
+    const args = [join(root, 'assemble.ts'), '--realm', join(root, 'realm'), '--site', join(root, 'site'), '--dev', '--world-only']
     if (from) args.push('--carry', from)
     execFileSync(process.execPath, args, { stdio: 'pipe' })
     const kept = join(root, `out-${main}`)
@@ -727,7 +724,7 @@ test('a redeploy of the same commit with other chunks still carries the earlier 
 })
 
 test('carry checks each build\'s own digest for a path two builds list differently (#1732 review 4)', async (t) => {
-  const { fetchCarry, readCarry, sha256 } = await import('./carry.mjs')
+  const { fetchCarry, readCarry, sha256 } = await import('./carry.ts')
   const now = Date.now(), newer = 'export const v = 2', older = 'export const v = 1'
   const list = { version: 2, builds: [
     { id: 'b', commit: 'b', live: iso(now - 60_000), files: { 'assets/c-p.js': sha256(newer) } },
@@ -751,7 +748,7 @@ test('carry checks each build\'s own digest for a path two builds list different
 })
 
 test('a build keeps the time it was first replaced, so a redeploy does not stretch the day (#1732 review 5)', async () => {
-  const { planCarry } = await import('./carry.mjs')
+  const { planCarry } = await import('./carry.ts')
   const hour = 3600_000, now = Date.parse('2026-12-14T12:00:00Z')
   const previous = { version: 2, builds: [
     { id: 'b', commit: 'b', live: iso(now - hour), files: { 'assets/b.js': hex('b') } },
@@ -763,7 +760,7 @@ test('a build keeps the time it was first replaced, so a redeploy does not stret
 })
 
 test('carry says so when the live list is in a schema it does not know (#1732 review 6)', async (t) => {
-  const { fetchCarry } = await import('./carry.mjs')
+  const { fetchCarry } = await import('./carry.ts')
   const dir = mkdtempSync(join(tmpdir(), 'carry-schema-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const fetcher = async () => ({ status: 200, text: async () => '{"version":1,"builds":[]}' })
@@ -786,7 +783,7 @@ test('build.json names the realm page\'s entry script as main, not the first mai
   put('realm/assets/main-aa111111.js', 'console.log("an unused second main bundle")')
   put('realm/assets/main-zz999999.js', 'console.log("entry")')
   put('realm/sf/current.json', JSON.stringify({ release: 'p' }))
-  execFileSync(process.execPath, [join(root, 'assemble.mjs'), '--realm', join(root, 'realm'), '--site', join(root, 'site'), '--dev', '--world-only'], { stdio: 'pipe' })
+  execFileSync(process.execPath, [join(root, 'assemble.ts'), '--realm', join(root, 'realm'), '--site', join(root, 'site'), '--dev', '--world-only'], { stdio: 'pipe' })
   const listed = JSON.parse(readFileSync(join(root, 'dist-world-dev', 'build.json'), 'utf8'))
   assert.equal(listed.main, 'assets/main-zz999999.js')
   assert.equal(listed.proto, 7, 'and the protocol its pages speak, for the servers that follow the site (#2386)')
@@ -817,7 +814,7 @@ test('assemble carries the previous live release\'s releases/<A>/tiles/* forward
     for (const [relPath, body] of Object.entries(tileBodies)) {
       put(`realm/sf/releases/${release}/${relPath}`, body)
     }
-    const args = [join(root, 'assemble.mjs'), '--realm', join(root, 'realm'), '--site', join(root, 'site'), '--dev', '--world-only']
+    const args = [join(root, 'assemble.ts'), '--realm', join(root, 'realm'), '--site', join(root, 'site'), '--dev', '--world-only']
     if (from) args.push('--carry', from)
     execFileSync(process.execPath, args, { stdio: 'pipe' })
     const kept = join(root, `out-${commit}`)
@@ -859,7 +856,7 @@ test('assemble carries the previous live release\'s releases/<A>/tiles/* forward
 })
 
 test('planReleaseCarry, fetchCarry and readCarry enforce 24 h window, file caps, digests, and path safety (#2264)', async (t) => {
-  const { planReleaseCarry, fetchCarry, readCarry, releaseCarryIndex, releaseCarryIndexPath, sha256, CARRY_FOR_MS, CARRY_MAX_RELEASE_FILES } = await import('./carry.mjs')
+  const { planReleaseCarry, fetchCarry, readCarry, releaseCarryIndex, releaseCarryIndexPath, sha256, CARRY_FOR_MS, CARRY_MAX_RELEASE_FILES } = await import('./carry.ts')
   const hour = 3600_000, now = Date.parse('2026-12-21T12:00:00Z')
   const at = (h) => new Date(now - h * hour).toISOString()
   const rel = (c) => c.repeat(64)
@@ -934,7 +931,7 @@ test('planReleaseCarry, fetchCarry and readCarry enforce 24 h window, file caps,
 })
 
 test('fetchCarry enforces an overall carry deadline, aborts stalled requests/bodies, and publishes verified files (#2264 review 1)', async (t) => {
-  const { fetchCarry, readCarry, releaseCarryIndex, releaseCarryIndexPath, sha256 } = await import('./carry.mjs')
+  const { fetchCarry, readCarry, releaseCarryIndex, releaseCarryIndexPath, sha256 } = await import('./carry.ts')
   const dir = mkdtempSync(join(tmpdir(), 'carry-deadline-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const now = Date.parse('2026-12-21T12:00:00Z')
@@ -1002,7 +999,7 @@ test('fetchCarry enforces an overall carry deadline, aborts stalled requests/bod
 })
 
 test('malformed release index with conflicting path prefixes and non-regular carry entries never abort assembly (#2264 review 2)', async (t) => {
-  const { fetchCarry, readCarry, releaseCarryIndex, releaseCarryIndexPath, sha256 } = await import('./carry.mjs')
+  const { fetchCarry, readCarry, releaseCarryIndex, releaseCarryIndexPath, sha256 } = await import('./carry.ts')
   const { symlinkSync } = await import('node:fs')
   const now = Date.parse('2026-12-21T12:00:00Z')
   const relA = 'a'.repeat(64)
@@ -1078,7 +1075,7 @@ test('malformed release index with conflicting path prefixes and non-regular car
 })
 
 test('fetchCarry and readCarry clamp carried /assets/ chunks to versionHeadroom (#2264 review 3)', async (t) => {
-  const { fetchCarry, readCarry, sha256 } = await import('./carry.mjs')
+  const { fetchCarry, readCarry, sha256 } = await import('./carry.ts')
   const now = Date.parse('2026-12-21T12:00:00Z')
   const chunkBody = (b, i) => `export const c = '${b}-${i}'`
   // 4 builds x 100 chunks = 400 chunks (< 4,000 CARRY_MAX_FILES), plus versionHeadroom = 150.
@@ -1141,7 +1138,7 @@ test('assemble removes its temporary --carry-from directory even when assembly f
   const run = await new Promise((resolve, reject) => {
     const child = spawn(
       process.execPath,
-      [join(root, 'assemble.mjs'), '--realm', join(root, 'realm'), '--site', join(root, 'site'), '--dev', '--carry-from', `http://127.0.0.1:${port}`],
+      [join(root, 'assemble.ts'), '--realm', join(root, 'realm'), '--site', join(root, 'site'), '--dev', '--carry-from', `http://127.0.0.1:${port}`],
       { env: { ...process.env, TMPDIR: isolatedTmp }, stdio: ['ignore', 'pipe', 'pipe'] },
     )
     let stderr = ''

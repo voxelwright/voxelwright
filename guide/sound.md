@@ -357,33 +357,33 @@ The Valet's other nine vehicles are electric and keep their own sounds. A car ad
 
 ## AI audio (Google AI Lyria 3 music + fal.ai ElevenLabs SFX v3)
 
-When a pre-generated AI audio pack is present in `engine/page/sound/ai/manifest.json`, [ai.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/sound/ai.ts) replaces procedural place music and car radio FM stations (`baydrive`, `twinpeaks`, `fillmore`) with **Google AI Lyria 3** tracks, replaces all 16 continuous ambient/vehicle beds and 101 built-in world, vehicle, combat, delivery, and stunt SFX with **fal.ai ElevenLabs Sound Effects v3** clips, and serves 17 recorded combat, impact, vocal, and weapon-handling Foley cues (`PACK_SFX_CUES` / `PACK_SFX_ITEMS` in [ai-catalog.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/sound/ai-catalog.mjs)) extracted from Nox Essentials (CC0) and Sonniss GDC 2026 (EULA) archives by [engine/sound/packs/](https://github.com/voxelwright/voxelwright/tree/main/engine/sound/packs).
+When a pre-generated AI audio pack is present in `engine/page/sound/ai/manifest.json`, [ai.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/sound/ai.ts) replaces procedural place music and car radio FM stations (`baydrive`, `twinpeaks`, `fillmore`) with **Google AI Lyria 3** tracks, replaces all 16 continuous ambient/vehicle beds and 101 built-in world, vehicle, combat, delivery, and stunt SFX with **fal.ai ElevenLabs Sound Effects v3** clips, and serves 17 recorded combat, impact, vocal, and weapon-handling Foley cues (`PACK_SFX_CUES` / `PACK_SFX_ITEMS` in [ai-catalog.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/sound/ai-catalog.ts)) extracted from Nox Essentials (CC0) and Sonniss GDC 2026 (EULA) archives by [engine/sound/packs/](https://github.com/voxelwright/voxelwright/tree/main/engine/sound/packs).
 
 - **Powertrain-aware vehicles & autonomous PayMo audio**: Driven vehicles route distinct beds, one-shot foley, and horns by powertrain (`SET.engineKind` via `powertrainOf` in [living.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/living.ts)):
   - **Combustion cars**: each car's own simulated engine (see [A car's own engine](#a-car%E2%80%99s-own-engine)); the shared dual-RPM `engine` + `engine_high` crossfade plays until it loads or where it cannot run. Also the `turbo` boost whistle, 6-speed shifts, and exhaust overrun pops.
   - **Electric cars** (PayMo robotaxis, Pious Hybrid, EVs): single-speed direct drive with low-speed AVAS harmonic hum (`ev_hum`), smooth traction inverter whine (`ev_motor`), soft power-latch door (`world_ev_door`), boot chime (`world_ev_start`), and electric torque surge (`world_ev_boost`) with zero combustion shift or exhaust pops.
   - **Electric scooters** (`VoltZip E-Scooter`): brushless hub-motor whirr (`scooter_motor`), light 10-inch wheel asphalt buzz (`scooter_roll`), rental unlock/lock digital chirps (`world_scooter_unlock`/`lock`), metallic handlebar bell (`world_scooter_bell`), and light curb landing clack (`world_scooter_thump`).
-  - **Autonomous robotaxis in SF traffic**: spatialized passing AVAS hum plus lifelike stuck-in-traffic cues (stuck chime, hazard tick, lidar scan, brake sigh, support beep, reverse warble, and pedestrian yield; defined in [ai-catalog.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/sound/ai-catalog.mjs)).
+  - **Autonomous robotaxis in SF traffic**: spatialized passing AVAS hum plus lifelike stuck-in-traffic cues (stuck chime, hazard tick, lidar scan, brake sigh, support beep, reverse warble, and pedestrian yield; defined in [ai-catalog.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/sound/ai-catalog.ts)).
   - **Police & emergency sirens (CC0)**: spatialized `police_wail` and `police_yelp` siren loops (falling back to the `policeSiren` synth voice under `?audio=synth`), plus Audio Studio-editable `police_hilo`, `police_piercer`, `police_wail_alt`, `police_yelp_alt` beds and `police_airhorn` / `police_manual_blip` one-shots from Freesound pack `3714` (`guitarguy1985`, CC0).
 - **Same spatialization and ceiling**: Every AI sample and bed routes through Web Audio distance attenuation, stereo panning, speed-of-sound delay (`far / 343` s), distance low-pass, underwater/cabin muffle, Cleave/Time `worldHush`, music ducking, and a shared `-1 dBFS` master ceiling stage on `voice.out`. MP3 warmup is deferred until `AudioContext` unlocks so cold page load stays under the wire budget. Decoded PCM `AudioBuffer`s are split into two bounded LRU pools: streaming tracks/beds (`BUDGET.audioCacheBytes`: 16 MiB on phones, 48 MiB on tablets, 192 MiB on desktop) and a dedicated short-SFX pool (`sfxCache`: 4 MiB on phones, 12 MiB on tablets, 32 MiB on desktop). Stream eviction always drops idle tracks/beds oldest-first and never evicts the newly admitted buffer or any currently playing bed or track (temporarily exceeding the cap instead of silencing audio), while short one-shot SFX never share eviction pressure with music/beds/radio and never thrash; on a cold SFX miss, `playSfx` starts decoding in the background. The recorded-world one-shots stay quiet while their samples load. Older gameplay paths can still use synthesized effects. Phones also skip eager bed warmup and multi-variation SFX pre-decoding, lazy-loading each bed/clip on demand, and preload the next radio station track only when its decoded PCM fits alongside playing audio.
 - **Live synthesis**: `dsp.ts` plays instruments, custom realm-rule patches and modes, and legacy built-in effects when their samples are unavailable. New environmental cues use samples only.
 - **Generating or importing assets**:
   ```sh
   # Preview fal.ai ElevenLabs SFX v3 catalog (~$0.50 for all 16 seamless beds + 101 bespoke SFX)
-  node engine/sound/generate-ai-audio.mjs --provider fal --dry-run
+  node engine/sound/generate-ai-audio.ts --provider fal --dry-run
 
   # Generate all beds and SFX via fal.ai (uses FAL_KEY or the Linux keyring `village-fal` via `secret-tool`)
-  node engine/sound/generate-ai-audio.mjs --provider fal
+  node engine/sound/generate-ai-audio.ts --provider fal
 
   # Generate place music & car radio tracks via Gemini Interactions API (Lyria 3 Clip / Pro)
-  GEMINI_API_KEY=... node engine/sound/generate-ai-audio.mjs --provider gemini --only music,radio
+  GEMINI_API_KEY=... node engine/sound/generate-ai-audio.ts --provider gemini --only music,radio
 
   # Or import exported .mp3/.wav tracks from Google Flow Music (flowmusic.app)
-  node engine/sound/generate-ai-audio.mjs --import /path/to/flow-music-exports
+  node engine/sound/generate-ai-audio.ts --import /path/to/flow-music-exports
 
   # Rebuild pack inventory metadata and extract/verify recorded Nox & Sonniss combat Foley cues (<5 ms onset, <= -1 dBFS)
-  node engine/sound/packs/inventory.mjs
-  node engine/sound/packs/extract.mjs --verify-only
+  node engine/sound/packs/inventory.ts
+  node engine/sound/packs/extract.ts --verify-only
   ```
 
 Pass `?audio=synth` (or toggle **Google AI (Lyria)** vs **Procedural Synth** in `/page/sound/lab.html`) to A/B compare against the AudioWorklet synthesiser. See the [game-sound skill](https://github.com/voxelwright/voxelwright/blob/main/.agents/skills/game-sound/SKILL.md) for audio pipeline details.
@@ -453,7 +453,7 @@ For iterating on the pre-generated AI sound effects, ambient/vehicle beds, place
 npm run audio
 ```
 
-It serves a local studio web app at `http://127.0.0.1:5750` (`engine/sound/workbench/server.mjs`) backed by `engine/sound/workbench/library.mjs` (persisting custom prompt/config edits and stations in a local JSON overrides file beside `engine/sound/ai-catalog.mjs` on save):
+It serves a local studio web app at `http://127.0.0.1:5750` (`engine/sound/workbench/server.mjs`) backed by `engine/sound/workbench/library.ts` (persisting custom prompt/config edits and stations in a local JSON overrides file beside `engine/sound/ai-catalog.ts` on save):
 
 - Inspect every sound, bed, place music track, and FM radio track alongside its prompt, model, duration, prompt influence, variations, loop/LUFS settings, and waveform.
 - Quickly regenerate any sound with the same or edited settings (`fal-ai/elevenlabs/sound-effects/v3` or Gemini `lyria-3-clip-preview` / `lyria-3-pro-preview`), upload a local audio file, or import from an HTTP(S) audio link into a staged preview draft — A/B compare against the saved audio, then save to `engine/page/sound/ai/` and `manifest.json` or discard.
@@ -463,7 +463,7 @@ It serves a local studio web app at `http://127.0.0.1:5750` (`engine/sound/workb
 - Keys: Space plays or stops, ↑ and ↓ move through the list, Enter or Space on a focused cue or station row opens its detail, R (etched on the Regenerate key) regenerates, ⌘S (Ctrl+S) saves the selected draft. Below 860 px wide the page shows the list or the detail, with a back key, 44 px touch targets and 16 px fields; below 560 px (including `390×844` mobile portrait) safe-area-constrained enclosure rails frame the rack, the header collapses cleanly to `Audio Studio` / `VOXELWRIGHT · Audio-03` beside a single status LED dot + `Finish` + `MCP` + `Save all` with zero overlap, the 4-tab bar sits cleanly below, `<kbd>` hints hide on coarse pointers, and the compact transport houses the play key, readout, scrub fader, `Loop` keycap, and `VOL` roller. A phone on its side (at most 520 px tall, at least 640 px wide) gets one row of mode keys, one row of transport, and the library beside the detail. No pane scrolls sideways.
 - The server hands the page the kit's own modules and the engine modules they import (`engineModules()` in `engine/kit/browser.mjs`), and nothing else from `engine/page/`.
 - **MCP access (`voxelwright-audio`)**: `engine/sound/workbench/mcp.mjs` (wired in `.mcp.json`, `.claude/settings.json`, `.codex/config.toml`, and `.agents/plugins/voxelwright-audio/`, and mounted at `POST /mcp` on the workbench server) exposes 17 tools so AI agents can inspect, regenerate, import, save drafts, and manage radio stations with live SSE updates in the browser UI.
-- **Public hosting ([Audio Studio](https://voxels.world/studio/audio/))**. `deploy/assemble-audio.mjs` and `deploy/audio-worker.mjs` serve the bundled UI, kit, and fallback audio directly from Cloudflare Workers Static Assets for public read-only listening, while locking all edits, drafts, staging audio, and remote MCP behind Cloudflare Zero Trust Access and forwarding live API/`ffmpeg` operations to `engine/sound/workbench/server.mjs --mode hosted` (`services/deploy/audio-server/`). Remote clients send Streamable HTTP requests to `https://voxels.world/studio/audio/mcp`. The local workbench still exposes `POST /mcp` at its own origin.
+- **Public hosting ([Audio Studio](https://voxels.world/studio/audio/))**. `deploy/assemble-audio.ts` and `deploy/audio-worker.ts` serve the bundled UI, kit, and fallback audio directly from Cloudflare Workers Static Assets for public read-only listening, while locking all edits, drafts, staging audio, and remote MCP behind Cloudflare Zero Trust Access and forwarding live API/`ffmpeg` operations to `engine/sound/workbench/server.mjs --mode hosted` (`services/deploy/audio-server/`). Remote clients send Streamable HTTP requests to `https://voxels.world/studio/audio/mcp`. The local workbench still exposes `POST /mcp` at its own origin.
 
 The Audio Studio scope draws the peak envelope of the selected cue. When analysis is unavailable, the scope shows its grid until peaks are available. The public studio can open in a same-origin frame inside the game. Local preview uses the public catalogue and has no authoring credentials.
 

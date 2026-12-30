@@ -99,7 +99,7 @@ $PY engine/sf/release.py --restock --landing $W/landing --base NEW - OUT
 - The old landing cut is dropped with the tiles it was cut from, until `--landing` brings the new one. A cut names the far tiles it was made from (`of`), and `--landing` refuses one of others.
 - `DIGEST` is the survey for the first city. For the next one it is the pinned release, so newer cars and street life stay.
 
-To restock the cars with mesh or 5-tier sculpted VLOD1 cars, `engine/sf/ship-cars.mjs` does the whole of this section and the next for them: it starts from the pinned release's cars folder (running `node services/deploy/data.mjs fetch` automatically if the pinned release is not yet staged locally and `deploy/data.json` names it; pass `--no-fetch` to fail instead), drops the retired voxel cars (its `RETIRED` list, the one place they are named), imports each reviewed `--add` 5-tier sculpted VLOD1 package (`<id>_base.vlod` + `<id>_hi.glb`, plus optional `<id>_understructure.glb` and fitted core JSON, from `--sculpted-dir DIR` or `--garage DIR`) or HSK1 pack from `--garage DIR`, restocks, updates Valet (`valet-fleet.mjs`) and photographs newly added or missing mesh/sculpted cars on the podium (`valet-podium.mjs`, unless `--skip-portraits` / `--no-valet`), and with `--pin` verifies `node engine/test/valet-portraits.mjs`, pins, writes the opening's road again, builds and bundles. One car is one command:
+To restock the cars with mesh or 5-tier sculpted VLOD1 cars, `engine/sf/ship-cars.mjs` does the whole of this section and the next for them: it starts from the pinned release's cars folder (running `node services/deploy/data.ts fetch` automatically if the pinned release is not yet staged locally and `deploy/data.json` names it; pass `--no-fetch` to fail instead), drops the retired voxel cars (its `RETIRED` list, the one place they are named), imports each reviewed `--add` 5-tier sculpted VLOD1 package (`<id>_base.vlod` + `<id>_hi.glb`, plus optional `<id>_understructure.glb` and fitted core JSON, from `--sculpted-dir DIR` or `--garage DIR`) or HSK1 pack from `--garage DIR`, restocks, updates Valet (`valet-fleet.mjs`) and photographs newly added or missing mesh/sculpted cars on the podium (`valet-podium.mjs`, unless `--skip-portraits` / `--no-valet`), and with `--pin` verifies `node engine/test/valet-portraits.mjs`, pins, writes the opening's road again, builds and bundles. One car is one command:
 
 ```sh
 flock ~/.village/heavy.lock node engine/sf/ship-cars.mjs --add valor_duelist --sculpted-dir <pkg-dir> --pin
@@ -121,19 +121,19 @@ A `--cars` restock carries each hero car's sidecars (the `<sha256>.hms` and `.pn
 
 ## 4. Pin, build and bundle
 
-1. Make sure the release is under `~/.village/engine/bay/450-city-paint/sf/releases/<digest>/`. `build.mjs` reads it there by default and `data.mjs pack` reads it nowhere else. On any host that does not have the currently pinned release staged yet, run `node services/deploy/data.mjs fetch` to restore it (and its quality-11 Brotli cache) from the GitHub Release bundle in `deploy/data.json`. The city job stages into `~/.village/engine/bay/sf-450-city/sf`, so restock into the paint folder or copy the release folder across.
+1. Make sure the release is under `~/.village/engine/bay/450-city-paint/sf/releases/<digest>/`. `build.mjs` reads it there by default and `data.ts pack` reads it nowhere else. On any host that does not have the currently pinned release staged yet, run `node services/deploy/data.ts fetch` to restore it (and its quality-11 Brotli cache) from the GitHub Release bundle in `deploy/data.json`. The city job stages into `~/.village/engine/bay/sf-450-city/sf`, so restock into the paint folder or copy the release folder across.
 2. Copy the release's `manifest.json` to `engine/sf/pilot/releases/<digest>/manifest.json`.
 3. Put the digest in `engine/sf/pilot/current.json` (`version`, `release`, `manifest`), then run `node engine/sf/intro/route.mjs`: the opening's road names the release it was read from, and `intro-route` fails on another.
 4. Run `node engine/sf/build.mjs`. It builds the pinned release from the paint folder and fails if that folder does not hold it. `--staged DIR` builds whatever another staging folder's pointer names. The build fills the quality-11 Brotli cache the bundle needs.
 
 The build embeds the processed Sonniss world recordings when the recording inputs are available. Local builds pick up the private output of the [recording pack builder](../sound/packs/README.md). CI supplies the input directory through `VOXELWRIGHT_RECORDED_SOUND`. Public deployment verifies the assembled audio bundle.
-5. Run `node services/deploy/data.mjs pack` and commit the pin, the manifest copy, `chase-route.ts` and `deploy/data.json` together.
+5. Run `node services/deploy/data.ts pack` and commit the pin, the manifest copy, `chase-route.ts` and `deploy/data.json` together.
 
 Other checkouts keep their own pin, because `build.mjs` takes the release this checkout names.
 
 ## Compact storage
 
-With `--compact-store`, a staged release keeps a `.bay-store` link instead of a tiles folder. `build.mjs` and `deploy/data.mjs` export it on their own. To export by hand, all objects or one:
+With `--compact-store`, a staged release keeps a `.bay-store` link instead of a tiles folder. `build.mjs` and `deploy/data.ts` export it on their own. To export by hand, all objects or one:
 
 ```sh
 $PY engine/bay/compact_store.py MANIFEST DESTINATION [--object PATH]

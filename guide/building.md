@@ -100,7 +100,9 @@ node scripts/typescript/check.ts                           # every TypeScript fi
 
 The converter takes types from JSDoc, from what callers pass, and from what the code later puts into something that starts as `[]`, `null`, `{}`, `new Map()`, `new Set()` or `new Promise(...)`. It also gives the exports of a loaded engine core the type `CoreExports`. It reads every file that imports a converted one, except tests, because a test often passes a stand-in with few fields. It never writes a type that holds `any` or a bare `object`.
 
-It then lists the places left to you: references it could not settle, code that tests a file's extension, places where inference gave no useful type, things that start empty with undecided contents, and types too long to write in place.
+It then lists the places left to you: references it could not settle, code that tests a file's extension, code that reads, copies or loads a renamed file as it is, places where inference gave no useful type, things that start empty with undecided contents, and types too long to write in place.
+
+A browser cannot run types, and no type check notices when one is sent them. Where a build copies a script or a server sends one, strip its types with `stripTypeScriptTypes` from `node:module`, and keep the address that pages load.
 
 - `--suffix` also rewrites a shortened path when it matches the end of exactly one tracked file.
 - `--with <file>` reads one more file, such as a test, for its argument types. For checks that use the page's `engine`, pass `--with scripts/typescript/page-globals.ts`.

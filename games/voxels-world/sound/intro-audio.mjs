@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { extractAudioFromInteraction, generateLyriaClip, probeDuration, resolveApiKey } from '../../../engine/sound/generate-ai-audio.mjs'
+import { extractAudioFromInteraction, generateLyriaClip, probeDuration, resolveApiKey } from '../../../engine/sound/generate-ai-audio.ts'
 import { INTRO_BPM, INTRO_CAST, INTRO_SCORE, MACK_LINES } from './intro-catalog.mjs'
 
 const root = new URL('../../..', import.meta.url).pathname

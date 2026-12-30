@@ -5,7 +5,7 @@ import { HUSK_PHONE_MAX_BYTES, huskExtraPaintVertices } from '../page/husk-car.t
 import { mipChainBytes } from '../page/normal-oct.ts'
 
 export const HUSK_MAGIC = 'HSK1'
-/** Workers Static Assets single-file limit (25 MiB, matching deploy/assemble.mjs). */
+/** Workers Static Assets single-file limit (25 MiB, matching deploy/assemble.ts). */
 export const HUSK_RELEASE_MAX_FILE_BYTES = 25 * 1048576
 const HUSK_FILE_RE = /^([a-z0-9_-]{1,80})(\.phone)?\.bin$/i
 export const MM_PER_FINE = 25

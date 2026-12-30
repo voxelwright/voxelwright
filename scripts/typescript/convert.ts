@@ -4,7 +4,8 @@
 //
 // 1. Renames each .mjs, .js, .cjs or .jsx file with `git mv`, and refuses, before touching anything, when a TypeScript
 //    name is taken. Files that js-files.json says stay JavaScript are left out.
-// 2. Rewrites every reference to them in every tracked text file, and lists the ones it could not settle (references.ts).
+// 2. Rewrites every reference to them in every tracked text file, and lists the ones it could not settle (references.ts)
+//    and the places that read, copy or load a renamed file as it is: a browser cannot run its types.
 // 3. Adds the types a program can find: JSDoc's, what the callers pass and the code puts in (from-use.ts), and
 //    TypeScript's own "infer from usage" fixes. A type that would hold `any` is never written; its place is listed
 //    instead. The given files, what they import and the files that import them are loaded; a test that imports them is not.
@@ -66,9 +67,22 @@ function textOf(root: string, path: string): string | null {
 
 export interface Unsettled { file: string; line: number; text: string; why: string }
 
+const READS = /\b(?:readFile|readFileSync|createReadStream|copyFile|copyFileSync|cp|cpSync)\s*\(/, LOADS = /<script\b[^>]*\bsrc=|\.(?:register|addModule)\s*\(/
+/**
+ * Lines that read or copy a renamed file as text, or give a browser its new name. No type check and no `same-code`
+ * sees these: a browser that is sent types stops at the first one.
+ */
+export function rawUses(text: string, renames: ReadonlyMap<string, string>): { line: number; text: string }[] {
+  const names = new Set([...renames.values()].map((to) => posix.basename(to)))
+  return text.split('\n').flatMap((line, k) => {
+    if (!(READS.test(line) && !line.includes('stripTypeScriptTypes')) && !LOADS.test(line)) return []
+    return [...line.matchAll(/[\w.-]+\.c?tsx?\b/g)].filter((m) => names.has(m[0])).map((m) => ({ line: k + 1, text: m[0] }))
+  })
+}
+
 /** Every tracked file whose text changes, by its old path, and what a person has to settle. */
 export function planReferences(root: string, files: ReadonlySet<string>, renames: ReadonlyMap<string, string>, suffix: boolean) {
-  const finder = new ReferenceFinder(files, renames), texts = new Map<string, string>(), unsettled: Unsettled[] = [], extensionTests: Unsettled[] = []
+  const finder = new ReferenceFinder(files, renames), texts = new Map<string, string>(), unsettled: Unsettled[] = [], extensionTests: Unsettled[] = [], raw: Unsettled[] = []
   let rewritten = 0
   for (const file of files) {
     // These tools' own comments and tests name files as examples.
@@ -81,8 +95,9 @@ export function planReferences(root: string, files: ReadonlySet<string>, renames
     const at = renames.get(file) ?? file
     for (const r of done.unsure) unsettled.push({ file: at, line: lineAt(source, r.at), text: r.text, why: r.why })
     for (const r of finder.extensionTests(file, done.text)) extensionTests.push({ file: at, line: lineAt(done.text, r.at), text: r.text, why: r.why })
+    if (done.text !== source) for (const r of rawUses(done.text, renames)) raw.push({ file: at, line: r.line, text: r.text, why: 'strip its types here if a browser or a vm runs it, and keep the address a page loads' })
   }
-  return { texts, unsettled, extensionTests, rewritten }
+  return { texts, unsettled, extensionTests, raw, rewritten }
 }
 
 const tally = (counts: ReadonlyMap<number, number>) => [...counts].sort((a, b) => b[1] - a[1]).map(([code, n]) => `TS${code} ${n}`).join(', ') || 'none'
@@ -101,7 +116,7 @@ function main(): number {
   const root = resolve(values.root), files = trackedFiles(root), started = performance.now()
   for (const file of values.with) if (!existsSync(join(root, file)) || !statSync(join(root, file)).isFile()) throw new Refusal(`--with ${file}: no such file`)
   const { renames, kept } = planRenames(root, positionals, files)
-  const { texts, unsettled, extensionTests, rewritten } = planReferences(root, files, renames, values.suffix)
+  const { texts, unsettled, extensionTests, raw, rewritten } = planReferences(root, files, renames, values.suffix)
 
   for (const line of kept) console.log(`stays JavaScript: ${line}`)
   for (const [from, to] of renames) console.log(`${values['dry-run'] ? 'would rename' : 'renamed'} ${from} -> ${to}`)
@@ -115,6 +130,8 @@ function main(): number {
   for (const u of unsettled) console.log(`  ${u.file}:${u.line} ${u.text}: ${u.why}`)
   console.log(`\n${extensionTests.length} places that test a file's extension and may now pass a renamed file by${extensionTests.length ? ':' : ''}`)
   for (const u of extensionTests) console.log(`  ${u.file}:${u.line} ${u.text}: ${u.why}`)
+  console.log(`\n${raw.length} places that read, copy or load a renamed file as it is${raw.length ? ':' : ''}`)
+  for (const u of raw) console.log(`  ${u.file}:${u.line} ${u.text}: ${u.why}`)
 
   if (!values['dry-run'] && !values['no-types']) {
     const converted = new Set(renames.values()), callers = callersOf(root, trackedFiles(root), converted)

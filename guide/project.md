@@ -13,7 +13,7 @@ flowchart LR
   Page --> Realm
   Kit["engine/kit<br/>Voxelmorphism"] -->|realm controls| Realm
   Kit -->|npm dependency| Site["services/site<br/>generator"]
-  Realm -->|assemble.mjs| Deploy["services/deploy<br/>Cloudflare Workers"]
+  Realm -->|assemble.ts| Deploy["services/deploy<br/>Cloudflare Workers"]
   Site -->|services/site/dist| Deploy
   Page -->|lobbies| Master["services/master<br/>lobby list"]
 ```

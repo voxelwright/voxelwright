@@ -38,10 +38,10 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { gunzipSync } from 'node:zlib'
-import { DEV_FEEDBACK_DB, PROD_FEEDBACK_DB } from '../services/deploy/feedback-db.mjs'
-import { fetchBlobRows, fileNameFor } from '../services/deploy/feedback-blob.mjs'
-import { runCfD1Query } from '../services/deploy/hotspots.mjs'
-import { sanitizeUntrustedText, SEVERITY_RANK } from '../services/deploy/jev-classifier.mjs'
+import { DEV_FEEDBACK_DB, PROD_FEEDBACK_DB } from '../services/deploy/feedback-db.ts'
+import { fetchBlobRows, fileNameFor } from '../services/deploy/feedback-blob.ts'
+import { runCfD1Query } from '../services/deploy/hotspots.ts'
+import { sanitizeUntrustedText, SEVERITY_RANK } from '../services/deploy/jev-classifier.ts'
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = resolve(SCRIPT_DIR, '..')

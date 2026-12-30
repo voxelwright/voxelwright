@@ -2,7 +2,7 @@
 //
 // The page is whole as it leaves here: a still of the city, the links laid over the signs in it, the words a reader or
 // a crawler needs, the controls and the fog, with every rule inlined and one picture to fetch. static/home/home.js then
-// brings the live city in behind the still where the deploy found one (services/deploy/landing.mjs writes `data-view`).
+// brings the live city in behind the still where the deploy found one (services/deploy/landing.ts writes `data-view`).
 // /lite/ (front.ts) is the same links as a plain page, for quick loads and agents.
 //
 // The stills, and where the signs stand in them, are the live view's own pictures: scripts/stills.ts takes both.

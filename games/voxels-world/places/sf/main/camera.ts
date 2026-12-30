@@ -309,7 +309,7 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
   }
   setExplores(() => enter(true))
   // voxels.world opens on the map, as if PLAY had been pressed (#708: the first view is zahynailo.dev's landing now):
-  // its published page says so (`data-opens="map"`, deploy/assemble.mjs). `?first=1` keeps the first view there.
+  // its published page says so (`data-opens="map"`, deploy/assemble.ts). `?first=1` keeps the first view there.
   // The arrival (#711, homecoming.ts; on unless `?arrival=0`): once the realm is ready the map opens over downtown and
   // comes down onto the player where they last were, their last car beside them, instead of the picker. Not for the
   // K3's delivery, the intro's chase, a scenario, a place given by the address or a world joined.

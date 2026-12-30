@@ -1,6 +1,6 @@
 // Shared HTML, CSS, and client scripts for the owner-only Blog Drafts dashboard
 // (`/blog/drafts/`) and WYSIWYG Editor (`/blog/edit/<slug>/`).
-// Works alike in local dev (direct disk writes) and production (the post store, services/deploy/blog-store.mjs).
+// Works alike in local dev (direct disk writes) and production (the post store, services/deploy/blog-store.ts).
 import { BRIEF, MAKER_IDS, modelNoteHtml } from "../model-note.ts";
 import { rambleHtml } from "../ramble.ts";
 import { countWords, escapeHtml, parseFrontMatter, renderEditorBody } from "./markdown.ts";

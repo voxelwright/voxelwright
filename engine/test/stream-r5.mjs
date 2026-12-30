@@ -938,7 +938,7 @@ test('one missing tile never reads as the full rounded city size on both sides o
 })
 
 test('Background Fetch transfers wire copies through the real SW to R5, and denial resumes in foreground', async () => {
-  const { loadSw } = await import('../../services/deploy/sw-fixture.mjs')
+  const { loadSw } = await import('../../services/deploy/sw-fixture.ts')
   const sw = loadSw()
   globalThis.caches = sw.caches
   globalThis.location = new URL(ORIGIN)

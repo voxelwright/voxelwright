@@ -59,7 +59,7 @@ First put two passwords in `/etc/voxelwright-play/password` and `/etc/voxelwrigh
 
 It is all or nothing. If the new server does not come up, if the master can't be reached at its public name or shows a stranger more than the list, or if a site that Caddy already had stops answering as it did, the installer puts everything back as it was and says why. With ufw on, it opens the players' UDP ports, and it stops before changing anything if a rule there is against them.
 
-The site knows the master by `WORLD_MASTER` in [`public-routes.mjs`](../public-routes.mjs).
+The site knows the master by `WORLD_MASTER` in [`public-routes.ts`](../public-routes.ts).
 
 `smoke.mjs` has two browsers join, from the link to seeing each other: on this machine before anything ships, or against the live one. With `--ride` they also have a car brought, drive a street in it together and hand over the wheel. Its first lines say how to run it.
 

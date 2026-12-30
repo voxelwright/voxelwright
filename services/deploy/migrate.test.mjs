@@ -3,8 +3,8 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { DEV_FEEDBACK_DB, PROD_FEEDBACK_DB, feedbackDbFor } from './feedback-db.mjs'
-import { migrate, migrationPlan } from './migrate.mjs'
+import { DEV_FEEDBACK_DB, PROD_FEEDBACK_DB, feedbackDbFor } from './feedback-db.ts'
+import { migrate, migrationPlan } from './migrate.ts'
 
 // Printed lines would reach the CI log, where a ::warning:: line becomes a real annotation on the run.
 const quiet = () => {}
@@ -16,7 +16,7 @@ test('each target migrates the database its Worker binds', () => {
   assert.deepEqual(feedbackDbFor('dev', { DEV_FEEDBACK_DB_ID: 'x', DEV_FEEDBACK_DB_NAME: 'y' }), { id: 'x', name: 'y' })
   assert.throws(() => feedbackDbFor('staging', {}), /Unknown deploy target/)
   const config = readFileSync(new URL('./cloudflare.config.ts', import.meta.url), 'utf8')
-  assert.match(config, /from "\.\/feedback-db\.mjs"/, 'cloudflare.config.ts binds the databases from feedback-db.mjs')
+  assert.match(config, /from "\.\/feedback-db\.ts"/, 'cloudflare.config.ts binds the databases from feedback-db.ts')
   assert.doesNotMatch(config, /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/, 'no second copy of a database id')
 })
 
@@ -42,8 +42,8 @@ test('migrations are numbered in order and publish.sh applies them before each w
   const files = readdirSync(new URL('./migrations/', import.meta.url)).filter((f) => f.endsWith('.sql')).sort()
   files.forEach((f, i) => assert.match(f, new RegExp(`^${String(i + 1).padStart(4, '0')}_[a-z0-9_]+\\.sql$`), `${f} breaks the numbering`))
   const publish = readFileSync(new URL('./publish.sh', import.meta.url), 'utf8')
-  const dev = publish.indexOf('node migrate.mjs dev'), devDeploy = publish.indexOf('publish voxelwright-dev ')
-  const prod = publish.indexOf('node migrate.mjs production'), prodDeploy = publish.indexOf('publish voxelwright world ')
+  const dev = publish.indexOf('node migrate.ts dev'), devDeploy = publish.indexOf('publish voxelwright-dev ')
+  const prod = publish.indexOf('node migrate.ts production'), prodDeploy = publish.indexOf('publish voxelwright world ')
   assert.ok(dev > 0 && dev < devDeploy, 'dev migrates before voxelwright-dev deploys')
   assert.ok(prod > 0 && prod < prodDeploy, 'production migrates before voxelwright deploys')
 })

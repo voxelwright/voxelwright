@@ -42,7 +42,7 @@ export const inputsWhole = (inputs: unknown): inputs is BuildingInputs => {
 /**
  * Every file beside a rebuilt release that it names, with its digest. The build keeps each a second time in `bay/` under
  * the release's own folder (`releases/<release>/bay/`), which never changes and which a deploy carries on after the next
- * city replaced `/bay/` (services/deploy/carry.mjs): a page or a server still on this release finds them there.
+ * city replaced `/bay/` (services/deploy/carry.ts): a page or a server still on this release finds them there.
  */
 export const boundFiles = ({ rulesSha256, inputs, placesSha256 }: Pick<Buildings, 'rulesSha256' | 'inputs' | 'placesSha256'>): Record<string, string> =>
   ({ ...inputs, 'places.json': placesSha256, [`rules-${rulesSha256}.bin`]: rulesSha256 })

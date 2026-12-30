@@ -19,7 +19,8 @@
     // The globals of a player's rule (`on`, `World`), which only make/rule-check reads: here they would be everyone's.
     "engine/make/rule-world.d.ts",
     "engine/plugins/paint/bench.ts", "services/site/scripts", "services/site/static", "services/site/posts",
-    "engine/kit/src", "engine/sound/workbench/public", "services/deploy/alpha.ts", "services/deploy/ui-kit-gpu.ts", "services/deploy/ui-kit-waterfront.ts",
+    "engine/kit/src", "engine/sound/workbench/public", "services/deploy/alpha.ts", "services/deploy/sw.ts", "services/deploy/save-transfer", "services/deploy/finish-controls.ts",
+    "services/deploy/studio-navigation.ts", "services/deploy/ui-kit-controls.ts", "services/deploy/ui-kit-gpu.ts", "services/deploy/ui-kit-waterfront.ts",
     ".agents/skills/trailer/rig/cast.ts",
     ".agents/skills/trailer/rig/director.ts", ".agents/skills/trailer/rig/overlay.ts", ".agents/skills/trailer/rig/set.ts",
     "engine/bay/house_render_judge.ts", "engine/bay/north-beach-shots.ts", "engine/bay/recon/check_pack.ts", "engine/bay/recon/photograph.ts",
@@ -29,7 +30,7 @@
     "engine/sf/street-frame.ts", "engine/sf/street-shots.ts", "kits/characters/check.ts",
     "kits/characters/face-portraits.ts", "scripts/frame-ledger.ts", "scripts/frame-pace.ts", "scripts/shader-weather.ts", "scripts/stream-bench.ts",
     "scripts/surface-screenshots.ts", "scripts/ui-compare.ts", "scripts/ui-gpu-budget.ts", "services/deploy/parts-bench.ts",
-    "services/deploy/play-server/smoke.ts", "services/deploy/studio-optics.ts", "services/deploy/studio-render.ts",
+    "services/deploy/play-server/smoke.ts", "services/deploy/studio-optics.ts", "services/deploy/studio-render.ts", "services/deploy/studio.ts", "services/deploy/world-launch.ts",
     "services/site/designs/support-button/site-check.ts", "services/site/writing/bench.ts",
     "services/site/writing/e2e-passkey.ts", "services/deploy/cloudflare.config.ts", "services/deploy/wrangler.config.ts",
     "services/site/cloudflare.config.ts", "services/site/wrangler.config.ts", "services/site/writing/worker/cloudflare.config.ts"
