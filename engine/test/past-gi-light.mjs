@@ -10,7 +10,7 @@
 // `--without` leaves the open air's light out, as it was: the check then fails.
 import { join } from 'node:path'
 import { arg, realmShot, shotBuffer, start, still } from './kit.mjs'
-import { mirrorPage } from './lib/mirror.mjs'
+import { mirrorPage } from './lib/mirror.ts'
 
 const out = arg('out', null), without = process.argv.includes('--without')
 const { city, check, failures, finish } = await start()

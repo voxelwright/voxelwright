@@ -13,8 +13,8 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { arg, start } from './kit.mjs'
-import { mirrorPage } from './lib/mirror.mjs'
-import { STAGE, STAGE_IMPORTS } from './lib/glass-stage.mjs'
+import { mirrorPage } from './lib/mirror.ts'
+import { STAGE, STAGE_IMPORTS } from './lib/glass-stage.ts'
 import { HARDWARE_PRESETS } from '../kit/src/core/hardware-theme.js'
 
 const shots = arg('shots', null)

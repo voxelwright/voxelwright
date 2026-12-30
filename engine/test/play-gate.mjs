@@ -19,7 +19,7 @@
 //              gcc), in the installed Google Chrome. A blank page measures the refresh first (6.06 ms within 3%, or the
 //              run is void), the verdict also says whether the run held a steady 82 or 165 (play-verdict.mjs
 //              `judgeScreen`), and after the window the player, on foot, turns and jumps 20 times to time a key press to
-//              the screen (test/lib/key-to-screen.mjs). Without the display it exits 2: a 60 Hz clock judges nothing.
+//              the screen (test/lib/key-to-screen.ts). Without the display it exits 2: a 60 Hz clock judges nothing.
 //   --prefs    the saved Graphics setting: `auto` is a first visit (the page detects its tier), a tier's name is that
 //              tier chosen in Settings, as the owner's desktop has `ultra`
 //   --limit    with a tier's name: that tier and a frame-rate limit, as Custom keeps them. `--profile owner --prefs ultra
@@ -70,9 +70,9 @@ import { fileURLToPath } from 'node:url'
 import { arg, CHROME, has, here, launchChrome, quiet, shotBuffer, turn, turnPeers } from './kit.mjs'
 import { buildPlayGateUrl, evenShares, judgeHuskLoad, judgePlay, judgeScreen, onRefreshShare, provesNothing, sayHuskLoad, sayScreen, sayVerdict, voided } from './play-verdict.mjs'
 import { driveRoute, routeQuery, ROUTES, routeUnproven, setupRoute } from './play-route.mjs'
-import { mirrorPage } from './lib/mirror.mjs'
+import { mirrorPage } from './lib/mirror.ts'
 import { measureRefresh, SCREEN, screen165Missing, startScreen165 } from './lib/screen165.mjs'
-import { keyProbeScript, measureKeys, sayKeys } from './lib/key-to-screen.mjs'
+import { keyProbeScript, measureKeys, sayKeys } from './lib/key-to-screen.ts'
 import { attribute, markScript, sayTrace, startTrace } from './play-trace.mjs'
 import { bootFailure, censusScript, frameLapTotals, sayCensus, summarizeCensus, worldStorage } from './play-census.mjs'
 import { inspectCore, inspectDistCore, RELEASE_BUILD, staleLinkedDist } from '../perf/dist-guard.mjs'
@@ -107,7 +107,7 @@ function shoot(page, shotsDir, everySec) {
   }, everyMs)
   return { stop() { clearInterval(timer); console.log(`kept ${taken} pictures of the window in ${shotsDir}${missed ? ` (one was not taken: ${missed})` : ''}`) } }
 }
-/** `--record`: films the world's canvas (its mirror, test/lib/mirror.mjs) from now; `stop()` gives the WebM's bytes. */
+/** `--record`: films the world's canvas (its mirror, test/lib/mirror.ts) from now; `stop()` gives the WebM's bytes. */
 async function startFilm(page) {
   await page.evaluate(() => {
     const world = document.querySelector('body > canvas[data-hw-overlay="mirror"]')

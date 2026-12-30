@@ -19,7 +19,7 @@ import { createServer as createSecure } from 'node:https'
 import { tmpdir } from 'node:os'
 import { extname, join, resolve, sep } from 'node:path'
 import { arg, chrome, has, shotBuffer } from '../../../engine/test/kit.mjs'
-import { mirrorPage } from '../../../engine/test/lib/mirror.mjs'
+import { mirrorPage } from '../../../engine/test/lib/mirror.ts'
 import { MIME_TYPES } from '../../../engine/http-util.mjs'
 
 const failures = [], stops = []
@@ -98,7 +98,7 @@ async function opened(name) {
   page.on('pageerror', (e) => console.log(`    ${name}'s page: ${e.message.slice(0, 200)}`))
   // Cloudflare puts its own analytics script into pages it serves, and the page's policy keeps it out: not a fault.
   page.on('console', (m) => { if (/Content Security Policy|CORS/.test(m.text()) && !m.text().includes('https://static.cloudflareinsights.com/')) { check(false, `${name}'s page: ${m.text().slice(0, 200)}`) } })
-  // (The city is drawn by the GPU, which a plain screenshot leaves white: kit.mjs `shotBuffer`, mirror.mjs.)
+  // (The city is drawn by the GPU, which a plain screenshot leaves white: kit.mjs `shotBuffer`, mirror.ts.)
   return { name, page, shot: async (what, city = false) => { if (shots) writeFileSync(join(shots, `${name}-${what}.png`), city ? await shotBuffer(page, { requireCanvas: true }) : await page.screenshot()) } }
 }
 const isIn = (page) => page.waitForFunction(() => globalThis.engine?.lobby?.you, null, { polling: 250 })

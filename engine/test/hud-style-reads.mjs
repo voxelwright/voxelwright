@@ -5,7 +5,7 @@
 // each change, and none between.
 //
 //   node test/hud-style-reads.mjs
-import { readPlayHud } from './lib/page-source.mjs'
+import { readPlayHud } from './lib/page-source.ts'
 import { readFileSync } from 'node:fs'
 import { cachedLayoutRead, keptRead } from '../page/play-hud.ts'
 

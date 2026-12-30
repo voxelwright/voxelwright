@@ -15,8 +15,8 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { arg, has, start } from './kit.mjs'
-import { STAGE, STAGE_IMPORTS } from './lib/glass-stage.mjs'
-import { mirrorPage } from './lib/mirror.mjs'
+import { STAGE, STAGE_IMPORTS } from './lib/glass-stage.ts'
+import { mirrorPage } from './lib/mirror.ts'
 import { HARDWARE_OPTIONS } from '../kit/src/core/hardware-theme.js'
 
 const shots = arg('shots', null), bg = arg('bg', null)

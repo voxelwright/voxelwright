@@ -26,7 +26,7 @@ import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { arg, chrome, has, here, shotBuffer, still } from '../kit.mjs'
 import { plain } from '../../player/serve.mjs'
-import { mirrorPage } from './mirror.mjs'
+import { mirrorPage } from './mirror.ts'
 
 const CACHE = join(homedir(), '.cache', 'vw-together')
 const BUILD = join(CACHE, createHash('sha256').update(resolve(here)).digest('hex').slice(0, 12))

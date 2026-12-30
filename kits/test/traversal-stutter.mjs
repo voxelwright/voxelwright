@@ -13,7 +13,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { fileURLToPath } from 'node:url'
-import { readSource } from '../../engine/test/lib/page-source.mjs'
+import { readSource } from '../../engine/test/lib/page-source.ts'
 
 const engineDir = fileURLToPath(new URL('../../engine', import.meta.url))
 const read = (rel) => readSource(join(engineDir, rel), 'utf8')

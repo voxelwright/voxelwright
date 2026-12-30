@@ -18,7 +18,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { readSource } from './lib/page-source.mjs'
+import { readSource } from './lib/page-source.ts'
 
 Object.defineProperty(globalThis, 'navigator', {
   value: { maxTouchPoints: 0, userAgent: 'Safari' },

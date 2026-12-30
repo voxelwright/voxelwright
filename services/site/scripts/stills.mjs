@@ -11,7 +11,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { launchChrome, CHROME, shotBuffer } from "../../../engine/test/kit.mjs";
-import { mirrorPage } from "../../../engine/test/lib/mirror.mjs";
+import { mirrorPage } from "../../../engine/test/lib/mirror.ts";
 import { SIZES, STILLS, stillFile } from "../generator/home.mjs";
 import { HOURS } from "../static/home/sky.js";
 import { startServer } from "./serve.mjs";

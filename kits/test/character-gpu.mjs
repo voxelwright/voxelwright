@@ -10,7 +10,7 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { serve, shotBuffer, start, still } from '../../engine/test/kit.mjs'
-import { mirrorPage } from '../../engine/test/lib/mirror.mjs'
+import { mirrorPage } from '../../engine/test/lib/mirror.ts'
 import { parseGlbCharacter, writeCharacterPack } from '../../engine/page/character-format.ts'
 
 /** Builds a self-contained rigged glTF 2.0 `.glb` with a chosen RGB albedo and clips (`Idle`, `Walk`, `Vault Low Cover`). */

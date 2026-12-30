@@ -4,7 +4,7 @@
 // and additionally validates the real W0.2a rebinned Valor GLB (`v2-rebinned/near/car.glb`) when present.
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
-import { readSource } from './lib/page-source.mjs'
+import { readSource } from './lib/page-source.ts'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { HERO_PART_ID } from '../page/hero-limits.mjs'

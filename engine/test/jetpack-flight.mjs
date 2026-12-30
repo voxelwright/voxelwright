@@ -21,7 +21,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { arg, CHROME, here, launchChrome, shotBuffer, turn } from './kit.mjs'
-import { mirrorPage } from './lib/mirror.mjs'
+import { mirrorPage } from './lib/mirror.ts'
 import { overlay } from './sf-overlay.mjs'
 import { PROFILES } from './play-gate.mjs'
 import { JET } from '../page/jetpack.ts'

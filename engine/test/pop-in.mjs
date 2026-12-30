@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { SIDE, World } from '../page/world.ts'
 import { rows } from '../page/edits.ts'
-import { readSource } from './lib/page-source.mjs'
+import { readSource } from './lib/page-source.ts'
 
 const read = (rel) => readSource(new URL(rel, import.meta.url), 'utf8')
 

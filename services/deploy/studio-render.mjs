@@ -2,7 +2,7 @@
 // its deployed instruments, and the pixels returned by the compositor.
 import { join } from 'node:path'
 import { start } from '../../engine/test/kit.mjs'
-import { mirrorPage } from '../../engine/test/lib/mirror.mjs'
+import { mirrorPage } from '../../engine/test/lib/mirror.ts'
 import { HARDWARE_PRESETS } from '../../engine/kit/src/core/hardware-theme.js'
 
 const shots = process.argv.indexOf('--shots')

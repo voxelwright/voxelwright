@@ -1,7 +1,7 @@
 // Exercise a packaged podium with real cars on a WebGPU host. Pass the URL of its build folder, and a folder to keep a
 // picture of each car in: `node test/podium-visit.mjs <url> [pictures]`.
 import assert from 'node:assert/strict'
-import { mirrorPage } from './lib/mirror.mjs'
+import { mirrorPage } from './lib/mirror.ts'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { launchChrome } from './kit.mjs'

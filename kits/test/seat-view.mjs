@@ -26,7 +26,7 @@ import { join, resolve } from 'node:path'
 import { DRIVE_CAM_LABELS, DRIVE_CAM_MODES } from '../vehicles/drive-cam.ts'
 import { car } from '../../engine/page/living.ts'
 import { arg, here, IGPU, shotBuffer, start, still } from '../../engine/test/kit.mjs'
-import { mirrorPage } from '../../engine/test/lib/mirror.mjs'
+import { mirrorPage } from '../../engine/test/lib/mirror.ts'
 
 const out = arg('out', '') && resolve(arg('out', ''))
 if (out) mkdirSync(out, { recursive: true })

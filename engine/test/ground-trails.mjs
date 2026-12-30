@@ -11,7 +11,7 @@
 //   node engine/test/ground-trails.mjs
 import { readFileSync } from 'node:fs'
 import { start } from './kit.mjs'
-import { readSource } from './lib/page-source.mjs'
+import { readSource } from './lib/page-source.ts'
 
 const { url, page: openPage, check, failures, finish } = await start()
 

@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { arg, realmShot, shotBuffer, start, still } from './kit.mjs'
 import { lookFrom } from './rows.mjs'
-import { mirrorPage } from './lib/mirror.mjs'
+import { mirrorPage } from './lib/mirror.ts'
 
 const out = arg('out', join(tmpdir(), 'voxelwright-rooms-gi'))
 const tag = arg('tag', 'new')

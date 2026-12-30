@@ -20,7 +20,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { arg, CHROME, has, here, IGPU, launchChrome, shotBuffer, turn } from './kit.mjs'
-import { mirrorPage } from './lib/mirror.mjs'
+import { mirrorPage } from './lib/mirror.ts'
 import { PROFILES } from './play-gate.mjs'
 
 /** The compiles of a boot: how long they took, how many overlapped, and how long nothing was compiling before `until`. */

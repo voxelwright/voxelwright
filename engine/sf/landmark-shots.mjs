@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { plain } from '../player/serve.mjs'
 import { launchChrome, REALM_CHROME, turn } from '../test/kit.mjs'
-import { mirrorPage } from '../test/lib/mirror.mjs'
+import { mirrorPage } from '../test/lib/mirror.ts'
 
 const { values } = parseArgs({ options: {
   dist: { type: 'string' }, server: { type: 'string' }, out: { type: 'string' },
@@ -86,7 +86,7 @@ try {
     pin = release
     runtime = wasm
     // Headless Vulkan draws the full world while an OS screenshot, and on some cards the canvas itself, holds none of it.
-    // Read the mirror's copy of the presentation canvas (test/lib/mirror.mjs) once a frame at full scale is in it.
+    // Read the mirror's copy of the presentation canvas (test/lib/mirror.ts) once a frame at full scale is in it.
     const png = await page.evaluate(async () => {
       await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
       await globalThis.__vwMirrorFlush()

@@ -8,7 +8,7 @@ import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { arg, CHROME, has, here, IGPU, launchChrome, shotBuffer, turn } from './kit.mjs'
-import { mirrorPage } from './lib/mirror.mjs'
+import { mirrorPage } from './lib/mirror.ts'
 import { createLocalLights, localLightsEval } from '../page/lights.ts'
 import { NIGHT_SURFACE_WGSL, localPbrGgxWgsl } from '../page/march-shade-wgsl.ts'
 import { plain } from '../player/serve.mjs'
@@ -601,7 +601,7 @@ try {
   await page.waitForTimeout(500)
   await saveShot(page, '02b-car-to-car-high.png')
 
-  // ── 3. Preset comparison (Low / Medium / High) + GPU timing (skipped on mirrored readback pages per mirror.mjs) ──
+  // ── 3. Preset comparison (Low / Medium / High) + GPU timing (skipped on mirrored readback pages per mirror.ts) ──
   console.log('\n3. Graphics presets (Low / Medium / High) & light budgets:')
   const timings = {}
   for (const preset of ['low', 'medium', 'high']) {

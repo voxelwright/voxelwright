@@ -21,7 +21,7 @@ import { createServer } from 'node:http'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { extname, join, normalize, resolve, sep } from 'node:path'
 import { arg, CHROME, launchChrome, shotBuffer, turn } from './kit.mjs'
-import { mirrorPage } from './lib/mirror.mjs'
+import { mirrorPage } from './lib/mirror.ts'
 
 const site = resolve(arg('site', '../services/deploy/dist')), realmDir = arg('realm', null) && resolve(arg('realm', null)), shots = arg('shots', null)
 if (!existsSync(join(site, 'index.html')) || !/<html[^>]* data-view=/.test(readFileSync(join(site, 'index.html'), 'utf8'))) {

@@ -38,7 +38,7 @@ import { join, resolve } from 'node:path'
 import { brotliCompressSync, constants } from 'node:zlib'
 import { answerPings } from '../ping.mjs'
 import { plain } from '../player/serve.mjs'
-import { mirrorPage } from './lib/mirror.mjs'
+import { mirrorPage } from './lib/mirror.ts'
 import { arg, chrome, here, loadPlaywright, serve, shotBuffer } from './kit.mjs'
 import { loaderMarkup } from '../sf/loading-page.mjs'
 

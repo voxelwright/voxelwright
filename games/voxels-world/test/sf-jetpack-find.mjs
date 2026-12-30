@@ -7,7 +7,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { arg, CHROME, here, launchChrome, shotBuffer, turn } from '../../../engine/test/kit.mjs'
-import { mirrorPage } from '../../../engine/test/lib/mirror.mjs'
+import { mirrorPage } from '../../../engine/test/lib/mirror.ts'
 import { overlay } from '../../../engine/test/sf-overlay.mjs'
 import { PROFILES } from '../../../engine/test/play-gate.mjs'
 import { at as at_, onDeck } from './lib/jetpack-case.mjs'

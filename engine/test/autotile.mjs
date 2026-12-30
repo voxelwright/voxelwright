@@ -15,7 +15,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { arg, shotBuffer, start, still } from './kit.mjs'
-import { mirrorPage } from './lib/mirror.mjs'
+import { mirrorPage } from './lib/mirror.ts'
 
 const out = resolve(arg('out', join(tmpdir(), 'engine-autotile')))
 await mkdir(out, { recursive: true })

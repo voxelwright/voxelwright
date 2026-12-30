@@ -43,7 +43,7 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { launchChrome, shotBuffer, turn } from '../test/kit.mjs'
-import { mirrorPage } from '../test/lib/mirror.mjs'
+import { mirrorPage } from '../test/lib/mirror.ts'
 import { overlay } from '../test/sf-overlay.mjs'
 import { bakeHouseFar } from './far/houses.mjs'
 

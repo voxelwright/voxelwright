@@ -31,7 +31,7 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { arg, CHROME, has, here, launchChrome, quiet, realmShot, shotBuffer, IGPU } from './kit.mjs'
-import { mirrorPage } from './lib/mirror.mjs'
+import { mirrorPage } from './lib/mirror.ts'
 import { plain } from '../player/serve.mjs'
 import { watch } from './gpu-watch.mjs'
 
