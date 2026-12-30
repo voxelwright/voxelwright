@@ -1,4 +1,3 @@
-// @ts-nocheck
 // A thing made by a program (#372): the model replies with JavaScript that lays the thing cell by cell, and the
 // program is run here, in QuickJS, with nothing bound into it. Why a program: a list of parts spends 20 to 35 cells
 // across a thing whatever a cell is (#254, #259); loops and sums give spokes, feathers, a curved hull, tiles, at
@@ -13,6 +12,16 @@
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads'
 import { fileURLToPath } from 'node:url'
 import { FONT, MATERIALS, colour, drivesOf } from './form.ts'
+import type { Drives } from './drivable.ts'
+import type { Cells } from './fine.ts'
+import type { QuickJSHandle } from 'quickjs-emscripten-core'
+
+/** What a program's thread answers with: the one string, or why there is none. */
+interface Said { text?: string; error?: string }
+/** A thing a program laid, in cells of `cm`. */
+export interface Programmed extends Cells { cm: number; left: string[]; kept: number; crumbs: number; drives?: Drives }
+/** What the program's answer is taken for. It may have replaced any of the guest, so `shaped` checks each before use. */
+interface Answered { name?: unknown; size: number[]; cm: number; palette: unknown[]; runs: number[]; drives?: Parameters<typeof drivesOf>[0] }
 
 /** The most a thing may be along a side, in its own cells, and the cells a thing may be made of, in cm. */
 export const SIDE_MOST = 256, GRAINS = [10, 2.5, 1.25]
@@ -24,7 +33,7 @@ const RUN_MS = 20_000, END_MS = 30_000
 const ANSWER_MOST = 48 << 20
 
 // What a program sees. It shares the interpreter with the program, which can replace any of it: no check lives here.
-const GUEST = (font) => `
+const GUEST = (font: typeof FONT) => `
 const __P = [], __I = Object.create(null), __FONT = ${JSON.stringify(font)}
 let __W = 0, __H = 0, __D = 0, __G = null, __name = 'a thing', __drives = null, __cm = 10, __lm = null, __lc = null, __li = 0, __seed = 2463534242
 const __pal = (m, c) => {
@@ -120,7 +129,7 @@ globalThis.__done = () => {
 if (!isMainThread && workerData?.program !== undefined) {
   const { newQuickJSWASMModuleFromVariant, newVariant } = await import('quickjs-emscripten-core')
   const variant = (await import('@jitl/quickjs-wasmfile-release-sync')).default
-  let answer: { error?: string; text?: string }
+  let answer: Said
   try {
     const QuickJS = await newQuickJSWASMModuleFromVariant(newVariant(variant, { wasmMemory: new WebAssembly.Memory({ initial: PAGES, maximum: PAGES_MOST }) }))
     const runtime = QuickJS.newRuntime()
@@ -128,28 +137,28 @@ if (!isMainThread && workerData?.program !== undefined) {
     const until = Date.now() + RUN_MS
     runtime.setInterruptHandler(() => Date.now() > until)
     const vm = runtime.newContext()
-    const why = (handle: import('quickjs-emscripten-core').QuickJSHandle) => { const e = vm.dump(handle); handle.dispose(); return (typeof e === 'object' && e ? `${e.name ?? 'Error'}: ${e.message ?? ''}${typeof e.stack === 'string' ? ` (${e.stack.split('\n')[0].trim().slice(0, 80)})` : ''}` : String(e)).slice(0, 400) }
+    const why = (handle: QuickJSHandle) => { const e = vm.dump(handle); handle.dispose(); return (typeof e === 'object' && e ? `${e.name ?? 'Error'}: ${e.message ?? ''}${typeof e.stack === 'string' ? ` (${e.stack.split('\n')[0].trim().slice(0, 80)})` : ''}` : String(e)).slice(0, 400) }
     const run = vm.evalCode(`${GUEST(workerData.font)}\n;(function () {\n${workerData.program}\n})();\n__done()`, 'thing.js')
     if (run.error) answer = { error: why(run.error) }
     else { const text = vm.typeof(run.value) === 'string' ? vm.getString(run.value) : null; run.value.dispose(); answer = text === null ? { error: 'the program did not end with a thing' } : text.length > ANSWER_MOST ? { error: 'the thing is too broken up to send: fewer changes of colour along a row' } : { text } }
   } catch (e) { answer = { error: `the interpreter broke: ${String(e).slice(0, 200)}` } }
-  parentPort.postMessage(answer)
+  parentPort!.postMessage(answer)
 }
 
 class Refused extends Error {}
-export const refused = (e) => e instanceof Refused
-const no = (why: string) => { throw new Refused(why) }
+export const refused = (e: unknown): e is Refused => e instanceof Refused
+const no: (why: string) => never = (why: string) => { throw new Refused(why) }
 
 /** A reply that should be a program, with a code fence or a few words round it taken off. */
-export const unfenced = (reply) => { const text = String(reply).trim(), m = /```(?:\w+)?\s*\n([\s\S]*?)\n```/.exec(text); return m ? m[1] : text }
+export const unfenced = (reply: unknown) => { const text = String(reply).trim(), m = /```(?:\w+)?\s*\n([\s\S]*?)\n```/.exec(text); return m ? m[1] : text }
 
 /** Runs a program in a thread and an interpreter of its own. Resolves to the one string it answers with; throws `Refused` with why not, in words the model can be told. */
 export function ran(program: string) {
-  return new Promise((resolve, reject) => {
+  return new Promise<string>((resolve, reject) => {
     const worker = new Worker(fileURLToPath(import.meta.url), { workerData: { program: String(program).slice(0, 400_000), font: FONT }, resourceLimits: { maxOldGenerationSizeMb: 512 } })
     const timer = setTimeout(() => { worker.terminate(); reject(new Refused(`the program ran for over ${END_MS / 1000} s and was stopped: do less work a cell`)) }, END_MS)
-    worker.once('message', (m) => { clearTimeout(timer); worker.terminate(); m.error ? reject(new Refused(`the program stopped: ${m.error === 'InternalError: interrupted' || /interrupted/.test(m.error) ? `it ran for over ${RUN_MS / 1000} s` : m.error}`)) : resolve(m.text) })
-    worker.once('error', (e) => { clearTimeout(timer); reject(new Refused(`the program could not be run: ${String(e.message).slice(0, 200)}`)) })
+    worker.once('message', (m: Said) => { clearTimeout(timer); worker.terminate(); m.error ? reject(new Refused(`the program stopped: ${m.error === 'InternalError: interrupted' || /interrupted/.test(m.error) ? `it ran for over ${RUN_MS / 1000} s` : m.error}`)) : resolve(m.text!) })
+    worker.once('error', (e: Error) => { clearTimeout(timer); reject(new Refused(`the program could not be run: ${String(e.message).slice(0, 200)}`)) })
   })
 }
 
@@ -159,10 +168,10 @@ export function ran(program: string) {
  * reaches the ground are left out, as form.ts `read` leaves them. Nothing here is taken on trust: every count,
  * size and name is checked, and a kind is built from the names.
  */
-export function shaped(answer) {
-  let got
+export function shaped(answer: string): Programmed {
+  let got: Answered
   try { got = JSON.parse(answer) } catch { no('the program did not answer with a thing') }
-  const whole = (v, lo: number, hi: number) => Number.isInteger(v) && v >= lo && v <= hi
+  const whole = (v: number, lo: number, hi: number) => Number.isInteger(v) && v >= lo && v <= hi
   if (!got || typeof got !== 'object' || !Array.isArray(got.size) || got.size.length !== 3 || !got.size.every((v) => whole(v, 1, SIDE_MOST))) no(`size is at most ${SIDE_MOST} cells a side`)
   if (!GRAINS.includes(got.cm)) no(`the cell given to size is one of ${GRAINS.join(', ')} (cm)`)
   if (!Array.isArray(got.palette) || got.palette.length > 255 || !Array.isArray(got.runs) || got.runs.length % 2) no('the program did not answer with a thing')
@@ -172,7 +181,7 @@ export function shaped(answer) {
     if (!Object.hasOwn(MATERIALS, material) || material === 'air') no(`"${String(material).slice(0, 20)}" is not a material: ${Object.keys(MATERIALS).filter((m) => m !== 'air').join(', ')}`)
     const c = colour(tint)
     if (c < 0) no(`"${String(tint).slice(0, 20)}" is not a colour: "own", "white", "black", "grey:0" to "grey:14", or "hue:tone" with hue 0 to 23 and tone 0 to 9`)
-    kinds.push(MATERIALS[material] | (c << 8))
+    kinds.push(MATERIALS[material as keyof typeof MATERIALS] | (c << 8))
   }
   const [w, h, d] = got.size, all = new Uint16Array(w * h * d)
   let k = 0
@@ -213,10 +222,10 @@ export function shaped(answer) {
   const size = [hi[0] - lo[0], hi[1], hi[2] - lo[2]], cells = new Uint16Array(size[0] * size[1] * size[2])
   for (let y = 0; y < size[1]; y++) for (let z = 0; z < size[2]; z++) { const from = ((y * d + z + lo[2]) * w) + lo[0]; cells.set(all.subarray(from, from + size[0]), (y * size[2] + z) * size[0]) }
   // Meant to be driven (make/drivable.ts): what it said of itself, checked. One that does not say so validly (drives("no"), drives(false)) is not driven: left out, and said.
-  let drives
-  if (got.drives !== undefined) { try { drives = drivesOf(got.drives) } catch (e) { left.push(`drives() left out: ${e.message}`) } }
+  let drives: Drives | undefined
+  if (got.drives !== undefined) { try { drives = drivesOf(got.drives) } catch (e) { left.push(`drives() left out: ${(e as Error).message}`) } }
   return { name: typeof got.name === 'string' && got.name ? got.name.slice(0, 60) : 'a thing', size, cm: got.cm, cells, filled: stands, crumbs, left, kept: stands / filled, ...(drives ? { drives } : {}) }
 }
 
 /** A reply that is a program, as a thing: run, then read. Throws `Refused` with what the model can be told. */
-export const made = async (reply) => shaped(await ran(unfenced(reply)))
+export const made = async (reply: unknown) => shaped(await ran(unfenced(reply)))

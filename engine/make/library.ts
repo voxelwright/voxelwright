@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The kept library (#243, #244): what a model made for a wish before is kept on the asker's own machine, so the
 // same wish, or one close to it, is made again at once with no model. What is kept is the model's reply, the data
 // it was read from, and (#220) for a program or cells the thing it came to, as cells (make/cells.ts): a kept
@@ -15,20 +14,44 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { asksAChange, meant, split, words } from './meant.ts'
+import type { Proved } from './meant.ts'
 
 export { asksAChange, recalled, words } from './meant.ts'
+
+/** A kept thing as its file holds it. Taken to be so: only `keep` and `made` write one. */
+export interface Kept {
+  wish: string; words: string[]; apart: string; name: string; model: string
+  fields?: string[]; form?: string; grade?: string; kept?: string
+  reply: string | null; made?: string; proved?: Proved
+}
+/** A kept thing as read from a shelf. */
+export interface Entry extends Kept { id: string; file: string; mine: boolean }
+/** What `keep` is told of the reply it keeps. */
+export interface Keeping {
+  name: string; model: string; fields?: string[] | undefined; form?: string; grade?: string
+  made?: string | undefined; stands?: boolean
+}
 
 export const LIBRARY = join(homedir(), '.village', 'engine', 'library')
 /** What comes with the engine (#372): the things realms ask for over and over, each made once by the best model and kept here, so that the first asker anywhere has them at once. Read, never written. */
 export const SHIPPED = fileURLToPath(new URL('./kept', import.meta.url))
-export function library(dir = LIBRARY, also = [SHIPPED]) {
+/** The shelves, and what is done with them. */
+export interface Library {
+  all(): Promise<Entry[]>
+  find(wish: string, apart?: string, fields?: string[]): Promise<Entry | null>
+  byId(id: string | null, fields?: string[]): Promise<Entry | null>
+  guess(text: string, fields?: string[]): Promise<{ entry: Entry; sure: number } | null>
+  keep(wish: string, apart: string, reply: string | null, keeping: Keeping): Promise<void>
+  made(entry: Entry | null | undefined, made: string, stands?: boolean): Promise<void>
+}
+export function library(dir = LIBRARY, also = [SHIPPED]): Library {
   const file = (key: string) => join(dir, `${createHash('sha256').update(key).digest('hex').slice(0, 24)}.json`)
   const keyOf = (wish: string, apart: string) => `${words(wish).join(' ')}|${apart}`
   /** Entries as read, by their file: read again only when the file has changed. */
-  const read = new Map()
+  const read = new Map<string, { at: number; size: number; entry: Entry }>()
   /** Every entry on the shelves, the asker's own first: each with `id` (its file's name), `file` and `mine` (on the asker's own shelf, which may be written). */
   const all = async () => {
-    const out = []
+    const out: Entry[] = []
     for (const from of [dir, ...also]) for (const name of (await readdir(from).catch(() => [])).sort()) {
       if (!name.endsWith('.json')) continue
       const path = join(from, name)
@@ -52,12 +75,12 @@ export function library(dir = LIBRARY, also = [SHIPPED]) {
      * The reply kept for this wish, or null: what the words mean (`meant`), of the entries kept apart as this wish is
      * (`apart`: a size to fill, a hand). `fields` are the keys lanes have named now.
      */
-    async find(wish: string, apart = '', fields = []) {
-      const fresh = (e) => fields.every((f) => e.fields?.includes(f))
+    async find(wish: string, apart = '', fields: string[] = []) {
+      const fresh = (e: Entry) => fields.every((f) => e.fields?.includes(f))
       return meant(wish, (await all()).filter((e) => e.apart === apart && fresh(e)))?.entry ?? null
     },
     /** An entry by its id, if it is still on a shelf and is of the keys lanes have named now. */
-    async byId(id: string | null, fields = []) {
+    async byId(id: string | null, fields: string[] = []) {
       if (typeof id !== 'string' || !/^[0-9a-f]{24}[ms][0-9a-f]{8}$/.test(id)) return null
       return (await all()).find((e) => e.id === id && fields.every((f) => e.fields?.includes(f))) ?? null
     },
@@ -66,7 +89,7 @@ export function library(dir = LIBRARY, also = [SHIPPED]) {
      * stand, so that the ghost shown is what Enter makes. Resolves to the entry and how sure (0 to 1), or null when the
      * words do not yet say which (or say nothing kept).
      */
-    async guess(text: string, fields = []) {
+    async guess(text: string, fields: string[] = []) {
       return meant(text, (await all()).filter((e) => e.apart === '' && fields.every((f) => e.fields?.includes(f))))
     },
     /**
@@ -74,7 +97,7 @@ export function library(dir = LIBRARY, also = [SHIPPED]) {
      * cells reply so it is never run again; `stands`: it stood whole when it was made (nothing of it fell or was
      * left out), so on level ground it is not stood in the maker's core again.
      */
-    async keep(wish: string, apart: string, reply, { name, model, fields = [], form = 'parts', grade = 'quick', made, stands = false }) {
+    async keep(wish: string, apart: string, reply: string | null, { name, model, fields = [], form = 'parts', grade = 'quick', made, stands = false }: Keeping) {
       if (!split(wish).length || asksAChange(wish)) return
       await mkdir(dir, { recursive: true })
       // `form`: how the reply is read ('parts': form.ts; 'program': program.ts; 'cells': cells.ts). `grade`: 'quick',
@@ -83,7 +106,7 @@ export function library(dir = LIBRARY, also = [SHIPPED]) {
       await writeFile(file(keyOf(wish, apart)), JSON.stringify({ wish, words: words(wish), apart, name, model, fields, form, grade, kept: new Date().toISOString(), reply, ...(made ? { made, proved: { joined: true, stands } } : {}) }))
     },
     /** Gives an entry of the asker's own shelf, kept before things were kept as cells, the cells it came to (what came with the engine already has them). */
-    async made(entry, made, stands = false) {
+    async made(entry: Entry | null | undefined, made: string, stands = false) {
       if (!entry?.mine || entry.made) return
       const { id, file: path, mine, ...kept } = entry
       await writeFile(path, JSON.stringify({ ...kept, made, proved: { joined: true, stands } }))
@@ -105,7 +128,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv.includes(
     if (e.form === 'parts') continue
     const r = await make({ wish: e.wish, world, where: { at: [x += 200, 4070] }, how: e.form, model: async () => ({ text: e.reply, model: 'kept', ms: 0, cost: 0 }), tries: 1, dry: true })
     if (r.state !== 'dry') { console.log(`${e.wish}: not made (${r.why})`); continue }
-    const made = r.toCells(), stands = !r.left
+    const made = r.toCells!(), stands = !r.left
     await writeFile(path, JSON.stringify({ ...e, made, proved: { joined: true, stands } }))
     console.log(`${e.wish}${e.apart ? ` (${e.apart})` : ''}: ${r.name}, ${r.cells} cells, ${made.length} characters of cells${stands ? ', stood whole' : `, ${r.left} in a hundred would fall`}`)
   }

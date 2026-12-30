@@ -1,7 +1,13 @@
-// @ts-nocheck
 // What typed words mean of what is kept (#220, #244): the one rule by which the ghost is shown as words are typed and
 // by which a wish sent is made from what is kept, for the helper (make/library.ts, whose shelf this reads nothing of)
 // and for a page that holds its own shelf (page/maker.ts) alike. Nothing here reads a file.
+
+/** A kept thing, as far as words name it. */
+export interface Named { words?: string[]; name?: string; mine?: boolean }
+/** What was proved of a kept thing when it was kept. */
+export interface Proved { joined?: boolean; stands?: boolean }
+/** A kept entry, as far as making it again reads it. */
+export interface Recalled { made?: string; proved?: Proved; form?: string; reply: string | null; model?: string | undefined }
 
 /** Words that say nothing of what is wanted: asking words. */
 const EMPTY = new Set(['a', 'an', 'the', 'some', 'please', 'make', 'build', 'me', 'i', 'want', 'would', 'like', 'give', 'us', 'one', 'of', 'here', 'there', 'can', 'you', 'to', 'have', 'need'])
@@ -27,7 +33,7 @@ const nameWords = words
  */
 export const asksAChange = (wish: string) => /^\s*(please\s+)?((turn|change|set|paint|colou?r)\s+(it|this|that|them|these|those)\b|make\s+(it|them)\b|make\s+(this|that|these|those)(\s+(a|an|the)\b|\s*[.!]?\s*$))/i.test(String(wish))
 /** Whether two words differ by one letter at most: one out, one more, one other, or two side by side swapped. */
-const near = (a: string, b) => {
+const near = (a: string, b: string) => {
   if (Math.abs(a.length - b.length) > 1) return false
   if (a.length === b.length) {
     const off = [...a].map((c, i) => (c === b[i] ? -1 : i)).filter((i) => i >= 0)
@@ -56,20 +62,20 @@ const UNTYPED_MOST = 2
  *   would not make. After other words a half-typed last word is still read ("a car sal" is the saloon car).
  * Resolves to {entry, sure} or null.
  */
-export function meant(text: string, shelves) {
+export function meant<E extends Named>(text: string, shelves: E[]): { entry: E; sure: number } | null {
   if (asksAChange(text)) return null
   // The last word may always be unfinished, a space after it or not: Enter sends the words without that space, and
   // read otherwise "a car sal " showed no ghost and Enter made the saloon car.
   const said = split(text)
   // A word begun with one letter says nothing yet.
-  if (said.length && said.at(-1).length < 2) said.pop()
+  if (said.length && said.at(-1)!.length < 2) said.pop()
   if (!said.length) return null
   // How telling a word is: one that every kept thing is called by says little.
-  const called = (e) => [e.words ?? [], nameWords(e.name ?? '')]
-  const seen = new Map()
+  const called = (e: E) => [e.words ?? [], nameWords(e.name ?? '')]
+  const seen = new Map<string, number>()
   for (const e of shelves) for (const w of new Set(called(e).flat())) seen.set(w, (seen.get(w) ?? 0) + 1)
   const weight = (w: string) => Math.log(1 + shelves.length / (seen.get(w) ?? 0.5))
-  const scores = []
+  const scores: { entry: E; sure: number }[] = []
   for (const e of shelves) {
     let best = 0
     for (const names of called(e)) {
@@ -112,7 +118,7 @@ export function meant(text: string, shelves) {
  * How a kept entry is made again (make.mjs `make`'s `how`, `model` and `proved`): from the cells it came to if it has
  * them, with what was proved of them; else from its reply. No model is run.
  */
-export const recalled = (entry) => ({
+export const recalled = (entry: Recalled) => ({
   ...(entry.made ? { how: 'cells', proved: entry.proved ?? {} } : { how: entry.form ?? 'parts', proved: {} }),
   model: async () => ({ text: entry.made ?? entry.reply, model: `kept (${entry.model})`, ms: 0, cost: 0 }),
   tries: 1,
