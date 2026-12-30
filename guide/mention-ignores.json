@@ -209,6 +209,7 @@
     "--inclusive": "Real flag of engine/perf/autopsy.mjs, read by its own parser, which the gate cannot read.",
     "--drill": "Real flag of engine/perf/autopsy.mjs, read by its own parser, which the gate cannot read.",
     "--drill-only": "Real flag of engine/perf/autopsy.mjs, read by its own parser, which the gate cannot read.",
+    "--onsets": "Real flag of engine/perf/autopsy.mjs, read by its own parser, which the gate cannot read.",
     "--snippet-chars": "Real flag of engine/perf/autopsy.mjs, read by its own parser, which the gate cannot read.",
     "--symbols": "Real flag of engine/perf/autopsy.mjs, read by its own parser, which the gate cannot read.",
     "--json": "Real flag of engine/perf/autopsy.mjs, read by its own parser, which the gate cannot read.",

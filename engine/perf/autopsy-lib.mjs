@@ -806,10 +806,36 @@ function sayDrill(d) {
   return lines
 }
 
-/** The report for a console. With `drillOnly`, and a drill in the report, only the drill and the warnings. */
-export function sayAutopsy(r, { drillOnly = false } = {}) {
+function sayOnsets(r) {
+  const list = r.onsets ?? []
+  if (!list.length) return ['onsets: none (0 late-frame onsets compared)']
+  const limit = r.options?.top ?? DEFAULTS.top
+  const shown = list.slice(0, limit)
+  const hasGpu = shown.some((o) => typeof o.deltas?.['gpu-bound'] === 'number')
+  const title = list.length > shown.length
+    ? `onsets (showing ${shown.length} of ${list.length}; raise --top for more):`
+    : `onsets (${list.length}):`
+  const signed = (x, w = 8) => {
+    const v = Math.abs(x) < 0.005 ? 0 : x
+    return `${v >= 0 ? '+' : ''}${v.toFixed(2)}`.padStart(w)
+  }
+  const lines = [
+    title,
+    `  ${'frame'.padStart(6)} ${'atMs'.padStart(9)} ${'gapMs'.padStart(7)}  ${'class'.padEnd(18)} | ${'prev'.padStart(8)} ${'between'.padStart(8)} ${'gc'.padStart(8)} ${'onFrame'.padStart(8)}${hasGpu ? ` ${'gpu'.padStart(8)}` : ''}`,
+  ]
+  for (const o of shown) {
+    const d = o.deltas ?? {}
+    lines.push(
+      `  ${String(o.frame).padStart(6)} ${n(o.atMs, 9)} ${n(o.gapMs, 7)}  ${o.class.padEnd(18)} | ${signed(d['cpu-prev-carryover'] ?? 0)} ${signed(d['off-tick-async'] ?? 0)} ${signed(d['gc-stall'] ?? 0)} ${signed(d['cpu-on-frame'] ?? 0)}${hasGpu ? ` ${signed(d['gpu-bound'] ?? 0)}` : ''}`,
+    )
+  }
+  return lines
+}
+
+/** The report for a console. With `drillOnly`, and a drill in the report, only the drill (plus onsets if asked) and the warnings. */
+export function sayAutopsy(r, { drillOnly = false, onsets = false } = {}) {
   const warnings = r.warnings.flatMap((w) => ['', `warning: ${w}`])
-  if (drillOnly && r.drill) return [...sayDrill(r.drill), ...warnings].join('\n')
+  if (drillOnly && r.drill) return [...sayDrill(r.drill), ...(onsets ? ['', ...sayOnsets(r)] : []), ...warnings].join('\n')
   const lines = [
     `autopsy: ${r.frames.count} frames, ${r.frames.late} over ${r.options.thresholdMs} ms, ${r.frames.onsets} onsets (${r.frames.compared} compared with smooth frames within ${r.options.controlWindow}); clocks agree to ${r.clock.syncMs} ms`,
     `frame callback: ${r.frameRoot.join(', ')} (stamped at its ${r.clock.stampPhase === 0 ? 'start' : r.clock.stampPhase === 1 ? 'end' : `${Math.round(r.clock.stampPhase * 100)}%`})`,
@@ -851,6 +877,7 @@ export function sayAutopsy(r, { drillOnly = false } = {}) {
     }
   }
   if (r.drill) lines.push('', ...sayDrill(r.drill))
+  if (onsets) lines.push('', ...sayOnsets(r))
   lines.push(...warnings)
   return lines.join('\n')
 }

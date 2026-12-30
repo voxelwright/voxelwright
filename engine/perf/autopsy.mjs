@@ -2,7 +2,7 @@
 //
 //   node engine/perf/autopsy.mjs <traceDirOrCaptureJson> [--symbols <symbols.json|unstripped.wasm>]
 //        [--dist <dir>] [--threshold-ms 25] [--top 15] [--json] [--inclusive] [--drill <pattern>] [--drill-only]
-//        [--profile <file.cpuprofile>] [--capture <capture.json>] [--wasm <stripped.wasm>]
+//        [--onsets] [--profile <file.cpuprofile>] [--capture <capture.json>] [--wasm <stripped.wasm>]
 //        [--on-time-frames 4] [--control-window 40] [--frame-root <regular expression>] [--snippet-chars 240]
 //
 //   <traceDir>      the folder of `play-gate.mjs --trace <dir>`: `play.cpuprofile` and `frames.json`
@@ -18,6 +18,7 @@
 //                   case, looked for in names, files and (with --dist) snippets. Repeatable; multiple --drill flags combine
 //                   with |. The largest 5, or --top
 //   --drill-only    print the drill and the warnings and leave out the rest (--json still holds the whole report)
+//   --onsets        also print each compared late-frame onset (frame, atMs, gapMs, class, and per-bucket deltas; up to --top)
 //
 // The model, the columns and the classes are in autopsy-lib.mjs. As a library: `runAutopsy(options)` returns the report.
 import { existsSync, readFileSync, statSync } from 'node:fs'
@@ -123,13 +124,13 @@ export function runAutopsy({ input, symbols = null, wasm = null, dist = null, pr
   return assertReport(report)
 }
 
-const USAGE = 'usage: node engine/perf/autopsy.mjs <traceDirOrCaptureJson> [--symbols <symbols.json|unstripped.wasm>] [--dist <dir>] [--threshold-ms 25] [--top 15] [--json]\n       [--profile <file.cpuprofile>] [--capture <capture.json>] [--wasm <stripped.wasm>] [--on-time-frames 4] [--control-window 40] [--frame-root <regexp>]\n       [--inclusive] [--drill <name, file or snippet, a regexp> (repeatable; multiple combine with |)] [--drill-only] [--snippet-chars 240]'
+const USAGE = 'usage: node engine/perf/autopsy.mjs <traceDirOrCaptureJson> [--symbols <symbols.json|unstripped.wasm>] [--dist <dir>] [--threshold-ms 25] [--top 15] [--json]\n       [--profile <file.cpuprofile>] [--capture <capture.json>] [--wasm <stripped.wasm>] [--on-time-frames 4] [--control-window 40] [--frame-root <regexp>]\n       [--inclusive] [--drill <name, file or snippet, a regexp> (repeatable; multiple combine with |)] [--drill-only] [--onsets] [--snippet-chars 240]'
 const TEXT = { '--symbols': 'symbols', '--dist': 'dist', '--profile': 'profile', '--capture': 'capture', '--wasm': 'wasm', '--frame-root': 'frameRoot', '--drill': 'drill' }
 const NUMBER = { '--threshold-ms': ['thresholdMs', 0.1], '--top': ['top', 1], '--on-time-frames': ['onTimeFrames', 1], '--control-window': ['controlWindow', 2], '--snippet-chars': ['snippetChars', ...SNIPPET_CHARS_RANGE] }
 const ALL_TAKES = [...Object.keys(TEXT), ...Object.keys(NUMBER)]
 
 export function parseArgs(argv) {
-  const { files, flags, help } = readFlags(argv, { takes: ALL_TAKES, bare: ['--json', '--inclusive', '--drill-only'], usage: USAGE })
+  const { files, flags, help } = readFlags(argv, { takes: ALL_TAKES, bare: ['--json', '--inclusive', '--drill-only', '--onsets'], usage: USAGE })
   if (help) return { help }
   const drillPatterns = []
   for (let i = 0; i < argv.length; i++) {
@@ -145,7 +146,7 @@ export function parseArgs(argv) {
       throw new Error(`--drill ${pat} is not a regular expression (${e.message}). Escape what should be read as it is, like \\( or \\$`)
     }
   }
-  const out = { json: flags['--json'] ?? false, ...(flags['--inclusive'] ? { inclusive: true } : {}), ...(flags['--drill-only'] ? { drillOnly: true } : {}) }
+  const out = { json: flags['--json'] ?? false, ...(flags['--inclusive'] ? { inclusive: true } : {}), ...(flags['--drill-only'] ? { drillOnly: true } : {}), ...(flags['--onsets'] ? { onsets: true } : {}) }
   for (const [flag, key] of Object.entries(TEXT)) if (flags[flag] !== undefined) out[key] = flags[flag]
   if (drillPatterns.length === 1) out.drill = drillPatterns[0]
   else if (drillPatterns.length > 1) out.drill = drillPatterns.map((p) => `(?:${p})`).join('|')
@@ -165,14 +166,14 @@ export function parseArgs(argv) {
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   try {
-    const { help, json, drillOnly, ...options } = parseArgs(process.argv.slice(2))
+    const { help, json, drillOnly, onsets, ...options } = parseArgs(process.argv.slice(2))
     const report = help ? null : runAutopsy(options)
     if (help) console.log(USAGE)
     else {
       for (const w of report.warnings) if (/^--(dist|drill) /.test(w)) console.error(`autopsy: warning: ${w}`)
       if (json) console.log(JSON.stringify(report, null, 2))
       else {
-        console.log(sayAutopsy(report, { drillOnly }))
+        console.log(sayAutopsy(report, { drillOnly, onsets }))
         if (report.symbols) console.log(`\nnames: ${report.symbols.profiled} profiled wasm functions fit${report.symbols.bodies ? `, ${report.symbols.bodies} bodies match the shipped module` : ''}`)
       }
     }
