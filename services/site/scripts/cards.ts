@@ -177,7 +177,7 @@ window.paintCard = ({ title, plates, frame }) => {
   c.save();
   c.translate(ax, ay);
   c.scale(aw / 1024, ah / face);
-  // Plates sit where the sign's bottom row of plates sits (signs.js), and look like them.
+  // Plates sit where the sign's bottom row of plates sits (signs.ts), and look like them.
   const v = 1 - 0.34 / tall, vh = 0.32 / tall;
   let u = 0.025;
   for (const text of plates) {
@@ -198,7 +198,7 @@ window.paintCard = ({ title, plates, frame }) => {
   fit.lines.forEach((line, i) => c.fillText(line, 512, first + i * fit.leading));
   c.restore();
 
-  // One crop for the poster and the camera, as on the home page (survey.js framing).
+  // One crop for the poster and the camera, as on the home page (survey.ts framing).
   const [sw, sh] = index.camera.size;
   const home = surveyCamera(index);
   const p = board.map((point) => project(point, home, sw, sh));

@@ -18,5 +18,5 @@ Runners-up:
 Build note: one shared key and phrase buffer can serve eggs 1 to 4. An egg counter could show visitors how many they have found.
 
 The window screen (`static/landing/screen.ts`) can play any picture on the city's windows. Video with its own sound
-is built (`video.js`, Nov 19), with the Rickroll and **Bad Apple!!** (flip Night four times, or type "bad apple": the
+is built (`video.ts`, Nov 19), with the Rickroll and **Bad Apple!!** (flip Night four times, or type "bad apple": the
 city turns black and white and the shadow-art PV plays on the windows). Both clips are available through the optional private media overlay. Next ideas on the screen: stills, and an equalizer from the visitor's own sound.

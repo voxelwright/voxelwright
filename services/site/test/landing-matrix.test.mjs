@@ -6,7 +6,7 @@ import { screenShader, pictureSize, testCard, ROWS } from "../static/landing/scr
 import { moody, moodSky, MOOD } from "../static/landing/mood.ts";
 import { codeRain, DARK } from "../static/landing/matrix.ts";
 
-// The Globals block as place.js fills it: 56 floats, each its own index.
+// The Globals block as place.ts fills it: 56 floats, each its own index.
 const globals = () => Float32Array.from({ length: 56 }, (_, i) => i / 100 + 0.01);
 
 test("the window map is added beside the city's fragment, which stays as it was", () => {

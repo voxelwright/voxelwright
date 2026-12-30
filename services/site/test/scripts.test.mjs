@@ -16,11 +16,14 @@ const put = (dir, file, text) => { fs.mkdirSync(path.dirname(path.join(dir, file
 test("a browser script renamed to TypeScript is published as .js at the same address (#2877)", (t) => {
   const dir = scratch(t), from = path.join(dir, "static"), to = path.join(dir, "out");
   put(from, "home/sky.ts", "export const sky: number = 1\n");
+  put(from, "home/typed.ts", "interface Fog {\n  low: number;\n}\nexport const words = `one\n\n  two  \n`;\nexport let fog: Fog | null\n");
   put(from, "home/home.js", 'import { sky } from "./sky.ts"\n');
   fs.cpSync(from, to, { recursive: true });
   plainScripts(from, to);
-  assert.deepEqual(fs.readdirSync(path.join(to, "home")).sort(), ["home.js", "sky.js"]);
+  assert.deepEqual(fs.readdirSync(path.join(to, "home")).sort(), ["home.js", "sky.js", "typed.js"]);
   assert.doesNotMatch(fs.readFileSync(path.join(to, "home/sky.js"), "utf8"), /number/);
+  // no line is left where a type stood, and the text of a string stays as it is
+  assert.equal(fs.readFileSync(path.join(to, "home/typed.js"), "utf8"), "export const words = `one\n\n  two  \n`;\nexport let fog\n");
   assert.equal(fs.readFileSync(path.join(to, "home/home.js"), "utf8"), 'import { sky } from "./sky.js"\n');
 });
 

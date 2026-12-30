@@ -7,17 +7,17 @@ engine and the browser checks.
 **The landing is built only when the site owns its origin** (`base: "/"`, `generator/landing.ts`). The shipped site
 is mounted at `/blog/` with the personal front page at `/`, so zahynailo.dev does not serve it today. The 404 page
 reuses the poster (`static/landing/ina.webp`), and `npm run cards` paints the share cards from the poster and
-`sign-paint.js`. See [the site guide](../../../../guide/site.md#the-landing).
+`sign-paint.ts`. See [the site guide](../../../../guide/site.md#the-landing).
 
 Run the commands below from `site/`.
 
 ## How it is put together
 
 - **The city** is the engine's Ina place (`engine/landing/ina/`), exported as one gzip of faces
-  (`static/landing/ina.faces.gz`) in the engine's Bay frame. `place.js` draws it once into a cached texture, and each
+  (`static/landing/ina.faces.gz`) in the engine's Bay frame. `place.ts` draws it once into a cached texture, and each
   frame composites the passes below over that copy, so a still scene costs one copy and a few small passes.
-- **Fixtures** (`signs.js`) take an easting and northing in NAD83 / UTM zone 10N (EPSG:26910) and an elevation in NAVD88
-  metres. `surveyPoint` (`survey.js`) maps them to the pack's 10 cm cells. They share the city's depth buffer, and
+- **Fixtures** (`signs.ts`) take an easting and northing in NAD83 / UTM zone 10N (EPSG:26910) and an elevation in NAVD88
+  metres. `surveyPoint` (`survey.ts`) maps them to the pack's 10 cm cells. They share the city's depth buffer, and
   real links and form controls follow their projected faces for keyboard, touch and modified clicks.
 - **Graphics presets.** Low uses directional light, Medium adds baked shadows and FXAA, High adds reflected sky on
   glass-faced landmarks, and Ultra also supersamples. The canvas adapts within the chosen limit.
@@ -27,16 +27,16 @@ Run the commands below from `site/`.
 
 | File in `static/landing/` | What it adds |
 | --- | --- |
-| `home.js` | Starts the view, the still and the plain page, and wires the directory's controls. |
-| `fog.js` | The marine layer: a depth-aware march through a drifting fog slab. Off on Low. |
-| `beacons.js` | Red flashers on the 14 tallest roofs above 140 m within 6 km. |
-| `survey.js` | The survey frame, and the lean: with a fine pointer the eye shifts a little and the directory stays on its ray. |
-| `life.js` | Windows that change after dusk, and four flocks of gulls. Off on Low. |
-| `sound.js` | Synthesised wind, hum, foghorn, cable car bell, the tow plane and the directory's clack. Silent until the visitor presses Sound. |
-| `postcard.js` | Prints the current view as a 6 by 4 inch postcard (1800 × 1200, or 1200 × 1800 upright), downloadable and shareable. |
-| `screen.js` | The window screen: every glazed pane is a pixel of a small picture a program fills. Draws nothing until something shows. |
-| `mood.js` | Weather moods: an overcast deck, dimmed light, a thicker fog and a final grade. The identity at mood 0. |
-| `matrix.js`, `video.js`, `eggs.js` | The eggs (below). |
+| `home.ts` | Starts the view, the still and the plain page, and wires the directory's controls. |
+| `fog.ts` | The marine layer: a depth-aware march through a drifting fog slab. Off on Low. |
+| `beacons.ts` | Red flashers on the 14 tallest roofs above 140 m within 6 km. |
+| `survey.ts` | The survey frame, and the lean: with a fine pointer the eye shifts a little and the directory stays on its ray. |
+| `life.ts` | Windows that change after dusk, and four flocks of gulls. Off on Low. |
+| `sound.ts` | Synthesised wind, hum, foghorn, cable car bell, the tow plane and the directory's clack. Silent until the visitor presses Sound. |
+| `postcard.ts` | Prints the current view as a 6 by 4 inch postcard (1800 × 1200, or 1200 × 1800 upright), downloadable and shareable. |
+| `screen.ts` | The window screen: every glazed pane is a pixel of a small picture a program fills. Draws nothing until something shows. |
+| `mood.ts` | Weather moods: an overcast deck, dimmed light, a thicker fog and a final grade. The identity at mood 0. |
+| `matrix.ts`, `video.ts`, `eggs.ts` | The eggs (below). |
 
 ## Easter eggs
 
@@ -79,7 +79,7 @@ Every other egg's art and sound is original to this site: no downloaded sprites 
 
 "Lost in the fog" (`notFoundPage` in `generator/pages.ts`, with `static/lost/`) puts the skyline poster under the
 marine layer. It is served for every unknown address at any depth (`notFoundHandling: "404-page"`), so every URL on it
-is absolute. Without a script, or under reduced motion, CSS draws the fog still. With motion, `fog.js` paints it on a 2D
+is absolute. Without a script, or under reduced motion, CSS draws the fog still. With motion, `fog.ts` paints it on a 2D
 canvas (`static/lost/fog.ts`, no WebGPU), and a pointer or tap clears a little of it. It follows the system's dark setting and the Night key.
 It has no Markdown twin.
 

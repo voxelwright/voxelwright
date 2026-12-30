@@ -7,7 +7,7 @@ import { moody, MOOD, PALETTES, reads, lampsUnder, fogUnder } from "../static/la
 import { fitVideo, videoProgram } from "../static/landing/video.ts";
 import { pictureSize } from "../static/landing/screen.ts";
 
-// The Globals block as place.js fills it: 56 floats, each its own index.
+// The Globals block as place.ts fills it: 56 floats, each its own index.
 const globals = () => Float32Array.from({ length: 56 }, (_, i) => i / 100 + 0.01);
 
 test("every palette is the ordinary scene at mood 0", () => {
