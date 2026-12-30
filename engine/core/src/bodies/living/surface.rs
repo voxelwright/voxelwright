@@ -138,14 +138,18 @@ pub(crate) fn kick(b: &mut Body, r: V, j: V) {
     b.spin = add(b.spin, b.turn_resist(cross(r, j)));
 }
 
-/// How far along a line from `p` the standing world begins, within `reach`, and which world cell was hit.
-pub(crate) fn ray_hit(ground: &mut Ground, o: Origin, p: V, way: V, reach: f32) -> Option<(f32, [i32; 3])> {
+fn ray_hit_with(ground: &mut Ground, o: Origin, p: V, way: V, reach: f32, use_predicted: bool) -> Option<(f32, [i32; 3])> {
     let steps = (reach * 4.0).ceil() as i32;
     for k in 0..=steps {
         let s = (k as f32 * 0.25).min(reach);
         let q = add(p, scale(way, s));
         let cell = o.cell(q);
-        if ground.stops(cell[0], cell[1], cell[2]) {
+        let hit = if use_predicted {
+            ground.stops(cell[0], cell[1], cell[2])
+        } else {
+            ground.stops_unpredicted(cell[0], cell[1], cell[2])
+        };
+        if hit {
             // Going mostly down, it is the top of that cell that was met, wherever between two tries.
             if way[1] < -0.5 && k > 0 {
                 let top = (p[1] - (cell[1] + 1) as f32) / -way[1];
@@ -159,7 +163,18 @@ pub(crate) fn ray_hit(ground: &mut Ground, o: Origin, p: V, way: V, reach: f32) 
     None
 }
 
+/// How far along a line from `p` the standing world begins, within `reach`, and which world cell was hit.
+pub(crate) fn ray_hit(ground: &mut Ground, o: Origin, p: V, way: V, reach: f32) -> Option<(f32, [i32; 3])> {
+    ray_hit_with(ground, o, p, way, reach, true)
+}
+
 /// How far along a line from `p` the standing world begins, within `reach`: none if it does not.
 pub(in crate::bodies) fn ray(ground: &mut Ground, o: Origin, p: V, way: V, reach: f32) -> Option<f32> {
     ray_hit(ground, o, p, way, reach).map(|(d, _)| d)
+}
+
+/// Unpredicted variant of [`ray`] used by `asleep_unsupported` so speculative in-flight blast
+/// openings do not falsely flag sleepers before authoritative wakeups (#2855).
+pub(in crate::bodies) fn ray_unpredicted(ground: &mut Ground, o: Origin, p: V, way: V, reach: f32) -> Option<f32> {
+    ray_hit_with(ground, o, p, way, reach, false).map(|(d, _)| d)
 }

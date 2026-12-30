@@ -614,7 +614,7 @@ impl Bodies {
         // Something filled or grew back next to what it found loose since, or the edits since are no longer all
         // known: what stands may have changed, which no recheck of the loose cells can tell. Ask the box again, and
         // that time decide and let go in one call, so it cannot be put off for ever.
-        if self.refilled_near(solved.edits_gen_at, solved.reach) {
+        if self.far[k].restarts < 2 && self.refilled_near(solved.edits_gen_at, solved.reach) {
             self.ask_far_again(k);
             return 0;
         }

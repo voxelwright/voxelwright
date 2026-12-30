@@ -404,8 +404,11 @@ impl Tier {
 
 /// Maximum recent `Ground` mutations retained for `SupportJob` gather seam repair and finish revalidation.
 /// If a job spans more mutations than this cap, `dropped_mutation_gen` advances and the job falls back to
-/// full live revalidation / full-box re-gather (#259).
-const MUTATION_LOG_CAP: usize = 512;
+/// full live revalidation / full-box re-gather (#259, #2855: large enough that multi-sector fire burn-outs
+/// do not overflow the log inside 1 s and restart active `Far` jobs).
+const MUTATION_LOG_CAP: usize = 4096;
+/// Phone-tier mutation log cap stays compact so retired transient edits shrink edit-index storage (#541, #2855).
+const PHONE_MUTATION_LOG_CAP: usize = 512;
 
 /// Returns `true` when an edit can add solid cells or overwrite an existing solid cell's kind.
 #[inline]
@@ -522,7 +525,9 @@ pub struct Ground {
     pub(crate) edit_gen: u64,
     /// Bounded log of recent mutations `(gen, is_fill, lo, hi)` for `SupportJob` seam repair and finish
     /// revalidation, pruned once older than every active job's tracked generation.
-    recent_mutations: std::collections::VecDeque<(u64, bool, [i32; 3], [i32; 3])>,
+    pub(crate) recent_mutations: std::collections::VecDeque<(u64, bool, [i32; 3], [i32; 3])>,
+    /// Per-tier capacity for `recent_mutations` (`512` on Phone, `4096` on Desktop/Tablet, #2855).
+    pub(crate) mutation_log_cap: usize,
     /// Highest mutation generation evicted or pruned from the front of `recent_mutations`. Any job with
     /// `since_gen >= dropped_mutation_gen` has complete history in `recent_mutations`.
     dropped_mutation_gen: u64,
@@ -2479,6 +2484,7 @@ impl Bodies {
         self.ground.set_keep_limit(keeps);
         self.tier = tier;
         let is_phone = tier == Tier::Phone;
+        self.ground.set_mutation_log_cap(if is_phone { PHONE_MUTATION_LOG_CAP } else { MUTATION_LOG_CAP });
         for job in &mut self.support_jobs {
             job.set_phone(is_phone);
         }

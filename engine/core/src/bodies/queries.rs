@@ -960,6 +960,17 @@ impl Ground {
         self.solid(x, y, z) && self.yields(x, y, z) == 0.0
     }
 
+    /// Like [`Ground::stops`], but ignores speculative in-flight `predict_blast` spheres so
+    /// `asleep_unsupported` never falsely flags sleepers before authoritative blast wakeups (#2855).
+    #[inline]
+    pub(crate) fn stops_unpredicted(&mut self, x: i32, y: i32, z: i32) -> bool {
+        if self.predicted.is_empty() {
+            return self.stops(x, y, z);
+        }
+        let k = self.kind_unpredicted_no_alloc(x, y, z);
+        k != 0 && gives_way(material(k)) == 0.0
+    }
+
     /// How the cell gives way to a body in it (kinds.rs `gives_way`): 0 for air and for what stops a body.
     #[inline]
     pub fn yields(&mut self, x: i32, y: i32, z: i32) -> f32 {

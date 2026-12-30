@@ -155,6 +155,7 @@ export class BrickPages {
   private readonly debris = new Set<number>()
   road?: Map<number, number>
   eyeY = 0
+  eyeXZ?: readonly [number, number]
   private stagedEdits = 0
   private status = Array<number>(22).fill(0)
   private bytes = 0
@@ -243,10 +244,17 @@ export class BrickPages {
           this.wake?.()
         } else {
           this.reply = event.data
-          // A completed impact (or the batch now blocking one) warrants
-          // its own ordered upload. Waiting for another RAF here can add
-          // a whole GPU frame of input and sound latency.
-          if (event.data.samples.length || event.data.reactions.some(r => r.impact) || this.commands.some(c => c.type === 'edit' && c.request?.impact)) this.wake?.()
+          // A completed impact (or the batch now blocking one, including an impact held in the
+          // worker's queue behind a pending survey) warrants its own ordered upload. Waiting for
+          // another RAF here adds a whole GPU frame of input and sound latency (#2855).
+          let workerHoldingImpact = false
+          if (event.data.remaining > 0 && this.receivers.size > 0) {
+            for (const entry of this.receivers.values()) {
+              if (entry.hooks.request.impact) { workerHoldingImpact = true; break }
+            }
+          }
+          if (event.data.samples.length || event.data.reactions.some(r => r.impact)
+            || workerHoldingImpact || this.commands.some(c => c.type === 'edit' && c.request?.impact)) this.wake?.()
         }
       }
     }
@@ -482,7 +490,6 @@ export class BrickPages {
       this.onPredictionRollback?.(0)
     }
     this.commands.push({ type: 'rubbleStamp', intent, box, words: words.slice() })
-    if (!this.opening) this.send(this.lastBudget)
   }
 
   // Solver bursts have already sent their cuts. A read behind those
@@ -491,7 +498,6 @@ export class BrickPages {
     if (this.stopped) return
     this.commands.push({ type: 'smoke', region })
     this.samples.push(receive)
-    if (!this.opening) this.send(this.lastBudget)
   }
 
   showFurniture() { this.commands.push({ type: 'furniture' }) }
@@ -605,7 +611,7 @@ export class BrickPages {
       if (cmd.type === 'rules' && cmd.bytes.byteLength) transfer.push(cmd.bytes.buffer)
     }
     try {
-      this.worker.postMessage({ type: 'paged', commands, budget, open: this.opening, road: this.road?.size ? this.road : undefined, eyeY: this.eyeY } satisfies Turn, transfer)
+      this.worker.postMessage({ type: 'paged', commands, budget, open: this.opening, road: this.road?.size ? this.road : undefined, eyeY: this.eyeY, eye: this.eyeXZ } satisfies Turn, transfer)
     } catch (err) {
       // Never leave `busy` set on a turn that was never posted (#1658/#1924):
       // the world would wait for a reply that cannot come. Its writes are
@@ -663,7 +669,10 @@ export class BrickPages {
 
   // Consume only inside World.flush. All copies precede the matching
   // top-buffer write, including when an address has already been recycled.
-  flush(ring: SectorUploadRing, pool: GPUBuffer, budget: number, hooks: PageHooks): number {
+  // When `deferSend` is true (during `World.update` right before `stepFight` on a
+  // drawn frame), consume any ready reply without launching a new background worker
+  // turn until combat has had a chance to post impacts immediately (#2855).
+  flush(ring: SectorUploadRing, pool: GPUBuffer, budget: number, hooks: PageHooks, deferSend = false): number {
     if (this.stopped) return 0
     this.watch(hooks)
     if (this.fault) { this.fail(this.fault, hooks); return 0 }
@@ -796,8 +805,13 @@ export class BrickPages {
         this.fail(this.fault, hooks)
       }
     }
-    this.send(budget)
+    if (!deferSend || this.commands.some(c => c.type === 'edit' && c.request?.impact)) this.send(budget)
     return bytes
+  }
+
+  /** Sends any queued commands when a frame deferred background dispatch past `stepFight` (#2855). */
+  pump(): void {
+    if (!this.opening) this.send(this.lastBudget)
   }
 
   /**

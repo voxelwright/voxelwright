@@ -8,8 +8,9 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
 import { ball, boxes, rows } from '../page/edits.ts'
+import { rubbleFloorOf } from '../page/paged-effects.ts'
 import { PagedRuntime } from '../page/paged-runtime.ts'
-import { fold } from '../page/paged-schedule.ts'
+import { fold, promote } from '../page/paged-schedule.ts'
 import { columnKey } from '../page/world-types.ts'
 
 const MiB = 1 << 20
@@ -540,4 +541,56 @@ test('a tower of permanent air stays compact and survives a fresh sector seed', 
   // After warm-up, leave 256 bytes per cleared brick for staging and all
   // worker overhead. A retained full-resolution image alone exceeds that.
   assert.ok(growth <= 16, `16 cleared sectors grew Wasm by ${growth} MiB`)
+})
+
+test('deferFloor and deferSmoke skip sync floor/smoke on blast turn and deliver snapped floor next turn (#2855)', async () => {
+  const { r } = runtime()
+  const at = [31, 550, 31]
+  const region = { origin: [0, 520, 0], step: 4, side: 16 }
+  const blast = {
+    type: 'edit', intent: 1, group: 0, edit: ball(...at, 12, 0),
+    request: { upper: true, impact: { at, radius: 12, rubble: true, region, deferFloor: true, deferSmoke: true } },
+  }
+  const first = await r.run({ commands: [blast], budget: 0 })
+  assert.equal(first.reactions.length, 1)
+  assert.equal(first.reactions[0].impact?.floor, undefined, 'deferred floor must not run synchronously on blast turn')
+  assert.equal(first.reactions[0].impact?.smoke, undefined, 'deferred smoke must not run synchronously on blast turn')
+  assert.equal(first.floors.length, 0)
+  assert.equal(first.floorsDue, true)
+  const next = await r.run({ commands: [], budget: 0 })
+  const snapped = rubbleFloorOf(at, true)
+  assert.equal(next.floors.length, 1)
+  assert.deepEqual({ x: next.floors[0].x, z: next.floors[0].z, from: next.floors[0].from }, snapped)
+  assert.equal(next.floorsDue, false)
+})
+
+test('promote jumps smoke ops and pulls an impact behind a retire edit past unrelated debris (#2855)', () => {
+  const at = [31, 550, 31]
+  const smoke = { type: 'smoke', region: { origin: [0, 520, 0], step: 4, side: 16 } }
+  const retire = { type: 'edit', intent: 1, group: 0, edit: paint(1, 500, 0).edit, request: { retire: 1 } }
+  const debris = { type: 'edit', intent: 2, group: 0, edit: paint(2, 1200, 0x5518).edit, request: { upper: false } }
+  const blast = { type: 'edit', intent: 3, group: 0, edit: ball(...at, 12, 0), request: { upper: true, impact: { at, radius: 12 } } }
+  const queue = [retire, smoke, debris, blast]
+  promote(queue)
+  assert.deepEqual(queue.map(c => c.type === 'edit' ? c.intent : c.type), [1, 3, 'smoke', 2])
+})
+
+test('impact after slow overlapping debris commits in same turn and yields trailing seeds without letting drop bypass heldSeeds (#2855)', async () => {
+  const { r, c } = runtime()
+  const savedTurn = PagedRuntime.turnMs
+  PagedRuntime.turnMs = 0.0001
+  try {
+    const at = [31, 550, 31]
+    const overlap = { type: 'edit', intent: 1, group: 0, edit: paint(1, 31, 0x5518).edit, request: { upper: false } }
+    const blast = { type: 'edit', intent: 2, group: 0, edit: ball(...at, 12, 0), request: { upper: true, impact: { at, radius: 12 } } }
+    const trailingWrite = { type: 'edit', intent: 3, group: 0, edit: paint(3, 3 * 64 + 31, 0x5518).edit, request: { upper: false } }
+    const turn = await r.run({ commands: [overlap, blast, seed(3), trailingWrite, drop(3), seed(4)], budget: 0 })
+    assert.deepEqual(turn.reactions.map(rx => rx.intent), [1, 2], 'impact must still commit in the same turn after overlapping debris')
+    assert.equal(turn.remaining, 4, 'trailing seeds, write, and drop must stay held in order behind the blast')
+    PagedRuntime.turnMs = 100
+    const follow = await r.run({ commands: [], budget: 0 })
+    assert.deepEqual(follow.reactions.map(rx => rx.intent), [3])
+    assert.equal(follow.remaining, 0)
+    assert.equal(c.paged_kind(4 * 64 + 31, 550, 31), 0x2203, 'held trailing seed installs on follow-up turn')
+  } finally { PagedRuntime.turnMs = savedTurn }
 })

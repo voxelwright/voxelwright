@@ -160,6 +160,7 @@ impl Ground {
             edits: Vec::new(),
             edit_gen: 0,
             recent_mutations: std::collections::VecDeque::new(),
+            mutation_log_cap: MUTATION_LOG_CAP,
             dropped_mutation_gen: 0,
             own_edits: Vec::new(),
             own_count: 0,
@@ -405,6 +406,22 @@ impl Ground {
             self.edit_roles.shrink_to(target);
             self.boxes.shrink_to(target);
             self.run_index.shrink_to(target);
+        }
+        let mut_target = self.recent_mutations.len().max(64);
+        if self.recent_mutations.capacity() > mut_target.saturating_mul(2) {
+            self.recent_mutations.shrink_to(mut_target);
+        }
+    }
+
+    pub(crate) fn set_mutation_log_cap(&mut self, cap: usize) {
+        self.mutation_log_cap = cap.max(64);
+        while self.recent_mutations.len() > self.mutation_log_cap {
+            if let Some((evicted_gen, _, _, _)) = self.recent_mutations.pop_front() {
+                self.dropped_mutation_gen = self.dropped_mutation_gen.max(evicted_gen);
+            }
+        }
+        if self.recent_mutations.capacity() > self.mutation_log_cap.saturating_mul(2) {
+            self.recent_mutations.shrink_to(self.recent_mutations.len().max(64));
         }
     }
 
@@ -816,7 +833,7 @@ impl Ground {
         }
         self.blast_patch = None;
         self.edit_gen = self.edit_gen.saturating_add(1);
-        if self.recent_mutations.len() >= MUTATION_LOG_CAP {
+        if self.recent_mutations.len() >= self.mutation_log_cap {
             if let Some((evicted_gen, _, _, _)) = self.recent_mutations.pop_front() {
                 self.dropped_mutation_gen = self.dropped_mutation_gen.max(evicted_gen);
             }
