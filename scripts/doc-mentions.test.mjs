@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { mentions, workingTree } from './doc-mentions.ts'
+import { options } from './doc-options.ts'
 
 process.chdir(fileURLToPath(new URL('..', import.meta.url)))
 
@@ -53,4 +54,11 @@ test('read parser declarations despite stale comments', () => {
     'README.md:1: unknown --gone in engine/sf/street_sheet.py',
     'README.md:2: unknown --gone in services/master/src/config.rs',
   ])
+})
+
+test('a table of options is read however its type is given', () => {
+  for (const typed of ['', ' as const', ' satisfies ParseArgsOptionsConfig']) {
+    const source = `import { parseArgs } from 'node:util'\nconst TABLE = { kept: { type: 'string' } }${typed}\nparseArgs({ options: TABLE })\n`
+    assert.deepEqual(options('scripts/any.ts', source).map(([name]) => name), ['kept'], typed)
+  }
 })

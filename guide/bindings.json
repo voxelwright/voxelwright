@@ -68,7 +68,7 @@
     "scripts/checks.mjs": "checks",
     "engine/test/changed.mjs": "lines:^export const (EVERY|RULES)|'words'",
     ".github/workflows/check.yml": "lines:^- run: ",
-    "engine/world.ts": "lines:^const wrong = ",
+    "engine/world.ts": "lines:^const wrong: Refuses = ",
     "engine/plugins.ts": "lines:^const (NAME|PLUGINS_MOST)"
   },
   ".agents/skills/game-design/SKILL.md": {
