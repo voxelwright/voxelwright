@@ -4,7 +4,7 @@ A floating "Support" button with no support behind it and no contact route. That
 launcher every site has, and nods to the old "don't press the red button" games. It dodges the pointer, gets
 annoyed when caught, and on a second catch stages a standoff before it leaves.
 
-Only the standalone 3D landing mounts it (`support()` in `generator/pages.mjs`, on the `home` page), in both the
+Only the standalone 3D landing mounts it (`support()` in `generator/pages.ts`, on the `home` page), in both the
 city and the plain view. The landing is built only when the site owns its origin
 (`base: "/"`), so zahynailo.dev does not show it today ([the site guide](../../../../guide/site.md#the-landing)).
 A page includes it like this:
@@ -77,5 +77,5 @@ focus and Escape in Chromium and WebKit. `REQUIRE_WORLD=1` requires the live can
 go under `.shots/support/` (or `OUT`).
 
 **This check is out of date.** On the full-screen city the button waits off-screen until the park sign's Support
-control summons it, so the script's first step (a visible Support key on `/`) times out. `scripts/landing/check-eggs.mjs`
+control summons it, so the script's first step (a visible Support key on `/`) times out. `scripts/landing/check-eggs.ts`
 covers the summoned button meanwhile.

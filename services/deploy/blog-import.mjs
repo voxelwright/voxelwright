@@ -17,8 +17,8 @@ import { join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { BLOG_DB, BLOG_MEDIA, blogStoreProblem } from './blog-db.mjs'
 import { mediaKey, SCHEMA } from './blog-store.mjs'
-import { ASSET_TYPES, extensionOf, isPostFile } from '../site/lib/editor/files.mjs'
-import { isValidSlug, parseFrontMatter, setDraftFlag } from '../site/lib/editor/markdown.mjs'
+import { ASSET_TYPES, extensionOf, isPostFile } from '../site/lib/editor/files.ts'
+import { isValidSlug, parseFrontMatter, setDraftFlag } from '../site/lib/editor/markdown.ts'
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
 const walk = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)]))
@@ -143,7 +143,7 @@ export async function importPosts({ dir, remote = false, write = false, persistT
 
 /** The page readers get, from the renderer the editor uses. */
 async function render({ slug, source, folder, files }) {
-  const { renderForPublish } = await import('../site/lib/editor/publish-render.mjs')
+  const { renderForPublish } = await import('../site/lib/editor/publish-render.ts')
   const at = new Map(files.map((f) => [f.name, f.path]))
   const { errors, rendered, hero } = await renderForPublish(source, { slug, files: [...at.keys()], read: async (name) => new Uint8Array(readFileSync(at.get(name))) })
   if (errors.length) throw new Error(`${folder}: ${errors.join('; ')}`)

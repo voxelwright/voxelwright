@@ -7,8 +7,8 @@ import path from "node:path";
 import { test } from "node:test";
 import { execFileSync } from "node:child_process";
 import { verifyAccessJwt, b64url, loginOptions, MAX_PENDING_CHALLENGES } from "./worker/src/auth.mjs";
-import { checkSubmission } from "./core.mjs";
-import { setupGit, publishGit } from "./store-git.mjs";
+import { checkSubmission } from "./core.ts";
+import { setupGit, publishGit } from "./store-git.ts";
 
 const enc = (o) => b64url.encode(new TextEncoder().encode(JSON.stringify(o)));
 const { publicKey, privateKey } = await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"]);

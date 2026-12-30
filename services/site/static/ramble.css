@@ -1,4 +1,4 @@
-/* The author off track (lib/ramble.mjs): a dashed line leaves the text at the first label and comes back at the
+/* The author off track (lib/ramble.ts): a dashed line leaves the text at the first label and comes back at the
    last, like a detour on a map. Used by the post's page and by the drafts editor, so it takes its ink from either. */
 aside.ramble[class] {
   --_quiet: var(--vx-ink-quiet, var(--muted));

@@ -17,7 +17,7 @@ import { createBlogStore, fitsRender, renderedPost } from './blog-store.mjs'
 import { orNotFoundPage } from './not-found.mjs'
 import siteWorker, { SECURITY_HEADERS } from '../site/src/worker.mjs'
 import siteConfig from '../site/site.config.mjs'
-import { ASSET_TYPES, extensionOf, FILE_MAX_BYTES, isPostFile } from '../site/lib/editor/files.mjs'
+import { ASSET_TYPES, extensionOf, FILE_MAX_BYTES, isPostFile } from '../site/lib/editor/files.ts'
 import {
   countWords,
   isValidSlug,
@@ -27,14 +27,14 @@ import {
   setDraftFlag,
   slugify,
   validatePostSource,
-} from '../site/lib/editor/markdown.mjs'
+} from '../site/lib/editor/markdown.ts'
 import {
   DRAFTS_CLIENT_JS,
   EDITOR_CLIENT_JS,
   editorSecurityHeaders,
   renderDraftsPage,
   renderEditorPage,
-} from '../site/lib/editor/ui.mjs'
+} from '../site/lib/editor/ui.ts'
 
 function isEditorRoute(pathname) {
   return (

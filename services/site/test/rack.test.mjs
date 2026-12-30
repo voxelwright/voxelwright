@@ -1,13 +1,13 @@
-// The blog as rack hardware (generator/rack.mjs): one cap an action, no lamp that cannot be lit or is
+// The blog as rack hardware (generator/rack.ts): one cap an action, no lamp that cannot be lit or is
 // not there when dark, nothing drawn outside the kit's light, and only published words in the search.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { build, rackPictures } from "../generator/build.mjs";
+import { build, rackPictures } from "../generator/build.ts";
 import { HARDWARE_BUILD_KEY, HARDWARE_PICKED_KEY, HARDWARE_PRESETS, linkWithFinish, saveHardwareBuild, takeFinish } from "voxelmorphism/hardware-theme";
-import { hero, sections, WEAR } from "../generator/rack.mjs";
+import { hero, sections, WEAR } from "../generator/rack.ts";
 import { search } from "../static/rack/search.js";
 
 const ROOT = path.resolve(import.meta.dirname, "..");

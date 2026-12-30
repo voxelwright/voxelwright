@@ -3,7 +3,7 @@
 // Docs: https://developers.cloudflare.com/cf/projects/cloudflare-config/index.md
 import { bindings, defineConfig } from "cf/config";
 import site from "./site.config.mjs";
-import { PAGE_ROUTE_PATTERNS } from "./lib/paths.mjs";
+import { PAGE_ROUTE_PATTERNS } from "./lib/paths.ts";
 
 export default defineConfig(({ mode }) => {
   // The one switch is `negotiateMarkdown` in site.config.mjs. Dev (`--mode development`)

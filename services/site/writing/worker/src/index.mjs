@@ -11,7 +11,7 @@
 //
 // Posts live in D1 (index.md, the file list, every revision); files live in R2 under their
 // SHA-256, so a revision is just a list of hashes and old revisions cost nothing extra.
-import { checkSubmission } from "../../core.mjs";
+import { checkSubmission } from "../../core.ts";
 import * as auth from "./auth.mjs";
 import { EDIT_HTML, EDIT_JS } from "./edit-page.mjs";
 

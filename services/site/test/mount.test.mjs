@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { build, ContentError } from "../generator/build.mjs";
+import { build, ContentError } from "../generator/build.ts";
 import site from "../site.config.mjs";
 
 const post = (dir, slug, body) => {

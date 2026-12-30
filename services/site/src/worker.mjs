@@ -1,6 +1,6 @@
 // Runs only on page routes (see PAGE_ROUTE_PATTERNS) and only when Markdown negotiation is on.
 // `Accept: text/markdown` gets the page's static .md twin; everything else gets the HTML asset.
-import { isPageRoute, markdownTwin, normalizeBase } from "../lib/paths.mjs";
+import { isPageRoute, markdownTwin, normalizeBase } from "../lib/paths.ts";
 import site from "../site.config.mjs";
 
 const BASE = normalizeBase(site.base);

@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
-import { build } from "../generator/build.mjs";
+import { build } from "../generator/build.ts";
 
 function* files(dir) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -33,7 +33,7 @@ test("every vx- class on a page is in the installed kit", async () => {
         }
       }
     }
-    assert.deepEqual([...missing], [], "classes the site kit does not style (add the part to PARTS in generator/kit.mjs)");
+    assert.deepEqual([...missing], [], "classes the site kit does not style (add the part to PARTS in generator/kit.ts)");
   } finally {
     fs.rmSync(out, { recursive: true, force: true });
   }
@@ -63,14 +63,14 @@ test("the built kit loads with its renderer and local assets", async () => {
 });
 
 test("every selected part is used by the site", async () => {
-  const { PARTS } = await import("../generator/kit.mjs");
+  const { PARTS } = await import("../generator/kit.ts");
   function* walk(dir) {
     for (const e of fs.readdirSync(path.join(import.meta.dirname, "..", dir), { withFileTypes: true })) {
       const rel = path.join(dir, e.name);
-      if (rel === "generator/kit.mjs") continue;
+      if (rel === "generator/kit.ts") continue;
       if (rel.startsWith(path.join("static", "vendor"))) continue;
       if (e.isDirectory()) yield* walk(rel);
-      else if (/\.(mjs|js|css)$/.test(e.name)) yield fs.readFileSync(path.join(import.meta.dirname, "..", rel), "utf8");
+      else if (/\.(mjs|js|ts|css)$/.test(e.name)) yield fs.readFileSync(path.join(import.meta.dirname, "..", rel), "utf8");
     }
   }
   const sources = ["generator", "lib", "static"].flatMap((dir) => [...walk(dir)]).join("\n");

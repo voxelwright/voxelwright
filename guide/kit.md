@@ -251,7 +251,7 @@ PORT=5989 node tools/parts.mjs thing     # the harness and the part's own check
 
 `npm pack` in `engine/kit` runs `browser.mjs` (the `prepare` script) and packs the same modules as plain JavaScript.
 
-The site depends on the kit as `"voxelmorphism": "file:../../engine/kit"` in `services/site/package.json`. `buildKit` in `services/site/generator/kit.mjs` builds only what the site uses:
+The site depends on the kit as `"voxelmorphism": "file:../../engine/kit"` in `services/site/package.json`. `buildKit` in `services/site/generator/kit.ts` builds only what the site uses:
 
 1. `copyModules` writes the kit into a temporary folder.
 2. `PARTS` lists each part the site uses, keyed by its exported name, with its script in `src/components` and its sheet in `css/` (either may be `null`). The build rewrites the kit's `components` list to those names, drops the other component imports, and fails if a listed part is missing from the kit.

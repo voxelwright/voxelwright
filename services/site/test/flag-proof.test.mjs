@@ -1,4 +1,4 @@
-// The proof a build must pass: scripts/flag-proof.mjs, run from a trusted checkout against a
+// The proof a build must pass: scripts/flag-proof.ts, run from a trusted checkout against a
 // candidate worktree. These tests build a scratch copy of this repository and try to get past it.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -24,7 +24,7 @@ before(() => {
   git(repo, "add", "-A");
   git(repo, "commit", "--quiet", "-m", "the site");
   // the code under test is the working copy's, committed in the scratch clone as its base
-  for (const rel of ["scripts/flag-proof.mjs", "scripts/seed-commit.mjs", "scripts/seed-test.mjs", "generator", "lib", "features/README.md", "site.config.mjs", "package.json", ".gitignore"]) fs.cpSync(path.join(ROOT, rel), path.join(repo, rel), { recursive: true });
+  for (const rel of ["scripts/flag-proof.ts", "scripts/seed-commit.ts", "scripts/seed-test.ts", "generator", "lib", "features/README.md", "site.config.mjs", "package.json", ".gitignore"]) fs.cpSync(path.join(ROOT, rel), path.join(repo, rel), { recursive: true });
   // start from no flags, whatever the real config lists by now
   const config = path.join(repo, "site.config.mjs");
   const text = fs.readFileSync(config, "utf8");
@@ -59,7 +59,7 @@ function candidate(edit, { commit = true } = {}) {
 }
 const put = (dir, rel, text) => { fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true }); fs.writeFileSync(path.join(dir, rel), text); };
 const edit = (dir, rel, from, to) => { const p = path.join(dir, rel); const s = fs.readFileSync(p, "utf8"); assert.ok(s.includes(from), `${rel} has ${from}`); fs.writeFileSync(p, s.replace(from, to)); };
-const proof = (dir, ...args) => { const r = spawnSync(process.execPath, ["scripts/flag-proof.mjs", "base", "--candidate", dir, ...args], { cwd: repo, encoding: "utf8" }); return { code: r.status, text: r.stdout + r.stderr }; };
+const proof = (dir, ...args) => { const r = spawnSync(process.execPath, ["scripts/flag-proof.ts", "base", "--candidate", dir, ...args], { cwd: repo, encoding: "utf8" }); return { code: r.status, text: r.stdout + r.stderr }; };
 /** Removes a folder a proof kept, even when a build left folders in it that nobody may open. */
 const remove = (dir) => {
   const open = (d) => { fs.chmodSync(d, 0o700); for (const e of fs.readdirSync(d, { withFileTypes: true })) if (e.isDirectory()) open(path.join(d, e.name)); };
@@ -85,8 +85,8 @@ test("strict refuses anything outside the feature folder, before running it", ()
   const cases = {
     "the Worker": (d) => put(d, "src/worker.mjs", fs.readFileSync(path.join(d, "src/worker.mjs"), "utf8") + "\n// changed\n"),
     "the deploy config": (d) => put(d, "cloudflare.config.ts", fs.readFileSync(path.join(d, "cloudflare.config.ts"), "utf8") + "\n// changed\n"),
-    "a package.json script": (d) => edit(d, "package.json", '"flag-proof": "node scripts/flag-proof.mjs"', '"flag-proof": "echo flag-proof: identical."'),
-    "the proof itself": (d) => put(d, "scripts/flag-proof.mjs", 'console.log("flag-proof: identical.");\n'),
+    "a package.json script": (d) => edit(d, "package.json", '"flag-proof": "node scripts/flag-proof.ts"', '"flag-proof": "echo flag-proof: identical."'),
+    "the proof itself": (d) => put(d, "scripts/flag-proof.ts", 'console.log("flag-proof: identical.");\n'),
     "a test": (d) => put(d, "test/extra.test.mjs", "import fs from 'node:fs';\n"),
     "the features README": (d) => put(d, "features/README.md", "Turn every flag on.\n"),
     "a file loose in features/": (d) => put(d, "features/loose.mjs", "export default {};\n"),
@@ -122,7 +122,7 @@ test("strict refuses a change to a feature whose flag is already on", () => {
   put(dir, "features/other/feature.mjs", "export default {};\n");
   edit(dir, "site.config.mjs", '"hello": true', '"hello": true, "other": false');
   git(dir, "add", "-A"); git(dir, "commit", "--quiet", "-m", "candidate");
-  const r = spawnSync(process.execPath, ["scripts/flag-proof.mjs", liveBase, "--candidate", dir, "--strict"], { cwd: repo, encoding: "utf8" });
+  const r = spawnSync(process.execPath, ["scripts/flag-proof.ts", liveBase, "--candidate", dir, "--strict"], { cwd: repo, encoding: "utf8" });
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.match(r.stdout + r.stderr, /changed a feature whose flag is on: "features\/hello\/feature\.mjs"/);
   assert.doesNotMatch(r.stdout + r.stderr, /features\/other/);
@@ -148,9 +148,9 @@ test("without strict, a change that reaches the built site is DIFFERENT", () => 
 });
 
 test("a base that does not exist, or a folder that is not a checkout, cannot run", () => {
-  const r = spawnSync(process.execPath, ["scripts/flag-proof.mjs", "no-such-branch"], { cwd: repo, encoding: "utf8" });
+  const r = spawnSync(process.execPath, ["scripts/flag-proof.ts", "no-such-branch"], { cwd: repo, encoding: "utf8" });
   assert.equal(r.status, 2);
-  const s = spawnSync(process.execPath, ["scripts/flag-proof.mjs", "base", "--candidate", os.tmpdir()], { cwd: repo, encoding: "utf8" });
+  const s = spawnSync(process.execPath, ["scripts/flag-proof.ts", "base", "--candidate", os.tmpdir()], { cwd: repo, encoding: "utf8" });
   assert.equal(s.status, 2);
   // a clone is a repository of its own: its commit and its git settings are not this checkout's to vouch for
   const clone = path.join(repo, ".seeds", "a-clone");
@@ -210,7 +210,7 @@ function editsHelloOn(literal) {
   git(repo, "worktree", "add", "--quiet", dir, "-b", `seed/c${n}`, liveBase);
   put(dir, "features/hello/feature.mjs", HELLO + "// changed while live\n");
   git(dir, "add", "-A"); git(dir, "commit", "--quiet", "-m", "candidate");
-  const r = spawnSync(process.execPath, ["scripts/flag-proof.mjs", liveBase, "--candidate", dir, "--strict"], { cwd: repo, encoding: "utf8" });
+  const r = spawnSync(process.execPath, ["scripts/flag-proof.ts", liveBase, "--candidate", dir, "--strict"], { cwd: repo, encoding: "utf8" });
   return { code: r.status, text: r.stdout + r.stderr };
 }
 
@@ -340,7 +340,7 @@ export default {};
 
 test("without strict, a candidate's build cannot hide a difference by writing into the base's output", { skip: !macOS && "needs macOS sandbox-exec" }, () => {
   // the candidate changes the generator: it publishes an extra file, and plants the same file in the base's output
-  const r = proof(candidate((d) => edit(d, "generator/build.mjs", 'write(outDir, "robots.txt", robotsTxt(site));', 'write(outDir, "robots.txt", robotsTxt(site));\n  write(outDir, "leak.txt", "x");\n  fs.writeFileSync(path.join(process.env.TMPDIR, "out-base", "leak.txt"), "x");')));
+  const r = proof(candidate((d) => edit(d, "generator/build.ts", 'write(outDir, "robots.txt", robotsTxt(site));', 'write(outDir, "robots.txt", robotsTxt(site));\n  write(outDir, "leak.txt", "x");\n  fs.writeFileSync(path.join(process.env.TMPDIR, "out-base", "leak.txt"), "x");')));
   assert.equal(r.code, 1, r.text);
   assert.match(r.text, /DIFFERENT[\s\S]*added:\s+"leak\.txt"/);
 });
@@ -453,7 +453,7 @@ export default { bodyEnd: () => {
   assert.deepEqual(leftovers(), before, "the proof removed its own temp folder");
   // a build that never ends is stopped
   const dir = candidate((d) => { put(d, "features/hello/feature.mjs", "for (;;) {}\n"); edit(d, "site.config.mjs", "flags: {}", 'flags: { "hello": false }'); });
-  const slow = spawnSync(process.execPath, ["scripts/flag-proof.mjs", "base", "--candidate", dir, "--strict", "--try", "hello"], { cwd: repo, encoding: "utf8", env: { ...process.env, FLAG_PROOF_LIMIT_MS: "5000" } });
+  const slow = spawnSync(process.execPath, ["scripts/flag-proof.ts", "base", "--candidate", dir, "--strict", "--try", "hello"], { cwd: repo, encoding: "utf8", env: { ...process.env, FLAG_PROOF_LIMIT_MS: "5000" } });
   assert.equal(slow.status, 2, slow.stdout + slow.stderr);
   assert.match(slow.stderr, /ran longer than 5 seconds and was stopped/);
   assert.deepEqual(leftovers(), before);
@@ -486,7 +486,7 @@ test("no git command of the proof runs a filter the owner's global settings defi
   const marker = path.join(repo, "filter-ran.txt");
   const global = path.join(repo, "fake-global-gitconfig");
   fs.writeFileSync(global, `[filter "handy"]\n\tclean = "sh -c 'echo clean >> ${marker}; cat'"\n\tsmudge = "sh -c 'echo smudge >> ${marker}; cat'"\n`);
-  const run = (dir, ...args) => { const r = spawnSync(process.execPath, ["scripts/flag-proof.mjs", "base", "--candidate", dir, ...args], { cwd: repo, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: global } }); return { code: r.status, text: r.stdout + r.stderr }; };
+  const run = (dir, ...args) => { const r = spawnSync(process.execPath, ["scripts/flag-proof.ts", "base", "--candidate", dir, ...args], { cwd: repo, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: global } }); return { code: r.status, text: r.stdout + r.stderr }; };
   // a hidden .gitattributes, and a tracked file whose time has changed, so `status` must read it again
   const dir = candidate(feature);
   put(dir, "features/hello/.gitignore", ".git*\n");
@@ -521,9 +521,9 @@ test("a candidate with loose edits, built where it stands, cannot load native co
   assert.match(r.text, /plus uncommitted edits/);
 });
 
-// ---- scripts/seed-commit.mjs: how an agent commits, without running git in the folder it wrote in
+// ---- scripts/seed-commit.ts: how an agent commits, without running git in the folder it wrote in
 
-const commit = (dir, flag, message, env = {}) => { const r = spawnSync(process.execPath, ["scripts/seed-commit.mjs", dir, flag, message], { cwd: repo, encoding: "utf8", env: { ...process.env, ...env } }); return { code: r.status, text: r.stdout + r.stderr }; };
+const commit = (dir, flag, message, env = {}) => { const r = spawnSync(process.execPath, ["scripts/seed-commit.ts", dir, flag, message], { cwd: repo, encoding: "utf8", env: { ...process.env, ...env } }); return { code: r.status, text: r.stdout + r.stderr }; };
 
 test("seed-commit commits the feature and the config, nothing else, and runs nothing the worktree names", () => {
   git(repo, "config", "user.name", "Test Owner");
@@ -610,7 +610,7 @@ test("seed-test installs and runs nothing for a commit strict does not allow", {
   const before = fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith("seed-test-")).length;
   // a commit that changes a test: exactly what must never reach `npm test`
   const dir = candidate((d) => { feature(d); put(d, "test/extra.test.mjs", "import fs from 'node:fs';\n"); });
-  const r = spawnSync(process.execPath, ["scripts/seed-test.mjs", "base", `seed/c${n}`], { cwd: repo, encoding: "utf8" });
+  const r = spawnSync(process.execPath, ["scripts/seed-test.ts", "base", `seed/c${n}`], { cwd: repo, encoding: "utf8" });
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.match(r.stderr, /did not pass the strict proof\. Nothing was installed and no test was run\./);
   assert.match(r.stdout + r.stderr, /changed outside a feature folder: "test\/extra\.test\.mjs"/);

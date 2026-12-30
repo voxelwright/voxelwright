@@ -1,7 +1,7 @@
 // Works the blog's rack: the finish strip, the header's lamps and Light knob, the shortcuts etched
 // on the keys, how far a note has been read, and the two windows that open over a page (rack/).
 // A page is whole without it: its keys are links, and what only this script can work is hidden
-// until the page says it runs (html[data-js], generator/rack.mjs).
+// until the page says it runs (html[data-js], generator/rack.ts).
 import {
   applyHardwareBuild, cue, HARDWARE_BUILD_KEY, HARDWARE_PRESETS, keyIsTaken, linkWithFinish, loadHardwareBuild, saveHardwareBuild, sound, takeFinish,
 } from "./vendor/village/kit/src/hardware.js";

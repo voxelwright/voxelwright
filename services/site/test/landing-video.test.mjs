@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { statSync } from "node:fs";
 import { join } from "node:path";
-import { eggOverlay, landingVideos } from "../lib/egg-overlay.mjs";
+import { eggOverlay, landingVideos } from "../lib/egg-overlay.ts";
 import { moody, MOOD, PALETTES, reads, lampsUnder, fogUnder } from "../static/landing/mood.js";
 import { fitVideo, videoProgram } from "../static/landing/video.js";
 import { pictureSize } from "../static/landing/screen.js";

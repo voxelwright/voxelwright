@@ -49,7 +49,7 @@ Frank Schulenburg photographed *View of San Francisco from Ina Coolbrith Park-01
 
 - Source: the low-precision formulas of Jean Meeus, *Astronomical Algorithms*, as suncalc by Vladimir Agafonkin has them, https://github.com/mourner/suncalc
 - Licence: BSD 2-Clause, Copyright (c) 2014, Vladimir Agafonkin. The formulas are rewritten, not copied.
-- Where: `kits/open-world/astronomy.ts` (where the sun and moon stand over San Francisco, and how much of the moon is lit), and the sun in the head of every blog page (`services/site/generator/pages.mjs` `SF_NIGHT`).
+- Where: `kits/open-world/astronomy.ts` (where the sun and moon stand over San Francisco, and how much of the moon is lit), and the sun in the head of every blog page (`services/site/generator/pages.ts` `SF_NIGHT`).
 
 ## Live engine sound: Firing Order by Meenic (MIT)
 
@@ -89,8 +89,8 @@ The billboards in the game's San Francisco are real ones that two galleries list
 | `engine/kit/src/core/audio` | Press and release excerpts | [Mechvibes, Hải Nguyễn](https://github.com/hainguyents13/mechvibes/tree/16afce45bd7cf12be399e2d1a8d20f221067f534/soundpacks/keyboard/cherrymx-brown-pbt) | MIT | Yes, adjacent LICENSE |
 | `engine/core/engine-sound`, `engine/page/engine-sound.wasm` | Live engine sound, rewritten in Rust | [Firing Order, Meenic](https://github.com/Meenic/firing-order) | MIT | Yes, `engine/core/engine-sound/LICENSE` |
 | `services/site/static/landing/ina.webp`, `ina.faces.gz` | Landing render and geometry | Frank Schulenburg, Wikimedia Commons (above) | CC BY-SA 4.0 | Link in root credits |
-| `kits/open-world/astronomy.ts`, `services/site/generator/pages.mjs` | Rewritten astronomical formulas | Vladimir Agafonkin, SunCalc (above) | BSD-2-Clause | Full text in root NOTICE |
-| `services/site/lib/model-note.mjs` | The OpenAI, Claude and Google Gemini logos, on quotes from their models | Traced by [Simple Icons](https://github.com/simple-icons/simple-icons); each logo is its owner's trademark, used to name the model that is quoted | CC0-1.0 (the tracings) | No notice required |
+| `kits/open-world/astronomy.ts`, `services/site/generator/pages.ts` | Rewritten astronomical formulas | Vladimir Agafonkin, SunCalc (above) | BSD-2-Clause | Full text in root NOTICE |
+| `services/site/lib/model-note.ts` | The OpenAI, Claude and Google Gemini logos, on quotes from their models | Traced by [Simple Icons](https://github.com/simple-icons/simple-icons); each logo is its owner's trademark, used to name the model that is quoted | CC0-1.0 (the tracings) | No notice required |
 | `services/deploy/worker.mjs` | Weather observations at runtime | US National Weather Service | US public domain | Source linked above |
 | `engine/bay`, local bake outputs | Layer inventory including unresolved source terms | [Dataset and credit per layer](DATA-LICENSES.md) | Per source | Guide links, no bundled source licences |
 | Engine and vendored showcase desk materials | Walnut grain and contour lines | [Original NumPy/Pillow drawing](engine/kit/tools/draw-desk-materials.py), recovered from the session for commit 0125290. It reproduces both files byte for byte. | Apache-2.0 | Root licence |

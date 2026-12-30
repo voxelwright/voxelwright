@@ -5,8 +5,8 @@ export default {
   description: "Pavlo Zahynailo’s writing and interactive Voxelmorphism experiments.",
   language: "en",
   origin: "https://zahynailo.dev",
-  // Where the site is mounted on its origin (lib/paths.mjs). The personal front page
-  // (generator/front.mjs) owns "/" on zahynailo.dev, so the site lives under /blog/: the posts list
+  // Where the site is mounted on its origin (lib/paths.ts). The personal front page
+  // (generator/front.ts) owns "/" on zahynailo.dev, so the site lives under /blog/: the posts list
   // is /blog/, everything else the site has is below it, and the 3D landing is not built.
   // "/" builds the whole origin, with the landing at "/".
   base: "/blog/",
@@ -17,7 +17,7 @@ export default {
   // <link rel="alternate"> work either way and cost nothing.
   negotiateMarkdown: false,
 
-  // Every page is built from the Voxelmorphism kit (generator/pages.mjs, notes/voxelmorphism.md);
+  // Every page is built from the Voxelmorphism kit (generator/pages.ts, notes/voxelmorphism.md);
   // there are no alternative looks. The Ink design (iter-1) was retired on Nov 19.
 
   // The rail's sections, each with the tags that put a note in it. A note can be in several.

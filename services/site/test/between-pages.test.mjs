@@ -1,12 +1,12 @@
 // Moving between pages: the cache rules, the speculation rules and the view-transition hooks
-// every page carries. The browser side is scripts/check-transitions.mjs.
+// every page carries. The browser side is scripts/check-transitions.ts.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { build } from "../generator/build.mjs";
-import { directoryAssets } from "../scripts/serve.mjs";
+import { build } from "../generator/build.ts";
+import { directoryAssets } from "../scripts/serve.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const DEFAULT = "public, max-age=0, must-revalidate";

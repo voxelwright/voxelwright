@@ -1,7 +1,7 @@
 // The controls on zahynailo.dev's front page (#2288): the sky, the sound, the picture, the radio and the found secrets.
 //
 // This file and controls.css own how they look and move, built from the kit's hardware parts. What they control is the
-// `host` that home.js hands over. The markup is written into the page by generator/home-controls.mjs, so the keys are
+// `host` that home.js hands over. The markup is written into the page by generator/home-controls.ts, so the keys are
 // there with the first paint; `mountControls` makes them work, before the live city has come and with no city at all.
 
 /**

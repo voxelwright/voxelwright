@@ -11,11 +11,11 @@ A feature folder may hold:
   - `head(page, site)` returns HTML added before `</head>` on every page (return `""` to skip one);
   - `bodyEnd(page, site)` returns HTML added before `</body>` on every page;
   - `pages(site, { posts })` returns extra pages, each `{ path, kind, title, description, html, markdown }`
-    like the ones in `generator/pages.mjs`. `path` ends in `/` and must not be taken already. It is
+    like the ones in `generator/pages.ts`. `path` ends in `/` and must not be taken already. It is
     a path in the site's own tree, published under the site's `base` (`/hello/` → `/blog/hello/`).
 - `static/`, copied into the site (under its `base`) when the flag is on. An address written in
   `head` or `bodyEnd` names the base itself: `sitePath(site.base, "/hello/hello.js")` from
-  `lib/paths.mjs`. It cannot replace a file that is
+  `lib/paths.ts`. It cannot replace a file that is
   already there, and nothing at its top may have a name that starts with `_` or `.`: the host
   reads `_headers`, `_redirects` and their kind as rules for the whole site.
 
@@ -40,7 +40,7 @@ For a change made by an agent, run the proof from the main checkout against the 
 worktree, with `--strict`:
 
 ```sh
-node scripts/flag-proof.mjs <base> --candidate .seeds/<worktree> --strict
+node scripts/flag-proof.ts <base> --candidate .seeds/<worktree> --strict
 ```
 
 Run this way, the proof that is trusted is the main checkout's, not the copy in the worktree, and
@@ -52,12 +52,12 @@ record of its worktrees. Its git calls also leave out your global git settings a
 so a `.gitattributes` in the worktree cannot pick one of your filter commands (git-lfs, say) to
 run. On success it prints that commit in full, as `flag-proof: proven …`.
 
-An agent commits its change the same way, with `node scripts/seed-commit.mjs <worktree> <flag>
+An agent commits its change the same way, with `node scripts/seed-commit.ts <worktree> <flag>
 "<message>"` run from the main checkout: it commits `features/<flag>/` and `site.config.mjs` of
 that worktree and nothing else, as you, without starting git in the worktree. It refuses links,
 dotfiles and anything that is not a plain file of the feature's own.
 
-And it tests the same way: `node scripts/seed-test.mjs <base> <commit>` makes a fresh checkout
+And it tests the same way: `node scripts/seed-test.ts <base> <commit>` makes a fresh checkout
 of the commit in a new private temporary folder, proves it strictly, and only then installs the
 locked packages and runs the tests there, with npm's workspaces off. The tests are not sandboxed,
 so they never run in a folder an agent wrote in, nor in one beside it: npm takes a parent folder
@@ -104,7 +104,7 @@ What the proof does not cover:
   `git diff main...seed/<name>`.
 - A build can still see the names and sizes of files elsewhere on the machine, not what is in
   them. It can also learn your account's name, the machine's name and its network addresses.
-- The site's tests are not sandboxed. Run them with `scripts/seed-test.mjs`, never by hand in
+- The site's tests are not sandboxed. Run them with `scripts/seed-test.ts`, never by hand in
   a folder an agent wrote in or in one beside it.
 - An agent that runs these scripts can write to this repository, or it could not commit. The
   scripts protect you from what it leaves in its worktree. They do not protect you from an

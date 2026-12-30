@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { apartFromDefault } from './add-types.ts'
 import { fixture } from './fixture.ts'
 import { ReferenceFinder } from './references.ts'
 
@@ -222,4 +223,12 @@ test('an import resolves from its own folder only', () => {
   assert.equal(finder.rewrite('x/user.mjs', "import '../lib/a.mjs'").text, "import '../lib/a.ts'")
   assert.equal(finder.rewrite('x/user.mjs', "run('lib/a.mjs')").text, "run('lib/a.ts')")
   assert.equal(finder.rewrite('x/user.mjs', '`${root}/lib/a.mjs`').text, '`${root}/lib/a.ts`')
+})
+
+test('types asked for beside a default import become one line of their own', () => {
+  const source = "import a from './a.ts'\nimport make from \"made\"\nimport type { Held } from 'made'\n", at = source.indexOf(' from "made"')
+  const beside = (...names: string[]) => names.map((name) => ({ at, length: 0, add: `, { type ${name} }` }))
+  assert.deepEqual(apartFromDefault(source, beside('Env', 'Env', 'Page', 'Held')), [{ at: source.indexOf('import make'), length: 0, add: 'import type { Env, Page } from "made"\n' }])
+  const other = { at: 0, length: 0, add: "import type { Env } from 'made'\n" }
+  assert.deepEqual(apartFromDefault(source, [other, ...beside('Env')]), [other])
 })

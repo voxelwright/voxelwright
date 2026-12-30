@@ -1,5 +1,5 @@
 // zahynailo.dev's live view (#2288): the city seen from the park, drawn into a canvas of a page that is complete
-// without it (services/site/generator/home.mjs: the still of this very view, the signs' links, the fog and the
+// without it (services/site/generator/home.ts: the still of this very view, the signs' links, the fog and the
 // controls). The page loads this module once it has shown itself, and shows the canvas when the picture is in.
 //
 // It says what it needs, one import at a time, and holds nothing of the game: the core, the makers of cells, the march,

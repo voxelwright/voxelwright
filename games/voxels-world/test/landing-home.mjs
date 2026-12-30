@@ -31,7 +31,7 @@ console.log('one sky')
 {
   const page = await import('../../../services/site/static/home/sky.js')
   const city = await import('../places/sf/landing/sky.ts')
-  const { homePage } = await import('../../../services/site/generator/home.mjs')
+  const { homePage } = await import('../../../services/site/generator/home.ts')
   const { default: config } = await import('../../../services/site/site.config.mjs')
   const { html } = homePage(config)
   await check('the still and the city open at one hour, by night', () => {
@@ -71,7 +71,7 @@ console.log('one frame')
   })
 
   console.log('the page\'s links and stills')
-  const { STILLS, SIZES, stillFile } = await import('../../../services/site/generator/home.mjs')
+  const { STILLS, SIZES, stillFile } = await import('../../../services/site/generator/home.ts')
   const signs = new Set(json(join(here, 'sf/boards.json')).boards.map((b) => b.id))
   await check('every link stands on a sign of the realm, in both shapes', () => {
     assert.deepEqual(Object.keys(wide.signs).sort(), Object.keys(tall.signs).sort())

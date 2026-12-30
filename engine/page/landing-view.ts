@@ -20,7 +20,7 @@ export const PAD = 600
 /**
  * The widest window the city fills, width over height: the release's far model is cut for one 2019 by 865
  * (sf/far/landing.mjs), and past its sides there is water. The page's wide still has this shape
- * (services/site/scripts/stills.mjs).
+ * (services/site/scripts/stills.ts).
  */
 export const WIDEST = 2500 / 1080
 

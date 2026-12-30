@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { homeControls, homeControlsCss } from "../../generator/home-controls.mjs";
+import { homeControls, homeControlsCss } from "../../generator/home-controls.ts";
 
 const STATIC = path.resolve(import.meta.dirname, "../../static");
 const CREDITS = [{ name: "San Francisco open data", url: "https://datasf.org" }, { name: "USGS 3DEP lidar", url: "https://www.usgs.gov/3d-elevation-program" }, { name: "OpenStreetMap contributors", url: "https://www.openstreetmap.org/copyright" }, { name: "Radio stations and their artists" }];

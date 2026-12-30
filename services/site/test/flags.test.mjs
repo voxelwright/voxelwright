@@ -5,8 +5,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { build, ContentError } from "../generator/build.mjs";
-import { flagsOn } from "../lib/flags.mjs";
+import { build, ContentError } from "../generator/build.ts";
+import { flagsOn } from "../lib/flags.ts";
 
 const SITE = (await import("../site.config.mjs")).default;
 

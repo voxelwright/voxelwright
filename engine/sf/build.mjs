@@ -32,7 +32,7 @@ import { copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readF
 import { createHash } from 'node:crypto'
 import { availableParallelism, homedir } from 'node:os'
 import { Worker } from 'node:worker_threads'
-import { eggOverlay, landingVideos } from '../../services/site/lib/egg-overlay.mjs'
+import { eggOverlay, landingVideos } from '../../services/site/lib/egg-overlay.ts'
 import { memes } from './add-egg.mjs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'

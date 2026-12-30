@@ -14,7 +14,7 @@ test("the dev server does not start without the city it was told to show", () =>
   const empty = fs.mkdtempSync(path.join(os.tmpdir(), "site-preview-"));
   try {
     for (const named of [empty, path.join(empty, "nowhere")]) {
-      const run = spawnSync(process.execPath, ["scripts/dev.mjs"], { cwd: ROOT, env: { ...process.env, SITE_LANDING: named, SITE_PERSONAL_HOME: "1", PORT: "0" }, encoding: "utf8", timeout: 20_000 });
+      const run = spawnSync(process.execPath, ["scripts/dev.ts"], { cwd: ROOT, env: { ...process.env, SITE_LANDING: named, SITE_PERSONAL_HOME: "1", PORT: "0" }, encoding: "utf8", timeout: 20_000 });
       assert.equal(run.status, 1, run.stdout + run.stderr);
       assert.match(run.stderr, /holds no live city[\s\S]*run preview/);
     }

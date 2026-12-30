@@ -1,6 +1,6 @@
-/* A model's words in a post (lib/model-note.mjs): a quote in its maker's colour, under its maker's logo, so a
+/* A model's words in a post (lib/model-note.ts): a quote in its maker's colour, under its maker's logo, so a
    reader sees which model is speaking before reading a word. Used by the note's page and by the drafts
-   editor (lib/editor/ui.mjs), so it takes its ink from either. The makers' colours are the one thing here
+   editor (lib/editor/ui.ts), so it takes its ink from either. The makers' colours are the one thing here
    that is not a kit token: they name a company, not a state, and hold in every finish. */
 model-note { display: block; }
 blockquote.model-note[class] {

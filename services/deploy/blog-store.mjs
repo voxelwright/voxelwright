@@ -27,7 +27,7 @@ export const SCHEMA = [
     at TEXT NOT NULL
   )`,
   'CREATE INDEX IF NOT EXISTS revisions_by_post ON revisions (slug, seq)',
-  // what readers get of a published revision, made in the owner's browser (site/lib/editor/publish-render.mjs)
+  // what readers get of a published revision, made in the owner's browser (site/lib/editor/publish-render.ts)
   `CREATE TABLE IF NOT EXISTS renders (
     revision TEXT PRIMARY KEY,
     renderer TEXT NOT NULL,

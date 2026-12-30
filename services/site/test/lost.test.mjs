@@ -1,12 +1,12 @@
 // The 404 page ("lost in the fog"): its markup works at any depth and without a script, and
-// the fog's field and drift are stable. The browser side is scripts/check-lost.mjs.
+// the fog's field and drift are stable. The browser side is scripts/check-lost.ts.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { build } from "../generator/build.mjs";
-import { notFoundPage } from "../generator/pages.mjs";
+import { build } from "../generator/build.ts";
+import { notFoundPage } from "../generator/pages.ts";
 import { BANDS, MARGIN, field, place } from "../static/lost/fog.js";
 
 const SITE = (await import("../site.config.mjs")).default;
