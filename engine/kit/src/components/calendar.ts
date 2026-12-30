@@ -29,35 +29,55 @@ import { ring, hole, halo, byTheme, lightName, cap as capOf } from '../core/ligh
 import { cue } from '../core/sound.ts';
 import { listeners } from './util.ts';
 import { button } from './button.ts';
+import type { PartDefinition } from '../core/stage.ts';
+import type { On } from './util.ts';
+
+/** What the calendar says with `vx-choose`: the day as in a date input, or a range's two. done: a range has both its ends. */
+export interface CalendarChoice { value: string | string[]; done: boolean }
+
+/** What wire() gives the voxels: the keys and the weeks to draw, and what to call after each choice. */
+interface CalendarParts {
+  keys: HTMLElement[];
+  rows: HTMLElement[];
+  chose: () => void;
+  /** It took its name from its input. */
+  named?: boolean;
+}
+
+/** A day's cell. dom() puts one button in it. */
+type DayCell = HTMLElement & { firstElementChild: HTMLButtonElement };
+
+/** A language's week, which TypeScript's own Intl.Locale does not have yet: a method in newer browsers, a field in older ones. */
+interface LocaleWeek { getWeekInfo?(): { firstDay: number }; weekInfo?: { firstDay: number } }
 
 const DAY = 864e5;
 const GLOW = 0.07;
 
 // ---- days, as UTC midnights: no time zone moves a day
-const parse = (s: string) => (/^\d{4}-\d{2}-\d{2}$/.test(s || '') ? Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10)) : null);
-const iso = (t: string | number | Date) => new Date(t).toISOString().slice(0, 10);
-const first = (t: string | number | Date | null) => { const d = new Date(t); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1); };
-const months = (t: string | number | Date | null, n: number) => {
+const parse = (s: string | undefined) => (/^\d{4}-\d{2}-\d{2}$/.test(s || '') ? Date.UTC(+s!.slice(0, 4), +s!.slice(5, 7) - 1, +s!.slice(8, 10)) : null); // the pattern found it
+const iso = (t: number) => new Date(t).toISOString().slice(0, 10);
+const first = (t: number) => { const d = new Date(t); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1); };
+const months = (t: number, n: number) => {
   const d = new Date(t), y = d.getUTCFullYear(), m = d.getUTCMonth() + n;
   return Date.UTC(y, m, Math.min(d.getUTCDate(), new Date(Date.UTC(y, m + 1, 0)).getUTCDate()));
 };
 const localToday = () => { const n = new Date(); return Date.UTC(n.getFullYear(), n.getMonth(), n.getDate()); };
 
 /** The day a week begins on in a language, 0 Sunday to 6 Saturday. */
-export function weekStart(lang: string | Intl.Locale) {
+export function weekStart(lang: string): number {
   try {
-    const l = new Intl.Locale(lang), w = l.getWeekInfo?.() ?? l.weekInfo;
+    const l: Intl.Locale & LocaleWeek = new Intl.Locale(lang), w = l.getWeekInfo?.() ?? l.weekInfo;
     if (w?.firstDay) return w.firstDay % 7;
   } catch { /* an unknown language: below */ }
   return /^en(-US)?$/i.test(lang) ? 0 : 1;
 }
 
-const set = (el, name: string, v: string | null) => { if (v === null) { if (el.hasAttribute(name)) el.removeAttribute(name); } else if (el.getAttribute(name) !== v) el.setAttribute(name, v); };
+const set = (el: Element, name: string, v: string | null) => { if (v === null) { if (el.hasAttribute(name)) el.removeAttribute(name); } else if (el.getAttribute(name) !== v) el.setAttribute(name, v); };
 let ids = 0;
 
 /** The calendar's DOM: made once, found again after that. */
-function dom(el) {
-  let head = el.querySelector(':scope > .vx-calendar-head'), grid = el.querySelector(':scope > .vx-calendar-grid');
+function dom(el: HTMLElement): { head: HTMLElement; grid: HTMLElement; made: boolean } {
+  let head = el.querySelector<HTMLElement>(':scope > .vx-calendar-head'), grid = el.querySelector<HTMLElement>(':scope > .vx-calendar-grid');
   if (head && grid) return { head, grid, made: false };
   const id = `vx-cal-${++ids}`;
   head = document.createElement('div');
@@ -97,18 +117,20 @@ function dom(el) {
  * The calendar's behaviour, with voxels or without. Returns its keys and its week rows (for the
  * voxels) and `chose`, called after each choice.
  */
-function wire(el, on) {
+function wire(el: HTMLElement, on: On): CalendarParts {
+  // the page says that the ones it names are date inputs: nothing here asks
   const inputs = el.dataset.vxFor
-    ? el.dataset.vxFor.split(/\s+/).map((id: string) => document.getElementById(id)).filter(Boolean)
-    : [...el.querySelectorAll(':scope > input[type="date"]')];
-  const st = { keys: [], rows: [], chose: () => {} };
+    ? el.dataset.vxFor.split(/\s+/).map((id) => document.getElementById(id)).filter(Boolean) as HTMLInputElement[]
+    : [...el.querySelectorAll<HTMLInputElement>(':scope > input[type="date"]')];
+  const st: CalendarParts = { keys: [], rows: [], chose: () => {} };
   if (!inputs.length) return st;
   const range = inputs.length > 1;
   const { head, grid, made } = dom(el);
-  const [prev, month, next] = head.children;
-  const names = [...grid.querySelector('.vx-calendar-names').children];
-  const rows = [...grid.querySelectorAll(':scope > .vx-calendar-week')];
-  const cells = rows.flatMap((r) => [...r.children]);
+  // what is in these two is what dom() made
+  const [prev, month, next] = head.children as HTMLCollectionOf<HTMLElement>;
+  const names = [...grid.querySelector('.vx-calendar-names')!.children];
+  const rows = [...grid.querySelectorAll<HTMLElement>(':scope > .vx-calendar-week')];
+  const cells = rows.flatMap((r) => [...r.children as HTMLCollectionOf<DayCell>]);
   st.keys = [prev, next]; st.rows = rows;
   // the inputs that are the calendar's own are hidden: it stands in for them
   const own = inputs.filter((i) => el.contains(i) && !i.hidden);
@@ -121,13 +143,13 @@ function wire(el, on) {
   const lo = () => parse(inputs[0].min), hi = () => parse(inputs[0].max);
   const clampDay = (t: number) => { const a = lo(), b = hi(); return a !== null && t < a ? a : b !== null && t > b ? b : t; };
   const out = (t: number) => { const a = lo(), b = hi(); return (a !== null && t < a) || (b !== null && t > b); };
-  const values = () => inputs.map((i: { value: string }) => parse(i.value));
+  const values = () => inputs.map((i) => parse(i.value));
   // an input that cannot be changed: the month can still be read and turned, but no day chosen
   const locked = () => inputs.some((i) => i.disabled || i.readOnly);
   // the calendar is named by its input's name, which it hides: the grid then says the month
   if (own.length && !el.hasAttribute('aria-label') && !el.hasAttribute('aria-labelledby')) {
     const i = inputs[0], by = i.getAttribute('aria-labelledby');
-    const name = (by ? by.split(/\s+/).map((id: string) => document.getElementById(id)?.textContent.trim()).filter(Boolean).join(' ') : '') || i.getAttribute('aria-label') || [...(i.labels ?? [])].map((l) => l.textContent.trim()).join(' ');
+    const name = (by ? by.split(/\s+/).map((id) => document.getElementById(id)?.textContent.trim()).filter(Boolean).join(' ') : '') || i.getAttribute('aria-label') || [...(i.labels ?? [])].map((l) => l.textContent.trim()).join(' ');
     if (name) { el.setAttribute('role', 'group'); el.setAttribute('aria-label', range ? [name, inputs[1].getAttribute('aria-label')].filter(Boolean).join(', ') : name); st.named = true; }
   }
 
@@ -137,7 +159,7 @@ function wire(el, on) {
 
   const render = (take = false) => {
     const L = lang(), ws = el.dataset.vxWeekStart !== undefined ? Number(el.dataset.vxWeekStart) % 7 : weekStart(L);
-    const fmt = (o: { weekday?: string; day?: string; month?: string; year?: string }) => new Intl.DateTimeFormat(L, { timeZone: 'UTC', ...o });
+    const fmt = (o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat(L, { timeZone: 'UTC', ...o });
     const long = fmt({ weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
     month.textContent = fmt({ month: 'long', year: 'numeric' }).format(view);
     // the names of the days, from a week that begins on the right day (4 January 1970 was a Sunday)
@@ -180,7 +202,7 @@ function wire(el, on) {
 
   // a day chosen: the input says so, as if it had been typed in
   let writing = false;
-  const write = (input: { value: string; dispatchEvent: (arg0: Event) => void }, t: number | null) => {
+  const write = (input: HTMLInputElement, t: number | null) => {
     const v = t === null ? '' : iso(t);
     if (input.value === v) return;
     writing = true;
@@ -189,7 +211,7 @@ function wire(el, on) {
     input.dispatchEvent(new Event('change', { bubbles: true }));
     writing = false;
   };
-  const choose = (t: number | null) => {
+  const choose = (t: number) => {
     if (locked()) return;
     let done = true;
     if (!range) write(inputs[0], t);
@@ -203,38 +225,38 @@ function wire(el, on) {
     if (first(t) !== view) view = first(t);
     render(grid.contains(document.activeElement));
     st.chose();
-    el.dispatchEvent(new CustomEvent('vx-choose', { bubbles: true, detail: { value: range ? inputs.map((i) => i.value) : inputs[0].value, done } }));
+    el.dispatchEvent(new CustomEvent<CalendarChoice>('vx-choose', { bubbles: true, detail: { value: range ? inputs.map((i) => i.value) : inputs[0].value, done } }));
   };
 
   on(grid, 'click', (e) => {
-    const btn = e.target.closest('.vx-calendar-day');
+    const btn = (e.target as Element).closest<HTMLElement>('.vx-calendar-day');
     if (!btn || btn.getAttribute('aria-disabled') === 'true') return;
-    choose(parse(btn.dataset.vxDay));
+    choose(parse(btn.dataset.vxDay)!); // render() has given each day its date, here and below
   });
   on(grid, 'keydown', (e) => {
-    const btn = e.target.closest?.('.vx-calendar-day');
+    const btn = (e.target as Element).closest?.<HTMLElement>('.vx-calendar-day');
     if (!btn || e.altKey || e.ctrlKey || e.metaKey) return;
-    const t = parse(btn.dataset.vxDay), flip = rtl() ? -1 : 1;
+    const t = parse(btn.dataset.vxDay)!, flip = rtl() ? -1 : 1;
     const ws = el.dataset.vxWeekStart !== undefined ? Number(el.dataset.vxWeekStart) % 7 : weekStart(lang());
     const back = (new Date(t).getUTCDay() - ws + 7) % 7;
-    const to = {
+    const to = ({
       ArrowRight: t + flip * DAY, ArrowLeft: t - flip * DAY, ArrowDown: t + 7 * DAY, ArrowUp: t - 7 * DAY,
       Home: t - back * DAY, End: t + (6 - back) * DAY,
       PageUp: months(t, e.shiftKey ? -12 : -1), PageDown: months(t, e.shiftKey ? 12 : 1),
-    }[e.key];
+    } as Record<string, number | undefined>)[e.key];
     if (to === undefined) return;
     e.preventDefault();
     go(to, true);
   });
   // the tab stop follows a day that is pressed or tabbed to
   on(grid, 'focusin', (e) => {
-    const btn = e.target.closest?.('.vx-calendar-day');
+    const btn = (e.target as Element).closest?.<HTMLElement>('.vx-calendar-day');
     if (!btn) return;
-    const t = parse(btn.dataset.vxDay);
+    const t = parse(btn.dataset.vxDay)!;
     if (t !== focus) { focus = t; for (const c of cells) c.firstElementChild.tabIndex = c.firstElementChild === btn ? 0 : -1; }
   });
-  const turn = (dir: number) => (e: { currentTarget: { getAttribute: (arg0: string) => string } }) => {
-    if (e.currentTarget.getAttribute('aria-disabled') === 'true') return;
+  const turn = (dir: number) => (e: MouseEvent) => {
+    if ((e.currentTarget as Element).getAttribute('aria-disabled') === 'true') return;
     view = months(view, dir);
     focus = clampDay(months(focus, dir));
     if (first(focus) !== view) focus = clampDay(view);
@@ -259,7 +281,7 @@ function wire(el, on) {
   on.watch(el, { attributes: true, attributeFilter: ['lang', 'data-vx-today', 'data-vx-week-start', 'data-vx-prev', 'data-vx-next'] }, () => render(false));
 
   // when these listeners go, the calendar is the input it began as
-  on({ addEventListener() {}, removeEventListener() { for (const i of own) i.hidden = false; if (st.named) { el.removeAttribute('role'); el.removeAttribute('aria-label'); } if (made) { head.remove(); grid.remove(); } } }, 'end', render);
+  on({ addEventListener() {}, removeEventListener() { for (const i of own) i.hidden = false; if (st.named) { el.removeAttribute('role'); el.removeAttribute('aria-label'); } if (made) { head.remove(); grid.remove(); } } }, 'end', render as () => void); // nothing sends 'end'
   render(false);
   return st;
 }
@@ -276,8 +298,9 @@ export const calendarWeek = {
 
   build(live, m) {
     const { el, vx, H } = live, D = live.look.well;
-    const mat = lightName(el.closest('.vx-calendar') ?? el, 'light');
-    const cells = [...el.children].filter((c) => c.classList.contains('vx-calendar-cell')).map((c) => ({
+    const mat = lightName(el.closest<HTMLElement>('.vx-calendar') ?? el, 'light');
+    // (the canvas is among the children too, until the filter)
+    const cells = [...el.children as HTMLCollectionOf<DayCell>].filter((c) => c.classList.contains('vx-calendar-cell')).map((c) => ({
       x: Math.round(c.offsetLeft / vx), w: Math.round(c.offsetWidth / vx),
       mark: c.dataset.vxMark, today: c.firstElementChild?.getAttribute('aria-current') === 'date', btn: c.firstElementChild,
     }));
@@ -322,9 +345,9 @@ export const calendarWeek = {
     for (const c of cells) live.label(c.btn, () => 0);
   },
 
-  pose(live: { glowStrength: number }) { live.glowStrength = halo(GLOW) * byTheme(live); },
+  pose(live) { live.glowStrength = halo(GLOW) * byTheme(live); },
 
-  bind(live: { el: Node; rebuild: () => void }) {
+  bind(live) {
     const on = listeners();
     // a day chosen, today moved, a month turned: the week is drawn again
     on.watch(live.el, { attributes: true, subtree: true, attributeFilter: ['data-vx-mark', 'aria-current'] }, () => live.rebuild());
@@ -332,7 +355,7 @@ export const calendarWeek = {
     if (cal) on.watch(cal, { attributes: true, attributeFilter: ['data-vx-light'] }, () => live.rebuild());
     return on.done;
   },
-};
+} satisfies PartDefinition;
 
 export const calendar = {
   name: 'calendar',
@@ -340,9 +363,9 @@ export const calendar = {
   pad: 0,
 
   bind(live) {
-    const on = listeners(), st = wire(live.el, on), added = [];
+    const on = listeners(), st = wire(live.el, on), added: HTMLElement[] = [];
     // the keys and the weeks were made just now, after the page was adopted: they are added here
-    for (const [node, def] of [...st.keys.map((k) => [k, button]), ...st.rows.map((r) => [r, calendarWeek])]) {
+    for (const [node, def] of [...st.keys.map((k): [HTMLElement, PartDefinition] => [k, button]), ...st.rows.map((r): [HTMLElement, PartDefinition] => [r, calendarWeek])]) {
       if (live.stage.lives.has(node)) continue;
       live.stage.add(node, def);
       added.push(node);
@@ -352,4 +375,4 @@ export const calendar = {
   },
 
   plain(el, on) { wire(el, on); },
-};
+} satisfies PartDefinition;

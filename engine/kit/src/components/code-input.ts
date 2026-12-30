@@ -19,18 +19,26 @@
 import { hole, halo, warmth, lightName } from '../core/light.ts';
 import { CALM } from '../core/motion.ts';
 import { listeners } from './util.ts';
+import type { Live, PartDefinition } from '../core/stage.ts';
+import type { On } from './util.ts';
+
+/** What the input says with `vx-complete`. */
+export interface CodeComplete { value: string }
+
+/** The windows of a row, one a character. None where the row has no input. */
+interface CodeWindows { cells: HTMLElement[] }
 
 const GLOW = 0.05;
 
-function wire(el: Element, on) {
-  const input = el.querySelector(':scope > input');
-  const st = { cells: [] as Element[] };
+function wire(el: HTMLElement, on: On): CodeWindows {
+  const input = el.querySelector<HTMLInputElement>(':scope > input');
+  const st: CodeWindows = { cells: [] };
   if (!input) return st;
   const n = Math.max(1, Number(input.getAttribute('maxlength')) || Number(getComputedStyle(el).getPropertyValue('--vx-otp-n')) || 6);
   const letters = input.inputMode === 'text';
 
   // a window a character, under the input
-  let cells = [...el.querySelectorAll(':scope > .vx-otp-cell')];
+  let cells = [...el.querySelectorAll<HTMLElement>(':scope > .vx-otp-cell')];
   const made = !cells.length;
   if (made) {
     for (let i = 0; i < n; i++) { const c = document.createElement('span'); c.className = 'vx-otp-cell'; c.setAttribute('aria-hidden', 'true'); el.insertBefore(c, input); cells.push(c); }
@@ -60,14 +68,15 @@ function wire(el: Element, on) {
     const w = keep(v).slice(0, n);
     if (w !== v) { input.value = w; const c = Math.min(w.length, keep(v.slice(0, at)).length); input.setSelectionRange(c, c); }
     mark();
-    if (w.length === n && !told) { told = true; input.dispatchEvent(new CustomEvent('vx-complete', { bubbles: true, detail: { value: w } })); }
+    if (w.length === n && !told) { told = true; input.dispatchEvent(new CustomEvent<CodeComplete>('vx-complete', { bubbles: true, detail: { value: w } })); }
     if (w.length < n) told = false;
   };
 
   // typing on a window that holds a character replaces it, as it would on a form on paper
+  // (selectionStart is null only for a type that tells no caret, such as email or number: a code's input is text)
   on(input, 'beforeinput', (e) => {
     if (e.inputType !== 'insertText' || !e.data || e.data.length !== 1) return;
-    const a = input.selectionStart, b = input.selectionEnd;
+    const a = input.selectionStart!, b = input.selectionEnd;
     if (a === b && a < input.value.length) input.setSelectionRange(a, a + 1);
     else if (a === b && input.value.length >= n) e.preventDefault(); // every window is full
   });
@@ -77,7 +86,7 @@ function wire(el: Element, on) {
   on(document, 'selectionchange', () => { if (document.activeElement === input) mark(); });
   on(input, 'keyup', mark);
   // a press on a window goes to it: the caret goes before its character (or after the last)
-  on(input, 'pointerup', (e: { button: number; clientX: number }) => {
+  on(input, 'pointerup', (e) => {
     if (e.button !== 0 || input.selectionStart !== input.selectionEnd) return;
     const r = cells[0].getBoundingClientRect(), pitch = cells.length > 1 ? cells[1].getBoundingClientRect().left - r.left : r.width;
     const i = Math.max(0, Math.min(input.value.length, Math.floor((e.clientX - r.left) / pitch)));
@@ -90,6 +99,8 @@ function wire(el: Element, on) {
   return st;
 }
 
+interface CodeCellState { off: boolean }
+
 // A window: a well a character wide. Its rim is warm at rest, the accent where the next
 // character goes, red when the code is wrong; switched off, it is a slate hole with no light.
 export const codeCell = {
@@ -100,7 +111,7 @@ export const codeCell = {
   glowStrength: halo(GLOW),
 
   build(live, m) {
-    const { el } = live, input = el.parentElement?.querySelector(':scope > input');
+    const { el } = live, input = el.parentElement?.querySelector<HTMLInputElement>(':scope > input');
     const bad = input?.getAttribute('aria-invalid') === 'true', off = !!input?.disabled, active = el.hasAttribute('data-vx-active');
     const wall = off ? 'slate' : bad ? 'light-stop' : active ? 'light' : lightName(el.parentElement ?? el, 'light-warm');
     hole(live, m, { depth: live.look.well, wall, floor: off ? 'slate' : 'floor' });
@@ -114,14 +125,19 @@ export const codeCell = {
     live.glowRadius = 3 + lit;
   },
 
-  bind(live: { el: Node; rebuild: () => void }) {
-    const on = listeners(), input = live.el.parentElement?.querySelector(':scope > input');
+  bind(live: Live) { // the readout's window uses it too, and keeps other things in its state
+    const on = listeners(), input = live.el.parentElement?.querySelector<HTMLInputElement>(':scope > input');
     // the mark moves many times a second while typing: the window swaps its light, it does not animate
     on.watch(live.el, { attributes: true, attributeFilter: ['data-vx-active'] }, () => live.rebuild());
     if (input) on.watch(input, { attributes: true, attributeFilter: ['disabled', 'aria-invalid'] }, () => live.rebuild());
     return on.done;
   },
-};
+} satisfies PartDefinition<HTMLElement, CodeCellState>;
+
+interface ReadoutState {
+  /** The `tintRevision` its glow was last laid over. */
+  tint?: number;
+}
 
 // Six adjacent pockets in a shallow metal receiver. Each pitch includes one
 // course of the common rail on either side of the window.
@@ -134,7 +150,7 @@ const readoutCell = {
 
   build(live, m) {
     const { W, H, el } = live;
-    const input = el.parentElement.querySelector('input');
+    const input = el.parentElement!.querySelector('input')!; // the row made this window for its input
     const on = !input.disabled && (input.getAttribute('aria-invalid') === 'true' || el.hasAttribute('data-vx-active'));
     const lens = on ? (input.getAttribute('aria-invalid') === 'true' ? 'light-stop' : 'light') : 'lens';
     const { floor } = hole(live, m, { y: 1, h: H - 2, depth: 1, wall: 'slate', floor: 'gasket' });
@@ -171,7 +187,7 @@ const readoutCell = {
       }
     }
   },
-};
+} satisfies Omit<PartDefinition<HTMLElement, ReadoutState>, 'selector'>;
 
 export const codeInput = {
   name: 'code-input',
@@ -179,12 +195,12 @@ export const codeInput = {
   pad: 0,
 
   bind(live) {
-    const on = listeners(), st = wire(live.el, on), added: Element[] = [];
+    const on = listeners(), st = wire(live.el, on), added: HTMLElement[] = [];
     // the windows were made just now, after the page was adopted: they are added here
-    const cell = live.el.hasAttribute('data-vx-readout') ? readoutCell : codeCell;
+    const cell = live.el.hasAttribute('data-vx-readout') ? readoutCell as PartDefinition : codeCell; // adopt() never looks for a readout's window, so it has no selector
     for (const c of st.cells) if (!live.stage.lives.has(c)) { live.stage.add(c, cell); added.push(c); }
     return () => { for (const c of added) live.stage.remove(c); on.done(); };
   },
 
-  plain(el: Element, on) { wire(el, on); },
-};
+  plain(el, on) { wire(el, on); },
+} satisfies PartDefinition;

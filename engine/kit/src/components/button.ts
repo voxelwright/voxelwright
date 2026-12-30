@@ -101,9 +101,9 @@ export const button = {
     const ink = mat === 'enamel' || mat === 'walnut' || (mat === 'brick' && !night) ? 'ivory' : mat === 'brick' ? 'slate' : 'ink';
     capIcon(live, cap, look.inlay ? depth - 1 : depth, off ? 'slate' : ink);
     live.state.off = off;
-    live.state.top = depth; // the label below reads it
+    live.state.top = depth;
     live.faceZ = depth;
-    live.label(el.querySelector(':scope > .vx-label'), () => live.state.top! + cap.tz);
+    live.label(el.querySelector(':scope > .vx-label'), () => live.state.top! + cap.tz); // set above
   },
 
   pose(live) {

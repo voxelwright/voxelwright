@@ -18,13 +18,17 @@
 // is the browser's own, and the calendar follows it.
 
 import { listeners } from './util.ts';
+import type { PartDefinition } from '../core/stage.ts';
+import type { CalendarChoice } from './calendar.ts';
+import type { On } from './util.ts';
 
-function wire(el, on) {
-  const key = el.querySelector(':scope > [popovertarget]');
-  const float = key && document.getElementById(key.getAttribute('popovertarget'));
-  const cal = float?.querySelector('.vx-calendar');
+function wire(el: HTMLElement, on: On): void {
+  const key = el.querySelector<HTMLElement>(':scope > [popovertarget]');
+  const float = key && document.getElementById(key.getAttribute('popovertarget')!); // it was found by it
+  const cal = float?.querySelector<HTMLElement>('.vx-calendar');
   if (!key || !float || !cal) return;
-  const inputs = (cal.dataset.vxFor || '').split(/\s+/).map((id: string) => document.getElementById(id)).filter(Boolean);
+  // the page says these are its date inputs: nothing here asks
+  const inputs = (cal.dataset.vxFor || '').split(/\s+/).map((id) => document.getElementById(id)).filter(Boolean) as HTMLInputElement[];
   if (!inputs.length) return;
   if (!key.hasAttribute('aria-haspopup')) key.setAttribute('aria-haspopup', 'dialog');
 
@@ -33,7 +37,7 @@ function wire(el, on) {
   const name = () => {
     const say = key.dataset.vxSay || 'Choose a date';
     const fmt = new Intl.DateTimeFormat(lang(), { timeZone: 'UTC', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
-    const words = inputs.map((i: { value: string }) => (/^\d{4}-\d{2}-\d{2}$/.test(i.value) ? fmt.format(Date.parse(i.value)) : '')).filter(Boolean);
+    const words = inputs.map((i) => (/^\d{4}-\d{2}-\d{2}$/.test(i.value) ? fmt.format(Date.parse(i.value)) : '')).filter(Boolean);
     const v = words.length ? `${say}, ${words.join(' – ')}` : say;
     if (key.getAttribute('aria-label') !== v) key.setAttribute('aria-label', v);
   };
@@ -42,16 +46,16 @@ function wire(el, on) {
   // an input that cannot be changed: its key cannot open the calendar either
   const lock = () => { const off = inputs.every((i) => i.disabled || i.readOnly); if (off !== (key.getAttribute('aria-disabled') === 'true')) { if (off) key.setAttribute('aria-disabled', 'true'); else key.removeAttribute('aria-disabled'); } };
   for (const i of inputs) on.watch(i, { attributes: true, attributeFilter: ['disabled', 'readonly'] }, lock);
-  on(key, 'click', (e: { preventDefault: () => void }) => { if (key.getAttribute('aria-disabled') === 'true') e.preventDefault(); }, { capture: true });
+  on(key, 'click', (e) => { if (key.getAttribute('aria-disabled') === 'true') e.preventDefault(); }, { capture: true });
   lock();
 
   // open: the focus goes to the day that is the tab stop. Closed with the focus still in it (a
   // choice, Escape): the focus goes back to the key.
-  on(float, 'toggle', (e: { newState: string }) => {
-    if (e.newState === 'open') requestAnimationFrame(() => float.querySelector('.vx-calendar-day[tabindex="0"]')?.focus());
+  on(float, 'toggle', (e) => {
+    if (e.newState === 'open') requestAnimationFrame(() => float.querySelector<HTMLElement>('.vx-calendar-day[tabindex="0"]')?.focus());
     else if (!document.activeElement || document.activeElement === document.body || float.contains(document.activeElement)) key.focus();
   });
-  on(cal, 'vx-choose', (e) => { if (e.detail.done && float.matches(':popover-open')) float.hidePopover(); });
+  on(cal, 'vx-choose', (e: CustomEvent<CalendarChoice>) => { if (e.detail.done && float.matches(':popover-open')) float.hidePopover(); });
 
   // from here the key stands in for the browser's own picker
   el.setAttribute('data-vx-on', '');
@@ -64,4 +68,4 @@ export const datePicker = {
   pad: 0,
   bind(live) { const on = listeners(); wire(live.el, on); return on.done; },
   plain: wire,
-};
+} satisfies PartDefinition;

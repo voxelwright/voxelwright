@@ -37,24 +37,34 @@ import { halo, byTheme } from '../core/light.ts';
 import { listeners } from './util.ts';
 import { optionsOf, shownOf, valueOf, sift, nameOptions, sayEmpty } from './combobox.ts';
 import { boxOf, mark as markOf } from './navs.ts';
+import type { Live, PartDefinition } from '../core/stage.ts';
+import type { OptionChoice } from './combobox.ts';
+import type { On } from './util.ts';
+
+/** What the rows keep in `live.state`. */
+interface CommandState {
+  /** The marked row. Missing: draw the mark again, whichever row it is at. */
+  at?: HTMLElement | null;
+}
 
 const mac = () => /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 /** Does a key event match a chord such as "mod+k" or "shift+mod+p"? */
-export function chord(e, words: string) {
-  const parts = words.toLowerCase().split('+').map((s: string) => s.trim());
-  const key = parts.pop(), has = (k: string) => parts.includes(k);
+export function chord(e: KeyboardEvent, words: string): boolean {
+  const parts = words.toLowerCase().split('+').map((s) => s.trim());
+  const key = parts.pop()!, has = (k: string) => parts.includes(k); // split() gives one at the least
   const mod = mac() ? e.metaKey : e.ctrlKey;
   if (has('mod') !== mod || has('shift') !== e.shiftKey || has('alt') !== e.altKey) return false;
   if (!has('mod') && (e.metaKey || e.ctrlKey)) return false;
   return e.key.toLowerCase() === key || e.code === `Key${key.toUpperCase()}`;
 }
 
-function wire(el: Element, on, live: { el: Element } | null) {
-  const input = el.id && document.querySelector(`[aria-controls~="${CSS.escape(el.id)}"]`);
+// live: null where the page has no voxels.
+function wire(el: HTMLElement, on: On, live: Live<HTMLElement, CommandState> | null): void {
+  const input = el.id && document.querySelector<HTMLInputElement>(`[aria-controls~="${CSS.escape(el.id)}"]`);
   if (!input) return;
   const dialog = el.closest('dialog');
-  const deck = dialog?.hasAttribute('data-vx-command-deck');
-  const empty = dialog?.querySelector('.vx-command-empty') ?? null;
+  const deck = dialog?.hasAttribute('data-vx-command-deck'); // true only where there is a dialog
+  const empty = dialog?.querySelector<HTMLElement>('.vx-command-empty') ?? null;
   nameOptions(el);
   const active = () => { const id = input.getAttribute('aria-activedescendant'); return (id && el.contains(document.getElementById(id)) && document.getElementById(id)) || null; };
   const sync = () => {
@@ -67,7 +77,7 @@ function wire(el: Element, on, live: { el: Element } | null) {
     // the mark is a groove cut where the row is: drawn again only if it is at another row
     if (live && live.state.at !== a) { live.state.at = a; live.rebuild(); }
   };
-  const mark = (o: Element, scroll = true) => {
+  const mark = (o: HTMLElement | null, scroll = true) => {
     if (o) input.setAttribute('aria-activedescendant', o.id); else input.removeAttribute('aria-activedescendant');
     if (o && scroll) o.scrollIntoView({ block: 'nearest' });
     sync();
@@ -84,21 +94,21 @@ function wire(el: Element, on, live: { el: Element } | null) {
   // the dialog's own way out, so that it is taken apart as it is everywhere else
   const close = (value = '') => {
     if (!dialog?.open) return;
-    const d = live?.stage.lives.get(dialog);
+    const d = live?.stage.lives.get(dialog) as Live<HTMLDialogElement, { leave?(value?: string): void }> | undefined; // components/dialog.ts keeps `leave`
     if (d?.state.leave) d.state.leave(value); else dialog.close(value);
   };
   let executed = false;
-  const choose = (o: { getAttribute: (arg0: string) => string }) => {
-    if ((deck && !dialog.open) || !o || o.getAttribute('aria-disabled') === 'true') return;
+  const choose = (o: HTMLElement) => {
+    if ((deck && !dialog!.open) || !o || o.getAttribute('aria-disabled') === 'true') return;
     executed = true;
     const value = valueOf(o);
-    el.dispatchEvent(new CustomEvent('vx-choose', { bubbles: true, detail: { option: o, value } }));
+    el.dispatchEvent(new CustomEvent<OptionChoice>('vx-choose', { bubbles: true, detail: { option: o, value } }));
     close(value);
   };
   const step = (by: number) => {
     const all = shownOf(el);
     if (!all.length) return;
-    const i = all.indexOf(active());
+    const i = all.indexOf(active()!); // -1 for no row, and for one that is not shown
     mark(all[i < 0 ? (by > 0 ? 0 : all.length - 1) : (i + by + all.length) % all.length]);
   };
   let reversing = false;
@@ -119,9 +129,9 @@ function wire(el: Element, on, live: { el: Element } | null) {
     else if (e.key === 'Enter') { const a = active(); if (a) { e.preventDefault(); choose(a); } }
   });
   // a press on a row must not take the focus from the field
-  on(el, 'pointerdown', (e: { button: number; preventDefault: () => void }) => { if (e.button === 0) e.preventDefault(); });
-  on(el, 'pointermove', (e) => { const o = e.target.closest?.('[role="option"]'); if (o && o !== active() && o.getAttribute('aria-disabled') !== 'true') mark(o, false); });
-  on(el, 'click', (e) => { const o = e.target.closest?.('[role="option"]'); if (o) choose(o); });
+  on(el, 'pointerdown', (e) => { if (e.button === 0) e.preventDefault(); });
+  on(el, 'pointermove', (e) => { const o = (e.target as Element).closest?.<HTMLElement>('[role="option"]'); if (o && o !== active() && o.getAttribute('aria-disabled') !== 'true') mark(o, false); });
+  on(el, 'click', (e) => { const o = (e.target as Element).closest?.<HTMLElement>('[role="option"]'); if (o) choose(o); });
   on.watch(input, { attributes: true, attributeFilter: ['aria-activedescendant'] }, sync);
   on.watch(el, { childList: true, subtree: true }, (list) => {
     if (live && list.every((r) => [...r.addedNodes, ...r.removedNodes].every((n) => n === live.canvas))) return;
@@ -132,7 +142,7 @@ function wire(el: Element, on, live: { el: Element } | null) {
   if (dialog) {
     // A reversal keeps the current query, selection and measured display height.
     // Capture before nativeRelease removes the closing pose.
-    if (deck) on(dialog, 'beforetoggle', (e: { newState: string }) => {
+    if (deck) on(dialog, 'beforetoggle', (e) => {
       reversing = e.newState === 'open' && dialog.hasAttribute('data-vx-native-exit');
     }, true);
     // each time it opens it begins again; the dialog's own open is heard, whoever opened it
@@ -147,7 +157,7 @@ function wire(el: Element, on, live: { el: Element } | null) {
     });
     // a key on the page that names it
     on(document, 'click', (e) => {
-      const k = e.target.closest?.('[data-vx-command]');
+      const k = (e.target as Element).closest?.<HTMLElement>('[data-vx-command]');
       // a browser that knows commandfor opens it itself (and does so with no script at all)
       if (k && k.dataset.vxCommand === el.id && !dialog.open && !('commandForElement' in k && k.getAttribute('commandfor') === dialog.id)) dialog.showModal();
     });
@@ -156,7 +166,7 @@ function wire(el: Element, on, live: { el: Element } | null) {
   // (its words only: the kbd's own drawing is in it too)
   for (const k of document.querySelectorAll(`[data-vx-chord-for="${CSS.escape(el.id)}"] [data-vx-mod]`)) {
     const walk = document.createTreeWalker(k, NodeFilter.SHOW_TEXT);
-    let t: Node | null; while ((t = walk.nextNode()) && !t.data.trim());
+    let t: Text | null; while ((t = walk.nextNode() as Text | null) && !t.data.trim());
     if (t) t.data = mac() ? '⌘' : 'Ctrl';
   }
   sift(el, input.value);
@@ -190,13 +200,13 @@ export const commandPalette = {
     if (a && !a.closest('[hidden]')) markOf(live, m, a, { way: 'beside' });
   },
 
-  pose(live: { glowStrength: number }) { live.glowStrength = halo(0.05) * byTheme(live); },
+  pose(live) { live.glowStrength = halo(0.05) * byTheme(live); },
 
-  bind(live: { el: Element }) {
+  bind(live) {
     const on = listeners();
     wire(live.el, on, live);
     return on.done;
   },
 
-  plain(el: Element, on) { wire(el, on, null); },
-};
+  plain(el, on) { wire(el, on, null); },
+} satisfies PartDefinition<HTMLElement, CommandState>;

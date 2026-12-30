@@ -15,19 +15,21 @@
 // is cleared as soon as what is typed is right. Words left empty are the browser's own, in the
 // reader's language. aria-invalid set from code is heard, and the message is tied or untied.
 
+import type { PartDefinition } from '../core/stage.ts';
+import type { On } from './util.ts';
 
 const CONTROL = 'input, textarea, select';
 
-function wire(note, on) {
+function wire(note: HTMLElement, on: On): void {
   const field = note.closest('.vx-field');
-  const input = field?.querySelector(CONTROL);
+  const input = field?.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(CONTROL);
   if (!input) return;
   // the words have a span of their own, beside the lamp: one is made where the page left it out
   let words = note.querySelector('.vx-field-error-text');
   if (!words) {
     words = document.createElement('span');
     words.className = 'vx-field-error-text';
-    for (const n of [...note.childNodes]) if (n.nodeType === 3 || (n.nodeType === 1 && !n.matches('.vx-lamp, .vx-canvas'))) words.append(n);
+    for (const n of [...note.childNodes]) if (n.nodeType === 3 || (n.nodeType === 1 && !(n as Element).matches('.vx-lamp, .vx-canvas'))) words.append(n);
     note.append(words);
   }
   const own = words.textContent.trim() !== ''; // the page wrote the words: they are kept
@@ -57,10 +59,11 @@ function wire(note, on) {
 
   // the form was sent with this field wrong: the message stands in for the browser's bubble, and
   // the first wrong field takes focus, which is when its message is read out
-  on(input, 'invalid', (e: { preventDefault: () => void }) => {
+  on(input, 'invalid', (e) => {
     e.preventDefault();
     check();
-    const first = input.form && [...input.form.elements].find((c) => c.willValidate && !c.validity.valid);
+    // (what has willValidate has a validity)
+    const first = input.form && [...input.form.elements].find((c: Element & Partial<Pick<HTMLInputElement, 'willValidate' | 'validity'>>) => c.willValidate && !c.validity!.valid);
     if (!first || first === input) input.focus();
   });
   // left, changed: say so now. While it is marked, every keystroke is asked, so it clears at once.
@@ -76,4 +79,4 @@ export const validation = {
   name: 'validation',
   selector: '.vx-field-error',
   plain: wire,
-};
+} satisfies PartDefinition;
