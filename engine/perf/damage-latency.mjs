@@ -25,10 +25,6 @@ const HEAD_SUPPORT_TRANSITIONS = 12
 const TAIL_SUPPORT_TRANSITIONS = MAX_SUPPORT_TRANSITIONS - HEAD_SUPPORT_TRANSITIONS
 const MAX_ASLEEP_EVENTS = 32
 const DEFAULT_TOP = 10
-const CAUSAL_STEP_STATS = [
-  'supportJobs', 'supportDone', 'solveCells', 'born',
-  'fractures', 'farLeft', 'farReleases', 'breakBuilds',
-]
 const STEP_STATS_LABELS = [
   ['supportJobs', 'jobs'],
   ['supportDone', 'done'],
@@ -39,14 +35,15 @@ const STEP_STATS_LABELS = [
   ['farReleases', 'farRel'],
   ['breakBuilds', 'brk'],
 ]
+const CAUSAL_STEP_STATS = STEP_STATS_LABELS.map(([key]) => key)
 
 function sanitizeStepStats(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const out = {}
   let has = false
-  for (const [key, value] of Object.entries(raw)) {
-    if (count(value)) {
-      out[key] = value
+  for (const key of CAUSAL_STEP_STATS) {
+    if (Object.hasOwn(raw, key) && count(raw[key])) {
+      out[key] = raw[key]
       has = true
     }
   }
@@ -580,15 +577,10 @@ function formatImpactTable(rows, top, total) {
 function formatStepStats(stepStats) {
   if (!stepStats || typeof stepStats !== 'object') return '-'
   const parts = []
-  const seen = new Set()
   for (const [key, label] of STEP_STATS_LABELS) {
-    if (Object.hasOwn(stepStats, key)) {
+    if (Object.hasOwn(stepStats, key) && count(stepStats[key])) {
       parts.push(`${label}=${stepStats[key]}`)
-      seen.add(key)
     }
-  }
-  for (const [key, value] of Object.entries(stepStats)) {
-    if (!seen.has(key)) parts.push(`${key}=${value}`)
   }
   return parts.length ? parts.join(' ') : '-'
 }
@@ -678,8 +670,10 @@ const usage = `node engine/perf/damage-latency.mjs <command> [--json]
 save both. run --out raw.json --json > analysis.json does the same by redirect.
 --impacts lists the --top slowest impacts by confirmed latency, hop by hop, and
 adds them to the JSON as impactRows. A hit that was never confirmed comes first.
---transitions prints the post-impact supportDepth transitions table (including
-bodies, burning and sparse StepStats counters when recorded).
+--transitions prints the post-impact supportDepth transitions table to the
+terminal (including bodies, burning and that single step/action's sparse
+StepStats when recorded; --json and --report already include
+recoveryBreakdown.supportTransitions).
 Hops: post (hit to worker post), qWait (wait for the worker), wTurn (worker
 turn), ret (reply to the page), apply (page applies it), toSub (to the canvas
 submit), raf (to the next animation frame).

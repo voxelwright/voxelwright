@@ -695,11 +695,13 @@ test('workerProbe resolves all 8 causal StepStats indices and emits sparse perfS
 
 test('supportTransitions preserves bodies, burning, and sanitized stepStats while keeping old fixtures identical', () => {
   const enriched = analyzeDamageRun(run([impact(100)], [
-    { action: 'blast', atMs: 150, supportDepth: 3, forcedFlushes: 1, stepStats: { supportJobs: 1, solveCells: 221184, bad: NaN, neg: -1, frac: 1.5, str: 'x' } },
+    { action: 'blast', atMs: 150, supportDepth: 3, forcedFlushes: 1, stepStats: { supportJobs: 1, solveCells: 221184, bad: NaN, neg: -1, frac: 1.5, str: 'x', unknownKey: 7, 'bad\nkey': 9 } },
     { ...sample(200, 1, 2.5, 0), bodies: 10, burning: 400, stepStats: { supportDone: 1, born: 8, fractures: 2, breakBuilds: 2 } },
     { ...sample(250, 0, 0, 0), bodies: 0, burning: 0, stepStats: 'not-an-object' },
     { ...sample(300, 1, 0, 0), stepStats: [1, 2] },
     { ...sample(350, 0, 0, 0), stepStats: { onlyBad: Infinity } },
+    { ...sample(400, 1, 0, 0), stepStats: JSON.parse('{"__proto__":5}') },
+    { ...sample(450, 0, 0, 0), stepStats: { extra: 42 } },
   ]))
   assert.deepEqual(enriched.recoveryBreakdown.supportTransitions, [
     { dtMs: 50, supportDepth: 3, owedSimMs: null, forcedFlushes: 1, action: 'blast', stepStats: { supportJobs: 1, solveCells: 221184 } },
@@ -707,13 +709,17 @@ test('supportTransitions preserves bodies, burning, and sanitized stepStats whil
     { dtMs: 150, supportDepth: 0, owedSimMs: 0, forcedFlushes: 0, action: null, bodies: 0, burning: 0 },
     { dtMs: 200, supportDepth: 1, owedSimMs: 0, forcedFlushes: 0, action: null },
     { dtMs: 250, supportDepth: 0, owedSimMs: 0, forcedFlushes: 0, action: null },
+    { dtMs: 300, supportDepth: 1, owedSimMs: 0, forcedFlushes: 0, action: null },
+    { dtMs: 350, supportDepth: 0, owedSimMs: 0, forcedFlushes: 0, action: null },
   ])
-  // Absent optional keys must not appear as undefined/null.
+  // Absent optional keys and rejected/unknown stepStats must not appear as undefined/null/empty objects.
   assert.ok(!('bodies' in enriched.recoveryBreakdown.supportTransitions[0]))
   assert.ok(!('burning' in enriched.recoveryBreakdown.supportTransitions[0]))
   assert.ok(!('stepStats' in enriched.recoveryBreakdown.supportTransitions[2]))
   assert.ok(!('stepStats' in enriched.recoveryBreakdown.supportTransitions[3]))
   assert.ok(!('stepStats' in enriched.recoveryBreakdown.supportTransitions[4]))
+  assert.ok(!('stepStats' in enriched.recoveryBreakdown.supportTransitions[5]))
+  assert.ok(!('stepStats' in enriched.recoveryBreakdown.supportTransitions[6]))
 })
 
 test('formatDamageReport --transitions prints aligned table for enriched, legacy, dropped, and empty transitions', async t => {
