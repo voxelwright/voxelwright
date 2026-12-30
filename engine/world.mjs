@@ -69,7 +69,7 @@ import { bodies, CAN } from './rules/bodies.mjs'
 import { built } from './rules/built.mjs'
 import { hands } from './rules/hands.mjs'
 import { boxOf, holding } from './rules/holding.mjs'
-import { thinking } from './mind/think.mjs'
+import { thinking } from './mind/think.ts'
 import { readDirectorCommand } from './page/connect.ts'
 import { miniGameCommands, miniGameRun, rules as ruling } from './rules/run.mjs'
 import { createExtraction, createLivingCity } from './rules/living-city.mjs'
@@ -1672,7 +1672,7 @@ function people(id) {
   }
   return out
 }
-/** Whether someone's helper answers for this world's people now: the server says when it changes (mind/door.mjs). */
+/** Whether someone's helper answers for this world's people now: the server says when it changes (mind/door.ts). */
 let voiced = false
 /** Fine looks written by `bring` so kept cars and karts wear their 2.5 cm looks on every page (#61). */
 const FINE_DIR = workerData.fineDir || ''
@@ -1897,9 +1897,9 @@ does.set('actor', (rule, w, now, wrong) => {
   tell(p); p.told = now
 })
 // `world.gone(id)`, an actor of the rule's leaving, is a plugin (plugins/gone): the first of these moved into that form.
-/** An actor is asked to think (mind/think.mjs): what a model on someone's own machine makes of it comes back to the rule as `thought`. */
+/** An actor is asked to think (mind/think.ts): what a model on someone's own machine makes of it comes back to the rule as `thought`. */
 does.set('think', (rule, w, now, wrong) => minds.ask(rule, w, now, wrong))
-/** A model reads what someone said for the notes a rule wants (mind/think.mjs): nobody answers; the rule hears `read`. */
+/** A model reads what someone said for the notes a rule wants (mind/think.ts): nobody answers; the rule hears `read`. */
 does.set('read', (rule, w, now, wrong) => minds.read(rule, w, now, wrong))
 // What a realm puts in a person's hands (rules/hands.mjs): things to do, and what the aim of one who does one met.
 const hand = hands({ folk, tall: TALL, look, text, tell: (m) => parentPort.postMessage(m), hear: (rule, event, e) => ruled.happen(event, e, rule), using: (by) => grasp.of(by) , clock: simNow })
@@ -2123,7 +2123,7 @@ const REFUSED_MOST = 8, REFUSALS_A_SECOND = 4
 const ANSWERED_BY = new Map([['think', 'thought'], ['read', 'read']])
 /** Whether a rule may be told of one more refusal now. */
 const mayHear = (rule, now) => { if (now - (rule.refusals?.since ?? 0) >= 1000) rule.refusals = { since: now, count: 0 }; return ++rule.refusals.count <= REFUSALS_A_SECOND }
-/** Under this name, beside the rules' own (no rule's id has a ~ in it): what the world's people remember of talk (mind/think.mjs). */
+/** Under this name, beside the rules' own (no rule's id has a ~ in it): what the world's people remember of talk (mind/think.ts). */
 const TALKED = '~talk'
 // What is to be kept of the rules over a restart: said to the server when it has changed, every two seconds at most.
 let keptLast = ''

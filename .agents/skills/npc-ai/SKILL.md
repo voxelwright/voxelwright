@@ -27,7 +27,7 @@ Non-negotiables: units are **cells (10 cm), seconds, and kilograms**; judge what
   | Procedural town walkers (`residents.ts`) | Outside SF | Outside SF (same rule on server & pages) |
   | Rule actors: path, A*, ORCA (`about.mjs`), rule vehicles (`rules/things.mjs`), sight (`rules/sight.mjs`) | No | Yes (10 Hz actors) |
   | Living city (`rules/living-city.mjs`, `statetree.mjs`, `stimulus.mjs`, `memory.mjs`, `dispatch.mjs`, `barks.mjs`) | No (`social.ts` inline barks) | Lazy-built observer |
-  | Model replies (`engine/mind/think.mjs`) | No | Requested by rules, executed off-tick by helper |
+  | Model replies (`engine/mind/think.ts`) | No | Requested by rules, executed off-tick by helper |
   | `perception.rs`, `eqs.rs`, `about.mjs` `setThreats`/`fleeVector` | Tests only | Tests only |
 - **Three walker stacks (name which before judging):** (1) SF walkers: deterministic place/time rule (`engine/sf-walks.mjs`) + ORCA + panic flow field in rings 1–2 (no path search); (2) Town walkers: place/time rule + analytic sidestep; (3) Rule actors: `nav_find_path`/JS A* + ORCA.
 - **Clocks:** Page AI steps on frame `dt` (`<= 0.1 s`), plus `performance.now()` for some street timers and `folkClock` for synced signals/walkers. `world.mjs` steps actors every 100 ms; `living-city.mjs`/`sight.mjs` take ms while `memory.mjs`/`dispatch.mjs`/`barks.mjs` take seconds — guard every ms/s boundary.
@@ -51,7 +51,7 @@ Non-negotiables: units are **cells (10 cm), seconds, and kilograms**; judge what
 15. **Release every smart-object claim on every exit.** Every `claim` needs a TTL lease (`30_000 ms`) and explicit `release` on completion, interrupt, despawn, and error.
 16. **Budget perception rays and avoid omniscience.** Cap per-tick active perception queries and distance rings (`sight.mjs` 400 / 1200 cells), fill awareness over time rather than instant wall-hack reactions, and never read player position without a sight/stimulus path.
 17. **Enforce AI LOD caps and preserve state across ring transitions.** Ring caps (`RING1/2/3_RADIUS` 350/1100/3000 cells; `DEFAULT_RING_CAPS` 48/96/240) keep frame cost bounded; promoting/demoting an agent between rings must carry over its active intent rather than resetting it.
-18. **Keep language models strictly out of the frame loop.** Model replies take seconds (`2.6–15 s` cloud). Answer immediately with deterministic barks, invoke `engine/mind/think.mjs` asynchronously on events/escalations with hard timeouts (`20 s`, `THOUGHT_MOST`/`TOGETHER_MOST`), and coerce outputs strictly to allowlisted intents (`BEHAVIOR_NOTES`) — never raw positions, IDs, or permissions.
+18. **Keep language models strictly out of the frame loop.** Model replies take seconds (`2.6–15 s` cloud). Answer immediately with deterministic barks, invoke `engine/mind/think.ts` asynchronously on events/escalations with hard timeouts (`20 s`, `THOUGHT_MOST`/`TOGETHER_MOST`), and coerce outputs strictly to allowlisted intents (`BEHAVIOR_NOTES`) — never raw positions, IDs, or permissions.
 
 ## Review rubric
 

@@ -8,14 +8,14 @@ The concepts, the full loop and the trust boundary are in [living things and peo
 
 | File | Runs in | What it does |
 | --- | --- | --- |
-| `think.mjs` | The world process | The `think` and `read` wants: checks an ask (including optional Blackboard `context`), hands it out, checks the answer, has the actor say it, tells only the asking rule. Remembers each actor's last 8 lines of talk for an hour. |
-| `door.mjs` | The server | Hands asks to the one helper that voices the world (`GET /world/minds`) and takes its answers (`POST /world/mind`). The first helper to come voices the world until it closes or is quiet for 10 s. |
-| `voice.mjs` | The helper | Asks the world what to answer, has the model answer, posts the first sentence at once and the rest with the notes. Counts what it spends. `voices` covers home and every awake realm with a page in it. |
-| `model.mjs` | The helper | Runs Claude Code once per reply with no tools, no MCP servers, no settings and no session, in an empty folder. Keeps processes started ahead so an answer does not wait for one to start. |
-| `form.mjs` | Both sides | The fixed system texts (`SYSTEM`, `READING`), how an ask is quoted to a model (`asked`, `reading`), strict Blackboard context sanitization (`sanitizeContext`), standardized behavioral action notes (`BEHAVIOR_NOTES`), and how a reply is read (`read`, `readNotes`, `worldly`, `noted`). |
+| `think.ts` | The world process | The `think` and `read` wants: checks an ask (including optional Blackboard `context`), hands it out, checks the answer, has the actor say it, tells only the asking rule. Remembers each actor's last 8 lines of talk for an hour. |
+| `door.ts` | The server | Hands asks to the one helper that voices the world (`GET /world/minds`) and takes its answers (`POST /world/mind`). The first helper to come voices the world until it closes or is quiet for 10 s. |
+| `voice.ts` | The helper | Asks the world what to answer, has the model answer, posts the first sentence at once and the rest with the notes. Counts what it spends. `voices` covers home and every awake realm with a page in it. |
+| `model.ts` | The helper | Runs Claude Code once per reply with no tools, no MCP servers, no settings and no session, in an empty folder. Keeps processes started ahead so an answer does not wait for one to start. |
+| `form.ts` | Both sides | The fixed system texts (`SYSTEM`, `READING`), how an ask is quoted to a model (`asked`, `reading`), strict Blackboard context sanitization (`sanitizeContext`), standardized behavioral action notes (`BEHAVIOR_NOTES`), and how a reply is read (`read`, `readNotes`, `worldly`, `noted`). |
 | `talk.rule.js` | A rule's box | The default street-talk rule: handles quick greets/antagonizes/defuses and unvoiced worlds with 0 ms fast barks and per-pair memory, and hands open-ended or escalated talk to `world.think` with Blackboard `context` and `mood`/`intent`/`trust_delta` notes to drive `flee`, `follow`, `confront`, `report`, and `help` actions. |
 
-Model output is data. `form.mjs` quotes everything a rule or a person wrote—including optional Blackboard `context` fields (`district`, `weather`, `activity`, `mood`, `reputation`, `witnessed`, `nearby_made`)—as JSON strings under labels, reads only what follows `SAY:`, refuses words shaped like an address or a tag, and coerces each note (including `BEHAVIOR_NOTES`) to the kind the rule asked for or null. `think.mjs` checks it all again in the world process.
+Model output is data. `form.ts` quotes everything a rule or a person wrote—including optional Blackboard `context` fields (`district`, `weather`, `activity`, `mood`, `reputation`, `witnessed`, `nearby_made`)—as JSON strings under labels, reads only what follows `SAY:`, refuses words shaped like an address or a tag, and coerces each note (including `BEHAVIOR_NOTES`) to the kind the rule asked for or null. `think.ts` checks it all again in the world process.
 
 ### Systemic consequence & fast-bark helpers
 

@@ -37,7 +37,7 @@ const ERRORS_KEPT = 8
  * @param things  the living things near people, as a rule is to be told them (#245)
  * @param city    bounded read-only living-city telemetry snapshot for rules (#164)
  * @param does    the names of what a rule may ask for here: told to it with every call
- * @param voiced  whether a model answers for this world's people now (mind/door.mjs)
+ * @param voiced  whether a model answers for this world's people now (mind/door.ts)
  * @param realm   what this world is called and is about, as its record says: {name, about}, or null
  * @param still   whether the rule under an id is at rest now (the world says which and when): it is told nothing, and what a call of its that was under way asks for is left
  * @param obey    what a rule wants done (the `out` of its answer), for the world to check and do
