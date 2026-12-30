@@ -1,4 +1,4 @@
-// node engine/test/lib/source-fair.mjs  (offline core built, Cargo installed)
+// node engine/test/lib/source-fair.ts  (offline core built, Cargo installed)
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -8,12 +8,33 @@ import { checkMovement, scanPanels, rejectPanels } from '../../sf/fair-shape.mjs
 import { filterSource } from '../../sf/fair-native.mjs'
 import { writePng } from '../../sf/detail.mjs'
 
+interface FairMark {
+  version: number
+  lengthMm: number
+  unified?: boolean
+  continuous?: boolean
+  darkVertices?: number
+  digest?: string
+  fair: {
+    graph: { iterations: number; sigmaDeg: number }
+    ball: { cell: number; radius: number; sigmaDeg: number; passes: number; tangentShare: number }
+  }
+}
+
+interface GlbJson {
+  asset: { version: string; extras: { voxelwrightFair: FairMark } }
+  meshes: { primitives: { attributes: Record<string, number>; indices?: number; material?: number }[] }[]
+  accessors: { type: string; count: number; componentType: number; bufferView: number }[]
+  bufferViews: { buffer: number; byteOffset: number; byteLength?: number }[]
+  [key: string]: unknown
+}
+
 {
   // The same blue shoulder crossed the brightness split in both doors.
   // Red optics and neutral trim must not join it.
   const shades = [[12,31,88], [50,125,245], [24,70,170], [50,120,242], [3,4,8], [20,20,20], [82,18,13], [200,200,202]]
   const uv = shades.flatMap((_, i) => [(i + .5) / shades.length, .5])
-  const classify = (rgb, mode) => paintClasses({ width: rgb.length, height: 1, data: rgb.flatMap(c => [...c, 255]) }, uv, mode)
+  const classify = (rgb: number[][], mode: boolean) => paintClasses({ width: rgb.length, height: 1, data: rgb.flatMap(c => [...c, 255]) }, uv, mode)
   const bright = classify(shades, false), panel = classify(shades, true)
   assert.deepEqual([...bright.active], [0,1,0,1,0,0,0,1])
   assert.deepEqual([...panel.active], [1,1,1,1,0,0,0,1])
@@ -26,7 +47,7 @@ import { writePng } from '../../sf/detail.mjs'
 // A closed block with two colours. The second pass on an old bright-only
 // GLB must do real work. The same call on a combined one must be a copy.
 function block() {
-  const pos = [], uv = [], norm = []
+  const pos: number[] = [], uv: number[] = [], norm: number[] = []
   for (let i = 0; i < 8; i++) {
     pos.push(i & 1 ? 2 : -2, i & 2 ? 0.7 : -0.7, i & 4 ? 1 : -1)
     uv.push(i & 4 ? 0.25 : 0.75, 0.1)
@@ -53,9 +74,10 @@ try {
   assert.throws(() => publishFair(dir, raw), /EISDIR|ENOTDIR|EPERM/)
   assert.equal(existsSync(`${dir}.${process.pid}.part`), false)
   const pose = sourcePose({ long: Math.round(4595 / 25) })
+  // @ts-expect-error engine/sf/source-fair.mjs is untyped JS whose `= null` / `= undefined` defaults infer `null | undefined` and `undefined`.
   const { bytes: combBytes } = await fairSourceGlb({ glbBytes: raw, lengthMm: 4595, preflight: true, pose, fair: SOURCE_FAIR_DEFAULTS })
   publishFair(combined, combBytes)
-  const { json, bin } = parseGlb(readFileSync(combined))
+  const { json, bin }: { json: GlbJson; bin: Buffer } = parseGlb(readFileSync(combined))
   assert.equal(verifiedFair(json, bin, 4595).darkVertices, 4)
   assert.throws(() => verifiedFair(json, bin, 4600), /stale/)
   const corrupt = Buffer.from(bin)
@@ -64,25 +86,26 @@ try {
   json.asset.extras.voxelwrightFair.fair.graph.iterations++
   assert.throws(() => verifiedFair(json, bin, 4595), /damaged/)
   const { bytes } = await fairSourceGlb({ glbBytes: raw, pose: sourcePose({ long: 184 }) })
-  const data = (b) => { const { json: j, bin: bn } = parseGlb(b); return bodyData(j, bn) }
+  const data = (b: Uint8Array) => { const { json: j, bin: bn } = parseGlb(b); return bodyData(j, bn) }
   assert.notDeepEqual(data(bytes).normalsLocal, data(combBytes).normalsLocal)
   assert.deepEqual(data(raw).local, data(combBytes).local)
   assert.throws(() => parseGlb(raw.subarray(0, raw.length - 1)), /GLB/)
-  const shared = parseGlb(raw)
+  const shared: { json: GlbJson; bin: Buffer } = parseGlb(raw)
   shared.json.meshes[0].primitives[0].attributes.NORMAL = 0
   assert.throws(() => bodyData(shared.json, shared.bin), /own float VEC3/)
-  const bad = parseGlb(raw)
+  const bad: { json: GlbJson; bin: Buffer } = parseGlb(raw)
   bad.json.accessors[1].count++
   assert.throws(() => bodyData(bad.json, bad.bin), /NORMAL/)
-  const invalid = parseGlb(block())
+  const invalid: { json: GlbJson; bin: Buffer } = parseGlb(block())
   invalid.bin.writeUInt16LE(8, invalid.json.bufferViews[3].byteOffset)
   assert.throws(() => bodyData(invalid.json, invalid.bin), /index out of bounds/)
   invalid.bin.writeUInt16LE(0, invalid.json.bufferViews[3].byteOffset)
   invalid.bin.writeFloatLE(NaN, 0)
   assert.throws(() => bodyData(invalid.json, invalid.bin), /invalid position/)
   // Unified single-class combined fairing: verifiedFair accepts valid mark and rejects tampering.
+  // @ts-expect-error engine/sf/source-fair.mjs is untyped JS whose `= null` / `= undefined` defaults infer `null | undefined` and `undefined`.
   const { bytes: uniBytes } = await fairSourceGlb({ glbBytes: raw, lengthMm: 4595, preflight: true, unified: true, pose, fair: SOURCE_FAIR_UNIFIED })
-  const uGlb = parseGlb(uniBytes)
+  const uGlb: { json: GlbJson; bin: Buffer } = parseGlb(uniBytes)
   const uMark = verifiedFair(uGlb.json, uGlb.bin, 4595)
   assert.equal(uMark.unified, true)
   assert.equal(uMark.darkVertices, 0)
@@ -103,7 +126,7 @@ try {
   // Rotated-pose fixture (car length along Z instead of X so wasmBakePose rotates 90° around Y):
   // verify unified fairing converts formerly dark vertices back to GLB-local normal coordinates.
   {
-    const rot = parseGlb(raw)
+    const rot: { json: GlbJson; bin: Buffer } = parseGlb(raw)
     const rPos = bodyData(rot.json, rot.bin).local
     const rNrm = bodyData(rot.json, rot.bin).normalsLocal
     // Swap X and Z (90° rotation about Y: x' = -z, z' = x) on both positions and normals.
@@ -114,6 +137,7 @@ try {
       nrmRot[i] = 0; nrmRot[i + 1] = 0; nrmRot[i + 2] = 1
     }
     const rotBytes = writeGlb(rot.json, rot.bin, new Map([[0, posRot], [1, nrmRot]]))
+    // @ts-expect-error engine/sf/source-fair.mjs is untyped JS whose `= null` default infers `lengthMm?: null | undefined`.
     const { bytes: uRotBytes } = await fairSourceGlb({ glbBytes: rotBytes, lengthMm: 4595, pose: sourcePose({ long: 184 }), unified: true })
     const outRotNrm = bodyData(parseGlb(uRotBytes).json, parseGlb(uRotBytes).bin).normalsLocal
     // Every vertex (including formerly dark vertices 0..3) must remain aligned with local +Z, not stuck in posed ±X.
@@ -127,7 +151,7 @@ try {
 
 // Dense side envelopes, one-cell samples. Change one thing per failure.
 function screen({ skew = 0, lump = 0, closed = false } = {}) {
-  const points = []
+  const points: number[] = []
   for (const side of [-1, 1]) for (let x = 0; x < 180; x++) {
     const arch = !closed && (Math.abs(x - 36) < 14 || Math.abs(x - 144) < 14)
     for (let y = arch ? 18 : 0; y < 50; y++) {
@@ -151,7 +175,7 @@ console.log('ok  asymmetric panels, lumps, closed arches and blade mirrors')
 
 // Two oppositely wound panel grids. Smooth interiors are slightly offset.
 // A ridge, colour boundary and open borders stay fixed.
-const side = 48, count = side ** 2, indices = [], pos = [], norm = [], classes = []
+const side = 48, count = side ** 2, indices: number[] = [], pos: number[] = [], norm: number[] = [], classes: number[] = []
 for (let s = 0; s < 2; s++) for (let y = 0; y < side; y++) for (let x = 0; x < side; x++) {
   const i = pos.length / 3
   pos.push(x * 0.25, y * 0.25, s ? 12.04 : 4)
@@ -170,19 +194,20 @@ assert.deepEqual(one.positions, many.positions)
 assert.deepEqual(one.normals, many.normals)
 const movement = checkMovement(opts.positions, one.positions, indices, 25)
 assert.ok(movement.moved > count && movement.maxMm < 0.5)
-const z = (x) => 3 * (side * 22 + x) + 2
-for (const x of [0, 9, 10, 11, 19, 20, 47]) assert.equal(one.positions[z(x)], opts.positions[z(x)])
+const z = (x: number) => 3 * (side * 22 + x) + 2
+// `opts.midZ` is 8 (non-zero), so `filterSource` always returns a Float32Array `positions`.
+for (const x of [0, 9, 10, 11, 19, 20, 47]) assert.equal(one.positions![z(x)], opts.positions[z(x)])
 assert.ok(one.normals[z(10) - 2] > 0.6 && Math.abs(one.normals[z(30) - 2]) < 0.005)
-assert.ok(Math.abs(one.positions[z(30)] + one.positions[z(30) + count * 3] - 16) < 0.03)
+assert.ok(Math.abs(one.positions![z(30)] + one.positions![z(30) + count * 3] - 16) < 0.03)
 // Remove the opposite panel. A flat unsupported panel must stay where
 // it is, but a local bump should move toward its neighbours' tangent planes.
 const bump = opts.positions.slice(0, 3 * count)
 bump[z(32)] += 0.012
 const solo = await filterSource({ ...opts, positions: bump, indices: opts.indices.slice(0, indices.length / 2),
   classes: opts.classes.slice(0, count), normals: opts.normals.slice(0, 3 * count) })
-assert.ok(solo.positions[z(32)] < bump[z(32)] - 0.002 && solo.positions[z(32)] >= 4)
-assert.ok(Math.abs(solo.positions[z(37)] - 4) < 1e-5)
-const moved = one.positions.slice()
+assert.ok(solo.positions![z(32)] < bump[z(32)] - 0.002 && solo.positions![z(32)] >= 4)
+assert.ok(Math.abs(solo.positions![z(37)] - 4) < 1e-5)
+const moved = one.positions!.slice()
 moved[z(30)] += 0.1
 assert.throws(() => checkMovement(opts.positions, moved, indices, 25), /moved vertex/)
 assert.throws(() => checkMovement([0,0,0, 1,0,0, 0,1,0], [0,0,0, 0,1,0, 1,0,0], [0,1,2], 0.1), /folded/)
@@ -195,7 +220,7 @@ console.log('ok  deterministic workers, local symmetry, creases, class boundarie
   const nx = 40, ny = 24, n = nx * ny
   const p = new Float32Array(n * 3), nrm = new Float32Array(n * 3)
   const splitCls = new Uint8Array(n), unifiedCls = new Uint8Array(n).fill(1)
-  const idx = []
+  const idx: number[] = []
   const R = 14.0
   for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) {
     const i = y * nx + x
@@ -248,9 +273,9 @@ console.log('ok  deterministic workers, local symmetry, creases, class boundarie
 // instead of tearing a seam cliff, while an intentional 60° hard-edge split stays separate (#1970).
 {
   const nx = 16, ny = 8, splitX = 8
-  const posArr = [], nrmArr = [], uvArr = [], idxArr = []
-  const leftGrid = [], rightGrid = []
-  const addVert = (x, y, sideSign, negZero = false) => {
+  const posArr: number[] = [], nrmArr: number[] = [], uvArr: number[] = [], idxArr: number[] = []
+  const leftGrid: number[][] = [], rightGrid: number[][] = []
+  const addVert = (x: number, y: number, sideSign: number, negZero = false) => {
     const ang = (x - splitX) * (5.5 * Math.PI / 180)
     const id = posArr.length / 3
     // Car-proportioned arch along X (longest axis ~4.6 units), Y up (~1.4 units), Z width (~1.9 units).
@@ -265,7 +290,7 @@ console.log('ok  deterministic workers, local symmetry, creases, class boundarie
     return id
   }
   for (let y = 0; y < ny; y++) {
-    const lrow = [], rrow = []
+    const lrow: number[] = [], rrow: number[] = []
     for (let x = 0; x <= splitX; x++) lrow.push(addVert(x, y, 1, false))
     for (let x = splitX; x < nx; x++) rrow.push(addVert(x, y, 1, true))
     leftGrid.push(lrow); rightGrid.push(rrow)
@@ -279,9 +304,9 @@ console.log('ok  deterministic workers, local symmetry, creases, class boundarie
     }
   }
   // Mirror panel on -Z plus top/bottom/end caps so the mesh is a closed solid volume for wasmBakePose.
-  const mGrid = []
+  const mGrid: number[][] = []
   for (let y = 0; y < ny; y++) {
-    const row = []
+    const row: number[] = []
     for (let x = 0; x < nx; x++) row.push(addVert(x, y, -1, false))
     mGrid.push(row)
   }
@@ -345,6 +370,7 @@ console.log('ok  deterministic workers, local symmetry, creases, class boundarie
   assert.ok(rawSeamJump > 2.5, `expected unwelded UV seam to tear a >2.5° normal cliff, got ${rawSeamJump.toFixed(2)}°`)
   // Production integration: fairSourceGlb(..., { unified: true }) must weld and scatter identical normals to idxL & idxR,
   // while keeping hardA & hardB distinct.
+  // @ts-expect-error engine/sf/source-fair.mjs is untyped JS whose `= null` default infers `lengthMm?: null | undefined`.
   const { bytes: uniBytes } = await fairSourceGlb({ glbBytes: seamGlb, pose: sourcePose({ long: 184 }), lengthMm: 4595, unified: true })
   const { json: uJson, bin: uBin } = parseGlb(uniBytes)
   const outNormals = bodyData(uJson, uBin).normalsLocal

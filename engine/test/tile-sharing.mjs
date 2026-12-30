@@ -6,7 +6,7 @@ import { HOLD, hold, memory, tally, tile } from '../page/bay.ts'
 import { BAYC_HEADER_BYTES, BAYC_VERSION, MAGIC_BAYC, createTileStorage } from '../page/bay/storage.ts'
 import { tileStore } from '../page/tile-store.ts'
 import { makeBayPack } from './bay-pack.mjs'
-import { opfsFixture } from './lib/opfs.mjs'
+import { opfsFixture } from './lib/opfs.ts'
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex')
 const body = Uint8Array.of(1, 2, 3)

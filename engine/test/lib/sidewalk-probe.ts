@@ -1,6 +1,12 @@
+import type { Page } from 'playwright'
+
+declare global {
+  var sample: (batch: string[]) => Promise<string>
+}
+
 // Read production paving WGSL in isolation. Only this test page owns the
 // device and its single probe pipeline. No game or warmup registry runs here.
-export async function prepare(page, code) {
+export async function prepare(page: Page, code: string) {
   const url = 'http://127.0.0.1/walk-motion'
   await page.route(url, r => r.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Street material</title>' }))
   await page.goto(url)
@@ -42,7 +48,7 @@ export async function prepare(page, code) {
   }, code)
 }
 
-export async function sample(page, window, probes) {
+export async function sample(page: Page, window: ArrayLike<number>, probes: ArrayLike<number>) {
   if (!window.length || !probes.length) throw Error('Empty motion probe')
   const marks = new Uint32Array(window.length + 8)
   marks[2] = 1

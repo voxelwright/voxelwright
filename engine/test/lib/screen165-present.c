@@ -1,4 +1,4 @@
-// Preloaded into the private sway of test/lib/screen165.mjs, built by that module with gcc into a temporary folder;
+// Preloaded into the private sway of test/lib/screen165.ts, built by that module with gcc into a temporary folder;
 // REFRESH_NS comes from its command line. A headless output is not a display, and this makes it one in three ways:
 //   - it presents without saying its refresh interval, so Chrome falls back to 60 Hz: the interval is said in every
 //     `wp_presentation_feedback.presented` event;
