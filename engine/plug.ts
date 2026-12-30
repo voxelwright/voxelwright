@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Has a running game pick up the engine's plugins as they now are (#264, plugins.ts), with nothing started again.
 //
 //   node plug.ts --port 5800                    the server on that port looks at its own plugins folder again
@@ -10,6 +9,7 @@
 // to main and this says what waits for the server to be started again (`node live.ts` does that for the owner's
 // link). A core built again is taken with `POST /core/look`.
 import { execFileSync } from 'node:child_process'
+import type { PluginsLooked } from './serve.ts'
 
 const arg = (name: string) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : undefined }
 const port = arg('port'), at = arg('at')
@@ -32,7 +32,8 @@ if (at) {
 }
 const t0 = performance.now(), res = await fetch(`http://127.0.0.1:${port}/plugins/look`, { method: 'POST' })
 if (!res.ok) { console.error(`the server would not look: ${res.status} ${await res.text()}`); process.exit(1) }
-const r = await res.json()
+// (The engine's own server on this machine: its answer is taken as it says it.)
+const r = await res.json() as PluginsLooked
 for (const p of r.plugins) console.log(`  ${p.name.padEnd(12)} ${p.error ? `NOT IN: ${p.error}` : `${p.does.length ? `rules can ${p.does.join(', ')}` : 'nothing for rules'}${p.page ? '; has a page side' : ''}`}`)
 for (const w of r.worlds) console.log(`  the world ${w.realm} took ${w.loads.length ? w.loads.map((l) => `${l.name} in ${l.ms} ms`).join(', ') : 'nothing new'}`)
 console.log(`picked up in ${(performance.now() - t0).toFixed(0)} ms, with nothing started again`)

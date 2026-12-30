@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The door of a dedicated server (#526): strangers' pages reach the world through it, and nothing else does.
 //
 // It holds the host's socket to a master server (protocol v1, issue #526 and guide/master.md), answers each page's
@@ -37,10 +36,148 @@ import { Line, Newest } from './serve/newest.ts'
 import { PAGE_STAYS, SEATS } from './rules/car-seats.ts'
 import { shotsCost } from './rules/shots.ts'
 import { colourOf } from './rules/player-colour.ts'
-import type { WithImplicitCoercion } from 'node:buffer'
-import type { WithImplicitCoercion } from 'node:buffer'
+import type { BinaryLike, ScryptOptions } from 'node:crypto'
+import type { Frame } from './serve/asks.ts'
+import type { AskSent } from './serve/protocol.ts'
 
-const scrypt = promisify(scryptCb)
+// ── What the door uses of node-datachannel's polyfill ──
+// (The library declares these by a browser's own names, which Node's types do not have.)
+
+/** One data channel of a page's: ctl, up or down. What a page sends on it is a text, or bytes as an ArrayBuffer. */
+interface Channel {
+  readonly label: string
+  readonly readyState: string
+  readonly bufferedAmount: number
+  bufferedAmountLowThreshold: number
+  send(data: string | Uint8Array): void
+  close(): void
+  addEventListener(type: 'message', hear: (e: { data: string | ArrayBuffer }) => void): void
+  addEventListener(type: 'open' | 'close' | 'bufferedamountlow', hear: () => void): void
+}
+/** An offer or an answer. */
+interface Description { type: string; sdp: string }
+/** The two ends of a connection, as far as they are read: the other's address. */
+interface Pair { remote?: { address: string } | null }
+/** A connection to a page. */
+interface Peer {
+  readonly connectionState: string
+  readonly localDescription: Description
+  readonly sctp: { maxMessageSize: number; transport?: { iceTransport?: { getSelectedCandidatePair(): Pair | null } } }
+  selectedCandidatePair(): Pair | null
+  setRemoteDescription(said: Description): Promise<void>
+  setLocalDescription(said: Description): Promise<void>
+  createAnswer(): Promise<Description>
+  close(): void
+  addEventListener(type: 'connectionstatechange', hear: () => void): void
+  addEventListener(type: 'datachannel', hear: (e: { channel: Channel }) => void): void
+}
+/** What a connection is made with: the library takes these too, and does not declare them. */
+type PeerSettings = NonNullable<ConstructorParameters<typeof RTCPeerConnection>[0]> & { iceServers: { urls: string }[]; portRangeBegin?: number; portRangeEnd?: number }
+
+// ── What is kept, and what is asked ──
+
+/** A password as it is kept (`seal`): its salt and its hash, hex. */
+interface Sealed { salt: string; hash: string }
+/** Someone banned: by who they are, and by where they came from (`placeOf`) if an admin said so. */
+interface Ban { you: string; name: string; at: string; place?: string | null }
+/** What the door keeps beside the world's file. */
+interface DoorKept {
+  /** What everyone's `you`, and every address kept, is made with. */ secret: string
+  bans: Ban[]
+  password: Sealed | null
+  /** Who has given the password that holds now (`wholeOf`), the latest last. */ known: string[]
+  /** How many may play. */ most: number
+  build: 'everyone' | 'admins'
+  name: string; about: string
+}
+/** What `door` is opened with (its comment says more). */
+export interface DoorOptions {
+  /** The world's server. */ world: string
+  /** The master's address, or null: nobody can find this server. */ master: string | null
+  name?: string; about?: string | null
+  /** How many may play; 0: as it was. */ most?: number
+  /** False: it is joined by its phrase or code only. */ listed?: boolean
+  /** Where pings are answered (ping.ts). */ ping?: { port: number; ip?: string } | null
+  /** The release the world stands on, or 'town'. */ pin: string
+  /** The file its settings are kept in. */ keep: string
+  password?: string | null; admin?: string | null
+  /** The first and the last port for ICE. */ ports?: readonly number[] | null
+  /** The only addresses an answer names. */ addresses?: readonly string[] | null
+  limits?: Partial<typeof LIMITS>
+}
+/** What the master knows this server by, once it is listed. `phrase`: null from a master that gives none. */
+export interface Lobby { id: string; code: string; phrase: string | null }
+/** What the master says. It is the one this server was told to use: its `code` and an offer's `n` are taken as they come, and the offer itself is a stranger's. */
+interface MasterSaid { welcome?: { id?: unknown; code: string; phrase?: unknown }; offer?: { n: number; sdp: unknown } }
+/** What is said to the master, or to a page: JSON. */
+type Said = Record<string, unknown>
+
+/** A page's hello, as it came: nothing in it is checked yet. */
+interface Hello { proto?: unknown; pin?: unknown; name?: unknown; key?: unknown; sig?: unknown; password?: unknown }
+/** What an admin asks of the lobby (`op`), as it came: each op checks what it reads. */
+interface LobbyAsked {
+  op?: unknown; you?: unknown; address?: unknown; password?: unknown; most?: unknown; who?: unknown; text?: unknown; name?: unknown; about?: unknown
+  hour?: unknown; day?: unknown; weather?: unknown
+}
+/** What a page says on `ctl`, as it came. The two that are objects are looked at before anything in them is. */
+interface CtlSaid { hello?: Hello | null; lobby?: LobbyAsked | null; ping?: unknown; unstream?: unknown; n?: unknown; admin?: unknown; may?: unknown; people?: unknown }
+/** A request's head: taken for this, and looked at before it is used (`up`). `k`: how many binary parts its body is. */
+interface RequestHead { n: number; m: string; p: string; k?: number }
+/**
+ * A request's body, as it came: an object. What a drive says of a thing and a seat is taken for this, and one that is not
+ * is refused (`request`); `at` is read once the world has taken it.
+ */
+type RequestBody = AskSent & { id?: string; seat?: string; at?: number[] }
+
+// ── A connection ──
+
+/** What says which seat someone has, or asks for (`seatConflict`): the ids of living things. */
+export interface Seated {
+  /** What they ride, and in which seat (the driver's unless it says another). */ riding: string | null; sits?: string | null
+  /** What they are asking for, and which seat of it. */ boarding: string | null; boards?: string
+  /** What a rule has put them on. */ seat: string | null
+  /** When their page last said where they are, and when it last said anything, ms. */ hereAt?: number; last: number
+}
+/** A request whose parts are still coming. `over`: it is too much, and what comes of it is dropped. */
+interface Parts { h: RequestHead; left: number; got: Buffer[]; size: number; over: boolean }
+/** One page's connection, let in or not. Times are ms. */
+interface Connection extends Seated {
+  pc: Peer
+  /** Its channels, by their labels, as they come. */ ch: Record<string, Channel | undefined>
+  /** The master's number for its offer. */ n: number
+  /** The most one message to it carries, bytes. */ chunk: number
+  name: string; admin: boolean
+  /** Where it comes from, once its connection has said, and whom that counts as (`addressKey`). */ address: string | null; addressKey: string | null
+  since: number
+  /** Its streams, by the number of the request. */ streams: Map<number, AbortController>
+  parts: Parts | null
+  /** Its requests the world is at work on, and what stops them and its streams. */ inflight: number; aborts: Set<AbortController>
+  closed: boolean
+  /** What waits to go on `down`, and how many bytes that is. */ queue: Buffer[]; queued: number
+  /** Told when some of it has gone, or that none will. */ drained: ((moved: boolean) => void) | null
+  /** Where things are now, and what puts a frame of its stream in the queue. */ newest: { of: Newest; put: (f: Frame) => void } | null
+  line: Line
+  /** When it was last sent where things are, and the timer that looks again. */ placed: number; again: NodeJS.Timeout | null
+  /** Its own limits, by what they are of. */ pools: Record<'ctl' | 'got' | 'fine' | 'stream' | 'asks' | 'up' | 'columns' | 'ask' | 'say' | 'here' | 'act' | 'valet' | 'drive' | 'look', Pool>
+  /** Settled as it closes. */ gone?: PromiseWithResolvers<void>
+  /** Lets it go if it has not said hello by then. */ joinBy?: NodeJS.Timeout
+  /** The connection's own (page/wire.ts), which its hello signs. */ fingerprint?: string | null
+  /** When its answer left for the master, when it connected, and when its channels were open. */ sent?: number; connected?: number; ready?: number
+  /** Its hello is being checked; it was refused, and closes. */ greeting?: boolean; refused?: boolean
+  /** Its place among those here. */ spot?: number
+  /** Where the world has them, how many times it has asked, and which of those said it. */ at?: number[]; tellings?: number; told?: number
+}
+/** One that is not let in yet. */
+interface Joining extends Connection { you: null }
+/** One that is: `you` is who they are here. */
+interface Player extends Connection { you: string }
+type Conn = Joining | Player
+/** An offer that waits for a place: told whether it has one, by `timer` at the latest. */
+interface Waiter { done: boolean; resolve: (has: boolean) => void; timer: NodeJS.Timeout | null }
+/** What each person who is not an admin may still make. */
+interface Maker { fine: Pool; made: Pool; changed: Pool; shot: Pool }
+
+const scrypt = promisify<BinaryLike, BinaryLike, number, ScryptOptions, Buffer>(scryptCb)
 /** A down channel's bytes in flight before the door waits for it to drain, and where it starts sending again. */
 const HIGH = 1 << 20, LOW = 256 << 10
 /**
@@ -90,6 +227,15 @@ export const INFLIGHT_MOST = 8
 const RULE_ID = /^[a-z0-9][a-z0-9-]{0,23}$/
 const ID = /^[a-z0-9][a-z0-9-]{0,39}$/
 
+/** One row of `ROUTES`. */
+interface Route {
+  m: string; p: string | RegExp; who: 'all' | 'build' | 'admin'; by?: 'body' | 'here' | 'drive'; q?: string[]; rate?: keyof Connection['pools']
+  /** It answers with a stream. */ stream?: true
+  /** It asks after columns, which have a limit of their own. */ columns?: true
+  /** The most its body may be, bytes. */ most?: number
+  /** Of `/world/ask`: what anyone who may build asks, and what is an admin's. */ ask?: true; rules?: true
+  /** Why it is let through, for whoever reads the table. */ why: string
+}
 /**
  * What passes the door, and nothing else (guide/multiplayer.md says why each is on its side). `who`: everyone, builders
  * (everyone, or admins only when the server says so) or admins. `by`: where the door writes who asked (the body's
@@ -98,7 +244,7 @@ const ID = /^[a-z0-9][a-z0-9-]{0,39}$/
  * (`pools` in `answer`). A path is matched whole and the address upstream is built from the match: a page's path is
  * never sent as it came.
  */
-const ROUTES = [
+const ROUTES: Route[] = [
   // Being in the world
   { m: 'GET', p: '/world/stream', who: 'all', q: ['from', 'packed'], stream: true, rate: 'stream', why: 'the world as it happens: what is kept, then what is done' },
   { m: 'POST', p: '/world/here', who: 'all', by: 'here', rate: 'here', why: 'where this page\'s person is, under the name it joined with' },
@@ -144,30 +290,36 @@ const LIMITS = { asks: 30, upMinute: 24 << 20, columns: 65536, backlog: 32 << 20
   // addresses are whatever its sender wrote). Past it, that address's oldest is let go.
   waitingPerAddress: 2 }
 
+/** What may still be done of something that fills up again (`pool`). */
+interface Pool { take(n?: number): boolean; give(n?: number): void; left(): number }
 /** A pool that fills again over `per` ms: `take(n)` is false when it would go under. */
-const pool = (most: number, per = 1000) => { let left = most, since = Date.now(); const fill = () => { const now = Date.now(); left = Math.min(most, left + ((now - since) / per) * most); since = now }; return { take(n = 1) { fill(); if (left < n) return false; left -= n; return true }, give(n = 1) { fill(); left = Math.min(most, left + n) }, left() { fill(); return left } } }
+const pool = (most: number, per = 1000): Pool => { let left = most, since = Date.now(); const fill = () => { const now = Date.now(); left = Math.min(most, left + ((now - since) / per) * most); since = now }; return { take(n = 1) { fill(); if (left < n) return false; left -= n; return true }, give(n = 1) { fill(); left = Math.min(most, left + n) }, left() { fill(); return left } } }
 
 /** A password as it is kept: a slow hash and its salt. */
-const sealed = async (password: string, salt: WithImplicitCoercion<string>) => (await scrypt(String(password).normalize('NFC'), Buffer.from(salt, 'hex'), 32, { N: 1 << 14 })).toString('hex')
-const seal = async (password: string) => { const salt = randomBytes(16).toString('hex'); return { salt, hash: await sealed(password, salt) } }
+const sealed = async (password: string, salt: string) => (await scrypt(String(password).normalize('NFC'), Buffer.from(salt, 'hex'), 32, { N: 1 << 14 })).toString('hex')
+const seal = async (password: string): Promise<Sealed> => { const salt = randomBytes(16).toString('hex'); return { salt, hash: await sealed(password, salt) } }
 /** Whether a password matches the kept hash: compared in constant time, never logged. */
-const same = async (password, kept) => { if (!kept || typeof password !== 'string' || password.length > 256) return false; const a = Buffer.from(await sealed(password, kept.salt), 'hex'), b = Buffer.from(kept.hash, 'hex'); return a.length === b.length && timingSafeEqual(a, b) }
+const same = async (password: unknown, kept: Sealed | null) => { if (!kept || typeof password !== 'string' || password.length > 256) return false; const a = Buffer.from(await sealed(password, kept.salt), 'hex'), b = Buffer.from(kept.hash, 'hex'); return a.length === b.length && timingSafeEqual(a, b) }
 
+/** Wrong tries counted against one connection or address, and when the last was and the next may be, ms. */
+interface Tried { fails: number; last: number; until: number }
+/** What holds back guesses at a password (`passwordTries`). */
+export interface PasswordTries { /** How long to wait first, ms, or 0: then a try is counted. */ reserve(keys: string[]): number; passed(keys: string[]): void; sweep(): void }
 /**
  * Tries at a password, by connection and by address. A try is counted before its hash is worked out, so guesses sent
  * together wait as guesses sent one by one do: two seconds before the next, doubled with each, to half a minute. A
  * right one clears what it was counted against.
  */
-export function passwordTries(perMinute = 24) {
-  const by = new Map(), budget = pool(perMinute, 60_000)
-  const wait = (key) => { const t = by.get(key); return t ? Math.max(0, t.until - Date.now()) : 0 }
+export function passwordTries(perMinute = 24): PasswordTries {
+  const by = new Map<string, Tried>(), budget = pool(perMinute, 60_000)
+  const wait = (key: string) => { const t = by.get(key); return t ? Math.max(0, t.until - Date.now()) : 0 }
   return {
     reserve(keys: string[]) {
       const delay = Math.max(0, ...keys.map(wait))
       if (delay) return delay
       if (!budget.take()) return Math.ceil(60_000 / perMinute)
       for (const key of keys) {
-        const t = by.get(key) ?? { fails: 0 }
+        const t = by.get(key) ?? { fails: 0 } as Tried // (Its times are set just below.)
         t.fails++
         t.last = Date.now()
         t.until = t.last + Math.min(30_000, 2000 * 2 ** (t.fails - 1))
@@ -186,9 +338,9 @@ export function passwordTries(perMinute = 24) {
  * try counts against its address until it proves right, so friends who joined together from one home were told they had
  * guessed wrong. An admin may change the password while a try is checked: only the one that holds now lets anyone in.
  */
-export function passwordAsked(tries: { reserve: (keys: string[]) => number; passed: (keys: string[]) => void; sweep: () => void }, held: () => null, matches = same) {
-  const last = new Map()
-  const ask = async (given, keys: string[]) => {
+export function passwordAsked(tries: PasswordTries, held: () => Sealed | null, matches = same): (given: unknown, keys: string[], home: string) => Promise<string | null> {
+  const last = new Map<string, Promise<void>>()
+  const ask = async (given: unknown, keys: string[]) => {
     const wait = tries.reserve(keys)
     if (wait) return `too many wrong passwords: wait ${Math.ceil(wait / 1000)} s`
     const then = held()
@@ -196,18 +348,18 @@ export function passwordAsked(tries: { reserve: (keys: string[]) => number; pass
     tries.passed(keys)
     return held() === then ? null : 'the password has just changed: join again'
   }
-  return (given, keys: string[], home: string) => {
+  return (given, keys, home) => {
     const mine = (last.get(home) ?? Promise.resolve()).then(() => ask(given, keys))
-    const over = mine.catch(() => {}).then(() => { if (last.get(home) === over) last.delete(home) })
+    const over: Promise<void> = mine.catch(() => {}).then(() => { if (last.get(home) === over) last.delete(home) })
     last.set(home, over)
     return mine
   }
 }
 
 /** STUN servers as IPv4 literals: libdatachannel with a hostname and no IPv6 route never finishes gathering (the skill). */
-async function literal(servers) {
+async function literal(servers: { urls?: string | string[] }[] | undefined) {
   const out: { urls: string }[] = []
-  for (const s of servers ?? []) for (const url of [].concat(s.urls ?? [])) {
+  for (const s of servers ?? []) for (const url of ([] as string[]).concat(s.urls ?? [])) {
     const m = /^(stuns?):([^:?]+)(?::(\d+))?/.exec(url)
     if (!m) continue
     try { out.push({ urls: `${m[1]}:${(await lookup(m[2], { family: 4 })).address}:${m[3] ?? '3478'}` }) } catch { /* not found: left out */ }
@@ -220,21 +372,21 @@ async function literal(servers) {
  * another address goes; every other line that has one (`c=` names whichever interface came first, `a=rtcp`, `o=`, the
  * `raddr` a public candidate was seen from) says 0.0.0.0 in its place, which is what a browser writes there itself.
  */
-export function onlyAddresses(sdp: string, addresses: string | string[]) {
+export function onlyAddresses(sdp: string, addresses: readonly string[]) {
   const kept = String(sdp).split('\r\n').filter((l) => !l.startsWith('a=candidate:') || addresses.includes(l.split(' ')[4]))
   if (!kept.some((l) => l.startsWith('a=candidate:'))) return null
   return kept.map((l) => (/^(?:[co]=|a=(?:candidate|rtcp|remote-candidates|alt)\b)/.test(l) ? l.split(' ').map((w, i, all) => (!isIP(w) || addresses.includes(w) ? w : all[i - 1] === 'IP6' ? '::' : '0.0.0.0')).join(' ') : l)).join('\r\n')
 }
 /** The addresses an SDP's candidates name (to refuse a banned one before any channel opens). */
-const addressesIn = (sdp) => [...String(sdp).matchAll(/a=candidate:\S+ \d+ \S+ \d+ (\S+) \d+ typ/g)].map((m) => m[1]).filter((a) => !a.endsWith('.local'))
+const addressesIn = (sdp: string) => [...String(sdp).matchAll(/a=candidate:\S+ \d+ \S+ \d+ (\S+) \d+ typ/g)].map((m) => m[1]).filter((a) => !a.endsWith('.local'))
 /**
  * Why a page may not get on, off or steer what it asks, or null. A connection keeps what it rides (`riding`) and in which
  * seat (`sits`: the driver's unless it says another, #2447), what it is asking for (`boarding`, `boards`), and what a rule
  * has put it on (`seat`). A seat is one connection's; only the one at the wheel says what the thing does.
  */
-export function seatConflict(c, { id, on, seat = 'driver' }, peers: unknown[]) {
-  const now = Date.now(), quiet = (w) => now - (w.hereAt ?? w.last) > PAGE_STAYS * 1000
-  const claims = (w) => (!quiet(w) && w.riding === id && (w.sits ?? 'driver') === seat) || (w.boarding === id && (w.boards ?? 'driver') === seat) || (w.seat === id && w.riding !== id && seat === 'driver')
+export function seatConflict(c: Seated, { id, on, seat = 'driver' }: { id: string; on?: unknown; seat?: string }, peers: readonly Seated[]): string | null {
+  const now = Date.now(), quiet = (w: Seated) => now - (w.hereAt ?? w.last) > PAGE_STAYS * 1000
+  const claims = (w: Seated) => (!quiet(w) && w.riding === id && (w.sits ?? 'driver') === seat) || (w.boarding === id && (w.boards ?? 'driver') === seat) || (w.seat === id && w.riding !== id && seat === 'driver')
   if (quiet(c) && on === undefined) return 'you are not at the wheel'
   if (c.boarding) return 'that seat is claimed'
   if (on === undefined && c.riding === id && (c.sits ?? 'driver') !== 'driver') return 'you are not at the wheel of that: a passenger does not steer'
@@ -249,7 +401,7 @@ export function seatConflict(c, { id, on, seat = 'driver' }, peers: unknown[]) {
  * anything else the world keeps for good. Picking up, putting down and throwing are changes too: each writes all of the
  * thing's cells to the world's file, which has a most (serve.ts `LOG_MOST`) and takes no more asks from anyone past it (#81).
  */
-export function budgetOf(ask) {
+export function budgetOf(ask: AskSent): 'made' | 'shot' | 'changed' | null {
   // In the order the world's server reads an ask (serve.ts `allowed`): an ask that also says it makes a thing is still
   // done as the blast or the throw it names, and is counted as that.
   if (ask.blast || ask.shots !== undefined || ask.hits !== undefined) return 'shot'
@@ -260,16 +412,17 @@ export function budgetOf(ask) {
 }
 
 /** How many shots a blast, a fire or a ball counts as: a rocket's blast (12 cells) is one, and the biggest there is (40) twelve, for the work it is to the world. */
-export const shotCost = (ask) => {
+export const shotCost = (ask: AskSent): number => {
   if (!ask.blast && (ask.shots !== undefined || ask.hits !== undefined)) return shotsCost(ask.shots ?? [], ask.hits)
   const radius = ask.blast ? Number(ask.radius) : 0
   return Math.max(1, Math.min(12, Math.ceil((radius / 12) ** 2) || 1))
 }
 
-export function selectedAddress(pc) {
+/** The address a connection really goes to, or null while it has none. */
+export function selectedAddress(pc: Pick<Peer, 'sctp' | 'selectedCandidatePair'>): string | null {
   try {
     const address = pc.sctp?.transport?.iceTransport?.getSelectedCandidatePair()?.remote?.address ?? pc.selectedCandidatePair()?.remote?.address
-    return isIP(address) ? address : null
+    return isIP(address!) ? address! : null // (`isIP` says no to nothing at all, too.)
   } catch { return null }
 }
 
@@ -277,7 +430,7 @@ export function selectedAddress(pc) {
  * Who an address is for per-address limits, eviction rank and bans: an IPv4 address unchanged, an IPv4-mapped IPv6
  * address as its IPv4, and any other IPv6 address as its /56 (preserving the scope of saved door bans).
  */
-export function addressKey(address: string) {
+export function addressKey(address: unknown): string | null {
   if (typeof address !== 'string') return null
   const raw = address.trim().replace(/^\[|\]$/g, '').split('%')[0]
   if (!raw) return null
@@ -305,7 +458,7 @@ export function addressKey(address: string) {
   return `${s[0].toString(16)}:${s[1].toString(16)}:${s[2].toString(16)}:${(s[3] & 0xff00).toString(16)}::/56`
 }
 /** Whether an SDP has what a WebRTC data-channel offer must have, checked before it waits for or takes a place. */
-const looksLikeOffer = (sdp) =>
+const looksLikeOffer = (sdp: unknown): sdp is string =>
   typeof sdp === 'string' &&
   sdp.length <= 16384 &&
   /^v=0\r?\n/.test(sdp) &&
@@ -314,12 +467,12 @@ const looksLikeOffer = (sdp) =>
   /^a=ice-ufrag:\S+\r?$/m.test(sdp) &&
   /^a=ice-pwd:\S+\r?$/m.test(sdp)
 /** Whether a hello's key signed this connection's fingerprint. */
-function proves(h, fingerprint: string) {
+function proves(h: Hello, fingerprint: string | null | undefined): h is Hello & { key: string; sig: string } {
   if (!fingerprint || typeof h.key !== 'string' || typeof h.sig !== 'string' || h.key.length > 200 || h.sig.length > 200) return false
   try { return verify('sha256', Buffer.from(signed(fingerprint)), { key: createPublicKey({ key: Buffer.from(h.key, 'base64'), format: 'der', type: 'spki' }), dsaEncoding: 'ieee-p1363' }, Buffer.from(h.sig, 'base64')) } catch { return false }
 }
 /** A name someone typed, as others see it: no invisible or direction-turning characters, and no "/" (a rule's actor has one). */
-const nameOf = (v) => text(v, 24).normalize('NFKC').replace(/[\p{Cf}\p{Zs}]+/gu, ' ').replace(/\//g, ' ').trim() || 'someone'
+const nameOf = (v: unknown) => text(v, 24).normalize('NFKC').replace(/[\p{Cf}\p{Zs}]+/gu, ' ').replace(/\//g, ' ').trim() || 'someone'
 
 /**
  * Opens the door. `o`: {world (the world's server, http://127.0.0.1:port), master (address, or null), name, about,
@@ -327,14 +480,14 @@ const nameOf = (v) => text(v, 24).normalize('NFKC').replace(/[\p{Cf}\p{Zs}]+/gu,
  * from their files, or null), ports ([first, last] for ICE), addresses (the only ones an answer names, or null), limits}. Answers {lobby: Promise<{id, code, phrase?}>, close()}.
  * A file of settings that is there and cannot be read stops it: written again, its bans and key would be lost.
  */
-export function door(o) {
+export function door(o: DoorOptions) {
   const log = console.log
   const limits = { ...LIMITS, ...o.limits }
   // ── What is kept beside the world's file ──
-  const fresh = { secret: randomBytes(32).toString('hex'), bans: [], password: null, known: [], most: 8, build: 'everyone', name: '', about: '' }
+  const fresh: DoorKept = { secret: randomBytes(32).toString('hex'), bans: [], password: null, known: [], most: 8, build: 'everyone', name: '', about: '' }
   let kept = fresh
   if (existsSync(o.keep)) {
-    try { kept = { ...fresh, ...JSON.parse(readFileSync(o.keep, 'utf8')) } } catch (e) { throw new Error(`the door's settings in ${o.keep} cannot be read (${e.message}): mend or move that file; it holds the bans and the key every player's id is made with`) }
+    try { kept = { ...fresh, ...JSON.parse(readFileSync(o.keep, 'utf8')) } } catch (e) { throw new Error(`the door's settings in ${o.keep} cannot be read (${(e as Error).message}): mend or move that file; it holds the bans and the key every player's id is made with`) }
   }
   const save = () => { writeFileSync(`${o.keep}.part`, JSON.stringify(kept, null, 1), { mode: 0o600 }); renameSync(`${o.keep}.part`, o.keep) }
   const keyed = (what: string, v: string) => createHmac('sha256', kept.secret).update(`${what}:${v}`).digest('hex')
@@ -343,7 +496,7 @@ export function door(o) {
   /** The same, whole: `you` is short to be read and typed, and this is what lets someone in without the password. */
   const wholeOf = (key: string) => keyed('key', key)
   /** An address as it is kept: keyed by its IPv4 or IPv6 /56, so the file does not hold it plainly (the key is beside it: see the README). */
-  const placeOf = (address: string) => { const k = addressKey(address); return k ? keyed('address', k).slice(0, 24) : null }
+  const placeOf = (address: string | null) => { const k = addressKey(address); return k ? keyed('address', k).slice(0, 24) : null }
   // What the command line says wins at start; what an admin changes is kept until the next start with a flag that says otherwise.
   if (o.name) kept.name = text(o.name, 48)
   if (o.about !== undefined && o.about !== null) kept.about = text(o.about, 200)
@@ -355,7 +508,7 @@ export function door(o) {
   })()
   /** Who has given the password that holds now, by who they are (their page proves its key on every join): let in again without it. */
   const knows = (whole: string) => kept.known.includes(whole)
-  const forget = (you) => { kept.known = kept.known.filter((k) => !k.startsWith(you.slice(1))) }
+  const forget = (you: string) => { kept.known = kept.known.filter((k) => !k.startsWith(you.slice(1))) }
   const remember = (whole: string) => { if (kept.known.at(-1) === whole) return; kept.known = [...kept.known.filter((k) => k !== whole), whole].slice(-KNOWN_MOST); save() }
   const adminSealed = o.admin ? seal(o.admin) : null
   const failing = passwordTries()
@@ -365,15 +518,15 @@ export function door(o) {
   const asked = passwordAsked(failing, () => kept.password)
 
   /** What each person has made lately, by who they are: a page that joins again is the same person, with the same pools. */
-  const makers = new Map()
+  const makers = new Map<string, Maker>()
   // Forgotten once their pools are full again: nothing is lost by that, and a stream of new keys leaves nothing behind.
   every(60_000, () => { for (const [you, m] of makers) if (m.made.left() >= limits.thingsMinute && m.changed.left() >= limits.changesMinute && m.shot.left() >= limits.shots * 10 && m.fine.left() >= limits.upMinute) makers.delete(you) })
-  const makerOf = (c) => { if (!makers.has(c.you)) makers.set(c.you, { fine: pool(limits.upMinute, 60_000), made: pool(limits.thingsMinute, 60_000), changed: pool(limits.changesMinute, 60_000), shot: pool(limits.shots * 10, 10_000) }); return makers.get(c.you) }
+  const makerOf = (c: Player): Maker => { if (!makers.has(c.you)) makers.set(c.you, { fine: pool(limits.upMinute, 60_000), made: pool(limits.thingsMinute, 60_000), changed: pool(limits.changesMinute, 60_000), shot: pool(limits.shots * 10, 10_000) }); return makers.get(c.you)! }
   /** Whether someone may make a thing now, and why not: asked by their page before any model is (page/door.ts `may`), and again by the ask itself. */
-  const mayMake = (c) => (c.admin ? null : kept.build === 'admins' ? 'on this server only admins build' : makerOf(c).made.left() < 1 ? `you have made ${limits.thingsMinute} things this minute: wait a little` : null)
+  const mayMake = (c: Player) => (c.admin ? null : kept.build === 'admins' ? 'on this server only admins build' : makerOf(c).made.left() < 1 ? `you have made ${limits.thingsMinute} things this minute: wait a little` : null)
   /** Every connection, welcomed or not; a welcomed one has `you`. */
-  const conns = new Set()
-  const welcomed = () => [...conns].filter((c) => c.you)
+  const conns = new Set<Conn>()
+  const welcomed = () => [...conns].filter((c) => c.you) as Player[]
   /** Joins answered and not yet let in or closed. */
   const pending = () => [...conns].filter((c) => !c.you)
   /**
@@ -388,9 +541,9 @@ export function door(o) {
    * FRESH ago. Before then a page could not have said hello, and one let go would hold an answer for a connection
    * already closed. (Channels that open late still get their HELLO_GRACE: the hello is a round trip behind them.)
    */
-  const settled = (c, at: number) => !!c.sent && (c.ready ? at - c.ready > HELLO_GRACE : at - c.sent > FRESH)
+  const settled = (c: Conn, at: number) => !!c.sent && (c.ready ? at - c.ready > HELLO_GRACE : at - c.sent > FRESH)
   /** Joins waiting from an address key (IPv4 or IPv6 /56), whether or not they have had their chance. */
-  const waitingFrom = (key) => pending().filter((d) => d.addressKey === key && !d.greeting).length
+  const waitingFrom = (key: string) => pending().filter((d) => d.addressKey === key && !d.greeting).length
   /**
    * The join to let go when an offer needs its place: one already refused, then one still not connected well after its
    * offer, then one from the address key with the most joins waiting, then the one silent longest (since it connected, or
@@ -399,12 +552,13 @@ export function door(o) {
    */
   function evictable() {
     const at = Date.now(), silent = pending().filter((c) => settled(c, at) && (!c.greeting || c.refused))
-    const rank = (c) => [c.refused ? 1 : 0, !c.connected && at - c.sent > CONNECT_GRACE ? 1 : 0, c.addressKey ? waitingFrom(c.addressKey) : 1, -(c.connected ?? c.sent)]
-    const before = (a, b) => { const x = rank(a), y = rank(b); for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return y[i] - x[i]; return 0 }
+    // (One that is settled has had its answer sent.)
+    const rank = (c: Conn) => [c.refused ? 1 : 0, !c.connected && at - c.sent! > CONNECT_GRACE ? 1 : 0, c.addressKey ? waitingFrom(c.addressKey) : 1, -(c.connected ?? c.sent!)]
+    const before = (a: Conn, b: Conn) => { const x = rank(a), y = rank(b); for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return y[i] - x[i]; return 0 }
     return silent.sort(before)[0]
   }
   /** Once a join's address is known (its connection's, never its offer's): past the most for one address key, the one of that key silent longest goes. */
-  function counted(c) {
+  function counted(c: Conn) {
     if (c.closed) return
     c.connected ??= Date.now()
     c.address = selectedAddress(c.pc)
@@ -415,13 +569,14 @@ export function door(o) {
     // and so is one that has not had its chance yet (`settled`): a join over the most goes once it has.
     const at = Date.now(), same = pending().filter((d) => d.addressKey === key && !d.greeting)
     let over = same.length - limits.waitingPerAddress
-    for (const d of same.filter((d) => d !== c && settled(d, at)).sort((a, b) => a.connected - b.connected)) if (over-- > 0) close(d)
+    // (Whoever has an address key has connected: both are written above.)
+    for (const d of same.filter((d) => d !== c && settled(d, at)).sort((a, b) => a.connected! - b.connected!)) if (over-- > 0) close(d)
   }
   /**
    * Offers waiting for a place, served strictly in arrival order (first come, first served). Each place claimed here
    * increments `held` and `placing` synchronously before the waiter resumes, so nothing arriving later can jump ahead.
    */
-  const waiters: { done: boolean; resolve: (value: boolean | PromiseLike<boolean>) => void; timer: NodeJS.Timeout | null }[] = []
+  const waiters: Waiter[] = []
   let poll: NodeJS.Timeout | null = null, serving = false
   const stopPoll = () => { if (poll) { clearInterval(poll); poll = null } }
   const startPoll = () => { if (!poll) poll = setInterval(serve, 25).unref() }
@@ -440,16 +595,16 @@ export function door(o) {
     try {
       while (waiters.length) {
         if (stopped) {
-          const w = waiters.shift()
+          const w = waiters.shift()!
           w.done = true
-          clearTimeout(w.timer)
+          clearTimeout(w.timer!)
           w.resolve(false)
           continue
         }
         if (!claim()) break
-        const w = waiters.shift()
+        const w = waiters.shift()!
         w.done = true
-        clearTimeout(w.timer)
+        clearTimeout(w.timer!)
         w.resolve(true)
       }
       if (!waiters.length) stopPoll()
@@ -457,13 +612,13 @@ export function door(o) {
       serving = false
     }
   }
-  function takePlace(until: number) {
+  function takePlace(until: number): boolean | Promise<boolean> {
     if (stopped) return false
     if (!waiters.length && claim()) return true
     const left = until - Date.now()
     if (left <= 0) return false
     return new Promise<boolean>((resolve) => {
-      const w = { done: false, resolve, timer: null as NodeJS.Timeout | null }
+      const w: Waiter = { done: false, resolve, timer: null }
       w.timer = setTimeout(() => {
         if (w.done) return
         w.done = true
@@ -481,19 +636,19 @@ export function door(o) {
 
   // ── The master ──
   let master: WebSocket | null = null, stopped = false
-  const { promise: lobby, resolve: tellLobby } = Promise.withResolvers()
+  const { promise: lobby, resolve: tellLobby } = Promise.withResolvers<Lobby>()
   let iceServers: { urls: string }[] = []
-  const hello = () => ({ proto: MASTER_PROTO, name: kept.name || 'A Village server', about: kept.about, pin: o.pin, most: kept.most, locked: !!kept.password, listed: o.listed !== false, ...(o.ping ? { ping: o.ping } : {}),
+  const hello = (): Said => ({ proto: MASTER_PROTO, name: kept.name || 'A Village server', about: kept.about, pin: o.pin, most: kept.most, locked: !!kept.password, listed: o.listed !== false, ...(o.ping ? { ping: o.ping } : {}),
     // This server to that master and to no other: its phrase is made from it, and a master could use one it was told at another.
-    key: keyed('master', new URL(o.master).origin) })
-  let phrase = null
+    key: keyed('master', new URL(o.master!).origin) })
+  let phrase: string | null = null
   /**
    * What goes to the master, paced to MASTER_RATE in any second; dropped with the socket it was for. An answer that
    * is never sent takes its join with it (`join`): nobody will ever connect to it, and it would hold a place that
    * no offer could take (it is not `settled` until its answer has left).
    */
-  let outbox = [], sent = []
-  function toMaster(m, then: () => void | undefined, join) {
+  let outbox: { text: string; then?: () => void; join?: Conn }[] = [], sent: number[] = []
+  function toMaster(m: Said, then?: () => void, join?: Conn) {
     if (master?.readyState !== 1) { if (join) close(join); return }
     outbox.push({ text: JSON.stringify(m), then, join })
     if (outbox.length === 1) drain()
@@ -505,7 +660,7 @@ export function door(o) {
       sent = sent.filter((t) => at - t < 1000)
       if (sent.length >= MASTER_RATE) return void setTimeout(drain, 1000 - (at - sent[0]) + 5).unref()
       sent.push(at)
-      const { text, then } = outbox.shift()
+      const { text, then } = outbox.shift()!
       master.send(text)
       then?.()
     }
@@ -513,19 +668,19 @@ export function door(o) {
   const now = (more: { locked?: boolean; most?: number; name?: string; about?: string } = {}) => toMaster({ now: { players: welcomed().length, ...more } })
   async function hold(wait = 1000) {
     if (stopped || !o.master) return
-    try { iceServers = await literal((await (await fetch(`${o.master}/ice`, { signal: AbortSignal.timeout(10_000) })).json()).iceServers) } catch { iceServers = [] }
+    try { iceServers = await literal((await (await fetch(`${o.master}/ice`, { signal: AbortSignal.timeout(10_000) })).json() as { iceServers?: { urls?: string | string[] }[] }).iceServers) } catch { iceServers = [] }
     const ws = new WebSocket(`${o.master.replace(/^http/, 'ws')}/host`)
     master = ws
     let beat: NodeJS.Timeout | null = null
     ws.onopen = async () => { await ready; if (master !== ws) return; unsent(); toMaster({ hello: hello() }); beat = setInterval(() => now(), 15_000) }
     ws.onmessage = (e) => {
-      let m
+      let m: MasterSaid
       try { m = JSON.parse(String(e.data)) } catch { return }
       if (m.welcome && typeof m.welcome.id === 'string') { wait = 1000; phrase = typeof m.welcome.phrase === 'string' ? m.welcome.phrase : null; now(); tellLobby({ id: m.welcome.id, code: m.welcome.code, phrase }); log(`listed with the master as lobby ${m.welcome.id}${o.listed === false ? ' (not listed: joined by its phrase or code only)' : ''}; ${phrase ? `its phrase is ${phrase} and ` : ''}its private code is ${m.welcome.code}`) }
       else if (m.offer && Number.isInteger(m.offer.n)) void answer(m.offer.n, m.offer.sdp).then(([r, c]) => { if (master === ws) toMaster(r, c && (() => { c.sent = Date.now() }), c); else if (c) close(c) })
     }
     ws.onclose = (e) => {
-      clearInterval(beat)
+      clearInterval(beat!) // (Of a socket that never opened there is none, and clearing that does nothing.)
       const was = master === ws
       if (was) { master = null; unsent() }
       if (stopped) return
@@ -539,7 +694,7 @@ export function door(o) {
 
   // ── A join ──
   /** Answers [what the master is told, the join when it has one]. */
-  async function answer(n, sdp) {
+  async function answer(n: number, sdp: unknown): Promise<[told: Said, join?: Conn]> {
     if (!looksLikeOffer(sdp)) return [{ refuse: { n, why: 'that is not an offer' } }]
     // Full is said at the hello, once it is known who is asking: the same person from another page is let in there.
     if (addressesIn(sdp).some((a) => kept.bans.some((b) => b.place && b.place === placeOf(a)))) return [{ refuse: { n, why: 'you are banned from this server' } }]
@@ -548,7 +703,8 @@ export function door(o) {
     // player's, or hellos being checked), the offer waits its turn in order, a while.
     const until = Date.now() + PLACE_WAIT
     if (!(await takePlace(until))) return [{ refuse: { n, why: 'the server is busy: try again in a moment' } }]
-    let pc: RTCPeerConnection | null, c, placed = true
+    // (`c` is not there yet if what is caught below comes first: that asks.)
+    let pc: Peer | null | undefined, c!: Conn, placed = true
     const unplace = () => { if (placed) { placed = false; placing-- } }
     try {
       if (stopped) { unplace(); held--; serve(); return [{ refuse: { n, why: 'the server is busy: try again in a moment' } }] }
@@ -556,11 +712,12 @@ export function door(o) {
       // (measured: 0.6 to 2.7 ms), and a peer connection made before then finds no port in the range: it is made again.
       const bindUntil = Math.max(until, Date.now() + 200)
       for (;;) {
-        pc = new RTCPeerConnection({ iceServers, ...(o.ports ? { portRangeBegin: o.ports[0], portRangeEnd: o.ports[1] } : {}) })
+        // (As a `Peer`: the library's events are a browser's, and it declares its listeners by Node's plain `Event`, which has no `channel`.)
+        pc = new RTCPeerConnection({ iceServers, ...(o.ports ? { portRangeBegin: o.ports[0], portRangeEnd: o.ports[1] } : {}) } as PeerSettings) as unknown as Peer
         try { await pc.setRemoteDescription({ type: 'offer', sdp }); break } catch (e) {
           try { pc.close() } catch { /* already */ }
           pc = null
-          if (!/gather/i.test(String(e?.message)) || Date.now() >= bindUntil || stopped) throw e
+          if (!/gather/i.test(String((e as Error | null)?.message)) || Date.now() >= bindUntil || stopped) throw e
           await new Promise((r) => setTimeout(r, 10))
         }
       }
@@ -569,13 +726,13 @@ export function door(o) {
         pools: { ctl: pool(20), got: pool(200, 10_000), fine: pool(4, 60_000), stream: pool(2, 10_000), asks: pool(limits.asks), up: pool(limits.upMinute, 60_000), columns: pool(limits.columns), ask: pool(limits.ask), say: pool(limits.say), here: pool(limits.here), act: pool(limits.act), valet: pool(limits.valet), drive: pool(limits.drive), look: pool(limits.look) } }
       // The place is the join's now: its port is given back when it closes. A peer connection closed while it is being
       // answered never settles what it was doing (libdatachannel), so each step is raced against its closing.
-      c.gone = Promise.withResolvers()
-      const unless = (step: Promise<void>) => Promise.race([step, c.gone.promise])
+      c.gone = Promise.withResolvers<void>()
+      const unless = (step: Promise<void>) => Promise.race([step, c.gone!.promise])
       conns.add(c); unplace()
       // However it stalls (channels never open, open and silent, a hello never finished), it is gone by then.
       // (One whose hello is being checked is left to that: it is welcomed or refused in a moment, with the true reason.)
       c.joinBy = setTimeout(() => { if (c.you || (c.greeting && !c.refused)) return; if (c.ready && !c.refused) refuse(c, 'no hello came'); else close(c) }, JOIN_WAIT)
-      pc.addEventListener('connectionstatechange', () => { if (pc.connectionState === 'connected') counted(c); if (['failed', 'closed'].includes(pc.connectionState)) close(c) })
+      pc.addEventListener('connectionstatechange', () => { if (pc!.connectionState === 'connected') counted(c); if (['failed', 'closed'].includes(pc!.connectionState)) close(c) })
       pc.addEventListener('datachannel', ({ channel }) => {
         if (!['ctl', 'down', 'up'].includes(channel.label) || c.ch[channel.label]) return channel.close()
         c.ch[channel.label] = channel
@@ -588,21 +745,21 @@ export function door(o) {
         channel.addEventListener('open', () => {
           if (c.ready || !['ctl', 'down', 'up'].every((k) => c.ch[k]?.readyState === 'open')) return
           c.ready = Date.now()
-          const most = pc.sctp.maxMessageSize
+          const most = pc!.sctp.maxMessageSize
           // A peer that says it takes tiny messages would have every frame sent a byte at a time, or never.
           if (!(most >= CHUNK_LEAST)) return close(c)
           c.chunk = Math.min(CHUNK, most)
           counted(c)
           // Asked again once its own hello's time is up, for the joins of its address that were not yet over it.
           setTimeout(() => counted(c), HELLO_GRACE + 10).unref()
-          c.ch.down.bufferedAmountLowThreshold = LOW
+          c.ch.down!.bufferedAmountLowThreshold = LOW
         })
       })
-      await unless(pc.createAnswer().then((a) => pc.setLocalDescription(a)))
+      await unless(pc.createAnswer().then((a) => pc!.setLocalDescription(a)))
       await unless(gathered(pc, iceServers.length > 0))
       if (c.closed) return [{ refuse: { n, why: 'the server is busy: try again in a moment' } }]
       const mine = pc.localDescription.sdp, told = o.addresses ? onlyAddresses(mine, o.addresses) : mine
-      if (!told) { log(`none of this machine's addresses is ${o.addresses.join(' or ')} (--ice-address): nobody can join`); throw new Error('no address to answer with') }
+      if (!told) { log(`none of this machine's addresses is ${o.addresses!.join(' or ')} (--ice-address): nobody can join`); throw new Error('no address to answer with') }
       c.fingerprint = fingerprintOf(mine)
       return [{ answer: { n, sdp: told } }, c]
     } catch {
@@ -612,9 +769,9 @@ export function door(o) {
     }
   }
 
-  const tell = (c, m) => { try { if (c.ch.ctl?.readyState === 'open') c.ch.ctl.send(JSON.stringify(m)) } catch { /* closing */ } }
-  const refuse = (c: { refused: boolean }, why: string, more: { proto?: number } = {}) => { c.refused = true; tell(c, { refuse: { why, ...more } }); setTimeout(() => close(c), 200); serve() }
-  function close(c, why?: string) {
+  const tell = (c: Conn, m: Said) => { try { if (c.ch.ctl?.readyState === 'open') c.ch.ctl.send(JSON.stringify(m)) } catch { /* closing */ } }
+  const refuse = (c: Conn, why: string, more: { proto?: number } = {}) => { c.refused = true; tell(c, { refuse: { why, ...more } }); setTimeout(() => close(c), 200); serve() }
+  function close(c: Conn, why?: string) {
     if (c.closed) return
     if (why && c.you) tell(c, { gone: { why } })
     c.closed = true
@@ -625,7 +782,7 @@ export function door(o) {
     c.riding = c.boarding = c.seat = null
     clearTimeout(c.joinBy)
     for (const a of c.aborts) a.abort()
-    clearTimeout(c.again)
+    clearTimeout(c.again!) // (Clearing none does nothing.)
     c.queue = []; c.queued = 0; c.newest = null
     c.drained?.(false)
     // Let a player's last word go out before the line is cut; anyone else's is cut now. Its port is counted as held
@@ -639,7 +796,7 @@ export function door(o) {
   every(2000, () => { for (const c of conns) if (c.you && Date.now() - c.last > SILENT) close(c, 'nothing heard from this page for a while') })
 
   // ── ctl ──
-  async function ctl(c, data) {
+  async function ctl(c: Conn, data: string | ArrayBuffer) {
     c.last = Date.now()
     if (typeof data !== 'string' || data.length > CTL_MOST) return close(c, 'that was not a message of this door')
     // What the page has got of its stream, some ten times a second. After a line stood still many come at once: those are not
@@ -651,7 +808,7 @@ export function door(o) {
       return flush(c)
     }
     if (!c.pools.ctl.take()) return close(c, 'too many messages')
-    let m
+    let m: CtlSaid | null
     try { m = JSON.parse(data) } catch { return close(c, 'that was not JSON') }
     if (!m || typeof m !== 'object') return
     if (!c.you) {
@@ -660,7 +817,7 @@ export function door(o) {
       return greet(c, m.hello)
     }
     if (m.ping !== undefined) return tell(c, { pong: Number(m.ping) || 0, at: Date.now() })
-    if (m.unstream !== undefined) return void c.streams.get(m.unstream)?.abort()
+    if (m.unstream !== undefined) return void c.streams.get(m.unstream as number)?.abort() // (Anything else is the number of no stream.)
     if (!Number.isInteger(m.n)) return
     if (m.admin !== undefined) return tell(c, { n: m.n, ...(await becomeAdmin(c, m.admin)) })
     if (m.may === 'make') { const why = mayMake(c); return tell(c, { n: m.n, ...(why ? { why } : { ok: true }) }) }
@@ -668,7 +825,7 @@ export function door(o) {
     if (m.people === true) return tell(c, { n: m.n, ok: true, people: welcomed().map((w) => ({ name: w.name, colour: colourOf(w.you), ...(w === c ? { me: true } : {}) })) })
     if (m.lobby && typeof m.lobby === 'object') return tell(c, { n: m.n, ...(await op(c, m.lobby)) })
   }
-  async function greet(c, h) {
+  async function greet(c: Conn, h: Hello) {
     if (!h || typeof h !== 'object') return refuse(c, 'a hello is an object')
     if (h.proto !== PROTO) return refuse(c, unlike(h.proto, PROTO)?.words ?? `this server speaks protocol ${PROTO}`, { proto: PROTO })
     if (h.pin !== o.pin) return refuse(c, o.pin === 'town' ? 'this server is the generated town, and your page was made for another world' : `this server holds San Francisco release ${String(o.pin).slice(0, 12)}, and your page was made for another`)
@@ -708,7 +865,7 @@ export function door(o) {
     now()
     serve()
   }
-  async function becomeAdmin(c, password) {
+  async function becomeAdmin(c: Player, password: unknown) {
     if (!adminSealed) return { why: 'this server has no admins' }
     counted(c)
     if (!c.address) return { why: 'the peer address is not ready' }
@@ -727,7 +884,7 @@ export function door(o) {
     return { ok: true }
   }
   /** What an admin may do to the lobby. Everything here is said back plainly; names and words are text someone typed. */
-  async function op(c, l) {
+  async function op(c: Player, l: LobbyAsked) {
     if (!c.admin) return { why: 'only an admin may' }
     const target = typeof l.you === 'string' ? welcomed().find((w) => w.you === l.you) : null
     switch (l.op) {
@@ -738,7 +895,7 @@ export function door(o) {
         if (l.address && !target?.address) return { why: 'their address is known only while they are here' }
         forget(l.you)
         kept.bans = kept.bans.filter((b) => b.you !== l.you)
-        kept.bans.push({ you: l.you, name: target?.name ?? '', at: new Date().toISOString(), ...(l.address ? { place: placeOf(target.address) } : {}) })
+        kept.bans.push({ you: l.you, name: target?.name ?? '', at: new Date().toISOString(), ...(l.address ? { place: placeOf(target!.address) } : {}) })
         save()
         if (target) close(target, 'an admin banned you from this server')
         return { ok: true }
@@ -753,7 +910,7 @@ export function door(o) {
         return { ok: true, locked: !!kept.password }
       }
       case 'most': { const most = Math.floor(Number(l.most)); if (!(most >= 1 && most <= 64)) return { why: 'most is 1 to 64 players' }; kept.most = most; save(); now({ most }); return { ok: true, most } }
-      case 'build': { if (!['everyone', 'admins'].includes(l.who)) return { why: 'who may build is "everyone" or "admins"' }; kept.build = l.who; save(); return { ok: true, build: kept.build } }
+      case 'build': { if (!['everyone', 'admins'].includes(l.who as string)) return { why: 'who may build is "everyone" or "admins"' }; kept.build = l.who as DoorKept['build']; save(); return { ok: true, build: kept.build } }
       case 'say': { const words = text(l.text, 200); if (!words) return { why: 'say something' }; for (const w of welcomed()) tell(w, { told: { text: words } }); return { ok: true } }
       case 'rename': { const name = text(l.name, 48); if (!name) return { why: 'a server has a name' }; kept.name = name; if (l.about !== undefined) kept.about = text(l.about, 200); save(); now({ name, about: kept.about }); return { ok: true, name } }
       // The sky everyone here is under (serve/sky.ts), as it is now; with an hour, a day's minutes or a weather, changed first.
@@ -770,13 +927,13 @@ export function door(o) {
   }
 
   // ── up: requests ──
-  function up(c, data) {
+  function up(c: Conn, data: string | ArrayBuffer) {
     c.last = Date.now()
     if (!c.you) return close(c, 'hello first')
     if (typeof data === 'string') {
       if (c.parts) return close(c, 'a request\'s parts broke off')
       if (data.length > CTL_MOST) return close(c, 'a request\'s head is at most 4 KB')
-      let h
+      let h: RequestHead | null
       try { h = JSON.parse(data) } catch { return close(c, 'that was not JSON') }
       if (!h || !Number.isInteger(h.n) || typeof h.m !== 'string' || typeof h.p !== 'string' || !(Number.isInteger(h.k ?? 0) && (h.k ?? 0) >= 0 && (h.k ?? 0) <= Math.ceil(FINE_MOST / 1024))) return close(c, 'a request is {n, m, p, k}')
       // Over what may be sent this minute: a request with parts still has them read (and dropped), so the line stays whole.
@@ -793,7 +950,7 @@ export function door(o) {
     if (!c.parts.over) c.parts.got.push(part)
     if (--c.parts.left === 0) { const { h, got, over, size } = c.parts; c.parts = null; if (over) return reply(c, h.n, size > FINE_MOST ? 413 : 429, size > FINE_MOST ? 'too much' : 'too much sent this minute'); void request(c, h, Buffer.concat(got)) }
   }
-  function reply(c, n: number, s: number, body: string | Buffer<ArrayBuffer>, type = 'text/plain; charset=utf-8') {
+  function reply(c: Conn, n: number, s: number, body: string | Buffer, type = 'text/plain; charset=utf-8') {
     if (c.closed || c.ch.up?.readyState !== 'open') return
     // A page that asks and does not read its replies is let go before what waits for it grows without bound.
     if (c.ch.up.bufferedAmount > limits.backlog) return close(c, 'this page does not read what it asked for')
@@ -805,21 +962,21 @@ export function door(o) {
     } catch { /* closing */ }
   }
   /** Which route a request is, by its method, its path (matched whole), its body and its query; undefined when it does not pass. */
-  function routeOf(m: string, path: string, json, query: URLSearchParams) {
+  function routeOf(m: string, path: string, json: RequestBody | null, query: URLSearchParams): Route | undefined {
     const candidates = ROUTES.filter((r) => r.m === m && (typeof r.p === 'string' ? r.p === path : r.p.test(path)))
     // One path, two sides: an ask about rules or the realm is the admins'; a rule's source too.
     if (path === '/world/ask') return candidates.find((r) => (json && (json.rule !== undefined || json.unrule !== undefined || json.realm !== undefined) ? r.rules : r.ask))
-    if (path === '/world/rules') return candidates.find((r) => r.q.includes('id') === query.has('id'))
+    if (path === '/world/rules') return candidates.find((r) => r.q!.includes('id') === query.has('id'))
     return candidates[0]
   }
-  async function request(c, h: { n: number; p: string | URL; m: string }, raw: Buffer<ArrayBuffer>) {
+  async function request(c: Player, h: RequestHead, raw: Buffer<ArrayBuffer>) {
     if (c.closed) return
     if (!c.pools.asks.take()) return reply(c, h.n, 429, 'too many requests: wait a second')
     // A path is read as a path and nothing else: no host, no "..", no doubled slashes, only letters of a route.
     let url: URL
     try { url = new URL(h.p, 'http://door') } catch { return reply(c, h.n, 400, 'not a path') }
     if (url.host !== 'door' || !h.p.startsWith('/') || h.p.startsWith('//') || !/^\/[a-z0-9/-]*$/.test(url.pathname) || url.pathname.includes('//')) return reply(c, h.n, 404, 'not through this door')
-    let json = null
+    let json: RequestBody | null = null
     if (h.m === 'POST' && url.pathname !== '/world/fine' && raw.length) {
       try { json = JSON.parse(raw.toString('utf8')) } catch { return reply(c, h.n, 400, 'not JSON') }
       if (!json || typeof json !== 'object' || Array.isArray(json)) return reply(c, h.n, 400, 'a body is a JSON object')
@@ -836,7 +993,7 @@ export function door(o) {
     for (const name of route.q ?? []) { const v = url.searchParams.get(name); if (v !== null && /^[a-z0-9.-]{1,64}$/i.test(v)) q.set(name, v) }
     if (route.columns) { const n = Math.max(0, (Number(q.get('x1')) - Number(q.get('x0'))) * (Number(q.get('z1')) - Number(q.get('z0')))) || 0; if (n > limits.columns || !c.pools.columns.take(n)) return reply(c, h.n, 429, 'too many columns asked after: wait a second') }
     // Who asked is this connection, whatever the page wrote.
-    let untaken = null
+    let untaken: (() => void) | null = null
     if (route.rate === 'fine' && !c.admin && !makerOf(c).fine.take(raw.length)) return reply(c, h.n, 429, 'too many bytes of fine cells this minute')
     if (c.inflight >= INFLIGHT_MOST) return reply(c, h.n, 429, 'too many requests under way')
     if (json) {
@@ -875,30 +1032,31 @@ export function door(o) {
       // Where this page's person is: a thing it makes is made near there (serve.ts `stranger`). It is where the world has
       // them, not what the page wrote (rules/honest-place.ts); an admin's word is taken. The page is told only if it is held.
       if (route.by === 'here' && r.ok) {
-        const has = c.admin ? json : JSON.parse(bytes.toString('utf8'))
+        const has: { at?: number[] | null; held?: unknown } = c.admin ? json! : JSON.parse(bytes.toString('utf8'))
         if (has.at && telling > (c.told ?? 0)) { c.told = telling; c.at = has.at.slice() }
         if (!has.held) bytes = Buffer.from('{}')
       }
       if (route.by === 'drive') {
-        if (r.ok && json.on === true) {
-          c.riding = json.id; c.sits = json.seat ?? 'driver'
+        // (A drive has a body with an id, or it was refused above.)
+        if (r.ok && json!.on === true) {
+          c.riding = json!.id!; c.sits = json!.seat ?? 'driver'
           // The world granted the seat. A connection that fell silent can no longer claim it on return.
           for (const w of welcomed()) if (w !== c && w.riding === c.riding && (w.sits ?? 'driver') === c.sits) w.riding = w.sits = null
         }
         // A dismantled vehicle no longer has a seat to leave. (One who sits in it and was refused another of its seats keeps their own.)
-        if ((r.ok && json.on === false) || (r.status === 409 && !(json.on === true && /seat/.test(bytes.toString('utf8'))))) {
-          if (c.riding === json.id) c.riding = null
-          if (c.seat === json.id) c.seat = null
+        if ((r.ok && json!.on === false) || (r.status === 409 && !(json!.on === true && /seat/.test(bytes.toString('utf8'))))) {
+          if (c.riding === json!.id) c.riding = null
+          if (c.seat === json!.id) c.seat = null
         }
       }
       if (r.status !== 202) untaken?.()
       reply(c, h.n, r.status, bytes, r.headers.get('content-type') ?? 'application/octet-stream')
     } catch { reply(c, h.n, 502, 'the world did not answer') }
-    finally { if (route.by === 'drive' && typeof json.on === 'boolean') c.boarding = null; c.aborts.delete(abort); c.inflight-- }
+    finally { if (route.by === 'drive' && typeof json!.on === 'boolean') c.boarding = null; c.aborts.delete(abort); c.inflight-- }
   }
 
   // ── down: the stream ──
-  async function stream(c, n: number, path: string) {
+  async function stream(c: Player, n: number, path: string) {
     if (c.streams.size >= STREAMS_MOST) return reply(c, n, 429, 'one stream at a time')
     const abort = new AbortController()
     c.streams.set(n, abort)
@@ -906,7 +1064,7 @@ export function door(o) {
     let why = 'the world hung up'
     // Where things are waits here, outside the queue, for room on the line: the newest alone (serve/newest.ts).
     const newest = new Newest()
-    const put = (f: import('./serve/asks.ts').Frame | Buffer<ArrayBuffer>) => { const all = Buffer.concat([Buffer.from(Uint32Array.of(n).buffer), f]); c.queue.push(all); c.queued += all.length }
+    const put = (f: Frame) => { const all = Buffer.concat([Buffer.from(Uint32Array.of(n).buffer), f]); c.queue.push(all); c.queued += all.length }
     c.newest = { of: newest, put }
     try {
       const r = await fetch(`${o.world}${path}`, { signal: abort.signal })
@@ -925,14 +1083,14 @@ export function door(o) {
           if (length - at < 12 + size) break
           let frame = room.subarray(at, at + 12 + size)
           at += 12 + size
-          if (kind === BODIES) { try { c.seat = JSON.parse(frame.subarray(12).toString('utf8')).seat?.[c.you] ?? null } catch { /* not ours to read */ } }
+          if (kind === BODIES) { try { c.seat = (JSON.parse(frame.subarray(12).toString('utf8')) as { seat?: Record<string, string> }).seat?.[c.you] ?? null } catch { /* not ours to read */ } }
           // (One of a person is kept past this turn, so it is a copy: the room is written over.)
           if (REPLACED.has(kind)) { const once = newest.hold(kind, kind === STATE ? frame : Buffer.from(frame)); if (once) put(once); continue }
           const first = newest.ahead(kind, frame)
           if (first) put(first)
           // A rule's source is the admins' (ROUTES): the stream carries a rule without it.
           if (kind === ECHO && frame.includes('"rule":{', 12)) {
-            try { const ask = JSON.parse(frame.subarray(12).toString('utf8')); if (ask.rule?.source !== undefined) { delete ask.rule.source; const body = Buffer.from(JSON.stringify(ask)), head = Buffer.from(frame.subarray(0, 12)); head.writeUInt32LE(body.length, 8); frame = Buffer.concat([head, body]) } } catch { /* not an ask */ }
+            try { const ask: { rule?: { source?: string } } = JSON.parse(frame.subarray(12).toString('utf8')); if (ask.rule?.source !== undefined) { delete ask.rule.source; const body = Buffer.from(JSON.stringify(ask)), head = Buffer.from(frame.subarray(0, 12)); head.writeUInt32LE(body.length, 8); frame = Buffer.concat([head, body]) } } catch { /* not an ask */ }
           }
           put(frame)
         }
@@ -943,7 +1101,7 @@ export function door(o) {
         // A page behind is waited for, and the world's server holds what it has not read yet. One that takes
         // nothing for a while is let go: it is not buffered here without bound.
         while (!c.closed && c.queued > HIGH) {
-          const moved = await new Promise((r) => { c.drained = r; setTimeout(() => r(false), SILENT) })
+          const moved = await new Promise<boolean>((r) => { c.drained = r; setTimeout(() => r(false), SILENT) })
           c.drained = null
           if (!moved) return close(c, 'this page fell too far behind the world')
         }
@@ -953,7 +1111,7 @@ export function door(o) {
       // The world's server let go of a stream this page was not reading (newest.ts `Reader`).
       else if (c.queued > LOW) close(c, 'this page fell too far behind the world')
     } finally {
-      if (c.newest?.of === newest) { c.newest = null; clearTimeout(c.again); c.again = null }
+      if (c.newest?.of === newest) { c.newest = null; clearTimeout(c.again!); c.again = null }
       c.streams.delete(n); c.aborts.delete(abort)
       if (why && !c.closed) tell(c, { end: { n, why } })
     }
@@ -962,7 +1120,7 @@ export function door(o) {
    * Sends what is queued for a page while its down channel has room, in pieces under a message's size; and, when
    * nothing is queued and the line is not behind, where things are now.
    */
-  function flush(c) {
+  function flush(c: Conn) {
     const down = c.ch.down
     if (!down || down.readyState !== 'open') return
     const now = performance.now(), { line } = c
@@ -971,7 +1129,7 @@ export function door(o) {
     if (c.newest?.of.any && !c.queue.length && !behind && now - c.placed >= PLACES_EVERY) { c.newest.put(Buffer.concat(c.newest.of.take())); c.placed = now }
     let sent = false
     while (c.queue.length && down.bufferedAmount < HIGH) {
-      const f = c.queue.shift()
+      const f = c.queue.shift()!
       c.queued -= f.length
       sent = true
       try {

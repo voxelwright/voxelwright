@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The engine's page server (#140, decomposed in #1500). It serves the page's TypeScript with the types taken out
 // (Node's own stripper via http-util.ts's bounded cache, so there is no bundler and a visit always runs what is on
 // disk), and delegates Studio, Workbench, Bay/Release, and shared-world routes to engine/serve/*.ts.
@@ -13,14 +12,14 @@ import { MAX_MARK_BYTES } from './page/wasm.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { gzip } from 'node:zlib'
 import { promisify } from 'node:util'
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { spawn } from 'node:child_process'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, statSync, writeFileSync, type PathLike } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, statSync, writeFileSync } from 'node:fs'
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, extname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { found as pluginsFound, swapChangedRealms } from './plugins.ts'
+import { found as pluginsFound, swapChangedRealms, type RealmSwapped } from './plugins.ts'
 import { foreign, named, tailnet } from './guard.ts'
 import { text } from './text.ts'
 import { arrival, ground as groundOf } from './ground.ts'
@@ -28,7 +27,7 @@ import { createInboxRoutes, DEFAULT_INBOX } from './inbox.ts'
 import { AnchorZoneManager, policyOf } from './anchor-zones.ts'
 import { overlayClip, overlayDir, withRecordedOverlay } from './sound/packs/overlay.ts'
 import { openTo } from './serve/open.ts'
-import { MIME_TYPES, readJson, readStrippedTs, streamFile as streamFileWithHeaders } from './http-util.ts'
+import { MIME_TYPES, readJson, readStrippedTs, streamFile as streamFileWithHeaders, type HttpProblem, type StreamOptions } from './http-util.ts'
 import { createStudioHandler } from './serve/studio.ts'
 import { createWorkbenchHandler } from './serve/workbench.ts'
 import { createBayAssetsHandler } from './serve/bay-assets.ts'
@@ -36,32 +35,61 @@ import {
   ECHO, PLUGGED, TOPS_MOST, GUIDE, FACINGS, ID, RULE_ID,
   frame, recorded, changed,
 } from './serve/protocol.ts'
-import { createWorldHost, type RealmOpened } from './serve/world-host.ts'
+import { createWorldHost } from './serve/world-host.ts'
 import { apartFrom, bindRelease, releaseOf } from './serve/world-file.ts'
 import { loaderMarkup } from './sf/loading-page.ts'
+import type { AddressInfo } from 'node:net'
+import type { SkyAsk } from './page/world-sky.ts'
+import type { Ask, RealmKept, ThingKept } from './serve/asks.ts'
+import type { ServedGround } from './serve/bay-assets.ts'
+import type { AskSent } from './serve/protocol.ts'
+import type { AnchorsKept, CoreBuild, CoreCounts, GroundWord, OpenWorld, PluginLoad, RealmOpened, Staged } from './serve/world-host.ts'
+import type { createStudioBridge } from './studio/bridge.ts'
+
+/** A realm of this server: `world` is null while it rests, and `closing` its world on the way to that. */
+interface Realm extends RealmOpened {
+  world: OpenWorld | null
+  /** When it was last asked for, ms. */ used: number
+  closing?: Promise<void> | null
+  /** When its file was made, ms: looked up when first asked for. */ made?: number
+}
+/** A plugin as `GET /plugins` tells it: the version of each side, what rules may ask of it, and why it is not in. */
+export interface PluginNow { name: string; world: string; page: string; does: string[]; error: string }
+/** What `POST /plugins/look` answers: the plugins, and what each world that is awake took in (ms). */
+export interface PluginsLooked { plugins: PluginNow[]; worlds: { realm: string; ms: number; loads: (PluginLoad & { name: string })[] }[]; ms: number }
+/** What `POST /core/look` answers: the core this server runs now, how each world took it, and what their pages run. */
+export interface CoreLooked { core: string; changed: boolean; error?: string; worlds: RealmSwapped[]; pages: (CoreCounts & { realm: string })[]; plugins?: PluginNow[] }
+/** A tile on its way from the maker of tiles (`earth`). */
+interface EarthAsk { promise: Promise<void>; yes: () => void; no: (why: Error) => void }
+/** What a rule's maker could not do, as `gapKeep` keeps it: `rule` is '' where none was named. */
+interface GapKept { at: string; by: string; wish: string; name: string; rule: string; where?: { at: number[]; facing: ThingKept['facing'] }; cannot: string[] }
+/** The same as it is sent: nothing in it is checked yet. */
+interface GapSent { by?: unknown; wish?: unknown; name?: unknown; rule?: unknown; where?: { at?: unknown; facing?: unknown } | null; cannot?: unknown }
+/** A world that may not be opened (serve/world-file.ts): `why` is for whoever asked from a page. Any other error has none. */
+interface NotOpened extends Error { why?: string }
 
 const root = dirname(fileURLToPath(import.meta.url))
 const recordedSound = process.argv.includes('--recorded-sound')
-const arg = (name: string, fallback: string | undefined) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
+const arg = <F extends string | undefined>(name: string, fallback: F): string | F => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
 const port = Number(arg('port', '5740'))
 const studioOn = process.argv.includes('--studio')
 const workbenchOn = process.argv.includes('--workbench')
 const workbenchDir = resolve(arg('workbench-dir', join(tmpdir(), 'vw-workbench')))
 const studioPort = Number(arg('studio-port', '5764'))
-let studioBridge = null
+let studioBridge: Pick<Awaited<ReturnType<typeof createStudioBridge>>, 'url' | 'secret' | 'close'> | null = null
 const reports = arg('reports', join(homedir(), '.village', 'engine', 'reports.jsonl'))
 const inboxDir = arg('inbox', DEFAULT_INBOX)
 
-const TYPES = MIME_TYPES
+const TYPES: Record<string, string | undefined> = MIME_TYPES
 /** A page that is its own origin's only reader may share memory with its workers and read a fine clock. */
 const HEADERS = { 'Cache-Control': 'no-store', 'Pragma': 'no-cache', 'Expires': '0', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'credentialless' }
 const BODY_MOST = 2 << 20
 
-const send = (res: ServerResponse<IncomingMessage> & { req: import("node:http").IncomingMessage }, code: number, body: string | NonSharedBuffer, type = 'text/plain; charset=utf-8', extra = null) => { res.writeHead(code, extra ? { ...HEADERS, ...extra, 'Content-Type': type } : { ...HEADERS, 'Content-Type': type }); res.end(body) }
-const streamFile = (res: ServerResponse<IncomingMessage>, fullPath: string, contentType: string, opts = {}) => streamFileWithHeaders(res, fullPath, contentType, { ...opts, headers: HEADERS, send })
-const handleInbox = createInboxRoutes(inboxDir, { send: (res: ServerResponse<IncomingMessage> & { req: import("node:http").IncomingMessage }, code: number, body: string | NonSharedBuffer, type: string | undefined) => send(res, code, body, type), foreign })
+const send = (res: ServerResponse, code: number, body: string | Uint8Array, type = 'text/plain; charset=utf-8', extra: Record<string, string> | null = null) => { res.writeHead(code, extra ? { ...HEADERS, ...extra, 'Content-Type': type } : { ...HEADERS, 'Content-Type': type }); res.end(body) }
+const streamFile = (res: ServerResponse, fullPath: string, contentType: string, opts: Omit<StreamOptions, 'headers' | 'send'> = {}) => streamFileWithHeaders(res, fullPath, contentType, { ...opts, headers: HEADERS, send })
+const handleInbox = createInboxRoutes(inboxDir, { send: (res: ServerResponse, code: number, body: string | Uint8Array, type?: string) => send(res, code, body, type), foreign })
 
-const isLoopbackReq = (req: import('node:http').IncomingMessage) => {
+const isLoopbackReq = (req: IncomingMessage) => {
   const reqHost = String(req.headers.host ?? '').replace(/:\d+$/, '').toLowerCase()
   const remote = req.socket?.remoteAddress
   const remoteOk = !remote || remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1'
@@ -69,23 +97,23 @@ const isLoopbackReq = (req: import('node:http').IncomingMessage) => {
 }
 
 /** Reads a bounded JSON object body from an HTTP request, returning null if already answered. */
-async function readJsonBody(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse<import('node:http').IncomingMessage> & { req: import('node:http').IncomingMessage; }) {
+async function readJsonBody(req: IncomingMessage, res: ServerResponse) {
   try {
     return await readJson(req, { limit: BODY_MOST, requireObject: true })
   } catch (e) {
-    if (e?.status === 413) { send(res, 413, 'too much'); return null }
-    send(res, 400, e?.message || 'not JSON')
+    if ((e as HttpProblem | null)?.status === 413) { send(res, 413, 'too much'); return null }
+    send(res, 400, (e as HttpProblem | null)?.message || 'not JSON')
     return null
   }
 }
 
 /** Keeps one report. The page sends JSON; the line kept adds when it came. */
-async function report(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse<import('node:http').IncomingMessage> & { req: import('node:http').IncomingMessage; }) {
+async function report(req: IncomingMessage, res: ServerResponse) {
   const body = await readJsonBody(req, res)
   if (!body) return
   await mkdir(dirname(reports), { recursive: true })
   await appendFile(reports, JSON.stringify({ at: new Date().toISOString(), ...body }) + '\n')
-  console.log(`report ${body.run ?? '?'} ${body.stage ?? ''} ${String(body.env?.ua ?? '').slice(0, 80)}`)
+  console.log(`report ${body.run ?? '?'} ${body.stage ?? ''} ${String((body.env as { ua?: unknown } | null | undefined)?.ua ?? '').slice(0, 80)}`)
   send(res, 200, '{"kept":true}', TYPES['.json'])
 }
 
@@ -97,29 +125,29 @@ const { handleWorkbenchCharactersRoute, handleWorkbenchRoute } = createWorkbench
 // ── The ground (#526) ────────────────────────────────────────────────────
 const worldAsked = arg('world', '')
 const CORE = join(root, 'page', 'core.wasm')
-function coreOnDisk() {
+function coreOnDisk(): CoreBuild {
   const bytes = readFileSync(CORE)
   return { core: createHash('sha256').update(bytes).digest('hex'), bytes }
 }
-/** The core this server runs. On rebuilt buildings it is read as the release is, and is the one the release names or there is no server. */
-let activeBuild: { core: string; bytes: NonSharedBuffer }
+/** The core this server runs. On rebuilt buildings it is read as the release is, and is the one the release names or there is no server. (A server with no release and no world has none until it is first looked for: `coreLookNow` asks.) */
+let activeBuild!: CoreBuild
 /** The release every world here stands on, read once (ground.ts), or null: the generated town. */
-const ground = arg('release', '') ? await groundOf(arg('release', ''), { cache: arg('release-cache', undefined), arrive: arrival(arg('arrive', '')), core: () => (activeBuild = coreOnDisk()).core }).catch((e) => { console.error(e.message); process.exit(1) }) : null
+const ground = arg('release', '') ? await groundOf(arg('release', ''), { cache: arg('release-cache', undefined), arrive: arrival(arg('arrive', '')), core: () => (activeBuild = coreOnDisk()).core }).catch((e: Error) => { console.error(e.message); process.exit(1) }) : null
 if (ground && !ground.squares && !ground.remote) {
   const k = await import('./sf/kerbs.ts')
   const releaseDir = join(dirname(fileURLToPath(ground.pointer)), 'releases', ground.release)
   const graphs = process.env.VILLAGE_BAY_GRAPHS ?? k.cityGraphs(releaseDir, join(homedir(), '.village', 'engine', 'bay', 'sf-450-city', 'packs', 'graph'))
   if (!ground.bridges) {
-    try { const b = await import('./sf/bridges.ts'); ground.bridges = b.bridgesBin() } catch (e) { console.error(`no surveyed bridges: ${e.message}: highways keep the bare-earth DEM`) }
+    try { const b = await import('./sf/bridges.ts'); ground.bridges = b.bridgesBin() } catch (e) { console.error(`no surveyed bridges: ${(e as Error).message}: highways keep the bare-earth DEM`) }
   }
   try {
     const m = await import('./sf/marks.ts')
     let made = m.marksIn(graphs)
-    try { made = m.underDecks(made, await m.coreDecks({ wasm: readFileSync(join(root, 'page', 'core.wasm')), bridges: ground.bridges ?? new Uint8Array(0), heroes: JSON.parse(readFileSync(join(root, 'sf', 'heroes.json'), 'utf8')) })) } catch (e) { console.error(`road marks with no decks over them: ${e.message}: streets under a bridge paint its deck`) }
+    try { made = m.underDecks(made, await m.coreDecks({ wasm: readFileSync(join(root, 'page', 'core.wasm')), bridges: ground.bridges ?? new Uint8Array(0), heroes: JSON.parse(readFileSync(join(root, 'sf', 'heroes.json'), 'utf8')) })) } catch (e) { console.error(`road marks with no decks over them: ${(e as Error).message}: streets under a bridge paint its deck`) }
     ground.marks = m.marksBytes(made); ground.squares = m.squaresBytes(made)
-  } catch (e) { console.error(`no road marks from ${graphs}: ${e.message}: the world and its pages keep the bake's paint`) }
+  } catch (e) { console.error(`no road marks from ${graphs}: ${(e as Error).message}: the world and its pages keep the bake's paint`) }
   if (!ground.kerbs) {
-    try { ground.kerbs = k.kerbsBytesIn(graphs, { release: releaseDir }) } catch (e) { console.error(`no surveyed kerbs from ${graphs}: ${e.message}: sidewalks keep the bake's raster`) }
+    try { ground.kerbs = k.kerbsBytesIn(graphs, { release: releaseDir }) } catch (e) { console.error(`no surveyed kerbs from ${graphs}: ${(e as Error).message}: sidewalks keep the bake's raster`) }
   }
 }
 if (ground?.marks && ground.marks.byteLength > MAX_MARK_BYTES) {
@@ -129,21 +157,22 @@ if (ground?.marks && ground.marks.byteLength > MAX_MARK_BYTES) {
 }
 if (ground?.remote) {
   const bay = await import('./page/bay.ts')
-  await bay.hold({ pointer: ground.pointer, read: ground.read, passed: ground.passed, heroes: [], squares: null,
+  // (`read` makes a URL of what it is asked for, so a text will do as well: ground.ts `reading`.)
+  await bay.hold({ pointer: ground.pointer, read: ground.read as Parameters<typeof bay.hold>[0]['read'], passed: ground.passed, heroes: [], squares: null,
     rules: ground.rules.buffer.slice(ground.rules.byteOffset, ground.rules.byteOffset + ground.rules.byteLength) })
   ground.listed = bay.listed
 }
 if (ground) console.log(`the ground is San Francisco, release ${ground.release.slice(0, 12)} (${ground.pointer}${ground.remote ? `, objects kept in ${ground.cache} once checked` : ''})`)
 
 const GROUND_WAIT = Number(arg('ground-wait', '3000')), TILES_MOST = Number(arg('tiles-most', '16')), MOST = Number(arg('most', '8'))
-const groundWord = () => ({ release: ground?.release ?? null, pointer: ground ? '/release/current.json' : null, arrive: ground ? { at: ground.arrive.at, yaw: ground.arrive.yaw, pitch: ground.arrive.pitch ?? 0 } : null })
-const pageWith = (body: string | NonSharedBuffer, core) => Buffer.from(body.toString('utf8').replace('</head>', `<script type="application/json" id="ground">${JSON.stringify({ ...groundWord(), core }).replace(/</g, '\\u003c')}</script>\n</head>`))
+const groundWord = (): GroundWord => ({ release: ground?.release ?? null, pointer: ground ? '/release/current.json' : null, arrive: ground ? { at: ground.arrive.at, yaw: ground.arrive.yaw, pitch: ground.arrive.pitch ?? 0 } : null })
+const pageWith = (body: string | Buffer, core: string) => Buffer.from(body.toString('utf8').replace('</head>', `<script type="application/json" id="ground">${JSON.stringify({ ...groundWord(), core }).replace(/</g, '\\u003c')}</script>\n</head>`))
 
 // ── Engine plugins (#264, plugins.ts) ───────────────────────────────────
 const pluginsDir = arg('plugins', join(root, 'plugins'))
 let plugins = pluginsFound(pluginsDir)
-const plugged = new Map()
-const guide = () => grounded(GUIDE).replace('%PLUGINS%', plugins.filter((p) => p.guide && !p.error && (p.world ? plugged.has(p.name) && !plugged.get(p.name).error : true)).map((p) => `${p.guide}\n`).join(''))
+const plugged = new Map<string, PluginLoad>()
+const guide = () => grounded(GUIDE).replace('%PLUGINS%', plugins.filter((p) => p.guide && !p.error && (p.world ? plugged.has(p.name) && !plugged.get(p.name)!.error : true)).map((p) => `${p.guide}\n`).join(''))
 
 function grounded(words: string) {
   if (!ground) return words
@@ -156,18 +185,18 @@ function grounded(words: string) {
   }).filter((line) => line !== null).join('\n')
 }
 const pluggedList = () => frame(PLUGGED, 0, Buffer.from(JSON.stringify({ list: plugins.filter((p) => p.page && !p.error).map((p) => ({ name: p.name, v: p.page })) })))
-const pluginsNow = () => plugins.map((p) => ({ name: p.name, world: p.world, page: p.page, does: plugged.get(p.name)?.does ?? [], error: p.error || plugged.get(p.name)?.error || '' }))
+const pluginsNow = (): PluginNow[] => plugins.map((p) => ({ name: p.name, world: p.world, page: p.page, does: plugged.get(p.name)?.does ?? [], error: p.error || plugged.get(p.name)?.error || '' }))
 
 let earthMaker: import('node:child_process').ChildProcessByStdio<import('node:stream').Writable, import('node:stream').Readable, null> | null = null
-const earthAsks = new Map()
-function earth(ask: string) {
+const earthAsks = new Map<string, EarthAsk>()
+function earth(ask: string): Promise<void> {
   if (!earthMaker) {
     earthMaker = spawn(join(homedir(), '.village', 'engine', 'bay', 'venv', 'bin', 'python'), [join(root, 'bay', 'earth.py'), 'serve'], { stdio: ['pipe', 'pipe', 'ignore'] })
     let rest = ''
-    earthMaker.stdout.on('data', (d) => {
+    earthMaker.stdout.on('data', (d: Buffer) => {
       const lines = (rest + d).split('\n')
-      rest = lines.pop()
-      for (const line of lines) { try { const r = JSON.parse(line), w = earthAsks.get(r.ask); earthAsks.delete(r.ask); if (r.error) w?.no(new Error(r.error)); else w?.yes() } catch { /* not an answer */ } }
+      rest = lines.pop()! // (A text split has at least one part.)
+      for (const line of lines) { try { const r: { ask: string; error?: string } = JSON.parse(line), w = earthAsks.get(r.ask); earthAsks.delete(r.ask); if (r.error) w?.no(new Error(r.error)); else w?.yes() } catch { /* not an answer */ } }
     })
     const gone = () => { earthMaker = null; for (const w of earthAsks.values()) w.no(new Error('the maker of tiles stopped')); earthAsks.clear() }
     earthMaker.on('exit', gone)
@@ -175,28 +204,29 @@ function earth(ask: string) {
   }
   const waiting = earthAsks.get(ask)
   if (waiting) return waiting.promise
-  const w = {}
-  w.promise = new Promise((yes, no) => { w.yes = yes; w.no = no })
+  const w = {} as EarthAsk // (All three are set on the next line.)
+  w.promise = new Promise<void>((yes, no) => { w.yes = yes; w.no = no })
   earthAsks.set(ask, w)
   earthMaker.stdin.write(ask + '\n')
   return w.promise
 }
 
 const { handleCharacterOrWeaponRoute, handleBayAndReleaseRoute } = createBayAssetsHandler({
-  root, ground, earth, send, streamFile,
+  // (`places` is there on rebuilt buildings alone, whose files come or throw: ground.ts `own`.)
+  root, ground: ground as ServedGround | null, earth, send, streamFile,
 })
 
-let coreLooking = Promise.resolve()
+let coreLooking: Promise<unknown> = Promise.resolve()
 const coreLook = () => (coreLooking = coreLooking.then(coreLookNow, coreLookNow))
 function pageUpdates() {
-  const pages = []
+  const pages: CoreLooked['pages'] = []
   for (const r of realms.values()) {
     const counts = r.world?.coreStatus()
     if (counts) pages.push({ realm: r.id, ...counts })
   }
   return pages
 }
-async function coreLookNow() {
+async function coreLookNow(): Promise<CoreLooked> {
   const build = coreOnDisk(), now = build.core
   if (now === activeBuild?.core) {
     const pages = pageUpdates()
@@ -215,11 +245,11 @@ async function coreLookNow() {
   const plugs = await pluginsLook()
   return { core: now, changed: true, worlds, pages: pageUpdates(), plugins: plugs.plugins }
 }
-async function pluginsLook() {
+async function pluginsLook(): Promise<PluginsLooked> {
   const began = performance.now()
   plugins = pluginsFound(pluginsDir)
   for (const name of [...plugged.keys()]) if (!plugins.some((p) => p.name === name)) plugged.delete(name)
-  const worlds = []
+  const worlds: PluginsLooked['worlds'] = []
   for (const r of realms.values()) if (r.world) { const t0 = performance.now(), loads = await r.world.plug(); worlds.push({ realm: r.id, ms: Number((performance.now() - t0).toFixed(1)), loads: loads.filter((l) => l.ms || l.error) }) }
   return { plugins: pluginsNow(), worlds, ms: Number((performance.now() - began).toFixed(1)) }
 }
@@ -235,18 +265,18 @@ const mendsAfter = Number(arg('mends', ANCHORS ? '0' : String(MENDS_AFTER)))
 if (!(mendsAfter >= 0)) { console.error('--mends is how many minutes after it was made a hole closes, once nobody is near it: 0 for never'); process.exit(1) }
 if (ANCHORS && mendsAfter) { console.error('--mends and --anchor-regen-ttl are two ways to heal a world: say one'); process.exit(1) }
 const anchorsFile = (wf: string) => `${wf}.anchors.json`
-const replace = (f: string, bytes: string) => { writeFileSync(`${f}.part`, bytes); renameSync(`${f}.part`, f) }
-function anchorsFor(wf: string) {
+const replace = (f: string, bytes: string | Uint8Array) => { writeFileSync(`${f}.part`, bytes); renameSync(`${f}.part`, f) }
+function anchorsFor(wf: string): AnchorsKept | null {
   let kept: AnchorZoneManager | null = null
   try {
     if (existsSync(anchorsFile(wf))) kept = AnchorZoneManager.deserialize(readFileSync(anchorsFile(wf), 'utf8'))
     if (!ANCHORS && kept?.ephemeralCells) replace(anchorsFile(wf), JSON.stringify({ ...JSON.parse(kept.serialize()), cells: [] }))
-  } catch (e) { console.error(`${anchorsFile(wf)} was not read (${e.message}): nothing heals in that world`); return null }
+  } catch (e) { console.error(`${anchorsFile(wf)} was not read (${(e as Error).message}): nothing heals in that world`); return null }
   return ANCHORS && { policy: ANCHORS, kept: kept?.serialize() ?? null }
 }
 
 // ── Static page & kit serving ────────────────────────────────────────────
-async function file(res: import('node:http').ServerResponse<import('node:http').IncomingMessage> & { req: import('node:http').IncomingMessage; }, path: string, host = '', allowRecorded = false, realmId = null) {
+async function file(res: ServerResponse, path: string, host = '', allowRecorded = false, realmId: string | null = null) {
   const rel = normalize(path).replace(/^[/\\]+/, '')
   const { ok, enginePrefixed: isEnginePrefixed, repo: isRepoLayer } = openTo(rel)
   if (!ok) return send(res, 404, 'not here')
@@ -258,19 +288,20 @@ async function file(res: import('node:http').ServerResponse<import('node:http').
         ? join(root, '..', rel)
         : join(root, rel)
   if (extname(rel) === '.ts') {
-    let code
+    let code: string
     try { code = await readStrippedTs(fullPath) } catch (e) {
-      if (e?.code === 'ENOENT' || e?.code === 'EISDIR' || e?.code === 'ENOTDIR') return send(res, 404, 'not here')
-      return send(res, 500, `${rel}: ${e.message}`)
+      if ((e as NodeJS.ErrnoException | null)?.code === 'ENOENT' || (e as NodeJS.ErrnoException | null)?.code === 'EISDIR' || (e as NodeJS.ErrnoException | null)?.code === 'ENOTDIR') return send(res, 404, 'not here')
+      return send(res, 500, `${rel}: ${(e as Error).message}`)
     }
     return send(res, 200, isRepoLayer ? pageImports(code) : code, TYPES['.ts'])
   }
-  let body: NonSharedBuffer | string | Buffer<ArrayBuffer>
+  let body: string | Buffer
   // On rebuilt buildings every page has the core the server started with, whatever is on the disk since.
   if (ground?.buildings && fullPath === CORE) body = activeBuild.bytes
   else try { body = await readFile(fullPath) } catch { return send(res, 404, 'not here') }
   if (allowRecorded && rel === join('page', 'sound', 'ai', 'manifest.json')) {
-    body = JSON.stringify(withRecordedOverlay(JSON.parse(body)))
+    // (JSON.parse reads the text of whatever it is given, and a Buffer's is its bytes as UTF-8.)
+    body = JSON.stringify(withRecordedOverlay(JSON.parse(body as unknown as string)))
   }
   if (extname(rel) === '.html' && rel === join('page', 'index.html') && realms.size) body = pageWith(body, realms.get(realmId ?? HOME)?.world?.coreVersion ?? activeBuild.core)
   if (extname(rel) === '.html' && rel === join('page', 'index.html') && studioOn) {
@@ -307,16 +338,16 @@ if (process.argv.includes('--separate-building-worlds')) {
   if (!worldAsked || process.argv.includes('--realms')) { console.error('--separate-building-worlds goes with --world, and keeps the realms of each world beside it: it takes no --realms'); process.exit(1) }
   if (ground?.buildings) {
     // Use the bytes already checked against this manifest, even if the file has changed since.
-    try { worldFile = apartFrom(worldAsked, { release: ground.buildings, core: activeBuild.core }) } catch (e) { console.error(e.message); process.exit(1) }
+    try { worldFile = apartFrom(worldAsked, { release: ground.buildings, core: activeBuild.core }) } catch (e) { console.error((e as Error).message); process.exit(1) }
     console.log(`rebuilt buildings: their world is kept apart, and ${worldAsked} is not opened`)
   }
 }
 const realmsDir = arg('realms', worldFile ? `${worldFile.replace(/\.log$/, '')}.realms` : '')
 const IDLE = Number(arg('idle', '300'))
 /** The sky of home (serve/sky.ts): none, unless a dedicated server says it has one (server.mjs `--sky`): '1', or what was asked of it. */
-const SKY = arg('sky', '') ? JSON.parse(arg('sky', '')) : null
+const SKY: SkyAsk | true | null = arg('sky', '') ? JSON.parse(arg('sky', '')) : null
 const REALMS_MOST = 64, AWAKE_MOST = 16
-const realms = new Map()
+const realms = new Map<string, Realm>()
 /** The files this server opens, by realm: home's, then what its folder has. */
 const kept = new Map<string, string>()
 if (worldFile || realmsDir) {
@@ -335,15 +366,15 @@ try {
   // (The core is the very bytes the release was checked with and the worlds are run on below, not what is on the disk by
   // then. With no file kept there is nothing to bind, and its pages still have that one core: `file`, `coreLookNow`.)
   bind(...kept.values())
-} catch (e) { console.error(e.message); process.exit(1) }
-function recordOf(f: string) {
-  let rec = { name: '', about: '' }
+} catch (e) { console.error((e as Error).message); process.exit(1) }
+function recordOf(f: string): RealmKept {
+  let rec: RealmKept = { name: '', about: '' }
   if (!existsSync(f)) return rec
   const all = readFileSync(f)
   for (let at = 0; at + 12 <= all.length;) {
     const kind = all.readUInt32LE(at), size = all.readUInt32LE(at + 8), payload = all.subarray(at + 12, at + 12 + size)
     if (at + 12 + size > all.length) break
-    if (kind === ECHO && payload.includes('"realm"')) { try { const ask = JSON.parse(payload.toString('utf8')); if (ask.realm) rec = changed(rec, ask.realm) } catch { /* not an ask */ } }
+    if (kind === ECHO && payload.includes('"realm"')) { try { const ask: Ask = JSON.parse(payload.toString('utf8')); if (ask.realm) rec = changed(rec, ask.realm) } catch { /* not an ask */ } }
     at += 12 + size
   }
   return rec
@@ -352,7 +383,7 @@ function recordOf(f: string) {
 const fineDir = worldFile ? join(dirname(worldFile), `${basename(worldFile).replace(/\.log$/, '')}.fine`) : realmsDir ? join(realmsDir, 'fine') : ''
 const FINE_MOST = 16 << 20, FINE_A_MINUTE = 24, FINE_ALL = 512 << 20
 const squeeze = promisify(gzip)
-const staged = new Map<string, { path: string; bytes: number; until: number }>(), STAGE_BYTES = 64 << 20, STAGE_COUNT = 256, STAGE_TTL = 600_000
+const staged = new Map<string, Staged>(), STAGE_BYTES = 64 << 20, STAGE_COUNT = 256, STAGE_TTL = 600_000
 let stageBytes = 0
 function forgetStage(key: string, commit: boolean) {
   const part = staged.get(key)
@@ -373,12 +404,12 @@ setInterval(() => {
 
 let fineTold = 0, fineSince = Date.now(), fineHeld = -1
 const fineSize = () => { if (fineHeld < 0) { fineHeld = 0; try { for (const name of readdirSync(fineDir)) if (name.endsWith('.gz')) fineHeld += statSync(join(fineDir, name)).size } catch { /* no folder yet */ } } return fineHeld }
-async function fineKeep(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse<import('node:http').IncomingMessage> & { req: import('node:http').IncomingMessage; }) {
+async function fineKeep(req: IncomingMessage, res: ServerResponse) {
   const now = Date.now()
   if (now - fineSince > 60_000) { fineSince = now; fineTold = 0 }
   if (++fineTold > FINE_A_MINUTE) return send(res, 429, 'too many: a look\'s cells are kept a few parts a minute')
   if (Number(req.headers['content-length']) > FINE_MOST) return send(res, 413, 'too much')
-  const parts = []
+  const parts: Buffer[] = []
   let size = 0
   for await (const chunk of req) { size += chunk.length; if (size > FINE_MOST) return send(res, 413, 'too much'); parts.push(chunk) }
   const bytes = Buffer.concat(parts)
@@ -405,17 +436,17 @@ async function fineKeep(req: import('node:http').IncomingMessage, res: import('n
   if (!isStranger) forgetStage(keptHash, true)
   send(res, 200, JSON.stringify({ kept: keptHash }), TYPES['.json'])
 }
-function fineSend(keptHash: string, res: import('node:http').ServerResponse<import('node:http').IncomingMessage> & { req: import('node:http').IncomingMessage; }, head = false) {
-  const path = staged.has(keptHash) ? staged.get(keptHash).path + '.stage' : join(fineDir, `${keptHash}.gz`)
+function fineSend(keptHash: string, res: ServerResponse, head = false) {
+  const path = staged.has(keptHash) ? staged.get(keptHash)!.path + '.stage' : join(fineDir, `${keptHash}.gz`)
   if (head) { res.writeHead(existsSync(path) ? 200 : 404, HEADERS); return res.end() }
-  let bytes: NonSharedBuffer
+  let bytes: Buffer
   try { bytes = readFileSync(path) } catch { return send(res, 404, 'no look of that is kept here') }
   res.writeHead(200, { ...HEADERS, 'Content-Type': 'application/octet-stream', 'Content-Encoding': 'gzip', 'Cache-Control': 'max-age=31536000, immutable' })
   res.end(bytes)
 }
 
 /** How long the cars people had brought stay, and how many each may have a minute (--valet-left, --valet-idle: seconds; --valet-minute): rules/valet.ts has what they are if not said. */
-const VALET = Object.fromEntries(['left', 'idle', 'minute'].map((k) => [k, Number(arg(`valet-${k}`, 'NaN'))]).filter(([, v]) => v > 0))
+const VALET = Object.fromEntries(['left', 'idle', 'minute'].map((k): [string, number] => [k, Number(arg(`valet-${k}`, 'NaN'))]).filter(([, v]) => v > 0))
 const { open } = createWorldHost({
   HOME,
   getActiveBuild: () => activeBuild,
@@ -428,10 +459,10 @@ const { open } = createWorldHost({
 if (worldFile || realmsDir) {
   activeBuild ??= coreOnDisk()
   for (const [id, file] of kept) realms.set(id, { id, file, record: recordOf(file), world: null, used: id === HOME ? Date.now() : 0 })
-  realms.get(HOME).world = open(realms.get(HOME))
+  realms.get(HOME)!.world = open(realms.get(HOME)!) // (`kept` has home first.)
   setInterval(() => { for (const r of realms.values()) if (r.world?.idle && Date.now() - r.used > IDLE * 1000) rest(r) }, Math.min(10_000, IDLE * 250)).unref()
 }
-const rest = (r: RealmOpened) => {
+const rest = (r: Realm): Promise<void> => {
   const was = r.world
   r.world = null
   console.log(`the realm ${r.id} rests`)
@@ -440,7 +471,7 @@ const rest = (r: RealmOpened) => {
   r.closing = p
   return p
 }
-async function awake(r: RealmOpened) {
+async function awake(r: Realm): Promise<OpenWorld | null> {
   r.used = Date.now()
   if (r.world && !r.world.dead) return r.world
   if (r.world) await rest(r)
@@ -448,7 +479,7 @@ async function awake(r: RealmOpened) {
   if (r.world && !r.world.dead) return r.world
   const up = [...realms.values()].filter((o) => o.world)
   if (up.length >= AWAKE_MOST) {
-    const idlest = up.filter((o) => o.world.idle && o.id !== HOME).sort((a, b) => a.used - b.used)[0]
+    const idlest = up.filter((o) => o.world!.idle && o.id !== HOME).sort((a, b) => a.used - b.used)[0]
     if (!idlest) return null
     await rest(idlest)
   }
@@ -463,12 +494,13 @@ async function awake(r: RealmOpened) {
   coreLooking = waking.then(() => {}, () => {})
   return waking
 }
-const madeAt = (r: { made: number | undefined; file: PathLike }) => { if (r.made === undefined) { try { r.made = Math.round(statSync(r.file).birthtimeMs) } catch { r.made = 0 } } return r.made }
-const listed = (r) => ({ id: r.id, ...r.record, home: r.id === HOME, awake: !!r.world, pages: r.world?.readers ?? 0, made: madeAt(r) })
-async function found(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse<import('node:http').IncomingMessage> & { req: import('node:http').IncomingMessage; }) {
-  let b
-  try { b = await readJson(req, { limit: 1 << 16, requireObject: false }) } catch (e) {
-    return send(res, e?.status === 413 ? 413 : 400, e?.status === 413 ? 'too much' : 'not JSON')
+const madeAt = (r: Realm) => { if (r.made === undefined) { try { r.made = Math.round(statSync(r.file).birthtimeMs) } catch { r.made = 0 } } return r.made }
+const listed = (r: Realm) => ({ id: r.id, ...r.record, home: r.id === HOME, awake: !!r.world, pages: r.world?.readers ?? 0, made: madeAt(r) })
+async function found(req: IncomingMessage, res: ServerResponse) {
+  // (Taken for an object until the line below has seen that it is one. Its fields are checked by `recorded`, or here.)
+  let b: AskSent['realm']
+  try { b = await readJson(req, { limit: 1 << 16, requireObject: false }) as AskSent['realm'] } catch (e) {
+    return send(res, (e as HttpProblem | null)?.status === 413 ? 413 : 400, (e as HttpProblem | null)?.status === 413 ? 'too much' : 'not JSON')
   }
   if (!b || typeof b !== 'object' || Array.isArray(b)) return send(res, 400, 'a realm is {by, id, name, about, arrive, look, director}')
   const rec = recorded({ name: b.name, about: b.about, arrive: b.arrive, look: b.look, director: b.director })
@@ -481,13 +513,13 @@ async function found(req: import('node:http').IncomingMessage, res: import('node
   const f = join(realmsDir, `${id}.log`)
   if (existsSync(f)) return send(res, 409, 'a file of that name is already there')
   mkdirSync(realmsDir, { recursive: true })
-  try { bind(f) } catch (e) { if (!e.why) throw e; console.error(e.message); return send(res, 409, e.why) }
+  try { bind(f) } catch (e) { if (!(e as NotOpened).why) throw e; console.error((e as NotOpened).message); return send(res, 409, (e as NotOpened).why!) }
   writeFileSync(f, frame(ECHO, 0, Buffer.from(JSON.stringify({ by: text(b.by, 24), realm: { about: '', ...rec } }))))
   realms.set(id, { id, file: f, record: recordOf(f), world: null, used: 0 })
   console.log(`the realm ${id} was made`)
-  send(res, 201, JSON.stringify(listed(realms.get(id))), TYPES['.json'])
+  send(res, 201, JSON.stringify(listed(realms.get(id)!)), TYPES['.json'])
 }
-async function remove(r: { id: string; file: PathLike }, res: import('node:http').ServerResponse<import('node:http').IncomingMessage> & { req: import('node:http').IncomingMessage; }) {
+async function remove(r: Realm, res: ServerResponse) {
   if (r.id === HOME) return send(res, 409, 'home is not taken out')
   realms.delete(r.id)
   await rest(r)
@@ -504,19 +536,20 @@ async function remove(r: { id: string; file: PathLike }, res: import('node:http'
 // ── What could not be done (#264, the workshop) ──────────────────────────
 const GAPS_KEPT = 400, GAPS_A_MINUTE = 12
 let gapsTold = 0, gapsSince = Date.now()
-const gapsFile = (r) => `${r.file}.gaps.jsonl`
-async function gapKeep(realm, req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse<import('node:http').IncomingMessage> & { req: import('node:http').IncomingMessage; }) {
+const gapsFile = (r: Realm) => `${r.file}.gaps.jsonl`
+async function gapKeep(realm: Realm, req: IncomingMessage, res: ServerResponse) {
   const now = Date.now()
   if (now - gapsSince > 60_000) { gapsSince = now; gapsTold = 0 }
   if (++gapsTold > GAPS_A_MINUTE) return send(res, 429, 'too many: what could not be done is told a few times a minute')
-  let b
-  try { b = await readJson(req, { limit: 1 << 15 }) } catch (e) {
-    return send(res, e?.status === 413 ? 413 : 400, e?.status === 413 ? 'too much' : 'not JSON')
+  // (Taken for an object: anything else, null too, has no `cannot` and is turned away for that.)
+  let b: GapSent
+  try { b = await readJson(req, { limit: 1 << 15 }) as GapSent } catch (e) {
+    return send(res, (e as HttpProblem | null)?.status === 413 ? 413 : 400, (e as HttpProblem | null)?.status === 413 ? 'too much' : 'not JSON')
   }
-  const cannot = (Array.isArray(b?.cannot) ? b.cannot : []).map((l) => text(l, 300)).filter(Boolean).slice(0, 12)
+  const cannot = (Array.isArray(b?.cannot) ? b.cannot : []).map((l: unknown) => text(l, 300)).filter(Boolean).slice(0, 12)
   if (!cannot.length) return send(res, 400, 'what could not be done is cannot: a list of lines')
-  const at = b.where?.at, where = Array.isArray(at) && at.length === 3 && at.every((v) => Number.isFinite(v) && Math.abs(v) < 2 ** 30) ? { at: at.map(Math.round), facing: FACINGS.includes(b.where.facing) ? b.where.facing : 'north' } : undefined
-  const line = { at: new Date().toISOString(), by: text(b.by, 24) || 'someone', wish: text(b.wish, 4000), name: text(b.name, 60), rule: typeof b.rule === 'string' && RULE_ID.test(b.rule) ? b.rule : '', where, cannot }
+  const at = b.where?.at, where = Array.isArray(at) && at.length === 3 && at.every((v) => Number.isFinite(v) && Math.abs(v) < 2 ** 30) ? { at: at.map(Math.round), facing: FACINGS.includes(b.where!.facing as ThingKept['facing']) ? b.where!.facing as ThingKept['facing'] : 'north' } : undefined
+  const line: GapKept = { at: new Date().toISOString(), by: text(b.by, 24) || 'someone', wish: text(b.wish, 4000), name: text(b.name, 60), rule: typeof b.rule === 'string' && RULE_ID.test(b.rule) ? b.rule : '', where, cannot }
   let keptLines: string[] = []
   try { keptLines = readFileSync(gapsFile(realm), 'utf8').split('\n').filter(Boolean) } catch { /* none yet */ }
   if (keptLines.length >= GAPS_KEPT * 2) writeFileSync(gapsFile(realm), keptLines.slice(-GAPS_KEPT).join('\n') + '\n')
@@ -524,11 +557,11 @@ async function gapKeep(realm, req: import('node:http').IncomingMessage, res: imp
   send(res, 201, '{"kept":true}', TYPES['.json'])
 }
 function gapsAll() {
-  const out = []
+  const out: (GapKept & { realm: string })[] = []
   for (const r of realms.values()) {
     let lines: string[] = []
     try { lines = readFileSync(gapsFile(r), 'utf8').split('\n').filter(Boolean).slice(-GAPS_KEPT) } catch { continue }
-    for (const l of lines) { try { out.push({ realm: r.id, ...JSON.parse(l) }) } catch { /* truncated line */ } }
+    for (const l of lines) { try { out.push({ realm: r.id, ...JSON.parse(l) as GapKept }) } catch { /* truncated line */ } }
   }
   return out.sort((a, b) => (a.at < b.at ? 1 : -1)).slice(0, GAPS_KEPT)
 }
@@ -537,7 +570,7 @@ let topsAsked = 0, topsSince = Date.now()
 const server = createServer((req, res) => {
   const url = new URL(req.url ?? '/', 'http://x')
   if (!named(req.headers.host)) return send(res, 403, 'not by that name')
-  const done = (p) => p.catch((e) => { console.error(e); if (!res.headersSent) send(res, 500, 'failed') })
+  const done = (p: Promise<unknown>) => p.catch((e: unknown) => { console.error(e); if (!res.headersSent) send(res, 500, 'failed') })
   if (url.pathname === '/plugins' && req.method === 'GET') return send(res, 200, JSON.stringify({ plugins: pluginsNow() }), TYPES['.json'])
   if (url.pathname === '/core/look' && req.method === 'POST') return foreign(req) ? send(res, 403, 'not from another site') : done(coreLook().then((r) => send(res, 200, JSON.stringify(r), TYPES['.json'])))
   const version = url.pathname === '/page/core.wasm' && url.searchParams.get('v')
@@ -558,9 +591,10 @@ const server = createServer((req, res) => {
     if (studioBridge) return send(res, 200, JSON.stringify({ active: true, url: studioBridge.url, secret: studioBridge.secret }), TYPES['.json'])
     const statePath = join(homedir(), '.village', 'engine', 'studio', 'bridge-runtime.json')
     try {
-      const info = JSON.parse(readFileSync(statePath, 'utf8'))
+      // (Another server's bridge wrote it, bridge.ts: `pid` is looked at before it is used.)
+      const info: { url?: string; secret?: string; pid?: number } | null = JSON.parse(readFileSync(statePath, 'utf8'))
       if (info?.url && info?.secret && Number.isInteger(info?.pid)) {
-        process.kill(info.pid, 0)
+        process.kill(info.pid!, 0)
         return send(res, 200, JSON.stringify({ active: true, url: info.url, secret: info.secret }), TYPES['.json'])
       }
     } catch { /* no running bridge */ }
@@ -594,8 +628,8 @@ const server = createServer((req, res) => {
     const fineAsked = /^\/world\/fine\/([0-9a-f]{64})$/.exec(route)
     if ((req.method === 'GET' || req.method === 'HEAD') && fineAsked) return fineSend(fineAsked[1], res, req.method === 'HEAD')
     return void done((async () => {
-      let world
-      try { world = await awake(realm) } catch (e) { if (!e.why) throw e; console.error(e.message); return send(res, 409, e.why) }
+      let world: OpenWorld | null
+      try { world = await awake(realm) } catch (e) { if (!(e as NotOpened).why) throw e; console.error((e as NotOpened).message); return send(res, 409, (e as NotOpened).why!) }
       if (!world) return send(res, 503, 'too many realms are awake: try again in a while')
       if (req.method === 'GET' && route === '/world/ground') return await world.ground(res)
       if (req.method === 'GET' && route === '/world/stream') return world.stream(res, Number(url.searchParams.get('from') ?? 0) | 0, url.searchParams.get('packed') === '1')
@@ -680,13 +714,13 @@ const server = createServer((req, res) => {
   done(file(res, path, String(req.headers.host ?? '').replace(/:\d+$/, ''), allowRecorded, url.searchParams.get('realm')))
 })
 /** What else ends with this process (server.mjs's door): each is started when it is told to stop, and waited for. */
-export const endings = []
+export const endings: (() => unknown)[] = []
 let stopping = false
 /** Ends this process once every world has put what it holds into its file. A world that does not answer is not waited for. */
 export function shutdown() {
   if (stopping) return
   stopping = true
-  const tasks = endings.map(async (end) => end())
+  const tasks: Promise<unknown>[] = endings.map(async (end) => end())
   for (const r of realms.values()) {
     if (!r.world) continue
     const w = r.world
@@ -699,7 +733,7 @@ export function shutdown() {
     .then((said) => { console.log(said); process.exit(0) })
 }
 server.listen(port, '127.0.0.1', () => {
-  const pageUrl = `http://127.0.0.1:${server.address().port}`
+  const pageUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
   console.log(`engine page on ${pageUrl}/ (reports kept in ${reports})`)
   process.once('SIGINT', shutdown)
   process.once('SIGTERM', shutdown)
@@ -714,6 +748,6 @@ server.listen(port, '127.0.0.1', () => {
         console.log(`Voxelwright Studio Bridge on ${b.url} (MCP: ${b.url}/mcp)`)
         console.log(`Open ${pageUrl}/city — native T3 Studio IDE loads automatically`)
       }),
-    ).catch((e) => console.error(`studio bridge failed to start: ${e.message}`))
+    ).catch((e: Error) => console.error(`studio bridge failed to start: ${e.message}`))
   }
 })

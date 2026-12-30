@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Asks a model for a thing's sounds (#247): your own Claude Code, run once with no tools (make/model.ts, the
 // maker's own runner), told the brief in page/sound/brief.ts and the thing's name. The reply is data: it is read by
 // `sounds()` and one that is refused is sent back with the reason, up to three times. Nothing in it is run.
@@ -18,7 +17,7 @@ let prompt = asked(wish), kept: import('./page/sound/patch.ts').Sounds | null = 
 const tries: { n: number; ms: number; cost: number; model: string; refused: string | null }[] = []
 for (let n = 1; n <= 3 && !kept; n++) {
   const got = await reply({ system: SOUND_BRIEF, prompt, model: arg('model', 'opus') })
-  let why: string
+  let why: string | undefined
   try {
     const data = parse(got.text), read = data && typeof data === 'object' && !Array.isArray(data) && Object.keys(data).length === 1 && 'sounds' in data ? sounds(data.sounds) : { refused: 'the reply is {"sounds": {...}} and nothing else' }
     if ('sounds' in read) kept = read.sounds
@@ -30,7 +29,7 @@ for (let n = 1; n <= 3 && !kept; n++) {
 }
 if (!kept) { console.error('no reply could be used'); process.exit(1) }
 const out = { wish, tries, sounds: kept }
-if (arg('out', '')) writeFileSync(arg('out'), JSON.stringify(out, null, 1) + '\n')
+if (arg('out', '')) writeFileSync(arg('out')!, JSON.stringify(out, null, 1) + '\n')
 else console.log(JSON.stringify(out, null, 1))
 if (arg('world', '') && arg('id', '')) {
   const r = await fetch(`${arg('world')}/world/ask`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ by: 'sound', thing: { id: arg('id'), sounds: kept } }) })
