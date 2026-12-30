@@ -1,21 +1,50 @@
-// @ts-nocheck
 // The fittings of an instrument as plain data: enclosures, cap sets and lamps, and the page
 // tokens each one sets. No DOM and no renderer, so tools/fittings-css.mjs can write the same
 // tokens into css/fittings.css: a page that names its fittings in HTML
 // (<html data-shell="walnut" data-caps="field">) is fitted before any script runs, and stays
 // fitted where no script runs. src/looks/instrument.ts builds the voxel materials from this too.
 
-function walnut(x: number, y: number, z: number) {
+import type { Finish } from '../core/look.ts';
+import type { Grain } from '../core/materials.ts';
+
+function walnut(x: number, y: number, z: number): number {
   const course = y * .73 + .8 * Math.sin(x * .031) + .42 * Math.sin(x * .047 + y * .11) + z * .23;
   return .022 * Math.sin(course) + .009 * Math.sin(course * 4.2);
 }
-export const finish = (chamfer: number, specular = 0) => ({ chamfer, specular });
+export const finish = (chamfer: number, specular = 0): Required<Finish> => ({ chamfer, specular });
+
+export type CaseName = 'walnut' | 'alloy' | 'smoke' | 'frost' | 'clear';
+export type CapsName = 'field' | 'linen' | 'carbon' | 'opal';
+export type LampName = 'amber' | 'tide' | 'lilac' | 'ember';
+
+/** An enclosure. Its colours are '#rrggbb'. */
+export interface Case {
+  /** What a picker calls it. */
+  name: string;
+  /** How its switches sound: the high shelf's gain, in dB (core/sound.ts switchTreble). */
+  treble: number;
+  plate: string;
+  ground: string;
+  mat: string;
+  panel: string;
+  dark?: boolean;
+  /** How much of the light behind it comes through, 0 to 1. Left out: none. */
+  transmission?: number;
+  grain?: Grain;
+  face: Finish;
+  night: { ground: string; mat: string; panel: string };
+}
+/** A set of caps: the colour of a key and of what is written on it. */
+export interface CapSet { name: string; key: string; legend: string; transmission?: number; face: Finish }
+
+/** CSS custom properties and what each is set to. */
+export type Tokens = Record<string, string>;
 
 // panel: the reading plate's colour. dark: the panel is dark, so words on it are light.
 // night: the same instrument with the room's lights down (the system's dark setting, or
 // data-theme="dark"): the ground and the plate go dark, the case and the caps keep their colour,
 // and what is backlit shines.
-export const cases = {
+export const cases: Record<CaseName, Case> = {
   walnut: { name: 'Walnut', treble: -3, plate: '#b98c65', ground: '#efece3', mat: '#355347', panel: '#e3d8be', grain: walnut, face: finish(35, 12),
     night: { ground: '#151a17', mat: '#16231d', panel: '#262b26' } },
   alloy: { name: 'Anodized', treble: 2, plate: '#445964', ground: '#26323a', mat: '#253e4e', panel: '#40545c', dark: true, face: finish(140, 122),
@@ -27,7 +56,7 @@ export const cases = {
   clear: { name: 'Clear', treble: 0, plate: '#c4e4df', ground: '#dfe8e7', mat: '#365b62', panel: '#d2e4dc', transmission: .56, face: finish(220, 145),
     night: { ground: '#10191b', mat: '#172629', panel: '#253234' } },
 };
-export const caps = {
+export const caps: Record<CapsName, CapSet> = {
   field: { name: 'Ridgeline PBT', key: '#e9dfc5', legend: '#352c23', face: finish(48, 16) },
   linen: { name: 'Parchment', key: '#eee4cd', legend: '#352c23', face: finish(48, 16) },
   carbon: { name: 'Carbon PBT', key: '#393f3f', legend: '#f7ead4', face: finish(66, 14) },
@@ -37,14 +66,14 @@ export const caps = {
 // trenches and the knob of a switch. The voxels paint these (looks/instrument.ts) and the plain
 // version takes them as tokens (--vx-hw-*), so a plain switch is the same object.
 export const hardware = { steel: '#9d998a', gasket: '#232824', slate: '#515754', ivory: '#dcd5c1' };
-export const hardwareTokens = () => Object.fromEntries(Object.entries(hardware).map(([k, v]) => [`--vx-hw-${k}`, v]));
-export const lamps = {
+export const hardwareTokens = (): Tokens => Object.fromEntries(Object.entries(hardware).map(([k, v]) => [`--vx-hw-${k}`, v]));
+export const lamps: Record<LampName, { name: string; hue: string }> = {
   amber: { name: 'Amber', hue: '#ffb45f' }, tide: { name: 'Tide', hue: '#71e2cd' },
   lilac: { name: 'Lilac', hue: '#d5b0ff' }, ember: { name: 'Ember', hue: '#ff9479' },
 };
 
 /** The page tokens an enclosure sets (colours of the page, its words and its plate), by day or at night. */
-export function shellTokens(name: string, night = false) {
+export function shellTokens(name: CaseName, night = false): Tokens {
   const shell = cases[name];
   if (night) {
     const n = shell.night;
@@ -71,7 +100,7 @@ export function shellTokens(name: string, night = false) {
 }
 
 /** The tokens a cap set sets (the colour of a key and of what is written on it). */
-export function capTokens(name: string) {
+export function capTokens(name: CapsName): Tokens {
   const cap = caps[name];
   return { '--vx-key': cap.key, '--vx-lamp-resin': cap.key, '--lit-legend': cap.legend, '--vx-danger-legend': name === 'carbon' ? '#ffd4c9' : '#85261c' };
 }
@@ -88,7 +117,7 @@ export const ridgeline = {
 };
 
 /** The plain print: a strip a voxel per column, filled below the horizon, to lay along a cap. */
-export function ridgelineImage(horizon, fill: string, columns = 128, lift = 0) {
+export function ridgelineImage(horizon: (x: number) => number, fill: string, columns = 128, lift = 0): string {
   let d = 'M0 100';
   for (let x = 0; x < columns; x++) d += `V${(Math.min(1, horizon(x) + lift) * 100).toFixed(1)}H${x + 1}`;
   const svg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 ${columns} 100' preserveAspectRatio='none' shape-rendering='crispEdges'><path fill='${fill}' d='${d}V100Z'/></svg>`;

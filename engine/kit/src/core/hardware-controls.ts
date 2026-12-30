@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { rotary } from '../components/rotary.ts';
 import { listeners } from '../components/util.ts';
 
@@ -7,10 +6,23 @@ const VU_FLOOR = -24;
 const VU_THRESHOLDS = Array.from({ length: 13 }, (_, i) => VU_FLOOR + i * 2);
 const zone = (threshold: number) => threshold >= -2 ? 'vermilion' : threshold >= -8 ? 'amber' : 'emerald';
 
+/** One channel's row of lenses, and what it shows now. */
+interface VuChannel {
+  row: HTMLDivElement;
+  lenses: HTMLSpanElement[];
+  /** In dBFS. Not there until the first update. */
+  level: number | undefined;
+  /** The last lens that is on, or -1. */
+  lastLit: number;
+}
+
+/** What bindHardwareRange gives for one range input. */
+export interface HardwareRange { sync(): void; dispose(): void }
+
 /** Mount two dBFS meters in a dedicated .vx-craft-vu host. Use -Infinity for silence. */
-export function mountStereoVu(host: Element) {
+export function mountStereoVu(host: Element): (left: number, right: number) => void {
   const { ownerDocument: doc } = host;
-  const channels = ['Left', 'Right'].map((name) => {
+  const channels = ['Left', 'Right'].map((name): VuChannel => {
     const row = doc.createElement('div');
     row.className = 'vx-craft-vu-row';
     row.setAttribute('role', 'meter');
@@ -52,8 +64,8 @@ export function mountStereoVu(host: Element) {
  * Project a real range input onto its .vx-craft-range housing. Call sync after programmatic
  * changes to value or bounds. Native input, focus, keyboard and screen reader behavior stay intact.
  */
-export function bindHardwareRange(input) {
-  const housing = input.closest('.vx-craft-range');
+export function bindHardwareRange(input: HTMLInputElement): HardwareRange {
+  const housing = input.closest<HTMLElement>('.vx-craft-range')!; // the markup this is for always has it
   const segments = [...housing.querySelectorAll('.vx-craft-segments > .vx-craft-led')];
   const sync = () => {
     const min = input.min === '' ? 0 : Number(input.min);
@@ -70,7 +82,7 @@ export function bindHardwareRange(input) {
   const form = input.form;
   // Reset dispatches its event before the browser restores default input values, and a
   // microtask can still run first: wait for a new task.
-  let pending: NodeJS.Timeout;
+  let pending: ReturnType<typeof setTimeout> | undefined;
   const reset = () => {
     clearTimeout(pending);
     pending = setTimeout(sync);

@@ -1,4 +1,3 @@
-// @ts-nocheck
 // <button class="vx-button" data-lamp="tide" aria-pressed="false">Tide</button>
 // data-vx-pilot="status" gives the face pilot its own supply, independent of the dimmer.
 // Selection connects power. The switch always returns to its rest height.
@@ -7,6 +6,27 @@ import { button } from './button.ts';
 import { hole } from '../core/light.ts';
 import { ridgeline } from '../looks/fittings.ts';
 import { defineMaterial } from '../core/materials.ts';
+import type { Model, Part } from '../core/model.ts';
+import type { Live, PartDefinition } from '../core/stage.ts';
+
+interface LampKeyState {
+  off?: boolean;
+  /** Lights the pocket for where the cap stands now. Null: the key is too small to have one. */
+  lightPocket: (() => void) | null;
+}
+interface Cell { x: number; y: number; z: number }
+/** The side fitting: one cell wide, from y up to `end`. */
+interface SideLight extends Cell { end: number }
+/** A cell that the lamp's light reaches. */
+interface Receiver extends Cell {
+  part: Part;
+  /** Its number in the part. */
+  i: number;
+  /** How much of the face pilot's light the resin round it scatters here, 0 to 1. */
+  frost: number;
+  /** Its colour with the lamp out. */
+  base: Float32Array;
+}
 
 for (const [name, day] of Object.entries({
   'lamp-cap': '#eee4cd',
@@ -17,13 +37,14 @@ for (const [name, day] of Object.entries({
 }))
   defineMaterial(name, { day, jitter: 0.006 });
 
-function mould(live, cap, x: number, y: number, w: number, h: number, rise: number) {
+/** Fill `cap` with the moulded cap. Returns the cell of its face where the pilot's window begins. */
+function mould(live: Live, cap: Part, x: number, y: number, w: number, h: number, rise: number): Cell {
   // Slices of the mould. The long front apron curves around the two cheeks.
   // A little more draft on the far side keeps the face level in projection.
   const side = Math.max(2, Math.round(w * 0.12));
   const apron = Math.max(3, Math.round(h * 0.29));
   const origin = live.el.offsetLeft / live.vx;
-  let pilot: { x: number; y: number; z: number };
+  let pilot!: Cell; // the top slice always reaches its column and its row
   for (let z = 0; z < rise; z++) {
     const t = z / (rise - 1);
     const left = x + Math.round(t * side * 0.35);
@@ -58,7 +79,7 @@ function mould(live, cap, x: number, y: number, w: number, h: number, rise: numb
 
 // Direct, short-range light from the side diffuser. Sample only the receiving
 // cells in its pocket. Opaque plastic blocks the ray, opal transmits a fraction.
-function spill(cap, plate, walls, source: { x: number; y: number; z: number }, receiver, travel: number, transmission: number) {
+function spill(cap: Part, plate: Part, walls: Part, source: SideLight, receiver: [x: number, y: number, z: number], travel: number, transmission: number): number {
   const [x, y, z] = receiver;
   const sx = source.x + 0.5,
     sy = Math.max(source.y + 0.5, Math.min(source.end - 0.5, y)),
@@ -83,11 +104,11 @@ function spill(cap, plate, walls, source: { x: number; y: number; z: number }, r
   return light;
 }
 
-function lighting(live, source: { x: number; y: number; z: number }, faceWindow: { x: number; y: number; z: number } | undefined, width: number) {
+function lighting(live: Live<HTMLElement, LampKeyState>, source: SideLight, faceWindow: Cell, width: number): () => void {
   const { cap, plate, walls, floor, emitter, diffuser, pilot } = live.model.byName;
   const through = live.look.materials['lamp-cap']?.transmission ?? 0;
   const dark = [0.2, 0.23, 0.21], unlitPilot = [0.33, 0.37, 0.34];
-  let revision, power, pilotPower, depth: number, receivers;
+  let revision: number | undefined, power: number | undefined, pilotPower: number | undefined, depth: number, receivers: Receiver[];
   return () => {
     const on = !live.state.off && live.el.getAttribute('aria-pressed') === 'true';
     const level = on ? (live.look.dimmer ?? 1) : 0;
@@ -144,7 +165,7 @@ export const lampKey = {
   pad: 3,
   plain(el, on) {
     wrapLabel(el);
-    return button.plain(el, on, { momentary: true });
+    return button.plain(el, on, { momentary: true } as Parameters<typeof button.plain>[2]); // button.ts takes it, which its type does not say yet
   },
   build(live, m) {
     const { W, H, el } = live;
@@ -180,14 +201,14 @@ export const lampKey = {
     // The diode lies one course below the lip, alongside the skirt. As the
     // skirt seats it crosses the line of sight to the same fixed fitting.
     const kerf = Math.max(1, Math.round(Math.min(w, h) * 0.055));
-    const source = { x: rim + w - kerf, y: rim + Math.floor(h * 0.42), z: -2 };
+    const source = { x: rim + w - kerf, y: rim + Math.floor(h * 0.42), z: -2 } as SideLight; // its end is the next line
     source.end = source.y + Math.max(2, Math.round(h * 0.21));
     // A carrier on the liner holds the two-cell LED package beside the cap.
     walls.box(source.x + 1, source.y, source.z - 1, kerf - 1, source.end - source.y, 2, 'key-liner');
     for (const [name, z] of [
       ['emitter', source.z - 1],
       ['diffuser', source.z],
-    ]) {
+    ] as const) {
       const fitting = m.part(name);
       fitting.grounded = false;
       fitting.box(source.x, source.y, z, 1, source.end - source.y, 1, 'pilot-glass');
@@ -208,7 +229,7 @@ export const lampKey = {
   pose(live) {
     if (!live.state.lightPocket) return;
     const { cap, stem, pilot } = live.model.byName;
-    cap.tz = stem.tz = pilot.tz = live.state.off ? 0 : Math.max(-live.model.keyTravel, Math.min(0, live.spring('press').x));
+    cap.tz = stem.tz = pilot.tz = live.state.off ? 0 : Math.max(-live.model.keyTravel!, Math.min(0, live.spring('press').x)); // build set the travel
     live.state.lightPocket();
   },
-};
+} satisfies PartDefinition<HTMLElement, LampKeyState>;

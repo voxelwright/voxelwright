@@ -1,17 +1,41 @@
-// @ts-nocheck
 // A stopped encoder on a native range. The outer edge tracks angle, and a drag
 // starting at the spindle uses vertical travel (useful at small touch sizes).
 import { clamp, listeners } from './util.ts';
 import { cue } from '../core/sound.ts';
+import type { PartDefinition } from '../core/stage.ts';
+import type { On } from './util.ts';
+
+interface RotaryState { pipCount: number }
+
+/** A pointer that turns it. */
+interface Drag {
+  /** The pointer's id. */
+  id: number;
+  /** The spindle, and the pointer's last height, in client px. */
+  cx: number;
+  cy: number;
+  y: number;
+  /** How many px of vertical travel are the whole sweep. */
+  span: number;
+  /** It began at the outer edge, and tracks angle. */
+  angular: boolean;
+  /** The pointer's last angle round the spindle, in radians. */
+  last: number;
+  /** Where the knob is, 0 to 1. */
+  t: number;
+  /** The input's value when it began. */
+  start: string;
+}
 
 const sweep = Math.PI * 1.5;
-const valueOf = (input) => clamp((input.valueAsNumber - Number(input.min || 0)) /
+const valueOf = (input: HTMLInputElement) => clamp((input.valueAsNumber - Number(input.min || 0)) /
   (Number(input.max || 100) - Number(input.min || 0) || 1), 0, 1);
-const angleOf = (input) => (valueOf(input) - .5) * sweep;
+const angleOf = (input: HTMLInputElement) => (valueOf(input) - .5) * sweep;
 
-function wire(el, on, redraw = () => {}) {
-  const input = el.querySelector('input');
-  let drag;
+/** `redraw` is called each time the angle has changed. */
+function wire(el: HTMLElement, on: On, redraw: () => void = () => {}): void {
+  const input = el.querySelector('input')!; // a rotary is drawn on one
+  let drag: Drag | null | undefined;
   function paint() {
     el.style.setProperty('--angle', angleOf(input) + 'rad');
     redraw();
@@ -36,16 +60,16 @@ function wire(el, on, redraw = () => {}) {
     drag.y = event.clientY;
     drag.last = angle;
     const previous = input.value, min = Number(input.min || 0);
-    input.value = min + drag.t * (Number(input.max || 100) - min);
+    input.value = min + drag.t * (Number(input.max || 100) - min) as unknown as string; // it turns a number into words by itself; its type asks for the words
     if (input.value !== previous) input.dispatchEvent(new Event('input', { bubbles: true }));
   });
-  function finish(event) {
+  function finish(event: PointerEvent) {
     if (drag?.id !== event.pointerId) return;
     const changed = drag.start !== input.value;
     drag = null;
     if (changed) input.dispatchEvent(new Event('change', { bubbles: true }));
   }
-  for (const type of ['pointerup','pointercancel','lostpointercapture']) on(input, type, finish);
+  for (const type of ['pointerup','pointercancel','lostpointercapture'] as const) on(input, type, finish);
   on(input, 'input', (event) => {
     paint();
     const stops = (Number(input.max || 100) - Number(input.min || 0)) / Number(input.step || 1);
@@ -101,9 +125,9 @@ export const rotary = {
     live.faceZ = 6;
   },
   pose(live) {
-    const input = live.el.querySelector('input');
+    const input = live.el.querySelector('input')!; // as in wire()
     const t = valueOf(input);
-    live.model.byName.drum.axle.angle = (t - .5) * sweep;
+    live.model.byName.drum.axle!.angle = (t - .5) * sweep; // build gave it one
     const pips = live.model.byName.pips;
     if (pips && live.state.pipCount > 0) {
       pips.tint(live.theme, live.look);
@@ -122,4 +146,4 @@ export const rotary = {
     return on.done;
   },
   plain: wire,
-};
+} satisfies PartDefinition<HTMLElement, RotaryState>;
