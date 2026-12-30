@@ -10,10 +10,10 @@ import type { Entry, Library } from './library.ts'
 import type { Ask, Picture } from './model.ts'
 import type { Fetched } from './link.ts'
 
-/** What came of one making (make.mjs `make`), as far as it is read here. */
-export interface Making {
-  state: string; why?: string; left?: unknown; reply?: string; name: string; model: string
-  id?: string; origin: number[]; facing?: string; swapped?: boolean; toCells?: () => string
+/** What came of one making (make.mjs `make`; maker.ts names it too), as far as it is read here. */
+export interface Outcome {
+  state: string; why?: string; left?: unknown; reply?: string; name?: string; model?: string
+  id?: string; origin?: number[]; facing?: string; swapped?: boolean; toCells?: () => string
 }
 /** A wish, where it is to be made and by whom: `world`, `where` and `journal` are handed to `make` as they are. */
 export interface Wished {
@@ -23,10 +23,10 @@ export interface Wished {
   say?: (words: string) => void; told?: (news: { stage: 'known'; name: string }) => void
 }
 /** What came of the first making, and of the better one if one was begun. */
-export interface WishedFor { first: Making | { state: 'refused'; why: string }; better: Promise<Making> | null }
+export interface WishedFor { first: Outcome | { state: 'refused'; why: string }; better: Promise<Outcome> | null }
 
 /** Whether a making stood whole: there, and nothing of it left out or let fall. */
-const whole = (r: Making) => r.state === 'there' && !r.left
+const whole = (r: Outcome) => r.state === 'there' && !r.left
 /** What a rule adds to a wish that is for a hand (plugins/make/page.ts): the thing alone, lying on its side. Such a one is kept apart from the standing thing of the same words. */
 const HAND = /\s*\(to carry in one hand:[^)]*\)\s*$/
 
@@ -41,9 +41,9 @@ const HAND = /\s*\(to carry in one hand:[^)]*\)\s*$/
 export async function wished({ wish, picture, page, fresh = false, world, where, facing, by, journal, first, best, shelf, known, say = () => {}, told = () => {} }: Wished): Promise<WishedFor> {
   const plain = shelf && wish && !picture && !page, fields = fieldKeys()
   const words = wish.replace(HAND, ''), apart = HAND.test(wish) ? 'hand' : ''
-  const run = (how: string, model: unknown, more: object = {}): Promise<Making> => make({ wish, picture, page, world, where, facing, by, journal, how, model, say, ...more })
+  const run = (how: string, model: unknown, more: object = {}): Promise<Outcome> => make({ wish, picture, page, world, where, facing, by, journal, how, model, say, ...more })
   known ??= plain && !fresh ? await shelf.find(words, apart, fields) : null
-  let r: Making | null = null, entry: Pick<Entry, 'reply' | 'form' | 'grade' | 'name' | 'model' | 'made' | 'proved'> | null | undefined = known
+  let r: Outcome | null = null, entry: Pick<Entry, 'reply' | 'form' | 'grade' | 'name' | 'model' | 'made' | 'proved'> | null | undefined = known
   if (known) {
     told({ stage: 'known', name: known.name })
     const { how, model, ...more } = recalled(known)
@@ -56,16 +56,16 @@ export async function wished({ wish, picture, page, fresh = false, world, where,
   if (!r && !first) return { first: { state: 'refused', why: 'nothing like it is kept, and no model is here to make it' }, better: null }
   if (!r) {
     r = await run('program', first)
-    if (plain && r.reply && ['there', 'held'].includes(r.state)) { entry = { reply: r.reply, form: 'program', grade: 'quick', name: r.name, model: r.model }; await shelf.keep(words, apart, r.reply, { ...entry, fields, made: r.toCells?.(), stands: whole(r) }).catch(() => {}) }
+    if (plain && r.reply && ['there', 'held'].includes(r.state)) { entry = { reply: r.reply, form: 'program', grade: 'quick', name: r.name!, model: r.model! }; await shelf.keep(words, apart, r.reply, { ...entry, fields, made: r.toCells?.(), stands: whole(r) }).catch(() => {}) }
   }
   // The better one: not for a wish whose best is already kept, nor one that came to nothing.
   if (!best || entry?.grade === 'best' || !['there', 'held'].includes(r.state)) return { first: r, better: null }
   const better = (async () => {
     const standing = r.state === 'there' ? { id: r.id, at: r.origin } : null
-    const b = await make({ wish, picture, page, world, where: standing ? { at: [r.origin[0], r.origin[2]] } : where, facing: r.facing, by, journal, how: 'program', model: best, instead: standing ?? { id: null }, say: (words: string) => say(`(better) ${words}`) })
-    if (plain && b.reply && ['there', 'kept', 'held', 'fell'].includes(b.state)) await shelf.keep(words, apart, b.reply, { name: b.name, model: b.model, fields, form: 'program', grade: 'best', made: b.toCells?.(), stands: whole(b) }).catch(() => {})
+    const b = await make({ wish, picture, page, world, where: standing ? { at: [r.origin![0], r.origin![2]] } : where, facing: r.facing, by, journal, how: 'program', model: best, instead: standing ?? { id: null }, say: (words: string) => say(`(better) ${words}`) })
+    if (plain && b.reply && ['there', 'kept', 'held', 'fell'].includes(b.state)) await shelf.keep(words, apart, b.reply, { name: b.name!, model: b.model!, fields, form: 'program', grade: 'best', made: b.toCells?.(), stands: whole(b) }).catch(() => {})
     // The first was taken out for it and it could not be stood there after all: the first is put back.
-    if (b.swapped && b.state !== 'there' && entry) await make({ wish, world, where: { at: [r.origin[0], r.origin[2]] }, facing: r.facing, by, journal, ...recalled(entry), say: (words: string) => say(`(put back) ${words}`) }).catch(() => {})
+    if (b.swapped && b.state !== 'there' && entry) await make({ wish, world, where: { at: [r.origin![0], r.origin![2]] }, facing: r.facing, by, journal, ...recalled(entry), say: (words: string) => say(`(put back) ${words}`) }).catch(() => {})
     return b
   })()
   better.catch(() => {})

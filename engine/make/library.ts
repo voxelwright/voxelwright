@@ -128,7 +128,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv.includes(
     if (e.form === 'parts') continue
     const r = await make({ wish: e.wish, world, where: { at: [x += 200, 4070] }, how: e.form, model: async () => ({ text: e.reply, model: 'kept', ms: 0, cost: 0 }), tries: 1, dry: true })
     if (r.state !== 'dry') { console.log(`${e.wish}: not made (${r.why})`); continue }
-    const made = r.toCells(), stands = !r.left
+    const made = r.toCells!(), stands = !r.left
     await writeFile(path, JSON.stringify({ ...e, made, proved: { joined: true, stands } }))
     console.log(`${e.wish}${e.apart ? ` (${e.apart})` : ''}: ${r.name}, ${r.cells} cells, ${made.length} characters of cells${stands ? ', stood whole' : `, ${r.left} in a hundred would fall`}`)
   }

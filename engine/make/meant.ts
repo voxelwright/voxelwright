@@ -7,7 +7,7 @@ export interface Named { words?: string[]; name?: string; mine?: boolean }
 /** What was proved of a kept thing when it was kept. */
 export interface Proved { joined?: boolean; stands?: boolean }
 /** A kept entry, as far as making it again reads it. */
-export interface Recalled { made?: string; proved?: Proved; form?: string; reply: string | null; model: string }
+export interface Recalled { made?: string; proved?: Proved; form?: string; reply: string | null; model?: string | undefined }
 
 /** Words that say nothing of what is wanted: asking words. */
 const EMPTY = new Set(['a', 'an', 'the', 'some', 'please', 'make', 'build', 'me', 'i', 'want', 'would', 'like', 'give', 'us', 'one', 'of', 'here', 'there', 'can', 'you', 'to', 'have', 'need'])

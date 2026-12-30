@@ -35,8 +35,8 @@ interface Laid extends LookPart { palette?: unknown; runs?: unknown }
 export interface SaidLiving { scheme?: unknown; motor: { feet: object[] }; seats?: unknown; eye?: unknown; look?: unknown; facts?: unknown }
 /** A reply's `living` as read. */
 export interface Brought { scheme: Controls['scheme']; motor: Motor; seats: Vec3[] | undefined; eye: Vec3 | undefined; look: LookPart[]; facts: Facts | undefined; raw: SaidLiving }
-/** A thing that lives, as cells.ts reads it; `turns` is what `turned` has worked out of it. */
-export interface LivingThing extends Cells { living: Brought; turns?: Map<Facing, Turned> }
+/** A thing as cells.ts reads it, one with `living` if it is turned; `turns` is what `turned` has worked out of it. */
+export interface LivingThing extends Cells { living?: Brought | undefined; turns?: Map<Facing, Turned> }
 /** A living thing turned to face a way: see `turned`. */
 export interface Turned {
   body: LivingThing & { by: Uint16Array<ArrayBuffer> }; low: number[]; lift: number; size: number[]; cells: Cells['cells']; k: number
@@ -164,7 +164,7 @@ const turnedLooks = new Map<Uint16Array, Map<number, { kinds: Uint16Array<ArrayB
 export function turned(thing: LivingThing, facing: Facing): Turned {
   thing.turns ??= new Map()
   if (thing.turns.has(facing)) return thing.turns.get(facing)!
-  const L = thing.living, want = WAYS[facing]
+  const L = thing.living!, want = WAYS[facing]
   let k = 0, front = L.motor.front
   while (k < 4 && (FRONTS[front][0] !== want[0] || FRONTS[front][1] !== want[1])) { front = frontAfter(front); k++ }
   if (k === 4) k = 0
