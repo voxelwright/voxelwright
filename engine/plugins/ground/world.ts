@@ -12,7 +12,7 @@
 //
 // `survey` and `find` are plain functions of a core's exports: whoever has a core may use them (the maker, to say
 // where a realm should be before any rule runs).
-import type { CoreExports } from '../../page/core-abi'
+import type { CoreExports } from '../../page/core-abi.d.ts'
 import type { CoreNow, RuleRef, Vec3, Wrong } from '../../rules/records.ts'
 import type { World, WorldPlugin } from '../doors.ts'
 
