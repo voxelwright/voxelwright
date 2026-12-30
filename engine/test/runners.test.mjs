@@ -1284,3 +1284,24 @@ test('idle turn review 6: a resume waits a bounded time for a turn, and closing 
     await h.hub.closeAll()
   }
 })
+
+test('changed.mjs selects targeted all.mjs checks for froxel-fog, road-runoff, and volumetric-clouds (#2883)', () => {
+  const allChecks = new Set([...readFileSync(join(here, 'test', 'all.mjs'), 'utf8').matchAll(/^\s*\['([\w-]+)', '/gm)].map((m) => m[1]))
+  const cases = [
+    ['engine/page/froxel-fog.ts', ['types', 'froxel-seam', 'fog-water-rooms', 'warm-sweep', 'pipeline-registry', 'pipeline-chokepoint', 'first-use-warmup', 'wgsl-dawn-check']],
+    ['engine/page/road-runoff.ts', ['types', 'road-runoff', 'warm-sweep', 'pipeline-registry', 'pipeline-chokepoint', 'first-use-warmup', 'wgsl-dawn-check']],
+    ['engine/page/volumetric-clouds.ts', ['types', 'volumetric-clouds-look', 'warm-sweep', 'pipeline-registry', 'pipeline-chokepoint', 'first-use-warmup', 'wgsl-dawn-check']],
+  ]
+  for (const [file, required] of cases) {
+    const { names } = covering([file])
+    assert.ok(!names.has(EVERY), `${file} must not fall through to EVERY`)
+    assert.ok(names.size > 0 && names.size < 30, `${file} should select a narrow check set (got ${names.size})`)
+    for (const check of required) assert.ok(names.has(check), `${file} should include ${check}`)
+    const unregistered = [...names].filter((name) => !allChecks.has(name))
+    assert.deepEqual(unregistered, [], `${file} selected checks not registered in all.mjs: ${unregistered.join(', ')}`)
+    const r = runNode('test/all.mjs', ['--changed', '--list'], { ENGINE_CHANGED_FILES: file })
+    assert.equal(r.status, 0, r.stdout + r.stderr)
+    const listed = r.stdout.trim().split('\n').at(-1).split(', ').sort()
+    assert.deepEqual(listed, [...names].sort(), `${file} CLI --changed --list matches covering()`)
+  }
+})

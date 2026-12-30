@@ -1,7 +1,7 @@
 // Why frames came late, from a kept run (#2862): what ran before each late frame that does not run before a smooth one.
 //
 //   node engine/perf/autopsy.mjs <traceDirOrCaptureJson> [--symbols <symbols.json|unstripped.wasm>]
-//        [--threshold-ms 25] [--top 15] [--json]
+//        [--dist <dir>] [--threshold-ms 25] [--top 15] [--json]
 //        [--profile <file.cpuprofile>] [--capture <capture.json>] [--wasm <stripped.wasm>]
 //        [--on-time-frames 4] [--control-window 40] [--frame-root <regular expression>]
 //
@@ -10,15 +10,16 @@
 //                   `<name>.trace/` and beside it); the profile is `<name>.cpuprofile`, `play.cpuprofile` or `--profile`
 //   --symbols       names for `wasm-function[N]` (wasm-symbols.mjs). Refused when they are not this build's
 //   --wasm          the module that ran, to check the names against every function body as well as the profile
+//   --dist          built SF folder (e.g. `dist-sf`) to attribute minified JS bundle culprits with source snippets
 //
 // The model, the columns and the classes are in autopsy-lib.mjs. As a library: `runAutopsy(options)` returns the report.
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { assertProfile, assertReport, autopsy, sayAutopsy } from './autopsy-lib.mjs'
+import { assertProfile, assertReport, autopsy, resolveBundleSnippet, sayAutopsy } from './autopsy-lib.mjs'
 import { loadSymbols, readFlags, verifyAgainstProfile, verifySymbols, WASM_FRAME, withVerified } from './wasm-symbols.mjs'
 
-export { assertReport, autopsy, sayAutopsy }
+export { assertReport, autopsy, resolveBundleSnippet, sayAutopsy }
 
 const RECORD = 'Record one: node engine/test/play-gate.mjs ... --trace <dir> --json <capture.json>'
 
@@ -88,20 +89,21 @@ export function symbolsFor(profile, symbolsFile, wasmFile = null) {
   return { table, proof: { profiled: `${seen.matched} / ${seen.total}`, bodies: bodies ? `${bodies.matched} / ${bodies.total}` : null } }
 }
 
-export function runAutopsy({ input, symbols = null, wasm = null, profile = null, capture = null, ...options }) {
+export function runAutopsy({ input, symbols = null, wasm = null, dist = null, profile = null, capture = null, ...options }) {
   const run = loadCapture(input, { profile, capture })
   const { files, ...data } = run
   const named = symbols ? symbolsFor(run.profile, symbols, wasm) : { table: null, proof: null }
-  const report = autopsy({ ...data, symbols: named.table, options })
-  report.files = files
+  const report = autopsy({ ...data, symbols: named.table, dist, options })
+  report.files = dist ? { ...files, dist } : files
   report.symbols = named.proof ? { file: symbols, ...named.proof } : null
+  if (dist && (!existsSync(dist) || !statSync(dist).isDirectory())) report.warnings.push(`--dist ${dist} is not a directory: minified JS snippets were not resolved`)
   if (!symbols && run.profile.nodes.some((n) => WASM_FRAME.test(n.callFrame.functionName))) report.warnings.push('wasm functions are shown by number: pass --symbols <symbols.json|unstripped.wasm>')
   else if (named.proof && !named.proof.bodies) report.warnings.push('the names fit where the profile puts each function, but the function bodies were not compared: pass --wasm <stripped.wasm>, or extract the names with --verify')
   return assertReport(report)
 }
 
-const USAGE = 'usage: node engine/perf/autopsy.mjs <traceDirOrCaptureJson> [--symbols <symbols.json|unstripped.wasm>] [--threshold-ms 25] [--top 15] [--json]\n       [--profile <file.cpuprofile>] [--capture <capture.json>] [--wasm <stripped.wasm>] [--on-time-frames 4] [--control-window 40] [--frame-root <regexp>]'
-const TEXT = { '--symbols': 'symbols', '--profile': 'profile', '--capture': 'capture', '--wasm': 'wasm', '--frame-root': 'frameRoot' }
+const USAGE = 'usage: node engine/perf/autopsy.mjs <traceDirOrCaptureJson> [--symbols <symbols.json|unstripped.wasm>] [--dist <dir>] [--threshold-ms 25] [--top 15] [--json]\n       [--profile <file.cpuprofile>] [--capture <capture.json>] [--wasm <stripped.wasm>] [--on-time-frames 4] [--control-window 40] [--frame-root <regexp>]'
+const TEXT = { '--symbols': 'symbols', '--dist': 'dist', '--profile': 'profile', '--capture': 'capture', '--wasm': 'wasm', '--frame-root': 'frameRoot' }
 const NUMBER = { '--threshold-ms': ['thresholdMs', 0.1], '--top': ['top', 1], '--on-time-frames': ['onTimeFrames', 1], '--control-window': ['controlWindow', 2] }
 
 export function parseArgs(argv) {

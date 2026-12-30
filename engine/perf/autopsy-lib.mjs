@@ -14,6 +14,8 @@
 // A stamp read as the callback starts (the play gate's) leaves frame N's own work after the gap it is blamed for. A
 // stamp read as the work ends has it inside. `stampPhase` (0 start .. 1 end) is measured from the profile, and frame
 // N's own work counts toward the score by that much.
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { isAbsolute, relative, resolve } from 'node:path'
 import { MARK_NAME } from '../test/play-trace.mjs'
 import { WASM_FRAME } from './wasm-symbols.mjs'
 
@@ -86,7 +88,142 @@ function decodeNodes(profile, symbols) {
       out.set(id, rustWrapper(name) ? null : { kind: 'wasm', name, fileLine: `${(cf.url.split('/').pop() || 'wasm')}${wasm ? `#${wasm[1]}` : ''}` })
       continue
     }
-    out.set(id, { kind: 'js', name: raw || '(anonymous)', fileLine: lineOf(cf) })
+    out.set(id, { kind: 'js', name: raw || '(anonymous)', fileLine: lineOf(cf), url: cf.url || '', lineNumber: cf.lineNumber, columnNumber: cf.columnNumber })
+  }
+  return out
+}
+
+const VLQ_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+const VLQ_VAL = new Int8Array(128).fill(-1)
+for (let i = 0; i < VLQ_CHARS.length; i++) VLQ_VAL[VLQ_CHARS.charCodeAt(i)] = i
+
+/** Minimal V3 sourcemap lookup for 0-based `(line, col)`: returns `{ source, line }` (1-based line) or null. */
+function lookupSourceMap(map, targetLine, targetCol) {
+  if (!map || !Array.isArray(map.sources) || !map.sources.length) return null
+  if (typeof map.mappings === 'string' && map.mappings.length) {
+    const groups = map.mappings.split(';')
+    if (targetLine < groups.length) {
+      let srcIdx = 0, srcLine = 0
+      let best = null
+      for (let ln = 0; ln <= targetLine; ln++) {
+        let genCol = 0
+        const group = groups[ln]
+        if (!group) continue
+        let i = 0
+        while (i < group.length) {
+          if (group[i] === ',') { i++; continue }
+          const fields = []
+          while (i < group.length && group[i] !== ',') {
+            let value = 0, shift = 0, cont = true
+            while (cont) {
+              const code = group.charCodeAt(i++)
+              const digit = code < 128 ? VLQ_VAL[code] : -1
+              if (digit < 0) return null
+              cont = (digit & 32) !== 0
+              value += (digit & 31) << shift
+              shift += 5
+            }
+            fields.push((value & 1) ? -(value >> 1) : (value >> 1))
+          }
+          if (fields.length < 1) continue
+          genCol += fields[0]
+          if (fields.length >= 4) {
+            srcIdx += fields[1]
+            srcLine += fields[2]
+            if (ln === targetLine && genCol <= targetCol && typeof map.sources[srcIdx] === 'string') {
+              best = { source: map.sources[srcIdx], line: srcLine + 1 }
+            }
+          }
+        }
+      }
+      if (best) return best
+    }
+  }
+  if (map.sources.length === 1 && typeof map.sources[0] === 'string') return { source: map.sources[0], line: null }
+  return null
+}
+
+function loadSourceMap(realTarget, realRoot) {
+  const mapPath = `${realTarget}.map`
+  try {
+    if (!existsSync(mapPath) || !statSync(mapPath).isFile()) return null
+    const realMap = realpathSync(mapPath)
+    const rel = relative(realRoot, realMap)
+    if (!rel || rel.startsWith('..') || isAbsolute(rel)) return null
+    const parsed = JSON.parse(readFileSync(realMap, 'utf8'))
+    return parsed && typeof parsed === 'object' ? parsed : null
+  } catch { return null }
+}
+
+/**
+ * Extracts a compact ~140-char single-line snippet centered on V8 0-based `(line, col)` from a JS bundle inside `distDir`.
+ * Refuses path traversal outside `distDir`, ignores non-JS/Wasm/missing files cleanly, and returns null if unavailable.
+ */
+export function resolveBundleSnippet(distDir, url, line, col, cache = null) {
+  if (!distDir || typeof distDir !== 'string' || !url || typeof url !== 'string') return null
+  if (!Number.isInteger(line) || line < 0) return null
+  if (url.includes('\0')) return null
+
+  let rawPath
+  const scheme = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(url)?.[1]?.toLowerCase()
+  if (scheme) {
+    if (scheme !== 'http' && scheme !== 'https') return null
+    const rest = url.slice(scheme.length + 1).replace(/^\/\//, '')
+    const slash = rest.indexOf('/')
+    if (slash < 0) return null
+    rawPath = rest.slice(slash).split(/[?#]/)[0]
+  } else {
+    rawPath = url.split(/[?#]/)[0]
+  }
+
+  let decoded
+  try { decoded = decodeURIComponent(rawPath) } catch { return null }
+  if (decoded.includes('\0') || decoded.split(/[/\\]/).includes('..')) return null
+  const rel = decoded.replace(/^[/\\]+/, '')
+  if (!rel || !/\.(?:m?js|cjs)$/i.test(rel)) return null
+
+  const root = resolve(distDir)
+  const target = resolve(root, rel)
+  const relFromRoot = relative(root, target)
+  if (!relFromRoot || relFromRoot.startsWith('..') || isAbsolute(relFromRoot)) return null
+
+  let entry = cache?.get(target)
+  if (entry === undefined) {
+    try {
+      if (!existsSync(target) || !statSync(target).isFile()) {
+        cache?.set(target, null)
+        return null
+      }
+      const realRoot = realpathSync(root)
+      const realTarget = realpathSync(target)
+      const realRel = relative(realRoot, realTarget)
+      if (!realRel || realRel.startsWith('..') || isAbsolute(realRel)) {
+        cache?.set(target, null)
+        return null
+      }
+      const text = readFileSync(realTarget, 'utf8')
+      entry = { lines: text.split(/\r?\n/), map: loadSourceMap(realTarget, realRoot) }
+      cache?.set(target, entry)
+    } catch {
+      cache?.set(target, null)
+      return null
+    }
+  }
+  if (!entry || line >= entry.lines.length) return null
+
+  const rawLine = entry.lines[line]
+  const c = Number.isInteger(col) && col >= 0 ? Math.min(col, rawLine.length) : 0
+  const WIDTH = 140, HALF = 70
+  let start = Math.max(0, c - HALF)
+  let end = Math.min(rawLine.length, start + WIDTH)
+  if (end - start < WIDTH && start > 0) start = Math.max(0, end - WIDTH)
+  const clean = (s) => s.replace(/[\t\r\n]+/g, ' ').replace(/ {2,}/g, ' ')
+  const before = clean(rawLine.slice(start, c))
+  const after = clean(rawLine.slice(c, end))
+  let out = `${start > 0 ? '…' : ''}${before}▸${after}${end < rawLine.length ? '…' : ''}`.trim()
+  if (entry.map) {
+    const mapped = lookupSourceMap(entry.map, line, c)
+    if (mapped) out += ` [${mapped.source}${mapped.line != null ? `:${mapped.line}` : ''}]`
   }
   return out
 }
@@ -131,10 +268,12 @@ export function assertProfile(profile) {
  *   gpuFrames optional: each frame's GPU passes, one a tick: `{ march: 4.1, glow: 0.3 }`, or a total
  *   gpuSamples optional: the capture's readings of the passes through the run (about one a second): a level, not blame
  *   symbols   a table of wasm-symbols.mjs that was verified for this profile
+ *   dist      optional: built dist folder for resolving minified JS bundle snippets
  * Returns the report (`REPORT_FORMAT`); throws, saying why, when the inputs cannot be trusted.
  */
-export function autopsy({ profile, marks, ticks, gaps = null, gpuFrames = null, gpuSamples = null, budgetMs = null, symbols = null, options = {} }) {
+export function autopsy({ profile, marks, ticks, gaps = null, gpuFrames = null, gpuSamples = null, budgetMs = null, symbols = null, dist = null, options = {} }) {
   const opt = { ...DEFAULTS, ...options }
+  const distDir = dist ?? opt.dist ?? null
   assertProfile(profile)
   // The first frame that can be judged has K gaps before it, and the last frame of all is not judged.
   const K = opt.onTimeFrames
@@ -270,7 +409,11 @@ export function autopsy({ profile, marks, ticks, gaps = null, gpuFrames = null, 
     if (!plain && onFrame.get(id)) owner = stack.find((f) => !trunk.has(keyOf(f))) ?? leaf
     const line = (i) => { for (let k = i; k >= 0; k--) if (stack[k].fileLine) return stack[k].fileLine; return '' }
     // A browser function has no line of its own: it is said at the line of the function that called it.
-    const said = (f, i) => (f.fileLine || plain ? f : { ...f, fileLine: line(i) })
+    const said = (f, i) => {
+      if (f.fileLine || plain) return f
+      for (let k = i; k >= 0; k--) if (stack[k].fileLine) return { ...f, fileLine: stack[k].fileLine, url: stack[k].url, lineNumber: stack[k].lineNumber, columnNumber: stack[k].columnNumber }
+      return f
+    }
     const w = stack.findIndex((f) => f.kind === 'wasm')
     if (w >= 0) {
       let c = w - 1
@@ -386,11 +529,23 @@ export function autopsy({ profile, marks, ticks, gaps = null, gpuFrames = null, 
   let classification = !late.length ? 'no-misses' : pairs.length ? largest(deltas) : 'unattributed'
   // The page's thread did nothing unusual and the GPU's level alone fills the frame.
   if (classification === 'unattributed' && gpu && budgetMs && gpu.meanMs >= 0.9 * budgetMs) classification = 'gpu-bound'
+  const frameByKey = new Map()
+  for (const row of [...tables.byOwner.values(), ...tables.bySelf.values()]) {
+    const k = keyOf(row.frame)
+    if (!frameByKey.has(k)) frameByKey.set(k, row.frame)
+  }
+  const snippetCache = distDir ? new Map() : null
+  const snippetFor = (frame) => (distDir && frame?.kind === 'js' ? resolveBundleSnippet(distDir, frame.url, frame.lineNumber, frame.columnNumber, snippetCache) : null)
   const pairRows = [...tables.pairs.values()].map((row) => ({ owner: keyOf(row.frame), ...measure({ ...row, frame: row.extra }) }))
   const culprits = all.byOwner.filter((r) => r.combinedCausalScore > 0).slice(0, 5).map((r) => {
     const spot = pairRows.filter((p) => p.owner === keyOf(r)).sort((a, b) => b.combinedCausalScore - a.combinedCausalScore)[0]
     const where = Object.entries({ 'on-frame': stampPhase * r.onsetDeltaMs, 'prev-frame': r.prevFrameDeltaMs, between: r.betweenDeltaMs }).sort((a, b) => b[1] - a[1])[0][0]
-    return { name: r.name, fileLine: r.fileLine, combinedCausalScore: r.combinedCausalScore, where, hotspot: spot && keyOf(spot) !== keyOf(r) ? { name: spot.name, fileLine: spot.fileLine, combinedCausalScore: spot.combinedCausalScore } : null }
+    const snippet = snippetFor(frameByKey.get(keyOf(r)))
+    const spotSnippet = spot && keyOf(spot) !== keyOf(r) ? snippetFor(frameByKey.get(keyOf(spot))) : null
+    const hotspot = spot && keyOf(spot) !== keyOf(r)
+      ? { name: spot.name, fileLine: spot.fileLine, combinedCausalScore: spot.combinedCausalScore, ...(spotSnippet ? { snippet: spotSnippet } : {}) }
+      : null
+    return { name: r.name, fileLine: r.fileLine, combinedCausalScore: r.combinedCausalScore, where, hotspot, ...(snippet ? { snippet } : {}) }
   })
   const idleDelta = round(against((n) => frames[n].idleMs)), unknownDelta = round(against((n) => before(n, 'unknownOnMs', 'unknownBetweenMs')))
   if (unknownDelta >= CAUSE_MS) warnings.push(`${unknownDelta} ms more of each onset went unsampled than of its controls: the profiler was held too, and what ran then is not known`)
@@ -437,7 +592,11 @@ export function assertReport(r) {
   if (!DIAGNOSES.includes(r.diagnosis?.class)) bad('diagnosis.class', `one of ${DIAGNOSES.join(', ')}`, r.diagnosis?.class)
   shape(r.diagnosis, { summary: 'string', idleDeltaMs: 'number' }, 'diagnosis')
   if (!Array.isArray(r.diagnosis.culprits) || r.diagnosis.culprits.length > 5) bad('diagnosis.culprits', 'a list of at most 5', r.diagnosis.culprits)
-  r.diagnosis.culprits.forEach((c, i) => shape(c, { name: 'string', fileLine: 'string', combinedCausalScore: 'number', where: 'string' }, `diagnosis.culprits[${i}]`))
+  r.diagnosis.culprits.forEach((c, i) => {
+    shape(c, { name: 'string', fileLine: 'string', combinedCausalScore: 'number', where: 'string' }, `diagnosis.culprits[${i}]`)
+    if (c.snippet !== undefined && typeof c.snippet !== 'string') bad(`diagnosis.culprits[${i}].snippet`, 'a string', c.snippet)
+    if (c.hotspot?.snippet !== undefined && typeof c.hotspot.snippet !== 'string') bad(`diagnosis.culprits[${i}].hotspot.snippet`, 'a string', c.hotspot.snippet)
+  })
   for (const t of ['byOwner', 'byCaller', 'bySelf']) {
     if (!Array.isArray(r[t])) bad(t, 'a list', r[t])
     r[t].forEach((row, i) => {
@@ -465,7 +624,11 @@ export function sayAutopsy(r) {
     lines.push(`  onset less control: ${Object.entries(r.diagnosis.deltas).map(([k, v]) => `${k} ${v}`).join(', ')}, waiting ${r.diagnosis.idleDeltaMs} (ms)`)
     lines.push(`  onsets one by one: ${Object.entries(r.diagnosis.classCounts).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${v}`).join(', ')}`)
   }
-  r.diagnosis.culprits.forEach((c, i) => lines.push(`  ${i + 1}. ${c.name}${c.fileLine ? `  ${c.fileLine}` : ''}  +${n(c.combinedCausalScore, 0)} ms ${c.where}${c.hotspot ? `, most in ${c.hotspot.name}` : ''}`))
+  r.diagnosis.culprits.forEach((c, i) => {
+    lines.push(`  ${i + 1}. ${c.name}${c.fileLine ? `  ${c.fileLine}` : ''}  +${n(c.combinedCausalScore, 0)} ms ${c.where}${c.hotspot ? `, most in ${c.hotspot.name}` : ''}`)
+    if (c.snippet) lines.push(`       ${c.snippet}`)
+    if (c.hotspot?.snippet) lines.push(`       hotspot (${c.hotspot.name}): ${c.hotspot.snippet}`)
+  })
   const table = (title, rows) => {
     if (!rows.length) return
     lines.push('', title, `  ${'score'.padStart(7)} ${'onset'.padStart(7)} ${'prev'.padStart(7)} ${'between'.padStart(7)} | ${'mean'.padStart(7)} ${'p95'.padStart(7)} ${'worst'.padStart(7)} ${'spikes'.padStart(6)}  name`)

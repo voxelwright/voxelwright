@@ -17,6 +17,110 @@ const limits = {
 const crossClockSlackMs = .201
 const valid = n => Number.isFinite(n) && n >= 0
 const count = n => Number.isSafeInteger(n) && n >= 0
+const roundMs = n => Math.round(n * 1000) / 1000
+const MAX_SUPPORT_TRANSITIONS = 24
+
+function buildRecoveryBreakdown(lastImpactMs, postSamples) {
+  if (lastImpactMs == null || !postSamples.length) {
+    return {
+      lastImpactMs,
+      postImpactSamples: 0,
+      postImpactNonZeroSamples: 0,
+      supportDrainMs: null,
+      owedSimDrainMs: null,
+      supportPeakPostImpact: 0,
+      owedSimPeakPostImpact: 0,
+      forcedFlushesPostImpact: 0,
+      dominantChannel: 'none',
+      supportTransitions: [],
+    }
+  }
+  let postImpactNonZeroSamples = 0
+  let supportPeakPostImpact = 0
+  let owedSimPeakPostImpact = 0
+  let forcedFlushesPostImpact = 0
+  let lastSupportNonZero = -1
+  let lastOwedNonZero = -1
+
+  for (let i = 0; i < postSamples.length; i++) {
+    const s = postSamples[i]
+    const owed = s.owedSimMs ?? 0
+    if (s.supportDepth > 0 || owed > 0) postImpactNonZeroSamples++
+    if (s.supportDepth > 0) {
+      lastSupportNonZero = i
+      if (s.supportDepth > supportPeakPostImpact) supportPeakPostImpact = s.supportDepth
+    }
+    if (owed > 0) {
+      lastOwedNonZero = i
+      if (owed > owedSimPeakPostImpact) owedSimPeakPostImpact = owed
+    }
+    forcedFlushesPostImpact += s.forcedFlushes ?? 0
+  }
+
+  let supportDrainMs = 0
+  if (lastSupportNonZero >= 0) {
+    const cleared = postSamples.slice(lastSupportNonZero + 1).find(s => s.supportDepth === 0)
+    supportDrainMs = cleared ? Math.max(0, roundMs(cleared.atMs - lastImpactMs)) : null
+  }
+
+  let owedSimDrainMs = 0
+  if (lastOwedNonZero >= 0) {
+    const cleared = postSamples.slice(lastOwedNonZero + 1).find(s => !s.action && s.owedSimMs === 0)
+    owedSimDrainMs = cleared ? Math.max(0, roundMs(cleared.atMs - lastImpactMs)) : null
+  }
+
+  const supportHad = supportPeakPostImpact > 0
+  const owedHad = owedSimPeakPostImpact > 0
+  let dominantChannel = 'none'
+  if (supportHad && !owedHad) dominantChannel = 'supportDepth'
+  else if (!supportHad && owedHad) dominantChannel = 'owedSimMs'
+  else if (supportHad && owedHad) {
+    if (supportDrainMs === null && owedSimDrainMs === null) dominantChannel = 'both'
+    else if (supportDrainMs === null) dominantChannel = 'supportDepth'
+    else if (owedSimDrainMs === null) dominantChannel = 'owedSimMs'
+    else if (supportDrainMs > owedSimDrainMs) dominantChannel = 'supportDepth'
+    else if (owedSimDrainMs > supportDrainMs) dominantChannel = 'owedSimMs'
+    else dominantChannel = 'both'
+  }
+
+  const supportTransitions = []
+  let prevSupport = 0
+  let lastRecordedIdx = -1
+  const entryOf = (s) => ({
+    dtMs: Math.max(0, roundMs(s.atMs - lastImpactMs)),
+    supportDepth: s.supportDepth,
+    owedSimMs: s.owedSimMs != null ? roundMs(s.owedSimMs) : null,
+    forcedFlushes: s.forcedFlushes ?? 0,
+    action: s.action ?? null,
+  })
+  for (let i = 0; i < postSamples.length; i++) {
+    const s = postSamples[i]
+    if (s.supportDepth !== prevSupport) {
+      prevSupport = s.supportDepth
+      if (supportTransitions.length < MAX_SUPPORT_TRANSITIONS) supportTransitions.push(entryOf(s))
+      else supportTransitions[MAX_SUPPORT_TRANSITIONS - 1] = entryOf(s)
+      lastRecordedIdx = i
+    }
+  }
+  const lastIdx = postSamples.length - 1
+  if (postSamples[lastIdx].supportDepth > 0 && lastRecordedIdx !== lastIdx) {
+    if (supportTransitions.length < MAX_SUPPORT_TRANSITIONS) supportTransitions.push(entryOf(postSamples[lastIdx]))
+    else supportTransitions[MAX_SUPPORT_TRANSITIONS - 1] = entryOf(postSamples[lastIdx])
+  }
+
+  return {
+    lastImpactMs,
+    postImpactSamples: postSamples.length,
+    postImpactNonZeroSamples,
+    supportDrainMs,
+    owedSimDrainMs,
+    supportPeakPostImpact,
+    owedSimPeakPostImpact: roundMs(owedSimPeakPostImpact),
+    forcedFlushesPostImpact,
+    dominantChannel,
+    supportTransitions,
+  }
+}
 
 // All timestamps in the raw file are ms on the page performance clock.
 // Absence of a prediction is normal. A missing confirmation, worker clock
@@ -75,6 +179,7 @@ export function analyzeDamageRun(raw, budgets = {}) {
   if (!valid(recoveryLimit)) throw Error('invalid recovery budget')
   let recoveryMs = null, firstDrainMs = null, unresolvedAtEnd = null
   let peakSupportDepth = 0, forcedFlushes = 0, previous = -Infinity
+  const postImpactSamples = []
   for (const s of samples) {
     if (!valid(s.atMs) || s.atMs < previous || !count(s.supportDepth) ||
         (s.postedMs != null && (!valid(s.postedMs) || s.postedMs > s.atMs)) ||
@@ -85,6 +190,7 @@ export function analyzeDamageRun(raw, budgets = {}) {
     previous = s.atMs
     peakSupportDepth = Math.max(peakSupportDepth, s.supportDepth)
     forcedFlushes += s.forcedFlushes ?? 0
+    if (Number.isFinite(last) && (s.postedMs ?? s.atMs) >= last) postImpactSamples.push(s)
     // Exclude a step already in flight when the last crater reached the
     // mover. Wait for both queues to stay empty through the observation.
     if (!Number.isFinite(last) || (s.postedMs ?? s.atMs) < ready) continue
@@ -98,12 +204,13 @@ export function analyzeDamageRun(raw, budgets = {}) {
       recoveryMs ??= s.atMs - last
     }
   }
+  const recoveryBreakdown = buildRecoveryBreakdown(Number.isFinite(last) ? last : null, postImpactSamples)
   if (unresolvedAtEnd === null) missing.push('no worker sample after the last impact')
   if (unresolvedAtEnd) failures.push('support or simulation backlog unresolved at end')
   if (recoveryMs > recoveryLimit) failures.push('recovery exceeds ' + recoveryLimit + ' ms')
   return { verdict: raw.errors?.length ? 'INCOMPLETE' : failures.length ? 'FAIL' : missing.length ? 'INCOMPLETE' : 'PASS',
     reasons: [...new Set([...failures, ...missing])], presentationSource,
-    impacts: impacts.length, ...metrics, firstDrainMs, recoveryMs, forcedFlushes, peakSupportDepth, unresolvedAtEnd }
+    impacts: impacts.length, ...metrics, firstDrainMs, recoveryMs, forcedFlushes, peakSupportDepth, unresolvedAtEnd, recoveryBreakdown }
 }
 
 // The page init script installs this module ahead of the original worker.
@@ -298,14 +405,20 @@ async function run({ scene = 'drive', dist, recovery = '30' }) {
 // The terminal view of a report. --json and --report keep every field.
 export function formatDamageReport(r) {
   const ms = n => Number.isFinite(n) ? Number(n.toFixed(1)) + ' ms' : 'n/a'
+  const drain = n => n == null ? 'not drained' : ms(n)
   const latency = (name, m, limit) => `  ${name.padEnd(10)} ${m.count
     ? `p95 ${ms(m.p95Ms)}, max ${ms(m.maxMs)}` : 'no samples'} (limits ${limit.p95Ms} / ${limit.maxMs} ms)`
   const drained = r.recoveryMs != null ? ms(r.recoveryMs) : r.unresolvedAtEnd ? 'not drained at end' : 'n/a'
+  const rb = r.recoveryBreakdown
+  const breakdown = rb && (rb.postImpactNonZeroSamples > 0 || rb.forcedFlushesPostImpact > 0)
+    ? [`  ${'breakdown'.padEnd(10)} dominant ${rb.dominantChannel}, support ${drain(rb.supportDrainMs)} (peak ${rb.supportPeakPostImpact}), owedSim ${drain(rb.owedSimDrainMs)} (peak ${ms(rb.owedSimPeakPostImpact)}), forcedFlushes ${rb.forcedFlushesPostImpact}`]
+    : []
   return [
     `${r.verdict}: ${r.impacts} impacts`,
     latency('first', r.impactToFirstPresentedMs, limits.firstPresented),
     latency('confirmed', r.impactToConfirmedPresentedMs, limits.confirmedPresented),
     `  ${'recovery'.padEnd(10)} ${drained} (limit ${limits.recoveryMs} ms)`,
+    ...breakdown,
     ...r.reasons.map(reason => '  - ' + reason),
   ].join('\n')
 }

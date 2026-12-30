@@ -12,6 +12,7 @@ import { found, moduleOf, plugger } from '../plugins.mjs'
 import { openTo } from '../serve/open.mjs'
 import { createAssetPlugin } from '../sf/bundle.mjs'
 import { devCoreProblem, inspectDistCore, staleLinkedDist } from '../perf/dist-guard.mjs'
+import { canReuseReleaseCore } from './all.mjs'
 import { EVERY, covering } from './changed.mjs'
 import { faultRecord } from './play-gate.mjs'
 
@@ -276,4 +277,116 @@ test('the bundler refuses a Node import in a renamed module as in an .mjs one (#
   createAssetPlugin({ root: ROOT, tokenForPath: {}, unmapped: new Set(), nodeImports }).setup({ onResolve: (_, fn) => resolvers.push(fn), onLoad: () => {} })
   resolvers[0]({ kind: 'import-statement', importer: join(ROOT, 'engine/page/a.ts'), path: 'node:fs' })
   assert.equal(nodeImports.size, 1)
+})
+
+test('canReuseReleaseCore keeps a fresh release core.wasm and refuses stale, non-release, or missing builds (#2883)', (t) => {
+  const dir = scratch(t)
+  const engineDir = join(dir, 'engine')
+  const write = (rel, body) => put(engineDir, rel, body)
+  const setMtime = (rel, ms) => utimesSync(join(engineDir, rel), new Date(ms), new Date(ms))
+
+  // Seed core inputs with an older timestamp.
+  const oldMs = Date.now() - 120_000
+  const freshMs = Date.now() - 60_000
+  const newerMs = Date.now() - 10_000
+  for (const rel of [
+    'core/src/lib.rs',
+    'core/src/bodies/mod.rs',
+    'core/Cargo.toml',
+    'core/Cargo.lock',
+    'core/.cargo/config.toml',
+    'core/brotli/src/lib.rs',
+    'core/engine-sound/src/lib.rs',
+    'core/build.mjs',
+    'page/core-meta.ts',
+  ]) {
+    write(rel, '// input\n')
+    setMtime(rel, oldMs)
+  }
+  // Files under target/ must be ignored even when newer than core.wasm.
+  write('core/target/debug/stamp', 'ignored')
+  setMtime('core/target/debug/stamp', newerMs)
+
+  // Missing core/helper wasms -> false.
+  assert.equal(canReuseReleaseCore(engineDir), false)
+  write('page/core.wasm', stampCore(EMPTY, { ...LEGACY, profile: 'release' }))
+  setMtime('page/core.wasm', freshMs)
+  assert.equal(canReuseReleaseCore(engineDir), false, 'missing brotli.wasm and engine-sound.wasm')
+
+  write('page/brotli.wasm', EMPTY)
+  write('page/engine-sound.wasm', EMPTY)
+  setMtime('page/brotli.wasm', freshMs)
+  setMtime('page/engine-sound.wasm', freshMs)
+
+  // Fresh release core + helpers -> true.
+  assert.equal(canReuseReleaseCore(engineDir), true)
+
+  // Non-release profiles and unstamped core -> false.
+  for (const stamp of [{ ...LEGACY, profile: 'fast-wasm' }, { ...LEGACY, profile: 'dev-wasm' }, null]) {
+    write('page/core.wasm', stamp ? stampCore(EMPTY, stamp) : EMPTY)
+    setMtime('page/core.wasm', freshMs)
+    assert.equal(canReuseReleaseCore(engineDir), false, `profile=${stamp?.profile ?? 'unstamped'}`)
+  }
+
+  // Restore fresh release core, then touch a Rust source file -> false.
+  write('page/core.wasm', stampCore(EMPTY, { ...LEGACY, profile: 'release' }))
+  setMtime('page/core.wasm', freshMs)
+  assert.equal(canReuseReleaseCore(engineDir), true)
+
+  setMtime('core/src/bodies/mod.rs', newerMs)
+  assert.equal(canReuseReleaseCore(engineDir), false, 'newer Rust source must trigger rebuild')
+
+  // Touching back older restores true; newer core-meta.ts or brotli source returns false.
+  setMtime('core/src/bodies/mod.rs', oldMs)
+  assert.equal(canReuseReleaseCore(engineDir), true)
+  setMtime('core/brotli/src/lib.rs', newerMs)
+  assert.equal(canReuseReleaseCore(engineDir), false, 'newer brotli source must trigger rebuild')
+  setMtime('core/brotli/src/lib.rs', oldMs)
+  setMtime('page/core-meta.ts', newerMs)
+  assert.equal(canReuseReleaseCore(engineDir), false, 'newer core-meta.ts must trigger rebuild')
+
+  // Verify all.mjs wires canReuseReleaseCore before invoking `npm run -s core`.
+  const allSrc = read('engine/test/all.mjs')
+  assert.match(allSrc, /if \(canReuseReleaseCore\(here\)\) \{\s*console\.log\('core: keeping up-to-date release page\/core\.wasm'\)/)
+})
+
+test('sf/build.mjs --fast warns on stderr when bundling a non-release page/core.wasm and stays quiet for release (#2883)', (t) => {
+  const dir = scratch(t)
+  // Lightweight symlinked repo mirror with real engine/sf/build.mjs + isolated engine/page/ holding synthetic stamped core.wasm.
+  for (const top of ['services', 'kits', 'games']) symlinkSync(join(ROOT, top), join(dir, top))
+  mkdirSync(join(dir, 'engine', 'page'), { recursive: true })
+  mkdirSync(join(dir, 'engine', 'sf'), { recursive: true })
+  for (const name of readdirSync(join(ROOT, 'engine'))) {
+    if (name === 'page' || name === 'sf') continue
+    symlinkSync(join(ROOT, 'engine', name), join(dir, 'engine', name))
+  }
+  for (const name of readdirSync(join(ROOT, 'engine', 'sf'))) {
+    if (name === 'build.mjs') copyFileSync(join(ROOT, 'engine', 'sf', name), join(dir, 'engine', 'sf', name))
+    else symlinkSync(join(ROOT, 'engine', 'sf', name), join(dir, 'engine', 'sf', name))
+  }
+  const wasmNames = new Set(['core.wasm', 'brotli.wasm', 'engine-sound.wasm', 'build-skew.ts'])
+  for (const name of readdirSync(join(ROOT, 'engine', 'page'))) {
+    if (wasmNames.has(name)) continue
+    symlinkSync(join(ROOT, 'engine', 'page', name), join(dir, 'engine', 'page', name))
+  }
+  put(dir, 'engine/page/build-skew.ts', read('engine/page/build-skew.ts').replace("`import('../gtao.ts')`", 'a chunk asked for late'))
+  writeFileSync(join(dir, 'engine', 'page', 'brotli.wasm'), EMPTY)
+  writeFileSync(join(dir, 'engine', 'page', 'engine-sound.wasm'), EMPTY)
+
+  const runFast = (stamp) => {
+    writeFileSync(join(dir, 'engine', 'page', 'core.wasm'), stamp ? stampCore(EMPTY, stamp) : EMPTY)
+    const out = join(dir, 'out-fast')
+    return node([join(dir, 'engine', 'sf', 'build.mjs'), '--fast', '--no-bundle', '--out', out, '--staged', join(dir, 'missing-staged')], { cwd: dir })
+  }
+
+  // Non-release core emits WARN sf/build on stderr and continues past the core check (only stops at missing --staged).
+  const fastRun = runFast({ ...LEGACY, profile: 'fast-wasm' })
+  assert.match(fastRun.stderr, /WARN sf\/build: bundling non-release page\/core\.wasm \(profile="fast-wasm"\)/)
+  assert.match(fastRun.stderr, /node engine\/core\/build\.mjs --release/)
+  assert.match(fastRun.stderr, /missing-staged.*is missing/)
+
+  // Release core emits no non-release warning.
+  const relRun = runFast({ ...LEGACY, profile: 'release' })
+  assert.doesNotMatch(relRun.stderr, /WARN sf\/build: bundling non-release/)
+  assert.match(relRun.stderr, /missing-staged.*is missing/)
 })

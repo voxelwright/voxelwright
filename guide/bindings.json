@@ -1420,7 +1420,8 @@
     "engine/perf/mem-ledger.mjs": "lines:^const (recovery|rockets) = Number\\(",
     "engine/perf/damage-latency.mjs": "lines:^(firstPresented|confirmedPresented): \\{|^recoveryMs: [0-9]|^run \\[--scene",
     "engine/perf/audio-track.mjs": "lines:^(record --out FILE|compare --base FILE)",
-    "engine/perf/readiness.mjs": "lines:^export const READINESS_(PHASES|CAMERAS) =|^if \\(\\+\\+frames < "
+    "engine/perf/readiness.mjs": "lines:^export const READINESS_(PHASES|CAMERAS) =|^if \\(\\+\\+frames < ",
+    "engine/sf/build.mjs": "lines:WARN sf/build: bundling non-release"
   },
   "guide/plugin-types.md": {
     "engine/page/plugins.ts": "types"
