@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// @ts-nocheck
 // Best-effort issue & play-session replayer (#64, #393).
 // Loads a saved feedback or session bundle from ~/.village/engine/inbox/ into real Chrome with WebGPU,
 // restores world settings & recorded edits, captures the visual view + pick target (`viewRestored`), and replays
@@ -13,16 +12,85 @@ import { fileURLToPath } from 'node:url'
 import { arg, chrome, here, serve, still } from './test/kit.mjs'
 import { plain } from './player/serve.ts'
 import { classifyFeedback } from './scan.mjs'
+import type { Browser, Page } from 'playwright'
+import type { Anomaly, AnomalyKind, CrashBreadcrumb, CrashEvent, FeedbackPayload, GeoRef, Keyframe, ReplayEdit, SessionTrace } from './page/recorder.ts'
+
+type Mode = Keyframe['mode']
+type Settings = Partial<SessionTrace['meta']['settings']>
+
+/**
+ * A saved report as it is read back: what the page's recorder wrote and what the inbox added (`id`, `screenshotFile`).
+ * It may come of an older page, so any part may be missing; what is there is taken to be as the recorder writes it.
+ */
+export interface ReplayBundle extends Partial<Omit<SessionTrace, 'meta' | 'summary'>> {
+  id?: string
+  screenshotFile?: string
+  meta?: Partial<Omit<SessionTrace['meta'], 'settings'>> & { settings?: Settings }
+  summary?: Partial<SessionTrace['summary']>
+  feedback?: FeedbackPayload['feedback'] | null
+}
+
+/** The end of a session that never said it ended: its anomaly's words and the breadcrumb it left. */
+export interface UncleanExit { summary: string | null; ageMs: number | null; where: GeoRef | null; breadcrumb: CrashBreadcrumb | null }
+
+export interface ReplayOptions {
+  /** How much faster than recorded (1; at least 0.25). */
+  speed?: number
+  /** Only the last so many keyframes. */
+  maxFrames?: number
+  /** Empties the page's recorder once the first keyframe's mode is set, so that only the replay's own anomalies are in it. */
+  clearRecorderAfterInit?: boolean
+  onKeyframe?(index: number, keyframe: Keyframe): void
+}
+
+/** What a replay of keyframes did, and what it could not. */
+export interface KeyframeReplay {
+  replayedFrames: number
+  modeCounts: Record<Mode, number>
+  editsReplayed: number
+  blastsReplayed: number
+  crashesReplayed: number
+  failedSteps: number
+  firstError: string | null
+}
+
+/** What a replay of a crash breadcrumb did. Where it stood and in which mode only when there was one to replay. */
+export interface UncleanReplay {
+  replayed: boolean
+  eventsReplayed: number
+  failedSteps: number
+  firstError: string | null
+  pos?: number[]
+  mode?: Mode
+  ui?: Partial<CrashBreadcrumb['ui']>
+}
+
+/** Whether what was reported happened again. */
+export interface Repro { reproduced: boolean }
+interface PhysicsRepro extends Repro, Pick<KeyframeReplay, 'replayedFrames' | 'modeCounts' | 'failedSteps' | 'firstError'> {
+  displacementM: number
+  targetKinds: AnomalyKind[]
+  matchedAnomalies: Anomaly[]
+  allAnomalies: Anomaly[]
+  screenshot: string
+}
+interface TrafficRepro extends Repro {
+  streetRng: number | null
+  waitMs: number
+  carsObserved: number
+  anomalies: Anomaly[]
+  screenshot: string
+}
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
-const fmtMb = (bytes) => (typeof bytes === 'number' && Number.isFinite(bytes) && bytes > 0 ? `${(bytes / 1048576).toFixed(1)} MB` : '0 MB')
+const fmtMb = (bytes: unknown) => (typeof bytes === 'number' && Number.isFinite(bytes) && bytes > 0 ? `${(bytes / 1048576).toFixed(1)} MB` : '0 MB')
 
 /** Target anomaly kinds handled by physics/input replay and traffic replay (#393). */
-export const PHYSICS_REPRO_KINDS = ['player_stuck', 'fell_under_ground', 'inside_solid', 'nan_state', 'physics_explosion', 'vehicle_flipped']
-export const TRAFFIC_REPRO_KINDS = ['vehicle_overlap', 'vehicle_stuck', 'vehicle_in_solid', 'vehicle_flipped', 'vehicle_ground_glitch']
+export const PHYSICS_REPRO_KINDS: readonly AnomalyKind[] = ['player_stuck', 'fell_under_ground', 'inside_solid', 'nan_state', 'physics_explosion', 'vehicle_flipped']
+export const TRAFFIC_REPRO_KINDS: readonly AnomalyKind[] = ['vehicle_overlap', 'vehicle_stuck', 'vehicle_in_solid', 'vehicle_flipped', 'vehicle_ground_glitch']
 
 /** Returns how long (ms) traffic replay must observe so stuck/queued anomalies can exceed detector thresholds (#393). */
-export function trafficWaitMsForBundle(anomalies) {
+export function trafficWaitMsForBundle(anomalies: Pick<Anomaly, 'kind' | 'detail'>[] | null | undefined) {
   const list = Array.isArray(anomalies) ? anomalies : []
   const stucks = list.filter((a) => a?.kind === 'vehicle_stuck')
   if (!stucks.length) return 3500
@@ -34,7 +102,7 @@ export function trafficWaitMsForBundle(anomalies) {
  * Splits recorded edits around `firstT` while keeping any in-window `reset` (`t >= firstT`)
  * at its timestamp so replays execute in-window resets instead of silently dropping them (#393).
  */
-export function splitReplayEdits(allEdits, firstT: number, hasWindow = true) {
+export function splitReplayEdits(allEdits: ReplayEdit[] | null | undefined, firstT: number, hasWindow = true): { preEdits: ReplayEdit[]; timedEdits: ReplayEdit[] } {
   const list = Array.isArray(allEdits) ? allEdits : []
   if (!hasWindow) {
     const lastReset = list.map((e) => e?.op).lastIndexOf('reset')
@@ -57,7 +125,7 @@ export function splitReplayEdits(allEdits, firstT: number, hasWindow = true) {
  * Computes honest replay outcome: `viewRestored` tracks camera/pick match, while `reproduced`
  * is true ONLY when a targeted physics or traffic anomaly actually re-fired (#393).
  */
-export function evaluateReplayVerdict({ physicsRepro = null, trafficRepro = null, viewRestored = false } = {}) {
+export function evaluateReplayVerdict({ physicsRepro = null, trafficRepro = null, viewRestored = false }: { physicsRepro?: Repro | null; trafficRepro?: Repro | null; viewRestored?: boolean } = {}) {
   return {
     viewRestored: Boolean(viewRestored),
     reproduced: Boolean(physicsRepro?.reproduced || trafficRepro?.reproduced),
@@ -65,21 +133,22 @@ export function evaluateReplayVerdict({ physicsRepro = null, trafficRepro = null
 }
 
 /** Extracts the `unclean_exit` anomaly & breadcrumb from a feedback or session bundle, or null. */
-export function readUncleanExit(bundle) {
+export function readUncleanExit(bundle: ReplayBundle | null | undefined): UncleanExit | null {
   const anomalies = Array.isArray(bundle?.anomalies) ? bundle.anomalies : []
-  const anomaly = anomalies.find((a: { kind: string }) => a?.kind === 'unclean_exit') ?? null
-  const breadcrumb = anomaly?.detail?.breadcrumb ?? bundle?.previousCrash ?? null
+  const anomaly = anomalies.find((a) => a?.kind === 'unclean_exit') ?? null
+  // What the recorder puts into this kind's detail (page/recorder/recovery-probe.ts).
+  const breadcrumb = (anomaly?.detail?.breadcrumb as CrashBreadcrumb | undefined) ?? bundle?.previousCrash ?? null
   if (!anomaly && !breadcrumb) return null
   return {
     summary: anomaly?.summary ?? null,
-    ageMs: anomaly?.detail?.ageMs ?? null,
+    ageMs: (anomaly?.detail?.ageMs as number | undefined) ?? null,
     where: anomaly?.where ?? null,
     breadcrumb,
   }
 }
 
 /** Formats an `unclean_exit` crash breadcrumb into readable lines for the lead's CLI tools. */
-export function formatUncleanExit(unclean) {
+export function formatUncleanExit(unclean: UncleanExit | null | undefined) {
   if (!unclean?.breadcrumb) return []
   const b = unclean.breadcrumb
   const lines: string[] = []
@@ -108,8 +177,8 @@ export function formatUncleanExit(unclean) {
  * Translates a keyframe's recorded keyboard `held` codes + touch `stick` vector + ride speed into
  * the set of engine input keys to hold while re-driving the frame.
  */
-export function keysForKeyframe(kf) {
-  const keys = new Set(Array.isArray(kf?.input?.held) ? kf.input.held : [])
+export function keysForKeyframe(kf: Keyframe | null | undefined): Set<string> {
+  const keys = new Set<string>(Array.isArray(kf?.input?.held) ? kf.input.held : [])
   const stick = Array.isArray(kf?.input?.stick) ? kf.input.stick : null
   if (stick && stick.length >= 2) {
     const [sx, sy] = stick
@@ -129,18 +198,18 @@ export function keysForKeyframe(kf) {
  * inputs (`held` + touch `stick`), rides, timed world edits/blasts, and crashes on a live page.
  * Shared by `replay.ts` and `test/replay-session.mjs` (#255).
  */
-export async function replayKeyframes(page, bundle, options: { speed?: number; clearRecorderAfterInit?: boolean } = {}) {
+export async function replayKeyframes(page: Page, bundle: ReplayBundle | null | undefined, options: ReplayOptions = {}): Promise<KeyframeReplay> {
   const keyframes = Array.isArray(bundle?.keyframes) ? bundle.keyframes : []
   const allEdits = Array.isArray(bundle?.edits) ? bundle.edits : []
   const allEvents = Array.isArray(bundle?.events) ? bundle.events : []
-  const settings = bundle?.meta?.settings || {}
+  const settings: Settings = bundle?.meta?.settings || {}
   const maxFrames = Number(options.maxFrames ?? keyframes.length)
   const speed = Math.max(0.25, Number(options.speed ?? 1))
   const windowKfs = maxFrames < keyframes.length ? keyframes.slice(-maxFrames) : keyframes
 
   let failedSteps = 0
   let firstError: string | null = null
-  const runStep = async (label: string, fn) => {
+  const runStep = async (label: string, fn: () => unknown) => {
     try {
       await fn()
       return true
@@ -152,7 +221,7 @@ export async function replayKeyframes(page, bundle, options: { speed?: number; c
   }
 
   // Apply recorded environment settings (hour, rain, fog, graphics, scale)
-  await runStep('settings', () => page.evaluate((s: { hour: number | null; rain: number; fog: number; graphics: string }) => {
+  await runStep('settings', () => page.evaluate((s) => {
     const e = globalThis.engine
     if (!e) throw new Error('engine not ready')
     if (typeof s.hour === 'number') e.hour = s.hour
@@ -188,18 +257,18 @@ export async function replayKeyframes(page, bundle, options: { speed?: number; c
 
   // Recorded crash events in the keyframe window so high-speed bumps can be reproduced where traffic differed.
   const timedCrashes = allEvents
-    .filter((ev: { kind: string; t: number }) => ev?.kind === 'crash' && typeof ev.t === 'number' && ev.t >= firstT)
-    .sort((a: { t: number }, b: { t: number }) => a.t - b.t)
+    .filter((ev) => ev?.kind === 'crash' && typeof ev.t === 'number' && ev.t >= firstT)
+    .sort((a, b) => a.t - b.t)
 
-  const modeCounts = { flying: 0, foot: 0, riding: 0 }
+  const modeCounts: Record<Mode, number> = { flying: 0, foot: 0, riding: 0 }
   let crashesReplayed = 0
   let editCursor = 0
   let crashCursor = 0
-  let curMode = null
+  let curMode: Mode | null = null
   let clearedAfterFirstMode = !options.clearRecorderAfterInit
-  const heldNow = new Set()
+  const heldNow = new Set<string>()
 
-  const ensureMode = async (kf) => {
+  const ensureMode = async (kf: Keyframe) => {
     const mode = kf.mode || 'flying'
     if (mode === curMode) {
       // If riding and car drifted very far (> 35 m) from recorded ride position, re-sync with recorder disabled around teleport (#393).
@@ -223,7 +292,7 @@ export async function replayKeyframes(page, bundle, options: { speed?: number; c
               if (e.recorder && was) e.recorder.enabled = true
             }
           }
-        }, { at: kf.ride.at, rot: kf.ride.rot }))
+        }, { at: kf.ride!.at, rot: kf.ride!.rot }))
       }
       return
     }
@@ -289,7 +358,7 @@ export async function replayKeyframes(page, bundle, options: { speed?: number; c
     await ensureMode(kf)
 
     // Apply any recorded edits/blasts/resets whose timestamp arrived by this keyframe
-    const dueEdits = []
+    const dueEdits: ReplayEdit[] = []
     while (editCursor < timedEdits.length && (timedEdits[editCursor].t ?? firstT) <= kf.t) {
       dueEdits.push(timedEdits[editCursor++])
     }
@@ -380,13 +449,13 @@ export async function replayKeyframes(page, bundle, options: { speed?: number; c
  * Re-drives an `unclean_exit` crash breadcrumb (`previousCrash`: position, mode, graphics/scale,
  * recent event ring, UI state, and counts) on a live page (#255).
  */
-export async function replayUncleanExit(page, unclean, options = {}) {
+export async function replayUncleanExit(page: Page, unclean: UncleanExit | null | undefined, options: { onEvent?(event: CrashEvent): void } = {}): Promise<UncleanReplay> {
   const b = unclean?.breadcrumb
   if (!b) return { replayed: false, eventsReplayed: 0, failedSteps: 0, firstError: null }
 
   let failedSteps = 0
   let firstError: string | null = null
-  const runStep = async (label: string, fn) => {
+  const runStep = async (label: string, fn: () => unknown) => {
     try {
       await fn()
       return true
@@ -505,9 +574,9 @@ export async function replayUncleanExit(page, unclean, options = {}) {
       await sleep(400)
     } else if (ev.kind === 'graphics_changed') {
       const nextPreset = typeof ev.data?.preset === 'string' ? ev.data.preset : 'medium'
-      ok = await runStep('event:graphics_changed', () => page.evaluate((p: string) => { if (globalThis.engine?.graphics) globalThis.engine.graphics.preset = p }, nextPreset))
+      ok = await runStep('event:graphics_changed', () => page.evaluate((p) => { if (globalThis.engine?.graphics) globalThis.engine.graphics.preset = p }, nextPreset))
       await sleep(600)
-      await runStep('event:graphics_restore', () => page.evaluate((p: string) => { if (globalThis.engine?.graphics) globalThis.engine.graphics.preset = p }, b.perf?.graphics || 'high'))
+      await runStep('event:graphics_restore', () => page.evaluate((p) => { if (globalThis.engine?.graphics) globalThis.engine.graphics.preset = p }, b.perf?.graphics || 'high'))
       await sleep(600)
     } else if (ev.kind === 'scale_changed') {
       const sc = typeof ev.data?.scale === 'number' ? ev.data.scale : 0.6
@@ -546,9 +615,9 @@ export async function replayUncleanExit(page, unclean, options = {}) {
  * Replays a saved feedback or session bundle against the live engine in headless Chrome.
  * Can be called programmatically (e.g. from games/voxels-world/test/telemetry.mjs) or via CLI.
  */
-export async function replayBundle(bundlePath: string, options = {}) {
+export async function replayBundle(bundlePath: string, options: { out?: string; url?: string; dist?: string; browser?: Browser } = {}) {
   const absBundle = resolve(bundlePath)
-  const bundle = JSON.parse(readFileSync(absBundle, 'utf8'))
+  const bundle = JSON.parse(readFileSync(absBundle, 'utf8')) as ReplayBundle
   const outDir = resolve(options.out || join(tmpdir(), `voxelwright-replay-${bundle.id || Date.now()}`))
   mkdirSync(outDir, { recursive: true })
 
@@ -561,11 +630,11 @@ export async function replayBundle(bundlePath: string, options = {}) {
     copyFileSync(origShotSrc, originalScreenshot)
   }
 
-  const meta = bundle.meta || {}
+  const meta: NonNullable<ReplayBundle['meta']> = bundle.meta || {}
   const useSf = Boolean(options.dist || (meta.localRealm === 'sf' && existsSync(join(here, 'dist-sf', 'sf', 'index.html'))))
   const distDir = options.dist ? resolve(options.dist) : join(here, 'dist-sf')
 
-  let server = null
+  let server: { url: string; stop(): unknown } | null = null
   let baseUrl = options.url || ''
   if (!baseUrl) {
     if (useSf && existsSync(join(distDir, 'sf', 'index.html'))) {
@@ -577,17 +646,17 @@ export async function replayBundle(bundlePath: string, options = {}) {
     }
   }
 
-  const browser = options.browser || await chrome()
+  const browser: Browser = options.browser || await chrome()
   const ownBrowser = !options.browser
   const viewport = Array.isArray(meta.viewport) && meta.viewport.length === 2 ? { width: Math.max(320, Math.min(1920, meta.viewport[0])), height: Math.max(240, Math.min(1200, meta.viewport[1])) } : { width: 1280, height: 720 }
 
-  const pageErrors = []
+  const pageErrors: string[] = []
   try {
     const context = await browser.newContext({ viewport, deviceScaleFactor: 1 })
     const page = await context.newPage()
     page.on('pageerror', (e) => pageErrors.push(e.message))
 
-    const settings = meta.settings || {}
+    const settings: Settings = meta.settings || {}
     const params = new URLSearchParams()
     if (!useSf) {
       params.set('fly', '0')
@@ -603,7 +672,8 @@ export async function replayBundle(bundlePath: string, options = {}) {
       : `${baseUrl}/city?${params.toString()}`
 
     await page.goto(targetUrl)
-    await page.waitForFunction(() => globalThis.engine?.recorder && globalThis.engine?.world?.stats?.ready > 0, null, { timeout: 90_000 })
+    // (`ready` may not be there yet: undefined is not over 0.)
+    await page.waitForFunction(() => globalThis.engine?.recorder && globalThis.engine?.world?.stats?.ready! > 0, null, { timeout: 90_000 })
 
     // If SF landing first-view is up, engage directly so pose/streetLife are live.
     if (useSf) {
@@ -681,7 +751,7 @@ export async function replayBundle(bundlePath: string, options = {}) {
 
     const replayViewPath = join(outDir, 'replay-view.png')
     await page.screenshot({ path: replayViewPath })
-    const replayPick = await page.evaluate((pin) => globalThis.engine.recorder.pickAt(pin ?? null), bundle.feedback?.pin ?? null)
+    const replayPick = await page.evaluate((pin) => globalThis.engine.recorder!.pickAt(pin ?? null), bundle.feedback?.pin ?? null)
 
     const origPick = bundle.pick || null
     const pickDeltaCells = origPick && replayPick
@@ -693,18 +763,18 @@ export async function replayBundle(bundlePath: string, options = {}) {
     const fbCat = bundle.feedback ? classifyFeedback(bundle.feedback.message, bundle.feedback.category) : ''
     const wantPhysics =
       fbCat === 'stuck' ||
-      anomalies.some((a: { kind: string }) => PHYSICS_REPRO_KINDS.includes(a.kind)) ||
+      anomalies.some((a) => PHYSICS_REPRO_KINDS.includes(a.kind)) ||
       keyframes.some((k) => k.mode !== 'flying' && ((k.input?.held?.length ?? 0) > 0 || Math.hypot(k.input?.stick?.[0] ?? 0, k.input?.stick?.[1] ?? 0) > 0.25))
 
     const wantTraffic =
       fbCat === 'vehicle' ||
-      anomalies.some((a: { kind: string }) => TRAFFIC_REPRO_KINDS.includes(a.kind))
+      anomalies.some((a) => TRAFFIC_REPRO_KINDS.includes(a.kind))
 
-    let physicsRepro = null
+    let physicsRepro: PhysicsRepro | null = null
     if (wantPhysics && keyframes.length >= 2) {
       // Drive the last 8 s window through replayKeyframes so touch stick AND riding mode both replay (#393)
-      const endT = keyframes.at(-1).t
-      const windowKfs = keyframes.filter((k: { t: number }) => k.t >= endT - 8000)
+      const endT = keyframes.at(-1)!.t
+      const windowKfs = keyframes.filter((k) => k.t >= endT - 8000)
       const firstKf = windowKfs[0]
       if (firstKf) {
         const kfRun = await replayKeyframes(
@@ -722,16 +792,16 @@ export async function replayBundle(bundlePath: string, options = {}) {
             pose: { ...e.pose },
             foot: e.me?.feet ?? null,
             ride: ride ? { at: [...ride.at] } : null,
-            anomalies: [...e.recorder.anomalies],
-            summary: e.recorder.summary(),
+            anomalies: [...e.recorder!.anomalies],
+            summary: e.recorder!.summary(),
           }
         })
         const startPos = firstKf.ride?.at || firstKf.foot?.at || [firstKf.pose[0] * 10, firstKf.pose[1] * 10, firstKf.pose[2] * 10]
         const endPos = physState.ride?.at || physState.foot?.at || [physState.pose.x * 10, physState.pose.y * 10, physState.pose.z * 10]
-        const targetKinds = new Set(anomalies.filter((a: { kind: string }) => PHYSICS_REPRO_KINDS.includes(a.kind)).map((a) => a.kind))
+        const targetKinds = new Set(anomalies.filter((a) => PHYSICS_REPRO_KINDS.includes(a.kind)).map((a) => a.kind))
         if (fbCat === 'stuck') targetKinds.add('player_stuck')
         // Require at least one explicit target kind so unrelated anomalies never mark a bundle reproduced (#393)
-        const matched = targetKinds.size > 0 ? physState.anomalies.filter((a: { kind: unknown }) => targetKinds.has(a.kind)) : []
+        const matched = targetKinds.size > 0 ? physState.anomalies.filter((a) => targetKinds.has(a.kind)) : []
         physicsRepro = {
           replayedFrames: kfRun.replayedFrames,
           modeCounts: kfRun.modeCounts,
@@ -747,31 +817,31 @@ export async function replayBundle(bundlePath: string, options = {}) {
       }
     }
 
-    let trafficRepro = null
+    let trafficRepro: TrafficRepro | null = null
     if (wantTraffic && keyframes.length >= 1) {
-      const endT = keyframes.at(-1).t
-      const firstKf = keyframes.find((k: { t: number }) => k.t >= endT - 6000) || keyframes[0]
+      const endT = keyframes.at(-1)!.t
+      const firstKf = keyframes.find((k) => k.t >= endT - 6000) || keyframes[0]
       const hasStreet = await page.evaluate((kf) => {
         const e = globalThis.engine
         if (!e.street) return false
-        e.recorder.clear()
+        e.recorder!.clear() // (This page was opened once its recorder was there.)
         Object.assign(e.pose, { x: kf.pose[0], y: kf.pose[1], z: kf.pose[2], yaw: kf.pose[3], pitch: kf.pose[4] })
         e.street.reset()
         if (typeof kf.streetRng === 'number' && kf.streetRng !== 0) e.street.rng = kf.streetRng
         return true
       }, firstKf)
       if (hasStreet) {
-        const trafficTargets = new Set(anomalies.filter((a: { kind: string }) => TRAFFIC_REPRO_KINDS.includes(a.kind)).map((a) => a.kind))
+        const trafficTargets = new Set(anomalies.filter((a) => TRAFFIC_REPRO_KINDS.includes(a.kind)).map((a) => a.kind))
         const matchKinds = trafficTargets.size > 0 ? trafficTargets : new Set(TRAFFIC_REPRO_KINDS)
         const waitMs = trafficWaitMsForBundle(anomalies)
         const deadline = Date.now() + waitMs
-        let trState = { anomalies: [], cars: 0 }
+        let trState: { anomalies: Anomaly[]; cars: number } = { anomalies: [], cars: 0 }
         while (true) {
           const remaining = deadline - Date.now()
           await sleep(Math.min(1000, Math.max(200, remaining)))
           trState = await page.evaluate(() => ({
-            anomalies: [...globalThis.engine.recorder.anomalies],
-            cars: globalThis.engine.street.snapshot(globalThis.engine.pose.x * 10, globalThis.engine.pose.z * 10, 900).length,
+            anomalies: [...globalThis.engine.recorder!.anomalies],
+            cars: globalThis.engine.street!.snapshot(globalThis.engine.pose.x * 10, globalThis.engine.pose.z * 10, 900).length,
           }))
           if (trState.anomalies.some((a) => matchKinds.has(a.kind)) || Date.now() >= deadline) break
         }
@@ -837,7 +907,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     process.exit(2)
   }
   if (process.argv.includes('--inspect')) {
-    const bundle = JSON.parse(readFileSync(resolve(file), 'utf8'))
+    const bundle = JSON.parse(readFileSync(resolve(file), 'utf8')) as ReplayBundle
     const unclean = readUncleanExit(bundle)
     console.log(`Bundle ${bundle.id || bundle.sessionId || file} (${bundle.kind || 'session'}, reason=${bundle.reason || '-'})`)
     if (bundle.feedback?.message) console.log(`  feedback: "${bundle.feedback.message}"`)
