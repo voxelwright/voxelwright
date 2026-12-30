@@ -17,21 +17,24 @@ after(() => rmSync(tmp, { recursive: true, force: true }))
 const ab = (...args) => spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', env: { ...process.env, VW_HEAVY_JOB: '' } })
 
 /** A capture as play-gate.mjs writes one, for the clay-fire preset unless told otherwise. */
-function capture({ over = 100, worst = 50, late = 0, cold = 2, gpu = 10, dist = 276, blockedS = 0, reversals = 0, fired = 50, blasts = 50, scale = 1, shed = 0, contended = [], p95 = 16.8, profile = 'desktop', ok = false, duration = 23 } = {}) {
+function capture({ over = 100, worst = 50, late = 0, cold = 2, gpu = 10, dist = 276, blockedS = 0, reversals = 0, fired = 50, blasts = 50, scale = 1, shed = 0, contended = [], p95 = 16.8, profile = 'desktop', ok = false, duration = 23, scene = 'drive', route = 'clay', recorder, pipelines, passes } = {}) {
   return {
     profile, site: 'the built folder, commit abc123, release 1', device: { canvas: [1920, 1080] }, contended, pageErrors: [], traced: false,
     verdict: { ok, failures: [], ...(contended.length ? { void: 'other checks drew' } : {}) },
     summary: { durationS: duration, worstGapMs: worst, gapP95Ms: p95, gapP99Ms: p95 },
     pace: { refreshMs: 16.7, gapsInRefreshes: { 1: 1200, 2: over } },
-    pipelines: { latePipelineCompiles: late }, recorder: { coldDraws: cold },
-    demolition: { limitMs: 25, over, fired, blasts },
+    pipelines: pipelines ?? { latePipelineCompiles: late, playCompilesStarted: 0 }, recorder: recorder ?? { coldDraws: cold },
+    ...(scene ? { demolition: { scene, limitMs: 25, over, fired, blasts } } : {}),
+    ...(route ? { route: { name: route } } : {}),
     chase: { distM: dist, blockedS, reversals, unsticks: 0, leftCar: false, error: null, arrivedAtS: 22.9 },
-    samples: [{ scale, governor: { scale, shed }, passes: { totalGpuMs: gpu } }], governor: { scale, shed },
+    samples: [{ scale, governor: { scale, shed }, gpuMs: gpu, passes: passes ?? { totalGpuMs: gpu } }], governor: { scale, shed },
   }
 }
 const FIRE = getPreset('clay-fire')
-const rowsOf = (bases, cands) => bases.map((b, i) => ({ pair: i + 1, order: i % 2 ? 'BA' : 'AB', base: { capture: capture(b) }, cand: { capture: capture(cands[i]) } }))
-const judged = (bases, cands, preset = FIRE, options) => judgePairedSeries(buildPairs(rowsOf(bases, cands), preset), preset, options)
+/** The capture a preset's own run would give, with `o` changed. */
+const shot = (preset, o = {}) => capture({ profile: preset.validity.profile, scene: preset.validity.scene, route: preset.validity.route, ...o })
+const rowsOf = (bases, cands, preset = FIRE) => bases.map((b, i) => ({ pair: i + 1, order: i % 2 ? 'BA' : 'AB', base: { capture: shot(preset, b) }, cand: { capture: shot(preset, cands[i]) } }))
+const judged = (bases, cands, preset = FIRE, options) => judgePairedSeries(buildPairs(rowsOf(bases, cands, preset), preset, options), preset, options)
 const three = (o) => [o, o, o]
 
 test('every preset declares its harness args, metric, target and validity bounds', () => {
@@ -92,7 +95,7 @@ test('a slow run is a result; every exclusion rule says why and changes nothing'
 })
 
 test('metrics are read from the histogram, the owner screen and the memory harness', () => {
-  const calm = { ...capture({ over: 7 }), demolition: undefined }
+  const calm = capture({ over: 7, scene: null })
   assert.equal(extractMetrics(calm).lateGaps, 7)
   assert.equal(extractMetrics({ profile: 'owner', screen: { locks: [{ refreshes: 2, late: 0.05 }], facts: { frames: 2000, fps: 80 } } }).lateGaps, 100)
   assert.equal(extractMetrics({ rows: { totalBytes: { most: 1600 * 1048576 } } }).peakMiB, 1600)
@@ -143,7 +146,7 @@ test('INCONCLUSIVE on too few pairs, one losing pair, or nothing to gain', () =>
 
 test('a shader gain under 0.4 ms is rejected', () => {
   const wide = getPreset('wide-calm')
-  const run = (gpu) => judged(three({ gpu: 16, profile: 'desktop-ultrawide' }), three({ gpu, profile: 'desktop-ultrawide' }), wide).verdict
+  const run = (gpu) => judged(three({ gpu: 16 }), three({ gpu }), wide).verdict
   assert.equal(run(15.7), 'REJECT')
   assert.equal(run(15.6), 'SHIP')
   assert.equal(run(15.4), 'SHIP')
@@ -151,7 +154,7 @@ test('a shader gain under 0.4 ms is rejected', () => {
 
 test('the owner preset also shows frame rate and whether 82 held', () => {
   const owner = getPreset('owner-82')
-  const run = (late, steady) => ({ capture: { ...capture({ profile: 'owner' }), demolition: undefined, screen: { steady, locks: [{ refreshes: 2, late }], facts: { frames: 2000, fps: 80 } } } })
+  const run = (late, steady) => ({ capture: { ...shot(owner), screen: { steady, locks: [{ refreshes: 2, late }], facts: { frames: 2000, fps: 80 } } } })
   const pairs = buildPairs([1, 2, 3].map((pair) => ({ pair, order: 'AB', base: run(0.05, null), cand: run(0.01, 82) })), owner)
   const judgement = judgePairedSeries(pairs, owner)
   assert.equal(judgement.verdict, 'SHIP')
@@ -160,7 +163,7 @@ test('the owner preset also shows frame rate and whether 82 held', () => {
 
 test('peak memory is judged from the memory harness', () => {
   const phone = getPreset('phone-tower')
-  const memory = (mib, fired = 50) => ({ capture: { rows: { totalBytes: { most: mib * 1048576 } }, volley: { fired, blasts: fired }, verdict: { ok: false, failures: ['total over budget'] } } })
+  const memory = (mib, fired = 50) => ({ capture: { scene: 'tower', rows: { totalBytes: { most: mib * 1048576 } }, volley: { fired, blasts: fired }, verdict: { ok: false, failures: ['total over budget'] } } })
   const rows = [1, 2, 3].map((pair) => ({ pair, order: 'AB', base: memory(1700), cand: memory(1600) }))
   const pairs = buildPairs(rows, phone), r = judgePairedSeries(pairs, phone)
   assert.equal(r.verdict, 'SHIP')
@@ -217,5 +220,121 @@ test('presets lists as JSON and bad usage exits 64', () => {
   assert.equal(JSON.parse(ab('presets', '--json').stdout).length, 9)
   for (const bad of [['run'], ['run', '--preset', 'clay-fire'], ['nope'], ['presets', '--x'], ['run', '--base', '/no', '--cand', '/no', '--preset', 'clay-calm']]) {
     assert.equal(ab(...bad).status, 64, bad.join(' '))
+  }
+})
+
+test('no cold draws is zero, so a candidate that starts making them is caught', () => {
+  assert.equal(extractMetrics({ recorder: {} }).coldDraws, 0)
+  assert.equal(extractMetrics({}).coldDraws, null)
+  const r = judged(three({ over: 100, recorder: {} }), three({ over: 50, recorder: { coldDraws: 2 } }))
+  assert.equal(r.verdict, 'REJECT')
+  assert.match(r.reasons.join(), /coldDraws: median 0 → 2/)
+})
+
+test('a harness exit of 3 excludes the run, and repeated ones reject the candidate', () => {
+  for (const exitCode of [3, 137, 143]) assert.match(evaluateRunValidity(capture(), FIRE, { exitCode }).exclusionReasons.join(), /^harness-failed: play-gate exited/)
+  for (const exitCode of [0, 1]) assert.equal(evaluateRunValidity(capture(), FIRE, { exitCode }).valid, true)
+  assert.match(evaluateRunValidity(null, FIRE, { exitCode: 3 }).exclusionReasons.join(), /no-capture.*harness-failed/)
+  const series = (broken) => {
+    const rows = rowsOf(Array(5).fill({ over: 100 }), Array(5).fill({ over: 50 }))
+    rows.forEach((row, i) => { row.base.exitCode = 1; row.cand.exitCode = i < broken ? 3 : 1 })
+    return judgePairedSeries(buildPairs(rows, FIRE), FIRE)
+  }
+  assert.equal(series(0).verdict, 'SHIP')
+  assert.equal(series(1).verdict, 'INCONCLUSIVE')
+  assert.equal(series(2).verdict, 'REJECT')
+  assert.match(series(2).reasons.join(), /crashes/)
+})
+
+test('a compile started in play counts even when none ended late', () => {
+  const pipelines = { latePipelineCompiles: 0, playCompilesStarted: 2 }
+  assert.equal(extractMetrics({ pipelines }).lateCompiles, 2)
+  assert.equal(extractMetrics({ pipelines: { latePipelineCompiles: 1 } }).lateCompiles, 1)
+  assert.equal(extractMetrics({}).lateCompiles, null)
+  const r = judged(three({ over: 100 }), three({ over: 50, pipelines }))
+  assert.equal(r.verdict, 'REJECT')
+  assert.match(r.reasons.join(), /lateCompiles/)
+})
+
+test('the worst gap vetoes only over 40 ms; p95 and p99 keep the plain 20%', () => {
+  const run = (worst, p95 = 16.8) => judged(three({ over: 100, worst: 16.8 }), three({ over: 50, worst, p95 }))
+  assert.equal(run(33.4).verdict, 'SHIP')
+  assert.equal(run(40).verdict, 'SHIP')
+  assert.equal(run(50).verdict, 'REJECT')
+  assert.equal(run(33.4, 33.4).verdict, 'REJECT')
+})
+
+test('a time under its target can still be judged: a shader gain under 0.4 ms is rejected there too', () => {
+  const wide = getPreset('wide-calm')
+  assert.equal(judged(three({ gpu: 10 }), three({ gpu: 9.8 }), wide).verdict, 'REJECT')
+  assert.equal(judged(three({ over: 0, gpu: 10 }), three({ over: 0, gpu: 9.8 }), FIRE, { metric: 'gpuMedianMs' }).verdict, 'REJECT')
+  assert.equal(judged(three({ over: 0 }), three({ over: 0 }), FIRE).verdict, 'INCONCLUSIVE')
+})
+
+test('GPU time falls back to the march time when the pass total reads zero', () => {
+  assert.equal(extractMetrics({ samples: [{ gpuMs: 8, passes: { totalGpuMs: 0 } }] }).gpuMedianMs, 8)
+  assert.equal(extractMetrics({ samples: [{ gpuMs: 8, passes: { totalGpuMs: 11 } }] }).gpuMedianMs, 11)
+})
+
+test('a capture of another route or scene is not the preset\'s', () => {
+  const why = (c, p) => evaluateRunValidity(c, p).exclusionReasons.join()
+  assert.match(why(capture({ route: 'columbus' }), FIRE), /preset-mismatch: route columbus/)
+  assert.match(why(capture({ scene: 'tower' }), FIRE), /preset-mismatch: demolition tower, not drive/)
+  assert.match(why(capture(), getPreset('clay-calm')), /preset-mismatch: demolition drive, not none/)
+  const phone = { scene: 'shops', rows: { totalBytes: { most: 1 } }, volley: { fired: 50, blasts: 50 } }
+  assert.match(why(phone, getPreset('phone-tower')), /preset-mismatch: demolition shops, not tower/)
+})
+
+test('excess is counted over the preset\'s frame budget', () => {
+  const pace = { refreshMs: 6.1, gapsInRefreshes: { 1: 10, 2: 100, 3: 5, 5: 1 } }
+  assert.equal(extractMetrics({ profile: 'owner', pace }).excessMs, 48.8)
+  assert.equal(extractMetrics({ profile: 'desktop', pace }).excessMs, 695.4)
+})
+
+test('duration drift reads the same from either side', () => {
+  const drift = (a, b) => evaluatePair(evaluateRunValidity(capture({ duration: a }), FIRE), evaluateRunValidity(capture({ duration: b }), FIRE), FIRE).exclusionReasons.join()
+  assert.match(drift(23, 25.4), /duration-drift/)
+  assert.match(drift(25.4, 23), /duration-drift/)
+  assert.equal(drift(23, 25.2), '')
+})
+
+test('a gain inside the noise of a small count does not ship', () => {
+  assert.equal(judged(three({ over: 5 }), three({ over: 4 })).verdict, 'INCONCLUSIVE')
+  assert.equal(judged(three({ over: 8 }), three({ over: 5 })).verdict, 'SHIP')
+})
+
+test('bad input says what was given, what was expected and what to run', () => {
+  const out = join(tmp, 'bad')
+  const no = (args, ...want) => {
+    const r = ab(...args)
+    assert.equal(r.status, 64, `${args.join(' ')}\n${r.stdout}${r.stderr}`)
+    for (const w of want) assert.match(r.stderr, w, args.join(' '))
+  }
+  const run = (...more) => ['run', '--base', '/no/base', '--cand', '/no/cand', '--preset', 'clay-calm', '--out', out, ...more]
+  no(run(), /--base "\/no\/base"/, /\/no\/base\/sf\/index\.html/, /node engine\/sf\/build\.mjs --fast --out <dir>/)
+  no(['run', '--base', 'http://', '--cand', '/b', '--preset', 'clay-calm'], /"http:\/\/" is not a URL/)
+  no(['run', '--base', 'https://voxels.world/', '--cand', '/b', '--preset', 'phone-tower'], /reads a built folder/)
+  no(run('--pairs', '2'), /needs --pairs 3 or more/)
+  no(run('--metric', 'peakMiB'), /does not measure peakMiB/)
+  no(run('--metric', 'nope'), /unknown metric "nope"/, /usage:/)
+  no(['run', '--base=/a', '--cand=/b', '--preset=nope'], /unknown preset "nope"/, /ab\.mjs presets/)
+  no(['judge', join(tmp, 'none.json')], /is not there/, /ab\.mjs run/)
+  const bad = join(tmp, 'bad.json')
+  writeFileSync(bad, '{"preset":"clay-fire"}')
+  no(['judge', bad], /not an array/)
+  writeFileSync(bad, '{')
+  no(['judge', bad], /is not JSON/)
+  writeFileSync(bad, JSON.stringify({ preset: 'clay-fire', pairs: [] }))
+  no(['judge', bad, '--original', join(tmp, 'none.json')], /--original .* is not there/)
+})
+
+test('--flag=value and <command> --help work', () => {
+  const r = ab('run', '--base=/tmp/a', '--cand=/tmp/b', '--preset=clay-fire', '--pairs=3', '--dry-run', '--json')
+  assert.equal(r.status, 0, r.stderr)
+  assert.equal(JSON.parse(r.stdout).preset, 'clay-fire')
+  for (const command of ['run', 'judge', 'presets']) {
+    const help = ab(command, '--help')
+    assert.equal(help.status, 0, help.stderr)
+    assert.match(help.stdout, /usage:/)
   }
 })

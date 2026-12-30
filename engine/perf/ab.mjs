@@ -9,14 +9,14 @@
 //                               [--out <dir>] [--json]
 //   node engine/perf/ab.mjs presets [--json]
 //
-// A dist is a built SF folder (node sf/build.mjs --fast --out <dir>), judged as it was built. Exit of run and judge:
+// A dist is a built SF folder (node engine/sf/build.mjs --fast --out <dir>), judged as it was built. Exit of run and judge:
 // 0 SHIP, 1 REJECT, 2 INCONCLUSIVE, 64 bad usage.
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { PRESETS, buildPairs, buildScoreboard, captureArgs, getMetric, getPreset, isUrl, judgePairedSeries, schedule } from './ab-lib.mjs'
+import { METRICS, PRESETS, buildPairs, buildScoreboard, captureArgs, getMetric, getPreset, isUrl, judgePairedSeries, schedule } from './ab-lib.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const EXIT = { SHIP: 0, REJECT: 1, INCONCLUSIVE: 2 }
@@ -27,7 +27,10 @@ const USAGE = `usage:
   node engine/perf/ab.mjs run --base <dist|url> --cand <dist|url> --preset <name> [--pairs 3] [--max-attempts 6] [--metric <name>] [--original <scoreboard.json>] [--out <dir>] [--dry-run] [--json]
   node engine/perf/ab.mjs judge <matched.json> [--preset <name>] [--metric <name>] [--original <scoreboard.json>] [--out <dir>] [--json]
   node engine/perf/ab.mjs presets [--json]
-presets: ${Object.keys(PRESETS).join(', ')}`
+presets: ${Object.keys(PRESETS).join(', ')}
+metrics: ${Object.keys(METRICS).join(', ')}
+A --base or --cand is an http(s) URL or a built SF folder: node engine/sf/build.mjs --fast --out <dir>`
+const BUILD = 'node engine/sf/build.mjs --fast --out <dir>'
 
 class UsageError extends Error {}
 
@@ -37,11 +40,16 @@ export function parseArgs(argv) {
   const opts = {}, args = []
   for (let i = 0; i < rest.length; i++) {
     if (!rest[i].startsWith('--')) { args.push(rest[i]); continue }
-    const name = rest[i].slice(2)
+    const [, name, given] = /^--([^=]*)(?:=([\s\S]*))?$/.exec(rest[i])
+    if (name === 'help') { opts.help = true; continue }
     if (!FLAGS[command].includes(name)) throw new UsageError(`${command} has no flag --${name}`)
-    if (SWITCHES.includes(name)) { opts[name] = true; continue }
-    const value = rest[++i]
-    if (value === undefined || value.startsWith('--')) throw new UsageError(`--${name} needs a value`)
+    if (SWITCHES.includes(name)) {
+      if (given !== undefined) throw new UsageError(`--${name} takes no value, not "${given}"`)
+      opts[name] = true
+      continue
+    }
+    const value = given ?? rest[++i]
+    if (!value || (given === undefined && value.startsWith('--'))) throw new UsageError(`--${name} needs a value: --${name} <value> or --${name}=<value>`)
     opts[name] = value
   }
   return { command, opts, args }
@@ -70,6 +78,47 @@ export function plan({ preset, base, cand, out, attempts }) {
 }
 
 const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'))
+/** A file the command line names: missing or not JSON is the caller's to fix. */
+function readGiven(file, what, next) {
+  if (!existsSync(file)) throw new UsageError(`${what} ${file} is not there: ${next}`)
+  try { return readJson(file) } catch (error) { throw new UsageError(`${what} ${file} is not JSON (${error.message}): ${next}`) }
+}
+function readMatched(file) {
+  const next = 'give the matched.json of a series: node engine/perf/ab.mjs run --base <dist> --cand <dist> --preset <name> --out <dir>'
+  const matched = readGiven(file, 'matched.json', next)
+  if (!Array.isArray(matched?.pairs)) throw new UsageError(`matched.json ${file} has pairs of type ${typeof matched?.pairs}, not an array: ${next}`)
+  return matched
+}
+const readOriginal = (file) => {
+  if (!file) return null
+  const next = 'give an earlier scoreboard.json, with its rows array'
+  const original = readGiven(resolve(file), '--original', next)
+  if (!Array.isArray(original?.rows)) throw new UsageError(`--original ${resolve(file)} has rows of type ${typeof original?.rows}, not an array: ${next}`)
+  return original
+}
+/** The preset and metric asked for, checked before anything is queued. */
+function choose(presetName, metricName, fallback) {
+  let preset, metric
+  try {
+    preset = getPreset(presetName)
+    metric = metricName ?? fallback ?? preset.metric
+    getMetric(metric)
+  } catch (error) { throw new UsageError(`${error.message}\nlist the presets: node engine/perf/ab.mjs presets`) }
+  const memory = preset.script.endsWith('demolition-memory.mjs')
+  if (memory !== (metric === 'peakMiB')) throw new UsageError(`${preset.name} does not measure ${metric}: ${memory ? 'its metric is peakMiB' : 'peakMiB is measured by --preset phone-tower'}`)
+  return { preset, metric }
+}
+/** A --base or --cand: a URL as given, or a built folder's absolute path. */
+function source(flag, given, preset, mustExist) {
+  if (isUrl(given)) {
+    if (!URL.canParse(given)) throw new UsageError(`${flag} "${given}" is not a URL: give http(s)://<host>/, or a built folder: ${BUILD}`)
+    if (preset.script.endsWith('demolition-memory.mjs')) throw new UsageError(`${flag} "${given}": ${preset.name} reads a built folder, not a URL: ${BUILD}`)
+    return given
+  }
+  const dir = resolve(given)
+  if (mustExist && !existsSync(join(dir, 'sf', 'index.html'))) throw new UsageError(`${flag} "${given}" is not a built SF folder (expected ${join(dir, 'sf', 'index.html')}, or an http(s) URL): build one: ${BUILD}`)
+  return dir
+}
 /** A capture cut short is no capture. */
 const readCapture = (file) => { try { return readJson(file) } catch { return null } }
 const writeJson = (file, value) => writeFileSync(file, `${JSON.stringify(value, null, 1)}\n`)
@@ -87,10 +136,10 @@ function loadRows(matched, folder) {
   })
 }
 
-function score({ preset, rows, base, cand, metric, original, out }) {
+function score({ preset, rows, base, cand, metric, original = null, out }) {
   const pairs = buildPairs(rows, preset, { metric })
   const judgement = judgePairedSeries(pairs, preset, { metric })
-  const board = buildScoreboard({ preset, pairs, judgement, base, cand, original: original ? readJson(resolve(original)) : null })
+  const board = buildScoreboard({ preset, pairs, judgement, base, cand, original })
   if (out) {
     mkdirSync(out, { recursive: true })
     writeJson(join(out, 'scoreboard.json'), board.json)
@@ -132,29 +181,31 @@ const summaryOf = ({ judgement, board }, out) => ({ preset: board.json.preset, v
 export function main(argv) {
   if (!argv.length || argv[0] === '--help' || argv[0] === 'help') { console.log(USAGE); return 0 }
   const { command, opts, args } = parseArgs(argv)
+  if (opts.help) { console.log(USAGE); return 0 }
   if (command === 'presets') {
     if (opts.json) console.log(JSON.stringify(Object.values(PRESETS), null, 2))
     else for (const p of Object.values(PRESETS)) console.log(`${p.name.padEnd(16)} ${p.description}\n${' '.repeat(17)}engine/${p.script} ${p.args.join(' ')}\n${' '.repeat(17)}${p.metric}, target ${p.target.text}`)
     return 0
   }
-  if (opts.metric) getMetric(opts.metric)
 
   if (command === 'judge') {
-    if (args.length !== 1) throw new UsageError('judge takes one matched.json')
-    const file = resolve(args[0]), matched = readJson(file)
-    const preset = getPreset(opts.preset ?? matched.preset)
+    if (args.length !== 1) throw new UsageError(`judge takes one matched.json, not ${args.length} arguments`)
+    const file = resolve(args[0]), matched = readMatched(file)
+    // The series' own metric holds for its own preset; under another preset that preset's is judged.
+    const { preset, metric } = choose(opts.preset ?? matched.preset, opts.metric, opts.preset && opts.preset !== matched.preset ? null : matched.metric)
     const out = opts.out ? resolve(opts.out) : null
-    const scored = score({ preset, rows: loadRows(matched, dirname(file)), base: matched.base, cand: matched.cand, metric: opts.metric ?? matched.metric ?? preset.metric, original: opts.original, out })
+    const scored = score({ preset, rows: loadRows(matched, dirname(file)), base: matched.base, cand: matched.cand, metric, original: readOriginal(opts.original), out })
     printResult(summaryOf(scored, out), opts.json)
     return EXIT[scored.judgement.verdict]
   }
 
   for (const name of ['base', 'cand', 'preset']) if (!opts[name]) throw new UsageError(`run needs --${name}`)
   if (args.length) throw new UsageError(`run takes no "${args[0]}"`)
-  const preset = getPreset(opts.preset), metric = opts.metric ?? preset.metric
+  const { preset, metric } = choose(opts.preset, opts.metric)
   const pairs = count(opts.pairs, 3, 'pairs'), maxAttempts = count(opts['max-attempts'], Math.max(6, pairs), 'max-attempts')
+  if (pairs < preset.minPairs) throw new UsageError(`--pairs ${pairs} can never give a verdict: ${preset.name} needs --pairs ${preset.minPairs} or more`)
   if (maxAttempts < pairs) throw new UsageError(`--max-attempts ${maxAttempts} cannot give --pairs ${pairs}`)
-  const [base, cand] = [opts.base, opts.cand].map((s) => (isUrl(s) ? s : resolve(s)))
+  const [base, cand] = ['base', 'cand'].map((side) => source(`--${side}`, opts[side], preset, !opts['dry-run']))
   const out = resolve(opts.out ?? join(homedir(), '.cache', 'vw-ab', `${preset.name}-${new Date().toISOString().replace(/[:.]/g, '-')}`))
 
   if (opts['dry-run']) {
@@ -165,8 +216,7 @@ export function main(argv) {
   }
 
   if (process.env.VW_HEAVY_JOB) throw new UsageError('do not run ab.mjs inside heavy.mjs: it queues each capture itself')
-  for (const source of [base, cand]) if (!isUrl(source) && !existsSync(join(source, 'sf', 'index.html'))) throw new UsageError(`${source} is no built SF folder (no sf/index.html)`)
-  if (opts.original && !existsSync(resolve(opts.original))) throw new UsageError(`--original ${opts.original} is not there`)
+  const original = readOriginal(opts.original)
   if (existsSync(join(out, 'matched.json'))) throw new UsageError(`${out} already holds a series: give a new --out, or judge its matched.json`)
 
   // The captures' own output goes to stderr, so stdout is the result alone.
@@ -176,7 +226,7 @@ export function main(argv) {
     return done.status ?? 1
   }
   const { rows } = runSeries({ preset, base, cand, metric, pairs, maxAttempts, out, run })
-  const scored = score({ preset, rows, base, cand, metric, original: opts.original, out })
+  const scored = score({ preset, rows, base, cand, metric, original, out })
   printResult(summaryOf(scored, out), opts.json)
   return EXIT[scored.judgement.verdict]
 }

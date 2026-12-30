@@ -12,34 +12,38 @@ export const ROCKETS = 50
 /** One-sided exact sign test: three pairs of three (0.125) is the least that counts. */
 export const SIGN_P_MAX = 0.125
 export const WORST_GAP_REGRESSION = 0.20
+/** One missed refresh (16.8 → 33.4 ms at 60 Hz) is not a freeze: the worst gap vetoes only over this. */
+export const WORST_GAP_FLOOR_MS = 40
 
 /**
  * `minImprove`: what the paired median must gain ({abs} in the metric's unit, or {rel} of the base median).
- * `noise`: how much worse a single pair may read. `belowThreshold`: what a small gain means: a shader change under
+ * `noise`: how much worse a single pair may read,
+ * and the least a relative gain may be. `belowThreshold`: what a small gain means: a shader change under
  * 0.4 ms is not worth keeping (#2646), while few fewer late gaps may only be too few pairs.
  */
 export const METRICS = Object.freeze({
   lateGaps: { label: 'late gaps', unit: '', minImprove: { rel: 0.10 }, noise: 3, belowThreshold: 'INCONCLUSIVE' },
-  excessMs: { label: 'excess over one refresh (ms, whole refreshes)', unit: 'ms', minImprove: { rel: 0.10 }, noise: 100, belowThreshold: 'INCONCLUSIVE' },
+  excessMs: { label: 'excess over the frame budget (ms, whole refreshes)', unit: 'ms', minImprove: { rel: 0.10 }, noise: 100, belowThreshold: 'INCONCLUSIVE' },
   gpuMedianMs: { label: 'median GPU time (ms)', unit: 'ms', minImprove: { abs: 0.4 }, noise: 0.2, belowThreshold: 'REJECT' },
   peakMiB: { label: 'peak memory (MiB)', unit: 'MiB', minImprove: { abs: 25 }, noise: 50, belowThreshold: 'INCONCLUSIVE' },
 })
 
 export const GUARDRAILS = Object.freeze(['worstGapMs', 'p95GapMs', 'p99GapMs', 'lateCompiles', 'coldDraws'])
-const GUARD_LABELS = { worstGapMs: 'worst gap (ms)', p95GapMs: 'p95 gap (ms)', p99GapMs: 'p99 gap (ms)', lateCompiles: 'late pipeline compiles', coldDraws: 'cold draws' }
+const GUARD_LABELS = { worstGapMs: 'worst gap (ms)', p95GapMs: 'p95 gap (ms)', p99GapMs: 'p99 gap (ms)', lateCompiles: 'pipeline compiles in play', coldDraws: 'cold draws' }
 
 const PLAY = 'test/play-gate.mjs'
 const MEMORY = 'test/demolition-memory.mjs'
 const drive = (profile) => ['--profile', profile, '--prefs', 'ultra', '--route', 'clay', '--hour', '13', '--seconds', '45', '--seed', '1']
 const stand = (scene) => ['--profile', 'desktop', '--prefs', 'ultra', '--demolition', scene, '--hour', '13', '--seconds', '45', '--seed', '1']
 const FIRE = ['--demolition', 'drive']
+const valueOf = (args, flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : null)
 
 function preset(name, description, { script = PLAY, args, metric = 'lateGaps', target, targetText, route = null, rockets = false, fixedScale = false, budget = null }) {
   return Object.freeze({
     name, description, script, args: Object.freeze(args), metric,
     target: Object.freeze({ value: target, text: targetText, ...(budget ? { budget } : {}) }),
     validity: Object.freeze({
-      profile: script === PLAY ? args[args.indexOf('--profile') + 1] : null,
+      profile: valueOf(args, '--profile'), scene: valueOf(args, '--demolition') ?? valueOf(args, '--scene'),
       route, rockets: rockets ? ROCKETS : 0, fixedScale,
       maxBlockedS: route ? MAX_BLOCKED_S : null, maxDistanceDriftM: route ? MAX_DISTANCE_DRIFT_M : null,
       minDistanceM: route === 'clay' ? MIN_CLAY_DISTANCE_M : null, exclusiveGpu: true,
@@ -77,7 +81,7 @@ export const isUrl = (s) => /^https?:\/\//i.test(s)
 /** The harness's arguments for one capture of `source` (a built dist folder, or a deployed URL). */
 export function captureArgs(p, source, jsonFile) {
   if (p.script === MEMORY) {
-    if (isUrl(source)) throw new Error(`${p.name} reads a built dist folder, not a URL`)
+    if (isUrl(source)) throw new Error(`${p.name} reads a built dist folder, not the URL ${source}: build one with node engine/sf/build.mjs --fast --out <dir>`)
     return [p.script, ...p.args, '--dist', source, '--json', jsonFile]
   }
   return [p.script, ...p.args, ...(isUrl(source) ? ['--url', source] : ['--built', '--dist', source]), '--json', jsonFile]
@@ -106,19 +110,28 @@ export function extractMetrics(capture) {
   const s = c.summary ?? {}, histogram = c.pace?.gapsInRefreshes, refreshMs = num(c.pace?.refreshMs)
   // At 60 Hz a gap of two refreshes or more is one over 25 ms. play-gate keeps the histogram, not every gap.
   const at60 = histogram && refreshMs >= 16 && refreshMs <= 17.5
-  const long = histogram ? Object.entries(histogram).map(([k, n]) => [Number(k), n]).filter(([k]) => k >= 2) : []
+  const bins = histogram ? Object.entries(histogram).map(([k, n]) => [Number(k), n]) : []
+  // The owner preset aims at 82, two refreshes of the 165 Hz screen; the others at one.
+  const budget = c.profile === 'owner' ? 2 : 1
   const lock82 = c.screen?.locks?.find((l) => l.refreshes === 2)
   let lateGaps = null
   if (c.profile === 'owner') lateGaps = lock82 ? Math.round(lock82.late * c.screen.facts.frames) : null
   else if (c.demolition?.limitMs === 25) lateGaps = num(c.demolition.over)
-  else if (at60) lateGaps = long.reduce((t, [, n]) => t + n, 0)
-  const gpu = (c.samples ?? []).map((x) => num(x?.passes?.totalGpuMs) ?? num(x?.gpuMs)).filter((v) => v !== null && v > 0)
+  else if (at60) lateGaps = bins.reduce((t, [k, n]) => t + (k >= 2 ? n : 0), 0)
+  const gpu = (c.samples ?? []).map((x) => {
+    const passes = num(x?.passes?.totalGpuMs)
+    return passes !== null && passes > 0 ? passes : num(x?.gpuMs)
+  }).filter((v) => v !== null && v > 0)
+  // As play-verdict.mjs judges compiles: started counts the idle, failed and unfinished ones the late count misses.
+  const late = num(c.pipelines?.latePipelineCompiles), started = num(c.pipelines?.playCompilesStarted)
   return {
     lateGaps,
-    excessMs: histogram && refreshMs ? round(long.reduce((t, [k, n]) => t + (k - 1) * n * refreshMs, 0), 1) : null,
+    excessMs: histogram && refreshMs ? round(bins.reduce((t, [k, n]) => t + Math.max(0, k - budget) * n * refreshMs, 0), 1) : null,
     gpuMedianMs: median(gpu),
     worstGapMs: num(s.worstGapMs), p95GapMs: num(s.gapP95Ms), p99GapMs: num(s.gapP99Ms),
-    lateCompiles: num(c.pipelines?.latePipelineCompiles), coldDraws: num(c.recorder?.coldDraws),
+    lateCompiles: late === null && started === null ? null : Math.max(late ?? 0, started ?? 0),
+    // The recorder leaves coldDraws out when there were none.
+    coldDraws: c.recorder ? (num(c.recorder.coldDraws) ?? 0) : null,
     fps: num(c.screen?.facts?.fps),
   }
 }
@@ -133,10 +146,13 @@ function workOf(c) {
 }
 
 /** Whether a capture is a measure of the preset's work at all. Judges no timing and changes nothing in the capture. */
-export function evaluateRunValidity(capture, p, { metric = p.metric, sharedGpu = false } = {}) {
+export function evaluateRunValidity(capture, p, { metric = p.metric, sharedGpu = false, exitCode = null } = {}) {
   const reasons = []
   const add = (code, detail) => reasons.push(detail ? `${code}: ${detail}` : code)
-  if (!capture) return { valid: false, exclusionReasons: ['no-capture: the harness wrote no JSON'], metrics: {}, work: {} }
+  // play-gate writes its JSON and only then exits 3 on a refused GPU command or a gap from outside the window: the
+  // exit code is the one place that says so. 0 and 1 are verdicts, 2 is a void run the capture explains.
+  if (p.script === PLAY && exitCode !== null && ![0, 1, 2].includes(exitCode)) add('harness-failed', `play-gate exited ${exitCode}: GPU error or nothing judged`)
+  if (!capture) return { valid: false, exclusionReasons: ['no-capture: the harness wrote no JSON', ...reasons], metrics: {}, work: {} }
   const v = p.validity, metrics = extractMetrics(capture), work = workOf(capture)
   const voided = capture.verdict?.void
   if (sharedGpu || capture.sharedGpu === true || capture.contended?.length) add('shared-gpu', capture.contended?.join('; '))
@@ -148,6 +164,9 @@ export function evaluateRunValidity(capture, p, { metric = p.metric, sharedGpu =
   }
   if (capture.traced || capture.census || capture.ablation || capture.off || capture.recorded) add('diagnostic-run')
   if (v.profile && capture.profile !== v.profile) add('preset-mismatch', `profile ${capture.profile}, not ${v.profile}`)
+  if (v.route && capture.route?.name !== v.route) add('preset-mismatch', `route ${capture.route?.name ?? 'none'}, not ${v.route}`)
+  const scene = (p.script === MEMORY ? capture.scene : capture.demolition?.scene) ?? null
+  if (scene !== v.scene) add('preset-mismatch', `demolition ${scene ?? 'none'}, not ${v.scene ?? 'none'}`)
   if (v.route) {
     const d = capture.chase
     if (!d) add('route-unfinished', 'no drive in the capture')
@@ -174,7 +193,7 @@ export function evaluatePair(base, cand, p) {
   const a = base.work ?? {}, b = cand.work ?? {}
   if (p.validity.route) {
     if (num(a.distanceM) !== null && num(b.distanceM) !== null && Math.abs(a.distanceM - b.distanceM) > p.validity.maxDistanceDriftM) reasons.push(`distance-drift: ${a.distanceM} m against ${b.distanceM} m`)
-    if (a.durationS > 0 && b.durationS > 0 && Math.abs(b.durationS / a.durationS - 1) > MAX_DURATION_DRIFT) reasons.push(`duration-drift: ${a.durationS} s against ${b.durationS} s`)
+    if (a.durationS > 0 && b.durationS > 0 && Math.max(a.durationS, b.durationS) / Math.min(a.durationS, b.durationS) - 1 > MAX_DURATION_DRIFT) reasons.push(`duration-drift: ${a.durationS} s against ${b.durationS} s`)
   }
   if (p.validity.rockets && (a.shots !== b.shots || a.blasts !== b.blasts)) reasons.push(`shot-mismatch: ${a.shots}/${a.blasts} against ${b.shots}/${b.blasts}`)
   if (a.canvas && b.canvas && a.canvas !== b.canvas) reasons.push(`canvas-mismatch: ${a.canvas} against ${b.canvas}`)
@@ -188,7 +207,7 @@ export function buildPairs(rows, p, options = {}) {
       if (!run) return { valid: false, exclusionReasons: ['no-capture: this side did not run'], metrics: {}, work: {} }
       if (run.capture !== undefined) {
         const { capture, ...rest } = run
-        return { ...rest, ...evaluateRunValidity(capture, p, { ...options, sharedGpu: run.sharedGpu }) }
+        return { ...rest, ...evaluateRunValidity(capture, p, { ...options, sharedGpu: run.sharedGpu, exitCode: run.exitCode }) }
       }
       return { ...run, exclusionReasons: run.exclusionReasons ?? [], metrics: run.metrics ?? {}, work: run.work ?? {} }
     }
@@ -215,19 +234,20 @@ export function pairedStats(pairs, key) {
   return { pairs: both.length, deltas, medianDelta: median(deltas), minDelta: deltas.length ? Math.min(...deltas) : null, maxDelta: deltas.length ? Math.max(...deltas) : null, wins, ties: deltas.length - wins - losses, losses, pSign: signP(wins, wins + losses), base: spread(base), cand: spread(cand) }
 }
 
-const CRASHED = /^(no-capture|page-error)/
+const CRASHED = /^(no-capture|page-error|harness-failed)/
 
 function guardrailVetoes(pairs, valid, stats) {
   const vetoes = []
   // A late compile counts even in an excluded run: it is the build's own, whatever the car did.
   const late = pairs.filter((x) => x.cand.metrics.lateCompiles > 0)
-  if (late.length) vetoes.push(`lateCompiles: the candidate compiled ${Math.max(...late.map((x) => x.cand.metrics.lateCompiles))} pipelines late (pairs ${late.map((x) => x.pair).join(', ')})`)
+  if (late.length) vetoes.push(`lateCompiles: the candidate compiled ${Math.max(...late.map((x) => x.cand.metrics.lateCompiles))} pipelines in play (pairs ${late.map((x) => x.pair).join(', ')})`)
   if (!valid.length) return vetoes
   for (const key of ['worstGapMs', 'p95GapMs', 'p99GapMs']) {
     const s = stats[key]
     if (!s.base) continue
     // The worst gap is judged at the worst run as well as at the median, so one freeze is not averaged away.
     for (const at of key === 'worstGapMs' ? ['median', 'max'] : ['median']) {
+      if (key === 'worstGapMs' && s.cand[at] <= WORST_GAP_FLOOR_MS) continue
       if (s.cand[at] > s.base[at] * (1 + WORST_GAP_REGRESSION)) vetoes.push(`${key}: ${at} ${s.base[at]} → ${s.cand[at]} ms, over ${WORST_GAP_REGRESSION * 100}% worse`)
     }
   }
@@ -254,7 +274,8 @@ export function judgePairedSeries(pairs, p, { metric = p.metric, minPairs = p.mi
   const extraCrashes = crashes('cand') - crashes('base')
   if (extraCrashes >= 2) vetoes.push(`crashes: the candidate failed to give a clean capture ${extraCrashes} more times than the base`)
 
-  const threshold = rule.minImprove.abs ?? round(rule.minImprove.rel * (s.base?.median ?? 0))
+  // A share of a small count is under one pair's noise: a gain must clear both.
+  const threshold = rule.minImprove.abs ?? round(Math.max(rule.noise, rule.minImprove.rel * (s.base?.median ?? 0)))
   const improvement = s.medianDelta === null ? null : round(-s.medianDelta)
   const reasons = []
   let verdict = 'INCONCLUSIVE'
@@ -273,7 +294,8 @@ export function judgePairedSeries(pairs, p, { metric = p.metric, minPairs = p.mi
       else { verdict = 'SHIP'; reasons.push(`${metric} paired median better by ${improvement} (needs ${threshold}), ${s.wins}/${s.pairs} pairs won, no guardrail regressed`) }
     } else {
       verdict = rule.belowThreshold
-      const atTarget = s.base.max <= p.target.value && s.cand.max <= p.target.value
+      // Only a count already at zero has nothing to gain; a time or a size under its target can still be made smaller.
+      const atTarget = metric === p.metric && p.target.value === 0 && s.base.max <= 0 && s.cand.max <= 0
       if (atTarget) verdict = 'INCONCLUSIVE'
       reasons.push(atTarget ? 'both builds are at the target in every valid run: nothing to gain, and no guardrail regressed' : `${metric} paired median gain ${improvement} is under the ${threshold} needed`)
     }
