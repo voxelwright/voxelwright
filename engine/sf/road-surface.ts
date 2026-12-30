@@ -1,4 +1,3 @@
-// @ts-nocheck
 // San Francisco road surface markings (#1418, #1420): red transit-only lanes, Class II/IV
 // green bike lanes and dashed bike crossings, white stop bars, pavement stencils (BUS / TAXI / ONLY / bicycle / arrows),
 // PCI-driven asphalt lane wear, condition-directed utility repair patches, and iron covers (manholes and kerb drains).
@@ -26,6 +25,216 @@
 import { readFileSync } from 'node:fs'
 import { CEILING_SHIFT, STYLES } from '../page/marks.ts'
 import { ROAD_WIDTHS, ROAD_STENCILS, ROAD_PAYLOAD_SHIFT, ROAD_IRON } from '../page/road-markings.ts'
+import type { PaintPlan, RoadPaint } from './marks.ts'
+import type { BikeRecord, CityRoadData, TransitRoute } from './road-surface-fetch.ts'
+
+// ── What the city run's street graph holds. Python writes it (bay/street_graph.py, bay/ground_stage.py), one JSON file
+// for each square, and nothing here checks it again. Only the fields that the paint and the kerbs read are named. ──
+
+/** x east and z south of the frame's origin, in 10 cm cells. */
+export type Point = [x: number, z: number]
+/** From the first point to the second. */
+export type Line = [from: Point, to: Point]
+/** A segment's two ends, or a square's two corners. */
+export type Ends = [x0: number, z0: number, x1: number, z1: number]
+export type Heading = 'N' | 'E' | 'S' | 'W'
+export type Axis = 'NS' | 'EW'
+
+/** One direction of a street between two neighbouring OSM nodes. A two-way street has a second road with the nodes swapped. */
+export interface GraphRoad {
+  /** `<OSM way>/<from node>/<to node>` */
+  id: string
+  nodes: [from: number, to: number]
+  line: Line
+  highway: string
+  /** OSM's words: 'no', 'yes', 'movable', 'building_passage'. */
+  tunnel?: string | null
+  bridge?: string | null
+  /** Lanes in this direction. */
+  lanes: number
+  /** Whether the graph guessed them because OSM counts none. */
+  lanesInferred?: boolean
+  /** The city's number for the street segment, null where none matched. */
+  cnn?: string | null
+  name: string
+}
+
+/** One piece of a mapped crossing between two OSM nodes. */
+export interface GraphCrossing {
+  /** `<OSM way>/<from node>/<to node>` */
+  id: string
+  nodes: [from: number, to: number]
+  line: Line
+  /** OSM's `crossing:markings`, null where nobody mapped it. */
+  markings: string | null
+}
+
+/** A surveyed kerb. Where a motorway cut one survey line in pieces, the first piece holds the whole line and their count. */
+export type GraphKerb = {
+  id?: string
+  line: Point[]
+  /** Which side of the line the road is on, where the kerb was cut from the road's own shape. */
+  road?: 'right'
+} & ({ survey: Point[]; parts: number } | { survey?: undefined; parts?: undefined })
+
+/** A piece of cable car track. */
+export interface GraphTrack { id: string; line: Point[] }
+
+/** One square's streets. */
+export interface StreetGraph {
+  version?: number
+  /** Its south-west corner in UTM 10N kilometres, as in '550.7_4179.5'. */
+  square: string
+  roads: GraphRoad[]
+  crossings?: GraphCrossing[]
+  kerbs?: GraphKerb[]
+  pavements?: { id: string; line: Point[] }[]
+  tracks?: GraphTrack[]
+  /** 1 where the kerbs were cut with the ground in the tiles (bay/ground_stage.py). */
+  ground?: number
+  transportVersion?: number
+}
+
+// ── What is made of it ──
+
+/** One mark on the road: a segment in cells, in the direction of travel, and its style word (`packStyle`). */
+export type Mark = [x0: number, z0: number, x1: number, z1: number, style: number]
+
+export type CrossingColour = 'yellow' | 'rainbow'
+/** Crossings that OSM gives a colour, by the id of their way or of a node they end at (crossing-colours.json). */
+export interface CrossingColours { ways: Record<string, CrossingColour>; nodes: Record<string, CrossingColour> }
+
+/** A whole crossing as it is painted, its touching pieces made one. */
+export interface PaintedCrossing { a: Point; b: Point; style: number; nodes: number[] }
+
+/** Every kerb segment, and which of them reach into each 20 m square ('gx_gz'). */
+export interface KerbIndex { buckets: Map<string, number[]>; segs: Ends[] }
+/** Cells to the nearest kerb on each side, null where none is in reach. */
+export interface KerbDistances { right: number | null; left: number | null }
+export interface KerbSpan extends KerbDistances { width: number | null; samples: number }
+
+/** The painted crossings, filed so that a strip is tested only against those near it. */
+interface CrossingIndex {
+  add(a: Point, b: Point): void
+  overlaps(a: Point, b: Point, halfW: number, buffer: number): boolean
+}
+
+/** A place on a line, the unit direction there (u) and the driver's right (r). */
+interface Sample { x: number; z: number; ux: number; uz: number; rx: number; rz: number }
+
+export interface TransitLane { active: boolean; dirs: Heading[]; red?: boolean; taxi?: boolean }
+export interface BikeLane { dirs: Heading[]; green?: boolean; facility?: string }
+/** What a carriageway's lanes are for. Lanes left out are one. */
+export interface LaneBlock {
+  lanes?: Partial<Record<Heading, number>>
+  transit?: TransitLane | null
+  bike?: BikeLane | null
+}
+/** A city block with what is painted on it. */
+export interface PaintedBlock extends LaneBlock {
+  cnn: string
+  streetName: string
+  axis: Axis
+  /** Pavement condition, 0 to 100. */
+  pci: number | null
+  /** Its name as `normalizeStreetName` has it, on a block that came from the city's records. */
+  name?: string
+  /** The cross streets it runs between, on a block described by hand. */
+  from?: string
+  to?: string
+}
+/** A block described by hand, lanes and all. */
+export interface HandBlock extends PaintedBlock { name?: undefined; routes?: undefined }
+/** A block put together from the city's records. Which lanes a road of it has is settled road by road (`treatments`). */
+interface CityBlock {
+  cnn: string
+  streetName: string
+  name: string
+  axis: Axis
+  length: number
+  ux: number
+  uz: number
+  pci: number | null
+  bikes: BikeRecord[]
+  routes: TransitRoute[]
+  lanes?: undefined
+}
+
+/** road-surface-data.json, or blocks described by hand in its place. */
+export type RoadSurfaceData =
+  | (CityRoadData & { blocks?: undefined; verifiedCorridor?: undefined })
+  | { blocks: Record<string, HandBlock>; verifiedCorridor?: string }
+
+/** Where one direction's lanes lie: cells to the right of the mapped line. */
+export interface LaneLayout {
+  lanes: number
+  transit: TransitLane | null
+  hasRedTransit: boolean
+  bike: BikeLane | null
+  /** The middles of the lanes for all traffic, from the left. */
+  laneCenters: number[]
+  dividers: number[]
+  lane0Center: number | null
+  dashOff: number | null
+  transitCenter: number | null
+  bikeLineOff: number | null
+  bikeCenter: number | null
+  start: number
+  /** The gap between traffic and the bicycle lane. */
+  buffer: number
+  outerTravelEdge: number
+  rightKerb: number | null
+  fitsKerb: boolean
+}
+
+/** Roads end to end, all one way, with no crossing or junction between them. `pts` has one point more than `edges`. */
+interface Chain { edges: GraphRoad[]; pts: Point[]; startNode: number; endNode: number; length: number }
+
+/** The street between two neighbouring nodes, seen from `u`, with its roads in both directions. */
+interface Step { u: number; v: number; from: Point; to: Point; roads: GraphRoad[] }
+/** A way out of a junction, up to the next crossing, junction or fork. `mouth`: it ends at a crossing. */
+interface Arm { steps: Step[]; length: number; end: number; mouth: boolean }
+
+/** What was fitted to one direction of a block, whole cells. */
+export interface BlockDirReport {
+  chainLengthCells: number
+  endpoints: Line
+  kerbRight: number | null
+  kerbLeft: number | null
+  kerbWidth: number | null
+  lanes: number
+  hasRedTransit: boolean
+  hasBike: boolean
+  fitsKerb: boolean
+}
+export interface BlockReport extends Pick<PaintedBlock, 'cnn' | 'streetName' | 'from' | 'to' | 'pci'> {
+  dirs: Partial<Record<Heading, BlockDirReport>>
+  worn?: boolean
+}
+export interface BikeCrossingReport { dir: Heading; offsetCells: number; outOffsetCells: number; a: Point; b: Point; lengthCells: number }
+export interface IntersectionReport { name: string; node: number; center: Point; bikeCrossings: BikeCrossingReport[] }
+
+export interface CorridorOptions {
+  surfaceData?: RoadSurfaceData | null
+  paintPlanResult?: PaintPlan | null
+  kerbIndex?: KerbIndex
+  crossings?: PaintedCrossing[]
+}
+/** `trimmed` and `clip` are missing when there was no road surface data to work from. */
+export interface CorridorMarks {
+  segs: Mark[]
+  handledRoadIds: Set<string>
+  /** Roads cut back from a junction, by id. */
+  trimmed?: Map<string, Line>
+  /** The part of a strip that is clear of the crossings, or null. */
+  clip?: (a: Point, b: Point, halfWidth: number) => Line | null
+  report: {
+    verifiedCorridor?: string | null
+    blocks: Record<string, BlockReport>
+    intersections: IntersectionReport[]
+    warnings: string[]
+  }
+}
 
 // One MARK contract, from the page's drawing module through the city writer.
 export const ROAD_STYLE = STYLES
@@ -44,7 +253,7 @@ export const DRAIN_WIDTH = ROAD_WIDTHS.drain
 export const DRAIN_LENGTH = 10
 
 /** Kinds that represent atomic glyphs, covers, bars, patches or crossings and must NEVER be split by underDecks. */
-export const NON_SPLIT_KINDS = new Set([
+export const NON_SPLIT_KINDS = new Set<number>([
   ROAD_STYLE.crossBars,
   ROAD_STYLE.crossLines,
   ROAD_STYLE.bikeCrossing,
@@ -65,8 +274,8 @@ export function packStyle(kind: number, { colour = 0, ceiling = 0, payload = 0 }
   return ((kind & 15) | ((colour & 3) << 4) | ((ceiling & 0xffff) << CEILING_SHIFT) | ((payload & 0xff) << PAYLOAD_SHIFT)) | 0
 }
 
-/** Load and parse a derived road-surface JSON file (accepts URL, path string, or already-parsed object). */
-export function loadRoadSurfaceData(source = DEFAULT_ROAD_SURFACE_URL) {
+/** Load and parse a derived road-surface JSON file (accepts URL, path string, or already-parsed object). road-surface-fetch.ts writes it. */
+export function loadRoadSurfaceData(source: URL | string | RoadSurfaceData | null = DEFAULT_ROAD_SURFACE_URL): RoadSurfaceData | null {
   if (source === null) return null
   if (typeof source === 'object' && !(source instanceof URL)) return source
   return JSON.parse(readFileSync(source, 'utf8'))
@@ -88,7 +297,7 @@ const STENCIL_WORD_GAP = 16 // longitudinal gap between stacked legend words
 const STENCIL_ARROW_LEN = 28 // CA MUTCD directional arrow length along travel
 const STENCIL_BIKE_LEN = 18 // CA MUTCD bicycle symbol length along travel
 
-const MARKED_CROSSINGS = new Set([
+const MARKED_CROSSINGS = new Set<string | null>([
   'zebra', 'ladder', 'marked', 'yes', 'zebra:bicolour', 'ladder:skewed', 'ladder:paired', 'zebra:paired', 'lines',
 ])
 
@@ -97,36 +306,36 @@ export const COLOUR = { white: 0, yellow: 1, rainbow: 2 }
 // Snap the displacement outward as a unit. Rounding both endpoints
 // independently can clip the final bar. The extra length is at most
 // sqrt(2) cells, inside the gap after the final bar or dash.
-function snapPattern(a, b, target: number, half: number, crossings, buffer: number) {
-  const start = a.map(Math.round), end = b.map(Math.round)
-  const clear = (p, q) => isClearOfCrosswalks(p, q, half, crossings, buffer)
+function snapPattern(a: Point, b: Point, target: number, half: number, crossings: CrossingIndex, buffer: number): Line {
+  const start = a.map(Math.round) as Point, end = b.map(Math.round) as Point
+  const clear = (p: Point, q: Point) => isClearOfCrosswalks(p, q, half, crossings, buffer)
   if (Math.hypot(end[0] - start[0], end[1] - start[1]) >= target && clear(start, end)) return [start, end]
-  const delta = b.map((v: number, i: string | number) => Math.sign(v - a[i]) * Math.ceil(Math.abs(v - a[i])))
-  const [x, z] = a.map((v, i: string | number) => Math.round((v + b[i] - delta[i]) / 2))
+  const delta = b.map((v, i) => Math.sign(v - a[i]) * Math.ceil(Math.abs(v - a[i])))
+  const [x, z] = a.map((v, i) => Math.round((v + b[i] - delta[i]) / 2))
   // A corner can constrain either end. Try a one-cell adjustment
   // around the centred pattern if it touches another crossing.
-  for (const p of [[x, z], start, end.map((v: number, i: string | number) => v - delta[i]), [x + 1, z], [x - 1, z], [x, z + 1], [x, z - 1]]) {
-    const q = [p[0] + delta[0], p[1] + delta[1]]
+  for (const p of [[x, z], start, end.map((v, i) => v - delta[i]), [x + 1, z], [x - 1, z], [x, z + 1], [x, z - 1]] as Point[]) {
+    const q: Point = [p[0] + delta[0], p[1] + delta[1]]
     if (clear(p, q)) return [p, q]
   }
   return [[x, z], [x + delta[0], z + delta[1]]]
 }
 
 // Use exactly the same crossing rectangles for the painter and its clearance tests.
-export function paintedCrossings(graphs, colours = { ways: {}, nodes: {} }, kerbIndex = buildKerbIndex(graphs)) {
-  const seen = new Set(), crossings = [], result = []
+export function paintedCrossings(graphs: readonly Pick<StreetGraph, 'crossings' | 'kerbs'>[], colours: CrossingColours = { ways: {}, nodes: {} }, kerbIndex = buildKerbIndex(graphs)) {
+  const seen = new Set<string>(), crossings: [a: Point, b: Point, style: number, nodes: number[]][] = [], result: PaintedCrossing[] = []
   for (const g of graphs) for (const c of g.crossings ?? []) {
     if (seen.has(c.id) || !MARKED_CROSSINGS.has(c.markings)) continue
     seen.add(c.id)
     const colour = colours.ways[c.id.split('/')[0]] ?? colours.nodes[c.nodes[0]] ?? colours.nodes[c.nodes[1]]
     const kind = c.markings === 'lines' && colour !== 'rainbow' ? ROAD_STYLE.crossLines : ROAD_STYLE.crossBars
-    crossings.push([c.line[0].map(Math.round), c.line.at(-1).map(Math.round), kind | ((COLOUR[colour] ?? 0) << 4), [...c.nodes]])
+    crossings.push([c.line[0].map(Math.round) as Point, c.line.at(-1)!.map(Math.round) as Point, kind | ((COLOUR[colour] ?? 0) << 4), [...c.nodes]])
   }
   // Merge collinear touching crossing halves (OSM splits crosswalks at street centrelines, which broke rainbow bar
   // order and left mid-street gaps across regular crossings).
-  const ptKey = (p, style) => `${style}:${p[0]},${p[1]}`
-  const byEnd = new Map()
-  const dir = (a, b: number[]) => { const dx = b[0] - a[0], dz = b[1] - a[1], l = Math.hypot(dx, dz) || 1; return [dx / l, dz / l] }
+  const ptKey = (p: Point, style: number) => `${style}:${p[0]},${p[1]}`
+  const byEnd = new Map<string, number[]>()
+  const dir = (a: Point, b: Point): Point => { const dx = b[0] - a[0], dz = b[1] - a[1], l = Math.hypot(dx, dz) || 1; return [dx / l, dz / l] }
   for (let i = 0; i < crossings.length; i++) {
     const [a, b, st] = crossings[i]
     for (const p of [a, b]) { const k = ptKey(p, st); let list = byEnd.get(k); if (!list) byEnd.set(k, (list = [])); list.push(i) }
@@ -139,7 +348,7 @@ export function paintedCrossings(graphs, colours = { ways: {}, nodes: {} }, kerb
     for (const end of [1, 0]) {
       for (;;) {
         const cur = end ? b : a, [ux, uz] = end ? dir(a, b) : dir(b, a)
-        const next = (byEnd.get(ptKey(cur, st)) ?? []).find((j: string | number) => {
+        const next = (byEnd.get(ptKey(cur, st)) ?? []).find((j) => {
           if (usedCross[j]) return false
           const [c, d] = crossings[j], other = c[0] === cur[0] && c[1] === cur[1] ? d : c
           const [vx, vz] = dir(cur, other)
@@ -159,11 +368,11 @@ export function paintedCrossings(graphs, colours = { ways: {}, nodes: {} }, kerb
   // At a shared graph node two 3 m crossings can weave through each
   // other. Spread their mouths either side of the angle bisector, then
   // cast back from the street to the curb. Both must fit or neither moves.
-  const mouths = new Map()
+  const mouths = new Map<string, Line[]>()
   for (const { a, b } of result) for (const [p, q] of [[a, b], [b, a]]) {
     const key = p.join(',')
     if (!mouths.has(key)) mouths.set(key, [])
-    mouths.get(key).push([p, q])
+    mouths.get(key)!.push([p, q])
   }
   for (const pair of mouths.values()) {
     if (pair.length !== 2 || !kerbIndex.segs.length) continue
@@ -171,8 +380,8 @@ export function paintedCrossings(graphs, colours = { ways: {}, nodes: {} }, kerb
     const [x, z] = dir(a, b), [u, v] = dir(c, d)
     if (Math.abs(x * u + z * v) > 0.85 || Math.min(Math.hypot(a[0] - b[0], a[1] - b[1]), Math.hypot(c[0] - d[0], c[1] - d[1])) < 80) continue
     const [dx, dz] = dir([u, v], [x, z])
-    const fit = (end: number[], shift: number) => {
-      const p = [a[0] + dx * shift, a[1] + dz * shift]
+    const fit = (end: Point, shift: number): Point | null => {
+      const p: Point = [a[0] + dx * shift, a[1] + dz * shift]
       const [ix, iz] = dir(p, end)
       const { left } = kerbDistancesAt(kerbIndex, p[0] + 40 * ix, p[1] + 40 * iz, ix, iz, 66)
       if (left === null) return null
@@ -182,7 +391,7 @@ export function paintedCrossings(graphs, colours = { ways: {}, nodes: {} }, kerb
     // The shared node can be a junction of footpaths well inside a
     // broad corner or island. Both outgoing arms must encounter a curb
     // before their midpoints. Do not project back over a nearer street.
-    const bank = (end: number[], ix: number, iz: number) => {
+    const bank = (end: Point, ix: number, iz: number): Point | null => {
       const reach = Math.min(90, 0.48 * Math.hypot(end[0] - a[0], end[1] - a[1]))
       const { right, left } = kerbDistancesAt(kerbIndex, ...a, ix, iz, reach)
       if (right === null || right < 34 || (left !== null && left < 26)) return null
@@ -206,10 +415,10 @@ export function paintedCrossings(graphs, colours = { ways: {}, nodes: {} }, kerb
   // trim the longer one to meet it. Use the actual rectangles even
   // when the two survey endpoints are a metre apart.
   const corners = crossingIndex()
-  const lengthOf = (c) => Math.hypot(c.b[0] - c.a[0], c.b[1] - c.a[1])
+  const lengthOf = (c: PaintedCrossing) => Math.hypot(c.b[0] - c.a[0], c.b[1] - c.a[1])
   const zebras = result.filter(c => (c.style & 15) === ROAD_STYLE.crossBars)
   // Rainbow bands occupy their entire footprint regardless of length.
-  const rainbow = (c) => (c.style >> 4) === COLOUR.rainbow
+  const rainbow = (c: PaintedCrossing) => (c.style >> 4) === COLOUR.rainbow
   for (const c of zebras) if (rainbow(c)) corners.add(c.a, c.b)
   for (const crossing of zebras.sort((a, b) => lengthOf(a) - lengthOf(b))) {
     if (rainbow(crossing)) continue
@@ -218,7 +427,7 @@ export function paintedCrossings(graphs, colours = { ways: {}, nodes: {} }, kerb
     const original = lengthOf(crossing)
     // Never drop a crossing or erase a short median refuge to resolve
     // a conflict. Limit each cut to the width of the meeting zebra.
-    const inset = (p: number[], q: number[]) => Math.min(CROSSWALK_HALF * 2, Math.max(0, (original - 22) / 2),
+    const inset = (p: Point, q: Point) => Math.min(CROSSWALK_HALF * 2, Math.max(0, (original - 22) / 2),
       Math.hypot(q[0] - p[0], q[1] - p[1]))
     const left = span ? inset(a, span[0]) : 0, right = span ? inset(b, span[1]) : 0
     // The shader leaves 20 cm at either end and paints 60 cm of
@@ -227,8 +436,8 @@ export function paintedCrossings(graphs, colours = { ways: {}, nodes: {} }, kerb
     const target = Math.max(22, 10 + 12 * Math.floor((available - 10) / 12))
     const pad = (available - target) / 2
     const [ux, uz] = dir(a, b)
-    const from = [a[0] + ux * (left + pad), a[1] + uz * (left + pad)]
-    const to = [b[0] - ux * (right + pad), b[1] - uz * (right + pad)]
+    const from: Point = [a[0] + ux * (left + pad), a[1] + uz * (left + pad)]
+    const to: Point = [b[0] - ux * (right + pad), b[1] - uz * (right + pad)]
     const [start, end] = snapPattern(from, to, target, CROSSWALK_HALF, corners, 0)
     crossing.a = start
     crossing.b = end
@@ -251,9 +460,9 @@ function hash01(str: string) {
 }
 
 /** Build a 20 m spatial bucket index over all surveyed kerbs across the supplied street graphs. */
-export function buildKerbIndex(graphs) {
-  const buckets = new Map()
-  const segs = []
+export function buildKerbIndex(graphs: readonly Pick<StreetGraph, 'kerbs'>[]): KerbIndex {
+  const buckets = new Map<string, number[]>()
+  const segs: Ends[] = []
   for (const g of graphs) {
     for (const k of g.kerbs ?? []) {
       const pts = k.line ?? []
@@ -281,12 +490,12 @@ export function buildKerbIndex(graphs) {
 }
 
 /** Cast perpendicular rays along +right and -right from (px, pz) to find nearest surveyed kerb distances (cells). */
-export function kerbDistancesAt(kerbIndex, px: number, pz: number, rx: number, rz: number, maxReach = KERB_MAX_REACH) {
+export function kerbDistancesAt(kerbIndex: KerbIndex, px: number, pz: number, rx: number, rz: number, maxReach = KERB_MAX_REACH): KerbDistances {
   if (!kerbIndex || !kerbIndex.segs.length) return { right: null, left: null }
   const gx0 = Math.floor((px - maxReach) / KERB_BUCKET), gx1 = Math.floor((px + maxReach) / KERB_BUCKET)
   const gz0 = Math.floor((pz - maxReach) / KERB_BUCKET), gz1 = Math.floor((pz + maxReach) / KERB_BUCKET)
   let bestRight = Infinity, bestLeft = Infinity
-  const visited = new Set()
+  const visited = new Set<number>()
   for (let gx = gx0; gx <= gx1; gx++) {
     for (let gz = gz0; gz <= gz1; gz++) {
       const list = kerbIndex.buckets.get(`${gx}_${gz}`)
@@ -315,7 +524,7 @@ export function kerbDistancesAt(kerbIndex, px: number, pz: number, rx: number, r
 }
 
 /** Measure conservative (20th-percentile) kerb distances along a polyline chain (skipping rounded corner zones). */
-export function measureChainKerbs(kerbIndex, chainPts) {
+export function measureChainKerbs(kerbIndex: KerbIndex, chainPts: readonly Point[]): KerbSpan {
   if (!kerbIndex || !kerbIndex.segs.length) return { right: null, left: null, width: null, samples: 0 }
   const rightHits: number[] = [], leftHits: number[] = []
   const totalLen = polylineLength(chainPts)
@@ -346,14 +555,14 @@ export function measureChainKerbs(kerbIndex, chainPts) {
 }
 
 /** Polyline helpers (all in 10 cm cell coordinates). */
-function polylineLength(pts) {
+function polylineLength(pts: readonly Point[]) {
   let len = 0
   for (let i = 0; i + 1 < pts.length; i++) len += Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1])
   return len
 }
 
 /** Sample point, unit tangent (ux, uz), and right normal (rx, rz) at arc-length s along pts. */
-function samplePolyline(pts, s: number) {
+function samplePolyline(pts: readonly Point[], s: number): Sample | null {
   let acc = 0
   for (let i = 0; i + 1 < pts.length; i++) {
     const a = pts[i], b = pts[i + 1]
@@ -370,9 +579,9 @@ function samplePolyline(pts, s: number) {
 }
 
 /** Extract sub-polyline along arc-length [s0, s1] shifted laterally by `offset` cells along the right normal. */
-function slicePolyline(pts, s0: number, s1: number, offset = 0) {
+function slicePolyline(pts: readonly Point[], s0: number, s1: number, offset = 0): [from: Point, to: Point, edge: number][] {
   if (s1 <= s0 + 0.5) return []
-  const out = []
+  const out: [from: Point, to: Point, edge: number][] = []
   let acc = 0
   for (let i = 0; i + 1 < pts.length; i++) {
     const a = pts[i], b = pts[i + 1]
@@ -384,8 +593,8 @@ function slicePolyline(pts, s0: number, s1: number, offset = 0) {
     const f0 = Math.max(0, (s0 - e0) / l), f1 = Math.min(1, (s1 - e0) / l)
     if (f1 <= f0 + 1e-6) continue
     const rx = -dz / l, rz = dx / l
-    const p0 = [a[0] + dx * f0 + rx * offset, a[1] + dz * f0 + rz * offset]
-    const p1 = [a[0] + dx * f1 + rx * offset, a[1] + dz * f1 + rz * offset]
+    const p0: Point = [a[0] + dx * f0 + rx * offset, a[1] + dz * f0 + rz * offset]
+    const p1: Point = [a[0] + dx * f1 + rx * offset, a[1] + dz * f1 + rz * offset]
     out.push([p0, p1, i])
   }
   return out
@@ -416,7 +625,7 @@ export function segSegDist(ax: number, az: number, bx: number, bz: number, cx: n
 }
 
 /** Normalize a street name so case/abbreviation aliases ("17TH ST" vs "17th Street") are treated as one street. */
-export function normalizeStreetName(name: string) {
+export function normalizeStreetName(name: string | null | undefined) {
   return String(name ?? '')
     .trim()
     .toLowerCase()
@@ -448,8 +657,8 @@ export function normalizeStreetName(name: string) {
  *   Rect 2: centerline segment [c, d] with lateral half-width `halfW2`
  * Returns true iff the two oriented rectangles overlap (zero false positives for perpendicular end-to-end segments).
  */
-export function obbIntersects(ax: number, az: number, bx: number, bz: number, halfW1: number | undefined, cx: number | undefined, cz: number | undefined, dx: number | undefined, dz: number | undefined, halfW2: number | undefined) {
-  const mkBox = (x0: number, z0: number, x1: number, z1: number, hw: number | undefined) => {
+export function obbIntersects(ax: number, az: number, bx: number, bz: number, halfW1: number, cx: number, cz: number, dx: number, dz: number, halfW2: number) {
+  const mkBox = (x0: number, z0: number, x1: number, z1: number, hw: number) => {
     const vx = x1 - x0, vz = z1 - z0, l = Math.hypot(vx, vz)
     const ux = l > 1e-9 ? vx / l : 1, uz = l > 1e-9 ? vz / l : 0
     const rx = -uz, rz = ux
@@ -470,9 +679,10 @@ export function obbIntersects(ax: number, az: number, bx: number, bz: number, ha
 
 // Index crossing centre lines once. Testing every city crossing for every
 // stripe would take billions of rectangle tests. Expand by both widths.
-function crossingIndex() {
-  const bins = new Map(), size = 256
-  function visit(a: number[], b: number[], pad: number, f) {
+function crossingIndex(): CrossingIndex {
+  const bins = new Map<number, Ends[]>(), size = 256
+  /** Whether `f` says yes of any bin that the line, made wider by `pad`, reaches into. */
+  function visit(a: Point, b: Point, pad: number, f: (bin: number) => boolean | void) {
     const x1 = Math.floor((Math.max(a[0], b[0]) + pad) / size)
     const z1 = Math.floor((Math.max(a[1], b[1]) + pad) / size)
     for (let z = Math.floor((Math.min(a[1], b[1]) - pad) / size); z <= z1; z++) {
@@ -484,13 +694,13 @@ function crossingIndex() {
   }
   return {
     add(a, b) {
-      const line = [a[0], a[1], b[0], b[1]]
+      const line: Ends = [a[0], a[1], b[0], b[1]]
       visit(a, b, 0, (key) => {
         if (!bins.has(key)) bins.set(key, [])
-        bins.get(key).push(line)
+        bins.get(key)!.push(line)
       })
     },
-    overlaps(a, b, halfW: number, buffer: number) {
+    overlaps(a, b, halfW, buffer) {
       const cw = CROSSWALK_HALF + buffer
       return visit(a, b, cw + halfW, (key) => bins.get(key)?.some(([x, z, ex, ez]) =>
         obbIntersects(a[0], a[1], b[0], b[1], halfW, x, z, ex, ez, cw)))
@@ -498,19 +708,19 @@ function crossingIndex() {
   }
 }
 
-function isClearOfCrosswalks(a, b, halfW: number, index, buffer = 1) {
-  return !index.overlaps(a.map(Math.round), b.map(Math.round), halfW, buffer)
+function isClearOfCrosswalks(a: Point, b: Point, halfW: number, index: CrossingIndex, buffer = 1) {
+  return !index.overlaps(a.map(Math.round) as Point, b.map(Math.round) as Point, halfW, buffer)
 }
 
 // On an oblique approach, setting the street axis back 1.8 m still
 // leaves the outside lane inside the crossing. Trim the affected end
 // against the actual painted rectangle instead of losing the whole block.
 // Atomic marks (words, covers, bars) always use the all-or-nothing test.
-function clearStrip(a, b, halfW: number, index) {
+function clearStrip(a: Point, b: Point, halfW: number, index: CrossingIndex): Line | null {
   if (isClearOfCrosswalks(a, b, halfW, index, 0)) return [a, b]
   const dx = b[0] - a[0], dz = b[1] - a[1], length = Math.hypot(dx, dz)
   if (length < 10) return null
-  const at = (t: number) => [a[0] + t * dx, a[1] + t * dz]
+  const at = (t: number): Point => [a[0] + t * dx, a[1] + t * dz]
   const mid = at(0.5)
   if (!isClearOfCrosswalks(at(0.45), at(0.55), halfW, index, 1)) return null
   const end = (t: number) => {
@@ -528,7 +738,7 @@ function clearStrip(a, b, halfW: number, index) {
 }
 
 /** Cardinal travel direction of a road edge aligned to `axis` ('NS' or 'EW'), or null if misaligned. */
-function edgeDirection(a: number[], b: number[], axis: string) {
+function edgeDirection(a: Point, b: Point, axis: Axis): Heading | null {
   const dx = b[0] - a[0], dz = b[1] - a[1]
   const adx = Math.abs(dx), adz = Math.abs(dz)
   if (Math.hypot(dx, dz) < 1) return null
@@ -538,16 +748,16 @@ function edgeDirection(a: number[], b: number[], axis: string) {
 }
 
 /** Chain directed edges belonging to one (CNN, dir) into maximal contiguous midblock polylines. */
-function chainMidblockEdges(edges, stopNodes) {
-  const byStart = new Map(), inDeg = new Map()
+function chainMidblockEdges(edges: readonly GraphRoad[], stopNodes: ReadonlySet<number>) {
+  const byStart = new Map<number, GraphRoad[]>(), inDeg = new Map<number, number>()
   for (const e of edges) {
     const u = e.nodes[0], v = e.nodes[1]
     if (!byStart.has(u)) byStart.set(u, [])
-    byStart.get(u).push(e)
+    byStart.get(u)!.push(e)
     inDeg.set(v, (inDeg.get(v) ?? 0) + 1)
   }
-  const used = new Set()
-  const chains = []
+  const used = new Set<string>()
+  const chains: Chain[] = []
   const startCandidates = [
     ...edges.filter((e) => (inDeg.get(e.nodes[0]) ?? 0) === 0 || stopNodes.has(e.nodes[0])),
     ...edges,
@@ -558,7 +768,7 @@ function chainMidblockEdges(edges, stopNodes) {
     const seq = [first]
     let cur = first
     while (!stopNodes.has(cur.nodes[1])) {
-      const next = (byStart.get(cur.nodes[1]) ?? []).find((e: { id: unknown }) => !used.has(e.id))
+      const next = (byStart.get(cur.nodes[1]) ?? []).find((e) => !used.has(e.id))
       if (!next) break
       used.add(next.id)
       seq.push(next)
@@ -578,13 +788,13 @@ function chainMidblockEdges(edges, stopNodes) {
 
 // Both the ordinary painter and fitted lanes must pick the same owner
 // when only one direction fits between the kerbs.
-export const ownsCentre = (road: { nodes: number[] }) => road.nodes[0] < road.nodes[1]
+export const ownsCentre = (road: Pick<GraphRoad, 'nodes'>) => road.nodes[0] < road.nodes[1]
 
 // Sample the whole centre line so a bend or partial parallel track
 // gets the same clearance on every street.
-export function centreLine(a: number[], b: number[], trackNear: { (p: number[]): number; (arg0: number[]): number }, add) {
+export function centreLine(a: Point, b: Point, trackNear: (p: Point) => number, add: (a: Point, b: Point, style: number) => void) {
   const dx = b[0] - a[0], dz = b[1] - a[1], l = Math.hypot(dx, dz)
-  const n = Math.max(1, Math.ceil(l / 50)), at = (k: number) => [a[0] + (dx * k) / n, a[1] + (dz * k) / n]
+  const n = Math.max(1, Math.ceil(l / 50)), at = (k: number): Point => [a[0] + (dx * k) / n, a[1] + (dz * k) / n]
   let from: number | null = null
   for (let k = 0; k <= n; k++) {
     const clear = trackNear(at(k)) > 25 && (k === n || trackNear(at(k + 0.5)) > 25)
@@ -596,16 +806,16 @@ export function centreLine(a: number[], b: number[], trackNear: { (p: number[]):
 // A CNN can also be attached to a perpendicular driveway or to the
 // cross street through a junction. Use the longest matching edge for
 // the block's axis, then reject transverse edges. Keep diagonal streets.
-function cityBlocks(roads, data, paint) {
-  const blocks = new Map()
+function cityBlocks(roads: ReadonlyMap<string, GraphRoad>, data: CityRoadData, paint: ReadonlyMap<string, RoadPaint> | undefined) {
+  const blocks = new Map<string, CityBlock>()
   // The transit inventory sometimes calls a street an avenue. This only
   // selects candidates. The route geometry and direction still have to fit.
   const routeKey = (name: string) => name.replace(/ (street|avenue)$/, '')
-  const routes = new Map()
+  const routes = new Map<string, TransitRoute[]>()
   for (const route of data.transit) {
     const key = routeKey(route.name)
     if (!routes.has(key)) routes.set(key, [])
-    routes.get(key).push(route)
+    routes.get(key)!.push(route)
   }
   for (const r of roads.values()) {
     if (!r.cnn || !r.name || paint?.get(r.id)?.why === 'apart') continue
@@ -616,7 +826,7 @@ function cityBlocks(roads, data, paint) {
     const name = normalizeStreetName(r.name)
     const record = data.pavement[cnn]
     const pci = record?.[0] === name ? record[1] : null
-    const bikes = data.bikes[cnn]?.filter((row: string[]) => row[0] === name) ?? []
+    const bikes = data.bikes[cnn]?.filter((row) => row[0] === name) ?? []
     const transit = routes.get(routeKey(name)) ?? []
     if (pci === null && !bikes.length && !transit.length) continue
     const axis = Math.abs(dx) >= Math.abs(dz) ? 'EW' : 'NS'
@@ -627,16 +837,16 @@ function cityBlocks(roads, data, paint) {
 
 // SF's numbered avenues and downtown grid are oblique. Route directions
 // are signed along the named compass axis, even on a diagonal.
-function follows(dir: string, x: number, z: number) {
+function follows(dir: Heading | '*', x: number, z: number) {
   return dir === '*' || ({ N: -z, E: x, S: z, W: -x })[dir] >= 0.45
 }
 
-function treatments(block, r, dir: string) {
+function treatments(block: HandBlock | CityBlock, r: GraphRoad, dir: Heading): PaintedBlock {
   if (!block.routes) return block
-  const mid = samplePolyline(r.line, polylineLength(r.line) / 2)
-  const bikeRows = block.bikes.filter((row: string[]) => follows(row[1], mid.ux, mid.uz))
+  const mid = samplePolyline(r.line, polylineLength(r.line) / 2)! // no road here is shorter than a cell
+  const bikeRows = block.bikes.filter((row) => follows(row[1], mid.ux, mid.uz))
   const bike = bikeRows.length ? { dirs: [dir], green: bikeRows.some((row) => row[2]) } : null
-  let transit = null
+  let transit: TransitLane | null = null
   // Project the edge midpoint onto a parallel section of a named route.
   // Reject the nearest point if it lies beyond a route end.
   let best = 100 // 10 m allows separate carriageways
@@ -658,7 +868,7 @@ function treatments(block, r, dir: string) {
 
 /** Fit all surveyed travel lanes. A one-way centreline runs down the
  * middle of the carriageway, a two-way one between the two directions. */
-export function computeLaneLayout(block, dir: string, rightKerb: number | null, leftKerb = null, both = true) {
+export function computeLaneLayout(block: LaneBlock, dir: Heading, rightKerb: number | null, leftKerb: number | null = null, both = true): LaneLayout {
   const lanes = block.lanes?.[dir] ?? 1
   const transit = block.transit?.active && block.transit.dirs.includes(dir) ? block.transit : null
   const bike = !transit && block.bike?.dirs.includes(dir) && (!block.bike.facility || ['CLASS II', 'CLASS IV'].includes(block.bike.facility)) ? block.bike : null
@@ -701,12 +911,12 @@ export function computeLaneLayout(block, dir: string, rightKerb: number | null, 
 // Clip both ends at skew zebras. Where a parallel zebra clips the
 // outside edge, allow up to a quarter lane of lateral adjustment so
 // at least three quarters still line up with both bicycle approaches.
-function fitBikeCrossing(a, b, inOff: number, outOff: number, crossings) {
+function fitBikeCrossing(a: Sample, b: Sample, inOff: number, outOff: number, crossings: CrossingIndex) {
   const half = BIKE_LANE_WIDTH / 2
   for (let shift = 0; shift <= BIKE_LANE_WIDTH / 4; shift++) {
-    const p = [a.x + a.rx * (inOff - shift), a.z + a.rz * (inOff - shift)]
-    const q = [b.x + b.rx * (outOff - shift), b.z + b.rz * (outOff - shift)]
-    const span = clearStrip(p, q, half + 1, crossings)?.map(point => point.map(Math.round))
+    const p: Point = [a.x + a.rx * (inOff - shift), a.z + a.rz * (inOff - shift)]
+    const q: Point = [b.x + b.rx * (outOff - shift), b.z + b.rz * (outOff - shift)]
+    const span = clearStrip(p, q, half + 1, crossings)?.map(point => point.map(Math.round)) as Line | undefined
     if (!span) continue
     // At least two 1.5 m green dashes on a 3 m pitch. Leave one cell
     // at each end for the final rounding and centre the whole pattern.
@@ -724,11 +934,11 @@ function fitBikeCrossing(a, b, inOff: number, outOff: number, crossings) {
 // A separately mapped streetcar lane can share a stop line with the
 // adjacent traffic lane. Join only parallel, same-facing bars at the
 // same crossing, within one lane and with no kerb in between.
-function joinStopBars([a, b], [c, d], kerbs, crossings) {
+function joinStopBars([a, b]: Line, [c, d]: Line, kerbs: KerbIndex, crossings: CrossingIndex): Line | null {
   const length = Math.hypot(b[0] - a[0], b[1] - a[1])
   const ux = (b[0] - a[0]) / length, uz = (b[1] - a[1]) / length
-  const along = (p: number[]) => (p[0] - a[0]) * ux + (p[1] - a[1]) * uz
-  const across = (p: number[]) => Math.abs((p[0] - a[0]) * uz - (p[1] - a[1]) * ux)
+  const along = (p: Point) => (p[0] - a[0]) * ux + (p[1] - a[1]) * uz
+  const across = (p: Point) => Math.abs((p[0] - a[0]) * uz - (p[1] - a[1]) * ux)
   if (along(d) <= along(c) || Math.max(across(c), across(d)) > STOP_BAR_WIDTH) return null
   if (along(c) > length + LANE_WIDTH || along(d) < -LANE_WIDTH) return null
   const start = along(c) < 0 ? c : a, end = along(d) > length ? d : b
@@ -740,7 +950,7 @@ function joinStopBars([a, b], [c, d], kerbs, crossings) {
 
 // A middle lane can bridge two previously separate bars. Recheck the
 // extended span against the rest of this crossing before emitting it.
-function addStopBar(bars, bar, kerbs, crossings) {
+function addStopBar(bars: Line[], bar: Line, kerbs: KerbIndex, crossings: CrossingIndex) {
   for (let i = 0; i < bars.length;) {
     const joined = joinStopBars(bar, bars[i], kerbs, crossings)
     if (!joined) { i++; continue }
@@ -754,36 +964,43 @@ function addStopBar(bars, bar, kerbs, crossings) {
 // Follow the physical street, independent of direction, compass quadrant,
 // lane count and survey block. A single intersection can contain several
 // forks and several named junctions (turn pockets, medians, streetcars).
-function junctionLimits(roads, paint, crossings, junctions, handled: Set<unknown>, transverseLayout) {
-  const graph = new Map()
+function junctionLimits(
+  roads: ReadonlyMap<string, GraphRoad>,
+  paint: ReadonlyMap<string, RoadPaint> | undefined,
+  crossings: ReadonlySet<number>,
+  junctions: ReadonlyMap<number, ReadonlySet<string>>,
+  handled: Set<string>,
+  transverseLayout: (last: Step, outgoing: boolean) => LaneLayout | null,
+) {
+  const graph = new Map<number, Map<number, Step>>()
   for (const r of roads.values()) {
     if (paint?.get(r.id)?.why === 'apart' || r.bridge === 'yes' || r.tunnel === 'yes') continue
     for (const i of [0, 1]) {
       const u = r.nodes[i], v = r.nodes[1 - i]
       if (!graph.has(u)) graph.set(u, new Map())
-      const neighbours = graph.get(u)
+      const neighbours = graph.get(u)!
       if (!neighbours.has(v)) neighbours.set(v, { u, v, from: r.line[i], to: r.line[1 - i], roads: [] })
-      neighbours.get(v).roads.push(r)
+      neighbours.get(v)!.roads.push(r)
     }
   }
   // Walk past survey points but stop at every fork. The opposite side of
   // a crosswalk is always a new block, even if it is only a few metres long.
-  const arms = new Map(), marked = new Map()
+  const arms = new Map<number, Arm[]>(), marked = new Map<number, number>()
   for (const [node, neighbours] of graph) {
     if (crossings.has(node) || (!junctions.has(node) && neighbours.size < 3)) continue
-    const paths = []
+    const paths: Arm[] = []
     for (const first of neighbours.values()) {
-      let step = first, length = 0
-      const steps = []
+      let step: Step | undefined = first, length = 0
+      const steps: Step[] = []
       while (step) {
-        const { u, v, from, to } = step
+        const { u, v, from, to }: Step = step
         steps.push(step)
         length += Math.hypot(to[0] - from[0], to[1] - from[1])
-        const next = graph.get(v)
+        const next: Map<number, Step> = graph.get(v)! // a road is filed under both of its nodes
         if (length >= MAX_APPROACH || crossings.has(v) || junctions.has(v) || next.size !== 2 || v === node) break
         step = [...next.values()].find(s => s.v !== u)
       }
-      const end = steps.at(-1).v
+      const end = steps.at(-1)!.v
       const mouth = length < MAX_APPROACH && crossings.has(end)
       if (mouth) marked.set(node, (marked.get(node) ?? 0) + 1)
       paths.push({ steps, length, end, mouth })
@@ -793,19 +1010,20 @@ function junctionLimits(roads, paint, crossings, junctions, handled: Set<unknown
 
   // Accumulate both ends before cutting. A short block may have two
   // different setbacks. Keep the original nodes for graph ownership.
-  const cuts = new Map()
-  const linked = (node, { length, end }) => {
+  const cuts = new Map<string, [start: number, end: number]>()
+  const linked = (node: number, { length, end }: Arm) => {
     if (length >= MAX_APPROACH) return false
     const here = junctions.get(node), there = junctions.get(end)
     // A short fork can be a turn pocket. Between named junctions,
     // look for the same pair of streets or crossings on multiple arms.
     // Two side streets alone do not make the through block a median.
     if (here && there && [...here].filter(n => there.has(n)).length >= 2) return true
-    return length <= 150 && (!here || !there || marked.get(node) >= 2 || marked.get(end) >= 2)
+    // A junction without a crossing has no count, and undefined >= 2 is false.
+    return length <= 150 && (!here || !there || (marked.get(node) as number) >= 2 || (marked.get(end) as number) >= 2)
   }
   // A second interior junction can separate a turn lane from its zebra.
   // Count independent ways out, never flood through a chain of blocks.
-  const bounded = new Set()
+  const bounded = new Set<number>()
   for (const [node, paths] of arms) {
     if (paths.filter((p) => p.mouth || (linked(node, p) && marked.has(p.end))).length >= 2) bounded.add(node)
   }
@@ -836,7 +1054,7 @@ function junctionLimits(roads, paint, crossings, junctions, handled: Set<unknown
         for (const r of traffic) {
           const lanes = r.lanesInferred ? 1 : r.lanes
           const outgoing = r.nodes[0] === node, right = outgoing === (sine > 0)
-          const layout = traffic.length === 1 && other.mouth && transverseLayout(other.steps.at(-1), outgoing)
+          const layout = traffic.length === 1 && other.mouth && transverseLayout(other.steps.at(-1)!, outgoing)
           const width = lanes * LANE_WIDTH
           // Keep a lane clear around the mapped path as well. At a
           // divided road the fit can shift an entire lane off its axis.
@@ -849,18 +1067,18 @@ function junctionLimits(roads, paint, crossings, junctions, handled: Set<unknown
         if (remaining <= 0) break
         for (const r of pair) {
           if (!cuts.has(r.id)) cuts.set(r.id, [0, 0])
-          const cut = cuts.get(r.id), i = r.nodes[0] === u ? 0 : 1
+          const cut = cuts.get(r.id)!, i = r.nodes[0] === u ? 0 : 1
           cut[i] = Math.max(cut[i], remaining)
         }
         remaining -= Math.hypot(b[0] - a[0], b[1] - a[1])
       }
     }
   }
-  const trimmed = new Map()
+  const trimmed = new Map<string, Line>()
   for (const [id, [start, end]] of cuts) {
-    const r = roads.get(id), length = polylineLength(r.line)
+    const r = roads.get(id)!, length = polylineLength(r.line)
     if (length - start - end < 10) handled.add(id)
-    else trimmed.set(id, slicePolyline(r.line, start, length - end)[0].slice(0, 2))
+    else trimmed.set(id, slicePolyline(r.line, start, length - end)[0].slice(0, 2) as Line)
   }
   return trimmed
 }
@@ -872,7 +1090,7 @@ function junctionLimits(roads, paint, crossings, junctions, handled: Set<unknown
  *   - `handledRoadIds`: Set of graph road IDs whose double-yellow & lane dashes are emitted here (clipped at crosswalks)
  *   - `report`: structured verification telemetry (blocks, intersections, kerb spans, endpoints, counts, warnings)
  */
-export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = null, kerbIndex = buildKerbIndex(graphs), crossings = paintedCrossings(graphs, undefined, kerbIndex) } = {}) {
+export function corridorMarksOf(graphs: readonly Pick<StreetGraph, 'roads' | 'crossings' | 'kerbs'>[], { surfaceData = null, paintPlanResult = null, kerbIndex = buildKerbIndex(graphs), crossings = paintedCrossings(graphs, undefined, kerbIndex) }: CorridorOptions = {}): CorridorMarks {
   const data = loadRoadSurfaceData(surfaceData)
   if (!data) {
     return { segs: [], handledRoadIds: new Set(), report: { blocks: {}, intersections: [], warnings: [] } }
@@ -880,22 +1098,22 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
 
   // 1. Collect unique roads, crosswalks, crossing nodes, and multi-street junction nodes.
   const roads = paintPlanResult?.roads ?? (() => {
-    const m = new Map()
+    const m = new Map<string, GraphRoad>()
     for (const g of graphs) for (const r of g.roads ?? []) if (!m.has(r.id)) m.set(r.id, r)
     return m
   })()
   const trackNear = paintPlanResult?.trackNear ?? (() => 40)
 
-  const stopGroups = new Map()
+  const stopGroups = new Map<number, Line[]>()
   const crosswalkSegs = crossingIndex()
   for (const { a, b, nodes } of crossings) {
-    const bars = []
+    const bars: Line[] = []
     for (const n of nodes) stopGroups.set(n, bars)
     crosswalkSegs.add(a, b)
   }
 
   const crossingNodes = new Set(stopGroups.keys())
-  const nodeStreets = new Map(), nodeCoords = new Map(), streetNames = new Map()
+  const nodeStreets = new Map<number, Set<string>>(), nodeCoords = new Map<number, Point>(), streetNames = new Map<string, string>()
   for (const r of roads.values()) {
     for (let i = 0; i < 2; i++) {
       const n = r.nodes[i]
@@ -909,15 +1127,16 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
       if (!nodeCoords.has(n)) nodeCoords.set(n, r.line[i])
     }
   }
-  const junctionNodes = new Map()
+  const junctionNodes = new Map<number, Set<string>>()
   for (const [n, names] of nodeStreets) if (names.size >= 2) junctionNodes.set(n, names)
 
   // 2. Match road edges strictly to verified CNN blocks (CNN + streetName + axis alignment).
   const paint = paintPlanResult?.paint
-  const blocks = data.blocks ? new Map(Object.entries(data.blocks)) : cityBlocks(roads, data, paint)
-  const matchedByBlockDir = new Map(), transitBlocks = new Set<string>()
-  const handledRoadIds = new Set()
-  const boxes = new Map(), shortRuns = new Map()
+  const blocks: ReadonlyMap<string, HandBlock | CityBlock> = data.blocks ? new Map(Object.entries(data.blocks)) : cityBlocks(roads, data, paint)
+  /** Roads that get the same paint in the same direction of one block. */
+  const matchedByBlockDir = new Map<string, { block: PaintedBlock; dir: Heading; both: boolean; centre: boolean; edges: GraphRoad[] }>(), transitBlocks = new Set<string>()
+  const handledRoadIds = new Set<string>()
+  const boxes = new Map<string, { node: number; street: string; edges: (Pick<Chain, 'startNode' | 'endNode' | 'pts'> & { dir: Heading })[] }>(), shortRuns = new Map<string, { street: string; dir: Heading; edges: GraphRoad[] }>()
 
   for (const r of roads.values()) {
     const cnn = String(r.cnn), block = blocks.get(cnn), plan = paint?.get(r.id)
@@ -925,7 +1144,7 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
     const [a, b] = r.line
     const dx = b[0] - a[0], dz = b[1] - a[1], len = Math.hypot(dx, dz)
     if (len < 1) continue
-    let dir: string | null
+    let dir: Heading | null | undefined
     const name = normalizeStreetName(r.name)
     if (block?.name === name) {
       const along = dx * block.ux + dz * block.uz
@@ -940,26 +1159,26 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
       const heading = dir ?? (Math.abs(dx) >= Math.abs(dz) ? (dx > 0 ? 'E' : 'W') : (dz > 0 ? 'S' : 'N'))
       const key = name + ':' + heading
       if (!shortRuns.has(key)) shortRuns.set(key, { street: r.name, dir: heading, edges: [] })
-      shortRuns.get(key).edges.push(r)
+      shortRuns.get(key)!.edges.push(r)
     }
     if (!dir) continue
-    const spec = treatments(block, r, dir)
+    const spec = treatments(block!, r, dir) // only a road that matched its block has a direction
     if (spec.pci === null && !spec.bike && !spec.transit) continue
     if (spec.transit?.active) transitBlocks.add(cnn)
     const both = plan?.both ?? true
-    const lanes = block.lanes?.[dir] ?? plan?.lanes ?? (r.lanesInferred ? 1 : r.lanes)
+    const lanes = block!.lanes?.[dir] ?? plan?.lanes ?? (r.lanesInferred ? 1 : r.lanes)
     const key = [cnn, dir, both, lanes, plan?.centre, spec.transit?.red, spec.transit?.taxi, !!spec.bike, spec.bike?.green].join(':')
     if (!matchedByBlockDir.has(key)) matchedByBlockDir.set(key, {
       block: { ...spec, lanes: { [dir]: lanes } }, dir, both, centre: plan?.centre ?? both, edges: [],
     })
-    matchedByBlockDir.get(key).edges.push(r)
+    matchedByBlockDir.get(key)!.edges.push(r)
   }
 
-  const segs: number[][] = []
+  const segs: Mark[] = []
   const warnings: string[] = []
-  const blockReports = {}
-  const intersectionReports = []
-  const addSeg = (a, b, style: number) => {
+  const blockReports: Record<string, BlockReport> = {}
+  const intersectionReports: IntersectionReport[] = []
+  const addSeg = (a: Point, b: Point, style: number) => {
     const x0 = Math.round(a[0]), z0 = Math.round(a[1]), x1 = Math.round(b[0]), z1 = Math.round(b[1])
     if (x0 === x1 && z0 === z1) return false
     segs.push([x0, z0, x1, z1, style | 0])
@@ -967,10 +1186,10 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
   }
 
   // A crossing node can be shared with another route through the junction.
-  const endKey = (street: string, node, dir, side: string) => [normalizeStreetName(street), node, dir, side].join(':')
-  const bikeEnds = new Map<string, number>(), coveredJunctions = new Set()
+  const endKey = (street: string, node: number, dir: Heading, side: 'in' | 'out') => [normalizeStreetName(street), node, dir, side].join(':')
+  const bikeEnds = new Map<string, number>(), coveredJunctions = new Set<number>()
   const stopNodes = new Set([...crossingNodes, ...junctionNodes.keys()])
-  function fitChain(chain, block, dir: string, both: boolean | undefined) {
+  function fitChain(chain: Chain, block: PaintedBlock, dir: Heading, both: boolean) {
     const kerbs = measureChainKerbs(kerbIndex, chain.pts)
     let layout = computeLaneLayout(block, dir, kerbs.right, kerbs.left, both)
     // Reject a squeezed-in facility without erasing the base travel lanes.
@@ -980,19 +1199,19 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
   }
   // Kerbs usually stop at the zebra. Measure the same one-way approach
   // as the painter, beyond the crossing and in the direction of travel.
-  const oneWayEnds = new Map()
+  const oneWayEnds = new Map<number, { chain: Chain; block: PaintedBlock; dir: Heading; outgoing: boolean }[]>()
   for (const { block, dir, both, edges } of matchedByBlockDir.values()) {
     if (both) continue
     for (const chain of chainMidblockEdges(edges, stopNodes)) {
       if (chain.length < 35) continue
-      for (const [node, outgoing] of [[chain.startNode, true], [chain.endNode, false]]) {
+      for (const [node, outgoing] of [[chain.startNode, true], [chain.endNode, false]] as const) {
         if (!crossingNodes.has(node)) continue
         if (!oneWayEnds.has(node)) oneWayEnds.set(node, [])
-        oneWayEnds.get(node).push({ chain, block, dir, outgoing })
+        oneWayEnds.get(node)!.push({ chain, block, dir, outgoing })
       }
     }
   }
-  const transverseLayout = ({ v, roads }, outgoing: boolean) => {
+  const transverseLayout = ({ v, roads }: Step, outgoing: boolean) => {
     // Match the tangent immediately inside the crossing, even when
     // survey points split the approach. A same-name turn can share
     // the crossing and direction flag with the continuing carriageway.
@@ -1002,11 +1221,11 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
     const name = normalizeStreetName(road.name), way = road.id.split('/')[0]
     const heading = samplePolyline(road.line, 0)
     if (!heading) return null
-    let best = 0, bounds = null
+    let best = 0, bounds: LaneLayout | null = null
     for (const { chain, block, dir, outgoing: leaves } of oneWayEnds.get(v) ?? []) {
       if (leaves !== outgoing || normalizeStreetName(block.streetName) !== name) continue
-      const edge = outgoing ? chain.edges[0] : chain.edges.at(-1)
-      const tangent = samplePolyline(edge.line, 0)
+      const edge = outgoing ? chain.edges[0] : chain.edges.at(-1)!
+      const tangent = samplePolyline(edge.line, 0)! // no road of a run is shorter than a cell
       const alignment = heading.ux * tangent.ux + heading.uz * tangent.uz
       if (alignment < MIN_STREET_ALIGNMENT) continue
       // Prefer the same mapped way, then the straightest continuation.
@@ -1016,9 +1235,9 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
       const layout = fitChain(chain, block, dir, false).layout
       if (!layout.fitsKerb) continue
       if (score > best) bounds = layout
-      else {
-        bounds.start = Math.min(bounds.start, layout.start)
-        bounds.outerTravelEdge = Math.max(bounds.outerTravelEdge, layout.outerTravelEdge)
+      else { // the same score as the best, which set the bounds
+        bounds!.start = Math.min(bounds!.start, layout.start)
+        bounds!.outerTravelEdge = Math.max(bounds!.outerTravelEdge, layout.outerTravelEdge)
       }
       best = score
     }
@@ -1035,22 +1254,22 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
       if (node === null) continue
       const key = node + '/' + normalizeStreetName(street)
       if (!boxes.has(key)) boxes.set(key, { node, street, edges: [] })
-      boxes.get(key).edges.push({ startNode: a, endNode: b, pts: chain.pts, dir })
+      boxes.get(key)!.edges.push({ startNode: a, endNode: b, pts: chain.pts, dir })
     }
   }
   // A setback ending halfway along a fork must not be stitched
   // back to an adjacent lane by the midblock polyline builder.
   for (const [id, line] of trimmed) {
-    const r = roads.get(id)
+    const r = roads.get(id)!
     for (const i of [0, 1]) {
       if (line[i][0] !== r.line[i][0] || line[i][1] !== r.line[i][1]) stopNodes.add(r.nodes[i])
     }
   }
   for (const key of [...matchedByBlockDir.keys()].sort()) {
-    const { block, dir, both, centre, edges } = matchedByBlockDir.get(key)
+    const { block, dir, both, centre, edges } = matchedByBlockDir.get(key)!
     const { cnn } = block
-    const available = edges.filter((r: { id: unknown }) => !handledRoadIds.has(r.id))
-      .map((r) => trimmed.has(r.id) ? { ...r, line: trimmed.get(r.id) } : r)
+    const available = edges.filter((r) => !handledRoadIds.has(r.id))
+      .map((r) => trimmed.has(r.id) ? { ...r, line: trimmed.get(r.id)! } : r)
     const chains = chainMidblockEdges(available, stopNodes)
     const canonical = !both || dir === (block.axis === 'NS' ? 'S' : 'E')
 
@@ -1080,7 +1299,7 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
       })
       br.dirs[dir] = {
         chainLengthCells: Math.round(chain.length),
-        endpoints: [chain.pts[0].map(Math.round), chain.pts[chain.pts.length - 1].map(Math.round)],
+        endpoints: [chain.pts[0].map(Math.round), chain.pts[chain.pts.length - 1].map(Math.round)] as Line,
         kerbRight: kerbs.right !== null ? Math.round(kerbs.right) : null,
         kerbLeft: kerbs.left !== null ? Math.round(kerbs.left) : null,
         kerbWidth: kerbs.width !== null ? Math.round(kerbs.width) : null,
@@ -1125,7 +1344,7 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
 
       // (b) PCI-driven asphalt lane center wear (kind 13, width 33, payload PCI 0..100).
       if (Number.isFinite(block.pci)) {
-        const asphaltStyle = packStyle(ROAD_STYLE.laneWear, { payload: block.pci })
+        const asphaltStyle = packStyle(ROAD_STYLE.laneWear, { payload: block.pci! })
         const before = segs.length
         for (const off of layout.laneCenters) emitStrip(sStart, sEndLong, off, asphaltStyle, LANE_WIDTH / 2)
         if (layout.transitCenter !== null) emitStrip(sStart, sEndLong, layout.transitCenter, asphaltStyle, LANE_WIDTH / 2)
@@ -1150,10 +1369,10 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
         if (layout.buffer) {
           emitStrip(sStart, sEndLane, edge - layout.buffer, white, 0.5)
           for (let s = sStart + 20; s < sEndLane - layout.buffer - 4; s += 40) {
-            const a = samplePolyline(chain.pts, s)
-            const b = samplePolyline(chain.pts, s + layout.buffer)
-            const pa = [a.x + a.rx * (edge - layout.buffer), a.z + a.rz * (edge - layout.buffer)]
-            const pb = [b.x + b.rx * edge, b.z + b.rz * edge]
+            const a = samplePolyline(chain.pts, s)! // the run is 3.5 m or longer
+            const b = samplePolyline(chain.pts, s + layout.buffer)!
+            const pa: Point = [a.x + a.rx * (edge - layout.buffer), a.z + a.rz * (edge - layout.buffer)]
+            const pb: Point = [b.x + b.rx * edge, b.z + b.rz * edge]
             if (isClearOfCrosswalks(pa, pb, 0.5, crosswalkSegs)) addSeg(pa, pb, white)
           }
         }
@@ -1166,12 +1385,12 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
           if (segs.length === count) continue
           // Require the strip to reach this crossing. A distant surviving
           // fragment on a bend cannot authorize a dashed crossing.
-          const near = (x: number, z: number, point: number[], setback: number) =>
-            Math.hypot(x - point[0], z - point[1]) <= Math.hypot(layout.bikeCenter, setback + 25)
-          const first = segs[count], last = segs.at(-1)
+          const near = (x: number, z: number, point: Point, setback: number) =>
+            Math.hypot(x - point[0], z - point[1]) <= Math.hypot(layout.bikeCenter!, setback + 25)
+          const first = segs[count], last = segs.at(-1)!
           if (from === sStart && startsAtCross && near(first[0], first[1], chain.pts[0], sStart))
             bikeEnds.set(endKey(block.streetName, chain.startNode, dir, 'out'), layout.bikeCenter)
-          if (to === sEndLane && endsAtCross && near(last[2], last[3], chain.pts.at(-1), laneEndClip))
+          if (to === sEndLane && endsAtCross && near(last[2], last[3], chain.pts.at(-1)!, laneEndClip))
             bikeEnds.set(endKey(block.streetName, chain.endNode, dir, 'in'), layout.bikeCenter)
         }
       }
@@ -1186,10 +1405,10 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
           const maxOuter = kerbs.right !== null ? kerbs.right - KERB_GUTTER : layout.outerTravelEdge
           const rightOff = Math.min(layout.outerTravelEdge, maxOuter)
           if (rightOff > leftOff + 10) {
-            const p0 = [sample.x + sample.rx * leftOff, sample.z + sample.rz * leftOff]
-            const p1 = [sample.x + sample.rx * rightOff, sample.z + sample.rz * rightOff]
+            const p0: Point = [sample.x + sample.rx * leftOff, sample.z + sample.rz * leftOff]
+            const p1: Point = [sample.x + sample.rx * rightOff, sample.z + sample.rz * rightOff]
             if (isClearOfCrosswalks(p0, p1, STOP_BAR_WIDTH / 2, crosswalkSegs, 1)) {
-              addStopBar(stopGroups.get(chain.endNode), [p0, p1], kerbIndex, crosswalkSegs)
+              addStopBar(stopGroups.get(chain.endNode)!, [p0, p1], kerbIndex, crosswalkSegs)
               occupied.push({ s0: sbS - 12, s1: sbS + 12, offMin: leftOff - 4, offMax: rightOff + 4 })
             }
           }
@@ -1206,8 +1425,8 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
         if (overlapsOccupied(sNear - 6, sFar + 6, off - halfW - 2, off + halfW + 2)) return false
         const a = samplePolyline(chain.pts, sNear), b = samplePolyline(chain.pts, sFar)
         if (!a || !b) return false
-        const pa = [a.x + a.rx * off, a.z + a.rz * off]
-        const pb = [b.x + b.rx * off, b.z + b.rz * off]
+        const pa: Point = [a.x + a.rx * off, a.z + a.rz * off]
+        const pb: Point = [b.x + b.rx * off, b.z + b.rz * off]
         if (!isClearOfCrosswalks(pa, pb, halfW, crosswalkSegs, 2)) return false
         if (addSeg(pa, pb, packStyle(ROAD_STYLE.stencil, { payload }))) {
           occupied.push({ s0: sNear - 6, s1: sFar + 6, offMin: off - halfW - 2, offMax: off + halfW + 2 })
@@ -1282,7 +1501,7 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
       // (f) Condition-directed utility repair rectangles (kind 14, payload HALF-width <= 20 cells).
       // Only emit once per block (from canonical direction) so patches distribute cleanly across the full carriageway.
       if (canonical && Number.isFinite(block.pci)) {
-        const pci = block.pci
+        const pci = block.pci!
         const spacing = pci < 35 ? 190 : pci < 50 ? 310 : pci < 70 ? 460 : pci < 80 ? 720 : Infinity
         const span = sEndLong - sStart
         if (Number.isFinite(spacing) && span >= 160) {
@@ -1306,8 +1525,8 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
 
             const a = samplePolyline(chain.pts, s0), b = samplePolyline(chain.pts, s1)
             if (!a || !b) continue
-            const pa = [a.x + a.rx * off, a.z + a.rz * off]
-            const pb = [b.x + b.rx * off, b.z + b.rz * off]
+            const pa: Point = [a.x + a.rx * off, a.z + a.rz * off]
+            const pb: Point = [b.x + b.rx * off, b.z + b.rz * off]
             if (!isClearOfCrosswalks(pa, pb, halfW, crosswalkSegs, 6)) continue
             if (addSeg(pa, pb, packStyle(ROAD_STYLE.repair, { payload: halfW }))) {
               occupied.push({ s0: s0 - 6, s1: s1 + 6, offMin: off - halfW - 2, offMax: off + halfW + 2 })
@@ -1330,8 +1549,8 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
           if (overlapsOccupied(s0 - 6, s1 + 6, off - 6, off + 6)) continue
           const a = samplePolyline(chain.pts, s0), b = samplePolyline(chain.pts, s1)
           if (!a || !b) continue
-          const pa = [a.x + a.rx * off, a.z + a.rz * off]
-          const pb = [b.x + b.rx * off, b.z + b.rz * off]
+          const pa: Point = [a.x + a.rx * off, a.z + a.rz * off]
+          const pb: Point = [b.x + b.rx * off, b.z + b.rz * off]
           if (!isClearOfCrosswalks(pa, pb, MANHOLE_DIAMETER / 2, crosswalkSegs, 6)) continue
           if (addSeg(pa, pb, packStyle(ROAD_STYLE.iron, { payload: COVER.manhole }))) {
             occupied.push({ s0: s0 - 6, s1: s1 + 6, offMin: off - 6, offMax: off + 6 })
@@ -1347,8 +1566,8 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
         if (s0 > sStart + 10 && drainOff > 20 && !overlapsOccupied(s0, s1, drainOff - DRAIN_WIDTH / 2, drainOff + DRAIN_WIDTH / 2)) {
           const a = samplePolyline(chain.pts, s0), b = samplePolyline(chain.pts, s1)
           if (a && b) {
-            const pa = [a.x + a.rx * drainOff, a.z + a.rz * drainOff]
-            const pb = [b.x + b.rx * drainOff, b.z + b.rz * drainOff]
+            const pa: Point = [a.x + a.rx * drainOff, a.z + a.rz * drainOff]
+            const pb: Point = [b.x + b.rx * drainOff, b.z + b.rz * drainOff]
             if (isClearOfCrosswalks(pa, pb, DRAIN_WIDTH / 2, crosswalkSegs, 4)) {
               addSeg(pa, pb, packStyle(ROAD_STYLE.iron, { payload: COVER.drain }))
             }
@@ -1364,10 +1583,10 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
 
   // Connect only fitted, matching lanes on either side of this junction.
   for (const { node, street, edges } of boxes.values()) {
-    const center = nodeCoords.get(node)
-    const cross = [...nodeStreets.get(node)].find(n => n !== normalizeStreetName(street))
+    const center = nodeCoords.get(node)!
+    const cross = [...nodeStreets.get(node)!].find(n => n !== normalizeStreetName(street))! // a junction has two names or more
     const name = streetNames.get(cross) + ' & ' + street
-    const crossingOutputs = []
+    const crossingOutputs: BikeCrossingReport[] = []
     for (const incoming of edges) {
       if (incoming.endNode !== node) continue
       const dir = incoming.dir
@@ -1401,8 +1620,8 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
     if (!crossingOutputs.length) continue
     // At most one cover at a junction, even when two bikeways cross.
     const mhCenter = [center[0] + 6, center[1] - 4]
-    const mhA = [mhCenter[0], mhCenter[1] - MANHOLE_DIAMETER / 2]
-    const mhB = [mhCenter[0], mhCenter[1] + MANHOLE_DIAMETER / 2]
+    const mhA: Point = [mhCenter[0], mhCenter[1] - MANHOLE_DIAMETER / 2]
+    const mhB: Point = [mhCenter[0], mhCenter[1] + MANHOLE_DIAMETER / 2]
     if (!coveredJunctions.has(node) && isClearOfCrosswalks(mhA, mhB, MANHOLE_DIAMETER / 2, crosswalkSegs, 4)) {
       coveredJunctions.add(node)
       addSeg(mhA, mhB, packStyle(ROAD_STYLE.iron, { payload: COVER.manhole }))
@@ -1410,7 +1629,7 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
 
     intersectionReports.push({
       name, node,
-      center: center.map(Math.round),
+      center: center.map(Math.round) as Point,
       bikeCrossings: crossingOutputs,
     })
   }
@@ -1419,7 +1638,7 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
     segs,
     handledRoadIds,
     trimmed,
-    clip: (a, b, halfWidth: number) => clearStrip(a, b, halfWidth, crosswalkSegs),
+    clip: (a, b, halfWidth) => clearStrip(a, b, halfWidth, crosswalkSegs),
     report: {
       verifiedCorridor: data.verifiedCorridor ?? null,
       blocks: blockReports,
@@ -1433,7 +1652,7 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
  * Programmatic validator for corridor MARK segments: checks style contract bounds, crosswalk clearance, and
  * non-red route enforcement. Returns an array of error strings (empty when all checks pass).
  */
-export function validateCorridorMarks(segs, graphs = [], crossings = paintedCrossings(graphs)) {
+export function validateCorridorMarks(segs: readonly Mark[], graphs: readonly Pick<StreetGraph, 'crossings' | 'kerbs'>[] = [], crossings = paintedCrossings(graphs)) {
   const errors: string[] = []
   const crosswalkSegs = crossingIndex()
   for (const { a, b } of crossings) crosswalkSegs.add(a, b)
