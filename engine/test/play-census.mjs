@@ -51,7 +51,7 @@ export function frameLapTotals(names, laps) {
  */
 export function censusScript(options) {
   const g = globalThis
-  const C = (g.__census = { passes: {}, writes: {}, made: {}, submits: 0, copies: 0, frameNs: 0, framesTimed: 0, incomplete: 0, overlapped: 0 })
+  const C = (g.__census = { passes: {}, writes: {}, made: {}, submits: 0, copies: 0, frameNs: 0, framesTimed: 0, incomplete: 0, overlapped: 0, reordered: 0 })
   const counting = options?.count !== false
   const on = () => counting && g.__play?.on === true
   const fold = (label) => String(label || '(no label)').replace(/\d+/g, '#').slice(0, 64)
@@ -143,7 +143,7 @@ export function censusScript(options) {
   const frameRows = new WeakMap()
   const recordTimes = (rows, buffer, whole = false) => {
     const ns = new BigUint64Array(buffer)
-    let last = 0n, sum = 0, valid = 0, overlap = false
+    let last = 0n, sum = 0, valid = 0, ordered = true
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i], start = ns[i * 2], end = ns[i * 2 + 1]
       if (!row || !start || !end) continue
@@ -151,14 +151,20 @@ export function censusScript(options) {
       // Rounding can give short passes identical start and end. Discarding them biases the mean.
       if (took >= 0 && took < 1e9) {
         row.gpuNs += took; row.timed++
-        if (start < last) overlap = true
+        if (start < last) ordered = false
         last = end; sum += took; valid++
       }
     }
     if (!whole) return
-    if (valid !== rows.length) C.incomplete++
-    else if (overlap) C.overlapped++
-    else { C.frameNs += sum; C.framesTimed++ }
+    if (valid !== rows.length) { C.incomplete++; return }
+    // Query slots follow encoding order. A predicted blast can be submitted before
+    // previously encoded ground trails. Only sort on inversion, then check every pair.
+    if (!ordered) {
+      const order = rows.map((_, i) => 2 * i).sort((a, b) => Number(ns[a] - ns[b]) || Number(ns[a + 1] - ns[b + 1]))
+      if (order.some((at, i) => i > 0 && ns[at] < ns[order[i - 1] + 1])) { C.overlapped++; return }
+      C.reordered++
+    }
+    C.frameNs += sum; C.framesTimed++
   }
   wrap(g.GPUCommandEncoder?.prototype, 'resolveQuerySet', (self, args, made) => {
     const rows = frameRows.get(args[0])
@@ -368,6 +374,7 @@ export function summarizeCensus(census, frames) {
   totals.framesTimed = census?.framesTimed ?? 0
   totals.incomplete = census?.incomplete ?? 0
   totals.overlapped = census?.overlapped ?? 0
+  totals.reordered = census?.reordered ?? 0
   totals.gpuMs = totals.framesTimed ? r2(census.frameNs / totals.framesTimed / 1e6) : null
   // What the frame's render passes load, clear and store: attachments, and megapixels of them. On a tile-based GPU
   // (Apple's, a phone's) each is a copy between memory and the tiles, paid whatever is drawn.
@@ -496,17 +503,23 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
   check(smoke?.samples === 129 && smoke.attempts === 130 && smoke.gpuMs === 12.9,
     'the census reads complete frame-cost slots once across encoders, including valid zero durations')
   check(g.__census.incomplete === 1 && !g.__census.framesTimed, 'no frame total from missing pairs')
-  for (const overlap of [true, false]) {
+  for (const stamps of [
+    [1n, 1000001n, 5n, 2000001n],
+    [1n, 1000001n, 1000001n, 2000001n],
+    [1000001n, 2000001n, 1n, 1000001n],
+    [5n, 2000001n, 1n, 1000001n],
+  ]) {
     g.__play.on = true
     for (let i = 0; i < 2; i++) enc.beginComputePass({ label: 'march', timestampWrites: { querySet: set, beginningOfPassWriteIndex: i * 2, endOfPassWriteIndex: i * 2 + 1 } }).end()
     readback.resolveQuerySet(set, 0, 4, resolved, 0)
     readback.copyBufferToBuffer(resolved, 0, read, 0, 32)
-    read.bytes = new BigUint64Array([1n, 1000001n, overlap ? 5n : 1000001n, 2000001n]).buffer
+    read.bytes = new BigUint64Array(stamps).buffer
     read.getMappedRange()
     g.__play.on = false
   }
-  const whole = summarizeCensus(g.__census, 3).totals
-  check(whole.framesTimed === 1 && whole.overlapped === 1 && whole.gpuMs === 2, 'only disjoint complete frames contribute a total')
+  const whole = summarizeCensus(g.__census, 5).totals
+  check(whole.framesTimed === 2 && whole.overlapped === 2 && whole.reordered === 1 && whole.gpuMs === 2,
+    'only disjoint complete frames contribute a total, even with query slots in reverse execution order')
   // A render pass's targets: what it loads, clears and stores, in attachments and megapixels of the whole attachment,
   // the viewport it sets, and whether it follows a pass on the very same attachments.
   const colour = new g.GPUTexture(1280, 720).createView(), velocity = new g.GPUTexture(1280, 720).createView(), depth = new g.GPUTexture(1280, 720).createView()
