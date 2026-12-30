@@ -13,7 +13,7 @@ import type { PartDefinition } from '../core/stage.ts';
 export interface MeterState {
   /** Drawn as a plant that grows, or as a bar of separate lamps. */
   growth: boolean;
-  segmented: boolean;
+  segmented?: boolean;
   /** It has been built before: a new value is moved to. */
   built?: boolean;
   /** The model that stands has been drawn at its value. */

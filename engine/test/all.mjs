@@ -68,7 +68,7 @@ export function canReuseReleaseCore(engineDir) {
 /** [name, command, arguments, whether it draws, cwd?, opts?]. */
 const ALL_CHECKS = [
   ['core', 'cargo', ['test', '--release', '--quiet'], false, `${here}core`, { noCore: true, ciSkip: 'covered by CI engine-core job' }],
-  ['types', 'npx', ['tsc', '--noEmit'], false, here, { noCore: true, ciSkip: 'covered by CI engine-types job' }],
+  ['types', 'node', ['../scripts/typescript/check.ts'], false, here, { noCore: true, ciSkip: 'covered by CI engine-types job' }],
   ['runners', 'node', ['--test', 'test/runners.test.mjs'], false, here, { noCore: true }],
   // Perf Lab (#2862): CPU only. --unit leaves out the live SF, GPU timestamp and Vulkan device proofs.
   ['perf-ab', 'node', ['perf/ab.test.mjs'], false, here, { noCore: true }],

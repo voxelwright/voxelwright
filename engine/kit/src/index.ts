@@ -72,6 +72,7 @@ import { codeInput } from './components/code-input.ts';
 import { behave, unbehave, plainPart, wireTabs } from './plain.ts';
 import { hardwareSwitchSound } from './core/hardware-theme.js';
 import { cue } from './core/sound.ts';
+import type { InstrumentChoice } from './looks/instrument.ts';
 import type { AccentTheme } from './core/look.ts';
 import type { AnyPart, KitRenderer, Live, PartDefinition } from './core/stage.ts';
 import type { Root } from './plain.ts';
@@ -110,7 +111,7 @@ const hardwareStroke: PartDefinition<HTMLButtonElement | HTMLInputElement> = {
       momentary: true,
       keys: el.type === 'checkbox' ? [' '] : [' ', 'Enter'],
       play: (name) => cue(name, { target: el }),
-    } as Parameters<typeof button.plain>[2]); // button.ts takes `momentary` too, which its type does not say yet
+    });
   },
 };
 
@@ -272,7 +273,7 @@ export function live(el: Element): Live | null {
  * part that is drawn is recoloured, and the stylesheet's tokens follow.
  */
 export function theme(t?: string | AccentTheme): AccentTheme {
-  const th = applyTheme(t as string); // it takes the object too (looks/lit.ts)
+  const th = applyTheme(t);
   if (stage) for (const l of stage.lives.values()) l.recolor();
   return th;
 }
@@ -288,7 +289,7 @@ function fitFromMarkup(): void {
 }
 
 /** Fit an enclosure, cap set, profile and backlight to the lit kit. May be called before adopt(). */
-export function fitInstrument(choice: { shell?: string; caps?: string; profile?: string; rail?: string }): ReturnType<typeof settings> {
+export function fitInstrument(choice: InstrumentChoice): ReturnType<typeof settings> {
   const fitted = settings(choice);
   fittedNow = fitted;
   instrument(fitted, document.documentElement, stage);

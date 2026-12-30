@@ -1,14 +1,11 @@
 import { benchShortcut, keyIsTaken, mountBench } from '../../engine/kit/src/core/hardware-bench.ts'
 import { mountStereoVu } from '../../engine/kit/src/core/hardware-controls.ts'
+import type { Bench } from '../../engine/kit/src/core/hardware-bench.ts'
 import type { HwBuild } from '../../engine/page/hw-ui/theme.ts'
 import type { MountOptions, Navigate, StudioWindow } from './studio-navigation.ts'
 
 /** The kit's `HARDWARE_PRESETS`, which TypeScript reads from its JavaScript as holding only the default build's own words. */
 export type HardwarePresets = Readonly<Record<string, { readonly name: string; readonly build: Readonly<HwBuild> }>>
-/** What the kit's `bindHardwareRange` gives for one range input. */
-export interface HardwareRange { sync(): void; dispose(): void }
-/** What the kit's `mountBench` gives the page's shortcuts. */
-export interface Bench { turn(steps: number): void; scan(): void }
 /** The page's doors, by the key that opens each. */
 export type Bays = ReadonlyMap<string | undefined, string>
 /** What a shortcut may work. A page with doors has no bench to turn or scan, and one without doors has both. */
@@ -26,8 +23,7 @@ export function mountStudio(doc: Document, win: StudioWindow, { signal, navigate
   }
   const hub = root.classList.contains('hub')
   // The hub has one dial and no Apply key, so its changes are kept at once.
-  // TypeScript reads mountBench's JavaScript as taking `live` alone and as giving what it likes.
-  const bench = (mountBench as (root: HTMLElement, options: { win: StudioWindow; signal: AbortSignal | undefined; live: boolean }) => Bench)(root, { win, signal, live: hub })
+  const bench = mountBench(root, { win, signal, live: hub })
   if (hub) {
     const find = (selector: string) => root.querySelector(selector)!
     find('[data-capability="gpu"]').toggleAttribute('data-on', Boolean(win.navigator.gpu))

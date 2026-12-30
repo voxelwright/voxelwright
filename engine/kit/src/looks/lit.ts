@@ -13,6 +13,9 @@ import { wrapLabel, listeners } from '../components/util.ts';
 import { cardSpine } from '../components/card.ts';
 import { capIcon } from '../components/button.ts';
 import { parts as existing } from './lit-existing.ts';
+import type { MeterState } from '../components/meter.ts';
+import type { TabsState } from '../components/tabs.ts';
+import type { ToggleState } from '../components/toggle.ts';
 import type { SeatedKeyState } from '../core/light.ts';
 import type { AccentTheme, PartDrawing } from '../core/look.ts';
 import type { MaterialOptions } from '../core/materials.ts';
@@ -273,9 +276,7 @@ const read = (el: HTMLElement) => {
   return Math.max(0, Math.min(1, (Number(p.getAttribute('value') ?? p.value) - min) / (max - min || 1)));
 };
 
-/** What this bar and meter.ts keep: meter.ts draws the one that grows, and its bind works both. */
-interface BarState { built?: boolean; posed: boolean; growth: boolean }
-
+// It keeps what meter.ts keeps: meter.ts draws the one that grows, and its bind works both.
 const bar = {
   pad: 7,
   glowRadius: 3.4,
@@ -313,7 +314,7 @@ const bar = {
     live.glowStrength = halo(0.04) * byTheme(live);
     if (!live.state.posed) { live.state.posed = true; live.model.byName.fill.grow(live.spring('v').x + 0.0001, 0); }
   },
-} satisfies PartDrawing<HTMLElement, BarState>;
+} satisfies PartDrawing<HTMLElement, MeterState>;
 
 // ---------------------------------------------------------------------------------------------
 // Recess. A well with no input in it: what you read as set apart (a log, code).
@@ -528,13 +529,6 @@ export const pointer = {
 // Switch. A trench with a key in it. On: the key is at the far end and the trench behind it is
 // full of light.
 
-interface SwitchState {
-  input: HTMLInputElement | null;
-  /** From the inline start to a model x (plain.ts), and how far the knob slides, in voxels. */
-  inlineX: ReturnType<typeof inlineX>;
-  travel: number;
-}
-
 const switchPart = {
   pad: 7,
   glowRadius: 3,
@@ -567,22 +561,16 @@ const switchPart = {
   },
 
   pose(live) {
-    toggle.pose(live as typeof live & { glowStrength: number }); // the next line sets it
+    toggle.pose(live);
     live.glowStrength = halo(0.05) * byTheme(live);
   },
-} satisfies PartDrawing<HTMLElement, SwitchState>;
+} satisfies PartDrawing<HTMLElement, ToggleState>;
 
 // ---------------------------------------------------------------------------------------------
 // Choice. A trench of seats; the chosen one is a key level with the surface, standing on its
 // light; the others are down in the trench.
 
-interface ChoiceState {
-  tabs: HTMLElement[];
-  /** The chosen tab's number. */
-  index: number;
-  /** A seat's width and where each begins, in voxels. */
-  seat: number;
-  xs: number[];
+interface ChoiceState extends TabsState {
   /** Opens the light under a seat, 0 to 1. */
   indicators: ((amount: number) => void)[];
 }

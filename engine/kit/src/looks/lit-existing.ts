@@ -11,6 +11,7 @@
 import { halo, byTheme, ring, hole, bezel, rowLens, lightName, UNDER, cap as capOf } from '../core/light.ts';
 import { SHEAR } from '../core/stage.ts';
 import { clamp, wrapLabel } from '../components/util.ts';
+import type { MenuState } from '../components/menu.ts';
 import type { PartDrawing } from '../core/look.ts';
 import type { Spring } from '../core/motion.ts';
 
@@ -161,15 +162,6 @@ const list = {
 // bind (components/menu.ts) hides the part named `pick` and assembles the part named `panel` when
 // the menu opens, and reads state.items and state.active; it sets state.active itself.
 const MENU_GLOW = 0.027, MARK_X = 2;
-
-interface MenuState {
-  items: HTMLElement[];
-  /** Each item's top, and how far the rows are scrolled, in voxels. */
-  ys: number[];
-  scrollY?: number;
-  /** The marked item's number, or -1. */
-  active: number;
-}
 
 const menu = {
   pad: 11,

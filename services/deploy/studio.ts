@@ -31,7 +31,7 @@ import type { MapCamera, MapGpu, projectMapPoint } from '../../engine/page/map-g
 import type { PlaceRecord, parseSave } from '../../engine/page/save.ts'
 import type { latLon, place } from '../../engine/runtime/utm.ts'
 import type { HwBuild } from '../../engine/page/hw-ui/theme.ts'
-import type { HardwareRange } from './finish-controls.ts'
+import type { HardwareRange } from '../../engine/kit/src/core/hardware-controls.ts'
 import type { MountOptions, StudioWindow } from './studio-navigation.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))

@@ -32,19 +32,18 @@ import { halo, byTheme } from '../core/light.ts';
 import { listeners } from './util.ts';
 import { anchored, slabOnLight } from './popover.ts';
 import type { Live, PartDefinition } from '../core/stage.ts';
+import type { FloatState } from './popover.ts';
 import type { On } from './util.ts';
 
 /** What `vx-choose` says of the row that was taken: the combobox's field and the command palette's list send it. */
 export interface OptionChoice { option: HTMLElement; value: string }
 
 /** What the float of rows keeps in `live.state`. */
-export interface ComboboxState {
+export interface ComboboxState extends FloatState {
   /** Where the marked row begins, in voxels from the float's top. null: no mark shows. */
   at?: number | null;
   /** Where its middle is. Missing until a row is marked. */
   rowCenter?: number;
-  /** The float stands over its field, not under it. anchored() keeps it (popover.ts). */
-  above?: boolean;
 }
 
 let made = 0;
@@ -167,7 +166,7 @@ function wire(el: HTMLElement, on: On, live: Live<HTMLElement, ComboboxState> | 
   };
   on(el, 'beforetoggle', (e) => { if (e.newState === 'open') sizeToField(); });
   // two casts for popover.ts, which has no types of its own yet: they can go when it has
-  put = anchored(el, on, live as Live<HTMLElement, Required<ComboboxState>> | null, { trigger: () => well, gap: 2, duration: 0.16 } as Parameters<typeof anchored>[3]);
+  put = anchored(el, on, live, { trigger: () => well, gap: 2, duration: 0.16 });
   on(el, 'toggle', (e) => {
     const yes = e.newState === 'open';
     if ((input.getAttribute('aria-expanded') === 'true') !== yes) input.setAttribute('aria-expanded', String(yes));

@@ -165,7 +165,7 @@ export const lampKey = {
   pad: 3,
   plain(el, on) {
     wrapLabel(el);
-    return button.plain(el, on, { momentary: true } as Parameters<typeof button.plain>[2]); // button.ts takes it, which its type does not say yet
+    return button.plain(el, on, { momentary: true });
   },
   build(live, m) {
     const { W, H, el } = live;
