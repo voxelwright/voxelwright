@@ -1,7 +1,7 @@
 # Vox Zakon
 
 A second Vox family, drawn after Zakon in the same cell grid: the Vox Zakon glyph sets
-(`../../src/core/fonts/zakon.js` and `zakon-text.js`) laid flat as web fonts. Ten cells to the
+(`../../src/core/fonts/zakon.ts` and `zakon-text.ts`) laid flat as web fonts. Ten cells to the
 em, so one cell is 2 px at 20 px and one voxel at 40 px. The San Francisco realm sets
 `--vx-key-font` to "Vox Zakon Text" by default (`engine/page/typeface.ts`; `?face=block` uses Vox Text).
 

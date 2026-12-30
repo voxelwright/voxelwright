@@ -1,5 +1,5 @@
 /* The lit look for parts the kit already had: slider, list, menu, dialog, toast, lettering.
-   Their voxels are in src/looks/lit-existing.js. Link this after voxelmorphism.css. Every rule
+   Their voxels are in src/looks/lit-existing.ts. Link this after voxelmorphism.css. Every rule
    holds only inside data-vx-look="lit". Sizes are in voxels. */
 
 /* ---------- lit: slider ---------- */

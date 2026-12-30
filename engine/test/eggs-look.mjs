@@ -16,7 +16,7 @@ if (shots) mkdirSync(shots, { recursive: true })
 const { module, gzipped } = await make()
 check(read('page/eggs-look-css.ts') === module, 'eggs-look-css.ts is what its sources make (else: node engine/eggs-look.mjs)')
 check(gzipped <= 10 * 1024, `the sheet is ${(gzipped / 1024).toFixed(2)} KB gzipped, 10 at most`)
-for (const file of ['eggs.ts', 'eggs-lockers.ts', 'youtube-skyline.ts']) check(!/kit\/src\/index\.js|class(?:Name)?\s*=\s*['"`]vx-(?:button|card|well|popover|tooltip)\b/.test(read(`page/${file}`)), `${file} asks for nothing of the voxel kit's`)
+for (const file of ['eggs.ts', 'eggs-lockers.ts', 'youtube-skyline.ts']) check(!/kit\/src\/index\.ts|class(?:Name)?\s*=\s*['"`]vx-(?:button|card|well|popover|tooltip)\b/.test(read(`page/${file}`)), `${file} asks for nothing of the voxel kit's`)
 
 const RECENTS = JSON.stringify(['Karl the Fog rolls over the Golden Gate, one hour, no music', 'Cable car bells'].map((title, i) => ({ id: `abcdefghij${i}`, kind: 'video', title, url: `https://www.youtube.com/watch?v=abcdefghij${i}` })))
 const LOCKERS = JSON.parse(read('sf/lockers.json'))

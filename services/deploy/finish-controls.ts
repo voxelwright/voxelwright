@@ -1,5 +1,5 @@
-import { benchShortcut, keyIsTaken, mountBench } from '../../engine/kit/src/core/hardware-bench.js'
-import { mountStereoVu } from '../../engine/kit/src/core/hardware-controls.js'
+import { benchShortcut, keyIsTaken, mountBench } from '../../engine/kit/src/core/hardware-bench.ts'
+import { mountStereoVu } from '../../engine/kit/src/core/hardware-controls.ts'
 import type { HwBuild } from '../../engine/page/hw-ui/theme.ts'
 import type { MountOptions, Navigate, StudioWindow } from './studio-navigation.ts'
 
@@ -47,4 +47,4 @@ export function studioShortcut(event: KeyboardEvent, { bays, navigate, turn, sca
 }
 
 export { mountStudio as mount }
-export { capFamily, hardwareWorkspace, renderSwatches, scopePaths } from '../../engine/kit/src/core/hardware-bench.js'
+export { capFamily, hardwareWorkspace, renderSwatches, scopePaths } from '../../engine/kit/src/core/hardware-bench.ts'

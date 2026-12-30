@@ -7,7 +7,7 @@ import test from "node:test";
 import { gzipSync } from "node:zlib";
 import { homeControls, homeControlsCss } from "../generator/home-controls.ts";
 import { trimmedHardwareCss } from "../generator/trim-css.ts";
-import { DIGITS } from "../../../engine/kit/src/core/seven-segment.js";
+import { DIGITS } from "../../../engine/kit/src/core/seven-segment.ts";
 
 // what a browser is sent: its types are stripped (generator/scripts.ts)
 const script = stripTypeScriptTypes(fs.readFileSync(new URL("../static/home/controls.ts", import.meta.url), "utf8"));

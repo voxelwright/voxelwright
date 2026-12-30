@@ -15,7 +15,7 @@ const root = path.dirname(fileURLToPath(import.meta.resolve("voxelmorphism/voxel
 export const PARTS: Record<string, [script: string | null, sheet: string | null]> = {
   // controls (the bar's keys, settings, the park's controls)
   button: ["button", null], toggle: ["toggle", null], toggleButton: ["toggle-button", "toggle-button"],
-  // surfaces, grooves, wells and lamps (lit.js and the core sheet)
+  // surfaces, grooves, wells and lamps (lit.ts and the core sheet)
   card: ["card", null], groove: [null, null], recess: [null, null], lamp: [null, null], lettering: ["lettering", null],
   // a site: the page, its bar, its links
   page: [null, "page"], navbar: ["navbar", "navbar"], navs: ["navs", "navs"],

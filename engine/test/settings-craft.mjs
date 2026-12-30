@@ -444,10 +444,10 @@ check('realm-ui wires it: build binding resynced on open, S after the rebind gua
   assert.match(controls.slice(s, s + 400), /dialog\[open\], \[popover\]:popover-open[\s\S]*navigateSettings\(STUDIO_ROUTE\)/)
   assert.match(rui, /studioKey\.addEventListener\('click', \(\) => \{ if \(studioReachable\(\)\) navigateSettings\(STUDIO_ROUTE\) \}\)/)
   assert.match(rui, /fittingsKey\.addEventListener\('click', \(\) => \{ if \(studioReachable\(\)\) navigateSettings\(FINISH_ROUTE\) \}\)/)
-  assert.doesNotMatch(rui, /kit\/src\/index\.js/, 'realm-ui does not import legacy kit/src/index.js WebGPU stage (#1490)')
-  assert.match(rui, /\.\.\/kit\/src\/core\/sound\.js/, 'realm-ui imports lightweight switch-click audio directly')
+  assert.doesNotMatch(rui, /kit\/src\/index\.ts/, 'realm-ui does not import legacy kit/src/index.ts WebGPU stage (#1490)')
+  assert.match(rui, /\.\.\/kit\/src\/core\/sound\.ts/, 'realm-ui imports lightweight switch-click audio directly')
   const lobbies = readFileSync(join(here, 'page/lobbies.ts'), 'utf8')
-  assert.doesNotMatch(lobbies, /kit\/src\/index\.js/, 'lobbies does not import legacy kit/src/index.js WebGPU stage (#1490)')
+  assert.doesNotMatch(lobbies, /kit\/src\/index\.ts/, 'lobbies does not import legacy kit/src/index.ts WebGPU stage (#1490)')
 })
 
 // ── 5. Footer and the phone ──
@@ -573,7 +573,7 @@ check('radio banks keep their click cues once released from voxels: press on poi
   radio.disabled = true
   root.fire('pointerdown', { button: 0, target: radio })
   assert.deepEqual(heard, [], 'other buttons, repeats, switches and disabled keys are silent')
-  assert.match(readFileSync(join(here, 'page', 'realm-ui', 'controls.ts'), 'utf8'), /if \(!plainOnly\) \{\s*bindBankCues\(panel, \(name, opts\) => kitCue\(name, opts\)\)/, 'bound directly to lightweight kit/src/core/sound.js')
+  assert.match(readFileSync(join(here, 'page', 'realm-ui', 'controls.ts'), 'utf8'), /if \(!plainOnly\) \{\s*bindBankCues\(panel, \(name, opts\) => kitCue\(name, opts\)\)/, 'bound directly to lightweight kit/src/core/sound.ts')
 })
 
 // ── 6. #1331: one lit tab, and it is the focused one ──

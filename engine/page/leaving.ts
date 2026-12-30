@@ -34,7 +34,7 @@ export function leaving(back: () => void): Leaving {
   document.body.append(card)
   // The kit's voxels, where the page has asked for them (first.ts and realm-ui.ts bring its stylesheet): taken on
   // once the card is first shown, as the kit measures what it builds and a hidden card has no size.
-  const kit = new URLSearchParams(location.search).get('kit') !== 'plain' ? import(/* @vite-ignore */ new URL('../kit/src/index.js', import.meta.url).href) as Promise<{ adopt(root?: Element): void }> : null
+  const kit = new URLSearchParams(location.search).get('kit') !== 'plain' ? import(/* @vite-ignore */ new URL('../kit/src/index.ts', import.meta.url).href) as Promise<{ adopt(root?: Element): void }> : null
   let open = false, adopted = false
   const close = () => { if (!open) return; open = false; card.classList.remove('on'); card.hidden = true }
   const leave = () => { close(); back() }

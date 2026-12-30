@@ -16,7 +16,7 @@ at rest. How it works, what it costs and who uses it: [Blocks and the Vox fonts]
 | `serve.mjs` | A local server for the kit's showcase on this renderer and for `proof/`. |
 | `proof/check.html` | Parts made by hand, for the check below. |
 
-The kit loads `renderer.ts` by its TypeScript name (`../kit/src/engine.js`). Every engine
+The kit loads `renderer.ts` by its TypeScript name (`../kit/src/engine.ts`). Every engine
 server strips types as it serves a `.ts` file. `npm run player` writes the same modules as plain
 JavaScript under `dist/`.
 

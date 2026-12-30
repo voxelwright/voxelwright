@@ -1,7 +1,7 @@
 // BayOS World Map search, category pills, snap-sheet physics, and virtual keyboard handling.
 import { cameraMatrices, unprojectToGround } from "../map-gpu.ts"
 import { describeSpot, formatDistance } from "../gps.ts"
-import { MOMENTUM_DECAY, projectMomentum, rubberBand } from "../../kit/src/core/motion.js"
+import { MOMENTUM_DECAY, projectMomentum, rubberBand } from "../../kit/src/core/motion.ts"
 import {
   SEARCH_CATEGORIES, buildSearchIndex, clearRecents, getCategory, iconSvg, saveRecent,
   type SearchCategory, type SearchIndex, type SearchPoi, type SearchResultItem,

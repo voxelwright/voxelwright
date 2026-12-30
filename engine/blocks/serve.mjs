@@ -5,7 +5,7 @@
 // It sends the engine's files with the types stripped from each .ts as the page server does (../serve.mjs), the kit
 // (engine/kit, #434) under /kit/, and keeps what a page posts to /report, one line each: real Safari can be opened but
 // not driven, so a page that measures says what it found itself. The kit's pages import the engine's renderer
-// themselves (kit/src/engine.js), so they run here as they are: /kit/showcase/.
+// themselves (kit/src/engine.ts), so they run here as they are: /kit/showcase/.
 import { createServer } from 'node:http'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'

@@ -2,7 +2,7 @@
 // and a one-row strip while driving on its side. DoorSmash is the flagship app; others register via `registerApp()`.
 // By touch while driving with an app open, it docks clear of the driving keys, the car and the road ahead of it
 // (`computeMobileDriveDock`, #255).
-import { MOMENTUM_DECAY, projectMomentum, rubberBand } from '../kit/src/core/motion.js'
+import { MOMENTUM_DECAY, projectMomentum, rubberBand } from '../kit/src/core/motion.ts'
 import { actions } from './actions.ts'
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'

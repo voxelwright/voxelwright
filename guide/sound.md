@@ -532,7 +532,7 @@ node test/listen.mjs --out clip.webm   # not a check: records picture and sound 
 
 `listen.mjs` records a clip for someone who was not there; it measures nothing. No check can say whether a hammer on brick sounds like one. That is what the lab is for.
 
-The [game-sound skill](https://github.com/voxelwright/voxelwright/blob/main/.agents/skills/game-sound/SKILL.md) holds the sources, measurements and limits behind all of this. The kit's interface cues in `engine/kit/src/core/sound.js` (recorded switch clicks and a few short synthesized cues) are separate from this engine; see [the kit](/kit).
+The [game-sound skill](https://github.com/voxelwright/voxelwright/blob/main/.agents/skills/game-sound/SKILL.md) holds the sources, measurements and limits behind all of this. The kit's interface cues in `engine/kit/src/core/sound.ts` (recorded switch clicks and a few short synthesized cues) are separate from this engine; see [the kit](/kit).
 
 ## Vehicle acoustics
 

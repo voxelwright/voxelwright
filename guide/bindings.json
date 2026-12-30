@@ -462,9 +462,9 @@
     "engine/factory/sculpt/inspect.mjs": "lines:^const modules|^export async function|watch:|[.]sculpt-checks"
   },
   "engine/kit/BUILDING.md": {
-    "engine/kit/src/looks/lit.js": "lines:^rise: |^slab: |^export const (groove|recess|lamp) =|^const (key|bar|notice) =",
-    "engine/kit/src/core/light.js": "lines:^export function (ring|cap|bezel|hole)\\(|^export const (halo|byTheme|warmth) =",
-    "engine/kit/src/core/model.js": "lines:^(box|slab|carve|notch|text|plot|grow)\\(",
+    "engine/kit/src/looks/lit.ts": "lines:^rise: |^slab: |^export const (groove|recess|lamp) =|^const (key|bar|notice) =",
+    "engine/kit/src/core/light.ts": "lines:^export function (ring|cap|bezel|hole)\\(|^export const (halo|byTheme|warmth) =",
+    "engine/kit/src/core/model.ts": "lines:^(box|slab|carve|notch|text|plot|grow)\\(",
     "engine/kit/tools/part.mjs": "lines:^//   PORT"
   },
   "engine/kit/HILL.md": {
@@ -477,44 +477,44 @@
       "license",
       "exports"
     ],
-    "engine/kit/src/index.js": "lines:^export const components",
+    "engine/kit/src/index.ts": "lines:^export const components",
     "engine/kit/tools/serve.mjs": "lines:^const port =|path === '/'",
     "engine/kit/tools/css.mjs": "lines:--check"
   },
   "engine/kit/SPEC.md": {
-    "engine/kit/src/core/materials.js": "lines:^(enamel|signal|chalk|slate|steel|ivory|walnut|leaf|brick|ink): \\{|^day: '#|^toLight:|^shadow:|^seam:",
-    "engine/kit/src/core/motion.js": "lines:^export const (PRESS|RELEASE|SLIDE|CALM)|^const RETURN_DAMPING",
-    "engine/kit/src/core/look.js": "lines:^(rise|travel|slab|float|dialog|well|groove): ",
-    "engine/kit/src/looks/lit.js": "lines:^rise: |^slab: ",
-    "engine/kit/src/core/sound.js": "lines:Math.min\\(1\\.(07|12)|let jitter =",
+    "engine/kit/src/core/materials.ts": "lines:^(enamel|signal|chalk|slate|steel|ivory|walnut|leaf|brick|ink): \\{|^day: '#|^toLight:|^shadow:|^seam:",
+    "engine/kit/src/core/motion.ts": "lines:^export const (PRESS|RELEASE|SLIDE|CALM)|^const RETURN_DAMPING",
+    "engine/kit/src/core/look.ts": "lines:^(rise|travel|slab|float|dialog|well|groove): ",
+    "engine/kit/src/looks/lit.ts": "lines:^rise: |^slab: ",
+    "engine/kit/src/core/sound.ts": "lines:Math.min\\(1\\.(07|12)|let jitter =",
     "engine/kit/css/_kit.css": "lines:^--vx-(ground|ink|press-time|release-time|slide-time):"
   },
   "engine/kit/fonts/vox-block/README.md": {
     "engine/kit/tools/vox-text-build.py": "lines:sys.argv|^U =",
     "engine/kit/tools/vox-text-export.mjs": "lines:process.argv",
-    "engine/kit/src/core/fonts/block.js": "lines:^cap: ",
+    "engine/kit/src/core/fonts/block.ts": "lines:^cap: ",
     "engine/kit/tools/type-inline.py": "lines:^for fam"
   },
   "engine/kit/fonts/vox-sign/README.md": {
     "engine/kit/tools/vox-text-build.py": "lines:sys.argv|^U =",
     "engine/kit/tools/vox-text-export.mjs": "lines:process.argv",
-    "engine/kit/src/core/fonts/sign.js": "lines:^cap: |^id: 'sign'",
+    "engine/kit/src/core/fonts/sign.ts": "lines:^cap: |^id: 'sign'",
     "engine/kit/tools/type-inline.py": "lines:^for fam"
   },
   "engine/kit/fonts/vox-text/README.md": {
     "engine/kit/tools/vox-text-build.py": "lines:sys.argv|^U =",
     "engine/kit/tools/vox-text-export.mjs": "lines:process.argv",
-    "engine/kit/src/core/fonts/sentence.js": "lines:^cap: "
+    "engine/kit/src/core/fonts/sentence.ts": "lines:^cap: "
   },
   "engine/kit/fonts/vox-zakon/README.md": {
     "engine/kit/tools/vox-text-build.py": "lines:sys.argv|^U =",
     "engine/kit/tools/vox-text-export.mjs": "lines:process.argv",
-    "engine/kit/src/core/fonts/zakon.js": "lines:^cap: ",
-    "engine/kit/src/core/fonts/zakon-text.js": "lines:^id: 'zakontext|^cap: ",
+    "engine/kit/src/core/fonts/zakon.ts": "lines:^cap: ",
+    "engine/kit/src/core/fonts/zakon-text.ts": "lines:^id: 'zakontext|^cap: ",
     "engine/page/typeface.ts": "lines:^zakon: \\{"
   },
   "engine/kit/src/core/audio/README.md": {
-    "engine/kit/src/core/sound.js": "lines:^export function (sound|cue)\\(|highshelf|Never replay",
+    "engine/kit/src/core/sound.ts": "lines:^export function (sound|cue)\\(|highshelf|Never replay",
     "engine/kit/src/core/audio/press.wav": "file",
     "engine/kit/src/core/audio/release.wav": "file"
   },
@@ -603,8 +603,8 @@
     "engine/blocks/stage.ts": "lines:SHEET = 1024|tries < 3|sheets.length === 4|copyTextureToTexture",
     "engine/blocks/renderer.ts": "lines:^export async function renderer|ownsCanvas: true",
     "engine/blocks/world.ts": "lines:^export async function stand|more than one lot holds",
-    "engine/kit/src/core/stage.js": "lines:surfaceBytes",
-    "engine/kit/src/index.js": "lines:^function auto\\(|navigator\\?\\.gpu",
+    "engine/kit/src/core/stage.ts": "lines:surfaceBytes",
+    "engine/kit/src/index.ts": "lines:^function auto\\(|navigator\\?\\.gpu",
     "services/site/static/site.ts": "lines:use\\(renderer\\(\\)\\)|use\\(null\\)",
     "engine/kit/tools/vox-text-build.py": "lines:sys.argv|^U =|FontBuilder\\(",
     "engine/kit/css/_kit.css": "lines:font-family: \"Vox",
@@ -1300,25 +1300,25 @@
       "exports",
       "scripts.prepare"
     ],
-    "engine/kit/src/index.js": "lines:^export |^(button|accordion|bubble|navs|calendar), |^function auto\\(",
-    "engine/kit/src/engine.js": "lines:^export",
+    "engine/kit/src/index.ts": "lines:^export |^(button|accordion|bubble|navs|calendar), |^function auto\\(",
+    "engine/kit/src/engine.ts": "lines:^export",
     "engine/kit/css/_kit.css": "lines:^--vx(-[a-z]+)*:",
     "engine/kit/browser.mjs": "lines:^export function copyModules",
-    "engine/kit/src/components/kbd.js": "lines:^(name|selector|build|bind)",
+    "engine/kit/src/components/kbd.ts": "lines:^(name|selector|build|bind)",
     "services/site/generator/kit.ts": "lines:^export const PARTS|^const SHEETS|^export async function buildKit|Missing kit component|entryPoints|ibm-plex-\\(\\?:sans",
     "services/site/package.json": [
       "dependencies.voxelmorphism",
       "scripts.test"
     ],
     "services/site/test/kit.test.mjs": "lines:^test\\(",
-    "engine/kit/src/core/look.js": "lines:^(rise|travel|slab|float|dialog|well|groove): ",
-    "engine/kit/src/looks/lit.js": "lines:^rise: |^slab: |^export const THEMES",
-    "engine/kit/src/core/materials.js": "lines:^export const LIGHTS|^toLight:",
-    "engine/kit/src/core/motion.js": "lines:^export const (PRESS|RELEASE|SLIDE|CALM)",
-    "engine/kit/src/core/stage.js": "lines:rootMargin",
+    "engine/kit/src/core/look.ts": "lines:^(rise|travel|slab|float|dialog|well|groove): ",
+    "engine/kit/src/looks/lit.ts": "lines:^rise: |^slab: |^export const THEMES",
+    "engine/kit/src/core/materials.ts": "lines:^export const LIGHTS|^toLight:",
+    "engine/kit/src/core/motion.ts": "lines:^export const (PRESS|RELEASE|SLIDE|CALM)",
+    "engine/kit/src/core/stage.ts": "lines:rootMargin",
     "engine/kit/src/core/hardware-theme.js": "lines:^export |^const defaultBuild|^(enclosure|keycapMaterial|lightingMode|lightingColor|hardwareFinish|deskMat)[:,]|^'[a-z-]+': preset\\(|data-vx-surface|^const build = choices",
-    "engine/kit/src/core/hardware-controls.js": "lines:^export ",
-    "engine/kit/src/core/sound.js": "lines:^export async function auditionSwitchSound|^const switchImpacts"
+    "engine/kit/src/core/hardware-controls.ts": "lines:^export ",
+    "engine/kit/src/core/sound.ts": "lines:^export async function auditionSwitchSound|^const switchImpacts"
   },
   "guide/living.md": {
     "engine/page/car-entry.ts": "lines:startPhase\\('|activeTarget\\.hasOccupant\\(\\)|activeTarget\\.ejectOccupant|completeMount\\(\\)",
@@ -1555,7 +1555,7 @@
     "engine/page/sound/surface.ts": "types:Part,Surface",
     "engine/page/sound/dsp.ts": "lines:^export const (CEILING|NOTE|SET|BUS)|^const (MV|LEAST)|^registerProcessor|^(glide|place|release)\\(id",
     "engine/page/sound/audio-prefs.ts": "lines:^export const (AUDIO_PREFS_KEY|DEFAULT_AUDIO_PREFS)|^export (function|interface|type)",
-    "engine/kit/src/core/sound.js": "lines:^export function (volume|sound|uiSound)|visibilitychange",
+    "engine/kit/src/core/sound.ts": "lines:^export function (volume|sound|uiSound)|visibilitychange",
     "engine/page/sound/sound.ts": "lines:^export async function sound|^export interface Sound|^const most = reach|^return \\{ gain, pan: side|^for \\(const type of|^if \\(session\\)",
     "engine/page/sound/world.ts": "lines:^export function hearing|^const BLOWS? =|^place = threat|^if \\(radius < 8\\)|^(used|told|drive|carEvent|horn|spoke)\\(|^voice\\.set\\(SET\\.(rain|wind|fire|surf|rumble|muffle|cover),|^if \\(walked > 0\\.75\\)|radio\\.duck\\(|^let shut = scene\\.entered|^const waiting = scene\\.entered|^if \\(waiting !== shut\\)|^if \\(shut\\)",
     "engine/page/sound/music/compose.ts": "lines:^export const (TRIES|MOODS|PACE|RADIO_MOODS)|^name: '(baydrive|twinpeaks|fillmore)'",

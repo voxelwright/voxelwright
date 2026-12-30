@@ -5,7 +5,7 @@ import { modes } from "../modes.ts"
 import { bindBankCues, isStudioShortcut, navigateSettings, STUDIO_ROUTE, studioReachable } from "../settings-console.ts"
 import type { ShooterPrefs } from "../hud-shell.ts"
 import { bindOffline } from "../offline-ui.ts"
-import { cue as kitCue } from "../../kit/src/core/sound.js"
+import { cue as kitCue } from "../../kit/src/core/sound.ts"
 import { FOCUSABLE_SEL, isReducedMotion, type KitApi, type RealmPage } from "./options.ts"
 import { bindAim, initialAim } from "./aim.ts"
 import { bindAudio, initialAudio } from "./audio.ts"
@@ -258,7 +258,7 @@ export function realmControls(page: RealmPage) {
   })
 
   // The Settings console and HUD chrome stay machined CSS (#1372, #1490): wire the lightweight switch-click audio
-  // directly from `kit/src/core/sound.js` without booting the legacy kit WebGPU voxel stage.
+  // directly from `kit/src/core/sound.ts` without booting the legacy kit WebGPU voxel stage.
   if (!plainOnly) {
     bindBankCues(panel, (name, opts) => kitCue(name, opts))
     syncKitSound()

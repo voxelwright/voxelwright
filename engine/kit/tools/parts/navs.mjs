@@ -23,7 +23,7 @@ await open();
 
 // what a nav is, and where its mark is drawn (px from the nav's corner), read from its model
 const read = (id) => p.evaluate(async (id) => {
-  const { MATERIALS } = await import('/kit/src/index.js');
+  const { MATERIALS } = await import('/kit/src/index.ts');
   const name = (i) => Object.keys(MATERIALS).find((k) => MATERIALS[k].id === i);
   const el = document.getElementById(id), l = window.vx.live(el);
   const links = [...el.querySelectorAll('a')], cur = links.find((a) => a.hasAttribute('aria-current'));

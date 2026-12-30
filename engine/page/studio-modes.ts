@@ -1421,7 +1421,7 @@ export function createStudioModes(
           scope.listen(soundSel as unknown as ListenTarget, 'change', () => {
             build = resolveHardwareBuild({ ...build, switchSound: soundSel.value })
             syncUi()
-            void import('../kit/src/core/sound.js').then((m) => m.auditionSwitchSound?.(build.switchSound)).catch(() => {})
+            void import('../kit/src/core/sound.ts').then((m) => m.auditionSwitchSound?.(build.switchSound)).catch(() => {})
           })
         }
         scope.listen(o.keys, 'keydown', (e: KeyboardEvent) => {

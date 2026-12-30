@@ -115,7 +115,7 @@
     "state.json": "The city job's checkpoint under ~/.village/engine/bay."
   },
   "guide/kit.md": {
-    "./kit/src/index.js": "Example import path on a page that serves the kit under kit/.",
+    "./kit/src/index.ts": "Example import path on a page that serves the kit under kit/.",
     "browser/kit/src/index.js": "Package path written by browser.mjs at npm prepare, not in git.",
     "./browser": "Package export subpath in engine/kit/package.json.",
     "./voxelmorphism.css": "Package export subpath in engine/kit/package.json.",

@@ -8,7 +8,7 @@ import { actions } from '../actions.ts'
 import type { Emote } from '../emotes.ts'
 import type { Input } from '../input.ts'
 import { BAYS, radial, type Radial } from '../radial.ts'
-import { cue as kitCue } from '../../kit/src/core/sound.js'
+import { cue as kitCue } from '../../kit/src/core/sound.ts'
 import { EMOTE_SVG, FLICK, handleWheelKey, TAB_HOLD_MS } from './weapons.ts'
 
 /** How far the mouse goes from the middle while the picture holds it, radians of turn, and the share of it where nothing is marked. */

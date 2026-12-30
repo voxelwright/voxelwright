@@ -65,7 +65,7 @@ try {
   await visit('parts/toggle-button.html');
   assert.equal(await page.locator('html').getAttribute('data-rail'), 'spectrum');
   const result = await page.locator('#s-off').evaluate(async el => {
-    const { fitInstrument, theme, THEMES, live } = await import('/kit/src/index.js');
+    const { fitInstrument, theme, THEMES, live } = await import('/kit/src/index.ts');
     const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const emission = () => {
       const lens = live(el).model.parts.find(part => part.name.startsWith('lens'));

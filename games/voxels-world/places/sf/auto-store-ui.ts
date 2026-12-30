@@ -179,7 +179,7 @@ export function autoStoreUi(n: AutoStoreUiNeeds, doc: Document = document): Auto
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(refresh)
     else refresh()
   }
-  void import(new URL('../../../../engine/kit/src/index.js', import.meta.url).href)
+  void import(new URL('../../../../engine/kit/src/index.ts', import.meta.url).href)
     .then((k: { adopt(root?: Element): void; refresh?(el: Element): void }) => { kit = k; if (dialog.open) adoptDialog() })
     .catch(() => {})
 

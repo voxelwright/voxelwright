@@ -1,6 +1,6 @@
 // Master, effects and music, including the console’s own switch clicks.
 import { loadAudioPrefs, saveAudioPrefs, sanitizeAudioPrefs, type AudioPrefs, type AudioPrefsPatch } from "../sound/audio-prefs.ts"
-import { sound as kitSound, volume as soundVolume } from "../../kit/src/core/sound.js"
+import { sound as kitSound, volume as soundVolume } from "../../kit/src/core/sound.ts"
 import { syncSliderVisual, type RealmPage } from "./options.ts"
 import type { RealmDom } from "./markup.ts"
 

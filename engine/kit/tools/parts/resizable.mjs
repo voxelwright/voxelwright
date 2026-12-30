@@ -29,7 +29,7 @@ async function open({ plain = false, width = 1180, script = true, touch = false,
 // one container: its panes' sizes along the split, its grooves and what they say, and how each is drawn
 const read = (p, id) => p.evaluate(async (id) => {
   const root = document.getElementById(id), down = root.dataset.vxWay === 'down';
-  const { MATERIAL_IDS } = await import('/kit/src/core/materials.js');
+  const { MATERIAL_IDS } = await import('/kit/src/core/materials.ts');
   const len = (n) => n.getBoundingClientRect()[down ? 'height' : 'width'];
   const kids = (c) => [...root.children].filter((n) => n.classList.contains(c));
   const gs = kids('vx-resizable-groove');

@@ -29,7 +29,7 @@ async function open({ width = 1180, plain = false, reduced = false, wait = 700 }
 // One chart as it is now: the table's numbers, the scale's words, and what is drawn (in voxels:
 // read from the model's own cells; plain: from the painted marks), all in voxels of the window.
 const read = (p, id) => p.evaluate(async (id) => {
-  const { MATERIALS } = await import('/kit/src/index.js');
+  const { MATERIALS } = await import('/kit/src/index.ts');
   const fig = document.getElementById(id), win = fig.querySelector('.vx-chart-window'), table = fig.querySelector('table');
   const vx = parseFloat(getComputedStyle(win).getPropertyValue('--vx')), wr = win.getBoundingClientRect();
   const value = (c) => { const t = (c.dataset.vxValue ?? c.textContent).trim(); return t === '' ? null : Number(t); };

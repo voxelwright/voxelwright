@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { components, listeners } from '../kit/src/index.js'
+import { components, listeners } from '../kit/src/index.ts'
 import {
   HARDWARE_BUILD_KEY, HARDWARE_OPTIONS, HARDWARE_PICKED_KEY, HARDWARE_PRESETS, SWITCH_SOUNDS,
   applyHardwareBuild, hardwareSwitchSound, linkWithFinish, loadHardwareBuild, resolveHardwareBuild, saveHardwareBuild, takeFinish,
 } from '../kit/src/core/hardware-theme.js'
-import { bindHardwareRange, mountStereoVu } from '../kit/src/core/hardware-controls.js'
+import { bindHardwareRange, mountStereoVu } from '../kit/src/core/hardware-controls.ts'
 import { HARDWARE_CSS_FILES, hardwareCss } from '../kit/tools/css.mjs'
-import { auditionSwitchSound, cue, sound, synthesizeSwitchStroke, volume } from '../kit/src/core/sound.js'
+import { auditionSwitchSound, cue, sound, synthesizeSwitchStroke, volume } from '../kit/src/core/sound.ts'
 
 const read = (name) => readFileSync(new URL(name, import.meta.url), 'utf8')
 const cssSource = hardwareCss()
@@ -523,6 +523,6 @@ test('audition and adopted keys play the same selected profile and the preview s
 test('the generated stylesheet carries the same scoped hardware layer', () => {
   const sheet = read('../kit/voxelmorphism.css')
   for (const name of HARDWARE_CSS_FILES) assert.ok(sheet.includes(read(`../kit/css/${name}`).trim()), `${name}: run node engine/kit/tools/css.mjs`)
-  const entry = read('../kit/src/index.js')
+  const entry = read('../kit/src/index.ts')
   for (const api of ['applyHardwareBuild', 'mountStereoVu', 'bindHardwareRange', 'auditionSwitchSound']) assert.ok(entry.includes(api))
 })

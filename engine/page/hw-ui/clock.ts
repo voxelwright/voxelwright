@@ -1,6 +1,6 @@
 // The kit's figures as one picture, for a readout the WebGPU pass draws. The same path is visible, unlit, behind each
 // active segment.
-import { CLOCK_PLACES, COLON, DIGITS, SEGMENTS } from '../../kit/src/core/seven-segment.js'
+import { CLOCK_PLACES, COLON, DIGITS, SEGMENTS } from '../../kit/src/core/seven-segment.ts'
 
 export function clockFace(time: string, color = '#ff9a46'): string {
   const clock = time.includes(':')

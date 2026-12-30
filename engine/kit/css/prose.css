@@ -2,7 +2,7 @@
    What an article is set in. One class on a container; everything inside is plain HTML:
      <article class="vx-prose"> h2 h3 h4, p, a, ul ol dl, blockquote, small, code, hr … </article>
    Tool: none. Words on the surface, in the text face. The one exception is a quote's rule, which
-   is a standing groove (src/components/prose.js draws it; with no script it is a painted line in
+   is a standing groove (src/components/prose.ts draws it; with no script it is a painted line in
    the same place).
    Every line is a whole number of voxels tall, so what follows a paragraph lands on the grid. */
 

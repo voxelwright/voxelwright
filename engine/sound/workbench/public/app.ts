@@ -21,14 +21,14 @@ import {
   SLIM_FINISHES,
   sound,
   toast as vxToast,
-} from '/kit/src/index.js'
+} from '/kit/src/index.ts'
 import type {
   AudioFileDetail, DraftDetail, LibraryEvent, LibraryStatus, ListedStation, SoundDetail, SoundDraft, SoundItem, SoundKind,
 } from '../library.ts'
 
 // The kit is JavaScript, so its types come from its defaults, and these two seem to take a Document only. They take any part of the page.
 // (Each has a type parameter because the compiler refuses a plain overload that the JavaScript does not seem to answer.)
-declare module '/kit/src/index.js' {
+declare module '/kit/src/index.ts' {
   export function adopt<Part extends Element>(root: Part): unknown
   export function release<Part extends Element>(root: Part): void
 }

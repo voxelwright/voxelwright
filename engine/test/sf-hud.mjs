@@ -119,7 +119,7 @@ const slimKey = (page, sel) => page.evaluate((sel) => { const el = document.quer
  *  how many rows the graphics take, and which words spill out of their seat. */
 const panelBanks = (page) => page.evaluate(async () => {
   const sheet = document.querySelector('link[href*="kit/voxelmorphism.css"]')?.href
-  const kit = sheet ? await import(sheet.replace('voxelmorphism.css', 'src/index.js')).catch(() => null) : null
+  const kit = sheet ? await import(sheet.replace('voxelmorphism.css', 'src/index.ts')).catch(() => null) : null
   const groups = [...document.querySelectorAll('#realm .sky .vx-toggle-group[role="radiogroup"]')].filter((g) => g.checkVisibility())
   if (!groups.length) return null
   const ears = [], offLine = [], spill = []
@@ -1115,7 +1115,7 @@ try {
           const k = await page.evaluate(() => { const r = document.querySelector('#realm .toolkey')?.getBoundingClientRect(); return r && [r.left + r.width / 2, r.top + r.height / 2] })
           check(!!k, 'the tool\'s key is there to press')
           // (The tool key's face, by its words: the kit keeps them on the face as the cap goes down and comes up, kit
-          // stage.js `label`. With the wheel the key is put away while it is open.)
+          // stage.ts `label`. With the wheel the key is put away while it is open.)
           const face = () => page.evaluate(() => { const l = document.querySelector('#realm .toolkey .vx-label'); if (!l) return null; const m = new DOMMatrix(getComputedStyle(l).transform); return [m.m41, m.m42] })
           const apart = (a, b) => (a && b ? Math.hypot(a[0] - b[0], a[1] - b[1]) : null)
           if (k) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: k[0], y: k[1] }] }); await page.waitForTimeout(350) }

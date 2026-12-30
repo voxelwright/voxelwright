@@ -49,7 +49,7 @@ say(quoteEdges, 'reading edges flank the English and Arabic quotes, with the pro
 const knob = (sel) => p.evaluate((sel) => { const el = document.querySelector(sel), l = window.vx.live(el), k = l.model.byName.knob, lit = l.model.byName.lit; const xs = []; for (let i = 0; i < lit.count; i++) if (lit.scales[i] > 0.5) xs.push(lit.rest[i * 3]); return { x: k.tx, far: 1 + l.state.travel, W: l.W, lit: xs.length ? [Math.min(...xs), Math.max(...xs)] : null, on: el.parentElement.querySelector('input').checked }; }, sel);
 let a = await knob(ltr('p-switch', '.vx-toggle:nth-child(1) .vx-switch')), b = await knob(rtl('p-switch', '.vx-toggle:nth-child(1) .vx-switch'));
 say(near(a.x, a.far, 0.05) && a.lit?.[0] === 1.5 && a.lit[1] >= a.x, `switch, left to right, on: the knob is at the right end and the slit runs from one course inside the left wall to the paddle`);
-say(near(b.x, 1, 0.05), `switch, right to left, on: the knob belongs at the left end (x 1); it is at x ${b.x.toFixed(1)} of 1..${b.far}, the right end. Mend: src/looks/lit.js:300 (the same in src/components/toggle.js:37)`);
+say(near(b.x, 1, 0.05), `switch, right to left, on: the knob belongs at the left end (x 1); it is at x ${b.x.toFixed(1)} of 1..${b.far}, the right end. Mend: src/looks/lit.ts:300 (the same in src/components/toggle.ts:37)`);
 say(b.lit && a.lit && b.lit[1] === b.W - 1.5 && b.lit[0] === b.W - a.lit[1],
   `switch, right to left, on: the lit slit mirrors the left-to-right one (${b.lit} across ${b.W} courses)`);
 b = await knob(rtl('p-switch', '.vx-toggle:nth-child(2) .vx-switch'));
@@ -59,7 +59,7 @@ say(near(b.x, b.far, 0.05), `switch, right to left, off: the knob belongs at the
 const fill = (sel) => p.evaluate((sel) => { const l = window.vx.live(document.querySelector(sel)), f = l.model.byName.fill; const xs = []; for (let i = 0; i < f.count; i++) if (f.scales[i] > 0.5) xs.push(f.rest[i * 3]); return { W: l.W, from: Math.min(...xs), to: Math.max(...xs) }; }, sel);
 a = await fill(ltr('p-meter', '.vx-meter')); b = await fill(rtl('p-meter', '.vx-meter'));
 say(a.from < 1 && near(a.to / a.W, 0.3, 0.03), `meter, left to right, 30%: the light fills from the left wall (to ${Math.round(a.to / a.W * 100)}% of the trench)`);
-say(b.to > b.W - 1 && near(b.from / b.W, 0.7, 0.03), `meter, right to left, 30%: the light belongs in the right 30% of the trench; it fills x ${b.from} to ${b.to} of ${b.W}, from the left. Mend: src/looks/lit.js:132 (src/components/meter.js:45)`);
+say(b.to > b.W - 1 && near(b.from / b.W, 0.7, 0.03), `meter, right to left, 30%: the light belongs in the right 30% of the trench; it fills x ${b.from} to ${b.to} of ${b.W}, from the left. Mend: src/looks/lit.ts:132 (src/components/meter.ts:45)`);
 
 // ---- slider: a real press at 80% of its width
 const slide = async (sel) => {
@@ -72,7 +72,7 @@ const slide = async (sel) => {
   await p.mouse.click(x, y);
   await p.waitForTimeout(350);
   const s = await p.evaluate(async sel => {
-    const { SHEAR } = await import('/kit/src/core/stage.js');
+    const { SHEAR } = await import('/kit/src/core/stage.ts');
     const el = document.querySelector(sel), l = window.vx.live(el), thumb = l.model.byName.thumb;
     const index = thumb.mats.findIndex(id => id === window.vx.MATERIALS.ivory.id);
     if (index < 0) throw new Error('Missing fader index');
@@ -87,7 +87,7 @@ const slide = async (sel) => {
 a = await slide(ltr('p-slider', '.vx-slider')); b = await slide(rtl('p-slider', '.vx-slider'));
 say(near(a.value, 80, 4) && near(a.thumb, a.x, 8), `slider, left to right: a press at 80% of its width sets ${a.value}, and the thumb is under the mouse`);
 say(near(b.value, 20, 4), `slider, right to left: the same press sets ${b.value} (the browser's own range runs from the right)`);
-say(near(b.thumb, b.x, 8), `slider, right to left: the thumb belongs under the mouse; it is drawn ${Math.round(Math.abs(b.thumb - b.x))} px away, at the mirror of where the hand is. Mend: src/components/slider.js:36-40`);
+say(near(b.thumb, b.x, 8), `slider, right to left: the thumb belongs under the mouse; it is drawn ${Math.round(Math.abs(b.thumb - b.x))} px away, at the mirror of where the hand is. Mend: src/components/slider.ts:36-40`);
 
 // ---- tabs: a real press on the first, then the arrow keys
 const tabsAt = (sel) => p.evaluate((sel) => { const el = document.querySelector(sel), l = window.vx.live(el), all = [...el.querySelectorAll('[role="tab"]')], i = all.findIndex((t) => t.getAttribute('aria-selected') === 'true'); return { i, focus: all.indexOf(document.activeElement), block: el.getBoundingClientRect().left + l.model.byName.block.tx * l.vx, tab: all[i].getBoundingClientRect().left, xs: all.map((t) => Math.round(t.getBoundingClientRect().left)) }; }, sel);
@@ -111,7 +111,7 @@ const arrows = async (sel, name, first) => {
 a = await arrows(ltr('p-tabs', '.vx-tabs'), 'left to right', 'left');
 say(a.fwd === 1 && a.back === 0, `tabs, left to right: ${a.want} goes to the tab on the right, ${a.other} comes back`);
 b = await arrows(rtl('p-tabs', '.vx-tabs'), 'right to left', 'right');
-say(b.fwd === 1 && b.back === 0, `tabs, right to left: ${b.want} belongs to the tab on its left (the second); it chose tab ${b.fwd + 1} of 3${b.fwd === 2 ? ', the one at the far end' : ''}. Mend: src/components/tabs.js:62`);
+say(b.fwd === 1 && b.back === 0, `tabs, right to left: ${b.want} belongs to the tab on its left (the second); it chose tab ${b.fwd + 1} of 3${b.fwd === 2 ? ', the one at the far end' : ''}. Mend: src/components/tabs.ts:62`);
 
 // ---- button: a key with an icon
 const icon = (sel, look) => p.evaluate(([sel, look]) => {
@@ -128,10 +128,10 @@ const icon = (sel, look) => p.evaluate(([sel, look]) => {
 }, [sel, look]);
 a = await icon(ltr('p-button', '[data-vx-icon]')); b = await icon(rtl('p-button', '[data-vx-icon]'));
 say(a.pad[1] === 60 && b.pad[0] === 60, `button with an icon: the room kept for the icon is at the end of the line both ways (right ${a.pad[1]} px, and left ${b.pad[0]} px right to left)`);
-say(!!a.glyph && !!b.glyph, `button with an icon, lit look: an icon belongs in that room; none is drawn, in either direction (this is not a fault of direction). Mend: src/looks/lit.js:19-37, the key's build has no icon; src/components/button.js:25-32 has`);
+say(!!a.glyph && !!b.glyph, `button with an icon, lit look: an icon belongs in that room; none is drawn, in either direction (this is not a fault of direction). Mend: src/looks/lit.ts:19-37, the key's build has no icon; src/components/button.ts:25-32 has`);
 a = await icon(ltr('p-button', '[data-vx-icon]'), 'default'); b = await icon(rtl('p-button', '[data-vx-icon]'), 'default');
 say(a.glyph && a.glyph[0] > a.words[1], 'button with an icon, the base look, left to right: the chevron is drawn after the words');
-say(b.glyph && b.glyph[1] < b.words[0], `button with an icon, the base look, right to left: the chevron belongs left of the words, in the room kept for it; it is drawn at x ${b.glyph?.map(Math.round).join('..')} and the words are at ${b.words.map(Math.round).join('..')}: on top of them. Mend: src/components/button.js:30`);
+say(b.glyph && b.glyph[1] < b.words[0], `button with an icon, the base look, right to left: the chevron belongs left of the words, in the room kept for it; it is drawn at x ${b.glyph?.map(Math.round).join('..')} and the words are at ${b.words.map(Math.round).join('..')}: on top of them. Mend: src/components/button.ts:30`);
 await icon(ltr('p-button', '[data-vx-icon]'), ''); await icon(rtl('p-button', '[data-vx-icon]'), '');
 
 // ---- the kit's list: its mark and its padding
@@ -154,7 +154,7 @@ const tray = (sel) => p.evaluate((sel) => {
 }, sel);
 a = await tray(ltr('p-list', '.vx-list')); b = await tray(rtl('p-list', '.vx-list'));
 say(a.mark[1] < 4 && a.pad[0] > a.pad[1], `list, left to right: the mark of the current row is at the left, where the row begins, and the row keeps ${a.pad[0]} px for it there`);
-say(b.mark[0] > b.W - 4, `list, right to left: the mark belongs at the right, where the row begins; it is at x ${b.mark[0]}..${b.mark[1]} of ${b.W}, the left. Mend: src/components/list.js:26`);
+say(b.mark[0] > b.W - 4, `list, right to left: the mark belongs at the right, where the row begins; it is at x ${b.mark[0]}..${b.mark[1]} of ${b.W}, the left. Mend: src/components/list.ts:26`);
 say(b.pad[1] > b.pad[0], `list, right to left: the room for the mark belongs at the right; the row has ${b.pad[0]} px at the left and ${b.pad[1]} px at the right, as it has left to right. Mend: voxelmorphism.css:307 and :310 (padding given as four physical sides)`);
 
 // ---- what turns as it should
@@ -236,7 +236,7 @@ const keysPlain = async (sel) => {
 };
 a = await keysPlain(ltr('p-tabs', '.vx-tabs')); b = await keysPlain(rtl('p-tabs', '.vx-tabs'));
 say(a[1] === 1, `tabs, plain, left to right: ${a[0]} goes to the tab on the right`);
-say(b[1] === 1, `tabs, plain, right to left: ${b[0]} belongs to the tab on its left (the second); it chose tab ${b[1] + 1} of 3. Mend: src/plain.js:37`);
+say(b[1] === 1, `tabs, plain, right to left: ${b[0]} belongs to the tab on its left (the second); it chose tab ${b[1] + 1} of 3. Mend: src/plain.ts:37`);
 // the list: a painted mark
 const mark = (sel) => q.evaluate((sel) => {
   const li = document.querySelector(sel + ' li[aria-current]'), cs = getComputedStyle(li), be = getComputedStyle(li, '::before'), r = li.getBoundingClientRect();

@@ -67,7 +67,7 @@ async function specimens(plain) {
       await assertNativeVoxels(fitted);
       // A real kit instance and canvas still need geometry.
       await page.evaluate(async () => {
-        const { adopt, define } = await import('/kit/src/index.js');
+        const { adopt, define } = await import('/kit/src/index.ts');
         define({ name: 'empty-specimen', selector: '#empty-specimen', build(live, model) { model.part('empty'); } });
         const el = document.createElement('button');
         el.id = 'empty-specimen';
@@ -119,7 +119,7 @@ async function audit() {
       const hosts = page.locator(`:is(${families.join(',')}):not([data-plain], [data-plain] *):visible`);
       await page.waitForSelector('html[data-ready]', { timeout: 10000 });
       await page.evaluate(async () => {
-        const { ready } = await import('/kit/src/index.js');
+        const { ready } = await import('/kit/src/index.ts');
         await ready();
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       });

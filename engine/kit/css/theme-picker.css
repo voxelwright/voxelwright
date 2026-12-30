@@ -2,7 +2,7 @@
    The one place a site's theme is set from: a bank of seats for the theme, each with a lamp of
    that theme's own accent, and a bank for the time of day. The banks are the kit's trench of
    seats (.vx-toggle-group, one of many); this file lays the two side by side and sets the lamp
-   in its seat. src/components/theme-picker.js fills the theme bank from THEMES and does the
+   in its seat. src/components/theme-picker.ts fills the theme bank from THEMES and does the
    choosing.
      <div class="vx-theme-picker">
        <div class="vx-toggle-group" role="radiogroup" aria-label="Theme" data-vx-pick="theme" data-vx-size="small"></div>

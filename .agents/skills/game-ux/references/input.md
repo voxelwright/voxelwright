@@ -70,7 +70,7 @@ re-lock on the same Escape loops between lock and refusal.
 
 XAG 112: the UI "is fully navigable by keyboard and controller digital input alone", and moving past the last
 item returns to the first. XAG 107: menus by "single, non-simultaneous key presses". In practice: D-pad and left
-stick move focus with the same roving focus the kit's tabs use (`plain.js` `behave`); A/Cross confirms, B/Circle
+stick move focus with the same roving focus the kit's tabs use (`plain.ts` `behave`); A/Cross confirms, B/Circle
 backs out, Start opens Settings. Today Start (button 9) and D-pad left (14) are read but bound to nothing.
 
 ## Dead zones and curves

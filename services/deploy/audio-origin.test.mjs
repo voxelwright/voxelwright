@@ -117,7 +117,7 @@ describe('hosted audio origin security (origin secret, owner auth, public saniti
       await proxiedHealth.body?.cancel()
 
       // Hosted mode does not serve local dev static/kit routes even with origin secret.
-      const kitHosted = await fetch(`${srv.url}/kit/src/index.js`, { headers: { 'X-VW-Origin-Secret': originSecret } })
+      const kitHosted = await fetch(`${srv.url}/kit/src/index.ts`, { headers: { 'X-VW-Origin-Secret': originSecret } })
       assert.equal(kitHosted.status, 404)
       await kitHosted.body?.cancel()
 
