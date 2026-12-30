@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Encodes the two video eggs for the window screen from source files kept outside
 // the repo. Only what the windows need ships: 160 × 120 frames (the window screen
 // is about 110 panes tall) and the audio, in one small MP4 each, H.264 Main and
@@ -22,7 +21,14 @@ const out = eggOverlay;
 if (!out) throw Error("Set VOXELWRIGHT_EGG_MEDIA to the private media directory.");
 const LIMIT = 25 * 1024 * 1024; // Cloudflare static assets, per file.
 
-const eggs = {
+interface EggSpec {
+  file: string;
+  vf: string;
+  fps: number;
+  crf: number;
+  tune: string;
+}
+const eggs: Record<"rick" | "apple", EggSpec> = {
   // Crop the pillarbox to the 4:3 picture; keep the source's 25 fps.
   rick: { file: "rick.mp4", vf: "crop=640:480:107:0,scale=160:120:flags=area", fps: 25, crf: 27, tune: "film" },
   // Shadow art: flat black and white shapes compress very well.
@@ -33,7 +39,7 @@ if (!values.rick && !values.apple) {
   console.error("Usage: node scripts/landing/encode-eggs.ts --rick <source> --apple <source>");
   process.exit(1);
 }
-for (const [name, egg] of Object.entries(eggs)) {
+for (const [name, egg] of Object.entries(eggs) as [keyof typeof eggs, EggSpec][]) {
   const source = values[name];
   if (!source) continue;
   const target = resolve(out, egg.file);

@@ -1,4 +1,3 @@
-// @ts-nocheck
 // node scripts/seed-commit.ts <worktree> <flag> "<message>"
 //
 // Commits a seed's change, from the checkout you trust: the files of features/<flag>/ and
@@ -18,7 +17,7 @@ import { commonDir, git, recordOf } from "../lib/worktree.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const quote = (s: string) => JSON.stringify(String(s)).replace(/[^\x20-\x7e]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
-const stop = (code: number, message: string) => { console.error(`seed-commit: ${message}`); process.exit(code); };
+const stop: (code: number, message: string) => never = (code, message) => { console.error(`seed-commit: ${message}`); process.exit(code); };
 process.on("uncaughtException", (e) => stop(2, `could not run: ${quote(e?.message ?? e)}`));
 
 const [dir, flag, message, ...rest] = process.argv.slice(2);
@@ -52,8 +51,8 @@ if (odd.length) stop(1, `nothing was committed. A feature holds plain files of i
 
 const at = [`--git-dir=${record}`, `--work-tree=${cand}`];
 const paths = [`features/${flag}`, "site.config.mjs"];
-try { git(ROOT, ...at, "add", "--", ...paths); } catch (e) { stop(1, `nothing was committed: ${quote(e.stderr || e.message)}`); }
+try { git(ROOT, ...at, "add", "--", ...paths); } catch (e) { stop(1, `nothing was committed: ${quote((e as { stderr?: string; message?: string }).stderr || (e as Error).message)}`); }
 if (git(ROOT, ...at, "diff", "--cached", "--name-only", "--", ...paths) === "") stop(1, `nothing to commit in features/${flag}/ or site.config.mjs.`);
 // only those paths, whatever else an earlier command may have staged
-try { git(ROOT, "-c", `user.name=${name}`, "-c", `user.email=${email}`, "-c", "commit.gpgsign=false", ...at, "commit", "--quiet", "--no-verify", "-m", line, "--", ...paths); } catch (e) { stop(1, `nothing was committed: ${quote(e.stderr || e.message)}`); }
+try { git(ROOT, "-c", `user.name=${name}`, "-c", `user.email=${email}`, "-c", "commit.gpgsign=false", ...at, "commit", "--quiet", "--no-verify", "-m", line, "--", ...paths); } catch (e) { stop(1, `nothing was committed: ${quote((e as { stderr?: string; message?: string }).stderr || (e as Error).message)}`); }
 console.log(`seed-commit: ${git(ROOT, `--git-dir=${record}`, "rev-parse", "HEAD")}`);

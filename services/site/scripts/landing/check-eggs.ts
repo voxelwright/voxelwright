@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Smoke test the production build on loopback with WebGPU-capable Chrome.
 import { eggOverlay } from "../../lib/egg-overlay.ts";
 import { pixels } from "./png-pixels.ts";
@@ -6,27 +5,28 @@ import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { serveLanding } from "./serve-landing.ts";
+import type { Page } from "playwright";
+import { serveLanding, type LandingServer } from "./serve-landing.ts";
 
 const require = createRequire(import.meta.url);
-const { chromium } = require(process.env.PLAYWRIGHT ?? "playwright");
+const { chromium } = require(process.env.PLAYWRIGHT ?? "playwright") as typeof import("playwright");
 const out = process.env.OUT ?? ".shots/eggs";
 await mkdir(out, { recursive: true });
 
 const browser = await chromium.launch({ channel: "chrome", args: ["--enable-unsafe-webgpu"] });
-const errors = [];
-let server;
+const errors: string[] = [];
+let server: LandingServer | undefined;
 
-function observe(page) {
+function observe(page: Page) {
   page.on("pageerror", (error) => errors.push(error.message));
-  const greetings: (string | string[])[] = [];
-  page.on("console", (message: { text: () => string | string[] }) => {
+  const greetings: string[] = [];
+  page.on("console", (message) => {
     if (message.text().includes("General Kenobi.")) greetings.push(message.text());
   });
   return greetings;
 }
 
-function park(page) {
+function park(page: Page) {
   return {
     link: page.locator(".park-sign a").first(),
     status: page.locator(".egg-status"),
@@ -40,7 +40,7 @@ try {
   if (!process.env.BASE) {
     server = await serveLanding();
   }
-  const base = new URL(process.env.BASE ?? server.base).href;
+  const base = new URL(process.env.BASE ?? server!.base).href;
   // Start the live checks with a light saved setting so startup on slower test
   // hosts leaves headroom. The test then drives the real graphics controls.
   const context = await browser.newContext({
@@ -71,7 +71,7 @@ try {
   const b = link.locator(".breakable-b");
 
   async function openLive() {
-    assert.ok((await page.goto(base)).ok(), "production home responds");
+    assert.ok((await page.goto(base))!.ok(), "production home responds");
     await live.waitFor({ timeout: 8000 });
     await pause.click();
     assert.equal(await pause.getAttribute("aria-pressed"), "true");
@@ -92,7 +92,7 @@ try {
   assert.equal(await sound.getAttribute("aria-pressed"), "false");
   await summary.click();
   await page.locator('[data-sign="support"]').click();
-  assert.equal(await support.evaluate((button) => button.getRootNode().activeElement === button), true);
+  assert.equal(await support.evaluate((button) => (button.getRootNode() as ShadowRoot).activeElement === button), true);
   await page.keyboard.type("iddqd");
   assert.equal(await status.innerText(), "");
 
@@ -103,7 +103,7 @@ try {
   assert.equal(await support.isVisible(), false);
 
   const expectScale = (factor: number) => page.waitForFunction((factor: number) => {
-    const canvas = document.querySelector(".park-canvas");
+    const canvas = document.querySelector<HTMLCanvasElement>(".park-canvas")!;
     return canvas.width === Math.round(canvas.clientWidth * Math.min(devicePixelRatio, 2) * factor);
   }, factor);
   await expectScale(0.5);
@@ -122,9 +122,9 @@ try {
   assert.equal(await summary.evaluate((node: Element | null) => document.activeElement === node), true);
 
   await page.evaluate(() => window.scrollTo(0, 0));
-  const view = await canvas.boundingBox();
+  const view = (await canvas.boundingBox())!;
   const shoot = async (x: number, y: number) => {
-    const box = await canvas.boundingBox();
+    const box = (await canvas.boundingBox())!;
     await page.mouse.click(box.x + x * box.width, box.y + y * box.height);
   };
   // Sample the sky between the original and largest moon radii. A brighter
@@ -135,9 +135,9 @@ try {
       y: Math.round(view.y + view.height * 0.14),
       width: 1, height: 1,
     } });
-    return page.evaluate(async (url: string | URL | Request) => {
+    return page.evaluate(async (url: string) => {
       const bitmap = await createImageBitmap(await (await fetch(url)).blob());
-      const ctx = new OffscreenCanvas(1, 1).getContext("2d");
+      const ctx = new OffscreenCanvas(1, 1).getContext("2d")!;
       ctx.drawImage(bitmap, 0, 0);
       return ctx.getImageData(0, 0, 1, 1).data[0];
     }, "data:image/png;base64," + png.toString("base64"));
@@ -175,7 +175,7 @@ try {
   await summary.press("Escape");
 
   async function holdB() {
-    const box = await b.boundingBox();
+    const box = (await b.boundingBox())!;
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.mouse.down();
     await page.waitForTimeout(600);
@@ -288,9 +288,9 @@ try {
   const mobilePark = park(mobile);
   const mobileB = mobilePark.link.locator(".breakable-b");
   const finger = await touchContext.newCDPSession(mobile);
-  const touch = (type: string, touchPoints = []) => finger.send("Input.dispatchTouchEvent", { type, touchPoints });
+  const touch = (type: "touchStart" | "touchEnd" | "touchMove" | "touchCancel", touchPoints: { x: number; y: number }[] = []) => finger.send("Input.dispatchTouchEvent", { type, touchPoints });
   async function startTouch() {
-    const box = await mobileB.boundingBox();
+    const box = (await mobileB.boundingBox())!;
     const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
     await touch("touchStart", [point]);
   }
@@ -321,7 +321,7 @@ try {
   // The city and its destination also fill a phone when there is no GPU.
   const stillPage = await browser.newPage({ viewport: { width: 390, height: 844 } });
   const fetched: string[] = [];
-  stillPage.on("request", (r: { url: () => string | URL }) => fetched.push(new URL(r.url()).pathname));
+  stillPage.on("request", (r) => fetched.push(new URL(r.url()).pathname));
   await stillPage.addInitScript(() => Object.defineProperty(navigator, "gpu", { value: undefined }));
   await stillPage.goto(base);
   await stillPage.locator('.overlook[data-scene] [data-sign="local-blog"][data-hit]').waitFor();

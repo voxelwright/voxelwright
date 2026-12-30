@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Browser check for the window screen (static/landing/screen.js) and the Matrix egg
 // on the production build. It counts the egg's own passes by pipeline label, so it
 // does not depend on pixel noise, and compares pixels only where the scene is held
@@ -8,14 +7,40 @@ import assert from "node:assert/strict";
 import { mkdir, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { serveLanding } from "./serve-landing.ts";
+import type { Page } from "playwright";
+import { serveLanding, type LandingServer } from "./serve-landing.ts";
+
+interface MatrixStats {
+  map: number;
+  screen: number;
+  grade: number;
+  fog: number;
+  frames: number;
+  bakes: number;
+  [key: string]: number;
+}
+
+interface LandingWorld {
+  beacons: [number, number, number][];
+  frame: unknown;
+  cloth: { from: [number, number, number]; to: [number, number, number] };
+}
+
+type SurveyProject = (p: [number, number, number], frame: unknown, w: number, h: number) => [number, number, number];
+
+declare global {
+  interface Window {
+    __matrix?: MatrixStats;
+    __world?: () => LandingWorld;
+  }
+}
 
 const require = createRequire(import.meta.url);
-const { chromium } = require(process.env.PLAYWRIGHT ?? "playwright");
+const { chromium } = require(process.env.PLAYWRIGHT ?? "playwright") as typeof import("playwright");
 const out = process.env.OUT ?? ".shots/matrix";
 await mkdir(out, { recursive: true });
 
-const LABELS = { "Window map": "map", "Window screen": "screen", "Mood grade": "grade", "Marine layer": "fog" };
+const LABELS: Record<string, "map" | "screen" | "grade" | "fog"> = { "Window map": "map", "Window screen": "screen", "Mood grade": "grade", "Marine layer": "fog" };
 function count() {
   const n = (window.__matrix = { map: 0, screen: 0, grade: 0, fog: 0, frames: 0, bakes: 0 });
   const pass = GPURenderPassEncoder.prototype;
@@ -44,13 +69,13 @@ function count() {
 const counter = `const LABELS = ${JSON.stringify(LABELS)};\n(${count})();`;
 
 const browser = await chromium.launch({ channel: "chrome", args: ["--enable-unsafe-webgpu"] });
-const errors = [];
-let server;
+const errors: string[] = [];
+let server: LandingServer | undefined;
 try {
   server = await serveLanding();
   const base = server.base;
   const home = (await readFile(join(server.root, "landing/home.js"), "utf8")) + "\nwindow.__world = () => world;";
-  async function open({ width = 1440, height = 900, scale = 1, scheme = "dark", preset = "high", motion = "no-preference", mobile = false }: { scheme?: string; preset?: string; width?: number; height?: number; scale?: number; mobile?: boolean; motion?: string }) {
+  async function open({ width = 1440, height = 900, scale = 1, scheme = "dark", preset = "high", motion = "no-preference", mobile = false }: { scheme?: "light" | "dark"; preset?: string; width?: number; height?: number; scale?: number; mobile?: boolean; motion?: "no-preference" | "reduce" }) {
     const context = await browser.newContext({
       viewport: { width, height },
       deviceScaleFactor: scale,
@@ -74,20 +99,21 @@ try {
     const page = await context.newPage();
     page.on("pageerror", (error) => errors.push(error.message));
     page.on("console", (message) => ["error", "warning"].includes(message.type()) && errors.push(message.text()));
-    assert.ok((await page.goto(base)).ok(), "home responds");
+    assert.ok((await page.goto(base))!.ok(), "home responds");
     return { context, page };
   }
-  const live = (page) => page.locator(".overlook[data-live]").waitFor({ timeout: 20000 });
-  const reset = (page) => page.evaluate(() => Object.keys(window.__matrix).forEach((k) => (window.__matrix[k] = 0)));
-  const read = (page) => page.evaluate(() => ({ ...window.__matrix }));
-  const status = (page) => page.locator(".egg-status").innerText();
-  const inMatrix = (page) => page.locator(".overlook").evaluate((el) => el.hasAttribute("data-matrix"));
+  const live = (page: Page) => page.locator(".overlook[data-live]").waitFor({ timeout: 20000 });
+  const reset = (page: Page) => page.evaluate(() => Object.keys(window.__matrix!).forEach((k) => (window.__matrix![k] = 0)));
+  const read = (page: Page) => page.evaluate(() => ({ ...window.__matrix! }));
+  const status = (page: Page) => page.locator(".egg-status").innerText();
+  const inMatrix = (page: Page) => page.locator(".overlook").evaluate((el) => el.hasAttribute("data-matrix"));
   // A red tower light on screen, in CSS pixels.
-  const beacon = (page) =>
+  const beacon = (page: Page) =>
     page.evaluate(async () => {
-      const { project } = await import("/landing/survey.js");
-      const world = window.__world();
-      const box = document.querySelector(".park-canvas").getBoundingClientRect();
+      // @ts-expect-error /landing/survey.js is a browser runtime URL served from static/landing/survey.js
+      const { project } = (await import("/landing/survey.js")) as { project: SurveyProject };
+      const world = window.__world!();
+      const box = document.querySelector(".park-canvas")!.getBoundingClientRect();
       const seen = world.beacons
         .map((p) => project(p, world.frame, box.width, box.height))
         .filter(([x, y, z]) => z > 0 && x > 30 && x < box.width - 30 && y > 30 && y < box.height * 0.6);
@@ -224,15 +250,16 @@ try {
   }
 
   // Phone, by touch: the billboard swaps its controls for the exit plate.
-  for (const scheme of ["dark", "light"]) {
+  for (const scheme of ["dark", "light"] as const) {
     const { context, page } = await open({ width: 390, height: 844, scale: 3, mobile: true, scheme, preset: "medium" });
     await live(page);
     await page.waitForTimeout(3000);
     // No red light's reach covers the moon, which a night tap resizes.
     const clash = await page.evaluate(async () => {
-      const { project } = await import("/landing/survey.js");
-      const world = window.__world();
-      const { width, height } = document.querySelector(".park-canvas").getBoundingClientRect();
+      // @ts-expect-error /landing/survey.js is a browser runtime URL served from static/landing/survey.js
+      const { project } = (await import("/landing/survey.js")) as { project: SurveyProject };
+      const world = window.__world!();
+      const { width, height } = document.querySelector(".park-canvas")!.getBoundingClientRect();
       const reach = Math.max(18, height * 0.025), moon = Math.max(14, height * 0.044);
       return world.beacons.map((p) => project(p, world.frame, width, height))
         .some(([x, y, z]) => z > 0 && Math.hypot(x - width * 0.7, y - height * 0.14) < reach + moon);
@@ -243,7 +270,7 @@ try {
     assert.equal(await inMatrix(page), true, "a tapped tower light enters on a phone");
     await page.waitForTimeout(6000);
     // The directory turns digital: its controls give way to one Exit the Matrix plate.
-    const exit = await page.locator('[data-sign="matrix-exit"][data-hit]').boundingBox();
+    const exit = (await page.locator('[data-sign="matrix-exit"][data-hit]').boundingBox())!;
     assert.ok(exit.width >= 44 && exit.height >= 44, "the exit plate is a full touch target");
     for (const id of ["time", "pause", "sound", "postcard", "view"])
       assert.equal(await page.locator(`[data-sign="${id}"][data-hit]`).count(), 0, `${id} gives way on the billboard`);

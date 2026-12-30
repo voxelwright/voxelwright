@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Checks moving between pages in real browsers: the view transitions run and carry the bar and the
 // title, a page prepared ahead takes up the finish chosen meanwhile, Back returns the title to its
 // card, and WebKit just navigates.
@@ -23,13 +22,46 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
+import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import type { Page } from "playwright";
 import { build } from "../generator/build.ts";
 import { startServer } from "./serve.ts";
 
+interface TransitionReveal {
+  vt: boolean;
+  ran: boolean | null;
+  types?: string[];
+  parts?: string[];
+}
+
+interface MovesLog {
+  url: string;
+  prerendered: boolean;
+  activationStart: number | null;
+  deliveryType: string | null;
+  gpuWhilePrerendering: number;
+  shows: { persisted: boolean }[];
+  reveals: TransitionReveal[];
+}
+
+declare global {
+  interface Window {
+    __moves?: MovesLog;
+    __seek?: (ms: CSSNumberish | null) => Promise<number>;
+    __release?: () => void;
+  }
+  interface Document {
+    prerendering?: boolean;
+  }
+  interface AnimationEffect {
+    pseudoElement?: string | null;
+  }
+}
+
 const require = createRequire(import.meta.url);
-const { chromium, webkit } = require(process.env.PLAYWRIGHT ?? "playwright");
+const { chromium, webkit } = require(process.env.PLAYWRIGHT ?? "playwright") as typeof import("playwright");
 const ROOT = path.resolve(import.meta.dirname, "..");
 const out = path.resolve(ROOT, process.env.OUT ?? ".shots/transitions");
 fs.mkdirSync(out, { recursive: true });
@@ -43,7 +75,7 @@ async function serveBuilt(mount: string) {
   await build({ outDir: site, drafts: true, dev: false, site: { ...config, base: mount } });
   const server = await startServer({ root: site, port: 0, host: "127.0.0.1" });
   servers.push(server);
-  return `http://127.0.0.1:${server.address().port}`;
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }
 let base: string;
 const POST = "/blog/kitchen-sink/";
@@ -61,15 +93,15 @@ const MEDIUM = JSON.stringify({ preset: "medium", scale: 0.5, dynamic: false, ta
 // part in, and any GPU adapter asked for while it is still prerendering.
 function recorder() {
   if (location.protocol === "about:") return;
-  const nav = () => performance.getEntriesByType("navigation")[0];
+  const nav = () => performance.getEntriesByType("navigation")[0] as (PerformanceNavigationTiming & { activationStart?: number; deliveryType?: string }) | undefined;
   const log = (window.__moves = {
     url: location.href,
     prerendered: document.prerendering === true,
-    activationStart: null,
-    deliveryType: null,
+    activationStart: null as number | null,
+    deliveryType: null as string | null,
     gpuWhilePrerendering: 0,
     shows: [] as { persisted: boolean }[],
-    reveals: [] as { vt: boolean; ran: boolean | null }[],
+    reveals: [] as TransitionReveal[],
   });
   const done = () => { log.activationStart = nav()?.activationStart ?? 0; log.deliveryType = nav()?.deliveryType ?? ""; };
   if (document.prerendering) document.addEventListener("prerenderingchange", done, { once: true });
@@ -80,21 +112,21 @@ function recorder() {
   }
   addEventListener("pageshow", (e) => log.shows.push({ persisted: e.persisted }));
   addEventListener("pagereveal", (e) => {
-    const entry = { vt: !!e.viewTransition, ran: null as boolean | null };
+    const entry: TransitionReveal = { vt: !!e.viewTransition, ran: null };
     log.reveals.push(entry);
     sessionStorage.setItem("check-transitions-reveals", String(1 + Number(sessionStorage.getItem("check-transitions-reveals"))));
     e.viewTransition?.ready.then(
       () => {
         entry.ran = true;
-        entry.types = [...(e.viewTransition.types ?? [])];
-        entry.parts = document.getAnimations().map((a) => a.effect?.pseudoElement).filter(Boolean);
+        entry.types = [...(e.viewTransition!.types ?? [])];
+        entry.parts = document.getAnimations().map((a) => a.effect?.pseudoElement).filter(Boolean) as string[];
         // filming: hold the transition so it can be shown at exact moments
         if (sessionStorage.getItem("check-transitions-film")) {
           const held = document.getAnimations().filter((a) => a.effect?.pseudoElement?.startsWith("::view-transition"));
           for (const a of held) a.pause();
           window.__seek = (ms: CSSNumberish | null) => {
             for (const a of held) a.currentTime = ms;
-            return new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+            return new Promise<number>((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
           };
           window.__release = () => { for (const a of held) a.play(); };
         }
@@ -104,38 +136,62 @@ function recorder() {
   });
 }
 const settled = "(() => { const r = window.__moves?.reveals.at(-1); return !!r && (!r.vt || r.ran !== null); })()";
-const has = (reveal: { parts: string | string[] }, ...parts: string[]) => parts.every((p) => reveal.parts?.includes(p));
+const has = (reveal: TransitionReveal, ...parts: string[]) => parts.every((p) => reveal.parts?.includes(p));
 const TITLE = ["::view-transition-old(page-title)", "::view-transition-new(page-title)"];
 const BAR = ["::view-transition-old(site-bar)", "::view-transition-new(site-bar)"];
 
 // ---------------------------------------------------------------------------------------------
 // 1. Prerendering, through the tab.
 
+interface CdpTargetInfo {
+  targetId: string;
+  type: string;
+}
+
+interface CdpEvent {
+  method: string;
+  params: {
+    targetInfo?: CdpTargetInfo;
+    sessionId?: string;
+    ruleSet?: { errorType?: string };
+    key?: { url: string };
+    status?: string;
+    prerenderStatus?: string;
+  };
+}
+
+interface CdpReply {
+  id?: number;
+  error?: { message: string };
+  result?: unknown;
+}
+
 async function chromeOverTab() {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "chrome-transitions-"));
-  const proc = spawn(CHROME, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run",
+  const proc = spawn(CHROME!, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run",
     "--no-default-browser-check", "--enable-unsafe-webgpu", "--window-size=1280,800", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
   const url = await new Promise<string>((resolve, reject) => {
     let text = "";
-    proc.stderr.on("data", (d: string) => { text += d; const m = text.match(/DevTools listening on (ws:\/\/\S+)/); if (m) resolve(m[1]); });
+    proc.stderr.on("data", (d: Buffer | string) => { text += d; const m = text.match(/DevTools listening on (ws:\/\/\S+)/); if (m) resolve(m[1]); });
     proc.on("exit", () => reject(new Error("Chrome exited: " + text)));
   });
   const ws = new WebSocket(url);
   await new Promise((r) => ws.addEventListener("open", r));
   let id = 0;
-  const pending = new Map(), pages = new Map(), events = [];
-  const send = (method: string, params = {}, sessionId) => new Promise((resolve, reject) => {
+  const pending = new Map<number, (d: CdpReply) => void>(), pages = new Map<string, CdpTargetInfo>(), events: CdpEvent[] = [];
+  const send = <T = Record<string, unknown>>(method: string, params: Record<string, unknown> = {}, sessionId?: string): Promise<T> => new Promise((resolve, reject) => {
     const i = ++id;
-    pending.set(i, (d) => (d.error ? reject(new Error(`${method}: ${d.error.message}`)) : resolve(d.result)));
+    pending.set(i, (d) => (d.error ? reject(new Error(`${method}: ${d.error.message}`)) : resolve(d.result as T)));
     ws.send(JSON.stringify({ id: i, method, params, sessionId }));
   });
   ws.addEventListener("message", async ({ data }) => {
-    const d = JSON.parse(data);
+    // Taken as a JSON-RPC reply or event from Chrome DevTools Protocol.
+    const d = JSON.parse(data) as CdpReply & CdpEvent;
     if (d.id) return pending.get(d.id)?.(d), pending.delete(d.id);
     events.push(d);
-    if (d.method === "Target.attachedToTarget" && d.params.targetInfo.type === "page") {
-      const s = d.params.sessionId;
-      pages.set(s, d.params.targetInfo);
+    if (d.method === "Target.attachedToTarget" && d.params.targetInfo!.type === "page") {
+      const s = d.params.sessionId!;
+      pages.set(s, d.params.targetInfo!);
       // every page in the tab, prerendered ones included, gets the recorder before it runs
       // (sent together: a target waiting for its debugger may answer none until it runs)
       await Promise.all([
@@ -145,14 +201,14 @@ async function chromeOverTab() {
         send("Runtime.runIfWaitingForDebugger", {}, s),
       ].map((p) => p.catch(() => {})));
     }
-    if (d.method === "Target.detachedFromTarget") pages.delete(d.params.sessionId);
+    if (d.method === "Target.detachedFromTarget") pages.delete(d.params.sessionId!);
   });
-  const { targetInfos } = await send("Target.getTargets", { filter: [{ type: "tab" }] });
-  const { sessionId: tab } = await send("Target.attachToTarget", { targetId: targetInfos[0].targetId, flatten: true });
+  const { targetInfos } = await send<{ targetInfos: CdpTargetInfo[] }>("Target.getTargets", { filter: [{ type: "tab" }] });
+  const { sessionId: tab } = await send<{ sessionId: string }>("Target.attachToTarget", { targetId: targetInfos[0].targetId, flatten: true });
   await send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, tab);
   while (!pages.size) await wait(50);
 
-  const evaluate = async (s, expression: string) => (await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, s)).result?.value;
+  const evaluate = async (s: string, expression: string) => (await send<{ result?: { value?: unknown } }>("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, s)).result?.value;
   // the page the tab shows: not one still prerendering, not one waiting in the back/forward cache
   async function shown() {
     for (const s of pages.keys()) {
@@ -169,25 +225,26 @@ async function chromeOverTab() {
     }
     throw new Error(`timed out waiting for ${what}`);
   }
-  const at = async (selector: string) => {
-    const s = await shown();
-    return evaluate(s, `(() => { const el = document.querySelector(${JSON.stringify(selector)}); el?.scrollIntoView({ block: "nearest", behavior: "instant" }); const r = el?.getBoundingClientRect(); return r && r.width ? [r.x + r.width / 2, r.y + r.height / 2] : null; })()`);
+  const at = async (selector: string): Promise<[number, number] | null> => {
+    const s = (await shown())!;
+    return evaluate(s, `(() => { const el = document.querySelector(${JSON.stringify(selector)}); el?.scrollIntoView({ block: "nearest", behavior: "instant" }); const r = el?.getBoundingClientRect(); return r && r.width ? [r.x + r.width / 2, r.y + r.height / 2] : null; })()`) as Promise<[number, number] | null>;
   };
-  const mouse = async (type: string, [x, y]) => send("Input.dispatchMouseEvent", {
+  const mouse = async (type: string, [x, y]: [number, number]) => send("Input.dispatchMouseEvent", {
     type, x, y, button: type === "mouseMoved" ? "none" : "left", buttons: type === "mousePressed" ? 1 : 0, clickCount: type === "mouseMoved" ? 0 : 1,
-  }, await shown());
+  }, (await shown())!);
   return {
     events, evaluate, shown, until, at,
-    async go(href: string) { await send("Page.navigate", { url: href }, await shown()); },
+    async go(href: string) { await send("Page.navigate", { url: href }, (await shown())!); },
     async hover(selector: string, ms: number) { const p = await at(selector); assert.ok(p, `${selector} is on screen`); await mouse("mouseMoved", p); await wait(ms); return p; },
-    async click(p) { await mouse("mouseMoved", p); await mouse("mousePressed", p); await mouse("mouseReleased", p); },
-    async moves() { return evaluate(await shown(), "window.__moves"); },
+    async click(p: [number, number]) { await mouse("mouseMoved", p); await mouse("mousePressed", p); await mouse("mouseReleased", p); },
+    async moves() { return evaluate((await shown())!, "window.__moves") as Promise<MovesLog>; },
     async setup(script: string) { for (const s of pages.keys()) await evaluate(s, script); },
     async close() { proc.kill(); await wait(200); fs.rmSync(profile, { recursive: true, force: true }); },
   };
 }
 
-const attemptsOf = (tab) => (kind: string) => tab.events.filter((e: { method: string }) => e.method === `Preload.${kind}StatusUpdated`).map((e) => ({ url: e.params.key.url, status: e.params.status, why: e.params.prerenderStatus }));
+type ChromeTab = Awaited<ReturnType<typeof chromeOverTab>>;
+const attemptsOf = (tab: ChromeTab) => (kind: string) => tab.events.filter((e) => e.method === `Preload.${kind}StatusUpdated`).map((e) => ({ url: e.params.key!.url, status: e.params.status!, why: e.params.prerenderStatus }));
 
 async function blogPrerendering() {
   const tab = await chromeOverTab();
@@ -204,23 +261,23 @@ async function blogPrerendering() {
     await tab.until("location.pathname === '/blog/' && document.readyState === 'complete'");
     const ruleSets = () => tab.events.filter((e) => e.method === "Preload.ruleSetUpdated");
     for (let t = 0; t < 50 && !ruleSets().length; t++) await wait(100);
-    assert.ok(ruleSets().length && ruleSets().every((e) => !e.params.ruleSet.errorType), "Chrome accepts the rules");
+    assert.ok(ruleSets().length && ruleSets().every((e) => !e.params.ruleSet!.errorType), "Chrome accepts the rules");
 
     // a rest on a card prerenders its post; a finish is chosen while it waits; the post arrives in it
     const ready = (u: string) => attempts("prerender").some((a: { url: string; status: string }) => a.url === u && a.status === "Ready");
-    const row = await tab.hover(CARD, 300);
+    const row = (await tab.hover(CARD, 300))!;
     for (let t = 0; t < 100 && !ready(base + POST); t++) await wait(100);
     assert.ok(ready(base + POST), `the post is prerendered from its card: ${JSON.stringify(attempts("prerender"))}`);
-    await tab.evaluate(await tab.shown(), `document.querySelector('[data-finish][value="atomic-purple"]').click()`);
+    await tab.evaluate((await tab.shown())!, `document.querySelector('[data-finish][value="atomic-purple"]').click()`);
     const purple = "document.body.dataset.vxEnclosure === 'purple-poly'";
     await tab.until(purple, 2000, "Atomic Purple on the list");
     await tab.click(row);
     await tab.until(`location.pathname === '${POST}' && ${settled}`, 5000, "the post");
     const log = await tab.moves();
-    assert.ok(log.activationStart > 0, "the post shown is the prerendered one, prepared before the press");
-    assert.ok(await tab.evaluate(await tab.shown(), purple), "and it arrives in the finish chosen meanwhile");
+    assert.ok(log.activationStart! > 0, "the post shown is the prerendered one, prepared before the press");
+    assert.ok(await tab.evaluate((await tab.shown())!, purple), "and it arrives in the finish chosen meanwhile");
     assert.equal(log.gpuWhilePrerendering, 0, "the prerendered post asked for no GPU adapter before it was shown");
-    const reveal = log.reveals.at(-1);
+    const reveal = log.reveals.at(-1)!;
     assert.equal(reveal.ran, true, "list → prerendered post runs a view transition");
     assert.ok(has(reveal, ...TITLE, ...BAR), "the card's title travels into the post title and the bar is held");
     console.log(`chrome, prerendering: the post is prerendered from its card, shown with a transition, in the finish chosen meanwhile, and asked for no GPU before (${attempts("prerender").length} prerender updates)`);
@@ -245,39 +302,39 @@ async function cityPrerendering() {
     const preset = "document.querySelector('.display-settings [name=preset]').value";
     await tab.hover(".park-view", 100);
     await wait(2500);
-    const control = await tab.evaluate(await tab.shown(), preset);
+    const control = await tab.evaluate((await tab.shown())!, preset);
     await tab.until("!!document.querySelector('.park-sign a[data-sign=blog][data-hit]')", 5000, "the BLOG sign");
-    const sign = await tab.hover(".park-sign a[data-sign=blog][data-hit]", 300);
+    const sign = (await tab.hover(".park-sign a[data-sign=blog][data-hit]", 300))!;
     const ready = (u: string) => attempts("prerender").some((a: { url: string; status: string }) => a.url === u && a.status === "Ready");
     for (let t = 0; t < 100 && !ready(base + "/blog/"); t++) await wait(100);
     assert.ok(ready(base + "/blog/"), `the Blog is prerendered from the city sign: ${JSON.stringify(attempts("prerender"))}`);
     await wait(1000);
-    const after = await tab.evaluate(await tab.shown(), preset);
+    const after = await tab.evaluate((await tab.shown())!, preset);
     assert.equal(after, control, "a prerender started from the city does not lower its quality");
     await tab.click(sign);
     await tab.until(`location.pathname === '/blog/' && ${settled}`, 5000, "the Blog after the flight");
     let log = await tab.moves();
-    assert.ok(log.activationStart > 0, "the Blog shown is the prerendered one");
+    assert.ok(log.activationStart! > 0, "the Blog shown is the prerendered one");
     assert.equal(log.gpuWhilePrerendering, 0, "the prerendered Blog opened no GPU adapter before it was shown");
-    let reveal = log.reveals.at(-1);
+    let reveal = log.reveals.at(-1)!;
     assert.equal(reveal.ran, true, "city → prerendered Blog runs a view transition");
-    assert.ok(reveal.types.includes("from-city") && has(reveal, ...TITLE), "the sign travels into the Blog title");
+    assert.ok(reveal.types!.includes("from-city") && has(reveal, ...TITLE), "the sign travels into the Blog title");
 
     // Back: the city from the back/forward cache, at once
-    await tab.evaluate(await tab.shown(), "history.back()");
+    await tab.evaluate((await tab.shown())!, "history.back()");
     await tab.until("location.pathname === '/' && window.__moves.shows.at(-1)?.persisted === true", 5000, "the city restored from the back/forward cache");
     log = await tab.moves();
-    assert.ok(log.reveals.at(-1).ran !== true, "Back to the city plays no transition");
+    assert.ok(log.reveals.at(-1)!.ran !== true, "Back to the city plays no transition");
     await tab.until("!!document.querySelector('.overlook[data-live]')", 2000, "the city still live");
 
     assert.equal((await fetch(base + "/voxelmorphism/")).status, 404, "the removed page answers 404");
-    assert.equal(await tab.evaluate(await tab.shown(), "document.querySelectorAll('a[href*=\"voxelmorphism/\"]').length"), 0, "no sign leads to it");
+    assert.equal(await tab.evaluate((await tab.shown())!, "document.querySelectorAll('a[href*=\"voxelmorphism/\"]').length"), 0, "no sign leads to it");
 
     // a rest on the Blog's way home, then the city: prefetched, never prerendered
     await tab.go(base + "/blog/");
     await tab.until("location.pathname === '/blog/' && document.readyState === 'complete'");
     await tab.hover(CITY_LINK, 1200);
-    await tab.click(await tab.at(CITY_LINK));
+    await tab.click((await tab.at(CITY_LINK))!);
     await tab.until("location.pathname === '/'", 5000, "the city");
     log = await tab.moves();
     assert.equal(log.prerendered, false, "the city never starts prerendered");
@@ -296,23 +353,23 @@ async function cityPrerendering() {
 
 // The reveal of the page just reached. A page back from the cache still holds its earlier ones, so
 // this waits until the tab has had one more than when it was last asked.
-const seen = new WeakMap();
-async function lastReveal(page: WeakKey) {
+const seen = new WeakMap<Page, number>();
+async function lastReveal(page: Page): Promise<TransitionReveal> {
   const count = await (await page.waitForFunction((had: number) => {
     const n = Number(sessionStorage.getItem("check-transitions-reveals"));
     return n > had && n;
-  }, seen.get(page) ?? 1, { timeout: 5000 })).jsonValue();
+  }, seen.get(page) ?? 1, { timeout: 5000 })).jsonValue() as number;
   seen.set(page, count);
   await page.waitForFunction(settled, null, { timeout: 5000 });
-  return page.evaluate(() => window.__moves.reveals.at(-1));
+  return page.evaluate(() => window.__moves!.reveals.at(-1)!);
 }
 
 // While a transition plays it lies over the page, and a driver that finds its target covered scrolls about to reach it.
-const arrived = (page) => page.waitForFunction(() => !document.getAnimations().some((a) => a.effect?.pseudoElement?.startsWith("::view-transition")));
+const arrived = (page: Page) => page.waitForFunction(() => !document.getAnimations().some((a) => a.effect?.pseudoElement?.startsWith("::view-transition")));
 
 // A move filmed at exact moments: the next page's transition is held as it starts, then shown
 // at each time in `times` (ms), and the stills are kept one by one and as one strip.
-async function film(page, name: string, act: () => Promise<void>, times = [0, 40, 80, 120, 160, 200, 240, 280, 320, 380, 440, 520]) {
+async function film(page: Page, name: string, act: () => Promise<void>, times = [0, 40, 80, 120, 160, 200, 240, 280, 320, 380, 440, 520]) {
   const dir = path.join(out, name);
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(dir, { recursive: true });
@@ -323,12 +380,12 @@ async function film(page, name: string, act: () => Promise<void>, times = [0, 40
   await act();
   await page.waitForFunction(() => typeof window.__seek === "function", null, { timeout: 5000 });
   for (const t of times) {
-    await page.evaluate((t) => window.__seek(t), t);
+    await page.evaluate((t: number) => window.__seek!(t), t);
     const file = path.join(dir, `${String(t).padStart(4, "0")}ms.png`);
     await page.screenshot({ path: file });
     files.push(file);
   }
-  await page.evaluate(() => { sessionStorage.removeItem("check-transitions-film"); window.__release(); });
+  await page.evaluate(() => { sessionStorage.removeItem("check-transitions-film"); window.__release!(); });
   try {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "strip-"));
     files.forEach((f, i) => fs.copyFileSync(f, path.join(tmp, `f${String(i).padStart(3, "0")}.png`)));
@@ -336,7 +393,7 @@ async function film(page, name: string, act: () => Promise<void>, times = [0, 40
       "-vf", `scale=480:-2,tile=4x${Math.ceil(files.length / 4)}`, "-frames:v", "1", path.join(out, `${name}.jpg`)]);
     fs.rmSync(tmp, { recursive: true, force: true });
   } catch (e) {
-    console.log(`(no strip for ${name}: ${e.message.split("\n")[0]})`);
+    console.log(`(no strip for ${name}: ${(e as Error).message.split("\n")[0]})`);
   }
   return files.length;
 }
@@ -373,7 +430,7 @@ async function blogLoads() {
     assert.ok(has(reveal, ...TITLE), "the title goes back to its card");
 
     // another post: the first card's name from the way back is gone, so this one runs too
-    const other = await page.locator(".note-title > a").evaluateAll((as, post) => as.map((a) => a.getAttribute("href")).find((h) => h !== post), POST);
+    const other = await page.locator(".note-title > a").evaluateAll((as, post) => as.map((a) => a.getAttribute("href")!).find((h) => h !== post)!, POST);
     await page.locator(`.note-title > a[href="${other}"]`).click();
     await page.waitForURL(base + other);
     reveal = await lastReveal(page);
@@ -392,8 +449,8 @@ async function blogLoads() {
     assert.ok(reveal.ran && !has(reveal, "::view-transition-old(page-title)"), "a title scrolled out of sight is not carried");
 
     // list → tags → a tag: one lettering into the next
-    for (const [link, to] of [['.site-foot a[href="/blog/tags/"]', "/blog/tags/"], ['main a[href^="/blog/tags/"]', null]]) {
-      const target = to ?? await page.locator(link).first().getAttribute("href");
+    for (const [link, to] of [['.site-foot a[href="/blog/tags/"]', "/blog/tags/"], ['main a[href^="/blog/tags/"]', null]] as const) {
+      const target = (to ?? await page.locator(link).first().getAttribute("href"))!;
       await arrived(page);
       await page.locator(link).first().click();
       await page.waitForURL(base + target);
@@ -413,7 +470,7 @@ async function blogLoads() {
     await quiet.waitForURL(base + POST);
     reveal = await lastReveal(quiet);
     assert.equal(reveal.ran, true, "reduced motion still cross-fades");
-    assert.deepEqual([...new Set(reveal.parts.filter((p: string) => p.startsWith("::view-transition")).map((p) => p.match(/\((.*)\)/)[1]))], ["root"], "and moves nothing but the page's fade");
+    assert.deepEqual([...new Set(reveal.parts!.filter((p) => p.startsWith("::view-transition")).map((p) => p.match(/\((.*)\)/)![1]))], ["root"], "and moves nothing but the page's fade");
     console.log("chrome, reduced motion: a cross-fade only");
     await calm.close();
   } finally {
@@ -442,7 +499,7 @@ async function cityLoads() {
     });
     let reveal = await lastReveal(page);
     assert.equal(reveal.ran, true, "city → blog runs a view transition");
-    assert.ok(reveal.types.includes("from-city"), "it is marked as an arrival from the city");
+    assert.ok(reveal.types!.includes("from-city"), "it is marked as an arrival from the city");
     assert.ok(has(reveal, ...TITLE), "the sign travels into the Blog title");
     assert.ok(has(reveal, "::view-transition-new(site-bar)") && !has(reveal, "::view-transition-old(site-bar)"), "the bar settles in (the city has none)");
     await page.screenshot({ path: path.join(out, "blog-after-city.png") });
@@ -464,7 +521,7 @@ async function cityLoads() {
     await page.locator(CITY_LINK).first().click();
     await page.waitForURL(base + "/");
     reveal = await lastReveal(page);
-    assert.ok(reveal.ran && reveal.types.includes("to-city"), "into the city by a link fades");
+    assert.ok(reveal.ran && reveal.types!.includes("to-city"), "into the city by a link fades");
     console.log(`city, ordinary loads: the sign travels, Back restores the city from the back/forward cache (film: ${frames} stills)`);
     await context.close();
   } finally {
@@ -487,12 +544,12 @@ async function inWebKit() {
     await page.locator(CARD).click();
     await page.waitForURL(base + POST);
     assert.match(await page.locator("h1").innerText(), /\S/);
-    const moved = await page.waitForFunction(settled, null, { timeout: 5000 }).then(() => page.evaluate(() => window.__moves.reveals.at(-1)), () => null);
+    const moved = await page.waitForFunction(settled, null, { timeout: 5000 }).then(() => page.evaluate(() => window.__moves!.reveals.at(-1)!), () => null);
     await page.screenshot({ path: path.join(out, "webkit-post.png") });
     await page.goBack();
     await page.waitForURL(base + "/blog/");
     const support = await page.evaluate(() => ({ reveal: "onpagereveal" in window, rules: HTMLScriptElement.supports?.("speculationrules") ?? false }));
-    const ran = moved?.ran ? `a transition ran, carrying ${[...new Set(moved.parts.map((p) => p.match(/\((.*)\)/)[1]))].join(", ")}` : "no transition";
+    const ran = moved?.ran ? `a transition ran, carrying ${[...new Set(moved.parts!.map((p) => p.match(/\((.*)\)/)![1]))].join(", ")}` : "no transition";
     console.log(`webkit: links navigate; blog → post: ${ran} (pagereveal ${support.reveal ? "supported" : "absent"}, speculation rules ${support.rules ? "supported" : "absent"})`);
   } finally {
     await browser.close();

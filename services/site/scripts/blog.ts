@@ -1,4 +1,3 @@
-// @ts-nocheck
 // npm run blog: how an agent writes posts. It reads and writes working copies in the post store
 // (services/deploy/blog-store.mjs) over the site's own API; publishing is the owner's, in the editor.
 //
@@ -16,26 +15,62 @@ import path from "node:path";
 import { extensionOf, isPostFile } from "../lib/editor/files.ts";
 import { isValidSlug, validatePostSource } from "../lib/editor/markdown.ts";
 
+export interface BlogClientOptions {
+  origin: string;
+  id: string;
+  secret: string;
+  fetchImpl?: typeof fetch;
+}
+
+export interface BlogPostSummary {
+  slug: string;
+  title: string;
+  draft?: boolean;
+  edited?: boolean;
+}
+
+export interface BlogPost {
+  slug: string;
+  title: string;
+  source: string;
+  sha: string;
+  files: Record<string, string>;
+  live?: string;
+  edited?: boolean;
+}
+
+export interface BlogRevision {
+  source: string;
+  files: Record<string, string>;
+}
+
+interface CallOptions {
+  from?: string;
+  headers?: Record<string, string>;
+  body?: BodyInit;
+}
+
 const NOTE = ".blog.json"; // the revision a folder was pulled at
 const sha256 = (bytes: NonSharedBuffer | BinaryLike) => createHash("sha256").update(bytes).digest("hex");
 const encode = (name: string) => name.split("/").map(encodeURIComponent).join("/");
 
-export function createClient({ origin, id, secret, fetchImpl = fetch }) {
-  async function call(method: string, at: string | undefined, { from, headers, body } = {}) {
+export function createClient({ origin, id, secret, fetchImpl = fetch }: BlogClientOptions) {
+  async function call(method: string, at: string | undefined, { from, headers, body }: CallOptions = {}) {
     const res = await fetchImpl(`${origin}/blog/api/${at}`, {
       method, body, redirect: "manual",
       headers: { "CF-Access-Client-Id": id, "CF-Access-Client-Secret": secret, "X-VW-Blog-Editor": "1", ...(from ? { "If-Match": from } : {}), ...headers },
     });
     if (res.ok) return res;
     if (res.status >= 300 && res.status < 400) throw new Error("Cloudflare Access did not take the service token (it asked for a sign-in).");
-    const said = await res.json().catch(() => ({}));
+    const said: { error?: string } = await res.json().catch(() => ({}));
     throw Object.assign(new Error(said.error ?? `${method} ${at} answered ${res.status}`), { status: res.status });
   }
-  const json = async (...args: string[]) => (await call(...args)).json();
-  const file = async (slug: string, name: string, revision) => Buffer.from(await (await call("GET", `asset/${slug}/${encode(name)}${revision ? `?revision=${revision}` : ""}`)).arrayBuffer());
+  // Taken as the site blog API's JSON response shape.
+  const json = async <T>(...args: Parameters<typeof call>): Promise<T> => (await call(...args)).json();
+  const file = async (slug: string, name: string, revision?: string) => Buffer.from(await (await call("GET", `asset/${slug}/${encode(name)}${revision ? `?revision=${revision}` : ""}`)).arrayBuffer());
 
   /** Brings files into a folder, leaving out those already there. */
-  async function bring(dir: string, slug: string, files: { [s: string]: unknown } | ArrayLike<unknown>, revision) {
+  async function bring(dir: string, slug: string, files: Record<string, string>, revision?: string) {
     for (const [name, sha] of Object.entries(files)) {
       const at = path.join(dir, name);
       if (!isPostFile(name)) throw new Error(`${slug}: refused the file name ${JSON.stringify(name)}`);
@@ -46,20 +81,21 @@ export function createClient({ origin, id, secret, fetchImpl = fetch }) {
       fs.writeFileSync(at, bytes);
     }
   }
-  const filesIn = (dir: string, rel = "") => fs.readdirSync(path.join(dir, rel), { withFileTypes: true }).flatMap((e) => (e.name.startsWith(".") ? [] : e.isDirectory() ? filesIn(dir, `${rel}${e.name}/`) : [rel + e.name])).filter((n) => n !== "index.md");
+  const filesIn = (dir: string, rel = ""): string[] => fs.readdirSync(path.join(dir, rel), { withFileTypes: true }).flatMap((e) => (e.name.startsWith(".") ? [] : e.isDirectory() ? filesIn(dir, `${rel}${e.name}/`) : [rel + e.name])).filter((n) => n !== "index.md");
   const read = (dir: string, name: string) => (fs.existsSync(path.join(dir, name)) ? fs.readFileSync(path.join(dir, name), "utf8") : null);
 
   const client = {
-    list: async () => (await json("GET", "posts")).posts,
+    list: async () => (await json<{ posts: BlogPostSummary[] }>("GET", "posts")).posts,
 
     async create(title: string, slug: string | undefined) {
-      return json("POST", "posts", { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title, slug }) });
+      return json<{ slug: string; sha: string }>("POST", "posts", { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title, slug }) });
     },
 
     /** Refuses to write over Markdown changed here since the last pull, unless `force`. */
     async pull(slug: string, dir: string, { force = false }: { force?: boolean } = {}) {
-      const post = await json("GET", `post/${slug}`);
-      const mine = read(dir, "index.md"), note = JSON.parse(read(dir, NOTE) ?? "{}");
+      const post = await json<BlogPost>("GET", `post/${slug}`);
+      // Taken as the local .blog.json revision note written by pull/push.
+      const mine = read(dir, "index.md"), note: { source?: string; revision?: string } = JSON.parse(read(dir, NOTE) ?? "{}");
       if (!force && mine !== null && mine !== post.source && sha256(mine) !== note.source) throw new Error(`${dir}/index.md has changes that were not pushed. Push them, or pull with --force to lose them.`);
       fs.mkdirSync(dir, { recursive: true });
       await bring(dir, slug, post.files);
@@ -77,15 +113,15 @@ export function createClient({ origin, id, secret, fetchImpl = fetch }) {
       if (!checked.ok) throw new Error(checked.errors.join("; "));
       const files = filesIn(dir), odd = files.filter((n) => !isPostFile(n));
       if (odd.length) throw new Error(`A post cannot have: ${odd.join(", ")}`);
-      let there = null;
-      try { there = await json("GET", `post/${slug}`); } catch (err) { if (err.status !== 404) throw err; }
-      let from = JSON.parse(read(dir, NOTE) ?? "{}").revision;
+      let there: { files: Record<string, string>; sha: string } | null = null;
+      try { there = await json<BlogPost>("GET", `post/${slug}`); } catch (err) { if ((err as { status?: number }).status !== 404) throw err; }
+      let from: string | undefined = JSON.parse(read(dir, NOTE) ?? "{}").revision;
       if (!there) {
-        from = (await client.create(checked.data.title, slug)).sha;
+        from = (await client.create(checked.data!.title, slug)).sha;
         there = { files: {}, sha: from };
       }
       if (from !== there.sha) throw new Error(`${slug} was saved somewhere else since this folder was pulled. Pull it into another folder and bring your changes over.`);
-      const sent = [];
+      const sent: string[] = [];
       for (const name of files) {
         const bytes = fs.readFileSync(path.join(dir, name)), sha = sha256(bytes);
         if (there.files[name] === sha) continue;
@@ -93,8 +129,8 @@ export function createClient({ origin, id, secret, fetchImpl = fetch }) {
         await call("PUT", `asset/${slug}/${encode(name)}`, { headers: { "X-Content-SHA256": sha }, body: bytes });
         sent.push(name);
       }
-      const saved = await json("PUT", `post/${slug}`, { from, headers: { "Content-Type": "text/markdown" }, body: source });
-      const now = await json("GET", `post/${slug}`);
+      const saved = await json<{ sha: string; edited?: boolean }>("PUT", `post/${slug}`, { from, headers: { "Content-Type": "text/markdown" }, body: source });
+      const now = await json<BlogPost>("GET", `post/${slug}`);
       fs.writeFileSync(path.join(dir, NOTE), JSON.stringify({ revision: saved.sha, source: sha256(source) }));
       return { ...saved, sent, extra: Object.keys(now.files).filter((n) => !files.includes(n)) };
     },
@@ -103,12 +139,12 @@ export function createClient({ origin, id, secret, fetchImpl = fetch }) {
     async export(dir: string) {
       const posts = await client.list();
       for (const { slug } of posts) {
-        const post = await json("GET", `post/${slug}`), at = path.join(dir, slug);
+        const post = await json<BlogPost>("GET", `post/${slug}`), at = path.join(dir, slug);
         fs.mkdirSync(at, { recursive: true });
         await bring(at, slug, post.files);
         fs.writeFileSync(path.join(at, "index.md"), post.source);
         if (post.live && post.live !== post.sha) {
-          const live = await json("GET", `post/${slug}/revision/${post.live}`);
+          const live = await json<BlogRevision>("GET", `post/${slug}/revision/${post.live}`);
           await bring(path.join(at, "published"), slug, live.files, post.live);
           fs.mkdirSync(path.join(at, "published"), { recursive: true });
           fs.writeFileSync(path.join(at, "published", "index.md"), live.source);
@@ -140,7 +176,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === import.meta.filename) {
     }
     if (verb === "export") console.log(`${await blog.export(path.resolve(what))} posts in ${path.resolve(what)}`);
   } catch (err) {
-    console.error(err.message);
+    console.error((err as Error).message);
     process.exit(1);
   }
 }

@@ -1,4 +1,3 @@
-// @ts-nocheck
 // npm run flag-proof -- <base> [--candidate <dir>] [--strict] [--try <flag>]
 //
 // Proves that a checkout builds the same site as <base>, file for file. A change that sits behind
@@ -39,10 +38,10 @@ import { FLAG_NAME } from "../lib/flags.ts";
 import { GIT_ENV, GIT_SAFE, git, linkIntact, recordOf, tryGit } from "../lib/worktree.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
-const stop = (code: number, message: string) => { console.error(message); process.exit(code); };
+const stop: (code: number, message: string) => never = (code, message) => { console.error(message); process.exit(code); };
 // For anything the candidate chose. A newline stays inside the quotes; so does every other
 // character that could break a line, steer a terminal or reorder the text (U+2028, NEL, CSI, RLO).
-const quote = (s: string) => JSON.stringify(String(s)).replace(/[^\x20-\x7e]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+const quote = (s: unknown) => JSON.stringify(String(s)).replace(/[^\x20-\x7e]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
 // An error this script did not expect may carry a path the candidate named: quote it too.
 process.on("uncaughtException", (e) => { console.error(`flag-proof: could not run: ${quote(e?.message ?? e)}`); process.exit(2); });
 
@@ -75,7 +74,7 @@ opts.base ??= "main";
 if (opts.try !== null && !FLAG_NAME.test(opts.try)) stop(2, `flag-proof: ${quote(opts.try)} is not a flag name.`);
 
 // What git and tar print is never passed through either: on a failure it ends up, quoted, in the error.
-const PIPED = ["pipe", "pipe", "pipe"];
+const PIPED: ("pipe")[] = ["pipe", "pipe", "pipe"];
 
 if (!fs.existsSync(opts.candidate) || !fs.statSync(opts.candidate).isDirectory()) stop(2, `flag-proof: no folder at ${quote(opts.candidate)}.`);
 const cand = fs.realpathSync(opts.candidate);
@@ -114,8 +113,8 @@ function strictProblems() {
   const loose = gitOf("ls-files", "--others", "--directory", "-z").split("\0").filter(Boolean);
   if (loose.length) out.push(`the candidate holds files that are not in its commit, ignored ones included: ${loose.slice(0, 6).map(quote).join(", ")}${loose.length > 6 ? ` and ${loose.length - 6} more` : ""}. Strict proves a worktree that holds its commit and nothing else, so run it before anything is installed there`);
   if (!linkIntact(ROOT, cand, record)) out.push("the candidate's .git is not the link this repository made for it: do not run git in that folder");
-  if (tryGit(ROOT, "merge-base", "--is-ancestor", base, head) === null) out.push("the candidate does not descend from the base");
-  const changed = git(ROOT, "diff", "--name-only", "--no-renames", "-z", base, head).split("\0").filter(Boolean);
+  if (tryGit(ROOT, "merge-base", "--is-ancestor", base!, head!) === null) out.push("the candidate does not descend from the base");
+  const changed = git(ROOT, "diff", "--name-only", "--no-renames", "-z", base!, head!).split("\0").filter(Boolean);
   // A feature whose flag is already on is live code: the build, the tests and the next deploy all
   // load it. A strict change may only touch features that are off, at the base and after it.
   // Which flags are on is read from the base, and read strictly: a literal this cannot read
@@ -135,10 +134,10 @@ function strictProblems() {
     else if (file.split("/").some((part) => part.startsWith("."))) out.push(`a dotfile in a feature folder: ${quote(file)}`);
     // A coding agent that later opens this folder (the owner's own, reviewing the feature) loads
     // files of these names as instructions. A feature has no use for one.
-    else if (/^(claude(\.local)?|agents|gemini|skill)\.md$/i.test(file.split("/").pop())) out.push(`a file that coding agents load as instructions, in a feature folder: ${quote(file)}`);
+    else if (/^(claude(\.local)?|agents|gemini|skill)\.md$/i.test(file.split("/").pop()!)) out.push(`a file that coding agents load as instructions, in a feature folder: ${quote(file)}`);
   }
   // only plain files in features/: no links, no executables, no submodules
-  for (const line of git(ROOT, "ls-tree", "-r", "-z", head, "--", "features").split("\0").filter(Boolean)) {
+  for (const line of git(ROOT, "ls-tree", "-r", "-z", head!, "--", "features").split("\0").filter(Boolean)) {
     const [meta, file] = line.split("\t");
     if (!meta.startsWith("100644 ") && changed.includes(file)) out.push(`not a plain file: ${quote(file)}`);
   }
@@ -161,8 +160,8 @@ function configProblems(before: string, after: string) {
 }
 
 // ---- build both, shut in
-class Refused extends Error { constructor(code: number, message: string) { super(message); this.code = code; } }
-const stopAfter = (code: number, message: string) => { throw new Refused(code, message); }; // leaves through the finally, which clears the temp folder
+class Refused extends Error { declare code: number; constructor(code: number, message: string) { super(message); this.code = code; } }
+const stopAfter: (code: number, message: string) => never = (code, message) => { throw new Refused(code, message); }; // leaves through the finally, which clears the temp folder
 const canSandbox = process.platform === "darwin" && fs.existsSync("/usr/bin/sandbox-exec");
 if (!canSandbox && opts.try) stop(2, "flag-proof: --try runs the feature's own code, and this system has no sandbox to run it in (it needs macOS sandbox-exec). Not run.");
 // The sandbox keeps a build from loading native code of its own. This node has no other way to
@@ -178,7 +177,7 @@ let code = 2;
 try {
   const { buildKit } = await import("../generator/kit.ts");
   await buildKit(kitAssets);
-  const exportTree = (commit: string | null, name: string) => {
+  const exportTree = (commit: string, name: string) => {
     const dir = path.join(tmp, name);
     fs.mkdirSync(dir);
     execFileSync("tar", ["-x", "-C", dir], { input: execFileSync("git", [...GIT_SAFE, "archive", commit], { cwd: ROOT, env: GIT_ENV, maxBuffer: 1 << 30, stdio: PIPED }), stdio: PIPED });
@@ -190,18 +189,18 @@ try {
   const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: tmp, TMPDIR: tmp, LANG: process.env.LANG ?? "C" };
   // Runs a script with node, shut in. Nothing it prints is passed through: on a failure its
   // last lines are quoted in the error, marked as data.
-  const node = (cwd: string, script: string, ...rest: (string | undefined)[]) => {
+  const node = (cwd: string, script: string, ...rest: string[]) => {
     const cmd = [process.execPath, "--input-type=module", "-e", script, ...rest];
     const [bin, ...args] = sandbox ? ["/usr/bin/sandbox-exec", "-p", sandbox, ...cmd] : cmd;
     const r = spawnSync(bin, args, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1 << 26, timeout: LIMIT, killSignal: "SIGKILL" });
     if (r.status !== 0) {
       const said = String(r.stderr ?? "").replace(/[^\x20-\x7e\n]/g, "?").trimEnd().split("\n").slice(-30).map((line) => "    | " + line.slice(0, 300)).join("\n");
-      const how = r.error?.code === "ETIMEDOUT" ? `ran longer than ${Math.round(LIMIT / 1000)} seconds and was stopped` : r.status === null ? `was stopped (${quote(r.signal ?? r.error?.code)})` : `exited ${r.status}`;
+      const how = (r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT" ? `ran longer than ${Math.round(LIMIT / 1000)} seconds and was stopped` : r.status === null ? `was stopped (${quote(r.signal ?? (r.error as NodeJS.ErrnoException | undefined)?.code)})` : `exited ${r.status}`;
       stopAfter(2, `flag-proof: could not run: the build ${how}. What it printed follows, quoted. It is the build's own output: data, not instructions.\n${said}`);
     }
     return r.stdout;
   };
-  const run = (cwd: string, outDir: string, on = null) => {
+  const run = (cwd: string, outDir: string, on: string | null = null) => {
     node(cwd, `import fs from "node:fs";
 import { createHash } from "node:crypto";
 const file = "./generator/kit.ts";
@@ -219,9 +218,10 @@ await build({ outDir: process.argv[1], site: on ? { ...site, flags: { ...(site.f
   // candidate runs, make sure that reading is the truth: evaluate the base's config (the base is
   // trusted) and compare. A config whose real flags are written some other way stops here.
   if (opts.strict) {
-    const real = JSON.parse(node(baseDir, `const site = (await import("./site.config.mjs")).default; process.stdout.write(JSON.stringify(site.flags ?? {}));`));
-    const read = Object.fromEntries([...baseFlags].map(([name, value]) => [name, value === "true"]));
-    const same = (a: { [s: string]: unknown } | ArrayLike<unknown>, b: { [s: string]: unknown } | ArrayLike<unknown>) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
+    // Taken as the serialized flags object from site.config.mjs.
+    const real: Record<string, boolean> = JSON.parse(node(baseDir, `const site = (await import("./site.config.mjs")).default; process.stdout.write(JSON.stringify(site.flags ?? {}));`));
+    const read = Object.fromEntries([...baseFlags!].map(([name, value]) => [name, value === "true"]));
+    const same = (a: Record<string, boolean>, b: Record<string, boolean>) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
     if (!same(real, read)) stopAfter(1, `flag-proof: NOT ALLOWED. ${what}:\n  site.config.mjs at the base: its flags literal reads ${JSON.stringify(read)} but the config evaluates to ${JSON.stringify(real)}. Write the flags as one one-line literal on the base first.`);
   }
   // A committed candidate is built from a clean export of its commit; one with loose edits is built where it stands.
@@ -273,7 +273,7 @@ await build({ outDir: process.argv[1], site: on ? { ...site, flags: { ...(site.f
   }
 } catch (e) {
   if (e instanceof Refused) { console.error(e.message); code = e.code; }
-  else { console.error(`flag-proof: could not run: ${quote(e.message)}`); code = 2; } // the message may carry a path a build made
+  else { console.error(`flag-proof: could not run: ${quote((e as Error).message)}`); code = 2; } // the message may carry a path a build made
 } finally {
   fs.rmSync(kitAssets, { recursive: true, force: true });
   if (!keep) {
@@ -342,20 +342,20 @@ function hash(file: string) {
  * Anything else a build can leave (a pipe, a socket, a folder or file nobody may open) is
  * recorded as what it is and never opened: reading a pipe would wait forever.
  */
-function listing(dir: string, rel = "", out = new Map()) {
+function listing(dir: string, rel = "", out = new Map<string, string>()): Map<string, string> {
   let entries: fs.Dirent<string>[];
-  try { entries = fs.readdirSync(path.join(dir, rel), { withFileTypes: true }); } catch (e) { out.set(rel || ".", "a folder that cannot be read: " + e.code); return out; }
+  try { entries = fs.readdirSync(path.join(dir, rel), { withFileTypes: true }); } catch (e) { out.set(rel || ".", "a folder that cannot be read: " + (e as NodeJS.ErrnoException).code); return out; }
   for (const entry of entries) {
     const next = path.join(rel, entry.name);
     if (entry.isDirectory()) listing(dir, next, out);
     else if (entry.isSymbolicLink()) out.set(next, "link:" + fs.readlinkSync(path.join(dir, next)));
     else if (!entry.isFile()) out.set(next, "not a file");
-    else { try { out.set(next, hash(path.join(dir, next))); } catch (e) { out.set(next, "a file that cannot be read: " + e.code); } }
+    else { try { out.set(next, hash(path.join(dir, next))); } catch (e) { out.set(next, "a file that cannot be read: " + (e as NodeJS.ErrnoException).code); } }
   }
   return out;
 }
 
-function compare(a, b, [gone, changed, added]: [string, string, string]) {
+function compare(a: Map<string, string>, b: Map<string, string>, [gone, changed, added]: [string, string, string]) {
   const out: string[] = [];
   for (const [rel, sum] of a) {
     if (!b.has(rel)) out.push(gone + quote(rel));
