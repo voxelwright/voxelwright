@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Hybrid AI audio catalog for Voxelwright:
 //   - Music & Car Radio FM stations: Google AI Lyria 3 (`lyria-3-clip-preview`, `lyria-3-pro-preview`) via Gemini API
 //   - Ambient/Vehicle Beds & Sound Effects: ElevenLabs Sound Effects v3 (`fal-ai/elevenlabs/sound-effects/v3`) via fal.ai
@@ -14,7 +13,7 @@ export const MODELS = {
   falSfx: 'fal-ai/elevenlabs/sound-effects/v3',
 }
 
-export const MODEL_COST_USD = {
+export const MODEL_COST_USD: Record<string, number> = {
   'lyria-3-clip-preview': 0.04,
   'lyria-3-pro-preview': 0.08,
   'lyria-3.5': 0.08,
@@ -22,8 +21,114 @@ export const MODEL_COST_USD = {
 
 export const FAL_SFX_COST_PER_SEC = 0.002
 
+/** One sound to make: what to ask which model for, and how to finish the answer. Each kind below says which fields it has. */
+export interface CatalogItem {
+  id: string
+  model: string
+  prompt: string
+  /** The name the game asks for. A source of slices has none: each slice has its own. */
+  cue?: string
+  kind?: 'music' | 'radio' | 'bed' | 'sfx-fal'
+  provider?: 'gemini' | 'fal'
+  bpm?: number
+  lufs?: number
+  /** For ffmpeg, such as `96k`. */
+  bitrate?: string
+  loop?: boolean
+  crossfadeSec?: number
+  trimSec?: number
+  durationSec?: number
+  promptInfluence?: number
+  variations?: number
+  slices?: SfxSlice[]
+}
+
+/** Place music, or a radio station's own theme. */
+export interface MusicItem extends CatalogItem {
+  cue: string
+  kind: 'music' | 'radio'
+  provider: 'gemini'
+  bpm: number
+  lufs: number
+  bitrate: string
+  loop: boolean
+  crossfadeSec: number
+}
+
+/** An ambient or vehicle loop. */
+export interface BedItem extends CatalogItem {
+  cue: string
+  kind: 'bed'
+  provider: 'fal'
+  durationSec: number
+  promptInfluence: number
+  lufs: number
+  bitrate: string
+  loop: boolean
+  crossfadeSec: number
+}
+
+/** A cue cut from a longer clip: `dur` seconds, `variations` times. */
+export interface SfxSlice {
+  cue: string
+  dur: number
+  variations: number
+}
+
+/** A cue with a prompt of its own. */
+export interface SfxCue extends SfxSlice {
+  prompt: string
+  loop?: boolean
+  promptInfluence?: number
+}
+
+/** A clip that several cues are cut from. */
+export interface SfxSource extends CatalogItem {
+  slices: SfxSlice[]
+}
+
+export interface FalSfxItem extends CatalogItem {
+  cue: string
+  kind: 'sfx-fal'
+  provider: 'fal'
+  durationSec: number
+  variations: number
+  loop: boolean
+  promptInfluence: number
+}
+
+/** Where in a sound pack's zip a recorded take is, and how much of it to keep. */
+export interface PackSlice {
+  archive: string
+  entry: string
+  startSec: number
+  minDurSec: number
+  maxDurSec: number
+  /** One more ffmpeg audio filter. */
+  filter?: string
+}
+
+/** A cue cut from recordings in a sound pack: one variation for each slice. */
+export interface PackSfxCue {
+  cue: string
+  pack: string
+  license: string
+  source: string
+  attribution: string
+  targetRmsDb: number
+  bitrate: string
+  slices: PackSlice[]
+}
+
+export interface PackSfxItem extends Pick<PackSfxCue, 'cue' | 'pack' | 'license' | 'source' | 'attribution'> {
+  id: string
+  kind: 'sfx-pack'
+  provider: 'pack'
+  variations: number
+}
+
 /** Place music moods (engine/page/sound/music/compose.ts MOODS). All in key of D so crossfades stay harmonic. */
-export const MUSIC_ITEMS = [
+export const MUSIC_ITEMS: MusicItem[] = [
   {
     id: 'music/town',
     cue: 'town',
@@ -125,7 +230,7 @@ export const MUSIC_ITEMS = [
 ]
 
 /** Built-in car radio FM stations (engine/page/sound/radio.ts STATIONS). */
-export const RADIO_ITEMS = [
+export const RADIO_ITEMS: MusicItem[] = [
   {
     id: 'radio/baydrive',
     cue: 'baydrive',
@@ -174,7 +279,7 @@ export const RADIO_ITEMS = [
  * Continuous ambient & vehicle loop beds (engine/page/sound/dsp.ts SET beds + layered car RPM beds).
  * Generated natively as seamless loops (`loop: true`) via fal.ai ElevenLabs Sound Effects v3.
  */
-export const BED_ITEMS = [
+export const BED_ITEMS: BedItem[] = [
   {
     id: 'beds/rain',
     cue: 'rain',
@@ -489,7 +594,7 @@ export const BED_ITEMS = [
  * Bespoke per-cue sound effects for fal.ai ElevenLabs Sound Effects v3 (`--provider fal`).
  * Every single cue gets its own purpose-built dry Foley/SFX prompt and exact duration (no slicing from music clips).
  */
-export const SFX_CUES = [
+export const SFX_CUES: SfxCue[] = [
   // ── Material hits ──────────────────────────────────────────────────────────
   { cue: 'hit_brick', dur: 0.55, variations: 2, prompt: 'Single crisp dry hammer strike hitting a solid red clay brick, short sharp masonry impact foley' },
   { cue: 'hit_concrete', dur: 0.6, variations: 2, prompt: 'Single heavy dry impact striking solid poured concrete slab, dense stone thud foley' },
@@ -615,7 +720,7 @@ export const SFX_CUES = [
 ]
 
 /** Legacy grouped SFX source packs for Gemini Lyria-only mode (kept for backward compatibility). */
-export const SFX_SOURCES = [
+export const SFX_SOURCES: SfxSource[] = [
   {
     id: 'sfx-src/stone-hit',
     model: MODELS.clip,
@@ -864,7 +969,7 @@ export const SFX_SOURCES = [
 ]
 
 /** Expands bespoke SFX_CUES into individual fal.ai SFX generation items. */
-export const FAL_SFX_ITEMS = SFX_CUES.map((c) => ({
+export const FAL_SFX_ITEMS = SFX_CUES.map((c): FalSfxItem => ({
   id: `sfx/${c.cue}`,
   cue: c.cue,
   kind: 'sfx-fal',
@@ -877,15 +982,15 @@ export const FAL_SFX_ITEMS = SFX_CUES.map((c) => ({
   prompt: c.prompt,
 }))
 
-export const ALL_CATALOG_ITEMS = [...MUSIC_ITEMS, ...RADIO_ITEMS, ...BED_ITEMS, ...SFX_SOURCES]
-export const ALL_FAL_ITEMS = [...BED_ITEMS, ...FAL_SFX_ITEMS]
+export const ALL_CATALOG_ITEMS: CatalogItem[] = [...MUSIC_ITEMS, ...RADIO_ITEMS, ...BED_ITEMS, ...SFX_SOURCES]
+export const ALL_FAL_ITEMS: (BedItem | FalSfxItem)[] = [...BED_ITEMS, ...FAL_SFX_ITEMS]
 
 /**
  * Recorded combat, material impact, vocal reaction, and mechanical weapon Foley cues extracted from
  * local sound packs (`Essentials_Series_NOX_SOUND.zip` CC0 + `Sonniss.com-GDC2026-GameAudioBundle1of5..5of5.zip` EULA).
  * Extracted and trimmed to game MP3s by `engine/sound/packs/extract.ts` (never commit raw WAVs).
  */
-export const PACK_SFX_CUES = [
+export const PACK_SFX_CUES: PackSfxCue[] = [
   // ── NPC vocal hit/pain & police radio ────────────────────────────────────
   {
     cue: 'npc_hit_male',
@@ -1135,7 +1240,7 @@ export const PACK_SFX_CUES = [
   },
 ]
 
-export const PACK_SFX_ITEMS = PACK_SFX_CUES.map((c) => ({
+export const PACK_SFX_ITEMS = PACK_SFX_CUES.map((c): PackSfxItem => ({
   id: `sfx/${c.cue}`,
   cue: c.cue,
   kind: 'sfx-pack',
@@ -1147,8 +1252,13 @@ export const PACK_SFX_ITEMS = PACK_SFX_CUES.map((c) => ({
   variations: c.slices.length,
 }))
 
+/** What the price of an item depends on. */
+export interface CostedItem extends Pick<CatalogItem, 'model' | 'provider' | 'durationSec' | 'variations'> {
+  dur?: number
+}
+
 /** Estimate total API generation cost in USD for a filtered list of catalog items (Gemini + fal.ai). */
-export function estimateCostUsd(items = ALL_CATALOG_ITEMS, modelOverride = null) {
+export function estimateCostUsd(items: readonly (CostedItem | PackSfxItem)[] = ALL_CATALOG_ITEMS, modelOverride: string | null = null): number {
   let total = 0
   for (const item of items) {
     if (item.provider === 'pack') continue
