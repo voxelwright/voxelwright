@@ -1,9 +1,8 @@
-// @ts-nocheck
 // Builds the Audio Studio subtree used by deploy/studio.ts.
 // Run directly to inspect just those files: node deploy/assemble-audio.ts [--out deploy/dist-audio] [--no-waveforms].
 
 import { createHash } from 'node:crypto'
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, type PathOrFileDescriptor } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire, stripTypeScriptTypes } from 'node:module'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -12,6 +11,7 @@ import { AUDIO_PREFIX } from './public-routes.ts'
 import { AudioLibraryService } from '../../engine/sound/workbench/library.ts'
 import { copyAudioBank } from '../../engine/sound/bank-write.ts'
 import { rewriteAudioIndex } from './audio-index.ts'
+import type { Plugin } from 'esbuild'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const repo = dirname(dirname(here))
@@ -24,7 +24,7 @@ const arg = (name: string, fallback: string) => {
   return at > 0 && at + 1 < process.argv.length ? process.argv[at + 1] : fallback
 }
 
-function loadEsbuild() {
+function loadEsbuild(): typeof import('esbuild') {
   for (const dir of [engineDir, join(repo, 'services', 'site'), here]) {
     const pkg = join(dir, 'node_modules/esbuild/package.json')
     if (existsSync(pkg)) return createRequire(join(dir, 'package.json'))('esbuild')
@@ -38,7 +38,7 @@ function inlineScriptHashes(html: string) {
     .map(([, , body]) => `'sha256-${createHash('sha256').update(body, 'utf8').digest('base64')}'`)
 }
 
-export async function assembleAudio(out: string, { includeWaveforms = true }: { includeWaveforms?: boolean } = {}) {
+export async function assembleAudio(out: string, { includeWaveforms = true }: { includeWaveforms?: boolean } = {}): Promise<{ headers: string; cues: number }> {
   const esbuild = loadEsbuild()
   rmSync(out, { recursive: true, force: true })
   mkdirSync(join(out, 'assets'), { recursive: true })
@@ -46,13 +46,13 @@ export async function assembleAudio(out: string, { includeWaveforms = true }: { 
   mkdirSync(join(out, '_static'), { recursive: true })
 
   // 1. Bundle app.ts + Voxelmorphism kit + WebGPU blocks renderer into one immutable ES module.
-  const kitResolverPlugin = {
+  const kitResolverPlugin: Plugin = {
     name: 'vw-audio-kit-resolve',
     setup(build) {
-      build.onResolve({ filter: /^\/(kit|blocks|probe)\// }, (args: { path: string }) => ({
+      build.onResolve({ filter: /^\/(kit|blocks|probe)\// }, (args) => ({
         path: join(engineDir, args.path.slice(1)),
       }))
-      build.onLoad({ filter: /\.ts$/ }, (args: { path: PathOrFileDescriptor }) => ({
+      build.onLoad({ filter: /\.ts$/ }, (args) => ({
         contents: stripTypeScriptTypes(readFileSync(args.path, 'utf8')),
         loader: 'js',
       }))
@@ -119,14 +119,15 @@ export async function assembleAudio(out: string, { includeWaveforms = true }: { 
     outDir: copiedAudio,
     stagingDir: join(out, 'staging'),
   }).exportPublicSnapshot({ includeWaveforms })
-  const snapshot = copyAudioBank(audioPackDir, copiedAudio, exportSnapshot) || exportSnapshot()
+  // copyAudioBank gives back what its reader gives, or false where there is no bank.
+  const snapshot = (copyAudioBank as <Read>(source: string, destination: string, readSnapshot: () => Read) => Read | false)(audioPackDir, copiedAudio, exportSnapshot) || exportSnapshot()
   writeFileSync(join(out, '_static', 'catalog.json'), JSON.stringify(snapshot))
 
   const hashes = [...new Set(inlineScriptHashes(html))].sort()
   const headers = [
     `${AUDIO_PREFIX}/*`,
     '  ! Content-Security-Policy',
-    `  Content-Security-Policy: ${audioCsp(hashes, true)}`,
+    `  Content-Security-Policy: ${(audioCsp as (hashes: string[], studioPage: boolean) => string)(hashes, true)}`,
     `${AUDIO_PREFIX}/assets/*.js`,
     '  Cache-Control: public, max-age=31536000, immutable',
     `${AUDIO_PREFIX}/assets/*.css`,
@@ -141,7 +142,7 @@ export async function assembleAudio(out: string, { includeWaveforms = true }: { 
     '  Cache-Control: public, max-age=60',
     '',
   ].join('\n')
-  return { headers, cues: ['sfx', 'beds', 'music'].reduce((total, kind) => total + snapshot.status.counts[kind], 0) }
+  return { headers, cues: (['sfx', 'beds', 'music'] as const).reduce((total, kind) => total + snapshot.status.counts[kind], 0) }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

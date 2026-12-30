@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Derives the public favicon, PWA icons, wordmark and share card from the approved globe.
 // Requires ImageMagick with FreeType. Run `node deploy/make-icons.ts` when the launch art changes.
 import { execFileSync } from 'node:child_process'
@@ -21,7 +20,7 @@ for (const [name, size, globeSize] of [
   ['icon-192.png', 192, 192],
   ['apple-touch-icon.png', 180, 156],
   ['icon-maskable-512.png', 512, 380],
-]) {
+] as [name: string, size: number, globeSize: number][]) {
   const solid = size !== globeSize
   run(globe, '-resize', String(globeSize), '-gravity', 'center',
     ...(solid ? ['-background', dark, '-extent', `${size}x${size}`, '-alpha', 'remove'] : []),

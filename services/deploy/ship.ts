@@ -1,4 +1,3 @@
-// @ts-nocheck
 // One-command local deploy for Cloudflare Workers:
 //   npm --prefix services/deploy run ship [-- --dev | --world-only | --site-only] [--public] [--skip-build] [--skip-live] [--allow-dirty] [--dry-run]
 //
@@ -11,11 +10,17 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { DEV_WORLD_ORIGIN, WORLD_ORIGIN } from './public-routes.ts'
+import type { Pin } from './data.ts'
 
 const here = dirname(fileURLToPath(import.meta.url)), repo = dirname(dirname(here))
 const DEFAULT_EGG_MEDIA = join(homedir(), '.village', 'engine', 'sf', 'eggs', 'media')
 
-export function parseShipArgs(argv: string[]) {
+/** What a ship was asked for. `world`, `site`: which of the two Workers are deployed. */
+export interface ShipOptions { help: boolean; dev: boolean; world: boolean; site: boolean; publicOnly: boolean; skipBuild: boolean; skipLive: boolean; allowDirty: boolean; dryRun: boolean }
+/** A command that is run, in the order of the plan. */
+export interface ShipStep { label: string; cmd: string; args: string[]; cwd: string }
+
+export function parseShipArgs(argv: string[]): ShipOptions {
   const flags = new Set(argv)
   const known = new Set(['--dev', '--world-only', '--site-only', '--public', '--skip-build', '--skip-live', '--allow-dirty', '--dry-run', '--help', '-h'])
   const unknown = argv.filter((a) => !known.has(a))
@@ -36,14 +41,14 @@ export function parseShipArgs(argv: string[]) {
   }
 }
 
-export function resolveEggMedia({ publicOnly, env = process.env, defaultDir = DEFAULT_EGG_MEDIA, exists = existsSync }) {
+export function resolveEggMedia({ publicOnly, env = process.env, defaultDir = DEFAULT_EGG_MEDIA, exists = existsSync }: { publicOnly: boolean; env?: NodeJS.ProcessEnv; defaultDir?: string; exists?: (path: string) => boolean }): string | null {
   if (publicOnly) return null
   if (env.VOXELWRIGHT_EGG_MEDIA) return env.VOXELWRIGHT_EGG_MEDIA
   return exists(defaultDir) ? defaultDir : null
 }
 
-export function buildPlan(opts, sha: string) {
-  const steps: { label: string; cmd: string; args: string[]; cwd: string }[] = []
+export function buildPlan(opts: ShipOptions, sha: string): ShipStep[] {
+  const steps: ShipStep[] = []
   // before anything is built: zahynailo.dev has no posts without it
   if (opts.site) steps.push({ label: 'check that the post store is there', cmd: process.execPath, args: ['blog-db.ts'], cwd: here })
   if (!opts.skipBuild) {
@@ -81,13 +86,14 @@ export function buildPlan(opts, sha: string) {
   return steps
 }
 
-async function verifyLive(opts) {
+async function verifyLive(opts: ShipOptions) {
   if (opts.world) {
     const worldOrigin = opts.dev ? 'https://dev.voxels.world' : 'https://voxels.world'
-    const pinned = JSON.parse(readFileSync(join(repo, 'engine/sf/pilot/current.json'), 'utf8'))
+    const pinned: Pin = JSON.parse(readFileSync(join(repo, 'engine/sf/pilot/current.json'), 'utf8'))
     const ptrRes = await fetch(`${worldOrigin}/current.json`, { cache: 'no-store' })
     if (!ptrRes.ok) throw new Error(`${worldOrigin}/current.json returned HTTP ${ptrRes.status}`)
-    const livePtr = await ptrRes.json()
+    // The live site's pointer: its release is compared with the pinned one before anything else is made of it.
+    const livePtr = await ptrRes.json() as Partial<Pin>
     if (livePtr.release !== pinned.release) {
       throw new Error(`live release ${livePtr.release} differs from pinned ${pinned.release}`)
     }
@@ -147,5 +153,5 @@ async function main() {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  main().catch((err) => { console.error(`ship: ${err.message}`); process.exit(1) })
+  main().catch((err: Error) => { console.error(`ship: ${err.message}`); process.exit(1) })
 }

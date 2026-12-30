@@ -11,7 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 /** The view's record among the folder's files: exactly one, or the folder is not a landing. */
-export const viewOf = (names: string[]) => {
+export const viewOf = (names: string[]): string | null => {
   const views = names.filter((name) => /^view-[0-9a-f]+\.json$/.test(name));
   if (views.length > 1) throw new Error(`landing: ${views.length} view records (${views.join(", ")}): build it afresh (node engine/sf/build.mjs)`);
   return views[0] ?? null;
@@ -24,7 +24,7 @@ export const viewIn = (dir: string) => (fs.existsSync(dir) ? viewOf(fs.readdirSy
  * The page at "/": `front` is the site's (site/dist/index.html), `names` the landing folder's files. Throws when the page
  * has changed shape, so a build never ships one that quietly stays a still.
  */
-export function landingFront(front: string, names: string[]) {
+export function landingFront(front: string, names: string[]): string {
   const view = viewOf(names);
   if (!view) throw new Error("landing: no view-<hash>.json in the folder");
   if (!/<html\b/.test(front) || !/<body class="home"/.test(front)) throw new Error("landing: the site's front page is not home.ts's");
@@ -35,7 +35,7 @@ export function landingFront(front: string, names: string[]) {
 
 /** Every file of the landing's folder, as [path at the origin, file], sorted. */
 export function landingFiles(dir: string) {
-  const out: string[][] = [];
+  const out: [path: string, file: string][] = [];
   const walk = (rel: string) => {
     for (const e of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
       const next = rel ? `${rel}/${e.name}` : e.name;
