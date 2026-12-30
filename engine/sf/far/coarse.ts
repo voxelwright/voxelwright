@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Bakes generated buildings (HSE1/HSX2/HSV1, core/src/houses/) into coarse BAY1 tiles (`tiles/1` at 2 m, `tiles/2` at
 // 16 m), replacing surveyed building colours/heights with each generated building's own dominant wall kind, roof tint,
 // and roof height, while keeping authored landmarks, tile-drawn landmarks, bridges, trees, and ground untouched and
@@ -9,13 +8,13 @@
 //
 // Writes only changed `.bay` tiles, their listing (`coarse.json`), and `report.json` into `--out`. Without a mode, the
 // note beside the pack says whether it is the whole city; a whole-city `coarse.json` names its pack (houses.ts).
-import { fork } from 'node:child_process'
+import { fork, type ChildProcess } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { openCore, readHouseSection } from '../houses.ts'
-import { placeRulesBin } from '../place-rules.ts'
+import { openCore, readHouseSection, type OfflineCore } from '../houses.ts'
+import { placeRulesBin, type ReleaseFile, type ReleaseLevel, type ReleaseManifest, type ReleasePointer, type TileList } from '../place-rules.ts'
 import {
   COARSE_MARGIN_PAD,
   coarsenL2TileFromL1,
@@ -23,6 +22,9 @@ import {
   processDirectCoarseTile,
   readBay1Coarse,
   writeBay1Coarse,
+  type CoarseBake,
+  type CoarseTileResult,
+  type PurgeConfig,
 } from './coarse-tile.ts'
 import {
   isCity,
@@ -32,6 +34,9 @@ import {
   scanSpecialOutlines,
   selectProtectedSpecials,
   sha,
+  type AuthoredLandmark,
+  type HousePack,
+  type SpecialOutline,
 } from './houses-tile.ts'
 
 export { readBay1Coarse, writeBay1Coarse }
@@ -41,20 +46,70 @@ const DEFAULT_WASM = resolve(HERE, '../../page/core.wasm')
 const DEFAULT_HEROES = resolve(HERE, '../heroes.json')
 const WORKER_SCRIPT = resolve(HERE, 'coarse-worker.ts')
 
+/** A release to bake on. A level or listing it lacks is null. */
+export interface CoarseRelease {
+  releaseDir: string
+  manifestPath: string
+  level0: ReleaseLevel | null
+  level1: ReleaseLevel | null
+  level2: ReleaseLevel | null
+  /** The far tiles that hold the city's own ground (page/far.ts `Listing.ground`). */
+  farGround: string[] | null
+  bridgesPath: string | null
+}
+
+/** What became of one tile, without its file: a worker sends that beside it, as base64, where it was not written. */
+export type CoarseTileMeta = Omit<CoarseTileResult, 'outBytes'>
+/** What coarse-worker.ts is told once, before its tiles: a `CoarseBake` as a message can hold it. */
+export interface CoarseWorkerInit extends Required<Pick<CoarseBake, 'releaseDir' | 'outDir' | 'step' | 'authoredLandmarks' | 'protectedSpecials' | 'bridgeSegments'>> {
+  type: 'init'
+  wasmPath: string
+  wrlBase64: string
+  housesPath: string
+  /** A `PurgeConfig` with lists for its sets. */
+  purgeConfig: { mode: PurgeConfig['mode']; farGround: string[] | null; houseL0: string[] | null } | null
+}
+export type CoarseWorkerOrder = CoarseWorkerInit | { type: 'tile'; level: number; tk: string; rec: ReleaseFile; houseIndices: number[] } | { type: 'done' }
+/** What it answers. */
+export type CoarseWorkerReply =
+  | { type: 'ready' }
+  | { type: 'result'; meta: CoarseTileMeta; file: [path: string, base64: string] | null; rssBytes: number }
+  | { type: 'error'; message: string }
+
+/** Tiles of one level to make from the houses themselves. */
+interface DirectRun extends Required<Omit<CoarseBake, 'core'>> {
+  level: number
+  /** The tiles, in the order they are started. */
+  workOrder: string[]
+  /** The houses that can reach each. */
+  tileHouses: Map<string, number[]>
+  levelTiles: TileList
+  /** Where the pack is a file already, for the workers to read. */
+  housesPathOnDisk: string | null
+  wasmPath: string
+  workers: number
+  quiet: boolean
+  /** When the bake began, for what is printed. */
+  tBake0: number
+}
+/** `files` has what was not written, by its path in the release. */
+interface DirectResults { results: Map<string, CoarseTileMeta>; files: Map<string, Buffer<ArrayBuffer>>; peakRssBytes: number }
+
 const expandHome = (p: string) => (p ? resolve(p.replace(/^~(?=\/|$)/, homedir())) : null)
 
 /**
  * Resolves a `--release` directory (built SF dist with `sf/current.json`, or release folder with `manifest.json`)
  * into its `levels` entries (`0`, `1`, `2`), `far.ground`, release base directory, and optional `bay/bridges.bin`.
  */
-export function resolveCoarseRelease(dir: string) {
+export function resolveCoarseRelease(dir: string): CoarseRelease {
+  // (Every file read here is the city build's own: sf/build.ts and sf/release.py write them.)
   const root = expandHome(dir)
   if (!root || !existsSync(root)) throw new Error(`missing release directory: ${dir}`)
   let manifestPath: string | null = null
   let distRoot: string | null = null
   const current = join(root, 'sf', 'current.json')
   if (existsSync(current)) {
-    const pointer = JSON.parse(readFileSync(current, 'utf8'))
+    const pointer: ReleasePointer = JSON.parse(readFileSync(current, 'utf8'))
     manifestPath = join(root, 'sf', pointer.manifest)
     distRoot = root
   } else if (existsSync(join(root, 'manifest.json'))) {
@@ -63,9 +118,9 @@ export function resolveCoarseRelease(dir: string) {
   } else {
     throw new Error(`${root}: expected sf/current.json or manifest.json`)
   }
-  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
+  const manifest: ReleaseManifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
   const releaseDir = dirname(manifestPath)
-  const levelMap = new Map((manifest.levels ?? []).map((l) => [l.level, l]))
+  const levelMap = new Map((manifest.levels ?? []).map((l): [number, ReleaseLevel] => [l.level, l]))
   const bridgesPath = [join(root, 'bay', 'bridges.bin'), distRoot && join(distRoot, 'bay', 'bridges.bin')]
     .find((p) => p && existsSync(p)) ?? null
   return {
@@ -79,8 +134,8 @@ export function resolveCoarseRelease(dir: string) {
   }
 }
 
-function mapHousesToLevelTiles(pack, levelEntry: {} | null) {
-  const map = new Map()
+function mapHousesToLevelTiles(pack: HousePack, levelEntry: ReleaseLevel | null) {
+  const map = new Map<string, number[]>()
   if (!levelEntry?.tiles) return map
   const sz = levelEntry.size
   const margin = levelEntry.level === 2 ? 320 : 80
@@ -101,7 +156,7 @@ function mapHousesToLevelTiles(pack, levelEntry: {} | null) {
   return map
 }
 
-function tilesIntersectingFarGround(levelEntry: {} | null, farGround) {
+function tilesIntersectingFarGround(levelEntry: ReleaseLevel | null, farGround: string[] | null) {
   const out = new Set<string>()
   if (!levelEntry?.tiles || !farGround?.length) return out
   const sz = levelEntry.size
@@ -119,7 +174,7 @@ function tilesIntersectingFarGround(levelEntry: {} | null, farGround) {
   return out
 }
 
-function collectHouseL0Keys(pack) {
+function collectHouseL0Keys(pack: HousePack) {
   const out = new Set<string>()
   for (let i = 0; i < pack.count; i++) {
     if (!pack.valid[i]) continue
@@ -137,11 +192,11 @@ async function runDirectTiles({
   level, workOrder, tileHouses, levelTiles,
   housesPathOnDisk, pack, wrl, releaseDir, outDir, step, wasmPath, workers, quiet,
   authoredLandmarks, protectedSpecials, bridgeSegments, purgeConfig, tBake0,
-}) {
-  const results = new Map()
-  const files = new Map()
+}: DirectRun): Promise<DirectResults> {
+  const results: DirectResults['results'] = new Map()
+  const files: DirectResults['files'] = new Map()
   let peakRssBytes = process.memoryUsage().rss
-  const workerRss = new Map()
+  const workerRss = new Map<number, number>()
   const updatePeak = () => {
     let sum = process.memoryUsage().rss
     for (const r of workerRss.values()) sum += r
@@ -151,7 +206,7 @@ async function runDirectTiles({
   if (!workOrder.length) return { results, files, peakRssBytes }
 
   if (workers <= 1) {
-    const core = openCore(wasmPath)
+    const core = openCore(wasmPath) as OfflineCore
     let done = 0
     for (const tk of workOrder) {
       const res = processDirectCoarseTile({
@@ -186,7 +241,7 @@ async function runDirectTiles({
   }
   try {
     const wrlBase64 = Buffer.from(wrl).toString('base64')
-    const wirePurge = purgeConfig
+    const wirePurge: CoarseWorkerInit['purgeConfig'] = purgeConfig
       ? {
           mode: purgeConfig.mode,
           farGround: purgeConfig.farGroundSet ? [...purgeConfig.farGroundSet] : null,
@@ -198,7 +253,7 @@ async function runDirectTiles({
     let done = 0
 
     await new Promise<void>((resolveDone, rejectDone) => {
-      const pool: import('node:child_process').ChildProcess[] = []
+      const pool: ChildProcess[] = []
       let settled = false
       const fail = (err: Error) => {
         if (settled) return
@@ -213,12 +268,12 @@ async function runDirectTiles({
           if (settled) return
           if (nextIdx < workOrder.length) {
             const tk = workOrder[nextIdx++]
-            child.send({ type: 'tile', level, tk, rec: levelTiles[tk], houseIndices: tileHouses.get(tk) ?? [] })
+            child.send({ type: 'tile', level, tk, rec: levelTiles[tk], houseIndices: tileHouses.get(tk) ?? [] } satisfies CoarseWorkerOrder)
           } else {
             child.send({ type: 'done' })
           }
         }
-        child.on('message', (msg) => {
+        child.on('message', (msg: CoarseWorkerReply) => {
           if (settled) return
           if (msg.type === 'ready') {
             sendNext()
@@ -259,7 +314,7 @@ async function runDirectTiles({
           protectedSpecials,
           bridgeSegments,
           purgeConfig: wirePurge,
-        })
+        } satisfies CoarseWorkerOrder)
       }
     })
   } finally {
@@ -267,6 +322,27 @@ async function runDirectTiles({
   }
   return { results, files, peakRssBytes }
 }
+
+/** What to bake and how. What is left out is decided from the pack and its note. */
+export interface CoarseOptions {
+  /** A pack or a list of records by its path, or a pack as bytes. */
+  houses: string | Uint8Array
+  release: string
+  out?: string | null
+  step?: number
+  wasmPath?: string
+  quiet?: boolean
+  workers?: number | null
+  wholeCity?: boolean | null
+  heroesJsonPath?: string
+  /** What to keep besides the landmarks of heroes.json and the outlines the release's own tiles tell of. */
+  extraLandmarks?: AuthoredLandmark[]
+  extraSpecials?: SpecialOutline[]
+  /** The release's own where left out, none where null. */
+  bridgesPath?: string | null
+}
+/** `coarse.json`: the levels as they now are. `houses` is the digest of the pack, where that is the whole city. */
+export interface CoarseListing { version: number; levels: ReleaseLevel[]; houses?: string }
 
 /**
  * Bakes generated buildings into coarse `BAY1` tiles (`tiles/1` and `tiles/2`), writing only changed `.bay` tiles,
@@ -285,14 +361,14 @@ export async function bakeCoarseTiles({
   extraLandmarks = [],
   extraSpecials = [],
   bridgesPath = undefined,
-}) {
+}: CoarseOptions) {
   const tStart = performance.now()
   const rel = resolveCoarseRelease(release)
   const resolvedPath = typeof houses === 'string' ? expandHome(houses) : null
   const outDir = out ? expandHome(out) : null
   if (outDir) mkdirSync(outDir, { recursive: true })
 
-  let rawHse: NonSharedBuffer | Buffer<ArrayBufferLike> | null = null
+  let rawHse: Buffer | null = null
   let isBinaryOnDisk = false
   if (resolvedPath) {
     const raw = readFileSync(resolvedPath)
@@ -306,11 +382,11 @@ export async function bakeCoarseTiles({
   }
 
   const wrl = placeRulesBin(rel.level0?.tiles)
-  const hseBytes = rawHse ?? readHouseSection(resolvedPath ?? houses, wasmPath, wrl)
+  const hseBytes = rawHse ?? readHouseSection(resolvedPath ?? houses as string /* bytes that are no pack: read as a path, and refused */, wasmPath, wrl)
   const pack = parseHousePack(hseBytes)
   if (!pack.count) throw new Error('houses file contains 0 records')
 
-  const note = isBinaryOnDisk ? packNote(resolvedPath, rawHse) : null
+  const note = isBinaryOnDisk ? packNote(resolvedPath, rawHse!) : null
   const isWholeCity = isCity({ asked: wholeCity, note, count: rawHse ? pack.count : 0, manifestPath: rel.manifestPath })
   const clampedWorkers = Math.max(1, Math.min(2, workers ?? (isWholeCity ? 2 : 1)))
 
@@ -323,14 +399,14 @@ export async function bakeCoarseTiles({
   const bridgeSegments = loadBridgeSegments(bridgesPath !== undefined ? bridgesPath : rel.bridgesPath)
 
   const houseL0Set = collectHouseL0Keys(pack)
-  const purgeConfig = rel.farGround?.length
+  const purgeConfig: PurgeConfig = rel.farGround?.length
     ? { mode: 'regions', farGroundSet: isWholeCity ? new Set(rel.farGround) : null, houseL0Set }
     : { mode: 'all' }
 
   const l1Houses = mapHousesToLevelTiles(pack, rel.level1)
   const l2Houses = mapHousesToLevelTiles(pack, rel.level2)
-  const l1FarGround = isWholeCity ? tilesIntersectingFarGround(rel.level1, rel.farGround) : new Set()
-  const l2FarGround = isWholeCity ? tilesIntersectingFarGround(rel.level2, rel.farGround) : new Set()
+  const l1FarGround = isWholeCity ? tilesIntersectingFarGround(rel.level1, rel.farGround) : new Set<string>()
+  const l2FarGround = isWholeCity ? tilesIntersectingFarGround(rel.level2, rel.farGround) : new Set<string>()
 
   const l1Targets = rel.level1
     ? Object.keys(rel.level1.tiles).filter((tk) => (l1Houses.get(tk)?.length ?? 0) > 0 || l1FarGround.has(tk))
@@ -363,7 +439,7 @@ export async function bakeCoarseTiles({
   const nextL2 = rel.level2 ? structuredClone(rel.level2) : null
   let peakRssBytes = l1Run.peakRssBytes
 
-  const summarize = (level: number, keys: string[], resMap, nextLevelObj: {} | null) => {
+  const summarize = (level: number, keys: string[], resMap: Map<string, CoarseTileMeta>, nextLevelObj: ReleaseLevel | null) => {
     const changedTiles: string[] = []
     let oldBytes = 0, newBytes = 0, builtCells = 0, clearedCells = 0, keptProtected = 0, glassCells = 0
     for (const tk of [...keys].sort()) {
@@ -398,13 +474,13 @@ export async function bakeCoarseTiles({
   const l1Summary = summarize(1, l1Targets, l1Run.results, nextL1)
 
   // Pass 2: coarsen L2 tiles directly from the updated L1 tiles (falling back to direct house rasterization if no L1 covers a tile).
-  const l2Results = new Map()
+  const l2Results: DirectResults['results'] = new Map()
   const l2DirectFallback: string[] = []
   for (const tk of [...l2Targets].sort()) {
     const res = nextL1
       ? coarsenL2TileFromL1({
           tk,
-          rec: rel.level2.tiles[tk],
+          rec: rel.level2!.tiles[tk], // (there are `l2Targets` only where there is a level 2)
           releaseDir: rel.releaseDir,
           outDir,
           l1TilesMap: nextL1.tiles,
@@ -447,9 +523,9 @@ export async function bakeCoarseTiles({
   const l2Summary = summarize(2, l2Targets, l2Results, nextL2)
   const totalBakeMs = performance.now() - tBake0
 
-  const listing = {
+  const listing: CoarseListing = {
     version: 1,
-    levels: [nextL1, nextL2].filter(Boolean),
+    levels: [nextL1, nextL2].filter(Boolean) as ReleaseLevel[],
     ...(isWholeCity ? { houses: sha(hseBytes) } : {}),
   }
   const report = {
@@ -489,14 +565,14 @@ export async function bakeCoarseTiles({
 }
 
 if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === import.meta.filename) {
-  const arg = (name: string, fallback = null) => {
+  const arg = (name: string, fallback: string | null = null) => {
     const i = process.argv.indexOf(`--${name}`)
     return i >= 0 && process.argv[i + 1] && !process.argv[i + 1].startsWith('--') ? process.argv[i + 1] : fallback
   }
   const has = (flag: string) => process.argv.includes(flag)
   const houses = arg('houses'), release = arg('release'), out = arg('out')
   const step = Number(arg('step', '8'))
-  const wasmPath = arg('wasm', DEFAULT_WASM)
+  const wasmPath = arg('wasm', DEFAULT_WASM)!
   const workers = arg('workers', null) !== null ? Number(arg('workers')) : null
   const wholeCity = has('--whole-city') ? true : has('--partial') ? false : null
   if (!houses || !release || !out) {

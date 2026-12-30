@@ -1,10 +1,30 @@
-// @ts-nocheck
 // A landmark's faces for the far model, from its rule in the core (core/src/landmarks.rs `faces`): what the release's far
 // tiles are packed from (heroes.ts) and what a landmark that ships its own far tile is baked from (own.ts).
 import { place } from '../../page/bay.ts'
 import { materials, palette } from '../../page/march.ts'
 import { FAR_LAMP } from '../../page/far.ts'
+import type { OfflineCore } from '../houses.ts'
+import type { CityLandmark } from '../landmark-tiles.ts'
 import { landmarkPaint } from '../landmarks.mjs'
+import type { Vec3 } from '../shapes.ts'
+
+/** What of a core gives a landmark's faces, and the box they lie in. */
+export type FacesCore = Pick<OfflineCore, 'memory' | 'hero_reach' | 'hero_faces' | 'hero_faces_at'>
+/** A block of a landmark's faces: `words` has five a face (page/far.ts), and `cell` is in 10 cm. Its corner `pos` is in the world's cells, its `size` in its own. */
+export interface LandmarkBlock {
+  words: Uint32Array<ArrayBuffer>
+  faces: number
+  cell: number
+  pos: Vec3
+  size: Vec3
+  /** The ways its x and z run in the world. */
+  c0: Vec3
+  c2: Vec3
+}
+/** A row of `long` cells one cell high, as the core gives it. `top` is its highest cell, once rows that stand on it are one with it. `side` is 1 where it looks along its axis (0 x, 1 up, 2 z), 0 against it. */
+interface FaceRow { x: number; y: number; z: number; long: number; axis: number; side: number; kind: number; top: number }
+/** The low and high end of a level's walls along x, then along z. */
+type LevelBounds = [x0: number, x1: number, z0: number, z1: number]
 
 const colours = palette(), stuff = materials()
 const LAMP = 15
@@ -22,7 +42,7 @@ const rgb = (kind: number) => {
 }
 
 /** Where a listed landmark stands in the world (10 cm cells) and which way it is turned. */
-export function stand(hero: { at: number[]; toward: number[] }) {
+export function stand(hero: Pick<CityLandmark, 'at' | 'toward'>) {
   const at = place(hero.at[0], hero.at[1]), toward = place(hero.toward[0], hero.toward[1])
   const turn = Math.atan2(toward.z - at.z, toward.x - at.x)
   return { at, turn, cos: Math.cos(turn), sin: Math.sin(turn) }
@@ -33,22 +53,27 @@ export function stand(hero: { at: number[]; toward: number[] }) {
  * no rule for it. `under: false` leaves out what looks down: the far model draws every level face from above. `side` is
  * how long a block may be, whole cells of `step`.
  */
-export function landmarkBlocks(core: import('../../page/core-abi').CoreExports, hero, { step = hero.step ?? 8, under = true, side = BLOCK, smoothNormals = false } = {}) {
+export function landmarkBlocks(
+  core: FacesCore,
+  hero: Pick<CityLandmark, 'sort' | 'at' | 'toward' | 'foot' | 'step'>,
+  { step = hero.step ?? 8, under = true, side = BLOCK, smoothNormals = false }: { step?: number; under?: boolean; side?: number; smoothNormals?: boolean } = {},
+): LandmarkBlock[] | null {
   const s = step / 10
   const box = [0, 1, 2, 3, 4, 5].map((i) => core.hero_reach(hero.sort, i))
   if (box.some(Number.isNaN)) return null
-  const { at, cos, sin } = stand(hero), id = landmarkId(hero.sort), blocks = []
+  const { at, cos, sin } = stand(hero), id = landmarkId(hero.sort), blocks: LandmarkBlock[] = []
   const low = [0, 1, 2].map((a) => Math.floor(box[a] / s) * s)
   for (let w = low[2]; w < box[5]; w += side) for (let u = low[0]; u < box[3]; u += side) {
     const size = [Math.min(side, box[3] - u), box[4] - low[1], Math.min(side, box[5] - w)]
-    const from = [u, low[1], w].map((v) => Math.round(v / s)), cells = size.map((v) => Math.min(1023, Math.ceil(v / s - 1e-6)))
+    const from = [u, low[1], w].map((v) => Math.round(v / s)) as Vec3, cells = size.map((v) => Math.min(1023, Math.ceil(v / s - 1e-6))) as Vec3
     const words = core.hero_faces(hero.sort, step, ...from, ...cells)
     const two = new Uint32Array(core.memory.buffer, core.hero_faces_at(), words).slice()
     if (!two.length) continue
     // A landmark's face is a row of cells one cell high (pieces.ts); a wall's rows that stand one on another are
     // drawn as one face as tall as they are, so that a tower is as big to the far model as it looks (its sizes of
     // detail, pack.ts `sizeOf`), and the far model's is five words (matte.py `pack`).
-    const rows = new Map(), flat: { x: number; y: number; z: number; long: number; axis: number; side: number; kind: number; top: number }[] = [], rawVert = smoothNormals ? [] : null, rowBounds = smoothNormals ? new Map() : null
+    // (`rawVert`, `rowBounds` and `rowCells` are there together, and `smoothCode` is called only then.)
+    const rows = new Map<string, FaceRow[]>(), flat: FaceRow[] = [], rawVert: FaceRow[] | null = smoothNormals ? [] : null, rowBounds = smoothNormals ? new Map<number, LevelBounds>() : null
     for (let i = 0; i < two.length; i += 2) {
       const a = two[i], b = two[i + 1]
       const f = { x: a & 1023, y: (a >> 10) & 1023, z: (a >> 20) & 1023, long: b & 255, axis: (b >> 8) & 3, side: (b >> 10) & 1, kind: b >>> 16, top: 0 }
@@ -56,8 +81,8 @@ export function landmarkBlocks(core: import('../../page/core-abi').CoreExports, 
       if (f.axis === 1) { if (under || f.side) flat.push(f); continue }
       if (rawVert) {
         rawVert.push(f)
-        let rb = rowBounds.get(f.y)
-        if (!rb) { rb = [Infinity, -Infinity, Infinity, -Infinity]; rowBounds.set(f.y, rb) }
+        let rb = rowBounds!.get(f.y)
+        if (!rb) { rb = [Infinity, -Infinity, Infinity, -Infinity]; rowBounds!.set(f.y, rb) }
         const u0 = f.axis === 0 ? f.x + f.side : f.x, u1 = f.axis === 0 ? f.x + f.side : f.x + f.long
         const w0 = f.axis === 2 ? f.z + f.side : f.z, w1 = f.axis === 2 ? f.z + f.side : f.z + f.long
         if (u0 < rb[0]) rb[0] = u0; if (u1 > rb[1]) rb[1] = u1
@@ -65,12 +90,13 @@ export function landmarkBlocks(core: import('../../page/core-abi').CoreExports, 
       }
       const key = `${f.axis} ${f.side} ${f.x} ${f.z} ${f.long} ${f.kind}`
       if (!rows.has(key)) rows.set(key, [])
-      rows.get(key).push(f)
+      rows.get(key)!.push(f)
     }
-    const rowCells = smoothNormals ? new Map() : null
+    /** By level, four numbers for each cell of a wall that looks out: its middle along x and z, and the way it looks. */
+    const rowCells = smoothNormals ? new Map<number, number[]>() : null
     if (rowCells) {
-      for (const f of rawVert) {
-        const rb = rowBounds.get(f.y)
+      for (const f of rawVert!) {
+        const rb = rowBounds!.get(f.y)!
         const ou = (rb[0] + rb[1]) * 0.5, ow = (rb[2] + rb[3]) * 0.5
         const nu = f.axis === 0 ? (f.side ? 1 : -1) : 0
         const nw = f.axis === 2 ? (f.side ? 1 : -1) : 0
@@ -89,7 +115,7 @@ export function landmarkBlocks(core: import('../../page/core-abi').CoreExports, 
     }
     const merged = [...flat]
     for (const list of rows.values()) {
-      list.sort((p: { y: number }, q: { y: number }) => p.y - q.y)
+      list.sort((p, q) => p.y - q.y)
       let run = list[0]
       for (const f of list.slice(1)) { if (f.y === run.top + 1) run.top = f.y; else { merged.push(run); run = f } }
       merged.push(run)
@@ -97,19 +123,19 @@ export function landmarkBlocks(core: import('../../page/core-abi').CoreExports, 
     // For coated landmarks (#2580), bake a single axis-independent smooth horizontal normal field from outward
     // exterior boundary cells into `w2` bits 13..22 (10-bit azimuth `1..=1023`, unused `shade` on `sun: null` faces)
     // so adjacent rounded-corner stair steps reflect one continuous sky instead of 90-degree alternating normals.
-    const smoothCode = (f: { x: number; y: number; z: number; long: number; axis: number; side: number; kind: number; top: number }) => {
+    const smoothCode = (f: FaceRow) => {
       const fnu = f.axis === 0 ? (f.side ? 1 : -1) : 0
       const fnw = f.axis === 2 ? (f.side ? 1 : -1) : 0
       const mu = f.axis === 0 ? f.x + f.side : f.x + f.long * 0.5
       const mw = f.axis === 2 ? f.z + f.side : f.z + f.long * 0.5
       const my = Math.round((f.y + f.top) * 0.5)
-      const rb = rowBounds.get(my) ?? rowBounds.get(f.y)
+      const rb = rowBounds!.get(my) ?? rowBounds!.get(f.y)
       let su = fnu, sw = fnw
       if (rb && (mu - (rb[0] + rb[1]) * 0.5) * fnu + (mw - (rb[2] + rb[3]) * 0.5) * fnw > 0) {
         su = 0; sw = 0
         const R2 = 36, inv2s2 = 1 / (2 * 3.0 * 3.0)
         for (let dy = -2; dy <= 2; dy++) {
-          const list = rowCells.get(my + dy)
+          const list = rowCells!.get(my + dy)
           if (!list) continue
           const wy = 1 / (1 + Math.abs(dy))
           for (let j = 0; j < list.length; j += 4) {

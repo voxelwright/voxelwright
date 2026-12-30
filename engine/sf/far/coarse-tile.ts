@@ -1,12 +1,102 @@
-// @ts-nocheck
 // Shared BAY1 coarse-tile I/O, bridge/landmark protection, L1 house rasterization, and L2 coarsening (#2580).
 // Used identically by single-worker in-process runs and multi-worker child processes so 1-worker and 2-worker runs
 // produce bit-for-bit identical `.bay` files and `coarse.json`.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { brotliDecompressSync } from 'node:zlib'
-import { give } from '../houses.ts'
-import { buildSubsetHse, extractHouseCoarse, sha } from './houses-tile.ts'
+import { give, type OfflineCore } from '../houses.ts'
+import type { ReleaseFile, TileList } from '../place-rules.ts'
+import { buildSubsetHse, extractHouseCoarse, sha, type AuthoredLandmark, type HousePack, type ProtectedSpecial } from './houses-tile.ts'
+
+/**
+ * A `BAY1` tile of level 1 or 2 (core/src/bay/pack.rs). Places are in cells: the ground is sampled at `gw` by `gw` points
+ * `gstep` apart from `gx0`, `gz0`, and the tops in `tw` by `tw` squares of `tstep` from `tx0`, `tz0`.
+ */
+export interface CoarseTile {
+  magic: number
+  x0: number
+  z0: number
+  size: number
+  gstep: number
+  gw: number
+  gx0: number
+  gz0: number
+  tstep: number
+  tw: number
+  tx0: number
+  tz0: number
+  /** Buildings, corners and trees: a coarse tile has none. */
+  nb: number
+  nv: number
+  nt: number
+  /** 1: it has walls. `GENERATED`. */
+  flags: number
+  ground: Int16Array<ArrayBuffer>
+  /** The height of what stands on a square, `NONE` where nothing does. */
+  top: Int16Array<ArrayBuffer>
+  /** `BUILT`, `CANOPY`, and in the low three bits what the ground is. */
+  cls: Uint8Array<ArrayBuffer>
+  /** The roof's palette index. */
+  tint: Uint8Array<ArrayBuffer>
+  /** The kind the walls are of. */
+  walls: Uint16Array<ArrayBuffer>
+  /** What the file has behind these, kept as it is. */
+  tail: Buffer<ArrayBuffer>
+}
+/** A bridge's deck from one point to the next, in cells, and how far from that line it reaches. */
+export type BridgeSegment = [ax: number, az: number, bx: number, bz: number, reach: number]
+/** What a bake leaves as the survey has it. */
+export interface KeptPlaces {
+  authoredLandmarks?: AuthoredLandmark[]
+  protectedSpecials?: ProtectedSpecial[]
+  bridgeSegments?: BridgeSegment[]
+}
+/** Where a surveyed building that no generated one replaces is taken away: everywhere, nowhere, or in the listed far tiles (500 m) and level 0 tiles (250 m), `<x>_<z>`. */
+export interface PurgeConfig {
+  mode: 'all' | 'none' | 'regions'
+  farGroundSet?: Set<string> | null
+  houseL0Set?: Set<string> | null
+}
+/** What every tile of one bake shares. */
+export interface CoarseBake extends KeptPlaces {
+  core: OfflineCore
+  /** The place's rules, which go before the houses of a tile. */
+  wrl: Uint8Array
+  pack: HousePack
+  releaseDir: string
+  /** Where changed tiles are written, or null to have them back. */
+  outDir: string | null
+  /** The cells a tall building is sampled at. */
+  step?: number
+  purgeConfig?: PurgeConfig | null
+}
+/** One tile of it. `houseIndices` are the pack's houses that can reach it. */
+export interface CoarseTileJob extends CoarseBake { level: number; tk: string; rec: ReleaseFile; houseIndices: number[] }
+/** One level 2 tile to make from level 1. `l1FilesMap` has the changed level 1 files that were not written, by their path. */
+export interface CoarsenJob extends KeptPlaces, Pick<CoarseBake, 'releaseDir' | 'outDir' | 'purgeConfig'> {
+  tk: string
+  rec: ReleaseFile
+  l1TilesMap?: TileList | null
+  l1FilesMap?: ReadonlyMap<string, Uint8Array> | null
+}
+/** What became of one tile. */
+export interface CoarseTileResult {
+  level: number
+  tk: string
+  tileChanged: boolean
+  nextRec: ReleaseFile
+  /** The new file, where it changed and was not written. */
+  outBytes: Buffer<ArrayBuffer> | null
+  oldBytes: number
+  newBytes: number
+  housesBaked: number
+  /** Squares that now have a generated building, that lost a surveyed one, that were kept, and built ones of glass. */
+  builtCells: number
+  clearedCells: number
+  keptProtected: number
+  glassCells: number
+  ms: number
+}
 
 export const MAGIC_BAY1 = 0x31594142 // 'BAY1'
 export const MAGIC_BRDG = 0x47445242 // 'BRDG'
@@ -21,8 +111,8 @@ const POP16 = new Uint8Array(65536)
 for (let i = 1; i < 65536; i++) POP16[i] = POP16[i >> 1] + (i & 1)
 
 /** Parses an uncompressed (or brotli-compressed) coarse `BAY1` tile into writable typed arrays. */
-export function readBay1Coarse(rawBytes: NonSharedBuffer) {
-  let buf = Buffer.isBuffer(rawBytes) ? rawBytes : Buffer.from(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength)
+export function readBay1Coarse(rawBytes: Uint8Array): CoarseTile {
+  let buf: Buffer = Buffer.isBuffer(rawBytes) ? rawBytes : Buffer.from(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength)
   if (buf.length >= 4 && buf.readInt32LE(0) !== MAGIC_BAY1) {
     buf = brotliDecompressSync(buf)
   }
@@ -60,7 +150,7 @@ export function readBay1Coarse(rawBytes: NonSharedBuffer) {
 }
 
 /** Encodes a coarse `BAY1` tile back into its exact binary wire format (`flags |= 1` for walls). */
-export function writeBay1Coarse(tile) {
+export function writeBay1Coarse(tile: Omit<CoarseTile, 'magic' | 'nb' | 'nv' | 'nt' | 'tail'> & { tail?: Buffer }) {
   const groundBytes = tile.ground.length * 2
   const topN = tile.top.length
   const total = 64 + groundBytes + topN * 2 + topN + topN + topN * 2 + (tile.tail?.length ?? 0)
@@ -81,14 +171,14 @@ export function writeBay1Coarse(tile) {
 }
 
 /** Marks a tile whose samples were made from generated buildings. Whether that changed it. */
-function tellGenerated(tile, made: boolean) {
+function tellGenerated(tile: Pick<CoarseTile, 'flags'>, made: boolean) {
   if (!made || tile.flags & GENERATED) return false
   tile.flags |= GENERATED
   return true
 }
 
 /** Bilinear ground height in decimetres at world `(wx, wz)`, matching `Pack::ground`. */
-export function groundAt(tile, wx: number, wz: number) {
+export function groundAt(tile: Pick<CoarseTile, 'gx0' | 'gz0' | 'gstep' | 'gw' | 'ground'>, wx: number, wz: number) {
   const { gx0, gz0, gstep, gw, ground } = tile
   const fx = Math.max(0, Math.min(gw - 1.0001, (wx - gx0) / gstep))
   const fz = Math.max(0, Math.min(gw - 1.0001, (wz - gz0) / gstep))
@@ -102,13 +192,13 @@ export function groundAt(tile, wx: number, wz: number) {
 }
 
 /** Parses surveyed bridge segments from `bay/bridges.bin` (`BRDG` v1) into flat `[ax, az, bx, bz, halfW]` records. */
-export function loadBridgeSegments(bridgesPath: string | null) {
+export function loadBridgeSegments(bridgesPath: string | null): BridgeSegment[] {
   if (!bridgesPath || !existsSync(bridgesPath)) return []
   const buf = readFileSync(bridgesPath)
   if (buf.length < 20 || buf.readInt32LE(0) !== MAGIC_BRDG || buf.readInt32LE(4) !== 1) return []
   const nSpans = buf.readInt32LE(8)
   let off = 20
-  const segs: number[][] = []
+  const segs: BridgeSegment[] = []
   for (let s = 0; s < nSpans; s++) {
     if (off + 8 > buf.length) break
     const m = buf.readUInt16LE(off + 4)
@@ -133,7 +223,7 @@ export function loadBridgeSegments(bridgesPath: string | null) {
 }
 
 /** Builds a fast per-tile predicate checking whether a cell centred at `(cx, cz)` belongs to a landmark or bridge. */
-export function makeProtectionPredicate({ tx0, tz0, span, half, authoredLandmarks = [], protectedSpecials = [], bridgeSegments = [] }) {
+export function makeProtectionPredicate({ tx0, tz0, span, half, authoredLandmarks = [], protectedSpecials = [], bridgeSegments = [] }: KeptPlaces & Pick<CoarseTile, 'tx0' | 'tz0'> & { /** The tile's side. */ span: number; /** Half a square's. */ half: number }): (cx: number, cz: number) => boolean {
   const x0 = tx0 - half, z0 = tz0 - half, x1 = tx0 + span + half, z1 = tz0 + span + half
   const localHeroes = authoredLandmarks.filter((h) =>
     !(h.box[2] < x0 - 20 || h.box[0] > x1 + 20 || h.box[3] < z0 - 20 || h.box[1] > z1 + 20))
@@ -180,7 +270,7 @@ export function makeProtectionPredicate({ tx0, tz0, span, half, authoredLandmark
 }
 
 /** Builds a fast predicate checking whether `(cx, cz)` lies inside the surveyed city region to purge unreplaced blocks. */
-export function makePurgePredicate(purgeConfig) {
+export function makePurgePredicate(purgeConfig: PurgeConfig | null | undefined): (cx: number, cz: number) => boolean {
   if (!purgeConfig || purgeConfig.mode === 'all') return () => true
   if (purgeConfig.mode === 'none') return () => false
   const farSet = purgeConfig.farGroundSet ?? null
@@ -199,7 +289,7 @@ export function makePurgePredicate(purgeConfig) {
 export function processDirectCoarseTile({
   core, wrl, pack, level, tk, rec, houseIndices, releaseDir, outDir, step = 8,
   authoredLandmarks = [], protectedSpecials = [], bridgeSegments = [], purgeConfig = null,
-}) {
+}: CoarseTileJob): CoarseTileResult {
   const t0 = performance.now()
   const raw = readFileSync(join(releaseDir, rec.path))
   const tile = readBay1Coarse(raw)
@@ -391,7 +481,7 @@ export function processDirectCoarseTile({
 export function coarsenL2TileFromL1({
   tk, rec, releaseDir, outDir, l1TilesMap, l1FilesMap,
   authoredLandmarks = [], protectedSpecials = [], bridgeSegments = [], purgeConfig = null,
-}) {
+}: CoarsenJob): CoarseTileResult | null {
   const t0 = performance.now()
   const raw = readFileSync(join(releaseDir, rec.path))
   const tile = readBay1Coarse(raw)
@@ -407,7 +497,7 @@ export function coarsenL2TileFromL1({
   // Load all covering L1 tiles (baked from `outDir` / `l1FilesMap` when changed, else from `releaseDir`).
   const l1x0 = Math.floor(tx0 / 10000), l1x1 = Math.floor((tx0 + span - 1) / 10000)
   const l1z0 = Math.floor(tz0 / 10000), l1z1 = Math.floor((tz0 + span - 1) / 10000)
-  const l1Cache = new Map()
+  const l1Cache = new Map<string, CoarseTile>()
   for (let lz = l1z0; lz <= l1z1; lz++) {
     for (let lx = l1x0; lx <= l1x1; lx++) {
       const k = `${lx}_${lz}`

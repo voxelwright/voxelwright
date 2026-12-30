@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Headless per-building roof flatness, parapet outline-fidelity detector, and 40-tile census (#1108).
 //
 // Reads real SF L0 BAY1 tiles through `engine/page/core.wasm` (the actual rendered `feet_at(x, z) - 1`
@@ -23,13 +22,85 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { parseArgs } from 'node:util'
-import { brokenOf, decksOf, finsOf, lostOf, MOST_BROKEN, MOST_LOST, movedOf, roofGrid, ROOFS } from './roof-profile-steps.ts'
+import type { CoreSubset } from '../page/core-abi.d.ts'
+import type { Point, ReleaseManifest, ReleasePointer } from './place-rules.ts'
+import { brokenOf, decksOf, finsOf, lostOf, MOST_BROKEN, MOST_LOST, movedOf, roofGrid, ROOFS, type Deck, type RoofGrid } from './roof-profile-steps.ts'
+
+/** The build's own core. Everything but a `--raw` baseline needs `bay_roofs`, `bay_roof_kind` and `bay_roof_parapet`, and is refused below without them. */
+type RoofCore = CoreSubset<'bay_room' | 'bay_load' | 'bay_drop' | 'feet_at' | 'bay_roofs' | 'bay_roof_kind' | 'bay_roof_parapet' | 'bay_roof_boxes'>
+/** Any core: one from before fitted roofs lacks these. */
+type AnyCore = CoreSubset<'bay_room' | 'bay_load' | 'bay_drop' | 'feet_at', 'bay_roofs' | 'bay_roof_kind' | 'bay_roof_parapet' | 'bay_roof_boxes'>
+
+/** A building of a tile: `count` corners from `first` in the tile's `verts`, of which `ringEnd` are its outer ring. `low` and `high` are its box, `base` its foot, in cells. */
+export interface SurveyBuilding {
+  bi: number
+  first: number
+  count: number
+  ringEnd: number
+  /** 0, or the rule of its own that draws it. */
+  special: number
+  base: number
+  low: Point
+  high: Point
+}
+/** The buildings of a BAY1 tile. `verts` has three numbers a corner: x, z and its flags (4: the last of a ring). `wide` is the tile's side with its margin. */
+export interface SurveyTile { gstep: number; gx0: number; gz0: number; wide: number; buildings: SurveyBuilding[]; verts: Int32Array<ArrayBuffer> }
+
+type RoofKind = (typeof ROOF_KINDS)[number]
+/** What both a tile's numbers and the sum of all have. */
+interface RoofCounts {
+  buildings: number
+  kinds: Record<RoofKind, number>
+  boxes: number
+  flatChecked: number
+  flatSingleHeight: number
+  flatMultiHeight: number
+  maxDistinctInFlat: number
+  parapetChecked: number
+  parapetClean: number
+  parapetStrayFail: number
+  parapetJaggedFail: number
+  parapetMissingFail: number
+  maxParapetStrayCells: number
+  maxParapetSpreadCells: number
+}
+interface TileRoofs extends RoofCounts {
+  decodeMs: number
+  sumDistinctInFlat: number
+  worstFlat: { bi: number; distinct: number; modeH: number; spanX: number; spanZ: number }[]
+}
+interface RoofSummary extends RoofCounts {
+  mode: string
+  tiles: number
+  meanDistinctInFlat: number
+  decodeMsMedian: number
+  decodeMsMean: number
+  decodeMsP95: number
+  decodeMsTotal: number
+  fittedPct?: number
+  fallbackPct?: number
+}
+/** A roof as drawn, clipped to its tile, and as a `whole`. `edge` is the 2 m patch round its place, every cell. */
+interface DrawnRoof extends RoofGrid { whole: RoofGrid; edge?: number[] }
+/** A roof looked at by place: `wrong` has a line for each fault. */
+interface SeenRoof { name: string; tile: string; building: number; decks: Deck[]; broken: number; judgedLevel: boolean; fins: number; lost: number; wrong: string[] }
+/** What `--json` writes. Which parts it has is by how this is run. */
+interface RoofReport {
+  release: string
+  tiles: string[]
+  roofs?: SeenRoof[]
+  /** The roof at a crane's site as the core draws it and as the far model does, cells. */
+  distant?: { x: number; z: number; roof: number; far: number; failed: boolean }[]
+  raw?: RoofSummary
+  fitted?: RoofSummary
+  result?: RoofSummary
+}
 
 const engineRoot = new URL('..', import.meta.url).pathname
 
-const ROOF_KINDS = ['scan', 'flat', 'shed', 'gable', 'hip']
+const ROOF_KINDS = ['scan', 'flat', 'shed', 'gable', 'hip'] as const
 
-function resolveRelease(distArg: string | null) {
+function resolveRelease(distArg: string | null): { releaseDir: string; bayDir: string | null; releaseId: string } {
   const candidates = distArg
     ? [resolve(distArg)]
     : [
@@ -38,12 +109,12 @@ function resolveRelease(distArg: string | null) {
       ]
   for (const dir of candidates) {
     if (existsSync(join(dir, 'manifest.json'))) {
-      return { releaseDir: dir, bayDir: null, releaseId: dir.split('/').pop() }
+      return { releaseDir: dir, bayDir: null, releaseId: dir.split('/').pop()! }
     }
     for (const sub of ['sf/current.json', 'current.json']) {
       const ptrPath = join(dir, sub)
       if (!existsSync(ptrPath)) continue
-      const ptr = JSON.parse(readFileSync(ptrPath, 'utf8'))
+      const ptr: ReleasePointer = JSON.parse(readFileSync(ptrPath, 'utf8'))
       const base = sub === 'sf/current.json' ? join(dir, 'sf') : dir
       const releaseDir = join(base, 'releases', ptr.release)
       if (existsSync(join(releaseDir, 'manifest.json'))) {
@@ -55,7 +126,7 @@ function resolveRelease(distArg: string | null) {
   throw Error(`Could not locate SF release manifest (checked ${candidates.join(', ')}). Pass --dist <dir>.`)
 }
 
-function parseBuildings(bytes: NonSharedBuffer) {
+function parseBuildings(bytes: Uint8Array): SurveyTile | null {
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   const rd32 = (o: number) => dv.getInt32(o, true)
   const head = Array.from({ length: 16 }, (_, i) => rd32(i * 4))
@@ -72,7 +143,7 @@ function parseBuildings(bytes: NonSharedBuffer) {
   const vertsOff = off
   const verts = new Int32Array(nv * 3)
   for (let i = 0; i < nv * 3; i++) verts[i] = rd32(vertsOff + i * 4)
-  const buildings = new Array(nb)
+  const buildings = new Array<SurveyBuilding>(nb)
   for (let bi = 0; bi < nb; bi++) {
     const o = rowsOff + bi * 24
     const first = rd32(o)
@@ -106,7 +177,7 @@ function parseBuildings(bytes: NonSharedBuffer) {
   return { gstep, gx0, gz0, wide, buildings, verts }
 }
 
-function probeBuilding(verts: Int32Array<ArrayBuffer>, b: { count: number; first: number }, x: number, z: number) {
+function probeBuilding(verts: Int32Array<ArrayBuffer>, b: Pick<SurveyBuilding, 'count' | 'first'>, x: number, z: number) {
   const px = x + 0.5, pz = z + 0.5
   let inside = false
   let minD2 = Infinity
@@ -133,7 +204,7 @@ function probeBuilding(verts: Int32Array<ArrayBuffer>, b: { count: number; first
   return { inside, far: Math.sqrt(minD2) }
 }
 
-function measureTile(api: import('../page/core-abi.d.ts').CoreExports, bytes: NonSharedBuffer, { rawMode = false, measureGeometry = true }: { rawMode?: boolean; measureGeometry?: boolean } = {}) {
+function measureTile(api: AnyCore, bytes: Uint8Array, { rawMode = false, measureGeometry = true }: { rawMode?: boolean; measureGeometry?: boolean } = {}): TileRoofs {
   const parsed = parseBuildings(bytes)
   if (!parsed) throw Error('Invalid BAY1 tile')
 
@@ -147,7 +218,7 @@ function measureTile(api: import('../page/core-abi.d.ts').CoreExports, bytes: No
   const decodeMs = performance.now() - t0
   if (loaded !== 1) throw Error(`bay_load failed (${loaded})`)
 
-  const stats = {
+  const stats: TileRoofs = {
     decodeMs,
     buildings: parsed.buildings.length,
     kinds: { scan: 0, flat: 0, shed: 0, gable: 0, hip: 0 },
@@ -164,12 +235,12 @@ function measureTile(api: import('../page/core-abi.d.ts').CoreExports, bytes: No
     parapetMissingFail: 0,
     maxParapetStrayCells: 0,
     maxParapetSpreadCells: 0,
-    worstFlat: [] as { bi: number; distinct: number; modeH: number; spanX: number; spanZ: number }[],
+    worstFlat: [],
   }
 
   const hasRoofKind = typeof api.bay_roof_kind === 'function'
   const hasRoofBoxes = typeof api.bay_roof_boxes === 'function'
-  if (hasRoofBoxes) stats.boxes = api.bay_roof_boxes(0)
+  if (hasRoofBoxes) stats.boxes = api.bay_roof_boxes!(0)
 
   const { gx0, gz0, wide, buildings, verts } = parsed
   const inTile = (x: number, z: number) => x >= gx0 && z >= gz0 && x < gx0 + wide && z < gz0 + wide
@@ -183,7 +254,7 @@ function measureTile(api: import('../page/core-abi.d.ts').CoreExports, bytes: No
   }
   for (let bi = 0; bi < buildings.length; bi++) {
     const b = buildings[bi]
-    const kindIdx = hasRoofKind ? api.bay_roof_kind(0, bi) : 0
+    const kindIdx = hasRoofKind ? api.bay_roof_kind!(0, bi) : 0
     const kindName = ROOF_KINDS[kindIdx] ?? 'scan'
     stats.kinds[kindName]++
 
@@ -221,7 +292,7 @@ function measureTile(api: import('../page/core-abi.d.ts').CoreExports, bytes: No
     if ((rawMode || !hasRoofKind) && p85 - p15 > 6) continue
 
     // Mode height of interior deck (excluding rooftop boxes >= mode + 10 cells).
-    const counts = new Map()
+    const counts = new Map<number, number>()
     let modeH = p50, modeCnt = 0
     for (const h of interior) {
       const c = (counts.get(h) ?? 0) + 1
@@ -250,7 +321,7 @@ function measureTile(api: import('../page/core-abi.d.ts').CoreExports, bytes: No
     // 2. Measure parapet outline stray distance & uniformity along straight outer edges (>= 3 m).
     // A fitted rim rises up to 10 cells, level with the lowest rooftop box, so the edge is measured up to the
     // roof's own rim; a scanned roof has none to report.
-    const rim = rawMode ? -1 : api.bay_roof_parapet(0, bi)
+    const rim = rawMode ? -1 : api.bay_roof_parapet!(0, bi) // (only `--raw` takes a core without it)
     const rimTop = modeH + Math.max(9, rim)
     let maxStray = 0
     const edgeHeights: number[] = []
@@ -321,8 +392,8 @@ function measureTile(api: import('../page/core-abi.d.ts').CoreExports, bytes: No
   return stats
 }
 
-function summarize(name: string, results) {
-  const sum = {
+function summarize(name: string, results: TileRoofs[]): RoofSummary {
+  const sum: RoofSummary = {
     mode: name,
     tiles: results.length,
     buildings: 0,
@@ -346,7 +417,7 @@ function summarize(name: string, results) {
     decodeMsTotal: 0,
   }
   let sumDist = 0
-  const times = []
+  const times: number[] = []
   for (const r of results) {
     sum.buildings += r.buildings
     for (const k of ROOF_KINDS) sum.kinds[k] += r.kinds[k]
@@ -405,8 +476,9 @@ if (values.roofs && (values.tiles || values.dense || values.compare || values.ra
 }
 
 const { releaseDir, releaseId } = resolveRelease(values.dist ?? null)
-const manifest = JSON.parse(readFileSync(join(releaseDir, 'manifest.json'), 'utf8'))
-const level0 = manifest.levels.find((l: { level: number }) => l.level === 0)
+// (The release's own, sf/release.py: each has the finest level.)
+const manifest: ReleaseManifest = JSON.parse(readFileSync(join(releaseDir, 'manifest.json'), 'utf8'))
+const level0 = manifest.levels.find((l) => l.level === 0)!
 let tileKeys: string[]
 if (values.tiles) {
   tileKeys = values.tiles.split(',').filter(Boolean)
@@ -438,10 +510,10 @@ const tileBytes = tileKeys.map((k) => {
 })
 
 async function runMode(modeName: string, rawMode: boolean, measureGeometry: boolean) {
-  const api = (await WebAssembly.instantiate(wasmMod, {})).exports as unknown as import('../page/core-abi.d.ts').CoreExports /* what core.wasm exports, from the generated core-abi.d.ts */
+  const api = (await WebAssembly.instantiate(wasmMod, {})).exports as AnyCore
   // Warm up JIT/wasm once on the first tile so decode timings reflect steady-state worker cost.
   measureTile(api, tileBytes[0].bytes, { rawMode, measureGeometry: false })
-  const results = []
+  const results: TileRoofs[] = []
   for (const { bytes } of tileBytes) {
     results.push(measureTile(api, bytes, { rawMode, measureGeometry }))
   }
@@ -449,41 +521,43 @@ async function runMode(modeName: string, rawMode: boolean, measureGeometry: bool
 }
 
 /** The roofs looked at by place, each with what is wrong with it. */
-async function lookAtRoofs() {
-  const fresh = async () => (await WebAssembly.instantiate(wasmMod, {})).exports as unknown as import('../page/core-abi.d.ts').CoreExports /* what core.wasm exports, from the generated core-abi.d.ts */
+async function lookAtRoofs(): Promise<SeenRoof[]> {
+  const fresh = async () => (await WebAssembly.instantiate(wasmMod, {})).exports as RoofCore
   const [drawn, raw] = [await fresh(), await fresh()]
   return ROOFS.map(({ name, at: [x, z], level = false, fin = false, checkEdge = false }) => {
     const key = `${Math.floor(x / level0.size)}_${Math.floor(z / level0.size)}`
     const entry = level0.tiles[key]
     if (!entry) throw Error(`${name}: tile ${key} is not in the release`)
     const bytes = readFileSync(join(releaseDir, entry.path))
-    const parsed = parseBuildings(bytes)
+    // (Here and below: a release's finest level is all BAY1 tiles.)
+    const parsed = parseBuildings(bytes)!
     const b = parsed.buildings.find((one) => probeBuilding(parsed.verts, one, x, z).inside)
     if (!b) throw Error(`${name}: no building at ${x}, ${z} in tile ${key}`)
     // A fin does not end at a tile's edge, so for those a building that tiles cut is looked at whole, as a player sees it.
-    const at = (v: number) => Math.floor(v / level0.size), tiles: NonSharedBuffer[] = []
+    const at = (v: number) => Math.floor(v / level0.size), tiles: Uint8Array[] = []
     for (let tz = at(b.low[1]); tz <= at(b.high[1]); tz++) for (let tx = at(b.low[0]); tx <= at(b.high[0]); tx++) {
       const one = level0.tiles[`${tx}_${tz}`]
       if (one) tiles.push(readFileSync(join(releaseDir, one.path)))
     }
-    const [seen, scan] = [[drawn, 1], [raw, 0]].map(([api, fit]) => {
+    const [seen, scan] = ([[drawn, 1], [raw, 0]] satisfies [RoofCore, number][]).map(([api, fit]) => {
       api.bay_roofs(fit)
       for (const tile of tiles) {
         const ptr = api.bay_room(tile.length) // first: it can move the memory
         new Uint8Array(api.memory.buffer, ptr, tile.length).set(tile)
         if (api.bay_load() < 1) throw Error(`${name}: bay_load failed`)
       }
-      const grid = { ...roofGrid(api, parsed, b), whole: roofGrid(api, parsed, b, true) }
+      // (The roof's place is inside the building and the tile, so neither is empty.)
+      const grid: DrawnRoof = { ...roofGrid(api, parsed, b)!, whole: roofGrid(api, parsed, b, true)! }
       // At a tower a single cell can switch between the eave and a low deck.
       // A half-metre grid or an area threshold misses that vertical cliff.
       if (checkEdge) grid.edge = Array.from({ length: 21 * 21 }, (_, i) =>
         api.feet_at(x + i % 21 - 10, z + Math.floor(i / 21) - 10))
-      for (const { gx0, gz0, gstep } of tiles.map(parseBuildings)) api.bay_drop(gx0, gz0, gstep)
+      for (const { gx0, gz0, gstep } of tiles.map(parseBuildings) as SurveyTile[]) api.bay_drop(gx0, gz0, gstep)
       return grid
     })
     const decks = decksOf(seen), fins = finsOf(seen.whole), moved = movedOf(decks, decksOf(scan))
     const broken = +brokenOf(seen, decks).toFixed(3), lost = lostOf(seen, scan)
-    const shift = checkEdge ? Math.max(...seen.edge.map((height: number, i: string | number) => Math.abs(height - scan.edge[i]))) : 0
+    const shift = checkEdge ? Math.max(...seen.edge!.map((height, i) => Math.abs(height - scan.edge![i]))) : 0
     const wrong = [
       ...(shift > 30 ? [`a roof edge moved ${shift / 10} m`] : []),
       ...(fin ? [] : fins).map((f) => `a fin ${f.longM} m long climbs ${f.climbM} m, ${f.overM} m over the roof beside it`),
@@ -495,7 +569,7 @@ async function lookAtRoofs() {
   })
 }
 
-const out = { release: releaseId.slice(0, 12), tiles: tileKeys }
+const out: RoofReport = { release: releaseId.slice(0, 12), tiles: tileKeys }
 let roofsWrong = 0
 if (values.roofs || !(values.tiles || values.dense || values.compare || values.raw)) {
   out.roofs = await lookAtRoofs()
@@ -514,7 +588,7 @@ if (values.roofs) {
   if (values.far) {
     const { striker } = await import('./far/strike.ts')
     const strike = striker(releaseDir)
-    const near = (await WebAssembly.instantiate(wasmMod, {})).exports as unknown as import('../page/core-abi.d.ts').CoreExports /* what core.wasm exports, from the generated core-abi.d.ts */
+    const near = (await WebAssembly.instantiate(wasmMod, {})).exports as RoofCore
     near.bay_roofs(1)
     const loaded = new Set<string>()
     out.distant = []

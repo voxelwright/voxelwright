@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The far model in the SF realm, measured (#450): the static folder `node sf/build.ts` writes, served as plain
 // files, opened in Chrome with WebGPU, from four eyes:
 //   - park: the Ina Coolbrith Park camera at the photograph's own size, with each pixel's building beside the
@@ -18,6 +17,43 @@ import { spawnSync } from 'node:child_process'
 import { chromium } from 'playwright'
 import { arg, CHROME, has, here, quiet, turn } from '../../test/kit.mjs'
 import { plain } from '../../player/serve.mjs'
+import type { Far } from '../../page/far.ts'
+import type { ReleasePointer } from '../place-rules.ts'
+
+/** A place to look from: `at` in metres east and south of the frame's corner and how high (null: at a person's height), `look` its bearing and pitch and `fov` its lens, degrees. Without `at` it is the realm's own first picture. */
+type View = { size: [number, number] } & ({ fov: null; at?: undefined; look?: undefined } | { fov: number; at: [x: number, y: number | null, z: number]; look: [number, number] })
+/** What `farPasses` and `farIds` of the page's tools give (games/voxels-world/places/sf/main/tools-api.ts): the GPU's ms a frame by what is drawn, and the building of each pixel. */
+interface FarCost extends FarStats { march: number; withFar: number; /** Null without a marine layer. */ withFog: number | null; size: number[] }
+type FarStats = Far['stats']
+type FarPasses = (rounds?: number) => Promise<FarCost>
+type FarIds = (size: [number, number]) => Promise<Uint8Array>
+/** What measure.py prints of the park's skyline beside the photograph, pixels. */
+interface Overlay { skyline: { median: number; p90: number; ok: unknown }; named_ok: string; skylineCells: number; colour: Record<string, { median: number; lighter: number }> | null }
+/** What is written of a view. */
+interface ViewResult {
+  whole: boolean
+  heldBrotliMB: number
+  readyMs: number
+  url: string
+  pose: Record<string, unknown>
+  fov: number
+  size: View['size']
+  march: number
+  withFar: number
+  farMs: number
+  fogMs: number | null
+  faces: number
+  sections: number
+  tilesDrawn: number
+  heldFaces: number
+  heldMB: number
+  fetched: number
+  fetchedMB: number
+  covered: number
+  errors: string[]
+  /** The park's only. */
+  overlay?: Overlay | { failed: string; skyline?: undefined }
+}
 
 const dist = join(here, 'dist-sf'), out = join(homedir(), '.village', 'engine', 'sf', 'far'), name = arg('name', 'run')
 mkdirSync(join(out, 'shots'), { recursive: true })
@@ -28,7 +64,7 @@ if (!has('no-build')) {
 }
 
 // Metres east and south of the frame's corner, and the look: bearing and pitch in degrees.
-const VIEWS = {
+const VIEWS: Record<string, View> = {
   park: { size: [2018, 864], fov: null },
   downtown: { size: [1280, 720], fov: 70, at: [52440, 150, 66990], look: [301.8, -6] },
   pyramid: { size: [1280, 720], fov: 40, at: [54000, 120, 66900], look: [276.4, -0.5] },
@@ -58,21 +94,21 @@ const VIEWS = {
   'chinatown-100m': { size: [960, 540], fov: 70, at: [52249.2, 119.8, 66692.0], look: [0, -90] },
   'russian-100m': { size: [960, 540], fov: 70, at: [51399.6, 138.0, 66113.0], look: [0, -90] },
 }
-const squeezed = new Map()
+const squeezed = new Map<string, number>()
 // The far model's paths are its listing's: beside the page (sf/far.json), or in the pinned release beside its manifest.
-const pointer = JSON.parse(readFileSync(join(dist, 'sf', 'current.json'), 'utf8'))
+const pointer: ReleasePointer = JSON.parse(readFileSync(join(dist, 'sf', 'current.json'), 'utf8'))
 const farBase = existsSync(join(dist, 'sf', 'far.json')) ? join(dist, 'sf') : join(dist, 'sf', pointer.manifest, '..')
 const brotli = (path: string) => { let n = squeezed.get(path); if (n === undefined) { n = brotliCompressSync(readFileSync(join(farBase, path)), { params: { [constants.BROTLI_PARAM_QUALITY]: 5 } }).length; squeezed.set(path, n) } return n }
 // The four of round one unless asked: `--only landmarks` for the twelve landmark views, `--only foreground` for the
 // foreground's, `--only all` for every one.
 const FOREGROUND = ['park', 'street', 'grant-25', 'chinatown-over-25', 'park-87', 'park-152', 'fidi-100m', 'chinatown-100m', 'russian-100m']
-const only = { landmarks: Object.keys(VIEWS).filter((k) => /-(near|far)$/.test(k)), foreground: FOREGROUND, all: Object.keys(VIEWS) }[arg('only', '')] ?? arg('only', 'park,downtown,pyramid,street').split(',')
+const only: string[] = ({ landmarks: Object.keys(VIEWS).filter((k) => /-(near|far)$/.test(k)), foreground: FOREGROUND, all: Object.keys(VIEWS) } as Partial<Record<string, string[]>>)[arg('only', '')] ?? arg('only', 'park,downtown,pyramid,street').split(',')
 
 const site = await plain(dist, '127.0.0.1')
 // `--quiet`: every turn on the GPU, so that no other lane's check draws beside the timing (kit.mjs `quiet`).
 const back = has('quiet') ? await quiet() : await turn()
 const browser = await chromium.launch(CHROME)
-const results = {}
+const results: Record<string, ViewResult> = {}
 for (const key of only) {
   const view = VIEWS[key]
   const context = await browser.newContext({ viewport: { width: view.size[0], height: view.size[1] }, deviceScaleFactor: 1 })
@@ -90,23 +126,24 @@ for (const key of only) {
     // At a person's height over the street.
     await page.evaluate(() => { engine.pose.y = engine.ground(engine.pose.x, engine.pose.z) + 1.7 })
   }
-  const whole = await page.waitForFunction(() => engine.world.stats.wanted === 0 && engine.world.stats.stale === 0 && engine.far.whole && engine.far.stats.coming === 0, null, { timeout: 420_000 }).then(() => true, () => false)
+  // (A page with a far model has a world.)
+  const whole = await page.waitForFunction(() => engine.world!.stats.wanted === 0 && engine.world!.stats.stale === 0 && engine.far.whole && engine.far.stats.coming === 0, null, { timeout: 420_000 }).then(() => true, () => false)
   const ready = Date.now() - began
   await page.waitForTimeout(2500)
   await page.addStyleTag({ content: '#hud, #aim, #boom, #tools, #over, #where, #credit, #realm { display: none !important }' })
   await page.waitForTimeout(600)
   await page.screenshot({ path: join(out, 'shots', `${name}-${key}.png`) })
   const said = await page.evaluate(async (size) => {
-    const bytes = await engine.farIds(size)
+    const bytes = await (engine.farIds as FarIds)(size)
     let text = ''
     for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
-    const cost = await engine.farPasses(5)
+    const cost = await (engine.farPasses as FarPasses)(5)
     return { ids: btoa(text), cost, pose: { ...engine.pose }, fov: engine.fov, held: engine.far.held() }
   }, view.size)
   writeFileSync(join(out, 'shots', `${name}-${key}-ids.rgba`), Buffer.from(said.ids, 'base64'))
   // What the far model held here as a host would send it: Brotli 5, as the release counts it (release.md).
-  const br = said.held.reduce((n, path: string) => n + brotli(path), 0)
-  const r = { whole, heldBrotliMB: +(br / 1048576).toFixed(1), readyMs: ready, url, pose: said.pose, fov: said.fov, size: view.size, march: said.cost.march, withFar: said.cost.withFar, farMs: +(said.cost.withFar - said.cost.march).toFixed(2), fogMs: said.cost.withFog === null ? null : +(said.cost.withFog - said.cost.withFar).toFixed(2), faces: said.cost.faces, sections: said.cost.sections, tilesDrawn: said.cost.tiles, heldFaces: said.cost.held, heldMB: +(said.cost.heldBytes / 1048576).toFixed(1), fetched: said.cost.fetched, fetchedMB: +(said.cost.fetchedBytes / 1048576).toFixed(1), covered: said.cost.covered, errors }
+  const br = said.held.reduce((n, path) => n + brotli(path), 0)
+  const r: ViewResult = { whole, heldBrotliMB: +(br / 1048576).toFixed(1), readyMs: ready, url, pose: said.pose, fov: said.fov, size: view.size, march: said.cost.march, withFar: said.cost.withFar, farMs: +(said.cost.withFar - said.cost.march).toFixed(2), fogMs: said.cost.withFog === null ? null : +(said.cost.withFog - said.cost.withFar).toFixed(2), faces: said.cost.faces, sections: said.cost.sections, tilesDrawn: said.cost.tiles, heldFaces: said.cost.held, heldMB: +(said.cost.heldBytes / 1048576).toFixed(1), fetched: said.cost.fetched, fetchedMB: +(said.cost.fetchedBytes / 1048576).toFixed(1), covered: said.cost.covered, errors }
   if (key === 'park') {
     // The skyline against the photograph (measure.py, #423's measures), leaving out the park's own tree beside the
     // eye: the lidar of 2023 has it and the photograph of 2021 has not, and it is the cells', not the far model's.

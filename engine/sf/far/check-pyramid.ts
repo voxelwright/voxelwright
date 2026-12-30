@@ -1,14 +1,16 @@
-// @ts-nocheck
 // Read the released lidar faces through the registered skyline camera. Run with the release directory.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { place } from '../../page/bay.ts'
+import type { CityLandmark, LandmarkViews } from '../landmark-tiles.ts'
+import type { Vec3 } from '../shapes.ts'
 import { striker } from './strike.ts'
 
 const name = 'Transamerica Pyramid'
-const views = JSON.parse(readFileSync(new URL('../landmark-views.json', import.meta.url)))
-const hero = JSON.parse(readFileSync(new URL('../heroes.json', import.meta.url))).find((h: { name: string }) => h.name === name)
-const eye = views[name].skyline.slice(0, 3).map((m: number) => m * 10)
+// (Both files are this folder's own, and have the Pyramid.)
+const views: LandmarkViews = JSON.parse(readFileSync(new URL('../landmark-views.json', import.meta.url)) as unknown as string /* parse makes text of a Buffer itself */)
+const hero = (JSON.parse(readFileSync(new URL('../heroes.json', import.meta.url)) as unknown as string /* the same */) as CityLandmark[]).find((h) => h.name === name)!
+const eye = (views[name].skyline.slice(0, 3) as Vec3).map((m) => m * 10)
 const centre = place(...hero.at)
 const strike = striker(process.argv[2])
 assert.equal(hero.only, 'night')

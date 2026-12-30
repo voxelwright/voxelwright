@@ -1,10 +1,22 @@
-// @ts-nocheck
 // What a roof of any kind looks like as drawn (#1825), for `roof-profile-check.ts`, whose first measures read only the
 // roofs fitted as flat. Everything here reads `feet_at`, every half metre, over the building's outline:
 //
 //   fins    a thin wall of roof that climbs across a building with nothing under it: a crane's boom, caught by the lidar
 //   broken  the part of a roof's decks that is terraces and crumbs: a deck is one height
 //   lost    the largest thing on the roof that is drawn a metre or more from its own scan: what levelling must not take
+import type { CoreExports } from '../page/core-abi.d.ts'
+import type { Point } from './place-rules.ts'
+import type { SurveyBuilding, SurveyTile } from './roof-profile-check.ts'
+
+/** A roof's drawn heights, `w` by `h` samples of `STEP` cells from the corner `x0`, `z0`. */
+export interface RoofGrid { g: Int32Array<ArrayBuffer>; w: number; h: number; x0: number; z0: number }
+/** A thin wall of roof (`finsOf`). `at` is its first sample, in cells. */
+export interface Fin { at: Point; longM: number; climbM: number; overM: number }
+/** A height that much of a roof lies at, and the share of the roof that does. */
+export interface Deck { at: number; share: number }
+/** A roof that is looked at by place (`ROOFS`). */
+export interface PlacedRoof { name: string; at: Point; level?: boolean; fin?: boolean; checkEdge?: boolean }
+
 export const STEP = 5 // cells between samples
 const OFF = -1e6 // not roof
 
@@ -12,7 +24,7 @@ const OFF = -1e6 // not roof
  * The drawn heights over one building: { g, w, h, x0, z0 }, `OFF` where the roof is not. Clipped to the tile it was
  * parsed from, or `whole`: then `api` must hold every tile its outline reaches.
  */
-export function roofGrid(api: number | import('../page/core-abi').CoreExports, parsed, b, whole = false) {
+export function roofGrid(api: Pick<CoreExports, 'feet_at'>, parsed: Pick<SurveyTile, 'gx0' | 'gz0' | 'wide' | 'verts'>, b: SurveyBuilding, whole = false): RoofGrid | null {
   const { gx0, gz0, wide, verts } = parsed
   const [x0, z0] = whole ? b.low : [Math.max(b.low[0], gx0), Math.max(b.low[1], gz0)]
   const [x1, z1] = whole ? b.high : [Math.min(b.high[0], gx0 + wide - 1), Math.min(b.high[1], gz0 + wide - 1)]
@@ -20,7 +32,7 @@ export function roofGrid(api: number | import('../page/core-abi').CoreExports, p
   if (w <= 0 || h <= 0) return null
   const g = new Int32Array(w * h).fill(OFF)
   for (let j = 0; j < h; j++) {
-    const z = z0 + j * STEP + 2, cuts = []
+    const z = z0 + j * STEP + 2, cuts: number[] = []
     let start = 0
     for (let i = 0; i < b.count; i++) {
       const a = (b.first + i) * 3, last = (verts[a + 2] & 4) !== 0 || i === b.count - 1
@@ -46,8 +58,8 @@ export function roofGrid(api: number | import('../page/core-abi').CoreExports, p
  * stands so over a level roof: a boom's tip left behind. A parapet, a stair house and a sign are lower; beside a spire's
  * ridges the roof climbs with them.
  */
-export function finsOf({ g, w, h, x0, z0 }) {
-  const over = new Int32Array(w * h), beside = new Int32Array(w * h), fins = []
+export function finsOf({ g, w, h, x0, z0 }: RoofGrid): Fin[] {
+  const over = new Int32Array(w * h), beside = new Int32Array(w * h), fins: Fin[] = []
   for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
     const at = g[j * w + i]
     if (at === OFF) continue
@@ -76,7 +88,7 @@ export function finsOf({ g, w, h, x0, z0 }) {
       }
     }
     const long = Math.hypot(i1 - i0 + 1, j1 - j0 + 1) * STEP
-    const middle = (heights) => { heights.sort((a: number, b: number) => a - b); return heights[Math.floor(heights.length * 0.75)] - heights[Math.floor(heights.length * 0.25)] }
+    const middle = (heights: number[]) => { heights.sort((a, b) => a - b); return heights[Math.floor(heights.length * 0.75)] - heights[Math.floor(heights.length * 0.25)] }
     const alone = middle(sides) * 2 <= middle(run.map((q) => g[q])) // the roof beside it does not climb with it
     const pillar = run.length * (STEP / 10) ** 2 >= 2 && middle(sides) <= 10 // too short to climb, on a level roof
     if (most >= 200 && ((long >= 100 && hi - lo >= 60 && alone) || pillar)) {
@@ -87,13 +99,13 @@ export function finsOf({ g, w, h, x0, z0 }) {
 }
 
 /** The heights a tenth of the roof or more lies at, within 30 cm either way, most crowded first. */
-export function decksOf({ g }) {
-  const counts = new Map()
+export function decksOf({ g }: Pick<RoofGrid, 'g'>): Deck[] {
+  const counts = new Map<number, number>()
   let total = 0
   for (const v of g) if (v !== OFF) { counts.set(v, (counts.get(v) ?? 0) + 1); total++ }
-  const decks = [], held = (at: number) => { let n = 0; for (let d = -3; d <= 3; d++) n += counts.get(at + d) ?? 0; return n }
+  const decks: Deck[] = [], held = (at: number) => { let n = 0; for (let d = -3; d <= 3; d++) n += counts.get(at + d) ?? 0; return n }
   for (;;) {
-    let best = null, most = 0
+    let best: number | null = null, most = 0
     for (const v of counts.keys()) if (held(v) > most) { best = v; most = held(v) }
     if (best === null || most * 10 < total) return decks
     const sorted = [...counts.entries()].filter(([v]) => Math.abs(v - best) <= 3).sort((a, b) => b[1] - a[1])
@@ -103,11 +115,11 @@ export function decksOf({ g }) {
 }
 
 /** The part of the roof's decks that has another height less than 60 cm away right beside it. */
-export function brokenOf({ g, w, h }, decks) {
+export function brokenOf({ g, w, h }: Pick<RoofGrid, 'g' | 'w' | 'h'>, decks: Deck[]) {
   let deck = 0, broken = 0
   for (let j = 1; j + 1 < h; j++) for (let i = 1; i + 1 < w; i++) {
     const at = g[j * w + i]
-    if (at === OFF || !decks.some((d: { at: number }) => Math.abs(d.at - at) <= 3)) continue
+    if (at === OFF || !decks.some((d) => Math.abs(d.at - at) <= 3)) continue
     deck++
     if ([1, -1, w, -w].some((n) => { const off = Math.abs(g[j * w + i + n] - at); return off > 0 && off < 6 })) broken++
   }
@@ -118,9 +130,9 @@ export function brokenOf({ g, w, h }, decks) {
  * The largest thing the drawn roof has lost, in square metres: samples that the scan holds at one height over a square
  * metre or more, all now a metre or more from it. A strip half a metre wide is where a box's edge runs, not a thing.
  */
-export function lostOf(drawn, raw) {
+export function lostOf(drawn: Pick<RoofGrid, 'g'>, raw: Pick<RoofGrid, 'g' | 'w' | 'h'>) {
   const { w, h, g } = raw, gone = new Uint8Array(w * h)
-  const moved = (k: string | number) => g[k] !== OFF && Math.abs(g[k] - drawn.g[k]) >= 10
+  const moved = (k: number) => g[k] !== OFF && Math.abs(g[k] - drawn.g[k]) >= 10
   for (let j = 0; j + 1 < h; j++) for (let i = 0; i + 1 < w; i++) {
     const at = [j * w + i, j * w + i + 1, (j + 1) * w + i, (j + 1) * w + i + 1], heights = at.map((k) => g[k])
     if (at.every(moved) && Math.max(...heights) - Math.min(...heights) <= 6) for (const k of at) gone[k] = 1
@@ -139,14 +151,14 @@ export function lostOf(drawn, raw) {
 }
 
 /** The scan's decks of a fifth of the roof or more that are not drawn within 20 cm of where they were, or have shrunk. */
-export const movedOf = (drawn, raw) => raw.filter((r: { share: number; at: number }) => r.share >= 0.2 && !drawn.some((d: { at: number; share: number }) => Math.abs(d.at - r.at) <= 2 && d.share >= r.share - 0.05))
+export const movedOf = (drawn: Deck[], raw: Deck[]) => raw.filter((r) => r.share >= 0.2 && !drawn.some((d) => Math.abs(d.at - r.at) <= 2 && d.share >= r.share - 0.05))
 
 /**
  * Roofs that `--check` looks at by place (cells), whatever kind the fitter gave them. `level` roofs must have level decks;
  * the other reported ones are under construction or cut by a tile's edge, and only their fins and losses are judged.
  * `fin`: existing spires or towers trigger the fin detector. `checkEdge` compares a 2 m patch at full resolution.
  */
-export const ROOFS = [
+export const ROOFS: PlacedRoof[] = [
   { name: 'pin 13, west part of the roof under the crane', at: [524914, 699993] },
   { name: 'pin 14, skylights', at: [525541, 700846], level: true },
   { name: 'pin 15, two decks', at: [525576, 701385], level: true },
