@@ -44,11 +44,11 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Browser, LaunchOptions, Page } from 'playwright'
 import type { PerfMode } from '../engine/page/perf-mode.ts'
 import type { StudioEngineHandle } from '../engine/page/studio/types.ts'
 import type { RaceState } from '../engine/page/features/racing.ts'
+import type { PilotStatus } from './race-pilot.ts'
 import type { BlamedHitch, paceStatus, PaceDump, PaceReport, RawPace } from '../engine/page/pace-probe.ts'
 import type { RgbPicture } from '../engine/sf/corridor-shots.ts'
 
@@ -62,22 +62,6 @@ export interface GpuKit {
   holders(): { pid: number; what: string }[]
   serve(): Promise<{ url: string; stop(): void }>
 }
-/** What the race pilot says of its drive (race-pilot.ts `status`), as far as the runners read it; all of it goes into the reports. */
-export interface PilotStatus {
-  error: string | null
-  /** Gates taken, of the course's. */
-  taken: number
-  total: number
-  lineM: number
-  alongM: number
-  maxKmh: number
-  avgKmh: number
-  recoveries: number
-}
-/** The page once `installRacePilot` has run in it: `line` is the racing line's x, z cells in turn. */
-export type PilotPage = typeof globalThis & { __racePilot?: { line: number[]; status(): PilotStatus; stop(): PilotStatus } }
-/** `plain` of engine/player/serve.ts, as the runners call it: a folder served, with `extra` answering first where it is given. */
-export type ServeFolder = (dir: string, host: string, port: number, options?: { extra(req: IncomingMessage, res: ServerResponse): boolean }) => Promise<{ url: string; stop(): void }>
 /** What `system_profiler SPDisplaysDataType -json` prints, as far as it is read. */
 export interface MacDisplays { SPDisplaysDataType: { _name?: string; sppci_model?: string; spdisplays_ndrvs?: Record<string, string | undefined>[] }[] }
 
@@ -439,7 +423,7 @@ async function driveRace(page: Page, tool: PaceTool): Promise<DrivenRace> {
   say(`racing ${id}: recording from the countdown, time out ${seconds} s`)
   const pilotError = await page.evaluate(installRacePilot)
   if (pilotError) throw new Error(`the pilot could not start: ${pilotError}`)
-  const line = await page.evaluate(() => (globalThis as PilotPage).__racePilot!.line)
+  const line = await page.evaluate(() => globalThis.__racePilot!.line)
   let state: RaceState = 'countdown', last = 0, pilot: PilotStatus | null = null
   // --stall N: a 1 Hz trace, and a screenshot and the street round the car when it has gone under 5 m in N seconds.
   const stallS = opt.stall !== undefined ? Number(opt.stall) : null
@@ -468,7 +452,7 @@ async function driveRace(page: Page, tool: PaceTool): Promise<DrivenRace> {
     let resets, at
     ;({ state, pilot, resets, at } = await page.evaluate(() => {
       const e = globalThis.engine, f = e.features.get('racing'), rid = e.alive?.riding, w = rid && e.alive.where(rid)
-      return { state: f.state, pilot: (globalThis as PilotPage).__racePilot?.status() ?? null, resets: f.resets, at: { x: Math.round(w ? w.at[0] : e.pose.x * 10) / 10, z: Math.round(w ? w.at[2] : e.pose.z * 10) / 10, kmh: Math.round(e.alive?.telemetry?.kmh ?? 0), scale: e.scale ?? null, shed: e.governor?.shed ?? null, wrecks: f.wrecks ?? null } }
+      return { state: f.state, pilot: globalThis.__racePilot?.status() ?? null, resets: f.resets, at: { x: Math.round(w ? w.at[0] : e.pose.x * 10) / 10, z: Math.round(w ? w.at[2] : e.pose.z * 10) / 10, kmh: Math.round(e.alive?.telemetry?.kmh ?? 0), scale: e.scale ?? null, shed: e.governor?.shed ?? null, wrecks: f.wrecks ?? null } }
     }))
     if (stallS !== null) {
       const tS = (Date.now() - startedAt) / 1000
@@ -490,7 +474,7 @@ async function driveRace(page: Page, tool: PaceTool): Promise<DrivenRace> {
     if (Date.now() - last > 10_000) { last = Date.now(); say(`  ${Math.round((Date.now() - startedAt) / 1000)} s: ${state}, gate ${pilot?.taken}/${pilot?.total}, ${pilot?.alongM}/${pilot?.lineM} m along the line, ${pilot?.recoveries} recoveries, ${resets ?? 0} resets`) }
   }
   const recordedS = Math.round((Date.now() - startedAt) / 100) / 10
-  pilot = await page.evaluate(() => (globalThis as PilotPage).__racePilot?.stop() ?? null)
+  pilot = await page.evaluate(() => globalThis.__racePilot?.stop() ?? null)
   const after = await page.evaluate(() => {
     const f = globalThis.engine.features.get('racing'), r = f.race
     const standings = r ? r.standings().map((s) => ({ racerId: s.racerId, name: s.name, place: s.place, finished: s.finished, finishS: s.finishMs === null ? null : s.finishMs / 1000, taken: s.taken, total: s.total, distanceM: Math.round(s.distanceM) })) : []
@@ -553,7 +537,7 @@ try {
   if (opt.url) address = `${opt.url}${opt.url.includes('?') ? '&' : '?'}${query}`
   else if (opt.sf) {
     const { resolveSfDist, studioModuleHandler }: typeof import('../engine/studio/game-hub.ts') = await import(join(engine, 'studio', 'game-hub.ts'))
-    const { plain }: { plain: ServeFolder } = await import(join(engine, 'player', 'serve.mjs'))
+    const { plain }: typeof import('../engine/player/serve.ts') = await import(join(engine, 'player', 'serve.ts'))
     const dist = await resolveSfDist(opt.dist, engine)
     const site = await plain(dist, '127.0.0.1', 0, { extra: studioModuleHandler(engine) })
     stopServer = site.stop

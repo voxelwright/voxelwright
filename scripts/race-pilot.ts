@@ -86,8 +86,8 @@ type Traffic =
 
 /** Page side: starts the pilot on `engine.features.get('racing')`'s race. Returns an error string or null. */
 export function installRacePilot(): string | null {
-  // It runs in a page that has a race. This file is checked with Node's globals, which have no `engine`.
-  const e = (globalThis as unknown as { engine: RaceEngine }).engine, f = e.features.get('racing')
+  // It runs in a page that has a race: the street and racing are up.
+  const e = globalThis.engine as RaceEngine, f = e.features.get('racing')
   if (globalThis.__racePilot) globalThis.__racePilot.stop()
   const line = f.racingLine()
   if (!line || !f.race) return f.race ? 'no racing line: the junction graph is not loaded or a gate is off it' : 'no race'

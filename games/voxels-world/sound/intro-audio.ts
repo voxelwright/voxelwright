@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Builds the opening mission's clips (#1972). Raw takes are kept in ~/.village/engine/sound/ai-raw/intro, keyed by what
 // was asked for, so a second run costs nothing and only a changed entry is asked for again.
 //
@@ -11,7 +10,16 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { extractAudioFromInteraction, generateLyriaClip, probeDuration, resolveApiKey } from '../../../engine/sound/generate-ai-audio.ts'
+import type { Interaction } from '../../../engine/sound/generate-ai-audio.ts'
+import type { IntroClip } from '../places/sf/intro/clips.ts'
 import { INTRO_BPM, INTRO_CAST, INTRO_SCORE, MACK_LINES } from './intro-catalog.ts'
+
+/** Who speaks in the mission. */
+export type Speaker = keyof typeof INTRO_CAST
+/** A spoken line: its name, who says it, and what it is heard through ('radio', 'phone' or 'room'). */
+export interface IntroLine { id: string; who: Speaker; words: string; over: string }
+/** The table the game reads (`TABLE`), clips by name. */
+type ClipTable = { score: Record<string, IntroClip>; voice: Record<string, IntroClip> }
 
 const root = new URL('../../..', import.meta.url).pathname
 const PACK = join(root, 'engine/page/sound/ai')
@@ -26,8 +34,8 @@ const SPEECH = 'gemini-3.8-flash-tts'
 const SPEECH_USD = 9 / 1e6 * 25
 const MOST_CALLS = 100
 
-const hash = (data: NonSharedBuffer | string, n = 12) => createHash('sha256').update(data).digest('hex').slice(0, n)
-const ffmpeg = (args: string[] | (string | undefined)[]) => execFileSync('ffmpeg', ['-y', '-v', 'error', ...args], { stdio: 'pipe' })
+const hash = (data: Buffer | string, n = 12) => createHash('sha256').update(data).digest('hex').slice(0, n)
+const ffmpeg = (args: string[]) => execFileSync('ffmpeg', ['-y', '-v', 'error', ...args], { stdio: 'pipe' })
 /** Evens a clip out to `lufs` and holds its peaks, so that the one gain after it (`publish`) need not bury it. */
 const level = (lufs: number, range: number) => `loudnorm=I=${lufs}:TP=-2:LRA=${range},alimiter=limit=0.21:attack=3:release=80:level=disabled,aresample=44100`
 
@@ -51,13 +59,13 @@ function publish(from: string, name: string, kbps: string, channels: number) {
   return { file, version: hash(bytes, 8), seconds: Number(probeDuration(made).toFixed(3)), peak: got.peak, lufs: got.lufs }
 }
 
-function readTable() {
+function readTable(): ClipTable {
   if (!existsSync(TABLE)) return { score: {}, voice: {} }
   const text = readFileSync(TABLE, 'utf8')
   return JSON.parse(text.slice(text.indexOf('/*json*/') + 8, text.lastIndexOf('/*end*/')))
 }
 
-function writeTable(table: { [s: string]: unknown } | ArrayLike<unknown>) {
+function writeTable(table: ClipTable) {
   const sorted = Object.fromEntries(Object.entries(table).map(([k, v]) => [k, Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1)))]))
   writeFileSync(TABLE, `// Made by games/voxels-world/sound/intro-audio.ts: do not edit. Each clip under engine/page/sound/ai/, its length, its loudest
 // peak (dBFS) and its loudness (LUFS). \`loop\` is how much of it goes round; \`words\` is what a voice says.
@@ -67,22 +75,24 @@ export const INTRO_CLIPS: { score: Record<string, IntroClip>; voice: Record<stri
 }
 
 async function score(ids: Set<string> | null, force: boolean, dry: boolean) {
+  /** The kept take of each entry that has a prompt. An entry without one names, in `take`, one that has. */
   const raws = new Map<string, string>()
   for (const s of INTRO_SCORE) if (s.prompt) raws.set(s.id, join(RAW, `score-${s.id}-${hash(LYRIA + s.prompt)}.mp3`))
   const want = INTRO_SCORE.filter((s) => !ids || ids.has(s.id))
-  const missing = [...new Set(want.map((s) => s.take ?? s.id))].filter((id) => force || !existsSync(raws.get(id)))
+  const missing = [...new Set(want.map((s) => s.take ?? s.id))].filter((id) => force || !existsSync(raws.get(id)!))
   console.log(`score: ${want.length} clips, ${missing.length} Lyria calls${missing.length ? ` (${missing.join(', ')})` : ''}`)
   if (dry) return
   const apiKey = missing.length ? resolveApiKey() : null
   await Promise.all(missing.map(async (id) => {
-    const { prompt } = INTRO_SCORE.find((s) => s.id === id)
-    writeFileSync(raws.get(id), (await generateLyriaClip({ apiKey, model: LYRIA, prompt })).bytes)
+    const { prompt } = INTRO_SCORE.find((s) => s.id === id) as { prompt: string } // (`missing` holds only entries with a prompt.)
+    writeFileSync(raws.get(id)!, (await generateLyriaClip({ apiKey, model: LYRIA, prompt })).bytes)
   }))
   const table = readTable()
   for (const s of want) {
-    const cut = join(RAW, `${s.id}.cut.wav`), to = s.bars ? s.from + s.bars * 4 * 60 / INTRO_BPM : s.to, long = Number((to - s.from).toFixed(3))
+    const cut = join(RAW, `${s.id}.cut.wav`), to = s.bars ? s.from + s.bars * 4 * 60 / INTRO_BPM : s.to!, // (An entry is `bars` long, or ends at `to`.)
+      long = Number((to - s.from).toFixed(3))
     // A loop ends on a beat and starts on one; a short fade at each end keeps the seam from clicking.
-    ffmpeg(['-i', raws.get(s.take ?? s.id), '-af', [
+    ffmpeg(['-i', raws.get(s.take ?? s.id)!, '-af', [
       `atrim=${s.from}:${to}`, 'asetpts=PTS-STARTPTS', ...(s.backwards ? ['areverse'] : []),
       ...(s.bars ? [level(-22, 7), 'apad', `atrim=0:${long}`] : []),
       'afade=t=in:d=0.004', `afade=t=out:st=${(long - 0.02).toFixed(3)}:d=0.02`].join(','), cut])
@@ -93,10 +103,10 @@ async function score(ids: Set<string> | null, force: boolean, dry: boolean) {
 }
 
 /** Every line of the mission that is spoken: its name, who says it, what it is heard through. */
-export async function introLines() {
+export async function introLines(): Promise<IntroLine[]> {
   const { LINES, lineId } = await import('../places/sf/intro/radio.ts')
   const act = Object.entries(LINES).flatMap(([cue, lines]) => lines.map(([who, words], i) => ({ id: lineId(cue, i), who, words, over: INTRO_CAST[who].over })))
-  return [...act, ...Object.entries(MACK_LINES).map(([id, words]) => ({ id: 'mack-' + id, who: 'Mack', words, over: 'room' }))]
+  return [...act, ...Object.entries(MACK_LINES).map(([id, words]) => ({ id: 'mack-' + id, who: 'Mack' as const, words, over: 'room' }))]
 }
 
 /** What a voice is heard through. A police radio opens and closes with a burst of the recorded static. */
@@ -114,11 +124,11 @@ export function treat(from: string, over: string, to: string) {
   ffmpeg(['-i', from, '-i', squelch, '-i', squelch, '-filter_complex', `${voice};${burst(1, 0.12)};${burst(2, 0.2)};[s1][v][s2]concat=n=3:v=0:a=1[o]`, '-map', '[o]', to])
 }
 
-async function say(key: string | null, who: string, words: string) {
+async function say(key: string | null, who: Speaker, words: string) {
   const { voice, style } = INTRO_CAST[who]
   const res = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key! } /* Not checked: with no key found, the API refuses the word "null". */,
     body: JSON.stringify({
       model: SPEECH,
       response_format: { type: 'audio' },
@@ -127,7 +137,7 @@ async function say(key: string | null, who: string, words: string) {
     }),
   })
   if (!res.ok) throw new Error(`speech HTTP ${res.status}: ${(await res.text()).replace(/\s+/g, ' ').slice(0, 240)}`)
-  const got = extractAudioFromInteraction(await res.json())
+  const got = extractAudioFromInteraction(await res.json() as Interaction)
   if (!got || got.bytes.length < 4096) throw new Error('the speech model sent no audio')
   return got.bytes
 }
@@ -160,7 +170,7 @@ async function voices(ids: Set<string> | null, force: boolean, spend: boolean, m
 
 if (process.argv[1] === new URL(import.meta.url).pathname) {
   const args = process.argv.slice(2), after = (name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : null }
-  const ids = after('--id') ? new Set(after('--id').split(',')) : null, force = args.includes('--force')
+  const ids = after('--id') ? new Set(after('--id')!.split(',')) : null, force = args.includes('--force')
   mkdirSync(join(PACK, 'intro'), { recursive: true })
   mkdirSync(RAW, { recursive: true })
   if (args[0] === 'voices') {

@@ -118,4 +118,4 @@ try {
   await wait(400)
   assert.equal((await damage()).impacts.length, had, 'a dent beside the car is no dent')
   console.log(`weapon-shots: shape, cost, folding, what others built, and a server's walls, tyre and dent ok (${160 - await left()} of 160 cells shot out)`)
-} finally { server.stop(); rmSync(dir, { recursive: true, force: true }) }
+} finally { server.stop(); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) }

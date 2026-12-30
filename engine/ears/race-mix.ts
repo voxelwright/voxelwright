@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The racing mix, heard without ears: the priority ducking matrix of `page/sound/mixer.ts` driving the
 // real synthesiser (`page/sound/dsp.ts`) through a fixed ten-second race, with each tier's rendered sound measured.
 //
@@ -21,21 +20,28 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { BUS, CEILING, DUCK, SET, Synth, TIER } from '../page/sound/dsp.ts'
-import { FLAGS, MATRIX, fast, mixer, OPEN_HZ, tunnel } from '../page/sound/mixer.ts'
-import { hearing } from '../page/sound/world.ts'
-import { applyRoomAcoustics, openAirRoom } from '../page/sound/acoustics.ts'
-import { compile } from '../page/sound/patch.ts'
+import { FLAGS, MATRIX, fast, mixer, OPEN_HZ, tunnel, type RacingFlag } from '../page/sound/mixer.ts'
+import { hearing, type Scene } from '../page/sound/world.ts'
+import { applyRoomAcoustics, openAirRoom, type AcousticProbe, type RoomAcoustics } from '../page/sound/acoustics.ts'
+import { compile, type Patch } from '../page/sound/patch.ts'
 import { BREAK, WORLD } from '../page/sound/kinds.ts'
 import * as ears from '../test/ears.mjs'
 import { arg } from '../test/kit.mjs'
-import { stage } from './bench.ts'
+import { stage, type Setting } from './bench.ts'
 import type { Sound } from '../page/sound/sound.ts'
 
 const SR = 48000, FPS = 60, SECONDS = 10
+/** Something that happens in a race: a flag set, or one pulsed (for `seconds`, or as long as the matrix holds it). */
+type Cue = readonly [t: number, how: 'set', flag: RacingFlag, on: boolean] | readonly [t: number, how: 'pulse', flag: RacingFlag, seconds?: number]
+/** What the mixer decided at a frame: each tier's gain and cutoff, and how far in each flag is. */
+interface Decided { t: number; gain: number[]; cutoff: number[]; level: number[] }
+interface RaceHow { on: boolean; matrix?: typeof MATRIX; script?: readonly Cue[]; seconds?: number; withStems?: boolean }
+interface Race { l: Float32Array<ArrayBuffer>; r: Float32Array<ArrayBuffer>; stats: Synth['stats']; stems: Synth['stems']; log: Decided[]; mono: Float32Array<ArrayBuffer> }
+
 const TIERS = ['player', 'world', 'radio', 'ambience']
 const failures: string[] = []
 const check = (ok: boolean, what: string) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
-const fix = (v, n = 1) => (Number.isFinite(v) ? v.toFixed(n) : String(v))
+const fix = (v: number, n = 1) => (Number.isFinite(v) ? v.toFixed(n) : String(v))
 
 /** A tunnel as `acoustics.rs` measures a concrete one (the checks in test/acoustics.mjs give the ranges): closed, long, bright, slapping. */
 const tunnelRoom = () => {
@@ -46,7 +52,7 @@ const tunnelRoom = () => {
 }
 
 /** What the race does, as [seconds, 'set' | 'pulse', flag, on]. */
-const RACE = [
+const RACE: readonly Cue[] = [
   [2.0, 'set', 'highSpeed', true],
   [2.5, 'set', 'inTunnel', true],
   [3.5, 'pulse', 'nearMiss'],
@@ -58,8 +64,8 @@ const RACE = [
 ]
 
 /** The mixer run over a script at the page's frame rate, giving the six `DUCK` numbers the page hands the synthesiser (only when they move, as `sound.ts` does) and a log of what the mixer decided. */
-function ducks(script: (string | number | boolean)[][], seconds: number, matrix = MATRIX) {
-  const mx = mixer(matrix), sets: number[][] = [], log: { t: number; gain: number[]; cutoff: number[]; level: number[] }[] = [], seen = new Float64Array(6).fill(-1), at = [...script].sort((a, b) => a[0] - b[0])
+function ducks(script: readonly Cue[], seconds: number, matrix = MATRIX) {
+  const mx = mixer(matrix), sets: Setting[] = [], log: Decided[] = [], seen = new Float64Array(6).fill(-1), at = [...script].sort((a, b) => a[0] - b[0])
   const targets = [DUCK.world, DUCK.radio, DUCK.ambience, DUCK.worldLp, DUCK.radioLp, DUCK.ambienceLp]
   let next = 0
   for (let f = 0; f < seconds * FPS; f++) {
@@ -81,10 +87,12 @@ const lufsCurve = (x: Float32Array<ArrayBufferLike>, win = 0.5) => { const n = M
 const peakDb = (x: Float32Array<ArrayBufferLike>, from: number, to: number) => { let m = 0; for (let i = from; i < to; i++) { const a = Math.abs(x[i]); if (a > m) m = a } return ears.db(m) }
 
 /** The race: music and city for 10 seconds, with what happens in it. `on` is whether the racing mix is told what the race is doing. */
-function race({ on, matrix = MATRIX, script = RACE, seconds = SECONDS, withStems = true }) {
+function race(how: RaceHow & { withStems?: true }): Race & { stems: Float32Array[] }
+function race(how: RaceHow): Race
+function race({ on, matrix = MATRIX, script = RACE, seconds = SECONDS, withStems = true }: RaceHow): Race {
   const st = stage(7), synth = st.synth
   if (withStems) synth.stems = [0, 1, 2, 3].map(() => new Float32Array(SR * seconds))
-  const sets: number[][] = []
+  const sets: Setting[] = []
   const at = (t: number, which: number, v: number) => sets.push([t, which, v])
   // The beds: a car at speed on a wet road, with the city behind it. Eased in over the first second.
   for (const [w, v] of [[SET.engineRpm, 0.55], [SET.engineLoad, 0.5], [SET.engineTone, 0.5], [SET.roadRoll, 0.5], [SET.roadRough, 0.3], [SET.tireSlip, 0.1], [SET.rain, 0.4], [SET.wind, 0.32], [SET.surf, 0.25], [SET.fire, 0.15], [SET.master, 1], [SET.world, 1], [SET.music, 1]]) at(0, w, v)
@@ -95,7 +103,7 @@ function race({ on, matrix = MATRIX, script = RACE, seconds = SECONDS, withStems
   // The radio: a station's worth of the town's music, from 0.2 s.
   st.music('town', 0.2, 6, 21)
   // The world: steps beside the road would be on foot; this is a car, so footsteps are left out. A near miss, on the player's tier.
-  const whoosh = { how: 'struck', hard: 0.1, rough: 1, shape: 'lump', pitch: 95, ring: 0.04, damp: 0.95, air: { from: 1800, to: 220, for: 0.28, gain: 0.9, q: 1.1 }, gain: 0.55 }
+  const whoosh: Patch = { how: 'struck', hard: 0.1, rough: 1, shape: 'lump', pitch: 95, ring: 0.04, damp: 0.95, air: { from: 1800, to: 220, for: 0.28, gain: 0.9, q: 1.1 }, gain: 0.55 }
   st.play(whoosh, 3.5, { bus: BUS.impact, far: 2, reach: 16, travels: false, force: 0.85, size: 1.15 })
   // The pursuit breaker: the car's impact on the player's tier; the boom, the bricks and the rubble on the world's.
   st.play(WORLD.carBump, 5.0, { bus: BUS.impact, far: 2.5, reach: 16, travels: false, force: 0.95, size: 1.3 })
@@ -144,7 +152,7 @@ console.log('\n1. priority: the player stands')
 console.log('\n2. ducking depth, as rendered')
 {
   const at = (t: number) => A.log[Math.round(t * FPS)]
-  const tone = (k: number | string, from: number, to: number) => ears.db(ears.rms(A.stems[k], Math.round(from * SR), Math.round(to * SR))) - ears.db(ears.rms(B.stems[k], Math.round(from * SR), Math.round(to * SR)))
+  const tone = (k: number, from: number, to: number) => ears.db(ears.rms(A.stems[k], Math.round(from * SR), Math.round(to * SR))) - ears.db(ears.rms(B.stems[k], Math.round(from * SR), Math.round(to * SR)))
   // Cruise, before anything: the matrix does nothing.
   for (const k of [1, 2, 3]) check(Math.abs(tone(k, 0.8, 1.9)) < 0.5, `${TIERS[k]} is untouched in the open at cruise (${fix(tone(k, 0.8, 1.9), 2)} dB)`)
   // Under the smash, everything on: 5.4 to 5.9 s (Zone, tunnel, fast and the breaker all in).
@@ -156,7 +164,7 @@ console.log('\n2. ducking depth, as rendered')
   check(deep.world < -2 && deep.world > -12, `the world's debris is ducked a little and stays heard (${fix(deep.world)} dB)`)
   check(deep.city <= deep.radio && deep.radio <= deep.world + 0.5, `the order of the tiers holds: city (${fix(deep.city)}) at or under radio (${fix(deep.radio)}) at or under world (${fix(deep.world)}) at or under player (0)`)
   // What was heard follows what the mixer said (the music is sparse, so the tolerance is wide).
-  for (const [k, name, tol] of [[1, 'world', 3], [2, 'radio', 5], [3, 'city', 3]]) { const m = said[k - 1], g = tone(k, 5.4, 5.9); check(Math.abs(g - m) <= tol, `${name}: rendered ${fix(g)} dB against the mixer's ${fix(m)} dB, within ${tol} dB`) }
+  for (const [k, name, tol] of [[1, 'world', 3], [2, 'radio', 5], [3, 'city', 3]] satisfies [number, string, number][]) { const m = said[k - 1], g = tone(k, 5.4, 5.9); check(Math.abs(g - m) <= tol, `${name}: rendered ${fix(g)} dB against the mixer's ${fix(m)} dB, within ${tol} dB`) }
   // Recovery: from 9.0 s on, 1.5 s after the last flag went out, the radio is back to what it was.
   const back = tone(2, 9.0, 10.0), cityBack = tone(3, 9.0, 10.0)
   check(Math.abs(back) < 1.0, `the radio has recovered by 9 s (${fix(back, 2)} dB from where it would have been)`)
@@ -170,7 +178,7 @@ console.log('\n2. ducking depth, as rendered')
 // ── 3. Attack and release, flag by flag, from a steady tone on each tier ─────────────────────────────────────────
 console.log('\n3. attack and release, from a steady tone on each tier')
 /** Render a 150 Hz tone held on each tier's bus and the flag on at 0.6 s and off 2.4 s later (3 s for the slow ones), with and without the matrix. */
-function ballistics(flag: string, { tone = 150, seconds = 7, onAt = 0.6, offAt = 3.2 }: { tone?: number; seconds?: number; onAt?: number; offAt?: number } = {}) {
+function ballistics(flag: RacingFlag, { tone = 150, seconds = 7, onAt = 0.6, offAt = 3.2 }: { tone?: number; seconds?: number; onAt?: number; offAt?: number } = {}) {
   const run = (on: boolean) => {
     const s = new Synth(SR), id = 1, p = compile({ how: 'blown', hard: 0.6, rough: 0.05, shape: 'tube', pitch: tone, ring: 0.1, damp: 0.3, gain: 0.35 })
     s.define(id, p)
@@ -232,7 +240,7 @@ for (const flag of FLAGS) {
 console.log('\n4. the low-pass')
 {
   const [lowOn, lowOff] = ballistics('pursuitBreakerSmash', { tone: 150 }), [highOn, highOff] = ballistics('pursuitBreakerSmash', { tone: 4000 })
-  const at = (r: { stems: Float32Array<ArrayBufferLike>[]; stats: { voices: number; stolen: number; peak: number; held: number; dropped: number; reset: number } }, k: number) => ears.db(ears.rms(r.stems[k], Math.round(2.4 * SR), Math.round(3.1 * SR)))
+  const at = (r: ReturnType<typeof ballistics>[number], k: number) => ears.db(ears.rms(r.stems[k], Math.round(2.4 * SR), Math.round(3.1 * SR)))
   for (const k of [2, 3]) {
     const lowDuck = at(lowOn, k) - at(lowOff, k), highDuck = at(highOn, k) - at(highOff, k), cut = MATRIX.pursuitBreakerSmash.cut[k - 1]
     console.log(`     ${TIERS[k]} under the breaker (cutoff ${cut} Hz): 150 Hz ${fix(lowDuck)} dB, 4 kHz ${fix(highDuck)} dB`)
@@ -247,13 +255,13 @@ console.log('\n4. the low-pass')
 // ── 5. The room is the room's ───────────────────────────────────────────────────────────────────────────────────
 console.log('\n5. a crash in the tunnel keeps the tunnel')
 {
-  const crash = (room: import('../page/sound/acoustics.ts').RoomAcoustics, flagsOn: boolean) => {
+  const crash = (room: RoomAcoustics, flagsOn: boolean) => {
     const st = stage(11), s = st.synth
     s.stems = null
-    const sets: number[][] = []
+    const sets: Setting[] = []
     applyRoomAcoustics((w, v) => sets.push([0, w, v]), room)
     st.play(WORLD.carCrunch, 2.0, { bus: BUS.impact, far: 2.5, reach: 18, travels: false, force: 1, size: 1.1 })
-    const script = flagsOn ? [[0.2, 'set', 'inTunnel', true], [0.2, 'set', 'highSpeed', true], [0.2, 'set', 'zoneSlowMo', true], [1.9, 'pulse', 'pursuitBreakerSmash', 3]] : []
+    const script: Cue[] = flagsOn ? [[0.2, 'set', 'inTunnel', true], [0.2, 'set', 'highSpeed', true], [0.2, 'set', 'zoneSlowMo', true], [1.9, 'pulse', 'pursuitBreakerSmash', 3]] : []
     const d = ducks(script, 5)
     const { l, r, stats } = st.render(5, [...sets, ...d.sets])
     const mono = new Float32Array(l.length); for (let i = 0; i < l.length; i++) mono[i] = 0.5 * (l[i] + r[i])
@@ -283,7 +291,7 @@ console.log('\n5. a crash in the tunnel keeps the tunnel')
 // The ducked tiers send less to the room too: a radio note and a city sound in the tunnel, with and without the matrix.
 {
   const lower = (flagsOn: boolean) => {
-    const st = stage(13), sets: number[][] = []
+    const st = stage(13), sets: Setting[] = []
     applyRoomAcoustics((w, v) => sets.push([0, w, v]), tunnelRoom())
     for (const bus of [BUS.music, BUS.ambient, BUS.world]) st.play(WORLD.carCrunch, 2.0, { bus, room: 0.5, gain: 0.8, force: 1 })
     const d = ducks(flagsOn ? [[0.2, 'set', 'inTunnel', true], [0.2, 'set', 'zoneSlowMo', true], [0.2, 'pulse', 'pursuitBreakerSmash', 4]] : [], 5)
@@ -331,16 +339,18 @@ console.log('\n8. the flags, as the page raises them')
   check(!fast(false, 129) && fast(false, 130) && fast(true, 111) && !fast(true, 109), 'highSpeed has a gap: on at 130 km/h, off under 110, not flickering between')
   const open = openAirRoom(), closed = tunnelRoom()
   check(!tunnel(false, open) && tunnel(false, closed) && tunnel(true, { enclosure: 0.5, rt60: 0.8 }) && !tunnel(true, { enclosure: 0.4, rt60: 0.8 }) && !tunnel(false, null), 'inTunnel is read from the room acoustics.rs measured (enclosure and RT60), with a gap, and never without a probe')
+  /** Node's globals with the page's events, which hearing() listens to. */
+  type Page = typeof globalThis & Pick<EventTarget, 'addEventListener' | 'removeEventListener'>
   // The real hearing() against a stub voice that has a mixer: a driven car at speed in a tunnel, then out, and the events.
-  const bus = new EventTarget(), keep = { add: globalThis.addEventListener, remove: globalThis.removeEventListener }
-  globalThis.addEventListener = (...a) => bus.addEventListener(...a); globalThis.removeEventListener = (...a) => bus.removeEventListener(...a)
-  const mx = mixer(), sets = new Map()
-  const voice = { context: { currentTime: 0 }, out: {}, running: true, told: null, spent: 0, mixer: mx, set(w, v) { sets.set(w, v) }, setAcoustics() {}, listen() {}, flush() {}, hear: () => ({ gain: 1, pan: 0, lp: 20000, late: 0, far: 4 }), play: () => true, head: () => true, hold: () => 0, release() {}, glide() {}, place: () => 0, forget() {}, hush() {} }
+  const bus = new EventTarget(), keep = { add: (globalThis as Page).addEventListener, remove: (globalThis as Page).removeEventListener }
+  ;(globalThis as Page).addEventListener = (...a) => bus.addEventListener(...a); (globalThis as Page).removeEventListener = (...a) => bus.removeEventListener(...a)
+  const mx = mixer(), sets = new Map<number, number>()
+  const voice = { context: { currentTime: 0 }, out: {}, running: true, told: null, spent: 0, mixer: mx, set(w: number, v: number) { sets.set(w, v) }, setAcoustics() {}, listen() {}, flush() {}, hear: () => ({ gain: 1, pan: 0, lp: 20000, late: 0, far: 4 }), play: () => true, head: () => true, hold: () => 0, release() {}, glide() {}, place: () => 0, forget() {}, hush() {} }
   let room = closed, kmh = 150
-  const probe = { probeRoom: () => room, probePath: () => ({ transmission: 1, occlusion: 0, diffraction: 0, cutoffHz: 20000, directTransmission: 1, apparentDir: [0, 0, -1] }) }
-  const scene = { ground: () => 0, paving: () => 8, rain: () => 0, under: () => false, flames: () => new Float32Array(0), bodies: () => 0, hour: () => 12, making: () => false, kind: () => 0, acoustics: probe, driving: () => ({ at: [0, 8, 0], yaw: 0, kmh }) }
+  const probe: AcousticProbe = { probeRoom: () => room, probePath: () => ({ transmission: 1, occlusion: 0, diffraction: 0, cutoffHz: 20000, directTransmission: 1, apparentDir: [0, 0, -1] }) }
+  const scene = { ground: () => 0, paving: () => 8, rain: () => 0, under: () => false, flames: () => new Float32Array(0), bodies: () => 0, hour: () => 12, making: () => false, kind: () => 0, acoustics: probe, driving: () => ({ at: [0, 8, 0], yaw: 0, kmh }) } satisfies Scene
   try {
-    const h = hearing(voice, scene, { music: false })
+    const h = hearing(voice as unknown as Sound /* A stand-in: all that hearing() asks of a voice here, but no Web Audio behind it. */, scene, { music: false })
     for (let i = 0; i < 3; i++) h.frame([0, 8, 0], 0, 1 / 60)
     check(mx.racing.highSpeed && mx.racing.inTunnel, `hearing() raises highSpeed (${kmh} km/h) and inTunnel (RT60 ${closed.rt60} s) from the driven car and the probed room`)
     // (the room is probed at least twice a second, so a stopped car learns it has left the tunnel within half a second)
@@ -355,39 +365,42 @@ console.log('\n8. the flags, as the page raises them')
     check(!mx.racing.zoneSlowMo, 'and the Zone ending lets it go')
     h.racing('inTunnel', true)
     check(mx.racing.inTunnel, 'hearing().racing() sets a flag by hand for a page that has its own source')
-  } finally { globalThis.addEventListener = keep.add; globalThis.removeEventListener = keep.remove }
+  } finally { (globalThis as Page).addEventListener = keep.add; (globalThis as Page).removeEventListener = keep.remove }
 }
 
 // ── 9. The real sound.ts, on a stand-in for Web Audio ───────────────────────────────────────────────────────────────
 console.log('\n9. sound.ts: what the page hands the synthesiser and the sample layer')
 {
   // A stand-in for the browser: every Web Audio node is a do-nothing object; the worklet's port keeps what it is sent.
-  const any = () => new Proxy(function () {}, { get: (t, k) => (k === 'then' ? undefined : k === Symbol.toPrimitive ? () => 0 : k in t ? t[k] : (t[k] = any())), apply: () => any(), construct: () => any(), set: (t, k, v) => { t[k] = v; return true } })
-  const posted = []
+  interface Idle { (): Idle; new (): Idle; [key: string | symbol]: unknown }
+  const any = (): Idle => new Proxy(function () {} as unknown as Idle /* What is asked of it, the traps below answer. */, { get: (t, k) => (k === 'then' ? undefined : k === Symbol.toPrimitive ? () => 0 : k in t ? t[k] : (t[k] = any())), apply: () => any(), construct: () => any(), set: (t, k, v) => { t[k] = v; return true } })
+  /** What the worklet is sent: `set` is pairs of which and value. */
+  const posted: { set?: ArrayLike<number> }[] = []
   class Ctx {
     currentTime = 0; sampleRate = SR; state = 'running'; audioWorklet = { addModule: async () => {} }; destination = any()
-    constructor() { return new Proxy(this, { get: (t, k) => (k in t ? t[k] : typeof k === 'string' && k.startsWith('create') ? () => any() : any()) }) }
+    constructor() { return new Proxy(this, { get: (t, k) => (k in t ? t[k as keyof Ctx] : typeof k === 'string' && k.startsWith('create') ? () => any() : any()) }) }
   }
-  const def = (k: string, v) => Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true })
-  def('AudioContext', Ctx); def('AudioWorkletNode', class { port = { postMessage: (m) => posted.push(m), onmessage: null }; connect() {} })
+  const def = (k: string, v: unknown) => Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true })
+  def('AudioContext', Ctx); def('AudioWorkletNode', class { port = { postMessage: (m: { set?: ArrayLike<number> }) => posted.push(m), onmessage: null }; connect() {} })
   def('navigator', { userActivation: { hasBeenActive: true } })
   def('document', { addEventListener() {}, hidden: false, getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], documentElement: { dataset: {} } })
   def('location', { search: '', href: 'http://localhost/', hostname: 'localhost' }); def('localStorage', { getItem: () => null, setItem() {}, removeItem() {} }); def('addEventListener', () => {})
   const { sound, SET: SETS, DUCK: DUCKS } = await import('../page/sound/sound.ts')
-  const session = async (before: ((v: { set: (arg0: number, arg1: number) => void; }) => void) | (() => void), smash = true) => {
+  const session = async (before: (voice: Sound) => void, smash = true) => {
     posted.length = 0
-    const voice = await sound({ aiMode: 'synth' }), ai: number[][] = []
+    const voice = await sound({ aiMode: 'synth' }) as Sound & Required<Pick<Sound, 'ai' | 'mixer'>> /* (sound() always has both; a test's double may not) */, ai: [which: number, value: number][] = []
     voice.ai.set = (w, v) => { ai.push([w, v]); return false }
     const lp: Record<string, number> = {}
     voice.ai.lowpass = (tier, hz) => { lp[tier] = hz }
     before(voice)
     if (smash) voice.mixer.set('pursuitBreakerSmash', true)
     for (let i = 0; i < 90; i++) { voice.context.currentTime += 1 / FPS; voice.listen([0, 0, 0], 0) }
-    const duck = new Map(); for (const m of posted) if (m.set) for (let i = 0; i < m.set.length; i += 2) duck.set(m.set[i], m.set[i + 1])
-    const last = (w: number) => ai.filter(([x]) => x === w).at(-1)?.[1]
+    /** (What was never sent is undefined: a check against it fails, as it should.) */
+    const duck = new Map() as { get(which: number): number; set(which: number, value: number): unknown }; for (const m of posted) if (m.set) for (let i = 0; i < m.set.length; i += 2) duck.set(m.set[i], m.set[i + 1])
+    const last = (w: number) => ai.filter(([x]) => x === w).at(-1)?.[1] as number // (as `duck`)
     return { voice, duck, last, calls: ai.length, lp }
   }
-  const a = await session((v: { set: (arg0: number, arg1: number) => void }) => { v.set(SETS.rain, 0.5); v.set(SETS.music, 1) })
+  const a = await session((v) => { v.set(SETS.rain, 0.5); v.set(SETS.music, 1) })
   const g = a.voice.mixer.gain, c = a.voice.mixer.cutoff
   check(Math.abs(a.duck.get(DUCKS.radio) - g[TIER.radio]) < 0.004 && Math.abs(a.duck.get(DUCKS.ambience) - g[TIER.ambience]) < 0.004 && Math.abs(a.duck.get(DUCKS.ambienceLp) - c[TIER.ambience]) < 6 && Math.abs(a.duck.get(DUCKS.radioLp) - c[TIER.radio]) < 6, `the synthesiser is handed the mixer's gains and cutoffs (radio ${fix(20 * Math.log10(a.duck.get(DUCKS.radio)))} dB at ${fix(a.duck.get(DUCKS.radioLp), 0)} Hz, city ${fix(20 * Math.log10(a.duck.get(DUCKS.ambience)))} dB at ${fix(a.duck.get(DUCKS.ambienceLp), 0)} Hz)`)
   check(Math.abs(a.last(SETS.rain) - 0.5 * g[TIER.ambience]) < 0.004 && Math.abs(a.last(SETS.music) - g[TIER.radio]) < 0.004, `the sample layer is asked for the city's rain and the radio scaled by their tiers (rain ${fix(a.last(SETS.rain), 3)} of 0.5, music ${fix(a.last(SETS.music), 3)} of 1)`)
@@ -399,7 +412,7 @@ console.log('\n9. sound.ts: what the page hands the synthesiser and the sample l
   check(posted.length > 0, 'the control messages reached the worklet port')
 }
 
-const out = arg('out', '')
+const out: string = arg('out', '')
 if (out) {
   mkdirSync(out, { recursive: true })
   writeFileSync(join(out, 'race-mix.json'), JSON.stringify({ sampleRate: SR, seconds: SECONDS, tiers: TIERS, race: RACE, matrix: MATRIX, curve, mixLufs, mixPeakDb: ears.db(mixPeak), flags: measured }, null, 1))

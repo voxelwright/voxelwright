@@ -156,6 +156,6 @@ try {
   server = await serve('/dev/null', ['--world', file, '--mends', '0'])
   const page2 = await joined(), left = [STREET, ON, FIELD].map((b) => differ(cells(want, b), cells(page2.c, b))).concat(differ(crater, cells(page2.c, AGAIN)))
   check(left.join() === '0,0,0,0' && await open(C) && !await open(D), `and so has the world started again (${left.join(', ')} not)`)
-} catch (e) { check(false, `${e.stack ?? e}\n${JSON.stringify(await stands().catch(String))}`) } finally { clearInterval(keeping); server.stop(); await sleep(300); rmSync(dir, { recursive: true, force: true }) }
+} catch (e) { check(false, `${e.stack ?? e}\n${JSON.stringify(await stands().catch(String))}`) } finally { clearInterval(keeping); server.stop(); await sleep(300); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) }
 console.log(failures.length ? `fold-mends: ${failures.length} FAILED` : 'fold-mends: ok')
 process.exit(failures.length ? 1 : 0)

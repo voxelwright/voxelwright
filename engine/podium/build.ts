@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The hosted Car Podium as a static folder (voxels.world/studio): the engine's page bundled from this checkout
 // (sf/bundle.ts) with page/podium.ts in front of it, and the published cars beside it. Any host of plain files serves it.
 //
@@ -11,16 +10,16 @@
 // (`<sha256>.hms`, `.png`, `.vlod`, `.glb`), each checked against its name, copied to `car/`. A car's
 // own wheel goes to `assets/wheels/<id>.bin`, where the page looks for it. deploy/studio.ts publishes the folder for one commit.
 import { createHash } from 'node:crypto'
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync, type PathLike } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { bundlePage } from '../sf/bundle.ts'
-import { factoryAssets, sculptedAssets } from '../sf/factory-car.ts'
+import { factoryAssets, sculptedAssets, type ShippedRecord } from '../sf/factory-car.ts'
 import { inspectSculptedGlbFile, inspectVlodFile } from '../sf/vlod-read.ts'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
-const arg = (name: string, fallback: string | null) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
+const arg = <F extends string | null>(name: string, fallback: F): string | F => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
 const fail = (why: string) => { console.error(`podium/build: ${why}`); process.exit(1) }
 const git = (...a: string[]) => execFileSync('git', a, { cwd: root, encoding: 'utf8' }).trim()
 
@@ -44,7 +43,8 @@ const LEAD = ['valor_duelist', 'hoshi_wrt', 'saloon', 'caliber_hawk', 'jager_t_p
 export function fleetCars(dir: string) {
   const rank = (id: string) => (LEAD.includes(id) ? LEAD.indexOf(id) : LEAD.length)
   const found = readdirSync(dir).filter((file) => file.endsWith('.json') && file !== 'index.json').flatMap((file) => {
-    const doc = JSON.parse(readFileSync(join(dir, file), 'utf8'))
+    // (A release's own record: taken for one. All that is read of it here is these two.)
+    const doc: Partial<Pick<ShippedRecord, 'name' | 'sculpted'>> = JSON.parse(readFileSync(join(dir, file), 'utf8'))
     return doc.sculpted ? [{ id: basename(file, '.json'), name: doc.name ?? file, file: join(dir, file) }] : []
   })
   if (!found.length) throw new Error(`${dir} has no sculpted cars`)
@@ -70,9 +70,9 @@ export function copyRadioIcons(out: string) {
 }
 
 /** Every content-named sidecar a car's JSON names, wherever in it (sculpted VLOD1/GLB, heroMesh, heroLod1, subMeshes, the mask). */
-export function carSidecars(doc) {
+export function carSidecars(doc: unknown): string[] {
   const found = new Set<string>()
-  const walk = (v) => {
+  const walk = (v: unknown): void => {
     if (typeof v === 'string') { if (/^[0-9a-f]{64}\.(bin|hms|png|vlod|glb)$/.test(v)) found.add(v) }
     else if (Array.isArray(v)) v.forEach(walk)
     else if (v && typeof v === 'object') Object.values(v).forEach(walk)
@@ -87,7 +87,8 @@ export function carSidecars(doc) {
  * in `drive` (factory-car.ts): the stage shows that one.
  */
 export function copyCar(carJson: string, dir: string, wheels = join(dir, 'wheels'), { link = false }: { link?: boolean } = {}) {
-  const source = JSON.parse(readFileSync(carJson, 'utf8'))
+  // (Taken for a car's record; what a stage needs of one is checked below, and the sidecars each against its name.)
+  const source: ShippedRecord = JSON.parse(readFileSync(carJson, 'utf8'))
   const { drive, ...record } = source
   const doc = drive ? { ...record, ...drive, looks: [] } : source
   if (!doc.body || !doc.size || !doc.motor) throw new Error(`${carJson} is not a baked car (no body, size or motor)`)
@@ -183,8 +184,8 @@ ${loader}`)
   writeFileSync(join(out, 'index.html'), html)
   writeFileSync(join(out, 'build.json'), `${JSON.stringify({ ...record, builtAt: new Date().toISOString() }, null, 1)}\n`)
 
-  const files = (dir: string) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]))
-  const outputFiles = files(out), bytes = outputFiles.reduce((n: number, f: PathLike) => n + statSync(f).size, 0)
+  const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]))
+  const outputFiles = files(out), bytes = outputFiles.reduce((n, f) => n + statSync(f).size, 0)
   console.log(`${relative(process.cwd(), out).split(sep).join('/') || '.'}: ${commit.slice(0, 12)} (${branch}), ${bundleCount} chunks, ${cars.map((c) => c.carName).join(', ')}, ${outputFiles.length} files, ${(bytes / 1048576).toFixed(1)} MB`)
 }
 

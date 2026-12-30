@@ -1,4 +1,4 @@
-// @ts-nocheck
+/// <reference lib="es2024.collection" />
 // Draws the game from the camera of each street photograph and lists the house fronts that look least like theirs (#2580).
 //
 //   J=engine/bay/house_render_judge.ts V=~/.village/ws4/views/clay_powell/views-manifest.json O=~/.village/ws4/judge/clay_powell
@@ -22,7 +22,124 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import type { Browser, Page } from 'playwright'
 import type { PageEngine } from '../../scripts/typescript/page-globals.ts'
+import type { ReleasePointer } from '../sf/place-rules.ts'
+import type { TurnOptions, Vec3 } from '../sf/shapes.ts'
+
+declare global {
+  /** Since when the city has been whole (`performance.now()`), while `drawView` waits for it. */
+  var __judgeSince: number | undefined
+}
+
+// ── What house_views.py writes: the views manifest and the scores
+
+/** A camera of the manifest, in metres and degrees, and its picture's size in pixels. */
+export interface ViewPose { x_m: number; y_m: number; z_m: number; yaw_deg: number; pitch_deg: number; fov_deg: number; width: number; height: number }
+/** A front's plane. The pairs are x and z: the left end of the wall, the unit way along it to the right, and the way it looks. */
+export interface FrontPlane {
+  origin_m: [x: number, z: number]
+  right: [x: number, z: number]
+  normal: [x: number, z: number]
+  width_m: number
+  /** The foot and the top of the front's picture. */
+  picture_low_m: number
+  picture_high_m: number
+}
+/** A photograph of a front. `doubtful`: the outline misses the photographed house. */
+export interface FrontView { name: string; pose: ViewPose; doubtful: boolean; role: string }
+export interface ViewsFront { front: number; primary: boolean; plane: FrontPlane; views: FrontView[] }
+export interface ViewsBuilding { id: string; neighbourhood: string; fronts: ViewsFront[] }
+export interface ViewsManifest { version: number; split: string; release: string; eye_above_ground_m: number; buildings: ViewsBuilding[] }
+
+/** Shares of a weakness by the kind of fault, 0 to 1. A kind that could not be measured is left out. */
+export type FaultShares = Record<string, number>
+interface PairScored {
+  status: 'scored'
+  weakness: number
+  dominant: string | null
+  shares: FaultShares
+  slid_px: [number, number]
+  lightness_off: number
+  /** Null where too little of the wall, or of its trim, is in sight. */
+  delta_e_wall: number | null
+  delta_e_trim: number | null
+  contrast_log2: number
+  /** Null without sky. */
+  roofline: number | null
+  edge_iou_upright: number
+  edge_iou_level: number
+}
+interface PairAbstained { status: 'abstained'; reason: string; weakness?: undefined }
+/** One photograph against its render. */
+export type PairScore = PairScored | PairAbstained
+export interface ViewScore { name: string; rectified: PairScore; context?: PairScore }
+
+// ── What this program makes of them
+
+export interface Viewport { width: number; height: number }
+/** The page's frame at a pose. `pose` is what `engine.pose` takes (metres, radians). */
+export interface EngineCamera {
+  pose: { x: number; y: number; z: number; yaw: number; pitch: number }
+  /** Degrees from top to bottom. */
+  fov: number
+  viewport: Viewport
+  eyeCells: Vec3
+  forward: Vec3
+  right: Vec3
+  up: Vec3
+  tanHalf: number
+}
+export interface PlanOptions { hour?: number; rain?: number; quality?: string; /** Only this one, by its id. */ building?: string | null; limit?: number; skipDoubtful?: boolean }
+/** A view to draw. What comes from its camera is there only where the camera has no `problem`. */
+export interface PlannedView extends FrontView {
+  building: string
+  neighbourhood: string
+  front: number
+  primary: boolean
+  problem: string | null
+  engine?: Pick<EngineCamera, 'pose' | 'fov' | 'viewport'> & { eye_cells: number[]; forward: number[] }
+  target_cells?: number[]
+  target_px?: number[]
+  facing?: number
+  query?: string
+}
+export type DrawableView = PlannedView & Required<Pick<PlannedView, 'engine' | 'query'>>
+export interface RenderPlan extends Required<Pick<PlanOptions, 'hour' | 'rain' | 'quality'>>, Pick<ViewsManifest, 'split' | 'release' | 'eye_above_ground_m'> {
+  version: 1
+  counts: { buildings: number; views: number; doubtful: number; doubtful_skipped: number; problems: number }
+  views: PlannedView[]
+}
+/** Why a view has no score or no picture, by the view's name. */
+export type Reasons = Record<string, string>
+
+export interface ScoredView extends Omit<PairScored, 'status'> { name: string; building: string; neighbourhood: string; front: number; role: string; context_weakness: number | null }
+export interface UnscoredView { name: string; building: string; neighbourhood: string; doubtful: boolean; reason: string }
+export interface RankedBuilding { /** 1 is the worst. */ rank: number; id: string; neighbourhood: string; weakness: number; shares: FaultShares; dominant: string | null; views: ScoredView[] }
+/** A kind of fault over the ranked buildings: how many could measure it, and of how many it is the worst. */
+export interface FaultAxis { axis: string; mean_share: number; buildings: number; dominant_in: number }
+/** What a folder's renders were drawn with, and how many were. */
+export interface CaptureKind { hour: number; rain: number; quality: string; commit: string; release: string; views: number }
+export interface Scorecard {
+  version: 1
+  split: string
+  release: string
+  counts: { views: number; scored: number; trusted: number; doubtful: number; unscored: number; buildings_ranked: number }
+  /** Null where no building is ranked. */
+  weakness: number | null
+  axes: FaultAxis[]
+  buildings: RankedBuilding[]
+  doubtful: ScoredView[]
+  unscored: UnscoredView[]
+  captures?: CaptureKind[]
+}
+
+/** What the page says it drew a frame with: cells, degrees and the canvas's own pixels. */
+export interface LiveFrame { eye: number[]; forward: number[]; fov: number; canvas: number[]; scale: number; hour: number; rain?: number; ground_m: number; failed_tiles?: number }
+/** What a view asks of its frame. */
+export interface WantedFrame { eye: number[]; forward: number[]; fov: number; viewport: Viewport; hour: number }
+/** The record beside a render. */
+interface RenderRecord extends Omit<CaptureKind, 'views'> { pose: ViewPose; live: LiveFrame }
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 /** Cells in a metre. */
@@ -35,13 +152,13 @@ export const FACING = -0.3
 const GIVE_UP = 3
 
 const rad = (deg: number) => (deg * Math.PI) / 180
-const dot = (a: number[], b: number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+const dot = (a: readonly number[], b: readonly number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 const round = (v: number, n = 4) => Number(v.toFixed(n)) + 0
 
 // ── The camera
 
 /** What the page is given for a manifest's pose, and the frame it then draws with (`view()` in the realm's camera.ts). */
-export function engineCamera(p) {
+export function engineCamera(p: ViewPose): EngineCamera {
   const yaw = rad(p.yaw_deg), pitch = rad(p.pitch_deg), cp = Math.cos(pitch), sp = Math.sin(pitch)
   return {
     pose: { x: p.x_m, y: p.y_m, z: p.z_m, yaw, pitch },
@@ -56,7 +173,7 @@ export function engineCamera(p) {
 }
 
 /** Where a point (cells) is drawn, in CSS pixels from the top left, or null behind the eye. */
-export function projectCells(camera, at: number[]) {
+export function projectCells(camera: EngineCamera, at: Vec3): [x: number, y: number] | null {
   const rel = at.map((v, i) => v - camera.eyeCells[i]), depth = dot(rel, camera.forward)
   if (depth <= 1) return null
   const { width: w, height: h } = camera.viewport
@@ -64,7 +181,7 @@ export function projectCells(camera, at: number[]) {
 }
 
 /** The middle of a front (cells): what its context pictures look at. */
-export function frontMiddle(plane) {
+export function frontMiddle(plane: FrontPlane): Vec3 {
   const u = plane.width_m / 2
   // (The picture runs 1.5 m over the eave and 0.5 m under the pavement: HEADROOM and FOOT in house_views.py.)
   const y = (plane.picture_low_m + 0.5 + plane.picture_high_m - 1.5) / 2
@@ -72,11 +189,11 @@ export function frontMiddle(plane) {
 }
 
 /** How a camera stands to its front: 1 looks straight away from the wall, -1 straight at it. */
-export const facing = (camera, plane: { normal: number[] }) => camera.forward[0] * plane.normal[0] + camera.forward[2] * plane.normal[1]
+export const facing = (camera: EngineCamera, plane: FrontPlane) => camera.forward[0] * plane.normal[0] + camera.forward[2] * plane.normal[1]
 
 /** Why this view cannot be drawn as the photograph was taken, or null. */
-export function cameraProblem(pose, plane) {
-  const numbers = ['x_m', 'y_m', 'z_m', 'yaw_deg', 'pitch_deg', 'fov_deg', 'width', 'height'].filter((k) => !Number.isFinite(pose?.[k]))
+export function cameraProblem(pose: ViewPose, plane: FrontPlane): string | null {
+  const numbers = (['x_m', 'y_m', 'z_m', 'yaw_deg', 'pitch_deg', 'fov_deg', 'width', 'height'] as const).filter((k) => !Number.isFinite(pose?.[k]))
   if (numbers.length) return `the pose has no ${numbers.join(', ')}`
   if (![pose.width, pose.height].every((v) => Number.isInteger(v) && v > 0)) return 'the picture size is not in whole pixels'
   if (pose.width / pose.height > WIDEST) return 'the picture is wider than 16:9, where the page narrows the lens'
@@ -91,7 +208,7 @@ export function cameraProblem(pose, plane) {
 /** Fixed streets, still: no first view, no arrival, no people, cars or boards, and every frame drawn at full size. */
 const STILL = { first: '0', arrival: '0', intro: '0', boards: '0', street: '0', people: '0', fire: '0', sound: '0', music: '0', rest: '0', scale: '1' }
 
-export function pageQuery(pose, { hour, rain, quality }: { hour: number; rain: number; quality: string }) {
+export function pageQuery(pose: ViewPose, { hour, rain, quality }: Pick<RenderPlan, 'hour' | 'rain' | 'quality'>) {
   return new URLSearchParams({
     ...STILL, tier: quality === 'ultra' ? 'ultra' : 'desktop', quality, hour: String(hour), rain: String(rain),
     at: `${pose.x_m},${pose.y_m},${pose.z_m}`, look: `${pose.yaw_deg},${pose.pitch_deg}`, fov: String(pose.fov_deg),
@@ -102,14 +219,14 @@ export function pageQuery(pose, { hour, rain, quality }: { hour: number; rain: n
  * The views to draw, in the manifest's order, each with the exact camera. The same manifest and options give the same
  * plan. `limit` counts buildings that have a view.
  */
-export function renderPlan(manifest, { hour = 13, rain = 0, quality = 'high', building = null, limit = Infinity, skipDoubtful = false } = {}) {
+export function renderPlan(manifest: ViewsManifest, { hour = 13, rain = 0, quality = 'high', building = null, limit = Infinity, skipDoubtful = false }: PlanOptions = {}): RenderPlan {
   if (manifest.version !== 1) throw new Error(`expected a views manifest of version 1, not ${manifest.version}`)
   if (building && !manifest.buildings.some((b) => b.id === building)) throw new Error(`the manifest has no building ${building}`)
-  const views = []
+  const views: PlannedView[] = []
   let taken = 0, skipped = 0
   for (const b of manifest.buildings) {
     if (building && b.id !== building) continue
-    const own = []
+    const own: PlannedView[] = []
     for (const front of b.fronts) for (const v of front.views) {
       if (skipDoubtful && v.doubtful) { skipped++; continue }
       const problem = cameraProblem(v.pose, front.plane), camera = problem ? null : engineCamera(v.pose), target = frontMiddle(front.plane)
@@ -118,7 +235,7 @@ export function renderPlan(manifest, { hour = 13, rain = 0, quality = 'high', bu
         doubtful: v.doubtful, role: v.role, pose: v.pose, problem,
         ...(camera && {
           engine: { pose: camera.pose, fov: camera.fov, viewport: camera.viewport, eye_cells: camera.eyeCells.map((c) => round(c)), forward: camera.forward.map((c) => round(c, 6)) },
-          target_cells: target.map((c) => round(c, 2)), target_px: projectCells(camera, target).map((c) => round(c, 2)), facing: round(facing(camera, front.plane)),
+          target_cells: target.map((c) => round(c, 2)), target_px: projectCells(camera, target)! /* `cameraProblem` saw it in front of the eye */.map((c) => round(c, 2)), facing: round(facing(camera, front.plane)),
           query: pageQuery(v.pose, { hour, rain, quality }),
         }),
       })
@@ -137,14 +254,14 @@ export function renderPlan(manifest, { hour = 13, rain = 0, quality = 'high', bu
 
 // ── The scores, added up
 
-const mean = (list) => list.reduce((a, b) => a + b, 0) / list.length
-const byName = (a: string | number, b: string | number) => (a < b ? -1 : a > b ? 1 : 0)
+const mean = (list: readonly number[]) => list.reduce((a, b) => a + b, 0) / list.length
+const byName = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
 /** The mean share of each kind of fault over the views that could measure it, and the largest. */
-function faults(views) {
-  const all = {}
+function faults(views: readonly { shares: FaultShares }[]): { shares: FaultShares; dominant: string | null } {
+  const all: Record<string, number[]> = {}
   for (const v of views) for (const [k, s] of Object.entries(v.shares)) (all[k] ??= []).push(s)
   const shares = Object.fromEntries(Object.entries(all).sort(([a], [b]) => byName(a, b)).map(([k, s]) => [k, round(mean(s))]))
-  const worst = Object.keys(shares).reduce((a, b) => (a !== null && shares[a] >= shares[b] ? a : b), null)
+  const worst = Object.keys(shares).reduce<string | null>((a, b) => (a !== null && shares[a] >= shares[b] ? a : b), null)
   return { shares, dominant: worst && shares[worst] > 0 ? worst : null }
 }
 
@@ -153,20 +270,21 @@ function faults(views) {
  * kinds of fault by their mean share over those buildings. `doubtful` has the views whose outline misses the house, and
  * `unscored` every view without a number and why. `why` gives the reason a view of the plan has no render, by name.
  */
-export function scorecard(plan, scores, why: { 'one-0-1'?: string } = {}) {
-  const found = new Map(scores.map((s) => [s.name, s])), trusted = new Map(), doubtful = [], unscored = []
+export function scorecard(plan: RenderPlan, scores: readonly ViewScore[], why: Reasons = {}): Scorecard {
+  const found = new Map(scores.map((s) => [s.name, s] as const)), trusted = new Map<string, ScoredView[]>(), doubtful: ScoredView[] = [], unscored: UnscoredView[] = []
   for (const v of plan.views) {
     const got = found.get(v.name), s = got?.rectified, about = { name: v.name, building: v.building, neighbourhood: v.neighbourhood }
     if (s?.status !== 'scored') { unscored.push({ ...about, doubtful: v.doubtful, reason: v.problem ?? why[v.name] ?? s?.reason ?? 'no_render' }); continue }
-    const row = {
+    const row: ScoredView = {
       ...about, front: v.front, role: v.role, weakness: s.weakness, dominant: s.dominant, shares: s.shares, slid_px: s.slid_px,
       lightness_off: s.lightness_off, delta_e_wall: s.delta_e_wall, delta_e_trim: s.delta_e_trim, contrast_log2: s.contrast_log2,
-      roofline: s.roofline, edge_iou_upright: s.edge_iou_upright, edge_iou_level: s.edge_iou_level, context_weakness: got.context?.weakness ?? null,
+      roofline: s.roofline, edge_iou_upright: s.edge_iou_upright, edge_iou_level: s.edge_iou_level, context_weakness: got!.context?.weakness ?? null, // (`s` came out of `got`)
     }
     if (v.doubtful) doubtful.push(row)
     else trusted.set(v.building, [...(trusted.get(v.building) ?? []), row])
   }
-  const worstFirst = (a, b) => b.weakness - a.weakness || byName(a.name ?? a.id, b.name ?? b.id)
+  // (A view has a name, and a building an id.)
+  const worstFirst = (a: { weakness: number; name?: string; id?: string }, b: { weakness: number; name?: string; id?: string }) => b.weakness - a.weakness || byName((a.name ?? a.id)!, (b.name ?? b.id)!)
   const buildings = [...trusted].map(([id, views]) => ({
     id, neighbourhood: views[0].neighbourhood, weakness: round(mean(views.map((v) => v.weakness))), ...faults(views), views: views.sort(worstFirst),
   })).sort(worstFirst).map((b, i) => ({ rank: i + 1, ...b }))
@@ -183,13 +301,13 @@ export function scorecard(plan, scores, why: { 'one-0-1'?: string } = {}) {
   }
 }
 
-const SAID = { colour_delta_e: 'colour', contrast_flatness: 'contrast', geometry_edges: 'edges', roofline_mismatch: 'roofline' }
-const said = (axis: string | number | null) => (axis === null ? 'none' : SAID[axis] ?? axis)
+const SAID: Record<string, string> = { colour_delta_e: 'colour', contrast_flatness: 'contrast', geometry_edges: 'edges', roofline_mismatch: 'roofline' }
+const said = (axis: string | null) => (axis === null ? 'none' : SAID[axis] ?? axis)
 
 /** The scorecard to read: worst buildings and faults first, `most` buildings at most. */
-export function scorecardMarkdown(card, most = 40) {
+export function scorecardMarkdown(card: Scorecard, most = 40) {
   const c = card.counts, cell = (v: number | null | undefined) => (v === undefined || v === null ? '–' : v.toFixed(2)), kinds = Object.keys(SAID)
-  const table = (head, rows) => [`| ${head.join(' | ')} |`, `|${head.map(() => '---').join('|')}|`, ...rows.map((r) => `| ${r.join(' | ')} |`), '']
+  const table = (head: string[], rows: (string | number)[][]) => [`| ${head.join(' | ')} |`, `|${head.map(() => '---').join('|')}|`, ...rows.map((r) => `| ${r.join(' | ')} |`), '']
   const out = [
     `# Renders against photographs: ${card.split}`, '',
     `${c.scored} of ${c.views} views scored (${c.doubtful} doubtful, listed apart). ${c.buildings_ranked} buildings ranked, mean weakness ${card.weakness === null ? 'unknown' : card.weakness.toFixed(3)}.`,
@@ -221,19 +339,20 @@ export function privateFolder(path: string) {
   }
 }
 const json = (file: string) => JSON.parse(readFileSync(file, 'utf8'))
-function write(file: string, text: string | NodeJS.ArrayBufferView<ArrayBufferLike>) {
+/** Text as it is, anything else as JSON. */
+function write(file: string, text: unknown) {
   writeFileSync(`${file}.part`, typeof text === 'string' ? text : `${JSON.stringify(text, null, 1)}\n`)
   renameSync(`${file}.part`, file)
 }
-const samePose = (a, b) => ['x_m', 'y_m', 'z_m', 'yaw_deg', 'pitch_deg', 'fov_deg', 'width', 'height'].every((k) => a?.[k] === b[k])
+const samePose = (a: ViewPose | undefined, b: ViewPose) => (['x_m', 'y_m', 'z_m', 'yaw_deg', 'pitch_deg', 'fov_deg', 'width', 'height'] as const).every((k) => a?.[k] === b[k])
 
 /** Scores the renders in `out` and writes scorecard.json and scorecard.md. A render of another camera is not used. */
-function scoreRenders({ manifestPath, out, plan, python, failed = {} }) {
-  const why = { ...failed }, names = [], captures = new Map()
+function scoreRenders({ manifestPath, out, plan, python, failed = {} }: { manifestPath: string; out: string; plan: RenderPlan; python: string; failed?: Reasons }) {
+  const why = { ...failed }, names: string[] = [], captures = new Map<string, CaptureKind>()
   for (const v of plan.views) {
     const stem = join(out, 'renders', v.name)
     if (v.problem || why[v.name] || !existsSync(`${stem}.png`)) continue
-    const told = existsSync(`${stem}.json`) ? json(`${stem}.json`) : null
+    const told: RenderRecord | null = existsSync(`${stem}.json`) ? json(`${stem}.json`) : null
     if (told && !samePose(told.pose, v.pose)) { why[v.name] = 'render_of_another_pose'; continue }
     names.push(v.name)
     if (told) {
@@ -241,14 +360,14 @@ function scoreRenders({ manifestPath, out, plan, python, failed = {} }) {
       captures.set(key, { hour, rain, quality, commit, release, views: (captures.get(key)?.views ?? 0) + 1 })
     }
   }
-  let scores = []
+  let scores: ViewScore[] = []
   if (names.length) {
     const file = join(out, 'scores.json')
     const ran = spawnSync(python, [join(HERE, 'house_views.py'), 'score', '--views-manifest', manifestPath, '--renders', join(out, 'renders'), '--out', file, '--views', ...names], { stdio: ['ignore', 'ignore', 'inherit'] })
     if (ran.error || ran.status !== 0) throw new Error(`${python} could not score the renders: ${ran.error?.message ?? `exit ${ran.status}`}`)
     scores = json(file).scores
   }
-  const card = { ...scorecard(plan, scores, why), captures: [...captures.values()] }
+  const card: Scorecard = { ...scorecard(plan, scores, why), captures: [...captures.values()] }
   write(join(out, 'scorecard.json'), card)
   write(join(out, 'scorecard.md'), scorecardMarkdown(card))
   const c = card.counts
@@ -260,29 +379,30 @@ function scoreRenders({ manifestPath, out, plan, python, failed = {} }) {
 // ── The GPU half
 
 /** Draws every view of the plan into `out`/renders. Returns why each view that has no picture has none, by name. */
-async function capture({ plan, out, dist, code, frames }) {
+async function capture({ plan, out, dist, code, frames }: { plan: RenderPlan; out: string; dist: string; code: string; frames: number }): Promise<Reasons> {
   // The two cities must be one: a front of another release may stand elsewhere, or not at all.
   const pointer = join(dist, 'sf', 'current.json')
   if (!existsSync(pointer)) throw new Error(`${dist} is not a built San Francisco (no sf/current.json): pass --dist`)
-  const built = json(pointer).release
+  const built = (json(pointer) as ReleasePointer).release
   if (built !== plan.release) throw new Error(`${dist} holds city ${built.slice(0, 12)} and the photographs were cut for ${plan.release.slice(0, 12)}: pass --dist with a build of that release`)
   const { launchChrome, shotBuffer, turn } = await import('../test/kit.mjs')
   const { mirrorPage } = await import('../test/lib/mirror.ts')
   const { overlay } = await import('../test/sf-overlay.mjs')
-  const todo = plan.views.filter((v) => !v.problem), failed = {}, renders = join(out, 'renders')
+  // (A view whose camera has no problem has all that was made of it: see `renderPlan`.)
+  const todo = plan.views.filter((v): v is DrawableView => !v.problem), failed: Reasons = {}, renders = join(out, 'renders')
   mkdirSync(renders, { recursive: true })
   // What an earlier run drew must not pass for this one's.
   for (const v of todo) for (const end of ['png', 'json']) rmSync(join(renders, `${v.name}.${end}`), { force: true })
   if (!todo.length) return failed
   const site = await overlay(dist, code)
-  let back = () => {}, browser
+  let back = () => {}, browser: Browser | undefined
   try {
-    back = await turn({ maxMs: Math.max(3_600_000, todo.length * 90_000) })
-    browser = await launchChrome()
+    back = await turn({ maxMs: Math.max(3_600_000, todo.length * 90_000) } as TurnOptions)
+    browser = await launchChrome() as Browser
     const context = await browser.newContext({ viewport: todo[0].engine.viewport, deviceScaleFactor: 1 })
     await context.addInitScript((setup) => { localStorage.setItem('village.resolution', JSON.stringify({ v: 4, setup, autoDetect: false })) }, plan.quality)
     await mirrorPage(context) // without it a headless NVIDIA card gives black pictures
-    const page = await context.newPage(), errors = []
+    const page = await context.newPage(), errors: string[] = []
     page.on('pageerror', (e) => { errors.push(e.message); console.log('  page error:', e.message.slice(0, 300)) })
     await page.goto(`${site.url}/sf/index.html?${todo[0].query}`)
     await page.waitForFunction(() => document.documentElement.dataset.failed === '1' || (globalThis.engine?.seen?.whole > 0 && engine.world?.stats && engine.realmControls && engine.tiles), null, { timeout: 300_000 })
@@ -292,7 +412,7 @@ async function capture({ plan, out, dist, code, frames }) {
     // The settings open by themselves on this address and pause the world (test/style-c-anchors.mjs).
     for (let i = 0; i < 6 && await page.evaluate(() => {
       const sky = document.querySelector('#realm-sky, #realm .sky'), open = Boolean(sky && !sky.hasAttribute('hidden') && getComputedStyle(sky).display !== 'none')
-      if (open) document.querySelector('#realm .fold')?.click()
+      if (open) document.querySelector<HTMLElement>('#realm .fold')?.click()
       return open || Boolean(engine.menuPaused)
     }); i++) await page.waitForTimeout(200)
     if (await page.evaluate(() => Boolean(engine.menuPaused))) throw new Error('the page stays paused behind its settings')
@@ -303,14 +423,14 @@ async function capture({ plan, out, dist, code, frames }) {
       const began = Date.now(), stem = join(renders, view.name), tag = `${n + 1}/${todo.length} ${view.name}${view.doubtful ? ' [doubtful]' : ''}`
       try {
         const live = await drawView(page, view, plan, { frames })
-        write(`${stem}.json`, { pose: view.pose, hour: plan.hour, rain: plan.rain, quality: plan.quality, commit: site.commit, release, live })
+        write(`${stem}.json`, { pose: view.pose, hour: plan.hour, rain: plan.rain, quality: plan.quality, commit: site.commit, release, live } satisfies RenderRecord)
         writeFileSync(`${stem}.png`, await shotBuffer(page, { requireCanvas: true }))
         running = 0
         console.log(`${tag}  ${((Date.now() - began) / 1000).toFixed(1)} s`)
       } catch (e) {
         rmSync(`${stem}.json`, { force: true })
         failed[view.name] = 'capture_failed'
-        console.log(`${tag}  FAILED: ${String(e.message ?? e).split('\n')[0].slice(0, 400)}`)
+        console.log(`${tag}  FAILED: ${String((e as Partial<Error>).message ?? e).split('\n')[0].slice(0, 400)}`)
         const lost = page.isClosed() || await page.evaluate(() => document.documentElement.dataset.failed === '1').catch(() => true)
         if (lost || ++running >= GIVE_UP) {
           for (const v of todo.slice(n + 1)) failed[v.name] = 'run_stopped'
@@ -329,13 +449,13 @@ async function capture({ plan, out, dist, code, frames }) {
 }
 
 /** Whether the city around the eye and its sun maps have settled (`e.dropping` stays non-zero in SF, so it is ignored). */
-export function sunReady(live: PageEngine) {
-  const e = live ?? globalThis.engine, s = e.world.stats
-  return s.wanted === 0 && s.stale === 0 && s.ready > 0 && !e.settling && e.march.sun.undrawn === 0 && e.march.sun.spoiled === 0
+export function sunReady(live?: PageEngine | null) {
+  const e = live ?? globalThis.engine, s = e.world!.stats // (the page is asked only once its world is there)
+  return s.wanted === 0 && s.stale === 0 && s.ready > 0 && !e.settling && e.march!.sun.undrawn === 0 && e.march!.sun.spoiled === 0
 }
 
 /** Puts the eye at one view, waits for the city and its light, and returns what the page then draws with. Throws if that is not the view. */
-export async function drawView(page, view, plan, { frames }) {
+export async function drawView(page: Page, view: DrawableView, plan: Pick<RenderPlan, 'hour' | 'rain'>, { frames }: { frames: number }): Promise<LiveFrame> {
   const { pose, fov, viewport, eye_cells: eye, forward } = view.engine
   await page.setViewportSize(viewport)
   await page.evaluate(({ pose, fov, hour, rain }) => {
@@ -346,7 +466,7 @@ export async function drawView(page, view, plan, { frames }) {
     e.off.add('people')
     Object.assign(e.pose, pose)
     e.fov = fov
-    if (!rain) e.realmControls.sky.set('clear')
+    if (!rain) e.realmControls!.sky.set('clear')
     e.hour = hour
     e.fog = 0
     e.rain = rain
@@ -355,19 +475,19 @@ export async function drawView(page, view, plan, { frames }) {
   }, { pose, fov, hour: plan.hour, rain: plan.rain })
   // Just after a jump the counters still speak of the last place, so the city must stay whole for a second.
   await page.waitForFunction(() => {
-    const e = globalThis.engine, s = e.world.stats, whole = !e.settling && s.wanted === 0 && s.stale === 0 && s.ready > 0 && e.far?.whole && e.march.glassReady !== false
+    const e = globalThis.engine, s = e.world!.stats, whole = !e.settling && s.wanted === 0 && s.stale === 0 && s.ready > 0 && e.far?.whole && e.march!.glassReady !== false
     globalThis.__judgeSince = whole ? globalThis.__judgeSince ?? performance.now() : undefined
-    return whole && performance.now() - globalThis.__judgeSince > 1000
+    return whole && performance.now() - globalThis.__judgeSince! > 1000
   }, null, { timeout: 120_000, polling: 100 })
   await page.evaluate(() => { globalThis.__judgeSince = undefined })
   await page.waitForFunction(() => !engine.gi?.enabled || Boolean(engine.gi.active), null, { timeout: 180_000, polling: 250 })
   await page.evaluate(() => { engine.scale = 1; engine.taa?.reset?.(); engine.gi?.reset?.(); engine.restir?.reset?.() })
   // `still()` in kit.mjs also waits for `e.dropping === 0`, which stays non-zero in SF, so wait on the sun maps directly.
   if (plan.hour >= 5.5 && plan.hour <= 20.5) await page.waitForFunction(sunReady, null, { timeout: 120_000, polling: 100 })
-  await page.evaluate((frames: number) => new Promise<void>((done) => { let n = 0; const tick = () => (++n >= frames ? done() : requestAnimationFrame(tick)); requestAnimationFrame(tick) }), frames)
+  await page.evaluate((frames) => new Promise<void>((done) => { let n = 0; const tick = () => (++n >= frames ? done() : requestAnimationFrame(tick)); requestAnimationFrame(tick) }), frames)
   const live = await page.evaluate(() => {
-    const e = globalThis.engine, v = e.view(), canvas = document.querySelector('body > canvas')
-    return { eye: [...v.eye], forward: [...v.forward], fov: (Math.atan(v.tanHalf) * 360) / Math.PI, canvas: [canvas.width, canvas.height], scale: e.scale, hour: e.hour, rain: e.rain, ground_m: e.ground(e.pose.x, e.pose.z), failed_tiles: e.tiles.tally.failed }
+    const e = globalThis.engine, v = e.view(), canvas = document.querySelector<HTMLCanvasElement>('body > canvas')!
+    return { eye: [...v.eye], forward: [...v.forward], fov: (Math.atan(v.tanHalf) * 360) / Math.PI, canvas: [canvas.width, canvas.height], scale: e.scale, hour: e.hour! /* set above */, rain: e.rain, ground_m: e.ground(e.pose.x, e.pose.z), failed_tiles: e.tiles.tally.failed }
   })
   const off = drawnOff(live, { eye, forward, fov, viewport, hour: plan.hour })
   if (off) throw new Error(off)
@@ -375,10 +495,10 @@ export async function drawView(page, view, plan, { frames }) {
 }
 
 /** What about a drawn frame is not as the view asks, or null. */
-export function drawnOff(live, { eye, forward, fov, viewport, hour }) {
+export function drawnOff(live: LiveFrame, { eye, forward, fov, viewport, hour }: WantedFrame): string | null {
   if (live.canvas[0] !== viewport.width || live.canvas[1] !== viewport.height || live.scale !== 1) return `drew ${live.canvas.join('x')} at scale ${live.scale}, not ${viewport.width}x${viewport.height}`
-  if (live.eye.some((v: number, i: string | number) => Math.abs(v - eye[i]) > 0.1)) return `the eye is at ${live.eye.map((v: number) => v.toFixed(1))} cells, not ${eye}`
-  if (live.forward.some((v: number, i: string | number) => Math.abs(v - forward[i]) > 1e-4)) return `the eye looks along ${live.forward.map((v: number) => v.toFixed(4))}, not ${forward}`
+  if (live.eye.some((v, i) => Math.abs(v - eye[i]) > 0.1)) return `the eye is at ${live.eye.map((v) => v.toFixed(1))} cells, not ${eye}`
+  if (live.forward.some((v, i) => Math.abs(v - forward[i]) > 1e-4)) return `the eye looks along ${live.forward.map((v) => v.toFixed(4))}, not ${forward}`
   if (Math.abs(live.fov - fov) > 1e-3) return `the lens is ${live.fov.toFixed(3)} degrees, not ${fov}`
   if (Math.abs(live.hour - hour) > 0.05) return `it is ${live.hour} h, not ${hour}`
   if (live.eye[1] / M < live.ground_m + 0.3) return `the eye is under the ground (${live.ground_m} m)`
@@ -401,9 +521,9 @@ export function options(argv: string[]) {
       'skip-doubtful': { type: 'boolean', default: false }, 'dry-run': { type: 'boolean', default: false }, 'score-only': { type: 'boolean', default: false },
     },
   })
-  const number = (name: string, low: number, high: number, whole = false) => {
+  const number = (name: 'hour' | 'rain' | 'frames' | 'limit', low: number, high: number, whole = false) => {
     const n = Number(v[name])
-    if (v[name].trim() === '' || !(n >= low && n <= high) || (whole && !Number.isInteger(n))) throw new Error(`--${name} takes ${whole ? 'a whole number' : 'a number'} from ${low} to ${high}, not ${v[name]}`)
+    if (v[name]!.trim() === '' || !(n >= low && n <= high) || (whole && !Number.isInteger(n))) throw new Error(`--${name} takes ${whole ? 'a whole number' : 'a number'} from ${low} to ${high}, not ${v[name]}`)
     return n
   }
   if (!v.manifest || !v.out) throw new Error('--manifest and --out are needed')
@@ -419,7 +539,7 @@ export function options(argv: string[]) {
 
 export async function main(argv: string[]) {
   const o = options(argv), bytes = readFileSync(o.manifestPath)
-  const plan = { manifest_sha256: createHash('sha256').update(bytes).digest('hex'), ...renderPlan(JSON.parse(bytes), o.pick) }
+  const plan = { manifest_sha256: createHash('sha256').update(bytes).digest('hex'), ...renderPlan(JSON.parse(bytes as Buffer & string) /* it reads the bytes as their text */, o.pick) }
   mkdirSync(o.out, { recursive: true })
   write(join(o.out, 'render-plan.json'), plan)
   const c = plan.counts

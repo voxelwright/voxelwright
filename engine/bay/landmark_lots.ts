@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Which surveyed buildings an authored landmark stands in the place of (#2580), so no generated building is raised on one.
 //
 //   node engine/bay/landmark_lots.ts <sites.json>     prints {"<building id>": "<landmark>"}
@@ -10,14 +9,30 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { place } from '../page/bay.ts'
 import { loadLandmarksInto } from '../sf/landmarks.mjs'
+import type { CoreSubset } from '../page/core-abi.d.ts'
+import type { CityLandmark } from '../sf/landmark-tiles.ts'
+
+/** A corner of a building's plan in cells, and its flags: `RING_END` on the last one of a ring. */
+export type PlanCorner = readonly [x: number, z: number, flags: number]
+/** What this reads of a building's record in sites.json (tower_sites.py). */
+export interface BuildingSite {
+  id: string
+  verts: readonly PlanCorner[]
+  /** In cells. */
+  bounds: readonly [x0: number, z0: number, x1: number, z1: number]
+  /** The survey tile's own mark: 0 for a plain building, or a key of `DRAWN_IN_THE_TILE`. */
+  special: number
+}
+/** A core that holds the landmark packs. */
+export type LandmarkCore = CoreSubset<'bay_room' | 'hero_reach' | 'hero_owns', 'world_landmark_load'>
 
 /** The part of a building's plan a landmark has to have. City Hall and the like cover 95% and more of what they replace. */
 const SHARE = 0.9
-const DRAWN_IN_THE_TILE = { 1: 'Coit Tower', 2: 'Transamerica Pyramid' }
+const DRAWN_IN_THE_TILE: Readonly<Record<number, string>> = { 1: 'Coit Tower', 2: 'Transamerica Pyramid' }
 const RING_END = 4
 
 /** Whether (x, z) is inside the rings of `verts`, `[x, z, flags]` with the last corner of a ring marked. */
-export function inside(verts, x: number, z: number) {
+export function inside(verts: readonly PlanCorner[], x: number, z: number) {
   let within = false, first = 0
   for (let i = 0; i < verts.length; i++) {
     const last = i === verts.length - 1 || verts[i][2] & RING_END
@@ -29,10 +44,10 @@ export function inside(verts, x: number, z: number) {
 }
 
 /** The landmark of `heroes` that has a site's ground, by name, or null. `core` has the landmark packs loaded. */
-export function landmarkOf(core: import('../page/core-abi.d.ts').CoreExports, heroes, site) {
+export function landmarkOf(core: Pick<LandmarkCore, 'hero_reach' | 'hero_owns'>, heroes: readonly CityLandmark[], site: BuildingSite): string | null {
   if (DRAWN_IN_THE_TILE[site.special]) return DRAWN_IN_THE_TILE[site.special]
   const [x0, z0, x1, z1] = site.bounds, step = Math.max(3, Math.floor(Math.max(x1 - x0, z1 - z0) / 40))
-  const points = []
+  const points: [x: number, z: number][] = []
   for (let z = z0; z <= z1; z += step) for (let x = x0; x <= x1; x += step) if (inside(site.verts, x, z)) points.push([x, z])
   for (const h of heroes) {
     if (h.only === 'night') continue
@@ -49,18 +64,18 @@ export function landmarkOf(core: import('../page/core-abi.d.ts').CoreExports, he
   return null
 }
 
-export async function landmarkCore() {
+export async function landmarkCore(): Promise<LandmarkCore> {
   const wasm = readFileSync(new URL('../page/core.wasm', import.meta.url))
-  const core = (await WebAssembly.instantiate(wasm, {})).instance.exports as unknown as import('../page/core-abi.d.ts').CoreExports /* what core.wasm exports, from the generated core-abi.d.ts */
+  const core = (await WebAssembly.instantiate(wasm, {})).instance.exports as LandmarkCore // by the generated core-abi.d.ts
   loadLandmarksInto(core)
   return core
 }
 
-export const authored = () => JSON.parse(readFileSync(new URL('../sf/heroes.json', import.meta.url), 'utf8'))
+export const authored = (): CityLandmark[] => JSON.parse(readFileSync(new URL('../sf/heroes.json', import.meta.url), 'utf8'))
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const core = await landmarkCore(), heroes = authored(), told = {}
-  for (const site of JSON.parse(readFileSync(process.argv[2], 'utf8')).rows) {
+  const core = await landmarkCore(), heroes = authored(), told: Record<string, string> = {}
+  for (const site of (JSON.parse(readFileSync(process.argv[2], 'utf8')) as { rows: BuildingSite[] }).rows) {
     const name = landmarkOf(core, heroes, site)
     if (name) told[site.id] = name
   }

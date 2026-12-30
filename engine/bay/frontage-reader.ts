@@ -1,18 +1,19 @@
-// @ts-nocheck
 // Test the selected core against the small synthetic BAY1 tile before copying either build.
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
+import type { CoreSubset } from '../page/core-abi.d.ts'
 
 const wasm = readFileSync(process.argv[2])
 const raw = readFileSync(0)
 const tail = raw.subarray(Number(process.argv[3]))
 if (tail.toString('ascii', 0, 4) !== 'SFF1') throw new Error('Missing fixture trailer')
-const { exports: core } = new WebAssembly.Instance(new WebAssembly.Module(wasm), {})
-function put(bytes: NonSharedBuffer | Buffer<ArrayBuffer>) {
+// The core under test: what this calls, by the generated core-abi.d.ts.
+const { exports: core } = new WebAssembly.Instance(new WebAssembly.Module(wasm), {}) as { exports: CoreSubset<'bay_begin' | 'bay_room' | 'bay_load' | 'bay_cook' | 'bay_cooked'> }
+function put(bytes: Uint8Array) {
   const p = core.bay_room(bytes.length)
   new Uint8Array(core.memory.buffer, p, bytes.length).set(bytes)
 }
-function load(bytes: NonSharedBuffer | Buffer<ArrayBuffer>) {
+function load(bytes: Uint8Array) {
   core.bay_begin()
   put(bytes)
   if (core.bay_load() <= 0) throw new Error('Rejected SFF1 tile')

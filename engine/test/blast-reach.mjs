@@ -50,4 +50,4 @@ try {
   }
   assert.equal(await post({ as, by: 'bram', blast: [204, 200, 0], radius: 12 }), 202, 'Bram may break their own')
   console.log('blast-reach: ok')
-} finally { server.stop(); rmSync(dir, { recursive: true, force: true }) }
+} finally { server.stop(); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) }

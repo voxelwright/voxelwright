@@ -47,7 +47,8 @@ import type { PerfMode } from '../engine/page/perf-mode.ts'
 import type { LateFrame, Stall, StreamDump, StreamReport } from '../engine/page/stream-probe.ts'
 import type { StudioEngineHandle } from '../engine/page/studio/types.ts'
 import type { PageEngine } from './typescript/page-globals.ts'
-import type { GpuKit, MacDisplays, PilotPage, PilotStatus, ServeFolder } from './frame-pace.ts'
+import type { GpuKit, MacDisplays } from './frame-pace.ts'
+import type { PilotStatus } from './race-pilot.ts'
 
 /** A CPU profile as the browser's `Profiler.stop` gives it, as far as it is read. (The protocol marks the samples and their times optional; a profile that was started and stopped has both.) */
 export interface CpuProfile {
@@ -343,7 +344,7 @@ try {
   if (opt.shared) say(`shared: one GPU turn, beside ${others.join('; ') || 'nothing that holds a turn'}, load ${load().join(' ')}`)
   else say(alone ? 'every GPU turn is held: nothing else draws beside this run' : `CONTENDED: the GPU was not had alone in ${opt['quiet-wait']} s; beside this run: ${others.join('; ') || 'unknown'}`)
   const { resolveSfDist, studioModuleHandler }: typeof import('../engine/studio/game-hub.ts') = await import(join(engine, 'studio', 'game-hub.ts'))
-  const { plain }: { plain: ServeFolder } = await import(join(engine, 'player', 'serve.mjs'))
+  const { plain }: typeof import('../engine/player/serve.ts') = await import(join(engine, 'player', 'serve.ts'))
   const dist = await resolveSfDist(opt.dist, engine)
   const site = await plain(dist, '127.0.0.1', 0, { extra: studioModuleHandler(engine) })
   stopServer = site.stop
@@ -410,16 +411,16 @@ try {
     const began = Date.now(), before = load()
     const pilotError = await page.evaluate(installRacePilot)
     if (pilotError) throw new Error(`the pilot could not start: ${pilotError}`)
-    const line = await page.evaluate(() => Array.from((globalThis as PilotPage).__racePilot!.line))
+    const line = await page.evaluate(() => Array.from(globalThis.__racePilot!.line))
     say(`racing ${opt.course} with both probes on, time out ${opt.timeout} s, load ${before.join(' ')}`)
     let state: RaceState = 'countdown', pilot: PilotStatus | null = null, last = 0
     while (Date.now() - began < Number(opt.timeout) * 1000) {
       await page.waitForTimeout(1000)
-      ;({ state, pilot } = await racing(() => ({ state: globalThis.engine.features.get('racing').state, pilot: (globalThis as PilotPage).__racePilot?.status() ?? null })))
+      ;({ state, pilot } = await racing(() => ({ state: globalThis.engine.features.get('racing').state, pilot: globalThis.__racePilot?.status() ?? null })))
       if (state === 'finished' || state === 'idle' || pilot?.error) break
       if (Date.now() - last > 20_000) { last = Date.now(); say(`  ${Math.round((Date.now() - began) / 1000)} s: ${state}, ${pilot?.alongM}/${pilot?.lineM} m, ${pilot?.recoveries} recoveries`) }
     }
-    pilot = await page.evaluate(() => (globalThis as PilotPage).__racePilot?.stop() ?? null)
+    pilot = await page.evaluate(() => globalThis.__racePilot?.stop() ?? null)
     const profile = cdp ? (await cdp.send('Profiler.stop')).profile as CpuProfile : null
     if (cdp) await cdp.detach().catch(() => {})
     const { pace, stream, sinceFrameMs } = await dumpRings()

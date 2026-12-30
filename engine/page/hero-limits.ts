@@ -1,4 +1,3 @@
-// @ts-nocheck
 /** Full nearby traffic detail through 30 m, including low resolution phone views. */
 export const NEAR_CAR_CELLS = 300
 
@@ -38,6 +37,7 @@ export const HERO_FLAG_DOUBLE_SIDED = 4
 
 /** HMS1 layer bytes (vertex byte 16), in the order hero-mesh.ts's `OEM_LAYER_MATERIAL_ID` lists them. */
 export const HERO_LAYER_BYTE = Object.freeze({ BODY_PAINT: 0, GLASS: 1, TRIM_MATTE: 2, CHROME_METAL: 3, LAMP: 4, CABIN_SHELL: 5, BADGE_PLATE: 6 })
+export type HeroLayer = keyof typeof HERO_LAYER_BYTE
 /** The largest sub-role (vertex byte 18) HMS1 accepts; `hero_format.rs` keeps the same bound. */
 export const MAX_HERO_SUBROLE = 9
 /**
@@ -77,13 +77,13 @@ export const HERO_SUBROLES = Object.freeze({
   }
 }
 /** The sub-role for `role` on layer byte `layer` (a reviewed mask's mark), or undefined when that layer has none. */
-export function heroSubrole(layer, role: PropertyKey) {
-  const name = Object.keys(HERO_LAYER_BYTE).find((n) => HERO_LAYER_BYTE[n] === layer)
-  const roles = name ? HERO_SUBROLES[name] : undefined
+export function heroSubrole(layer: number, role: string): number | undefined {
+  const name = Object.keys(HERO_LAYER_BYTE).find((n) => HERO_LAYER_BYTE[n as HeroLayer] === layer)
+  const roles: Readonly<Record<string, number>> | undefined = name ? HERO_SUBROLES[name as HeroLayer] : undefined
   return roles && Object.hasOwn(roles, role) ? roles[role] : undefined
 }
 /** WGSL constants `SUB_<LAYER>_<ROLE>` for every sub-role, so the shader never writes a sub-role's number. */
-export const HERO_SUBROLE_WGSL = Object.entries(HERO_SUBROLES)
+export const HERO_SUBROLE_WGSL = Object.entries<Readonly<Record<string, number>>>(HERO_SUBROLES)
   .flatMap(([layer, roles]) => Object.entries(roles).map(([name, n]) => `const SUB_${layer}_${name} = ${n}u;`)).join('\n')
 
 /**
@@ -94,7 +94,5 @@ export const HERO_SUBROLE_WGSL = Object.entries(HERO_SUBROLES)
  * imports, so that Node tools can read it without loading the page.
  */
 export const FINE_LOOK_PER = 4
-/** @param {{ per: number }} l */
 export const isWornLook = (l: { per: number }) => l.per >= FINE_LOOK_PER
-/** @template {{ per: number }} T @param {readonly T[]} looks @returns {T[]} */
-export const wornLooks = <T>(looks: readonly T[]): T[] => looks.filter(isWornLook)
+export const wornLooks = <T extends { per: number }>(looks: readonly T[]): T[] => looks.filter(isWornLook)

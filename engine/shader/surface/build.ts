@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Publish the linked Pass 2 deferred surface material without bringing the compiler into the release page (#1767).
 import { readFileSync, writeFileSync } from 'node:fs'
 import { formatDiagnostic, packParams, shaderBundle } from '../index.ts'
@@ -85,7 +84,8 @@ for (const [tier, values] of Object.entries(DEFERRED_SURFACE_TIER_PRESETS)) {
   if (buf.byteLength !== 48) {
     throw new Error(`Expected 48-byte DeferredSurfaceParams for ${tier}, got ${buf.byteLength}`)
   }
-  const f32 = buf instanceof ArrayBuffer ? new Float32Array(buf, 0, 12) : new Float32Array(buf.buffer, buf.byteOffset, 12)
+  // (`packParams` gives an ArrayBuffer, so the second is never taken: the type says so with `never`.)
+  const f32 = buf instanceof ArrayBuffer ? new Float32Array(buf, 0, 12) : new Float32Array((buf as ArrayBufferView).buffer, (buf as ArrayBufferView).byteOffset, 12)
   packedByTier[tier] = [...f32]
 }
 

@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Builds the standalone `games/sandbox/` canary using `engine/build/` (#1509).
 // Verifies the bundled metafile pulls zero modules from `games/voxels-world/` or `kits/open-world/`.
 //
@@ -12,7 +11,7 @@ import { bundleStandaloneGame } from '../../engine/build/index.ts'
 const here = dirname(fileURLToPath(import.meta.url))
 const repoRoot = dirname(dirname(here))
 
-function loadEsbuild() {
+function loadEsbuild(): typeof import('esbuild') {
   for (const dir of ['engine', join('services', 'site'), join('services', 'deploy')]) {
     const pkg = join(repoRoot, dir, 'node_modules', 'esbuild', 'package.json')
     if (existsSync(pkg)) {

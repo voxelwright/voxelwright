@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// @ts-nocheck
 // A person's file -> the parts it names -> one GLB -> a pack the game loads (#2498). Every heavy step goes through the machine's queue.
 //
 //   node engine/factory/people/make.ts PERSON.json WORK_DIR [--only head,hair,jacket] [--wear top=puffer,under=] [--name NAME] [--ship]
@@ -30,16 +29,18 @@ if (!file || !work) {
   console.error('node engine/factory/people/make.ts PERSON.json WORK_DIR [--only PART,...] [--wear SLOT=PART,...] [--name NAME] [--ship]')
   process.exit(2)
 }
-const who = JSON.parse(readFileSync(file, 'utf8')), py = process.env.VW_PEOPLE_PY ?? join(homedir(), '.village/engine/player-2498/.venv/bin/python')
+/** What is read here of a person's file (README.md): `parts` by name, and those they wear, from the skin out. */
+interface Person { name: string; parts: Record<string, unknown>; wears: string[] }
+const who: Person = JSON.parse(readFileSync(file, 'utf8')), py = process.env.VW_PEOPLE_PY ?? join(homedir(), '.village/engine/player-2498/.venv/bin/python')
 if (!existsSync(py)) throw new Error(`no Python at ${py}: set VW_PEOPLE_PY (engine/factory/people/README.md says what it needs)`)
 const garments = Object.keys(who.parts), all = ['head', 'hair', ...garments]
-const wear = ask.wear.split(',').filter(Boolean), changed = new Map(wear.map((w) => w.split('=')))
+const wear = ask.wear.split(',').filter(Boolean), changed = new Map(wear.map((w) => w.split('=') as [string, string])) // SLOT=PART, as the usage line has it
 const worn = ['head', 'hair', ...garments.filter((g) => who.wears.includes(g) || [...changed.values()].includes(g))]
 const only = ask.only === 'none' ? [] : ask.only ? ask.only.split(',') : worn
 for (const p of only) if (!all.includes(p)) throw new Error(`${file} has no part "${p}"; it has ${all.join(', ')}`)
 mkdirSync(join(work, 'pack'), { recursive: true })
 
-const run = (cmd: string, argv) => {
+const run = (cmd: string, argv: string[]) => {
   const r = spawnSync(cmd, argv, { stdio: 'inherit' })
   if (r.status !== 0) process.exit(r.status ?? 1)
 }

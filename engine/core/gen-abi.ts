@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Single-source Rust -> TypeScript Wasm ABI generator (#1499).
 //
 // Parses every `#[unsafe(no_mangle)] pub [unsafe] extern "C" fn` export across `engine/core/src/**/*.rs`,
@@ -21,7 +20,7 @@ const RESERVED_TS = new Set([
   'switch', 'try', 'catch', 'finally', 'throw', 'break', 'continue', 'function',
 ])
 
-function walkRs(dir: string, acc = []) {
+function walkRs(dir: string, acc: string[] = []): string[] {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const full = join(dir, entry.name)
     if (entry.isDirectory()) {
@@ -222,9 +221,12 @@ function discoverModuleFeatureGates() {
   return gates
 }
 
+/** One `extern "C"` export: `params` and `ret` in TypeScript's types, `feature` the Cargo feature it needs, or 'browser'. */
+export interface RustExport { name: string; file: string; feature: string; params: { name: string; type: string }[]; ret: string }
+
 /** Extracts all `extern "C"` exports from `engine/core/src/**`. */
-export function scanRustExports() {
-  const exportsList: { name: string; file: string; feature: string; params: { name: string; type: string; }[]; ret: string }[] = []
+export function scanRustExports(): RustExport[] {
+  const exportsList: RustExport[] = []
   const seenNames = new Map<string, string>()
   const moduleGates = discoverModuleFeatureGates()
   const files = walkRs(srcDir)
@@ -256,7 +258,7 @@ export function scanRustExports() {
 
       // Parse parameter list (ignoring line comments inside multi-line param lists)
       const paramsRaw = m[3].replace(/\/\/[^\n]*/g, '').trim()
-      const params: { name: string; type: string }[] = []
+      const params: RustExport['params'] = []
       if (paramsRaw.length > 0) {
         for (const piece of paramsRaw.split(',')) {
           const trimmed = piece.trim()
@@ -294,16 +296,16 @@ export function scanRustExports() {
   return exportsList
 }
 
-function formatSignature(exp) {
+function formatSignature(exp: RustExport) {
   const args = exp.params.map((p) => `${p.name}: ${p.type}`).join(', ')
   return `  ${exp.name}(${args}): ${exp.ret}`
 }
 
-function renderGroup(items: { name: string; file: string; feature: string; params: { name: string; type: string; }[]; ret: string; }[]) {
-  const byFile = new Map()
+function renderGroup(items: RustExport[]) {
+  const byFile = new Map<string, RustExport[]>()
   for (const item of items) {
     if (!byFile.has(item.file)) byFile.set(item.file, [])
-    byFile.get(item.file).push(item)
+    byFile.get(item.file)!.push(item)
   }
   const lines: string[] = []
   for (const [file, list] of [...byFile.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
@@ -421,14 +423,14 @@ function blastRules() {
   const ids = new Map([...kinds.matchAll(/pub const (\w+): u8 = (\d+);/g)].map(([, k, v]) => [k, Number(v)]))
   function table(name: string) {
     const body = kinds.split(`pub const fn ${name}(material: u8) -> i32 {`)[1].split('match material {')[1].split('}')[0]
-    const values = Array(ids.get('MATERIALS')).fill(undefined)
+    const values: (number | undefined)[] = Array(ids.get('MATERIALS')).fill(undefined)
     for (const arm of body.split(',').map(s => s.trim()).filter(Boolean)) {
       const [, keys, value] = arm.match(/^([A-Z_ |]+) => (\d+)$/) ?? []
       if (!keys) throw new Error(`Unsupported ${name} arm: ${arm}`)
       for (const key of keys.split(' | ')) {
         if (key === '_') return values.map(v => v ?? Number(value))
         if (!ids.has(key)) throw new Error(`Unknown material ${key}`)
-        values[ids.get(key)] = Number(value)
+        values[ids.get(key)!] = Number(value)
       }
     }
     throw new Error(`No default in ${name}`)

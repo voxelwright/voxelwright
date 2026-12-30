@@ -242,7 +242,7 @@ test('a real world behind its door holds a stranger where they were, and the doo
   const folder = mkdtempSync(join(tmpdir(), 'honest-')), ADMIN = 'cedar-kettle-17'
   const world = await serve('/dev/null', ['--world', join(folder, 'world.log')])
   const d = door({ world: world.url, master: world.url, name: 'Fern', pin: 'town', keep: join(folder, 'door.json'), stun: [], admin: ADMIN })
-  t0.after(() => { d.close(); world.stop(); rmSync(folder, { recursive: true, force: true }) })
+  t0.after(() => { d.close(); world.stop(); rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) })
   for (let i = 0; !globalThis.WebSocket.last && i < 100; i++) await wait(10)
   await wait(50)
   let offers = 0

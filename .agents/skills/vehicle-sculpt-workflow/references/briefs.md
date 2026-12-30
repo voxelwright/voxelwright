@@ -1,7 +1,7 @@
 # Static sculptor prompt templates
 
 Artist prompts are static text files rendered deterministically by
-[render-prompts.mjs](../../../../engine/factory/sculpt/render-prompts.ts) (#2234).
+[render-prompts.ts](../../../../engine/factory/sculpt/render-prompts.ts) (#2234).
 Do not rewrite, expand, or editorialize them. Do not add modeling instructions,
 traps, inspection commands, JSON contracts, or lists of where to look or not look.
 
@@ -28,7 +28,7 @@ node engine/factory/sculpt/render-prompts.ts <run> \
   --variant <name> --base <run>/car.blend --refs <variant-refs-dir> --effort xhigh
 ```
 
-If `<run>/book.json` exists, `render-prompts.mjs` refuses any dimension without
+If `<run>/book.json` exists, `render-prompts.ts` refuses any dimension without
 `provenance: "published"` and a non-empty `source`, matching
 [refs.mjs](../../../../engine/factory/sculpt/refs.ts). Send each rendered
 `.prompt.txt` verbatim.

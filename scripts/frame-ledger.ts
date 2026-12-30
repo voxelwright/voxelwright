@@ -88,7 +88,9 @@ import type { Browser } from 'playwright'
 import type { GpuPassBreakdown } from '../engine/page/gpu-frame-cost.ts'
 import type { Gpu } from '../engine/probe/gpu.ts'
 import type { ToolsApiDeps } from '../games/voxels-world/places/sf/main/tools-api.ts'
-import type { GpuKit, PilotPage, PilotStatus, ServeFolder } from './frame-pace.ts'
+import type { PlainHost } from '../engine/player/serve.ts'
+import type { GpuKit } from './frame-pace.ts'
+import type { PilotStatus } from './race-pilot.ts'
 import type { CpuProfile } from './stream-bench.ts'
 import type { PageEngine } from './typescript/page-globals.ts'
 
@@ -702,9 +704,9 @@ try {
   const { resolveSfDist }: typeof import('../engine/studio/game-hub.ts') = await import(join(engine, 'studio', 'game-hub.ts'))
   const dist = await resolveSfDist(opt.dist, engine)
   // (test/sf-overlay.mjs is JavaScript: this is what is used of either server.)
-  const site: Awaited<ReturnType<ServeFolder>> = opt.overlay
+  const site: Pick<PlainHost, 'url' | 'stop'> = opt.overlay
     ? await (await import(join(engine, 'test', 'sf-overlay.mjs'))).overlay(dist, engine)
-    : await (await import(join(engine, 'player', 'serve.mjs'))).plain(dist, '127.0.0.1', 0)
+    : await (await import(join(engine, 'player', 'serve.ts'))).plain(dist, '127.0.0.1', 0)
   stopServer = site.stop
   const [vw, vh] = opt.size.split('x').map(Number)
   browser = await kit.launchChrome({ ...kit.CHROME, headless: false })
@@ -1113,7 +1115,7 @@ try {
       const beside = others()
       const key = profiling ? 'raceFree' : 'raceLocked'
       const rowsOf = m.rows!; delete m.rows
-      ledger.experiments[key] = { ...m, kmhMean: r2(mean(rowsOf.map((r) => r[0]))), kmhMax: Math.max(...rowsOf.map((r) => r[0])), bodiesMean: r2(mean(rowsOf.map((r) => r[2]))), contended: beside.length ? beside : undefined, pilot: await page.evaluate(() => (globalThis as PilotPage).__racePilot?.status() ?? null) }
+      ledger.experiments[key] = { ...m, kmhMean: r2(mean(rowsOf.map((r) => r[0]))), kmhMax: Math.max(...rowsOf.map((r) => r[0])), bodiesMean: r2(mean(rowsOf.map((r) => r[2]))), contended: beside.length ? beside : undefined, pilot: await page.evaluate(() => globalThis.__racePilot?.status() ?? null) }
       say(`race ${key} (rate ${rate}): ${m.frames} frames, interval mean ${m.intervalMean} p50 ${m.intervalP50} p95 ${m.intervalP95}, done p50 ${m.doneP50} p90 ${m.doneP90}, march ${m.clock.march}, cpu work ${m.cpuWorkMean} (p95 ${m.cpuWorkP95}), laps ${JSON.stringify(m.laps)}, ${ledger.experiments[key].kmhMean} km/h mean, ${ledger.experiments[key].bodiesMean} bodies${beside.length ? ' CONTENDED' : ''}`)
       if (profiling) {
         const { profile } = await cdp.send('Profiler.stop') as { profile: CpuProfile }
@@ -1136,7 +1138,7 @@ try {
       }
       save()
     }
-    await page.evaluate(() => (globalThis as PilotPage).__racePilot?.stop())
+    await page.evaluate(() => globalThis.__racePilot?.stop())
   })
   await experiment('speed', async () => {
     say('speed: the rail from 100 m at set speeds, as the page runs')

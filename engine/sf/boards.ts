@@ -233,7 +233,6 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       })
       return true
     }
-    // @ts-expect-error -- player/serve.ts is JavaScript, and its default (`extra = null`) reads as the only thing it takes
     const site = await plain(dist, '127.0.0.1', Number(arg('port', '5935')), { extra })
     console.log(`edit the billboards at ${site.url}/sf/index.html?boards=edit   (^C to stop)`)
   } else {

@@ -220,6 +220,19 @@ test('a rule of --changed, a workflow and a shell script name files that are the
   assert.deepEqual(gone, [])
 })
 
+test('a path built from pieces names a file that is there, not one renamed to .ts (#2877)', () => {
+  // A folder and a name given to `join` are no import: neither the type check nor a search for the whole path sees them.
+  const files = spawnSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8', maxBuffer: 1 << 26 }).stdout.split('\n').filter((file) => file && existsSync(join(ROOT, file)))
+  const there = new Set(files.flatMap((file) => file.split('/').map((_, at, parts) => parts.slice(at).join('/')))), gone = []
+  for (const file of files.filter((name) => /\.(m?js|ts)$/.test(name) && !name.startsWith('scripts/typescript/'))) {
+    for (const [, dirs, stem, ext] of read(file).matchAll(/((?:['"`][\w./-]+['"`], *)+)['"`]([\w./-]+)\.(m?js)['"`]/g)) {
+      const path = [...dirs.matchAll(/[\w./-]+/g)].map(([dir]) => dir.replace(/^(\.\.?(\/|$))+/, '')).filter(Boolean).concat(stem).join('/')
+      if (!there.has(`${path}.${ext}`) && there.has(`${path}.ts`)) gone.push(`${file}: ${path}.${ext}`)
+    }
+  }
+  assert.deepEqual(gone, [])
+})
+
 test('a plugin may be world.ts, and one with both is refused by name (#2877)', async (t) => {
   const dir = scratch(t)
   put(dir, 'count/world.ts', 'export default () => ({ does: { count: (rule: string): void => {} } })\n')
