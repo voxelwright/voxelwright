@@ -18,6 +18,9 @@ export type ThingAsked = Partial<ThingKept> & { id: string; bulletGlass?: unknow
 /** A rule as a world keeps it. */
 export interface RuleKept { id: string; name: string; source: string; by: string; /** It is the engine's own. */ given?: boolean }
 
+/** What a world keeps of its realm (protocol.ts `recorded`): what a page reads of it, and what only the world does. */
+export type RealmKept = Realm & { /** Whether its director is on. */ director?: boolean; /** The id of its own rule: the one written for its idea. */ rule?: string }
+
 type Activity = ReturnType<typeof readPillarAsk>
 /** What is done to a world. The world does it, and its server keeps it (the log) and says it to every page (an echo). */
 export interface Ask {
@@ -29,12 +32,12 @@ export interface Ask {
   /** The cells of a car the valet brought, as rows: a body's, and no edit of the world. */ cells?: number[]
   /** The id of a made thing that is no more, or that `thing` is made in place of. */ gone?: string
   /** What a page's weapons fired, and whom they met. */ shots?: Shot[]; hits?: Hit[]
-  /** A made thing picked up, by its id; put down, `at` a place if it says one; or thrown, `to` where it goes. */ hold?: string; put?: boolean; at?: Vec3; throw?: boolean; to?: Vec3
+  /** A made thing picked up, by its id; put down (true in what is asked, its id once the world has done it), `at` a place if it says one; or thrown, `to` where it goes. */ hold?: string; put?: boolean | string; at?: Vec3; throw?: boolean; to?: Vec3
   /** A rule put in, or taken out by its id. */ rule?: RuleKept; unrule?: string
-  realm?: Partial<Realm>
+  realm?: Partial<RealmKept>
   /** The build of a rule's that the edit is of. */ built?: BuiltTag
   /** The world mended itself: which of its healings this is. */ heal?: string
-  /** A world activity: one of the three. */ director?: Extract<Activity, { director: unknown }>['director']; extraction?: Extract<Activity, { extraction: unknown }>['extraction']; minigame?: Extract<Activity, { minigame: unknown }>['minigame']
+  /** A world activity: one of the three. */ director?: Activity['director']; extraction?: Activity['extraction']; minigame?: Activity['minigame']
   /** What it did is told again as the rows it changed. */ restated?: boolean
 }
 
