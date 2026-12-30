@@ -1,27 +1,82 @@
-// @ts-nocheck
 import { installEggs } from "./eggs.ts";
 import { boot, choosePlain, isNight, setNight, soundOn, setSound } from "../site.ts";
 import { project } from "./survey.ts";
 import { printCard, postcardDialog, shutter } from "./postcard.ts";
+import type { PostcardFrame } from "./postcard.ts";
+import type { Camera, PlaceIndex, Vec3 } from "./survey.ts";
+import type { signScene } from "./signs.ts";
+import type { drawStill as DrawStill } from "./sign-renderer.ts";
+import type { place } from "./place.ts";
+import type { Soundscape } from "./sound.ts";
+import type { Renderer } from "../vendor/village/blocks/renderer.js";
 
-const root = document.querySelector(".overlook");
-const view = root.querySelector(".park-view");
-const canvas = view.querySelector(".park-canvas");
-const still = view.querySelector(".park-still");
-const poster = view.querySelector(".park-skyline");
-const controls = root.querySelector(".park-tools");
-const menu = controls.querySelector("details");
-const summary = menu.querySelector("summary");
-const panel = menu.querySelector("fieldset");
-const timeButton = controls.querySelector("[data-time]");
-const pauseButton = controls.querySelector("[data-pause]");
-const soundButton = controls.querySelector("[data-sound]");
-const liveLink = root.querySelector('[data-view="3d"]');
-const plainPostcard = root.querySelector("[data-postcard-plain]");
+/** The park directory and the blog sign: their state, faces, hit areas and camera. */
+type SignScene = ReturnType<typeof signScene>;
+/** The parts of the signs' state to change. */
+type SignChange = Parameters<SignScene["update"]>[0];
+/** The live city, once its first frame is on the canvas. */
+type World = Awaited<ReturnType<typeof place>>;
+
+/** The corner Support button (static/support/support-button.ts), as far as this page uses it. */
+interface CornerSupport extends HTMLElement {
+  state: string;
+  summon(): void;
+  /** Missing until the element is defined. */
+  measure?(snap?: boolean): void;
+}
+
+/** An input that the settings write a number into. The browser keeps it as text. */
+interface NumberInput extends HTMLInputElement {
+  get value(): string;
+  set value(next: string | number);
+}
+interface NumberSelect extends HTMLSelectElement {
+  get value(): string;
+  set value(next: string | number);
+}
+interface PresetSelect extends HTMLSelectElement {
+  /** Its options are the presets of sky.ts. */
+  value: World["settings"]["preset"];
+}
+/** The Graphics settings, with its controls by their names (generator/landing.ts). */
+interface GraphicsPanel extends HTMLFieldSetElement {
+  readonly elements: HTMLCollection & {
+    readonly preset: PresetSelect;
+    readonly scale: NumberInput;
+    readonly dynamic: HTMLInputElement;
+    readonly target: NumberSelect;
+  };
+}
+
+/** A postcard waiting on the live renderer. */
+interface Shot {
+  phase: "hide" | "restore";
+  /** The copied frame, from the "restore" phase on. */
+  frame?: HTMLCanvasElement;
+  /** Takes the frame, or null when the live city went away first. */
+  resolve: (frame: HTMLCanvasElement | null) => void;
+}
+
+// These are all in the home page's own HTML (generator/landing.ts and pages.ts).
+const root = document.querySelector<HTMLElement>(".overlook")!;
+const view = root.querySelector<HTMLElement>(".park-view")!;
+const canvas = view.querySelector<HTMLCanvasElement>(".park-canvas")!;
+const still = view.querySelector<HTMLCanvasElement>(".park-still")!;
+const poster = view.querySelector<HTMLImageElement>(".park-skyline")!;
+const controls = root.querySelector<HTMLElement>(".park-tools")!;
+const menu = controls.querySelector("details")!;
+const summary = menu.querySelector("summary")!;
+const panel = menu.querySelector<GraphicsPanel>("fieldset")!;
+const timeButton = controls.querySelector<HTMLButtonElement>("[data-time]")!;
+const pauseButton = controls.querySelector<HTMLButtonElement>("[data-pause]")!;
+const soundButton = controls.querySelector<HTMLButtonElement>("[data-sound]")!;
+const liveLink = root.querySelector<HTMLAnchorElement>('[data-view="3d"]')!;
+const plainPostcard = root.querySelector<HTMLButtonElement>("[data-postcard-plain]")!;
 const flash = view.querySelector(".postcard-flash");
-const cards = postcardDialog(root.querySelector(".postcard"));
-const nodes = new Map([...root.querySelectorAll("[data-sign]")].map((el) => [el.dataset.sign, el]));
-const support = document.querySelector("support-button");
+const cards = postcardDialog(root.querySelector<HTMLDialogElement>(".postcard")!);
+// Every native control of the signs by its data-sign name. (A name read from an element may be undefined.)
+const nodes = new Map<string | undefined, HTMLElement>([...root.querySelectorAll<HTMLElement>("[data-sign]")].map((el) => [el.dataset.sign, el]));
+const support = document.querySelector<CornerSupport>("support-button")!;
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
 const contrast = matchMedia("(forced-colors: active)");
 const dark = matchMedia("(prefers-color-scheme: dark)");
@@ -30,33 +85,34 @@ const dark = matchMedia("(prefers-color-scheme: dark)");
 const stillPreferred = () => calm.matches || contrast.matches || navigator.connection?.saveData;
 const plain = document.documentElement.hasAttribute("data-vx-plain");
 const request = new AbortController();
-let index,
-  signs,
-  drawStill,
-  stage,
-  world,
+// start() sets the first three before `ready`, and the next two for the live city.
+let index: PlaceIndex,
+  signs: SignScene,
+  drawStill: typeof DrawStill,
+  stage: Renderer["stage"] | null | undefined,
+  world: World | null | undefined,
   stopGPU = false,
-  startupTimer: NodeJS.Timeout;
+  startupTimer: number | undefined;
 let raf = 0,
   last = 0,
   submitted = false,
   paused = false,
   night = isNight(),
-  flight: { start: number; direction: number; timer: NodeJS.Timeout } | null;
-let supportSource: EventTarget | null;
-let lastFrame,
+  flight: { start: number; direction: number; timer: number } | null;
+let supportSource: HTMLElement | null;
+let lastFrame: Camera | undefined,
   lastRevision = -1,
   stillDirty = true,
   ready = false;
 // A postcard waiting on the live renderer: one frame without the directory, read, then restored.
-let shot: { phase: string; resolve: (value: unknown) => void } | null = null;
+let shot: Shot | null = null;
 const eggs = installEggs(root, {
   world: () => world,
   project,
   schedule,
-  broken: (value) => change({ broken: value }),
+  broken: (value: boolean) => change({ broken: value }),
   // The directory as a digital billboard while an egg runs (see signs.ts).
-  billboard(values: { billboard: string }) {
+  billboard(values: SignChange) {
     if ("billboard" in values) pauseButton.setAttribute("aria-label", values.billboard === "video" ? "Pause the video" : "Pause flight");
     change(values);
   },
@@ -64,34 +120,34 @@ const eggs = installEggs(root, {
   paused: () => paused,
 });
 
-function change(values) {
+function change(values: SignChange) {
   if (!signs) return;
   if (!signs.update(values)) return;
   stillDirty = true;
   schedule();
 }
 
-for (const link of [...root.querySelectorAll("[data-view]"), document.querySelector(".skip")]) {
+for (const link of [...root.querySelectorAll<HTMLElement>("[data-view]"), document.querySelector<HTMLElement>(".skip")!]) {
   link.addEventListener("click", (e) => {
     if (e.defaultPrevented || e.button || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     choosePlain((link.dataset.view ?? "2d") === "2d");
   });
 }
-if (location.hash === "#about-view") root.querySelector(".park-credit").open = true;
+if (location.hash === "#about-view") root.querySelector<HTMLDetailsElement>(".park-credit")!.open = true;
 
-function projectHits(frame, w: number, h: number) {
+function projectHits(frame: Camera, w: number, h: number) {
   if (lastFrame === frame && signs.revision === lastRevision) return;
   lastFrame = frame;
   lastRevision = signs.revision;
-  const visible = new Set();
+  const visible = new Set<string | undefined>();
   for (const hit of signs.hits) {
-    const el = nodes.get(hit.id);
-    const corners = hit.points.map((p) => project(p, frame, w, h));
+    const el = nodes.get(hit.id)!; // each hit area is that of a native control
+    const corners: Vec3[] = hit.points.map((p: Vec3) => project(p, frame, w, h));
     const left = Math.min(...corners.map((p) => p[0])),
       right = Math.max(...corners.map((p) => p[0]));
     const top = Math.min(...corners.map((p) => p[1])),
       bottom = Math.max(...corners.map((p) => p[1]));
-    if (corners.some((p: number[]) => p[2] < 80) || left >= w || right <= 0 || top >= h || bottom <= 0) continue;
+    if (corners.some((p) => p[2] < 80) || left >= w || right <= 0 || top >= h || bottom <= 0) continue;
     const width = right - left,
       height = bottom - top;
     visible.add(hit.id);
@@ -169,7 +225,7 @@ function tick(now: number) {
     projectHits(world.frame, view.clientWidth, view.clientHeight);
     planeSound();
     submitted = true;
-    stage.device.queue.onSubmittedWorkDone().then(() => {
+    stage!.device.queue.onSubmittedWorkDone().then(() => {
       submitted = false;
     }, fallback);
   } catch {
@@ -180,20 +236,21 @@ function tick(now: number) {
 }
 // A WebGPU canvas only holds its picture until the frame is presented, so the copy is made here,
 // in the task that submitted the frame. The next frame puts the directory back.
+// Called only while a shot waits.
 function develop() {
-  if (shot.phase === "hide") {
+  if (shot!.phase === "hide") {
     const copy = document.createElement("canvas");
     copy.width = canvas.width;
     copy.height = canvas.height;
-    copy.getContext("2d").drawImage(canvas, 0, 0);
-    shot.frame = copy;
-    shot.phase = "restore";
+    copy.getContext("2d")!.drawImage(canvas, 0, 0);
+    shot!.frame = copy;
+    shot!.phase = "restore";
     change({ postcard: false });
   } else {
-    const done = shot;
+    const done = shot!;
     shot = null;
     resetTiming();
-    done.resolve(done.frame);
+    done.resolve(done.frame!);
   }
 }
 function resetFlight() {
@@ -209,7 +266,7 @@ function fallback() {
   stopGPU = true;
   clearTimeout(startupTimer);
   request.abort();
-  const focus = document.activeElement?.closest("[data-sign]")?.dataset.sign;
+  const focus = document.activeElement?.closest<HTMLElement>("[data-sign]")?.dataset.sign;
   world = null;
   eggs.lost();
   if (shot) {
@@ -234,7 +291,7 @@ function fallback() {
       return;
     }
     if (focus && !nodes.get(focus)?.hasAttribute("data-hit"))
-      nodes.get("plain-still").focus({ preventScroll: true });
+      nodes.get("plain-still")!.focus({ preventScroll: true });
   }
 }
 function plainPage() {
@@ -253,7 +310,8 @@ function plainPage() {
     el.removeAttribute("data-hit");
   }
   liveLink.hidden = plainPostcard.hidden = false;
-  if (nodes.has(document.activeElement?.dataset.sign)) nodes.get("blog").focus({ preventScroll: true });
+  // (what holds the focus on this page is an HTML element)
+  if (nodes.has((document.activeElement as HTMLElement | null)?.dataset.sign)) nodes.get("blog")!.focus({ preventScroll: true });
   view.classList.add("vx-recess");
   boot();
 }
@@ -264,7 +322,7 @@ function viewsChanged() {
 calm.addEventListener("change", viewsChanged);
 contrast.addEventListener("change", viewsChanged);
 
-function showSupport(button: EventTarget | null) {
+function showSupport(button: HTMLElement) {
   supportSource = button;
   support.inert = false;
   const b = button.getBoundingClientRect();
@@ -279,7 +337,7 @@ function showSupport(button: EventTarget | null) {
   });
 }
 for (const id of ["support", "support-still"])
-  nodes.get(id).addEventListener("click", (e) => showSupport(e.currentTarget));
+  nodes.get(id)!.addEventListener("click", (e) => showSupport(e.currentTarget as HTMLElement)); // the button itself
 function dismissSupport(restore = false) {
   if (!support.hasAttribute("data-summoned")) return;
   support.removeAttribute("data-summoned");
@@ -302,7 +360,8 @@ menu.addEventListener("keydown", (e) => {
 });
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape" || e.defaultPrevented) return;
-  if (e.composedPath()[0].getRootNode() instanceof ShadowRoot) {
+  // a key press starts at an element
+  if ((e.composedPath()[0] as Element).getRootNode() instanceof ShadowRoot) {
     if (support.hasAttribute("data-summoned") && support.state === "idle") {
       e.preventDefault();
       dismissSupport(true);
@@ -316,20 +375,21 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-const idOf = (e: Event) => e.target.closest?.("[data-sign]:not(.fixture-face)")?.dataset.sign ?? "";
+// What a pointer, focus or click event inside the page's root happened on: always an element.
+const idOf = (e: Event) => (e.target as Element).closest?.<HTMLElement>("[data-sign]:not(.fixture-face)")?.dataset.sign ?? "";
 for (const [event, key] of [
   ["pointerover", "hover"],
   ["focusin", "focus"],
   ["pointerdown", "pressed"],
-]) {
+] as const) {
   root.addEventListener(event, (e) => {
     const id = idOf(e);
-    if (!ready || !id || (key === "focus" && !e.target.matches(":focus-visible"))) return;
+    if (!ready || !id || (key === "focus" && !(e.target as Element).matches(":focus-visible"))) return;
     change({ [key]: id });
   });
 }
 root.addEventListener("pointerout", (e) => {
-  if (ready && idOf(e) && !e.target.closest("[data-sign]").contains(e.relatedTarget)) change({ hover: "" });
+  if (ready && idOf(e) && !(e.target as Element).closest("[data-sign]")!.contains(e.relatedTarget as Element | null)) change({ hover: "" });
 });
 root.addEventListener("focusout", (e) => {
   if (ready && idOf(e)) change({ focus: "" });
@@ -338,8 +398,8 @@ for (const type of ["pointerup", "pointercancel"])
   window.addEventListener(type, () => {
     if (ready) change({ pressed: "" });
   });
-root.querySelector(".park-sign").addEventListener("click", (e) => {
-  const a = e.target.closest("a");
+root.querySelector<HTMLElement>(".park-sign")!.addEventListener("click", (e) => {
+  const a = (e.target as Element).closest("a");
   if (
     !world ||
     !a ||
@@ -399,7 +459,7 @@ window.addEventListener("offline", online);
 // Sound is off until the visitor turns it on. A saved choice waits for their
 // first press or key on the page before anything plays.
 // It is the site's one sound choice (static/site.ts), shared with the keys.
-let audio,
+let audio: Promise<Soundscape> | undefined,
   wantSound = soundOn(),
   // While a video egg plays its own sound, the city's waits (see hush).
   hushed = false;
@@ -437,11 +497,11 @@ function arm() {
 }
 addEventListener("pointerup", arm, true);
 addEventListener("keydown", arm, true);
-function cue(name: string) {
+function cue(name: "clack" | "depart" | "shutter") {
   if (wantSound && !hushed) audio?.then((a) => a.on && a[name]());
 }
 root.addEventListener("click", (e) => {
-  const id = e.target.closest?.("[data-sign]:not(.fixture-face)")?.dataset.sign;
+  const id = (e.target as Element).closest?.<HTMLElement>("[data-sign]:not(.fixture-face)")?.dataset.sign;
   if (world && id && id !== "sound" && id !== "postcard") cue("clack");
 });
 document.addEventListener("visibilitychange", () => {
@@ -459,14 +519,14 @@ function planeSound() {
 }
 
 // Postcards. The live city, its still and the plain page each print from their own picture.
-function snapLive() {
+function snapLive(): Promise<HTMLCanvasElement | null> {
   return new Promise((resolve) => {
     shot = { phase: "hide", resolve };
     change({ postcard: true });
     schedule();
   });
 }
-async function snapStill() {
+async function snapStill(): Promise<HTMLCanvasElement> {
   await poster.decode().catch(() => {});
   const w = view.clientWidth,
     h = view.clientHeight,
@@ -476,7 +536,7 @@ async function snapStill() {
   const out = document.createElement("canvas");
   out.width = Math.round(w * ratio);
   out.height = Math.round(h * ratio);
-  const c = out.getContext("2d");
+  const c = out.getContext("2d")!;
   c.fillStyle = "#8db9df";
   c.fillRect(0, 0, out.width, out.height);
   const [pw, ph] = index.camera.size;
@@ -492,7 +552,7 @@ async function snapStill() {
 }
 let printing = false;
 // A key press gets no flash and no rise (motion is not used on keyboard-driven actions).
-async function makePostcard(source: EventTarget | null, keyed: boolean) {
+async function makePostcard(source: HTMLElement, keyed: boolean) {
   if (printing || cards.open) return;
   printing = true;
   const date = new Date();
@@ -505,10 +565,10 @@ async function makePostcard(source: EventTarget | null, keyed: boolean) {
     }
     if (ready && !keyed) release = shutter(flash);
     cue("shutter");
-    let frame = world ? await snapLive() : null;
+    let frame: PostcardFrame | null = world ? await snapLive() : null;
     // Night only if the live renderer took it; a fallback mid-shot prints the daytime still.
     const lit = !!frame && night;
-    let anchor = [0.5, 0.5];
+    let anchor: [number, number] = [0.5, 0.5];
     if (!frame && ready) frame = await snapStill();
     if (!frame) {
       await poster.decode().catch(() => {});
@@ -518,7 +578,7 @@ async function makePostcard(source: EventTarget | null, keyed: boolean) {
     const card = await printCard(frame, { night: lit, date, anchor });
     release();
     await cards.show(card, { night: lit, date, keyed }, () => {
-      const back = !root.hasAttribute("data-scene") || source.hasAttribute("data-hit") ? source : world ? summary : nodes.get("plain-still");
+      const back = !root.hasAttribute("data-scene") || source.hasAttribute("data-hit") ? source : world ? summary : nodes.get("plain-still")!;
       back.focus({ preventScroll: true });
     });
   } finally {
@@ -526,8 +586,9 @@ async function makePostcard(source: EventTarget | null, keyed: boolean) {
     printing = false;
   }
 }
-nodes.get("postcard").addEventListener("click", (e) => makePostcard(e.currentTarget, !e.detail));
-plainPostcard.addEventListener("click", (e) => makePostcard(e.currentTarget, !e.detail));
+// The listeners are on the buttons themselves.
+nodes.get("postcard")!.addEventListener("click", (e) => makePostcard(e.currentTarget as HTMLElement, !e.detail));
+plainPostcard.addEventListener("click", (e) => makePostcard(e.currentTarget as HTMLElement, !e.detail));
 
 function setTime(next: boolean) {
   if (!world) return;
@@ -557,14 +618,15 @@ pauseButton.addEventListener("click", () => {
   change({ paused });
 });
 const scale = panel.elements.scale;
+// Called only with the live city.
 function syncSettings() {
-  const settings = world.settings;
+  const settings = world!.settings;
   panel.elements.preset.value = settings.preset;
   panel.elements.target.value = settings.target;
   panel.elements.dynamic.checked = settings.dynamic;
   scale.value = Math.round(settings.scale * 100);
   const value = scale.value + "%";
-  panel.querySelector("[data-scale-value]").textContent = value;
+  panel.querySelector("[data-scale-value]")!.textContent = value;
   scale.setAttribute("aria-valuetext", value);
   change({ settings: { ...settings } });
 }
@@ -599,7 +661,7 @@ async function start() {
   drawStill = rendererModule.drawStill;
   if (!r.ok) throw Error("City index unavailable");
   index = await r.json();
-  signs = signModule.signScene(index, root.querySelector("h1").textContent);
+  signs = signModule.signScene(index, root.querySelector("h1")!.textContent);
   root.dataset.scene = "";
   delete root.dataset.starting;
   // the city draws this page itself; the kit's parts (hidden under it) keep their behaviour only
@@ -607,7 +669,7 @@ async function start() {
   support.inert = true;
   ready = true;
   controls.hidden = still.hidden = false;
-  change({ broken: !root.querySelector(".park-log").hidden, offline: !navigator.onLine, night });
+  change({ broken: !root.querySelector<HTMLElement>(".park-log")!.hidden, offline: !navigator.onLine, night });
   drawPoster();
   Promise.allSettled([
     document.fonts.load('560 40px "Source Serif 4"'),

@@ -1,9 +1,24 @@
-// @ts-nocheck
 // The overlook's sound, all synthesised: wind over the hill, the city's low hum,
 // a foghorn out on the Bay, a cable car bell, the tow plane's propeller, a
 // clack under each press on the park directory and a shutter for a postcard.
 // Silent until the visitor asks.
-export function soundscape(ctx: AudioContext) {
+export interface Soundscape {
+  start(): void;
+  /** Fades out, then suspends the context until the next start. */
+  stop(): void;
+  readonly on: boolean;
+  night(dark: boolean): void;
+  /** The tow plane's buzz: `position` runs from -1 (left) to 1 (right), `level` from 0 to 1. */
+  plane(position: number, level: number): void;
+  /** A press on the directory, louder when `strong`. */
+  clack(strong?: boolean): void;
+  /** The trip into a sign. */
+  depart(): void;
+  /** The postcard's camera. */
+  shutter(): void;
+}
+
+export function soundscape(ctx: AudioContext): Soundscape {
   const out = ctx.createGain();
   out.gain.value = 0;
   const limit = ctx.createDynamicsCompressor();
@@ -94,7 +109,7 @@ export function soundscape(ctx: AudioContext) {
   engine.start();
   beat.start();
 
-  function tone(at: number, f: number, type: string | number, level: string | number, attack: number, hold: number, release: number, filter = 900) {
+  function tone(at: number, f: number, type: OscillatorType, level: number, attack: number, hold: number, release: number, filter = 900) {
     const osc = ctx.createOscillator();
     osc.type = type;
     osc.frequency.setValueAtTime(f, at);
@@ -119,7 +134,7 @@ export function soundscape(ctx: AudioContext) {
     for (const [mult, type, level] of [
       [1, "sawtooth", 0.05],
       [2, "square", 0.012],
-    ]) {
+    ] as const) {
       const osc = tone(at, 176 * mult, type, level, 0.35, 1.7, 1.1, 520);
       osc.frequency.setValueAtTime(176 * mult, at + 1.6);
       osc.frequency.exponentialRampToValueAtTime(132 * mult, at + 1.95);
@@ -216,7 +231,7 @@ export function soundscape(ctx: AudioContext) {
     body.stop(at + 0.08);
   }
 
-  let timers: NodeJS.Timeout[] = [];
+  let timers: number[] = [];
   function every(first: number, low: number, high: number, play: () => void) {
     const next = (delay: number) => {
       timers.push(

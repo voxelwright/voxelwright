@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Postcards from the overlook. home.ts hands over a frame (the live canvas read in the task
 // that submitted it, the still drawn over its poster, or the poster alone on the plain page);
 // this module prints it as a picture postcard and offers it to keep or share.
@@ -10,7 +9,7 @@ export const PLACE = "Ina Coolbrith Park";
 
 // A 6 by 4 inch card at 300 dpi, turned to match the view it was taken from.
 // The bottom margin is wider: the caption is printed there, as on a real card.
-export function cardLayout(frameWidth: number, frameHeight: number | undefined) {
+export function cardLayout(frameWidth: number, frameHeight: number) {
   const portrait = frameHeight > frameWidth;
   const [width, height] = portrait ? [1200, 1800] : [1800, 1200];
   const margin = portrait ? 44 : 48;
@@ -33,16 +32,16 @@ export function cover(sw: number, sh: number, dw: number, dh: number, ax = 0.5, 
   return { sx: (sw - w) * ax, sy: (sh - h) * ay, sw: w, sh: h };
 }
 
-export function dateLabel(date: Date) {
+export function dateLabel(date: Date): string {
   return `${date.getDate()} ${months[date.getMonth()]} ${date.getFullYear()}`;
 }
 
-export function fileName(date: Date) {
+export function fileName(date: Date): string {
   const two = (n: number) => String(n).padStart(2, "0");
   return `zahynailo-postcard-${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}.png`;
 }
 
-export function altText({ night, date }: { night: boolean; date: Date }) {
+export function altText({ night, date }: { night: boolean; date: Date }): string {
   return `Postcard: “Greetings from San Francisco” over the ${night ? "night" : "daytime"} skyline from ${PLACE}, ${dateLabel(date)}, ${DOMAIN}.`;
 }
 
@@ -63,7 +62,7 @@ function canvas(w: number, h: number) {
 
 // The kit's Vox Block glyphs, ten cells to the em, set as solid voxels: an extruded body, then
 // the face with each cell bevelled. The bevels are drawn on a layer so they stay inside the glyphs.
-function voxelLine(c: CanvasRenderingContext2D | null, text: string, x: number, baseline: number, cell: number) {
+function voxelLine(c: CanvasRenderingContext2D, text: string, x: number, baseline: number, cell: number) {
   const size = cell * 10;
   const font = `400 ${size}px "Vox Block", "IBM Plex Sans", sans-serif`;
   c.font = font;
@@ -87,7 +86,7 @@ function voxelLine(c: CanvasRenderingContext2D | null, text: string, x: number, 
   const left = x - cell,
     top = baseline - ascent - cell;
   const layer = canvas(m.width + cell * 2, ascent + descent + cell * 2);
-  const l = layer.getContext("2d");
+  const l = layer.getContext("2d")!;
   l.font = font;
   l.textBaseline = "alphabetic";
   l.fillStyle = gold.face;
@@ -111,13 +110,13 @@ function voxelLine(c: CanvasRenderingContext2D | null, text: string, x: number, 
   return { width: m.width, ascent };
 }
 
-function fitCell(c: CanvasRenderingContext2D | null, lines: string[], width: number, most: number) {
+function fitCell(c: CanvasRenderingContext2D, lines: string[], width: number, most: number) {
   c.font = '400 100px "Vox Block", "IBM Plex Sans", sans-serif';
   const widest = Math.max(...lines.map((t) => c.measureText(t).width));
   return Math.max(4, Math.min(most, Math.floor((width * 10) / widest)));
 }
 
-function text(c: CanvasRenderingContext2D | null, value: string, x: number, y: number, font: string, colour: string, align = "left") {
+function text(c: CanvasRenderingContext2D, value: string, x: number, y: number, font: string, colour: string, align: CanvasTextAlign = "left") {
   c.font = font;
   c.fillStyle = colour;
   c.textAlign = align;
@@ -125,7 +124,7 @@ function text(c: CanvasRenderingContext2D | null, value: string, x: number, y: n
   c.fillText(value, x, y);
 }
 
-export async function fontsReady() {
+export async function fontsReady(): Promise<void> {
   await Promise.allSettled([
     document.fonts.load('400 100px "Vox Block"', "SAN FRANCISCO"),
     document.fonts.load('600 60px "Source Serif 4"', "Greetings from Ina Coolbrith Park"),
@@ -134,15 +133,18 @@ export async function fontsReady() {
   ]);
 }
 
+/** A picture of the view. Only an image has the natural size, and a canvas has none to ask for. */
+export type PostcardFrame = HTMLImageElement | (HTMLCanvasElement & { naturalWidth?: undefined; naturalHeight?: undefined });
+
 // frame: a canvas or decoded image of the view. anchor: where to keep the frame when its shape
 // differs from the card's photo window.
-export async function printCard(frame, { night = false, date = new Date(), anchor = [0.5, 0.5] }: { night?: boolean; date?: Date; anchor?: number[] } = {}) {
+export async function printCard(frame: PostcardFrame, { night = false, date = new Date(), anchor = [0.5, 0.5] }: { night?: boolean; date?: Date; anchor?: [number, number] } = {}): Promise<HTMLCanvasElement> {
   await fontsReady();
   const fw = frame.naturalWidth || frame.width,
     fh = frame.naturalHeight || frame.height;
   const layout = cardLayout(fw, fh);
   const card = canvas(layout.width, layout.height);
-  const c = card.getContext("2d");
+  const c = card.getContext("2d")!;
   c.fillStyle = paper;
   c.fillRect(0, 0, layout.width, layout.height);
 
@@ -199,12 +201,20 @@ export async function printCard(frame, { night = false, date = new Date(), ancho
 
 /* ---------- The preview ---------- */
 
-export function postcardDialog(dialog) {
-  const print = dialog.querySelector(".postcard-print");
-  const save = dialog.querySelector("[data-postcard-save]");
-  const share = dialog.querySelector("[data-postcard-share]");
-  const close = dialog.querySelector("[data-postcard-close]");
-  const status = dialog.querySelector(".postcard-status");
+/** The dialog that offers a printed card. */
+export interface PostcardDialog {
+  readonly open: boolean;
+  /** Shows the card; `returnFocus` runs when the dialog closes. `keyed`: a key press asked for it. */
+  show(card: HTMLCanvasElement, taken: { night: boolean; date: Date; keyed?: boolean }, returnFocus: () => void): Promise<void>;
+}
+
+// The dialog and its parts are in generator/landing.ts.
+export function postcardDialog(dialog: HTMLDialogElement): PostcardDialog {
+  const print = dialog.querySelector<HTMLImageElement>(".postcard-print")!;
+  const save = dialog.querySelector<HTMLAnchorElement>("[data-postcard-save]")!;
+  const share = dialog.querySelector<HTMLButtonElement>("[data-postcard-share]")!;
+  const close = dialog.querySelector<HTMLButtonElement>("[data-postcard-close]")!;
+  const status = dialog.querySelector(".postcard-status")!;
   let url = "",
     file: File | null = null,
     back: (() => void) | null = null;
@@ -217,12 +227,13 @@ export function postcardDialog(dialog) {
   });
   share.addEventListener("click", async () => {
     // The file was made with the card, so nothing is awaited before share() and the press
-    // still counts as the gesture it needs.
+    // still counts as the gesture it needs. (show() makes the file before it opens the dialog.)
     try {
-      await navigator.share({ files: [file], title: "Greetings from San Francisco", text: `${PLACE}, from ${DOMAIN}` });
+      await navigator.share({ files: [file!], title: "Greetings from San Francisco", text: `${PLACE}, from ${DOMAIN}` });
       status.textContent = "Postcard shared.";
     } catch (error) {
-      if (error?.name !== "AbortError") status.textContent = "This browser couldn’t share it. Download the PNG instead.";
+      // share() rejects with a DOMException.
+      if ((error as DOMException | undefined)?.name !== "AbortError") status.textContent = "This browser couldn’t share it. Download the PNG instead.";
     }
   });
   save.addEventListener("click", () => {
@@ -271,7 +282,7 @@ export function postcardDialog(dialog) {
 
 // The shutter: the view goes white for an instant and fades back as the print comes out.
 // Under reduced motion there is no flash; the preview simply fades in.
-export function shutter(flash: Element | null) {
+export function shutter(flash: Element | null): () => void {
   const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
   if (calm || !flash) return () => {};
   flash.removeAttribute("data-fade");
