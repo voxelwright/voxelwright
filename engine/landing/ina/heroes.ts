@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Landmarks in the place's far model (#423). The lidar sees a glass tower as its roof and a scatter of returns down
 // its sides, and a bridge as a tent under its cables: both have a rule in the core (heroes.rs, PR 428) that says
 // their shape better. This asks the core for a landmark's outside faces, as the page's own far models are asked
@@ -13,8 +12,19 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { place } from '../../page/bay.ts'
+import type { Landmark } from '../../page/bay/context.ts'
+import type { CoreFullExports } from '../../page/core-abi.d.ts'
 import { materials, palette } from '../../page/march.ts'
 import { arg, here } from '../../test/kit.mjs'
+
+type Triple = [number, number, number]
+/** A landmark as heroes.json has it. `colours`: its own paint, "#rrggbb" by palette number. */
+type Hero = Landmark & { colours?: Record<string, string> }
+/** One of the place's named buildings (matte.py). */
+interface Building { id: number; name: string }
+/** A block of the place, as its index lists it: a file of faces, five words each, and how it lies (cells of 10 cm). */
+interface PlaceBlock { file: string; layer: string; faces: number; cell: number; uw: [number, number]; pos: Triple; size: Triple; low: number; c0: Triple; c2: Triple }
+interface PlaceIndex { blocks: PlaceBlock[]; faces: number; credit: string }
 
 const lane = join(homedir(), '.village', 'engine', 'landing', 'ina')
 const dir = join(lane, 'home', '.village', 'engine', 'place', arg('place', 'ina-all'))
@@ -26,26 +36,26 @@ const WANTED = [
 ]
 const BLOCK = 409.6
 
-const core = (await WebAssembly.instantiate(readFileSync(join(here, 'page', 'core.wasm')), {})).instance.exports as unknown as import('../../page/core-abi.d.ts').CoreExports /* what core.wasm exports, from the generated core-abi.d.ts */
+const core = (await WebAssembly.instantiate(readFileSync(join(here, 'page', 'core.wasm')), {})).instance.exports as unknown as CoreFullExports /* What core.wasm exports, by the generated core-abi.d.ts: the wasm API names no export. */
 { const { loadLandmarksInto } = await import('../../sf/landmarks.mjs'); loadLandmarksInto(core) }
-const listed = JSON.parse(readFileSync(join(here, 'bay', 'heroes.json'), 'utf8'))
-const table = existsSync(join(lane, 'data', 'buildings.json')) ? JSON.parse(readFileSync(join(lane, 'data', 'buildings.json'), 'utf8')) : []
+const listed = JSON.parse(readFileSync(join(here, 'bay', 'heroes.json'), 'utf8')) as Hero[]
+const table: Building[] = existsSync(join(lane, 'data', 'buildings.json')) ? JSON.parse(readFileSync(join(lane, 'data', 'buildings.json'), 'utf8')) : []
 const colours = palette(), stuff = materials()
 const byte = (linear: number) => Math.max(0, Math.min(255, Math.round(255 * linear ** (1 / 2.2))))
 
-const boxes: { name: string; corners: number[][] }[] = [], blocks = []
+const boxes: { name: string; corners: number[][] }[] = [], blocks: PlaceBlock[] = []
 for (const want of WANTED) {
-  const hero = listed.find((h: { name: string }) => h.name === want.name)
+  const hero = listed.find((h) => h.name === want.name)
   if (!hero) { console.log('no such landmark:', want.name); continue }
   const box = [0, 1, 2, 3, 4, 5].map((i) => core.hero_reach(hero.sort, i))
   const at = place(hero.at[0], hero.at[1]), toward = place(hero.toward[0], hero.toward[1])
   const turn = Math.atan2(toward.z - at.z, toward.x - at.x), cos = Math.cos(turn), sin = Math.sin(turn)
-  const id = want.id ?? table.find((b: { name: string }) => b.name === want.name)?.id ?? 900000 + hero.sort
+  const id = want.id ?? table.find((b) => b.name === want.name)?.id ?? 900000 + hero.sort
   // A landmark's own paint (heroes.json `colours`) over the palette's.
   const own = new Map(Object.entries(hero.colours ?? {}).map(([i, hex]) => [Number(i), [1, 3, 5].map((k) => parseInt(hex.slice(k, k + 2), 16))]))
-  const rgb = (kind: number) => {
+  const rgb = (kind: number): number[] => {
     const c = kind >> 8
-    if (c && own.has(c)) return own.get(c)
+    if (c && own.has(c)) return own.get(c)!
     const from = c ? colours.subarray(c * 4, c * 4 + 3) : stuff.subarray((kind & 15) * 8, (kind & 15) * 8 + 3)
     return [byte(from[0]), byte(from[1]), byte(from[2])]
   }
@@ -54,7 +64,7 @@ for (const want of WANTED) {
   let faces = 0
   for (let w = low[2]; w < box[5]; w += BLOCK) for (let u = low[0]; u < box[3]; u += BLOCK) {
     const size = [Math.min(BLOCK, box[3] - u), box[4] - low[1], Math.min(BLOCK, box[5] - w)]
-    const from = [u, low[1], w].map((v) => Math.round(v / s)), cells = size.map((v) => Math.min(1023, Math.ceil(v / s - 1e-6)))
+    const from = [u, low[1], w].map((v) => Math.round(v / s)) as Triple, cells = size.map((v) => Math.min(1023, Math.ceil(v / s - 1e-6))) as Triple
     const words = core.hero_faces(hero.sort, want.step, ...from, ...cells)
     const hero_faces = new Uint32Array(core.memory.buffer, core.hero_faces_at(), words).slice()
     if (!hero_faces.length) continue
@@ -90,8 +100,8 @@ for (const want of WANTED) {
 }
 writeFileSync(join(lane, 'data', 'hero-boxes.json'), JSON.stringify(boxes))
 if (existsSync(join(dir, 'index.json'))) {
-  const index = JSON.parse(readFileSync(join(dir, 'index.json'), 'utf8'))
-  index.blocks = [...index.blocks.filter((b: { layer: string }) => b.layer !== 'hero'), ...blocks]
+  const index = JSON.parse(readFileSync(join(dir, 'index.json'), 'utf8')) as PlaceIndex
+  index.blocks = [...index.blocks.filter((b) => b.layer !== 'hero'), ...blocks]
   index.faces = index.blocks.reduce((n, b) => n + b.faces, 0)
   index.credit = index.credit.includes('OpenStreetMap') ? index.credit : `${index.credit}; © OpenStreetMap contributors, Overture Maps Foundation (landmarks' outlines)`
   writeFileSync(join(dir, 'index.json'), JSON.stringify(index))
