@@ -258,9 +258,11 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
   const PATH_CELL = 24
   const PATH_CACHE_MAX = 64
   const PATH_CACHE_TTL_S = 0.30
+  const PATH_DIRECT_CACHE_TTL_S = 0.15
   const PATH_EAR_MOVE_CELLS = 16
   const MAX_FULL_ONESHOT_PROBES_PER_FRAME = 1
-  const MAX_EXTRA_ONESHOT_PROBES_PER_FRAME = 1
+  const MAX_ONESHOT_SEARCHES_PER_FRAME = 3
+  const MAX_EXTRA_ONESHOT_PROBES_PER_FRAME = 0
   interface OneShotPath {
     qx: number; qy: number; qz: number
     atSec: number
@@ -270,7 +272,10 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
   }
   const pathCache = new Map<string, OneShotPath>()
   let pathCacheEarX = NaN, pathCacheEarY = NaN, pathCacheEarZ = NaN
+  let lastEarX = NaN, lastEarY = NaN, lastEarZ = NaN, lastEarMs = NaN
+  let earMovingFrames = 0
   let oneShotProbesThisFrame = 0
+  let oneShotSearchesThisFrame = 0
   let oneShotExtraProbesThisFrame = 0
   const oneShotDir: [number, number, number] = [0, 0, -1]
   let notes: number[] = [], sets: number[] = [], spent = 0, held = 1
@@ -328,7 +333,10 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
   const clearPathCache = () => {
     pathCache.clear()
     pathCacheEarX = NaN
+    lastEarX = NaN; lastEarY = NaN; lastEarZ = NaN; lastEarMs = NaN
+    earMovingFrames = 0
     oneShotProbesThisFrame = 0
+    oneShotSearchesThisFrame = 0
     oneShotExtraProbesThisFrame = 0
   }
   const kept = createKeptPaths()
@@ -352,32 +360,48 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
       const qx = Math.floor(at[0] / PATH_CELL), qy = Math.floor(at[1] / PATH_CELL), qz = Math.floor(at[2] / PATH_CELL)
       const key = `${qx},${qy},${qz}`
       let entry = pathCache.get(key)
-      if (entry && nowSec - entry.atSec > PATH_CACHE_TTL_S) {
+      if (entry && nowSec - entry.atSec > (entry.full ? PATH_CACHE_TTL_S : PATH_DIRECT_CACHE_TTL_S)) {
         pathCache.delete(key)
         entry = undefined
       }
       if (!entry) {
-        // Under heavy burst load, first check if a fresh neighboring cell (within ~4.8 m) already resolved diffraction.
-        if (oneShotProbesThisFrame >= MAX_FULL_ONESHOT_PROBES_PER_FRAME) {
+        const fastMoving = earMovingFrames >= 3
+        const overFullCap = oneShotProbesThisFrame >= MAX_FULL_ONESHOT_PROBES_PER_FRAME
+        const overSearchCap = oneShotSearchesThisFrame >= MAX_ONESHOT_SEARCHES_PER_FRAME
+        // Under heavy burst load, first check if a fresh neighboring cell (within ~4.8 m) already resolved a path.
+        if (overFullCap || overSearchCap || fastMoving || far > 18) {
           let best: OneShotPath | undefined
           let bestD2 = 10 // <= 3 quantized cells (~4.8 m)
           for (const e of pathCache.values()) {
-            if (!e.full || nowSec - e.atSec > PATH_CACHE_TTL_S) continue
+            const ttl = e.full ? PATH_CACHE_TTL_S : PATH_DIRECT_CACHE_TTL_S
+            if (nowSec - e.atSec > ttl) continue
+            if (!overSearchCap && !e.full) continue
             const d2 = (e.qx - qx) ** 2 + (e.qy - qy) ** 2 + (e.qz - qz) ** 2
             if (d2 < bestD2) { bestD2 = d2; best = e }
           }
           if (best) entry = best
         }
         if (!entry) {
+          if (overSearchCap && (overFullCap || fastMoving || far > 18)) {
+            return base
+          }
           const maxDist = Math.min(most * M, 1200)
           let p: PathAcoustics
           let full = true
-          if (oneShotProbesThisFrame >= MAX_FULL_ONESHOT_PROBES_PER_FRAME && through.searchPath) {
-            // Fast direct-line trace only (~0.04 ms); escalate to full diffraction at most once extra per frame
-            // when occlusion pushes gain near/below the 0.002 audibility gate so bursts never stall mover.onmessage.
+          // While driving/moving fast (earMovingFrames >= 3), for distant one-shots (> 18 m),
+          // or on burst overflow, start with fast direct-line `searchPath` (~0.05 ms) instead of a synchronous
+          // 40-opening diffraction search (~5.9 ms), stepping at most one 8-opening ring for nearby occluded bursts (#2855).
+          if (through.searchPath && (overFullCap || fastMoving || far > 18)) {
+            oneShotSearchesThisFrame++
             const direct = through.searchPath(at, ear.at, maxDist)
+            if ((fastMoving || far > 18) && !direct.done && !overFullCap && far <= 25 && base.gain >= 0.08) {
+              direct.step()
+              oneShotProbesThisFrame++
+              full = true
+            } else {
+              full = direct.done
+            }
             p = direct.path
-            full = direct.done
             if (!full && base.gain * p.transmission < 0.003 && oneShotExtraProbesThisFrame < MAX_EXTRA_ONESHOT_PROBES_PER_FRAME) {
               p = through.probePath(at, ear.at, maxDist)
               oneShotExtraProbesThisFrame++
@@ -387,30 +411,18 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
             p = through.probePath(at, ear.at, maxDist)
             oneShotProbesThisFrame++
           }
-          if (full) {
-            if (pathCache.size >= PATH_CACHE_MAX) {
-              const oldest = pathCache.keys().next().value
-              if (oldest !== undefined) pathCache.delete(oldest)
-            }
-            entry = {
-              qx, qy, qz, atSec: nowSec,
-              transmission: p.transmission, occlusion: p.occlusion, diffraction: p.diffraction,
-              cutoffHz: p.cutoffHz, directTransmission: p.directTransmission,
-              dirX: p.apparentDir[0], dirY: p.apparentDir[1], dirZ: p.apparentDir[2],
-              full: true,
-            }
-            pathCache.set(key, entry)
-          } else {
-            oneShotDir[0] = p.apparentDir[0]; oneShotDir[1] = p.apparentDir[1]; oneShotDir[2] = p.apparentDir[2]
-            return applyPathToHear(base, {
-              transmission: p.transmission,
-              occlusion: p.occlusion,
-              diffraction: p.diffraction,
-              cutoffHz: p.cutoffHz,
-              directTransmission: p.directTransmission,
-              apparentDir: oneShotDir,
-            }, ear.right)
+          if (pathCache.size >= PATH_CACHE_MAX) {
+            const oldest = pathCache.keys().next().value
+            if (oldest !== undefined) pathCache.delete(oldest)
           }
+          entry = {
+            qx, qy, qz, atSec: nowSec,
+            transmission: p.transmission, occlusion: p.occlusion, diffraction: p.diffraction,
+            cutoffHz: p.cutoffHz, directTransmission: p.directTransmission,
+            dirX: p.apparentDir[0], dirY: p.apparentDir[1], dirZ: p.apparentDir[2],
+            full,
+          }
+          pathCache.set(key, entry)
         }
       }
       oneShotDir[0] = entry.dirX; oneShotDir[1] = entry.dirY; oneShotDir[2] = entry.dirZ
@@ -520,17 +532,30 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
       return h.gain
     },
     listen(eye, yaw) {
+      const nowMs = performance.now()
+      if (Number.isFinite(lastEarX)) {
+        const dtSec = (nowMs - lastEarMs) / 1000
+        if (dtSec >= 0.004 && dtSec <= 0.25) {
+          const speedCells = Math.hypot(eye[0] - lastEarX, eye[1] - lastEarY, eye[2] - lastEarZ) / dtSec
+          if (speedCells > 40) earMovingFrames = Math.min(earMovingFrames + 1, 8)
+          else earMovingFrames = Math.max(0, earMovingFrames - 1)
+        } else if (dtSec > 0.25) {
+          earMovingFrames = 0
+        }
+      }
+      lastEarX = eye[0]; lastEarY = eye[1]; lastEarZ = eye[2]; lastEarMs = nowMs
       ear.at = [eye[0], eye[1], eye[2]]
       ear.right = [Math.cos(yaw), Math.sin(yaw)]
       ear.ahead = [Math.sin(yaw), -Math.cos(yaw)]
       oneShotProbesThisFrame = 0
+      oneShotSearchesThisFrame = 0
       oneShotExtraProbesThisFrame = 0
       if (Number.isFinite(pathCacheEarX)
         && Math.abs(eye[0] - pathCacheEarX) + Math.abs(eye[1] - pathCacheEarY) + Math.abs(eye[2] - pathCacheEarZ) > PATH_EAR_MOVE_CELLS) {
         pathCache.clear()
         pathCacheEarX = NaN
       }
-      kept.frame(performance.now() / 1000)
+      kept.frame(nowMs / 1000)
       mixStep()
       flush()
     },

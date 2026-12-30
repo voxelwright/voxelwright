@@ -249,7 +249,8 @@ test('cooked tile storage uses bayc3 keys, restores v3 with fixtures, and reject
     assert.equal(restored[0][0], '0/0_0')
     assert.equal(restored[0][1], tileHash)
 
-    // tileStore.setPendingLimit gates saveCooked / saveStored before allocating Blobs (#2855).
+    // tileStore.setPendingLimit gates saveCooked / saveStored / saveStoredBlob before allocating Blobs (#2855).
+    const { saveStoredBlob, takeVerifiedStoredBody } = await import('../page/stored.ts')
     const prevPendingLimit = tileStore.caps.pendingLimit
     try {
       tileStore.setPendingLimit(16)
@@ -257,6 +258,8 @@ test('cooked tile storage uses bayc3 keys, restores v3 with fixtures, and reject
       const gatedHash = shaHex('pending-gated')
       await sA.saveCooked(gatedHash, fmtL0Strip, '0/0_0', v3)
       assert.equal(await sA.readCooked(gatedHash, fmtL0Strip, '0/0_0'), null, 'saveCooked skips writes past pendingLimit')
+      assert.equal(await saveStoredBlob(gatedHash, new Blob([new Uint8Array(64)])), false, 'saveStoredBlob respects pendingLimit')
+      assert.equal(takeVerifiedStoredBody(new Response(new Uint8Array(4)), gatedHash), null, 'unregistered Response returns null from takeVerifiedStoredBody')
     } finally {
       tileStore.setPendingLimit(prevPendingLimit)
     }

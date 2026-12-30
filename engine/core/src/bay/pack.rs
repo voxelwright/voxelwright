@@ -268,9 +268,24 @@ impl Kerbs {
             return None;
         }
         let mut best = KerbHit::NONE;
+        let mut cur_limit2 = reach2;
+        let mut cur_reach = reach;
         for bz in b_z0..=b_z1 {
+            let bz_lo = (bz << KERB_BUCKET_SHIFT) as f32;
+            let bz_hi = ((bz + 1) << KERB_BUCKET_SHIFT) as f32;
+            let dz_b = (bz_lo - pz).max(0.0).max(pz - bz_hi);
+            let dz_b2 = dz_b * dz_b;
+            if dz_b2 > cur_limit2 {
+                continue;
+            }
             let row = ((bz - self.bz0) * self.bw) as usize;
             for bx in b_x0..=b_x1 {
+                let bx_lo = (bx << KERB_BUCKET_SHIFT) as f32;
+                let bx_hi = ((bx + 1) << KERB_BUCKET_SHIFT) as f32;
+                let dx_b = (bx_lo - px).max(0.0).max(px - bx_hi);
+                if dx_b * dx_b + dz_b2 > cur_limit2 {
+                    continue;
+                }
                 let idx = row + (bx - self.bx0) as usize;
                 let lo = self.bucket_offsets[idx] as usize;
                 let hi = self.bucket_offsets[idx + 1] as usize;
@@ -288,10 +303,10 @@ impl Kerbs {
                     let az = a[1] as f32 * 0.25;
                     let bx = b[0] as f32 * 0.25;
                     let bz = b[1] as f32 * 0.25;
-                    if px < ax.min(bx) - reach
-                        || px > ax.max(bx) + reach
-                        || pz < az.min(bz) - reach
-                        || pz > az.max(bz) + reach
+                    if px < ax.min(bx) - cur_reach
+                        || px > ax.max(bx) + cur_reach
+                        || pz < az.min(bz) - cur_reach
+                        || pz > az.max(bz) + cur_reach
                     {
                         continue;
                     }
@@ -368,6 +383,11 @@ impl Kerbs {
                     let dot = rx * pnx + rz * pnz;
                     let dist = d2.sqrt();
                     best = KerbHit { d2, signed: if dot >= 0.0 { dist } else { -dist }, cx, cz, open_end };
+                    let next_limit2 = (if open_end { d2 + 0.0625 } else { d2 }) + 1e-4;
+                    if next_limit2 < cur_limit2 {
+                        cur_limit2 = next_limit2;
+                        cur_reach = next_limit2.sqrt();
+                    }
                 }
             }
         }

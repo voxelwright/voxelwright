@@ -41,6 +41,17 @@ const typeOf = (path: string) => TYPES[path.slice(path.lastIndexOf('.'))] ?? 'ap
 /** What `stored` does, for the checks and sf-live: files decoded here, and plain asks. */
 export const storedTally = { decoded: 0, plain: 0 }
 
+/** Already-verified decoded bodies attached to `fetchStored` responses so `fetchTile` skips a second 3 MB `arrayBuffer()` copy and SHA-256 (#2855). */
+const verifiedStoredBodies = new WeakMap<Response, { body: ArrayBuffer; sha256: string }>()
+
+/** Claims the pre-verified `ArrayBuffer` attached to a `fetchStored` response when its hash matches `expectedHash`. */
+export function takeVerifiedStoredBody(response: Response, expectedHash: string): ArrayBuffer | null {
+  const entry = verifiedStoredBodies.get(response)
+  if (!entry || entry.sha256 !== expectedHash) return null
+  verifiedStoredBodies.delete(response)
+  return entry.body
+}
+
 /**
  * Fetches a release or bay file, from its stored Brotli copy when this context can decode it. Answers as `fetch` would
  * for the plain address: the decoded bytes, the copy's status and caching headers, and no Content-Length (the copy's
@@ -50,7 +61,11 @@ export const storedTally = { decoded: 0, plain: 0 }
 export async function fetchStored(url: string | URL, init?: RequestInit, hash?: string, came?: () => void): Promise<Response> {
   if (hash && tileStore.enabled) {
     const hit = await readStored(hash)
-    if (hit) return new Response(hit)
+    if (hit) {
+      const res = new Response(hit)
+      verifiedStoredBodies.set(res, { body: hit, sha256: hash })
+      return res
+    }
     let wire: ArrayBuffer | undefined
     const response = await fetchWire(url, init, bytes => { wire = bytes.byteLength ? bytes : undefined }, undefined, came)
     if (!response.ok) return response
@@ -62,7 +77,9 @@ export async function fetchStored(url: string | URL, init?: RequestInit, hash?: 
     }
     void saveStored(hash, body, wire)
     if (wire) releaseBuffer(wire)
-    return new Response(body, { headers: response.headers })
+    const res = new Response(body, { headers: response.headers })
+    verifiedStoredBodies.set(res, { body, sha256: hash })
+    return res
   }
   return fetchWire(url, init, undefined, undefined, came)
 }
@@ -109,6 +126,10 @@ export function saveStored(hash: string, body: ArrayBuffer, wire?: ArrayBuffer) 
   const bytes = 1 + (wire ?? body).byteLength
   if (!tileStore.canQueue(bytes)) return Promise.resolve(false)
   return tileStore.put(hash, 'wire', wireCopy(body, wire))
+}
+export function saveStoredBlob(hash: string, data: Blob) {
+  if (!tileStore.canQueue(data.size)) return Promise.resolve(false)
+  return tileStore.put(hash, 'wire', data)
 }
 
 /**

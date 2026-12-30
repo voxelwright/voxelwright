@@ -96,6 +96,49 @@ export function createTileStorage(fixtures: Fixtures, { surveyedBridges, rulesNa
 
   // Keep the small lamp and wire indices alongside the cooked payload. They come from BAY1
   // before the cook strips the wire rods. A digest covers both, including the split offset.
+  // In browsers, schedule the ~5 ms SHA-256 + Blob + OPFS write on `requestIdleCallback` so
+  // background cooked-tile persistence never steals time from an active driving frame (#2855).
+  const MAX_DEFERRED_COOKED_SAVES = 4
+  const deferredCookedQueue: { hash: string; format: string; buf: ArrayBuffer }[] = []
+  let deferredCookedRunning = false
+  const scheduleIdle = (fn: () => void) => {
+    const ric = (globalThis as { requestIdleCallback?: (cb: (d: { timeRemaining: () => number; didTimeout: boolean }) => void, opts?: { timeout: number }) => number }).requestIdleCallback
+    if (typeof ric === 'function') {
+      ric((deadline) => {
+        if (!deadline.didTimeout && deadline.timeRemaining() < 6) {
+          scheduleIdle(fn)
+          return
+        }
+        fn()
+      }, { timeout: 3000 })
+    } else {
+      fn()
+    }
+  }
+  const persistCookedBuf = async (hash: string, format: string, buf: ArrayBuffer) => {
+    const u8 = new Uint8Array(buf)
+    let blob: Blob
+    try {
+      const sum = await sha256(u8.subarray(64))
+      for (let i = 0; i < 64; i++) u8[i] = sum.charCodeAt(i)
+      blob = new Blob([buf])
+    } finally {
+      releaseBuffer(buf)
+    }
+    await tileStore.put(hash, format, blob)
+  }
+  const drainDeferredCooked = () => {
+    if (deferredCookedRunning) return
+    const next = deferredCookedQueue.shift()
+    if (!next) return
+    deferredCookedRunning = true
+    void persistCookedBuf(next.hash, next.format, next.buf)
+      .catch(() => {})
+      .finally(() => {
+        deferredCookedRunning = false
+        if (deferredCookedQueue.length > 0) scheduleIdle(drainDeferredCooked)
+      })
+  }
   async function saveCooked(hash: string, format: string, tile: string, cooked: ArrayBuffer) {
     if (!format || !isCookedBay(cooked)) return
     const snapshot = fixtures.snapshot(tile, hash)
@@ -108,15 +151,17 @@ export function createTileStorage(fixtures: Fixtures, { surveyedBridges, rulesNa
     new DataView(buf).setUint32(64, cooked.byteLength, true)
     u8.set(new Uint8Array(cooked), 68)
     u8.set(snapBytes, 68 + cooked.byteLength)
-    let blob: Blob
-    try {
-      const sum = await sha256(u8.subarray(64))
-      for (let i = 0; i < 64; i++) u8[i] = sum.charCodeAt(i)
-      blob = new Blob([buf])
-    } finally {
-      releaseBuffer(buf)
+    const hasRic = typeof (globalThis as { requestIdleCallback?: unknown }).requestIdleCallback === 'function'
+    if (!hasRic) {
+      await persistCookedBuf(hash, format, buf)
+      return
     }
-    await tileStore.put(hash, format, blob)
+    while (deferredCookedQueue.length >= MAX_DEFERRED_COOKED_SAVES) {
+      const dropped = deferredCookedQueue.shift()
+      if (dropped) releaseBuffer(dropped.buf)
+    }
+    deferredCookedQueue.push({ hash, format, buf })
+    if (!deferredCookedRunning) scheduleIdle(drainDeferredCooked)
   }
   async function readCooked(hash: string, format: string, tile: string) {
     if (!format) return null

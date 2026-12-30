@@ -1,15 +1,23 @@
 import { streamBusy } from '../offline.ts'
 import { readPackedBytes } from '../pack.ts'
-import { fetchStored, readStored, saveStored, WIRE_HEADER } from '../stored.ts'
+import { fetchStored, readStored, saveStored, saveStoredBlob, takeVerifiedStoredBody, WIRE_HEADER } from '../stored.ts'
 import { tileStore } from '../tile-store.ts'
 import { releaseBuffer } from '../wasm.ts'
 import { digest, pause, type StreamContext } from './context.ts'
+import type { DigestBuffer } from './cook.ts'
 import type { ManifestSource, Source } from './manifest.ts'
 import type { Requests } from './requests.ts'
 import type { TileStorage } from './storage.ts'
 import type { Tally } from './telemetry.ts'
 
-export function createTileFetch(env: StreamContext, requests: Requests, { where }: ManifestSource, storage: TileStorage, tally: Tally) {
+export function createTileFetch(
+  env: StreamContext,
+  requests: Requests,
+  { where }: ManifestSource,
+  storage: TileStorage,
+  tally: Tally,
+  digestBuffer?: DigestBuffer,
+) {
   const { readCooked, getLocalValidator, setLocalValidator, deleteLocalValidator } = storage
   const MAX_VERIFIED_KEYS = 4096
   const verifiedTiles = new Set<string>()
@@ -114,7 +122,17 @@ export function createTileFetch(env: StreamContext, requests: Requests, { where 
     tile: string,
   ): Promise<{ cooked: ArrayBuffer | null; raw: ArrayBuffer | null; sha256?: string }> {
     tally.digests++
-    const contentHash = await digest(body)
+    const wantWireBlob = env.DEVICE !== 'phone' && Boolean(etag || lastModified) && tileStore.canQueue(1 + body.byteLength)
+    let contentHash: string | null
+    let wireBlob: Blob | undefined
+    if (digestBuffer) {
+      const res = await digestBuffer(body, { makeWireBlob: wantWireBlob })
+      body = res.buf
+      contentHash = res.sum
+      wireBlob = res.wireBlob
+    } else {
+      contentHash = await digest(body)
+    }
     if (!contentHash) return { cooked: null, raw: body }
     if (etag || lastModified) {
       setLocalValidator(url, {
@@ -127,7 +145,7 @@ export function createTileFetch(env: StreamContext, requests: Requests, { where 
     const hit = await readCooked(contentHash, format, tile)
     if (hit) { releaseBuffer(body); tally.cookedHits++; return { cooked: hit, raw: null, sha256: contentHash } }
     if (env.DEVICE !== 'phone' && (etag || lastModified)) {
-      void saveStored(contentHash, body)
+      void (wireBlob ? saveStoredBlob(contentHash, wireBlob) : saveStored(contentHash, body))
     }
     return { cooked: null, raw: body, sha256: contentHash }
   }
@@ -184,7 +202,8 @@ export function createTileFetch(env: StreamContext, requests: Requests, { where 
         // Under the page server a 404 or 204 is a place nobody made: sea. In a release a listed tile is never water.
         if (answer && !found.listed && (answer.status === 404 || answer.status === 204)) return null
         if (packBody || answer?.ok) {
-          const body = packBody ?? await (() => {
+          const verifiedStored = !packBody && answer && found.sha256 ? takeVerifiedStoredBody(answer, found.sha256) : null
+          let body = packBody ?? verifiedStored ?? await (() => {
             const read = answer!.arrayBuffer()
             return ac
               ? Promise.race([read, new Promise<never>((_, rej) => { if (ac.signal.aborted) rej(new Error('tile fetch timeout')); else ac.signal.addEventListener('abort', () => rej(new Error('tile fetch timeout')), { once: true }) })])
@@ -205,6 +224,13 @@ export function createTileFetch(env: StreamContext, requests: Requests, { where 
           } else if (!found.sha256) {
             tally.bytes += body.byteLength
             return body
+          } else if (verifiedStored) {
+            // `fetchStored` already computed full SHA-256 over these exact bytes and matched `found.sha256` (#2855).
+            tally.bytes += body.byteLength
+            tally.digests++
+            markVerified(found.url, found.bytes, found.sha256, wireOf(answer, found.url))
+            requests.passed(found.url, body)
+            return body
           } else {
             // Skip redundant SHA-256 on already-verified SW-immutable cache hits or in-session immutable cache hits
             // (exact byteLength was just checked above); network-fetched tiles always run full SHA-256 verification.
@@ -218,11 +244,25 @@ export function createTileFetch(env: StreamContext, requests: Requests, { where 
               return body
             }
             tally.digests++
-            const sum = await digest(body)
+            const wantWireBlob = Boolean(fromPack && hash && tileStore.canQueue(1 + body.byteLength))
+            let sum: string | null
+            let wireBlob: Blob | undefined
+            if (digestBuffer) {
+              const res = await digestBuffer(body, { expectedHash: found.sha256, makeWireBlob: wantWireBlob })
+              body = res.buf
+              sum = res.sum
+              wireBlob = res.wireBlob
+            } else {
+              sum = await digest(body)
+            }
+            if (ac?.signal.aborted) {
+              releaseBuffer(body)
+              ac.signal.throwIfAborted()
+            }
             if ((sum ?? found.sha256) === found.sha256) {
               tally.bytes += body.byteLength
               if (sum) {
-                if (fromPack && hash) void saveStored(hash, body)
+                if (fromPack && hash) void (wireBlob ? saveStoredBlob(hash, wireBlob) : saveStored(hash, body))
                 if (!fromPack) markVerified(found.url, found.bytes, found.sha256, wireOf(answer, found.url))
                 requests.passed(found.url, body)
               }

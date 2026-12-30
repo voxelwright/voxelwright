@@ -2681,7 +2681,35 @@ pub fn house_grids(id: u32, mut tell: impl FnMut(crate::houses::Lattice, u8)) {
 
 pub fn kind_at_world(id: u32, u: f32, up: f32, over_g: f32, w: f32, s_m: f32, axis: [f32; 2]) -> Kind {
     if id >= HOUSES {
+        let pad = s_m + 0.1;
+        let inside = REGISTRY.with(|r| {
+            r.borrow().houses.reach(id).is_some_and(|b| {
+                u >= b[0] - pad
+                    && u <= b[3] + pad
+                    && up >= b[1] - pad
+                    && up <= b[4] + pad
+                    && w >= b[2] - pad
+                    && w <= b[5] + pad
+            })
+        });
+        if !inside {
+            return 0;
+        }
         return with_house(id, |h| h.kind_at((u, w), up, s_m)).unwrap_or(0);
+    }
+    REGISTRY.with(|r| {
+        r.borrow()
+            .packs
+            .get(&id)
+            .map_or(0, |p| p.kind_at_world(u, up, over_g, w, s_m, axis))
+    })
+}
+
+/// Non-building `kind_at_world` for distant (> 20 m) sky-cover and acoustic rays: uses built house geometry
+/// when cached, or falls back to the raw lot footprint & roof envelope without triggering `House::build` (#2855).
+pub fn kind_at_world_no_build(id: u32, u: f32, up: f32, over_g: f32, w: f32, s_m: f32, axis: [f32; 2]) -> Kind {
+    if id >= HOUSES {
+        return REGISTRY.with(|r| r.borrow().houses.kind_at_no_build(id, u, up, w, s_m));
     }
     REGISTRY.with(|r| {
         r.borrow()

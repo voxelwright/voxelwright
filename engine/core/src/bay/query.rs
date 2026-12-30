@@ -2608,28 +2608,29 @@ pub(super) fn owned_column_with_heroes(
 /// - Returns `None` on hero/bridge columns or in the thin surface/wall band where full `column()` detail is required.
 #[inline]
 pub(super) fn fast_solid_check(packs: &[Pack], x: i32, y: i32, z: i32) -> Option<bool> {
-    if STATE.with(|st| st.tunnels.borrow().near(x, z)) {
-        return None;
-    }
-    let (_, hero_n) = heroes_at(x, z, 1);
-    if hero_n > 0 || STATE.with(|st| state_with_ref(&st.bridges, |b| !b.eval_point(x as f32 + 0.5, z as f32 + 0.5, 1).is_empty())) {
-        return None;
-    }
+    fast_solid_check_air(packs, x, y, z).0
+}
+
+/// Pack-only open-air / solid fast check assuming `!in_tunnel && !in_bridge` and no obstructing hero at `(x, y, z)`.
+#[inline]
+fn fast_pack_air_check(packs: &[Pack], x: i32, y: i32, z: i32) -> (Option<bool>, Option<i32>) {
     let Some(p) = pick(packs, x, z, 1) else {
-        return Some(y <= BED);
+        return (Some(y <= BED), None);
     };
     let bx = ((x - p.gx0) >> BLOCK).clamp(0, p.bw - 1);
     let bz = ((z - p.gz0) >> BLOCK).clamp(0, p.bw - 1);
-    if y > i32::from(p.highs[(bz * p.bw + bx) as usize]) + 4 {
-        return Some(false);
+    let high_bound = i32::from(p.highs[(bz * p.bw + bx) as usize]) + 4;
+    if y > high_bound {
+        return (Some(false), Some(high_bound));
     }
     let g = p.ground(x, z);
     if y <= g {
-        return Some(true);
+        return (Some(true), None);
     }
     if y <= g + 4 {
-        return None;
+        return (None, None);
     }
+    let mut safe_air = g + 4;
     if !p.fixtures_near.is_empty() {
         let px = ((x - p.gx0) >> PATCH).clamp(0, p.pw - 1);
         let pz = ((z - p.gz0) >> PATCH).clamp(0, p.pw - 1);
@@ -2637,39 +2638,260 @@ pub(super) fn fast_solid_check(packs: &[Pack], x: i32, y: i32, z: i32) -> Option
             let r = p.fixtures[fi as usize];
             let pad = (r[6].max(0) + 9) / 10 + 2;
             let y_pad = pad.max(4);
-            if y <= r[1].max(r[4]) + y_pad
-                && y >= r[1].min(r[4]) - y_pad
-                && x >= r[0].min(r[3]) - pad
+            if x >= r[0].min(r[3]) - pad
                 && x <= r[0].max(r[3]) + pad
                 && z >= r[2].min(r[5]) - pad
                 && z <= r[2].max(r[5]) + pad
             {
-                return None;
+                let hi = r[1].max(r[4]) + y_pad;
+                if y <= hi && y >= r[1].min(r[4]) - y_pad {
+                    return (None, None);
+                }
+                safe_air = safe_air.max(hi);
             }
         }
     }
     if let Some(t) = p.top(x, z) {
-        if y <= t + 8 {
-            return None;
+        let hi = t + 8;
+        if y <= hi {
+            return (None, None);
+        }
+        safe_air = safe_air.max(hi);
+    }
+    if !p.stems.is_empty() {
+        let patch = p.patch_at(x, z);
+        for &i in p.stems.get(patch) {
+            let t = p.trunks[i as usize];
+            let dx = x - t[0];
+            let dz = z - t[1];
+            let reach = if t[3] & TRUNK_PALM != 0 { REACH } else { (t[3] & 255) + 1 };
+            if dx * dx + dz * dz <= reach * reach {
+                let hi = t[2] + 8;
+                if y <= hi {
+                    return (None, None);
+                }
+                safe_air = safe_air.max(hi);
+            }
         }
     }
-    if !p.stems.is_empty() && p.has_stem_near(x, z, y) {
-        return None;
-    }
     match p.building_idx(x, z) {
-        None => Some(false),
+        None => (Some(false), Some(safe_air)),
         Some((bi, probe)) => {
             let b = &p.buildings[bi];
             let edge_eave = if probe.looks & 128 != 0 { (probe.looks >> 8) as i16 as i32 } else { b.eave_med };
             let roof_h = p.eval_fitted_roof(bi, x, z, probe.far, 1)
                 .map_or_else(|| p.roof_raster(b, x, z), |ev| ev.roof);
-            if y > g + 26 && y > b.eave_med + 16 && y > edge_eave + 8 && y > roof_h + 8 {
-                Some(false)
+            let b_air = (g + 26).max(b.eave_med + 16).max(edge_eave + 8).max(roof_h + 8);
+            if y > b_air {
+                (Some(false), Some(safe_air.max(b_air)))
             } else {
-                None
+                (None, None)
             }
         }
     }
+}
+
+/// Same as `fast_solid_check`, plus an optional conservative guaranteed-air ceiling `air_above`
+/// (valid when `!in_tunnel && !in_bridge`) so callers can populate `solid_cache` on air hits (#2855).
+#[inline]
+fn fast_solid_check_air(packs: &[Pack], x: i32, y: i32, z: i32) -> (Option<bool>, Option<i32>) {
+    if STATE.with(|st| st.tunnels.borrow().near(x, z)) {
+        return (None, None);
+    }
+    let (heroes, hero_n) = heroes_at(x, z, 1);
+    if STATE.with(|st| state_with_ref(&st.bridges, |b| !b.eval_point(x as f32 + 0.5, z as f32 + 0.5, 1).is_empty())) {
+        return (None, None);
+    }
+    if hero_n > 0 {
+        let mut max_hero_top = i32::MIN;
+        for (h, _, _) in heroes[..hero_n as usize].iter().flatten() {
+            let Some(r) = landmarks::reach(h.sort) else {
+                return (None, None);
+            };
+            max_hero_top = max_hero_top.max(h.at[1] + (r[4] * 10.0).ceil() as i32 + 2);
+        }
+        if y <= max_hero_top {
+            return (None, None);
+        }
+        let Some(p) = pick(packs, x, z, 1) else {
+            return (Some(false), Some(max_hero_top));
+        };
+        let bx = ((x - p.gx0) >> BLOCK).clamp(0, p.bw - 1);
+        let bz = ((z - p.gz0) >> BLOCK).clamp(0, p.bw - 1);
+        let bound = max_hero_top.max(i32::from(p.highs[(bz * p.bw + bx) as usize]) + 4);
+        return if y > bound { (Some(false), Some(bound)) } else { (None, None) };
+    }
+    fast_pack_air_check(packs, x, y, z)
+}
+
+/// Records or tightens a conservative `air_above` bound in `solid_cache` without clobbering richer ground bounds.
+#[inline]
+fn cache_air_bound(x: i32, z: i32, epoch: u32, cached: Option<SolidEntry>, air_above: i32) {
+    match cached {
+        None => STATE.with(|st| st.solid_put(SolidEntry { x, z, epoch, top: i32::MIN, g: i32::MIN, ground: 0, ceil: i32::MIN, air_above })),
+        Some(mut e) if air_above < e.air_above => {
+            e.air_above = air_above;
+            STATE.with(|st| st.solid_put(e));
+        }
+        _ => {}
+    }
+}
+
+/// Populates `solid_cache` from an evaluated column without invoking any house builds (#73, #1595, #2855).
+#[inline]
+fn cache_solid_entry(packs: &[Pack], x: i32, z: i32, in_tunnel: bool, epoch: u32, c: &Column<'_>, skipped_kerbs: bool) {
+    if in_tunnel {
+        return;
+    }
+    let max_fix = c.fixtures.iter().map(|f| f.high).max().unwrap_or(i32::MIN);
+    let kerb_top = if skipped_kerbs { c.g + 1 } else { c.g + c.kerb };
+    let (base_ceil, col_top) = match c.what {
+        What::Open => (c.fixtures.iter().map(|f| f.low).min().unwrap_or(i32::MAX), kerb_top),
+        What::By(_, _, roof, _, Some(t)) => (i32::MIN, t.top().max(roof + 4).max(kerb_top)),
+        What::In(_, _, RoofColumn { roof, .. }, _) | What::By(_, _, roof, ..) | What::Mass(roof, ..) => (i32::MIN, (roof + 4).max(kerb_top)),
+        What::Crown { top, trunk, .. } => (i32::MIN, crown_top(top, trunk).max(kerb_top)),
+        What::Palm(PalmColumn { top, .. }) => (i32::MIN, top.max(kerb_top)),
+    };
+    let stem_top = if skipped_kerbs {
+        pick(packs, x, z, 1).map_or(i32::MIN, |p| p.max_stem_top_near(x, z))
+    } else {
+        i32::MIN
+    };
+    let raw_air = col_top.max(max_fix).max(stem_top);
+    let (ceil, air_above) = if skipped_kerbs {
+        (i32::MIN, if c.bridges.is_empty() { raw_air } else { raw_air.max(c.bridges.max_y(c.g)) })
+    } else if c.bridges.is_empty() {
+        (base_ceil, raw_air)
+    } else {
+        (i32::MIN, raw_air.max(c.bridges.max_y(c.g)))
+    };
+    if c.hero_n == 0 {
+        STATE.with(|st| st.solid_put(SolidEntry { x, z, epoch, top: kerb_top, g: c.g, ground: c.ground, ceil, air_above }));
+    } else {
+        let mut hero_top = i32::MIN;
+        let mut bounded = true;
+        for (h, _, _) in c.heroes[..c.hero_n as usize].iter().flatten() {
+            if let Some(r) = landmarks::reach(h.sort) {
+                hero_top = hero_top.max(h.at[1] + (r[4] * 10.0).ceil() as i32 + 2);
+            } else {
+                bounded = false;
+                break;
+            }
+        }
+        if bounded {
+            // Heroes may carve below `c.g` (e.g. dug rooms), so keep `g`/`top`/`ceil` at `i32::MIN`
+            // and only expose the guaranteed upper-air ceiling `air_above`.
+            STATE.with(|st| st.solid_put(SolidEntry { x, z, epoch, top: i32::MIN, g: i32::MIN, ground: c.ground, ceil: i32::MIN, air_above: air_above.max(hero_top) }));
+        }
+    }
+}
+
+/// Fast single-cell kind query for distant (> 20 m) sky-cover and acoustic rays (#2855):
+/// identical to `kind_single` for open air, terrain, cached cells, and built houses, but never invokes
+/// synchronous `HouseStore::build_entry` on unbuilt distant buildings and never writes approximations to `cell_cache`.
+pub(crate) fn kind_single_distant(x: i32, y: i32, z: i32) -> Kind {
+    let [x, y, z] = crate::world_source::origin().local_to_pack(x, y, z);
+    let in_tunnel = STATE.with(|st| st.tunnels.borrow().near(x, z));
+    if in_tunnel {
+        let g = STATE.with(|st| state_with_ref(&st.packs, |packs| pick(packs, x, z, 1).map(|p| p.ground_height(x, z))));
+        if let Some(tk) = STATE.with(|st| st.tunnels.borrow().kind_at(x, y, z, 1, g)) {
+            return tk;
+        }
+    }
+    let epoch = STATE.with(|st| st.pack_gen.get());
+    let cached = if in_tunnel { None } else { STATE.with(|st| st.solid_get(x, z, epoch)) };
+    if let Some(e) = cached {
+        if y > e.air_above {
+            return 0;
+        }
+        if y < e.ceil {
+            return if y <= e.g {
+                strata_kind(x, y, z, e.g, e.ground, 1)
+            } else if y <= e.top {
+                e.ground
+            } else {
+                0
+            };
+        }
+    }
+    if !in_tunnel {
+        let in_bridge = STATE.with(|st| state_with_ref(&st.bridges, |b| !b.eval_point(x as f32 + 0.5, z as f32 + 0.5, 1).is_empty()));
+        if !in_bridge {
+            let (heroes, hero_n) = heroes_at(x, z, 1);
+            if hero_n == 0 {
+                if let (Some(false), bound) = STATE.with(|st| state_with_ref(&st.packs, |packs| fast_pack_air_check(packs, x, y, z))) {
+                    if let Some(air_above) = bound {
+                        cache_air_bound(x, z, epoch, cached, air_above);
+                    }
+                    return 0;
+                }
+            } else {
+                let mut max_hero_top = i32::MIN;
+                let mut max_hero_foot = i32::MIN;
+                let mut bounded = true;
+                let mut all_houses = true;
+                for (h, _, _) in heroes[..hero_n as usize].iter().flatten() {
+                    if h.sort < landmarks::HOUSES {
+                        all_houses = false;
+                    }
+                    max_hero_foot = max_hero_foot.max(h.at[1]);
+                    if let Some(r) = landmarks::reach(h.sort) {
+                        max_hero_top = max_hero_top.max(h.at[1] + (r[4] * 10.0).ceil() as i32 + 2);
+                    } else {
+                        bounded = false;
+                    }
+                }
+                if bounded && y > max_hero_top {
+                    if let (Some(false), bound) = STATE.with(|st| state_with_ref(&st.packs, |packs| fast_pack_air_check(packs, x, y, z))) {
+                        if let Some(pack_air) = bound {
+                            cache_air_bound(x, z, epoch, cached, pack_air.max(max_hero_top));
+                        }
+                        return 0;
+                    }
+                } else if all_houses {
+                    // Above ground + house footing, house heroes never need terrain/kerbs/tread_ground (`with_house`)
+                    // evaluation: resolve no-build house hits and lot air directly, then fall back to pack open-air (#2855).
+                    let max_g = STATE.with(|st| state_with_ref(&st.packs, |packs| pick(packs, x, z, 1).map_or(BED, |p| p.ground(x, z)))).max(max_hero_foot);
+                    if y > max_g + 2 {
+                        let mut owned_air = false;
+                        for (h, u, w) in heroes[..hero_n as usize].iter().flatten() {
+                            let up = (y - h.at[1]) as f32 * 0.1 + 0.05;
+                            let made = landmarks::kind_at_world_no_build(h.sort, *u, up, 1.0, *w, 0.1, h.along);
+                            if made != 0 {
+                                return made;
+                            }
+                            if landmarks::owns_world(h.sort, *u, up, 1.0, *w) {
+                                owned_air = true;
+                            }
+                        }
+                        if owned_air {
+                            return 0;
+                        }
+                        if let (Some(false), _) = STATE.with(|st| state_with_ref(&st.packs, |packs| fast_pack_air_check(packs, x, y, z))) {
+                            return 0;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !in_tunnel && let Ok(y16) = i16::try_from(y) {
+        let mut h = x.wrapping_mul(73856093) ^ y.wrapping_mul(19349663) ^ z.wrapping_mul(83492791);
+        h ^= h >> 15;
+        let set = (h as usize & (CELL_CACHE / CELL_WAYS - 1)) * CELL_WAYS;
+        let kept = STATE.with(|st| state_with_ref(&st.cell_cache, |cache| {
+            cache[set..set + CELL_WAYS].iter().find(|e| e.epoch == epoch && e.x == x && e.z == z && e.y == y16).map(|e| e.kind)
+        }));
+        if let Some(kind) = kept {
+            return kind;
+        }
+    }
+    STATE.with(|st| state_with_ref(&st.packs, |packs| {
+        with_kept_column(packs, x, z, Some(y), epoch, |c, skipped_kerbs| {
+            cache_solid_entry(packs, x, z, in_tunnel, epoch, c, skipped_kerbs);
+            kind_at_distant(c, x, y, z, 1)
+        })
+    }))
 }
 
 /// Fast single-cell kind query for unedited Bay columns (#73). Uses a 2048-entry direct-mapped cache for open columns
@@ -2684,51 +2906,7 @@ pub fn kind_single(x: i32, y: i32, z: i32) -> Kind {
 fn kind_single_miss(x: i32, y: i32, z: i32, in_tunnel: bool, epoch: u32) -> Kind {
     STATE.with(|st| state_with_ref(&st.packs, |packs| {
         with_kept_column(packs, x, z, Some(y), epoch, |c, skipped_kerbs| {
-            if !in_tunnel {
-                let max_fix = c.fixtures.iter().map(|f| f.high).max().unwrap_or(i32::MIN);
-                let kerb_top = if skipped_kerbs { c.g + 1 } else { c.g + c.kerb };
-                let (base_ceil, col_top) = match c.what {
-                    What::Open => (c.fixtures.iter().map(|f| f.low).min().unwrap_or(i32::MAX), kerb_top),
-                    What::By(_, _, roof, _, Some(t)) => (i32::MIN, t.top().max(roof + 4).max(kerb_top)),
-                    What::In(_, _, RoofColumn { roof, .. }, _) | What::By(_, _, roof, ..) | What::Mass(roof, ..) => (i32::MIN, (roof + 4).max(kerb_top)),
-                    What::Crown { top, trunk, .. } => (i32::MIN, crown_top(top, trunk).max(kerb_top)),
-                    What::Palm(PalmColumn { top, .. }) => (i32::MIN, top.max(kerb_top)),
-                };
-                let stem_top = if skipped_kerbs {
-                    pick(packs, x, z, 1).map_or(i32::MIN, |p| p.max_stem_top_near(x, z))
-                } else {
-                    i32::MIN
-                };
-                let raw_air = col_top.max(max_fix).max(stem_top);
-                let (ceil, air_above) = if skipped_kerbs {
-                    (i32::MIN, if c.bridges.is_empty() { raw_air } else { raw_air.max(c.bridges.max_y(c.g)) })
-                } else if c.bridges.is_empty() {
-                    (base_ceil, raw_air)
-                } else {
-                    (i32::MIN, raw_air.max(c.bridges.max_y(c.g)))
-                };
-                if c.hero_n == 0 {
-                    STATE.with(|st| st.solid_put(SolidEntry { x, z, epoch, top: kerb_top, g: c.g, ground: c.ground, ceil, air_above }));
-                } else {
-                    let mut hero_top = i32::MIN;
-                    let mut bounded = true;
-                    for slot in &c.heroes[..c.hero_n as usize] {
-                        if let Some((h, _, _)) = slot {
-                            if let Some(r) = landmarks::reach(h.sort) {
-                                hero_top = hero_top.max(h.at[1] + (r[4] * 10.0).ceil() as i32 + 2);
-                            } else {
-                                bounded = false;
-                                break;
-                            }
-                        }
-                    }
-                    if bounded {
-                        // Heroes may carve below `c.g` (e.g. dug rooms), so keep `g`/`top`/`ceil` at `i32::MIN`
-                        // and only expose the guaranteed upper-air ceiling `air_above`.
-                        STATE.with(|st| st.solid_put(SolidEntry { x, z, epoch, top: i32::MIN, g: i32::MIN, ground: c.ground, ceil: i32::MIN, air_above: air_above.max(hero_top) }));
-                    }
-                }
-            }
+            cache_solid_entry(packs, x, z, in_tunnel, epoch, c, skipped_kerbs);
             kind_at(c, x, y, z, 1)
         })
     }))
@@ -2858,8 +3036,38 @@ fn kind_single_pack(x: i32, y: i32, z: i32) -> Kind {
             };
         }
     }
-    if matches!(STATE.with(|st| state_with_ref(&st.packs, |packs| fast_solid_check(packs, x, y, z))), Some(false)) {
-        return 0;
+    if !in_tunnel {
+        let in_bridge = STATE.with(|st| state_with_ref(&st.bridges, |b| !b.eval_point(x as f32 + 0.5, z as f32 + 0.5, 1).is_empty()));
+        if !in_bridge {
+            let (heroes, hero_n) = heroes_at(x, z, 1);
+            if hero_n == 0 {
+                if let (Some(false), bound) = STATE.with(|st| state_with_ref(&st.packs, |packs| fast_pack_air_check(packs, x, y, z))) {
+                    if let Some(air_above) = bound {
+                        cache_air_bound(x, z, epoch, cached, air_above);
+                    }
+                    return 0;
+                }
+            } else {
+                let mut max_hero_top = i32::MIN;
+                let mut bounded = true;
+                for (h, _, _) in heroes[..hero_n as usize].iter().flatten() {
+                    if let Some(r) = landmarks::reach(h.sort) {
+                        max_hero_top = max_hero_top.max(h.at[1] + (r[4] * 10.0).ceil() as i32 + 2);
+                    } else {
+                        bounded = false;
+                        break;
+                    }
+                }
+                if bounded && y > max_hero_top {
+                    if let (Some(false), bound) = STATE.with(|st| state_with_ref(&st.packs, |packs| fast_pack_air_check(packs, x, y, z))) {
+                        if let Some(pack_air) = bound {
+                            cache_air_bound(x, z, epoch, cached, pack_air.max(max_hero_top));
+                        }
+                        return 0;
+                    }
+                }
+            }
+        }
     }
     kind_single_kept(x, y, z, in_tunnel, epoch)
 }
@@ -3704,7 +3912,7 @@ pub(super) fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32,
         || min_y.is_none_or(|y| y <= g + 1 || (!p.stems.is_empty() && p.has_stem_near(x, z, y))));
     let skipped_kerbs = kerb_eligible && !need_kerbs;
     let raw_sdf = if need_kerbs {
-        STATE.with(|st| state_with_ref(&st.kerbs, |kb| p.resolve_kerb_global(kb, x, z)))
+        STATE.with(|st| st.resolve_kerb_cached(p, x, z, st.pack_gen.get()))
     } else {
         None
     };
@@ -3796,6 +4004,30 @@ pub(super) fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32,
         fixtures.retain(|f| f.high < soffit - 2);
     }
     (Column { g, road_top4, ground, kerb, fixtures, what, heroes, hero_n, bridges }, skipped_kerbs)
+}
+
+/// Like `kind_at`, but uses `landmarks::kind_at_world_no_build` for heroes so distant rays never build houses.
+fn kind_at_distant(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
+    tunnel_at(c, x, y, z, size).unwrap_or_else(|| {
+        if let Some(ground) = ground_kind(c, x, y, z, size) {
+            return ground;
+        }
+        let (_, over_g) = hero_heights(c, 0, y, size);
+        let mut owned_air = false;
+        for slot in 0..c.hero_n as usize {
+            if let Some((h, u, w)) = c.heroes[slot] {
+                let (up, _) = hero_heights(c, h.at[1], y, size);
+                let made = landmarks::kind_at_world_no_build(h.sort, u, up, over_g, w, size as f32 * 0.1, h.along);
+                if made != 0 {
+                    return made;
+                }
+                if landmarks::owns_world(h.sort, u, up, over_g, w) {
+                    owned_air = true;
+                }
+            }
+        }
+        if owned_air { 0 } else { kind_past_heroes(c, x, y, z, size) }
+    })
 }
 
 /// The kind of the cell whose low corner is at height `y` in a column (cells of `size`: `y` is a multiple of it).
@@ -4234,7 +4466,7 @@ pub(super) fn footing_uncached(packs: &[Pack], x: i32, z: i32) -> (i32, bool) {
         return (g + 1, true);
     }
     let raw_sdf = if p.cell(x, z).is_some_and(|here| p.kerb_settles(here)) {
-        STATE.with(|st| state_with_ref(&st.kerbs, |kb| p.resolve_kerb_global(kb, x, z)))
+        STATE.with(|st| st.resolve_kerb_cached(p, x, z, st.pack_gen.get()))
     } else {
         None
     };
@@ -4280,18 +4512,40 @@ pub(crate) fn extract_nav_spans(
     y_hi: i32,
     min_foot: i32,
 ) -> (Vec<crate::nav::heightfield::NavSpan>, [u8; crate::nav::heightfield::TILE_COL_COUNT]) {
-    use crate::nav::heightfield::{AGENT_TALL, NavSpan, SPAN_RUBBLE, TILE_COL_COUNT, TILE_COLS, col_center, col_index};
+    use crate::nav::heightfield::{TILE_COL_COUNT, TILE_COLS};
+    let mut raw_spans = Vec::with_capacity(TILE_COL_COUNT * 2);
+    let mut col_counts = [0u8; TILE_COL_COUNT];
+    extract_nav_spans_rows(tx, tz, y_lo, y_hi, min_foot, 0, TILE_COLS, &mut raw_spans, &mut col_counts);
+    (raw_spans, col_counts)
+}
+
+/// Row-sliced variant of `extract_nav_spans` (`cz` in `row_start..row_end`) so `TileExtract::step` spreads
+/// unedited Bay nav tile bakes across multiple sub-millisecond frames instead of stalling 4 ms in one tick (#2855).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn extract_nav_spans_rows(
+    tx: i32,
+    tz: i32,
+    y_lo: i32,
+    y_hi: i32,
+    min_foot: i32,
+    row_start: usize,
+    row_end: usize,
+    raw_spans: &mut Vec<crate::nav::heightfield::NavSpan>,
+    col_counts: &mut [u8; crate::nav::heightfield::TILE_COL_COUNT],
+) {
+    use crate::nav::heightfield::{AGENT_TALL, NavSpan, SPAN_RUBBLE, TILE_COLS, col_center, col_index};
     let origin = crate::world_source::origin();
     let [ox, oy, oz] = origin.origin_cells;
     let y_lo = y_lo.saturating_add(oy);
     let y_hi = y_hi.saturating_add(oy);
     let min_foot = min_foot.saturating_add(oy);
-    let mut raw_spans: Vec<NavSpan> = Vec::with_capacity(TILE_COL_COUNT * 2);
-    let mut col_counts = [0u8; TILE_COL_COUNT];
+    let start_len = raw_spans.len();
     let stop_down = (y_lo - 64).max(min_foot - 1);
     let mut layers = Vec::new();
+    let r0 = row_start.min(TILE_COLS);
+    let r1 = row_end.min(TILE_COLS);
     STATE.with(|st| state_with_ref(&st.packs, |packs| {
-        for cz in 0..TILE_COLS {
+        for cz in r0..r1 {
             let wz = col_center(tz, cz).saturating_add(oz);
             for cx in 0..TILE_COLS {
                 let wx = col_center(tx, cx).saturating_add(ox);
@@ -4431,11 +4685,10 @@ pub(crate) fn extract_nav_spans(
         }
     }));
     if oy != 0 {
-        for sp in &mut raw_spans {
+        for sp in &mut raw_spans[start_len..] {
             sp.y = sp.y.saturating_sub(oy);
         }
     }
-    (raw_spans, col_counts)
 }
 
 /// What the ground's top is made of at a column.
@@ -4475,7 +4728,7 @@ pub fn street_probe(x: i32, z: i32) -> [i32; 8] {
         let Some(p) = pick(packs, x, z, 1) else { return [-1, -1, BED, 0, BED, 0, 0, 0] };
         let raw = p.cell(x, z).map_or(-1, |k| p.class[k] as i32);
         let c = column(packs, x, z, 1);
-        let sdf = if p.cell(x, z).is_some_and(|here| p.kerb_settles(here)) { STATE.with(|st| state_with_ref(&st.kerbs, |kb| p.resolve_kerb_global(kb, x, z))) } else { None };
+        let sdf = if p.cell(x, z).is_some_and(|here| p.kerb_settles(here)) { STATE.with(|st| st.resolve_kerb_cached(p, x, z, st.pack_gen.get())) } else { None };
         let drawn = p.surface_with_kerbs(x, z, sdf).0 as i32;
         let (tag, high, trunk) = match &c.what {
             What::Open => (0, c.g, 0),

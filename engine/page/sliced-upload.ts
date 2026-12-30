@@ -193,6 +193,8 @@ export function createSlicedUpload(device: GPUDevice, opts: SlicedUploadOptions 
     await compressor.ready(spec.codec)
     const tex = device.createTexture(descriptor)
     made.push(tex)
+    // Weight each GPU-compressed band against the per-frame budget so BC7/ASTC encoding spreads smoothly across frames (#2855).
+    const compressedWeight = budget >= 1024 * 1024 ? 4 : 1
     for (let k = 0; k < Math.min(image.levels.length, spec.mipLevelCount); k++) {
       const w = Math.max(1, spec.width >> k)
       const h = Math.max(1, spec.height >> k)
@@ -200,7 +202,7 @@ export function createSlicedUpload(device: GPUDevice, opts: SlicedUploadOptions 
       for (let y = 0; y < h; y += bandRows) {
         const rows = Math.min(bandRows, h - y)
         const n = rows * w * 4 + RAW_BAND_UNIFORM_BYTES
-        await room(n)
+        await room(Math.min(budget, n * compressedWeight))
         compressor.encodeRawBand(image.levels[k], tex, spec, k, y, rows)
         spend(n)
       }

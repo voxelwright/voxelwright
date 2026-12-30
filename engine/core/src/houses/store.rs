@@ -1250,6 +1250,32 @@ impl HouseStore {
         }
     }
 
+    /// Queries cell `(u, up, w)` on house `id` without ever invoking `build_entry`: uses the exact built
+    /// `House` when resident in the LRU cache, otherwise tests the raw lot polygon & conservative roof bound
+    /// so distant (> 20 m) sky-cover and acoustic rays never stall the page thread for 15–24 ms (#2855).
+    pub(crate) fn kind_at_no_build(&self, id: u32, u: f32, up: f32, w: f32, s_m: f32) -> crate::tree::Kind {
+        let Some(idx) = self.idx_of(id) else {
+            return 0;
+        };
+        let slot = self.slot_of(idx);
+        if slot != NONE_SLOT {
+            if let Some(house) = self.slots[slot as usize].house.as_ref() {
+                return house.kind_at((u, w), up, s_m);
+            }
+        }
+        let Some(b) = self.reach(id) else {
+            return 0;
+        };
+        if up < 0.0 || up > b[4] - 0.3 {
+            return 0;
+        }
+        if self.in_lot(id, u, w) {
+            crate::kinds::kind(crate::kinds::BRICK, 0)
+        } else {
+            0
+        }
+    }
+
     /// Runs `f` on the built `House` for `id`, building it on demand if not cached and updating LRU order.
     /// Strictly respects `budget_bytes` even if a single house exceeds `budget_bytes`.
     /// Returns `(result, new_fittings_to_register)` — caller registers any returned fittings outside `REGISTRY`.

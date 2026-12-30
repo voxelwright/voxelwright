@@ -1597,6 +1597,7 @@ export class FarDraws {
     const { ex, ey, ez, planes, cutReach, exact, furthCells, changed } = v, C = this.C
     const opaqueReach = v.opaqueReach ?? Infinity
     const nowSec = v.nowSec ?? 0
+    const cutReach2 = cutReach * cutReach
     // The tiles drawn, and their bands (per tile: a few comparisons, no section read).
     let same = this.made, bandN = 0, drawn = 0
     for (let ti = 0; ti < tiles.length; ti++) {
@@ -1605,7 +1606,7 @@ export class FarDraws {
       const fdx = Math.max(Math.abs(t.lo[0] - ex), Math.abs(t.hi[0] - ex))
       const fdy = Math.max(Math.abs(t.lo[1] - ey), Math.abs(t.hi[1] - ey))
       const fdz = Math.max(Math.abs(t.lo[2] - ez), Math.abs(t.hi[2] - ez))
-      if (Math.hypot(fdx, fdy, fdz) < cutReach) continue
+      if (fdx * fdx + fdy * fdy + fdz * fdz < cutReach2) continue
       const cut = t.held[C]
       if (exact && !t.listed[C]) continue
       drawn++
@@ -1713,6 +1714,9 @@ export class FarDraws {
     this.made = true
     const { ex, ey, ez, planes, cutReach, inv10Focal, neonBoxes, neonCount } = v, lods = this.lods, L = lods.length
     const opaqueReach = v.opaqueReach ?? Infinity
+    const cutReach2 = cutReach * cutReach
+    const landmarkReach = v.landmarkReach ?? 0
+    const landmarkReach2 = landmarkReach * landmarkReach
     const editBoxes = v.editBoxes, editCount = v.editCount ?? 0
     const hits = FarDraws.hits
     this.n = 0; this.on = 0; this.nn = 0
@@ -1733,9 +1737,9 @@ export class FarDraws {
         const sfx = Math.max(Math.abs(lo0 - ex), Math.abs(hi0 - ex))
         const sfy = Math.max(Math.abs(lo1 - ey), Math.abs(hi1 - ey))
         const sfz = Math.max(Math.abs(lo2 - ez), Math.abs(hi2 - ez))
-        const furthest = Math.hypot(sfx, sfy, sfz)
-        if (furthest < cutReach) continue
-        if (own && furthest < (v.landmarkReach ?? 0) && touchesChanged(v.changed, v.tileSize ?? 0, lo0, lo2, hi0, hi2)) continue
+        const furthest2 = sfx * sfx + sfy * sfy + sfz * sfz
+        if (furthest2 < cutReach2) continue
+        if (own && furthest2 < landmarkReach2 && touchesChanged(v.changed, v.tileSize ?? 0, lo0, lo2, hi0, hi2)) continue
         // In view (`inView`).
         const l0 = lo0 - ex, l1 = lo1 - ey, l2 = lo2 - ez, h0 = hi0 - ex, h1 = hi1 - ey, h2 = hi2 - ez
         let seen = true
@@ -1748,7 +1752,7 @@ export class FarDraws {
         const dx = ex < lo0 ? lo0 - ex : ex > hi0 ? ex - hi0 : 0
         const dy = ey < lo1 ? lo1 - ey : ey > hi1 ? ey - hi1 : 0
         const dz = ez < lo2 ? lo2 - ez : ez > hi2 ? ez - hi2 : 0
-        const dMin = Math.hypot(dx, dy, dz)
+        const dMin = Math.sqrt(dx * dx + dy * dy + dz * dz)
         const least = Math.max(dMin * inv10Focal, v.minFaceMetres ?? 0)
         let k = -1
         if (!f.hero[si]) for (let li = 0; li < L; li++) if (lods[li] <= least) { k = li; break }
