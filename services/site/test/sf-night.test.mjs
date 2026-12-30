@@ -1,10 +1,10 @@
-// The site's night under the city's "SF now" sky (#524): the inline sun in every page's head (generator/pages.mjs
+// The site's night under the city's "SF now" sky (#524): the inline sun in every page's head (generator/pages.ts
 // SF_NIGHT) says night exactly when the realm's own (games/voxels-world/places/sf/almanac.ts) has the sun under the horizon, every
 // twenty minutes for a year; and a night chosen on the site leaves "SF now".
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { SF_NIGHT } from '../generator/pages.mjs'
+import { SF_NIGHT } from '../generator/pages.ts'
 import { heavens } from '../../../games/voxels-world/places/sf/almanac.ts'
 
 test('changes to either sky module trigger the site comparison in CI', () => {

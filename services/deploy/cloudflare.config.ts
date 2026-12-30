@@ -9,7 +9,7 @@
 import { bindings, defineConfig, triggers } from "cf/config";
 import { AUDIO_WORKER_ROUTES, LEGACY_WORLD_HOSTS, STUDIO_PREFIX } from "./public-routes.mjs";
 import site from "../site/site.config.mjs";
-import { PAGE_ROUTE_PATTERNS } from "../site/lib/paths.mjs";
+import { PAGE_ROUTE_PATTERNS } from "../site/lib/paths.ts";
 import { feedbackDbFor } from "./feedback-db.mjs";
 import { BLOG_DB, BLOG_MEDIA } from "./blog-db.mjs";
 

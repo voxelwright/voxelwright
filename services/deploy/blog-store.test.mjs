@@ -14,7 +14,7 @@ import { blogStoreProblem } from './blog-db.mjs'
 import { longValue, postSql, readPosts } from './blog-import.mjs'
 import { createBlogStore, RENDER_MAX_BYTES } from './blog-store.mjs'
 import { createZahynailoWorker } from './zahynailo-worker.mjs'
-import { createClient } from '../site/scripts/blog.mjs'
+import { createClient } from '../site/scripts/blog.ts'
 
 const TEAM = 'https://owner.cloudflareaccess.com', AUD = 'aud', OWNER = 'owner@zahynailo.dev', ORIGIN = 'https://zahynailo.dev'
 const te = new TextEncoder()

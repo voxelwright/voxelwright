@@ -188,7 +188,7 @@ const REQUIRED_LANDING_FILES = [
   'kits/weather/material.ts',
   // data bundle pin, egg overlay helper, and deploy workflow flags
   'services/deploy/data.json',
-  'services/site/lib/egg-overlay.mjs',
+  'services/site/lib/egg-overlay.ts',
   '.github/workflows/deploy.yml',
 ]
 
@@ -203,7 +203,7 @@ const REQUIRED_NON_FILE_TOKENS = [
 
 const EXCLUDED_FROM_LANDING_KEY = [
   'services/site/posts/example/index.md',
-  'services/site/generator/front.mjs',
+  'services/site/generator/front.ts',
   'guide/deploy.md',
   'engine/README.md',
   'kits/open-world/README.md',

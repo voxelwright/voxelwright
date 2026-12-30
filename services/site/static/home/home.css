@@ -1,5 +1,5 @@
 /* zahynailo.dev's front page (#2288): the still, the live city over it, the links over their signs, and the fog. The
-   controls' sheet is controls.css. generator/home.mjs puts both in the page: nothing here is a file to wait for. */
+   controls' sheet is controls.css. generator/home.ts puts both in the page: nothing here is a file to wait for. */
 html { background: #1b1534; color-scheme: dark; }
 html, body { height: 100%; margin: 0; overflow: hidden; overscroll-behavior: none; }
 body { position: relative; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }

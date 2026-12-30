@@ -5,8 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import worker, { prefersMarkdown } from "../src/worker.mjs";
-import { PAGE_ROUTE_PATTERNS, markdownTwin, matchesRunWorkerFirst, normalizeBase, sitePath, blogPath, postPath, tagPath, mountHeaders } from "../lib/paths.mjs";
-import { build } from "../generator/build.mjs";
+import { PAGE_ROUTE_PATTERNS, markdownTwin, matchesRunWorkerFirst, normalizeBase, sitePath, blogPath, postPath, tagPath, mountHeaders } from "../lib/paths.ts";
+import { build } from "../generator/build.ts";
 import cloudflareConfig from "../cloudflare.config.ts";
 
 const BROWSER = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8";

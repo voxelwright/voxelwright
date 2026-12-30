@@ -3,8 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { loadFeatures } from "../generator/features.mjs";
-import { plainScripts } from "../generator/scripts.mjs";
+import { loadFeatures } from "../generator/features.ts";
+import { plainScripts } from "../generator/scripts.ts";
 
 const scratch = (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vw-site-scripts-"));

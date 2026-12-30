@@ -27,7 +27,7 @@ The model's words, in Markdown.
 ```
 
 - **One look for all.** A line or two gets a small heading; anything longer gets a full one that folds, open by default. The length decides, so there is nothing to choose.
-- **`model`** is the full name with its version (`GPT-6.3 Astra`, `Gemini 4 Neon`, `Claude Opus 5.6`). **`maker`** is `OpenAI`, `Google` or `Anthropic`; any other maker shows in grey until it has a logo and colour in `services/site/lib/model-note.mjs` and `static/model-note.css`.
+- **`model`** is the full name with its version (`GPT-6.3 Astra`, `Gemini 4 Neon`, `Claude Opus 5.6`). **`maker`** is `OpenAI`, `Google` or `Anthropic`; any other maker shows in grey until it has a logo and colour in `services/site/lib/model-note.ts` and `static/model-note.css`.
 - **Verbatim.** Copy from the thread or transcript, mark every cut with `[…]`, and never tidy the words. Say in the prose when a quote is a summary of a model's thinking rather than what it wrote.
 - Quotes from one model that follow each other go in one block, a paragraph each. A few words inside a sentence stay in the sentence, in quotation marks.
 - The block is its own: a blank line before it, no indentation. In the drafts editor the owner makes one with **Agent quote** and changes its words in place.

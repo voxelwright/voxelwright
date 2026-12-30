@@ -22,7 +22,7 @@ import { codeRain } from "./matrix.js";
 import { videoProgram } from "./video.js";
 
 // Videos on the window screen. Each is a small MP4 (frames at window resolution and
-// the audio; see scripts/landing/encode-eggs.mjs), fetched only when its egg starts.
+// the audio; see scripts/landing/encode-eggs.ts), fetched only when its egg starts.
 // 'still' is the second shown when an egg starts under Pause; 'outside' is what the
 // panes beyond the picture show (null keeps the city's own windows).
 const videos = {

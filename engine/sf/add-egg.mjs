@@ -7,10 +7,10 @@
 //
 // Without --says the clip is said by its title's words; without --title it is called by its YouTube title. A phrase
 // another egg already has is refused, as the page would never hear it. The encode is the site's video eggs'
-// (site/scripts/landing/encode-eggs.mjs): 120 px tall at the clip's own shape, H.264 Main, HE-AAC, index first, the
+// (site/scripts/landing/encode-eggs.ts): 120 px tall at the clip's own shape, H.264 Main, HE-AAC, index first, the
 // loudness two-pass to -16 LUFS (single-pass loudnorm drifts on a 5 s clip). Sources stay in
 // ~/.village/engine/sf/eggs/src/memes, the encoded clips in ~/.village/engine/sf/eggs/media, never in git.
-import { eggOverlay } from '../../services/site/lib/egg-overlay.mjs'
+import { eggOverlay } from '../../services/site/lib/egg-overlay.ts'
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'

@@ -6,7 +6,7 @@
 //
 // If D1 does not answer, the last number read here or at this edge location within ten minutes still finds the
 // pages that were kept. Without one the answer is 503: a page that might show an unpublished post is not guessed at.
-import { ASSET_TYPES, extensionOf } from '../site/lib/editor/files.mjs'
+import { ASSET_TYPES, extensionOf } from '../site/lib/editor/files.ts'
 
 /** How long one Worker instance trusts the number it read: a publish shows everywhere within this. */
 export const VERSION_TTL_MS = 5000
@@ -15,7 +15,7 @@ const KEPT_FOR = 'public, max-age=604800'
 /**
  * @param {object} o
  * @param {(shell: object, posts: object[]) => { get(pathname: string): { body: string, type: string } | null }} o.compose
- *   services/site/generator/store.mjs `composeBlog`
+ *   services/site/generator/store.ts `composeBlog`
  * @param {string} o.shellPath  where the build left its half (`SHELL_FILE` under the base)
  */
 export function createBlogPages({ compose, shellPath, now = Date.now, cache = () => globalThis.caches?.default }) {

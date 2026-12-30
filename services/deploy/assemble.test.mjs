@@ -566,7 +566,7 @@ test('landingFront names the one view record, marks a build with the eggs\' vide
   assert.match(landingFront(home, ['view-0a.json', 'eggs/rick.mp4']), /<body class="home" data-egg-media>/)
   assert.throws(() => landingFront(home, ['current.json']), /no view-<hash>\.json/)
   assert.throws(() => landingFront(home, ['view-0a.json', 'view-0b.json']), /2 view records/)
-  assert.throws(() => landingFront('<html><body>other</body></html>', ['view-0a.json']), /not home\.mjs's/)
+  assert.throws(() => landingFront('<html><body>other</body></html>', ['view-0a.json']), /not home\.ts's/)
 })
 
 // #1732: each Workers deploy replaces the whole asset set, so a page still open on the previous build asked for a lazy

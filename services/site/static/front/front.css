@@ -1,5 +1,5 @@
 /* /lite/, and the plain page at "/": one unit of the blog's hardware on a desk mat. The parts and their light are the
-   kit's (engine/kit/css/hardware-*.css, cut to this page by generator/trim-css.mjs); this sheet places them. */
+   kit's (engine/kit/css/hardware-*.css, cut to this page by generator/trim-css.ts); this sheet places them. */
 @font-face {
   font-family: "Inter Variable";
   src: url(../fonts/inter/inter-latin-wght-normal.woff2) format("woff2");

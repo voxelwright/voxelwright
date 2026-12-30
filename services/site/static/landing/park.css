@@ -1,4 +1,4 @@
-/* The landing. The plain page is the site's: the kit's ground, bar and foot (generator/pages.mjs),
+/* The landing. The plain page is the site's: the kit's ground, bar and foot (generator/pages.ts),
    its lettering for the name, its recess for the view, its list for recent writing, its keys.
    This sheet lays them out. In the city (data-scene) the scene draws everything and this page's
    own controls become invisible hit targets on the painted signs (below). */

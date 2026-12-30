@@ -7,17 +7,17 @@ description: The custom static generator behind zahynailo.dev, which writes ever
 
 ```mermaid
 flowchart LR
-  P["a post: index.md"] --> L[posts.mjs: front matter]
-  L --> M[render.mjs: markdown-it, Shiki, embeds]
-  M --> G[pages.mjs: HTML on the kit]
+  P["a post: index.md"] --> L[posts.ts: front matter]
+  L --> M[render.ts: markdown-it, Shiki, embeds]
+  M --> G[pages.ts: HTML on the kit]
   M --> T[Markdown twin]
   G --> D[dist/]
   T --> D
-  F[feeds.mjs: llms.txt, Atom, sitemap, robots] --> D
-  K[kit.mjs: the kit into vendor/village] --> D
+  F[feeds.ts: llms.txt, Atom, sitemap, robots] --> D
+  K[kit.ts: the kit into vendor/village] --> D
 ```
 
-[generator/build.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/site/generator/build.mjs) runs it all. It collects every content problem first and fails the build with the whole list, so a broken embed, a bad front matter field or two pages at one address never ship.
+[generator/build.ts](https://github.com/voxelwright/voxelwright/blob/main/services/site/generator/build.ts) runs it all. It collects every content problem first and fails the build with the whole list, so a broken embed, a bad front matter field or two pages at one address never ship.
 
 On zahynailo.dev the posts come from [the post store](/deploy#the-blog-drafts-and-publishing-without-a-deploy), and the deployed Worker draws their pages with these same modules. The deploy build therefore holds everything except posts. A folder of posts is still built whole for local work and the checks.
 
@@ -48,12 +48,12 @@ The dev server runs through `cf dev`, the Workers runtime, and falls back to a N
 
 ## What the build writes
 
-[site.config.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/site/site.config.mjs) sets `base: "/blog/"`. The base is where the site is mounted on its origin, and [lib/paths.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/site/lib/paths.mjs) owns that rule and the page-to-Markdown mapping. `dist/` mirrors the origin, so [deploy](/deploy) copies it unchanged.
+[site.config.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/site/site.config.mjs) sets `base: "/blog/"`. The base is where the site is mounted on its origin, and [lib/paths.ts](https://github.com/voxelwright/voxelwright/blob/main/services/site/lib/paths.ts) owns that rule and the page-to-Markdown mapping. `dist/` mirrors the origin, so [deploy](/deploy) copies it unchanged.
 
 | Address | What it is |
 | --- | --- |
-| `/` and `/index.md` | The personal front page (`generator/home.mjs`): the city from Ina Coolbrith Park with the site's links on its signs. `SITE_PERSONAL_HOME=0` leaves it out. On zahynailo.dev, [deploy](/deploy) puts the live city behind it (see [The front page at /](#the-front-page-at-%2F)). |
-| `/lite/` and `/lite.md` | The front page as words (`generator/front.mjs`): the name, one line and the links, with no picture and no script. Listed in `llms.txt` and the sitemap beside `/`. |
+| `/` and `/index.md` | The personal front page (`generator/home.ts`): the city from Ina Coolbrith Park with the site's links on its signs. `SITE_PERSONAL_HOME=0` leaves it out. On zahynailo.dev, [deploy](/deploy) puts the live city behind it (see [The front page at /](#the-front-page-at-%2F)). |
+| `/lite/` and `/lite.md` | The front page as words (`generator/front.ts`): the name, one line and the links, with no picture and no script. Listed in `llms.txt` and the sitemap beside `/`. |
 | `/blog/` | The list of posts. |
 | `/blog/<slug>/` | A post, with every file from its folder beside it. |
 | `/blog/topics/<slug>/` | A section of the side rail: the posts with any of its tags (`sections` in `site.config.mjs`). |
@@ -69,10 +69,10 @@ The dev server runs through `cf dev`, the Workers runtime, and falls back to a N
 | `/_headers` | `static/_headers` with every path moved under the base, because the host reads it only at the top. Content-hashed kit chunks (`chunk-*`) and core stylesheets (`voxelmorphism-*.css`, `site-*.css`) are marked `immutable` for a year; its `/*` rule stays `/*` so the security headers cover the whole origin. |
 
 <Note>
-Every page route has a Markdown twin at the same address with `.md` in place of the trailing slash: `/blog/hello/` is `/blog/hello.md`, and the base itself is `/blog/index.md`. Each HTML page links its twin with `<link rel="alternate" type="text/markdown">`. Keep that mapping in `lib/paths.mjs` and nowhere else; the dev server and the Worker read it too.
+Every page route has a Markdown twin at the same address with `.md` in place of the trailing slash: `/blog/hello/` is `/blog/hello.md`, and the base itself is `/blog/index.md`. Each HTML page links its twin with `<link rel="alternate" type="text/markdown">`. Keep that mapping in `lib/paths.ts` and nowhere else; the dev server and the Worker read it too.
 </Note>
 
-With `base: "/"` the site owns its whole origin instead. Then `/` is the older 3D landing (below), and the blog list is `/blog/`. The share cards, some tests and `site/scripts/check-transitions.mjs` build that way.
+With `base: "/"` the site owns its whole origin instead. Then `/` is the older 3D landing (below), and the blog list is `/blog/`. The share cards, some tests and `site/scripts/check-transitions.ts` build that way.
 
 ## Posts and embeds
 
@@ -109,7 +109,7 @@ Historical media for posts (before/after comparisons, gameplay clips, trailers, 
 
 ## AI sessions
 
-An `ai-session` block shows a conversation with a coding agent like a code block: numbered exchanges, the person's prompts, each agent's replies with its model and maker, decisions, and tool calls and subagents folded into one line each. Its file is `ai-session/1`, a small tool-neutral JSON format defined in [lib/session/format.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/site/lib/session/format.mjs).
+An `ai-session` block shows a conversation with a coding agent like a code block: numbered exchanges, the person's prompts, each agent's replies with its model and maker, decisions, and tool calls and subagents folded into one line each. Its file is `ai-session/1`, a small tool-neutral JSON format defined in [lib/session/format.ts](https://github.com/voxelwright/voxelwright/blob/main/services/site/lib/session/format.ts).
 
 ```mermaid
 flowchart LR
@@ -126,13 +126,13 @@ The full format, the redaction rules and the importers for each tool are in [not
 
 ## Feature flags
 
-A feature is a folder, `features/<name>/`, that ships only when `site.config.mjs` sets `flags: { "<name>": true }`. With the flag off the build never reads the folder, so the output is identical file for file. [lib/flags.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/site/lib/flags.mjs) reads the flags. A dev build (`npm --prefix services/site run dev`) also turns on the names in `SITE_FLAGS`; a production build ignores it.
+A feature is a folder, `features/<name>/`, that ships only when `site.config.mjs` sets `flags: { "<name>": true }`. With the flag off the build never reads the folder, so the output is identical file for file. [lib/flags.ts](https://github.com/voxelwright/voxelwright/blob/main/services/site/lib/flags.ts) reads the flags. A dev build (`npm --prefix services/site run dev`) also turns on the names in `SITE_FLAGS`; a production build ignores it.
 
 A feature may add `head` and `bodyEnd` HTML to every page, add pages of its own, and add static files. It may never replace a page or a file. `npm --prefix services/site run flag-proof` proves a flag-off change leaves the site unchanged, and its `--strict` mode is how a change written by an agent is checked. Turning a flag on is the owner's step. The rules are in [features/README.md](https://github.com/voxelwright/voxelwright/blob/main/services/site/features/README.md).
 
 ## The kit
 
-`voxelmorphism` is installed from `../engine/kit`. Each build copies the parts the pages use, listed in `PARTS` in [generator/kit.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/site/generator/kit.mjs), with the kit's fonts into `/blog/vendor/village/`, and content-hashes both `voxelmorphism-<hash>.css` and `site-<hash>.css` (`generator/build.mjs`, linked by `generator/pages.mjs` with `immutable` caching in `static/_headers`).
+`voxelmorphism` is installed from `../engine/kit`. Each build copies the parts the pages use, listed in `PARTS` in [generator/kit.ts](https://github.com/voxelwright/voxelwright/blob/main/services/site/generator/kit.ts), with the kit's fonts into `/blog/vendor/village/`, and content-hashes both `voxelmorphism-<hash>.css` and `site-<hash>.css` (`generator/build.ts`, linked by `generator/pages.ts` with `immutable` caching in `static/_headers`).
 
 The kit's stylesheet alone is the plain page, so every page reads without script.
 
@@ -143,7 +143,7 @@ The design rules live in [DESIGN.md](https://github.com/voxelwright/voxelwright/
 
 ### The rack
 
-Every blog page is built as one piece of rack hardware (`class="vx-rack"`, the kit's `hardware-page.css`). [generator/rack.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/site/generator/rack.mjs) writes the shell: the header with its lamps and Light knob, the side rail of sections, the finish strip and the search key. On a phone the rail becomes a row of chips, and a post gets a bar of octagonal keys. The parts come from the kit's `hardware-*.css`, the same sheets Studio and the game use.
+Every blog page is built as one piece of rack hardware (`class="vx-rack"`, the kit's `hardware-page.css`). [generator/rack.ts](https://github.com/voxelwright/voxelwright/blob/main/services/site/generator/rack.ts) writes the shell: the header with its lamps and Light knob, the side rail of sections, the finish strip and the search key. On a phone the rail becomes a row of chips, and a post gets a bar of octagonal keys. The parts come from the kit's `hardware-*.css`, the same sheets Studio and the game use.
 
 - **The finish** is the kit's saved build (`vw.hwBuild`). The page is written in Obsidian & Walnut, and a small script at the top of the body puts on the saved one before anything is painted. The strip has four finishes, and the Light knob switches between Ceramic and the last dark one. The blog can wear all seven. The front page's Settings share the blog's storage, so a finish picked there is the blog's at once. The game on voxels.world is another site, and browsers keep each site's storage apart. So the finish goes along on the links between them, in the address's fragment (`#finish=atomic-jade.<when>`, `linkWithFinish` and `takeFinish` in the kit): from the **Blog** key in the game's Settings, and back on **Play now** and every other link to the game. The newest pick wins, and the fragment is taken off the address on arrival. A visitor who types the blog's address sees the finish last worn there (#2436).
 - **Search** opens with `⌘K` or `Ctrl K` (`static/rack/palette.js`). It finds posts by any word in them, and also finishes and pages. The links to the page's Markdown twin, `llms.txt` and the Atom feed open the **export** window, which shows each file as published (`static/rack/export.js`).
@@ -159,7 +159,7 @@ The standalone home page (`base: "/"`, below) is the one page that still draws t
 
 ## The front page at /
 
-On zahynailo.dev, `/` is San Francisco from Ina Coolbrith Park, with the site's links on signs in the city: FREE ROAM, BLOG and the four profiles. [generator/home.mjs](https://github.com/voxelwright/voxelwright/blob/main/services/site/generator/home.mjs) writes the page, and it is whole without a script (#2288):
+On zahynailo.dev, `/` is San Francisco from Ina Coolbrith Park, with the site's links on signs in the city: FREE ROAM, BLOG and the four profiles. [generator/home.ts](https://github.com/voxelwright/voxelwright/blob/main/services/site/generator/home.ts) writes the page, and it is whole without a script (#2288):
 
 - **The still.** One AVIF picture of the view, taken by the view itself, fills the window. It is the night the live city opens at; an hour set on the time fader while the city loads shows the still nearest to it. The links lie over its signs by shares of the picture, so they fit at any size.
 - **The fog.** Three banks of CSS fog lie over the still, thin out as the city loads and part round the pointer (`static/home/fog.js`). They are animated only by transforms and opacity. Reduced motion holds them still.
@@ -181,7 +181,7 @@ On zahynailo.dev, `/` is San Francisco from Ina Coolbrith Park, with the site's 
 **Taking the stills again.** Do this after any change to the city, the signs, the sky or the framing that shows in the view:
 
 1. Build the landing: `node engine/sf/build.mjs --out <folder>` (a relative folder is counted from where you run it).
-2. Take the pictures and the places of their signs: `node engine/heavy.mjs gpu --label stills -- node services/site/scripts/stills.mjs <folder>/landing`.
+2. Take the pictures and the places of their signs: `node engine/heavy.mjs gpu --label stills -- node services/site/scripts/stills.ts <folder>/landing`.
 3. Look at them, then commit `services/site/static/home/stills/`. The upright ones are taken as a phone sees the city, whose BLOG sign has bigger letters.
 
 **Checks.**
@@ -198,7 +198,7 @@ Every deploy of zahynailo.dev runs `services/deploy/landing-check.mjs` on the as
 
 ## The older landing
 
-The older landing is a full-screen 3D view of San Francisco from Ina Coolbrith Park, with the site's menu as signs on real roofs. Its files are in `services/site/static/landing/`. The city model is an export of the [Ina place](https://github.com/voxelwright/voxelwright/tree/main/engine/landing/ina), refreshed by `site/scripts/landing/prepare.mjs`.
+The older landing is a full-screen 3D view of San Francisco from Ina Coolbrith Park, with the site's menu as signs on real roofs. Its files are in `services/site/static/landing/`. The city model is an export of the [Ina place](https://github.com/voxelwright/voxelwright/tree/main/engine/landing/ina), refreshed by `site/scripts/landing/prepare.ts`.
 
 It is built only with `base: "/"`. The shipped site is mounted at `/blog/`, so this landing is not on zahynailo.dev; the front page above is. Its files are still published: the 404 page reuses its poster (`ina.webp`), and its sign painter draws the park sign on the share cards, over a photograph of the game's city at night (`services/site/scripts/cards/city.webp`).
 

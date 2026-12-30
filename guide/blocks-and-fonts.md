@@ -70,7 +70,7 @@ A part is never shown live without something that can draw it. When a page hands
 | --- | --- |
 | The kit's default | `engine/kit/src/engine.js` re-exports `renderer`. `adopt()` asks for it on first use when `navigator.gpu` exists. If it resolves to `null` the kit's own WebGL2 renderer (`engine/kit/src/core/gl.js`) stands in. A root with `data-vx-plain` asks for nothing. |
 | Engine pages | Pages under `engine/page` import the kit's `engine/kit/src/index.js` and call `adopt`, so they take the default path. |
-| The site | `site/static/site.js` calls `use(renderer())` itself, or `use(null)` for a plain page, so a browser without WebGPU gets the plain page and never the WebGL2 stand-in. `site/generator/kit.mjs` bundles `blocks/renderer` beside the kit. |
+| The site | `site/static/site.js` calls `use(renderer())` itself, or `use(null)` for a plain page, so a browser without WebGPU gets the plain page and never the WebGL2 stand-in. `site/generator/kit.ts` bundles `blocks/renderer` beside the kit. |
 | Built folders | `npm run player` (in `engine/`) writes the renderer as plain modules, and `engine/sf/build.mjs` requires them for the San Francisco release. `copyModules` in `engine/kit/browser.mjs` writes the same files for any static host. |
 
 ## Why one canvas per part

@@ -1,6 +1,6 @@
 // The landing's folder (#708, #2288): what zahynailo.dev's live view (places/sf/landing/view.ts) needs to draw the
 // realm's first view, and nothing else, laid out as at that site's root, where deploy/landing.mjs puts it beside the
-// site's own page. The page is the site's (services/site/generator/home.mjs) and whole without any of this.
+// site's own page. The page is the site's (services/site/generator/home.ts) and whole without any of this.
 //
 // - `view-<hash>.json`: the view's module and the realm's record without what only the game reads (kept things, street
 //   life, cars, the packs of names and life). The page is given its name and asks for it once it has shown itself.

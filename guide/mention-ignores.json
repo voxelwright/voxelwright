@@ -234,7 +234,7 @@
     "NOTES.md": "Notes file under dev-blog/inbox/ in private cloud backup storage; not in the repository."
   },
   "guide/site.md": {
-    "llms.txt": "Generated static site output file written by services/site/generator/build.mjs."
+    "llms.txt": "Generated static site output file written by services/site/generator/build.ts."
   },
   "guide/gameplay.md": {
     "places.json": "Generated San Francisco release places index written by engine/sf/build.mjs."

@@ -6,10 +6,10 @@ import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 import { test } from "node:test";
-import { build } from "../generator/build.mjs";
-import { shareCard, CARD } from "../generator/pages.mjs";
-import { cardJobs, palette, remap, indexedPng, encodeCard } from "../scripts/cards.mjs";
-import { shareProblems } from "../scripts/check.mjs";
+import { build } from "../generator/build.ts";
+import { shareCard, CARD } from "../generator/pages.ts";
+import { cardJobs, palette, remap, indexedPng, encodeCard } from "../scripts/cards.ts";
+import { shareProblems } from "../scripts/check.ts";
 
 const SITE = (await import("../site.config.mjs")).default;
 // the whole origin, with the home page: what `npm run cards` builds

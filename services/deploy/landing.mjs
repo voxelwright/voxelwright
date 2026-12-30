@@ -1,11 +1,11 @@
 // zahynailo.dev's "/" with the live city behind its still (#708, #2288). The site builds the whole page: the still, the
-// links on its signs, the controls (site/generator/home.mjs). The engine's build writes the city's view as a folder laid
+// links on its signs, the controls (site/generator/home.ts). The engine's build writes the city's view as a folder laid
 // out as at the origin's root (engine/sf/landing.mjs: `engine/dist-sf/landing/`): its code, the release's tiles, the
 // radio, the eggs, and `view-<hash>.json`, which names all of it. This puts the two together: the folder's files beside
 // the site's, and the record's address on the page's <html>, where site/static/home/home.js looks for it once the still
 // is up. Without a folder the page is the still.
 //
-// Used by assemble.mjs for deploy/dist and by site/scripts/dev.mjs. Node's own modules only, so the deploy's checks can
+// Used by assemble.mjs for deploy/dist and by site/scripts/dev.ts. Node's own modules only, so the deploy's checks can
 // run it from a copy of this folder.
 import fs from "node:fs";
 import path from "node:path";
@@ -27,7 +27,7 @@ export const viewIn = (dir) => (fs.existsSync(dir) ? viewOf(fs.readdirSync(dir))
 export function landingFront(front, names) {
   const view = viewOf(names);
   if (!view) throw new Error("landing: no view-<hash>.json in the folder");
-  if (!/<html\b/.test(front) || !/<body class="home"/.test(front)) throw new Error("landing: the site's front page is not home.mjs's");
+  if (!/<html\b/.test(front) || !/<body class="home"/.test(front)) throw new Error("landing: the site's front page is not home.ts's");
   const page = front.replace(/<html\b/, `<html data-view="/${view}"`);
   // (The eggs' videos ship by default, ship.mjs; a build without them leaves out the eggs that need them.)
   return names.some((name) => /^eggs\/.*\.mp4$/.test(name)) ? page.replace('<body class="home"', '<body class="home" data-egg-media') : page;
@@ -63,7 +63,7 @@ export const LANDING_HEADERS = `# The live city behind "/" (#708, deploy/landing
 `;
 
 /**
- * For the site's dev server (site/scripts/dev.mjs): lays the landing's folder over a built site in `outDir`, its folders
+ * For the site's dev server (site/scripts/dev.ts): lays the landing's folder over a built site in `outDir`, its folders
  * and files beside the site's (linked, not copied: the site's build empties `outDir` each time).
  */
 export function overlayLanding(outDir, dir) {

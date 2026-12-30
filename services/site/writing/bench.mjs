@@ -9,8 +9,8 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
-import { build } from "../generator/build.mjs";
-import { setupGit, publishGit } from "./store-git.mjs";
+import { build } from "../generator/build.ts";
+import { setupGit, publishGit } from "./store-git.ts";
 
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT ?? "playwright-core");
 const ROOT = path.resolve(import.meta.dirname, "..");

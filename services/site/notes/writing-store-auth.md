@@ -7,8 +7,8 @@ created, nothing was pushed. Code: `writing/` (its own `package.json`, outside t
 
 | Piece | Where | Tested how |
 |---|---|---|
-| One write gate for every client (editor, MCP, CLI): slug, file names, types by magic bytes, sizes, front matter, session shape and leak scan | `writing/core.mjs` | `writing/spike.test.mjs`, and through the Worker |
-| Git store: one commit per publish on `main`, refuses a stale edit (409) | `writing/store-git.mjs` | against a local bare repo seeded from this checkout |
+| One write gate for every client (editor, MCP, CLI): slug, file names, types by magic bytes, sizes, front matter, session shape and leak scan | `writing/core.ts` | `writing/spike.test.mjs`, and through the Worker |
+| Git store: one commit per publish on `main`, refuses a stale edit (409) | `writing/store-git.ts` | against a local bare repo seeded from this checkout |
 | D1/R2 store: posts and every revision in D1, files in R2 under their SHA-256, optimistic revision check | `writing/worker/src/index.mjs` | `cf dev` (local simulation) on 5977 |
 | Builder for D1/R2: export → `posts/` folder → the generator | `writing/bench.mjs` | same run |
 | Passkeys (WebAuthn): gated first registration, single-use challenges, `__Host-` session cookie, Origin check | `writing/worker/src/auth.mjs` | `writing/e2e-passkey.mjs`: Chrome with a CDP virtual authenticator, 12 checks pass |
