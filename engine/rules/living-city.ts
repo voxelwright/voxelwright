@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Unified Living-City AI Coordinator (#164):
 //
 // Deterministic, zero-dependency ESM subsystem composing the classical AI
@@ -27,15 +26,182 @@ import { cityBulletin, createBarkEngine, generateBark } from './barks.ts'
 import { inferAffordances, validateAffordances } from '../make/affordances.ts'
 import { BEHAVIOR_NOTES, noted, sanitizeContext } from '../mind/form.ts'
 import { text } from '../text.mjs'
+import type { Context, Want } from '../mind/form.ts'
+import type { Bark, BarkEngine, Bulletin, Mood, PlayerState } from './barks.ts'
+import type { Bystander, CctvNode, Dispatch, DispatchOptions, IncidentResult, InterceptResult, ObservationResult, SecondaryWitness, WitnessChain } from './dispatch.ts'
+import type { Attitude, Descriptor, GossipActor, Impression, Memory, MemoryOptions, Outfit, Place, SharedMoment, Vehicle } from './memory.ts'
+import type { KindAt, Vec3 } from './records.ts'
 
-const clamp = (v: number | null, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v)
-const toSec = (ms: number | null) => (Number.isFinite(ms) ? ms / 1000 : 0)
+// ── What the coordinator uses of the modules it is made of ──
+
+/** 1: near, everything runs. 2: seldom. 3: far, and only kept. */
+export type Lod = 1 | 2 | 3
+export type StimulusKind = keyof typeof STIMULUS_SPECS
+export type Personality = ReturnType<typeof personalityFromSeed>
+
+/** A stimulus as the bus keeps it. */
+export interface Stimulus {
+  id: number; kind: StimulusKind; pos: Place; radius: number; loudness: number; decayMs: number
+  modality: 'acoustic' | 'visual' | 'both'; threat: number; actorId: string | null; meta: Record<string, unknown> | null; at: number
+}
+/** A stimulus as one actor perceives it. */
+export interface Percept { event: Pick<Stimulus, 'id' | 'kind' | 'pos' | 'threat' | 'loudness'>; kind: StimulusKind; /** 0 to 1. */ salience: number; distance: number }
+/** The last surface a sound came off, on its way from `source` to `ear`. */
+export type EchoPoint = (ear: Place, source: Place) => Place | null
+interface StimulusBus {
+  emit(input: Omit<StimulusAsk, 'suspectId' | 'descriptor' | 'district' | 'severity' | 'reportable' | 'cctvNodes'>): Stimulus
+  perceive(listener: { id: string; pos: Place; yaw: number }, opts: { kind: KindAt; echoPoint?: EchoPoint | null; now: number; maxResults: number; ignoreSelf: boolean }): (Percept & { visualBlocked: boolean })[]
+  sweep(now: number): number
+}
+
+/** How a value is kept: from `now`, for `ttlMs` or for good. */
+interface KeepOptions { now: number; ttlMs?: number; priority?: number }
+/** What an actor's tree keeps on its blackboard, of what is read or written here. */
+interface NpcBlackboard {
+  get(key: 'mood' | 'intent' | 'reaction' | 'claimedSlotId'): string | undefined
+  set(key: 'mood', value: Mood, opts?: KeepOptions | null): unknown
+  set(key: 'intent' | 'reaction' | 'partnerId', value: string, opts?: KeepOptions | null): unknown
+  /** When what it does now is over, ms. */
+  set(key: 'stateUntil', value: number, opts?: KeepOptions | null): unknown
+}
+/** What an actor's tree is told of the world each time it runs. */
+interface TreeContext {
+  actorId: string; pos: Vec3; now: number; rain: number; weather: Weather; personality: Personality; smartObjects: SmartObjects; lod: number
+  commuteTarget: Vec3 | null; stimulus?: Percept; partnerId?: string
+}
+type TreeEvent = { type: 'stimulus'; stimulus: Percept } | { type: 'converse'; partnerId: string }
+export interface NpcTree {
+  readonly state: string | null; blackboard: NpcBlackboard
+  canTick(now: number): boolean; isIn(state: string): boolean
+  start(ctx: TreeContext, now: number): unknown; tick(ctx: TreeContext, now: number): unknown
+  sendEvent(event: TreeEvent, ctx: TreeContext, now: number): unknown; transitionTo(state: string, ctx: TreeContext, now: number): unknown
+}
+type SmartObjectRegistry = ReturnType<typeof createSmartObjectRegistry>
+export interface SmartObjects extends Omit<SmartObjectRegistry, 'registerMadeObject'> {
+  /** Slots are in the thing's own cells here, and in the world's in what comes back. */
+  registerMadeObject(thing: { id?: string | null; ownerId?: string | null; name?: string; label?: string; pos?: Place; facing?: string; size?: Place; cells?: Cells | null; affordances?: unknown }): ReturnType<SmartObjectRegistry['registerMadeObject']>
+}
+/** How a stretch of the city is looked through for places to sit, shelter and hide: cells between looks, cells between two places of a kind, and the most places. */
+export interface ScanOptions { id?: string; label?: string; stride?: number; minSpacing?: number; maxSlots?: number }
+/** A thing's cells, indexed `(y * d + z) * w + x`. */
+type Cells = Uint16Array | number[]
+/** A place to sit, shelter, browse and so on that a thing offers, in the thing's own cells. */
+export type AffordanceSlot = ReturnType<typeof inferAffordances>['slots'][number]
+
+/** A body as Sight is given it. `rule` null is a player. */
+export interface CityBody { by: string; rule: string | null; seat: string | null; at: Vec3; yaw: number; lod?: Lod }
+/** Whom each body sees, by id. */
+type Seen = Map<string, Set<string>>
+
+// ── The city's own records. Times are ms. ──
+
+/** The weather as the host tells it: a label, or what is known of it. */
+export type WeatherNow = string | { /** 0 to 1. */ rain?: number; /** 0 to 1. */ fog?: number; night?: boolean; label?: string }
+export interface Weather { rain: number; fog: number; night: boolean; label: string }
+
+/** The face of a cell a player looks at. */
+export interface Gaze { cell: Vec3; worldPos: Vec3; /** 1 to 6. */ faceIdx: number; kind: number }
+export type CoPlayerAction = 'wall' | 'ramp' | 'getaway'
+export interface CoPlayerGoal { action: CoPlayerAction; voice: string; /** Where to build: the cell outside the face that was looked at. */ anchor: Vec3 | null; callout: string | null; gaze: Gaze | null }
+
+/** One of the city's people. */
+export interface Npc {
+  id: string; name: string; pos: Vec3; yaw: number; archetype: string; personality: Personality; /** 0 to 1. */ courage: number
+  district: string; lod: Lod; hasPhone: boolean; nearOfficer: boolean; commuteTarget: Vec3 | null; mood: Mood; tree: NpcTree
+  /** A co-player's: whose it is, the vehicle it rides in, and what it was told to do. */ owner?: string; vehicle?: string | null; goal?: CoPlayerGoal | null
+}
+export interface NpcPatch { pos?: Place; yaw?: number; district?: string | null; lod?: number; hasPhone?: boolean; nearOfficer?: boolean; commuteTarget?: Place | null }
+export interface NpcOptions extends NpcPatch {
+  /** `guard`, `officer`, `tourist`, `vendor`, `timid` and `cautious` have traits of their own. */ archetype?: string
+  personality?: Partial<Personality> | null; /** Its bravery when left out. */ courage?: number | null; name?: string | null; now?: number | null
+}
+/** A player, as the city knows them. */
+export interface Player {
+  id: string; pos: Vec3; vel: Vec3; yaw: number; look: Outfit | null; vehicle: Vehicle | null; masked: boolean; descriptor: Descriptor
+  district: string; playerState: PlayerState; updatedAt: number
+}
+export interface PlayerPatch {
+  pos?: Place; vel?: Place; yaw?: number; look?: Outfit | null; vehicle?: Vehicle | null; /** Told from the look when left out. */ masked?: boolean
+  district?: string | null; playerState?: PlayerState; now?: number | null
+}
+/** What is left out is the player's own; `hasLos` is worked out from the first unit, or the one named. */
+export interface ObserveOptions {
+  unitId?: string | null; hasLos?: boolean | null; committingAct?: boolean; descriptor?: Descriptor | null
+  pos?: Place | null; vel?: Place | null; district?: string | null; now?: number | null
+}
+/** `unseenSwap`: they look different than before, and how many BOLOs that shook off. */
+export interface PlayerUpdate { player: Player; unseenSwap: { updated: number } | null }
+
+/** A thing someone made, as it is told of. Its name comes from the first of `name`, `label` and `wish`, and its owner from `ownerId` or `by`. */
+export interface MadeThingAsk {
+  id?: string; name?: string; label?: string; wish?: string; pos?: Place; at?: Place; size?: Place; facing?: string; ownerId?: string | null; by?: string | null
+  /** A model or a rule wrote these: `validateAffordances` checks them. Told from the shape and the name when there are none. */ affordances?: unknown
+  behaviour?: { affordances?: unknown }; record?: { behaviour?: { affordances?: unknown } }
+  cells?: Cells | null; district?: string; /** Those near it notice it. */ emitStimulus?: boolean; now?: number
+}
+export interface MadeThing {
+  id: string; name: string; pos: Vec3; size: Vec3; facing: string; ownerId: string | null; district: string
+  affordances: AffordanceSlot[]; slots: ReturnType<SmartObjects['registerMadeObject']>['slots']; registeredAt: number
+}
+
+/** Something to be heard or seen. What is left out of the first line comes from `STIMULUS_SPECS`. */
+export interface StimulusAsk {
+  kind: StimulusKind; pos: Place; radius?: number; loudness?: number; decayMs?: number; modality?: Stimulus['modality']; threat?: number
+  /** Whose doing it is: `suspectId` where both are given. */ actorId?: string | null; suspectId?: string | null; descriptor?: Descriptor | null
+  district?: string; /** 1 to 5. */ severity?: number; /** Whether witnesses report it. A blast, a shot, a crime and a crash are reported. */ reportable?: boolean
+  cctvNodes?: CctvNode[]; meta?: Record<string, unknown> | null; now?: number
+}
+export interface StimulusResult { event: Stimulus; perceivedBy: string[]; /** By id. */ reactions: Record<string, string>; incident: IncidentResult | null }
+
+export interface SocialOptions {
+  now?: number; seed?: string | number; district?: string; descriptor?: Descriptor | null; playerState?: PlayerState
+  /** Who may see it. Worked out when left out. */ bystanders?: Bystander[]; forceMind?: boolean
+}
+export interface SocialResult {
+  bark: Bark; intercepted: boolean; interceptResult: InterceptResult | null; secondaryWitnesses: SecondaryWitness[]; escalateToMind: boolean; mindContext: Context
+}
+/** What is given here is told as it is, in place of what the city knows. */
+export interface MindContextOptions { now?: number | null; pos?: Place; district?: string; weather?: string; activity?: string; mood?: string; nearbyMade?: string[]; madeRadius?: number }
+
+/** `BEHAVIOR_NOTES` as `noted` answers them. */
+export type BehaviorNotes = {
+  mood: Mood | null; intent: 'stay' | 'flee' | 'follow' | 'report' | 'confront' | 'help' | 'use_object' | null; trust_delta: number | null; rumor: boolean | null
+}
+export interface ThoughtResult {
+  applied: BehaviorNotes; state: string | null; intent: string | undefined; mood: Mood; trust: Impression['trust']; rumorQueued: boolean; reported: IncidentResult | null
+}
+
+export interface CityEvent { id: number; kind: StimulusKind; district: string; threat: number; at: number; perceivedCount: number }
+export interface DistrictHeat { heat: number; reputation: number; attitude: Attitude; activeBolos: number; recentIncidents: number }
+/** The city in brief, for a director (make/director.ts) and for rules (`world.city`). */
+export interface DirectorSummary {
+  now: number; maxHeat: number; districtHeat: Record<string, DistrictHeat>
+  /** `reportEndsAt` is in seconds. */ activeWitnesses: Pick<WitnessChain, 'chainId' | 'witnessId' | 'state' | 'method' | 'kind' | 'district' | 'reportEndsAt'>[]
+  crowdMood: { dominant: string; counts: Record<Mood, number>; /** The part of the crowd that is alarmed or angry. */ panicRatio: number; totalNpcs: number }
+  recentEvents: CityEvent[]; madeAffordances: { id: string; name: string; district: string; kinds: string[]; slotCount: number; claimedCount: number }[]
+}
+
+/** What a city is made with. Everything has a default. */
+export interface LivingCityOptions {
+  /** What a cell of the world is. */ kind?: KindAt; /** Bodies that Sight should know of as well. */ folk?: Map<string, CityBody>
+  /** The clock. Without it time is what each call says. */ now?: (() => number) | null
+  districtOf?: (pos: Place) => string; weatherOf?: (pos: Place, now: number) => WeatherNow; lodOf?: ((actor: CityBody | Pick<Npc, 'yaw' | 'lod'> & { by: string; at: Vec3 }) => Lod) | null
+  sightRange?: number
+  treeOptions?: Parameters<typeof createCityNpcTree>[0]; dispatchOptions?: Omit<DispatchOptions, 'memory'>; memoryOptions?: MemoryOptions
+  smartObjectOptions?: Parameters<typeof createSmartObjectRegistry>[0]; stimulusOptions?: Parameters<typeof createStimulusBus>[0]
+  /** How well a line is seen along, 0 to 1, in place of a walk through the cells. */ sightSample?: ((eye: Place, target: Place) => { visibility: number }) | null
+  echoPoint?: EchoPoint | null; onBulletin?: ((item: Bulletin) => void) | null
+}
+export type LivingCity = ReturnType<typeof createLivingCity>
+
+const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v)
+const toSec = (ms: number) => (Number.isFinite(ms) ? ms / 1000 : 0)
 
 /** Eye/head/chest offsets above feet in 10 cm cells (matching `sight.ts`). */
 const EYES = 16, HEAD = 16, CHEST = 11
 
 /** Default severity for reportable stimuli when caller omits `severity`. */
-const DEFAULT_SEVERITY = Object.freeze({
+const DEFAULT_SEVERITY: Readonly<Partial<Record<StimulusKind, number>>> = Object.freeze({
   blast: 4,
   gunshot: 4,
   crime: 2,
@@ -48,14 +214,14 @@ const NEARBY_MADE_RADIUS = 250
 const DEFAULT_REACTION_MS = 8_000
 
 /** Normalize a `[x, y, z]` or `[x, z]` position into `[x, y, z]`. */
-function pos3(p, fallback = [0, 0, 0]) {
+function pos3(p: Place | null | undefined, fallback: Vec3 = [0, 0, 0]): Vec3 {
   if (!Array.isArray(p) || p.length < 2) return [...fallback]
   if (p.length >= 3) return [Number(p[0]) || 0, Number(p[1]) || 0, Number(p[2]) || 0]
   return [Number(p[0]) || 0, 0, Number(p[1]) || 0]
 }
 
 /** Normalize weather callback output into `{ rain, fog, night, label }`. */
-function normalizeWeather(raw: { rain: number; label: string }) {
+function normalizeWeather(raw: WeatherNow): Weather {
   if (typeof raw === 'string') {
     const label = text(raw, 40).toLowerCase() || 'clear'
     return {
@@ -66,8 +232,8 @@ function normalizeWeather(raw: { rain: number; label: string }) {
     }
   }
   if (!raw || typeof raw !== 'object') return { rain: 0, fog: 0, night: false, label: 'clear' }
-  const rain = Number.isFinite(raw.rain) ? clamp(raw.rain, 0, 1) : 0
-  const fog = Number.isFinite(raw.fog) ? clamp(raw.fog, 0, 1) : 0
+  const rain = Number.isFinite(raw.rain) ? clamp(raw.rain!, 0, 1) : 0
+  const fog = Number.isFinite(raw.fog) ? clamp(raw.fog!, 0, 1) : 0
   const night = Boolean(raw.night)
   const label = typeof raw.label === 'string' && raw.label
     ? text(raw.label, 40).toLowerCase()
@@ -76,7 +242,7 @@ function normalizeWeather(raw: { rain: number; label: string }) {
 }
 
 /** Apply optional archetype trait biases on top of deterministic seed traits. */
-function resolvePersonality(id: string, archetype: string, explicit: { [x: string]: number | null } | null) {
+function resolvePersonality(id: string, archetype: string, explicit: Partial<Personality> | null): Personality {
   const base = personalityFromSeed(id)
   const shaped = { ...base }
   const arch = String(archetype ?? 'civilian').toLowerCase()
@@ -93,8 +259,8 @@ function resolvePersonality(id: string, archetype: string, explicit: { [x: strin
     shaped.composure = Math.min(shaped.composure, 0.25)
   }
   if (explicit && typeof explicit === 'object') {
-    for (const k of ['bravery', 'composure', 'curiosity', 'civic', 'aggression']) {
-      if (Number.isFinite(explicit[k])) shaped[k] = clamp(explicit[k], 0, 1)
+    for (const k of ['bravery', 'composure', 'curiosity', 'civic', 'aggression'] as const) {
+      if (Number.isFinite(explicit[k])) shaped[k] = clamp(explicit[k]!, 0, 1)
     }
   }
   shaped.id = String(id)
@@ -102,11 +268,11 @@ function resolvePersonality(id: string, archetype: string, explicit: { [x: strin
 }
 
 /** Human-readable activity string from an NPC's active StateTree & Blackboard. */
-function describeActivity(npc: { tree: { state: string; blackboard: { get: (arg0: string) => string } } }, madeThings) {
+function describeActivity(npc: Npc, madeThings: ReadonlyMap<string, MadeThing>): string {
   const state = npc.tree.state ?? 'Walk'
   const intent = npc.tree.blackboard.get('intent') ?? 'walk'
   const slotId = npc.tree.blackboard.get('claimedSlotId')
-  const made = slotId ? [...madeThings.values()].find((m) => m.slots.some((s: { slotId: string }) => s.slotId === slotId)) : null
+  const made = slotId ? [...madeThings.values()].find((m) => m.slots.some((s) => s.slotId === slotId)) : null
   const objName = made ? ` ${made.name}` : ''
 
   if (state === 'Sit' || intent === 'sit') return objName ? `sitting on${objName}` : 'sitting'
@@ -126,7 +292,7 @@ function describeActivity(npc: { tree: { state: string; blackboard: { get: (arg0
 }
 
 /** Map a StateTree leaf state into a gossip-eligibility state for `memory.propagateGossip`. */
-function gossipStateOf(npc) {
+function gossipStateOf(npc: Npc) {
   const st = npc.tree.state
   if (st === 'Flee' || st === 'Shelter' || st === 'Confront' || st === 'CallHelp') return 'alarmed'
   if (st === 'Converse' || st === 'Chat') return 'conversing'
@@ -169,18 +335,18 @@ export function createLivingCity({
   sightSample = null,
   echoPoint = null,
   onBulletin = null,
-} = {}) {
-  const kindFn = typeof kind === 'function' ? kind : () => 0
-  const folkMap = folk instanceof Map ? folk : new Map()
+}: LivingCityOptions = {}) {
+  const kindFn: KindAt = typeof kind === 'function' ? kind : () => 0
+  const folkMap: Map<string, CityBody> = folk instanceof Map ? folk : new Map()
   const districtFn = typeof districtOf === 'function' ? districtOf : () => 'downtown'
   const weatherFn = typeof weatherOf === 'function' ? weatherOf : () => ({ rain: 0, label: 'clear' })
   const lodFn = typeof lodOf === 'function' ? lodOf : null
 
   let currentNow = typeof now === 'function' ? Number(now()) || 0 : 0
-  const clockNow = (override = null) => {
+  const clockNow = (override: number | null = null): number => {
     if (Number.isFinite(override)) {
-      if (override > currentNow) currentNow = override
-      return override
+      if (override! > currentNow) currentNow = override!
+      return override!
     }
     if (typeof now === 'function') {
       const v = Number(now())
@@ -189,11 +355,11 @@ export function createLivingCity({
     return currentNow
   }
 
-  const smartObjects = createSmartObjectRegistry(smartObjectOptions)
-  const stimulusBus = createStimulusBus(stimulusOptions)
-  const memory = createMemory(memoryOptions)
-  const dispatch = createDispatch({ ...dispatchOptions, memory })
-  const barks = createBarkEngine({ memory })
+  const smartObjects: SmartObjects = createSmartObjectRegistry(smartObjectOptions)
+  const stimulusBus: StimulusBus = createStimulusBus(stimulusOptions)
+  const memory: Memory = createMemory(memoryOptions)
+  const dispatch: Dispatch = createDispatch({ ...dispatchOptions, memory })
+  const barks: BarkEngine = createBarkEngine({ memory })
   const sightEngine = sight({
     folk: folkMap,
     kind: kindFn,
@@ -201,27 +367,27 @@ export function createLivingCity({
     range: sightRange,
     lod: lodFn ? null : true,
     lodOf: lodFn,
-  })
+  } as Parameters<typeof sight>[0]) // its parameters read as null alone until sight.ts has its types
 
-  /** npcId -> NPC runtime record */
-  const npcs = new Map()
-  /** playerId -> player runtime record (pos, vel, yaw, descriptor, playerState, district) */
-  const players = new Map()
-  /** objectId -> registered player-made thing metadata */
-  const madeThings = new Map()
+  /** By id. */
+  const npcs = new Map<string, Npc>()
+  /** By id. */
+  const players = new Map<string, Player>()
+  /** By object id. */
+  const madeThings = new Map<string, MadeThing>()
   /** Bounded ring of recent significant world events for Director telemetry. */
-  const recentEvents = []
-  const news = []
+  const recentEvents: CityEvent[] = []
+  const news: Readonly<Bulletin>[] = []
   /** Latest cached Sight map from `sightEngine.now()`. */
-  let latestSeen = new Map()
+  let latestSeen: Seen = new Map()
 
-  const districtNameFor = (pos: number[], explicit = null) => {
+  const districtNameFor = (pos: Place, explicit: string | null = null) => {
     const raw = explicit || districtFn(pos) || 'downtown'
     return text(String(raw), 48).toLowerCase() || 'downtown'
   }
 
   /** Sync an NPC's body into `folkMap` for spatial-hashed Sight. */
-  const syncNpcFolk = (npc) => {
+  const syncNpcFolk = (npc: Npc) => {
     folkMap.set(npc.id, {
       by: npc.id,
       rule: 'living-city',
@@ -233,7 +399,7 @@ export function createLivingCity({
   }
 
   /** Sync a player's body into `folkMap` (`rule: null` so Sight treats them as an anchor/person). */
-  const syncPlayerFolk = (player) => {
+  const syncPlayerFolk = (player: Player) => {
     folkMap.set(player.id, {
       by: player.id,
       rule: null,
@@ -244,7 +410,7 @@ export function createLivingCity({
   }
 
   /** Direct cone + voxel LOS test between an observer and a 3D point (feet position). */
-  const canVisuallySee = (viewerPos, viewerYaw: number, targetPos, range = sightRange) => {
+  const canVisuallySee = (viewerPos: Vec3, viewerYaw: number, targetPos: Vec3, range = sightRange): boolean => {
     const far = Math.hypot(targetPos[0] - viewerPos[0], targetPos[2] - viewerPos[2])
     if (far > range || Math.abs(targetPos[1] - viewerPos[1]) > range) return false
     const inCone = far <= NOTICED ||
@@ -252,14 +418,14 @@ export function createLivingCity({
     if (!inCone) return false
     const eye = [viewerPos[0], viewerPos[1] + EYES, viewerPos[2]]
     const head = [targetPos[0], targetPos[1] + HEAD, targetPos[2]]
-    const visible = (target) => sightSample
+    const visible = (target: Place) => sightSample
       ? sightSample(eye, target).visibility * range >= Math.max(1, far)
       : !rayAttenuation(eye, target, kindFn, 'visual').visualBlocked
     return visible(head) || visible([targetPos[0], targetPos[1] + CHEST, targetPos[2]])
   }
 
   /** Build the StateTree evaluation context for one NPC at `nowMs`. */
-  const treeCtxFor = (npc, nowMs: number | null, extra = {}) => {
+  const treeCtxFor = (npc: Npc, nowMs: number, extra: Pick<TreeContext, 'stimulus' | 'partnerId'> = {}): TreeContext => {
     const weather = normalizeWeather(weatherFn(npc.pos, nowMs))
     const computedLod = lodFn ? lodFn(folkMap.get(npc.id) ?? { by: npc.id, at: npc.pos, yaw: npc.yaw, lod: npc.lod }) : npc.lod
     return {
@@ -290,7 +456,7 @@ export function createLivingCity({
     courage = null,
     name = null,
     now: nowOverride = null,
-  } = {}) {
+  }: NpcOptions = {}): Npc {
     const npcId = text(String(id ?? ''), 48)
     if (!npcId) throw new Error('registerNpc requires a non-empty id')
     if (npcs.has(npcId)) removeNpc(npcId)
@@ -298,11 +464,11 @@ export function createLivingCity({
     const nowMs = clockNow(nowOverride)
     const p3 = pos3(pos)
     const resolvedPersonality = resolvePersonality(npcId, archetype, personality)
-    const resolvedCourage = Number.isFinite(courage) ? clamp(courage, 0, 1) : clamp(resolvedPersonality.bravery ?? 0.5, 0, 1)
+    const resolvedCourage = Number.isFinite(courage) ? clamp(courage!, 0, 1) : clamp(resolvedPersonality.bravery ?? 0.5, 0, 1)
     const resolvedDistrict = districtNameFor(p3, district)
-    const tree = createCityNpcTree(treeOptions)
+    const tree: NpcTree = createCityNpcTree(treeOptions)
 
-    const npc = {
+    const npc: Npc = {
       id: npcId,
       name: text(String(name || npcId), 40) || npcId,
       pos: p3,
@@ -327,16 +493,16 @@ export function createLivingCity({
   }
 
   /** Update an existing NPC's position, facing, district, LOD, or commute target. */
-  function updateNpc(id, patch = {}) {
+  function updateNpc(id: string, patch: NpcPatch = {}): Npc | null {
     const npc = npcs.get(String(id ?? ''))
     if (!npc) return null
     if (Array.isArray(patch.pos)) {
       npc.pos = pos3(patch.pos, npc.pos)
       if (!patch.district) npc.district = districtNameFor(npc.pos)
     }
-    if (Number.isFinite(patch.yaw)) npc.yaw = patch.yaw
+    if (Number.isFinite(patch.yaw)) npc.yaw = patch.yaw!
     if (patch.district) npc.district = districtNameFor(npc.pos, patch.district)
-    if (Number.isFinite(patch.lod)) npc.lod = patch.lod >= 3 ? 3 : patch.lod === 2 ? 2 : 1
+    if (Number.isFinite(patch.lod)) npc.lod = patch.lod! >= 3 ? 3 : patch.lod === 2 ? 2 : 1
     if (patch.hasPhone !== undefined) npc.hasPhone = Boolean(patch.hasPhone)
     if (patch.nearOfficer !== undefined) npc.nearOfficer = Boolean(patch.nearOfficer)
     if (patch.commuteTarget !== undefined) {
@@ -346,7 +512,7 @@ export function createLivingCity({
     return npc
   }
 
-  function registerCoPlayer(owner, id: string, options = {}) {
+  function registerCoPlayer(owner: string, id: string, options: Omit<NpcOptions, 'archetype'> = {}): Npc | null {
     const player = players.get(owner)
     if (!player || !id || folkMap.has(id) || text(id, 48) !== id) return null
     const npc = registerNpc(id, { pos: player.pos, ...options, archetype: 'co-player' })
@@ -357,7 +523,7 @@ export function createLivingCity({
   }
 
   // Supply the actual passenger seat transform each vehicle step, or null on exit.
-  function seatCoPlayer(owner, id, vehicle, pos, yaw) {
+  function seatCoPlayer(owner: string, id: string, vehicle: string | null, pos: Vec3, yaw: number): boolean {
     const npc = npcs.get(id)
     if (!players.has(owner) || !npc || npc.owner !== owner || !point(pos) || !Number.isFinite(yaw)) return false
     npc.vehicle = vehicle
@@ -365,7 +531,7 @@ export function createLivingCity({
     return true
   }
 
-  function commandCoPlayer(owner, id, action: string, speech, gaze = null) {
+  function commandCoPlayer(owner: string, id: string, action: CoPlayerAction, speech: string, gaze: Gaze | null = null): CoPlayerGoal | null {
     const npc = npcs.get(id)
     if (!players.has(owner) || !npc || npc.owner !== owner || !['wall', 'ramp', 'getaway'].includes(action)) return null
     const voice = text(speech, 160)
@@ -379,15 +545,15 @@ export function createLivingCity({
           gaze.worldPos[0] - npc.pos[0], gaze.worldPos[2] - npc.pos[2]) / 10)} meters away.`
       : null
     // Attach new geometry outside the picked face, in fine-cell coordinates.
-    const anchor = gaze && action !== 'getaway' ? [...gaze.cell] : null
-    if (anchor) anchor[(gaze.faceIdx - 1) >> 1] += gaze.faceIdx % 2 ? 1 : -1
+    const anchor: Vec3 | null = gaze && action !== 'getaway' ? [...gaze.cell] : null
+    if (anchor) anchor[(gaze!.faceIdx - 1) >> 1] += gaze!.faceIdx % 2 ? 1 : -1
     npc.goal = { action, voice, anchor, callout, gaze: gaze ? { cell: [...gaze.cell], faceIdx: gaze.faceIdx,
       kind: gaze.kind, worldPos: [...gaze.worldPos] } : null }
     return structuredClone(npc.goal)
   }
 
   /** Remove an NPC, releasing any claimed Smart Object slots and Sight entry. */
-  function removeNpc(id: string) {
+  function removeNpc(id: string): boolean {
     const npcId = String(id ?? '')
     const npc = npcs.get(npcId)
     if (!npc) return false
@@ -408,13 +574,13 @@ export function createLivingCity({
     district = null,
     playerState = {},
     now: nowOverride = null,
-  } = {}) {
+  }: PlayerPatch = {}): Player {
     const pid = text(String(id ?? ''), 48)
     if (!pid) throw new Error('registerPlayer requires a non-empty id')
     const nowMs = clockNow(nowOverride)
     const p3 = pos3(pos)
     const descriptor = descriptorOf({ look, vehicle, masked })
-    const rec = {
+    const rec: Player = {
       id: pid,
       pos: p3,
       vel: pos3(vel),
@@ -436,8 +602,9 @@ export function createLivingCity({
    * Update a player's position, velocity, or appearance/vehicle.
    * If appearance/vehicle changes while no dispatch unit holds LOS, notifies
    * `dispatch.notifyUnseenSwap(...)` so descriptor-based evasion works cleanly.
+   * Someone who was not registered yet is, and their record alone is answered.
    */
-  function updatePlayer(id, patch = {}) {
+  function updatePlayer(id: string, patch: PlayerPatch = {}): PlayerUpdate | Player {
     const pid = String(id ?? '')
     let rec = players.get(pid)
     if (!rec) return registerPlayer(pid, patch)
@@ -449,7 +616,7 @@ export function createLivingCity({
       if (!patch.district) rec.district = districtNameFor(rec.pos)
     }
     if (Array.isArray(patch.vel)) rec.vel = pos3(patch.vel, rec.vel)
-    if (Number.isFinite(patch.yaw)) rec.yaw = patch.yaw
+    if (Number.isFinite(patch.yaw)) rec.yaw = patch.yaw!
     if (patch.district) rec.district = districtNameFor(rec.pos, patch.district)
     if (patch.look !== undefined) rec.look = patch.look
     if (patch.vehicle !== undefined) rec.vehicle = patch.vehicle
@@ -473,7 +640,7 @@ export function createLivingCity({
   }
 
   /** Remove a tracked player. */
-  function removePlayer(id) {
+  function removePlayer(id: string): boolean {
     const pid = String(id ?? '')
     folkMap.delete(pid)
     return players.delete(pid)
@@ -484,7 +651,7 @@ export function createLivingCity({
    * When `hasLos` is omitted, computes voxel LOS between the unit's position
    * and the player so patrol never sees through solid voxel walls.
    */
-  function observeSuspect(suspectId, {
+  function observeSuspect(suspectId: string, {
     unitId = null,
     hasLos = null,
     committingAct = false,
@@ -493,11 +660,11 @@ export function createLivingCity({
     vel = null,
     district = null,
     now: nowOverride = null,
-  } = {}) {
+  }: ObserveOptions = {}): ObservationResult {
     const nowMs = clockNow(nowOverride)
     const player = players.get(String(suspectId ?? ''))
-    const p3 = pos ? pos3(pos) : (player ? player.pos : [0, 0, 0])
-    const v3 = vel ? pos3(vel) : (player ? player.vel : [0, 0, 0])
+    const p3: Vec3 = pos ? pos3(pos) : (player ? player.pos : [0, 0, 0])
+    const v3: Vec3 = vel ? pos3(vel) : (player ? player.vel : [0, 0, 0])
     const distName = districtNameFor(p3, district ?? player?.district)
     const desc = descriptor ?? player?.descriptor ?? descriptorOf({})
 
@@ -531,11 +698,11 @@ export function createLivingCity({
    * Register a player-created voxel object (from Maker or direct record) as a
    * Smart Object so nearby NPCs immediately discover and use its slots.
    */
-  function registerMadeThing(thing) {
+  function registerMadeThing(thing: MadeThingAsk): MadeThing {
     if (!thing || typeof thing !== 'object') throw new Error('registerMadeThing requires an object')
     const nowMs = clockNow(thing.now)
     const pos = pos3(thing.pos ?? thing.at ?? [0, 0, 0])
-    const size = Array.isArray(thing.size) && thing.size.length === 3 ? thing.size : [16, 16, 16]
+    const size: Vec3 = Array.isArray(thing.size) && thing.size.length === 3 ? thing.size as Vec3 : [16, 16, 16]
     const name = text(String(thing.name || thing.label || thing.wish || 'made object'), 60) || 'made object'
     const id = thing.id ? String(thing.id) : `made:${Math.round(pos[0])}_${Math.round(pos[1])}_${Math.round(pos[2])}`
     const facing = thing.facing ?? 'south'
@@ -544,14 +711,14 @@ export function createLivingCity({
     // Preserve validated explicit affordances (top-level or inside record.behaviour),
     // falling back to geometric + label inference when none were provided.
     const rawAff = thing.affordances ?? thing.behaviour?.affordances ?? thing.record?.behaviour?.affordances ?? null
-    let localSlots: { kind: string; pos: [number, number, number]; yaw: number; tags: string[]; capacity: number; }[]
+    let localSlots: AffordanceSlot[]
     if (rawAff != null) {
-      const checked = validateAffordances(rawAff, size)
+      const checked = validateAffordances(rawAff as Parameters<typeof validateAffordances>[0], size) // it takes anything, and checks it
       localSlots = checked.slots.length > 0
         ? checked.slots
-        : inferAffordances({ name, size, cells: thing.cells ?? null }).slots
+        : inferAffordances({ name, size, cells: thing.cells ?? null } as Parameters<typeof inferAffordances>[0]).slots
     } else {
-      localSlots = inferAffordances({ name, size, cells: thing.cells ?? null }).slots
+      localSlots = inferAffordances({ name, size, cells: thing.cells ?? null } as Parameters<typeof inferAffordances>[0]).slots
     }
 
     const registered = smartObjects.registerMadeObject({
@@ -567,7 +734,7 @@ export function createLivingCity({
     })
 
     const district = districtNameFor(pos, thing.district)
-    const entry = {
+    const entry: MadeThing = {
       id: registered.id,
       name,
       pos,
@@ -596,7 +763,7 @@ export function createLivingCity({
   }
 
   /** Remove a previously registered player-made thing from Smart Objects and telemetry. */
-  function unregisterMadeThing(id) {
+  function unregisterMadeThing(id: string): boolean {
     const key = String(id ?? '')
     madeThings.delete(key)
     return smartObjects.unregister(key)
@@ -607,7 +774,7 @@ export function createLivingCity({
    * acoustic attenuation + voxel Sight, drive immediate event-driven StateTree
    * reactions, and start non-omniscient Witness Chains for reportable incidents.
    */
-  function emitStimulus(ev) {
+  function emitStimulus(ev: StimulusAsk): StimulusResult {
     if (!ev || typeof ev !== 'object') throw new Error('emitStimulus requires an event object')
     const nowMs = clockNow(ev.now)
     const nowSec = toSec(nowMs)
@@ -630,9 +797,9 @@ export function createLivingCity({
 
     const suspectPlayer = suspectId ? players.get(String(suspectId)) : null
     const suspectPos = suspectPlayer ? suspectPlayer.pos : pos
-    const perceivedBy = []
-    const reactions = {}
-    const seeingWitnesses = []
+    const perceivedBy: string[] = []
+    const reactions: Record<string, string> = {}
+    const seeingWitnesses: Bystander[] = []
 
     const reportable = ev.reportable !== undefined
       ? Boolean(ev.reportable)
@@ -683,9 +850,9 @@ export function createLivingCity({
       }
     }
 
-    let incident = null
+    let incident: IncidentResult | null = null
     if (reportable) {
-      const severity = Number.isFinite(ev.severity) ? ev.severity : (DEFAULT_SEVERITY[emitted.kind] ?? 1)
+      const severity = Number.isFinite(ev.severity) ? ev.severity! : (DEFAULT_SEVERITY[emitted.kind] ?? 1)
       const descriptor = ev.descriptor ?? suspectPlayer?.descriptor ?? descriptorOf({})
       incident = dispatch.reportIncident({
         kind: emitted.kind,
@@ -714,7 +881,7 @@ export function createLivingCity({
   }
 
   /** Convenience alias: `emitEvent(kind, pos, opts)` -> `emitStimulus({ kind, pos, ...opts })`. */
-  function emitEvent(evKind, pos, opts = {}) {
+  function emitEvent(evKind: StimulusKind, pos: Place, opts: Omit<StimulusAsk, 'kind' | 'pos'> = {}): StimulusResult {
     return emitStimulus({ ...opts, kind: evKind, pos })
   }
 
@@ -726,7 +893,7 @@ export function createLivingCity({
    *     other NPCs with clear LOS for secondary witnesses
    *   - Returns `{ bark, intercepted, interceptResult, secondaryWitnesses, escalateToMind, mindContext }`
    */
-  function interactSocial(playerId, npcId, action = 'greet', opts = {}) {
+  function interactSocial(playerId: string, npcId: string, action = 'greet', opts: SocialOptions = {}): SocialResult {
     const npc = npcs.get(String(npcId ?? ''))
     if (!npc) throw new Error(`unknown NPC "${String(npcId)}"`)
     const pid = text(String(playerId ?? 'player'), 48) || 'player'
@@ -737,7 +904,7 @@ export function createLivingCity({
     const district = opts.district ? districtNameFor(npc.pos, opts.district) : npc.district
     const weather = normalizeWeather(weatherFn(npc.pos, nowMs))
     const descriptor = opts.descriptor ?? player?.descriptor ?? descriptorOf({})
-    const playerState = { ...(player?.playerState ?? {}), ...(opts.playerState ?? {}) }
+    const playerState: PlayerState = { ...(player?.playerState ?? {}), ...(opts.playerState ?? {}) }
 
     // 1. Check if NPC is an active witness and this action can intercept their report.
     const activeWitness = dispatch.snapshot().witnesses.find(
@@ -747,13 +914,13 @@ export function createLivingCity({
       ? act
       : (act === 'defuse' && activeWitness ? 'apologize' : null)
 
-    let interceptResult = null
+    let interceptResult: InterceptResult | null = null
     let intercepted = false
-    let secondaryWitnesses = []
+    let secondaryWitnesses: SecondaryWitness[] = []
 
     if (activeWitness && interceptAction) {
       // Discover bystanders who visually witness the intimidation/bribe (zero omniscience).
-      let bystanders
+      let bystanders: Bystander[]
       if (Array.isArray(opts.bystanders)) {
         bystanders = opts.bystanders
       } else {
@@ -792,7 +959,7 @@ export function createLivingCity({
       for (const sw of secondaryWitnesses) {
         const bystanderNpc = npcs.get(sw.witnessId)
         if (!bystanderNpc) continue
-        const stim = {
+        const stim: Percept = {
           event: { id: 0, kind: 'crime', pos: npc.pos, threat: STIMULUS_SPECS.crime.threat, loudness: 0.85 },
           kind: 'crime',
           salience: 0.9,
@@ -805,7 +972,7 @@ export function createLivingCity({
     }
 
     // 2. Resolve 0 ms procedural bark and update trust/memory consistently.
-    let bark
+    let bark: Bark
     if (act === 'greet' || act === 'antagonize' || act === 'defuse' || act === 'react') {
       bark = barks.interact({
         actorId: npc.id,
@@ -932,7 +1099,7 @@ export function createLivingCity({
    * `activity`, `mood`, `reputation`, `witnessed`, `nearby_made`) ready for
    * `world.think(id, { context, notes: BEHAVIOR_NOTES })` and `form.ts:asked()`.
    */
-  function buildMindContext(npcId, speakerId: string, opts: { now?: number | null } = {}) {
+  function buildMindContext(npcId: string, speakerId: string, opts: MindContextOptions = {}): Context {
     const npc = npcs.get(String(npcId ?? ''))
     const nowMs = clockNow(opts.now)
     const nowSec = toSec(nowMs)
@@ -943,12 +1110,12 @@ export function createLivingCity({
     const mood = opts.mood ?? npc?.tree?.blackboard.get('mood') ?? npc?.mood ?? ''
 
     // Gather nearby player-made things (raw names are sanitized by `sanitizeContext`).
-    const radius = Number.isFinite(opts.madeRadius) ? opts.madeRadius : NEARBY_MADE_RADIUS
-    const nearbyMade = []
+    const radius = Number.isFinite(opts.madeRadius) ? opts.madeRadius! : NEARBY_MADE_RADIUS
+    const nearbyMade: string[] = []
     if (Array.isArray(opts.nearbyMade)) {
       nearbyMade.push(...opts.nearbyMade)
     } else {
-      const scored = []
+      const scored: { d: number; label: string }[] = []
       for (const m of madeThings.values()) {
         const d = Math.hypot(m.pos[0] - pos[0], m.pos[2] - pos[2])
         if (d <= radius) {
@@ -977,7 +1144,7 @@ export function createLivingCity({
    * returned by `engine/mind` directly into the NPC's StateTree Blackboard,
    * Memory, local Gossip queue, and Witness/Dispatch state.
    */
-  function applyMindThought(npcId, speakerId, notes, nowOverride = null) {
+  function applyMindThought(npcId: string, speakerId: string, notes: unknown, nowOverride: number | null = null): ThoughtResult {
     const npc = npcs.get(String(npcId ?? ''))
     if (!npc) throw new Error(`unknown NPC "${String(npcId)}"`)
     const pid = text(String(speakerId ?? 'player'), 48) || 'player'
@@ -986,7 +1153,8 @@ export function createLivingCity({
     const nowSec = toSec(nowMs)
 
     // Strictly coerce untrusted model notes through `engine/mind/form.ts`.
-    const applied = noted(BEHAVIOR_NOTES, notes)
+    // `noted` answers each note with a value of the kind asked for, or null. It only reads the frozen lists it is given.
+    const applied = noted(BEHAVIOR_NOTES as unknown as Want, notes) as BehaviorNotes
 
     if (applied.mood) {
       npc.mood = applied.mood
@@ -1019,7 +1187,7 @@ export function createLivingCity({
       rumorQueued = true
     }
 
-    let reported = null
+    let reported: IncidentResult | null = null
     const ctx = treeCtxFor(npc, nowMs, { partnerId: pid })
     if (applied.intent === 'flee') {
       npc.tree.blackboard.set('reaction', 'flee', { now: nowMs, ttlMs: DEFAULT_REACTION_MS, priority: 6 })
@@ -1086,19 +1254,19 @@ export function createLivingCity({
   /**
    * Build a bounded telemetry summary for the AI Director (`make/director.ts`).
    */
-  function directorSummary(nowOverride = null) {
+  function directorSummary(nowOverride: number | null = null): DirectorSummary {
     const nowMs = clockNow(nowOverride)
     const nowSec = toSec(nowMs)
     const dSnap = dispatch.snapshot()
 
     // Collect known districts across NPCs, BOLOs, made things, and recent events.
-    const districtSet = new Set()
+    const districtSet = new Set<string>()
     for (const npc of npcs.values()) districtSet.add(npc.district)
     for (const b of dSnap.bolos) districtSet.add(b.district)
     for (const m of madeThings.values()) districtSet.add(m.district)
     for (const e of recentEvents) districtSet.add(e.district)
 
-    const districtHeat = {}
+    const districtHeat: Record<string, DistrictHeat> = {}
     for (const dist of districtSet) {
       const rep = memory.districtReputation(dist, nowSec)
       const activeBolos = dSnap.bolos.filter((b) => b.district === dist && (b.status === 'active' || b.status === 'searching'))
@@ -1125,7 +1293,7 @@ export function createLivingCity({
         reportEndsAt: w.reportEndsAt,
       }))
 
-    const counts = { calm: 0, warm: 0, wary: 0, annoyed: 0, angry: 0, alarmed: 0 }
+    const counts: Record<Mood, number> = { calm: 0, warm: 0, wary: 0, annoyed: 0, angry: 0, alarmed: 0 }
     for (const npc of npcs.values()) {
       const m = Object.hasOwn(counts, npc.mood) ? npc.mood : 'calm'
       counts[m]++
@@ -1176,7 +1344,7 @@ export function createLivingCity({
    *   5. Advance Witness Chains, BOLO search timers, and Tactical Dispatch units
    * Returns a bounded `directorSummary(now)`.
    */
-  function step(nowMs, dt = 0) {
+  function step(nowMs: number, dt = 0): DirectorSummary {
     const t = clockNow(Number.isFinite(nowMs) ? nowMs : currentNow + (Number.isFinite(dt) ? dt : 0))
     const tSec = toSec(t)
 
@@ -1184,7 +1352,7 @@ export function createLivingCity({
     stimulusBus.sweep(t)
     latestSeen = sightEngine.now(t)
 
-    const gossipActors = []
+    const gossipActors: GossipActor[] = []
     for (const npc of npcs.values()) {
       const ctx = treeCtxFor(npc, t)
       // Only perceive stimuli for LOD 1/2 actors when their StateTree can tick.
@@ -1224,10 +1392,10 @@ export function createLivingCity({
     folk: folkMap,
 
     // Actor & player management
-    finishSharedGoal(owner: string | number | boolean, id, eventId, label) {
+    finishSharedGoal(owner: string, id: string, eventId: string, label: string): boolean {
       const npc = npcs.get(id)
       if (!players.has(owner) || !npc?.goal || npc.owner !== owner) return false
-      const kind = npc.goal.action === 'getaway' ? 'stunt' : 'creation'
+      const kind: SharedMoment['kind'] = npc.goal.action === 'getaway' ? 'stunt' : 'creation'
       if (!memory.rememberShared(owner, { id: eventId, kind, label, district: npc.district })) return false
       npc.goal = null
       return true
@@ -1236,12 +1404,12 @@ export function createLivingCity({
     cityNews: () => news.slice(),
     updateNpc,
     removeNpc,
-    getNpc: (id) => npcs.get(String(id ?? '')) ?? null,
+    getNpc: (id: string) => npcs.get(String(id ?? '')) ?? null,
     get npcCount() { return npcs.size },
     registerPlayer,
     updatePlayer,
     removePlayer,
-    getPlayer: (id) => players.get(String(id ?? '')) ?? null,
+    getPlayer: (id: string) => players.get(String(id ?? '')) ?? null,
     observeSuspect,
     observePlayer: observeSuspect,
 
@@ -1249,8 +1417,8 @@ export function createLivingCity({
     registerMadeThing,
     onMadeThing: registerMadeThing,
     unregisterMadeThing,
-    registerCitySlots: (entries) => smartObjects.registerCitySlots(entries),
-    scanRegion: (bounds, opts: {} | undefined) => smartObjects.scanRegion(kindFn, bounds, opts),
+    registerCitySlots: (entries: Parameters<SmartObjects['registerCitySlots']>[0]) => smartObjects.registerCitySlots(entries),
+    scanRegion: (bounds: { min: Vec3; max: Vec3 }, opts?: ScanOptions) => smartObjects.scanRegion(kindFn as Parameters<SmartObjects['scanRegion']>[0], bounds, opts), // it reads as taking no place until smart-objects.ts has its types
 
     // Stimuli, social interaction & hybrid LLM bridge
     emitStimulus,
@@ -1265,26 +1433,34 @@ export function createLivingCity({
   }
 }
 
-const point = (p) => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite)
+const point = (p: unknown): p is Vec3 => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite)
+
+export type ExtractionPhase = 'preparing' | 'active' | 'ready' | 'expired' | 'extracted'
+/** A block is a 100-metre square, named "column,row". */
+export interface ExtractionTemplate { blocks: string[]; exitBlock: string; /** Object ids. */ objectives: string[]; durationMs?: number; sandbox?: boolean }
+export interface ExtractionState { phase: ExtractionPhase; /** ms, by the clock `advance` is told. */ deadline: number | null; /** Objectives still to be collected. */ remaining: string[] }
+/** The clock alone, or also where the player is and what they did there. */
+export interface ExtractionStep { now: number; block?: string; collected?: string; extract?: boolean }
 
 /** One run on host-selected SF blocks. Time is monotonic simulation ms.
  * The host resolves collected object IDs and player block from its current world.
  * Preparation is untimed. Sandbox accepts objectives in any order with no deadline. */
-export function createExtraction({ blocks, exitBlock, objectives, durationMs = 60000, sandbox = false }) {
-  const playArea = new Set(blocks)
+export function createExtraction({ blocks, exitBlock, objectives, durationMs = 60000, sandbox = false }: ExtractionTemplate) {
+  const playArea = new Set<string | undefined>(blocks)
   const remaining = new Set(objectives)
   if (!playArea.has(exitBlock) || !remaining.size || !Number.isFinite(durationMs) || durationMs <= 0)
     throw new Error('invalid extraction template')
-  let phase = 'preparing', deadline: number | null = null, lastTime = -Infinity
-  const snapshot = () => ({ phase, deadline, remaining: [...remaining] })
+  let phase: ExtractionPhase = 'preparing', deadline: number | null = null, lastTime = -Infinity
+  const snapshot = (): ExtractionState => ({ phase, deadline, remaining: [...remaining] })
   return {
     snapshot,
-    advance({ now, block, collected, extract = false }) {
+    advance({ now, block, collected, extract = false }: ExtractionStep): ExtractionState {
       if (!Number.isFinite(now) || now < lastTime || phase === 'expired' || phase === 'extracted') return snapshot()
       lastTime = now
       if (deadline !== null && now >= deadline) phase = 'expired'
       else if (playArea.has(block)) {
-        if (remaining.delete(collected) && phase === 'preparing') {
+        if (remaining.delete(collected!) && // nothing collected takes nothing out
+          phase === 'preparing') {
           phase = 'active'
           if (!sandbox) deadline = now + durationMs
         }

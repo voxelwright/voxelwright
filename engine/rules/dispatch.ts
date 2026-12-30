@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Non-omniscient Witness Chain FSM, Descriptor-Based Heat & WantedHistory, and Tactical Dispatch (#164).
 //
 // Core invariants:
@@ -13,13 +12,108 @@
 //      (never magically chasing live coordinates when out of LOS).
 import { text } from '../text.mjs'
 import { createMemory, descriptorOf, descriptorsMatch } from './memory.ts'
+import type { Descriptor, Match, Memory, Place } from './memory.ts'
+import type { Ground } from './records.ts'
 
-export const WITNESS_STATES = Object.freeze(['spotting', 'reporting', 'reported', 'intercepted', 'abandoned'])
-export const REPORT_METHODS = Object.freeze(['phone', 'flee_to_officer', 'yell'])
-export const UNIT_STATES = Object.freeze([
+// Every time in this file is in seconds, and every place it keeps is on the ground: [x, z].
+
+export type WitnessState = 'spotting' | 'reporting' | 'reported' | 'intercepted' | 'abandoned'
+export type ReportMethod = 'phone' | 'flee_to_officer' | 'yell'
+export type UnitState = 'calm' | 'investigating' | 'questioning_witness' | 'searching_perimeter' | 'pursuing' | 'standing_down'
+export type BoloState = 'active' | 'searching' | 'evaded' | 'cleared'
+/** What a player can do about someone who is about to report them. */
+export type InterceptAction = 'intimidate' | 'apologize' | 'bribe' | 'block_los'
+
+/** Someone who may have seen an incident, as whoever tells of the incident knows them. */
+export interface Bystander {
+  id: string; /** Where the incident is when left out. */ pos?: Place
+  /** They have one unless this is false. */ hasPhone?: boolean; nearOfficer?: boolean; /** 0 to 1. */ courage?: number
+  /** They saw who did it unless this is false. */ seesSuspect?: boolean
+}
+/** A camera. It works unless `active` is false. */
+export interface CctvNode { id: string | number; active?: boolean }
+
+/** One witness of one incident, from seeing it to having told of it. */
+export interface WitnessChain {
+  chainId: string; witnessId: string; incidentId: string; /** The incident whose witness was leaned on, for one who saw that. */ parentIncidentId: string | null
+  kind: string; severity: number; pos: Ground; witnessPos: Ground; district: string; suspectId: string | null; descriptor: Descriptor; courage: number
+  state: WitnessState; method: ReportMethod; spotEndsAt: number; reportDuration: number; reportEndsAt: number; startedAt: number
+  finishedAt?: number; interceptedBy: InterceptAction | null; boloId: string | null
+}
+/** Who told of an incident. */
+export type ReportSource = 'witness' | 'cctv' | 'wanted_history'
+/** What the patrol looks for: a descriptor, and where it was last seen. */
+export interface Bolo {
+  id: string; incidentId: string; kind: string; descriptor: Descriptor; /** 1 to 5. */ heat: number; status: BoloState; district: string
+  lastKnownPos: Ground; lastKnownVel: Ground; lastSeenAt: number; startedAt: number; searchStartedAt: number | null; evadedAt?: number
+  descriptorSwappedUnseen: boolean; searchRadius: number; /** Ids of witnesses and units, and `cctv:<id>`. */ reportedBy: string[]; source: ReportSource
+}
+/** Where a unit looks, in the ring round where someone was last seen. */
+export interface Waypoint { role: 'point' | 'flank_left' | 'flank_right'; pos: Ground; angle: number; radius: number }
+export interface PatrolUnit {
+  id: string; boloId: string; state: UnitState; pos: Ground; targetPos: Ground; searchWaypoint: Waypoint; hasLos: boolean
+  /** Whom it questions first. */ witnessId: string | null; stateEnteredAt: number; lastSightingAt: number
+}
+
+export interface DispatchOptions {
+  memory?: Memory; spotDelay?: number; losGrace?: number; searchDuration?: number; evadedSearchDuration?: number
+  standDownDuration?: number; witnessTtl?: number; boloTtl?: number
+}
+/** Something that happened, and who and what could have seen it. */
+export interface IncidentReport {
+  kind?: string; /** 1 to 5. */ severity?: number; pos?: Place; district?: string; suspectId?: string | null; descriptor?: Descriptor | null
+  witnesses?: Bystander[]; cctvNodes?: CctvNode[]; now?: number
+}
+export interface IncidentResult {
+  dispatched: boolean; incidentId: string | null
+  witnesses: Pick<WitnessChain, 'chainId' | 'witnessId' | 'state' | 'method' | 'reportEndsAt'>[]; cctv: string[]
+  bolo: { id: string; heat: number; status: BoloState; descriptorHash: string } | null
+  reason: 'no_witnesses' | 'cctv_reported' | 'witness_window_open'
+}
+/** The witness is named by `witnessId`, or by the `chainId` of one of their reports. */
+export interface InterceptAsk {
+  witnessId?: string; chainId?: string | null; suspectId?: string | null; /** One of `InterceptAction`: another is answered `unknown_action`. */ action?: string
+  pos?: Place | null; descriptor?: Descriptor | null; bystanders?: Bystander[]; now?: number
+}
+/** Someone who saw a witness being leaned on, and may now report that. */
+export type SecondaryWitness = Pick<WitnessChain, 'chainId' | 'witnessId' | 'state' | 'method' | 'kind' | 'reportEndsAt'>
+/** `ok` is false when there was nobody to stop or nothing such to do. */
+export interface InterceptResult {
+  ok: boolean; intercepted: boolean; reason: string; secondaryWitnesses: SecondaryWitness[]
+  action?: InterceptAction; witnessId?: string; chainId?: string
+}
+/** What a unit has in front of it. */
+export interface Observation {
+  /** The first unit there is when left out. */ unitId?: string | null; district?: string; pos?: Place; vel?: Place; hasLos?: boolean
+  descriptor?: Descriptor | null; committingAct?: boolean; now?: number
+}
+export type ObservationResult =
+  | { recognized: false; reason: string; unitState: UnitState; boloId: null }
+  | { recognized: true; reason: string; confidence: number; unitId: string | null; unitState: UnitState; boloId: string; heat: number; lastKnownPos: Ground }
+
+export type DispatchEvent =
+  | { type: 'witness_reporting'; chainId: string; witnessId: string; method: ReportMethod }
+  | { type: 'witness_reported'; chainId: string; witnessId: string; boloId: string; heat: number }
+  | { type: 'unit_questioning_witness'; unitId: string; witnessId: string; boloId: string }
+  | { type: 'unit_searching_perimeter'; unitId: string; boloId: string; targetPos: Ground }
+  | { type: 'bolo_searching'; boloId: string; lastKnownPos: Ground }
+  | { type: 'bolo_evaded'; boloId: string; district: string; descriptorHash: string }
+  | { type: 'unit_calm'; unitId: string; boloId: string }
+
+export interface DispatchSnapshot {
+  /** 0 to 5. */ heat: number; witnesses: WitnessChain[]; bolos: Bolo[]
+  units: (Omit<PatrolUnit, 'searchWaypoint'> & { searchWaypoint: Waypoint | null })[]
+}
+
+/** An incident on its way to being reported or witnessed. */
+interface Reportable { incidentId: string; kind: string; severity: number; pos: Place; district: string; suspectId: string | null; descriptor: Descriptor | null; now: number }
+
+export const WITNESS_STATES: readonly WitnessState[] = Object.freeze(['spotting', 'reporting', 'reported', 'intercepted', 'abandoned'])
+export const REPORT_METHODS: readonly ReportMethod[] = Object.freeze(['phone', 'flee_to_officer', 'yell'])
+export const UNIT_STATES: readonly UnitState[] = Object.freeze([
   'calm', 'investigating', 'questioning_witness', 'searching_perimeter', 'pursuing', 'standing_down',
 ])
-export const BOLO_STATES = Object.freeze(['active', 'searching', 'evaded', 'cleared'])
+export const BOLO_STATES: readonly BoloState[] = Object.freeze(['active', 'searching', 'evaded', 'cleared'])
 
 const SPOT_DELAY_S = 1.0
 const LOS_GRACE_S = 5.0
@@ -43,7 +137,7 @@ function hash01(seed: string) {
 }
 
 /** Normalize [x, z] or [x, y, z] position to [x, z] pair. */
-function pos2(p) {
+function pos2(p: Place | undefined): Ground {
   if (!Array.isArray(p)) return [0, 0]
   return [Number(p[0]) || 0, Number(p.length >= 3 ? p[2] : p[1]) || 0]
 }
@@ -52,7 +146,7 @@ function pos2(p) {
  * Compute tactical ring and flank search waypoints around the last-known sighting vector.
  * Units bias forward along `lastKnownVel` (if non-zero) and fan out across flanking perimeter angles.
  */
-export function computeSearchWaypoints(lastKnownPos, lastKnownVel = [0, 0], unitCount = 2, radius = 45) {
+export function computeSearchWaypoints(lastKnownPos: Place, lastKnownVel: Place = [0, 0], unitCount = 2, radius = 45): Waypoint[] {
   const [lx, lz] = pos2(lastKnownPos)
   const [vx, vz] = pos2(lastKnownVel)
   const speed = Math.hypot(vx, vz)
@@ -61,7 +155,7 @@ export function computeSearchWaypoints(lastKnownPos, lastKnownVel = [0, 0], unit
   const cx = lx + Math.cos(heading) * lead
   const cz = lz + Math.sin(heading) * lead
   const count = Math.max(1, Math.min(8, Math.floor(unitCount)))
-  const out: { role: string; pos: number[]; angle: number; radius: number }[] = []
+  const out: Waypoint[] = []
   for (let i = 0; i < count; i++) {
     // Lead unit takes forward/flank-0, remaining units form an encompassing perimeter ring.
     const angle = heading + (i * Math.PI * 2) / count
@@ -77,7 +171,7 @@ export function computeSearchWaypoints(lastKnownPos, lastKnownVel = [0, 0], unit
 }
 
 /** Choose witness reporting method & 4-8 s countdown deterministically. */
-function pickReportPlan(witness, incidentId) {
+function pickReportPlan(witness: Bystander, incidentId: string): { method: ReportMethod; countdown: number } {
   const r = hash01(`${incidentId}:${witness.id}`)
   if (witness.nearOfficer) {
     return { method: 'flee_to_officer', countdown: Number((4.0 + r * 2.0).toFixed(2)) }
@@ -87,6 +181,9 @@ function pickReportPlan(witness, incidentId) {
   }
   return { method: 'yell', countdown: Number((5.0 + r * 3.0).toFixed(2)) }
 }
+
+/** The engine that `createDispatch` makes. */
+export type Dispatch = ReturnType<typeof createDispatch>
 
 /**
  * Create the systemic Witness Chain & Tactical Dispatch engine.
@@ -100,16 +197,16 @@ export function createDispatch({
   standDownDuration = STAND_DOWN_S,
   witnessTtl = WITNESS_TTL_S,
   boloTtl = BOLO_TTL_S,
-} = {}) {
-  /** witnessChainId -> witness record */
-  const witnesses = new Map()
-  /** boloId -> BOLO warrant bound to descriptor */
-  const bolos = new Map()
-  /** unitId -> patrol unit FSM */
-  const units = new Map()
+}: DispatchOptions = {}) {
+  /** By chain id. */
+  const witnesses = new Map<string, WitnessChain>()
+  /** By BOLO id. */
+  const bolos = new Map<string, Bolo>()
+  /** By unit id. */
+  const units = new Map<string, PatrolUnit>()
   let seq = 0
 
-  const activeBoloForDescriptor = (descriptor: Readonly<{ hash: string; outfitHash: string; vehicleHash: string | null; masked: boolean; outfit: string; vehicle: string | null; summary: string }>) => {
+  const activeBoloForDescriptor = (descriptor: Descriptor): Bolo | null => {
     for (const b of bolos.values()) {
       if (b.status === 'cleared') continue
       if (descriptorsMatch(b.descriptor, descriptor).matched) return b
@@ -118,14 +215,14 @@ export function createDispatch({
   }
 
   /** Ensure patrol units exist and are assigned to a BOLO proportional to heat. */
-  const assignUnitsForBolo = (bolo, witnessPos: number[] | null, now: number) => {
+  const assignUnitsForBolo = (bolo: Bolo, witnessPos: Ground | null, now: number): PatrolUnit[] => {
     const needed = clamp(bolo.heat, 1, 5)
     const assigned = [...units.values()].filter((u) => u.boloId === bolo.id)
     const waypoints = computeSearchWaypoints(bolo.lastKnownPos, bolo.lastKnownVel, needed, bolo.searchRadius)
     for (let i = assigned.length; i < needed; i++) {
       const uid = `unit-${++seq}`
       const wp = waypoints[i % waypoints.length]
-      const unit = {
+      const unit: PatrolUnit = {
         id: uid,
         boloId: bolo.id,
         state: i === 0 && witnessPos ? 'investigating' : 'investigating',
@@ -147,7 +244,7 @@ export function createDispatch({
   }
 
   /** Escalate a reported crime (from witness completion or CCTV) into a descriptor-bound BOLO & dispatch. */
-  const fileReport = ({ incidentId, kind, severity, pos, district, suspectId, descriptor, reporterId, reporterPos, source, now }) => {
+  const fileReport = ({ incidentId, kind, severity, pos, district, suspectId, descriptor, reporterId, reporterPos, source, now }: Reportable & { reporterId: string; reporterPos?: Place; source: ReportSource }): { bolo: Bolo; units: PatrolUnit[] } => {
     const desc = descriptor ?? descriptorOf({})
     const p = pos2(pos)
     // Record in district WantedHistory first so repeat offenses in the district elevate Heat.
@@ -194,13 +291,13 @@ export function createDispatch({
   }
 
   /** Spawn witness chain records for perceiving civilians. */
-  const spawnWitnesses = ({ incidentId, kind, severity, pos, district, suspectId, descriptor, list, now, parentIncidentId = null }) => {
-    const created = []
+  const spawnWitnesses = ({ incidentId, kind, severity, pos, district, suspectId, descriptor, list, now, parentIncidentId = null }: Reportable & { list: Bystander[]; parentIncidentId?: string | null }): WitnessChain[] => {
+    const created: WitnessChain[] = []
     for (const w of list) {
       if (!w || !w.id || w.seesSuspect === false) continue
       const plan = pickReportPlan(w, incidentId)
       const chainId = `wit-${++seq}`
-      const rec = {
+      const rec: WitnessChain = {
         chainId,
         witnessId: String(w.id),
         incidentId,
@@ -257,7 +354,7 @@ export function createDispatch({
       witnesses: witnessList = [],
       cctvNodes = [],
       now = 0,
-    } = {}) {
+    }: IncidentReport = {}): IncidentResult {
       const perceiving = Array.isArray(witnessList) ? witnessList.filter((w) => w && w.id && w.seesSuspect !== false) : []
       const activeCctv = Array.isArray(cctvNodes) ? cctvNodes.filter((c) => c && c.id && c.active !== false) : []
 
@@ -278,7 +375,7 @@ export function createDispatch({
         incidentId, kind, severity, pos, district, suspectId, descriptor: desc, list: perceiving, now,
       })
 
-      let bolo = null
+      let bolo: Bolo | null = null
       const cctvIds: string[] = []
       if (activeCctv.length > 0) {
         for (const cam of activeCctv) cctvIds.push(String(cam.id))
@@ -328,7 +425,7 @@ export function createDispatch({
       descriptor = null,
       bystanders = [],
       now = 0,
-    } = {}) {
+    }: InterceptAsk = {}): InterceptResult {
       const target = chainId
         ? witnesses.get(chainId)
         : [...witnesses.values()].find((w) => w.witnessId === String(witnessId) && (w.state === 'spotting' || w.state === 'reporting'))
@@ -366,7 +463,7 @@ export function createDispatch({
       }
 
       // Secondary witness rule: if bystanders witness an intimidation (or high-severity bribe), spawn new witness chains!
-      const secondaryWitnesses = []
+      const secondaryWitnesses: SecondaryWitness[] = []
       if (act === 'intimidate' || (act === 'bribe' && target.severity >= 2)) {
         const seeingBystanders = (Array.isArray(bystanders) ? bystanders : [])
           .filter((b) => b && b.id && String(b.id) !== target.witnessId && b.seesSuspect !== false)
@@ -422,7 +519,7 @@ export function createDispatch({
       descriptor = null,
       committingAct = false,
       now = 0,
-    } = {}) {
+    }: Observation = {}): ObservationResult {
       const unit = unitId ? units.get(unitId) : [...units.values()][0]
       if (!hasLos) {
         if (unit) unit.hasLos = false
@@ -434,8 +531,8 @@ export function createDispatch({
       const v = pos2(vel)
 
       // 1. Check active / searching BOLOs first.
-      let matchedBolo = null
-      let matchInfo: { matched: boolean; confidence: number; reason: string } | null = null
+      let matchedBolo: Bolo | null = null
+      let matchInfo: Match | null = null // set wherever `matchedBolo` is
       for (const b of bolos.values()) {
         if (b.status !== 'active' && b.status !== 'searching') continue
         const m = descriptorsMatch(b.descriptor, observed)
@@ -518,8 +615,8 @@ export function createDispatch({
 
       return {
         recognized: true,
-        reason: matchInfo.reason,
-        confidence: matchInfo.confidence,
+        reason: matchInfo!.reason,
+        confidence: matchInfo!.confidence,
         unitId: spotter?.id ?? null,
         unitState: spotter?.state ?? 'pursuing',
         boloId: matchedBolo.id,
@@ -533,7 +630,7 @@ export function createDispatch({
      * Patrol units never see the swap; once in searching state they will fail to match the new descriptor
      * and stand down cleanly into `'evaded'`.
      */
-    notifyUnseenSwap({ boloId = null, newDescriptor = null, now = 0 } = {}) {
+    notifyUnseenSwap({ boloId = null, newDescriptor = null, now = 0 }: { /** Every one when left out. */ boloId?: string | null; newDescriptor?: Descriptor | null; now?: number } = {}): { updated: number } {
       let updated = 0
       for (const b of bolos.values()) {
         if (boloId && b.id !== boloId) continue
@@ -555,8 +652,8 @@ export function createDispatch({
     /**
      * Advance Witness Chain FSMs, BOLO search/evasion timers, and Tactical Dispatch unit states to `now` (seconds).
      */
-    tick(now = 0) {
-      const events = []
+    tick(now = 0): DispatchEvent[] {
+      const events: DispatchEvent[] = []
 
       // 1. Advance witness FSMs: spotting -> reporting -> reported.
       for (const w of witnesses.values()) {
@@ -678,7 +775,7 @@ export function createDispatch({
     },
 
     /** Current active Heat (0 when no active or searching BOLO). */
-    heat() {
+    heat(): number {
       let max = 0
       for (const b of bolos.values()) {
         if (b.status === 'active' || b.status === 'searching') max = Math.max(max, b.heat)
@@ -687,7 +784,7 @@ export function createDispatch({
     },
 
     /** Read full state snapshot for rules, UI, or tests. */
-    snapshot() {
+    snapshot(): DispatchSnapshot {
       return {
         heat: this.heat(),
         witnesses: [...witnesses.values()].map((w) => ({ ...w, pos: [...w.pos], witnessPos: [...w.witnessPos] })),
