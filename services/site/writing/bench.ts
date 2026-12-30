@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Publish-to-built latency for both stores, measured to the same end point: the write is
 // accepted, and the generator's output contains the post.
 //   cf dev running in writing/worker on 5977 with a FRESH persist dir (registration must be open)
@@ -13,7 +12,7 @@ import { execFileSync } from "node:child_process";
 import { build } from "../generator/build.ts";
 import { setupGit, publishGit } from "./store-git.ts";
 
-const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT ?? "playwright-core");
+const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT ?? "playwright-core") as typeof import("playwright");
 const ROOT = path.resolve(import.meta.dirname, "..");
 const scratch = process.argv[2] ?? fs.mkdtempSync(path.join(os.tmpdir(), "writing-bench-"));
 const RUNS = Number(process.argv[3] ?? 5);
@@ -22,6 +21,9 @@ const vars = Object.fromEntries(fs.readFileSync(path.join(import.meta.dirname, "
 const SITE = { ...(await import("../site.config.mjs")).default, title: "Bench", author: "Bench" };
 const session = fs.readFileSync(path.join(ROOT, "posts/ai-sessions-as-blocks/decision-sample.session.json"), "utf8");
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+
+/** A post as the Worker's /api/export tells it (worker/src/index.mjs), as far as it is read here. */
+interface ExportedPost { slug: string; index_md: string; files: Record<string, { sha256: string }> }
 
 const post = (slug: string, n: number) => ({
   slug,
@@ -64,10 +66,10 @@ await cdp.send("WebAuthn.addVirtualAuthenticator", { options: { protocol: "ctap2
 await page.goto(`${BASE}/edit`);
 await page.fill("#setup", vars.SETUP_TOKEN);
 await page.click("#register");
-await page.waitForFunction(() => /registered|closed/.test(document.querySelector("#out").textContent));
-if (/closed/.test(await page.locator("#out").textContent())) throw new Error("restart cf dev with a fresh --persist-to: registration is closed");
+await page.waitForFunction(() => /registered|closed/.test(document.querySelector("#out")!.textContent));
+if (/closed/.test((await page.locator("#out").textContent())!)) throw new Error("restart cf dev with a fresh --persist-to: registration is closed");
 await page.click("#login");
-await page.waitForFunction(() => /Signed in/.test(document.querySelector("#who").textContent));
+await page.waitForFunction(() => /Signed in/.test(document.querySelector("#who")!.textContent));
 
 const d1 = { write: [] as number[], build: [] as number[] };
 const exportDir = path.join(scratch, "d1");
@@ -84,7 +86,7 @@ for (let i = 0; i < RUNS; i++) {
   d1.write.push(ms(t0));
   // The builder: export everything, fetch blobs it lacks, build.
   const auth = { authorization: `Bearer ${vars.BUILD_TOKEN}` };
-  const { posts } = await (await fetch(`${BASE}/api/export`, { headers: auth })).json();
+  const { posts }: { posts: ExportedPost[] } = await (await fetch(`${BASE}/api/export`, { headers: auth })).json();
   const postsDir = path.join(exportDir, "posts");
   const cache = path.join(exportDir, "blobs");
   fs.mkdirSync(cache, { recursive: true });

@@ -1,7 +1,42 @@
-// @ts-nocheck
 // The page's clock and the frame recorder. Every frame is 1/60 s of page time and waits for the physics worker, so a take
 // is the same however slow the machine is. `take.at(ms)` starts the clock, `take.seed(n)` fixes Math.random, and
 // `take.frames(n)` waits n frames. While `__rec.active`, each drawn frame is read back and posted to the film set.
+// set.ts sends `browserInit` into the page, so it may use nothing of this module but types.
+import type { FilmEngine } from './director.ts'
+
+/** The page's clock while a film is shot. */
+export interface PageClock {
+  /** Starts the clock at `ms` of page time, or a second from now if that is past. */
+  at(ms: number): void
+  /** Fixes Math.random from here on. */
+  seed(n: number): void
+  frames(n: number): Promise<void>
+}
+
+/** What is being filmed, and how far it has come. The times are totals in milliseconds. */
+export interface FrameRecorder {
+  active: boolean
+  /** A frame is on its way from the GPU to the film set. */
+  busy: boolean
+  frames: number
+  maxFrames: number
+  shotId: string
+  error: string | null
+  /** Called once: with the last frame in, or on an error. */
+  doneResolve: (() => void) | null
+  mapMs: number
+  encMs: number
+  postMs: number
+}
+
+/** A canvas as it was configured last, and the buffer its frames are read back through. */
+interface Readback { device: GPUDevice; format: GPUTextureFormat; buf: GPUBuffer | null; bufSize: number }
+
+declare global {
+  var take: PageClock
+  var __rec: FrameRecorder
+}
+
 export const browserInit = () => {
   const FRAME = 1000 / 60
   const real = performance.now.bind(performance)
@@ -11,12 +46,12 @@ export const browserInit = () => {
   const asked = new Map<number, number>()
   let base: number | null = null, shown = 0, began = 0, seed: number | null = null, held = false, ids = 0
 
-  const rec = (globalThis.__rec = {
+  const rec: FrameRecorder = (globalThis.__rec = {
     active: false, busy: false, frames: 0, maxFrames: 0, shotId: '',
-    error: null as string | null, doneResolve: null, mapMs: 0, encMs: 0, postMs: 0,
+    error: null, doneResolve: null, mapMs: 0, encMs: 0, postMs: 0,
   })
 
-  const waits = () => rec.busy || (!!globalThis.engine?.clocks?.solving && real() - began < 5000)
+  const waits = () => rec.busy || (!!(globalThis.engine as FilmEngine | undefined)?.clocks?.solving && real() - began < 5000)
 
   performance.now = () => (base === null ? real() : base + Math.min(real() - began, FRAME * 0.98))
   globalThis.requestAnimationFrame = (each) => {
@@ -56,7 +91,7 @@ export const browserInit = () => {
     const configure = P.configure
     const current = P.getCurrentTexture
     const submit = GPUQueue.prototype.submit
-    const known = new Map()
+    const known = new Map<GPUCanvasContext, Readback>()
     const drawn = new Map<GPUCanvasContext, GPUTexture>()
     let due = false
     let oc: OffscreenCanvas | null = null, octx: OffscreenCanvasRenderingContext2D | null = null
@@ -104,13 +139,13 @@ export const browserInit = () => {
                 oc = new OffscreenCanvas(width, height)
                 octx = oc.getContext('2d', { alpha: false })
               }
-              const vf = new VideoFrame(k.buf.getMappedRange(), {
+              const vf = new VideoFrame(k.buf!.getMappedRange(), {
                 format: vfFmt, codedWidth: width, codedHeight: height,
                 layout: [{ offset: 0, stride }], timestamp: 0,
               })
-              octx.drawImage(vf, 0, 0)
+              octx!.drawImage(vf, 0, 0)
               vf.close()
-              k.buf.unmap()
+              k.buf!.unmap()
               const blob = await oc.convertToBlob({ type: 'image/jpeg', quality: 0.98 })
               const t2 = real()
               rec.encMs += t2 - t1
