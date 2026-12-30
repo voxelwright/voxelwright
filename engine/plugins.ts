@@ -80,8 +80,10 @@ export function found(dir: string): PluginFound[] {
 
 /** What a plugin's world side says to its page side: its state (the latest wins), something said once, or that the plugin is gone. */
 export interface PluginSays { plugin: string; state?: unknown; once?: unknown; gone?: true }
+/** What a rule may ask for, by name. It is the world's own table, whose entries may ask more of a rule than a plugin's do: here names are only put in and taken out. */
+export interface DoesTable { keys(): Iterable<string>; set(name: string, does: Does[string]): unknown; delete(name: string): unknown }
 /** What `plugger` is given of the world. */
-export interface PluggerOptions { does: Map<string, Does[string]>; dir: string; doors: Omit<World, 'pages' | 'was'>; post: (said: { page: PluginSays }) => void }
+export interface PluggerOptions { does: DoesTable; dir: string; doors: Omit<World, 'pages' | 'was'>; post: (said: { page: PluginSays }) => void }
 /** A plugin's default export (`world.ts`). */
 type Factory = (world: World) => WorldPlugin | null | undefined
 /** What a plugin answered with, and the names it adds to `does`. */

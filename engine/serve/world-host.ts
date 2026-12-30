@@ -55,7 +55,7 @@ export interface ServerGround {
   heroes: Uint8Array; landmarks: Uint8Array; tunnels: Uint8Array; rules: Uint8Array
   squares: Uint8Array | null; marks: Uint8Array | null; kerbs: Uint8Array | null; bridges: Uint8Array | null
   arrive: Arrival
-  /** An object of its host's, asked for once however many worlds want it. */ fetchOnce: (url: string) => Promise<{ status: number; body: Uint8Array | null }>
+  /** An object of its host's, asked for once however many worlds want it. */ fetchOnce: (url: string) => Promise<{ status: number; body: Uint8Array<ArrayBuffer> | null }>
 }
 /** What a page is told of the ground: all null in the generated town. */
 export interface GroundWord { release: string | null; pointer: string | null; arrive: Arrival | null }
@@ -119,7 +119,7 @@ export type ToWorld = Asking
   | { rule: RuleKept; kept?: unknown } | { talked: unknown }
   | { thought: Thought } | { voiced: boolean }
   /** An object of the release's host that it asked for (`wants`). */
-  | { got: { n: number; status: number; body: Uint8Array | null } }
+  | { got: { n: number; status: number; body: Uint8Array<ArrayBuffer> | null } }
   | { mends: { n: number | undefined; built: Box[] } } | { mends: { /** How far its clock is moved on first, ms. */ on: number }; id: number }
   | { hits: { by: string; list: Hit[] } } | { nudge: true } | { drive: DriveTold; id?: number } | { here: HereTold; id: number | undefined }
   | { plugins: { name: string; v: string }[]; id: number } | { swap: Buffer; id: number } | { swapped: true; id: number } | { flushDamage: true; id: number }

@@ -38,6 +38,16 @@ export interface Following { by: string; flee: boolean; keep: number }
 /** What a body can do, where a rule changed it (bodies.ts `CAN`). */
 export interface Can { pace?: number; jump?: number; climb?: number; fly?: number; fall?: number; down?: Vec3; cling?: boolean }
 
+/** A leap being made: from where to where, how far into it and how long it takes (seconds), and how high it goes. */
+export interface Leap { from: Vec3; to: Vec3; t: number; long: number; high: number }
+/** A wall being gone up: where its top is stood on. */
+export interface Scaling { x: number; y: number; z: number }
+/** A fall: the height it ends at, and how fast it goes by now (cells a second). */
+export interface Falling { y: number; speed: number }
+/** A way that was looked for and not found: to where, until when it is not looked for again, and what stopped it. */
+export interface NoWay { to: Ground; until: number; why: string }
+/** A place on a way, [x, z]; or [x, z, y] where it is leapt to. `move`: how the core's nav says it is reached, if not on foot. */
+export type Waypoint = (Ground | [x: number, z: number, y: number]) & { move?: number }
 /** Everyone with a body: someone at a page, someone who took a seat over the API (`seat`), or a rule's actor (`rule`). */
 export interface Person {
   by: string; name: string
@@ -46,9 +56,9 @@ export interface Person {
   /** Until when it lies knocked down, and until when it starts at something, by the world's clock (ms). */ down: number; flinch: number
   /** It has no page: the world moves it. */ seat?: boolean
   /** The rule whose actor it is, and the name that rule knows it by. `~`: let go, and on its way back. */ rule?: string; short?: string
-  goal?: Ground | null; goalY?: number; reach?: number; path?: Ground[] | undefined; pathTo?: Ground; stopped?: string; noWay?: number
+  goal?: Ground | null; goalY?: number; reach?: number; path?: Waypoint[] | undefined; pathTo?: Ground; stopped?: string; noWay?: NoWay | undefined
   follow?: Following; pace?: number; can?: Can; aloft?: boolean
-  leap?: unknown; scales?: unknown; falls?: unknown
+  leap?: Leap | undefined; scales?: Scaling | undefined; falls?: Falling | undefined
   /** A resident taken as an actor: its seed, its home and how far along its stride it was. */ was?: number; home?: number[]; stride?: number; back?: number
   look?: Look; skin?: string; skinAt?: number; move?: Moving; act?: Someone['act']; emote?: { n: number; name: string; since: number }
   /** The turn of its body, where a page flies upside down. */ frame?: Quat

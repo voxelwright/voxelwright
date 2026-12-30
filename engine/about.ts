@@ -13,7 +13,7 @@
 //
 // For world.ts, which owns the bodies (`folk`) and says what a cell is.
 import type { CoreSubset } from './page/core-abi.d.ts'
-import type { Can, Folk, Ground, Hear, KindAt, Person, Quat, RuleRef, Vec3, Want, Wrong } from './rules/records.ts'
+import type { Can, Folk, Ground, Hear, KindAt, Person, Quat, RuleRef, Vec3, Want, Waypoint, Wrong } from './rules/records.ts'
 
 /** How far apart the standing places a way is searched over are (cells), and how many may be looked at in one search: about a tenth of a second of the world's one thread at the very most. */
 const GRID = 4, LOOKED_MOST = 900
@@ -43,20 +43,8 @@ const WASM_SEARCHES_PER_TICK = 12
 /** Maximum vertical rise supported by Rust WASM nav climb edges (CLIMB_MAX = 64). */
 const WASM_CLIMB_MAX = 64
 
-/** A leap being made: from where to where, how far into it and how long it takes (seconds), and how high it goes. */
-export interface Leap { from: Vec3; to: Vec3; t: number; long: number; high: number }
-/** A wall being gone up: where its top is stood on. */
-export interface Scaling { x: number; y: number; z: number }
-/** A fall: the height it ends at, and how fast it goes by now (cells a second). */
-export interface Falling { y: number; speed: number }
-/** A way that was looked for and not found: to where, until when it is not looked for again, and what stopped it. */
-export interface NoWay { to: Ground; until: number; why: string }
-/** A place on a way, [x, z]; or [x, z, y] where it is leapt to. `move`: how the core's nav says it is reached, if not on foot. */
-export type Waypoint = (Ground | [x: number, z: number, y: number]) & { move?: number }
 /** A person as they are moved here: the record of rules/records.ts, with what only this file writes in it. */
-export interface Body extends Omit<Person, 'leap' | 'scales' | 'falls' | 'noWay' | 'path'> {
-  leap?: Leap | undefined; scales?: Scaling | undefined; falls?: Falling | undefined; noWay?: NoWay
-  path?: Waypoint[] | undefined
+export interface Body extends Person {
   /** When its way was found, whether the core found it, and how often in a row such a way was refused on the spot. */ pathAt?: number; pathWasm?: boolean; wasmFails?: number
   /** What kept its way from going all the way. */ short_of?: string | undefined
   /** Until when it climbs onto something, by the world's clock (ms). */ climbs?: number
@@ -118,9 +106,9 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
   /** Who a step from one place to another would press into: someone within a body's width of where it ends, and nearer than where it began. */
   const pressed = (fx: number, fz: number, x: number, z: number, by = APART) => { for (const o of crowd) { const d = Math.hypot(o.at[0] - x, o.at[2] - z); if (d < by && d < Math.hypot(o.at[0] - fx, o.at[2] - fz) - 1e-6) return o } return null }
   /** Whether a place is clear of everyone but one body (its own): for whoever puts a body somewhere. */
-  const blocked = (x: number, z: number, but: { by: string } | null, y?: number) => { for (const o of folk.values()) if (o !== but && !o.gone && (y === undefined || Math.abs(o.at[1] - y) < tall) && Math.hypot(o.at[0] - x, o.at[2] - z) < APART) return o; return null }
+  const blocked = (x: number, z: number, but: { by: string } | null | undefined, y?: number) => { for (const o of folk.values()) if (o !== but && !o.gone && (y === undefined || Math.abs(o.at[1] - y) < tall) && Math.hypot(o.at[0] - x, o.at[2] - z) < APART) return o; return null }
   /** The place nearest a place where a body would stand in nobody, and can stand (`can`): itself, or as few steps to one side as there is room. */
-  const room = (x: number, z: number, but: { by: string } | null, can: (x: number, z: number) => boolean = () => true): Ground => {
+  const room = (x: number, z: number, but: { by: string } | null | undefined, can: (x: number, z: number) => boolean = () => true): Ground => {
     if (!blocked(x, z, but)) return [x, z]
     for (let ring = 1; ring <= 6; ring++) {
       const r = APART * ring + 1, n = Math.floor(2 * Math.PI * r / (APART + 1))
@@ -791,6 +779,5 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
     for (const [name, m] of Object.entries(from).slice(0, MARKS_MOST)) if (/^[a-z0-9][a-z0-9-]{0,23}$/.test(name) && Array.isArray(m?.at) && m.at.length === 2 && m.at.every((v: number) => Number.isFinite(v) && Math.abs(v) < 2 ** 30) && Number.isFinite(m.within) && m.within > 0) mine.set(name, { at: [m.at[0], m.at[1]], within: Math.min(MARK_WITHIN_MOST, m.within) })
     if (mine.size) marks.set(id, mine)
   }
-  // `step` takes a person as the world has them, for the reason given in `prepareTick`.
-  return { blocked, room, step: step as (p: Person, now: number, tick: number, stepDt?: number) => boolean, mark, nearness, dropped: (id: string) => { marks.delete(id) }, stats, way, kept, back, setThreats, fleeVector }
+  return { blocked, room, step, mark, nearness, dropped: (id: string) => { marks.delete(id) }, stats, way, kept, back, setThreats, fleeVector }
 }

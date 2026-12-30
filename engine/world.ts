@@ -86,7 +86,7 @@ import { directorCityBrief } from './make/director.ts'
 import { text } from './text.ts'
 import { reading } from './ground.ts'
 import { mending } from './mends.ts'
-import { puttingBack } from './put-back.ts'
+import { puttingBack, type GroundTile } from './put-back.ts'
 import { AnchorZoneManager, ballRows, blocksOf, healable, rowsOf as cellRows, worldRows } from './anchor-zones.ts'
 import { dropped, forget, ground as groundOf, preloadGround, hold, holding as tilesHeld, holds, levels, owned, owning, prepare, shares, unpin } from './page/bay.ts'
 import type { Box, RealmKept, RuleKept, ThingAsked } from './serve/asks.ts'
@@ -152,7 +152,7 @@ interface WorldGiven {
   core: string | Uint8Array<ArrayBuffer>
   ground?: ReturnType<typeof groundHanded>
   anchorZones?: AnchorsKept | null; mends?: { minutes: number; since: number } | null
-  plugins?: string; fineDir?: string; valet?: WorldHostContext['valet']
+  plugins: string; fineDir?: string; valet?: WorldHostContext['valet']
 }
 // This file is only ever run as a thread, so its port is there, and `workerData` is what the host gave. Node's own types say
 // `MessagePort | null` and `any`: these two say what the imported names are, once, and every message below is held to them.
@@ -192,15 +192,6 @@ interface OwnThings { retune: (a: Alive, motor: Motor) => void }
 interface OwnBlows { blast: (at: Vec3, radius: number, spark: boolean) => void }
 /** A resident a rule let go, on their way back to their round. */
 type Returning = Body & { was: number; home: Vec3; back: number }
-/** What about.ts gives: how bodies get about, and the places rules mark. */
-interface Getting {
-  /** The nearest place to (x, z) that nobody stands at and `can` allows, but for `but`. */ room(x: number, z: number, but: Person | null | undefined, can: (x: number, z: number) => boolean): number[]
-  /** A body's next step: whether it moved. */ step(p: Person, now: number, tick: number, seconds: number): boolean
-  mark: Does; nearness(): void; dropped(rule: string): void
-  /** A rule's marks as they are to be kept, and put back as they were. */ kept(rule: string): Record<string, unknown> | undefined; back(rule: string, kept: unknown): void
-}
-/** How the ground's files are read (ground.ts `reading`), as bay.ts asks for them. */
-type Reading = Required<Pick<Parameters<typeof hold>[0], 'read' | 'passed'>>
 /** What a rule sent, of which these are numbers if they are finite: each is looked at so before it is used. */
 type WithNumbers<Keys extends string> = Want & { [K in Keys]?: number }
 /** A page that has gone: when, where they stood, how a rule had them look, and the place in a thing that is kept for them, or was and is lost. */
@@ -333,7 +324,7 @@ const sfFeetAt = (x: number, z: number) => { const ix = Math.round(x), iz = Math
 if (GROUND) {
   // What is not yet on disk is asked of the server's own thread, which asks the host once for everyone (ground.ts `once`).
   const fetcher = (url: string) => new Promise<Got>((resolve) => { const n = ++fetching; fetches.set(n, resolve); parentPort.postMessage({ wants: { n, url } }) })
-  const { read, passed } = reading({ pointer: GROUND.pointer, bytes: Buffer.from(GROUND.bytes), cache: GROUND.cache, remote: GROUND.remote, fetcher }) as Reading
+  const { read, passed } = reading({ pointer: GROUND.pointer, bytes: Buffer.from(GROUND.bytes), cache: GROUND.cache, remote: GROUND.remote, fetcher })
   // A tile taken after the solver was asked about its place (it kept air there) has the solver make its cells there
   // again (lib.rs `world_regrow`), past its edge as far as a sector reaches. Done again once everything asked for has
   // come (`fresh`), for what was asked meanwhile of a place whose tile was still on its way.
@@ -1202,7 +1193,7 @@ function seat(m: Seating) {
     // On the pavement north of where the town starts (in a released world, by where one arrives), unless a place is
     // given; at the height the world has ground there.
     const [jx, jz] = joinAt(m)
-    const [x, z] = getting.room(jx, jz, p, (x: number, z: number) => stand(x, z) !== null) as Ground
+    const [x, z] = getting.room(jx, jz, p, (x: number, z: number) => stand(x, z) !== null)
     const feet = stand(x, z)
     if (feet === null) return { error: 'there is no room to stand there' }
     p = { by: m.by, name: m.by, seat: true, at: [x, feet, z], yaw: m.yaw ?? Math.PI, goal: null, stopped: '', down: 0, flinch: 0, last: now, told: 0 }
@@ -1726,7 +1717,7 @@ function handleSocial(req: Of<'social'>) {
 }
 
 /** How bodies get about: round what is in the way, after or away from someone, and who is near whom (about.ts). */
-const getting = about({ folk, footing, kind: (x: number, y: number, z: number) => core.world_kind(x, y, z), tall: TALL, pace: PACE, say: inTheWay, hear: (rule: string | undefined, event: string, e: object) => ruled.happen(event, e, rule), rate: () => 1, core: () => core, clock: simNow } as Parameters<typeof about>[0]) as Getting
+const getting = about({ folk, footing, kind: (x: number, y: number, z: number) => core.world_kind(x, y, z), tall: TALL, pace: PACE, say: inTheWay, hear: (rule: string | undefined, event: string, e: object) => ruled.happen(event, e, rule), rate: () => 1, core: () => core, clock: simNow })
 // Ten times a second: bodies with somewhere to go take a step by the world's own capped simulation clock, and everyone is told where they are.
 let ticks = 0, actorLastSim = worldClockMs
 setInterval(() => {
@@ -1963,7 +1954,7 @@ const does: Map<string, Does> = miniGameCommands((id, rule) => {
   installGame(owner, [...previous.filter((r) => r.kind !== rule.kind), rule])
 })
 /** What the rule whose answer is being done now was answering: the name of what it heard, or '' when nothing of a rule's is being done. */
-let during = '', duringMeta: unknown = null
+let during = '', duringMeta: { askDepth?: number } | null = null
 /**
  * A rule's actor has finished saying something: rules that listen for `spoke` are told, the actor's own rule too
  * (`mine`). It is not `said`: a rule that answers what people say does not hear actors, so nothing that only
@@ -2008,7 +1999,7 @@ does.set('actor', (rule, w: WithNumbers<'pace' | 'keep' | 'reach' | Powers>, now
   if (w.at !== undefined || !p) {
     if (!pair(w.at)) { wrong(p ? `actor "${id}": where to put it is at: [x, z]` : `actor "${id}" is not in the world yet: it needs a place, at: [x, z]`); return }
     // Where it was asked for, or a step to one side if someone stands there: nobody is put inside anybody.
-    const [x, z] = getting.room(Math.round(w.at[0]), Math.round(w.at[w.at.length - 1]), p, (x: number, z: number) => stand(x, z) !== null) as Ground, feet = stand(x, z)
+    const [x, z] = getting.room(Math.round(w.at[0]), Math.round(w.at[w.at.length - 1]), p, (x: number, z: number) => stand(x, z) !== null), feet = stand(x, z)
     if (feet === null) { wrong(`there is no room for actor "${id}" to stand at ${x}, ${z}`); return }
     if (!p) {
       let mine = 0
@@ -2973,7 +2964,7 @@ const back = !workerData.mends ? null : puttingBack({
   // Each by a cell in its middle: a box needs those as well whose edge is near it (page/bay/residency.ts `keysOf`).
   tiles: ([x0, , z0, x1, , z1]: Box) => {
     if (!GROUND || holds(core, x0, z0, x1, z1, 1)) return []
-    const { size } = levels()[0], reach = 96, on = (v: number) => Math.floor(v / size), out: number[][] = []
+    const { size } = levels()[0], reach = 96, on = (v: number) => Math.floor(v / size), out: GroundTile[] = []
     for (let x = on(x0 - reach); x <= on(x1 - 1 + reach); x++) for (let z = on(z0 - reach); z <= on(z1 - 1 + reach); z++) {
       const [mx, mz] = [x, z].map((t) => Math.floor((t + 0.5) * size))
       if (!holds(core, mx, mz, mx + 1, mz + 1, 1)) out.push([mx, mz, mx + 1, mz + 1])
@@ -2982,13 +2973,14 @@ const back = !workerData.mends ? null : puttingBack({
   },
   hold: async (t: Columns, pins: object[]) => { const why = await groundOf(core, ...t, 1, GROUND_WAIT, pins); fresh(); return why },
   free: unpin,
-} as Parameters<typeof puttingBack>[0])
+})
 // Whoever is silent while their page loads again comes back to where they stood.
 const mendsPeople = () => [...folk.values(), ...[...away.values()].filter((a) => mends!.clock() - a.t < AWAY_KEPT * 1000)]
 mends = back && mending({
-  ...workerData.mends, ...back, post: (m: FromWorld) => parentPort.postMessage(m), busy: () => !!swapping || stopped, fail: (e: unknown) => fail(e),
+  // (`back` is there only where `mends` is.)
+  ...workerData.mends!, ...back, post: (m: FromWorld) => parentPort.postMessage(m), busy: () => !!swapping || stopped, fail: (e: unknown) => fail(e),
   people: mendsPeople,
-} as Parameters<typeof mending>[0])
+})
 
 // Its own clock: sixty times a second while anything moves, burns or flows, or a shot is on its way.
 let last = performance.now()
