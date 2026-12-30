@@ -1,7 +1,8 @@
-// node engine/perf/mcp-perf.test.mjs — offline fixtures plus marchVis when Vulkan and naga are available.
+// node engine/perf/mcp-perf.test.mjs [--unit] — offline fixtures, plus marchVis when Vulkan and naga are available.
+// --unit leaves out the live Vulkan test.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
@@ -37,11 +38,11 @@ async function call(tool, args, error) {
   return result.structuredContent
 }
 
-test('tools/list advertises six distinct Perf Lab tools with closed object schemas', async () => {
+test('tools/list advertises seven distinct Perf Lab tools with closed object schemas', async () => {
   const tools = await mcp.listTools()
   assert.equal(new Set(tools.map(t => t.name)).size, tools.length)
   const lab = tools.filter(t => t.name.startsWith('game_perf_'))
-  assert.deepEqual(lab.map(t => t.name).sort(), ['ab', 'autopsy', 'frame_bench', 'isa', 'mem_ledger', 'tape'].map(n => 'game_perf_' + n))
+  assert.deepEqual(lab.map(t => t.name).sort(), ['ab', 'autopsy', 'ceilings', 'frame_bench', 'isa', 'mem_ledger', 'tape'].map(n => 'game_perf_' + n))
   const { iters } = lab.find(t => t.name === 'game_perf_frame_bench').inputSchema.properties
   assert.equal(iters.minimum, 2)
   assert.equal(iters.multipleOf, 2)
@@ -204,6 +205,13 @@ test('default Wasm and symbols come from the provider checkout, independent of t
     err => err.message.includes('does not exist') && !err.message.includes('symbols: false'))
   const verified = await callPerf('game_perf_tape', { action: 'verify', tape: await makeTape() })
   assert.ok(verified.ok)
+  // Only this checkout's tiny core exports what the tape calls, so a successful replay proves the default.
+  const out = join(root, 'ceilings')
+  const scanned = await callPerf('game_perf_ceilings', { action: 'scan', tape: await makeTape(), out })
+  assert.deepEqual(scanned.domainsAnalyzed, ['worker-tape'])
+  const replay = JSON.parse(readFileSync(join(out, 'raw-tape.json'), 'utf8'))
+  assert.equal(replay.ok, true)
+  assert.equal(replay.wasm.build.bytes, wasm.length)
 })
 
 test('memory ledger attributes a transient spike and judges the phone budget', async () => {
@@ -220,6 +228,53 @@ test('memory ledger attributes a transient spike and judges the phone budget', a
   assert.equal(result.budget.campaignTarget.pass, true)
 })
 
+test('ceilings fuses saved reports and scans an offline source, with targets and an out folder', async () => {
+  const stats = { count: 8, totalMs: 95, meanMs: 11.8, p50Ms: 10.2, p95Ms: 11, p99Ms: 18.3, maxMs: 18.3 }
+  const tape = json('tape-report.json', { ok: true, wasm: { ok: true, mismatches: 0, perExport: { bodies_blast: stats } } })
+  const out = join(dir, 'ceilings')
+  const fused = await call('ceilings', { action: 'fuse', tape, out })
+  assert.deepEqual(fused.domainsAnalyzed, ['worker-tape'])
+  assert.equal(fused.leaderboards.workerTape[0].target, 'bodies_blast')
+  assert.deepEqual(JSON.parse(readFileSync(join(out, 'ceilings.json'), 'utf8')), fused)
+  const frame = json('frame-report.json', { frame: { view: 'clay-wide', width: 1280, height: 720, scale: 1, passes: [{ label: 'march-shade' }] },
+    rows: [{ name: 'no-USE_GTAO', baseMs: 9.2, candMs: 6.9, medianSavedMs: 2.3, savedPct: 25, minSavedMs: 2.1, maxSavedMs: 2.5, bitExact: false, differingPixels: 8, totalPixels: 921600 }] })
+  const ablated = await call('ceilings', { action: 'fuse', frame: [frame] })
+  assert.deepEqual(ablated.domainsAnalyzed, ['gpu-ablation'])
+  assert.equal(ablated.leaderboards.gpuAblation[0].target, 'march-shade/no-USE_GTAO')
+  const samples = [100, 1900, 100].map((mib, tS) => {
+    const liveBytes = mib * 1024 ** 2
+    return { tS, totalBytes: liveBytes, ledger: { totalLiveBytes: liveBytes, categories: {},
+      tags: [{ tag: 'wasm:linear', category: 'wasm', liveBytes, peakBytes: liveBytes, cumulativeBytes: liveBytes, activeCount: 1 }] } }
+  })
+  const mem = json('ceilings-timeline.json', { samples })
+  for (const targets of [{ phoneCampaignMiB: 1500 }, '{"phoneCampaignMiB":1500}']) {
+    const scanned = await call('ceilings', { action: 'scan', mem, targets })
+    assert.deepEqual(scanned.domainsAnalyzed, ['memory'])
+    assert.equal(scanned.targets.phoneCampaignMiB, 1500)
+  }
+})
+
+test('ceilings rejects options that do not apply and reports bad inputs', async () => {
+  const refuse = (args, error) => call('ceilings', args, error)
+  await refuse({ action: 'run' }, /action.*fuse.*scan/)
+  await refuse({ action: 'fuse' }, /at least one domain input/)
+  await refuse({ action: 'fuse', isa: true }, /saved report path/)
+  await refuse({ action: 'fuse', mem: 'a.json', frameVis: true }, /fuse does not accept frameVis/)
+  await refuse({ action: 'fuse', frame: [] }, /frame needs a list/)
+  await refuse({ action: 'fuse', mem: join(dir, 'missing.json') }, /--mem file not found/)
+  await refuse({ action: 'fuse', mem: 'a.json', targets: [1] }, /targets must be a nonempty string/)
+  await refuse({ action: 'fuse', symbols: false }, /symbols must be a nonempty string/)
+  await refuse({ action: 'scan' }, /at least one source/)
+  await refuse({ action: 'scan', frame: ['a.json'] }, /scan does not accept frame/)
+  await refuse({ action: 'scan', isa: 'isa.json' }, /isa: true/)
+  await refuse({ action: 'scan', frameVis: 'yes' }, /frameVis must be true or false/)
+  await refuse({ action: 'scan', mem: 'a.json', view: 'tower' }, /view needs frameVis or frameShade/)
+  await refuse({ action: 'scan', mem: 'a.json', wasm: 'core.wasm' }, /wasm needs tape/)
+  await refuse({ action: 'scan', mem: 'a.json', isaPass: 'all' }, /isaPass needs isa: true/)
+  await refuse({ action: 'scan', mem: 'a.json', iters: 4 }, /iters needs frameVis or frameShade/)
+  await refuse({ action: 'scan', mem: 'a.json', symbols: 'core.symbols.json' }, /symbols needs autopsy/)
+})
+
 test('invalid arguments return actionable MCP errors and leave the server usable', async () => {
   await call('isa', { pass: 'marchVis', wgsl: 'a.wgsl' }, /exactly one/)
   await call('isa', { diff: ['one.wgsl'] }, /two WGSL paths/)
@@ -234,7 +289,7 @@ test('invalid arguments return actionable MCP errors and leave the server usable
   assert.equal((await call('ab', { action: 'presets' })).presets.length, 9)
 })
 
-test('live ISA inspects marchVis, a material and WGSL files including a diff when supported', async t => {
+test('live ISA inspects marchVis, a material and WGSL files including a diff when supported', { skip: process.argv.includes('--unit') && '--unit' }, async t => {
   const { findNaga, listDevices } = await import('./shader-isa.mjs')
   try {
     findNaga()

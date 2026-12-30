@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Unit + live RTX 4090 Vulkan hardware smoke tests for engine/perf/shader-isa.mjs (#2862).
-// Run: node engine/perf/shader-isa.test.mjs
+// Run: node engine/perf/shader-isa.test.mjs [--unit]   (--unit: no Vulkan device is asked for anything)
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -158,7 +158,8 @@ try {
 
 let hasHw = false
 let hwSkipReason = ''
-if (!hasCxx) hwSkipReason = `C++ compiler '${cxx}' not installed`
+if (process.argv.includes('--unit')) hwSkipReason = '--unit'
+else if (!hasCxx) hwSkipReason = `C++ compiler '${cxx}' not installed`
 else if (!hasVulkanLib) hwSkipReason = 'libvulkan.so not installed'
 else if (!hasNaga) hwSkipReason = 'naga CLI not installed'
 else {

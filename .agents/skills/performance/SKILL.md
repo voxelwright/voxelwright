@@ -69,3 +69,7 @@ Read the full hot path before judging a line:
 7. **City scale & phone RAM (Rules 13–14):** no O(N²) pairs, unbounded caches, missing `BUDGETS` caps, or un-reclaimed scratch high-water marks.
 
 Report each finding with `file:line`, class (`bug`, `chain risk`, `design choice`), rule number, evidence, player effect (`stutter`, `frame time`, `memory`, `load time`), smallest fix, and confidence (`high`, `medium`, `low`).
+
+## Perf Lab
+
+Before hand-rolling a probe, use the Perf Lab: `npm --prefix engine run -s perf` on the command line, or the `game_perf_*` MCP tools. It ranks what is left, isolates shader, pass, late-frame, memory and physics costs, and judges a change by paired A/B. Workflow, outputs and limits: [guide/perf-lab.md](../../../guide/perf-lab.md).

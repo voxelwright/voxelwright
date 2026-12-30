@@ -39,6 +39,16 @@ export const perfTools = [
   tool('ab', 'List paired benchmark presets, judge a saved matched.json, or plan a dry run with preset, base and cand (SF directories or URLs). No captures are launched.', {
     action: choice('presets', 'judge', 'plan'), matched: text, preset: text, base: text, cand: text, metric: text, pairs: count, maxAttempts: count,
   }),
+  tool('ceilings', 'Rank the Pareto ceilings across Perf Lab reports. fuse reads saved JSON reports: isa, frame, autopsy, mem, tape. scan runs the chosen sources first: isa true, frameVis, frameShade, autopsy trace, mem timeline, tape.', {
+    action: choice('fuse', 'scan'),
+    isa: { anyOf: [text, { type: 'boolean' }], description: 'fuse: saved ISA report path. scan: true to inspect the engine passes.' },
+    isaPass: choice('all', 'marchVis', 'marchShade', 'taa', 'puffs'),
+    frame: { type: 'array', items: text, minItems: 1, description: 'fuse only: saved frame ablation report paths.' },
+    frameVis: { type: 'boolean' }, frameShade: { type: 'boolean' }, view: choice('clay-calm', 'clay-wide', 'tower'),
+    iters: { type: 'integer', minimum: 2, multipleOf: 2 }, autopsy: text, symbols: text, mem: text, tape: text,
+    wasm: { ...text, description: 'scan with tape; default engine/page/core.wasm' },
+    targets: { anyOf: [text, { type: 'object' }], description: 'Target overrides as an object, JSON text or a .json path.' }, out: text,
+  }),
 ]
 
 // The bridge and direct JSON-RPC clients can bypass client-side schema validation.
@@ -51,9 +61,15 @@ function validate(name, args) {
     if (!Object.hasOwn(schema.properties, key)) throw Error(name + ' has no argument ' + key)
     const spec = schema.properties[key]
     if (spec.enum && !spec.enum.includes(value)) throw Error(key + ' must be one of ' + spec.enum.join(', '))
-    if (key === 'symbols' && value === false) continue
+    // The non-string branch of a union (symbols false, isa true, a targets object); strings are checked below.
+    const other = spec.anyOf?.[1]
+    if (other && value !== null && !Array.isArray(value) && typeof value === other.type && (!('const' in other) || value === other.const)) continue
     if (spec.type === 'array') {
-      if (!Array.isArray(value) || value.length !== 2 || !value.every(s => typeof s === 'string' && s.trim())) throw Error('diff needs two WGSL paths')
+      if (!Array.isArray(value) || value.length < spec.minItems || value.length > (spec.maxItems ?? Infinity) || !value.every(s => typeof s === 'string' && s.trim())) {
+        throw Error(key === 'diff' ? 'diff needs two WGSL paths' : key + ' needs a list of nonempty paths')
+      }
+    } else if (spec.type === 'boolean') {
+      if (typeof value !== 'boolean') throw Error(key + ' must be true or false')
     } else if (spec.type === 'number' || spec.type === 'integer') {
       if (!Number.isFinite(value) || (spec.type === 'integer' && !Number.isSafeInteger(value)) ||
           value < spec.minimum || value <= spec.exclusiveMinimum || value > spec.maximum) throw Error('Invalid ' + key + ' value: ' + value)
@@ -165,6 +181,23 @@ async function run(name, args) {
       if (maxAttempts) rest['max-attempts'] = maxAttempts
       const command = action === 'judge' ? ['judge', resolve(matched)] : ['run', '--dry-run']
       return abReport(main, [...command, '--json', ...flags(rest)])
+    }
+    case 'game_perf_ceilings': {
+      if (action === 'fuse') {
+        const extra = Object.keys(options).filter(key => !['isa', 'frame', 'autopsy', 'mem', 'tape', 'targets', 'out'].includes(key))
+        if (extra.length) throw Error('fuse does not accept ' + extra.join(', '))
+        if (typeof args.isa === 'boolean') throw Error('fuse takes isa as a saved report path; use scan to inspect')
+        const { fuseFiles } = await import('../perf/ceilings.mjs')
+        return fuseFiles(options)
+      }
+      if (args.frame) throw Error('scan does not accept frame; set frameVis or frameShade, or use fuse with saved reports')
+      if (typeof args.isa === 'string') throw Error('scan takes isa: true; use fuse for a saved ISA report')
+      for (const [key, ok, needs] of [['isaPass', args.isa, 'isa: true'], ['view', args.frameVis || args.frameShade, 'frameVis or frameShade'],
+        ['iters', args.frameVis || args.frameShade, 'frameVis or frameShade'], ['symbols', args.autopsy, 'autopsy'], ['wasm', args.tape, 'tape']]) {
+        if (args[key] !== undefined && !ok) throw Error(key + ' needs ' + needs)
+      }
+      const { scanCeilings } = await import('../perf/ceilings.mjs')
+      return scanCeilings(args.tape ? { ...options, wasm: args.wasm ?? pageFile('core.wasm') } : options)
     }
     default: throw Error('Unknown Perf Lab tool ' + name)
   }

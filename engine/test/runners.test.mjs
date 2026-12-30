@@ -75,6 +75,17 @@ test('all.mjs --changed picks up formerly orphaned suites and flags standalone c
   assert.match(standalone.stdout, /node engine\/test\/player\.mjs/)
 })
 
+test('all.mjs --changed keeps a Perf Lab change to the Perf Lab checks (#2862)', () => {
+  const listed = (file) => {
+    const r = runNode('test/all.mjs', ['--changed', '--list'], { ENGINE_CHANGED_FILES: file })
+    assert.equal(r.status, 0, r.stdout + r.stderr)
+    return r.stdout.trim().split('\n').at(-1).split(', ').sort()
+  }
+  assert.deepEqual(listed('engine/perf/ab-lib.mjs'),
+    ['ab', 'autopsy', 'ceilings-unit', 'frame-unit', 'isa-unit', 'mcp', 'mem-unit', 'tape'].map((n) => 'perf-' + n).sort())
+  assert.deepEqual(listed('engine/studio/perf.mjs'), ['perf-mcp', 'types'])
+})
+
 test('all.mjs validates --timeout and kills a hanging check after --timeout seconds', () => {
   for (const bad of [['--timeout', '0'], ['--timeout', 'abc'], ['--timeout']]) {
     const r = runNode('test/all.mjs', [...bad, '--list'])

@@ -1406,6 +1406,14 @@
     ],
     "engine/serve/protocol.mjs": "lines:^export const (LOG_MOST|FIELD_MOST|CONTROLS_MOST|FACTS_MOST)|^const (SIDE_MOST|STRANGER_RECORD_MOST) "
   },
+  "guide/perf-lab.md": {
+    "engine/perf/cli.mjs": "lines:^(name|script): '",
+    "engine/studio/perf.mjs": "lines:^tool\\('|timeout: ",
+    "engine/perf/ab.mjs": "lines:^const (EXIT|USAGE_EXIT) =",
+    "engine/perf/ab-lib.mjs": "lines:^(lateGaps|excessMs|gpuMedianMs|peakMiB): \\{ label:|^export const (GUARDRAILS|SIGN_P_MAX) =",
+    "engine/perf/autopsy-lib.mjs": "lines:^export const DIAGNOSES =",
+    "engine/test/all.mjs": "lines:^\\['perf-"
+  },
   "guide/plugin-types.md": {
     "engine/page/plugins.ts": "types"
   },
