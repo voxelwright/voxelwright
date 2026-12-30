@@ -12,12 +12,16 @@ export interface CoreStamp {
   wasmOpt: string | null
   /** The optimising arguments it ran with, or null when it did not run. */
   optFlags: string | null
+  /** The Cargo profile core/build.mjs built with. Absent in a core stamped before #2872. */
+  profile?: string
 }
 
 export interface CoreBuild {
   rustc: string | null
   wasmOpt: string | null
   optFlags: string | null
+  /** The Cargo profile, where the stamp names one (`release` is what players get). */
+  profile?: string
   /** The file as served. */
   bytes: number
   /** Its SHA-256, first 12 hex digits (null where the page has no `crypto.subtle`: plain http off this machine). */
@@ -79,8 +83,9 @@ export function readStamp(wasm: Uint8Array): CoreStamp | null {
     const cursor = { at: body }, length = leUint(wasm, cursor), data = cursor.at + length
     if (!(data <= end) || text.decode(wasm.subarray(cursor.at, data)) !== CORE_SECTION) continue
     try {
-      const { rustc, wasmOpt = null, optFlags = null } = (JSON.parse(text.decode(wasm.subarray(data, end))) ?? {}) as Record<string, unknown>
-      return word(rustc) && (wasmOpt === null || word(wasmOpt)) && (optFlags === null || word(optFlags)) ? { rustc, wasmOpt, optFlags } : null
+      const { rustc, wasmOpt = null, optFlags = null, profile } = (JSON.parse(text.decode(wasm.subarray(data, end))) ?? {}) as Record<string, unknown>
+      return word(rustc) && (wasmOpt === null || word(wasmOpt)) && (optFlags === null || word(optFlags)) && (profile === undefined || word(profile))
+        ? { rustc, wasmOpt, optFlags, ...(profile === undefined ? {} : { profile }) } : null
     } catch { return null }
   }
   return null
@@ -108,6 +113,7 @@ export async function coreBuildOf(wasm: Uint8Array<ArrayBuffer>): Promise<CoreBu
     rustc: stamp?.rustc ?? null,
     wasmOpt: stamp?.wasmOpt ?? null,
     optFlags: stamp?.optFlags ?? null,
+    ...(stamp?.profile === undefined ? {} : { profile: stamp.profile }),
     bytes: wasm.length,
     sha256: digest && Array.from(digest.subarray(0, 6), (b) => b.toString(16).padStart(2, '0')).join(''),
   }

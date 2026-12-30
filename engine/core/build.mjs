@@ -15,7 +15,7 @@
 // keeps its build stamp but never carries those names or DWARF sections.
 //
 // A release build is then optimised by binaryen's `wasm-opt` when it is on PATH (`VW_REQUIRE_WASM_OPT=1`, set by the
-// deploy, fails without it). Every build is stamped with its compiler and optimiser (page/core-meta.ts), which a flight
+// deploy, fails without it). Every build is stamped with its profile, compiler and optimiser (page/core-meta.ts), which a flight
 // recorder report carries as `meta.coreBuild` with the file's size and hash (#1924).
 //
 //   npm run core                     (node core/build.mjs [--dev | --fast | --release] [--browser] [--symbols] [--out <path>] [--no-cache])
@@ -176,7 +176,7 @@ if (import.meta.main) {
           console.log('core: wasm-opt not found in PATH; skipping post-link release optimization (install binaryen for smaller core.wasm)')
         }
       }
-      const stamp = { rustc: run('rustc', ['-V']), wasmOpt: optVersion, optFlags: optVersion && OPT_FLAGS.join(' ') }
+      const stamp = { rustc: run('rustc', ['-V']), wasmOpt: optVersion, optFlags: optVersion && OPT_FLAGS.join(' '), profile }
       const stamped = temp('stamped')
       const { wasm, table } = splitSymbols(stampCore(readFileSync(source), stamp), out, symbols)
       writeFileSync(stamped, wasm)

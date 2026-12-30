@@ -208,4 +208,5 @@ console.log(`\n${n('pass')} passed, ${failed.length} failed, ${n('skip')} skippe
 const unrun = wanted ? rows.filter((r) => r.state === 'skip').map((r) => r.c.name) : []
 if (unrun.length) console.log(`asked for but not run: ${unrun.join(', ')}`)
 if (!n('pass') && !failed.length) console.log('no check ran')
+console.log('note: root check covers docs, skills, hygiene and lints only (no engine code). For engine changes run: npm --prefix engine run check -- --changed')
 process.exit(failed.length || unrun.length || !n('pass') ? 1 : 0)

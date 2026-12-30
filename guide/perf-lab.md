@@ -31,7 +31,7 @@ Relative paths are read from the folder you ran the command in. Each subcommand 
 | `ab` | `ab.mjs` | Whether the candidate build is better than the base | two builds, an idle GPU |
 | `ceilings` | `ceilings.mjs` | What could be gained, largest first | reports from the tools above |
 
-Build the SF release with `node engine/sf/build.mjs --fast --out <dir>`. A linked worktree's shared `engine/dist-sf` may be older than your change.
+Build the SF release with `node engine/sf/build.mjs --fast --out <dir>`. A linked worktree's shared `engine/dist-sf` may be older than your change: `engine/sf/build.mjs` refuses to build into that link, and `play-gate.mjs --built` and `demolition-memory.mjs` warn when it is stale.
 
 ## Shader statistics: `isa`
 
@@ -97,6 +97,8 @@ node engine/perf/ab.mjs judge <dir>/matched.json
 ```
 
 A preset fixes the drive or scene, the metric and what makes a run count. Each capture is its own exclusive job in the GPU queue, so do not wrap `ab` in `engine/heavy.mjs`: the captures would wait for the job that waits for them. `--dry-run` prints the jobs without starting them.
+
+Build the core with `node engine/core/build.mjs --release` before each folder. `run` exits 64 when a folder's core is not a release build. `--allow-dev-wasm` measures it anyway.
 
 | Verdict | Exit | Meaning |
 | --- | --- | --- |
