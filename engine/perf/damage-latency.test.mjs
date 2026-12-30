@@ -1,12 +1,12 @@
 // node engine/perf/damage-latency.test.mjs --unit
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
-import { analyzeDamageRun, damageInitScript, formatDamageReport } from './damage-latency.mjs'
+import { analyzeDamageRun, buildImpactRows, damageInitScript, formatDamageReport, worstImpacts } from './damage-latency.mjs'
 
 const impact = (t, confirmed = 40, first) => ({
   impactMs: t, workerPostMs: t + 2, workerStartMs: t + 3, workerDoneMs: t + 8, replyMs: t + 10,
@@ -123,7 +123,8 @@ test('page hook associates worker and frame clocks with the right intent, ignore
   time = 9
   frames.shift()()
   time = 12
-  worker.receive({ reactions: [{ intent: 17, perfTurn: [1001, 2, 9] }] })
+  worker.receive({ reactions: [{ intent: 17, perfTurn: [1001, 2, 9], work: { prepare: 1, mutation: 2.5, effects: NaN, note: 'x' },
+    rooms: [{ key: 'a' }, { key: 'b' }], patch: new Uint32Array(6) }] })
   hooks.receive({ intent: 17 })
   prediction.gpuApplied = false
   time = 15
@@ -134,8 +135,19 @@ test('page hook associates worker and frame clocks with the right intent, ignore
   me.asked(0)
   worker.postMessage({ tick: .01 })
   time = 25
-  worker.receive({ step: true, perfStep: [0, 1] })
-  const result = analyzeDamageRun(page.__damage)
+  worker.receive({ step: true, perfStep: [0, 1], burning: 4, bodies: 9, asleepUnsupported: { count: 0, id: 0, at: [0, 0, 0] } })
+  const raw = page.__damage, result = analyzeDamageRun(raw)
+  assert.deepEqual(structuredClone(raw.impacts[0].work), { prepare: 1, mutation: 2.5 })
+  assert.equal(raw.impacts[0].rooms, 2)
+  assert.equal(raw.impacts[0].patchLen, 6)
+  assert.equal(raw.samples[0].burning, 4)
+  assert.equal(raw.samples[0].bodies, 9)
+  assert.equal(raw.asleepUnsupportedCount, 0)
+  assert.equal(result.asleepUnsupported, undefined)
+  assert.equal(result.workerQueueWaitMs.maxMs, 1)
+  assert.equal(result.pageApplyMs.maxMs, 0)
+  assert.equal(result.applyToSubmitMs.maxMs, 3)
+  assert.equal(result.submitToPresentMs.maxMs, 5)
   assert.equal(result.verdict, 'PASS')
   assert.equal(result.impactToFirstPresentedMs.maxMs, 9)
   assert.equal(result.impactToConfirmedPresentedMs.maxMs, 20)
@@ -143,6 +155,15 @@ test('page hook associates worker and frame clocks with the right intent, ignore
   assert.equal(result.returnToPageMs.maxMs, 2)
   assert.equal(result.recoveryMs, 25)
   assert.equal(result.forcedFlushes, 1)
+  // A step nobody timed still says what floats, and only the details are capped.
+  for (let i = 1; i <= 40; i++) {
+    time = 25 + i
+    worker.receive({ step: true, asleepUnsupported: { count: i, id: 5, at: [1, 2, 3], unjudged: 0 } })
+  }
+  assert.equal(raw.samples.length, 1)
+  assert.equal(raw.asleepUnsupported.length, 32)
+  assert.deepEqual(structuredClone(raw.asleepUnsupported[0]), { atMs: 26, count: 1, id: 5, at: [1, 2, 3], unjudged: 0 })
+  assert.equal(analyzeDamageRun(raw).asleepUnsupported.count, 40)
 })
 
 test('CLI analyze round-trips raw JSON and returns distinct verdict codes', async t => {
@@ -190,6 +211,7 @@ test('human summary names the verdict, latencies, recovery and every reason', ()
     'FAIL: 1 impacts',
     '  first      p95 120 ms, max 120 ms (limits 50 / 100 ms)',
     '  confirmed  p95 120 ms, max 120 ms (limits 50 / 100 ms)',
+    '  stages     p95 (max) ms: post 2 (2), qWait 1 (1), wTurn 5 (5), ret 2 (2), apply 1 (1); forcedFlushes 0, peakSupportDepth 0',
     '  recovery   100 ms (limit 2000 ms)',
     '  - firstPresented p95Ms exceeds 50 ms', '  - firstPresented maxMs exceeds 100 ms',
     '  - confirmedPresented p95Ms exceeds 50 ms', '  - confirmedPresented maxMs exceeds 100 ms',
@@ -437,4 +459,127 @@ test('recoveryBreakdown never contradicts recoveryMs across action samples, pre-
     const res = analyzeDamageRun(run([impact(100)], samples))
     assertInvariant(res, `fuzz#${trial}`)
   }
+})
+
+const submitted = (t, confirmed = 40) => ({ ...impact(t, confirmed), confirmedSubmitMs: t + confirmed - 6 })
+
+test('hop stages cover the way from worker post to screen, and old runs without them stay complete', () => {
+  const full = analyzeDamageRun(run([submitted(100), submitted(200, 48)], [sample(300)]))
+  assert.equal(full.verdict, 'PASS')
+  assert.deepEqual(full.workerQueueWaitMs, { count: 2, p50Ms: 1, p95Ms: 1, maxMs: 1 })
+  assert.deepEqual(full.pageApplyMs, { count: 2, p50Ms: 1, p95Ms: 1, maxMs: 1 })
+  assert.deepEqual(full.applyToSubmitMs, { count: 2, p50Ms: 23, p95Ms: 31, maxMs: 31 })
+  assert.deepEqual(full.submitToPresentMs, { count: 2, p50Ms: 6, p95Ms: 6, maxMs: 6 })
+  assert.match(formatDamageReport(full), /  stages     p95 \(max\) ms: post 2 \(2\), qWait 1 \(1\), wTurn 5 \(5\), ret 2 \(2\), apply 1 \(1\), toSub 31 \(31\), raf 6 \(6\); forcedFlushes 0/)
+
+  const { appliedMs, ...bare } = impact(100)
+  const old = analyzeDamageRun(run([bare]))
+  assert.equal(old.verdict, 'PASS')
+  assert.deepEqual(old.reasons, [])
+  for (const key of ['pageApplyMs', 'applyToSubmitMs', 'submitToPresentMs']) assert.equal(old[key].count, 0)
+  assert.match(formatDamageReport(old), /ret 2 \(2\); forcedFlushes/)
+
+  // A hole that already has a reason does not gain a second one from the new hops.
+  assert.deepEqual(analyzeDamageRun(run([{ ...impact(100), workerStartMs: undefined }])).reasons, ['workerTurnMs: missing 1'])
+  // Clock rounding across threads reads as no wait.
+  assert.equal(analyzeDamageRun(run([{ ...impact(100), workerStartMs: 101.9 }])).workerQueueWaitMs.maxMs, 0)
+})
+
+test('a confirmed submit outside its reply, apply and presentation is inconsistent evidence', () => {
+  for (const [confirmedSubmitMs, extra] of [[110.5], [109, { appliedMs: undefined }], [141], [-1], ['x']]) {
+    const result = analyzeDamageRun(run([{ ...impact(100), intent: 3, confirmedSubmitMs, ...extra }]))
+    assert.equal(result.verdict, 'INCOMPLETE', String(confirmedSubmitMs))
+    assert.deepEqual(result.reasons, ['inconsistent stage timestamps for intent 3'])
+  }
+  for (const confirmedSubmitMs of [111, 140, null]) {
+    assert.equal(analyzeDamageRun(run([{ ...impact(100), confirmedSubmitMs }])).verdict, 'PASS')
+  }
+})
+
+test('reaction work is summed up per phase, from the impacts that have it', () => {
+  const none = analyzeDamageRun(run())
+  assert.ok(!('reactionWorkMs' in none))
+  assert.doesNotMatch(formatDamageReport(none), /  work /)
+  const result = analyzeDamageRun(run([
+    { ...impact(100), work: { prepare: 1, mutation: 4, effects: .25 } },
+    { ...impact(110), work: { prepare: 3, mutation: null, effects: 'slow' } },
+    impact(120),
+  ]))
+  assert.equal(result.verdict, 'PASS')
+  assert.deepEqual(result.reactionWorkMs, {
+    prepare: { count: 2, p50Ms: 1, p95Ms: 3, maxMs: 3 },
+    mutation: { count: 1, p50Ms: 4, p95Ms: 4, maxMs: 4 },
+    effects: { count: 1, p50Ms: .25, p95Ms: .25, maxMs: .25 },
+  })
+  assert.match(formatDamageReport(result), /\n  work       p95 \(max\) ms: prepare 3 \(3\), mutation 4 \(4\), effects 0\.3 \(0\.3\)\n/)
+})
+
+test('floating sleepers and fires after the last impact are reported without changing the verdict', () => {
+  const event = i => ({ atMs: 1230 + i, count: 2, id: 41, at: [10.04, 2, 3.5], unjudged: 1 })
+  const data = { ...run([impact(100)], [
+    { ...sample(105, 1), burning: 99 }, { ...sample(200, 2), burning: 3, bodies: 8 }, { ...sample(300), burning: 12 }, { ...sample(400), burning: 5 },
+  ]), asleepUnsupported: Array.from({ length: 40 }, (_, i) => event(i)), asleepUnsupportedCount: 57 }
+  const result = analyzeDamageRun(data)
+  assert.equal(result.verdict, 'PASS')
+  assert.equal(result.asleepUnsupported.count, 57)
+  assert.equal(result.asleepUnsupported.events.length, 32)
+  assert.deepEqual(result.asleepUnsupported.events[0], event(0))
+  assert.equal(result.recoveryBreakdown.burningPeakPostImpact, 12)
+  assert.equal(result.recoveryBreakdown.burningAtEnd, 5)
+  const text = formatDamageReport(result)
+  assert.match(text, /asleep     57 unsupported reports, first at t 1\.23 s: count 2, id 41, at \[10, 2, 3\.5\], unjudged 1/)
+  assert.match(text, /breakdown .*forcedFlushes 0, burning peak 12 \/ end 5\n/)
+  // Either field alone is enough, and a count of 0 is the healthy answer.
+  assert.equal(analyzeDamageRun({ ...run(), asleepUnsupported: [event(0)] }).asleepUnsupported.count, 1)
+  assert.match(formatDamageReport(analyzeDamageRun({ ...run(), asleepUnsupportedCount: 1 })), /asleep     1 unsupported report$/m)
+  assert.ok(!('asleepUnsupported' in analyzeDamageRun({ ...run(), asleepUnsupported: [], asleepUnsupportedCount: 0 })))
+})
+
+test('impact rows sort by confirmed latency, unconfirmed first, and print as an aligned table', () => {
+  const raw = run([submitted(1000, 30), { ...submitted(2000, 45), intent: 12, work: { prepare: 1.26 }, rooms: 2, patchLen: 640 },
+    { ...impact(3000), confirmedPresentedMs: undefined }, submitted(4000, 45), submitted(5000, 20)], [sample(6000)])
+  const rows = buildImpactRows(raw)
+  assert.equal(rows.length, 5)
+  assert.deepEqual(rows[1], { idx: 1, intent: 12, impactMs: 2000, impactToFirstPresentedMs: 45, impactToConfirmedPresentedMs: 45,
+    impactToWorkerPostMs: 2, workerQueueWaitMs: 1, workerTurnMs: 5, returnToPageMs: 2, pageApplyMs: 1, applyToSubmitMs: 28,
+    submitToPresentMs: 6, work: { prepare: 1.26 }, rooms: 2, patchLen: 640 })
+  assert.deepEqual(worstImpacts(rows).map(r => r.idx), [2, 1, 3, 0, 4])
+  const report = analyzeDamageRun(raw)
+  assert.ok(!('impactRows' in report))
+  const text = formatDamageReport({ ...report, impactRows: rows }, { impacts: true, top: 3 })
+  assert.ok(text.startsWith(formatDamageReport(report) + '\n\n'))
+  assert.deepEqual(text.split('\n').slice(-5), [
+    'Worst 3 of 5 impacts by confirmed latency (ms; t is the page clock)',
+    '  idx  intent  t(s)  post  qWait  wTurn  ret  apply  toSub  raf  total  prepare  rooms  patch',
+    '    2       -  3.00   2.0    1.0    5.0  2.0    1.0      -    -      -        -      -      -',
+    '    1      12  2.00   2.0    1.0    5.0  2.0    1.0   28.0  6.0   45.0      1.3      2    640',
+    '    3       -  4.00   2.0    1.0    5.0  2.0    1.0   28.0  6.0   45.0        -      -      -',
+  ])
+  assert.match(formatDamageReport({ ...report, impactRows: [] }, { impacts: true }), /No impacts to list$/)
+})
+
+test('CLI --impacts and --top bound the rows, and bad options stop before SF opens', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'damage-impacts-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const file = join(dir, 'raw.json')
+  await writeFile(file, JSON.stringify(run(Array.from({ length: 12 }, (_, i) => submitted(i * 10, 30 + i)), [sample(500)])))
+  const cli = (...args) => spawnSync(process.execPath, [join(import.meta.dirname, 'damage-latency.mjs'), ...args], { encoding: 'utf8', cwd: dir })
+  assert.match(cli('analyze', file, '--impacts').stdout, /Worst 10 of 12 impacts/)
+  assert.match(cli('analyze', file, '--impacts', '--top', '2').stdout, /Worst 2 of 12 impacts/)
+  assert.doesNotMatch(cli('analyze', file).stdout, /Worst/)
+  assert.deepEqual(JSON.parse(cli('analyze', file, '--impacts', '--top', '2', '--json').stdout).impactRows.map(r => r.idx), [11, 10])
+  for (const top of ['0', '-3', '1.5', 'ten', '', '1e2', '99999999999999999999']) {
+    const bad = cli('run', '--dist', '/missing', '--impacts', '--top=' + top)
+    assert.equal(bad.status, 2, top)
+    assert.match(bad.stderr, /--top must be a positive integer/, top)
+  }
+  assert.match(cli('analyze', file, '--top', '2').stderr, /--top needs --impacts/)
+  for (const option of ['--report', '--out', '--dist']) {
+    for (const args of [[option, '--json'], [option + '=--json'], [option + '=']]) {
+      const bad = cli('run', ...args)
+      assert.equal(bad.status, 2, args.join(' '))
+      assert.match(bad.stdout + bad.stderr, /argument is ambiguous|needs a (file|folder) path/)
+    }
+  }
+  assert.deepEqual(await readdir(dir), ['raw.json'])
 })

@@ -181,11 +181,31 @@ node engine/perf/ceilings.mjs fuse --autopsy autopsy.json --mem report.json --ta
 ```sh
 node engine/perf/damage-latency.mjs run --scene drive --out raw.json --report report.json
 node engine/perf/damage-latency.mjs analyze raw.json --json
+node engine/perf/damage-latency.mjs analyze raw.json --impacts --top 8   # the 8 slowest hits, hop by hop
 ```
 
 `run` fires 50 rockets and follows each hit to the first frame that shows it, predicted or confirmed. `--scene` is `drive` (the default, along Clay St), `tower` or `shops`. `--recovery` is the least time watched after the last hit, 30 seconds by default. A frame counts as shown at the first animation frame after it is submitted, which is an estimate and not the screen's own scanout.
 
 `--out` keeps the raw events, which `analyze` can judge again, and `--report` keeps the judged report. The report includes `recoveryBreakdown` (`dominantChannel`, `supportDrainMs`, `owedSimDrainMs`, post-impact peaks, `forcedFlushesPostImpact`, `supportReopenings`, `supportTransitionCount`, `supportTransitionsDropped` and `supportTransitions` — keeping the first 12 and last 12 when more than 24 occur) so you can see whether `supportDepth` or `owedSimMs` kept recovery open. Without `--json` the terminal shows a short summary, including a one-line breakdown (with `reopenings` when non-zero) whenever recovery debt occurred.
+
+The `stages` line splits the way to the confirmed picture into hops, each with its own p95 and worst in milliseconds. The p95 of one hop can come from a different hit than the next, so they do not add up to the total.
+
+| Hop | Report field | From, to |
+| --- | --- | --- |
+| `post` | `impactToWorkerPostMs` | the hit, the message to the world worker |
+| `qWait` | `workerQueueWaitMs` | that message, the worker taking it up |
+| `wTurn` | `workerTurnMs` | the worker taking it up, its reply |
+| `ret` | `returnToPageMs` | its reply, the page receiving it |
+| `apply` | `pageApplyMs` | the page receiving it, the change applied |
+| `toSub` | `applyToSubmitMs` | the change applied, the canvas submit that draws it |
+| `raf` | `submitToPresentMs` | that submit, the next animation frame |
+
+- `--impacts` adds a table of the slowest hits by confirmed latency, with these hops and the total for each. `--top` says how many, 10 by default. A hit that was never confirmed comes first. `t(s)` is the page clock, as in the raw file. With `--json` or `--report`, the same rows are saved as `impactRows`.
+- The `work` line (`reactionWorkMs`) says what the worker spent on `prepare`, `mutation` and `effects`. The table adds them per hit, with the rooms the hit reached and the size of its patch in 32-bit words.
+- The `asleep` line (`asleepUnsupported`) counts the physics worker's reports of bodies asleep with nothing under them, and shows the first: how many bodies, and the id and place of one. The worker repeats a report while a body floats, so this is not a number of bodies. The first 32 reports are kept.
+- `burning peak X / end Y` on the breakdown line (`burningPeakPostImpact`, `burningAtEnd`) is how many cells were alight after the last hit.
+
+Raw files saved before these were recorded still analyze, without the `work`, `asleep` and `burning` parts.
 
 A run passes when both the first and the confirmed picture have p95 at most 50 ms and worst at most 100 ms, and the support and simulation backlog drains within 2000 ms and stays empty. Exit 0 is `PASS`, 1 `FAIL`, and 2 `INCOMPLETE` (missing evidence, a short volley, a page or GPU error) or bad usage.
 
