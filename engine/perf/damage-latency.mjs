@@ -1,5 +1,6 @@
 // node engine/perf/damage-latency.mjs run --scene drive --recovery 30 --out raw.json --report analysis.json
 // node engine/perf/damage-latency.mjs analyze raw.json --json
+// node engine/perf/damage-latency.mjs analyze raw.json --impacts --top 8
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
@@ -21,6 +22,65 @@ const roundMs = n => Math.round(n * 1000) / 1000
 const MAX_SUPPORT_TRANSITIONS = 24
 const HEAD_SUPPORT_TRANSITIONS = 12
 const TAIL_SUPPORT_TRANSITIONS = MAX_SUPPORT_TRANSITIONS - HEAD_SUPPORT_TRANSITIONS
+const MAX_ASLEEP_EVENTS = 32
+const DEFAULT_TOP = 10
+
+// The hops between a hit and its confirmed frame, in order. Hops across
+// threads tolerate clock rounding. `optional` hops never make a run incomplete:
+// older raw files can lack their timestamps, and the hops around `qWait` already
+// report a missing worker clock.
+const hops = [
+  { key: 'impactToWorkerPostMs', label: 'post', from: 'impactMs', to: 'workerPostMs' },
+  { key: 'workerQueueWaitMs', label: 'qWait', from: 'workerPostMs', to: 'workerStartMs', slack: crossClockSlackMs, optional: true },
+  { key: 'workerTurnMs', label: 'wTurn', from: 'workerStartMs', to: 'workerDoneMs' },
+  { key: 'returnToPageMs', label: 'ret', from: 'workerDoneMs', to: 'replyMs', slack: crossClockSlackMs },
+  { key: 'pageApplyMs', label: 'apply', from: 'replyMs', to: 'appliedMs', optional: true },
+  { key: 'applyToSubmitMs', label: 'toSub', from: 'appliedMs', to: 'confirmedSubmitMs', optional: true },
+  { key: 'submitToPresentMs', label: 'raf', from: 'confirmedSubmitMs', to: 'confirmedPresentedMs', optional: true },
+]
+const optionalStages = new Set(hops.filter(h => h.optional).map(h => h.key))
+
+const elapsed = (from, to, slack = 0) => valid(from) && valid(to) && to >= from - slack ? Math.max(0, to - from) : null
+
+// Every stage of one impact in ms, null where a timestamp is absent or out of order.
+function stagesOf(row) {
+  const first = [row.predictedPresentedMs, row.confirmedPresentedMs].filter(valid)
+  return {
+    impactToFirstPresentedMs: elapsed(row.impactMs, Math.min(...first)),
+    impactToConfirmedPresentedMs: elapsed(row.impactMs, row.confirmedPresentedMs),
+    ...Object.fromEntries(hops.map(h => [h.key, elapsed(row[h.from], row[h.to], h.slack)])),
+  }
+}
+
+const phasesOf = work => Object.entries(work ?? {}).filter(([, ms]) => valid(ms))
+
+/** One compact row per impact of a raw run. `idx` is its place in `raw.impacts`. */
+export function buildImpactRows({ impacts = [] }) {
+  const rounded = entries => Object.fromEntries(entries.map(([key, ms]) => [key, ms == null ? null : roundMs(ms)]))
+  return impacts.map((row, idx) => {
+    const work = phasesOf(row.work)
+    return {
+      idx,
+      intent: row.intent ?? null,
+      impactMs: valid(row.impactMs) ? roundMs(row.impactMs) : null,
+      ...rounded(Object.entries(stagesOf(row))),
+      ...(work.length ? { work: rounded(work) } : {}),
+      ...(count(row.rooms) ? { rooms: row.rooms } : {}),
+      ...(count(row.patchLen) ? { patchLen: row.patchLen } : {}),
+    }
+  })
+}
+
+/** The `top` slowest rows by confirmed latency. A hit that was never confirmed is worse than any. */
+export function worstImpacts(rows, top = DEFAULT_TOP) {
+  const latency = row => row.impactToConfirmedPresentedMs ?? Number.MAX_VALUE
+  return rows.toSorted((a, b) => latency(b) - latency(a) || a.idx - b.idx).slice(0, top)
+}
+
+const summary = list => {
+  const { count, p50Ms, p95Ms, maxMs } = stats(list)
+  return { count, p50Ms, p95Ms, maxMs }
+}
 
 function buildRecoveryBreakdown(lastImpactMs, postSamples) {
   let forcedFlushesPostImpact = 0
@@ -47,6 +107,7 @@ function buildRecoveryBreakdown(lastImpactMs, postSamples) {
   let postImpactNonZeroSamples = 0
   let supportPeakPostImpact = 0
   let owedSimPeakPostImpact = 0
+  const burning = postSamples.map(s => s.burning).filter(valid)
   let lastSupportNonZero = -1
   let lastOwedNonZero = -1
 
@@ -137,6 +198,7 @@ function buildRecoveryBreakdown(lastImpactMs, postSamples) {
     supportTransitionsDropped,
     supportReopenings,
     supportTransitions,
+    ...(burning.length ? { burningPeakPostImpact: burning.reduce((a, b) => Math.max(a, b)), burningAtEnd: burning.at(-1) } : {}),
   }
 }
 
@@ -152,12 +214,11 @@ export function analyzeDamageRun(raw, budgets = {}) {
   for (const alert of ['worker_lost', 'paged_stall', 'asleep_unsupported']) {
     if (demolition?.alerts?.includes(alert)) failures.push('demolition reported ' + alert)
   }
-  const stages = { impactToFirstPresentedMs: [], impactToConfirmedPresentedMs: [],
-    impactToWorkerPostMs: [], workerTurnMs: [], returnToPageMs: [] }
+  const stages = Object.fromEntries(Object.keys(stagesOf({})).map(key => [key, []])), work = new Map()
   const seen = new Set()
   let last = -Infinity, ready = -Infinity
   for (const row of impacts) {
-    const { impactMs, workerPostMs, workerStartMs, workerDoneMs, replyMs, predictedPresentedMs, confirmedPresentedMs } = row
+    const { impactMs, workerPostMs, workerStartMs, replyMs, predictedPresentedMs, confirmedSubmitMs, confirmedPresentedMs } = row
     if (!valid(impactMs)) { missing.push('invalid impact timestamp'); continue }
     if (row.intent != null) {
       if (seen.has(row.intent)) missing.push('duplicate intent ' + row.intent)
@@ -165,26 +226,23 @@ export function analyzeDamageRun(raw, budgets = {}) {
     }
     last = Math.max(last, impactMs)
     ready = Math.max(ready, row.appliedMs ?? impactMs)
-    const delta = (key, from, to, slack = 0) => {
-      if (valid(from) && valid(to) && to >= from - slack) stages[key].push(Math.max(0, to - from))
+    for (const [key, ms] of Object.entries(stagesOf(row))) if (ms !== null) stages[key].push(ms)
+    for (const [phase, ms] of phasesOf(row.work)) {
+      if (!work.has(phase)) work.set(phase, [])
+      work.get(phase).push(ms)
     }
-    const first = [predictedPresentedMs, confirmedPresentedMs].filter(valid)
-    delta('impactToFirstPresentedMs', impactMs, Math.min(...first))
-    delta('impactToConfirmedPresentedMs', impactMs, confirmedPresentedMs)
-    delta('impactToWorkerPostMs', impactMs, workerPostMs)
-    delta('workerTurnMs', workerStartMs, workerDoneMs)
-    delta('returnToPageMs', workerDoneMs, replyMs, crossClockSlackMs)
     if (workerStartMs < workerPostMs - crossClockSlackMs || confirmedPresentedMs < replyMs ||
         (row.appliedMs != null && (!valid(row.appliedMs) || row.appliedMs < replyMs || row.appliedMs > confirmedPresentedMs)) ||
+        (confirmedSubmitMs != null && (!valid(confirmedSubmitMs) || confirmedSubmitMs < row.appliedMs ||
+          confirmedSubmitMs < replyMs || confirmedPresentedMs < confirmedSubmitMs)) ||
         (predictedPresentedMs != null && (!valid(predictedPresentedMs) || predictedPresentedMs < impactMs))) {
       missing.push('inconsistent stage timestamps for intent ' + row.intent)
     }
   }
   const metrics = {}
   for (const [key, list] of Object.entries(stages)) {
-    if (list.length !== impacts.length) missing.push(key + ': missing ' + (impacts.length - list.length))
-    const { count, p50Ms, p95Ms, maxMs } = stats(list)
-    metrics[key] = { count, p50Ms, p95Ms, maxMs }
+    if (list.length !== impacts.length && !optionalStages.has(key)) missing.push(key + ': missing ' + (impacts.length - list.length))
+    metrics[key] = summary(list)
   }
   for (const [name, key] of [['firstPresented', 'impactToFirstPresentedMs'], ['confirmedPresented', 'impactToConfirmedPresentedMs']]) {
     const bound = { ...limits[name], ...budgets[name] }
@@ -226,9 +284,13 @@ export function analyzeDamageRun(raw, budgets = {}) {
   if (unresolvedAtEnd === null) missing.push('no worker sample after the last impact')
   if (unresolvedAtEnd) failures.push('support or simulation backlog unresolved at end')
   if (recoveryMs > recoveryLimit) failures.push('recovery exceeds ' + recoveryLimit + ' ms')
+  const asleepEvents = raw.asleepUnsupported ?? []
+  const asleepCount = Math.max(raw.asleepUnsupportedCount ?? 0, asleepEvents.length)
   return { verdict: raw.errors?.length ? 'INCOMPLETE' : failures.length ? 'FAIL' : missing.length ? 'INCOMPLETE' : 'PASS',
     reasons: [...new Set([...failures, ...missing])], presentationSource,
-    impacts: impacts.length, ...metrics, firstDrainMs, recoveryMs, forcedFlushes, peakSupportDepth, unresolvedAtEnd, recoveryBreakdown }
+    impacts: impacts.length, ...metrics, firstDrainMs, recoveryMs, forcedFlushes, peakSupportDepth, unresolvedAtEnd, recoveryBreakdown,
+    ...(work.size ? { reactionWorkMs: Object.fromEntries([...work].map(([phase, list]) => [phase, summary(list)])) } : {}),
+    ...(asleepCount > 0 ? { asleepUnsupported: { count: asleepCount, events: asleepEvents.slice(0, MAX_ASLEEP_EVENTS) } } : {}) }
 }
 
 // The page init script installs this module ahead of the original worker.
@@ -277,9 +339,10 @@ function workerProbe(url, fields) {
   }
 }
 
-function installDamage(probe, fields) {
+function installDamage(probe, fields, maxAsleepEvents) {
   let active = false, debt, shock
-  const impacts = [], samples = [], intents = new Map()
+  const impacts = [], samples = [], asleepUnsupported = [], intents = new Map()
+  let asleepUnsupportedCount = 0
   const now = () => performance.now()
   const blob = text => URL.createObjectURL(new Blob([text], { type: 'text/javascript' }))
   // Static imports install the probe before the worker registers listeners
@@ -298,12 +361,22 @@ function installDamage(probe, fields) {
         if (!active) return
         const atMs = now()
         if (data.reactions) {
-          for (const { intent, perfTurn } of data.reactions) {
+          for (const { intent, perfTurn, work, rooms, patch } of data.reactions) {
             const row = intents.get(intent)
             if (!row || !perfTurn) continue
             const [origin, start, end] = perfTurn, offset = origin - performance.timeOrigin
             Object.assign(row, { workerStartMs: start + offset, workerDoneMs: end + offset, replyMs: atMs })
+            if (work && typeof work === 'object') {
+              row.work = Object.fromEntries(Object.entries(work).filter(([, ms]) => Number.isFinite(ms)))
+            }
+            if (Array.isArray(rooms)) row.rooms = rooms.length
+            if (patch?.length != null) row.patchLen = patch.length
           }
+        }
+        // The mover repeats this at most twice a second for as long as a body floats.
+        if (data.asleepUnsupported?.count > 0) {
+          asleepUnsupportedCount++
+          if (asleepUnsupported.length < maxAsleepEvents) asleepUnsupported.push({ atMs, ...data.asleepUnsupported })
         }
         if (data.perfStep && !data.step) {
           const [supportDepth, forcedFlushes] = data.perfStep
@@ -311,7 +384,10 @@ function installDamage(probe, fields) {
         }
         if (data.step && this.tick) {
           const [supportDepth, forcedFlushes] = data.perfStep ?? []
-          samples.push({ ...this.tick, atMs, supportDepth, forcedFlushes })
+          const sample = { ...this.tick, atMs, supportDepth, forcedFlushes }
+          if (Number.isFinite(data.burning)) sample.burning = data.burning
+          if (Number.isFinite(data.bodies)) sample.bodies = data.bodies
+          samples.push(sample)
           this.tick = null
         }
       })
@@ -333,7 +409,7 @@ function installDamage(probe, fields) {
     }
   }
 
-  globalThis.__damage = { impacts, samples, begin() {
+  globalThis.__damage = { impacts, samples, asleepUnsupported, get asleepUnsupportedCount() { return asleepUnsupportedCount }, begin() {
     const { world, me } = globalThis.engine
     const pages = world.paged, edit = world.edit, asked = me.asked
     if (!pages) throw Error('damage latency requires the paged world')
@@ -392,7 +468,7 @@ function installDamage(probe, fields) {
 export function damageInitScript() {
   const fields = { length: STEP_STATS_FIELDS.length, support: STEP_STATS_FIELDS.indexOf('supportLeft'),
     forced: STEP_STATS_FIELDS.indexOf('forcedJobs') }
-  return '(' + watchFrames + ')(); (' + installDamage + ')(' + workerProbe + ',' + JSON.stringify(fields) + ')'
+  return '(' + watchFrames + ')(); (' + installDamage + ')(' + workerProbe + ',' + JSON.stringify(fields) + ',' + MAX_ASLEEP_EVENTS + ')'
 }
 
 async function run({ scene = 'drive', dist, recovery = '30' }) {
@@ -413,15 +489,38 @@ async function run({ scene = 'drive', dist, recovery = '30' }) {
     })
     const raw = await page.evaluate(() => {
       const { fired, blasts, inFlight, alerts } = globalThis.__stopDemolition()
-      const { impacts, samples } = globalThis.__damage
-      return { demolition: { fired, blasts, inFlight, alerts }, impacts, samples }
+      const { impacts, samples, asleepUnsupported, asleepUnsupportedCount } = globalThis.__damage
+      return { demolition: { fired, blasts, inFlight, alerts }, impacts, samples, asleepUnsupported, asleepUnsupportedCount }
     })
     return { ...raw, scene, route, errors, presentationSource: 'post-submit-rAF' }
   })
 }
 
+const oneDecimal = n => Number.isFinite(n) ? String(Number(n.toFixed(1))) : '-'
+
+function formatImpactTable(rows, top, total) {
+  const worst = worstImpacts(rows, top)
+  if (!worst.length) return ['', 'No impacts to list']
+  const ms = n => n == null ? '-' : n.toFixed(1)
+  const phases = [...new Set(worst.flatMap(row => Object.keys(row.work ?? {})))]
+  const columns = [
+    ['idx', row => row.idx],
+    ['intent', row => row.intent ?? '-'],
+    ['t(s)', row => row.impactMs == null ? '-' : (row.impactMs / 1000).toFixed(2)],
+    ...hops.map(h => [h.label, row => ms(row[h.key])]),
+    ['total', row => ms(row.impactToConfirmedPresentedMs)],
+    ...phases.map(phase => [phase, row => ms(row.work?.[phase])]),
+    ...[['rooms', 'rooms'], ['patch', 'patchLen']].filter(([, key]) => worst.some(row => row[key] != null))
+      .map(([title, key]) => [title, row => row[key] ?? '-']),
+  ].map(([title, cell]) => [title, ...worst.map(row => String(cell(row)))])
+  const widths = columns.map(cells => Math.max(...cells.map(c => c.length)))
+  return ['', `Worst ${worst.length} of ${total} impacts by confirmed latency (ms; t is the page clock)`,
+    ...[...worst.keys(), worst.length].map(line => '  ' + columns.map((cells, i) => cells[line].padStart(widths[i])).join('  '))]
+}
+
 // The terminal view of a report. --json and --report keep every field.
-export function formatDamageReport(r) {
+// `impacts` adds the table of the `top` slowest rows in `r.impactRows`.
+export function formatDamageReport(r, { impacts = false, top = DEFAULT_TOP } = {}) {
   const ms = n => Number.isFinite(n) ? Number(n.toFixed(1)) + ' ms' : 'n/a'
   const drain = n => n == null ? 'not drained' : ms(n)
   const latency = (name, m, limit) => `  ${name.padEnd(10)} ${m.count
@@ -429,16 +528,28 @@ export function formatDamageReport(r) {
   const drained = r.recoveryMs != null ? ms(r.recoveryMs) : r.unresolvedAtEnd ? 'not drained at end' : 'n/a'
   const rb = r.recoveryBreakdown
   const reopen = rb?.supportReopenings > 0 ? `, reopenings ${rb.supportReopenings}` : ''
+  const burning = rb?.burningPeakPostImpact != null ? `, burning peak ${rb.burningPeakPostImpact} / end ${rb.burningAtEnd}` : ''
   const breakdown = rb && (rb.postImpactNonZeroSamples > 0 || rb.forcedFlushesPostImpact > 0)
-    ? [`  ${'breakdown'.padEnd(10)} dominant ${rb.dominantChannel}, support ${drain(rb.supportDrainMs)} (peak ${rb.supportPeakPostImpact}), owedSim ${drain(rb.owedSimDrainMs)} (peak ${ms(rb.owedSimPeakPostImpact)}), forcedFlushes ${rb.forcedFlushesPostImpact}${reopen}`]
+    ? [`  ${'breakdown'.padEnd(10)} dominant ${rb.dominantChannel}, support ${drain(rb.supportDrainMs)} (peak ${rb.supportPeakPostImpact}), owedSim ${drain(rb.owedSimDrainMs)} (peak ${ms(rb.owedSimPeakPostImpact)}), forcedFlushes ${rb.forcedFlushesPostImpact}${reopen}${burning}`]
     : []
+  const p95max = entries => entries.filter(([, m]) => m?.count).map(([name, m]) => `${name} ${oneDecimal(m.p95Ms)} (${oneDecimal(m.maxMs)})`).join(', ')
+  const stages = p95max(hops.map(h => [h.label, r[h.key]]))
+  const work = p95max(Object.entries(r.reactionWorkMs ?? {}))
+  const asleep = r.asleepUnsupported
+  const { atMs, ...details } = asleep?.events[0] ?? {}
+  const firstAsleep = atMs == null ? '' : `, first at t ${(atMs / 1000).toFixed(2)} s: ` +
+    Object.entries(details).map(([key, value]) => key + ' ' + (Array.isArray(value) ? '[' + value.map(oneDecimal).join(', ') + ']' : value)).join(', ')
   return [
     `${r.verdict}: ${r.impacts} impacts`,
     latency('first', r.impactToFirstPresentedMs, limits.firstPresented),
     latency('confirmed', r.impactToConfirmedPresentedMs, limits.confirmedPresented),
+    `  ${'stages'.padEnd(10)} ${stages ? 'p95 (max) ms: ' + stages : 'no samples'}; forcedFlushes ${r.forcedFlushes}, peakSupportDepth ${r.peakSupportDepth}`,
+    ...(work ? [`  ${'work'.padEnd(10)} p95 (max) ms: ${work}`] : []),
     `  ${'recovery'.padEnd(10)} ${drained} (limit ${limits.recoveryMs} ms)`,
     ...breakdown,
+    ...(asleep ? [`  ${'asleep'.padEnd(10)} ${asleep.count} unsupported ${asleep.count === 1 ? 'report' : 'reports'}${firstAsleep}`] : []),
     ...r.reasons.map(reason => '  - ' + reason),
+    ...(impacts ? formatImpactTable(r.impactRows ?? [], top, r.impacts) : []),
   ].join('\n')
 }
 
@@ -448,10 +559,15 @@ async function save(path, value, indent) {
 }
 
 const usage = `node engine/perf/damage-latency.mjs <command> [--json]
-  run [--scene drive|tower|shops] [--dist DIR] [--recovery 30] [--out raw.json] [--report report.json]
-  analyze raw.json [--report report.json]
+  run [--scene drive|tower|shops] [--dist DIR] [--recovery 30] [--out raw.json] [--report report.json] [--impacts [--top 10]]
+  analyze raw.json [--report report.json] [--impacts [--top 10]]
 --out saves the raw events and --report the analyzed report, so one run can
 save both. run --out raw.json --json > analysis.json does the same by redirect.
+--impacts lists the --top slowest impacts by confirmed latency, hop by hop, and
+adds them to the JSON as impactRows. A hit that was never confirmed comes first.
+Hops: post (hit to worker post), qWait (wait for the worker), wTurn (worker
+turn), ret (reply to the page), apply (page applies it), toSub (to the canvas
+submit), raf (to the next animation frame).
 The drive follows Clay St. Recovery is the minimum observation time in
 seconds after the last impact. The first rAF after canvas submission is
 a presentation estimate. Both latencies must meet p95 <= 50 and max <= 100 ms.
@@ -460,13 +576,25 @@ Exit 1 for FAIL, 2 for INCOMPLETE.`
 async function main() {
   const str = { type: 'string' }
   const { values: opts, positionals: args } = parseArgs({ allowPositionals: true, options: {
-    dist: str, out: str, report: str, scene: str, recovery: str, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+    dist: str, out: str, report: str, scene: str, recovery: str, top: str,
+    impacts: { type: 'boolean' }, json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   } })
   if (opts.help) return console.log(usage)
   const [command, path] = args
-  // Check paths before a run spends minutes on the GPU.
+  // Check options before a run spends minutes on the GPU. parseArgs already
+  // refuses `--report --json`; this also catches `--report=--json`.
+  for (const [name, kind] of [['report', 'file'], ['out', 'file'], ['dist', 'folder']]) {
+    const value = opts[name]
+    if (value !== undefined && (!value.trim() || value.startsWith('-'))) {
+      throw Error(`--${name} needs a ${kind} path, got ${JSON.stringify(value)}`)
+    }
+  }
+  const top = opts.top === undefined ? DEFAULT_TOP : Number(opts.top)
+  if (opts.top !== undefined && !(/^\d+$/.test(opts.top) && Number.isSafeInteger(top) && top > 0)) {
+    throw Error('--top must be a positive integer, got ' + JSON.stringify(opts.top))
+  }
+  if (opts.top !== undefined && !opts.impacts) throw Error('--top needs --impacts')
   if (opts.report !== undefined) {
-    if (!opts.report.trim()) throw Error('--report needs a file path')
     const events = command === 'run' ? opts.out : path
     if (events && resolve(events) === resolve(opts.report)) throw Error('--report would overwrite the raw events in ' + events)
   }
@@ -477,9 +605,10 @@ async function main() {
   } else if (command === 'analyze' && args.length === 2) raw = JSON.parse(await readFile(path, 'utf8'))
   else throw Error(usage)
   const report = analyzeDamageRun(raw)
+  if (opts.impacts) report.impactRows = worstImpacts(buildImpactRows(raw), top)
   if (opts.report) await save(opts.report, report, 2)
   if (opts.json) console.log(JSON.stringify(report))
-  else console.log(formatDamageReport(report))
+  else console.log(formatDamageReport(report, { impacts: opts.impacts, top }))
   process.exitCode = report.verdict === 'PASS' ? 0 : report.verdict === 'FAIL' ? 1 : 2
 }
 
