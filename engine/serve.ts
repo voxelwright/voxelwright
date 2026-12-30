@@ -41,7 +41,6 @@ import { loaderMarkup } from './sf/loading-page.ts'
 import type { AddressInfo } from 'node:net'
 import type { SkyAsk } from './page/world-sky.ts'
 import type { Ask, RealmKept, ThingKept } from './serve/asks.ts'
-import type { ServedGround } from './serve/bay-assets.ts'
 import type { AskSent } from './serve/protocol.ts'
 import type { AnchorsKept, CoreBuild, CoreCounts, GroundWord, OpenWorld, PluginLoad, RealmOpened, Staged } from './serve/world-host.ts'
 import type { createStudioBridge } from './studio/bridge.ts'
@@ -158,7 +157,7 @@ if (ground?.marks && ground.marks.byteLength > MAX_MARK_BYTES) {
 if (ground?.remote) {
   const bay = await import('./page/bay.ts')
   // (`read` makes a URL of what it is asked for, so a text will do as well: ground.ts `reading`.)
-  await bay.hold({ pointer: ground.pointer, read: ground.read as Parameters<typeof bay.hold>[0]['read'], passed: ground.passed, heroes: [], squares: null,
+  await bay.hold({ pointer: ground.pointer, read: ground.read, passed: ground.passed, heroes: [], squares: null,
     rules: ground.rules.buffer.slice(ground.rules.byteOffset, ground.rules.byteOffset + ground.rules.byteLength) })
   ground.listed = bay.listed
 }
@@ -212,8 +211,7 @@ function earth(ask: string): Promise<void> {
 }
 
 const { handleCharacterOrWeaponRoute, handleBayAndReleaseRoute } = createBayAssetsHandler({
-  // (`places` is there on rebuilt buildings alone, whose files come or throw: ground.ts `own`.)
-  root, ground: ground as ServedGround | null, earth, send, streamFile,
+  root, ground, earth, send, streamFile,
 })
 
 let coreLooking: Promise<unknown> = Promise.resolve()
