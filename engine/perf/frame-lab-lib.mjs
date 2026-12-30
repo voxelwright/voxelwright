@@ -19,8 +19,19 @@ export function pairedStats(ms) {
     const sorted = values.toSorted((a, b) => a - b), mid = sorted.length / 2
     return (sorted[mid - 1] + sorted[mid]) / 2
   }
-  return { pairs: saved.length, baseMs: median(base), candMs: median(cand), medianSavedMs: median(saved),
+  const baseMs = median(base), medianSavedMs = median(saved)
+  return { pairs: saved.length, baseMs, candMs: median(cand), medianSavedMs, savedPct: baseMs ? 100 * medianSavedMs / baseMs : null,
     minSavedMs: Math.min(...saved), maxSavedMs: Math.max(...saved), samplesMs: ms }
+}
+
+// A large spread in baseline medians makes the absolute ranking unreliable.
+// Timestamp queries alone cannot distinguish clock changes from contention.
+export function clockDriftWarning(rows) {
+  if (rows.some(r => r.warmup?.stable === false)) return 'GPU baseline did not stabilize during warmup. Treat the ranking as unreliable.'
+  const baselines = rows.map(r => r.baseMs)
+  const low = Math.min(...baselines), high = Math.max(...baselines)
+  if (high > 1.1 * low) return 'Baseline drift exceeds 10% (' + low.toFixed(4) + ' to ' + high.toFixed(4) + ' ms). Treat the ranking as unreliable.'
+  return null
 }
 
 export function replaceWGSL(source, edits) {
@@ -79,7 +90,9 @@ export function pixelFormat(format) {
   const [, order, bits, type] = match
   const channels = order === 'depth' ? 1 : order.length
   const prefix = type === 'float' ? 'Float' : type === 'sint' ? 'Int' : 'Uint'
-  return { channels, bytes: channels * bits / 8, array: globalThis[prefix + bits + 'Array'],
+  const name = prefix + bits + 'Array', array = globalThis[name]
+  if (!array) throw Error(format + ' readback requires ' + name)
+  return { channels, bytes: channels * bits / 8, array,
     color: channels === 4 && (type === 'unorm' || format === 'rgba16float'), bgra: order === 'bgra' }
 }
 
@@ -167,7 +180,8 @@ export function comparePixels(format, before, after, width, preview = false) {
     maxChannelDiff: nonFiniteDiffs ? null : maxChannelDiff, nonFiniteDiffs }
   if (color) {
     deltas.sort()
-    Object.assign(metrics, { meanAbsDiff: nonFiniteDiffs ? null : sum / a.length, p99DeltaE: deltas[Math.ceil(totalPixels * 0.99)-1], maxDeltaE: deltas.at(-1) })
+    Object.assign(metrics, { meanAbsDiff: nonFiniteDiffs ? null : sum / a.length, p99DeltaE: nonFiniteDiffs ? null : deltas[Math.ceil(totalPixels * 0.99)-1],
+      maxDeltaE: nonFiniteDiffs ? null : deltas.at(-1) })
   }
   return { metrics, rgb }
 }
@@ -184,6 +198,64 @@ export function encodePNG(width, height, rgb) {
   return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'),
     chunk('IHDR', Buffer.concat([u32(width), u32(height), Buffer.from([8, 2, 0, 0, 0])])),
     chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))])
+}
+
+// Keep WGSL line diagnostics even if the same invalid module also trips
+// validation. Issue all pops before awaiting them to leave the stack balanced.
+export async function checked(device, work) {
+  const scopes = ['validation', 'out-of-memory', 'internal']
+  for (const scope of scopes) device.pushErrorScope(scope)
+  let result, caught
+  try {
+    // Synchronous capture runs inside the engine's queue.submit call. Pop
+    // before returning control to any surrounding engine error scopes.
+    const value = work()
+    result = value?.then ? await value : value
+  } catch (error) { caught = error instanceof Error ? error : Error(String(error)) }
+  const errors = await Promise.all(scopes.reverse().map(async scope => {
+    let error
+    try { error = await device.popErrorScope() }
+    catch (e) { error = e }
+    return error && scope + ' — ' + (error.message ?? error)
+  }))
+  const messages = errors.filter(Boolean)
+  if (caught) {
+    if (messages.length) {
+      const message = [caught.message, ...messages].join('\n')
+      // DOMException.message can be read-only after a failed mapAsync.
+      try { caught.message = message }
+      catch { throw Error(message, { cause: caught }) }
+    }
+    throw caught
+  }
+  if (messages.length) throw Error(messages.join('\n'))
+  return result
+}
+
+export function readyForCapture(e, failed) {
+  if (failed) throw Error('SF startup or worker failed')
+  const p = e.pipelines, s = e.world.stats
+  return s.ready > 0 && !s.wanted && !s.stale && e.far?.whole && e.march.glassReady &&
+    e.march.shadeDrawn.wanted && p?.loaderDismissed && p.upgradesPending === 0 && p.playCompilesPending === 0
+}
+
+export function replayUsage(usage, B) {
+  if ((usage & (B.STORAGE | B.COPY_DST)) && !(usage & B.MAP_READ)) usage |= B.COPY_SRC
+  if ((usage & B.STORAGE) && !(usage & B.MAP_WRITE)) usage |= B.COPY_DST
+  return usage
+}
+
+export function renderTargets({ colorAttachments, depthStencilAttachment: ds }) {
+  const views = (colorAttachments ?? []).filter(Boolean).map(a => a.resolveTarget ?? a.view)
+  if (ds && ((!ds.depthReadOnly && ds.depthStoreOp === 'store') ||
+    (!ds.stencilReadOnly && ds.stencilStoreOp === 'store'))) views.push(ds.view)
+  return views
+}
+
+export function timestampBatchSize(stride) {
+  const size = Math.min(32, Math.floor(8192 / stride / 4) * 4)
+  if (size < 4) throw Error('Too many passes for a complete ABBA block')
+  return size
 }
 
 // Capture only while armed. Weak maps keep normal streaming and pipeline retirement intact.
@@ -219,11 +291,17 @@ function installLab() {
     })
   }
   wrap(proto, 'createBuffer', original => function (d) {
-    return original.call(this, d.usage & B.STORAGE ? { ...d, usage: d.usage | B.COPY_SRC | B.COPY_DST } : d)
+    return original.call(this, { ...d, usage: replayUsage(d.usage, B) })
   })
   wrap(proto, 'createTexture', original => function (d) {
     const writable = d.usage & (T.STORAGE_BINDING | T.RENDER_ATTACHMENT) && (d.sampleCount ?? 1) === 1
     return original.call(this, writable ? { ...d, usage: d.usage | T.COPY_SRC | T.COPY_DST } : d)
+  })
+  const canvasTextures = new WeakSet()
+  wrap(GPUCanvasContext.prototype, 'getCurrentTexture', original => function () {
+    const texture = original.call(this)
+    canvasTextures.add(texture)
+    return texture
   })
   wrap(GPUTexture.prototype, 'createView', original => function (...args) {
     const view = original.apply(this, args)
@@ -263,8 +341,7 @@ function installLab() {
   function targets(pass) {
     const result = new Set()
     const add = view => { if (view) result.add(views.get(view) ?? view) }
-    for (const a of pass.desc.colorAttachments ?? []) if (a) add(a.resolveTarget ?? a.view)
-    add(pass.desc.depthStencilAttachment?.view)
+    for (const view of renderTargets(pass.desc)) add(view)
     for (const { key, args } of pass.calls) {
       if (key !== 'setBindGroup' || !args[1]) continue
       const group = descriptors.get(args[1]), layout = descriptors.get(group?.layout)
@@ -335,6 +412,7 @@ function installLab() {
       const dest = c.key === 'clearBuffer' ? c.args[0] : c.args[1] instanceof GPUBuffer ? c.args[1] : c.args[2]
       writes.add(dest)
     }
+    for (const target of writes) if (canvasTextures.has(target)) throw Error('Cannot freeze an ephemeral swapchain texture. Select an offscreen pass.')
     const enc = device.createCommandEncoder()
     for (const cmd of commands.slice(0, first)) encode(enc, cmd)
     restores = [...writes].map(resource => snapshot(enc, resource))
@@ -369,30 +447,29 @@ function installLab() {
     device = entries.find(Boolean).device
     try {
       if (entries.some(t => !t)) throw Error('Incomplete command buffer capture')
-      checked(() => freeze(commands, matches)).then(() => resolve(matches.map(summary)), reject)
+      checked(device, () => freeze(commands, matches)).then(() => matches.map(summary)).then(resolve, reject)
     } catch (err) { reject(err) }
   }
-  async function checked(work) {
-    device.pushErrorScope('validation')
-    try { return await work() }
-    finally {
-      const error = await device.popErrorScope()
-      if (error) throw Error(error.message)
-    }
-  }
-  function capture(label) {
-    return new Promise((resolve, reject) => {
-      const limit = setTimeout(() => reject(Error('No matching submitted pass: ' + label + ' (try list)')), 15000)
-      const list = []
-      armed = { label, list, resolve: value => { clearTimeout(limit); resolve(value) }, reject }
-      if (!label) {
-        const finish = () => {
-          if (list.some(p => p.label === 'march-shade')) { armed.resolve(list); armed = null }
-          else { list.length = 0; raf(finish) }
+  async function capture(label) {
+    let limit
+    try {
+      return await new Promise((resolve, reject) => {
+        limit = setTimeout(() => reject(Error('No matching submitted pass: ' + label + ' (try list)')), 15000)
+        const list = []
+        armed = { label, list, resolve, reject }
+        if (!label) {
+          const finish = () => {
+            if (armed?.list !== list) return
+            if (list.some(p => p.label === 'march-shade')) resolve(list)
+            else { list.length = 0; raf(finish) }
+          }
+          raf(finish)
         }
-        raf(finish)
-      }
-    })
+      })
+    } finally {
+      clearTimeout(limit)
+      armed = null
+    }
   }
 
   async function compile({ wgsl, replace = [], constants = {} }) {
@@ -448,23 +525,22 @@ function installLab() {
   }
   const staging = size => device.createBuffer({ size, usage: B.COPY_DST | B.MAP_READ })
   async function mapped(buf) {
-    try {
-      await buf.mapAsync(GPUMapMode.READ)
-      return new Uint8Array(buf.getMappedRange().slice(0))
-    } finally { destroy.call(buf) }
+    await buf.mapAsync(GPUMapMode.READ)
+    return new Uint8Array(buf.getMappedRange().slice(0))
   }
   async function time(order, swaps) {
     const stride = selected.size * 2, ms = []
     const timings = [...selected].map(p => ({ label: p.label, samples: [] }))
     // Keep below WebGPU's 8192-query limit, with bounded command buffers.
-    const batchSize = Math.min(32, Math.floor(8192 / stride))
-    if (!batchSize) throw Error('Too many passes')
+    const batchSize = timestampBatchSize(stride)
     for (let offset = 0; offset < order.length; offset += batchSize) {
       const batch = order.slice(offset, offset + batchSize), count = stride * batch.length
       const query = device.createQuerySet({ type: 'timestamp', count })
-      const size = count * 8, read = staging(size)
-      const result = device.createBuffer({ size, usage: B.QUERY_RESOLVE | B.COPY_SRC })
+      const size = count * 8
+      let read, result
       try {
+        read = staging(size)
+        result = device.createBuffer({ size, usage: B.QUERY_RESOLVE | B.COPY_SRC })
         const enc = device.createCommandEncoder()
         batch.forEach((side, i) => replay(enc, side === 'cand' ? swaps : null, query, i * stride))
         enc.resolveQuerySet(query, 0, count, result, 0)
@@ -481,7 +557,11 @@ function installLab() {
           }
           ms.push(ns / 1e6)
         }
-      } finally { query.destroy(); destroy.call(result) }
+      } finally {
+        query.destroy()
+        if (read) destroy.call(read)
+        if (result) destroy.call(result)
+      }
     }
     if (!ms.some(Boolean)) throw Error('No measurable timestamp intervals')
     return { ms, timings }
@@ -490,35 +570,63 @@ function installLab() {
   async function readback(swaps) {
     const enc = device.createCommandEncoder()
     replay(enc, swaps)
-    const pending = outputs.map(t => {
-      if (t instanceof GPUBuffer) {
-        const buf = staging(t.size)
-        enc.copyBufferToBuffer(t, 0, buf, 0, t.size)
-        return () => mapped(buf)
-      }
-      const row = t.width * pixelFormat(t.format).bytes, bytesPerRow = Math.ceil(row / 256) * 256
-      const buf = staging(bytesPerRow * t.height)
-      enc.copyTextureToBuffer({ texture: t }, { buffer: buf, bytesPerRow }, [t.width, t.height])
-      return async () => {
-        const bytes = await mapped(buf)
-        for (let y = 1; y < t.height && row !== bytesPerRow; y++) bytes.copyWithin(y*row, y*bytesPerRow, y*bytesPerRow+row)
-        return bytes.subarray(0, t.height * row)
-      }
-    })
-    submit(enc)
-    return Promise.all(pending.map(read => read()))
+    const buffers = []
+    function allocate(size) {
+      const buf = staging(size)
+      buffers.push(buf)
+      return buf
+    }
+    try {
+      const pending = outputs.map(t => {
+        if (t instanceof GPUBuffer) {
+          const buf = allocate(t.size)
+          enc.copyBufferToBuffer(t, 0, buf, 0, t.size)
+          return () => mapped(buf)
+        }
+        const row = t.width * pixelFormat(t.format).bytes, bytesPerRow = Math.ceil(row / 256) * 256
+        const buf = allocate(bytesPerRow * t.height)
+        enc.copyTextureToBuffer({ texture: t }, { buffer: buf, bytesPerRow }, [t.width, t.height])
+        return async () => {
+          const bytes = await mapped(buf)
+          for (let y = 1; y < t.height && row !== bytesPerRow; y++) bytes.copyWithin(y*row, y*bytesPerRow, y*bytesPerRow+row)
+          return bytes.subarray(0, t.height * row)
+        }
+      })
+      submit(enc)
+      return await Promise.all(pending.map(read => read()))
+    } finally {
+      for (const buffer of buffers) destroy.call(buffer)
+    }
   }
+
+  // Keep a second submission on the queue while the first maps. A compile or
+  // CPU-side pixel comparison can let the GPU downclock between any two rows.
+  async function warm(swaps) {
+    const order = abba(timestampBatchSize(selected.size * 2) / 2)
+    const start = performance.now(), recent = []
+    const sample = () => time(order, swaps).then(({ ms }) => ({ base: pairedStats(ms).baseMs }), error => ({ error }))
+    const pending = [sample(), sample()]
+    try {
+      while (true) {
+        const { error, base } = await pending.shift()
+        if (error) throw error
+        recent.push(base)
+        if (recent.length > 3) recent.shift()
+        const elapsed = performance.now() - start
+        const stable = recent.length === 3 && Math.max(...recent) <= 1.08 * Math.min(...recent)
+        if ((elapsed >= 450 && stable) || elapsed >= 2000) {
+          const last = await pending.shift()
+          if (last.error) throw last.error
+          return { stable, elapsedMs: performance.now() - start, baseMs: recent }
+        }
+        pending.push(sample())
+      }
+    } finally { await Promise.all(pending) }
+  }
+
   async function bench({ variant, order, preview }) {
     const swaps = await compile(variant)
-    // The GPU can drop to idle clocks during a long compile. Keep both
-    // pipelines busy briefly before opening the timestamp window.
-    const start = performance.now()
-    do {
-      const enc = device.createCommandEncoder()
-      for (let i = 0; i < 4; i++) { replay(enc, null); replay(enc, swaps) }
-      submit(enc)
-      await device.queue.onSubmittedWorkDone()
-    } while (performance.now() - start < 150)
+    const warmup = await warm(swaps)
     const { ms, timings } = await time(order, swaps)
     const a = await readback(null), b = await readback(swaps)
     // Prefer the full-resolution visibility target over its coarse precursor.
@@ -534,9 +642,22 @@ function installLab() {
       return { label: t.label, scratch, ...metrics }
     })
     if (preview && !image) throw Error('PNG needs a texture target')
-    return { ms, timings, diffs, image }
+    return { ms, timings, diffs, image, warmup }
   }
-  window.frameLab = { capture, bench: args => checked(() => bench(args)) }
+  let stableFrames = 0, previousGraph
+  window.frameLab = {
+    capture,
+    ready() {
+      const e = globalThis.engine
+      const ready = readyForCapture(e, document.documentElement.dataset.failed === '1')
+      const drawn = e.march.shadeDrawn
+      const graph = [drawn.key, drawn.tiled, e.march.sparseVis, e.pipelines.totalCompiled].join('/')
+      stableFrames = ready ? (graph === previousGraph ? stableFrames + 1 : 1) : 0
+      previousGraph = graph
+      return stableFrames >= 5
+    },
+    bench: args => checked(device, () => bench(args)),
+  }
 }
 
-export const initScript = '(() => {\n' + [pixelFormat, comparePixels, replaceWGSL, installLab].map(fn => fn.toString()).join('\n') + '\ninstallLab()\n})()'
+export const initScript = '(() => {\n' + [abba, pairedStats, pixelFormat, comparePixels, replaceWGSL, checked, readyForCapture, replayUsage, renderTargets, timestampBatchSize, installLab].map(fn => fn.toString()).join('\n') + '\ninstallLab()\n})()'

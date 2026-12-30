@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 import { here, launchChrome, quiet, turn } from '../test/kit.mjs'
 import { overlay } from '../test/sf-overlay.mjs'
-import { abba, encodePNG, initScript, matrixFor, pairedStats, runMatrix, validateMatrix } from './frame-lab-lib.mjs'
+import { abba, clockDriftWarning, encodePNG, initScript, matrixFor, pairedStats, runMatrix, validateMatrix } from './frame-lab-lib.mjs'
 
 const views = {
   'clay-calm': { at: [51992.5, null, 66891], look: [80.6, -3], above: 3 },
@@ -13,7 +13,7 @@ const views = {
   tower: { at: [52008, 190, 67056], look: [100, -10] },
 }
 function tuple(value, n) {
-  const list = Array.isArray(value) ? value : value.split(/[,x]/).map(Number)
+  const list = Array.isArray(value) ? value : value.split(/[,x]/).map(token => token.trim() ? Number(token) : NaN)
   if (list.length !== n || !list.every(Number.isFinite)) throw Error('Expected ' + n + ' coordinates')
   return list
 }
@@ -44,20 +44,22 @@ export async function withFrame({ pass, view = 'clay-calm', at, look, size = '12
       await page.waitForFunction(() => document.documentElement.dataset.failed === '1' || globalThis.engine?.seen?.whole > 0, null, { timeout: 120000 })
       await page.evaluate(({ x, y, z, yaw, pitch, above, scale }) => {
         const e = globalThis.engine
-        if (!e || !window.frameLab) throw Error('SF or WebGPU failed to start')
+        if (document.documentElement.dataset.failed === '1' || !e || !window.frameLab) throw Error('SF or WebGPU failed to start')
         e.realmControls?.fold?.(true)
         e.me.walk(false)
         Object.assign(e.pose, { x, z, y: y ?? e.ground(x, z) + above, yaw: yaw * Math.PI / 180, pitch: pitch * Math.PI / 180 })
         e.scale = scale
+        e.hour = 13
+        e.rain = 0
       }, { x, y, z, yaw, pitch, above: preset.above, scale: Number(scale) })
-      await page.waitForFunction(() => {
-        const e = globalThis.engine, s = e.world.stats
-        return s.ready > 0 && !s.wanted && !s.stale && e.far?.whole && e.march.glassReady
-      }, null, { timeout: 120000 })
+      await page.waitForFunction(() => window.frameLab.ready(), null, { timeout: 120000 })
       const frame = await page.evaluate(async label => {
         const e = globalThis.engine, info = e.gpu.device.adapterInfo
+        if (!window.frameLab.ready()) throw Error('Frame became unstable before capture')
         const passes = await window.frameLab.capture(label)
-        return { pose: { ...e.pose }, scale: e.scale, adapter: [info.vendor, info.architecture, info.description].join(' ').trim(), passes }
+        const { upgradesPending, playCompilesPending } = e.pipelines
+        if (upgradesPending || playCompilesPending) throw Error('Pipeline compilation resumed during capture')
+        return { upgradesPending, playCompilesPending, tiled: e.march.shadeDrawn.tiled, pose: { ...e.pose }, scale: e.scale, adapter: [info.vendor, info.architecture, info.description].join(' ').trim(), passes }
       }, pass)
       if (pass) {
         // heavy lends a turn with a five-second startup wait. Give other SF
@@ -66,13 +68,13 @@ export async function withFrame({ pass, view = 'clay-calm', at, look, size = '12
         if (!unlock) throw Error('GPU still shared after two minutes, no timings collected')
       }
       const measure = async (variant, iters = 32, diffPNG) => {
-        const { ms, timings, diffs, image } = await page.evaluate(args => window.frameLab.bench(args), { variant, order: abba(iters), preview: !!diffPNG })
+        const { ms, timings, diffs, image, warmup } = await page.evaluate(args => window.frameLab.bench(args), { variant, order: abba(iters), preview: !!diffPNG })
         if (image) await writeFile(diffPNG, encodePNG(image.width, image.height, Buffer.from(image.data, 'base64')))
         const targets = diffs.filter(d => !d.scratch)
         if (!targets.length) throw Error('No comparable output')
         const sum = key => targets.reduce((n, d) => n + d[key], 0)
         const passTimings = timings.map(({ label, samples }) => ({ label, ...pairedStats(samples) }))
-        return { name: variant.name, ...pairedStats(ms), passTimings,
+        return { name: variant.name, ...pairedStats(ms), passTimings, warmup,
           allOutputsBitExact: diffs.every(d => d.bitExact), bitExact: targets.every(d => d.bitExact), differingPixels: sum('differingPixels'),
           totalPixels: sum('totalPixels'), outputs: diffs }
       }
@@ -95,12 +97,14 @@ bench
   --const KEY=NUMBER (repeatable) --diff-png triptych.png
 ablate
   --preset vis-lobes|shade-flags | --matrix variants.json
+  USE_GTAO=0 selects the legacy openness() raymarch for ambient occlusion.
 A patch is {"replace":[["old","new"]],"constants":{"KEY":0}}. A matrix is an
 array of named patches, e.g. [{"name":"base"},{"name":"off","constants":{"MIRRORS":0}}].
 Both also accept .mjs default exports. WGSL replacements are literal and global.
 The PNG shows base, candidate and amplified changes in red (full visibility or first texture).
 bitExact excludes unordered visibility queues. allOutputsBitExact includes them.
-Positive saved ms means faster. JSON includes raw ABBA samples and per-target diffs.`
+Positive saved ms means faster. Saved % is paired median savings / median base ms.
+A warning flags unstable warmup or >10% baseline spread across variants. JSON includes raw ABBA samples and per-target diffs.`
 
 function assignment(arg) {
   const index = arg.indexOf('=')
@@ -111,10 +115,12 @@ async function load(file) {
   return file.endsWith('.mjs') ? (await import(pathToFileURL(resolve(file)))).default : JSON.parse(await readFile(file, 'utf8'))
 }
 export function markdown(rows) {
-  return ['| Variant | Base ms | Candidate ms | Median saved ms | Min saved | Max saved | Differing / total |',
-    '| --- | ---: | ---: | ---: | ---: | ---: | ---: |',
+  const warning = clockDriftWarning(rows)
+  return [...(warning ? ['**Warning** ' + warning, ''] : []),
+    '| Variant | Base ms | Candidate ms | Median saved ms | Min saved | Max saved | Saved % | Differing / total |',
+    '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
     ...rows.map(r => '| ' + [r.name.replaceAll('|', '\\|'), ...[r.baseMs, r.candMs, r.medianSavedMs, r.minSavedMs, r.maxSavedMs].map(n => n.toFixed(4)),
-      r.differingPixels + ' / ' + r.totalPixels].join(' | ') + ' |')].join('\n')
+      r.savedPct?.toFixed(2) ?? 'n/a', r.differingPixels + ' / ' + r.totalPixels].join(' | ') + ' |')].join('\n')
 }
 export async function main(args) {
   const string = { type: 'string' }, repeated = { ...string, multiple: true, default: [] }
@@ -156,7 +162,8 @@ export async function main(args) {
     const rows = await runMatrix(variants ?? matrixFor(opts.preset, frame.passes),
       variant => measure(variant, iters, opts['diff-png']))
     const table = markdown(rows)
-    if (opts.json) return present(command === 'bench' ? { frame, ...rows[0] } : { frame, rows, markdown: table })
+    if (opts.json) return present({ frame, clockDriftWarning: clockDriftWarning(rows),
+      ...(command === 'bench' ? rows[0] : { rows, markdown: table }) })
     return command === 'bench' ? table + '\n' + present(rows[0].outputs) : table
   })
 }

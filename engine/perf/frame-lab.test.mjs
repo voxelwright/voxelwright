@@ -3,16 +3,99 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
 import { crc32, inflateSync } from 'node:zlib'
-import { abba, comparePixels, encodePNG, matrixFor, pairedStats, replaceWGSL, runMatrix } from './frame-lab-lib.mjs'
-import { withFrame } from './frame-lab.mjs'
+import { abba, checked, clockDriftWarning, comparePixels, encodePNG, matrixFor, pairedStats, pixelFormat,
+  readyForCapture, renderTargets, replaceWGSL, replayUsage, runMatrix, timestampBatchSize } from './frame-lab-lib.mjs'
+import { markdown, withFrame } from './frame-lab.mjs'
 
 const bytes = array => new Uint8Array(array.buffer)
 test('ABBA pairs adjacent runs in either order and reports paired savings', () => {
   assert.deepEqual(abba(2), ['base', 'cand', 'cand', 'base'])
   assert.throws(() => abba(3))
   const samplesMs = [9, 3, 20, 21, 8, 9, 1, 3]
-  assert.deepEqual(pairedStats(samplesMs), { baseMs: 8.5, candMs: 6, medianSavedMs: 1.5, minSavedMs: -1, maxSavedMs: 6, pairs: 4, samplesMs })
+  assert.deepEqual(pairedStats(samplesMs), { baseMs: 8.5, candMs: 6, medianSavedMs: 1.5, savedPct: 150 / 8.5, minSavedMs: -1, maxSavedMs: 6, pairs: 4, samplesMs })
   assert.throws(() => pairedStats([0, 1, -1, 2]))
+})
+test('complete timestamp blocks, relative gains and baseline drift warnings', () => {
+  assert.equal(timestampBatchSize(2), 32)
+  assert.equal(timestampBatchSize(300), 24)
+  assert.throws(() => timestampBatchSize(2050), /complete ABBA/)
+  const row = { name: 'test', differingPixels: 0, totalPixels: 1, ...pairedStats([4, 3, 3, 4]) }
+  assert.equal(row.savedPct, 25)
+  assert.equal(pairedStats([0, 1, 1, 0]).savedPct, null)
+  assert.equal(clockDriftWarning([row, { baseMs: 4.2 }]), null)
+  assert.match(clockDriftWarning([row, { baseMs: 4.5 }]), /10%/)
+  assert.match(markdown([row, { ...row, baseMs: 12 }]), /unreliable/)
+  assert.match(clockDriftWarning([{ ...row, warmup: { stable: false } }]), /warmup/)
+})
+test('capture waits for the requested shader and both pending compile counters', async () => {
+  const pipelines = { loaderDismissed: true, upgradesPending: 0, playCompilesPending: 0 }
+  const engine = { pipelines, world: { stats: { ready: 1, wanted: 0, stale: 0 } }, far: { whole: true },
+    march: { glassReady: true, shadeDrawn: { wanted: true } } }
+  assert.equal(readyForCapture(engine, false), true)
+  for (const key of ['upgradesPending', 'playCompilesPending']) {
+    pipelines[key] = 1
+    assert.equal(readyForCapture(engine, false), false)
+    pipelines[key] = 0
+  }
+  engine.march.shadeDrawn.wanted = false
+  assert.equal(readyForCapture(engine, false), false)
+  assert.throws(() => readyForCapture(null, true), /worker failed/)
+  await assert.rejects(withFrame({ at: '10,,20' }), /coordinates/)
+})
+test('snapshot usage keeps mapped buffers legal and covers plain copy destinations', () => {
+  const B = { STORAGE: 1, COPY_SRC: 2, COPY_DST: 4, MAP_READ: 8, MAP_WRITE: 16 }
+  assert.equal(replayUsage(B.STORAGE, B), B.STORAGE | B.COPY_SRC | B.COPY_DST)
+  assert.equal(replayUsage(B.COPY_DST, B), B.COPY_SRC | B.COPY_DST)
+  for (const usage of [B.MAP_READ | B.COPY_DST, B.MAP_WRITE | B.COPY_SRC]) assert.equal(replayUsage(usage, B), usage)
+})
+test('only stored, writable depth or stencil and resolved color are read back', () => {
+  const targets = ds => renderTargets({ colorAttachments: [null, { view: 1, resolveTarget: 2 }], depthStencilAttachment: { view: 3, ...ds } })
+  assert.deepEqual(targets({ depthReadOnly: true }), [2])
+  assert.deepEqual(targets({ depthStoreOp: 'discard' }), [2])
+  assert.deepEqual(targets({ depthStoreOp: 'store' }), [2, 3])
+  assert.deepEqual(targets({ depthReadOnly: true, stencilStoreOp: 'store' }), [2, 3])
+})
+test('all scopes unwind in reverse order and retain original shader diagnostics', async () => {
+  const stack = [], popped = []
+  const device = {
+    pushErrorScope: scope => stack.push(scope),
+    popErrorScope() {
+      const scope = stack.pop()
+      popped.push(scope)
+      if (scope === 'out-of-memory') throw Error('failed pop')
+      return Promise.resolve({ message: 'device fault' })
+    },
+  }
+  const shaderError = Error('12:9 WGSL syntax error')
+  await assert.rejects(checked(device, () => { throw shaderError }), error => {
+    assert.equal(error, shaderError)
+    assert.match(error.message, /^12:9 WGSL syntax error/)
+    assert.match(error.message, /out-of-memory — failed pop/)
+    assert.match(error.message, /validation — device fault/)
+    return true
+  })
+  assert.deepEqual(popped, ['internal', 'out-of-memory', 'validation'])
+  assert.equal(stack.length, 0)
+  await assert.rejects(checked(device, () => 42), /internal — device fault/)
+  device.popErrorScope = () => { stack.pop(); return null }
+  const result = checked(device, () => 42)
+  assert.equal(stack.length, 0)
+  assert.equal(await result, 42)
+  assert.equal(stack.length, 0)
+})
+test('non-finite HDR changes invalidate perceptual metrics and missing half support fails explicitly', () => {
+  const pixel = value => Float16Array.of(value, 1, 1, 1)
+  for (const [a, b] of [[1, NaN], [1, Infinity], [-Infinity, Infinity]]) {
+    const { metrics } = comparePixels('rgba16float', pixel(a), pixel(b), 1)
+    assert.equal(metrics.nonFiniteDiffs, 1)
+    assert.equal(metrics.bitExact, false)
+    for (const key of ['meanAbsDiff', 'maxChannelDiff', 'p99DeltaE', 'maxDeltaE']) assert.equal(metrics[key], null)
+  }
+  const original = globalThis.Float16Array
+  try {
+    globalThis.Float16Array = undefined
+    assert.throws(() => pixelFormat('rgba16float'), /requires Float16Array/)
+  } finally { globalThis.Float16Array = original }
 })
 test('visibility compares whole pixels, full u32 range and float bits', () => {
   const a = new Uint8Array(32), b = bytes(Uint32Array.of(0xffffffff, 1, 1, 1, 0, 0, 0, 0))
@@ -79,16 +162,20 @@ test('matrix validates first and measures serially in input order, sorting by pa
 
 if (!process.argv.includes('--unit')) test('SF GPU timestamps and oracle on a single frozen march-shade pass', async () => {
   await withFrame({ pass: 'march-shade', size: '640x360' }, async (frame, measure) => {
+    assert.equal(frame.upgradesPending, 0)
+    assert.equal(frame.playCompilesPending, 0)
     const same = await measure({ name: 'unchanged' }, 16)
     const changed = await measure({ name: 'magenta', replace: [['max(col, vec3f(0.0)), outAlpha', 'vec3f(1.0, 0.0, 1.0), outAlpha']] }, 16)
     for (const row of [same, changed]) {
       const { name, baseMs, candMs, medianSavedMs, differingPixels, totalPixels, bitExact } = row
-      console.log(JSON.stringify({ adapter: frame.adapter, name, baseMs, candMs, medianSavedMs, differingPixels, totalPixels, bitExact, color: row.outputs[0] }))
+      console.log(JSON.stringify({ adapter: frame.adapter, tiled: frame.tiled, warmup: row.warmup, savedPct: row.savedPct, name, baseMs, candMs, medianSavedMs, differingPixels, totalPixels, bitExact, color: row.outputs[0] }))
       assert.ok(baseMs > 0 && candMs > 0)
       assert.equal(row.samplesMs.length, 32)
       assert.equal(row.passTimings[0].label, 'march-shade')
       assert.deepEqual(row.passTimings[0].samplesMs, row.samplesMs)
     }
+    await assert.rejects(measure({ name: 'invalid', wgsl: 'fn broken(' }, 2), /1:\d+ /)
+    assert.equal(clockDriftWarning([same, changed]), null)
     assert.equal(same.bitExact, true)
     assert.equal(same.differingPixels, 0)
     assert.ok(Math.abs(same.medianSavedMs) < Math.max(0.05, same.baseMs * 0.1))
