@@ -753,3 +753,85 @@ test('--dist gives snippets to the whole-run tables, finds functions by them, an
   const bad = run('autopsy.mjs', trace, '--drill', '(')
   assert.equal(bad.status, 1); assert.equal(bad.stdout, ''); assert.match(bad.stderr, /^autopsy: --drill \( is not a regular expression/)
 })
+
+test('--onsets prints per-onset rows, respects --top, handles 0 onsets, works with --drill-only, and keeps --json unchanged (#2883)', () => {
+  // 1. Default sayAutopsy(report) without --onsets is unchanged and omits per-onset table rows.
+  const made = makeRun({ extra: (n) => (SPIKES.has(n) ? { on: [[['frame', 'compile'], 20]] } : {}) })
+  const r = assertReport(autopsy(made))
+  const plainText = sayAutopsy(r)
+  assert.doesNotMatch(plainText, /\nonsets \(/)
+  assert.doesNotMatch(plainText, /\nonsets: none/)
+  assert.doesNotMatch(plainText, /frame\s+atMs\s+gapMs\s+class/)
+  assert.equal(sayAutopsy(r, { onsets: false }), plainText)
+
+  // 2. --onsets prints per-onset frame, atMs, gapMs, class, and signed deltas (no gpu column when gpuFrames absent).
+  const withOnsets = sayAutopsy(r, { onsets: true })
+  assert.ok(withOnsets.startsWith(`${plainText}\n\n`))
+  assert.match(withOnsets, /\nonsets \(5; ms, onset less control\):\n  \s*frame\s+atMs\s+gapMs\s+class\s+\|\s+prev\s+between\s+gc\s+onFrame\n/)
+  assert.doesNotMatch(withOnsets, /onFrame\s+gpu/)
+  for (const o of r.onsets) {
+    const rowRe = new RegExp(`\\n  \\s*${o.frame}\\s+${o.atMs.toFixed(2)}\\s+${o.gapMs.toFixed(2)}\\s+${o.class}\\s+\\|\\s+[+-]\\d+\\.\\d{2}\\s+[+-]\\d+\\.\\d{2}\\s+[+-]\\d+\\.\\d{2}\\s+[+-]\\d+\\.\\d{2}`)
+    assert.match(withOnsets, rowRe)
+  }
+
+  // With gpuFrames present, the gpu delta column is rendered too; missing per-row gpu delta renders as '-'.
+  const gpuFrames = made.ticks.map((_, n) => ({ marchVis: 4, smoke: SPIKES.has(n) ? 22 : 1, totalGpuMs: SPIKES.has(n) ? 26 : 5 }))
+  const rGpu = assertReport(autopsy({ ...made, gpuFrames }))
+  const gpuText = sayAutopsy(rGpu, { onsets: true })
+  assert.match(gpuText, /onFrame\s+gpu\n/)
+  assert.match(gpuText, /\|\s+[+-]\d+\.\d{2}\s+[+-]\d+\.\d{2}\s+[+-]\d+\.\d{2}\s+[+-]\d+\.\d{2}\s+\+21\.00/)
+  const partialGpu = structuredClone(rGpu)
+  delete partialGpu.onsets[1].deltas['gpu-bound']
+  const partialGpuText = sayAutopsy(partialGpu, { onsets: true })
+  assert.match(partialGpuText, /\n\s+81\s+[\d.]+\s+[\d.]+\s+\S+\s+\|\s+[+-]\d+\.\d{2}\s+[+-]\d+\.\d{2}\s+[+-]\d+\.\d{2}\s+[+-]\d+\.\d{2}\s+-\n/)
+
+  // Respects --top truncation by selecting the worst K onsets by gapMs and displaying them in chronological frame order.
+  const spikeSizes = new Map([[40, 20], [80, 20], [120, 40], [160, 20], [185, 60]])
+  const varied = makeRun({ extra: (n) => (spikeSizes.has(n) ? { on: [[['frame', 'compile'], spikeSizes.get(n)]] } : {}) })
+  const capped = assertReport(autopsy({ ...varied, options: { top: 3 } }))
+  const cappedText = sayAutopsy(capped, { onsets: true })
+  assert.match(cappedText, /\nonsets \(worst 3 of 5, in frame order; ms, onset less control; raise --top for more\):\n/)
+  const onsetLines = cappedText.slice(cappedText.indexOf('\nonsets (worst 3 of 5')).trim().split('\n')
+  assert.equal(onsetLines.length, 2 + 3) // title + header + 3 rows
+  // Worst 3 gaps are frames 186 (66.67 ms), 121 (50.00 ms), and 41 (33.33 ms, tie-broken before 81/161), shown in frame order.
+  assert.deepEqual(onsetLines.slice(2).map((l) => Number(l.trim().split(/\s+/)[0])), [41, 121, 186])
+
+  // 3. --onsets with 0 onsets prints "onsets: none (0 late-frame onsets compared)".
+  const clean = assertReport(autopsy(makeRun()))
+  assert.equal(clean.onsets.length, 0)
+  assert.doesNotMatch(sayAutopsy(clean), /onsets: none/)
+  assert.match(sayAutopsy(clean, { onsets: true }), /\nonsets: none \(0 late-frame onsets compared\)$/)
+
+  // 4 & 5. CLI: --onsets, --onsets + --drill --drill-only, and --onsets --json.
+  const trace = join(dir, 'onsets-cli.trace')
+  mkdirSync(trace)
+  const wasmRun = wasmSpikes()
+  writeFileSync(join(trace, 'play.cpuprofile'), JSON.stringify(wasmRun.profile))
+  writeFileSync(join(trace, 'frames.json'), JSON.stringify({ ticks: wasmRun.ticks, marks: wasmRun.marks }))
+
+  const fullDefault = run('autopsy.mjs', trace)
+  assert.equal(fullDefault.status, 0, fullDefault.stderr)
+  assert.doesNotMatch(fullDefault.stdout, /\nonsets \(/)
+
+  const fullOnsets = run('autopsy.mjs', trace, '--drill', 'walkers', '--onsets', '--top', '2')
+  assert.equal(fullOnsets.status, 0, fullOnsets.stderr)
+  assert.match(fullOnsets.stdout, /\nonsets \(worst 2 of 5, in frame order; ms, onset less control; raise --top for more\):\n/)
+
+  const drillOnlyOnsets = run('autopsy.mjs', trace, '--drill', 'walkers', '--drill-only', '--onsets', '--top', '2')
+  assert.equal(drillOnlyOnsets.status, 0, drillOnlyOnsets.stderr)
+  assert.match(drillOnlyOnsets.stdout, /^drill walkers: 1 function matches/)
+  assert.match(drillOnlyOnsets.stdout, /\nonsets \(worst 2 of 5, in frame order; ms, onset less control; raise --top for more\):\n  \s*frame\s+atMs\s+gapMs\s+class/)
+  assert.match(drillOnlyOnsets.stdout, /\nwarning: wasm functions are shown by number/)
+  assert.doesNotMatch(drillOnlyOnsets.stdout, /by owner|by wasm call site|by function alone|diagnosis:|autopsy:|GPU:|whole run:|Top /)
+  assert.ok(fullOnsets.stdout.endsWith(`\n\n${drillOnlyOnsets.stdout}`))
+
+  const jsonPlain = run('autopsy.mjs', trace, '--json')
+  const jsonOnsets = run('autopsy.mjs', trace, '--onsets', '--json')
+  assert.equal(jsonOnsets.status, 0, jsonOnsets.stderr)
+  assertReport(JSON.parse(jsonOnsets.stdout))
+  assert.equal(jsonOnsets.stdout, jsonPlain.stdout)
+
+  assert.deepEqual(parseArgs(['x', '--onsets']), { json: false, onsets: true, input: 'x' })
+  assert.deepEqual(parseArgs(['x', '--drill', 'a', '--drill-only', '--onsets']), { json: false, drillOnly: true, onsets: true, drill: 'a', input: 'x' })
+  assert.throws(() => parseArgs(['x', '--onsets=1']), /--onsets takes no value/)
+})

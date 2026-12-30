@@ -50,7 +50,7 @@ Build the SF release with `node engine/sf/build.mjs --fast --out <dir>`. A linke
 | --- | --- | --- | --- |
 | `isa` | `--out <file>` | `<file>`, the `--json` payload | Offline: this checkout's shaders, or the file you name |
 | `frame` | none; `bench --diff-png <file>` | stdout only; the picture in `<file>` | Live overlay |
-| `autopsy` | none | stdout only | Offline: a saved trace (`--dist <dir>` adds minified JS bundle snippets, `--inclusive` and `--drill` the whole run's cost) |
+| `autopsy` | none | stdout only | Offline: a saved trace (`--dist <dir>` adds minified JS bundle snippets, `--inclusive` and `--drill` the whole run's cost, `--onsets` each late-frame onset) |
 | `symbols` | `extract --out <file>` | `<file>` | Offline: wasm files |
 | `mem` | `run --out <dir>` | `<dir>/report.json`, `<dir>/report.txt`, `<dir>/timeline.json` | Live overlay; static with `--built`, or when `engine/page/core.wasm` is missing |
 | `tape` | `record --out <stem>` | `<stem>.vwtape.json`, `<stem>.vwtape.bin`; the other actions print to stdout only | Live overlay for `record`; offline for the rest |
@@ -120,6 +120,7 @@ node engine/perf/autopsy.mjs <dir> --symbols engine/page/core.symbols.json --dis
 - `--inclusive` adds the `Top Inclusive` and `Top Self` tables (`profileSummary` in the JSON). Inclusive time is all the time a function was on the stack, counted once even when it calls itself; self time is when it was the innermost. Idle time is reported apart, and percentages are of active time.
 - `--drill <pattern>` adds the callers and direct children of each function it finds (`drill` in the JSON). The pattern is a regular expression, in any case, tried on the name, the file and line, and the `--dist` snippet. It shows the 5 largest matches, or as many as `--top` says. Repeatable: multiple `--drill` flags combine with `|` (or join patterns in one flag with `|`), and name one minified function in one file as `"^m .*c-recorder"`. A longer `--snippet-chars` gives it more text to search, neighbouring functions included.
 - `--drill-only` prints the drill and any warnings and leaves out the diagnosis and the tables, for a second look at a trace you have already read. It needs `--drill`, and `--json` still holds the whole report.
+- `--onsets` prints a per-onset table of compared late frames (frame index, `atMs`, `gapMs`, diagnosis class, and signed onset-less-control `ms` deltas — `onFrame` is weighted by `stampPhase`, so it is `0` on start-stamped traces — plus `gpu` when per-frame GPU passes are recorded). Shows up to `--top` rows; when truncated, selects the worst `--top` onsets by `gapMs` and displays them in frame order. Works on normal runs and alongside `--drill-only`; `--json` already includes `onsets`.
 
 Both count the whole profile, less the recorder's clock marks. A sample lasts until the next one, so a stretch where the profiler was held goes to the function sampled before it.
 
