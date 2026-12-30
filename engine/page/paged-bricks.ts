@@ -10,6 +10,7 @@ import { bulk } from './paged-schedule.ts'
 import type { Command, Result, Seed, Turn } from './paged-runtime.ts'
 import { GpuBrickPredictor, PredictionState, predictScratchWords } from './paged-predict.ts'
 import { GpuCascadeMips, cascadeMipSlotCount, cascadeMipWords } from './paged-cascade-mips.ts'
+import { releaseBuffer } from './wasm.ts'
 import { Level, READY } from './world-slots.ts'
 
 const MiB = 1 << 20
@@ -210,14 +211,26 @@ export class BrickPages {
     this.held = levels.map(l => new Uint8Array(l.state.length))
     const worker = new Worker(new URL(`./paged-worker.ts${options.podium ? '' : BAY}`, import.meta.url), { type: 'module' })
     this.worker = options.podium ? worker : share(worker, false, { url: null, module })
+    const releaseResult = (r: Result) => {
+      releaseBuffer(r.data?.buffer)
+      releaseBuffer(r.ranges?.buffer)
+      releaseBuffer(r.roots?.buffer)
+    }
     this.worker.onmessage = (event: MessageEvent<Result | { error: string }>) => {
-      if (this.stopped) return
+      if (this.stopped) {
+        if (!('error' in event.data)) releaseResult(event.data)
+        return
+      }
       if ('error' in event.data) this.fault = event.data.error
-      else if (!this.busy || this.reply) this.fault = 'Out-of-order paged world reply'
-      else {
+      else if (!this.busy || this.reply) {
+        releaseResult(event.data)
+        this.fault = 'Out-of-order paged world reply'
+      } else {
         const check = this.ordered(event.data)
-        if (check === 'fault') this.fault = 'Out-of-order paged world reply'
-        else if (check === 'resync') {
+        if (check === 'fault') {
+          releaseResult(event.data)
+          this.fault = 'Out-of-order paged world reply'
+        } else if (check === 'resync') {
           let seeds = 0
           for (let i = 7; i < event.data.roots.length; i += 9) if (event.data.roots[i] !== -1) seeds++
           this.resyncGap = {
@@ -225,6 +238,7 @@ export class BrickPages {
             ackedIntent: event.data.stats[5],
             expectedRev: this.status[4] + seeds + event.data.reactions.length,
           }
+          releaseResult(event.data)
           this.busy = false
           this.wake?.()
         } else {
@@ -542,6 +556,11 @@ export class BrickPages {
     this.stagedEdits = 0
     this.commands = []
     this.rooms.clear()
+    if (this.reply) {
+      releaseBuffer(this.reply.data?.buffer)
+      releaseBuffer(this.reply.ranges?.buffer)
+      releaseBuffer(this.reply.roots?.buffer)
+    }
     this.reply = this.opening = undefined
     this.busy = false
     this.bytes = this.queuedBytes = this.remaining = 0
@@ -669,6 +688,10 @@ export class BrickPages {
         bytes += ring.stage(pool, r.ranges[i], r.data, from, n)
         from += n
       }
+      // `ring.stage` copies `r.data` synchronously into the staging ring (or `queue.writeBuffer`), so detach
+      // the transferred worker buffers immediately instead of waiting for V8 GC (#2855).
+      releaseBuffer(r.data.buffer)
+      releaseBuffer(r.ranges.buffer)
       this.uploaded += bytes
       const a = r.roots
       for (let i = 0; i < a.length; i += 9) {
@@ -699,6 +722,7 @@ export class BrickPages {
         }
         hooks.made(l, slot, x, y, z, ask === -1)
       }
+      releaseBuffer(a.buffer)
       for (const s of r.rejected) {
         const l = this.levels[s.level], slot = l.slot(s.x, s.y, s.z)
         if (l.holds(s.x, s.y, s.z) && l.awaits(slot, s.ask)) hooks.rejected(l, slot, s)
