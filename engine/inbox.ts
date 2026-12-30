@@ -43,6 +43,7 @@ export interface SentBundle {
   summary?: { durationS?: unknown; frames?: unknown; fpsP50?: unknown; criticalCount?: unknown; highCount?: unknown } | null
   anomalies?: (SentAnomaly | null)[] | null
   previousCrash?: SentCrumb | null
+  /** Never read: no sender may give a picture this way. It is left out of what is kept. */ _binaryShot?: unknown
   [more: string]: unknown
 }
 /** An `unclean_exit` in short: what was cleaned out of its breadcrumb, and null for what that did not say. */

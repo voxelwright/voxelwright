@@ -6,8 +6,7 @@
   },
   "counts": {
     ".agents/skills/trailer/rig": 1,
-    ".claude/hooks": 1,
-    "engine": 24,
+    "engine": 2,
     "engine/bay": 2,
     "engine/bay/recon": 6,
     "engine/factory/sculpt": 5,
@@ -32,7 +31,7 @@
     "games/voxels-world/test/unit": 3,
     "kits/test": 89,
     "kits/test/motion": 9,
-    "scripts": 28,
+    "scripts": 24,
     "services/deploy": 23,
     "services/deploy/play-server": 6,
     "services/deploy/yt-egg-server": 1,
@@ -46,7 +45,6 @@
     "services/site/test": 25,
     "services/site/test/fixtures": 1,
     "services/site/writing": 1,
-    "services/site/writing/worker/src": 3,
     "tools/animation-colab": 1
   }
 }

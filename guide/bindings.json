@@ -144,7 +144,7 @@
     "engine/rules/sight.ts": "lines:^export const SIGHT = ",
     "engine/rules/stimulus.ts": "lines:^export function createStimulusBus\\(",
     "engine/rules/statetree.ts": "lines:inertia = 0\\.12|const rainThreshold = |const rainClear = ",
-    "engine/rules/living-city.ts": "lines:ready for `world\\.mjs`",
+    "engine/rules/living-city.ts": "lines:ready for `world\\.ts`",
     "engine/sf-walks.mjs": "lines:^export const (RING[123]_RADIUS|DEFAULT_RING_CAPS) = ",
     "engine/mind/think.ts": "lines:const (THOUGHT_MOST|TOGETHER_MOST)",
     "kits/open-world/street/types.ts": "lines:^export const SLOW = 70|^export const PED_RVO_RADIUS = ",
@@ -537,8 +537,8 @@
     "engine/page/sound/dsp.ts": "lines:^export const CEILING|^registerProcessor",
     "engine/page/sound/patch.ts": "lines:^export function (patch|sounds|compile)\\(",
     "engine/test/all.mjs": "lines:^\\['(sound|music|heard|played|judged|sounded|radio)',",
-    "engine/voice.ts": "lines:^//   node voice\\.mjs",
-    "engine/instrument.ts": "lines:^//   node instrument\\.mjs",
+    "engine/voice.ts": "lines:^//   node voice\\.ts",
+    "engine/instrument.ts": "lines:^//   node instrument\\.ts",
     "engine/page/sound/radio.ts": "lines:^export (const|function) "
   },
   "engine/player/README.md": {
