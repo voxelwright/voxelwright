@@ -187,7 +187,8 @@ export async function realm({ server, name, about, look, place, plan, into, answ
   const wish = `The whole of a realm called "${name}": ${about}${chosen ? ` ${chosen}` : ''}${fit ? '' : ground ? `\n\n${placed(ground)}` : ''}`
   const r = await write({ wish, world, where: { at, facing: 'north' }, by, model, first, trial: trial ?? own?.url, cannot, say, ...(fit ? { beside: standing(ground!, fit, (design as Plan).stands) } : {}), ...(turn ? { turn: <T>(work: () => Promise<T>) => turn(world, work) } : {}), ...(grew ? { grew: (step: Step) => grew(step, record.id) } : {}), ...(since ? { since: () => since(world) } : {}) })
   // The world the rules were tried in is kept until the fuller rule has been tried in it too.
-  if (own) void Promise.resolve(r.better).finally(() => own.stop())
+  // (Nobody waits for this: a folder that could not be deleted is left, and does not end the asker's helper.)
+  if (own) void Promise.resolve(r.better).finally(() => own.stop()).catch(() => {})
   if (r.state !== 'there') return { ...r, state: 'there', realm: record.id, name, ...(ground ? { site: ground } : {}), rough: `its rules could not be written: ${r.why}`, cannot: r.cannot ?? [] }
   // The realm's record says which rule is its own, so that a change asked for later is a change to this one, whatever other rules stand beside it.
   await fetch(`${world}/world/ask`, { method: 'POST', body: JSON.stringify({ by, realm: { rule: r.id } }) }).catch(() => {})

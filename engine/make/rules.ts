@@ -219,11 +219,13 @@ export async function scratch(worldUrl?: string | URL): Promise<Scratch> {
     if (g?.release && g?.pointer) extra.push('--release', new URL(g.pointer, worldUrl).href)
   }
   const child = spawn(process.execPath, ['serve.mjs', '--port', '0', '--reports', '/dev/null', '--world', join(dir, 'world.log'), ...extra], { cwd: join(here, '..'), stdio: ['ignore', 'pipe', 'ignore'] })
+  const ended = new Promise<void>((resolve) => { child.once('exit', () => resolve()) })
   const port = await new Promise<number>((resolve, reject) => {
     child.stdout.on('data', (chunk) => { const m = /engine page on http:\/\/127\.0\.0\.1:(\d+)/.exec(String(chunk)); if (m) resolve(Number(m[1])) })
     child.on('exit', (code) => reject(new Error(`the trial's world ended (${code})`)))
   })
-  return { url: `http://127.0.0.1:${port}`, stop: async () => { child.kill(); await rm(dir, { recursive: true, force: true }) } }
+  // It puts its world into its file as it ends (serve.mjs `shutdown`, 10 s at the most): only then is the folder nobody's.
+  return { url: `http://127.0.0.1:${port}`, stop: async () => { child.kill(); await ended; await rm(dir, { recursive: true, force: true }) } }
 }
 
 /**
