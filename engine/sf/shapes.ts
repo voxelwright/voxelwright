@@ -1,0 +1,251 @@
+// Shapes that the car tools of this folder hand to each other. Types only: nothing here runs, so import it with
+// `import type`. What only one module makes and reads is described there, not here.
+import type { Motor } from '../page/living/types.ts'
+import type { WheelSpec } from '../page/wheel-spec.ts'
+
+/** Along, up and across. */
+export type Vec3 = [number, number, number]
+export type Bytes = Uint8Array<ArrayBuffer>
+export type Floats = Float32Array<ArrayBuffer>
+/** A byte a pixel (or a cell): 1 where it holds, 0 elsewhere. */
+export type Mask = Bytes
+
+// ── Pictures ──
+
+/** Eight bits a sample, RGBA, rows from the top. */
+export interface Picture { width: number; height: number; data: Bytes }
+/** A PNG at full precision: samples 0 to 65535, RGBA. `depth` is what the file had. */
+export interface DeepPicture { width: number; height: number; depth: number; data: Uint16Array<ArrayBuffer> }
+
+// ── Meshes ──
+
+/** A triangle list with a normal and a picture coordinate for each vertex. */
+export interface Mesh { positions: Floats; normals: Floats; uvs: Floats; indices: Uint32Array<ArrayBuffer> }
+
+/** The one mesh of a simple GLB, with its pictures as the PNG files in it (oracle-diff.ts `readSimpleGlb`). */
+export interface SimpleGlb extends Mesh { basePng: Bytes | null; normalPng: Bytes | null }
+
+/** One node of an assembled car's GLB (husk-read.ts `readGlbParts`). */
+export interface GlbPart {
+  name: string
+  positions: Floats
+  normals: Floats
+  uvs: Floats | null
+  indices: Uint32Array<ArrayBuffer>
+  /** PNG files, null where the node has none. */
+  basePng: Bytes | null
+  normalPng: Bytes | null
+  maskPng: Bytes | null
+  materialPng: Bytes | null
+  /** 'distance' when assemble/partmaps.py wrote the map, null for hard texels. */
+  maskEdges: string | null
+  materialEdges: string | null
+  baseColor: number[]
+  roughness: number
+  blend: boolean
+  /** What the modeller wrote on the node. Each reader checks what it takes from it. */
+  extras: Record<string, unknown> | null
+}
+
+/** A baked car's HMS1 payload (gates/hms-read.ts `decodeHms`). Positions are fine cells. */
+export interface HmsMesh {
+  positions: Floats
+  normals: Floats
+  uvs: Floats
+  /** One value for each vertex. */
+  layer: Bytes
+  flags: Bytes
+  sub: Bytes
+  part: Bytes
+  indices: Uint16Array<ArrayBuffer>
+  /** One value for each triangle. */
+  triLayer: Bytes
+  triSub: Bytes
+  triPart: Bytes
+  triangles: number
+}
+
+/** Cells of a car: a kind each (0: empty), along x first, then across (z), then up (y). */
+export type Kinds = Uint16Array<ArrayBuffer>
+/** Whether a kind is the car's paint. */
+export type IsPaint = (kind: number) => boolean
+
+// ── Captures: the baked car and its source, drawn from one camera (oracle-diff.ts) ──
+
+export interface CaptureHeader {
+  width: number
+  height: number
+  /** Pixels of the capture to one of the canvas, each way. */
+  ss?: number
+  near: number
+  far: number
+  cellScale?: number
+  /** 1 is near and 0 is far. Left out by the oldest captures. */
+  reversedZ?: boolean
+  [more: string]: unknown
+}
+
+/** A capture as `decodeCapture` gives it: `CAPTURE_PLANES` says how many values each plane has for a pixel. */
+export interface Capture {
+  header: CaptureHeader
+  bakedLayer: Bytes
+  bakedAlbedo: Bytes
+  bakedNormal: Int8Array<ArrayBuffer>
+  bakedDepth: Floats
+  rawAlbedo: Bytes
+  rawNormal: Int8Array<ArrayBuffer>
+  rawWheel: Bytes
+  rawDepth: Floats
+  bakedTags: Bytes
+}
+
+/** Pixels that hang together and are wrong together. Pixels of the capture. */
+export interface Blob {
+  id: number
+  area: number
+  meanError: number
+  peak: number
+  score: number
+  /** Left, top, width, height. */
+  bbox: [number, number, number, number]
+  centroid: [number, number]
+  pickPx: [number, number]
+}
+
+// ── A car's source model, before it is baked (source-gate.ts) ──
+
+/** The body of a split GLB. One without normals is refused, and one without coordinates has no paint to read. */
+export interface SplitBody { positions: Floats; normals: Floats; uvs: Floats | null; indices: Uint32Array<ArrayBuffer> }
+export interface SplitWheel { /** `fl`, `rr` and so on, from the node's name. */ tag: string; positions: Floats }
+export interface SplitCar { body: SplitBody; wheels: SplitWheel[]; texture: Picture | null }
+/** A split car in the gate's frame: y up, x along, in cells. */
+export interface PosedCar { size: Vec3; cellsPerUnit: number; body: SplitBody; wheels: SplitWheel[] }
+
+/** The posed body as one of the five views sees it. `depth` is not finite where nothing is drawn. */
+export interface SourceView {
+  name: string
+  W: number
+  H: number
+  depth: Floats
+  normal: Floats
+  uv: Floats
+  /** `paintViews` adds these two. No colours for a car without a picture. */
+  paint?: Mask
+  rgb?: Bytes | null
+}
+export type SourceViews = Record<string, SourceView>
+
+// ── Assembled cars (husk-read.ts) ──
+
+/** A wheel in the manifest that assemble/ writes beside a car's GLB. Millimetres. */
+export interface ManifestWheel {
+  arch_centre_mm: number[]
+  arch_radius_mm: number
+  default_centre_y_mm: number
+  default_outer_face_outboard_mm: number
+  lip_plane_outboard_mm: number
+  radius_mm: { default: number }
+  width_mm: { default: number }
+}
+export interface CarManifest {
+  car_length_mm: number
+  wheel_id?: string
+  /** By name: `front_left` and so on. */
+  wheels: { wheels: Record<string, ManifestWheel> }
+  [more: string]: unknown
+}
+
+/** How a manifest's millimetres lie in the pack's fine cells (`huskFrame`). */
+export interface HuskFrame {
+  mmPerUnit: number
+  /** 1 when the model already faces +x, -1 when it is turned. */
+  sx: number
+  groundMm: number
+  centre: number[]
+  lengthMm: number
+  point: (x: number, y: number, z: number) => number[]
+}
+
+/** A default wheel in the pack's frame (`huskWheels`). Fine cells. */
+export interface HuskWheel {
+  name: string
+  axle: 'front' | 'rear'
+  centre: number[]
+  radius: number
+  width: number
+  arch: { centre: number[]; radius: number }
+  lip: number
+}
+
+// ── The record of a car, as the game loads it ──
+
+/** Cells as runs: `runs` is base64 of LEB128 pairs, how many and which entry of `palette`. */
+export interface CoarseRuns { palette: number[]; runs: string; /** What each palette entry is: `paint`, `glass` and so on. */ roles?: string[] }
+
+/** What coarse-core.ts writes. Records from other tools have more. */
+export interface CoarseCarRecord {
+  name: string
+  kind: 'car'
+  size: number[]
+  body: CoarseRuns
+  motor: Motor
+  controls: string
+  seats: number[][]
+  eye: number[]
+  wheelProfile: unknown
+  looks: unknown[]
+  variants: { name: string; body: number[]; looks: unknown[] }[]
+  coreFrom: string
+}
+
+// ── The table of hero cars (hero-vehicles.ts) ──
+
+/** From and to, as shares of 0 to 1. */
+export type Share = [number, number]
+/** A named box of a car's shell, for a gate. */
+export interface HeroPart { name: string; layer: string; minArea: number; side?: 'left' | 'right'; zone?: { x?: Share; y?: Share; z?: Share } }
+export interface HeroLamps { head: string; brow: boolean; aux: string; tail: string }
+/** The rubber round the cabin's glass: five columns, by hand (`top` and `foot`) or measured (`columns`). */
+export interface HeroSeals { top?: Vec3[]; foot?: Vec3[]; columns?: Vec3[]; inset?: number }
+export interface HeroPose { long: number; pad: number; fitTall: number; fitWide: number; flipFront: boolean; symmetrize: boolean; bilateralIters: number; creaseCos: number }
+/** One picture the workbench takes. */
+export interface WorkbenchShot { name: string; env: string; light?: string; hour?: number; scenario?: string; preset?: string; variant?: string }
+
+export interface HeroVehicle {
+  id: string
+  name: string
+  pose: HeroPose
+  cabin: {
+    /** A kind for each surface, and the names of its screen, wheel and headrests. */
+    look: Record<string, number | string>
+    panes: number
+    dPillarBaffles: boolean
+    windscreenApron?: boolean
+    seals: HeroSeals
+  }
+  wheels: WheelSpec
+  /** What differs from `DEFAULT_HERO_LAMPS`. */
+  lamps?: Partial<HeroLamps>
+  parts?: HeroPart[]
+  handling: { power: number; top: number; grip: number; steer: number; tough: number; sport?: number; heavy?: number; mass?: number }
+  bakeHandlingTraits?: boolean
+  panoramicRoof?: boolean
+  tail?: string
+  powertrain?: string
+  badges?: boolean
+  colours: string[]
+  /** The colour behind a paint's name, where it is not the usual one. */
+  paints?: Record<string, string>
+  shelf?: string
+  glbs: string[]
+  /** Paths on the machine that bakes. */
+  glb: string
+  refs: string
+  /** How source-fair.ts turns `from` into `glb`. */
+  sourceFix?: { from: string; erase: number[][]; [more: string]: unknown }
+  workbench: {
+    suites: Record<string, readonly WorkbenchShot[]>
+    /** By the shot's name. */
+    crops: Record<string, unknown>
+  }
+}
