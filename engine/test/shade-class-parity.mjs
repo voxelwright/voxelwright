@@ -608,14 +608,14 @@ function testVsTileCoverageAndDynamicRes() {
   console.log(`  ok   vsTile span NDC coverage & strict scanline order exact (1 hit/px, 0 missed, 0 double-drawn) across ${cases.length} resolutions & dynamic-res shrinks`)
 }
 
-// ── CPU Test 3: scripts/frame-ledger.mjs --paired classShade readiness & tiled confirmation ──
+// ── CPU Test 3: scripts/frame-ledger.ts --paired classShade readiness & tiled confirmation ──
 function testFrameLedgerPairingContract() {
   const hereDir = fileURLToPath(new URL('.', import.meta.url))
-  const ledgerSrc = readFileSync(resolve(hereDir, '../../scripts/frame-ledger.mjs'), 'utf8')
+  const ledgerSrc = readFileSync(resolve(hereDir, '../../scripts/frame-ledger.ts'), 'utf8')
   assert.match(ledgerSrc, /classShade/, 'frame-ledger.mjs handles --paired classShade')
   assert.match(ledgerSrc, /shadeDrawn\?\.tiled/, 'frame-ledger.mjs records shadeDrawn.tiled per arm')
   assert.match(ledgerSrc, /classPipelinesReady/, 'frame-ledger.mjs waits for classPipelinesReady before timing classShade')
-  console.log('  ok   scripts/frame-ledger.mjs --paired classShade waits for 5/5 class pipelines and checks shadeDrawn.tiled')
+  console.log('  ok   scripts/frame-ledger.ts --paired classShade waits for 5/5 class pipelines and checks shadeDrawn.tiled')
 }
 
 // ── GPU Test (--gpu): Live WebGPU pixel parity (5-bucket tiled vs monolith) across day, night, rain, non-mod-16 & dynamic-res ──

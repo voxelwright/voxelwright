@@ -8,7 +8,7 @@ import { roster } from './motion/cast.mjs'
 import { compare } from './motion/compare.mjs'
 import { diagnose } from './motion/doctor.mjs'
 import { hash, replay } from './motion/replay.mjs'
-import { save } from '../../scripts/motion-lab.mjs'
+import { save } from '../../scripts/motion-lab.ts'
 
 const clerk = 'npc-s06-bodega-clerk'
 function twist(asset, onlyKey) {

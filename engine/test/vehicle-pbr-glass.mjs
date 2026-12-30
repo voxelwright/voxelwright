@@ -30,7 +30,7 @@
 //   absorption, `min`/`low` fallback, crystal vs exterior Fresnel, ceramic frit, projector lens, and night mirror dimming.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { lintSource } from '../../scripts/pipeline-registry-lint.mjs'
+import { lintSource } from '../../scripts/pipeline-registry-lint.ts'
 import {
   cockpit,
   pointInWindshieldMask,

@@ -4,7 +4,7 @@
     ".claude/settings.json": [
       "hooks.PostToolUse"
     ],
-    "scripts/skills.mjs": "lines:^function parseFrontmatter",
+    "scripts/skills.ts": "lines:^function parseFrontmatter",
     "AGENTS.md": "lines:^## (Delivery|Quality|Pointers)"
   },
   ".agents/skills/bay-sources/SKILL.md": {
@@ -285,9 +285,9 @@
     ]
   },
   ".agents/skills/trailer/SKILL.md": {
-    ".agents/skills/trailer/rig/film.mjs": "lines:^(new|start|shoot|lib|frames|keep|cut|overlay|finish|check) |^const flag",
+    ".agents/skills/trailer/rig/film.ts": "lines:^(new|start|shoot|lib|frames|keep|cut|overlay|finish|check) |^const flag",
     ".agents/skills/trailer/rig/desk.py": "lines:^def (at|hit|bed|engine|duck|hush|trim|master)\\(",
-    ".agents/skills/trailer/rig/edit.mjs": "lines:^export (async )?(function|const)",
+    ".agents/skills/trailer/rig/edit.ts": "lines:^export (async )?(function|const)",
     ".agents/skills/trailer/references/staging.md": "lines:^#",
     ".agents/skills/trailer/references/lessons.md": "lines:^#",
     "games/voxels-world/places/sf/main/film.ts": "lines:^export (interface|function|const)"
@@ -331,7 +331,7 @@
     "package.json": [
       "scripts.check"
     ],
-    "scripts/doc-coverage.mjs": "lines:Docs-unchanged:\\[",
+    "scripts/doc-coverage.ts": "lines:Docs-unchanged:\\[",
     "scripts/checks.mjs": "lines:name: 'docs"
   },
   "CONTRIBUTING.md": {
@@ -350,14 +350,14 @@
     ".github/workflows/master.yml": "lines:^- run: cargo",
     ".github/workflows/deploy.yml": "lines:npm test",
     "scripts/checks.mjs": "checks",
-    "scripts/doc-coverage.mjs": "lines:Docs-unchanged:\\["
+    "scripts/doc-coverage.ts": "lines:Docs-unchanged:\\["
   },
   "CREDITS.md": {
     "services/deploy/worker.ts": "lines:^export const WEATHER",
     "engine/sf/pilot/current.json": [
       "release"
     ],
-    "scripts/packages.mjs": "lines:^const NODE ="
+    "scripts/packages.ts": "lines:^const NODE ="
   },
   "DATA-LICENSES.md": {
     "engine/sf/pilot/current.json": [
@@ -622,8 +622,8 @@
     "services/site/package.json": [
       "scripts.test"
     ],
-    "scripts/docs.mjs": "lines:^const usage =|^const schema = ",
-    "scripts/doc-coverage.mjs": "lines:Docs-unchanged:\\[",
+    "scripts/docs.ts": "lines:^const usage =|^const schema = ",
+    "scripts/doc-coverage.ts": "lines:Docs-unchanged:\\[",
     "scripts/hygiene.sh": "lines:^REPO=|^WORKTREES=|^fold_case\\(\\)|cannot check file times|^LOG=|^STALE_DAYS=|^GRACE_S=|^MIN_FREE_GIB=|^JUNK=|feature-450|^--dry-run\\)|^--install\\)",
     "scripts/checks.mjs": "checks",
     ".githooks/pre-push": "file"
@@ -761,10 +761,10 @@
     "services/deploy/studio.ts": "lines:^export (const|function)|'--keep', '40'|'--replace'"
   },
   "guide/documentation.md": {
-    "scripts/docs.mjs": "lines:^const usage =|^const STAMPS =|^if \\(selector|^if \\(Array.isArray\\(selector\\)|^if \\(!selector.startsWith|^const schema = ",
-    "scripts/doc-site.mjs": "lines:errors.push\\(`",
-    "scripts/doc-mentions.mjs": "lines:fail\\(path, `link",
-    "scripts/doc-coverage.mjs": "lines:^export const component|^const quiet|^  /|Docs-unchanged:\\[",
+    "scripts/docs.ts": "lines:^const usage =|^const STAMPS =|^if \\(selector|^if \\(Array.isArray\\(selector\\)|^if \\(!selector.startsWith|^const schema = ",
+    "scripts/doc-site.ts": "lines:errors.push\\(`",
+    "scripts/doc-mentions.ts": "lines:fail\\(path, `link",
+    "scripts/doc-coverage.ts": "lines:^export const component|^const quiet|^  /|Docs-unchanged:\\[",
     "scripts/checks.mjs": "lines:name: 'docs",
     "scripts/json-merge.mjs": "lines:^export const DRIVER"
   },
@@ -894,7 +894,7 @@
     "engine/page/foot-ground.ts": "file",
     "kits/characters/character-ik.ts": "lines:^export function (forwardKinematics|rotateNodeModelAxis|translateNodeModel|solveTwoBone)\\(|ankleLY =|toeLY =",
     "kits/test/character-motion.mjs": "lines:^ok\\(",
-    "scripts/race-pilot.mjs": "file",
+    "scripts/race-pilot.ts": "file",
     "engine/page/worker.ts": "types:Ask,Answer",
     "engine/page/interior-modules.ts": "file",
     "engine/page/shop-props.ts": "file",
@@ -1263,7 +1263,7 @@
   },
   "guide/hosting.md": {
     "engine/server.mjs": "lines:^const \\{ values: a \\}|^world: string|^master: string|^'ice-ports'|^'things-minute'|^a\\['release-cache'\\]|^a\\.reports|console\\.log\\(`(a dedicated|lobby)",
-    "scripts/packages.mjs": "lines:^const NODE =|^'(darwin-arm64|linux-x64)':|^const NATIVE =|^'page/core.wasm'|^'#!/bin/sh'|^const page =",
+    "scripts/packages.ts": "lines:^const NODE =|^'(darwin-arm64|linux-x64)':|^const NATIVE =|^'page/core.wasm'|^'#!/bin/sh'|^const page =",
     "engine/ground.mjs": "lines:^export async function ground|^const FETCH_MOST|--arrive is",
     "services/master/src/config.rs": "lines:^#\\[arg|^pub \\w+:",
     "engine/door.mjs": "lines:^const fresh =|kept\\.most = Math|^log\\(`\\$\\{name\\}",
@@ -1462,7 +1462,7 @@
     "engine/sf/races/sf-courses.json": "file",
     "engine/page/keys.ts": "lines:KeyR:",
     "engine/test/all.mjs": "lines:'racing-core'|'audit-course'",
-    "scripts/audit-course.mjs": "lines:^export const (STATION_EVERY_M|CORRIDOR_M|BREAKER_ON_COURSE_M|FLOAT_M|FLOAT_LOOK_M|FLOAT_AIR_M|CLOSED_M|OFF_DATA_REACH_M|CLIP_DEPTH_M|KERB_TOL_M|KERB_SEAM_REACH_M|MARK_CHROMA|MARK_COVERAGE_MIN|MARK_CONTRAST_MIN|MARK_CONTRAST_WCAG|MARK_ROUTE_M|MARK_ALIGN|GROUND_SEARCH_M|EYE_M|BURIED_M) =",
+    "scripts/audit-course.ts": "lines:^export const (STATION_EVERY_M|CORRIDOR_M|BREAKER_ON_COURSE_M|FLOAT_M|FLOAT_LOOK_M|FLOAT_AIR_M|CLOSED_M|OFF_DATA_REACH_M|CLIP_DEPTH_M|KERB_TOL_M|KERB_SEAM_REACH_M|MARK_CHROMA|MARK_COVERAGE_MIN|MARK_CONTRAST_MIN|MARK_CONTRAST_WCAG|MARK_ROUTE_M|MARK_ALIGN|GROUND_SEARCH_M|EYE_M|BURIED_M) =",
     "engine/sf/corridor-shots.ts": "lines:^export (async )?function (mcpClient|decodePng|encodePng)"
   },
   "guide/render-passes.md": {
@@ -1607,7 +1607,7 @@
     "games/voxels-world/places/sf/bay.ts": "file",
     "games/voxels-world/places/sf/client.ts": "file",
     "games/voxels-world/places/sf/gameplay.ts": "file",
-    "scripts/arch-lint.mjs": "lines:^  id: |^export function (extractSpecifiers|lintWorkspace)",
+    "scripts/arch-lint.ts": "lines:^  id: |^export function (extractSpecifiers|lintWorkspace)",
     "engine/render/index.ts": "lines:^export ",
     "engine/build/index.ts": "lines:^export ",
     "kits/vehicles/index.ts": "lines:^export ",

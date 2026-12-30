@@ -12,7 +12,7 @@ The engine's pages use WebGPU directly: no wrapper engine, no bundler (`@webgpu/
 - Ask for the limits you use by name (`requiredLimits`), copied from the adapter (`engine/probe/gpu.ts` `openGpu`). A device opened with none falls back to baseline minimums (`128 MiB` `maxStorageBufferBindingSize`, `256 MiB` `maxBufferSize`, `8` storage buffers per stage, `8192` `maxTextureDimension2D`).
 - `timestamp-query` and `shader-f16` are optional: request them only when `adapter.features.has(...)` is true.
 - Compile errors: always check `await module.getCompilationInfo()` and throw diagnostics (`shader()`), and report fatal page errors (`engine/probe/tell.ts`) so phone/headless failures are never silent.
-- All pipelines across `engine/` and `games/` MUST go through `engine/page/pipeline-registry.ts` with an explicit `warmPhase` (`boot` | `first5m` | `upgrade` | `idle` | `lazy` | `studio`) and deterministic WGSL using `override` constants instead of runtime-interpolated numbers (enforced by `scripts/pipeline-registry-lint.mjs`, `#1610`).
+- All pipelines across `engine/` and `games/` MUST go through `engine/page/pipeline-registry.ts` with an explicit `warmPhase` (`boot` | `first5m` | `upgrade` | `idle` | `lazy` | `studio`) and deterministic WGSL using `override` constants instead of runtime-interpolated numbers (enforced by `scripts/pipeline-registry-lint.ts`, `#1610`).
 
 ## Timing honestly
 

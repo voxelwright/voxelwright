@@ -1,6 +1,6 @@
 // CPU only. WS1 slice S6 (#2646): the shade as one module that is the monolith (`CLASS` 0) or the code of one class of pixel
 // (1 to 5, march-shade/shade-class.ts). Reads the shader as built: that the shipped one drops no pixel, what each class
-// compiles out, that scripts/frame-ledger.mjs can swap the switches, and that naga accepts every class by day and by night.
+// compiles out, that scripts/frame-ledger.ts can swap the switches, and that naga accepts every class by day and by night.
 // Every rule about a guard is also run on a shader with that guard taken out, and has to fail there.
 // What it can't see is the picture. That a class draws its own pixels as the monolith does is S7b's to compare, on a GPU.
 import assert from 'node:assert/strict'
@@ -145,7 +145,7 @@ test('the switches ship as the monolith, a line each', () => {
 })
 
 test("the frame ledger's own swap finds them, and changes nothing else", () => {
-  const ledger = readFileSync(new URL('../../scripts/frame-ledger.mjs', import.meta.url), 'utf8')
+  const ledger = readFileSync(new URL('../../scripts/frame-ledger.ts', import.meta.url), 'utf8')
   const partLine = /const constsOf = .+/.exec(ledger)[0], swapLine = /const swap = \(w\) => .+/.exec(ledger)[0]
   const constsOf = new Function('CUTS', `${partLine}; return constsOf`)({})
   const swapWith = (consts, wgsl) => { const met = new Set(); return { out: new Function('consts', 'met', `${swapLine}; return swap`)(consts, met)(wgsl), met: [...met] } }

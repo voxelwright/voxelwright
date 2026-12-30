@@ -132,7 +132,7 @@ Vehicle physics runs at 120 Hz in `engine/core/src/bodies/living/`. Controls (`l
 
 **Launch fleet handling (`HANDLING` in `engine/sf/fleet.ts`, `engine/sf/hero-vehicles.ts`):**
 
-The launch pin ships **17 five-tier sculpted `VLOD1` vehicles** (4 intro/starters, 9 road/service/police, 4 transit; `node scripts/fleet-factory.mjs` audits hashes and formats; `1 cell/s = 0.36 km/h`):
+The launch pin ships **17 five-tier sculpted `VLOD1` vehicles** (4 intro/starters, 9 road/service/police, 4 transit; `node scripts/fleet-factory.ts` audits hashes and formats; `1 cell/s = 0.36 km/h`):
 
 | ID | Vehicle | Top speed | Power | Grip | Steer | Tough | Sport | Heavy | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |

@@ -3,7 +3,7 @@
 //
 //   ?pace=1        turns it on (main.ts `paceProbe.start`). Off, every hook is one boolean test and nothing is allocated.
 //   Studio         the extension `pace` offers `status`, `dump` and `reset` (MCP `game_ext_pace_*`); the dump is
-//                  what scripts/frame-pace.mjs reads and judges with `analysePace` below (one copy of the math).
+//                  what scripts/frame-pace.ts reads and judges with `analysePace` below (one copy of the math).
 //
 // What a frame records (all in milliseconds unless named otherwise):
 //   presentDtMs    the delta between this frame's `requestAnimationFrame` timestamp and the last drawn frame's. It is
@@ -546,14 +546,14 @@ export function analyseStructuralPace(snap: StructuralPaceSnapshot, budgets: Str
   return { ok: failures.length === 0, failures, snapshot: snap }
 }
 
-/** The Studio extension: tools agents (MCP `game_ext_pace_*`) and scripts/frame-pace.mjs read the ring through. */
+/** The Studio extension: tools agents (MCP `game_ext_pace_*`) and scripts/frame-pace.ts read the ring through. */
 export function paceExtension(): StudioExtension {
   return {
     id: 'pace',
     title: 'Frame pace',
     gameTools: [
       { name: 'status', access: 'observe', description: 'Frame-pace probe (?pace=1) and always-on structural smoothness window: whether it records, frames held, GPU timing (untimed: which passes ran, no durations), measured display rate, and structural counters.', schema: { type: 'object', properties: {} }, run: () => paceStatus() },
-      { name: 'dump', access: 'observe', description: 'The frame-pace ring (up to 3,600 frames, oldest first) as columns: presentDtMs, targetMs, simSteps, CPU buckets, GPU buckets with status (which passes ran), events, eye in SF metres. scripts/frame-pace.mjs --dump reads it.', schema: { type: 'object', properties: { last: { type: 'number', description: 'Only the newest N frames.' } } }, run: (_ctx, args) => paceDump(typeof args.last === 'number' ? args.last : undefined) },
+      { name: 'dump', access: 'observe', description: 'The frame-pace ring (up to 3,600 frames, oldest first) as columns: presentDtMs, targetMs, simSteps, CPU buckets, GPU buckets with status (which passes ran), events, eye in SF metres. scripts/frame-pace.ts --dump reads it.', schema: { type: 'object', properties: { last: { type: 'number', description: 'Only the newest N frames.' } } }, run: (_ctx, args) => paceDump(typeof args.last === 'number' ? args.last : undefined) },
       { name: 'reset', access: 'act', description: 'Empties the frame-pace ring and resets the structural smoothness window so a measurement starts now.', schema: { type: 'object', properties: {} }, run: () => { paceReset(); return paceStatus() } },
       { name: 'structural', access: 'observe', description: 'Read the always-on structural smoothness window counters (stalls, worstGapMs, syncCompiles, moverSteps; layoutReads and storageWrites, which are null until the hook tool or ?pace=1 installs their hooks).', schema: { type: 'object', properties: {} }, run: () => structuralSnapshot() },
       { name: 'hook', access: 'act', description: 'Start counting layout reads and storage writes by wrapping the DOM and Storage methods (idempotent). Reset the window afterwards so the rates cover only counted time.', schema: { type: 'object', properties: {} }, run: () => ({ ...installStructuralHooks(), structural: structuralSnapshot() }) },
@@ -1236,7 +1236,7 @@ export function paceDump(last?: number): PaceDump {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Judging a dump (scripts/frame-pace.mjs and engine/test/frame-pace.mjs share this one copy)
+// Judging a dump (scripts/frame-pace.ts and engine/test/frame-pace.mjs share this one copy)
 
 /** The standards (#704), both Quality (locked 30) and Performance (60), measured in whole vsyncs. */
 export const PACE_STANDARD = { lockPct: 95, sawtoothP95Ms: 2.5, hitches25x: 0 } as const

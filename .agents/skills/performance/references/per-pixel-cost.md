@@ -4,7 +4,7 @@ Read before cutting, or adding to, what the marcher does per pixel (`engine/page
 
 ## Measuring our marcher
 
-Use `node scripts/frame-ledger.mjs --only march,census` or `node engine/test/play-gate.mjs --ablate` on `knz-omarchy` (RTX 4090 / UHD 770) to attribute pass costs honestly. Always verify GPU cuts hit `>= 0.4 ms` savings on RTX 4090 Ultra (`#2646`), and prefer ablating a pass over trusting raw timestamp spans when passes overlap on the GPU.
+Use `node scripts/frame-ledger.ts --only march,census` or `node engine/test/play-gate.mjs --ablate` on `knz-omarchy` (RTX 4090 / UHD 770) to attribute pass costs honestly. Always verify GPU cuts hit `>= 0.4 ms` savings on RTX 4090 Ultra (`#2646`), and prefer ablating a pass over trusting raw timestamp spans when passes overlap on the GPU.
 
 ## Per-pixel reduction techniques against our marcher
 

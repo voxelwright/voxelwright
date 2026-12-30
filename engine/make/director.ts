@@ -14,7 +14,7 @@ import type { Ask } from './model.ts'
 import { CANNOT, write } from './rules.ts'
 import { text } from '../text.mjs'
 
-/** What living-city.mjs `directorSummary()` gives: every field is checked before it is used, and may be missing. */
+/** What living-city.ts `directorSummary()` gives: every field is checked before it is used, and may be missing. */
 export interface CitySummary {
   maxHeat?: number
   districtHeat?: Record<string, { heat?: number; recentIncidents?: number; reputation?: number; activeBolos?: number }>
@@ -77,7 +77,7 @@ Hold to these:
 const DIRECTOR_BRIEF_MOST = 1400
 
 /**
- * Format a `living-city.mjs` `directorSummary()` into a compact, strictly
+ * Format a `living-city.ts` `directorSummary()` into a compact, strictly
  * sanitized plain-text data block for the AI Director so emergent street heat,
  * witness alerts, crowd mood, and player-built affordances seed organic beats.
  * Every untrusted string is stripped of control characters and line breaks via

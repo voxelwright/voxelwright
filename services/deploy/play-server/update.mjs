@@ -52,7 +52,7 @@ export function readSite(json) {
   if (!COMMIT.test(json?.commit ?? '') || !DIGEST.test(json?.release ?? '')) throw new Error('its build.json names no build this reads')
   return { commit: json.commit, release: json.release, proto: Number.isInteger(json.proto) ? json.proto : null }
 }
-/** What a deploy says of its server (scripts/packages.mjs). The archive's name follows from the commit, so nothing it says becomes a path. */
+/** What a deploy says of its server (scripts/packages.ts). The archive's name follows from the commit, so nothing it says becomes a path. */
 export function readOffer(json, commit) {
   if (json?.version !== 1 || !COMMIT.test(json.commit ?? '') || !DIGEST.test(json.sha256 ?? '') || !Number.isInteger(json.proto) || !Number.isInteger(json.size) || json.size <= 0 || json.size > ARCHIVE_MOST) throw new Error('what is published names no server this reads')
   if (json.commit !== commit || json.file !== `${nameOf(commit)}.tar.gz`) throw new Error(`what is published names another server: ${String(json.file).slice(0, 80)}`)
@@ -60,7 +60,7 @@ export function readOffer(json, commit) {
   if (json.serverCoreSha256 !== undefined && !DIGEST.test(json.serverCoreSha256)) throw new Error('what is published names a core this does not read')
   return { commit, proto: json.proto, size: json.size, sha256: json.sha256, file: json.file, ...(json.serverCoreSha256 && { serverCoreSha256: json.serverCoreSha256 }) }
 }
-/** That, as scripts/packages.mjs writes it: of an archive ({file, size, sha256}) and the bytes of the core in it. */
+/** That, as scripts/packages.ts writes it: of an archive ({file, size, sha256}) and the bytes of the core in it. */
 export const offerOf = (commit, proto, { file, size, sha256 }, core) => ({ version: 1, commit, proto, file, size, sha256, serverCoreSha256: digestOf(core) })
 const digestOf = (bytes) => createHash('sha256').update(bytes).digest('hex')
 const nameOf = (commit) => `voxelwright-server-${commit}-${PLATFORM}`

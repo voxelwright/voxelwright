@@ -58,14 +58,14 @@ and tests for `master/`.
 
 - `guide/bindings.json` maps each page (READMEs, skills, guide pages; 109 on this date) to the source it describes,
   by selector: dotted JSON paths, `lines:<regex>`, `types`, `options`, `checks` or `file`.
-- `guide/stamps.json` records the hashes at the last verification. `node scripts/docs.mjs verify <page>` writes one.
+- `guide/stamps.json` records the hashes at the last verification. `node scripts/docs.ts verify <page>` writes one.
   A page is stale when a hash differs.
-- `node scripts/doc-coverage.mjs` fails a branch that changes a component's source with no page of that component
+- `node scripts/doc-coverage.ts` fails a branch that changes a component's source with no page of that component
   changed or re-verified, unless a `Docs-unchanged:` line says why.
-- Without `engine/node_modules`, `node scripts/docs.mjs` prints (from `scripts/doc-options.mjs`) "Install the docs parser with node scripts/worktree-link.mjs"
+- Without `engine/node_modules`, `node scripts/docs.ts` prints (from `scripts/doc-options.ts`) "Install the docs parser with node scripts/worktree-link.mjs"
   and stops.
-- `node scripts/skills.mjs check` verifies every `SKILL.md`'s frontmatter and the `.claude/skills/` links (38 skills,
-  28 ms). `node scripts/skills.mjs for <path>` lists skills whose bound files cover a path: the same path, under it,
+- `node scripts/skills.ts check` verifies every `SKILL.md`'s frontmatter and the `.claude/skills/` links (38 skills,
+  28 ms). `node scripts/skills.ts for <path>` lists skills whose bound files cover a path: the same path, under it,
   or in the same directory.
 
 ## Local tools
@@ -108,4 +108,4 @@ and tests for `master/`.
 - `the world's rules hold <N> residents already: let one go first`
 
 `scripts/check.mjs`: `names go after --only: npm run check -- --only kernel notebook`.
-`scripts/doc-options.mjs`: `Install the docs parser with node scripts/worktree-link.mjs`.
+`scripts/doc-options.ts`: `Install the docs parser with node scripts/worktree-link.mjs`.

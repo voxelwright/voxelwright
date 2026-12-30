@@ -158,7 +158,7 @@ override USE_UPPER_WINDOW: bool = true;
 override USE_STUDIO_PODIUM: bool = false;
 override AUTOTILE: bool = true;
 override TERRACE_SUN: bool = true;
-// Debug only (#704, scripts/frame-ledger.mjs \`march\`): parts of shading left out for costing them, as bits. The
+// Debug only (#704, scripts/frame-ledger.ts \`march\`): parts of shading left out for costing them, as bits. The
 // ledger swaps this line through \`march.reshade\`, so what a bit turns off is compiled out, not branched round.
 // 1 floor (the surface's kind as a colour, every target still written), 2 normals fitted from neighbour cells,
 // 4 autotile and bevels, 8 the sun's shadow taps, 16 the night's own lights on walls, 32 road marks and the
@@ -176,7 +176,7 @@ const CLASS_VIEW: bool = false;
 // The class of pixel this pipeline draws (#2646, shade-class.ts): 0 is the monolith, which draws them all. Any other
 // drops the pixels of the other classes and compiles out the code they need (the HAS_ gates).
 override CLASS: u32 = 0u;
-// Debug only (scripts/frame-ledger.mjs): the one class of pixel drawn, whichever code draws it. With CLASS 0 that is the
+// Debug only (scripts/frame-ledger.ts): the one class of pixel drawn, whichever code draws it. With CLASS 0 that is the
 // monolith's code and with CLASS the same number the class's own, on the same pixels.
 const SHADE_ONLY: u32 = 0u;
 // A class also keeps the parts its own pixels reach only here and there (shade-class.ts \`reached\`).

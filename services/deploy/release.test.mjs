@@ -101,7 +101,7 @@ test('extractReleaseSummary distills changes and strips checks, bot footers, loc
     '### Changes',
     '- **Bent wheels**: Crushed corners now shift and tilt the wheel inward under the fender (`/tmp/probe-after2/`).',
     '- **Repair key**: Bound `F` while driving and added a mobile Repair button.',
-    '- **Docs**: Updated `guide/gameplay.md` and verified stamps with `node scripts/docs.mjs`.',
+    '- **Docs**: Updated `guide/gameplay.md` and verified stamps with `node scripts/docs.ts`.',
     '',
     '### Checks',
     '- `npm run check -- --ci --webgl`: 18 passed, 0 failed',

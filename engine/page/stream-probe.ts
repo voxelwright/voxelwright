@@ -8,7 +8,7 @@
 //                  allocated. On, each drawn frame asks the queue when its work was done (one promise a frame), so
 //                  a race measured with `?pace=1` alone runs exactly as it did before this probe.
 //   Studio         the extension `stream` offers `status`, `dump` and `reset` (MCP `game_ext_stream_*`);
-//                  scripts/stream-bench.mjs reads the dump and judges it with `analyseStream` below.
+//                  scripts/stream-bench.ts reads the dump and judges it with `analyseStream` below.
 //
 // A row is one drawn frame, and holds what happened from the last drawn frame's start to this one's (the interval the
 // pace probe's `presentDtMs` measures, so the two rings line up row for row when both are reset together):
@@ -282,14 +282,14 @@ export const streamProbe = {
   },
 }
 
-/** The Studio extension scripts/stream-bench.mjs and agents (MCP `game_ext_stream_*`) read the ring through. */
+/** The Studio extension scripts/stream-bench.ts and agents (MCP `game_ext_stream_*`) read the ring through. */
 export function streamExtension(): StudioExtension {
   return {
     id: 'stream',
     title: 'Stream work',
     gameTools: [
       { name: 'status', access: 'observe', description: 'Stream probe (?stream=1): whether it records and how many frames it holds.', schema: { type: 'object', properties: {} }, run: () => streamStatus() },
-      { name: 'dump', access: 'observe', description: 'The stream ring (oldest frame first) as columns: per drawn frame, the rAF ticks, holes and lateness of its interval, the GPU queue\'s done time, sectors taken and far tiles uploaded (ms, counts, bytes), boxes moved, the stream queue, the JS heap; and the browser\'s long tasks. scripts/stream-bench.mjs reads it.', schema: { type: 'object', properties: {} }, run: () => streamDump() },
+      { name: 'dump', access: 'observe', description: 'The stream ring (oldest frame first) as columns: per drawn frame, the rAF ticks, holes and lateness of its interval, the GPU queue\'s done time, sectors taken and far tiles uploaded (ms, counts, bytes), boxes moved, the stream queue, the JS heap; and the browser\'s long tasks. scripts/stream-bench.ts reads it.', schema: { type: 'object', properties: {} }, run: () => streamDump() },
       { name: 'reset', access: 'act', description: 'Empties the stream ring so a measurement starts now.', schema: { type: 'object', properties: {} }, run: () => { streamReset(); return streamStatus() } },
     ],
   }
@@ -361,7 +361,7 @@ export function streamDump(): StreamDump {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Judging a dump (scripts/stream-bench.mjs and engine/test/stream-probe.mjs share this one copy)
+// Judging a dump (scripts/stream-bench.ts and engine/test/stream-probe.mjs share this one copy)
 
 /** A hold of the page's thread over a budget (`stallsOver`): who, how long, in which row, and where the eye was. */
 export interface Stall { frame: number; by: string; ms: number; at: [number, number, number] }

@@ -373,7 +373,7 @@ Each section specifies its frame (`pos`, `cell`, `c0`, `c2`), `start`, `count`, 
 
 ### Checking a replacement car
 
-Run `node scripts/fleet-factory.mjs` to list target IDs, then `node scripts/fleet-factory.mjs --compare <target> <car-core.json>` before restocking to catch lost seats, drivetrain changes, or missing role flags against the pinned driving record. Always inspect seat and wheel alignment on the actual mesh and test entry and driving in play.
+Run `node scripts/fleet-factory.ts` to list target IDs, then `node scripts/fleet-factory.ts --compare <target> <car-core.json>` before restocking to catch lost seats, drivetrain changes, or missing role flags against the pinned driving record. Always inspect seat and wheel alignment on the actual mesh and test entry and driving in play.
 
 ### Sculpted street cars
 

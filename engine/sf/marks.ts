@@ -142,7 +142,7 @@ export function dividedWays(roads: readonly GraphRoad[], { isGrid, oneWay }: { i
 
 /**
  * What paint each road of some graphs should have, by the rules marksOf draws by and the course auditor holds the
- * page to (scripts/audit-course.mjs): `roads` (each directed road once, by id) and `paint`, by road id, of
+ * page to (scripts/audit-course.ts): `roads` (each directed road once, by id) and `paint`, by road id, of
  * { both (two-way), centre (a double yellow down its middle, before rails are cleared from it), lanes (lanes each
  * way the dashes divide: 1 where the graph guessed), why (a word for why there is no centre line: 'apart', 'one-way',
  * 'divided', 'unmarked', or null) }; `tracks` (street-tags.json's, or the graphs' own cable cars) and `trackNear`

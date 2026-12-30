@@ -22,6 +22,6 @@ search summary. Quote only what is Opened.
 | Source | Used for |
 |---|---|
 | `scripts/check.mjs`, `scripts/checks.mjs`, `package.json`, `engine/package.json`, `engine/test/all.mjs`, `engine/test/changed.mjs`, `engine/test/kit.mjs`, `engine/README.md`, `.github/workflows/check.yml` at `f6c6b401` | The two runners, CI coverage, `--changed`, the GPU lease, skip reasons |
-| `scripts/docs.mjs`, `scripts/doc-coverage.mjs`, `scripts/skills.mjs`, `guide/documentation.md`, timed on knz-omarchy 2026-12-01 | The docs gate and its cost |
+| `scripts/docs.ts`, `scripts/doc-coverage.ts`, `scripts/skills.ts`, `guide/documentation.md`, timed on knz-omarchy 2026-12-01 | The docs gate and its cost |
 | `engine/world.mjs` (`obey`, `wrong`), `engine/serve.mjs` (`RULES`), `engine/make/rules.ts` (`guideFor`), `engine/rules/box.ts`, `engine/plugins.mjs`, `engine/plugins/gone/` | The rules and plugin APIs and their errors |
 | `lead-orchestration` and #304's handoff comment | 15.6 of 40.8 lane-hours; rerun once; known GPU flakes |

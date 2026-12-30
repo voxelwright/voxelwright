@@ -16,7 +16,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { lintSource } from '../../scripts/pipeline-registry-lint.mjs'
+import { lintSource } from '../../scripts/pipeline-registry-lint.ts'
 import { pivotBoneMatrix, SCULPTED_POSE_LAYOUT, SCULPTED_POSE_WORDS } from '../page/sculpted-car-rig.ts'
 import { SCULPTED_CAR_COLOR_WGSL, SCULPTED_CAR_SHADOW_WGSL } from '../page/sculpted-car-shader.ts'
 import { composeSculptedCarShaders } from '../page/vehicle-pbr-compose.ts'

@@ -449,7 +449,7 @@ export function keepRightCells(flags: number, lanes: number): number {
 /**
  * The racer's route from the course's start through every gate, as the rivals are sent (`gateNodes`, the router's
  * 'racer' routes leg by leg), flattened to the junction graph's road points and kept right of a two-way road's centre
- * line (`keepRightCells`): x, z cells, in order. What a check's autopilot drives (scripts/frame-pace.mjs --race). Null when the start or a gate is off the graph. Allocates.
+ * line (`keepRightCells`): x, z cells, in order. What a check's autopilot drives (scripts/frame-pace.ts --race). Null when the start or a gate is off the graph. Allocates.
  */
 export function racingLine(router: JunctionRouter, c: Course): Float64Array | null {
   const g = router.graph, hc = (c.start.headingDeg * Math.PI) / 180

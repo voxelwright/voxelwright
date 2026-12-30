@@ -5,11 +5,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { parseLedgerArgs, renderLedger, resolveDefaultHour } from './frame-ledger.mjs'
+import { parseLedgerArgs, renderLedger, resolveDefaultHour } from './frame-ledger.ts'
 
-const ledgerScript = fileURLToPath(new URL('./frame-ledger.mjs', import.meta.url))
+const ledgerScript = fileURLToPath(new URL('./frame-ledger.ts', import.meta.url))
 
-test('frame-ledger.mjs defines experiment("paired") exactly once', () => {
+test('frame-ledger.ts defines experiment("paired") exactly once', () => {
   const src = readFileSync(ledgerScript, 'utf8')
   const matches = [...src.matchAll(/\bexperiment\(\s*['"]paired['"]/g)]
   assert.equal(matches.length, 1, `expected 1 paired experiment definition, found ${matches.length}`)

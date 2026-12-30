@@ -296,7 +296,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   const bayOn = deps.bayOn ?? BAY_ON
   const started = deps.started ?? performance.now()
   const off = deps.off ?? new Set<string>()
-  // (The march's own parts, `shade` and `refl`, are left out by the same names: scripts/frame-ledger.mjs, #704.)
+  // (The march's own parts, `shade` and `refl`, are left out by the same names: scripts/frame-ledger.ts, #704.)
   march.ablate = off
 
   // The GPU's own time for the march, where the device can say: the page's own march, and the march of the world

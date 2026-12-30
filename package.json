@@ -9,7 +9,7 @@
     "dev": "npm --prefix engine run dev",
     "audio": "npm --prefix engine run audio",
     "check": "node scripts/check.mjs",
-    "lint:arch": "node scripts/arch-lint.mjs",
+    "lint:arch": "node scripts/arch-lint.ts",
     "test:road-material": "node games/voxels-world/road-material.test.mjs",
     "test:canaries": "node --test games/sandbox/canary.test.mjs games/voxels-world/second-place.test.mjs"
   }

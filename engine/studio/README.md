@@ -88,7 +88,7 @@ Run from the repository root with Node, ImageMagick 7 and the Liberation Sans fo
 
 ```sh
 npm --prefix engine run core
-lab=scripts/motion-lab.mjs
+lab=scripts/motion-lab.ts
 a=$(node "$lab" motion_replay '{"scenario":"wall","fps":30,"seed":1405}' | jq -r .run)
 b=$(node "$lab" motion_replay '{"scenario":"wall","fps":60,"seed":1405}' | jq -r .run)
 node "$lab" motion_diagnose "{\"run\":\"$b\"}"

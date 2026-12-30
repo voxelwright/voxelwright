@@ -144,7 +144,7 @@ export function createHiddenWarmupController(deps: {
 }
 
 /**
- * Debug-only burst frame runner (#704, scripts/frame-ledger.mjs): draws `n` frames back to back
+ * Debug-only burst frame runner (#704, scripts/frame-ledger.ts): draws `n` frames back to back
  * in separate MessageChannel tasks without waiting for display vsync.
  */
 export async function runFrameBurst(

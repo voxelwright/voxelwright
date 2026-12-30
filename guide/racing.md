@@ -36,7 +36,7 @@ Damage still counts. A crash dents the car, costs it wheels and panels, and wear
 
 R, the car's own repair (and its Repair button), does not repair the car whole in a race: the race's repair is the reset, which leaves half the wear. Out of a race R repairs the car whole as before.
 
-R while racing does the same at once: a car on its roof, stuck, or down a wrong turn goes back on the line. A held R does not reset again, and R does nothing while a wreck's reset is under way. A car that is gone in the middle of a race (the player on foot after all) counts as a wreck, and the reset gives them a car on the course. A race starts with the car whole: one driven to the grid dented and smoking is mended there, as a restart mends it. The finish mends the car, so it does not burn on the finish card, and every way out of a race mends a wrecked car before letting the core break it again. The feature counts `wrecks` and `resets`, and `scripts/frame-pace.mjs --race` reports both.
+R while racing does the same at once: a car on its roof, stuck, or down a wrong turn goes back on the line. A held R does not reset again, and R does nothing while a wreck's reset is under way. A car that is gone in the middle of a race (the player on foot after all) counts as a wreck, and the reset gives them a car on the course. A race starts with the car whole: one driven to the grid dented and smoking is mended there, as a restart mends it. The finish mends the car, so it does not burn on the finish card, and every way out of a race mends a wrecked car before letting the core break it again. The feature counts `wrecks` and `resets`, and `scripts/frame-pace.ts --race` reports both.
 
 The race clock runs on world time, so the Zone, which slows the world, does not cost race time. The Zone's slow-down is folded into the page's one world pace (`worldPace` in `main.ts`), and the racing mix hears the Zone from that pace alone. Near misses come from the street's one detector (`onNearMiss`); nitrous pays for the ones it is told of.
 
@@ -153,7 +153,7 @@ node kits/test/junction-release.mjs [--dist <a built realm>]
 
 `racing-rivals.mjs` runs a sprint made on the pilot squares with the real street and the real feature, the eye parked on the grid. It fails unless the four rivals start as street cars in four colours none of them the player's, none of the street's cars is on the held roads from the countdown to GO, every rival stays in the race and finishes within two and a half minutes, and R puts every rival back on the grid as a street car.
 
-`racing-traffic.mjs` runs the real street on the pilot squares with the Broadway bore dug and the eye in it. It checks that the bore carries traffic with no race and stays held under `raceTraffic`, that Low scales traffic to at most half, that frozen robotaxis drive on within two seconds, that marshalled stop signs pass racing traffic without holding cars, that `raceWreckRule` shoves and clears wrecks on the line, and that Columbus/Chestnut gridlock clears queued cars within 30 s. The race pilot (`scripts/race-pilot.mjs`) waits behind a blocked car for 8 s before backing off and retrying (`test/race-pilot.mjs`).
+`racing-traffic.mjs` runs the real street on the pilot squares with the Broadway bore dug and the eye in it. It checks that the bore carries traffic with no race and stays held under `raceTraffic`, that Low scales traffic to at most half, that frozen robotaxis drive on within two seconds, that marshalled stop signs pass racing traffic without holding cars, that `raceWreckRule` shoves and clears wrecks on the line, and that Columbus/Chestnut gridlock clears queued cars within 30 s. The race pilot (`scripts/race-pilot.ts`) waits behind a blocked car for 8 s before backing off and retrying (`test/race-pilot.mjs`).
 
 `racing-line.mjs` walks Bay to Broadway's racing line every 5 m on the staged release's junction graph, checking that two-way road samples stay at least 1 m right of the centre line (outside 15 m of junctions) while one-way roads and shortcuts follow the graph line, and verifies that four pack rivals finish via the Chestnut gate and Hyde Street. The police (`PursuitDirector`) read no course: they take the router and the player's place.
 
@@ -169,7 +169,7 @@ node kits/test/junction-release.mjs [--dist <a built realm>]
 
 ```sh
 node engine/sf/build.ts --fast --reuse engine/dist-sf --out /tmp/sf-qa      # the realm, from this branch
-node scripts/frame-pace.mjs --race bay-to-broadway --mode quality --dist /tmp/sf-qa --out out/race
+node scripts/frame-pace.ts --race bay-to-broadway --mode quality --dist /tmp/sf-qa --out out/race
 ```
 
 This starts the course with F6 and Enter, drives it from the countdown to the finish with the race pilot on the racer's route through every gate, and writes the frame-pace report and its strip into `--out`. The report holds the finish time, the gates taken and every racer's standing. Each hitch names the race events in its frame (a gate taken, a breaker knocked down, a rival or police car spawned or taken back, the HUD laid out again) with its distance along the course and its SF x and z. A race the pilot does not finish is a failed run. The [frame-pace probe](/engine-page#the-frame-pace-probe) has the details. On a GPU shared with other work, a run is a smoke test and its frame times are not measurements. `--stall 5` adds a screenshot and the ring's frames for every stall over 5 s, and `--bench` measures the race's cost at a fixed 1920×1080 backbuffer and a pinned scale, with vsync off.
@@ -187,13 +187,13 @@ The check runs in [all.mjs](https://github.com/voxelwright/voxelwright/blob/main
 ### Auditing a course's corridor
 
 ```sh
-node scripts/audit-course.mjs bay-to-broadway --no-images   # the geometric pass: CPU only, about a second
-node scripts/audit-course.mjs bay-to-broadway --dist DIR    # plus one headless Chrome session and a contact sheet
-node scripts/audit-course.mjs bay-to-broadway --reanalyse DIR   # the image detectors over frames a run kept, no browser
+node scripts/audit-course.ts bay-to-broadway --no-images   # the geometric pass: CPU only, about a second
+node scripts/audit-course.ts bay-to-broadway --dist DIR    # plus one headless Chrome session and a contact sheet
+node scripts/audit-course.ts bay-to-broadway --reanalyse DIR   # the image detectors over frames a run kept, no browser
 node engine/test/audit-course.mjs                           # every detector on a planted defect and a clean control
 ```
 
-[audit-course.mjs](https://github.com/voxelwright/voxelwright/blob/main/scripts/audit-course.mjs) takes a course id from `sf-courses.json`. It routes the start and gates on the street graph with the junction router the rivals drive, then numbers stations in drive order: one every 50 m, every gate, each Broadway Tunnel mouth (read from the route's tunnel edges) and each pursuit breaker within 25 m of the route. It writes `audit-<course>.json` (stations and flags with type, station, x and z, measured value and threshold, and a summary line per type) and, with images, `contact-sheet-<course>.png` beside it, into `.check/audit/<course>` unless `--out` says otherwise. It reports and never fixes. A detector that could not run says why in the report: zero flags means it looked.
+[audit-course.mjs](https://github.com/voxelwright/voxelwright/blob/main/scripts/audit-course.ts) takes a course id from `sf-courses.json`. It routes the start and gates on the street graph with the junction router the rivals drive, then numbers stations in drive order: one every 50 m, every gate, each Broadway Tunnel mouth (read from the route's tunnel edges) and each pursuit breaker within 25 m of the route. It writes `audit-<course>.json` (stations and flags with type, station, x and z, measured value and threshold, and a summary line per type) and, with images, `contact-sheet-<course>.png` beside it, into `.check/audit/<course>` unless `--out` says otherwise. It reports and never fixes. A detector that could not run says why in the report: zero flags means it looked.
 
 Corridor-shots (`engine/sf/corridor-shots.ts`) owns the cameras and the browser driver. The audit reuses its MCP client, its PNG codec and its sheet drawing, with a camera of its own at each station: car height, looking along the course, noon, clear. In a tunnel the height comes from the running engine: `engine.tunnelY`, the core's own bore floor, read at each station. A tunnel station outside the bore, such as a mouth, keeps the tiles' ground and says so in its notes. The geometric detectors read the pinned release's street graphs and level-0 tiles, so they need the staged release under `~/.village` (or `--release`); on the pilot squares alone the road detectors run and the building detectors say they were skipped.
 

@@ -103,7 +103,7 @@ Dependencies are fetched by their respective package managers. Their lockfiles i
 
 ## The host archives
 
-`node scripts/packages.mjs` builds archives of the master and of a dedicated server for a host to run (guide/hosting.md). They carry other people's work. Each archive lists it in its THIRD-PARTY.md file and ships the licence texts beside it: every crate's own files in the master's licenses folder, and in the server's `node/LICENSE`, each npm package's own file in its folder and the native libraries' texts in its licenses folder.
+`node scripts/packages.ts` builds archives of the master and of a dedicated server for a host to run (guide/hosting.md). They carry other people's work. Each archive lists it in its THIRD-PARTY.md file and ships the licence texts beside it: every crate's own files in the master's licenses folder, and in the server's `node/LICENSE`, each npm package's own file in its folder and the native libraries' texts in its licenses folder.
 
 | Shipped | Where | Licence | Source |
 | --- | --- | --- | --- |

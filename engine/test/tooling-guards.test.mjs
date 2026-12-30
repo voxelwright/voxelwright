@@ -202,7 +202,7 @@ test('--changed follows a helper of the checks that was renamed to .ts (#2877)',
   assert.deepEqual(JSON.parse(r.stdout), [['zz-lent', 'zz-borrows'], ['zz-reads']])
 })
 
-test('a rule of --changed, a workflow and a shell script name files that are there (#2877)', () => {
+test('a rule of --changed, a workflow, a git hook and a shell script name files that are there (#2877)', () => {
   // A renamed file leaves its rule matching nothing, and its checks are skipped without a word. A name in a group,
   // `(pack|dress)\.mjs`, is one that a search for the file's name does not find.
   const files = spawnSync('git', ['ls-files'], { cwd: ROOT, encoding: 'utf8', maxBuffer: 1 << 26 }).stdout.split('\n')
@@ -215,7 +215,7 @@ test('a rule of --changed, a workflow and a shell script name files that are the
   }
   for (const file of files.filter((name) => name.startsWith('.github/workflows/')))
     gone.push(...named(read(file)).filter((name) => !there(name)).map((name) => `${file}: ${name}`))
-  for (const file of files.filter((name) => name.endsWith('.sh') && existsSync(join(ROOT, name))))
+  for (const file of files.filter((name) => (name.endsWith('.sh') || name.startsWith('.githooks/')) && existsSync(join(ROOT, name))))
     for (const [name] of read(file).matchAll(/[\w-]+\.(?:mjs|ts)\b/g)) if (!there(`/${name}`)) gone.push(`${file}: ${name}`)
   assert.deepEqual(gone, [])
 })
