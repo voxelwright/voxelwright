@@ -12,6 +12,7 @@
 //                           [--shots folder [--shot-every 2]] [--crowd N]
 //                           [--route clay|columbus [--hour 18] [--rain 0]] [--record film.webm]
 //
+//   --help     every flag in a line each. A flag this gate does not have, or one without its value, exits 2 at once (#2883).
 //   --profile  the window: `desktop-ultrawide` is the owner's (3384 x 1289 at 1), `desktop` 1920 x 1080, `phone` an
 //              iPhone's (440 x 755 at 3, touch), `phone-landscape` one held sideways (826 x 378 at 3); on every profile a
 //              pipeline compiled in play after the loader fails the run (#1736)
@@ -87,6 +88,106 @@ export const PROFILES = {
   'phone-landscape': { viewport: { width: 826, height: 378 }, screen: { width: 956, height: 440 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true },
 }
 const TIERS = ['min', 'med', 'high', 'ultra']
+const NUMBER = 'number'
+/**
+ * Every flag this gate reads, itself or through kit.mjs (`headed`, `igpu`): the one list `--help` prints and
+ * `validatePlayGateArgs` accepts. `value`: it must be given one. `optional`: it may be. `eq`: only `--flag=value` is
+ * read. None of these: a switch. tooling-guards.test.mjs holds the list to the `arg` and `has` calls in this file.
+ */
+export const PLAY_GATE_FLAGS = Object.freeze({
+  profile: { value: Object.keys(PROFILES).join('|'), help: 'the window (desktop-ultrawide)' },
+  prefs: { value: ['auto', ...TIERS].join('|'), help: 'the saved Graphics setting (auto)' },
+  limit: { value: 'fps', type: NUMBER, help: 'a frame-rate limit from 30 up, with a tier in --prefs' },
+  url: { value: 'site', help: 'a deployed site, instead of this checkout over a built folder' },
+  dist: { value: 'folder', help: 'the built SF folder (ENGINE_SF_DIST, or dist-sf)' },
+  built: { help: 'serve --dist as it was built, without this checkout over it' },
+  code: { value: 'engine folder', help: 'the checkout whose page is laid over --dist' },
+  seconds: { value: 'n', type: NUMBER, help: 'the judged window (30; 45 on a route)' },
+  seed: { value: 'n', type: NUMBER, help: 'the seed (1)' },
+  wait: { value: 'seconds', type: NUMBER, help: 'how long to wait for the GPU to be free (600)' },
+  json: { value: 'file', help: 'write the result here' },
+  route: { value: Object.keys(ROUTES).join('|'), help: 'drive a named street instead of the chase' },
+  hour: { value: '0-24', type: NUMBER, help: 'the time of day' },
+  rain: { value: '0-1', type: NUMBER, help: 'the rain on a route (0)' },
+  stand: { help: 'no chase: stand where the page lands' },
+  crowd: { value: 'n', type: NUMBER, help: 'with --stand: people walking in place ahead' },
+  demolition: { value: 'tower|shops|drive', help: '50 rockets; drive also takes --route' },
+  destruction: { help: 'standing, with one ground blast' },
+  query: { value: 'a=1&b=2', empty: true, help: 'more page switches, such as scale=1' },
+  headed: { help: 'show the browser' },
+  igpu: { help: 'run on the Intel iGPU (Linux)' },
+  trace: { optional: 'folder', help: "sample the page's thread" },
+  'chrome-trace': { value: 'file', help: "every Chrome process's own trace" },
+  'chrome-arg': { eq: '--switch=value', help: 'a switch for Chrome itself; repeatable' },
+  census: { help: 'count what a frame asks of the GPU' },
+  ablate: { optional: 'part,part', help: 'after the verdict, leave each part of the frame out in turn' },
+  burst: { help: 'with --ablate: frames drawn back to back' },
+  'no-scales': { help: 'with --ablate: leave the render scales out' },
+  off: { value: 'part,nodraw:pass', help: 'hold these parts out for the whole run' },
+  'off-toggle': { value: 'ms', type: NUMBER, help: 'with --off: out and in, in turns this long' },
+  shots: { value: 'folder', help: 'keep pictures of the window here (not a rocket count); a void run' },
+  'shot-every': { value: 'seconds', type: NUMBER, help: 'with --shots: how often (2)' },
+  record: { value: 'film.webm', help: 'film the window; a void run' },
+})
+const flagForm = (name) => {
+  const { value, optional, eq } = PLAY_GATE_FLAGS[name]
+  return `--${name}${value ? ` <${value}>` : optional ? ` [${optional}]` : eq ? `=${eq}` : ''}`
+}
+export const PLAY_GATE_USAGE = `San Francisco played as a player plays it, and judged for smoothness.
+
+usage: node engine/test/play-gate.mjs [flags]
+
+${Object.entries(PLAY_GATE_FLAGS).map(([name, { help }]) => `  ${flagForm(name)}\n        ${help}`).join('\n')}
+  --help, -h
+        print this and exit
+
+A value may also be given as --flag=value.
+exit: 0 smooth, 1 not smooth or refused, 2 void or bad flags, 3 crashed or could not be played
+`
+/** What a caller who gave a flag that is not one here most likely wanted (#2883). */
+const MEANT = new Map(Object.entries({
+  out: 'use --json <file>',
+  tier: `use --prefs ${PLAY_GATE_FLAGS.prefs.value}`,
+  size: `use --profile ${PLAY_GATE_FLAGS.profile.value}`,
+  scale: 'use --query scale=<n>',
+}))
+
+/**
+ * The command line, checked before anything is started or written (#2883): kit.mjs `arg` and `has` pass over a flag they
+ * are not asked for and a value that is missing, so a run could measure something else than it was asked to.
+ * Gives `{ help }`; throws one Error that names everything wrong.
+ */
+export function validatePlayGateArgs(argv) {
+  if (argv.includes('--help') || argv.includes('-h')) return { help: true }
+  const problems = []
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i]
+    if (!token.startsWith('-')) { problems.push(`unexpected argument "${token}"`); continue }
+    const at = token.indexOf('='), given = at < 0 ? undefined : token.slice(at + 1), next = argv[i + 1]
+    const flag = at < 0 ? token : token.slice(0, at), name = flag.slice(2)
+    const known = flag.startsWith('--') && Object.hasOwn(PLAY_GATE_FLAGS, name) ? PLAY_GATE_FLAGS[name] : null
+    if (!known) {
+      const meant = MEANT.get(name)
+      problems.push(`unknown flag ${flag}${meant ? ` (${meant})` : ''}`)
+      // (Its value goes with it: not a second mistake.)
+      if (given === undefined && next !== undefined && !next.startsWith('-')) i++
+    } else if (known.eq) {
+      if (!given) problems.push(`${flag} is read only as ${flagForm(name)}`)
+      if (given === undefined && next !== undefined && !Object.hasOwn(PLAY_GATE_FLAGS, next.slice(2))) i++
+    } else if (known.value) {
+      const isNumber = (text) => text.trim() !== '' && Number.isFinite(Number(text))
+      const taken = given ?? (next !== undefined && (!next.startsWith('-') || (known.type === NUMBER && isNumber(next))) ? argv[++i] : undefined)
+      if (taken === undefined || (taken === '' && !known.empty)) problems.push(`${flag} requires a value (${known.value})`)
+      else if (known.type === NUMBER && !isNumber(taken)) problems.push(`${flag} takes a number, not "${taken}"`)
+      else if (name === 'shots' && isNumber(taken)) problems.push(`--shots takes a folder for pictures, not a count (for a folder named ${taken}, --shots ./${taken})`)
+    } else if (known.optional) {
+      if (given === undefined && next !== undefined && !next.startsWith('-')) i++
+    } else if (given !== undefined) problems.push(`${flag} takes no value, not "${given}"`)
+  }
+  if (problems.length) throw new Error(`${problems.map((problem) => `play-gate: ${problem}.`).join('\n')} Run with --help for valid flags.`)
+  return { help: false }
+}
+
 /** The laps of the page's thread kept for every frame (`engine.laps`), in this order. */
 const LAPS = ['steer', 'fallOn', 'street', 'update', 'spoil', 'step', 'tend', 'draw', 'present']
 
@@ -334,6 +435,10 @@ export function faultRecord(verdict, { gpuErrors, outsideWindow } = {}) {
 }
 
 async function main() {
+  // First, before a folder, a server, a turn on the GPU or Chrome.
+  try {
+    if (validatePlayGateArgs(process.argv.slice(2)).help) { console.log(PLAY_GATE_USAGE); return 0 }
+  } catch (error) { console.error(error.message); return 2 }
   const profileName = arg('profile', 'desktop-ultrawide'), prefs = arg('prefs', 'auto'), limit = Number(arg('limit', '0'))
   const destruction = has('destruction'), demolition = arg('demolition', '')
   const shots = demolition && demolition !== 'drive' ? demolitionShots(demolition) : null

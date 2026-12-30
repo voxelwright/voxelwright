@@ -14,7 +14,8 @@ import { createAssetPlugin } from '../sf/bundle.mjs'
 import { devCoreProblem, inspectDistCore, staleLinkedDist } from '../perf/dist-guard.mjs'
 import { canReuseReleaseCore } from './all.mjs'
 import { EVERY, covering } from './changed.mjs'
-import { faultRecord } from './play-gate.mjs'
+import { PRESETS, captureArgs } from '../perf/ab-lib.mjs'
+import { PLAY_GATE_FLAGS, PLAY_GATE_USAGE, faultRecord, validatePlayGateArgs } from './play-gate.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const read = (path) => readFileSync(join(ROOT, path), 'utf8')
@@ -446,4 +447,85 @@ test('sf/build.mjs --fast warns on stderr when bundling a non-release page/core.
   const relRun = runFast({ ...LEGACY, profile: 'release' })
   assert.doesNotMatch(relRun.stderr, /WARN sf\/build: bundling non-release/)
   assert.match(relRun.stderr, /missing-staged.*is missing/)
+})
+
+const PLAY_GATE = join(ROOT, 'engine/test/play-gate.mjs')
+/** The gate's own process, in an empty folder, with a browser that cannot start: killed, not exited, if it goes past its flags. */
+const playGate = (dir, args) => node([PLAY_GATE, ...args], { cwd: dir, timeout: 2_000, env: { ...process.env, CHROME_EXECUTABLE_PATH: join(dir, 'no-chrome'), ENGINE_SF_DIST: join(dir, 'no-dist') } })
+
+test('play-gate --help and -h print every flag and exit 0 before anything starts (#2883)', (t) => {
+  const dir = scratch(t)
+  for (const args of [['--help'], ['-h'], ['--shots', 'pictures', '--out', 'x', '--help']]) {
+    const run = playGate(dir, args)
+    assert.equal(run.status, 0, `${args.join(' ')}: ${run.error ?? run.stderr}`)
+    assert.equal(run.stdout.trim(), PLAY_GATE_USAGE.trim())
+  }
+  for (const name of Object.keys(PLAY_GATE_FLAGS)) assert.ok(PLAY_GATE_USAGE.includes(`\n  --${name}`), name)
+  assert.deepEqual(readdirSync(dir), [])
+})
+
+test('play-gate refuses the #2855 command at once: each unknown flag named, no ./50 folder (#2883)', (t) => {
+  const dir = scratch(t)
+  const run = playGate(dir, ['--dist', 'd', '--out', 'o.json', '--route', 'clay', '--demolition', '--seconds', '30', '--size', '1920x1080', '--scale', '1', '--tier', 'high', '--gpu-clock', '0', '--warm-sec', '4', '--shots', '50', '--no-fail'])
+  assert.equal(run.status, 2, String(run.error ?? run.stderr))
+  assert.match(run.stderr, /^play-gate: unknown flag --out \(use --json <file>\)\.$/m)
+  assert.match(run.stderr, /unknown flag --size \(use --profile desktop-ultrawide\|desktop\|phone\|owner\|phone-landscape\)/)
+  assert.match(run.stderr, /unknown flag --tier \(use --prefs auto\|min\|med\|high\|ultra\)/)
+  for (const flag of ['scale', 'gpu-clock', 'warm-sec', 'no-fail']) assert.match(run.stderr, new RegExp(`unknown flag --${flag}\\b`))
+  assert.match(run.stderr, /--demolition requires a value \(tower\|shops\|drive\)/)
+  assert.match(run.stderr, /--shots takes a folder for pictures, not a count/)
+  assert.match(run.stderr, /Run with --help for valid flags\.\n$/)
+  assert.equal(run.stderr.trim().split('\n').length, 9, "an unknown flag's value is not a second mistake")
+  assert.deepEqual(readdirSync(dir), [])
+  for (const args of [['--demolition', '--seconds', '30'], ['--dist']]) {
+    const missing = playGate(dir, args)
+    assert.equal(missing.status, 2, String(missing.error ?? missing.stderr))
+    assert.match(missing.stderr, new RegExp(`^play-gate: ${args[0]} requires a value`))
+  }
+})
+
+test('play-gate reads flags as kit.mjs does, and refuses what kit.mjs would pass over (#2883)', () => {
+  const good = [
+    [], ['--seconds', '30', '--json=out.json'], ['--hour', '-1'], ['--hour=-1'], ['--query', ''], ['--query='], ['--query=--a=1'],
+    ['--trace'], ['--trace', 'folder', '--census'], ['--trace', '--json', 'a'], ['--ablate'], ['--ablate=frag:far,nodraw:far', '--burst', '--no-scales'],
+    ['--chrome-arg=--enable-dawn-features=a,b', '--chrome-arg=--c'], ['--shots', './50'], ['--igpu', '--headed'],
+  ]
+  for (const args of good) assert.deepEqual(validatePlayGateArgs(args), { help: false }, args.join(' '))
+  const bad = [
+    [['tower'], /unexpected argument "tower"/], [['--stand', '30'], /unexpected argument "30"/], [['--trace', 'a', 'b'], /unexpected argument "b"/],
+    [['--headed=false'], /--headed takes no value, not "false"/], [['-x'], /unknown flag -x/], [['--'], /unknown flag --\./], [['--constructor'], /unknown flag --constructor/],
+    [['--json='], /--json requires a value/], [['--json', ''], /--json requires a value/], [['--json', '-x'], /--json requires a value.*\n.*unknown flag -x/],
+    [['--seconds', 'soon'], /--seconds takes a number, not "soon"/], [['--seconds', '--seed', '1'], /--seconds requires a value/], [['--trace', '-x'], /unknown flag -x/],
+    [['--shots', '50'], /not a count/], [['--chrome-arg', '--c'], /read only as --chrome-arg=--switch=value/], [['--chrome-arg='], /read only as/],
+  ]
+  for (const [args, message] of bad) assert.throws(() => validatePlayGateArgs(args), { message }, args.join(' '))
+})
+
+test('every play-gate preset of the A/B runner passes the flag check (#2883)', () => {
+  const presets = Object.values(PRESETS).filter((preset) => preset.script === 'test/play-gate.mjs')
+  assert.ok(presets.length >= 8, `${presets.length} presets`)
+  for (const preset of presets) {
+    assert.deepEqual(validatePlayGateArgs(preset.args), { help: false }, preset.name)
+    for (const source of ['/a/dist', 'https://voxels.world/']) assert.deepEqual(validatePlayGateArgs(captureArgs(preset, source, 'a.json').slice(1)), { help: false }, preset.name)
+  }
+})
+
+test('the flags play-gate accepts are the ones its code reads, each of its kind (#2883)', () => {
+  const calls = (path) => [...read(path).matchAll(/(?<![.\w])(arg|has)\((?:'([^']+)')?/g)].map(([, how, name]) => ({ how, name }))
+  const gate = calls('engine/test/play-gate.mjs')
+  assert.ok(gate.length > 50, `${gate.length} calls`)
+  assert.deepEqual(gate.filter((call) => !call.name), [], 'a flag read by a name this test cannot see')
+  // kit.mjs reads `only` for the check runners alone.
+  const kit = calls('engine/test/kit.mjs').filter((call) => call.name && call.name !== 'only')
+  const valued = new Set([...gate, ...kit].filter((call) => call.how === 'arg').map((call) => call.name))
+  const used = new Set([...gate, ...kit].map((call) => call.name))
+  for (const [, name] of read('engine/test/play-gate.mjs').matchAll(/a\.startsWith\('--([\w-]+)='\)/g)) { valued.add(name); used.add(name) }
+  assert.ok(used.has('chrome-arg'))
+  assert.deepEqual(Object.keys(PLAY_GATE_FLAGS).sort(), [...used].sort())
+  for (const name of used) {
+    const { value, optional, eq } = PLAY_GATE_FLAGS[name]
+    assert.equal(Boolean(value || optional || eq), valued.has(name), `--${name} ${valued.has(name) ? 'is read with a value' : 'is a switch'}`)
+    if (value || optional || eq) assert.deepEqual(validatePlayGateArgs([`--${name}=${name === 'shots' ? 'a' : 1}`]), { help: false }, name)
+    if (!value && !eq) assert.deepEqual(validatePlayGateArgs([`--${name}`]), { help: false }, name)
+  }
 })
