@@ -2,6 +2,7 @@
 // `import type`. What only one module makes and reads is described there, not here.
 import type { Motor } from '../page/living/types.ts'
 import type { WheelSpec } from '../page/wheel-spec.ts'
+import type { FairFilter } from './fair-native.ts'
 
 /** Along, up and across. */
 export type Vec3 = [number, number, number]
@@ -9,6 +10,8 @@ export type Bytes = Uint8Array<ArrayBuffer>
 export type Floats = Float32Array<ArrayBuffer>
 /** A byte a pixel (or a cell): 1 where it holds, 0 elsewhere. */
 export type Mask = Bytes
+/** The corners of triangles as a GLB holds them: one, two or four bytes a number. */
+export type Indices = Uint8Array<ArrayBuffer> | Uint16Array<ArrayBuffer> | Uint32Array<ArrayBuffer>
 
 // ── Pictures ──
 
@@ -115,7 +118,7 @@ export interface Blob {
 // ── A car's source model, before it is baked (source-gate.ts) ──
 
 /** The body of a split GLB. One without normals is refused, and one without coordinates has no paint to read. */
-export interface SplitBody { positions: Floats; normals: Floats; uvs: Floats | null; indices: Uint32Array<ArrayBuffer> }
+export interface SplitBody { positions: Floats; normals: Floats; uvs: Floats | null; indices: Indices }
 export interface SplitWheel { /** `fl`, `rr` and so on, from the node's name. */ tag: string; positions: Floats }
 export interface SplitCar { body: SplitBody; wheels: SplitWheel[]; texture: Picture | null }
 /** A split car in the gate's frame: y up, x along, in cells. */
@@ -208,6 +211,16 @@ export interface HeroLamps { head: string; brow: boolean; aux: string; tail: str
 /** The rubber round the cabin's glass: five columns, by hand (`top` and `foot`) or measured (`columns`). */
 export interface HeroSeals { top?: Vec3[]; foot?: Vec3[]; columns?: Vec3[]; inset?: number }
 export interface HeroPose { long: number; pad: number; fitTall: number; fitWide: number; flipFront: boolean; symmetrize: boolean; bilateralIters: number; creaseCos: number }
+/** The real car's published sizes, millimetres. */
+export interface RealCarDims { length: number; width: number; height: number; wheelbase: number; trackFront: number; trackRear: number; overhangFront?: number; overhangRear?: number; clearance?: number; source: string }
+/** The gap over each tyre in a square-on photograph of the real car, as a share of the tyre's radius. */
+export interface ArchPhoto { frontOverRadius?: number; rearOverRadius?: number; source?: string }
+export interface HeroWheelSpec extends WheelSpec { dims?: RealCarDims; archPhoto?: ArchPhoto }
+/** `[x0, x1, y0, y1, z0, z1]` in posed fine cells, and whether its mirror image across the car's middle counts too. */
+export type EraseBox = [x0: number, x1: number, y0: number, y1: number, z0: number, z1: number, mirror?: boolean]
+export type Axis = 'x' | 'y' | 'z'
+/** A part to thicken about its own middle plane (source-fair.ts `thickenBoxes`). */
+export interface ThickenSpec { box: [number, number, number, number, number, number]; mirror?: boolean; axis?: Axis; factor: number; fade?: { axis: Axis; full: number; none: number } }
 /** One picture the workbench takes. */
 export interface WorkbenchShot { name: string; env: string; light?: string; hour?: number; scenario?: string; preset?: string; variant?: string }
 
@@ -223,7 +236,7 @@ export interface HeroVehicle {
     windscreenApron?: boolean
     seals: HeroSeals
   }
-  wheels: WheelSpec
+  wheels: HeroWheelSpec
   /** What differs from `DEFAULT_HERO_LAMPS`. */
   lamps?: Partial<HeroLamps>
   parts?: HeroPart[]
@@ -242,7 +255,7 @@ export interface HeroVehicle {
   glb: string
   refs: string
   /** How source-fair.ts turns `from` into `glb`. */
-  sourceFix?: { from: string; erase: number[][]; [more: string]: unknown }
+  sourceFix?: { from: string; erase: EraseBox[]; thicken?: ThickenSpec[]; /** What differs from `SOURCE_FAIR_DEFAULTS`, or false for no fairing. */ fair?: false | { graph?: Partial<FairFilter['graph']>; ball?: Partial<FairFilter['ball']> } }
   workbench: {
     suites: Record<string, readonly WorkbenchShot[]>
     /** By the shot's name. */

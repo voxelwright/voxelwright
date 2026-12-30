@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Source gate (#584): judges a generated car GLB (Tripo H3.5 after the wheel split) before any lane spends time on it.
 //
 // Every Tripo source so far carried a fault the bake inherited: crumple that black gloss shows as zig-zag
@@ -30,7 +29,110 @@ import { readFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { blurNormals, boxSum, erode, reflectionStraightness, surfaceSmoothness } from './oracle-diff.ts'
-import { otsu, parseGlb, readAccessor, texel } from './source-fair.ts'
+import { otsu, parseGlb, readAccessor, texel, type SourceGltf } from './source-fair.ts'
+import type { GltfNode, GltfPrimitive } from './glb-read.ts'
+import type { Bytes, Floats, Indices, Mask, Picture, PosedCar, SourceView, SourceViews, SplitCar, Vec3 } from './shapes.ts'
+
+// ── Limits: null is reported, not gated ──
+
+export interface SmoothnessLimits { readonly maxFineCrumple: number; readonly maxShapeWobbleDeg: number | null }
+export interface SymmetryLimits { readonly maxP95Cells: number; readonly maxSilhouetteMismatch: number }
+export interface WheelLimits { readonly maxRadiusSpread: number; readonly maxOutOfRound: number; readonly maxAxleSkewCells: number }
+export interface FeatureLimits {
+  /** From and to. */
+  readonly band: readonly number[]
+  readonly nearCells: number
+  readonly wideCells: number
+  readonly detailDeg: number
+  readonly joinCells: number
+  readonly handle: { readonly minW: number; readonly maxW: number; readonly minH: number; readonly maxH: number; readonly minAspect: number; readonly minArea: number }
+  readonly mirrorCells: number
+}
+export interface ArchLimits { readonly fromDeg: number; readonly toDeg: number; readonly stepDeg: number; readonly reach: number; readonly warnResidual: number; readonly maxOffsetAlong: number }
+export interface PaintLimits { readonly radiusCells: number; readonly shadeLuma: number; readonly tintChroma: number; readonly maxShadedShare: number | null; readonly maxTintShare: number | null }
+export interface GateLimits {
+  readonly smoothness: SmoothnessLimits
+  readonly symmetry: SymmetryLimits
+  readonly wheels: WheelLimits
+  readonly features: FeatureLimits
+  readonly arches: ArchLimits
+  readonly paint: PaintLimits
+}
+
+// ── What each check gives. A figure is left out when the check could not be measured ──
+
+export interface GateCheck {
+  status: 'pass' | 'fail' | 'not measured' | 'reported'
+  why?: string
+  faults?: string[]
+  warnings?: string[]
+  /** What to do about a failure (`REMEDIES`). */
+  remedy?: string
+}
+/** `surfaceSmoothness`'s scores: shares of the paint, null where there is none. */
+interface Crumple { paintPx: number; fine: number | null; mid: number | null; lines: number | null }
+export interface SmoothnessCheck extends GateCheck {
+  fine?: number
+  shadeWobbleDeg?: number
+  shapeWobbleDeg?: number
+  /** By view. */
+  per: Record<string, Crumple & { shadeWobbleDeg: number | null; shapeWobbleDeg: number | null }>
+}
+export interface SymmetryCheck extends GateCheck {
+  midPlaneOffsetCells: number
+  sideMedianCells: number
+  sideP95Cells: number
+  topMedianCells: number
+  topP95Cells: number
+  silhouetteMismatch: number
+}
+/** Posed cells. `outOfRound` is a share of the radius. */
+export interface WheelReading { centre: number[]; radius: number; width: number; outOfRound: number }
+export interface GateAxle { /** Tags. */ wheels: string[]; skewCells: number; heightCells: number; sameSide: boolean }
+/** Left out of a car with other than four wheels: `wheels` and what follows from them. */
+export interface WheelsCheck extends GateCheck { radiusSpread?: number; wheels?: (WheelReading & { tag: string })[]; axles?: GateAxle[] }
+/** Cells. */
+export interface HandleBand { x0: number; x1: number; y0: number; y1: number }
+/** A door-handle-sized bump: its centroid and its box, cells. */
+export interface HandleBump { x: number; y: number; w: number; h: number; area: number }
+/** `right` and `left`. */
+export type HandleSides = Record<string, HandleBump[]>
+export interface FeaturesCheck extends GateCheck { band: Record<string, number>; handles: HandleSides }
+export interface ArchReading {
+  tag: string
+  status?: undefined
+  /** Rays that met the body, and those that did not. */
+  rays: number
+  open: number
+  /** Cells. */
+  archRadius: number
+  wheelRadius: number
+  /** Shares of the arch's radius. */
+  residual: number
+  worst: number
+  /** A share of the wheel's radius. */
+  offsetAlong: number
+}
+/** An arch that too few rays met to fit a circle. */
+export interface UnreadArch { tag: string; status: 'not measured'; rays: number; archRadius?: undefined }
+export interface ArchesCheck extends GateCheck { arches?: (ArchReading | UnreadArch)[] }
+export interface PaintCheck extends GateCheck { shadedShare?: number; tintShare?: number; per?: Record<string, { paintPx: number; medianLuma: number; shadedShare: number; tintShare: number }> }
+
+/** A type and not an interface, so that its entries keep their type. */
+export type GateChecks = { smoothness: SmoothnessCheck; symmetry: SymmetryCheck; wheels: WheelsCheck; features: FeaturesCheck; arches: ArchesCheck; paint: PaintCheck }
+export interface GateCard {
+  verdict: 'pass' | 'fail' | 'incomplete'
+  size: Vec3
+  paintSplit: number | null
+  triangles: number
+  checks: GateChecks
+  /** By step. */
+  seconds: Record<string, number>
+  file?: string
+}
+
+/** The views once `paintViews` has filled in their paint. */
+type PaintedViews = Record<string, SourceView & { paint: Mask; rgb: Bytes | null }>
 
 /** The gate's frame and raster. */
 export const GATE = Object.freeze({
@@ -49,7 +151,7 @@ export const GATE = Object.freeze({
  * split, pious, rove, polygon, furia, adler and its old split, the Richter K3's Tripo 3.0 source) and their faired
  * copies. `null` means reported, not gated.
  */
-export const GATE_LIMITS = Object.freeze({
+export const GATE_LIMITS: GateLimits = Object.freeze({
   smoothness: Object.freeze({
     /** Raw H3.5 splits score .075-.51 (polygon lowest), every faired copy .003-.036: fairing fixes it. */
     maxFineCrumple: 0.05,
@@ -107,24 +209,25 @@ const VIEWS = ['right', 'left', 'top', 'front', 'rear']
  * positions }], texture }`. The body is the node named `vehicle_body`, else the primitive with the most vertices;
  * wheels are the nodes named `wheel_<tag>`. Node transforms must be identity (as the splitter writes them).
  */
-export async function loadSplitGlb(bytes: NonSharedBuffer) {
-  const { json, bin } = parseGlb(bytes)
+export async function loadSplitGlb(bytes: Uint8Array): Promise<SplitCar> {
+  const { json, bin } = parseGlb<SourceGltf>(bytes) // its texture may be missing or a link: both are looked at below
   for (const node of json.nodes ?? []) if (node.matrix || node.translation || node.rotation || node.scale) throw new Error(`source gate expects identity node transforms (node "${node.name}")`)
-  const nodes = (json.nodes ?? []).filter((n) => n.mesh !== undefined)
-  const primOf = (mesh: string | number) => json.meshes[mesh].primitives[0]
-  const count = (p: { attributes: { POSITION: string | number } }) => json.accessors[p.attributes.POSITION].count
-  const bodyNode = nodes.find((n: { name: string }) => n.name === 'vehicle_body') ?? nodes.reduce((a: { mesh: string | number }, b: { mesh: string | number }) => (count(primOf(b.mesh)) > count(primOf(a.mesh)) ? b : a))
+  const nodes = (json.nodes ?? []).filter((n) => n.mesh !== undefined) as (GltfNode & { mesh: number })[]
+  const primOf = (mesh: number) => json.meshes[mesh].primitives[0]
+  const count = (p: GltfPrimitive) => json.accessors[p.attributes.POSITION].count
+  const bodyNode = nodes.find((n) => n.name === 'vehicle_body') ?? nodes.reduce((a, b) => (count(primOf(b.mesh)) > count(primOf(a.mesh)) ? b : a))
   const prim = primOf(bodyNode.mesh)
   if (json.meshes[bodyNode.mesh].primitives.length !== 1) throw new Error('source gate expects a one-primitive body')
+  // The splitter writes floats for a vertex and an index list. Nothing here checks that, so it is taken at its word.
   const body = {
-    positions: readAccessor(json, bin, prim.attributes.POSITION),
-    normals: prim.attributes.NORMAL !== undefined ? readAccessor(json, bin, prim.attributes.NORMAL) : null,
-    uvs: prim.attributes.TEXCOORD_0 !== undefined ? readAccessor(json, bin, prim.attributes.TEXCOORD_0) : null,
-    indices: readAccessor(json, bin, prim.indices),
+    positions: readAccessor(json, bin, prim.attributes.POSITION) as Floats,
+    normals: prim.attributes.NORMAL !== undefined ? readAccessor(json, bin, prim.attributes.NORMAL) as Floats : null,
+    uvs: prim.attributes.TEXCOORD_0 !== undefined ? readAccessor(json, bin, prim.attributes.TEXCOORD_0) as Floats : null,
+    indices: readAccessor(json, bin, prim.indices!) as Indices,
   }
   if (!body.normals) throw new Error('the body has no NORMAL attribute')
-  const wheels = nodes.filter((n) => /^wheel_/i.test(n.name ?? '')).map((n: { name: string; mesh: string | number }) => ({ tag: n.name.replace(/^wheel_/i, ''), positions: readAccessor(json, bin, primOf(n.mesh).attributes.POSITION) }))
-  let texture: { width: number; height: number; data: Uint8Array<ArrayBuffer> } | null = null
+  const wheels = nodes.filter((n) => /^wheel_/i.test(n.name ?? '')).map((n) => ({ tag: n.name!.replace(/^wheel_/i, ''), positions: readAccessor(json, bin, primOf(n.mesh).attributes.POSITION) as Floats }))
+  let texture: Picture | null = null
   const info = json.materials?.[prim.material ?? 0]?.pbrMetallicRoughness?.baseColorTexture
   if (info) {
     const image = json.images[json.textures[info.index].source]
@@ -134,14 +237,14 @@ export async function loadSplitGlb(bytes: NonSharedBuffer) {
       texture = readPng(bin.subarray(v.byteOffset ?? 0, (v.byteOffset ?? 0) + v.byteLength))
     }
   }
-  return { body, wheels, texture }
+  return { body, wheels, texture } as SplitCar // a body without normals was refused above
 }
 
 /**
  * The gate's frame: y up, x the longer horizontal axis, uniform scale to `long` cells, `pad` cells of margin.
  * Returns posed copies and the views' size in cells.
  */
-export function poseSource({ body, wheels }, { long = GATE.long, pad = GATE.pad }: { long?: number; pad?: number } = {}) {
+export function poseSource({ body, wheels }: Pick<SplitCar, 'body' | 'wheels'>, { long = GATE.long, pad = GATE.pad }: { long?: number; pad?: number } = {}): PosedCar {
   const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity]
   for (const p of [body.positions, ...wheels.map((w) => w.positions)]) for (let i = 0; i < p.length; i += 3) for (let k = 0; k < 3; k++) {
     if (p[i + k] < min[k]) min[k] = p[i + k]
@@ -150,15 +253,15 @@ export function poseSource({ body, wheels }, { long = GATE.long, pad = GATE.pad 
   const swap = max[2] - min[2] > max[0] - min[0]
   const ax = swap ? [2, 1, 0] : [0, 1, 2]
   const s = long / (max[ax[0]] - min[ax[0]])
-  const size = ax.map((k) => Math.ceil((max[k] - min[k]) * s) + 2 * pad)
+  const size = ax.map((k) => Math.ceil((max[k] - min[k]) * s) + 2 * pad) as Vec3 // one for each axis
   // Centred across, so the mid plane is size[2] / 2.
   const off = ax.map((k, j) => (size[j] - (max[k] - min[k]) * s) / 2)
-  const pose = (p) => {
+  const pose = (p: Floats) => {
     const out = new Float32Array(p.length)
     for (let i = 0; i < p.length; i += 3) for (let j = 0; j < 3; j++) out[i + j] = (p[i + ax[j]] - min[ax[j]]) * s + off[j]
     return out
   }
-  const turn = (n) => {
+  const turn = (n: Floats) => {
     const out = new Float32Array(n.length)
     for (let i = 0; i < n.length; i += 3) for (let j = 0; j < 3; j++) out[i + j] = n[i + ax[j]]
     return out
@@ -172,9 +275,10 @@ export function poseSource({ body, wheels }, { long = GATE.long, pad = GATE.pad 
 }
 
 /** The posed body drawn into the five views; each view is `{ name, W, H, depth, normal, uv }` (subarrays). */
-export async function rasterSource(posed, { scale = GATE.scale }: { scale?: number } = {}) {
+export async function rasterSource(posed: PosedCar, { scale = GATE.scale }: { scale?: number } = {}): Promise<SourceViews> {
   const { wasmGateRaster, describeCoreFailure } = await import('../page/fine-core.ts')
-  const r = wasmGateRaster(posed.body.positions, posed.body.normals, posed.body.uvs, posed.body.indices, posed.size, scale)
+  // The core copies the indices into its own list of 32-bit numbers, so narrower ones do as well.
+  const r = wasmGateRaster(posed.body.positions, posed.body.normals, posed.body.uvs, posed.body.indices as Uint32Array, posed.size, scale)
   if (!r) throw new Error(describeCoreFailure('wasmGateRaster'))
   let at = 0
   return Object.fromEntries(r.dims.map(([W, H], k) => {
@@ -191,7 +295,7 @@ export async function rasterSource(posed, { scale = GATE.scale }: { scale?: numb
  * Otsu split of the body's vertex texels (the studio sources are painted pale), as `source-fair.ts` reads it.
  * Without a texture every drawn pixel is paint and colours are null.
  */
-export function paintViews(views: { [k: string]: { name: string; W: number; H: number; depth: Float32Array<ArrayBuffer>; normal: Float32Array<ArrayBuffer>; uv: Float32Array<ArrayBuffer>; }; }, body, texture) {
+export function paintViews(views: SourceViews, body: PosedCar['body'], texture: Picture | null): { split: number | null } {
   if (!texture || !body.uvs) {
     for (const v of Object.values(views)) { v.paint = Uint8Array.from(v.depth, (d) => (Number.isFinite(d) ? 1 : 0)); v.rgb = null }
     return { split: null }
@@ -219,16 +323,16 @@ export function paintViews(views: { [k: string]: { name: string; W: number; H: n
 
 // ── Small image helpers ──
 
-const cells = (px: number, scale = GATE.scale) => +(px / scale).toFixed(2)
+const cells = (px: number, scale: number = GATE.scale) => +(px / scale).toFixed(2)
 
-function percentile(values: number[], q: number) {
+function percentile(values: readonly number[], q: number): number | null {
   if (!values.length) return null
   const s = Float64Array.from(values).sort()
   return s[Math.min(s.length - 1, Math.max(0, Math.round(q * (s.length - 1))))]
 }
 
 /** Box mean of a scalar plane over `mask`, radius r: sum(mask v) / sum(mask). */
-function maskedMean(values: Float32Array<ArrayBuffer>, mask, W: number, H: number, r: number) {
+function maskedMean(values: Floats, mask: Mask, W: number, H: number, r: number) {
   const a = new Float32Array(W * H), m = new Float32Array(W * H)
   for (let p = 0; p < W * H; p++) if (mask[p]) { a[p] = values[p]; m[p] = 1 }
   const sa = boxSum(a, W, H, r), sm = boxSum(m, W, H, r)
@@ -237,7 +341,7 @@ function maskedMean(values: Float32Array<ArrayBuffer>, mask, W: number, H: numbe
 }
 
 /** Unit normals from a depth plane (pixels), after a masked box mean of radius r: the shape's own normals. */
-export function depthNormals(depth: Float32Array<ArrayBuffer>, mask, W: number, H: number, r: number) {
+export function depthNormals(depth: Floats, mask: Mask, W: number, H: number, r: number): Floats {
   const d = maskedMean(depth, mask, W, H, r), out = new Float32Array(W * H * 3)
   for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
     const p = y * W + x
@@ -256,12 +360,12 @@ export function depthNormals(depth: Float32Array<ArrayBuffer>, mask, W: number, 
  * shading normals (what fairing fixes), and the reflection wobble of normals taken from the depth after a 1-cell
  * mean (the panels' own shape, which normal fairing cannot reach).
  */
-export function checkSmoothness(views: { [k: string]: { name: string; W: number; H: number; depth: Float32Array<ArrayBuffer>; normal: Float32Array<ArrayBuffer>; uv: Float32Array<ArrayBuffer>; }; }, { scale = GATE.scale, ss = GATE.ss } = {}, limits = GATE_LIMITS.smoothness) {
-  const per = {}
+export function checkSmoothness(views: PaintedViews, { scale = GATE.scale, ss = GATE.ss }: { scale?: number; ss?: number } = {}, limits: SmoothnessLimits = GATE_LIMITS.smoothness): SmoothnessCheck {
+  const per: SmoothnessCheck['per'] = {}
   let wFine = 0, wShape = 0, wShade = 0, total = 0
   for (const name of ['right', 'left', 'top']) {
     const v = views[name], { W, H } = v
-    const { map: _map, ...crumple } = surfaceSmoothness(v.normal, v.paint, W, H, ss)
+    const { map: _map, ...crumple } = surfaceSmoothness(v.normal, v.paint, W, H, ss) as Crumple & { map: Mask }
     const shade = reflectionStraightness(v.normal, v.paint, W, H, ss)
     const inner = erode(v.paint, W, H, scale)
     const shape = reflectionStraightness(depthNormals(v.depth, v.paint, W, H, scale), inner, W, H, ss)
@@ -279,7 +383,7 @@ export function checkSmoothness(views: { [k: string]: { name: string; W: number;
 }
 
 /** Left against right side depth (about the mid plane the two agree on) and silhouette, and the top view mirrored. */
-export function checkSymmetry(views: { [k: string]: { name: string; W: number; H: number; depth: Float32Array<ArrayBuffer>; normal: Float32Array<ArrayBuffer>; uv: Float32Array<ArrayBuffer>; }; }, { scale = GATE.scale } = {}, limits = GATE_LIMITS.symmetry) {
+export function checkSymmetry(views: SourceViews, { scale = GATE.scale }: { scale?: number } = {}, limits: SymmetryLimits = GATE_LIMITS.symmetry): SymmetryCheck {
   const R = views.right, L = views.left, T = views.top
   // Right depth = (d - z) s, left = z s: about a mid plane at m, a symmetric car has R - L = (d - 2m) s everywhere.
   const both: number[] = [], deltas: number[] = []
@@ -291,7 +395,7 @@ export function checkSymmetry(views: { [k: string]: { name: string; W: number; H
     if (r && l) both.push(p)
   }
   for (const p of both) deltas.push(R.depth[p] - L.depth[p])
-  const shift = percentile(deltas, 0.5)
+  const shift = percentile(deltas, 0.5) as number // null when no pixel is drawn on both sides, which counts as 0 below
   const side = both.map((p) => Math.abs(R.depth[p] - L.depth[p] - shift))
   // Top: column z against column D - 1 - z (the views are centred across), shifted by the same mid plane.
   const top: number[] = []
@@ -319,7 +423,7 @@ export function checkSymmetry(views: { [k: string]: { name: string; W: number; H
 }
 
 /** A wheel component's centre, radius, width and how far its outline is from round (posed cells). */
-export function measureWheel(positions) {
+export function measureWheel(positions: ArrayLike<number>): WheelReading & { zMin: number; zMax: number } {
   const n = positions.length / 3, min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity]
   for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], positions[i * 3 + k]); max[k] = Math.max(max[k], positions[i * 3 + k]) }
   const c = [0, 1, 2].map((k) => (min[k] + max[k]) / 2)
@@ -338,7 +442,7 @@ export function measureWheel(positions) {
 }
 
 /** Four wheels, round, of one radius, paired across each axle (a wheel centred on a dragged lobe reads small). */
-export function checkWheels(posed, limits = GATE_LIMITS.wheels) {
+export function checkWheels(posed: PosedCar, limits: WheelLimits = GATE_LIMITS.wheels): WheelsCheck {
   if (posed.wheels.length !== 4) return { status: posed.wheels.length ? 'fail' : 'not measured', faults: posed.wheels.length ? [`${posed.wheels.length} wheel components, not 4`] : [], why: posed.wheels.length ? undefined : 'no wheel_* components (split the source first)' }
   const d = posed.size[2]
   const wheels = posed.wheels.map((w) => ({ tag: w.tag, ...measureWheel(w.positions) }))
@@ -363,17 +467,17 @@ export function checkWheels(posed, limits = GATE_LIMITS.wheels) {
 }
 
 /** The body's own height band and the span between the wheels, in cells: where door handles sit (`lim.band`, a share of the body's height). */
-export function doorBand(posed, lim = GATE_LIMITS.features) {
+export function doorBand(posed: PosedCar, lim: FeatureLimits = GATE_LIMITS.features): HandleBand {
   const p = posed.body.positions
   let y0 = Infinity, y1 = -Infinity
   for (let i = 1; i < p.length; i += 3) { if (p[i] < y0) y0 = p[i]; if (p[i] > y1) y1 = p[i] }
-  const ws = posed.wheels.map((w) => measureWheel(w.positions)).sort((a: { centre: number[] }, b: { centre: number[] }) => a.centre[0] - b.centre[0])
+  const ws = posed.wheels.map((w) => measureWheel(w.positions)).sort((a, b) => a.centre[0] - b.centre[0])
   const [x0, x1] = ws.length === 4 ? [ws[1].centre[0] + ws[1].radius * 1.1, ws[2].centre[0] - ws[2].radius * 1.1] : [posed.size[0] * 0.25, posed.size[0] * 0.75]
   return { x0, x1, y0: y0 + lim.band[0] * (y1 - y0), y1: y0 + lim.band[1] * (y1 - y0) }
 }
 
 /** Per pixel angle (degrees) between the shading normal near and the mean round it: bumps, pockets and lines. */
-export function detailField(v: { name: string; W: number; H: number; depth: Float32Array<ArrayBuffer>; normal: Float32Array<ArrayBuffer>; uv: Float32Array<ArrayBuffer> }, { scale = GATE.scale }: { scale?: number } = {}) {
+export function detailField(v: SourceView, { scale = GATE.scale }: { scale?: number } = {}): Floats {
   const drawn = Uint8Array.from(v.depth, (d) => (Number.isFinite(d) ? 1 : 0))
   const lim = GATE_LIMITS.features
   const near = blurNormals(v.normal, drawn, v.W, v.H, Math.max(1, Math.round(lim.nearCells * scale)))
@@ -394,9 +498,9 @@ export function detailField(v: { name: string; W: number; H: number; depth: Floa
  * band's edge is a line running through it, not a handle. The baked-car gate (`gates/door-handles.ts`) calls this with
  * the doors' own boxes; `checkFeatures` with the band between the wheels.
  */
-export async function findHandles(views: { [k: string]: { name: string; W: number; H: number; depth: Float32Array<ArrayBuffer>; normal: Float32Array<ArrayBuffer>; uv: Float32Array<ArrayBuffer>; }; }, band, { debug = null, scale = GATE.scale }: { debug?: string | null; scale?: number } = {}, limits = GATE_LIMITS.features) {
+export async function findHandles(views: SourceViews, band: HandleBand | ((side: string) => HandleBand), { debug = null, scale = GATE.scale }: { debug?: string | null; scale?: number } = {}, limits: FeatureLimits = GATE_LIMITS.features): Promise<HandleSides> {
   const { extractBlobs } = await import('./oracle-diff.ts')
-  const sides: Record<string, { x: number; y: number; w: number; h: number; area: number; }[]> = {}
+  const sides: HandleSides = {}
   for (const name of ['right', 'left']) {
     const b = typeof band === 'function' ? band(name) : band
     const v = views[name], detail = detailField(v, { scale })
@@ -417,7 +521,7 @@ export async function findHandles(views: { [k: string]: { name: string; W: numbe
 }
 
 /** Handles with no mirror image (within `limits.mirrorCells` in x and y) on the other side, as sentences. */
-export function unmatchedHandles(sides: Record<string, { x: number; y: number; w: number; h: number; area: number; }[]>, limits = GATE_LIMITS.features) {
+export function unmatchedHandles(sides: HandleSides, limits: Pick<FeatureLimits, 'mirrorCells'> = GATE_LIMITS.features): string[] {
   const unmatched: string[] = []
   for (const [a, b] of [['right', 'left'], ['left', 'right']]) for (const h of sides[a]) {
     if (!sides[b].some((o) => Math.abs(o.x - h.x) <= limits.mirrorCells && Math.abs(o.y - h.y) <= limits.mirrorCells)) unmatched.push(`${a} at x ${h.x}, y ${h.y}`)
@@ -430,7 +534,7 @@ export function unmatchedHandles(sides: Record<string, { x: number; y: number; w
  * door (`doors` / 2), and each matched by one at the mirrored place on the other side. Without `doors` the count rule
  * is not measured.
  */
-export async function checkFeatures(views: { [k: string]: { name: string; W: number; H: number; depth: Float32Array<ArrayBuffer>; normal: Float32Array<ArrayBuffer>; uv: Float32Array<ArrayBuffer>; }; }, posed, { doors = null, debug = null, scale = GATE.scale }: { doors?: number | null; debug?: string | null; scale?: number } = {}, limits = GATE_LIMITS.features) {
+export async function checkFeatures(views: SourceViews, posed: PosedCar, { doors = null, debug = null, scale = GATE.scale }: { doors?: number | null; debug?: string | null; scale?: number } = {}, limits: FeatureLimits = GATE_LIMITS.features): Promise<FeaturesCheck> {
   const band = doorBand(posed, limits)
   const sides = await findHandles(views, band, { debug, scale }, limits)
   const unmatched = unmatchedHandles(sides, limits)
@@ -443,7 +547,7 @@ export async function checkFeatures(views: { [k: string]: { name: string; W: num
 }
 
 /** The side view's shading in grey, detail over the threshold in red, the band in blue and handles boxed green. */
-async function writeDetailPng(file: string, v: { name: string; W: number; H: number; depth: Float32Array<ArrayBuffer>; normal: Float32Array<ArrayBuffer>; uv: Float32Array<ArrayBuffer> }, detail: Float32Array<ArrayBuffer>, band: { x0: number; y0: number; x1: number; y1: number }, handles: { x: number; y: number; w: number; h: number; area: number; }[], scale: number) {
+async function writeDetailPng(file: string, v: SourceView, detail: Floats, band: HandleBand, handles: readonly HandleBump[], scale: number) {
   const { writePng } = await import('./detail.ts')
   const { W, H } = v, img = new Uint8Array(W * H * 4)
   const box = (x0: number, y0: number, x1: number, y1: number, c: number[]) => {
@@ -462,7 +566,7 @@ async function writeDetailPng(file: string, v: { name: string; W: number; H: num
 }
 
 /** Least-squares circle through points [[x, y], ...] (Kasa): { cx, cy, r }. */
-export function fitCircle(points: number[][]) {
+export function fitCircle(points: readonly (readonly number[])[]): { cx: number; cy: number; r: number } {
   let sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0, sxz = 0, syz = 0, sz = 0
   const n = points.length
   for (const [x, y] of points) { const z = x * x + y * y; sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y; sxz += x * z; syz += y * z; sz += z }
@@ -484,9 +588,9 @@ export function fitCircle(points: number[][]) {
  * arch's centre sits off the wheel's along the car (a wheel ahead of its arch); warns when the opening is not round
  * (a hard D-cut's straight wall or flat top).
  */
-export function checkArches(views: { [k: string]: { name: string; W: number; H: number; depth: Float32Array<ArrayBuffer>; normal: Float32Array<ArrayBuffer>; uv: Float32Array<ArrayBuffer>; }; }, posed, { scale = GATE.scale }: { debug?: string | null; scale?: number } = {}, limits = GATE_LIMITS.arches) {
+export function checkArches(views: SourceViews, posed: PosedCar, { scale = GATE.scale }: { debug?: string | null; scale?: number } = {}, limits: ArchLimits = GATE_LIMITS.arches): ArchesCheck {
   if (posed.wheels.length !== 4) return { status: 'not measured', why: 'needs four wheel components' }
-  const d = posed.size[2], arches = []
+  const d = posed.size[2], arches: (ArchReading | UnreadArch)[] = []
   for (const w of posed.wheels) {
     const m = measureWheel(w.positions), right = m.centre[2] > d / 2, v = right ? views.right : views.left
     const midDepth = (right ? d - m.centre[2] : m.centre[2]) * scale
@@ -525,23 +629,23 @@ export function checkArches(views: { [k: string]: { name: string; W: number; H: 
  * whose local mean (radius `radiusCells`) is darker than the paint's median by `shadeLuma` (lighting baked into the
  * texture, such as a grey wedge along a crease) or off its hue by `tintChroma` (a tinted patch).
  */
-export function checkPaint(views: { [k: string]: { name: string; W: number; H: number; depth: Float32Array<ArrayBuffer>; normal: Float32Array<ArrayBuffer>; uv: Float32Array<ArrayBuffer>; }; }, { scale = GATE.scale } = {}, limits = GATE_LIMITS.paint) {
+export function checkPaint(views: PaintedViews, { scale = GATE.scale }: { scale?: number } = {}, limits: PaintLimits = GATE_LIMITS.paint): PaintCheck {
   if (!views.right.rgb) return { status: 'not measured', why: 'no base-colour texture' }
   let paintPx = 0, shaded = 0, tinted = 0
-  const per: Record<string, { paintPx: number; medianLuma: number; shadedShare: number; tintShare: number }> = {}
+  const per: NonNullable<PaintCheck['per']> = {}
   for (const name of ['right', 'left']) {
     const v = views[name], N = v.W * v.H, r = Math.round(limits.radiusCells * scale)
     const inner = erode(v.paint, v.W, v.H, Math.round(scale / 2))
     const luma = new Float32Array(N), cr = new Float32Array(N), cb = new Float32Array(N)
     for (let p = 0; p < N; p++) {
-      const R = v.rgb[p * 3], G = v.rgb[p * 3 + 1], B = v.rgb[p * 3 + 2]
+      const R = v.rgb![p * 3], G = v.rgb![p * 3 + 1], B = v.rgb![p * 3 + 2] // every view has colours when the right one has
       luma[p] = 0.2126 * R + 0.7152 * G + 0.0722 * B; cr[p] = R - G; cb[p] = B - (R + G) / 2
     }
     const ml = maskedMean(luma, inner, v.W, v.H, r), mr = maskedMean(cr, inner, v.W, v.H, r), mb = maskedMean(cb, inner, v.W, v.H, r)
     const ls: number[] = [], rs: number[] = [], bs: number[] = []
     for (let p = 0; p < N; p++) if (inner[p]) { ls.push(luma[p]); rs.push(cr[p]); bs.push(cb[p]) }
     if (!ls.length) continue
-    const L = percentile(ls, 0.5), CR = percentile(rs, 0.5), CB = percentile(bs, 0.5)
+    const L = percentile(ls, 0.5)!, CR = percentile(rs, 0.5)!, CB = percentile(bs, 0.5)!
     let n = 0, sh = 0, ti = 0
     for (let p = 0; p < N; p++) {
       if (!inner[p]) continue
@@ -564,29 +668,29 @@ export function checkPaint(views: { [k: string]: { name: string; W: number; H: n
 // ── The scorecard ──
 
 /** Every check over a loaded source; `verdict` is fail if any check fails, else incomplete if any was not measured. */
-export async function judgeSource(src, { doors = null, debug = null }: { doors?: number | null; debug?: string | null } = {}) {
+export async function judgeSource(src: SplitCar, { doors = null, debug = null }: { doors?: number | null; debug?: string | null } = {}): Promise<GateCard> {
   const t0 = performance.now(), times: Record<string, number> = {}
   const lap = (name: string) => { times[name] = +((performance.now() - t0) / 1000).toFixed(2) }
   const posed = poseSource(src)
   lap('pose')
-  const views = await rasterSource(posed)
+  const views = await rasterSource(posed) as PaintedViews // `paintViews`, two lines on, fills in the paint
   lap('raster')
   const { split } = paintViews(views, posed.body, src.texture)
   lap('paint')
-  const checks = {}
+  const checks = {} as GateChecks // all six are set here
   checks.smoothness = checkSmoothness(views); lap('smoothness')
   checks.symmetry = checkSymmetry(views); lap('symmetry')
   checks.wheels = checkWheels(posed); lap('wheels')
   checks.features = await checkFeatures(views, posed, { doors, debug }); lap('features')
   checks.arches = checkArches(views, posed, { debug }); lap('arches')
   checks.paint = checkPaint(views); lap('paint')
-  for (const [name, c] of Object.entries(checks)) if (c.status === 'fail') c.remedy = REMEDIES[name]
+  for (const [name, c] of Object.entries(checks)) if (c.status === 'fail') c.remedy = REMEDIES[name as keyof GateChecks]
   const states = Object.values(checks).map((c) => c.status)
   const verdict = states.includes('fail') ? 'fail' : states.includes('not measured') ? 'incomplete' : 'pass'
   return { verdict, size: posed.size, paintSplit: split, triangles: posed.body.indices.length / 3, checks, seconds: times }
 }
 
-function printScorecard(file: string, card) {
+function printScorecard(file: string, card: GateCard) {
   const line = (s: string) => console.log(s)
   line(`source gate: ${file}`)
   line(`  ${card.verdict.toUpperCase()}  (${card.triangles} body triangles, frame ${card.size.join(' x ')} cells, ${card.seconds.paint ?? ''} s)`)
@@ -612,7 +716,7 @@ async function main(argv: string[]) {
   card.file = resolve(file)
   card.seconds = { load, ...card.seconds, total: +((performance.now() - t0) / 1000).toFixed(2) }
   printScorecard(file, card)
-  if (flag('json')) writeFileSync(flag('json'), `${JSON.stringify(card, null, 2)}\n`)
+  if (flag('json')) writeFileSync(flag('json')!, `${JSON.stringify(card, null, 2)}\n`)
   return card.verdict === 'pass' ? 0 : card.verdict === 'fail' ? 1 : 2
 }
 
