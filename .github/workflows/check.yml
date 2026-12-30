@@ -376,8 +376,13 @@ jobs:
         with:
           node-version: 25
           cache: npm
-          cache-dependency-path: engine/package-lock.json
+          cache-dependency-path: |
+            engine/package-lock.json
+            services/site/package-lock.json
       - run: npm ci --ignore-scripts
+      # The site's files import its own packages, and have no types without them.
+      - run: npm ci --ignore-scripts
+        working-directory: services/site
       - run: node core/gen-abi.mjs --check
       # Every TypeScript file, each with its own config's globals (#2877).
       - run: node ../scripts/typescript/check.ts
