@@ -156,7 +156,6 @@ if (ground?.marks && ground.marks.byteLength > MAX_MARK_BYTES) {
 }
 if (ground?.remote) {
   const bay = await import('./page/bay.ts')
-  // (`read` makes a URL of what it is asked for, so a text will do as well: ground.ts `reading`.)
   await bay.hold({ pointer: ground.pointer, read: ground.read, passed: ground.passed, heroes: [], squares: null,
     rules: ground.rules.buffer.slice(ground.rules.byteOffset, ground.rules.byteOffset + ground.rules.byteLength) })
   ground.listed = bay.listed
