@@ -1,0 +1,463 @@
+// Why frames came late (#2862): the analysis, with no files and no console (autopsy.mjs has those).
+//
+// Chrome's samples of the page's thread are laid over the frames of a run, and the frames just before a late one are
+// compared with those of a smooth stretch near it. test/play-trace.mjs says what ran in the late frames; this says
+// what ran there that does not usually run, and also looks where a late frame's cause mostly is: before it.
+//
+// The frame model. A stamp is the page's clock as a frame's callback ran; frame N's gap ENDS at stamp N, so what can
+// have made frame N late is what ran between stamp N-1 and stamp N:
+//
+//   stamp N-1                                      stamp N
+//      | frame N-1's callback | tasks, GC, waiting   | frame N's callback |
+//        `prevFrame`            `between`              `onset`
+//
+// A stamp read as the callback starts (the play gate's) leaves frame N's own work after the gap it is blamed for. A
+// stamp read as the work ends has it inside. `stampPhase` (0 start .. 1 end) is measured from the profile, and frame
+// N's own work counts toward the score by that much.
+import { MARK_NAME } from '../test/play-trace.mjs'
+import { WASM_FRAME } from './wasm-symbols.mjs'
+
+export const REPORT_FORMAT = 'voxelwright-autopsy'
+export const REPORT_VERSION = 1
+export const DIAGNOSES = ['cpu-on-frame', 'cpu-prev-carryover', 'off-tick-async', 'gc-stall', 'gpu-bound', 'unattributed', 'no-misses']
+export const DEFAULTS = { thresholdMs: 25, onTimeFrames: 4, controlWindow: 40, top: 15, frameRoot: null }
+
+// A difference below this is not called a cause: about four samples of the profiler.
+const CAUSE_MS = 1
+// Longer than this between two samples, the profiler itself was held, and nobody knows what ran.
+const BLIND_MS = 1.5
+const NO_SAMPLE = '(no sample)'
+
+const mean = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0)
+const median = (xs) => (xs.length ? [...xs].sort((a, b) => a - b)[xs.length >> 1] : 0)
+const round = (x) => Math.round(x * 1000) / 1000
+
+// ── The clocks ──
+
+/**
+ * The profiler's clock less the page's, from the marks `startTrace` made (the method of test/play-trace.mjs): each
+ * mark's samples lie inside the stretch the page timed, so each bounds the offset from both sides.
+ * `{ ok, offset, syncMs, warning }`, or `{ ok: false, why }` when the marks do not agree.
+ */
+export function alignClocks({ at, isMark, marks }) {
+  const runs = []
+  let run = null
+  for (let i = 0; i < at.length; i++) {
+    if (!isMark(i)) continue
+    const mark = marks[runs.length - 1]
+    // (A mark the page did not report has no length to go by: it is one run while its samples come close together.)
+    if (run && (mark ? at[i] - run.first <= mark[1] - mark[0] + 0.5 : at[i] - run.last < 5)) run.last = at[i]
+    else runs.push((run = { first: at[i], last: at[i] }))
+  }
+  if (!runs.length || runs.length !== marks.length) return { ok: false, why: `the profile holds ${runs.length} clock marks and the page made ${marks.length}: the clocks cannot be laid together. Is this profile from the same run as the frames?` }
+  const lo = Math.max(...runs.map((r, k) => r.last - marks[k][1])), hi = Math.min(...runs.map((r, k) => r.first - marks[k][0]))
+  const syncMs = Math.abs(hi - lo)
+  if (hi < lo - 0.5 || syncMs > 2) return { ok: false, why: `the clock marks diverge by ${syncMs.toFixed(1)} ms (at most ${hi < lo ? '0.5' : '2'}): the blame would be a guess. Record the run again` }
+  return { ok: true, offset: (lo + hi) / 2, syncMs, warning: syncMs > 0.5 ? `the clock marks agree only to ${syncMs.toFixed(2)} ms: work within that of a frame's edge may be laid to its neighbour` : null }
+}
+
+// ── The names ──
+
+const ENGINE_FRAMES = { '(idle)': 'idle', '(garbage collector)': 'gc', '(program)': 'browser', [NO_SAMPLE]: 'unknown' }
+const wasmWrapper = (name) => /^(js-to-wasm|wasm-to-js|wasm-to-capi)\b/.test(name)
+const rustWrapper = (name) => /^<?core::ops::function::|^<.* as core::ops::function::|__rust_begin_short_backtrace/.test(name)
+
+function lineOf(cf) {
+  const given = cf.location // a profile laid over its source maps
+  if (given?.src) return `${given.src}:${given.line}`
+  if (!cf.url) return ''
+  let path = cf.url
+  try { path = new URL(cf.url).pathname.replace(/^\/+/, '') } catch { /* said as it is */ }
+  // A bundle is a few long lines: the column is what tells its functions apart.
+  return `${path}:${cf.lineNumber + 1}${/-[0-9a-f]{8}\.js$/.test(path) ? `:${cf.columnNumber + 1}` : ''}`
+}
+
+/** Every node as `{ kind, name, fileLine }`, wrappers as null; a wasm function by its name when `symbols` has it. */
+function decodeNodes(profile, symbols) {
+  const names = new Map((symbols?.functions ?? []).map((f) => [f.index, f.name]))
+  const out = new Map()
+  for (const { id, callFrame: cf } of profile.nodes) {
+    const raw = cf.functionName, special = ENGINE_FRAMES[raw]
+    if (raw === '(root)' || wasmWrapper(raw)) { out.set(id, null); continue }
+    if (special) { out.set(id, { kind: special, name: raw, fileLine: '' }); continue }
+    const wasm = WASM_FRAME.exec(raw)
+    if (wasm || /\.wasm$|^wasm:/.test(cf.url)) {
+      const name = (wasm && names.get(Number(wasm[1]))) || raw
+      out.set(id, rustWrapper(name) ? null : { kind: 'wasm', name, fileLine: `${(cf.url.split('/').pop() || 'wasm')}${wasm ? `#${wasm[1]}` : ''}` })
+      continue
+    }
+    out.set(id, { kind: 'js', name: raw || '(anonymous)', fileLine: lineOf(cf) })
+  }
+  return out
+}
+
+const fileOf = (f) => f.fileLine.replace(/(:\d+)+$/, '')
+
+/** The page's own bindings: functions that do nothing but enter wasm, in a file with many such. A call site is above them. */
+function findGlue(profile, decoded) {
+  const entries = new Map(), only = new Map(), byId = new Map(profile.nodes.map((n) => [n.id, n]))
+  // What a node calls, past the wrappers V8 puts at the border.
+  const calls = (n) => (n.children ?? []).flatMap((c) => (decoded.get(c) ? [decoded.get(c)] : calls(byId.get(c))))
+  for (const n of profile.nodes) {
+    const f = decoded.get(n.id)
+    if (f?.kind !== 'js') continue
+    const called = calls(n), k = keyOf(f), wasm = called.filter((c) => c.kind === 'wasm')
+    if (called.length) only.set(k, (only.get(k)?.yes ?? true) && wasm.length === called.length ? { yes: true, f } : { yes: false, f })
+    for (const c of wasm) entries.set(fileOf(f), (entries.get(fileOf(f)) ?? new Set()).add(c.name))
+  }
+  return new Set([...only].filter(([, { yes, f }]) => yes && entries.get(fileOf(f))?.size >= 8).map(([k]) => k))
+}
+
+const keyOf = (f) => `${f.name}\u0000${f.fileLine}`
+
+// ── The GPU ──
+
+const NOT_A_PASS = new Set(['totalGpuMs', 'marchMs', 'spanMs', 'marchSpan', 'queueWaitMs', 'gpuInFlight', 'stampedPasses'])
+const passesOf = (o) => Object.entries(o ?? {}).filter(([k, v]) => typeof v === 'number' && !NOT_A_PASS.has(k))
+const passSum = (o) => (typeof o === 'number' ? o : typeof o?.totalGpuMs === 'number' ? o.totalGpuMs : passesOf(o).reduce((a, [, v]) => a + v, 0))
+
+// ── The analysis ──
+
+/**
+ *   profile   Chrome's `.cpuprofile`
+ *   marks     `[[t0, t1], ...]`: the clock marks on the page's clock (ms)
+ *   ticks     the page's clock at each frame (ms)
+ *   gaps      optional: each frame's gap by the page's own count, one a tick (the gap that ends at it)
+ *   gpuFrames optional: each frame's GPU passes, one a tick: `{ march: 4.1, glow: 0.3 }`, or a total
+ *   gpuSamples optional: the capture's readings of the passes through the run (about one a second): a level, not blame
+ *   symbols   a table of wasm-symbols.mjs that was verified for this profile
+ * Returns the report (`REPORT_FORMAT`); throws, saying why, when the inputs cannot be trusted.
+ */
+export function autopsy({ profile, marks, ticks, gaps = null, gpuFrames = null, gpuSamples = null, budgetMs = null, symbols = null, options = {} }) {
+  const opt = { ...DEFAULTS, ...options }
+  if (!Array.isArray(profile?.nodes) || !Array.isArray(profile.samples) || profile.samples.length !== profile.timeDeltas?.length) throw new Error('the profile is not a .cpuprofile (it needs `nodes`, and `samples` and `timeDeltas` of one length)')
+  if (!Array.isArray(ticks) || ticks.length < 3) throw new Error(`the capture holds ${ticks?.length ?? 'no'} frame ticks: at least 3 are needed`)
+  for (let i = 1; i < ticks.length; i++) if (!(ticks[i] >= ticks[i - 1])) throw new Error(`the frame ticks go back in time at frame ${i} (${ticks[i - 1]}, then ${ticks[i]})`)
+  if (!Array.isArray(marks) || !marks.length) throw new Error('the capture has no clock marks (`marks`): record it with `play-gate.mjs --trace <dir>`')
+  for (const [what, list] of [['gaps', gaps], ['gpuFrames', gpuFrames]]) if (list && list.length !== ticks.length) throw new Error(`the capture has ${list.length} \`${what}\` for ${ticks.length} frames: they must be one a frame`)
+  const warnings = []
+  const count = ticks.length
+
+  // Every sample in the order of its time (V8 now and then writes one early), on the profiler's clock.
+  const rawAt = new Float64Array(profile.samples.length)
+  let t = profile.startTime
+  for (let i = 0; i < rawAt.length; i++) { t += profile.timeDeltas[i]; rawAt[i] = t / 1000 }
+  const order = Uint32Array.from(rawAt, (_, i) => i).sort((a, b) => rawAt[a] - rawAt[b] || a - b)
+  const at = Float64Array.from(order, (i) => rawAt[i]), ids = Array.from(order, (i) => profile.samples[i])
+  const byId = new Map(profile.nodes.map((n) => [n.id, n])), parent = new Map()
+  for (const n of profile.nodes) for (const c of n.children ?? []) parent.set(c, n.id)
+  for (const id of new Set(ids)) if (!byId.has(id)) throw new Error(`the profile has samples of node ${id}, which it does not hold: the file is damaged`)
+  const isMark = (i) => byId.get(ids[i]).callFrame.functionName === MARK_NAME
+  const clocks = alignClocks({ at, isMark, marks })
+  if (!clocks.ok) throw new Error(clocks.why)
+  if (clocks.warning) warnings.push(clocks.warning)
+  for (let i = 0; i < at.length; i++) at[i] -= clocks.offset
+
+  // Each sampled stack once, outermost first, without wrappers.
+  const decoded = decodeNodes(profile, symbols)
+  const blind = { kind: 'unknown', name: NO_SAMPLE, fileLine: '' }
+  const stacks = new Map()
+  for (const id of new Set(ids)) {
+    const frames = []
+    for (let n = id; n !== undefined; n = parent.get(n)) { const f = decoded.get(n); if (f) frames.push(f) }
+    frames.reverse()
+    stacks.set(id, frames.length ? frames : [blind])
+  }
+  const start = ticks[0], end = ticks[count - 1]
+  const spans = new Float64Array(at.length)
+  for (let i = 0; i + 1 < at.length; i++) spans[i] = at[i + 1] - at[i]
+  const step = median([...spans].filter((x) => x > 0))
+  const blindOver = Math.max(BLIND_MS, step * 6)
+  const inRun = (i) => at[i] >= start && at[i] < end && !isMark(i)
+
+  // The frame's own callback: the outermost function that holds the most time, among those there in most frames.
+  const roots = new Map()
+  for (let i = 0, f = 0; i < at.length; i++) {
+    if (!inRun(i)) continue
+    while (f + 1 < count && ticks[f + 1] <= at[i]) f++
+    const root = stacks.get(ids[i])[0]
+    if (root.kind !== 'js' && root.kind !== 'wasm') continue
+    const k = keyOf(root), r = roots.get(k) ?? { ms: 0, frames: 0, last: -1, root }
+    r.ms += spans[i]
+    if (r.last !== f) { r.last = f; r.frames++ }
+    roots.set(k, r)
+  }
+  let frameRoots
+  if (opt.frameRoot) {
+    const wanted = new RegExp(opt.frameRoot)
+    frameRoots = [...roots].filter(([, r]) => wanted.test(`${r.root.name} ${r.root.fileLine}`)).map(([k]) => k)
+    if (!frameRoots.length) throw new Error(`no outermost function matches --frame-root ${opt.frameRoot}. The longest are: ${[...roots.values()].sort((a, b) => b.ms - a.ms).slice(0, 5).map((r) => `${r.root.name} ${r.root.fileLine}`).join('; ')}`)
+  } else {
+    const best = [...roots].filter(([, r]) => r.frames >= (count - 1) * 0.6).sort((a, b) => b[1].ms - a[1].ms)[0]
+    if (!best) throw new Error('no function runs in most of the frames, so the frame callback cannot be told from the tasks between frames. Name it: --frame-root <name or file, a regular expression>')
+    frameRoots = [best[0]]
+  }
+  const isFrameRoot = new Set(frameRoots)
+  const onFrame = new Map([...stacks].map(([id, s]) => [id, isFrameRoot.has(keyOf(s[0]))]))
+
+  // Bursts: a callback's samples in a row. The collector and the browser work inside one too, so they do not end it.
+  // Nor does a stack V8 read without its base (a real run had one in 80 frames, mid-callback): one that starts in wasm,
+  // which only a script can enter, or a few samples of some other script with the callback on both sides of them.
+  const bursts = []
+  let open = null, strayMs = 0
+  for (let i = 0; i < at.length; i++) {
+    if (at[i] < start - 100 || at[i] > end + 100 || isMark(i)) { open = null; continue }
+    if (onFrame.get(ids[i])) {
+      if (open) open.last = i
+      else bursts.push((open = { first: i, last: i, stamps: [] }))
+      strayMs = 0
+    } else {
+      const kind = stacks.get(ids[i])[0].kind
+      if (kind === 'js') strayMs += spans[i]
+      if (kind === 'idle' || strayMs > step * 3.5) open = null
+    }
+  }
+  // Each stamp lies in a burst or within a millisecond of one.
+  const from = (b) => at[b.first], to = (b) => at[b.last] + Math.min(spans[b.last], blindOver)
+  const away = (b, stamp) => Math.max(0, from(b) - stamp, stamp - to(b))
+  for (let f = 0, b = 0; f < count; f++) {
+    while (b + 1 < bursts.length && away(bursts[b + 1], ticks[f]) < away(bursts[b], ticks[f])) b++
+    if (bursts[b] && away(bursts[b], ticks[f]) <= 1) bursts[b].stamps.push(f)
+  }
+  const single = bursts.filter((b) => b.stamps.length === 1)
+  if (single.length < count * 0.3) warnings.push(`only ${single.length} of ${count} frames have a callback of their own in the profile: frame edges are rough`)
+  const lead = median(single.map((b) => Math.max(0, ticks[b.stamps[0]] - from(b))))
+  const phase = median(single.map((b) => Math.min(1, Math.max(0, (ticks[b.stamps[0]] - from(b)) / Math.max(step, to(b) - from(b))))))
+  const stampPhase = phase < 0.1 ? 0 : phase > 0.9 ? 1 : phase
+
+  // Where each frame's own work begins and ends. Frames back to back share a burst, cut `lead` before each stamp; the
+  // first of them ends with its last sample, and what follows that is between the two.
+  const begins = new Float64Array(count).fill(NaN), ends = new Float64Array(count).fill(NaN)
+  for (const b of bursts) for (let k = 0; k < b.stamps.length; k++) {
+    begins[b.stamps[k]] = k ? ticks[b.stamps[k]] - lead : from(b)
+    if (k + 1 === b.stamps.length) { ends[b.stamps[k]] = to(b); continue }
+    const cut = ticks[b.stamps[k + 1]] - lead
+    let last = b.last
+    while (last > b.first && (at[last] >= cut || !onFrame.get(ids[last]))) last--
+    ends[b.stamps[k]] = Math.max(begins[b.stamps[k]], Math.min(cut, at[last] + spans[last]))
+  }
+  for (let f = 0; f < count; f++) if (Number.isNaN(begins[f])) begins[f] = ends[f] = ticks[f]
+
+  // The trunk: functions that hold a quarter of the callback's time only lead to the work. A sample's owner is the
+  // first function past them (or the last of them, when there is nothing past).
+  const within = new Map()
+  let callbackMs = 0
+  for (let i = 0; i < at.length; i++) {
+    if (!inRun(i) || !onFrame.get(ids[i])) continue
+    callbackMs += spans[i]
+    for (const k of new Set(stacks.get(ids[i]).map(keyOf))) within.set(k, (within.get(k) ?? 0) + spans[i])
+  }
+  const trunk = new Set([...within].filter(([, ms]) => ms >= callbackMs * 0.25).map(([k]) => k))
+  const glue = findGlue(profile, decoded)
+  const labels = new Map()
+  for (const [id, stack] of stacks) {
+    const leaf = stack.at(-1), plain = leaf.kind !== 'js' && leaf.kind !== 'wasm'
+    let owner = stack[0], entry = null
+    if (!plain && onFrame.get(id)) owner = stack.find((f) => !trunk.has(keyOf(f))) ?? leaf
+    const line = (i) => { for (let k = i; k >= 0; k--) if (stack[k].fileLine) return stack[k].fileLine; return '' }
+    // A browser function has no line of its own: it is said at the line of the function that called it.
+    const said = (f) => (f.fileLine || plain ? f : { ...f, fileLine: line(stack.indexOf(f)) })
+    const w = stack.findIndex((f) => f.kind === 'wasm')
+    if (w >= 0) {
+      let c = w - 1
+      while (c > 0 && glue.has(keyOf(stack[c]))) c--
+      entry = { kind: 'wasm', name: `${c >= 0 ? stack[c].name : '(task)'} → ${stack[w].name}`, fileLine: c >= 0 ? line(c) : stack[w].fileLine }
+    }
+    labels.set(id, { kind: leaf.kind, owner: said(owner), self: said(leaf), caller: entry })
+  }
+
+  // Every sample's time to a frame and a side of it. A task belongs to the frame it comes before.
+  const frames = Array.from({ length: count }, () => ({ onFrameMs: 0, betweenMs: 0, gcMs: 0, wasmMs: 0, idleMs: 0, unknownMs: 0 }))
+  const tables = { byOwner: new Map(), byCaller: new Map(), bySelf: new Map(), pairs: new Map() }
+  const put = (table, frame, side, ms, extra) => {
+    if (!frame) return
+    const k = extra ? `${keyOf(frame)}\u0001${keyOf(extra)}` : keyOf(frame)
+    let row = table.get(k)
+    if (!row) table.set(k, (row = { frame, extra, on: new Float64Array(count), between: new Float64Array(count) }))
+    row[side.name][side.frame] += ms
+  }
+  let firstFrame = 0
+  for (let i = 0; i < at.length; i++) {
+    if (!inRun(i) || spans[i] <= 0) continue
+    // `firstFrame` is the first frame whose work is not over by now: this sample is inside it or before it.
+    while (firstFrame < count && ends[firstFrame] <= at[i]) firstFrame++
+    if (firstFrame >= count) break
+    const inside = at[i] >= begins[firstFrame], ms = spans[i], id = ids[i]
+    const side = { name: inside ? 'on' : 'between', frame: firstFrame }
+    const row = frames[firstFrame]
+    const l = ms > blindOver && labels.get(id).kind !== 'idle' && labels.get(id).kind !== 'gc' ? { kind: 'unknown', owner: blind, self: blind, caller: null } : labels.get(id)
+    if (l.kind === 'idle') { row.idleMs += ms; continue }
+    if (l.kind === 'gc') row.gcMs += ms
+    else if (l.kind === 'unknown') row.unknownMs += ms
+    else row[inside ? 'onFrameMs' : 'betweenMs'] += ms
+    if (l.kind === 'wasm') row.wasmMs += ms
+    put(tables.byOwner, l.owner, side, ms)
+    put(tables.bySelf, l.self, side, ms)
+    put(tables.byCaller, l.caller, side, ms)
+    put(tables.pairs, l.owner, side, ms, l.self)
+  }
+
+  // Late frames, the first of each run of them (an onset), and smooth frames near each to hold it against.
+  const gap = (n) => (gaps ? gaps[n] : ticks[n] - ticks[n - 1])
+  // (The first frames after the profiler starts and the last before it stops are its own doing.)
+  const K = opt.onTimeFrames, lo = K + 1, hi = count - 2
+  const smoothBefore = (n) => { for (let k = 1; k <= K; k++) if (gap(n - k) > opt.thresholdMs) return false; return true }
+  const isLate = (n) => gap(n) > opt.thresholdMs
+  const late = [], onsets = []
+  for (let n = lo; n <= hi; n++) {
+    if (!isLate(n)) continue
+    late.push(n)
+    if (smoothBefore(n)) onsets.push(n)
+  }
+  const pairs = []
+  for (const n of onsets) {
+    const controls = []
+    for (const dir of [-1, 1]) for (let d = 2; d <= opt.controlWindow; d++) {
+      const c = n + dir * d
+      if (c >= lo && c <= hi && !isLate(c) && smoothBefore(c)) { controls.push(c); break }
+    }
+    if (controls.length) pairs.push({ n, controls })
+  }
+  if (onsets.length && !pairs.length) throw new Error(`none of the ${onsets.length} gap onsets has a smooth stretch within ${opt.controlWindow} frames to compare with: raise --control-window or --threshold-ms`)
+  if (pairs.length < onsets.length) warnings.push(`${onsets.length - pairs.length} of ${onsets.length} onsets have no smooth stretch within ${opt.controlWindow} frames and are left out`)
+  if (pairs.length && pairs.length < 5) warnings.push(`only ${pairs.length} onset${pairs.length > 1 ? 's' : ''}: read the blame as these frames' story, not as a rate`)
+
+  const against = (value) => mean(pairs.map(({ n, controls }) => value(n) - mean(controls.map(value))))
+  const score = (d) => stampPhase * Math.max(0, d.onset) + Math.max(0, d.prev) + Math.max(0, d.between)
+  const measure = (row) => {
+    const total = Array.from(row.on, (v, i) => v + row.between[i]).slice(1, -1), sorted = [...total].sort((a, b) => a - b), m = mean(total)
+    const d = { onset: against((n) => row.on[n]), prev: against((n) => row.on[n - 1]), between: against((n) => row.between[n]) }
+    return {
+      name: row.frame.name, fileLine: row.frame.fileLine, kind: row.frame.kind,
+      meanMs: round(m), p95Ms: round(sorted[Math.floor(0.95 * (sorted.length - 1))] ?? 0), worstMs: round(sorted.at(-1) ?? 0),
+      onsetDeltaMs: round(d.onset), prevFrameDeltaMs: round(d.prev), betweenDeltaMs: round(d.between), combinedCausalScore: round(score(d)),
+      spikeCount: total.filter((v) => v >= Math.max(CAUSE_MS, 3 * m)).length,
+    }
+  }
+  const rank = (table) => [...table.values()].map(measure).sort((a, b) => b.combinedCausalScore - a.combinedCausalScore || b.meanMs - a.meanMs)
+  const all = { byOwner: rank(tables.byOwner), byCaller: rank(tables.byCaller), bySelf: rank(tables.bySelf) }
+
+  // ── The diagnosis: which part of the frame grew ──
+  const parts = {
+    'cpu-on-frame': (n) => stampPhase * frames[n].onFrameMs,
+    'cpu-prev-carryover': (n) => frames[n - 1].onFrameMs,
+    'off-tick-async': (n) => frames[n].betweenMs,
+    // The collector stops the page wherever it is, so inside the callback before it counts too.
+    'gc-stall': (n) => frames[n].gcMs + frames[n - 1].gcMs,
+    ...(gpuFrames ? { 'gpu-bound': (n) => Math.max(passSum(gpuFrames[n]), passSum(gpuFrames[n - 1])) } : {}),
+  }
+  const largest = (deltas) => { const [name, ms] = Object.entries(deltas).sort((a, b) => b[1] - a[1])[0]; return ms >= CAUSE_MS ? name : 'unattributed' }
+  const deltas = Object.fromEntries(Object.entries(parts).map(([k, f]) => [k, round(against(f))]))
+  const perOnset = pairs.map(({ n, controls }) => {
+    const d = Object.fromEntries(Object.entries(parts).map(([k, f]) => [k, round(f(n) - mean(controls.map(f)))]))
+    return { frame: n, atMs: round(ticks[n] - start), gapMs: round(gap(n)), controls, class: largest(d), deltas: d }
+  })
+  const classCounts = {}
+  for (const o of perOnset) classCounts[o.class] = (classCounts[o.class] ?? 0) + 1
+
+  const readings = (gpuSamples ?? []).filter((s) => s && passSum(s) > 0)
+  const perFrameGpu = gpuFrames?.map((g) => (g !== null && typeof g === 'object' ? g : { total: g ?? 0 }))
+  const gpu = perFrameGpu || readings.length ? (() => {
+    const from = perFrameGpu ?? readings, passNames = [...new Set(from.flatMap((p) => passesOf(p).map(([k]) => k)))]
+    return {
+      source: perFrameGpu ? 'frames' : 'samples', readings: from.length, meanMs: round(mean(from.map(passSum))), worstMs: round(Math.max(...from.map(passSum))),
+      // In the order the capture lists them, which is the order they are drawn in.
+      passes: passNames.map((name) => ({ name, meanMs: round(mean(from.map((p) => p[name] ?? 0))), worstMs: round(Math.max(...from.map((p) => p[name] ?? 0))), onsetDeltaMs: perFrameGpu ? round(against((n) => Math.max(perFrameGpu[n][name] ?? 0, perFrameGpu[n - 1][name] ?? 0))) : null })),
+    }
+  })() : null
+
+  let classification = !late.length ? 'no-misses' : pairs.length ? largest(deltas) : 'unattributed'
+  // The page's thread did nothing unusual and the GPU's level alone fills the frame.
+  if (classification === 'unattributed' && gpu && budgetMs && gpu.meanMs >= 0.9 * budgetMs) classification = 'gpu-bound'
+  const pairRows = [...tables.pairs.values()].map((row) => ({ owner: keyOf(row.frame), ...measure({ ...row, frame: row.extra }) }))
+  const culprits = all.byOwner.filter((r) => r.combinedCausalScore > 0).slice(0, 5).map((r) => {
+    const spot = pairRows.filter((p) => p.owner === keyOf(r)).sort((a, b) => b.combinedCausalScore - a.combinedCausalScore)[0]
+    const where = Object.entries({ 'on-frame': stampPhase * r.onsetDeltaMs, 'prev-frame': r.prevFrameDeltaMs, between: r.betweenDeltaMs }).sort((a, b) => b[1] - a[1])[0][0]
+    return { name: r.name, fileLine: r.fileLine, combinedCausalScore: r.combinedCausalScore, where, hotspot: spot && keyOf(spot) !== keyOf(r) ? { name: spot.name, fileLine: spot.fileLine, combinedCausalScore: spot.combinedCausalScore } : null }
+  })
+  const idleDelta = round(against((n) => frames[n].idleMs)), unknownDelta = round(against((n) => frames[n].unknownMs + frames[n - 1].unknownMs))
+  if (unknownDelta >= CAUSE_MS) warnings.push(`${unknownDelta} ms more of each onset went unsampled than of its controls: the profiler was held too, and what ran then is not known`)
+  const said = (k) => `${deltas[k] >= 0 ? '+' : ''}${deltas[k]} ms`
+  const summary = {
+    'no-misses': `no frame came more than ${opt.thresholdMs} ms after the one before it`,
+    unattributed: pairs.length ? `no part of the page's work grew by ${CAUSE_MS} ms before the late frames (waiting ${idleDelta >= 0 ? '+' : ''}${idleDelta} ms): look at the GPU, the compositor or another process` : 'frames were late, but none began a miss after a smooth stretch: the whole run is slow, so read `meanMs`, not the deltas',
+    'cpu-on-frame': `the late frame's own callback ran longer than its controls (${said('cpu-on-frame')})`,
+    'cpu-prev-carryover': `the callback of the frame before ran long (${said('cpu-prev-carryover')}) and pushed the late frame's back`,
+    'off-tick-async': `tasks between the two frames held the page's thread (${said('off-tick-async')})`,
+    'gc-stall': `the garbage collector stopped the page (${said('gc-stall')})`,
+    'gpu-bound': deltas['gpu-bound'] >= CAUSE_MS ? `the GPU's passes took longer (${said('gpu-bound')})` : `the GPU's passes take ${gpu?.meanMs} ms of a ${round(budgetMs ?? 0)} ms frame, and the page's thread did nothing unusual`,
+  }[classification]
+
+  const column = (k) => { const xs = frames.slice(1, -1).map((f) => f[k]).sort((a, b) => a - b); return { meanMs: round(mean(xs)), p95Ms: round(xs[Math.floor(0.95 * (xs.length - 1))] ?? 0), worstMs: round(xs.at(-1) ?? 0) } }
+  return {
+    format: REPORT_FORMAT, version: REPORT_VERSION,
+    options: { thresholdMs: opt.thresholdMs, onTimeFrames: K, controlWindow: opt.controlWindow, top: opt.top, frameRoot: opt.frameRoot },
+    clock: { syncMs: round(clocks.syncMs), stampPhase: round(stampPhase), sampleMs: round(step) },
+    frameRoot: frameRoots.map((k) => k.replace('\u0000', ' ').trim()),
+    frames: { count, late: late.length, onsets: onsets.length, compared: pairs.length },
+    work: Object.fromEntries(['onFrameMs', 'betweenMs', 'gcMs', 'wasmMs', 'idleMs', 'unknownMs'].map((k) => [k, column(k)])),
+    diagnosis: { class: classification, summary, deltas, idleDeltaMs: idleDelta, classCounts, culprits },
+    byOwner: all.byOwner.slice(0, opt.top), byCaller: all.byCaller.slice(0, opt.top), bySelf: all.bySelf.slice(0, opt.top),
+    gpu, onsets: perOnset, warnings,
+  }
+}
+
+// ── The report's shape, and its words ──
+
+const ROW = { name: 'string', fileLine: 'string', kind: 'string', meanMs: 'number', p95Ms: 'number', worstMs: 'number', onsetDeltaMs: 'number', prevFrameDeltaMs: 'number', betweenDeltaMs: 'number', combinedCausalScore: 'number', spikeCount: 'number' }
+
+/** Throws, naming the field, when `r` is not a report of this version (after `JSON.parse`, too). */
+export function assertReport(r) {
+  const bad = (path, want, got) => { throw new Error(`autopsy report: ${path} should be ${want}, not ${JSON.stringify(got)}`) }
+  const shape = (o, fields, path) => { for (const [k, type] of Object.entries(fields)) if (typeof o?.[k] !== type || (type === 'number' && !Number.isFinite(o[k]))) bad(`${path}.${k}`, `a ${type}`, o?.[k]) }
+  if (r?.format !== REPORT_FORMAT) bad('format', REPORT_FORMAT, r?.format)
+  if (r.version !== REPORT_VERSION) bad('version', REPORT_VERSION, r.version)
+  shape(r.frames, { count: 'number', late: 'number', onsets: 'number', compared: 'number' }, 'frames')
+  shape(r.clock, { syncMs: 'number', stampPhase: 'number', sampleMs: 'number' }, 'clock')
+  if (!DIAGNOSES.includes(r.diagnosis?.class)) bad('diagnosis.class', `one of ${DIAGNOSES.join(', ')}`, r.diagnosis?.class)
+  shape(r.diagnosis, { summary: 'string', idleDeltaMs: 'number' }, 'diagnosis')
+  if (!Array.isArray(r.diagnosis.culprits) || r.diagnosis.culprits.length > 5) bad('diagnosis.culprits', 'a list of at most 5', r.diagnosis.culprits)
+  r.diagnosis.culprits.forEach((c, i) => shape(c, { name: 'string', fileLine: 'string', combinedCausalScore: 'number', where: 'string' }, `diagnosis.culprits[${i}]`))
+  for (const t of ['byOwner', 'byCaller', 'bySelf']) {
+    if (!Array.isArray(r[t])) bad(t, 'a list', r[t])
+    r[t].forEach((row, i) => {
+      shape(row, ROW, `${t}[${i}]`)
+      if (i && row.combinedCausalScore > r[t][i - 1].combinedCausalScore) bad(`${t}[${i}].combinedCausalScore`, 'no more than the row above', row.combinedCausalScore)
+    })
+  }
+  for (const k of ['onsets', 'warnings', 'frameRoot']) if (!Array.isArray(r[k])) bad(k, 'a list', r[k])
+  return r
+}
+
+/** The report for a console. */
+export function sayAutopsy(r) {
+  const n = (x, w = 7) => x.toFixed(2).padStart(w)
+  const cut = (s, w) => (s.length > w ? `${s.slice(0, w - 1)}…` : s)
+  const lines = [
+    `autopsy: ${r.frames.count} frames, ${r.frames.late} over ${r.options.thresholdMs} ms, ${r.frames.onsets} onsets (${r.frames.compared} compared with smooth frames within ${r.options.controlWindow}); clocks agree to ${r.clock.syncMs} ms`,
+    `frame callback: ${r.frameRoot.join(', ')} (stamped at its ${r.clock.stampPhase === 0 ? 'start' : r.clock.stampPhase === 1 ? 'end' : `${Math.round(r.clock.stampPhase * 100)}%`})`,
+    `a frame: callback ${n(r.work.onFrameMs.meanMs, 0)} ms (p95 ${n(r.work.onFrameMs.p95Ms, 0)}), between ${n(r.work.betweenMs.meanMs, 0)} (p95 ${n(r.work.betweenMs.p95Ms, 0)}), collector ${n(r.work.gcMs.meanMs, 0)}, waiting ${n(r.work.idleMs.meanMs, 0)}, unsampled ${n(r.work.unknownMs.meanMs, 0)}; wasm ${n(r.work.wasmMs.meanMs, 0)} of it`,
+    '',
+    `diagnosis: ${r.diagnosis.class}`,
+    `  ${r.diagnosis.summary}`,
+  ]
+  if (r.frames.compared) {
+    lines.push(`  onset less control: ${Object.entries(r.diagnosis.deltas).map(([k, v]) => `${k} ${v}`).join(', ')}, waiting ${r.diagnosis.idleDeltaMs} (ms)`)
+    lines.push(`  onsets one by one: ${Object.entries(r.diagnosis.classCounts).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${v}`).join(', ')}`)
+  }
+  r.diagnosis.culprits.forEach((c, i) => lines.push(`  ${i + 1}. ${c.name}${c.fileLine ? `  ${c.fileLine}` : ''}  +${n(c.combinedCausalScore, 0)} ms ${c.where}${c.hotspot ? `, most in ${c.hotspot.name}` : ''}`))
+  const table = (title, rows) => {
+    if (!rows.length) return
+    lines.push('', title, `  ${'score'.padStart(7)} ${'onset'.padStart(7)} ${'prev'.padStart(7)} ${'between'.padStart(7)} | ${'mean'.padStart(7)} ${'p95'.padStart(7)} ${'worst'.padStart(7)} ${'spikes'.padStart(6)}  name`)
+    for (const x of rows) lines.push(`  ${n(x.combinedCausalScore)} ${n(x.onsetDeltaMs)} ${n(x.prevFrameDeltaMs)} ${n(x.betweenDeltaMs)} | ${n(x.meanMs)} ${n(x.p95Ms)} ${n(x.worstMs)} ${String(x.spikeCount).padStart(6)}  ${cut(x.name, 90)}${x.fileLine ? `  ${x.fileLine}` : ''}`)
+  }
+  table('by owner (with what it called), ms:', r.byOwner)
+  table('by wasm call site, ms:', r.byCaller)
+  table('by function alone, ms:', r.bySelf)
+  if (r.gpu) {
+    lines.push('', `GPU: ${r.gpu.meanMs} ms a frame, worst ${r.gpu.worstMs} (${r.gpu.source === 'frames' ? 'every frame' : `${r.gpu.readings} readings through the run: a level, not tied to the late frames`})`)
+    lines.push(`  ${r.gpu.passes.filter((p) => p.meanMs >= 0.01).map((p) => `${p.name} ${p.meanMs}${p.onsetDeltaMs === null ? '' : ` (${p.onsetDeltaMs >= 0 ? '+' : ''}${p.onsetDeltaMs})`}`).join(', ')}`)
+  }
+  for (const w of r.warnings) lines.push('', `warning: ${w}`)
+  return lines.join('\n')
+}

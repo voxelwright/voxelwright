@@ -1,0 +1,133 @@
+// Why frames came late, from a kept run (#2862): what ran before each late frame that does not run before a smooth one.
+//
+//   node engine/perf/autopsy.mjs <traceDirOrCaptureJson> [--symbols <symbols.json|unstripped.wasm>]
+//        [--threshold-ms 25] [--top 15] [--json]
+//        [--profile <file.cpuprofile>] [--capture <capture.json>] [--wasm <stripped.wasm>]
+//        [--on-time-frames 4] [--control-window 40] [--frame-root <regular expression>]
+//
+//   <traceDir>      the folder of `play-gate.mjs --trace <dir>`: `play.cpuprofile` and `frames.json`
+//   <capture.json>  a file with `ticks` and `marks`, or `play-gate.mjs --json` output (its trace is looked for in
+//                   `<name>.trace/` and beside it); the profile is `<name>.cpuprofile`, `play.cpuprofile` or `--profile`
+//   --symbols       names for `wasm-function[N]` (wasm-symbols.mjs). Refused when they are not this build's
+//   --wasm          the module that ran, to check the names against every function body as well as the profile
+//
+// The model, the columns and the classes are in autopsy-lib.mjs. As a library: `runAutopsy(options)` returns the report.
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { assertReport, autopsy, sayAutopsy } from './autopsy-lib.mjs'
+import { loadSymbols, verifyAgainstProfile, verifySymbols, WASM_FRAME } from './wasm-symbols.mjs'
+
+export { assertReport, autopsy, sayAutopsy }
+
+const RECORD = 'Record one: node engine/test/play-gate.mjs ... --trace <dir> --json <capture.json>'
+
+function readJson(path, what) {
+  let text
+  try { text = readFileSync(path, 'utf8') } catch (e) { throw new Error(`${what} ${path} cannot be read (${e.code ?? e.message})`) }
+  try { return JSON.parse(text) } catch (e) { throw new Error(`${what} ${path} is not JSON (${e.message}). Was the recording cut short?`) }
+}
+
+/** Finds and reads a run: `{ profile, marks, ticks, gaps, gpuFrames, gpuSamples, budgetMs, files }`. */
+export function loadCapture(input, { profile: profileGiven = null, capture: captureGiven = null } = {}) {
+  if (!existsSync(input)) throw new Error(`${input} does not exist. ${RECORD}`)
+  const stem = input.replace(/\.json$/, '')
+  let framesFile, captureFile = captureGiven, profiles
+  if (statSync(input).isDirectory()) {
+    framesFile = join(input, 'frames.json')
+    profiles = [join(input, 'play.cpuprofile')]
+    if (!existsSync(framesFile)) throw new Error(`${input} has no frames.json, so it is not a trace folder. ${RECORD}`)
+  } else {
+    if (!input.endsWith('.json')) throw new Error(`${input} is neither a trace folder nor a capture .json. ${RECORD}`)
+    framesFile = input
+    profiles = [`${stem}.cpuprofile`, join(`${stem}.trace`, 'play.cpuprofile'), join(dirname(input), 'play.cpuprofile')]
+  }
+  const profileFile = profileGiven ?? profiles.find((p) => existsSync(p))
+  if (!profileFile) throw new Error(`no .cpuprofile for ${input} (looked for ${profiles.join(', ')}). Pass --profile <file>. ${RECORD}`)
+  let frames = readJson(framesFile, 'the capture')
+  if (!Array.isArray(frames.ticks)) {
+    // The gate's own report: its frames are kept with the profile.
+    captureFile ??= framesFile
+    framesFile = join(dirname(profileFile), 'frames.json')
+    if (!existsSync(framesFile)) throw new Error(`${input} holds no frame \`ticks\`, and there is no frames.json beside ${profileFile}. ${RECORD}`)
+    frames = readJson(framesFile, 'the frames file')
+  }
+  const capture = captureFile ? readJson(captureFile, 'the capture') : frames
+  const targetFps = capture.device?.targetFps ?? capture.summary?.targetFps
+  return {
+    profile: readJson(profileFile, 'the profile'), marks: frames.marks, ticks: frames.ticks,
+    gaps: frames.gaps ?? null, gpuFrames: frames.gpuFrames ?? null,
+    gpuSamples: Array.isArray(capture.samples) ? capture.samples.map((s) => s.passes).filter(Boolean) : null,
+    budgetMs: frames.budgetMs ?? (targetFps > 0 ? 1000 / targetFps : null),
+    files: { profile: profileFile, frames: framesFile, capture: captureFile ?? null },
+  }
+}
+
+/** Reads the names and proves they are this profile's; throws when they are not. */
+export function symbolsFor(profile, symbolsFile, wasmFile = null) {
+  const urls = [...new Set(profile.nodes.filter((n) => WASM_FRAME.test(n.callFrame.functionName)).map((n) => n.callFrame.url))]
+  if (!urls.length) return { table: null, proof: null }
+  if (urls.length > 1) throw new Error(`the profile holds ${urls.length} wasm modules (${urls.map((u) => basename(u)).join(', ')}) and --symbols names one: leave --symbols out`)
+  const table = loadSymbols(symbolsFile)
+  const redo = `Make the names from the build that ran: node engine/perf/wasm-symbols.mjs extract <unstripped.wasm> --out <symbols.json> --verify <the shipped ${basename(urls[0])}>`
+  const seen = verifyAgainstProfile(table, profile)
+  if (!seen.ok) throw new Error(`${symbolsFile} does not name ${basename(urls[0])}: ${seen.why}. ${redo}`)
+  let bodies = table.verified ? { matched: table.verified.matched, total: table.verified.total, sha256: table.verified.sha256 } : null
+  if (wasmFile) {
+    bodies = verifySymbols(table, readFileSync(wasmFile))
+    if (!bodies.ok) throw new Error(`${symbolsFile} does not name ${wasmFile}: ${bodies.why}. ${redo}`)
+  }
+  // The build puts the first of the module's hash in its name (`core-a0ca2341.wasm`): the module checked is the one that ran.
+  const inName = /-([0-9a-f]{8,})\.wasm$/.exec(urls[0])?.[1]
+  if (bodies && inName && !bodies.sha256.startsWith(inName)) throw new Error(`the names were verified against another module (sha256 ${bodies.sha256.slice(0, 8)}…) than the profile's ${basename(urls[0])}. ${redo}`)
+  return { table, proof: { profiled: `${seen.matched} / ${seen.total}`, bodies: bodies ? `${bodies.matched} / ${bodies.total}` : null } }
+}
+
+export function runAutopsy({ input, symbols = null, wasm = null, profile = null, capture = null, ...options }) {
+  const run = loadCapture(input, { profile, capture })
+  const { files, ...data } = run
+  const named = symbols ? symbolsFor(run.profile, symbols, wasm) : { table: null, proof: null }
+  const report = autopsy({ ...data, symbols: named.table, options })
+  report.files = files
+  report.symbols = named.proof ? { file: symbols, ...named.proof } : null
+  if (!symbols && run.profile.nodes.some((n) => WASM_FRAME.test(n.callFrame.functionName))) report.warnings.push('wasm functions are shown by number: pass --symbols <symbols.json|unstripped.wasm>')
+  else if (named.proof && !named.proof.bodies) report.warnings.push('the names fit where the profile puts each function, but the function bodies were not compared: pass --wasm <stripped.wasm>, or extract the names with --verify')
+  return assertReport(report)
+}
+
+const USAGE = 'usage: node engine/perf/autopsy.mjs <traceDirOrCaptureJson> [--symbols <symbols.json|unstripped.wasm>] [--threshold-ms 25] [--top 15] [--json]\n       [--profile <file.cpuprofile>] [--capture <capture.json>] [--wasm <stripped.wasm>] [--on-time-frames 4] [--control-window 40] [--frame-root <regexp>]'
+const TEXT = { '--symbols': 'symbols', '--profile': 'profile', '--capture': 'capture', '--wasm': 'wasm', '--frame-root': 'frameRoot' }
+const NUMBER = { '--threshold-ms': ['thresholdMs', 0.1], '--top': ['top', 1], '--on-time-frames': ['onTimeFrames', 1], '--control-window': ['controlWindow', 2] }
+
+export function parseArgs(argv) {
+  const out = { json: false }
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i], v = argv[i + 1]
+    if (a === '--json') out.json = true
+    else if (TEXT[a] || NUMBER[a]) {
+      if (v === undefined || v.startsWith('--')) throw new Error(`${a} needs a value\n${USAGE}`)
+      i++
+      if (TEXT[a]) { out[TEXT[a]] = v; continue }
+      const [key, least] = NUMBER[a], n = Number(v)
+      if (!(n >= least) || (key !== 'thresholdMs' && !Number.isInteger(n))) throw new Error(`${a} should be ${key === 'thresholdMs' ? 'a number' : 'a whole number'} of at least ${least}, not ${v}`)
+      out[key] = n
+    } else if (a.startsWith('--')) throw new Error(`${a} is not an option\n${USAGE}`)
+    else if (out.input) throw new Error(`one run at a time: ${out.input}, then ${a}\n${USAGE}`)
+    else out.input = a
+  }
+  if (!out.input) throw new Error(USAGE)
+  if (out.wasm && !out.symbols) throw new Error('--wasm checks the names of --symbols: pass both')
+  return out
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  try {
+    const { json, ...options } = parseArgs(process.argv.slice(2))
+    const report = runAutopsy(options)
+    if (json) console.log(JSON.stringify(report, null, 2))
+    else {
+      console.log(sayAutopsy(report))
+      if (report.symbols) console.log(`\nnames: ${report.symbols.profiled} profiled wasm functions fit${report.symbols.bodies ? `, ${report.symbols.bodies} bodies match the shipped module` : ''}`)
+    }
+  } catch (e) { console.error(`autopsy: ${e.message}`); process.exitCode = 1 }
+}
