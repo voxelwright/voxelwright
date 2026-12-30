@@ -8,7 +8,7 @@ import { MARKS } from '../page/marks.ts'
 import { ROAD_MARKINGS } from '../page/road-markings.ts'
 import { SIDEWALKS } from '../page/sidewalks.ts'
 import { launchChrome, turn } from '../test/kit.mjs'
-import { prepare, sample } from '../test/lib/sidewalk-probe.mjs'
+import { prepare, sample } from '../test/lib/sidewalk-probe.ts'
 import { read, stats } from './sidewalk-audit.mjs'
 import { digest, sites, streetCore, streetRecords } from './street-core.mjs'
 

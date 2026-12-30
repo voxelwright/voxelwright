@@ -1,13 +1,19 @@
+import type { Page } from 'playwright'
+import type { Living } from '../../page/living.ts'
+import type { PageEngine } from '../../../scripts/typescript/page-globals.ts'
+
 // San Francisco driving checks. Positions in metres.
-export const BAY_ROUTE = [[51284.5, 69845], [51284.5, 69792], [51285.5, 69783], [51288.5, 69777], [51292, 69774.8], [51299, 69774.4]]
+export const BAY_ROUTE: [number, number][] = [[51284.5, 69845], [51284.5, 69792], [51285.5, 69783], [51288.5, 69777], [51292, 69774.8], [51299, 69774.4]]
+
+type DriveEngine = PageEngine & { readonly alive: Living }
 
 /** Drives the player's car along `route` (metres) as a player would, slowly at the end; stops when `until` says so. */
-export async function drive(page, route, until, ms = 45_000) {
+export async function drive(page: Page, route: [number, number][], until: (e: DriveEngine) => unknown, ms = 45_000) {
   return page.evaluate(async ({ route, until, ms }) => {
-    const e = globalThis.engine, car = e.alive.riding, stop = new Function('e', `return (${until})(e)`)
+    const e = globalThis.engine as DriveEngine, car = e.alive.riding, stop = new Function('e', `return (${until})(e)`) as (e: DriveEngine) => unknown
     let i = 0
     const t0 = performance.now()
-    return new Promise((done) => {
+    return new Promise<{ at: number[] | null; ms: number; reached: number }>((done) => {
       const id = setInterval(() => {
         const w = car && e.alive.where(car)
         if (!w || stop(e) || performance.now() - t0 > ms) { clearInterval(id); done({ at: w ? w.at.map((v) => v / 10) : null, ms: performance.now() - t0, reached: i }); return }
