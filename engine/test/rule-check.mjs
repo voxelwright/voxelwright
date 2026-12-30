@@ -50,7 +50,7 @@ function interfaceMembers(dtsSource, interfaceName) {
 /** Extracts every built-in `does.set('name', ...)` call from `engine/world.ts` via AST. */
 function builtinDoesNames() {
   const worldPath = join(engineDir, 'world.ts')
-  const sf = ts.createSourceFile(worldPath, readFileSync(worldPath, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
+  const sf = ts.createSourceFile(worldPath, readFileSync(worldPath, 'utf8'), ts.ScriptTarget.Latest, true)
   const names = new Set(miniGameCommands(() => {}).keys())
   const visit = (node) => {
     if (
