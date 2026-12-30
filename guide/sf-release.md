@@ -323,7 +323,7 @@ Private level-0 tiles can append an `SFF1` trailer after `SFST`/`SFPT` (copied b
 
 ## FAR1: far faces
 
-A `.far` file holds one band of one far tile or one first-view landing tile. [pack.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/far/pack.mjs) and [landing.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/far/landing.ts) write it; `readFar` in [far-fetch.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/far-fetch.ts) decodes it inside the `far-unpack.ts` worker for [far.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/far.ts).
+A `.far` file holds one band of one far tile or one first-view landing tile. [pack.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/far/pack.mjs) and [landing.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/far/landing.mjs) write it; `readFar` in [far-fetch.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/far-fetch.ts) decodes it inside the `far-unpack.ts` worker for [far.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/far.ts).
 
 | Offset | Type | Meaning |
 | --- | --- | --- |
@@ -455,4 +455,4 @@ Check with `npm --prefix engine run check -- --only building-inputs,snapshot-bui
 
 - **Manifest field:** Update `release.py`, `released` in `bay/manifest.ts`, and counts in `build.mjs`. Existing releases keep their bytes, so the pin moves.
 - **BAY1 field or array:** Update `read` in `bay/mod.rs`, writers (`bake.py`, `earth.py`, `tiles.py`), and parsers (`appearance.py`, `body_length` in `full_run.py`, trailer code in `street_furniture.py`, `paint_tile.py`, `compact_store.py`, and `sf/map.mjs`), then restage all tiles.
-- **FAR1 face words:** Update writers (`landing/ina/matte.py`, `sf/far/bake.py`, `sf/far/heroes.mjs`), readers (`pack.mjs`, `landing.ts`, `strike.mjs`, vertex shader in `far.ts`), and bump `PACKED` in `pack.mjs` so every far tile repacks.
+- **FAR1 face words:** Update writers (`landing/ina/matte.py`, `sf/far/bake.py`, `sf/far/heroes.mjs`), readers (`pack.mjs`, `landing.mjs`, `strike.mjs`, vertex shader in `far.ts`), and bump `PACKED` in `pack.mjs` so every far tile repacks.

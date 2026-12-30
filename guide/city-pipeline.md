@@ -24,7 +24,7 @@ flowchart TD
   Tiles["tiles.py + earth.py<br/>tiles at 3 levels"]
   Ground["ground_stage.py<br/>street ground from the whole survey"]
   Life["sf/life.py, sf/cars.mjs<br/>street life and vehicles"]
-  Far["sf/far: bake.py, pack.mjs, landing.ts<br/>far model"]
+  Far["sf/far: bake.py, pack.mjs, landing.mjs<br/>far model"]
   Release["sf/release.py<br/>stage, then promote with a panel receipt"]
   Pin["engine/sf/pilot/current.json<br/>(committed)"]
   Build["sf/build.mjs<br/>engine/dist-sf"]
