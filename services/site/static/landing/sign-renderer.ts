@@ -1,7 +1,9 @@
-// @ts-nocheck
 import { globals } from "./shaders.ts";
 import { atlasSize, areas } from "./sign-paint.ts";
 import { dot, project } from "./survey.ts";
+import type { AtlasArea, BoardName } from "./sign-paint.ts";
+import type { SignFace, SignScene } from "./signs.ts";
+import type { Camera, Vec3 } from "./survey.ts";
 
 const corners = [0, 1, 2, 0, 2, 3];
 const uv = [
@@ -10,9 +12,10 @@ const uv = [
   [1, 1],
   [0, 1],
 ];
-function normal([a, b, , d]) {
-  const u = d.map((v: number, i: string | number) => v - a[i]),
-    v = b.map((x: number, i: string | number) => x - a[i]);
+// A face's corners give its outward direction.
+function normal([a, b, , d]: Vec3[]): Vec3 {
+  const u = d.map((v, i) => v - a[i]),
+    v = b.map((x, i) => x - a[i]);
   const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
   const length = Math.hypot(...n);
   return n.map((x) => x / length);
@@ -88,9 +91,19 @@ struct Bulb {
   return vec4f(vec3f(1.0,0.60,0.24)*in.power*glow,0.0);
 }`;
 
+/** Draws the signs into the city's passes. */
+export interface SignPass {
+  /** The signs themselves, in the pass that draws the city. */
+  solids(pass: GPURenderPassEncoder): void;
+  /** The marquee's halos, over the finished picture. `time` and `boot` (since the bulbs were switched on) are seconds. */
+  glow(encoder: GPUCommandEncoder, screen: GPUTextureView, depth: GPUTextureView, time: number, boot?: number): void;
+  /** How far the marquee and the directory are switched on, from 0 to 1. */
+  power(blog: number, station: number): void;
+}
+
 // Geometry is relative to the very same block origin and uses the city pass's
 // view buffer, depth attachment, bloom and antialiasing.
-export async function signPass(device, format: string, global, view, anchor: { [x: string]: number }, scene) {
+export async function signPass(device: GPUDevice, format: GPUTextureFormat, global: GPUBuffer, view: GPUBuffer, anchor: Vec3, scene: SignScene): Promise<SignPass> {
   const module = device.createShaderModule({ label: "Rooftop signs", code: shader + marquee });
   const pipeline = await device.createRenderPipelineAsync({
     label: "Surveyed sign fixtures",
@@ -190,18 +203,18 @@ export async function signPass(device, format: string, global, view, anchor: { [
     mips.push(c);
   }
   let revision = -1,
-    buffer: { size: number; destroy: () => void },
-    bulbs: { size: number; destroy: () => void },
+    buffer: GPUBuffer | undefined,
+    bulbs: GPUBuffer | undefined,
     count: number;
   // Fixture 1 is the marquee and 2 the directory; slots 0 and 3 are unused.
   function power(blog: number, station: number) {
     device.queue.writeBuffer(mains, 0, new Float32Array([1, blog, station, 1]));
   }
-  function solids(pass) {
+  function solids(pass: GPURenderPassEncoder) {
     if (revision !== scene.revision) {
       revision = scene.revision;
       mips.forEach((c, level) => {
-        if (level) c.getContext("2d").drawImage(mips[level - 1], 0, 0, c.width, c.height);
+        if (level) c.getContext("2d")!.drawImage(mips[level - 1], 0, 0, c.width, c.height);
         device.queue.copyExternalImageToTexture({ source: c }, { texture: paint, mipLevel: level }, [
           c.width,
           c.height,
@@ -213,19 +226,20 @@ export async function signPass(device, format: string, global, view, anchor: { [
       for (const face of scene.faces) {
         const n = normal(face.points),
           colour = rgb(face.colour),
-          rect = areas[face.area];
+          // A plain face has no area, and finds none.
+          rect: AtlasArea | undefined = areas[face.area as BoardName];
         for (const i of corners) {
           const tex = rect
             ? uv[i].map((t, k) => (rect[k] + 0.5 + t * (rect[k + 2] - 1)) / atlasSize[k])
             : [-1, -1];
-          data.set([...face.points[i].map((v: number, k: string | number) => v - anchor[k]), ...colour, ...tex, ...n, face.emit, face.fixture], at);
+          data.set([...face.points[i].map((v, k) => v - anchor[k]), ...colour, ...tex, ...n, face.emit, face.fixture], at);
           at += 13;
         }
       }
       buffer = upload(buffer, data);
       const lampVertices = new Float32Array(
-        scene.lamps.flatMap((lamp, i: number) => [
-          ...lamp.at.map((v: number, k: string | number) => v - anchor[k]),
+        scene.lamps.flatMap((lamp, i) => [
+          ...lamp.at.map((v, k) => v - anchor[k]),
           lamp.radius,
           lamp.gain,
           i * 0.105,
@@ -238,7 +252,7 @@ export async function signPass(device, format: string, global, view, anchor: { [
     pass.setVertexBuffer(0, buffer);
     pass.draw(count);
   }
-  function upload(previous: { size: number; destroy: () => void }, data) {
+  function upload(previous: GPUBuffer | undefined, data: Float32Array<ArrayBuffer>): GPUBuffer {
     if (!previous || previous.size < data.byteLength) {
       previous?.destroy();
       previous = device.createBuffer({
@@ -249,7 +263,7 @@ export async function signPass(device, format: string, global, view, anchor: { [
     device.queue.writeBuffer(previous, 0, data);
     return previous;
   }
-  function glow(encoder, screen, depth, time: number, boot = 1e3) {
+  function glow(encoder: GPUCommandEncoder, screen: GPUTextureView, depth: GPUTextureView, time: number, boot = 1e3) {
     device.queue.writeBuffer(seconds, 0, new Float32Array([time, boot]));
     const pass = encoder.beginRenderPass({
       colorAttachments: [{ view: screen, loadOp: "load", storeOp: "store" }],
@@ -266,7 +280,7 @@ export async function signPass(device, format: string, global, view, anchor: { [
 
 // The still view draws only the small fixtures. Its backdrop is the published
 // render from the survey camera, so it works without a device or city download.
-export function drawStill(canvas, scene, frame: { eye: number[] }, w: number, h: number, sun: number[]) {
+export function drawStill(canvas: HTMLCanvasElement, scene: SignScene, frame: Camera, w: number, h: number, sun: Vec3): void {
   const ratio = Math.min(devicePixelRatio, 2);
   const width = Math.round(w * ratio),
     height = Math.round(h * ratio);
@@ -274,26 +288,27 @@ export function drawStill(canvas, scene, frame: { eye: number[] }, w: number, h:
     canvas.width = width;
     canvas.height = height;
   }
-  const c = canvas.getContext("2d");
+  // This canvas is only ever drawn in 2D, so its context is always there.
+  const c = canvas.getContext("2d")!;
   c.setTransform(ratio, 0, 0, ratio, 0, 0);
   c.clearRect(0, 0, w, h);
-  const sorted = [];
+  const sorted: { face: SignFace; p: Vec3[]; n: Vec3; depth: number }[] = [];
   for (const face of scene.faces) {
     const n = normal(face.points);
     if (
       dot(
         n,
-        frame.eye.map((v: number, i: string | number) => v - face.points[0][i]),
+        frame.eye.map((v, i) => v - face.points[0][i]),
       ) <= 0
     )
       continue;
     const p = face.points.map((point) => project(point, frame, w, h));
     if (
-      p.some((v: number[]) => v[2] <= 0) ||
-      p.every((v: number[]) => v[0] < 0) ||
-      p.every((v: number[]) => v[0] > w) ||
-      p.every((v: number[]) => v[1] < 0) ||
-      p.every((v: number[]) => v[1] > h)
+      p.some((v) => v[2] <= 0) ||
+      p.every((v) => v[0] < 0) ||
+      p.every((v) => v[0] > w) ||
+      p.every((v) => v[1] < 0) ||
+      p.every((v) => v[1] > h)
     )
       continue;
     sorted.push({ face, p, n, depth: p.reduce((s, v) => s + v[2], 0) / 4 });
@@ -306,8 +321,8 @@ export function drawStill(canvas, scene, frame: { eye: number[] }, w: number, h:
     if (face.area) {
       const [x, y, tw, th] = areas[face.area];
       // Subdivide along the oblique roofline to preserve perspective in the lettering.
-      const mix = (a: number[], b: number[], t: number) =>
-        a.map((v: number, i: string | number) => (v * a[2] * (1 - t) + b[i] * b[2] * t) / (a[2] * (1 - t) + b[2] * t));
+      const mix = (a: Vec3, b: Vec3, t: number) =>
+        a.map((v, i) => (v * a[2] * (1 - t) + b[i] * b[2] * t) / (a[2] * (1 - t) + b[2] * t));
       for (let i = 0; i < 12; i++) {
         const a = mix(p[0], p[1], i / 12),
           b = mix(p[0], p[1], (i + 1) / 12),

@@ -1,8 +1,23 @@
-// @ts-nocheck
 // Code rain for the window screen. Each column of windows carries drops of light
 // that fall down the facades: a pale head, a green tail that fades behind it, and
 // cells that flicker as their glyph changes. Windows are pixels here, so a glyph
 // reads as a flicker in one pane. Original to this site; no font, sprite or footage.
+/** A moving or still picture for the city's windows. screen.ts paints it. */
+export interface WindowProgram {
+  /** False for a picture that is drawn once. */
+  moving: boolean;
+  /** The picture's height in pixels. Its width follows the view. */
+  rows?: number;
+  /** How much brighter than the picture its light is. */
+  gain?: number;
+  /** The second it holds when it is shown under Pause. */
+  still?: number;
+  /** For a program with its own clock: changes when there is a new picture to draw. */
+  key?(): number;
+  /** Fills the picture's RGBA bytes for a time in seconds. */
+  draw(px: Uint8ClampedArray, w: number, h: number, t: number): void;
+}
+
 const hash = (n: number) => {
   const x = Math.sin(n * 127.1 + 311.7) * 43758.5453;
   return x - Math.floor(x);
@@ -13,12 +28,12 @@ export const TAIL = [20, 235, 90];
 export const DARK = 230;
 const DROPS = 3;
 
-export function codeRain() {
+export function codeRain(): WindowProgram {
   return {
     moving: true,
     rows: 110,
     gain: 1.35,
-    draw(px, w: number, h: number, t: number) {
+    draw(px, w, h, t) {
       for (let i = 0; i < px.length; i += 4) {
         px[i] = px[i + 1] = px[i + 2] = 0;
         px[i + 3] = DARK;

@@ -1,7 +1,14 @@
-// @ts-nocheck
 // The sign painter supplies enamel and lettering to the mesh's front faces.
-export const atlasSize = [1024, 1792];
-export const areas = {
+import type { PlateRow, SignLook, SignSettings } from "./signs.ts";
+
+/** The two painted boards of the park directory. */
+export type BoardName = "station" | "settings";
+/** A board's place in the atlas, in its pixels: left, top, width and height. */
+export type AtlasArea = [left: number, top: number, width: number, height: number];
+
+/** The painted canvas's width and height, in pixels. */
+export const atlasSize: [width: number, height: number] = [1024, 1792];
+export const areas: Record<BoardName, AtlasArea> = {
   station: [0, 304, 1024, 548],
   settings: [0, 872, 1024, 896],
 };
@@ -11,7 +18,15 @@ const cream = "#fff1ce",
   green = "#123d39",
   dark = "#082a29",
   phosphor = "#8dffa8";
-function label(ctx: { font: string; fillStyle: string; textAlign: string; textBaseline: string; fillText: (arg0: string, arg1: number, arg2: number, arg3: number) => void }, text: string, x: number, y: number, size: number, options: { colour?: string; max?: number; align?: string; weight?: number; font?: string } = {}) {
+interface LabelOptions {
+  colour?: string;
+  /** The widest the text may be, in pixels. */
+  max?: number;
+  align?: CanvasTextAlign;
+  weight?: number;
+  font?: string;
+}
+function label(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, size: number, options: LabelOptions = {}) {
   const { colour = cream, align = "left", weight = 650, font = "\"IBM Plex Sans\", sans-serif", max = 960 } = options;
   ctx.font = weight + " " + size + "px " + font;
   ctx.fillStyle = colour;
@@ -19,7 +34,7 @@ function label(ctx: { font: string; fillStyle: string; textAlign: string; textBa
   ctx.textBaseline = "middle";
   ctx.fillText(text, x, y, max);
 }
-function line(c, x: number, y: number, x2: number, y2: number, colour: string, size = 2) {
+function line(c: CanvasRenderingContext2D, x: number, y: number, x2: number, y2: number, colour: string, size = 2) {
   c.strokeStyle = colour;
   c.lineWidth = size;
   c.beginPath();
@@ -27,13 +42,13 @@ function line(c, x: number, y: number, x2: number, y2: number, colour: string, s
   c.lineTo(x2, y2);
   c.stroke();
 }
-function disc(c: { beginPath: () => void; arc: (arg0: number, arg1: number, arg2: number, arg3: number, arg4: number) => void; fillStyle: string; fill: () => void }, x: number, y: number, r: number, colour: string) {
+function disc(c: CanvasRenderingContext2D, x: number, y: number, r: number, colour: string) {
   c.beginPath();
   c.arc(x, y, r, 0, Math.PI * 2);
   c.fillStyle = colour;
   c.fill();
 }
-function enamel(c, w: number, h: number) {
+function enamel(c: CanvasRenderingContext2D, w: number, h: number) {
   const grad = c.createLinearGradient(0, 0, w * 0.55, h);
   grad.addColorStop(0, "#21524a");
   grad.addColorStop(1, green);
@@ -49,7 +64,7 @@ function enamel(c, w: number, h: number) {
       line(c, x - 2, y + 2, x + 2, y - 2, "#394842");
     }
 }
-function symbol(c, id: string, x: number, y: number, r: number, ink: string, state) {
+function symbol(c: CanvasRenderingContext2D, id: string, x: number, y: number, r: number, ink: string, state: SignLook) {
   c.save();
   c.translate(x, y);
   c.scale(r, r);
@@ -135,7 +150,7 @@ function symbol(c, id: string, x: number, y: number, r: number, ink: string, sta
   }
   c.restore();
 }
-function plate(c, state, row, w: number, h: number, text: string, icon = false) {
+function plate(c: CanvasRenderingContext2D, state: SignLook, row: PlateRow, w: number, h: number, text: string, icon = false) {
   const [id, u, v, uw, vh] = row;
   const x = u * w,
     y = v * h,
@@ -168,9 +183,11 @@ function plate(c, state, row, w: number, h: number, text: string, icon = false) 
     });
   }
 }
-export function paintBoards(atlas: HTMLCanvasElement, state) {
-  const ctx = atlas.getContext("2d");
-  function paint(key: string, height: number, paintFace) {
+/** Paints the directory's boards into their areas of the atlas: the station always, the settings while they are open. */
+export function paintBoards(atlas: HTMLCanvasElement, state: SignLook): void {
+  // The atlas is only ever painted in 2D, so its context is always there.
+  const ctx = atlas.getContext("2d")!;
+  function paint(key: BoardName, height: number, paintFace: (c: CanvasRenderingContext2D, w: number, h: number) => void) {
     const [x, y, w, h] = areas[key];
     ctx.save();
     ctx.translate(x, y);
@@ -181,7 +198,7 @@ export function paintBoards(atlas: HTMLCanvasElement, state) {
     paintFace(ctx, 1024, height);
     ctx.restore();
   }
-  paint("station", (1024 * state.cabinet.body.h) / state.cabinet.body.w, (c: { font: string; fillStyle: string; textAlign: string; textBaseline: string; fillText: (arg0: string, arg1: number, arg2: number, arg3: number) => void }, w: number, h: number) => {
+  paint("station", (1024 * state.cabinet.body.h) / state.cabinet.body.w, (c, w, h) => {
     enamel(c, w, h);
     // The billboard's header names what is playing.
     label(c, state.playing ? "NOW PLAYING  ·  " + state.playing.toUpperCase() : "INA COOLBRITH PARK  ·  SAN FRANCISCO", w / 2, 61, 38, {
@@ -196,7 +213,7 @@ export function paintBoards(atlas: HTMLCanvasElement, state) {
       weight: 560,
       max: w - 112,
     });
-    const labels = {
+    const labels: Record<string, string> = {
       time: state.night ? "Day" : "Night",
       pause: state.paused ? "Play" : "Pause",
       sound: state.sound ? "Mute" : "Sound",
@@ -214,18 +231,20 @@ export function paintBoards(atlas: HTMLCanvasElement, state) {
       plate(c, state, row, w, h, labels[row[0]], ["view", "time", "pause", "sound", "video-mute", "video-stop"].includes(row[0]));
   });
   if (!state.open) return;
-  paint("settings", (1024 * state.cabinet.menu.h) / state.cabinet.menu.w, (c, w: number, h: number) => {
+  // An open directory always has its second board (signs.ts `cabinet`).
+  paint("settings", (1024 * state.cabinet.menu!.h) / state.cabinet.menu!.w, (c, w, h) => {
     enamel(c, w, h);
     label(c, "View settings", 51, 68, 68, { font: '"Source Serif 4", Georgia, serif' });
-    const names = {
+    const names: Record<string, string> = {
       preset: "Quality",
       scale: "Resolution",
       dynamic: "Dynamic resolution",
       target: "Frame target",
     };
-    const options = state.settings ?? {};
+    // The settings open only in the live city, which has given its own by then (home.ts).
+    const options = (state.settings ?? {}) as SignSettings;
     const quality = options.preset || "";
-    const values = {
+    const values: Record<string, string> = {
       preset: quality.charAt(0).toUpperCase() + quality.slice(1) + "  ▾",
       scale: Math.round(options.scale * 100) + "%",
       dynamic: options.dynamic ? "On" : "Off",
@@ -244,7 +263,7 @@ export function paintBoards(atlas: HTMLCanvasElement, state) {
           row,
           w,
           h,
-          { about: "About this view", support: "Support", plain: "Plain page", car: "Cable car" }[id],
+          { about: "About this view", support: "Support", plain: "Plain page", car: "Cable car" }[id as "about" | "support" | "plain" | "car"],
         );
         continue;
       }
