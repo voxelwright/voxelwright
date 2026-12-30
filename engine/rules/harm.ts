@@ -1,4 +1,3 @@
-// @ts-nocheck
 // What happens between players in the world's process, brought before the judge (rules/passive.ts, #2447): whose a blast,
 // a car, a fire or a falling piece is, whom it reaches, and what the core is told to let pass. Whatever is to hurt a
 // player through another one asks `strikes`, and nothing else decides.
@@ -17,6 +16,39 @@
 // own steps: what these cut or break is theirs whose shot was on its way there (`harmed`).
 import { DENT, FIRE, LASER, lineOf, PANE, ROUND, BLADE, TYRE, WAVE } from './shots.ts'
 import { COASTS, passives } from './passive.ts'
+import type { PassiveAnswer } from '../page/link.ts'
+import type { Alive, CoreNow, Folk, Living, TellPerson, Vec3 } from './records.ts'
+import type { Line, Shot } from './shots.ts'
+
+/** Whose doing something is: a name, null for a player nobody can name, false for no player's (a rule's, the world's). */
+export type Doer = string | null | false
+/** The part of the judge (rules/passive.ts `passives`) used here. */
+export interface Judge {
+  isPassive(by: Doer, now: number): boolean
+  safe(by: string, now: number): boolean
+  mayHurt(a: string | null, b: string, now: number): boolean
+  hurt(a: string | null, b: string, now: number): void
+  stands(by: string, now: number): PassiveAnswer
+  ask(by: string, want: unknown, now: number): PassiveAnswer
+  anew(by: string, now: number): boolean
+  arrived(by: string, now: number, back?: boolean, downed?: boolean): boolean
+  left(by: string, now: number): void
+  sweep(now: number): string[]
+}
+/** A shot that may yet hurt a car: whose, until when, and which cars burn, along which line, or near which place. */
+type Flight = { by: string | null; until: number } & ({ on: Set<string>; line?: undefined } | { on?: undefined; line: Line } | { on?: undefined; line?: undefined; at: number[]; reach: number })
+/** What the world's process gives `harm`. */
+export interface HarmOptions {
+  core: CoreNow
+  folk: Folk
+  alive: Alive
+  driver: (thing: string) => string | null
+  ghostOf: (by: string) => number
+  tell: TellPerson
+  ruled?: (thing: string) => boolean
+  home?: (by: string) => void
+}
+export type Harm = ReturnType<typeof harm>
 
 /** How long what somebody broke may still come down, and what they lit burn (ms). */
 const FALLS = 60_000
@@ -41,69 +73,72 @@ const reachOf = (radius: number) => 250 + radius * 25, SHOT_REACH = 150
  * @param ruled   whether a rule drives a living thing, by its id
  * @param home    someone is taken to the hospital after a fall the world knows of: (by)
  */
-export function harm({ core, folk, alive, driver, ghostOf, tell, ruled = () => false, home = () => {} }) {
-  const judge = passives()
+export function harm({ core, folk, alive, driver, ghostOf, tell, ruled = () => false, home = () => {} }: HarmOptions) {
+  // (rules/passive.ts is typed apart from this file and its types are still a program's guess, which names and nulls do
+  // not fit: `Judge` is what is asked of it here, as that file's code takes it.)
+  const judge = passives() as unknown as Judge
   /** Who drove each thing last, and when; `at` and `moved`, where it was and when it last got anywhere, for as long as it has not stopped since. */
-  const drove = new Map()
+  const drove = new Map<string, { by: string; t: number; at?: Vec3 | undefined; moved?: number }>()
   /** When each player last fell, by a blow or by themselves, if they have not been to the hospital for it. */
-  const fell = new Map()
+  const fell = new Map<string, number>()
   /** Since when those are up who were given safety for it, till their page says that they are back. */
   const up = new Map<string, number>()
   /** Where something was broken or lit, whose doing, how far that reaches, and when: the newest last. */
-  const places = []
+  const places: { by: string; at: Vec3; reach: number; t: number }[] = []
   /** The shots that may yet hurt a car, the newest last: whose, until when, and along which line, or how near which place, or which cars burn (`on`). */
-  const flying: { until: number }[] = []
+  const flying: Flight[] = []
   /** What the core was last told of each body, by its number. */
-  const spared = new Map()
-  const player = (by: string) => { const p = folk.get(by); return !!p && !p.rule && !p.seat }
+  const spared = new Map<number, boolean>()
+  // (null is no name, and finds nobody.)
+  const player = (by: string | null) => { const p = folk.get(by as string); return !!p && !p.rule && !p.seat }
   /** Someone whose doing something is, if they are still here to answer for it. One who left passive hurts nobody by it after. */
-  const named = (by: boolean, now: number) => (folk.has(by) || judge.isPassive(by, now) ? by : null)
+  const named = (by: string, now: number) => (folk.has(by) || judge.isPassive(by, now) ? by : null)
   /** Whose the doing of a living thing is: whoever drives it, or did a moment ago. */
-  const ownerOf = (thing, now: number) => { const last = drove.get(thing); return driver(thing) ?? (last && now - last.t < COASTS ? named(last.by, now) : null) }
+  const ownerOf = (thing: string, now: number) => { const last = drove.get(thing); return driver(thing) ?? (last && now - last.t < COASTS ? named(last.by, now) : null) }
   /** Whom to ask before a living thing is hurt: whoever drives it, or the passive player it rolls on without. */
-  const coverOf = (thing, now: number) => { const last = drove.get(thing); return driver(thing) ?? (last?.at && now - last.t < COASTS && !ruled(thing) && judge.isPassive(last.by, now) ? last.by : null) }
-  const middleOf = (a) => (a.pose ?? a.born)?.at, wideOf = (a) => Math.hypot(...(a.size ?? [40, 16, 20])) / 2
+  const coverOf = (thing: string, now: number) => { const last = drove.get(thing); return driver(thing) ?? (last?.at && now - last.t < COASTS && !ruled(thing) && judge.isPassive(last.by, now) ? last.by : null) }
+  const middleOf = (a: Living) => (a.pose ?? a.born)?.at, wideOf = (a: Living) => Math.hypot(...(a.size ?? [40, 16, 20])) / 2
   /** Remembers a shot that has been let go. */
-  const flies = (by: string, shot: number[], now: number) => {
+  const flies = (by: string | null, shot: Shot, now: number) => {
     while (flying.length && (flying.length >= FLYING || now > flying[0].until)) flying.shift()
-    if (shot[0] === ROUND) flying.push({ by, until: now + FLIES, line: lineOf(shot) })
+    if (shot[0] === ROUND) flying.push({ by, until: now + FLIES, line: lineOf(shot)! })
     else if (shot[0] === WAVE) flying.push({ by, until: now + FLIES, at: shot.slice(1, 4), reach: shot[4] * 3 + 60 })
     else if (shot[0] === FIRE) lights(by, shot.slice(1, 4), 20, now)
   }
   /** Remembers a fire, by the cars somebody drives that it is lit on. */
-  const lights = (by: string, at: number[], reach: number, now: number) => {
-    const on = new Set()
+  const lights = (by: string | null, at: readonly number[], reach: number, now: number) => {
+    const on = new Set<string>()
     for (const [id, a] of alive) { const m = driver(id) && middleOf(a); if (m && Math.hypot(at[0] - m[0], at[1] - m[1], at[2] - m[2]) < wideOf(a) + reach) on.add(id) }
     if (on.size) flying.push({ by, until: now + FALLS, on })
   }
-  const sparing = (body, how: number) => { if (body) core().living_spare?.(body, how) }
+  const sparing = (body: number, how: number) => { if (body) core().living_spare?.(body, how) }
   const self = {
     judge,
     /** Whether what `a` did reaches `b`, a player: `a` is a name, null for a player nobody can name, or false for no player's doing (a rule's, the world's), which reaches everyone. Asking says nothing of it having happened. */
-    may: (a: boolean | null, b: string, now = Date.now()) => a === false || !player(b) || ((a === null || folk.has(a)) && judge.mayHurt(a, b, now)),
+    may: (a: Doer, b: string, now = Date.now()): boolean => a === false || !player(b) || ((a === null || folk.has(a)) && judge.mayHurt(a, b, now)),
     /** Whether someone is not to be hurt at all just now, whoever did it. */
     safe: (by: string, now = Date.now()) => player(by) && judge.safe(by, now),
     /** As `may`; and if it does, it is a blow between two players. */
-    strikes(a: string | boolean | null, b: string, now = Date.now()) {
+    strikes(a: Doer, b: string, now = Date.now()) {
       if (!self.may(a, b, now)) return false
       if (player(b)) fell.set(b, now)
       if (typeof a === 'string' && player(a) && player(b)) judge.hurt(a, b, now)
       return true
     },
     /** A shot of someone's has hurt a living thing: a blow between them and whoever drives it. */
-    hit(by: string | null, thing, now = Date.now()) { const d = driver(thing); if (d && d !== by && player(by) && player(d)) judge.hurt(by, d, now) },
+    hit(by: string | null, thing: string, now = Date.now()) { const d = driver(thing); if (d && d !== by && player(by) && player(d)) judge.hurt(by, d, now) },
     /** The core has cut or broken a living thing. If somebody drives it, it is a blow of whoever's round, wave or fire was there. */
-    harmed(thing, now = Date.now()) {
+    harmed(thing: string, now = Date.now()) {
       const d = driver(thing), a = alive.get(thing), middle = d && a && middleOf(a)
       if (!middle) return
       const from = flying.findLast((s) => s.by !== d && now <= s.until && (s.on ? s.on.has(thing)
-        : s.line ? near(s.line, middle) < wideOf(a) : Math.hypot(...s.at.map((v: number, k: string | number) => v - middle[k])) < wideOf(a) + s.reach))
+        : s.line ? near(s.line, middle) < wideOf(a!) : Math.hypot(...s.at.map((v, k) => v - middle[k])) < wideOf(a!) + s.reach))
       if (from) self.hit(from.by, thing, now)
     },
     /** Somebody lit something at a place, as an ask does (`did` says so of its own). */
-    lit: (by: string, at: number[], radius: number, now = Date.now()) => { if (typeof by === 'string') lights(by, at, radius + 20, now) },
+    lit: (by: unknown, at: readonly number[], radius: number, now = Date.now()) => { if (typeof by === 'string') lights(by, at, radius + 20, now) },
     /** Someone asks: to go passive, to leave it, or says they are back from the hospital. */
-    ask({ by, on, back }, now = Date.now()) {
+    ask({ by, on, back }: { by: string; on?: unknown; back?: unknown }, now = Date.now()) {
       const p = folk.get(by)
       if (!p || !player(by)) return { error: 'nobody of that name is in the world', status: 409 }
       // (Once for each fall, and only one the world knows of.)
@@ -129,13 +164,13 @@ export function harm({ core, folk, alive, driver, ghostOf, tell, ruled = () => f
       home(by)
     },
     /** How someone is told to every page: 1 passive, 2 while it ends, and nothing for everyone else. */
-    told(by: boolean) { const s = judge.stands(by, Date.now()); return s.passive ? { passive: s.ends ? 2 : 1 } : {} },
+    told(by: string) { const s = judge.stands(by, Date.now()); return s.passive ? { passive: s.ends ? 2 : 1 } : {} },
     came: (by: string, now = Date.now()) => judge.arrived(by, now),
-    left: (by, now = Date.now()) => judge.left(by, now),
+    left: (by: string, now = Date.now()) => judge.left(by, now),
     /** The core has a new body for someone: it is spared from its first moment, if they are. */
-    born(by: string, ghost, now = Date.now()) { if (self.safe(by, now)) { sparing(ghost, 1); spared.set(ghost, true) } },
+    born(by: string, ghost: number, now = Date.now()) { if (self.safe(by, now)) { sparing(ghost, 1); spared.set(ghost, true) } },
     /** Somebody broke or lit something at a place, with a radius; none for a shot. */
-    did(by: boolean | null, at, radius: number | undefined, now = Date.now()) {
+    did(by: unknown, at: readonly number[], radius: number | undefined, now = Date.now()) {
       if (typeof by !== 'string') return
       const reach = radius === undefined ? SHOT_REACH : reachOf(radius), last = places[places.length - 1]
       // (A gun held on one spot is one doing.)
@@ -144,8 +179,8 @@ export function harm({ core, folk, alive, driver, ghostOf, tell, ruled = () => f
       if (places.length > PLACES) places.shift()
     },
     /** Whose doing it is that something came loose or went off at a place: the nearest in time and way, or null. */
-    whose(at: number[] | number, now = Date.now()) {
-      let best: boolean | null = null, least = 1
+    whose(at: readonly number[], now = Date.now()) {
+      let best: string | null = null, least = 1
       for (const d of places) {
         const far = Math.hypot(d.at[0] - at[0], d.at[2] - at[2]) / d.reach, long = (now - d.t) / FALLS, much = (far + long) / 2
         if (far <= 1 && long <= 1 && much < least) { least = much; best = named(d.by, now) }
@@ -153,15 +188,15 @@ export function harm({ core, folk, alive, driver, ghostOf, tell, ruled = () => f
       return best
     },
     /** Whether a loose piece that hit a living thing at a place leaves a mark on it: not when whoever brought it down cannot hurt the one at its wheel. (To run into rubble is no blow of anyone's, so nobody is in a fight by it.) */
-    marks(thing, at: number[], now = Date.now()) { const d = coverOf(thing, now); return !d || self.may(self.whose(at, now), d, now) },
+    marks(thing: string, at: readonly number[], now = Date.now()): boolean { const d = coverOf(thing, now); return !d || self.may(self.whose(at, now), d, now) },
     ownerOf,
     /** Two living things met. What nobody drives is the doing of whoever ran into it. */
-    met(one, two, now = Date.now()) {
+    met(one: string, two: string, now = Date.now()) {
       const a = driver(one), b = driver(two)
-      if (a && b) { if (a !== b && self.may(a, b, now) && self.may(b, a, now)) judge.hurt(a, b, now) } else if (a || b) drove.set(a ? two : one, { by: a ?? b, t: now })
+      if (a && b) { if (a !== b && self.may(a, b, now) && self.may(b, a, now)) judge.hurt(a, b, now) } else if (a || b) drove.set(a ? two : one, { by: (a ?? b)!, t: now })
     },
     /** Whether a shot of someone's is to be done at all: one at, or through, a car another drives, whom they cannot hurt, is not. */
-    reaches(by: boolean | null, shot, now = Date.now()) {
+    reaches(by: string | null, shot: Shot, now = Date.now()) {
       const at = shot[0] === WAVE || shot[0] === FIRE ? shot.slice(1, 4) : null, line = lineOf(shot)
       // (What flies and burns goes through a car the core lets pass: only a passive player's own is to be looked at here.)
       const looks = judge.isPassive(by, now) || !core().living_spare
@@ -182,8 +217,8 @@ export function harm({ core, folk, alive, driver, ghostOf, tell, ruled = () => f
       return true
     },
     /** Does something of someone's at a place (a blast in the core) with the cars near it let be whose drivers they cannot hurt. */
-    sparingFrom(by: boolean | null, at: number[], radius: number, act, now = Date.now()) {
-      const kept = []
+    sparingFrom<T>(by: Doer, at: readonly number[], radius: number, act: () => T, now = Date.now()): T {
+      const kept: number[] = []
       for (const [id, a] of alive) {
         const d = coverOf(id, now), middle = a.pose?.at
         if (!d || !a.body || spared.get(a.body) || !middle || Math.hypot(at[0] - middle[0], at[1] - middle[1], at[2] - middle[2]) > radius * 3 + 60 || self.may(by, d, now)) continue
@@ -202,8 +237,8 @@ export function harm({ core, folk, alive, driver, ghostOf, tell, ruled = () => f
     },
     /** What the core is to let pass as of now: ten times a second, and at once when anybody has changed seats. */
     cover(now = Date.now()) {
-      const seen = new Set()
-      const want = (body, on: boolean) => {
+      const seen = new Set<number>()
+      const want = (body: number, on: boolean) => {
         if (!body) return
         seen.add(body)
         if (on === !!spared.get(body)) return
@@ -215,7 +250,7 @@ export function harm({ core, folk, alive, driver, ghostOf, tell, ruled = () => f
         if (d) drove.set(id, { by: d, t: now, at, moved: now })
         else if (last?.at && (now - last.t >= COASTS || ruled(id))) last.at = undefined
         else if (last?.at && at && Math.hypot(at[0] - last.at[0], at[1] - last.at[1], at[2] - last.at[2]) > STILL) { last.at = at; last.moved = now }
-        else if (last?.at && now - last.moved > ROLLS) last.at = undefined
+        else if (last?.at && now - last.moved! > ROLLS) last.at = undefined
         const by = coverOf(id, now)
         want(a.body, by !== null && judge.isPassive(by, now))
       }
@@ -229,7 +264,7 @@ export function harm({ core, folk, alive, driver, ghostOf, tell, ruled = () => f
   return self
 }
 /** How near a line passes a place (cells). Its way may be a little longer or shorter than one, and at 250 cells that is 5 cells. */
-function near({ from, way: told }, at: number[]) {
-  const long = Math.hypot(...told) || 1, way = told.map((v: number) => v / long), to = at.map((v: number, k: string | number) => v - from[k]), along = Math.max(0, to[0] * way[0] + to[1] * way[1] + to[2] * way[2])
-  return Math.hypot(...to.map((v: number, k: string | number) => v - way[k] * along))
+function near({ from, way: told }: Line, at: readonly number[]) {
+  const long = Math.hypot(...told) || 1, way = told.map((v: number) => v / long), to = at.map((v, k) => v - from[k]), along = Math.max(0, to[0] * way[0] + to[1] * way[1] + to[2] * way[2])
+  return Math.hypot(...to.map((v, k) => v - way[k] * along))
 }

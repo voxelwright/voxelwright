@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Whether a shot at another player hit them (#2447). The page of whoever fires sees it and says so at once (page/fired.ts,
 // rules/shots.ts `hitsTold`); here in the world's process it is judged, by the one rule for a visitor and for whoever's
 // world it is, and nothing else hurts anybody.
@@ -18,6 +17,25 @@
 //
 // Pure: the world is passed in, and times are ms.
 import { HIT_OLDEST, hitCost, hitFar, HURTS, LASER_HIT } from './shots.ts'
+import type { Hit, Weapon } from './shots.ts'
+import type { Folk, Person, Solid, Vec3 } from './records.ts'
+
+/** What the world's process gives `hits`. */
+export interface HitsOptions {
+  folk: Folk
+  solid: Solid
+  honest: (by: string) => boolean
+  may: (a: string, b: string, now: number) => boolean
+  strikes: (a: string, b: string, now: number) => boolean
+  hurt: (whom: string, cost: number, by: string, way: Vec3) => void
+  woke?: (by: string, now: number, downed: boolean) => void
+  lies?: (p: Person) => boolean
+}
+/** A place someone was: when, its number, where, and whether something carried them. */
+interface Place { t: number; n: number; x: number; y: number; z: number; rides: boolean }
+/** What a hit comes to: why it is none, or whom it hurts, which way and by how much. */
+export type Why = 'oneself' | 'nobody' | 'late' | 'down' | 'fired down' | 'place' | 'spared' | 'beside' | 'fast' | 'hand' | 'wall'
+type Verdict = { why: Why; whom?: undefined; way?: undefined; cost?: undefined } | { why?: undefined; whom: string; way: Vec3; cost: number }
 
 /** Ms either way of when a page says it drew someone, and how far on from the last word of whoever fires their hand may be. */
 export const NEAR_THEN = 50, AHEAD = 100
@@ -46,19 +64,19 @@ const DOWNED_BY = 10_000, LAY = 1000
  * last, for it is then done (rules/harm.ts). `lies(p)`: whether they are on the ground. `hurt(whom, cost, by, way)`: it hit.
  * `woke(by, now, downed)`: one who was down is on their feet, wherever that is, and whether a player had knocked them out (rules/harm.ts).
  */
-export function hits({ folk, solid, honest, may, strikes, hurt, woke = () => {}, lies = () => false }) {
+export function hits({ folk, solid, honest, may, strikes, hurt, woke = () => {}, lies = () => false }: HitsOptions) {
   /** Each player's last places: {t, x, y, z, rides}, oldest first. */
-  const trails = new Map()
+  const trails = new Map<string, Place[]>()
   /** The same of those who have a seat already and are walking to its door, by their own word. */
-  const walking = new Map()
+  const walking = new Map<string, Place[]>()
   /** By person and weapon: from when on the next hit is due. */
-  const due = new Map()
+  const due = new Map<string, Map<number, number>>()
   /** Who is down, since when; which of them a player knocked out; and when a player last hurt someone. */
-  const outs = new Map(), downed = new Set(), hurtAt = new Map()
-  const player = (by) => { const p = folk.get(by); return p && !p.rule && !p.seat && p.at ? p : null }
+  const outs = new Map<string, number>(), downed = new Set<string>(), hurtAt = new Map<string, number>()
+  const player = (by: string) => { const p = folk.get(by); return p && !p.rule && !p.seat && p.at ? p : null }
 
   /** Where they were at `t`, into `to`: between two places, or on as they went for a little. */
-  const there = (trail, t: number, to: number[]) => {
+  const there = (trail: readonly Place[], t: number, to: number[]) => {
     let i = trail.length - 1
     while (i > 0 && trail[i].t > t) i--
     const a = trail[i], b = trail[i + 1]
@@ -68,7 +86,7 @@ export function hits({ folk, solid, honest, may, strikes, hurt, woke = () => {},
     return to
   }
   /** How near the line passes a body whose feet are at `at`, and how far along: [near, along, over the feet]. */
-  const passes = (from, way, far: number, at: number[], how: number) => {
+  const passes = (from: Vec3, way: Vec3, far: number, at: number[], how: number) => {
     if (how) {
       const to = [at[0] - from[0], at[1] + (how === LYING ? 3 : 6) - from[1], at[2] - from[2]], s = Math.max(0, Math.min(far, to[0] * way[0] + to[1] * way[1] + to[2] * way[2]))
       return [Math.hypot(to[0] - way[0] * s, to[1] - way[1] * s, to[2] - way[2] * s), s, 0]
@@ -83,7 +101,7 @@ export function hits({ folk, solid, honest, may, strikes, hurt, woke = () => {},
     return [Math.hypot(x + way[0] * s, y + way[1] * s - h, z + way[2] * s), s, h]
   }
   /** Whether a cell of the world stands in a line, from its start (always looked at) to a length of it. */
-  const walled = (from, way, b: number) => {
+  const walled = (from: readonly number[], way: readonly number[], b: number) => {
     const [x, y, z] = from
     let s = 0
     let cx = Math.floor(x), cy = Math.floor(y), cz = Math.floor(z)
@@ -97,9 +115,10 @@ export function hits({ folk, solid, honest, may, strikes, hurt, woke = () => {},
     return false
   }
   /** Whether a shot's start is in the hand of whoever fires: near where they lately were, and no wall between. */
-  const inHand = (by, from, now: number) => {
-    const trail = trails.get(by), at = [0, 0, 0, 0]
-    let least = Infinity, best: number[] | null = null
+  const inHand = (by: string, from: Vec3, now: number) => {
+    const trail = trails.get(by)!, at = [0, 0, 0, 0]
+    // (`best` is set whenever `least` is less than it began, and it is not read otherwise.)
+    let least = Infinity, best: number[] = null!
     for (let t = now - HIT_OLDEST - 100; t <= now + AHEAD; t += 20) {
       there(trail, t, at)
       const d = Math.hypot(from[0] - at[0], from[1] - at[1] - 13, from[2] - at[2])
@@ -114,8 +133,8 @@ export function hits({ folk, solid, honest, may, strikes, hurt, woke = () => {},
     })
   }
   /** Whether a gun can have fired again: each weapon at its own pace, and one hand's all together. If it can, it has. */
-  const paced = (by, weapon: number, fired: number, much: number) => {
-    const mine = due.get(by) ?? due.set(by, new Map()).get(by), every = weapon === LASER_HIT ? much * 1000 : HURTS[weapon].every
+  const paced = (by: string, weapon: Weapon, fired: number, much: number) => {
+    const mine = due.get(by) ?? due.set(by, new Map()).get(by)!, every = weapon === LASER_HIT ? much * 1000 : HURTS[weapon].every
     const last = (key: number) => { const at = mine.get(key) ?? -Infinity; return at - fired < 10_000 ? at : -Infinity }
     if (last(weapon) - fired > SLACK || last(-1) - fired > SLACK) return false
     // (The laser's seconds were held before it is told of them, a round's wait comes after.)
@@ -123,8 +142,8 @@ export function hits({ folk, solid, honest, may, strikes, hurt, woke = () => {},
     return true
   }
   /** One hit: null if it is one, with what it does, or why not. */
-  const judged = (by, hit, now: number) => {
-    const [whom, weapon, part] = hit, from = [hit[5], hit[6], hit[7]], way = [hit[8], hit[9], hit[10]]
+  const judged = (by: string, hit: Hit, now: number): Verdict => {
+    const [whom, weapon, part] = hit, from: Vec3 = [hit[5], hit[6], hit[7]], way: Vec3 = [hit[8], hit[9], hit[10]]
     // (A shot is not from the time to come, and one of long ago is not a hand that has waited since.)
     const seen = Math.min(hit[4], now), fired = Math.max(now - HIT_OLDEST, Math.min(hit[3], now))
     if (whom === by) return { why: 'oneself' }
@@ -134,7 +153,7 @@ export function hits({ folk, solid, honest, may, strikes, hurt, woke = () => {},
     const old = now - HIT_OLDEST, rides = trail[trail.length - 1].rides
     if (seen < old && !rides) return { why: 'late' }
     if (outs.has(whom)) return { why: 'down' }
-    if (outs.has(by) && fired > outs.get(by)) return { why: 'fired down' }
+    if (outs.has(by) && fired > outs.get(by)!) return { why: 'fired down' }
     if (!honest(by) || !honest(whom)) return { why: 'place' }
     if (!may(by, whom, now)) return { why: 'spared' }
     const at = [0, 0, 0, 0], far = hitFar(weapon), then = Math.max(seen, old)
@@ -158,10 +177,10 @@ export function hits({ folk, solid, honest, may, strikes, hurt, woke = () => {},
 
   return {
     /** Where someone is as the world says it (rules/sampled.ts): kept, for a moment. */
-    seen(p) {
+    seen(p: Person) {
       const s = p.sampled
       if (!s || p.rule || p.seat || !Number.isFinite(s.t)) return
-      const trail = trails.get(p.by) ?? trails.set(p.by, []).get(p.by), last = trail[trail.length - 1]
+      const trail = trails.get(p.by) ?? trails.set(p.by, []).get(p.by)!, last = trail[trail.length - 1]
       if (last && last.n === s.n) return
       // (The world's clock was set back.)
       if (last && s.t < last.t) trail.length = 0
@@ -169,28 +188,28 @@ export function hits({ folk, solid, honest, may, strikes, hurt, woke = () => {},
       while (trail.length > 2 && (trail.length > KEPT || s.t - trail[1].t > KEEPS)) trail.shift()
     },
     /** Someone who has a seat says that they are at `at` (their feet) on their way to it. */
-    walks(p, at, t: number) {
+    walks(p: Person, at: readonly number[], t: number) {
       if (!p.at || Math.hypot(at[0] - p.at[0], at[1] - p.at[1], at[2] - p.at[2]) > TO_DOOR) return
-      const trail = walking.get(p.by) ?? walking.set(p.by, []).get(p.by), last = trail[trail.length - 1]
+      const trail = walking.get(p.by) ?? walking.set(p.by, []).get(p.by)!, last = trail[trail.length - 1]
       if (last && (t <= last.t || t - last.t > KEEPS)) trail.length = 0
       trail.push({ t, n: 0, x: at[0], y: at[1], z: at[2], rides: false })
       if (trail.length > KEPT) trail.shift()
     },
     /** What someone's page says of them: whether they are down for good, not just floored. */
-    says(by, out: boolean, now: number) {
+    says(by: string, out: boolean, now: number) {
       const since = outs.get(by)
       if (!out) { if (since !== undefined) { outs.delete(by); woke(by, now, downed.delete(by) && now - since >= LAY) } return }
       if (since !== undefined) return
       outs.set(by, now)
       if (now - (hurtAt.get(by) ?? -Infinity) < DOWNED_BY) downed.add(by)
     },
-    out: (by) => outs.has(by),
-    left(by) { for (const m of [trails, walking, due, outs, downed, hurtAt]) m.delete(by) },
+    out: (by: string) => outs.has(by),
+    left(by: string) { for (const m of [trails, walking, due, outs, downed, hurtAt]) m.delete(by) },
     /** A blow of a player's that is not told here (a blast's, a car's). */
-    struck(by, now: number) { hurtAt.set(by, now) },
+    struck(by: string, now: number) { hurtAt.set(by, now) },
     /** Someone's hits (`hitsTold`), judged and done. Answers what became of each: '' for one that hit. */
-    judge(by, list, now: number) {
-      const whys: string[] = [], done = new Map()
+    judge(by: string, list: readonly Hit[], now: number) {
+      const whys: (Why | '')[] = [], done = new Map<string, { cost: number; way: Vec3 }>()
       for (const hit of list) {
         const { why, whom, way, cost } = judged(by, hit, now)
         whys.push(why ?? '')
