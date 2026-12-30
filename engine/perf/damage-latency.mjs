@@ -1,0 +1,308 @@
+// node engine/perf/damage-latency.mjs run --scene drive --recovery 30 --out raw.json
+// node engine/perf/damage-latency.mjs analyze raw.json --json
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { dirname } from 'node:path'
+import { parseArgs } from 'node:util'
+import { STEP_STATS_FIELDS } from '../page/step-stats.ts'
+import { stats } from './tape-lib.mjs'
+import { watchFrames, withSF } from './readiness.mjs'
+
+const limits = {
+  firstPresented: { p95Ms: 50, maxMs: 100 },
+  confirmedPresented: { p95Ms: 50, maxMs: 100 },
+  recoveryMs: 2000,
+}
+const valid = n => Number.isFinite(n) && n >= 0
+const count = n => Number.isSafeInteger(n) && n >= 0
+
+// All timestamps in the raw file are ms on the page performance clock.
+// Absence of a prediction is normal. A missing confirmation, worker clock
+// or post-impact queue sample can never produce a clean bill of health.
+export function analyzeDamageRun(raw, budgets = {}) {
+  const { impacts = [], samples = [], demolition, presentationSource } = raw
+  const failures = [], missing = [...(raw.errors ?? [])]
+  if (!impacts.length) missing.push('no impacts')
+  if (demolition && (demolition.fired !== 50 || !(demolition.blasts >= 25) ||
+      demolition.blasts !== impacts.length || demolition.inFlight !== 0)) missing.push('incomplete volley or unmatched blasts')
+  const stages = { impactToFirstPresentedMs: [], impactToConfirmedPresentedMs: [],
+    impactToWorkerPostMs: [], workerTurnMs: [], returnToPageMs: [] }
+  const seen = new Set()
+  let last = -Infinity, ready = -Infinity
+  for (const row of impacts) {
+    const { impactMs, workerPostMs, workerStartMs, workerDoneMs, replyMs, predictedPresentedMs, confirmedPresentedMs } = row
+    if (!valid(impactMs)) { missing.push('invalid impact timestamp'); continue }
+    if (row.intent != null) {
+      if (seen.has(row.intent)) missing.push('duplicate intent ' + row.intent)
+      seen.add(row.intent)
+    }
+    last = Math.max(last, impactMs)
+    ready = Math.max(ready, row.appliedMs ?? impactMs)
+    const delta = (key, from, to) => {
+      if (valid(from) && valid(to) && to >= from) stages[key].push(to - from)
+    }
+    const first = [predictedPresentedMs, confirmedPresentedMs].filter(valid)
+    delta('impactToFirstPresentedMs', impactMs, Math.min(...first))
+    delta('impactToConfirmedPresentedMs', impactMs, confirmedPresentedMs)
+    delta('impactToWorkerPostMs', impactMs, workerPostMs)
+    delta('workerTurnMs', workerStartMs, workerDoneMs)
+    delta('returnToPageMs', workerDoneMs, replyMs)
+    if (workerStartMs < workerPostMs || confirmedPresentedMs < replyMs ||
+        (row.appliedMs != null && (!valid(row.appliedMs) || row.appliedMs < replyMs || row.appliedMs > confirmedPresentedMs)) ||
+        (predictedPresentedMs != null && (!valid(predictedPresentedMs) || predictedPresentedMs < impactMs))) {
+      missing.push('inconsistent stage timestamps for intent ' + row.intent)
+    }
+  }
+  const metrics = {}
+  for (const [key, list] of Object.entries(stages)) {
+    if (list.length !== impacts.length) missing.push(key + ': missing ' + (impacts.length - list.length))
+    const { count, p50Ms, p95Ms, maxMs } = stats(list)
+    metrics[key] = { count, p50Ms, p95Ms, maxMs }
+  }
+  for (const [name, key] of [['firstPresented', 'impactToFirstPresentedMs'], ['confirmedPresented', 'impactToConfirmedPresentedMs']]) {
+    const bound = { ...limits[name], ...budgets[name] }
+    for (const field of ['p95Ms', 'maxMs']) {
+      if (!valid(bound[field])) throw Error('invalid ' + name + ' budget')
+      if (metrics[key][field] > bound[field]) failures.push(name + ' ' + field + ' exceeds ' + bound[field] + ' ms')
+    }
+  }
+  const recoveryLimit = budgets.recoveryMs ?? limits.recoveryMs
+  if (!valid(recoveryLimit)) throw Error('invalid recovery budget')
+  let recoveryMs = null, unresolvedAtEnd = null, peakSupportDepth = 0, forcedFlushes = 0, previous = -Infinity
+  for (const s of samples) {
+    if (!valid(s.atMs) || s.atMs < previous || !count(s.supportDepth) ||
+        (s.postedMs != null && (!valid(s.postedMs) || s.postedMs > s.atMs)) ||
+        (!s.action && !valid(s.owedSimMs)) || !count(s.forcedFlushes ?? 0)) {
+      missing.push('invalid worker sample')
+      continue
+    }
+    previous = s.atMs
+    peakSupportDepth = Math.max(peakSupportDepth, s.supportDepth)
+    forcedFlushes += s.forcedFlushes ?? 0
+    // Exclude a step already in flight when the last crater reached the
+    // mover. Wait for both queues to stay empty through the observation.
+    if (!Number.isFinite(last) || (s.postedMs ?? s.atMs) < ready) continue
+    // A blast/release also reports forced work and can reopen the queue,
+    // but only a simulation step can tell us the remaining time debt.
+    if (s.action && !s.supportDepth) continue
+    unresolvedAtEnd = s.supportDepth !== 0 || s.owedSimMs !== 0
+    if (unresolvedAtEnd) recoveryMs = null
+    else recoveryMs ??= s.atMs - last
+  }
+  if (unresolvedAtEnd === null) missing.push('no worker sample after the last impact')
+  if (unresolvedAtEnd) failures.push('support or simulation backlog unresolved at end')
+  if (recoveryMs > recoveryLimit) failures.push('recovery exceeds ' + recoveryLimit + ' ms')
+  return { verdict: failures.length ? 'FAIL' : missing.length ? 'INCOMPLETE' : 'PASS',
+    reasons: [...new Set([...failures, ...missing])], presentationSource,
+    impacts: impacts.length, ...metrics, recoveryMs, forcedFlushes, peakSupportDepth, unresolvedAtEnd }
+}
+
+// The page init script installs this module ahead of the original worker.
+// Keep the original URL (including the Bay and shared-Wasm switches) for
+// worker modules reading location. No server rewriting or production hooks.
+function workerProbe(url, fields) {
+  Object.defineProperty(self, 'location', { value: new URL(url) })
+  const actions = new Set(['blast', 'release', 'cleave', 'combat', 'ball'])
+  let started, core
+  self.addEventListener('message', ({ data }) => {
+    if (data?.type === 'paged') started = performance.now()
+  })
+  // mover.ts only includes step work on slow replies. Read the existing
+  // counters even on fast steps, where recovery is most likely to happen.
+  const proto = WebAssembly.Instance.prototype
+  const descriptor = Object.getOwnPropertyDescriptor(proto, 'exports')
+  Object.defineProperty(proto, 'exports', { ...descriptor, get() {
+    const exports = descriptor.get.call(this)
+    if (exports.bodies_step_stats) core = exports
+    return exports
+  } })
+  const post = self.postMessage
+  self.postMessage = function (message, ...rest) {
+    if (message.reactions?.length) message.perfTurn = [performance.timeOrigin, started, performance.now()]
+    if (core && (message.step || actions.has(message.timing?.kind))) {
+      const ptr = core.bodies_step_stats()
+      if (ptr) {
+        const words = new Uint32Array(core.memory.buffer, ptr, fields.length)
+        message.perfStep = [words[fields.support], words[fields.forced]]
+      }
+    }
+    return post.call(this, message, ...rest)
+  }
+}
+
+function installDamage(probe, fields) {
+  let active = false, debt, shock
+  const impacts = [], samples = [], intents = new Map()
+  const now = () => performance.now()
+  const blob = text => URL.createObjectURL(new Blob([text], { type: 'text/javascript' }))
+  // Static imports install the probe before the worker registers listeners
+  // and keep startup messages queued until both modules have executed.
+  globalThis.Worker = class extends Worker {
+    constructor(source, options) {
+      const url = new URL(source, location.href)
+      if (!/\/(paged-worker|mover)\.(js|ts)$/.test(url.pathname)) {
+        super(source, options)
+        return
+      }
+      const hook = blob('(' + probe + ')(' + JSON.stringify(url.href) + ',' + JSON.stringify(fields) + ')')
+      const entry = blob('import "' + hook + '"; import ' + JSON.stringify(url.href))
+      super(entry, options)
+      this.addEventListener('message', ({ data }) => {
+        if (!active) return
+        const atMs = now()
+        if (data.perfTurn) {
+          const [origin, start, end] = data.perfTurn, offset = origin - performance.timeOrigin
+          const workerStartMs = start + offset, workerDoneMs = end + offset
+          for (const { intent } of data.reactions) {
+            const row = intents.get(intent)
+            if (row) Object.assign(row, { workerStartMs, workerDoneMs, replyMs: atMs })
+          }
+        }
+        if (data.perfStep && !data.step) {
+          const [supportDepth, forcedFlushes] = data.perfStep
+          samples.push({ atMs, action: data.timing.kind, supportDepth, forcedFlushes })
+        }
+        if (data.step && this.tick) {
+          const [supportDepth, forcedFlushes] = data.perfStep ?? []
+          samples.push({ ...this.tick, atMs, supportDepth, forcedFlushes })
+          this.tick = null
+        }
+      })
+    }
+    postMessage(message, ...rest) {
+      if (active && message) {
+        if (message.combat?.op === 'shockwave') shock = now()
+        if (message.type === 'paged') {
+          for (const c of message.commands) {
+            if (c.request?.impact && intents.has(c.intent)) intents.get(c.intent).workerPostMs = now()
+          }
+        }
+        if (message.tick > 0 && debt !== undefined) {
+          this.tick = { postedMs: now(), owedSimMs: debt }
+          debt = undefined
+        }
+      }
+      return super.postMessage(message, ...rest)
+    }
+  }
+
+  globalThis.__damage = { impacts, samples, begin() {
+    const { world, me } = globalThis.engine
+    const pages = world.paged, edit = world.edit, asked = me.asked
+    if (!pages) throw Error('damage latency requires the paged world')
+    me.asked = function (owed) {
+      debt = owed * 1000
+      return asked.call(this, owed)
+    }
+    world.edit = function (change, hooks) {
+      if (!hooks?.request?.impact) return edit.call(this, change, hooks)
+      // The rocket sends its shockwave immediately before the crater.
+      const row = { impactMs: shock ?? now() }
+      shock = undefined
+      impacts.push(row)
+      return edit.call(this, change, { ...hooks,
+        onPredicted(intent, predicted, rolledBack) {
+          row.intent = intent
+          intents.set(intent, row)
+          return hooks.onPredicted?.(intent, predicted, rolledBack)
+        },
+        receive(reply) {
+          const result = hooks.receive(reply)
+          if (!reply.refused) row.appliedMs = now()
+          return result
+        },
+      })
+    }
+    globalThis.__perfFrame = submittedMs => {
+      const visible = []
+      // A prediction being accepted does not mean it reached a frame.
+      if (pages.prediction.gpuApplied) {
+        for (const { seq } of pages.prediction.ring) {
+          const row = intents.get(seq)
+          if (row && row.predictedSubmitMs === undefined) {
+            row.predictedSubmitMs = submittedMs
+            visible.push([row, 'predictedPresentedMs'])
+          }
+        }
+      }
+      for (const row of impacts) {
+        if (row.appliedMs !== undefined && row.confirmedSubmitMs === undefined) {
+          row.confirmedSubmitMs = submittedMs
+          visible.push([row, 'confirmedPresentedMs'])
+        }
+      }
+      // WebGPU does not expose per-frame scanout. Use callback entry time
+      // (the rAF animation timestamp can predate submission under load).
+      if (visible.length) requestAnimationFrame(() => {
+        const presented = now()
+        for (const [row, key] of visible) row[key] = presented
+      })
+    }
+    active = true
+  } }
+}
+
+export function damageInitScript() {
+  const fields = { length: STEP_STATS_FIELDS.length, support: STEP_STATS_FIELDS.indexOf('supportLeft'),
+    forced: STEP_STATS_FIELDS.indexOf('forcedJobs') }
+  return '(' + watchFrames + ')(); (' + installDamage + ')(' + workerProbe + ',' + JSON.stringify(fields) + ')'
+}
+
+async function run({ scene = 'drive', dist, recovery = '30' }) {
+  if (!valid(+recovery) || !recovery.trim()) throw Error(usage)
+  return withSF({ scene, dist, init: { content: damageInitScript() } }, async ({ page, drive, fire, errors }) => {
+    await page.evaluate(() => globalThis.__damage.begin())
+    await fire()
+    const route = scene === 'drive' ? await drive(30) : null
+    // Use the page clock. A drive may end before or well after shot 50.
+    await page.waitForFunction(seconds => {
+      const rocket = engine.combat.state().rocket
+      const last = globalThis.__damage.impacts.at(-1)
+      return rocket.fired >= 50 && !rocket.inFlight && last && performance.now() - last.impactMs >= seconds * 1000
+    }, +recovery, { polling: 100, timeout: (35 + Number(recovery)) * 1000 }).catch(error => {
+      if (error.name !== 'TimeoutError') throw error
+      errors.push('volley or recovery observation timed out')
+    })
+    const raw = await page.evaluate(() => {
+      const { fired, blasts, inFlight, alerts } = globalThis.__stopDemolition()
+      const { impacts, samples } = globalThis.__damage
+      return { demolition: { fired, blasts, inFlight, alerts }, impacts, samples }
+    })
+    return { ...raw, scene, route, errors, presentationSource: 'post-submit-rAF' }
+  })
+}
+
+const usage = `node engine/perf/damage-latency.mjs <command> [--json]
+  run [--scene drive|tower|shops] [--dist DIR] [--recovery 30] [--out raw.json]
+  analyze raw.json
+The drive follows Clay St. Recovery is the minimum observation time in
+seconds after the last impact. The first rAF after canvas submission is
+a presentation estimate. Both latencies must meet p95 <= 50 and max <= 100 ms.
+Support and simulation debt must drain within 2000 ms and remain clear.
+Exit 1 for FAIL, 2 for INCOMPLETE.`
+async function main() {
+  const str = { type: 'string' }
+  const { values: opts, positionals: args } = parseArgs({ allowPositionals: true, options: {
+    dist: str, out: str, scene: str, recovery: str, json: { type: 'boolean' }, help: { type: 'boolean' },
+  } })
+  if (opts.help) return console.log(usage)
+  const [command, path] = args
+  let raw
+  if (command === 'run' && args.length === 1) {
+    raw = await run(opts)
+    if (opts.out) {
+      await mkdir(dirname(opts.out), { recursive: true })
+      await writeFile(opts.out, JSON.stringify(raw) + '\n')
+    }
+  } else if (command === 'analyze' && args.length === 2) raw = JSON.parse(await readFile(path, 'utf8'))
+  else throw Error(usage)
+  const report = analyzeDamageRun(raw)
+  if (opts.json) console.log(JSON.stringify(report))
+  else console.log(report)
+  process.exitCode = report.verdict === 'PASS' ? 0 : report.verdict === 'FAIL' ? 1 : 2
+}
+
+if (import.meta.main) main().catch(error => {
+  if (process.argv.includes('--json')) console.log(JSON.stringify({ ok: false, error: error.message }))
+  else console.error(error.message)
+  process.exitCode = 2
+})
