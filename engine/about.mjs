@@ -7,7 +7,7 @@
 // every tick.
 //
 // And a body gets about as a person can, by the numbers a rule gives it (`can`: the names and ranges a person's
-// have, rules/bodies.mjs): `climb` cells of wall it goes up, on the wall's face by its own up; `jump` how high it
+// have, rules/bodies.ts): `climb` cells of wall it goes up, on the wall's face by its own up; `jump` how high it
 // leaps, and with its pace and `fall` how wide a gap; `fly` how fast it goes through the air. One that can jump,
 // climb or fly comes down from any height. With none of them it is as it was: it walks.
 //
@@ -566,7 +566,7 @@ export function about({ folk, footing, kind, tall, pace: PACE, say, hear, rate, 
       }
     }
 
-    // By the world's clock, which a rule may slow or quicken (rules/bodies.mjs).
+    // By the world's clock, which a rule may slow or quicken (rules/bodies.ts).
     for (let left = (p.pace ?? PACE) * dt; left > 0 && p.goal;) {
       // A way's next place is cut out when the one after can be walked to straight: the body does not zigzag a grid.
       if (p.path?.length > 1 && p.path[0].length < 3 && p.path[1].length < 3 && (straight(p.at, p.path[1], 48) !== null || Math.hypot(p.path[0][0] - p.at[0], p.path[0][1] - p.at[2]) < GRID)) p.path.shift()

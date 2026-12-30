@@ -5,9 +5,9 @@ Quotes are from opened sources in [../sources.md](../sources.md); our facts are 
 ## A spec small enough to write in the pull request
 
 No design document (AGENTS.md, "Pace"). A mechanic's spec is a short block in the PR or the file's header comment,
-in the house style of `engine/rules/*.mjs` headers. It names:
+in the house style of `engine/rules/*.ts` headers. It names:
 
-1. **Verbs.** What the player, a rule or the world does, each as one input and one effect. `hands.mjs` is the model:
+1. **Verbs.** What the player, a rule or the world does, each as one input and one effect. `hands.ts` is the model:
    "A punch, a purchase and a wave are an id and a word."
 2. **States and transitions.** A short list or a `type` union (`StuntPhase` in `stunts.ts`: idle, active, banked,
    busted; `RallyPhase` in `sports-court.ts`). Every state says how it is left. A state with no way out except a
@@ -33,9 +33,9 @@ in the house style of `engine/rules/*.mjs` headers. It names:
   `G = 98` cells/s² is 9.8 m/s².
 - **One owner for shared numbers.** Today the literal `98` for gravity is written in `combat-tools.ts`,
   `person.ts`, `gather.ts`, `crumbs.ts`, `gpu-particles.ts`, `sports-court.ts` (`GRAVITY_CELLS`), `avbd-rubble.ts`
-  and `blows.mjs`; cells per metre is `M = 10` in several page files; material ids appear as raw numbers (`=== 5`
+  and `blows.ts`; cells per metre is `M = 10` in several page files; material ids appear as raw numbers (`=== 5`
   and `=== 11` in `rayHit`, `(top_at(...) & 15) === 6` in `delivery.ts`, `WATER = 5` in `build-tools.ts`) and as the
-  `MATERIALS` array in `blows.mjs`. Import from one place, or say in a comment why a copy is safe.
+  `MATERIALS` array in `blows.ts`. Import from one place, or say in a comment why a copy is safe.
 - **Which clock.** World time (`simNow`, scaled by `world.clock`), the page's frame time (`dt`, capped at 0.1 s,
   not stepped while paused), or wall time (`Date.now()`, `performance.now()`). See [Timing](facts.md#timing) for where ours mix.
 
@@ -88,7 +88,7 @@ in the house style of `engine/rules/*.mjs` headers. It names:
 
 - **Deterministic scenarios.** A rule that is "no game" in a real world process, driven by posted asks, checked by
   what the world reports: `engine/test/blows.mjs`, `hold.mjs`, `tough.mjs`, `brings.mjs`, `course.mjs`,
-  `powers.mjs`, `sees.mjs`, `rules.mjs`, `engine/plugins/build/check.mjs`. In the core, Rust tests by sentence
+  `powers.mjs`, `sees.mjs`, `rules.ts`, `engine/plugins/build/check.mjs`. In the core, Rust tests by sentence
   (`fire.rs`, `support.rs`, `bodies.rs`). Fire and support are integer and hashed, so the same spark gives the same
   fire; bodies are not bit-equal across machines (`rigid-bodies`).
 - **Invariants and properties.** Assert what must hold over many states, not one outcome: every want in the guide

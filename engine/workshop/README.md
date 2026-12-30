@@ -4,7 +4,7 @@ When a model writes a rule, it also says what it could not do with what the engi
 
 ```mermaid
 flowchart LR
-  Rule["make/rules.mjs<br/>a rule and what it could not do"] --> Gaps["~/.village/engine/cannot.jsonl<br/>and the server's GET /gaps"]
+  Rule["make/rules.ts<br/>a rule and what it could not do"] --> Gaps["~/.village/engine/cannot.jsonl<br/>and the server's GET /gaps"]
   Gaps --> Card["page/workshop.ts<br/>a card per gap"]
   Card -- "POST /workshop/brief" --> Brief["the brief, shown whole"]
   Brief -- "POST /workshop/send" --> T3["t3 thread start<br/>a session in its own worktree"]
@@ -19,7 +19,7 @@ flowchart LR
 | --- | --- |
 | `route.mjs` | The helper's `/workshop/` routes, the fixed brief (`briefFor`), starting the session through T3 Code, and following it to a merge |
 | `../page/workshop.ts` | The chip and the cards in the game |
-| `../make/rules.mjs` | Writes each rule's gaps to `cannot.jsonl` and to the server (`POST /world/gap`) |
+| `../make/rules.ts` | Writes each rule's gaps to `cannot.jsonl` and to the server (`POST /world/gap`) |
 
 ## Routes
 

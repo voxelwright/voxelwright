@@ -21,9 +21,9 @@ Model output is data. `form.ts` quotes everything a rule or a person wrote—inc
 
 Companion classical modules in `engine/rules/` feed into and pair with `engine/mind/`:
 
-- `engine/rules/memory.mjs`: bounded per-NPC attitude/trust LRU memory, district reputation & `WantedHistory` decay, local proximity gossip (max 2 hops, never global), and `descriptorOf` appearance/vehicle snapshots.
-- `engine/rules/dispatch.mjs`: non-omniscient Witness Chain FSM (interceptable 4–8 s reporting window + bystander secondary witnesses), descriptor-based Heat & outfit/vehicle-swap evasion, and last-known-sighting Tactical Dispatch.
-- `engine/rules/barks.mjs`: 0 ms deterministic contextual bark & Greet/Antagonize social escalation engine with neighborhood tone profiles and an `escalateToMind` handoff flag.
+- `engine/rules/memory.ts`: bounded per-NPC attitude/trust LRU memory, district reputation & `WantedHistory` decay, local proximity gossip (max 2 hops, never global), and `descriptorOf` appearance/vehicle snapshots.
+- `engine/rules/dispatch.ts`: non-omniscient Witness Chain FSM (interceptable 4–8 s reporting window + bystander secondary witnesses), descriptor-based Heat & outfit/vehicle-swap evasion, and last-known-sighting Tactical Dispatch.
+- `engine/rules/barks.ts`: 0 ms deterministic contextual bark & Greet/Antagonize social escalation engine with neighborhood tone profiles and an `escalateToMind` handoff flag.
 
 ## Run it
 

@@ -23,10 +23,10 @@ Non-negotiables: units (`1 cell = 10 cm`, `G = 98 cells/s²`, `STEP = 1/120 s`) 
 
 Full API limits and tables live in `game-mechanics` ([facts.md](../game-mechanics/references/facts.md)). Design-level pillars:
 - **Systemic material table (`engine/core/src/kinds.rs`):** Every material declares properties (`weighs`, `breaks_at`, `burns`, `bears`, `leans`, `gives`, `crumbles`, `spans`, `carries`) read across physics, fire, blasts, and support. Changing a cell's material changes every system's response at once (`engine/page/spells.ts`, `world.matter`).
-- **Domain-agnostic engine (`engine/rules/hands.mjs`, `bodies.mjs`):** Core and rules know no hard-coded game genres — actions, movement traits, and wants are data validated by `obey` in `engine/world.mjs` (refused wants return `refused`).
-- **Timing & authority:** Rules receive `tick` at 2 Hz while human players are present (`CALL_MOST = 1000 ms`, `engine/rules/run.mjs`), while the engine owns fast control loops (`world.drive`, `crossed`, unwedging in `engine/rules/things.mjs`). In multiplayer, `engine/world.mjs` runs the authoritative core (`engine/page/link.ts` forwards `blast`, `ignite`, `ball`, `edit`; offers/holds use `far.act`/`far.ask`; weapons use `far.shots` -> `rules/shots.mjs` & `rules/hits.mjs`).
+- **Domain-agnostic engine (`engine/rules/hands.ts`, `bodies.ts`):** Core and rules know no hard-coded game genres — actions, movement traits, and wants are data validated by `obey` in `engine/world.mjs` (refused wants return `refused`).
+- **Timing & authority:** Rules receive `tick` at 2 Hz while human players are present (`CALL_MOST = 1000 ms`, `engine/rules/run.ts`), while the engine owns fast control loops (`world.drive`, `crossed`, unwedging in `engine/rules/things.ts`). In multiplayer, `engine/world.mjs` runs the authoritative core (`engine/page/link.ts` forwards `blast`, `ignite`, `ball`, `edit`; offers/holds use `far.act`/`far.ask`; weapons use `far.shots` -> `rules/shots.ts` & `rules/hits.ts`).
 - **Multiplayer safety (`engine/door.mjs` `LIMITS`, `engine/serve/blast-reach.mjs`):** Strangers have per-minute creation, object, cell, and range quotas; only admins install rules; strangers cannot edit or blast another maker's builds.
-- **Creation by talking & pacing:** `engine/make/maker.mjs` / `library.mjs` / `best.mjs` turn wishes into edits; `engine/make/rules.mjs` (`FIRST`) asks for one complete loop with an exit; unsupported capabilities log to `~/.village/engine/cannot.jsonl` and `POST /world/gap`. `GET /world/` (`GUIDE` + plugin `guide.txt`) is the API models see. `engine/make/director.mjs` (`WISH`) paces calm -> build -> peak -> rest when `director: true` is active.
+- **Creation by talking & pacing:** `engine/make/maker.ts` / `library.ts` / `best.ts` turn wishes into edits; `engine/make/rules.ts` (`FIRST`) asks for one complete loop with an exit; unsupported capabilities log to `~/.village/engine/cannot.jsonl` and `POST /world/gap`. `GET /world/` (`GUIDE` + plugin `guide.txt`) is the API models see. `engine/make/director.ts` (`WISH`) paces calm -> build -> peak -> rest when `director: true` is active.
 
 ## Rules
 
@@ -44,7 +44,7 @@ Full API limits and tables live in `game-mechanics` ([facts.md](../game-mechanic
 12. **Make griefing bounded and boring.** Protect other players' builds and quotas (`blast-reach.mjs`, `LIMITS`, passive mode) so destructive verbs never empty a shared world of builders.
 13. **Playable first, kit second; preserve remix lineage.** Ship a playable example for every new tool, want, or plugin, and preserve creator attribution (`by`) on remixed creations.
 14. **Treat `GET /world/` as the model API surface and `cannot.jsonl` as its backlog.** Every new want or event must be documented in `GUIDE` and covered by `engine/test/whole.mjs` (`HEARS`/`DOES`).
-15. **Agent characters have memory, hard budgets, and zero authority.** Rate-limit agent calls (`director.mjs` 12/min pattern) and treat model output strictly as untrusted data, never executable authority.
+15. **Agent characters have memory, hard budgets, and zero authority.** Rate-limit agent calls (`director.ts` 12/min pattern) and treat model output strictly as untrusted data, never executable authority.
 
 ## Review rubric
 

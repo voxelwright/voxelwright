@@ -1,6 +1,6 @@
 // A living thing kept and made at once from the ask bar (#245): a car whose body is the engine's own hand-written
 // car and whose look is its car of 2.5 cm (page/living.ts `fineCar`), written as a build from the bench would be,
-// put on a shelf by the importer (make/import.mjs), and then typed on the ask bar of the real page a key at a time.
+// put on a shelf by the importer (make/import.ts), and then typed on the ask bar of the real page a key at a time.
 // Its ghost shows (its look, not its body); Enter stands it, alive and wearing its look; F gets on, the card says
 // its figures, W drives it, V puts the eye in the seat; `make.mjs --undo` takes it out while it is ridden, and its
 // rider is set down. Timed: a key to its ghost, Enter to the frame in which it stands in its look. NO MODEL IS RUN:
@@ -12,8 +12,8 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { helper } from '../helper.mjs'
 import { undo } from '../make.mjs'
-import { importTo } from '../make/import.mjs'
-import { SHIPPED } from '../make/library.mjs'
+import { importTo } from '../make/import.ts'
+import { SHIPPED } from '../make/library.ts'
 import { fineCar } from '../page/living.ts'
 import { fineCarLook } from './fixtures/coupe-shell.ts'
 import { arg, chrome, serve } from './kit.mjs'

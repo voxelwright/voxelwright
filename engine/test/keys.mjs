@@ -6,10 +6,10 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { FREE, OWN, YIELDED } from '../page/keys.ts'
-import { bodies } from '../rules/bodies.mjs'
-import { built } from '../rules/built.mjs'
-import { hands } from '../rules/hands.mjs'
-import { holding } from '../rules/holding.mjs'
+import { bodies } from '../rules/bodies.ts'
+import { built } from '../rules/built.ts'
+import { hands } from '../rules/hands.ts'
+import { holding } from '../rules/holding.ts'
 import { here } from './kit.mjs'
 
 const failures = []
@@ -41,7 +41,7 @@ check(refused.length === 0, `the world gives no offer one of the page's own, and
 const granted = [...yielded, ...free].filter((k) => { const g = given(k); return g.key === k && g.wrong.length === 0 })
 check(granted.length === yielded.size + free.size, `and gives one it asks for of the rest (${granted.map((k) => k.slice(3)).join(' ')})`)
 
-// ── #410 item 12: built.mjs adopt removes empty runs so other rules are not blocked by phantom [a, a) runs ──
+// ── #410 item 12: built.ts adopt removes empty runs so other rules are not blocked by phantom [a, a) runs ──
 {
   const cells = new Map()
   const key = (x, y, z) => `${x}|${y}|${z}`
@@ -66,7 +66,7 @@ check(granted.length === yielded.size + free.size, `and gives one it asks for of
   check(!rivalLeft.error && !!rivalOverlap.error, `built.adopt shrinks left-covered run cleanly without phantom overlap (left=${!rivalLeft.error}, overlapRefused=${!!rivalOverlap.error})`)
 }
 
-// ── #410 item 14: bodies.mjs tracks per-rule powers so dropping one rule preserves another's ──
+// ── #410 item 14: bodies.ts tracks per-rule powers so dropping one rule preserves another's ──
 {
   const folk = new Map([['p1', { by: 'p1', name: 'P1', seat: false }]])
   let last = null
@@ -80,7 +80,7 @@ check(granted.length === yielded.size + free.size, `and gives one it asks for of
   check(last.can.p1 === undefined, `dropping rule A removes remaining power (${JSON.stringify(last.can.p1)})`)
 }
 
-// ── #410 item 17: holding.mjs placed refuses truncated put under ceiling and preserves whole thing ──
+// ── #410 item 17: holding.ts placed refuses truncated put under ceiling and preserves whole thing ──
 {
   const folk = new Map([['p1', { by: 'p1', name: 'P1', at: [10, 1, 10] }]])
   let ceiling = true

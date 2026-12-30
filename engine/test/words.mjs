@@ -18,8 +18,8 @@ import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { helper } from '../helper.mjs'
-import { importTo } from '../make/import.mjs'
-import { SHIPPED, library, words as wordsOf } from '../make/library.mjs'
+import { importTo } from '../make/import.ts'
+import { SHIPPED, library, words as wordsOf } from '../make/library.ts'
 import { SAY_NOTHING, called, entriesOf, texts, without, writeMadeUp } from './phrasings.mjs'
 import { fineCar } from '../page/living.ts'
 import { fineCarLook } from './fixtures/coupe-shell.ts'
@@ -51,7 +51,7 @@ for (const [wish, name] of [['waterball', 'inflatable waterball'], ['formula 1 c
 }
 const shelf = library(shelfDir)
 
-// ── What words mean, against the base (make/library.mjs `guess` on 70f526e9) ──────────────────────────────────
+// ── What words mean, against the base (make/library.ts `guess` on 70f526e9) ──────────────────────────────────
 // Every phrasing (test/phrasings.mjs), read as the ghost reads it (as typed) and as Enter does (as sent), on what
 // comes with the engine alone and with the made-up shelf beside it. What the base answered is test/words-base.json.
 // The answer now is the base's, except where one of four differences applies, and there it is what that one says:

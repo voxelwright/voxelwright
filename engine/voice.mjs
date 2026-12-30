@@ -1,11 +1,11 @@
-// Asks a model for a thing's sounds (#247): your own Claude Code, run once with no tools (make/model.mjs, the
+// Asks a model for a thing's sounds (#247): your own Claude Code, run once with no tools (make/model.ts, the
 // maker's own runner), told the brief in page/sound/brief.ts and the thing's name. The reply is data: it is read by
 // `sounds()` and one that is refused is sent back with the reason, up to three times. Nothing in it is run.
 //
 //   node voice.mjs "a kalimba" [--model sonnet] [--out file.json]          prints or keeps the sounds
 //   node voice.mjs "a kalimba" --world http://127.0.0.1:5764 --id thing-id   and gives them to a thing that is there
 import { writeFileSync } from 'node:fs'
-import { reply } from './make/model.mjs'
+import { reply } from './make/model.ts'
 import { SOUND_BRIEF, again, asked, parse } from './page/sound/brief.ts'
 import { sounds } from './page/sound/patch.ts'
 

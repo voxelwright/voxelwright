@@ -7,8 +7,8 @@
 import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { facing, fitted, plan, read as readPlan, source, turned } from '../make/plan.mjs'
-import { imagine, placeOf, read, realm, site } from '../make/realm.mjs'
+import { facing, fitted, plan, read as readPlan, source, turned } from '../make/plan.ts'
+import { imagine, placeOf, read, realm, site } from '../make/realm.ts'
 import { here, serve } from './kit.mjs'
 
 const failures = []

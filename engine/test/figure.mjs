@@ -1,10 +1,10 @@
-// What the world's server takes of what a page says its own figure wears and does (rules/figure.mjs, #2447): only
+// What the world's server takes of what a page says its own figure wears and does (rules/figure.ts, #2447): only
 // what has the one shape it may have, whoever sent it. And how others play what someone does (page/figure-told.ts): over
 // an uneven line each shot is played once, at the pace it was fired, and the aim turns without a jump.
 //
 //   node test/figure.mjs
 import assert from 'node:assert/strict'
-import { actTold, skinTold } from '../rules/figure.mjs'
+import { actTold, skinTold } from '../rules/figure.ts'
 import { actOf, figureActs, IS } from '../page/figure-told.ts'
 import { personTrack } from '../page/person-track.ts'
 import { SKINS } from '../page/player-look.ts'

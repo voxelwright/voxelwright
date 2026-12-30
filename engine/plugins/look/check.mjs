@@ -2,13 +2,13 @@
 // is round him) looks at the world, and hears what its cells put in the way. The real server; no page.
 //
 //   node plugins/look/check.mjs
-import { guideFor } from '../../make/rules.mjs'
+import { guideFor } from '../../make/rules.ts'
 import { until, wait, world } from '../../test/plugkit.mjs'
 
 const w = await world(), { check } = w
 try {
   const guide = guideFor(await (await fetch(`${w.url}/world/`)).text())
-  check(guide.includes('world.look(id, {from, to})') && guide.includes("on('seen'"), 'a model writing rules is shown world.look and what it hears (the guide, as make/rules.mjs cuts it)')
+  check(guide.includes('world.look(id, {from, to})') && guide.includes("on('seen'"), 'a model writing rules is shown world.look and what it hears (the guide, as make/rules.ts cuts it)')
   // The watchman stands on the north pavement; the houses' walls are just north of him (z 3995).
   await w.post('join', { by: 'wren', at: [700, 4060] })
   await w.rule('watch', `

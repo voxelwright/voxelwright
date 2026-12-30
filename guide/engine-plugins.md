@@ -22,8 +22,8 @@ flowchart LR
     Obey["obey: checks every want"]
     Does["does: name to handler"]
   end
-  subgraph RuleThread["rules/thread.mjs (one per rule)"]
-    Box["rules/box.mjs: QuickJS in wasm"]
+  subgraph RuleThread["rules/thread.ts (one per rule)"]
+    Box["rules/box.ts: QuickJS in wasm"]
   end
   Proc -- "event and a copy of the world, as a string" --> RuleThread
   RuleThread -- "wants, as a string" --> Obey
@@ -57,9 +57,9 @@ The full list of events and wants is the guide itself. [engine/test/whole.mjs](h
 | Talk and time | `start`, `said`, `spoke`, `tick`, `near` | `actor`, `mark`, `gone` | `world.mjs`, `plugins/gone` |
 | Minds | `thought`, `read` | `think`, `read` | `engine/mind` ([living](/living)) |
 | Bodies | `struck`, `landed`, `ride`, `crossed`, `arrived`, `broke` | `person`, `clock`, `throw`, `push`, `down`, `drive`, `seat`, `thing`, `line` | `engine/rules` |
-| Hands | `act`, `pick`, `held`, `put`, `thrown` | `offer`, `show`, `give`, `take` | `rules/hands.mjs`, `rules/holding.mjs` |
-| The world | `built`, `ground`, `seen` | `blast`, `ignite`, `build`, `ground`, `look`, `matter`, `paint` | `rules/blows.mjs`, plugins |
-| Living city | | `stimulus`, `social`, `smartObject` | `world.mjs`, `rules/living-city.mjs` |
+| Hands | `act`, `pick`, `held`, `put`, `thrown` | `offer`, `show`, `give`, `take` | `rules/hands.ts`, `rules/holding.ts` |
+| The world | `built`, `ground`, `seen` | `blast`, `ignite`, `build`, `ground`, `look`, `matter`, `paint` | `rules/blows.ts`, plugins |
+| Living city | | `stimulus`, `social`, `smartObject` | `world.mjs`, `rules/living-city.ts` |
 | Sound | | `sound`, `music` | `plugins/sound`, `plugins/music` |
 | Other rules and models | `asked`, `answered` | `ask`, `answer`, `make`, `write` | `plugins/ask`, `plugins/make`, `plugins/write` |
 | Anything refused | `refused` | | `obey` in `world.mjs` |
@@ -72,19 +72,19 @@ When a rule calls `world.offer(...)`, `engine/page/hands.ts` maps each offer for
 
 ### The rule sandbox
 
-The limits are constants in `engine/rules/run.mjs` and `engine/rules/box.mjs`:
+The limits are constants in `engine/rules/run.ts` and `engine/rules/box.ts`:
 
 | Limit | Value | Where |
 | --- | --- | --- |
-| Rules per world | `RULES_MOST` = 16 | `run.mjs` |
-| Rule source | `SOURCE_MOST` = 65,536 characters | `run.mjs` |
-| Starting | `START_MOST` = 30 s to start and run its own text | `run.mjs` |
-| Memory | a WebAssembly memory with a maximum of `PAGES_MOST` = 512 pages (32 MB) | `box.mjs` |
-| Work per call | about 10 ms of interpreter steps (`ASKS` interrupt checks), then the call is interrupted | `box.mjs` |
-| Wall clock per call | `CALL_MOST` = 1000 ms, then the rule's thread is ended | `run.mjs` |
-| Answer size | `ANSWER_MOST` = 256 KB | `box.mjs` |
-| Kept memory (`world.keep`) | `KEEP_MOST` = 64 KB of JSON | `run.mjs` |
-| Failures | `STRIKES` = 5; a good call takes `MENDS` = 0.25 off. At the limit the rule is stopped. | `run.mjs` |
+| Rules per world | `RULES_MOST` = 16 | `run.ts` |
+| Rule source | `SOURCE_MOST` = 65,536 characters | `run.ts` |
+| Starting | `START_MOST` = 30 s to start and run its own text | `run.ts` |
+| Memory | a WebAssembly memory with a maximum of `PAGES_MOST` = 512 pages (32 MB) | `box.ts` |
+| Work per call | about 10 ms of interpreter steps (`ASKS` interrupt checks), then the call is interrupted | `box.ts` |
+| Wall clock per call | `CALL_MOST` = 1000 ms, then the rule's thread is ended | `run.ts` |
+| Answer size | `ANSWER_MOST` = 256 KB | `box.ts` |
+| Kept memory (`world.keep`) | `KEEP_MOST` = 64 KB of JSON | `run.ts` |
+| Failures | `STRIKES` = 5; a good call takes `MENDS` = 0.25 off. At the limit the rule is stopped. | `run.ts` |
 | Actors per rule | `ACTORS_MOST` = 64 | `world.mjs` |
 | Wants per answer | `WANTS_MOST` = 64 | `world.mjs` |
 
@@ -92,19 +92,19 @@ Nothing is bound into the interpreter: it has no timers, network, files or impor
 
 ### A model writes a rule
 
-`engine/make/rules.mjs` has the asker's own Claude Code write a rule from words, on their own machine:
+`engine/make/rules.ts` has the asker's own Claude Code write a rule from words, on their own machine:
 
 ```sh
 cd engine
-node make/rules.mjs "a busker who plays when someone stops to listen" --world http://127.0.0.1:5741 --at 700,155,4060
+node make/rules.ts "a busker who plays when someone stops to listen" --world http://127.0.0.1:5741 --at 700,155,4060
 ```
 
 1. The model is given the guide, fetched from the server each time, so it writes against what this build can really do.
 2. It answers with the rule and with a list of what it could not do with what the engine offers. That list goes to `~/.village/engine/cannot.jsonl` and to the server (`POST /world/gap`). It is the input of [the workshop](https://github.com/voxelwright/voxelwright/tree/main/engine/workshop).
-3. Before starting a trial world, `engine/make/rule-check.mjs` runs an in-memory TypeScript 7 (`@typescript/native`) check against `engine/make/rule-world.d.ts` (the type description of `on`, `world`, people, things and every request in `does`, including bundled plugins). Clear mistakes — syntax errors, unknown names, unknown `world` members, misspelled known fields and missing required arguments — are all reported together with line numbers on the existing retry path in milliseconds, without waiting for a trial. Possible nulls and other type mismatches never refuse on their own (they are appended as short hints only when a rule is already refused), and neither does a global or a `world` member the rule makes itself or asks about first, since the sandbox runs both. The third and last try goes to its trial whatever the check says. When `@typescript/native` is not installed (such as in the packaged dedicated server), will not start or fails, the check logs one line and skips straight to the trial.
+3. Before starting a trial world, `engine/make/rule-check.ts` runs an in-memory TypeScript 7 (`@typescript/native`) check against `engine/make/rule-world.d.ts` (the type description of `on`, `world`, people, things and every request in `does`, including bundled plugins). Clear mistakes — syntax errors, unknown names, unknown `world` members, misspelled known fields and missing required arguments — are all reported together with line numbers on the existing retry path in milliseconds, without waiting for a trial. Possible nulls and other type mismatches never refuse on their own (they are appended as short hints only when a rule is already refused), and neither does a global or a `world` member the rule makes itself or asks about first, since the sandbox runs both. The third and last try goes to its trial whatever the check says. When `@typescript/native` is not installed (such as in the packaged dedicated server), will not start or fails, the check logs one line and skips straight to the trial.
 4. The rule is tried in a world of its own, with someone standing beside it who talks and walks. One that does not start, goes wrong or is slow is sent back with why, up to three times. After that the best one that kept running is put in, marked rough (one the engine stopped is refused).
 
-`--change id` changes a rule that is there. The ask bar reaches the same writer through the helper's `/rule`, `/imagine` and `/realm`. A realm may also keep a rule under the id `director` (`engine/make/director.mjs`), which watches how people play and stirs things up. The world lets it run only while the realm's record says `director: true` and someone's model answers for the world.
+`--change id` changes a rule that is there. The ask bar reaches the same writer through the helper's `/rule`, `/imagine` and `/realm`. A realm may also keep a rule under the id `director` (`engine/make/director.ts`), which watches how people play and stirs things up. The world lets it run only while the realm's record says `director: true` and someone's model answers for the world.
 
 ## Classical AI runtime
 
@@ -112,12 +112,12 @@ Alongside sandboxed rules, `engine/rules/` and `engine/make/` provide determinis
 
 | Module | Role |
 | --- | --- |
-| `engine/rules/statetree.mjs` | Hierarchical StateTree (`createStateTree`) with event-driven transitions and scheduled per-state tick intervals for AI LOD, a typed per-actor Blackboard with dirty tracking, TTL expiry and bounded snapshots (`createBlackboard`), a Utility AI scorer with response curves and inertia (`evalCurve`, `selectUtility`), and `createCityNpcTree()` (`Routine`, `SmartActivity`, `WeatherShelter`, `ReactStimulus`, `Converse`). |
-| `engine/rules/smart-objects.mjs` | Tile-bucketed XZ Smart Object Registry (`createSmartObjectRegistry`) with reservation locks and lease expiry (`claim`, `release`, `sweepExpired`), MRU anti-repetition (`findBest`), city slot ingestion (`registerCitySlots`), player-made object registration (`registerMadeObject`), and geometric voxel scanning (`scanGeometricAffordances` for rain overhangs, waist-high cover and sittable ledges). |
-| `engine/make/affordances.mjs` | Pure-data affordance validator (`validateAffordances`, allowlisting `sit`, `shelter`, `browse`, `cover`, `spectacle`, `queue`, clamping coordinates inside bounds, capping at 8 slots and stripping unknown fields) and geometric + label auto-tagger (`inferAffordances`). |
-| `engine/rules/stimulus.mjs` | Spatial-hashed Acoustic & Visual Stimulus Event Bus (`createStimulusBus`) with propagation radius, voxel material wall attenuation (`rayAttenuation`), decay and deterministic divergent crowd reactions (`chooseReaction`: `flee`, `shelter`, `film`, `confront`, `call_help`, `glance`). |
-| `engine/rules/sight.mjs` | Line-of-sight engine (`sight`) with XZ spatial-hash bucketing, opt-in `actorToActor: true` NPC-to-NPC witness detection (default `false`), and per-actor LOD throttling (Ring 1 every `KEPT`, Ring 2 every `3 * KEPT`, Ring 3 skipped). |
-| `engine/rules/living-city.mjs` | Unified living-city coordinator (`createLivingCity`) wired lazily into `engine/world.mjs` (~3.3 Hz tick cadence when active): auto-registers player-made `affordances` as Smart Objects, emits stimuli on blasts, crashes, shouts, and creations, serves `GET /world/city` and `POST /world/social`, and feeds `world.city` plus bounded `world.stimulus`, `world.social`, and `world.smartObject` wants. |
+| `engine/rules/statetree.ts` | Hierarchical StateTree (`createStateTree`) with event-driven transitions and scheduled per-state tick intervals for AI LOD, a typed per-actor Blackboard with dirty tracking, TTL expiry and bounded snapshots (`createBlackboard`), a Utility AI scorer with response curves and inertia (`evalCurve`, `selectUtility`), and `createCityNpcTree()` (`Routine`, `SmartActivity`, `WeatherShelter`, `ReactStimulus`, `Converse`). |
+| `engine/rules/smart-objects.ts` | Tile-bucketed XZ Smart Object Registry (`createSmartObjectRegistry`) with reservation locks and lease expiry (`claim`, `release`, `sweepExpired`), MRU anti-repetition (`findBest`), city slot ingestion (`registerCitySlots`), player-made object registration (`registerMadeObject`), and geometric voxel scanning (`scanGeometricAffordances` for rain overhangs, waist-high cover and sittable ledges). |
+| `engine/make/affordances.ts` | Pure-data affordance validator (`validateAffordances`, allowlisting `sit`, `shelter`, `browse`, `cover`, `spectacle`, `queue`, clamping coordinates inside bounds, capping at 8 slots and stripping unknown fields) and geometric + label auto-tagger (`inferAffordances`). |
+| `engine/rules/stimulus.ts` | Spatial-hashed Acoustic & Visual Stimulus Event Bus (`createStimulusBus`) with propagation radius, voxel material wall attenuation (`rayAttenuation`), decay and deterministic divergent crowd reactions (`chooseReaction`: `flee`, `shelter`, `film`, `confront`, `call_help`, `glance`). |
+| `engine/rules/sight.ts` | Line-of-sight engine (`sight`) with XZ spatial-hash bucketing, opt-in `actorToActor: true` NPC-to-NPC witness detection (default `false`), and per-actor LOD throttling (Ring 1 every `KEPT`, Ring 2 every `3 * KEPT`, Ring 3 skipped). |
+| `engine/rules/living-city.ts` | Unified living-city coordinator (`createLivingCity`) wired lazily into `engine/world.mjs` (~3.3 Hz tick cadence when active): auto-registers player-made `affordances` as Smart Objects, emits stimuli on blasts, crashes, shouts, and creations, serves `GET /world/city` and `POST /world/social`, and feeds `world.city` plus bounded `world.stimulus`, `world.social`, and `world.smartObject` wants. |
 
 ## Realms
 

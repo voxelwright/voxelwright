@@ -14,9 +14,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Worker } from 'node:worker_threads'
 import { about } from '../about.mjs'
 import { PASSING } from '../page/told.ts'
-import { blows } from '../rules/blows.mjs'
-import { hands } from '../rules/hands.mjs'
-import { things as livingThings } from '../rules/things.mjs'
+import { blows } from '../rules/blows.ts'
+import { hands } from '../rules/hands.ts'
+import { things as livingThings } from '../rules/things.ts'
 
 const corePath = fileURLToPath(new URL('../page/core.wasm', import.meta.url))
 const worldUrl = new URL('../world.mjs', import.meta.url)
@@ -278,7 +278,7 @@ on('tick', (world, e) => {
   }
 }
 
-// ── 7. #410 items 2, 6, 8, 11, 16 & #400 items 4, 7: rules/things.mjs & blows.mjs unit checks ──
+// ── 7. #410 items 2, 6, 8, 11, 16 & #400 items 4, 7: rules/things.ts & blows.mjs unit checks ──
 {
   const turned = (q, v) => {
     const [x, y, z, w] = q, tx = 2 * (y * v[2] - z * v[1]), ty = 2 * (z * v[0] - x * v[2]), tz = 2 * (x * v[1] - y * v[0])
@@ -388,7 +388,7 @@ on('tick', (world, e) => {
   const offEv = events.find((x) => x.ev === 'ride' && x.e.by === 'page1' && x.e.on === false && x.e.name === 'Alice')
   check(!!offEv, `leaving rider fires ride:false with last known name (${JSON.stringify(offEv?.e ?? null)})`)
 
-  // 7d2. 40-char thing id slicing in things.mjs find() matches thing() for 24-char rule + 16-char thing names.
+  // 7d2. 40-char thing id slicing in things.ts find() matches thing() for 24-char rule + 16-char thing names.
   {
     const longRule = 'long-rule-name-123456789' // 24 chars
     const longThing = 'long-kart-123456' // 16 chars -> `${longRule}-${longThing}` is 41 chars, sliced to 40

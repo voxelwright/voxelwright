@@ -14,7 +14,7 @@ import { car as makeCar, fitCabin } from '../page/living.ts'
 import { NAMED } from '../page/moves.ts'
 import { EACH, figure } from '../page/people.ts'
 import { buildDeliveryVehicle } from '../page/delivery-vehicles.ts'
-import { KEPT } from '../rules/kept.mjs'
+import { KEPT } from '../rules/kept.ts'
 import { here } from './kit.mjs'
 
 const failures = []

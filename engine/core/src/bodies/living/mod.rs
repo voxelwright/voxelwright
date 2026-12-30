@@ -140,7 +140,7 @@ struct Told {
     share: Option<f32>,
 }
 
-/// Whether what moves touches a living thing (#2447, `rules/harm.mjs`): it stands on the world and meets its walls either way.
+/// Whether what moves touches a living thing (#2447, `rules/harm.ts`): it stands on the world and meets its walls either way.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum Spared {
     /// It meets everything, as all things do.

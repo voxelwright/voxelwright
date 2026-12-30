@@ -4,7 +4,7 @@
 //
 //   node plugins/ground/check.mjs
 import { readFileSync } from 'node:fs'
-import { guideFor } from '../../make/rules.mjs'
+import { guideFor } from '../../make/rules.ts'
 import { until, wait, world } from '../../test/plugkit.mjs'
 import { surveying } from './world.mjs'
 
@@ -50,7 +50,7 @@ const WAYS = { north: [0, -1], 'north-east': [1, -1], east: [1, 0], 'south-east'
 
 try {
   const guide = guideFor(await (await fetch(`${w.url}/world/`)).text())
-  check(guide.includes('world.ground(id, {at, within, grid})') && guide.includes("on('ground'") && guide.includes('looks for ground once a second'), 'a model writing rules is shown world.ground, every line of it, and what it hears (the guide, as make/rules.mjs cuts it)')
+  check(guide.includes('world.ground(id, {at, within, grid})') && guide.includes("on('ground'") && guide.includes('looks for ground once a second'), 'a model writing rules is shown world.ground, every line of it, and what it hears (the guide, as make/rules.ts cuts it)')
   await w.post('join', { by: 'wren', at: HOME })
   await w.rule('surveyor', SURVEYOR)
   await until('the surveyor runs', async () => (await w.how('surveyor'))?.running)

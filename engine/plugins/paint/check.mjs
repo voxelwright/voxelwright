@@ -3,7 +3,7 @@
 // (--out keeps the picture), and what is wrong is refused in words. The real server, and a real page.
 //
 //   node plugins/paint/check.mjs [--out picture.png]
-import { guideFor } from '../../make/rules.mjs'
+import { guideFor } from '../../make/rules.ts'
 import { arg, chrome } from '../../test/kit.mjs'
 import { until, wait, world } from '../../test/plugkit.mjs'
 import { CHANGES_A_SECOND, MARKS_A_RULE } from './world.mjs'

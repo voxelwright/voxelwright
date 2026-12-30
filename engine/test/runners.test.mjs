@@ -379,7 +379,7 @@ test('changed.mjs narrows server/rules/make files and covers car checks on engin
     assert.ok(cars.names.has(want), `engine/sf/cars.mjs should cover ${want}`)
   }
 
-  for (const narrow of ['engine/world.mjs', 'engine/serve.mjs', 'engine/plugins.mjs', 'engine/rules/blows.mjs', 'engine/make/rules.mjs']) {
+  for (const narrow of ['engine/world.mjs', 'engine/serve.mjs', 'engine/plugins.mjs', 'engine/rules/blows.ts', 'engine/make/rules.ts']) {
     const cov = covering([narrow])
     assert.ok(!cov.names.has(EVERY), `${narrow} should not expand to EVERY`)
     assert.ok(cov.names.size > 0, `${narrow} should select targeted checks`)

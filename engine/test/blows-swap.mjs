@@ -132,7 +132,7 @@ try {
     w.postMessage({ here: { by: 'cannon-player', name: 'Shooter', at: [662, shotAt[1], shotAt[2]], yaw: 0 } })
     return ask({ ask: { by: 'cannon-player', ball: { from: [674, shotAt[1] - 9, shotAt[2]], speed: [430, 0, 0], radius: 2, kind: 12 | (5 << 8) } } })
   }
-  // (Nothing of another player's reaches someone in their first five seconds: rules/passive.mjs `FRESH`.)
+  // (Nothing of another player's reaches someone in their first five seconds: rules/passive.ts `FRESH`.)
   // (The rule's ball has pushed them by then, and lies still.)
   await wait(1500)
   const before = messages.length

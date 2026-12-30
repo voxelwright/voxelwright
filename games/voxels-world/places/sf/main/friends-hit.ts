@@ -1,5 +1,5 @@
 // Hitting another player in a shared city (#2447): what this page's weapons meet of the others, as it draws them, said to
-// the world with the round and with when it was drawing them. The world decides (engine/rules/hits.mjs) and tells whoever
+// the world with the round and with when it was drawing them. The world decides (engine/rules/hits.ts) and tells whoever
 // was hit; here the mark of a hit is shown at once, as with anybody in the street. Whoever is passive, or down, shows none,
 // and to whoever is passive, or behind their own shield, nobody does.
 import type { Link } from '../../../../../engine/page/link.ts'
@@ -8,7 +8,7 @@ import type { Person } from '../../../../../engine/page/people.ts'
 import type { Aimed } from '../../../../../engine/page/presence.ts'
 import type { RayHit } from '../../../../../engine/page/combat-api.ts'
 import { BONE } from '../../../../../engine/page/ragdoll-bridge.ts'
-import { BLADE_FAR, BLADE_HIT, HURTS, LASER_HIT } from '../../../../../engine/rules/shots.mjs'
+import { BLADE_FAR, BLADE_HIT, HURTS, LASER_HIT } from '../../../../../engine/rules/shots.ts'
 
 type P3 = readonly [number, number, number]
 /** How near a line passes someone in a car, from their seat up to their head, and a blade somebody's middle (cells). */

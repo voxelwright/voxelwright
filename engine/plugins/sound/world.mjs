@@ -46,7 +46,7 @@ export default ({ folk, living, tall, stand, pages, was }) => {
   }
   /** Who a sound is on: the rule's own actor by its name, anyone else as world.people names them. */
   const body = (rule, on) => (typeof on === 'string' && on.length <= 64 ? folk.get(`${rule.id}/${on}`) ?? folk.get(on) : undefined)
-  /** A living thing by the rule's own short name (`${rule.id}-${on}` sliced to 40 chars, matching rules/things.mjs) or full id. */
+  /** A living thing by the rule's own short name (`${rule.id}-${on}` sliced to 40 chars, matching rules/things.ts) or full id. */
   const thingId = (rule, on) => {
     if (typeof on !== 'string' || on.length > 64) return null
     const own = `${rule.id}-${on}`.slice(0, 40)

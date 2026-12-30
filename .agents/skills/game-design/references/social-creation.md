@@ -40,9 +40,9 @@ The facts (each in code, see facts.md):
 
 - In a shared world `engine/world.mjs` runs the one core everyone sees; pages apply its records.
 - A page moves its own player's body, because over a relay every step from the world would arrive late; the world
-  still judges what strikes that body (a ghost box, `BOX` in `engine/rules/blows.mjs`) and tells the page the push.
+  still judges what strikes that body (a ghost box, `BOX` in `engine/rules/blows.ts`) and tells the page the push.
 - `engine/page/link.ts` forwards `blast`, `ignite`, `ball` and `edit` asks, and what weapons fire as `shots`
-  (`engine/rules/shots.mjs`). Cleave, ropes, stunts, delivery, tennis and the eggs act on one page.
+  (`engine/rules/shots.ts`). Cleave, ropes, stunts, delivery, tennis and the eggs act on one page.
 - Rules are the only player-made game logic everyone shares, and only admins put them into a lobby's world.
 
 What follows for design:
@@ -75,7 +75,7 @@ Schell's Lens of Griefing: "What systems in my game are easy to grief?", "How ca
   someone else's thing", `engine/serve/blast-reach.mjs`): a blast by its box, sparks and fire with 3 m to run on, a
   ball along its way through the air. Living things (cars, whoever's) stop none of them and can be destroyed (#2447).
 - What a rule built comes back out only where the cell is still what it made and nobody stands in or on it
-  (`engine/rules/built.mjs`); a made thing is undone whole (`undo` in `engine/make/maker.mjs`).
+  (`engine/rules/built.ts`); a made thing is undone whole (`undo` in `engine/make/maker.ts`).
 
 The principles behind those choices, to keep when adding a verb:
 
@@ -126,20 +126,20 @@ meant to stay at 20 people and grew to 31.
 | | Dreams | Spawn | Voxelwright |
 |---|---|---|---|
 | What is made | sculpts, gadgets, scenes | a game in a git tree | things of cells and rules, in one shared city |
-| How | gadgets and wires, microchips | words to Savi, then code | words to the asker's own model (`maker.mjs`, `rules.mjs`) |
+| How | gadgets and wires, microchips | words to Savi, then code | words to the asker's own model (`maker.ts`, `rules.ts`) |
 | Lineage | remix genealogy | git history | a made thing's `by` and `wish`; the shelf keeps the reply; no remix tree yet |
 | Logic | the same gadgets | per-object scripts and `sim.js` | rules: one string in, wants out, checked by `obey` |
-| Errors told to the maker | | the row, line and field | `refused` with why, and up to three retries in a trial world (`TRIES` in `rules.mjs`) |
+| Errors told to the maker | | the row, line and field | `refused` with why, and up to three retries in a trial world (`TRIES` in `rules.ts`) |
 | What could not be made | | | `CANNOT` lines to `cannot.jsonl` and `POST /world/gap` |
 | Agents | | first-class accounts with caps | seats (`POST /world/join`), actors, minds voiced by someone's model |
 
 Design consequences:
 
-- **At once, then better.** Words the shelf knows are made with no model (`library.mjs`); new words stand first
+- **At once, then better.** Words the shelf knows are made with no model (`library.ts`); new words stand first
   from a quick model and are replaced by the best model's version unless someone holds, moved or drove it
-  (`best.mjs`). This is Gabler's "build the toy first" made into a pipeline: the player plays within a minute and
+  (`best.ts`). This is Gabler's "build the toy first" made into a pipeline: the player plays within a minute and
   the better thing arrives without asking. Keep both halves for anything new that is made by talking.
-- **The first rule is one loop with a way out.** `FIRST` in `rules.mjs` asks for "the one loop that makes it a game
+- **The first rule is one loop with a way out.** `FIRST` in `rules.ts` asks for "the one loop that makes it a game
   with its way out (how what is against the player ends)" and leaves variety and polish to the fuller version. That
   is the loops rule applied to generated games; review a generated rule for its one loop first.
 - **Playable first.** The shelf's nine kept things (`engine/make/kept`) and the realms that use them are our kits.

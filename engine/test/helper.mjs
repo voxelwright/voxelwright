@@ -11,7 +11,7 @@ import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { helper, shaped } from '../helper.mjs'
-import { fetched, isPublic, words } from '../make/link.mjs'
+import { fetched, isPublic, words } from '../make/link.ts'
 import { chrome, serve } from './kit.mjs'
 
 const failures = []
@@ -34,7 +34,7 @@ const model = async (q) => {
   // A change answered as a change is: a few exact edits to the rule as it stands, and a sentence for the player.
   if (q.system.startsWith('You write rules') && q.prompt.includes('is called Pip')) { rulesAsked++; last = q; return { text: "NAME: Someone who waves\nCHANGED: The one who waves is called Pip now.\nCANNOT:\n- nothing\nEDITS:\n<<<<<<< OLD\nname: 'Pim'\n=======\nname: 'Pip'\n>>>>>>> NEW\n", model: 'a kept reply', ms: 0, cost: 0 } }
   if (q.system.startsWith('You write rules')) { rulesAsked++; last = q; return { text: q.prompt.includes("Write this realm's director, as described below.") ? DIRECTS : WAVER, model: 'a kept reply', ms: 0, cost: 0 } }
-  // A realm's place is planned beside its idea (make/plan.mjs): here a plan nothing can be made of, so the realm is made as it was before there were places.
+  // A realm's place is planned beside its idea (make/plan.ts): here a plan nothing can be made of, so the realm is made as it was before there were places.
   if (q.system.startsWith('You design the PLACE')) return { text: '{}', model: 'a kept reply', ms: 0, cost: 0 }
   if (q.system.startsWith('Someone in a world made of small cubes')) { imagined++; return { text: DUSK, model: 'a kept reply', ms: 0, cost: 0 } }
   asked++; last = q; return { text: JSON.stringify(CRATE), model: 'a kept reply', ms: 0, cost: 0 }

@@ -13,7 +13,7 @@ import { puttingBack } from '../put-back.mjs'
 import { ECHO, LOG, NOW, frame, kept, words as told } from '../serve/protocol.mjs'
 import { folded } from '../serve/fold.mjs'
 import { mended, shorter } from '../serve/mended.mjs'
-import { ROUND, WAVE } from '../rules/shots.mjs'
+import { ROUND, WAVE } from '../rules/shots.ts'
 import { serve } from './kit.mjs'
 
 const failures = []

@@ -1,4 +1,4 @@
-// Records what the base (70f526e9, make/library.mjs `guess`) answers for every phrasing test/words.mjs reads
+// Records what the base (70f526e9, make/library.ts `guess`) answers for every phrasing test/words.mjs reads
 // (test/phrasings.mjs), on what comes with the engine alone and with the made-up shelf beside it, into
 // test/words-base.json. Run once; again only if make/kept/ or the phrasings change (the check then says so).
 //
@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { SHIPPED } from '../make/library.mjs'
+import { SHIPPED } from '../make/library.ts'
 import { called, entriesOf, texts, writeMadeUp } from './phrasings.mjs'
 import { here } from './kit.mjs'
 
@@ -16,8 +16,8 @@ const dir = mkdtempSync(join(tmpdir(), 'engine-words-base-')), mine = join(dir, 
 mkdirSync(mine); mkdirSync(empty)
 try {
   // The base's library, loaded from a file of its own: its shelves are named here, not found beside it.
-  writeFileSync(join(dir, 'library.mjs'), execFileSync('git', ['show', `${BASE}:engine/make/library.mjs`], { cwd: here }))
-  const { library } = await import(join(dir, 'library.mjs'))
+  writeFileSync(join(dir, 'library.ts'), execFileSync('git', ['show', `${BASE}:engine/make/library.ts`], { cwd: here }))
+  const { library } = await import(join(dir, 'library.ts'))
   writeMadeUp(mine)
   const out = { base: BASE, shelves: {} }
   for (const [name, own] of [['shipped', empty], ['made up', mine]]) {

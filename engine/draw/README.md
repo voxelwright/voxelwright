@@ -1,6 +1,6 @@
 # engine/draw
 
-The builder of drawn things. An image model draws a wish as one sheet of five parallel views (left, right, front, rear, top), and this folder carves and paints cells from those views. The helper runs it for a typed wish nothing kept answers; the rest of the flow (the drawer, the model's facts, the checks against its size) is in [making](../../guide/making.md#a-drawn-thing) and `../make/drawn.mjs`.
+The builder of drawn things. An image model draws a wish as one sheet of five parallel views (left, right, front, rear, top), and this folder carves and paints cells from those views. The helper runs it for a typed wish nothing kept answers; the rest of the flow (the drawer, the model's facts, the checks against its size) is in [making](../../guide/making.md#a-drawn-thing) and `../make/drawn.ts`.
 
 It is Python because the work is image labelling, opening and distance sums that numpy and scipy already do well. A second copy in JavaScript would be one more thing to keep right.
 
@@ -24,7 +24,7 @@ uv run python check.py ../test/drawn/racer.png       # prints ok, or FAIL and wh
 uv run python build.py sheet.png out.bin 224         # one sheet by hand: 224 cells along its longest side
 ```
 
-The helper starts `build.py` in this folder with uv's project option pointed here, and with no key in its environment (`builder` in `../make/drawn.mjs`).
+The helper starts `build.py` in this folder with uv's project option pointed here, and with no key in its environment (`builder` in `../make/drawn.ts`).
 
 ## Check it
 

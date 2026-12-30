@@ -30,9 +30,9 @@ produce any output" when a command prints nothing, "to enhance clarity" (see `ag
 ## Our rules API as an API
 
 - **Who writes against it.** People in the Workshop, and their models, from the guide text the world serves
-  (`RULES` in `engine/serve.mjs`, filtered by `guideFor` in `engine/make/rules.mjs`). A model learns only what the
+  (`RULES` in `engine/serve.mjs`, filtered by `guideFor` in `engine/make/rules.ts`). A model learns only what the
   guide says and what errors tell it.
-- **What holds it.** Each rule runs in QuickJS in a thread of its own (`engine/rules/box.mjs`); what comes out is
+- **What holds it.** Each rule runs in QuickJS in a thread of its own (`engine/rules/box.ts`); what comes out is
   data that `obey` in `engine/world.mjs` checks field by field. Errors go to the rule's `error`, the last 8 under
   `errors` in `GET /world/rules`.
 - **Depth.** Ousterhout: "one of the best ways to produce a deep API is to make it general-purpose", and "Push

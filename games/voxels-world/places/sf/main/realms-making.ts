@@ -192,7 +192,7 @@ export function createRealmsAndMaking(deps: RealmsMakingDeps): RealmsMakingContr
     setRunning, setFlames, setAdopted, later, asker, made, making, gather, kept, realms,
   } = deps
 
-  // What a rule says this person's body can do, and how fast the world goes (rules/bodies.mjs): the world's clock is
+  // What a rule says this person's body can do, and how fast the world goes (rules/bodies.ts): the world's clock is
   // everyone's but those a rule spares, who move as they always did while all else slows.
   // The world confirms shared contacts. A page applies only the blows addressed to its own body.
   if (far) far.onblow = takesBlows({ me, live: () => far.live, busy: deps.recoveryBusy, hurt: deps.damagePlayer })

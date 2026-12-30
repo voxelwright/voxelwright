@@ -15,7 +15,7 @@ import { numbers } from '../page/living/types.ts'
 import { defaultPreset, parsePreset } from '../page/race-tuner.ts'
 import { HANDLING } from '../sf/fleet.mjs'
 import { controlsOf } from '../page/living/types.ts'
-import { KEPT } from '../rules/kept.mjs'
+import { KEPT } from '../rules/kept.ts'
 import { airOf, ASPHALT, createLab, crest, DRIVES, driveOn, DT, KMH, hashOf, holdScript, holdSweep, LAUNCH, loadCar, openCore, PAD_Y, replay, rotate, slideOf, SPEC, stopOf, WIDE_PAD } from './lib/drive-lab.ts'
 
 const arg = (name) => { const i = process.argv.indexOf(`--${name}`); return i < 0 ? undefined : process.argv[i + 1] }

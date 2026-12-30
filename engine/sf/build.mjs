@@ -145,8 +145,8 @@ realm.proto = PROTO
 // Its billboards and banner (sf/boards.json, edited with sf/boards.mjs): in the page's own record, so nothing more is asked for.
 realm.signs = seated(JSON.parse(readFileSync(join(root, 'sf', 'boards.json'), 'utf8')))
 
-// A module the page reaches is TypeScript (stripped) or the engine's own JavaScript shared with Node (make/*.mjs: the
-// maker, page/maker.ts): both are written `.js`, which every host sends as a script.
+// A module the page reaches is TypeScript (stripped) and so is what it shares with Node (make/*.ts: the
+// maker, page/maker.ts), beside a little JavaScript: both are written `.js`, which every host sends as a script.
 const NAMED = /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s*|new URL\(\s*)(['"`])(\.{1,2}\/[^'"`?$]+?)\.(ts|mjs)\b/g
 const js = (text) => text.replace(NAMED, '$1$2$3.js')
 const files = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]))
@@ -838,13 +838,13 @@ for (const k of realm.kept ?? []) {
 }
 
 // ── The shelf (#526, page/maker.ts): what came with the engine (make/kept), made in the page from its cells with no
-// model where the realm's rules let a visitor make things. An index the word rule reads (make/meant.mjs), and a file a
+// model where the realm's rules let a visitor make things. An index the word rule reads (make/meant.ts), and a file a
 // thing, fetched only once the bar is used. Not the asker's own shelf on this machine (~/.village/engine/library):
 // what came with the engine only. Each is kept as cells (`made`): a page runs no program, so one without is no use.
 // What a thing is called is what it is (a market stall, a saloon car): a make's name is a trademark, and a shelf for
 // visitors names none (sf/kept.mjs).
 if (realm.rules?.making) {
-  const { library } = await import('../make/library.mjs')
+  const { library } = await import('../make/library.ts')
   const entries = await library(join(out, '.no-shelf'), [join(root, 'make', 'kept')]).all()
   const index = []
   for (const e of entries.sort((a, b) => a.id.localeCompare(b.id))) {

@@ -11,19 +11,19 @@
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createBarkEngine, classifySocialSpeech, districtTone, generateBark } from '../rules/barks.mjs'
+import { createBarkEngine, classifySocialSpeech, districtTone, generateBark } from '../rules/barks.ts'
 import { door, key } from '../mind/door.ts'
 import { noted, readNotes } from '../mind/form.ts'
 import { mind as mindModel } from '../mind/model.ts'
-import { createSmartObjectRegistry } from '../rules/smart-objects.mjs'
-import { computeSearchWaypoints, createDispatch } from '../rules/dispatch.mjs'
+import { createSmartObjectRegistry } from '../rules/smart-objects.ts'
+import { computeSearchWaypoints, createDispatch } from '../rules/dispatch.ts'
 import {
   WITNESSED_MOST,
   createMemory,
   descriptorOf,
   descriptorsMatch,
   propagateGossip,
-} from '../rules/memory.mjs'
+} from '../rules/memory.ts'
 
 const failures = []
 const check = (ok, what) => {
@@ -424,7 +424,7 @@ const check = (ok, what) => {
   const penAfter = so.mruPenaltyFor('npc1', so.getSlot('bench#0'), 20)
   check(penBefore > 0 && penAfter === 0, `smart-objects sweepExpired actually deletes stale actorMru entry (before=${penBefore.toFixed(2)}, afterAt20=${penAfter})`)
 
-  // #402 item 3: barks.mjs prunes both maxExchanges overflow and stale (> 2 * escalationWindow) exchanges.
+  // #402 item 3: barks.ts prunes both maxExchanges overflow and stale (> 2 * escalationWindow) exchanges.
   const barksCap = createBarkEngine({ escalationWindow: 10, maxExchanges: 2 })
   barksCap.interact({ actorId: 'npc1', subjectId: 'p1', action: 'greet', now: 0 })
   barksCap.interact({ actorId: 'npc2', subjectId: 'p1', action: 'greet', now: 1 })

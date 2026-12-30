@@ -11,16 +11,16 @@ import { homedir, tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { make, put, undo } from '../make.mjs'
-import { ran as runsOf, read as readCells, written } from '../make/cells.mjs'
-import { turned } from '../make/alive.mjs'
-import { importTo } from '../make/import.mjs'
+import { ran as runsOf, read as readCells, written } from '../make/cells.ts'
+import { turned } from '../make/alive.ts'
+import { importTo } from '../make/import.ts'
 import { fineCar } from '../page/living.ts'
 import { fineCarLook } from './fixtures/coupe-shell.ts'
-import { library, recalled } from '../make/library.mjs'
-import { BRIEF } from '../make/brief.mjs'
-import { ROWS_MOST, read, rows as formRows } from '../make/form.mjs'
-import { reply } from '../make/model.mjs'
-import { at, send } from '../make/served.mjs'
+import { library, recalled } from '../make/library.ts'
+import { BRIEF } from '../make/brief.ts'
+import { ROWS_MOST, read, rows as formRows } from '../make/form.ts'
+import { reply } from '../make/model.ts'
+import { at, send } from '../make/served.ts'
 import { serve } from './kit.mjs'
 
 const failures = []
@@ -153,7 +153,7 @@ try {
   const refusedByWorld = await send(world, [[0, 5000, 200, 0, 10]], 'check')
   check(refusedByWorld.state === 'not there' && /refused/.test(refusedByWorld.why) && (await done()) === count + 1, `what the world's own check refuses is not there (${say(refusedByWorld)})`)
 
-  // ── Cells (make/cells.mjs): a reply that is the thing's cells, data only ──
+  // ── Cells (make/cells.ts): a reply that is the thing's cells, data only ──
   // A bench of 2.5 cm cells: a seat on four legs, a back, two colours.
   const grid = (w, h, d, fill) => { const c = new Uint16Array(w * h * d); for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) c[(y * d + z) * w + x] = fill(x, y, z); return c }
   const WOOD = 10 | (26 << 8), STEEL = 12 | (3 << 8)
@@ -187,7 +187,7 @@ try {
   const cli = execFileSync(process.execPath, [join(import.meta.dirname, '..', 'make.mjs'), 'a bench', '--world', world, '--at', '1200,4070', '--cells', '--reply', file, '--journal', journal], { encoding: 'utf8' })
   check(/^made a bench/m.test(cli), `make.mjs --reply file --cells makes it (${cli.trim().split('\n').at(-2)?.trim().slice(0, 80)})`)
 
-  // ── Made before, made at once (make/library.mjs) ──
+  // ── Made before, made at once (make/library.ts) ──
   const shelfDir = join(dir, 'library'), shelf = library(shelfDir, [])
   await shelf.keep('a park bench', '', BENCH, { name: 'a bench', model: 'a kept reply', form: 'cells', grade: 'best', made: BENCH, stands: true })
   const entry = await shelf.find('a park bench please')
@@ -231,7 +231,7 @@ try {
   // At once: the old way waited four seconds to see a thing stand, and gave the same state.
   check(quietIn < 1500, `the step was there in ${Math.round(quietIn)} ms, with no wait to see it stand`)
   check(fell2.state !== 'there' && quiet.state === 'there', `a slab on nothing is not there (${say(fell2)}, ${Math.round(fellIn)} ms); a step on the ground is there at once (${say(quiet)})`)
-  // ── A living thing as a reply (#245, make/alive.mjs): what is refused, and turned whole to face ──
+  // ── A living thing as a reply (#245, make/alive.ts): what is refused, and turned whole to face ──
   {
     const car = fineCar([0, 0, 0]), look = fineCarLook()
     const living = { scheme: 'drive', motor: car.motor, seats: car.seats, eye: car.eye, look: [{ size: look.size, per: look.per, low: look.low, ...runsOf(look.cells) }], facts: { measured: { top_kmh: 72 } } }

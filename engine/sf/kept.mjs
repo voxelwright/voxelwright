@@ -1,4 +1,4 @@
-// A kept living thing as a plain file a static page reads (#450): the shelf's record (make/cells.mjs reads it, with
+// A kept living thing as a plain file a static page reads (#450): the shelf's record (make/cells.ts reads it, with
 // its body, motor, seats and look in finer cells) written as living.ts `Making` has it, its cells as runs: a count
 // and a kind, both unsigned LEB128, in base64 (`runs`), which the page reads back (main.ts `unrun`). A car's look is
 // a few million cells, nearly all air, so this is about 40 times smaller than the cells themselves.
@@ -7,7 +7,7 @@
 //
 //   node sf/kept.mjs <record.json> <out.json> [--name "a grey saloon"]
 import { readFileSync, writeFileSync } from 'node:fs'
-import { read } from '../make/cells.mjs'
+import { read } from '../make/cells.ts'
 import { cleanInterior, cleanShell, clipInteriorToShell, paintOf, polishShelfCar } from './sculpt-cars.mjs'
 
 const [from, to] = process.argv.slice(2)

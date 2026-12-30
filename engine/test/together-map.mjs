@@ -25,7 +25,7 @@ const painted = (p, m, colour, r = 9) => p.eval((e, m, colour, r) => {
   for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 200 && want.every((c, j) => Math.abs(d[i + j] - c) < 26)) same++
   return same / (k * k)
 }, m, colour, r)
-/** Set down somewhere (cells) once the street there has come in, or after twenty seconds without all of it: the rig's own `put` waits two minutes. Then until the other has them there: the world grants going far at once only every ten seconds (rules/honest-place.mjs). */
+/** Set down somewhere (cells) once the street there has come in, or after twenty seconds without all of it: the rig's own `put` waits two minutes. Then until the other has them there: the world grants going far at once only every ten seconds (rules/honest-place.ts). */
 const stand = async (p, x, z, yaw = 0) => {
   await p.eval((e, x, z, yaw) => { e.me.walk(false); Object.assign(e.pose, { x: x / 10, y: e.ground(x / 10, z / 10) + 3, z: z / 10, yaw, pitch: -0.15 }) }, x, z, yaw)
   await wait(700)

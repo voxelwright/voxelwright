@@ -9,28 +9,28 @@
 //   --facing south|north|east|west   which way its front faces (default: towards --from, or south)
 //   --model opus                     which of your models makes it (sonnet is about twice as fast and plainer)
 //   --program                        the reply is a program that lays the thing in cells as fine as 1.25 cm (minutes, far more detail)
-//   --cells                          the reply is cells (make/cells.mjs): what a picture was carved into, or a thing kept once made
+//   --cells                          the reply is cells (make/cells.ts): what a picture was carved into, or a thing kept once made
 //   --reply file                     a reply kept in a file stands in for the model (no model is run)
 //   --dry                            make and check it, send nothing
-//   --fresh                          ask the model even if the wish was made before and is kept (make/library.mjs; --library dir)
+//   --fresh                          ask the model even if the wish was made before and is kept (make/library.ts; --library dir)
 //   --times                          say how long each stage took
 //   --by name  --journal file  --claude path
 //
 // The model is your own Claude Code, run on this machine with no tools, and its reply is data: a list of boxes
-// (make/form.mjs), checked, turned into cells here, and sent to the world as one ordinary edit that the world
+// (make/form.ts), checked, turned into cells here, and sent to the world as one ordinary edit that the world
 // takes whole or not at all. The world's server never runs a model.
 import { appendFile, mkdir, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { fieldKeys } from './make/form.mjs'
-import { LIBRARY, library, recalled } from './make/library.mjs'
-import { made as programmed, refused as stopped } from './make/program.mjs'
-import { reply as ask } from './make/model.mjs'
-import * as maker from './make/maker.mjs'
-import { gaze, people, served } from './make/served.mjs'
+import { fieldKeys } from './make/form.ts'
+import { LIBRARY, library, recalled } from './make/library.ts'
+import { made as programmed, refused as stopped } from './make/program.ts'
+import { reply as ask } from './make/model.ts'
+import * as maker from './make/maker.ts'
+import { gaze, people, served } from './make/served.ts'
 
-// What the maker is handed here (make/maker.mjs): a world's server by its address, a journal that is a file on this
+// What the maker is handed here (make/maker.ts): a world's server by its address, a journal that is a file on this
 // machine, the model that is the asker's own binary, and the box a reply that is a program runs in.
 maker.useProgram({ made: programmed, refused: stopped })
 export const JOURNAL = join(homedir(), '.village', 'engine', 'made.jsonl')
@@ -39,7 +39,7 @@ const journalAt = (file) => ({
   async note(line) { await mkdir(dirname(file), { recursive: true }); await appendFile(file, JSON.stringify({ at: new Date().toISOString(), ...line }) + '\n') },
   async lines() { try { return (await readFile(file, 'utf8')).split('\n').filter(Boolean).map((l) => JSON.parse(l)) } catch { return [] } },
 })
-/** A world as an address is the server there; one handed in whole (make/maker.mjs `World`) is taken as it is. */
+/** A world as an address is the server there; one handed in whole (make/maker.ts `World`) is taken as it is. */
 const worldOf = (world) => (typeof world === 'string' ? served(world) : world)
 const handed = (o) => ({ ...o, world: worldOf(o.world), journal: typeof o.journal === 'object' ? o.journal : journalAt(o.journal ?? JOURNAL) })
 
@@ -75,7 +75,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (!wish || !where) { console.error('node make.mjs "what to make" --world URL (--me | --at x,z | --from x,y,z --toward dx,dy,dz)'); process.exit(2) }
   const canned = flag('reply')
   const model = canned ? async () => ({ text: await readFile(canned, 'utf8'), model: `a reply kept in ${canned} (no model was run)`, ms: 0, cost: 0 }) : (q) => ask({ ...q, model: flag('model') ?? 'opus', effort: flag('effort'), binary: flag('claude') ?? 'claude', limit: has('program') ? 1_200_000 : undefined })
-  // Made before (make/library.mjs): a wish kept on this machine or with the engine is made from what was kept, with no model.
+  // Made before (make/library.ts): a wish kept on this machine or with the engine is made from what was kept, with no model.
   const known = !canned && !fill && !has('fresh') ? await library(flag('library') ?? LIBRARY).find(wish, '', fieldKeys()) : null
   if (known) console.log(`  made before as ${known.name}: no model is asked`)
   const r = await make({ wish, world, where, fill, grow: flag('grow') ?? 'cap', facing: flag('facing'), by, journal, model, how: has('program') ? 'program' : has('cells') ? 'cells' : 'parts', dry: has('dry'), say: (s) => console.log(`  ${s}`), ...(known ? recalled(known) : {}) })

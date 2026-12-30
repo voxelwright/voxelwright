@@ -8,7 +8,7 @@
 //   POST /workshop/send  {brief, again}   starts the session with exactly that brief: {thread, link}. `again: true` is the
 //                                  owner's yes, given once and here, to asking the rules that wanted it again when it is in the game
 //
-// Where gaps come from. This machine's own list (make/rules.mjs writes it) and the world's server (`GET /gaps`:
+// Where gaps come from. This machine's own list (make/rules.ts writes it) and the world's server (`GET /gaps`:
 // what anyone's model, on anyone's machine, could not do in a realm of that server, with who asked). The same line
 // from several asks is one gap, with how many times and by whom.
 //
@@ -35,7 +35,7 @@ import { appendFile, mkdir, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { CANNOT } from '../make/rules.mjs'
+import { CANNOT } from '../make/rules.ts'
 
 export const placement = (w) => Array.isArray(w?.at) && w.at.length === 3 && w.at.every(Number.isFinite) && ['north', 'east', 'south', 'west'].includes(w.facing) ? { at: w.at, facing: w.facing } : undefined
 
@@ -79,7 +79,7 @@ Your branch is ${branch}, made from origin/main. One commit, subject "[#264] <wh
 `
 
 /**
- * @param journal  where what models could not do is written down (make/rules.mjs CANNOT): one JSON line an ask
+ * @param journal  where what models could not do is written down (make/rules.ts CANNOT): one JSON line an ask
  * @param world    the world's server, whose own list of gaps is read too (unsaid: this machine's list only)
  * @param kept     where what was sent is written down
  * @param project  the T3 Code project a session is started in: a path inside it (unsaid: the checkout this repository's worktrees hang from)

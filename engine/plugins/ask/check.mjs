@@ -2,7 +2,7 @@
 // their boxes. How long an ask and its answer take is measured by the asker's own clock.
 //
 //   node plugins/ask/check.mjs
-import { guideFor } from '../../make/rules.mjs'
+import { guideFor } from '../../make/rules.ts'
 import { until, wait, world } from '../../test/plugkit.mjs'
 
 const w = await world(), { check } = w

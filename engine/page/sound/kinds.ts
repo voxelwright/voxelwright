@@ -6,7 +6,7 @@
 import type { Patch } from './patch.ts'
 import { tagCue, cueOf, tagCues } from './ai.ts'
 
-/** The core's materials by number (core/src/kinds.rs), as form.mjs names them. */
+/** The core's materials by number (core/src/kinds.rs), as form.ts names them. */
 export const MATERIALS = ['air', 'earth', 'rock', 'grass', 'sand', 'water', 'asphalt', 'concrete', 'brick', 'plaster', 'wood', 'glass', 'steel', 'leaves', 'roofing', 'lamp'] as const
 
 /** Struck: by a tool, or as a piece of it lands. */

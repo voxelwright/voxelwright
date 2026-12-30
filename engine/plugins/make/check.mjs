@@ -4,7 +4,7 @@
 // a stall-keeper who hands over what is asked for, and a gardener who plants a tree where told.
 //
 //   node plugins/make/check.mjs
-import { guideFor } from '../../make/rules.mjs'
+import { guideFor } from '../../make/rules.ts'
 import { until, wait, world } from '../../test/plugkit.mjs'
 
 const w = await world(), { check } = w

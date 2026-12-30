@@ -198,7 +198,7 @@ export function connect(o: { hud: Hud; input: Input; wish: Making; /** The ask t
     else say([stage.state === 'refused' ? 'It could not be built from that answer' : 'It did not stand', ['quiet', counted]], undefined, 9000)
   })
   const what = (ask: Ask | null) => (ask?.wish ? ask.wish : ask?.picture ? 'what your picture shows' : 'that')
-  /** Explicit user Stop rejection: `maker.mjs` treats `AbortError` / `aborted` as a hard stop and will not fall back to an earlier `best`. */
+  /** Explicit user Stop rejection: `maker.ts` treats `AbortError` / `aborted` as a hard stop and will not fall back to an earlier `best`. */
   const abortError = () => Object.assign(new Error('let go'), { name: 'AbortError', aborted: true })
 
   /** One answer from what is connected, the wait shown as it streams; a reason that is not the visitor's to fix is said and the wish let go. */

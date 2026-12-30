@@ -4,8 +4,8 @@
 // who got out at 184 cells a second was sent off at 1,839, and flew 529 m. One blow is one push.
 //
 //   node test/shoves.mjs
-import { heldPushes, ONE_BLOW, shoves, THROWN_MOST } from '../rules/shoves.mjs'
-import { blows } from '../rules/blows.mjs'
+import { heldPushes, ONE_BLOW, shoves, THROWN_MOST } from '../rules/shoves.ts'
+import { blows } from '../rules/blows.ts'
 import { createLab, FLAT_STRIP, loadCar, openCore, PAD_Y } from './lib/drive-lab.ts'
 
 const failures = []

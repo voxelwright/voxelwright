@@ -1,10 +1,10 @@
 // Riding together (#2447): which seat of a car this page's person takes, how they are asked for it, and what a passenger's
-// keys do. The seats and their names are engine/rules/car-seats.mjs's, and who has which is the world's to say
-// (engine/rules/things.mjs): here a seat is asked for first and sat in once the world says yes.
+// keys do. The seats and their names are engine/rules/car-seats.ts's, and who has which is the world's to say
+// (engine/rules/things.ts): here a seat is asked for first and sat in once the world says yes.
 import { actions } from "../../../engine/page/actions.ts"
 import type { Rode, Seat } from "../../../engine/page/link.ts"
 import type { Thing } from "../../../engine/page/living/types.ts"
-import { seatsOf, sideOf } from "../../../engine/rules/car-seats.mjs"
+import { seatsOf, sideOf } from "../../../engine/rules/car-seats.ts"
 import type { LivingShared } from "./state.ts"
 
 /** A place in a car: its name, its place in the record's list, and where the feet go (cells from the low corner). */
@@ -18,7 +18,7 @@ const STEP_OUT = 30, TWICE = 3
 const MEANT = 3
 /** The world has this long to answer who may sit where (ms). */
 const ANSWER = 4000
-/** Said when the world has this page's person somewhere else yet: after two jumps by the map within ten seconds (rules/honest-place.mjs). */
+/** Said when the world has this page's person somewhere else yet: after two jumps by the map within ten seconds (rules/honest-place.ts). */
 export const LAGS = 'The city is still catching up with where you are. Try again in a few seconds.'
 /** The words for a seat asked for and not had. */
 const REFUSED: Record<Exclude<Rode, 'ok'>, string> = {

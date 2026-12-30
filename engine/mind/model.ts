@@ -1,5 +1,5 @@
 // The model that voices people (#264): the owner's own Claude Code, on their own machine and subscription, one
-// process for one reply. As the maker's (make/model.mjs) it has no tools, no servers, no settings, no session and an
+// process for one reply. As the maker's (make/model.ts) it has no tools, no servers, no settings, no session and an
 // empty folder; why each flag: .agents/skills/claude-code-headless/SKILL.md. Three things differ, all for speed
 // (measured on an M1 Pro, November 13, 2026; the numbers are in the cell-engine skill):
 //   - its words are read as they come (`--include-partial-messages`), so the first sentence can be said at once;

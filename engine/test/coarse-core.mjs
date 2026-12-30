@@ -110,7 +110,7 @@ function buildSyntheticAssembledCar(occupants, s = 0.20, bar = false) {
   const maskPng = writePng(4, 4, maskRgba)
 
   // Pack minimal GLB v2 with `outside` node + an extra `cabin` node (proving #1214's cabin node is ignored
-  // by `core.mjs` and `coregate.mjs`) + embedded `extras.maskTexture`.
+  // by `core.ts` and `coregate.mjs`) + embedded `extras.maskTexture`.
   const cabinOut = { pos: [], idx: [], uvs: [] }
   if (bar) pushBox(cabinOut, -0.3, -0.1, 1.42, 1.56, -0.6, 0.6, 0.1) // a patrol car's light bar, standing on the roof
   else pushBox(cabinOut, -0.5, 0.5, 0.4, 2.2, -0.4, 0.4, 2) // deliberately tall cabin box protruding well above roof

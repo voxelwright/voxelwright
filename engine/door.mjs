@@ -33,9 +33,9 @@ import { text } from './text.mjs'
 import { CHUNK, CHUNK_LEAST, PROTO, fingerprintOf, gathered, signed, unlike } from './page/wire.ts'
 import { BODIES, ECHO, REPLACED, STATE } from './page/frames.ts'
 import { Line, Newest } from './serve/newest.mjs'
-import { PAGE_STAYS, SEATS } from './rules/car-seats.mjs'
-import { shotsCost } from './rules/shots.mjs'
-import { colourOf } from './rules/player-colour.mjs'
+import { PAGE_STAYS, SEATS } from './rules/car-seats.ts'
+import { shotsCost } from './rules/shots.ts'
+import { colourOf } from './rules/player-colour.ts'
 
 const scrypt = promisify(scryptCb)
 /** A down channel's bytes in flight before the door waits for it to drain, and where it starts sending again. */
@@ -102,7 +102,7 @@ const ROUTES = [
   { m: 'POST', p: '/world/say', who: 'all', by: 'body', rate: 'say', why: 'talking: heard by whoever is near' },
   { m: 'POST', p: '/world/act', who: 'all', by: 'body', rate: 'act', why: 'doing what a rule offers (playing its game)' },
   { m: 'POST', p: '/world/pick', who: 'all', by: 'body', rate: 'act', why: 'picking from what a rule shows' },
-  { m: 'POST', p: '/world/valet', who: 'all', by: 'body', rate: 'valet', most: 1 << 20, why: 'a car of one\'s own brought near, or the one they sit in mended: the world holds each person to one (rules/valet.mjs)' },
+  { m: 'POST', p: '/world/valet', who: 'all', by: 'body', rate: 'valet', most: 1 << 20, why: 'a car of one\'s own brought near, or the one they sit in mended: the world holds each person to one (rules/valet.ts)' },
   { m: 'POST', p: '/world/drive', who: 'all', by: 'drive', rate: 'drive', why: 'riding a living thing: only the one this connection is on' },
   { m: 'POST', p: '/world/passive', who: 'all', by: 'body', rate: 'act', why: 'going passive and leaving it: only for oneself' },
   // Asking about the world: answers, nothing changed
@@ -870,7 +870,7 @@ export function door(o) {
       const r = await fetch(`${o.world}${path}`, { method: h.m, headers: route.rate === 'fine' && !c.admin ? { 'x-world-stranger': c.you } : {}, signal: AbortSignal.any([abort.signal, AbortSignal.timeout(30_000)]), ...(h.m === 'POST' ? { body: json ? JSON.stringify(json) : raw } : {}) })
       let bytes = Buffer.from(await r.arrayBuffer())
       // Where this page's person is: a thing it makes is made near there (serve.mjs `stranger`). It is where the world has
-      // them, not what the page wrote (rules/honest-place.mjs); an admin's word is taken. The page is told only if it is held.
+      // them, not what the page wrote (rules/honest-place.ts); an admin's word is taken. The page is told only if it is held.
       if (route.by === 'here' && r.ok) {
         const has = c.admin ? json : JSON.parse(bytes.toString('utf8'))
         if (has.at && telling > (c.told ?? 0)) { c.told = telling; c.at = has.at.slice() }

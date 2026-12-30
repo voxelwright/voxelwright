@@ -1,4 +1,4 @@
-// Players can hurt each other (#2447): whom a page says it hit, and what the world makes of it (engine/rules/hits.mjs).
+// Players can hurt each other (#2447): whom a page says it hit, and what the world makes of it (engine/rules/hits.ts).
 // The shape of a hit; a table of shots that land and that do not; a shot at a runner over lines late and uneven, played by
 // hand from seeds with the page's own drawing of others and its own queue; the way back from a knockout; and a real
 // server. No browser, no GPU.
@@ -14,12 +14,12 @@ import { doorClock } from '../../../engine/page/door-clock.ts'
 import { personTrack } from '../../../engine/page/person-track.ts'
 import { PlayerHealth } from '../../../kits/combat/player-health.ts'
 import { WEAPONS } from '../../../kits/combat/combat-tools.ts'
-import { hits as hitting } from '../../../engine/rules/hits.mjs'
-import { harm as harms } from '../../../engine/rules/harm.mjs'
-import { honestPlaces } from '../../../engine/rules/honest-place.mjs'
-import { FRESH, FRESH_AGAIN, passives } from '../../../engine/rules/passive.mjs'
-import { mark, markHeard } from '../../../engine/rules/sampled.mjs'
-import { BLADE_HIT, HIT_OLDEST, hitCost, HITS_MOST, hitsTold, HURTS, LASER, LASER_HIT, ROUND, speedFor } from '../../../engine/rules/shots.mjs'
+import { hits as hitting } from '../../../engine/rules/hits.ts'
+import { harm as harms } from '../../../engine/rules/harm.ts'
+import { honestPlaces } from '../../../engine/rules/honest-place.ts'
+import { FRESH, FRESH_AGAIN, passives } from '../../../engine/rules/passive.ts'
+import { mark, markHeard } from '../../../engine/rules/sampled.ts'
+import { BLADE_HIT, HIT_OLDEST, hitCost, HITS_MOST, hitsTold, HURTS, LASER, LASER_HIT, ROUND, speedFor } from '../../../engine/rules/shots.ts'
 import { friendsHit, shootable } from '../places/sf/main/friends-hit.ts'
 import { weaponPose } from '../../../engine/page/weapon-pose.ts'
 import { traceFirearmImpact, traceWorldRay } from '../../../engine/page/ray-hit.ts'

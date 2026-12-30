@@ -82,7 +82,7 @@ and tests for `master/`.
 ## What creators and agents write against
 
 - **Rules** (`engine/rules/`, `engine/world.mjs`): a rule is text, run in QuickJS in a thread of its own
-  (`rules/box.mjs`: 32 MB memory, a call stopped after about 10 ms of interpreter steps). It answers events with
+  (`rules/box.ts`: 32 MB memory, a call stopped after about 10 ms of interpreter steps). It answers events with
   `on(event, (world, e) => ...)`: 19 in the guide on this date (`start`, `said`, `spoke`, `tick`, `landed`, `crossed`,
   `broke`, `arrived`, `ride`, `struck`, `held`, `thrown`, `put`, `act`, `pick`, `near`, `thought`, `read`,
   `refused`). It asks for things with `world.<name>(...)`, most taking an object, some an id or kind first
@@ -90,7 +90,7 @@ and tests for `master/`.
   every field (`obey` in `world.mjs`); a rejected request sets the rule's `error` through `wrong(...)`, shown under
   `error` in `GET /world/rules` with the last 8 errors (`serve.mjs`'s guide text).
 - The guide a model writes rules from is the `RULES` part of the world's guide in `engine/serve.mjs`, filtered by
-  `guideFor` in `engine/make/rules.mjs`.
+  `guideFor` in `engine/make/rules.ts`.
 - **Plugins** (`engine/plugins.mjs`, `engine/plugins/<name>/`): `world.mjs` (one file, `export default (world) =>
   ({does, dropped, state, close, recored})`), optional `page.ts`, `guide.txt` (lines a model is shown) and
   `check.mjs`. A plugin that fails to load keeps the previous version and says why under `GET /plugins`.

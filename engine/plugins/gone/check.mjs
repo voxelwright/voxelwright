@@ -2,7 +2,7 @@
 // (That a taken resident walks back to its round is checked with pages, in test/taken.mjs.)
 //
 //   node plugins/gone/check.mjs
-import { guideFor } from '../../make/rules.mjs'
+import { guideFor } from '../../make/rules.ts'
 import { until, world } from '../../test/plugkit.mjs'
 
 const w = await world(), { check } = w

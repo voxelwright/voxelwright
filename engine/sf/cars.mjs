@@ -10,7 +10,7 @@
 // reusing the existing cabin look & variant palettes verbatim (falls back to full build if missing).
 // --no-badges leaves brand badges out of the kept cars' detail atlases (sf/detail.mjs).
 //
-// Each file is a record's own cells as runs (make/cells.mjs), with its palette as the core's kinds so the page needs
+// Each file is a record's own cells as runs (make/cells.ts), with its palette as the core's kinds so the page needs
 // no table of names:
 //
 //   { name, kind, size, body: { palette, roles, runs }, motor?, controls?, seats?, eye?, looks, variants }
@@ -25,7 +25,7 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { read } from '../make/cells.mjs'
+import { read } from '../make/cells.ts'
 import { coarser } from '../page/voxel-shell.ts'
 import { encodeSurface } from '../page/fine.ts'
 import { boxTruck, cableCar, cityBus, HANDLING, streetcar, trolleybus, van } from './fleet.mjs'

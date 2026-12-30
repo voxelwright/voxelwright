@@ -12,9 +12,9 @@ their line numbers move daily. When a fact here and the code disagree, the code 
 - **Metre boundary.** `engine/page/nav-data.ts` (`MapData`: road nodes, buildings, places) is in metres;
   `parseMap` multiplies cell headers by 0.1. The camera `pose` in `main.ts` and `neighborhood.ts`
   (`SHOP_RADIUS`, `PLAZA_RADIUS`) are metres too. Everything AI-side below is cells.
-- **Time units differ by module.** `statetree.mjs`, `smart-objects.mjs`, `stimulus.mjs`, `sight.mjs` and
-  `living-city.mjs` take milliseconds; `memory.mjs`, `dispatch.mjs` and `barks.mjs` take seconds
-  (`living-city.mjs` converts with `toSec`). The page passes seconds.
+- **Time units differ by module.** `statetree.ts`, `smart-objects.ts`, `stimulus.ts`, `sight.ts` and
+  `living-city.ts` take milliseconds; `memory.ts`, `dispatch.ts` and `barks.ts` take seconds
+  (`living-city.ts` converts with `toSec`). The page passes seconds.
 - **Clocks.** Page: variable frame `dt`, clamped to at most 0.1 s by `stepFrameClock` (`engine/page/steer.ts`);
   `folkClock.now()` is `Date.now()/1000` alone or the world's clock when joined. `street.ts` additionally keeps
   `simTime += dt` and reads `performance.now()/1000` for robotaxi, horn and spawn timers. World: `world.mjs`
@@ -30,11 +30,11 @@ their line numbers move daily. When a fact here and the code disagree, the code 
 | `engine/sf-walks.mjs` (`createWalkGraph`) | Through `street.ts` | Yes, when `GROUND` is set | Shared SF pages load it server-side but draw no walkers unless a rule takes one |
 | `engine/page/residents.ts` (procedural town) | Yes, when `!LOCAL?.street && !WORLD?.release` | Yes, without `GROUND` | Pure function of place and time |
 | `engine/page/people.ts` | Draws every figure | No | Rendering and animation only |
-| `engine/page/social.ts` | Inline 0 ms barks on local walkers | Calls `POST /world/social`, `GET /world/city` when joined | Re-implements `barks.mjs` for the page |
+| `engine/page/social.ts` | Inline 0 ms barks on local walkers | Calls `POST /world/social`, `GET /world/city` when joined | Re-implements `barks.ts` for the page |
 | `engine/about.mjs` | No | Yes, every 100 ms | Moves rule actors and seats: straight line, `nav_find_path`, JS A* fallback `way()`, ORCA |
-| `engine/rules/sight.mjs` | No | Yes (`eyes`, player against actor) | `living-city.mjs` runs a second instance, actor against actor |
-| `engine/rules/living-city.mjs` and its `statetree`, `smart-objects`, `stimulus`, `memory`, `dispatch`, `barks` | No | Yes, created lazily on the first stimulus, made thing with affordances, `world.smartObject`, social call or `/world/city` read | Observes `folk`; social calls can make an actor speak (`utter`), but its intents never move anyone |
-| `engine/rules/things.mjs` (`world.drive`) | No | Yes | Rule-driven living vehicles, 10 Hz waypoints |
+| `engine/rules/sight.ts` | No | Yes (`eyes`, player against actor) | `living-city.ts` runs a second instance, actor against actor |
+| `engine/rules/living-city.ts` and its `statetree`, `smart-objects`, `stimulus`, `memory`, `dispatch`, `barks` | No | Yes, created lazily on the first stimulus, made thing with affordances, `world.smartObject`, social call or `/world/city` read | Observes `folk`; social calls can make an actor speak (`utter`), but its intents never move anyone |
+| `engine/rules/things.ts` (`world.drive`) | No | Yes | Rule-driven living vehicles, 10 Hz waypoints |
 | `engine/mind/think.ts`, `form.ts`, `door.ts` | No | Yes / server | A model never runs here |
 | `engine/mind/voice.ts`, `model.ts` | No | No: the helper process | Runs the model |
 | `engine/core/src/nav/` heightfield, tiles, `rvo.rs` | Through `street.ts` | Through `about.mjs` | |
@@ -128,12 +128,12 @@ their line numbers move daily. When a fact here and the code disagree, the code 
 
 ## Perception
 
-- `sight.mjs`: `SIGHT = 600` cells, `WIDE = -0.2` (cosine of the half angle: about 203° in front),
+- `sight.ts`: `SIGHT = 600` cells, `WIDE = -0.2` (cosine of the half angle: about 203° in front),
   `NOTICED = 25` cells in any direction, results kept `KEPT = 400` ms. Line of sight marches the world one cell
   a step from eyes (16 cells up) to head and chest; air, water and glass (`kind & 15` 0, 5, 11) are clear.
-  `sight.mjs` has optional LOD rings (400 and 1200 cells, checked every 400 and 1200 ms), but neither caller
-  turns them on: `world.mjs` passes no `lod`, and `living-city.mjs` pins every NPC's `lod` to 1.
-- `stimulus.mjs`: a ring buffer of events (`maxEvents = 256`) in 128-cell tiles. `STIMULUS_SPECS` gives each
+  `sight.ts` has optional LOD rings (400 and 1200 cells, checked every 400 and 1200 ms), but neither caller
+  turns them on: `world.mjs` passes no `lod`, and `living-city.ts` pins every NPC's `lod` to 1.
+- `stimulus.ts`: a ring buffer of events (`maxEvents = 256`) in 128-cell tiles. `STIMULUS_SPECS` gives each
   kind a radius, loudness, linear decay and threat (blast 900 cells, 8 s, 0.95; horn 340, 2.5 s, 0.22).
   Salience is loudness x `(1 − d/r)^1.5` x `exp(−Σ absorption)` along a one-cell march through
   `MATERIAL_ATTENUATION` x age decay; under 0.02 is not heard, at most 8 results.
@@ -143,16 +143,16 @@ their line numbers move daily. When a fact here and the code disagree, the code 
 
 ## Decisions
 
-- `statetree.mjs`: a typed blackboard (`createBlackboard`, 4096 bytes), utility curves (linear, quadratic,
+- `statetree.ts`: a typed blackboard (`createBlackboard`, 4096 bytes), utility curves (linear, quadratic,
   logistic, step, inverse) with a 0.12 bonus for the current action, and a state tree with per-state tick
   intervals (150 to 600 ms). `createCityNpcTree`: Routine, SmartActivity, WeatherShelter, ReactStimulus,
   Converse. Reactions come from `chooseReaction` with five traits hashed from the seed.
-- `smart-objects.mjs`: six slot kinds (`sit`, `shelter`, `browse`, `cover`, `spectacle`, `queue`), reservations
+- `smart-objects.ts`: six slot kinds (`sit`, `shelter`, `browse`, `cover`, `spectacle`, `queue`), reservations
   with a lease (`defaultTtlMs = 30_000`), a recently-used penalty (0.72 over 120 s).
   `scanGeometricAffordances` has no caller outside tests.
-- `dispatch.mjs`: witnesses go spotting (1 s), reporting (4 to 8 s, interruptible), reported; police units are
-  state records only, no bodies. `memory.mjs`: bounded per-actor memory, trust −10 to 10, two-hop gossip,
-  district reputation (−10 to 10) with a 600 s half-life; heat (1 to 5) lives on `dispatch.mjs` lookouts.
+- `dispatch.ts`: witnesses go spotting (1 s), reporting (4 to 8 s, interruptible), reported; police units are
+  state records only, no bodies. `memory.ts`: bounded per-actor memory, trust −10 to 10, two-hop gossip,
+  district reputation (−10 to 10) with a 600 s half-life; heat (1 to 5) lives on `dispatch.ts` lookouts.
 
 ## Language models (`engine/mind/`)
 
@@ -168,7 +168,7 @@ their line numbers move daily. When a fact here and the code disagree, the code 
   address- or tag-shaped words, and coerces each note to the asked kind or null; `BEHAVIOR_NOTES.intent` is one
   of `stay, flee, follow, report, confront, help, use_object`. `think.ts` checks again.
 - `talk.rule.js` answers greetings and unvoiced worlds with 0 ms barks and sends open or escalated talk to
-  `world.think`; on failure it lets the taken resident go. `barks.mjs` sets `escalateToMind` on greeting step
+  `world.think`; on failure it lets the taken resident go. `barks.ts` sets `escalateToMind` on greeting step
   3, antagonize steps 2 and 3, and a drawn weapon.
 
 ## Budgets

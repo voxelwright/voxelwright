@@ -7,7 +7,7 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { MessageChannel } from 'node:worker_threads'
 import { join } from 'node:path'
-import { rules as keep, SOURCE_MOST } from '../rules/run.mjs'
+import { rules as keep, SOURCE_MOST } from '../rules/run.ts'
 import { arg, chrome, serve } from './kit.mjs'
 
 const file = join(mkdtempSync(join(tmpdir(), 'engine-rules-')), 'world.log')

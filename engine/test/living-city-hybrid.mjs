@@ -10,10 +10,10 @@
 //   5. directorSummary() + directorCityBrief() telemetry & sanitization
 //
 //   node engine/test/living-city-hybrid.mjs
-import { createLivingCity } from '../rules/living-city.mjs'
-import { attachAffordances, make } from '../make/maker.mjs'
-import { read as readForm } from '../make/form.mjs'
-import { WISH, directorCityBrief } from '../make/director.mjs'
+import { createLivingCity } from '../rules/living-city.ts'
+import { attachAffordances, make } from '../make/maker.ts'
+import { read as readForm } from '../make/form.ts'
+import { WISH, directorCityBrief } from '../make/director.ts'
 import { BEHAVIOR_NOTES, asked, read as readMind } from '../mind/form.ts'
 
 const failures = []
@@ -32,7 +32,7 @@ const worldKind = (x, y, z) => {
   return 0
 }
 
-// Minimal in-memory World stub matching maker.mjs's World contract for dry make().
+// Minimal in-memory World stub matching maker.ts's World contract for dry make().
 const stubWorld = {
   address: 'stub://living-city',
   at: async ([x, y, z]) => ({ kind: y <= 0 ? 6 : 0, material: y <= 0 ? 6 : 0, ground: 0 }),

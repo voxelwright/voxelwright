@@ -1,7 +1,7 @@
 // What a visitor's blast, fire or ball could reach of what others have built (#2447). Living things (a car, whoever's)
 // never stop one: they are bodies in the street, and a blast breaks them. What someone has built stays theirs.
 
-import { CUT, FIRE, FIRE_WIDE, lineOf, metAt, placeOf, triples, WAVE } from '../rules/shots.mjs'
+import { CUT, FIRE, FIRE_WIDE, lineOf, metAt, placeOf, triples, WAVE } from '../rules/shots.ts'
 
 /** How far a fire is taken to run on from where it was lit, cells: what someone built this near one keeps it from being lit. */
 export const FIRE_RUNS = 30
@@ -50,7 +50,7 @@ export function reachesBuilt(ask, by, built) {
 }
 
 /**
- * Of an ask's shots (rules/shots.mjs), those that leave what others built whole: a wave, a fire or a blade that would
+ * Of an ask's shots (rules/shots.ts), those that leave what others built whole: a wave, a fire or a blade that would
  * reach it is left out, and the rest still go. A round or a laser whose line meets it may meet something else first:
  * `guard` says by its place in the list how far off the built thing is, and the world, which has the cells, looks.
  */

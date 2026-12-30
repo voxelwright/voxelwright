@@ -10,7 +10,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { AHEAD, asOf, bodyLine, MOST } from '../page/body-track.ts'
 import { personTrack } from '../page/person-track.ts'
-import { leftOver, SOLVED } from '../rules/sampled.mjs'
+import { leftOver, SOLVED } from '../rules/sampled.ts'
 
 const random = (seed) => () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32
 /** Ms, and cells in a metre. The server's clock at the start is such that its low 32 bits run over on the way. */
