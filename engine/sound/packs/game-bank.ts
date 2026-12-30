@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { copyAudioBank, readAudioManifest, withAudioBankWrite, type BankSfx, type BankTrack, type RecordedBank } from '../bank-write.ts'
+import { copyAudioBank, readAudioManifest, withAudioBankWrite, type BankTrack, type RecordedBank } from '../bank-write.ts'
 import { overlayClip, overlayDir, readRecordedOverlay } from './overlay.ts'
 import { WORLD_PACK_BEDS, WORLD_PACK_SFX } from './world-cues.ts'
 
@@ -50,7 +50,7 @@ export function copyGameAudioBank(source: string, out: string, { overlay = proce
         const entry = local[kind as keyof RecordedBank]?.[cue]
         if (spec.take.pack !== 'sonniss' || !entry) continue
         const files = kind === 'beds' ? [(entry as BankTrack).file] : entry.files
-        if (files?.length === (spec.count ?? 1) && files.every(add)) (manifest[kind as keyof RecordedBank] as Record<string, BankTrack | BankSfx>)[cue] = entry
+        if (files?.length === (spec.count ?? 1) && files.every(add)) manifest[kind as keyof RecordedBank][cue] = entry
       }
     }
     if (!parts.length) return

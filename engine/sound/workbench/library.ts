@@ -1332,7 +1332,6 @@ export class AudioLibraryService {
 
   /** What the catalogue has for an item (or `fallback`, when it has nothing) under what catalog.json changes. */
   _mergedConfig(id: string, fallback: CatalogSound): CatalogSound
-  _mergedConfig(id: string): (SoundConfig & { id: string }) | null
   _mergedConfig(id: string, fallback: CatalogSound | null = null): (SoundConfig & { id: string }) | null {
     const store = this.loadCatalogStore()
     const def = this.defaults.get(id) ?? fallback ?? null
