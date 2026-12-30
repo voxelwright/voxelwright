@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Per-vertex ambient occlusion for a character, baked once at pack time in the bind pose (#1066).
 //
 //   node engine/sf/character-ao.ts [folder]   re-bakes every `.chr` in the folder (default: the shipped characters)
@@ -18,6 +17,8 @@ import { existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { CHR_STATIC_FLOATS, parseCharacterPack, writeCharacterPack, type CharacterAsset } from '../page/character-format.ts'
+import type { CharacterManifest } from './character-pack.ts'
+import type { Floats } from './shapes.ts'
 
 /** Rays per vertex. */
 export const AO_RAYS = 48
@@ -26,8 +27,17 @@ export const AO_REACH = 3.5
 /** Where a ray starts off its surface, in cells, so it does not hit the triangle it leaves. */
 const AO_BIAS = 0.02
 
+interface Bvh {
+  /** Six numbers a node: min x, y, z, then max x, y, z. */
+  boxes: Floats
+  /** Two numbers a node: its children, or a leaf's first place in `order` and how many triangles it has, negated. */
+  kids: Int32Array<ArrayBuffer>
+  /** Triangles, those of a leaf together. */
+  order: Uint32Array<ArrayBuffer>
+}
+
 /** A bounding volume hierarchy over the triangles: node boxes and the triangle order, built by median splits. */
-function buildBvh(pos: Float32Array<ArrayBuffer>, indices: Uint32Array<ArrayBuffer>) {
+function buildBvh(pos: Floats, indices: Uint32Array<ArrayBuffer>): Bvh {
   const triCount = indices.length / 3
   const cx = new Float32Array(triCount), cy = new Float32Array(triCount), cz = new Float32Array(triCount)
   for (let t = 0; t < triCount; t++) {
@@ -40,7 +50,7 @@ function buildBvh(pos: Float32Array<ArrayBuffer>, indices: Uint32Array<ArrayBuff
   for (let t = 0; t < triCount; t++) order[t] = t
   // Node: min xyz, max xyz, then (left child | first triangle), (right child | triangle count, negated for a leaf).
   const boxes: number[] = [], kids: number[] = []
-  const build = (lo: number, hi: number) => {
+  const build = (lo: number, hi: number): number => {
     const node = kids.length / 2
     kids.push(0, 0)
     let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity
@@ -69,7 +79,7 @@ function buildBvh(pos: Float32Array<ArrayBuffer>, indices: Uint32Array<ArrayBuff
 }
 
 /** Whether a ray from `o` along unit `d` hits any triangle within `far`. */
-function occluded(bvh: { boxes: Float32Array<ArrayBuffer>; kids: Int32Array<ArrayBuffer>; order: Uint32Array<ArrayBuffer> }, pos: Float32Array<ArrayBuffer>, indices: number[], ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, far: number, stack: Int32Array<ArrayBuffer>) {
+function occluded(bvh: Bvh, pos: Floats, indices: Uint32Array<ArrayBuffer>, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, far: number, stack: Int32Array<ArrayBuffer>) {
   const ix = 1 / dx, iy = 1 / dy, iz = 1 / dz
   let sp = 0
   stack[sp++] = 0
@@ -109,7 +119,7 @@ function occluded(bvh: { boxes: Float32Array<ArrayBuffer>; kids: Int32Array<Arra
 }
 
 /** Column-major 4x4 product `a * b`. */
-function mul4(a: number[], b: number[]) {
+function mul4(a: ArrayLike<number>, b: ArrayLike<number>) {
   const o = new Float64Array(16)
   for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) {
     let s = 0
@@ -169,7 +179,8 @@ export function bakeCharacterAo(asset: CharacterAsset, { rays = AO_RAYS, reach =
 /** Re-bakes every pack in `dir` in place (written to a temporary file, then renamed), and its manifest's sizes. */
 export function rebakeFolder(dir: string) {
   const done: { file: string; vertices: number; ms: number; mean: number }[] = [], manifestPath = join(dir, 'manifest.json')
-  const manifest = existsSync(manifestPath) ? JSON.parse(readFileSync(manifestPath, 'utf8')) : null
+  // (character-pack.ts writes it.)
+  const manifest: CharacterManifest | null = existsSync(manifestPath) ? JSON.parse(readFileSync(manifestPath, 'utf8')) : null
   for (const file of readdirSync(dir).filter((f) => f.endsWith('.chr')).sort()) {
     const path = join(dir, file), bytes = readFileSync(path)
     const asset = parseCharacterPack(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength))
@@ -178,7 +189,7 @@ export function rebakeFolder(dir: string) {
     const packed = writeCharacterPack({ ...asset, ao })
     writeFileSync(tmp, packed)
     renameSync(tmp, path)
-    const entry = manifest?.characters?.find((c: { file: string }) => c.file === file)
+    const entry = manifest?.characters?.find((c) => c.file === file)
     if (entry) entry.bytes = packed.byteLength
     let sum = 0
     for (const x of ao) sum += x

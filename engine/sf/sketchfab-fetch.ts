@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// @ts-nocheck
 // Autonomous Sketchfab Download API v3 weapon importer & normalizer (#1084).
 //
 // Fetches CC0 / CC-BY 3D weapon assets from Sketchfab, verifies license compliance,
@@ -20,6 +19,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFile
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import type { Vec3 } from './shapes.ts'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 export const REPO_ROOT = resolve(__dirname, '..', '..')
@@ -32,8 +32,82 @@ export const DATA_LICENSES_PATH = join(REPO_ROOT, 'DATA-LICENSES.md')
 
 const API_BASE = 'https://api.sketchfab.com/v3'
 
+/** A weapon of the game, and how long its model is made. */
+export interface WeaponSlot { id: string; label: string; category: string; targetLengthM: number; aliases?: string[] }
+
+/** A model's licence as Sketchfab sends it. Nothing here is sure to be text: `validateLicense` makes it so. */
+export interface SketchfabLicense { slug?: unknown; label?: unknown; fullName?: unknown; url?: unknown }
+/** What a model may be used for. `reason` says why not. */
+export type LicenseCheck =
+  | { ok: true; slug: string; tier: 'cc0' | 'cc-by' | 'cc-by-sa'; label: string; url: string; attributionRequired: boolean; warning: string | null }
+  | { ok: false; slug: string; label: string; url?: string; reason: string }
+
+/** What this file reads of a model in Sketchfab's answers (`/models/<uid>`, `/search`). Taken as their API describes it; only the licence is checked. */
+interface SketchfabModel {
+  uid: string
+  name: string
+  viewerUrl?: string
+  user?: { username?: string; displayName?: string; profileUrl?: string }
+  license?: SketchfabLicense | null
+  isDownloadable: boolean
+  vertexCount: number
+  faceCount: number
+  animationCount: number
+}
+/** Sketchfab's answer to `/models/<uid>/download`: a link for each format (`glb`, `gltf`, `usdz`). Taken as their API describes it. */
+type SketchfabDownloads = Partial<Record<string, { url?: string; size?: number } | null>>
+
+/** How to sign in. `fallbackBearer` is tried when a token is refused. */
+export interface SketchfabAuth { scheme: 'Bearer' | 'Token'; token: string; fallbackBearer: string | null }
+
+interface Bounds { min: number[]; max: number[] }
+/** What weapons/normalize_weapon.py measured on the model it wrote. Metres are glTF's, cells are `handR`'s. */
+interface NormalizeReport {
+  bakedStatic: boolean
+  vertices: number
+  triangles: number
+  outputBytes: number
+  lengthMeters: number
+  scaleFactor: number
+  boundsMeters: Bounds
+  boundsCells: Bounds
+  gripMeters: number[]
+  muzzleMeters: number[]
+  muzzleCells: number[]
+  /** Loose pieces it took out. */
+  prunedIslands: { object: string; bone: string | null; vertices: number; gapRatio: number }[]
+  provenanceWarnings: string[]
+  keptAnimations: string[]
+  droppedAnimations: string[]
+  /** Pixels each way, before and after. */
+  resizedTextures: { name: string; from: [number, number]; to: [number, number] }[]
+}
+/** An entry of weapons/manifest.json. */
+export interface WeaponRecord extends Omit<NormalizeReport, 'provenanceWarnings'> {
+  /** Not there on a model that was fetched before it was kept. */
+  provenanceWarnings?: string[]
+  weapon: string
+  file: string
+  uid: string
+  title: string
+  author: string
+  authorUsername: string | null
+  authorUrl: string
+  sourceUrl: string
+  license: string
+  licenseSlug: string
+  licenseUrl: string
+  downloadFormat: string
+  fetchedAt: string
+}
+/** By weapon id. */
+export type WeaponRecords = Record<string, WeaponRecord>
+export interface WeaponsManifest { convention: string; handRConversion: string; weapons: WeaponRecords }
+
+type CliOptions = ReturnType<typeof parseCliArgs>
+
 /** Active 8-weapon roster (`engine/page/sound/combat.ts` & `engine/page/radial.ts`). */
-export const WEAPON_ROSTER = [
+export const WEAPON_ROSTER: WeaponSlot[] = [
   { id: 'sixSeven', label: '6.7 Pistol', category: 'firearm', targetLengthM: 0.28 },
   { id: 'deagle', label: 'Deagle .50', category: 'firearm', targetLengthM: 0.35 },
   { id: 'mac10', label: 'Mac-10', category: 'firearm', targetLengthM: 0.54 },
@@ -47,7 +121,7 @@ export const WEAPON_ROSTER = [
 export const WEAPON_IDS = new Set(WEAPON_ROSTER.map((w) => w.id))
 
 /** Canonicalize weapon ID (resolving legacy `rifle` alias -> `ak47`). */
-export function normalizeWeaponId(raw: string) {
+export function normalizeWeaponId(raw: unknown) {
   if (!raw || typeof raw !== 'string') return null
   const trimmed = raw.trim()
   if (trimmed === 'rifle') return 'ak47'
@@ -61,7 +135,7 @@ export function normalizeWeaponId(raw: string) {
 }
 
 /** Extracts the 32-hex Sketchfab model UID from a full URL, embed URL, API URL, or raw UID. */
-export function parseSketchfabUid(input: string) {
+export function parseSketchfabUid(input: unknown) {
   if (!input || typeof input !== 'string') return null
   const s = input.trim()
   if (/^[0-9a-f]{32}$/i.test(s)) return s.toLowerCase()
@@ -83,7 +157,7 @@ export function parseSketchfabUid(input: string) {
  * Allows CC0 (`cc0`) and CC-BY (`by`) by default. Rejects CC-BY-NC, CC-BY-ND, Standard, Editorial.
  * Allows CC-BY-SA (`by-sa`) only when `allowSa` is explicitly true.
  */
-export function validateLicense(license, { allowSa = false }: { allowSa?: boolean } = {}) {
+export function validateLicense(license: SketchfabLicense | null | undefined, { allowSa = false }: { allowSa?: boolean } = {}): LicenseCheck {
   if (!license || typeof license !== 'object') {
     return { ok: false, slug: 'unknown', label: 'Unknown', reason: 'Model has no license metadata.' }
   }
@@ -161,7 +235,7 @@ export function validateLicense(license, { allowSa = false }: { allowSa?: boolea
 }
 
 /** Converts normalized glTF 2.0 weapon meters (+X right, +Y up, -Z fwd) to Voxelwright `handR` 10 cm cells (+X right, -Y fwd, -Z up). */
-export function gltfMetersToHandRCells([x, y, z]) {
+export function gltfMetersToHandRCells([x, y, z]: Vec3): Vec3 {
   return [
     Math.round(x * 100000) / 10000,
     Math.round(z * 100000) / 10000,
@@ -170,7 +244,7 @@ export function gltfMetersToHandRCells([x, y, z]) {
 }
 
 /** Loads the Sketchfab token from env or `~/.village/sketchfab-token`. Never logs or echoes its value. */
-export function loadAuth({ tokenFile = DEFAULT_TOKEN_FILE, authMode = 'auto' }: { tokenFile?: string; authMode?: string } = {}) {
+export function loadAuth({ tokenFile = DEFAULT_TOKEN_FILE, authMode = 'auto' }: { tokenFile?: string; authMode?: string } = {}): SketchfabAuth {
   const oauthEnv = process.env.SKETCHFAB_OAUTH_TOKEN?.trim()
   const apiEnv = process.env.SKETCHFAB_API_TOKEN?.trim()
   let fileTok = ''
@@ -196,7 +270,8 @@ export function loadAuth({ tokenFile = DEFAULT_TOKEN_FILE, authMode = 'auto' }: 
   )
 }
 
-async function apiJson(path: string, auth: { scheme: string; token: string; fallbackBearer: string | null }) {
+/** Sketchfab's answer, unread: the caller says what it takes it for. */
+async function apiJson(path: string, auth: SketchfabAuth): Promise<unknown> {
   const url = `${API_BASE}${path}`
   const attempt = async (scheme: string, tok: string) => {
     const res = await fetch(url, {
@@ -215,7 +290,7 @@ async function apiJson(path: string, auth: { scheme: string; token: string; fall
   if (!res.ok) {
     let detail = ''
     try {
-      const body = await res.json()
+      const body = await res.json() as { detail?: unknown } | null
       detail = body?.detail ? ` (${body.detail})` : ''
     } catch { /* ignore */ }
     if (res.status === 401 || res.status === 403) {
@@ -241,7 +316,7 @@ function safeUnzip(zipPath: string, destDir: string) {
 function findFirstGltf(dir: string) {
   const stack = [dir]
   while (stack.length > 0) {
-    const cur = stack.pop()
+    const cur = stack.pop()!
     for (const name of readdirSync(cur)) {
       const full = join(cur, name)
       const st = statSync(full)
@@ -253,8 +328,8 @@ function findFirstGltf(dir: string) {
 }
 
 /** Downloads the model (`glb` preferred, else `gltf` zip extracted into `workDir`) and returns `{ inputPath, format, downloadBytes }`. */
-async function downloadModel(uid: string, auth: { scheme: string; token: string; fallbackBearer: string | null }, workDir: string, { preferGltf = false }: { preferGltf?: boolean } = {}) {
-  const dl = await apiJson(`/models/${uid}/download`, auth)
+async function downloadModel(uid: string, auth: SketchfabAuth, workDir: string, { preferGltf = false }: { preferGltf?: boolean } = {}) {
+  const dl = await apiJson(`/models/${uid}/download`, auth) as SketchfabDownloads | null
   const useGltfZip = preferGltf || !dl?.glb?.url
   const chosen = useGltfZip ? dl?.gltf : dl?.glb
   const format = useGltfZip ? 'gltf' : 'glb'
@@ -283,7 +358,7 @@ async function downloadModel(uid: string, auth: { scheme: string; token: string;
 }
 
 /** Invokes local headless Blender to normalize orientation/scale/grip/muzzle and pack a clean `.glb`. */
-function runBlenderNormalize(inputPath: string, outPath: string, weaponId: string, meta, opts) {
+function runBlenderNormalize(inputPath: string, outPath: string, weaponId: string, meta: SketchfabModel, opts: CliOptions & { licenseCheck: LicenseCheck }): NormalizeReport {
   const rosterEntry = WEAPON_ROSTER.find((w) => w.id === weaponId)
   const targetLength = opts.length ?? rosterEntry?.targetLengthM
   const args = [
@@ -322,7 +397,7 @@ function runBlenderNormalize(inputPath: string, outPath: string, weaponId: strin
   return JSON.parse(line.slice('NORMALIZE_JSON:'.length))
 }
 
-export function readWeaponsManifest(weaponsDir = DEFAULT_WEAPONS_DIR) {
+export function readWeaponsManifest(weaponsDir = DEFAULT_WEAPONS_DIR): WeaponsManifest {
   const path = join(weaponsDir, 'manifest.json')
   if (!existsSync(path)) {
     return {
@@ -331,19 +406,19 @@ export function readWeaponsManifest(weaponsDir = DEFAULT_WEAPONS_DIR) {
       weapons: {},
     }
   }
-  return JSON.parse(readFileSync(path, 'utf8'))
+  return JSON.parse(readFileSync(path, 'utf8')) // `writeWeaponsManifest` writes it
 }
 
-export function writeWeaponsManifest(manifest: { weapons: { [s: string]: unknown } | ArrayLike<unknown> }, weaponsDir = DEFAULT_WEAPONS_DIR) {
+export function writeWeaponsManifest(manifest: Pick<WeaponsManifest, 'weapons'>, weaponsDir = DEFAULT_WEAPONS_DIR) {
   mkdirSync(weaponsDir, { recursive: true })
-  const ordered = {}
+  const ordered: WeaponRecords = {}
   for (const w of WEAPON_ROSTER) {
     if (manifest.weapons[w.id]) ordered[w.id] = manifest.weapons[w.id]
   }
   for (const [k, v] of Object.entries(manifest.weapons)) {
     if (!ordered[k]) ordered[k] = v
   }
-  const out = {
+  const out: WeaponsManifest = {
     convention: 'gltf-yup-negz-fwd-meters-grip-origin',
     handRConversion: 'handR_cells = [gltf.x * 10, gltf.z * 10, -gltf.y * 10]',
     weapons: ordered,
@@ -357,7 +432,7 @@ const MARK_START = '<!-- sketchfab-weapons:start -->'
 const MARK_END = '<!-- sketchfab-weapons:end -->'
 
 /** Builds the idempotent Markdown credits block for `CREDITS.md`. */
-export function renderCreditsBlock(weaponsMap) {
+export function renderCreditsBlock(weaponsMap: WeaponRecords) {
   const entries = WEAPON_ROSTER.map((w) => weaponsMap[w.id]).filter(Boolean)
   const lines = [
     MARK_START,
@@ -381,7 +456,7 @@ export function renderCreditsBlock(weaponsMap) {
 }
 
 /** Builds the idempotent managed notice block for `DATA-LICENSES.md`. */
-export function renderDataLicensesBlock(weaponsMap) {
+export function renderDataLicensesBlock(weaponsMap: WeaponRecords) {
   const entries = WEAPON_ROSTER.map((w) => weaponsMap[w.id]).filter(Boolean)
   const list = entries.map((e) => `\`${e.weapon}\` (${e.license} — ${e.author})`).join(', ')
   return [
@@ -402,7 +477,7 @@ export function upsertMarkedBlock(markdown: string, block: string) {
   return `${trimmed}\n\n${block}\n`
 }
 
-export function updateAttributionFiles(weaponsMap, { creditsPath = CREDITS_PATH, dataLicensesPath = DATA_LICENSES_PATH } = {}) {
+export function updateAttributionFiles(weaponsMap: WeaponRecords, { creditsPath = CREDITS_PATH, dataLicensesPath = DATA_LICENSES_PATH } = {}) {
   const updated: string[] = []
   if (existsSync(creditsPath)) {
     const cur = readFileSync(creditsPath, 'utf8')
@@ -553,18 +628,18 @@ async function cmdList(outDir: string) {
   console.log(`\nPopulated: ${count}/${WEAPON_ROSTER.length}`)
 }
 
-async function cmdInfo(target: string, auth: { scheme: string; token: string; fallbackBearer: string | null }, opts) {
+async function cmdInfo(target: string, auth: SketchfabAuth, opts: CliOptions) {
   const uid = parseSketchfabUid(target)
   if (!uid) throw new Error(`Could not parse Sketchfab model UID from: ${target}`)
-  const meta = await apiJson(`/models/${uid}`, auth)
+  const meta = await apiJson(`/models/${uid}`, auth) as SketchfabModel
   const lic = validateLicense(meta.license, { allowSa: opts.allowSa })
-  let formats = null
+  let formats: Record<string, unknown> | null = null
   if (meta.isDownloadable) {
     try {
-      const dl = await apiJson(`/models/${uid}/download`, auth)
+      const dl = await apiJson(`/models/${uid}/download`, auth) as SketchfabDownloads
       formats = Object.fromEntries(Object.entries(dl).map(([k, v]) => [k, v?.size ?? null]))
     } catch (err) {
-      formats = { error: err.message }
+      formats = { error: (err as Error).message }
     }
   }
   console.log(JSON.stringify({
@@ -582,7 +657,7 @@ async function cmdInfo(target: string, auth: { scheme: string; token: string; fa
   }, null, 2))
 }
 
-async function cmdSearch(query: string, auth: { scheme: string; token: string; fallbackBearer: string | null }, opts) {
+async function cmdSearch(query: string, auth: SketchfabAuth, opts: CliOptions) {
   const params = new URLSearchParams({
     type: 'models',
     downloadable: 'true',
@@ -590,13 +665,13 @@ async function cmdSearch(query: string, auth: { scheme: string; token: string; f
     count: String(Math.min(24, Math.max(opts.limit * 2, 12))),
     sort_by: '-likeCount',
   })
-  const res = await apiJson(`/search?${params.toString()}`, auth)
+  const res = await apiJson(`/search?${params.toString()}`, auth) as { results?: SketchfabModel[] }
   const candidates = []
   for (const item of res.results || []) {
     if (candidates.length >= opts.limit) break
     if (opts.maxFaces > 0 && item.faceCount > opts.maxFaces) continue
     try {
-      const full = await apiJson(`/models/${item.uid}`, auth)
+      const full = await apiJson(`/models/${item.uid}`, auth) as SketchfabModel
       const lic = validateLicense(full.license, { allowSa: opts.allowSa })
       if (!lic.ok) continue
       candidates.push({
@@ -621,7 +696,7 @@ async function cmdSearch(query: string, auth: { scheme: string; token: string; f
   }
 }
 
-async function cmdFetch(target: string, auth: { scheme: string; token: string; fallbackBearer: string | null }, opts) {
+async function cmdFetch(target: string, auth: SketchfabAuth, opts: CliOptions) {
   const weaponId = normalizeWeaponId(opts.weapon)
   if (!weaponId) {
     throw new Error(`Invalid or missing --weapon "${opts.weapon || ''}". Expected one of: ${WEAPON_ROSTER.map((w) => w.id).join(', ')}`)
@@ -630,7 +705,7 @@ async function cmdFetch(target: string, auth: { scheme: string; token: string; f
   if (!uid) throw new Error(`Could not parse Sketchfab model UID from: ${target}`)
 
   console.log(`Fetching metadata for ${uid} -> weapon "${weaponId}"...`)
-  const meta = await apiJson(`/models/${uid}`, auth)
+  const meta = await apiJson(`/models/${uid}`, auth) as SketchfabModel
   if (!meta.isDownloadable) {
     throw new Error(`Model "${meta.name}" (${uid}) is not downloadable on Sketchfab.`)
   }

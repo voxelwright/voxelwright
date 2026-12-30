@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// @ts-nocheck
 // Offline turntable for a character (`.chr` pack or source `.glb`): a CPU z-buffer rasterizer that draws the
 // bind pose with its base-colour texture and a fixed key light, so the importer's geometry and normals can be
 // judged beside a reference sheet without a GPU or the game. It reads the same stream the game uploads
@@ -17,9 +16,29 @@ import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { CHR_STATIC_FLOATS, parseCharacterAuto } from '../page/character-format.ts'
+import { CHR_STATIC_FLOATS, parseCharacterAuto, type CharacterAsset, type CharacterImage, type CharacterPrimitive } from '../page/character-format.ts'
+import type { Bytes, Floats, Vec3 } from './shapes.ts'
 
-function decodeImage(img: import('../page/character-format.ts').CharacterImage) {
+/** Eight bits a sample, RGB, rows from the top. */
+export interface RgbPicture<B extends Uint8Array = Uint8Array> { w: number; h: number; rgb: B }
+export interface CharacterRenderOptions {
+  yawDeg?: number
+  /** `tex` draws the base colour; anything else is grey. */
+  mode?: string
+  w?: number
+  h?: number
+  /** Red, green and blue, 0 to 255. */
+  bg?: readonly number[]
+  /** Shade each triangle by its own plane. */
+  flat?: boolean
+  useNormalMap?: boolean
+  /** Pixels to a cell, and where the character's origin is drawn. Left out: it fills the picture, and yaw 0 is its front. */
+  camera?: { scale?: number; ox?: number; oy?: number }
+  /** Decoded base colours by image, kept between pictures of one pack. */
+  textures?: Map<number, RgbPicture | null>
+}
+
+function decodeImage(img: CharacterImage): RgbPicture | null {
   const dir = mkdtempSync(join(tmpdir(), 'vw-chr-render-'))
   try {
     const ext = img.mimeType === 'image/jpeg' ? 'jpg' : img.mimeType === 'image/webp' ? 'webp' : 'png'
@@ -35,7 +54,7 @@ function decodeImage(img: import('../page/character-format.ts').CharacterImage) 
   }
 }
 
-function mulPoint(m: Float32Array<ArrayBuffer>, x: number, y: number | undefined, z: number | undefined) {
+function mulPoint(m: Floats, x: number, y: number, z: number): Vec3 {
   return [
     m[0] * x + m[4] * y + m[8] * z + m[12],
     m[1] * x + m[5] * y + m[9] * z + m[13],
@@ -44,7 +63,7 @@ function mulPoint(m: Float32Array<ArrayBuffer>, x: number, y: number | undefined
 }
 
 /** Bind-pose origin of node `node` in mesh space, from its inverse bind matrix (solves `IBM * p = 0`). */
-function jointOrigin(asset: import('../page/character-format.ts').CharacterAsset, node: number) {
+function jointOrigin(asset: CharacterAsset, node: number): Vec3 | null {
   const j = asset.jointNodes.indexOf(node)
   if (j < 0) return null
   const m = asset.inverseBindMatrices.subarray(j * 16, j * 16 + 16)
@@ -61,7 +80,7 @@ function jointOrigin(asset: import('../page/character-format.ts').CharacterAsset
 }
 
 /** Yaw (degrees, renderer convention) at which the bind pose faces the camera: forward = left x up from the feet. */
-export function bindFrontYaw(asset: import('../page/character-format.ts').CharacterAsset) {
+export function bindFrontYaw(asset: CharacterAsset) {
   const { leftFoot, rightFoot, leftHand, rightHand } = asset.bones
   const [l, r] = leftFoot >= 0 && rightFoot >= 0 ? [leftFoot, rightFoot] : [leftHand, rightHand]
   if (l < 0 || r < 0) return 0
@@ -76,7 +95,7 @@ export function bindFrontYaw(asset: import('../page/character-format.ts').Charac
 }
 
 /** Renders `asset` to an RGB buffer. Returns `{ w, h, rgb }`. */
-export function renderCharacter(asset: import('../page/character-format.ts').CharacterAsset, { yawDeg = 0, mode = 'tex', w = 680, h = 1530, bg = [226, 226, 226], flat = false, useNormalMap = true, camera, textures } = {}) {
+export function renderCharacter(asset: CharacterAsset, { yawDeg = 0, mode = 'tex', w = 680, h = 1530, bg = [226, 226, 226], flat = false, useNormalMap = true, camera, textures }: CharacterRenderOptions = {}): RgbPicture<Bytes> {
   const F = CHR_STATIC_FLOATS
   const sv = asset.staticVertices
   const V = asset.vertexCount
@@ -115,23 +134,23 @@ export function renderCharacter(asset: import('../page/character-format.ts').Cha
   const sx = new Float32Array(V), sy2 = new Float32Array(V)
   for (let i = 0; i < V; i++) { sx[i] = ox + px[i] * scale; sy2[i] = oy - py[i] * scale }
 
-  const tex = textures ?? new Map()
-  const texFor = (prim: import('../page/character-format.ts').CharacterPrimitive) => {
+  const tex = textures ?? new Map<number, RgbPicture | null>()
+  const texFor = (prim: CharacterPrimitive) => {
     const mat = asset.materials[prim.materialIndex]
     const idx = mat ? mat.baseColorImage : -1
     if (idx === undefined || idx < 0 || !asset.images[idx]) return null
     if (!tex.has(idx)) tex.set(idx, decodeImage(asset.images[idx]))
     return tex.get(idx)
   }
-  const nmap = new Map<number, { w: number; h: number; rgb: NonSharedBuffer } | null>()
-  const normalFor = (prim: import('../page/character-format.ts').CharacterPrimitive) => {
+  const nmap = new Map<number, RgbPicture | null>()
+  const normalFor = (prim: CharacterPrimitive) => {
     const mat = asset.materials[prim.materialIndex]
     const idx = mat ? mat.normalImage : -1
     if (!useNormalMap || idx === undefined || idx < 0 || !asset.images[idx]?.bytes.byteLength) return null
     if (!nmap.has(idx)) nmap.set(idx, decodeImage(asset.images[idx]))
     return nmap.get(idx)
   }
-  const factorFor = (prim: import('../page/character-format.ts').CharacterPrimitive) => asset.materials[prim.materialIndex]?.baseColorFactor ?? [1, 1, 1, 1]
+  const factorFor = (prim: CharacterPrimitive) => asset.materials[prim.materialIndex]?.baseColorFactor ?? [1, 1, 1, 1]
 
   const rgb = new Uint8Array(w * h * 3)
   for (let i = 0; i < w * h; i++) { rgb[i * 3] = bg[0]; rgb[i * 3 + 1] = bg[1]; rgb[i * 3 + 2] = bg[2] }
@@ -220,7 +239,7 @@ export function renderCharacter(asset: import('../page/character-format.ts').Cha
   return { w, h, rgb }
 }
 
-export function writePng(path: string | number | null, { w, h, rgb }: { w: number; h: number; rgb: Uint8Array<ArrayBuffer> }, crop) {
+export function writePng(path: string, { w, h, rgb }: RgbPicture, crop?: readonly number[]) {
   const dir = mkdtempSync(join(tmpdir(), 'vw-chr-render-'))
   try {
     const raw = join(dir, 'out.rgb')
@@ -237,7 +256,7 @@ export function writePng(path: string | number | null, { w, h, rgb }: { w: numbe
 
 async function main() {
   const argv = process.argv.slice(2)
-  const val = (flag: string, fallback: number | string | null) => {
+  const val = <T extends number | string | null>(flag: string, fallback: T) => {
     const i = argv.indexOf(flag)
     return i >= 0 && i + 1 < argv.length ? argv[i + 1] : fallback
   }

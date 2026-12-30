@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// @ts-nocheck
 // Cut each weapon's picture for the HUD from the model the player holds.
 //   node engine/sf/weapons/silhouettes.ts           write engine/page/weapon-silhouettes.ts
 //   node engine/sf/weapons/silhouettes.ts --check   exit 1 when that file is older than a model
@@ -9,7 +8,8 @@
 import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { parseWeaponGlb, WEAPON_GLB_VERTEX_FLOATS as STRIDE } from '../../page/weapon-mesh.ts'
+import type { Floats } from '../shapes.ts'
+import { parseWeaponGlb, WEAPON_GLB_VERTEX_FLOATS as STRIDE, type WeaponGlbAsset } from '../../page/weapon-mesh.ts'
 
 const HERE = new URL('./', import.meta.url)
 export const OUT = new URL('../../page/weapon-silhouettes.ts', import.meta.url)
@@ -17,7 +17,7 @@ export const OUT = new URL('../../page/weapon-silhouettes.ts', import.meta.url)
  * The tool's name in the game, its model, how deep a step (share of its length) is cut as a line, and how long it is drawn
  * in units of the box: a pistol shorter than a rifle, though not as short as it is.
  */
-const WEAPONS = [
+const WEAPONS: [name: string, file: string, step: number, long: number][] = [
   ['6.7 Pistol', 'sixSeven', 0.022, 34],
   ['Deagle .50', 'deagle', 0.012, 38],
   ['Mac-10', 'mac10', 0.012, 46],
@@ -30,15 +30,20 @@ const BOX_W = 64, BOX_H = 32
 /** Raster pixels to one unit of the box, the width of a cut in units, and the tolerance of the traced line in units. */
 const PX = 20, CUT = 0.42, TOLERANCE = 0.055, SMALLEST = 0.35
 
-const glb = (file: string | number) => readFileSync(new URL(`${file}.glb`, HERE))
+const glb = (file: string) => readFileSync(new URL(`${file}.glb`, HERE))
 export const sourceHash = () => {
   const h = createHash('sha256')
   for (const [name, file, step, long] of WEAPONS) h.update(`${name}\0${step}\0${long}\0`).update(glb(file))
   return h.update([PX, CUT, TOLERANCE, SMALLEST].join()).digest('hex').slice(0, 16)
 }
 
+/** The model's side view: `depth` is `W` by `H` pixels, `length` the model's own. */
+interface SideView { depth: Floats; W: number; H: number; length: number }
+/** A place on the picture. */
+type Point = [x: number, y: number]
+
 /** The model's side view as a depth map: how near each pixel is to an eye on its right, NaN where it is not. */
-function sideView(asset: import('../../page/weapon-mesh.ts').WeaponGlbAsset, long: string | number) {
+function sideView(asset: WeaponGlbAsset, long: number): SideView {
   let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity
   const tris: number[][] = []
   for (const { vertices: v, indices } of asset.primitives) for (let i = 0; i < indices.length; i += 3) {
@@ -72,7 +77,7 @@ function sideView(asset: import('../../page/weapon-mesh.ts').WeaponGlbAsset, lon
 }
 
 /** What is lit: the model, less a thin line on the far side of every deep step. Softened, so the trace runs between pixels. */
-function lit({ depth, W, H, length }: { depth: Float32Array<ArrayBuffer>; W: number; H: number; length: number }, step: string | number) {
+function lit({ depth, W, H, length }: SideView, step: number) {
   const on = new Float32Array(W * H), deep = step * length, r = Math.round(CUT * PX)
   for (let i = 0; i < on.length; i++) on[i] = Number.isNaN(depth[i]) ? 0 : 1
   const cut = new Uint8Array(W * H)
@@ -88,7 +93,7 @@ function lit({ depth, W, H, length }: { depth: Float32Array<ArrayBuffer>; W: num
   }
   for (let i = 0; i < on.length; i++) if (cut[i]) on[i] = 0
   const soft = new Float32Array(W * H), R = 3
-  const pass = (from: Float32Array<ArrayBuffer>, to: Float32Array<ArrayBuffer>, step1: number, len: number, step2: number, count: number) => {
+  const pass = (from: Floats, to: Floats, step1: number, len: number, step2: number, count: number) => {
     for (let a = 0; a < count; a++) for (let b = 0; b < len; b++) {
       let sum = 0
       for (let k = -R; k <= R; k++) { const c = b + k; if (c >= 0 && c < len) sum += from[a * step2 + c * step1] }
@@ -102,16 +107,16 @@ function lit({ depth, W, H, length }: { depth: Float32Array<ArrayBuffer>; W: num
 }
 
 /** The lines where `f` crosses one half, as closed loops (marching squares). */
-function loops(f: Float32Array<ArrayBuffer>, W: number, H: number) {
+function loops(f: Floats, W: number, H: number) {
   const at = (x: number, y: number) => (x < 0 || y < 0 || x >= W || y >= H ? 0 : f[y * W + x])
-  const next = new Map(), key = (p: number[]) => `${p[0].toFixed(4)},${p[1].toFixed(4)}`
-  const add = (a: number[], b: number[]) => { const k = key(a); if (!next.has(k)) next.set(k, []); next.get(k).push([a, b]) }
+  const next = new Map<string, [from: Point, to: Point][]>(), key = (p: Point) => `${p[0].toFixed(4)},${p[1].toFixed(4)}`
+  const add = (a: Point, b: Point) => { const k = key(a); if (!next.has(k)) next.set(k, []); next.get(k)!.push([a, b]) }
   for (let y = -1; y < H; y++) for (let x = -1; x < W; x++) {
     const a = at(x, y), b = at(x + 1, y), c = at(x + 1, y + 1), d = at(x, y + 1)
     const code = (a > 0.5 ? 1 : 0) | (b > 0.5 ? 2 : 0) | (c > 0.5 ? 4 : 0) | (d > 0.5 ? 8 : 0)
     if (code === 0 || code === 15) continue
     const mix = (p: number, q: number) => (0.5 - p) / (q - p)
-    const T = () => [x + mix(a, b), y], R = () => [x + 1, y + mix(b, c)], B = () => [x + mix(d, c), y + 1], L = () => [x, y + mix(a, d)]
+    const T = (): Point => [x + mix(a, b), y], R = (): Point => [x + 1, y + mix(b, c)], B = (): Point => [x + mix(d, c), y + 1], L = (): Point => [x, y + mix(a, d)]
     // (Lit on the right of every step, so each loop closes on itself.)
     switch (code) {
       case 1: add(L(), T()); break
@@ -130,9 +135,9 @@ function loops(f: Float32Array<ArrayBuffer>, W: number, H: number) {
       case 14: add(T(), L()); break
     }
   }
-  const out = []
+  const out: Point[][] = []
   for (const [k0, list] of next) while (list.length) {
-    const loop = []
+    const loop: Point[] = []
     let k = k0
     for (;;) {
       const seg = next.get(k)?.pop()
@@ -145,13 +150,13 @@ function loops(f: Float32Array<ArrayBuffer>, W: number, H: number) {
   return out
 }
 
-const area = (p: number[][]) => p.reduce((s, [x, y], i) => { const [u, v] = p[(i + 1) % p.length]; return s + x * v - u * y }, 0) / 2
+const area = (p: Point[]) => p.reduce((s, [x, y], i) => { const [u, v] = p[(i + 1) % p.length]; return s + x * v - u * y }, 0) / 2
 /** Douglas–Peucker, on a stack. */
-function simplify(p: number[][], eps: number) {
+function simplify(p: Point[], eps: number) {
   const keep = new Uint8Array(p.length), stack = [[0, p.length - 1]]
   keep[0] = keep[p.length - 1] = 1
   while (stack.length) {
-    const [a, b] = stack.pop()
+    const [a, b] = stack.pop()!
     const [ax, ay] = p[a], dx = p[b][0] - ax, dy = p[b][1] - ay, len = Math.hypot(dx, dy)
     let far = 0, at = -1
     for (let i = a + 1; i < b; i++) {
@@ -163,12 +168,12 @@ function simplify(p: number[][], eps: number) {
   return p.filter((_, i) => keep[i])
 }
 
-export function silhouette(file: string | number, step: string | number, long: string | number) {
+export function silhouette(file: string, step: number, long: number) {
   const view = sideView(parseWeaponGlb(glb(file)), long)
   const f = lit(view, step), n = (v: number) => String(Math.round(v * 100) / 100)
   let d = ''
   for (const loop of loops(f, view.W, view.H)) {
-    const p = loop.map(([x, y]) => [(x + 0.5) / PX, (y + 0.5) / PX])
+    const p = loop.map(([x, y]): Point => [(x + 0.5) / PX, (y + 0.5) / PX])
     if (Math.abs(area(p)) < SMALLEST) continue
     // (Opened at the point farthest from its first, or the closing line has no length to measure from.)
     let far = 0
