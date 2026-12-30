@@ -8,7 +8,7 @@ import { test } from 'node:test'
 import { crc32, inflateSync } from 'node:zlib'
 import { abba, checked, clockDriftWarning, comparePixels, encodePNG, matrixFor, pairedStats, pixelFormat,
   readyForCapture, renderTargets, replaceWGSL, replayUsage, runMatrix, timestampBatchSize } from './frame-lab-lib.mjs'
-import { defaultSizeForView, detectStaleLinkedDist, markdown, VIEWS, withFrame } from './frame-lab.mjs'
+import { defaultSizeForView, detectStaleCoreWasm, detectStaleLinkedDist, markdown, VIEWS, withFrame } from './frame-lab.mjs'
 
 const bytes = array => new Uint8Array(array.buffer)
 test('ABBA pairs adjacent runs in either order and reports paired savings', () => {
@@ -172,31 +172,38 @@ test('view presets default to true desktop/ultrawide resolutions and reject unkn
   assert.throws(() => defaultSizeForView('nope'), /Unknown view/)
 })
 
-test('detectStaleLinkedDist warns when symlinked dist-sf lags behind engine/page edits or commits', () => {
+test('detectStaleLinkedDist checks engine/sf and engine/bay (never engine/page) and detectStaleCoreWasm checks engine/core vs core.wasm', () => {
   const dir = mkdtempSync(join(tmpdir(), 'vw-frame-stale-'))
   try {
     const sharedDist = join(dir, 'shared-dist')
     const engineDir = join(dir, 'engine')
     mkdirSync(join(sharedDist, 'sf'), { recursive: true })
-    mkdirSync(engineDir, { recursive: true })
+    mkdirSync(join(engineDir, 'page'), { recursive: true })
     const indexFile = join(sharedDist, 'sf', 'index.html')
+    const wasmFile = join(engineDir, 'page', 'core.wasm')
     writeFileSync(indexFile, '<!doctype html>')
+    writeFileSync(wasmFile, Buffer.from([0, 97, 115, 109]))
     const oldSec = Math.floor(Date.UTC(2026, 11, 2) / 1000)
     utimesSync(indexFile, oldSec, oldSec)
+    utimesSync(wasmFile, oldSec, oldSec)
     symlinkSync(sharedDist, join(engineDir, 'dist-sf'), 'dir')
 
-    const cleanSpawn = (_cmd, args) => ({
-      status: 0,
-      stdout: args.includes('log') ? `${oldSec - 60}\n` : '',
-    })
+    // Verify dist staleness ONLY queries sf & bay (never page, which overlay() serves live!).
+    const seenPaths = []
+    const cleanSpawn = (_cmd, args) => {
+      const idx = args.indexOf('--')
+      if (idx >= 0) seenPaths.push(args.slice(idx + 1))
+      return { status: 0, stdout: args.includes('log') ? `${oldSec - 60}\n` : '' }
+    }
     assert.equal(detectStaleLinkedDist({ engineDir, envDist: '', spawn: cleanSpawn }), null)
+    assert.ok(seenPaths.length > 0 && seenPaths.every((p) => p.includes('sf') && p.includes('bay') && !p.includes('page')))
 
-    const dirtySpawn = (_cmd, args) => ({
+    const dirtySfSpawn = (_cmd, args) => ({
       status: 0,
-      stdout: args.includes('status') ? ' M page/march-shade.ts\n' : `${oldSec - 60}\n`,
+      stdout: args.includes('status') ? ' M sf/build.mjs\n' : `${oldSec - 60}\n`,
     })
-    const dirtyWarn = detectStaleLinkedDist({ engineDir, envDist: '', spawn: dirtySpawn })
-    assert.match(dirtyWarn, /uncommitted edits in engine\/page\//)
+    const dirtyWarn = detectStaleLinkedDist({ engineDir, envDist: '', spawn: dirtySfSpawn })
+    assert.match(dirtyWarn, /uncommitted edits in engine\/sf\/ or engine\/bay\//)
     assert.match(dirtyWarn, /node engine\/sf\/build\.mjs --fast --out <dir>/)
     assert.match(dirtyWarn, /--dist <dir>/)
 
@@ -205,23 +212,47 @@ test('detectStaleLinkedDist warns when symlinked dist-sf lags behind engine/page
       stdout: args.includes('log') ? `${oldSec + 86400}\n` : '',
     })
     const commitWarn = detectStaleLinkedDist({ engineDir, envDist: '', spawn: newerCommitSpawn })
-    assert.match(commitWarn, /commits in engine\/page\/ newer than 2026-12-02/)
+    assert.match(commitWarn, /commits in engine\/sf\/ or engine\/bay\/ newer than 2026-12-02/)
 
-    // Explicit --dist or ENGINE_SF_DIST suppresses the symlink warning.
-    assert.equal(detectStaleLinkedDist({ distArg: sharedDist, engineDir, envDist: '', spawn: dirtySpawn }), null)
-    assert.equal(detectStaleLinkedDist({ envDist: sharedDist, engineDir, spawn: dirtySpawn }), null)
+    // Explicit --dist or ENGINE_SF_DIST suppresses the symlink dist warning.
+    assert.equal(detectStaleLinkedDist({ distArg: sharedDist, engineDir, envDist: '', spawn: dirtySfSpawn }), null)
+    assert.equal(detectStaleLinkedDist({ envDist: sharedDist, engineDir, spawn: dirtySfSpawn }), null)
+
+    // Core wasm staleness checks engine/core/ vs engine/page/core.wasm even with custom dist!
+    const corePaths = []
+    const cleanCoreSpawn = (_cmd, args) => {
+      const idx = args.indexOf('--')
+      if (idx >= 0) corePaths.push(args.slice(idx + 1))
+      return { status: 0, stdout: args.includes('log') ? `${oldSec - 60}\n` : '' }
+    }
+    assert.equal(detectStaleCoreWasm({ engineDir, spawn: cleanCoreSpawn }), null)
+    assert.ok(corePaths.length > 0 && corePaths.every((p) => p.length === 1 && p[0] === 'core'))
+
+    const dirtyCoreSpawn = (_cmd, args) => ({
+      status: 0,
+      stdout: args.includes('status') ? ' M core/src/lib.rs\n' : `${oldSec - 60}\n`,
+    })
+    const dirtyCoreWarn = detectStaleCoreWasm({ engineDir, spawn: dirtyCoreSpawn })
+    assert.match(dirtyCoreWarn, /engine\/page\/core\.wasm is stale.*uncommitted edits in engine\/core\//)
+    assert.match(dirtyCoreWarn, /npm --prefix engine run core -- --release/)
+
+    const newerCoreCommitWarn = detectStaleCoreWasm({ engineDir, spawn: newerCommitSpawn })
+    assert.match(newerCoreCommitWarn, /commits in engine\/core\/ newer than 2026-12-02/)
 
     // Non-git directory / throwing git command never throws.
     const nonGitSpawn = () => ({ status: 128, stdout: '' })
     assert.equal(detectStaleLinkedDist({ engineDir, envDist: '', spawn: nonGitSpawn }), null)
+    assert.equal(detectStaleCoreWasm({ engineDir, spawn: nonGitSpawn }), null)
     const throwingSpawn = () => { throw new Error('ENOENT') }
     assert.equal(detectStaleLinkedDist({ engineDir, envDist: '', spawn: throwingSpawn }), null)
+    assert.equal(detectStaleCoreWasm({ engineDir, spawn: throwingSpawn }), null)
 
-    // Regular (non-symlink) dist-sf directory produces no warning.
+    // Regular (non-symlink) dist-sf directory produces no dist warning.
     const localEngine = join(dir, 'local-engine')
     mkdirSync(join(localEngine, 'dist-sf', 'sf'), { recursive: true })
     writeFileSync(join(localEngine, 'dist-sf', 'sf', 'index.html'), '<!doctype html>')
-    assert.equal(detectStaleLinkedDist({ engineDir: localEngine, envDist: '', spawn: dirtySpawn }), null)
+    assert.equal(detectStaleLinkedDist({ engineDir: localEngine, envDist: '', spawn: dirtySfSpawn }), null)
+    assert.equal(detectStaleCoreWasm({ engineDir: localEngine, spawn: dirtyCoreSpawn }), null)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

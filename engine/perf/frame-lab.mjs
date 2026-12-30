@@ -21,9 +21,37 @@ export function defaultSizeForView(view = 'clay-calm') {
   return preset.size
 }
 
+function checkGitStaleness({ engineDir, paths, targetMtimeMs, spawn }) {
+  let hasUncommitted = false
+  let hasNewerCommits = false
+  try {
+    const statusRes = spawn('git', ['-C', engineDir, 'status', '--porcelain', '--', ...paths], {
+      encoding: 'utf8',
+      timeout: 5_000,
+    })
+    if (statusRes?.status === 0 && typeof statusRes.stdout === 'string' && statusRes.stdout.trim().length > 0) {
+      hasUncommitted = true
+    }
+    const logRes = spawn('git', ['-C', engineDir, 'log', '-1', '--format=%ct', '--', ...paths], {
+      encoding: 'utf8',
+      timeout: 5_000,
+    })
+    if (logRes?.status === 0 && typeof logRes.stdout === 'string') {
+      const sec = Number(logRes.stdout.trim())
+      if (Number.isFinite(sec) && sec > 0 && sec * 1000 > targetMtimeMs) {
+        hasNewerCommits = true
+      }
+    }
+  } catch {
+    return null
+  }
+  return { hasUncommitted, hasNewerCommits }
+}
+
 /**
  * Checks whether an implicitly used symlinked `engine/dist-sf` is older than uncommitted edits
- * or commits in `engine/page/`. Fast and never throws on non-git directories.
+ * or commits in `engine/sf/` or `engine/bay/` (the data/assets served from `dist-sf`, since
+ * `overlay()` already serves `engine/page/` live from the checkout). Fast and never throws on non-git dirs.
  */
 export function detectStaleLinkedDist({
   distArg,
@@ -45,35 +73,37 @@ export function detectStaleLinkedDist({
     return null
   }
 
-  let hasUncommitted = false
-  let hasNewerCommits = false
+  const res = checkGitStaleness({ engineDir, paths: ['sf', 'bay'], targetMtimeMs: distMtimeMs, spawn })
+  if (!res || (!res.hasUncommitted && !res.hasNewerCommits)) return null
+  const reasons = []
+  if (res.hasUncommitted) reasons.push('uncommitted edits in engine/sf/ or engine/bay/')
+  if (res.hasNewerCommits) reasons.push(`commits in engine/sf/ or engine/bay/ newer than ${new Date(distMtimeMs).toISOString().slice(0, 10)}`)
+  return `Linked engine/dist-sf is stale (${reasons.join(' and ')}). Build your own dist with \`node engine/sf/build.mjs --fast --out <dir>\` and pass \`--dist <dir>\`.`
+}
+
+/**
+ * Checks whether `engine/core/` has uncommitted edits or commits newer than `engine/page/core.wasm`,
+ * which `overlay()` always serves from the checkout even when `--dist` or `ENGINE_SF_DIST` is set.
+ * Fast and never throws on non-git directories.
+ */
+export function detectStaleCoreWasm({
+  engineDir = here,
+  spawn = spawnSync,
+} = {}) {
+  const wasmPath = resolve(engineDir, 'page', 'core.wasm')
+  let wasmMtimeMs
   try {
-    const statusRes = spawn('git', ['-C', engineDir, 'status', '--porcelain', '--', 'page'], {
-      encoding: 'utf8',
-      timeout: 5_000,
-    })
-    if (statusRes?.status === 0 && typeof statusRes.stdout === 'string' && statusRes.stdout.trim().length > 0) {
-      hasUncommitted = true
-    }
-    const logRes = spawn('git', ['-C', engineDir, 'log', '-1', '--format=%ct', '--', 'page'], {
-      encoding: 'utf8',
-      timeout: 5_000,
-    })
-    if (logRes?.status === 0 && typeof logRes.stdout === 'string') {
-      const sec = Number(logRes.stdout.trim())
-      if (Number.isFinite(sec) && sec > 0 && sec * 1000 > distMtimeMs) {
-        hasNewerCommits = true
-      }
-    }
+    wasmMtimeMs = statSync(wasmPath).mtimeMs
   } catch {
     return null
   }
 
-  if (!hasUncommitted && !hasNewerCommits) return null
+  const res = checkGitStaleness({ engineDir, paths: ['core'], targetMtimeMs: wasmMtimeMs, spawn })
+  if (!res || (!res.hasUncommitted && !res.hasNewerCommits)) return null
   const reasons = []
-  if (hasUncommitted) reasons.push('uncommitted edits in engine/page/')
-  if (hasNewerCommits) reasons.push(`commits in engine/page/ newer than ${new Date(distMtimeMs).toISOString().slice(0, 10)}`)
-  return `Linked engine/dist-sf is stale (${reasons.join(' and ')}). Build your own dist with \`node engine/sf/build.mjs --fast --out <dir>\` and pass \`--dist <dir>\`.`
+  if (res.hasUncommitted) reasons.push('uncommitted edits in engine/core/')
+  if (res.hasNewerCommits) reasons.push(`commits in engine/core/ newer than ${new Date(wasmMtimeMs).toISOString().slice(0, 10)}`)
+  return `engine/page/core.wasm is stale (${reasons.join(' and ')}). Rebuild with \`npm --prefix engine run core -- --release\`.`
 }
 
 function tuple(value, n) {
@@ -91,6 +121,8 @@ export async function withFrame({ pass, view = 'clay-calm', at, look, size, scal
   if (![width, height].every(v => Number.isInteger(v) && v > 0) || !(scale > 0 && scale <= 1)) throw Error('Expected positive size and scale in (0,1]')
   const staleDistWarning = detectStaleLinkedDist({ distArg: dist })
   if (staleDistWarning) console.error('warn: ' + staleDistWarning)
+  const staleCoreWarning = detectStaleCoreWasm()
+  if (staleCoreWarning) console.error('warn: ' + staleCoreWarning)
   const resolvedDist = dist ?? process.env.ENGINE_SF_DIST ?? resolve(here, 'dist-sf')
   const query = new URLSearchParams({ at: [x, y ?? 120, z], look: [yaw, pitch], walk: 0, first: 0, arrival: 0,
     intro: 0, cars: 0, people: 0, hour: 13, rain: 0, scale, sound: 0 })
@@ -144,7 +176,7 @@ export async function withFrame({ pass, view = 'clay-calm', at, look, size, scal
           allOutputsBitExact: diffs.every(d => d.bitExact), bitExact: targets.every(d => d.bitExact), differingPixels: sum('differingPixels'),
           totalPixels: sum('totalPixels'), outputs: diffs }
       }
-      return await run({ ...frame, view, width, height, staleDistWarning }, measure)
+      return await run({ ...frame, view, width, height, staleDistWarning, staleCoreWarning }, measure)
     } catch (err) {
       throw Error([err.message, ...errors.slice(-4)].join('\n'), { cause: err })
     }
@@ -228,7 +260,7 @@ export async function main(args) {
     const rows = await runMatrix(variants ?? matrixFor(opts.preset, frame.passes),
       variant => measure(variant, iters, opts['diff-png']))
     const table = markdown(rows)
-    if (opts.json) return present({ frame, clockDriftWarning: clockDriftWarning(rows), staleDistWarning: frame.staleDistWarning ?? null,
+    if (opts.json) return present({ frame, clockDriftWarning: clockDriftWarning(rows), staleDistWarning: frame.staleDistWarning ?? null, staleCoreWarning: frame.staleCoreWarning ?? null,
       ...(command === 'bench' ? rows[0] : { rows, markdown: table }) })
     return command === 'bench' ? table + '\n' + present(rows[0].outputs) : table
   })

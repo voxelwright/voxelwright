@@ -24,6 +24,8 @@ import {
   MARCH_SHADE_VARIANTS,
   MARCH_VIS_ENTRIES,
   MARCH_VIS_LIVE_ENTRIES,
+  MARCH_VIS_LIVE_SPECS,
+  MARCH_VIS_SPECS,
   materializeOverrides,
   normalizeExecutable,
   parseVkShaderIsaOutput,
@@ -232,17 +234,32 @@ await test('materializeOverrides converts defaults, rejects undeclared keys, and
   assert.match(supplied, /const REQUIRED_COUNT: u32 = 7u;/)
 })
 
-await test('every engine pass default override key is declared in its real WGSL and marchVis/marchShade default to all live variants', async () => {
+await test('every engine pass default override key is declared in its real WGSL and marchVis matches pipelines.ts exactly', async () => {
+  const { visCoarseDesc, visDesc, visEdgeDesc, visFlatDesc } = await import('../page/march/pipelines.ts')
+  const stubSt = { farWallsEnabled: true, panesLaterEnabled: true, visExtraConstants: {} }
+  const stubMod = {}
+
   const visSpecs = await extractEnginePassShaders('marchVis')
-  assert.deepEqual(visSpecs.map((s) => s.entryPoint), MARCH_VIS_ENTRIES)
+  assert.deepEqual(visSpecs.map((s) => s.label), MARCH_VIS_SPECS.map((s) => s.label))
   assert.deepEqual(
-    visSpecs.filter((s) => s.role === 'live').map((s) => s.entryPoint),
-    MARCH_VIS_LIVE_ENTRIES,
+    visSpecs.filter((s) => s.role === 'live').map((s) => s.label),
+    MARCH_VIS_LIVE_SPECS.map((s) => s.label),
   )
   assert.deepEqual(
-    visSpecs.filter((s) => s.role === 'fallback').map((s) => s.entryPoint),
-    ['cs_vis'],
+    visSpecs.filter((s) => s.role === 'fallback').map((s) => s.label),
+    ['marchVis:cs_vis'],
   )
+
+  // Assert exact override parity against engine/page/march/pipelines.ts (including FAR_MODEL: 1 and live panes pipeline).
+  const visByLabel = Object.fromEntries(visSpecs.map((s) => [s.label, s]))
+  assert.deepEqual(visByLabel['marchVis:cs_vis_coarse'].overrides, visCoarseDesc(stubSt, stubMod, true, true, false, true).compute.constants)
+  assert.deepEqual(visByLabel['marchVis:cs_vis_edges'].overrides, visEdgeDesc(stubSt, stubMod, true, true, false, true, false).compute.constants)
+  assert.deepEqual(visByLabel['marchVis:cs_vis_edges:panes'].overrides, visEdgeDesc(stubSt, stubMod, true, true, false, true, true).compute.constants)
+  assert.equal(visByLabel['marchVis:cs_vis_edges:panes'].overrides.PANES_LATER, undefined)
+  assert.equal(visByLabel['marchVis:cs_vis_edges:panes'].overrides.FAR_MODEL, 1)
+  assert.deepEqual(visByLabel['marchVis:cs_vis_flat'].overrides, visFlatDesc(stubSt, stubMod, true, true, false, true).compute.constants)
+  assert.deepEqual(visByLabel['marchVis:cs_vis_walls'].overrides, { MIRRORS: 0, FAR_MODEL: 0, UNDERWATER: 0, USE_FOLIAGE_WARP: 0, FAR_PASS: 1 })
+  assert.deepEqual(visByLabel['marchVis:cs_vis'].overrides, visDesc(stubSt, stubMod, true, true, false, true).compute.constants)
 
   const singleWall = await extractEnginePassShaders('marchVis', { entryPoint: 'cs_vis_walls' })
   assert.equal(singleWall.length, 1)
@@ -261,7 +278,7 @@ await test('every engine pass default override key is declared in its real WGSL 
     ...(await extractEnginePassShaders('taa')),
     ...(await extractEnginePassShaders('puffs')),
   ]
-  assert.ok(checks.length >= 16, `expected >=16 extracted engine pipelines, got ${checks.length}`)
+  assert.ok(checks.length >= 17, `expected >=17 extracted engine pipelines, got ${checks.length}`)
   for (const spec of checks) {
     const declared = listDeclaredOverrides(spec.wgsl)
     const keys = Object.keys(spec.overrides ?? {})
@@ -576,24 +593,26 @@ await test('live GPU: inspect real Voxelwright engine shaders (puffs, taa-prepar
   assert.equal(taaPrep.stage, 'compute')
   assert.ok(taaPrep.primary.registers >= 16)
 
-  // Default marchVis inspects all 4 live desktop entries + fallback cs_vis.
+  // Default marchVis inspects all 5 live desktop pipelines (including march-vis-panes) + fallback cs_vis.
   const vis = await inspectEnginePass('marchVis', { binaryPath: nativeBin })
   assert.equal(vis.pass, 'marchVis')
-  assert.equal(vis.pipelines.length, 5)
-  assert.deepEqual(vis.pipelines.map((p) => p.entryPoint), MARCH_VIS_ENTRIES)
-  const byEntry = Object.fromEntries(vis.pipelines.map((p) => [p.entryPoint, p]))
-  for (const liveEntry of MARCH_VIS_LIVE_ENTRIES) {
-    assert.equal(byEntry[liveEntry].role, 'live')
-    assert.equal(byEntry[liveEntry].stage, 'compute')
-    assert.ok(byEntry[liveEntry].reflectedBindings >= 8, `expected ${liveEntry} bindings >= 8, got ${byEntry[liveEntry].reflectedBindings}`)
-    assert.ok(byEntry[liveEntry].primary.registers >= 48, `expected ${liveEntry} registers >= 48, got ${byEntry[liveEntry].primary.registers}`)
-    assert.ok(byEntry[liveEntry].primary.instructionCount > 100)
+  assert.equal(vis.pipelines.length, 6)
+  assert.deepEqual(vis.pipelines.map((p) => p.label), MARCH_VIS_SPECS.map((s) => s.label))
+  const byLabel = Object.fromEntries(vis.pipelines.map((p) => [p.label, p]))
+  for (const spec of MARCH_VIS_LIVE_SPECS) {
+    const p = byLabel[spec.label]
+    assert.equal(p.role, 'live')
+    assert.equal(p.stage, 'compute')
+    assert.ok(p.reflectedBindings >= 8, `expected ${spec.label} bindings >= 8, got ${p.reflectedBindings}`)
+    assert.ok(p.primary.registers >= 48, `expected ${spec.label} registers >= 48, got ${p.primary.registers}`)
+    assert.ok(p.primary.instructionCount > 100)
   }
-  assert.equal(byEntry.cs_vis.role, 'fallback')
-  assert.ok(byEntry.cs_vis_edges.primary.registers >= 64)
-  assert.ok(byEntry.cs_vis_walls.primary.registers >= 64)
+  assert.equal(byLabel['marchVis:cs_vis'].role, 'fallback')
+  assert.ok(byLabel['marchVis:cs_vis_edges:panes'].primary.registers >= 96, `expected panes >= 96 regs, got ${byLabel['marchVis:cs_vis_edges:panes'].primary.registers}`)
+  assert.ok(byLabel['marchVis:cs_vis_walls'].primary.registers >= 64)
   const visText = formatReport(vis)
   assert.match(visText, /marchVis:cs_vis_edges \[live\]/)
+  assert.match(visText, /marchVis:cs_vis_edges:panes \[live\]/)
   assert.match(visText, /marchVis:cs_vis \[fallback\]/)
 
   // Explicit --entry cs_vis still inspects single entry cleanly.
@@ -614,10 +633,10 @@ await test('live GPU: inspect real Voxelwright engine shaders (puffs, taa-prepar
   assert.ok(shade.primary.registers >= 64)
   assert.ok(shade.primary.instructionCount > 1000)
 
-  // --pass all includes all 5 marchVis entries and all 3 marchShade variants + taa + puffs.
+  // --pass all includes all 6 marchVis specs and all 3 marchShade variants + taa + puffs.
   const all = await inspectEnginePass('all', { binaryPath: nativeBin })
   assert.equal(all.pass, 'all')
-  assert.deepEqual(all.passes.marchVis.pipelines.map((p) => p.entryPoint), MARCH_VIS_ENTRIES)
+  assert.deepEqual(all.passes.marchVis.pipelines.map((p) => p.label), MARCH_VIS_SPECS.map((s) => s.label))
   assert.deepEqual(all.passes.marchShade.pipelines.map((p) => p.label), ['marchShade:day', 'marchShade:night', 'marchShade:live-sun'])
   assert.ok(all.passes.taa.pipelines.length >= 1)
   assert.ok(all.passes.puffs.pipelines.length >= 1)

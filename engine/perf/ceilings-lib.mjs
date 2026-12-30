@@ -121,8 +121,14 @@ function formatFrameViewFlags(frame = {}) {
 export function framePassNextCommand(passName, { frame = {}, iters = 32 } = {}) {
   const viewFlags = formatFrameViewFlags(frame)
   const raw = String(passName ?? '').trim()
-  if (raw === 'marchVis' || raw === 'march-vis' || raw.startsWith('march-vis-')) {
+  if (raw === 'marchVis' || raw === 'march-vis') {
     return `node engine/perf/cli.mjs frame ablate --pass march-vis --preset vis-lobes ${viewFlags} --iters ${iters} --json`
+  }
+  if (raw.startsWith('march-vis-')) {
+    if (raw === 'march-vis-walls') {
+      return `node engine/perf/cli.mjs frame bench --pass ${raw} ${viewFlags} --iters ${iters} --json`
+    }
+    return `node engine/perf/cli.mjs frame ablate --pass ${raw} --preset vis-lobes ${viewFlags} --iters ${iters} --json`
   }
   if (raw === 'marchShade' || raw === 'march-shade') {
     return `node engine/perf/cli.mjs frame ablate --pass march-shade --preset shade-flags ${viewFlags} --iters ${iters} --json`
@@ -174,6 +180,7 @@ function normalizeFrameReports(frameAblations) {
       controlNoiseMs,
       clockDriftWarning: rep.clockDriftWarning ?? null,
       staleDistWarning: rep.staleDistWarning ?? frameMeta.staleDistWarning ?? null,
+      staleCoreWarning: rep.staleCoreWarning ?? frameMeta.staleCoreWarning ?? null,
       rows,
     }
   })
@@ -200,6 +207,9 @@ function extractFrameAblations({ reports, autopsyGpuMeanMs, targets, thresholds 
     }
     if (rep.staleDistWarning) {
       warnings.push(`frame-lab (${rep.passLabel} @ ${rep.view}): ${rep.staleDistWarning}`)
+    }
+    if (rep.staleCoreWarning) {
+      warnings.push(`frame-lab (${rep.passLabel} @ ${rep.view}): ${rep.staleCoreWarning}`)
     }
     if (rep.clockDriftWarning) {
       warnings.push(`frame-lab (${rep.passLabel} @ ${rep.view}): ${rep.clockDriftWarning}`)
@@ -403,8 +413,23 @@ function flattenIsaReports(isa) {
   return out
 }
 
+function marchVisPassLabel(entry) {
+  const label = String(entry.label ?? '')
+  if (label.endsWith(':panes')) return 'march-vis-panes'
+  switch (entry.entryPoint) {
+    case 'cs_vis_coarse': return 'march-vis-coarse'
+    case 'cs_vis_edges': return 'march-vis-edges'
+    case 'cs_vis_flat': return 'march-vis-flat'
+    case 'cs_vis_walls': return 'march-vis-walls'
+    default: return 'march-vis'
+  }
+}
+
 function isaNextCommand(entry) {
-  if (entry.pass === 'marchVis' || entry.pass === 'marchShade') {
+  if (entry.pass === 'marchVis') {
+    return framePassNextCommand(marchVisPassLabel(entry))
+  }
+  if (entry.pass === 'marchShade') {
     return framePassNextCommand(entry.pass)
   }
   if (entry.pass === 'taa' || entry.pass === 'puffs') {

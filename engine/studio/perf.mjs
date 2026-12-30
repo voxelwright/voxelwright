@@ -8,7 +8,7 @@ import { promisify } from 'node:util'
 const text = { type: 'string', minLength: 1 }
 const choice = (...values) => ({ type: 'string', enum: values })
 const count = { type: 'integer', minimum: 1 }
-const worktreePath = { type: 'string', minLength: 1, description: 'Optional worktree root path (defaults to MCP server checkout)' }
+const worktreePath = { type: 'string', minLength: 1, description: 'Optional worktree root path (defaults to MCP server checkout). Relative paths in arguments resolve inside this directory.' }
 const tool = (name, description, properties, required = ['action']) => ({
   name: 'game_perf_' + name, description,
   inputSchema: { type: 'object', properties: { ...properties, worktreePath }, required, additionalProperties: false },
@@ -22,7 +22,7 @@ export const perfTools = [
   }, []),
   tool('frame_bench', 'List frozen frame passes, bench a pass against a WGSL file or JSON patch, or ablate with a preset or JSON matrix. Uses the GPU turn queue.', {
     action: choice('list', 'bench', 'ablate'), pass: { ...text, description: 'Required for bench and ablate. Use a pass label or prefix* from list.' },
-    view: choice('clay-calm', 'clay-wide', 'tower'), size: { ...text, description: 'Width x height, e.g. 1280x720' },
+    view: choice('clay-calm', 'clay-wide', 'tower'), size: { ...text, description: 'Width x height override (defaults by view: 3384x1289 for clay-wide, 1920x1080 for clay-calm/tower)' },
     scale: { type: 'number', exclusiveMinimum: 0, maximum: 1 }, iters: { type: 'integer', minimum: 2, multipleOf: 2, description: 'Even ABBA pair count, default 32.' },
     wgsl: text, patch: text, matrix: text, preset: choice('vis-lobes', 'shade-flags'), dist: text,
   }),
@@ -46,7 +46,8 @@ export const perfTools = [
     isaPass: choice('all', 'marchVis', 'marchShade', 'taa', 'puffs'),
     frame: { type: 'array', items: text, minItems: 1, description: 'fuse only: saved frame ablation report paths.' },
     frameVis: { type: 'boolean' }, frameShade: { type: 'boolean' }, view: choice('clay-calm', 'clay-wide', 'tower'),
-    size: text, dist: text,
+    size: { ...text, description: 'scan with frameVis/frameShade: viewport WxH override (defaults by view: 3384x1289 for clay-wide, 1920x1080 for clay-calm/tower)' },
+    dist: { ...text, description: 'scan with frameVis/frameShade: built SF dist directory passed to frame-lab' },
     iters: { type: 'integer', minimum: 2, multipleOf: 2 }, autopsy: text, symbols: text, mem: text, tape: text,
     wasm: { ...text, description: 'scan with tape; default engine/page/core.wasm' },
     targets: { anyOf: [text, { type: 'object' }], description: 'Target overrides as an object, JSON text or a .json path.' }, out: text,
@@ -54,8 +55,8 @@ export const perfTools = [
 ]
 
 // The bridge and direct JSON-RPC clients can bypass client-side schema validation.
-function validate(name, args) {
-  const schema = perfTools.find(t => t.name === name)?.inputSchema
+function validate(name, args, tools = perfTools) {
+  const schema = tools.find(t => t.name === name)?.inputSchema
   if (!schema) throw Error('Unknown Perf Lab tool ' + name)
   if (!args || typeof args !== 'object' || Array.isArray(args)) throw Error('Expected an arguments object')
   for (const key of schema.required) if (!Object.hasOwn(args, key)) throw Error(name + ' requires ' + key)
@@ -82,6 +83,7 @@ function validate(name, args) {
 
 function resolveWorktreeRoot(wtPath) {
   if (wtPath === undefined) return null
+  if (typeof wtPath !== 'string' || !wtPath.trim()) throw Error('worktreePath must be a nonempty string')
   const root = resolve(wtPath)
   let st
   try { st = statSync(root) } catch {
@@ -100,10 +102,13 @@ function resolveWorktreeRoot(wtPath) {
 // The kit owns a process-wide GPU lease and logs waits on stdout. Isolate it and CPU-heavy replays
 // from the bridge and its JSON-RPC stream. Only the requested provider loads in the child.
 export async function callPerf(name, args) {
-  validate(name, args)
+  if (!args || typeof args !== 'object' || Array.isArray(args)) throw Error('Expected an arguments object')
   const wtRoot = resolveWorktreeRoot(args.worktreePath)
+  if (!wtRoot) validate(name, args)
+  // Pass the already-resolved absolute worktreePath so a relative path is never resolved twice inside cwd=wtRoot.
+  const childArgs = wtRoot ? { ...args, worktreePath: wtRoot } : args
   try {
-    const { stdout } = await promisify(execFile)(process.execPath, [fileURLToPath(import.meta.url), name, JSON.stringify(args)],
+    const { stdout } = await promisify(execFile)(process.execPath, [fileURLToPath(import.meta.url), name, JSON.stringify(childArgs)],
       { timeout: 660_000, maxBuffer: 32 * 1024 * 1024, ...(wtRoot ? { cwd: wtRoot } : {}) })
     return JSON.parse(stdout)
   } catch (err) {
@@ -233,6 +238,15 @@ if (import.meta.main) {
     const wtRoot = resolveWorktreeRoot(parsed.worktreePath)
     const { worktreePath: _wt, ...toolArgs } = parsed
     const engineRoot = wtRoot ? join(wtRoot, 'engine') : fileURLToPath(new URL('..', import.meta.url))
+    if (wtRoot) {
+      let targetTools = perfTools
+      const targetPerf = join(engineRoot, 'studio', 'perf.mjs')
+      if (existsSync(targetPerf) && resolve(targetPerf) !== resolve(fileURLToPath(import.meta.url))) {
+        const mod = await import(pathToFileURL(targetPerf))
+        if (Array.isArray(mod.perfTools)) targetTools = mod.perfTools
+      }
+      validate(name, toolArgs, targetTools)
+    }
     const result = await run(name, toolArgs, engineRoot)
     process.stdout.write(JSON.stringify(result))
   } catch (err) { console.error(err.message); process.exitCode = 1 }

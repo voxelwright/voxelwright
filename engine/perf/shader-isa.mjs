@@ -38,6 +38,17 @@ export { ensureBinary }
 export const ENGINE_PASSES = ['marchVis', 'marchShade', 'taa', 'puffs']
 export const MARCH_VIS_LIVE_ENTRIES = ['cs_vis_coarse', 'cs_vis_edges', 'cs_vis_flat', 'cs_vis_walls']
 export const MARCH_VIS_ENTRIES = [...MARCH_VIS_LIVE_ENTRIES, 'cs_vis']
+export const MARCH_VIS_LIVE_SPECS = Object.freeze([
+  Object.freeze({ label: 'marchVis:cs_vis_coarse', entryPoint: 'cs_vis_coarse', role: 'live', kind: 'coarse' }),
+  Object.freeze({ label: 'marchVis:cs_vis_edges', entryPoint: 'cs_vis_edges', role: 'live', kind: 'edges' }),
+  Object.freeze({ label: 'marchVis:cs_vis_edges:panes', entryPoint: 'cs_vis_edges', role: 'live', kind: 'panes' }),
+  Object.freeze({ label: 'marchVis:cs_vis_flat', entryPoint: 'cs_vis_flat', role: 'live', kind: 'flat' }),
+  Object.freeze({ label: 'marchVis:cs_vis_walls', entryPoint: 'cs_vis_walls', role: 'live', kind: 'walls' }),
+])
+export const MARCH_VIS_SPECS = Object.freeze([
+  ...MARCH_VIS_LIVE_SPECS,
+  Object.freeze({ label: 'marchVis:cs_vis', entryPoint: 'cs_vis', role: 'fallback', kind: 'fallback' }),
+])
 export const MARCH_SHADE_VARIANTS = ['day', 'night', 'live-sun']
 export const MARCH_SHADE_ENTRIES = ['fs', 'vs', 'vsTile']
 
@@ -776,37 +787,47 @@ export async function extractEnginePassShaders(passName, opts = {}) {
         `Use --entry <name> instead (${MARCH_VIS_ENTRIES.join(', ')}).`,
       )
     }
-    const entries = opts.entryPoint ? [opts.entryPoint] : MARCH_VIS_ENTRIES
-    for (const entry of entries) {
-      if (!MARCH_VIS_ENTRIES.includes(entry)) {
-        throw new Error(`Unknown marchVis entry '${entry}'. Valid entries: ${MARCH_VIS_ENTRIES.join(', ')}.`)
+    let selectedSpecs
+    if (opts.entryPoint) {
+      if (!MARCH_VIS_ENTRIES.includes(opts.entryPoint)) {
+        throw new Error(`Unknown marchVis entry '${opts.entryPoint}'. Valid entries: ${MARCH_VIS_ENTRIES.join(', ')}.`)
       }
+      selectedSpecs = [MARCH_VIS_SPECS.find((s) => s.entryPoint === opts.entryPoint)]
+    } else {
+      selectedSpecs = MARCH_VIS_SPECS
     }
-    const [{ visCode }, { GLOBALS, HANDOVER, EDITED, GLASS }, { LIT_LETTERS, EDITS, TRIES, THROUGH, PANES }] = await Promise.all([
+    const [
+      { visCode },
+      { visCoarseDesc, visDesc, visEdgeDesc, visFlatDesc },
+      { GLOBALS, HANDOVER, EDITED, GLASS },
+      { LIT_LETTERS, EDITS, TRIES, THROUGH, PANES },
+    ] = await Promise.all([
       import('../page/march-trace.ts'),
+      import('../page/march/pipelines.ts'),
       import('../page/march/wgsl-lib.ts'),
       import('../page/march/config.ts'),
     ])
     const traceDeps = { GLOBALS, HANDOVER, EDITED, GLASS, LIT_LETTERS, EDITS, TRIES, THROUGH, PANES }
     const wgsl = visCode(DEFAULT_CITY_WORLD, traceDeps, false)
-    const defaultsForEntry = (entry) => {
-      if (entry === 'cs_vis_walls') {
-        return { MIRRORS: 0, FAR_MODEL: 0, UNDERWATER: 0, USE_FOLIAGE_WARP: 0, FAR_PASS: 1 }
+    // Match live desktop SF pipelines in engine/page/march/pipelines.ts (mirrors=true, far=true, isUnder=false, foliageWarp=true).
+    const stubSt = { farWallsEnabled: true, panesLaterEnabled: true, visExtraConstants: {} }
+    const stubMod = {}
+    const defaultsForSpec = (spec) => {
+      switch (spec.kind) {
+        case 'coarse': return { ...visCoarseDesc(stubSt, stubMod, true, true, false, true).compute.constants }
+        case 'edges': return { ...visEdgeDesc(stubSt, stubMod, true, true, false, true, false).compute.constants }
+        case 'panes': return { ...visEdgeDesc(stubSt, stubMod, true, true, false, true, true).compute.constants }
+        case 'flat': return { ...visFlatDesc(stubSt, stubMod, true, true, false, true).compute.constants }
+        case 'walls': return { MIRRORS: 0, FAR_MODEL: 0, UNDERWATER: 0, USE_FOLIAGE_WARP: 0, FAR_PASS: 1 }
+        default: return { ...visDesc(stubSt, stubMod, true, true, false, true).compute.constants }
       }
-      if (entry === 'cs_vis_coarse' || entry === 'cs_vis_edges') {
-        return { MIRRORS: 1, FAR_MODEL: 0, UNDERWATER: 0, USE_FOLIAGE_WARP: 1, FAR_LATER: 1, PANES_LATER: 1 }
-      }
-      if (entry === 'cs_vis_flat') {
-        return { MIRRORS: 1, FAR_MODEL: 0, UNDERWATER: 0, USE_FOLIAGE_WARP: 1, FAR_LATER: 1 }
-      }
-      return { MIRRORS: 1, FAR_MODEL: 0, UNDERWATER: 0, USE_FOLIAGE_WARP: 1 }
     }
-    return entries.map((entry) => ({
-      label: `marchVis:${entry}`,
-      role: entry === 'cs_vis' ? 'fallback' : 'live',
+    return selectedSpecs.map((spec) => ({
+      label: spec.label,
+      role: spec.role,
       stage: 'compute',
-      entryPoint: entry,
-      overrides: { ...defaultsForEntry(entry), ...(opts.overrides ?? {}) },
+      entryPoint: spec.entryPoint,
+      overrides: { ...defaultsForSpec(spec), ...(opts.overrides ?? {}) },
       wgsl,
     }))
   }

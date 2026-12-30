@@ -889,11 +889,11 @@ await test('ceilings.mjs scan parses and forwards --size and --dist to frame-lab
   }
 })
 
-await test('extractIsa ranks all live marchVis entries cleanly and moves fallback cs_vis to skippedOrLowValue when live entries are present', () => {
-  const mkPipe = (entryPoint, role, regs, occ) => ({
-    label: `marchVis:${entryPoint}`,
+await test('extractIsa ranks all live marchVis entries with per-entry nextCommand and moves fallback cs_vis to skippedOrLowValue', () => {
+  const mkPipe = (entryPoint, role, regs, occ, labelOverride) => ({
+    label: labelOverride ?? `marchVis:${entryPoint}`,
     role,
-    source: `marchVis/marchVis:${entryPoint}`,
+    source: `marchVis/${labelOverride ?? `marchVis:${entryPoint}`}`,
     device: 'NVIDIA GeForce RTX 4090',
     driver: 'NVIDIA 620.85.02',
     stage: 'compute',
@@ -920,18 +920,30 @@ await test('extractIsa ranks all live marchVis entries cleanly and moves fallbac
     pipelines: [
       mkPipe('cs_vis_coarse', 'live', 168, 25),
       mkPipe('cs_vis_edges', 'live', 168, 25),
-      mkPipe('cs_vis_flat', 'live', 96, 50),
+      mkPipe('cs_vis_edges', 'live', 128, 33.3, 'marchVis:cs_vis_edges:panes'),
+      mkPipe('cs_vis_flat', 'live', 128, 33.3),
       mkPipe('cs_vis_walls', 'live', 128, 33.3),
       mkPipe('cs_vis', 'fallback', 168, 25),
     ],
   }
   const rep = fuseCeilings({ isa: multiVisIsa })
-  const rankedTargets = rep.leaderboards.gpuIsa.map((o) => o.target)
-  assert.ok(rankedTargets.includes('marchVis:cs_vis_coarse'))
-  assert.ok(rankedTargets.includes('marchVis:cs_vis_edges'))
-  assert.ok(rankedTargets.includes('marchVis:cs_vis_walls'))
-  assert.equal(rankedTargets.includes('marchVis:cs_vis'), false, 'fallback cs_vis should not clutter Pareto rows when live entries are present')
-  for (const o of rep.leaderboards.gpuIsa) assert.equal(o.details.role, 'live')
+  const byTarget = Object.fromEntries(rep.leaderboards.gpuIsa.map((o) => [o.target, o]))
+  assert.ok(byTarget['marchVis:cs_vis_coarse'])
+  assert.ok(byTarget['marchVis:cs_vis_edges'])
+  assert.ok(byTarget['marchVis:cs_vis_edges:panes'])
+  assert.ok(byTarget['marchVis:cs_vis_flat'])
+  assert.ok(byTarget['marchVis:cs_vis_walls'])
+  assert.equal(Boolean(byTarget['marchVis:cs_vis']), false, 'fallback cs_vis should not clutter Pareto rows when live entries are present')
+  for (const o of rep.leaderboards.gpuIsa) {
+    assert.equal(o.details.role, 'live')
+    assertValidNextCommand(o.nextCommand)
+  }
+  // Each live marchVis entry maps to its own specific pass label instead of collapsing to march-vis.
+  assert.match(byTarget['marchVis:cs_vis_coarse'].nextCommand, /--pass march-vis-coarse --preset vis-lobes/)
+  assert.match(byTarget['marchVis:cs_vis_edges'].nextCommand, /--pass march-vis-edges --preset vis-lobes/)
+  assert.match(byTarget['marchVis:cs_vis_edges:panes'].nextCommand, /--pass march-vis-panes --preset vis-lobes/)
+  assert.match(byTarget['marchVis:cs_vis_flat'].nextCommand, /--pass march-vis-flat --preset vis-lobes/)
+  assert.match(byTarget['marchVis:cs_vis_walls'].nextCommand, /frame bench --pass march-vis-walls/)
 
   const skippedFallback = rep.skippedOrLowValue.find((s) => s.target === 'marchVis:cs_vis')
   assert.ok(skippedFallback, 'expected fallback cs_vis in skippedOrLowValue')
@@ -972,9 +984,9 @@ await test('scanCeilings({ isa: true, out }) surfaces marchVis/marchShade ceilin
     assert.ok(existsSync(join(dir, 'ceilings.json')))
     assert.ok(existsSync(join(dir, 'ceilings.md')))
 
-    // raw-isa.json covers all 5 marchVis entries (4 live + fallback) and all 3 marchShade variants.
+    // raw-isa.json covers all 6 marchVis specs (5 live incl. panes + fallback) and all 3 marchShade variants.
     const rawIsa = JSON.parse(readFileSync(join(dir, 'raw-isa.json'), 'utf8'))
-    assert.equal(rawIsa.passes.marchVis.pipelines.length, 5)
+    assert.equal(rawIsa.passes.marchVis.pipelines.length, 6)
     assert.equal(rawIsa.passes.marchShade.pipelines.length, 3)
 
     // NVIDIA localMemoryBytes should be labeled uses-local-memory, not spilling (#10)
@@ -986,6 +998,8 @@ await test('scanCeilings({ isa: true, out }) surfaces marchVis/marchShade ceilin
     const shadeOpp = report.opportunities.find((o) => o.details?.pass === 'marchShade')
     assert.ok(visOpps.length >= 2, `expected live marchVis ceilings, got ${visOpps.length}`)
     assert.ok(visOpps.every((o) => o.details.role === 'live'), 'only live marchVis entries should rank in top Pareto rows')
+    assert.ok(visOpps.some((o) => o.target === 'marchVis:cs_vis_edges:panes' && /--pass march-vis-panes/.test(o.nextCommand)))
+    assert.ok(visOpps.some((o) => o.target === 'marchVis:cs_vis_walls' && /--pass march-vis-walls/.test(o.nextCommand)))
     assert.ok(report.skippedOrLowValue.some((s) => s.target === 'marchVis:cs_vis' && s.role === 'fallback'))
     assert.ok(shadeOpp, 'expected marchShade register/occupancy ceiling in live ISA scan')
     assertValidNextCommand(visOpps[0].nextCommand)

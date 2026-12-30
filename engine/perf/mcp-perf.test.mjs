@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { after, test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { splitSymbols } from '../core/build.mjs'
@@ -43,13 +43,18 @@ test('tools/list advertises seven distinct Perf Lab tools with closed object sch
   assert.equal(new Set(tools.map(t => t.name)).size, tools.length)
   const lab = tools.filter(t => t.name.startsWith('game_perf_'))
   assert.deepEqual(lab.map(t => t.name).sort(), ['ab', 'autopsy', 'ceilings', 'frame_bench', 'isa', 'mem_ledger', 'tape'].map(n => 'game_perf_' + n))
-  const { iters } = lab.find(t => t.name === 'game_perf_frame_bench').inputSchema.properties
+  const { iters, size: frameSize } = lab.find(t => t.name === 'game_perf_frame_bench').inputSchema.properties
   assert.equal(iters.minimum, 2)
   assert.equal(iters.multipleOf, 2)
+  assert.match(frameSize.description, /3384x1289.*1920x1080/)
+  const ceilProps = lab.find(t => t.name === 'game_perf_ceilings').inputSchema.properties
+  assert.match(ceilProps.size.description, /3384x1289/)
+  assert.match(ceilProps.dist.description, /frame-lab/)
   for (const { inputSchema: schema } of lab) {
     assert.equal(schema.type, 'object')
     assert.equal(schema.additionalProperties, false)
     assert.equal(schema.properties.worktreePath?.type, 'string')
+    assert.match(schema.properties.worktreePath.description, /Relative paths/)
     assert.equal(schema.required.includes('worktreePath'), false)
     for (const key of schema.required) assert.ok(Object.hasOwn(schema.properties, key))
     for (const spec of Object.values(schema.properties)) {
@@ -236,6 +241,11 @@ test('worktreePath validates the target checkout and executes tools against that
   const presetsRes = await call('ab', { action: 'presets', worktreePath: wt })
   assert.equal(presetsRes.presets.length, 10)
 
+  // Relative worktreePath must resolve once in parent (never double-resolved inside cwd=wt).
+  const relWt = relative(process.cwd(), wt)
+  const relPresetsRes = await call('ab', { action: 'presets', worktreePath: relWt })
+  assert.equal(relPresetsRes.presets.length, 10)
+
   const verified = await call('tape', { action: 'verify', tape: await makeTape(), worktreePath: wt })
   assert.equal(verified.ok, true)
   assert.equal(verified.wasm.build.bytes, wasm.length)
@@ -243,6 +253,23 @@ test('worktreePath validates the target checkout and executes tools against that
   const autopsyRes = await call('autopsy', { input: makeTrace().frames, worktreePath: wt })
   assert.equal(autopsyRes.symbols.file, join(wt, 'engine', 'page', 'core.symbols.json'))
   assert.equal(autopsyRes.symbols.profiled, '1 / 1')
+
+  // Older worktree schema compatibility: when target worktree defines its own perfTools schema without a newer arg, reject it loudly.
+  const olderWt = mkdtempSync(join(dir, 'older-worktree-'))
+  mkdirSync(join(olderWt, 'engine', 'studio'), { recursive: true })
+  symlinkSync(fileURLToPath(new URL('.', import.meta.url)), join(olderWt, 'engine', 'perf'), 'dir')
+  writeFileSync(join(olderWt, 'engine', 'studio', 'perf.mjs'), `
+    export const perfTools = [{
+      name: 'game_perf_ceilings',
+      inputSchema: {
+        type: 'object',
+        properties: { action: { type: 'string', enum: ['fuse', 'scan'] }, mem: { type: 'string', minLength: 1 } },
+        required: ['action'],
+        additionalProperties: false,
+      },
+    }]
+  `)
+  await call('ceilings', { action: 'scan', mem: 'a.json', size: '1920x1080', worktreePath: olderWt }, /game_perf_ceilings has no argument size/)
 })
 
 test('memory ledger attributes a transient spike and judges the phone budget', async () => {
@@ -328,9 +355,10 @@ test('live ISA inspects marchVis, a material and WGSL files including a diff whe
   } catch (err) { return t.skip(err.message) }
   const result = await call('isa', { pass: 'marchVis' })
   assert.equal(result.pass, 'marchVis')
-  assert.equal(result.pipelines.length, 5)
-  assert.ok(result.pipelines.some(p => p.entryPoint === 'cs_vis_edges' && p.role === 'live'))
-  assert.ok(result.pipelines.some(p => p.entryPoint === 'cs_vis' && p.role === 'fallback'))
+  assert.equal(result.pipelines.length, 6)
+  assert.ok(result.pipelines.some(p => p.label === 'marchVis:cs_vis_edges' && p.role === 'live'))
+  assert.ok(result.pipelines.some(p => p.label === 'marchVis:cs_vis_edges:panes' && p.role === 'live'))
+  assert.ok(result.pipelines.some(p => p.label === 'marchVis:cs_vis' && p.role === 'fallback'))
   const single = await call('isa', { pass: 'marchVis', entryPoint: 'cs_vis' })
   assert.equal(single.entryPoint, 'cs_vis')
   assert.equal(single.role, 'fallback')
