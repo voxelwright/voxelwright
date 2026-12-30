@@ -1228,6 +1228,16 @@ assert.equal(typeof createGovernor(RANGE).lockMs, 'number', 'lock: the governor 
     assert.equal(coverage.overflowFrames, 1)
     assert.equal(coverage.invalidStamps, 1, 'stale reads are separate from passes that never got a query')
     assert.equal(got.length, 5, 'overflow never feeds a truncated total to the governor')
+    // A covered loader turn can prepare uploads but skip the draw and its resolve.
+    assert.equal(cost.begin(false), true)
+    const loading = device.createCommandEncoder()
+    for (let i = 0; i < cap + 8; i++) loading.beginComputePass()
+    assert.equal(cost.begin(true), false)
+    const covered = cost.state(B60)
+    assert.equal(covered.misses.overflow, 11)
+    assert.equal(covered.overflowFrames, 1, 'a skipped turn is not a drawn frame')
+    assert.deepEqual(covered.unresolved, { windows: 1, peakPasses: cap + 8, overflow: 8 })
+    assert.equal(covered.peakPasses, cap + 4)
     // Pass times that add up to more than the stretch they lie in (a tile-based GPU): it turns itself off.
     let at = t0 + ms(100)
     for (let i = 0; i < 12 && cost.on; i++) {

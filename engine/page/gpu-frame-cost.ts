@@ -301,6 +301,8 @@ export interface FrameCostState {
   readonly missed: number
   /** Pass counts refer to instrumented windows only. A busy reader skips an entire frame. */
   readonly misses: { overflow: number; owned: number; immutable: number; outside: number }
+  /** Windows superseded without a draw resolve, e.g. uploads behind the loader. Overflow is a subset of misses. */
+  readonly unresolved: { windows: number; peakPasses: number; overflow: number }
   readonly capacity: number
   readonly peakPasses: number
   readonly overflowFrames: number
@@ -373,7 +375,8 @@ export function createFrameCost(opts: {
   const ring: Entry[] = []
   let open: Entry | null = null, sent: Entry | null = null
   const misses = { overflow: 0, owned: 0, immutable: 0, outside: 0 }
-  let offered = 0, peakPasses = 0, overflow = false, overflowFrames = 0, busyFrames = 0, skippedFrames = 0, invalidStamps = 0
+  const unresolved = { windows: 0, peakPasses: 0, overflow: 0 }
+  let offered = 0, peakPasses = 0, overflow = 0, overflowFrames = 0, busyFrames = 0, skippedFrames = 0, invalidStamps = 0
   let frame = 0, read = 0, overlapped = 0, lastSpan = 0, lastSum = 0, smoothSumMs = 0, lastPasses = 0
   /** The latest end stamp read, ns (as a double: good to the microsecond for a century): an older start is a stale slot. */
   let latestEnd = 0, staleRun = 0
@@ -458,7 +461,7 @@ export function createFrameCost(opts: {
     offered++
     if (d.timestampWrites) { misses.owned++; return false }
     if (!Object.isExtensible(d)) { misses.immutable++; return false }
-    if (e.n >= PASSES) { misses.overflow++; overflow = true; return false }
+    if (e.n >= PASSES) { misses.overflow++; overflow++; return false }
     const slot = e.n
     stamp.querySet = e.set
     stamp.beginningOfPassWriteIndex = slot * 2
@@ -503,10 +506,15 @@ export function createFrameCost(opts: {
     begin(skip: boolean): boolean {
       frame++
       tSum[frame % TRACE] = -1
+      if (open) {
+        unresolved.windows++
+        unresolved.peakPasses = Math.max(unresolved.peakPasses, offered)
+        unresolved.overflow += overflow
+      }
       open = null
       if (!on || destroyed) return false
       if (skip) { skippedFrames++; return false }
-      offered = 0; overflow = false
+      offered = 0; overflow = 0
       for (let i = 0; i < RING; i++) {
         const e = ring[i]
         if (e.busy) continue
@@ -553,7 +561,7 @@ export function createFrameCost(opts: {
         p50: n ? r(kept[n >> 1]) : 0, p95: n ? r(kept[Math.min(n - 1, Math.floor(n * 0.95))]) : 0,
         overShare: n ? r(over / n) : 0, budgetMs: r(budgetMs), passes: lastPasses, overlapped,
         missed: misses.overflow + misses.owned + misses.immutable + misses.outside, misses: { ...misses },
-        capacity: PASSES, peakPasses, overflowFrames, busyFrames, skippedFrames, invalidStamps,
+        capacity: PASSES, peakPasses, overflowFrames, unresolved: { ...unresolved }, busyFrames, skippedFrames, invalidStamps,
       }
     },
     passBreakdown(out: GpuPassBreakdown = createGpuPassBreakdown(true, on ? 'full' : 'none')): GpuPassBreakdown {
