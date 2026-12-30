@@ -215,6 +215,7 @@ export async function createAudioWorkbenchServer({
   ownerEmail = process.env.AUDIO_WORKBENCH_OWNER_EMAIL || '',
   publicOrigin = process.env.AUDIO_WORKBENCH_PUBLIC_ORIGIN || '',
   allowedHosts = [],
+  pages = publicDir,
 } = {}) {
   const hosted = mode === 'hosted'
   const normalizedOwner = String(ownerEmail || '').trim().toLowerCase()
@@ -336,7 +337,7 @@ export async function createAudioWorkbenchServer({
           return res.end()
         }
         if (readable && (path === '/' || path === '/index.html')) {
-          const html = readFileSync(join(publicDir, 'index.html'), 'utf8')
+          const html = readFileSync(join(pages, 'index.html'), 'utf8')
           if (method === 'HEAD') {
             res.writeHead(200, { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-store' })
             return res.end()
@@ -344,7 +345,10 @@ export async function createAudioWorkbenchServer({
           return sendText(res, 200, html, MIME['.html'])
         }
         if (readable && (path === '/app.js' || path === '/styles.css')) {
-          const filePath = join(publicDir, path.slice(1))
+          const filePath = join(pages, path.slice(1))
+          // The page's script renamed to TypeScript (#2877) keeps its address, and is sent with its types stripped.
+          const typed = !existsSync(filePath) && filePath.replace(/js$/, 'ts')
+          if (typed && filePath.endsWith('.js') && existsSync(typed)) return sendText(res, 200, stripTypeScriptTypes(readFileSync(typed, 'utf8')), MIME['.js'])
           if (!existsSync(filePath)) return sendText(res, 404, 'Not found')
           if (method === 'HEAD') {
             res.writeHead(200, { 'Content-Type': MIME[extname(filePath)], 'Cache-Control': 'no-store' })

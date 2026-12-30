@@ -1,12 +1,13 @@
 // Every part, every check: the harness on each page under showcase/parts, then each part's own
 // check under tools/parts. Prints one line a run and the failing lines under it.
 //   PORT=5989 node tools/parts.mjs [name ...]      exit 1 if anything fails
+import { existsSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 
 const only = process.argv.slice(2);
 const pages = (await readdir('showcase/parts')).filter((n) => n.endsWith('.html')).map((n) => n.slice(0, -5)).filter((n) => n !== 'index' && (!only.length || only.includes(n))).sort();
-const checks = (await readdir('tools/parts')).filter((n) => n.endsWith('.mjs')).map((n) => n.slice(0, -4)).filter((n) => !only.length || only.includes(n)).sort();
+const checks = (await readdir('tools/parts')).filter((n) => /\.(mjs|ts)$/.test(n)).map((n) => n.replace(/\.(mjs|ts)$/, '')).filter((n) => !only.length || only.includes(n)).sort();
 const run = (args) => new Promise((res) => {
   const p = spawn('node', args, { env: process.env });
   let out = '';
@@ -15,7 +16,7 @@ const run = (args) => new Promise((res) => {
   p.on('close', (code) => res({ code, out }));
 });
 let bad = 0;
-const jobs = [...pages.map((n) => ['page ', n, ['tools/part.mjs', n]]), ...checks.map((n) => ['check', n, [`tools/parts/${n}.mjs`]])];
+const jobs = [...pages.map((n) => ['page ', n, ['tools/part.mjs', n]]), ...checks.map((n) => ['check', n, [`tools/parts/${n}.${existsSync(`tools/parts/${n}.ts`) ? 'ts' : 'mjs'}`]])];
 // three at a time: each opens its own browser
 const queue = [...jobs];
 await Promise.all(Array.from({ length: 3 }, async () => {

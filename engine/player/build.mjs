@@ -35,7 +35,10 @@ modules.add('blocks/renderer.ts'); todo.push('blocks/renderer.ts')
 // reached above), and its stylesheet and fonts as they are. Its showcase, tools and notes stay out.
 for (const file of files(join(root, 'kit/src')).map((f) => relative(root, f))) {
   const text = readFileSync(join(root, file), 'utf8')
-  if (file.endsWith('.js')) { reach(file, text); put(file, js(text)) } else put(file, text)
+  if (file.endsWith('.js')) { reach(file, text); put(file, js(text)) }
+  // A module of the kit renamed to TypeScript (#2877) is stripped with the rest below, never copied as it is.
+  else if (file.endsWith('.ts') && !file.endsWith('.d.ts')) { if (!modules.has(file)) { modules.add(file); todo.push(file) } }
+  else put(file, text)
 }
 // Of the fonts only the files the stylesheet names, with Plex's OFL.txt beside its own.
 const sheet = readFileSync(join(root, 'kit/voxelmorphism.css'), 'utf8')

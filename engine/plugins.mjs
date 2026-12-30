@@ -7,6 +7,8 @@
 //   plugins/<name>/guide.txt   its lines of the guide (the RULES part): what a model writes rules from
 //   plugins/<name>/check.mjs   its check: `node plugins/<name>/check.mjs`, run by `node test/all.mjs --only plugins`
 //
+// world.mjs and check.mjs may each be TypeScript instead (world.ts, check.ts, #2877), never both.
+//
 // The world's side (`world.mjs`). The function is given the world's doors and answers with any of:
 //   does      {name: (rule, want, now, wrong) => {}}   what a rule may ask for: `world.<name>({fields})` in a rule
 //             comes here as `want`. Check every field as if it came from a stranger: it did.
@@ -34,6 +36,13 @@ const NAME = /^[a-z0-9][a-z0-9-]{0,23}$/, DOES = /^[a-z][a-zA-Z0-9]{0,23}$/
 const PLUGINS_MOST = 64, GUIDE_MOST = 6000
 const hash = (text) => createHash('sha256').update(text).digest('hex').slice(0, 12)
 
+/** A plugin folder's module by its stem, `.mjs` or `.ts`; null without one. Both at once is a mistake: throws. */
+export function moduleOf(folder, stem) {
+  const there = [`${stem}.mjs`, `${stem}.ts`].filter((file) => existsSync(join(folder, file)))
+  if (there.length > 1) throw new Error(`it has both ${there.join(' and ')}: delete one`)
+  return there[0] ?? null
+}
+
 /** For the server: the plugins in a folder as they are on disk now: [{name, world, page, guide}], world and page the hash of each side's text ('' if it has none). */
 export function found(dir) {
   const out = []
@@ -42,7 +51,9 @@ export function found(dir) {
   for (const name of readdirSync(dir).sort()) {
     if (name.startsWith('.') || !statSync(join(dir, name)).isDirectory()) continue
     const read = (file) => { try { return readFileSync(join(dir, name, file), 'utf8') } catch { return null } }
-    const world = read('world.mjs'), page = read('page.ts'), guide = (read('guide.txt') ?? '').replace(/\s+$/, '')
+    let module = null, both = ''
+    try { module = moduleOf(join(dir, name), 'world') } catch (e) { both = e.message }
+    const world = read(module ?? 'world.mjs'), page = read('page.ts'), guide = (read('guide.txt') ?? '').replace(/\s+$/, '')
     if (world === null && page === null) continue
     if (!NAME.test(name)) {
       out.push({ name: name.slice(0, 48), world: '', page: '', guide: '', error: 'a plugin folder name is lower-case letters, digits and dashes, up to 24' })
@@ -55,7 +66,8 @@ export function found(dir) {
     active++
     const p = { name, world: world === null ? '' : hash(world), page: page === null ? '' : hash(page), guide: guide.slice(0, GUIDE_MOST), error: '' }
     // One file a side: a helper beside it would not be new to Node when the plugin is picked up again.
-    if (world !== null && /(from|import)\s*\(?\s*['"]\.\//.test(world)) p.error = 'world.mjs imports a file from its own folder: a plugin\'s world side is one file (it may import from the engine: ../../)'
+    if (both) p.error = both
+    else if (world !== null && /(from|import)\s*\(?\s*['"]\.\//.test(world)) p.error = `${module} imports a file from its own folder: a plugin\'s world side is one file (it may import from the engine: ../../)`
     else if (guide.length > GUIDE_MOST) p.error = `guide.txt is ${guide.length} characters and may be at most ${GUIDE_MOST}`
     // The guide's reader (make/rules.mjs) drops lines that begin POST or GET, and ends RULES at a line of capitals.
     else if (guide && guide.split('\n').some((l) => /^\s*(POST|GET) /.test(l) || /^[A-Z][A-Z ]*[A-Z]$/.test(l) || !l.trim())) p.error = 'guide.txt has a blank line, a heading in capitals or a line that begins POST or GET: a model writing rules would not be shown it'
@@ -96,8 +108,9 @@ export function plugger({ does, dir, doors, post }) {
         if (old?.v === v) { out.push({ name, v, does: old.names, ms: 0, error: '' }); continue }
         let error = ''
         try {
-          const factory = (await import(`${pathToFileURL(join(dir, name, 'world.mjs')).href}?v=${v}`)).default
-          if (typeof factory !== 'function') throw new Error('world.mjs has no default export that is a function')
+          const file = moduleOf(join(dir, name), 'world') ?? 'world.mjs'
+          const factory = (await import(`${pathToFileURL(join(dir, name, file)).href}?v=${v}`)).default
+          if (typeof factory !== 'function') throw new Error(`${file} has no default export that is a function`)
           // The old one hands on what it has and makes way; if the new one cannot be made, the old one is made again.
           const was = take(name)
           try { put(name, v, factory, make(name, factory, was)) } catch (e) { if (old) put(name, old.v, old.factory, make(name, old.factory, was)); throw e }

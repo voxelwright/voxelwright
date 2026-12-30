@@ -71,7 +71,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: engine/dist-sf/landing
-          key: sf-landing-v1-${{ runner.os }}-node${{ env.NODE }}-rust${{ env.RUST }}-binaryen-${{ env.BINARYEN }}-egg-${{ vars.EGG_OVERLAY_TAG || 'none' }}-sound-${{ vars.SOUND_OVERLAY_TAG || 'none' }}-${{ hashFiles('engine/**', 'kits/**', 'games/**', 'services/deploy/data.json', 'services/site/lib/egg-overlay.mjs', '.github/workflows/deploy.yml', '!engine/dist-sf/**', '!engine/node_modules/**', '!engine/page/*.wasm', '!engine/**/*.md', '!kits/**/*.md', '!games/**/*.md') }}
+          key: sf-landing-v1-${{ runner.os }}-node${{ env.NODE }}-rust${{ env.RUST }}-binaryen-${{ env.BINARYEN }}-egg-${{ vars.EGG_OVERLAY_TAG || 'none' }}-sound-${{ vars.SOUND_OVERLAY_TAG || 'none' }}-${{ hashFiles('engine/**', 'kits/**', 'games/**', 'services/deploy/data.json', 'services/site/lib/egg-overlay.*s', '.github/workflows/deploy.yml', '!engine/dist-sf/**', '!engine/node_modules/**', '!engine/page/*.wasm', '!engine/**/*.md', '!kits/**/*.md', '!games/**/*.md') }}
           lookup-only: ${{ inputs.target != 'site' }}
 
       # The private repo opts in before either build. The release tag pins the bytes we unpack, so it keys the cache.
@@ -152,7 +152,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.village/engine/sf/br
-          key: sf-br-v1-${{ runner.os }}-${{ hashFiles('services/deploy/data.json', 'engine/sf/pilot/current.json', 'engine/sf/stream-packs.mjs', 'engine/page/stream-packs.ts', 'engine/sf/landmarks/**', 'engine/sf/heroes.json', 'engine/sf/marks.mjs', 'engine/sf/kerbs.mjs', 'engine/sf/bridges.mjs', 'engine/sf/tunnels.mjs', 'engine/sf/place-rules.mjs', 'engine/sf/wires.mjs', 'engine/sf/junctions.mjs', 'engine/sf/places.mjs', 'engine/sf/map.mjs', 'engine/sf/far/own.mjs') }}
+          key: sf-br-v1-${{ runner.os }}-${{ hashFiles('services/deploy/data.json', 'engine/sf/pilot/current.json', 'engine/sf/stream-packs.mjs', 'engine/sf/stream-packs.ts', 'engine/page/stream-packs.ts', 'engine/sf/landmarks/**', 'engine/sf/heroes.json', 'engine/sf/marks.mjs', 'engine/sf/marks.ts', 'engine/sf/kerbs.mjs', 'engine/sf/kerbs.ts', 'engine/sf/bridges.mjs', 'engine/sf/bridges.ts', 'engine/sf/tunnels.mjs', 'engine/sf/tunnels.ts', 'engine/sf/place-rules.mjs', 'engine/sf/place-rules.ts', 'engine/sf/wires.mjs', 'engine/sf/wires.ts', 'engine/sf/junctions.mjs', 'engine/sf/junctions.ts', 'engine/sf/places.mjs', 'engine/sf/places.ts', 'engine/sf/map.mjs', 'engine/sf/map.ts', 'engine/sf/far/own.mjs', 'engine/sf/far/own.ts') }}
           restore-keys: |
             sf-br-v1-${{ runner.os }}-
       - name: install rust toolchain

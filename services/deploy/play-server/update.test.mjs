@@ -81,9 +81,9 @@ async function machine(t, { apart = false } = {}) {
       files.set(`/releases/${release}/manifest.json`, manifest)
       return release
     },
-    offer(commit, { proto = 1, spoil = false, without = '', core = null, says = core } = {}) {
+    offer(commit, { proto = 1, spoil = false, without = '', core = null, says = core, server = 'engine/server.mjs' } = {}) {
       const name = `voxelwright-server-${commit}-linux-x64`, made = mkdtempSync(join(root, 'made-'))
-      for (const f of ['bin/voxelwright-server', 'node/bin/node', 'engine/server.mjs']) if (f !== without) { mkdirSync(join(made, name, f, '..'), { recursive: true }); writeFileSync(join(made, name, f), f) }
+      for (const f of ['bin/voxelwright-server', 'node/bin/node', server]) if (f !== without) { mkdirSync(join(made, name, f, '..'), { recursive: true }); writeFileSync(join(made, name, f), f) }
       writeFileSync(join(made, name, 'made'), made) // (no two are the same bytes)
       if (core) { mkdirSync(join(made, name, 'engine/page'), { recursive: true }); writeFileSync(join(made, name, 'engine/page/core.wasm'), core) }
       execFileSync('tar', ['-czf', join(made, 'x.tar.gz'), '-C', made, name])
@@ -106,6 +106,14 @@ async function machine(t, { apart = false } = {}) {
 }
 const COMMITS = new Set([A, B, C])
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex')
+
+test('an archive whose server is TypeScript is installed like any other (#2877)', async (t) => {
+  const m = await machine(t)
+  await m.looks(UP)
+  m.site(B, CITY); m.offer(B, { server: 'engine/server.ts' })
+  assert.equal(await m.look(), 'when empty')
+  assert.equal(m.installed(), B)
+})
 
 test('a deploy on the same city reaches the server when nobody plays, and the old one is let go', async (t) => {
   const m = await machine(t)

@@ -130,7 +130,7 @@ export function rehashChunks(files) {
 
 /**
  * Unified esbuild asset/worker plugin:
- * - Guards against static top-level `node:*` imports in `.mjs` files reachable by the browser.
+ * - Guards against static top-level `node:*` imports in `.mjs` and `.ts` files reachable by the browser.
  * - Rewrites `new URL('<relative>', import.meta.url)` asset/worker/kit references and `typeface.ts` font paths
  *   to deterministic tokens resolved against esbuild's metafile before fixed-point chunk rehashing.
  * - Uses esbuild's native TypeScript loader directly (no redundant Node `stripTypeScriptTypes` pass).
@@ -141,7 +141,7 @@ export function createAssetPlugin({ root, tokenForPath, unmapped, nodeImports })
     name: 'vw-assets',
     setup(build) {
       build.onResolve({ filter: /^node:/ }, (a) => {
-        if (a.kind === 'import-statement' && a.importer.endsWith('.mjs')) {
+        if (a.kind === 'import-statement' && /\.(mjs|ts)$/.test(a.importer)) {
           const relImporter = relative(root, a.importer).split(sep).join('/')
           nodeImports.add(`${relImporter} -> ${a.path}`)
         }
@@ -154,16 +154,16 @@ export function createAssetPlugin({ root, tokenForPath, unmapped, nodeImports })
         // Rewrite explicit `new URL('<relative>', import.meta.url)` asset/worker/kit references.
         text = text.replace(/(new URL\(\s*['"`])(\.{1,2}\/[^'"`?$]+?\.(?:ts|js|mjs|wasm|css|json))(?=['"`$])/g, (match, lead, relPath) => {
           const resolved = relative(root, resolve(fromDir, relPath)).split(sep).join('/')
-          const mapped = tokenForPath[resolved]
+          const mapped = tokenForPath[resolved] ?? tokenForPath[resolved.replace(/m?js$/, 'ts')]
           // A module started by address that is not an entry would ship as a 404 (a worker that never starts).
           if (!mapped && /\.(?:ts|mjs)$/.test(relPath)) unmapped.add(`${relSelf} -> ${resolved}`)
           return mapped ? `${lead}${mapped}` : match
         })
         // Rewrite typeface.ts dynamic font glyph table addresses.
         if (relSelf === 'page/typeface.ts') {
-          text = text.replace(/(at:\s*['"])(\.\.\/kit\/src\/core\/fonts\/[^'"]+\.js)(['"])/g, (match, lead, relPath, tail) => {
+          text = text.replace(/(at:\s*['"])(\.\.\/kit\/src\/core\/fonts\/[^'"]+\.(?:js|ts))(['"])/g, (match, lead, relPath, tail) => {
             const resolved = relative(root, resolve(fromDir, relPath)).split(sep).join('/')
-            const mapped = tokenForPath[resolved]
+            const mapped = tokenForPath[resolved] ?? tokenForPath[resolved.replace(/js$/, 'ts')]
             return mapped ? `${lead}${mapped}${tail}` : match
           })
         }
@@ -293,6 +293,8 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
     'fonts-sign': 'kit/src/core/fonts/sign.js',
     ...extra,
   }
+  // An entry renamed to TypeScript (#2877) is bundled from its new name.
+  for (const [name, path] of Object.entries(entries)) if (!existsSync(join(root, path)) && existsSync(join(root, path.replace(/m?js$/, 'ts')))) entries[name] = path.replace(/m?js$/, 'ts')
   const tokenForPath = {
     'page/core.wasm': `./${coreAsset}`,
     'page/brotli.wasm': `./${brotliAsset}`,
