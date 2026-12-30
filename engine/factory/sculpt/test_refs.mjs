@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { run } from './refs.mjs'
+import { run } from './refs.ts'
 
 function workbook(t) {
   const root = mkdtempSync(join(tmpdir(), 'refs-'))

@@ -3,7 +3,7 @@
 Run from the repository root with Node 25 or newer. This tool reads the [shot list](../reference-views.md) locally. It makes no requests. Use a new private directory outside git and one editor at a time.
 
 ```sh
-refs=engine/factory/sculpt/refs.mjs
+refs=engine/factory/sculpt/refs.ts
 pack="$HOME/.village/studies/marconi_3"
 node "$refs" init "$pack" four-door
 ```

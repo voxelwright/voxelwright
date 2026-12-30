@@ -1,5 +1,5 @@
 // Mount a reviewed surface on the same rest grid and pose as the fine voxel skin.
-import { HERO_ALL_PARTS, NEAR_CAR_CELLS } from './hero-limits.mjs'
+import { HERO_ALL_PARTS, NEAR_CAR_CELLS } from './hero-limits.ts'
 import type { HeroHeat } from './heat-field.ts'
 import type { HeroLamps, HeroLivery } from './hero-livery.ts'
 import { palette } from './march.ts'

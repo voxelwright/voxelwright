@@ -339,7 +339,7 @@ test('lighting edits select the CPU regression and leave Phase 6 GPU available b
 
 test('whatever puts a thing in the city at a height of its own asks what stands under it (#2580)', () => {
   const sf = 'games/voxels-world/places/sf/'
-  for (const file of [sf + 'placed-things.mjs', sf + 'ad-boards/placed.ts', sf + 'ad-boards/board.ts', sf + 'flight/pads.ts', 'engine/page/boards.ts', 'engine/page/eggs-things.ts',
+  for (const file of [sf + 'placed-things.ts', sf + 'ad-boards/placed.ts', sf + 'ad-boards/board.ts', sf + 'flight/pads.ts', 'engine/page/boards.ts', 'engine/page/eggs-things.ts',
     'engine/sf/boards.ts', 'engine/sf/boards.json', 'engine/sf/build.ts', 'engine/sf/placed-things.ts', 'games/voxels-world/test/sf-placed-things.mjs']) {
     const { names } = covering([file])
     assert.ok(names.has('sf-placed-things') || names.has(EVERY), file)

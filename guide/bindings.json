@@ -35,7 +35,7 @@
     "engine/page/character-format.ts": "lines:^export const DEFAULT_CHARACTER_HEIGHT_CELLS|^export type CanonicalClipKey|^export function resolveClipAliases",
     "engine/sf/character-pack.ts": "lines:^export const (SHIPPED_CHARACTERS_DIR|JUST_ADD_Z_EXPORTS_DIR)|^export async function importCharacterGlb|--name|--ship|--latest",
     "engine/sf/character-graft.ts": "lines:^export (async )?function|--clip|--into",
-    "tools/animation-colab/generate_motion.mjs": "options"
+    "tools/animation-colab/generate_motion.ts": "options"
   },
   ".agents/skills/code-craft/SKILL.md": {
     "engine/core/Cargo.toml": "lines:^edition = |^crate-type = |^panic = |^opt-level = ",
@@ -154,7 +154,7 @@
   ".agents/skills/performance/SKILL.md": {
     "engine/core/Cargo.toml": "lines:^edition|^crate-type|^opt-level|^lto|^codegen-units|^panic",
     "engine/core/.cargo/config.toml": "file",
-    "engine/core/build.mjs": "lines:^const REMAPPED|target\\.wasm32-unknown-unknown\\.rustflags|COPYFILE_FICLONE|^const (profile|symbols) = ",
+    "engine/core/build.ts": "lines:^const REMAPPED|target\\.wasm32-unknown-unknown\\.rustflags|COPYFILE_FICLONE|^const (profile|symbols) = ",
     "engine/core/src/scratch.rs": "lines:^pub const (FINE_BLOCKS|TREE_WORDS):|^const KEPT_BLOCKS:|pub fn start_raw\\(|pub\\(crate\\) struct BlastBounds",
     "engine/core/src/ffi/mod.rs": "lines:static INSTANCE:",
     "engine/core/src/ffi/world.rs": "lines:pub extern \"C\" fn (edits_room|merge_rows|core_mem_stat)\\(",
@@ -235,7 +235,7 @@
   ".agents/skills/rust-wasm-core/SKILL.md": {
     "engine/core/.cargo/config.toml": "file",
     "engine/core/Cargo.toml": "lines:^edition|^crate-type|^opt-level|^lto|^codegen-units|^panic|^\\[.*dependencies",
-    "engine/core/build.mjs": "lines:execFileSync\\('cargo'|^const built =|out = join"
+    "engine/core/build.ts": "lines:execFileSync\\('cargo'|^const built =|out = join"
   },
   ".agents/skills/shader-language/SKILL.md": {
     "engine/studio/shader.ts": "lines:^export |^const maxBytes|^game_shader_|^function prepare|^function request|^approve[(]|^'Limit |^const .*timeoutMs",
@@ -301,7 +301,7 @@
     "engine/page/mover.ts": "lines:living_(motor|mass|drive_aux)"
   },
   ".agents/skills/vehicle-reference-preparation/SKILL.md": {
-    "engine/factory/sculpt/refs.mjs": "lines:^const (rights|provenance)|^export function run|command ===|row.status =|ordered|^ +const request =|layout|adaptiveRows",
+    "engine/factory/sculpt/refs.ts": "lines:^const (rights|provenance)|^export function run|command ===|row.status =|ordered|^ +const request =|layout|adaptiveRows",
     "engine/factory/reference-views.md": "lines:^##+ |^\\| (All|Rear seats|Rear doors) |^2. \\*\\*Clear"
   },
   ".agents/skills/vehicle-lod/SKILL.md": {
@@ -313,8 +313,8 @@
     ".agents/skills/vehicle-sculpt-workflow/references/shipping.md": "lines:^## ",
     ".agents/skills/vehicle-sculpt-workflow/references/valor.md": "lines:^## ",
     "engine/factory/sculpt/README.md": "lines:^## Running inspections|^\\| `(render-prompts|drive-sync|studio|alignment|geometry|fit|delivery)`",
-    "engine/factory/sculpt/render-prompts.mjs": "lines:^export (const|function) ",
-    "engine/factory/sculpt/drive-sync.mjs": "lines:^export (const|function) ",
+    "engine/factory/sculpt/render-prompts.ts": "lines:^export (const|function) ",
+    "engine/factory/sculpt/drive-sync.ts": "lines:^export (const|function) ",
     "engine/sf/vlod-read.ts": "lines:^export (const|function) ",
     "engine/sf/factory-car.ts": "lines:^export function (addFactoryCar|addSculptedCar|resolveSculptedPackage|sculptedAssets)"
   },
@@ -431,7 +431,7 @@
     "engine/core/src/bay/pack.rs": "lines:landmarks::replacement"
   },
   "engine/blocks/README.md": {
-    "engine/blocks/serve.mjs": "lines:arg\\('(port|reports)'|named\\(req|\\['blocks', 'probe', 'kit'\\]",
+    "engine/blocks/serve.ts": "lines:arg\\('(port|reports)'|named\\(req|\\['blocks', 'probe', 'kit'\\]",
     "engine/test/blocks.mjs": "lines:serve\\(0\\)",
     "engine/test/all.mjs": "lines:\\['blocks',"
   },
@@ -444,7 +444,7 @@
   },
   "engine/ears/README.md": {
     "engine/ears/pyproject.toml": "file",
-    "engine/ears/bench.mjs": "lines:^add\\('|^for \\(const (stuff|like|mood)|^export const SR|^const out = arg",
+    "engine/ears/bench.ts": "lines:^add\\('|^for \\(const (stuff|like|mood)|^export const SR|^const out = arg",
     "engine/ears/judge.py": "lines:add_parser|add_argument|^KINDS",
     "engine/ears/score.py": "lines:add_parser|add_argument|^\"(music|mix|oneshot|bed|tone|instrument)\": \\[|^lo, hi = \\(np\\.percentile|\"clip_ppm\", \"dc\", \"heard_median\"|^s = 100|^MUSICEVAL",
     "engine/ears/look.py": "lines:add_argument",
@@ -453,13 +453,13 @@
     "engine/test/judged.mjs": "lines:^run\\(|^const hard|^const fresh|^check\\(|--accept"
   },
   "engine/factory/people/README.md": {
-    "engine/factory/people/make.mjs": "lines:^//   (--|node)|^const (worn|only|queued)",
+    "engine/factory/people/make.ts": "lines:^//   (--|node)|^const (worn|only|queued)",
     "engine/factory/people/assemble.py": "lines:^SLOTS|^OPEN|^def (tucked|unseen)",
     "engine/factory/people/mesh.py": "lines:^def (person|skin|turned_to)",
     "engine/page/character-format.ts": "lines:^export const (SLOTS|SURFACES)"
   },
   "engine/factory/sculpt/README.md": {
-    "engine/factory/sculpt/inspect.mjs": "lines:^const modules|^export async function|watch:|[.]sculpt-checks"
+    "engine/factory/sculpt/inspect.ts": "lines:^const modules|^export async function|watch:|[.]sculpt-checks"
   },
   "engine/kit/BUILDING.md": {
     "engine/kit/src/looks/lit.ts": "lines:^rise: |^slab: |^export const (groove|recess|lamp) =|^const (key|bar|notice) =",
@@ -547,11 +547,11 @@
     ],
     "engine/player/scene.ts": "types:Scene",
     "engine/player/index.html": "lines:^(unsupported|loading|ready|error) +\\{",
-    "engine/player/serve.mjs": "lines:arg\\('(port|dir)'",
-    "engine/player/build.mjs": "lines:^const pages ="
+    "engine/player/serve.ts": "lines:arg\\('(port|dir)'",
+    "engine/player/build.ts": "lines:^const pages ="
   },
   "engine/podium/README.md": {
-    "engine/podium/build.mjs": "lines:^export function|^//   node podium/build\\.mjs"
+    "engine/podium/build.ts": "lines:^export function|^//   node podium/build\\.ts"
   },
   "engine/sf/far/README.md": {
     "engine/sf/far/check.ts": "lines:arg\\('only'",
@@ -594,7 +594,7 @@
     ]
   },
   "engine/workshop/README.md": {
-    "engine/workshop/route.mjs": "lines:^//   (GET|POST) |^export const briefFor|const branch = `feature/264-plugin-|execFile\\(t3, \\['thread', 'start'|if \\(door !== 'near'\\)|^const timer = setInterval",
+    "engine/workshop/route.ts": "lines:^//   (GET|POST) |^export const briefFor|const branch = `feature/264-plugin-|execFile\\(t3, \\['thread', 'start'|if \\(door !== 'near'\\)|^const timer = setInterval",
     "engine/page/workshop.ts": "lines:^interface Sent",
     "engine/helper.mjs": "lines:^//\\s+--(workshop-project|workshop-provider|workshop-checkout) "
   },
@@ -700,7 +700,7 @@
     "engine/bay/ground_stage.py": "lines:^def |add_argument\\(|sf-street-widths",
     "engine/bay/house_census.py": "lines:^def census|^SPLITS|^HELD_OUT|^DEFAULTS|^    \"(radius_m|pass_gap_s|per_neighbourhood|holdout_margin_m)|add_argument\\(",
     "engine/bay/house_views.py": "lines:^def (score_photo_vs_render|rank_weaknesses|engine_query|check_isolated|unroll_render|score_view)|^EYE|^SLIP|^SKY_IN_WALL|^REASONS|^VIEWS|^    \"(min_visible|min_width_px|baseline_m|angle_deg|near_m|far_m|min_cos)|add_argument\\(",
-    "engine/bay/house_render_judge.mjs": "lines:^export (const (M|WIDEST|FACING)|(async )?function (engineCamera|cameraProblem|renderPlan|scorecard|privateFolder|drawnOff|options))\\b|type: '(string|boolean)'|git repository",
+    "engine/bay/house_render_judge.ts": "lines:^export (const (M|WIDEST|FACING)|(async )?function (engineCamera|cameraProblem|renderPlan|scorecard|privateFolder|drawnOff|options))\\b|type: '(string|boolean)'|git repository",
     "engine/bay/house_observe.py": "lines:^(SOCKETS|OBSERVATION_SCHEMA|AGREE|STOREY_M|REASONS|MODEL|MAX_TOKENS) =|^def (check_observation|parse_observation|fuse_observations|in_shard)|^class |add_argument\\(",
     "engine/bay/house_priors.py": "lines:^(AXES|JOINT|FITTING|HOLDOUT|MIN_SUPPORT|MIN_SHARE|GAIN_PP|CONTEXTS)\\b|^def (features|estimate_floors|predict_prior|refuse_holdout|fit_rule_predictor|predict_rules|evaluate_holdout|read_observations)|add_argument\\(",
     "engine/bay/bake_traits.py": "lines:^(ARC1_MAGIC|ARC1_RECORD_BYTES|SKIN_MATERIAL|BAY_FORMS|GROUND_STYLES|ROOF_EDGES|WINDOW_STYLES|TRAIT_SOCKETS)\\b|^def (nearest_palette_index|bake_building_trait|bake_traits|is_noop_trait|decode_arc1_bytes|encode_arc1_bytes|outside_git)|add_argument\\(",
@@ -813,7 +813,7 @@
     "engine/core/src/ffi/world.rs": "lines:^pub extern \"C\" fn|bay::road::|fn load_bay\\(",
     "engine/core/src/tree.rs": "lines:fine_leaf_table|block_table|blocks_out|fn encode_fine|^pub const (SIDE|CELLS|UNIFORM)|^pub type Kind",
     "engine/core/src/kinds.rs": "lines:^pub const [A-Z_]+: (u8|Kind) =|^pub const fn gives_way|^([A-Z][A-Z |]*|_) => [0-9]+[.][0-9]+,$",
-    "engine/core/build.mjs": "lines:execFileSync\\('cargo'|out = join|^const cache =|includes\\('--no-cache'\\)",
+    "engine/core/build.ts": "lines:execFileSync\\('cargo'|out = join|^const cache =|includes\\('--no-cache'\\)",
     "engine/core/.cargo/config.toml": "file",
     "engine/page/edits.ts": "lines:displayLive|finishLive|clearLiveChecks|displayCursor|walkInGroup|walkInShell|replayEdits|pending[?][.]|displayHit|^export function (ball|rows|stream|fineRows)",
     "engine/core/src/bake.rs": "file",
@@ -1131,7 +1131,7 @@
       "scripts.check"
     ],
     "engine/page/march/config.ts": "lines:^export const (PANES|THROUGH) =|^fn litWindow",
-    "engine/anchor-zones.mjs": "lines:^export const (POLICY|ZONES_MOST)",
+    "engine/anchor-zones.ts": "lines:^export const (POLICY|ZONES_MOST)",
     "engine/world.mjs": "lines:startupBytes",
     "engine/http-util.mjs": "lines:^export (const MIME_TYPES|function safeEqual|function createTsStripCache)",
     "engine/serve/world-host.ts": "lines:^export function createWorldHost",
@@ -1506,7 +1506,7 @@
   "guide/shader-language.md": {
     "kits/weather/rain.vxshader": "file",
     "kits/weather/material.ts": "file",
-    "kits/weather/publish.mjs": "file",
+    "kits/weather/publish.ts": "file",
     "games/voxels-world/src/road-material.ts": "file",
     "games/sandbox/paving.ts": "file",
     "engine/studio/shader.ts": "lines:^export |^const maxBytes|^game_shader_|^function prepare|^function request|^approve[(]|^'Limit |^const .*timeoutMs",
@@ -1588,7 +1588,7 @@
     "engine/studio/session-control.ts": "lines:^export class SessionControl",
     "engine/page/studio/index.ts": "lines:^export async function bootStudio",
     "engine/page/studio/ext.ts": "lines:^export class StudioExtensionRegistry",
-    "engine/podium/build.mjs": "lines:^export function|^  const record =",
+    "engine/podium/build.ts": "lines:^export function|^  const record =",
     "engine/page/podium-ui.ts": "lines:^export (const|function)|^const (FINISHES|CAMERAS)|addEventListener\\('storage'|saveHardwareBuild\\(|applyHardwareBuild\\(|wearBuild\\(",
     "services/deploy/studio.ts": "lines:export const AUDIO_STUDIO|engine/page/valet/suv-Red",
     "services/deploy/studio-render.ts": "file",
@@ -1609,12 +1609,12 @@
     "games/voxels-world/places/sf/gameplay.ts": "file",
     "scripts/arch-lint.mjs": "lines:^  id: |^export function (extractSpecifiers|lintWorkspace)",
     "engine/render/index.ts": "lines:^export ",
-    "engine/build/index.mjs": "lines:^export ",
+    "engine/build/index.ts": "lines:^export ",
     "kits/vehicles/index.ts": "lines:^export ",
     "kits/characters/index.ts": "lines:^export ",
     "kits/combat/index.ts": "lines:^export ",
     "kits/open-world/index.ts": "lines:^export ",
-    "kits/geo-bake/index.mjs": "lines:^export ",
+    "kits/geo-bake/index.ts": "lines:^export ",
     "games/voxels-world/src/index.ts": "lines:^export ",
     "games/voxels-world/catalog/index.ts": "lines:^export ",
     "games/voxels-world/biomes/index.ts": "lines:^export ",
@@ -1713,21 +1713,21 @@
     "services/site/generator/build.ts": "lines:if \\(!mounted\\) pages"
   },
   "tools/animation-colab/README.md": {
-    "tools/animation-colab/generate_motion.mjs": "options",
+    "tools/animation-colab/generate_motion.ts": "options",
     "tools/animation-colab/hymotion_colab.py": "file"
   },
   "tools/sculpted-cars/README.md": {
-    "engine/factory/sculpt/render-prompts.mjs": "lines:formatSharedHelpersBlock|--shared-dir",
-    "engine/factory/sculpt/drive-sync.mjs": "lines:remoteCarPath|WORKABLE_MASTER_FILES"
+    "engine/factory/sculpt/render-prompts.ts": "lines:formatSharedHelpersBlock|--shared-dir",
+    "engine/factory/sculpt/drive-sync.ts": "lines:remoteCarPath|WORKABLE_MASTER_FILES"
   },
   "tools/sculpted-cars/shared/README.md": {
-    "engine/factory/sculpt/render-prompts.mjs": "lines:formatSharedHelpersBlock|--shared-dir"
+    "engine/factory/sculpt/render-prompts.ts": "lines:formatSharedHelpersBlock|--shared-dir"
   },
   ".agents/skills/dev-blog/SKILL.md": {
     "scripts/devblog-media.mjs": "lines:^export const (REMOTE|CACHE_DIR|TOPICS|EXCLUDE_DIRS)|^export function (makeSideBySide|convertWebmToMp4|buildCatalog|isExcluded)"
   },
   "guide/backups.md": {
-    "engine/factory/sculpt/drive-sync.mjs": "lines:remoteCarPath|WORKABLE_MASTER_FILES",
+    "engine/factory/sculpt/drive-sync.ts": "lines:remoteCarPath|WORKABLE_MASTER_FILES",
     "scripts/devblog-harvest.mjs": "lines:dev-blog/inbox"
   }
 }

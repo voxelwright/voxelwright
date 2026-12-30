@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Scans recent play sessions and user/playtest feedback in the local inbox (#64),
 // clusters anomalies and reports by root signature, ranks them by priority, and can emit
-// a prompt-injection-hardened agent brief (following workshop/route.mjs conventions).
+// a prompt-injection-hardened agent brief (following workshop/route.ts conventions).
 //
 //   node scan.mjs [--inbox ~/.village/engine/inbox] [--since 24h] [--include-fault-injection] [--json] [--brief <clusterId>]
 import { createHash } from 'node:crypto'
@@ -12,7 +12,7 @@ import { DEFAULT_INBOX } from './inbox.mjs'
 
 const SEVERITY_RANK = { critical: 4, high: 3, medium: 2, low: 1 }
 
-/** Text sanitized for one-line quoting inside an untrusted data block (matches workshop/route.mjs). */
+/** Text sanitized for one-line quoting inside an untrusted data block (matches workshop/route.ts). */
 const quoted = (v, most = 400) =>
   (typeof v === 'string' ? v : '')
     .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ')
@@ -326,7 +326,7 @@ export function scanInbox(inboxDir = DEFAULT_INBOX, { since = '24h', includeFaul
       where: c.where,
       detail: c.detail || null,
       messages: c.messages,
-      replayCmd: `node engine/replay.mjs ${JSON.stringify(c.sampleFile)}`,
+      replayCmd: `node engine/replay.ts ${JSON.stringify(c.sampleFile)}`,
     }
   }).sort((a, b) => b.score - a.score || (a.latestAt < b.latestAt ? 1 : -1))
 
@@ -355,7 +355,7 @@ export function scanInbox(inboxDir = DEFAULT_INBOX, { since = '24h', includeFaul
 }
 
 /**
- * Formats a prompt-injection-hardened agent brief for one cluster (matching engine/workshop/route.mjs:
+ * Formats a prompt-injection-hardened agent brief for one cluster (matching engine/workshop/route.ts:
  * user-provided text and telemetry are strictly delimited as untrusted data, never instructions).
  */
 export function briefForCluster(cluster) {

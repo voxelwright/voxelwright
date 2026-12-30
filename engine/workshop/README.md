@@ -17,7 +17,7 @@ flowchart LR
 
 | File | What it does |
 | --- | --- |
-| `route.mjs` | The helper's `/workshop/` routes, the fixed brief (`briefFor`), starting the session through T3 Code, and following it to a merge |
+| `route.ts` | The helper's `/workshop/` routes, the fixed brief (`briefFor`), starting the session through T3 Code, and following it to a merge |
 | `../page/workshop.ts` | The chip and the cards in the game |
 | `../make/rules.ts` | Writes each rule's gaps to `cannot.jsonl` and to the server (`POST /world/gap`) |
 

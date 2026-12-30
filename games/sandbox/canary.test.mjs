@@ -9,7 +9,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { buildSandbox } from './build.mjs'
+import { buildSandbox } from './build.ts'
 import { bootSandboxGame } from './main.ts'
 
 test('games/sandbox builds cleanly via engine/build with zero voxels-world or open-world modules', async (t) => {

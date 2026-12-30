@@ -11,7 +11,7 @@ import { measureTips } from '../sf/gates/exhaust-round.ts'
 import { GATES as ALL_GATES } from '../sf/gates/index.ts'
 import { MAX_MEDIAN_DEG, measureLenses } from '../sf/gates/lens-crumple.ts'
 import { SYMMETRY_LIMITS, measureSymmetry } from '../sf/gates/symmetry.ts'
-import { HERO_PART_ID, HERO_SUBROLES } from '../page/hero-limits.mjs'
+import { HERO_PART_ID, HERO_SUBROLES } from '../page/hero-limits.ts'
 
 // The merged list holds every lane's gates; this lane's are the ones that read the bake.
 const GATES = ALL_GATES.filter((g) => g.reads === 'bake')

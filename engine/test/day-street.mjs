@@ -25,7 +25,7 @@ const linear = (v) => (v / 255) ** 2.2
 const back = await turn()
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { back(); process.exit(1) })
 const browser = await launchChrome({ ...CHROME })
-const site = has('built') ? await (await import('../player/serve.mjs')).plain(dist, '127.0.0.1') : await (await import('./sf-overlay.mjs')).overlay(dist, resolve(arg('code', here)))
+const site = has('built') ? await (await import('../player/serve.ts')).plain(dist, '127.0.0.1') : await (await import('./sf-overlay.mjs')).overlay(dist, resolve(arg('code', here)))
 try {
   const context = await browser.newContext({ viewport: { width: 1600, height: 900 }, bypassCSP: true })
   if (!IGPU) await mirrorPage(context)

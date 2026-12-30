@@ -15,7 +15,7 @@ import {
   type CrashGridShown,
   type DeformState,
 } from './crash-field.ts'
-import { FINE_LOOK_PER } from './hero-limits.mjs'
+import { FINE_LOOK_PER } from './hero-limits.ts'
 import type { HuskCarPose } from './husk-car.ts'
 import type { Vec3 } from './sculpted-car-manifest.ts'
 import {

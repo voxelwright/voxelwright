@@ -3,8 +3,8 @@
 // baseline classification. No GPU: the captures here are built by hand.
 
 import assert from 'node:assert/strict'
-import { HERO_PART_ID } from '../page/hero-limits.mjs'
-import { HERO_SUBROLES } from '../page/hero-limits.mjs'
+import { HERO_PART_ID } from '../page/hero-limits.ts'
+import { HERO_SUBROLES } from '../page/hero-limits.ts'
 import {
   fitAffine, vertexTangentFrames,
   albedoChannel, analyzeCapture, captureFields, compareWithBaseline, decodeCapture, encodeCapture, extractBlobs, GRILLE_INTAKE_SUBROLE, isListed, LAYER,

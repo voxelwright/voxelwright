@@ -28,7 +28,7 @@ import { spawnSync } from 'node:child_process'
 import { loadPlaywright } from "../../../engine/test/kit.mjs"
 const { chromium } = await loadPlaywright()
 import { arg, CHROME, has, here, turn } from '../../../engine/test/kit.mjs'
-import { plain } from '../../../engine/player/serve.mjs'
+import { plain } from '../../../engine/player/serve.ts'
 import { heavens, sfHour } from '../places/sf/almanac.ts'
 
 const dist = join(here, arg('dist', 'dist-sf')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'modes'))

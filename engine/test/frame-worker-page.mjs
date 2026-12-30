@@ -19,7 +19,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 import { arg, here, start } from './kit.mjs'
 
 const dist = arg('dist', '') || join(tmpdir(), 'vw-frame-worker-page-dist')

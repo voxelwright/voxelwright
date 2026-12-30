@@ -52,7 +52,7 @@ jobs:
     timeout-minutes: 60
     environment: ${{ github.event_name == 'workflow_dispatch' && (inputs.target || 'production') != 'dev' && 'production' || 'staging' }}
     steps:
-      # Shallow: the builds read no history (core/build.mjs only needs HEAD's tree). The release job keeps full history.
+      # Shallow: the builds read no history (core/build.ts only needs HEAD's tree). The release job keeps full history.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -199,7 +199,7 @@ jobs:
           exit $rc
       # Only releases/ and bay/ keep their Brotli copies (deploy/assemble.ts drops the rest), so only those are compressed.
       - if: inputs.target != 'site' || steps.landing-cache.outputs.cache-hit != 'true'
-        run: node sf/build.ts --br-only releases/,bay/ --placed-things ../games/voxels-world/places/sf/placed-things.mjs
+        run: node sf/build.ts --br-only releases/,bay/ --placed-things ../games/voxels-world/places/sf/placed-things.ts
         working-directory: engine
         env:
           VW_REQUIRE_WASM_OPT: '1'

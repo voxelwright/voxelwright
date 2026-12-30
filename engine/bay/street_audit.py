@@ -185,7 +185,7 @@ def survey(release, bay, core):
     index = cameras(root / 'inputs', squares)
     proximity, trees, names = network(release, manifest['graph'], index)
     result = json.loads(subprocess.check_output([
-        'node', HERE / 'street-audit.mjs', release, root / 'packs/graph', core]))
+        'node', HERE / 'street-audit.ts', release, root / 'packs/graph', core]))
     if result['manifest'] != sha256(data).hexdigest():
         raise ValueError('manifest changed during survey')
     for finding in result['findings']:

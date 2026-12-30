@@ -138,7 +138,7 @@ try {
   await raced.better
   check(slow.seen.length === 2 && slow.seen[1].prompt.includes('*nods*') && (await get(`rules?id=${raced.id}`)).source.includes('*nods*'), 'a rule changed by someone while a step was being written keeps their change, and the next step is written from it')
 } catch (e) { failures.push(`the check did not run to its end: ${e.stack ?? e}`) } finally {
-  await trial.stop(); server.stop(); rmSync(dir, { recursive: true, force: true })
+  await trial.stop(); server.stop(); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 }
 if (failures.length) { console.error(`FAILED\n  ${failures.join('\n  ')}`); process.exit(1) }
 console.log('rulewrite: ok (kept replies stood in for the model: none was run)')

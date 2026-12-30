@@ -1,7 +1,7 @@
 import { deflateRawSync } from 'node:zlib'
 import { getFineCore, type FineCore } from '../page/fine-core.ts'
-import { HMS1_ATLAS_SIDES, MAX_HERO_SUBROLE, MAX_HMS_BYTES, MAX_HMS_TRIANGLES } from '../page/hero-limits.mjs'
-export { MAX_HMS_BYTES, MAX_HMS_TRIANGLES } from '../page/hero-limits.mjs'
+import { HMS1_ATLAS_SIDES, MAX_HERO_SUBROLE, MAX_HMS_BYTES, MAX_HMS_TRIANGLES } from '../page/hero-limits.ts'
+export { MAX_HMS_BYTES, MAX_HMS_TRIANGLES } from '../page/hero-limits.ts'
 import type { CoreSubset } from '../page/core-abi.d.ts'
 import type { Bytes, Floats, Vec3 } from './shapes.ts'
 
@@ -70,8 +70,8 @@ export function inspectHeroTopology(positions: ArrayLike<number>, indices: Array
   return { components, membership }
 }
 
-// Sub-roles are page/hero-limits.mjs's `HERO_SUBROLES`, one table per layer, read by the bake and the shader.
-export { HERO_SUBROLES } from '../page/hero-limits.mjs'
+// Sub-roles are page/hero-limits.ts's `HERO_SUBROLES`, one table per layer, read by the bake and the shader.
+export { HERO_SUBROLES } from '../page/hero-limits.ts'
 
 const ATLAS_LENGTHS = HMS1_ATLAS_SIDES.map((side) => side * side * 4)
 

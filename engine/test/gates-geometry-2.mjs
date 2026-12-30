@@ -13,7 +13,7 @@ import { gate as parts, measureParts } from '../sf/gates/parts.ts'
 import { TYRE_LIMITS, gate as tyres, limitsFor, measureWheelMesh, tyreFaults } from '../sf/gates/tyres.ts'
 import { buildWheelMesh } from '../page/wheels.ts'
 import { getFineCore } from '../page/fine-core.ts'
-import { HERO_PART_ID } from '../page/hero-limits.mjs'
+import { HERO_PART_ID } from '../page/hero-limits.ts'
 
 /** A decoded mesh (`decodeHms`'s shape) from triangles `{ p: [[x,y,z]x3], layer, part?, n?: [[nx,ny,nz]x3] }`. */
 function mesh(triangles) {

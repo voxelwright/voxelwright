@@ -342,7 +342,7 @@ export function createInboxRoutes(inboxDir, { send, foreign }) {
   }
 }
 
-/** Reads a stored JSON bundle by path (helper shared by scan.mjs and replay.mjs). */
+/** Reads a stored JSON bundle by path (helper shared by scan.mjs and replay.ts). */
 export async function readBundle(filePath) {
   return JSON.parse(await readFile(filePath, 'utf8'))
 }

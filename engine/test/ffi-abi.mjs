@@ -26,7 +26,7 @@ import { createWheels, readWheels, WHEELS_WORDS } from '../page/living/tyres.ts'
 import { DISPLAY_CUT } from '../page/wasm.ts'
 import { STEP_STATS_FIELDS } from '../page/step-stats.ts'
 import { fineCoreStatus, useFineCore } from '../page/fine-core.ts'
-import { generateCoreAbiDts, scanRustExports } from '../core/gen-abi.mjs'
+import { generateCoreAbiDts, scanRustExports } from '../core/gen-abi.ts'
 
 const here = new URL('..', import.meta.url).pathname
 let failures = 0, checked = 0
@@ -56,7 +56,7 @@ const T = (name) => { if (!streams[name]) { failures++; console.error(`FAIL the 
 {
   const expectedDts = generateCoreAbiDts()
   const actualDts = await readFile(here + 'page/core-abi.d.ts', 'utf8')
-  eq('page/core-abi.d.ts matches engine/core/src/** (run: node engine/core/gen-abi.mjs)', actualDts === expectedDts, true)
+  eq('page/core-abi.d.ts matches engine/core/src/** (run: node engine/core/gen-abi.ts)', actualDts === expectedDts, true)
   const rustExports = scanRustExports()
   const rustByName = new Map(rustExports.map((e) => [e.name, e]))
   const wasmFnNames = Object.entries(core)

@@ -10,7 +10,7 @@
 import { resolve } from 'node:path'
 import { chromium } from 'playwright'
 import { arg, CHROME, here, turn } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 
 const dist = resolve(here, arg('dist', 'dist-sf')), rounds = Number(arg('rounds', '6'))
 const PLACES = [

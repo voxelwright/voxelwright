@@ -1,7 +1,7 @@
 // An authored landmark keeps its ground: no generated building is raised where one stands (#2580).
 import assert from 'node:assert/strict'
 import { place } from '../page/bay.ts'
-import { authored, inside, landmarkCore, landmarkOf } from '../bay/landmark_lots.mjs'
+import { authored, inside, landmarkCore, landmarkOf } from '../bay/landmark_lots.ts'
 
 const core = await landmarkCore(), heroes = authored()
 const square = (x, z, half, special = 0) => ({

@@ -426,7 +426,7 @@ def main():
     out = hc.outside_git(args.out)
     sites = json.loads((args.sites / "sites.json").read_text())
     # An authored landmark keeps its ground. Its own model says which that is.
-    asked = subprocess.run(["node", Path(__file__).with_name("landmark_lots.mjs"), args.sites / "sites.json"], check=True, capture_output=True, text=True)
+    asked = subprocess.run(["node", Path(__file__).with_name("landmark_lots.ts"), args.sites / "sites.json"], check=True, capture_output=True, text=True)
     authored = json.loads(asked.stdout)
     ids = set(args.ids.split(",")) if args.ids else None
     near = [float(v) for v in args.near.split(",")] if args.near else None

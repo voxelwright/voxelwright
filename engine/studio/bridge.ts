@@ -5,7 +5,7 @@
 //   3. Worktree preview servers & live `core.wasm` / plugin hot-reload for 1-click "Verify Fix Here"
 //   4. CORP-safe T3 media/asset proxy + voice transcription + binary attachment upload + regression test export
 //
-// Security (matches engine/helper.mjs & engine/workshop/route.mjs):
+// Security (matches engine/helper.mjs & engine/workshop/route.ts):
 //   - Listens on 127.0.0.1 only
 //   - Rejects foreign Host / Origin headers
 //   - Requires per-launch secret (X-Studio-Secret header or WS ?secret= query param)

@@ -8,7 +8,7 @@ import { assertStablePaint, assertStarterPaint } from '../../../engine/test/lib/
 import { assertHoodJoints } from '../../../engine/test/lib/hood-joint.ts'
 import { decodeHuskPack } from '../../../engine/sf/husk-read.ts'
 import { parseQualityTier } from '../../../engine/page/perf-mode.ts'
-import { plain } from '../../../engine/player/serve.mjs'
+import { plain } from '../../../engine/player/serve.ts'
 import { OPENING_M, TORO, downtownRoute } from '../places/sf/intro/act-zero.ts'
 import { FACES, isStarter } from '../../../engine/page/driver.ts'
 import { finishIntro, REPLAY_PURCHASE } from './lib/mack.mjs'

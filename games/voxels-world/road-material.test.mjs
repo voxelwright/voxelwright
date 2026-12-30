@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { plain } from '../../engine/player/serve.mjs'
+import { plain } from '../../engine/player/serve.ts'
 import { launchChrome, quiet } from '../../engine/test/kit.mjs'
 import { roadMaterial } from './src/road-material.ts'
 

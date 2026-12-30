@@ -17,7 +17,7 @@ pixels: in raw pixels a sunlit cream front reads sRGB 140, which rewards charcoa
 (evidence_eye.json), which share nothing with either pipeline.
 
     evidence-venv/bin/python engine/bay/evidence_proof.py --proof proof-2 stage --set ours --records records-2/panel records-2/sample
-    node bay/quiet.mjs evidence-venv/bin/python engine/bay/evidence_proof.py --proof proof-2 render --sets off pr484 ours
+    node bay/quiet.ts evidence-venv/bin/python engine/bay/evidence_proof.py --proof proof-2 render --sets off pr484 ours
     evidence-venv/bin/python engine/bay/evidence_proof.py --proof proof-2 versus --sets pr484 ours
 """
 
@@ -78,7 +78,7 @@ def stage(name="after", recs=None, tile=evidence_tile):
 
 def render(sets=("before", "after")):
     """The 32 views of each set with one renderer: `before` or `off` is the round-2 tiles, any other name the set staged
-    under PROOF. Take every GPU turn first (test/kit.mjs `quiet`; bay/quiet.mjs runs this under it)."""
+    under PROOF. Take every GPU turn first (test/kit.mjs `quiet`; bay/quiet.ts runs this under it)."""
     from city_panel import shot
 
     for name in sets:

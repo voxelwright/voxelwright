@@ -11,7 +11,7 @@ import { existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { chromium } from 'playwright'
 import { arg, CHROME, here, turn } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 
 const dist = resolve(here, arg('dist', 'dist-sf'))
 if (!existsSync(join(dist, 'sf', 'index.html'))) {

@@ -4,7 +4,7 @@
 //
 // A part is one sector's: `rows`, what would put it back, each [x0, x1, y, z, kind]; `why` it stays, or nothing.
 
-import { near } from './cell-boxes.mjs'
+import { near } from './cell-boxes.ts'
 
 /** How far a car has to get to be out (cells), in what strides that is looked for, and how many of them are enough to say so wherever it is. */
 const OUT = 240, STRIDE = 6, MANY = 4000

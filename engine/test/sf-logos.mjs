@@ -48,7 +48,7 @@ import { isAbsolute, join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { chromium } from 'playwright'
 import { arg, CHROME, has, here, turn } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 
 const given = arg('dist', 'dist-sf'), dist = isAbsolute(given) ? given : resolve(here, given), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'logos', 'after'))
 // (`boards=1`: the game draws no boards, page/boards-gate.ts; the logos are what this check reads.)

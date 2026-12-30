@@ -5,8 +5,8 @@ Tier-2 text-to-motion generator for bespoke Voxelwright character actions (actio
 ## Usage
 
 ```sh
-node tools/animation-colab/generate_motion.mjs --prompt "open car door and sit down" --name car-enter --dry-run
-node tools/animation-colab/generate_motion.mjs --prompt "open car door and sit down" --name car-enter --duration 3.0 --gpu L4
+node tools/animation-colab/generate_motion.ts --prompt "open car door and sit down" --name car-enter --dry-run
+node tools/animation-colab/generate_motion.ts --prompt "open car door and sit down" --name car-enter --duration 3.0 --gpu L4
 ```
 
 Run tests without spending Colab GPU units:
@@ -54,7 +54,7 @@ On a shared RTX 4090 (Python 3.13, PyTorch 2.14.1+cu130), `auto` selected Lite. 
 
 Across 15 BVHs of 2.5–6 seconds, generation and export took 49.9 s median (37.4–139.7 s, mean 58.7 s), excluding model load. Peak PyTorch CUDA allocation was 4,190 MiB, excluding desktop usage. The optional upstream HTML preview reported missing SMPL data, but the NPZ exports produced all 1,620 expected BVH frames with 69 finite channels each.
 
-## Options (`generate_motion.mjs`)
+## Options (`generate_motion.ts`)
 
 - `--prompt <text>`: Motion description (required).
 - `--name <slug>`: Clip filename stem (defaults to slugified prompt).

@@ -7,7 +7,7 @@
 //                  [--mends minutes] [--anchor-regen-ttl seconds] [--anchor-regen-cells 256] [--anchor-compact-interval 60]
 //
 // It listens on this machine only. A phone reaches it through `tailscale serve`.
-import { pageImports } from './build/page-paths.mjs'
+import { pageImports } from './build/page-paths.ts'
 import { MAX_MARK_BYTES } from './page/wasm.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { gzip } from 'node:zlib'
@@ -24,7 +24,7 @@ import { foreign, named, tailnet } from './guard.mjs'
 import { text } from './text.mjs'
 import { arrival, ground as groundOf } from './ground.mjs'
 import { createInboxRoutes, DEFAULT_INBOX } from './inbox.mjs'
-import { AnchorZoneManager, policyOf } from './anchor-zones.mjs'
+import { AnchorZoneManager, policyOf } from './anchor-zones.ts'
 import { overlayClip, overlayDir, withRecordedOverlay } from './sound/packs/overlay.ts'
 import { openTo } from './serve/open.ts'
 import { MIME_TYPES, readJson, readStrippedTs, streamFile as streamFileWithHeaders } from './http-util.mjs'

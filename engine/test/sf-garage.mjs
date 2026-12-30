@@ -23,7 +23,7 @@ import { spawnSync } from 'node:child_process'
 import { arg, CHROME, has, here, IGPU, launchChrome, shotBuffer, turn } from './kit.mjs'
 import { mirrorPage } from './lib/mirror.ts'
 import { decodePng } from '../sf/corridor-shots.ts'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 import { nearestColour, PAINT_FAMILIES } from '../page/paint.ts'
 import { defaultCar } from '../page/summon.ts'
 

@@ -19,7 +19,7 @@ import type { HuskPaintOverride } from './husk-materials.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
 import type { CarReflBody } from './car-reflections.ts'
 import { isValidName } from './model-name.ts'
-import { HERO_PART_ID, NEAR_CAR_CELLS } from './hero-limits.mjs'
+import { HERO_PART_ID, NEAR_CAR_CELLS } from './hero-limits.ts'
 import { activeSculptedCarIds, type ShippedSculptedPackage } from './sculpted-car-manifest.ts'
 
 

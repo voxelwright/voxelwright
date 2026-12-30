@@ -1,5 +1,5 @@
 // The kit's hardware sheets cut down to one page's markup, for a page that carries its CSS itself: the site's front page
-// and /lite/ (services/site/generator/trim-css.ts), and what the eggs lay over a picture (engine/eggs-look.mjs). A rule
+// and /lite/ (services/site/generator/trim-css.ts), and what the eggs lay over a picture (engine/eggs-look.ts). A rule
 // stays when every class, attribute and tag it asks for is in the markup; a custom property stays while something kept
 // reads it. A state the markup is not in yet (aria-pressed="true", a data-on set later) is kept as long as the attribute
 // is there, so a page writes its attributes out in full. No minifier here: whoever asks has one.

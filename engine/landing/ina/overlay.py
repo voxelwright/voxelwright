@@ -86,7 +86,7 @@ def main():
     way = raw[:, :, 3]
     ph = photo()
     table = {b['id']: b for b in json.load(open(f'{DATA}/buildings.json'))}
-    # Landmarks the place takes from the core's rules carry numbers past every building's (heroes.mjs).
+    # Landmarks the place takes from the core's rules carry numbers past every building's (heroes.ts).
     table[900004] = {'name': 'Bay Bridge, western span', 'far': 3100}
 
     # ── The skylines.

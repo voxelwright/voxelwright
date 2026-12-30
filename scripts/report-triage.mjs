@@ -1386,7 +1386,7 @@ export function formatHardenedClusterBrief(cluster) {
     const b = r.blobs || {}
     if (b.screenshotPath) artifactLines.push(`- Screenshot (${r.id}): ${b.screenshotPath}`)
     if (b.traceSummaryPath) artifactLines.push(`- Sanitized trace summary (${r.id}, allowlisted enums/numbers only): ${b.traceSummaryPath}`)
-    if (b.tracePath) artifactLines.push(`- Replay command (${r.id}, input to replay.mjs only): node engine/replay.mjs ${JSON.stringify(b.tracePath)}`)
+    if (b.tracePath) artifactLines.push(`- Replay command (${r.id}, input to replay.mjs only): node engine/replay.ts ${JSON.stringify(b.tracePath)}`)
     if (b.blobErrors?.length) artifactLines.push(`- Blob warnings (${r.id}): ${b.blobErrors.join('; ')}`)
   }
 

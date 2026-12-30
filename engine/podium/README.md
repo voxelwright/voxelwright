@@ -7,7 +7,7 @@ of the workshop's Studio. The build loads the podium settings before the Voxels.
 ```sh
 cd engine
 npm run core -- --release
-node podium/build.mjs --cars "$cars" --out dist-podium
+node podium/build.ts --cars "$cars" --out dist-podium
 ```
 
 `npm run core` builds `page/core.wasm`, the page's Brotli decoder `page/brotli.wasm` (#1113) and the live engine sound `page/engine-sound.wasm` (#2503); the build fails without any of them.

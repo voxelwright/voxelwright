@@ -11,7 +11,7 @@
 //
 //   node test/blocks.mjs
 import { chrome } from './kit.mjs'
-import { serve } from '../blocks/serve.mjs'
+import { serve } from '../blocks/serve.ts'
 import { GLOWS_OVER } from '../probe/gpu.ts'
 
 const failures = []

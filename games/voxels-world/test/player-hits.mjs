@@ -502,4 +502,4 @@ try {
   await wait(1000)
   await lands('and after five', 1, atCleo)
   console.log(`player-hits: shape, costs, ${Object.keys(HURTS).length} weapons' pace, a table of shots, the page's word, the way back and a server ok; a flood, a second: ${cheap.join(', ')}; at a runner, there and back in: ${says.join(', ')}`)
-} finally { for (const timer of people) clearInterval(timer); server.stop(); rmSync(dir, { recursive: true, force: true }) }
+} finally { for (const timer of people) clearInterval(timer); server.stop(); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) }

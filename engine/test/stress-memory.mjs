@@ -30,7 +30,7 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { arg, CHROME, has, here, launchChrome, realmShot, turn } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 
 const MB = 1 << 20
 const guard = has('guard')

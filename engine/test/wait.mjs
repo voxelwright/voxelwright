@@ -60,6 +60,6 @@ try {
   const after = await cost()
   console.log(`a frame: before ${JSON.stringify(before)}\n         during ${JSON.stringify(during)}\n         after  ${JSON.stringify(after)}`)
 } finally {
-  await browser.close(); await h.close(); server.stop(); rmSync(dir, { recursive: true, force: true })
+  await browser.close(); await h.close(); server.stop(); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 }
 process.exit(0)

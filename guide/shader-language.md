@@ -125,7 +125,7 @@ if (result.ok) {
 The character shader imports dye, Charlie cloth sheen and a strand highlight from `engine/shader/character/fibres.vxshader`. Edit `surface.vxshader` beside it to change how cloth wears, picks up dust at the hem or darkens in rain. Rebuild the checked-in WGSL from the repository root.
 
 ```sh
-node engine/shader/character/build.mjs
+node engine/shader/character/build.ts
 node kits/test/character-skin.mjs
 node kits/test/character-gpu.mjs
 ```
@@ -143,7 +143,7 @@ The hero and traffic shaders share the pure curves in `engine/shader/vehicle/fin
 After editing the curves, rebuild them and run the GPU check from the repository root.
 
 ```sh
-node engine/shader/vehicle/build.mjs
+node engine/shader/vehicle/build.ts
 node engine/test/shader-gpu-parity.mjs
 ```
 
@@ -426,7 +426,7 @@ Run `npm --prefix engine run check -- --only shader-studio` to replay the captur
 Pass 2 deferred surface shading (`#1767`) consumes unpacked 32-bit `SurfaceAttr` inputs through [deferred.vxshader](https://github.com/voxelwright/voxelwright/blob/main/engine/shader/surface/deferred.vxshader) and its shared helper module [detail.vxshader](https://github.com/voxelwright/voxelwright/blob/main/engine/shader/surface/detail.vxshader). Guarded layers (`brick_masonry`, `stucco_plaster`, `stone_grain`, `wet_asphalt`, `glass_optics`, `weathering`, `recess_contrast`, `emissive_preserve`) scale one material source across `min` → `med` → `high` → `ultra` and constrained phone tiers using compiler-validated `packParams` uniform words (`48` bytes packed into `ShadeExtra`) with zero duplicate WGSL variants. Edit the `.vxshader` sources, then regenerate and verify from the repository root:
 
 ```sh
-node engine/shader/surface/build.mjs
+node engine/shader/surface/build.ts
 node engine/test/phase5-surfaces-gpu.mjs
 ```
 
@@ -435,7 +435,7 @@ node engine/test/phase5-surfaces-gpu.mjs
 The SF player includes [asphalt.vxshader](https://github.com/voxelwright/voxelwright/blob/main/engine/shader/road/asphalt.vxshader) in the normal road pass. It imports the grazing curve from the shared examples and the paint and glint functions from [relief.vxshader](https://github.com/voxelwright/voxelwright/blob/main/engine/shader/road/relief.vxshader). Edit those sources, then regenerate and check the linked material from the repository root.
 
 ```sh
-node engine/shader/road/build.mjs
+node engine/shader/road/build.ts
 node games/voxels-world/test/road-runoff.mjs
 ```
 
@@ -448,7 +448,7 @@ The [rain material](https://github.com/voxelwright/voxelwright/blob/main/kits/we
 From the repository root, republish after changing the source or shared curve. Each publication gets a new revision.
 
 ```sh
-node kits/weather/publish.mjs > kits/weather/rain.json
+node kits/weather/publish.ts > kits/weather/rain.json
 SHADER_FRAMES=/tmp/rain node scripts/shader-weather.mjs
 ```
 

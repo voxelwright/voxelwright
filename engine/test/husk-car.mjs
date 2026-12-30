@@ -440,7 +440,7 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
 // ── Driver door animation math, range filtering & street pass wiring (#1409) ──
 {
   const { HUSK_ANIM_BODY, HUSK_ANIM_DOOR_FL, HUSK_DOOR_OPEN_EPS, huskCarHasOpenDoor, huskDoorModelMatrix } = huskCar
-  const { HERO_PART_ID } = await import('../page/hero-limits.mjs')
+  const { HERO_PART_ID } = await import('../page/hero-limits.ts')
 
   const finishes = new Set()
   for (let seed = 0; seed < 128; seed++) {

@@ -7,7 +7,7 @@
 //   node test/sf-lost.mjs [--dist dist-sf] [--limit 120]
 import { resolve } from 'node:path'
 import { arg, chrome, here } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }

@@ -167,7 +167,7 @@
         "engine/core/src/bay/vegetation.rs",
         "engine/bay/street_detail.py",
         "engine/bay/street_audit.py",
-        "engine/bay/street-audit.mjs",
+        "engine/bay/street-audit.ts",
         "engine/core/src/bay/sidewalks.rs",
         "engine/core/src/bay/park_walks.rs",
         "engine/core/src/bay/walk_widths.rs",

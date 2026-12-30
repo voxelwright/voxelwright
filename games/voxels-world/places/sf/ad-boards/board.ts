@@ -1,6 +1,6 @@
 // An AI billboard as cells of the city (#2450): its shape from its record, which part of its panel still stands, and
 // when it counts as taken down. Nothing here touches the page, so node checks it (test/ad-boards.mjs) and the
-// placement tool (place.mjs) asks the same shape what room a board needs.
+// placement tool (place.ts) asks the same shape what room a board needs.
 //
 //   pole    a freeway bulletin, 14.6 x 4.4 m, or 10 m wide where its ad is squarer (`SHORT`), both sides sold, on one
 //           column of concrete: a rocket cuts the column and the board comes down whole, or takes most of the panel out

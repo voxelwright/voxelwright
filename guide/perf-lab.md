@@ -60,7 +60,7 @@ Build the SF release with `node engine/sf/build.ts --fast --out <dir>`. A linked
 | `audio-track` | `record --out <file>` | `<file>`, and the bare events in `<file>.events.json` | Live overlay for `record`; offline for `compare` |
 | `readiness` | `run --out <dir>` | `<dir>/report.json` | Live overlay for `run`; offline for `judge` |
 
-- **Live overlay** (`engine/test/sf-overlay.mjs`) serves this checkout's `engine/page/`, `engine/page/core.wasm` included, over the city assets in `--dist`. A page edit is measured without a new SF build. Build the core with `node engine/core/build.mjs --release` before you quote times.
+- **Live overlay** (`engine/test/sf-overlay.mjs`) serves this checkout's `engine/page/`, `engine/page/core.wasm` included, over the city assets in `--dist`. A page edit is measured without a new SF build. Build the core with `node engine/core/build.ts --release` before you quote times.
 - **Static** serves the folder exactly as it was built. An edit is not measured until you build that folder again. `play-gate.mjs` does this with `--built`, and uses the overlay for `--dist` without it.
 - **Offline** starts no browser. `isa` still asks the Vulkan driver.
 
@@ -102,7 +102,7 @@ It captures one frame of the running city, then replays the chosen pass with bas
 ## Late frames: `autopsy`
 
 ```sh
-node engine/core/build.mjs --release --symbols   # engine/page/core.wasm and core.symbols.json
+node engine/core/build.ts --release --symbols   # engine/page/core.wasm and core.symbols.json
 node engine/test/play-gate.mjs ... --trace <dir> --json capture.json
 node engine/perf/autopsy.mjs <dir> --symbols engine/page/core.symbols.json --dist <distDir> --json
 ```
@@ -157,7 +157,7 @@ node engine/perf/ab.mjs judge <dir>/matched.json
 
 A preset fixes the drive or scene, the metric and what makes a run count. There are ten: eight frame-time runs of `play-gate.mjs`, and `phone-tower` and `phone-shops`, which judge peak memory with `demolition-memory.mjs` from built folders. `presets --verbose` (`-v`), optionally followed by one or more preset names, prints each preset's validity rules and the exact single-capture runner command (`engine/test/play-gate.mjs` or `engine/test/demolition-memory.mjs` with its flags) that `ab run` executes inside `engine/heavy.mjs gpu --alone`. Each capture is its own exclusive job in the GPU queue, so do not wrap `ab` in `engine/heavy.mjs`: the captures would wait for the job that waits for them. `--dry-run` prints the jobs without starting them.
 
-Build the core with `node engine/core/build.mjs --release` before each folder. `run` exits 64 when a folder's core is not a release build. `--allow-dev-wasm` measures it anyway. A capture that `play-gate.mjs` voids is excluded with its reason.
+Build the core with `node engine/core/build.ts --release` before each folder. `run` exits 64 when a folder's core is not a release build. `--allow-dev-wasm` measures it anyway. A capture that `play-gate.mjs` voids is excluded with its reason.
 
 | Verdict | Exit | Meaning |
 | --- | --- | --- |

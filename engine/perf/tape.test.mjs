@@ -14,7 +14,7 @@ import { coreBuildOf } from '../page/core-meta.ts'
 import { compareAudio, pairedStats, readTape, recorderInitScript, runTape, stats, writeTape } from './tape-lib.mjs'
 
 const wasm = fileURLToPath(new URL('../page/core.wasm', import.meta.url))
-if (!existsSync(wasm)) execFileSync(process.execPath, [fileURLToPath(new URL('../core/build.mjs', import.meta.url)), '--fast'], { stdio: 'inherit' })
+if (!existsSync(wasm)) execFileSync(process.execPath, [fileURLToPath(new URL('../core/build.ts', import.meta.url)), '--fast'], { stdio: 'inherit' })
 const dir = await mkdtemp(join(tmpdir(), 'vw-tape-'))
 after(() => rm(dir, { recursive: true, force: true }))
 const events = [0, 1, 2].map(id => ({ id, kind: 'impact', scheduledMs: id * 100, travelMs: 12, pos: [id, 0, 0] }))

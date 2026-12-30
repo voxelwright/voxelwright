@@ -28,7 +28,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { arg, has, here, turn } from './kit.mjs'
 import { available, open } from './webkit.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 
 const MB = 1 << 20
 /** What jetsam allows a WebContent process on the owner's iPhone (its JetsamEvent, #255). */

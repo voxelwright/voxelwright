@@ -28,7 +28,7 @@ Builds and ships the Cloudflare Workers. `voxelwright` serves the San Francisco 
 | `migrate.ts`, `feedback-db.ts`, `migrations/` | Applies the feedback database's pending migrations with `wrangler d1 migrations apply --remote` before `publish.sh` deploys a world Worker (`--list` shows what is pending); `feedback-db.ts` names each target's database for the config and the migration. Migrations only add: the old Worker still serves while they run. |
 | `release.ts` | Records a verified deploy as a GitHub Release (`vYYYY.MM.DD.N`) with grouped, meaningful release notes. |
 | `*-rule*.json` | Single Redirect rules on the two zones. |
-| `studio.ts` | `https://voxels.world/studio/`. `publish` uploads this commit's Car Podium build (`engine/podium/build.mjs`) as a `studio-<12 hex>` prerelease; `assemble` writes `dist-studio/` (hub, latest showroom, Audio Studio, Finish & Fittings, headers and redirects). |
+| `studio.ts` | `https://voxels.world/studio/`. `publish` uploads this commit's Car Podium build (`engine/podium/build.ts`) as a `studio-<12 hex>` prerelease; `assemble` writes `dist-studio/` (hub, latest showroom, Audio Studio, Finish & Fittings, headers and redirects). |
 
 ## Test
 
@@ -92,7 +92,7 @@ The recipes are the `CARDS` list in `engine/sf/loading-postcards.ts`. A card wit
 
 The realm's and the landing's video eggs read clips from the folder in `VOXELWRIGHT_EGG_MEDIA`: `rick.mp4`, `bad-apple.mp4`, `matrix.m4a` and one `<id>.mp4` per entry in `engine/sf/memes.json`. Its `ads` folder holds the real artwork of the AI billboards (#2475): `<id>.webp` per ad in `games/voxels-world/places/sf/ad-boards/ads.ts`, and `index.json`, the ground colour of each. They are the advertisers' own pictures and logos, so they stay out of this public repository. A build without the folder ships procedural eggs only and sets the ads in type. `ship` uses `~/.village/engine/sf/eggs/media` when it exists (unless `--public` is passed). Easter eggs stay enabled in production: keep `EGG_OVERLAY_TAG` set on the repository and never disable them. The public data bundle never holds the clips or the ads.
 
-CI reads them from a private release. The repository variable `EGG_OVERLAY_TAG` names it (`eggs-overlay-<first 16 hex of the archive's SHA-256>`), `EGG_OVERLAY_REPO` picks the repository (default: this one), and the production secret `EGG_OVERLAY_TOKEN` reads another repository. Leave the tag unset for procedural eggs. When a clip or an ad changes, check the ads with `node games/voxels-world/places/sf/ad-boards/check-pictures.mjs`, then rebuild the archive and upload it:
+CI reads them from a private release. The repository variable `EGG_OVERLAY_TAG` names it (`eggs-overlay-<first 16 hex of the archive's SHA-256>`), `EGG_OVERLAY_REPO` picks the repository (default: this one), and the production secret `EGG_OVERLAY_TOKEN` reads another repository. Leave the tag unset for procedural eggs. When a clip or an ad changes, check the ads with `node games/voxels-world/places/sf/ad-boards/check-pictures.ts`, then rebuild the archive and upload it:
 
 ```sh
 work=$(mktemp -d)

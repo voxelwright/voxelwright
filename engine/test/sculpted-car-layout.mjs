@@ -7,7 +7,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { readSource } from './lib/page-source.ts'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { HERO_PART_ID } from '../page/hero-limits.mjs'
+import { HERO_PART_ID } from '../page/hero-limits.ts'
 import {
   decodeSculptedGlb,
   SCULPTED_BONE,

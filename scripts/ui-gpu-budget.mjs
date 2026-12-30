@@ -1,7 +1,7 @@
 // Measure the shipped game at 1080p. Time the first hardware pass through
 // the final output. Summing pass durations double-counts work on tile GPUs.
 import { resolve } from 'node:path'
-import { plain } from '../engine/player/serve.mjs'
+import { plain } from '../engine/player/serve.ts'
 import { CHROME, launchChrome, quiet } from '../engine/test/kit.mjs'
 import { HARDWARE_PRESETS } from '../engine/kit/src/core/hardware-theme.js'
 

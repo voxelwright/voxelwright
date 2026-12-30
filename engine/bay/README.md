@@ -45,7 +45,7 @@ Active everyday San Francisco building fidelity runs through the `#2580` Option 
 | `house_observe.py` | Queries a local image-text model (`unsloth/gemma-4-31B-it-unsloth-bnb-4bit` by default via `--model`, with `vllm`/`transformers`, or `--backend mock` for plumbing tests) against rectified crops into strict schema forms with multi-view agreement and content-addressed caching. |
 | `house_priors.py` | Fits and evaluates building priors from parcel/assessor records and photo observations (`--min-views 1|2`, `--exclude-split`, `--holdout-neighbourhood`), enforcing holdout isolation (`noe_holdout`) and `>= +10` percentage point accuracy lift before promotion. |
 | `bake_traits.py` | Deterministic `ARC1` building-trait baker (`--mode priors-only|calibrated`) mapping open-data priors and non-doubtful VLM observations + rectified crop Lab colours into engine palette `Kind`s for `engine/sf/build.ts --traits`, refusing holdout leaks and in-repo outputs. |
-| `house_render_judge.mjs` | Renders the live game from each photograph's exact camera (via `engine/heavy.mjs gpu`), unrolls onto each wall, and ranks fronts in **scorecard.md** / **scorecard.json** for side-by-side human inspection. |
+| `house_render_judge.ts` | Renders the live game from each photograph's exact camera (via `engine/heavy.mjs gpu`), unrolls onto each wall, and ranks fronts in **scorecard.md** / **scorecard.json** for side-by-side human inspection. |
 
 ```sh
 PY=~/.village/engine/bay/venv/bin/python
@@ -55,7 +55,7 @@ $PY engine/bay/house_observe.py --views-manifest ~/.village/ws4/views/clay_powel
   --out ~/.village/ws4/priors/observations/clay_powell --backend mock
 $PY engine/bay/house_priors.py --manifest ~/.village/ws4/census/pilot-manifest.json \
   --out ~/.village/ws4/priors/priors-pilot.json
-node engine/bay/house_render_judge.mjs --manifest ~/.village/ws4/views/clay_powell/views-manifest.json \
+node engine/bay/house_render_judge.ts --manifest ~/.village/ws4/views/clay_powell/views-manifest.json \
   --out ~/.village/ws4/judge/clay_powell --dry-run
 $PY -m unittest discover -s engine/bay -p 'test_house_*.py'
 ```
@@ -221,13 +221,13 @@ Wall paint from street photographs works under `~/.village/engine/bay/450-city-p
 | `ground_stage.py`, `street_surface.py` | Lays a staged release's roads, sidewalks and islands again from the citywide survey |
 | `street_width.py` | Reads the width of streets without a surveyed kerb into `sf-street-widths.json` |
 | `tiles.py`, `earth.py` | Cuts packs into tiles. `earth.py` makes tiles anywhere from Overture and Mapterhorn. |
-| `house_census.py`, `house_views.py`, `house_observe.py`, `house_priors.py`, `bake_traits.py`, `house_render_judge.mjs` | Active `#2580` Option A truthful SF building pipeline (census splits, rectified wall views, local VLM observations, priors, deterministic `ARC1` trait baker, and calibrated photo-vs-render judge) |
+| `house_census.py`, `house_views.py`, `house_observe.py`, `house_priors.py`, `bake_traits.py`, `house_render_judge.ts` | Active `#2580` Option A truthful SF building pipeline (census splits, rectified wall views, local VLM observations, priors, deterministic `ARC1` trait baker, and calibrated photo-vs-render judge) |
 | `full_run.py` | The checkpointed city run |
 | `compact_store.py` | zstd storage for tiles, and export of a compact release |
 | `neighbourhood_panel.py`, `recognition.py`, `panel_gate.py`, `render_checks.py` | The recognition panel and its pixel gate |
 | `paint_service.py`, `city_paint.py`, `city_panel.py`, `paint_*.py`, `facade_paint.py`, `frontage.py`, `frontage_tiles.py`, `panoramas.py` | The facade paint survey |
 | `facade_evidence.py`, `evidence_*.py` | Facade evidence from photographs |
-| `shot.mjs`, `quiet.mjs` | Pictures of the baked place, and running a command asynchronously while holding and renewing GPU turn leases (`maxMs` 90 min) |
+| `shot.ts`, `quiet.ts` | Pictures of the baked place, and running a command asynchronously while holding and renewing GPU turn leases (`maxMs` 90 min) |
 
 ## Check a change
 
@@ -253,8 +253,8 @@ Both terrain bakes read inland water from the street-detail survey. An OSM multi
 Use the private paired studies from `north_beach.py`. Pass the directory baked with `--experiment segments` as `segments`. For the negative control, bake the same square and places catalogue with `--experiment whole` in a separate directory. Both studies must have manual photo notes disabled. Use a release core that reads the trial segments and fits the shops. The check defaults to the study's saved core. To test a later layout, supply the same `--wasm` file to both commands.
 
 ```sh
-node engine/bay/entrance_check.mjs --study "$segments" --wasm "$wasm"
-node engine/bay/entrance_check.mjs --study "$whole" --frontages "$segments" --wasm "$wasm"
+node engine/bay/entrance_check.ts --study "$segments" --wasm "$wasm"
+node engine/bay/entrance_check.ts --study "$whole" --frontages "$segments" --wasm "$wasm"
 ```
 
 The check verifies the release pins, near tiles, frontage files and street overlays. Each proposed shop beside an explicit entrance needs a newly glazed shopfront at the assigned grade and width. The same shop shifted slightly cannot count as an addition. A study without mixed walls cannot establish preservation.

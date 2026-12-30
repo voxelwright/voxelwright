@@ -45,7 +45,7 @@ node engine/sf/build.ts --from ROOT --fast --out DIR    # stages ROOT's candidat
 node engine/sf/check-carriageway.ts --dist DIR
 node engine/sf/check-steps.ts --dist DIR
 node engine/sf/check-spots.ts --dist DIR
-node games/voxels-world/places/sf/ad-boards/place.mjs --dist DIR --check    # the AI billboards still stand; --settle mends placed.ts
+node games/voxels-world/places/sf/ad-boards/place.ts --dist DIR --check    # the AI billboards still stand; --settle mends placed.ts
 ```
 
 ## 2. Promote after the panel

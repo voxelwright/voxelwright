@@ -4,7 +4,7 @@
 //
 // - Editing `--houses` or `--traits` (including atomic renames from Python bakers): hot-reloads buildings in-place
 //   in < 0.5 s with ZERO page reload!
-// - Editing Rust (`--watch-rust`, or running `node engine/core/build.mjs --dev` manually) or TS (`--watch-ts`):
+// - Editing Rust (`--watch-rust`, or running `node engine/core/build.ts --dev` manually) or TS (`--watch-ts`):
 //   warm-reloads the tab right back to the exact saved camera pose and weather!
 //
 // Usage:
@@ -41,7 +41,7 @@ if (has('--help') || has('-h')) {
   --houses <file>      Live houses JSON or .hse1 file (optional HSX2 + HSU1 shop order)
   --traits <file>      Live ARC1 traits JSON or .arc1 file (hot-reloaded in-place < 0.5 s)
   --port <n>           HTTP port (default: 5745, pass 0 for ephemeral)
-  --watch-rust         Auto-run \`node engine/core/build.mjs --dev\` when engine/core/src changes
+  --watch-rust         Auto-run \`node engine/core/build.ts --dev\` when engine/core/src changes
   --no-watch-ts        Disable automatic reload on TS/JS edits
   --watch-baker        Watch engine/bay/*.py and run --bake-cmd on save
   --bake-cmd <cmd>     Shell command run when --watch-baker sees a Python change
@@ -64,7 +64,7 @@ if (!existsSync(join(distDir, 'sf', 'index.html'))) {
 }
 const wasmPath = join(ENGINE_DIR, 'page', 'core.wasm')
 if (!existsSync(wasmPath)) {
-  console.error(`live-dev: ${wasmPath} is missing. Build once first: node engine/core/build.mjs --dev`)
+  console.error(`live-dev: ${wasmPath} is missing. Build once first: node engine/core/build.ts --dev`)
   process.exit(1)
 }
 
@@ -147,13 +147,13 @@ const triggerRules = (label: string) => {
 watchFileAtomic(housesPath, triggerRules)
 watchFileAtomic(traitsPath, triggerRules)
 
-// 2. Live `core.wasm` (catches both `--watch-rust` and manual `node engine/core/build.mjs --dev` runs!)
+// 2. Live `core.wasm` (catches both `--watch-rust` and manual `node engine/core/build.ts --dev` runs!)
 watchFileAtomic(wasmPath, () => {
   const v = site.notify('wasm', 'core.wasm')
   console.log(`live-dev: [wasm #${v}] core.wasm updated -> reloading connected tabs (preserving pose)`)
 })
 
-// 3. Optional `--watch-rust`: debounced single-flight `node engine/core/build.mjs --dev`
+// 3. Optional `--watch-rust`: debounced single-flight `node engine/core/build.ts --dev`
 if (watchRust) {
   let building = false, queued = false
   const runRustBuild = () => {
@@ -161,7 +161,7 @@ if (watchRust) {
     building = true
     const t0 = Date.now()
     console.log('live-dev: rebuilding core.wasm (--dev)...')
-    const child = spawn(process.execPath, [join(ENGINE_DIR, 'core', 'build.mjs'), '--dev'], { cwd: REPO_DIR, stdio: 'inherit' })
+    const child = spawn(process.execPath, [join(ENGINE_DIR, 'core', 'build.ts'), '--dev'], { cwd: REPO_DIR, stdio: 'inherit' })
     child.on('exit', (code) => {
       building = false
       const sec = ((Date.now() - t0) / 1000).toFixed(1)

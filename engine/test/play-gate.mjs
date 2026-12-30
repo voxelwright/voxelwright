@@ -475,7 +475,7 @@ async function main() {
     if (has('built')) {
       staleDistWarning = staleLinkedDist(dist, join(here, '..'))
       if (staleDistWarning) console.error(`WARNING: ${staleDistWarning}`)
-      const { plain } = await import('../player/serve.mjs')
+      const { plain } = await import('../player/serve.ts')
       const served = await plain(dist, '127.0.0.1', 0)
       // Which build is judged, said: a folder built days ago is not the head the claim is made for.
       let which = 'the built folder'

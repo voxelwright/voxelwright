@@ -45,7 +45,7 @@ import { createPlayClock } from '../../engine/page/play-clock.ts'
 import { createWeaponAnimTracker, packWeaponFrame } from '../../engine/page/people.ts'
 import { WEAPON_MESHES, parseWeaponGlb } from '../../engine/page/weapon-mesh.ts'
 import { bodySolid } from './motion/solid.mjs'
-import { plain } from '../../engine/player/serve.mjs'
+import { plain } from '../../engine/player/serve.ts'
 import { importCharacterGlb, listPackedCharacters, SHIPPED_CHARACTERS_DIR, slugifyCharacterName } from '../../engine/sf/character-pack.ts'
 import { bakeFacetNormalMap, shadingNormalField } from '../../engine/sf/character-facets.ts'
 

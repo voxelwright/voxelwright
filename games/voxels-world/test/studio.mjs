@@ -424,7 +424,7 @@ const srv = createServer((_req, res) => { res.writeHead(200); res.end('ok') })
 srv.listen(0, '127.0.0.1', () => { console.log('http://127.0.0.1:' + srv.address().port) })
 process.on('SIGTERM', () => srv.close(() => process.exit(0)))
 `)
-        writeFileSync(join(dir, 'engine', 'core', 'build.mjs'), `
+        writeFileSync(join(dir, 'engine', 'core', 'build.ts'), `
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 const seq = String(Date.now()) + ':' + String(Math.random())
@@ -436,7 +436,7 @@ writeFileSync(join(import.meta.dirname, '..', 'page', 'core.wasm'), 'FRESH_CORE_
         writeFileSync(join(dir, 'engine', 'plugins', 'demo', 'page.ts'), 'export const v = 1\n')
         writeFileSync(join(dir, 'engine', 'page', 'core.wasm'), 'STALE_CORE')
         gitIn(dir, ['init', '-b', 'main'])
-        gitIn(dir, ['add', '.gitignore', 'engine/serve.mjs', 'engine/core/build.mjs', 'engine/core/src/bodies.rs', 'engine/core/src/world.rs', 'engine/plugins/demo/page.ts'])
+        gitIn(dir, ['add', '.gitignore', 'engine/serve.mjs', 'engine/core/build.ts', 'engine/core/src/bodies.rs', 'engine/core/src/world.rs', 'engine/plugins/demo/page.ts'])
         gitIn(dir, ['commit', '-m', 'init'])
         return dir
       }

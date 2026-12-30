@@ -390,16 +390,16 @@ Pass `?audio=synth` (or toggle **Google AI (Lyria)** vs **Procedural Synth** in 
 
 ## The opening mission's voices and score
 
-Act 0 has its own clips in `engine/page/sound/ai/intro/` (#1972). `games/voxels-world/sound/intro-catalog.mjs` says what each one is, `games/voxels-world/sound/intro-audio.mjs` makes them and writes the table the game reads (`games/voxels-world/places/sf/intro/clips.ts`). Every clip peaks at or under -12 dBFS. The builder refuses a louder one.
+Act 0 has its own clips in `engine/page/sound/ai/intro/` (#1972). `games/voxels-world/sound/intro-catalog.ts` says what each one is, `games/voxels-world/sound/intro-audio.ts` makes them and writes the table the game reads (`games/voxels-world/places/sf/intro/clips.ts`). Every clip peaks at or under -12 dBFS. The builder refuses a louder one.
 
 - **Score** (`intro/score.ts`): Lyria 3 sections in D minor at 120 BPM that follow the chase's beats: a muted bass on the bridge, the full band downtown, almost nothing while hidden, an easy groove once clear, one last chord at delivery. At a smash, a drop or a jump the music gets out of the way and leaves one hit. `moveFor` is the whole table of what happens when.
 - **Voices** (`intro/radio.ts`): a line is found by its words, so a rewritten line loses its old clip. Its caption lasts as long as the clip. A line with no clip is a caption only; the browser's own voice speaks none of the mission's lines. The engine, the score and any station step back while someone talks.
 - **The car's radio** (`scene-music.ts`): a station left playing last visit is held silent during Act 0 and comes back after Mack's scene. A station the player picks meanwhile wins, and the score stops.
 
 ```sh
-node games/voxels-world/sound/intro-audio.mjs score             # build the score (asks Lyria only for takes it has not kept)
-node games/voxels-world/sound/intro-audio.mjs voices            # list the lines without a take, and what they would cost
-node games/voxels-world/sound/intro-audio.mjs voices --spend    # ask Gemini's speech model for them (paid, at most 100 calls)
+node games/voxels-world/sound/intro-audio.ts score             # build the score (asks Lyria only for takes it has not kept)
+node games/voxels-world/sound/intro-audio.ts voices            # list the lines without a take, and what they would cost
+node games/voxels-world/sound/intro-audio.ts voices --spend    # ask Gemini's speech model for them (paid, at most 100 calls)
 node games/voxels-world/test/intro-sound.mjs        # the clips, their peaks, the captions, the score's hand-overs
 ```
 
@@ -431,7 +431,7 @@ The agents that build the engine cannot hear it, so a judge scores it instead. I
 
 ```mermaid
 flowchart LR
-  B[ears/bench.mjs: renders the benchmark clips through dsp.ts in Node] --> W[WAV files and manifest.json]
+  B[ears/bench.ts: renders the benchmark clips through dsp.ts in Node] --> W[WAV files and manifest.json]
   W --> J[judge.py measure] --> MJ[measures.json]
   MJ --> SC[score.py clips, against ranges.json] --> SJ[score.json]
   SJ --> G[test/judged.mjs, against baseline.json] --> V[ok or FAIL]
@@ -507,7 +507,7 @@ node test/drive-quiet.mjs # the real page and Chrome
 node test/radio.mjs     # Node, then the installed Chrome (--node-only for Node alone)
 node ../kits/test/sound-combat.mjs # Node only: offline DSP checks for combat, lightsabers, ballistics, and tennis
 node test/acoustics.mjs    # Node only: compiled Wasm core voxel acoustics + Synth early reflections, RT60, breach diffraction & CEILING
-node ears/race-mix.mjs     # Node only: the racing mix, a fixed ten-second race through the ducking matrix
+node ears/race-mix.ts     # Node only: the racing mix, a fixed ten-second race through the ducking matrix
 node test/ai-audio.mjs  # Node + Chrome: Lyria 3 CLI/importer/slicer + real Web Audio Google AI playback & ceiling
 node test/audio-workbench.mjs # Node + Chrome: Audio Workbench service, HTTP + stdio MCP, radio CRUD & web UI
 node test/listen.mjs --out clip.webm   # not a check: records picture and sound together
@@ -521,7 +521,7 @@ node test/listen.mjs --out clip.webm   # not a check: records picture and sound 
 | `sound-audit` | Master/SFX/Music volume scaling & Mute persistence (`vw.audioPrefs.v1`), iOS `audioSession` & interruption recovery, tab-hide suspend across `sound.ts`/`radio.ts`/`kit`, elevated/landing footsteps & water splash, unified street/police sirens, phone/garage SFX, and pause loop cleanup |
 | `sound-combat` | every combat, lightsaber, ballistic, and tennis patch validates as strict data, renders non-silent output under `CEILING` with zero NaN/Inf, and hits its spectral/modulation checks (`parryClash` brighter than `bluntHit`/`shockwaveBoom`, `saberUpdate` Doppler pitch/brightness modulation, open vs occluded shockwave, sweet-spot vs rim tennis pop) |
 | `acoustics` | compiled Wasm core 32–64 ray room probes (open sky vs concrete tunnel slap-echo vs concrete/wood/foliage rooms) and live wall-breach diffraction wired into `dsp.ts` `Synth` and `world.ts` `hearing()` at 44.1 and 48 kHz with zero NaNs and strict `CEILING` headroom |
-| `race-mix` (`ears/race-mix.mjs`) | a fixed ten-second race (cruise, tunnel, near miss, Zone, pursuit-breaker smash, recovery) rendered with the racing mix on and off, each tier measured as the synthesiser leaves it: the player's tier is identical sample for sample, the radio and city duck by what the matrix says and in tier order, each flag's attack and release are inside bounds, the low-pass dulls what it should, a tunnel crash keeps its RT60 and early reflections, the mix peaks under the ceiling with nothing dropped or reset, and the same race renders to the same samples |
+| `race-mix` (`ears/race-mix.ts`) | a fixed ten-second race (cruise, tunnel, near miss, Zone, pursuit-breaker smash, recovery) rendered with the racing mix on and off, each tier measured as the synthesiser leaves it: the player's tier is identical sample for sample, the radio and city duck by what the matrix says and in tier order, each flag's attack and release are inside bounds, the low-pass dulls what it should, a tunnel crash keeps its RT60 and early reflections, the mix peaks under the ceiling with nothing dropped or reset, and the same race renders to the same samples |
 | `music` | the rules measure what they say, the search beats chance, every note is in the mood's scale, a handover leaves no hole and no click |
 | `judged` | the judge, above |
 | `heard` | the real page with its sound tapped as it leaves the synthesiser: what the page does makes the sound it should, when it should, as loud as it should |

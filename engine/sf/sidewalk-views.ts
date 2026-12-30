@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 import { launchChrome, quiet, shotBuffer, turn } from '../test/kit.mjs'
 import { mirrorPage } from '../test/lib/mirror.ts'
 import { bundleDigest, cameras, digest, streetCore, type StreetCamera, type StreetIdentity } from './street-core.ts'

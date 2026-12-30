@@ -18,7 +18,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { arg, here, turn } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 
 const device = arg('device', 'iPhone 17'), seconds = Number(arg('seconds', '10')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'runtime'))
 mkdirSync(shots, { recursive: true })

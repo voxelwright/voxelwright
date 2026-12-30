@@ -23,7 +23,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { chromium } from 'playwright'
 import { arg, CHROME, has, here, quiet, shotBuffer } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 import { watch } from './gpu-watch.mjs'
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))

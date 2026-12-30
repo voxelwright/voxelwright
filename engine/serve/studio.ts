@@ -74,7 +74,7 @@ export function createStudioHandler({ root, send }: StudioContext) {
   // Keep the dev inspector on the current checkout, even when a previous packaged showroom is still on disk.
   function buildShowroom(dir: string) {
     const args = showroomCars(root, join(pilotDirectory(root, 'cars'), 'cars'))
-    return buildInstrument(join(root, 'podium/build.mjs'), join(dir, 'podium'), args)
+    return buildInstrument(join(root, 'podium/build.ts'), join(dir, 'podium'), args)
   }
 
   async function studioAsset(res: import('node:http').ServerResponse<import('node:http').IncomingMessage> & { req: import('node:http').IncomingMessage; }, url: URL) {

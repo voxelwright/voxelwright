@@ -820,7 +820,7 @@ async function runCli() {
       process.exit(3)
     }
     if (has('built')) {
-      const { plain } = await import('../player/serve.mjs')
+      const { plain } = await import('../player/serve.ts')
       const served = await plain(dist, '127.0.0.1', 0)
       site = { ...served, commit: 'built', address: `${served.url}/sf/index.html` }
     } else {

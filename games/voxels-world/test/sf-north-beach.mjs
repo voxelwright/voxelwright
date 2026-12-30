@@ -5,7 +5,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { arg, has, here, IGPU, launchChrome, shotBuffer, turn } from '../../../engine/test/kit.mjs'
 import { mirrorPage } from '../../../engine/test/lib/mirror.ts'
-import { plain } from '../../../engine/player/serve.mjs'
+import { plain } from '../../../engine/player/serve.ts'
 import { START, FINISH, acrossSquare } from '../places/sf/north-beach-course.ts'
 
 const dist = resolve(here, arg('dist', 'dist-sf'))

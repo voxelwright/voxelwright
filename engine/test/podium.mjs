@@ -1,4 +1,4 @@
-// The hosted Car Podium (voxels.world/studio): what podium/build.mjs takes of a baked car, the folder it writes,
+// The hosted Car Podium (voxels.world/studio): what podium/build.ts takes of a baked car, the folder it writes,
 // how Settings orders branches and commits (page/podium-ui.ts), and that the scenes a visitor sees are the garage rigs
 // named as a nod. Node only: the page itself is opened by hand or on a GPU host (guide/studio.md).
 import assert from 'node:assert/strict'
@@ -8,7 +8,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { deflateSync } from 'node:zlib'
-import { all, carSidecars, carsFrom, copyCar } from '../podium/build.mjs'
+import { all, carSidecars, carsFrom, copyCar } from '../podium/build.ts'
 import { PODIUM_STYLE, podiumSceneOptions } from '../page/podium-ui.ts'
 import { FINISHES, paintPickerHtml } from '../page/paint.ts'
 import { STUDIO_LIGHT_PRESETS } from '../page/workbench-lights.ts'
@@ -243,13 +243,13 @@ try {
     assert.match(PODIUM_STYLE, /@media\s*\(max-width:\s*960px\)\s*\{[\s\S]*#podium-name\s*\{[^}]*position:\s*static/)
   })
 
-  check('podium/build.mjs writes the page, the podium entry before main, the workbench chunks and the car', () => {
+  check('podium/build.ts writes the page, the podium entry before main, the workbench chunks and the car', () => {
     const out = join(work, 'site')
     const commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: here, encoding: 'utf8' }).trim()
     const second = join(work, 'second')
     copyCar(join(bake, 'car.json'), second)
     writeFileSync(join(second, 'car.json'), JSON.stringify({ ...doc, name: 'Second Car' }))
-    execFileSync(process.execPath, ['podium/build.mjs', '--car', join(bake, 'car.json'), '--car', join(second, 'car.json'), '--out', out, '--branch', 'test-branch'], { cwd: here, stdio: ['ignore', 'ignore', 'pipe'] })
+    execFileSync(process.execPath, ['podium/build.ts', '--car', join(bake, 'car.json'), '--car', join(second, 'car.json'), '--out', out, '--branch', 'test-branch'], { cwd: here, stdio: ['ignore', 'ignore', 'pipe'] })
     const html = readFileSync(join(out, 'index.html'), 'utf8')
     const record = JSON.parse(/<script type="application\/json" id="podium">([^<]*)<\/script>/.exec(html)[1])
     assert.equal(record.commit, commit)

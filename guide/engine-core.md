@@ -9,7 +9,7 @@ San Francisco, the generated town, and the standalone player run exclusively on 
 
 ## Build it
 
-`npm run core` in `engine/` runs `engine/core/build.mjs`. It compiles the core for `wasm32-unknown-unknown` with SIMD and bulk memory enabled in `engine/core/.cargo/config.toml` and writes `engine/page/core.wasm`. `RUSTFLAGS` would replace those flags, so a wasm32 build without SIMD stops with an error. Pass extra flags with `cargo --config`.
+`npm run core` in `engine/` runs `engine/core/build.ts`. It compiles the core for `wasm32-unknown-unknown` with SIMD and bulk memory enabled in `engine/core/.cargo/config.toml` and writes `engine/page/core.wasm`. `RUSTFLAGS` would replace those flags, so a wasm32 build without SIMD stops with an error. Pass extra flags with `cargo --config`.
 
 - **Local builds** default to `--fast` (`fast-wasm`, optimization level 2). Use `--dev` (`dev-wasm`, level 1) for shorter edit cycles. Both use incremental compilation without LTO. Dev also reuses existing companion modules.
 - **Release builds** use `--release`, the default in CI. Cargo uses full LTO, one codegen unit and `strip = true`. When Binaryen is on `PATH`, the build runs `wasm-opt -O3 --one-caller-inline-max-function-size=2000` and rejects optimized functions larger than 200 KB. Set `VW_REQUIRE_WASM_OPT=1` to fail if the optimizer is missing.
@@ -17,7 +17,7 @@ San Francisco, the generated town, and the standalone player run exclusively on 
 - **Feature gates** enable `offline-tools` and `test-ffi` by default. `npm --prefix engine run core:browser` builds the slim browser core with `--release --browser` and Cargo’s `--no-default-features`. The SF release builder uses `--out` to keep the local full-feature build intact.
 - **Companion Wasm modules:** The same build produces `engine/page/brotli.wasm` (`engine/core/brotli`, loaded only by browsers without native `DecompressionStream('brotli')`) and `engine/page/engine-sound.wasm` (`engine/core/engine-sound`, the driven car's [live engine](/sound#a-car%E2%80%99s-own-engine) running in the AudioWorklet).
 - **Build caching** uses `~/.village/engine/core-cache` for clean, committed core trees. The key includes the core tree, compiler, profile, features and optimizer settings. Builds with symbols use a separate key that also tracks the symbol extractor. Cache hits recheck the sidecar against the Wasm. Use `--no-cache` to bypass the cache. Source paths map to `/rustc`, `/cargo` and `/core`. The `vw.build` custom section carries the Cargo profile and toolchain metadata that `engine/page/core-meta.ts` reads for the flight recorder’s `meta.coreBuild`.
-- **ABI contract:** `engine/core/gen-abi.mjs` generates `engine/page/core-abi.d.ts` directly from the Rust exports and blast material constants (`gives`, `crumbles`, radius bounds). Every shared layout struct (`CrashImpact`, `CrashWheel`, `CrashRig`, `LivingDamage`, `DynamicSbvDesc`, `FittingWire`, `TreeWire`, `UpperWindowInfo`, BVH nodes, `ClusterLight`, acoustics signatures) is pinned in `engine/core/src/abi_check.rs` and checked by `engine/test/ffi-abi.mjs`.
+- **ABI contract:** `engine/core/gen-abi.ts` generates `engine/page/core-abi.d.ts` directly from the Rust exports and blast material constants (`gives`, `crumbles`, radius bounds). Every shared layout struct (`CrashImpact`, `CrashWheel`, `CrashRig`, `LivingDamage`, `DynamicSbvDesc`, `FittingWire`, `TreeWire`, `UpperWindowInfo`, BVH nodes, `ClusterLight`, acoustics signatures) is pinned in `engine/core/src/abi_check.rs` and checked by `engine/test/ffi-abi.mjs`.
 
 ## Concepts
 

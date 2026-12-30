@@ -40,7 +40,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } f
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { arg, chrome, has, here } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 
 const failures = []
 const step = (what) => console.log(`  · ${what} (${Math.round(process.uptime())} s)`)

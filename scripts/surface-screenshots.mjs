@@ -75,7 +75,7 @@ if ((values.only === 'game' || values.only === 'all') && !hasSf) {
   process.exit(1)
 }
 if ((values.only === 'game' || values.only === 'all') && !hasPlayer && needsFullViewport) {
-  console.warn(`Optional surface omitted: Landing bundle not found at ${PLAYER_DIR} (run engine/player/build.mjs to include landing shots)`)
+  console.warn(`Optional surface omitted: Landing bundle not found at ${PLAYER_DIR} (run engine/player/build.ts to include landing shots)`)
 }
 if (values.only === 'studio' || values.only === 'all') {
   if (!hasSf && needsFullViewport) console.warn(`Optional Studio surface omitted: SF bundle not found at ${DIST_SF}`)
@@ -85,7 +85,7 @@ if (values.only === 'studio' || values.only === 'all') {
 
 const { overlay } = await import(join(ENGINE, 'test/sf-overlay.mjs'))
 const { launchChrome, quiet, serve, shotBuffer } = await import(join(ENGINE, 'test/kit.mjs'))
-const { plain } = await import(join(ENGINE, 'player/serve.mjs'))
+const { plain } = await import(join(ENGINE, 'player/serve.ts'))
 const { createStudioBridge } = await import(join(ENGINE, 'studio/bridge.ts'))
 const { studioModuleHandler, STUDIO_MODULE_PREFIX } = await import(join(ENGINE, 'studio/game-hub.ts'))
 const { acceptWebSocket } = await import(join(ENGINE, 'studio/ws-server.ts'))

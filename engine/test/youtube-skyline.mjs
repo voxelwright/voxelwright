@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import { chromium } from 'playwright'
 import { arg, CHROME, has, here } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 import { parseYouTubeLink, parseYouTubeTime } from '../page/youtube-skyline.ts'
 
 const failures = []

@@ -2,7 +2,7 @@
 import { spawnSync } from 'node:child_process'
 import { createServer } from 'node:net'
 import { resolve } from 'node:path'
-import { plain } from '../engine/player/serve.mjs'
+import { plain } from '../engine/player/serve.ts'
 
 const home = resolve('.voxelwright')
 const inputs = { ...process.env, HOME: home, VOXELWRIGHT_EGG_MEDIA: '' }
@@ -25,7 +25,7 @@ function step(label, script, args, env) {
   if (child.status !== 0) process.exit(child.status ?? 1)
   console.log(`${label} ${((performance.now() - start) / 1000).toFixed(1)} s`)
 }
-step('Core build', 'engine/core/build.mjs', [], process.env)
+step('Core build', 'engine/core/build.ts', [], process.env)
 step('Data fetch and verification', 'services/deploy/data.ts', ['fetch'], inputs)
 step('Realm build', 'engine/sf/build.ts', [], inputs)
 try {

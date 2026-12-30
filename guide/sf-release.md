@@ -200,9 +200,9 @@ The showroom check drives the gold car at the middle pane five times, each in a 
 ### Things placed at a height of their own
 
 The build asks whether everything placed by hand at a height of its own still stands (`engine/sf/placed-things.ts`): the billboards made of cells, the things a player can use and the helicopter pads.
-The place lists them in `games/voxels-world/places/sf/placed-things.mjs`. Add to it whatever else is put in the city at a fixed height. Whoever starts the build names that file with `--placed-things`: it is code that runs, so a release cannot name one.
+The place lists them in `games/voxels-world/places/sf/placed-things.ts`. Add to it whatever else is put in the city at a fixed height. Whoever starts the build names that file with `--placed-things`: it is code that runs, so a release cannot name one.
 Each thing has to stand on something, and no building may fill a quarter of its room. The deploy passes the flag; pass it when you build a new release, before you pin it.
-Move what it names: a thing's height is in `engine/page/eggs-things.ts`, a pad's in `flight/pads.ts`, and `ad-boards/place.mjs --settle` places the billboards again.
+Move what it names: a thing's height is in `engine/page/eggs-things.ts`, a pad's in `flight/pads.ts`, and `ad-boards/place.ts --settle` places the billboards again.
 The check does not say whether a taller neighbour now hides a board from the street. Test the check itself with `npm --prefix engine run check -- --only placed-things,sf-placed-things`.
 
 ### A release that names its rules and cores
@@ -416,7 +416,7 @@ For new tiles, build the candidate (`node engine/sf/build.ts --from ROOT --fast 
 - `node engine/sf/check-street-mounds.ts --dist DIR` (`--strict` fails on `>= 30 cm` road/pavement lumps)
 - `node engine/sf/roof-profile-check.ts --dist DIR --check` (flat facets, parapets, crane booms/pillars; add `--far --check` for distant faces or `--roofs` alone)
 - `node engine/sf/check-spots.ts --dist DIR` (sinkholes, disconnected foliage, `> 2.0 m` setback curtains, sloped awnings, missing sidewalks)
-- `node games/voxels-world/places/sf/ad-boards/place.mjs --dist DIR --check` (every AI billboard stands cleanly; `--settle` re-grounds shifted boards)
+- `node games/voxels-world/places/sf/ad-boards/place.ts --dist DIR --check` (every AI billboard stands cleanly; `--settle` re-grounds shifted boards)
 </Step>
 <Step title="Promote">
 For new tiles, score the 16 panel places at street level and 100 m, then rerun with `--panel RECEIPT`. Restocks keep tiles and skip the panel.

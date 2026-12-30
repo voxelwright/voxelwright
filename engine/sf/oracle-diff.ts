@@ -13,7 +13,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { HERO_PART_ID, HERO_SUBROLES } from '../page/hero-limits.mjs'
+import { HERO_PART_ID, HERO_SUBROLES } from '../page/hero-limits.ts'
 import type { Motor } from '../page/living/types.ts'
 import type { Blob, Bytes, Capture, CaptureHeader, CapturePlanes, Floats, GlbJson, GlbTextureInfo, HeroWheelProfile, Mask, Picture, SimpleGlb } from './shapes.ts'
 
@@ -22,7 +22,7 @@ export const ORACLE_LAYERS = Object.freeze(['BODY_PAINT', 'GLASS', 'TRIM_MATTE',
 export type OracleLayer = typeof ORACLE_LAYERS[number]
 export const LAYER = Object.freeze(Object.fromEntries(ORACLE_LAYERS.map((name, i) => [name, i])) as Record<OracleLayer, number>)
 export const NO_LAYER = 255
-/** The kidney and intake backing's sub-role on TRIM_MATTE (page/hero-limits.mjs `HERO_SUBROLES`). */
+/** The kidney and intake backing's sub-role on TRIM_MATTE (page/hero-limits.ts `HERO_SUBROLES`). */
 export const GRILLE_INTAKE_SUBROLE = HERO_SUBROLES.TRIM_MATTE.GRILLE_INTAKE
 /** The debug `role` colours the hero shader writes per layer (`display`, DEBUG 1): the page decodes against these. */
 export const ROLE_COLOURS = Object.freeze([[.85, .21, .24], [.08, .65, .76], [.23, .37, .71], [.54, .57, .65], [1, .67, .13], [.38, .24, .16], [.84, .18, .50], [.34, .32, .30]])

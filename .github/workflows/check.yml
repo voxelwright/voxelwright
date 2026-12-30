@@ -54,7 +54,7 @@ jobs:
           emit docs_site "$(match '^(guide/|scripts/mint\.mjs$|scripts/check\.mjs$|scripts/checks\.mjs$|\.github/workflows/check\.yml$)')"
           emit core "$(match '^(engine/core/|scripts/core-tests\.|engine/test/kit\.mjs$|\.github/workflows/check\.yml$)')"
           emit landmarks "$(match '^(engine/core/(Cargo|src/(landmarks|landmark_shapes|kinds|arch|bay/boundary|bay/query|tree|paged))|engine/sf/(landmark-baker/|landmarks|heroes\.json$|bake-landmarks|far/)|engine/page/(far-own|far-faces|palette|span-fog|weather|march/span(-light)?)\.ts$|engine/test/(landmark-pack|far-own|span-deck|span-light|span-fog)\.mjs$|\.github/workflows/check\.yml$)')"
-          emit together "$(match '^(engine/(core/|rules/|serve/|serve\.mjs$|world\.mjs$|door\.mjs$|(mends|put-back|spared|cell-boxes)\.mjs$|page/(link|told|wire|frames|door|passive|summon|living/parked|act|fired|presence|person|person-track|body-track|car-told|car-entry|car-seat-actor)\.ts$|test/(all|kit|lib/drive-lab|passive|shared-valet|valet-hill|shoves|honest-place|car-seats|blows-swap|world-fold|world-file|server-mends|fold-mends|blast-reach|wire-compat)\.mjs$|test/wire-compat\.json$|package(-lock)?\.json$)|games/voxels-world/(places/sf/main/(friends-hit|knocked-out|car-entry-runtime)\.ts$|test/(player-hits|driver-hits|knocked-out|car-ways-in)\.mjs$)|\.github/workflows/check\.yml$)')"
+          emit together "$(match '^(engine/(core/|rules/|serve/|serve\.mjs$|world\.mjs$|door\.mjs$|(mends|put-back|spared)\.mjs$|cell-boxes\.ts$|page/(link|told|wire|frames|door|passive|summon|living/parked|act|fired|presence|person|person-track|body-track|car-told|car-entry|car-seat-actor)\.ts$|test/lib/drive-lab\.ts$|test/(all|kit|passive|shared-valet|valet-hill|shoves|honest-place|car-seats|blows-swap|world-fold|world-file|server-mends|fold-mends|blast-reach|wire-compat)\.mjs$|test/wire-compat\.json$|package(-lock)?\.json$)|games/voxels-world/(places/sf/main/(friends-hit|knocked-out|car-entry-runtime)\.ts$|test/(player-hits|driver-hits|knocked-out|car-ways-in)\.mjs$)|\.github/workflows/check\.yml$)')"
           emit streets "$(match '^(kits/|games/voxels-world/|engine/(core/|page/|rules/|runtime/|sf/((placed-things|build|houses|landmarks|tunnels|place-rules|boards)\.(mjs|ts)|boards\.json)$|test/(all|kit|placed-things)\.mjs$|package(-lock)?\.json$)|\.github/workflows/check\.yml$)')"
 
   # Required status check: always runs the active root static gates (plus docs-site when guide/ or check scripts change).
@@ -314,7 +314,7 @@ jobs:
       - run: rustup toolchain install "$RUST" --profile minimal --target wasm32-unknown-unknown && rustup default "$RUST"
       - run: cargo test --release --locked --manifest-path engine/sf/landmark-baker/Cargo.toml
       - run: node engine/test/landmark-pack.mjs
-      - run: node engine/core/build.mjs --fast && node engine/test/far-own.mjs && node engine/test/span-deck.mjs && node engine/test/span-light.mjs && node engine/test/span-fog.mjs
+      - run: node engine/core/build.ts --fast && node engine/test/far-own.mjs && node engine/test/span-deck.mjs && node engine/test/span-light.mjs && node engine/test/span-fog.mjs
 
   # Who can hurt whom in a shared city, against a real server (#2447): the rule, the wire and an actual blast, car and fight.
   shared-city:
@@ -333,7 +333,7 @@ jobs:
           cache-dependency-path: engine/package-lock.json
       - run: npm --prefix engine ci --ignore-scripts
       - run: rustup toolchain install "$RUST" --profile minimal --target wasm32-unknown-unknown && rustup default "$RUST"
-      - run: node engine/core/build.mjs --fast
+      - run: node engine/core/build.ts --fast
       - run: node engine/test/passive.mjs
       # What else a change to the shared world can break without a page: the valet, blows, seats, places, the fold, mending, older pages (3 min).
       - run: npm --prefix engine run check -- --only shared-valet,valet-hill,shoves,honest-place,car-seats,blows-swap,world-fold,world-file,server-mends,fold-mends,blast-reach,wire-compat
@@ -358,7 +358,7 @@ jobs:
           cache-dependency-path: engine/package-lock.json
       - run: npm --prefix engine ci --ignore-scripts
       - run: rustup toolchain install "$RUST" --profile minimal --target wasm32-unknown-unknown && rustup default "$RUST"
-      - run: node engine/core/build.mjs --fast
+      - run: node engine/core/build.ts --fast
       - run: npm --prefix engine run check -- --only crowd-wiring,ped-stuck-sunk,ped-yield-car,combat-bone-panic,neighborhood,specialist-npcs,street-goods,street-slices,prop-breakage,planter-breakage,street-furniture,stunts-delivery-regressions,traffic-ai,traffic-impact,parked-kerb,traffic-drivers,drawn-cars,traffic-dead-end,traffic-turning,traffic-ahead,traffic-crossing,traffic-junctions,street-macro,street-soa,street-road-ask,street-car-detail,cable-overlap,placed-things
 
   # TypeScript only: no install scripts and no Playwright browser download.
@@ -383,7 +383,7 @@ jobs:
       # The site's files import its own packages, and have no types without them.
       - run: npm ci --ignore-scripts
         working-directory: services/site
-      - run: node core/gen-abi.mjs --check
+      - run: node core/gen-abi.ts --check
       # Every TypeScript file, each with its own config's globals (#2877).
       - run: node ../scripts/typescript/check.ts
       - run: node --test "../scripts/typescript/*.test.ts"

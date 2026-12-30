@@ -7,7 +7,7 @@ import { named } from '../guard.mjs'
 import { budgetOf, passwordAsked, passwordTries, seatConflict, selectedAddress, shotCost } from '../door.mjs'
 import askPlugin from '../plugins/ask/world.ts'
 import { rowsOf } from '../plugins/build/world.ts'
-import { placement } from '../workshop/route.mjs'
+import { placement } from '../workshop/route.ts'
 import { serve } from './kit.mjs'
 
 // The WebRTC library has its own OpenSSL linked in, and whoever can send this machine a packet reaches it. 1.1.1 came in
@@ -119,4 +119,4 @@ try {
   assert.equal((await fetch(server.url + '/world/fine/' + unused.kept, { method: 'HEAD' })).status, 404)
   assert.equal((await fetch(server.url + '/world/fine/' + kept, { method: 'HEAD' })).status, 200)
   console.log('server security checks passed')
-} finally { server.stop(); rmSync(dir, { recursive: true, force: true }) }
+} finally { server.stop(); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) }

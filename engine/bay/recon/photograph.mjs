@@ -15,7 +15,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { plain } from '../../player/serve.mjs'
+import { plain } from '../../player/serve.ts'
 import { launchChrome, turn } from '../../test/kit.mjs'
 import { overlay } from '../../test/sf-overlay.mjs'
 

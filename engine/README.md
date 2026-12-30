@@ -70,12 +70,12 @@ The controls and every address option are on [gameplay](../guide/gameplay.md).
 
 | Path | What is in it |
 | --- | --- |
-| [core/](core/) | Rust: cells, paged `4³` Sparse Brick Volumes, the generated town, edits, loose bodies, vehicles, fire and water. `core/build.mjs` builds it. |
+| [core/](core/) | Rust: cells, paged `4³` Sparse Brick Volumes, the generated town, edits, loose bodies, vehicles, fire and water. `core/build.ts` builds it. |
 | [page/](page/) | The page: the frame loop (`main.ts`), the ray marcher, the world's boxes of sectors, the HUD, driving, the map and everything drawn over the world |
 | [page/sound/](page/sound/README.md) | The synthesiser, the music and how the world sounds |
 | [sf/](sf/) | The San Francisco realm: its record (`realm.json`), signs, eggs, lockers and the static build (`sf/build.ts`) |
 | [sf/far/](sf/far/README.md) | The far view of the city, baked as faces |
-| [factory/sculpt/](factory/sculpt/README.md) | Local reference workbook and Blender sculpt inspection tools for direct 3-artist vehicle sculpting (`node factory/sculpt/inspect.mjs`) |
+| [factory/sculpt/](factory/sculpt/README.md) | Local reference workbook and Blender sculpt inspection tools for direct 3-artist vehicle sculpting (`node factory/sculpt/inspect.ts`) |
 | [bay/](bay/README.md) | The Bay Area from open data: the Python pipeline that makes the city's tiles |
 | [kit/](kit/README.md) | The Voxelmorphism UI kit and its fonts |
 | [blocks/](blocks/README.md) | The kit drawn by the engine as cubes |
@@ -99,7 +99,7 @@ The servers and tools at the top level:
 | `serve.mjs` | The page server: serves the page's TypeScript with types stripped and keeps device reports. Run with `--world`, it is also the world server, which keeps shared worlds and realms. |
 | `world.mjs` | The world process: one core in a thread behind the world server, which orders every change |
 | `ground.mjs` | What a shared world stands on: the generated town or a pinned San Francisco release |
-| `anchor-zones.mjs` | The rules of [anchor zones](../guide/engine.md#anchor-zones): which cells are kept, which heal, and what a world's history no longer needs |
+| `anchor-zones.ts` | The rules of [anchor zones](../guide/engine.md#anchor-zones): which cells are kept, which heal, and what a world's history no longer needs |
 | `server.mjs`, `door.mjs` | The dedicated server (a world server and its door in one process) and the door strangers' pages reach it through |
 | `guard.mjs` | Who may ask a server on this machine for anything |
 | `helper.mjs` | The helper on a person's own machine, which runs their model to make things |
@@ -110,7 +110,7 @@ The servers and tools at the top level:
 | `text.mjs` | The one rule for showing text people or models wrote |
 | `inbox.mjs` | Same-origin `/api/feedback` (JSON or `multipart/form-data` with gzipped trace), `/api/session` and `/api/inbox` storage: writes feedback bundles, sibling canvas/anomaly screenshots, session tags and session traces under `~/.village/engine/inbox` |
 | `scan.mjs` | Scans recent feedback and play sessions in the local inbox (skipping `fault-injection`-tagged test sessions unless `--include-fault-injection` is passed), clusters anomalies by root signature and prints prompt-injection-hardened agent briefs (`--brief <id>`) |
-| `replay.mjs` | Replays a saved feedback or session bundle in Chrome with WebGPU, restoring world edits, exact camera pose, foot/driving inputs, traffic PRNG, and `unclean_exit` crash breadcrumbs (`replayKeyframes`, `replayUncleanExit`) |
+| `replay.ts` | Replays a saved feedback or session bundle in Chrome with WebGPU, restoring world edits, exact camera pose, foot/driving inputs, traffic PRNG, and `unclean_exit` crash breadcrumbs (`replayKeyframes`, `replayUncleanExit`) |
 | `live.mjs` | Serves main from a checkout of its own after each merge |
 
 ## Checks and tools
@@ -161,7 +161,7 @@ node test/style-c-anchors.mjs --dist /tmp/sf-qa2 --prefs ultra --repeat 3   # 9 
 node test/style-c-surface.mjs --pier <pier-day.png> --hill <hill-day-car.png> --far-hill <hill-day-car.png> --fog <fog-dawn.png>  # SF pier roof, Bay water, far water, distant hillside & foliage detector (--self-check)
 node test/read.mjs                # the device reports the server kept
 node scan.mjs --since 24h         # cluster recent feedback & session anomalies (--include-fault-injection, --brief <id>)
-node replay.mjs <bundle.json>     # deterministically replay a saved feedback or session bundle
+node replay.ts <bundle.json>     # deterministically replay a saved feedback or session bundle
 ```
 
 Iterate with `--changed`, then run everything once on the head you report. `test/changed.mjs` maps files to checks. Every module of the page comes in through `games/voxels-world/places/sf/main.ts`, so a change there or in the core runs everything. When `core` (`cargo test --release`) fails solely on wall-clock timing assertions in `--lib`, the runner reruns only those failed timing tests once alone with `--test-threads=1` (pinned to P-cores on hybrid Linux CPUs), then runs `--test '*'` and `--doc`, and notes the flake in its summary; any non-timing or logic failure stays red immediately.

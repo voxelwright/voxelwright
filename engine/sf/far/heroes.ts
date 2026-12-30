@@ -1,6 +1,6 @@
 // Landmarks in the far model (#450): each landmark of the realm (sf/heroes.json) baked as faces from its rule in the
 // core (core/src/landmarks.rs `faces`), the rule the world's own cells are made by near the eye. Written as a source
-// for pack.ts, in the far model's faces (20 bytes each, page/far.ts), as landing/ina/heroes.mjs does for the Ina wedge.
+// for pack.ts, in the far model's faces (20 bytes each, page/far.ts), as landing/ina/heroes.ts does for the Ina wedge.
 //
 //   node sf/far/heroes.ts [--out ~/.village/engine/sf/far/heroes]
 //

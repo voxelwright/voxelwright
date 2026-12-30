@@ -302,7 +302,7 @@ if (isMain) {
   if (!existsSync(join(dist, 'sf', 'index.html'))) { console.error(`missing ${join(dist, 'sf', 'index.html')}: build SF (node sf/build.ts --fast --out <dir>) and pass --dist`); process.exit(1) }
   mkdirSync(out, { recursive: true })
   const { launchChrome, turn, realmShot } = await import('../../../engine/test/kit.mjs')
-  const { plain } = await import('../../../engine/player/serve.mjs')
+  const { plain } = await import('../../../engine/player/serve.ts')
   const site = await plain(dist, '127.0.0.1', 0)
   const back = await turn()
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { back(); process.exit(1) })

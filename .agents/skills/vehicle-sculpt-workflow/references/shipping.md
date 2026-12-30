@@ -38,7 +38,7 @@ Test the sculpted package in a throwaway local SF build first (never write `--fa
 node engine/sf/build.ts --fast --out /tmp/vw-sf-sculpted --sculpted-dir <pkg-root>
 ```
 
-Verify that `/tmp/vw-sf-sculpted/sf/sculpted/` holds `<id>_base.vlod` and `<id>_hi.glb` (plus `<id>_understructure.glb` if present) and that `realm.sculpted` in `/tmp/vw-sf-sculpted/sf/index.html` lists the cache-busted URLs (`?v=<sha12>`) and SHA-256 digests. Serve with `node engine/player/serve.mjs --dir /tmp/vw-sf-sculpted` and verify on GPU (`node engine/heavy.mjs gpu`):
+Verify that `/tmp/vw-sf-sculpted/sf/sculpted/` holds `<id>_base.vlod` and `<id>_hi.glb` (plus `<id>_understructure.glb` if present) and that `realm.sculpted` in `/tmp/vw-sf-sculpted/sf/index.html` lists the cache-busted URLs (`?v=<sha12>`) and SHA-256 digests. Serve with `node engine/player/serve.ts --dir /tmp/vw-sf-sculpted` and verify on GPU (`node engine/heavy.mjs gpu`):
 
 - Verify starter bay / garage selection, driving, door swings, cabin eye height, wet-road reflections (`#2160`), coarse collision core, 5-tier `L0`–`L4` streaming from `realm.sculpted` (with zero `?sculptedCar=` override), and `node engine/test/play-gate.mjs` at target play settings.
 
@@ -64,10 +64,10 @@ Build and check the hosted Car Podium from the restocked release's `cars/` folde
 
 ```sh
 npm --prefix engine run core -- --release
-node engine/podium/build.mjs --cars "$cars" --out engine/dist-podium
+node engine/podium/build.ts --cars "$cars" --out engine/dist-podium
 ```
 
-- `engine/podium/build.mjs` copies each car's JSON and every content-addressed sidecar (`.vlod`, `.glb`, `.bin`, `.hms`, `.png`), verifies each file's SHA-256 against its filename, validates `VLOD1`/`GLB2` framing and `<= 25 MiB` asset caps, and writes `PodiumCar.sculpted` into `<script id="podium">` and `build.json`.
+- `engine/podium/build.ts` copies each car's JSON and every content-addressed sidecar (`.vlod`, `.glb`, `.bin`, `.hms`, `.png`), verifies each file's SHA-256 against its filename, validates `VLOD1`/`GLB2` framing and `<= 25 MiB` asset caps, and writes `PodiumCar.sculpted` into `<script id="podium">` and `build.json`.
 - `engine/page/podium.ts`, `engine/page/sculpted-view.ts`, and `engine/page/podium-ui.ts` resolve the sculpted sidecar URLs (`podiumHost.sculpted` / `podiumHost.sculptedOf`), reset paint/finish state when switching models, and drive `workbench.setSculptedDisplay` with full L0 hero PBR, planar floor reflections, paint/door/lamp controls, and flat `role` debug views.
 - Run CPU check: `node engine/test/podium.mjs`.
 - Run GPU visit check on a served build (`node engine/heavy.mjs gpu`): `node engine/test/podium-visit.mjs <build-url> <shots-dir>` and inspect full-size shots across model switching, Paint & Finish, and studio light rigs.

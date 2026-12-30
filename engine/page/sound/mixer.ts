@@ -13,7 +13,7 @@
 //
 // This file is the one owner of the matrix and of its ballistics (attack and release). It holds no state but numbers in
 // typed arrays made once, and allocates nothing in `step`, so the page runs it every frame and a check runs it with
-// the synthesiser in Node (`ears/race-mix.mjs`). Its answer is a gain and a low-pass per tier; `sound.ts` hands the
+// the synthesiser in Node (`ears/race-mix.ts`). Its answer is a gain and a low-pass per tier; `sound.ts` hands the
 // answer to the synthesiser (`DUCK`, which ducks before the room: the room signature of `acoustics.rs` is never
 // touched, so a tunnel keeps its reverb and a crash keeps its early reflections) and to the sample layer.
 import { TIER } from './dsp.ts'

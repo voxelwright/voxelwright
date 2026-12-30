@@ -10,7 +10,7 @@ import { createServer } from 'node:http'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { arg, launchChrome, turn } from '../../../../engine/test/kit.mjs'
-import { plain } from '../../../../engine/player/serve.mjs'
+import { plain } from '../../../../engine/player/serve.ts'
 import { browserInit } from './clock.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))

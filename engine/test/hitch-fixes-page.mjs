@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { arg, here, shotBuffer, start, still } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 
 const dist = arg('dist', '') || join('/tmp', 'vw-hitch-fixes-page-dist')
 if (!arg('dist', '') || !existsSync(join(dist, 'index.html'))) {

@@ -398,7 +398,7 @@ try {
   const dist = await resolveSfDist(opt.dist, engine)
   const site = opt.overlay
     ? await (await import(join(engine, 'test', 'sf-overlay.mjs'))).overlay(dist, engine)
-    : await (await import(join(engine, 'player', 'serve.mjs'))).plain(dist, '127.0.0.1', 0)
+    : await (await import(join(engine, 'player', 'serve.ts'))).plain(dist, '127.0.0.1', 0)
   stopServer = site.stop
   const [vw, vh] = opt.size.split('x').map(Number)
   browser = await kit.launchChrome({ ...kit.CHROME, headless: false })

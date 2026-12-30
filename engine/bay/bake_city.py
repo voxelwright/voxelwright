@@ -232,7 +232,7 @@ def main():
     pin = hc.survey_pin(dist)
     sites = json.loads((args.sites / "sites.json").read_bytes())
     release, every, whole = sites["release"], sites["rows"], whole_city(sites, args.near)
-    authored = json.loads(subprocess.run(["node", Path(__file__).with_name("landmark_lots.mjs"), args.sites / "sites.json"], check=True, capture_output=True, text=True).stdout)
+    authored = json.loads(subprocess.run(["node", Path(__file__).with_name("landmark_lots.ts"), args.sites / "sites.json"], check=True, capture_output=True, text=True).stdout)
     records = {b["id"]: b for b in records_of(args.sites, pin, release)}
     say(len(every), "buildings,", len(records), "with records,", len(authored), "under landmarks")
 

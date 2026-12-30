@@ -20,7 +20,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { arg, CHROME, has, here, launchChrome, timed, turn } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 import { TOWERS } from './sf-towers.mjs'
 
 const shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'eggs'))

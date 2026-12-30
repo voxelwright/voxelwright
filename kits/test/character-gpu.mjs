@@ -5,7 +5,7 @@
 // Chrome with the shipped character packs. Set CHARACTER_BASE to a local revision for GPU timing.
 //
 //   node ../kits/test/character-gpu.mjs
-import { checkCharacters } from '../characters/check.mjs'
+import { checkCharacters } from '../characters/check.ts'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'

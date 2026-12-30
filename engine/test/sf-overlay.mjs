@@ -8,8 +8,8 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import { dirname, extname, join, resolve } from 'node:path'
 import { brotliDecompressSync } from 'node:zlib'
-import { pageImports } from '../build/page-paths.mjs'
-import { plain } from '../player/serve.mjs'
+import { pageImports } from '../build/page-paths.ts'
+import { plain } from '../player/serve.ts'
 
 const NAMED = /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s*|new URL\(\s*)(['"`])(\.{1,2}\/[^'"`?$]+?)\.(ts|mjs)\b/g
 // (The last are the modules at the engine's root the page shares with the servers: test/sf-overlay-modules.mjs walks

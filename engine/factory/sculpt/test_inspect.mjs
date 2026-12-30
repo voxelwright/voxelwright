@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { inspectSculpt, watchSculpt } from './inspect.mjs'
+import { inspectSculpt, watchSculpt } from './inspect.ts'
 
 const dir = mkdtempSync(join(tmpdir(), 'sculpt-'))
 const source = join(dir, 'source.blend')
@@ -16,7 +16,7 @@ const out = join(dir, '.sculpt-checks')
 const runs = () => readdirSync(out).map(name => join(out, name))
 const read = path => JSON.parse(readFileSync(path, 'utf8'))
 const save = checks => writeFileSync(plan, JSON.stringify({ source: 'source.blend', checks }))
-const cli = file => spawnSync(process.execPath, [join(import.meta.dirname, 'inspect.mjs'), file], { encoding: 'utf8' })
+const cli = file => spawnSync(process.execPath, [join(import.meta.dirname, 'inspect.ts'), file], { encoding: 'utf8' })
 
 before(() => {
   execFileSync(process.env.VW_BLENDER || 'blender', ['-b', '-t', '2', '--factory-startup', '--python-exit-code', '1', '--python-expr', `

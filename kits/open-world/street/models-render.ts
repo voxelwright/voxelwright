@@ -4,7 +4,7 @@ import { BUDGET, DEVICE, shareCore, TIER, WASM_SHARED_QUERY } from '../../../eng
 import { LOCAL } from '../../../engine/page/local.ts'
 import { fetchStored } from '../../../engine/page/stored.ts'
 import { carsPackUrlFor, PACKS_ENABLED, readPackedJson } from '../../../engine/page/pack.ts'
-import { NEAR_CAR_CELLS } from '../../../engine/page/hero-limits.mjs'
+import { NEAR_CAR_CELLS } from '../../../engine/page/hero-limits.ts'
 import { parseHeroWheels } from '../../../engine/page/hero-vehicle.ts'
 import { huskStreet, type HuskCarPose } from '../../../engine/page/husk-car.ts'
 import { isSculptedCarId } from '../../../engine/page/vehicle-damage-map.ts'

@@ -1,6 +1,6 @@
 // GENERATED FILE — DO NOT EDIT BY HAND.
 // Single-source Rust -> TypeScript Wasm ABI contract (#1499).
-// Regenerate with: node engine/core/gen-abi.mjs
+// Regenerate with: node engine/core/gen-abi.ts
 // Verified against compiled core.wasm and Rust sources by: node engine/test/ffi-abi.mjs
 
 /**

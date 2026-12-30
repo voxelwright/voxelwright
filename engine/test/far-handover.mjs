@@ -26,7 +26,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { arg, here, shotBuffer, start, still } from './kit.mjs'
-import { plain } from '../player/serve.mjs'
+import { plain } from '../player/serve.ts'
 
 const out = arg('out', join(here, 'test/out/far-handover'))
 mkdirSync(out, { recursive: true })

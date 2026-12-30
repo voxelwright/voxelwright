@@ -1,7 +1,7 @@
 // Reusable cell props in the measured room. Coordinates are in 10 cm cells from the door lane.
 import { faces } from '../../../../../engine/page/fine.ts'
 import { toWorld, type Bay } from '../garages.ts'
-import { HERO_ALL_PARTS, HERO_PART_ID } from '../../../../../engine/page/hero-limits.mjs'
+import { HERO_ALL_PARTS, HERO_PART_ID } from '../../../../../engine/page/hero-limits.ts'
 import type { Thing } from '../../../../../engine/page/living.ts'
 import type { PlayFeaturesDeps } from '../main/play-features.ts'
 import type { Piece } from '../../../../../engine/page/pieces.ts'

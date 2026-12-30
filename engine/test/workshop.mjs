@@ -1,4 +1,4 @@
-// The workshop (#264, workshop/route.mjs, page/workshop.ts): what a model said the engine could not do is shown
+// The workshop (#264, workshop/route.ts, page/workshop.ts): what a model said the engine could not do is shown
 // in the game as a card; the owner of the machine reads the brief a development session would be given and starts
 // it. Checked here: who may (this machine's own door, the secret; never the tailnet's door), that a session starts
 // only on the second step and with exactly the brief that was read, that words a player or a model wrote are a

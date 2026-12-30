@@ -16,7 +16,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { HERO_FLAG_DOUBLE_SIDED, HERO_LAYER_BYTE, HERO_PART_ID, MODULAR_PART_START } from '../page/hero-limits.mjs'
+import { HERO_FLAG_DOUBLE_SIDED, HERO_LAYER_BYTE, HERO_PART_ID, MODULAR_PART_START } from '../page/hero-limits.ts'
 import { decodeCoarseRuns } from './coarse-core.ts'
 import { decodeHms } from './gates/hms-read.ts'
 import { decodeHuskPack, huskFrame, huskWheels, readGlbParts } from './husk-read.ts'
