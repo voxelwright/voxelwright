@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Voxelwright Audio Studio (Audio-03) client.
 // Talks to `engine/sound/workbench/server.mjs` (REST + SSE), inherits all 9 #1351 modular
 // hardware build settings, and adopts Voxelmorphism controls served from /kit/.
@@ -23,6 +22,195 @@ import {
   sound,
   toast as vxToast,
 } from '/kit/src/index.js'
+
+// The kit is JavaScript, so its types come from its defaults, and these two seem to take a Document only. They take any part of the page.
+// (Each has a type parameter because the compiler refuses a plain overload that the JavaScript does not seem to answer.)
+declare module '/kit/src/index.js' {
+  export function adopt<Part extends Element>(root: Part): unknown
+  export function release<Part extends Element>(root: Part): void
+}
+
+// ── What the server answers (library.ts and server.mjs make these) ──────────
+
+type Kind = 'sfx' | 'bed' | 'music' | 'radio'
+
+/** One audio file, saved or staged. The measurements are missing where the server has no ffmpeg. */
+interface AudioFile {
+  index: number
+  file: string
+  url: string
+  duration?: number
+  sizeBytes?: number
+  peakDb?: number
+  rmsDb?: number
+  peaks?: number[]
+}
+
+/** The settings a draft was made with. An upload or an import has no more than its processing. */
+interface DraftConfig {
+  provider?: string
+  model?: string
+  prompt?: string
+  loop?: boolean
+}
+
+/** A take that waits to be saved into the game, or thrown away. */
+interface Draft {
+  draftId: string
+  /** The id of the sound it is for. */
+  targetId: string
+  action: 'regenerate' | 'upload' | 'url' | 'add-track'
+  /** The one variation it replaces; null for all of them. */
+  variationIndex?: number | null
+  trackId: string | null
+  trackTitle: string | null
+  config?: DraftConfig
+  files: string[]
+  duration: number
+}
+
+/** A sound as the library lists it: an effect, a bed, a place's music or one radio track. */
+interface Sound {
+  id: string
+  cue: string
+  kind: Kind
+  title: string
+  category: string
+  provider: string
+  model?: string
+  prompt: string
+  defaultPrompt: string
+  durationSec: number
+  promptInfluence: number | null
+  variations: number
+  loop: boolean
+  lufs: number
+  bitrate: string
+  crossfadeSec: number
+  bpm: number | null
+  sourceUrl: string | null
+  originalFilename: string | null
+  source: string
+  duration: number
+  files: string[]
+  exists: boolean
+  draftCount: number
+  /** Only a radio track has one. */
+  stationName?: string
+}
+
+interface DraftDetail extends Draft { fileDetails: AudioFile[] }
+
+/** One sound with its files measured, and its drafts, newest first. */
+interface SoundDetail extends Sound {
+  fileDetails: AudioFile[]
+  drafts: DraftDetail[]
+}
+
+interface Track {
+  id: string
+  /** The track's id in the library: radio/<station>/<track>. */
+  itemId: string
+  title: string
+  artist: string
+  file?: string
+  /** Null until its file is there. */
+  url: string | null
+  duration: number
+  bpm: number
+  source?: string
+  config?: DraftConfig
+  drafts?: Draft[]
+}
+
+interface Station {
+  id: string
+  name: string
+  freq: string
+  accent: string
+  subtitle: string
+  bpm: number
+  builtin: boolean
+  totalDuration: number
+  tracks: Track[]
+  /** Drafts of tracks the playlist does not have yet. */
+  pendingNewTracks?: Draft[]
+}
+
+interface Status {
+  counts: { total: number; sfx: number; beds: number; music: number; radioTracks: number; radioStations: number; drafts: number }
+  providers: { falKeyPresent: boolean; geminiKeyPresent: boolean }
+  tools?: { ffmpeg: boolean; ffprobe: boolean; ytDlp: boolean }
+  /** 'access' is the hosted workbench, where only the owner edits. */
+  auth?: { mode: 'local' | 'access'; canEdit: boolean; email: string | null }
+}
+
+interface LibraryAnswer { status: Status; items: Sound[]; stations: Station[]; drafts: Draft[] }
+/** For a new take: saved at once, or left as a draft. */
+interface TakeAnswer { saved: boolean; draft?: Draft }
+
+/** What the event stream sends when another tab or an agent changed something. */
+interface LiveEvent { type: string; id?: string; action?: string }
+
+// ── What the page itself keeps ──────────────────────────────────────────────
+
+type Audition = 'live' | 'draft'
+type InspectorTab = 'ai' | 'upload' | 'url'
+type RadioAddTab = 'generate' | 'upload' | 'url' | 'existing'
+type MobileView = 'list' | 'detail'
+
+interface PageState {
+  tab: Kind
+  status: Status | null
+  eventsConnected: boolean
+  items: Sound[]
+  stations: Station[]
+  drafts: Draft[]
+  search: string
+  category: string
+  providerFilter: string
+  onlyDrafts: boolean
+  selectedId: string | null
+  selectedDetail: SoundDetail | null
+  selectedStationId: string | null
+  inspectorTab: InspectorTab
+  selectedVarIndex: number
+  selectedDraftId: string | null
+  selectedDraftVarIndex: number
+  auditionSource: Audition
+  radioAddTab: RadioAddTab
+  showNewStationForm: boolean
+  mobileView: MobileView
+  busy: boolean
+  busyLabel: string
+  generating: boolean
+  saveAllState: 'idle' | 'saving' | 'saved'
+  cacheBust: number
+  audio: HTMLAudioElement
+  playingUrl: string | null
+  playingKey: string | null
+  playingLabel: string
+  playingSub: string
+  isPlaying: boolean
+  seeking: boolean
+}
+
+/** What the prompt form asks the server for. */
+interface GenerationSettings {
+  prompt: string
+  provider: 'fal' | 'gemini'
+  model: string
+  durationSec: number
+  promptInfluence: number | null
+  variations: number
+  /** The one variation to replace; left out for all of them. */
+  variationIndex?: number
+  lufs: number
+  crossfadeSec: number
+  bpm?: number
+  bitrate: string
+  loop: boolean
+}
 
 // Resolve workbench-relative routes from the page, even when this module is bundled in assets/.
 // (Leading slashes collapse to one: a base of `//host` would send the API calls, uploads included, to another origin.)
@@ -58,7 +246,7 @@ function clamp01(value: number) {
   return Math.max(0, Math.min(1, n))
 }
 
-function vuLitCount(db, segments = VU_SEGMENTS) {
+function vuLitCount(db: number, segments = VU_SEGMENTS) {
   const count = Math.max(1, Math.round(Number(segments) || VU_SEGMENTS))
   const n = Number(db)
   if (!Number.isFinite(n) || n < VU_FLOOR) return 0
@@ -73,7 +261,7 @@ function vuBandZone(index: number, segments = VU_SEGMENTS) {
   return 'emerald'
 }
 
-function miniWaveBars(id, kind = 'sfx', duration = 1, peaks = null, barCount = 24) {
+function miniWaveBars(id: string, kind = 'sfx', duration = 1, peaks: number[] | null = null, barCount = 24) {
   const count = Math.max(4, Math.round(Number(barCount) || 24))
   if (Array.isArray(peaks) && peaks.length > 0) {
     const out: number[] = []
@@ -150,14 +338,14 @@ const LISTEN_HINT = 'Public listening · Space plays · ↑ ↓ move'
 const countFormat = new Intl.NumberFormat('en-US')
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 const worstData = new URLSearchParams(location.search).get('data') === 'worst'
-const previewNames = {
+const previewNames: Record<string, string | undefined> = {
   'sfx/world_car_thump': 'car_turbo_spool_sf_northbeach_fourth_gear_wet_pavement_v12.wav',
   'sfx/world_body_bump': 'Дощ на лобовому склі — запис з салону, ранковий Сан-Франциско',
   'sfx/world_car_horn': 'Вечірній гудок на набережній Сан-Франциско · close mic alternate take 12',
 }
-const displayTitle = (item) => (worstData && previewNames[item.id]) || item.title
+const displayTitle = (item: Sound) => (worstData && previewNames[item.id]) || item.title
 
-const state = {
+const state: PageState = {
   tab: 'sfx', // 'sfx' | 'bed' | 'music' | 'radio'
   status: null,
   eventsConnected: false,
@@ -185,7 +373,7 @@ const state = {
   saveAllState: 'idle',
   cacheBust: Date.now(),
   audio: new Audio(),
-  playingUrl: null as string | string[] | null,
+  playingUrl: null,
   playingKey: null,
   playingLabel: '',
   playingSub: '',
@@ -198,7 +386,58 @@ state.audio.volume = 0.85
 
 // ── DOM helpers ─────────────────────────────────────────────────────────────
 
-const $ = (sel: string, root = document) => root.querySelector(sel)
+/** What index.html has at each selector the page uses. The last ones are there only while their pane is drawn. */
+interface PageElements {
+  '#btn-auth-login': HTMLButtonElement
+  '#btn-auth-logout': HTMLButtonElement
+  '#btn-drafts-pill': HTMLButtonElement
+  '#btn-finish': HTMLAnchorElement
+  '#btn-mcp-info': HTMLButtonElement
+  '#btn-save-all': HTMLButtonElement
+  '#count-bed': HTMLElement
+  '#count-music': HTMLElement
+  '#count-radio': HTMLElement
+  '#count-sfx': HTMLElement
+  '#cue-aperture': HTMLElement
+  '#cue-scroll-view': HTMLElement
+  '#deck': HTMLElement
+  '#detail': HTMLElement
+  '#dot-fal': HTMLElement
+  '#dot-gemini': HTMLElement
+  '#drafts-count-label': HTMLElement
+  '#mcp-body': HTMLElement
+  '#mcp-close': HTMLButtonElement
+  '#mcp-dialog': HTMLDialogElement
+  '#pb-dur': HTMLElement
+  '#pb-loop': HTMLButtonElement
+  '#pb-seek': HTMLInputElement
+  '#pb-seek-segments': HTMLElement
+  '#pb-seek-wrap': HTMLElement
+  '#pb-sub': HTMLElement
+  '#pb-time': HTMLElement
+  '#pb-title': HTMLElement
+  '#pb-toggle': HTMLButtonElement
+  '#pb-toggle .transport-glyph': HTMLElement
+  '#pb-toggle .transport-word': HTMLElement
+  '#pb-vol': HTMLInputElement
+  '#pb-vol-out': HTMLOutputElement
+  '#pb-vol-wrap': HTMLElement
+  '#pill-fal': HTMLElement
+  '#pill-gemini': HTMLElement
+  '#sidebar-head': HTMLElement
+  '#tip-drafts': HTMLElement
+  '#tip-fal': HTMLElement
+  '#tip-gemini': HTMLElement
+  '#transport': HTMLElement
+  '#workspace': HTMLElement
+  '.mode-bank': HTMLElement
+  '.provider-pill': HTMLElement
+  '#btn-regenerate': HTMLButtonElement | null
+  '#detail .mobile-back': HTMLButtonElement | null
+  [row: `#item-list [data-id="${string}"]`]: HTMLElement | null
+}
+// index.html is served with this file, so what it says is there is taken to be there.
+const $ = <S extends keyof PageElements>(sel: S, root = document) => root.querySelector(sel) as PageElements[S]
 let uid = 0
 const nextId = (p: string) => `${p}-${++uid}`
 
@@ -236,7 +475,8 @@ defineLook(`${AUDIO03_BRAND.lookPrefix}-glazed-ceramic`, { from: 'slim', materia
 const presetOverrideName = new URLSearchParams(location.search).get('preset')
 
 function syncHardwareBuild() {
-  const override = presetOverrideName && HARDWARE_PRESETS[presetOverrideName]?.build
+  // A name that is no preset finds nothing, and the saved build stays.
+  const override = presetOverrideName && HARDWARE_PRESETS[presetOverrideName as keyof typeof HARDWARE_PRESETS]?.build
   const build = applyHardwareBuild(document.documentElement, override || undefined)
   if (!build) return
   document.documentElement.style.setProperty('--vx-look', `${AUDIO03_BRAND.lookPrefix}-${build.enclosure}`)
@@ -262,7 +502,7 @@ window.addEventListener('keydown', unlockSwitchAudio, { once: true, capture: tru
 const finishLink = $('#btn-finish')
 if (finishLink) finishLink.setAttribute('href', resolveFinishUrl(location.pathname))
 
-function middleParts(text, limit: number) {
+function middleParts(text: string, limit: number): [start: string, end: string] {
   if (text.length <= limit) return [text, '']
   const chars = Array.from(graphemes.segment(text), ({ segment }) => segment)
   if (chars.length <= limit) return [text, '']
@@ -270,19 +510,44 @@ function middleParts(text, limit: number) {
   return [chars.slice(0, limit - tail - 1).join('') + '…', chars.slice(-tail).join('')]
 }
 
-const el = (tag: string, attrs = {}, ...children: (string | HTMLElement | null | undefined)[]) => {
+/** An event as el() hands it to a handler: it is heard on the element that was made. */
+type Heard<E extends Event, N> = E & { currentTarget: N }
+type Attribute = string | number | boolean | null | undefined
+/** What el() can be given for a new element. A value of null, undefined or false leaves the attribute out. */
+type Attributes<N> = {
+  class?: string
+  style?: Record<string, string>
+  dataset?: Record<string, string>
+  onClick?: (e: Heard<MouseEvent, N>) => void
+  onKeydown?: (e: Heard<KeyboardEvent, N>) => void
+  /** Only fields get these two, and a field has no children, so the target is the field. */
+  onInput?: (e: Heard<Event, N> & { target: N }) => void
+  onChange?: (e: Heard<Event, N> & { target: N }) => void
+  onDragover?: (e: Heard<DragEvent, N>) => void
+  onDragleave?: (e: Heard<DragEvent, N>) => void
+  onDrop?: (e: Heard<DragEvent, N>) => void
+  [state: `aria-${string}`]: Attribute
+  [data: `data-${string}`]: Attribute
+} & {
+  [name in 'accept' | 'autocomplete' | 'checked' | 'disabled' | 'for' | 'hidden' | 'id' | 'inputmode' | 'max' | 'min' | 'placeholder'
+    | 'role' | 'rows' | 'selected' | 'step' | 'tabindex' | 'title' | 'type' | 'value']?: Attribute
+}
+type Piece = string | HTMLElement | false | null | undefined
+type Child = Piece | Piece[]
+
+const el = <K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Attributes<HTMLElementTagNameMap[K]> = {}, ...children: Child[]): HTMLElementTagNameMap[K] => {
   const node = document.createElement(tag)
-  for (const [k, v] of Object.entries(attrs)) {
+  for (const [k, v] of Object.entries<Attribute | Record<string, string> | ((e: never) => void)>(attrs)) {
     if (v === undefined || v === null || v === false) continue
-    if (k === 'class') node.className = v
+    if (k === 'class') node.className = v as string // as Attributes has it
     else if (k === 'style' && typeof v === 'object') {
       for (const [sk, sv] of Object.entries(v)) {
         if (sk.startsWith('--')) node.style.setProperty(sk, sv)
-        else node.style[sk] = sv
+        else node.style[sk as 'color'] = sv // the name of any CSS property: all are written alike
       }
-    } else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2).toLowerCase(), v)
+    } else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2).toLowerCase(), v as EventListener) // Attributes gives each name its own event
     else if (k === 'dataset' && typeof v === 'object') Object.assign(node.dataset, v)
-    else if (k === 'checked' || k === 'disabled' || k === 'hidden' || k === 'selected' || k === 'value') node[k] = v
+    else if (k === 'checked' || k === 'disabled' || k === 'hidden' || k === 'selected' || k === 'value') (node as Partial<Record<typeof k, unknown>>)[k] = v
     else node.setAttribute(k, v === true ? '' : String(v))
   }
   for (const ch of children.flat(Infinity)) {
@@ -292,7 +557,7 @@ const el = (tag: string, attrs = {}, ...children: (string | HTMLElement | null |
   return node
 }
 
-function middleLabel(text, limit: number) {
+function middleLabel(text: string, limit: number): Child {
   const [start, end] = middleParts(text, limit)
   if (!end) return text
   return [
@@ -302,25 +567,26 @@ function middleLabel(text, limit: number) {
 }
 
 // A pane's controls are built (and bound) before they are mounted, so the new bindings wait apart from the shown ones.
-const builtRangeBindings = []
-let shownRangeBindings = []
+type RangeBinding = ReturnType<typeof bindHardwareRange>
+const builtRangeBindings: RangeBinding[] = []
+let shownRangeBindings: RangeBinding[] = []
 function swapDetailRanges() {
   for (const binding of shownRangeBindings) binding.dispose()
   shownRangeBindings = builtRangeBindings.splice(0)
 }
 
 /** Replace a region's content: give its parts back, fill it, and draw what is new. */
-function mount(container: Element | null, ...nodes: (HTMLElement | null)[]) {
+function mount(container: HTMLElement, ...nodes: (HTMLElement | null)[]) {
   if (container?.id === 'detail') swapDetailRanges()
   release(container)
-  container.replaceChildren(...nodes.flat().filter(Boolean))
+  container.replaceChildren(...nodes.flat().filter(Boolean) as HTMLElement[])
   adopt(container)
 }
 
 /** Update a tooltip's text without removing any adopted kit canvas child. */
-function setTooltipText(targetEl: Element | null, text: string) {
+function setTooltipText(targetEl: HTMLElement, text: string) {
   if (!targetEl) return
-  const nonCanvas = [...targetEl.childNodes].filter((n) => !(n.nodeType === 1 && n.classList.contains('vx-canvas')))
+  const nonCanvas = [...targetEl.childNodes].filter((n) => !(n.nodeType === 1 && (n as Element).classList.contains('vx-canvas')))
   if (nonCanvas.length === 1 && nonCanvas[0].nodeType === 3) {
     if (nonCanvas[0].textContent === text) return
     nonCanvas[0].textContent = text
@@ -332,7 +598,22 @@ function setTooltipText(targetEl: Element | null, text: string) {
 }
 
 // #1351 hardware craft control builders.
-function key(label: string, { kind, onClick, disabled, title, id, busyOff, cls, pressed, etched, ...rest } = {}) {
+interface KeyOptions {
+  kind?: 'main' | 'danger'
+  onClick?: () => void
+  disabled?: boolean
+  title?: string
+  id?: string
+  /** The key goes low while work is in flight (setBusy). */
+  busyOff?: boolean
+  cls?: string
+  /** Given for a key that latches. */
+  pressed?: boolean
+  /** The keyboard shortcut in the cap's corner. */
+  etched?: string
+  'data-play-url'?: string
+}
+function key(label: string, { kind, onClick, disabled, title, id, busyOff, cls, pressed, etched, ...rest }: KeyOptions = {}) {
   return el('button', {
     class: `vx-craft-key${cls ? ` ${cls}` : ''}`,
     type: 'button',
@@ -353,7 +634,7 @@ function key(label: string, { kind, onClick, disabled, title, id, busyOff, cls, 
   )
 }
 
-function well(input: HTMLElement, { label, hint, cls, prefix } = {}) {
+function well(input: HTMLElement, { label, hint, cls, prefix }: { label?: string; hint?: string; cls?: string; prefix?: HTMLElement } = {}) {
   input.id ||= nextId('f')
   return el('label', { class: `vx-field${cls ? ` ${cls}` : ''}`, for: input.id },
     label ? el('span', { class: 'vx-field-label' }, label, hint ? el('span', { class: 'field-hint' }, hint) : null) : null,
@@ -362,12 +643,12 @@ function well(input: HTMLElement, { label, hint, cls, prefix } = {}) {
 }
 
 /** The browser's own list, seated in the kit's well. */
-function picker(select: HTMLElement) {
+function picker(select: HTMLSelectElement) {
   select.classList.add('vx-craft-well')
   return el('span', { class: 'vx-craft-picker' }, select)
 }
 
-function selectKey(select: HTMLElement, label: string) {
+function selectKey(select: HTMLSelectElement, label: string) {
   select.id ||= nextId('s')
   return el('div', { class: 'ctl' },
     el('label', { class: 'ctl-label', for: select.id }, label),
@@ -375,7 +656,7 @@ function selectKey(select: HTMLElement, label: string) {
   )
 }
 
-function switchRow(input: HTMLElement, label: string, sub?: string) {
+function switchRow(input: HTMLInputElement, label: string, sub?: string) {
   input.setAttribute('role', 'switch')
   return el('label', { class: 'vx-craft-toggle' },
     input,
@@ -387,7 +668,7 @@ function switchRow(input: HTMLElement, label: string, sub?: string) {
 }
 
 /** A slotted fader on a native range with dark smoked acrylic trough & LED segments. */
-function fader(input: HTMLElement, label: string, fmt = (v) => v) {
+function fader(input: HTMLInputElement, label: string, fmt = (v: string) => v) {
   input.id ||= nextId('r')
   const out = el('output', { for: input.id }, fmt(input.value))
   input.addEventListener('input', () => { out.textContent = fmt(input.value) })
@@ -409,7 +690,7 @@ function fader(input: HTMLElement, label: string, fmt = (v) => v) {
 }
 
 /** A knurled rotary encoder in a calibrated recessed circular well (#1351). */
-function dial(input: HTMLElement, label: string, fmt = (v) => v) {
+function dial(input: HTMLInputElement, label: string, fmt = (v: string) => v) {
   input.id ||= nextId('d')
   const out = el('output', { for: input.id }, fmt(input.value))
   input.addEventListener('input', () => { out.textContent = fmt(input.value) })
@@ -433,24 +714,25 @@ function dial(input: HTMLElement, label: string, fmt = (v) => v) {
 
 /** Arrow keys move through a bank of radio keys and pick, with one tab stop, as native radios do. */
 function radioKeys(group: HTMLElement) {
-  const radios = [...group.querySelectorAll('[role="radio"]')]
+  const radios = [...group.querySelectorAll<HTMLElement>('[role="radio"]')]
   const oneStop = () => {
     // With nothing picked the first key keeps the stop, so the bank stays reachable by Tab.
     const on = Math.max(0, radios.findIndex((r) => r.getAttribute('aria-checked') === 'true'))
     radios.forEach((r, i) => r.setAttribute('tabindex', i === on ? '0' : '-1'))
   }
   group.addEventListener('keydown', (e) => {
-    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key]
-    const at = radios.indexOf(e.target.closest('[role="radio"]'))
+    const step = ({ ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 } as Record<string, number | undefined>)[e.key]
+    // Keys go to an element. Outside a radio there is none, and indexOf says -1.
+    const at = radios.indexOf((e.target as Element).closest('[role="radio"]') as HTMLElement)
     if (!step || at < 0) return
     e.preventDefault()
     e.stopPropagation()
     const to = (at + step + radios.length) % radios.length
     radios[to].click()
-    // A pick may rebuild the pane: focus the same key in the bank that is there now.
+    // A pick may rebuild the pane: focus the same key in the bank that is there now. Every bank is made with an aria-label.
     const now = radios[to].isConnected
       ? radios[to]
-      : document.querySelectorAll(`[role="radiogroup"][aria-label="${CSS.escape(group.getAttribute('aria-label'))}"] [role="radio"]`)[to]
+      : document.querySelectorAll<HTMLElement>(`[role="radiogroup"][aria-label="${CSS.escape(group.getAttribute('aria-label')!)}"] [role="radio"]`)[to]
     now?.focus()
   })
   group.addEventListener('click', oneStop)
@@ -459,16 +741,17 @@ function radioKeys(group: HTMLElement) {
 }
 
 /** A bank of latching mechanical keys (one of many) with always-present LED grooves. */
-function latchBank(name: string, label: string, options: { value: string; label: string; }[] | { value: number; label: string; }[] | ({ value: number; label: string; } | { value: string; label: string; })[], value: string | number, onChange?: (val: string) => void) {
+type Bank = HTMLDivElement & { read: () => string }
+function latchBank<T extends string | number>(name: string, label: string, options: { value: T; label: string }[], value: T, onChange?: (val: `${T}`) => void) {
   let current = String(value)
-  const group = el('div', {
+  const group: Bank = el('div', {
     class: 'vx-craft-tabs craft-bank',
     role: 'radiogroup',
     'aria-label': label,
     dataset: { bankName: name },
   },
     ...options.map((o) => {
-      const val = String(o.value)
+      const val = String(o.value) as `${T}`
       const selected = val === current
       return el('button', {
         type: 'button',
@@ -480,7 +763,7 @@ function latchBank(name: string, label: string, options: { value: string; label:
         onClick: () => {
           if (current === val) return
           current = val
-          for (const btn of group.children) {
+          for (const btn of group.children as HTMLCollectionOf<HTMLElement>) {
             const on = btn.dataset.value === val
             btn.setAttribute('aria-checked', String(on))
             btn.setAttribute('aria-pressed', String(on))
@@ -493,15 +776,18 @@ function latchBank(name: string, label: string, options: { value: string; label:
         el('span', { class: 'vx-craft-led', 'aria-hidden': 'true' }),
       )
     }),
-  )
+  ) as Bank // read comes with the next line
   group.read = () => current
   radioKeys(group)
   return el('div', { class: 'ctl ctl-bank' }, el('span', { class: 'ctl-label' }, label), group)
 }
-const bankValue = (wrap: HTMLElement | null) => wrap.querySelector('.craft-bank').read()
+// Only an effect has variations, so only an effect's form makes these banks and reads them.
+const bankValue = (wrap: HTMLElement | null) => wrap!.querySelector<Bank>('.craft-bank')!.read()
 
 /** Mechanical tab bank with always-present milled LED grooves (#1351). */
-function tabs(label: string, items: string[][], current: string, onPick: (v: string) => void, { cls = 'workshop-tabs' } = {}) {
+/** What the kit sends from a bank of tabs. */
+type TabPicked = CustomEvent<{ index: number }>
+function tabs<T extends string>(label: string, items: [value: T, text: string][], current: T, onPick: (v: T) => void, { cls = 'workshop-tabs' } = {}) {
   const count = Math.max(1, items.length)
   const list = el('div', {
     class: `vx-craft-tabs ${cls}`,
@@ -526,24 +812,24 @@ function tabs(label: string, items: string[][], current: string, onPick: (v: str
     }),
   )
   list.addEventListener('vx-change', (e) => {
-    const picked = items[e.detail?.index]?.[0]
+    const picked = items[(e as TabPicked).detail?.index]?.[0]
     if (picked === undefined || picked === current) return
     const held = list.contains(document.activeElement)
     onPick(picked)
     // The pick rebuilds the pane, this bank included, so focus follows to the new bank's key.
-    if (held) queueMicrotask(() => document.querySelector(`[role="tablist"][aria-label="${CSS.escape(label)}"] [data-value="${CSS.escape(picked)}"]`)?.focus())
+    if (held) queueMicrotask(() => document.querySelector<HTMLElement>(`[role="tablist"][aria-label="${CSS.escape(label)}"] [data-value="${CSS.escape(picked)}"]`)?.focus())
   })
   return el('div', { class: 'workshop-tabs-well vx-craft-well' }, list)
 }
 
-const lampBadge = (light: string, text: string, title) =>
+const lampBadge = (light: string, text: string, title?: string) =>
   el('span', { class: 'vx-badge', title }, light ? el('span', { class: 'vx-lamp', 'data-vx-light': light }) : null, text)
 
-function toast(msg: string, kind = 'info') {
+function toast(msg: string, kind: 'info' | 'ok' | 'err' = 'info') {
   vxToast(msg, { kind: kind === 'err' ? 'failed' : kind === 'ok' ? 'done' : 'note', duration: kind === 'err' ? 5500 : 3200 })
 }
 
-function fmtSec(sec) {
+function fmtSec(sec: number) {
   const s = Number(sec) || 0
   if (s < 60) return `${s.toFixed(s < 10 ? 2 : 1)}s`
   const m = Math.floor(s / 60)
@@ -564,7 +850,8 @@ function fmtBytes(bytes: number) {
   return `${(bytes / 1024 / 1024).toFixed(2)} MB`
 }
 
-function providerOf(item) {
+type Origin = { provider?: string; source?: string }
+function providerOf(item: Origin): [tag: string, label: string] {
   const src = String(item.source || item.provider || '').toLowerCase()
   if (src.includes('fal') || item.provider === 'fal') return ['fal', 'fal.ai']
   if (src.includes('lyria') || item.provider === 'gemini') return ['gemini', 'Lyria']
@@ -572,22 +859,23 @@ function providerOf(item) {
   if (src.includes('upload') || item.provider === 'upload' || src.includes('flow')) return ['upload', 'Upload']
   return ['other', item.provider || 'audio']
 }
-const providerTag = (item) => {
+const providerTag = (item: Origin) => {
   const [k, label] = providerOf(item)
   return el('span', { class: `tag tag-${k}` }, label)
 }
 
-async function api(path: string, opts = {}) {
+// The server is this repository's own, so an answer is taken for the shape its caller names. This is the one place.
+async function api<T = unknown>(path: string, opts: RequestInit = {}): Promise<T> {
   const res = await fetch(workbenchPath(path), opts)
-  const data = await res.json().catch(() => ({}))
+  const data: T & { error?: string } = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`)
   return data
 }
-const json = (method: string, body) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+const json = (method: 'POST' | 'PUT' | 'PATCH', body: Record<string, unknown>) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
 
 // ── Mobile master-detail ───────────────────────────────────────────────────
 
-function setMobileView(view: string) {
+function setMobileView(view: MobileView) {
   state.mobileView = view
   $('#workspace').classList.toggle('mobile-detail', view === 'detail')
   if (view === 'detail') {
@@ -598,7 +886,7 @@ function setMobileView(view: string) {
 
 // The phone and narrow layouts hide the inspector until a row opens it, so a row must open from the
 // keyboard too. Its own Play key keeps its keys to itself.
-const rowKeys = (open: (() => undefined) | (() => void)) => (e) => {
+const rowKeys = (open: () => void) => (e: KeyboardEvent) => {
   if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return
   e.preventDefault()
   e.stopPropagation()
@@ -648,17 +936,25 @@ const setLoop = (on: boolean) => { if (loopOn() !== on) pb.loop.setAttribute('ar
 
 const monitorSettings = [
   { key: 'gain', label: 'Gain', min: -18, max: 6, value: 0, step: 0.5, format: (v: number) => `${v} dB` },
-  { key: 'pitch', label: 'Pitch', min: -12, max: 12, value: 0, step: 1, format: (v) => `${v} st` },
+  { key: 'pitch', label: 'Pitch', min: -12, max: 12, value: 0, step: 1, format: (v: number) => `${v} st` },
   { key: 'decay', label: 'Decay', min: 0, max: 2, value: 0, step: 0.05, format: (v: number) => `${v.toFixed(2)} s` },
   { key: 'lowpass', label: 'Lowpass', min: 200, max: 20000, value: 20000, step: 100, format: (v: number) => `${(v / 1000).toFixed(1)} kHz` },
 ]
 const monitorValues = Object.fromEntries(monitorSettings.map(({ key, value }) => [key, value]))
-let monitor = null
+/** The Web Audio graph the player goes through, made at the first play. */
+interface Monitor {
+  context: AudioContext
+  filter: BiquadFilterNode
+  gain: GainNode
+  output: GainNode
+  channels: { analyser: AnalyserNode; samples: Float32Array<ArrayBuffer> }[]
+}
+let monitor: Monitor | null = null
 let playRequest = 0
 let vuFrame = 0
 let lastMeterAt = 0
-let vuUpdater: ((arg0: number, arg1: number) => void) | null = null
-const miniPeakCache = new Map()
+let vuUpdater: ((leftDb: number, rightDb: number) => void) | null = null
+const miniPeakCache = new Map<string, number[]>()
 
 function connectMonitor() {
   if (!monitor && typeof AudioContext === 'function') {
@@ -734,7 +1030,7 @@ function startAudio() {
   applyMonitorSettings()
   state.isPlaying = true
   playStateChanged()
-  void state.audio.play().catch((err) => {
+  void state.audio.play().catch((err: Error) => {
     if (request !== playRequest) return
     state.isPlaying = false
     playStateChanged()
@@ -742,7 +1038,7 @@ function startAudio() {
   })
 }
 
-function playAudioUrl(url: string | string[] | null, { key: k, label, sub = '', loop = false } = {}) {
+function playAudioUrl(url: string, { key: k, label, sub = '', loop = false }: { key?: string; label?: string; sub?: string; loop?: boolean } = {}) {
   if (state.playingUrl === url && state.isPlaying) {
     stopAudio()
     return
@@ -880,7 +1176,9 @@ pb.seek.addEventListener('input', () => {
 
 // ── Waveforms ───────────────────────────────────────────────────────────────
 
-const waveformRegistry = new Map()
+type Tone = 'saved' | 'draft'
+interface Wave { peaks: number[]; url: string; tone: Tone }
+const waveformRegistry = new Map<HTMLCanvasElement, Wave>()
 const WAVE = {
   saved: {
     primary: '#58abb9',
@@ -900,7 +1198,7 @@ const WAVE = {
   },
 }
 
-function drawWaveformCanvas(canvas: HTMLElement, { peaks = [], url = '', tone = 'saved' }) {
+function drawWaveformCanvas(canvas: HTMLCanvasElement, { peaks = [], url = '', tone = 'saved' }: Partial<Wave>) {
   const dpr = Math.min(3, window.devicePixelRatio || 1)
   const rect = canvas.getBoundingClientRect()
   if (!rect.width) return
@@ -910,7 +1208,7 @@ function drawWaveformCanvas(canvas: HTMLElement, { peaks = [], url = '', tone = 
     canvas.width = w
     canvas.height = h
   }
-  const ctx = canvas.getContext('2d')
+  const ctx = canvas.getContext('2d')! // no other kind of context is ever asked of it
   ctx.clearRect(0, 0, w, h)
   const bars = peaks
   const progress = state.playingUrl === url && state.audio.duration > 0
@@ -966,7 +1264,18 @@ function redrawWaveforms() {
 }
 new ResizeObserver(() => redrawWaveforms()).observe(document.body)
 
-function waveScope({ fileDetail, label, sub, tone, loop = false, title, extra = [] }) {
+interface ScopeOptions {
+  fileDetail: AudioFile
+  label: string
+  sub: string
+  tone: Tone
+  loop?: boolean
+  /** Stands in for a file with no name. */
+  title: string
+  /** More controls for the row under the scope. */
+  extra?: (HTMLElement | null)[]
+}
+function waveScope({ fileDetail, label, sub, tone, loop = false, title, extra = [] }: ScopeOptions) {
   const canvas = el('canvas', { class: 'wave-canvas', 'aria-label': `Waveform of ${label}. Click to play from that point.`, role: 'img' })
   const url = fileDetail.url
   waveformRegistry.set(canvas, { peaks: fileDetail.peaks || [], url, tone })
@@ -1036,7 +1345,7 @@ function monitorRack() {
     ...monitorSettings.map(({ key: k, label, min, max, step, format }) =>
       dial(el('input', {
         type: 'range', min, max, step, value: String(monitorValues[k]),
-        onInput: (event: { currentTarget: { valueAsNumber: number } }) => {
+        onInput: (event) => {
           monitorValues[k] = event.currentTarget.valueAsNumber
           applyMonitorSettings()
         },
@@ -1047,7 +1356,7 @@ function monitorRack() {
 
 /** Keep the detail pane's Play/Stop legends true without rebuilding it. */
 function syncDetailPlayKeys() {
-  for (const b of document.querySelectorAll('#detail [data-play-url]')) {
+  for (const b of document.querySelectorAll<HTMLElement>('#detail [data-play-url]')) {
     const active = state.isPlaying && state.playingUrl === b.dataset.playUrl
     const want = active ? 'Stop' : 'Play'
     const labelNode = b.querySelector('.vx-craft-legend') || b.querySelector('.vx-label') || b
@@ -1061,7 +1370,7 @@ function syncDetailPlayKeys() {
 // ── Data loading ────────────────────────────────────────────────────────────
 
 async function loadLibrary({ keepSelection = true }: { keepSelection?: boolean } = {}) {
-  const data = await api('/api/library')
+  const data = await api<LibraryAnswer>('/api/library')
   state.status = data.status
   state.items = data.items
   state.stations = data.stations
@@ -1089,10 +1398,10 @@ async function loadLibrary({ keepSelection = true }: { keepSelection?: boolean }
   else renderDetailEmpty()
 }
 
-async function loadItemDetail(id: string | number | boolean | null, { auditionSource }: { auditionSource?: string } = {}) {
+async function loadItemDetail(id: string, { auditionSource }: { auditionSource?: Audition } = {}) {
   state.selectedId = id
   try {
-    const detail = await api(`/api/item?id=${encodeURIComponent(id)}`)
+    const detail = await api<SoundDetail>(`/api/item?id=${encodeURIComponent(id)}`)
     if (state.selectedId !== id) return // a newer pick won
     if (state.selectedDetail?.id !== id) state.auditionSource = 'live'
     state.selectedDetail = detail
@@ -1108,14 +1417,14 @@ async function loadItemDetail(id: string | number | boolean | null, { auditionSo
     renderListOnly()
     renderItemDetail()
   } catch (err) {
-    toast(`Failed to load ${id}: ${err.message}`, 'err')
+    toast(`Failed to load ${id}: ${(err as Error).message}`, 'err')
   }
 }
 
 function updateTopBar() {
   const c = state.status?.counts
   if (!c) return
-  const setCount = (id: string, n: string | number | bigint) => {
+  const setCount = (id: `#count-${Kind}`, n: number) => {
     const node = $(id)
     const text = countFormat.format(n)
     if (node && node.textContent !== text) node.textContent = text
@@ -1159,14 +1468,15 @@ function updateTopBar() {
   if (editable && !state.eventsConnected) connectEvents()
   updatePlayerBar()
 
-  const falOk = state.status.providers.falKeyPresent
-  const gemOk = state.status.providers.geminiKeyPresent
+  // The counts above came from this same status.
+  const falOk = state.status!.providers.falKeyPresent
+  const gemOk = state.status!.providers.geminiKeyPresent
   $('#dot-fal').dataset.vxLight = falOk ? 'go' : 'stop'
   $('#dot-gemini').dataset.vxLight = gemOk ? 'go' : 'stop'
   setTooltipText($('#tip-fal'), falOk ? 'fal.ai ready' : 'fal.ai API key missing')
   setTooltipText($('#tip-gemini'), gemOk ? 'Lyria 3 ready' : 'Gemini API key missing')
 
-  for (const tabBtn of document.querySelectorAll('.mode-bank .mode-tab')) {
+  for (const tabBtn of document.querySelectorAll<HTMLElement>('.mode-bank .mode-tab')) {
     const active = tabBtn.dataset.tab === state.tab
     tabBtn.setAttribute('aria-selected', String(active))
     tabBtn.tabIndex = active ? 0 : -1
@@ -1191,10 +1501,11 @@ function filteredItems() {
 
 function playSelectedPrimary() {
   const d = state.selectedDetail
-  const draft = state.auditionSource === 'draft' && d?.drafts.find((item) => item.draftId === state.selectedDraftId)
+  // `false` for the live sound reads as no draft below.
+  const draft = (state.auditionSource === 'draft' && d?.drafts.find((item) => item.draftId === state.selectedDraftId)) as DraftDetail | undefined
   const draftFile = draft?.fileDetails[state.selectedDraftVarIndex]
-  if (draftFile) {
-    playAudioUrl(draftFile.url, { key: draft.draftId, label: `${d.title} (Draft)`, sub: d.id, loop: draft.config?.loop ?? d.loop })
+  if (draftFile) { // it came from `draft`, and that from `d`
+    playAudioUrl(draftFile.url, { key: draft!.draftId, label: `${d!.title} (Draft)`, sub: d!.id, loop: draft!.config?.loop ?? d!.loop })
     return
   }
   if (d?.fileDetails?.length) {
@@ -1231,18 +1542,18 @@ function renderLibraryHead() {
     'aria-label': 'Search the library',
     autocomplete: 'off',
     value: state.search,
-    onInput: (e: { target: { value: string } }) => {
+    onInput: (e) => {
       state.search = e.target.value
       renderListOnly()
     },
   })
   const cat = el('select', {
     id: 'f-category',
-    onChange: (e: { target: { value: string } }) => { state.category = e.target.value; renderListOnly() },
+    onChange: (e) => { state.category = e.target.value; renderListOnly() },
   }, ...categories.map((c) => el('option', { value: c, selected: state.category === c }, c === 'all' ? 'All categories' : c)))
   const prov = el('select', {
     id: 'f-provider',
-    onChange: (e: { target: { value: string } }) => { state.providerFilter = e.target.value; renderListOnly() },
+    onChange: (e) => { state.providerFilter = e.target.value; renderListOnly() },
   },
     el('option', { value: 'all', selected: state.providerFilter === 'all' }, 'Any source'),
     el('option', { value: 'fal', selected: state.providerFilter === 'fal' }, 'fal.ai'),
@@ -1325,7 +1636,7 @@ function renderListOnly() {
           type: 'button',
           'aria-label': firstFile ? `${playing ? 'Stop' : 'Play'} ${item.title}` : 'No audio file yet',
           disabled: !firstFile,
-          onClick: (e: { stopPropagation: () => void }) => {
+          onClick: (e) => {
             e.stopPropagation()
             if (firstFile) playAudioUrl(firstFile, { key: item.id, label: item.title, sub: item.id, loop: item.loop })
           },
@@ -1396,7 +1707,7 @@ function renderItemDetail() {
     ),
   )
 
-  const makeVarBank = (name: string, label: string, details, currentIndex: number, onPick: (i: number) => void) => details.length > 1
+  const makeVarBank = (name: string, label: string, details: AudioFile[], currentIndex: number, onPick: (i: number) => void) => details.length > 1
     ? radioKeys(el('div', { class: 'vx-craft-tabs craft-bank var-bank', role: 'radiogroup', 'aria-label': label, dataset: { bankName: name } },
         ...details.map((_, i: number) => el('button', {
           type: 'button',
@@ -1492,7 +1803,7 @@ function renderItemDetail() {
   const sourceBank = draft && latchBank('audition-source', 'Audition source', [
     { value: 'live', label: 'Live' },
     { value: 'draft', label: 'Draft' },
-  ], state.auditionSource, (val: string) => {
+  ], state.auditionSource, (val) => {
     state.auditionSource = val
     syncSource()
   })
@@ -1506,7 +1817,7 @@ function renderItemDetail() {
     deck.append(el('p', { class: 'source-note mono' }, item.sourceUrl ? `Source URL: ${item.sourceUrl}` : `Uploaded file: ${item.originalFilename}`))
   }
 
-  const workTabs = tabs('Change this sound', [['ai', 'AI prompt'], ['upload', 'Upload file'], ['url', 'Import link']], state.inspectorTab, (v: string) => {
+  const workTabs = tabs('Change this sound', [['ai', 'AI prompt'], ['upload', 'Upload file'], ['url', 'Import link']], state.inspectorTab, (v) => {
     state.inspectorTab = v
     renderItemDetail()
   })
@@ -1517,7 +1828,7 @@ function renderItemDetail() {
   mount($('#detail'), head, deck, el('div', { class: 'console-seam', role: 'separator' }), panel)
 }
 
-function costText(v) {
+function costText(v: GenerationSettings) {
   if (v.provider === 'fal') {
     const slots = v.variationIndex !== undefined ? 1 : v.variations
     const usd = Math.min(30, Math.max(0.5, v.durationSec)) * slots * 0.002
@@ -1526,7 +1837,7 @@ function costText(v) {
   return `~$${(v.model.includes('pro') ? 0.08 : 0.04).toFixed(2)} · 1 Lyria call`
 }
 
-function buildAiRegenForm(item) {
+function buildAiRegenForm(item: SoundDetail) {
   const sfx = item.kind === 'sfx'
   const promptEl = el('textarea', { id: 'f-prompt', rows: 3, placeholder: 'Describe the sound or music to generate' })
   promptEl.value = item.prompt || ''
@@ -1542,10 +1853,10 @@ function buildAiRegenForm(item) {
   const bitrateEl = el('select', { id: 'f-br' }, ...BITRATES.map((b) => el('option', { value: b, selected: (item.bitrate || '80k') === b }, b)))
   const loopEl = el('input', { id: 'f-loop', type: 'checkbox', checked: Boolean(item.loop) })
   const varsBank = sfx ? latchBank(`vars-${item.id}`, 'Variations', [1, 2, 3, 4].map((n) => ({ value: n, label: String(n) })), Math.min(4, Math.max(1, item.variations || 1))) : null
-  const slotBank = sfx ? latchBank(`slot-${item.id}`, 'Target slot', [{ value: '', label: 'All' }, ...[0, 1, 2, 3].map((i) => ({ value: i, label: `#${i + 1}` }))], '') : null
+  const slotBank = sfx ? latchBank<string | number>(`slot-${item.id}`, 'Target slot', [{ value: '', label: 'All' }, ...[0, 1, 2, 3].map((i) => ({ value: i, label: `#${i + 1}` }))], '') : null
   const cost = el('output', { class: 'cost', 'aria-live': 'polite' })
 
-  const readValues = () => {
+  const readValues = (): GenerationSettings => {
     const model = modelEl.value
     const provider = model.startsWith('fal-ai/') ? 'fal' : 'gemini'
     const slot = sfx ? bankValue(slotBank) : ''
@@ -1607,7 +1918,7 @@ function buildAiRegenForm(item) {
               toast('Saved prompt and settings to catalog.json', 'ok')
               await loadLibrary()
             } catch (err) {
-              toast(err.message, 'err')
+              toast((err as Error).message, 'err')
             }
           },
         }),
@@ -1623,7 +1934,7 @@ function buildAiRegenForm(item) {
 }
 
 /** A drop target that is also a button: drag a file onto it or press it to browse. */
-function dropzone(heading: string, hint: string, onFile) {
+function dropzone(heading: string, hint: string, onFile: (file: File) => void) {
   const label = el('span', { class: 'drop-hint' }, hint)
   const input = el('input', {
     type: 'file',
@@ -1639,8 +1950,8 @@ function dropzone(heading: string, hint: string, onFile) {
     role: 'button',
     tabindex: '0',
     onClick: () => input.click(),
-    onKeydown: (e: { key: string; preventDefault: () => void }) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); input.click() } },
-    onDragover: (e: { preventDefault: () => void }) => { e.preventDefault(); zone.classList.add('dragover') },
+    onKeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); input.click() } },
+    onDragover: (e) => { e.preventDefault(); zone.classList.add('dragover') },
     onDragleave: () => zone.classList.remove('dragover'),
     onDrop: (e) => {
       e.preventDefault()
@@ -1652,9 +1963,9 @@ function dropzone(heading: string, hint: string, onFile) {
   return zone
 }
 
-function importOptions(item) {
+function importOptions(item: SoundDetail) {
   const sfx = item.kind === 'sfx'
-  const slot = sfx ? latchBank(`imp-slot-${item.id}`, 'Replace', [{ value: '', label: 'All' }, ...[0, 1, 2, 3].map((i) => ({ value: i, label: `#${i + 1}` }))], '') : null
+  const slot = sfx ? latchBank<string | number>(`imp-slot-${item.id}`, 'Replace', [{ value: '', label: 'All' }, ...[0, 1, 2, 3].map((i) => ({ value: i, label: `#${i + 1}` }))], '') : null
   const cf = el('input', { type: 'range', min: '0', max: '6', step: '0.1', value: String(item.kind === 'radio' ? 0 : (item.crossfadeSec ?? 0)) })
   const norm = el('input', { type: 'checkbox', checked: true })
   const loop = el('input', { type: 'checkbox', checked: Boolean(item.loop) })
@@ -1679,8 +1990,8 @@ function importOptions(item) {
   }
 }
 
-function buildUploadForm(item) {
-  let chosenFile = null
+function buildUploadForm(item: SoundDetail) {
+  let chosenFile: File | null = null
   const editable = canEdit()
   const opts = importOptions(item)
   return el('div', { class: 'form' },
@@ -1708,7 +2019,7 @@ function buildUploadForm(item) {
               save: String(o.save),
             })
             if (o.variationIndex !== undefined) params.set('variationIndex', String(o.variationIndex))
-            const res = await api(`/api/item/upload?${params}`, {
+            const res = await api<TakeAnswer>(`/api/item/upload?${params}`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/octet-stream' },
               body: await chosenFile.arrayBuffer(),
@@ -1717,7 +2028,7 @@ function buildUploadForm(item) {
             if (res.draft?.draftId) state.selectedDraftId = res.draft.draftId
             await loadLibrary()
           } catch (err) {
-            toast(err.message, 'err')
+            toast((err as Error).message, 'err')
           } finally {
             setBusy(false)
           }
@@ -1727,7 +2038,7 @@ function buildUploadForm(item) {
   )
 }
 
-function buildUrlImportForm(item) {
+function buildUrlImportForm(item: SoundDetail) {
   const editable = canEdit()
   const urlEl = el('input', { type: 'url', inputmode: 'url', placeholder: 'https://example.com/sound.mp3' })
   const opts = importOptions(item)
@@ -1747,12 +2058,12 @@ function buildUrlImportForm(item) {
           if (!rawUrl) return toast('Paste an audio URL first', 'err')
           setBusy(true, 'Downloading and processing the link…')
           try {
-            const res = await api('/api/item/import-url', json('POST', { id: item.id, url: rawUrl, ...opts.read() }))
+            const res = await api<TakeAnswer>('/api/item/import-url', json('POST', { id: item.id, url: rawUrl, ...opts.read() }))
             toast(res.saved ? `Imported and saved ${item.title}` : 'Imported a draft from the link. Audition it, then save.', 'ok')
             if (res.draft?.draftId) state.selectedDraftId = res.draft.draftId
             await loadLibrary()
           } catch (err) {
-            toast(err.message, 'err')
+            toast((err as Error).message, 'err')
           } finally {
             setBusy(false)
           }
@@ -1798,7 +2109,7 @@ function renderRadioSidebarHead() {
         'aria-checked': String(pickedAccent === c),
         'aria-label': c,
         style: { '--sw': c },
-        onClick: (e: { currentTarget: Element }) => {
+        onClick: (e) => {
           pickedAccent = c
           for (const s of swatches.children) s.setAttribute('aria-checked', String(s === e.currentTarget))
         },
@@ -1813,7 +2124,7 @@ function renderRadioSidebarHead() {
         kind: 'main',
         onClick: async () => {
           try {
-            const res = await api('/api/radio/stations', json('POST', {
+            const res = await api<{ station: Station }>('/api/radio/stations', json('POST', {
               name: nameIn.value,
               freq: freqIn.value,
               subtitle: subIn.value,
@@ -1826,7 +2137,7 @@ function renderRadioSidebarHead() {
             toast(`Added ${res.station.name} (${res.station.freq} FM)`, 'ok')
             await loadLibrary()
           } catch (err) {
-            toast(err.message, 'err')
+            toast((err as Error).message, 'err')
           }
         },
       }),
@@ -1835,7 +2146,7 @@ function renderRadioSidebarHead() {
   mount($('#sidebar-head'), ...head)
 }
 
-function renderStationList(scrollView: Element) {
+function renderStationList(scrollView: HTMLElement) {
   const list = el('div', { class: 'item-list', role: 'list' })
   for (const st of state.stations) {
     const selected = state.selectedStationId === st.id && !state.selectedId
@@ -1877,7 +2188,7 @@ function renderStationList(scrollView: Element) {
           type: 'button',
           disabled: !firstTrackUrl,
           'aria-label': firstTrackUrl ? `${playing ? 'Stop' : 'Play'} ${st.name}` : 'No tracks yet',
-          onClick: (e: { stopPropagation: () => void }) => {
+          onClick: (e) => {
             e.stopPropagation()
             if (firstTrackUrl) playAudioUrl(firstTrackUrl, { key: st.id, label: st.name, sub: `${st.freq} FM`, loop: st.tracks.length === 1 })
           },
@@ -1936,7 +2247,7 @@ function renderRadioDetail() {
                 state.selectedStationId = null
                 await loadLibrary({ keepSelection: false })
               } catch (err) {
-                toast(err.message, 'err')
+                toast((err as Error).message, 'err')
               }
             },
           })
@@ -1971,7 +2282,7 @@ function renderRadioDetail() {
             toast(`Updated ${nameIn.value}`, 'ok')
             await loadLibrary()
           } catch (err) {
-            toast(err.message, 'err')
+            toast((err as Error).message, 'err')
           }
         },
       }),
@@ -1994,7 +2305,7 @@ function renderRadioDetail() {
         await api(`/api/radio/stations/${encodeURIComponent(st.id)}/reorder`, json('PUT', { trackIds: ids }))
         await loadLibrary()
       } catch (err) {
-        toast(err.message, 'err')
+        toast((err as Error).message, 'err')
       }
     }
     tracks.append(el('li', { class: `track-row${playing ? ' playing' : ''}` },
@@ -2032,7 +2343,7 @@ function renderRadioDetail() {
               toast(`Removed "${tr.title}" from ${st.name}`, 'ok')
               await loadLibrary()
             } catch (err) {
-              toast(err.message, 'err')
+              toast((err as Error).message, 'err')
             }
           },
         }, 'Remove'),
@@ -2075,7 +2386,7 @@ function renderRadioDetail() {
     el('div', { class: 'tracks-well' }, tracks),
   )
 
-  const addTabs = tabs(`Add music to ${st.name}`, [['generate', 'Generate'], ['upload', 'Upload'], ['url', 'Link'], ['existing', 'Library']], state.radioAddTab, (v: string) => {
+  const addTabs = tabs(`Add music to ${st.name}`, [['generate', 'Generate'], ['upload', 'Upload'], ['url', 'Link'], ['existing', 'Library']], state.radioAddTab, (v) => {
     state.radioAddTab = v
     renderRadioDetail()
   })
@@ -2086,7 +2397,7 @@ function renderRadioDetail() {
   mount($('#detail'), head, settings, pending, playlist, el('div', { class: 'console-seam', role: 'separator' }), add)
 }
 
-function buildAddRadioTrackForm(st) {
+function buildAddRadioTrackForm(st: Station) {
   const editable = canEdit()
   const lockTip = 'Owner sign-in required'
   const titleIn = el('input', { type: 'text', placeholder: 'Embarcadero Midnight' })
@@ -2094,15 +2405,15 @@ function buildAddRadioTrackForm(st) {
   const bpmIn = el('input', { type: 'number', inputmode: 'numeric', min: '40', max: '220', value: String(st.bpm || 110) })
   const stageOnly = el('input', { type: 'checkbox', checked: false })
   const stageSwitch = switchRow(stageOnly, 'Stage as draft', 'Audition before it joins the playlist')
-  const addRequest = async (busyLabel: string, path: string, init: {} | undefined, okMsg: string) => {
+  const addRequest = async (busyLabel: string, path: string, init: RequestInit, okMsg: string) => {
     if (!editable) return
     setBusy(true, busyLabel)
     try {
-      const res = await api(path, init)
+      const res = await api<TakeAnswer>(path, init)
       toast(res.saved === false ? `Staged a track draft for ${st.name}` : okMsg, 'ok')
       await loadLibrary()
     } catch (err) {
-      toast(err.message, 'err')
+      toast((err as Error).message, 'err')
     } finally {
       setBusy(false)
     }
@@ -2147,9 +2458,9 @@ function buildAddRadioTrackForm(st) {
   }
 
   if (state.radioAddTab === 'upload') {
-    let file: { name: string } | null = null
+    let file: File | null = null
     return el('div', { class: 'form' },
-      dropzone('Drop a song here, or press to browse', 'MP3, WAV, M4A, OGG or FLAC', (f: { name: string }) => {
+      dropzone('Drop a song here, or press to browse', 'MP3, WAV, M4A, OGG or FLAC', (f) => {
         file = f
         if (!titleIn.value) titleIn.value = f.name.replace(/\.[^.]+$/, '')
       }),
@@ -2241,7 +2552,7 @@ function buildAddRadioTrackForm(st) {
 function setBusy(on: boolean, label = '') {
   state.busy = on
   state.busyLabel = label
-  for (const b of document.querySelectorAll('#detail [data-busy-off]')) {
+  for (const b of document.querySelectorAll<HTMLButtonElement>('#detail [data-busy-off]')) {
     if (b.disabled !== on) b.disabled = on
   }
   const saveAll = $('#btn-save-all')
@@ -2249,20 +2560,20 @@ function setBusy(on: boolean, label = '') {
   updatePlayerBar()
 }
 
-function setActionLabel(button: Element | null, label: string) {
+function setActionLabel(button: HTMLElement | null, label: string) {
   if (!button) return
   const text = button.querySelector('.vx-craft-legend') || button.querySelector('.vx-label') || button
   if (text.textContent === label) return
   text.textContent = label
 }
 
-async function runRegenerate(id, opts) {
+async function runRegenerate(id: string, opts: Partial<GenerationSettings> & { save?: boolean }) {
   if (state.busy) return
   state.generating = true
   setActionLabel($('#btn-regenerate'), 'Generating…')
   setBusy(true, 'Regenerating…')
   try {
-    const res = await api('/api/item/regenerate', json('POST', { id, ...opts }))
+    const res = await api<TakeAnswer>('/api/item/regenerate', json('POST', { id, ...opts }))
     toast(res.saved ? `Regenerated and saved ${id}` : `Generated a draft for ${id}. Audition it, then save.`, 'ok')
     if (res.draft?.draftId) {
       state.selectedDraftId = res.draft.draftId
@@ -2274,13 +2585,13 @@ async function runRegenerate(id, opts) {
     if (fresh?.fileDetails?.[0]) {
       playAudioUrl(fresh.fileDetails[0].url, {
         key: fresh.draftId,
-        label: `${state.selectedDetail.title} (New draft)`,
+        label: `${state.selectedDetail!.title} (New draft)`, // `fresh` was found in it
         sub: fresh.config?.model || 'regenerated',
         loop: Boolean(fresh.config?.loop),
       })
     }
   } catch (err) {
-    toast(err.message, 'err')
+    toast((err as Error).message, 'err')
   } finally {
     state.generating = false
     setActionLabel($('#btn-regenerate'), 'Regenerate')
@@ -2288,21 +2599,21 @@ async function runRegenerate(id, opts) {
   }
 }
 
-async function runSaveDraft(draftId: string | number | boolean) {
+async function runSaveDraft(draftId: string) {
   if (state.busy) return
   setBusy(true, 'Saving…')
   try {
-    const res = await api(`/api/drafts/${encodeURIComponent(draftId)}/save`, { method: 'POST' })
+    const res = await api<{ targetId: string }>(`/api/drafts/${encodeURIComponent(draftId)}/save`, { method: 'POST' })
     toast(`Saved ${res.targetId} to engine/page/sound/ai/`, 'ok')
     await loadLibrary()
   } catch (err) {
-    toast(err.message, 'err')
+    toast((err as Error).message, 'err')
   } finally {
     setBusy(false)
   }
 }
 
-async function runDiscardDraft(draftId: string | number | boolean) {
+async function runDiscardDraft(draftId: string) {
   if (state.busy) return
   setBusy(true, 'Discarding…')
   try {
@@ -2310,7 +2621,7 @@ async function runDiscardDraft(draftId: string | number | boolean) {
     toast('Discarded the draft')
     await loadLibrary()
   } catch (err) {
-    toast(err.message, 'err')
+    toast((err as Error).message, 'err')
   } finally {
     setBusy(false)
   }
@@ -2318,7 +2629,7 @@ async function runDiscardDraft(draftId: string | number | boolean) {
 
 // ── Mode keys, drafts, MCP dialog, keyboard and live sync ───────────────────
 
-function switchTab(tab: string) {
+function switchTab(tab: Kind) {
   if (!tab || tab === state.tab) return
   state.tab = tab
   state.category = 'all'
@@ -2341,8 +2652,8 @@ function switchTab(tab: string) {
 }
 
 $('.mode-bank').addEventListener('vx-change', (e) => {
-  const tabBtns = [...document.querySelectorAll('.mode-bank .mode-tab')]
-  const tab = tabBtns[e.detail?.index]?.dataset.tab
+  const tabBtns = [...document.querySelectorAll<HTMLElement>('.mode-bank .mode-tab')]
+  const tab = tabBtns[(e as TabPicked).detail?.index]?.dataset.tab as Kind | undefined // index.html names the four kinds
   if (tab) switchTab(tab)
 })
 
@@ -2366,7 +2677,7 @@ $('#btn-save-all').addEventListener('click', async () => {
   setActionLabel(button, 'Saving…')
   setBusy(true, 'Saving…')
   try {
-    const res = await api('/api/drafts/save-all', { method: 'POST' })
+    const res = await api<{ savedCount: number }>('/api/drafts/save-all', { method: 'POST' })
     state.saveAllState = 'saved'
     setActionLabel(button, 'Saved')
     setTimeout(() => {
@@ -2381,7 +2692,7 @@ $('#btn-save-all').addEventListener('click', async () => {
       state.saveAllState = 'idle'
       setActionLabel(button, saveAllIdleText())
     }
-    toast(err.message, 'err')
+    toast((err as Error).message, 'err')
   } finally {
     setBusy(false)
   }
@@ -2464,7 +2775,7 @@ function connectEvents() {
   const es = new EventSource(workbenchPath('/api/events'))
   es.onmessage = (ev) => {
     try {
-      const msg = JSON.parse(ev.data)
+      const msg: LiveEvent | null = JSON.parse(ev.data) // server.mjs sends nothing else
       if (!msg?.type || msg.type === 'connected') return
       if (msg.type === 'draft-created') toast(`Draft created for ${msg.id}`, 'ok')
       else if (msg.type === 'draft-saved') toast(`Saved ${msg.id} to the game pack`, 'ok')
