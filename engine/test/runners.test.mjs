@@ -712,10 +712,10 @@ test('all.mjs passes a shortened TMPDIR to child checks and cleans it up on exit
   const outFile = join(bin, 'child-tmpdir.txt')
   mkdirSync(longTmp, { recursive: true })
   try {
-    const shim = join(bin, 'npx')
+    const shim = join(bin, 'cargo') // what the `core` check runs
     writeFileSync(shim, `#!/bin/sh\nprintf '%s' "$TMPDIR" > "${outFile}"\nexit 0\n`)
     chmodSync(shim, 0o755)
-    const r = runNode('test/all.mjs', ['--only', 'types'], {
+    const r = runNode('test/all.mjs', ['--only', 'core'], {
       PATH: `${bin}:${process.env.PATH ?? ''}`,
       TMPDIR: longTmp,
     })

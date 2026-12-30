@@ -11,7 +11,7 @@ once() {
   # (The venv's Python says at start that it has no blake2 hashes: those lines are not the bake's.)
   "$PY" -B -W ignore "$here/bake.py" 2>&1 | grep -v 'hash type blake2\|^ERROR:root:code for hash\|hashlib.py\|__get_builtin_constructor\|__get_openssl_constructor\|globals()\[__func_name\]\|~~~\|^Traceback (most recent call last):$' || true
   node "$here/pack.mjs"
-  node "$here/coverage.mjs"
+  node "$here/coverage.ts"
 }
 if [ "$1" = "--watch" ]; then
   while :; do once; sleep "${2:-300}"; done
