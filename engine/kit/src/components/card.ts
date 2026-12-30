@@ -1,12 +1,14 @@
-// @ts-nocheck
 // Note card. A chalk slab two voxels proud of the page. data-vx-edge names a material for a spine
 // along its inline-start edge, which says what kind of note it is.
 // Markup: <article class="vx-card" data-vx-edge="leaf">...</article>
 
 import { inlineX, watchDirection } from '../plain.ts';
 import { listeners } from './util.ts';
+import type { Model } from '../core/model.ts';
+import type { Live, PartDefinition } from '../core/stage.ts';
 
-export function cardSpine(live, m, depth, height: number = live.H) {
+/** The strip of data-vx-edge's material down the start of a card whose top is at `depth`. */
+export function cardSpine(live: Live, m: Model, depth: number, height: number = live.H): void {
   const edge = live.el.dataset.vxEdge;
   if (!edge) return;
   const width = live.look.round;
@@ -29,10 +31,10 @@ export const card = {
     live.faceZ = d;
   },
 
-  bind(live: { el: Node; rebuild: () => void }) {
+  bind(live) {
     const on = listeners();
     watchDirection(live, on);
     on.watch(live.el, { attributes: true, attributeFilter: ['data-vx-edge'] }, () => live.rebuild());
     return on.done;
   },
-};
+} satisfies PartDefinition;

@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Message scroller. The thread: the kit's scroll area holding messages, which keeps to the
 // newest message while you are at its foot, leaves you alone while you read back, and shows a
 // key when something new has come below.
@@ -29,12 +28,15 @@
 
 import { reducedMotion } from '../core/motion.ts';
 import { listeners } from './util.ts';
+import type { On } from './util.ts';
+import type { PartDefinition } from '../core/stage.ts';
 
 const NEAR = 24; // px: a line of words. Nearer the foot than this is at the foot.
 
 /** The thread's behaviour, with voxels or without. shown(key) is called when the key appears. */
-function wire(slot, on, shown = () => {}) {
-  const root = slot.closest('.vx-scroll'), view = root?.querySelector('.vx-scroll-view'), key = slot.querySelector('button');
+function wire(slot: HTMLElement, on: On, shown: (key: HTMLElement) => void = () => {}) {
+  // A key outside a thread has no root, so it has no view either, and goes no further than the test below.
+  const root = slot.closest<HTMLElement>('.vx-scroll')!, view = root?.querySelector<HTMLElement>('.vx-scroll-view'), key = slot.querySelector('button');
   if (!view || !key) return;
   const gap = () => view.scrollHeight - view.clientHeight - view.scrollTop;
   let stuck = true;   // at the foot, and to be kept there
@@ -44,7 +46,7 @@ function wire(slot, on, shown = () => {}) {
 
   const words = () => {
     const d = slot.dataset;
-    return unseen === 0 ? (d.vxMore || 'More below') : unseen === 1 ? (d.vxOne || '1 new message') : (d.vxMany || '{n} new messages').replace('{n}', unseen);
+    return unseen === 0 ? (d.vxMore || 'More below') : unseen === 1 ? (d.vxOne || '1 new message') : (d.vxMany || '{n} new messages').replace('{n}', unseen as unknown as string); // replace() makes words of a number
   };
   const show = () => {
     const face = key.querySelector(':scope > .vx-label') ?? key, w = words();
@@ -70,13 +72,13 @@ function wire(slot, on, shown = () => {}) {
   }, { passive: true });
   // A hand on the thread takes over from a journey to the foot: the journey is stopped where it
   // is (the browser would finish a smooth scroll it has begun), and the hand moves on from there.
-  const takeOver = (e) => {
-    if (!going || key.contains(e.target)) return;
+  const takeOver = (e: Event) => {
+    if (!going || key.contains(e.target as Node)) return;
     going = false;
     view.scrollTo({ top: view.scrollTop, behavior: 'instant' });
     stuck = gap() <= NEAR;
   };
-  for (const type of ['wheel', 'touchstart', 'pointerdown', 'keydown']) on(root, type, takeOver, { passive: true });
+  for (const type of ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const) on(root, type, takeOver, { passive: true });
 
   // what is in the thread changed, or the thread did: more of it by `added` messages
   const grew = (added: number) => {
@@ -89,12 +91,12 @@ function wire(slot, on, shown = () => {}) {
   const watch = () => { sizes.disconnect(); sizes.observe(view); for (const c of view.children) sizes.observe(c); };
   on.watch(view, { childList: true, subtree: true, characterData: true }, (records) => {
     let added = 0;
-    for (const r of records) if (r.target === view) for (const n of r.addedNodes) if (n.nodeType === 1 && (n.matches('article') || n.querySelector('article'))) added++;
+    for (const r of records) if (r.target === view) for (const n of r.addedNodes as NodeListOf<Element>) if (n.nodeType === 1 && /* so it is an element */ (n.matches('article') || n.querySelector('article'))) added++;
     watch();
     grew(added);
   });
   watch();
-  on({ addEventListener() {}, removeEventListener() { sizes.disconnect(); } }, 'end', grew);
+  on({ addEventListener() {}, removeEventListener() { sizes.disconnect(); } }, 'end', grew as never); // nothing ever calls it: this target only takes back
 
   on(key, 'click', () => { stuck = true; going = true; hide(); foot(true); });
 
@@ -119,4 +121,4 @@ export const messageScroller = {
   },
 
   plain(el, on) { wire(el, on); },
-};
+} satisfies PartDefinition;

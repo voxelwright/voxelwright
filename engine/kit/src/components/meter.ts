@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Meter. Two kinds.
 //   plain:  a channel that fills with leaf, one column of voxels at a time.
 //   growth: a plant in a pot. The value is how far along its life it is.
@@ -9,9 +8,20 @@ import { inlineX, watchDirection } from '../plain.ts';
 import { plant, pot } from '../core/plant.ts';
 import { CALM } from '../core/motion.ts';
 import { listeners, clamp } from './util.ts';
+import type { PartDefinition } from '../core/stage.ts';
 
-const read = (el) => {
-  const p = el.querySelector('progress, meter');
+export interface MeterState {
+  /** Drawn as a plant that grows, or as a bar of separate lamps. */
+  growth: boolean;
+  segmented: boolean;
+  /** It has been built before: a new value is moved to. */
+  built?: boolean;
+  /** The model that stands has been drawn at its value. */
+  posed: boolean;
+}
+
+const read = (el: HTMLElement) => {
+  const p = el.querySelector<HTMLProgressElement | HTMLMeterElement>('progress, meter');
   if (!p) return Number(el.dataset.vxValue || 0);
   const max = Number(p.getAttribute('max') || p.max || 1), min = Number(p.getAttribute('min') || 0);
   return clamp((Number(p.getAttribute('value') ?? p.value) - min) / (max - min || 1), 0, 1);
@@ -71,12 +81,12 @@ export const meter = {
     }
   },
 
-  pose(live: { state: { posed: boolean } }) {
+  pose(live) {
     // first drawing: show the value as it is, with no growing in
     if (!live.state.posed) { live.state.posed = true; meter.step(live, 0); }
   },
 
-  step(live: { state: { posed: boolean } }, dt: number) {
+  step(live, dt) {
     const v = live.spring('v').x;
     const part = live.state.growth ? live.model.byName.plant : live.model.byName.fill;
     return part.grow(v + 0.0001, dt);
@@ -90,4 +100,4 @@ export const meter = {
     on.watch(live.el, { attributes: true, attributeFilter: ['data-vx-kind', 'data-vx-seed', 'data-vx-petal', 'data-vx-pot', 'data-vx-segments', 'data-vx-band'] }, () => live.rebuild());
     return on.done;
   },
-};
+} satisfies PartDefinition<HTMLElement, MeterState>;

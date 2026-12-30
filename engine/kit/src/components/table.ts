@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Table. Words on the surface: no voxels, but for one thing. Between the head and the body there
 // is one groove, cut where the head ends, so a table is written as a table and nothing else.
 // Tool: none; the groove between head and body. Rows are parted by a hairline (css/table.css).
@@ -8,6 +7,7 @@
 //         table inside itself. With no script the groove is the head's own bottom border.
 
 import { hole, halo, warmth } from '../core/light.ts';
+import type { PartDefinition } from '../core/stage.ts';
 
 export const table = {
   name: 'table',
@@ -48,7 +48,7 @@ export const table = {
     }
   },
 
-  pose(live: { glowStrength: number }) { live.glowStrength = halo(0.05) * warmth(live); },
+  pose(live) { live.glowStrength = halo(0.05) * warmth(live); },
 
   bind(live) {
     // the head grows or shrinks (a heading wraps) without the table's own box changing: the
@@ -60,4 +60,4 @@ export const table = {
     watch.observe(head);
     return () => watch.disconnect();
   },
-};
+} satisfies PartDefinition;

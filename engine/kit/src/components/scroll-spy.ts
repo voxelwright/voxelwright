@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Scroll spy. Links to the sections of a page; as the page is scrolled, the link of the section
 // being read is marked, and an accent groove moves to it.
 // Tool: none for the words; the mark is the kit's groove (.vx-groove) in the accent's light.
@@ -15,6 +14,9 @@
 // link pressed is the browser's own jump. With no script the link marked in the markup shows.
 
 
+import type { PartDefinition } from '../core/stage.ts';
+import type { On } from './util.ts';
+
 /** What scrolls a section: the nearest ancestor that scrolls up and down, or null for the page. */
 function scrollerOf(node: HTMLElement) {
   for (let p = node?.parentElement; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
@@ -24,13 +26,13 @@ function scrollerOf(node: HTMLElement) {
   return null;
 }
 
-function wire(el: Element, on) {
-  const mark = el.querySelector('.vx-spy-mark');
-  const links = () => [...el.querySelectorAll('a[href*="#"]')].filter((a) => a.hash.length > 1 && a.pathname === location.pathname && a.host === location.host);
-  const section = (a: { hash: string }) => document.getElementById(decodeURIComponent(a.hash.slice(1)));
+function wire(el: HTMLElement, on: On): void {
+  const mark = el.querySelector<HTMLElement>('.vx-spy-mark');
+  const links = () => [...el.querySelectorAll<HTMLAnchorElement>('a[href*="#"]')].filter((a) => a.hash.length > 1 && a.pathname === location.pathname && a.host === location.host);
+  const section = (a: HTMLAnchorElement) => document.getElementById(decodeURIComponent(a.hash.slice(1)));
   // the word the markup uses for "current" ("location" for a place in a page), kept as written
   const word = links().map((a) => a.getAttribute('aria-current')).find((v) => v && v !== 'false') || 'location';
-  let held: Element | null = null;   // a link the person pressed: it stays current until they scroll by themselves
+  let held: HTMLAnchorElement | null = null;   // a link the person pressed: it stays current until they scroll by themselves
   let asked = 0;     // a frame is asked for
 
   /** The link of the section being read: the last one whose top has reached the line. Null if none is in sight yet. */
@@ -43,7 +45,7 @@ function wire(el: Element, on) {
     const top = box ? box.getBoundingClientRect().top + box.clientTop : 0;
     const pad = parseFloat(getComputedStyle(box ?? page).scrollPaddingTop) || 0;
     const line = top + pad + (Number(el.dataset.vxOffset) || 64);
-    let best: Element | null = null, bestTop = -Infinity, last: Element | null = null, lastTop = -Infinity, head: Element | null = null, headTop = Infinity;
+    let best: HTMLAnchorElement | null = null, bestTop = -Infinity, last: HTMLAnchorElement | null = null, lastTop = -Infinity, head: HTMLAnchorElement | null = null, headTop = Infinity;
     for (const a of all) {
       const s = section(a);
       if (!s) continue;
@@ -61,7 +63,7 @@ function wire(el: Element, on) {
   };
 
   /** Put the groove at a link: beside it in a column, under it in a row. Whole voxels. */
-  const place = (a: Element | null, jump: boolean) => {
+  const place = (a: HTMLAnchorElement | null, jump: boolean) => {
     if (!mark) return;
     el.toggleAttribute('data-vx-none', !a);
     if (!a) return;
@@ -79,7 +81,7 @@ function wire(el: Element, on) {
     if (jump) { void mark.offsetWidth; mark.style.transition = ''; }
   };
 
-  let current: Element | null;
+  let current: HTMLAnchorElement | null | undefined; // not read yet
   const update = (jump = false) => {
     asked = 0;
     const a = reading();
@@ -103,16 +105,16 @@ function wire(el: Element, on) {
   // before its click, so pressing another link lets go of this one and then holds that one.
   const followsScroll = el.hasAttribute('data-vx-follow-scroll');
   if (!followsScroll) {
-    on(el, 'click', (e) => { const a = e.target.closest?.('a'); if (a && links().includes(a) && section(a)) { held = a; update(); } });
+    on(el, 'click', (e) => { const a = (e.target as Element).closest?.('a'); if (a && links().includes(a) && section(a)) { held = a; update(); } });
     const free = () => { held = null; };
-    for (const type of ['scrollend', 'wheel', 'touchstart', 'keydown', 'pointerdown']) on(document, type, free, { capture: true, passive: true });
+    for (const type of ['scrollend', 'wheel', 'touchstart', 'keydown', 'pointerdown'] as const) on(document, type, free, { capture: true, passive: true });
   }
   const sizes = new ResizeObserver(() => update(true));
   const observeSections = () => {
     sizes.disconnect();
     sizes.observe(el);
     if (followsScroll) {
-      for (const target of links().map(section).filter(Boolean)) sizes.observe(target, { box: 'border-box' });
+      for (const target of links().map(section).filter(Boolean) as HTMLElement[]) sizes.observe(target, { box: 'border-box' });
     }
   };
   observeSections();
@@ -122,7 +124,7 @@ function wire(el: Element, on) {
   });
 
   el.setAttribute('data-vx-on', '');
-  on({ addEventListener() {}, removeEventListener() { sizes.disconnect(); if (asked) cancelAnimationFrame(asked); el.removeAttribute('data-vx-on'); } }, 'end', update);
+  on({ addEventListener() {}, removeEventListener() { sizes.disconnect(); if (asked) cancelAnimationFrame(asked); el.removeAttribute('data-vx-on'); } }, 'end', update as never); // nothing ever calls it: this target only takes back
   update(true);
 }
 
@@ -130,4 +132,4 @@ export const scrollSpy = {
   name: 'scroll-spy',
   selector: '.vx-spy',
   plain: wire,
-};
+} satisfies PartDefinition;

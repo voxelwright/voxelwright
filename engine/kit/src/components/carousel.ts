@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Carousel. Slides in a window: a recess that holds one slide at a time. Previous and next are
 // keys under it, and between them a row of lamps in a slot says which slide it is on.
 // Tool: the kit's recess (.vx-recess) for the window and the kit's key (.vx-button) for previous,
@@ -36,6 +35,26 @@ import { hole, halo, byTheme, lightName } from '../core/light.ts';
 import { reducedMotion } from '../core/motion.ts';
 import { cue } from '../core/sound.ts';
 import { listeners } from './util.ts';
+import type { On } from './util.ts';
+import type { PartDefinition } from '../core/stage.ts';
+
+/** Where the carousel is: how many slides, which one is current, and whether it goes on by itself. */
+interface Place { count: number; index: number; playing: boolean }
+/** What changed: the slides themselves, the pause key's words, or only which slide is current. */
+type Change = 'count' | 'words' | '';
+
+interface CarouselState {
+  /** Missing while `wire` has not returned. */
+  c?: Place;
+  /** How many lamps are drawn. */
+  n: number;
+  /** The lamp at a voxel's x. */
+  lampOf: (x: number) => number;
+  /** The lamp of each drawn cube: the studs', then the light's. */
+  of: number[][] | null;
+  /** How far each lamp is lit, 0 to 1. */
+  level: Float32Array;
+}
 
 const EVERY = 5000; // ms a slide, where data-vx-auto gives no number
 const LEAST = 1000; // and never faster than this
@@ -49,17 +68,18 @@ const GLOW = 0.1;
  * changed(what) after each change: 'count' when the slides themselves changed, 'words' when the
  * pause key's words did.
  */
-function wire(lamps, on, changed = () => {}) {
-  const root = lamps.closest('.vx-carousel'), track = root?.querySelector('.vx-carousel-track');
-  const st = { count: 0, index: 0, playing: false };
+function wire(lamps: HTMLElement, on: On, changed: (what: Change) => void = () => {}): Place {
+  // Lamps outside a carousel have no root, so they have no track either, and go no further than the test below.
+  const root = lamps.closest<HTMLElement>('.vx-carousel')!, track = root?.querySelector<HTMLElement>('.vx-carousel-track');
+  const st: Place = { count: 0, index: 0, playing: false };
   if (!track) return st;
-  const mine = (node) => node && node.closest('.vx-carousel') === root;
-  const slides = () => [...track.children].filter((c) => c.classList.contains('vx-carousel-slide'));
-  const keyOf = (way: string) => [...root.querySelectorAll(`[data-vx-step="${way}"]`)].find(mine);
-  const play = [...root.querySelectorAll('[data-vx-play]')].find(mine) ?? null;
+  const mine = (node: Element | null | undefined) => node && node.closest('.vx-carousel') === root;
+  const slides = () => [...track.children].filter((c): c is HTMLElement => c.classList.contains('vx-carousel-slide'));
+  const keyOf = (way: 'prev' | 'next') => [...root.querySelectorAll<HTMLElement>(`[data-vx-step="${way}"]`)].find(mine);
+  const play = [...root.querySelectorAll<HTMLElement>('[data-vx-play]')].find(mine) ?? null;
   const loops = root.hasAttribute('data-vx-auto') && !!play; // it may only run where it can be paused
   const rtl = () => getComputedStyle(track).direction === 'rtl';
-  const named = new WeakSet(); // the slides this part named, and so names again when their number changes
+  const named = new WeakSet<Element>(); // the slides this part named, and so names again when their number changes
 
   // which slide is in the window: the one whose middle is nearest the window's middle
   const nearest = () => {
@@ -69,7 +89,7 @@ function wire(lamps, on, changed = () => {}) {
     return best;
   };
 
-  const off = (key: { getAttribute: (arg0: string) => string; setAttribute: (arg0: string, arg1: string) => void; removeAttribute: (arg0: string) => void }, yes: boolean) => { if (key && yes !== (key.getAttribute('aria-disabled') === 'true')) { if (yes) key.setAttribute('aria-disabled', 'true'); else key.removeAttribute('aria-disabled'); } };
+  const off = (key: HTMLElement | undefined, yes: boolean) => { if (key && yes !== (key.getAttribute('aria-disabled') === 'true')) { if (yes) key.setAttribute('aria-disabled', 'true'); else key.removeAttribute('aria-disabled'); } };
 
   // slide i is the current one: the lamps, the keys and what a screen reader may read follow
   const show = (i: number) => {
@@ -93,7 +113,7 @@ function wire(lamps, on, changed = () => {}) {
 
   // go to slide i: at once where less motion is asked for, or when told to
   let going = -1; // the slide it is on its way to: what is passed on the way is not the current one
-  const go = (i: number, at: string = root.dataset.vxScroll) => {
+  const go = (i: number, at: string | undefined = root.dataset.vxScroll) => {
     const all = slides();
     if (!all.length) return;
     i = Math.max(0, Math.min(all.length - 1, i));
@@ -129,10 +149,10 @@ function wire(lamps, on, changed = () => {}) {
     clearTimeout(timer); timer = 0;
     if (st.playing && (asked || !hovered) && !document.hidden) timer = setTimeout(() => { timer = 0; const n = slides().length; if (n > 1) go((st.index + 1) % n); arm(); }, Math.max(LEAST, Number(root.dataset.vxAuto) || EVERY));
   };
-  const say = (word) => {
-    const face = play.querySelector(':scope > .vx-label') ?? play;
+  const say = (word: string) => {
+    const face = play!.querySelector(':scope > .vx-label') ?? play!; // only run() calls it, where there is a key
     if (face.textContent.trim() === word) return;
-    const text = [...face.childNodes].find((n) => n.nodeType === 3 && n.data.trim());
+    const text = [...face.childNodes].find((n) => n.nodeType === 3 && (n as Text).data.trim()) as Text | undefined;
     if (text) text.data = word; else face.append(word);
     changed('words');
   };
@@ -148,14 +168,14 @@ function wire(lamps, on, changed = () => {}) {
 
   // ---- the hand
   on(root, 'click', (e) => {
-    const key = e.target.closest?.('[data-vx-step], [data-vx-play]');
-    if (!mine(key)) return;
+    const key = (e.target as Element).closest?.<HTMLElement>('[data-vx-step], [data-vx-play]');
+    if (!mine(key)) return; // no key is not mine
     if (key === play) { run(!st.playing, true); return; }
-    if (key.getAttribute('aria-disabled') === 'true') return;
+    if (key!.getAttribute('aria-disabled') === 'true') return;
     if (st.playing) run(false);
-    step(key.dataset.vxStep === 'prev' ? -1 : 1);
+    step(key!.dataset.vxStep === 'prev' ? -1 : 1);
   });
-  on(root, 'keydown', (e) => {
+  on(root, 'keydown', (e: KeyboardEvent & { target: Element }) => { // the focus is in the root
     if (e.altKey || e.ctrlKey || e.metaKey || !(e.target === track || (mine(e.target) && e.target.closest('.vx-carousel-bar')))) return;
     const n = slides().length, onward = rtl() ? 'ArrowLeft' : 'ArrowRight', back = rtl() ? 'ArrowRight' : 'ArrowLeft';
     if (![onward, back, 'Home', 'End'].includes(e.key)) return;
@@ -172,10 +192,10 @@ function wire(lamps, on, changed = () => {}) {
     on(play, 'pointerdown', () => { pressing = true; });
     on(document, 'pointerup', () => { setTimeout(() => { pressing = false; }, 0); });
     on(root, 'focusin', () => { if (st.playing && !asked && !pressing) run(false); });
-    on(root, 'pointerenter', (e: { pointerType: string }) => { if (e.pointerType === 'mouse') { hovered = true; arm(); } });
+    on(root, 'pointerenter', (e) => { if (e.pointerType === 'mouse') { hovered = true; arm(); } });
     on(root, 'pointerleave', () => { hovered = false; arm(); });
     on(document, 'visibilitychange', arm);
-    if (typeof matchMedia === 'function') on(matchMedia('(prefers-reduced-motion: reduce)'), 'change', (e) => { if (e.matches && st.playing && !asked) run(false); });
+    if (typeof matchMedia === 'function') on(matchMedia('(prefers-reduced-motion: reduce)'), 'change', (e: MediaQueryListEvent) => { if (e.matches && st.playing && !asked) run(false); });
   }
 
   // slides added or taken away; the window made wider or narrower (the current slide stays put)
@@ -189,7 +209,7 @@ function wire(lamps, on, changed = () => {}) {
     clearTimeout(timer); cancelAnimationFrame(frame); sizes.disconnect();
     root.removeAttribute('data-vx-on');
     for (const s of slides()) s.inert = false;
-  } }, 'end', show);
+  } }, 'end', show as never); // nothing ever calls it: this target only takes back
 
   show(nearest());
   if (loops) run(!reducedMotion()); else if (!track.hasAttribute('aria-live')) track.setAttribute('aria-live', 'polite');
@@ -229,13 +249,14 @@ export const carousel = {
   pose(live) {
     const { studs, fill } = live.model.byName, s = live.state;
     s.of ??= [studs, fill].map((p) => Array.from({ length: p.count }, (_, i) => s.lampOf(p.rest[i * 3])));
-    for (let i = 0; i < studs.count; i++) studs.scales[i] = s.level[s.of[0][i]] >= 1 ? 0 : 1; // a lit lamp is all light
-    for (let i = 0; i < fill.count; i++) { const p = s.level[s.of[1][i]]; fill.scales[i] = p <= 0 ? 0 : p >= 1 ? 1 : 1 - (1 - p) * (1 - p); }
+    // both are masked, so they have scales
+    for (let i = 0; i < studs.count; i++) studs.scales![i] = s.level[s.of[0][i]] >= 1 ? 0 : 1; // a lit lamp is all light
+    for (let i = 0; i < fill.count; i++) { const p = s.level[s.of[1][i]]; fill.scales![i] = p <= 0 ? 0 : p >= 1 ? 1 : 1 - (1 - p) * (1 - p); }
     live.glowStrength = halo(GLOW) * byTheme(live);
   },
 
   // the light goes out of one lamp and comes on in the next: about 140 ms, or at once
-  step(live, dt: number) {
+  step(live, dt) {
     const s = live.state, at = Math.min(s.n - 1, s.c?.index ?? 0), now = reducedMotion();
     let busy = false;
     for (let i = 0; i < s.n; i++) {
@@ -249,7 +270,7 @@ export const carousel = {
 
   bind(live) {
     const on = listeners();
-    live.state.c = wire(live.el, on, (what: string) => {
+    live.state.c = wire(live.el, on, (what) => {
       if (!live.model) return; // the first call comes before the first model
       if (what === 'words') live.stage.resnapSoon(); // other words on the key: they start on a whole pixel again
       if (live.state.c && live.state.c.count !== live.state.n && what === 'count') live.rebuild(); else live.invalidate();
@@ -259,4 +280,4 @@ export const carousel = {
   },
 
   plain(el, on) { wire(el, on); },
-};
+} satisfies PartDefinition<HTMLElement, CarouselState>;

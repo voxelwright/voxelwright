@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Prose. Words on the surface: no voxels, but for one thing. A quote's rule is a standing groove,
 // cut where the quote's border is, so an article needs no markup of the kit's to get it.
 // Tool: none; the groove for a quote's rule.
@@ -6,6 +5,7 @@
 //         With no script the rule is the quote's own border, in the same place (css/prose.css).
 
 import { hole, halo, warmth } from '../core/light.ts';
+import type { PartDefinition } from '../core/stage.ts';
 
 export const prose = {
   name: 'prose-quote',
@@ -22,5 +22,5 @@ export const prose = {
     hole(live, m, { x: rtl ? W - 1 : 0, y: 0, w: 1, h: H, depth: live.look.groove ?? 1, wall: 'light-warm', floor: 'light-warm' });
   },
 
-  pose(live: { glowStrength: number }) { live.glowStrength = halo(0.05) * warmth(live); },
-};
+  pose(live) { live.glowStrength = halo(0.05) * warmth(live); },
+} satisfies PartDefinition<HTMLQuoteElement>;

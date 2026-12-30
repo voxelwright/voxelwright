@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Avatar. A picture or initials set in a small window cut into the surface.
 // Tool: a window (a hole), lit from its rim by the room's warm light like any well at rest. It has
 // no bezel: nothing moves in it, so its edge is the surface's own. Nothing
@@ -12,6 +11,10 @@
 
 import { hole, halo, warmth, lightName, ring } from '../core/light.ts';
 import { listeners } from './util.ts';
+import type { PartDefinition } from '../core/stage.ts';
+
+/** `deep` is the depth last written for the CSS, in voxels. */
+interface AvatarState { deep?: number }
 
 export const avatar = {
   name: 'avatar',
@@ -20,7 +23,7 @@ export const avatar = {
   glowRadius: 3.2,
   glowStrength: halo(0.05),
 
-  build(live: { el: HTMLTableCellElement; look: { well: number }; W: number; H: number; state: { deep: number } }, m) {
+  build(live, m) {
     const mounted = live.el.dataset.vxMount === 'portrait';
     const D = Math.min(2, live.look.well) * (mounted ? 2 : 1);
     const { walls } = hole(live, m, { depth: D, wall: mounted ? 'gasket' : lightName(live.el, 'light-warm'), floor: 'floor' });
@@ -31,10 +34,10 @@ export const avatar = {
       walls.box(3, live.H, -D, live.W - 6, 1, 1, 'warm-metal');
     }
     // the CSS lays what is in the well on its floor, and must know how deep that is
-    if (live.state.deep !== D) live.el.style.setProperty('--vx-avatar-deep', live.state.deep = D);
+    if (live.state.deep !== D) live.el.style.setProperty('--vx-avatar-deep', (live.state.deep = D) as unknown as string); // setProperty makes words of a number
   },
 
-  pose(live: { glowStrength: number }) { live.glowStrength = halo(0.05) * warmth(live); },
+  pose(live) { live.glowStrength = halo(0.05) * warmth(live); },
 
   bind(live) {
     const on = listeners();
@@ -43,7 +46,7 @@ export const avatar = {
   },
 
   plain(el, on) {
-    const img = el.querySelector(':scope > img');
+    const img = el.querySelector<HTMLImageElement>(':scope > img');
     if (!img) return;
     // data-vx-empty="named" says the name on the well is ours, to take back if the picture comes
     const gone = () => {
@@ -61,4 +64,4 @@ export const avatar = {
     if (!img.getAttribute('src')) gone();
     else if (img.complete) img.decode().catch(() => { if (img.isConnected) gone(); });
   },
-};
+} satisfies PartDefinition<HTMLElement, AvatarState>;
