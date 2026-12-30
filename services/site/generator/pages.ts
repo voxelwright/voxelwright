@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Every page as a pair: HTML for people and Markdown for agents.
 // Each function returns { path, kind, title, description, html, markdown }.
 //
@@ -10,6 +9,52 @@
 import { escapeHtml as e } from "../lib/html.ts";
 import { BUILD_ATTRS, WEAR, cardDate, hero, key, minutesOf, moduleHtml, noteCards, sectionPath, shell, tagLinks } from "./rack.ts";
 import { markdownTwin, postPath, tagPath, sitePath, blogPath, isMounted, HOME } from "../lib/paths.ts";
+import type { Site } from "./build.ts";
+import type { Listing, Tag } from "./compose.ts";
+import type { Hero, Post } from "./posts.ts";
+import type { Section } from "./rack.ts";
+import type { Rendered } from "./render.ts";
+
+/** A page as the layout reads it. The 404 page has no Markdown twin, so no `markdown`. */
+export interface LayoutPage {
+  /** Its address, which ends in "/" (the 404 page's does not). */
+  path: string;
+  /** Which sort of page it is: the layout, the share card and the lists go by it. */
+  kind: string;
+  title: string;
+  description: string;
+  html: string;
+  markdown?: string;
+  /** Sheets of its own, by address in the site's tree. */
+  stylesheets?: string[];
+  /** A script of its own, by address in the site's tree. */
+  script?: string;
+  /** The picture a link to it shows in place of a share card. */
+  hero?: Hero | null;
+  /** True for a post published before its card was painted. */
+  noCard?: boolean;
+  /** The addresses of the notes beside a post, "" for none. */
+  newer?: string;
+  older?: string;
+}
+
+/** One page of the site, as HTML for people and as Markdown for agents. */
+export interface Page extends LayoutPage {
+  markdown: string;
+}
+
+/** What a list of pages needs of one that may not be a whole `Page`. */
+export type PageAddress = Pick<Page, "path" | "description">;
+
+export interface LayoutOptions {
+  /** Add the live-reload script. */
+  dev?: boolean;
+  /** The kit's sheet, as the build named it. */
+  kitCss?: string;
+  siteCss?: string;
+  /** What the rail counts. */
+  all?: Listing;
+}
 
 // in the site's own tree; sitePath puts it under the base
 export const KIT = "/vendor/village/kit";
@@ -17,11 +62,11 @@ export const KIT = "/vendor/village/kit";
 // At night (the system's setting or the Lights key) the same case has its lights down.
 const FITTING = { shell: "walnut", caps: "field", profile: "high", rail: "steady" };
 
-const nav = (base: string | undefined) => [
+const nav = (base: string) => [
   { href: blogPath(base), label: "Blog" },
 ];
 
-function navbar(page: { path: string | undefined }, site: { base: string | undefined; title: string }) {
+function navbar(page: LayoutPage, site: Site) {
   const links = nav(site.base).map(({ href, label }) => `<a href="${href}"${page.path === href ? ' aria-current="page"' : ""}>${label}</a>`);
   // the name goes home: the landing, or the app that owns "/" when the site is mounted below it
   return `<header class="vx-card vx-navbar-surface site-bar" data-vx-bolts="none">
@@ -36,7 +81,7 @@ function navbar(page: { path: string | undefined }, site: { base: string | undef
 </header>`;
 }
 
-function footer(page, site: { base: string; links: { url: string; name: string }[] }, twin: string | null) {
+function footer(page: LayoutPage, site: Site, twin: string | null) {
   const own = [
     twin && `<li><a href="${e(twin)}">This page as Markdown</a></li>`,
     `<li><a href="${sitePath(site.base, "/llms.txt")}">llms.txt</a></li>`,
@@ -44,7 +89,7 @@ function footer(page, site: { base: string; links: { url: string; name: string }
     `<li><a class="site-view" href="?view=2d" hidden>Plain page</a></li>`,
   ].filter(Boolean);
   const elsewhere = site.links?.length
-    ? `<ul aria-label="Elsewhere">${site.links.map((l: { url: string; name: string }) => `<li><a href="${e(l.url)}" rel="me">${e(l.name)}</a></li>`).join("")}</ul>`
+    ? `<ul aria-label="Elsewhere">${site.links.map((l) => `<li><a href="${e(l.url)}" rel="me">${e(l.name)}</a></li>`).join("")}</ul>`
     : "";
   return `<footer class="vx-page-foot site-foot">
 <ul aria-label="This site">${own.join("")}</ul>
@@ -53,7 +98,7 @@ ${elsewhere}
 }
 
 /** `all` is what the rail counts: { posts, sections } of the build ([] for a page made alone). */
-export function layout(page, site, { dev, kitCss = "voxelmorphism.css", siteCss = "site.css", all = { posts: [], sections: [] } } = {}) {
+export function layout(page: LayoutPage, site: Site, { dev, kitCss = "voxelmorphism.css", siteCss = "site.css", all = { posts: [], sections: [] } }: LayoutOptions = {}): string {
   const at = (p: string) => sitePath(site.base, p);
   const twin = markdownTwin(page.path, site.base);
   const canonical = site.origin + page.path;
@@ -74,7 +119,7 @@ ${twin ? `<link rel="canonical" href="${e(canonical)}">
 <link rel="icon" href="${at("/favicon.svg")}" type="image/svg+xml">
 <link rel="stylesheet" href="${at(KIT)}/${kitCss}">
 <link rel="stylesheet" href="${at(`/${siteCss}`)}">
-${(page.stylesheets ?? []).map((href: string) => `<link rel="stylesheet" href="${e(at(href))}">`).join("\n")}
+${(page.stylesheets ?? []).map((href) => `<link rel="stylesheet" href="${e(at(href))}">`).join("\n")}
 ${home ? EARLY : ""}${CLEAR_REALM_KEY}${between(site.base, home)}${speculation(site.base)}</head>
 ${home ? `<body class="vx-page" data-page="home"${page.script ? ' data-boot="page"' : ""}>
 <a class="skip" href="/?view=2d#main">Plain page</a>
@@ -141,29 +186,30 @@ export const CLEAR_REALM_KEY = `<script>try{localStorage.removeItem("village.ai"
 
 export const CARD = { width: 1200, height: 630 };
 const HOME_CARD = "/og/home.png";
-const OWN_CARDS = { home: HOME_CARD, blog: "/og/blog.png", tags: "/og/tags.png" };
+const OWN_CARDS: Record<string, string> = { home: HOME_CARD, blog: "/og/blog.png", tags: "/og/tags.png" };
 
 /**
  * The page's own card, or null when it shows its hero, or the home card (tags, 404, features, draft posts,
  * and a post published live before its card was painted: `noCard`, live.mjs).
  * A path in the site's own tree (static/og/), the same wherever the site is mounted.
  */
-export function shareCard(page) {
+export function shareCard(page: LayoutPage): string | null {
   if (page.hero || page.noCard) return null;
-  // a draft's Markdown twin says so in its front matter (postPage)
-  if (page.kind === "post") return /^draft: true$/m.test(page.markdown) ? null : `/og/blog/${page.path.split("/").at(-2)}.png`;
+  // a draft's Markdown twin says so in its front matter (postPage), and every post has one
+  if (page.kind === "post") return /^draft: true$/m.test(page.markdown!) ? null : `/og/blog/${page.path.split("/").at(-2)}.png`;
   return OWN_CARDS[page.kind] ?? null;
 }
 
 /** Open Graph and Twitter tags, every URL absolute from site.origin. */
-export function shareMeta(page, site) {
+export function shareMeta(page: LayoutPage, site: Site): string {
   const own = shareCard(page);
   const picture = page.hero;
   const image = site.origin + (picture ? page.path + encodeURIComponent(picture.name).replaceAll("%2F", "/") : sitePath(site.base, own ?? HOME_CARD));
   const title = page.kind === "home" ? site.title : page.title;
   const description = page.description || site.description;
   const alt = picture ? picture.alt || title : `A voxel San Francisco at night, seen from Ina Coolbrith Park, with “${own ? title : site.title}” on the park sign`;
-  const tags = [
+  // an entry is empty when the page has no address to name
+  const tags: ([string, string | number] | "" | null)[] = [
     ["og:type", page.kind === "post" ? "article" : "website"],
     ["og:site_name", site.title],
     ["og:title", title],
@@ -181,8 +227,8 @@ export function shareMeta(page, site) {
     ["twitter:image", image],
     ["twitter:image:alt", alt],
   ];
-  return tags
-    .filter(Boolean)
+  // Boolean drops the empty entry
+  return (tags.filter(Boolean) as [string, string | number][])
     .map(([key, value]) => `<meta ${key.startsWith("og:") ? "property" : "name"}="${key}" content="${e(String(value))}">`)
     .join("\n");
 }
@@ -286,12 +332,13 @@ const pageHead = (title: string, lead: string) => `<header class="page-head">
 const count = (n: number, word = "note") => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 /** A module that says there is nothing here yet, and how to hear when there is. */
-const nothingYet = (site: { base: string }, words: string) => moduleHtml("Nothing published yet", `<p>${words}</p>
+const nothingYet = (site: Site, words: string) => moduleHtml("Nothing published yet", `<p>${words}</p>
 ${key("Follow by Atom", { href: sitePath(site.base, "/feed.xml"), main: true })}`, { id: "empty-title", className: "note-none" });
 
-export function blogPage(site: { base: string }, posts) {
+export function blogPage(site: Site, posts: Post[]): Page {
   const feed = sitePath(site.base, "/feed.xml");
   return {
+    // a base given is a path given
     path: blogPath(site.base), kind: "blog", title: "Blog", description: `All posts on ${site.title}.`,
     html: `${hero(site)}
 ${posts.length ? noteCards(posts, site.base) : nothingYet(site, "The first post is on its way. Follow the feed to hear when it lands.")}`,
@@ -302,7 +349,7 @@ ${posts.length ? noteCards(posts, site.base) : nothingYet(site, "The first post 
 }
 
 /** One of the rail's sections: the notes whose tags put them in it (`section.posts`). */
-export function sectionPage(site: { base: string }, section) {
+export function sectionPage(site: Site, section: Section): Page {
   const { name, slug, posts } = section;
   return {
     path: sectionPath(site.base, slug), kind: "section", title: name, description: `Notes about ${name} on ${site.title}.`,
@@ -312,7 +359,7 @@ ${posts.length ? noteCards(posts, site.base) : nothingYet(site, "The first note 
   };
 }
 
-export function tagsPage(site: { base: string }, tags) {
+export function tagsPage(site: Site, tags: Map<string, Tag>): Page {
   const list = [...tags.values()].sort((a, b) => a.name.localeCompare(b.name));
   return {
     path: sitePath(site.base, "/tags/"),
@@ -327,7 +374,7 @@ ${list.map((t) => `<li><a class="vx-craft-link" href="${tagPath(site.base, t.nam
   };
 }
 
-export function tagPage(site: { base: string }, tag) {
+export function tagPage(site: Site, tag: Tag): Page {
   return {
     path: tagPath(site.base, tag.name),
     kind: "tag",
@@ -340,9 +387,9 @@ ${noteCards(tag.posts, site.base)}`,
 }
 
 /** `newer` and `older` are the notes beside this one in the list: what Prev and Next open. */
-export function postPage(site: { base: string }, post: { slug: string }, rendered: { html: string; feedHtml: string; markdown: string } | undefined, { newer, older } = {}) {
-  const beside = (p: { slug: string }) => (p ? postPath(site.base, p.slug) : "");
-  const step = (label: string, corner: string, p: { title: string }) => key(label, { href: beside(p), corner: p ? corner : "", off: !p, attrs: p ? `title="${e(p.title)}"` : "" });
+export function postPage(site: Site, post: Post, rendered: Rendered, { newer, older }: { newer?: Post; older?: Post } = {}): Page {
+  const beside = (p: Post | undefined) => (p ? postPath(site.base, p.slug) : "");
+  const step = (label: string, corner: string, p: Post | undefined) => key(label, { href: beside(p), corner: p ? corner : "", off: !p, attrs: p ? `title="${e(p.title)}"` : "" });
   const html = `<div class="post-progress" aria-hidden="true"><i></i></div>
 <article class="vx-craft-module post" data-slug="${e(post.slug)}" aria-labelledby="post-title">
 <div class="post-back">${key("Back", { href: blogPath(site.base), corner: "Esc", attrs: 'aria-label="Back to all notes"' })}</div>
@@ -385,7 +432,7 @@ ${rendered.html}
 // ways out. The fog is CSS and stands still on its own (no script, reduced motion); with motion
 // allowed, static/lost/fog.js drifts it on a 2D canvas and lets the pointer clear it. It is
 // served for every unknown address, at any depth, so every URL here is absolute.
-export function notFoundPage(site: { base: string }) {
+export function notFoundPage(site: Site): LayoutPage {
   const at = (p: string) => sitePath(site.base, p);
   return {
     path: "/404.html",
@@ -416,7 +463,7 @@ export function notFoundPage(site: { base: string }) {
 
 // ---------------------------------------------------------------------------
 
-export function postListHtml(posts, base: string) {
+export function postListHtml(posts: Post[], base: string): string {
   if (!posts.length) return "";
   return `<ul class="vx-list-group post-list">\n${posts
     .map(
@@ -426,11 +473,11 @@ export function postListHtml(posts, base: string) {
     .join("\n")}\n</ul>`;
 }
 
-function postListMd(posts, site: { base: string }) {
+function postListMd(posts: Post[], site: Site) {
   return posts.map((p) => `- [${p.title}](${site.origin}${markdownTwin(postPath(site.base, p.slug), site.base)}) (${p.date})${p.summary ? `: ${p.summary}` : ""}`).join("\n");
 }
 
-export function formatDate(iso: string) {
+export function formatDate(iso: string): string {
   return new Date(iso + "T00:00:00Z").toLocaleDateString("en", { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" });
 }
 

@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The blog's shell and its parts: a page built as rack hardware (engine/kit/css/hardware-*.css).
 //
 // A header with two lamps, the Light knob and the engine's state; a side rail of note sections; a
@@ -9,29 +8,53 @@
 import { HARDWARE_BUILD_EVENT, HARDWARE_BUILD_KEY, HARDWARE_PICKED_KEY, HARDWARE_PRESETS, SWITCH_SOUNDS, resolveHardwareBuild } from "voxelmorphism/hardware-theme";
 import { escapeHtml as e } from "../lib/html.ts";
 import { blogPath, HOME, markdownTwin, postPath, sitePath, tagPath } from "../lib/paths.ts";
+import type { SectionConfig, Site } from "./build.ts";
+import type { Listing } from "./compose.ts";
+import type { LayoutPage, Page } from "./pages.ts";
+import type { Post } from "./posts.ts";
+
+/** A rail section with the notes in it. */
+export interface Section extends SectionConfig {
+  posts: Post[];
+}
+
+/** A keycap's settings (`key`). */
+export interface KeyOptions {
+  href?: string;
+  /** The shortcut etched on it. */
+  corner?: string;
+  main?: boolean;
+  /** More attributes, already escaped. */
+  attrs?: string;
+  className?: string;
+  /** A picture of a key, for a card that is itself the link. */
+  plain?: boolean;
+  off?: boolean;
+}
 
 export const WORLD_URL = "https://voxels.world";
 const REPO_URL = "https://github.com/voxelwright/voxelwright";
 
 /** The finishes on every page's strip, by the kit's preset. */
-export const FINISHES = { "obsidian-walnut": "Obsidian", "atomic-purple": "Atomic Purple", "atomic-jade": "Atomic Jade", "glossy-white-ceramic": "Ceramic" };
+export const FINISHES: Record<string, string> = { "obsidian-walnut": "Obsidian", "atomic-purple": "Atomic Purple", "atomic-jade": "Atomic Jade", "glossy-white-ceramic": "Ceramic" };
 /** The quick builds on Finish & Fittings: the strip's four and two more. */
-const BUILDS = { "obsidian-walnut": "Obsidian", "atomic-purple": "Atomic Purple", "atomic-jade": "Atomic Jade", "bay-mist-horizon": "Bay Mist", "glossy-white-ceramic": "Ceramic", "carbon-low-pro": "Carbon" };
+const BUILDS: Record<string, string> = { "obsidian-walnut": "Obsidian", "atomic-purple": "Atomic Purple", "atomic-jade": "Atomic Jade", "bay-mist-horizon": "Bay Mist", "glossy-white-ceramic": "Ceramic", "carbon-low-pro": "Carbon" };
 
-export const sectionPath = (base: string, slug) => sitePath(base, `/topics/${slug}/`);
-export const fittingsPath = (base: string) => sitePath(base, "/fittings/");
-export const aboutPath = (base: string) => sitePath(base, "/about/");
+export const sectionPath = (base: string, slug: string) => sitePath(base, `/topics/${slug}/`);
+export const fittingsPath = (base: string): string => sitePath(base, "/fittings/");
+export const aboutPath = (base: string): string => sitePath(base, "/about/");
 
-const has = (section: { tags: string | string[] }, post: { tags: string[] }) => post.tags.some((t: string) => section.tags.includes(t.toLowerCase()));
+const has = (section: SectionConfig, post: Post) => post.tags.some((t) => section.tags.includes(t.toLowerCase()));
 /** The rail's sections (site.config.mjs) with the notes whose tags put them there. */
-export const sections = (site: { base: string }, posts) => (site.sections ?? []).map((s: { tags: string | string[] }) => ({ ...s, posts: posts.filter((p: { tags: string[] }) => has(s, p)) }));
+export const sections = (site: Site, posts: Post[]): Section[] => (site.sections ?? []).map((s) => ({ ...s, posts: posts.filter((p) => has(s, p)) }));
 
 // ---------------------------------------------------------------------------
 // The build a page wears. The page is written in the default one; a saved one is put on by a script
 // at the top of the body, before anything is painted.
 
 const kebab = (key: string) => key.replace(/[A-Z]/g, (letter) => "-" + letter.toLowerCase());
-const matFor = Object.fromEntries(Object.values(HARDWARE_PRESETS).map(({ build }) => [build.enclosure, build.enclosure === "jade-poly" ? "forest-weave" : build.deskMat]));
+// The kit's types give every preset the default build's own values, hence the `as string` below.
+const matFor = Object.fromEntries(Object.values(HARDWARE_PRESETS).map(({ build }) => [build.enclosure, (build.enclosure as string) === "jade-poly" ? "forest-weave" : build.deskMat]));
 const standard = resolveHardwareBuild();
 /** The default build as attributes, for the page's root. */
 export const BUILD_ATTRS = Object.entries(standard).map(([k, v]) => ` data-vx-${kebab(k)}="${e(String(v))}"`).join("")
@@ -39,7 +62,7 @@ export const BUILD_ATTRS = Object.entries(standard).map(([k, v]) => ` data-vx-${
 
 // What each finish changes in the default build, for one that came on a link from the game (`linkWithFinish`): it is
 // worn from the first paint here, and kept by static/rack.js (`takeFinish`).
-const changes = Object.fromEntries(Object.entries(HARDWARE_PRESETS).map(([id, { build }]) => [id, Object.fromEntries(Object.entries(build).filter(([k, v]) => v !== standard[k]))]));
+const changes = Object.fromEntries(Object.entries(HARDWARE_PRESETS).map(([id, { build }]) => [id, Object.fromEntries(Object.entries(build).filter(([k, v]) => v !== standard[k as keyof typeof standard]))]));
 
 // Also run again when the page comes back from the back/forward cache, when one prepared ahead is
 // opened, and when a finish is chosen here or in another tab, so no page shows an old finish.
@@ -79,7 +102,7 @@ export const WEAR = `<script>
  * is static/rack.js's (data-press), or the bench's for Space. A key with neither is a picture of one, for a card that is
  * itself the link.
  */
-export function key(label: string | { href: string | undefined }, { href, corner, main = false, attrs = "", className = "", plain = false, off = false } = {}) {
+export function key(label: string, { href, corner, main = false, attrs = "", className = "", plain = false, off = false }: KeyOptions = {}): string {
   const cap = `<span class="vx-craft-cap">${corner ? `<span class="vx-craft-corner" aria-hidden="true">${e(corner)}</span>` : ""}<span class="vx-craft-legend">${label}</span></span>`;
   const kind = main ? ' data-vx-kind="main"' : "";
   const press = corner && !plain ? `${corner === "Space" ? "" : ` data-press="${e(corner)}"`} aria-keyshortcuts="${e(corner === "Esc" ? "Escape" : corner)}"` : "";
@@ -93,7 +116,7 @@ const away = 'rel="noopener"';
 const arrow = '<span aria-hidden="true"> ↗</span>';
 
 /** A module with a title and an optional pill at the end of its head. */
-export function moduleHtml(title: string, body: string, { pill = "", id = "", className = "" }: { id?: string; className?: string; pill?: string } = {}) {
+export function moduleHtml(title: string, body: string, { pill = "", id = "", className = "" }: { id?: string; className?: string; pill?: string } = {}): string {
   return `<section class="vx-craft-module rack-module${className ? " " + className : ""}"${id ? ` aria-labelledby="${id}"` : ""}>
 <header class="rack-module-head"><h2 class="vx-craft-title"${id ? ` id="${id}"` : ""}>${e(title)}</h2>${pill ? `<span class="vx-craft-tag">${e(pill)}</span>` : ""}</header>
 ${body}
@@ -102,7 +125,7 @@ ${body}
 
 const lampPart = '<span class="vx-craft-dome" aria-hidden="true"><i></i></span>';
 
-function header(page: { path: string | undefined }, site: { base: string; title: string; origin: string | URL }) {
+function header(page: LayoutPage, site: Site) {
   const blog = blogPath(site.base);
   return `<header class="vx-craft-bar site-bar">
 <div class="rack-brand">
@@ -121,7 +144,8 @@ function header(page: { path: string | undefined }, site: { base: string; title:
 }
 const FIND = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg>';
 
-function rail(page: { path: string; kind: string }, site: { base: string | undefined }, all) {
+function rail(page: LayoutPage, site: Site, all: Listing) {
+  // a base given is a path given, hence the `!` on blogPath below
   const { base } = site;
   const link = (href: string, label: string, count: number, current: string) =>
     `<li><a class="vx-craft-link" href="${href}"${current ? ` aria-current="${current}"` : ""}><span>${e(label)}</span>${count ? `<span class="vx-craft-count">${count}<span class="aloud"> ${count === 1 ? "note" : "notes"}</span></span>` : ""}</a></li>`;
@@ -140,7 +164,7 @@ ${link(aboutPath(base), "About", 0, here(aboutPath(base)))}
 }
 
 /** The page's words elsewhere: its Markdown twin, the index for agents, the feed, the tags. */
-function foot(site: { base: string; origin: string | URL }, twin: string | null) {
+function foot(site: Site, twin: string | null) {
   const at = (p: string) => sitePath(site.base, p);
   return `<footer class="site-foot">
 <ul aria-label="This page for machines">
@@ -154,15 +178,15 @@ ${twin ? `<li><a href="${e(twin)}" data-export="markdown">Markdown${arrow}</a></
 
 const finishKeys = () => Object.entries(FINISHES).map(([id, label], i) => `<button class="vx-craft-seg" type="button" data-finish value="${id}" aria-pressed="${i === 0}">${label}</button>`).join("");
 
-const tools = (page: { kind: string }) => page.kind === "fittings" ? "" : `<div class="rack-tools" data-live>
+const tools = (page: LayoutPage) => page.kind === "fittings" ? "" : `<div class="rack-tools" data-live>
 <div class="rack-finishes"><span class="vx-craft-label" id="finish-label">Hardware finish:</span>
 <div class="vx-craft-strip" role="group" aria-labelledby="finish-label">${finishKeys()}</div></div>
 <button class="rack-find vx-craft-well" type="button" data-open="palette" aria-haspopup="dialog" aria-keyshortcuts="Meta+K Control+K"><kbd><span class="on-mac">⌘K</span><span class="on-pc">Ctrl K</span></kbd><span>Search notes…</span></button>
 </div>`;
 
 // A note's keys under the thumb. "3D" is the city; the finishes open above the bar.
-function dock(site: { base: string | undefined }, page: { newer: string }) {
-  const oct = (label: string, name: string, href: string, lit?: boolean) => (href
+function dock(site: Site, page: LayoutPage) {
+  const oct = (label: string, name: string, href: string | undefined, lit?: boolean) => (href
     ? `<li><a class="vx-craft-octagon" href="${e(href)}"${lit ? " data-lit" : ""} aria-label="${e(name)}"><span>${label}</span></a></li>`
     : `<li><span class="vx-craft-octagon" aria-disabled="true"><span>${label}</span></span></li>`);
   return `<nav class="rack-dock" aria-label="Note keys">
@@ -181,7 +205,7 @@ ${oct("3D", "Play in the 3D city", WORLD_URL, true)}
 }
 
 /** The body of a blog page, from the rack's header to its foot. */
-export function shell(page, site: { base: string | undefined }, all) {
+export function shell(page: LayoutPage, site: Site, all: Listing): string {
   const twin = markdownTwin(page.path, site.base);
   // the 404 page is a picture with a sign in it: the header, and nothing beside the picture
   if (page.kind === "not-found") return `${header(page, site)}
@@ -203,13 +227,13 @@ ${foot(site, twin)}
 // ---------------------------------------------------------------------------
 // Notes
 
-export const minutesOf = (post) => Math.max(1, Math.round(post.body.trim().split(/\s+/).length / 220));
-export const cardDate = (iso: string) => new Date(iso + "T00:00:00Z").toLocaleDateString("en", { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" });
+export const minutesOf = (post: Post): number => Math.max(1, Math.round(post.body.trim().split(/\s+/).length / 220));
+export const cardDate = (iso: string): string => new Date(iso + "T00:00:00Z").toLocaleDateString("en", { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" });
 
 /** Notes as bolted cards. The whole card is the title's link; its key shows which number opens it. */
-export function noteCards(posts, base: string, { heading = "h2" } = {}) {
+export function noteCards(posts: Post[], base: string, { heading = "h2" }: { heading?: string } = {}): string {
   return `<ol class="note-cards" role="list">
-${posts.map((p, i: number) => `<li class="vx-craft-module note-card">
+${posts.map((p, i) => `<li class="vx-craft-module note-card">
 <${heading} class="note-title"><a href="${postPath(base, p.slug)}"${i < 9 ? ` data-press="${i + 1}" aria-keyshortcuts="${i + 1}"` : ""}>${e(p.title)}</a></${heading}>
 <p class="vx-craft-label note-kicker">${[...(p.draft ? ['<span class="vx-badge">Draft</span>'] : []), ...(p.tags.length ? [e(p.tags.join(", "))] : []), `${minutesOf(p)} min read`].join(" · ")}</p>
 ${p.summary ? `<p class="note-summary">${e(p.summary)}</p>` : ""}
@@ -223,7 +247,7 @@ ${p.summary ? `<p class="note-summary">${e(p.summary)}</p>` : ""}
 // hero-phone.webp (3 to 2) beside it for a narrow screen. Until there is one the window shows a
 // contour map drawn in CSS (static/site.css), and nothing stands in for the picture. The build says
 // which of the two files there are (`site.rackPictures`).
-function heroPicture(site: { blogLead: string }) {
+function heroPicture(site: Site) {
   const there = site.rackPictures ?? [];
   if (!there.includes("hero.webp")) return "";
   const at = (p: string) => sitePath(site.base, "/rack/" + p);
@@ -231,7 +255,7 @@ function heroPicture(site: { blogLead: string }) {
   return `<picture>${phone}<img src="${at("hero.webp")}" alt="${e(site.heroAlt ?? "Voxel San Francisco")}" fetchpriority="high"></picture>\n`;
 }
 
-export function hero(site: { blogLead: string }) {
+export function hero(site: Site): string {
   const picture = heroPicture(site);
   return `<section class="vx-craft-cheeks rack-hero" aria-labelledby="hero-title">
 <div class="vx-craft-window${picture ? "" : " rack-hero-map"}">
@@ -261,11 +285,11 @@ const TREE = [
 ];
 const ABOUT = "Indie game developer and systems engineer building Voxelwright (MPL-2.0) and voxels.world: a custom Rust, WebAssembly and WebGPU engine that streams 155 km² of voxel San Francisco in desktop and mobile browsers.";
 
-export function aboutPage(site: { base: string }) {
-  const links = [
+export function aboutPage(site: Site): Page {
+  const links: [name: string, url: string, rel?: string][] = [
     ["voxels.world", WORLD_URL],
     ["GitHub", REPO_URL],
-    ...(site.links ?? []).filter((l: { name: string }) => l.name !== "GitHub").map((l) => [l.name, l.url, "me"]),
+    ...(site.links ?? []).filter((l) => l.name !== "GitHub").map((l): [string, string, string] => [l.name, l.url, "me"]),
     ["Atom feed", sitePath(site.base, "/feed.xml")],
   ];
   const html = `<h1 class="aloud">About</h1>
@@ -285,17 +309,17 @@ ${moduleHtml("Links & feeds", `<ul class="about-links">${links.map(([name, url, 
 // Finish & Fittings: the studio's bench (services/deploy/finish-page.mjs) as a page of the blog.
 // static/fittings.js tries a build on; Apply saves it for every page.
 
-const ENCLOSURES = { "walnut-bronze": "Walnut", "graphite-walnut": "Graphite", "forged-carbon": "Carbon", "glazed-ceramic": "Ceramic", "jade-poly": "Atomic Jade", "purple-poly": "Atomic Purple" };
-const CAPS = { "sculpted-pbt": "Opaque PBT", "ridgeline-pbt": "Ridgeline PBT", "clear-poly": "Clear Poly", "frosted-purple": "Frosted Color" };
-const LENSES = { "#FF4726": "Vermilion", "#FF9E3B": "Amber", "#38DB92": "Emerald", "#4BE8FF": "Ice Cyan", "#A978FF": "Violet", "#EC75BB": "Prism" };
+const ENCLOSURES: Record<string, string> = { "walnut-bronze": "Walnut", "graphite-walnut": "Graphite", "forged-carbon": "Carbon", "glazed-ceramic": "Ceramic", "jade-poly": "Atomic Jade", "purple-poly": "Atomic Purple" };
+const CAPS: Record<string, string> = { "sculpted-pbt": "Opaque PBT", "ridgeline-pbt": "Ridgeline PBT", "clear-poly": "Clear Poly", "frosted-purple": "Frosted Color" };
+const LENSES: Record<string, string> = { "#FF4726": "Vermilion", "#FF9E3B": "Amber", "#38DB92": "Emerald", "#4BE8FF": "Ice Cyan", "#A978FF": "Violet", "#EC75BB": "Prism" };
 const PRISM = "#EC75BB";
-const MATS = { "dark-weave": "Dark Weave", "sf-topo": "SF Topo", oatmeal: "Oatmeal", "dove-felt": "Dove Felt", plum: "Plum" };
+const MATS: Record<string, string> = { "dark-weave": "Dark Weave", "sf-topo": "SF Topo", oatmeal: "Oatmeal", "dove-felt": "Dove Felt", plum: "Plum" };
 const LAMPS = [["Amber", "#c47c3c"], ["Tide", "#3a95ac"], ["Lilac", "#aa86c9"], ["Ember", "#da5b35"]];
 
-export function fittingsPage(site: { base: string }) {
+export function fittingsPage(site: Site): Page {
   const chip = (id: string) => `<span class="vx-craft-swatch-bore"><i data-sample="${id}"></i></span>`;
   const lens = (id: string) => `<span class="vx-craft-dome"${id === PRISM ? " data-prism" : ""} style="--vx-lamp:${id}"><i></i></span>`;
-  const swatches = (field: string, items: { [s: string]: unknown } | ArrayLike<unknown>, face = chip) => Object.entries(items).map(([id, label]) => `<button class="vx-craft-swatch" type="button" data-field="${field}" value="${id}" aria-pressed="false">${face(id)}<span>${label}</span></button>`).join("");
+  const swatches = (field: string, items: Record<string, string>, face = chip) => Object.entries(items).map(([id, label]) => `<button class="vx-craft-swatch" type="button" data-field="${field}" value="${id}" aria-pressed="false">${face(id)}<span>${label}</span></button>`).join("");
   const led = '<i class="vx-craft-led" aria-hidden="true"></i>';
   const capKey = (label: string, attrs: string) => `<button class="vx-craft-key" type="button" ${attrs}><span class="vx-craft-cap"><span class="vx-craft-legend">${label}</span></span>${led}</button>`;
   const etched = (arrow: string) => `<kbd aria-hidden="true">${arrow}</kbd>`;
@@ -306,7 +330,7 @@ ${body}</section>`;
 <h1 class="page-title">Finish &amp; Fittings</h1>
 <p>Customize your hardware kit. Every page here follows your build.</p>
 <noscript><p>Trying on a build needs JavaScript. The blog reads the same without it.</p></noscript>
-<div class="vx-craft-strip fit-builds" role="group" aria-label="Quick builds" data-live>${Object.entries(BUILDS).map(([id, label]) => `<button class="vx-craft-seg fit-build" type="button" data-preset="${id}" aria-pressed="false"><i data-sample="${HARDWARE_PRESETS[id].build.enclosure}"></i>${label}</button>`).join("")}</div>
+<div class="vx-craft-strip fit-builds" role="group" aria-label="Quick builds" data-live>${Object.entries(BUILDS).map(([id, label]) => `<button class="vx-craft-seg fit-build" type="button" data-preset="${id}" aria-pressed="false"><i data-sample="${HARDWARE_PRESETS[id as keyof typeof HARDWARE_PRESETS].build.enclosure}"></i>${label}</button>`).join("")}</div>
 </header>
 <section class="fit-stage" aria-label="Preview">
 <div class="vx-craft-mat fit-mat">
@@ -348,7 +372,7 @@ ${key("Apply to workspace", { main: true, attrs: 'id="apply"' })}
 // ---------------------------------------------------------------------------
 
 /** What the palette searches (static/rack/palette.js): every note's words, asked for on first use. */
-export function notesJson(site: { base: string }, posts) {
+export function notesJson(site: Site, posts: Post[]): string {
   const words = (body: string) => body
     .replace(/<!--[\s\S]*?-->|<script[\s\S]*?<\/script>|<[^>]+>/g, " ")
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
@@ -357,4 +381,4 @@ export function notesJson(site: { base: string }, posts) {
   return JSON.stringify(posts.map((p) => ({ title: p.title, url: postPath(site.base, p.slug), summary: p.summary, tags: p.tags, date: cardDate(p.date), minutes: minutesOf(p), text: words(p.body) })));
 }
 
-export const tagLinks = (site: { base: string }, post: { slug: string }) => post.tags.map((t: string) => `<a href="${tagPath(site.base, t)}">${e(t)}</a>`).join(", ");
+export const tagLinks = (site: Site, post: Post): string => post.tags.map((t) => `<a href="${tagPath(site.base, t)}">${e(t)}</a>`).join(", ");

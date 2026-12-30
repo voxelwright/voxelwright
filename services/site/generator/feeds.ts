@@ -1,17 +1,20 @@
-// @ts-nocheck
 // llms.txt, Atom feed, sitemap and robots.txt.
 import { escapeHtml as x } from "../lib/html.ts";
 import { frontTwin, markdownTwin, postPath, sitePath } from "../lib/paths.ts";
+import type { Site } from "./build.ts";
+import type { Page, PageAddress } from "./pages.ts";
+import type { Post } from "./posts.ts";
+import type { Rendered } from "./render.ts";
 
 /**
  * https://llmstxt.org: H1, a blockquote summary, then H2 sections of links. `fronts` are the personal front pages at the
  * origin's "/" and "/lite/" (generator/front.ts) when the site is mounted below it and the front page is built.
  */
-export function llmsTxt(site: { base: string }, posts, pages, fronts = []) {
+export function llmsTxt(site: Site, posts: Post[], pages: Page[], fronts: PageAddress[] = []): string {
   const abs = (p: string) => site.origin + markdownTwin(p, site.base);
   const at = (p: string) => site.origin + sitePath(site.base, p);
   // posts have their own section
-  const pageLinks = pages.filter((p: { kind: string }) => p.kind !== "post");
+  const pageLinks = pages.filter((p) => p.kind !== "post");
   return [
     `# ${site.title}`,
     "",
@@ -36,7 +39,7 @@ export function llmsTxt(site: { base: string }, posts, pages, fronts = []) {
   ].join("\n");
 }
 
-export function atomFeed(site: { base: string }, posts, renderedBySlug) {
+export function atomFeed(site: Site, posts: Post[], renderedBySlug: Map<string, Rendered>): string {
   const updated = posts.length ? `${posts[0].date}T00:00:00Z` : "1970-01-01T00:00:00Z";
   const entries = posts.slice(0, 30).map((p) => {
     const url = site.origin + postPath(site.base, p.slug);
@@ -47,9 +50,9 @@ export function atomFeed(site: { base: string }, posts, renderedBySlug) {
     <link rel="alternate" type="text/markdown" href="${x(site.origin + markdownTwin(postPath(site.base, p.slug), site.base))}"/>
     <published>${p.date}T00:00:00Z</published>
     <updated>${p.date}T00:00:00Z</updated>
-${p.tags.map((t: string) => `    <category term="${x(t)}"/>`).join("\n")}
+${p.tags.map((t) => `    <category term="${x(t)}"/>`).join("\n")}
     <summary>${x(p.summary)}</summary>
-    <content type="html">${x(renderedBySlug.get(p.slug).feedHtml)}</content>
+    <content type="html">${x(renderedBySlug.get(p.slug)!.feedHtml)}</content>
   </entry>`;
   });
   return `<?xml version="1.0" encoding="utf-8"?>
@@ -67,7 +70,7 @@ ${entries.join("\n")}
 }
 
 /** Every page, and the personal front pages ("/", "/lite/") first when `fronts` are given (see llmsTxt). */
-export function sitemap(site: { base: string }, pages, posts, fronts = []) {
+export function sitemap(site: Site, pages: Page[], posts: Post[], fronts: PageAddress[] = []): string {
   const dates = new Map(posts.map((p) => [postPath(site.base, p.slug), p.date]));
   const urls = [...fronts, ...pages]
     .filter((p) => p.path.endsWith("/"))
@@ -99,7 +102,7 @@ const AI_CRAWLERS = [
   "MistralAI-User",
 ];
 
-export function robotsTxt(site) {
+export function robotsTxt(site: Site): string {
   return [
     "# People, search engines and AI agents are all welcome.",
     `# Markdown versions of every page: see ${sitePath(site.base, "/llms.txt")}`,
