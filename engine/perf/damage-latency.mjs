@@ -12,6 +12,9 @@ const limits = {
   confirmedPresented: { p95Ms: 50, maxMs: 100 },
   recoveryMs: 2000,
 }
+// Chromium rounds the page and worker clocks separately. Allow two
+// 100 µs ticks plus rounding of the epoch offset only across threads.
+const crossClockSlackMs = .201
 const valid = n => Number.isFinite(n) && n >= 0
 const count = n => Number.isSafeInteger(n) && n >= 0
 
@@ -37,16 +40,16 @@ export function analyzeDamageRun(raw, budgets = {}) {
     }
     last = Math.max(last, impactMs)
     ready = Math.max(ready, row.appliedMs ?? impactMs)
-    const delta = (key, from, to) => {
-      if (valid(from) && valid(to) && to >= from) stages[key].push(to - from)
+    const delta = (key, from, to, slack = 0) => {
+      if (valid(from) && valid(to) && to >= from - slack) stages[key].push(Math.max(0, to - from))
     }
     const first = [predictedPresentedMs, confirmedPresentedMs].filter(valid)
     delta('impactToFirstPresentedMs', impactMs, Math.min(...first))
     delta('impactToConfirmedPresentedMs', impactMs, confirmedPresentedMs)
     delta('impactToWorkerPostMs', impactMs, workerPostMs)
     delta('workerTurnMs', workerStartMs, workerDoneMs)
-    delta('returnToPageMs', workerDoneMs, replyMs)
-    if (workerStartMs < workerPostMs || confirmedPresentedMs < replyMs ||
+    delta('returnToPageMs', workerDoneMs, replyMs, crossClockSlackMs)
+    if (workerStartMs < workerPostMs - crossClockSlackMs || confirmedPresentedMs < replyMs ||
         (row.appliedMs != null && (!valid(row.appliedMs) || row.appliedMs < replyMs || row.appliedMs > confirmedPresentedMs)) ||
         (predictedPresentedMs != null && (!valid(predictedPresentedMs) || predictedPresentedMs < impactMs))) {
       missing.push('inconsistent stage timestamps for intent ' + row.intent)
@@ -67,7 +70,8 @@ export function analyzeDamageRun(raw, budgets = {}) {
   }
   const recoveryLimit = budgets.recoveryMs ?? limits.recoveryMs
   if (!valid(recoveryLimit)) throw Error('invalid recovery budget')
-  let recoveryMs = null, unresolvedAtEnd = null, peakSupportDepth = 0, forcedFlushes = 0, previous = -Infinity
+  let recoveryMs = null, firstDrainMs = null, unresolvedAtEnd = null
+  let peakSupportDepth = 0, forcedFlushes = 0, previous = -Infinity
   for (const s of samples) {
     if (!valid(s.atMs) || s.atMs < previous || !count(s.supportDepth) ||
         (s.postedMs != null && (!valid(s.postedMs) || s.postedMs > s.atMs)) ||
@@ -86,14 +90,17 @@ export function analyzeDamageRun(raw, budgets = {}) {
     if (s.action && !s.supportDepth) continue
     unresolvedAtEnd = s.supportDepth !== 0 || s.owedSimMs !== 0
     if (unresolvedAtEnd) recoveryMs = null
-    else recoveryMs ??= s.atMs - last
+    else {
+      firstDrainMs ??= s.atMs - last
+      recoveryMs ??= s.atMs - last
+    }
   }
   if (unresolvedAtEnd === null) missing.push('no worker sample after the last impact')
   if (unresolvedAtEnd) failures.push('support or simulation backlog unresolved at end')
   if (recoveryMs > recoveryLimit) failures.push('recovery exceeds ' + recoveryLimit + ' ms')
   return { verdict: failures.length ? 'FAIL' : missing.length ? 'INCOMPLETE' : 'PASS',
     reasons: [...new Set([...failures, ...missing])], presentationSource,
-    impacts: impacts.length, ...metrics, recoveryMs, forcedFlushes, peakSupportDepth, unresolvedAtEnd }
+    impacts: impacts.length, ...metrics, firstDrainMs, recoveryMs, forcedFlushes, peakSupportDepth, unresolvedAtEnd }
 }
 
 // The page init script installs this module ahead of the original worker.

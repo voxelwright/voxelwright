@@ -27,6 +27,15 @@ test('nearest-rank stages include prediction and use confirmation when there is 
   }
 })
 
+test('cross-thread clock rounding does not erase valid fast deliveries or relax same-clock budgets', () => {
+  const rounded = { ...impact(100), workerStartMs: 101.9, replyMs: 107.9 }
+  const result = analyzeDamageRun(run([rounded]))
+  assert.equal(result.verdict, 'PASS')
+  assert.equal(result.returnToPageMs.maxMs, 0)
+  assert.equal(analyzeDamageRun(run([{ ...rounded, workerStartMs: 101 }])).verdict, 'INCOMPLETE')
+  assert.equal(analyzeDamageRun(run([impact(100, 50.01)])).verdict, 'FAIL')
+})
+
 test('p95 and max are independent gates, and a fast prediction cannot hide a slow confirmation', () => {
   const slow = analyzeDamageRun(run([impact(0, 51)]))
   assert.equal(slow.verdict, 'FAIL')
@@ -45,6 +54,7 @@ test('recovery measures sustained joint drain from last impact and excludes stal
   ])
   const result = analyzeDamageRun(data)
   assert.equal(result.verdict, 'PASS')
+  assert.equal(result.firstDrainMs, 100)
   assert.equal(result.recoveryMs, 2000)
   assert.equal(result.peakSupportDepth, 7)
   assert.equal(result.forcedFlushes, 3)
