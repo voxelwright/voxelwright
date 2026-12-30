@@ -64,6 +64,8 @@ function isInside(tree: import('typescript').SourceFile | undefined, at: number)
 }
 
 const IMPORTED_TYPES = /^(?:,?\s*type [\w$]+)+,?\s*$/
+/** What a fix puts after a default import that has no list yet: `, { type Env }`. */
+const NEW_LIST = /^, \{ (type [\w$]+(?:, type [\w$]+)*) \}$/
 
 /** The fixes add an import once for each place that needs it: one is enough, and none for a name in `not`. */
 function importOnce<C extends { at: number; length: number; add: string }>(changes: C[], not: ReadonlySet<string>): C[] {
@@ -81,6 +83,21 @@ function importOnce<C extends { at: number; length: number; add: string }>(chang
     const kept = whole[2]!.split(/,\s*/).filter((name) => !not.has(name))
     return { ...c, add: kept.length ? `${whole[1]}import type { ${kept.join(', ')} } from ${whole[3]}` : '' }
   }).filter((c) => c.add !== '' || c.length > 0)
+}
+
+/**
+ * Types beside a default import as a line of their own. `import a, { type B }` leaves `import a, {}` once the types are
+ * gone, which is not the code there was. The fixes also ask once for each use: a name imported elsewhere is left out.
+ */
+export function apartFromDefault(source: string, changes: readonly Change[]): Change[] {
+  const lists = new Map<number, Set<string>>(), rest = changes.filter((c) => !NEW_LIST.test(c.add))
+  const imported = [source, ...rest.map((c) => c.add)].flatMap((text) => [...text.matchAll(/\bimport (?:type )?\{([^}]*)\}/g)].flatMap((m) => m[1]!.split(',').map((name) => name.trim().replace(/^type /, ''))))
+  for (const { at, add } of changes) for (const type of NEW_LIST.exec(add)?.[1]?.split(', ') ?? []) lists.set(at, (lists.get(at) ?? new Set()).add(type.slice(5)))
+  for (const [at, names] of lists) {
+    const from = /^\s*from\s*(["'][^"']+["'])/.exec(source.slice(at))?.[1], wanted = [...names].filter((name) => !imported.includes(name))
+    if (from && wanted.length) rest.push({ at: source.lastIndexOf('\n', at - 1) + 1, length: 0, add: `import type { ${wanted.join(', ')} } from ${from}\n` })
+  }
+  return rest
 }
 
 /** Turns the checker off for a whole file: the comment counts only above the first statement, and `#!` only on line one. */
@@ -137,7 +154,7 @@ export function addTypes(root: string, files: string[], alsoRead: string[]): Typ
   /** Writes the changes TypeScript can make sense of into the file's text, and says whether there were any. */
   const write = (path: string, changes: readonly Change[]): boolean => {
     const own = texts.get(path)!, source = own.text
-    let known = importOnce(changes.filter((c) => !refused.has(`${path}\0${c.add}`)).sort((x, y) => x.at - y.at), new Set())
+    let known = importOnce(apartFromDefault(source, changes).filter((c) => !refused.has(`${path}\0${c.add}`)).sort((x, y) => x.at - y.at), new Set())
     const apply = () => {
       let text = '', from = 0
       const spans: { from: number; to: number; change: Change }[] = []
