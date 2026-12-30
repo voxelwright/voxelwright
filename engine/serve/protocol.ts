@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Wire framing, guide prose, ask/record/rule/stranger validation, and log compaction extracted from engine/serve.mjs (#1500).
 import { readFileSync } from "node:fs"
 import { readPillarAsk } from "../page/link.ts"
@@ -11,6 +10,23 @@ import { text } from "../text.mjs"
 import { isBulletGlassEvent } from "../page/vehicle-damage.ts"
 import { controlsOf } from "../page/living.ts"
 import { ballCovers, blocksOf, compactLogEntries, worldRows } from "../anchor-zones.mjs"
+import type { Vec3 } from "../rules/records.ts"
+import type { Controls, Motor } from "../page/living/types.ts"
+import type { Ask, Box, Frame, RealmKept, RuleKept, ThingAsked, ThingKept } from "./asks.ts"
+
+/** A field of parsed JSON whose own fields are read: any JSON may be there, so each reader first sees that it is an object. Nothing in it is checked yet. */
+type Sent = Record<string, unknown> | null | undefined
+/** A realm's record, or a change to one, as someone sent it. */
+type RealmSent = Record<string, unknown> & { arrive?: Sent; look?: Sent }
+/** An ask as it came in: parsed JSON, of which `allowed` makes an `Ask`. */
+export type AskSent = Record<string, unknown> & { ball?: Sent; thing?: Sent; rule?: Sent; realm?: RealmSent | null }
+
+/** A row of cells: x1 is not filled. */
+export type Row = [x0: number, x1: number, y: number, z: number, kind: number]
+/** A part of an edit (anchor-zones.mjs `blocksOf`): a ball, or rows of cells of which `per` lie along one of the world's. */
+export type Block =
+  | { words: number[]; ball: [x: number, y: number, z: number, radius: number, kind: number]; runs?: undefined; per?: undefined }
+  | { words: number[]; ball?: undefined; runs: Row[]; per: number }
 
 export const LOG = 1, STATE = 2, ECHO = 3, NOW = 4, HERE = 5, SAID = 6, LIVING = 7, OFFERS = 8, SHOWN = 9, PLUGGED = 11, BODIES = 12, BLOW = 13, GROUND = 14, SHOTS = 16, PACKED = 17
 /** The most words, in bytes, a PACKED frame may come to (page/frames.ts). A frame of folded rows is less: a record of them is within one 64³ sector. */
@@ -178,13 +194,16 @@ POST   /world/gap         {"by": name, "wish": text, "name": the rule's name, "r
 Replies are JSON. A refusal is a 4xx with a sentence saying why. More than ${20} requests a second about bodies, from everyone together, are refused (429): ask around once a second or so, not in a loop.
 `
 
-export const frame = (kind: number, seq: number, payload) => { const head = Buffer.alloc(12); head.writeUInt32LE(kind, 0); head.writeUInt32LE(seq, 4); head.writeUInt32LE(payload.length, 8); return Buffer.concat([head, payload]) }
-export const words = (counts, w) => Buffer.concat([Buffer.from(Uint32Array.from(counts).buffer), Buffer.from(w.buffer, w.byteOffset, w.byteLength)])
+export const frame = (kind: number, seq: number, payload: Uint8Array) => { const head = Buffer.alloc(12); head.writeUInt32LE(kind, 0); head.writeUInt32LE(seq, 4); head.writeUInt32LE(payload.length, 8); return Buffer.concat([head, payload]) }
+export const words = (counts: ArrayLike<number>, w: ArrayBufferView) => Buffer.concat([Buffer.from(Uint32Array.from(counts).buffer), Buffer.from(w.buffer, w.byteOffset, w.byteLength)])
+/** What `kept` has of a frame: `ask` where it was one. */
+export interface Kept { edit: Int32Array | null; payload: Buffer; ask?: Ask }
 /** The edit a kept frame made, in the core's own form (page/edits.ts), or null if it made none; and the frame as it is kept: the edit and no more. Throws if it cannot be read. */
-export function kept(kind: number, payload: Buffer<ArrayBuffer>) {
+export function kept(kind: number, payload: Buffer): Kept | null {
   if (kind === ECHO) {
-    const ask = JSON.parse(payload.toString('utf8'))
-    if (ask.blast) return { edit: Int32Array.of(0, ...ask.blast, ask.radius, 0), payload }
+    // The world wrote it, of an ask that `allowed` made.
+    const ask: Ask = JSON.parse(payload.toString('utf8'))
+    if (ask.blast) return { edit: Int32Array.of(0, ...ask.blast, ask.radius!, 0), payload }
     if (ask.edit) return { edit: Int32Array.from(ask.edit), payload, ask }
     // A change to a made thing's record, or its going: no cells, and still not to be lost.
     if (ask.thing || ask.gone) return { edit: null, payload, ask }
@@ -194,7 +213,7 @@ export function kept(kind: number, payload: Buffer<ArrayBuffer>) {
   }
   if (payload.length < 16 || payload.length % 4) throw new Error('a frame of the core is whole numbers')
   const w = new Uint32Array(payload.buffer.slice(payload.byteOffset + 16, payload.byteOffset + payload.length))
-  const edits: number[] = [], records: Uint32Array<ArrayBuffer>[] = []
+  const edits: number[] = [], records: Uint32Array[] = []
   for (let i = 0; i < w.length;) {
     const size = 2 + w[i + 1], of = w[i] === 1 ? 5 : w[i] === 15 || w[i] === 17 ? 7 : 0
     if (!w[i] || !(i + size <= w.length) || (of && (size < 8 || (size - 8) % of))) throw new Error('a record of the core is as long as it says')
@@ -217,57 +236,66 @@ export function kept(kind: number, payload: Buffer<ArrayBuffer>) {
   for (const r of records) { only.set(r, at); at += r.length }
   return { edit: Int32Array.from(edits), payload: words([0, 0, 0, 0], only) }
 }
-export const whole = (v, most = 2 ** 30) => Number.isInteger(v) && Math.abs(v) <= most
-export const place = (a) => Array.isArray(a) && a.length === 3 && a.every((v) => whole(v))
-export const FACINGS = ["south", "north", "east", "west"]
+export const whole = (v: unknown, most = 2 ** 30): v is number => Number.isInteger(v) && Math.abs(v as number) <= most
+export const place = (a: unknown): a is Vec3 => Array.isArray(a) && a.length === 3 && a.every((v) => whole(v))
+export const FACINGS: ThingKept["facing"][] = ["south", "north", "east", "west"]
 export const ID = /^[a-z0-9][a-z0-9-]{0,39}$/
-export function record(t: {} | null, by: string, whole_: boolean) {
+/**
+ * A made thing's record of what was sent, or what is wrong with it: `whole_`, all that a thing is made with, else its id and
+ * what of it is to change. What its open fields hold is not looked at, but for how big it is.
+ */
+export function record(t: Sent, by: string, whole_: true): ThingKept | string
+export function record(t: Sent, by: string, whole_: false): ThingAsked | string
+export function record(t: Sent, by: string, whole_: boolean): ThingAsked | string {
   if (!t || typeof t !== 'object' || Array.isArray(t) || typeof t.id !== 'string' || !ID.test(t.id)) return 'a thing has an id: lower-case letters, digits and dashes, up to 40'
-  const out = { id: t.id }
+  const out: ThingAsked = { id: t.id }
   if (whole_) {
     out.name = text(t.name, 60); out.wish = text(t.wish, 400); out.by = by
     if (!out.name) return 'a thing has a name'
     if (!place(t.at)) return 'a thing is at a place: [x, y, z]'
-    if (!Array.isArray(t.size) || t.size.length !== 3 || !t.size.every((v: number) => whole(v, 4096) && v >= 1)) return 'a thing has a size: [wide, high, deep] in cells'
-    if (!FACINGS.includes(t.facing)) return `a thing faces ${FACINGS.join(', ')}`
-    out.at = t.at; out.size = t.size; out.facing = t.facing
+    if (!Array.isArray(t.size) || t.size.length !== 3 || !t.size.every((v) => whole(v, 4096) && v >= 1)) return 'a thing has a size: [wide, high, deep] in cells'
+    if (!FACINGS.includes(t.facing as ThingKept["facing"])) return `a thing faces ${FACINGS.join(', ')}`
+    out.at = t.at; out.size = t.size as Vec3; out.facing = t.facing as ThingKept["facing"]
   }
   for (const key of Object.keys(t)) {
     if (OPEN_FIELDS.includes(key)) {
       const most = key === 'facts' ? FACTS_MOST : key === 'controls' ? CONTROLS_MOST : FIELD_MOST
       if (Buffer.byteLength(JSON.stringify(t[key])) > most) return `a thing's ${key} is at most ${most} bytes of JSON`
-      out[key] = t[key]
+      // (One of the open fields. `controls` are read with `controlsOf` before anything goes by them: living.ts.)
+      out[key as "parts"] = t[key]
     } else if (!whole_ && key === 'at') { if (!place(t.at)) return 'a thing is at a place: [x, y, z]'; out.at = t.at }
-    else if (!whole_ && key === 'facing') { if (!FACINGS.includes(t.facing)) return `a thing faces ${FACINGS.join(', ')}`; out.facing = t.facing }
+    else if (!whole_ && key === 'facing') { if (!FACINGS.includes(t.facing as ThingKept["facing"])) return `a thing faces ${FACINGS.join(', ')}`; out.facing = t.facing as ThingKept["facing"] }
     else if (key !== 'id' && (!whole_ || !['name', 'wish', 'at', 'size', 'facing', 'by'].includes(key))) return `"${key.slice(0, 20)}" is not ${whole_ ? 'part of a thing' : `something to change in a thing: at, facing, ${OPEN_FIELDS.join(', ')} are`}`
   }
   return out
 }
 export const RULE_ID = /^[a-z0-9][a-z0-9-]{0,23}$/
-export const TALK = { id: "talk", name: "People answer when spoken to", by: "the engine", given: true, source: readFileSync(new URL("../mind/talk.rule.js", import.meta.url), "utf8") }
-export function ruled(r: {} | null, by: string) {
+export const TALK: RuleKept = { id: "talk", name: "People answer when spoken to", by: "the engine", given: true, source: readFileSync(new URL("../mind/talk.rule.js", import.meta.url), "utf8") }
+/** A rule as it may be kept, or what is wrong with it. */
+export function ruled(r: Sent, by: string): RuleKept | string {
   if (!r || typeof r !== 'object' || Array.isArray(r) || typeof r.id !== 'string' || !RULE_ID.test(r.id)) return 'a rule has an id: lower-case letters, digits and dashes, up to 24'
   if (typeof r.source !== 'string' || !r.source.trim() || r.source.length > SOURCE_MOST) return `a rule has a source: text, at most ${SOURCE_MOST} characters`
   return { id: r.id, name: text(r.name, 60) || r.id, source: r.source, by }
 }
-export function recorded(r: {} | null) {
+/** What was sent of a realm's record, or what is wrong with it. */
+export function recorded(r: RealmSent | null | undefined): Partial<RealmKept> | string {
   if (!r || typeof r !== 'object' || Array.isArray(r)) return 'a realm is an object: any of name, about, arrive, look'
-  const out = {}, within = (v, lo: number, hi: number) => Number.isFinite(v) && v >= lo && v <= hi
+  const out: Partial<RealmKept> = {}, within = (v: unknown, lo: number, hi: number): v is number => Number.isFinite(v) && (v as number) >= lo && (v as number) <= hi
   if (r.name !== undefined) { out.name = text(r.name, 40); if (!out.name) return 'a realm has a name' }
   if (r.about !== undefined) out.about = text(r.about, 2000)
   if (r.arrive !== undefined) {
     const a = r.arrive
     if (!a || typeof a !== 'object' || !Array.isArray(a.at) || (a.at.length !== 2 && a.at.length !== 3) || !a.at.every((v) => whole(v))) return 'where one arrives is arrive: {at: [x, z] or [x, y, z] in whole cells, yaw, pitch}'
     if ((a.yaw !== undefined && !within(a.yaw, -100, 100)) || (a.pitch !== undefined && !within(a.pitch, -1.5, 1.5))) return 'a way to face on arriving is yaw and pitch, radians'
-    out.arrive = { at: a.at, yaw: a.yaw ?? 0, pitch: a.pitch ?? 0 }
+    out.arrive = { at: a.at as [number, number] | Vec3, yaw: a.yaw ?? 0, pitch: a.pitch ?? 0 }
   }
   if (r.look !== undefined) {
-    const l = r.look, look = {}
+    const l = r.look, look: NonNullable<RealmKept["look"]> = {}
     if (!l || typeof l !== 'object' || Array.isArray(l)) return 'how a realm looks is look: any of hour, rain, grade, tint'
     if (l.hour !== undefined) { if (l.hour !== null && !within(l.hour, 0, 24)) return 'an hour is 0 to 24, or null'; look.hour = l.hour }
     if (l.rain !== undefined) { if (!within(l.rain, 0, 1)) return 'rain is 0 to 1'; look.rain = l.rain }
-    if (l.grade !== undefined) { if (!Array.isArray(l.grade) || l.grade.length !== 2 || !within(l.grade[0], 0, 2) || !within(l.grade[1], 0, 1)) return 'a grade is [colour 0 to 2, contrast 0 to 1]'; look.grade = l.grade }
-    if (l.tint !== undefined) { if (!Array.isArray(l.tint) || l.tint.length !== 3 || !l.tint.every((v) => within(v, 0, 2))) return 'a tint is [r, g, b], each 0 to 2'; look.tint = l.tint }
+    if (l.grade !== undefined) { if (!Array.isArray(l.grade) || l.grade.length !== 2 || !within(l.grade[0], 0, 2) || !within(l.grade[1], 0, 1)) return 'a grade is [colour 0 to 2, contrast 0 to 1]'; look.grade = l.grade as [number, number] }
+    if (l.tint !== undefined) { if (!Array.isArray(l.tint) || l.tint.length !== 3 || !l.tint.every((v) => within(v, 0, 2))) return 'a tint is [r, g, b], each 0 to 2'; look.tint = l.tint as Vec3 }
     out.look = look
   }
   if (r.director !== undefined) { if (typeof r.director !== 'boolean') return 'whether a realm has a director is director: true or false'; out.director = r.director }
@@ -275,54 +303,65 @@ export function recorded(r: {} | null) {
   if (r.rule !== undefined) { if (typeof r.rule !== 'string' || !RULE_ID.test(r.rule)) return 'a realm\'s own rule is rule: its id'; out.rule = r.rule }
   return Object.keys(out).length ? out : 'a realm is any of name, about, arrive, look, director, rule'
 }
-export const changed = (record: { name: string; about: string }, change) => ({ ...record, ...change, ...(change.look ? { look: { ...record.look, ...change.look } } : {}) })
-export function entriesOf(f, frameAt) {
+export const changed = (record: RealmKept, change: Partial<RealmKept>): RealmKept => ({ ...record, ...change, ...(change.look ? { look: { ...record.look, ...change.look } } : {}) })
+/** One thing a kept frame did to the world's cells, as anchor-zones.mjs `compactLogEntries` reads it: `frameAt` is its frame's place in the log. */
+export interface LogEntry {
+  frameAt: number
+  /** What it did is told again after it. */ restated?: boolean
+  /** It stays as it is; else its `runs` may be cut down. */ fixed?: boolean
+  /** The world's cells it wrote, and whether it may have changed one beside those. */ runs?: Row[]; covers?: (x: number, y: number, z: number) => boolean
+  /** The ask it was, and which healing if it was one. */ ask?: Ask; heal?: string
+  /** The core's record it was, and the rows that came with it: `runs` is another list once it was cut. */ record?: Uint32Array; rows?: Row[]
+}
+export function entriesOf(f: Frame, frameAt: number): LogEntry[] {
   if (f.readUInt32LE(0) === ECHO) {
-    const ask = JSON.parse(f.subarray(12).toString('utf8'))
+    const ask: Ask = JSON.parse(f.subarray(12).toString('utf8'))
     if (ask.restated) return [{ frameAt, restated: true }]
-    if (ask.blast) return [{ frameAt, fixed: true, covers: ballCovers([...ask.blast, ask.radius, 0]) }]
+    if (ask.blast) return [{ frameAt, fixed: true, covers: ballCovers([...ask.blast, ask.radius!, 0]) }]
     if (!ask.edit) return [{ frameAt, fixed: true }]
-    const blocks = [...blocksOf(ask.edit)], balls = blocks.filter((b) => b.ball).map((b) => ballCovers(b.ball)), runs = blocks.flatMap((b) => (b.ball ? [] : worldRows(b.runs, b.per)))
+    const blocks = [...blocksOf(ask.edit)] as Block[], balls = blocks.filter((b) => b.ball).map((b) => ballCovers(b.ball!)), runs = blocks.flatMap((b) => (b.ball ? [] : worldRows(b.runs, b.per) as Row[]))
     // Rows of the world's cells that are no thing's and no rule's may be cut down.
     const plain = !balls.length && blocks.every((b) => b.per === 1) && !ask.thing && ask.gone === undefined && ask.put === undefined && ask.hold === undefined && !ask.built
-    return [plain ? { frameAt, runs, ask, ...(ask.heal ? { heal: ask.heal } : {}) } : { frameAt, fixed: true, runs, ...(balls.length ? { covers: (x, y, z) => balls.some((c) => c(x, y, z)) } : {}) }]
+    return [plain ? { frameAt, runs, ask, ...(ask.heal ? { heal: ask.heal } : {}) } : { frameAt, fixed: true, runs, ...(balls.length ? { covers: (x: number, y: number, z: number) => balls.some((c) => c(x, y, z)) } : {}) }]
   }
-  const w = new Uint32Array(f.buffer.slice(f.byteOffset + 28, f.byteOffset + f.length)), out = []
+  const w = new Uint32Array(f.buffer.slice(f.byteOffset + 28, f.byteOffset + f.length)), out: LogEntry[] = []
   for (let i = 0; i < w.length; i += 2 + w[i + 1]) {
     const record = w.subarray(i, i + 2 + w[i + 1])
     if (record[0] !== 1) { out.push({ frameAt, fixed: true, record }); continue }
-    const runs: number[][] = []
+    const runs: Row[] = []
     for (let k = 8; k < record.length; k += 5) runs.push([record[k] | 0, record[k + 1] | 0, record[k + 2] | 0, record[k + 3] | 0, record[k + 4]])
     out.push({ frameAt, runs, record, rows: runs })
   }
   return out
 }
-export const boxRound = (runs) => runs.reduce((b: number[], [x0, x1, y, z]) => [Math.min(b[0], x0), Math.min(b[1], y), Math.min(b[2], z), Math.max(b[3], x1), Math.max(b[4], y + 1), Math.max(b[5], z + 1)], [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity])
-export function compacted(log) {
-  const entries = log.flatMap(entriesOf), left = compactLogEntries(entries, Date.now())
+export const boxRound = (runs: readonly Row[]): Box => runs.reduce((b: number[], [x0, x1, y, z]) => [Math.min(b[0], x0), Math.min(b[1], y), Math.min(b[2], z), Math.max(b[3], x1), Math.max(b[4], y + 1), Math.max(b[5], z + 1)], [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity])
+/** What is left of a log without what heals have made worthless: which frame each was, and the frame as it is now. Null if that is all of it. */
+export function compacted(log: Frame[]): [at: number, frame: Frame][] | null {
+  const entries = log.flatMap(entriesOf), left: LogEntry[] = compactLogEntries(entries, Date.now())
   if (left.length === entries.length && left.every((e, i) => e === entries[i])) return null
-  const whole = new Set(entries), byFrame = new Map()
+  const whole = new Set(entries), byFrame = new Map<number, LogEntry[]>()
   for (const e of left) { const of = byFrame.get(e.frameAt); if (of) of.push(e); else byFrame.set(e.frameAt, [e]) }
-  const all = new Map()
+  const all = new Map<number, number>()
   for (const e of entries) all.set(e.frameAt, (all.get(e.frameAt) ?? 0) + 1)
   return [...byFrame].map(([at, es]) => {
     const f = log[at], kind = f.readUInt32LE(0)
     // (A copy of an entry that was cut has other rows than it came with.)
     if (es.length === all.get(at) && es.every((e) => whole.has(e))) return [at, f]
-    if (kind === ECHO) { const { ask, runs } = es[0]; return [at, frame(ECHO, 0, Buffer.from(JSON.stringify({ ...ask, edit: [1, runs.length, ...runs.flat()], box: boxRound(runs) })))] }
-    const records = es.map((e) => (e.record && e.runs === e.rows ? e.record : Uint32Array.from([1, 6 + e.runs.length * 5, ...boxRound(e.runs), ...e.runs.flat()])))
+    if (kind === ECHO) { const { ask, runs } = es[0] as { ask: Ask; runs: Row[] }; return [at, frame(ECHO, 0, Buffer.from(JSON.stringify({ ...ask, edit: [1, runs.length, ...runs.flat()], box: boxRound(runs) })))] }
+    const records = es.map((e) => (e.record && e.runs === e.rows ? e.record : Uint32Array.from([1, 6 + e.runs!.length * 5, ...boxRound(e.runs!), ...e.runs!.flat()])))
     const w = new Uint32Array(records.reduce((n, r) => n + r.length, 0))
     let i = 0
     for (const r of records) { w.set(r, i); i += r.length }
     return [at, frame(LOG, 0, words([0, 1, 2, 3].map((k) => f.readUInt32LE(12 + k * 4)), w))]
   })
 }
-export function allowed(body: Record<string, unknown>) {
+/** What someone asks of a world, checked, or what is wrong with it. */
+export function allowed(body: AskSent): Ask | string {
   if (!body || typeof body !== 'object') return 'an ask is an object'
   const by = typeof body.by === 'string' ? body.by.slice(0, 24) : ''
   if ('director' in body || 'extraction' in body || 'minigame' in body) {
     if (!by) return 'a world activity needs a sender'
-    try { return { by, ...readPillarAsk(body) } } catch (e) { return e.message }
+    try { return { by, ...readPillarAsk(body) } } catch (e) { return (e as Error).message }
   }
   if (body.blast) return place(body.blast) && whole(body.radius) && body.radius >= 1 && body.radius <= RADIUS_MOST ? { by, blast: body.blast, radius: body.radius, spark: !!body.spark } : `a blast is at a place and at most ${RADIUS_MOST} cells in radius`
   // What a weapon fired since its page last said (rules/shots.ts).
@@ -331,12 +370,12 @@ export function allowed(body: Record<string, unknown>) {
     return !by ? 'shots are someone\'s: "by" who' : typeof shots === 'string' ? shots : typeof hits === 'string' ? hits : { by, shots, ...(hits ? { hits } : {}) }
   }
   // A thing picked up, or what is held put down (rules/holding.ts): the world's process makes the ask whole.
-  if (body.throw !== undefined) return by && Array.isArray(body.to) && body.to.length === 3 && body.to.every((v) => Number.isFinite(v) && Math.abs(v) <= 1e6) && body.to.some((v: number) => v !== 0) ? { by, throw: true, to: body.to } : 'what is held is thrown with "throw": true and "to": [dx, dy, dz], the way it goes'
+  if (body.throw !== undefined) return by && Array.isArray(body.to) && body.to.length === 3 && body.to.every((v) => Number.isFinite(v) && Math.abs(v) <= 1e6) && body.to.some((v) => v !== 0) ? { by, throw: true, to: body.to as Vec3 } : 'what is held is thrown with "throw": true and "to": [dx, dy, dz], the way it goes'
   if (body.hold !== undefined) return typeof body.hold === 'string' && body.hold.length <= 64 && by ? { by, hold: body.hold } : 'what is picked up is "hold": the id of a made thing, and "by" who'
   if (body.put !== undefined) return by && (body.at === undefined || place(body.at)) ? { by, put: true, ...(body.at ? { at: body.at } : {}) } : 'what is held is put down with "put": true and, to say where, "at": [x, y, z]'
   if (body.ignite) return place(body.ignite) && whole(body.radius) && body.radius >= 1 && body.radius <= 8 ? { by, ignite: body.ignite, radius: body.radius } : 'a fire is lit at a place, within 8 cells'
   if (body.ball) {
-    const b = body.ball, three = (a, most: number) => Array.isArray(a) && a.length === 3 && a.every((v) => Number.isFinite(v) && Math.abs(v) <= most)
+    const b = body.ball, three = (a: unknown, most: number): a is Vec3 => Array.isArray(a) && a.length === 3 && a.every((v) => Number.isFinite(v) && Math.abs(v) <= most)
     return b && three(b.from, 2 ** 30) && three(b.speed, 800) && whole(b.radius) && b.radius >= 1 && b.radius <= 6 && whole(b.kind) && b.kind >= 1 && b.kind <= 65535 ? { by, ball: { from: b.from, speed: b.speed, radius: b.radius, kind: b.kind } } : 'a ball has a place, a speed under 800, a radius of 1 to 6 and a kind'
   }
   if (body.edit) {
@@ -345,7 +384,7 @@ export function allowed(body: Record<string, unknown>) {
     const most = body.thing === undefined ? EDIT_MOST : THING_MOST
     if (!Array.isArray(e) || e.length > most || !e.every((v) => whole(v)) || !place(body.release)) return `an edit is at most ${most} whole numbers, with a place to ask what it left unheld`
     // Its box is worked out here, not taken on trust: pages make the town again by it.
-    const box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity], grow = (lo: number[], hi) => { for (let a = 0; a < 3; a++) { box[a] = Math.min(box[a], lo[a]); box[a + 3] = Math.max(box[a + 3], hi[a]) } }
+    const box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity], grow = (lo: number[], hi: number[]) => { for (let a = 0; a < 3; a++) { box[a] = Math.min(box[a], lo[a]); box[a + 3] = Math.max(box[a + 3], hi[a]) } }
     for (let i = 0; i < e.length;) {
       if (e[i] === 0 && i + 6 <= e.length && e[i + 4] >= 1 && e[i + 4] <= RADIUS_MOST && e[i + 5] >= 0 && e[i + 5] <= 65535) {
         const r = e[i + 5] === 0 ? Math.ceil((e[i + 4] * 44) / 16) + 1 : e[i + 4]
@@ -402,18 +441,24 @@ export function allowed(body: Record<string, unknown>) {
   if (body.realm !== undefined) { const realm = recorded(body.realm); return typeof realm === 'string' ? realm : { by, realm } }
   return 'an ask is a blast, a fire, a ball, an edit, a change to a made thing, a rule, or what the realm is called'
 }
-export const MOTOR = { front: [0, 3], grip: [0, 4], power: [0, 2000], top: [0, 1500], steer: [0, 1.2], hover: [0, 200], lift: [0, 600], upright: [0, 60], turns: [0, 12], jump: [0, 300], tough: [10, 2000] }
+export const MOTOR: Record<string, readonly [least: number, most: number]> = { front: [0, 3], grip: [0, 4], power: [0, 2000], top: [0, 1500], steer: [0, 1.2], hover: [0, 200], lift: [0, 600], upright: [0, 60], turns: [0, 12], jump: [0, 300], tough: [10, 2000] }
 export const SIDE_MOST = 256, BODY_SIDE_MOST = 96, OUT = 8
 export const STRANGER_RECORD_MOST = 40960
 export const CONTROL_KEYS = ['scheme', 'motor', 'seats', 'size', 'eye', 'fine', 'bare', 'hero', 'husk', 'powertrain', 'rims']
-const within = (v, [lo, hi]) => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi
-const near3 = (p, size, out: number) => Array.isArray(p) && p.length === 3 && p.every((v, a) => within(v, [-out, size[a] + out]))
-export function strangerControls(c, body, most = BODY_SIDE_MOST) {
+const within = (v: unknown, [lo, hi]: readonly [least: number, most: number]): v is number => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi
+const near3 = (p: unknown, size: readonly number[], out: number): p is Vec3 => Array.isArray(p) && p.length === 3 && p.every((v, a) => within(v, [-out, size[a] + out]))
+/** Controls as a stranger sent them: parsed JSON, of which `controlsOf` first says that there is a motor with feet. All else in it is looked at one by one. */
+export interface ControlsSent extends Partial<Record<Exclude<keyof Controls, "motor" | "bare">, unknown>> {
+  motor: Partial<Record<Exclude<keyof Motor, "feet">, unknown>> & { feet: { at: unknown; reach: unknown }[] }
+  bare?: { seats?: unknown; eye?: unknown }
+}
+/** What is wrong with the controls a stranger sends with a thing whose body is so big, or null. */
+export function strangerControls(c: ControlsSent | null | undefined, body: readonly number[], most = BODY_SIDE_MOST): string | null {
   const wide = Math.max(body[0], body[2]), size = [wide, body[1], wide]
   if (!c || typeof c !== 'object' || Array.isArray(c) || !controlsOf(c)) return 'a living thing has a scheme (drive, fly, hover or ride) and a motor'
   const extra = Object.keys(c).find((k) => !CONTROL_KEYS.includes(k))
   if (extra) return `"${extra.slice(0, 20)}" is not something a living thing is sent with`
-  for (const [k, range] of Object.entries(MOTOR)) if (!within(c.motor[k], range)) return `a motor's ${k} is ${range[0]} to ${range[1]}`
+  for (const [k, range] of Object.entries(MOTOR)) if (!within(c.motor[k as Exclude<keyof Motor, "feet">], range)) return `a motor's ${k} is ${range[0]} to ${range[1]}`
   if (!Number.isInteger(c.motor.front)) return 'a motor\'s front is 0, 1, 2 or 3'
   if (!c.motor.feet.every((f) => near3(f.at, size, OUT) && within(f.reach, [0, 32]))) return `a foot is at most ${OUT} cells outside the body and reaches 0 to 32 cells`
   if (c.seats !== undefined && !(Array.isArray(c.seats) && c.seats.length <= 8 && c.seats.every((p) => near3(p, size, OUT)))) return 'a living thing has at most 8 seats, on its body'
@@ -421,7 +466,7 @@ export function strangerControls(c, body, most = BODY_SIDE_MOST) {
   // Where its riders sit and the eye is when it is drawn as its own cells, cut (#332, living.ts `car`): on its body too.
   const bare = c.bare
   if (bare !== undefined && !(bare && typeof bare === 'object' && !Array.isArray(bare) && Object.keys(bare).every((k) => k === 'seats' || k === 'eye') && Array.isArray(bare.seats) && bare.seats.length <= 8 && bare.seats.every((p) => near3(p, size, OUT)) && (bare.eye === undefined || near3(bare.eye, size, OUT + 12)))) return 'a cut living thing has at most 8 seats and an eye, on its body'
-  const checked = controlsOf(c)
+  const checked = controlsOf(c)!
   if (c.fine !== undefined && !(Array.isArray(c.fine) && checked.fine?.length === c.fine.length)) return 'a living thing\'s look is at most 8 parts of kept cells'
   if (c.hero !== undefined && !checked.hero) return 'a living thing\'s hero mesh descriptor is invalid'
   if (c.husk !== undefined && !checked.husk) return 'a living thing\'s HSK1 mesh descriptor is invalid'
@@ -430,27 +475,31 @@ export function strangerControls(c, body, most = BODY_SIDE_MOST) {
   if (c.size !== undefined && !(Array.isArray(c.size) && c.size.length === 3 && c.size.every((v) => within(v, [1, most])))) return `a living thing's size is at most ${most} cells a side`
   return null
 }
-export function stranger(ask, as, was) {
+/** A visitor from outside, as the door says them (door.mjs): how many things of how many cells they may have standing here, where they are (what they said, so looked at before it is used), and how far they reach, cells. */
+export interface Stranger { own: true; things: number; cells: number; readonly at: number[] | null; reach: number }
+/** Why a stranger may not ask this, or null. `was`: the record of the thing it is to change. */
+export function stranger(ask: Ask, as: Stranger, was: ThingKept | null | undefined): string | null {
   if (ask.edit && !ask.thing) return 'a stranger builds with a recorded thing'
   const near = Array.isArray(as.at) && as.at.length === 3 && as.at.every(Number.isFinite)
   if (ask.shots) return near && inHand(ask.shots, as.at) ? null : 'that is beyond your reach'
   // A rocket's crater, sparks and all, is as far off as a rocket flies: four times as far as a hand reaches.
-  if (ask.blast && ask.spark && ask.radius <= 12 && near && Math.hypot(...ask.blast.map((v: number, i: string | number) => v - as.at[i])) <= as.reach * 4) return null
+  if (ask.blast && ask.spark && ask.radius! <= 12 && near && Math.hypot(...ask.blast.map((v, i) => v - as.at![i])) <= as.reach * 4) return null
   const target = ask.blast ?? ask.ignite ?? ask.ball?.from ?? ask.release
-  if (target && !(Array.isArray(as.at) && as.at.length === 3 && as.at.every(Number.isFinite) && Math.hypot(...target.map((v: number, i: string | number) => v - as.at[i])) <= as.reach)) return 'that is beyond your reach'
+  if (target && !(Array.isArray(as.at) && as.at.length === 3 && as.at.every(Number.isFinite) && Math.hypot(...target.map((v, i) => v - as.at![i])) <= as.reach)) return 'that is beyond your reach'
   // Put down where they say: within reach, as a thing they make is.
   if (ask.put !== undefined && ask.at && !(Array.isArray(as.at) && as.at.length === 3 && as.at.every(Number.isFinite) && Math.hypot(ask.at[0] - as.at[0], ask.at[2] - as.at[2]) <= as.reach && Math.abs(ask.at[1] - as.at[1]) <= as.reach)) return `a thing is put down within ${Math.round(as.reach / 10)} m of where you are`
   // A thing taken out goes with its cells: its record alone would leave them standing, counted against nobody.
   if (ask.gone !== undefined && !ask.edit && !ask.release) return 'a thing is taken out with its cells: say where to ask what that leaves unheld (release)'
-  const t = ask.thing
+  // (Whole where there is an edit. Of a change, what may be left out is looked for below.)
+  const t = ask.thing as ThingKept | undefined
   if (!t) return null
   const living = t.controls !== undefined
   if (ask.edit) {
     const most = living ? BODY_SIDE_MOST : SIDE_MOST
-    if (!t.size.every((v: number) => v <= most)) return `a ${living ? 'living ' : ''}thing is at most ${most} cells along a side`
+    if (!t.size.every((v) => v <= most)) return `a ${living ? 'living ' : ''}thing is at most ${most} cells along a side`
     if (Buffer.byteLength(JSON.stringify(t)) > STRANGER_RECORD_MOST) return `a thing's record is at most ${STRANGER_RECORD_MOST} bytes`
     // Its box, in the world's cells (`allowed` worked it out from the rows): within its footprint either way it faces, and its feet carried down.
-    const half = Math.ceil(Math.max(t.size[0], t.size[2]) / 2) + 2, b = ask.box
+    const half = Math.ceil(Math.max(t.size[0], t.size[2]) / 2) + 2, b = ask.box!
     if (b[0] < t.at[0] - half || b[3] > t.at[0] + half + 1 || b[2] < t.at[2] - half || b[5] > t.at[2] + half + 1 || b[1] < t.at[1] - 64 || b[4] > t.at[1] + t.size[1] + 2) return 'the cells of a thing lie in its own box'
   } else {
     const change = Buffer.byteLength(JSON.stringify(t))
@@ -463,9 +512,9 @@ export function stranger(ask, as, was) {
   if (living) {
     // Brought to life later (a change): its body is held to the same side as one made alive.
     const body = ask.edit ? t.size : was?.size ?? [0, 0, 0]
-    if (!ask.edit && !body.every((v: number) => v <= BODY_SIDE_MOST)) return `a living thing is at most ${BODY_SIDE_MOST} cells along a side`
+    if (!ask.edit && !body.every((v) => v <= BODY_SIDE_MOST)) return `a living thing is at most ${BODY_SIDE_MOST} cells along a side`
     return strangerControls(t.controls, body)
   }
   return null
 }
-export const cellsIn = (edit) => { let n = 0; for (let k = 2; k + 4 < edit.length; k += 5) n += edit[k + 1] - edit[k]; return n }
+export const cellsIn = (edit: ArrayLike<number>) => { let n = 0; for (let k = 2; k + 4 < edit.length; k += 5) n += edit[k + 1] - edit[k]; return n }
