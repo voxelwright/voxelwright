@@ -146,7 +146,7 @@
     "engine/rules/statetree.mjs": "lines:inertia = 0\\.12|const rainThreshold = |const rainClear = ",
     "engine/rules/living-city.mjs": "lines:ready for `world\\.mjs`",
     "engine/sf-walks.mjs": "lines:^export const (RING[123]_RADIUS|DEFAULT_RING_CAPS) = ",
-    "engine/mind/think.mjs": "lines:const (THOUGHT_MOST|TOGETHER_MOST)",
+    "engine/mind/think.ts": "lines:const (THOUGHT_MOST|TOGETHER_MOST)",
     "kits/open-world/street/types.ts": "lines:^export const SLOW = 70|^export const PED_RVO_RADIUS = ",
     "kits/open-world/street/traffic-drive.ts": "lines:const acc = effGather",
     "games/voxels-world/places/sf/main/street-kept.ts": "lines:if \\(LOCAL\\?\\.street && lively && !far"
@@ -525,9 +525,9 @@
     "engine/sf/far/bake.py": "lines:^from matte import|^import looks"
   },
   "engine/mind/README.md": {
-    "engine/mind/think.mjs": "lines:^export function thinking|^const (TOGETHER_MOST|REMEMBERED) =",
-    "engine/mind/door.mjs": "lines:^const QUIET_MOST|^//   (GET|POST) ",
-    "engine/mind/form.mjs": "lines:^export (const|function) (SYSTEM|READING|asked|reading|read|readNotes|worldly|noted)\\b",
+    "engine/mind/think.ts": "lines:^export function thinking|^const (TOGETHER_MOST|REMEMBERED) =",
+    "engine/mind/door.ts": "lines:^const QUIET_MOST|^//   (GET|POST) ",
+    "engine/mind/form.ts": "lines:^export (const|function) (SYSTEM|READING|asked|reading|read|readNotes|worldly|noted)\\b",
     "engine/mind/talk.rule.js": "lines:^const NEAR",
     "engine/helper.mjs": "lines:^//\\s+--(voice|no-voice|reply) "
   },
@@ -1323,11 +1323,11 @@
   "guide/living.md": {
     "engine/page/car-entry.ts": "lines:startPhase\\('|activeTarget\\.hasOccupant\\(\\)|activeTarget\\.ejectOccupant|completeMount\\(\\)",
     "games/voxels-world/places/sf/main/car-entry-runtime.ts": "lines:thing\\.controls !== 'drive'|alive\\.mount\\(thing",
-    "engine/mind/think.mjs": "lines:^const (THOUGHT_MOST|TOGETHER_MOST|REMEMBERED) =",
-    "engine/mind/form.mjs": "lines:^export const (LISTENING_MOST|WHO_MOST|NOTES_MOST|SAY_MOST)|^const ALIEN|^const SAY =",
-    "engine/mind/door.mjs": "lines:^const (QUIET_MOST|NOBODY) =|if \\(out\\.get\\(b\\.n\\)\\?\\.key !== b\\.voice\\)",
-    "engine/mind/model.mjs": "lines:^const ENV|^const args =|if \\(init\\.tools\\?\\.length",
-    "engine/mind/voice.mjs": "lines:^export function voices?\\(",
+    "engine/mind/think.ts": "lines:^const (THOUGHT_MOST|TOGETHER_MOST|REMEMBERED) =",
+    "engine/mind/form.ts": "lines:^export const (LISTENING_MOST|WHO_MOST|NOTES_MOST|SAY_MOST)|^const ALIEN|^const SAY =",
+    "engine/mind/door.ts": "lines:^const (QUIET_MOST|NOBODY) =|if \\(out\\.get\\(b\\.n\\)\\?\\.key !== b\\.voice\\)",
+    "engine/mind/model.ts": "lines:^const ENV|^const args =|if \\(init\\.tools\\?\\.length",
+    "engine/mind/voice.ts": "lines:^export function voices?\\(",
     "engine/mind/talk.rule.js": "lines:^const NEAR",
     "engine/page/hero-vehicle.ts": "lines:^export function remapCoarseClip|const origin: \\[number, number, number\\] =|const hasCockpit =|const openCabin =|& DOOR_BITS\\) !== DOOR_BITS|opaqueGlass: coarse",
     "engine/page/person.ts": "lines:^export const (BODY|ON_FOOT)",
