@@ -1,47 +1,89 @@
-// @ts-nocheck
 // The controls on zahynailo.dev's front page (#2288): the sky, the sound, the picture, the radio and the found secrets.
 //
 // This file and controls.css own how they look and move, built from the kit's hardware parts. What they control is the
 // `host` that home.ts hands over. The markup is written into the page by generator/home-controls.ts, so the keys are
 // there with the first paint; `mountControls` makes them work, before the live city has come and with no city at all.
 
+import type { WindowEffect } from "../../../../engine/page/eggs-pictures.ts";
+import type { Picture } from "../../../../games/voxels-world/places/sf/landing/view.ts";
+
+/** The sign the eye stands before, and what the card asks to open. */
+export interface Asking {
+  readonly name: string;
+  readonly href: string;
+}
+
+/** What the controls show and change. A part that has not come, or that this page does not have, is null. */
 export interface HomeHost {
-  sky: { readonly hour: number; setHour(hour: number): void} 
-  sound: { readonly volume: number; readonly muted: boolean; set(to: { volume?: number; muted?: boolean} ): void} 
-  picture: { readonly value: "auto" | "low" | "high"; set(to: "auto" | "low" | "high"): void} 
-  glow: { readonly value: "ambilight" | "equalizer" | "off"; set(to: "ambilight" | "equalizer" | "off"): void}  | null
-  radio: { readonly on: boolean; readonly station: string; readonly title: string; toggle(): void; step(by: 1 | -1): void}  | null
-  secrets: { readonly found: number; readonly total: number; open(): void}  | null
-  credits: readonly { name: string; url?: string} []
-  live: boolean
-  wait: number | null
-  asking: { readonly name: string; readonly href: string}  | null
-  back: () => void
-  subscribe: (changed: () => void) => () => void
+  sky: { readonly hour: number; setHour(hour: number): void };
+  /** `volume` is 0 to 1. */
+  sound: { readonly volume: number; readonly muted: boolean; set(to: { volume?: number; muted?: boolean }): void };
+  picture: { readonly value: Picture; set(to: Picture): void };
+  readonly glow: { readonly value: WindowEffect; set(to: WindowEffect): void } | null;
+  readonly radio: { readonly on: boolean; readonly station: string; readonly title: string; toggle(): void; step(by: 1 | -1): void } | null;
+  readonly secrets: { readonly found: number; readonly total: number; open(): void } | null;
+  credits: readonly { name: string; url?: string }[];
+  /** Whether the live city is what the page shows. */
+  readonly live: boolean;
+  /** How far the live city has come, 0 to 1; null when nothing is waited for. */
+  readonly wait: number | null;
+  readonly asking: Asking | null;
+  /** Answers the card with no: the eye goes back. */
+  back(): void;
+  /** Has `changed` called with every change of the above. Returns what ends that. */
+  subscribe(changed: () => void): () => void;
+}
+
+/** Every part of the markup the script asks for, by its `data-home` (generator/home-controls.ts writes them all). */
+interface Parts {
+  settings: HTMLButtonElement;
+  panel: HTMLElement;
+  close: HTMLButtonElement;
+  hour: HTMLInputElement;
+  clock: HTMLElement;
+  volume: HTMLInputElement;
+  mute: HTMLButtonElement;
+  glow: HTMLFieldSetElement;
+  dock: HTMLElement;
+  wait: HTMLElement;
+  "wait-word": HTMLElement;
+  "wait-meter": HTMLElement;
+  radio: HTMLButtonElement;
+  "radio-next": HTMLButtonElement;
+  station: HTMLElement;
+  title: HTMLElement;
+  secrets: HTMLButtonElement;
+  count: HTMLElement;
+  leave: HTMLElement;
+  "leave-word": HTMLElement;
+  "leave-name": HTMLElement;
+  "leave-go": HTMLAnchorElement;
+  "leave-back": HTMLButtonElement;
 }
 
 /**
  * Makes the page's controls work.
- * @param {HTMLElement} root the `.home-controls` element
- * @param {HomeHost} host
+ * @param root the `.home-controls` element
  */
-export function mountControls(root: HTMLElement, host: HomeHost) {
-  const q = (name: string) => root.querySelector(`[data-home="${name}"]`);
-  const all = (attribute: string) => root.querySelectorAll(`[${attribute}]`);
+export function mountControls(root: HTMLElement, host: HomeHost): void {
+  const q = <Name extends keyof Parts>(name: Name) => root.querySelector<Parts[Name]>(`[data-home="${name}"]`)!;
+  const all = (attribute: string) => root.querySelectorAll<HTMLElement>(`[${attribute}]`);
   const panel = q("panel"), gear = q("settings"), hour = q("hour"), volume = q("volume");
-  const press = (name: string, does: (() => void) | (() => void | undefined)) => q(name).addEventListener("click", does);
+  const press = (name: keyof Parts, does: () => void) => q(name).addEventListener("click", does);
   const open = (on: boolean, focus = true) => {
     panel.hidden = !on;
     gear.setAttribute("aria-expanded", String(on));
     if (focus) (on ? q("close") : gear).focus({ preventScroll: true });
   };
-  press("settings", () => open(panel.hidden));
+  // (Only this script hides the panel, with true or false: it is never "until-found".)
+  press("settings", () => open(panel.hidden as boolean));
   press("close", () => open(false));
   root.addEventListener("keydown", (e) => { if (e.key === "Escape" && !panel.hidden) { e.stopPropagation(); open(false); } });
-  addEventListener("pointerdown", (e) => { if (!panel.hidden && !panel.contains(e.target)) open(false, false); });
+  addEventListener("pointerdown", (e) => { if (!panel.hidden && !panel.contains(e.target as Node)) open(false, false); });
 
-  for (const b of all("data-picture")) b.addEventListener("click", () => host.picture.set(b.dataset.picture));
-  for (const b of all("data-glow")) b.addEventListener("click", () => host.glow?.set(b.dataset.glow));
+  // (The markup gives each key one of the values its type has.)
+  for (const b of all("data-picture")) b.addEventListener("click", () => host.picture.set(b.dataset.picture as Picture));
+  for (const b of all("data-glow")) b.addEventListener("click", () => host.glow?.set(b.dataset.glow as WindowEffect));
   hour.addEventListener("input", () => host.sky.setHour(Number(hour.value)));
   volume.addEventListener("input", () => host.sound.set({ volume: Number(volume.value) / 100, muted: false }));
   press("mute", () => host.sound.set({ muted: !host.sound.muted }));
@@ -56,26 +98,30 @@ export function mountControls(root: HTMLElement, host: HomeHost) {
     host.back();
   }, true);
 
-  const pressed = (el: Element | null, on: boolean) => el.setAttribute("aria-pressed", String(on));
+  const pressed = (el: HTMLElement, on: boolean) => el.setAttribute("aria-pressed", String(on));
   // The cap stands where the hand has it while it is being moved, not where a late answer puts it.
-  const slide = (input: Element | null, value: number, says: string) => {
+  const slide = (input: HTMLInputElement, value: number, says: string) => {
     if (!input.matches(":active")) input.value = String(value);
     input.setAttribute("aria-valuetext", says);
-    input.parentElement.style.setProperty("--vx-craft-position", String((input.value - input.min) / (input.max - input.min)));
+    input.parentElement!.style.setProperty("--vx-craft-position", String(
+      // @ts-expect-error an input's value, min and max are strings, and the minus signs make them numbers
+      (input.value - input.min) / (input.max - input.min),
+    ));
   };
   let shown = "";
   const showClock = (clock: string) => {
     if (clock === shown) return;
     shown = clock;
     const digits = clock.replace(":", "");
+    // (A figure is a <g> of seven segments, and each names in `data-n` the digits it is lit for.)
     q("clock").querySelectorAll("g").forEach((figure, i) => {
-      for (const segment of figure.children) segment.toggleAttribute("data-on", segment.dataset.n.includes(digits[i]));
+      for (const segment of figure.children as HTMLCollectionOf<SVGElement>) segment.toggleAttribute("data-on", segment.dataset.n!.includes(digits[i]));
     });
   };
-  const say = (name: string, text: string) => { const el = q(name); if (el.textContent !== text) el.textContent = text; };
+  const say = (name: keyof Parts, text: string) => { const el = q(name); if (el.textContent !== text) el.textContent = text; };
 
-  let asked: { name: string; href: string } | null = null;
-  const ask = (asking: { name: string; href: string } | null) => {
+  let asked: Asking | null = null;
+  const ask = (asking: Asking | null) => {
     if (asking === asked) return;
     asked = asking;
     q("leave").hidden = !asking;
