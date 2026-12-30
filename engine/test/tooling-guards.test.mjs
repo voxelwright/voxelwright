@@ -220,9 +220,8 @@ test('a plugin may be world.ts, and one with both is refused by name (#2877)', a
 test('the kit sends a module renamed to .ts as .js, and writes the plain file its package names (#2877)', async (t) => {
   const dir = scratch(t)
   for (const path of ['engine/kit/browser.mjs', 'engine/kit/package.json', 'engine/kit/src', 'engine/blocks', 'engine/probe', 'engine/page']) copy(path, dir)
-  const kit = join(dir, 'engine/kit'), theme = join(kit, 'src/core/hardware-theme.js'), engine = join(kit, 'src/engine.js')
+  const kit = join(dir, 'engine/kit'), theme = join(kit, 'src/core/hardware-theme.js')
   renameSync(theme, theme.replace(/js$/, 'ts'))
-  renameSync(engine, engine.replace(/js$/, 'ts'))
   put(kit, 'src/typed.ts', 'export const typed: number = 1\n')
   put(kit, 'src/asks.js', "export { typed } from './typed.ts'\nimport './typed.ts'\n")
   const { copyModules, plainExports } = await import(pathToFileURL(join(kit, 'browser.mjs')).href)

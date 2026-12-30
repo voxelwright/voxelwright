@@ -44,7 +44,7 @@ export async function buildKit(out: string): Promise<void> {
   try {
     copyModules(work);
     const index = path.join(work, "kit/src/index.js");
-    const registry = /export const components = \[([^\]]*)\];/;
+    const registry = /export const components\s*= \[([^\]]*)\];/;
     const src = fs.readFileSync(index, "utf8");
     const upstream = src.match(registry)?.[1].split(",").map((name) => name.trim());
     const names = Object.entries(PARTS).filter(([name, [script, sheet]]) => script || !sheet).map(([name]) => name);
