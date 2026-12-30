@@ -4,7 +4,7 @@
 // Usage:
 //   vk-shader-isa --spv <path> [--stage compute|fragment|vertex] [--entry <name>]
 //                 [--device <substr|index>] [--layout <layout.json>]
-//                 [--dump-ir] [--list-devices]
+//                 [--dump-ir] [--reflect-only] [--list-devices]
 //
 // Outputs deterministic JSON to stdout. Errors go to stderr with a non-zero exit code.
 
@@ -679,8 +679,10 @@ struct NormalizedStats {
   std::optional<double> registers;
   std::optional<double> maxLiveRegisters;
   std::optional<double> localMemoryBytes;
+  std::optional<double> spillCount;
   std::optional<double> spillBytes;
   std::optional<double> instructionCount;
+  std::string instructionCountSource;
   std::optional<double> binarySizeBytes;
   std::optional<double> occupancyPct;
   std::optional<double> sharedMemoryBytes;
@@ -708,8 +710,11 @@ void normalizeStat(const std::string& rawName, double val, uint64_t rawU64, bool
     }
     n.localMemoryBytes = bytes;
   }
-  if (k.find("spill") != std::string::npos && k.find("load") == std::string::npos &&
-      k.find("store") == std::string::npos) {
+  if (k == "spills" || (k.find("spill") != std::string::npos && k.find("byte") == std::string::npos &&
+                        k.find("load") == std::string::npos && k.find("store") == std::string::npos)) {
+    // Intel Mesa ANV reports "Spills" as a count of spill operations, not bytes.
+    n.spillCount = val;
+  } else if (k.find("spill") != std::string::npos && k.find("byte") != std::string::npos) {
     n.spillBytes = val;
   }
   if (k.find("stack") != std::string::npos) {
@@ -720,6 +725,7 @@ void normalizeStat(const std::string& rawName, double val, uint64_t rawU64, bool
   }
   if (k.find("instruction") != std::string::npos) {
     n.instructionCount = val;
+    n.instructionCountSource = "driver";
   }
   if (k.find("occupancy") != std::string::npos) {
     n.occupancyPct = val;
@@ -727,6 +733,20 @@ void normalizeStat(const std::string& rawName, double val, uint64_t rawU64, bool
   if (k.find("shared memory") != std::string::npos || k.find("workgroup memory") != std::string::npos ||
       k.find("lds") != std::string::npos) {
     n.sharedMemoryBytes = val;
+  }
+}
+
+std::string descriptorTypeName(VkDescriptorType t) {
+  switch (t) {
+    case VK_DESCRIPTOR_TYPE_SAMPLER: return "sampler";
+    case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER: return "combinedImageSampler";
+    case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE: return "sampledImage";
+    case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE: return "storageImage";
+    case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER: return "uniformTexelBuffer";
+    case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER: return "storageTexelBuffer";
+    case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER: return "uniformBuffer";
+    case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER: return "storageBuffer";
+    default: return "unknown";
   }
 }
 
@@ -739,6 +759,7 @@ struct Options {
   std::string deviceFilter;
   std::string layoutPath;
   bool dumpIr = false;
+  bool reflectOnly = false;
   bool listDevices = false;
 };
 
@@ -746,7 +767,7 @@ void printUsage() {
   std::cerr
       << "Usage: vk-shader-isa --spv <file.spv> [--stage compute|fragment|vertex]\n"
       << "                     [--entry <name>] [--device <substr|index>]\n"
-      << "                     [--layout <layout.json>] [--dump-ir] [--list-devices]\n";
+      << "                     [--layout <layout.json>] [--dump-ir] [--reflect-only] [--list-devices]\n";
 }
 
 bool parseArgs(int argc, char** argv, Options& opt) {
@@ -763,6 +784,7 @@ bool parseArgs(int argc, char** argv, Options& opt) {
     else if (a == "--device") { if (!needVal(opt.deviceFilter)) return false; }
     else if (a == "--layout") { if (!needVal(opt.layoutPath)) return false; }
     else if (a == "--dump-ir") { opt.dumpIr = true; }
+    else if (a == "--reflect-only") { opt.reflectOnly = true; }
     else if (a == "--list-devices") { opt.listDevices = true; }
     else if (a == "-h" || a == "--help") { printUsage(); std::exit(0); }
     else { std::cerr << "Unknown argument: " << a << "\n"; return false; }
@@ -829,6 +851,48 @@ int main(int argc, char** argv) {
         std::cerr << "Error: " << layErr << "\n";
         return 2;
       }
+    }
+    if (opt.reflectOnly) {
+      uint32_t ver = spvWords[1];
+      std::ostringstream ro;
+      ro << "{\"version\":\"" << ((ver >> 16) & 0xffu) << "." << ((ver >> 8) & 0xffu) << "\"";
+      ro << ",\"entryPoints\":[";
+      for (size_t k = 0; k < reflected.entryPoints.size(); ++k) {
+        if (k) ro << ",";
+        const auto& ep = reflected.entryPoints[k];
+        ro << "{\"stage\":" << jsonEscape(execModelToStage(ep.execModel))
+           << ",\"name\":" << jsonEscape(ep.name) << "}";
+      }
+      ro << "],\"selectedEntryPoint\":{\"stage\":" << jsonEscape(execModelToStage(selectedEp.execModel))
+         << ",\"name\":" << jsonEscape(selectedEp.name) << "}";
+      ro << ",\"bindings\":[";
+      for (size_t k = 0; k < reflected.bindings.size(); ++k) {
+        if (k) ro << ",";
+        const auto& b = reflected.bindings[k];
+        ro << "{\"set\":" << b.set
+           << ",\"binding\":" << b.binding
+           << ",\"descriptorType\":" << jsonEscape(descriptorTypeName(b.type))
+           << ",\"count\":" << b.count << "}";
+      }
+      ro << "],\"hasPushConstants\":" << (reflected.hasPushConstants ? "true" : "false");
+      ro << ",\"writesFragDepth\":" << (reflected.writesFragDepth ? "true" : "false");
+      ro << ",\"inputs\":[";
+      bool firstIn = true;
+      for (const auto& kv : reflected.inputs) {
+        if (!firstIn) ro << ",";
+        firstIn = false;
+        ro << "{\"location\":" << kv.first << ",\"components\":" << kv.second.components << "}";
+      }
+      ro << "],\"outputs\":[";
+      bool firstOut = true;
+      for (const auto& kv : reflected.outputs) {
+        if (!firstOut) ro << ",";
+        firstOut = false;
+        ro << "{\"location\":" << kv.first << ",\"components\":" << kv.second.components << "}";
+      }
+      ro << "]}\n";
+      std::cout << ro.str();
+      return 0;
     }
   }
 
@@ -1528,6 +1592,7 @@ int main(int argc, char** argv) {
     if (!norm.instructionCount.has_value() && norm.binarySizeBytes.has_value() &&
         chosen->props.vendorID == 0x10de) {
       norm.instructionCount = *norm.binarySizeBytes / 16.0;
+      norm.instructionCountSource = "binarySize/16";
     }
 
     if (!firstExec) out << ",";
@@ -1546,11 +1611,14 @@ int main(int argc, char** argv) {
     optNum("registers", norm.registers);
     optNum("vgprs", norm.registers);
     optNum("localMemoryBytes", norm.localMemoryBytes);
-    optNum("spillBytes", norm.spillBytes.has_value() ? norm.spillBytes : norm.localMemoryBytes);
+    optNum("spillCount", norm.spillCount);
+    optNum("spillBytes", norm.spillBytes);
     optNum("stackBytes", norm.stackBytes);
     optNum("sharedMemoryBytes", norm.sharedMemoryBytes);
     optNum("binarySizeBytes", norm.binarySizeBytes);
     optNum("instructionCount", norm.instructionCount);
+    out << ",\"instructionCountSource\":"
+        << (norm.instructionCountSource.empty() ? "null" : jsonEscape(norm.instructionCountSource));
     optNum("occupancyPct", norm.occupancyPct);
     out << ",\"statistics\":" << rawStats.str();
 

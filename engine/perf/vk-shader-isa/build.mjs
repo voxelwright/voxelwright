@@ -2,7 +2,7 @@
 // `~/.cache/vw-perf/vk-shader-isa/` so compiled binaries never pollute the repo.
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -37,22 +37,26 @@ export function ensureBinary({ force = false, cacheDir = defaultCacheDir(), cxx 
   mkdirSync(cacheDir, { recursive: true })
   const tmpOut = `${outPath}.${process.pid}.tmp`
   const args = ['-O2', '-std=c++17', '-Wall', '-Wextra', '-Wno-unused-parameter', SOURCE_PATH, '-lvulkan', '-o', tmpOut]
-  const res = spawnSync(cxx, args, { encoding: 'utf8', timeout: 60_000 })
-  if (res.error) {
-    throw new Error(
-      `Failed to invoke C++ compiler '${cxx}' while building ${SOURCE_PATH}: ${res.error.message}. ` +
-      `Install g++ and libvulkan-dev (or set CXX) and retry.`,
-    )
+  try {
+    const res = spawnSync(cxx, args, { encoding: 'utf8', timeout: 60_000 })
+    if (res.error) {
+      throw new Error(
+        `Failed to invoke C++ compiler '${cxx}' while building ${SOURCE_PATH}: ${res.error.message}. ` +
+        `Install g++ and libvulkan-dev (or set CXX) and retry.`,
+      )
+    }
+    if (res.status !== 0) {
+      throw new Error(
+        `Failed to compile vk-shader-isa (${cxx} ${args.join(' ')} exited ${res.status}):\n${(res.stderr || res.stdout || '').trim()}\n` +
+        `Ensure libvulkan is installed.`,
+      )
+    }
+    // Atomic rename into place so concurrent builds never observe a half-written binary.
+    renameSync(tmpOut, outPath)
+    return outPath
+  } finally {
+    if (existsSync(tmpOut)) rmSync(tmpOut, { force: true })
   }
-  if (res.status !== 0) {
-    throw new Error(
-      `Failed to compile vk-shader-isa (${cxx} ${args.join(' ')} exited ${res.status}):\n${(res.stderr || res.stdout || '').trim()}\n` +
-      `Ensure /usr/include/vulkan/vulkan.h and libvulkan are installed.`,
-    )
-  }
-  // Atomic rename into place so concurrent builds never observe a half-written binary.
-  spawnSync('mv', ['-f', tmpOut, outPath])
-  return outPath
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

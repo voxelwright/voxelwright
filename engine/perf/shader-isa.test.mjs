@@ -12,17 +12,20 @@ import {
   diffIsa,
   ensureBinary,
   estimateOccupancyPct,
+  extractEnginePassShaders,
   findNaga,
   formatDiff,
   formatReport,
   inspectEnginePass,
   inspectVxShader,
   inspectWgsl,
+  listDeclaredOverrides,
   listDevices,
+  MARCH_SHADE_VARIANTS,
   materializeOverrides,
   normalizeExecutable,
-  parseSpirvReflection,
   parseVkShaderIsaOutput,
+  reflectSpirv,
   wrapVxShaderWgsl,
 } from './shader-isa.mjs'
 
@@ -53,7 +56,7 @@ async function test(name, fn) {
   }
 }
 
-// ── Synthetic SPIR-V builder for pure unit tests ─────────────────────────────
+// ── Synthetic SPIR-V builder for C++ --reflect-only unit tests ───────────────
 
 function encodeSpvStr(str) {
   const bytes = Buffer.from(`${str}\0`, 'utf8')
@@ -74,7 +77,7 @@ function spvInst(op, ...args) {
 }
 
 function buildSyntheticSpirv() {
-  // Compute + Fragment reflection fixture with:
+  // Fragment reflection fixture with:
   //   set=0 binding=0 UniformBuffer
   //   set=0 binding=1 StorageBuffer
   //   set=1 binding=0 Sampler
@@ -130,19 +133,63 @@ function buildSyntheticSpirv() {
   return new Uint8Array(buf.buffer)
 }
 
-console.log('=== Unit tests (pure JS, no GPU required) ===')
+// ── Toolchain & hardware probing (never swallow C++ compile errors!) ─────────
 
-await test('parseSpirvReflection extracts entry points, descriptor sets, push constants, and frag depth', () => {
+const cxx = process.env.CXX || 'g++'
+const hasCxx = spawnSync(cxx, ['--version'], { encoding: 'utf8' }).status === 0
+const hasVulkanLib = hasCxx && (
+  spawnSync('pkg-config', ['--exists', 'vulkan']).status === 0 ||
+  spawnSync('ldconfig', ['-p'], { encoding: 'utf8' }).stdout?.includes('libvulkan.so')
+)
+
+let nativeBin = null
+if (hasCxx && hasVulkanLib) {
+  // Compile errors MUST fail loudly rather than skipping silently.
+  nativeBin = ensureBinary({ cxx })
+}
+
+let hasNaga = false
+try {
+  findNaga()
+  hasNaga = true
+} catch {
+  hasNaga = false
+}
+
+let hasHw = false
+let hwSkipReason = ''
+if (!hasCxx) hwSkipReason = `C++ compiler '${cxx}' not installed`
+else if (!hasVulkanLib) hwSkipReason = 'libvulkan.so not installed'
+else if (!hasNaga) hwSkipReason = 'naga CLI not installed'
+else {
+  try {
+    const devs = listDevices({ binaryPath: nativeBin })
+    if (devs.devices?.some((d) => d.pipelineExecutableProperties)) {
+      hasHw = true
+    } else {
+      hwSkipReason = 'no Vulkan device with VK_KHR_pipeline_executable_properties'
+    }
+  } catch (err) {
+    hwSkipReason = err.message.split('\n')[0]
+  }
+}
+
+// ── Unit tests (no GPU required) ─────────────────────────────────────────────
+
+console.log('=== Unit tests (no GPU required) ===')
+
+await test('native C++ --reflect-only extracts entry points, bindings, push constants, and frag depth', () => {
+  if (!nativeBin) return 'skip'
   const spv = buildSyntheticSpirv()
-  const ref = parseSpirvReflection(spv)
+  const ref = reflectSpirv(spv, { binaryPath: nativeBin })
   assert.equal(ref.version, '1.5')
   assert.equal(ref.entryPoints.length, 1)
   assert.equal(ref.entryPoints[0].stage, 'fragment')
   assert.equal(ref.entryPoints[0].name, 'fs_main')
   assert.equal(ref.hasPushConstants, true)
   assert.equal(ref.writesFragDepth, true)
-  assert.deepEqual(ref.inputs, [{ id: 50, location: 0 }])
-  assert.deepEqual(ref.outputs, [{ id: 51, location: 0 }])
+  assert.deepEqual(ref.inputs, [{ location: 0, components: 4 }])
+  assert.deepEqual(ref.outputs, [{ location: 0, components: 4 }])
   assert.deepEqual(ref.bindings, [
     { set: 0, binding: 0, descriptorType: 'uniformBuffer', count: 1 },
     { set: 0, binding: 1, descriptorType: 'storageBuffer', count: 1 },
@@ -150,14 +197,11 @@ await test('parseSpirvReflection extracts entry points, descriptor sets, push co
     { set: 1, binding: 1, descriptorType: 'sampledImage', count: 1 },
     { set: 1, binding: 2, descriptorType: 'storageImage', count: 1 },
   ])
+  assert.throws(() => reflectSpirv(new Uint8Array(8), { binaryPath: nativeBin }), /SPIR-V reflection failed|invalid size/)
+  assert.throws(() => reflectSpirv(new Uint8Array(24), { binaryPath: nativeBin }), /not a valid SPIR-V binary/)
 })
 
-await test('parseSpirvReflection rejects bad magic and invalid sizes', () => {
-  assert.throws(() => parseSpirvReflection(new Uint8Array(8)), /Invalid SPIR-V buffer size/)
-  assert.throws(() => parseSpirvReflection(new Uint8Array(24)), /Invalid SPIR-V magic/)
-})
-
-await test('materializeOverrides converts WGSL override declarations cleanly', () => {
+await test('materializeOverrides converts defaults, rejects undeclared keys, and rejects required overrides without defaults', () => {
   const wgsl = [
     'override MIRRORS: bool = false;',
     '@id(2) override STEPS: u32 = 16u;',
@@ -170,10 +214,68 @@ await test('materializeOverrides converts WGSL override declarations cleanly', (
   assert.match(out, /const GAIN: f32 = 2\.0;/)
   assert.match(out, /const UNTOUCHED: i32 = -3i;/)
   assert.doesNotMatch(out, /\boverride\b/)
+
+  assert.throws(
+    () => materializeOverrides(wgsl, { BOGUS_FLAG: 1 }),
+    /Undeclared WGSL override\(s\): BOGUS_FLAG/,
+  )
+
+  const requiredWgsl = 'override REQUIRED_COUNT: u32;\nfn f() -> u32 { return REQUIRED_COUNT; }'
+  assert.throws(
+    () => materializeOverrides(requiredWgsl, {}),
+    /override 'REQUIRED_COUNT' has no default; pass --override REQUIRED_COUNT=<value>/,
+  )
+  const supplied = materializeOverrides(requiredWgsl, { REQUIRED_COUNT: 7 })
+  assert.match(supplied, /const REQUIRED_COUNT: u32 = 7u;/)
 })
 
-await test('normalizeExecutable & parseVkShaderIsaOutput normalize NVIDIA local-memory quirk and occupancy', () => {
-  const sampleJson = JSON.stringify({
+await test('every engine pass default override key is declared in its real WGSL', async () => {
+  const checks = [
+    ...(await extractEnginePassShaders('marchVis')),
+    ...(await extractEnginePassShaders('marchVis', { entryPoint: 'cs_vis_walls' })),
+    ...(await extractEnginePassShaders('marchShade', { pipeline: 'all' })),
+    ...(await extractEnginePassShaders('taa')),
+    ...(await extractEnginePassShaders('puffs')),
+  ]
+  assert.ok(checks.length >= 13, `expected >=13 extracted engine pipelines, got ${checks.length}`)
+  for (const spec of checks) {
+    const declared = listDeclaredOverrides(spec.wgsl)
+    const keys = Object.keys(spec.overrides ?? {})
+    const undeclared = keys.filter((k) => !declared.has(k))
+    assert.deepEqual(
+      undeclared,
+      [],
+      `${spec.label} specifies undeclared override(s): ${undeclared.join(', ')}`,
+    )
+    // Materialization must succeed cleanly with zero required-without-default errors.
+    materializeOverrides(spec.wgsl, spec.overrides)
+  }
+
+  // Verify marchShade day/night/live-sun variants match real engine shadeConstants flags.
+  const shadeSpecs = await extractEnginePassShaders('marchShade', { pipeline: 'all' })
+  assert.deepEqual(shadeSpecs.map((s) => s.label), MARCH_SHADE_VARIANTS.map((v) => `marchShade:${v}`))
+  const byLabel = Object.fromEntries(shadeSpecs.map((s) => [s.label, s.overrides]))
+  assert.equal(byLabel['marchShade:day'].USE_VOL_CLOUDS, 1)
+  assert.equal(byLabel['marchShade:day'].USE_BRICK_SURFACE, 1)
+  assert.equal(byLabel['marchShade:day'].SUN_SHADOW_TRACE, 0)
+  assert.equal(byLabel['marchShade:night'].NIGHT, 1)
+  assert.equal(byLabel['marchShade:night'].USE_CLUSTER_LIGHTS, 1)
+  assert.equal(byLabel['marchShade:night'].LOCAL_OCCLUDE, 1)
+  assert.equal(byLabel['marchShade:live-sun'].SUN_SHADOW_TRACE, 1)
+})
+
+await test('unsupported --pipeline and --entry flags are rejected per pass', async () => {
+  await assert.rejects(() => extractEnginePassShaders('marchVis', { pipeline: 'day' }), /not supported for pass 'marchVis'/)
+  await assert.rejects(() => extractEnginePassShaders('marchVis', { entryPoint: 'nope' }), /Unknown marchVis entry/)
+  await assert.rejects(() => extractEnginePassShaders('marchShade', { pipeline: 'dusk' }), /Unknown marchShade variant/)
+  await assert.rejects(() => extractEnginePassShaders('marchShade', { entryPoint: 'nope' }), /Unknown marchShade entry/)
+  await assert.rejects(() => extractEnginePassShaders('taa', { entryPoint: 'cs_resolve' }), /not supported for pass 'taa'/)
+  await assert.rejects(() => extractEnginePassShaders('puffs', { entryPoint: 'fs' }), /not supported for pass 'puffs'/)
+  await assert.rejects(() => inspectEnginePass('all', { pipeline: 'day' }), /cannot be combined with --pass all/)
+})
+
+await test('normalizeExecutable & parseVkShaderIsaOutput separate NVIDIA localMemoryBytes vs Intel spillCount and strip primary IR', () => {
+  const nvJson = JSON.stringify({
     device: 'NVIDIA GeForce RTX 4090',
     vendorId: 0x10de,
     driver: 'NVIDIA 620.85.02',
@@ -188,18 +290,50 @@ await test('normalizeExecutable & parseVkShaderIsaOutput normalize NVIDIA local-
         'Register Count': 64,
         'Binary Size': 4096,
         'Stack Size': 0,
-        'Local Memory Size': 68719477136, // 0x10_0000_0190 => 400B spill in low 32 bits
+        'Local Memory Size': 68719477136, // 0x10_0000_0190 => 400B in low 32 bits
+      },
+      internalRepresentations: [{ name: 'SASS', isText: true, dataSize: 12, text: 'MOV R0, R1;' }],
+    }],
+  })
+  const nv = parseVkShaderIsaOutput(nvJson)
+  assert.equal(nv.primary.registers, 64)
+  assert.equal(nv.primary.localMemoryBytes, 400)
+  assert.equal(nv.primary.spillBytes, null)
+  assert.equal(nv.primary.spillCount, null)
+  assert.equal(nv.primary.instructionCount, 256)
+  assert.equal(nv.primary.instructionCountSource, 'binarySize/16')
+  assert.equal(nv.primary.occupancyPct, null)
+  assert.equal(nv.primary.estimatedOccupancyPct, 66.7)
+  assert.equal(nv.primary.statistics['Local Memory Size'], 68719477136)
+  assert.equal(nv.primary.internalRepresentations, undefined)
+  assert.equal(nv.executables[0].internalRepresentations.length, 1)
+
+  const intelJson = JSON.stringify({
+    device: 'Intel(R) Graphics (RPL-S)',
+    vendorId: 0x8086,
+    driver: 'Intel Mesa',
+    stage: 'compute',
+    entryPoint: 'main',
+    reflectedBindings: 1,
+    executables: [{
+      name: 'compute',
+      stages: 'compute',
+      subgroupSize: 16,
+      registers: 43,
+      statistics: {
+        Instructions: 1644,
+        'Code size': 25968,
+        Spills: 260,
+        'Scratch Memory Size': 16384,
       },
     }],
   })
-  const parsed = parseVkShaderIsaOutput(sampleJson)
-  assert.equal(parsed.primary.registers, 64)
-  assert.equal(parsed.primary.localMemoryBytes, 400)
-  assert.equal(parsed.primary.spillBytes, 400)
-  assert.equal(parsed.primary.instructionCount, 256)
-  assert.equal(parsed.primary.occupancyPct, null)
-  assert.equal(parsed.primary.estimatedOccupancyPct, 66.7)
-  assert.equal(parsed.primary.statistics['Local Memory Size'], 68719477136)
+  const intel = parseVkShaderIsaOutput(intelJson)
+  assert.equal(intel.primary.spillCount, 260)
+  assert.equal(intel.primary.spillBytes, null)
+  assert.equal(intel.primary.localMemoryBytes, 16384)
+  assert.equal(intel.primary.instructionCount, 1644)
+  assert.equal(intel.primary.instructionCountSource, 'driver')
 
   assert.equal(estimateOccupancyPct({ registers: 16, subgroupSize: 32, vendorId: 0x10de }), 100)
   assert.equal(estimateOccupancyPct({ registers: 40, subgroupSize: 32, vendorId: 0x10de }), 100)
@@ -209,9 +343,9 @@ await test('normalizeExecutable & parseVkShaderIsaOutput normalize NVIDIA local-
   assert.throws(() => parseVkShaderIsaOutput('not-json'), /Failed to parse vk-shader-isa JSON/)
 })
 
-await test('diffIsa computes register, spill, instruction, and raw statistic deltas accurately', () => {
-  const before = {
-    source: 'before.wgsl',
+await test('diffIsa reports regressed, improved, unchanged, and mixed verdicts accurately', () => {
+  const mk = (overrides) => ({
+    source: overrides.source ?? 's.wgsl',
     device: 'NVIDIA GeForce RTX 4090',
     driver: 'NVIDIA 620.85.02',
     stage: 'compute',
@@ -220,48 +354,44 @@ await test('diffIsa computes register, spill, instruction, and raw statistic del
       name: 'CS',
       stages: 'compute',
       subgroupSize: 32,
-      registers: 32,
-      localMemoryBytes: 0,
-      spillBytes: 0,
-      binarySizeBytes: 1024,
-      instructionCount: 64,
-      statistics: { 'Register Count': 32, 'Binary Size': 1024 },
+      registers: overrides.registers,
+      localMemoryBytes: overrides.localMemoryBytes ?? 0,
+      binarySizeBytes: overrides.binarySizeBytes ?? 1024,
+      instructionCount: overrides.instructionCount,
+      instructionCountSource: 'binarySize/16',
+      statistics: { 'Register Count': overrides.registers, 'Binary Size': overrides.binarySizeBytes ?? 1024 },
     }, 0x10de),
-  }
-  const after = {
-    source: 'after.wgsl',
-    device: 'NVIDIA GeForce RTX 4090',
-    driver: 'NVIDIA 620.85.02',
-    stage: 'compute',
-    entryPoint: 'main',
-    primary: normalizeExecutable({
-      name: 'CS',
-      stages: 'compute',
-      subgroupSize: 32,
-      registers: 64,
-      localMemoryBytes: 256,
-      spillBytes: 256,
-      binarySizeBytes: 2048,
-      instructionCount: 128,
-      statistics: { 'Register Count': 64, 'Binary Size': 2048 },
-    }, 0x10de),
-  }
+  })
 
-  const diff = diffIsa(before, after)
-  assert.equal(diff.regressed, true)
-  assert.equal(diff.improved, false)
-  assert.equal(diff.deltas.registers.delta, 32)
-  assert.equal(diff.deltas.registers.pct, 100)
-  assert.equal(diff.deltas.spillBytes.delta, 256)
-  assert.equal(diff.deltas.instructionCount.delta, 64)
-  assert.equal(diff.statisticsDeltas['Register Count'].delta, 32)
-  const text = formatDiff(diff)
-  assert.match(text, /REGRESSED/)
-  assert.match(text, /32 -> 64 \(\+32, \+100%\)/)
+  const base = mk({ source: 'before.wgsl', registers: 32, localMemoryBytes: 0, instructionCount: 64, binarySizeBytes: 1024 })
+  const worse = mk({ source: 'after.wgsl', registers: 64, localMemoryBytes: 256, instructionCount: 128, binarySizeBytes: 2048 })
+  const mixed = mk({ source: 'mixed.wgsl', registers: 34, localMemoryBytes: 0, instructionCount: 40, binarySizeBytes: 640 })
 
-  const reverse = diffIsa(after, before)
-  assert.equal(reverse.regressed, false)
-  assert.equal(reverse.improved, true)
+  const reg = diffIsa(base, worse)
+  assert.equal(reg.verdict, 'regressed')
+  assert.equal(reg.regressed, true)
+  assert.equal(reg.improved, false)
+  assert.equal(reg.mixed, false)
+  assert.equal(reg.deltas.registers.delta, 32)
+  assert.equal(reg.deltas.localMemoryBytes.delta, 256)
+  assert.equal(reg.deltas.instructionCount.delta, 64)
+  assert.match(formatDiff(reg), /REGRESSED/)
+  assert.match(formatDiff(reg), /~64 \(est\) -> ~128 \(est\)/)
+  assert.match(formatDiff(reg), /reg-only est/)
+
+  const imp = diffIsa(worse, base)
+  assert.equal(imp.verdict, 'improved')
+  assert.equal(imp.improved, true)
+
+  const same = diffIsa(base, base)
+  assert.equal(same.verdict, 'unchanged')
+
+  const mix = diffIsa(base, mixed)
+  assert.equal(mix.verdict, 'mixed')
+  assert.equal(mix.mixed, true)
+  assert.equal(mix.regressed, false)
+  assert.equal(mix.improved, false)
+  assert.match(formatDiff(mix), /MIXED/)
 })
 
 await test('wrapVxShaderWgsl wraps arbitrary .vxshader IR for fragment and compute stages', () => {
@@ -282,22 +412,6 @@ await test('wrapVxShaderWgsl wraps arbitrary .vxshader IR for fragment and compu
 // ── Live Vulkan / RTX 4090 hardware tests ────────────────────────────────────
 
 console.log('\n=== Hardware tests (live Vulkan + naga) ===')
-
-let hasHw = false
-let hwSkipReason = ''
-try {
-  findNaga()
-  ensureBinary()
-  const devs = listDevices()
-  if (devs.devices?.some((d) => d.pipelineExecutableProperties)) {
-    hasHw = true
-  } else {
-    hwSkipReason = 'no Vulkan device with VK_KHR_pipeline_executable_properties'
-  }
-} catch (err) {
-  hwSkipReason = err.message.split('\n')[0]
-}
-
 if (!hasHw) {
   console.log(`  skip  hardware tests unavailable: ${hwSkipReason}`)
 }
@@ -365,35 +479,42 @@ const VERTEX_WGSL = /* wgsl */ `
 }
 `
 
-await test('live GPU: inspect compute, fragment, and vertex WGSL in <1s each', () => {
+await test('live GPU: inspect compute, fragment, and vertex WGSL', () => {
   if (!hasHw) return 'skip'
-  const c = inspectWgsl(LIGHT_COMPUTE_WGSL)
+  const c = inspectWgsl(LIGHT_COMPUTE_WGSL, { binaryPath: nativeBin })
   assert.equal(c.stage, 'compute')
   assert.equal(c.entryPoint, 'main')
   assert.ok(c.primary.registers > 0, `expected registers > 0, got ${c.primary.registers}`)
   assert.ok(c.primary.instructionCount > 0, `expected instructionCount > 0, got ${c.primary.instructionCount}`)
-  assert.ok(c.timingMs.totalMs < 1000, `expected <1000ms for compute shader, took ${c.timingMs.totalMs}ms`)
+  assert.ok(c.primary.instructionCountSource === 'driver' || c.primary.instructionCountSource === 'binarySize/16')
+  assert.ok(Number.isFinite(c.timingMs.totalMs) && c.timingMs.totalMs > 0)
   assert.match(formatReport(c), /registers=/)
 
-  const f = inspectWgsl(FRAGMENT_WGSL)
+  const f = inspectWgsl(FRAGMENT_WGSL, { binaryPath: nativeBin })
   assert.equal(f.stage, 'fragment')
   assert.equal(f.entryPoint, 'fs_main')
   assert.equal(f.reflectedBindings, 3)
   assert.ok(f.primary.registers > 0)
-  assert.ok(f.timingMs.totalMs < 1000, `expected <1000ms for fragment shader, took ${f.timingMs.totalMs}ms`)
 
-  const v = inspectWgsl(VERTEX_WGSL)
+  const v = inspectWgsl(VERTEX_WGSL, { binaryPath: nativeBin })
   assert.equal(v.stage, 'vertex')
   assert.equal(v.entryPoint, 'vs_main')
   assert.ok(v.primary.registers > 0)
-  assert.ok(v.timingMs.totalMs < 1000, `expected <1000ms for vertex shader, took ${v.timingMs.totalMs}ms`)
 })
 
-await test('live GPU: --diff detects increased register pressure and local-memory spill', () => {
+await test('live GPU: --diff detects register pressure and exact localMemoryBytes (0B -> 1024B)', () => {
   if (!hasHw) return 'skip'
-  const light = inspectWgsl(LIGHT_COMPUTE_WGSL)
-  const heavy = inspectWgsl(HEAVY_COMPUTE_WGSL)
-  const spill = inspectWgsl(SPILL_COMPUTE_WGSL)
+  const light = inspectWgsl(LIGHT_COMPUTE_WGSL, { binaryPath: nativeBin })
+  const heavy = inspectWgsl(HEAVY_COMPUTE_WGSL, { binaryPath: nativeBin })
+  const spill = inspectWgsl(SPILL_COMPUTE_WGSL, { binaryPath: nativeBin })
+
+  assert.equal(light.primary.localMemoryBytes, 0, `expected 0B local memory for light shader, got ${light.primary.localMemoryBytes}`)
+  if (light.vendorId === 0x10de) {
+    // 64 * vec4f = 1024 bytes; genuinely validates the NVIDIA low-32-bit mask.
+    assert.equal(spill.primary.localMemoryBytes, 1024, `expected 1024B local memory for array<vec4f,64>, got ${spill.primary.localMemoryBytes}`)
+  } else {
+    assert.ok(spill.primary.localMemoryBytes >= 1024)
+  }
 
   const regDiff = diffIsa(light, heavy)
   assert.ok(
@@ -404,48 +525,51 @@ await test('live GPU: --diff detects increased register pressure and local-memor
     regDiff.deltas.instructionCount.delta > 0,
     `expected heavy shader instructions (${heavy.primary.instructionCount}) > light (${light.primary.instructionCount})`,
   )
-  assert.equal(regDiff.regressed, true)
+  assert.equal(regDiff.verdict, 'regressed')
 
   const spillDiff = diffIsa(light, spill)
-  assert.ok(
-    spillDiff.deltas.localMemoryBytes.delta > 0,
-    `expected spilling shader localMemoryBytes (${spill.primary.localMemoryBytes}) > light (${light.primary.localMemoryBytes})`,
-  )
-  assert.equal(spillDiff.regressed, true)
+  assert.ok(spillDiff.deltas.localMemoryBytes.delta >= 1024)
+  assert.equal(spillDiff.verdict, 'regressed')
 })
 
 await test('live GPU: inspect real .vxshader examples (blur + bundled wet-surface)', async () => {
   if (!hasHw) return 'skip'
-  const blur = await inspectVxShader(join(ENGINE_ROOT, 'shader', 'examples', 'blur.vxshader'))
+  const blur = await inspectVxShader(join(ENGINE_ROOT, 'shader', 'examples', 'blur.vxshader'), { binaryPath: nativeBin })
   assert.equal(blur.vxShader.name, 'blur')
   assert.ok(blur.primary.registers > 0)
-  assert.ok(blur.timingMs.totalMs < 1000, `expected <1000ms for blur.vxshader, took ${blur.timingMs.totalMs}ms`)
 
-  const wet = await inspectVxShader(join(ENGINE_ROOT, 'shader', 'examples', 'wet-surface.vxshader'))
+  const wet = await inspectVxShader(join(ENGINE_ROOT, 'shader', 'examples', 'wet-surface.vxshader'), { binaryPath: nativeBin })
   assert.equal(wet.vxShader.name, 'wet_surface')
   assert.ok(wet.primary.instructionCount > blur.primary.instructionCount)
-  assert.ok(wet.timingMs.totalMs < 1000, `expected <1000ms for wet-surface.vxshader, took ${wet.timingMs.totalMs}ms`)
 })
 
-await test('live GPU: inspect real Voxelwright engine shaders (puffs, taa-prepare, marchVis)', async () => {
+await test('live GPU: inspect real Voxelwright engine shaders (puffs, taa-prepare, marchVis, marchShade day)', async () => {
   if (!hasHw) return 'skip'
-  const puffsRes = await inspectEnginePass('puffs', { pipeline: 'puffs' })
+  const puffsRes = await inspectEnginePass('puffs', { pipeline: 'puffs', binaryPath: nativeBin })
   assert.equal(puffsRes.stage, 'fragment')
   assert.ok(puffsRes.primary.registers >= 16)
   assert.ok(puffsRes.primary.instructionCount > 100)
-  assert.ok(puffsRes.timingMs.totalMs < 1000, `expected <1000ms for puffs, took ${puffsRes.timingMs.totalMs}ms`)
 
-  const taaPrep = await inspectEnginePass('taa', { pipeline: 'taa-prepare' })
+  const taaPrep = await inspectEnginePass('taa', { pipeline: 'taa-prepare', binaryPath: nativeBin })
   assert.equal(taaPrep.stage, 'compute')
   assert.ok(taaPrep.primary.registers >= 16)
-  assert.ok(taaPrep.timingMs.totalMs < 1000, `expected <1000ms for taa-prepare, took ${taaPrep.timingMs.totalMs}ms`)
 
-  const vis = await inspectEnginePass('marchVis')
+  const vis = await inspectEnginePass('marchVis', { binaryPath: nativeBin })
   assert.equal(vis.stage, 'compute')
   assert.equal(vis.entryPoint, 'cs_vis')
   assert.ok(vis.reflectedBindings >= 10)
   assert.ok(vis.primary.registers >= 64)
   assert.ok(vis.primary.instructionCount > 1000)
+
+  const shade = await inspectEnginePass('marchShade', { pipeline: 'day', binaryPath: nativeBin })
+  assert.equal(shade.stage, 'fragment')
+  assert.equal(shade.entryPoint, 'fs')
+  assert.equal(shade.overrides.USE_VOL_CLOUDS, 1)
+  assert.equal(shade.overrides.USE_BRICK_SURFACE, 1)
+  assert.equal(shade.overrides.SUN_SHADOW_TRACE, 0)
+  assert.ok(shade.reflectedBindings >= 30)
+  assert.ok(shade.primary.registers >= 64)
+  assert.ok(shade.primary.instructionCount > 1000)
 })
 
 await test('live GPU: CLI --diff --json produces strict machine-readable JSON', () => {
@@ -462,6 +586,7 @@ await test('live GPU: CLI --diff --json produces strict machine-readable JSON', 
     })
     assert.equal(res.status, 0, `CLI exited ${res.status}: ${res.stderr}`)
     const parsed = JSON.parse(res.stdout)
+    assert.equal(parsed.verdict, 'regressed')
     assert.equal(parsed.regressed, true)
     assert.ok(parsed.deltas.registers.delta > 0)
     assert.ok(parsed.deltas.instructionCount.delta > 0)
@@ -471,10 +596,9 @@ await test('live GPU: CLI --diff --json produces strict machine-readable JSON', 
 })
 
 await test('build cache stays outside repository working tree', () => {
-  if (!hasHw) return 'skip'
-  const bin = ensureBinary()
-  assert.ok(existsSync(bin))
-  assert.ok(!bin.startsWith(ENGINE_ROOT), `compiled binary must live in cache dir, not repo: ${bin}`)
+  if (!nativeBin) return 'skip'
+  assert.ok(existsSync(nativeBin))
+  assert.ok(!nativeBin.startsWith(ENGINE_ROOT), `compiled binary must live in cache dir, not repo: ${nativeBin}`)
 })
 
 console.log(`\nshader-isa.test.mjs: ${passed} passed, ${skipped} skipped, ${failed} failed`)

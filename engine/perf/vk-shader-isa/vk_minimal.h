@@ -278,8 +278,8 @@ typedef struct VkPhysicalDeviceFeatures2 {
 } VkPhysicalDeviceFeatures2;
 
 typedef struct VkPhysicalDeviceLimits {
-  // Tail-padded buffer >= 504 bytes (8-byte aligned) matching VkPhysicalDeviceLimits ABI size.
-  uint64_t _opaque[64];
+  // Exact Khronos ABI size for VkPhysicalDeviceLimits: 504 bytes (8-byte aligned).
+  uint64_t _opaque[63];
 } VkPhysicalDeviceLimits;
 
 typedef struct VkPhysicalDeviceProperties {
@@ -291,7 +291,7 @@ typedef struct VkPhysicalDeviceProperties {
   char deviceName[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
   uint8_t pipelineCacheUUID[VK_UUID_SIZE];
   VkPhysicalDeviceLimits limits;
-  uint32_t sparseProperties[8];
+  VkBool32 sparseProperties[5];
 } VkPhysicalDeviceProperties;
 
 typedef struct VkPhysicalDeviceProperties2 {

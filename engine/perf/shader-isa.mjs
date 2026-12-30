@@ -8,7 +8,7 @@
 // Usage:
 //   node engine/perf/shader-isa.mjs --wgsl <path> [--stage compute|fragment|vertex] [--entry <name>] [--override K=V] [--json]
 //   node engine/perf/shader-isa.mjs --vxshader <path> [--stage fragment|compute] [--json]
-//   node engine/perf/shader-isa.mjs --pass <marchVis|marchShade|taa|puffs|all> [--pipeline <name>] [--json]
+//   node engine/perf/shader-isa.mjs --pass <marchVis|marchShade|taa|puffs|all> [--pipeline <name>] [--entry <name>] [--json]
 //   node engine/perf/shader-isa.mjs --diff <before.wgsl> <after.wgsl> [--stage ...] [--entry ...] [--json]
 //   node engine/perf/shader-isa.mjs --list-devices [--json]
 
@@ -22,221 +22,123 @@ import { ensureBinary } from './vk-shader-isa/build.mjs'
 export { ensureBinary }
 
 export const ENGINE_PASSES = ['marchVis', 'marchShade', 'taa', 'puffs']
+export const MARCH_VIS_ENTRIES = ['cs_vis', 'cs_vis_coarse', 'cs_vis_walls', 'cs_vis_flat', 'cs_vis_edges']
+export const MARCH_SHADE_VARIANTS = ['day', 'night', 'live-sun']
+export const MARCH_SHADE_ENTRIES = ['fs', 'vs', 'vsTile']
 
 const NVIDIA_VENDOR_ID = 0x10de
 
 // ── Tool discovery ───────────────────────────────────────────────────────────
 
+function findInPath(exe) {
+  const pathDirs = (process.env.PATH || '').split(process.platform === 'win32' ? ';' : ':').filter(Boolean)
+  for (const dir of pathDirs) {
+    const p = join(dir, exe)
+    if (existsSync(p)) return p
+  }
+  return null
+}
+
 /** Finds the `naga` CLI executable in NAGA_BIN, PATH, or `~/.cargo/bin/naga`. */
 export function findNaga() {
-  const candidates = []
-  if (process.env.NAGA_BIN) candidates.push(process.env.NAGA_BIN)
-  const pathDirs = (process.env.PATH || '').split(process.platform === 'win32' ? ';' : ':').filter(Boolean)
   const exe = process.platform === 'win32' ? 'naga.exe' : 'naga'
-  for (const dir of pathDirs) candidates.push(join(dir, exe))
-  candidates.push(join(homedir(), '.cargo', 'bin', exe))
-  for (const c of candidates) {
-    if (existsSync(c)) return c
-  }
+  if (process.env.NAGA_BIN && existsSync(process.env.NAGA_BIN)) return process.env.NAGA_BIN
+  const onPath = findInPath(exe)
+  if (onPath) return onPath
+  const cargoBin = join(homedir(), '.cargo', 'bin', exe)
+  if (existsSync(cargoBin)) return cargoBin
   throw new Error(
     `Could not find 'naga' CLI in NAGA_BIN, PATH, or ~/.cargo/bin/${exe}. ` +
     `Install naga-cli (cargo install naga-cli) or set NAGA_BIN=/path/to/naga.`,
   )
 }
 
-// ── Pure SPIR-V reflection (mirrors vk-shader-isa.cpp for unit tests & tools) ─
-
-const SPV_MAGIC = 0x07230203
-const OP_ENTRY_POINT = 15
-const OP_TYPE_INT = 21
-const OP_TYPE_FLOAT = 22
-const OP_TYPE_VECTOR = 23
-const OP_TYPE_IMAGE = 25
-const OP_TYPE_SAMPLER = 26
-const OP_TYPE_SAMPLED_IMAGE = 27
-const OP_TYPE_ARRAY = 28
-const OP_TYPE_RUNTIME_ARRAY = 29
-const OP_TYPE_POINTER = 32
-const OP_CONSTANT = 43
-const OP_VARIABLE = 59
-const OP_DECORATE = 71
-
-const EXEC_STAGE = { 0: 'vertex', 4: 'fragment', 5: 'compute' }
-const SC_UNIFORM_CONSTANT = 0
-const SC_INPUT = 1
-const SC_UNIFORM = 2
-const SC_OUTPUT = 3
-const SC_PUSH_CONSTANT = 9
-const SC_STORAGE_BUFFER = 12
-const DEC_BUFFER_BLOCK = 3
-const DEC_BUILTIN = 11
-const DEC_LOCATION = 30
-const DEC_BINDING = 33
-const DEC_DESCRIPTOR_SET = 34
-const BUILTIN_FRAG_DEPTH = 22
-
-function readSpvStr(words, start, end) {
-  const bytes = []
-  for (let i = start; i < end; i++) {
-    const w = words[i]
-    for (let b = 0; b < 4; b++) {
-      const ch = (w >>> (b * 8)) & 0xff
-      if (ch === 0) return { text: Buffer.from(bytes).toString('utf8'), next: i + 1 }
-      bytes.push(ch)
-    }
-  }
-  return { text: Buffer.from(bytes).toString('utf8'), next: end }
+/** Finds `spirv-val` on PATH if installed (returns null if absent). */
+export function findSpirvVal() {
+  return findInPath(process.platform === 'win32' ? 'spirv-val.exe' : 'spirv-val')
 }
 
+// ── Native SPIR-V reflection (delegates to vk-shader-isa --reflect-only) ─────
+
 /**
- * Pure-JS SPIR-V binary reflection parser (no GPU required).
- * Extracts entry points, descriptor set/binding layout, push constants, and stage IO.
- * @param {Uint8Array | Uint32Array | ArrayBuffer} input
+ * Reflects a SPIR-V file path or binary buffer using the native C++ parser
+ * (`vk-shader-isa --reflect-only`, no Vulkan GPU required).
+ * @param {string | Uint8Array | Uint32Array | ArrayBuffer} spvInput
  */
-export function parseSpirvReflection(input) {
-  const bytes = input instanceof Uint8Array
-    ? input
-    : input instanceof ArrayBuffer
-      ? new Uint8Array(input)
-      : new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
-  if (bytes.byteLength < 20 || (bytes.byteLength % 4) !== 0) {
-    throw new Error(`Invalid SPIR-V buffer size: ${bytes.byteLength} bytes (expected >=20 and multiple of 4).`)
+export function reflectSpirv(spvInput, opts = {}) {
+  const bin = opts.binaryPath ?? ensureBinary()
+  let tmpDir = null
+  let spvPath
+  try {
+    if (typeof spvInput === 'string') {
+      spvPath = spvInput
+    } else {
+      tmpDir = mkdtempSync(join(tmpdir(), 'vw-spv-reflect-'))
+      spvPath = join(tmpDir, 'shader.spv')
+      const bytes = spvInput instanceof Uint8Array
+        ? spvInput
+        : spvInput instanceof ArrayBuffer
+          ? new Uint8Array(spvInput)
+          : new Uint8Array(spvInput.buffer, spvInput.byteOffset, spvInput.byteLength)
+      writeFileSync(spvPath, bytes)
+    }
+
+    const args = ['--reflect-only', '--spv', spvPath]
+    if (opts.stage) args.push('--stage', opts.stage)
+    if (opts.entryPoint) args.push('--entry', opts.entryPoint)
+    if (opts.layoutPath) args.push('--layout', opts.layoutPath)
+
+    const res = spawnSync(bin, args, { encoding: 'utf8', timeout: 15_000 })
+    if (res.error) throw new Error(`Failed to run vk-shader-isa --reflect-only: ${res.error.message}`)
+    if (res.status !== 0) {
+      const sig = res.signal ? ` (signal ${res.signal})` : ''
+      throw new Error(`vk-shader-isa --reflect-only failed (exit ${res.status}${sig}): ${(res.stderr || res.stdout || '').trim()}`)
+    }
+    return JSON.parse(res.stdout)
+  } finally {
+    if (tmpDir) rmSync(tmpDir, { recursive: true, force: true })
   }
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-  const wordCount = bytes.byteLength / 4
-  const words = new Uint32Array(wordCount)
-  for (let i = 0; i < wordCount; i++) words[i] = view.getUint32(i * 4, true)
-  if (words[0] !== SPV_MAGIC) {
-    throw new Error(`Invalid SPIR-V magic: 0x${words[0].toString(16)} (expected 0x07230203).`)
-  }
-  const version = `${(words[1] >>> 16) & 0xff}.${(words[1] >>> 8) & 0xff}`
-
-  const entryPoints = []
-  const types = new Map()
-  const constants = new Map()
-  const decSet = new Map()
-  const decBinding = new Map()
-  const decLocation = new Map()
-  const decBuiltIn = new Map()
-  const bufferBlocks = new Set()
-  const vars = []
-
-  let i = 5
-  while (i < words.length) {
-    const w0 = words[i]
-    const wc = w0 >>> 16
-    const op = w0 & 0xffff
-    if (wc === 0 || i + wc > words.length) {
-      throw new Error(`Malformed SPIR-V instruction at word ${i} (wordCount=${wc}).`)
-    }
-    if (op === OP_ENTRY_POINT && wc >= 4) {
-      const execModel = words[i + 1]
-      const id = words[i + 2]
-      const { text: name, next } = readSpvStr(words, i + 3, i + wc)
-      const interfaces = []
-      for (let k = next; k < i + wc; k++) interfaces.push(words[k])
-      entryPoints.push({ stage: EXEC_STAGE[execModel] ?? `model(${execModel})`, execModel, id, name, interfaces })
-    } else if (op === OP_DECORATE && wc >= 3) {
-      const target = words[i + 1], dec = words[i + 2]
-      if (dec === DEC_DESCRIPTOR_SET && wc >= 4) decSet.set(target, words[i + 3])
-      else if (dec === DEC_BINDING && wc >= 4) decBinding.set(target, words[i + 3])
-      else if (dec === DEC_LOCATION && wc >= 4) decLocation.set(target, words[i + 3])
-      else if (dec === DEC_BUILTIN && wc >= 4) decBuiltIn.set(target, words[i + 3])
-      else if (dec === DEC_BUFFER_BLOCK) bufferBlocks.add(target)
-    } else if (op === OP_TYPE_INT && wc >= 4) {
-      types.set(words[i + 1], { op, width: words[i + 2], signed: words[i + 3] !== 0 })
-    } else if (op === OP_TYPE_FLOAT && wc >= 3) {
-      types.set(words[i + 1], { op, width: words[i + 2] })
-    } else if (op === OP_TYPE_VECTOR && wc >= 4) {
-      types.set(words[i + 1], { op, elemType: words[i + 2], count: words[i + 3] })
-    } else if (op === OP_TYPE_IMAGE && wc >= 9) {
-      types.set(words[i + 1], { op, elemType: words[i + 2], dim: words[i + 3], sampled: words[i + 7] })
-    } else if (op === OP_TYPE_SAMPLER && wc >= 2) {
-      types.set(words[i + 1], { op })
-    } else if (op === OP_TYPE_SAMPLED_IMAGE && wc >= 3) {
-      types.set(words[i + 1], { op, elemType: words[i + 2] })
-    } else if (op === OP_TYPE_ARRAY && wc >= 4) {
-      types.set(words[i + 1], { op, elemType: words[i + 2], countId: words[i + 3] })
-    } else if (op === OP_TYPE_RUNTIME_ARRAY && wc >= 3) {
-      types.set(words[i + 1], { op, elemType: words[i + 2] })
-    } else if (op === OP_TYPE_POINTER && wc >= 4) {
-      types.set(words[i + 1], { op, storageClass: words[i + 2], elemType: words[i + 3] })
-    } else if (op === OP_CONSTANT && wc >= 4) {
-      constants.set(words[i + 2], words[i + 3])
-    } else if (op === OP_VARIABLE && wc >= 4) {
-      vars.push({ ptrType: words[i + 1], id: words[i + 2], storageClass: words[i + 3] })
-    }
-    i += wc
-  }
-
-  let hasPushConstants = false
-  let writesFragDepth = false
-  const bindings = []
-  const inputs = []
-  const outputs = []
-
-  for (const v of vars) {
-    const ptr = types.get(v.ptrType)
-    if (!ptr || ptr.op !== OP_TYPE_POINTER) continue
-    if (v.storageClass === SC_PUSH_CONSTANT) {
-      hasPushConstants = true
-      continue
-    }
-    if (v.storageClass === SC_INPUT || v.storageClass === SC_OUTPUT) {
-      if (decBuiltIn.get(v.id) === BUILTIN_FRAG_DEPTH && v.storageClass === SC_OUTPUT) writesFragDepth = true
-      if (decLocation.has(v.id)) {
-        const loc = decLocation.get(v.id)
-        if (v.storageClass === SC_INPUT) inputs.push({ id: v.id, location: loc })
-        else outputs.push({ id: v.id, location: loc })
-      }
-      continue
-    }
-    if (!decBinding.has(v.id)) continue
-    const set = decSet.get(v.id) ?? 0
-    const binding = decBinding.get(v.id)
-    let count = 1
-    let unwrapped = ptr.elemType
-    let ut = types.get(unwrapped)
-    if (ut && (ut.op === OP_TYPE_ARRAY || ut.op === OP_TYPE_RUNTIME_ARRAY)) {
-      if (ut.op === OP_TYPE_ARRAY && constants.has(ut.countId)) count = Math.max(1, constants.get(ut.countId))
-      unwrapped = ut.elemType
-      ut = types.get(unwrapped)
-    }
-    let descriptorType = 'storageBuffer'
-    if (v.storageClass === SC_STORAGE_BUFFER) descriptorType = 'storageBuffer'
-    else if (v.storageClass === SC_UNIFORM) {
-      descriptorType = bufferBlocks.has(unwrapped) ? 'storageBuffer' : 'uniformBuffer'
-    } else if (v.storageClass === SC_UNIFORM_CONSTANT && ut) {
-      if (ut.op === OP_TYPE_SAMPLER) descriptorType = 'sampler'
-      else if (ut.op === OP_TYPE_SAMPLED_IMAGE) descriptorType = 'combinedImageSampler'
-      else if (ut.op === OP_TYPE_IMAGE) {
-        if (ut.dim === 5) descriptorType = ut.sampled === 2 ? 'storageTexelBuffer' : 'uniformTexelBuffer'
-        else descriptorType = ut.sampled === 2 ? 'storageImage' : 'sampledImage'
-      }
-    }
-    bindings.push({ set, binding, descriptorType, count })
-  }
-
-  bindings.sort((a, b) => a.set - b.set || a.binding - b.binding)
-  inputs.sort((a, b) => a.location - b.location)
-  outputs.sort((a, b) => a.location - b.location)
-
-  return { version, entryPoints, bindings, hasPushConstants, writesFragDepth, inputs, outputs }
 }
 
 // ── WGSL override materialization ────────────────────────────────────────────
+
+const OVERRIDE_DECL_RE = /^(\s*)(?:@id\(\d+\)\s+)?override\s+(\w+)(?:\s*:\s*([^=;]+?))?(?:\s*=\s*([^;]+?))?\s*;/gm
+
+/** Returns the set of WGSL `override` constant names declared in `wgsl`. */
+export function listDeclaredOverrides(wgsl) {
+  const names = new Set()
+  for (const m of wgsl.matchAll(OVERRIDE_DECL_RE)) names.add(m[2])
+  return names
+}
 
 /**
  * Replaces WGSL `override` declarations with concrete `const` values.
  * Avoids naga 31.0.1's buggy internal `process_overrides` pass on large uber-shaders
  * while faithfully specializing every override constant.
+ *
+ * Throws if:
+ * - any supplied override key is not declared in `wgsl` (unless `allowUnknown: true`), or
+ * - any declared `override` has no default value and was not supplied in `overrides`.
  */
-export function materializeOverrides(wgsl, overrides = {}) {
+export function materializeOverrides(wgsl, overrides = {}, { allowUnknown = false } = {}) {
+  const declared = listDeclaredOverrides(wgsl)
+  if (!allowUnknown) {
+    const unknown = Object.keys(overrides).filter((k) => !declared.has(k))
+    if (unknown.length) {
+      const list = [...declared].sort()
+      throw new Error(
+        `Undeclared WGSL override(s): ${unknown.join(', ')}. ` +
+        (list.length ? `Declared overrides: ${list.join(', ')}` : 'This shader declares no overrides.'),
+      )
+    }
+  }
+
   return wgsl.replace(
-    /^(\s*)(?:@id\(\d+\)\s+)?override\s+(\w+)(?:\s*:\s*([^=;]+?))?(?:\s*=\s*([^;]+?))?\s*;/gm,
+    OVERRIDE_DECL_RE,
     (_, indent, name, type, def) => {
       const t = type?.trim()
-      let val = Object.hasOwn(overrides, name) ? overrides[name] : undefined
+      const hasOverride = Object.hasOwn(overrides, name)
+      let val = hasOverride ? overrides[name] : undefined
       if (val !== undefined) {
         if (t === 'bool' || (t === undefined && (def?.trim() === 'true' || def?.trim() === 'false'))) {
           val = (val === true || val === 1 || val === '1' || val === 'true') ? 'true' : 'false'
@@ -254,7 +156,7 @@ export function materializeOverrides(wgsl, overrides = {}) {
       } else if (def !== undefined) {
         val = def.trim()
       } else {
-        val = t === 'bool' ? 'false' : t === 'u32' ? '0u' : t === 'i32' ? '0i' : '0.0'
+        throw new Error(`WGSL override '${name}' has no default; pass --override ${name}=<value>`)
       }
       return `${indent}const ${name}${t ? `: ${t}` : ''} = ${val};`
     },
@@ -264,9 +166,12 @@ export function materializeOverrides(wgsl, overrides = {}) {
 // ── Executable normalization & occupancy estimation ──────────────────────────
 
 /**
- * Theoretical SM warp occupancy % for NVIDIA Ampere/Ada GPUs (SM 8.6/8.9, RTX 4090:
- * 65,536 32-bit regs/SM = 16,384 per sub-partition, max 12 warps/sub-partition = 48 warps/SM,
- * 256-register allocation granularity per warp = 8 regs/thread).
+ * Register-only theoretical SM warp occupancy upper bound (%) for NVIDIA Ampere/Ada GPUs
+ * (SM 8.6/8.9, RTX 4090: 65,536 32-bit regs/SM = 16,384 per sub-partition, max 12 warps/sub-partition
+ * = 48 warps/SM, 256-register allocation granularity per warp = 8 regs/thread).
+ *
+ * NOTE: This is strictly a register-file upper bound; it ignores shared-memory capacity,
+ * workgroup-size / barrier limits, and local-memory spill overhead.
  * Returns null if hardware parameters are not applicable.
  */
 export function estimateOccupancyPct({ registers, subgroupSize = 32, vendorId = NVIDIA_VENDOR_ID }) {
@@ -282,7 +187,7 @@ export function estimateOccupancyPct({ registers, subgroupSize = 32, vendorId = 
 
 /**
  * Normalizes an executable entry returned by `vk-shader-isa` and attaches `estimatedOccupancyPct`
- * when the driver did not report `occupancyPct` directly.
+ * (register-only upper bound) when the driver did not report `occupancyPct` directly.
  */
 export function normalizeExecutable(exec, vendorId = NVIDIA_VENDOR_ID) {
   const stats = exec.statistics ?? {}
@@ -292,21 +197,45 @@ export function normalizeExecutable(exec, vendorId = NVIDIA_VENDOR_ID) {
     localMemoryBytes = vendorId === NVIDIA_VENDOR_ID && (raw >> 32n) !== 0n
       ? Number(raw & 0xffffffffn)
       : Number(raw)
+  } else if (localMemoryBytes === null && typeof stats['Scratch Memory Size'] === 'number') {
+    localMemoryBytes = stats['Scratch Memory Size']
   }
+
+  const spillCount = exec.spillCount ?? (typeof stats['Spills'] === 'number' ? stats['Spills'] : null)
+  // Do not conflate NVIDIA per-thread local memory (which includes indexed private arrays)
+  // or Intel spill-op counts with byte-level spill counts.
+  const spillBytes = exec.spillBytes ?? null
+
   const registers = exec.registers ?? exec.vgprs ?? (typeof stats['Register Count'] === 'number' ? stats['Register Count'] : null)
-  const binarySizeBytes = exec.binarySizeBytes ?? (typeof stats['Binary Size'] === 'number' ? stats['Binary Size'] : (typeof stats['Code size'] === 'number' ? stats['Code size'] : null))
-  const instructionCount = exec.instructionCount ?? (
-    typeof stats['Instructions'] === 'number'
-      ? stats['Instructions']
-      : (vendorId === NVIDIA_VENDOR_ID && typeof binarySizeBytes === 'number' ? binarySizeBytes / 16 : null)
+  const binarySizeBytes = exec.binarySizeBytes ?? (
+    typeof stats['Binary Size'] === 'number'
+      ? stats['Binary Size']
+      : (typeof stats['Code size'] === 'number' ? stats['Code size'] : null)
   )
-  const spillBytes = exec.spillBytes ?? localMemoryBytes
+
+  let instructionCount = exec.instructionCount ?? null
+  let instructionCountSource = exec.instructionCountSource ?? null
+  if (instructionCount === null) {
+    if (typeof stats['Instructions'] === 'number') {
+      instructionCount = stats['Instructions']
+      instructionCountSource = 'driver'
+    } else if (vendorId === NVIDIA_VENDOR_ID && typeof binarySizeBytes === 'number') {
+      instructionCount = binarySizeBytes / 16
+      instructionCountSource = 'binarySize/16'
+    }
+  } else if (!instructionCountSource) {
+    instructionCountSource = typeof stats['Instructions'] === 'number'
+      ? 'driver'
+      : (vendorId === NVIDIA_VENDOR_ID && typeof binarySizeBytes === 'number' ? 'binarySize/16' : 'driver')
+  }
+
   const occupancyPct = exec.occupancyPct ?? null
   const estimatedOccupancyPct = occupancyPct ?? estimateOccupancyPct({
     registers,
     subgroupSize: exec.subgroupSize ?? 32,
     vendorId,
   })
+
   return {
     name: exec.name ?? 'shader',
     description: exec.description ?? '',
@@ -315,11 +244,17 @@ export function normalizeExecutable(exec, vendorId = NVIDIA_VENDOR_ID) {
     registers,
     vgprs: registers,
     localMemoryBytes,
+    spillCount,
     spillBytes,
     stackBytes: exec.stackBytes ?? (typeof stats['Stack Size'] === 'number' ? stats['Stack Size'] : null),
-    sharedMemoryBytes: exec.sharedMemoryBytes ?? (typeof stats['Shared Memory Size'] === 'number' ? stats['Shared Memory Size'] : null),
+    sharedMemoryBytes: exec.sharedMemoryBytes ?? (
+      typeof stats['Shared Memory Size'] === 'number'
+        ? stats['Shared Memory Size']
+        : (typeof stats['Workgroup Memory Size'] === 'number' ? stats['Workgroup Memory Size'] : null)
+    ),
     binarySizeBytes,
     instructionCount,
+    instructionCountSource,
     occupancyPct,
     estimatedOccupancyPct,
     statistics: stats,
@@ -337,6 +272,12 @@ export function parseVkShaderIsaOutput(stdoutText) {
   }
   const vendorId = raw.vendorId ?? 0
   const executables = (raw.executables ?? []).map((e) => normalizeExecutable(e, vendorId))
+  let primary = null
+  if (executables[0]) {
+    // Omit raw IR blobs from `primary` so `--dump-ir --json` never duplicates large IR payloads.
+    const { internalRepresentations: _omitIr, ...summary } = executables[0]
+    primary = summary
+  }
   return {
     device: raw.device ?? 'unknown',
     vendorId,
@@ -345,7 +286,7 @@ export function parseVkShaderIsaOutput(stdoutText) {
     entryPoint: raw.entryPoint ?? 'unknown',
     reflectedBindings: raw.reflectedBindings ?? 0,
     executables,
-    primary: executables[0] ?? null,
+    primary,
   }
 }
 
@@ -354,7 +295,7 @@ export function parseVkShaderIsaOutput(stdoutText) {
 const DIFF_FIELDS = [
   'registers',
   'localMemoryBytes',
-  'spillBytes',
+  'spillCount',
   'stackBytes',
   'sharedMemoryBytes',
   'binarySizeBytes',
@@ -371,7 +312,9 @@ function primaryExec(report) {
 }
 
 /**
- * Computes structured before/after register, spill, instruction, and raw statistic deltas.
+ * Computes structured before/after register, local memory, spill count, instruction,
+ * and raw driver statistic deltas.
+ * Verdict is `'unchanged' | 'improved' | 'regressed' | 'mixed'`.
  */
 export function diffIsa(beforeReport, afterReport) {
   const b = primaryExec(beforeReport)
@@ -402,23 +345,37 @@ export function diffIsa(beforeReport, afterReport) {
     statisticsDeltas[k] = { before: bv, after: av, delta }
   }
 
-  const regDelta = deltas.registers.delta ?? 0
-  const spillDelta = deltas.spillBytes.delta ?? 0
-  const instrDelta = deltas.instructionCount.delta ?? 0
-  const regressed = spillDelta > 0 || regDelta > 0 || instrDelta > 0
-  const improved = !regressed && (spillDelta < 0 || regDelta < 0 || instrDelta < 0)
+  // Core lower-is-better shader cost metrics.
+  const costDeltas = [
+    deltas.registers.delta,
+    deltas.localMemoryBytes.delta,
+    deltas.spillCount.delta,
+    deltas.instructionCount.delta,
+  ].filter((d) => typeof d === 'number' && d !== 0)
+
+  const anyWorse = costDeltas.some((d) => d > 0)
+  const anyBetter = costDeltas.some((d) => d < 0)
+  const verdict = anyWorse && anyBetter
+    ? 'mixed'
+    : anyWorse
+      ? 'regressed'
+      : anyBetter
+        ? 'improved'
+        : 'unchanged'
 
   return {
     device: afterReport.device ?? beforeReport.device ?? 'unknown',
     driver: afterReport.driver ?? beforeReport.driver ?? 'unknown',
+    verdict,
     before: {
       source: beforeReport.source ?? null,
       stage: beforeReport.stage ?? b.stages,
       entryPoint: beforeReport.entryPoint ?? b.name,
       registers: b.registers ?? null,
-      spillBytes: b.spillBytes ?? null,
       localMemoryBytes: b.localMemoryBytes ?? null,
+      spillCount: b.spillCount ?? null,
       instructionCount: b.instructionCount ?? null,
+      instructionCountSource: b.instructionCountSource ?? null,
       binarySizeBytes: b.binarySizeBytes ?? null,
       estimatedOccupancyPct: b.estimatedOccupancyPct ?? null,
     },
@@ -427,16 +384,18 @@ export function diffIsa(beforeReport, afterReport) {
       stage: afterReport.stage ?? a.stages,
       entryPoint: afterReport.entryPoint ?? a.name,
       registers: a.registers ?? null,
-      spillBytes: a.spillBytes ?? null,
       localMemoryBytes: a.localMemoryBytes ?? null,
+      spillCount: a.spillCount ?? null,
       instructionCount: a.instructionCount ?? null,
+      instructionCountSource: a.instructionCountSource ?? null,
       binarySizeBytes: a.binarySizeBytes ?? null,
       estimatedOccupancyPct: a.estimatedOccupancyPct ?? null,
     },
     deltas,
     statisticsDeltas,
-    regressed,
-    improved,
+    regressed: verdict === 'regressed',
+    improved: verdict === 'improved',
+    mixed: verdict === 'mixed',
   }
 }
 
@@ -447,13 +406,26 @@ export function listDevices({ binaryPath } = {}) {
   const bin = binaryPath ?? ensureBinary()
   const res = spawnSync(bin, ['--list-devices'], { encoding: 'utf8', timeout: 15_000 })
   if (res.status !== 0) {
-    throw new Error(`vk-shader-isa --list-devices failed (${res.status}): ${(res.stderr || res.stdout || '').trim()}`)
+    const sig = res.signal ? ` (signal ${res.signal})` : ''
+    throw new Error(`vk-shader-isa --list-devices failed (exit ${res.status}${sig}): ${(res.stderr || res.stdout || '').trim()}`)
   }
   return JSON.parse(res.stdout)
 }
 
 /** Runs `vk-shader-isa` on a SPIR-V file path. */
 export function inspectSpirv(spvPath, opts = {}) {
+  if (opts.validateSpirv) {
+    const spirvVal = findSpirvVal()
+    if (spirvVal) {
+      const val = spawnSync(spirvVal, [spvPath], { encoding: 'utf8', timeout: 30_000 })
+      if (val.status !== 0) {
+        throw new Error(
+          `spirv-val rejected ${spvPath} (exit ${val.status}):\n${(val.stderr || val.stdout || '').trim()}`,
+        )
+      }
+    }
+  }
+
   const bin = opts.binaryPath ?? ensureBinary()
   const args = ['--spv', spvPath]
   if (opts.stage) args.push('--stage', opts.stage)
@@ -469,7 +441,13 @@ export function inspectSpirv(spvPath, opts = {}) {
     throw new Error(`Failed to execute vk-shader-isa at ${bin}: ${res.error.message}`)
   }
   if (res.status !== 0) {
-    throw new Error(`vk-shader-isa exited ${res.status} for ${spvPath}:\n${(res.stderr || res.stdout || '').trim()}`)
+    const why = res.signal ? `terminated by signal ${res.signal}` : `exited ${res.status}`
+    const detail = (res.stderr || res.stdout || '').trim()
+    throw new Error(
+      `vk-shader-isa ${why} for ${spvPath}` +
+      (detail ? `:\n${detail}` : '') +
+      `\nHint: validate the SPIR-V module with 'spirv-val ${spvPath}' if the driver rejected or crashed on it.`,
+    )
   }
   const parsed = parseVkShaderIsaOutput(res.stdout)
   return {
@@ -493,7 +471,7 @@ export function inspectWgsl(sourceOrPath, opts = {}) {
   const sourceLabel = opts.sourceLabel ?? (isPath ? resolve(sourceOrPath) : '<inline-wgsl>')
   const wgsl = opts.materializeOverrides === false
     ? rawWgsl
-    : materializeOverrides(rawWgsl, opts.overrides ?? {})
+    : materializeOverrides(rawWgsl, opts.overrides ?? {}, { allowUnknown: !!opts.allowUnknownOverrides })
 
   const nagaBin = opts.nagaPath ?? findNaga()
   const bin = opts.binaryPath ?? ensureBinary()
@@ -515,14 +493,16 @@ export function inspectWgsl(sourceOrPath, opts = {}) {
       throw new Error(`Failed to run naga (${nagaBin}): ${nagaRes.error.message}`)
     }
     if (nagaRes.status !== 0) {
+      const sig = nagaRes.signal ? ` (signal ${nagaRes.signal})` : ''
       throw new Error(
-        `naga WGSL->SPIR-V compilation failed for ${sourceLabel} (exit ${nagaRes.status}):\n` +
+        `naga WGSL->SPIR-V compilation failed for ${sourceLabel} (exit ${nagaRes.status}${sig}):\n` +
         `${(nagaRes.stderr || nagaRes.stdout || '').trim()}`,
       )
     }
 
     const report = inspectSpirv(spvPath, {
       ...opts,
+      validateSpirv: false,
       binaryPath: bin,
       sourceLabel,
     })
@@ -732,12 +712,56 @@ const DEFAULT_CITY_WORLD = {
   options: { grid: [16, 8, 16], fine: 0, bricks: true, surveyedWalls: true, fineSun: false },
 }
 
+async function buildStubMarchState({ useF16 = true, liveSun = false } = {}) {
+  const [{ MarchState }, { QUALITY_SPECS }] = await Promise.all([
+    import('../page/march/state.ts'),
+    import('../page/perf-mode.ts'),
+  ])
+  const q = QUALITY_SPECS.med
+  const st = new MarchState()
+  st.format = 'rgba16float'
+  st.hasCompute = true
+  st.behind = false
+  st.isPhone = false
+  st.inlineRefl = true
+  st.canF16 = useF16
+  st.canGroundTrails = true
+  st.maps = true
+  st.gtaoWanted = !!q.gtao
+  st.giOn = !!q.gi
+  st.fastShadeOn = !!q.fastShade
+  st.autotileOn = !q.fastShade && !!q.autotile
+  st.splitReflOn = false
+  st.brickSurfaceEnabled = true
+  st.groundTrailsEnabled = true
+  st.foliageShadeEnabled = true
+  st.foliageWarpEnabled = true
+  st.upperWindowEnabled = true
+  st.layeredAsphaltEnabled = true
+  st.podiumBoot = false
+  st.liveSun = liveSun
+  st.shadeExtraConstants = {}
+  st.visExtraConstants = {}
+  st.world = DEFAULT_CITY_WORLD
+  return { st, q }
+}
+
 /**
  * Extracts real engine WGSL + entry points + specialization overrides directly from
  * `engine/page/*` modules without launching a browser.
  */
 export async function extractEnginePassShaders(passName, opts = {}) {
   if (passName === 'marchVis') {
+    if (opts.pipeline) {
+      throw new Error(
+        `--pipeline '${opts.pipeline}' is not supported for pass 'marchVis'. ` +
+        `Use --entry <name> instead (${MARCH_VIS_ENTRIES.join(', ')}).`,
+      )
+    }
+    const entry = opts.entryPoint || 'cs_vis'
+    if (!MARCH_VIS_ENTRIES.includes(entry)) {
+      throw new Error(`Unknown marchVis entry '${entry}'. Valid entries: ${MARCH_VIS_ENTRIES.join(', ')}.`)
+    }
     const [{ visCode }, { GLOBALS, HANDOVER, EDITED, GLASS }, { LIT_LETTERS, EDITS, TRIES, THROUGH, PANES }] = await Promise.all([
       import('../page/march-trace.ts'),
       import('../page/march/wgsl-lib.ts'),
@@ -745,19 +769,39 @@ export async function extractEnginePassShaders(passName, opts = {}) {
     ])
     const traceDeps = { GLOBALS, HANDOVER, EDITED, GLASS, LIT_LETTERS, EDITS, TRIES, THROUGH, PANES }
     const wgsl = visCode(DEFAULT_CITY_WORLD, traceDeps, false)
-    const entry = opts.entryPoint || 'cs_vis'
+    const defaults = entry === 'cs_vis_walls'
+      ? { MIRRORS: 0, FAR_MODEL: 0, UNDERWATER: 0, USE_FOLIAGE_WARP: 0, FAR_PASS: 1 }
+      : { MIRRORS: 1, FAR_MODEL: 0, UNDERWATER: 0, USE_FOLIAGE_WARP: 1 }
     return [{
       label: `marchVis:${entry}`,
       stage: 'compute',
       entryPoint: entry,
-      overrides: { MIRRORS: 1, FAR_MODEL: 0, UNDERWATER: 0, USE_FOLIAGE_WARP: 1, ...(opts.overrides ?? {}) },
+      overrides: { ...defaults, ...(opts.overrides ?? {}) },
       wgsl,
     }]
   }
 
   if (passName === 'marchShade') {
+    const entry = opts.entryPoint || 'fs'
+    if (!MARCH_SHADE_ENTRIES.includes(entry)) {
+      throw new Error(`Unknown marchShade entry '${entry}'. Valid entries: ${MARCH_SHADE_ENTRIES.join(', ')}.`)
+    }
+    const variantSel = opts.pipeline || 'day'
+    const variants = variantSel === 'all'
+      ? MARCH_SHADE_VARIANTS
+      : MARCH_SHADE_VARIANTS.includes(variantSel)
+        ? [variantSel]
+        : null
+    if (!variants) {
+      throw new Error(
+        `Unknown marchShade variant --pipeline '${variantSel}'. ` +
+        `Valid variants: ${MARCH_SHADE_VARIANTS.join(', ')}, all.`,
+      )
+    }
+
     const [
       { shadeCode },
+      { shadeVariant, shadeConstants },
       { GLOBALS, SCREEN, lightWgsl, GLASS, AIR, NOISE, FOG, sunlitText },
       { PAINT, AUTOTILE, NIGHT_WALL, LANDMARK_LIGHT, LEAF_NIGHT },
       { PANE_LIGHT, LIT_LETTERS, EDITS, TRIES, THROUGH },
@@ -765,6 +809,7 @@ export async function extractEnginePassShaders(passName, opts = {}) {
       { WATER_CAUSTICS_WGSL, waterCausticsBinding },
     ] = await Promise.all([
       import('../page/march-shade.ts'),
+      import('../page/march/pipelines.ts'),
       import('../page/march/wgsl-lib.ts'),
       import('../page/march/materials.ts'),
       import('../page/march/config.ts'),
@@ -781,25 +826,48 @@ export async function extractEnginePassShaders(passName, opts = {}) {
       WATER_CAUSTICS_BINDING: waterCausticsBinding(3, 8),
     }
     const wgsl = shadeCode(DEFAULT_CITY_WORLD, shadeDeps, useF16, false, true)
-    const entry = opts.entryPoint || 'fs'
-    return [{
-      label: `marchShade:${entry}`,
-      stage: 'fragment',
-      entryPoint: entry,
-      overrides: { MIRRORS: 1, NIGHT: 0, USE_GTAO: 1, USE_CLUSTER: 0, OCCLUDE_LIGHTS: 0, USE_GI: 0, TRACE_SUN: 0, ...(opts.overrides ?? {}) },
-      wgsl,
-    }]
+    const stage = entry === 'fs' ? 'fragment' : 'vertex'
+
+    const specs = []
+    for (const vName of variants) {
+      const isNight = vName === 'night'
+      const liveSun = vName === 'live-sun'
+      const { st, q } = await buildStubMarchState({ useF16, liveSun })
+      const s = shadeVariant(st, {
+        mirrors: !!q.mirrors,
+        night: isNight,
+        useGtao: !!q.gtao,
+        useCluster: isNight,
+        occ: isNight,
+        useGi: isNight && !!q.gi,
+      })
+      const baseConsts = shadeConstants(st, s)
+      specs.push({
+        label: `marchShade:${vName}${entry === 'fs' ? '' : `:${entry}`}`,
+        stage,
+        entryPoint: entry,
+        overrides: { ...baseConsts, ...(opts.overrides ?? {}) },
+        wgsl,
+      })
+    }
+    return specs
   }
 
   if (passName === 'taa') {
     const { device, pipelines } = createRecordingDevice()
     const { createTaa } = await import('../page/taa.ts')
     await createTaa(device, [1920, 1080], {})
+    if (opts.entryPoint) {
+      throw new Error(
+        `--entry '${opts.entryPoint}' is not supported for pass 'taa'. ` +
+        `Use --pipeline <name> instead (${pipelines.map((p) => p.label).join(', ')}).`,
+      )
+    }
     let list = pipelines
     if (opts.pipeline && opts.pipeline !== 'all') {
-      list = list.filter((p) => p.label === opts.pipeline || p.entryPoint === opts.pipeline)
+      list = list.filter((p) => p.label === opts.pipeline)
       if (!list.length) {
-        throw new Error(`Unknown taa pipeline '${opts.pipeline}'. Available: ${pipelines.map((p) => p.label).join(', ')}`)
+        throw new Error(`Unknown taa pipeline '${opts.pipeline}'. Available: ${pipelines.map((p) => p.label).join(', ')}.`)
       }
     }
     return list.map((p) => ({ ...p, overrides: { ...p.overrides, ...(opts.overrides ?? {}) } }))
@@ -809,13 +877,19 @@ export async function extractEnginePassShaders(passName, opts = {}) {
     const { device, pipelines } = createRecordingDevice()
     const { puffs } = await import('../page/puffs.ts')
     await puffs(device, 'rgba16float')
+    if (opts.entryPoint) {
+      throw new Error(
+        `--entry '${opts.entryPoint}' is not supported for pass 'puffs'. ` +
+        `Use --pipeline <name> instead (${pipelines.map((p) => p.label).join(', ')}).`,
+      )
+    }
     let list = pipelines
     if (opts.pipeline === 'all') {
       // Keep every captured pipeline.
     } else if (opts.pipeline) {
-      list = list.filter((p) => p.label === opts.pipeline || p.entryPoint === opts.pipeline)
+      list = list.filter((p) => p.label === opts.pipeline)
       if (!list.length) {
-        throw new Error(`Unknown puffs pipeline '${opts.pipeline}'. Available: ${pipelines.map((p) => p.label).join(', ')}`)
+        throw new Error(`Unknown puffs pipeline '${opts.pipeline}'. Available: ${pipelines.map((p) => p.label).join(', ')}.`)
       }
     } else {
       // Default to the two canonical smoke shaders matching engine/test/shader-isa.mjs.
@@ -832,12 +906,42 @@ export async function extractEnginePassShaders(passName, opts = {}) {
  */
 export async function inspectEnginePass(passName, opts = {}) {
   if (passName === 'all') {
+    if (opts.pipeline || opts.entryPoint) {
+      throw new Error(
+        `--pipeline and --entry cannot be combined with --pass all; target a single pass (${ENGINE_PASSES.join(', ')}).`,
+      )
+    }
+    const userOverrides = opts.overrides ?? {}
+    const extracted = {}
+    const unionDeclared = new Set()
+    for (const name of ENGINE_PASSES) {
+      const specs = await extractEnginePassShaders(name, { ...opts, overrides: {} })
+      extracted[name] = specs
+      for (const spec of specs) {
+        for (const k of listDeclaredOverrides(spec.wgsl)) unionDeclared.add(k)
+      }
+    }
+    const unknown = Object.keys(userOverrides).filter((k) => !unionDeclared.has(k))
+    if (unknown.length) {
+      throw new Error(
+        `Undeclared WGSL override(s) for --pass all: ${unknown.join(', ')}. ` +
+        `Declared across engine passes: ${[...unionDeclared].sort().join(', ')}`,
+      )
+    }
+
     const passes = {}
     let totalMs = 0
     let device = 'unknown'
     let driver = 'unknown'
     for (const name of ENGINE_PASSES) {
-      const r = await inspectEnginePass(name, opts)
+      const passSpecs = extracted[name].map((spec) => {
+        const declared = listDeclaredOverrides(spec.wgsl)
+        const matchingUser = Object.fromEntries(
+          Object.entries(userOverrides).filter(([k]) => declared.has(k)),
+        )
+        return { ...spec, overrides: { ...spec.overrides, ...matchingUser } }
+      })
+      const r = inspectExtractedPassSpecs(name, passSpecs, opts)
       passes[name] = r
       totalMs += r.timingMs?.totalMs ?? 0
       if (r.device && r.device !== 'unknown') { device = r.device; driver = r.driver }
@@ -852,6 +956,10 @@ export async function inspectEnginePass(passName, opts = {}) {
   }
 
   const specs = await extractEnginePassShaders(passName, opts)
+  return inspectExtractedPassSpecs(passName, specs, opts)
+}
+
+function inspectExtractedPassSpecs(passName, specs, opts) {
   const results = []
   let totalNagaMs = 0
   let totalVulkanMs = 0
@@ -903,6 +1011,11 @@ function fmtSigned(d, unit = '') {
   return `${sign}${d}${unit}`
 }
 
+function fmtInstr(count, source) {
+  if (count === null || count === undefined) return 'n/a'
+  return source === 'binarySize/16' ? `~${count} (est)` : String(count)
+}
+
 export function formatReport(report) {
   if (report.pass === 'all') {
     return Object.entries(report.passes).map(([, p]) => formatReport(p)).join('\n\n')
@@ -911,15 +1024,21 @@ export function formatReport(report) {
     const head = `${report.pass} on ${report.device} (${report.driver}) [${report.timingMs.totalMs} ms]`
     const rows = report.pipelines.map((p) => {
       const e = p.primary ?? {}
-      return `  ${p.label.padEnd(22)} ${p.stage.padEnd(8)} regs=${fmtNum(e.registers).padEnd(4)} spill=${fmtNum(e.spillBytes, 'B').padEnd(6)} instr=${fmtNum(e.instructionCount).padEnd(6)} occ~=${fmtNum(e.estimatedOccupancyPct, '%').padEnd(6)} (${p.timingMs.totalMs} ms)`
+      const spillPart = e.spillCount !== null ? `spills=${e.spillCount}` : `lmem=${fmtNum(e.localMemoryBytes, 'B')}`
+      const occPart = e.occupancyPct !== null ? `occ=${e.occupancyPct}%` : `occ<=${fmtNum(e.estimatedOccupancyPct, '%')}`
+      return `  ${p.label.padEnd(22)} ${p.stage.padEnd(8)} regs=${fmtNum(e.registers).padEnd(4)} ${spillPart.padEnd(10)} instr=${fmtInstr(e.instructionCount, e.instructionCountSource).padEnd(12)} ${occPart.padEnd(11)} (${p.timingMs.totalMs} ms)`
     })
     return [head, ...rows].join('\n')
   }
   const e = report.primary ?? {}
+  const occText = e.occupancyPct !== null
+    ? `${e.occupancyPct}%`
+    : `<=${fmtNum(e.estimatedOccupancyPct, '%')} (reg-only est)`
+  const spillLine = e.spillCount !== null ? `  spills=${e.spillCount}` : ''
   const lines = [
     `${report.source} [${report.stage}:${report.entryPoint}] on ${report.device} (${report.driver})`,
-    `  registers=${fmtNum(e.registers)}  localMem=${fmtNum(e.localMemoryBytes, 'B')}  spill=${fmtNum(e.spillBytes, 'B')}  stack=${fmtNum(e.stackBytes, 'B')}  shared=${fmtNum(e.sharedMemoryBytes, 'B')}`,
-    `  instructions=${fmtNum(e.instructionCount)}  binarySize=${fmtNum(e.binarySizeBytes, 'B')}  subgroup=${fmtNum(e.subgroupSize)}  occupancy=${e.occupancyPct !== null ? `${e.occupancyPct}%` : `~${fmtNum(e.estimatedOccupancyPct, '%')} (est)`}`,
+    `  registers=${fmtNum(e.registers)}  localMem=${fmtNum(e.localMemoryBytes, 'B')}${spillLine}  stack=${fmtNum(e.stackBytes, 'B')}  shared=${fmtNum(e.sharedMemoryBytes, 'B')}`,
+    `  instructions=${fmtInstr(e.instructionCount, e.instructionCountSource)}  binarySize=${fmtNum(e.binarySizeBytes, 'B')}  subgroup=${fmtNum(e.subgroupSize)}  occupancy=${occText}`,
     `  bindings=${report.reflectedBindings}  time=${report.timingMs?.totalMs ?? 0} ms (naga ${report.timingMs?.nagaMs ?? 0} ms, vk ${report.timingMs?.vulkanMs ?? 0} ms)`,
   ]
   return lines.join('\n')
@@ -927,16 +1046,19 @@ export function formatReport(report) {
 
 export function formatDiff(diff) {
   const d = diff.deltas
-  const status = diff.regressed ? 'REGRESSED' : (diff.improved ? 'IMPROVED' : 'UNCHANGED')
+  const status = diff.verdict.toUpperCase()
   const lines = [
     `ISA diff (${status}) on ${diff.device} (${diff.driver})`,
     `  before: ${diff.before.source} [${diff.before.stage}:${diff.before.entryPoint}]`,
     `  after:  ${diff.after.source} [${diff.after.stage}:${diff.after.entryPoint}]`,
     `  registers:    ${fmtNum(d.registers.before)} -> ${fmtNum(d.registers.after)} (${fmtSigned(d.registers.delta)}${d.registers.pct !== null ? `, ${fmtSigned(d.registers.pct, '%')}` : ''})`,
-    `  spillBytes:   ${fmtNum(d.spillBytes.before, 'B')} -> ${fmtNum(d.spillBytes.after, 'B')} (${fmtSigned(d.spillBytes.delta, 'B')})`,
-    `  instructions: ${fmtNum(d.instructionCount.before)} -> ${fmtNum(d.instructionCount.after)} (${fmtSigned(d.instructionCount.delta)}${d.instructionCount.pct !== null ? `, ${fmtSigned(d.instructionCount.pct, '%')}` : ''})`,
+    `  localMem:     ${fmtNum(d.localMemoryBytes.before, 'B')} -> ${fmtNum(d.localMemoryBytes.after, 'B')} (${fmtSigned(d.localMemoryBytes.delta, 'B')})`,
+    ...(d.spillCount.before !== null || d.spillCount.after !== null
+      ? [`  spillCount:   ${fmtNum(d.spillCount.before)} -> ${fmtNum(d.spillCount.after)} (${fmtSigned(d.spillCount.delta)})`]
+      : []),
+    `  instructions: ${fmtInstr(d.instructionCount.before, diff.before.instructionCountSource)} -> ${fmtInstr(d.instructionCount.after, diff.after.instructionCountSource)} (${fmtSigned(d.instructionCount.delta)}${d.instructionCount.pct !== null ? `, ${fmtSigned(d.instructionCount.pct, '%')}` : ''})`,
     `  binarySize:   ${fmtNum(d.binarySizeBytes.before, 'B')} -> ${fmtNum(d.binarySizeBytes.after, 'B')} (${fmtSigned(d.binarySizeBytes.delta, 'B')})`,
-    `  occupancy~:   ${fmtNum(d.estimatedOccupancyPct.before, '%')} -> ${fmtNum(d.estimatedOccupancyPct.after, '%')} (${fmtSigned(d.estimatedOccupancyPct.delta, '%')})`,
+    `  occupancy<=:  ${fmtNum(d.estimatedOccupancyPct.before, '%')} -> ${fmtNum(d.estimatedOccupancyPct.after, '%')} (${fmtSigned(d.estimatedOccupancyPct.delta, '%')}, reg-only est)`,
   ]
   return lines.join('\n')
 }
@@ -978,7 +1100,7 @@ function parseCli(argv) {
 
 async function inspectAnyPath(filePath, opts) {
   const ext = extname(filePath).toLowerCase()
-  if (ext === '.spv') return inspectSpirv(filePath, opts)
+  if (ext === '.spv') return inspectSpirv(filePath, { ...opts, validateSpirv: true })
   if (ext === '.vxshader') return inspectVxShader(filePath, opts)
   return inspectWgsl(filePath, { ...opts, isFile: true })
 }
@@ -992,15 +1114,15 @@ async function main() {
       'Modes:',
       '  --wgsl <path>                  Inspect a WGSL shader file',
       '  --vxshader <path>              Compile and inspect a .vxshader file',
-      '  --spv <path>                   Inspect a precompiled SPIR-V binary',
+      '  --spv <path>                   Inspect a precompiled SPIR-V binary (runs spirv-val if available)',
       '  --pass <marchVis|marchShade|taa|puffs|all>  Inspect real engine WGSL without a browser',
-      '  --diff <before> <after>        Compare register, spill, and instruction deltas',
+      '  --diff <before> <after>        Compare register, local-memory, and instruction deltas',
       '  --list-devices                 List Vulkan devices and extension support',
       '',
       'Options:',
       '  --stage <compute|fragment|vertex>  Target shader stage',
-      '  --entry <name>                     Target entry point',
-      '  --pipeline <name|all>              Filter sub-pipeline for taa/puffs',
+      '  --entry <name>                     Target entry point (marchVis, marchShade, --wgsl, --spv)',
+      '  --pipeline <name|all>              Variant/sub-pipeline (marchShade: day|night|live-sun|all; taa/puffs: pipeline name)',
       '  --override <NAME=VALUE>            Specialize WGSL override constant (repeatable)',
       '  --device <substr|index>            Select Vulkan GPU (default: discrete NVIDIA)',
       '  --layout <layout.json>             Override automatic SPIR-V descriptor reflection',
@@ -1027,7 +1149,7 @@ async function main() {
     out = await inspectVxShader(opts.vxshader, opts)
     text = formatReport(out)
   } else if (opts.spv) {
-    out = inspectSpirv(opts.spv, opts)
+    out = inspectSpirv(opts.spv, { ...opts, validateSpirv: true })
     text = formatReport(out)
   } else if (opts.pass) {
     out = await inspectEnginePass(opts.pass, opts)
