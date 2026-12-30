@@ -17,14 +17,6 @@ type SignChange = Parameters<SignScene["update"]>[0];
 /** The live city, once its first frame is on the canvas. */
 type World = Awaited<ReturnType<typeof place>>;
 
-/** The corner Support button (static/support/support-button.ts), as far as this page uses it. */
-interface CornerSupport extends HTMLElement {
-  state: string;
-  summon(): void;
-  /** Missing until the element is defined. */
-  measure?(snap?: boolean): void;
-}
-
 /** An input that the settings write a number into. The browser keeps it as text. */
 interface NumberInput extends HTMLInputElement {
   get value(): string;
@@ -76,7 +68,8 @@ const flash = view.querySelector(".postcard-flash");
 const cards = postcardDialog(root.querySelector<HTMLDialogElement>(".postcard")!);
 // Every native control of the signs by its data-sign name. (A name read from an element may be undefined.)
 const nodes = new Map<string | undefined, HTMLElement>([...root.querySelectorAll<HTMLElement>("[data-sign]")].map((el) => [el.dataset.sign, el]));
-const support = document.querySelector<CornerSupport>("support-button")!;
+// Its own methods are missing until static/support/support-button.ts defines the element.
+const support = document.querySelector("support-button")!;
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
 const contrast = matchMedia("(forced-colors: active)");
 const dark = matchMedia("(prefers-color-scheme: dark)");
