@@ -9,9 +9,9 @@ import { fileURLToPath } from 'node:url'
 const here = dirname(fileURLToPath(import.meta.url))
 const repo = resolve(here, '..', '..')
 const DEPLOY_FILES = [
-  'assemble.mjs', 'carry.mjs', 'landing.mjs', 'world-launch.mjs', 'worker.mjs', 'access.mjs',
-  'feedback-store.mjs', 'jev-classifier.mjs', 'encoding.mjs', 'not-found.mjs', 'og-world.png', 'logo-world.png',
-  'manifest.webmanifest', 'public-routes.mjs', 'sw.js', 'icons', 'save-transfer',
+  'assemble.ts', 'carry.ts', 'landing.ts', 'world-launch.ts', 'worker.ts', 'access.ts',
+  'feedback-store.ts', 'jev-classifier.ts', 'encoding.ts', 'not-found.ts', 'og-world.png', 'logo-world.png',
+  'manifest.webmanifest', 'public-routes.ts', 'sw.ts', 'icons', 'save-transfer',
 ]
 
 const HOME_HTML = '<!doctype html>\n<html lang="en">\n<body class="home"><h1>Personal</h1></body>\n</html>\n'
@@ -36,7 +36,7 @@ test('assemble --site-only fails when realm/landing/ holds no view (#2423)', (t)
   mkdirSync(join(root, 'realm'), { recursive: true })
   const res = spawnSync(
     process.execPath,
-    [join(root, 'assemble.mjs'), '--realm', join(root, 'realm'), '--site', join(root, 'site'), '--site-only'],
+    [join(root, 'assemble.ts'), '--realm', join(root, 'realm'), '--site', join(root, 'site'), '--site-only'],
     { encoding: 'utf8' },
   )
   assert.equal(res.status, 1, 'missing landing must exit 1')
@@ -51,7 +51,7 @@ test('assemble fails full production assembly when realm/landing/ holds no view 
   put('realm/sf/current.json', '{"release":"p"}')
   const res = spawnSync(
     process.execPath,
-    [join(root, 'assemble.mjs'), '--realm', join(root, 'realm'), '--site', join(root, 'site')],
+    [join(root, 'assemble.ts'), '--realm', join(root, 'realm'), '--site', join(root, 'site')],
     { encoding: 'utf8' },
   )
   assert.equal(res.status, 1, 'production assembly without landing must exit 1')
@@ -65,7 +65,7 @@ test('assemble --site-only succeeds with only cached realm/landing/ and no realm
   put('realm/landing/assets/view-0badf00d.js', 'console.log("landing")')
   put('realm/landing/current.json', '{"version":1}')
   put('realm/landing/releases/p/tiles/0/1_2.bay.br', 'stored-br')
-  execFileSync(process.execPath, [join(root, 'assemble.mjs'), '--realm', join(root, 'realm'), '--site', join(root, 'site'), '--site-only'])
+  execFileSync(process.execPath, [join(root, 'assemble.ts'), '--realm', join(root, 'realm'), '--site', join(root, 'site'), '--site-only'])
   const index = readFileSync(join(root, 'dist/index.html'), 'utf8')
   assert.equal(index, HOME_HTML.replace('<html', '<html data-view="/view-0a.json"'))
   assert.equal(readFileSync(join(root, 'dist/assets/view-0badf00d.js'), 'utf8'), 'console.log("landing")')
@@ -172,7 +172,7 @@ const REQUIRED_LANDING_FILES = [
   'engine/blocks/renderer.ts',
   'engine/build/page-paths.mjs',
   'engine/runtime/place-manifest.ts',
-  'engine/sound/packs/game-bank.mjs',
+  'engine/sound/packs/game-bank.ts',
   'engine/probe/gpu.ts',
   'engine/package.json',
   'engine/package-lock.json',

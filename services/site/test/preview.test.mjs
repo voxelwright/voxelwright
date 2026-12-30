@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { viewIn } from "../../deploy/landing.mjs";
+import { viewIn } from "../../deploy/landing.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 

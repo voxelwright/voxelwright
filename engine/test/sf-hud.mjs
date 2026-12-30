@@ -27,6 +27,7 @@
 // Pictures of every state and `boxes/` overlay copies (red the body, green what is over the picture) are saved when
 // `--shots` is given (plus `stand` and any failing state in default runs).
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { stripTypeScriptTypes } from 'node:module'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -35,7 +36,7 @@ import { mirrorPage } from './lib/mirror.ts'
 import { plain } from '../player/serve.mjs'
 import { watch } from './gpu-watch.mjs'
 
-const ALPHA_JS = readFileSync(join(here, '..', 'services', 'deploy', 'alpha.js'), 'utf8')
+const ALPHA_JS = stripTypeScriptTypes(readFileSync(join(here, '..', 'services', 'deploy', 'alpha.ts'), 'utf8'))
 const ALPHA_SIGN = readFileSync(join(here, '..', 'services', 'deploy', 'alpha-sign.webp'))
 
 const dist = resolve(here, arg('dist', 'dist-sf')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'hud-default'))
@@ -146,7 +147,7 @@ const panelBanks = (page) => page.evaluate(async () => {
 const firstView = async (page, phone, safe) => {
   await page.waitForFunction(() => document.querySelector('#realm .fold:is([data-vx-live], :has(.hud-lens))'), null, { timeout: 30_000 }).catch(() => {})
   await page.waitForTimeout(800)
-  // Early-alpha notice (#16): inject deploy/alpha.js on mobile and verify it shows cleanly on the first view,
+  // Early-alpha notice (#16): inject deploy/alpha.ts on mobile and verify it shows cleanly on the first view,
   // stays within safe-area insets, clears the Settings gear and mobile thumb-key zones, and hides in active play.
   if (phone) {
     await page.evaluate(() => { try { localStorage.removeItem('zahynailo-alpha-notice') } catch {} })

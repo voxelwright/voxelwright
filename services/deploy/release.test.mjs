@@ -16,7 +16,7 @@ import {
   renderReleaseNotes,
   summarizeTouchedAreas,
   TOPICS,
-} from './release.mjs'
+} from './release.ts'
 
 test('parseReleaseArgs parses flags and validates option values', () => {
   assert.deepEqual(parseReleaseArgs([]), {
@@ -126,10 +126,10 @@ test('extractReleaseSummary distills changes and strips checks, bot footers, loc
 test('classifyArea and summarizeTouchedAreas prioritize product areas over docs', () => {
   assert.equal(classifyArea(['engine/page/deform.ts', 'guide/engine-page.md']), 'realm')
   assert.equal(classifyArea(['site/static/site.css', 'guide/site.md']), 'site')
-  assert.equal(classifyArea(['deploy/release.mjs', '.github/workflows/deploy.yml', 'guide/deploy.md']), 'deploy')
+  assert.equal(classifyArea(['deploy/release.ts', '.github/workflows/deploy.yml', 'guide/deploy.md']), 'deploy')
   assert.equal(classifyArea(['guide/building.md', 'README.md']), 'docs')
   assert.deepEqual(
-    summarizeTouchedAreas(['engine/page/main.ts', 'deploy/release.mjs', 'guide/deploy.md']),
+    summarizeTouchedAreas(['engine/page/main.ts', 'deploy/release.ts', 'guide/deploy.md']),
     ['realm', 'deploy', 'docs'],
   )
 })

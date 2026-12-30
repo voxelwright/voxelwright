@@ -49,11 +49,11 @@ There are two pointers:
 | Pointer | Who moves it | What reads it |
 | --- | --- | --- |
 | `<out>/current.json` in a staging folder | `release.py --panel`, after the visual panel passes (also carries `panelSha256`) | `release.py`, `build.mjs --staged` |
-| [engine/sf/pilot/current.json](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/pilot/current.json), committed | A person, in a commit | `engine/sf/build.mjs`, `services/deploy/data.mjs` |
+| [engine/sf/pilot/current.json](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/pilot/current.json), committed | A person, in a commit | `engine/sf/build.mjs`, `services/deploy/data.ts` |
 
 The committed pin is what ships. Beside it, `engine/sf/pilot/releases/<sha256>/manifest.json` keeps the active manifest and manifests referenced by tests or config. Tiles are never committed to git.
 
-`engine/sf/build.mjs` and `services/deploy/data.mjs pack` read the pinned release from `~/.village/engine/bay/450-city-paint/sf/releases/<sha256>/`, so a release must be staged or restored there via `node services/deploy/data.mjs fetch` before building or shipping. Non-`--fast` `build.mjs` runs default to bundling the slim `--no-default-features` browser core Wasm without overwriting a local full-feature build (pass `--full-core` to opt out, or `--browser-core` to enable it with `--fast`). If `engine/page/sound/ai/manifest.json` exists, `build.mjs` copies `engine/page/sound/ai/` into the build and rewrites the manifest URL.
+`engine/sf/build.mjs` and `services/deploy/data.ts pack` read the pinned release from `~/.village/engine/bay/450-city-paint/sf/releases/<sha256>/`, so a release must be staged or restored there via `node services/deploy/data.ts fetch` before building or shipping. Non-`--fast` `build.mjs` runs default to bundling the slim `--no-default-features` browser core Wasm without overwriting a local full-feature build (pass `--full-core` to opt out, or `--browser-core` to enable it with `--fast`). If `engine/page/sound/ai/manifest.json` exists, `build.mjs` copies `engine/page/sound/ai/` into the build and rewrites the manifest URL.
 
 ## The manifest
 
@@ -130,7 +130,7 @@ Both core and page select a level with `least_step` in [bay/mod.rs](https://gith
 
 **Honest boot gate and deferred startup:**
 - Playable San Francisco boots behind `#loading` (`games/voxels-world/places/sf/main/boot-gate.ts`) through three stages (**World & collision**, **Fleet meshes**, **Shaders & warmup**) until: (1) `L0/L1/L2` (and inner `L3 < farFrom`) sectors, `street-furniture` views, and `mover` collision tiles within ~280 m (180 m phone, plus the 300 m Bay Bridge runway on `?intro=1`) upload; (2) sculpted vehicle pipelines and nearby cars are resident on GPU; (3) `play-hud`, `realm-ui`, and audio initialize; and (4) `'boot'`/`'first5m'` shaders and `ShaderWarmupProvider`s compile followed by 2 hidden warmup frames (`runHiddenWarmupFrames(2)`) and `onSubmittedWorkDone()`, sealing `gpu.pipelines` (`markShadersReadyFinal()`). Required failures offer in-place **Try again** recovery; optional subsystems degrade playably (`games/voxels-world/test/boot-honest-gate.mjs`).
-- `far.ts` fetches only `landing.pack` (in `far-unpack.ts`) before first view; `/sw.js` waits for loader dismiss (`engine/page/pwa.ts`). `services/deploy/assemble.mjs` emits Cloudflare 103 Early Hints (`rel=modulepreload`) for `/assets/main-<hash>.js` and marks hashed assets immutable; `services/deploy/sw.js` serves loader postcards cache-first with Navigation Preload.
+- `far.ts` fetches only `landing.pack` (in `far-unpack.ts`) before first view; `/sw.js` waits for loader dismiss (`engine/page/pwa.ts`). `services/deploy/assemble.ts` emits Cloudflare 103 Early Hints (`rel=modulepreload`) for `/assets/main-<hash>.js` and marks hashed assets immutable; `services/deploy/sw.ts` serves loader postcards cache-first with Navigation Preload.
 - Measure transfer budgets with `node engine/test/load-metrics.mjs --dir <dist-sf> [--compare <baseline.json>] [--check] [--details]` and `node engine/test/cold-drive.mjs`.
 
 ### Keeping a Place on the device
@@ -253,7 +253,7 @@ Every ordinary building of the city is generated (#2580, #2844). The release hol
 `whole` says that no surveyed building is left standing beside them. A building of several wings is several `houses`.
 
 - **The buildings stay an object of their own.** `bay/rules-<sha256>.bin` holds only the place's rules, some 70 KB that change with the engine. The page, the server (`engine/ground.mjs`) and the build each put the two together (`withHouses` in `engine/page/building-inputs.ts`), and a core takes them in one call, before the first tile. So a new build of the engine, a rollback or a visit to a shared world finds the 12.6 MB in the browser's store, and only a new city downloads them again.
-- **Everyone checks them against the manifest.** That covers the page, an installed copy, a guest whose rules come from a world's host, the server and the deploy (`services/deploy/buildings.mjs`). The manifest is named by its own digest, so none of them can end up with old buildings near and new ones far off. The page gives a slow download as long as it keeps coming, asks up to three times, and stops with an error if it still has no whole copy.
+- **Everyone checks them against the manifest.** That covers the page, an installed copy, a guest whose rules come from a world's host, the server and the deploy (`services/deploy/buildings.ts`). The manifest is named by its own digest, so none of them can end up with old buildings near and new ones far off. The page gives a slow download as long as it keeps coming, asks up to three times, and stops with an error if it still has no whole copy.
 - **Every core holds all of them**, 36 MB of its memory with their index: the page's, the mover's, the paged picture's, the cook's and each sector worker's. That is why a phone keeps few of the buildings built (`houses/store.rs`). A worker lets go of the bytes once its core has them (`releaseWorkerPacks` in `engine/page/bay/packs.ts`), and a core that takes that one's place asks the page for them again.
 - **The landing has a cut.** Its rules file ends in the buildings that its one view can show (`rulesSeen` in `engine/sf/landing.mjs`). Its page record says which bytes those are and which city they were cut from (`of`).
 - **A trial is marked.** `build.mjs --houses` and `--traits`, and the live tools, put other buildings in on purpose, all of them in the rules file. Their pointer says `trial`, the page then skips the check, and nothing with that mark can be deployed.
@@ -323,7 +323,7 @@ Private level-0 tiles can append an `SFF1` trailer after `SFST`/`SFPT` (copied b
 
 ## FAR1: far faces
 
-A `.far` file holds one band of one far tile or one first-view landing tile. [pack.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/far/pack.mjs) and [landing.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/far/landing.mjs) write it; `readFar` in [far-fetch.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/far-fetch.ts) decodes it inside the `far-unpack.ts` worker for [far.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/far.ts).
+A `.far` file holds one band of one far tile or one first-view landing tile. [pack.mjs](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/far/pack.mjs) and [landing.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/far/landing.ts) write it; `readFar` in [far-fetch.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/far-fetch.ts) decodes it inside the `far-unpack.ts` worker for [far.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/far.ts).
 
 | Offset | Type | Meaning |
 | --- | --- | --- |
@@ -368,7 +368,7 @@ Each section specifies its frame (`pos`, `cell`, `c0`, `c2`), `start`, `count`, 
 | `<out>/bay/places.json` | Brotli-served street-snapped storefronts (`sf/brands.json`) and plazas (`sf/plazas.json`) written by `engine/sf/places.mjs` | `games/voxels-world/src/neighborhood.ts` |
 | `<out>/bay/heroes.json` | Landmark placements paired with `/bay/landmarks.bin` (`LNDB` baked by `engine/sf/landmark-baker/src/heroes.rs`, loaded by `engine/core/src/landmarks.rs`) | Landmark & facade rendering |
 | `<out>/bay/far-<sort>-<hash>.far` | `FAR1` bespoke far tile for landmarks with `far: "own"` (`engine/sf/far/own.mjs`, listed in `realm.bay.far`) | `engine/page/far-own.ts` (yields to voxel cells past 8 edits) |
-| `<out>/sf/sculpted/<id>_base.vlod`, `<id>_hi.glb` | 5-tier sculpted vehicle packages (`VLOD1` L1–L4 base + glTF 2.0 L0 hero + optional `<id>_understructure.glb`, `engine/sf/vlod-read.mjs`, `engine/sf/factory-car.mjs`) | `engine/sf/build.mjs` (`LOCAL.sculpted`, 25 MiB static cap); served Brotli-only via `services/deploy/assemble.mjs` and `services/deploy/worker.mjs` |
+| `<out>/sf/sculpted/<id>_base.vlod`, `<id>_hi.glb` | 5-tier sculpted vehicle packages (`VLOD1` L1–L4 base + glTF 2.0 L0 hero + optional `<id>_understructure.glb`, `engine/sf/vlod-read.mjs`, `engine/sf/factory-car.mjs`) | `engine/sf/build.mjs` (`LOCAL.sculpted`, 25 MiB static cap); served Brotli-only via `services/deploy/assemble.ts` and `services/deploy/worker.ts` |
 | `<out>/sf/wheels/<id>.bin` | `WHL1` 3-LOD reusable wheel packs (`engine/sf/wheel-pack.mjs`, `engine/page/wheel-pack.ts`) | `engine/sf/build.mjs` (`realm.wheels`) |
 
 ### Checking a replacement car
@@ -392,13 +392,13 @@ Never edit a staged release. Always stage a new release, which receives a new SH
 - `release.py --restock` refuses to overwrite an existing digest and never edits the pinned release or `current.json`.
 - `release.py --panel` advances a staging pointer only with a receipt matching candidate, predecessor, tested Wasm, and panel spec, with no score below the previous pin or `engine/bay/panel-floors.json`.
 - `engine/sf/build.mjs` builds only the release pinned in `engine/sf/pilot/current.json` by default and fails if it is missing from staging.
-- `services/deploy/data.mjs pack` refuses a staged manifest whose SHA-256 does not match the pin.
-- `services/deploy/data.mjs fetch` verifies the pin, index digest, and every restored file's length and SHA-256 (pass `--force` to redownload or pass a local `data.tar`).
+- `services/deploy/data.ts pack` refuses a staged manifest whose SHA-256 does not match the pin.
+- `services/deploy/data.ts fetch` verifies the pin, index digest, and every restored file's length and SHA-256 (pass `--force` to redownload or pass a local `data.tar`).
 </Warning>
 
 ### The data bundle
 
-Machines without `~/.village` (CI and fresh clones running `./world`) fetch the pinned release from the GitHub Release asset managed by `services/deploy/data.mjs`. See [Deploy](/deploy#the-data-bundle) for commands and checks.
+Machines without `~/.village` (CI and fresh clones running `./world`) fetch the pinned release from the GitHub Release asset managed by `services/deploy/data.ts`. See [Deploy](/deploy#the-data-bundle) for commands and checks.
 
 ## Cut a new release
 
@@ -425,7 +425,7 @@ For new tiles, score the 16 panel places at street level and 100 m, then rerun w
 Ensure the release exists under `~/.village/engine/bay/450-city-paint/sf/releases/<digest>/`. Copy its manifest to `engine/sf/pilot/releases/<digest>/manifest.json` and update `engine/sf/pilot/current.json`.
 </Step>
 <Step title="Build and bundle">
-Run `node engine/sf/build.mjs` (fills the quality-11 Brotli cache), then `node services/deploy/data.mjs pack`.
+Run `node engine/sf/build.mjs` (fills the quality-11 Brotli cache), then `node services/deploy/data.ts pack`.
 </Step>
 <Step title="Commit">
 Commit the pin, its manifest copy, and `services/deploy/data.json` together.
@@ -455,4 +455,4 @@ Check with `npm --prefix engine run check -- --only building-inputs,snapshot-bui
 
 - **Manifest field:** Update `release.py`, `released` in `bay/manifest.ts`, and counts in `build.mjs`. Existing releases keep their bytes, so the pin moves.
 - **BAY1 field or array:** Update `read` in `bay/mod.rs`, writers (`bake.py`, `earth.py`, `tiles.py`), and parsers (`appearance.py`, `body_length` in `full_run.py`, trailer code in `street_furniture.py`, `paint_tile.py`, `compact_store.py`, and `sf/map.mjs`), then restage all tiles.
-- **FAR1 face words:** Update writers (`landing/ina/matte.py`, `sf/far/bake.py`, `sf/far/heroes.mjs`), readers (`pack.mjs`, `landing.mjs`, `strike.mjs`, vertex shader in `far.ts`), and bump `PACKED` in `pack.mjs` so every far tile repacks.
+- **FAR1 face words:** Update writers (`landing/ina/matte.py`, `sf/far/bake.py`, `sf/far/heroes.mjs`), readers (`pack.mjs`, `landing.ts`, `strike.mjs`, vertex shader in `far.ts`), and bump `PACKED` in `pack.mjs` so every far tile repacks.

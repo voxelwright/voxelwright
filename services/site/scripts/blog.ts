@@ -1,5 +1,5 @@
 // npm run blog: how an agent writes posts. It reads and writes working copies in the post store
-// (services/deploy/blog-store.mjs) over the site's own API; publishing is the owner's, in the editor.
+// (services/deploy/blog-store.ts) over the site's own API; publishing is the owner's, in the editor.
 //
 //   npm run blog -- list
 //   npm run blog -- new "Title" [--slug my-post]      starts a draft and brings it into posts/<slug>/

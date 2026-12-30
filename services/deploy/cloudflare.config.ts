@@ -1,22 +1,22 @@
-// Default mode builds zahynailo.dev (personal page + blog): static files, with zahynailo-worker.mjs answering the
+// Default mode builds zahynailo.dev (personal page + blog): static files, with zahynailo-worker.ts answering the
 // blog's pages, its posts' files and the owner's editor. site/site.config.mjs negotiateMarkdown: true adds every page route, for
 // `Accept: text/markdown`.
-// World mode builds voxels.world with world-worker.mjs for /releases/*, /bay/*, /weather, and /api/*.
+// World mode builds voxels.world with world-worker.ts for /releases/*, /bay/*, /weather, and /api/*.
 // World-dev mode builds dev.voxels.world (voxelwright-dev) with the same Worker entrypoint, its own feedback D1 and, by default, no prod D1/R2.
 // Studio and studio-dev serve the hub, podium, finishes and audio under /studio on the world hosts.
 // Redirects mode serves the legacy game, studio and audio domains without assets.
 // Docs: https://developers.cloudflare.com/cf/projects/cloudflare-config/index.md
 import { bindings, defineConfig, triggers } from "cf/config";
-import { AUDIO_WORKER_ROUTES, LEGACY_WORLD_HOSTS, STUDIO_PREFIX } from "./public-routes.mjs";
+import { AUDIO_WORKER_ROUTES, LEGACY_WORLD_HOSTS, STUDIO_PREFIX } from "./public-routes.ts";
 import site from "../site/site.config.mjs";
 import { PAGE_ROUTE_PATTERNS } from "../site/lib/paths.ts";
-import { feedbackDbFor } from "./feedback-db.mjs";
-import { BLOG_DB, BLOG_MEDIA } from "./blog-db.mjs";
+import { feedbackDbFor } from "./feedback-db.ts";
+import { BLOG_DB, BLOG_MEDIA } from "./blog-db.ts";
 
 function buildWorldWorker({ dev, feedbackR2 }) {
   // An unset repository variable reaches the deploy as an empty string.
   const devFeedbackR2Name = (process.env.DEV_FEEDBACK_R2_NAME || "").trim();
-  // The same database migrate.mjs migrates before this Worker deploys (publish.sh).
+  // The same database migrate.ts migrates before this Worker deploys (publish.sh).
   const feedbackDb = bindings.d1(feedbackDbFor(dev ? "dev" : "production"));
   const feedbackBucket = dev
     ? (feedbackR2 && devFeedbackR2Name ? bindings.r2({ name: devFeedbackR2Name }) : null)
@@ -36,7 +36,7 @@ function buildWorldWorker({ dev, feedbackR2 }) {
         : ["voxels.world", "www.voxels.world", ...LEGACY_WORLD_HOSTS],
       assets: {
         htmlHandling: "auto-trailing-slash",
-        // A miss runs the Worker, whose 404 no browser keeps (not-found.mjs, #2432).
+        // A miss runs the Worker, whose 404 no browser keeps (not-found.ts, #2432).
         notFoundHandling: "none",
         // /releases/ is the city's pinned release; /bay/ the road's marks and landmarks; /weather San Francisco's weather now;
         // /api/feedback & /api/admin/* community pin-reporting and Access-gated hotspot triage.
@@ -44,12 +44,12 @@ function buildWorldWorker({ dev, feedbackR2 }) {
         // A `!` rule wins over the others, and `*` matches across folders (workers-shared rules-engine.ts).
         runWorkerFirst: ["/releases/*", "/bay/*", "!/releases/*.br", "!/bay/*.br", "/weather", "/api/feedback", "/api/feedback/*", "/api/admin/*"],
       },
-      entrypoint: "./world-worker.mjs",
+      entrypoint: "./world-worker.ts",
       env: {
         ASSETS: bindings.assets(),
         FEEDBACK_DB: feedbackDb,
         AI: bindings.ai(),
-        // Five feedback reports a minute from one address, counted per Cloudflare location (feedback-store.mjs also
+        // Five feedback reports a minute from one address, counted per Cloudflare location (feedback-store.ts also
         // bounds the whole day's). A namespace is any integer; dev has its own so testing there never limits players.
         FEEDBACK_LIMITER: bindings.rateLimit({ namespace: dev ? "1091" : "1090", simple: { limit: 5, period: 60 } }),
         // R2 requires one-time Dashboard activation on the Cloudflare account; enable FEEDBACK_R2=on once active.
@@ -73,19 +73,19 @@ export default defineConfig(({ mode }) => {
           notFoundHandling: "404-page",
           runWorkerFirst: [STUDIO_PREFIX, ...AUDIO_WORKER_ROUTES],
         },
-        entrypoint: "./studio-worker.mjs",
+        entrypoint: "./studio-worker.ts",
         env: { ASSETS: bindings.assets() },
       },
     };
   }
-  if (mode === "audio") throw new Error("Audio Studio deploys with studio-edge.mjs studio")
+  if (mode === "audio") throw new Error("Audio Studio deploys with studio-edge.ts studio")
   if (mode === "redirects") {
     return {
       worker: {
         name: "voxelwright-redirects",
         compatibilityDate: "2026-11-13",
         workersDev: false,
-        entrypoint: "./legacy-worker.mjs",
+        entrypoint: "./legacy-worker.ts",
       },
     };
   }
@@ -109,16 +109,16 @@ export default defineConfig(({ mode }) => {
       domains: ["zahynailo.dev", "www.zahynailo.dev"],
       assets: {
         htmlHandling: "auto-trailing-slash",
-        // A miss runs the Worker: the blog's pages and its posts' files, from the store (zahynailo-worker.mjs), or a 404
-        // no browser keeps (not-found.mjs, #2432).
+        // A miss runs the Worker: the blog's pages and its posts' files, from the store (zahynailo-worker.ts), or a 404
+        // no browser keeps (not-found.ts, #2432).
         notFoundHandling: "none",
         // The front page and the site's own files stay free static assets.
         runWorkerFirst,
       },
-      entrypoint: "./zahynailo-entry.mjs",
-      // The post store (blog-store.mjs). publish.sh stops before a deploy while its database has no id (blog-db.mjs).
+      entrypoint: "./zahynailo-entry.ts",
+      // The post store (blog-store.ts). publish.sh stops before a deploy while its database has no id (blog-db.ts).
       env: { ASSETS: bindings.assets(), BLOG_DB: bindings.d1(BLOG_DB.id ? BLOG_DB : { name: BLOG_DB.name }), BLOG_MEDIA: bindings.r2(BLOG_MEDIA) },
-      // Copies of published posts that GitHub missed (blog-backup.mjs).
+      // Copies of published posts that GitHub missed (blog-backup.ts).
       triggers: [triggers.scheduled({ schedule: "17 * * * *" })],
     },
   };

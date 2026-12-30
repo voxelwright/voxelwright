@@ -8,7 +8,7 @@ Voxelwright is a systemic, multiplayer 3D voxel world people make by talking, wh
 - Lead authority: merge to `main`, create repos, push branches/PRs, isolated Linux proofs, private-network serving. Owner's call: newly public internet changes, machine/account access, spending money, outside accounts, real personal data.
 - **No real vehicle brand/model names** in issues, PRs, filenames, mesh IDs, or shipped JSON — use in-game names (`valor_duelist`, `hoshi_wrt`, `marconi_3`, `caliber_hawk`, `jager_t_pose`) and keep reference photos private.
 - **No commercial game/mod/studio names** in issues, PRs, commits, or new repo text — describe the behaviour.
-- **Easter eggs stay in production:** keep `EGG_OVERLAY_TAG` set and `services/deploy/ship.mjs` including local egg media by default.
+- **Easter eggs stay in production:** keep `EGG_OVERLAY_TAG` set and `services/deploy/ship.ts` including local egg media by default.
 
 ## Delivery and checks
 

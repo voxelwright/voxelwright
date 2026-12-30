@@ -1,6 +1,6 @@
 // The sky a visitor chooses (#524, page/modes.ts): Light, Dark or San Francisco now, in the settings key's panel.
 // The folder `node sf/build.mjs` writes, served as plain files with a stand-in for the Worker's /weather (a report
-// as the National Weather Service gives it, through deploy/worker.mjs's trim), the page's clock held at known instants
+// as the National Weather Service gives it, through deploy/worker.ts's trim), the page's clock held at known instants
 // (Playwright's clock), Chrome with WebGPU at 1440 x 900 and on an upright phone. One GPU is shared: it waits its turn, and
 // a picture is given 90 s (another worktree's checks on the same GPU have held one past the default 30).
 //

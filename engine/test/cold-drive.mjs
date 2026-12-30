@@ -4,7 +4,7 @@ import { DriveDetail, drivePackDistance, wantsFarDetail } from '../page/far-stre
 import { boxAway, farVisibility, prefetchAway, sortFarWants } from '../page/far.ts'
 import { opfsFixture } from './lib/opfs.ts'
 import { tileStore } from '../page/tile-store.ts'
-import { loadSw } from '../../services/deploy/sw-fixture.mjs'
+import { loadSw } from '../../services/deploy/sw-fixture.ts'
 import { decodesBrotli, fetchStored } from '../page/stored.ts'
 import { brotliDecoder } from '../page/brotli.ts'
 import { BUDGETS, lookaheadOf } from '../page/bay.ts'

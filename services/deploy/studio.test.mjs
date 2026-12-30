@@ -1,20 +1,21 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { stripTypeScriptTypes } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import { matchRoutes, Miniflare, parseRoutes } from 'miniflare'
-import { AUDIO_WORKER_ROUTES, DEV_WORLD_ORIGIN, EDGE_ROUTES, WORLD_ORIGIN } from './public-routes.mjs'
-import studioWorker from './studio-worker.mjs'
-import legacyWorker from './legacy-worker.mjs'
-import { UI_KIT_PATH, uiKitHtml } from './ui-kit-page.mjs'
-import { matchesComponent, mountWorkbench } from './ui-kit-controls.mjs'
-import { mountStudioNavigation } from './studio-navigation.mjs'
-import world from './world-worker.mjs'
-import { finishHtml } from './finish-page.mjs'
-import { studioStyle } from './finish-style.mjs'
-import { capFamily, hardwareWorkspace, renderSwatches, scopePaths, studioShortcut } from './finish-controls.mjs'
+import { AUDIO_WORKER_ROUTES, DEV_WORLD_ORIGIN, EDGE_ROUTES, WORLD_ORIGIN } from './public-routes.ts'
+import studioWorker from './studio-worker.ts'
+import legacyWorker from './legacy-worker.ts'
+import { UI_KIT_PATH, uiKitHtml } from './ui-kit-page.ts'
+import { matchesComponent, mountWorkbench } from './ui-kit-controls.ts'
+import { mountStudioNavigation } from './studio-navigation.ts'
+import world from './world-worker.ts'
+import { finishHtml } from './finish-page.ts'
+import { studioStyle } from './finish-style.ts'
+import { capFamily, hardwareWorkspace, renderSwatches, scopePaths, studioShortcut } from './finish-controls.ts'
 import * as hardwareTheme from '../../engine/kit/src/core/hardware-theme.js'
 import { hardwareCss } from '../../engine/kit/tools/css.mjs'
 import { latLon, place } from '../../engine/runtime/utm.ts'
@@ -22,7 +23,7 @@ import { cssColorToLinear } from '../../engine/page/hw-ui/dom.ts'
 import { parseMap } from '../../engine/page/nav-data.ts'
 import { hexToPaint, PAINT_FAMILIES } from '../../engine/page/paint.ts'
 import { parseSave, SAVE_KEY } from '../../engine/page/save.ts'
-import { checkBuild, hubStyle, isStudioTag, landingHtml, mountHubControls, mountHubMap, studioCsp, studioHeaders, studioMapLocation, tagOf, writeSite } from './studio.mjs'
+import { checkBuild, hubStyle, isStudioTag, landingHtml, mountHubControls, mountHubMap, studioCsp, studioHeaders, studioMapLocation, tagOf, writeSite } from './studio.ts'
 
 const { applyHardwareBuild, HARDWARE_OPTIONS, HARDWARE_PRESETS, loadHardwareBuild } = hardwareTheme
 
@@ -506,8 +507,8 @@ test('the assembled site serves the hub, latest showroom, hardware route and Aud
     assert.notEqual(worker.name, staging.name)
     assert.deepEqual(worker.assets.runWorkerFirst, ['/studio', ...AUDIO_WORKER_ROUTES])
     const mainModule = worker.entrypoint.slice(2)
-    const modules = Object.fromEntries([mainModule, 'audio-worker.mjs', 'access.mjs', 'public-routes.mjs'].map((name) =>
-      [name, { type: 'esm', contents: readFileSync(join(here, name), 'utf8') }],
+    const modules = Object.fromEntries([mainModule, 'audio-worker.ts', 'access.ts', 'public-routes.ts'].map((name) =>
+      [name, { type: 'esm', contents: stripTypeScriptTypes(readFileSync(join(here, name), 'utf8')) }],
     ))
     mf = new Miniflare({
       enableDevRegistry: false,

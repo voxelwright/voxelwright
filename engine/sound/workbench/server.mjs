@@ -24,7 +24,7 @@ import {
   sanitizeItemForPublic,
   sanitizeStationForPublic,
   sanitizeStatusForPublic,
-} from './library.mjs'
+} from './library.ts'
 import { createAudioMcpHandler } from './mcp.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))

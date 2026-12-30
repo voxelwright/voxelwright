@@ -24,18 +24,18 @@ flowchart TD
   Tiles["tiles.py + earth.py<br/>tiles at 3 levels"]
   Ground["ground_stage.py<br/>street ground from the whole survey"]
   Life["sf/life.py, sf/cars.mjs<br/>street life and vehicles"]
-  Far["sf/far: bake.py, pack.mjs, landing.mjs<br/>far model"]
+  Far["sf/far: bake.py, pack.mjs, landing.ts<br/>far model"]
   Release["sf/release.py<br/>stage, then promote with a panel receipt"]
   Pin["engine/sf/pilot/current.json<br/>(committed)"]
   Build["sf/build.mjs<br/>engine/dist-sf"]
-  Data["services/deploy/data.mjs pack<br/>GitHub Release sf-data-..."]
+  Data["services/deploy/data.ts pack<br/>GitHub Release sf-data-..."]
   Sources --> Inputs --> Bake --> Tiles --> Release
   Inputs --> Graph --> Release
   Release -- "staged release" --> Ground --> Release
   Graph --> Life --> Release
   Inputs --> Far --> Release
   Release --> Pin --> Build
-  Pin --> Data -- "services/deploy/data.mjs fetch" --> Build
+  Pin --> Data -- "services/deploy/data.ts fetch" --> Build
 ```
 
 | Stage | Reads | Writes |
@@ -53,8 +53,8 @@ flowchart TD
 | `engine/sf/far/grow.sh` | The square archives | The far model's faces, packed into far tiles and their listing ([far README](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/far/README.md)) |
 | `engine/sf/release.py ROOT OUT` | `full_run.py`'s verified output, and optionally the far model, street life, cars and an accepted paint batch | A staged release under `OUT/releases/<sha256>/`. With `--panel RECEIPT` it also moves `OUT/current.json`. |
 | `engine/sf/build.mjs` | The release pinned in `engine/sf/pilot/current.json`, the city's street graphs, kerbs/bridges, neighborhood storefronts & plazas (`engine/sf/places.mjs` over `engine/sf/places-raw.json.br`, `engine/sf/brands.json`, `engine/sf/plazas.json`), map places (`engine/sf/map.mjs`, including registered robotaxi stations, plazas and parody anchors), and a kept car. Pass `--fast --out <dir>` (with optional `--reuse <dist>`) for fast local QA/Studio builds that symlink immutable release objects and omit Brotli compression (never targeting `engine/dist-sf`). | `engine/dist-sf` (or `--out <dir>`): the page's modules with types stripped (or esbuild bundles), the realm's record from `engine/sf/realm.json`, the release (placed and compressed by default, or symlinked under `--fast`), the road marks, neighborhood places (`<out>/bay/places.json`), 3D map (`<out>/bay/map.bin`), and a Brotli copy beside every file in release builds (or only beside files under the folders named by `--br-only`, as in `--br-only releases/,bay/`; the deploy uses it because assembly drops the other copies) `--names` keeps the functions' names in the page's scripts, for reading a CPU profile. |
-| `services/deploy/data.mjs pack` | The pinned release and the other build inputs under `~/.village/engine` | A bundle uploaded as GitHub Release `sf-data-<16 hex>`, and `services/deploy/data.json` |
-| `services/deploy/data.mjs fetch` | `services/deploy/data.json` and the bundle | The same files restored under `$HOME/.village/engine`, each checked by length and SHA-256 |
+| `services/deploy/data.ts pack` | The pinned release and the other build inputs under `~/.village/engine` | A bundle uploaded as GitHub Release `sf-data-<16 hex>`, and `services/deploy/data.json` |
+| `services/deploy/data.ts fetch` | `services/deploy/data.json` and the bundle | The same files restored under `$HOME/.village/engine`, each checked by length and SHA-256 |
 
 `engine/bay/full_run.py` runs fetch, the inputs, bake, appearance, street graphs and tiles as checkpointed tasks. Each finished task records SHA-256 checksums in `state.json`, and a restart checks them again. A changed recipe needs a new output directory. Run `full_run.py` directly on the Linux bake host (then stage the release with `engine/sf/release.py`). [engine/bay/README.md](https://github.com/voxelwright/voxelwright/blob/main/engine/bay/README.md) is the operator's guide.
 
@@ -128,15 +128,15 @@ Two small files tie a checkout to its data:
 - `engine/sf/pilot/current.json` names the release this checkout's realm uses: `{version, release, manifest}`. Moving it is the change that ships new city data.
 - `services/deploy/data.json` names the bundle that holds that release for machines without `~/.village`: `{pin, digest, tag}`. `fetch` refuses a record whose `pin` is not the release in `current.json`, and a bundle whose index does not hash to `digest`.
 
-`./world` (the [quickstart](/quickstart)) runs `engine/core/build.mjs`, `services/deploy/data.mjs fetch` and `engine/sf/build.mjs` in that order, with `HOME` set to `.voxelwright` in the checkout so the realm uses only its pinned inputs. Then it serves `engine/dist-sf` on port 5760.
+`./world` (the [quickstart](/quickstart)) runs `engine/core/build.mjs`, `services/deploy/data.ts fetch` and `engine/sf/build.mjs` in that order, with `HOME` set to `.voxelwright` in the checkout so the realm uses only its pinned inputs. Then it serves `engine/dist-sf` on port 5760.
 
-To build a staged candidate before it is pinned, run `node engine/sf/build.mjs --staged STAGE`, where `STAGE` is the folder holding its `current.json`. To bundle it without uploading, run `node services/deploy/data.mjs pack-local PIN DIRECTORY`.
+To build a staged candidate before it is pinned, run `node engine/sf/build.mjs --staged STAGE`, where `STAGE` is the folder holding its `current.json`. To bundle it without uploading, run `node services/deploy/data.ts pack-local PIN DIRECTORY`.
 
 Use `npm --prefix engine run sf -- --dist DIRECTORY` to build a test copy in a new directory. Add `--no-build` to run the checks against an existing SF build. Relative `--dist` paths start from `engine/`. An absolute path works from any checkout.
 
 Run `npm --prefix engine run sf -- --only sf-recovery --dist DIRECTORY` to build a fresh distribution and check the recovery landings. Add `--no-build` to check an existing, completed build. A failed or interrupted fresh build clears the output it created so the same command can retry.
 
-A bake machine that already has the pinned bundle can restore its street graphs, vehicles and other shared inputs with `node services/deploy/data.mjs fetch /path/to/data.tar`. An explicit archive is verified even when a previous restore is available.
+A bake machine that already has the pinned bundle can restore its street graphs, vehicles and other shared inputs with `node services/deploy/data.ts fetch /path/to/data.tar`. An explicit archive is verified even when a previous restore is available.
 
 ## Check the buildings at street level
 
@@ -304,7 +304,7 @@ echo "{\"version\":1,\"release\":\"$OLD\",\"manifest\":\"releases/$OLD/manifest.
 node engine/sf/build.mjs --staged "$STAGE" --out engine/dist-sf-survey --fast --full-core
 ```
 
-On a machine that lacks the survey release, check out the last commit that pinned it in a worktree of its own and run `node services/deploy/data.mjs fetch` there. The command reads both `services/deploy/data.json` and `engine/sf/pilot/current.json`, and stops where they name different releases.
+On a machine that lacks the survey release, check out the last commit that pinned it in a worktree of its own and run `node services/deploy/data.ts fetch` there. The command reads both `services/deploy/data.json` and `engine/sf/pilot/current.json`, and stops where they name different releases.
 
 `bake_city.py` writes a note beside the pack, the `.json` of the same name: whether it is the whole city, the survey it was made from, and the pack's digest. A pack is the whole city only when `tower_sites.py` listed every outline (`--least 0`) and no `--near` was given. The far and coarse bakes go by it, and name that digest in their own listings (`$W/far/far.json` and `$W/coarse/coarse.json`). The release tool then takes the three together or not at all, so no distance can show another city. [Restock a generated city](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/release.md#a-generated-city) has the commands.
 

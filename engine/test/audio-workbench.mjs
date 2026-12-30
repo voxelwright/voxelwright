@@ -14,15 +14,16 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { createServer } from 'node:http'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { stripTypeScriptTypes } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { runInNewContext } from 'node:vm'
-import { AudioLibraryService } from '../sound/workbench/library.mjs'
+import { AudioLibraryService } from '../sound/workbench/library.ts'
 import { AUDIO_MCP_TOOLS } from '../sound/workbench/mcp.mjs'
 import { createAudioWorkbenchServer } from '../sound/workbench/server.mjs'
-import { BED_ITEMS, FAL_SFX_ITEMS, MUSIC_ITEMS } from '../sound/ai-catalog.mjs'
+import { BED_ITEMS, FAL_SFX_ITEMS, MUSIC_ITEMS } from '../sound/ai-catalog.ts'
 import * as ears from './ears.mjs'
 import { chrome, has } from './kit.mjs'
 
@@ -363,7 +364,7 @@ try {
     const publicDir = join(engineRoot, 'sound', 'workbench', 'public')
     const html = readFileSync(join(publicDir, 'index.html'), 'utf8')
     const css = readFileSync(join(publicDir, 'styles.css'), 'utf8')
-    const js = readFileSync(join(publicDir, 'app.js'), 'utf8')
+    const js = stripTypeScriptTypes(readFileSync(join(publicDir, 'app.ts'), 'utf8'))
     const guideSound = readFileSync(join(dirname(engineRoot), 'guide', 'sound.md'), 'utf8')
     const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '')
     const cleanCss = stripComments(css)
@@ -428,7 +429,7 @@ try {
         !/\btransition(?:-property)?\s*:[^;{}]*(?<![-\w])all(?![-\w])/i.test(cleanCss) &&
         !/#ff4fa0/i.test(css + js) &&
         !/#6ef7e6|#4ee6d4|110 247 230|92 242 224/i.test(cleanCss + js),
-      'styles.css and app.js inherit #1351 9-axis runtime, leave the dropdowns and the lamps to the kit, zero transition:all, and zero legacy pink/cyan',
+      'styles.css and app.ts inherit #1351 9-axis runtime, leave the dropdowns and the lamps to the kit, zero transition:all, and zero legacy pink/cyan',
     )
 
     // 3) Aperture + milled vertical fader scrollbar, discrete circular pinhole VU, 4 Monitor Trim encoders, VOL roller, slotted scrub fader, 3D <kbd>
@@ -500,7 +501,7 @@ try {
       'a library reload drops cached row waveforms before the list is drawn again',
     )
 
-    // 6) Pure helper unit tests (extracted directly from app.js)
+    // 6) Pure helper unit tests (extracted directly from app.ts)
     const startMarker = '// ── Audio-03 pure helpers'
     const endMarker = '// ── End Audio-03 pure helpers ──'
     const helperSrc = js.slice(js.indexOf(startMarker), js.indexOf(endMarker))

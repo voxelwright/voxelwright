@@ -18,7 +18,7 @@ import {
   parseFetchArgs,
   pruneBrotliCache,
   restoreBundle,
-} from './data.mjs'
+} from './data.ts'
 
 const sha = (buf) => createHash('sha256').update(buf).digest('hex')
 const q11 = (buf) => brotliCompressSync(buf, { params: { [constants.BROTLI_PARAM_QUALITY]: 11, [constants.BROTLI_PARAM_SIZE_HINT]: buf.length } })

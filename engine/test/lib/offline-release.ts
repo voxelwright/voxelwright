@@ -78,7 +78,7 @@ const server = createServer((req, res) => {
   }
   if (path === '/settings') return send('text/html', Buffer.from('<!doctype html><main id="realm-sky"></main>'))
   if (path === '/ui.js') return send('text/javascript', Buffer.from(stripTypeScriptTypes(readFileSync(join(here, 'page/offline-ui.ts'), 'utf8'))))
-  if (path === '/sw.js') return send('text/javascript', readFileSync(join(here, '../services/deploy/sw.js')))
+  if (path === '/sw.js') return send('text/javascript', Buffer.from(stripTypeScriptTypes(readFileSync(join(here, '../services/deploy/sw.ts'), 'utf8'))))
   const release = path.startsWith('/assets/') ? current : active
   const file = release.file(path === '/' ? '/index.html' : path)
   if (!statSync(file, { throwIfNoEntry: false })?.isFile()) return res.writeHead(404).end()

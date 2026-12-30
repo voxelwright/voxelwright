@@ -58,7 +58,7 @@ A delegate starts with zero parent history. Include:
 - **Gates must read real output** against independent human bounds — never self-relative baselines. Prove every new defect check fails on old output and passes after the fix.
 - **Short branches, direct merge to `main`:** keep branches `<= 1` day / `<= 15` commits ahead; ship incomplete work behind a switch instead of maintaining integration branches. Merge green PRs directly to `main`; an unrelated, already-owned failure elsewhere does not block an unrelated merge. Regenerate generated files from merged code rather than hand-merging.
 - **Pre-merge checks (one GPU check at a time):** `npm --prefix engine run check` (or targeted `--only`), `npm --prefix engine run sf` when SF changes, `npm run check -- --ci --webgl` for docs/skills/hygiene, and `services/{site,deploy,master}` checks when touched.
-- **Release notes:** include a short plain-English `## Release notes` section in PRs touching `engine/` or `services/{site,deploy,master}/` (`none` for internal/tooling PRs) so `services/deploy/release.mjs` publishes clean GitHub Releases.
+- **Release notes:** include a short plain-English `## Release notes` section in PRs touching `engine/` or `services/{site,deploy,master}/` (`none` for internal/tooling PRs) so `services/deploy/release.ts` publishes clean GitHub Releases.
 
 ## The machine (`knz-omarchy`)
 

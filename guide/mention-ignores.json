@@ -32,7 +32,7 @@
   },
   "services/deploy/README.md": {
     "404.html": "Generated site response.",
-    "deploy/dist-world": "Build output of deploy/assemble.mjs for the voxelwright Worker.",
+    "deploy/dist-world": "Build output of deploy/assemble.ts for the voxelwright Worker.",
     "robots.txt": "Generated deploy response."
   },
   "engine/README.md": {

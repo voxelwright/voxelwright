@@ -306,7 +306,7 @@ ${moduleHtml("Links & feeds", `<ul class="about-links">${links.map(([name, url, 
 }
 
 // ---------------------------------------------------------------------------
-// Finish & Fittings: the studio's bench (services/deploy/finish-page.mjs) as a page of the blog.
+// Finish & Fittings: the studio's bench (services/deploy/finish-page.ts) as a page of the blog.
 // static/fittings.js tries a build on; Apply saves it for every page.
 
 const ENCLOSURES: Record<string, string> = { "walnut-bronze": "Walnut", "graphite-walnut": "Graphite", "forged-carbon": "Carbon", "glazed-ceramic": "Ceramic", "jade-poly": "Atomic Jade", "purple-poly": "Atomic Purple" };

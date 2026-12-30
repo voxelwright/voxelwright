@@ -1,4 +1,4 @@
-// landing-check.mjs (#2288) on an assembled folder: a landing that holds everything passes; the two ways zahynailo.dev's
+// landing-check.ts (#2288) on an assembled folder: a landing that holds everything passes; the two ways zahynailo.dev's
 // landing broke (its stylesheets left out of the folder, #1500; its city's files kept as `.gz` copies the workers never
 // ask for, #974) each fail.
 import assert from 'node:assert/strict'
@@ -7,7 +7,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { checkLanding, folderHost, originHost } from './landing-check.mjs'
+import { checkLanding, folderHost, originHost } from './landing-check.ts'
 
 const REL = 'releases/p'
 function landing(t, { css = true, stored = '.br', still = true, extras = true } = {}) {

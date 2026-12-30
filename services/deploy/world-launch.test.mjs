@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import vm from 'node:vm'
-import { withPublicLaunch } from './world-launch.mjs'
+import { withPublicLaunch } from './world-launch.ts'
 
 const entry = '/assets/main.js'
 const preload = `<link rel="modulepreload" href="${entry}"><link rel="preload" href="/core.wasm" as="fetch">`

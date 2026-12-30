@@ -33,7 +33,7 @@ const TYPES: Record<string, string> = {
   ".gltf": "model/gltf+json",
   ".wasm": "application/wasm",
   ".woff2": "font/woff2",
-  // the realm's first view at "/" (#708, deploy/landing.mjs): its sounds (its city's `.br` copies go as bytes)
+  // the realm's first view at "/" (#708, deploy/landing.ts): its sounds (its city's `.br` copies go as bytes)
   ".mp3": "audio/mpeg",
   ".m4a": "audio/mp4",
   ".gz": "application/gzip",

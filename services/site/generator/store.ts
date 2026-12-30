@@ -1,6 +1,6 @@
-// The blog from the post store, for the Worker (services/deploy/blog-pages.mjs).
+// The blog from the post store, for the Worker (services/deploy/blog-pages.ts).
 //
-// Posts live in the store (services/deploy/blog-store.mjs), not in a build. A deploy's build leaves only what a
+// Posts live in the store (services/deploy/blog-store.ts), not in a build. A deploy's build leaves only what a
 // page needs that a build alone knows, in vendor/shell.json: the site's settings, the hashed stylesheets, the
 // painted share cards. The pages are composed from the two by the same functions a build with posts uses, so a
 // new design reaches every post with the deploy that brings it, and a post needs no deploy at all.

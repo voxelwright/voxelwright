@@ -9,10 +9,10 @@ Voxelwright plays recorded/AI-generated samples alongside a zero-import AudioWor
 
 ## Layers
 
-1. **AI & recorded sample layer (`engine/page/sound/ai.ts`, `engine/sound/ai-catalog.mjs`):**
+1. **AI & recorded sample layer (`engine/page/sound/ai.ts`, `engine/sound/ai-catalog.ts`):**
    - Built-in music, FM car radio stations (Lyria 3 via Gemini API / Flow Music imports), ambient beds (`environment.ts`: `amb_city`, `amb_city_night`, `amb_crowd`, `amb_park`, `amb_water`, etc.), and built-in SFX play from `engine/page/sound/ai/manifest.json`.
    - `ai.ts` blends `tire_gravel` over `tire` off-road (`SET.roadRough`) and releases sampled beds after fade-out.
-   - Verify with `node engine/test/ai-audio.mjs --local-packs` and `node engine/sound/packs/build-world.mjs --local --verify`.
+   - Verify with `node engine/test/ai-audio.mjs --local-packs` and `node engine/sound/packs/build-world.ts --local --verify`.
 2. **Live car engines (`engine/core/engine-sound`, `engine/page/sound/live-engine.ts`):**
    - Every Valet car that burns fuel plays its own simulated engine (#2503), and only those have one: Rust → `page/engine-sound.wasm` → `dsp.ts` `LiveEngine` → `live-engine.ts`. It is the only engine sound; the shared `engine` beds play only until it has loaded or where it cannot run.
    - The game keeps rpm, pedal and gears. Add an engine in `spec.rs` and `LIVE_ENGINES` in the same order, then run `node engine/test/engine-live.mjs --wav <dir>`.

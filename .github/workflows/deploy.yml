@@ -6,7 +6,7 @@ on:
   push:
     branches: [main]
     # What the deployed folder is made from; a merge that changes none of it leaves the site as it is. Markdown
-    # is documentation, and the blog's posts are not in the build (services/deploy/blog-store.mjs).
+    # is documentation, and the blog's posts are not in the build (services/deploy/blog-store.ts).
     paths: [engine/**, kits/**, games/**, services/site/**, services/deploy/**, .github/workflows/deploy.yml, '!**/*.md', '!services/site/posts/**']
   workflow_dispatch:
     inputs:
@@ -187,7 +187,7 @@ jobs:
           track deploy bash -c 'cd services/deploy && npm ci && npm test'
           if [[ "$LANDING_ONLY_HIT" != "true" ]]; then
             track engine bash -c 'cd engine && npm ci --ignore-scripts'
-            track data node services/deploy/data.mjs fetch
+            track data node services/deploy/data.ts fetch
             if [[ "$CORE_HIT" != "true" ]]; then track core bash -c 'cd engine && npm run core -- --release && npm run core:browser -- --out page/core.browser.wasm'; fi
           fi
           rc=0
@@ -197,7 +197,7 @@ jobs:
             if (( code != 0 )); then rc=1; echo "::error::${names[$i]} track failed"; fi
           done
           exit $rc
-      # Only releases/ and bay/ keep their Brotli copies (deploy/assemble.mjs drops the rest), so only those are compressed.
+      # Only releases/ and bay/ keep their Brotli copies (deploy/assemble.ts drops the rest), so only those are compressed.
       - if: inputs.target != 'site' || steps.landing-cache.outputs.cache-hit != 'true'
         run: node sf/build.mjs --br-only releases/,bay/ --placed-things ../games/voxels-world/places/sf/placed-things.mjs
         working-directory: engine
@@ -205,7 +205,7 @@ jobs:
           VW_REQUIRE_WASM_OPT: '1'
 
       # Assemble target folder(s) before deploying.
-      # --carry-from keeps the live build's and earlier builds' /assets/ chunks for a day (carry.mjs, #1732): a page open
+      # --carry-from keeps the live build's and earlier builds' /assets/ chunks for a day (carry.ts, #1732): a page open
       # on them still loads its lazy chunks after this deploy. Dev is behind Access, hence the service token.
       - name: assemble deploy folders
         env:
@@ -215,13 +215,13 @@ jobs:
         run: |
           printf 'DEPLOY_TARGET=%s\n' "$TARGET" >> "$GITHUB_ENV"
           if [[ "$TARGET" == dev ]]; then
-            node assemble.mjs --dev --carry-from https://dev.voxels.world
-            node ../../engine/sound/packs/game-bank.mjs dist-world-dev/page/sound/ai
+            node assemble.ts --dev --carry-from https://dev.voxels.world
+            node ../../engine/sound/packs/game-bank.ts dist-world-dev/page/sound/ai
           elif [[ "$TARGET" == site ]]; then
-            node assemble.mjs --site-only
+            node assemble.ts --site-only
           else
-            node assemble.mjs --carry-from https://voxels.world
-            node ../../engine/sound/packs/game-bank.mjs dist-world/page/sound/ai
+            node assemble.ts --carry-from https://voxels.world
+            node ../../engine/sound/packs/game-bank.ts dist-world/page/sound/ai
           fi
         working-directory: services/deploy
       - name: deploy and check Workers
@@ -266,9 +266,9 @@ jobs:
       - name: record GitHub release
         run: |
           if [[ -n "$RELEASE_NOTES" ]]; then
-            printf '%s\n' "$RELEASE_NOTES" | node release.mjs --notes-file -
+            printf '%s\n' "$RELEASE_NOTES" | node release.ts --notes-file -
           else
-            node release.mjs
+            node release.ts
           fi
         working-directory: services/deploy
         env:

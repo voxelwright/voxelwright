@@ -17,7 +17,7 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
-import { AudioLibraryService, DEFAULT_RUNTIME_PATH } from './library.mjs'
+import { AudioLibraryService, DEFAULT_RUNTIME_PATH } from './library.ts'
 
 export const MCP_PROTOCOL_VERSION = '2025-03-26'
 export const MCP_SERVER_INFO = { name: 'voxelwright-audio', version: '1.0.0' }

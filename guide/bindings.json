@@ -12,8 +12,8 @@
   },
   ".agents/skills/report-triage/SKILL.md": {
     "scripts/report-triage.mjs": "lines:^export const (DEFAULT_ACTIVE_SINCE|CURSOR_OVERLAP_MS|INGEST_PAGE_SIZE|MAX_TRACE_UNZIP_BYTES|MAX_BLOB_ATTEMPTS|KNOWN_ANOMALY_KINDS|KNOWN_MEMORY_REASONS)|^export function (detectPromptInjection|classifyPriorityAndAutoMerge|clusterActiveReports|evaluateCanMerge|projectClusterForCli|withStateLock|runIngest)",
-    "services/deploy/feedback-store.mjs": "lines:^export const (FEEDBACK_WEBHOOK_|CLAIM_WEBHOOK_WINDOW_SQL|RELEASE_WEBHOOK_WINDOW_SQL|BUMP_WEBHOOK_BURST_SQL)|^export (async )?function (isUrgentWebhookConfigured|signWebhookPayload|dispatchUrgentWebhook)",
-    "services/deploy/worker.mjs": "lines:/api/feedback/capabilities|verifyOwner"
+    "services/deploy/feedback-store.ts": "lines:^export const (FEEDBACK_WEBHOOK_|CLAIM_WEBHOOK_WINDOW_SQL|RELEASE_WEBHOOK_WINDOW_SQL|BUMP_WEBHOOK_BURST_SQL)|^export (async )?function (isUrgentWebhookConfigured|signWebhookPayload|dispatchUrgentWebhook)",
+    "services/deploy/worker.ts": "lines:/api/feedback/capabilities|verifyOwner"
   },
   ".agents/skills/blender-troubleshooting/SKILL.md": {
     ".agents/skills/blender-troubleshooting/references/sheen.md": "lines:^# ",
@@ -353,7 +353,7 @@
     "scripts/doc-coverage.mjs": "lines:Docs-unchanged:\\["
   },
   "CREDITS.md": {
-    "services/deploy/worker.mjs": "lines:^export const WEATHER",
+    "services/deploy/worker.ts": "lines:^export const WEATHER",
     "engine/sf/pilot/current.json": [
       "release"
     ],
@@ -372,7 +372,7 @@
     "services/site/package.json": [
       "dependencies.voxelmorphism"
     ],
-    "services/deploy/assemble.mjs": "lines:^const realm =|^assemble\\(",
+    "services/deploy/assemble.ts": "lines:^const realm =|^assemble\\(",
     "services/master/src/lib.rs": "lines:^\\.route\\(",
     "engine/package.json": [
       "scripts.core"
@@ -575,12 +575,12 @@
     "engine/sf/life.py": "lines:^ap.add_argument"
   },
   "engine/sound/packs/README.md": {
-    "engine/sound/packs/inventory.mjs": "lines:^export (const|function) ",
-    "engine/sound/packs/extract.mjs": "lines:^export (const|function) ",
-    "engine/sound/packs/build-world.mjs": "file",
-    "engine/sound/packs/game-bank.mjs": "file",
-    "engine/sound/bank-write.mjs": "file",
-    "engine/sound/ai-catalog.mjs": "lines:^export const (PACK_SFX_CUES|PACK_SFX_ITEMS)"
+    "engine/sound/packs/inventory.ts": "lines:^export (const|function) ",
+    "engine/sound/packs/extract.ts": "lines:^export (const|function) ",
+    "engine/sound/packs/build-world.ts": "file",
+    "engine/sound/packs/game-bank.ts": "file",
+    "engine/sound/bank-write.ts": "file",
+    "engine/sound/ai-catalog.ts": "lines:^export const (PACK_SFX_CUES|PACK_SFX_ITEMS)"
   },
   "engine/studio/README.md": {
     "engine/studio/bridge.ts": "lines:^export async function createStudioBridge|flag\\('(port|game|secret)'|--no-auto-t3",
@@ -715,7 +715,7 @@
     "engine/sf/map.mjs": "lines:^export const POLICE_STATIONS|^\\['[A-Za-z ]+ Station', |'police', false",
     "engine/page/nav-data.ts": "lines:kind: 'landmark' \\|",
     "games/voxels-world/test/map-search.mjs": "lines:police station in the map must not be indexed",
-    "services/deploy/data.mjs": "lines:^//   node deploy/data.mjs|^const INPUTS =|record.pin !== pin|sha\\(listing\\) !== record.digest|sha\\(body\\) !== f.sha256",
+    "services/deploy/data.ts": "lines:^//   node deploy/data.ts|^const INPUTS =|record.pin !== pin|sha\\(listing\\) !== record.digest|sha\\(body\\) !== f.sha256",
     "scripts/world.mjs": "lines:^step\\(",
     "DATA-LICENSES.md": "lines:^\\| [A-Z]",
     "engine/bay/panel-floors.json": "file",
@@ -732,33 +732,33 @@
     "engine/sf/import-brand-assets.mjs": "lines:^  buildSquareAsset\\(|badgeOutDir =|uiOutDir ="
   },
   "guide/deploy.md": {
-    "services/deploy/public-routes.mjs": "file",
-    "services/deploy/studio-edge.mjs": "file",
+    "services/deploy/public-routes.ts": "file",
+    "services/deploy/studio-edge.ts": "file",
     "services/deploy/cloudflare.config.ts": "lines:name:|domains:|runWorkerFirst|entrypoint|FEEDBACK_LIMITER|headSamplingRate|FEEDBACK_DB",
-    "services/deploy/worker.mjs": "lines:^export const WEATHER|cacheTtlByStatus|status: 406|max-age=31536000|pathname === '/weather'",
-    "services/deploy/feedback-store.mjs": "lines:^export const FEEDBACK_DAILY|nth <= FEEDBACK_DAILY|RELEASE_BUDGET_SQL|const later|underAddressRate|await r2.put\\(key|^      return (key|null)$|return later\\(",
+    "services/deploy/worker.ts": "lines:^export const WEATHER|cacheTtlByStatus|status: 406|max-age=31536000|pathname === '/weather'",
+    "services/deploy/feedback-store.ts": "lines:^export const FEEDBACK_DAILY|nth <= FEEDBACK_DAILY|RELEASE_BUDGET_SQL|const later|underAddressRate|await r2.put\\(key|^      return (key|null)$|return later\\(",
     "engine/page/recorder.ts": "lines:const permanent = res.status|addEventListener\\('online'",
     "engine/page/feedback-queue.ts": "lines:^export const FEEDBACK_QUEUE_MAX_|FEEDBACK_QUEUE_MAX_ITEMS \\|\\|",
-    "services/deploy/encoding.mjs": "file",
-    "services/deploy/assemble.mjs": "lines:nothing may ship yet|^const SENT_BY_WORKER|^const BROTLI_ONLY_BINARY|all.length > 20000|biggest > 25|^if \\(!existsSync|^const worldOrigin|data-public-release",
-    "services/deploy/world-launch.mjs": "file",
-    "services/deploy/make-icons.mjs": "lines:^const (globe|bold|skyline) =",
-    "services/deploy/ship.mjs": "lines:const known =|steps.push|fetch\\('https",
-    "services/deploy/buildings.mjs": "lines:^//   node deploy/buildings.mjs|must\\(pointer|was built with other building rules",
-    "services/deploy/data.mjs": "lines:^const INPUTS|const tag = |VOXELWRIGHT_DATA_URL requires",
+    "services/deploy/encoding.ts": "file",
+    "services/deploy/assemble.ts": "lines:nothing may ship yet|^const SENT_BY_WORKER|^const BROTLI_ONLY_BINARY|all.length > 20000|biggest > 25|^if \\(!existsSync|^const worldOrigin|data-public-release",
+    "services/deploy/world-launch.ts": "file",
+    "services/deploy/make-icons.ts": "lines:^const (globe|bold|skyline) =",
+    "services/deploy/ship.ts": "lines:const known =|steps.push|fetch\\('https",
+    "services/deploy/buildings.ts": "lines:^//   node deploy/buildings.ts|must\\(pointer|was built with other building rules",
+    "services/deploy/data.ts": "lines:^const INPUTS|const tag = |VOXELWRIGHT_DATA_URL requires",
     "services/deploy/publish.sh": "lines:pages=|rollback|grep -qi|api/feedback|\\$status\" == 400",
     "engine/sf/build.mjs": "lines:pointer\\.manifest",
     "engine/page/stored.ts": "lines:GIVE_UP|let decoder|decoder = 'none'|\\.br`|new Response\\(body|releaseBuffer|transfer\\(",
     "engine/page/pack.ts": "lines:^export function (carsPackUrlFor|createPackFetch|carsPackFetch)|evictedPacks\\.has\\(packUrl\\)|return new Response\\(bytes|releaseBuffer\\(bytes|transfer\\(",
     "engine/test/sf-live.mjs": "lines:duplicatePackMembers|refetchedSingletonPacks",
     "engine/test/sf.mjs": "lines:packedDupes|missingPacks",
-    "services/deploy/release.mjs": "lines:^export const DEPLOY_TAG_RE|^const RELEASE_NOTES_HEADING_RE|^export function nextDeployTag|make_latest:",
-    ".github/workflows/deploy.yml": "lines:paths:|environment:|node release\\.mjs",
+    "services/deploy/release.ts": "lines:^export const DEPLOY_TAG_RE|^const RELEASE_NOTES_HEADING_RE|^export function nextDeployTag|make_latest:",
+    ".github/workflows/deploy.yml": "lines:paths:|environment:|node release\\.ts",
     "services/deploy/zahynailo-realm-rule-a.json": [
       "expression",
       "action_parameters.from_value.status_code"
     ],
-    "services/deploy/studio.mjs": "lines:^export (const|function)|'--keep', '40'|'--replace'"
+    "services/deploy/studio.ts": "lines:^export (const|function)|'--keep', '40'|'--replace'"
   },
   "guide/documentation.md": {
     "scripts/docs.mjs": "lines:^const usage =|^const STAMPS =|^if \\(selector|^if \\(Array.isArray\\(selector\\)|^if \\(!selector.startsWith|^const schema = ",
@@ -1286,7 +1286,7 @@
     ]
   },
   "guide/kit.md": {
-    "services/deploy/ui-kit-page.mjs": "lines:^function (keys|tach|paint|faders|telemetry|touch)|card\\(",
+    "services/deploy/ui-kit-page.ts": "lines:^function (keys|tach|paint|faders|telemetry|touch)|card\\(",
     "engine/page/hw-ui/primitives.ts": "lines:^export const (HW_KIND|PRIM_BYTES|MAX_PRIMS)|^  [a-zA-Z]+: \\d+,$",
     "engine/page/hw-ui/theme.ts": "lines:^  '[a-z-]+': \\{|^export const (CENTER_THICKNESS|WALL_THICKNESS|LED_GAIN)",
     "engine/page/hw-ui/dom.ts": "lines:^export (const|function) |^  \\['\\.|reason: '",
@@ -1430,7 +1430,7 @@
     "services/site/package.json": [
       "dependencies.voxelmorphism"
     ],
-    "services/deploy/assemble.mjs": "lines:^const realm =|^assemble\\(",
+    "services/deploy/assemble.ts": "lines:^const realm =|^assemble\\(",
     "services/master/src/lib.rs": "lines:^\\.route\\(",
     "engine/package.json": [
       "name",
@@ -1444,7 +1444,7 @@
   "guide/quickstart.md": {
     "world": "file",
     "scripts/world.mjs": "lines:^step|const site =|console.log\\(`Open",
-    "services/deploy/data.mjs": "lines:^throw new Error\\('VOXELWRIGHT_DATA_URL requires",
+    "services/deploy/data.ts": "lines:^throw new Error\\('VOXELWRIGHT_DATA_URL requires",
     ".devcontainer/devcontainer.json": [
       "forwardPorts"
     ],
@@ -1489,7 +1489,7 @@
     "engine/sf/far/codec.mjs": "lines:prefix.write|delta: 1|far_sort",
     "engine/page/far-faces.ts": "lines:head.delta|const step = |far_delta",
     "engine/core/brotli/src/far.rs": "lines:const POSITION|sort_by_key|wrapping_(add|sub)",
-    "services/deploy/data.mjs": "lines:^//   node deploy/data.mjs|^const INPUTS =|^const tag = |record.pin !== pin|sha\\(listing\\) !== record.digest|sha\\(body\\) !== f.sha256|sha\\(readFileSync\\(join\\(VILLAGE, RELEASE",
+    "services/deploy/data.ts": "lines:^//   node deploy/data.ts|^const INPUTS =|^const tag = |record.pin !== pin|sha\\(listing\\) !== record.digest|sha\\(body\\) !== f.sha256|sha\\(readFileSync\\(join\\(VILLAGE, RELEASE",
     "engine/sf/build.mjs": "lines:pointer.release !== pinned.release|^writeFileSync\\(join\\(out, 'bay/|^copyFileSync\\(join\\(root, 'sf/heroes.json'\\)|holds no release|^const GRAPHS =|findMissingValetPortraits|fail\\(`valet portraits missing",
     "engine/sf/marks.mjs": "lines:w.set\\(\\[0x4b52414d",
     "engine/page/nav-data.ts": "lines:^export const MAP_MAGIC|ver !== 1 && ver !== 2",
@@ -1548,7 +1548,7 @@
     "services/site/generator/rack.ts": "lines:^export (const|function)|hero(-phone)?\\.webp"
   },
   "guide/sound.md": {
-    "engine/sound/workbench/public/app.js": "lines:^(primary|secondary|primaryGlow):|^function waveScope",
+    "engine/sound/workbench/public/app.ts": "lines:^(primary|secondary|primaryGlow):|^function waveScope",
     "engine/core/src/ffi/world.rs": "lines:world_road_step|on_iron|c.pooling",
     "engine/page/sound/environment.ts": "file",
     "engine/page/sound/patch.ts": "lines:^export const (HOWS|ROLES|MODES_MOST)|^(bar|plate|bell|skin|string|tube|pipe|hollow|lump|cup): \\[|^for \\(const \\[key, lo, hi\\]|^if \\(!Array\\.isArray\\(m\\) \\|\\||^if \\(!Number\\.isInteger\\(p\\.count\\)|^if \\(!num\\(a\\.from|^how: How;|^pieces\\?: \\{|^air\\?: \\{",
@@ -1566,9 +1566,9 @@
     "engine/test/judged.mjs": "lines:^const hard|^const fresh|^check\\(",
     "engine/test/all.mjs": "lines:^\\['(sound|sound-audit|music|heard|played|judged|sounded|radio|ai-audio)',",
     "engine/page/sound/ai.ts": "lines:^export function (createAiAudio|tagCue|tagCues|cueOf|makeCeilingCurve)",
-    "engine/sound/ai-catalog.mjs": "lines:^export const (MODELS|MUSIC_ITEMS|RADIO_ITEMS|BED_ITEMS|SFX_SOURCES|PACK_SFX_CUES|PACK_SFX_ITEMS)",
-    "engine/sound/generate-ai-audio.mjs": "lines:^export (async )?function (generateLyriaClip|importLocalAudio|generateCatalog)",
-    "engine/sound/packs/extract.mjs": "lines:^export (const|function) (MAX_PEAK_LINEAR|MAX_ONSET_MS|extractPackCues)",
+    "engine/sound/ai-catalog.ts": "lines:^export const (MODELS|MUSIC_ITEMS|RADIO_ITEMS|BED_ITEMS|SFX_SOURCES|PACK_SFX_CUES|PACK_SFX_ITEMS)",
+    "engine/sound/generate-ai-audio.ts": "lines:^export (async )?function (generateLyriaClip|importLocalAudio|generateCatalog)",
+    "engine/sound/packs/extract.ts": "lines:^export (const|function) (MAX_PEAK_LINEAR|MAX_ONSET_MS|extractPackCues)",
     "engine/page/sound/radio.ts": "lines:^\\{ id: '|^(click|static|whoosh|whooshTail): \\{ how|^const (MIN_WHOOSH_KMH|TOAST_MS) =|^const (targetGain|amt) =|^let remembered =|^autoStartDelay = 0\\.|^for \\(const lateral of|^if \\(absSide > |^nearCarCool\\.set|^if \\(scanAcc <|^if \\(s [<>] 0\\) whooshCool",
     "engine/page/sound/music/conductor.ts": "lines:^cut\\(mood|^const \\[lo, hi\\] = steady",
     "engine/test/radio.mjs": "lines:^b?check\\(",
@@ -1577,8 +1577,8 @@
     "engine/test/engine-live.mjs": "lines:^const (COMB_DB|IDLE_BODY_DB|IDLE_HISS_DB|COST_MS) ="
   },
   "guide/studio.md": {
-    "services/deploy/studio-navigation.mjs": "lines:^const studioPages|pushState|popstate",
-    "services/deploy/ui-kit-page.mjs": "lines:^export const UI_KIT_PATH|^const modes|^const views|aria-keyshortcuts|themeSelector",
+    "services/deploy/studio-navigation.ts": "lines:^const studioPages|pushState|popstate",
+    "services/deploy/ui-kit-page.ts": "lines:^export const UI_KIT_PATH|^const modes|^const views|aria-keyshortcuts|themeSelector",
     "engine/page/hw-ui/mount.ts": "lines:^export |data-hw-overlay",
     "engine/kit/src/core/hardware-theme.js": "lines:^export (const HARDWARE|function (load|save)HardwareBuild)|^'[a-z-]+': preset\\(|localStorage|storage\\.(get|set)Item|^const defaultBuild",
     "engine/page/paint.ts": "lines:^export const (FINISHES|MATTE_FINISH|PAINT_FAMILIES)|^  \\[(\\d|MATTE_FINISH), '[A-Za-z]+'\\],|RECOMMENDED|paint-reset",
@@ -1590,10 +1590,10 @@
     "engine/page/studio/ext.ts": "lines:^export class StudioExtensionRegistry",
     "engine/podium/build.mjs": "lines:^export function|^  const record =",
     "engine/page/podium-ui.ts": "lines:^export (const|function)|^const (FINISHES|CAMERAS)|addEventListener\\('storage'|saveHardwareBuild\\(|applyHardwareBuild\\(|wearBuild\\(",
-    "services/deploy/studio.mjs": "lines:export const AUDIO_STUDIO|engine/page/valet/suv-Red",
-    "services/deploy/studio-render.mjs": "file",
-    "services/deploy/studio-optics.mjs": "file",
-    "services/deploy/finish-page.mjs": "lines:^\\['(podium|audio|finish)'|STUDIO HUB \u00b7 VW-00|SIGNAL DESK \u00b7 SD-01|^const (colors|mats) =|HARDWARE FINISH",
+    "services/deploy/studio.ts": "lines:export const AUDIO_STUDIO|engine/page/valet/suv-Red",
+    "services/deploy/studio-render.ts": "file",
+    "services/deploy/studio-optics.ts": "file",
+    "services/deploy/finish-page.ts": "lines:^\\['(podium|audio|finish)'|STUDIO HUB \u00b7 VW-00|SIGNAL DESK \u00b7 SD-01|^const (colors|mats) =|HARDWARE FINISH",
     "engine/sf/workbench.mjs": "lines:^export function parsePaint|--paint r,g,b|action: 'setPaint'|const parts = Array.isArray\\(raw\\)|const rgb = parts.map|const renderer = paint|rgb.length !== 3|if \\(paint \\|\\| renderer|hasFlag\\('paint'\\) && flag|parseLamps|buildSculptedStageCore|setSculptedDisplay"
   },
   "guide/village.md": {
@@ -1641,21 +1641,21 @@
     "scripts/release-status.mjs": "lines:^//   node scripts/release-status\\.mjs"
   },
   "services/deploy/README.md": {
-    "services/deploy/public-routes.mjs": "file",
-    "services/deploy/studio-edge.mjs": "file",
+    "services/deploy/public-routes.ts": "file",
+    "services/deploy/studio-edge.ts": "file",
     "services/deploy/package.json": [
       "scripts"
     ],
-    "services/deploy/assemble.mjs": "lines:^const realm =|^assemble\\(",
-    "services/deploy/worker.mjs": "lines:pathname\\.",
-    "services/deploy/ship.mjs": "lines:const known =",
-    "services/deploy/release.mjs": "lines:^export const DEPLOY_TAG_RE|^const RELEASE_OPTIONS =",
-    ".github/workflows/deploy.yml": "lines:paths:|node release\\.mjs",
-    "services/deploy/studio.mjs": "lines:^//   node deploy/studio\\.mjs",
-    ".github/workflows/studio.yml": "lines:vars\\.STUDIO_SITE|workflow_dispatch|studio-edge\\.mjs"
+    "services/deploy/assemble.ts": "lines:^const realm =|^assemble\\(",
+    "services/deploy/worker.ts": "lines:pathname\\.",
+    "services/deploy/ship.ts": "lines:const known =",
+    "services/deploy/release.ts": "lines:^export const DEPLOY_TAG_RE|^const RELEASE_OPTIONS =",
+    ".github/workflows/deploy.yml": "lines:paths:|node release\\.ts",
+    "services/deploy/studio.ts": "lines:^//   node deploy/studio\\.ts",
+    ".github/workflows/studio.yml": "lines:vars\\.STUDIO_SITE|workflow_dispatch|studio-edge\\.ts"
   },
   "services/deploy/audio-server/README.md": {
-    "services/deploy/audio-worker.mjs": "lines:^const (SESSION_COOKIE|SESSION_MAX_AGE_SEC|JWKS_TTL_MS) =",
+    "services/deploy/audio-worker.ts": "lines:^const (SESSION_COOKIE|SESSION_MAX_AGE_SEC|JWKS_TTL_MS) =",
     "services/deploy/audio-server/voxelwright-audio.service": "file"
   },
   "services/deploy/play-server/README.md": {

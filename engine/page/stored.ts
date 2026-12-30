@@ -1,5 +1,5 @@
 // A release or bay file read from its stored Brotli copy (#1113). sf/build.mjs writes a quality-11 `<file>.br` beside
-// each file under releases/ and bay/ that Brotli makes smaller. The plain address runs the Worker (deploy/worker.mjs),
+// each file under releases/ and bay/ that Brotli makes smaller. The plain address runs the Worker (deploy/worker.ts),
 // which sends that copy with `Content-Encoding: br`: one billed request per file, about 220 for a new visit. The `.br`
 // address itself is a static asset (deploy/cloudflare.config.ts leaves it out of runWorkerFirst), free and unlimited,
 // but sent as plain bytes. This asks for the `.br` and decodes it: in a stream where the browser decodes Brotli itself

@@ -108,7 +108,7 @@ function read(): Local | null {
 
 /** The realm this page runs alone, or null where it is the engine's own page or a view of a world the server keeps. */
 export const LOCAL: Local | null = read()
-/** Set on the assembled public game by deploy/assemble.mjs. A URL cannot opt out of it. */
+/** Set on the assembled public game by deploy/assemble.ts. A URL cannot opt out of it. */
 export const PUBLIC_RELEASE = typeof document !== 'undefined' && document.documentElement?.dataset?.publicRelease !== undefined
 
 /** The public realm ignores server entry points and developer controls in shared links. */
@@ -122,7 +122,7 @@ export function realmQuery(search = location.search): URLSearchParams {
 
 /** What this page may do: the local realm's rules, or everything. */
 const realmRules = LOCAL?.rules ?? OPEN
-// (On the public game a server is found through the master its deploy names (deploy/assemble.mjs), or not at all: a
+// (On the public game a server is found through the master its deploy names (deploy/assemble.ts), or not at all: a
 // preview's rule, which reads the master from the address, is off there.)
 export const RULES: Rules = PUBLIC_RELEASE && realmRules.lobbies === 'preview' ? { ...realmRules, lobbies: false } : realmRules
 /** Whether this page makes things itself (`Rules.making`): the one place the address is read for it, and only for a preview. */
@@ -147,7 +147,7 @@ export const MASTER_NAMED = LOCAL !== null && RULES.lobbies === 'preview' && MAS
 
 /**
  * The three words a server is known by, as the end of a link a friend sent: `/foggy-pelican-trolley`, which the site
- * serves this page at (deploy/public-routes.mjs `phraseRedirects`), or null where a path is something else. The same
+ * serves this page at (deploy/public-routes.ts `phraseRedirects`), or null where a path is something else. The same
  * shape the master gives them (services/master/src/phrase.rs). Typed by hand they may come with capitals or a last slash.
  */
 export function phraseAt(path: string): string | null {

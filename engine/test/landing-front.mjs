@@ -12,7 +12,7 @@
 // - a meter says how far the city has come and when it is there, and the fog goes with it;
 // - it opens by night for everyone, and an hour set while it loads is the one it goes to; a lost device leaves the still with its links;
 // - `?view=2d`, less motion and no WebGPU keep the still and ask for nothing of the engine;
-// - and voxels.world's page (`data-opens="map"`, deploy/assemble.mjs) opens on the map unless `?first=1`.
+// - and voxels.world's page (`data-opens="map"`, deploy/assemble.ts) opens on the map unless `?first=1`.
 //
 //   node heavy.mjs gpu --label landing-front -- node test/landing-front.mjs --site <deploy/dist, or site/.dev with the
 //     landing overlaid> [--realm <a sf/build.mjs folder>] [--shots <dir>]
@@ -25,7 +25,7 @@ import { mirrorPage } from './lib/mirror.ts'
 
 const site = resolve(arg('site', '../services/deploy/dist')), realmDir = arg('realm', null) && resolve(arg('realm', null)), shots = arg('shots', null)
 if (!existsSync(join(site, 'index.html')) || !/<html[^>]* data-view=/.test(readFileSync(join(site, 'index.html'), 'utf8'))) {
-  console.error(`${site} has no live city at "/": node services/deploy/assemble.mjs (or the site's dev build with the engine's landing/)`)
+  console.error(`${site} has no live city at "/": node services/deploy/assemble.ts (or the site's dev build with the engine's landing/)`)
   process.exit(1)
 }
 if (shots) mkdirSync(shots, { recursive: true })

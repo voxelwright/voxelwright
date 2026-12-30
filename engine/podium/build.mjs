@@ -8,7 +8,7 @@
 // `--link` symlinks the big sidecars in place of copying them: for this machine only (the dev server), never to publish.
 // The car is a record from an SF release's `cars/` folder: its JSON and every content-named sidecar it names
 // (`<sha256>.hms`, `.png`, `.vlod`, `.glb`), each checked against its name, copied to `car/`. A car's
-// own wheel goes to `assets/wheels/<id>.bin`, where the page looks for it. deploy/studio.mjs publishes the folder for one commit.
+// own wheel goes to `assets/wheels/<id>.bin`, where the page looks for it. deploy/studio.ts publishes the folder for one commit.
 import { createHash } from 'node:crypto'
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'

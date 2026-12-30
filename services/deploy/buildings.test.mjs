@@ -1,4 +1,4 @@
-// Only the pinned city with this checkout's rules and its own generated buildings leaves this machine (buildings.mjs,
+// Only the pinned city with this checkout's rules and its own generated buildings leaves this machine (buildings.ts,
 // #2844). In a checkout of its own with a made-up pin; no network, no engine core, no city data.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -21,7 +21,7 @@ function checkout(t, city = null) {
   const put = (path, bytes) => { const file = join(dir, path); mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, bytes); return file }
   // This checkout's own files, with a pin of its own.
   mkdirSync(deploy, { recursive: true }); mkdirSync(sf, { recursive: true })
-  for (const name of ['assemble.mjs', 'buildings.mjs', 'data.mjs', 'publish.sh', 'carry.mjs', 'landing.mjs', 'public-routes.mjs', 'world-launch.mjs', 'worker.mjs', 'access.mjs', 'feedback-store.mjs', 'jev-classifier.mjs', 'encoding.mjs', 'not-found.mjs']) copyFileSync(join(here, name), join(deploy, name))
+  for (const name of ['assemble.ts', 'buildings.ts', 'data.ts', 'publish.sh', 'carry.ts', 'landing.ts', 'public-routes.ts', 'world-launch.ts', 'worker.ts', 'access.ts', 'feedback-store.ts', 'jev-classifier.ts', 'encoding.ts', 'not-found.ts']) copyFileSync(join(here, name), join(deploy, name))
   symlinkSync(join(repo, 'services', 'site'), join(root, 'services', 'site'))
   for (const name of readdirSync(join(repo, 'engine'))) if (name !== 'sf') symlinkSync(join(repo, 'engine', name), join(root, 'engine', name))
   for (const name of readdirSync(join(repo, 'engine', 'sf'))) if (name !== 'pilot') symlinkSync(join(repo, 'engine', 'sf', name), join(sf, name))
@@ -49,7 +49,7 @@ function checkout(t, city = null) {
     put(`${name}/landing/${pointer.manifest}`, told)
     return { out: join(dir, name), pointer }
   }
-  /** That build as deploy/assemble.mjs lays it out: sf/ at the root, and binary files as their Brotli copies alone. */
+  /** That build as deploy/assemble.ts lays it out: sf/ at the root, and binary files as their Brotli copies alone. */
   const assembled = (name, out) => {
     const world = join(deploy, name)
     cpSync(join(out, 'sf'), world, { recursive: true }); cpSync(join(out, 'bay'), join(world, 'bay'), { recursive: true })
@@ -62,7 +62,7 @@ function checkout(t, city = null) {
   }
   const env = { PATH: process.env.PATH, HOME: home }
   const run = (script, ...args) => { const r = spawnSync(process.execPath, [join(root, script), ...args], { encoding: 'utf8', env, cwd: root }); return { ok: r.status === 0, said: r.stdout.trim(), why: r.stderr } }
-  const check = (...folder) => run('services/deploy/buildings.mjs', 'check', ...folder)
+  const check = (...folder) => run('services/deploy/buildings.ts', 'check', ...folder)
   const refused = (r, why) => { assert.equal(r.ok, false, r.said); assert.match(r.why, why) }
   return { dir, root, env, deploy, pin, put, build, assembled, run, check, refused }
 }
@@ -116,7 +116,7 @@ test('the deploy job covers the engine files used to check cities', () => {
   const filter = workflow.match(/emit deploy "\$\(match '([^']+)'/)
   assert.ok(filter, 'missing deploy job path filter')
   const paths = new Set(['engine/sf/build.mjs', 'engine/sf/landing.mjs', 'engine/sf/heroes.json', 'engine/sf/landmarks/landmarks.bin.br'])
-  for (const name of ['buildings.mjs', 'buildings.test.mjs']) {
+  for (const name of ['buildings.ts', 'buildings.test.mjs']) {
     const text = readFileSync(join(here, name), 'utf8')
     for (const [, file] of text.matchAll(/(?:from |import\()'\.\.\/\.\.\/(engine\/[^']+)'/g)) paths.add(file)
   }
@@ -126,7 +126,7 @@ test('the deploy job covers the engine files used to check cities', () => {
 test('a city with a selection of rebuilt buildings is not assembled: not the world, nor the landing of a site alone', (t) => {
   const c = checkout(t), plain = c.build('plain'), rebuilt = c.build('rebuilt', { rebuilt: true })
   for (const path of ['index.html', 'blog/vendor/shell.json']) c.put(`site/${path}`, '{}')
-  const assemble = ({ out }, ...more) => c.run('services/deploy/assemble.mjs', '--realm', out, '--site', join(c.dir, 'site'), ...more), stopped = /has rebuilt buildings, which nothing ships/
+  const assemble = ({ out }, ...more) => c.run('services/deploy/assemble.ts', '--realm', out, '--site', join(c.dir, 'site'), ...more), stopped = /has rebuilt buildings, which nothing ships/
   for (const more of [[], ['--world-only'], ['--site-only'], ['--dev']]) c.refused(assemble(rebuilt, ...more), stopped)
   assert.doesNotMatch(assemble(plain, '--site-only').why, stopped)
   // A cached landing alone is what a site deploy has.
@@ -137,7 +137,7 @@ test('a city with a selection of rebuilt buildings is not assembled: not the wor
 
 test('publish.sh uploads the pinned city and no other, in the world or behind the site', (t) => {
   const c = checkout(t), log = join(c.dir, 'log'), bin = join(c.dir, 'bin')
-  for (const name of ['migrate.mjs', 'blog-db.mjs', 'landing-check.mjs']) writeFileSync(join(c.deploy, name), '')
+  for (const name of ['migrate.ts', 'blog-db.ts', 'landing-check.ts']) writeFileSync(join(c.deploy, name), '')
   // No network and no Cloudflare: each command only says what it was asked, and every address answers 200.
   const stub = (name, body) => { c.put(`bin/${name}`, `#!/bin/bash\necho "${name} $*" >> "${log}"\n${body}\n`); chmodSync(join(bin, name), 0o755) }
   stub('npx', 'echo "(100%) commit"'); stub('flock', 'shift; "$@"'); stub('sleep', '')

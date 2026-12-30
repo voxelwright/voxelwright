@@ -6,9 +6,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import cloudflareConfig from './cloudflare.config.ts'
-import { LANDING_HEADERS } from './landing.mjs'
-import worldWorker, { securityHeaders } from './worker.mjs'
-import { createZahynailoWorker } from './zahynailo-worker.mjs'
+import { LANDING_HEADERS } from './landing.ts'
+import worldWorker, { securityHeaders } from './worker.ts'
+import { createZahynailoWorker } from './zahynailo-worker.ts'
 
 const siteWorker = createZahynailoWorker()
 const YEAR = 'public, max-age=31536000, immutable'

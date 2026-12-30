@@ -165,7 +165,7 @@ border colors of a bevel, and `--vx-lens` with `--vx-glow` for a lamp. It paints
 A page that shows a few parts before the kit's stylesheet can load carries only their rules:
 `hardwareCssFor(['vx-craft-key', ...], ownCss)` in `tools/css.mjs`. The SF loader does.
 
-To look at a part, run `node services/deploy/parts-bench.mjs --out <dir> --part key,lamp`. It writes one
+To look at a part, run `node services/deploy/parts-bench.ts --out <dir> --part key,lamp`. It writes one
 picture a part and finish, with the CSS on the left and the WebGPU pass on the right. It also measures
 every legend against the pixels drawn under it (`tools/drawn-contrast.mjs`) and exits 1 below 4.5:1.
 Add a new part or state to its `PARTS`.

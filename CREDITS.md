@@ -42,7 +42,7 @@ Frank Schulenburg photographed *View of San Francisco from Ina Coolbrith Park-01
 
 - Source: the latest report that saw the sky at San Francisco International Airport (station KSFO), chosen from the last eight observations in the National Weather Service's API, https://api.weather.gov/stations/KSFO/observations?limit=8
 - Licence: a work of the United States government, in the public domain; the API asks for no key and for a User-Agent that names the caller (https://www.weather.gov/documentation/services-web-api).
-- Where: `services/deploy/worker.mjs` answers `/weather` with it on voxels.world, kept ten minutes at the edge; the SF realm's "SF now" sky reads it (`engine/page/modes.ts`, `games/voxels-world/places/sf/almanac.ts` `weatherOf`). The sky's title names the service.
+- Where: `services/deploy/worker.ts` answers `/weather` with it on voxels.world, kept ten minutes at the edge; the SF realm's "SF now" sky reads it (`engine/page/modes.ts`, `games/voxels-world/places/sf/almanac.ts` `weatherOf`). The sky's title names the service.
 - Changes: trimmed to the report's time, its weather codes, its cloud amounts, its ceiling and its visibility, and read as one of the realm's four weathers.
 
 ## Sun and moon: suncalc's formulas (BSD-2-Clause)
@@ -91,7 +91,7 @@ The billboards in the game's San Francisco are real ones that two galleries list
 | `services/site/static/landing/ina.webp`, `ina.faces.gz` | Landing render and geometry | Frank Schulenburg, Wikimedia Commons (above) | CC BY-SA 4.0 | Link in root credits |
 | `kits/open-world/astronomy.ts`, `services/site/generator/pages.ts` | Rewritten astronomical formulas | Vladimir Agafonkin, SunCalc (above) | BSD-2-Clause | Full text in root NOTICE |
 | `services/site/lib/model-note.ts` | The OpenAI, Claude and Google Gemini logos, on quotes from their models | Traced by [Simple Icons](https://github.com/simple-icons/simple-icons); each logo is its owner's trademark, used to name the model that is quoted | CC0-1.0 (the tracings) | No notice required |
-| `services/deploy/worker.mjs` | Weather observations at runtime | US National Weather Service | US public domain | Source linked above |
+| `services/deploy/worker.ts` | Weather observations at runtime | US National Weather Service | US public domain | Source linked above |
 | `engine/bay`, local bake outputs | Layer inventory including unresolved source terms | [Dataset and credit per layer](DATA-LICENSES.md) | Per source | Guide links, no bundled source licences |
 | Engine and vendored showcase desk materials | Walnut grain and contour lines | [Original NumPy/Pillow drawing](engine/kit/tools/draw-desk-materials.py), recovered from the session for commit 0125290. It reproduces both files byte for byte. | Apache-2.0 | Root licence |
 | `engine/test/drawn/*.png` | Racer and hydrant orthographic views | [Fixture drawing code](engine/test/drawn/make-sheets.py) | Apache-2.0 | Root licence |
