@@ -1,8 +1,7 @@
-// @ts-nocheck
 import { LEGACY_HOSTS } from './public-routes.ts'
 
 export default {
-  fetch(request: { url: string | URL }) {
+  fetch(request: Request): Response {
     const { hostname, pathname, search } = new URL(request.url)
     if (!Object.hasOwn(LEGACY_HOSTS, hostname)) return new Response('Not found', { status: 404 })
     // Concatenate with a fixed origin so a path beginning with // stays a path.

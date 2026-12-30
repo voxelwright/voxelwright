@@ -1,9 +1,9 @@
-// @ts-nocheck
 // Community pin-reporting storage & async Jev classification for voxels.world.
 // Writes raw gzipped traces + screenshots to R2 and metadata/hotspots to D1 in parallel so
 // `POST /api/feedback` returns `202 Accepted` quickly (<30 ms at the edge), then runs the
 // async Jev JSON classifier inside `ctx.waitUntil(...)` keyed by `(city_id, grid_cell)`.
 
+import type { ClassifierEnv, Database, Fetch, RateLimit, RunContext, WorldEnv } from './bindings.ts'
 import {
   classifyFeedbackWithJev,
   JEV_BUCKETS,
@@ -11,7 +11,83 @@ import {
   JEV_SEVERITIES,
   sanitizeUntrustedText,
   SEVERITY_RANK,
+  type JevBucket,
+  type JevPipelineSystem,
+  type JevSeverity,
+  type SentAnomaly,
 } from './jev-classifier.ts'
+
+/** What the store is given: the game's Worker's bindings but its files. */
+export type FeedbackEnv = Omit<WorldEnv, 'ASSETS'>
+
+/** An object as a page sent it: its fields may hold anything. */
+type SentFields = Record<string, unknown>
+interface SentKeyframe { pose?: unknown; foot?: { at?: unknown } | null; ride?: { at?: unknown } | null }
+interface SentPick {
+  cell?: unknown; material?: unknown; distanceM?: unknown
+  nearVehicle?: { kind?: unknown; name?: unknown; distanceM?: unknown } | null
+  geo?: { tile?: unknown; street?: unknown; latLon?: unknown } | null
+}
+/** The page's own state at the time (engine/page/recorder.ts `meta`). */
+interface SentMeta extends SentFields {
+  settings?: SentFields | null; gpu?: SentFields | null; governor?: SentFields | null; resolution?: SentFields | null; gpuPassMs?: SentFields | null
+}
+/** The report before, when the page that sent this one had crashed. */
+interface SentCrash {
+  sessionId?: unknown; uptimeS?: unknown; mode?: unknown; street?: unknown; graphics?: unknown; scale?: unknown; events?: unknown
+  perf?: { graphics?: unknown; scale?: unknown } | null
+}
+/**
+ * A report's `meta` as a page sends it (engine/page/recorder.ts `FeedbackPayload`, and older pages'). Anyone can post one:
+ * parseSubmission has seen only that it is an object. The objects inside are named to be read with `?.`, which finds
+ * nothing in a value of another kind, and what they hold is `unknown` until the code that keeps it has checked it.
+ */
+export interface SentReport {
+  version?: unknown; sessionId?: unknown; city_id?: unknown; cityId?: unknown; grid_cell?: unknown; cell?: unknown; latLon?: unknown
+  tile?: unknown; street?: unknown; release?: unknown; build?: unknown; commit?: unknown
+  category?: unknown; message?: unknown; pin?: unknown; urgent?: unknown
+  /** A data URL, in a report sent as JSON. */ screenshot?: unknown
+  anomalies?: unknown; keyframes?: unknown
+  feedback?: { category?: unknown; message?: unknown; pin?: unknown; urgent?: unknown } | null
+  meta?: SentMeta | null; pick?: SentPick | null; summary?: SentFields | null; previousCrash?: SentCrash | null
+}
+
+/** Where a report is about, and the game it was sent from. */
+export interface ReportPlace {
+  city_id: string; grid_cell: string
+  cell_x: number | null; cell_y: number | null; cell_z: number | null; lat: number | null; lon: number | null
+  tile: string | null; street: string | null; release_sha: string | null; build: string | null
+}
+/** A screenshot or trace that came with a report. */
+export interface ReportBlob { bytes: Uint8Array<ArrayBuffer>; contentType: string; contentEncoding?: string | null; /** Of its name in R2. */ ext: string }
+/** What each blob's column in the report's row says. */
+export interface BlobKeys { shot: string | null; trace: string | null }
+type Submission = { ok: true; meta: SentReport; traceBlob: ReportBlob | null; shotBlob: ReportBlob | null } | { ok: false; status: number; error: string }
+
+/** What the Worker answers with. */
+export interface FeedbackAnswer {
+  status: number; body: object; headers?: Record<string, string>
+  /** What goes on after an accepted report's answer. */ asyncWork?: Promise<void>; webhookWork?: Promise<WebhookOutcome>
+}
+/** What became of an urgent report's webhook. */
+export interface WebhookOutcome { dispatched: boolean; reason?: string; debounced?: boolean; burstCount?: number; status?: number; error?: string }
+
+/** A row of `feedback_hotspots`, with the columns both statements below ask for. */
+interface HotspotRow {
+  city_id: string; grid_cell: string; report_count: number; max_severity: string; top_bucket: string; top_pipeline_system: string
+  top_canonical_issue: string; sample_lat: number | null; sample_lon: number | null; sample_tile: string | null; sample_street: string | null
+  last_report_id: string; last_report_at: string; latest_shot_key: string | null; latest_trace_key: string | null
+  status: string; github_issue_number: number | null; resolved_release: string | null; resolved_at: string | null; updated_at: string
+}
+/** A row of `feedback_reports`, with the columns queryAdminHotspots asks for. */
+interface ReportRow {
+  id: string; created_at: string; city_id: string; grid_cell: string; category: string; message: string; pin_u: number | null; pin_v: number | null
+  cell_x: number | null; cell_y: number | null; cell_z: number | null; lat: number | null; lon: number | null; tile: string | null; street: string | null
+  bucket: string | null; pipeline_system: string | null; canonical_issue: string | null; severity: string | null; classifier_status: string
+  r2_shot_key: string | null; r2_trace_key: string | null; context_json: string | null
+}
+/** What a triager sends to change a hotspot: updateHotspotStatus checks each field. */
+export interface HotspotUpdate { city_id?: unknown; grid_cell?: unknown; status?: unknown; github_issue_number?: unknown; resolved_release?: unknown; resolved_at?: unknown }
 
 export const FEEDBACK_BODY_MAX_BYTES = 5 * 1024 * 1024
 export const FEEDBACK_TRACE_MAX_BYTES = 2 * 1024 * 1024
@@ -131,16 +207,17 @@ const VALID_CATEGORIES = new Set(['spot', 'bug', 'feature', 'building', 'stuck',
 
 let schemaInitialized = false
 
-export async function ensureFeedbackSchema(db) {
+export async function ensureFeedbackSchema(db: Database) {
   await db.batch(SCHEMA_STATEMENTS.map((sql) => db.prepare(sql)))
   schemaInitialized = true
 }
 
-async function withSchema(db, fn) {
+/** Runs `fn`, and once more after making the tables when they are not there. */
+async function withSchema<Result>(db: Database, fn: () => Promise<Result>): Promise<Result> {
   try {
     return await fn()
   } catch (err) {
-    const msg = String(err?.message ?? err ?? '')
+    const msg = String((err as Error | null | undefined)?.message ?? err ?? '')
     if (!/no such table/i.test(msg)) throw err
     await ensureFeedbackSchema(db)
     return await fn()
@@ -152,8 +229,8 @@ export function resetSchemaCacheForTests() {
 }
 
 /** Which report of its UTC day this one is (1 is the first), or null when the day's reports are used up. */
-export async function claimDailyReport(db, day: string, cap = FEEDBACK_DAILY_REPORTS) {
-  const res = await withSchema(db, () => db.prepare(CLAIM_BUDGET_SQL).bind(day, cap).all())
+export async function claimDailyReport(db: Database, day: string, cap = FEEDBACK_DAILY_REPORTS): Promise<number | null> {
+  const res = await withSchema(db, () => db.prepare(CLAIM_BUDGET_SQL).bind(day, cap).all<{ reports: number }>())
   const n = Number(res?.results?.[0]?.reports)
   return Number.isInteger(n) && n > 0 ? n : null
 }
@@ -163,12 +240,12 @@ export async function claimDailyReport(db, day: string, cap = FEEDBACK_DAILY_REP
  * stored blob, `skip:<reason>` for one dropped (too large, or the table is full), null for none or a fault. Blobs older
  * than FEEDBACK_D1_BLOB_DAYS are deleted first, as the R2 bucket's expiry would. A fault loses the blobs only.
  */
-export async function storeBlobsInD1(db, id: string, createdAt: string, blobs: { [s: string]: unknown } | ArrayLike<unknown>) {
-  const out = { shot: null, trace: null }
+export async function storeBlobsInD1(db: Database, id: string, createdAt: string, blobs: { shot?: ReportBlob | null; trace?: ReportBlob | null }): Promise<BlobKeys> {
+  const out: BlobKeys & Record<string, string | null> = { shot: null, trace: null }
   try {
     const cutoff = new Date(Date.parse(createdAt) - FEEDBACK_D1_BLOB_DAYS * 86400000).toISOString()
     await withSchema(db, () => db.prepare('DELETE FROM feedback_blobs WHERE created_at < ?').bind(cutoff).run())
-    const sum = await db.prepare('SELECT COALESCE(SUM(LENGTH(bytes)), 0) AS n FROM feedback_blobs').all()
+    const sum = await db.prepare('SELECT COALESCE(SUM(LENGTH(bytes)), 0) AS n FROM feedback_blobs').all<{ n: number }>()
     let total = Number(sum?.results?.[0]?.n) || 0
     for (const [kind, blob] of Object.entries(blobs)) {
       if (!blob) continue
@@ -189,7 +266,7 @@ export async function storeBlobsInD1(db, id: string, createdAt: string, blobs: {
 }
 
 /** False only when the binding says this address is over its rate: absent (local, tests) or failing, it lets through. */
-async function underAddressRate(request: { url: string | URL }, limiter) {
+async function underAddressRate(request: Request, limiter: RateLimit | undefined) {
   if (!limiter) return true
   try {
     const { success } = await limiter.limit({ key: request.headers.get('CF-Connecting-IP') || 'unknown' })
@@ -200,11 +277,11 @@ async function underAddressRate(request: { url: string | URL }, limiter) {
 }
 
 // 429 and 503 are answers the page keeps the report for and sends again later (recorder.ts `sendQueuedRecord`).
-const later = (status: number, seconds: number, error: string) => ({ status, body: { error }, headers: { 'Retry-After': String(seconds) } })
+const later = (status: number, seconds: number, error: string): FeedbackAnswer => ({ status, body: { error }, headers: { 'Retry-After': String(seconds) } })
 const secondsToUtcMidnight = (now: Date) => Math.max(1, Math.ceil((Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1) - now.getTime()) / 1000))
 const STORAGE_DOWN = 'Feedback storage is not answering'
 
-function cleanSlug(raw: string, max = 40, fallback = 'sf') {
+function cleanSlug(raw: unknown, max = 40, fallback = 'sf') {
   const s = String(raw ?? '')
     .trim()
     .toLowerCase()
@@ -224,7 +301,7 @@ function makeReportId(now = new Date()) {
 }
 
 /** Resolves `(city_id, grid_cell)` and spatial metadata from a feedback payload/metadata object. */
-export function deriveCityAndCell(meta) {
+export function deriveCityAndCell(meta: SentReport | null | undefined): ReportPlace {
   const rawCity =
     meta?.city_id ??
     meta?.cityId ??
@@ -234,7 +311,7 @@ export function deriveCityAndCell(meta) {
   const city_id = cleanSlug(rawCity, 40, 'sf')
 
   const pickCell = Array.isArray(meta?.pick?.cell) && meta.pick.cell.length >= 3 ? meta.pick.cell : null
-  const lastKf = Array.isArray(meta?.keyframes) && meta.keyframes.length ? meta.keyframes[meta.keyframes.length - 1] : null
+  const lastKf: SentKeyframe | null = Array.isArray(meta?.keyframes) && meta.keyframes.length ? meta.keyframes[meta.keyframes.length - 1] : null
   const poseCell =
     Array.isArray(lastKf?.pose) && lastKf.pose.length >= 3
       ? [Math.round(lastKf.pose[0] * 10), Math.round(lastKf.pose[1] * 10), Math.round(lastKf.pose[2] * 10)]
@@ -272,7 +349,7 @@ export function deriveCityAndCell(meta) {
   return { city_id, grid_cell, cell_x, cell_y, cell_z, lat, lon, tile, street, release_sha, build }
 }
 
-function decodeDataUrlImage(raw: string) {
+function decodeDataUrlImage(raw: unknown): ReportBlob | null {
   if (typeof raw !== 'string') return null
   const m = /^data:image\/(jpeg|webp|png);base64,([A-Za-z0-9+/=]+)$/.exec(raw)
   if (!m) return null
@@ -291,7 +368,7 @@ function imageExtFromType(contentType = '', filename = '') {
   return { contentType: 'image/jpeg', ext: 'jpg' }
 }
 
-async function parseSubmission(request: { url: string | URL }) {
+async function parseSubmission(request: Request): Promise<Submission> {
   const cl = Number(request.headers.get('content-length') || '0')
   if (Number.isFinite(cl) && cl > FEEDBACK_BODY_MAX_BYTES) {
     return { ok: false, status: 413, error: 'Payload too large' }
@@ -299,7 +376,7 @@ async function parseSubmission(request: { url: string | URL }) {
   const contentType = (request.headers.get('content-type') || '').toLowerCase()
 
   if (contentType.includes('multipart/form-data')) {
-    let form
+    let form: FormData
     try {
       form = await request.formData()
     } catch {
@@ -309,7 +386,7 @@ async function parseSubmission(request: { url: string | URL }) {
     if (typeof metaField !== 'string' && !(metaField instanceof Blob)) {
       return { ok: false, status: 400, error: 'Missing meta field' }
     }
-    let meta
+    let meta: SentReport | null // or any other JSON value, which the lines after it refuse
     try {
       const rawText = typeof metaField === 'string' ? metaField : await metaField.text()
       meta = JSON.parse(rawText)
@@ -320,7 +397,7 @@ async function parseSubmission(request: { url: string | URL }) {
       return { ok: false, status: 400, error: 'meta must be a JSON object' }
     }
 
-    let traceBlob: { bytes: Uint8Array<ArrayBuffer>; contentType: string; contentEncoding: string | null; ext: string } | null = null
+    let traceBlob: ReportBlob | null = null
     const traceField = form.get('trace')
     if (traceField instanceof Blob) {
       if (traceField.size > FEEDBACK_TRACE_MAX_BYTES) {
@@ -338,7 +415,7 @@ async function parseSubmission(request: { url: string | URL }) {
       }
     }
 
-    let shotBlob: { bytes: Uint8Array<ArrayBuffer>; contentType: string; ext: string } | null = null
+    let shotBlob: ReportBlob | null = null
     const shotField = form.get('screenshot')
     if (shotField instanceof Blob && shotField.size > 0) {
       if (shotField.size > FEEDBACK_SHOT_MAX_BYTES) {
@@ -355,7 +432,7 @@ async function parseSubmission(request: { url: string | URL }) {
     return { ok: true, meta, traceBlob, shotBlob }
   }
 
-  let body
+  let body: SentReport | null // or any other JSON value, as above
   try {
     const text = await request.text()
     if (text.length > FEEDBACK_BODY_MAX_BYTES) {
@@ -385,7 +462,13 @@ async function parseSubmission(request: { url: string | URL }) {
   }
 }
 
-async function runAsyncClassification({ db, env, id, createdAt, reportContext, spatial, shotKey, traceKey, fetchImpl }) {
+/** An accepted report, for the classifier. */
+interface ClassificationWork {
+  db: Database; env: ClassifierEnv; id: string; createdAt: string; spatial: ReportPlace; shotKey: string | null; traceKey: string | null; fetchImpl: Fetch
+  reportContext: { category: string; message: string; material: number | null; distance_m: number | null; near_vehicle: string | null; anomalies: SentAnomaly[] }
+}
+
+async function runAsyncClassification({ db, env, id, createdAt, reportContext, spatial, shotKey, traceKey, fetchImpl }: ClassificationWork): Promise<void> {
   const { classification, classifier } = await classifyFeedbackWithJev(
     {
       city_id: spatial.city_id,
@@ -482,11 +565,11 @@ const SUMMARY_NUM_KEYS = [
   'anomalyCount', 'criticalCount', 'highCount', 'gpuIntervalMs', 'inFlightAtDismiss',
 ]
 
-function finiteNum(v) {
+function finiteNum(v: unknown): number | undefined {
   return typeof v === 'number' && Number.isFinite(v) ? Math.round(v * 1000) / 1000 : undefined
 }
 
-function finiteNums(arr, maxLen: number) {
+function finiteNums(arr: unknown, maxLen: number): number[] | undefined {
   if (!Array.isArray(arr) || !arr.length) return undefined
   const out: number[] = []
   for (let i = 0; i < arr.length && out.length < maxLen; i++) {
@@ -501,7 +584,10 @@ function cleanKey(raw: string, max = 32) {
   return String(raw ?? '').replace(/[^a-zA-Z0-9_-]+/g, '').slice(0, max)
 }
 
-function sanitizeDetailValue(v, allowNested: boolean) {
+/** A value of an anomaly's `detail` that is kept. */
+type DetailValue = number | boolean | string | number[] | { [key: string]: DetailValue }
+
+function sanitizeDetailValue(v: unknown, allowNested: boolean): DetailValue | undefined {
   if (typeof v === 'number') return finiteNum(v)
   if (typeof v === 'boolean') return v
   if (typeof v === 'string') {
@@ -512,7 +598,7 @@ function sanitizeDetailValue(v, allowNested: boolean) {
     return finiteNums(v, 6)
   }
   if (allowNested && v && typeof v === 'object') {
-    const sub = {}
+    const sub: Record<string, DetailValue> = {}
     let count = 0
     for (const [k, sv] of Object.entries(v)) {
       if (BLOCKED_KEYS.has(k) || count >= 12) continue
@@ -529,10 +615,16 @@ function sanitizeDetailValue(v, allowNested: boolean) {
   return undefined
 }
 
-function compactAnomaly(raw: string, { includeDetail = true, allowNested = true }: { includeDetail?: boolean; allowNested?: boolean } = {}) {
+/** An anomaly as the report's row keeps it. */
+interface CompactAnomaly {
+  id?: string; behindLoader?: boolean; /** Seconds. */ t?: number; at?: string; kind?: string; severity?: string; summary?: string
+  where?: { cell?: number[]; tile?: string; street?: string }; detail?: Record<string, DetailValue>
+}
+
+function compactAnomaly(raw: SentAnomaly | string, { includeDetail = true, allowNested = true }: { includeDetail?: boolean; allowNested?: boolean } = {}): CompactAnomaly | string | null {
   if (typeof raw === 'string') return sanitizeUntrustedText(raw, 180)
   if (!raw || typeof raw !== 'object') return null
-  const out = {}
+  const out: CompactAnomaly = {}
   const id = sanitizeUntrustedText(raw.id ?? '', 32)
   if (id) out.id = id
   if (typeof raw.behindLoader === 'boolean') out.behindLoader = raw.behindLoader
@@ -547,7 +639,7 @@ function compactAnomaly(raw: string, { includeDetail = true, allowNested = true 
   const summary = sanitizeUntrustedText(raw.summary ?? '', 160)
   if (summary) out.summary = summary
   if (raw.where && typeof raw.where === 'object') {
-    const where: { cell?: number[]; tile?: string; street?: string } = {}
+    const where: NonNullable<CompactAnomaly['where']> = {}
     const cell = finiteNums(raw.where.cell, 3)
     if (cell && cell.length === 3) where.cell = cell
     const tile = sanitizeUntrustedText(raw.where.tile ?? '', 40)
@@ -557,7 +649,7 @@ function compactAnomaly(raw: string, { includeDetail = true, allowNested = true 
     if (Object.keys(where).length) out.where = where
   }
   if (includeDetail && raw.detail && typeof raw.detail === 'object') {
-    const detail = {}
+    const detail: Record<string, DetailValue> = {}
     let count = 0
     for (const [k, v] of Object.entries(raw.detail)) {
       if (BLOCKED_KEYS.has(k) || count >= 16) continue
@@ -576,9 +668,9 @@ function compactAnomaly(raw: string, { includeDetail = true, allowNested = true 
   return Object.keys(out).length ? out : null
 }
 
-function compactSummary(raw) {
+function compactSummary(raw: SentFields | null | undefined) {
   if (!raw || typeof raw !== 'object') return undefined
-  const out = {}
+  const out: Record<string, number | Record<string, number>> = {}
   for (const key of SUMMARY_NUM_KEYS) {
     const n = finiteNum(raw[key])
     if (n !== undefined) out[key] = n
@@ -600,9 +692,21 @@ function compactSummary(raw) {
   return Object.keys(out).length ? out : undefined
 }
 
-function compactClient(rawMeta) {
+type Settings = { graphics?: string; hud?: string } & Partial<Record<'scale' | 'fov' | 'hour' | 'rain' | 'fog', number>>
+type Governor = { role?: string; scale?: number; floor?: number; shed?: number; pinned?: boolean; pinnedReason?: string }
+interface LateCompile { mode: string; elapsedSec?: number; compileMs?: number; label: string; shaderId: string; overrideMask: string }
+/** The page's state as the report's row keeps it. */
+interface ClientContext {
+  viewport?: number[]; dpr?: number; camera?: number[]; settings?: Settings; gpu?: Record<string, string>; governor?: Governor; targetFps?: number
+  resolution?: Record<string, string | boolean>
+  /** Milliseconds by pass, with `supported` and `mode`; null for a pass the page could not time. */ gpuPassMs?: Record<string, number | string | boolean | null>
+  loaderDismissedAtMs?: number | null; inFlightAtDismiss?: number; completedAfterDismiss?: number; completedAfterDismissLabels?: string[]
+  latePipelineCompileCount?: number; latePipelineCompiles?: LateCompile[]
+}
+
+function compactClient(rawMeta: SentMeta | null | undefined): ClientContext | undefined {
   if (!rawMeta || typeof rawMeta !== 'object') return undefined
-  const out = {}
+  const out: ClientContext = {}
   const viewport = finiteNums(rawMeta.viewport, 2)
   if (viewport && viewport.length === 2) out.viewport = viewport.map((n) => Math.round(n))
   const dpr = finiteNum(rawMeta.dpr)
@@ -611,12 +715,12 @@ function compactClient(rawMeta) {
   if (camera && camera.length >= 3) out.camera = camera
   if (rawMeta.settings && typeof rawMeta.settings === 'object') {
     const s = rawMeta.settings
-    const settings = {}
+    const settings: Settings = {}
     const graphics = sanitizeUntrustedText(s.graphics ?? '', 24)
     if (graphics) settings.graphics = graphics
     const hud = sanitizeUntrustedText(s.hud ?? '', 24)
     if (hud) settings.hud = hud
-    for (const key of ['scale', 'fov', 'hour', 'rain', 'fog']) {
+    for (const key of ['scale', 'fov', 'hour', 'rain', 'fog'] as const) {
       const n = finiteNum(s[key])
       if (n !== undefined) settings[key] = n
     }
@@ -634,10 +738,10 @@ function compactClient(rawMeta) {
   }
   if (rawMeta.governor && typeof rawMeta.governor === 'object') {
     const g = rawMeta.governor
-    const governor = {}
+    const governor: Governor = {}
     const role = sanitizeUntrustedText(g.role ?? '', 24)
     if (role) governor.role = role
-    for (const key of ['scale', 'floor', 'shed']) {
+    for (const key of ['scale', 'floor', 'shed'] as const) {
       const n = finiteNum(g[key])
       if (n !== undefined) governor[key] = n
     }
@@ -663,7 +767,7 @@ function compactClient(rawMeta) {
   }
   if (rawMeta.gpuPassMs && typeof rawMeta.gpuPassMs === 'object' && !Array.isArray(rawMeta.gpuPassMs)) {
     const gp = rawMeta.gpuPassMs
-    const gpuPassMs = {}
+    const gpuPassMs: NonNullable<ClientContext['gpuPassMs']> = {}
     if (typeof gp.supported === 'boolean') gpuPassMs.supported = gp.supported
     if (gp.mode === 'full' || gp.mode === 'clock' || gp.mode === 'none') gpuPassMs.mode = gp.mode
     for (const key of [
@@ -686,8 +790,8 @@ function compactClient(rawMeta) {
   const dismissed = finiteNum(rawMeta.loaderDismissedAtMs)
   if (rawMeta.loaderDismissedAtMs === null) out.loaderDismissedAtMs = null
   else if (dismissed !== undefined) out.loaderDismissedAtMs = dismissed
-  for (const key of ['inFlightAtDismiss', 'completedAfterDismiss', 'latePipelineCompileCount']) {
-    const n = rawMeta[key]
+  for (const key of ['inFlightAtDismiss', 'completedAfterDismiss', 'latePipelineCompileCount'] as const) {
+    const n = rawMeta[key] as number // isSafeInteger refuses anything else
     if (Number.isSafeInteger(n) && n >= 0) out[key] = n
   }
   if (Array.isArray(rawMeta.completedAfterDismissLabels)) {
@@ -696,7 +800,7 @@ function compactClient(rawMeta) {
     if (labels.length) out.completedAfterDismissLabels = labels
   }
   if (Array.isArray(rawMeta.latePipelineCompiles) && rawMeta.latePipelineCompiles.length) {
-    const items: { mode: string; elapsedSec?: number; compileMs?: number; label: string; shaderId: string; overrideMask: string }[] = []
+    const items: LateCompile[] = []
     for (const raw of rawMeta.latePipelineCompiles.slice(-16)) {
       if (!raw || typeof raw !== 'object') continue
       const label = sanitizeUntrustedText(raw.label ?? '', 64)
@@ -726,7 +830,7 @@ function compactClient(rawMeta) {
   return Object.keys(out).length ? out : undefined
 }
 
-function extractCodeCommit(meta, build) {
+function extractCodeCommit(meta: SentReport | null | undefined, build: string | null) {
   const explicit = sanitizeUntrustedText(meta?.meta?.commit ?? meta?.commit ?? '', 40)
   if (/^[0-9a-f]{7,40}$/i.test(explicit)) return explicit.slice(0, 12).toLowerCase()
   const m = /@([0-9a-f]{7,40})$/i.exec(String(build ?? ''))
@@ -743,7 +847,7 @@ const CRITICAL_ANOMALY_KINDS = new Set([
 ])
 const HIGH_ANOMALY_KINDS = new Set(['memory_pressure'])
 
-function anomalyPriority(item: { severity: string; kind: string }) {
+function anomalyPriority(item: SentAnomaly) {
   if (!item || typeof item !== 'object') return 0
   const sev = typeof item.severity === 'string' ? item.severity.toLowerCase() : ''
   const kind = typeof item.kind === 'string' ? item.kind.toLowerCase() : ''
@@ -753,7 +857,7 @@ function anomalyPriority(item: { severity: string; kind: string }) {
 }
 
 /** Keeps critical/high anomalies ahead of lower-severity repeats when capping (#1282), preserving order. */
-export function selectPriorityAnomalies(anomalies, limit: number) {
+export function selectPriorityAnomalies(anomalies: unknown, limit: number): SentAnomaly[] {
   if (!Array.isArray(anomalies) || limit <= 0) return []
   if (anomalies.length <= limit) return anomalies.slice()
   const chosen: number[] = []
@@ -766,9 +870,12 @@ export function selectPriorityAnomalies(anomalies, limit: number) {
   return chosen.map((i) => anomalies[i])
 }
 
-function compactPreviousCrash(raw) {
+/** The crash before this report as its row keeps it. */
+interface CompactCrash { sessionId?: string; uptimeS?: number; mode?: string; street?: string; graphics?: string; scale?: number; recentEvents?: string[] }
+
+function compactPreviousCrash(raw: SentCrash | null | undefined): CompactCrash | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
-  const out = {}
+  const out: CompactCrash = {}
   const sessionId = sanitizeUntrustedText(raw.sessionId ?? '', 64)
   if (sessionId) out.sessionId = sessionId
   const uptimeS = finiteNum(raw.uptimeS)
@@ -782,13 +889,13 @@ function compactPreviousCrash(raw) {
   const scale = finiteNum(raw.perf?.scale ?? raw.scale)
   if (scale !== undefined) out.scale = scale
   const events = Array.isArray(raw.events)
-    ? raw.events.slice(-4).map((e) => sanitizeUntrustedText(e?.kind ?? '', 40)).filter(Boolean)
+    ? raw.events.slice(-4).map((e: { kind?: unknown } | null) => sanitizeUntrustedText(e?.kind ?? '', 40)).filter(Boolean)
     : []
   if (events.length) out.recentEvents = events
   return Object.keys(out).length ? out : undefined
 }
 
-export function buildBoundedContextJson(meta, spatial, anomalies, { urgent = false, ownerVerified = false }: { urgent?: boolean; ownerVerified?: boolean } = {}) {
+export function buildBoundedContextJson(meta: SentReport | null | undefined, spatial: Pick<ReportPlace, 'tile' | 'street' | 'lat' | 'lon' | 'release_sha' | 'build'>, anomalies: unknown, { urgent = false, ownerVerified = false }: { urgent?: boolean; ownerVerified?: boolean } = {}): string {
   const pick = meta?.pick && typeof meta.pick === 'object'
     ? {
       cell: Array.isArray(meta.pick.cell) ? meta.pick.cell.slice(0, 3) : undefined,
@@ -877,7 +984,7 @@ export const RELEASE_WEBHOOK_WINDOW_SQL = `DELETE FROM feedback_triage_webhook W
 export const BUMP_WEBHOOK_BURST_SQL = `UPDATE feedback_triage_webhook SET burst_count = burst_count + 1 WHERE target = ? RETURNING burst_count`
 
 /** True only when both webhook URL and HMAC signing secret are configured (never sends unsigned webhooks). */
-export function isUrgentWebhookConfigured(env) {
+export function isUrgentWebhookConfigured(env: Pick<FeedbackEnv, 'TRIAGE_WEBHOOK_URL' | 'TRIAGE_WEBHOOK_SECRET'> | undefined) {
   return Boolean(String(env?.TRIAGE_WEBHOOK_URL || '').trim() && String(env?.TRIAGE_WEBHOOK_SECRET || '').trim())
 }
 
@@ -896,6 +1003,12 @@ export async function signWebhookPayload(secret: string, rawBody: string) {
   return `sha256=${hex}`
 }
 
+/** An urgent report to announce: nothing its player wrote. */
+export interface UrgentReport {
+  /** Without one every report is announced by itself. */ db?: Database | null; env: Pick<FeedbackEnv, 'TRIAGE_WEBHOOK_URL' | 'TRIAGE_WEBHOOK_SECRET' | 'TRIAGE_WEBHOOK_DEBOUNCE_MS'>
+  target?: string; reportId: string; city_id: string; grid_cell: string; category: string; createdAt: string; fetchImpl?: Fetch
+}
+
 /**
  * Dispatches a signed, untrusted-text-free urgent triage webhook for an owner-authenticated report.
  * Claims a per-target D1 debounce window atomically and releases the claim on delivery failure so the next
@@ -911,7 +1024,7 @@ export async function dispatchUrgentWebhook({
   category,
   createdAt,
   fetchImpl = fetch,
-}) {
+}: UrgentReport): Promise<WebhookOutcome> {
   if (!isUrgentWebhookConfigured(env)) return { dispatched: false, reason: 'unconfigured' }
   const webhookUrl = String(env.TRIAGE_WEBHOOK_URL).trim()
   const secret = String(env.TRIAGE_WEBHOOK_SECRET).trim()
@@ -929,7 +1042,7 @@ export async function dispatchUrgentWebhook({
         db.prepare(CLAIM_WEBHOOK_WINDOW_SQL).bind(safeTarget, createdAt, reportId, cutoffIso).all(),
       )
       if (!claimed?.results?.length) {
-        const bumped = await db.prepare(BUMP_WEBHOOK_BURST_SQL).bind(safeTarget).all()
+        const bumped = await db.prepare(BUMP_WEBHOOK_BURST_SQL).bind(safeTarget).all<{ burst_count: number }>()
         const burstCount = Number(bumped?.results?.[0]?.burst_count) || 2
         return { dispatched: false, debounced: true, burstCount }
       }
@@ -972,10 +1085,17 @@ export async function dispatchUrgentWebhook({
     if (claimedWindow && db) {
       await db.prepare(RELEASE_WEBHOOK_WINDOW_SQL).bind(safeTarget, reportId).run().catch(() => {})
     }
-    return { dispatched: false, error: String(err?.message ?? err).slice(0, 120) }
+    return { dispatched: false, error: String((err as Error | null | undefined)?.message ?? err).slice(0, 120) }
   } finally {
     clearTimeout(timer)
   }
+}
+
+export interface IngestOptions {
+  ctx?: RunContext; fetchImpl?: Fetch
+  /** The sender is already known to be the owner. */ ownerVerified?: boolean
+  /** Asks whether they are; called only after the cheaper checks. */ verifyOwner?: (() => Promise<boolean>) | null
+  /** `dev` or `prod`. */ target?: string
 }
 
 /**
@@ -985,7 +1105,7 @@ export async function dispatchUrgentWebhook({
  * bound and in budget), schedules async classification via `ctx.waitUntil` (Jev in budget, the heuristic past it),
  * optionally dispatches an owner-authenticated urgent triage webhook, and returns `202 Accepted` quickly.
  */
-export async function ingestFeedback(request: { url: string | URL }, env, { ctx, fetchImpl = fetch, ownerVerified = false, verifyOwner = null, target = 'prod' } = {}) {
+export async function ingestFeedback(request: Request, env: FeedbackEnv | undefined, { ctx, fetchImpl = fetch, ownerVerified = false, verifyOwner = null, target = 'prod' }: IngestOptions = {}): Promise<FeedbackAnswer> {
   const db = env?.FEEDBACK_DB
   if (!db) {
     return { status: 503, body: { error: 'Feedback storage is not configured' } }
@@ -1058,9 +1178,10 @@ export async function ingestFeedback(request: { url: string | URL }, env, { ctx,
 
   // The blobs go first, and one that fails only loses itself: the report's row is still written, without its key.
   // Failing the request after the row was written would make the page send the report, and count it, twice.
+  // `put` is called only with a key, and a key is made only when there is a bucket and that blob: hence each `!`.
   const put = async (key: string, bytes: Uint8Array<ArrayBuffer>, httpMetadata: { contentEncoding?: string; contentType: string }) => {
     try {
-      await r2.put(key, bytes, { httpMetadata, customMetadata: r2Meta })
+      await r2!.put(key, bytes, { httpMetadata, customMetadata: r2Meta })
       return key
     } catch {
       return null
@@ -1068,12 +1189,12 @@ export async function ingestFeedback(request: { url: string | URL }, env, { ctx,
   }
   ;[traceKey, shotKey] = await Promise.all([
     traceKey
-      ? put(traceKey, traceBlob.bytes, {
-        contentType: traceBlob.contentType,
-        ...(traceBlob.contentEncoding ? { contentEncoding: traceBlob.contentEncoding } : {}),
+      ? put(traceKey, traceBlob!.bytes, {
+        contentType: traceBlob!.contentType,
+        ...(traceBlob!.contentEncoding ? { contentEncoding: traceBlob!.contentEncoding } : {}),
       })
       : null,
-    shotKey ? put(shotKey, shotBlob.bytes, { contentType: shotBlob.contentType }) : null,
+    shotKey ? put(shotKey, shotBlob!.bytes, { contentType: shotBlob!.contentType }) : null,
   ])
 
   // No R2 bound: the blobs go to D1 instead. `rowShotKey` and `rowTraceKey` are what the report row says, a dropped
@@ -1258,7 +1379,7 @@ export async function ingestFeedback(request: { url: string | URL }, env, { ctx,
   }
 }
 
-function formatHotspotRow(r) {
+function formatHotspotRow(r: HotspotRow) {
   return {
     city_id: r.city_id,
     grid_cell: r.grid_cell,
@@ -1289,7 +1410,7 @@ function formatHotspotRow(r) {
  * Returns multi-city aggregated hotspots keyed by `(city_id, grid_cell)`.
  * All returned user/classifier strings are explicitly marked untrusted and never meant for coding agents.
  */
-export async function queryAdminHotspots(url: URL, env) {
+export async function queryAdminHotspots(url: URL, env: Pick<FeedbackEnv, 'FEEDBACK_DB'> | undefined): Promise<FeedbackAnswer> {
   const db = env?.FEEDBACK_DB
   if (!db) {
     return { status: 503, body: { error: 'Feedback database is not configured' } }
@@ -1332,7 +1453,7 @@ export async function queryAdminHotspots(url: URL, env) {
     LIMIT ? OFFSET ?`
 
   const rowsRes = await withSchema(db, () =>
-    db.prepare(sql).bind(...params, limit, offset).all(),
+    db.prepare(sql).bind(...params, limit, offset).all<HotspotRow>(),
   )
 
   const hotspots = (rowsRes?.results ?? []).map(formatHotspotRow)
@@ -1352,10 +1473,10 @@ export async function queryAdminHotspots(url: URL, env) {
            LIMIT 25`,
         )
         .bind(city_id, grid_cell)
-        .all(),
+        .all<ReportRow>(),
     )
     reports = (repRes?.results ?? []).map((r) => {
-      let context = null
+      let context: unknown = null
       if (typeof r.context_json === 'string' && r.context_json) {
         try { context = JSON.parse(r.context_json) } catch { context = null }
       }
@@ -1406,7 +1527,7 @@ export async function queryAdminHotspots(url: URL, env) {
  * Updates lifecycle fields (`status`, `github_issue_number`, `resolved_release`, `resolved_at`)
  * on a `(city_id, grid_cell)` hotspot during human triage or release resolution.
  */
-export async function updateHotspotStatus(body, env) {
+export async function updateHotspotStatus(body: HotspotUpdate | null, env: Pick<FeedbackEnv, 'FEEDBACK_DB'> | undefined): Promise<FeedbackAnswer> {
   const db = env?.FEEDBACK_DB
   if (!db) {
     return { status: 503, body: { error: 'Feedback database is not configured' } }
@@ -1469,7 +1590,7 @@ export async function updateHotspotStatus(body, env) {
          WHERE city_id = ? AND grid_cell = ?`,
       )
       .bind(city_id, grid_cell)
-      .all(),
+      .all<HotspotRow>(),
   )
 
   const row = checkRes?.results?.[0]

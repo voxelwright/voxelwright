@@ -1,4 +1,3 @@
-// @ts-nocheck
 export const WORLD_ORIGIN = 'https://voxels.world'
 export const DEV_WORLD_ORIGIN = 'https://dev.voxels.world'
 export const STUDIO_PREFIX = '/studio'
@@ -11,7 +10,7 @@ export const AUDIO_PREFIX = `${STUDIO_PREFIX}/audio`
  * file is the assets' alone.) A placeholder takes anything but a slash, so a file of the site's own with two dashes at
  * the root would be taken for a link: each is named first, as itself. `paths` are the site's files.
  */
-export function phraseRedirects(paths) {
+export function phraseRedirects(paths: Iterable<string>) {
   const own = [...paths].filter((p) => /^[^/]+-[^/]+-[^/]+$/.test(p)).sort()
   return [...own.map((p) => `/${p} /${p} 200`), '/:one-:two-:three/ /:one-:two-:three 302', '/:one-:two-:three / 200', ''].join('\n')
 }
@@ -24,7 +23,7 @@ export const WORLD_MASTER = 'https://master.voxels.world'
 export const DEV_WORLD_MASTER = WORLD_MASTER
 
 /** A master's address as the page may be given it. Anything but an https origin stops the assembly. */
-export function masterOf(value: string) {
+export function masterOf(value: string | null | undefined) {
   const said = (value ?? '').trim()
   if (!said) return null
   const url = URL.parse(said)
@@ -34,7 +33,8 @@ export function masterOf(value: string) {
 
 export const LEGACY_WORLD_HOSTS = ['voxelwright.world', 'www.voxelwright.world']
 
-export const LEGACY_HOSTS = Object.freeze({
+/** Where each retired host sends its visitors. */
+export const LEGACY_HOSTS: Readonly<Record<string, string>> = Object.freeze({
   'voxelwright.com': WORLD_ORIGIN,
   'www.voxelwright.com': WORLD_ORIGIN,
   'voxelwright.world': WORLD_ORIGIN,
