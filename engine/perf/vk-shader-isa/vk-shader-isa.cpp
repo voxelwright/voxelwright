@@ -1,6 +1,20 @@
 // Native Vulkan shader ISA / register / spill / occupancy inspector via
 // VK_KHR_pipeline_executable_properties (#2862).
 //
+// Auto-built into `~/.cache/vw-perf/vk-shader-isa/` by build.mjs (uses system
+// <vulkan/vulkan.h> when present, falling back to vk_minimal.h when only libvulkan.so
+// is installed).
+//
+// Notes:
+//   - NVIDIA 620.x packs per-thread local memory bytes in the low 32 bits of
+//     "Local Memory Size" (including indexed private arrays and spills); raw driver
+//     statistics are preserved verbatim alongside normalized `localMemoryBytes`.
+//   - Intel Mesa ANV reports "Spills" as a spill-op count (`spillCount`) and
+//     "Scratch Memory Size" as `localMemoryBytes`, plus exact "Instructions" (`"driver"`).
+//   - NVIDIA reports "Binary Size" (bytes) without an instruction count; Ampere/Ada SASS
+//     instructions are 16-byte fixed words, so `instructionCount` is derived as
+//     `binarySize / 16` with `instructionCountSource: "binarySize/16"`.
+//
 // Usage:
 //   vk-shader-isa --spv <path> [--stage compute|fragment|vertex] [--entry <name>]
 //                 [--device <substr|index>] [--layout <layout.json>]

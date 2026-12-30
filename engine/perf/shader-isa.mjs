@@ -5,6 +5,20 @@
 // the native C++17 `vk-shader-isa` binary against Vulkan `VK_KHR_pipeline_executable_properties`
 // (RTX 4090 NVIDIA driver or Intel Mesa ANV) with zero browser launch.
 //
+// Interpreting numbers:
+//   - naga vs Chrome's Tint: compiles WGSL via `naga` (default bounds checking), whereas Chrome
+//     WebGPU uses Dawn/Tint (with WebGPU robustness). Treat numbers as fast A/B deltas and
+//     regression indicators rather than exact browser ISA parity.
+//   - instructionCountSource: Intel Mesa reports exact driver `Instructions` (`'driver'`);
+//     NVIDIA reports `Binary Size` in bytes, so SM 8.x/8.9 fixed 128-bit SASS instructions are
+//     derived as `binarySize / 16` (`'binarySize/16'`, printed as `~N (est)`).
+//   - localMemoryBytes vs spillCount: on NVIDIA, `localMemoryBytes` is per-thread local memory
+//     (low 32 bits of `Local Memory Size`, including indexed private arrays and spills); on Intel
+//     Mesa, `spillCount` is the spill-op count (`Spills`) and `localMemoryBytes` is `Scratch Memory Size`.
+//   - estimatedOccupancyPct: register-only upper bound for NVIDIA Ampere/Ada (SM 8.6/8.9:
+//     16,384 regs / 12 warps per sub-partition, 256-reg warp granularity). Ignores shared memory,
+//     workgroup-size/barrier limits, and local-memory spill overhead.
+//
 // Usage:
 //   node engine/perf/shader-isa.mjs --wgsl <path> [--stage compute|fragment|vertex] [--entry <name>] [--override K=V] [--json]
 //   node engine/perf/shader-isa.mjs --vxshader <path> [--stage fragment|compute] [--json]
@@ -586,20 +600,21 @@ export function wrapVxShaderWgsl(ir, libraryWgsl, stage = 'fragment') {
 
   const inArgs = ir.inputs.map((f, idx) => readField(f, idx)).join(', ')
   const hasParams = ir.params.length > 0
-  const stride = Math.max(1, ir.inputs.length)
+  const strideDecl = 'const VX_STRIDE: u32 = ' + Math.max(1, ir.inputs.length) + 'u;'
   const callExpr = hasParams ? `${evalFn}(${inType}(${inArgs}), vx_params)` : `${evalFn}(${inType}(${inArgs}))`
   const accumLines = ir.outputs.map((f, idx) => `  acc += ${outExpr(f)} * ${idx === 0 ? '1.0' : `0.${idx + 1}`};`).join('\n')
 
   const bindings = [
+    strideDecl,
     `@group(0) @binding(0) var<storage, read> vx_in: array<vec4f>;`,
     ...(hasParams ? [`@group(0) @binding(1) var<uniform> vx_params: ${paramType};`] : []),
     ...(stage === 'compute' ? [`@group(0) @binding(2) var<storage, read_write> vx_out: array<vec4f>;`] : []),
   ].join('\n')
 
   if (stage === 'compute') {
-    return `${libraryWgsl}\n${bindings}\n@compute @workgroup_size(64)\nfn cs_vx(@builtin(global_invocation_id) gid: vec3u) {\n  let base = gid.x * ${stride}u;\n  let res = ${callExpr};\n  var acc = vec4f(0.0);\n${accumLines}\n  vx_out[gid.x] = acc;\n}\n`
+    return `${libraryWgsl}\n${bindings}\n@compute @workgroup_size(64)\nfn cs_vx(@builtin(global_invocation_id) gid: vec3u) {\n  let base = gid.x * VX_STRIDE;\n  let res = ${callExpr};\n  var acc = vec4f(0.0);\n${accumLines}\n  vx_out[gid.x] = acc;\n}\n`
   }
-  return `${libraryWgsl}\n${bindings}\n@fragment\nfn fs_vx(@builtin(position) pos: vec4f) -> @location(0) vec4f {\n  let base = (u32(pos.x) + u32(pos.y) * 1920u) * ${stride}u;\n  let res = ${callExpr};\n  var acc = vec4f(0.0);\n${accumLines}\n  return acc;\n}\n`
+  return `${libraryWgsl}\n${bindings}\n@fragment\nfn fs_vx(@builtin(position) pos: vec4f) -> @location(0) vec4f {\n  let base = (u32(pos.x) + u32(pos.y) * 1920u) * VX_STRIDE;\n  let res = ${callExpr};\n  var acc = vec4f(0.0);\n${accumLines}\n  return acc;\n}\n`
 }
 
 /**
@@ -665,6 +680,28 @@ function createRecordingDevice() {
   installWebGpuGlobals()
   const pipelines = []
   const stub = (extra = {}) => ({ destroy() {}, createView() { return {} }, ...extra })
+  const recordCompute = (d) => {
+    pipelines.push({
+      label: d.label || d.compute.entryPoint || 'compute',
+      stage: 'compute',
+      entryPoint: d.compute.entryPoint,
+      overrides: d.compute.constants ?? {},
+      wgsl: d.compute.module.__wgsl,
+    })
+    return stub()
+  }
+  const recordRender = (d) => {
+    const targetStage = d.fragment ? 'fragment' : 'vertex'
+    const stageDesc = d.fragment ?? d.vertex
+    pipelines.push({
+      label: d.label || stageDesc.entryPoint || targetStage,
+      stage: targetStage,
+      entryPoint: stageDesc.entryPoint,
+      overrides: stageDesc.constants ?? {},
+      wgsl: stageDesc.module.__wgsl,
+    })
+    return stub()
+  }
   const device = {
     features: new Set(['shader-f16', 'float32-filterable', 'rg11b10ufloat-renderable', 'timestamp-query', 'subgroups']),
     limits: { maxStorageBufferBindingSize: 1 << 30, maxBufferSize: 1 << 30, maxTextureDimension2D: 8192 },
@@ -678,30 +715,10 @@ function createRecordingDevice() {
     createBuffer(d) { return stub({ size: d.size, getMappedRange: () => new ArrayBuffer(d.size), unmap() {} }) },
     createTexture(d) { return stub({ size: d.size }) },
     createSampler(d) { return stub() },
-    createComputePipeline(d) {
-      pipelines.push({
-        label: d.label || d.compute.entryPoint || 'compute',
-        stage: 'compute',
-        entryPoint: d.compute.entryPoint,
-        overrides: d.compute.constants ?? {},
-        wgsl: d.compute.module.__wgsl,
-      })
-      return stub()
-    },
-    async createComputePipelineAsync(d) { return this.createComputePipeline(d) },
-    createRenderPipeline(d) {
-      const targetStage = d.fragment ? 'fragment' : 'vertex'
-      const stageDesc = d.fragment ?? d.vertex
-      pipelines.push({
-        label: d.label || stageDesc.entryPoint || targetStage,
-        stage: targetStage,
-        entryPoint: stageDesc.entryPoint,
-        overrides: stageDesc.constants ?? {},
-        wgsl: stageDesc.module.__wgsl,
-      })
-      return stub()
-    },
-    async createRenderPipelineAsync(d) { return this.createRenderPipeline(d) },
+    createComputePipeline: recordCompute,
+    createComputePipelineAsync: async (d) => recordCompute(d),
+    createRenderPipeline: recordRender,
+    createRenderPipelineAsync: async (d) => recordRender(d),
   }
   return { device, pipelines }
 }
