@@ -15,6 +15,9 @@ export type ThingKept = Omit<Thing, 'cells' | 'box' | 'controls'> & { controls?:
 /** A made thing as an ask names it: whole, with the edit that is its cells, or its id and what of it is to change. */
 export type ThingAsked = Partial<ThingKept> & { id: string; bulletGlass?: unknown }
 
+/** What a world keeps of what its realm is: what a page reads of it, whether it has a director, and which of its rules is its own. */
+export type RealmKept = Realm & { director?: boolean; rule?: string }
+
 /** A rule as a world keeps it. */
 export interface RuleKept { id: string; name: string; source: string; by: string; /** It is the engine's own. */ given?: boolean }
 
@@ -29,9 +32,9 @@ export interface Ask {
   /** The cells of a car the valet brought, as rows: a body's, and no edit of the world. */ cells?: number[]
   /** The id of a made thing that is no more, or that `thing` is made in place of. */ gone?: string
   /** What a page's weapons fired, and whom they met. */ shots?: Shot[]; hits?: Hit[]
-  /** A made thing picked up, by its id; put down, `at` a place if it says one; or thrown, `to` where it goes. */ hold?: string; put?: boolean; at?: Vec3; throw?: boolean; to?: Vec3
+  /** A made thing picked up, by its id; put down (`put` is true as it is asked, and the thing's id once it is done: rules/holding.ts), `at` a place if it says one; or thrown, `to` where it goes. */ hold?: string; put?: true | string; at?: Vec3; throw?: boolean; to?: Vec3
   /** A rule put in, or taken out by its id. */ rule?: RuleKept; unrule?: string
-  realm?: Partial<Realm>
+  realm?: Partial<RealmKept>
   /** The build of a rule's that the edit is of. */ built?: BuiltTag
   /** The world mended itself: which of its healings this is. */ heal?: string
   /** A world activity: one of the three. */ director?: Extract<Activity, { director: unknown }>['director']; extraction?: Extract<Activity, { extraction: unknown }>['extraction']; minigame?: Extract<Activity, { minigame: unknown }>['minigame']

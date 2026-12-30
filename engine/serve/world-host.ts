@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Shared world worker host & HTTP/stream endpoints extracted from engine/serve.mjs (#1500).
 import { randomUUID } from "node:crypto"
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
@@ -27,21 +26,257 @@ import { framesIn, rewrite, setAside } from "./world-file.ts"
 import { grow, none, shapeOf } from "../cell-boxes.mjs"
 import { mendable, mended, nearTo, theirs } from "./mended.ts"
 import type { SkyRecord } from '../page/world-sky.ts'
-import type { ServerResponse, IncomingMessage } from 'node:http'
-import type { ServerResponse, IncomingMessage } from 'node:http'
+import type { ServerResponse, IncomingMessage, OutgoingHttpHeaders } from 'node:http'
+import type { Answer as Thought, Handed } from '../mind/think.ts'
+import type { Controls } from '../page/living/types.ts'
+import type { Act } from '../page/act.ts'
+import type { PassiveAnswer, Someone } from '../page/link.ts'
+import type { SkyAsk } from '../page/world-sky.ts'
+import type { BuiltTag } from '../rules/built.ts'
+import type { Quat, Vec3 } from '../rules/records.ts'
+import type { Hit } from '../rules/shots.ts'
+import type { Ask, Box, Frame, RealmKept, RuleKept, ThingKept } from './asks.ts'
+
+// ── What a host is given (serve.mjs) ─────────────────────────────────────
+
+/** A core: the sha256 of its bytes, and the bytes. */
+export interface CoreBuild { core: string; bytes: Buffer }
+/** A plugin as it is on the disk (plugins.mjs `found`): `world` and `page` are the hash of each side, '' without one; `error` is why it is not to be loaded. */
+export interface PluginFound { name: string; world: string; page: string; guide: string; error?: string }
+/** How a plugin's world side was taken in by a world's process: the version that is in, what rules may ask of it, how long it took (ms), and why a newer one was not taken. */
+export interface PluginLoad { v: string; does: string[]; ms: number; error: string }
+/** Where one arrives and the way one faces, radians. */
+export interface Arrival { at: number[]; yaw: number; pitch?: number }
+/** What this file reads of the server's ground (ground.mjs `ground`): the pinned release, the packs that lie beside it (null: it has none), and its host. */
+export interface ServerGround {
+  release: string; /** The address of its pointer, and what that says. */ pointer: string; bytes: Buffer
+  cache: string; /** It is read from an address, not from this disk. */ remote: boolean
+  heroes: Uint8Array; landmarks: Uint8Array; tunnels: Uint8Array; rules: Uint8Array
+  squares: Uint8Array | null; marks: Uint8Array | null; kerbs: Uint8Array | null; bridges: Uint8Array | null
+  arrive: Arrival
+  /** An object of its host's, asked for once however many worlds want it. */ fetchOnce: (url: string) => Promise<{ status: number; body: Uint8Array | null }>
+}
+/** What a page is told of the ground: all null in the generated town. */
+export interface GroundWord { release: string | null; pointer: string | null; arrive: Arrival | null }
+/** How a world with anchor zones heals (anchor-zones.mjs `policyOf`), and what its zones remembered, as text. */
+export interface AnchorsKept { policy: { enabled: boolean; regenTtlMs: number; maxCellsPerTick: number; compactIntervalMs: number }; kept: string | null }
+/** A part of a look that a visitor sent and no thing has yet: it is thrown away at `until`, ms. */
+export interface Staged { path: string; bytes: number; until: number }
+
+/** What serve.mjs gives the host of its worlds. */
+export interface WorldHostContext {
+  /** The id of the shared world itself, among the realms. */ HOME?: string
+  /** The core as this server runs it now. */ getActiveBuild: () => CoreBuild
+  getPlugins: () => PluginFound[]; pluginsDir: string
+  /** Where the finer cells of looks are kept. */ fineDir: string
+  ground: ServerGround | null
+  /** How long a world's process waits for ground (ms), the most tiles it holds beside its players', and the most players with ground of their own. */ GROUND_WAIT: number; TILES_MOST: number; MOST: number
+  /** The anchor zones of the world in a file, or null where nothing heals so; and where they are kept. */ anchorsFor: (worldFile: string) => AnchorsKept | null; anchorsFile: (worldFile: string) => string
+  /** Writes a file whole, or leaves the old one. */ replace: (file: string, bytes: string | Uint8Array) => void
+  send: (res: ServerResponse, code: number, body: string | Buffer, type?: string) => void
+  HEADERS: OutgoingHttpHeaders; BODY_MOST: number
+  /** What a model is told of the world. */ guide: () => string
+  groundWord: () => GroundWord
+  /** The frame that names the plugins with a page side. */ pluggedList: () => Frame
+  /** How each plugin was last taken in, by its name: written here, read by the server. */ plugged: Map<string, PluginLoad>
+  /** Keeps a staged part for good, or throws it away. */ forgetStage: (kept: string, commit: boolean) => void
+  staged: Map<string, Staged>; STAGE_TTL: number
+  /** What was said of the sky (`--sky`); true: that there is one. */ skyAsked?: SkyAsk | true | null
+  /** How many minutes after it was made a hole closes; 0: never. */ mendsAfter?: number
+  /** How long a car of the valet stays once left, and with nobody by it (s), and how many one may have a minute (rules/valet.ts). */ valet?: { left?: number; idle?: number; minute?: number }
+}
+
+// ── What is said to a world's process, and what it says ──────────────────
+
+/** An ask as the world's process is sent it: a thing to be picked up goes with its name and grain, a visitor's shots with how far off built things stand (blast-reach.ts). */
+type WorldAsk = Ask & { name?: string; grain?: 4 | 8; guard?: Record<number, number> }
+/** An ask to be done: with the cells of the thing it is about, under a number if it is to be answered, and `then` the one that must follow it at once, or neither is done. */
+interface Asking { ask: WorldAsk; rows?: number[]; id?: number; then?: { ask: WorldAsk; id?: number } }
+/** A living thing that gets up where it last slept. */
+interface Reviving { id: string; name: string; controls: Controls; rows: number[] }
+/** Where a page says its body is. `judged`: it is a stranger's, and held to how fast anybody can go. */
+interface HereTold { by: string; name: string; at: Vec3; yaw: number; judged?: boolean; travel?: number; skin?: string; act?: Act; seq?: number; emote?: { n: number; name: string; over?: number }; frame?: number[] }
+/** What a seat does or asks (world.mjs `seat`). */
+interface SeatAsk { op: string; by: string; at?: number[]; to?: number[]; yaw?: number; text?: string; since?: number; within?: number }
+/** What a rider says: that they get on or off, what the radio plays, or what the thing is to do. */
+type DriveTold = { id: string; by?: string } & (
+  | { on: boolean; seat?: string }
+  | { radio: NonNullable<ReturnType<typeof radioOf>> }
+  | { go: number; turn: number; rise: number; roll: boolean; jump: boolean; boost?: boolean; wetness?: number })
+/** An anchor zone (anchor-zones.mjs `zoneOf`). */
+interface AnchorZone { id: string; name: string; owner: string; center: number[]; radius: number; createdAt: number }
+type AnchorsAsk = { op: 'stats' } | { op: 'remove'; remove: string | undefined } | { op: 'add'; zone: AnchorZone }
+
+/** What a world's process hears (world.mjs `handle`), each known by its first key. With an `id` it is a question, and is answered under that number. */
+export type ToWorld = Asking
+  /** An edit that was done before the process began. `loose`: it is damage, and may be mended. */
+  | { replay: ArrayLike<number>; built?: BuiltTag; loose: boolean }
+  | { revive: Reviving } | { settle: { id: string; rows: number[]; at: number[]; grain?: number } } | { made: ThingKept }
+  /** What the realm is, for those who live there. */
+  | { called: { name: string; about: string; hour: number | null; rain: number | null; director: boolean; sky?: SkyRecord; arrive?: RealmKept['arrive'] } }
+  /** A rule of the world's file as it starts, and what it and its people had kept; what people remembered of talk. */
+  | { rule: RuleKept; kept?: unknown } | { talked: unknown }
+  | { thought: Thought } | { voiced: boolean }
+  /** An object of the release's host that it asked for (`wants`). */
+  | { got: { n: number; status: number; body: Uint8Array | null } }
+  | { mends: { n: number | undefined; built: Box[] } } | { mends: { on: unknown }; id: number }
+  | { hits: { by: string; list: Hit[] } } | { nudge: true } | { drive: DriveTold; id?: number } | { here: HereTold; id: number | undefined }
+  | { plugins: { name: string; v: string }[]; id: number } | { swap: Buffer; id: number } | { swapped: true; id: number } | { flushDamage: true; id: number }
+  | { at: Vec3; id: number } | { look: { from: Vec3; to: Vec3 }; id: number } | { tops: { box: number[]; from: number }; id: number }
+  | { act: { by: string; rule: string; id: string; phase: 'up' | 'down'; from: Vec3; to: Vec3 }; id: number }
+  | { pick: { by: string; rule: string; id: string; pick: string }; id: number }
+  | { passive: { by: string; on?: boolean; back?: true }; id: number } | { seat: SeatAsk; id: number }
+  | { social: { by: string; actorId: string; action: string; seed: number; quiet: boolean; district?: string }; id: number }
+  | { valet: Exclude<ReturnType<typeof valetAsk>, string>; id: number } | { anchors: AnchorsAsk; id: number }
+  | { rules: true; id: number } | { city: true; id: number } | { grounds: true; id: number }
+
+/** What every answer may be instead: why it was not done, and the HTTP status that says so. */
+interface Answer { id?: number; error?: string; status?: number; plugged?: (PluginLoad & { name: string })[] }
+/** What is answered, by the question. */
+interface Answers {
+  ask: { loose?: number; /** Whether the thing made lives. */ alive?: boolean }
+  plugins: { plugged: (PluginLoad & { name: string })[] }
+  /** The new core is ready for the world's history, or `error` says why not; and what the swap was, once it has that. */
+  swap: { ready?: { error: string } }; swapped: { swapped: Swapped }
+  flushDamage: { flushed: true }
+  at: { kind: number; /** How high the ground's rule puts the land there. */ ground: number }
+  look: { at: number[] | null; kind: number; far: number }
+  /** By column, the first thing down it: how high it is (null: nothing) and its kind. */ tops: { high: (number | null)[]; kinds: number[] }
+  /** Where the world has them, their eyes; `held`: not where they said. */ here: { at: number[] | null; held: boolean }
+  act: object; pick: object; drive: object
+  passive: PassiveAnswer
+  /** Passed on to whoever asked as they are. */ seat: Record<string, unknown>; valet: Record<string, unknown>; city: { city: unknown }; social: { social: unknown }; mends: { mends: object }; grounds: { held: object | null }
+  rules: { rules: { id: string; given?: boolean }[] }
+  anchors: { stats?: object; added?: AnchorZone; promoted?: number; removed?: boolean }
+}
+/** The answer to a question. Where `error` is said the rest of it is not there, so whoever asked looks at that first. */
+type Answered<Q extends keyof Answers> = Answers[Q] & Answer
+/** What a swap of the core took: ms in all and to start the new one, what waited meanwhile, and the fires lit again. */
+interface Swapped { instantiate: number; ms: number; held: number; relit: number; error: string }
+/**
+ * Questions waiting for the world's answer, by number. Whoever waits takes the answer for one to their own question
+ * (`Answered`), and nothing checks that: the process answers under the number it was asked with.
+ */
+interface Waiting extends Omit<Map<number, (m: Answer) => void>, 'set'> { set(id: number, hear: (m: never) => void): unknown }
+
+/** Each of some records, with the keys of all the others as ones it has not: which it is can then be asked by any key. */
+type Apart<Each, Keys extends PropertyKey = Each extends unknown ? keyof Each : never> = Each extends unknown ? Each & { [K in Exclude<Keys, keyof Each>]?: undefined } : never
+/** What a world's process says by itself (world.mjs `parentPort.postMessage`), each known by its first key; and its answers, known by their number. */
+export type FromWorld = Apart<
+  | (Answer & { id: number })
+  | { wants: { n: number; url: string } }
+  /** What the anchor zones remember, and what the rules' people are and each rule keeps: text, to be written as it is. */
+  | { anchorsKept: string } | { kept: string }
+  | { compact: true }
+  /** Mending: what have people built round `ask`; these boxes are mended; whether any wait. */
+  | { mends: { ask?: Box; n?: number; mended?: Box[]; waiting?: boolean } }
+  | { think: Handed }
+  /** Of a world activity: passed on to every page as they are. */
+  | { bulletin: object } | { extraction: object } | { minigame: object } | { director: object }
+  /** An ask as it was done: to be kept, and told to every page. */
+  | { echo: Ask }
+  /** A rule gives someone a thing or takes it: only the server has its cells, so the ask starts there. */
+  | { want: { hold?: { by: string; id: string }; put?: { by: string } } }
+  /** An ask that was not done: which thing nobody need wait for any more. */
+  | { refused: { by: string; why: string; hold?: string; thing?: string; gone?: string } }
+  /** Which body of the core a living thing is now; 0: it has none. */
+  | { living: { thing: string; body: number } }
+  | { wreck: Wreck }
+  /** What a plugin says to its page side: its state, something said once, or that it is gone. */
+  | { page: { plugin: string; state?: unknown; once?: unknown; gone?: true } }
+  /** A blow on someone at a page; what bodies can do and how fast the world goes; what rules offer and show. For pages, as they are. */
+  | { blow: object } | { bodies: object } | { offers: object[] } | { shown: object[] }
+  | { here: Someone } | { said: object }
+  /** A step of the core: how many bodies move, burn and flow, whether something let go, its words for the log and of how things are now, and when it was. `of`: the car of the valet they are of. */
+  | { counts: number[]; log: Uint32Array; state: Uint32Array; t: number; of?: string }
+  | { ready: true }>
+/** What a car was whose wreck lies about, by the body it had; or that the wreck is gone. */
+type Wreck = { body: number; over: true } | { body: number; over?: undefined; low: number[]; size: number[]; panels: number; wheels: number; controls: Pick<Controls, 'scheme' | 'motor' | 'husk'> }
+
+/** A world's process, by what is said to it and what it says. */
+interface WorldThread {
+  postMessage(m: ToWorld): void
+  on(event: 'message', hear: (m: FromWorld) => void): unknown
+  on(event: 'error', hear: (e: unknown) => void): unknown
+  on(event: 'exit', hear: (code: number) => void): unknown
+  terminate(): Promise<number>
+}
+
+// ── What a host keeps, and what it gives ─────────────────────────────────
+
+/** A made thing as it is kept: its record, the box round its cells, and the place in the log (`at`) of the frame they came in. `cells` and `shape` are worked out when first asked for. */
+interface ThingPlaced { record: ThingKept; box?: Box; at: number; cells?: number; shape?: Box[] | null }
+/** A thing's cells in the frame it came in: as rows where it was a body from the start, else as the edit that laid them. */
+type CellsKept = { edit: number[]; cells?: undefined } | { cells: number[]; edit?: undefined }
+/** What someone's work fills: the box round it, and its shape. */
+interface Stays { box: Box; boxes: Box[] }
+/** A thing that is being made, for which nothing is in the world yet. */
+interface Coming { by: string; box?: Box; cells: number; lives: boolean }
+/** One of what the log is to be made of: which frame it was, and the frame. */
+type Left = [was: number, f: Frame]
+
+/**
+ * A request's body, parsed. It is taken for an object, and nothing in it is known until it is checked: a list, a number
+ * or a text has none of the names that are asked for, and is turned away as an object without them is.
+ */
+interface Posted extends Record<string, unknown> {
+  /** Objects, if they are there: of anything else the names below them are not there either. */
+  emote?: Record<string, unknown> | null; as?: Record<string, unknown> | null
+}
+/** What a page made of the core it was told of. */
+type CoreState = 'unconfirmed' | 'retrying' | 'applied' | 'failed'
+/** `sectors` and `shadow`: the build each of its workers runs; `sequence`: the number of that word. */
+interface CoreReport { receipt: string; state: CoreState; sequence?: number; sectors?: string; shadow?: string }
+/** How many pages have made what of a world's core, and how many run which build in their workers. */
+export interface CoreCounts extends Record<CoreState, number> { core: string; workers: Record<'sectors' | 'shadow', Record<string, number>> }
+
+/** What `open` is given of a realm: its id, the file it is kept in, and what is said of it (written here as it changes). */
+export interface RealmOpened { id: string; file: string; record: RealmKept }
+type Searched = Pick<URL, 'searchParams'>
+type Handler = (req: IncomingMessage, res: ServerResponse) => Promise<void>
+type Shower = (res: ServerResponse) => Promise<void>
+type Finder = (url: Searched, res: ServerResponse) => Promise<void>
+/** One open world. Most of it answers a request of the same name (`/world/<name>`) in full. */
+export interface OpenWorld {
+  /** Reads a request's body: null if it is more than `most` bytes, undefined if it is not JSON. */ body: (req: IncomingMessage, most: number) => Promise<Posted | null | undefined>
+  readonly idle: boolean; readonly dead: boolean
+  /** How many read its stream. */ readonly readers: number
+  close(): Promise<void>
+  guide: Shower; sky: Handler
+  /** Has its process take in the plugins as they are now; answers how each went. */ plug: () => Promise<(PluginLoad & { name: string })[]>
+  /** Tells every page that the core is another build. */ notifyCore(build: CoreBuild): void
+  readonly coreVersion: string
+  /** The bytes of the core of this version, or null if it is not the one this world told its pages of. */ coreBytes(version: string): Buffer | null
+  coreStatus(): CoreCounts
+  reportCore: Handler
+  swap(bytes: Buffer): Promise<{ /** How many kept edits were done again. */ edits: number; error?: string; /** How long it took, ms. */ all: number } & Partial<Swapped>>
+  at: Finder; look: Finder; tops: Finder
+  here: Handler; act: Handler; passive: Handler; pick: Handler
+  /** `from` is a request's body, or its search. */ seat(op: string, from: Posted | null | undefined, res: ServerResponse): Promise<void>
+  things(url: Searched, res: ServerResponse): void
+  rules: Finder
+  minds(url: Searched, res: ServerResponse): void
+  mind: Handler
+  realm(res: ServerResponse): void
+  city: Shower; social: Handler
+  /** `taken`: the id of the zone to take out. */ anchors(req: IncomingMessage, res: ServerResponse, taken?: string): Promise<void>
+  mends: Handler; ground: Shower
+  /** `from`: the first frame the page has not. */ stream(res: ServerResponse, from: number, packed?: boolean): void
+  ask: Handler; valet: Handler; drive: Handler
+}
 
 /**
  * What a world's process is handed of the server's ground (ground.mjs), or null for the generated town: the pinned
  * release, and everything that lies beside it for a core (world.mjs gives it to bay.ts `hold`). What is not named here
  * never reaches the world, which then stands on another city than its pages: test/world-packs.mjs.
  */
-export const groundHanded = (ground, { wait, most, players }) => ground && {
+export const groundHanded = (ground: ServerGround | null, { wait, most, players }: { /** How long ground is waited for, ms. */ wait: number; /** Tiles held beside the players'. */ most: number; players: number }) => ground && {
   release: ground.release, pointer: ground.pointer, bytes: ground.bytes, cache: ground.cache, remote: ground.remote,
   heroes: ground.heroes, squares: ground.squares, marks: ground.marks, kerbs: ground.kerbs, bridges: ground.bridges,
   landmarks: ground.landmarks, tunnels: ground.tunnels, rules: ground.rules, arrive: ground.arrive, wait, most, players,
 }
 
-export function createWorldHost(ctx) {
+export function createWorldHost(ctx: WorldHostContext) {
   const {
     HOME = 'home',
     getActiveBuild, getPlugins, pluginsDir, fineDir, ground, GROUND_WAIT, TILES_MOST, MOST,
@@ -50,49 +285,49 @@ export function createWorldHost(ctx) {
     valet = {},
   } = ctx
 
-function open(of) {
+function open(of: RealmOpened): OpenWorld {
   const worldFile = of.file
   /** What the rules' people are and what each rule keeps, beside this world's file (#218). */
   const peopleFile = `${worldFile}.people.json`
-  let world = null
+  let world: OpenWorld | null = null
   mkdirSync(dirname(worldFile), { recursive: true })
   /** Questions waiting for the world's answer, by number. */
-  const waiting = new Map()
+  const waiting: Waiting = new Map<number, (m: Answer) => void>()
   let questions = 0
   const anchorZones = anchorsFor(worldFile)
   let announcedBuild = getActiveBuild()
   // Mending (#2447, ../mends.mjs): how long after, and when what the file holds was done at the latest.
   const mends = mendsAfter && !anchorZones ? { minutes: mendsAfter, since: existsSync(worldFile) ? statSync(worldFile).mtimeMs : Date.now() } : null
-  const thread = new Worker(new URL('../world.mjs', import.meta.url), { workerData: { valet, core: announcedBuild.bytes, plugins: pluginsDir, fineDir, anchorZones, mends, ground: groundHanded(ground, { wait: GROUND_WAIT, most: TILES_MOST, players: MOST }) } })
+  const thread: WorldThread = new Worker(new URL('../world.mjs', import.meta.url), { workerData: { valet, core: announcedBuild.bytes, plugins: pluginsDir, fineDir, anchorZones, mends, ground: groundHanded(ground, { wait: GROUND_WAIT, most: TILES_MOST, players: MOST }) } })
   // What was kept: the edits go back into the core in order, and the file is written again as those alone (bodies
   // that were in the air when the world last stopped are lost; where they came from is as they left it).
-  const log = []
+  const log: Frame[] = []
   /** How many more frames there are than those who read have been told of (`keep`). */
   let ahead = 0
   /** The made things, by id: each record, and where in the log the edit that is its cells is. */
-  const things = new Map()
+  const things = new Map<string, ThingPlaced>()
   /**
    * What people did that is no made thing's: someone's edit, laid or dug, a rule's building (by its rule and id, until it
    * is taken down), the cells of a thing whose record went without them. Each {box, boxes}, the box round it and its
    * shape: nothing there is mended.
    */
-  const stays = new Map()
-  const staying = (key: string, edit) => { const boxes = shapeOf(edit), is = { box: boxes.reduce(grow, none()), boxes }, has = stays.get(key); if (has) has.push(is); else stays.set(key, [is]) }
+  const stays = new Map<string, Stays[]>()
+  const staying = (key: string, edit: number[]) => { const boxes: Box[] = shapeOf(edit), is: Stays = { box: boxes.reduce(grow, none()), boxes }, has = stays.get(key); if (has) has.push(is); else stays.set(key, [is]) }
   /** Living things a rider has told something since this process started (#245): until the world's process writes `controls.driven` into the record, which is what lasts (make.mjs `asPut`). */
-  const ridden = new Set()
+  const ridden = new Set<string>()
   /** Ids taken by asks the world has not yet done: two asks may not make the same thing. Each with who asked and how many cells it is, counted against what they may have (`as`). */
-  const coming = new Map()
+  const coming = new Map<string, Coming>()
   /** How many cells a made thing's rows fill: worked out once. */
-  const cellsOf = (t: { cells: number }) => (t.cells ??= cellsIn([0, 0, ...rowsOf(t)]))
+  const cellsOf = (t: ThingPlaced) => (t.cells ??= cellsIn([0, 0, ...rowsOf(t)]))
   /** Ids of things an ask not yet done is taking out, taking up or making again in their place: a second such ask may not take the same thing (#245: two asks at once to make a thing in place of one were both taken, and two things stood where one had; a thing being picked up could be made again under the hand). Held from when an ask is taken to when the world's process says it is done, or refuses it. */
-  const going = new Set()
+  const going = new Set<string>()
   /** The rules, by id, as last put; and what the realm is called. */
-  const rules = new Map()
+  const rules = new Map<string, RuleKept>()
   /** Ids of rules asked for that the world has not yet put in: they count towards the most a world may have. */
-  const awaited = new Set()
-  let realm = { name: '', about: '' }
+  const awaited = new Set<string>()
+  let realm: RealmKept = { name: '', about: '' }
   /** The sky everyone here is under (sky.ts), where whoever started the server asked for one: said to who joins and when it changes, never kept among what was done. */
-  let sky = null
+  let sky: ReturnType<typeof skyKeeper> | null = null
   /** Whether anything in it moves, burns or flows, as its process last said. */
   let moving = false
   /** Whether the world has a rule under the id for talk: the engine's own until the world's file says otherwise (its own rule put there, or the rule taken out). */
@@ -101,11 +336,11 @@ function open(of) {
   // And its hour, if it says one: the world's process has the town's residents out by it, as every page there does.
   const called = () => thread.postMessage({ called: { name: realm.name ?? '', about: realm.about ?? '', hour: typeof realm.look?.hour === 'number' ? realm.look.hour : null, rain: typeof realm.look?.rain === 'number' ? realm.look.rain : null, director: realm.director === true, ...(sky ? { sky: sky.record } : {}), ...(realm.arrive ? { arrive: realm.arrive } : {}) } })
   /** The rows of a thing's cells: the edit it came with, kept once, in the log. */
-  const rowsOf = (t: { at: string | number }) => { const was = JSON.parse(log[t.at].subarray(12).toString('utf8')); return was.cells ?? was.edit.slice(2) }
+  const rowsOf = (t: ThingPlaced) => { const was: CellsKept = JSON.parse(log[t.at].subarray(12).toString('utf8')); return was.cells ?? was.edit.slice(2) }
   /** That edit, or for a thing that lived the one its cells would be. */
-  const editOf = (t: { at: string | number; record: { grain: number } }) => { const was = JSON.parse(log[t.at].subarray(12).toString('utf8')); return was.edit ?? [t.record.grain === 4 ? 3 : t.record.grain === 8 ? 4 : 1, was.cells.length / 5, ...was.cells] }
+  const editOf = (t: ThingPlaced): number[] => { const was: CellsKept = JSON.parse(log[t.at].subarray(12).toString('utf8')); return was.edit ?? [t.record.grain === 4 ? 3 : t.record.grain === 8 ? 4 : 1, was.cells.length / 5, ...was.cells] }
   /** The edit that empties the rows the world keeps for a thing (never rows an asker sends), and the box they fill in the world's cells. */
-  const emptying = (t: { at: string | number; record: { grain: number } }) => {
+  const emptying = (t: ThingPlaced) => {
     const was = editOf(t), per = was[0] === 3 ? 4 : was[0] === 4 ? 8 : 1, box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]
     const edit = was.slice()
     for (let k = 2; k < edit.length; k += 5) {
@@ -118,13 +353,13 @@ function open(of) {
   // A car of the valet (#2447, rules/valet.ts) lasts as long as someone plays with it: what the file holds of it alone
   // (its record with its cells, its coming and going) leaves the file soon after it goes, and a world that starts
   // again starts without them. `of`: which car a frame of the log is of.
-  const PRUNE_AFTER = 60_000, frameOf = new WeakMap(), cleared = new Set()
+  const PRUNE_AFTER = 60_000, frameOf = new WeakMap<Frame, string>(), cleared = new Set<string | undefined>()
   let pruning: NodeJS.Timeout | null = null
-  const note = (ask, at: number) => {
+  const note = (ask: Ask, at: number) => {
     if (mends) {
       const built = ask.built ? `${ask.built.rule}/${ask.built.id}` : ''
       if (ask.built?.gone) stays.delete(built)
-      else if (theirs(ask)) staying(built, ask.edit)
+      else if (theirs(ask)) staying(built, ask.edit!)
       const went = ask.gone && !ask.edit && things.get(ask.gone)
       if (went && !lives(went.record) && !went.record.held) staying('', editOf(went))
     }
@@ -139,14 +374,16 @@ function open(of) {
     }
     // Picked up, a thing's record says who holds it; put down, where it now stands, and its cells are the rows of that ask.
     else if (ask.hold !== undefined) { const t = things.get(ask.hold); if (t) t.record.held = ask.by; going.delete(ask.hold) }
-    else if (ask.put !== undefined) { const t = things.get(ask.put); if (t) { delete t.record.held; if (ask.thing?.at) t.record.at = ask.thing.at; if (ask.box) t.box = ask.box; t.shape = null; t.at = at; if (ask.edit?.[0] === 3 || ask.edit?.[0] === 4) t.record.grain = ask.edit[0] === 3 ? 4 : 8; else delete t.record.grain } }
+    // (Done, `put` is the thing's id.)
+    else if (ask.put !== undefined) { const t = things.get(ask.put as string); if (t) { delete t.record.held; if (ask.thing?.at) t.record.at = ask.thing.at; if (ask.box) t.box = ask.box; t.shape = null; t.at = at; if (ask.edit?.[0] === 3 || ask.edit?.[0] === 4) t.record.grain = ask.edit[0] === 3 ? 4 : 8; else delete t.record.grain } }
     else if (ask.gone) { things.delete(ask.gone); going.delete(ask.gone); if (VALET_ID.test(ask.gone)) { cleared.add(ask.gone); pruning ??= setTimeout(prune, PRUNE_AFTER).unref() } }
-    else if (ask.thing && (ask.edit || ask.cells)) { things.set(ask.thing.id, { record: ask.thing, box: ask.box, at }); coming.delete(ask.thing.id) }
-    else if (ask.thing && things.has(ask.thing.id)) Object.assign(things.get(ask.thing.id).record, ask.thing)
+    // (With its cells a thing's record is whole.)
+    else if (ask.thing && (ask.edit || ask.cells)) { things.set(ask.thing.id, { record: ask.thing as ThingKept, box: ask.box, at }); coming.delete(ask.thing.id) }
+    else if (ask.thing && things.has(ask.thing.id)) Object.assign(things.get(ask.thing.id)!.record, ask.thing)
   }
   sweep(worldFile)
   if (existsSync(worldFile)) {
-    const all = readFileSync(worldFile), bad = []
+    const all = readFileSync(worldFile), bad: [from: number, to: number][] = []
     for (const { kind, is, bad: some } of framesIn(all)) {
       if (some) { bad.push(some); continue }
       let k = is
@@ -165,19 +402,19 @@ function open(of) {
   for (const t of things.values()) if (t.record.controls?.motor) thread.postMessage({ revive: { id: t.record.id, name: t.record.name, controls: t.record.controls, rows: rowsOf(t) } })
   for (const t of things.values()) if (t.record.affordances || t.record.behaviour?.affordances) thread.postMessage({ made: t.record })
   // The rules the world had are put in again, each as it was last put: their actors come back when each starts.
-  let peopleKept = {}
+  let peopleKept: Record<string, unknown> = {}
   try { const read = JSON.parse(readFileSync(peopleFile, 'utf8')); if (read && typeof read === 'object' && !Array.isArray(read)) peopleKept = read } catch { /* none kept, or not readable: the rules start with nothing */ }
   // The engine's plugins first: a rule started again must find what it used (the world's process holds rules until they are in).
   let down = ''
   /** What each plugin's page side was last given, as a frame, by the plugin's name: for whoever joins. */
-  const pluginStates = new Map()
+  const pluginStates = new Map<string, Frame>()
   const plug = async () => {
     const n = questions++
-    const m = await new Promise((resolve) => {
+    const m = await new Promise<Answered<'plugins'>>((resolve) => {
       if (down) return resolve({ error: 'the world has stopped', plugged: [] })
       waiting.set(n, resolve)
       // One that is wrong on disk is asked for as the version that is in: it stays.
-      thread.postMessage({ plugins: getPlugins().filter((p) => p.world && (!p.error || plugged.get(p.name)?.v)).map((p) => ({ name: p.name, v: p.error ? plugged.get(p.name).v : p.world })), id: n })
+      thread.postMessage({ plugins: getPlugins().filter((p) => p.world && (!p.error || plugged.get(p.name)?.v)).map((p) => ({ name: p.name, v: p.error ? plugged.get(p.name)!.v : p.world })), id: n })
     })
     if (m.error) return []
     for (const l of m.plugged) plugged.set(l.name, { v: l.v, does: l.does, ms: l.ms, error: l.error })
@@ -199,20 +436,20 @@ function open(of) {
   if (peopleKept['~talk']) thread.postMessage({ talked: peopleKept['~talk'] })
   for (const rule of rules.values()) thread.postMessage({ rule, kept: peopleKept[rule.id] })
   /** Which body of the core each living thing is now, by the thing's id: told to every page as it joins. */
-  const living = new Map()
+  const living = new Map<string, number>()
   /** What each car was whose wreck lies about, by the body it had: told to every page as it joins (#2590). */
-  const wrecks = new Map()
+  const wrecks = new Map<number, Wreck>()
   /** Who reads the stream (newest.ts `Reader`): told in order all that is said once, and of where things are the newest. */
   const readers = new Set<Reader>()
-  const show = (kind: number, payload: Buffer<ArrayBuffer>, n = 0) => { const f = frame(kind, n, payload); for (const r of readers) r.show(kind, f); return f }
-  const tell = (kind: number, payload: Buffer<ArrayBuffer>) => { const f = frame(kind, 0, payload); for (const r of readers) r.tell(kind, f); return f }
-  const json = (v) => Buffer.from(JSON.stringify(v))
+  const show = (kind: number, payload: Buffer, n = 0) => { const f = frame(kind, n, payload); for (const r of readers) r.show(kind, f); return f }
+  const tell = (kind: number, payload: Buffer) => { const f = frame(kind, 0, payload); for (const r of readers) r.tell(kind, f); return f }
+  const json = (v: unknown) => Buffer.from(JSON.stringify(v))
   /** What someone's weapon fired, for whoever reads now: their pages draw it and play it. Never kept. */
-  const relay = (by, shots: readonly Shot[]) => { const seen = seenShots(shots); if (seen.length) tell(SHOTS, json({ by, shots: seen })) }
+  const relay = (by: string, shots: readonly Shot[]) => { const seen = seenShots(shots); if (seen.length) tell(SHOTS, json({ by, shots: seen })) }
   /** Where each person was last told to be, and when. */
-  const told = new Map()
+  const told = new Map<string, { is: string; at: number }>()
   /** A rider is told of by their page and again by what they ride, ten times a second each: said just the same, it is said once a second, as a page needs to know they are still here (page/presence.ts). */
-  const here = (who) => {
+  const here = (who: Someone) => {
     const now = performance.now(), is = JSON.stringify(who), was = told.get(who.by)
     if (was?.is === is && now - was.at < 900) return
     if (who.gone) told.delete(who.by); else told.set(who.by, { is, at: now })
@@ -220,26 +457,26 @@ function open(of) {
   }
   // A receipt belongs to one notification on one live stream. No player IDs
   // or history are needed. Passive readers remain unconfirmed until they leave.
-  const coreReports = new WeakMap<Reader, { receipt: string; state: string }>()
+  const coreReports = new WeakMap<Reader, CoreReport>()
   function announceCore(reader: Reader) {
     const receipt = randomUUID()
     coreReports.set(reader, { receipt, state: 'unconfirmed' })
     reader.tell(PLUGGED, frame(PLUGGED, 0, json({ core: announcedBuild.core, receipt })))
   }
   /** What the rules offer people to do, as last said: a frame for whoever joins. */
-  let extractionFrame: Buffer<ArrayBuffer> | null = null
-  let offered: Buffer<ArrayBuffer> | null = null, showing: Buffer<ArrayBuffer> | null = null, bodied: Buffer<ArrayBuffer> | null = null
+  let extractionFrame: Frame | null = null
+  let offered: Frame | null = null, showing: Frame | null = null, bodied: Frame | null = null
   /**
    * Something done, for good: into the log and the file, and to all who read. To a page that has joined, a frame's number may
    * go back but never skip (link.ts): folded, what was done can be more frames than it was, and the next is numbered on
    * from the last they heard (`ahead`).
    */
-  const keep = (kind: number, payload: Buffer<ArrayBuffer>, of) => {
+  const keep = (kind: number, payload: Buffer, of?: string) => {
     const n = log.length, f = frame(kind, n, payload), told = ahead ? frame(kind, n - ahead, payload) : f
     if (of) frameOf.set(f, of)
     log.push(f)
     logBytes += f.length
-    try { appendFileSync(worldFile, f) } catch (e) { if (!closing || e?.code !== 'ENOENT') throw e }
+    try { appendFileSync(worldFile, f) } catch (e) { if (!closing || (e as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw e }
     for (const r of readers) r.tell(kind, told)
     foldSoon()
   }
@@ -247,7 +484,7 @@ function open(of) {
   function prune() {
     pruning = null
     if (closing || down) return
-    try { shorten(log.flatMap((f, i) => (cleared.has(frameOf.get(f)) ? [] : [[i, f]]))); cleared.clear() } catch (e) { console.error(`the cars that went were not taken out of the world's file: ${e.stack ?? e}`) }
+    try { shorten(log.flatMap((f, i) => (cleared.has(frameOf.get(f)) ? [] : [[i, f]]))); cleared.clear() } catch (e) { console.error(`the cars that went were not taken out of the world's file: ${(e as Error).stack ?? e}`) }
   }
   function compact() {
     const began = performance.now(), had = log.length, bytes = logBytes, left = compacted(log)
@@ -256,15 +493,15 @@ function open(of) {
     console.log(`the file of ${of.id === HOME ? 'the shared world' : `the realm ${of.id}`} was compacted: ${had} frames to ${log.length}, ${bytes} bytes to ${logBytes}, in ${(performance.now() - began).toFixed(0)} ms`)
   }
   /** What is sent for a frame of folded rows, to a page that can read it packed (fold.ts). */
-  const packs = new WeakMap()
-  const renumbered = (f: WeakKey, i: number) => { const out = Buffer.from(f), car = frameOf.get(f), packed = packs.get(f); out.writeUInt32LE(i, 4); if (car) frameOf.set(out, car); if (packed) packs.set(out, packed); return out }
+  const packs = new WeakMap<Frame, Buffer>()
+  const renumbered = (f: Frame, i: number): Frame => { const out = Buffer.from(f), car = frameOf.get(f), packed = packs.get(f); out.writeUInt32LE(i, 4); if (car) frameOf.set(out, car); if (packed) packs.set(out, packed); return out }
   /** How often the file was made shorter, so work begun on what it was is known for old; the fold under way; how big the file is to be for the next. */
   let shortened = 0, folding: NodeJS.Timeout | null = null, foldAt = FOLD_LEAST, stopFold: (() => Promise<number>) | null = null
   /** Has the file folded once it is as big as `foldAt`: what was done to its cells, as the last word on each (fold.ts). */
   function foldSoon(wait = FOLD_APART) {
     if (folding || closing || down || logBytes < foldAt) return
     // One that was not to be (the file was made shorter by someone else meanwhile) is tried again as soon as it may; one that failed, once there is more.
-    folding = setTimeout(() => foldNow().then((done) => { if (done) foldAt = foldNext(logBytes) }, (e) => { foldAt = foldNext(logBytes); console.error(`the world's file was not folded: ${e.stack ?? e}`) }).finally(() => { folding = null; foldSoon() }), wait)
+    folding = setTimeout(() => foldNow().then((done) => { if (done) foldAt = foldNext(logBytes) }, (e) => { foldAt = foldNext(logBytes); console.error(`the world's file was not folded: ${(e as Error).stack ?? e}`) }).finally(() => { folding = null; foldSoon() }), wait)
     folding.unref()
   }
   async function foldNow() {
@@ -277,30 +514,30 @@ function open(of) {
       // (Made shorter by someone else meanwhile, it is another file, and what was read of it may be neither.)
       const made = await work.done.catch((e) => { if (turn === shortened) throw e })
       if (!made || closing || down || turn !== shortened) return false
-      const { frames, was } = made, now = new Map<number, string | number>()
-      was.forEach((old: number, i: string | number) => { if (old >= 0) { now.set(old, i); const car = frameOf.get(log[old]); if (car) frameOf.set(frames[i], car) } if (made.packs[i]) packs.set(frames[i], made.packs[i]) })
+      const { frames, was } = made, now = new Map<number, number>()
+      was.forEach((old, i) => { if (old >= 0) { now.set(old, i); const car = frameOf.get(log[old]); if (car) frameOf.set(frames[i], car) } if (made.packs[i]) packs.set(frames[i], made.packs[i]) })
       // What was done meanwhile goes behind it, and it takes the old one's place, all at once.
       const kept = frames.length, tail = log.slice(count).map((f, i) => renumbered(f, kept + i))
       install(made, Buffer.concat(tail), worldFile)
       lent?.took()
-      relog([...frames, ...tail], (at: number) => (at < count ? now.get(at) : at - count + kept), (n: number) => n - count + kept)
+      relog([...frames, ...tail], (at: number) => (at < count ? now.get(at)! : at - count + kept), (n: number) => n - count + kept)
     } finally { stopFold = null; rmSync(work.into, { force: true }); shorter?.on(0) }
     console.log(`the file of ${of.id === HOME ? 'the shared world' : `the realm ${of.id}`} was folded: ${count} frames, ${bytes} bytes, and now ${log.length}, ${logBytes} bytes, in ${(performance.now() - began).toFixed(0)} ms`)
     return true
   }
   /** Has the world's file, and what a page that joins is sent, be these frames of it alone: [which it was, the frame]. */
-  function shorten(left) {
+  function shorten(left: Left[]) {
     const now = new Map(left.map(([was], i) => [was, i]))
-    const next = left.map(([, f], i: number) => renumbered(f, i))
+    const next = left.map(([, f], i) => renumbered(f, i))
     replace(worldFile, Buffer.concat(next))
     // (A thing's cells are a frame of its own, which is never cut: it is only somewhere else now.)
-    relog(next, (at) => now.get(at), (n: number) => { let of = 0; while (of < left.length && left[of][0] < n) of++; return of })
+    relog(next, (at) => now.get(at)!, (n: number) => { let of = 0; while (of < left.length && left[of][0] < n) of++; return of })
   }
   /**
    * What was done is these frames now, as the world's file already is; `where`: the place of a frame that was at a place;
    * `first`: how many of them the first so many of the old ones are.
    */
-  function relog(next, where, first) {
+  function relog(next: Frame[], where: (at: number) => number, first: (n: number) => number) {
     shortened++
     shorter?.renumbered(first)
     ahead = Math.max(0, next.length - (log.length - ahead))
@@ -311,18 +548,18 @@ function open(of) {
   }
   /** The file made shorter by what has been mended (if it is to be folded as well, that is done in between), and whether the world's process has places it has not yet tried to mend. */
   const shorter = mends && mended({
-    log, file: worldFile, own: (f: WeakKey) => frameOf.has(f), renumbered, relog, turn: () => shortened, folding: () => !!stopFold,
-    became: (f: WeakKey, out: WeakKey) => { const car = frameOf.get(f); if (car) frameOf.set(out, car) },
-    rested() { if (stopFold) return; clearTimeout(folding); folding = null; foldSoon(0) },
-    say: (what) => console.log(`the file of ${of.id === HOME ? 'the shared world' : `the realm ${of.id}`} ${what}`),
+    log, file: worldFile, own: (f: Frame) => frameOf.has(f), renumbered, relog, turn: () => shortened, folding: () => !!stopFold,
+    became: (f: Frame, out: Frame) => { const car = frameOf.get(f); if (car) frameOf.set(out, car) },
+    rested() { if (stopFold) return; clearTimeout(folding!); folding = null; foldSoon(0) },
+    say: (what: string) => console.log(`the file of ${of.id === HOME ? 'the shared world' : `the realm ${of.id}`} ${what}`),
   })
   let mendsWait = false
-  const heardMends = ({ ask, n, mended: boxes, waiting }) => {
+  const heardMends = ({ ask, n, mended: boxes, waiting }: Extract<FromWorld, { mends: object }>['mends']) => {
     if (ask) {
       const stand = [...things.values()].filter((t) => !lives(t.record) && !t.record.held).map((t) => ({ box: t.box ??= emptying(t).box, get boxes() { return t.shape ??= shapeOf(editOf(t)) } }))
       thread.postMessage({ mends: { n, built: nearTo(ask, [...stand, ...[...stays.values()].flat()]) } })
     }
-    if (boxes) shorter.done(boxes)
+    if (boxes) shorter!.done(boxes)
     if (waiting !== undefined) mendsWait = waiting
   }
   const minds = door({ send, answer: (thought) => thread.postMessage({ thought }), voiced: (voiced) => {
@@ -332,11 +569,11 @@ function open(of) {
   } })
   thread.on('message', (m) => {
     // An object of an address's release the world's process has not on disk (#526): asked of the host once for every world here.
-    if (m.wants) return void ground.fetchOnce(m.wants.url).then((got) => { if (!down) thread.postMessage({ got: { n: m.wants.n, ...got } }) })
+    if (m.wants) return void ground!.fetchOnce(m.wants.url).then((got) => { if (!down) thread.postMessage({ got: { n: m.wants.n, ...got } }) })
     if (m.id !== undefined) { waiting.get(m.id)?.(m); waiting.delete(m.id); return }
     // What the anchor zones remember (#226), written beside the world's file; and the file compacted after heals.
     if (m.anchorsKept !== undefined) { try { replace(anchorsFile(worldFile), m.anchorsKept) } catch (e) { console.error(`the anchor zones were not kept: ${e}`) } return }
-    if (m.compact) { try { compact() } catch (e) { console.error(`the world's file was not compacted: ${e.stack ?? e}`) } return }
+    if (m.compact) { try { compact() } catch (e) { console.error(`the world's file was not compacted: ${(e as Error).stack ?? e}`) } return }
     if (m.mends) return heardMends(m.mends)
     // An actor was asked to think (#264): handed to whoever voices this world. This server runs no model.
     if (m.think) return minds.think(m.think)
@@ -387,7 +624,7 @@ function open(of) {
       resolve({ id, error: why, status: 503, plugged: [] })
     }
   }
-  const died = (why) => {
+  const died = (why: unknown) => {
     if (down) return
     down = String(why || 'the world stopped')
     moving = false
@@ -401,7 +638,7 @@ function open(of) {
   thread.on('error', (e) => died(e))
   thread.on('exit', (code) => { if (!closing) died(`the world thread exited (${code})`) })
   let asked = 0, since = Date.now(), seated = 0, seatedSince = Date.now(), driven = 0, drivenSince = Date.now(), socialed = 0, socialSince = Date.now()
-  const body = async (req: { method: string }, most: number) => { const parts = []; let size = 0; for await (const chunk of req) { size += chunk.length; if (size > most) return null; parts.push(chunk) } try { return JSON.parse(Buffer.concat(parts).toString('utf8')) } catch { return undefined } }
+  const body: OpenWorld['body'] = async (req, most) => { const parts: Buffer[] = []; let size = 0; for await (const chunk of req) { size += chunk.length; if (size > most) return null; parts.push(chunk) } try { return JSON.parse(Buffer.concat(parts).toString('utf8')) } catch { return undefined } }
   world = {
     body,
     /** Whether nobody reads it, nothing waits for its answer, nothing in it moves and (the shared city) nothing waits to be mended — or its thread died: it may then be stopped or restarted. */
@@ -420,7 +657,7 @@ function open(of) {
       if (workerAlive) {
         const fid = questions++
         await Promise.race([
-          new Promise((resolve) => { waiting.set(fid, resolve); thread.postMessage({ flushDamage: true, id: fid }) }),
+          new Promise<Answered<'flushDamage'>>((resolve) => { waiting.set(fid, resolve); thread.postMessage({ flushDamage: true, id: fid }) }),
           new Promise((r) => setTimeout(r, 1000)),
         ])
         waiting.delete(fid)
@@ -434,7 +671,7 @@ function open(of) {
     },
     guide: async (res) => { await plugging; send(res, 200, guide()) },
     /** The sky everyone here is under: as it is now, or changed (the door lets only an admin ask, door.mjs `sky`). */
-    async sky(req: { method: string }, res) {
+    async sky(req, res) {
       if (!sky) return send(res, 404, 'this world has no sky of its own')
       if (req.method === 'POST') {
         const why = sky.set(await body(req, 1024))
@@ -452,25 +689,25 @@ function open(of) {
       return announcedBuild.core === version ? announcedBuild.bytes : null
     },
     coreStatus() {
-      const counts = { core: announcedBuild.core, unconfirmed: 0, retrying: 0, applied: 0, failed: 0,
+      const counts: CoreCounts = { core: announcedBuild.core, unconfirmed: 0, retrying: 0, applied: 0, failed: 0,
         workers: { sectors: {}, shadow: {} } }
       for (const reader of readers) {
         const report = coreReports.get(reader)
         if (!report) continue
         counts[report.state]++
-        for (const name of ['sectors','shadow']) {
+        for (const name of ['sectors','shadow'] as const) {
           const build = report[name] ?? 'unknown'
           counts.workers[name][build] = (counts.workers[name][build] ?? 0) + 1
         }
       }
       return counts
     },
-    async reportCore(req: { method: string }, res) {
+    async reportCore(req, res) {
       const reply = await body(req, 320)
-      if (typeof reply?.receipt !== 'string' || !['retrying', 'applied', 'failed'].includes(reply.state)) return send(res, 400, 'invalid core report')
+      if (typeof reply?.receipt !== 'string' || !['retrying', 'applied', 'failed'].includes(reply.state as string)) return send(res, 400, 'invalid core report')
       const workerUpdate = reply.sequence !== undefined || reply.sectors !== undefined || reply.shadow !== undefined
-      const valid = (value: string) => typeof value === 'string' && /^(?:[a-f0-9]{64}|stock|other|idle|pending|failed|mixed)$/.test(value)
-      if (workerUpdate && (reply.state !== 'applied' || !Number.isSafeInteger(reply.sequence) || reply.sequence < 1
+      const valid = (value: unknown) => typeof value === 'string' && /^(?:[a-f0-9]{64}|stock|other|idle|pending|failed|mixed)$/.test(value)
+      if (workerUpdate && (reply.state !== 'applied' || !Number.isSafeInteger(reply.sequence) || (reply.sequence as number) < 1
         || !valid(reply.sectors) || !valid(reply.shadow))) return send(res, 400, 'invalid worker builds')
       for (const reader of readers) {
         const report = coreReports.get(reader)
@@ -494,12 +731,12 @@ function open(of) {
       // The world's process stops its core and starts the new one, and says when it has: everything the old core
       // logged has reached this process by then (it was said first), so the history sent back is whole. Anything
       // asked meanwhile waits in the world's process until its history is in, and is done once, after.
-      const ready = await new Promise((resolve) => { waiting.set(first, resolve); thread.postMessage({ swap: bytes, id: first }) })
+      const ready = await new Promise<Answered<'swap'>>((resolve) => { waiting.set(first, resolve); thread.postMessage({ swap: bytes, id: first }) })
       if (ready.error || ready.ready?.error) return { edits: 0, error: ready.error || ready.ready.error, all: Number((performance.now() - began).toFixed(1)) }
       let edits = 0
       for (const f of log) { const k = kept(f.readUInt32LE(0), f.subarray(12)); if (k?.edit) { thread.postMessage({ replay: k.edit, built: k.ask?.built, loose: mendable(k.ask) }); edits++ } }
       for (const t of things.values()) if (t.record.controls?.motor) thread.postMessage({ revive: { id: t.record.id, name: t.record.name, controls: t.record.controls, rows: rowsOf(t) } })
-      const m = await new Promise((resolve) => { waiting.set(n, resolve); thread.postMessage({ swapped: true, id: n }) })
+      const m = await new Promise<Answered<'swapped'>>((resolve) => { waiting.set(n, resolve); thread.postMessage({ swapped: true, id: n }) })
       if (m.error) return { edits, error: m.error, all: Number((performance.now() - began).toFixed(1)) }
       return { edits, ...m.swapped, all: Number((performance.now() - began).toFixed(1)) }
     },
@@ -509,7 +746,7 @@ function open(of) {
       if (down) return send(res, 503, 'the world has stopped')
       if (!place(at)) return send(res, 400, 'a place is x, y and z, whole numbers of cells')
       const id = questions++
-      const m = await new Promise((resolve) => { waiting.set(id, resolve); thread.postMessage({ at, id }) })
+      const m = await new Promise<Answered<'at'>>((resolve) => { waiting.set(id, resolve); thread.postMessage({ at, id }) })
       if (m.error) return send(res, 503, m.error)
       send(res, 200, JSON.stringify({ kind: m.kind, material: m.kind & 15, colour: m.kind >> 8, rubble: (m.kind & 16) !== 0, ground: m.ground }), MIME_TYPES['.json'])
     },
@@ -519,7 +756,7 @@ function open(of) {
       if (down) return send(res, 503, 'the world has stopped')
       if (!place([x, y, z]) || ![dx, dy, dz].every(Number.isFinite) || !(Math.hypot(dx, dy, dz) > 0)) return send(res, 400, 'a look is from x, y and z (whole cells) along dx, dy and dz')
       const id = questions++
-      const m = await new Promise((resolve) => { waiting.set(id, resolve); thread.postMessage({ look: { from: [x + 0.5, y + 0.5, z + 0.5], to: [dx, dy, dz] }, id }) })
+      const m = await new Promise<Answered<'look'>>((resolve) => { waiting.set(id, resolve); thread.postMessage({ look: { from: [x + 0.5, y + 0.5, z + 0.5], to: [dx, dy, dz] }, id }) })
       if (m.error) return send(res, 503, m.error)
       send(res, 200, JSON.stringify({ at: m.at, kind: m.kind, material: m.kind & 15, colour: m.kind >> 8, rubble: (m.kind & 16) !== 0, far: m.far }), MIME_TYPES['.json'])
     },
@@ -529,12 +766,12 @@ function open(of) {
       if (down) return send(res, 503, 'the world has stopped')
       if (![x0, z0, x1, z1, y].every((v) => whole(v)) || !(x0 < x1 && z0 < z1) || (x1 - x0) * (z1 - z0) > TOPS_MOST) return send(res, 400, `tops are of a rectangle x0, z0 to x1, z1 (not included) of at most ${TOPS_MOST} columns, looked for down from y`)
       const id = questions++
-      const m = await new Promise((resolve) => { waiting.set(id, resolve); thread.postMessage({ tops: { box: [x0, z0, x1, z1], from: y }, id }) })
+      const m = await new Promise<Answered<'tops'>>((resolve) => { waiting.set(id, resolve); thread.postMessage({ tops: { box: [x0, z0, x1, z1], from: y }, id }) })
       if (m.error) return send(res, 503, m.error)
-      send(res, 200, JSON.stringify({ high: m.high, material: m.kinds.map((k: number) => k & 15) }), MIME_TYPES['.json'])
+      send(res, 200, JSON.stringify({ high: m.high, material: m.kinds.map((k) => k & 15) }), MIME_TYPES['.json'])
     },
     /** Where a page's own body is: the world tells everyone, and keeps it for five seconds. */
-    async here(req: { method: string }, res) {
+    async here(req, res) {
       const b = await body(req, 1024)
       const by = text(b?.by, 24)
       if (by.includes('/')) return send(res, 400, 'a name with "/" in it is an actor of a rule: use another')
@@ -553,47 +790,47 @@ function open(of) {
       // A stranger's (the door says which) is held to how fast anybody can go, and answered with where the world has them
       // (rules/honest-place.ts): `at`, their eyes, and `held` if that is not where they say. A world too busy to say does not keep them waiting.
       const judged = b.stranger === true, id = judged ? questions++ : undefined
-      const answered = judged ? new Promise((resolve) => { const timer = setTimeout(() => { waiting.delete(id); resolve(null) }, HERE_WAITS); waiting.set(id, (m) => { clearTimeout(timer); resolve(m) }) }) : null
+      const answered = judged ? new Promise<Answered<'here'> | null>((resolve) => { const timer = setTimeout(() => { waiting.delete(id!); resolve(null) }, HERE_WAITS); waiting.set(id!, (m: Answered<'here'>) => { clearTimeout(timer); resolve(m) }) }) : null
       thread.postMessage({ id, here: { by, ...(judged ? { judged, ...(Number.isSafeInteger(b.travel) && b.travel >= 0 ? { travel: b.travel } : {}) } : {}), name: text(b.name, 24) || by, at: b.at, yaw: b.yaw ?? 0, ...(skin ? { skin } : {}), ...(act && b.seq !== undefined ? { act } : {}), ...(b.seq !== undefined ? { seq: b.seq } : {}), ...(emote && b.seq !== undefined ? { emote } : {}), ...(long > 1e-6 ? { frame: q.map((v: number) => Number((v / long).toFixed(4))) } : {}) } })
       const has = await answered
       send(res, 202, has?.at ? JSON.stringify({ at: has.at, ...(has.held ? { held: true } : {}) }) : '{}', MIME_TYPES['.json'])
     },
     /** Someone does something a rule offers (rules/hands.ts): the rule hears it, with what the aim met. */
-    async act(req: { method: string }, res) {
+    async act(req, res) {
       if (down) return send(res, 503, 'the world has stopped')
-      const b = await body(req, 1024), by = text(b?.by, 24), three = (a, most: number) => Array.isArray(a) && a.length === 3 && a.every((v) => Number.isFinite(v) && Math.abs(v) <= most)
+      const b = await body(req, 1024), by = text(b?.by, 24), three = (a: unknown, most: number): a is Vec3 => Array.isArray(a) && a.length === 3 && a.every((v) => Number.isFinite(v) && Math.abs(v) <= most)
       if (!b || !by || by.includes('/')) return send(res, 400, 'say who you are: "by"')
       if (typeof b.rule !== 'string' || typeof b.id !== 'string' || b.rule.length > 24 || b.id.length > 24) return send(res, 400, 'which thing is done is "rule" and "id", as it was offered')
       if (!three(b.from, 2 ** 30) || !three(b.to, 1e6) || !b.to.some((v: number) => v !== 0)) return send(res, 400, 'an aim is "from": [x, y, z] (the eyes) and "to": [dx, dy, dz] (the way they look)')
       const id = questions++
-      const { error, status } = await new Promise((resolve) => { waiting.set(id, resolve); thread.postMessage({ act: { by, rule: b.rule, id: b.id, phase: b.phase === 'up' ? 'up' : 'down', from: b.from, to: b.to }, id }) })
+      const { error, status } = await new Promise<Answered<'act'>>((resolve) => { waiting.set(id, resolve); thread.postMessage({ act: { by, rule: b.rule, id: b.id, phase: b.phase === 'up' ? 'up' : 'down', from: b.from, to: b.to }, id }) })
       if (error) return send(res, status || 409, error)
       send(res, 202, '{"done":true}', MIME_TYPES['.json'])
     },
     /** Passive mode (#2447, rules/passive.ts): someone goes passive, leaves it, or is back from the hospital. */
-    async passive(req: { method: string }, res) {
+    async passive(req, res) {
       if (down) return send(res, 503, 'the world has stopped')
       const b = await body(req, 256), by = text(b?.by, 24)
       if (!b || !by || by.includes('/')) return send(res, 400, 'say who you are: "by"')
       if ((b.on === undefined) === (b.back === undefined) || (b.on !== undefined && typeof b.on !== 'boolean') || (b.back !== undefined && b.back !== true)) return send(res, 400, 'passive mode is "on": true or false, or "back": true')
       const id = questions++
-      const { error, status, ...m } = await new Promise((resolve) => { waiting.set(id, resolve); thread.postMessage({ passive: { by, ...(b.back ? { back: true } : { on: b.on }) }, id }) })
+      const { error, status, ...m } = await new Promise<Answered<'passive'>>((resolve) => { waiting.set(id, resolve); thread.postMessage({ passive: { by, ...(b.back ? { back: true } : { on: b.on }) }, id }) })
       if (error) return send(res, status || 409, error)
       send(res, 200, JSON.stringify({ passive: m.passive, ...(m.ends ? { ends: m.ends } : {}), ...(m.wait ? { wait: m.wait } : {}) }), MIME_TYPES['.json'])
     },
     /** Someone picks from a choice a rule shows them (rules/hands.ts): the rule hears which. */
-    async pick(req: { method: string }, res) {
+    async pick(req, res) {
       if (down) return send(res, 503, 'the world has stopped')
       const b = await body(req, 1024), by = text(b?.by, 24)
       if (!b || !by || by.includes('/')) return send(res, 400, 'say who you are: "by"')
       if (![b.rule, b.id, b.pick].every((v) => typeof v === 'string' && v.length <= 24)) return send(res, 400, 'a pick is "rule" and "id" (what is shown) and "pick" (which of its picks)')
       const id = questions++
-      const { error, status } = await new Promise((resolve) => { waiting.set(id, resolve); thread.postMessage({ pick: { by, rule: b.rule, id: b.id, pick: b.pick }, id }) })
+      const { error, status } = await new Promise<Answered<'pick'>>((resolve) => { waiting.set(id, resolve); thread.postMessage({ pick: { by, rule: b.rule, id: b.id, pick: b.pick }, id }) })
       if (error) return send(res, status || 409, error)
       send(res, 202, '{"done":true}', MIME_TYPES['.json'])
     },
     /** Something a body does or asks (world.mjs `seat`): the world answers. */
-    async seat(op: string, from, res) {
+    async seat(op, from, res) {
       if (down) return send(res, 503, 'the world has stopped')
       if (from === null) return send(res, 413, 'too much')
       const now = Date.now()
@@ -602,14 +839,14 @@ function open(of) {
       const by = text(from?.by, 24)
       if (!by) return send(res, 400, 'say who you are: "by" is your name, up to 24 characters')
       if (by.includes('/')) return send(res, 400, 'a name with "/" in it is an actor of a rule: use another')
-      const m = { op, by }
+      const m: SeatAsk = { op, by }
       if (op === 'join' && from.at !== undefined) { if (!Array.isArray(from.at) || from.at.length !== 2 || !from.at.every((v) => whole(v))) return send(res, 400, 'a place to join at is [x, z], whole cells'); m.at = from.at }
       if (op === 'walk') { if (!Array.isArray(from.to) || from.to.length !== 2 || !from.to.every((v) => whole(v))) return send(res, 400, 'where to walk is "to": [x, z], whole cells'); m.to = from.to }
       if (op === 'turn') { if (!Number.isFinite(from.yaw) || Math.abs(from.yaw) > 100) return send(res, 400, 'a turn is "yaw": radians from north towards east'); m.yaw = from.yaw }
       if (op === 'say') { m.text = text(from.text, 200); if (!m.text) return send(res, 400, 'what you say is "text": up to 200 characters') }
       if (op === 'around') { m.since = Number(from.since) || 0; m.within = Number(from.within) || 0 }
       const id = questions++
-      const { id: _, error, status, ...answer } = await new Promise((resolve) => { waiting.set(id, resolve); thread.postMessage({ seat: m, id }) })
+      const { id: _, error, status, ...answer } = await new Promise<Answered<'seat'>>((resolve) => { waiting.set(id, resolve); thread.postMessage({ seat: m, id }) })
       if (error) return send(res, status || 409, error)
       send(res, 200, JSON.stringify(answer), MIME_TYPES['.json'])
     },
@@ -629,25 +866,25 @@ function open(of) {
       if (id !== null) return rules.has(id) ? send(res, 200, JSON.stringify(rules.get(id)), MIME_TYPES['.json']) : id === TALK.id && talks ? send(res, 200, JSON.stringify(TALK), MIME_TYPES['.json']) : send(res, 404, 'no rule of that id is in the world')
       if (down) return send(res, 503, 'the world has stopped')
       const n = questions++
-      const m = await new Promise((resolve) => { waiting.set(n, resolve); thread.postMessage({ rules: true, id: n }) })
+      const m = await new Promise<Answered<'rules'>>((resolve) => { waiting.set(n, resolve); thread.postMessage({ rules: true, id: n }) })
       if (m.error) return send(res, m.status || 503, m.error)
       // The rule the engine gives every world (talk) is not one of the world's own: listed only when asked for.
       send(res, 200, JSON.stringify(url.searchParams.has('given') ? m.rules : m.rules.filter((r) => !r.given)), MIME_TYPES['.json'])
     },
     /** A helper that voices this world asks what its people were asked to think, and answers (mind/door.ts). */
-    minds: (url: Pick<URL, "searchParams">, res: ServerResponse<IncomingMessage>) => (down ? send(res, 503, 'the world has stopped') : minds.take(url, res)),
-    mind: async (req: { method: string }, res: ServerResponse<IncomingMessage>) => { const b = await body(req, 4096); return down ? send(res, 503, 'the world has stopped') : minds.mind(b, res) },
+    minds: (url, res) => (down ? send(res, 503, 'the world has stopped') : minds.take(url, res)),
+    mind: async (req, res) => { const b = await body(req, 4096); return down ? send(res, 503, 'the world has stopped') : minds.mind(b, res) },
     realm: (res) => send(res, 200, JSON.stringify({ ...realm, ...(sky ? { look: { ...realm.look, sky: sky.record } } : {}), ...(ground && !realm.arrive ? { arrive: groundWord().arrive } : {}), rules: [...rules.keys()] }), MIME_TYPES['.json']),
     /** Live living-city telemetry snapshot (#164): heat, witnesses, crowd mood, Smart Objects, directorBrief. */
     async city(res) {
       if (down) return send(res, 503, 'the world has stopped')
       const id = questions++
-      const m = await new Promise((resolve) => { waiting.set(id, resolve); thread.postMessage({ city: true, id }) })
+      const m = await new Promise<Answered<'city'>>((resolve) => { waiting.set(id, resolve); thread.postMessage({ city: true, id }) })
       if (m.error) return send(res, 503, m.error)
       send(res, 200, JSON.stringify(m.city), MIME_TYPES['.json'])
     },
     /** 0 ms contextual social exchange & witness interception (#164). */
-    async social(req: { method: string }, res) {
+    async social(req, res) {
       if (down) return send(res, 503, 'the world has stopped')
       const now = Date.now()
       if (now - socialSince > 1000) { socialSince = now; socialed = 0 }
@@ -670,15 +907,15 @@ function open(of) {
       const quiet = b.quiet === true
       const district = typeof b.district === 'string' ? text(b.district, 48) : ''
       const id = questions++
-      const m = await new Promise((resolve) => { waiting.set(id, resolve); thread.postMessage({ social: { by, actorId, action, seed, quiet, ...(district ? { district } : {}) }, id }) })
+      const m = await new Promise<Answered<'social'>>((resolve) => { waiting.set(id, resolve); thread.postMessage({ social: { by, actorId, action, seed, quiet, ...(district ? { district } : {}) }, id }) })
       if (m.error) return send(res, m.status || 409, m.error)
       send(res, 200, JSON.stringify(m.social), MIME_TYPES['.json'])
     },
     /** Its anchor zones (#226): how they stand, one kept (a body) or one taken out (an id). */
-    async anchors(req: { method: string }, res, taken) {
+    async anchors(req, res, taken) {
       if (down) return send(res, 503, 'the world has stopped')
       if (!anchorZones) return req.method === 'GET' ? send(res, 200, JSON.stringify({ enabled: false, anchors: [], ephemeralCells: 0, healedTotal: 0 }), MIME_TYPES['.json']) : send(res, 409, 'anchor zones are not on here')
-      let op = { op: 'stats' }
+      let op: AnchorsAsk = { op: 'stats' }
       if (req.method === 'DELETE') op = { op: 'remove', remove: taken }
       if (req.method === 'POST') {
         const b = await body(req, 2048)
@@ -688,18 +925,18 @@ function open(of) {
         op = { op: 'add', zone }
       }
       const id = questions++
-      const m = await new Promise((resolve) => { waiting.set(id, resolve); thread.postMessage({ anchors: op, id }) })
+      const m = await new Promise<Answered<'anchors'>>((resolve) => { waiting.set(id, resolve); thread.postMessage({ anchors: op, id }) })
       if (m.error) return send(res, m.status || 409, m.error)
       if (m.removed === false) return send(res, 404, 'no anchor zone of that id is in the world')
       send(res, m.added ? 201 : 200, JSON.stringify(m.stats ?? (m.added ? { anchor: m.added, promoted: m.promoted } : { removed: true })), MIME_TYPES['.json'])
     },
     /** How mending stands (#2447); asked with `ahead`, its clock and no other is moved on by so many ms first: what waits is mended the sooner. */
-    async mends(req: { method: string }, res) {
+    async mends(req, res) {
       if (down) return send(res, 503, 'the world has stopped')
       if (!mends) return send(res, req.method === 'GET' ? 200 : 409, JSON.stringify({ minutes: 0 }), MIME_TYPES['.json'])
       const on = req.method === 'POST' ? (await body(req, 256))?.ahead : 0
       if (!Number.isFinite(on) || on < 0 || on > 86_400_000) return send(res, 400, 'ahead is how many ms, a day at most')
-      const id = questions++, m = await new Promise((resolve) => { waiting.set(id, resolve); thread.postMessage({ mends: { on }, id }) })
+      const id = questions++, m = await new Promise<Answered<'mends'>>((resolve) => { waiting.set(id, resolve); thread.postMessage({ mends: { on }, id }) })
       if (m.error) return send(res, m.status || 503, m.error)
       if (on) shorter.on(on)
       send(res, 200, JSON.stringify({ ...m.mends, file: { bytes: logBytes, ...shorter.stats } }), MIME_TYPES['.json'])
@@ -708,12 +945,12 @@ function open(of) {
     async ground(res) {
       if (down) return send(res, 503, 'the world has stopped')
       const id = questions++
-      const m = await new Promise((resolve) => { waiting.set(id, resolve); thread.postMessage({ grounds: true, id }) })
+      const m = await new Promise<Answered<'grounds'>>((resolve) => { waiting.set(id, resolve); thread.postMessage({ grounds: true, id }) })
       if (m.error) return send(res, m.status || 503, m.error)
       send(res, 200, JSON.stringify({ ...groundWord(), core: announcedBuild.core, held: m.held, rss: process.memoryUsage().rss }), MIME_TYPES['.json'])
     },
     /** All that is kept, then what is done as it is done. `packed`: the page can read a frame that is deflated (`PACKED`). */
-    stream(res, from: number, packed = false) {
+    stream(res, from, packed = false) {
       res.writeHead(200, { ...HEADERS, 'Content-Type': 'application/octet-stream', 'X-Accel-Buffering': 'no' })
       // What the world stands on, before anything else: a page whose own pin is another does not join (link.ts).
       res.write(frame(GROUND, 0, Buffer.from(JSON.stringify(groundWord()))))
@@ -745,7 +982,7 @@ function open(of) {
       const now = Date.now()
       if (now - since > 1000) { since = now; asked = 0 }
       if (++asked > ASKS_A_SECOND) return send(res, 429, 'too many asks')
-      const parts = []
+      const parts: Buffer[] = []
       let size = 0
       // Said to be too much before any of it is read.
       if (Number(req.headers['content-length']) > 8 << 20) return send(res, 413, 'too much')
@@ -754,12 +991,12 @@ function open(of) {
       asked += Math.floor(size / (512 << 10))
       if (asked > ASKS_A_SECOND) return send(res, 429, 'too many asks')
       if (logBytes + size > LOG_MOST) return send(res, 507, `this world keeps no more: what was done to it is ${LOG_MOST >> 20} MB`)
-      let body
+      let body: Posted
       try { body = JSON.parse(Buffer.concat(parts).toString('utf8')) } catch { return send(res, 400, 'not JSON') }
       const ask = allowed(body)
       if (typeof ask === 'string') return send(res, 400, ask)
       // In a released world an ask is answered once it is done, or 503 with why it was not (#526: its ground); in the town at once.
-      const tell = (m) => { if (!ground) return thread.postMessage(m), send(res, 202, '{"asked":true}', MIME_TYPES['.json']); const id = questions++, timer = setTimeout(() => { waiting.delete(id); send(res, 202, '{"asked":true}', MIME_TYPES['.json']) }, WAIT_MOST); waiting.set(id, (a) => { clearTimeout(timer); if (a.error) send(res, 503, a.error); else send(res, 202, '{"asked":true}', MIME_TYPES['.json']) }); (m.then ?? m).id = id; thread.postMessage(m) }
+      const tell = (m: Asking) => { if (!ground) return thread.postMessage(m), send(res, 202, '{"asked":true}', MIME_TYPES['.json']); const id = questions++, timer = setTimeout(() => { waiting.delete(id); send(res, 202, '{"asked":true}', MIME_TYPES['.json']) }, WAIT_MOST); waiting.set(id, (a: Answer) => { clearTimeout(timer); if (a.error) send(res, 503, a.error); else send(res, 202, '{"asked":true}', MIME_TYPES['.json']) }); (m.then ?? m).id = id; thread.postMessage(m) }
       if (VALET_ID.test((ask.edit && ask.thing?.id) || ask.gone || '')) return send(res, 409, 'the valet brings that car and takes it away')
       // A stranger's, said so by the door (`stranger`, above): never kept or told.
       const as = body.as && typeof body.as === 'object' ? { own: true, things: Number(body.as.things) || 0, cells: Number(body.as.cells) || 0, at: body.as.at ?? null, reach: Number(body.as.reach) || 0 } : null
@@ -767,13 +1004,13 @@ function open(of) {
       if (ask.director || ask.extraction || ask.minigame) {
         if (as && ask.extraction?.op !== 'event') return send(res, 403, 'starting or directing a world activity requires a host session')
         const id = questions++
-        const result = await new Promise(resolve => { waiting.set(id, resolve); thread.postMessage({ ask, id }) })
+        const result = await new Promise<Answered<'ask'>>(resolve => { waiting.set(id, resolve); thread.postMessage({ ask, id }) })
         if (result.error) return send(res, result.status ?? 409, result.error)
         return send(res, 200, '{"done":true}', MIME_TYPES['.json'])
       }
       // A thing made in place of another (`gone` with its cells): checked whole here, before anything is done, and then
       // the other is taken out and this one laid, one after the other with nothing between: both, or neither (#245).
-      let replaced = null
+      let replaced: (Ask & { gone: string }) | null = null
       if (ask.thing && ask.edit && ask.gone) {
         const t = things.get(ask.gone)
         if (!t) return send(res, 409, 'no thing of that id is in the world')
@@ -856,12 +1093,12 @@ function open(of) {
       // A blast, a fire or a ball waited for is answered once done, or with why it was not (#526: where its ground has not come).
       if (body.wait === true && (ask.blast || ask.ignite || ask.ball) && !replaced) {
         const id = questions++, timer = setTimeout(() => { waiting.delete(id); send(res, 202, '{"asked":true}', MIME_TYPES['.json']) }, WAIT_MOST)
-        waiting.set(id, (m) => { clearTimeout(timer); if (m.error) return send(res, 503, m.error); send(res, 202, '{"asked":true,"done":true}', MIME_TYPES['.json']) })
+        waiting.set(id, (m: Answered<'ask'>) => { clearTimeout(timer); if (m.error) return send(res, 503, m.error); send(res, 202, '{"asked":true,"done":true}', MIME_TYPES['.json']) })
         return thread.postMessage({ ask, id })
       }
       if (body.wait === true && (ask.edit || (ask.gone && !ask.release))) {
         const id = questions++, timer = setTimeout(() => { waiting.delete(id); send(res, 202, '{"asked":true}', MIME_TYPES['.json']) }, WAIT_MOST)
-        waiting.set(id, (m) => { clearTimeout(timer); if (m.error) return send(res, 503, m.error); send(res, 202, JSON.stringify({ asked: true, laid: true, loose: m.loose, ...(m.alive !== undefined ? { alive: m.alive } : {}) }), MIME_TYPES['.json']) })
+        waiting.set(id, (m: Answered<'ask'>) => { clearTimeout(timer); if (m.error) return send(res, 503, m.error); send(res, 202, JSON.stringify({ asked: true, laid: true, loose: m.loose, ...(m.alive !== undefined ? { alive: m.alive } : {}) }), MIME_TYPES['.json']) })
         // The two as one message: the world's process does both on their ground, or neither (world.mjs `step`).
         return thread.postMessage(replaced ? { ask: replaced, then: { ask, id } } : { ask, id })
       }
@@ -869,7 +1106,7 @@ function open(of) {
       tell(ask.thing && !ask.edit && ask.thing.controls !== undefined ? { ask, rows: rowsOf(things.get(ask.thing.id)) } : { ask })
     },
     /** What someone asks of the valet (valet.ts): answered once it is done, or with why it was not, in words for them. */
-    async valet(req: { method: string }, res) {
+    async valet(req, res) {
       if (down) return send(res, 503, 'the world has stopped')
       const from = await body(req, VALET_MOST)
       if (from === null) return send(res, 413, 'too much')
@@ -877,17 +1114,17 @@ function open(of) {
       const ask = valetAsk(from)
       if (typeof ask === 'string') return send(res, 400, ask)
       const id = questions++
-      const { error, status, id: _, ...said } = await new Promise((resolve) => { waiting.set(id, resolve); thread.postMessage({ valet: ask, id }) })
+      const { error, status, id: _, ...said } = await new Promise<Answered<'valet'>>((resolve) => { waiting.set(id, resolve); thread.postMessage({ valet: ask, id }) })
       if (error) return send(res, status || 503, error)
       send(res, 202, JSON.stringify(said), MIME_TYPES['.json'])
     },
     /** What a living thing's rider asks of it (#245): held by the core for a second, never kept. */
-    async drive(req: { method: string }, res) {
+    async drive(req, res) {
       if (down) return send(res, 503, 'the world has stopped')
       const now = Date.now()
       if (now - drivenSince > 1000) { drivenSince = now; driven = 0 }
       if (++driven > DRIVES_A_SECOND) return send(res, 429, 'too many: say what a thing is to do four times a second, not more')
-      const b = await body(req, 1024), axis = (v) => (Number.isFinite(v) ? Math.max(-1, Math.min(1, v)) : 0), unit = (v) => (Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0)
+      const b = await body(req, 1024), axis = (v: unknown) => (Number.isFinite(v) ? Math.max(-1, Math.min(1, v as number)) : 0), unit = (v: unknown) => (Number.isFinite(v) ? Math.max(0, Math.min(1, v as number)) : 0)
       if (!b || typeof b.id !== 'string' || !ID.test(b.id)) return send(res, 400, 'what a thing is told is {by, id, go, turn, rise, roll, jump}')
       if (!living.has(b.id)) return send(res, 409, 'no living thing of that id is in the world')
       ridden.add(b.id)
@@ -895,9 +1132,9 @@ function open(of) {
       if (typeof b.on === 'boolean') {
         if (typeof b.by !== 'string' || b.by.length > 64) return send(res, 400, 'who gets on or off is {by, id, on, seat}')
         // Which seat (#2447, rules/car-seats.ts): the driver's when none is said. The answer names the one that was taken, so a page knows this server has passenger seats.
-        if (b.seat !== undefined && !SEATS.includes(b.seat)) return send(res, 400, `a seat is one of ${SEATS.join(', ')}`)
+        if (b.seat !== undefined && !SEATS.includes(b.seat as string)) return send(res, 400, `a seat is one of ${SEATS.join(', ')}`)
         const id = questions++
-        const { error, status } = await new Promise((resolve) => { waiting.set(id, resolve); thread.postMessage({ drive: { id: b.id, by: b.by, on: b.on, ...(b.on && b.seat ? { seat: b.seat } : {}) }, id }) })
+        const { error, status } = await new Promise<Answered<'drive'>>((resolve) => { waiting.set(id, resolve); thread.postMessage({ drive: { id: b.id, by: b.by, on: b.on, ...(b.on && b.seat ? { seat: b.seat } : {}) }, id }) })
         if (error) return send(res, status || 409, error)
         return send(res, 202, b.on ? JSON.stringify({ seat: b.seat ?? SEATS[0] }) : '{}', MIME_TYPES['.json'])
       }
