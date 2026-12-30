@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The transparent pass draws complete triangles with *vertex* normals. A
 // triangle-centre test alone gives panes a sawtooth border, and a normal map
 // on the paint doesn't smooth their reflections. Clip against the actual mask
@@ -6,26 +5,36 @@
 import { PACK_VERTEX_FLOATS as F } from './oracle-diff.ts'
 import { HERO_PART_ID } from '../page/hero-limits.mjs'
 import { MM_PER_FINE } from './husk-read.ts'
+import type { Floats, HuskFrame, Picture, Vec3 } from './shapes.ts'
 
-export function windowFields(surfaces, frame) {
+/** A pane's fitted surface as the modeller wrote it on the node, in the GLB's frame: a point, a normal there, how the normal changes with place (row-major 3x3) and which way the pane faces. */
+export interface GlassSurface { origin: Vec3; normal: Vec3; direction: Vec3; slope: number[] }
+/** The same surface in the pack's fine cells. */
+export type WindowField = { origin: Vec3; normal: number[]; direction: number[]; slope: number[] }
+/** Triangles after the windows were cut out: for each one its part, its pane (-1: none) and its hinge group. */
+export interface CutWindows { index: Uint32Array<ArrayBuffer>; parts: number[]; panes: number[]; anim: number[] }
+
+/** `surfaces` is what the node's extras hold. The checks here refuse anything that is not a short list of `GlassSurface`. */
+export function windowFields(surfaces: unknown, frame: Pick<HuskFrame, 'sx' | 'mmPerUnit' | 'point'>): WindowField[] {
   if (!Array.isArray(surfaces) || surfaces.length > 5) throw new Error('Invalid outside glass surfaces')
   const axis = [frame.sx, 1, frame.sx]
-  return surfaces.map(field => {
-    for (const [key, n] of [['origin', 3], ['normal', 3], ['direction', 3], ['slope', 9]]) {
+  return surfaces.map((field: GlassSurface) => {
+    for (const [key, n] of [['origin', 3], ['normal', 3], ['direction', 3], ['slope', 9]] as const) {
       const v = field?.[key]
       if (!Array.isArray(v) || v.length !== n || !v.every(Number.isFinite)) throw new Error('Invalid glass ' + key)
     }
     return {
       origin: frame.point(...field.origin),
-      direction: field.direction.map((v: number, i: string | number) => v * axis[i]),
-      normal: field.normal.map((v: number, i: string | number) => v * axis[i]),
+      direction: field.direction.map((v: number, i: number) => v * axis[i]),
+      normal: field.normal.map((v: number, i: number) => v * axis[i]),
       slope: field.slope.map((v: number, i: number) => v * axis[i % 3] * axis[Math.floor(i/3)] * MM_PER_FINE / frame.mmPerUnit),
     }
   })
 }
 
 // Only the glass copies of shared trim vertices receive the fitted normal.
-export function setWindowNormals(vertex, index: Uint32Array<ArrayBuffer>, pane, fields, duplicate) {
+// `index` is changed in place. `duplicate` adds a copy of a vertex with another normal and gives its number.
+export function setWindowNormals(vertex: Floats, index: Uint32Array, pane: ArrayLike<number>, fields: readonly WindowField[], duplicate: (vertex: number, normal: number[]) => number): void {
   const copies = new Map<number, number>()
   const paint = new Uint8Array(vertex.length/F)
   // A clipped corner often inherits a normal from the metal roof. The
@@ -50,10 +59,10 @@ export function setWindowNormals(vertex, index: Uint32Array<ArrayBuffer>, pane, 
   for (let i = 0; i < index.length; ++i) {
     if (pane[Math.floor(i/3)] < 0) continue
     const v = index[i]
-    if (copies.has(v)) { index[i] = copies.get(v); continue }
+    if (copies.has(v)) { index[i] = copies.get(v)!; continue }
     const k = v*F
     const dot = (n: number[]) => vertex[k+3]*n[0] + vertex[k+4]*n[1] + vertex[k+5]*n[2]
-    let best = .72, field = null
+    let best = .72, field: WindowField | null = null
     for (const f of fields) {
       const facing = dot(f.direction)
       if (facing > best) { field = f; best = facing }
@@ -76,7 +85,7 @@ export function setWindowNormals(vertex, index: Uint32Array<ArrayBuffer>, pane, 
   }
 }
 
-function sample(mask, u: number, v: number) {
+function sample(mask: Picture, u: number, v: number) {
   const { data, width, height } = mask
   const x = Math.min(width-1, Math.max(0, u*width-.5)), y = Math.min(height-1, Math.max(0, v*height-.5))
   const i = Math.floor(x), j = Math.floor(y), a = x-i, b = y-j
@@ -84,7 +93,8 @@ function sample(mask, u: number, v: number) {
   return (1-b)*((1-a)*data[lo]+a*data[lo+d]) + b*((1-a)*data[hi]+a*data[hi+d])
 }
 
-export function cutWindows(mask, vertex, index, part, pane, anim: number[], insert: (a: number, b: number, t: number) => number) {
+// `part`, `pane` and `anim` have a value for each triangle. `insert` adds a vertex on the edge from a to b, at the share t, and gives its number.
+export function cutWindows(mask: Picture, vertex: ArrayLike<number>, index: ArrayLike<number>, part: ArrayLike<number>, pane: ArrayLike<number>, anim: ArrayLike<number>, insert: (a: number, b: number, t: number) => number): CutWindows {
   const n = vertex.length / F, member = new Int32Array(n).fill(-1), inside = new Uint8Array(n)
   // Only expand established panes. A stray classified pixel on a lamp cannot
   // create a new window or affect the damage map.
@@ -97,7 +107,7 @@ export function cutWindows(mask, vertex, index, part, pane, anim: number[], inse
   const cuts = new Map<number, number>()
   const crossing = (a: number, b: number) => {
     const key = a < b ? a*n+b : b*n+a
-    if (cuts.has(key)) return cuts.get(key)
+    if (cuts.has(key)) return cuts.get(key)!
     const u = vertex[a*F+6], v = vertex[a*F+7]
     const du = vertex[b*F+6] - u, dv = vertex[b*F+7] - v
     let lo = 0, hi = 1
@@ -110,8 +120,8 @@ export function cutWindows(mask, vertex, index, part, pane, anim: number[], inse
     cuts.set(key, point)
     return point
   }
-  const triangles: (number | undefined)[] = [], parts = [], panes: number[] = [], groups: number[] = []
-  function write(a: number | undefined, b: number | undefined, c: number | undefined, id: number, body, group: number) {
+  const triangles: number[] = [], parts: number[] = [], panes: number[] = [], groups: number[] = []
+  function write(a: number, b: number, c: number, id: number, body: number, group: number) {
     triangles.push(a, b, c)
     parts.push(id >= 0 ? HERO_PART_ID.GLASS_FIXED : body)
     panes.push(id)
