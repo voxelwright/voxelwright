@@ -10,7 +10,7 @@
 import { mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { arg, here, loadPlaywright, serve } from './kit.mjs'
-import { mirrorPage } from './lib/mirror.mjs'
+import { mirrorPage } from './lib/mirror.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }

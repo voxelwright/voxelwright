@@ -14,7 +14,7 @@ import { join, resolve } from 'node:path'
 import { CHROME, launchChrome } from './kit.mjs'
 import { decodePng } from './sf-towers.mjs'
 import { WALL_AT, WALL_BIN, WALL_PACK_WGSL, WALL_PLANE, WALL_SIDE, WALL_SLOTS, WALL_SURFACE, WALL_WORDS, FAR_WALL_BIN, FAR_WALL_PLANE, FAR_WALL_SIDE, FAR_WALL_SLOTS, FAR_WALL_WORDS, wallFieldUpdater } from '../page/wall-surface.ts'
-import { readSource } from './lib/page-source.mjs'
+import { readSource } from './lib/page-source.ts'
 
 const args = process.argv.slice(2)
 const failures = []

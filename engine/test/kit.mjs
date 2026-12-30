@@ -995,7 +995,7 @@ export async function shotBuffer(page, { clip, requireCanvas = false, within = r
         // These retained surfaces can be between submissions. Copying their
         // current texture then hides the last presented image behind a blank.
         if (canvas.matches('.mm-ov, .wm-ov, .mm-gpu, .vx-canvas, [data-hw-overlay]')) continue
-        // `mirrorPage` (lib/mirror.mjs) already lays an ordinary copy over this one.
+        // `mirrorPage` (lib/mirror.ts) already lays an ordinary copy over this one.
         if (canvas.nextElementSibling?.dataset?.hwOverlay === 'mirror') continue
         const box = canvas.getBoundingClientRect()
         if (box.width < 2 || box.height < 2 || box.bottom <= 0 || box.right <= 0 || box.top >= innerHeight || box.left >= innerWidth) continue
@@ -1019,7 +1019,7 @@ export async function shotBuffer(page, { clip, requireCanvas = false, within = r
           if (requireCanvas && canvas === world) {
             const probe = new OffscreenCanvas(64, 36).getContext('2d')
             probe.drawImage(copy, 0, 0, 64, 36)
-            if (!probe.getImageData(0, 0, 64, 36).data.some((v, i) => i % 4 !== 3 && v > 0)) throw Error('the world came out black: headless Chrome cannot read a WebGPU canvas on this GPU. Call mirrorPage (engine/test/lib/mirror.mjs) before the first goto')
+            if (!probe.getImageData(0, 0, 64, 36).data.some((v, i) => i % 4 !== 3 && v > 0)) throw Error('the world came out black: headless Chrome cannot read a WebGPU canvas on this GPU. Call mirrorPage (engine/test/lib/mirror.ts) before the first goto')
           }
           clones.push({ canvas, box, style, node: copy })
           continue

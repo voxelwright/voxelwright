@@ -6,7 +6,7 @@
 //   node test/people.mjs
 import { readFileSync } from 'node:fs'
 import { shotBuffer, start, still } from './kit.mjs'
-import { mirrorPage } from './lib/mirror.mjs'
+import { mirrorPage } from './lib/mirror.ts'
 import { residents } from '../page/residents.ts'
 
 /** What a frame may spend on working out and packing everyone in sight, ms on this thread (measured: 0.5 for 120 people). */

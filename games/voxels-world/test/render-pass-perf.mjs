@@ -15,7 +15,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { mock } from 'node:test'
-import { readSource } from '../../../engine/test/lib/page-source.mjs'
+import { readSource } from '../../../engine/test/lib/page-source.ts'
 
 // Polyfill WebGPU flag globals and browser location for Node headless mock-device runs.
 globalThis.location ??= { href: 'http://127.0.0.1/', search: '' }

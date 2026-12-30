@@ -265,7 +265,7 @@ async function capture({ plan, out, dist, code, frames }) {
   const built = json(pointer).release
   if (built !== plan.release) throw new Error(`${dist} holds city ${built.slice(0, 12)} and the photographs were cut for ${plan.release.slice(0, 12)}: pass --dist with a build of that release`)
   const { launchChrome, shotBuffer, turn } = await import('../test/kit.mjs')
-  const { mirrorPage } = await import('../test/lib/mirror.mjs')
+  const { mirrorPage } = await import('../test/lib/mirror.ts')
   const { overlay } = await import('../test/sf-overlay.mjs')
   const todo = plan.views.filter((v) => !v.problem), failed = {}, renders = join(out, 'renders')
   mkdirSync(renders, { recursive: true })

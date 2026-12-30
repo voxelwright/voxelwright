@@ -7,7 +7,7 @@
 // in place. What it looks like is left to the batched GPU look (desktop, 390x844 portrait, 844x390 landscape).
 //
 //   node games/voxels-world/test/bayos.mjs
-import { readPlayHud } from '../../../engine/test/lib/page-source.mjs'
+import { readPlayHud } from '../../../engine/test/lib/page-source.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'

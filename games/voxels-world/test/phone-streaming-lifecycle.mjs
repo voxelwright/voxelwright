@@ -18,7 +18,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { brotliCompressSync } from 'node:zlib'
 import { installWebKitResponse } from '../../../engine/test/webkit-response.mjs'
-import { readSource } from '../../../engine/test/lib/page-source.mjs'
+import { readSource } from '../../../engine/test/lib/page-source.ts'
 
 // Mock WebGPU constants and phone-like browser globals before importing page modules.
 Object.defineProperty(globalThis, 'navigator', {

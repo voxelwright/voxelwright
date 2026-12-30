@@ -4,7 +4,7 @@
 // transparency/contrast, overlapping boxes, coverage bloat) into fast, deterministic Node checks.
 //
 //   node test/ui-gates.mjs
-import { readPlayHud } from '../../../engine/test/lib/page-source.mjs'
+import { readPlayHud } from '../../../engine/test/lib/page-source.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'

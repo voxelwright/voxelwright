@@ -13,7 +13,7 @@
 //
 //   node test/driving-hud.mjs
 import { spawnSync } from 'node:child_process'
-import { readPlayHud } from './lib/page-source.mjs'
+import { readPlayHud } from './lib/page-source.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { HARDWARE_BUILD_EVENT } from '../kit/src/core/hardware-theme.js'

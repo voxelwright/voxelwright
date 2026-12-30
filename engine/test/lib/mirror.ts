@@ -3,15 +3,25 @@
 // canvas is copied out on the GPU right after the frame that drew it, read back, and drawn on an ordinary canvas laid
 // over it. It costs the page frames: never mirror a page whose speed is being measured.
 
+declare global {
+  /** Put there by `mirrorPage`. */
+  var __vwMirrorFlush: (timeoutMs?: number) => Promise<boolean>
+}
+
+/** What is kept for one WebGPU canvas. */
+interface Mirrored { device: GPUDevice; format: GPUTextureFormat; spare: GPUBuffer[]; made: number; paintedSeq: number; copy?: HTMLCanvasElement; pen?: CanvasRenderingContext2D }
+/** A call of `__vwMirrorFlush` waiting for its frame. */
+interface Waiter { want: number; resolve: (painted: boolean) => void; timer: number | ReturnType<typeof setTimeout> }
+
 /** Call before the first `goto`. */
 export async function mirrorPage(context) {
   await context.addInitScript(() => {
     if (typeof GPUCanvasContext === 'undefined') return
     const P = GPUCanvasContext.prototype, configure = P.configure, current = P.getCurrentTexture, submit = GPUQueue.prototype.submit
     /** Each context's device and format, its canvas's copy, and the buffers its frames are read through. */
-    const known = new Map(), drawn = new Map()
+    const known = new Map<GPUCanvasContext, Mirrored>(), drawn = new Map<GPUCanvasContext, GPUTexture>()
     let due = false, seq = 0, worldPainted = 0
-    const waiters = []
+    const waiters: Waiter[] = []
     const wakeWaiters = () => {
       for (let i = waiters.length - 1; i >= 0; i--) {
         if (worldPainted >= waiters[i].want) {
@@ -24,8 +34,8 @@ export async function mirrorPage(context) {
     /** Resolves once the main WebGPU canvas has completed a readback + blit for a frame submitted after this call: true, or false if none came in time. */
     globalThis.__vwMirrorFlush = (timeoutMs = 5000) => {
       const want = seq + 1
-      return new Promise((resolve) => {
-        const w = { want, resolve, timer: 0 }
+      return new Promise<boolean>((resolve) => {
+        const w: Waiter = { want, resolve, timer: 0 }
         w.timer = setTimeout(() => {
           const idx = waiters.indexOf(w)
           if (idx >= 0) waiters.splice(idx, 1)
@@ -39,7 +49,7 @@ export async function mirrorPage(context) {
       return configure.call(this, { ...d, usage: (d.usage ?? GPUTextureUsage.RENDER_ATTACHMENT) | GPUTextureUsage.COPY_SRC })
     }
     P.getCurrentTexture = function () { const t = current.call(this); drawn.set(this, t); return t }
-    GPUQueue.prototype.submit = function (list) {
+    GPUQueue.prototype.submit = function (list: Iterable<GPUCommandBuffer>): undefined {
       submit.call(this, list)
       // Once the frame's own code has run out: the texture lives to the end of this task.
       if (drawn.size && !due) { due = true; queueMicrotask(() => { due = false; for (const [c, t] of drawn) mirror(c, t); drawn.clear() }) }
@@ -67,12 +77,12 @@ export async function mirrorPage(context) {
       submit.call(k.device.queue, [encoder.finish()])
       buffer.mapAsync(GPUMapMode.READ).then(() => {
         const opaque = isWorld, form = (k.format.startsWith('bgra') ? 'BGR' : 'RGB') + (opaque ? 'X' : 'A')
-        const frame = new VideoFrame(buffer.getMappedRange(), { format: form, codedWidth: width, codedHeight: height, layout: [{ offset: 0, stride }], timestamp: 0 })
+        const frame = new VideoFrame(buffer.getMappedRange(), { format: form as VideoPixelFormat, codedWidth: width, codedHeight: height, layout: [{ offset: 0, stride }], timestamp: 0 })
         if (canvas.isConnected && frameSeq > k.paintedSeq) {
           k.paintedSeq = frameSeq
           lay(canvas, k)
-          if (k.copy.width !== width || k.copy.height !== height) { k.copy.width = width; k.copy.height = height } else k.pen.clearRect(0, 0, width, height)
-          k.pen.drawImage(frame, 0, 0)
+          if (k.copy!.width !== width || k.copy!.height !== height) { k.copy!.width = width; k.copy!.height = height } else k.pen!.clearRect(0, 0, width, height)
+          k.pen!.drawImage(frame, 0, 0)
         }
         frame.close(); buffer.unmap(); k.spare.push(buffer)
         if (isWorld && frameSeq > worldPainted) {

@@ -15,7 +15,7 @@
 //   node engine/test/wind-living-world.mjs
 import { readFileSync } from 'node:fs'
 import { start } from './kit.mjs'
-import { readSource } from './lib/page-source.mjs'
+import { readSource } from './lib/page-source.ts'
 import { servePagedSectors } from './lib/paged-sectors.ts'
 
 const { url, page: openPage, check, failures, finish } = await start()

@@ -13,7 +13,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { once } from 'node:events'
 import { Worker, parentPort, workerData } from 'node:worker_threads'
-import { readSource } from './lib/page-source.mjs'
+import { readSource } from './lib/page-source.ts'
 
 // The style and all its shader consumers are cached at import. Each launch needs a fresh module graph.
 if (parentPort) {

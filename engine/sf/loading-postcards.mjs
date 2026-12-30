@@ -37,7 +37,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { arg, has, here, launchChrome, realmShot, turn } from '../test/kit.mjs'
-import { mirrorPage } from '../test/lib/mirror.mjs'
+import { mirrorPage } from '../test/lib/mirror.ts'
 import { plain } from '../player/serve.mjs'
 
 const OWN_DIST = 'dist-sf-postcards'

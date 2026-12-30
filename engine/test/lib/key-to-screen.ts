@@ -6,14 +6,26 @@
 // inside the browser), and the compositor's own composite after Chrome hands it the frame, so the number is the least a
 // player waits.
 
+import type { Living } from '../../page/living.ts'
+import type { Me } from '../../page/person.ts'
+
+/** One timed press: the event, the first frame that had it, and that frame's end on the GPU. All in ms. */
+export interface KeyRow { type: string; at: number; frameAt: number; doneAt: number }
+/** What the probe in the page keeps. */
+export interface KeyProbe { device: GPUDevice | null; armed: string | null; pending: { type: string; at: number } | null; rows: KeyRow[]; lost: number }
+
+declare global {
+  var __keys: KeyProbe
+}
+
 /** Added to the context before the page's own code: the page's GPU device, and a look at every animation frame. */
 export function keyProbeScript() {
-  const K = (globalThis.__keys = { device: null, armed: null, pending: null, rows: [], lost: 0 })
+  const K: KeyProbe = (globalThis.__keys = { device: null, armed: null, pending: null, rows: [], lost: 0 })
   const asked = globalThis.GPUAdapter?.prototype?.requestDevice
-  if (asked) globalThis.GPUAdapter.prototype.requestDevice = function () { return asked.apply(this, arguments).then((d) => (K.device = d)) }
+  if (asked) globalThis.GPUAdapter.prototype.requestDevice = function () { return asked.apply(this, arguments as IArguments & [GPUDeviceDescriptor?]).then((d) => (K.device = d)) }
   for (const type of ['keydown', 'mousemove']) {
     addEventListener(type, (e) => {
-      if (K.armed !== type || e.repeat) return
+      if (K.armed !== type || (e as KeyboardEvent).repeat) return
       K.armed = null
       K.pending = { type, at: e.timeStamp }
     }, true)
@@ -28,7 +40,7 @@ export function keyProbeScript() {
     K.device.queue.onSubmittedWorkDone().then(() => K.rows.push({ type: press.type, at: press.at, frameAt: t, doneAt: performance.now() }), () => { K.lost++ })
   })
   // A display with no mouse device crashes Chrome on a real pointer lock, so the lock is played.
-  let held = null
+  let held: Element | null = null
   const say = () => document.dispatchEvent(new Event('pointerlockchange'))
   Object.defineProperty(Document.prototype, 'pointerLockElement', { get: () => held, configurable: true })
   Element.prototype.requestPointerLock = function () { held = this; queueMicrotask(say); return Promise.resolve() }
@@ -36,11 +48,11 @@ export function keyProbeScript() {
 }
 
 /** The `p`th share of a list, or null when it is empty. */
-const at = (xs, p) => (xs.length ? [...xs].sort((a, b) => a - b)[Math.min(xs.length - 1, Math.floor(xs.length * p))] : null)
-const r1 = (n) => (n === null ? null : Math.round(n * 10) / 10)
+const at = (xs: number[], p: number) => (xs.length ? [...xs].sort((a, b) => a - b)[Math.min(xs.length - 1, Math.floor(xs.length * p))] : null)
+const r1 = (n: number | null) => (n === null ? null : Math.round(n * 10) / 10)
 
 /** Each press's wait in ms, from its row and the display's refresh: to the GPU's end, and to the refresh after it. */
-export function keyTimes(rows, periodMs) {
+export function keyTimes(rows: KeyRow[], periodMs: number) {
   return rows.map((row) => {
     const gpu = row.doneAt - row.at
     const shown = row.frameAt + Math.ceil((row.doneAt - row.frameAt) / periodMs) * periodMs - row.at
@@ -59,13 +71,13 @@ export function summarizeKeys(rows, periodMs, asked) {
  * Returns the summary, or `{ why }` when the player could not be put on foot.
  */
 export async function measureKeys(page, { periodMs, presses = 20 }) {
-  const riding = () => page.evaluate(() => Boolean(globalThis.engine.alive?.riding))
+  const riding = () => page.evaluate(() => Boolean((globalThis.engine.alive as Living | undefined)?.riding))
   if (await riding()) {
-    await page.waitForFunction(() => Math.abs(globalThis.engine.alive.telemetry?.kmh ?? 0) < 3, null, { timeout: 15_000 }).catch(() => {})
+    await page.waitForFunction(() => Math.abs((globalThis.engine.alive as Living).telemetry?.kmh ?? 0) < 3, null, { timeout: 15_000 }).catch(() => {})
     await page.keyboard.press('KeyF')
-    await page.waitForFunction(() => !globalThis.engine.alive.riding, null, { timeout: 15_000 }).catch(() => {})
+    await page.waitForFunction(() => !(globalThis.engine.alive as Living).riding, null, { timeout: 15_000 }).catch(() => {})
   }
-  const onFoot = await page.waitForFunction(() => !globalThis.engine.alive?.riding && globalThis.engine.me?.feet, null, { timeout: 10_000 }).then(() => true, () => false)
+  const onFoot = await page.waitForFunction(() => !(globalThis.engine.alive as Living | undefined)?.riding && (globalThis.engine.me as Me | undefined)?.feet, null, { timeout: 10_000 }).then(() => true, () => false)
   if (!onFoot) return { why: 'the player could not be put on foot' }
   await page.waitForTimeout(2000)
   let x = 1692

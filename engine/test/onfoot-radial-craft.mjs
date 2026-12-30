@@ -18,7 +18,7 @@
 // How it looks beside the references is a GPU capture (sf-hud.mjs, the PR's checklist), not this.
 //
 //   node test/onfoot-radial-craft.mjs
-import { readPlayHud } from './lib/page-source.mjs'
+import { readPlayHud } from './lib/page-source.ts'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'

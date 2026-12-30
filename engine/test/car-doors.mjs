@@ -12,7 +12,7 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { arg, chrome, has, still } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
-import { mirrorPage } from './lib/mirror.mjs'
+import { mirrorPage } from './lib/mirror.ts'
 import { builtGame } from './lib/together.ts'
 import { doorOpenRad } from '../page/car-entry.ts'
 

@@ -1,5 +1,5 @@
 // Films a page as its player sees it, the world and the controls over it: the browser's own pictures of the page go to
-// ffmpeg with the times they came at. The page needs `mirrorPage` (engine/test/lib/mirror.mjs), without which the world is
+// ffmpeg with the times they came at. The page needs `mirrorPage` (engine/test/lib/mirror.ts), without which the world is
 // black in them. It costs the page frames: a film says what is on screen, not how fast it was drawn.
 import { spawn } from 'node:child_process'
 

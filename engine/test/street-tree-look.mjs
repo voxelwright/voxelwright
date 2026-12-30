@@ -564,7 +564,7 @@ export function runCpuSelfTest() {
 
 async function runGpuGate() {
   const { arg, CHROME, has, here, IGPU, launchChrome, shotBuffer, turn } = await import('./kit.mjs')
-  const { mirrorPage } = await import('./lib/mirror.mjs')
+  const { mirrorPage } = await import('./lib/mirror.ts')
   const { decodePng } = await import('./sf-towers.mjs')
 
   const given = arg('dist', process.env.ENGINE_SF_DIST ?? 'dist-sf')

@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { plain } from '../player/serve.mjs'
 import { launchChrome, quiet, shotBuffer, turn } from '../test/kit.mjs'
-import { mirrorPage } from '../test/lib/mirror.mjs'
+import { mirrorPage } from '../test/lib/mirror.ts'
 import { bundleDigest, cameras, digest, streetCore } from './street-core.mjs'
 import { settleStreet, streetFrame, watchStreetFrame } from './street-frame.mjs'
 
