@@ -1153,6 +1153,13 @@ try {
     assert.equal(latestDaemonSourceMtimeMs(root), 800_000, 'a car cut spec (sf/cars/*.mjs) edit marks the daemon stale')
     assert.equal(daemonCodeStale({ daemonSourceMtime: 700_000 }, root), true, 'a daemon older than a cut spec edit bakes old code')
     assert.equal(daemonCodeStale({ daemonSourceMtime: 800_000 }, root), false, 'a daemon started after it does not')
+    // Renamed to TypeScript (#2877), each is still the daemon's own code.
+    let at = 900
+    for (const file of ['serve.ts', 'http-util.ts', 'serve/sky.ts', 'sf/hero-atlas.ts', 'sf/cars/patrol-cuts.ts']) {
+      mkdirSync(join(root, 'serve'), { recursive: true })
+      stamp(join(root, file), ++at)
+      assert.equal(latestDaemonSourceMtimeMs(root), at * 1000, `${file} edits mark the daemon stale`)
+    }
     assert.equal(latestDaemonSourceMtimeMs(join(tmp, 'no-such-engine')), 0, 'missing sources read as 0')
     assert.ok(latestDaemonSourceMtimeMs() > 0 && latestPageSourceMtimeMs() > 0, 'real engine sources are found')
     console.log('  ok   latestPageSourceMtimeMs (.ts/.mjs/.js/.wasm/.html/.css) + latestDaemonSourceMtimeMs (serve.mjs, sf/*.mjs, sf/cars/*.mjs)')

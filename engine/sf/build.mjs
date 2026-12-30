@@ -330,7 +330,7 @@ if (esbuild) {
     put(target.replace(/\.(ts|mjs)$/, '.js'), js(repoModule ? pageImports(text) : text))
   }
   // The maker in the page (page/maker.ts) must reach nothing of Node: a module that imports it would not load there.
-  for (const path of modules) if (path.endsWith('.mjs') && /\bfrom\s*['"]node:|\bimport\s*['"]node:/.test(readFileSync(join(root, path), 'utf8'))) fail(`${path} imports Node at its top, and the page reaches it`)
+  for (const path of modules) if (/\.(mjs|ts)$/.test(path) && /\bfrom\s*['"]node:|\bimport\s*['"]node:/.test(path.endsWith('.ts') ? stripTypeScriptTypes(readFileSync(join(root, path), 'utf8')) : readFileSync(join(root, path), 'utf8'))) fail(`${path} imports Node at its top, and the page reaches it`)
   moduleCount = modules.size
   put('page/core.wasm', coreWasmBytes)
   cpSync(join(root, 'page/brotli.wasm'), join(out, 'page/brotli.wasm'))
@@ -342,10 +342,11 @@ if (esbuild) {
   // which of them sets the legends on the keys and the lettering on the boards).
   const kitTodo = []
   for (const file of files(join(root, 'kit/src')).map((f) => relative(root, f))) {
-    const text = readFileSync(join(root, file), 'utf8')
-    if (!file.endsWith('.js')) continue
+    // (A module of the kit renamed to TypeScript, #2877, is stripped and written .js like the rest.)
+    if (!/(?<!\.d)\.(js|ts)$/.test(file)) continue
+    const source = readFileSync(join(root, file), 'utf8'), text = file.endsWith('.ts') ? stripTypeScriptTypes(source) : source
     for (const [, , , path, ext] of text.matchAll(NAMED)) { const to = relative(root, resolve(root, dirname(file), `${path}.${ext}`)); if (!modules.has(to)) { modules.add(to); kitTodo.push(to) } }
-    put(file, js(text))
+    put(file.replace(/\.ts$/, '.js'), js(text))
   }
   while (kitTodo.length) {
     const path = kitTodo.pop(), text = stripTypeScriptTypes(readFileSync(join(root, path), 'utf8'))
@@ -356,7 +357,7 @@ if (esbuild) {
   for (const relCss of ['page/minimap/minimap.css', 'page/play-hud/play-hud.css', 'page/realm-ui/realm-ui.css']) {
     if (existsSync(join(root, relCss))) put(relCss, readFileSync(join(root, relCss), 'utf8'))
   }
-  cpSync(join(root, 'kit/src/core/audio'), join(out, 'kit/src/core/audio'), { recursive: true })
+  cpSync(join(root, 'kit/src/core/audio'), join(out, 'kit/src/core/audio'), { recursive: true, filter: (from) => !from.endsWith('.ts') })
   for (const [, font] of sheet.matchAll(/url\("?(fonts\/[^")]+)/g)) {
     mkdirSync(dirname(join(out, 'kit', font)), { recursive: true })
     copyFileSync(join(root, 'kit', font), join(out, 'kit', font))

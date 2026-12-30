@@ -2,12 +2,15 @@
 // `runners` runs these (runners.test.mjs imports this file); by hand: node engine/test/tooling-guards.test.mjs
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { coreBuildOf, readStamp, stampCore } from '../page/core-meta.ts'
+import { found, moduleOf, plugger } from '../plugins.mjs'
+import { openTo } from '../serve/open.mjs'
+import { createAssetPlugin } from '../sf/bundle.mjs'
 import { devCoreProblem, inspectDistCore, staleLinkedDist } from '../perf/dist-guard.mjs'
 import { EVERY, covering } from './changed.mjs'
 import { faultRecord } from './play-gate.mjs'
@@ -177,4 +180,100 @@ test('the core does not compile for wasm32 without SIMD', (t) => {
   const without = rustc()
   assert.notEqual(without.status, 0)
   assert.match(without.stderr, /engine\/core wasm32 builds require \+simd128/)
+})
+
+// ── A module renamed to TypeScript is treated as it was (#2877). Each on a temporary renamed copy. ──
+
+const put = (dir, path, body) => { mkdirSync(dirname(join(dir, path)), { recursive: true }); writeFileSync(join(dir, path), body); return join(dir, path) }
+const copy = (from, dir, to = from) => { mkdirSync(dirname(join(dir, to)), { recursive: true }); cpSync(join(ROOT, from), join(dir, to), { recursive: true, filter: (f) => !f.includes('node_modules') }) }
+
+test('--changed follows a helper of the checks that was renamed to .ts (#2877)', (t) => {
+  const dir = scratch(t)
+  copy('engine/test/changed.mjs', dir)
+  put(dir, 'engine/test/zz-lent.ts', 'export const a: number = 1\n')
+  put(dir, 'engine/test/zz-borrows.ts', "import { a } from './zz-lent.ts'\n")
+  put(dir, 'engine/test/zz-read.json', '{}')
+  put(dir, 'engine/test/zz-reads.ts', "const file: string = 'zz-read.json'\n")
+  mkdirSync(join(dir, 'kits/test'), { recursive: true }); mkdirSync(join(dir, 'games/voxels-world/test'), { recursive: true })
+  const r = node(['--input-type=module', '-e', "const { covering } = await import('./engine/test/changed.mjs'); console.log(JSON.stringify(['zz-lent.ts', 'zz-read.json'].map((f) => [...covering(['engine/test/' + f]).names])))"], { cwd: dir })
+  assert.equal(r.status, 0, r.stderr)
+  assert.deepEqual(JSON.parse(r.stdout), [['zz-lent', 'zz-borrows'], ['zz-reads']])
+})
+
+test('a plugin may be world.ts, and one with both is refused by name (#2877)', async (t) => {
+  const dir = scratch(t)
+  put(dir, 'count/world.ts', 'export default () => ({ does: { count: (rule: string): void => {} } })\n')
+  put(dir, 'count/guide.txt', 'world.count({})   counts')
+  put(dir, 'two/world.ts', 'export default () => ({})\n')
+  put(dir, 'two/world.mjs', 'export default () => ({})\n')
+  const [count, two] = found(dir)
+  assert.ok(count.world && !count.error, count.error)
+  assert.match(two.error, /both world\.mjs and world\.ts/)
+  put(dir, 'count/check.ts', '')
+  assert.equal(moduleOf(join(dir, 'count'), 'check'), 'check.ts')
+  const does = new Map(), [loaded] = await plugger({ does, dir, doors: {}, post: () => {} }).load([{ name: 'count', v: count.world }])
+  assert.deepEqual([loaded.error, [...does.keys()]], ['', ['count']])
+})
+
+test('the kit sends a module renamed to .ts as .js, and writes the plain file its package names (#2877)', async (t) => {
+  const dir = scratch(t)
+  for (const path of ['engine/kit/browser.mjs', 'engine/kit/package.json', 'engine/kit/src', 'engine/blocks', 'engine/probe', 'engine/page']) copy(path, dir)
+  const kit = join(dir, 'engine/kit'), theme = join(kit, 'src/core/hardware-theme.js'), engine = join(kit, 'src/engine.js')
+  renameSync(theme, theme.replace(/js$/, 'ts'))
+  renameSync(engine, engine.replace(/js$/, 'ts'))
+  put(kit, 'src/typed.ts', 'export const typed: number = 1\n')
+  put(kit, 'src/asks.js', "export { typed } from './typed.ts'\nimport './typed.ts'\n")
+  const { copyModules, plainExports } = await import(pathToFileURL(join(kit, 'browser.mjs')).href)
+  assert.deepEqual(plainExports(), ['src/core/hardware-theme.js'])
+  assert.doesNotThrow(() => new Function(read(join('engine/kit/src/core/hardware-theme.js')).replace(/^export /gm, '')))
+  assert.ok(existsSync(theme), 'the package export is there for npm pack')
+  const out = join(dir, 'out')
+  copyModules(out)
+  for (const path of ['kit/src/engine.js', 'kit/src/typed.js', 'kit/src/core/hardware-theme.js']) assert.ok(existsSync(join(out, path)), path)
+  assert.deepEqual(readdirSync(out, { recursive: true }).filter((f) => f.endsWith('.ts')), [], 'no TypeScript reaches a browser')
+  assert.equal(readFileSync(join(out, 'kit/src/asks.js'), 'utf8'), "export { typed } from './typed.js'\nimport './typed.js'\n")
+  assert.doesNotMatch(readFileSync(join(out, 'kit/src/engine.js'), 'utf8'), /\.ts['"]/)
+})
+
+test('the static player strips a module of the kit renamed to .ts (#2877)', (t) => {
+  const dir = scratch(t)
+  // Copies of what is written to; the rest of engine/ as it is, by link.
+  const copied = ['player', 'page', 'kit']
+  for (const name of copied) copy(`engine/${name}`, dir)
+  for (const name of readdirSync(join(ROOT, 'engine'))) if (!copied.includes(name)) symlinkSync(join(ROOT, 'engine', name), join(dir, 'engine', name))
+  put(dir, 'engine/page/core.wasm', 'not read')
+  // main today: build-skew.ts quotes an import in a comment, which the player's walk follows to a file there is not.
+  put(dir, 'engine/page/build-skew.ts', read('engine/page/build-skew.ts').replace("`import('../gtao.ts')`", 'a chunk asked for late'))
+  put(dir, 'engine/kit/src/typed.ts', 'export const typed: number = 1\n')
+  const r = node(['player/build.mjs', '--out', 'out'], { cwd: join(dir, 'engine') })
+  assert.equal(r.status, 0, r.stderr)
+  assert.ok(existsSync(join(dir, 'engine/out/kit/src/typed.js')) && !existsSync(join(dir, 'engine/out/kit/src/typed.ts')))
+  assert.doesNotMatch(readFileSync(join(dir, 'engine/out/kit/src/typed.js'), 'utf8'), /number/)
+})
+
+test('the page server serves a renamed module and nothing it did not before (#2877)', () => {
+  for (const [path, ok] of [['rules/shots.ts', true], ['sf-walks.ts', true], ['blocks/renderer.ts', true], ['blocks/serve.ts', false], ['kits/a/build.ts', false], ['server.ts', false]]) {
+    assert.equal(openTo(join(path)).ok, ok, path)
+  }
+})
+
+test('the sound workbench sends /app.js from app.ts, stripped (#2877)', async (t) => {
+  const dir = scratch(t)
+  put(dir, 'pages/app.ts', 'export const typed: number = 1\n')
+  const { createAudioWorkbenchServer } = await import('../sound/workbench/server.mjs')
+  const bench = await createAudioWorkbenchServer({ port: 0, pages: join(dir, 'pages'), outDir: join(dir, 'out'), catalogPath: join(dir, 'catalog.json'), stagingDir: join(dir, 'staging'), runtimePath: join(dir, 'runtime.json'), writeRuntimeState: false })
+  t.after(() => bench.close())
+  const res = await fetch(new URL('/app.js', bench.url))
+  assert.equal(res.status, 200)
+  assert.match(res.headers.get('content-type'), /javascript/)
+  const sent = await res.text()
+  assert.match(sent, /export const typed/)
+  assert.doesNotMatch(sent, /number/)
+})
+
+test('the bundler refuses a Node import in a renamed module as in an .mjs one (#2877)', () => {
+  const nodeImports = new Set(), resolvers = []
+  createAssetPlugin({ root: ROOT, tokenForPath: {}, unmapped: new Set(), nodeImports }).setup({ onResolve: (_, fn) => resolvers.push(fn), onLoad: () => {} })
+  resolvers[0]({ kind: 'import-statement', importer: join(ROOT, 'engine/page/a.ts'), path: 'node:fs' })
+  assert.equal(nodeImports.size, 1)
 })

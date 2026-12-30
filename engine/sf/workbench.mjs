@@ -635,11 +635,11 @@ export function latestPageSourceMtimeMs(pageDir = join(ENGINE_ROOT, 'page')) {
  * holds stale handlers or bakes with stale code and must restart; a page reload cannot refresh it. */
 export function latestDaemonSourceMtimeMs(engineDir = ENGINE_ROOT) {
   let newest = 0
-  const files = [join(engineDir, 'serve.mjs'), join(engineDir, 'http-util.mjs')]
+  const files = ['serve', 'http-util'].flatMap((name) => [join(engineDir, `${name}.mjs`), join(engineDir, `${name}.ts`)])
   const serveDir = join(engineDir, 'serve')
   if (existsSync(serveDir)) {
     try {
-      for (const name of readdirSync(serveDir)) if (name.endsWith('.mjs')) files.push(join(serveDir, name))
+      for (const name of readdirSync(serveDir)) if (/\.(mjs|ts)$/.test(name)) files.push(join(serveDir, name))
     } catch { /* missing, or not a directory */ }
   }
   const sfDir = join(engineDir, 'sf')
@@ -648,7 +648,7 @@ export function latestDaemonSourceMtimeMs(engineDir = ENGINE_ROOT) {
     for (const dir of [sfDir, join(sfDir, 'cars')]) {
       let names = []
       try { names = readdirSync(dir) } catch { continue /* missing, or not a directory */ }
-      for (const name of names) if (name.endsWith('.mjs')) files.push(join(dir, name))
+      for (const name of names) if (/\.(mjs|ts)$/.test(name)) files.push(join(dir, name))
     }
   }
   for (const p of files) {

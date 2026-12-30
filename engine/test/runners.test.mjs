@@ -251,21 +251,34 @@ test('sf-suite.mjs rejects unknown/empty --only, exits non-zero on empty --chang
   }
 })
 
+/** A test/ file that is a check or has to say why not: fixtures, declarations and libraries below the folder are not. */
+const isScript = (f) => /(?<!\.d)\.(mjs|ts)$/.test(f) && !f.startsWith('fixtures/') && (!f.includes('/') || f.startsWith('unit/') || /\.test\.(mjs|ts)$/.test(f))
+
+test('a check renamed to TypeScript is still found, mapped and listed as it was (#2877)', () => {
+  for (const f of ['falls.ts', 'unit/a.ts', 'feature-cuts/compatibility.test.ts']) assert.ok(isScript(f), f)
+  for (const f of ['fixtures/a.ts', 'kit.d.ts', 'lib/a.ts']) assert.ok(!isScript(f), f)
+  for (const file of ['engine/sf/landing.mjs', 'engine/test/falls.mjs', 'engine/test/player.mjs', 'games/voxels-world/test/unit/play-gate-crash.mjs', 'games/voxels-world/test/lib/garage-city.mjs', 'kits/test/lane-grid.mjs', 'engine/plugins.mjs']) {
+    assert.deepEqual([...covering([file.replace(/mjs$/, 'ts')]).names], [...covering([file]).names], file)
+  }
+  const player = runNode('test/all.mjs', ['--changed'], { ENGINE_CHANGED_FILES: 'engine/test/player.ts' })
+  assert.match(player.stdout, /node engine\/test\/player\.mjs/, 'the script on disk is the one named')
+})
+
 test('every engine/test/ script and kit or game test, including nested units, has a runner or a reason', () => {
   const testDir = join(here, 'test')
   const workflow = readFileSync(join(here, '../.github/workflows/check.yml'), 'utf8')
-  for (const [, path] of workflow.matchAll(/- run: node ((?:\.\.\/(?:kits|games\/voxels-world)\/)?test\/[\w./-]+\.mjs)\b/g)) {
+  for (const [, path] of workflow.matchAll(/- run: node ((?:\.\.\/(?:kits|games\/voxels-world)\/)?test\/[\w./-]+\.(?:mjs|ts))\b/g)) {
     assert.ok(existsSync(join(here, path)), `CI runs missing engine check ${path}`)
   }
   const files = ['test', '../kits/test', '../games/voxels-world/test'].flatMap((dir) =>
     readdirSync(join(here, dir), { recursive: true })
       // Nested libraries, fixtures and bench inputs are not standalone checks.
-      .filter((f) => f.endsWith('.mjs') && (!f.includes('/') || f.startsWith('unit/') || f.endsWith('.test.mjs')))
+      .filter((f) => isScript(f))
       .map((f) => [f, dir + '/' + f]))
   const referenced = new Set()
   for (const runner of ['all.mjs', 'sf-suite.mjs', 'lobby-suite.mjs']) {
     const src = readFileSync(join(testDir, runner), 'utf8')
-    for (const [, path] of src.matchAll(/['"]((?:\.\.\/(?:kits|games\/voxels-world)\/)?test\/[\w./-]+\.mjs)['"]/g)) {
+    for (const [, path] of src.matchAll(/['"]((?:\.\.\/(?:kits|games\/voxels-world)\/)?test\/[\w./-]+\.(?:mjs|ts))['"]/g)) {
       referenced.add(path)
     }
   }
@@ -274,12 +287,13 @@ test('every engine/test/ script and kit or game test, including nested units, ha
   const missing = []
   for (const [f, path] of files) {
     if (referenced.has(path)) continue
-    const entry = OUTSIDE_RUNNERS[f]
+    // The list's key stays as it was when a script is renamed to TypeScript (#2877).
+    const entry = OUTSIDE_RUNNERS[f] ?? OUTSIDE_RUNNERS[f.replace(/ts$/, 'mjs')]
     if (!entry || !validKinds.has(entry.kind) || !entry.reason?.trim()) missing.push(path)
   }
   assert.deepEqual(missing, [], `orphan scripts not in any runner or OUTSIDE_RUNNERS: ${missing.join(', ')}`)
 
-  const stale = Object.keys(OUTSIDE_RUNNERS).filter((f) => !files.some(([name, path]) => name === f && !referenced.has(path)))
+  const stale = Object.keys(OUTSIDE_RUNNERS).filter((f) => !files.some(([name, path]) => (name === f || name.replace(/ts$/, 'mjs') === f) && !referenced.has(path)))
   assert.deepEqual(stale, [], `stale or duplicate entries in OUTSIDE_RUNNERS: ${stale.join(', ')}`)
 })
 

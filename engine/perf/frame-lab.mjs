@@ -210,7 +210,7 @@ function assignment(arg) {
   return [arg.slice(0, index), arg.slice(index + 1)]
 }
 async function load(file) {
-  return file.endsWith('.mjs') ? (await import(pathToFileURL(resolve(file)))).default : JSON.parse(await readFile(file, 'utf8'))
+  return /\.(mjs|ts)$/.test(file) ? (await import(pathToFileURL(resolve(file)))).default : JSON.parse(await readFile(file, 'utf8'))
 }
 export function markdown(rows) {
   const warning = clockDriftWarning(rows)

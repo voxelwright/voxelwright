@@ -223,9 +223,11 @@ export function createCarPipelines(
       if (warmShadows && shadowModule) {
         tasks.push(
           gpu.warmShadowPipelineFor('solid').then((standard) => {
+            // Reuse husk-view's explicit cascade bind-group layout so pipeline-registry's warm sweep can warm sculpted shadows (#2855).
+            const cascadeGroupLayout = gpu.shadowCascadeLayout?.() ?? standard.getBindGroupLayout(0)
             const cascadeLayout = device.createPipelineLayout({
               label: 'sculpted-car-cascade',
-              bindGroupLayouts: [standard.getBindGroupLayout(0), shadowModelLayout],
+              bindGroupLayouts: [cascadeGroupLayout, shadowModelLayout],
             })
             const makeShadow = (key: 'shadow' | 'shadowDamaged', damaged: boolean) =>
               reg(key, {

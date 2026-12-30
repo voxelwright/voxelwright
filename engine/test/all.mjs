@@ -808,6 +808,7 @@ let checks = [
   ['client-security', 'node', ['test/client-security.mjs'], false],
   ['said', 'node', ['test/said.mjs'], true],
   ['rulewrite', 'node', ['test/rulewrite.mjs'], false, here, { ciSkip: 'takes ~5 min wall time (multi-trial QuickJS worlds)' }],
+  ['rule-check', 'node', ['--test', 'test/rule-check.mjs'], false, here, { noCore: true }],
   ['sound', 'node', ['test/sound.mjs'], false],
   ['sound-combat', 'node', ['../kits/test/sound-combat.mjs'], false],
   ['sound-audit', 'node', ['../games/voxels-world/test/sound-audit.mjs'], false, here, { noCore: true }],
@@ -867,7 +868,7 @@ if (only) checks = checks.filter((c) => only.includes(c[0]))
 let elsewhere = []
 if (has('changed')) {
   const scriptOf = ([name, , args]) => {
-    const script = /^(?:\.\.\/(?:kits|games\/voxels-world)\/)?test\/([\w./-]+)\.mjs$/
+    const script = /^(?:\.\.\/(?:kits|games\/voxels-world)\/)?test\/([\w./-]+)\.(?:mjs|ts)$/
     const found = args.find((a) => script.test(a))
     return [name, found ? script.exec(found)[1] : name]
   }
@@ -875,7 +876,7 @@ if (has('changed')) {
   elsewhere = picked.elsewhere
   if (elsewhere.some((n) => /^sf(-|$)/.test(n))) console.log(`--changed: the SF realm's checks cover it too (npm --prefix engine run sf -- --changed)`)
   const standalone = elsewhere.filter((n) => !/^sf(-|$)/.test(n))
-  if (standalone.length) console.log(`--changed: standalone checks outside all.mjs also cover it: ${standalone.map((n) => `node engine/test/${n}.mjs`).join(', ')}`)
+  if (standalone.length) console.log(`--changed: standalone checks outside all.mjs also cover it: ${standalone.map((n) => `node engine/test/${n}.${existsSync(join(here, 'test', `${n}.ts`)) ? 'ts' : 'mjs'}`).join(', ')}`)
   checks = checks.filter((c) => picked.run.includes(c[0]))
 }
 // (A played session: a full or `--changed` run does not take the GPU for it.)

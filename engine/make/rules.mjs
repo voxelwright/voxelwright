@@ -20,6 +20,7 @@ import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { reply as ask } from './model.mjs'
+import { openRuleChecker } from './rule-check.mjs'
 import { SOURCE_MOST } from '../rules/run.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -314,15 +315,15 @@ export async function tried(trial, source, { wish, at, seconds = 4, before, asks
  * model to read with the ask, which is not the asker's words and is not cut as they are (the realm's other rules). `seconds`: how long it is tried.
  * `asks`: a new rule that does not ask the trial's voice for a thought or a reading while it is tried is sent back (a director).
  */
-export async function write({ wish, world, where, change, unless, by = 'maker', model = (q) => ask(q), first, trial, cannot = CANNOT, say = () => {}, id, beside, seconds, turn = (work) => work(), grew = () => {}, steps = STEPS, since = () => [], asks }) {
+export async function write({ wish, world, where, change, unless, by = 'maker', model = (q) => ask(q), first, trial, cannot = CANNOT, say = () => {}, id, beside, seconds, turn = (work) => work(), grew = () => {}, steps = STEPS, since = () => [], asks, checker }) {
   // A quick model first, if one is given: its rule is put in and can be played while the fuller one is written
   // (a long rule took the full model 200 s and the quick one 54 s, November 13). The fuller one is asked for as a
   // change of the quick one, so it keeps its actors and what it kept, and is put under the same id when it has been
   // tried. `better` on what is returned resolves when that has happened, to what came of it.
   if (first && !change) {
     // The first is asked to be small: the quick model's reply is the wait before anything can be played, and its length is most of that wait (432 s for 459 lines, November 14).
-    const quick = await write({ wish, world, where, by, model: first, trial, cannot, say, id, beside: [beside, FIRST].filter(Boolean).join('\n\n'), seconds, asks })
-    if (quick.state !== 'there') return write({ wish, world, where, by, model, trial, cannot, say, id, beside, seconds, asks })
+    const quick = await write({ wish, world, where, by, model: first, trial, cannot, say, id, beside: [beside, FIRST].filter(Boolean).join('\n\n'), seconds, asks, checker })
+    if (quick.state !== 'there') return write({ wish, world, where, by, model, trial, cannot, say, id, beside, seconds, asks, checker })
     // The rest arrives as changes to the rule that is being played, a step at a time, what would be missed most
     // first (#365). Written again whole it took the full model 441 s in two askings (619 s from Enter, November 14)
     // and whoever was playing got a different game at once; a step is a few edits, tried over the rule as it
@@ -334,7 +335,7 @@ export async function write({ wish, world, where, change, unless, by = 'maker', 
         // What whoever plays asked to have changed meanwhile is told with the step: it was written from the first words, and would otherwise write their change out again.
         // (Read when the step's turn comes, not before it waits: a change that went in ahead of it in the queue was otherwise left out of the very next step, seen with a real model on November 14.)
         const kept = () => { const asked = since().slice(-6); return asked.length ? `Since it was begun, whoever plays asked for these changes. They are in the rule as it stands and they stand: build on them, never undo them.\n${asked.map((a) => `- ${String(a).slice(0, 400)}`).join('\n')}` : '' }
-        const step = await turn(() => writeOne({ wish, world, where, change: quick.id, by: GROWING, model, trial, cannot, beside: [beside, NEXT(n, steps), kept()].filter(Boolean).join('\n\n'), seconds, complete: true }))
+        const step = await turn(() => writeOne({ wish, world, where, change: quick.id, by: GROWING, model, trial, cannot, beside: [beside, NEXT(n, steps), kept()].filter(Boolean).join('\n\n'), seconds, complete: true, checker }))
         out.ms += step.ms ?? 0; out.trial += step.trial ?? 0; out.tries += step.tries ?? 0
         grew({ n, state: step.state, why: step.why, changed: step.changed, ms: step.ms, trial: step.trial, tries: step.tries })
         if (step.state === 'complete') { out.state = 'there'; delete out.why; break }
@@ -344,9 +345,9 @@ export async function write({ wish, world, where, change, unless, by = 'maker', 
     })().catch((e) => ({ state: 'refused', why: e.message }))
     return { ...quick, better }
   }
-  return writeOne({ wish, world, where, change, by, model, trial, cannot, say, unless, id, beside, seconds, asks })
+  return writeOne({ wish, world, where, change, by, model, trial, cannot, say, unless, id, beside, seconds, asks, checker })
 }
-async function writeOne({ wish, world, where, change, unless, by, model, trial, cannot, say = () => {}, id: named, beside, seconds, complete, asks }) {
+async function writeOne({ wish, world, where, change, unless, by, model, trial, cannot, say = () => {}, id: named, beside, seconds, complete, asks, checker }) {
   wish = String(wish).trim()
   if (!wish) return { state: 'refused', why: 'say what the rule is to do' }
   if (wish.length > WISH_MOST) { say(`the ask is ${wish.length} characters: only the first ${WISH_MOST} are read`, { stage: 'note', why: `that was long: only its first ${WISH_MOST} characters were read` }); wish = wish.slice(0, WISH_MOST) }
@@ -356,6 +357,7 @@ async function writeOne({ wish, world, where, change, unless, by, model, trial, 
   if (change) { const r = await fetch(`${world}/world/rules?id=${encodeURIComponent(change)}`); if (!r.ok) return { state: 'refused', why: `there is no rule "${change}" here to change` }; existing = (await r.json()).source }
   const out = { tries: 0, ms: 0, cost: 0 }
   const own = trial ? null : await scratch(world)
+  let ownChecker = null
   try {
     const first = asked({ wish, at: where.at, facing: where.facing ?? 'north', existing, beside }), system = BRIEF(guide)
     let prompt = first, best = null, why = ''
@@ -370,6 +372,10 @@ async function writeOne({ wish, world, where, change, unless, by, model, trial, 
       if (complete && /^\s*COMPLETE\b/.test(got.text) && !/(^|\n)(EDITS|RULE):/.test(got.text)) return { ...out, state: 'complete' }
       try {
         const rule = read(got.text, existing)
+        const activeChecker = checker ?? (ownChecker ??= await openRuleChecker())
+        const checked = activeChecker.check(rule.source)
+        // The last try is put to its trial whatever the check says of it: there is no asking again, and what runs is worth keeping.
+        if (!checked.ok && out.tries < TRIES) throw new Error(checked.why)
         say('trying it in a world of its own', { stage: 'trying', name: rule.name })
         const began = Date.now()
         const t = await tried(trial ?? own.url, rule.source, { wish, at: where.at, seconds, before: existing, asks })
@@ -403,7 +409,7 @@ async function writeOne({ wish, world, where, change, unless, by, model, trial, 
     const res = await fetch(`${world}/world/ask`, { method: 'POST', body: JSON.stringify({ by, rule: { id, name: rule.name, source: rule.source } }) })
     if (!res.ok) return { ...out, state: 'refused', why: `the world would not take it: ${(await res.text()).slice(0, 200)}`, name: rule.name, cannot: rule.cannot }
     return { ...out, state: 'there', id, name: rule.name, cannot: rule.cannot, did: best.did, source: rule.source, ...(rule.changed ? { changed: rule.changed } : {}), ...(best.ok ? {} : { rough: best.why }) }
-  } finally { await own?.stop() }
+  } finally { ownChecker?.close(); await own?.stop() }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

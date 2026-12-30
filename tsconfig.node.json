@@ -16,6 +16,8 @@
   "exclude": [
     "**/node_modules", "**/test", "**/tests", "**/fixtures", "**/*.test.ts", "engine/plugins/*/check.ts",
     "scripts/typescript/page-globals.ts",
+    // The globals of a player's rule (`on`, `World`), which only make/rule-check reads: here they would be everyone's.
+    "engine/make/rule-world.d.ts",
     "engine/plugins/paint/bench.ts", "services/site/scripts", "services/site/static", "services/site/posts",
     "engine/kit/src", "engine/sound/workbench/public", "services/deploy/alpha.ts", "services/deploy/ui-kit-gpu.ts", "services/deploy/ui-kit-waterfront.ts",
     ".agents/skills/trailer/rig/cast.ts",

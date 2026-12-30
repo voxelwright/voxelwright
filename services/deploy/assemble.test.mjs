@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
@@ -74,8 +74,14 @@ test('assemble separates the personal site from the public realm', (t) => {
   put('site/robots.txt', 'personal robots')
   put('site/_headers', '/blog/*\n  Example: personal\n')
   for (const file of DEPLOY_FILES) cpSync(new URL(file, import.meta.url), join(root, file), { recursive: true })
+  // Its two browser scripts as TypeScript (#2877): published under the same addresses, types stripped.
+  for (const [file, typed] of [['sw.js', 'sw.ts'], ['save-transfer/transfer.mjs', 'save-transfer/transfer.ts']]) {
+    renameSync(join(root, file), join(root, typed))
+    appendFileSync(join(root, typed), '\nconst typedOnly: number = 1\n')
+  }
   execFileSync(process.execPath, [join(root, 'assemble.mjs'), '--realm', join(root, 'realm'), '--site', join(root, 'site')])
   assert.match(read('dist-world/save-transfer/index.html'), /Move your saved game/)
+  for (const script of ['dist-world/sw.js', 'dist-world/save-transfer/transfer.mjs']) assert.doesNotMatch(read(script), /typedOnly: number/, script)
   assert.match(read('dist-world/save-transfer/transfer.mjs'), /voxelwright\.save/)
   assert.match(read('dist-world/robots.txt'), /Disallow: \/studio\/audio\/auth\//)
 
