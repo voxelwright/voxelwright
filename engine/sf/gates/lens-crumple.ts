@@ -1,4 +1,3 @@
-// @ts-nocheck
 // M4, tail-lamp lenses that look like crumpled foil (#584): the scatter of the baked vertex normals over each rear lamp
 // lens. Unit tests (`fairLensNormals`, test/hero-mesh.mjs) show the fairing smooths a synthetic crumpled lens; this
 // reads the normals the bake wrote. Per vertex of a rear lamp (LAMP layer, sub-roles RL and RR) the angle to the mean
@@ -15,6 +14,8 @@
 import { readBake } from './hms-read.ts'
 import { HERO_SUBROLES } from '../../page/hero-limits.mjs'
 import { gateOutPath, plotSamples } from './shell.ts'
+import type { HmsMesh } from '../shapes.ts'
+import type { Gate } from './run.ts'
 
 const RADIUS = 3
 /**
@@ -25,10 +26,14 @@ const RADIUS = 3
  */
 export const MAX_MEDIAN_DEG = 6
 
+/** How far the lens normals scatter, in degrees. `vertices` is how many were read. */
+export interface LensScatter { vertices: number; medianDeg: number; p90Deg: number }
+
 /** `{ vertices, medianDeg, p90Deg, scattered: [vertex ids over the limit] }` over the rear lamp vertices of a decoded mesh. */
-export function measureLenses(mesh) {
-  const subs = [HERO_SUBROLES.LAMP.RL, HERO_SUBROLES.LAMP.RR]
-  const adj = new Map()
+export function measureLenses(mesh: Pick<HmsMesh, 'triangles' | 'indices' | 'layer' | 'sub' | 'positions' | 'normals'>): LensScatter & { scattered: number[] } {
+  const subs: number[] = [HERO_SUBROLES.LAMP.RL, HERO_SUBROLES.LAMP.RR]
+  // Every vertex of a lens, and those it shares a triangle with: each of them is a key too.
+  const adj = new Map<number, Set<number>>()
   for (let t = 0; t < mesh.triangles; t++) {
     const ids = [mesh.indices[t * 3], mesh.indices[t * 3 + 1], mesh.indices[t * 3 + 2]]
     if (mesh.layer[ids[0]] !== 4 || !subs.includes(mesh.sub[ids[0]])) continue
@@ -38,11 +43,11 @@ export function measureLenses(mesh) {
       for (const b of ids) if (b !== a) set.add(b)
     }
   }
-  const P = mesh.positions, N = mesh.normals, dev = []
+  const P = mesh.positions, N = mesh.normals, dev: { v: number; deg: number }[] = []
   for (const v of adj.keys()) {
     const near = [v], seen = new Set(near)
     for (let k = 0; k < near.length; k++) {
-      for (const j of adj.get(near[k])) {
+      for (const j of adj.get(near[k])!) {
         if (seen.has(j)) continue
         seen.add(j)
         if (Math.hypot(P[j * 3] - P[v * 3], P[j * 3 + 1] - P[v * 3 + 1], P[j * 3 + 2] - P[v * 3 + 2]) <= RADIUS) near.push(j)
@@ -57,7 +62,7 @@ export function measureLenses(mesh) {
   return { vertices: dev.length, medianDeg: +q(0.5).toFixed(2), p90Deg: +q(0.9).toFixed(2), scattered: dev.filter((d) => d.deg > MAX_MEDIAN_DEG).map((d) => d.v) }
 }
 
-export const gate = {
+export const gate: Gate<'bake', LensScatter> = {
   id: 'lens-crumple',
   defects: ['M4'],
   reads: 'bake',

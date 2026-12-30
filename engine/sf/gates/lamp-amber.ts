@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The lamp signature gate (#584, `sf/lamp-look.ts`) in the scorecard: on a car whose lamps draw no amber, the share of
 // lit amber pixels in its headlamp crops. The workbench only warns while it writes the crops; this gate is the result.
 import { existsSync, readFileSync } from 'node:fs'
@@ -6,8 +5,9 @@ import { join } from 'node:path'
 import { readPng } from '../detail.ts'
 import { heroLamps } from '../hero-vehicles.ts'
 import { amberShare, LAMP_GATE_CROPS, MAX_AMBER_SHARE } from '../lamp-look.ts'
+import type { Gate } from './run.ts'
 
-export const gate = {
+export const gate: Gate<'capture', number> = {
   id: 'lamp-amber',
   defects: ['m1'],
   reads: 'capture',

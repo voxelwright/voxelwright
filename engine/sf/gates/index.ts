@@ -17,8 +17,9 @@ import { gate as parts } from './parts.ts'
 import { gate as symmetry } from './symmetry.ts'
 import { gate as trimSpecks } from './trim-specks.ts'
 import { gate as tyres } from './tyres.ts'
+import type { Gate } from './run.ts'
 
-export const GATES = Object.freeze([
+export const GATES: readonly Gate[] = Object.freeze([
   coarseCore,
   lampAmber, oracleCrumple, oracleGrillePaint,
   symmetry, maskEdge, exhaustRound, lensCrumple, doorHandles, parts, tyres,

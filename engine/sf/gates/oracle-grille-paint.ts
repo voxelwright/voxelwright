@@ -1,9 +1,11 @@
-// @ts-nocheck
 // Body colour on the grille (#584, M2 and m3 of the patrol retro): baked paint where the source GLB has dark trim, at
 // the grille. Read from the diff oracle's albedo channel (bake against its own source, paint/trim normalised) on every
 // oracle shot, kept to pixels within `GRILLE_REACH_PX` of the bake's grille: its GRILLE_INTAKE backing or its chrome.
 import { dilate, extractBlobs, GRILLE_INTAKE_SUBROLE, LAYER } from '../oracle-diff.ts'
 import { oracleShot, oracleShotNames } from './oracle-shots.ts'
+import type { AlbedoError, CaptureFields } from '../oracle-diff.ts'
+import type { Capture, Floats } from '../shapes.ts'
+import type { Gate } from './run.ts'
 
 /** How far from the grille backing or chrome a stray paint pixel counts (output px): the patrol's tabs sat 1-6 px under
  * the lower grille's slats, its pale strip along the hood's front edge just over the upper grille. */
@@ -16,8 +18,11 @@ export const MAX_GRILLE_PAINT_PX = 60
 /** Source albedo luma below this reads as genuinely dark trim (shaded white/silver paint sits >= 0.50). */
 export const MAX_DARK_TRIM_LUMA = 0.45
 
+/** What of an analysis is read here. */
+export interface AlbedoAnalysis { fields: Pick<CaptureFields, 'W' | 'H' | 'N' | 'ss'>; maps: { albedo: Pick<AlbedoError, 'err' | 'tb' | 'tr'> } }
+
 /** Per pixel, the albedo error where the bake reads paint and the source has dark trim, within reach of the grille. */
-export function grillePaintError(capture, analysis, reachPx = GRILLE_REACH_PX) {
+export function grillePaintError(capture: Pick<Capture, 'bakedLayer' | 'bakedTags' | 'rawAlbedo'>, analysis: AlbedoAnalysis, reachPx = GRILLE_REACH_PX): Floats {
   const { W, H, N, ss } = analysis.fields
   const seed = new Uint8Array(N)
   for (let p = 0; p < N; p++) {
@@ -35,7 +40,7 @@ export function grillePaintError(capture, analysis, reachPx = GRILLE_REACH_PX) {
   return out
 }
 
-export const gate = {
+export const gate: Gate<'oracle', number> = {
   id: 'oracle-grille-paint',
   defects: ['M2', 'm3'],
   reads: 'oracle',
@@ -44,7 +49,7 @@ export const gate = {
   async run({ oracleDir }) {
     const names = oracleShotNames(oracleDir)
     if (!names.length) return { status: 'unmeasured', limit: MAX_GRILLE_PAINT_PX, note: `no oracle shots in ${oracleDir}` }
-    let measure = -1, where = null, at = null, read = 0
+    let measure = -1, where: string | null = null, at: string | null = null, read = 0
     for (const shot of names) {
       const s = oracleShot(oracleDir, shot)
       if (!s) continue

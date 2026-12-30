@@ -1,4 +1,3 @@
-// @ts-nocheck
 // m11 the cabin behind the glass (#1214): what a person on the pavement sees through a hero's windows. Since #1188 a
 // mesh car drew no voxel cabin, so every hero without a cockpit sub-mesh drove an empty shell with its driver
 // floating in it, plain through the see-through glass in daylight and at night.
@@ -14,6 +13,8 @@
 import { join } from 'node:path'
 import { existsSync, readFileSync } from 'node:fs'
 import { decodeHms, readBake } from './hms-read.ts'
+import type { BakedCarRecord, Bytes, Floats, HmsMesh, Vec3 } from '../shapes.ts'
+import type { Gate } from './run.ts'
 
 export const FILL_FLOOR = 0.8
 export const FILL_WORST = 0.6
@@ -36,21 +37,27 @@ const GLASS_LAYER = 1, CABIN_LAYER = 5
 /** Fine cells a sample apart on a triangle: under half a cell, so a surface marks every cell it crosses. */
 const STEP = 0.4
 
+/** A box of fine cells, a label each: along x first, then across, then up. `lo` is its lowest corner. */
+export interface CellGrid { W: number; H: number; D: number; lo: number[]; cells: Bytes }
+/** The triangles of a mesh, in fine cells. */
+export type Triangles = Pick<HmsMesh, 'positions' | 'indices' | 'triangles'>
+
 /**
  * Mark every cell of `grid` ({ W, H, D, lo, cells }) the triangles of `mesh` ({ positions, indices, triangles }, in
  * fine cells) cross with `labelOf(t)` (over whatever was there; 0 skips the triangle).
  */
-export function rasterize(grid: { W: number; H: number; D: number; lo: number[]; cells: Uint8Array<ArrayBuffer> }, mesh, labelOf: ((t: string | number) => 0 | 2) | (() => number) | ((t: string | number) => 1 | 0 | 4)) {
+export function rasterize(grid: CellGrid, mesh: Triangles, labelOf: (t: number) => number): void {
   const { W, H, D, lo } = grid, P = mesh.positions
   const hi = [lo[0] + W, lo[1] + H, lo[2] + D]
   for (let t = 0; t < mesh.triangles; t++) {
     const label = labelOf(t)
     if (!label) continue
     const i = mesh.indices[t * 3] * 3, j = mesh.indices[t * 3 + 1] * 3, k = mesh.indices[t * 3 + 2] * 3
-    let poly = [[P[i], P[i + 1], P[i + 2]], [P[j], P[j + 1], P[j + 2]], [P[k], P[k + 1], P[k + 2]]]
+    let poly: Vec3[] = [[P[i], P[i + 1], P[i + 2]], [P[j], P[j + 1], P[j + 2]], [P[k], P[k + 1], P[k + 2]]]
     // Only the part inside the grid is sampled: a triangle wholly outside costs nothing, and one reaching far past the
     // grid (a cockpit a transform scaled or moved) is clipped to it first, so its samples are bounded by the grid.
-    let inside = true
+    // Null: wholly outside.
+    let inside: boolean | null = true
     for (let c = 0; c < 3; c++) {
       const a = Math.min(poly[0][c], poly[1][c], poly[2][c]), b = Math.max(poly[0][c], poly[1][c], poly[2][c])
       if (b < lo[c] || a >= hi[c]) { inside = null; break }
@@ -63,8 +70,8 @@ export function rasterize(grid: { W: number; H: number; D: number; lo: number[];
 }
 
 /** The part of polygon `poly` on the side of the plane `x[c] = at` that `sign` points to (Sutherland–Hodgman). */
-function clipSlab(poly, c: number, at: number, sign: number) {
-  const out = []
+function clipSlab(poly: Vec3[], c: number, at: number, sign: number) {
+  const out: Vec3[] = []
   for (let n = 0; n < poly.length; n++) {
     const a = poly[n], b = poly[(n + 1) % poly.length]
     const da = (a[c] - at) * sign, db = (b[c] - at) * sign
@@ -75,7 +82,7 @@ function clipSlab(poly, c: number, at: number, sign: number) {
 }
 
 /** Mark every cell triangle `a b c` (fine cells) crosses, sampled every `STEP` of a cell along its longest edge. */
-function sampleTriangle(grid: { W: number; H: number; D: number; lo: number[]; cells: Uint8Array<ArrayBuffer> }, a, b, c, label: number) {
+function sampleTriangle(grid: CellGrid, a: Vec3, b: Vec3, c: Vec3, label: number) {
   const { W, H, D, lo } = grid
   const e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]]
   const m = Math.max(1, Math.ceil(Math.max(Math.hypot(...e1), Math.hypot(...e2), Math.hypot(e1[0] - e2[0], e1[1] - e2[1], e1[2] - e2[2])) / STEP))
@@ -87,14 +94,48 @@ function sampleTriangle(grid: { W: number; H: number; D: number; lo: number[]; c
   }
 }
 
-/** Area-weighted percentile `q` (0..1) of values. */
+/** Area-weighted percentile `q` (0..1) of values, of which there is at least one. */
 function percentile(values: number[], weights: number[], q: number) {
   const order = values.map((_, i) => i).sort((a, b) => values[a] - values[b])
   const total = weights.reduce((s, w) => s + w, 0)
   let run = 0
   for (const i of order) { run += weights[i]; if (run >= q * total) return values[i] }
-  return values[order.at(-1)]
+  return values[order.at(-1)!]
 }
+
+/** What a sight line meets past the glass. */
+export type SightResult = 'filled' | 'trim' | 'hollow' | 'through'
+/** Where a hollow sight line ended: the view's angle, and the place in fine cells. */
+export interface HollowEnd { view: number; at: number[] }
+export interface CabinFillOptions {
+  /** The driver's eye and where each person sits: the record's, in cells of 10 cm. Without them no seat is judged. */
+  eye?: number[] | null
+  seats?: number[][] | null
+  /** Fine cells a metre. */
+  perMetre?: number
+  /** Takes where each hollow sight line ended. */
+  hollowAt?: HollowEnd[] | null
+}
+/** One of the twelve views: how many sight lines met each thing, and the glass they stand for in m². `share` is null where none counts. */
+export interface FillView extends Record<SightResult, number> { /** Degrees. */ angle: number; area: number; filledArea: number; share: number | null }
+/** Of the sight lines aimed at a seat, how many met it. `share` is null with too few to judge. */
+export interface SeatFill { seat: number[]; seen: number; missing: number; share: number | null }
+export interface CabinFill {
+  /** Shares are 0 to 1. `seats` is the worst seat's and `worst` the worst view's, null when none could be judged. */
+  share: number
+  seats: number | null
+  worst: number | null
+  seatLines: number
+  seatsEach: SeatFill[]
+  /** The side glass's foot, in fine cells. */
+  belt: number
+  lines: number
+  /** m² of glass. */
+  area: number
+  views: FillView[]
+}
+/** A view or a seat that has a share. */
+type Judged<T extends { share: number | null }> = T & { share: number }
 
 /**
  * How full the cabin reads through the glass: `exterior` a decoded HMS1 exterior, `cockpits` decoded cockpit
@@ -102,9 +143,9 @@ function percentile(values: number[], weights: number[], q: number) {
  * metre. Returns `{ share, worst, seats, seatLines, views, belt, lines }`: the share of counted sight lines that meet
  * the cabin overall and in the worst view, the share of those aimed at the seated that meet a seat (null with too
  * few of them, or no seats given), and each view's counts.
- * `hollowAt`, an array, collects where each hollow sight line ended ({ view, at }), to see what shows.
+ * Null without side glass. `hollowAt`, an array, collects where each hollow sight line ended ({ view, at }), to see what shows.
  */
-export function cabinFill(exterior, cockpits, { eye: eyeAt = null, seats = null, perMetre = 40, hollowAt = null } = {}) {
+export function cabinFill(exterior: Triangles & Pick<HmsMesh, 'triLayer'>, cockpits: readonly Triangles[], { eye: eyeAt = null, seats = null, perMetre = 40, hollowAt = null }: CabinFillOptions = {}): CabinFill | null {
   const P = exterior.positions
   const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity]
   for (let v = 0; v < P.length / 3; v++) for (let a = 0; a < 3; a++) { min[a] = Math.min(min[a], P[v * 3 + a]); max[a] = Math.max(max[a], P[v * 3 + a]) }
@@ -113,12 +154,12 @@ export function cabinFill(exterior, cockpits, { eye: eyeAt = null, seats = null,
   const grid = { W, H, D, lo, cells: new Uint8Array(W * H * D) }
   // Glass, then the cockpit, then the skin over both: a sight line that clips a pane's frame is not counted, and
   // a cockpit pressed into the skin reads as the skin.
-  rasterize(grid, exterior, (t: string | number) => (exterior.triLayer[t] === GLASS_LAYER ? GLASS_CELL : 0))
+  rasterize(grid, exterior, (t) => (exterior.triLayer[t] === GLASS_LAYER ? GLASS_CELL : 0))
   for (const mesh of cockpits) rasterize(grid, mesh, () => COCKPIT)
-  rasterize(grid, exterior, (t: string | number) => (exterior.triLayer[t] === GLASS_LAYER ? 0 : exterior.triLayer[t] === CABIN_LAYER ? TRIM : SKIN))
+  rasterize(grid, exterior, (t) => (exterior.triLayer[t] === GLASS_LAYER ? 0 : exterior.triLayer[t] === CABIN_LAYER ? TRIM : SKIN))
 
   // The panes: each glass triangle's middle, area and outward normal; the belt is the side glass's foot.
-  const panes = [], sideY: number[] = [], sideA: number[] = []
+  const panes: { p: number[]; n: number[]; w: number }[] = [], sideY: number[] = [], sideA: number[] = []
   for (let t = 0; t < exterior.triangles; t++) {
     if (exterior.triLayer[t] !== GLASS_LAYER) continue
     const i = exterior.indices[t * 3], j = exterior.indices[t * 3 + 1], k = exterior.indices[t * 3 + 2]
@@ -150,7 +191,7 @@ export function cabinFill(exterior, cockpits, { eye: eyeAt = null, seats = null,
    * March from `from` to `to` and on 4 m past: null when something other than glass stands before the first pane,
    * else what is met past the glass ('filled', 'trim', 'hollow' or 'through'), where, and how far along.
    */
-  const look = (from: number[], to) => {
+  const look = (from: number[], to: number[]): { result: SightResult; at: number[]; s: number; len: number } | null => {
     const d = [to[0] - from[0], to[1] - from[1], to[2] - from[2]], len = Math.hypot(...d), dir = d.map((x) => x / len)
     let stage = 0, last: number[] | null = null
     // From the camera, so all of the car before the pane can stand in the way (a long bonnet runs over 3 m).
@@ -171,13 +212,14 @@ export function cabinFill(exterior, cockpits, { eye: eyeAt = null, seats = null,
         return { result: c === COCKPIT ? 'filled' : c === TRIM ? 'trim' : c === GLASS_CELL ? 'through' : y < belt ? 'hollow' : 'through', at: last, s, len }
       }
     }
-    return stage ? { result: 'through', at: last, s: Infinity, len } : null
+    // It is past the first stage, so it has taken a step.
+    return stage ? { result: 'through', at: last!, s: Infinity, len } : null
   }
   const cameras = Array.from({ length: 12 }, (_, v) => {
     const a = (2 * Math.PI * v) / 12
     return [centre[0] + Math.cos(a) * 7 * perMetre, centre[1] + 1.6 * perMetre, centre[2] + Math.sin(a) * 7 * perMetre]
   })
-  const views: { angle: number; filled: number; hollow: number; through: number; trim: number; area: number; filledArea: number; share: number | null }[] = []
+  const views: FillView[] = []
   for (let v = 0; v < 12; v++) {
     const eye = cameras[v]
     let filled = 0, hollow = 0, through = 0, trim = 0, filledArea = 0, hollowArea = 0
@@ -198,13 +240,14 @@ export function cabinFill(exterior, cockpits, { eye: eyeAt = null, seats = null,
 
   // The seats: behind each person in the record, the top fifth of the way from the hip up to the eye, 18 cm behind
   // that line and 8 cm to either side, looked at from every camera through the glass.
-  const seatsEach = []
+  const seatsEach: SeatFill[] = []
   const cell = perMetre / 10
   const driver = eyeAt && seats?.length ? driverOf(seats, eyeAt) : null
-  for (const seat of driver ? seats : []) {
+  // A driver was found, so there are seats and an eye.
+  for (const seat of driver ? seats! : []) {
     // Each seated person's eye stands where the driver's does from the driver's seat.
-    const hip = seat.map((x: number) => x * cell)
-    const head = [seat[0] + eyeAt[0] - driver[0], seat[1] + eyeAt[1] - driver[1], seat[2]].map((x) => x * cell)
+    const hip = seat.map((x) => x * cell)
+    const head = [seat[0] + eyeAt![0] - driver![0], seat[1] + eyeAt![1] - driver![1], seat[2]].map((x) => x * cell)
     let seen = 0, missing = 0
     for (const f of [0.8, 0.9, 1]) for (const side of [-1, 0, 1]) {
       const target = [hip[0] + (head[0] - hip[0]) * f - 0.18 * perMetre, hip[1] + (head[1] - hip[1]) * f, hip[2] + side * 0.08 * perMetre]
@@ -221,8 +264,9 @@ export function cabinFill(exterior, cockpits, { eye: eyeAt = null, seats = null,
   // Overall and worst view by glass area; the seats by the worst seat with lines enough to judge (a seat no line
   // reaches is not judged, but one at least must be).
   const filledArea = views.reduce((s, v) => s + v.filledArea, 0), countedArea = views.reduce((s, v) => s + v.area, 0)
-  const judged = views.filter((v) => v.area >= MIN_AREA)
-  const judgedSeats = seatsEach.filter((s) => s.share !== null)
+  // A view with that much glass has a share.
+  const judged = views.filter((v): v is Judged<FillView> => v.area >= MIN_AREA)
+  const judgedSeats = seatsEach.filter((s): s is Judged<SeatFill> => s.share !== null)
   const seatLines = seatsEach.reduce((n, s) => n + s.seen + s.missing, 0)
   return {
     share: countedArea ? +(filledArea / countedArea).toFixed(3) : 0,
@@ -233,15 +277,15 @@ export function cabinFill(exterior, cockpits, { eye: eyeAt = null, seats = null,
 }
 
 /** The seat nearest the eye along and across the car: the driver's (a rear seat can sit nearer it across). */
-const driverOf = (seats, eye: number[]) => seats.reduce((a: number[], b: number[]) => (Math.hypot(b[0] - eye[0], b[2] - eye[2]) < Math.hypot(a[0] - eye[0], a[2] - eye[2]) ? b : a))
+const driverOf = (seats: number[][], eye: number[]) => seats.reduce((a, b) => (Math.hypot(b[0] - eye[0], b[2] - eye[2]) < Math.hypot(a[0] - eye[0], a[2] - eye[2]) ? b : a))
 
 /** Whether a `cabinFill` result passes, and a sentence on why not. */
-export function cabinFillHolds(fill) {
+export function cabinFillHolds(fill: CabinFill | null): { ok: boolean; note: string } {
   if (!fill) return { ok: false, note: 'no side glass to look through' }
   if (fill.share < FILL_FLOOR) return { ok: false, note: `${Math.round(fill.share * 100)}% of sight lines through the glass meet the cabin (at least ${FILL_FLOOR * 100}%)` }
   if (fill.seats === null) return { ok: false, note: `too few sight lines reach any seat through the glass to judge it (${fill.seatLines} in all, at least ${MIN_SEAT_LINES} a seat; does the record have seats and an eye?)` }
   if (fill.seats < SEAT_FLOOR) {
-    const s = fill.seatsEach.filter((e) => e.share !== null).reduce((a: { share: number }, b: { share: number }) => (b.share < a.share ? b : a))
+    const s = fill.seatsEach.filter((e): e is Judged<SeatFill> => e.share !== null).reduce((a, b) => (b.share < a.share ? b : a))
     return { ok: false, note: `${Math.round(fill.seats * 100)}% of sight lines aimed at the seat at ${JSON.stringify(s.seat)} meet it (at least ${SEAT_FLOOR * 100}% at every seat)` }
   }
   if (fill.worst === null) return { ok: false, note: `no view shows ${MIN_AREA} m² of glass with the cabin or the shell past it, to judge` }
@@ -253,16 +297,16 @@ export function cabinFillHolds(fill) {
  * Where the worst view's hollow sight lines end, as a sentence: the view, its counts and the three busiest 20 cm
  * spots in metres (x forward, y up, z across), from the `hollowAt` that `cabinFill` filled.
  */
-export function hollowWhere(fill, hollowAt, perMetre = 40) {
+export function hollowWhere(fill: Pick<CabinFill, 'views'> | null, hollowAt: readonly HollowEnd[], perMetre = 40): string {
   if (!fill?.views?.length) return 'no views'
   // The worst of the views the gate judges (`MIN_AREA` of glass or more), as `cabinFill` takes `worst`.
-  const counted = fill.views.filter((v) => v.share !== null && v.area >= MIN_AREA)
+  const counted = fill.views.filter((v): v is Judged<FillView> => v.share !== null && v.area >= MIN_AREA)
   if (!counted.length) return 'no view has enough sight lines to judge'
-  const worst = counted.reduce((a: { share: number }, b: { share: number }) => (b.share < a.share ? b : a))
-  const spots = new Map()
+  const worst = counted.reduce((a, b) => (b.share < a.share ? b : a))
+  const spots = new Map<string, number>()
   for (const h of hollowAt) {
     if (h.view !== worst.angle) continue
-    const key = h.at.map((c: number) => (Math.round(c / perMetre * 5) / 5).toFixed(1)).join(', ')
+    const key = h.at.map((c) => (Math.round(c / perMetre * 5) / 5).toFixed(1)).join(', ')
     spots.set(key, (spots.get(key) ?? 0) + 1)
   }
   const busiest = [...spots].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([at, n]) => `${n} at (${at})`).join('; ')
@@ -274,7 +318,7 @@ export function hollowWhere(fill, hollowAt, perMetre = 40) {
  * `hero-vehicle.ts` multiplies it onto the parent) applied to its positions. No transform returns `mesh` itself; a
  * transform that sends any vertex to w <= 0 throws.
  */
-export function placed(mesh, transform) {
+export function placed<M extends { positions: Floats }>(mesh: M, transform: ArrayLike<number> | null | undefined): M {
   if (!transform) return mesh
   const m = transform, P = mesh.positions, out = new Float32Array(P.length)
   for (let i = 0; i < P.length; i += 3) {
@@ -293,18 +337,19 @@ export function placed(mesh, transform) {
  * The decoded cockpit sub-meshes a baked record names (`heroSubMeshes`, slot `cockpit`), and the ids of any it names
  * whose file is not there or whose transform places no vertex in front of w = 0 (`missing`): measuring without one would judge a cabin the bake did not ship.
  */
-export function readCockpits(bakeDir: string, record) {
-  const named = (record.heroSubMeshes ?? []).filter((s: { slot: string }) => s.slot === 'cockpit')
-  const missing = named.filter((s: { descriptor: { url: string } }) => !s.descriptor?.url || !existsSync(join(bakeDir, s.descriptor.url))).map((s) => s.id)
-  const meshes = [], unplaced = []
+export function readCockpits(bakeDir: string, record: Pick<BakedCarRecord, 'heroSubMeshes'>): { meshes: HmsMesh[]; missing: string[] } {
+  const named = (record.heroSubMeshes ?? []).filter((s) => s.slot === 'cockpit')
+  const missing = named.filter((s) => !s.descriptor?.url || !existsSync(join(bakeDir, s.descriptor.url))).map((s) => s.id)
+  const meshes: HmsMesh[] = [], unplaced: string[] = []
   for (const s of named) {
     if (missing.includes(s.id)) continue
-    try { meshes.push(placed(decodeHms(new Uint8Array(readFileSync(join(bakeDir, s.descriptor.url)))), s.transform)) } catch { unplaced.push(s.id) }
+    // Those without a file are among the missing.
+    try { meshes.push(placed(decodeHms(new Uint8Array(readFileSync(join(bakeDir, s.descriptor!.url)))), s.transform)) } catch { unplaced.push(s.id) }
   }
   return { meshes, missing: [...missing, ...unplaced] }
 }
 
-export const gate = {
+export const gate: Gate<'bake', Pick<CabinFill, 'share' | 'worst' | 'seats' | 'lines'>> = {
   id: 'cabin-fill',
   defects: ['m11'],
   reads: 'bake',

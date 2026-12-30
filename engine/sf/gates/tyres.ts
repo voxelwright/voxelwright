@@ -1,4 +1,3 @@
-// @ts-nocheck
 // m13 tyre sidewall height and M6 tyre/rim brightness (#584), measured on the output: the car's own wheel look
 // (`record.motor.wheels`, what `vehicleHero` hands the page) rebuilt into the wheel mesh the game draws
 // (`buildWheelMesh`, page/wheels.ts), the way hero-modules' unit test does, then read vertex by vertex.
@@ -11,6 +10,8 @@
 // shader from the vertex's `along`/`local` and cannot be read here.
 import { buildWheelMesh, decodeRimMesh } from '../../page/wheels.ts'
 import { readBake } from './hms-read.ts'
+import type { WheelLook } from '../../page/living/types.ts'
+import type { Gate } from './run.ts'
 
 const VERT_FLOATS = 15
 /** wheels.ts vertex kinds. */
@@ -35,12 +36,14 @@ const luma = (r: number, g: number, b: number) => 0.2126 * r + 0.7152 * g + 0.07
  * gates-geometry-2's test (albedo .030, roughness .62), not a bake.
  */
 export const TYRE_LIMITS = Object.freeze({ maxSidewall: 0.34, minSidewall: 0.25, maxAlbedo: 0.02, minRoughness: 0.85, minRimOver: 1.2 })
+/** `TYRE_LIMITS` says what each one is. */
+export type TyreLimits = Record<keyof typeof TYRE_LIMITS, number>
 /** Cars whose reference's sidewall ratio was measured, and how far a car may stand from it. */
-export const REFERENCE_SIDEWALL = Object.freeze({ patrol: 0.24, suv: 0.333 })
+export const REFERENCE_SIDEWALL: Readonly<Record<string, number | undefined>> = Object.freeze({ patrol: 0.24, suv: 0.333 })
 export const SIDEWALL_TOLERANCE = 1.15
 
 /** The limits for car `id`: its reference's sidewall range where measured. */
-export function limitsFor(id: string | number) {
+export function limitsFor(id: string): TyreLimits {
   const ref = REFERENCE_SIDEWALL[id]
   return ref ? { ...TYRE_LIMITS, maxSidewall: +(ref * SIDEWALL_TOLERANCE).toFixed(3), minSidewall: +(ref / SIDEWALL_TOLERANCE).toFixed(3) } : TYRE_LIMITS
 }
@@ -48,8 +51,11 @@ export function limitsFor(id: string | number) {
 /** What a surface of albedo `c` and metallic `metal` gives back: its diffuse share plus a reflection, at least the 4% of a dielectric. */
 const give = (c: number, metal: number) => c * (1 - metal) + Math.max(0.04, 0.04 + (c - 0.04) * metal)
 
+/** `sidewall` is a share of the rim's lip, null for a mesh without a tyre or a lip. `rimOverTyre` is null without a tyre. */
+export interface TyreMeasure { sidewall: number | null; tyreAlbedo: number; tyreRoughness: number; rimOverTyre: number | null }
+
 /** The measures of a wheel mesh (`buildWheelMesh`'s floats) of `look`. */
-export function measureWheelMesh(mesh: Float32Array<ArrayBuffer>, look = {}) {
+export function measureWheelMesh(mesh: ArrayLike<number>, look: Pick<WheelLook, 'rimMesh'> = {}): TyreMeasure {
   let outer = 0, lip = 0, tyre = 0, tyres = 0, roughest = 1, rim = 0, rims = 0
   const addRim = (r: number, g: number, b: number, metal: number) => { rim += luma(give(r, metal), give(g, metal), give(b, metal)); rims++ }
   for (let o = 0; o < mesh.length; o += VERT_FLOATS) {
@@ -78,7 +84,7 @@ export function measureWheelMesh(mesh: Float32Array<ArrayBuffer>, look = {}) {
 }
 
 /** The faults of a `measureWheelMesh` result, as sentences. */
-export function tyreFaults(m: { sidewall: number | null; tyreAlbedo: number; tyreRoughness: number; rimOverTyre: number | null }, limits = TYRE_LIMITS) {
+export function tyreFaults(m: TyreMeasure, limits: TyreLimits = TYRE_LIMITS): string[] {
   const faults: string[] = []
   if (m.sidewall === null) return ['the wheel mesh has no tyre']
   if (m.sidewall > limits.maxSidewall) faults.push(`tyre sidewall is ${m.sidewall} of the rim radius (limit ${limits.maxSidewall}): taller than the reference's tyre (m13)`)
@@ -89,7 +95,7 @@ export function tyreFaults(m: { sidewall: number | null; tyreAlbedo: number; tyr
   return faults
 }
 
-export const gate = {
+export const gate: Gate<'bake', TyreMeasure> = {
   id: 'tyres',
   defects: ['m13', 'M6'],
   reads: 'bake',

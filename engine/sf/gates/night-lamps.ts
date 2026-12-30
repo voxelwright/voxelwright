@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Gate (#584, defect m21): at night the left and right lamps' bloom match. Reads the on-axis night frames
 // (`night-head-on`, `night-tail-on`: sf/workbench-shots.ts `NIGHT_SHOTS`), where the camera sits on the car's axis so
 // the two lamps are the same distance away; the off-axis `city-night-front` view is not read, its near lamp is larger
@@ -8,6 +7,9 @@ import { join } from 'node:path'
 import { writePng } from '../detail.ts'
 import { boxOf, readShot, redLead } from './lamp-frames.ts'
 import { NIGHT_FRAME } from './night-frame.ts'
+import type { Frame, PixelBox, PixelTest } from './lamp-frames.ts'
+import type { Picture } from '../shapes.ts'
+import type { Gate } from './run.ts'
 
 /**
  * The least a car's smaller side may bloom, as a share of its larger (area of lit pixels). Source: the on-axis captures
@@ -24,14 +26,19 @@ export const HEAD_BLOOM_MIN = 215
 export const TAIL_RED_MIN = 150
 export const TAIL_RED_LEAD = 70
 
-const headLit = (d: Uint8Array<ArrayBuffer>, i: number) => Math.min(d[i], d[i + 1], d[i + 2]) >= HEAD_BLOOM_MIN
-const tailLit = (d: { [x: string]: number }, i: number) => d[i] >= TAIL_RED_MIN && redLead(d, i) >= TAIL_RED_LEAD
+const headLit: PixelTest = (d, i) => Math.min(d[i], d[i + 1], d[i + 2]) >= HEAD_BLOOM_MIN
+const tailLit: PixelTest = (d, i) => d[i] >= TAIL_RED_MIN && redLead(d, i) >= TAIL_RED_LEAD
+
+/** The end of the car that a frame shows. */
+export type CarEnd = 'head' | 'tail'
+/** Lit pixels on each side, in the box that was read. */
+export interface BloomSides { left: number; right: number; box: PixelBox; ratio: number }
 
 /**
  * The bloom of one frame: lit pixels on each side of the car's axis (the frame's middle column) within the lamp
  * rows, `{ left, right, ratio }`. `ratio` is the smaller over the larger, 0 when neither side blooms.
  */
-export function bloomSides(img: { width: number; height: number; data: Uint8Array<ArrayBuffer>; file: string }, kind: string) {
+export function bloomSides(img: Picture, kind: CarEnd): BloomSides {
   const box = boxOf(img, NIGHT_FRAME[kind].lamps)
   const axis = img.width / 2
   const test = kind === 'head' ? headLit : tailLit
@@ -50,7 +57,7 @@ export function bloomSides(img: { width: number; height: number; data: Uint8Arra
   return { ...sides, box, ratio: hi ? Math.min(sides.left, sides.right) / hi : 0 }
 }
 
-function overlay(img: { width: number; height: number; data: Uint8Array<ArrayBuffer>; file: string }, kind: string, box: number[], file: string) {
+function overlay(img: Picture, kind: CarEnd, box: PixelBox, file: string) {
   const out = new Uint8Array(img.data)
   const test = kind === 'head' ? headLit : tailLit
   const [x0, y0, x1, y1] = box
@@ -67,15 +74,15 @@ function overlay(img: { width: number; height: number; data: Uint8Array<ArrayBuf
   return file
 }
 
-export const gate = {
+export const gate: Gate<'capture', number> = {
   id: 'night-lamps',
   defects: ['m21'],
   reads: 'capture',
   // Blocking: fails Pious 0.49 and Furia 0.20 (overlays viewed, both real) and an old patrol with no bloom.
   blocking: true,
   async run({ captureDir }) {
-    const parts = []
-    for (const [kind, shot] of [['head', 'night-head-on'], ['tail', 'night-tail-on']]) {
+    const parts: (BloomSides & { kind: CarEnd; shot: string; img: Frame })[] = []
+    for (const [kind, shot] of [['head', 'night-head-on'], ['tail', 'night-tail-on']] as const) {
       const img = readShot(captureDir, shot)
       if (img) parts.push({ kind, shot, img, ...bloomSides(img, kind) })
     }
