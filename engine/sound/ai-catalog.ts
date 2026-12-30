@@ -21,14 +21,11 @@ export const MODEL_COST_USD: Record<string, number> = {
 
 export const FAL_SFX_COST_PER_SEC = 0.002
 
-/** One sound to make: what to ask which model for, and how to finish the answer. Each kind below says which fields it has. */
-export interface CatalogItem {
+/** What to ask which model for, and how to finish the answer. Each kind of item below says which of these it always has. */
+interface ItemSettings {
   id: string
   model: string
   prompt: string
-  /** The name the game asks for. A source of slices has none: each slice has its own. */
-  cue?: string
-  kind?: 'music' | 'radio' | 'bed' | 'sfx-fal'
   provider?: 'gemini' | 'fal'
   bpm?: number
   lufs?: number
@@ -40,11 +37,10 @@ export interface CatalogItem {
   durationSec?: number
   promptInfluence?: number
   variations?: number
-  slices?: SfxSlice[]
 }
 
 /** Place music, or a radio station's own theme. */
-export interface MusicItem extends CatalogItem {
+export interface MusicItem extends ItemSettings {
   cue: string
   kind: 'music' | 'radio'
   provider: 'gemini'
@@ -53,10 +49,11 @@ export interface MusicItem extends CatalogItem {
   bitrate: string
   loop: boolean
   crossfadeSec: number
+  slices?: undefined
 }
 
 /** An ambient or vehicle loop. */
-export interface BedItem extends CatalogItem {
+export interface BedItem extends ItemSettings {
   cue: string
   kind: 'bed'
   provider: 'fal'
@@ -66,6 +63,7 @@ export interface BedItem extends CatalogItem {
   bitrate: string
   loop: boolean
   crossfadeSec: number
+  slices?: undefined
 }
 
 /** A cue cut from a longer clip: `dur` seconds, `variations` times. */
@@ -82,12 +80,15 @@ export interface SfxCue extends SfxSlice {
   promptInfluence?: number
 }
 
-/** A clip that several cues are cut from. */
-export interface SfxSource extends CatalogItem {
+/** A clip that several cues are cut from. It has no cue of its own. */
+export interface SfxSource extends ItemSettings {
+  kind?: undefined
+  cue?: undefined
   slices: SfxSlice[]
 }
 
-export interface FalSfxItem extends CatalogItem {
+/** A sound effect to ask for by itself. */
+export interface FalSfxItem extends ItemSettings {
   cue: string
   kind: 'sfx-fal'
   provider: 'fal'
@@ -95,7 +96,11 @@ export interface FalSfxItem extends CatalogItem {
   variations: number
   loop: boolean
   promptInfluence: number
+  slices?: undefined
 }
+
+/** One sound to make. */
+export type CatalogItem = MusicItem | BedItem | FalSfxItem | SfxSource
 
 /** Where in a sound pack's zip a recorded take is, and how much of it to keep. */
 export interface PackSlice {
@@ -1253,7 +1258,7 @@ export const PACK_SFX_ITEMS = PACK_SFX_CUES.map((c): PackSfxItem => ({
 }))
 
 /** What the price of an item depends on. */
-export interface CostedItem extends Pick<CatalogItem, 'model' | 'provider' | 'durationSec' | 'variations'> {
+export interface CostedItem extends Pick<ItemSettings, 'model' | 'provider' | 'durationSec' | 'variations'> {
   dur?: number
 }
 
