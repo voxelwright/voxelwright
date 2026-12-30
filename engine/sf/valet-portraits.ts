@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Render the phone's WebP portraits from the actual vehicle cells, for the cars with no mesh. A mesh car's portrait
 // is photographed on the podium (sf/valet-podium.ts, #938). Uses ImageMagick (`magick`) or `ffmpeg`.
 // node engine/sf/valet-portraits.ts [scooter ...]
@@ -8,6 +7,7 @@ import { execFileSync } from 'node:child_process'
 import { unrun } from '../page/runs.ts'
 import { carModels, carColors } from '../page/summon.ts'
 import { meshFleet } from '../page/valet-models.ts'
+import type { ValetRecord } from './valet-fleet.ts'
 
 function hasCmd(cmd: string, args: string[]) {
   try { execFileSync(cmd, args, { stdio: 'ignore' }); return true } catch { return false }
@@ -23,12 +23,14 @@ for (const model of models) if (meshFleet.includes(model)) throw new Error(`${mo
 for (const model of models.length ? models : Object.keys(carModels).filter((m) => !meshFleet.includes(m))) render(model)
 
 function vehicle(model: string) {
-  const rec = JSON.parse(readFileSync(new URL(model + '.json', folder)))
+  // valet-fleet.ts writes these files. `as unknown as string`: JSON.parse reads a Buffer as its text.
+  const rec: ValetRecord = JSON.parse(readFileSync(new URL(model + '.json', folder)) as unknown as string)
   const look = rec.fine?.[0]
   const { runs, palette, roles } = look ?? rec.body
   const size = look?.size ?? rec.size
-  const kinds = palette.map((kind: number, i: string | number) => roles?.[i] === 'paint' ? 12 | paintMarker : kind & ~paintMarker)
-  return { size, cells: unrun(runs, size[0] * size[1] * size[2], kinds), reverse: rec.motor.front === 1 }
+  const kinds = palette.map((kind, i) => roles?.[i] === 'paint' ? 12 | paintMarker : kind & ~paintMarker)
+  // Only what a player can drive is in the Valet, so it has a motor.
+  return { size, cells: unrun(runs, size[0] * size[1] * size[2], kinds), reverse: rec.motor!.front === 1 }
 }
 
 function render(model: string) {
@@ -59,7 +61,7 @@ function render(model: string) {
   const normals = new Map<number, number[]>()
   function normal(x: number, y: number, z: number) {
     const index = x + length * (z + wide * y)
-    if (normals.has(index)) return normals.get(index)
+    if (normals.has(index)) return normals.get(index)!
     let nx = 0, ny = 0, nz = 0
     for (let j = -3; j <= 3; j++) for (let k = -3; k <= 3; k++) for (let i = -3; i <= 3; i++) {
       const r = i * i + j * j + k * k

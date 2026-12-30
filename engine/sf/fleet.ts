@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The SF realm's hand-built vehicles (#450): what runs the city's streets and rails that no kept record has. Each
 // is written here as shapes in metres, laid in cells of 2.5 or 5 cm: a streetcar of the F's kind, a city bus, a
 // trolleybus under its poles, a delivery van, a box truck, and the cable car. Nothing says whose: no operator's
@@ -12,6 +11,8 @@
 
 import { ROBOTAXI_HANDLING } from '../page/robotaxi-services.ts'
 import { HERO_VEHICLES } from './hero-vehicles.ts'
+import type { MassSpec, Motor } from '../page/living/types.ts'
+import type { Handling, Vec3 } from './shapes.ts'
 
 const STEEL = 12, GLASS = 11, PLASTER = 9, WOOD = 10, ROOFING = 14, LAMP = 15
 const k = (material: number, colour = 0) => material | (colour << 8)
@@ -19,6 +20,39 @@ const k = (material: number, colour = 0) => material | (colour << 8)
 const hue = (h: number, tone: number) => 16 + h * 10 + tone
 /** A grey: 0 white to 14 black. */
 const grey = (step: number) => 1 + step
+
+/**
+ * A vehicle as its builder gives it: `cells` the look's kinds in `size` (along, up, across), `per` cells of it to a
+ * body cell, `body` its size in body cells, `paint` and `tyre` which kinds are its paint and its tyres. One with no
+ * motor is driven by the street.
+ */
+export interface HandBuilt { name: string; kind: string; per: number; cells: Uint16Array<ArrayBuffer>; size: Vec3; body?: Vec3; motor?: Motor; seats?: Vec3[]; eye?: Vec3; paint: number[]; tyre: number[] }
+
+type VehicleGrid = ReturnType<typeof grid>
+
+/** A coach's body, in metres: its length and width, the heights of its parts, and the kinds they are laid in. */
+interface CoachSpec {
+  L: number
+  Wd: number
+  floor: number
+  roof: number
+  lower: number
+  upper: number
+  /** A band of this kind under `beltAt`; none if 0. */
+  belt: number
+  beltAt: number
+  /** The windows' foot and top. */
+  win0: number
+  win1: number
+  /** From one window to the next. */
+  pitch: number
+  /** From and to along the car, for each door. */
+  doors: [number, number][]
+  /** How round its ends are. */
+  nose?: number
+  glass?: number
+  seat: number
+}
 
 function grid(lengthM: number, heightM: number, widthM: number, per: number) {
   const s = per * 10, W = Math.ceil(lengthM * s), H = Math.ceil(heightM * s), D = Math.ceil(widthM * s), cells = new Uint16Array(W * H * D)
@@ -64,7 +98,7 @@ function grid(lengthM: number, heightM: number, widthM: number, per: number) {
  * A long box on wheels with windows down its sides: a bus's or a streetcar's body. Below the belt one colour, above
  * another, windows in a band with pillars between, doors where `doors` says (metres along), a roof, seats inside.
  */
-function coach(g, o) {
+function coach(g: VehicleGrid, o: CoachSpec) {
   const { L, Wd, floor, roof, lower, upper, belt, beltAt, win0, win1, pitch, doors, nose = 0.6, glass = k(GLASS), seat } = o
   // The shell, its ends rounded.
   g.rounded(0, L, floor, roof, 0, Wd, nose, lower)
@@ -88,7 +122,7 @@ function coach(g, o) {
 }
 
 /** A streetcar of the F's kind (a 1940s car, still run on Market and the Embarcadero): cream and green, a pole to the wire. */
-export function streetcar() {
+export function streetcar(): HandBuilt {
   const per = 2, L = 14.2, Wd = 2.7, g = grid(L, 3.9, Wd, per)
   coach(g, { L, Wd, floor: 0.75, roof: 3.05, lower: k(STEEL, hue(8, 6)), upper: k(PLASTER, hue(3, 0)), belt: k(STEEL, hue(3, 4)), beltAt: 1.55, win0: 1.6, win1: 2.5, pitch: 0.95, doors: [[2.0, 3.1], [10.9, 12.0]], nose: 1.2, seat: k(WOOD, hue(2, 8)) })
   // A domed roof, the pole and its rope, headlamp, bumpers.
@@ -105,7 +139,7 @@ export function streetcar() {
 }
 
 /** A city bus: 12 m, low floor, red below and white above, black glass in a band. */
-function bus(name: string, kind: string, poles: boolean) {
+function bus(name: string, kind: string, poles: boolean): HandBuilt {
   const per = 2, L = 12.2, Wd = 2.6, g = grid(L, poles ? 4.6 : 3.3, Wd, per)
   coach(g, { L, Wd, floor: 0.35, roof: 3.0, lower: k(STEEL, hue(0, 5)), upper: k(STEEL, grey(0)), belt: k(STEEL, grey(13)), beltAt: 1.05, win0: 1.1, win1: 2.35, pitch: 1.35, doors: [[0.7, 1.9], [5.6, 6.8]], nose: 0.35, glass: k(GLASS, grey(13)), seat: k(ROOFING, hue(16, 6)) })
   // Windscreen down to the bumper, a destination board, lamps, the roof's boxes.
@@ -147,7 +181,7 @@ export const trolleybus = () => bus('trolleybus', 'trolley', true)
  *   - truck:  heavy, torquey, unstoppable freight hauler (106 km/h)
  *   - bus, trolley, streetcar, cable-car: heavy transit, low and slow to turn
  */
-export const HANDLING = {
+export const HANDLING: Record<string, Handling> = {
   coupe:    { power: 142, top: 590, grip: 1.24, steer: 0.62, tough: 420, sport: 0.90, heavy: 0.0,  mass: 1450 },
   saloon:   { power: 112, top: 475, grip: 1.38, steer: 0.58, tough: 380, sport: 0.45, heavy: 0.0,  mass: 1680 },
   hatch:    { power: 100, top: 445, grip: 1.42, steer: 0.60, tough: 360, sport: 0.35, heavy: 0.0,  mass: 1320 },
@@ -170,10 +204,10 @@ export const HANDLING = {
 }
 
 /** Normalizes an optional numeric kg weight or `{ mass, com, moments }` ballast spec on a handling table entry. */
-const massSpecOf = (raw: number) => (typeof raw === 'number' && raw > 0 ? { mass: raw } : raw && typeof raw === 'object' ? raw : undefined)
+const massSpecOf = (raw: number | MassSpec | undefined): MassSpec | undefined => (typeof raw === 'number' && raw > 0 ? { mass: raw } : raw && typeof raw === 'object' ? raw : undefined)
 
 /** A motor for something driven on four wheels, its feet at the wheels' middles (body cells), front two steering. */
-const motorOf = (length: number, width: number, wheelX: number[], spec, opts = {}) => {
+const motorOf = (length: number, width: number, wheelX: [rear: number, front: number], spec: Handling, opts: { footY?: number; reach?: number; awd?: boolean } = {}): Motor => {
   const mass = massSpecOf(spec.mass)
   return {
     front: 0,
@@ -196,7 +230,7 @@ const motorOf = (length: number, width: number, wheelX: number[], spec, opts = {
 }
 
 /** A delivery van: 6 m, a tall white box with a sloped nose, sliding door, back doors. Driven like a car. */
-export function van() {
+export function van(): HandBuilt {
   const per = 4, L = 6.0, Wd = 2.05, H = 2.6, g = grid(L, H, Wd, per), WHITE = k(STEEL, grey(1)), BLACK = k(ROOFING, grey(13)), TYRE = k(ROOFING, grey(14))
   g.rounded(0, L - 1.5, 0.35, H, 0, Wd, 0.15, WHITE)
   // The nose, a cell's row at a time so that nothing steps more than a cell: the grille's face, the bonnet's front
@@ -245,12 +279,12 @@ export function van() {
     }
     for (const [z0, z1] of [[0, 0.22], [Wd - 0.22, Wd]]) g.wheel(xm, 0.36, z0, z1, 0.36, TYRE, k(STEEL, grey(10)), k(STEEL, grey(6)))
   }
-  const size = [Math.round(L * 10), Math.round(H * 10), Math.round(Wd * 10)]
+  const size: Vec3 = [Math.round(L * 10), Math.round(H * 10), Math.round(Wd * 10)]
   return { name: 'delivery van', kind: 'van', per, cells: g.cells, size: [g.W, g.H, g.D], body: size, motor: motorOf(size[0], size[2], [11, 47], HANDLING.van), seats: [[42, 4.5, 6.5], [42, 4.5, 14]], paint: [WHITE], tyre: [TYRE] }
 }
 
 /** A box truck: 8 m, a cab and a dry-freight box behind it on six wheels. Driven like a car, more slowly. */
-export function boxTruck() {
+export function boxTruck(): HandBuilt {
   const per = 4, L = 8.0, Wd = 2.45, H = 3.5, g = grid(L, H, Wd, per)
   const CAB = k(STEEL, grey(1)), BOX = k(STEEL, grey(3)), BLACK = k(ROOFING, grey(13)), TYRE = k(ROOFING, grey(14))
   const RAIL = k(STEEL, grey(5)), POST = k(STEEL, grey(4)), FRAME = k(STEEL, grey(12)), RIM = k(STEEL, grey(10)), SEAM = k(STEEL, grey(9))
@@ -333,7 +367,7 @@ export function boxTruck() {
     const r = well(x, y), out = Math.min(z, g.D - 1 - z)
     if (g.get(x, y, z) === CAB && ((r < 0.6 * g.s && out < g.c(0.4)) || (r < 0.64 * g.s && out < 2))) g.set(x, y, z, BLACK)
   }
-  const size = [Math.round(L * 10), Math.round(H * 10), Math.round(Wd * 10)]
+  const size: Vec3 = [Math.round(L * 10), Math.round(H * 10), Math.round(Wd * 10)]
   return { name: 'box truck', kind: 'truck', per, cells: g.cells, size: [g.W, g.H, g.D], body: size, motor: motorOf(size[0], size[2], [16, 69], HANDLING.truck), seats: [[66, 9, 7], [66, 9, 17]], paint: [CAB, BOX], tyre: [TYRE] }
 }
 
@@ -342,7 +376,7 @@ export function boxTruck() {
  * saloon between with its windows framed, a clerestory roof, running boards, brass poles to hold, the grip man's
  * lever and the maroon, cream and blue it is painted in, with gold lining.
  */
-export function cableCar() {
+export function cableCar(): HandBuilt {
   const per = 4, L = 8.3, Wd = 2.4, H = 3.25, g = grid(L, H, Wd, per)
   const MAROON = k(STEEL, hue(0, 6)), CREAM = k(PLASTER, hue(3, 0)), BLUE = k(STEEL, hue(16, 5)), GOLD = k(STEEL, hue(3, 4)), RED = k(STEEL, hue(0, 5))
   const TEAK = k(WOOD, hue(2, 8)), DARK = k(STEEL, grey(13)), ROOF = k(ROOFING, grey(12)), GLASS = k(11), LAMP_ = k(LAMP, 1), FLOOR = k(WOOD, hue(2, 9)), BRASS = k(STEEL, hue(3, 5))

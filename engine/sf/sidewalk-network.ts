@@ -1,34 +1,42 @@
-// @ts-nocheck
 // Inspect the streets *around* every test point, including ramps, median
 // noses, short returns and unmeasured edges. Never select on the resulting
 // width, grade, or on whether a point is still paved after a change.
 // node engine/sf/sidewalk-network.ts --reference BEFORE --dist AFTER --set SWEEP.json --out FILE
 import { readFileSync, writeFileSync } from 'node:fs'
 import { parseArgs } from 'node:util'
-import { read, stats } from './sidewalk-audit.ts'
-import { sites, streetCore, streetRecords } from './street-core.ts'
+import { read, stats, type Stats } from './sidewalk-audit.ts'
+import type { Sweep } from './sidewalk-sweep.ts'
+import { sites, streetCore, streetRecords, type StreetCamera, type StreetCore, type StreetIdentity, type StreetRecord } from './street-core.ts'
 
-export function neighbourhoods(set: string) {
-  const extra = JSON.parse(readFileSync(new URL('./sidewalk-extra.json', import.meta.url)))
-  const held = JSON.parse(readFileSync(set))
+/** A place to measure the streets around: the first two numbers of its bank. */
+export interface Neighbourhood { name: string; bank: [x: number, z: number, ...rest: number[]] }
+/** The worst of one kind: where it was, on which stretch of curb, how far along (`s`) and across (`d`) it. */
+interface Worst { value: number; name: string; x: number; z: number; segment: StreetRecord; s: number; d: number; pad: boolean }
+
+/** What one build gave. */
+interface Measured { identity: StreetIdentity; counts: Record<string, number>; distributions: Record<string, Stats>; failures: Record<string, number>; worst: Record<string, Worst> }
+
+export function neighbourhoods(set: string): Neighbourhood[] {
+  const extra: StreetCamera[] = JSON.parse(readFileSync(new URL('./sidewalk-extra.json', import.meta.url)) as Buffer & string)
+  const held: Partial<Sweep> = JSON.parse(readFileSync(set) as Buffer & string)
   if (!held.selected?.length) throw Error('Expected a frozen sidewalk sweep')
-  return sites.concat(extra.map(({ name, at }) => ({ name, bank: [at[0] * 10, at[2] * 10] })), held.selected)
+  return (sites as Neighbourhood[]).concat(extra.map(({ name, at }) => ({ name, bank: [at[0] * 10, at[2] * 10] })), held.selected)
 }
 
 // Sample both builds on identical world-space axes, including where a
 // flared return has moved the curb. Count failed probes separately, never
 // fill their heights with zero. The dense route audit follows the *built*
 // curb and measures clear passage, which these fixed stations cannot do.
-function measurements(core) {
-  const series = {}, worst = {}, failures = {}
+function measurements(core: StreetCore) {
+  const series: Record<string, number[]> = {}, worst: Record<string, Worst> = {}, failures: Record<string, number> = {}
   const counts = { missingAt90: 0, occupiedAt90: 0, asphaltAt90: 0, grassAt90: 0, breaks: 0, breaksDm: 0, pads: 0, continuous120: 0, continuous90: 0, over25OnStairs: 0 }
-  function station(name, segment, s: number, x: number, z: number, pad: boolean) {
+  function station(name: string, segment: StreetRecord, s: number, x: number, z: number, pad: boolean) {
     const [, , u, v, , , width] = segment
     const at = (d: number, along = 0) => read(core.api, x - v * d + u * along, z + u * d + v * along)
     const sample = (key: string, value: number, d: number, limit?: number) => {
       if (!Number.isFinite(value)) throw Error('Non-finite ' + key)
       ;(series[key] ??= []).push(value)
-      if (value > limit) failures[key] = (failures[key] ?? 0) + 1
+      if (value > limit!) failures[key] = (failures[key] ?? 0) + 1 // (with no limit this is never true)
       if (!worst[key] || worst[key].value < value) worst[key] = { value, name, x, z, segment, s, d, pad }
     }
     const first = at(9), lip = at(2), lane = at(-2)
@@ -45,7 +53,7 @@ function measurements(core) {
     if (first.walk && first.h !== undefined) {
       const a = at(9, -10), b = at(9, 10), next = at(9, 1)
       if ([a, b, next].every(q => q.walk && q.h !== undefined)) {
-        sample('gradeResidualMm', Math.abs(next.h - first.h - (b.h - a.h) / 20) * 100, 9, 10)
+        sample('gradeResidualMm', Math.abs(next.h! - first.h - (b.h! - a.h!) / 20) * 100, 9, 10) // all three have a height: the line above
       }
     }
     // Keep the broad search, including rear paths, stairs and the other
@@ -53,7 +61,7 @@ function measurements(core) {
     // Do not jump past a void to claim usable width. A centre can lie on
     // the asphalt side of a rasterised curb at the first 10 cm sample.
     let previous = 0, connected = true
-    const trail = []
+    const trail: number[] = []
     // The survey's width, or 4.8 m of search if absent. Include both
     // edges of any gap, even if it turns out to be a planted median.
     for (let d = 1; d <= (width || 48); d++) {
@@ -75,7 +83,7 @@ function measurements(core) {
       }
       const inner = connected && d <= 15
       if (trail.length) {
-        const step = Math.abs(q.h - trail.at(-1)) * 100
+        const step = Math.abs(q.h - trail.at(-1)!) * 100
         sample('lateralStepMm', step, d, 25)
         if (inner) sample('innerStepMm', step, d, 25)
         if (step > 25) {
@@ -84,14 +92,14 @@ function measurements(core) {
         }
       }
       if (trail.length >= 10) {
-        const fall = Math.abs(q.h - trail.at(-10)) * 10
+        const fall = Math.abs(q.h - trail.at(-10)!) * 10
         sample('crossfallPct', fall, d, 8)
         if (inner && !pad) sample('innerCrossfallPct', fall, d, 4)
       }
       trail.push(q.h)
     }
   }
-  function finish() {
+  function finish(): Measured {
     const distributions = Object.fromEntries(Object.entries(series).map(([k, v]) => [k, stats(v)]))
     return { identity: core.identity, counts, distributions, failures, worst }
   }
@@ -102,7 +110,7 @@ export function compare(reference: string, dist: string, set: string) {
   const areas = neighbourhoods(set)
   const before = measurements(streetCore(reference)), after = measurements(streetCore(dist))
   const { release } = before.core.identity
-  if (after.core.identity.release !== release || JSON.parse(readFileSync(set)).reference.release !== release) {
+  if (after.core.identity.release !== release || (JSON.parse(readFileSync(set) as Buffer & string) as Sweep).reference.release !== release) {
     throw Error('Different source cities')
   }
   const seen = new Set<string>()
@@ -147,7 +155,7 @@ if (import.meta.main) {
   if (!values.reference || !values.dist || !values.set || !values.out) throw Error('Supply --reference, --dist, --set and --out')
   const results = compare(values.reference, values.dist, values.set)
   console.log(results.areas, 'areas,', results.stations, 'survey stations')
-  for (const key of ['before', 'after']) {
+  for (const key of ['before', 'after'] as const) {
     console.log(key, results[key].counts, results[key].failures)
     console.table(results[key].distributions)
   }

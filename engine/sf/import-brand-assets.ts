@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// @ts-nocheck
 // Imports cleaned, square-padded brand badges and UI icons from full-resolution originals.
 // Usage: node engine/sf/import-brand-assets.ts [--src <folder>] [--brand <id>]
 //
@@ -24,7 +23,7 @@ const uiOutDir = join(repoRoot, 'engine', 'page', 'brands')
 
 const args = process.argv.slice(2)
 const only = args.indexOf('--brand')
-if (only >= 0 && !BRANDS.includes(args[only + 1])) throw new Error('Expected a shipped brand id after --brand')
+if (only >= 0 && !(BRANDS as readonly string[]).includes(args[only + 1])) throw new Error('Expected a shipped brand id after --brand')
 const srcIdx = args.indexOf('--src')
 const srcDir = srcIdx >= 0 && args[srcIdx + 1]
   ? resolve(args[srcIdx + 1])

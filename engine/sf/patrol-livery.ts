@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Paints a finished car as a patrol car (#1972): black body, white doors and roof, the door's lettering and star, and a
 // light bar of its own on the roof. The car's shape, glass, lamps, cabin and badges stay as they are, so the civilian car and
 // the patrol car come from one source, and the next car of the fleet needs only an entry in PATROL_CARS.
@@ -21,6 +20,36 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readPng, writePng } from './detail.ts'
 import { readGlbParts } from './husk-read.ts'
+import type { ShippedRecord } from './factory-car.ts'
+import type { Bytes, CarManifest, Floats, GlbPart, Picture } from './shapes.ts'
+
+type LensColour = 'red' | 'amber' | 'blue'
+/** Where a light bar stands on the roof and how big it is, and its lenses from the car's left to its right. */
+export interface LightBarSpec { x: [back: number, front: number]; z: number; y: number; foot: number; height: number; lenses: LensColour[] }
+export interface PatrolCar {
+  door: [x: number, y: number][]
+  doorFrom: number
+  decal: [x: number, y: number]
+  roof: { x: [back: number, front: number]; y: number; z: number }
+  bar: LightBarSpec
+}
+/** The `outside` node of a car that has every map the paint reads. */
+export interface PaintedOutside extends Pick<GlbPart, 'positions' | 'normals' | 'indices'> { uvs: Floats; basePng: Bytes; maskPng: Bytes; materialPng: Bytes }
+type ToMm = (point: number[]) => number[]
+interface TextureRef { index: number }
+/** What is read and added in an assembled car's glTF (assemble/ wrote it, with every one of these lists). */
+interface CarGltf {
+  scene?: number
+  scenes: { nodes: number[] }[]
+  nodes: { name?: string; mesh?: number }[]
+  meshes: { name?: string; primitives: { attributes: Record<string, number>; indices?: number; material?: number }[] }[]
+  materials: { name?: string; doubleSided?: boolean; pbrMetallicRoughness: { baseColorTexture: TextureRef; metallicFactor?: number; roughnessFactor?: number }; extras: { materialTexture: TextureRef; maskTexture?: TextureRef } }[]
+  textures: { source: number }[]
+  images: { bufferView: number; mimeType?: string; name?: string }[]
+  accessors: { bufferView: number; componentType: number; type: string; count: number; min?: number[]; max?: number[] }[]
+  bufferViews: { buffer: number; byteOffset: number; byteLength: number }[]
+  buffers: { byteLength: number }[]
+}
 
 /** The door's picture: millimetres it covers, and pixels of the file. */
 const DECAL_MM = [900, 620], DECAL_PX = [1350, 930]
@@ -28,7 +57,7 @@ const DECAL_FILE = resolve(dirname(fileURLToPath(import.meta.url)), 'cars/patrol
 
 const RED = 'red', AMBER = 'amber', BLUE = 'blue'
 /** What the paint and the bar need to know of each car. `door` is its outline from the side, `decal` the middle of its picture. */
-export const PATROL_CARS = Object.freeze({
+export const PATROL_CARS = Object.freeze<Record<string, PatrolCar>>({
   caliber_hawk: {
     door: [[-684, -89], [-680, 0], [-664, 110], [-622, 250], [640, 250], [690, 20], [699, -89], [690, -280], [668, -400], [640, -530], [-480, -530], [-560, -468], [-622, -372], [-668, -230]],
     doorFrom: 640, // |z| from which a point is on the car's side
@@ -41,9 +70,9 @@ export const PATROL_CARS = Object.freeze({
 
 const BLACK = [15, 16, 18], WHITE = [228, 229, 228]
 /** The picture of a lens that is off, by colour: the shader takes the colour it shines in from it. */
-const LENS = { red: [196, 14, 18], amber: [226, 122, 10], blue: [14, 52, 214] }
+const LENS: Record<LensColour, number[]> = { red: [196, 14, 18], amber: [226, 122, 10], blue: [14, 52, 214] }
 
-const inside = (poly, x: number, y: number) => {
+const inside = (poly: PatrolCar['door'], x: number, y: number) => {
   let is = false
   for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
     const [ax, ay] = poly[i], [bx, by] = poly[j]
@@ -54,7 +83,7 @@ const inside = (poly, x: number, y: number) => {
 const smoothstep = (a: number, b: number, v: number) => { const t = Math.min(1, Math.max(0, (v - a) / (b - a))); return t * t * (3 - 2 * t) }
 
 /** Which triangle draws each texel of a `size` square picture, and where on the car it lies. Texels just outside take the nearest one's. */
-function placesOf(part, size: number, toMm, gutter = 6) {
+function placesOf(part: Pick<PaintedOutside, 'positions' | 'normals' | 'uvs' | 'indices'>, size: number, toMm: ToMm, gutter = 6) {
   const { positions: P, normals: N, uvs: U, indices: I } = part
   const at = new Float32Array(size * size * 4), has = new Uint8Array(size * size)
   for (let t = 0; t < I.length; t += 3) {
@@ -75,10 +104,10 @@ function placesOf(part, size: number, toMm, gutter = 6) {
       has[i] = 1
     }
   }
-  let edge = []
+  let edge: number[] = []
   for (let i = 0; i < has.length; i++) if (has[i]) edge.push(i)
   for (let g = 0; g < gutter; g++) {
-    const next = []
+    const next: number[] = []
     for (const i of edge) for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
       const x = (i % size) + dx, y = Math.floor(i / size) + dy, j = y * size + x
       if (x < 0 || y < 0 || x >= size || y >= size || has[j]) continue
@@ -90,13 +119,13 @@ function placesOf(part, size: number, toMm, gutter = 6) {
 }
 
 /** Colour and material of a car's outside as a patrol car. Returns the two pictures and how much of each colour there is. */
-export function paintPatrol({ outside, toMm, car, decal }) {
+export function paintPatrol({ outside, toMm, car, decal }: { outside: PaintedOutside; toMm: ToMm; car: PatrolCar; decal: Picture }) {
   const base = readPng(outside.basePng), mask = readPng(outside.maskPng), mat = readPng(outside.materialPng), size = base.width
   if (base.height !== size) throw new Error('the outside has no square colour map')
   const { at, has } = placesOf(outside, size, toMm)
   const colour = new Uint8Array(base.data), material = new Uint8Array(mat.data), painted = { black: 0, white: 0, kept: 0, letters: 0 }
   /** Where a texel of the colour map lies in another of the car's pictures. */
-  const spot = (img: { width: number; height: number; data: Uint8Array<ArrayBuffer> }, x: number, y: number) => 4 * (Math.min(img.height - 1, Math.floor((y * img.height) / size)) * img.width + Math.min(img.width - 1, Math.floor((x * img.width) / size)))
+  const spot = (img: Picture, x: number, y: number) => 4 * (Math.min(img.height - 1, Math.floor((y * img.height) / size)) * img.width + Math.min(img.width - 1, Math.floor((x * img.width) / size)))
   const [dw, dh] = DECAL_MM
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
     const i = y * size + x, r = base.data[4 * i], g = base.data[4 * i + 1], b = base.data[4 * i + 2]
@@ -128,7 +157,7 @@ export function paintPatrol({ outside, toMm, car, decal }) {
 }
 
 /** The light bar: a rounded body along z on two feet, with one lens after the other, and its own three small pictures. */
-export function lightBar({ x: [x0, x1], z, y, foot, height, lenses }) {
+export function lightBar({ x: [x0, x1], z, y, foot, height, lenses }: LightBarSpec) {
   const W = 512, H = 64, TRIM = 8 // pixels of the picture that the housing takes at its top and bottom
   const colour = new Uint8Array(W * H * 4), mask = new Uint8Array(W * H * 4), material = new Uint8Array(W * H * 4)
   for (let py = 0; py < H; py++) for (let px = 0; px < W; px++) {
@@ -136,14 +165,14 @@ export function lightBar({ x: [x0, x1], z, y, foot, height, lenses }) {
     const lens = py >= TRIM && py < H - TRIM && within > 2 && within < cell - 3
     // Rows of small lamps behind the lens: bright dots in a darker field, so it reads as lamps when it is lit and when it is not.
     const dot = Math.hypot((within % 10) - 5, ((py - TRIM) % 12) - 6) < 3.6, shade = lens ? (dot ? 1 : 0.5) : 1
-    const c = lens ? LENS[lenses[n]].map((v: number) => v * shade) : [17, 18, 20]
+    const c = lens ? LENS[lenses[n]].map((v) => v * shade) : [17, 18, 20]
     for (let k = 0; k < 3; k++) colour[4 * i + k] = Math.round(c[k])
     colour[4 * i + 3] = 255
     // Head lamp and tail lamp at once is a warning lamp. A mask's fourth channel is the reflector's, and there is none.
     mask[4 * i + 1] = mask[4 * i + 2] = lens ? (dot ? 255 : 140) : 0
     material[4 * i] = 0; material[4 * i + 1] = lens ? 40 : 120; material[4 * i + 2] = 0; material[4 * i + 3] = lens ? 255 : 0
   }
-  const P: number[] = [], N: number[] = [], U: number[] = [], I = []
+  const P: number[] = [], N: number[] = [], U: number[] = [], I: number[] = []
   const corner = (p: number[], n: number[], uv: number[]) => { P.push(...p); N.push(...n); U.push(...uv); return P.length / 3 - 1 }
   const quad = (a: number, b: number, c: number, d: number) => I.push(a, b, c, a, c, d)
   // The body's outline from the side: bottom, then up the front, over the top and down the back, its edges rounded.
@@ -162,7 +191,7 @@ export function lightBar({ x: [x0, x1], z, y, foot, height, lenses }) {
   for (let s = 0; s < rings; s++) for (let k = 0; k + 1 < m; k++) quad(s * m + k, s * m + k + 1, (s + 1) * m + k + 1, (s + 1) * m + k)
   // Underneath, and the two ends: housing.
   const dark = [0.5, 2 / H]
-  const flat = (points, n: number[]) => { const ids = points.map((p: number[]) => corner(p, n, dark)); for (let k = 1; k + 1 < ids.length; k++) I.push(ids[0], ids[k], ids[k + 1]) }
+  const flat = (points: number[][], n: number[]) => { const ids = points.map((p) => corner(p, n, dark)); for (let k = 1; k + 1 < ids.length; k++) I.push(ids[0], ids[k], ids[k + 1]) }
   flat([[x0 + 8, y0, -z], [x1 - 8, y0, -z], [x1 - 8, y0, z], [x0 + 8, y0, z]], [0, -1, 0])
   flat(outline.map(([px, py]) => [px, py, z]), [0, 0, 1])
   flat(outline.map(([px, py]) => [px, py, -z]).reverse(), [0, 0, -1])
@@ -184,37 +213,39 @@ export function lightBar({ x: [x0, x1], z, y, foot, height, lenses }) {
 }
 
 /** The car's GLB as a patrol car's: the outside's colour and material replaced, and the bar added. Nothing else is touched. */
-export function patrolGlb(glb: NonSharedBuffer, manifest, name: string) {
+export function patrolGlb(glb: Uint8Array, manifest: Pick<CarManifest, 'car_length_mm'>, name: string) {
   const car = PATROL_CARS[name]
   if (!car) throw new Error(`no patrol paint for ${name}: ${Object.keys(PATROL_CARS).join(', ')}`)
-  const outside = readGlbParts(glb).find((p: { name: string }) => p.name === 'outside')
+  const outside = readGlbParts(glb).find((p) => p.name === 'outside')
   if (!outside?.basePng || !outside.maskPng || !outside.materialPng || !outside.uvs) throw new Error('the car has no outside with colour, mask and material maps')
   const low = [Infinity, Infinity, Infinity], high = [-Infinity, -Infinity, -Infinity]
-  outside.positions.forEach((v: number, i: number) => { const k = i % 3; low[k] = Math.min(low[k], v); high[k] = Math.max(high[k], v) })
+  outside.positions.forEach((v, i) => { const k = i % 3; low[k] = Math.min(low[k], v); high[k] = Math.max(high[k], v) })
   const scale = Number(manifest.car_length_mm) / (high[0] - low[0]), middle = low.map((v, k) => (v + high[k]) / 2)
   // The middle of the file's own frame, which the car's numbers were read in, and not that of the box: they differ by a millimetre or so.
-  const toMm = (p: number[]) => p.map((v: number) => v * scale), fromMm = (p: number[]) => p.map((v: number) => v / scale)
+  const toMm = (p: number[]) => p.map((v) => v * scale), fromMm = (p: number[]) => p.map((v) => v / scale)
   if (Math.hypot(...middle) * scale > 25) throw new Error('the car is not centred in its file')
-  const { colour, material, size, matSize, painted } = paintPatrol({ outside, toMm, car, decal: readPng(readFileSync(DECAL_FILE)) })
+  // It has all four maps: checked above.
+  const { colour, material, size, matSize, painted } = paintPatrol({ outside: outside as PaintedOutside, toMm, car, decal: readPng(readFileSync(DECAL_FILE)) })
   const bar = lightBar(car.bar)
 
-  const b = Buffer.from(glb), jsonLength = b.readUInt32LE(12), json = JSON.parse(b.toString('utf8', 20, 20 + jsonLength))
+  const b = Buffer.from(glb), jsonLength = b.readUInt32LE(12), json: CarGltf = JSON.parse(b.toString('utf8', 20, 20 + jsonLength))
   const chunks = [Buffer.from(b.subarray(28 + jsonLength, 28 + jsonLength + b.readUInt32LE(20 + jsonLength)))]
   let length = chunks[0].length
-  const view = (bytes: Buffer<ArrayBuffer> | Float32Array<ArrayBuffer> | Uint32Array<ArrayBuffer>) => {
+  const view = (bytes: Bytes | Floats | Uint32Array<ArrayBuffer>) => {
     const pad = (4 - (length % 4)) % 4
     if (pad) { chunks.push(Buffer.alloc(pad)); length += pad }
     json.bufferViews.push({ buffer: 0, byteOffset: length, byteLength: bytes.byteLength })
     chunks.push(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)); length += bytes.byteLength
     return json.bufferViews.length - 1
   }
-  const imageOf = (info: { index: string | number }) => json.images[json.textures[info.index].source]
-  const body = json.materials[json.meshes[json.nodes.find((n: { name: string }) => n.name === 'outside').mesh].primitives[0].material]
+  const imageOf = (info: TextureRef) => json.images[json.textures[info.index].source]
+  // `outside` was found among this file's nodes above, with its mesh and its maps.
+  const body = json.materials[json.meshes[json.nodes.find((n) => n.name === 'outside')!.mesh!].primitives[0].material!]
   imageOf(body.pbrMetallicRoughness.baseColorTexture).bufferView = view(writePng(size, size, colour))
   imageOf(body.extras.materialTexture).bufferView = view(writePng(matSize[0], matSize[1], material))
 
-  const picture = (data: Uint8Array<ArrayBuffer>, label: string) => { json.images.push({ bufferView: view(writePng(bar.width, bar.height, data)), mimeType: 'image/png', name: label }); json.textures.push({ source: json.images.length - 1 }); return { index: json.textures.length - 1 } }
-  const accessor = (data: Float32Array<ArrayBuffer> | Uint32Array<ArrayBuffer>, type: string, componentType: number, extra: { min?: number[]; max?: number[] } = {}) => { json.accessors.push({ bufferView: view(data), componentType, type, count: data.length / { SCALAR: 1, VEC2: 2, VEC3: 3 }[type], ...extra }); return json.accessors.length - 1 }
+  const picture = (data: Bytes, label: string) => { json.images.push({ bufferView: view(writePng(bar.width, bar.height, data)), mimeType: 'image/png', name: label }); json.textures.push({ source: json.images.length - 1 }); return { index: json.textures.length - 1 } }
+  const accessor = (data: Floats | Uint32Array<ArrayBuffer>, type: 'SCALAR' | 'VEC2' | 'VEC3', componentType: number, extra: { min?: number[]; max?: number[] } = {}) => { json.accessors.push({ bufferView: view(data), componentType, type, count: data.length / { SCALAR: 1, VEC2: 2, VEC3: 3 }[type], ...extra }); return json.accessors.length - 1 }
   const points = new Float32Array(bar.positions.length)
   for (let i = 0; i < points.length; i += 3) points.set(fromMm(bar.positions.slice(i, i + 3)), i)
   const bounds = [Math.min, Math.max].map((f) => [0, 1, 2].map((k) => points.reduce((m, v, i) => (i % 3 === k ? f(m, v) : m), f === Math.min ? Infinity : -Infinity)))
@@ -246,7 +277,7 @@ export function patrolGlb(glb: NonSharedBuffer, manifest, name: string) {
  * cells of its own: a damaged car is drawn only where its cells are. Black under the mesh, and one look, so there is no
  * civilian paint to pick. Everything else (wheels, seats, motor) is the civilian car's.
  */
-export async function patrolRecord({ glb, manifest, civilian, name }) {
+export async function patrolRecord({ glb, manifest, civilian, name }: { glb: Uint8Array; manifest: CarManifest; civilian: ShippedRecord; name: string }) {
   const { buildCoarseCoreRecordFromAssembled } = await import('./coarse-core.ts')
   const { record } = buildCoarseCoreRecordFromAssembled({ glbBytes: glb, manifest, name, colours: ['black'] })
   if (record.size.join() !== civilian.size.join()) throw new Error(`the light bar does not fit the body: ${record.size} cells, and ${civilian.size} without it`)
@@ -259,7 +290,7 @@ export function doorDecalSvg() {
   const [w, h] = DECAL_MM, gold = '#b98a2b', dark = '#2c2410', blue = '#16336f', cx = w / 2
   // Each letter by its own width in the font (thousandths of the size), as a line of type is set; an arch has no text path here.
   const letters = 'HIGHWAY PATROL', cy = 560, r = 452, type = 76, gap = 5
-  const wide = { H: 722, I: 278, G: 778, W: 944, A: 722, Y: 667, ' ': 278, P: 667, T: 611, R: 722, O: 778, L: 611 }
+  const wide: Record<string, number> = { H: 722, I: 278, G: 778, W: 944, A: 722, Y: 667, ' ': 278, P: 667, T: 611, R: 722, O: 778, L: 611 }
   const widths = [...letters].map((c) => (wide[c] / 1000) * type + gap), sum = widths.reduce((a, b) => a + b, 0)
   let run = 0, arch = ''
   ;[...letters].forEach((c, i) => {
@@ -288,6 +319,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const made = patrolGlb(readFileSync(glb), JSON.parse(readFileSync(manifest, 'utf8')), name)
     writeFileSync(out, made.glb)
     console.log(`${out}: ${made.glb.length} bytes; texels black ${made.painted.black}, white ${made.painted.white}, lettering ${made.painted.letters}, kept ${made.painted.kept}; bar of ${made.barTriangles} triangles`)
-    if (record) writeFileSync(recordOut, JSON.stringify(await patrolRecord({ glb: made.glb, manifest: JSON.parse(readFileSync(manifest, 'utf8')), civilian: JSON.parse(readFileSync(record, 'utf8')), name: title })))
+    // The line above asks for all three or none.
+    if (record) writeFileSync(recordOut!, JSON.stringify(await patrolRecord({ glb: made.glb, manifest: JSON.parse(readFileSync(manifest, 'utf8')), civilian: JSON.parse(readFileSync(record, 'utf8')), name: title! })))
   }
 }

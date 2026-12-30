@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Surveyed kerb polylines for San Francisco's streets, from the city run's street graphs (packs/graph/*.json):
 // sf/build.ts writes them as `bay/kerbs.bin` beside the tiles, and serve.mjs serves the same for its own.
 // Every core loads them once (page/bay.ts -> bay.rs `kerbs`) so sidewalks follow straight surveyed block faces
@@ -26,13 +25,27 @@
 //
 // Winding convention: every polyline is oriented so LEFT of (P_i -> P_{i+1}) in (x east, z south),
 // i.e. cross(P_{i+1} - P_i, Q - P_i) > 0, is PAVEMENT, and RIGHT (< 0) is ROAD.
-import { existsSync, readFileSync, readdirSync, realpathSync, writeFileSync, type PathLike } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { kerbLevels } from './kerb-levels.ts'
 import { groundJoins } from './kerb-joins.ts'
 import { paintedCrossings } from './road-surface.ts'
 import { blockWidth, widthAt } from './sidewalk-widths.ts'
+import type { CrossingColours, Ends, Line, PaintedCrossing, Point, StreetGraph } from './road-surface.ts'
+import type { Bytes } from './shapes.ts'
+import type { SidedRoad, WidthRecord } from './sidewalk-widths.ts'
+
+/** A kerb as the core takes it: quarter-cells (2.5 cm), the pavement to the left of the way it runs. */
+export interface Kerb {
+  /** Its last point joins its first, which is not repeated. */
+  closed: boolean
+  pts: Point[]
+  /** For the edge that leaves each point, the sidewalk's width in cells, 0 where it is not known. */
+  widths: Bytes
+  /** The driveways and recesses whose mouths the kerb runs straight across. */
+  mouths: Ends[]
+}
 
 export const MAGIC = 0x4252454b // 'KERB'
 const VERSION = 1
@@ -40,10 +53,10 @@ const BUCKET = 200 // 20 m spatial bucket for road/pavement orientation queries
 const MAX_DELTA = 30000 // fits comfortably in int16 (quarter-cells: 750 m)
 
 /** Smooth 10 cm integer-quantized corner arcs without moving straight block-face endpoints. */
-function smoothArcs(pts, closed: boolean) {
+function smoothArcs(pts: readonly Point[], closed: boolean): Point[] {
   const n = pts.length
   if (n < 3) return pts.map((p) => [p[0], p[1]])
-  let cur = pts.map((p) => [p[0], p[1]])
+  let cur = pts.map((p): Point => [p[0], p[1]])
   const isArc = new Uint8Array(n)
   for (let i = 0; i < n; i++) {
     const prev = i > 0 ? i - 1 : closed ? n - 2 : -1
@@ -54,7 +67,7 @@ function smoothArcs(pts, closed: boolean) {
     if (d0 <= 5 && d1 <= 5) isArc[i] = 1
   }
   for (let pass = 0; pass < 3; pass++) {
-    const nxt = cur.map((p) => [p[0], p[1]])
+    const nxt = cur.map((p): Point => [p[0], p[1]])
     for (let i = 0; i < n; i++) {
       if (!isArc[i]) continue
       const prev = i > 0 ? i - 1 : n - 2
@@ -69,14 +82,14 @@ function smoothArcs(pts, closed: boolean) {
 }
 
 /** Iterative Ramer-Douglas-Peucker simplification in cell coordinates. */
-function rdp(pts, eps: number) {
+function rdp(pts: Point[], eps: number): Point[] {
   if (pts.length <= 2) return pts
   const keep = new Uint8Array(pts.length)
   keep[0] = 1
   keep[pts.length - 1] = 1
   const stack = [[0, pts.length - 1]]
   while (stack.length) {
-    const [s, e] = stack.pop()
+    const [s, e] = stack.pop()!
     const a = pts[s], b = pts[e]
     const dx = b[0] - a[0], dz = b[1] - a[1], l2 = dx * dx + dz * dz
     let maxD = -1, idx = -1
@@ -94,20 +107,20 @@ function rdp(pts, eps: number) {
       stack.push([s, idx], [idx, e])
     }
   }
-  const out = []
+  const out: Point[] = []
   for (let i = 0; i < pts.length; i++) if (keep[i]) out.push(pts[i])
   return out
 }
 
 /** Signed area (2x) in (x east, z south); positive means LEFT normal (-dz, dx) points INSIDE. */
-function signedArea2(pts) {
+function signedArea2(pts: readonly Point[]) {
   let a = 0
   for (let i = 0; i + 1 < pts.length; i++) a += pts[i][0] * pts[i + 1][1] - pts[i + 1][0] * pts[i][1]
   return a
 }
 
 /** Point-in-polygon test (even-odd) for a closed polyline. */
-function pointInPoly(px: number, pz: number, pts) {
+function pointInPoly(px: number, pz: number, pts: readonly Point[]) {
   let inside = false
   for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
     const xi = pts[i][0], zi = pts[i][1], xj = pts[j][0], zj = pts[j][1]
@@ -119,22 +132,24 @@ function pointInPoly(px: number, pz: number, pts) {
 // A motorway cut may open a closed island or divide a long block. Orient the
 // original survey first, then transfer only the graph's surviving runs onto
 // the smoothed line. A cut boundary can fall in the middle of a straight edge.
-function surveyedRuns(points, parts) {
-  const ends = parts.flatMap((line) => [line[0], line.at(-1)])
-  const segments = parts.flatMap((line) => line.slice(1).map((b, i: string | number) => [line[i], b]))
-  function project(a: number[], b: number[], p) {
+function surveyedRuns(points: readonly Point[], parts: readonly Point[][]) {
+  const ends = parts.flatMap((line) => [line[0], line.at(-1)!])
+  const segments = parts.flatMap((line) => line.slice(1).map((b, i): Line => [line[i], b]))
+  /** How far along a to b the point lies, 0 to 1, or null when it is not on the line. */
+  function project(a: Point, b: Point, p: Point) {
     const dx = b[0] - a[0], dz = b[1] - a[1]
     const t = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / (dx * dx + dz * dz || 1)
     const u = Math.min(1, Math.max(0, t))
     // 15 cm allows for the survey's 10 cm grid and curved corner smoothing.
     return Math.hypot(a[0] + u * dx - p[0], a[1] + u * dz - p[1]) <= 1.5 ? u : null
   }
-  const runs = []
-  let run
+  const runs: Point[][] = []
+  let run: Point[] | null | undefined
   for (let i = 1; i < points.length; i++) {
     const a = points[i - 1], b = points[i]
-    const at = (t: number) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
-    const cuts = ends.map((p) => project(a, b, p)).filter((t: number) => t > 0 && t < 1).sort((x: number, y: number) => x - y)
+    const at = (t: number): Point => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+    // A null compares as 0, so the first test drops it.
+    const cuts = ends.map((p) => project(a, b, p)).filter((t): t is number => t! > 0 && t! < 1).sort((x, y) => x - y)
     let start = 0
     for (const end of [...cuts, 1]) {
       if (end === start) continue
@@ -153,9 +168,9 @@ function surveyedRuns(points, parts) {
 // threshold or a utility recess. Keep the pavement continuous across
 // its mouth and record vehicle-width openings for the lowered apron.
 // Never bridge a street centreline, a through alley, or an island end.
-function thresholds(pts: number[][], crossesRoad: (a: number[], b: number[]) => boolean) {
-  const mouths: number[][] = []
-  const distance = (a: number[], b: number[]) => Math.hypot(b[0] - a[0], b[1] - a[1])
+function thresholds(pts: Point[], crossesRoad: (a: Point, b: Point) => boolean) {
+  const mouths: Ends[] = []
+  const distance = (a: Point, b: Point) => Math.hypot(b[0] - a[0], b[1] - a[1])
   for (let i = 1; i + 3 < pts.length; i++) {
     const last = pts[i - 1], a = pts[i], len = distance(last, a)
     if (len < 100) continue
@@ -167,7 +182,7 @@ function thresholds(pts: number[][], crossesRoad: (a: number[], b: number[]) => 
       if (w < -16 || w > 220 || d < -8 || d > 168) break
       if (Math.abs(d) <= 5 && depth >= 32 && w >= 24 && w + 16 >= furthest && distance(b, next) >= 100) {
         const dot = ((next[0] - b[0]) * u + (next[1] - b[1]) * v) / distance(b, next)
-        if (dot > 0.997 && !crossesRoad(a.map((x: number) => x / 4), b.map((x: number) => x / 4))) {
+        if (dot > 0.997 && !crossesRoad(a.map((x) => x / 4) as Point, b.map((x) => x / 4) as Point)) {
           if (w >= 88) mouths.push([...a, ...b])
           pts.splice(i + 1, j - i - 1)
         }
@@ -181,9 +196,10 @@ function thresholds(pts: number[][], crossesRoad: (a: number[], b: number[]) => 
 }
 
 /** Extract, smooth, simplify and consistently orient surveyed kerbs from street graph objects. */
-export function kerbsOf(graphs, { eps = 0.28 }: { eps?: number } | undefined = {}) {
-  const roadGrid = new Map(), paveGrid = new Map()
-  const fileSeg = (grid, a, b, width) => {
+export function kerbsOf(graphs: readonly StreetGraph[], { eps = 0.28 }: { eps?: number } = {}): Kerb[] {
+  type Grid = Map<string, SidedRoad[]>
+  const roadGrid: Grid = new Map(), paveGrid: Grid = new Map()
+  const fileSeg = (grid: Grid, a: Point, b: Point, width?: WidthRecord) => {
     const x0 = Math.floor(Math.min(a[0], b[0]) / BUCKET), x1 = Math.floor(Math.max(a[0], b[0]) / BUCKET)
     const z0 = Math.floor(Math.min(a[1], b[1]) / BUCKET), z1 = Math.floor(Math.max(a[1], b[1]) / BUCKET)
     for (let gx = x0; gx <= x1; gx++) for (let gz = z0; gz <= z1; gz++) {
@@ -193,7 +209,7 @@ export function kerbsOf(graphs, { eps = 0.28 }: { eps?: number } | undefined = {
       list.push([a[0], a[1], b[0], b[1], width])
     }
   }
-  const seenRoad = new Set(), seenPave = new Set()
+  const seenRoad = new Set<string>(), seenPave = new Set<string>()
   for (const g of graphs) {
     for (const r of g.roads ?? []) {
       if (seenRoad.has(r.id)) continue
@@ -208,7 +224,7 @@ export function kerbsOf(graphs, { eps = 0.28 }: { eps?: number } | undefined = {
     }
   }
 
-  const distTo = (grid, px: number, pz: number) => {
+  const distTo = (grid: Grid, px: number, pz: number) => {
     const gx = Math.floor(px / BUCKET), gz = Math.floor(pz / BUCKET)
     let best = 1e9
     for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
@@ -224,7 +240,7 @@ export function kerbsOf(graphs, { eps = 0.28 }: { eps?: number } | undefined = {
     return best
   }
 
-  const hasRoadInside = (pts) => {
+  const hasRoadInside = (pts: readonly Point[]) => {
     let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity
     for (const p of pts) {
       if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0]
@@ -263,7 +279,7 @@ export function kerbsOf(graphs, { eps = 0.28 }: { eps?: number } | undefined = {
     return v
   }
 
-  const segVote = (a, b) => {
+  const segVote = (a: Point, b: Point) => {
     const [ax, az] = a, [bx, bz] = b
     const dx = bx - ax, dz = bz - az, l = Math.hypot(dx, dz)
     if (l < 1) return 0
@@ -278,13 +294,13 @@ export function kerbsOf(graphs, { eps = 0.28 }: { eps?: number } | undefined = {
     return sv
   }
 
-  const crossesRoad = (a: number[], b: number[]) => {
+  const crossesRoad = (a: Point, b: Point) => {
     const x0 = Math.floor(Math.min(a[0], b[0]) / BUCKET), x1 = Math.floor(Math.max(a[0], b[0]) / BUCKET)
     const z0 = Math.floor(Math.min(a[1], b[1]) / BUCKET), z1 = Math.floor(Math.max(a[1], b[1]) / BUCKET)
-    const ccw = (p: number[], q, r) => (r[1] - p[1]) * (q[0] - p[0]) > (q[1] - p[1]) * (r[0] - p[0])
+    const ccw = (p: Point, q: Point, r: Point) => (r[1] - p[1]) * (q[0] - p[0]) > (q[1] - p[1]) * (r[0] - p[0])
     for (let gx = x0; gx <= x1; gx++) for (let gz = z0; gz <= z1; gz++) {
       for (const s of roadGrid.get(`${gx}_${gz}`) ?? []) {
-        const c = [s[0], s[1]], d = [s[2], s[3]]
+        const c: Point = [s[0], s[1]], d: Point = [s[2], s[3]]
         if (ccw(a, c, d) !== ccw(b, c, d) && ccw(a, b, c) !== ccw(a, b, d)) return true
       }
     }
@@ -292,10 +308,10 @@ export function kerbsOf(graphs, { eps = 0.28 }: { eps?: number } | undefined = {
   }
 
   const seenPoly = new Set<string>()
-  const polys: { closed: boolean; pts: number[][]; widths: Uint8Array<ArrayBuffer>; mouths: number[][] }[] = []
-  const pack = (runPts: number[][], runClosed: boolean) => {
+  const polys: Kerb[] = []
+  const pack = (runPts: Point[], runClosed: boolean) => {
     // Quantize to quarter-cells (2.5 cm) and subdivide any giant edge so deltas fit in int16.
-    const q = runPts.map((p: number[]) => [Math.round(p[0] * 4), Math.round(p[1] * 4)])
+    const q = runPts.map((p): Point => [Math.round(p[0] * 4), Math.round(p[1] * 4)])
     const pts = [q[0]]
     for (let i = 1; i < q.length; i++) {
       const prev = pts[pts.length - 1], cur = q[i]
@@ -316,7 +332,7 @@ export function kerbsOf(graphs, { eps = 0.28 }: { eps?: number } | undefined = {
     for (let i = 0; i < pts.length - (runClosed ? 0 : 1); i++) {
       const a = pts[i], b = pts[(i + 1) % pts.length]
       const gx = Math.floor((a[0] + b[0]) / (8 * BUCKET)), gz = Math.floor((a[1] + b[1]) / (8 * BUCKET))
-      const nearby = []
+      const nearby: SidedRoad[] = []
       for (let x = gx - 1; x <= gx + 1; x++) for (let z = gz - 1; z <= gz + 1; z++) {
         const roads = roadGrid.get(`${x}_${z}`)
         if (roads) nearby.push(...roads)
@@ -336,13 +352,13 @@ export function kerbsOf(graphs, { eps = 0.28 }: { eps?: number } | undefined = {
         throw Error('invalid surveyed kerb part count')
       const parts = k.survey ? kerbs.slice(i, i + k.parts).map((part) => part.line) : null
       if (parts) {
-        for (let j = 1; j < k.parts; j++) {
+        for (let j = 1; j < k.parts!; j++) {
           if (kerbs[i + j].id !== k.id || kerbs[i + j].survey) throw Error('invalid surveyed kerb parts')
         }
         i += parts.length - 1
       }
-      const emitRun = (points, closed: boolean) => {
-        const emit = k.road === 'right' ? (p, loop: boolean) => joins.add(g, p, loop) : pack
+      const emitRun = (points: Point[], closed: boolean) => {
+        const emit = k.road === 'right' ? (p: Point[], loop: boolean) => joins.add(g, p, loop) : pack
         if (!parts) return emit(points, closed)
         for (const run of surveyedRuns(points, parts)) emit(run, false)
       }
@@ -384,13 +400,13 @@ export function kerbsOf(graphs, { eps = 0.28 }: { eps?: number } | undefined = {
       } else if (closed) {
         // Closed kerb loop enclosing one or more roads (e.g. DataSF Ferry Plaza island 5698):
         // split at road crossings and orientation flips so every curb face keeps ROAD vs PAVEMENT consistent.
-        const pieces = []
+        const pieces: { p0: Point; p1: Point; cross: boolean; dir: number }[] = []
         for (let i = 0; i + 1 < simp.length; i++) {
           const a = simp[i], b = simp[i + 1], l = Math.hypot(b[0] - a[0], b[1] - a[1])
           const n = Math.max(1, Math.ceil(l / 100))
           for (let s = 0; s < n; s++) {
-            const p0 = s === 0 ? a : [a[0] + ((b[0] - a[0]) * s) / n, a[1] + ((b[1] - a[1]) * s) / n]
-            const p1 = s + 1 === n ? b : [a[0] + ((b[0] - a[0]) * (s + 1)) / n, a[1] + ((b[1] - a[1]) * (s + 1)) / n]
+            const p0: Point = s === 0 ? a : [a[0] + ((b[0] - a[0]) * s) / n, a[1] + ((b[1] - a[1]) * s) / n]
+            const p1: Point = s + 1 === n ? b : [a[0] + ((b[0] - a[0]) * (s + 1)) / n, a[1] + ((b[1] - a[1]) * (s + 1)) / n]
             const cross = crossesRoad(p0, p1)
             const v = cross ? 0 : segVote(p0, p1)
             pieces.push({ p0, p1, cross, dir: v > 0 ? 1 : v < 0 ? -1 : 0 })
@@ -406,8 +422,8 @@ export function kerbsOf(graphs, { eps = 0.28 }: { eps?: number } | undefined = {
             else if (!next.cross && next.dir !== 0) pieces[i].dir = next.dir
           }
         }
-        const runs = []
-        let cur = null, curDir = 0
+        const runs: { pts: Point[]; dir: number }[] = []
+        let cur: Point[] | null = null, curDir = 0
         for (const pc of pieces) {
           if (pc.cross || pc.dir === 0) {
             if (cur) { runs.push({ pts: cur, dir: curDir }); cur = null; curDir = 0 }
@@ -423,7 +439,7 @@ export function kerbsOf(graphs, { eps = 0.28 }: { eps?: number } | undefined = {
         }
         if (cur) runs.push({ pts: cur, dir: curDir })
         if (runs.length > 1 && !pieces[0].cross && !pieces[pieces.length - 1].cross && runs[0].dir === runs[runs.length - 1].dir) {
-          const last = runs.pop()
+          const last = runs.pop()!
           runs[0].pts = [...last.pts, ...runs[0].pts.slice(1)]
         }
         for (const r of runs) {
@@ -448,38 +464,43 @@ export function kerbsOf(graphs, { eps = 0.28 }: { eps?: number } | undefined = {
 export function cityGraphs(releaseDir: string, fallback: string) {
   const dir = join(releaseDir, 'graph')
   if (!existsSync(dir)) return fallback
-  const { lidar } = JSON.parse(readFileSync(new URL('../bay/sf-squares.json', import.meta.url)))
+  // JSON.parse reads the bytes as text by itself, here and below.
+  const { lidar }: { lidar: string[] } = JSON.parse(readFileSync(new URL('../bay/sf-squares.json', import.meta.url)) as Buffer & string)
   const files = new Set(readdirSync(dir))
-  const squares = lidar.filter((square: string) => files.has(square + '.json'))
+  const squares = lidar.filter((square) => files.has(square + '.json'))
   if (squares.length <= 6) return fallback
-  const own = (g: { transportVersion: number; ground: number }) => g.transportVersion === 1 || g.ground === 1
-  if (!squares.some((square: string) => own(JSON.parse(readFileSync(join(dir, square + '.json')))))) return fallback
+  const own = (g: StreetGraph) => g.transportVersion === 1 || g.ground === 1
+  if (!squares.some((square) => own(JSON.parse(readFileSync(join(dir, square + '.json')) as Buffer & string)))) return fallback
   if (squares.length !== lidar.length) throw Error('incomplete city transport survey')
   return dir
 }
 
 /** Read every street graph in a folder and extract its surveyed kerbs. */
-function readGraphs(dir: PathLike) {
-  const graphs = readdirSync(dir).filter((f) => f.endsWith('.json')).sort().map((f) => JSON.parse(readFileSync(join(dir, f), 'utf8')))
+function readGraphs(dir: string) {
+  const graphs: StreetGraph[] = readdirSync(dir).filter((f) => f.endsWith('.json')).sort().map((f) => JSON.parse(readFileSync(join(dir, f), 'utf8')))
   if (graphs.some(g => g.transportVersion === 1) && graphs.some(g => g.transportVersion !== 1))
     throw Error('mixed street graph versions, rebuild the complete transport survey')
   return graphs
 }
 
-export function kerbsIn(dir: PathLike, opts: { eps?: number | undefined } | undefined) {
+export function kerbsIn(dir: string, opts?: { eps?: number }) {
   return kerbsOf(readGraphs(dir), opts)
 }
 
 // Use the painter's merged, fitted mouths. Sector workers receive only
 // MARK coverage, so the geometry cannot depend on the page's paint window.
-export function kerbsBytesIn(dir: string, terrain: { release: string } | undefined) {
+export function kerbsBytesIn(dir: string, terrain?: { release: string }) {
   const graphs = readGraphs(dir)
-  const colours = JSON.parse(readFileSync(new URL('./crossing-colours.json', import.meta.url)))
+  const colours: CrossingColours = JSON.parse(readFileSync(new URL('./crossing-colours.json', import.meta.url)) as Buffer & string) // crossing-colours.ts writes it
   return kerbsBytes(kerbsOf(graphs), paintedCrossings(graphs, colours), terrain)
 }
 
-/** Pack oriented kerb polylines into compact binary bytes for bay.rs `kerbs`. */
-export function kerbsBytes(polys: { closed: boolean; pts: number[][]; widths: Uint8Array<ArrayBuffer>; mouths: number[][]; }[], crossings = [], terrain?: { release: string } | undefined) {
+/** Pack oriented kerb polylines into compact binary bytes for bay.rs `kerbs`. `terrain` is the release whose tiles give the gutters their heights. */
+export function kerbsBytes(
+  polys: readonly (Pick<Kerb, 'closed' | 'pts'> & Partial<Kerb>)[],
+  crossings: readonly Pick<PaintedCrossing, 'a' | 'b'>[] = [],
+  terrain?: { release: string },
+): Buffer<ArrayBuffer> {
   let nVerts = 0
   let totalBytes = 16
   for (const p of polys) {
@@ -515,7 +536,8 @@ export function kerbsBytes(polys: { closed: boolean; pts: number[][]; widths: Ui
     for (const { a, b } of crossings) for (const x of [...a, ...b]) off = buf.writeInt32LE(Math.round(x), off)
     for (const mouth of mouths) for (const x of mouth) off = buf.writeInt32LE(x, off)
   }
-  const levels = terrain && polys.length > 0 && kerbLevels(buf.subarray(0, off), terrain)
+  // With no kerbs it is false, whose length is undefined as well.
+  const levels = (terrain && polys.length > 0 && kerbLevels(buf.subarray(0, off), terrain)) as Bytes | undefined
   const prefix = off
   if (widths) {
     off += buf.write('SW01', off)
@@ -530,7 +552,7 @@ export function kerbsBytes(polys: { closed: boolean; pts: number[][]; widths: Ui
 }
 
 /** Short human summary of a kerbs.bin buffer. */
-export function said(bytes: Buffer<ArrayBuffer>) {
+export function said(bytes: Uint8Array) {
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   return `${dv.getInt32(8, true)} polylines, ${dv.getInt32(12, true)} vertices, ${bytes.length} bytes`
 }

@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The recognition panel and the pilot's hills and crossings, all on the
 // built city under test. The old per-group paint builds predated the
 // shipped curb survey and could give the same panel two different streets.
@@ -12,25 +11,33 @@ import { execFileSync } from 'node:child_process'
 import { arg, has, here, launchChrome, shotBuffer, turn } from '../test/kit.mjs'
 import { mirrorPage } from '../test/lib/mirror.ts'
 import { plain } from '../player/serve.mjs'
-import { streetCore } from './street-core.ts'
+import type { TurnOptions, Vec3 } from './shapes.ts'
+import { streetCore, type StreetGraph } from './street-core.ts'
 import { settleStreet, streetFrame, watchStreetFrame } from './street-frame.ts'
+import type { Browser } from 'playwright'
+
+/** A street of the recognition panel (bay/neighbourhoods.json): the photograph it is compared with, and which way that looks, in degrees. */
+interface PanelRow { place: string; street: string; square: string; image: string; yaw: number }
+/** A camera in metres and radians, with how steep its street is where that was measured. */
+interface ShotCamera { name: string; x: number; y: number; z: number; yaw: number; pitch: number; fov: number; grade?: number }
 
 const out = arg('out', join(homedir(), '.village', 'engine', 'sf', 'street', 'new'))
 const dist = resolve(here, arg('dist', 'dist-sf')), only = arg('only', '')
 const places = arg('places', '').split(',').filter(Boolean)
-const requested = (name: string | number[] | null) => !places.length || places.includes(name)
+const requested = (name: string) => !places.length || places.includes(name)
 const W = 960, H = 540
 mkdirSync(out, { recursive: true })
 if (!has('no-build')) execFileSync(process.execPath, ['sf/build.ts', '--out', dist], { cwd: here, stdio: 'inherit' })
 const { api, area, identity } = streetCore(dist)
-const read = (file: string) => JSON.parse(readFileSync(file))
-const panel = read(join(here, 'bay/neighbourhoods.json'))
-const eyes = read(join(here, 'bay/panel-eyes.json'))
+const read = (file: string) => JSON.parse(readFileSync(file) as Buffer & string)
+const panel: PanelRow[] = read(join(here, 'bay/neighbourhoods.json'))
+/** Where each photograph was taken from. */
+const eyes: Record<string, Vec3> = read(join(here, 'bay/panel-eyes.json'))
 const manifest = join(dist, 'sf', read(join(dist, 'sf/current.json')).manifest)
 const pilot = readdirSync(join(here, 'sf/pilot-graph')).filter(f => f.endsWith('.json'))
-const graphs = pilot.map(file => read(join(dirname(manifest), 'graph', file)))
-const cameras = []
-const addPanel = (row: { place: string; image: string | number; yaw: number }, prefix: string) => {
+const graphs: StreetGraph[] = pilot.map(file => read(join(dirname(manifest), 'graph', file)))
+const cameras: ShotCamera[] = []
+const addPanel = (row: PanelRow, prefix: string) => {
   const name = prefix + row.place
   if (!requested(name)) return
   const [x, y, z] = eyes[row.image]
@@ -44,16 +51,16 @@ function ground(x: number, z: number) {
   area(x, z, 0)
   return api.ground_at(Math.round(x), Math.round(z))
 }
-function onRoad(name: string | number[] | null, x: number, z: number, u: number, v: number, back: number, pitch: number, grade: number) {
+function onRoad(name: string, x: number, z: number, u: number, v: number, back: number, pitch: number, grade: number) {
   x -= back * u
   z -= back * v
   cameras.push({ name, x: x / 10, y: ground(x, z) / 10 + 1.7, z: z / 10, yaw: Math.atan2(u, -v), pitch, fov: 70, grade })
 }
 if (only !== 'city') {
   // Powell at Washington, California by Powell and Filbert at its steepest.
-  for (const [name, near] of [['Powell', [519580, 668046]], ['California', [519200, 668950]], ['Filbert', null]]) {
+  for (const [name, near] of [['Powell', [519580, 668046]], ['California', [519200, 668950]], ['Filbert', null]] as [name: string, near: [x: number, z: number] | null][]) {
     if (!requested(name)) continue
-    const candidates = []
+    const candidates: { x: number; z: number; u: number; v: number; rank: number; grade: number }[] = []
     for (const graph of graphs) for (const road of graph.roads) if (road.name === name + ' Street') {
       for (let i = 1; i < road.line.length; i++) {
         let [x, z] = road.line[i - 1], [a, b] = road.line[i]
@@ -85,16 +92,16 @@ if (only !== 'city') {
   }
   for (const row of panel) if (covered.has(row.square)) addPanel(row, 'realm-')
 }
-if (!cameras.length || (!only && places.some((name) => !cameras.some(c => c.name === name)))) throw Error('Missing street cameras')
-const back = await turn({ maxMs: 4500_000 })
-let browser, site
+if (!cameras.length || (!only && places.some((name: string) => !cameras.some(c => c.name === name)))) throw Error('Missing street cameras')
+const back = await turn({ maxMs: 4500_000 } as TurnOptions)
+let browser: Browser | undefined, site: Awaited<ReturnType<typeof plain>> | undefined
 try {
   site = await plain(dist, '127.0.0.1', 0, {})
-  browser = await launchChrome()
+  browser = await launchChrome() as Browser
   const context = await browser.newContext({ viewport: { width: W, height: H }, deviceScaleFactor: 1 })
   await mirrorPage(context)
   await watchStreetFrame(context)
-  const page = await context.newPage(), errors = []
+  const page = await context.newPage(), errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
   const start = cameras[0]
   await page.goto(site.url + '/sf/index.html?intro=0&arrival=0&first=0&fly=1&hour=12.5&street=0&people=0&sound=0&scale=1&at=' +
@@ -107,7 +114,7 @@ try {
       e.fov = fov
       e.hour = 12.5
       Object.assign(e.pose, pose)
-      e.world.noteTeleport()
+      e.world!.noteTeleport()
     }, camera)
     for (const size of [1, 2]) {
       await page.setViewportSize({ width: W * size, height: H * size })

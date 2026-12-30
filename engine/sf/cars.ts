@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The SF realm's kept vehicles (#450): a small library of things that drive or run, each a plain file a static page
 // reads. Nothing in it is made on a visitor's asking: the cars are the shelf's kept records (made once from words in
 // the fast-voxels bench), and the cable car is written here by hand.
@@ -36,13 +35,41 @@ import { brandForCar } from './badges.ts'
 import { cabinOf } from './cabin.ts'
 import { HERO_VEHICLES, heroVehicle, WHEEL_PRESETS } from './hero-vehicles.ts'
 import { paintBase, paintColour } from './paints.ts'
-import type { Motor, Foot, WheelLook } from '../page/living.ts'
-import type { WithImplicitCoercion } from 'node:buffer'
+import type { LookPart } from '../make/alive.ts'
+import type { Motor } from '../page/living/types.ts'
+import type { HandBuilt } from './fleet.ts'
+import type { CoarseRuns, HeroVehicle, IsPaint, Vec3 } from './shapes.ts'
 
 const hereDir = dirname(fileURLToPath(import.meta.url))
 const root = dirname(hereDir)
 
 const CARS_BOOL_FLAGS = new Set(['no-cache', 'no-badges', 'provenance', 'no-provenance', 'primary-only'])
+
+/** A look in a kept vehicle's file: its cells as runs, `per` of them to a body cell, `low` its low corner on the body. */
+export interface KeptLook extends CoarseRuns { size: number[]; per: number; low: number[]; /** Its smooth surface (page/fine.ts `encodeSurface`). */ surface?: string }
+/** A colour a kept vehicle is also seen in: the palette of its body and of each look. */
+export interface KeptVariant { name: string; body: number[]; looks: number[][] }
+/** A kept vehicle's file, as this module writes it. One with no `motor` is driven by the street. */
+export interface KeptRecord {
+  name: string
+  kind: string
+  size: number[]
+  body: CoarseRuns
+  motor?: Motor
+  controls?: string
+  seats?: Vec3[]
+  eye?: Vec3
+  looks: KeptLook[]
+  variants: KeptVariant[]
+  /** Its detail atlas: a PNG in base64 and its width and height. */
+  detail?: { size: readonly number[]; png: string }
+}
+/** The cabin look of a kept vehicle's file, and its palette in each colour. */
+export interface ExistingCabin { index: number; look: KeptLook; variantPalettes: Map<string, number[]> }
+/** A vehicle's line in the kept library's `index.json`. */
+export interface LibraryLine { id: string; name: string; kind: string; size: number[]; front: number; variants: string[]; path: string; bytes: number; sha256: string }
+/** The kept library's `index.json`, which this module writes. A release's `cars/` directory has one too. */
+export interface LibraryIndex { cars: LibraryLine[] }
 
 export function parseCarsArgs(argv = process.argv.slice(2)) {
   const args = [...argv]
@@ -81,16 +108,17 @@ export function parseCarsArgs(argv = process.argv.slice(2)) {
 
 /**
  * Extracts a reusable secondary `per === 8` interior cabin look (plus per-variant cabin palettes)
- * from an existing baked `<id>.json` record, or returns null when absent/invalid.
+ * from an existing baked `<id>.json` record, or returns null when absent/invalid. The record is a file read back, so
+ * what it uses of it is checked.
  */
-export function extractExistingCabin(existingRecord) {
+export function extractExistingCabin(existingRecord: Partial<KeptRecord> | null | undefined): ExistingCabin | null {
   if (!existingRecord || typeof existingRecord !== 'object' || !Array.isArray(existingRecord.looks)) return null
   const cabinIndex = existingRecord.looks.findIndex(
     (l) => l && l.per === 8 && typeof l.runs === 'string' && Array.isArray(l.palette) && Array.isArray(l.size) && l.size.length === 3,
   )
   if (cabinIndex < 1) return null
   const look = existingRecord.looks[cabinIndex]
-  const variantPalettes = new Map()
+  const variantPalettes = new Map<string, number[]>()
   if (Array.isArray(existingRecord.variants)) {
     for (const v of existingRecord.variants) {
       if (v && typeof v.name === 'string' && Array.isArray(v.looks) && Array.isArray(v.looks[cabinIndex]) && v.looks[cabinIndex].length === look.palette.length) {
@@ -110,7 +138,7 @@ export function loadExistingCabin(outDir: string, id: string) {
   const existingPath = join(outDir, `${id}.json`)
   if (!existsSync(existingPath)) return null
   try {
-    const existing = JSON.parse(readFileSync(existingPath, 'utf8'))
+    const existing: Partial<KeptRecord> | null = JSON.parse(readFileSync(existingPath, 'utf8'))
     const cabin = extractExistingCabin(existing)
     return cabin ? { ...cabin, sourcePath: existingPath } : null
   } catch {
@@ -122,9 +150,9 @@ export function loadExistingCabin(outDir: string, id: string) {
  * Merges a freshly baked primary-only car record (exterior `per = 4` + coarse LODs `per = 2, 1`)
  * with an existing `per = 8` cabin look, preserving exact JSON schema and variant look alignment.
  */
-export function mergePrimaryWithExistingCabin(record, existingCabin) {
+export function mergePrimaryWithExistingCabin(record: KeptRecord, existingCabin: ExistingCabin | null): KeptRecord {
   if (!existingCabin || !record || !Array.isArray(record.looks)) return record
-  if (record.looks.some((l: { per: number }) => l && l.per === 8)) return record
+  if (record.looks.some((l) => l && l.per === 8)) return record
   const insertAt = Math.min(1, record.looks.length)
   const looks = [
     ...record.looks.slice(0, insertAt),
@@ -146,16 +174,16 @@ export function mergePrimaryWithExistingCabin(record, existingCabin) {
 }
 
 // ── Runs ──
-const leb = (bytes: ArrayLike<number>, v: number | undefined) => { do { let b = v & 127; v = Math.floor(v / 128); if (v) b |= 128; bytes.push(b) } while (v) }
+const leb = (bytes: number[], v: number) => { do { let b = v & 127; v = Math.floor(v / 128); if (v) b |= 128; bytes.push(b) } while (v) }
 /** A grid of kinds as a palette and runs. */
-function runsOf(cells) {
-  const kinds = [0], index = new Map([[0, 0]]), bytes: WithImplicitCoercion<ArrayLike<number>> = []
+function runsOf(cells: ArrayLike<number>): CoarseRuns {
+  const kinds = [0], index = new Map([[0, 0]]), bytes: number[] = []
   for (let i = 0; i < cells.length;) {
     const k = cells[i]
     let j = i + 1
     while (j < cells.length && cells[j] === k) j++
     if (!index.has(k)) { index.set(k, kinds.length); kinds.push(k) }
-    leb(bytes, j - i); leb(bytes, index.get(k))
+    leb(bytes, j - i); leb(bytes, index.get(k)!)
     i = j
   }
   if (kinds.length > 256) throw new Error(`${kinds.length} kinds: a palette holds 255`)
@@ -171,7 +199,7 @@ const material = (k: number) => k & 15, colourOf = (k: number) => (k >> 8) & 255
  * roofing find them on a kept record. Kept beside each palette, so a repainted variant keeps them.
  */
 const GLASS = 11, LAMP = 15, ROOFING = 14
-const rolesOf = (palette: number[], paint, tyre) => palette.map((k) => !k ? '' : material(k) === GLASS ? 'glass' : material(k) === LAMP ? 'lamp' : paint(k) ? 'paint' : tyre(k) ? 'tyre' : 'trim')
+const rolesOf = (palette: number[], paint: IsPaint, tyre: IsPaint) => palette.map((k) => !k ? '' : material(k) === GLASS ? 'glass' : material(k) === LAMP ? 'lamp' : paint(k) ? 'paint' : tyre(k) ? 'tyre' : 'trim')
 const darkRubber = (k: number) => material(k) === ROOFING && colourOf(k) >= 13 && colourOf(k) <= 15
 /**
  * A palette with its paint in another colour, each cell as light as it was. `shift` moves every step of grey by as much
@@ -180,10 +208,10 @@ const darkRubber = (k: number) => material(k) === ROOFING && colourOf(k) >= 13 &
  * it was darker (a seam, a shadow under a crease), rather than grey all over. Black is not shifted: the SUV's own dark
  * grey would land it on the grey it already is.
  */
-const repaint = (kinds: number[], paint, name: PropertyKey, shift = 0) => kinds.map((k) => (k && paint(k) ? material(k) | (paintColour(name, Math.max(0, Math.min(14, lightOf(k) + (paintBase(name) === 'black' ? 0 : shift)))) << 8) : k))
+const repaint = (kinds: number[], paint: IsPaint, name: string, shift = 0) => kinds.map((k) => (k && paint(k) ? material(k) | (paintColour(name, Math.max(0, Math.min(14, lightOf(k) + (paintBase(name) === 'black' ? 0 : shift)))) << 8) : k))
 /** How far a look's paint is from step 8: what `repaint` shifts it by. Its paint is the kind most of its paint cells are. */
-function shiftOf(kinds: Uint16Array<ArrayBuffer>, paint: (k: number) => boolean) {
-  const n = new Map()
+function shiftOf(kinds: Uint16Array<ArrayBuffer>, paint: IsPaint) {
+  const n = new Map<number, number>()
   for (const k of kinds) if (k && paint(k)) n.set(k, (n.get(k) ?? 0) + 1)
   const top = [...n].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0]?.[0]
   return top === undefined ? 0 : 8 - lightOf(top)
@@ -191,7 +219,7 @@ function shiftOf(kinds: Uint16Array<ArrayBuffer>, paint: (k: number) => boolean)
 
 // ── The library ──
 /** Applies the SF class handling archetype (`HANDLING[id]`) over a kept vehicle's base motor, keeping its geometry/feet intact. */
-function tuneMotor(id: string | number, motor: import('../page/living.ts').Motor) {
+function tuneMotor(id: string, motor: Motor): Motor {
   const spec = HANDLING[id]
   if (!motor || !spec) return motor
   const mass = typeof spec.mass === 'number' && spec.mass > 0 ? { mass: spec.mass } : spec.mass && typeof spec.mass === 'object' ? spec.mass : undefined
@@ -201,7 +229,7 @@ function tuneMotor(id: string | number, motor: import('../page/living.ts').Motor
 /** Tail lamps drawn anew over the sheet's (sf/detail.ts `loopLamp`): a hero's own (the Richter K3's smoked looped band). */
 const tailOf = (id: string) => heroVehicle(id)?.tail
 /** The kind most of a look's painted cells are. */
-const mostOf = (kinds: Uint16Array<ArrayBuffer>, paint: (k: number) => boolean) => { const n = new Map(); for (const k of kinds) if (k && paint(k)) n.set(k, (n.get(k) ?? 0) + 1); return [...n.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] }
+const mostOf = (kinds: Uint16Array<ArrayBuffer>, paint: IsPaint) => { const n = new Map<number, number>(); for (const k of kinds) if (k && paint(k)) n.set(k, (n.get(k) ?? 0) + 1); return [...n.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] }
 /**
  * Real-world proportions & GLB presets for `--baked <dir>` true-surface GLB baking (#262). The hero cars' pose, cabin
  * and handling come from their entry in sf/hero-vehicles.ts.
@@ -216,10 +244,10 @@ const BAKED_SPECS = {
  * reads it (and bakes from its GLB under `--baked`); one without is baked only from its GLB, and left out quietly when
  * `bakedDir` has none of its `glbs`. `exists` is for tests.
  */
-export function heroKeptLines(heroes: { [s: string]: unknown } | ArrayLike<unknown>, { shelf, bakedDir, exists = existsSync }: { shelf: string; bakedDir: string; exists?: (path: import('node:fs').PathLike) => boolean }) {
+export function heroKeptLines(heroes: Readonly<Record<string, Pick<HeroVehicle, 'id' | 'name' | 'shelf' | 'glbs' | 'colours'>>>, { shelf, bakedDir, exists = existsSync }: { shelf: string; bakedDir: string; exists?: (path: string) => boolean }) {
   const lines = []
   for (const h of Object.values(heroes)) {
-    if (!h.shelf && !(bakedDir && h.glbs.some((g: string) => exists(join(bakedDir, g))))) continue
+    if (!h.shelf && !(bakedDir && h.glbs.some((g) => exists(join(bakedDir, g))))) continue
     lines.push({ id: h.id, file: h.shelf ? join(shelf, h.shelf) : '', name: h.name, colours: [...h.colours] })
   }
   return lines
@@ -231,7 +259,7 @@ function runCli(argv = process.argv.slice(2)) {
     console.error('node sf/cars.ts <out dir> [--shelf dir] [--baked dir] [--cars id1,id2] [--primary-only] [--cache dir|--no-cache] [--masks dir] [--export-masks dir] [--provenance] [--no-badges]')
     process.exit(1)
   }
-  const wantsCar = (id: string | string[] | (() => { name: string; kind: string; per: number; cells: Uint16Array<ArrayBuffer>; size: number[]; paint: number[]; tyre: number[] })) => !wantedCars || wantedCars.has(id)
+  const wantsCar = (id: string) => !wantedCars || wantedCars.has(id)
   const resolveMaskDir = (id: string) => {
     const candidates = [
       ...(masksRoot ? [join(resolve(masksRoot), id)] : []),
@@ -242,16 +270,16 @@ function runCli(argv = process.argv.slice(2)) {
     return candidates.find((p) => existsSync(p)) ?? ''
   }
 
-  const library = []
+  const library: LibraryLine[] = []
   const missingShelf: string[] = []
-  const wrote = (id: string | string[] | (() => { name: string; kind: string; per: number; cells: Uint16Array<ArrayBuffer>; size: number[]; paint: number[]; tyre: number[] }), record) => {
+  const wrote = (id: string, record: KeptRecord) => {
     const body = JSON.stringify(record)
     mkdirSync(out, { recursive: true })
     writeFileSync(join(out, `${id}.json`), body)
     library.push({ id, name: record.name, kind: record.kind, size: record.size, front: record.motor?.front ?? 0, variants: record.variants.map((v) => v.name), path: `${id}.json`, bytes: Buffer.byteLength(body), sha256: createHash('sha256').update(body).digest('hex') })
   }
 
-  function kept(id: string, file: string, name: string, kind: string, colours) {
+  function kept(id: string, file: string, name: string, kind: string, colours: string[]) {
     if (!wantsCar(id)) return
     if (bakedDir) {
       throw new Error(`${id}: --baked Gen 2 HMS1 baking is retired (#1601); use the Blender sculpt workflow (engine/factory/sculpt/) and HSK1 packs`)
@@ -266,9 +294,10 @@ function runCli(argv = process.argv.slice(2)) {
     const skipCabin = Boolean(existingCabin)
     // The outside look (the first part is the whole of the body, the others its inside), cleaned of what the bench left
     // in it (sf/sculpt-cars.ts) before anything is made from it.
-    const outside = t.living.look?.[0]
+    // (`alive` gives `low` as a place: three numbers.)
+    const outside = t.living.look?.[0] as (LookPart & { low: Vec3 }) | undefined
     const paint = paintOf(outside?.kinds ?? t.cells)
-    let detail = null
+    let detail: ReturnType<typeof detailOf> | NonNullable<KeptRecord['detail']> | null = null
     if (outside) {
       const c = cleanShell(outside.kinds, outside.size, paint)
       console.log(`  ${id}: cleaned its outside look: ${c.specks} specks taken off, ${c.holes} holes and ${c.leaks} leaks between edges sealed, ${c.pimples} pimples smoothed`)
@@ -283,7 +312,7 @@ function runCli(argv = process.argv.slice(2)) {
         const looksToSquash = skipCabin ? t.living.look.slice(0, 1) : t.living.look
         for (const l of looksToSquash) l.kinds = squash(l.kinds, l.size, tall, wide, (ground - l.low[1]) * l.per, (middle - l.low[2]) * l.per)
         t.cells = squash(t.cells, t.size, tall, wide, ground, middle)
-        const moved = ([x, y, z]) => [x, +(ground + (y - ground) * tall).toFixed(3), +(middle + (z - middle) * wide).toFixed(3)]
+        const moved = ([x, y, z]: Vec3): Vec3 => [x, +(ground + (y - ground) * tall).toFixed(3), +(middle + (z - middle) * wide).toFixed(3)]
         if (t.living.seats) t.living.seats = t.living.seats.map(moved)
         if (t.living.eye) t.living.eye = moved(t.living.eye)
         // (A wheel keeps its height: how the car rides is its motor's, and the wheels are drawn to the tyres in its look.)
@@ -320,10 +349,10 @@ function runCli(argv = process.argv.slice(2)) {
       }
     }
     if (skipCabin) {
-      console.log(`  ${id}: [--primary-only] reused existing per=8 cabin from ${existingCabin.sourcePath} (skipped cabin sculpt/clip/surface)`)
+      console.log(`  ${id}: [--primary-only] reused existing per=8 cabin from ${existingCabin!.sourcePath} (skipped cabin sculpt/clip/surface)`)
     } else {
       for (let i = 1; i < (t.living.look?.length ?? 0); i++) {
-        const l = t.living.look[i]
+        const l: LookPart & { surface?: string } = t.living.look[i]
         const ci = cleanInterior(l.kinds, l.size)
         l.kinds = ci.kinds
         let clipped = 0
@@ -351,15 +380,15 @@ function runCli(argv = process.argv.slice(2)) {
       if (motor?.feet?.length) motor = { ...motor, feet: motor.feet.map((f) => ({ ...f, reach: 5.75 })) }
       eye = [23.0, 11.35, 13.75]
     }
-    const baseLooks = skipCabin ? (t.living.look ?? []).slice(0, 1) : (t.living.look ?? [])
-    const body = runsOf(t.cells), looks = baseLooks.map((l) => ({ size: l.size, per: l.per, low: l.low, ...runsOf(l.kinds), ...(l.surface ? { surface: l.surface } : {}) }))
+    const baseLooks: (LookPart & { surface?: string })[] = skipCabin ? (t.living.look ?? []).slice(0, 1) : (t.living.look ?? [])
+    const body = runsOf(t.cells), looks: KeptLook[] = baseLooks.map((l) => ({ size: l.size, per: l.per, low: l.low, ...runsOf(l.kinds), ...(l.surface ? { surface: l.surface } : {}) }))
     // The outside look, coarser, for drawing it further off.
     if (outside) for (const by of [2, 4]) { const c = coarser(outside.kinds, outside.size, by); looks.push({ size: c.size, per: outside.per / by, low: outside.low, ...runsOf(c.kinds) }) }
     body.roles = rolesOf(body.palette, paint, darkRubber)
     for (const l of looks) l.roles = rolesOf(l.palette, paint, darkRubber)
     const shift = outside && (id === 'saloon' || id === 'suv') ? shiftOf(outside.kinds, paint) : 0
-    const variants = colours.map((c: PropertyKey) => ({ name: c, body: repaint(body.palette, paint, c, shift), looks: looks.map((l) => repaint(l.palette, paint, c, shift)) }))
-    const builtRecord = { name, kind, size: t.size, body, motor, controls: t.living.scheme ?? 'drive', ...(t.living.seats ? { seats: t.living.seats } : {}), ...(eye ? { eye } : {}), looks, variants, ...(detail ? { detail } : {}) }
+    const variants = colours.map((c: string) => ({ name: c, body: repaint(body.palette, paint, c, shift), looks: looks.map((l) => repaint(l.palette, paint, c, shift)) }))
+    const builtRecord: KeptRecord = { name, kind, size: t.size, body, motor, controls: t.living.scheme ?? 'drive', ...(t.living.seats ? { seats: t.living.seats } : {}), ...(eye ? { eye } : {}), looks, variants, ...(detail ? { detail } : {}) }
     wrote(id, skipCabin ? mergePrimaryWithExistingCabin(builtRecord, existingCabin) : builtRecord)
   }
   kept('saloon', join(shelf, '1cb43f52cfc96e74e974e0a7.json'), 'Marconi 3', 'car', ['white', 'black', 'red', 'navy', 'silver'])
@@ -369,17 +398,17 @@ function runCli(argv = process.argv.slice(2)) {
   // ── The fleet, written by hand (sf/fleet.ts): what no kept record has ──
   // Each look as written, then coarser by halves down to a cell of 10 cm, which is its body. The van and truck are
   // driven like any kept car (a motor, seats); the rest are driven by the street.
-  for (const [id, make, colours] of [['streetcar', streetcar, []], ['bus', cityBus, []], ['trolley', trolleybus, []], ['van', van, ['silver', 'black', 'navy', 'red']], ['truck', boxTruck, ['beige', 'white']], ['cable-car', cableCar, []]]) {
+  for (const [id, make, colours] of [['streetcar', streetcar, []], ['bus', cityBus, []], ['trolley', trolleybus, []], ['van', van, ['silver', 'black', 'navy', 'red']], ['truck', boxTruck, ['beige', 'white']], ['cable-car', cableCar, []]] satisfies [string, () => HandBuilt, string[]][]) {
     if (!wantsCar(id)) continue
     const v = make(), clean = cleanShell(v.cells, v.size, (k) => v.paint.includes(k))
     if (clean.specks + clean.holes + clean.leaks + clean.pimples) console.log(`  ${id}: cleaned its look: ${clean.specks} specks, ${clean.holes} holes, ${clean.leaks} leaks, ${clean.pimples} pimples`)
     v.cells = clean.kinds
-    const looks = [{ size: v.size, per: v.per, low: [0, 0, 0], ...runsOf(v.cells) }]
+    const looks: KeptLook[] = [{ size: v.size, per: v.per, low: [0, 0, 0], ...runsOf(v.cells) }]
     for (let by = 2; v.per / by >= 1; by *= 2) { const c = coarser(v.cells, v.size, by); looks.push({ size: c.size, per: v.per / by, low: [0, 0, 0], ...runsOf(c.kinds) }) }
-    const b = coarser(v.cells, v.size, v.per), body = runsOf(b.kinds), paint = (k) => v.paint.includes(k), tyre = (k) => v.tyre.includes(k)
+    const b = coarser(v.cells, v.size, v.per), body = runsOf(b.kinds), paint = (k: number) => v.paint.includes(k), tyre = (k: number) => v.tyre.includes(k)
     body.roles = rolesOf(body.palette, paint, tyre)
     for (const l of looks) l.roles = rolesOf(l.palette, paint, tyre)
-    const variants = colours.map((c: PropertyKey) => ({ name: c, body: repaint(body.palette, paint, c), looks: looks.map((l) => repaint(l.palette, paint, c)) }))
+    const variants = colours.map((c: string) => ({ name: c, body: repaint(body.palette, paint, c), looks: looks.map((l) => repaint(l.palette, paint, c)) }))
     wrote(id, { name: v.name, kind: v.kind, size: b.size, body, ...(v.motor ? { motor: v.motor, controls: 'drive', seats: v.seats, ...(v.eye ? { eye: v.eye } : {}) } : {}), looks, variants })
   }
 
@@ -387,7 +416,7 @@ function runCli(argv = process.argv.slice(2)) {
   const indexPath = join(out, 'index.json')
   if (wantedCars && existsSync(indexPath)) {
     try {
-      const prev = JSON.parse(readFileSync(indexPath, 'utf8'))
+      const prev: { cars?: LibraryLine[] } = JSON.parse(readFileSync(indexPath, 'utf8'))
       const updatedById = new Map(library.map((c) => [c.id, c]))
       const keptPrev = (prev.cars ?? []).filter((c) => !updatedById.has(c.id))
       mergedLibrary = [...keptPrev, ...library]

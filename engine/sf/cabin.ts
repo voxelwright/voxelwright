@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The cabin of a kept shelf car (#257): what the driver sees from the seat. The bench guessed each car's inside look
 // (cells of 1.25 cm) from a top view through its glass roof, and it came out a heap of noise: thin shells for seats,
 // a dash of grey mush, no steering wheel, no screen, door cards of speckle. `cabinOf` keeps what the bench got right
@@ -27,13 +26,15 @@
 import { GLASS, cabinKind as k, grey, hue } from './cabin-kinds.ts'
 import { HERO_VEHICLES } from './hero-vehicles.ts'
 import { dashDisplay, dashStation } from '../page/carplay.ts'
+import type { LookPart } from '../make/alive.ts'
+import type { CabinLook, Vec3 } from './shapes.ts'
 
 const clamp = (v: number, a = 0, b = 1) => Math.max(a, Math.min(b, v))
 /** How deep the cabin's floor is under its top (metres): what the driver sees of it, and a little more. */
 export const FLOOR_DEPTH = 0.03
 
 /** Each car's own: its colours, its screens, its wheel's spokes. The heroes' are their entries'. */
-export const CABINS = {
+export const CABINS: Record<string, CabinLook> = {
   // The Marconi 3: white seats (its sheet shows them through the glass roof), a black dash with a strip along it,
   // one wide screen in the middle, a two-spoke wheel with a lower spoke, white armrests.
   saloon: {
@@ -64,7 +65,7 @@ export function packWord(nx: number, ny: number, nz: number, mvCells: number, op
 }
 
 /** The outside air of a look by faces from its box's edge, the look's own size. */
-function outsideAirOf(kinds: Uint16Array<ArrayBuffer>, [w, h, d]) {
+function outsideAirOf(kinds: Uint16Array<ArrayBuffer>, [w, h, d]: Vec3) {
   const air = new Uint8Array(w * h * d), queue = new Int32Array(w * h * d)
   let tail = 0
   const push = (x: number, y: number, z: number) => { const i = x + w * (z + d * y); if (!air[i] && !kinds[i]) { air[i] = 1; queue[tail++] = i } }
@@ -78,13 +79,33 @@ function outsideAirOf(kinds: Uint16Array<ArrayBuffer>, [w, h, d]) {
   return air
 }
 
+/** Where a car's riders are, in body cells. */
+export interface Riders {
+  seats: Vec3[] | undefined
+  eye: Vec3 | undefined
+  /** The hero's cabin: its binnacle and doors keep clear of its own parts. */
+  hero?: boolean
+  /** Its dash, wheel and front seats are parts of their own, so none is laid here. */
+  modularCockpit?: boolean
+}
+export interface LaidCabin {
+  kinds: Uint16Array<ArrayBuffer>
+  laid: number
+  /** The windscreen's foot, along and up (metres). */
+  foot: [number, number] | null
+  /** The smooth surface of the wheel, dash and screens in `kinds`: pairs of a corner and its word (page/fine.ts `encodeSurface`). */
+  surfaceOf?: (kinds: Uint16Array<ArrayBuffer>) => Uint32Array<ArrayBuffer>
+}
+/** A signed distance to a shape, metres. */
+type Distance = (X: number, Y: number, Z: number) => number
+
 /**
  * A kept car's inside look remade as its cabin: `inside` the look to remake ({ kinds, size, per, low }), `outside` its
  * outside look, `seats` and `eye` the record's (body cells). Returns `{ kinds, laid, foot }`: the new kinds, how many
  * cells were laid, and where the windscreen's foot was found (metres), or the look's own kinds if the car has no
  * cabin of its own here (no `CABINS` entry, no eye).
  */
-export function cabinOf(id: string | number, inside: import('../make/alive.ts').LookPart, outside: import('../make/alive.ts').LookPart, { seats, eye, hero = false, modularCockpit = false }: import('../make/alive.ts').Brought) {
+export function cabinOf(id: string, inside: LookPart, outside: LookPart & { low: Vec3 }, { seats, eye, hero = false, modularCockpit = false }: Riders): LaidCabin {
   const C = CABINS[id]
   if (!C || !eye || !seats?.length) return { kinds: inside.kinds, laid: 0, foot: null }
   const [w, h, d] = inside.size, per = inside.per, lo = inside.low
@@ -448,7 +469,7 @@ export function cabinOf(id: string | number, inside: import('../make/alive.ts').
     const da = Math.abs(a - (a0 + a1) * 0.5) - (a1 - a0) * 0.5
     return Math.hypot(Math.max(d2d, 0), Math.max(da, 0)) + Math.min(Math.max(d2d, da), 0)
   }
-  const dashSdf = (X: number, Y: number, Z) => {
+  const dashSdf: Distance = (X, Y, Z) => {
     const t = dashTop(X), under = ey - 0.45
     const r = 0.05
     if (X >= xf && X < xf + r && Y > t - r && Y <= t + 0.06) {
@@ -478,7 +499,7 @@ export function cabinOf(id: string | number, inside: import('../make/alive.ts').
       }
       return false
     }
-    const bakeBox = (x0: number, x1: number, y0: number, y1: number, z0: number, z1: number, sdf, open5: number) => {
+    const bakeBox = (x0: number, x1: number, y0: number, y1: number, z0: number, z1: number, sdf: Distance, open5: number) => {
       const cx0 = Math.max(0, Math.floor((x0 * 10 - lo[0]) * per) - 1), cx1 = Math.min(w, Math.ceil((x1 * 10 - lo[0]) * per) + 1)
       const cy0 = Math.max(0, Math.floor((y0 * 10 - lo[1]) * per) - 1), cy1 = Math.min(h, Math.ceil((y1 * 10 - lo[1]) * per) + 1)
       const cz0 = Math.max(0, Math.floor((z0 * 10 - lo[2]) * per) - 1), cz1 = Math.min(d, Math.ceil((z1 * 10 - lo[2]) * per) + 1)
@@ -513,7 +534,7 @@ export function cabinOf(id: string | number, inside: import('../make/alive.ts').
     }
     const keys = [...map.keys()].sort((a, b) => a - b)
     const pairs = new Uint32Array(keys.length * 2)
-    for (let i = 0; i < keys.length; i++) { pairs[i * 2] = keys[i]; pairs[i * 2 + 1] = map.get(keys[i]) }
+    for (let i = 0; i < keys.length; i++) { pairs[i * 2] = keys[i]; pairs[i * 2 + 1] = map.get(keys[i])! }
     return pairs
   }
   return { kinds: out, laid, foot: [+footX.toFixed(3), +footY.toFixed(3)], surfaceOf }
@@ -528,7 +549,7 @@ export function cabinOf(id: string | number, inside: import('../make/alive.ts').
  * cannot be kept and throws (`surfaceOf` writes none). Returns `{ kinds, size, low, surface, cut }`, `cut` the cells
  * taken off the low side, or the look as it was when it holds no filled cell.
  */
-export function cropToFilled({ kinds, size, per, low }, surface = null) {
+export function cropToFilled({ kinds, size, per, low }: Pick<LookPart, 'kinds' | 'size' | 'per' | 'low'>, surface: Uint32Array<ArrayBuffer> | null = null) {
   const [w, h, d] = size, lo = [w, h, d], hi = [-1, -1, -1]
   for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) {
     const row = (y * d + z) * w
@@ -557,5 +578,5 @@ export function cropToFilled({ kinds, size, per, low }, surface = null) {
       moved[i + 1] = surface[i + 1]
     }
   }
-  return { kinds: out, size: [cw, ch, cd], low: low.map((v: number, a: string | number) => v + lo[a] / per), surface: moved, cut: lo }
+  return { kinds: out, size: [cw, ch, cd], low: low.map((v, a) => v + lo[a] / per), surface: moved, cut: lo }
 }

@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { strobePhase, type StrobePhase } from '../page/workbench-camera.ts'
 import { HERO_VEHICLES } from './hero-vehicles.ts'
-import type { HeroVehicle, WorkbenchCrop, WorkbenchShot } from './shapes.ts'
+import type { HeroVehicle, ShotCrop, WorkbenchShot } from './shapes.ts'
 import { CITY_SHOTS, NIGHT_SHOTS, PODIUM_SHOTS, ROI_REF_SIZE, TRACKB_SHOTS } from './workbench-shots.ts'
 
 export { CITY_SHOTS, NIGHT_SHOTS, PODIUM_SHOTS, ROI_REF_SIZE, TRACKB_SHOTS }
@@ -65,7 +65,7 @@ export const SHOTS_BY_NAME = Object.freeze(Object.fromEntries([
  * clamped to `(width, height)`; none for a shot it lists none for or an asset that is no hero. The asset is required:
  * the same framing lands on different parts of different cars.
  */
-export function resolveShotRoiCrops(assetId: string, shotName: string, width = ROI_REF_SIZE[0], height = ROI_REF_SIZE[1]): Required<WorkbenchCrop>[] {
+export function resolveShotRoiCrops(assetId: string, shotName: string, width = ROI_REF_SIZE[0], height = ROI_REF_SIZE[1]): Required<ShotCrop>[] {
   if (typeof assetId !== 'string' || !assetId) throw new Error('resolveShotRoiCrops needs the asset id the shot was taken of')
   const crops: Readonly<HeroVehicle['workbench']['crops']> = Object.hasOwn(HERO_VEHICLES, assetId) ? HERO_VEHICLES[assetId].workbench.crops : {}
   const defs = Object.hasOwn(crops, String(shotName)) ? crops[String(shotName)] : null

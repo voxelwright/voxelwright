@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Restock the pinned San Francisco release with mesh or 5-tier sculpted cars (#584, #1260, #2161): one command per car added, no hand edits.
 //
 //   node engine/sf/ship-cars.ts [--garage <factory garage>] [--sculpted-dir <dir>] [--add id1,id2] [--lib <dir>] [--portraits[=all|missing]] [--skip-portraits] [--no-valet] [--pin] [--no-fetch]
@@ -27,6 +26,8 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { findMissingValetPortraits } from './valet-podium.ts'
 import { carColors } from '../page/summon.ts'
+import type { LibraryIndex } from './cars.ts'
+import type { ShippedRecord } from './factory-car.ts'
 
 const DEFAULT_DATA = process.env.VW_FACTORY_DIR ? resolve(process.env.VW_FACTORY_DIR) : join(homedir(), '.village/engine/factory')
 
@@ -38,7 +39,7 @@ const PAINT = join(homedir(), '.village', 'engine', 'bay', '450-city-paint', 'sf
 const PY = join(homedir(), '.village', 'engine', 'bay', 'venv', 'bin', 'python')
 
 /** The files a car record names beside it (release.py `hero_sidecars`). */
-export const sidecarsOf = (car) => [
+export const sidecarsOf = (car: Pick<ShippedRecord, 'heroMesh' | 'heroLod1' | 'heroSurfaceMask' | 'heroSubMeshes' | 'husk' | 'sculpted'>): string[] => [
   car.heroMesh,
   car.heroLod1,
   car.heroSurfaceMask,
@@ -50,22 +51,24 @@ export const sidecarsOf = (car) => [
   ...(car.sculpted?.lods ?? []),
   car.sculpted?.understructure,
   ...(car.heroSubMeshes ?? []).map((s) => s?.descriptor),
-].filter(Boolean).map((r) => r.url)
+  // The filter leaves only the files that are named.
+].filter(Boolean).map((r) => r!.url)
 
 /** Drops `ids` from the library in `dir` and every sidecar no car left in it names. Returns the ids it dropped. */
 export function retire(dir: string, ids = RETIRED) {
   const indexPath = join(dir, 'index.json')
-  const index = JSON.parse(readFileSync(indexPath, 'utf8'))
-  const dropped = index.cars.filter((c: { id: string }) => ids.includes(c.id)).map((c) => c.id)
-  index.cars = index.cars.filter((c: { id: string }) => !ids.includes(c.id))
+  // Written by cars.ts, and by factory-car.ts when a car is added.
+  const index: LibraryIndex = JSON.parse(readFileSync(indexPath, 'utf8'))
+  const dropped = index.cars.filter((c) => ids.includes(c.id)).map((c) => c.id)
+  index.cars = index.cars.filter((c) => !ids.includes(c.id))
   for (const id of dropped) rmSync(join(dir, `${id}.json`), { force: true })
-  const named = new Set(index.cars.flatMap((c: { path: string }) => sidecarsOf(JSON.parse(readFileSync(join(dir, c.path), 'utf8')))))
+  const named = new Set(index.cars.flatMap((c) => sidecarsOf(JSON.parse(readFileSync(join(dir, c.path), 'utf8')))))
   for (const f of readdirSync(dir)) if (/^[0-9a-f]{64}\.(hms|png|bin|vlod|glb)$/.test(f) && !named.has(f)) rmSync(join(dir, f))
   writeFileSync(indexPath, JSON.stringify(index, null, 1))
   return dropped
 }
 
-const run = (cmd: string, args: string[], opts: { stdio?: string } = {}) => {
+const run = (cmd: string, args: string[], opts: { stdio?: 'inherit' } = {}) => {
   console.log('$', cmd, args.join(' '))
   const r = spawnSync(cmd, args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], ...opts })
   if (r.stdout) process.stdout.write(r.stdout)
@@ -73,12 +76,20 @@ const run = (cmd: string, args: string[], opts: { stdio?: string } = {}) => {
   return r.stdout ?? ''
 }
 
+export interface StagedReleaseOptions {
+  paintDir?: string
+  repoDir?: string
+  autoFetch?: boolean
+  exists?: (path: string) => boolean
+  readFile?: (path: string, encoding: 'utf8') => string
+  fetchFn?: () => unknown
+}
 /**
  * Ensures the pinned release is staged under `paintDir` before restocking. When missing locally and `services/deploy/data.json`
  * names the same pin, automatically restores it via `node services/deploy/data.ts fetch` (unless `autoFetch` is false).
  */
 export function ensureStagedRelease(
-  pin,
+  pin: string,
   {
     paintDir = PAINT,
     repoDir = repo,
@@ -86,13 +97,13 @@ export function ensureStagedRelease(
     exists = existsSync,
     readFile = readFileSync,
     fetchFn = () => run(process.execPath, ['services/deploy/data.ts', 'fetch'], { stdio: 'inherit' }),
-  } = {},
+  }: StagedReleaseOptions = {},
 ) {
   const from = join(paintDir, 'releases', pin, 'cars')
   if (exists(from)) return from
   const dataRecordPath = join(repoDir, 'services/deploy/data.json')
   if (autoFetch && exists(dataRecordPath)) {
-    let recordPin = null
+    let recordPin: string | null = null
     try { recordPin = JSON.parse(readFile(dataRecordPath, 'utf8')).pin } catch { recordPin = null }
     if (recordPin === pin) {
       console.log(`pinned release ${pin.slice(0, 12)} is not in ${paintDir}; restoring it with 'node services/deploy/data.ts fetch'`)
@@ -105,8 +116,21 @@ export function ensureStagedRelease(
   )
 }
 
+export interface ShipValetOptions {
+  /** Ids named by `--add`. */
+  add?: string[]
+  mesh?: string[]
+  cell?: string[]
+  missingMeshIds?: string[]
+  missingCellIds?: string[]
+  pin?: boolean
+  /** `all`, `missing`, or null without the flag. */
+  portraits?: string | null
+  skipPortraits?: boolean
+  skipValet?: boolean
+}
 /** Plans which Valet fleet & podium-portrait steps run for a `ship-cars.ts` invocation. */
-export function planShipValet({ add = [], mesh = [], cell = [], missingMeshIds = [], missingCellIds = [], pin = false, portraits = null, skipPortraits = false, skipValet = false } = {}) {
+export function planShipValet({ add = [], mesh = [], cell = [], missingMeshIds = [], missingCellIds = [], pin = false, portraits = null, skipPortraits = false, skipValet = false }: ShipValetOptions = {}) {
   if (skipValet) return { runFleet: false, portraitIds: [], cellIds: [], verifyPortraits: false }
   const portraitIds = skipPortraits ? []
     : portraits === 'all' ? [...mesh]
@@ -126,8 +150,8 @@ export function planShipValet({ add = [], mesh = [], cell = [], missingMeshIds =
  * The Valet's fleet as `engine/page/valet-models.ts` holds it now. `valet-fleet.ts` rewrites that file in a child
  * process, so it is imported fresh (a query string makes a new module) rather than read once at start-up.
  */
-async function readValetModels() {
-  const m = await import(`${pathToFileURL(join(repo, 'engine/page/valet-models.ts')).href}?at=${Date.now()}`)
+async function readValetModels(): Promise<{ allModels: string[]; mesh: string[] }> {
+  const m: { meshFleet?: unknown; fleetModels?: unknown } = await import(`${pathToFileURL(join(repo, 'engine/page/valet-models.ts')).href}?at=${Date.now()}`)
   if (!Array.isArray(m.meshFleet) || !m.fleetModels || typeof m.fleetModels !== 'object') throw new Error('engine/page/valet-models.ts exports no meshFleet array or fleetModels table')
   return { allModels: Object.keys(m.fleetModels), mesh: [...m.meshFleet] }
 }
@@ -148,7 +172,7 @@ async function main(argv: string[]) {
   const skipPortraits = argv.includes('--skip-portraits')
   const skipValet = argv.includes('--no-valet')
   const doPin = argv.includes('--pin')
-  const pinHash = JSON.parse(readFileSync(join(repo, 'engine/sf/pilot/current.json'), 'utf8')).release
+  const pinHash = (JSON.parse(readFileSync(join(repo, 'engine/sf/pilot/current.json'), 'utf8')) as { release: string }).release
   const from = ensureStagedRelease(pinHash, { autoFetch: !argv.includes('--no-fetch') })
   const lib = resolve(arg('lib') ?? join(homedir(), '.cache', 'vw-ship-cars', `${pinHash.slice(0, 8)}-${Date.now()}`))
   if (!existsSync(join(lib, 'index.json'))) {

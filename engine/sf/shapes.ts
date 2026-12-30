@@ -1,9 +1,11 @@
 // Shapes that the car tools of this folder hand to each other. Types only: nothing here runs, so import it with
 // `import type`. What only one module makes and reads is described there, not here.
-import type { Motor } from '../page/living/types.ts'
+import type { HeroLamps } from '../page/hero-livery.ts'
+import type { Fine, MassSpec, Motor } from '../page/living/types.ts'
 import type { FootProfile } from '../page/wheel-carve.ts'
 import type { WheelSpec } from '../page/wheel-spec.ts'
 import type { StrobePhase } from '../page/workbench-camera.ts'
+import type { FairFilter } from './fair-native.ts'
 
 /** Along, up and across. */
 export type Vec3 = [number, number, number]
@@ -11,6 +13,14 @@ export type Bytes = Uint8Array<ArrayBuffer>
 export type Floats = Float32Array<ArrayBuffer>
 /** A byte a pixel (or a cell): 1 where it holds, 0 elsewhere. */
 export type Mask = Bytes
+/** The corners of triangles as a GLB holds them: one, two or four bytes a number. */
+export type Indices = Uint8Array<ArrayBuffer> | Uint16Array<ArrayBuffer> | Uint32Array<ArrayBuffer>
+
+/** `Number.isFinite` as a filter: it takes anything, and does not say itself that what it lets through is a number. */
+export type FiniteOnly = (value: number | undefined) => value is number
+
+/** What `turn` and `quiet` of test/kit.mjs take, for a tool that says how long it holds the GPU. That file is JavaScript, and what is read off it leaves `maxMs` out. */
+export interface TurnOptions { mine?: boolean; /** Milliseconds. */ maxMs?: number }
 
 // ── Pictures ──
 
@@ -23,6 +33,30 @@ export interface DeepPicture { width: number; height: number; depth: number; dat
 
 /** A triangle list with a normal and a picture coordinate for each vertex. */
 export interface Mesh { positions: Floats; normals: Floats; uvs: Floats; indices: Uint32Array<ArrayBuffer> }
+
+/** A picture in a GLB. A file outside the GLB has no `bufferView`. */
+export interface GlbImage { name?: string; mimeType?: string; bufferView?: number }
+/** Where a material names a texture. */
+export interface GlbTextureInfo { index: number; extras?: { edges?: string } }
+/**
+ * What the readers here take from the JSON of a GLB that Blender or assemble/ wrote. Nothing checks a file against it: a
+ * reader refuses what it cannot read. The lists that are not optional are in every GLB with a mesh.
+ */
+export interface GlbJson {
+  nodes?: { name?: string; mesh?: number; matrix?: number[]; translation?: number[]; rotation?: number[]; scale?: number[]; extras?: Record<string, unknown> }[]
+  meshes: { name?: string; primitives: { attributes: Record<string, number>; indices: number; material?: number }[] }[]
+  accessors: { bufferView: number; byteOffset?: number; componentType: number; count: number; type: string }[]
+  bufferViews: { byteOffset?: number; byteLength: number; byteStride?: number }[]
+  materials?: {
+    pbrMetallicRoughness?: { baseColorTexture?: GlbTextureInfo; baseColorFactor?: number[]; roughnessFactor?: number }
+    normalTexture?: GlbTextureInfo
+    alphaMode?: string
+    /** The maps glTF has no place for (assemble/partmaps.py). */
+    extras?: { maskTexture?: GlbTextureInfo; materialTexture?: GlbTextureInfo }
+  }[]
+  textures?: { source?: number }[]
+  images?: GlbImage[]
+}
 
 /** The one mesh of a simple GLB, with its pictures as the PNG files in it (oracle-diff.ts `readSimpleGlb`). */
 export interface SimpleGlb extends Mesh { basePng: Bytes | null; normalPng: Bytes | null }
@@ -86,12 +120,13 @@ export interface CaptureHeader {
   cellScale?: number
   /** 1 is near and 0 is far. Left out by the oldest captures. */
   reversedZ?: boolean
+  /** The camera's view and projection, column-major. Only the zebra overlay needs it. */
+  vp?: number[]
   [more: string]: unknown
 }
 
-/** A capture as `decodeCapture` gives it: `CAPTURE_PLANES` says how many values each plane has for a pixel. */
-export interface Capture {
-  header: CaptureHeader
+/** What the page drew: `CAPTURE_PLANES` says how many values each plane has for a pixel. */
+export type CapturePlanes = {
   bakedLayer: Bytes
   bakedAlbedo: Bytes
   bakedNormal: Int8Array<ArrayBuffer>
@@ -100,8 +135,11 @@ export interface Capture {
   rawNormal: Int8Array<ArrayBuffer>
   rawWheel: Bytes
   rawDepth: Floats
+  /** Layer, flags, sub-role and part. */
   bakedTags: Bytes
 }
+/** A capture as `decodeCapture` gives it. */
+export interface Capture extends CapturePlanes { header: CaptureHeader }
 
 /** Pixels that hang together and are wrong together. Pixels of the capture. */
 export interface Blob {
@@ -119,7 +157,7 @@ export interface Blob {
 // ── A car's source model, before it is baked (source-gate.ts) ──
 
 /** The body of a split GLB. One without normals is refused, and one without coordinates has no paint to read. */
-export interface SplitBody { positions: Floats; normals: Floats; uvs: Floats | null; indices: Uint32Array<ArrayBuffer> }
+export interface SplitBody { positions: Floats; normals: Floats; uvs: Floats | null; indices: Indices }
 export interface SplitWheel { /** `fl`, `rr` and so on, from the node's name. */ tag: string; positions: Floats }
 export interface SplitCar { body: SplitBody; wheels: SplitWheel[]; texture: Picture | null }
 /** A split car in the gate's frame: y up, x along, in cells. */
@@ -143,7 +181,8 @@ export type SourceViews = Record<string, SourceView>
 
 /** A wheel in the manifest that assemble/ writes beside a car's GLB. Millimetres. */
 export interface ManifestWheel {
-  arch_centre_mm: number[]
+  /** Along and up. */
+  arch_centre_mm: [number, number]
   arch_radius_mm: number
   default_centre_y_mm: number
   default_outer_face_outboard_mm: number
@@ -163,21 +202,22 @@ export interface CarManifest {
 export interface HuskFrame {
   mmPerUnit: number
   /** 1 when the model already faces +x, -1 when it is turned. */
-  sx: number
+  sx: 1 | -1
   groundMm: number
-  centre: number[]
+  centre: Vec3
   lengthMm: number
-  point: (x: number, y: number, z: number) => number[]
+  point: (x: number, y: number, z: number) => Vec3
 }
 
 /** A default wheel in the pack's frame (`huskWheels`). Fine cells. */
 export interface HuskWheel {
   name: string
   axle: 'front' | 'rear'
-  centre: number[]
+  centre: Vec3
   radius: number
   width: number
-  arch: { centre: number[]; radius: number }
+  /** Along and up. */
+  arch: { centre: [number, number]; radius: number }
   lip: number
 }
 
@@ -203,38 +243,81 @@ export interface CoarseCarRecord {
   coreFrom: string
 }
 
+/** A drawn wheel at rest, in the car's coarse cells. The lowest point is `minY`. */
+export interface HeroWheelProfile { restHubY: number; centerLat: number; radius: number; width: number; minY?: number }
+
+/** The record beside a baked car's HMS1 files (gates/hms-read.ts `readBake`). The bake is retired (#1601): these are kept files. */
+export interface BakedCarRecord {
+  name?: string
+  size: number[]
+  eye: number[]
+  seats: number[][]
+  motor?: Motor
+  body?: CoarseRuns
+  looks?: Fine[]
+  heroWheels?: HeroWheelProfile[]
+  heroMesh: { url: string }
+  /** The far skin. */
+  heroLod1?: { url: string }
+  heroSubMeshes?: { id: string; slot: string; descriptor?: { url: string }; transform: number[] }[]
+  heroSurfaceMask?: { url: string }
+  heroRestBox?: { size: number[]; per: number; low: number[] }
+  [more: string]: unknown
+}
+
 // ── The table of hero cars (hero-vehicles.ts) ──
 
 /** From and to, as shares of 0 to 1. */
 export type Share = [number, number]
 /** A named box of a car's shell, for a gate. */
 export interface HeroPart { name: string; layer: string; minArea: number; side?: 'left' | 'right'; zone?: { x?: Share; y?: Share; z?: Share } }
-export interface HeroLamps { head: string; brow: boolean; aux: string; tail: string }
+export type { HeroLamps }
 /** The rubber round the cabin's glass: five columns, by hand (`top` and `foot`) or measured (`columns`). */
 export interface HeroSeals { top?: Vec3[]; foot?: Vec3[]; columns?: Vec3[]; inset?: number }
 export interface HeroPose { long: number; pad: number; fitTall: number; fitWide: number; flipFront: boolean; symmetrize: boolean; bilateralIters: number; creaseCos: number }
+/** What a car's cabin is laid in: a kind (cabin-kinds.ts) for each surface, and which screen, wheel and headrests. */
+export interface CabinLook {
+  seat: number; bolster: number; seam: number; base: number
+  dashTop: number; dashFace: number; strip: number; slot: number; lower: number
+  card: number; cap: number; insert: number; armrest: number; floor: number
+  rim: number; spoke: number; hub: number; accent: number
+  screen: 'marconi' | 'richter'
+  spokes: 'two' | 'three'
+  headrest: 'one-piece' | 'apart'
+}
+/** How a vehicle drives: what replaces these numbers of its motor. Speeds are cells a second. */
+export interface Handling { power: number; top: number; grip: number; steer: number; tough: number; sport?: number; heavy?: number; /** Kilograms, or the whole ballast. */ mass?: number | MassSpec; /** Height of the middle of mass over the road, cells. */ low?: number }
+/** The real car's published sizes, millimetres. */
+export interface RealCarDims { length: number; width: number; height: number; wheelbase: number; trackFront: number; trackRear: number; overhangFront?: number; overhangRear?: number; clearance?: number; source: string }
+/** The gap over each tyre in a square-on photograph of the real car, as a share of the tyre's radius. */
+export interface ArchPhoto { frontOverRadius?: number; rearOverRadius?: number; source?: string }
+export interface HeroWheelSpec extends WheelSpec { dims?: RealCarDims; archPhoto?: ArchPhoto }
+/** `[x0, x1, y0, y1, z0, z1]` in posed fine cells, and whether its mirror image across the car's middle counts too. */
+export type EraseBox = [x0: number, x1: number, y0: number, y1: number, z0: number, z1: number, mirror?: boolean]
+export type Axis = 'x' | 'y' | 'z'
+/** A part to thicken about its own middle plane (source-fair.ts `thickenBoxes`). */
+export interface ThickenSpec { box: [number, number, number, number, number, number]; mirror?: boolean; axis?: Axis; factor: number; fade?: { axis: Axis; full: number; none: number } }
 /** One picture the workbench takes. */
 export interface WorkbenchShot { name: string; env: string; light?: string; hour?: number; scenario?: string; preset?: string; variant?: string; strobe?: StrobePhase }
 /** A box of a shot to look at closely, in pixels of a 1280 x 720 picture. It is drawn `scale` times as large (4). */
-export interface WorkbenchCrop { roi: string; x: number; y: number; w: number; h: number; scale?: number }
+export interface ShotCrop { roi: string; x: number; y: number; w: number; h: number; scale?: number }
 
 export interface HeroVehicle {
   id: string
   name: string
   pose: HeroPose
   cabin: {
-    /** A kind for each surface, and the names of its screen, wheel and headrests. */
-    look: Record<string, number | string>
+    look: CabinLook
     panes: number
     dPillarBaffles: boolean
     windscreenApron?: boolean
     seals: HeroSeals
   }
-  wheels: WheelSpec
+  wheels: HeroWheelSpec
   /** What differs from `DEFAULT_HERO_LAMPS`. */
   lamps?: Partial<HeroLamps>
   parts?: HeroPart[]
-  handling: { power: number; top: number; grip: number; steer: number; tough: number; sport?: number; heavy?: number; mass?: number }
+  handling: Handling
   bakeHandlingTraits?: boolean
   panoramicRoof?: boolean
   tail?: string
@@ -249,10 +332,10 @@ export interface HeroVehicle {
   glb: string
   refs: string
   /** How source-fair.ts turns `from` into `glb`. */
-  sourceFix?: { from: string; erase: number[][]; [more: string]: unknown }
+  sourceFix?: { from: string; erase: EraseBox[]; thicken?: ThickenSpec[]; /** What differs from `SOURCE_FAIR_DEFAULTS`, or false for no fairing. */ fair?: false | { graph?: Partial<FairFilter['graph']>; ball?: Partial<FairFilter['ball']> } }
   workbench: {
     suites: Record<string, readonly WorkbenchShot[]>
     /** By the shot's name. */
-    crops: Record<string, readonly WorkbenchCrop[]>
+    crops: Record<string, readonly ShotCrop[]>
   }
 }

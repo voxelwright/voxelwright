@@ -1,21 +1,83 @@
-// @ts-nocheck
 // Shared per-tile baking, HSE1/HSX2/HSV1 indexing, and protected-landmark filtering for `sf/far/houses.ts` (#2580).
 // Used identically by single-worker in-process runs and multi-worker child processes so 1-worker and 2-worker runs
 // produce bit-for-bit identical `.far` files and `far.json`.
-import { createHash, type BinaryLike } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { brotliCompressSync, brotliDecompressSync, constants } from 'node:zlib'
 import { place } from '../../page/bay.ts'
+import type { Houses } from '../../page/building-inputs.ts'
+import type { Landmark } from '../../page/bay/context.ts'
 import { FAR_HALL, FAR_LAMP, FAR_SPANDREL } from '../../page/far.ts'
 import { materials, palette } from '../../page/march.ts'
-import { HOUSE_BYTES, HOUSE_EXTRAS_BYTES, HSX1_BYTES, give, openCore } from '../houses.ts'
+import { HOUSE_BYTES, HOUSE_EXTRAS_BYTES, HSX1_BYTES, give, openCore, type OfflineCore } from '../houses.ts'
 import { landmarkPaint, loadLandmarksInto } from '../landmarks.mjs'
-import { BANDS, SIZE, extent, measure, packFaces, readFaces, sizeOf, wayOf } from './codec.ts'
+import type { Box, Point, ReleaseFile, TileList } from '../place-rules.ts'
+import type { Vec3 } from '../shapes.ts'
+import { BANDS, SIZE, extent, measure, packFaces, readFaces, sizeOf, wayOf, type BandFiles, type FaceExtent, type FarFaces, type FarFrame, type FarHead, type FarListing, type FarSection, type FarStyle } from './codec.ts'
 import { NUMBER, boxOf, tilesOf } from './codec.ts'
-import { bakeGroundForTile, dropTileL0Ring, loadTileL0Ring } from './ground-tile.ts'
-import { bakeTreesForTile } from './trees-tile.ts'
-import type { URL } from 'node:url'
+import { bakeGroundForTile, dropTileL0Ring, loadTileL0Ring, type GroundBake, type GroundSurveys } from './ground-tile.ts'
+import { bakeTreesForTile, type TreeBake } from './trees-tile.ts'
+
+/** One generated building as a core has it loaded: `sort` is what the core calls it, `origIndex` its place in the whole pack. */
+export interface LoadedHouse {
+  origIndex: number
+  sort: number
+  x: number
+  y: number
+  z: number
+  cos: number
+  sin: number
+  /** Its box along its own front, up and back, metres from its corner: the three low sides, then the three high ones. */
+  reach: number[]
+  /** Its style's number (record byte 28). */
+  styleByte?: number
+}
+/** The same with where it is on the map, cells: `box` the outline it replaces, `wx0` to `wz1` the box round its own reach. */
+export interface PlacedHouse extends LoadedHouse { box: Box; wx0: number; wz0: number; wx1: number; wz1: number }
+
+/** A pack of generated buildings (`HSE1` and what follows it), indexed without loading it into a core (`parseHousePack`). */
+export interface HousePack {
+  buf: Buffer
+  count: number
+  hsxMagic: 'HSX1' | 'HSX2' | null
+  hsxRowBytes: number
+  hsxStart: number
+  /** Where in `buf` the form of each house that has one starts and ends. */
+  formSlice: Map<number, Slice> | null
+  hsuSlice: Slice | null
+  /** Four numbers a house, low x and z and high x and z: its outline's box, and that box with its own ground. */
+  boxes: Int32Array<ArrayBuffer>
+  spans: Int32Array<ArrayBuffer>
+  styles: Uint8Array<ArrayBuffer>
+  /** 1 for a house a core will take. */
+  valid: Uint8Array<ArrayBuffer>
+  clampedSliverForms: number
+  skippedInvalid: number
+  badFormIndices: number[]
+}
+type Slice = [start: number, end: number]
+
+/** What `bay/bake_city.py` wrote beside a pack (`packNote`). */
+export interface PackNote { sha256: string; whole?: boolean; survey?: string; houses?: number; buildings?: number }
+
+/** One face merged on a slice of cells: its corner on the slice (`c` across, `r` up or back), its size there and its paint. */
+export interface MergedFace { axis: number; side: number; slice: number; c: number; r: number; w: number; h: number; kind: number }
+/** Faces of one layer for one band of one tile, sorted as a header needs them. */
+export interface BakedSection { tileKey: string; band: number; frame: FarFrame; words: Uint32Array<ArrayBuffer>; count: number; houseIndex?: number }
+/** A face to be sorted into a run: its number, its size and which way it looks. */
+export type RankedFace = [face: number, size: number, way: number]
+/** Where a tile's sampling starts, metres along a house's own axes, and how many cells it has on each. */
+export interface HouseGrid { low: Vec3; cells: Vec3 }
+
+/** A building the survey draws by a rule of its own (Coit Tower, a church), by the box of its outline. */
+export interface SpecialOutline { special: number; box: Box; tile: string }
+export interface ProtectedSpecial extends SpecialOutline { name: string }
+/** Where a landmark of heroes.json stands, cells, and how far it reaches along its own axes, metres. */
+export interface AuthoredLandmark { name: string; sort: number; at: Point; cos: number; sin: number; reach: number[]; box: Box }
+
+/** How much of each kind there is, by any measure that is the same for all. */
+type KindAreas = Map<number, number>
 
 /** Base landmark sort id for generated houses (`core/src/landmarks.rs` `HOUSES`). */
 export const HOUSES_SORT = 0x4853_0000
@@ -45,7 +107,7 @@ const CHARGED = 32
 const POLISHED = 128
 
 /** Standard procedural window styles (matching `landing/ina/looks.py` `STYLES`) used as fallback when a tile has none. */
-export const DEFAULT_STYLES = [
+export const DEFAULT_STYLES: FarStyle[] = [
   { name: 'none', storey: 0, bay: 0, wide: 0, tall: 0, glass: [0, 0, 0] },
   { name: 'house', storey: 3.0, bay: 1.4, wide: 0.42, tall: 0.5, glass: [58, 66, 78] },
   { name: 'flats', storey: 3.1, bay: 1.6, wide: 0.5, tall: 0.52, glass: [54, 62, 74] },
@@ -59,16 +121,17 @@ export const DEFAULT_STYLES = [
 const colours = palette()
 const stuff = materials()
 const byte = (linear: number) => Math.max(0, Math.min(255, Math.round(255 * Math.max(0, linear) ** (1 / 2.2))))
-export const sha = (bytes: Buffer<ArrayBufferLike> | BinaryLike | null) => createHash('sha256').update(bytes).digest('hex')
+export const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 
 /**
  * What `bay/bake_city.py` wrote beside a house pack (`city.json` beside `city.hse`): `whole` where the pack holds every
  * building of the `survey` release, and its digest. Null where nothing of the kind is there.
  */
-export function packNote(file: string | null, bytes: Buffer<ArrayBufferLike> | null) {
+export function packNote(file: string | null, bytes: Uint8Array): PackNote | null {
   const at = file?.replace(/\.[^./]+$/, '.json')
   if (!at || at === file || !existsSync(at)) return null
-  const note = JSON.parse(readFileSync(at, 'utf8'))
+  // (Another program's file may lie there. One with a digest of this pack is the baker's.)
+  const note: PackNote | null = JSON.parse(readFileSync(at, 'utf8'))
   if (typeof note?.sha256 !== 'string') return null
   if (note.sha256 !== sha(bytes)) throw new Error(`${at} tells of another pack than ${file}: bake the city again`)
   return note
@@ -79,9 +142,15 @@ export function packNote(file: string | null, bytes: Buffer<ArrayBufferLike> | n
  * the survey, so a release or a far listing (`far`) that has generated buildings already is no base for one, nor is
  * another survey than the pack was made from.
  */
-export function isCity({ asked, note, count, manifestPath, far }) {
+export function isCity({ asked, note, count, manifestPath, far }: {
+  asked: boolean | null
+  note: PackNote | null
+  count: number
+  manifestPath: string | null
+  far?: Pick<FarListing, 'houses'> | null
+}): boolean {
   const body = manifestPath ? readFileSync(manifestPath) : null
-  const has = body && JSON.parse(body).houses
+  const has = body && (JSON.parse(body as unknown as string /* parse makes text of a Buffer itself */) as { houses?: Houses }).houses
   if (has) throw new Error(`${manifestPath} has generated buildings already: bake from the survey it was made of, release ${has.survey}`)
   if (far?.houses) throw new Error('that far.json is of generated buildings already: bake from the survey release they were made of')
   if (asked === null && !note && count >= 50_000) throw new Error(`${count} houses, and nothing says whether they are the whole city: pass --whole-city or --partial`)
@@ -91,14 +160,16 @@ export function isCity({ asked, note, count, manifestPath, far }) {
   return whole
 }
 
-export function kindRgb(kind: number) {
+/** The colour of a cell's kind as a far face has it, 0 to 255. */
+export function kindRgb(kind: number): Vec3 {
   const mat = kind & 15
-  const c = landmarkPaint(kind)
+  const c: number = landmarkPaint(kind)
   if (mat === GLASS && c === 0) return [0, 0, 0]
   const from = c ? colours.subarray(c * 4, c * 4 + 3) : stuff.subarray(mat * 8, mat * 8 + 3)
   return [byte(from[0]), byte(from[1]), byte(from[2])]
 }
 
+/** What a far face of that kind is drawn as: a lamp, a kind of glass, or nothing in particular (0). */
 export function kindStyle(kind: number) {
   const mat = kind & 15
   if (mat === LAMP) return FAR_LAMP
@@ -132,16 +203,16 @@ const WOOD_SQUARE = 160, WOOD_SHARE = 0.15, GROUND_SQUARE = 20
  * from afar the part no tree reaches is left out. Returns (x, z, top) => whether a leaf there is too high to be one.
  * `bands` are the tile's decoded far files, coarsest first.
  */
-export function treesTooHigh(bands, tileX0: number, tileZ0: number) {
+export function treesTooHigh(bands: (FarFaces | null | undefined)[], tileX0: number, tileZ0: number) {
   const wide = SIZE / GROUND_SQUARE, woods = Math.ceil(SIZE / WOOD_SQUARE)
   const ground = new Int16Array(wide * wide).fill(-32768), tall = new Float64Array(woods * woods)
-  const eachTop = (layer: ((l: string) => boolean) | ((l: string | string[]) => boolean), see) => {
+  const eachTop = (layer: (l: string) => boolean, see: (s: FarSection, w: Uint32Array, e: FaceExtent) => boolean) => {
     for (const d of bands) {
       let any = false
       for (const s of d?.head.sections ?? []) {
         if (!layer(s.layer)) continue
         for (let f = s.start; f < s.start + s.count; f++) {
-          const w = d.words.subarray(f * 5, f * 5 + 5), e = extent(w[0], w[1], w[2])
+          const w = d!.words.subarray(f * 5, f * 5 + 5), e = extent(w[0], w[1], w[2])
           if (e.axis !== 0 || !see(s, w, e)) continue
           any = true
         }
@@ -149,13 +220,13 @@ export function treesTooHigh(bands, tileX0: number, tileZ0: number) {
       if (any) return
     }
   }
-  const box = (s: { pos: number[]; c0: number[]; c2: number[]; cell: number }, e: { x0: number; z0: number; x1: number; z1: number }) => {
+  const box = (s: FarSection, e: FaceExtent) => {
     const at = (x: number, z: number) => [s.pos[0] + (s.c0[0] * x + s.c2[0] * z) * s.cell - tileX0, s.pos[2] + (s.c0[2] * x + s.c2[2] * z) * s.cell - tileZ0]
     const a = at(e.x0, e.z0), b = at(e.x1, e.z1)
     return [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])]
   }
   const over = (v: number, size: number, n: number) => Math.max(0, Math.min(n - 1, Math.floor(v / size)))
-  eachTop((l: string) => l.startsWith('ground') || l === 'land', (s, w, e) => {
+  eachTop((l) => l.startsWith('ground') || l === 'land', (s, w, e) => {
     const [x0, z0, x1, z1] = box(s, e), y = s.pos[1] + e.y1
     for (let j = over(z0, GROUND_SQUARE, wide); j <= over(z1 - 1, GROUND_SQUARE, wide); j++) {
       for (let i = over(x0, GROUND_SQUARE, wide); i <= over(x1 - 1, GROUND_SQUARE, wide); i++) ground[j * wide + i] = Math.max(ground[j * wide + i], y)
@@ -165,7 +236,7 @@ export function treesTooHigh(bands, tileX0: number, tileZ0: number) {
   const under = (x: number, z: number) => ground[over(z, GROUND_SQUARE, wide) * wide + over(x, GROUND_SQUARE, wide)]
   // (Finest first here: only the finer files have every crown.)
   bands = [...bands].reverse()
-  eachTop((l: string | string[]) => l === 'far' || l === 'near' || l.includes('crown'), (s, w: number[], e) => {
+  eachTop((l) => l === 'far' || l === 'near' || l.includes('crown'), (s, w, e) => {
     if (w[4] & NUMBER || !s.layer.includes('crown') && !isSurveyedTreeFace(w[3] & 0xffffff, w[3] >>> 24)) return false
     const [x0, z0, x1, z1] = box(s, e), x = (x0 + x1) / 2, z = (z0 + z1) / 2, g = under(x, z)
     if (g > -32768 && s.pos[1] + e.y1 - g > 200) tall[over(z, WOOD_SQUARE, woods) * woods + over(x, WOOD_SQUARE, woods)] += (x1 - x0) * (z1 - z0)
@@ -189,8 +260,8 @@ export function treesTooHigh(bands, tileX0: number, tileZ0: number) {
  * faces, since the far model draws level faces from above). When `uniform` is true, all occupied faces on each slice
  * plane are merged regardless of `kind`, producing a minimal watertight backing shell.
  */
-export function mergeHouseFaces2D(two, nu: number, ny: number | undefined, nw: number | undefined, { uniform = false } = {}) {
-  const planes = new Map()
+export function mergeHouseFaces2D(two: ArrayLike<number>, nu: number, ny: number, nw: number, { uniform = false } = {}): MergedFace[] {
+  const planes = new Map<number, Pick<MergedFace, 'axis' | 'side' | 'slice'> & { W: number; H: number; cells: Uint16Array }>()
   for (let i = 0; i < two.length; i += 2) {
     const a = two[i], b = two[i + 1]
     const x = a & 1023, y = (a >>> 10) & 1023, z = (a >>> 20) & 1023
@@ -210,7 +281,7 @@ export function mergeHouseFaces2D(two, nu: number, ny: number | undefined, nw: n
     const rowOff = r0 * W
     for (let k = 0; k < long; k++) grid.cells[rowOff + c0 + k] = kind
   }
-  const out = []
+  const out: MergedFace[] = []
   for (const { axis, side, slice, W, H, cells } of planes.values()) {
     for (let r = 0; r < H; r++) {
       let c = 0
@@ -239,9 +310,9 @@ export function mergeHouseFaces2D(two, nu: number, ny: number | undefined, nw: n
 }
 
 /** Packs one merged face from `mergeHouseFaces2D` into 5 FAR1 u32 words. */
-function packMergedFace(out, offset: number, f, step: number, id: number, rgbStyle: number) {
+function packMergedFace(out: number[], offset: number, f: MergedFace, step: number, id: number, rgbStyle: number) {
   const { axis, side, slice, c, r, w, h } = f
-  let x, z, lu, lw, y0: number, y1: number, farAxis: number
+  let x: number, z: number, lu: number, lw: number, y0: number, y1: number, farAxis: number
   if (axis === 1) {
     x = c; z = r; lu = w; lw = h; y0 = y1 = (slice + 1) * step; farAxis = 0
   } else if (axis === 2) {
@@ -261,7 +332,7 @@ function packMergedFace(out, offset: number, f, step: number, id: number, rgbSty
  * so it sits strictly behind detailed `step` faces (zero z-fighting, Early-Z skips shading it) while keeping tall
  * towers 100% watertight, stepped, and night-lit with procedural windows (`layer: 'house-far'`) past 1.5 km.
  */
-function buildBackingFaces(two, nu: number, ny: number | undefined, nw: number, step: number | number[], id: number | number[], wallRgb: number | number[], roofRgb: number[] | undefined, wallStyle: number | undefined) {
+function buildBackingFaces(two: Uint32Array, nu: number, ny: number, nw: number, step: number, id: number, wallRgb: Vec3, roofRgb: Vec3, wallStyle: number) {
   let backCell = 2
   if (step % backCell !== 0 || nu * (step / backCell) > 1020 || nw * (step / backCell) > 1020) {
     backCell = 4
@@ -311,7 +382,7 @@ function buildBackingFaces(two, nu: number, ny: number | undefined, nw: number, 
 }
 
 /** Nearest palette index `1..255` in linear RGB for an sRGB `[r, g, b]` triple (when a non-ROOFING roof has `ci=0`). */
-function nearestPaletteCi(rgb: number[]) {
+function nearestPaletteCi(rgb: Vec3) {
   const lr = (rgb[0] / 255) ** 2.2, lg = (rgb[1] / 255) ** 2.2, lb = (rgb[2] / 255) ** 2.2
   let best = 1, bestD = Infinity
   for (let i = 1; i < 256; i++) {
@@ -328,8 +399,8 @@ function nearestPaletteCi(rgb: number[]) {
  * the dominant opaque wall kind (stripped of fine/charged/polished/rubble flags). `roofTint` is the palette byte of
  * the dominant non-glass roof kind (or nearest palette byte if a non-ROOFING roof uses `OWN`).
  */
-export function resolveDominantKinds(wallArea, glassAreaMap, roofArea, roofAllArea, glassTotal: number, totalWallArea: number) {
-  const bestOf = (map, fallback: number) => {
+export function resolveDominantKinds(wallArea: KindAreas, glassAreaMap: KindAreas, roofArea: KindAreas, roofAllArea: KindAreas, glassTotal: number, totalWallArea: number) {
+  const bestOf = (map: KindAreas, fallback: number) => {
     let best = fallback, bestA = -1
     for (const [k, a] of map) if (a > bestA) { best = k; bestA = a }
     return { kind: best, area: bestA }
@@ -360,9 +431,9 @@ export function resolveDominantKinds(wallArea, glassAreaMap, roofArea, roofAllAr
 }
 
 /** Picks dominant non-glass wall colour, roof colour, and procedural Band-0 window style from merged faces. */
-function dominantFinish(merged, step: number, heightM: number, styleByte = 0) {
+function dominantFinish(merged: MergedFace[], step: number, heightM: number, styleByte = 0) {
   const s = step / 10
-  const wallArea = new Map(), glassAreaMap = new Map(), roofArea = new Map(), roofAllArea = new Map()
+  const wallArea: KindAreas = new Map(), glassAreaMap: KindAreas = new Map(), roofArea: KindAreas = new Map(), roofAllArea: KindAreas = new Map()
   let glassArea = 0, totalWallArea = 0
   for (const f of merged) {
     const area = f.w * f.h * s * s
@@ -395,7 +466,7 @@ function dominantFinish(merged, step: number, heightM: number, styleByte = 0) {
 }
 
 /** The bounds of the ground a house stands on, cells: of its form's outline, or of its lot (core/src/houses/record.rs `lot_lines`). */
-function footprint(buf, at: number, form: number[]) {
+function footprint(buf: Buffer, at: number, form: Slice | null | undefined): Box {
   const x = buf.readInt32LE(at + 8) / 10, z = buf.readInt32LE(at + 12) / 10, turn = buf.readInt32LE(at + 16) * 1e-6
   const wide = buf.readUInt16LE(at + 24) / 10, deep = buf.readUInt16LE(at + 26) / 10, cos = Math.cos(turn), sin = Math.sin(turn)
   let corners = [[0, 0], [wide, 0], [wide, deep], [0, deep]]
@@ -415,7 +486,7 @@ const KEY_MOST = 2047
  * Parses an `HSE1` (+ optional `HSX1`/`HSX2` + optional `HSV1` + optional `HSU1`) buffer in JS without loading all
  * houses into Wasm at once. Validates `HSV1` rings/volumes so per-tile slices never fail `world_rules_load`.
  */
-export function parseHousePack(rawBytes: NonSharedBuffer) {
+export function parseHousePack(rawBytes: Uint8Array): HousePack {
   const buf = Buffer.isBuffer(rawBytes) ? rawBytes : Buffer.from(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength)
   if (buf.length < 8 || buf.subarray(0, 4).toString('latin1') !== 'HSE1') {
     throw new Error('parseHousePack: invalid HSE1 magic')
@@ -425,10 +496,10 @@ export function parseHousePack(rawBytes: NonSharedBuffer) {
   if (buf.length < hseEnd) throw new Error(`parseHousePack: truncated HSE1 (${buf.length} < ${hseEnd})`)
 
   let off = hseEnd
-  let hsxMagic: string | null = null, hsxRowBytes = 0, hsxStart = -1
-  let formSlice = null // Map<houseIndex, [start, end]>
+  let hsxMagic: HousePack['hsxMagic'] = null, hsxRowBytes = 0, hsxStart = -1
+  let formSlice: HousePack['formSlice'] = null // Map<houseIndex, [start, end]>
   const badFormIndices = new Set<number>()
-  let hsuSlice: number[] | null = null
+  let hsuSlice: Slice | null = null
 
   while (off < buf.length) {
     if (off + 8 > buf.length) throw new Error(`parseHousePack: truncated trailing header at ${off}`)
@@ -533,17 +604,17 @@ export function parseHousePack(rawBytes: NonSharedBuffer) {
 }
 
 /** Builds a valid `HSE1` (+ optional `HSX1/2` + `HSV1`) buffer containing only `indices` (sorted ascending). */
-export function buildSubsetHse(pack, indices) {
+export function buildSubsetHse(pack: HousePack, indices: ArrayLike<number>) {
   const n = indices.length
   const hseOut = Buffer.alloc(8 + n * HOUSE_BYTES)
   hseOut.write('HSE1', 0, 'latin1')
   hseOut.writeUInt32LE(n, 4)
   const hsxOut = pack.hsxMagic ? Buffer.alloc(8 + n * pack.hsxRowBytes) : null
   if (hsxOut) {
-    hsxOut.write(pack.hsxMagic, 0, 'latin1')
+    hsxOut.write(pack.hsxMagic!, 0, 'latin1')
     hsxOut.writeUInt32LE(n, 4)
   }
-  const forms = []
+  const forms: Buffer[] = []
   for (let k = 0; k < n; k++) {
     const i = indices[k]
     const dst = 8 + k * HOUSE_BYTES
@@ -552,7 +623,7 @@ export function buildSubsetHse(pack, indices) {
       // `Site::read` enforces width/depth >= 20 quarter cells (50 cm) even when an HSV1 form supplies the polygon.
       if (hseOut.readUInt16LE(dst + 24) < 50) hseOut.writeUInt16LE(50, dst + 24)
       if (hseOut.readUInt16LE(dst + 26) < 50) hseOut.writeUInt16LE(50, dst + 26)
-      const [s, e] = pack.formSlice.get(i)
+      const [s, e] = pack.formSlice.get(i)!
       const chunk = Buffer.from(pack.buf.subarray(s, e))
       chunk.writeUInt32LE(k, 0)
       forms.push(chunk)
@@ -561,7 +632,7 @@ export function buildSubsetHse(pack, indices) {
       pack.buf.copy(hsxOut, 8 + k * pack.hsxRowBytes, pack.hsxStart + i * pack.hsxRowBytes, pack.hsxStart + (i + 1) * pack.hsxRowBytes)
     }
   }
-  const parts = [hseOut]
+  const parts: Buffer[] = [hseOut]
   if (hsxOut) parts.push(hsxOut)
   if (forms.length) {
     const hdr = Buffer.alloc(8)
@@ -573,9 +644,9 @@ export function buildSubsetHse(pack, indices) {
 }
 
 /** Reads `special != 0` building boxes from L0 `BAY1` tiles of a release. */
-export function scanSpecialOutlines(releaseDir: string, tiles0: ArrayLike<unknown> | { [s: string]: unknown }) {
+export function scanSpecialOutlines(releaseDir: string, tiles0: TileList | null | undefined): SpecialOutline[] {
   if (!tiles0) return []
-  const seen = new Map<string, { special: number; box: number[]; tile: string }>()
+  const seen = new Map<string, SpecialOutline>()
   for (const [tk, rec] of Object.entries(tiles0)) {
     const p = join(releaseDir, rec.path)
     if (!existsSync(p)) continue
@@ -612,12 +683,12 @@ export function scanSpecialOutlines(releaseDir: string, tiles0: ArrayLike<unknow
 }
 
 /** Computes world bounding boxes for authored landmarks from `sf/heroes.json` (plus `core` landmark reach). */
-export function loadAuthoredLandmarkBoxes(wasmPath: string, heroesJsonPath: string | number | URL | Buffer<ArrayBufferLike>) {
+export function loadAuthoredLandmarkBoxes(wasmPath: string, heroesJsonPath: string | null | undefined): AuthoredLandmark[] {
   if (!heroesJsonPath || !existsSync(heroesJsonPath)) return []
   const core = openCore(wasmPath)
   loadLandmarksInto(core)
-  const heroes = JSON.parse(readFileSync(heroesJsonPath, 'utf8'))
-  const out = []
+  const heroes: Landmark[] = JSON.parse(readFileSync(heroesJsonPath, 'utf8')) // (this folder's own heroes.json, or the build's copy)
+  const out: AuthoredLandmark[] = []
   for (const h of heroes) {
     if (h.only === 'night') continue
     const at = place(...h.at), to = place(...h.toward)
@@ -650,8 +721,8 @@ export function loadAuthoredLandmarkBoxes(wasmPath: string, heroesJsonPath: stri
  * `special === 1` (Coit Tower) and `special === 2` (Transamerica Pyramid) are always tile-drawn landmarks;
  * higher `special` codes (e.g. `3` tall office lobby, `4` church) are kept only if no generated house replaces them.
  */
-export function selectProtectedSpecials(specials, pack) {
-  const out = []
+export function selectProtectedSpecials(specials: SpecialOutline[], pack: Pick<HousePack, 'count' | 'valid' | 'boxes'>): ProtectedSpecial[] {
+  const out: ProtectedSpecial[] = []
   for (const s of specials) {
     if (s.special === 1 || s.special === 2) {
       out.push({ ...s, name: s.special === 1 ? 'Coit Tower' : 'Transamerica Pyramid' })
@@ -674,9 +745,9 @@ export function selectProtectedSpecials(specials, pack) {
 }
 
 /** Spatial hash over a tile's loaded houses (`cell = 500` = 50 m buckets) for O(1) lot and overhang lookups. */
-function makeHouseSpatialGrid(list) {
+function makeHouseSpatialGrid(list: PlacedHouse[]) {
   const BUCKET = 500
-  const map = new Map()
+  const map = new Map<string, number[]>()
   for (let i = 0; i < list.length; i++) {
     const h = list[i]
     const bx0 = Math.floor((Math.min(h.box[0], h.wx0) - 100) / BUCKET)
@@ -699,7 +770,7 @@ function makeHouseSpatialGrid(list) {
   }
 }
 
-function inHouseLot(core, h, wx: number, wz: number) {
+function inHouseLot(core: Pick<OfflineCore, 'hero_owns_tree'>, h: PlacedHouse, wx: number, wz: number) {
   if (wx < h.wx0 - 15 || wx > h.wx1 + 15 || wz < h.wz0 - 15 || wz > h.wz1 + 15) return false
   const dx = wx - h.x, dz = wz - h.z
   const u = (dx * h.cos + dz * h.sin) * 0.1
@@ -709,20 +780,27 @@ function inHouseLot(core, h, wx: number, wz: number) {
 }
 
 /** Bakes one building at full 3D `step` detail + Band 0 backing shell, emitting sections belonging to `onlyTileKey` (or all tiles when null). */
-export function bakeTallHouse(core: WebAssembly.Exports, house, step: number, onlyTileKey = null, precomputedTwo = null, precomputedGrid = null) {
+export function bakeTallHouse(
+  core: Pick<OfflineCore, 'memory' | 'hero_faces' | 'hero_faces_at'>,
+  house: LoadedHouse,
+  step: number,
+  onlyTileKey: string | null = null,
+  precomputedTwo: Uint32Array | null = null,
+  precomputedGrid: HouseGrid | null = null,
+): { sections: BakedSection[]; facesByBand: number[]; heightM: number } {
   const s = step / 10
   const box = house.reach
-  const low = precomputedGrid ? precomputedGrid.low : [0, 1, 2].map((a) => Math.floor(box[a] / s) * s)
-  const cells = precomputedGrid ? precomputedGrid.cells : [0, 1, 2].map((a) => Math.min(1023, Math.ceil((box[a + 3] - low[a]) / s - 1e-6)))
+  const low = precomputedGrid ? precomputedGrid.low : [0, 1, 2].map((a) => Math.floor(box[a] / s) * s) as Vec3
+  const cells = precomputedGrid ? precomputedGrid.cells : [0, 1, 2].map((a) => Math.min(1023, Math.ceil((box[a + 3] - low[a]) / s - 1e-6))) as Vec3
   let two = precomputedTwo
   if (!two) {
-    const from = low.map((v: number) => Math.round(v / s))
+    const from = low.map((v) => Math.round(v / s)) as Vec3
     const wordsCount = core.hero_faces(house.sort, step, ...from, ...cells)
     if (!wordsCount) return { sections: [], facesByBand: [0, 0, 0], heightM: Math.max(0, box[4] - Math.max(0, box[1])) }
     two = new Uint32Array(core.memory.buffer, core.hero_faces_at(), wordsCount).slice()
   }
   const merged = mergeHouseFaces2D(two, ...cells)
-  const pos = [
+  const pos: Vec3 = [
     round2(house.x + (low[0] * house.cos - low[2] * house.sin) * 10),
     round2(house.y + low[1] * 10),
     round2(house.z + (low[0] * house.sin + low[2] * house.cos) * 10),
@@ -730,9 +808,9 @@ export function bakeTallHouse(core: WebAssembly.Exports, house, step: number, on
   const c0 = [round6(house.cos), 0, round6(house.sin)]
   const c2 = [round6(-house.sin), 0, round6(house.cos)]
   const faceId = HOUSE_FACE_ID + house.origIndex
-  const rawList = []
+  const rawList: number[] = []
   const maxBand1Area = (BANDS[0] - 0.05) * (BANDS[0] - 0.05) // keep detailed faces strictly < 4.0 m (Band 1/2)
-  const emitDetailedFace = (f, rgbStyle: number) => {
+  const emitDetailedFace = (f: MergedFace, rgbStyle: number) => {
     const areaM2 = f.w * f.h * s * s
     const style = rgbStyle >>> 24
     if (style === FAR_LAMP || areaM2 < maxBand1Area || (f.w <= 1 && f.h <= 1)) {
@@ -773,10 +851,10 @@ export function bakeTallHouse(core: WebAssembly.Exports, house, step: number, on
   }
   const raw = new Uint32Array(rawList)
 
-  const outSections = []
+  const outSections: BakedSection[] = []
   const facesByBand = [0, 0, 0]
   const addSectionWords = (words: Uint32Array<ArrayBuffer>, count: number, cell: number, layer: string) => {
-    const byTileBand = new Map()
+    const byTileBand = new Map<string, RankedFace[]>()
     for (let f = 0; f < count; f++) {
       const o = f * 5
       const e = extent(words[o], words[o + 1], words[o + 2])
@@ -794,7 +872,7 @@ export function bakeTallHouse(core: WebAssembly.Exports, house, step: number, on
     for (const [bk, list] of byTileBand) {
       const [tileKey, bandStr] = bk.split('|')
       const band = Number(bandStr)
-      list.sort((p: number[], q: number[]) => p[2] - q[2] || q[1] - p[1] || p[0] - q[0])
+      list.sort((p, q) => p[2] - q[2] || q[1] - p[1] || p[0] - q[0])
       const sorted = new Uint32Array(list.length * 5)
       for (let k = 0; k < list.length; k++) {
         const f = list[k][0]
@@ -863,11 +941,11 @@ function mergeGrid2D(W: number, H: number, keyAt: (c: number, r: number) => stri
  * Scans `core.hero_faces` output `two` into a local 2.5D top-elevation grid and dominant wall/roof kinds (shared by
  * `extractLowHouseColumnMap` for FAR1 low houses and `extractHouseCoarse` for BAY1 coarse tiles).
  */
-export function scanHouseSurface(house: { y: number }, two, low: number[], s: number, nu: number, nw: number, { quantizeY = 0 }: { quantizeY?: number } = {}) {
+export function scanHouseSurface(house: Pick<LoadedHouse, 'y'>, two: ArrayLike<number>, low: Vec3, s: number, nu: number, nw: number, { quantizeY = 0 }: { quantizeY?: number } = {}) {
   const topArr = new Int16Array(nu * nw).fill(-32768)
   let minBot = 32767
-  const wallArea = new Map(), glassAreaMap = new Map(), anyGlassMap = new Map()
-  const roofArea = new Map(), roofAllArea = new Map()
+  const wallArea: KindAreas = new Map(), glassAreaMap: KindAreas = new Map(), anyGlassMap: KindAreas = new Map()
+  const roofArea: KindAreas = new Map(), roofAllArea: KindAreas = new Map()
   let glassA = 0, wallA = 0
   for (let i = 0; i < two.length; i += 2) {
     const a = two[i], b = two[i + 1]
@@ -933,17 +1011,30 @@ export function scanHouseSurface(house: { y: number }, two, low: number[], s: nu
   return { topArr, minBot, glassA, wallA, finish }
 }
 
+/** A house's tops from above, metres apart by `s` along its own axes from `low`: `topArr` in cells over the sea, -32768 where it has nothing. */
+export interface HouseTops extends Pick<LoadedHouse, 'origIndex' | 'x' | 'y' | 'z' | 'cos' | 'sin'> {
+  low: Vec3
+  s: number
+  nu: number
+  nw: number
+  topArr: Int16Array<ArrayBuffer>
+}
+/** What a coarse tile takes of a house. `roofTint` is a palette index, 0 for plain roofing. */
+export interface HouseCoarse extends HouseTops { wallKind: number; roofTint: number; roofKind: number; glassShare: number; heightM: number }
+/** What a low house brings to its tile's shared heightfield. The colours are 0xrrggbb. */
+interface LowHouse extends HouseTops { minBot: number; wallRgb: number; roofRgb: number; wallStyle: number }
+
 /**
  * Extracts a single loaded house's exact 2.5D top heightmap and dominant coarse wall kind / roof tint using the same
  * `core.hero_faces` sampling and dominant-finish logic as `processWholeCityTile`.
  */
-export function extractHouseCoarse(core, house, tallStep = 8) {
+export function extractHouseCoarse(core: Pick<OfflineCore, 'memory' | 'hero_faces' | 'hero_faces_at'>, house: LoadedHouse, tallStep = 8): HouseCoarse | null {
   const reachH = Math.max(0, house.reach[4] - Math.max(0, house.reach[1]))
   const sampleStep = reachH >= TALL_DETAIL_M ? tallStep : LOW_SAMPLE_STEP
   const s = sampleStep / 10
-  const low = [0, 1, 2].map((a) => Math.floor(house.reach[a] / s) * s)
-  const from = low.map((v) => Math.round(v / s))
-  const cells = [0, 1, 2].map((a) => Math.min(1023, Math.ceil((house.reach[a + 3] - low[a]) / s - 1e-6)))
+  const low = [0, 1, 2].map((a) => Math.floor(house.reach[a] / s) * s) as Vec3
+  const from = low.map((v) => Math.round(v / s)) as Vec3
+  const cells = [0, 1, 2].map((a) => Math.min(1023, Math.ceil((house.reach[a + 3] - low[a]) / s - 1e-6))) as Vec3
   const wc = core.hero_faces(house.sort, sampleStep, ...from, ...cells)
   if (!wc) return null
   const two = new Uint32Array(core.memory.buffer, core.hero_faces_at(), wc)
@@ -969,7 +1060,7 @@ export function extractHouseCoarse(core, house, tallStep = 8) {
 }
 
 /** Extracts a low house's local 2.5D heightmap and dominant wall/roof finish from `core.hero_faces` output `two`. */
-function extractLowHouseColumnMap(house, two: Uint32Array<ArrayBuffer>, low: number[], s: number, nu: number, nw: number, actualH: number) {
+function extractLowHouseColumnMap(house: LoadedHouse, two: Uint32Array, low: Vec3, s: number, nu: number, nw: number, actualH: number): LowHouse {
   const { topArr, minBot: rawMinBot, glassA, wallA, finish } = scanHouseSurface(house, two, low, s, nu, nw, { quantizeY: LOW_YQ })
   let minBot = rawMinBot
   const [wr, wg, wb] = finish.wallRgb
@@ -985,7 +1076,7 @@ function extractLowHouseColumnMap(house, two: Uint32Array<ArrayBuffer>, low: num
   else minBot = Math.max(0, Math.floor(minBot / 40) * 40)
   // Snap minor <= 2.0 m parapet/stair-bulkhead/dormer roof variations to the house's dominant roof height while keeping
   // multi-storey setbacks (>= 3 m) intact. Cuts low-house Band-0 fragmentation sharply.
-  const hist = new Map()
+  const hist = new Map<number, number>()
   let modeTop = -32768, modeCnt = 0
   for (let p = 0; p < topArr.length; p++) {
     const t = topArr[p]
@@ -1014,12 +1105,12 @@ function extractLowHouseColumnMap(house, two: Uint32Array<ArrayBuffer>, low: num
  * lattice so rowhouse party walls cancel out, tile seams are seamless, roofs/walls carry their own colours + procedural
  * window rows, and zero sub-1m Band-2 flicker faces are emitted.
  */
-function bakeLowBucketsForTile(tk, lowHouses) {
+function bakeLowBucketsForTile(tk: string, lowHouses: LowHouse[]): BakedSection[][] {
   if (!lowHouses.length) return [[], [], []]
   const [tx, tz] = tk.split('_').map(Number)
   const tileX0 = tx * SIZE, tileZ0 = tz * SIZE, tileX1 = tileX0 + SIZE, tileZ1 = tileZ0 + SIZE
 
-  const buckets = new Map()
+  const buckets = new Map<number, LowHouse[]>()
   for (const h of lowHouses) {
     const turn = Math.atan2(h.sin, h.cos)
     const deg90 = (((turn * 180) / Math.PI) % 90 + 90) % 90
@@ -1029,9 +1120,9 @@ function bakeLowBucketsForTile(tk, lowHouses) {
     list.push(h)
   }
 
-  const outByBand = [[], [], []]
+  const outByBand: BakedSection[][] = [[], [], []]
   for (const bin of [...buckets.keys()].sort((a, b) => a - b)) {
-    const list = buckets.get(bin)
+    const list = buckets.get(bin)!
     const deg = bin * ANGLE_STEP
     const rad = (deg * Math.PI) / 180
     const c0x = Math.cos(rad), c0z = Math.sin(rad)
@@ -1123,7 +1214,7 @@ function bakeLowBucketsForTile(tk, lowHouses) {
 
     const rawFaces: number[] = []
     // 1. Merged roofs (axis = 0, side = 1)
-    const roofRects = mergeGrid2D(U, W, (c: number, r: number) => {
+    const roofRects = mergeGrid2D(U, W, (c, r) => {
       const p = r * U + c
       if (!owned[p]) return null
       return `${topG[p]}|${roofG[p]}`
@@ -1228,7 +1319,7 @@ function bakeLowBucketsForTile(tk, lowHouses) {
 
     const fCount = rawFaces.length / 5
     if (!fCount) continue
-    const perBand = [[], [], []]
+    const perBand: RankedFace[][] = [[], [], []]
     for (let f = 0; f < fCount; f++) {
       const o = f * 5
       const sz = sizeOf(extent(rawFaces[o], rawFaces[o + 1], rawFaces[o + 2]), LOW_CELL)
@@ -1237,7 +1328,7 @@ function bakeLowBucketsForTile(tk, lowHouses) {
     }
     // Use `layer: 'house-far'` so `far.ts` assigns `b.whole = 4` (its cells' own paint by day, `farPane`/`farSliver`, and the
     // release's procedural-window night gain 2.4 -> 1.5) while keeping generated low-house sections distinct from surveyed `layer: 'far'`.
-    const frame = {
+    const frame: FarFrame = {
       layer: 'house-far',
       pos: [round2(posX), 0, round2(posZ)],
       cell: LOW_CELL,
@@ -1264,6 +1355,58 @@ function bakeLowBucketsForTile(tk, lowHouses) {
   return outByBand
 }
 
+/** What every tile of a whole-city bake shares: a worker keeps it between tiles. */
+export interface CityBake {
+  core: OfflineCore
+  /** The place's rules, which go before the houses of a tile. */
+  wrl: Uint8Array
+  pack: HousePack
+  releaseDir: string
+  /** Where changed files are written, or null to have them back. */
+  outDir: string | null
+  /** The cells a tall building is sampled at. */
+  step?: number
+  protectedSpecials?: ProtectedSpecial[]
+  authoredLandmarks?: AuthoredLandmark[]
+  /** To say how large the new files are compressed, too. */
+  brotliQuality?: number | null
+  tiles0?: TileList | null
+  surveys?: GroundSurveys | null
+}
+/** One tile of it. */
+export interface CityTileJob extends CityBake { tk: string; houseIndices: number[]; oldRecs: BandFiles }
+
+/** An old face of no building that nothing explains, kept, and where it is. */
+export interface AmbiguousFace { tile: string; band: number; layer: string; xM: number; zM: number; topM: number; rgb: string }
+/** What became of one tile. Each list of numbers has one for each band. */
+export interface CityTileResult {
+  tk: string
+  tileChanged: boolean
+  nextRecs: BandFiles
+  outFiles: Map<string, Buffer<ArrayBuffer>> | null
+  ms: number
+  tallCount: number
+  lowCount: number
+  tallFaces: number[]
+  lowFaces: number[]
+  treeCount: number
+  treeFaces: number[]
+  replacedOldTreeFaces: number[]
+  groundFaces: number[]
+  bridgeFaces: number[]
+  replacedOldGroundFaces: number[]
+  oldBandFaces: number[]
+  newBandFaces: number[]
+  oldBandRawBytes: number[]
+  newBandRawBytes: number[]
+  oldBandBrBytes: number[]
+  newBandBrBytes: number[]
+  removedOldFaces: number[]
+  /** How many of the survey's faces stayed, by why. */
+  keptReasons: Record<string, number>
+  ambiguousExample: AmbiguousFace | null
+}
+
 /**
  * Processes a single tile in whole-city mode: loads ONLY the houses touching `tk` (+ margin) into `core`,
  * bakes tall (`>= 24 m`) buildings at full `step` detail and low (`< 24 m`) houses into shared angle-bucket 2.5D
@@ -1273,14 +1416,14 @@ function bakeLowBucketsForTile(tk, lowHouses) {
 export function processWholeCityTile({
   core, wrl, pack, tk, houseIndices, releaseDir, oldRecs, outDir,
   step = 8, protectedSpecials = [], authoredLandmarks = [], brotliQuality = null, tiles0 = null, surveys = null,
-}) {
+}: CityTileJob): CityTileResult {
   const t0 = performance.now()
   const [tx, tz] = tk.split('_').map(Number)
   const tileX0 = tx * SIZE, tileZ0 = tz * SIZE, tileX1 = tileX0 + SIZE, tileZ1 = tileZ0 + SIZE
 
   // 1. Load only the houses touching this tile (+ margin) into core.wasm.
   // Always reload `wrl` even when `houseIndices` is empty so `bay_trees` never sees houses left over from another tile.
-  const list = []
+  const list: PlacedHouse[] = []
   if (houseIndices.length) {
     const sub = buildSubsetHse(pack, houseIndices)
     give(core, Buffer.concat([wrl, sub]), core.world_rules_load, `tile ${tk}`)
@@ -1299,7 +1442,7 @@ export function processWholeCityTile({
         if (wz < wz0) wz0 = wz; if (wz > wz1) wz1 = wz
       }
       const bOff = origIndex * 4
-      const box = [pack.boxes[bOff], pack.boxes[bOff + 1], pack.boxes[bOff + 2], pack.boxes[bOff + 3]]
+      const box: Box = [pack.boxes[bOff], pack.boxes[bOff + 1], pack.boxes[bOff + 2], pack.boxes[bOff + 3]]
       list.push({ origIndex, sort, x, y, z, cos, sin, reach, wx0, wz0, wx1, wz1, box, styleByte: pack.styles[origIndex] })
     }
   } else if (tiles0) {
@@ -1308,13 +1451,13 @@ export function processWholeCityTile({
   const spatial = makeHouseSpatialGrid(list)
 
   // 2. Bake tall (>= 24 m actual height) and low (< 24 m) houses, plus core surveyed trees & ground for this tile
-  const addedByBand = [[], [], []]
-  const lowMaps = []
+  const addedByBand: BakedSection[][] = [[], [], []]
+  const lowMaps: LowHouse[] = []
   let tallCount = 0, lowCount = 0
   const tallFaces = [0, 0, 0], lowFaces = [0, 0, 0]
 
   const ring = loadTileL0Ring(core, releaseDir, tiles0, tx, tz)
-  let treeBake, groundBake
+  let treeBake: TreeBake, groundBake: GroundBake
   try {
     treeBake = bakeTreesForTile({ core, releaseDir, tiles0, tk, tileX0, tileZ0, ring })
     groundBake = bakeGroundForTile({
@@ -1343,9 +1486,9 @@ export function processWholeCityTile({
     const isTallCand = reachH >= TALL_DETAIL_M
     const sampleStep = isTallCand ? step : LOW_SAMPLE_STEP
     const s = sampleStep / 10
-    const low = [0, 1, 2].map((a) => Math.floor(h.reach[a] / s) * s)
-    const from = low.map((v) => Math.round(v / s))
-    const cells = [0, 1, 2].map((a) => Math.min(1023, Math.ceil((h.reach[a + 3] - low[a]) / s - 1e-6)))
+    const low = [0, 1, 2].map((a) => Math.floor(h.reach[a] / s) * s) as Vec3
+    const from = low.map((v) => Math.round(v / s)) as Vec3
+    const cells = [0, 1, 2].map((a) => Math.min(1023, Math.ceil((h.reach[a + 3] - low[a]) / s - 1e-6))) as Vec3
     const wc = core.hero_faces(h.sort, sampleStep, ...from, ...cells)
     if (!wc) continue
     const two = new Uint32Array(core.memory.buffer, core.hero_faces_at(), wc).slice()
@@ -1431,7 +1574,7 @@ export function processWholeCityTile({
   }
 
   // Decode all 3 bands of this tile (only ~1-5 MB total in RAM for one tile!)
-  const decodedBands = oldRecs.map((rec: { path: string }) => {
+  const decodedBands = oldRecs.map((rec) => {
     if (!rec) return null
     const p = join(releaseDir, rec.path)
     const raw = readFileSync(p)
@@ -1441,7 +1584,7 @@ export function processWholeCityTile({
   })
 
   // Pass A: classify every positive `bid` present in this tile to see which belong to protected landmarks
-  const bidInfo = new Map()
+  const bidInfo = new Map<number, { total: number; skin: number; inBox: number; special: string | null; hero: string | null }>()
   for (const entry of decodedBands) {
     if (!entry) continue
     for (const s of entry.decoded.head.sections) {
@@ -1464,7 +1607,7 @@ export function processWholeCityTile({
       }
     }
   }
-  const keepBidReason = new Map()
+  const keepBidReason = new Map<number, string>()
   for (const [bid, st] of bidInfo) {
     if (st.skin > 0) keepBidReason.set(bid, 'surveySkin:Transamerica Pyramid')
     else if (st.special) keepBidReason.set(bid, `special:${st.special}`)
@@ -1475,7 +1618,7 @@ export function processWholeCityTile({
 
   // Pass B: filter old faces, splice in new `layer: 'house'` sections, repack, write to disk
   const nextRecs = [...oldRecs]
-  const outFiles = outDir ? null : new Map()
+  const outFiles: CityTileResult['outFiles'] = outDir ? null : new Map()
   let tileChanged = false
   const oldBandFaces = [0, 0, 0], newBandFaces = [0, 0, 0]
   const oldBandRawBytes = [0, 0, 0], newBandRawBytes = [0, 0, 0]
@@ -1483,8 +1626,8 @@ export function processWholeCityTile({
   const removedOldFaces = [0, 0, 0]
   const replacedOldTreeFaces = [0, 0, 0]
   const replacedOldGroundFaces = [0, 0, 0]
-  const keptReasons = {} // reason -> count
-  let ambiguousExample = null
+  const keptReasons: Record<string, number> = {} // reason -> count
+  let ambiguousExample: AmbiguousFace | null = null
   const addKept = (reason: string, n = 1) => { keptReasons[reason] = (keptReasons[reason] ?? 0) + n }
 
   for (let band = 0; band < BANDS.length; band++) {
@@ -1498,17 +1641,17 @@ export function processWholeCityTile({
     if (!entry && !added.length) continue
     const oldHead = entry?.decoded.head
     const oldWords = entry?.decoded.words
-    const sections = []
-    const chunks = []
+    const sections: FarSection[] = []
+    const chunks: Uint32Array[] = []
     let start = 0
     let removedHere = 0
 
     for (const s of oldHead?.sections ?? []) {
-      const w = oldWords.subarray(s.start * 5, (s.start + s.count) * 5)
+      const w = oldWords!.subarray(s.start * 5, (s.start + s.count) * 5)
       if (s.layer === 'hero' || s.layer === 'hero-coated') {
         const kept = w.slice()
         const at = start
-        sections.push({ ...s, start: at, runs: s.runs.map((r: { start: number }) => ({ ...r, start: r.start - s.start + at })) })
+        sections.push({ ...s, start: at, runs: s.runs.map((r) => ({ ...r, start: r.start - s.start + at })) })
         chunks.push(kept)
         start += s.count
         addKept(`layer:${s.layer}`, s.count)
@@ -1524,7 +1667,7 @@ export function processWholeCityTile({
         if (!groundBake.coveredQuads) {
           const kept = w.slice()
           const at = start
-          sections.push({ ...s, start: at, runs: s.runs.map((r: { start: number }) => ({ ...r, start: r.start - s.start + at })) })
+          sections.push({ ...s, start: at, runs: s.runs.map((r) => ({ ...r, start: r.start - s.start + at })) })
           chunks.push(kept)
           start += s.count
           addKept(`layer:${s.layer}`, s.count)
@@ -1549,7 +1692,7 @@ export function processWholeCityTile({
         if (keepIndices.length === s.count) {
           const kept = w.slice()
           const at = start
-          sections.push({ ...s, start: at, runs: s.runs.map((r: { start: number }) => ({ ...r, start: r.start - s.start + at })) })
+          sections.push({ ...s, start: at, runs: s.runs.map((r) => ({ ...r, start: r.start - s.start + at })) })
           chunks.push(kept)
           start += s.count
         } else if (keepIndices.length > 0) {
@@ -1631,7 +1774,7 @@ export function processWholeCityTile({
       if (keepIndices.length === s.count) {
         const kept = w.slice()
         const at = start
-        sections.push({ ...s, start: at, runs: s.runs.map((r: { start: number }) => ({ ...r, start: r.start - s.start + at })) })
+        sections.push({ ...s, start: at, runs: s.runs.map((r) => ({ ...r, start: r.start - s.start + at })) })
         chunks.push(kept)
         start += s.count
       } else if (keepIndices.length > 0) {
@@ -1680,7 +1823,7 @@ export function processWholeCityTile({
     let at = 0
     for (const c of chunks) { flat.set(c, at); at += c.length }
     const styles = oldHead?.styles?.length ? oldHead.styles : DEFAULT_STYLES
-    const baseHead = oldHead
+    const baseHead: FarHead = oldHead
       ? { version: oldHead.version ?? 1, sections, styles, sun: oldHead.sun, grouped: true }
       : { version: 1, sections, styles, sun: null, grouped: true }
     // Preserve the input release's delta layout (`false` on today's SF release) so tiles decode cleanly without
@@ -1700,7 +1843,7 @@ export function processWholeCityTile({
       mkdirSync(dirname(dest), { recursive: true })
       writeFileSync(dest, body)
     } else {
-      outFiles.set(relPath, body)
+      outFiles!.set(relPath, body)
     }
     nextRecs[band] = { path: relPath, bytes: body.length, sha256: sha(body) }
   }
@@ -1733,6 +1876,9 @@ export function processWholeCityTile({
   }
 }
 
+/** A length of a bridge or, with both ends in one place, a pier: everything within the square root of `r2` cells of the line. */
+interface BridgeStrip { ax: number; az: number; bx: number; bz: number; r2: number }
+
 /** Parses `bay/bridges.bin` (`BRDG`) into a 50 m spatial grid of buffered span segments and piers for fast point queries. */
 function loadBridgeIndex(bridgesPath: string | undefined, margin = 100) {
   if (!bridgesPath || !existsSync(bridgesPath)) return null
@@ -1742,8 +1888,8 @@ function loadBridgeIndex(bridgesPath: string | undefined, margin = 100) {
   const nPiers = buf.readInt32LE(16)
   let off = 20
   const BUCKET = 500
-  const grid = new Map()
-  const addItem = (x0: number, z0: number, x1: number, z1: number, item: { ax: number; az: number; bx: number; bz: number; r2: number }) => {
+  const grid = new Map<string, BridgeStrip[]>()
+  const addItem = (x0: number, z0: number, x1: number, z1: number, item: BridgeStrip) => {
     const bx0 = Math.floor(x0 / BUCKET), bx1 = Math.floor(x1 / BUCKET)
     const bz0 = Math.floor(z0 / BUCKET), bz1 = Math.floor(z1 / BUCKET)
     for (let bx = bx0; bx <= bx1; bx++) {
@@ -1790,10 +1936,17 @@ function loadBridgeIndex(bridgesPath: string | undefined, margin = 100) {
   }
 }
 
+/** What the survey has on the ground at a place (cells). */
+interface Surface { groundY: number; water: boolean; canopy: boolean }
+/** The survey's surface at a place, or null where no tile has one. */
+export type SurfaceAt = (x: number, z: number) => Surface | null
+/** A level 0 tile's grids: the bare ground `g`, and the class of what is there, `cl`, each with its step, width and corner. */
+interface TileSurface { gstep: number; gw: number; gx0: number; gz0: number; tstep: number; tw: number; tx0: number; tz0: number; g: Int16Array; cl: Uint8Array }
+
 /** Lazily samples bare ground (`g`) and surface class (`cl`) from L0 `BAY1` tiles. */
-function makeBaySurfaceSampler(releaseDir: string, tiles0) {
+function makeBaySurfaceSampler(releaseDir: string, tiles0: TileList | null | undefined): SurfaceAt | null {
   if (!tiles0) return null
-  const cache = new Map()
+  const cache = new Map<string, TileSurface | null>()
   const load = (tx: number, tz: number) => {
     const k = `${tx}_${tz}`
     if (cache.has(k)) return cache.get(k)
@@ -1827,6 +1980,20 @@ function makeBaySurfaceSampler(releaseDir: string, tiles0) {
   }
 }
 
+/** What `auditWholeCityBid0` looks at: a listing's files, from `files`, `outDir` or the release itself, whichever has them first. */
+export interface LeftoverAudit {
+  releaseDir: string
+  listing: Pick<FarListing, 'tiles'>
+  outDir?: string | null
+  files?: Map<string, Uint8Array> | null
+  tiles0?: TileList | null
+  bridgesPath?: string | null
+  authoredLandmarks?: AuthoredLandmark[]
+  protectedSpecials?: ProtectedSpecial[]
+  surfaceAt?: SurfaceAt | null
+  minHeightDm?: number
+}
+
 /**
  * Whole-city leftover guard (#2580): scans baked tiles for any `bid === 0` non-tree face in `far` or `near`
  * standing > `minHeightDm` (12 m) over bare ground, off water, canopy, bridges, and authored/protected landmarks.
@@ -1842,7 +2009,7 @@ export function auditWholeCityBid0({
   protectedSpecials = [],
   surfaceAt = null,
   minHeightDm = 120,
-}) {
+}: LeftoverAudit) {
   const sampleSurface = surfaceAt ?? makeBaySurfaceSampler(releaseDir, tiles0)
   const resolvedBridges = bridgesPath
     ?? [

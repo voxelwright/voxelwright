@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Refresh the portable Valet fleet from the pinned SF cars folder and the free Delivery Scooter (#1087, #1260, #2161).
 // node engine/sf/valet-fleet.ts <release>/cars [--sculpted-dir <dir>] [--assets <dir>] [--portraits[=missing|all]] [--strict]
 //
@@ -21,8 +20,24 @@ import { ROBOTAXI_SERVICES } from '../page/robotaxi-services.ts'
 import { onlyPolice } from '../page/traffic-ai.ts'
 import { resolveSculptedPackage } from './factory-car.ts'
 import { findMissingValetPortraits } from './valet-podium.ts'
-import type { LookKit } from '../page/look-kit.ts'
-import type { WheelProfile } from '../page/wheel-carve.ts'
+import type { Motor } from '../page/living.ts'
+import type { KeptRecord, LibraryIndex } from './cars.ts'
+import type { ShippedRecord } from './factory-car.ts'
+import type { CoarseRuns } from './shapes.ts'
+
+/** A vehicle's file in `engine/page/valet/`, as this module writes it. A mesh car has no `fine`. */
+export interface ValetRecord {
+  name: string
+  controls?: string
+  powertrain?: string
+  size: readonly number[]
+  motor?: Motor
+  seats?: readonly (readonly number[])[]
+  eye?: readonly number[]
+  body: CoarseRuns
+  fine?: (CoarseRuns & { size: readonly number[]; per: number })[]
+  detail?: KeptRecord['detail']
+}
 
 export function parseValetFleetArgs(argv = process.argv.slice(2)) {
   const sculptedDirs: string[] = []
@@ -53,17 +68,20 @@ function hasSculptedPack(id: string, sculptedDirs: string[]) {
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const opts = parseValetFleetArgs(process.argv.slice(2))
-  const models = {}
+  const models: Record<string, string> = {}
   const mesh: string[] = []
   const free = [DELIVERY_SCOOTER_ID]
 
-  function keep(id: string, data) {
+  function keep(id: string, data: ValetRecord) {
     models[id] = data.name
     writeFileSync(join(valetPath, `${id}.json`), JSON.stringify(data))
   }
 
-  for (const { id, path } of JSON.parse(readFileSync(join(opts.cars, 'index.json'))).cars) {
-    const rec = JSON.parse(readFileSync(join(opts.cars, path)))
+  // Both files are the release's own (cars.ts and factory-car.ts write them). `as unknown as string`: JSON.parse turns
+  // whatever it is given into text, and a Buffer's text is its UTF-8.
+  for (const { id, path } of (JSON.parse(readFileSync(join(opts.cars, 'index.json')) as unknown as string) as LibraryIndex).cars) {
+    // `as unknown as string`: as above, JSON.parse reads the Buffer as its text.
+    const rec: ShippedRecord & Pick<ValetRecord, 'powertrain' | 'detail'> = JSON.parse(readFileSync(join(opts.cars, path)) as unknown as string)
     // A bus or tram keeps what a player drives in `drive` (factory-car.ts).
     const { controls, size, motor, seats, eye, body, looks, detail, powertrain } = { ...rec, ...rec.drive }
     const { heroMesh, husk, sculpted } = rec
@@ -76,10 +94,11 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       keep(id, { name, controls, ...(powertrain ? { powertrain } : {}), size, motor, seats, eye, body })
       continue
     }
-    keep(id, { name, controls, ...(powertrain ? { powertrain } : {}), size, motor, seats, eye, body, fine: wornLooks(looks), detail })
+    // A car drawn in cells has its looks: `wornLooks` would throw without them.
+    keep(id, { name, controls, ...(powertrain ? { powertrain } : {}), size, motor, seats, eye, body, fine: wornLooks(looks!), detail })
   }
 
-  function pack(cells: Int32Array<ArrayBufferLike> | string | Uint16Array<ArrayBufferLike>) {
+  function pack(cells: ArrayLike<number>) {
     const encoded = wasmEncodeRuns(Uint16Array.from(cells))
     if (!encoded) throw new Error('Build engine/page/core.wasm first')
     return { ...encoded, roles: encoded.palette.map(kind => kind === DELIVERY_SCOOTER_PAINT ? 'paint' : '') }
@@ -95,7 +114,8 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       mesh.push(DELIVERY_SCOOTER_ID)
       keep(DELIVERY_SCOOTER_ID, { ...data, body: pack(cells) })
     } else {
-      keep(DELIVERY_SCOOTER_ID, { ...data, body: pack(cells), fine: fine.map(({ cells, ...part }) => ({ ...part, ...pack(cells) })) })
+      // `buildDeliveryScooter` always gives it fine parts, with their cells as a list and not as runs.
+      keep(DELIVERY_SCOOTER_ID, { ...data, body: pack(cells), fine: fine!.map(({ cells, ...part }) => ({ ...part, ...pack(cells as Uint16Array) })) })
     }
   }
 

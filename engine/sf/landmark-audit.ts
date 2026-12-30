@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Automated structural fidelity gate for every city landmark in sf/heroes.json (#60).
 // Samples the core's reach, lighting, ownership and face output at each landmark's bake resolution.
 // With a release manifest, compare the planned ground coverage with the actual tile and surveyed sea records.
@@ -8,30 +7,37 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { landmarkTiles } from './landmark-tiles.ts'
+import { landmarkTiles, type CityLandmark, type LandmarkViews } from './landmark-tiles.ts'
 import { loadLandmarksInto } from './landmarks.mjs'
 import { roofAt } from './roof-profile.ts'
 import { place } from '../page/bay.ts'
+import type { CoreFullExports, CoreSubset } from '../page/core-abi.d.ts'
+import type { Vec3 } from './shapes.ts'
+import type { ReleaseLevel } from './street-core.ts'
+
+/** Heights the lidar measured on one landmark (landmark-roof-surveys.json): along, across and up from its foot, in metres. */
+interface RoofSurvey { landmark: string; square: string; tolerance: number; points: Vec3[] }
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ENGINE = dirname(HERE)
 const { values: { manifest, core: corePath } } = parseArgs({ options: { manifest: { type: 'string' }, core: { type: 'string' } } })
 
 const wasm = readFileSync(corePath ?? join(ENGINE, 'page', 'core.wasm'))
-const core = (await WebAssembly.instantiate(wasm, {})).instance.exports as unknown as import('../page/core-abi.d.ts').CoreExports /* what core.wasm exports, from the generated core-abi.d.ts */
+// The full core: a page's slim one has no hero_faces.
+const core = (await WebAssembly.instantiate(wasm, {})).instance.exports as CoreSubset<keyof CoreFullExports>
 loadLandmarksInto(core)
-const heroes = JSON.parse(readFileSync(join(HERE, 'heroes.json'), 'utf8'))
-const cameras = JSON.parse(readFileSync(join(HERE, 'landmark-views.json'), 'utf8'))
+const heroes: CityLandmark[] = JSON.parse(readFileSync(join(HERE, 'heroes.json'), 'utf8'))
+const cameras: LandmarkViews = JSON.parse(readFileSync(join(HERE, 'landmark-views.json'), 'utf8'))
 
 const failures: string[] = []
-const ok = (cond: boolean, msg: string) => { if (!cond) failures.push(msg) }
+const ok = (cond: unknown, msg: string) => { if (!cond) failures.push(msg) }
 
-const seenSorts = new Set()
+const seenSorts = new Set<number>()
 for (const h of heroes) {
   ok(typeof h.name === 'string' && h.name.length > 0, `landmark missing name: ${JSON.stringify(h)}`)
-  const views = Object.values(cameras[h.name] ?? {})
+  const views = Object.values(cameras[h.name] ?? {}) // (below, a sixth number is there or the length is 5)
   ok(views.length > 0 && views.every((v) => Array.isArray(v) && [5, 6].includes(v.length) && v.every(Number.isFinite) &&
-    (v.length === 5 || (v[5] > 0 && v[5] < 180))),
+    (v.length === 5 || (v[5]! > 0 && v[5]! < 180))),
     `${h.name}: missing a fixed review camera in landmark-views.json`)
   ok(Number.isInteger(h.sort) && !seenSorts.has(h.sort), `duplicate or invalid sort ${h.sort} (${h.name})`)
   seenSorts.add(h.sort)
@@ -52,14 +58,14 @@ for (const h of heroes) {
   const u0 = (reach[0] + reach[3] - spanU) * 0.5
   const y0 = reach[1]
   const w0 = (reach[2] + reach[5] - spanW) * 0.5
-  const from = [u0, y0, w0].map((v) => Math.round(v / s))
-  const size = [spanU, spanY, spanW].map((v) => Math.max(2, Math.min(512, Math.ceil(v / s))))
+  const from = [u0, y0, w0].map((v) => Math.round(v / s)) as Vec3
+  const size = [spanU, spanY, spanW].map((v) => Math.max(2, Math.min(512, Math.ceil(v / s)))) as Vec3
   const words = core.hero_faces(h.sort, step, ...from, ...size)
   ok(words >= 40, `${h.name} (sort ${h.sort}): emitted only ${words / 2} faces at step ${step}`)
 }
 
 // Independent lidar returns at the exact centres of emitted cells. Local metres above each registry foot.
-const surveys = JSON.parse(readFileSync(join(HERE, 'landmark-roof-surveys.json'), 'utf8'))
+const surveys: RoofSurvey[] = JSON.parse(readFileSync(join(HERE, 'landmark-roof-surveys.json'), 'utf8'))
 let measured = 0
 for (const { landmark, square, tolerance, points } of surveys) {
   const h = heroes.find((entry) => entry.name === landmark)
@@ -88,7 +94,7 @@ const marin = place(37.8325, -122.4798)
 const marinL0 = `0/${Math.floor(marin.x / 2500)}_${Math.floor(marin.z / 2500)}`
 ok(tileKeys.has(marinL0), `landmark-tiles.ts missing Marin Headlands north bridge end tile ${marinL0}`)
 if (manifest) {
-  const release = JSON.parse(readFileSync(manifest, 'utf8'))
+  const release: { levels: ReleaseLevel[] } = JSON.parse(readFileSync(manifest, 'utf8'))
   const surveyed = new Set<string>()
   for (const { level, tiles, sea } of release.levels) {
     for (const key of [...Object.keys(tiles), ...sea]) surveyed.add(`${level}/${key}`)
