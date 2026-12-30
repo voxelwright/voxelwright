@@ -35,8 +35,8 @@ their line numbers move daily. When a fact here and the code disagree, the code 
 | `engine/rules/sight.mjs` | No | Yes (`eyes`, player against actor) | `living-city.mjs` runs a second instance, actor against actor |
 | `engine/rules/living-city.mjs` and its `statetree`, `smart-objects`, `stimulus`, `memory`, `dispatch`, `barks` | No | Yes, created lazily on the first stimulus, made thing with affordances, `world.smartObject`, social call or `/world/city` read | Observes `folk`; social calls can make an actor speak (`utter`), but its intents never move anyone |
 | `engine/rules/things.mjs` (`world.drive`) | No | Yes | Rule-driven living vehicles, 10 Hz waypoints |
-| `engine/mind/think.mjs`, `form.mjs`, `door.mjs` | No | Yes / server | A model never runs here |
-| `engine/mind/voice.mjs`, `model.mjs` | No | No: the helper process | Runs the model |
+| `engine/mind/think.ts`, `form.ts`, `door.ts` | No | Yes / server | A model never runs here |
+| `engine/mind/voice.ts`, `model.ts` | No | No: the helper process | Runs the model |
 | `engine/core/src/nav/` heightfield, tiles, `rvo.rs` | Through `street.ts` | Through `about.mjs` | |
 | `engine/core/src/nav/flow.rs` (panic field) | Through `street.ts` | No: `about.mjs` wraps it in `setThreats`/`fleeVector`, which only a test calls | |
 | `engine/core/src/nav/astar.rs` (`nav_find_path`) | No (`street.ts` never asks for a path) | Through `about.mjs` | |
@@ -156,17 +156,17 @@ their line numbers move daily. When a fact here and the code disagree, the code 
 
 ## Language models (`engine/mind/`)
 
-- A rule asks `world.think` or `world.read` on an event, never per tick. `think.mjs` checks the ask and hands
-  it to `door.mjs`, which a single helper long-polls; the helper (`voice.mjs`) runs Claude Code once per reply
-  (`model.mjs`: no tools, no MCP, no settings, no session, an empty folder, `sonnet` by default) and streams the
+- A rule asks `world.think` or `world.read` on an event, never per tick. `think.ts` checks the ask and hands
+  it to `door.ts`, which a single helper long-polls; the helper (`voice.ts`) runs Claude Code once per reply
+  (`model.ts`: no tools, no MCP, no settings, no session, an empty folder, `sonnet` by default) and streams the
   first sentence back early. The world process never runs a model.
-- Limits: `THOUGHT_MOST = 20_000` ms per thought, 8 in flight and 40 a minute per rule (`think.mjs`); the
-  helper refuses past 40 a minute and runs 3 at once, killing a run after 30 s (`model.mjs`); 32 asks queue at
-  the door, which fails in 1 s when no helper is there. `voice.mjs` totals tokens; `model.mjs`
+- Limits: `THOUGHT_MOST = 20_000` ms per thought, 8 in flight and 40 a minute per rule (`think.ts`); the
+  helper refuses past 40 a minute and runs 3 at once, killing a run after 30 s (`model.ts`); 32 asks queue at
+  the door, which fails in 1 s when no helper is there. `voice.ts` totals tokens; `model.ts`
   returns each reply's `total_cost_usd`, which nothing adds up. Neither is capped.
-- Output is data: `form.mjs` quotes every input as JSON under labels, reads only what follows `SAY:`, refuses
+- Output is data: `form.ts` quotes every input as JSON under labels, reads only what follows `SAY:`, refuses
   address- or tag-shaped words, and coerces each note to the asked kind or null; `BEHAVIOR_NOTES.intent` is one
-  of `stay, flee, follow, report, confront, help, use_object`. `think.mjs` checks again.
+  of `stay, flee, follow, report, confront, help, use_object`. `think.ts` checks again.
 - `talk.rule.js` answers greetings and unvoiced worlds with 0 ms barks and sends open or escalated talk to
   `world.think`; on failure it lets the taken resident go. `barks.mjs` sets `escalateToMind` on greeting step
   3, antagonize steps 2 and 3, and a drawn weapon.

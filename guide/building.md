@@ -98,7 +98,7 @@ node scripts/typescript/same-code.ts                       # the converted files
 node scripts/typescript/check.ts                           # every TypeScript file, each with its own config
 ```
 
-The converter prints four lists to work through: references it could not settle, code that tests a file's extension, places where inference gave only `any`, and types too long to write in place. `--suffix` also rewrites a path such as `mind/door.mjs` when it matches the end of exactly one tracked file. `--with <file>` reads a caller for its argument types. For checks that use the page's `engine`, pass `--with scripts/typescript/page-globals.ts`.
+The converter prints four lists to work through: references it could not settle, code that tests a file's extension, places where inference gave only `any`, and types too long to write in place. `--suffix` also rewrites a shortened path when it matches the end of exactly one tracked file. `--with <file>` reads a caller for its argument types. For checks that use the page's `engine`, pass `--with scripts/typescript/page-globals.ts`.
 
 | Config | Globals | Files |
 | --- | --- | --- |

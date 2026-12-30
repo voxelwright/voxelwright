@@ -10,7 +10,7 @@
 //   - Localized per-NPC Memory, district reputation & 2-hop proximity gossip (`memory.mjs`)
 //   - Non-omniscient Witness Chain, descriptor-based Heat & Tactical Dispatch (`dispatch.mjs`)
 //   - 0 ms contextual Barks & Greet/Antagonize social escalation (`barks.mjs`)
-//   - Sanitized Blackboard-to-`engine/mind` context & BEHAVIOR_NOTES executor (`mind/form.mjs`)
+//   - Sanitized Blackboard-to-`engine/mind` context & BEHAVIOR_NOTES executor (`mind/form.ts`)
 //   - Bounded `directorSummary()` telemetry for the AI Director (`make/director.mjs`)
 //
 // Time convention: all coordinator `now` and `dt` timestamps are in milliseconds
@@ -24,7 +24,7 @@ import { createMemory, descriptorOf } from './memory.mjs'
 import { createDispatch } from './dispatch.mjs'
 import { cityBulletin, createBarkEngine, generateBark } from './barks.mjs'
 import { inferAffordances, validateAffordances } from '../make/affordances.mjs'
-import { BEHAVIOR_NOTES, noted, sanitizeContext } from '../mind/form.mjs'
+import { BEHAVIOR_NOTES, noted, sanitizeContext } from '../mind/form.ts'
 import { text } from '../text.mjs'
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v)
@@ -929,7 +929,7 @@ export function createLivingCity({
   /**
    * Build a strictly sanitized Blackboard context object (`district`, `weather`,
    * `activity`, `mood`, `reputation`, `witnessed`, `nearby_made`) ready for
-   * `world.think(id, { context, notes: BEHAVIOR_NOTES })` and `form.mjs:asked()`.
+   * `world.think(id, { context, notes: BEHAVIOR_NOTES })` and `form.ts:asked()`.
    */
   function buildMindContext(npcId, speakerId, opts = {}) {
     const npc = npcs.get(String(npcId ?? ''))
@@ -984,7 +984,7 @@ export function createLivingCity({
     const nowMs = clockNow(nowOverride)
     const nowSec = toSec(nowMs)
 
-    // Strictly coerce untrusted model notes through `engine/mind/form.mjs`.
+    // Strictly coerce untrusted model notes through `engine/mind/form.ts`.
     const applied = noted(BEHAVIOR_NOTES, notes)
 
     if (applied.mood) {

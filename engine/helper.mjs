@@ -10,7 +10,7 @@
 //   --journal file     where what was made is written down (default ~/.village/engine/made.jsonl)
 //   --page URL --reach URL --only login [--reach-port 5763]    for a phone on the tailnet: see guide/making.md
 //   --library dir      where what was made is kept, to be made again at once (default ~/.village/engine/library)
-//   --voice sonnet     which of your models answers for the people of the world when a rule asks one to think (#264, mind/voice.mjs);
+//   --voice sonnet     which of your models answers for the people of the world when a rule asks one to think (#264, mind/voice.ts);
 //                      --no-voice and nobody is voiced from this machine (nor with --reply: no model is run then); --voice-most 40 is the most answers a minute;
 //                      --voice-warm 2 is how many of its processes wait started, so that an answer does not wait for one to start
 //   --workshop-project dir --t3 file    the workshop (workshop/route.mjs): which T3 Code project a development session is started in, and T3 Code's command
@@ -72,7 +72,7 @@ import { imagine, realm as makeRealm } from './make/realm.mjs'
 import { GROWING, write as writeRule } from './make/rules.mjs'
 import { workshop } from './workshop/route.mjs'
 import { towards } from './make/place.mjs'
-import { voices as voicing } from './mind/voice.mjs'
+import { voices as voicing } from './mind/voice.ts'
 
 /** A picture is at most this much base64: the page makes it small first (page/picture.ts). */
 /** What the maker is told of a thing that goes into a hand, after the wish. */
