@@ -1,28 +1,42 @@
 #!/usr/bin/env node
-// @ts-nocheck
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { DEFAULT_AI_OUT_DIR, MAX_PEAK_LINEAR, decodeStereoPcm, extractZipEntry, readFullManifest, SAMPLE_RATE, stereoPcmArgs } from './extract.ts'
+import { DEFAULT_AI_OUT_DIR, MAX_PEAK_LINEAR, decodeStereoPcm, extractZipEntry, readFullManifest, SAMPLE_RATE, stereoPcmArgs, type BankClips, type SoundManifest } from './extract.ts'
 import { replaceAudioManifest, withAudioBankWrite } from '../bank-write.ts'
-import { DEFAULT_CATALOG_PATH, DEFAULT_DOWNLOADS_DIR } from './inventory.ts'
+import { DEFAULT_CATALOG_PATH, DEFAULT_DOWNLOADS_DIR, type PackEntry } from './inventory.ts'
 import { overlayClip, overlayDir, readRecordedOverlay, withRecordedOverlay } from './overlay.ts'
 import { WORLD_PACK_BEDS, WORLD_PACK_SFX } from './world-cues.ts'
 
-const entries = JSON.parse(readFileSync(DEFAULT_CATALOG_PATH, 'utf8')).entries
+/** Which transients or swells of a take to cut. */
+export interface HitOptions { count?: number; duration: number; lead?: number; gap?: number; swell?: boolean }
+export interface Sustain { from: number; to: number; seconds: number; fade?: number }
+/** How one cue or bed of world-cues.ts is made: which take, and how it is cut. */
+export interface WorldRecipe extends HitOptions {
+  take: { pack: string; crc: string; name?: undefined } | { pack: string; name: RegExp; crc?: undefined }
+  level?: number; filter?: string | undefined; sustain?: Sustain | undefined; hits?: boolean; start?: number
+}
+export interface WorldRow { cue: string; recipe: WorldRecipe; kind: 'sfx' | 'beds'; key: string }
+interface WorldClip { path: string; rel: string; duration: number; crc: string }
+/** What publishWorldBank() puts in a bank for one row. */
+export interface WorldBuilt { cue: string; kind: 'sfx' | 'beds'; clips: { path: string; rel: string }[]; entry: BankClips }
+
+// inventory.ts writes the catalogue, so its entries are taken to be what it builds.
+const entries: PackEntry[] = JSON.parse(readFileSync(DEFAULT_CATALOG_PATH, 'utf8')).entries
 const levelsPath = fileURLToPath(new URL('./world-levels.json', import.meta.url))
-const recipes = [
-  ...Object.entries(WORLD_PACK_SFX).map(([cue, recipe]) => ({ cue, recipe, kind: 'sfx', key: cue })),
-  ...Object.entries(WORLD_PACK_BEDS).map(([cue, recipe]) => ({ cue, recipe, kind: 'beds', key: `bed:${cue}` })),
+const recipes: WorldRow[] = [
+  ...Object.entries(WORLD_PACK_SFX).map(([cue, recipe]) => ({ cue, recipe, kind: 'sfx' as const, key: cue })),
+  ...Object.entries(WORLD_PACK_BEDS).map(([cue, recipe]) => ({ cue, recipe, kind: 'beds' as const, key: `bed:${cue}` })),
 ]
-const levels = JSON.parse(readFileSync(levelsPath, 'utf8'))
+// A committed table of target levels by cue.
+const levels: Record<string, number> = JSON.parse(readFileSync(levelsPath, 'utf8'))
 const db = (x: number) => 20 * Math.log10(Math.max(x, 1e-9))
 const amp = (x: number) => 10 ** (x / 20)
 
-function envelope(pcm, ms: number) {
+function envelope(pcm: Float32Array, ms: number) {
   const hop = Math.round(ms * SAMPLE_RATE / 1000) * 2
   const blocks: number[] = []
   for (let from = 0; from < pcm.length; from += hop) {
@@ -52,7 +66,7 @@ function readEncoded(path: string) {
 
 const HIT_HOP_SECONDS = 0.02
 
-function pickWorldHits(rms: number[], seconds: number, { count, duration, lead = 0, gap = duration, swell = false }) {
+function pickWorldHits(rms: number[], seconds: number, { count, duration, lead = 0, gap = duration, swell = false }: HitOptions) {
   const candidates = rms.map((v, i) => {
     const rise = Math.max(0, v - (rms[i - 1] ?? 0))
     const at = i * HIT_HOP_SECONDS
@@ -69,14 +83,14 @@ function pickWorldHits(rms: number[], seconds: number, { count, duration, lead =
 }
 
 /** Distinct transients or swells in one take. */
-export function findWorldHits(pcm, recipe) {
+export function findWorldHits(pcm: Float32Array, recipe: HitOptions) {
   return pickWorldHits(envelope(pcm, HIT_HOP_SECONDS * 1000), pcm.length / (2 * SAMPLE_RATE), recipe)
 }
 
 /** Keep one 20 ms block of decoded samples and the RMS envelope for the take. */
-export async function scanWorldHits(wav: string, recipe) {
+export async function scanWorldHits(wav: string, recipe: HitOptions) {
   const decoder = spawn('ffmpeg', stereoPcmArgs(wav), { stdio: ['ignore', 'pipe', 'inherit'] })
-  const completion = new Promise((done) => {
+  const completion = new Promise<Error | null>((done) => {
     decoder.once('error', done)
     decoder.once('close', (code, signal) => done(code === 0 ? null : new Error(`ffmpeg audio scan exited with ${signal ?? code}`)))
   })
@@ -105,7 +119,7 @@ export async function scanWorldHits(wav: string, recipe) {
   return pickWorldHits(rms, decoded / (8 * SAMPLE_RATE), recipe)
 }
 
-function cutShot(pcm: Float32Array<ArrayBuffer>, recipe: { lead: number; duration: number }) {
+function cutShot(pcm: Float32Array<ArrayBuffer>, recipe: { lead?: number; duration: number }) {
   const env = envelope(pcm, 1)
   const top = Math.max(...env)
   if (top < 0.001) throw new Error('silent take')
@@ -129,7 +143,7 @@ function cutShot(pcm: Float32Array<ArrayBuffer>, recipe: { lead: number; duratio
  * the take finish. `loop` is a whole number of repeats with one spare on each side, so a decoder that shifts the clip by
  * a few milliseconds still loops cleanly.
  */
-export function sustainWorldTone(pcm: Float32Array<ArrayBuffer>, { from, to, seconds, fade: fadeSeconds = 0.004 }) {
+export function sustainWorldTone(pcm: Float32Array<ArrayBuffer>, { from, to, seconds, fade: fadeSeconds = 0.004 }: Sustain) {
   const start = Math.round(from * SAMPLE_RATE)
   const window = Math.round(0.02 * SAMPLE_RATE)
   const shortest = Math.round(0.06 * SAMPLE_RATE)
@@ -163,7 +177,7 @@ export function sustainWorldTone(pcm: Float32Array<ArrayBuffer>, { from, to, sec
 }
 
 /** A held tone must meet itself where it wraps: the 20 ms after `loop[1]` matches the 20 ms after `loop[0]`. */
-export function checkWorldLoop(pcm: Float32Array<ArrayBuffer>, [from, to], path = 'clip') {
+export function checkWorldLoop(pcm: Float32Array<ArrayBuffer>, [from, to]: number[], path = 'clip') {
   const a = Math.round(from * SAMPLE_RATE), b = Math.round(to * SAMPLE_RATE), n = Math.round(0.02 * SAMPLE_RATE)
   if (!(to - from >= 0.1) || (b + n) * 2 > pcm.length) throw new Error(`${path}: hold loop ${from}–${to} s does not fit the clip`)
   let cross = 0, left = 0, right = 0
@@ -191,7 +205,7 @@ export function crossfadeWorldBed(pcm: Float32Array<ArrayBuffer>, seconds: numbe
   return out
 }
 
-function verify(path: string, kind: string, recipe, target: number, loop) {
+function verify(path: string, kind: string, recipe: WorldRecipe, target: number, loop: unknown) {
   const pcm = readEncoded(path)
   const max = peak(pcm)
   const rms = level(pcm, kind)
@@ -206,7 +220,7 @@ function verify(path: string, kind: string, recipe, target: number, loop) {
       changes += (pcm[i] - pcm[i - 2]) ** 2
       changes += (pcm[pcm.length - i] - pcm[pcm.length - i - 2]) ** 2
     }
-    const seam = Math.max(Math.abs(pcm[0] - pcm.at(-2)), Math.abs(pcm[1] - pcm.at(-1)))
+    const seam = Math.max(Math.abs(pcm[0] - pcm.at(-2)!), Math.abs(pcm[1] - pcm.at(-1)!))
     if (seam > Math.max(0.005, 6 * Math.sqrt(changes / (2 * (n - 2))))) throw new Error(`${path}: loop clicks at wrap`)
   } else if (!recipe.lead) {
     const env = envelope(pcm, 1)
@@ -220,7 +234,7 @@ function verify(path: string, kind: string, recipe, target: number, loop) {
   return Number((pcm.length / (2 * SAMPLE_RATE)).toFixed(3))
 }
 
-function encode(pcm: Float32Array<ArrayBuffer>, path: string, kind: string, recipe, target: number, loop: number[] | undefined) {
+function encode(pcm: Float32Array<ArrayBuffer>, path: string, kind: string, recipe: WorldRecipe, target: number, loop: number[] | undefined) {
   const gain = amp(target - level(pcm, kind))
   for (let i = 0; i < pcm.length; i++) pcm[i] *= gain
   execFileSync('ffmpeg', [
@@ -231,23 +245,23 @@ function encode(pcm: Float32Array<ArrayBuffer>, path: string, kind: string, reci
   return verify(path, kind, recipe, target, loop)
 }
 
-function targetFor(cue: string, recipe) {
+function targetFor(cue: string, recipe: WorldRecipe) {
   const target = levels[cue] ?? recipe.level
   if (!Number.isFinite(target)) throw new Error(`${cue}: missing mix target`)
   return target
 }
 
-async function render(row, work: string, downloads: string) {
+async function render(row: WorldRow, work: string, downloads: string) {
   const { cue, kind, recipe } = row
   const matches = entries.filter((e) => e.pack === recipe.take.pack && (recipe.take.crc
     ? e.crc === recipe.take.crc
-    : recipe.take.name.test(e.entry.split('/').at(-1))))
+    : recipe.take.name!.test(e.entry.split('/').at(-1)!)))
   if (!matches.length || (recipe.take.crc && matches.length !== 1)) throw new Error(`${cue}: missing or ambiguous source take`)
   const takes = matches.filter((e, i) => matches.findIndex((m) => m.crc === e.crc) === i).slice(0, recipe.hits ? 1 : recipe.count ?? 1)
   const dir = join(work, kind)
   mkdirSync(dir, { recursive: true })
-  const clips = []
-  let loop
+  const clips: WorldClip[] = []
+  let loop: number[] | undefined
   for (const source of takes) {
     const wav = join(work, 'source.wav')
     const locator = source.pack === 'sonniss' ? { crc: source.crc, bytes: source.bytes } : source.entry
@@ -269,24 +283,25 @@ async function render(row, work: string, downloads: string) {
   }
   if (clips.length !== (recipe.count ?? 1)) throw new Error(`${cue}: found ${clips.length} of ${recipe.count ?? 1} distinct clips`)
   const provenance = { source: recipe.take.pack, packTakes: clips.map(({ crc }) => crc) }
-  const entry = kind === 'beds'
+  const entry: BankClips = kind === 'beds'
     ? { file: clips[0].rel, duration: clips[0].duration, loop: true, ...provenance }
     : { files: clips.map(({ rel }) => rel), duration: Math.max(...clips.map(({ duration }) => duration)), ...(loop ? { loop } : {}), ...provenance }
   return { ...row, entry, clips }
 }
 
-const filesOf = (entry) => entry?.files ?? (entry?.file ? [entry.file] : [])
+const filesOf = (entry: BankClips | undefined) => entry?.files ?? (entry?.file ? [entry.file] : [])
 const bundledClip = /^(?:sfx|beds)\/[a-z0-9_]+(?:-[a-f0-9]{16})?\.mp3$/
 
 /** Publish a verified batch to the bank it belongs to, then remove superseded clips. */
-export function publishWorldBank(root: string, batch, { local = false }: { local?: boolean } = {}) {
+export function publishWorldBank(root: string, batch: WorldBuilt[], { local = false }: { local?: boolean } = {}) {
   if (!batch.length) return
   const valid = local ? overlayClip : bundledClip
   withAudioBankWrite(root, () => {
     const stage = mkdtempSync(join(root, '.world-clips-'))
     try {
-      const bank = local ? readRecordedOverlay(root) : readFullManifest(root)
-      const replaced = new Set()
+      // The overlay's manifest is one that this function wrote.
+      const bank: Pick<SoundManifest, 'sfx' | 'beds'> = local ? readRecordedOverlay(root) : readFullManifest(root)
+      const replaced = new Set<string>()
       for (const { cue, kind, clips, entry } of batch) {
         for (const rel of filesOf(bank[kind][cue])) replaced.add(rel)
         for (const clip of clips) {
@@ -321,7 +336,7 @@ async function main() {
   if (keys.some((key) => !selected.some((row) => row.key === key))) throw new Error('Sonniss cues require --local')
   if (check) {
     const manifest = readFullManifest(DEFAULT_AI_OUT_DIR)
-    const bank = local ? withRecordedOverlay(manifest) : manifest
+    const bank: SoundManifest = local ? withRecordedOverlay(manifest) : manifest
     let clips = 0
     for (const { cue, kind, recipe } of selected) {
       const entry = bank[kind][cue]
@@ -329,7 +344,7 @@ async function main() {
       if (!files || files.length !== (recipe.count ?? 1) || files.some((file) => !file) || entry.source !== recipe.take.pack) throw new Error(`missing recorded ${cue}`)
       const root = recipe.take.pack === 'nox' ? DEFAULT_AI_OUT_DIR : overlayDir
       for (const file of files) {
-        verify(join(root, file), kind, recipe, targetFor(cue, recipe), entry.loop)
+        verify(join(root, file!), kind, recipe, targetFor(cue, recipe), entry.loop)
         clips++
       }
     }
@@ -340,10 +355,10 @@ async function main() {
   const work = mkdtempSync(join(tmpdir(), 'vw-world-audio-'))
   try {
     // All selected cuts must decode and pass verification before publishing anything.
-    const made = []
+    const made: Awaited<ReturnType<typeof render>>[] = []
     for (const row of selected) {
       try { made.push(await render(row, work, downloads)) }
-      catch (error) { throw new Error(`${row.key}: ${error.message}`, { cause: error }) }
+      catch (error) { throw new Error(`${row.key}: ${(error as Error).message}`, { cause: error }) }
     }
     const nox = made.filter(({ recipe }) => recipe.take.pack === 'nox')
     publishWorldBank(DEFAULT_AI_OUT_DIR, nox)

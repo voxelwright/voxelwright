@@ -1,4 +1,3 @@
-// @ts-nocheck
 // The early-alpha notice added by assemble.ts to published pages (#450). assemble.ts
 // adds this script to each page it publishes, so the engine's and the site's own pages stay as they are. One origin,
 // so one dismissal hides it on both. Beside the words is the owner's sign (alpha-sign.webp, published at
@@ -87,9 +86,9 @@ body:has(#realm .sky:not([hidden]), #first-credits:popover-open) #alpha-notice {
 <div><h2 id="alpha-notice-title">Early alpha</h2>
 <p>This realm is in active development. Things may break or change.</p></div>
 <button class="vx-button vx-close" type="button" aria-label="Dismiss the notice">×</button>`
-  const close = box.querySelector('button')
+  const close = box.querySelector('button')!
   // A load error does not bubble: caught on the way down. (The page's CSP refuses an onerror attribute.)
-  box.addEventListener('error', (e) => e.target.remove(), true)
+  box.addEventListener('error', (e) => (e.target as Element).remove(), true)
   // On a page that scrolls (the blog), room at its foot so the notice never covers its last lines.
   const scrolls = () => getComputedStyle(body).overflowY !== 'hidden'
   const room = (on: boolean) => { if (scrolls()) body.style.paddingBlockEnd = on ? `${box.offsetHeight + 32}px` : '' }

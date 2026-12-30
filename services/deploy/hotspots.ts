@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// @ts-nocheck
 // Human triage CLI for voxels.world feedback hotspots.
 // Bridges Access-gated D1 hotspots -> deduplicated GitHub Issues -> release resolution:
 //   node deploy/hotspots.ts list [--city sf] [--status open] [--limit 20] [--json]
@@ -19,6 +18,20 @@ export const DEV_ADMIN_API_URL = 'https://dev.voxels.world/api/admin/hotspots'
 export const CF_D1_MAX_BUFFER_BYTES = 64 * 1024 * 1024
 export const CF_D1_TIMEOUT_MS = 60_000
 
+/** A row of feedback_hotspots, under the names the query below and the admin API give. */
+export interface Hotspot {
+  city_id: string; grid_cell: string; report_count?: number; max_severity?: string; bucket?: string; pipeline_system?: string
+  canonical_issue?: string | null; sample_lat?: number | null; sample_lon?: number | null; sample_tile?: string | null; sample_street?: string | null
+  last_report_id?: string | null; last_report_at?: string | null; latest_shot_key?: string | null; latest_trace_key?: string | null
+  status?: string; github_issue_number?: number | null; resolved_release?: string | null; resolved_at?: string | null; updated_at?: string
+}
+/** A player's report, with its cell and context read out of the row. */
+export interface Report { id: string; created_at?: string; category?: string; message?: string; release_sha?: string | null; cell?: unknown; context?: { release?: string } | null }
+interface ReportRow extends Report { cell_x: number | null; cell_y: number | null; cell_z: number | null; context_json?: string | null }
+interface Sources { dbId: string; apiUrl?: string | null; env?: NodeJS.ProcessEnv; fetchImpl?: typeof fetch; exec?: typeof execFileSync }
+interface HotspotQuery extends Sources { city_id?: string | null; grid_cell?: string | null; status?: string | null; severity?: string | null; limit?: string | number | boolean }
+interface HotspotPatch extends Sources { city_id: string; grid_cell: string; status: string; github_issue_number?: number | null; resolved_release?: string | null }
+
 export function adminApiUrlForTarget(target = 'prod') {
   return target === 'dev' ? DEV_ADMIN_API_URL : DEFAULT_ADMIN_API_URL
 }
@@ -35,7 +48,7 @@ function cleanSlug(raw: string | boolean, max = 48) {
     .slice(0, max)
 }
 
-export function parseCfD1Json(stdout: string) {
+export function parseCfD1Json(stdout: string): { success?: boolean; results?: unknown[] }[] {
   const text = String(stdout ?? '')
   const m = /(?:^|\r?\n)(\[\s*(?:\{|\]))/.exec(text)
   if (!m || m.index === undefined) {
@@ -84,12 +97,12 @@ function escapeMarkdownFence(text: string) {
   return String(text ?? '').replace(/```/g, '\\`\\`\\`')
 }
 
-export function formatUntrustedHotspotIssue(hotspot, reports = [], { titleOverride = '' }: { titleOverride?: string } = {}) {
+export function formatUntrustedHotspotIssue(hotspot: Hotspot, reports: Report[] = [], { titleOverride = '' }: { titleOverride?: string } = {}) {
   const cityId = cleanSlug(hotspot.city_id, 40) || 'sf'
   const gridCell = cleanSlug(hotspot.grid_cell, 48) || 'global'
-  const severity = JEV_SEVERITIES.includes(hotspot.max_severity) ? hotspot.max_severity : 'low'
-  const bucket = JEV_BUCKETS.includes(hotspot.bucket) ? hotspot.bucket : 'other'
-  const system = JEV_PIPELINE_SYSTEMS.includes(hotspot.pipeline_system) ? hotspot.pipeline_system : 'other'
+  const severity = JEV_SEVERITIES.includes(hotspot.max_severity as string) ? hotspot.max_severity : 'low'
+  const bucket = JEV_BUCKETS.includes(hotspot.bucket as string) ? hotspot.bucket : 'other'
+  const system = JEV_PIPELINE_SYSTEMS.includes(hotspot.pipeline_system as string) ? hotspot.pipeline_system : 'other'
   const street = sanitizeUntrustedText(hotspot.sample_street || '', 100) || '(unknown street)'
   const summary = sanitizeUntrustedText(titleOverride || hotspot.canonical_issue || `${bucket} at ${cityId}/${gridCell}`, 90)
   const title = `[feedback] [${cityId}/${gridCell}] ${summary}`.slice(0, 120)
@@ -138,7 +151,7 @@ export function formatUntrustedHotspotIssue(hotspot, reports = [], { titleOverri
 }
 
 function buildApiHeaders(env = process.env) {
-  const headers = { Accept: 'application/json' }
+  const headers: Record<string, string> = { Accept: 'application/json' }
   if (env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET) {
     headers['CF-Access-Client-Id'] = env.CF_ACCESS_CLIENT_ID
     headers['CF-Access-Client-Secret'] = env.CF_ACCESS_CLIENT_SECRET
@@ -153,7 +166,7 @@ function hasApiCredentials(env = process.env) {
   return Boolean(env.ACCESS_JWT || (env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET))
 }
 
-export function runCfD1Query(dbId: string, sql: string, params = [], { exec = execFileSync } = {}) {
+export function runCfD1Query(dbId: string, sql: string, params: unknown[] = [], { exec = execFileSync }: { exec?: typeof execFileSync } = {}) {
   const body = JSON.stringify(params.length ? { sql, params } : { sql })
   const out = exec(
     'npx',
@@ -163,7 +176,7 @@ export function runCfD1Query(dbId: string, sql: string, params = [], { exec = ex
   return parseCfD1Json(out)[0].results ?? []
 }
 
-async function fetchHotspots({ city_id, grid_cell, status, severity, limit, dbId, apiUrl, env = process.env, fetchImpl = fetch, exec = execFileSync }) {
+async function fetchHotspots({ city_id, grid_cell, status, severity, limit, dbId, apiUrl, env = process.env, fetchImpl = fetch, exec = execFileSync }: HotspotQuery): Promise<{ hotspots: Hotspot[]; reports: Report[] }> {
   if (apiUrl || hasApiCredentials(env)) {
     const u = new URL(apiUrl || DEFAULT_ADMIN_API_URL)
     if (city_id) u.searchParams.set('city_id', city_id)
@@ -172,13 +185,14 @@ async function fetchHotspots({ city_id, grid_cell, status, severity, limit, dbId
     if (severity) u.searchParams.set('severity', severity)
     if (limit) u.searchParams.set('limit', String(limit))
     const res = await fetchImpl(u, { headers: buildApiHeaders(env) })
-    const data = await res.json()
+    // The site's answer to GET /api/admin/hotspots.
+    const data = await res.json() as { error?: unknown; hotspots?: Hotspot[]; reports?: Report[] }
     if (!res.ok) throw new Error(`Admin API ${res.status}: ${data?.error || JSON.stringify(data)}`)
     return { hotspots: data.hotspots ?? [], reports: data.reports ?? [] }
   }
 
   const where: string[] = []
-  const params = []
+  const params: string[] = []
   if (city_id) { where.push('city_id = ?'); params.push(city_id) }
   if (grid_cell) { where.push('grid_cell = ?'); params.push(grid_cell) }
   if (status) { where.push('status = ?'); params.push(status) }
@@ -197,9 +211,9 @@ async function fetchHotspots({ city_id, grid_cell, status, severity, limit, dbId
      LIMIT ?`,
     [...params, nLimit],
     { exec },
-  )
+  ) as Hotspot[] // the columns the query names
 
-  let reports = []
+  let reports: Report[] = []
   if (city_id && grid_cell) {
     const repRows = runCfD1Query(
       dbId,
@@ -211,7 +225,7 @@ async function fetchHotspots({ city_id, grid_cell, status, severity, limit, dbId
        LIMIT 25`,
       [city_id, grid_cell],
       { exec },
-    )
+    ) as ReportRow[] // the columns the query names
     reports = repRows.map((r) => {
       let context = null
       try { if (r.context_json) context = JSON.parse(r.context_json) } catch { context = null }
@@ -225,14 +239,15 @@ async function fetchHotspots({ city_id, grid_cell, status, severity, limit, dbId
   return { hotspots: rows, reports }
 }
 
-async function patchHotspot({ city_id, grid_cell, status, github_issue_number = null, resolved_release = null, dbId, apiUrl, env = process.env, fetchImpl = fetch, exec = execFileSync }) {
+async function patchHotspot({ city_id, grid_cell, status, github_issue_number = null, resolved_release = null, dbId, apiUrl, env = process.env, fetchImpl = fetch, exec = execFileSync }: HotspotPatch) {
   if (apiUrl || hasApiCredentials(env)) {
     const res = await fetchImpl(apiUrl || DEFAULT_ADMIN_API_URL, {
       method: 'PATCH',
       headers: { ...buildApiHeaders(env), 'Content-Type': 'application/json' },
       body: JSON.stringify({ city_id, grid_cell, status, github_issue_number, resolved_release }),
     })
-    const data = await res.json()
+    // The site's answer to PATCH /api/admin/hotspots.
+    const data = await res.json() as { error?: unknown; hotspot?: Hotspot | null }
     if (!res.ok) throw new Error(`Admin API PATCH ${res.status}: ${data?.error || JSON.stringify(data)}`)
     return data.hotspot
   }
@@ -291,8 +306,9 @@ async function main() {
   if (command === 'list') {
     const { hotspots } = await fetchHotspots({
       city_id: flags.city ? cleanSlug(flags.city, 40) : null,
-      status: flags.status && VALID_HOTSPOT_STATUSES.has(flags.status) ? flags.status : null,
-      severity: flags.severity && JEV_SEVERITIES.includes(flags.severity) ? flags.severity : null,
+      // A flag given bare is `true`, which neither list holds.
+      status: flags.status && VALID_HOTSPOT_STATUSES.has(flags.status as string) ? flags.status as string : null,
+      severity: flags.severity && JEV_SEVERITIES.includes(flags.severity as string) ? flags.severity as string : null,
       limit: flags.limit || 50,
       dbId,
       apiUrl,
@@ -310,7 +326,7 @@ async function main() {
       const street = sanitizeUntrustedText(h.sample_street || '', 40) || '(no street)'
       const summary = sanitizeUntrustedText(h.canonical_issue || '', 64)
       console.log(
-        `${h.city_id}/${h.grid_cell}  [${h.status || 'open'}]  count=${h.report_count}  sev=${h.max_severity || 'low'} (${SEVERITY_RANK[h.max_severity] ?? 1})  sys=${h.pipeline_system || 'other'}  issue=${issue}  ${street}  | ${summary}`,
+        `${h.city_id}/${h.grid_cell}  [${h.status || 'open'}]  count=${h.report_count}  sev=${h.max_severity || 'low'} (${SEVERITY_RANK[h.max_severity as keyof typeof SEVERITY_RANK] ?? 1})  sys=${h.pipeline_system || 'other'}  issue=${issue}  ${street}  | ${summary}`,
       )
     }
     return

@@ -1,10 +1,10 @@
-// @ts-nocheck
 const key = 'voxelwright.save'
 
 // Copy the versioned envelope as written. The game validates individual records when it opens the save.
-function isSave(raw: string | null) {
+function isSave(raw: string | null): raw is string {
   try {
-    const data = JSON.parse(raw)
+    // No save is null, which JSON.parse reads as null: not a save either.
+    const data = JSON.parse(raw as string)
     return Boolean(data && Number.isSafeInteger(data.v) && data.v > 0 &&
       data.records && typeof data.records === 'object' && !Array.isArray(data.records))
   } catch {
@@ -20,10 +20,11 @@ export function importSave(storage: Storage, raw: string) {
 }
 
 if (typeof document !== 'undefined') {
-  const status = document.querySelector('[role="status"]')
+  // The page that loads this script has each element asked for here.
+  const status = document.querySelector('[role="status"]')!
   if (['voxelwright.world', 'www.voxelwright.world'].includes(location.hostname)) {
-    document.querySelector('#export').hidden = false
-    document.querySelector('button').addEventListener('click', () => {
+    document.querySelector<HTMLElement>('#export')!.hidden = false
+    document.querySelector('button')!.addEventListener('click', () => {
       try {
         const raw = localStorage.getItem(key)
         if (!isSave(raw)) {
@@ -42,12 +43,12 @@ if (typeof document !== 'undefined') {
       }
     })
   } else if (location.hostname === 'voxels.world') {
-    document.querySelector('#import').hidden = false
-    const input = document.querySelector('input')
+    document.querySelector<HTMLElement>('#import')!.hidden = false
+    const input = document.querySelector('input')!
     input.addEventListener('change', async () => {
-      if (!input.files[0]) return
+      if (!input.files![0]) return
       try {
-        status.textContent = importSave(localStorage, await input.files[0].text())
+        status.textContent = importSave(localStorage, await input.files![0].text())
       } catch {
         status.textContent = 'This browser could not import the save.'
       } finally {
